@@ -607,7 +607,7 @@
     const m = doc.createElement('div');
     m.id = 'trackmenu'; m.className = 'menu';
     m.innerHTML = `<div class="mhead"><b style="color:var(--text);font-weight:600">${H.esc(t.title)}</b> · ${H.esc(t.artist)}</div>`
-      + [['similar', 'ctx.similar'], ['addpl', 'ctx.addpl'], ['play', 'ctx.play'], ['map', 'ctx.map'], ['tree', 'ctx.tree']]
+      + [['info', 'ctx.info'], ['similar', 'ctx.similar'], ['addpl', 'ctx.addpl'], ['play', 'ctx.play'], ['map', 'ctx.map'], ['tree', 'ctx.tree']]
         .map(([a, k]) => `<button data-ctx="${a}"><span class="grow">${H.t(k)}</span></button>`).join('');
     doc.body.appendChild(m);
     m.style.left = Math.max(8, Math.min(x, w.innerWidth - m.offsetWidth - 8)) + 'px';
@@ -621,6 +621,7 @@
       const b = ev.target.closest('[data-ctx]'); if (!b) return;
       m.close();
       const a = b.dataset.ctx;
+      if (a === 'info') H.trackInfo(i);
       if (a === 'similar') H.open('search', 'similar', i);
       if (a === 'addpl') {
         const s = doc._summitSel, group = s && s.has(i) && s.size() > 1 ? s.picked() : [i];
@@ -632,6 +633,94 @@
     };
   };
   document.addEventListener('contextmenu', e => H.trackMenu(e));
+
+  // ---- Track info: where a track's tags came from (file / Discogs / Last.fm / audio), how they add up, what goes to
+  // rekordbox, and its loudness. A dialog in the host window: Esc, a click outside, or × closes it.
+  H.trackInfo = async i => {
+    const t = H.data.tracks[i]; if (!t) return;
+    let dlg = document.getElementById('trackInfo');
+    if (!dlg) {
+      dlg = document.createElement('dialog'); dlg.id = 'trackInfo';
+      document.body.appendChild(dlg);
+      dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });  // the backdrop
+    }
+    dlg.dataset.i = i;
+    dlg.innerHTML = `<div class="ti-head"><div><h2>${H.esc(t.title)}</h2><div class="muted">${H.esc(t.artist)}</div></div>
+      <button class="ghost ti-x" title="${H.esc(H.t('close'))}">×</button></div><div class="ti-body"><p class="hint">…</p></div>`;
+    dlg.querySelector('.ti-x').onclick = () => dlg.close();
+    if (!dlg.open) dlg.showModal();
+    try { renderInfo(dlg, i, await api(`/api/tags/why?i=${i}`)); }
+    catch (e) { dlg.querySelector('.ti-body').innerHTML = `<p class="hint errmsg">${H.esc(e.message)}</p>`; }
+  };
+  const SRC_NAME = { file: 'File tags', discogs: 'Discogs', lastfm: 'Last.fm', audio: 'Audio model', rule: 'Rules' };
+  const db1 = x => (x > 0 ? '+' : x < 0 ? '−' : '±') + Math.abs(x).toFixed(1);
+  function renderInfo(dlg, i, d) {
+    const E = H.esc, tk = d.track || {}, body = dlg.querySelector('.ti-body');
+    const meta = [tk.album, tk.year, (tk.format || '').toUpperCase()].filter(Boolean).map(E).join(' · ');
+    // Tags, by axis, with who decided each
+    const byCat = {};
+    for (const m of d.marks) (byCat[m.cat] = byCat[m.cat] || []).push(m);
+    const who = m => m.status === 'rejected' ? H.t('ti.rejected') : H.t('src.' + m.source);
+    const tags = Object.keys(byCat).length ? Object.entries(byCat).map(([c, ms]) => `<div class="ti-row"><span class="ti-k">${E(H.t('cat.' + c))}</span><span>${
+      ms.map(m => `<span class="chip${m.status === 'rejected' ? ' sugg' : ''}" title="${E(who(m))}"><i style="--c:${m.status === 'rejected' ? 'var(--faint)' : m.source === 'user' ? 'var(--yellow)' : 'var(--green)'}"></i>${E(m.tag)}<span class="score">${E(who(m))}</span></span>`).join('')}</span></div>`).join('')
+      : `<p class="hint">${H.t('ti.noTags')}</p>`;
+    // Sources
+    const reject = (src, data) => data && (data.results || data.tags) ? `<button class="small ${data.rejected ? '' : 'ghost'}" data-reject="${src}" data-on="${data.rejected ? 0 : 1}">${H.t(data.rejected ? 'ti.unreject' : 'ti.reject')}</button>` : '';
+    const matchTag = data => !data ? `<span class="pill">${H.t('ti.notLooked')}</span>` : data.rejected ? `<span class="pill errmsg">${H.t('ti.wrong')}</span>`
+      : `<span class="pill">${H.t('match.' + (data.match || 'none'))}</span>`;
+    const q = d.query, asked = data => data && data.query ? `<div class="small muted">${H.t('ti.searched', { q: E(data.query.filter(Boolean).join(' · ')) })}</div>` : '';
+    const fileSrc = `<div class="ti-src"><div class="ti-sh"><b>${SRC_NAME.file}</b></div>
+      <div class="small">${d.file.genre ? `${H.t('ti.genreTag')} “${E(d.file.genre)}” → ${d.file.maps === 'unmapped' ? `<span class="muted">${H.t('ti.unmapped')}</span>` : d.file.maps == null ? `<span class="muted">${H.t('ti.ignored')}</span>` : E(typeof d.file.maps === 'object' ? Object.keys(d.file.maps).join(', ') : d.file.maps)}` : `<span class="muted">${H.t('ti.noGenreTag')}</span>`}
+      ${tk.year ? ` · ${H.t('ti.year')} ${E(tk.year)}` : ''}</div><div class="small muted">${E(tk.file || '')}</div></div>`;
+    const dg = d.discogs, rel = r => {
+      const bits = [r.year, (r.label || []).join(', ') + (r.catno && r.catno !== 'none' ? ` · ${r.catno}` : ''), (r.format || []).join(', '), r.country].filter(Boolean).map(E).join(' · ');
+      return `<div class="ti-rel">${r.thumb ? `<img src="${E(r.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<span class="ti-noimg"></span>'}<div class="grow">
+        <div>${E(r.title || '')}</div><div class="small muted">${bits}</div>
+        <div class="small">${[...(r.style || [])].map(E).join(' · ') || E((r.genre || []).join(' · '))}</div>
+        ${r.id ? `<a class="small" href="https://www.discogs.com/release/${encodeURIComponent(r.id)}" target="_blank" rel="noopener">${H.t('ti.onDiscogs', { id: E(r.id) })}</a>` : ''}</div></div>`;
+    };
+    const dgSrc = `<div class="ti-src${dg && dg.rejected ? ' off' : ''}"><div class="ti-sh"><b>Discogs</b> ${matchTag(dg)}<span class="grow"></span>${reject('discogs', dg)}</div>${asked(dg)}
+      ${dg && dg.results && dg.results.length && !dg.results.some(r => r.id) ? `<p class="hint">${H.t('ti.noId')}</p>` : ''}
+      ${dg && dg.results && dg.results.length ? dg.results.slice(0, 3).map(rel).join('') + (dg.results.length > 3 ? `<div class="small muted">${H.t('ti.more', { n: dg.results.length - 3 })}</div>` : '') : dg ? `<p class="hint">${H.t('ti.nothing')}</p>` : ''}</div>`;
+    const lf = d.lastfm;
+    const lfSrc = `<div class="ti-src${lf && lf.rejected ? ' off' : ''}"><div class="ti-sh"><b>Last.fm</b> ${matchTag(lf)}<span class="grow"></span>${reject('lastfm', lf)}</div>${asked(lf)}
+      ${lf && lf.tags && lf.tags.length ? `<div>${lf.tags.slice(0, 14).map(x => `<span class="chip sugg">${E(x.name)}<span class="score">${x.count}</span></span>`).join('')}</div>
+        ${lf.match === 'artist' ? `<p class="hint">${H.t('ti.artistOnly')}</p>` : ''}` : lf ? `<p class="hint">${H.t('ti.nothing')}</p>` : ''}</div>`;
+    const auSrc = d.audio && d.audio.length ? `<div class="ti-src"><div class="ti-sh"><b>${SRC_NAME.audio}</b> <span class="pill">${H.t('ti.tiebreak')}</span></div>
+      <div>${d.audio.map(([n, v]) => `<span class="chip sugg">${E(n)}<span class="score">${Math.round(v * 100)}%</span></span>`).join('')}</div></div>` : '';
+    // How the evidence adds up
+    const cols = ['file', 'discogs', 'lastfm', 'audio', 'rule'];
+    const ev = Object.entries(d.evidence).map(([g, e]) => [g, e, cols.reduce((a, c) => a + (e[c] || 0), 0)]).sort((a, b) => b[2] - a[2]);
+    const used = cols.filter(c => ev.some(([, e]) => e[c]));
+    const evTable = ev.length ? `<div class="ti-scroll"><table class="ti-ev"><thead><tr><th></th>${used.map(c => `<th>${SRC_NAME[c]}</th>`).join('')}</tr></thead><tbody>${
+      ev.slice(0, 12).map(([g, e]) => `<tr><td>${E(g)} <span class="muted small">${E(H.t('cat.' + e.cat))}</span></td>${used.map(c => `<td>${e[c] ? `<span class="ti-bar" style="--w:${Math.min(100, e[c] * 100)}%"></span>${e[c].toFixed(2)}` : ''}</td>`).join('')}</tr>`).join('')
+    }</tbody></table></div><p class="hint">${H.t('ti.evHint')}</p>` : `<p class="hint">${H.t('ti.noEv')}</p>`;
+    // rekordbox and loudness
+    const rb = Object.entries(d.rekordbox || {});
+    const rbHTML = rb.length ? rb.map(([c, got]) => `<div class="ti-row"><span class="ti-k">${E(c)}</span><span>${got.map(([g, how]) => `<span class="chip"><i style="--c:var(--cyan)"></i>${E(g)}<span class="score">${E(how === 'likely' ? H.t('rbt.likely') : H.t('set.confirmed'))}</span></span>`).join('')}</span></div>`).join('')
+      : `<p class="hint">${H.t('ti.noRb')}</p>`;
+    const L = d.loudness;
+    const loudHTML = !L ? `<p class="hint">${H.t('ti.notMeasured')}</p>` : L.lufs == null ? `<p class="hint errmsg">${E(L.error || '')}</p>`
+      : `<div class="ti-row"><span class="ti-k">${H.t('ld.integrated')}</span><b>${L.lufs.toFixed(1)} LUFS</b></div>
+         <div class="ti-row"><span class="ti-k">${H.t('ld.peak')}</span><span>${L.peak == null ? '—' : L.peak.toFixed(1) + ' dBTP'}</span></div>
+         <div class="ti-row"><span class="ti-k">${H.t('ld.lra')}</span><span>${L.lra == null ? '—' : L.lra.toFixed(1) + ' LU'}</span></div>
+         ${L.trim != null ? `<p class="hint${Math.abs(L.trim) >= 3 ? ' errmsg' : ''}">${H.t('ld.trimLine', { t: db1(L.trim), m: L.median.toFixed(1) })}${L.trim > 0 && L.peak != null && L.peak + L.trim > 0 ? ' ' + H.t('ld.clipNote') : ''}</p>` : ''}`;
+    body.innerHTML = `${meta ? `<div class="small muted ti-meta">${meta}</div>` : ''}
+      <h4>${H.t('ti.tags')}</h4>${tags}
+      <h4>${H.t('ti.sources')}</h4>${dgSrc}${lfSrc}${fileSrc}${auSrc}
+      <details><summary>${H.t('ti.howAdd')}</summary>${evTable}</details>
+      <h4>${H.t('ti.rb')}</h4>${rbHTML}
+      <h4>${H.t('ti.loud')}</h4>${loudHTML}`;
+    body.onclick = async e => {
+      const b = e.target.closest('[data-reject]'); if (!b) return;
+      if (b.dataset.on === '1' && !confirm(H.t('ti.rejectQ', { s: SRC_NAME[b.dataset.reject] }))) return;
+      b.disabled = true; b.textContent = '…';
+      try {
+        const nd = await api('/api/tags/source', 'POST', { i, source: b.dataset.reject, rejected: b.dataset.on === '1' });
+        renderInfo(dlg, i, nd); H.toast(H.t('ti.retagged'));
+      } catch (err) { H.toast(err.message); b.disabled = false; }
+    };
+  }
 
   // ---- help layer + global keys (frames forward their keydowns here) ----
   // Help hints float over the UI, so each gets a × that turns the help layer off (back on: Settings or ctrl+alt+shift+D).

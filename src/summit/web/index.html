@@ -275,6 +275,7 @@ optsBtn.onclick = () => {
 // "Done" messages only show for a run this page watched finish: the server keeps a finished job's state until it
 // restarts, so a page loaded later would otherwise keep announcing an old result.
 const lib = { counts: null, job: null, sawRun: false }, tg = { info: null, sawRun: false, msg: '' }, rbt = { info: null, msg: '', err: false }, st = { info: null };
+const ld = { info: null, msg: '' }, rh = { info: null, msg: '', err: false };  // Loudness, rekordbox library health
 const toolsBtn = document.getElementById('toolsBtn');
 let toolsPoll = 0;
 const todo = () => (lib.counts ? lib.counts.new + lib.counts.unanalyzed + lib.counts.unplaced : 0);
@@ -294,7 +295,7 @@ async function loadTags() {
 }
 function schedule() {
   clearTimeout(toolsPoll);
-  const busy = (lib.job && lib.job.running) || (tg.info && tg.info.job.running) || (st.info && st.info.job.running);
+  const busy = (lib.job && lib.job.running) || (tg.info && tg.info.job.running) || (st.info && st.info.job.running) || (ld.info && ld.info.job.running);
   if (!busy && !document.getElementById('toolsPanel') && !mounts.size) return;
   toolsPoll = setTimeout(async () => {
     const libWas = lib.job && lib.job.running;
@@ -305,18 +306,23 @@ function schedule() {
     }
     await loadTags();
     if (document.getElementById('toolsPanel') || (st.info && st.info.job.running)) await loadStream();
+    if (document.getElementById('toolsPanel') || (ld.info && ld.info.job.running) || [...mounts.values()].some(p => p.includes('loud'))) await loadLoud();
+    if (rh.info && (document.getElementById('toolsPanel') || [...mounts.values()].some(p => p.includes('rbh')))) {
+      try { const r = await H.api('/api/rekordbox/running'); rh.info.running = r.running; rh.info.lock = r.lock; renderTools(); } catch (e) {}
+    }
   }, busy ? 1500 : 5000);
 }
 const stageLabel = j => H.t('upd.' + j.stage) + (j.progress ? ` ${j.progress[0]}/${j.progress[1]}` : '');
 function toolsLabel() {
   if (lib.job && lib.job.running) return stageLabel(lib.job);
   if (tg.info && tg.info.job.running) return stageLabel(tg.info.job);
+  if (ld.info && ld.info.job.running) return stageLabel(ld.info.job);
   if (libDone() || tagDone()) return H.t('libUpdated');
   if (todo()) return lib.counts.unanalyzed + lib.counts.unplaced ? H.t('libTodo', { n: todo() }) : H.t('libNewFiles', { n: todo() });
   return '';  // nothing to do: the icon alone
 }
 function renderTools() {
-  const busy = (lib.job && lib.job.running) || (tg.info && tg.info.job.running) || (st.info && st.info.job.running);
+  const busy = (lib.job && lib.job.running) || (tg.info && tg.info.job.running) || (st.info && st.info.job.running) || (ld.info && ld.info.job.running);
   document.getElementById('toolsTxt').textContent = toolsLabel();
   toolsBtn.classList.toggle('busy', !!busy);
   toolsBtn.classList.toggle('todo', !!busy || todo() > 0 || libDone() || tagDone());
@@ -355,13 +361,16 @@ function tagsHTML() {
   };
   const axes = Object.entries(d.axes).map(([cat, by]) => `<div><b>${H.esc(H.t('cat.' + cat))}</b> ${
     Object.keys(by).length ? Object.entries(by).map(([src, c]) => `${nf(c)} ${H.t('src.' + src)}`).join(' · ') : '—'}</div>`).join('');
-  let h = `<div class="cov">${look('Discogs', d.lookups.discogs)}${look('Last.fm', d.lookups.lastfm)}<div style="margin-top:6px">${axes}</div></div>`;
-  const pending = Math.max(d.lookups.discogs.key ? d.lookups.discogs.pending : 0, d.lookups.lastfm.key ? d.lookups.lastfm.pending : 0);
+  const dg = d.lookups.discogs, rej = dg.rejected + d.lookups.lastfm.rejected;
+  const extra = (dg.details_pending ? `<div class="small">${H.t('set.detailsPending', { n: nf(dg.details_pending) })}</div>` : '')
+    + (rej ? `<div class="small">${H.t('set.rejectedN', { n: nf(rej) })}</div>` : '');
+  let h = `<div class="cov">${look('Discogs', dg)}${look('Last.fm', d.lookups.lastfm)}${extra}<div style="margin-top:6px">${axes}</div></div>`;
+  const pending = Math.max(dg.key ? dg.pending + (dg.details_pending || 0) : 0, d.lookups.lastfm.key ? d.lookups.lastfm.pending : 0);
   if (j.running) h += jobHTML(j, 'tags');
   else {
     h += `<div class="actions"><button class="primary" data-tool="tags-start" ${pending ? '' : 'disabled'}>${H.t('set.lookup', { n: nf(pending) })}</button>
       <button data-tool="tags-resolve">${H.t('set.resolve')}</button>${tagDone() || tg.msg ? `<button data-tool="reload">${H.t('reload')}</button>` : ''}</div>
-      <p class="hint">${tg.msg ? `<span class="okmsg">${H.esc(tg.msg)}</span> ` : tagDone() ? `<span class="okmsg">${H.t('set.tagDone')}</span> ` : ''}${H.t('set.tagHint')}</p>`;
+      <p class="hint">${tg.msg ? `<span class="okmsg">${H.esc(tg.msg)}</span> ` : tagDone() ? `<span class="okmsg">${H.t('set.tagDone')}</span> ` : ''}${H.t('set.tagHint')} ${H.t('set.whyHint')}</p>`;
     if (tg.sawRun && j.code && !j.stopped) h += `<p class="hint errmsg">${H.t('updFailed')}</p>`;
   }
   return h + logHTML(j);
@@ -395,6 +404,72 @@ async function loadRb() {
   try { rbt.info = await H.api('/api/rekordbox/tags'); } catch (e) { rbt.info = null; rbt.msg = e.message; rbt.err = true; }
   renderTools();
 }
+function lockRowHTML(lk) {
+  return `<div class="rblock ${lk.locked ? 'on' : 'off'}"><span>${lk.locked ? H.t('rbl.locked') : lk.once ? H.t('rbl.once') : H.t('rbl.open')}</span>
+    ${lk.locked ? `<button class="small" data-tool="rb-unlock-once">${H.t('rbl.unlockOnce')}</button><button class="small ghost" data-tool="rb-unlock">${H.t('rbl.unlock')}</button>`
+      : `<button class="small primary" data-tool="rb-lock">${H.t('rbl.lock')}</button>`}</div><p class="hint">${H.t('rbl.hint')}</p>`;
+}
+// ---- Loudness (loudness.py) ----
+async function loadLoud() {
+  try { ld.info = await H.api('/api/loudness'); } catch (e) { return; }
+  renderTools(); schedule();
+}
+const trow = (id, right, title) => {
+  const i = H.data && H.data.byId[id], t = i != null ? H.data.tracks[i] : null;
+  return t ? `<div class="trow" data-ti="${i}" data-track="${i}" title="${H.esc(title || '')}"><span class="grow">${H.esc(t.title)} <span class="muted">· ${H.esc(t.artist)}</span></span>${right}</div>` : '';
+};
+function loudHTML() {
+  const d = ld.info; if (!d) return `<div class="hint">…</div>`;
+  const db = x => (x > 0 ? '+' : '−') + Math.abs(x).toFixed(1) + ' dB';
+  let h = `<div class="count${d.pending ? '' : ' zero'}"><span>${H.t('ld.measured')}</span><b>${nf(d.measured)} / ${nf(d.total)}${d.failed ? ` · ${H.t('ld.failedN', { n: nf(d.failed) })}` : ''}</b></div>`;
+  if (d.median != null) {
+    const max = Math.max(...d.hist.map(b => b[1]), 1), mid = Math.floor(d.median);
+    h += `<div class="count zero"><span>${H.t('ld.median')}</span><b>${d.median.toFixed(1)} LUFS</b></div>
+      <div class="hist" title="${H.esc(H.t('ld.histTip'))}">${d.hist.map(([b, n]) => `<span class="${b === mid ? 'mid' : ''}" style="height:${Math.max(2, (n / max) * 100)}%" title="${b}…${b + 1} LUFS: ${n}"></span>`).join('')}</div>
+      <div class="hist-ax"><span>${d.hist[0][0]} LUFS</span><span>${d.hist[d.hist.length - 1][0] + 1} LUFS</span></div>`;
+    const list = (key, rows, n) => `<details><summary>${H.t(key, { n: nf(n), d: d.outlier_db })}</summary>${rows.length ? `<div class="tlist">${rows.map(r => trow(r.id,
+      `<b class="${r.clips ? 'errmsg' : ''}">${db(r.trim)}</b>`, `${r.lufs.toFixed(1)} LUFS · ${r.peak == null ? '' : r.peak.toFixed(1) + ' dBTP'}${r.clips ? ' · ' + H.t('ld.clipNote') : ''}`)).join('')}</div>
+      ${n > rows.length ? `<p class="hint">${H.t('ld.firstN', { n: rows.length })}</p>` : ''}<div class="actions"><button class="small" data-tool="ld-pl" data-which="${key === 'ld.quiet' ? 'quiet' : 'loud'}">${H.t('ld.makePl', { n: nf(n) })}</button></div>` : `<p class="hint">${H.t('ld.none')}</p>`}</details>`;
+    h += list('ld.quiet', d.quiet, d.n_quiet) + list('ld.loud', d.loud, d.n_loud);
+  }
+  if (ld.msg) h += `<p class="hint okmsg">${H.esc(ld.msg)}</p>`;
+  h += d.job.running ? jobHTML(d.job, 'ld') : `<div class="actions"><button class="primary" data-tool="ld-start" ${d.pending ? '' : 'disabled'}>${H.t('ld.run', { n: nf(d.pending) })}</button></div>`;
+  return h + `<p class="hint">${H.t('ld.hint')}</p>` + logHTML(d.job);
+}
+// ---- rekordbox library health (rbhealth.py) ----
+async function loadHealth(refresh = false) {
+  try { rh.info = await H.api('/api/rekordbox/health' + (refresh ? '?refresh=1' : '')); } catch (e) { rh.msg = e.message; rh.err = true; }
+  renderTools();
+}
+function healthHTML() {
+  const d = rh.info, E = H.esc, msg = rh.msg ? `<p class="hint ${rh.err ? 'errmsg' : 'okmsg'}">${E(rh.msg)}</p>` : '';
+  if (!d) return msg || `<div class="hint">…</div>`;
+  const check = `<button class="ghost" data-tool="rh-check">${H.t('rh.check')}</button>`;
+  if (d.error) return `<p class="hint errmsg">${E(d.error)}</p>${msg}<div class="actions">${check}</div>`;
+  const fixable = d.missing.filter(m => m.action), lost = d.missing.filter(m => !m.action);
+  const extras = d.duplicates.reduce((a, g) => a + g.extra.filter(e => !e.in_dup_playlist).length, 0);
+  const row = (k, n, warn) => `<div class="count${n ? '' : ' zero'}"><span>${H.t(k)}</span><b class="${n && warn ? 'errmsg' : ''}">${nf(n)}</b></div>`;
+  const who = r => `${E(r.title || r.path.split('/').pop())}${r.artist ? ` <span class="muted">· ${E(r.artist)}</span>` : ''}`;
+  const work = r => H.t('rh.work', { c: r.cues, p: r.playlists, n: r.plays });
+  const miss = d.missing.length ? `<details ${fixable.length ? 'open' : ''}><summary>${H.t('rh.missingList', { n: d.missing.length })}</summary><div class="tlist">${d.missing.map(m => `<div class="trow static">
+      <div>${who(m)}</div><div class="small muted">${work(m)}</div><span class="path">${E(m.path)}</span>
+      ${m.action ? `<span class="path okmsg">→ ${E(m.new)}</span><span class="small">${E(H.t('rh.act.' + m.action))} · ${E(m.reason)}</span>${m.other ? `<span class="small muted">${H.t('rh.other', { w: work(m.other) })}</span>` : ''}`
+        : `<span class="small errmsg">${E(m.reason)}</span>`}</div>`).join('')}</div></details>` : '';
+  const dups = d.duplicates.length ? `<details><summary>${H.t('rh.dupList', { n: d.duplicates.length })}</summary><div class="tlist">${d.duplicates.map(g => `<div class="trow static">
+      <span class="path">${E(g.path)}</span><div class="small">${H.t('rh.keep')}: ${who(g.keep)} <span class="muted">${work(g.keep)}</span></div>
+      ${g.extra.map(e => `<div class="small">${e.in_dup_playlist ? H.t('rh.queued') : H.t('rh.collect')}: <span class="muted">${work(e)} · ${E(e.added)}</span></div>`).join('')}
+      ${g.warn ? `<div class="small errmsg">${E(g.warn)}</div>` : ''}</div>`).join('')}</div></details>` : '';
+  const absent = d.not_in_rb ? `<details><summary>${H.t('rh.absentList', { n: nf(d.not_in_rb) })}</summary><div class="tlist">${d.not_in_rb_list.map(t => trow(t.id, '')).join('')}</div>
+      <p class="hint">${H.t('rh.absentHint')}</p></details>` : '';
+  const n = fixable.length + extras, blocked = d.running || d.lock.locked;
+  return `${lockRowHTML(d.lock)}
+    <div class="cov">${row('rh.missing', d.missing.length, true)}${row('rh.fixable', fixable.length)}${row('rh.lost', lost.length, true)}${row('rh.dups', d.duplicates.length, true)}${row('rh.absent', d.not_in_rb)}
+      <div class="small muted">${H.t('rh.total', { n: nf(d.total), s: nf(d.streaming) })} · ${H.t('rh.checked', { t: new Date(d.at * 1000).toLocaleTimeString() })}</div></div>
+    ${miss}${dups}${absent}
+    ${d.running ? `<p class="hint errmsg">${H.t('rbt.running')}</p>` : ''}${d.lock.locked && n ? `<p class="hint">${H.t('rh.needUnlock')}</p>` : ''}
+    <div class="actions"><button class="primary" data-tool="rh-fix" ${n && !blocked ? '' : 'disabled'}>${H.t('rh.fix', { n: nf(n) })}</button>${check}</div>
+    ${msg}${d.dup_playlist ? `<p class="hint">${H.t('rh.removeHint', { n: d.dup_playlist })}</p>` : ''}<p class="hint">${H.t('rh.hint')}</p>`;
+}
 function rbHTML() {
   const d = rbt.info, msg = rbt.msg ? `<p class="hint ${rbt.err ? 'errmsg' : 'okmsg'}">${H.esc(rbt.msg)}</p>` : '';
   if (!d) return msg || `<div class="hint">…</div>`;
@@ -406,10 +481,7 @@ function rbHTML() {
   const last = d.last ? `<div class="small">${H.t('rbt.last', { d: new Date(d.last.at * 1000).toLocaleString() })}</div>` : '';
   const err = d.error ? `<p class="hint errmsg">${H.esc(d.error)}</p>` : '';
   const run = d.running ? `<p class="hint errmsg">${H.t('rbt.running')}</p>` : '';
-  const lk = d.lock, isLocked = lk.locked;
-  const lockRow = `<div class="rblock ${isLocked ? 'on' : 'off'}"><span>${isLocked ? H.t('rbl.locked') : lk.once ? H.t('rbl.once') : H.t('rbl.open')}</span>
-    ${isLocked ? `<button class="small" data-tool="rb-unlock-once">${H.t('rbl.unlockOnce')}</button><button class="small ghost" data-tool="rb-unlock">${H.t('rbl.unlock')}</button>`
-      : `<button class="small primary" data-tool="rb-lock">${H.t('rbl.lock')}</button>`}</div><p class="hint">${H.t('rbl.hint')}</p>`;
+  const lk = d.lock, isLocked = lk.locked, lockRow = lockRowHTML(lk);
   const blk = lk.blocked.length ? `<details><summary>${H.t('rbl.blocked', { n: lk.blocked.length })}</summary>${lk.blocked.map(b =>
     `<div class="small">${new Date(b.at * 1000).toLocaleString()} · ${H.esc(b.action)} <span class="muted">(${H.esc(b.caller)})</span></div>`).join('')}</details>` : '';
   const bk = d.backups.length ? `<details><summary>${H.t('rbt.backups')} (${d.backups.length})</summary>${d.backups.map(b =>
@@ -420,7 +492,7 @@ function rbHTML() {
 }
 // ---- The sections, mounted in the tools popup: H.toolsMount(el, ['lib', 'tags', 'rb']) ----
 const mounts = new Map();  // element → parts
-const PART = { lib: libHTML, stream: streamHTML, tags: tagsHTML, rb: rbHTML };
+const PART = { lib: libHTML, stream: streamHTML, tags: tagsHTML, loud: loudHTML, rb: rbHTML, rbh: healthHTML };
 const partStat = k => {  // ✓ done · a count still to do · … running · ! needs you
   const s = H.toolsStatus();
   if (k === 'lib') return lib.job && lib.job.running ? '…' : s.libTodo ? nf(s.libTodo) : lib.counts ? '✓' : '';
@@ -428,6 +500,9 @@ const partStat = k => {  // ✓ done · a count still to do · … running · ! 
   if (k === 'stream') { if (!st.info) return ''; const c = st.info.coverage, n = c.low.total - c.low.ready + c.high.total - c.high.ready;
     return st.info.job.running ? '…' : n ? nf(n) : st.info.tailscale.peers.some(p => p.online && !p.direct) ? '!' : '✓'; }
   if (k === 'rb') return !rbt.info ? '' : rbt.info.lock.locked ? '🔒' : '🔓';
+  if (k === 'loud') return !ld.info ? '' : ld.info.job.running ? '…' : ld.info.pending ? nf(ld.info.pending) : '✓';
+  if (k === 'rbh') { const d = rh.info; if (!d || d.error) return d && d.error ? '!' : '';
+    return d.missing.some(m => m.action) || d.duplicates.length ? '!' : '✓'; }
   return '';
 };
 function renderMounts() {
@@ -456,6 +531,8 @@ H.toolsMount = (el, parts) => {
   if (parts.includes('tags')) loadTags();
   if (parts.includes('rb')) loadRb();
   if (parts.includes('stream')) loadStream();
+  if (parts.includes('loud')) loadLoud();
+  if (parts.includes('rbh')) loadHealth();
   renderMounts();
   return () => mounts.delete(el);
 };
@@ -469,7 +546,7 @@ H.toolsStatus = () => {
     rb: rbt.info ? { last: rbt.info.last, locked: rbt.info.lock.locked, tracks: rbt.info.plan.tracks } : null,
   };
 };
-H.toolsRefresh = () => { checkLibrary(); loadTags(); loadRb(); loadStream(); };
+H.toolsRefresh = () => { checkLibrary(); loadTags(); loadRb(); loadStream(); loadLoud(); loadHealth(); };
 function keysHTML() {  // rendered once per open, so polling never wipes what's being typed
   return `<details><summary>${H.t('tools.keys')} · Discogs <span id="kDiscogsSt"></span> · Last.fm <span id="kLastfmSt"></span></summary>
     <label class="field"><span>Discogs</span><input id="kDiscogs" type="password" autocomplete="off" spellcheck="false" placeholder="${H.esc(H.t('set.keyPh'))}"><small>${H.t('set.discogsHow')}</small></label>
@@ -498,7 +575,7 @@ toolsBtn.onclick = () => {
   m.id = 'toolsPanel'; m.className = 'menu';
   m.innerHTML = `<div class="mhead">${H.t('tools')}</div><div id="tParts"></div>`;
   document.body.appendChild(m);
-  const unmount = H.toolsMount(m.querySelector('#tParts'), ['lib', 'stream', 'tags', 'rb']);
+  const unmount = H.toolsMount(m.querySelector('#tParts'), ['lib', 'stream', 'tags', 'loud', 'rb', 'rbh']);
   const r = toolsBtn.getBoundingClientRect();
   m.style.left = Math.max(8, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 8)) + 'px'; m.style.top = r.bottom + 6 + 'px';
   const outside = e => { if (!m.contains(e.target) && !toolsBtn.contains(e.target)) m.close(); };
@@ -511,6 +588,8 @@ toolsBtn.onclick = () => {
 // Buttons in the tools sections, wherever they're shown (root: the popup or a mounted section).
 async function toolAct(e, root) {
   {
+    const ti = e.target.closest('[data-ti]');
+    if (ti) { H.trackInfo(+ti.dataset.ti); return; }
     const b = e.target.closest('[data-tool]'); if (!b) return;
     const a = b.dataset.tool;
     try {
@@ -558,11 +637,31 @@ async function toolAct(e, root) {
       }
       if (a === 'rb-lock' || a === 'rb-unlock' || a === 'rb-unlock-once') {
         if (a === 'rb-unlock' && !confirm(H.t('rbl.unlockQ'))) return;
-        rbt.info.lock = { ...rbt.info.lock, ...(await H.api('/api/rekordbox/lock', 'POST', { locked: a === 'rb-lock', once: a === 'rb-unlock-once' })) };
+        const lk = await H.api('/api/rekordbox/lock', 'POST', { locked: a === 'rb-lock', once: a === 'rb-unlock-once' });
+        if (rbt.info) rbt.info.lock = { ...rbt.info.lock, ...lk };
+        if (rh.info && rh.info.lock) rh.info.lock = { ...rh.info.lock, ...lk };
         rbt.msg = ''; renderTools();
       }
+      if (a === 'ld-start') { ld.msg = ''; ld.info.job = await H.api('/api/loudness/run', 'POST'); renderTools(); schedule(); }
+      if (a === 'ld-stop') { ld.info.job = await H.api('/api/loudness/run', 'DELETE'); renderTools(); }
+      if (a === 'ld-pl') {
+        b.disabled = true;
+        const r = await H.api(`/api/loudness/outliers?which=${b.dataset.which}`);
+        const idxs = r.ids.map(id => H.data.byId[id]).filter(i => i != null);
+        await H.createPlaylist(r.name, idxs);
+        ld.msg = H.t('ld.plMade', { n: nf(idxs.length), name: r.name }); renderTools();
+      }
+      if (a === 'rh-check') { b.disabled = true; rh.msg = ''; await loadHealth(true); }
+      if (a === 'rh-fix') {
+        if (!confirm(H.t('rh.fixQ'))) return;
+        b.disabled = true; b.textContent = '…'; rh.msg = '';
+        const r = await H.api('/api/rekordbox/health/fix', 'POST', {});
+        rh.err = false;
+        rh.msg = r.noop ? H.t('rbl.noop') : r.unchanged ? H.t('rh.nothing') : H.t('rh.done', { r: nf(r.relocated), m: nf(r.merged), d: nf(r.duplicates_collected), p: nf(r.playlist_entries_moved), b: r.backup });
+        await loadHealth(); loadRb();
+      }
       if (a === 'reload') location.reload();
-    } catch (err) { H.toast(err.message); b.disabled = false; if (a.startsWith('rb-')) { rbt.msg = /: 423$/.test(err.message) ? H.t('rbt.running') : err.message; rbt.err = true; loadRb(); } }
+    } catch (err) { H.toast(err.message); b.disabled = false; if (a.startsWith('rh-')) { rh.msg = /: 423$/.test(err.message) ? H.t('rbt.running') : err.message; rh.err = true; renderTools(); } if (a.startsWith('rb-')) { rbt.msg = /: 423$/.test(err.message) ? H.t('rbt.running') : err.message; rbt.err = true; loadRb(); } }
   }
 }
 loadTags();

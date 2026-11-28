@@ -501,3 +501,43 @@ details pre, pre.log { max-height: 220px; overflow: auto; margin: 0; padding: 9p
 :root button.danger { color: var(--danger) !important; border-color: color-mix(in srgb, var(--danger) 60%, transparent) !important; }
 :root button.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 20%, transparent) !important; }
 .errmsg { color: var(--danger); }
+
+/* ---------- Track info (core.js H.trackInfo) and the Tools lists (loudness, rekordbox health) ---------- */
+#trackInfo { width: min(680px, calc(100vw - 24px)); padding: 0; overflow: hidden; display: none; }
+#trackInfo[open] { display: flex; flex-direction: column; }
+#trackInfo .ti-head { display: flex; gap: 12px; align-items: flex-start; padding: 16px 18px 10px; border-bottom: 1px solid var(--line); }
+#trackInfo .ti-head > div { flex: 1; min-width: 0; }
+#trackInfo .ti-head h2 { margin: 0 0 2px; font-size: 17px; overflow-wrap: anywhere; }
+#trackInfo .ti-x { flex: none; font-size: 18px; line-height: 1; padding: 4px 10px; }
+#trackInfo .ti-body { overflow: auto; padding: 4px 18px 18px; min-height: 0; }
+#trackInfo h4 { margin: 16px 0 6px; font-size: 11px; font-weight: 500; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; }
+.ti-meta { margin-top: 10px; }
+.ti-row { display: flex; gap: 10px; align-items: baseline; margin: 4px 0; }
+.ti-row > span:last-child { min-width: 0; display: flex; flex-wrap: wrap; }
+#trackInfo .chip { white-space: normal; overflow-wrap: break-word; max-width: 100%; }
+.ti-k { flex: none; width: 92px; color: var(--muted); font-size: 12px; }
+.ti-src { padding: 9px 11px; margin: 0 0 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: rgb(var(--tint) / .02); }
+.ti-src.off { opacity: .55; }
+.ti-sh { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; flex-wrap: wrap; }
+.ti-sh .grow, .ti-rel .grow { flex: 1; min-width: 0; }
+.ti-rel { display: flex; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line-soft); overflow-wrap: anywhere; }
+.ti-rel:first-of-type { border-top: 0; }
+.ti-rel img, .ti-noimg { width: 52px; height: 52px; flex: none; object-fit: cover; border-radius: 4px; background: rgb(var(--tint) / .05); }
+.ti-scroll { overflow-x: auto; }
+table.ti-ev { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+table.ti-ev th { text-align: left; font-weight: 500; color: var(--muted); padding: 4px 6px; white-space: nowrap; }
+table.ti-ev td { padding: 3px 6px; border-top: 1px solid var(--line-soft); white-space: nowrap; }
+.ti-bar { display: inline-block; width: 34px; height: 5px; margin-right: 5px; vertical-align: middle; border-radius: 3px;
+  background: linear-gradient(90deg, var(--cyan) var(--w), rgb(var(--tint) / .08) var(--w)); }
+.tlist { max-height: 260px; overflow: auto; margin: 6px 0; border: 1px solid var(--line-soft); border-radius: var(--radius-sm); }
+.tlist .trow { display: flex; gap: 8px; align-items: baseline; padding: 5px 8px; font-size: 12px; border-top: 1px solid var(--line-soft); cursor: pointer; }
+.tlist .trow:first-child { border-top: 0; }
+.tlist .trow:hover { background: rgb(var(--tint) / .05); }
+.tlist .trow .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tlist .trow b { flex: none; font-variant-numeric: tabular-nums; }
+.tlist .trow.static { cursor: default; display: block; }
+.tlist .path { display: block; color: var(--faint); font-size: 11px; overflow-wrap: anywhere; }
+.hist { display: flex; align-items: flex-end; gap: 2px; height: 46px; margin: 8px 0 2px; }
+.hist span { flex: 1; min-width: 3px; background: var(--cyan); opacity: .7; border-radius: 2px 2px 0 0; }
+.hist span.mid { background: var(--yellow); opacity: 1; }
+.hist-ax { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--faint); }

@@ -182,6 +182,7 @@ def _after_update() -> None:
 job = Job(on_done=_after_update)
 stream_job = Job(on_done=lambda: None, args=("transcode",), first_stage="stream")  # Tools › Phone streaming
 tag_job = Job(on_done=lambda: lib.reload(), args=("tags", "update"), first_stage="discogs")  # Tools › Tags
+loud_job = Job(on_done=lambda: None, args=("loudness",), first_stage="loudness")  # Tools › Loudness
 prefetch = Prefetch()
 
 
@@ -633,7 +634,61 @@ def tags_why(i: int):
                      for c, gs in lib.category_tags().items()}
     p, _ = _mytag_plan()  # what a rekordbox sync sends for this track
     out["rekordbox"] = {c: [[label(g), how] for g, how in got] for c, got in p.get(lib.ids[i], {}).items()}
+    from . import loudness
+
+    out["loudness"] = loudness.track(lib.con, lib.ids[i])
     return out
+
+
+@app.post("/api/tags/source")
+def tags_source(i: int = Body(...), source: str = Body(...), rejected: bool = Body(...)):
+    """Track info › "Wrong match": ignore what Discogs or Last.fm said about this track (or take that back), re-resolve."""
+    from . import known
+
+    if not 0 <= i < len(lib.ids) or source not in ("discogs", "lastfm"):
+        raise HTTPException(404)
+    with lib.lock:
+        try:
+            known.set_rejected(lib.con, lib.ids[i], source, rejected)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+    known.resolve(log=lambda *_: None)
+    lib.reload()
+    return tags_why(i)
+
+
+# ---- Loudness (loudness.py): measured from the files, which are only read ----
+@app.get("/api/loudness")
+def loudness_info():
+    from . import loudness
+
+    return loudness.info(lib.con) | {"job": loud_job.state()}
+
+
+@app.post("/api/loudness/run")
+def loudness_run():
+    loud_job.start()
+    return loud_job.state()
+
+
+@app.delete("/api/loudness/run")
+def loudness_stop():
+    loud_job.stop()
+    return loud_job.state()
+
+
+@app.get("/api/loudness/outliers")
+def loudness_outliers(which: str):
+    """Every quiet (or loud) outlier and a playlist name for them (Tools › Loudness › Make a playlist)."""
+    from . import loudness
+
+    if which not in ("quiet", "loud"):
+        raise HTTPException(400)
+    ref = loudness.reference(lib.con)
+    word = "Quiet" if which == "quiet" else "Loud"
+    sign = "−" if which == "quiet" else "+"
+    return {"ids": [i for i in loudness.outlier_ids(lib.con, which) if i in lib.idx],
+            "name": f"{word}: {sign}{loudness.OUTLIER_DB:g} dB or more from {ref} LUFS"}
 
 
 @app.post("/api/likes")
@@ -853,6 +908,48 @@ def rekordbox_tags_restore(stamp: str = Body(..., embed=True)):
         raise HTTPException(404, str(e))
     except RuntimeError as e:
         raise HTTPException(423, str(e))
+
+
+_health: dict = {}
+
+
+def _health_files() -> list[tuple[str, float | None]]:
+    return [(r["path"], r["duration"]) for r in lib.rows.values() if not r["missing"]]
+
+
+@app.get("/api/rekordbox/health")
+def rekordbox_health(refresh: bool = False):
+    """Tools › rekordbox › Library health: missing files with their likely new location, duplicates, and Summit
+    tracks rekordbox doesn't have. Read from a copy of rekordbox's library; kept until the next check."""
+    from . import rbguard, rbhealth
+
+    global _health
+    if refresh or not _health:
+        with lib.lock:
+            files = _health_files()
+            summit = [{"id": i, **{k: lib.rows[i][k] for k in ("path", "artist", "title")}} for i in lib.ids]
+        try:
+            _health = rbhealth.scan(files, summit) | {"error": None}
+        except Exception as e:
+            _health = {"error": str(e), "at": time.time()}
+    for t in _health.get("not_in_rb_list", []):
+        t["i"] = lib.idx.get(t["id"])
+    return _health | {"running": rbguard.running(), "lock": rbguard.status()}
+
+
+@app.post("/api/rekordbox/health/fix")
+def rekordbox_health_fix(ids: list[str] | None = Body(None, embed=True)):
+    from . import rbhealth
+
+    with lib.lock:
+        files = _health_files()
+    try:
+        res = rbhealth.fix(files, ids)
+    except RuntimeError as e:  # rekordbox is open
+        raise HTTPException(423, str(e))
+    if not res.get("noop"):
+        rekordbox_health(refresh=True)
+    return res
 
 
 @app.post("/api/rekordbox/import")

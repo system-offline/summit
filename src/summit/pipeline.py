@@ -36,6 +36,10 @@ def update(log=print) -> None:
     else:
         log("the map is already up to date")
     tags(limit=TAG_LOOKUPS_PER_UPDATE, log=log)
+    from .loudness import run as loudness
+
+    log("== loudness")
+    loudness(db.connect(), log=log)  # new tracks only: about a second each
     log("== done")
 
 
@@ -69,7 +73,7 @@ def notify_server() -> None:
 
 # Progress lines the steps print: "  scanned 500/3900", "  96/400 · 2.1 tracks/s …", and "analyze: 400 tracks · …" (the total).
 PROGRESS = re.compile(r"^\s+(?:scanned )?(\d+)/(\d+)")
-TOTAL = re.compile(r"^(?:analyze|transcode): (\d+) tracks")
+TOTAL = re.compile(r"^(?:analyze|transcode|loudness): (\d+) tracks")
 
 
 class Job:

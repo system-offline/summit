@@ -89,7 +89,7 @@ def year_of(file_year: int | None, discogs: dict | None, remix: bool) -> int | N
     """Release year: the earliest of the file's year and Discogs' exact matches (a DJ-pool edit of an old song keeps
     the song's year). A remix is its own release, so Discogs (which searched for the remix) wins over the file."""
     dy = []
-    if discogs and discogs.get("match") == "exact":
+    if discogs and discogs.get("match") == "exact" and not discogs.get("rejected"):
         dy = [int(r["year"]) for r in discogs.get("results", []) if str(r.get("year") or "").isdigit() and 1920 <= int(r["year"]) <= 2049]
     if remix and dy:
         return min(dy)
@@ -170,7 +170,10 @@ def _discogs_search(token: str, **params) -> list[dict]:
     _discogs_pace.wait()
     q = urllib.parse.urlencode({"type": "release", "per_page": 5, **params})
     r = _get(f"https://api.discogs.com/database/search?{q}", {"Authorization": f"Discogs token={token}"})
-    return [{"title": x.get("title"), "year": x.get("year"), "genre": x.get("genre") or [], "style": x.get("style") or []}
+    return [{"id": x.get("id"), "master_id": x.get("master_id") or None, "title": x.get("title"), "year": x.get("year"),
+             "genre": x.get("genre") or [], "style": x.get("style") or [], "label": (x.get("label") or [])[:3],
+             "catno": x.get("catno"), "format": list(dict.fromkeys(x.get("format") or []))[:5], "country": x.get("country"),
+             "thumb": x.get("thumb") or None}
             for x in (r or {}).get("results", [])]
 
 
@@ -225,7 +228,13 @@ def load_keys() -> dict:
         return {}
 
 
-def fetch(sources: list[str], limit: int | None = None, log=print) -> None:
+DETAILS_SQL = ("SELECT e.track_id FROM ext_meta e JOIN tracks t ON t.id=e.track_id AND t.missing=0 WHERE e.source='discogs' "
+               "AND json_array_length(e.data, '$.results') > 0 AND json_extract(e.data, '$.results[0].id') IS NULL")
+
+
+def fetch(sources: list[str], limit: int | None = None, log=print, details: bool = True) -> None:
+    """Look up tracks not looked up yet. `details`: also redo Discogs lookups stored before Summit kept the release
+    (id, label, catalogue number, format), keeping a "wrong match" mark."""
     con = db.connect()
     keys = load_keys()
     lookups = {"discogs": discogs_lookup, "lastfm": lastfm_lookup}
@@ -235,6 +244,9 @@ def fetch(sources: list[str], limit: int | None = None, log=print) -> None:
             continue
         done = {r[0] for r in con.execute("SELECT track_id FROM ext_meta WHERE source=?", (src,))}
         todo = [r for r in con.execute("SELECT id, artist, title FROM tracks WHERE missing=0 ORDER BY id") if r["id"] not in done]
+        if src == "discogs" and details:
+            old = {r[0] for r in con.execute(DETAILS_SQL)}
+            todo += [r for r in con.execute("SELECT id, artist, title FROM tracks WHERE missing=0 ORDER BY id") if r["id"] in old]
         todo = todo[:limit] if limit else todo
         log(f"{src}: {len(todo)} tracks to look up")
         found, t0 = 0, time.time()
@@ -243,6 +255,9 @@ def fetch(sources: list[str], limit: int | None = None, log=print) -> None:
             data = {"match": None, "skipped": "no artist/title"} if not _usable(artist, title) else \
                 lookups[src](keys[src], artist, title, remix) | {"query": [artist, title, remix]}
             found += data["match"] is not None
+            prev = con.execute("SELECT data FROM ext_meta WHERE track_id=? AND source=?", (r["id"], src)).fetchone()
+            if prev and json.loads(prev[0]).get("rejected"):
+                data["rejected"] = True  # your "wrong match" stands
             con.execute("INSERT OR REPLACE INTO ext_meta VALUES (?,?,?,?)", (r["id"], src, json.dumps(data), db.now()))
             con.commit()  # at once: an open write transaction would block the app's writes between slow lookups
             if n % 25 == 0 or n == len(todo):
@@ -281,7 +296,7 @@ def _genre_name_map() -> dict:
 
 
 def discogs_evidence(data: dict) -> dict:
-    if not data or not data.get("results"):
+    if not data or not data.get("results") or data.get("rejected"):
         return {}
     ev = defaultdict(float)
     for rank, res in enumerate(data["results"]):
@@ -298,7 +313,7 @@ def discogs_evidence(data: dict) -> dict:
 
 def lastfm_evidence(data: dict, names: dict) -> tuple[dict, dict]:
     """(genre evidence, mood evidence) from Last.fm tags. Artist-level tags give genre only, at half weight."""
-    if not data or not data.get("tags"):
+    if not data or not data.get("tags") or data.get("rejected"):
         return {}, {}
     genre, mood = defaultdict(float), defaultdict(float)
     for t in data["tags"]:
@@ -492,7 +507,10 @@ def info(con) -> dict:
         rows = dict(con.execute("SELECT COALESCE(json_extract(e.data, '$.match'), 'none'), COUNT(*) FROM ext_meta e "
                                 "JOIN tracks t ON t.id=e.track_id AND t.missing=0 WHERE e.source=? GROUP BY 1", (src,)).fetchall())
         done = sum(rows.values())
-        lookups[src] = {"key": bool(keys.get(src)), "done": done, "pending": total - done, "matches": rows}
+        rejected = q("SELECT COUNT(*) FROM ext_meta e JOIN tracks t ON t.id=e.track_id AND t.missing=0 WHERE e.source=? "
+                     "AND json_extract(e.data, '$.rejected')", src)
+        lookups[src] = {"key": bool(keys.get(src)), "done": done, "pending": total - done, "matches": rows, "rejected": rejected}
+    lookups["discogs"]["details_pending"] = len(con.execute(DETAILS_SQL).fetchall())
     axes = {}
     for cat in AXES:
         rows = con.execute("SELECT tt.source, COUNT(DISTINCT tt.track_id) FROM track_tags tt JOIN tags g ON g.id=tt.tag_id "
@@ -505,7 +523,7 @@ def explain(con, track_id: str) -> dict:
     """Everything behind a track's tags: what each source said, what that mapped to, and the marks."""
     from .analyze import style_names
 
-    r = con.execute("SELECT artist, title, genre FROM tracks WHERE id=?", (track_id,)).fetchone()
+    r = con.execute("SELECT artist, title, genre, album, year, format, path FROM tracks WHERE id=?", (track_id,)).fetchone()
     ext = {s: json.loads(d) for s, d in con.execute("SELECT source, data FROM ext_meta WHERE track_id=?", (track_id,))}
     v = con.execute("SELECT vec FROM vectors WHERE track_id=? AND kind='styles'", (track_id,)).fetchone()
     names = style_names()
@@ -524,9 +542,26 @@ def explain(con, track_id: str) -> dict:
     artist, title, remix = clean(r["artist"], r["title"])
     fg = (r["genre"] or "").strip()
     return {
+        "track": {"artist": r["artist"], "title": r["title"], "album": r["album"], "year": r["year"] or None,
+                  "format": r["format"], "file": r["path"].rsplit("/", 1)[-1]},
         "query": {"artist": artist, "title": title, "remix": remix},
         "file": {"genre": fg, "maps": FILE_GENRE_MAP.get(fg.lower(), "unmapped") if fg else None},
         "discogs": ext.get("discogs"), "lastfm": ext.get("lastfm"),
         "audio": [[names[j].replace("---", " › "), round(float(styles[j]), 2)] for j in np.argsort(-styles)[:6]] if styles is not None else [],
         "evidence": dict(evidence), "marks": marks,
     }
+
+
+def set_rejected(con, track_id: str, source: str, rejected: bool) -> dict:
+    """Mark a source's match for a track as wrong (its evidence is then ignored), or take the mark back."""
+    r = con.execute("SELECT data FROM ext_meta WHERE track_id=? AND source=?", (track_id, source)).fetchone()
+    if not r:
+        raise KeyError(f"{source} has no lookup for this track")
+    data = json.loads(r[0])
+    if rejected:
+        data["rejected"] = True
+    else:
+        data.pop("rejected", None)
+    con.execute("UPDATE ext_meta SET data=? WHERE track_id=? AND source=?", (json.dumps(data), track_id, source))
+    con.commit()
+    return data

@@ -1,3 +1,17 @@
+SOURCES · LOUDNESS · REKORDBOX HEALTH (2026-11-28):
+  - Track info & sources (right-click a song; core.js H.trackInfo, /api/tags/why): what the file, Discogs, Last.fm and the
+    audio model said, how they add up, what My Tags gets, loudness. "Wrong match" (/api/tags/source) sets ext_meta
+    data.rejected, so that source's evidence is ignored; resolve re-runs (0.6 s). Discogs lookups now keep the release
+    (id, label, catno, format, country, thumb); `tags update` re-fetches older rows without an id (known.DETAILS_SQL).
+  - Loudness (loudness.py, Tools › Loudness, `summit loudness`, part of `summit update`): ffmpeg ebur128 from the
+    original files (read only) → LUFS / true peak / LRA; outliers ±3 dB from the library median, playlist of them.
+    Why: rekordbox Auto Gain isn't applied by standalone players reading a USB export (XDJ-AZ), as far as we found.
+  - rekordbox library health (rbhealth.py, Tools › rekordbox library health): missing files matched by name (Music.app
+    drops track numbers / "Artist - ") and length; one guarded write relocates, merges into an existing entry for the
+    same file (its playlists move over), and collects extras into the "Duplicates – remove" playlist. Never deletes.
+    tests/test_rbhealth.py breaks a scratch copy and checks the fix. Background: on 2026-11-11 Music.app's "Keep Music
+    Media folder organized" renamed ~60 files when artists were edited; 44 were fixed by hand that day.
+
 ICE WIRE + PHONE STREAMING (2026-11-24): the only look is Ice Wire (desktop shared.css end, phone Theme.kt Looks.IceWire);
   the look switcher and the other looks are gone. Streaming: every track has 128k (low) and 256k/original (high) copies
   made ahead by `summit transcode` (the server runs it at start and after each update; Tools › Phone streaming shows it,

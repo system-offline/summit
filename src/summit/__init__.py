@@ -46,6 +46,7 @@ def main() -> None:
     sv = sub.add_parser("service")
     sv.add_argument("action", choices=["install", "uninstall", "restart"])
     sub.add_parser("transcode")
+    sub.add_parser("loudness", help="measure loudness (LUFS / true peak) of tracks not measured yet; files are only read")
     sub.add_parser("export")
     rb = sub.add_parser("rekordbox")
     rb.add_argument("action", choices=["import", "status", "lock"], help="lock: stop Summit changing rekordbox (unlock from the app)")
@@ -106,6 +107,11 @@ def main() -> None:
         from .media import transcode_all
 
         transcode_all(db.connect())
+    elif args.cmd == "loudness":
+        from . import db
+        from .loudness import run
+
+        run(db.connect())
     elif args.cmd == "bundle":
         from .bundle import bundle
 
