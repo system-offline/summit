@@ -19,7 +19,9 @@ DEFAULT_PATH = Path.home() / "Documents/rekordbox.xml"
 
 
 def norm(path: str) -> str:
-    return unicodedata.normalize("NFC", path)
+    """A path as a matching key: NFC, and case-folded, since the Mac's disk ignores case. Music.app recapitalises
+    folders (deadmau5 → Deadmau5) while rekordbox keeps the old spelling, which still opens the same file."""
+    return unicodedata.normalize("NFC", path).casefold()
 
 
 def path_of(location: str) -> str:

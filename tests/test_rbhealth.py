@@ -112,3 +112,13 @@ def test_name_keys():
     assert k("Bulletproof.mp3") & k("01 Bulletproof.mp3")
     assert k("Lavender Haze.mp3") & k("Lavender Haze 1.mp3")
     assert not (k("Bubble Up.mp3") & k("Bubble Up.wav"))
+
+
+def test_paths_match_ignoring_case():
+    """Music.app recapitalises folders (deadmau5 → Deadmau5); rekordbox keeps the old spelling of the same file."""
+    from summit import rbsync, rekordbox
+
+    a, b = "/Users/x/Music/deadmau5/01 Arguru.m4a", "/Users/x/Music/Deadmau5/01 Arguru.m4a"
+    assert rbhealth._same(a) == rbhealth._same(b)
+    assert rekordbox.norm(a) == rekordbox.norm(b) == rbsync.norm(b)
+    assert rekordbox.norm("/x/Beyoncé.mp3") == rekordbox.norm("/x/Beyoncé.mp3")  # NFD vs NFC

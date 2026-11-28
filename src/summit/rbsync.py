@@ -82,7 +82,8 @@ def summary(p: dict, paths: dict[str, str], matched: set[str] | None) -> dict:
 
 # ---- rekordbox (through rbguard) ----
 def norm(path: str) -> str:
-    return unicodedata.normalize("NFC", path)
+    """A path as a matching key: NFC and case-folded (the Mac's disk ignores case; see rekordbox.norm)."""
+    return unicodedata.normalize("NFC", path).casefold()
 
 
 def current() -> dict:

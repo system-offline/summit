@@ -25,6 +25,11 @@ def _nfc(s: str) -> str:
     return unicodedata.normalize("NFC", s or "")
 
 
+def _same(path: str) -> str:
+    """Two paths to one file compare equal: the Mac's disk ignores case (Music.app recapitalises folders)."""
+    return _nfc(path).casefold()
+
+
 def _key(name: str) -> tuple[str, str]:
     """A file name with the parts Music.app changes stripped: a leading track number, a trailing " 1"."""
     base, ext = os.path.splitext(_nfc(name).lower())
@@ -58,7 +63,7 @@ class Index:
 
     def candidates(self, old: str, length: float | None) -> list[str]:
         name = _nfc(old).rsplit("/", 1)[-1]
-        found = self.exact.get(name.lower(), set()) - {_nfc(old)}
+        found = {p for p in self.exact.get(name.lower(), set()) if _same(p) != _same(old)}
         if not found:
             found = set().union(*(self.loose.get(k, set()) for k in _keys(name)))
         found = {p for p in found if os.path.exists(p)}
@@ -97,7 +102,7 @@ def _analyze(db, index: Index) -> dict:
     by_path = defaultdict(list)
     for c in contents:
         if _local(c.FolderPath):
-            by_path[_nfc(c.FolderPath)].append(c)
+            by_path[_same(c.FolderPath)].append(c)
     missing, claimed = [], set()
     for c in contents:
         if not _local(c.FolderPath) or os.path.exists(c.FolderPath):
@@ -108,11 +113,11 @@ def _analyze(db, index: Index) -> dict:
             row["reason"] = "not found in the Music library"
         else:
             new = cands[0]
-            others = [o for o in by_path.get(new, []) if str(o.ID) != str(c.ID)]
-            if new in claimed:
+            others = [o for o in by_path.get(_same(new), []) if str(o.ID) != str(c.ID)]
+            if _same(new) in claimed:
                 row["reason"] = "another missing entry matches the same file"
             else:
-                claimed.add(new)
+                claimed.add(_same(new))
                 row |= {"new": new, "action": "merge" if others else "relocate",
                         "reason": ("rekordbox already has an entry for this file: it joins this one" if others else "moved or renamed")
                         + (f" · {len(cands)} possible files, closest picked" if len(cands) > 1 else "")}
@@ -120,10 +125,10 @@ def _analyze(db, index: Index) -> dict:
                     row["other"] = info(others[0])
         missing.append(row)
     dups = []
-    for path, group in by_path.items():
-        if len(group) > 1 and os.path.exists(path):
+    for group in by_path.values():
+        if len(group) > 1 and os.path.exists(group[0].FolderPath):
             g = keeper_first(group)
-            dups.append({"path": path, "keep": info(g[0]), "extra": [info(c) for c in g[1:]],
+            dups.append({"path": g[0].FolderPath, "keep": info(g[0]), "extra": [info(c) for c in g[1:]],
                          "warn": "every entry for this file is in the duplicates playlist: keep one" if str(g[0].ID) in in_dup else None})
     return {"total": len(contents), "streaming": sum(1 for c in contents if c.FolderPath and not _local(c.FolderPath)),
             "missing": missing, "duplicates": dups, "paths": set(by_path), "dup_playlist": len(in_dup)}
@@ -134,7 +139,7 @@ def scan(files: list[tuple[str, float | None]], summit_tracks: list[dict]) -> di
     with rbguard.snapshot() as db:
         res = _analyze(db, Index(files))
     paths = res.pop("paths")
-    absent = [t for t in summit_tracks if _nfc(t["path"]) not in paths]
+    absent = [t for t in summit_tracks if _same(t["path"]) not in paths]
     res["not_in_rb"] = len(absent)
     res["not_in_rb_list"] = [{k: t[k] for k in ("id", "artist", "title")} for t in absent[:300]]
     res["fixable"] = sum(1 for m in res["missing"] if m["action"]) + sum(1 for d in res["duplicates"] for e in d["extra"] if not e["in_dup_playlist"])
