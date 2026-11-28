@@ -122,7 +122,7 @@ def migrate(con: sqlite3.Connection) -> None:
             con.execute(f"ALTER TABLE {table} ADD COLUMN family INTEGER")
             con.commit()
     # Tag taxonomy (taxonomy.py): genres sit in a family. Known data: raw lookups per source (kept so the maps can
-    # change without refetching), and the evidence they give for each tag (file | discogs | lastfm | rule).
+    # change without refetching), and the evidence they give for each tag (file | discogs | lastfm | musicbrainz | rule).
     if "parent" not in {r[1] for r in con.execute("PRAGMA table_info(tags)")}:
         con.execute("ALTER TABLE tags ADD COLUMN parent TEXT")
         con.commit()
@@ -133,6 +133,14 @@ def migrate(con: sqlite3.Connection) -> None:
     # Release year from the file's tags (Era); NULL = not read yet, 0 = the file has none.
     if "year" not in {r[1] for r in con.execute("PRAGMA table_info(tracks)")}:
         con.execute("ALTER TABLE tracks ADD COLUMN year INTEGER")
+        con.commit()
+    # ISRC from the file's tags (musicbrainz.py); NULL = not read yet, '' = the file has none. mb_cache: MusicBrainz
+    # recordings, works and artists shared by several tracks.
+    if "isrc" not in {r[1] for r in con.execute("PRAGMA table_info(tracks)")}:
+        con.execute("ALTER TABLE tracks ADD COLUMN isrc TEXT")
+        con.commit()
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='mb_cache'").fetchone():
+        con.execute("CREATE TABLE mb_cache (kind TEXT, id TEXT, data TEXT, at REAL, PRIMARY KEY (kind, id))")
         con.commit()
 
 

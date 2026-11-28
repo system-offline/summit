@@ -1,4 +1,4 @@
-"""Known data → tags. `summit tags fetch` looks tracks up on Discogs and Last.fm (resumable, rate-limited, raw replies
+"""Known data → tags. `summit tags fetch` looks tracks up on MusicBrainz (musicbrainz.py), Discogs and Last.fm (resumable, rate-limited, raw replies
 kept in ext_meta); `summit tags resolve` turns file genres, those replies and the audio model's styles into evidence
 and confirms what's well supported.
 
@@ -16,13 +16,14 @@ from collections import defaultdict
 
 import numpy as np
 
-from . import db
+from . import db, musicbrainz
 from .config import KEYS_FILE
 from .taxonomy import (AXES, FAMILY, FILE_GENRE_MAP, GENRE_BEAT, GENRE_FEEL, GENRES, LASTFM_GENRE_EXTRA, LASTFM_MOOD,
                        STYLE_MAP)
 
 UA = "Summit/0.1 (local music library tagger)"
-KNOWN = ("file", "discogs", "lastfm")  # independent sources; the audio model only breaks ties
+SOURCES = ("musicbrainz", "discogs", "lastfm")  # looked up, in this order
+KNOWN = ("file", *SOURCES)  # independent sources; the audio model only breaks ties
 ORIGINAL_WEIGHT = 0.3  # a remix found only as its original: the original's genre is weak evidence
 
 # ---------------------------------------------------------------- titles
@@ -85,14 +86,18 @@ _POOL_WORDS = {"uk", "us", "censored", "edited", "dj", "pool", "short", "new", "
 ERAS = ((1980, "pre-80s"), (1990, "80s"), (2000, "90s"), (2010, "2000s"), (2020, "2010s"), (9999, "2020s"))
 
 
-def year_of(file_year: int | None, discogs: dict | None, remix: bool) -> int | None:
-    """Release year: the earliest of the file's year and Discogs' exact matches (a DJ-pool edit of an old song keeps
-    the song's year). A remix is its own release, so Discogs (which searched for the remix) wins over the file."""
+def year_of(file_year: int | None, discogs: dict | None, remix: bool, mb: dict | None = None) -> int | None:
+    """Release year: the earliest of the file's year, MusicBrainz's first release and Discogs' exact matches (a DJ-pool edit of an old song keeps
+    the song's year). A remix is its own release, so MusicBrainz and Discogs (which searched for the remix) win over the file."""
     dy = []
     if discogs and discogs.get("match") == "exact" and not discogs.get("rejected"):
         dy = [int(r["year"]) for r in discogs.get("results", []) if str(r.get("year") or "").isdigit() and 1920 <= int(r["year"]) <= 2049]
+    my = musicbrainz.year(mb, remix)
+    if remix and my:
+        return my
     if remix and dy:
         return min(dy)
+    dy += [my] if my else []
     ys = dy + ([file_year] if file_year else [])
     return min(ys) if ys else None
 
@@ -241,6 +246,9 @@ def fetch(sources: list[str], limit: int | None = None, log=print, details: bool
     for src in sources:
         if not keys.get(src):
             log(f'{src}: no "{src}" key in {KEYS_FILE}, skipped')
+            continue
+        if src == "musicbrainz":
+            musicbrainz.fetch(con, keys[src], limit=limit, log=log)
             continue
         done = {r[0] for r in con.execute("SELECT track_id FROM ext_meta WHERE source=?", (src,))}
         todo = [r for r in con.execute("SELECT id, artist, title FROM tracks WHERE missing=0 ORDER BY id") if r["id"] not in done]
@@ -399,7 +407,8 @@ def resolve(log=print) -> dict:
     for r in con.execute("SELECT id, genre, artist, title, year FROM tracks WHERE missing=0").fetchall():
         tid = r["id"]
         # Facts, not judgements: era from the release year, edit type from the title. Confirmed unless you said otherwise.
-        era = era_of(year_of(r["year"], ext[tid].get("discogs"), clean(r["artist"], r["title"])[2] is not None))
+        mb = ext[tid].get("musicbrainz")
+        era = era_of(year_of(r["year"], ext[tid].get("discogs"), clean(r["artist"], r["title"])[2] is not None, mb))
         for cat, got in (("Era", [era] if era else []), ("Edit", edits_of(r["title"]))):
             for t in got:
                 evidence.append((tid, tags[t][0], "rule", 1.0))
@@ -409,7 +418,18 @@ def resolve(log=print) -> dict:
         audio = audio_genres(styles[tid], snames) if tid in styles else {}
         file_ev = _expand(FILE_GENRE_MAP.get((r["genre"] or "").strip().lower()))
         lf_genre, lf_mood = lastfm_evidence(ext[tid].get("lastfm"), names)
-        known = {"file": file_ev, "discogs": discogs_evidence(ext[tid].get("discogs")), "lastfm": lf_genre}
+        # MusicBrainz's singers are facts about that recording (not about an instrumental or a capella cut of it).
+        vocals, lead = musicbrainz.credits(mb)
+        if re.search(r"\b(instrumental|acap+ella)\b", r["title"] or "", re.I):
+            vocals = set()
+        for t in vocals:
+            evidence.append((tid, tags[t][0], "musicbrainz", 1.0))
+            if not blocked(tid, "Vocals", t):
+                confirm.append((tid, tags[t][0], "known"))
+        stats["vocals_confirmed"] += bool(vocals)
+        evidence += [(tid, tags[t][0], "musicbrainz", w) for t, w in lead.items()]
+        known = {"file": file_ev, "discogs": discogs_evidence(ext[tid].get("discogs")), "lastfm": lf_genre,
+                 "musicbrainz": musicbrainz.genre_evidence(mb, names)}
         known = {src: _families_to_genres(ev, audio) for src, ev in known.items()}
         for src, ev in known.items():
             stats[f"has_{src}"] += bool(ev)
@@ -445,7 +465,7 @@ def resolve(log=print) -> dict:
 def status(con) -> str:
     q = lambda s, *a: con.execute(s, a).fetchone()[0]
     lines = []
-    for src in ("discogs", "lastfm"):
+    for src in SOURCES:
         n = q("SELECT COUNT(*) FROM ext_meta WHERE source=?", src)
         m = q("SELECT COUNT(*) FROM ext_meta WHERE source=? AND json_extract(data, '$.match') IS NOT NULL", src)
         lines.append(f"{src}: looked up {n} · matched {m}")
@@ -466,7 +486,7 @@ def save_keys(new: dict) -> dict:
 
     keys, out = load_keys(), {}
     for src, v in new.items():
-        if src not in ("discogs", "lastfm") or v is None:
+        if src not in SOURCES or v is None:
             continue
         v = v.strip()
         if not v:
@@ -483,8 +503,12 @@ def save_keys(new: dict) -> dict:
 
 
 def test_key(src: str, key: str) -> dict:
+    if src == "musicbrainz" and not musicbrainz.valid_contact(key):
+        return {"ok": False, "error": "enter an email address or a web address"}
     try:
-        if src == "discogs":
+        if src == "musicbrainz":
+            musicbrainz.call(key, "artist/056e4f3e-d505-4dad-8ec1-d04f521cbb56")  # Daft Punk
+        elif src == "discogs":
             _discogs_search(key, artist="Daft Punk", track="Digital Love")
         else:
             q = urllib.parse.urlencode({"api_key": key, "format": "json", "method": "artist.gettoptags", "artist": "Daft Punk"})
@@ -493,6 +517,8 @@ def test_key(src: str, key: str) -> dict:
         return {"ok": True}
     except urllib.error.HTTPError as e:
         return {"ok": False, "error": f"HTTP {e.code}" + (" (invalid key)" if e.code in (401, 403) else "")}
+    except musicbrainz.Busy:
+        return {"ok": False, "error": "MusicBrainz is busy, try again in a minute"}
     except OSError as e:
         return {"ok": False, "error": str(e)}
 
@@ -503,7 +529,7 @@ def info(con) -> dict:
     total = q("SELECT COUNT(*) FROM tracks WHERE missing=0")
     keys = load_keys()
     lookups = {}
-    for src in ("discogs", "lastfm"):
+    for src in SOURCES:
         rows = dict(con.execute("SELECT COALESCE(json_extract(e.data, '$.match'), 'none'), COUNT(*) FROM ext_meta e "
                                 "JOIN tracks t ON t.id=e.track_id AND t.missing=0 WHERE e.source=? GROUP BY 1", (src,)).fetchall())
         done = sum(rows.values())
@@ -546,7 +572,7 @@ def explain(con, track_id: str) -> dict:
                   "format": r["format"], "file": r["path"].rsplit("/", 1)[-1]},
         "query": {"artist": artist, "title": title, "remix": remix},
         "file": {"genre": fg, "maps": FILE_GENRE_MAP.get(fg.lower(), "unmapped") if fg else None},
-        "discogs": ext.get("discogs"), "lastfm": ext.get("lastfm"),
+        "discogs": ext.get("discogs"), "lastfm": ext.get("lastfm"), "musicbrainz": ext.get("musicbrainz"),
         "audio": [[names[j].replace("---", " › "), round(float(styles[j]), 2)] for j in np.argsort(-styles)[:6]] if styles is not None else [],
         "evidence": dict(evidence), "marks": marks,
     }

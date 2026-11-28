@@ -46,11 +46,12 @@ def update(log=print) -> None:
 TAG_LOOKUPS_PER_UPDATE = 200  # per source: new tracks; a bigger backlog is Tools › Tags › Look up tags
 
 
-def tags(limit: int | None = None, log=print) -> None:
-    """Known-data tagging: Discogs and Last.fm lookups for tracks not looked up yet, then resolve (known.py)."""
-    from .known import fetch, resolve
+def tags(limit: int | None = None, log=print, sources: list[str] | None = None) -> None:
+    """Known-data tagging: MusicBrainz, Discogs and Last.fm lookups for tracks not looked up yet (or only `sources`),
+    then resolve (known.py)."""
+    from .known import SOURCES, fetch, resolve
 
-    for src in ("discogs", "lastfm"):
+    for src in sources or SOURCES:
         log(f"== {src}")
         fetch([src], limit=limit, log=log)
     log("== resolve")
@@ -88,13 +89,14 @@ class Job:
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
-    def start(self) -> bool:
+    def start(self, *extra: str, first_stage: str | None = None) -> bool:
+        """Run `summit <args> <extra>`; False if it's already running."""
         if self.running:
             return False
         self.lines.clear()
-        self.stage, self.progress, self.code, self.stopped = self.first, None, None, False
+        self.stage, self.progress, self.code, self.stopped = first_stage or self.first, None, None, False
         self.proc = subprocess.Popen(
-            [sys.executable, "-u", "-m", "summit", *self.args], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            [sys.executable, "-u", "-m", "summit", *self.args, *extra], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, start_new_session=True,  # own process group, so stop() also reaches analyze's workers
             env={**os.environ, "SUMMIT_JOB": "1"},
         )

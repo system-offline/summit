@@ -39,5 +39,6 @@ UMAP_NEIGHBORS = 15
 SEED = 42
 
 # Tag taxonomy lives in taxonomy.py. API keys for the known-data lookups (summit tags fetch, Tools › Tags):
-# {"discogs": "<personal access token>", "lastfm": "<api key>"}. data/ is git-ignored.
+# {"discogs": "<personal access token>", "lastfm": "<api key>", "musicbrainz": "<contact email or URL>"}. data/ is
+# git-ignored.
 KEYS_FILE = DATA / "keys.json"

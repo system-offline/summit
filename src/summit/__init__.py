@@ -15,7 +15,7 @@
     summit rekordbox import [PATH]   # read rekordbox's collection export (its track info)
     summit rekordbox status
     summit tags update          # look up every track not looked up yet, then resolve (Tools › Tags runs this)
-    summit tags fetch [--source discogs|lastfm] [--limit N]   # look tracks up (API keys in data/keys.json)
+    summit tags fetch [--source musicbrainz|discogs|lastfm] [--limit N]   # look tracks up (API keys in data/keys.json)
     summit tags resolve         # file genres + lookups + audio styles → evidence and confirmed tags
     summit tags status
     summit status
@@ -53,7 +53,7 @@ def main() -> None:
     rb.add_argument("path", nargs="?")
     tg = sub.add_parser("tags")
     tg.add_argument("action", choices=["update", "fetch", "resolve", "status"])
-    tg.add_argument("--source", choices=["discogs", "lastfm"], action="append")
+    tg.add_argument("--source", choices=["musicbrainz", "discogs", "lastfm"], action="append")
     tg.add_argument("--limit", type=int)
     sub.add_parser("status")
     rl = sub.add_parser("reload", help="reload the open Summit window(s) after UI changes; --server restarts the service first")
@@ -142,10 +142,10 @@ def main() -> None:
         if args.action == "update":
             from .pipeline import tags
 
-            tags(limit=args.limit)
+            tags(limit=args.limit, sources=args.source)
             notify_server()
         elif args.action == "fetch":
-            known.fetch(args.source or ["discogs", "lastfm"], limit=args.limit)
+            known.fetch(args.source or list(known.SOURCES), limit=args.limit)
         elif args.action == "resolve":
             known.resolve()
             notify_server()

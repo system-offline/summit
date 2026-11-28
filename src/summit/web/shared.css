@@ -503,13 +503,13 @@ details pre, pre.log { max-height: 220px; overflow: auto; margin: 0; padding: 9p
 .errmsg { color: var(--danger); }
 
 /* ---------- Track info (core.js H.trackInfo) and the Tools lists (loudness, rekordbox health) ---------- */
-#trackInfo { width: min(680px, calc(100vw - 24px)); padding: 0; overflow: hidden; display: none; }
-#trackInfo[open] { display: flex; flex-direction: column; }
-#trackInfo .ti-head { display: flex; gap: 12px; align-items: flex-start; padding: 16px 18px 10px; border-bottom: 1px solid var(--line); }
-#trackInfo .ti-head > div { flex: 1; min-width: 0; }
-#trackInfo .ti-head h2 { margin: 0 0 2px; font-size: 17px; overflow-wrap: anywhere; }
-#trackInfo .ti-x { flex: none; font-size: 18px; line-height: 1; padding: 4px 10px; }
-#trackInfo .ti-body { overflow: auto; padding: 4px 18px 18px; min-height: 0; }
+#trackInfo, dialog.tidlg { width: min(680px, calc(100vw - 24px)); padding: 0; overflow: hidden; display: none; }
+#trackInfo[open], dialog.tidlg[open] { display: flex; flex-direction: column; }
+#trackInfo .ti-head, .tidlg .ti-head { display: flex; gap: 12px; align-items: flex-start; padding: 16px 18px 10px; border-bottom: 1px solid var(--line); }
+#trackInfo .ti-head > div, .tidlg .ti-head > div { flex: 1; min-width: 0; }
+#trackInfo .ti-head h2, .tidlg .ti-head h2 { margin: 0 0 2px; font-size: 17px; overflow-wrap: anywhere; }
+#trackInfo .ti-x, .tidlg .ti-x { flex: none; font-size: 18px; line-height: 1; padding: 4px 10px; }
+#trackInfo .ti-body, .tidlg .ti-body { overflow: auto; padding: 4px 18px 18px; min-height: 0; }
 #trackInfo h4 { margin: 16px 0 6px; font-size: 11px; font-weight: 500; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; }
 .ti-meta { margin-top: 10px; }
 .ti-row { display: flex; gap: 10px; align-items: baseline; margin: 4px 0; }
@@ -537,6 +537,14 @@ table.ti-ev td { padding: 3px 6px; border-top: 1px solid var(--line-soft); white
 .tlist .trow b { flex: none; font-variant-numeric: tabular-nums; }
 .tlist .trow.static { cursor: default; display: block; }
 .tlist .path { display: block; color: var(--faint); font-size: 11px; overflow-wrap: anywhere; }
+.ver-filter { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 18px 0; }
+.ver-row { padding: 7px 0; border-top: 1px solid var(--line-soft); cursor: pointer; overflow-wrap: anywhere; }
+.ver-row:first-child { border-top: 0; }
+.ver-row:hover { background: rgb(var(--tint) / .05); }
+.ver-row > div { display: flex; gap: 8px; align-items: baseline; }
+.ver-row > div > span { min-width: 0; }
+.ver-row > div + div { padding-left: 14px; }
+.tlist button[data-vplay], .ver-row button[data-vplay] { flex: none; padding: 1px 7px; }
 .hist { display: flex; align-items: flex-end; gap: 2px; height: 46px; margin: 8px 0 2px; }
 .hist span { flex: 1; min-width: 3px; background: var(--cyan); opacity: .7; border-radius: 2px 2px 0 0; }
 .hist span.mid { background: var(--yellow); opacity: 1; }

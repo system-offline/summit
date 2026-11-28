@@ -638,7 +638,7 @@
   };
   document.addEventListener('contextmenu', e => H.trackMenu(e));
 
-  // ---- Track info: where a track's tags came from (file / Discogs / Last.fm / audio), how they add up, what goes to
+  // ---- Track info: where a track's tags came from (file / MusicBrainz / Discogs / Last.fm / audio), its other versions, how they add up, what goes to
   // rekordbox, and its loudness. A dialog in the host window: Esc, a click outside, or × closes it.
   H.trackInfo = async i => {
     const t = H.data.tracks[i]; if (!t) return;
@@ -656,7 +656,7 @@
     try { renderInfo(dlg, i, await api(`/api/tags/why?i=${i}`)); }
     catch (e) { dlg.querySelector('.ti-body').innerHTML = `<p class="hint errmsg">${H.esc(e.message)}</p>`; }
   };
-  const SRC_NAME = { file: 'File tags', discogs: 'Discogs', lastfm: 'Last.fm', audio: 'Audio model', rule: 'Rules' };
+  const SRC_NAME = { file: 'File tags', musicbrainz: 'MusicBrainz', discogs: 'Discogs', lastfm: 'Last.fm', audio: 'Audio model', rule: 'Rules' };
   const db1 = x => (x > 0 ? '+' : x < 0 ? '−' : '±') + Math.abs(x).toFixed(1);
   function renderInfo(dlg, i, d) {
     const E = H.esc, tk = d.track || {}, body = dlg.querySelector('.ti-body');
@@ -669,13 +669,31 @@
       ms.map(m => `<span class="chip${m.status === 'rejected' ? ' sugg' : ''}" title="${E(who(m))}"><i style="--c:${m.status === 'rejected' ? 'var(--faint)' : m.source === 'user' ? 'var(--yellow)' : 'var(--green)'}"></i>${E(m.tag)}<span class="score">${E(who(m))}</span></span>`).join('')}</span></div>`).join('')
       : `<p class="hint">${H.t('ti.noTags')}</p>`;
     // Sources
-    const reject = (src, data) => data && (data.results || data.tags) ? `<button class="small ${data.rejected ? '' : 'ghost'}" data-reject="${src}" data-on="${data.rejected ? 0 : 1}">${H.t(data.rejected ? 'ti.unreject' : 'ti.reject')}</button>` : '';
+    const reject = (src, data) => data && (data.results || data.tags || data.recording || data.original) ? `<button class="small ${data.rejected ? '' : 'ghost'}" data-reject="${src}" data-on="${data.rejected ? 0 : 1}">${H.t(data.rejected ? 'ti.unreject' : 'ti.reject')}</button>` : '';
     const matchTag = data => !data ? `<span class="pill">${H.t('ti.notLooked')}</span>` : data.rejected ? `<span class="pill errmsg">${H.t('ti.wrong')}</span>`
       : `<span class="pill">${H.t('match.' + (data.match || 'none'))}</span>`;
     const q = d.query, asked = data => data && data.query ? `<div class="small muted">${H.t('ti.searched', { q: E(data.query.filter(Boolean).join(' · ')) })}</div>` : '';
     const fileSrc = `<div class="ti-src"><div class="ti-sh"><b>${SRC_NAME.file}</b></div>
       <div class="small">${d.file.genre ? `${H.t('ti.genreTag')} “${E(d.file.genre)}” → ${d.file.maps === 'unmapped' ? `<span class="muted">${H.t('ti.unmapped')}</span>` : d.file.maps == null ? `<span class="muted">${H.t('ti.ignored')}</span>` : E(typeof d.file.maps === 'object' ? Object.keys(d.file.maps).join(', ') : d.file.maps)}` : `<span class="muted">${H.t('ti.noGenreTag')}</span>`}
       ${tk.year ? ` · ${H.t('ti.year')} ${E(tk.year)}` : ''}</div><div class="small muted">${E(tk.file || '')}</div></div>`;
+    // MusicBrainz: the recording, what it was made from, its credits
+    const mb = d.musicbrainz, mbOn = (kind, id, text) => `<a class="small" href="https://musicbrainz.org/${kind}/${encodeURIComponent(id)}" target="_blank" rel="noopener">${text}</a>`;
+    const mbRec = (r, key) => `<div class="ti-rel"><div class="grow"><div><span class="muted small">${H.t(key)}</span> ${E(r.title || '')} <span class="muted">· ${E(r.artist || '')}</span></div>
+        <div class="small muted">${[r.first ? H.t('mb.first', { d: E(key !== 'mb.version' && mb.first && mb.first < r.first ? mb.first : r.first) }) : '', E(r.note || '')].filter(Boolean).join(' · ')}</div>
+        ${r.genres && r.genres.length ? `<div class="small">${r.genres.map(g => E(g[0])).join(' · ')}</div>` : ''}${mbOn('recording', r.id, H.t('mb.open'))}</div></div>`;
+    const mbCred = mb && mb.recording ? mb.recording.people.filter(x => ['vocal', 'instrument', 'remixer', 'producer'].includes(x.type)).slice(0, 10)
+      .map(x => `<span class="chip sugg">${E(x.name)}<span class="score">${E([...x.attrs].join(', ') || x.type)}</span></span>`).join('') : '';
+    const mbArt = mb && mb.match === 'exact' && mb.recording && !mb.recording.genres.length && !mb.recording.groups.length ? (mb.recording.artists[0] || {}).genres : null;
+    const mbSrc = `<div class="ti-src${mb && mb.rejected ? ' off' : ''}"><div class="ti-sh"><b>MusicBrainz</b> ${matchTag(mb)}${mb && mb.how === 'isrc' ? `<span class="pill">ISRC ${E(mb.isrc)}</span>` : ''}<span class="grow"></span>${reject('musicbrainz', mb)}</div>${asked(mb)}
+      ${mb && mb.recording ? mbRec(mb.recording, mb.kind === 'original' ? 'mb.rec' : 'mb.version') : ''}
+      ${mb && mb.songs && mb.songs.length ? mb.songs.map(s => mbRec(s, 'mb.song')).join('') : mb && mb.original ? mbRec(mb.original, 'mb.orig') : ''}
+      ${mbCred ? `<div>${mbCred}</div>` : ''}${mbArt && mbArt.length ? `<p class="hint">${H.t('mb.artistGenres', { g: E(mbArt.slice(0, 5).map(g => g[0]).join(', ')) })}</p>` : ''}
+      ${mb && !mb.recording && !mb.original ? `<p class="hint">${H.t(mb.skipped ? 'mb.skipped' : 'ti.nothing')}</p>` : ''}</div>`;
+    // Versions: in your library, then on MusicBrainz
+    const mine = (d.versions || []).map(v => [v, H.data.byId[v.id]]).filter(([, k]) => k != null);
+    const vMine = mine.length ? `<div class="tlist">${mine.map(([v, k]) => `<div class="trow" data-ver="${k}" data-track="${k}"><button class="small ghost" data-vplay="${k}" title="${E(H.t('play'))}">▶</button><span class="grow">${E(v.title)} <span class="muted">· ${E(v.artist)}</span></span><span class="muted small">${E(H.t('ver.' + v.kind))}</span></div>`).join('')}</div>` : '';
+    const vOther = mb && !mb.rejected && mb.others && mb.others.length ? `<details><summary>${H.t('ver.onMb', { n: mb.others.length })}</summary><div class="tlist">${mb.others.map(v => `<div class="trow static">${E(v.title)} <span class="muted">· ${E(v.artist)}${v.first ? ' · ' + E(v.first.slice(0, 4)) : ''}</span> ${mbOn('recording', v.id, '↗')}</div>`).join('')}</div></details>` : '';
+    const verHTML = vMine || vOther || (mb && mb.kind !== 'original') ? `<h4>${H.t('ver.head')}</h4>${vMine || `<p class="hint">${H.t('ver.noneMine')}</p>`}${vOther}` : '';
     const dg = d.discogs, rel = r => {
       const bits = [r.year, (r.label || []).join(', ') + (r.catno && r.catno !== 'none' ? ` · ${r.catno}` : ''), (r.format || []).join(', '), r.country].filter(Boolean).map(E).join(' · ');
       return `<div class="ti-rel">${r.thumb ? `<img src="${E(r.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<span class="ti-noimg"></span>'}<div class="grow">
@@ -693,7 +711,7 @@
     const auSrc = d.audio && d.audio.length ? `<div class="ti-src"><div class="ti-sh"><b>${SRC_NAME.audio}</b> <span class="pill">${H.t('ti.tiebreak')}</span></div>
       <div>${d.audio.map(([n, v]) => `<span class="chip sugg">${E(n)}<span class="score">${Math.round(v * 100)}%</span></span>`).join('')}</div></div>` : '';
     // How the evidence adds up
-    const cols = ['file', 'discogs', 'lastfm', 'audio', 'rule'];
+    const cols = ['file', 'musicbrainz', 'discogs', 'lastfm', 'audio', 'rule'];
     const ev = Object.entries(d.evidence).map(([g, e]) => [g, e, cols.reduce((a, c) => a + (e[c] || 0), 0)]).sort((a, b) => b[2] - a[2]);
     const used = cols.filter(c => ev.some(([, e]) => e[c]));
     const evTable = ev.length ? `<div class="ti-scroll"><table class="ti-ev"><thead><tr><th></th>${used.map(c => `<th>${SRC_NAME[c]}</th>`).join('')}</tr></thead><tbody>${
@@ -711,11 +729,13 @@
          ${L.trim != null ? `<p class="hint${Math.abs(L.trim) >= 3 ? ' errmsg' : ''}">${H.t('ld.trimLine', { t: db1(L.trim), m: L.median.toFixed(1) })}${L.trim > 0 && L.peak != null && L.peak + L.trim > 0 ? ' ' + H.t('ld.clipNote') : ''}</p>` : ''}`;
     body.innerHTML = `${meta ? `<div class="small muted ti-meta">${meta}</div>` : ''}
       <h4>${H.t('ti.tags')}</h4>${tags}
-      <h4>${H.t('ti.sources')}</h4>${dgSrc}${lfSrc}${fileSrc}${auSrc}
+      ${verHTML}<h4>${H.t('ti.sources')}</h4>${mbSrc}${dgSrc}${lfSrc}${fileSrc}${auSrc}
       <details><summary>${H.t('ti.howAdd')}</summary>${evTable}</details>
       <h4>${H.t('ti.rb')}</h4>${rbHTML}
       <h4>${H.t('ti.loud')}</h4>${loudHTML}`;
     body.onclick = async e => {
+      const vp = e.target.closest('[data-vplay]'); if (vp) { player.play(+vp.dataset.vplay); return; }
+      const vr = e.target.closest('[data-ver]'); if (vr) { H.trackInfo(+vr.dataset.ver); return; }
       const b = e.target.closest('[data-reject]'); if (!b) return;
       if (b.dataset.on === '1' && !confirm(H.t('ti.rejectQ', { s: SRC_NAME[b.dataset.reject] }))) return;
       b.disabled = true; b.textContent = '…';
@@ -725,6 +745,43 @@
       } catch (err) { H.toast(err.message); b.disabled = false; }
     };
   }
+
+  // ---- Remixes & edits (musicbrainz.versions): each version in the library, its original, and whether you have it ----
+  H.versionsList = async () => {
+    let dlg = document.getElementById('versionsDlg');
+    if (!dlg) {
+      dlg = document.createElement('dialog'); dlg.id = 'versionsDlg'; dlg.className = 'tidlg';
+      document.body.appendChild(dlg);
+      dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
+    }
+    dlg.innerHTML = `<div class="ti-head"><div><h2>${H.t('ver.title')}</h2><div class="muted small" id="verSum">…</div></div><button class="ghost ti-x" title="${H.esc(H.t('close'))}">×</button></div>
+      <div class="ver-filter" id="verF"></div><div class="ti-body" id="verRows"></div>`;
+    dlg.querySelector('.ti-x').onclick = () => dlg.close();
+    if (!dlg.open) dlg.showModal();
+    let d; try { d = await api('/api/tags/versions'); } catch (e) { dlg.querySelector('#verRows').innerHTML = `<p class="hint errmsg">${H.esc(e.message)}</p>`; return; }
+    const rows = d.rows.filter(r => H.data.byId[r.id] != null);
+    const F = { all: () => true, have: r => r.have, found: r => r.original && !r.have, missing: r => r.looked && !r.original && !r.have, todo: r => !r.looked };
+    let f = 'all';
+    const draw = () => {
+      dlg.querySelector('#verSum').textContent = H.t('ver.sum', { n: d.total.toLocaleString(), l: d.looked.toLocaleString(), f: d.found.toLocaleString(), h: d.in_library.toLocaleString() });
+      dlg.querySelector('#verF').innerHTML = Object.keys(F).map(k => `<button class="small ${k === f ? 'primary' : 'ghost'}" data-f="${k}">${H.t('ver.f.' + k)} ${rows.filter(F[k]).length.toLocaleString()}</button>`).join('');
+      const show = rows.filter(F[f]);
+      dlg.querySelector('#verRows').innerHTML = show.map(r => {
+        const i = H.data.byId[r.id], t = H.data.tracks[i], h = r.have != null ? H.data.byId[r.have] : null, o = r.original;
+        return `<div class="ver-row" data-ver="${i}"><div><button class="small ghost" data-vplay="${i}" title="${H.esc(H.t('play'))}">▶</button><span>${H.esc(t.title)} <span class="muted">· ${H.esc(t.artist)}</span></span></div>
+          <div class="small">${h != null ? `<button class="small ghost" data-vplay="${h}" title="${H.esc(H.t('play'))}">▶</button><span><span class="okmsg">${H.t('ver.mine')}</span> ${H.esc(H.data.tracks[h].title)} <span class="muted">· ${H.esc(H.data.tracks[h].artist)}</span></span>`
+            : o ? `<span>${H.t('ver.orig')} ${H.esc(o.title)} <span class="muted">· ${H.esc(o.artist)}${o.first ? ' · ' + H.esc(o.first.slice(0, 4)) : ''}</span> <a href="https://musicbrainz.org/recording/${encodeURIComponent(o.id)}" target="_blank" rel="noopener">↗</a></span>`
+            : `<span class="muted">${H.t(r.looked ? 'ver.notFound' : 'ti.notLooked')}</span>`}</div></div>`;
+      }).join('') || `<p class="hint">${H.t('ver.empty')}</p>`;
+    };
+    dlg.onclick = e => {
+      const b = e.target.closest('[data-f]'); if (b) { f = b.dataset.f; draw(); dlg.querySelector('#verRows').scrollTop = 0; return; }
+      if (e.target.closest('a')) return;
+      const vp = e.target.closest('[data-vplay]'); if (vp) { player.play(+vp.dataset.vplay); return; }
+      const vr = e.target.closest('[data-ver]'); if (vr) H.trackInfo(+vr.dataset.ver);
+    };
+    draw();
+  };
 
   // ---- help layer + global keys (frames forward their keydowns here) ----
   // Help hints float over the UI, so each gets a × that turns the help layer off (back on: Settings or ctrl+alt+shift+D).

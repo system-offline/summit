@@ -188,7 +188,7 @@ def _after_update() -> None:
 
 job = Job(on_done=_after_update)
 stream_job = Job(on_done=lambda: None, args=("transcode",), first_stage="stream")  # Tools › Phone streaming
-tag_job = Job(on_done=lambda: lib.reload(), args=("tags", "update"), first_stage="discogs")  # Tools › Tags
+tag_job = Job(on_done=lambda: lib.reload(), args=("tags", "update"), first_stage="musicbrainz")  # Tools › Tags
 loud_job = Job(on_done=lambda: None, args=("loudness",), first_stage="loudness")  # Tools › Loudness
 prefetch = Prefetch()
 
@@ -599,16 +599,21 @@ def tags_info():
 
 
 @app.post("/api/tags/keys")
-def tags_keys(discogs: str | None = Body(None), lastfm: str | None = Body(None)):
+def tags_keys(discogs: str | None = Body(None), lastfm: str | None = Body(None), musicbrainz: str | None = Body(None)):
     """Save API keys to data/keys.json ("" removes one) and test the ones given. Keys are never sent back."""
     from . import known
 
-    return known.save_keys({"discogs": discogs, "lastfm": lastfm})
+    return known.save_keys({"discogs": discogs, "lastfm": lastfm, "musicbrainz": musicbrainz})
 
 
 @app.post("/api/tags/run")
-def tags_run():
-    tag_job.start()
+def tags_run(source: str | None = None):
+    """Look up tracks not looked up yet: every source, or only `source`."""
+    from .known import SOURCES
+
+    if source is not None and source not in SOURCES:
+        raise HTTPException(404)
+    tag_job.start(*(("--source", source) if source else ()), first_stage=source)
     return tag_job.state()
 
 
@@ -628,6 +633,14 @@ def tags_resolve():
     return stats
 
 
+@app.get("/api/tags/versions")
+def tags_versions():
+    """Remixes, edits, mashups and live takes: which originals were found, and which are in the library."""
+    from . import musicbrainz
+
+    return musicbrainz.versions(lib.con)
+
+
 @app.get("/api/tags/why")
 def tags_why(i: int):
     """Why a track has the tags and suggestions it has (known.explain), plus its top scores per axis."""
@@ -644,15 +657,19 @@ def tags_why(i: int):
     from . import loudness
 
     out["loudness"] = loudness.track(lib.con, lib.ids[i])
+    from . import musicbrainz
+
+    r = lib.rows[lib.ids[i]]
+    out["versions"] = musicbrainz.siblings(musicbrainz.library_index(lib.con), r["artist"], r["title"], lib.ids[i])
     return out
 
 
 @app.post("/api/tags/source")
 def tags_source(i: int = Body(...), source: str = Body(...), rejected: bool = Body(...)):
-    """Track info › "Wrong match": ignore what Discogs or Last.fm said about this track (or take that back), re-resolve."""
+    """Track info › "Wrong match": ignore what MusicBrainz, Discogs or Last.fm said about this track (or take that back), re-resolve."""
     from . import known
 
-    if not 0 <= i < len(lib.ids) or source not in ("discogs", "lastfm"):
+    if not 0 <= i < len(lib.ids) or source not in known.SOURCES:
         raise HTTPException(404)
     with lib.lock:
         try:

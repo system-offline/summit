@@ -1,3 +1,14 @@
+MUSICBRAINZ · VERSIONS (2026-11-28):
+  - musicbrainz.py: a fourth source (first in known.SOURCES). No key; keys.json "musicbrainz" is the contact address sent in
+    the User-Agent. Found by the file's ISRC (tracks.isrc), else one title + artist search; a match must agree on both, and
+    on the remixer for a remix. Busy (503) is retried and never stored as "not found". ~7 s per remix, ~4 s otherwise.
+  - Versions: a remix / edit / mashup / live take gets its original (MusicBrainz link → shared work → search), other
+    versions, and your own versions of the song (siblings, by title + act, no network). Track info › Other versions;
+    Tools › Known tags › Remixes & edits lists all of them. Fetch does versions first.
+  - Tagging: recording / release genres vote (scaled by votes; artist genres only nudge), first release date feeds Era,
+    stated lead singers confirm Vocals for that very recording, instruments are Lead evidence only.
+  - Tools › Known tags has a "Look up X" button per source (POST /api/tags/run?source=).
+
 SOURCES · LOUDNESS · REKORDBOX HEALTH (2026-11-28):
   - Track info & sources (right-click a song; core.js H.trackInfo, /api/tags/why): what the file, Discogs, Last.fm and the
     audio model said, how they add up, what My Tags gets, loudness. "Wrong match" (/api/tags/source) sets ext_meta

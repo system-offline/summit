@@ -353,19 +353,21 @@ function tagsHTML() {
   const d = tg.info;
   if (!d) return `<div class="hint">…</div>`;
   const j = d.job;
-  const look = (name, l) => {
+  const look = (name, l, src) => {
     const found = Object.entries(l.matches).filter(([m]) => m !== 'none').reduce((a, [, c]) => a + c, 0);
     const parts = Object.entries(l.matches).map(([m, c]) => `${H.t('match.' + m)} ${nf(c)}`).join(' · ');
     return `<div><b>${name}</b> ${H.t('set.lookedUp', { d: nf(l.done), t: nf(d.total), m: nf(found) })}${parts ? `<br><span class="small">${parts}</span>` : ''}
-      · ${l.key ? H.t('set.toGo', { n: nf(l.pending) }) : `<span class="errmsg">${H.t('set.noKey')}</span>`}</div>`;
+      · ${l.key ? H.t('set.toGo', { n: nf(l.pending) }) : `<span class="errmsg">${H.t('set.noKey')}</span>`}${
+      l.key && !j.running && l.pending + (l.details_pending || 0) ? ` <button class="small ghost" data-tool="tags-start" data-src="${src}">${H.t('set.lookOne', { x: name })}</button>` : ''}</div>`;
   };
   const axes = Object.entries(d.axes).map(([cat, by]) => `<div><b>${H.esc(H.t('cat.' + cat))}</b> ${
     Object.keys(by).length ? Object.entries(by).map(([src, c]) => `${nf(c)} ${H.t('src.' + src)}`).join(' · ') : '—'}</div>`).join('');
-  const dg = d.lookups.discogs, rej = dg.rejected + d.lookups.lastfm.rejected;
+  const dg = d.lookups.discogs, mb = d.lookups.musicbrainz, rej = dg.rejected + d.lookups.lastfm.rejected + mb.rejected;
   const extra = (dg.details_pending ? `<div class="small">${H.t('set.detailsPending', { n: nf(dg.details_pending) })}</div>` : '')
     + (rej ? `<div class="small">${H.t('set.rejectedN', { n: nf(rej) })}</div>` : '');
-  let h = `<div class="cov">${look('Discogs', dg)}${look('Last.fm', d.lookups.lastfm)}${extra}<div style="margin-top:6px">${axes}</div></div>`;
-  const pending = Math.max(dg.key ? dg.pending + (dg.details_pending || 0) : 0, d.lookups.lastfm.key ? d.lookups.lastfm.pending : 0);
+  let h = `<div class="cov">${look('MusicBrainz', mb, 'musicbrainz')}${look('Discogs', dg, 'discogs')}${look('Last.fm', d.lookups.lastfm, 'lastfm')}${extra}
+    <div><button class="small" data-tool="tags-versions">${H.t('ver.title')}…</button> <span class="small">${H.t('ver.sub')}</span></div><div style="margin-top:6px">${axes}</div></div>`;
+  const pending = Math.max(mb.key ? mb.pending : 0, dg.key ? dg.pending + (dg.details_pending || 0) : 0, d.lookups.lastfm.key ? d.lookups.lastfm.pending : 0);
   if (j.running) h += jobHTML(j, 'tags');
   else {
     h += `<div class="actions"><button class="primary" data-tool="tags-start" ${pending ? '' : 'disabled'}>${H.t('set.lookup', { n: nf(pending) })}</button>
@@ -516,6 +518,7 @@ function renderMounts() {
     }
     if (parts.includes('tags') && tg.info) {
       const ks = k => (k ? `<span class="okmsg">${H.t('set.keySet')}</span>` : `<span class="errmsg">${H.t('set.keyMissing')}</span>`);
+      el.querySelector('#kMusicbrainzSt').innerHTML = ks(tg.info.lookups.musicbrainz.key);
       el.querySelector('#kDiscogsSt').innerHTML = ks(tg.info.lookups.discogs.key);
       el.querySelector('#kLastfmSt').innerHTML = ks(tg.info.lookups.lastfm.key);
     }
@@ -541,14 +544,15 @@ H.toolsStatus = () => {
   const L = tg.info && tg.info.lookups;
   return {
     libTodo: todo(), libBusy: !!(lib.job && lib.job.running),
-    lookPending: L ? Math.max(L.discogs.key ? L.discogs.pending : 0, L.lastfm.key ? L.lastfm.pending : 0) : null,
-    noKeys: !!(L && !L.discogs.key && !L.lastfm.key), tagsBusy: !!(tg.info && tg.info.job.running),
+    lookPending: L ? Math.max(L.musicbrainz.key ? L.musicbrainz.pending : 0, L.discogs.key ? L.discogs.pending : 0, L.lastfm.key ? L.lastfm.pending : 0) : null,
+    noKeys: !!(L && !L.musicbrainz.key && !L.discogs.key && !L.lastfm.key), tagsBusy: !!(tg.info && tg.info.job.running),
     rb: rbt.info ? { last: rbt.info.last, locked: rbt.info.lock.locked, tracks: rbt.info.plan.tracks } : null,
   };
 };
 H.toolsRefresh = () => { checkLibrary(); loadTags(); loadRb(); loadStream(); loadLoud(); loadHealth(); };
 function keysHTML() {  // rendered once per open, so polling never wipes what's being typed
-  return `<details><summary>${H.t('tools.keys')} · Discogs <span id="kDiscogsSt"></span> · Last.fm <span id="kLastfmSt"></span></summary>
+  return `<details><summary>${H.t('tools.keys')} · MusicBrainz <span id="kMusicbrainzSt"></span> · Discogs <span id="kDiscogsSt"></span> · Last.fm <span id="kLastfmSt"></span></summary>
+    <label class="field"><span>MusicBrainz</span><input id="kMusicbrainz" type="text" autocomplete="off" spellcheck="false" placeholder="${H.esc(H.t('set.mbPh'))}"><small>${H.t('set.mbHow')}</small></label>
     <label class="field"><span>Discogs</span><input id="kDiscogs" type="password" autocomplete="off" spellcheck="false" placeholder="${H.esc(H.t('set.keyPh'))}"><small>${H.t('set.discogsHow')}</small></label>
     <label class="field"><span>Last.fm</span><input id="kLastfm" type="password" autocomplete="off" spellcheck="false" placeholder="${H.esc(H.t('set.keyPh'))}"><small>${H.t('set.lastfmHow')}</small></label>
     <div class="actions"><button data-tool="keys-save">${H.t('set.keySave')}</button><span class="small" id="kRes" style="align-self:center"></span></div></details>`;
@@ -596,7 +600,8 @@ async function toolAct(e, root) {
       if (a === 'lib-start') { lib.job = await H.update.start(); lib.sawRun = true; renderTools(); schedule(); }
       if (a === 'lib-stop') { lib.job = await H.update.stop(); renderTools(); }
       if (a === 'lib-recheck') { b.disabled = true; await checkLibrary(); }
-      if (a === 'tags-start') { tg.msg = ''; tg.info.job = await H.api('/api/tags/run', 'POST'); tg.sawRun = true; renderTools(); schedule(); }
+      if (a === 'tags-versions') { H.versionsList(); return; }
+      if (a === 'tags-start') { tg.msg = ''; tg.info.job = await H.api('/api/tags/run' + (b.dataset.src ? `?source=${b.dataset.src}` : ''), 'POST'); tg.sawRun = true; renderTools(); schedule(); }
       if (a === 'tags-stop') { tg.info.job = await H.api('/api/tags/run', 'DELETE'); renderTools(); }
       if (a === 'tags-resolve') {
         b.disabled = true;
@@ -605,15 +610,16 @@ async function toolAct(e, root) {
         await loadTags();
       }
       if (a === 'keys-save') {
-        const body = {}, dv = root.querySelector('#kDiscogs').value.trim(), lv = root.querySelector('#kLastfm').value.trim();
+        const body = {}, dv = root.querySelector('#kDiscogs').value.trim(), lv = root.querySelector('#kLastfm').value.trim(), mv = root.querySelector('#kMusicbrainz').value.trim();
+        if (mv) body.musicbrainz = mv;
         if (dv) body.discogs = dv;
         if (lv) body.lastfm = lv;
         if (!Object.keys(body).length) return;
         b.disabled = true; root.querySelector('#kRes').textContent = '…';
-        const res = await H.api('/api/tags/keys', 'POST', body), name = { discogs: 'Discogs', lastfm: 'Last.fm' };
+        const res = await H.api('/api/tags/keys', 'POST', body), name = { musicbrainz: 'MusicBrainz', discogs: 'Discogs', lastfm: 'Last.fm' };
         root.querySelector('#kRes').innerHTML = Object.entries(res).map(([k, v]) => v.ok ? `<span class="okmsg">${H.t('set.keyOk', { x: name[k] })}</span>`
           : `<span class="errmsg">${H.esc(H.t('set.keyBad', { x: name[k], e: v.error }))}</span>`).join(' · ');
-        root.querySelector('#kDiscogs').value = ''; root.querySelector('#kLastfm').value = ''; b.disabled = false;
+        root.querySelector('#kMusicbrainz').value = ''; root.querySelector('#kDiscogs').value = ''; root.querySelector('#kLastfm').value = ''; b.disabled = false;
         await loadTags();
       }
       if (a === 'st-start') { st.info.job = await H.api('/api/stream/run', 'POST'); renderTools(); schedule(); }

@@ -98,6 +98,7 @@ def scan(root: Path = LIBRARY, log=print) -> dict:
             row, stats["moved"] = moved, stats["moved"] + 1
         if row:
             con.execute(f"UPDATE tracks SET {', '.join(k + '=?' for k in meta)}, missing=0 WHERE id=?", (*meta.values(), row["id"]))
+            con.execute("UPDATE tracks SET isrc=NULL WHERE id=?", (row["id"],))  # read again at the next MusicBrainz lookup
             con.execute("DELETE FROM failures WHERE track_id=?", (row["id"],))  # the file changed: worth another try
             stats["updated"] += 0 if moved else 1
         else:
