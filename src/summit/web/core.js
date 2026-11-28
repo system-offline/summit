@@ -217,6 +217,8 @@
   window.addEventListener('focus', syncPlaylists);
   setInterval(syncPlaylists, 20000);
   H.playlistTracks = p => p.ids.map(id => H.data.byId[id]).filter(i => i != null);
+  // A Summit playlist (numeric id) or a read-only rekordbox one ("rb:<n>", from the collection export).
+  H.findPlaylist = id => H.data.playlists.find(p => p.id === id) || (H.data.rbPlaylists || []).find(p => p.id === id) || null;
   // "Gig › Warmup": where a playlist is filed, for lists that show playlists from every folder.
   H.folderPath = fid => {
     const out = [], seen = new Set();
@@ -483,6 +485,8 @@
     const r = await api('/api/rekordbox/import', 'POST', { path: path || null });
     const d = await api('/api/library');  // BPMs and rekordbox status change
     H.data.rekordbox = d.rekordbox;
+    H.data.rbPlaylists = d.rbPlaylists || [];
+    H.emit('playlists');
     d.tracks.forEach(t => { const j = H.data.byId[t.id]; if (j != null) H.data.tracks[j].bpm = t.bpm; });
     renderPlayer();
     return r;

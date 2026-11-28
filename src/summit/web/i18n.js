@@ -122,8 +122,10 @@
     // player
     rbImport: ['Import rekordbox export', 'rekordbox の書き出しを読み込む'],
     rbNone: ['No rekordbox export read yet. In rekordbox: File → Export Collection in xml format, to {p}', 'rekordbox の書き出しはまだ読み込まれていません。rekordbox で ファイル → コレクションを xml 形式で書き出し（{p}）'],
-    rbStatus: ['rekordbox: {n} tracks matched · exported {a}', 'rekordbox: {n} 曲が一致 · 書き出し {a}'], rbStale: [' · newer export on disk', ' · 新しい書き出しがあります'],
-    rbImported: ['Read {m} of {n} rekordbox tracks', 'rekordbox の {n} 曲中 {m} 曲を読み込みました'], rbPathPrompt: ['Path of the rekordbox collection export (.xml)', 'rekordbox コレクション書き出しのパス (.xml)'],
+    rbStatus: ['rekordbox: {n} tracks matched · {p} playlists · exported {a}', 'rekordbox: {n} 曲が一致 · プレイリスト {p} · 書き出し {a}'], rbStale: [' · newer export on disk', ' · 新しい書き出しがあります'],
+    rbImported: ['Read {m} of {n} rekordbox tracks and {p} playlists', 'rekordbox の {n} 曲中 {m} 曲と {p} 個のプレイリストを読み込みました'],
+    rbPlHint: ['rekordbox\'s playlist, read-only: it updates whenever you export the collection from rekordbox again (File → Export Collection in xml format). {n} of its {t} tracks are in Summit (the rest are streaming or outside the Music library). To edit it here, Add all to playlist… makes a Summit copy.', 'rekordbox のプレイリスト (読み取り専用): rekordbox でコレクションを再度書き出すと更新されます (ファイル → コレクションを xml 形式で書き出し)。{t} 曲中 {n} 曲が Summit にあります (残りはストリーミングまたはミュージックライブラリ外)。ここで編集するには「すべてをプレイリストに追加…」で Summit のコピーを作ります。'],
+    rbPlTip: ['{n} of {t} tracks in Summit', '{t} 曲中 {n} 曲が Summit に'], rbPathPrompt: ['Path of the rekordbox collection export (.xml)', 'rekordbox コレクション書き出しのパス (.xml)'],
     clickToPlay: ['Click any track to play it', '曲をクリックして再生'], queue: ['Queue', 'キュー'], seek: ['Click to seek', 'クリックでシーク'],
     prev: ['Previous (⇧←)', '前へ (⇧←)'], playPause: ['Play / pause (space)', '再生 / 一時停止 (space)'], next: ['Next (⇧→)', '次へ (⇧→)'],
     like: ['Like', 'お気に入り'], similarTo: ['Similar to {x}', '「{x}」に似た曲'], liked: ['Liked', 'お気に入り'], flow: ['Flow', 'フロー'],

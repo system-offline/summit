@@ -60,8 +60,13 @@ class Library:
             self.scores = {t: self.score(t) for t in self.tag_names()}
 
     def load_rekordbox(self) -> None:
-        """rekordbox's BPM per track (from the last collection import)."""
+        """rekordbox's BPM per track and its playlists (from the collection export, re-read when it changed)."""
         with self.lock:
+            if rekordbox.stale(self.con):
+                try:
+                    rekordbox.import_collection(self.con)
+                except Exception as e:  # a half-written export: keep the last import
+                    print("rekordbox import failed:", e)
             self.rb = {}
             for r in self.con.execute("SELECT * FROM rb_tracks"):
                 a = json.loads(r["attrs"])
@@ -146,6 +151,8 @@ class Library:
                 "tags": [dict(r) for r in con.execute("SELECT name, category, parent FROM tags ORDER BY id")],
                 "scores": {} if lite else {t: np.round(v, 2).tolist() for t, v in self.scores.items()},
                 "playlists": self.playlists(), "folders": self.folders(), "liked": [i for i in liked if i in self.idx],
+                "rbPlaylists": [{"id": f"rb:{k}", "name": p["name"], "folders": p["folders"], "total": p["total"], "kind": "rekordbox",
+                                 "ids": p["ids"]} for k, p in enumerate(rekordbox.playlists(con))],
                 "rekordbox": rekordbox.status(con),
             }
 

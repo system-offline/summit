@@ -70,7 +70,7 @@ S.ready.then(() => {
       save: () => ({ tab: st.tab, cur: st.cur, sel: st.sel, selKind: st.selKind, selName: st.selName, selId: st.selId, space: H.space, range: S.getRange(map) }),
       async load(v) {
         Object.assign(st, { tab: v.tab, cur: v.cur, sel: v.sel, selKind: v.selKind, selName: v.selName, selId: v.selId });
-        const p = st.selKind === 'playlist' && S.data.playlists.find(p => p.id === st.selId);
+        const p = st.selKind === 'playlist' && H.findPlaylist(st.selId);
         if (p) st.sel = H.playlistTracks(p);  // it may have been edited since
         S.focus(map, st.sel.length ? st.sel : null);
         st.nbrs = st.cur == null ? [] : await H.neighbors(st.cur, H.similarN);
@@ -79,7 +79,7 @@ S.ready.then(() => {
         setTab(st.tab);
       },
       async show(i) { await showTrack(i); S.centerOn(map, i, H.space); },
-      async showPlaylist(id) { showPl(S.data.playlists.find(p => p.id === id)); },  // from the Playlists page
+      async showPlaylist(id) { showPl(H.findPlaylist(id)); },  // from the Playlists page
     });
   });
 });
@@ -229,7 +229,7 @@ H.on('tags', () => { if (H.color !== 'cluster') S.setColor(map, H.color); setTab
 H.on('clusters', () => S.relabel(map));
 H.on('playlists', () => {
   if (st.selKind === 'playlist') {  // the playlist on show may have gained, lost or reordered tracks
-    const p = S.data.playlists.find(p => p.id === st.selId);
+    const p = H.findPlaylist(st.selId);
     if (p) { st.sel = H.playlistTracks(p); S.focus(map, st.sel); }
   }
   if (st.tab === 'selection') setTab(st.tab);

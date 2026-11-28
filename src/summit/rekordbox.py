@@ -37,28 +37,56 @@ def put(con, key: str, val) -> None:
 
 
 # ---- import ----
+SKIP_FOLDERS = {"summit"}  # Summit's own export (export.py), if it was dragged into rekordbox: already Summit's
+
+
 def import_collection(con, path: str | None = None) -> dict:
-    """Read a rekordbox collection export: every track's attributes, matched to Summit's by file path."""
+    """Read a rekordbox collection export: every track's attributes, matched to Summit's by file path, and its
+    playlists (folders kept as a path), stored read-only in rb_meta "playlists" for the Playlists page."""
     src = Path(path or get(con, "path") or DEFAULT_PATH).expanduser()
     if not src.exists():
         raise FileNotFoundError(f"{src} not found: in rekordbox, File → Export Collection in xml format")
     by_path = {norm(r[0]): r[1] for r in con.execute("SELECT path, id FROM tracks WHERE missing=0")}
-    rows, total = [], 0
-    for _, el in ET.iterparse(src):
-        if el.tag != "TRACK" or el.get("Location") is None:
-            continue
-        total += 1
-        tid = by_path.get(path_of(el.get("Location")))
-        if tid:
-            rows.append((tid, json.dumps(dict(el.attrib))))
-        el.clear()
+    rows, total, by_key = [], 0, {}
+    playlists, stack, in_pl = [], [], False  # stack: the folder NODEs we're inside (the root NODE included)
+    for ev, el in ET.iterparse(src, events=("start", "end")):
+        if el.tag == "PLAYLISTS":
+            in_pl = ev == "start"
+        elif el.tag == "NODE" and in_pl:
+            if ev == "start":
+                stack.append(el)
+                continue
+            stack.pop()
+            if el.get("Type") == "1":  # a playlist: its tracks by collection TrackID (KeyType 0) or Location (1)
+                folders = [n.get("Name") for n in stack[1:]]  # without the ROOT node
+                if not (folders and folders[0].lower() in SKIP_FOLDERS):
+                    loc = el.get("KeyType") == "1"
+                    keys = [t.get("Key") for t in el.findall("TRACK")]
+                    paths = [path_of(k) if loc else by_key.get(k) for k in keys]
+                    playlists.append({"name": el.get("Name") or "", "folders": folders, "total": len(keys),
+                                      "ids": [by_path[p] for p in paths if p in by_path]})
+            el.clear()
+        elif el.tag == "TRACK" and ev == "end" and el.get("Location") is not None:
+            total += 1
+            p = path_of(el.get("Location"))
+            by_key[el.get("TrackID")] = p
+            tid = by_path.get(p)
+            if tid:
+                rows.append((tid, json.dumps(dict(el.attrib))))
+            el.clear()
     con.execute("DELETE FROM rb_tracks")
     con.executemany("INSERT OR REPLACE INTO rb_tracks VALUES (?,?)", rows)
+    put(con, "playlists", playlists)
     put(con, "path", str(src))
     put(con, "mtime", src.stat().st_mtime)
     put(con, "imported", time.time())
     con.commit()
-    return {"path": str(src), "tracks": total, "matched": len(rows)}
+    return {"path": str(src), "tracks": total, "matched": len(rows), "playlists": len(playlists)}
+
+
+def playlists(con) -> list[dict]:
+    """rekordbox's playlists from the last import: [{name, folders, total, ids}] (ids: Summit tracks only)."""
+    return get(con, "playlists", []) or []
 
 
 _dates: dict = {"key": None, "by_path": {}}
@@ -99,4 +127,4 @@ def status(con) -> dict:
     exists = Path(p).exists()
     return {"path": p, "exists": exists, "exported": Path(p).stat().st_mtime if exists else None,
             "imported": get(con, "imported"), "stale": stale(con),
-            "matched": con.execute("SELECT COUNT(*) FROM rb_tracks").fetchone()[0]}
+            "matched": con.execute("SELECT COUNT(*) FROM rb_tracks").fetchone()[0], "playlists": len(playlists(con))}

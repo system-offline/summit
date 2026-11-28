@@ -24,6 +24,7 @@
   .pl .tools { visibility: hidden; display: flex; }
   .pl:hover .tools { visibility: visible; }
   .pl.drop-into { box-shadow: inset 0 0 0 1px var(--cyan); background: color-mix(in srgb, var(--cyan) 6%, transparent); }
+  .rbsec { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--line); }
   .droptop { display: none; justify-content: center; color: var(--muted); font-size: 12px; border: 1px dashed var(--line); margin-top: 6px; }
   .tree-drag .droptop { display: flex; }
   .detail { min-width: 0; }
@@ -59,7 +60,8 @@
 const H = S.H, t_ = H.t, tree = document.getElementById('tree'), detail = document.getElementById('detail');
 const st = { sel: null };
 try { st.sel = JSON.parse(localStorage.getItem('summit.pl.sel') || 'null'); } catch (e) {}
-const cur = () => S.data.playlists.find(p => p.id === st.sel) || null;
+const cur = () => H.findPlaylist(st.sel);
+const isRb = p => p && p.kind === 'rekordbox';
 const editable = p => p && p.kind === 'playlist';
 
 // Folders closed in this browser (open is the default).
@@ -74,7 +76,7 @@ S.ready.then(() => {
   H.registerView('playlists', {
     save: () => ({ sel: st.sel }),
     load(v) { select(v.sel); },
-    open(id) { const p = S.data.playlists.find(p => p.id === id); if (p) { openFolders(p.folder); select(id); } },
+    open(id) { const p = H.findPlaylist(id); if (p) { if (!isRb(p)) openFolders(p.folder); select(id); } },
   });
 });
 
@@ -110,12 +112,29 @@ function renderTree() {
         <span class="tools"><button class="bare" data-act="plin" data-id="${f.id}" title="${t_('plInFolder')}">＋</button><button class="bare" data-act="subf" data-id="${f.id}" title="${t_('subfolder')}">⊞</button><button class="bare" data-act="renf" data-id="${f.id}" title="${t_('renameTip')}">✎</button><button class="bare" data-act="delf" data-id="${f.id}" title="${t_('deleteFolderTip')}">×</button></span></div>`
       + (open ? level(f.id, d + 1) : '');
   }).join('') + pls.filter(p => home(p.folder) === fid).map(p => plRow(p, d)).join('');
-  tree.innerHTML = pls.length || fs.length ? level(null, 0) + `<div class="pl droptop" data-drop="0">${t_('topLevel')}</div>` : `<div class="empty">${t_('noPlaylists')}</div>`;
+  tree.innerHTML = (pls.length || fs.length ? level(null, 0) + `<div class="pl droptop" data-drop="0">${t_('topLevel')}</div>` : `<div class="empty">${t_('noPlaylists')}</div>`) + rbTree();
   const rb = S.data.rekordbox || {};
   document.getElementById('foot').innerHTML = `
     <div class="actions"><button class="primary small" data-act="export" ${pls.length || S.data.liked.length ? '' : 'disabled'}>${t_('exportRb')}</button><button class="small" data-act="rbimport">${t_('rbImport')}</button></div>
     <p class="hint">${fs.length ? t_('dragToFolder') + ' ' : ''}${t_('exportHint')}</p>
-    <p class="hint">${rb.imported ? t_('rbStatus', { n: (rb.matched || 0).toLocaleString(), a: ago(rb.exported) }) + (rb.stale ? t_('rbStale') : '') : t_('rbNone', { p: S.esc(rb.path || '') })}</p>`;
+    <p class="hint">${rb.imported ? t_('rbStatus', { n: (rb.matched || 0).toLocaleString(), p: rb.playlists || 0, a: ago(rb.exported) }) + (rb.stale ? t_('rbStale') : '') : t_('rbNone', { p: S.esc(rb.path || '') })}</p>`;
+}
+
+// rekordbox's playlists (read-only, from the collection export): their own section, folders as in rekordbox.
+function rbTree() {
+  const rbs = S.data.rbPlaylists || []; if (!rbs.length) return '';
+  const key = path => 'rb/' + path.join('/'), open = path => !closedFolders.has(key(path));
+  const fold = (path, d, n) => `<div class="pl fold" data-act="rbfold" data-key="${S.esc(key(path))}" style="--d:${d}">
+      <span class="grow"><span class="muted">${open(path) ? '▾' : '▸'}</span> ${S.esc(path.length ? path[path.length - 1] : 'rekordbox')} <span class="muted small" style="font-weight:400">· ${t_('nPlaylists', { n })}</span></span></div>`;
+  const row = (p, d) => `<div class="pl${p.id === st.sel ? ' on' : ''}" data-act="sel" data-id="${p.id}" style="--d:${d}" title="${S.esc(t_('rbPlTip', { n: p.ids.length, t: p.total }))}">
+      <span class="grow">${S.esc(p.name)}</span><span class="muted small">${p.ids.length}${p.ids.length < p.total ? `/${p.total}` : ''}</span></div>`;
+  const under = path => rbs.filter(p => path.every((f, k) => p.folders[k] === f) && p.folders.length >= path.length);
+  const level = (path, d) => {
+    const here = under(path), subs = [...new Set(here.filter(p => p.folders.length > path.length).map(p => p.folders[path.length]))];
+    return subs.map(f => { const sp = [...path, f]; return fold(sp, d, under(sp).length) + (open(sp) ? level(sp, d + 1) : ''); }).join('')
+      + here.filter(p => p.folders.length === path.length).map(p => row(p, d)).join('');
+  };
+  return `<div class="rbsec">${fold([], 0, rbs.length)}${open([]) ? level([], 1) : ''}</div>`;
 }
 
 function renderDetail() {
@@ -124,20 +143,21 @@ function renderDetail() {
   const idxs = H.playlistTracks(p), off = p.ids.length - idxs.length, edit = editable(p);
   const dur = idxs.reduce((a, j) => a + (S.tracks[j].dur || 0), 0);
   const bpms = idxs.map(j => S.tracks[j].bpm).filter(Boolean).sort((a, b) => a - b);
-  const path = p.folder ? H.folderPath(p.folder) : '';
+  const rb = isRb(p), path = rb ? ['rekordbox', ...p.folders].join(' › ') : p.folder ? H.folderPath(p.folder) : '';
   detail.innerHTML = `
     <div class="hero">
       <div class="kicker">${path ? S.esc(path) : t_('topLevelShort')}${p.kind === 'flow' ? t_('flowKind') : ''}</div>
-      <div class="title"><h1>${S.esc(p.name)}</h1><button class="bare" data-act="ren" title="${t_('renameTip')}">✎</button></div>
+      <div class="title"><h1>${S.esc(p.name)}</h1>${rb ? '' : `<button class="bare" data-act="ren" title="${t_('renameTip')}">✎</button>`}</div>
       <div class="stats"><div class="stat"><b>${idxs.length}</b><span>${t_('tracks')}</span></div><div class="stat"><b>${S.fmtDur(dur)}</b><span>${t_('length')}</span></div>
         ${bpms.length ? `<div class="stat"><b>${bpms[Math.floor(bpms.length * 0.1)]}–${bpms[Math.floor(bpms.length * 0.9)]}</b><span>BPM</span></div>` : ''}</div>
       <div class="actions">
         <button class="primary" data-act="play" ${idxs.length ? '' : 'disabled'}>${t_('play')}</button><button data-act="shuffle" ${idxs.length ? '' : 'disabled'}>${t_('shuffleBtn')}</button>
         <button data-act="map" ${idxs.length ? '' : 'disabled'}>${t_('showOnMap')}</button>
         <button data-act="addall" ${idxs.length ? '' : 'disabled'}>${t_('addAllToPl')}</button>
-        ${H.syncAvailable !== false ? `<button data-act="device" title="${t_('sendToDeviceTip')}">${t_('sendToDevice')}</button>` : ''}
-        <span class="grow"></span><button class="danger" data-act="del">${t_('delete')}</button>
+        ${!rb && H.syncAvailable !== false ? `<button data-act="device" title="${t_('sendToDeviceTip')}">${t_('sendToDevice')}</button>` : ''}
+        <span class="grow"></span>${rb ? '' : `<button class="danger" data-act="del">${t_('delete')}</button>`}
       </div>
+      ${rb ? `<p class="hint">${t_('rbPlHint', { n: idxs.length, t: p.total })}</p>` : ''}
       ${off ? `<p class="hint">${t_('plOffMap', { n: off })}</p>` : ''}
     </div>
     <div class="pagebody" style="padding-top:4px">${idxs.length ? `<table>
@@ -166,7 +186,8 @@ document.body.addEventListener('click', async e => {
   const el = e.target.closest('[data-act]'); if (!el) return;
   const a = el.dataset.act, p = cur(), f = S.data.folders.find(f => f.id === +el.dataset.id);
   try {
-    if (a === 'sel') { if (+el.dataset.id !== st.sel) { H.navPush(); select(+el.dataset.id); } return; }
+    if (a === 'sel') { const id = el.dataset.id.startsWith('rb:') ? el.dataset.id : +el.dataset.id; if (id !== st.sel) { H.navPush(); select(id); } return; }
+    if (a === 'rbfold') { const k = el.dataset.key; closedFolders.has(k) ? closedFolders.delete(k) : closedFolders.add(k); saveClosed(); renderTree(); return; }
     if (a === 'fold') { closedFolders.has(f.id) ? closedFolders.delete(f.id) : closedFolders.add(f.id); saveClosed(); renderTree(); return; }
     e.stopPropagation();
     if (a === 'play' || a === 'shuffle') { H.playList(H.playlistTracks(p), p.name, a === 'shuffle'); return; }
@@ -188,7 +209,7 @@ document.body.addEventListener('click', async e => {
     if (a === 'rbimport') {
       const was = (S.data.rekordbox || {}).path, path = prompt(t_('rbPathPrompt'), was || ''); if (!path) return;
       const r = await H.rekordboxImport(path.trim());
-      S.toast(t_('rbImported', { m: r.matched.toLocaleString(), n: r.tracks.toLocaleString() }));
+      S.toast(t_('rbImported', { m: r.matched.toLocaleString(), n: r.tracks.toLocaleString(), p: r.playlists }));
     }
   } catch (err) { S.toast(err.message); }
   render();
