@@ -252,6 +252,9 @@ struct PerformDeckPanel: View {
                            help: PerfS.keylockHelp, onRefuse: refuse) { model.setKeylock(d, !deck.keylock) }
             }
             }
+            if four || self.compact {   // [fourdeck × sync] Static / Dynamic grid stays one click away on narrow decks
+                PerformGridToggle(model: model, d: d, height: four ? 22 : 26, short: true, onRefuse: refuse)
+            }
             Spacer(minLength: 0)
             if four { overflowButton }   // [fourdeck]
             if !compact { PerformRangePicker(d: d, model: model, onRefuse: refuse) }

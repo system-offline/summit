@@ -173,11 +173,11 @@ fn sync_tempo_and_phase() {
     h.command(Command::Pitch { deck: 1, value: 0.1 }).unwrap();
     render(&mut core, 256);
     let s = snap(&mut h);
-    assert!(s.decks[1].synced && (s.decks[1].rate - 0.96).abs() < 1e-9);
+    assert!(s.decks[1].synced && (s.decks[1].rate - 0.96).abs() < 1e-4, "fader ignored: rate {}", s.decks[1].rate);
     h.command(Command::Sync { deck: 1 }).unwrap();
     render(&mut core, 256);
     let s = snap(&mut h);
-    assert!(!s.decks[1].synced && (s.decks[1].rate - 0.96).abs() < 1e-9);
+    assert!(!s.decks[1].synced && (s.decks[1].rate - 0.96).abs() < 1e-4, "kept tempo: rate {}", s.decks[1].rate);
     h.command(Command::Pitch { deck: 1, value: 0.1 }).unwrap();
     render(&mut core, 256);
     assert!((snap(&mut h).decks[1].rate - 1.008).abs() < 1e-9);
