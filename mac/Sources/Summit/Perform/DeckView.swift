@@ -237,7 +237,6 @@ struct PerformDeckPanel: View {
             PerformDeckButton(title: PerfS.syncTitle, lit: deck.synced, color: Tokens.green, reason: syncReason, help: PerfS.syncHelp,
                        onRefuse: refuse) { model.sync(d) }
                 .uiAnchor("perf.sync.\(d)")
-            PerformGridToggle(model: model, d: d, height: 26, onRefuse: refuse)   // [sync]
             PerformDeckButton(icon: "headphones", lit: deck.pfl, color: Tokens.cyan, reason: model.audioOn ? nil : PerfS.audioOffHint,
                        help: PerfS.pflHelp, onRefuse: refuse) { model.setPFL(d, !deck.pfl) }
             if compact {
@@ -352,6 +351,7 @@ struct PerformDeckPanel: View {
                               help: PerfS.quantizeHelp, height: 22, onRefuse: refuse) { model.setQuantize(d, !deck.quantize) }
             PerformDeckButton(title: short ? "" : PerfS.masterTitle, icon: short ? "crown" : nil, lit: deck.master, color: Tokens.green, reason: emptyReason ?? (deck.bpm == nil ? PerfS.syncNoBPM : nil),
                               help: PerfS.masterDeckHelp, height: 22, onRefuse: refuse) { model.makeMaster(d) }
+            PerformGridToggle(model: model, d: d, height: 22, short: short, onRefuse: refuse)   // [sync] Static / Dynamic grid
             Spacer(minLength: 4)
             PerformDeckButton(icon: "chevron.left", lit: false, reason: emptyReason ?? (deck.memoryCues.isEmpty ? PerfS.memoryHelp : nil),
                               help: PerfS.memoryHelp, width: 24, height: 22, onRefuse: refuse) { model.callCue(d, -1) }
@@ -446,15 +446,18 @@ struct PerformGridToggle: View {
     let model: PerformModel
     let d: Int
     var height: CGFloat = 26
+    /// Narrow decks: an icon (a steady line = static, a wavy line = dynamic) instead of the word.
+    var short = false
     var onRefuse: (String) -> Void = { _ in }
 
     var body: some View {
         let deck = model.decks[d]
         let dynamic = deck.gridDynamic && deck.hasDynamicGrid
         let reason: String? = !deck.loaded ? nil : (deck.hasDynamicGrid || deck.gridDynamic ? nil : PerfS.gridNoDynamic)
-        PerformDeckButton(title: dynamic ? PerfS.gridDynamic : PerfS.gridStatic, lit: dynamic,
+        PerformDeckButton(title: short ? "" : (dynamic ? PerfS.gridDynamic : PerfS.gridStatic),
+                          icon: short ? (dynamic ? "waveform.path" : "minus") : nil, lit: dynamic,
                           color: dynamic && deck.gridUnsure ? Tokens.violet : Tokens.cyan,
-                          reason: deck.loaded ? reason : nil,
+                          reason: deck.loaded ? reason : L("light.deck.loadFirst", en: "Load a track first", ja: "先に曲をロードしてください"),
                           help: PerfS.gridHelp + (dynamic && deck.gridUnsure ? "\n" + PerfS.gridUnsureHelp : ""),
                           height: height, onRefuse: onRefuse) {
             model.setSyncGrid(d, dynamic: !deck.gridDynamic)
