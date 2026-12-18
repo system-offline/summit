@@ -67,7 +67,7 @@ struct LightStrip: @unchecked Sendable {
         guard let prov = CGDataProvider(data: Data(px) as CFData) else { return nil }
         return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: cs,
                        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: prov,
-                       decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+                       decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 }
 

@@ -174,18 +174,38 @@ extension LightModel {
                   let doc = try? JSONDecoder().decode(LightShowDoc.self, from: Data(s.utf8)) else { return }
             if let b = doc.builds.first { self.pickedBuild = b.start; return }
             let drop = doc.sections?.first { $0.kind == "drop" }?.start ?? 24 * doc.bar
-            self.addBuild(id, start: max(0, drop - 8 * doc.bar), end: drop)
+            self.addBuild(id, start: max(0, drop - 8 * doc.bar), end: drop, doc: doc)
         }
     }
 
     /// Insert a Build over [start, end) (show units) with the drop hit after `end`.
-    func addBuild(_ id: String, start: Double, end: Double) {
+    func addBuild(_ id: String, start: Double, end: Double, doc: LightShowDoc? = nil) {
         guard end > start else { return }
         var p = Lighting.BuildParams()
+        // Chase in the colours already playing there (else the build would start white: nothing to wash out from).
+        if let cols = doc.map({ Self.coloursAt($0, start) }), !cols.isEmpty { p.colors = cols }
         p.strobe = min(1, 0.3 + 0.7 * params.build_drama)
         p.movement = min(1, 0.3 + 0.6 * params.build_drama)
         editShow(id, [.insertBuild(start: start, end: end, params: p)], done: L("light.build.added", en: "Build added", ja: "ビルドを追加しました"))
         pickedBuild = start
+    }
+
+    /// Up to two saturated colours the show plays at `u` (wedges first), for a new build's chase.
+    static func coloursAt(_ doc: LightShowDoc, _ u: Double) -> [Lighting.Color] {
+        let lanes = (doc.tracks ?? []).sorted { ($0.group == "wedges" ? 0 : 1) < ($1.group == "wedges" ? 0 : 1) }
+        var out: [Lighting.Color] = []
+        for lane in lanes {
+            for c in lane.cues where c.start <= u && u < c.end && c.effect?.build == nil {
+                for rgb in (c.effect?.colors ?? []) + [c.color].compactMap({ $0 }) {
+                    let mx = max(rgb.r, rgb.g, rgb.b), mn = min(rgb.r, rgb.g, rgb.b)
+                    guard mx > 60, mx - mn > 60 else { continue }   // skip black / white / greys
+                    let col = Lighting.Color(r: Int(rgb.r), g: Int(rgb.g), b: Int(rgb.b))
+                    if !out.contains(col) { out.append(col) }
+                    if out.count == 2 { return out }
+                }
+            }
+        }
+        return out
     }
 
     /// Move (delta) and/or resize a segment.

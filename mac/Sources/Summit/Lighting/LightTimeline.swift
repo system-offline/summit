@@ -319,7 +319,7 @@ struct LightTimeline: View {
                         drag = nil
                         guard let r else { return }
                         switch st.mode {
-                        case .create: m.addBuild(id, start: r.0, end: r.1)
+                        case .create: m.addBuild(id, start: r.0, end: r.1, doc: doc)
                         case .move(let s), .resizeStart(let s): m.moveBuild(id, s, start: r.0, end: r.1)
                         case .resizeEnd(let s): m.moveBuild(id, s, start: r.0, end: r.1)
                         case .tap: break
@@ -333,7 +333,7 @@ struct LightTimeline: View {
                     } else if let u {
                         Button(L("light.build.addHere", en: "Add Build Here", ja: "ここにビルドを追加")) {
                             let r = buildHere(u, doc: doc)
-                            m.addBuild(id, start: r.0, end: r.1)
+                            m.addBuild(id, start: r.0, end: r.1, doc: doc)
                         }
                     }
                 }
