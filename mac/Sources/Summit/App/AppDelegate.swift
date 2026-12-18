@@ -1,0 +1,149 @@
+import AppKit
+import SummitKit
+import SummitUI
+import SwiftUI
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    var window: NSWindow!
+    var model: AppModel!
+    var snapshot: SnapshotOptions?
+    var keyMonitor: Any?
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        let t0 = Date()
+        SummitFonts.register()
+        KitText.localize = { key, en, ja, vars in L(key, en: en, ja: ja, vars) }
+        snapshot = SnapshotOptions.parse(CommandLine.arguments)
+        if UITest.isRequested {
+            // Scripted-input tests (mac/UITests): headless like a snapshot, but events are synthesized and sent
+            // to this window only. Never the live server.
+            UITest.guardServer()
+            NSApp.setActivationPolicy(.accessory)
+            model = AppModel(route: Route(.library), snapshot: true)
+            model.launchedAt = t0
+            NSApp.mainMenu = MainMenu.build(model: model, delegate: self)
+            makeWindow()
+            Task { await UITest.run(window: window as! SummitWindow, model: model, delegate: self) }
+            return
+        }
+        if let s = snapshot {
+            NSApp.setActivationPolicy(.accessory)
+            if let l = s.lang.flatMap(Lang.init(rawValue:)) { Localizer.shared.setTemporarily(l) }
+            model = AppModel(route: Route(s.screen, s.param), snapshot: true)
+        } else {
+            NSApp.setActivationPolicy(.regular)
+            model = AppModel()
+        }
+        model.launchedAt = t0
+        NSApp.mainMenu = MainMenu.build(model: model, delegate: self)
+        makeWindow()
+        if let s = snapshot {
+            Task { await SnapshotRunner.run(s, window: window, model: model) }
+        } else {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            installKeyMonitor()
+            Task {
+                await model.start()
+                if ProcessInfo.processInfo.environment["SUMMIT_TIMING"] != nil {
+                    let lib = model.libraryLoadedAt.map { String(format: "%.3f", $0.timeIntervalSince(t0)) } ?? "-"
+                    FileHandle.standardError.write("timing: launch→library \(lib)s (load \(String(format: "%.3f", model.library.lastLoadSeconds))s, \(model.library.tracks.count) tracks)\n".data(using: .utf8)!)
+                }
+            }
+        }
+    }
+
+    func makeWindow() {
+        let size = snapshot?.size ?? CGSize(width: 1440, height: 900)
+        window = SummitWindow(contentRect: NSRect(origin: .zero, size: size),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+        window.title = "Summit"
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.titlebarSeparatorStyle = .none
+        window.backgroundColor = NSTokens.bg
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.minSize = NSSize(width: 760, height: 480)
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.tabbingMode = .disallowed
+        let host = NSHostingView(rootView: RootView().environment(model))
+        host.sizingOptions = []
+        window.contentView = host
+        model.window = window
+        if snapshot == nil && !UITest.isRequested {
+            window.setFrameAutosaveName("SummitMain")
+            if !window.setFrameUsingName("SummitMain") { window.center() }
+        }
+    }
+
+    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { model.undoManager }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { window.makeKeyAndOrderFront(nil) }
+        return true
+    }
+
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
+
+    /// Keys that work anywhere in the window unless you're typing: Space play/pause, ⌥← / ⌥→ back / forward,
+    /// ⇧← / ⇧→ previous / next track. Mouse side buttons go back / forward.
+    func installKeyMonitor() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .otherMouseDown]) { [weak self] e in
+            guard let self, NSApp.keyWindow === self.window else { return e }
+            return self.handleKey(e)
+        }
+    }
+
+    /// The window-wide keys (also called directly by the UI-test driver, whose window is never really key).
+    /// Returns nil when the key was handled.
+    func handleKey(_ e: NSEvent) -> NSEvent? {
+        do {
+            guard self.window.attachedSheet == nil else { return e }
+            let r = self.model.router, p = self.model.player
+            if e.type == .otherMouseDown {
+                if e.buttonNumber == 3 { r.back(); return nil }
+                if e.buttonNumber == 4 { r.forward(); return nil }
+                return e
+            }
+            let mods0 = e.modifierFlags.intersection([.command, .option, .control, .shift])
+            if e.keyCode == 2, mods0 == [.control, .option, .shift] {   // ⌃⌥⇧D: help layer, works anywhere
+                HelpLayer.shared.toggle()
+                self.model.toasts.show(HelpLayer.shared.isOn ? L("helpOn") : L("helpOff"))
+                return nil
+            }
+            if self.window.firstResponder is NSText { return e }   // typing in a field / text view
+            let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
+            switch (e.keyCode, mods) {
+            case (53, []) where self.model.toasts.current != nil: self.model.toasts.dismiss()   // Esc: dismiss the toast
+            case (49, []) where r.screen == .perform: break  // Perform: Space never starts the player over the mix
+            case (49, []): p.toggle()                    // Space
+            case (123, [.option]): r.back()              // ⌥←
+            case (124, [.option]): r.forward()           // ⌥→
+            case (123, [.shift]): p.previous()           // ⇧←
+            case (124, [.shift]): p.next()               // ⇧→
+            default: return e
+            }
+            return nil
+        }
+    }
+
+    func windowDidBecomeKey(_ n: Notification) {
+        guard snapshot == nil, !UITest.isRequested, model != nil else { return }
+        Task { await model.pickUpPlaylistEdits() }
+    }
+}
+
+/// The main window. `uitestKey` makes it report itself as key during UI tests (so SwiftUI focus, key handling and
+/// first-mouse behave as in a real key window) without asking the window server for key status: the user's real
+/// keyboard and mouse never reach it.
+final class SummitWindow: NSWindow {
+    var uitestKey = false
+    override var isKeyWindow: Bool { uitestKey || super.isKeyWindow }
+    override var isMainWindow: Bool { uitestKey || super.isMainWindow }
+    override var canBecomeKey: Bool { true }
+}

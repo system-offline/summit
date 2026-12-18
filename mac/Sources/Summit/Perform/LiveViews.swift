@@ -1,0 +1,176 @@
+import AppKit
+import PerformEngine
+import QuartzCore
+import SummitUI
+import SwiftUI
+
+/// Text that changes every frame (times): an AppKit label set from the display-link callback, only when the string
+/// changes, so SwiftUI never re-renders for it.
+@MainActor
+final class PerformLiveLabel: NSTextField, PerformFrameSink {
+    weak var model: PerformModel?
+    var provider: ((PerformModel) -> (String, NSColor))?
+    private var lastColor: NSColor?
+
+    convenience init(font: NSFont, align: NSTextAlignment) {
+        self.init(labelWithString: "")
+        self.font = font
+        alignment = align
+        textColor = NSTokens.text
+        lineBreakMode = .byClipping
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { model?.addSink(self); model.map(render) } else { model?.removeSink(self) }
+    }
+
+    func render(_ m: PerformModel) {
+        guard let (s, c) = provider?(m) else { return }
+        if s != stringValue { stringValue = s }
+        if c != lastColor { textColor = c; lastColor = c }
+    }
+}
+
+struct PerformLiveText: NSViewRepresentable {
+    let model: PerformModel
+    var size: CGFloat = 12
+    var align: NSTextAlignment = .left
+    let provider: (PerformModel) -> (String, NSColor)
+
+    func makeNSView(context: Context) -> PerformLiveLabel {
+        let l = PerformLiveLabel(font: .monospacedDigitSystemFont(ofSize: size, weight: .medium), align: align)
+        l.model = model
+        l.provider = provider
+        return l
+    }
+    func updateNSView(_ l: PerformLiveLabel, context: Context) {
+        l.model = model
+        l.provider = provider
+        l.render(model)
+    }
+}
+
+/// Stereo level meter (dB scale −48…0, blue → ice → white → red), animated per frame with plain CALayers.
+@MainActor
+final class PerformLevelMeterView: NSView, PerformFrameSink {
+    weak var model: PerformModel?
+    var cue = false
+    private let bars = [CAGradientLayer(), CAGradientLayer()]
+    private let masks = [CALayer(), CALayer()]
+    private let peaks = [CALayer(), CALayer()]
+    private let tracks = [CALayer(), CALayer()]
+    private var shown: [Double] = [0, 0]
+    private var peakHold: [Double] = [0, 0]
+    private var peakAt: [Double] = [0, 0]
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer = CALayer()
+        for k in 0..<2 {
+            tracks[k].backgroundColor = NSColor(Tokens.tint(0.07)).cgColor
+            layer?.addSublayer(tracks[k])
+            let g = bars[k]
+            g.colors = [NSColor(Color(hex: 0x2F7BFF)).cgColor, NSColor(Color(hex: 0x7CC8FF)).cgColor,
+                        NSColor(Color(hex: 0xE8F8FF)).cgColor, NSColor(Color(hex: 0xFF5D7A)).cgColor]
+            g.locations = [0, 0.6, 0.86, 1]
+            g.startPoint = CGPoint(x: 0.5, y: 0)
+            g.endPoint = CGPoint(x: 0.5, y: 1)
+            masks[k].backgroundColor = NSColor.black.cgColor
+            g.mask = masks[k]
+            layer?.addSublayer(g)
+            peaks[k].backgroundColor = NSColor.white.withAlphaComponent(0.85).cgColor
+            layer?.addSublayer(peaks[k])
+        }
+        layerContentsRedrawPolicy = .never
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { false }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { model?.addSink(self) } else { model?.removeSink(self) }
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        let w = (bounds.width - 2) / 2
+        for k in 0..<2 {
+            let r = CGRect(x: CGFloat(k) * (w + 2), y: 0, width: w, height: bounds.height)
+            tracks[k].frame = r
+            bars[k].frame = r
+        }
+        CATransaction.commit()
+    }
+
+    static func frac(_ level: Float) -> Double {
+        guard level > 0 else { return 0 }
+        let db = 20 * log10(Double(level))
+        return min(max((db + 48) / 48, 0), 1)
+    }
+
+    func render(_ m: PerformModel) {
+        guard let f = m.frame else { return }
+        let lv = cue ? f.cueLevel : f.masterLevel
+        let now = m.time
+        let target = [Self.frac(lv.left), Self.frac(lv.right)]
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        for k in 0..<2 {
+            // Fast attack, smooth fall.
+            shown[k] = target[k] >= shown[k] ? target[k] : max(target[k], shown[k] - 0.018)
+            if shown[k] >= peakHold[k] || now - peakAt[k] > 1.2 { peakHold[k] = shown[k]; peakAt[k] = now }
+            let h = bounds.height
+            masks[k].frame = CGRect(x: 0, y: 0, width: bars[k].bounds.width, height: h * shown[k])
+            let py = h * peakHold[k]
+            peaks[k].frame = CGRect(x: tracks[k].frame.minX, y: max(py - 1, 0), width: tracks[k].frame.width, height: peakHold[k] > 0.01 ? 1.5 : 0)
+        }
+        CATransaction.commit()
+    }
+}
+
+struct PerformLevelMeter: NSViewRepresentable {
+    let model: PerformModel
+    var cue = false
+    func makeNSView(context: Context) -> PerformLevelMeterView {
+        let v = PerformLevelMeterView(frame: .zero)
+        v.model = model
+        v.cue = cue
+        return v
+    }
+    func updateNSView(_ v: PerformLevelMeterView, context: Context) { v.model = model; v.cue = cue }
+}
+
+/// Hosts the frame driver: the display link follows the screen this view is on.
+struct PerformDisplayLinkHost: NSViewRepresentable {
+    let model: PerformModel
+    func makeNSView(context: Context) -> HostView { let v = HostView(); v.model = model; return v }
+    func updateNSView(_ v: HostView, context: Context) { v.model = model }
+    final class HostView: NSView {
+        weak var model: PerformModel?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            MainActor.assumeIsolated {
+                if window != nil { model?.attachDisplay(self) } else { model?.detachDisplay() }
+            }
+        }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
+enum PerformTimeText {
+    /// "3:25.4"
+    static func precise(_ s: Double) -> String {
+        guard s.isFinite else { return "–:––.–" }
+        let t = max(s, 0)
+        let tenths = Int((t * 10).rounded(.down))
+        return String(format: "%d:%02d.%d", tenths / 600, tenths / 10 % 60, tenths % 10)
+    }
+    static func short(_ s: Double) -> String {
+        let t = Int(max(s, 0))
+        return String(format: "%d:%02d", t / 60, t % 60)
+    }
+}

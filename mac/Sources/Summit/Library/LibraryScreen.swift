@@ -1,0 +1,363 @@
+import SummitKit
+import SummitUI
+import SwiftUI
+
+/// Library: Artists | Songs | Liked. The sidebar's "Library" opens whichever of Artists / Songs was last open; "Liked"
+/// (sidebar, with its count) is the same view on its Liked tab, so the sidebar highlight follows the tab.
+/// Panes stay alive once visited (hidden, not rebuilt), so switching tabs only flips visibility: no table rebuild.
+struct LibraryScreen: View {
+    var body: some View { LibraryView() }
+}
+
+struct LibraryView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(LibraryStore.self) private var library
+    @Environment(Router.self) private var router
+    @State private var selArtists = Set<String>()
+    @State private var selSongs = Set<String>()
+    @State private var selLiked = Set<String>()
+    @State private var sortSongs: TrackSort?
+    @State private var sortLiked: TrackSort?
+    @State private var visited: Set<BrowseModel.Tab> = []
+    @State private var headerWidth: CGFloat = 1000
+    @FocusState private var filterFocused: Bool
+
+    private var browse: BrowseModel { BrowseModel.shared }
+    private var liked: Bool { router.screen == .liked }
+    private var tab: BrowseModel.Tab { liked ? .liked : browse.browseTab }
+    private var actions: LibraryActions { LibraryActions(model: model) }
+
+    var body: some View {
+        let tab = tab
+        VStack(spacing: 0) {
+            header
+            Hairline()
+            ZStack {
+                if visited.contains(.artists) || tab == .artists {
+                    pane(ArtistsPane(selection: $selArtists), on: tab == .artists)
+                }
+                if visited.contains(.songs) || tab == .songs {
+                    pane(SongsPane(tab: .songs, selection: $selSongs, headerSort: $sortSongs), on: tab == .songs)
+                }
+                if visited.contains(.liked) || tab == .liked {
+                    pane(SongsPane(tab: .liked, selection: $selLiked, headerSort: $sortLiked), on: tab == .liked)
+                }
+            }
+            .clipped()
+        }
+        .onAppear { applyRoute(router.route.param); visited.insert(tab) }
+        .task { if LibraryBench.enabled { await LibraryBench.run(router: router) } }
+        .onChange(of: router.route) { _, r in if r.screen == .library || r.screen == .liked { applyRoute(r.param) } }
+        .onChange(of: tab) { _, t in
+            visited.insert(t)
+            // Keys (Delete, ⌘A) must never reach a hidden pane's table.
+            NSApp.windows.first { $0.isKeyWindow }?.makeFirstResponder(nil)
+        }
+    }
+
+    /// A pane kept alive while hidden: moved out of the (clipped) view, not hit-testable, not in the accessibility
+    /// tree. Not `opacity(0)` or a zIndex flip: those make SwiftUI take the AppKit views (the track tables) out of the
+    /// window or re-render their layers, redrawing every cell; tab switches cost ~45 ms that way, ~20 ms like this
+    /// (debug build, SUMMIT_LIB_BENCH).
+    private func pane<V: View>(_ v: V, on: Bool) -> some View {
+        v.frame(minHeight: 0, maxHeight: .infinity)
+            .offset(x: on ? 0 : 20_000).allowsHitTesting(on).accessibilityHidden(!on)
+    }
+
+    private func applyRoute(_ p: String?) {
+        guard !liked else { return }
+        let (t, artist) = LibraryRoute.parse(p)
+        if let t, t != .liked { browse.browseTab = t }
+        if let artist {
+            if browse.artist != artist { browse.filter = "" }
+            browse.artist = browse.artist(named: artist, in: library)?.name ?? artist
+            browse.revealArtistToken += 1
+        }
+    }
+
+    // MARK: header
+
+    /// Tabs | filter | Play · Save as playlist · Shuffle. Narrow windows (under ~900 pt) drop the tab counts (they move
+    /// into the tabs' tooltips) and show Save / Shuffle as icons, so nothing wraps or clips at the 760 pt minimum.
+    private var header: some View {
+        let narrow = headerWidth < 800          // ≈ a 900 pt window: tab counts move into tooltips
+        let iconsOnly = headerWidth < 1060      // Save / Shuffle as icons
+        let empty = isEmpty
+        return HStack(spacing: Tokens.s3) {
+            HStack(spacing: 2) {
+                TabButton(title: L("artists"), count: library.artists.count, showCount: !narrow,
+                          tip: Strings.libArtistsCount(library.artists.count), on: tab == .artists) {
+                    if tab != .artists { router.go(.library, BrowseModel.Tab.artists.rawValue) }
+                }
+                TabButton(title: L("lib.songsTab", en: "Songs", ja: "曲一覧"), count: library.tracks.count, showCount: !narrow,
+                          tip: L("nTracks", ["n": library.tracks.count.formatted()]), on: tab == .songs) {
+                    if tab != .songs { router.go(.library, BrowseModel.Tab.songs.rawValue) }
+                }
+                TabButton(title: L("tab.liked"), count: library.liked.count, showCount: !narrow,
+                          tip: L("nTracks", ["n": library.liked.count.formatted()]) + " · " + Strings.libDropLikeTip, on: tab == .liked) {
+                    if tab != .liked { router.go(.liked) }
+                }
+                .onDrop(of: [TrackDrag.utType], isTargeted: nil) { providers in
+                    TrackDrag.ids(from: providers) { ids in
+                        let new = ids.filter { !library.isLiked($0) }
+                        guard !new.isEmpty else { return }
+                        // One undo step for the whole drop.
+                        model.undoManager.beginUndoGrouping()
+                        for id in new { library.setLiked(id, true) }
+                        model.undoManager.endUndoGrouping()
+                        model.toasts.show(Strings.libLikedN(new.count), undo: { model.undoManager.undo() })
+                    }
+                }
+            }
+            .fixedSize()
+            Spacer(minLength: Tokens.s2)
+            FlatSearchField(L("filterPh"), text: filterBinding, focus: $filterFocused)
+                .uiAnchor("lib.filter")
+                .frame(minWidth: 100, idealWidth: 220, maxWidth: 240)
+                .onExitCommand { filterBinding.wrappedValue = ""; filterFocused = false }
+                .tip(tab == .artists ? Strings.libFilterArtistsTip : Strings.libFilterTip)
+            HStack(spacing: Tokens.s2) {
+                FlatButton(L("playAllShort"), icon: "play.fill", kind: .primary) { actions.play(currentIDs(), label: queueLabel) }
+                    .disabled(empty).tip(Strings.libPlayTip)
+                FlatButton(iconsOnly ? "" : L("savePlaylist"), icon: "text.badge.plus", kind: .outline) {
+                    let ids = currentIDs()
+                    Task { await actions.saveAsPlaylist(ids, suggested: queueLabel) }
+                }
+                .disabled(empty).tip(iconsOnly ? L("savePlaylist") + " · " + Strings.libSaveTip : Strings.libSaveTip)
+                FlatButton(iconsOnly ? "" : L("shuffleBtn"), icon: "shuffle") { actions.shuffle(currentIDs(), label: queueLabel) }
+                    .disabled(empty).tip(iconsOnly ? L("shuffleBtn") + " · " + Strings.libShuffleTip : Strings.libShuffleTip)
+            }
+            .fixedSize()
+        }
+        .padding(.horizontal, Tokens.s4)
+        .frame(height: 48)
+        .background(GeometryReader { g in Color.clear.onAppear { headerWidth = g.size.width }.onChange(of: g.size.width) { _, w in headerWidth = w } })
+    }
+
+    private var queueLabel: String { LibraryQueue.label(tab) }
+
+    private var filterBinding: Binding<String> {
+        Binding(get: { liked ? browse.likedFilter : browse.filter },
+                set: { if liked { browse.likedFilter = $0 } else { browse.filter = $0 } })
+    }
+
+    private var isEmpty: Bool {
+        switch tab {
+        case .artists: return browse.artist.flatMap { browse.artist(named: $0, in: library) } == nil
+        case .songs, .liked: return LibraryQueue.indices(tab, library).isEmpty
+        }
+    }
+
+    /// What Play / Shuffle play: the list on show, in its shown order.
+    private func currentIDs() -> [String] {
+        switch tab {
+        case .artists:
+            return browse.artist.flatMap { browse.artist(named: $0, in: library) }.map { library.tracks(indices: $0.tracks).map(\.id) } ?? []
+        case .songs, .liked:
+            let t = browse.list(tab, library).tracks
+            let sort = tab == .songs ? sortSongs : sortLiked
+            return (sort?.apply(t) ?? t).map(\.id)
+        }
+    }
+}
+
+/// The lists each tab shows, and their queue names.
+@MainActor
+enum LibraryQueue {
+    static func label(_ tab: BrowseModel.Tab) -> String {
+        switch tab {
+        case .artists: return BrowseModel.shared.artist ?? L("artists")
+        case .songs: return L("lib.songsTab", en: "Songs", ja: "曲一覧")
+        case .liked: return L("tab.liked")
+        }
+    }
+
+    static func indices(_ tab: BrowseModel.Tab, _ library: LibraryStore) -> [Int] { BrowseModel.shared.list(tab, library).indices }
+}
+
+/// Songs or Liked: summary line (count · duration, Save as playlist, sort), the track table, A–Z jump strip.
+struct SongsPane: View {
+    let tab: BrowseModel.Tab
+    @Binding var selection: Set<String>
+    @Binding var headerSort: TrackSort?
+    @Environment(AppModel.self) private var model
+    @Environment(LibraryStore.self) private var library
+    @Environment(PlayerStore.self) private var player
+    @Environment(Router.self) private var router
+    @State private var reveal: String?
+
+    private var browse: BrowseModel { BrowseModel.shared }
+    private var actions: LibraryActions { LibraryActions(model: model) }
+
+    var body: some View {
+        @Bindable var browse = browse
+        let (indices, tracks) = browse.list(tab, library)
+        let filtering = !(tab == .liked ? browse.likedFilter : browse.filter).isEmpty
+        VStack(spacing: 0) {
+            HStack(spacing: Tokens.s3) {
+                Text(L("nTracks", ["n": tracks.count.formatted()]) + " · " + Track.format(seconds: Double(tracks.reduce(0) { $0 + $1.dur })))
+                    .font(Typo.small).foregroundStyle(Tokens.muted).monospacedDigit()
+                Spacer()
+                if tab == .songs {
+                    Segmented(selection: Binding(get: { browse.songSort }, set: { browse.songSort = $0; headerSort = nil }),
+                              options: BrowseModel.SongSort.allCases.map { ($0, $0.title) }, compact: true)
+                        .tip(Strings.libSortTip)
+                }
+            }
+            .padding(.horizontal, Tokens.s4).frame(height: 34)
+            Hairline(color: Tokens.lineSoft)
+            if tracks.isEmpty {
+                if tab == .liked && !filtering {
+                    EmptyState(L("noLiked"), symbol: "heart", message: Strings.libNoLikedMsg,
+                               actionTitle: L("lib.songsTab", en: "Songs", ja: "曲一覧")) { router.go(.library, BrowseModel.Tab.songs.rawValue) }
+                } else {
+                    EmptyState(L("noMatches"), symbol: "line.3.horizontal.decrease", message: Strings.libNoMatchMsg,
+                               actionTitle: Strings.libClearFilter) {
+                        if tab == .liked { browse.likedFilter = "" } else { browse.filter = "" }
+                    }
+                }
+            } else {
+                HStack(spacing: 0) {
+                    table(tracks)
+                    if tab == .songs && browse.songSort == .az && !filtering && headerSort == nil {
+                        LetterStrip(indices: indices) { id in jump(to: id, in: tracks) }
+                    }
+                }
+            }
+            if selection.count > 1 { SelectionBar(ids: tracks.map(\.id).filter(selection.contains), selection: $selection) }
+        }
+        .onChange(of: browse.filter) { selection = selection.filter { id in tracks.contains { $0.id == id } } }
+    }
+
+    private func table(_ tracks: [Track]) -> some View {
+        var cols: [TrackColumn] = [.index, .liked, .title, .artist, .album, .bpm, .key, .time]
+        if tab == .songs && browse.songSort == .added { cols.append(.added) }
+        let name = "library.\(tab.rawValue)" + (cols.contains(.added) ? ".added" : "")
+        let label = LibraryQueue.label(tab)
+        return TrackTable(tracks: tracks, columns: cols, selection: $selection, sort: $headerSort, playingID: player.currentID,
+                          revealID: reveal, autosaveName: name,
+                          onActivate: { t, list in actions.play(t, in: list, label: label) },
+                          onToggleLike: { library.toggleLike($0.id) },
+                          onDelete: tab == .liked ? { ids in unlike(ids) } : nil,   // Songs: Delete beeps (nothing to delete)
+                          menu: { ids in actions.menu(ids) })
+            .id(name)
+    }
+
+    /// Liked › Delete: unlike the selected songs, as one undo step, with a toast that undoes it.
+    private func unlike(_ ids: Set<String>) {
+        let gone = ids.filter { library.isLiked($0) }
+        guard !gone.isEmpty else { return }
+        let um = model.undoManager
+        um.beginUndoGrouping()
+        for id in gone { library.setLiked(id, false) }
+        um.endUndoGrouping()
+        um.setActionName(Strings.libUnlike)
+        selection = []
+        model.toasts.show(Strings.libUnlikedN(gone.count), undo: { um.undo() })
+    }
+
+    /// Bring a row to the top of the table: reveal it, then a row a screen further down.
+    private func jump(to id: String, in tracks: [Track]) {
+        guard let k = tracks.firstIndex(where: { $0.id == id }) else { return }
+        reveal = id
+        let below = tracks[min(k + 18, tracks.count - 1)].id
+        DispatchQueue.main.async { reveal = below }
+    }
+}
+
+// MARK: - pieces
+
+/// A header tab: label + live count, sign-blue underline when on. Never wraps; narrow windows hide the count
+/// (it stays in the tooltip).
+struct TabButton: View {
+    let title: String
+    let count: Int
+    var showCount = true
+    var tip: String? = nil
+    let on: Bool
+    let action: () -> Void
+    @State private var hover = false
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(title).font(Typo.label(11.5)).textCase(.uppercase).tracking(1.4).lineLimit(1).fixedSize()
+                if showCount {
+                    Text(count.formatted()).font(Typo.mono(10.5)).foregroundStyle(on ? Tokens.tube : Tokens.faint).lineLimit(1).fixedSize()
+                }
+            }
+            .foregroundStyle(on ? Tokens.hi : hover ? Tokens.text : Tokens.muted)
+            .padding(.horizontal, 10).frame(height: 48)
+            .overlay(alignment: .bottom) { if on { Rectangle().fill(Tokens.sign).frame(height: 2).shadow(color: Tokens.sign, radius: 4) } }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { hover = $0 }
+        .animation(Tokens.quick, value: on)
+        .tip(tip ?? title)
+    }
+}
+
+/// A–Z jump strip beside the A–Z song list (the web's letter separator rows, made clickable). Short windows show
+/// every other (or every third…) letter so the strip never pushes the pane taller than the window.
+struct LetterStrip: View {
+    let indices: [Int]
+    let jump: (String) -> Void
+    @Environment(LibraryStore.self) private var library
+    var body: some View {
+        let letters = BrowseModel.shared.titleLetters(library)
+        var firsts: [(String, Int)] = []
+        var last = ""
+        for i in indices where i < letters.count && letters[i] != last && !firsts.contains(where: { $0.0 == letters[i] }) {
+            last = letters[i]; firsts.append((last, i))
+        }
+        return GeometryReader { g in
+            let fit = max(1, Int((g.size.height - 8) / 16))
+            let step = max(1, Int((Double(firsts.count) / Double(fit)).rounded(.up)))
+            let shown = firsts.enumerated().filter { $0.offset % step == 0 }.map(\.element)
+            VStack(spacing: 0) {
+                ForEach(shown, id: \.0) { l, i in
+                    Button { if let t = library.track(at: i) { jump(t.id) } } label: {
+                        Text(l).font(Typo.label(9.5)).foregroundStyle(Tokens.muted)
+                            .frame(width: 18, height: 16).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .tip(Strings.libJumpTip)
+                }
+            }
+            .frame(width: 18, height: g.size.height)
+        }
+        .frame(width: 18)
+        .frame(minHeight: 0, maxHeight: .infinity)
+        .padding(.vertical, Tokens.s1)
+        .overlay(alignment: .leading) { Hairline(.vertical, color: Tokens.lineSoft) }
+    }
+}
+
+/// Shown when several rows are selected: count, play, add to playlist, clear (Esc).
+struct SelectionBar: View {
+    let ids: [String]
+    @Binding var selection: Set<String>
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        VStack(spacing: 0) {
+            Hairline()
+            HStack(spacing: Tokens.s3) {
+                Text(L("nSelected", ["n": ids.count.formatted()])).font(Typo.label(11)).textCase(.uppercase).tracking(1.2).foregroundStyle(Tokens.tube)
+                Spacer()
+                FlatButton(Strings.libSelPlay, icon: "play.fill", compact: true) { LibraryActions(model: model).play(ids) }
+                Menu {
+                    LazyMenuItems { LibraryActions(model: model).addToPlaylistItems(ids) }
+                } label: {
+                    Text(L("ctx.addpl"))
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .buttonStyle(FlatButtonStyle(.primary, compact: true))
+                FlatButton(L("clearSel"), kind: .ghost, compact: true) { selection = [] }
+                    .keyboardShortcut(.cancelAction).tip(L("clearSel"), key: "Esc")
+            }
+            .padding(.horizontal, Tokens.s4).frame(height: 38)
+        }
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+}

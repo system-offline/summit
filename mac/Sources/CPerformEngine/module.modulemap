@@ -1,0 +1,15 @@
+// C module over the Rust Perform engine (perform/ffi). libperform_ffi.a is built by
+// scripts/build-engine.sh into Engine/lib/ (Package.swift adds that to the library search path).
+module CPerformEngine [system] {
+    header "include/perform_engine.h"
+    link "perform_ffi"
+    link "c++"
+    link "iconv"
+    link "objc"
+    link framework "CoreAudio"
+    link framework "AudioToolbox"
+    link framework "CoreMIDI"
+    link framework "CoreFoundation"
+    link framework "Foundation"
+    export *
+}

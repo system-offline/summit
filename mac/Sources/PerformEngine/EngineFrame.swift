@@ -1,0 +1,142 @@
+import CPerformEngine
+import Foundation
+
+public enum DeckStatus: Int32, Sendable, Codable {
+    case empty = 0, loading = 1, ready = 2, error = 3
+}
+
+/// The per-display-frame engine state (fast path). A plain value wrapping the C struct: copying
+/// and reading it never allocates. Positions are what the audio thread published at `hostTime`;
+/// use `DeckFrame.position(at:)` with the display link's `targetTimestamp` for smooth motion.
+public struct EngineFrame: Sendable {
+    @usableFromInline var raw: PEFrame
+
+    @usableFromInline init(raw: PEFrame) { self.raw = raw }
+
+    public var a: DeckFrame { DeckFrame(raw: raw.decks.0, hostTime: raw.host_time) }
+    public var b: DeckFrame { DeckFrame(raw: raw.decks.1, hostTime: raw.host_time) }
+    /// Deck 0 (A) or 1 (B).
+    public func deck(_ i: Int) -> DeckFrame { i == 0 ? a : b }
+
+    public var crossfader: Double { raw.crossfader }
+    public var masterVolume: Double { raw.master_volume }
+    public var headphoneVolume: Double { raw.headphone_volume }
+    public var cueMix: Double { raw.cue_mix }
+    public var headphoneMode: HeadphoneMode { raw.headphone_mode == 1 ? .split : .blend }
+    /// Peak levels 0...1 (left, right).
+    public var masterLevel: (left: Float, right: Float) { (raw.master_level.0, raw.master_level.1) }
+    public var cueLevel: (left: Float, right: Float) { (raw.cue_level.0, raw.cue_level.1) }
+    /// Audio callback CPU / buffer time (smoothed) and the recent worst.
+    public var load: Float { raw.load }
+    public var loadMax: Float { raw.load_max }
+    public var sampleRate: Int { Int(raw.sample_rate) }
+    /// Engine clock: seconds of audio rendered.
+    public var time: Double { raw.time }
+    /// Host time (`CACurrentMediaTime` base) when the audio thread published this state.
+    public var hostTime: Double { raw.host_time }
+    /// +1 per audio buffer (~5 ms): unchanged = nothing new from the audio thread.
+    public var seq: UInt64 { raw.seq }
+}
+
+public struct DeckFrame: Sendable {
+    @usableFromInline var raw: PEDeckFrame
+    /// When the audio thread published this deck state (host time).
+    public let hostTime: Double
+
+    @usableFromInline init(raw: PEDeckFrame, hostTime: Double) {
+        self.raw = raw
+        self.hostTime = hostTime
+    }
+
+    public var status: DeckStatus { DeckStatus(rawValue: raw.status) ?? .empty }
+    public var isLoaded: Bool { raw.status == PE_STATUS_READY }
+    public var isPlaying: Bool { raw.playing }
+    public var keylock: Bool { raw.keylock }
+    public var synced: Bool { raw.synced }
+    public var pfl: Bool { raw.pfl }
+    public var scratching: Bool { raw.scratching }
+    /// Changes on every load and eject: refetch the waveform / cues when it does.
+    public var loadGen: UInt64 { raw.load_gen }
+    /// Seconds, as published (see `position(at:)`).
+    public var position: Double { raw.position }
+    public var duration: Double { raw.duration }
+    public var rate: Double { raw.rate }
+    /// Fader position −1...1 (can sit outside after sync).
+    public var pitch: Double { raw.pitch }
+    /// Percent (8, 16, 50).
+    public var pitchRange: Double { raw.pitch_range }
+    public var bpm: Double? { raw.bpm > 0 ? raw.bpm : nil }
+    public var effectiveBPM: Double? { raw.effective_bpm > 0 ? raw.effective_bpm : nil }
+    /// Seconds of the first beat of the grid.
+    public var beatOffset: Double { raw.beat_offset }
+    public var cuePoint: Double { raw.cue_point }
+    public var volume: Double { raw.volume }
+    public var eqLow: Double { raw.eq.0 }
+    public var eqMid: Double { raw.eq.1 }
+    public var eqHigh: Double { raw.eq.2 }
+    public func eq(_ band: EQBand) -> Double {
+        switch band { case .low: raw.eq.0; case .mid: raw.eq.1; case .high: raw.eq.2 }
+    }
+    public var filter: Double { raw.filter }
+    /// Last decode + analysis time in ms.
+    public var loadMs: Double? { raw.load_ms.isNaN ? nil : raw.load_ms }
+
+    /// Hot cue `i` (0...7) in seconds, nil when empty. No allocation.
+    public func hotcue(_ i: Int) -> Double? {
+        guard (0..<8).contains(i) else { return nil }
+        let v = withUnsafeBytes(of: raw.hotcues) { $0.load(fromByteOffset: i * 8, as: Double.self) }
+        return v.isNaN ? nil : v
+    }
+    /// All 8 slots (allocates an array; prefer `hotcue(_:)` in draw loops).
+    public var hotcues: [Double?] { (0..<8).map(hotcue) }
+
+    public var loop: (start: Double, end: Double, beats: Double)? {
+        raw.loop_active ? (raw.loop_start, raw.loop_end, raw.loop_beats) : nil
+    }
+
+    /// Seconds per beat at the track's tempo (nil without BPM).
+    public var beatLength: Double? { bpm.map { 60 / $0 } }
+
+    /// Play position extrapolated to host time `t` (pass the display link's `targetTimestamp`):
+    /// advances at `rate` while playing (not while scratching), wraps inside an active loop,
+    /// clamps to the track. Extrapolation is capped at 100 ms past the last audio update.
+    public func position(at t: Double) -> Double {
+        var p = raw.position
+        guard raw.playing, !raw.scratching, raw.status == PE_STATUS_READY, hostTime > 0 else { return p }
+        let dt = min(max(t - hostTime, 0), 0.1)
+        p += raw.rate * dt
+        if raw.loop_active, raw.loop_end > raw.loop_start, p >= raw.loop_end {
+            p = raw.loop_start + (p - raw.loop_start).truncatingRemainder(dividingBy: raw.loop_end - raw.loop_start)
+        }
+        return min(max(p, 0), raw.duration)
+    }
+}
+
+/// Per-deck playhead for drawing: `DeckFrame.position(at:)` already extrapolates to the display
+/// time, but the audio thread's publish times jitter by up to a buffer (~5 ms), so consecutive
+/// frames can step unevenly or even slightly backwards. This advances by `rate × frame time` and
+/// eases toward the engine's position (15 % per frame), snapping on seeks, loop wraps, loads and
+/// scratching. Keep one per deck on the main actor; call once per display frame.
+public struct PlayheadSmoother: Sendable {
+    private var pos = 0.0
+    private var lastT = 0.0
+    private var gen: UInt64 = .max
+    private var running = false
+
+    public init() {}
+
+    public mutating func position(_ d: DeckFrame, at t: Double) -> Double {
+        let target = d.position(at: t)
+        defer { lastT = t; gen = d.loadGen }
+        guard running, d.isPlaying, !d.scratching, d.loadGen == gen, t > lastT, t - lastT < 0.1 else {
+            running = d.isPlaying && !d.scratching
+            pos = target
+            return pos
+        }
+        var p = pos + d.rate * (t - lastT)
+        let err = target - p
+        if abs(err) > 0.05 { p = target } else { p += err * 0.15 }
+        pos = min(max(p, 0), d.duration)
+        return pos
+    }
+}

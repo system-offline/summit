@@ -1,0 +1,565 @@
+import AppKit
+import SummitKit
+import SummitUI
+import SwiftUI
+
+enum PerformBrowserColumn: String, CaseIterable {
+    case index, load, title, artist, bpm, key, genre, time
+
+    @MainActor var title: String {
+        switch self {
+        case .index: return "#"
+        case .title: return PerfS.colTitle
+        case .artist: return PerfS.colArtist
+        case .bpm: return "BPM"
+        case .key: return PerfS.colKey
+        case .genre: return PerfS.colGenre
+        case .time: return PerfS.colTime
+        case .load: return PerfS.colLoad
+        }
+    }
+    var width: (CGFloat, CGFloat, CGFloat) {
+        switch self {
+        case .index: return (34, 28, 50)
+        case .title: return (220, 110, 2000)
+        case .artist: return (150, 70, 1000)
+        case .bpm: return (50, 42, 70)
+        case .key: return (42, 36, 60)
+        case .genre: return (96, 50, 400)
+        case .time: return (54, 50, 70)
+        case .load: return (58, 58, 58)
+        }
+    }
+    var numeric: Bool { [.index, .bpm, .time].contains(self) }
+}
+
+struct PerformBrowserSort: Equatable, Codable {
+    /// nil = playlist order (#).
+    var column: String?
+    var ascending = true
+}
+
+/// What the browser highlights: BPM within 6 %, PerformCamelot neighbours of the deck you're hearing.
+struct PerformMatchRef: Equatable {
+    var bpm: Double?
+    var key: String?
+}
+
+/// The Perform browser list: an NSTableView (cell reuse, smooth at 4,000+ rows) with match highlighting, deck
+/// badges, A/B load buttons, multi-select drag (to decks, playlists, Liked, New playlist), drag-reorder inside an
+/// editable playlist, drops from elsewhere, Delete = remove from the playlist (undo).
+struct PerformBrowserTable: NSViewRepresentable {
+    var rows: [Track]
+    var showIndex: Bool
+    var reorderable: Bool
+    var acceptsDrops: Bool
+    @Binding var selection: Set<String>
+    @Binding var sort: PerformBrowserSort
+    var match: PerformMatchRef?
+    var onDeck: [String?]
+    var genres: [String: String]
+    var onActivate: (Track) -> Void
+    var onLoad: (Track, Int) -> Void
+    var onReorder: (IndexSet, Int) -> Void
+    var onDropIDs: ([String], Int) -> Void
+    var onDelete: (Set<String>) -> Void
+    var menu: ([String]) -> [TrackMenuItem]
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let table = PerformBrowserNSTable()
+        let c = context.coordinator
+        table.coordinator = c
+        table.style = .plain
+        table.headerView = PerformHeaderView()
+        table.rowHeight = 28
+        table.intercellSpacing = NSSize(width: 0, height: 0)
+        table.gridStyleMask = []
+        table.backgroundColor = NSTokens.bg
+        table.allowsMultipleSelection = true
+        table.allowsEmptySelection = true
+        table.allowsColumnReordering = false
+        table.allowsColumnResizing = true
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.focusRingType = .none
+        table.allowsTypeSelect = true
+        table.target = c
+        table.doubleAction = #selector(Coordinator.doubleClicked(_:))
+        table.dataSource = c
+        table.delegate = c
+        table.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
+        table.setDraggingSourceOperationMask(.copy, forLocal: false)
+        table.registerForDraggedTypes([TrackDrag.pasteboardType])
+        table.draggingDestinationFeedbackStyle = .gap
+        table.appearance = NSAppearance(named: .darkAqua)
+        let m = NSMenu(); m.delegate = c; table.menu = m
+        for col in PerformBrowserColumn.allCases {
+            let tc = NSTableColumn(identifier: .init(col.rawValue))
+            tc.title = col.title
+            tc.headerCell = PerformHeaderCell(textCell: col.title)
+            tc.headerCell.alignment = col.numeric ? .right : .left
+            (tc.width, tc.minWidth, tc.maxWidth) = col.width
+            tc.resizingMask = [.title, .artist, .genre].contains(col) ? [.userResizingMask, .autoresizingMask] : [.userResizingMask]
+            if col != .load { tc.sortDescriptorPrototype = NSSortDescriptor(key: col.rawValue, ascending: true) }
+            table.addTableColumn(tc)
+        }
+        table.autosaveName = "Perform.Browser2"
+        table.autosaveTableColumns = true
+        let scroll = PerformFitScrollView()
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.drawsBackground = true
+        scroll.backgroundColor = NSTokens.bg
+        scroll.contentView.backgroundColor = NSTokens.bg
+        scroll.appearance = NSAppearance(named: .darkAqua)
+        c.table = table
+        c.update(self, force: true)
+        if ProcessInfo.processInfo.environment["SUMMIT_PERFORM_AUTOSCROLL"] != nil { c.startAutoScroll(scroll) }
+        return scroll
+    }
+
+    func updateNSView(_ v: NSScrollView, context: Context) { context.coordinator.update(self, force: false) }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate, TrackRowsProviding {
+        func trackID(at row: Int) -> String? { rows.indices.contains(row) ? rows[row].id : nil }
+        var p: PerformBrowserTable
+        weak var table: NSTableView?
+        var rows: [Track] = []
+        private var lastMatch: PerformMatchRef?
+        private var lastDeck: [String?] = [nil, nil]
+        private var applying = false
+        private var autoTimer: Timer?
+
+        init(_ p: PerformBrowserTable) {
+            self.p = p
+            super.init()
+            NotificationCenter.default.addObserver(forName: TrackBadges.changed, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.table?.reloadData() }   // Lighting: show badges changed
+            }
+        }
+
+        func update(_ np: PerformBrowserTable, force: Bool) {
+            let old = p
+            p = np
+            guard let table else { return }
+            table.tableColumn(withIdentifier: .init("index"))?.isHidden = !np.showIndex
+            let rowsChanged = force || np.rows != rows
+            if rowsChanged {
+                rows = np.rows
+                table.reloadData()
+            } else if np.match != lastMatch || np.onDeck != lastDeck || old.genres.count != np.genres.count {
+                table.reloadData(forRowIndexes: IndexSet(integersIn: table.rows(in: table.visibleRect).lowerBound..<min(table.rows(in: table.visibleRect).upperBound + 1, rows.count)),
+                                 columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
+                if np.match != lastMatch { table.enumerateAvailableRowViews { rv, _ in rv.needsDisplay = true } }
+            }
+            lastMatch = np.match
+            lastDeck = np.onDeck
+            // Sort indicator.
+            let want: [NSSortDescriptor] = np.sort.column.map { [NSSortDescriptor(key: $0, ascending: np.sort.ascending)] } ?? []
+            if table.sortDescriptors != want { applying = true; table.sortDescriptors = want; applying = false }
+            // Selection.
+            let sel = IndexSet(rows.indices.filter { np.selection.contains(rows[$0].id) })
+            if sel != table.selectedRowIndexes { applying = true; table.selectRowIndexes(sel, byExtendingSelection: false); applying = false }
+        }
+
+        func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+        func bpmOK(_ t: Track) -> Bool { p.match.map { performBPMMatches(t.bpm.map(Double.init), $0.bpm) } ?? false }
+        func keyOK(_ t: Track) -> Bool { p.match.map { PerformCamelot.compatible(t.key, $0.key) } ?? false }
+
+        func tableView(_ tv: NSTableView, viewFor tc: NSTableColumn?, row: Int) -> NSView? {
+            guard let tc, row < rows.count, let col = PerformBrowserColumn(rawValue: tc.identifier.rawValue) else { return nil }
+            let t = rows[row]
+            if col == .load {
+                let id = NSUserInterfaceItemIdentifier("load")
+                let v = (tv.makeView(withIdentifier: id, owner: nil) as? PerformLoadButtonsCell) ?? PerformLoadButtonsCell()
+                v.identifier = id
+                v.configure { [weak self] d in self?.p.onLoad(t, d) }
+                return v
+            }
+            let id = NSUserInterfaceItemIdentifier("text")
+            let cell = (tv.makeView(withIdentifier: id, owner: nil) as? PerformBrowserTextCell) ?? PerformBrowserTextCell()
+            cell.identifier = id
+            var color = NSTokens.text
+            var text = ""
+            var badge: (String, NSColor)?
+            switch col {
+            case .index: text = "\(row + 1)"; color = NSTokens.faint
+            case .title:
+                text = t.title
+                if let d = p.onDeck.firstIndex(of: t.id) { badge = (performDeckLetter(d), NSColor(performDeckColor(d))) }
+            case .artist: text = t.artist; color = NSTokens.muted
+            case .bpm: text = t.bpm.map(String.init) ?? "—"; color = bpmOK(t) ? NSColor(Tokens.green) : NSTokens.muted
+            case .key: text = t.key ?? "—"; color = keyOK(t) ? NSColor(Tokens.green) : NSTokens.muted
+            case .genre: text = p.genres[t.id] ?? ""; color = NSTokens.faint
+            case .time: text = t.durationText; color = NSTokens.faint
+            case .load: break
+            }
+            cell.set(text, color: color, right: col.numeric, badge: badge, bold: col == .title)
+            if col == .title, TrackBadges.hasLights(t.id) { cell.appendLights() }   // Lighting: has a light show
+            return cell
+        }
+
+        func tableView(_ tv: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+            let v = (tv.makeView(withIdentifier: .init("row"), owner: nil) as? PerformBrowserRowView) ?? PerformBrowserRowView()
+            v.identifier = .init("row")
+            v.match = row < rows.count && bpmOK(rows[row]) && keyOK(rows[row])
+            return v
+        }
+
+        func tableView(_ tv: NSTableView, typeSelectStringFor tc: NSTableColumn?, row: Int) -> String? {
+            tc?.identifier.rawValue == "title" ? rows[row].title : nil
+        }
+
+        func tableViewSelectionDidChange(_ n: Notification) {
+            guard !applying, let table else { return }
+            let ids = Set(table.selectedRowIndexes.compactMap { $0 < rows.count ? rows[$0].id : nil })
+            if ids != p.selection { p.selection = ids }
+        }
+
+        func tableView(_ tv: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) {
+            guard !applying else { return }
+            let s = tv.sortDescriptors.first
+            let new = PerformBrowserSort(column: s?.key == "index" ? nil : s?.key, ascending: s?.ascending ?? true)
+            if new != p.sort { p.sort = new }
+        }
+
+        @objc func doubleClicked(_ sender: Any?) {
+            guard let table, table.clickedRow >= 0, table.clickedRow < rows.count else { return }
+            p.onActivate(rows[table.clickedRow])
+        }
+
+        func activateSelection() {
+            guard let table, let r = table.selectedRowIndexes.first, r < rows.count else { return }
+            p.onActivate(rows[r])
+        }
+
+        func deleteSelection() {
+            guard !p.selection.isEmpty else { return }
+            p.onDelete(p.selection)
+        }
+
+        // MARK: drag source
+
+        func tableView(_ tv: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+            let sel = tv.selectedRowIndexes.contains(row) ? tv.selectedRowIndexes : IndexSet(integer: row)
+            // One item carries every id (in list order) so drops see the whole selection once.
+            guard row == (sel.first ?? row) || !tv.selectedRowIndexes.contains(row) else { return nil }
+            let ts = sel.compactMap { $0 < rows.count ? rows[$0] : nil }
+            return TrackDrag.pasteboardItem(ids: ts.map(\.id), titles: ts.map { "\($0.artist) - \($0.title)" }.joined(separator: "\n"))
+        }
+
+        func tableView(_ tv: NSTableView, draggingSession session: NSDraggingSession, willBeginAt p: NSPoint, forRowIndexes rows: IndexSet) {
+            let rows = rows.first.map { tv.selectedRowIndexes.contains($0) } == true ? tv.selectedRowIndexes : rows
+            dragRows = rows
+            let n = rows.count
+            let first = rows.first.flatMap { $0 < self.rows.count ? self.rows[$0] : nil }
+            let label = n == 1 ? (first?.title ?? "") : PerfS.dragGhost(n, first?.title ?? "")
+            let img = PerformDragGhost.image(label)
+            session.enumerateDraggingItems(options: [], for: tv, classes: [NSPasteboardItem.self], searchOptions: [:]) { item, k, _ in
+                if k == 0 {
+                    item.setDraggingFrame(NSRect(origin: NSPoint(x: p.x - 10, y: p.y - img.size.height + 8), size: img.size), contents: img)
+                } else {
+                    item.imageComponentsProvider = nil
+                }
+            }
+            session.draggingFormation = .none
+        }
+
+        func tableView(_ tv: NSTableView, draggingSession session: NSDraggingSession, endedAt p: NSPoint, operation: NSDragOperation) {
+            dragRows = nil
+        }
+
+        var dragRows: IndexSet?
+
+        // MARK: drops
+
+        func tableView(_ tv: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
+                       proposedDropOperation op: NSTableView.DropOperation) -> NSDragOperation {
+            guard p.acceptsDrops, !TrackDrag.ids(from: info.draggingPasteboard).isEmpty else { return [] }
+            let fromSelf = (info.draggingSource as? NSTableView) === tv
+            if fromSelf && !p.reorderable { return [] }
+            if op == .on { tv.setDropRow(row, dropOperation: .above) }
+            return fromSelf ? .move : .copy
+        }
+
+        func tableView(_ tv: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
+            let ids = TrackDrag.ids(from: info.draggingPasteboard)
+            guard !ids.isEmpty else { return false }
+            if (info.draggingSource as? NSTableView) === tv, let from = dragRows {
+                p.onReorder(from, row)
+            } else {
+                p.onDropIDs(ids, row)
+            }
+            return true
+        }
+
+        // MARK: menu
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            menu.removeAllItems()
+            guard let table else { return }
+            let clicked = table.clickedRow
+            var ids: [String] = []
+            if clicked >= 0 && clicked < rows.count {
+                if table.selectedRowIndexes.contains(clicked) {
+                    ids = table.selectedRowIndexes.compactMap { $0 < rows.count ? rows[$0].id : nil }
+                } else {
+                    ids = [rows[clicked].id]
+                }
+            }
+            guard !ids.isEmpty else { return }
+            for item in p.menu(ids) { menu.addItem(Self.nsItem(item)) }
+        }
+
+        static func nsItem(_ item: TrackMenuItem) -> NSMenuItem {
+            switch item {
+            case .divider: return .separator()
+            case .action(let title, let symbol, let key, let enabled, let run):
+                let m = ClosureMenuItem(title: title, key: key ?? "", action: run)
+                if let symbol { m.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+                m.isEnabled = enabled
+                return m
+            case .submenu(let title, let symbol, let items):
+                let m = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                if let symbol { m.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+                let sub = NSMenu()
+                for i in items { sub.addItem(nsItem(i)) }
+                m.submenu = sub
+                return m
+            }
+        }
+
+        // MARK: perf harness: continuous scrolling
+
+        func startAutoScroll(_ scroll: NSScrollView) {
+            var dir: CGFloat = 1
+            autoTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 120, repeats: true) { [weak scroll] _ in
+                MainActor.assumeIsolated {
+                    guard let scroll, let doc = scroll.documentView else { return }
+                    let clip = scroll.contentView
+                    var o = clip.bounds.origin
+                    o.y += 9 * dir
+                    let maxY = doc.frame.height - clip.bounds.height
+                    if o.y >= maxY { o.y = maxY; dir = -1 } else if o.y <= 0 { o.y = 0; dir = 1 }
+                    clip.scroll(to: o)
+                    scroll.reflectScrolledClipView(clip)
+                }
+            }
+        }
+    }
+}
+
+final class PerformBrowserNSTable: NSTableView {
+    weak var coordinator: PerformBrowserTable.Coordinator?
+
+    override func keyDown(with e: NSEvent) {
+        switch e.keyCode {
+        case 36, 76: MainActor.assumeIsolated { coordinator?.activateSelection() }
+        case 51, 117: MainActor.assumeIsolated { coordinator?.deleteSelection() }
+        default: super.keyDown(with: e)
+        }
+    }
+
+    override func cancelOperation(_ sender: Any?) { deselectAll(nil) }
+
+    override func drawBackground(inClipRect clipRect: NSRect) {
+        NSTokens.bg.setFill()
+        clipRect.fill()
+    }
+}
+
+final class PerformBrowserRowView: NSTableRowView {
+    var match = false { didSet { if match != oldValue { needsDisplay = true } } }
+    override func drawBackground(in dirtyRect: NSRect) {
+        (match ? NSColor(Tokens.green.opacity(0.07)) : NSTokens.bg).setFill()
+        bounds.fill()
+        NSTokens.lineSoft.setFill()
+        NSRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1).fill()
+    }
+    override func drawSelection(in dirtyRect: NSRect) {
+        NSTokens.selection.setFill()
+        bounds.fill()
+        NSTokens.sign.setFill()
+        NSRect(x: 0, y: 0, width: 2, height: bounds.height).fill()
+    }
+    override var isEmphasized: Bool { get { false } set {} }
+}
+
+final class PerformBrowserTextCell: NSTableCellView {
+    private let label = NSTextField(labelWithString: "")
+    private let badgeLabel = NSTextField(labelWithString: "")
+    private var hasBadge = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        label.lineBreakMode = .byTruncatingTail
+        label.cell?.truncatesLastVisibleLine = true
+        badgeLabel.font = .systemFont(ofSize: 9.5, weight: .heavy)
+        badgeLabel.alignment = .center
+        badgeLabel.wantsLayer = true
+        badgeLabel.layer?.cornerRadius = 2
+        addSubview(badgeLabel)
+        addSubview(label)
+        textField = label
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func set(_ s: String, color: NSColor, right: Bool, badge: (String, NSColor)?, bold: Bool) {
+        if label.stringValue != s { label.stringValue = s }
+        label.textColor = color
+        label.alignment = right ? .right : .left
+        label.font = right ? .monospacedDigitSystemFont(ofSize: 12, weight: .regular) : .systemFont(ofSize: 12.5, weight: bold ? .medium : .regular)
+        hasBadge = badge != nil
+        badgeLabel.isHidden = badge == nil
+        if let badge {
+            badgeLabel.stringValue = badge.0
+            badgeLabel.textColor = NSColor(Tokens.ink)
+            badgeLabel.layer?.backgroundColor = badge.1.cgColor
+        }
+        needsLayout = true
+    }
+
+    /// Lighting agent: the "has a light show" mark after the title.
+    func appendLights() {
+        let a = NSMutableAttributedString(attributedString: label.attributedStringValue)
+        a.append(TrackBadges.lightsSuffix())
+        label.attributedStringValue = a
+    }
+
+    override func layout() {
+        super.layout()
+        let h: CGFloat = 16
+        var x: CGFloat = 8
+        if hasBadge {
+            badgeLabel.frame = NSRect(x: x, y: (bounds.height - 14) / 2, width: 15, height: 14)
+            x += 20
+        }
+        label.frame = NSRect(x: x, y: (bounds.height - h) / 2, width: bounds.width - x - 8, height: h)
+    }
+}
+
+/// "A" / "B" load buttons in each row.
+final class PerformLoadButtonsCell: NSTableCellView {
+    private var buttons: [NSButton] = []
+    private var onLoad: ((Int) -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        for d in 0..<2 {
+            let b = NSButton(title: performDeckLetter(d), target: nil, action: nil)
+            b.isBordered = false
+            b.font = .systemFont(ofSize: 10, weight: .bold)
+            b.contentTintColor = NSColor(performDeckColor(d))
+            b.attributedTitle = NSAttributedString(string: performDeckLetter(d), attributes: [
+                .foregroundColor: NSColor(performDeckColor(d)), .font: NSFont.systemFont(ofSize: 10, weight: .bold)])
+            b.wantsLayer = true
+            b.layer?.borderWidth = 1
+            b.layer?.borderColor = NSColor(performDeckColor(d)).withAlphaComponent(0.4).cgColor
+            b.layer?.cornerRadius = 3
+            b.tag = d
+            b.target = self
+            b.action = #selector(tap(_:))
+            MainActor.assumeIsolated { b.toolTip = PerfS.loadOnHelp(d) }
+            addSubview(b)
+            buttons.append(b)
+        }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ load: @escaping (Int) -> Void) { onLoad = load }
+
+    @objc private func tap(_ b: NSButton) { onLoad?(b.tag) }
+
+    override func layout() {
+        super.layout()
+        for (k, b) in buttons.enumerated() {
+            b.frame = NSRect(x: 6 + CGFloat(k) * 24, y: (bounds.height - 18) / 2, width: 20, height: 18)
+        }
+    }
+}
+
+/// A drag image: "N tracks · first title".
+enum PerformDragGhost {
+    static func image(_ text: String) -> NSImage {
+        let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        let attr: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
+        let s = (text as NSString).size(withAttributes: attr)
+        let w = min(s.width + 24, 360), h: CGFloat = 26
+        return NSImage(size: NSSize(width: w, height: h), flipped: false) { r in
+            NSTokens.raised.withAlphaComponent(0.95).setFill()
+            NSBezierPath(roundedRect: r, xRadius: 3, yRadius: 3).fill()
+            NSTokens.sign.setStroke()
+            let p = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 3, yRadius: 3)
+            p.lineWidth = 1
+            p.stroke()
+            (text as NSString).draw(with: NSRect(x: 12, y: (h - s.height) / 2, width: w - 24, height: s.height),
+                                    options: [.truncatesLastVisibleLine, .usesLineFragmentOrigin], attributes: attr)
+            return true
+        }
+    }
+}
+
+/// Keeps the columns fitting the visible width (no sideways scrolling).
+final class PerformFitScrollView: NSScrollView {
+    private var lastWidth: CGFloat = -1
+    override func layout() {
+        super.layout()
+        guard let t = documentView as? NSTableView else { return }
+        let w = contentView.bounds.width
+        let total = t.tableColumns.filter { !$0.isHidden }.reduce(0) { $0 + $1.width }
+        if abs(w - lastWidth) > 0.5 || abs(total - w) > 1 {
+            lastWidth = w
+            t.sizeToFit()
+        }
+    }
+}
+
+// MARK: - header (same look as SummitUI's TrackTable header: uppercase tracked labels, hairlines, no filled bar)
+
+/// SummitUI's `IceHeaderView` / `IceHeaderCell` are internal to that module, so Perform draws the same thing here.
+final class PerformHeaderView: NSTableHeaderView {
+    override func draw(_ dirtyRect: NSRect) {
+        NSTokens.bg.setFill(); bounds.fill()
+        super.draw(dirtyRect)
+        NSTokens.line.setFill()
+        NSRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1).fill()
+    }
+}
+
+final class PerformHeaderCell: NSTableHeaderCell {
+    override init(textCell: String) { super.init(textCell: textCell) }
+    required init(coder: NSCoder) { super.init(coder: coder) }
+
+    override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
+        NSTokens.bg.setFill(); cellFrame.fill()
+        NSTokens.line.withAlphaComponent(0.5).setFill()
+        NSRect(x: cellFrame.maxX - 1, y: cellFrame.minY + 6, width: 1, height: cellFrame.height - 12).fill()
+        drawInterior(withFrame: cellFrame, in: controlView)
+    }
+
+    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+        let p = NSMutableParagraphStyle(); p.alignment = alignment; p.lineBreakMode = .byTruncatingTail
+        let attrs: [NSAttributedString.Key: Any] = [.font: Typo.nsLabel(10), .foregroundColor: NSTokens.muted, .kern: 1.2, .paragraphStyle: p]
+        let r = cellFrame.insetBy(dx: 8, dy: 0)
+        let s = NSAttributedString(string: stringValue.uppercased(), attributes: attrs)
+        let h = s.size().height
+        s.draw(in: NSRect(x: r.minX, y: r.midY - h / 2, width: r.width, height: h))
+    }
+
+    override func drawSortIndicator(withFrame cellFrame: NSRect, in controlView: NSView, ascending: Bool, priority: Int) {
+        guard priority == 0 else { return }
+        let img = NSImage(systemSymbolName: ascending ? "chevron.up" : "chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 8, weight: .bold))
+        guard let img else { return }
+        let tinted = NSImage(size: img.size, flipped: false) { r in
+            img.draw(in: r); NSTokens.sign.set(); r.fill(using: .sourceAtop); return true
+        }
+        let x = alignment == .right ? cellFrame.minX + 4 : cellFrame.maxX - img.size.width - 6
+        tinted.draw(in: NSRect(x: x, y: cellFrame.midY - img.size.height / 2, width: img.size.width, height: img.size.height))
+    }
+}

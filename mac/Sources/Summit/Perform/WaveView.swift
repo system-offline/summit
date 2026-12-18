@@ -1,0 +1,465 @@
+import AppKit
+import Metal
+import PerformEngine
+import QuartzCore
+import SummitUI
+import SwiftUI
+
+/// Zoom of the scrolling waveforms (seconds across the lane), shared by both decks so beats line up. 2–64 s.
+@MainActor
+enum PerformWaveZoom {
+    static var seconds: Double = {
+        let v = UserDefaults.standard.double(forKey: "perform.zoom")
+        return v >= 2 && v <= 64 ? v : 8
+    }() {
+        didSet { UserDefaults.standard.set(seconds, forKey: "perform.zoom") }
+    }
+    static func zoom(by factor: Double) { seconds = min(max(seconds * factor, 2), 64) }
+}
+
+/// One Metal waveform: `.zoom` (scrolling, playhead centred, beat grid) or `.overview` (whole track). Drawn from the
+/// display-link callback (PerformFrameSink); skips the GPU entirely when nothing visible changed. Click jumps (on the beat
+/// while playing), drag scrubs, scroll zooms.
+@MainActor
+final class PerformWaveView: NSView, PerformFrameSink {
+    enum Kind { case zoom, overview }
+    let kind: Kind
+    let deck: Int
+    weak var model: PerformModel?
+
+    private let renderer = PerformWaveRenderer.shared
+    private var metalLayer: CAMetalLayer?
+    nonisolated private let state = WaveRenderState()
+    private var inflight: DispatchSemaphore { state.inflight }
+    private var lastSig: [Double] = []
+    nonisolated static let maxRects = 640
+
+    // Snapshot mode: render offscreen and draw as an image (cacheDisplay can't see CAMetalLayer contents).
+    private let offscreen = PerformModel.isSnapshot
+
+    init(kind: Kind, deck: Int) {
+        self.kind = kind
+        self.deck = deck
+        super.init(frame: .zero)
+        state.rects.reserveCapacity(Self.maxRects)
+        if let r = renderer {
+            for _ in 0..<3 {
+                if let b = r.device.makeBuffer(length: MemoryLayout<PerformGPURect>.stride * Self.maxRects, options: .storageModeShared) {
+                    state.rectBuffers.append(b)
+                }
+            }
+        }
+        if !offscreen, let r = renderer {
+            let l = CAMetalLayer()
+            l.device = r.device
+            l.pixelFormat = PerformWaveRenderer.pixelFormat
+            l.framebufferOnly = true
+            l.maximumDrawableCount = 3
+            l.isOpaque = true
+            l.displaySyncEnabled = true
+            l.presentsWithTransaction = false
+            l.needsDisplayOnBoundsChange = false
+            l.backgroundColor = NSColor(Color(hex: PerformColors.lane)).cgColor
+            layer = l
+            wantsLayer = true
+            metalLayer = l
+        } else {
+            wantsLayer = true
+        }
+        layerContentsRedrawPolicy = .never
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            model?.addSink(self)
+            updateScale()
+        } else {
+            model?.removeSink(self)
+        }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateScale()
+    }
+
+    override func setFrameSize(_ s: NSSize) {
+        super.setFrameSize(s)
+        updateScale()
+        lastSig = []
+        if offscreen { needsDisplay = true } else { model.map(render) }
+    }
+
+    private var scale: CGFloat { window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2 }
+
+    private func updateScale() {
+        guard let l = metalLayer else { return }
+        l.contentsScale = scale
+        let px = CGSize(width: max(1, bounds.width * scale), height: max(1, bounds.height * scale))
+        if l.drawableSize != px { l.drawableSize = px }
+    }
+
+    // MARK: per frame
+
+    func render(_ m: PerformModel) {
+        if offscreen { needsDisplay = true; return }
+        guard let r = renderer, let l = metalLayer, bounds.width > 1, bounds.height > 1 else { return }
+        let sig = signature(m)
+        if sig == lastSig { return }
+        // Never block the main thread: drawing (nextDrawable + encode) happens on the render queue; if it's still
+        // busy with the previous frame of this view, skip this one.
+        if inflight.wait(timeout: .now()) == .timedOut { return }
+        lastSig = sig
+        let inp = input(m)
+        let size = l.drawableSize
+        let st = state
+        nonisolated(unsafe) let layer = l
+        PerformWaveRenderer.queue.async { [weak self] in
+            guard let self, let drawable = layer.nextDrawable(), let cb = r.queue.makeCommandBuffer() else { st.inflightSignal(); return }
+            self.encode(r, inp, cb: cb, target: drawable.texture, size: size)
+            cb.present(drawable)
+            cb.addCompletedHandler { _ in st.inflightSignal() }
+            cb.commit()
+        }
+    }
+
+    private func input(_ m: PerformModel) -> WaveInput {
+        let f = m.frame?.deck(deck)
+        return WaveInput(kind: kind, deck: deck, d: m.decks[deck], ph: m.playhead[deck], zoom: PerformWaveZoom.seconds,
+                         beatOffset: f?.beatOffset ?? 0, loop: f?.loop.map { ($0.start, $0.end) },
+                         gen: m.waveGen[deck], wave: m.waveforms[deck], hover: hover, hoverX: hoverX, scale: scale)
+    }
+
+    /// Everything that changes the picture; equal → skip the frame.
+    private func signature(_ m: PerformModel) -> [Double] {
+        let d = m.decks[deck]
+        let px = Double(bounds.width * scale)
+        let ph = m.playhead[deck]
+        let q: Double
+        switch kind {
+        case .zoom: q = (ph / (PerformWaveZoom.seconds / max(px, 1)) * 4).rounded()  // quarter-pixel steps
+        case .overview: q = (ph / max(d.duration, 1) * px * 2).rounded()
+        }
+        var s: [Double] = [q, PerformWaveZoom.seconds, px, Double(bounds.height), Double(m.waveGen[deck]), d.duration, d.cuePoint,
+                           Double(d.status.rawValue), d.playing ? 1 : 0, d.loopBeats ?? -1, d.bpm ?? 0, hover ? 1 : 0,
+                           m.waveforms[deck] == nil ? 0 : 1]
+        for i in 0..<8 { s.append(d.hotcues[i] ?? -1) }
+        if let l = m.frame?.deck(deck).loop { s.append(l.start); s.append(l.end) }
+        return s
+    }
+
+    nonisolated private func encode(_ r: PerformWaveRenderer, _ inp: WaveInput, cb: MTLCommandBuffer, target: MTLTexture, size: CGSize) {
+        let kind = inp.kind, deck = inp.deck
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        let bg = SIMD4<Float>(hex: kind == .zoom ? PerformColors.lane : PerformColors.bg)
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: Double(bg.x), green: Double(bg.y), blue: Double(bg.z), alpha: 1)
+        guard let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
+        let W = Float(size.width), H = Float(size.height), s = Float(inp.scale)
+        let d = inp.d
+        let ph = inp.ph
+        let dur = max(d.duration, 0.001)
+
+        // Time ↔ x mapping.
+        let secPerPx: Double
+        let tStart: Double
+        switch kind {
+        case .zoom:
+            secPerPx = inp.zoom / Double(W)
+            tStart = ph - Double(W) / 2 * secPerPx
+        case .overview:
+            secPerPx = dur / Double(W)
+            tStart = 0
+        }
+        func x(_ t: Double) -> Float { Float((t - tStart) / secPerPx) }
+
+        var rects = state.rects
+        rects.removeAll(keepingCapacity: true)
+        func add(_ x0: Float, _ y0: Float, _ x1: Float, _ y1: Float, _ c: SIMD4<Float>, kind: Float = 0, uv: SIMD4<Float> = .zero) {
+            guard rects.count < PerformWaveView.maxRects, x1 >= -20, x0 <= W + 20 else { return }
+            rects.append(PerformGPURect(SIMD4(x0, y0, x1, y1), c, kind: kind, uv: uv))
+        }
+
+        let accent = SIMD4<Float>(hex: PerformColors.deck[deck])
+        let pad: Float = kind == .zoom ? 0 : 2 * s
+        let laneTop = pad, laneH = H - 2 * pad
+
+        // Loop region (under the waveform).
+        if let l = inp.loop, d.loaded {
+            add(x(l.start), 0, x(l.end), H, accent.alpha(0.16))
+            add(x(l.start), 0, x(l.start) + s, H, accent.alpha(0.8))
+            add(x(l.end) - s, 0, x(l.end), H, accent.alpha(0.8))
+        }
+        // Centre axis.
+        add(0, laneTop + laneH / 2 - 0.5 * s, W, laneTop + laneH / 2 + 0.5 * s, SIMD4(1, 1, 1, 0.06))
+        let underCount = rects.count
+
+        // Beat grid (zoomed only; hidden above 200 beats in view).
+        if kind == .zoom, d.loaded, let bpm = d.bpm {
+            let len = 60 / bpm
+            let off = inp.beatOffset
+            let tEnd = tStart + Double(W) * secPerPx
+            if (tEnd - tStart) / len <= 200 {
+                var n = Int(((tStart - off) / len).rounded(.up))
+                while true {
+                    let t = off + Double(n) * len
+                    if t > tEnd || rects.count > PerformWaveView.maxRects - 60 { break }
+                    if t >= 0 && t <= dur {
+                        let bx = x(t)
+                        if n % 4 == 0 {
+                            add(bx - 0.5 * s, 0, bx + 0.5 * s, H, SIMD4(1, 1, 1, 0.28))
+                        } else {
+                            add(bx - 0.5 * s, 0, bx + 0.5 * s, H * 0.14, SIMD4(1, 1, 1, 0.22))
+                            add(bx - 0.5 * s, H * 0.86, bx + 0.5 * s, H, SIMD4(1, 1, 1, 0.22))
+                        }
+                    }
+                    n += 1
+                }
+            }
+        }
+
+        // Track edges in the zoomed view.
+        if kind == .zoom, d.loaded {
+            if x(0) > 0 { add(0, 0, x(0), H, SIMD4(0, 0, 0, 0.35)) }
+            if x(dur) < W { add(x(dur), 0, W, H, SIMD4(0, 0, 0, 0.35)) }
+        }
+
+        // Cue point (yellow triangle + line).
+        if d.loaded {
+            let cx = x(d.cuePoint)
+            let tw: Float = (kind == .zoom ? 7 : 5) * s
+            let y0: Float = 0
+            add(cx - 0.5 * s, 0, cx + 0.5 * s, H, SIMD4<Float>(hex: PerformColors.cue, alpha: 0.55))
+            add(cx - tw, y0, cx + tw, y0 + tw * 1.1, SIMD4<Float>(hex: PerformColors.cue), kind: 2)
+            if kind == .zoom { add(cx - tw, H - tw * 1.1, cx + tw, H, SIMD4<Float>(hex: PerformColors.cue), kind: 3) }
+        }
+
+        // Hot cues: line + numbered flag.
+        if d.loaded {
+            let fh: Float = (kind == .zoom ? 13 : 10) * s
+            let fw: Float = (kind == .zoom ? 12 : 9) * s
+            for i in 0..<8 {
+                guard let t = d.hotcues[i] else { continue }
+                let hx = x(t)
+                let c = SIMD4<Float>(hex: PerformColors.pads[i])
+                add(hx - 0.5 * s, 0, hx + 0.5 * s, H, c.alpha(0.7))
+                let fy: Float = kind == .zoom ? H - fh : H - fh
+                add(hx, fy, hx + fw, fy + fh, c)
+                add(hx + fw * 0.08, fy + fh * 0.05, hx + fw * 0.92, fy + fh * 0.95, SIMD4<Float>(hex: 0x020814), kind: 1,
+                    uv: PerformWaveRenderer.atlasUV(i))
+            }
+        }
+
+        // Playhead.
+        let phx: Float = kind == .zoom ? W / 2 : x(ph)
+        if d.status != .empty {
+            add(phx - 5 * s, 0, phx + 5 * s, H, (kind == .zoom ? SIMD4<Float>(1, 1, 1, 0.10) : accent.alpha(0.18)))
+            add(phx - 1 * s, 0, phx + 1 * s, H, kind == .zoom ? SIMD4<Float>(1, 1, 1, 0.95) : accent)
+        }
+        if inp.hover && kind == .overview, let hx = inp.hoverX {
+            add(Float(hx) * s - 0.5 * s, 0, Float(hx) * s + 0.5 * s, H, SIMD4(1, 1, 1, 0.35))
+        }
+
+        let rb = state.rectBuffers[state.bufIndex]
+        state.bufIndex = (state.bufIndex + 1) % state.rectBuffers.count
+        state.rects = rects
+        let count = rects.count
+        rects.withUnsafeBytes { src in
+            rb.contents().copyMemory(from: src.baseAddress!, byteCount: src.count)
+        }
+        var ru = SIMD2<Float>(W, H)
+
+        // Rects under the waveform (loop, axis).
+        if underCount > 0 {
+            enc.setRenderPipelineState(r.rectPipeline)
+            enc.setVertexBytes(&ru, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
+            enc.setVertexBuffer(rb, offset: 0, index: 1)
+            enc.setFragmentTexture(r.atlas, index: 0)
+            enc.setFragmentSamplerState(r.sampler, index: 0)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: underCount)
+        }
+
+        // Waveform columns.
+        if let bins = r.binsBuffer(deck: deck, gen: inp.gen, waveform: inp.wave) {
+            let colDur = max(1, (secPerPx * bins.bps).rounded(.up)) / bins.bps
+            let first = Int((tStart / colDur).rounded(.down)) - 1
+            let cols = Int((Double(W) * secPerPx / colDur).rounded(.up)) + 3
+            var u = PerformWaveUniforms(size: SIMD2(W, H), tStart: Float(tStart), secPerPx: Float(secPerPx), colDur: Float(colDur),
+                                 firstCol: Int32(first), cols: Int32(cols), bps: Float(bins.bps), binCount: Int32(bins.count),
+                                 playhead: Float(ph), dim: kind == .zoom ? 0.55 : 0.42, gain: kind == .zoom ? 0.96 : 0.92,
+                                 top: laneTop, height: laneH)
+            enc.setRenderPipelineState(r.wavePipeline)
+            enc.setVertexBytes(&u, length: MemoryLayout<PerformWaveUniforms>.stride, index: 0)
+            enc.setVertexBuffer(bins.buffer, offset: 0, index: 1)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: cols * 3)
+        }
+
+        // Rects over the waveform (grid, markers, playhead).
+        if count > underCount {
+            enc.setRenderPipelineState(r.rectPipeline)
+            enc.setVertexBytes(&ru, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
+            enc.setVertexBuffer(rb, offset: underCount * MemoryLayout<PerformGPURect>.stride, index: 1)
+            enc.setFragmentTexture(r.atlas, index: 0)
+            enc.setFragmentSamplerState(r.sampler, index: 0)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count - underCount)
+        }
+        enc.endEncoding()
+    }
+
+    // MARK: snapshot (offscreen)
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard offscreen, let r = renderer, let m = model, bounds.width > 1 else { return }
+        let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: PerformWaveRenderer.pixelFormat, width: Int(size.width),
+                                                          height: Int(size.height), mipmapped: false)
+        td.usage = [.renderTarget, .shaderRead]
+        td.storageMode = .shared
+        guard let tex = r.device.makeTexture(descriptor: td), let cb = r.queue.makeCommandBuffer() else { return }
+        encode(r, input(m), cb: cb, target: tex, size: size)
+        cb.commit()
+        cb.waitUntilCompleted()
+        let w = Int(size.width), h = Int(size.height)
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        tex.getBytes(&bytes, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData),
+              let img = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: info, provider: provider,
+                                decode: nil, shouldInterpolate: true, intent: .defaultIntent),
+              let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.saveGState()
+        ctx.translateBy(x: 0, y: bounds.height)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(img, in: bounds)
+        ctx.restoreGState()
+    }
+
+    // MARK: mouse
+
+    private var downX: CGFloat?
+    private var downTime = 0.0
+    private var dragging = false
+    private var hover = false
+    private var hoverX: CGFloat?
+    private var tracking: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let t = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(t)
+        tracking = t
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: kind == .zoom ? .openHand : .pointingHand)
+    }
+
+    override func mouseEntered(with e: NSEvent) { hover = true }
+    override func mouseExited(with e: NSEvent) { hover = false; hoverX = nil }
+    override func mouseMoved(with e: NSEvent) { hoverX = convert(e.locationInWindow, from: nil).x }
+
+    private func time(atX px: CGFloat) -> Double? {
+        guard let m = model, m.decks[deck].loaded else { return nil }
+        let d = m.decks[deck]
+        switch kind {
+        case .zoom:
+            return m.playhead[deck] + Double(px - bounds.width / 2) * PerformWaveZoom.seconds / Double(bounds.width)
+        case .overview:
+            return Double(px / max(bounds.width, 1)) * d.duration
+        }
+    }
+
+    override func mouseDown(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        downX = p.x
+        dragging = false
+        downTime = model?.playhead[deck] ?? 0
+        if kind == .zoom { NSCursor.closedHand.push() }
+    }
+
+    override func mouseDragged(with e: NSEvent) {
+        guard let m = model, let x0 = downX else { return }
+        let p = convert(e.locationInWindow, from: nil)
+        if !dragging && abs(p.x - x0) < 4 { return }
+        dragging = true
+        switch kind {
+        case .zoom:
+            // Grab the waveform: drag right pulls the music back.
+            m.scrub(deck, to: downTime - Double(p.x - x0) * PerformWaveZoom.seconds / Double(bounds.width))
+        case .overview:
+            if let t = time(atX: min(max(p.x, 0), bounds.width)) { m.scrub(deck, to: t) }
+        }
+    }
+
+    override func mouseUp(with e: NSEvent) {
+        if kind == .zoom { NSCursor.pop() }
+        defer { downX = nil; dragging = false }
+        guard let m = model, !dragging else { return }
+        let p = convert(e.locationInWindow, from: nil)
+        if let t = time(atX: p.x) { m.jump(deck, to: t) }
+    }
+
+    override func scrollWheel(with e: NSEvent) {
+        guard kind == .zoom else { super.scrollWheel(with: e); return }
+        let dy = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY / 12 : e.scrollingDeltaY
+        guard dy != 0 else { return }
+        PerformWaveZoom.zoom(by: pow(1.15, -Double(dy)))
+    }
+}
+
+/// SwiftUI wrapper.
+struct PerformWaveLane: NSViewRepresentable {
+    let kind: PerformWaveView.Kind
+    let deck: Int
+    let model: PerformModel
+    let help: String
+
+    func makeNSView(context: Context) -> PerformWaveView {
+        let v = PerformWaveView(kind: kind, deck: deck)
+        v.model = model
+        v.toolTip = help
+        return v
+    }
+
+    func updateNSView(_ v: PerformWaveView, context: Context) {
+        v.model = model
+        if v.toolTip != help { v.toolTip = help }
+    }
+}
+
+/// What one waveform frame needs, copied on the main thread and drawn on the render queue.
+struct WaveInput: @unchecked Sendable {
+    var kind: PerformWaveView.Kind
+    var deck: Int
+    var d: PerformDeckUI
+    var ph: Double
+    var zoom: Double
+    var beatOffset: Double
+    var loop: (start: Double, end: Double)?
+    var gen: UInt64
+    var wave: Waveform?
+    var hover: Bool
+    var hoverX: CGFloat?
+    var scale: CGFloat
+}
+
+/// Per-view GPU scratch, touched only on the render queue (or synchronously in snapshot mode).
+final class WaveRenderState: @unchecked Sendable {
+    var rectBuffers: [MTLBuffer] = []
+    var bufIndex = 0
+    var rects: [PerformGPURect] = []
+    let inflight = DispatchSemaphore(value: 2)
+    func inflightSignal() { inflight.signal() }
+}

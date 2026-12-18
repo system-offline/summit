@@ -1,0 +1,114 @@
+import AppKit
+import SummitKit
+import SummitUI
+import SwiftUI
+
+/// `--snapshot <screen> [--size WxH] [--out path.png] [--wait seconds] [--param value]`
+struct SnapshotOptions {
+    var screen: Screen
+    var size = CGSize(width: 1440, height: 900)
+    var out = "snapshot.png"
+    var wait: Double = 0.8
+    var param: String?
+    var scale: CGFloat = 2
+    var lang: String?
+    /// "scroll": scroll the first table top to bottom and report per-frame render times instead of a PNG.
+    var bench: String?
+
+    static func parse(_ args: [String]) -> SnapshotOptions? {
+        guard let k = args.firstIndex(of: "--snapshot"), k + 1 < args.count else { return nil }
+        guard let screen = Screen(rawValue: args[k + 1].lowercased()) else {
+            FileHandle.standardError.write("unknown screen \(args[k + 1]); one of: \(Screen.allCases.map(\.rawValue).joined(separator: ", "))\n".data(using: .utf8)!)
+            exit(2)
+        }
+        var o = SnapshotOptions(screen: screen)
+        func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
+        if let s = value("--size") {
+            let p = s.lowercased().split(separator: "x").compactMap { Double($0) }
+            if p.count == 2 { o.size = CGSize(width: p[0], height: p[1]) }
+        }
+        if let s = value("--out") { o.out = s }
+        if let s = value("--wait").flatMap(Double.init) { o.wait = s }
+        if let s = value("--scale").flatMap(Double.init) { o.scale = s }
+        o.param = value("--param")
+        o.lang = value("--lang")
+        o.bench = value("--bench")
+        return o
+    }
+}
+
+/// Loads data like a normal launch, waits for it, renders the whole window (including the title-bar area) into a
+/// bitmap with cacheDisplay, writes a PNG and exits. No screen recording permission; the window stays invisible.
+@MainActor
+enum SnapshotRunner {
+    static func run(_ o: SnapshotOptions, window: NSWindow, model: AppModel) async {
+        let t0 = Date()
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true   // invisible but on screen: never take the user's real clicks (Map agent)
+        window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+        window.orderFrontRegardless()
+        await model.start()
+        let loaded = Date()
+        try? await Task.sleep(for: .seconds(o.wait))
+        let view = window.contentView!.superview ?? window.contentView!
+        if o.bench == "scroll" { benchScroll(view, model: model); exit(0) }
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        let bounds = view.bounds
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else { fail("no bitmap") }
+        view.cacheDisplay(in: bounds, to: rep)
+        // Composite onto the window background (cacheDisplay leaves transparent areas transparent).
+        let w = Int(bounds.width * o.scale), h = Int(bounds.height * o.scale)
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let cg = rep.cgImage else { fail("no context") }
+        ctx.setFillColor(NSTokens.bg.cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.interpolationQuality = .high
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let out = ctx.makeImage(), let png = NSBitmapImageRep(cgImage: out).representation(using: .png, properties: [:]) else { fail("encode") }
+        do { try png.write(to: URL(fileURLWithPath: o.out)) } catch { fail("write \(o.out): \(error)") }
+        let lib = model.library
+        print(String(format: "snapshot %@ %dx%d → %@  (server %@, library %@ %d tracks in %.2fs; total %.2fs)",
+                     o.screen.rawValue, Int(o.size.width), Int(o.size.height), o.out,
+                     model.server.isOnline ? "online" : "offline", "\(lib.state)", lib.tracks.count,
+                     loaded.timeIntervalSince(t0), Date().timeIntervalSince(t0)))
+        exit(0)
+    }
+
+    /// Scrolls the first NSTableView in steps of 3 rows (a fast trackpad flick at 120 Hz), forcing a full layout +
+    /// draw per step, and reports the main-thread cost per frame. Budget: 8.3 ms (120 Hz), 16.7 ms (60 Hz).
+    static func benchScroll(_ root: NSView, model: AppModel) {
+        func find(_ v: NSView) -> NSTableView? {
+            if let t = v as? NSTableView { return t }
+            for s in v.subviews { if let t = find(s) { return t } }
+            return nil
+        }
+        guard let table = find(root), let clip = table.enclosingScrollView?.contentView else { fail("no table on this screen") }
+        let step = table.rowHeight * 3
+        let maxY = max(0, table.bounds.height - clip.bounds.height)
+        var times: [Double] = []
+        var y: CGFloat = 0
+        root.displayIfNeeded()
+        while y < maxY {
+            y = min(maxY, y + step)
+            let t0 = CACurrentMediaTime()
+            clip.scroll(to: NSPoint(x: 0, y: y))
+            table.enclosingScrollView?.reflectScrolledClipView(clip)
+            root.layoutSubtreeIfNeeded()
+            root.displayIfNeeded()
+            CATransaction.flush()
+            times.append((CACurrentMediaTime() - t0) * 1000)
+        }
+        let s = times.sorted()
+        func pct(_ p: Double) -> Double { s.isEmpty ? 0 : s[min(s.count - 1, Int(Double(s.count) * p))] }
+        print(String(format: "bench scroll: %d rows, %d frames; median %.2f ms, p95 %.2f ms, p99 %.2f ms, max %.2f ms; over 8.3 ms: %d, over 16.7 ms: %d",
+                     table.numberOfRows, times.count, pct(0.5), pct(0.95), pct(0.99), s.last ?? 0,
+                     times.filter { $0 > 8.33 }.count, times.filter { $0 > 16.7 }.count))
+    }
+
+    static func fail(_ msg: String) -> Never {
+        FileHandle.standardError.write("snapshot failed: \(msg)\n".data(using: .utf8)!)
+        exit(1)
+    }
+}

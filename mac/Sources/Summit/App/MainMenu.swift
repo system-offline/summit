@@ -1,0 +1,113 @@
+import AppKit
+import SummitKit
+import SummitUI
+
+/// The menu bar: standard Mac menus plus Summit's commands with their shortcuts.
+@MainActor
+enum MainMenu {
+    static func build(model: AppModel, delegate: AppDelegate) -> NSMenu {
+        let main = NSMenu()
+        func menu(_ title: String, _ items: [NSMenuItem]) {
+            let top = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let m = NSMenu(title: title)
+            items.forEach(m.addItem)
+            top.submenu = m
+            main.addItem(top)
+        }
+        func item(_ title: String, _ key: String = "", _ mods: NSEvent.ModifierFlags = .command, _ run: @escaping @MainActor () -> Void) -> NSMenuItem {
+            let i = ClosureMenuItem(title: title, key: key, action: run)
+            i.keyEquivalentModifierMask = mods
+            return i
+        }
+        func std(_ title: String, _ sel: Selector, _ key: String, _ mods: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+            let i = NSMenuItem(title: title, action: sel, keyEquivalent: key)
+            i.keyEquivalentModifierMask = mods
+            return i
+        }
+        let r = model.router, p = model.player
+
+        menu("Summit", [
+            std("About Summit", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
+            .separator(),
+            item("Settings…", ",") { r.go(.settings) },
+            .separator(),
+            std("Hide Summit", #selector(NSApplication.hide(_:)), "h"),
+            std("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
+            std("Show All", #selector(NSApplication.unhideAllApplications(_:)), ""),
+            .separator(),
+            std("Quit Summit", #selector(NSApplication.terminate(_:)), "q"),
+        ])
+        menu("File", [
+            item("New Playlist", "n") { Task { await model.newPlaylist() } },
+            item("New Folder", "n", [.command, .shift]) {
+                Task { if let id = await model.playlists.createFolder(name: "New Folder") { r.go(.playlists, "folder:\(id)") } }
+            },
+            .separator(),
+            item("Reload Library", "r") { Task { await model.reload() } },
+            .separator(),
+            std("Close Window", #selector(NSWindow.performClose(_:)), "w"),
+        ])
+        menu("Edit", [
+            std("Undo", Selector(("undo:")), "z"),
+            std("Redo", Selector(("redo:")), "z", [.command, .shift]),
+            .separator(),
+            std("Cut", #selector(NSText.cut(_:)), "x"),
+            std("Copy", #selector(NSText.copy(_:)), "c"),
+            std("Paste", #selector(NSText.paste(_:)), "v"),
+            std("Select All", #selector(NSText.selectAll(_:)), "a"),
+            .separator(),
+            item("Find…", "f") { r.focusSearch() },
+        ])
+        var view: [NSMenuItem] = [
+            item("Toggle Sidebar", "s", [.command, .control]) {
+                let d = UserDefaults.standard
+                d.set(!d.bool(forKey: "sidebar.collapsed"), forKey: "sidebar.collapsed")
+            },
+            .separator(),
+            item("Back", "[") { r.back() },
+            item("Forward", "]") { r.forward() },
+            .separator(),
+        ]
+        for (k, s) in Screen.sidebarOrder.enumerated() {
+            view.append(item(s.title, k < 9 ? String(k + 1) : "") { r.go(s) })
+        }
+        view += [.separator(), std("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])]
+        menu("View", view)
+        menu("Controls", [
+            item("Play / Pause", "") { p.toggle() }.withTitleHint("Space"),
+            item("Next", String(UnicodeScalar(NSRightArrowFunctionKey)!)) { p.next() },
+            item("Previous", String(UnicodeScalar(NSLeftArrowFunctionKey)!)) { p.previous() },
+            .separator(),
+            item("Volume Up", String(UnicodeScalar(NSUpArrowFunctionKey)!)) { p.volume = min(1, p.volume + 0.1) },
+            item("Volume Down", String(UnicodeScalar(NSDownArrowFunctionKey)!)) { p.volume = max(0, p.volume - 0.1) },
+            .separator(),
+            item("Like Current Track", "l") { if let id = p.currentID { model.library.toggleLike(id) } },
+        ])
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(std("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"))
+        windowMenu.addItem(std("Zoom", #selector(NSWindow.performZoom(_:)), ""))
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(item("Summit", "0") { delegate.window.makeKeyAndOrderFront(nil) })
+        let w = NSMenuItem(title: "Window", action: nil, keyEquivalent: ""); w.submenu = windowMenu
+        main.addItem(w)
+        NSApp.windowsMenu = windowMenu
+        let helpMenu = NSMenu(title: "Help")
+        let h = NSMenuItem(title: "Help", action: nil, keyEquivalent: ""); h.submenu = helpMenu
+        main.addItem(h)
+        NSApp.helpMenu = helpMenu
+        return main
+    }
+}
+
+private extension NSMenuItem {
+    /// Show a shortcut the menu can't bind (Space is handled by the window so it never fires while typing).
+    func withTitleHint(_ hint: String) -> NSMenuItem {
+        let a = NSMutableAttributedString(string: title)
+        a.append(NSAttributedString(string: "\t" + hint, attributes: [.foregroundColor: NSColor.secondaryLabelColor]))
+        let p = NSMutableParagraphStyle()
+        p.tabStops = [NSTextTab(textAlignment: .right, location: 180)]
+        a.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: a.length))
+        attributedTitle = a
+        return self
+    }
+}

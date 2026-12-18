@@ -1,0 +1,131 @@
+import Foundation
+import Observation
+import SummitUI
+
+/// Every screen in the sidebar. Each has a folder under Sources/Summit/<Folder>/ owned by one agent.
+enum Screen: String, CaseIterable, Identifiable, Codable {
+    case map, tagging, tree, search, discover, library, playlists, liked, perform, lighting, sync, settings
+
+    var id: String { rawValue }
+    @MainActor var title: String {
+        switch self {
+        case .map: return L("mode.map")
+        case .tagging: return L("nav.rekordbox", en: "rekordbox", ja: "rekordbox")   // coverage + lock + backups (QA P1-4)
+        case .tree: return L("mode.tree")
+        case .search: return L("nav.search")
+        case .discover: return L("nav.discover")
+        case .library: return L("nav.browse")
+        case .playlists: return L("tab.playlists")
+        case .liked: return L("tab.liked")
+        case .perform: return L("nav.perform", en: "Perform", ja: "パフォーム")
+        case .lighting: return L("nav.lighting", en: "Lighting", ja: "照明")
+        case .sync: return L("mode.sync")
+        case .settings: return L("nav.settings")
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .map: return "circle.hexagongrid"
+        case .tagging: return "tag"
+        case .tree: return "point.3.connected.trianglepath.dotted"
+        case .search: return "magnifyingglass"
+        case .discover: return "sparkles"
+        case .library: return "books.vertical"
+        case .playlists: return "music.note.list"
+        case .liked: return "heart"
+        case .perform: return "headphones"
+        case .lighting: return "light.beacon.max"
+        case .sync: return "arrow.triangle.2.circlepath"
+        case .settings: return "gearshape"
+        }
+    }
+    /// ⌘1… shortcuts in the View menu, in sidebar order.
+    static let sidebarOrder: [Screen] = [.map, .tagging, .tree, .search, .discover, .library, .playlists, .liked, .perform, .lighting, .sync, .settings]
+}
+
+/// Where the window is: a screen plus an optional parameter (playlist id, artist name, search query …).
+struct Route: Hashable, Codable {
+    var screen: Screen
+    var param: String?
+    init(_ screen: Screen, _ param: String? = nil) { self.screen = screen; self.param = param }
+}
+
+/// Navigation with back / forward history (⌘[ / ⌘]) and the global search box (⌘F).
+/// "Is this screen the current one?", one observable flag per screen, so a route change re-renders only the two
+/// sidebar items whose highlight changes instead of every item (tab switches stay within a frame).
+@MainActor @Observable
+final class NavFlag {
+    fileprivate(set) var on = false
+}
+
+@MainActor @Observable
+final class Router {
+    private(set) var route: Route {
+        didSet { if route.screen != oldValue.screen { syncFlags() } }
+    }
+    @ObservationIgnored private let flags: [Screen: NavFlag] = Dictionary(uniqueKeysWithValues: Screen.allCases.map { ($0, NavFlag()) })
+    /// The highlight flag for a sidebar item (read `.on` in the item's body).
+    func flag(_ s: Screen) -> NavFlag { flags[s]! }
+    private func syncFlags() { for (s, f) in flags where f.on != (s == route.screen) { f.on = s == route.screen } }
+    private(set) var backStack: [Route] = []
+    private(set) var forwardStack: [Route] = []
+    /// The toolbar search text (vibe search). The Search screen reads and runs it.
+    var searchQuery = ""
+    /// Bumped to focus the toolbar search field (⌘F).
+    var focusSearchToken = 0
+    /// Bumped each time a search is submitted from the toolbar (Search screen re-runs on change).
+    var searchSubmitToken = 0
+
+    private let persist: Bool
+
+    init(initial: Route? = nil, persist: Bool = true) {
+        self.persist = persist
+        if let initial { route = initial }
+        else if persist, let d = UserDefaults.standard.data(forKey: "route"), let r = try? JSONDecoder().decode(Route.self, from: d) { route = r }
+        else { route = Route(.library) }
+        syncFlags()
+    }
+
+    var screen: Screen { route.screen }
+    var canGoBack: Bool { !backStack.isEmpty }
+    var canGoForward: Bool { !forwardStack.isEmpty }
+
+    func go(_ screen: Screen, _ param: String? = nil) { go(Route(screen, param)) }
+
+    func go(_ r: Route) {
+        guard r != route else { return }
+        backStack.append(route)
+        if backStack.count > 100 { backStack.removeFirst() }
+        forwardStack.removeAll()
+        route = r
+        save()
+    }
+
+    /// Change the current route's parameter without adding history (e.g. selection inside a screen).
+    func replaceParam(_ param: String?) { route.param = param; save() }
+
+    func back() {
+        guard let r = backStack.popLast() else { return }
+        forwardStack.append(route); route = r; save()
+    }
+
+    func forward() {
+        guard let r = forwardStack.popLast() else { return }
+        backStack.append(route); route = r; save()
+    }
+
+    /// Run a vibe search from anywhere: shows the Search screen with this query.
+    func search(_ q: String) {
+        searchQuery = q
+        searchSubmitToken += 1
+        // The Map shows results in place (search highlighting) — Map agent.
+        if screen != .search && screen != .map { go(.search) }
+    }
+
+    func focusSearch() { focusSearchToken += 1 }
+
+    private func save() {
+        guard persist, let d = try? JSONEncoder().encode(route) else { return }
+        UserDefaults.standard.set(d, forKey: "route")
+    }
+}

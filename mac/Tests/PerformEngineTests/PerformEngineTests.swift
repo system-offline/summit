@@ -1,0 +1,161 @@
+import Foundation
+import QuartzCore
+import Testing
+import PerformEngine
+
+/// First library file with this extension (read-only). Override with PERFORM_TEST_MP3 / _M4A.
+private func libraryFile(_ ext: String) -> String? {
+    if let p = ProcessInfo.processInfo.environment["PERFORM_TEST_\(ext.uppercased())"] { return p }
+    let root = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Music/Music/Media.localized")
+    guard let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return nil }
+    for case let u as URL in e where u.pathExtension.lowercased() == ext { return u.path }
+    return nil
+}
+
+@Suite(.serialized) struct PerformEngineTests {
+    @Test func typedCommandsReachTheEngine() async throws {
+        let e = try Engine(.null)
+        #expect(e.sampleRate == 48000)
+        try e.send(.crossfader(0.3))
+        try e.send(.volume(deck: 1, value: 0.7))
+        try e.send(.eq(deck: 0, band: .high, value: 0.2))
+        try e.send(.pitchRange(deck: 1, percent: 16))
+        try e.send(.keylock(deck: 0, on: true))
+        try e.send(.headphoneMode(.split))
+        try e.send(json: #"{"type":"cue_mix","value":0.25}"#)
+        try await Task.sleep(for: .milliseconds(30))
+        let f = e.snapshot()
+        #expect(f.crossfader == 0.3)
+        #expect(f.b.volume == 0.7)
+        #expect(f.a.eqHigh == 0.2)
+        #expect(f.b.pitchRange == 16)
+        #expect(f.a.keylock)
+        #expect(f.headphoneMode == .split)
+        #expect(f.cueMix == 0.25)
+        #expect(f.a.status == .empty && f.a.hotcue(0) == nil && f.a.loop == nil)
+        let s = try e.state()
+        #expect(s.crossfader == 0.3)
+        #expect(s.decks[1].volume == 0.7)
+        #expect(s.output.device == "null")
+        // Errors carry the engine's message.
+        #expect(throws: EngineError.self) { try e.send(.play(deck: 4)) }
+        #expect(throws: EngineError.self) { try e.send(json: "{nope") }
+        #expect(!e.trySend(.pitch(deck: 0, value: .nan)))
+        // JSON form matches the engine's vocabulary.
+        #expect(EngineCommand.hotcue(deck: 1, index: 2, action: .set, seconds: 3.5).json
+                == #"{"action":"set","deck":1,"index":2,"seconds":3.5,"type":"hotcue"}"#)
+        // MIDI by hand: crossfader CC → 1.0, and the why-log shows it.
+        e.midiIn([0xB0, 0x00, 0x7F])
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(e.snapshot().crossfader == 1.0)
+        let recent = try e.state().midi.recent
+        #expect(recent.last?.bytes == "B0 00 7F")
+        #expect(recent.last?.command?.contains("crossfader") == true)
+    }
+
+    @Test func loadTwoLibraryFilesPlayAndFramesMove() async throws {
+        guard let mp3 = libraryFile("mp3"), let m4a = libraryFile("m4a") else {
+            Issue.record("no mp3/m4a in the music library"); return
+        }
+        let e = try Engine(.null)
+        try e.send(.masterVolume(0))
+        try e.send(.headphoneVolume(0))
+        let t0 = Date()
+        async let la = e.load(deck: 0, path: mp3, bpm: 120)
+        async let lb = e.load(deck: 1, path: m4a)
+        let (a, b) = try await (la, lb)
+        print("loaded both in \(Int(Date().timeIntervalSince(t0) * 1000)) ms (decode \(a.loadMs ?? -1) / \(b.loadMs ?? -1) ms)")
+        #expect(a.status == .ready && b.status == .ready)
+        #expect(a.duration > 10 && b.duration > 10)
+        #expect(a.bpm == 120 && b.bpm == nil)
+
+        let wa = try #require(e.waveform(deck: 0))
+        #expect(wa.binsPerSecond == 150)
+        #expect(abs(wa.duration - a.duration) < 0.1)
+        #expect(wa.withUnsafeBins { $0.contains { $0 > 0 } })
+        #expect(e.waveform(deck: 1) != nil)
+
+        // A superseded load reports it.
+        let gen0 = e.snapshot().a.loadGen
+        try e.send(.play(deck: 0))
+        try e.send(.play(deck: 1))
+        try e.send(.pitch(deck: 1, value: 0.5))
+        try await Task.sleep(for: .milliseconds(50))
+
+        // Sample like a 120 Hz display: snapshots change frame to frame, positions advance at the
+        // rate, extrapolation lands close to the next published position.
+        var prev = e.snapshot()
+        var moved = 0, newSeq = 0
+        var maxPredErr = 0.0
+        var smoother = PlayheadSmoother()
+        var lastSmooth = -1.0, lastT = 0.0
+        var maxStepErr = 0.0, backwards = 0
+        for _ in 0..<60 {
+            let target = CACurrentMediaTime() + 1.0 / 120
+            // The smoothed playhead advances evenly: its step matches rate × elapsed display time.
+            let s = smoother.position(prev.a, at: target)
+            if lastSmooth >= 0 {
+                if s < lastSmooth { backwards += 1 }
+                maxStepErr = max(maxStepErr, abs((s - lastSmooth) - (target - lastT)))
+            }
+            lastSmooth = s; lastT = target
+            let predicted = prev.a.position(at: target)
+            try await Task.sleep(for: .milliseconds(8))
+            let f = e.snapshot()
+            if f.seq != prev.seq { newSeq += 1 }
+            if f.a.position > prev.a.position && f.b.position > prev.b.position { moved += 1 }
+            let actual = f.a.position(at: target)
+            maxPredErr = max(maxPredErr, abs(predicted - actual))
+            prev = f
+        }
+        print("frames: \(newSeq)/60 new seq, \(moved)/60 moved, max extrapolation error \(String(format: "%.2f", maxPredErr * 1000)) ms, smoothed step error \(String(format: "%.2f", maxStepErr * 1000)) ms, \(backwards) backwards")
+        #expect(backwards == 0)
+        #expect(newSeq >= 55)
+        #expect(moved >= 55)
+        #expect(maxPredErr < 0.006)
+        let f = e.snapshot()
+        #expect(f.a.isPlaying && f.b.isPlaying)
+        #expect(abs(f.b.rate - 1.04) < 1e-9)
+        #expect(f.b.effectiveBPM == nil)
+        #expect(abs(f.a.effectiveBPM! - 120) < 1e-9)
+
+        // Hot cue and loop show in the fast frame.
+        try e.send(.hotcue(deck: 0, index: 0, action: .set, seconds: 1.25))
+        try e.send(.loop(deck: 0, beats: 4))
+        try await Task.sleep(for: .milliseconds(20))
+        let g = e.snapshot().a
+        #expect(g.hotcue(0) == 1.25)
+        #expect(g.loop?.beats == 4)
+        #expect(abs((g.loop!.end - g.loop!.start) - 2.0) < 0.01)
+
+        try e.send(.eject(deck: 0))
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(e.snapshot().a.status == .empty)
+        #expect(e.snapshot().a.loadGen > gen0)
+        #expect(e.waveform(deck: 0) == nil)
+
+        // Load failure is reported with the decoder's message.
+        await #expect(throws: EngineError.self) { try await e.load(deck: 0, path: "/nonexistent/track.mp3") }
+    }
+
+    @Test func coreMIDILinksAndListsPorts() throws {
+        let e = try Engine(Engine.Config(output: .null, midiAutoconnect: true))
+        let ports = e.midiPorts()
+        print("MIDI ports: \(ports)")
+        _ = try e.state().midi.connected
+    }
+
+    @Test func snapshotCost() throws {
+        let e = try Engine(.null)
+        var sink = 0.0
+        let n = 1_000_000
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        for _ in 0..<n { sink += e.snapshot().a.position(at: 0) }
+        let per = Double(DispatchTime.now().uptimeNanoseconds - t0) / Double(n)
+        let t1 = DispatchTime.now().uptimeNanoseconds
+        for _ in 0..<2000 { sink += try e.state().time }
+        let statePer = Double(DispatchTime.now().uptimeNanoseconds - t1) / 2000
+        print("snapshot(): \(String(format: "%.0f", per)) ns/call; state(): \(String(format: "%.1f", statePer / 1000)) µs/call (\(sink > -1))")
+        #expect(per < 5_000)
+    }
+}

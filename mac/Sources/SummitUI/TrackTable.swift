@@ -1,0 +1,637 @@
+import AppKit
+import SummitKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - Drag & drop of tracks
+
+/// Tracks on the pasteboard: a JSON array of track ids under `TrackDrag.pasteboardType` (+ a plain-text list of titles).
+/// Drop targets in SwiftUI: `.onDrop(of: [TrackDrag.utType], …)` and `TrackDrag.ids(from: providers) { ids in … }`.
+public enum TrackDrag {
+    public static let identifier = "com.willlauer.summit.track-ids"
+    public static let pasteboardType = NSPasteboard.PasteboardType(identifier)
+    /// Declared in Info.plist (UTExportedTypeDeclarations) by bundle.sh.
+    public static let utType = UTType(exportedAs: identifier, conformingTo: .data)
+
+    public static func pasteboardItem(ids: [String], titles: String) -> NSPasteboardItem {
+        let item = NSPasteboardItem()
+        item.setData((try? JSONEncoder().encode(ids)) ?? Data(), forType: pasteboardType)
+        item.setString(titles, forType: .string)
+        return item
+    }
+
+    public static func ids(from pasteboard: NSPasteboard) -> [String] {
+        (pasteboard.pasteboardItems ?? []).flatMap { item -> [String] in
+            guard let d = item.data(forType: pasteboardType) else { return [] }
+            return (try? JSONDecoder().decode([String].self, from: d)) ?? []
+        }
+    }
+
+    /// For SwiftUI drops: read ids from item providers and call back on the main actor.
+    public static func ids(from providers: [NSItemProvider], _ done: @escaping @MainActor ([String]) -> Void) -> Bool {
+        let ps = providers.filter { $0.hasItemConformingToTypeIdentifier(identifier) }
+        guard !ps.isEmpty else { return false }
+        for p in ps {
+            p.loadDataRepresentation(forTypeIdentifier: identifier) { data, _ in
+                let ids = data.flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
+                Task { @MainActor in done(ids) }
+            }
+        }
+        return true
+    }
+
+    /// Make a SwiftUI view a drag source for tracks.
+    public static func provider(ids: [String]) -> NSItemProvider {
+        let p = NSItemProvider()
+        let data = (try? JSONEncoder().encode(ids)) ?? Data()
+        p.registerDataRepresentation(forTypeIdentifier: identifier, visibility: .ownProcess) { done in done(data, nil); return nil }
+        return p
+    }
+}
+
+// MARK: - Columns, sort, menu
+
+public enum TrackColumn: String, CaseIterable, Sendable {
+    case index, liked, title, artist, album, bpm, key, time, added, format
+
+    /// Header title in the interface language.
+    @MainActor public var title: String {
+        switch self {
+        case .index: return "#"
+        case .liked: return ""
+        case .title: return L("title")
+        case .artist: return L("artist")
+        case .album: return L("album")
+        case .bpm: return "BPM"
+        case .key: return L("key")
+        case .time: return L("tt.time", en: "Time", ja: "時間")
+        case .added: return L("added")
+        case .format: return L("tt.format", en: "Format", ja: "形式")
+        }
+    }
+    var width: (CGFloat, CGFloat, CGFloat) { // ideal, min, max
+        switch self {
+        case .index: return (40, 30, 60)
+        case .liked: return (26, 26, 26)
+        case .title: return (300, 120, 2000)
+        case .artist: return (200, 80, 1000)
+        case .album: return (200, 80, 1000)
+        case .bpm: return (52, 40, 80)
+        case .key: return (46, 44, 80)
+        case .time: return (56, 44, 90)
+        case .added: return (96, 90, 140)
+        case .format: return (60, 44, 90)
+        }
+    }
+    var numeric: Bool { [.index, .bpm, .time, .added].contains(self) }
+    /// "Unknown Album" / empty: shown as a faint dash instead of repeating down the column.
+    static func isUnknownAlbum(_ a: String) -> Bool { a.isEmpty || a == "Unknown Album" }
+}
+
+public struct TrackSort: Equatable, Sendable {
+    public var column: TrackColumn
+    public var ascending: Bool
+    public init(_ column: TrackColumn, ascending: Bool = true) { self.column = column; self.ascending = ascending }
+
+    public func apply(_ tracks: [Track]) -> [Track] {
+        func cmp(_ a: Track, _ b: Track) -> Bool {
+            switch column {
+            case .index: return a.index < b.index
+            case .liked: return (a.liked ? 0 : 1, a.index) < (b.liked ? 0 : 1, b.index)
+            case .title: return a.title.localizedStandardCompare(b.title) == .orderedAscending
+            case .artist:
+                let r = a.artist.localizedStandardCompare(b.artist)
+                return r == .orderedSame ? a.title.localizedStandardCompare(b.title) == .orderedAscending : r == .orderedAscending
+            case .album:
+                let r = a.album.localizedStandardCompare(b.album)
+                return r == .orderedSame ? (a.no ?? 0, a.index) < (b.no ?? 0, b.index) : r == .orderedAscending
+            case .bpm: return (a.bpm ?? 0, a.index) < (b.bpm ?? 0, b.index)
+            case .key: return (TrackSort.camelot(a.key), a.index) < (TrackSort.camelot(b.key), b.index)
+            case .time: return (a.dur, a.index) < (b.dur, b.index)
+            case .added: return (a.added, a.index) < (b.added, b.index)
+            case .format: return (a.ext, a.index) < (b.ext, b.index)
+            }
+        }
+        let s = tracks.sorted(by: cmp)
+        return ascending ? s : s.reversed()
+    }
+
+    /// "8A" → 15 (sortable Camelot order), unknown → 99.
+    static func camelot(_ k: String?) -> Int {
+        guard let k, let n = Int(k.dropLast()), let l = k.last else { return 99 }
+        return n * 2 + (l == "B" || l == "b" ? 1 : 0)
+    }
+}
+
+/// Tables that show tracks by row (TrackTable, Perform's browser): the id on a displayed row (UI tests, tools).
+@MainActor public protocol TrackRowsProviding: AnyObject {
+    func trackID(at row: Int) -> String?
+}
+
+/// A right-click menu entry for TrackTable.
+public enum TrackMenuItem {
+    case action(String, symbol: String? = nil, key: String? = nil, enabled: Bool = true, @MainActor () -> Void)
+    case submenu(String, symbol: String? = nil, [TrackMenuItem])
+    case divider
+}
+
+// MARK: - TrackTable
+
+/// A fast track list (AppKit NSTableView: smooth at 4,000+ rows). Sortable by header click, multi-select
+/// (selection by track id), double-click / Return plays, drag source (track ids), optional drag-to-reorder and drops,
+/// right-click menu, Delete key, type-select by title, playing-row highlight, column widths remembered.
+public struct TrackTable: NSViewRepresentable {
+    public var tracks: [Track]
+    public var columns: [TrackColumn]
+    @Binding public var selection: Set<String>
+    @Binding public var sort: TrackSort?
+    public var playingID: String?
+    /// Scrolls this row into view when it changes.
+    public var revealID: String?
+    /// Column widths / order are saved under this name.
+    public var autosaveName: String?
+    /// Double-click / Return: the track and the displayed (sorted) list, e.g. to play it as a queue.
+    public var onActivate: ((Track, [Track]) -> Void)?
+    public var onToggleLike: ((Track) -> Void)?
+    /// Delete / Backspace with a selection.
+    public var onDelete: ((Set<String>) -> Void)?
+    /// Right-click menu for the clicked/selected ids (in displayed order).
+    public var menu: (([String]) -> [TrackMenuItem])?
+    /// Enables drag-to-reorder inside this table: (from positions in `tracks`, to position) — only when unsorted.
+    public var onReorder: ((IndexSet, Int) -> Void)?
+    /// Track ids dropped from elsewhere, at a row position (in `tracks`).
+    public var onDropIDs: (([String], Int) -> Void)?
+
+    public init(tracks: [Track], columns: [TrackColumn] = [.liked, .title, .artist, .album, .bpm, .key, .time],
+                selection: Binding<Set<String>>, sort: Binding<TrackSort?> = .constant(nil), playingID: String? = nil,
+                revealID: String? = nil, autosaveName: String? = nil,
+                onActivate: ((Track, [Track]) -> Void)? = nil, onToggleLike: ((Track) -> Void)? = nil,
+                onDelete: ((Set<String>) -> Void)? = nil, menu: (([String]) -> [TrackMenuItem])? = nil,
+                onReorder: ((IndexSet, Int) -> Void)? = nil, onDropIDs: (([String], Int) -> Void)? = nil) {
+        self.tracks = tracks; self.columns = columns; _selection = selection; _sort = sort; self.playingID = playingID
+        self.revealID = revealID; self.autosaveName = autosaveName; self.onActivate = onActivate; self.onToggleLike = onToggleLike
+        self.onDelete = onDelete; self.menu = menu; self.onReorder = onReorder; self.onDropIDs = onDropIDs
+    }
+
+    public func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    public func makeNSView(context: Context) -> NSScrollView {
+        let table = IceTableView()
+        table.coordinator = context.coordinator
+        table.style = .plain
+        table.headerView = IceHeaderView()
+        table.rowHeight = Tokens.rowHeight
+        table.intercellSpacing = NSSize(width: 0, height: 0)
+        table.gridStyleMask = []
+        table.backgroundColor = NSTokens.bg
+        table.usesAlternatingRowBackgroundColors = false
+        table.allowsMultipleSelection = true
+        table.allowsEmptySelection = true
+        table.allowsColumnReordering = true
+        table.allowsColumnResizing = true
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.focusRingType = .none
+        table.allowsTypeSelect = true
+        table.target = context.coordinator
+        table.doubleAction = #selector(Coordinator.doubleClicked(_:))
+        table.dataSource = context.coordinator
+        table.delegate = context.coordinator
+        table.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
+        table.setDraggingSourceOperationMask(.copy, forLocal: false)
+        table.registerForDraggedTypes([TrackDrag.pasteboardType])
+        table.draggingDestinationFeedbackStyle = .gap
+        table.appearance = NSAppearance(named: .darkAqua)
+        let m = NSMenu(); m.delegate = context.coordinator; table.menu = m
+
+        for c in columns {
+            let col = NSTableColumn(identifier: .init(c.rawValue))
+            col.title = c.title
+            col.headerCell = IceHeaderCell(textCell: c.title)
+            col.headerCell.alignment = c.numeric ? .right : .left
+            (col.width, col.minWidth, col.maxWidth) = c.width
+            col.resizingMask = c == .liked ? [] : [.title, .artist, .album].contains(c) ? [.userResizingMask, .autoresizingMask] : [.userResizingMask]
+            if c != .liked { col.sortDescriptorPrototype = NSSortDescriptor(key: c.rawValue, ascending: true) }
+            table.addTableColumn(col)
+        }
+        if let autosaveName { table.autosaveName = "TrackTable.\(autosaveName)"; table.autosaveTableColumns = true }
+
+        let scroll = FitScrollView()
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.drawsBackground = true
+        scroll.backgroundColor = NSTokens.bg
+        scroll.contentView.drawsBackground = true
+        scroll.contentView.backgroundColor = NSTokens.bg
+        scroll.appearance = NSAppearance(named: .darkAqua)
+        context.coordinator.table = table
+        context.coordinator.update(self, force: true)
+        return scroll
+    }
+
+    public func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.update(self, force: false)
+    }
+
+    // MARK: coordinator
+
+    @MainActor
+    public final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate, TrackRowsProviding {
+        public func trackID(at row: Int) -> String? { rows.indices.contains(row) ? rows[row].id : nil }
+        var parent: TrackTable
+        weak var table: NSTableView?
+        var rows: [Track] = []
+        var rowOf: [String: Int] = [:]
+        var lastSource: [Track] = []
+        var lastSort: TrackSort?
+        var lastPlaying: String?
+        var lastReveal: String?
+        var applyingSelection = false
+
+        init(_ p: TrackTable) {
+            parent = p
+            super.init()
+            // Lighting: a show was added / removed → redraw the visible titles' badges.
+            NotificationCenter.default.addObserver(self, selector: #selector(badgesChanged), name: TrackBadges.changed, object: nil)
+        }
+
+        @objc func badgesChanged() {
+            guard let table, let col = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == TrackColumn.title.rawValue }) else { return }
+            let vis = table.rows(in: table.visibleRect)
+            guard vis.length > 0 else { return }
+            table.reloadData(forRowIndexes: IndexSet(integersIn: vis.location..<min(vis.location + vis.length, rows.count)), columnIndexes: [col])
+        }
+
+        var lastLang: Lang?
+
+        func update(_ p: TrackTable, force: Bool) {
+            parent = p
+            guard let table else { return }
+            let lang = Localizer.shared.lang
+            if lang != lastLang {
+                lastLang = lang
+                for col in table.tableColumns {
+                    guard let c = TrackColumn(rawValue: col.identifier.rawValue) else { continue }
+                    col.title = c.title
+                    col.headerCell.stringValue = c.title
+                }
+                table.headerView?.needsDisplay = true
+            }
+            if force || p.tracks != lastSource || p.sort != lastSort {
+                lastSource = p.tracks
+                lastSort = p.sort
+                rows = p.sort?.apply(p.tracks) ?? p.tracks
+                rowOf = Dictionary(rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+                table.reloadData()
+                table.sortDescriptors = p.sort.map { [NSSortDescriptor(key: $0.column.rawValue, ascending: $0.ascending)] } ?? []
+                lastPlaying = p.playingID
+            } else if p.playingID != lastPlaying {
+                let changed = [lastPlaying, p.playingID].compactMap { $0.flatMap { rowOf[$0] } }
+                lastPlaying = p.playingID
+                if !changed.isEmpty {
+                    table.reloadData(forRowIndexes: IndexSet(changed), columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
+                }
+            }
+            let want = IndexSet(p.selection.compactMap { rowOf[$0] })
+            if want != table.selectedRowIndexes {
+                applyingSelection = true
+                table.selectRowIndexes(want, byExtendingSelection: false)
+                applyingSelection = false
+            }
+            if let r = p.revealID, r != lastReveal, let row = rowOf[r] {
+                table.scrollRowToVisible(row)
+            }
+            lastReveal = p.revealID
+        }
+
+        // data source
+        public func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+        public func tableView(_ tableView: NSTableView, viewFor col: NSTableColumn?, row: Int) -> NSView? {
+            guard let col, let c = TrackColumn(rawValue: col.identifier.rawValue), rows.indices.contains(row) else { return nil }
+            let t = rows[row]
+            let playing = t.id == parent.playingID
+            if c == .liked {
+                let id = NSUserInterfaceItemIdentifier("like")
+                let b = (tableView.makeView(withIdentifier: id, owner: nil) as? LikeCell) ?? LikeCell(identifier: id)
+                b.configure(liked: t.liked) { [weak self] in
+                    guard let self, let t = self.rows.first(where: { $0.id == t.id }) else { return }
+                    self.parent.onToggleLike?(t)
+                }
+                return b
+            }
+            let id = NSUserInterfaceItemIdentifier(c.numeric || c == .key || c == .format ? "num" : "text")
+            let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? TextCell) ?? TextCell(identifier: id, numeric: id.rawValue == "num")
+            let s: String
+            switch c {
+            case .index: s = String(row + 1)
+            case .title: s = t.title
+            case .artist: s = t.artist
+            case .album: s = TrackColumn.isUnknownAlbum(t.album) ? "–" : t.album
+            case .bpm: s = t.bpm.map(String.init) ?? ""
+            case .key: s = t.key ?? ""
+            case .time: s = t.durationText
+            case .added: s = t.added > 0 ? TextCell.date.string(from: Date(timeIntervalSince1970: Double(t.added))) : ""
+            case .format: s = t.ext.uppercased()
+            case .liked: s = ""
+            }
+            let faintDash = c == .album && s == "–"
+            cell.set(s, color: playing ? (c == .title ? NSTokens.hi : NSTokens.tube) : (c == .title ? NSTokens.text : faintDash ? NSTokens.faint : NSTokens.muted),
+                     playingMark: playing && c == .title, lights: c == .title && TrackBadges.hasLights(t.id))
+            return cell
+        }
+
+        public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+            let id = NSUserInterfaceItemIdentifier("row")
+            let v = (tableView.makeView(withIdentifier: id, owner: nil) as? IceRowView) ?? { let r = IceRowView(); r.identifier = id; return r }()
+            v.playing = rows.indices.contains(row) && rows[row].id == parent.playingID
+            return v
+        }
+
+        public func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
+            tableColumn?.identifier.rawValue == TrackColumn.title.rawValue ? rows[row].title : nil
+        }
+
+        public func tableViewSelectionDidChange(_ n: Notification) {
+            guard !applyingSelection, let table else { return }
+            let ids = Set(table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })
+            if ids != parent.selection { parent.selection = ids }
+        }
+
+        public func tableView(_ tableView: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) {
+            guard let d = tableView.sortDescriptors.first, let key = d.key, let c = TrackColumn(rawValue: key) else { return }
+            let s = TrackSort(c, ascending: d.ascending)
+            if s != parent.sort { parent.sort = s }
+        }
+
+        @objc func doubleClicked(_ sender: Any?) {
+            guard let table, table.clickedRow >= 0, rows.indices.contains(table.clickedRow) else { return }
+            parent.onActivate?(rows[table.clickedRow], rows)
+        }
+
+        func activateSelection() {
+            guard let table, let r = table.selectedRowIndexes.first, rows.indices.contains(r) else { return }
+            parent.onActivate?(rows[r], rows)
+        }
+
+        func deleteSelection() {
+            // The rows highlighted on screen (the binding can trail a click made a moment ago).
+            let shown = table.map { t in Set(t.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil }) } ?? []
+            let ids = shown.isEmpty ? parent.selection : shown
+            guard let onDelete = parent.onDelete, !ids.isEmpty else { NSSound.beep(); return }
+            onDelete(ids)
+        }
+
+        // drag source
+        public func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+            let sel = tableView.selectedRowIndexes.contains(row) ? Array(tableView.selectedRowIndexes) : [row]
+            let ts = sel.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
+            // One pasteboard item per dragged row would duplicate ids; put the whole selection on the clicked row's item.
+            guard row == sel.first else { return NSPasteboardItem() }
+            return TrackDrag.pasteboardItem(ids: ts.map(\.id), titles: ts.map { "\($0.artist) – \($0.title)" }.joined(separator: "\n"))
+        }
+
+        // drop target
+        public func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
+                              proposedDropOperation op: NSTableView.DropOperation) -> NSDragOperation {
+            let local = (info.draggingSource as? NSTableView) === tableView
+            if local {
+                guard parent.onReorder != nil, parent.sort == nil else { return [] }
+                tableView.setDropRow(row, dropOperation: .above)
+                return .move
+            }
+            guard parent.onDropIDs != nil, !TrackDrag.ids(from: info.draggingPasteboard).isEmpty else { return [] }
+            tableView.setDropRow(op == .on ? row : row, dropOperation: .above)
+            return .copy
+        }
+
+        public func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
+                              dropOperation: NSTableView.DropOperation) -> Bool {
+            let ids = TrackDrag.ids(from: info.draggingPasteboard)
+            if (info.draggingSource as? NSTableView) === tableView, let reorder = parent.onReorder {
+                let from = IndexSet(tableView.selectedRowIndexes.filter { $0 < rows.count })
+                guard !from.isEmpty else { return false }
+                reorder(from, row)
+                return true
+            }
+            guard let drop = parent.onDropIDs, !ids.isEmpty else { return false }
+            drop(ids, row)
+            return true
+        }
+
+        // context menu
+        public func menuNeedsUpdate(_ menu: NSMenu) {
+            menu.removeAllItems()
+            guard let table, let build = parent.menu else { return }
+            let clicked = table.clickedRow
+            if clicked >= 0, !table.selectedRowIndexes.contains(clicked) {
+                table.selectRowIndexes(IndexSet(integer: clicked), byExtendingSelection: false)
+            }
+            let ids = table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil }
+            guard !ids.isEmpty else { return }
+            for item in build(ids) { menu.addItem(Self.nsItem(item)) }
+        }
+
+        public static func nsItem(_ item: TrackMenuItem) -> NSMenuItem {
+            switch item {
+            case .divider: return .separator()
+            case let .action(title, symbol, key, enabled, run):
+                let m = ClosureMenuItem(title: title, action: run)
+                if let symbol { m.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+                if let key { m.keyEquivalent = key; m.keyEquivalentModifierMask = [] }
+                m.isEnabled = enabled
+                return m
+            case let .submenu(title, symbol, items):
+                let m = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                if let symbol { m.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+                let sub = NSMenu()
+                for i in items { sub.addItem(nsItem(i)) }
+                m.submenu = sub
+                return m
+            }
+        }
+    }
+}
+
+/// An NSMenuItem that runs a closure.
+public final class ClosureMenuItem: NSMenuItem {
+    let run: @MainActor () -> Void
+    public init(title: String, key: String = "", action: @escaping @MainActor () -> Void) {
+        run = action
+        super.init(title: title, action: #selector(fire), keyEquivalent: key)
+        target = self
+    }
+    required init(coder: NSCoder) { fatalError() }
+    @objc func fire() { MainActor.assumeIsolated { run() } }
+}
+
+// MARK: - AppKit pieces
+
+/// Keeps the columns exactly as wide as the visible area (no horizontal scroll at small window sizes).
+final class FitScrollView: NSScrollView {
+    private var lastWidth: CGFloat = -1
+    override func layout() {
+        super.layout()
+        guard let t = documentView as? NSTableView else { return }
+        let w = contentView.bounds.width
+        // Narrow: drop ALBUM (then ARTIST) before the fixed columns (TIME, KEY, BPM) get clipped.
+        let fixed = t.tableColumns.filter { ![TrackColumn.album.rawValue, TrackColumn.artist.rawValue, TrackColumn.title.rawValue].contains($0.identifier.rawValue) && !$0.isHidden }
+            .reduce(0) { $0 + $1.width }
+        let album = t.tableColumn(withIdentifier: .init(TrackColumn.album.rawValue))
+        let artist = t.tableColumn(withIdentifier: .init(TrackColumn.artist.rawValue))
+        let room = w - fixed
+        album?.isHidden = room < 520
+        artist?.isHidden = room < 300 && album != nil
+        let total = t.tableColumns.filter { !$0.isHidden }.reduce(0) { $0 + $1.width }
+        if abs(w - lastWidth) > 0.5 || abs(total - w) > 1 {
+            lastWidth = w
+            t.sizeToFit()
+        }
+    }
+}
+
+final class IceTableView: NSTableView {
+    weak var coordinator: TrackTable.Coordinator?
+    override func keyDown(with e: NSEvent) {
+        switch e.keyCode {
+        case 36, 76: coordinator?.activateSelection()            // Return / Enter
+        case 51, 117: coordinator?.deleteSelection()             // Delete / Fwd delete
+        default: super.keyDown(with: e)
+        }
+    }
+    override func drawBackground(inClipRect clipRect: NSRect) {
+        NSTokens.bg.setFill()
+        clipRect.fill()
+    }
+}
+
+final class IceRowView: NSTableRowView {
+    var playing = false { didSet { if playing != oldValue { needsDisplay = true } } }
+    override var isEmphasized: Bool { get { false } set {} }
+    override func drawBackground(in dirtyRect: NSRect) {
+        NSTokens.bg.setFill(); bounds.fill()
+        if playing { NSTokens.sign.withAlphaComponent(0.1).setFill(); bounds.fill() }
+        NSTokens.lineSoft.setFill()
+        NSRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1).fill()
+    }
+    override func drawSelection(in dirtyRect: NSRect) {
+        NSTokens.selection.setFill(); bounds.fill()
+        NSTokens.sign.setFill()
+        NSRect(x: 0, y: 0, width: 2, height: bounds.height).fill()
+    }
+}
+
+final class TextCell: NSTableCellView {
+    static let bodyFont = Typo.nsBody(12.5)
+    static let monoFont = Typo.nsMono(11.5)
+    static let markFont = Typo.nsBody(9)
+    static let playingFont = Typo.nsBody(12.5, weight: .medium)
+    static let date: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f }()
+    let label = NSTextField(labelWithString: "")
+    let numeric: Bool
+    var wasMarked = false
+    init(identifier: NSUserInterfaceItemIdentifier, numeric: Bool) {
+        self.numeric = numeric
+        super.init(frame: .zero)
+        self.identifier = identifier
+        label.font = numeric ? Self.monoFont : Self.bodyFont
+        label.lineBreakMode = .byTruncatingTail
+        label.cell?.truncatesLastVisibleLine = true
+        label.alignment = numeric ? .right : .left
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        textField = label
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    func set(_ s: String, color: NSColor, playingMark: Bool, lights: Bool = false) {
+        if playingMark || lights {
+            let a = NSMutableAttributedString(string: playingMark ? "▶ " : "", attributes: [.foregroundColor: NSTokens.sign, .font: Self.markFont])
+            a.append(NSAttributedString(string: s, attributes: [.foregroundColor: color, .font: playingMark ? Self.playingFont : Self.bodyFont]))
+            if lights { a.append(TrackBadges.lightsSuffix()) }   // Lighting: track has a light show
+            label.attributedStringValue = a
+            wasMarked = true
+        } else {
+            if wasMarked { label.font = numeric ? Self.monoFont : Self.bodyFont; wasMarked = false }
+            if label.stringValue != s { label.stringValue = s }
+            if label.textColor != color { label.textColor = color }
+        }
+    }
+}
+
+final class LikeCell: NSTableCellView {
+    let button = NSButton()
+    var onToggle: (() -> Void)?
+    init(identifier: NSUserInterfaceItemIdentifier) {
+        super.init(frame: .zero)
+        self.identifier = identifier
+        button.isBordered = false
+        button.bezelStyle = .regularSquare
+        button.imagePosition = .imageOnly
+        button.target = self
+        button.action = #selector(toggle)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(button)
+        NSLayoutConstraint.activate([button.centerXAnchor.constraint(equalTo: centerXAnchor), button.centerYAnchor.constraint(equalTo: centerYAnchor),
+                                     button.widthAnchor.constraint(equalToConstant: 20), button.heightAnchor.constraint(equalToConstant: 20)])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    func configure(liked: Bool, onToggle: @escaping () -> Void) {
+        self.onToggle = onToggle
+        button.image = liked ? Self.on : Self.off
+        button.contentTintColor = liked ? NSTokens.sign : NSTokens.faint.withAlphaComponent(0.6)
+        button.toolTip = liked ? "Unlike" : "Like"
+    }
+    @objc func toggle() { onToggle?() }
+    static let cfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+    static let on = NSImage(systemSymbolName: "heart.fill", accessibilityDescription: "Unlike")?.withSymbolConfiguration(cfg)
+    static let off = NSImage(systemSymbolName: "heart", accessibilityDescription: "Like")?.withSymbolConfiguration(cfg)
+}
+
+final class IceHeaderView: NSTableHeaderView {
+    override func draw(_ dirtyRect: NSRect) {
+        NSTokens.bg.setFill(); bounds.fill()
+        super.draw(dirtyRect)
+        NSTokens.line.setFill()
+        NSRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1).fill()
+    }
+}
+
+final class IceHeaderCell: NSTableHeaderCell {
+    override init(textCell: String) { super.init(textCell: textCell) }
+    required init(coder: NSCoder) { super.init(coder: coder) }
+
+    override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
+        NSTokens.bg.setFill(); cellFrame.fill()
+        NSTokens.line.withAlphaComponent(0.5).setFill()
+        NSRect(x: cellFrame.maxX - 1, y: cellFrame.minY + 6, width: 1, height: cellFrame.height - 12).fill()
+        drawInterior(withFrame: cellFrame, in: controlView)
+    }
+
+    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+        let p = NSMutableParagraphStyle(); p.alignment = alignment; p.lineBreakMode = .byTruncatingTail
+        let attrs: [NSAttributedString.Key: Any] = [.font: Typo.nsLabel(10), .foregroundColor: NSTokens.muted, .kern: 1.2, .paragraphStyle: p]
+        let r = cellFrame.insetBy(dx: 8, dy: 0)
+        let s = NSAttributedString(string: stringValue.uppercased(), attributes: attrs)
+        let h = s.size().height
+        s.draw(in: NSRect(x: r.minX, y: r.midY - h / 2, width: r.width, height: h))
+    }
+
+    override func drawSortIndicator(withFrame cellFrame: NSRect, in controlView: NSView, ascending: Bool, priority: Int) {
+        guard priority == 0 else { return }
+        let img = NSImage(systemSymbolName: ascending ? "chevron.up" : "chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 8, weight: .bold))
+        guard let img else { return }
+        let tinted = NSImage(size: img.size, flipped: false) { r in
+            img.draw(in: r); NSTokens.sign.set(); r.fill(using: .sourceAtop); return true
+        }
+        let x = alignment == .right ? cellFrame.minX + 4 : cellFrame.maxX - img.size.width - 6
+        tinted.draw(in: NSRect(x: x, y: cellFrame.midY - img.size.height / 2, width: img.size.width, height: img.size.height))
+    }
+}

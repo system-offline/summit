@@ -1,0 +1,106 @@
+import PerformEngine
+import SummitUI
+import SwiftUI
+
+/// Centre column: per-deck EQ / filter / volume, meters, crossfader, master / phones / cue mix / Blend–Split.
+struct PerformMixerPanel: View {
+    let model: PerformModel
+    let compact: Bool
+
+    var body: some View {
+        VStack(spacing: compact ? 4 : 8) {
+            HStack(alignment: .top, spacing: compact ? 3 : 6) {
+                knobs(0)
+                fader(0)
+                meters
+                fader(1)
+                knobs(1)
+            }
+            crossfader
+            outputRow
+        }
+        .padding(.horizontal, compact ? 4 : Tokens.s2)
+        .padding(.vertical, compact ? 4 : Tokens.s2)
+        .opacity(model.audioOn ? 1 : 0.45)
+    }
+
+    private var size: CGFloat { compact ? 22 : 30 }
+
+    private func knobs(_ d: Int) -> some View {
+        let deck = model.decks[d]
+        let off = PerfS.filterOff
+        return Grid(horizontalSpacing: 2, verticalSpacing: compact ? 0 : 2) {
+            GridRow {
+                Knob(PerfS.hi, value: Binding(get: { deck.eqHigh }, set: { model.setEQ(d, .high, $0) }), defaultValue: 0.5,
+                     size: size, color: performDeckColor(d), help: PerfS.eqHelp(.high, d), format: PerfS.eqDB)
+                    .uiAnchor("perf.hi.\(d)")
+                Knob(PerfS.mid, value: Binding(get: { deck.eqMid }, set: { model.setEQ(d, .mid, $0) }), defaultValue: 0.5,
+                     size: size, color: performDeckColor(d), help: PerfS.eqHelp(.mid, d), format: PerfS.eqDB)
+            }
+            GridRow {
+                Knob(PerfS.low, value: Binding(get: { deck.eqLow }, set: { model.setEQ(d, .low, $0) }), defaultValue: 0.5,
+                     size: size, color: performDeckColor(d), help: PerfS.eqHelp(.low, d), format: PerfS.eqDB)
+                Knob(PerfS.filter, value: Binding(get: { deck.filter }, set: { model.setFilter(d, $0) }), defaultValue: 0.5,
+                     size: size, color: Tokens.violet, help: PerfS.filterHelp(d), format: { PerfS.filterText($0, off: off) })
+            }
+        }
+    }
+
+    private func fader(_ d: Int) -> some View {
+        let deck = model.decks[d]
+        return VStack(spacing: 3) {
+            Text(performDeckLetter(d)).font(Typo.display(10)).foregroundStyle(performDeckColor(d))
+            Fader(value: Binding(get: { deck.volume }, set: { model.setVolume(d, $0) }), defaultValue: 0.8,
+                  length: compact ? 70 : 112, color: performDeckColor(d), help: PerfS.volumeHelp(d))
+            Text("\(Int((deck.volume * 100).rounded()))").font(Typo.mono(9)).foregroundStyle(Tokens.muted)
+        }
+    }
+
+    private var meters: some View {
+        VStack(spacing: 3) {
+            HStack(spacing: 0) {
+                PerformLevelMeter(model: model).frame(width: 9).frame(width: 20)
+                    .help(PerfS.masterMeterHelp)
+                PerformLevelMeter(model: model, cue: true).frame(width: 9).frame(width: 20)
+                    .help(PerfS.cueMeterHelp)
+            }
+            .frame(height: compact ? 80 : 128)
+            HStack(spacing: 0) {
+                Text(PerfS.mixShort).font(Typo.label(7.5)).foregroundStyle(Tokens.faint).fixedSize().frame(width: 20)
+                    .help(PerfS.masterMeterHelp)
+                Text(PerfS.cueShort).font(Typo.label(7.5)).foregroundStyle(Tokens.faint).fixedSize().frame(width: 20)
+                    .help(PerfS.cueMeterHelp)
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    private var crossfader: some View {
+        HStack(spacing: 6) {
+            Text("A").font(Typo.display(9)).foregroundStyle(performDeckColor(0))
+            Fader(value: Binding(get: { model.mixer.crossfader }, set: { model.setCrossfader($0) }), defaultValue: 0.5,
+                  vertical: false, length: compact ? 130 : 190, color: Tokens.tube, help: PerfS.crossfaderHelp)
+            Text("B").font(Typo.display(9)).foregroundStyle(performDeckColor(1))
+        }
+        .overlay(alignment: .top) {
+            Text(PerfS.crossfaderText(model.mixer.crossfader)).font(Typo.mono(8.5)).foregroundStyle(Tokens.faint).offset(y: -9)
+        }
+    }
+
+    private var outputRow: some View {
+        HStack(alignment: .top, spacing: 4) {
+            Knob(PerfS.master, value: Binding(get: { model.mixer.master }, set: { model.setMaster($0) }), defaultValue: 0.8,
+                 size: compact ? 20 : 24, color: Tokens.tube, help: PerfS.masterHelp, format: { "\(Int(($0 * 100).rounded()))" })
+            Knob(PerfS.phones, value: Binding(get: { model.mixer.phones }, set: { model.setPhones($0) }), defaultValue: 0.8,
+                 size: compact ? 20 : 24, color: Tokens.cyan, help: PerfS.phonesHelp, format: { "\(Int(($0 * 100).rounded()))" })
+            Knob(PerfS.cueMix, value: Binding(get: { model.mixer.cueMix }, set: { model.setCueMix($0) }), defaultValue: 0.5,
+                 size: compact ? 20 : 24, color: Tokens.cyan, help: PerfS.cueMixHelp, format: PerfS.cueMixText)
+            VStack(spacing: 3) {
+                Text(PerfS.phonesMode).labelStyle(9, tracking: 1)
+                Segmented(selection: Binding(get: { model.mixer.mode }, set: { model.setHeadphoneMode($0) }),
+                          options: [(HeadphoneMode.blend, PerfS.blend), (.split, PerfS.split)], compact: true)
+                    .help(PerfS.modeHelp)
+            }
+        }
+    }
+}

@@ -1,0 +1,183 @@
+import CPerformEngine
+import CoreGraphics
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+// XDJ-AZ controller (perform/engine/src/xdjaz*.rs). The engine finds the unit by itself (SOURCE ›
+// SOFTWARE CONTROL), maps its controls, drives its LEDs and screens, and routes each deck to its
+// own AZ channel pair while it is live. The app supplies what the engine can't know (title,
+// artist, artwork, key) and handles LOAD / browse requests.
+
+/// A request from the controller that the app carries out (the engine has no browser).
+public enum ControllerEvent: Equatable, Sendable {
+    case load(deck: Int)
+    case nextTrack(deck: Int)
+    case instantDouble(deck: Int)
+    case browse(delta: Int)
+    case browsePress
+    case back
+}
+
+/// One message from the controller and what it did ("controller check" view).
+public struct ControllerLogEntry: Decodable, Equatable, Sendable {
+    public let bytes: String
+    /// The command JSON it produced, or nil.
+    public let command: String?
+    public let note: String?
+
+    enum CodingKeys: String, CodingKey { case bytes, command, note }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        bytes = try c.decode(String.self, forKey: .bytes)
+        note = try c.decodeIfPresent(String.self, forKey: .note)
+        if let v = try? c.decodeIfPresent(AnyJSON.self, forKey: .command) {
+            command = v.text
+        } else {
+            command = nil
+        }
+    }
+}
+
+/// XDJ-AZ status: connection, session, audio routing, and the controller-check log.
+public struct XdjAzState: Decodable, Equatable, Sendable {
+    public let enabled: Bool
+    public let connected: Bool
+    /// The unit answers the session (its screens show Summit's decks).
+    public let live: Bool
+    public let sessions: Int
+    public let error: String?
+    /// Audio goes to the AZ's channels (external-mixer mode).
+    public let audio: Bool
+    public let shift: [Bool]
+    public let vinyl: [Bool]
+    public let padMode: [String]
+    public let recent: [ControllerLogEntry]
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, connected, live, sessions, error, audio, shift, vinyl, recent
+        case padMode = "pad_mode"
+    }
+}
+
+extension Engine {
+    /// Key code for the engine: tonic semitone (C = 0) + 12 if minor; -1 if unknown. Accepts
+    /// Camelot ("8A") or names ("Am", "A minor", "F#", "Bbm").
+    public static func keyCode(_ key: String?) -> Int {
+        guard let raw = key?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else { return -1 }
+        let k = raw.uppercased()
+        // Camelot: number 1–12 + A (minor) / B (major)
+        if let last = k.last, last == "A" || last == "B", let n = Int(k.dropLast()), (1...12).contains(n) {
+            let minor: [Int: Int] = [1: 8, 2: 3, 3: 10, 4: 5, 5: 0, 6: 7, 7: 2, 8: 9, 9: 4, 10: 11, 11: 6, 12: 1]
+            let major: [Int: Int] = [1: 11, 2: 6, 3: 1, 4: 8, 5: 3, 6: 10, 7: 5, 8: 0, 9: 7, 10: 2, 11: 9, 12: 4]
+            return last == "A" ? minor[n]! + 12 : major[n]!
+        }
+        let names: [String: Int] = ["C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11]
+        guard let first = k.first, let base = names[String(first)] else { return -1 }
+        var rest = Substring(raw.dropFirst())
+        var t = base
+        if rest.hasPrefix("#") || rest.hasPrefix("♯") { t += 1; rest = rest.dropFirst() }
+        else if rest.hasPrefix("b") || rest.hasPrefix("♭") { t -= 1; rest = rest.dropFirst() }
+        let r = rest.trimmingCharacters(in: .whitespaces).lowercased()
+        let isMinor = r.hasPrefix("m") && !r.hasPrefix("maj")
+        return ((t % 12) + 12) % 12 + (isMinor ? 12 : 0)
+    }
+
+    /// Title, artist, album, key and artwork of the track just loaded on `deck`, for the XDJ-AZ
+    /// screens and key sync. `artwork` is any image file's data; it's re-encoded as the 240×240
+    /// baseline JPEG the jog screens show. Call after `load`/`startLoad`.
+    public func setTrackInfo(deck: Int, title: String, artist: String, album: String = "",
+                             key: String?, artwork: Data?) {
+        let jpeg = artwork.flatMap { Engine.jogArtwork($0) } ?? Data()
+        let code = Int32(Engine.keyCode(key))
+        jpeg.withUnsafeBytes { b in
+            _ = pe_set_track_info(h, Int32(deck), title, artist, album, code,
+                                  b.bindMemory(to: UInt8.self).baseAddress, b.count)
+        }
+    }
+
+    /// 240×240 baseline JPEG (centre crop), what the AZ's jog screens draw.
+    public static func jogArtwork(_ data: Data, side: Int = 240) -> Data? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let img = CGImageSourceCreateImageAtIndex(src, 0, nil),
+              let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        let w = CGFloat(img.width), hgt = CGFloat(img.height), s = CGFloat(side)
+        let scale = max(s / w, s / hgt)
+        ctx.interpolationQuality = .high
+        ctx.draw(img, in: CGRect(x: (s - w * scale) / 2, y: (s - hgt * scale) / 2, width: w * scale, height: hgt * scale))
+        guard let out = ctx.makeImage() else { return nil }
+        let buf = NSMutableData()
+        guard let dst = CGImageDestinationCreateWithData(buf, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dst, out, [kCGImageDestinationLossyCompressionQuality: 0.85,
+                                              kCGImagePropertyJFIFIsProgressive: false] as CFDictionary)
+        guard CGImageDestinationFinalize(dst) else { return nil }
+        return buf as Data
+    }
+
+    /// Controller requests since the last call (LOAD, browse, next track, instant double).
+    /// Poll with the display frame and act on them.
+    public func takeControllerEvents() -> [ControllerEvent] {
+        guard let p = pe_controller_events_json(h) else { return [] }
+        defer { pe_string_free(p) }
+        guard let arr = try? JSONSerialization.jsonObject(with: Data(String(cString: p).utf8)) as? [[String: Any]]
+        else { return [] }
+        return arr.compactMap { e in
+            let deck = e["deck"] as? Int ?? 0
+            switch e["type"] as? String {
+            case "load": return .load(deck: deck)
+            case "next_track": return .nextTrack(deck: deck)
+            case "instant_double": return .instantDouble(deck: deck)
+            case "browse": return .browse(delta: e["delta"] as? Int ?? 0)
+            case "browse_press": return .browsePress
+            case "back": return .back
+            default: return nil
+            }
+        }
+    }
+
+    /// Look for the XDJ-AZ and hold it (on by default), or release it. `autoAudio`: each deck
+    /// plays on its own AZ channel while the unit is live (the AZ's mixer does the mixing).
+    public func setXdjAz(enabled: Bool, autoAudio: Bool = true) {
+        _ = pe_xdjaz_enable(h, enabled, autoAudio)
+    }
+
+    public func xdjAzState() -> XdjAzState? {
+        guard let p = pe_xdjaz_state_json(h) else { return nil }
+        defer { pe_string_free(p) }
+        return try? JSONDecoder().decode(XdjAzState.self, from: Data(String(cString: p).utf8))
+    }
+
+    /// Output route: nil = the system default (headphone mix); otherwise external-mixer mode on
+    /// the device whose name contains `device`, decks on the given 0-based channel pairs.
+    public func setOutputRoute(device: String?, pairs: (Int, Int) = (0, 2)) {
+        if let device {
+            _ = pe_set_output_route(h, device, Int32(pairs.0), Int32(pairs.1))
+        } else {
+            _ = pe_set_output_route(h, nil, 0, 0)
+        }
+    }
+}
+
+/// Minimal JSON value, to show a command object as text.
+private struct AnyJSON: Decodable {
+    let text: String
+    init(from d: Decoder) throws {
+        let c = try d.singleValueContainer()
+        if c.decodeNil() { text = "null"; return }
+        if let o = try? c.decode([String: AnyJSON].self) {
+            text = "{" + o.sorted { $0.key < $1.key }.map { "\"\($0.key)\":\($0.value.text)" }.joined(separator: ",") + "}"
+        } else if let a = try? c.decode([AnyJSON].self) {
+            text = "[" + a.map(\.text).joined(separator: ",") + "]"
+        } else if let b = try? c.decode(Bool.self) {
+            text = b ? "true" : "false"
+        } else if let n = try? c.decode(Double.self) {
+            text = n == n.rounded() && abs(n) < 1e15 ? String(Int(n)) : String(n)
+        } else if let s = try? c.decode(String.self) {
+            text = "\"\(s)\""
+        } else {
+            text = "?"
+        }
+    }
+}

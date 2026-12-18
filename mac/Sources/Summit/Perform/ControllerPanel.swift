@@ -1,0 +1,143 @@
+import SummitUI
+import SwiftUI
+
+/// Right column: the Hercules DJControl MIX (connection, pairing help, ports), the "why" log of controller message →
+/// command, the sound output and the display loop's frame times.
+struct PerformControllerPanel: View {
+    let model: PerformModel
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(PerfS.controllerTitle).labelStyle(10, color: Tokens.sign, tracking: 2)
+                Spacer()
+                IconButton("xmark", size: 10, help: PerfS.hidePanel, action: onClose)
+            }
+            .padding(.leading, Tokens.s3).padding(.trailing, Tokens.s1)
+            .frame(height: 38)
+            Hairline()
+            ScrollView {
+                VStack(alignment: .leading, spacing: Tokens.s3) {
+                    status
+                    if !model.midi.connected { pairing }
+                    Hairline(color: Tokens.lineSoft)
+                    why
+                    Hairline(color: Tokens.lineSoft)
+                    outputInfo
+                    Hairline(color: Tokens.lineSoft)
+                    perfInfo
+                }
+                .padding(Tokens.s3)
+            }
+        }
+        .onAppear { model.controllerPanelVisible = true }
+        .onDisappear { model.controllerPanelVisible = false }
+    }
+
+    private var status: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 7) {
+                PerformLED(on: model.midi.connected)
+                Text(statusText).font(Typo.body(12.5, .medium)).foregroundStyle(model.midi.connected ? Tokens.hi : Tokens.muted)
+                    .lineLimit(2)
+            }
+            if model.midi.connected {
+                Text(PerfS.shiftVinyl(model.midi.shift, model.midi.vinyl)).font(Typo.body(11)).foregroundStyle(Tokens.muted)
+            }
+        }
+    }
+
+    private var statusText: String {
+        if !model.audioOn { return PerfS.audioIsOff }
+        if model.midi.connected { return PerfS.connectedTo(model.midi.port ?? "DJControl") }
+        return PerfS.notConnected
+    }
+
+    private var pairing: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(PerfS.pairingHelp).font(Typo.body(11.5)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+            if model.audioOn {
+                if model.midi.ports.isEmpty {
+                    Text(PerfS.noMidiYet).font(Typo.body(11)).foregroundStyle(Tokens.faint)
+                } else {
+                    ForEach(model.midi.ports, id: \.self) { p in
+                        HStack {
+                            Text(p).font(Typo.body(11.5)).lineLimit(1)
+                            Spacer()
+                            FlatButton(PerfS.connect, compact: true) { model.connectMIDI(p) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var why: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(PerfS.whyTitle).labelStyle(9.5, tracking: 1.4)
+            Text(PerfS.whyHelp).font(Typo.body(10.5)).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
+            if model.midi.recent.isEmpty {
+                Text(model.midi.connected ? PerfS.whyEmptyConnected : PerfS.whyEmpty)
+                    .font(Typo.body(11)).foregroundStyle(Tokens.faint).padding(.top, 2)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ForEach(model.midi.recent) { e in
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 6) {
+                            Text(e.bytes).font(Typo.mono(10)).foregroundStyle(Tokens.tube)
+                            Image(systemName: "arrow.right").font(.system(size: 8)).foregroundStyle(Tokens.faint)
+                            Text(e.command ?? PerfS.noCommand).font(Typo.mono(10))
+                                .foregroundStyle(e.command == nil ? Tokens.faint : Tokens.green).lineLimit(1)
+                        }
+                        if let n = e.note { Text(n).font(Typo.body(10)).foregroundStyle(Tokens.muted).lineLimit(2) }
+                    }
+                    .textSelection(.enabled)
+                }
+            }
+        }
+    }
+
+    private var outputInfo: some View {
+        let o = model.output
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(PerfS.outputTitle).labelStyle(9.5, tracking: 1.4)
+            row(PerfS.device, model.audioOn ? PerfS.deviceName(o.device) ?? PerfS.noSoundOutput : "—")
+            row(PerfS.sampleRate, o.sampleRate > 0 ? "\(o.sampleRate / 1000).\(o.sampleRate % 1000 / 100) kHz" : "—")
+            row(PerfS.buffer, o.bufferFrames.map { "\($0) fr · \(String(format: "%.1f", Double($0) / Double(max(o.sampleRate, 1)) * 1000)) ms" } ?? "—")
+            row(PerfS.audioLoad, String(format: "%.0f%% (%@ %.0f%%)", o.load * 100, PerfS.worst, o.loadMax * 100))
+            if o.resampling { row(PerfS.resampling, PerfS.yes) }
+            row(PerfS.switches, "\(o.switches)")
+            if let e = o.lastEvent { row(PerfS.lastEvent, e) }
+            if let e = o.error { Text(e).font(Typo.body(11)).foregroundStyle(Tokens.danger) }
+        }
+    }
+
+    private var perfInfo: some View {
+        let p = model.perf
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(PerfS.displayTitle).labelStyle(9.5, tracking: 1.4)
+            row(PerfS.frameRate, String(format: "%.0f fps · %.0f Hz", p.fps, p.refreshHz))
+            row(PerfS.drawTime, String(format: "%.2f ms (max %.2f)", p.avgMs, p.maxMs))
+            row(PerfS.hitches, "\(p.hitches) / \(p.frames)")
+        }
+        .help(PerfS.perfHelp)
+    }
+
+    private func row(_ k: String, _ v: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(k).font(Typo.body(11)).foregroundStyle(Tokens.faint).frame(width: 92, alignment: .leading)
+            Text(v).font(Typo.body(11)).foregroundStyle(Tokens.text).lineLimit(2).textSelection(.enabled)
+        }
+    }
+}
+
+struct PerformLED: View {
+    let on: Bool
+    var busy = false
+    var body: some View {
+        Circle().fill(busy ? Tokens.danger : on ? Tokens.green : Tokens.faint.opacity(0.6))
+            .frame(width: 7, height: 7)
+            .shadow(color: on ? Tokens.green.opacity(0.8) : .clear, radius: 4)
+    }
+}

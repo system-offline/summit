@@ -1,0 +1,292 @@
+import Observation
+import SummitKit
+import SummitUI
+import SwiftUI
+
+/// Where the browser's tracks come from.
+enum PerformBrowserSource: Hashable {
+    case all, liked, playlist(Int), rekordbox(String)
+
+    var key: String {
+        switch self {
+        case .all: return "all"
+        case .liked: return "liked"
+        case .playlist(let id): return "pl:\(id)"
+        case .rekordbox(let k): return "rb:\(k)"
+        }
+    }
+    init(key: String) {
+        if key == "liked" { self = .liked }
+        else if key.hasPrefix("pl:"), let id = Int(key.dropFirst(3)) { self = .playlist(id) }
+        else if key.hasPrefix("rb:") { self = .rekordbox(String(key.dropFirst(3))) }
+        else { self = .all }
+    }
+}
+
+/// The browser's state: source, search, Matches, sort, selection; the visible rows are recomputed only when one of
+/// their inputs changes (never per frame).
+@MainActor @Observable
+final class PerformBrowserState {
+    var source: PerformBrowserSource = PerformBrowserSource(key: UserDefaults.standard.string(forKey: "perform.src") ?? "all") {
+        didSet { UserDefaults.standard.set(source.key, forKey: "perform.src"); selection = [] }
+    }
+    var query = ""
+    var appliedQuery = ""
+    var onlyMatches = UserDefaults.standard.bool(forKey: "perform.matches") {
+        didSet { UserDefaults.standard.set(onlyMatches, forKey: "perform.matches") }
+    }
+    var sorts: [String: PerformBrowserSort] = {
+        guard let d = UserDefaults.standard.data(forKey: "perform.sorts"),
+              let s = try? JSONDecoder().decode([String: PerformBrowserSort].self, from: d) else { return [:] }
+        return s
+    }() {
+        didSet { if let d = try? JSONEncoder().encode(sorts) { UserDefaults.standard.set(d, forKey: "perform.sorts") } }
+    }
+    var selection: Set<String> = []
+    var renaming: Int?
+    var flash: Int?
+
+    @ObservationIgnored private var hay: [String] = []
+    @ObservationIgnored private var hayRev = -1
+    @ObservationIgnored private var hayGenres = -1
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+
+    /// Playlists default to their own order; other sources to artist.
+    var sort: PerformBrowserSort {
+        get { sorts[sortKey] ?? (isPlaylist ? PerformBrowserSort(column: nil) : PerformBrowserSort(column: "artist")) }
+        set { sorts[sortKey] = newValue }
+    }
+    private var sortKey: String { isPlaylist ? "playlist" : source.key == "liked" ? "liked" : "all" }
+    var isPlaylist: Bool { if case .playlist = source { return true }; if case .rekordbox = source { return true }; return false }
+
+    func setQuery(_ q: String) {
+        query = q
+        searchTask?.cancel()
+        searchTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            self?.appliedQuery = q
+        }
+    }
+
+    static func fold(_ s: String) -> String { s.folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: nil) }
+
+    private func ensureHay(_ lib: LibraryStore, _ genres: [String: String]) {
+        guard hayRev != lib.revision || hayGenres != genres.count else { return }
+        hayRev = lib.revision; hayGenres = genres.count
+        hay = lib.tracks.map { t in Self.fold("\(t.title) \(t.artist) \(t.album) \(genres[t.id] ?? "")") }
+    }
+
+    /// The source's tracks in their own order.
+    func sourceTracks(_ lib: LibraryStore, _ pl: PlaylistStore) -> [Track] {
+        switch source {
+        case .all: return lib.tracks
+        case .liked: return lib.likedTracks
+        case .playlist(let id): return lib.tracks(ids: pl.playlist(id)?.ids ?? [])
+        case .rekordbox(let k): return lib.tracks(ids: pl.rbPlaylists.first { $0.key == k }?.ids ?? [])
+        }
+    }
+
+    @ObservationIgnored private var memoKey: [AnyHashable] = []
+    @ObservationIgnored private var memoRows: [Track] = []
+
+    func rows(_ lib: LibraryStore, _ pl: PlaylistStore, genres: [String: String], match: PerformMatchRef?) -> [Track] {
+        var srcVersion: AnyHashable = 0
+        switch source {
+        case .playlist(let id): srcVersion = AnyHashable(pl.playlist(id)?.ids ?? [])
+        case .liked: srcVersion = AnyHashable(lib.liked)
+        case .rekordbox(let k): srcVersion = AnyHashable(pl.rbPlaylists.first { $0.key == k }?.ids ?? [])
+        case .all: break
+        }
+        let key: [AnyHashable] = [source.key, srcVersion, appliedQuery, onlyMatches, sort.column ?? "", sort.ascending,
+                                  lib.revision, genres.count, onlyMatches ? AnyHashable(match?.bpm) : 0,
+                                  onlyMatches ? AnyHashable(match?.key) : 0]
+        if key == memoKey { return memoRows }
+        let r = computeRows(lib, pl, genres: genres, match: match)
+        memoKey = key
+        memoRows = r
+        return r
+    }
+
+    private func computeRows(_ lib: LibraryStore, _ pl: PlaylistStore, genres: [String: String], match: PerformMatchRef?) -> [Track] {
+        var ts = sourceTracks(lib, pl)
+        let words = Self.fold(appliedQuery).split(separator: " ").map(String.init)
+        if !words.isEmpty {
+            ensureHay(lib, genres)
+            ts = ts.filter { t in t.index < hay.count && words.allSatisfy { hay[t.index].contains($0) } }
+        }
+        if onlyMatches, let m = match {
+            ts = ts.filter { performBPMMatches($0.bpm.map(Double.init), m.bpm) && PerformCamelot.compatible($0.key, m.key) }
+        }
+        let s = sort
+        if let c = s.column {
+            func cmp(_ a: Track, _ b: Track) -> Bool {
+                switch c {
+                case "title": return a.title.localizedStandardCompare(b.title) == .orderedAscending
+                case "artist":
+                    let r = a.artist.localizedStandardCompare(b.artist)
+                    return r == .orderedSame ? a.title.localizedStandardCompare(b.title) == .orderedAscending : r == .orderedAscending
+                case "bpm": return (a.bpm ?? 0, a.index) < (b.bpm ?? 0, b.index)
+                case "key": return (PerformCamelot.sortKey(a.key), a.index) < (PerformCamelot.sortKey(b.key), b.index)
+                case "genre": return (genres[a.id] ?? "~").localizedStandardCompare(genres[b.id] ?? "~") == .orderedAscending
+                case "time": return (a.dur, a.index) < (b.dur, b.index)
+                default: return a.index < b.index
+                }
+            }
+            ts.sort(by: cmp)
+            if !s.ascending { ts.reverse() }
+        } else if !s.ascending {
+            ts.reverse()
+        }
+        return ts
+    }
+}
+
+/// The browser pane: header (source, search, Matches, reference line), the list, a footer.
+struct PerformBrowserPane: View {
+    let model: PerformModel
+    @Bindable var state: PerformBrowserState
+    @Environment(LibraryStore.self) private var library
+    @Environment(PlaylistStore.self) private var playlists
+    @Environment(AppModel.self) private var app
+    @FocusState private var searchFocus: Bool
+
+    private var match: PerformMatchRef? {
+        model.matchReference.map { PerformMatchRef(bpm: $0.bpm.map { ($0 * 2).rounded() / 2 }, key: $0.key) }
+    }
+    private var editablePlaylist: Playlist? {
+        if case .playlist(let id) = state.source, let p = playlists.playlist(id), !p.isRekordboxMirror { return p }
+        return nil
+    }
+
+    var body: some View {
+        let rows = state.rows(library, playlists, genres: model.genres, match: match)
+        let editable = editablePlaylist
+        let canReorder = editable != nil && state.sort.column == nil && state.sort.ascending && state.appliedQuery.isEmpty && !state.onlyMatches
+        VStack(spacing: 0) {
+            header
+            Hairline()
+            ZStack {
+                PerformBrowserTable(rows: rows, showIndex: state.isPlaylist, reorderable: canReorder, acceptsDrops: editable != nil,
+                             selection: $state.selection, sort: $state.sort, match: match, onDeck: model.trackIDs,
+                             genres: model.genres,
+                             onActivate: { model.loadToFreeDeck($0.id) },
+                             onLoad: { t, d in model.load(t.id, deck: d) },
+                             onReorder: { from, to in
+                                 guard let p = editable else { return }
+                                 // Rows are the playlist in order here (reorder only when unsorted / unfiltered).
+                                 playlists.move(from, to: to, in: p.id)
+                             },
+                             onDropIDs: { ids, row in
+                                 guard let p = editable else { return }
+                                 let at = row < rows.count ? (p.ids.firstIndex(of: rows[row].id) ?? p.ids.count) : p.ids.count
+                                 playlists.add(ids, to: p.id, at: at)
+                             },
+                             onDelete: { ids in
+                                 if let p = editable { playlists.remove(trackIDs: ids, from: p.id) }
+                             },
+                             menu: { ids in menuItems(ids, editable: editable) })
+                if rows.isEmpty { emptyState(editable: editable) }
+            }
+            Hairline()
+            footer(rows.count, editable: editable, canReorder: canReorder)
+        }
+    }
+
+    // MARK: header
+
+    private var sourceName: String {
+        switch state.source {
+        case .all: return PerfS.allTracks
+        case .liked: return PerfS.liked
+        case .playlist(let id): return playlists.playlist(id)?.name ?? PerfS.allTracks
+        case .rekordbox(let k): return playlists.rbPlaylists.first { $0.key == k }?.name ?? "rekordbox"
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: Tokens.s3) {
+            Text(sourceName).font(Typo.body(13, .semibold)).foregroundStyle(Tokens.hi).lineLimit(1)
+                .frame(maxWidth: 220, alignment: .leading)
+            FlatSearchField(PerfS.searchPrompt, text: Binding(get: { state.query }, set: { state.setQuery($0) }), focus: $searchFocus)
+                .frame(maxWidth: 300)
+                .onExitCommand { state.setQuery("") }
+            PerformDeckButton(title: PerfS.matchesTitle, icon: "checkmark.seal", lit: state.onlyMatches, color: Tokens.green,
+                       reason: match == nil ? PerfS.matchesNoDeck : nil, help: PerfS.matchesHelp, height: 24,
+                       onRefuse: { model.refuse(nil, $0) }) { state.onlyMatches.toggle() }
+            if let m = model.matchReference {
+                Text(PerfS.greenFits(m.deck)).foregroundStyle(Tokens.green)
+                    .font(Typo.body(11)).lineLimit(1).truncationMode(.tail)
+                    .help(PerfS.greenFits(m.deck) + " " + PerfS.refDetail(m.bpm, m.key) + ". " + PerfS.matchRowHelp)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Tokens.s3)
+        .frame(height: 38)
+    }
+
+    private func footer(_ n: Int, editable: Playlist?, canReorder: Bool) -> some View {
+        HStack(spacing: Tokens.s3) {
+            if state.selection.count >= 2 {
+                Text(PerfS.nSelected(state.selection.count)).foregroundStyle(Tokens.tube)
+                FlatButton(PerfS.newFromThese, icon: "plus", compact: true) { newPlaylist(Array(orderedSelection())) }
+                FlatButton(PerfS.clear, kind: .ghost, compact: true) { state.selection = [] }
+            } else {
+                Text(PerfS.nTracks(n)).foregroundStyle(Tokens.muted)
+                if editable != nil {
+                    Text(canReorder ? PerfS.dragReorder : PerfS.sortToReorder).foregroundStyle(Tokens.faint)
+                } else if state.isPlaylist {
+                    Text(PerfS.readOnly).foregroundStyle(Tokens.faint)
+                }
+            }
+            Spacer(minLength: 0)
+            Text(PerfS.footerHint).foregroundStyle(Tokens.faint).lineLimit(1)
+        }
+        .font(Typo.body(11))
+        .padding(.horizontal, Tokens.s3)
+        .frame(height: 26)
+    }
+
+    private func orderedSelection() -> [String] {
+        let rows = state.rows(library, playlists, genres: model.genres, match: match)
+        return rows.map(\.id).filter { state.selection.contains($0) }
+    }
+
+    @ViewBuilder private func emptyState(editable: Playlist?) -> some View {
+        if !state.appliedQuery.isEmpty {
+            EmptyState(PerfS.noMatchTitle, symbol: "magnifyingglass", message: PerfS.noMatch(state.appliedQuery, sourceName),
+                       actionTitle: state.source == .all ? nil : PerfS.searchAll) {
+                state.source = .all
+            }
+        } else if state.onlyMatches {
+            EmptyState(PerfS.noFitsTitle, symbol: "checkmark.seal", message: PerfS.noFits, actionTitle: PerfS.matchesOff) { state.onlyMatches = false }
+        } else if editable != nil {
+            EmptyState(PerfS.emptyPlaylistTitle, symbol: "music.note.list", message: PerfS.emptyPlaylist)
+        } else if state.source == .liked {
+            EmptyState(PerfS.noLikedTitle, symbol: "heart", message: PerfS.noLiked)
+        } else {
+            EmptyState(PerfS.nothingHere, symbol: "tray")
+        }
+    }
+
+    // MARK: menu
+
+    private func menuItems(_ ids: [String], editable: Playlist?) -> [TrackMenuItem] {
+        var extra: [TrackMenuItem] = []
+        if let first = ids.first {
+            extra.append(.action(PerfS.loadOn(0), symbol: "a.square") { model.load(first, deck: 0) })
+            extra.append(.action(PerfS.loadOn(1), symbol: "b.square") { model.load(first, deck: 1) })
+            extra.append(.action(PerfS.newFromSelection(ids.count), symbol: "plus.rectangle.on.rectangle") { newPlaylist(ids) })
+        }
+        if let p = editable {
+            extra.append(.action(PerfS.removeFrom(p.name), symbol: "minus.circle", key: "⌫") {
+                playlists.remove(trackIDs: Set(ids), from: p.id)
+            })
+        }
+        return app.trackMenu(ids, extra: extra)
+    }
+
+    private func newPlaylist(_ ids: [String]) {
+        Task { await PerformSidebar.createPlaylist(ids: ids, playlists: playlists, state: state, toasts: app.toasts) }
+    }
+}

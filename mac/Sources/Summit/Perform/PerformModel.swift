@@ -1,0 +1,816 @@
+import AppKit
+import Observation
+import PerformEngine
+import QuartzCore
+import SummitKit
+import SummitUI
+
+// MARK: - Discrete per-deck state (changes rarely: SwiftUI observes it)
+
+/// Eight hot-cue times without allocating (NaN = empty).
+struct PerformHotCues: Equatable {
+    var t: (Double, Double, Double, Double, Double, Double, Double, Double) = (.nan, .nan, .nan, .nan, .nan, .nan, .nan, .nan)
+    subscript(i: Int) -> Double? {
+        get {
+            let v: Double
+            switch i { case 0: v = t.0; case 1: v = t.1; case 2: v = t.2; case 3: v = t.3; case 4: v = t.4; case 5: v = t.5; case 6: v = t.6; default: v = t.7 }
+            return v.isNaN ? nil : v
+        }
+        set {
+            let v = newValue ?? .nan
+            switch i { case 0: t.0 = v; case 1: t.1 = v; case 2: t.2 = v; case 3: t.3 = v; case 4: t.4 = v; case 5: t.5 = v; case 6: t.6 = v; default: t.7 = v }
+        }
+    }
+    static func == (a: PerformHotCues, b: PerformHotCues) -> Bool {
+        (0..<8).allSatisfy { a[$0] == b[$0] }
+    }
+    var array: [Double?] { (0..<8).map { self[$0] } }
+}
+
+struct PerformDeckUI: Equatable {
+    var status: DeckStatus = .empty
+    var loadGen: UInt64 = 0
+    var playing = false
+    var synced = false
+    var pfl = false
+    var keylock = false
+    var atCue = false
+    var duration = 0.0
+    var bpm: Double?
+    /// Rounded to 0.1 so it doesn't re-render every frame.
+    var effectiveBPM: Double?
+    var rate = 1.0
+    var pitch = 0.0
+    var pitchRange = 8.0
+    var cuePoint = 0.0
+    var hotcues = PerformHotCues()
+    var loopBeats: Double?
+    var volume = 0.8
+    var eqHigh = 0.5, eqMid = 0.5, eqLow = 0.5
+    var filter = 0.5
+
+    var loaded: Bool { status == .ready }
+}
+
+struct PerformMixerUI: Equatable {
+    var crossfader = 0.5
+    var master = 0.8
+    var phones = 0.8
+    var cueMix = 0.5
+    var mode: HeadphoneMode = .blend
+}
+
+struct PerformOutputInfo: Equatable {
+    var device: String?
+    var sampleRate = 0
+    var bufferFrames: Int?
+    var deviceSampleRate: Int?
+    var resampling = false
+    var switches = 0
+    var lastEvent: String?
+    var error: String?
+    var load: Float = 0
+    var loadMax: Float = 0
+}
+
+struct PerformMidiInfo: Equatable {
+    var connected = false
+    var port: String?
+    var shift = false
+    var vinyl = false
+    var ports: [String] = []
+    /// Newest first, at most 40.
+    var recent: [Entry] = []
+    struct Entry: Equatable, Identifiable {
+        var id: Int
+        var bytes: String
+        var command: String?
+        var note: String?
+    }
+}
+
+/// Frame-time statistics of the Perform screen's display loop.
+struct PerformPerfStats: Equatable {
+    var fps = 0.0
+    /// Main-thread time inside the frame callback (the draw), ms.
+    var avgMs = 0.0
+    var maxMs = 0.0
+    /// Frames the display link skipped (a vsync with no frame) since the screen opened.
+    var hitches = 0
+    var frames = 0
+    var refreshHz = 0.0
+}
+
+/// Anything drawn every display frame (Metal waveforms, live labels, meters).
+@MainActor protocol PerformFrameSink: AnyObject {
+    func render(_ m: PerformModel)
+}
+
+// MARK: - The model
+
+/// Perform: one engine for the app's lifetime, the decks' Summit track ids, cue persistence, and the state the views
+/// draw. Per-frame values (playheads, levels, times) are never observed by SwiftUI: FrameSinks pull them in the
+/// display-link callback. Discrete state (`decks`, `mixer`) is assigned only when it changes.
+@MainActor @Observable
+final class PerformModel {
+    static let shared = PerformModel()
+
+    // Observed, changes rarely.
+    private(set) var audioOn = false
+    private(set) var engineError: String?
+    private(set) var decks = [PerformDeckUI(), PerformDeckUI()]
+    private(set) var mixer = PerformMixerUI()
+    private(set) var trackIDs: [String?] = [nil, nil]
+    private(set) var loadingIDs: [String?] = [nil, nil]
+    private(set) var deckErrors: [String?] = [nil, nil]
+    private(set) var output = PerformOutputInfo()
+    private(set) var midi = PerformMidiInfo()
+    private(set) var perf = PerformPerfStats()
+    /// The deck you're hearing (for "Matches"): playing and loudest, else the last loaded.
+    private(set) var reference: Int?
+    /// The last thing that went wrong because of something you did (shown in the alert bar).
+    var userError: String?
+    var dismissedEngineError: String?
+    /// Bumped to shake a deck / control that refused an action.
+    private(set) var shake = [0, 0]
+    var genres: [String: String] = [:]
+    /// Snapshot "mid-drag" rendering.
+    var demoDrag = false
+    var controllerPanelVisible = false
+
+    // Per frame (not observed).
+    @ObservationIgnored private(set) var engine: Engine?
+    @ObservationIgnored private(set) var frame: EngineFrame?
+    @ObservationIgnored private(set) var time: Double = 0
+    @ObservationIgnored private(set) var playhead = [0.0, 0.0]
+    @ObservationIgnored private(set) var waveforms: [Waveform?] = [nil, nil]
+    @ObservationIgnored private(set) var waveGen: [UInt64] = [0, 0]
+    @ObservationIgnored private var smoothers = [PlayheadSmoother(), PlayheadSmoother()]
+    @ObservationIgnored private var sinks: [PerformWeakSink] = []
+    @ObservationIgnored private var driver: FrameDriver?
+    @ObservationIgnored private var slowTimer: Timer?
+    @ObservationIgnored private var slowBusy = false
+    @ObservationIgnored private var holds: [String: Double] = [:]
+    @ObservationIgnored private var lastLoaded: Int?
+    /// Cues as last saved / restored per deck (nil while restoring: no saves).
+    @ObservationIgnored private var savedCues: [PerformCues?] = [nil, nil]
+    @ObservationIgnored private var cueSaveTask: [Task<Void, Never>?] = [nil, nil]
+    @ObservationIgnored private var loadTokens = [0, 0]
+    @ObservationIgnored private var midiLogSeq = 0
+    @ObservationIgnored private var lastMidiKey = ""
+    @ObservationIgnored private var lastPortsCheck = 0.0
+
+    // Stats.
+    @ObservationIgnored private var statFrames = 0
+    @ObservationIgnored private var statSum = 0.0
+    @ObservationIgnored private var statMax = 0.0
+    @ObservationIgnored private var statStart = 0.0
+    @ObservationIgnored private var lastTarget = 0.0
+    @ObservationIgnored private var hitchCount = 0
+    @ObservationIgnored private var totalFrames = 0
+    @ObservationIgnored private var lastInterval = 1.0 / 60
+    @ObservationIgnored private var perfLog = ProcessInfo.processInfo.environment["SUMMIT_PERF"] != nil
+    @ObservationIgnored private var perfLogAt = 0.0
+
+    // App services (attached by the screen).
+    @ObservationIgnored var api: APIClient?
+    @ObservationIgnored weak var library: LibraryStore?
+    @ObservationIgnored weak var playlists: PlaylistStore?
+    @ObservationIgnored weak var player: PlayerStore?
+    @ObservationIgnored weak var toasts: ToastCenter?
+    @ObservationIgnored weak var undoManager: UndoManager?
+
+    static let isSnapshot = CommandLine.arguments.contains("--snapshot")
+    /// SUMMIT_PERFORM_VOLUME caps master and headphone volume (testing: ≤ 0.05).
+    static let volumeCap: Double? = ProcessInfo.processInfo.environment["SUMMIT_PERFORM_VOLUME"].flatMap(Double.init)
+
+    var audioOffPref: Bool {
+        get { UserDefaults.standard.bool(forKey: "perform.audioOff") }
+        set { UserDefaults.standard.set(newValue, forKey: "perform.audioOff") }
+    }
+
+    func attach(api: APIClient, library: LibraryStore, playlists: PlaylistStore, player: PlayerStore, toasts: ToastCenter,
+                undo: UndoManager) {
+        self.api = api; self.library = library; self.playlists = playlists; self.player = player
+        self.toasts = toasts; undoManager = undo
+        if genres.isEmpty {
+            Task { [weak self] in
+                if let g = try? await api.performGenres() { self?.genres = g }
+            }
+        }
+    }
+
+    // MARK: engine lifecycle
+
+    /// Start the engine if it isn't running (first visit; Start audio; loading a track).
+    func startAudio() {
+        guard engine == nil else { return }
+        let null = Self.isSnapshot || ProcessInfo.processInfo.environment["SUMMIT_PERFORM_OUTPUT"] == "null"
+        do {
+            let e = try Engine(null ? .null : Engine.Config())
+            engine = e
+            audioOn = true
+            engineError = nil
+            audioOffPref = false
+            if let cap = Self.volumeCap {
+                e.trySend(.masterVolume(min(mixer.master, cap)))
+                e.trySend(.headphoneVolume(min(mixer.phones, cap)))
+            }
+            startSlowTimer()
+            makeDriver()
+            pausePlayer()
+        } catch {
+            engineError = PerfS.engineFailed(error.localizedDescription)
+            audioOn = false
+        }
+    }
+
+    /// Never two audio paths: the normal player pauses while Perform is open or its engine starts (QA P1-1).
+    func pausePlayer() {
+        guard let player, player.isPlaying else { return }
+        player.pause()
+        toasts?.show(PerfS.playerPaused)
+    }
+
+    /// Stop audio: drop the engine (frees the sound card, empties both decks). Undo starts it again and reloads.
+    func stopAudio() {
+        guard let e = engine else { return }
+        let restore = (0..<2).compactMap { d -> (Int, String, Double)? in
+            trackIDs[d].map { (d, $0, playhead[d]) }
+        }
+        for d in 0..<2 { saveCuesNow(d) }
+        driver?.stop()
+        driver = nil
+        _ = e
+        engine = nil
+        frame = nil
+        audioOn = false
+        audioOffPref = true
+        trackIDs = [nil, nil]; loadingIDs = [nil, nil]; deckErrors = [nil, nil]
+        savedCues = [nil, nil]; waveforms = [nil, nil]; waveGen = [0, 0]
+        decks = [PerformDeckUI(), PerformDeckUI()]
+        slowTimer?.invalidate(); slowTimer = nil
+        renderSinks()
+        if !restore.isEmpty {
+            toasts?.show(PerfS.audioStopped, undo: { [weak self] in
+                guard let self else { return }
+                self.startAudio()
+                for (d, id, pos) in restore { self.load(id, deck: d, force: true, seekTo: pos, play: false) }
+            })
+        }
+    }
+
+    // MARK: frame loop
+
+    /// The screen's host view appeared: drive frames from its display.
+    func attachDisplay(_ view: NSView) {
+        displayView = view
+        makeDriver()
+    }
+
+    func detachDisplay() {
+        displayView = nil
+        driver?.stop()
+        driver = nil
+    }
+
+    @ObservationIgnored private weak var displayView: NSView?
+
+    private func makeDriver() {
+        driver?.stop()
+        driver = nil
+        guard let engine, let view = displayView, !Self.isSnapshot else { return }
+        let d = FrameDriver(engine: engine, view: view) { [weak self] f, t in self?.onFrame(f, t) }
+        driver = d
+        resetStats()
+        d.start()
+    }
+
+    var isDriving: Bool { driver?.isRunning == true }
+
+    func addSink(_ s: PerformFrameSink) {
+        sinks.removeAll { $0.value == nil || $0.value === s }
+        sinks.append(PerformWeakSink(value: s))
+    }
+
+    func removeSink(_ s: PerformFrameSink) { sinks.removeAll { $0.value == nil || $0.value === s } }
+
+    private func onFrame(_ f: EngineFrame, _ t: Double) {
+        let t0 = CACurrentMediaTime()
+        frame = f
+        time = t
+        playhead[0] = smoothers[0].position(f.a, at: t)
+        playhead[1] = smoothers[1].position(f.b, at: t)
+        sync(f)
+        for s in sinks { s.value?.render(self) }
+        record(t0: t0, target: t)
+    }
+
+    /// One frame on demand (snapshots, or when the engine is stopped).
+    func renderSinks() {
+        if let engine {
+            let t = Engine.hostTime()
+            let f = engine.snapshot()
+            frame = f; time = t
+            playhead[0] = smoothers[0].position(f.a, at: t)
+            playhead[1] = smoothers[1].position(f.b, at: t)
+            sync(f)
+        }
+        for s in sinks { s.value?.render(self) }
+    }
+
+    private func resetStats() {
+        statFrames = 0; statSum = 0; statMax = 0; statStart = CACurrentMediaTime(); lastTarget = 0
+        hitchCount = 0; totalFrames = 0
+    }
+
+    private func record(t0: Double, target: Double) {
+        let now = CACurrentMediaTime()
+        let ms = (now - t0) * 1000
+        statFrames += 1; totalFrames += 1
+        statSum += ms; statMax = max(statMax, ms)
+        if let d = driver { lastInterval = d.frameInterval }
+        if lastTarget > 0 {
+            let gap = target - lastTarget
+            if gap > lastInterval * 1.5 { hitchCount += Int((gap / lastInterval).rounded()) - 1 }
+        }
+        lastTarget = target
+        if now - statStart >= 1 {
+            let p = PerformPerfStats(fps: Double(statFrames) / (now - statStart), avgMs: statSum / Double(max(statFrames, 1)),
+                              maxMs: statMax, hitches: hitchCount, frames: totalFrames, refreshHz: 1 / lastInterval)
+            perf = p
+            if perfLog {
+                FileHandle.standardError.write(String(format: "perf: %.1f fps (display %.0f Hz) frame cb avg %.3f ms max %.3f ms, hitches %d / %d frames, audio load %.1f%%\n",
+                                                      p.fps, p.refreshHz, p.avgMs, p.maxMs, p.hitches, p.frames, Double(output.load) * 100).data(using: .utf8)!)
+            }
+            statFrames = 0; statSum = 0; statMax = 0; statStart = now
+        }
+    }
+
+    // MARK: discrete state from the frame
+
+    private func held(_ k: String) -> Bool { (holds[k] ?? 0) > CACurrentMediaTime() }
+    private func hold(_ k: String) { holds[k] = CACurrentMediaTime() + 0.45 }
+
+    private func sync(_ f: EngineFrame) {
+        for d in 0..<2 {
+            let x = f.deck(d)
+            let old = decks[d]
+            var n = PerformDeckUI()
+            n.status = x.status
+            n.loadGen = x.loadGen
+            n.playing = x.isPlaying
+            n.synced = x.synced
+            n.pfl = x.pfl
+            n.keylock = x.keylock
+            n.duration = x.duration
+            n.bpm = x.bpm
+            n.effectiveBPM = x.effectiveBPM.map { ($0 * 10).rounded() / 10 }
+            n.rate = (x.rate * 10000).rounded() / 10000
+            n.pitchRange = x.pitchRange
+            n.pitch = held("pitch\(d)") ? old.pitch : x.pitch
+            n.cuePoint = x.cuePoint
+            n.atCue = !x.isPlaying && abs(x.position - x.cuePoint) < 0.02 && x.status == .ready
+            for i in 0..<8 { n.hotcues[i] = x.hotcue(i) }
+            n.loopBeats = x.loop.map { l in
+                if l.beats > 0 { return l.beats }
+                if let b = x.beatLength { return ((l.end - l.start) / b).rounded() }
+                return 0
+            }
+            n.volume = held("vol\(d)") ? old.volume : x.volume
+            n.eqHigh = held("hi\(d)") ? old.eqHigh : x.eqHigh
+            n.eqMid = held("mid\(d)") ? old.eqMid : x.eqMid
+            n.eqLow = held("low\(d)") ? old.eqLow : x.eqLow
+            n.filter = held("flt\(d)") ? old.filter : x.filter
+            if n != old {
+                decks[d] = n
+                deckChanged(d, old: old, new: n)
+            }
+        }
+        var m = PerformMixerUI()
+        m.crossfader = held("xf") ? mixer.crossfader : f.crossfader
+        m.master = held("master") ? mixer.master : f.masterVolume
+        m.phones = held("phones") ? mixer.phones : f.headphoneVolume
+        m.cueMix = held("cuemix") ? mixer.cueMix : f.cueMix
+        m.mode = f.headphoneMode
+        if m != mixer { mixer = m; updateReference() }
+    }
+
+    private func deckChanged(_ d: Int, old: PerformDeckUI, new: PerformDeckUI) {
+        // A new track is live: fetch its waveform (zero-copy).
+        if new.status == .ready, waveGen[d] != new.loadGen || waveforms[d] == nil {
+            waveforms[d] = engine?.waveform(deck: d)
+            waveGen[d] = new.loadGen
+        } else if new.status == .empty {
+            waveforms[d] = nil
+            waveGen[d] = new.loadGen
+        }
+        if new.playing && !old.playing { player?.pause() }
+        if new.status == .empty && old.status != .empty && loadingIDs[d] == nil {
+            // Ejected (UI or controller): forget the track so no stale cue saves.
+            trackIDs[d] = nil
+            savedCues[d] = nil
+        }
+        if new.hotcues != old.hotcues || new.cuePoint != old.cuePoint { scheduleCueSave(d) }
+        if new.playing != old.playing || new.volume != old.volume || new.status != old.status { updateReference() }
+    }
+
+    private func updateReference() {
+        var best: Int?
+        var bestGain = 0.0
+        for d in 0..<2 where decks[d].playing && decks[d].loaded {
+            let x = mixer.crossfader
+            let xf = d == 0 ? (x <= 0.5 ? 1 : cos((x - 0.5) * .pi)) : (x >= 0.5 ? 1 : cos((0.5 - x) * .pi))
+            let g = decks[d].volume * decks[d].volume * xf
+            if best == nil || g > bestGain { best = d; bestGain = g }
+        }
+        if best == nil, let l = lastLoaded, decks[l].loaded { best = l }
+        if best == nil { best = (0..<2).first { decks[$0].loaded } }
+        if best != reference { reference = best }
+    }
+
+    // MARK: slow path (4 Hz, off main): output device, MIDI log, errors
+
+    private func startSlowTimer() {
+        slowTimer?.invalidate()
+        let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.slowTick() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        slowTimer = t
+    }
+
+    private func slowTick() {
+        guard let engine, !slowBusy else { return }
+        if driver?.isRunning != true { renderSinksIfIdle() }
+        slowBusy = true
+        let wantPorts = controllerPanelVisible && !midi.connected && CACurrentMediaTime() - lastPortsCheck > 3
+        if wantPorts { lastPortsCheck = CACurrentMediaTime() }
+        Task.detached(priority: .utility) { [engine] in
+            let st = try? engine.state()
+            let ports = wantPorts ? engine.midiPorts() : nil
+            await MainActor.run { [weak self] in self?.applySlow(st, ports: ports) }
+        }
+    }
+
+    /// While the Perform screen isn't showing, keep discrete state (cue saving, player pause) up to date.
+    private func renderSinksIfIdle() {
+        guard let engine else { return }
+        if Self.isSnapshot { renderSinks(); return }
+        let f = engine.snapshot()
+        frame = f
+        sync(f)
+    }
+
+    private func applySlow(_ st: EngineState?, ports: [String]?) {
+        slowBusy = false
+        guard let st, engine != nil else { return }
+        let o = st.output
+        let out = PerformOutputInfo(device: o.device, sampleRate: st.sampleRate, bufferFrames: o.bufferFrames,
+                             deviceSampleRate: o.deviceSampleRate, resampling: o.resampling, switches: o.switches,
+                             lastEvent: o.lastEvent, error: o.error,
+                             load: (o.load * 200).rounded() / 200, loadMax: (o.loadMax * 200).rounded() / 200)
+        if out != output { output = out }
+        var m = midi
+        m.connected = st.midi.connected
+        m.port = st.midi.port
+        m.shift = st.midi.shift
+        m.vinyl = st.midi.vinyl
+        if let ports { m.ports = ports }
+        if controllerPanelVisible {
+            let rec = st.midi.recent
+            let key = "\(rec.count)|\(rec.last?.bytes ?? "")|\(rec.last?.command ?? "")|\(rec.first?.bytes ?? "")"
+            if key != lastMidiKey {
+                lastMidiKey = key
+                m.recent = rec.suffix(40).reversed().enumerated().map { k, e in
+                    PerformMidiInfo.Entry(id: k, bytes: e.bytes, command: e.command, note: e.note)
+                }
+            }
+        }
+        if m != midi { midi = m }
+        for d in 0..<2 {
+            let err = st.decks[d].status == "error" ? (st.decks[d].error ?? PerfS.couldNotDecode) : nil
+            if err != deckErrors[d] { deckErrors[d] = err }
+        }
+    }
+
+    // MARK: loading
+
+    /// Load a Summit track onto a deck. Refuses to replace a playing deck unless `force`.
+    func load(_ id: String, deck d: Int, force: Bool = false, seekTo: Double? = nil, play: Bool = false, announce: Bool = true) {
+        guard let api else { return }
+        if engine == nil { startAudio() }
+        guard let engine else { return }
+        let title = library?.track(id: id)?.title ?? id
+        if decks[d].playing && !force {
+            refuse(d, PerfS.deckPlaying(d))
+            return
+        }
+        let previous: (String, Double)? = trackIDs[d].map { ($0, playhead[d]) }
+        saveCuesNow(d)
+        loadTokens[d] += 1
+        let token = loadTokens[d]
+        loadingIDs[d] = id
+        deckErrors[d] = nil
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let info = try await api.performTrack(id)
+                guard self.loadTokens[d] == token else { return }
+                guard info.exists else { throw LoadError.missing(info.path) }
+                self.trackIDs[d] = id
+                self.savedCues[d] = nil
+                let ready = try await engine.load(deck: d, path: info.path, bpm: info.bpm)
+                guard self.loadTokens[d] == token else { return }
+                self.lastLoaded = d
+                self.loadingIDs[d] = nil
+                LightModel.shared.deckLoaded(d, trackID: id)   // Lighting: bind the track's show to the deck
+                // Restore saved cues (not while it's already playing, e.g. started from the controller).
+                let saved = PerformCues(cuePoint: info.cuePoint, hotcues: info.hotcues)
+                if !ready.isPlaying {
+                    for (i, at) in info.hotcues.enumerated() where i < 8 {
+                        if let at { engine.trySend(.hotcue(deck: d, index: i, action: .set, seconds: at)) }
+                    }
+                    if let cue = info.cuePoint, abs(cue - ready.cuePoint) > 0.01 {
+                        engine.trySend(.seek(deck: d, seconds: cue))
+                        engine.trySend(.cue(deck: d, down: true))
+                        engine.trySend(.cue(deck: d, down: false))
+                    }
+                    engine.trySend(.seek(deck: d, seconds: seekTo ?? info.cuePoint ?? 0))
+                    if play { engine.trySend(.play(deck: d)) }
+                }
+                self.savedCues[d] = Self.rounded(saved)
+                self.updateReference()
+                if announce, let previous, previous.0 != id {
+                    let prevTitle = self.library?.track(id: previous.0)?.title ?? previous.0
+                    self.toasts?.show(PerfS.loaded(title, d, replaced: prevTitle), undo: { [weak self] in
+                        self?.load(previous.0, deck: d, force: false, seekTo: previous.1, announce: false)
+                    })
+                }
+            } catch EngineError.superseded {
+                return
+            } catch {
+                guard self.loadTokens[d] == token else { return }
+                self.loadingIDs[d] = nil
+                if self.decks[d].status != .ready { self.trackIDs[d] = nil }
+                let msg = PerfS.loadFailed(title, d, self.plain(error))
+                self.userError = msg
+                self.toasts?.error(msg)
+            }
+        }
+    }
+
+    enum LoadError: Error { case missing(String) }
+
+    /// Double-click / Return in the browser: load onto the deck that isn't playing (an empty one first).
+    func loadToFreeDeck(_ id: String) {
+        let free = (0..<2).filter { !decks[$0].playing && loadingIDs[$0] == nil }
+        if let d = free.first(where: { decks[$0].status == .empty }) ?? free.first {
+            load(id, deck: d)
+        } else {
+            refuse(nil, PerfS.bothPlaying)
+        }
+    }
+
+    func eject(_ d: Int) {
+        guard let engine, let id = trackIDs[d] else { return }
+        let pos = playhead[d], wasPlaying = decks[d].playing
+        saveCuesNow(d)
+        loadTokens[d] += 1
+        engine.trySend(.eject(deck: d))
+        trackIDs[d] = nil
+        loadingIDs[d] = nil
+        savedCues[d] = nil
+        let title = library?.track(id: id)?.title ?? id
+        toasts?.show(PerfS.ejected(title, d), undo: { [weak self] in
+            self?.load(id, deck: d, force: true, seekTo: pos, play: wasPlaying, announce: false)
+        })
+    }
+
+    func refuse(_ d: Int?, _ message: String) {
+        if let d { shake[d] += 1 }
+        NSSound.beep()
+        toasts?.show(message)
+    }
+
+    func plain(_ error: Error) -> String {
+        if case LoadError.missing(let p) = error { return PerfS.fileMissing(p) }
+        if let e = error as? SummitError {
+            if case .http(404, let detail) = e, detail?.contains("no track") == true { return PerfS.notInLibrary }
+            if case .http(503, _) = e { return PerfS.libraryLoading }
+            if case .unreachable = e { return PerfS.serverDown }
+            return e.message
+        }
+        if let e = error as? EngineError { return PerfS.engineSays(e.localizedDescription) }
+        return error.localizedDescription
+    }
+
+    // MARK: cues persistence
+
+    static func rounded(_ c: PerformCues) -> PerformCues {
+        func r(_ v: Double?) -> Double? { v.map { ($0 * 1000).rounded() / 1000 } }
+        var h = c.hotcues.map(r)
+        if h.count < 8 { h += Array(repeating: nil, count: 8 - h.count) }
+        return PerformCues(cuePoint: r(c.cuePoint), hotcues: Array(h.prefix(8)))
+    }
+
+    private func currentCues(_ d: Int) -> PerformCues {
+        Self.rounded(PerformCues(cuePoint: decks[d].cuePoint, hotcues: decks[d].hotcues.array))
+    }
+
+    private func scheduleCueSave(_ d: Int) {
+        guard savedCues[d] != nil, trackIDs[d] != nil, decks[d].loaded else { return }
+        cueSaveTask[d]?.cancel()
+        cueSaveTask[d] = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            self?.saveCuesNow(d)
+        }
+    }
+
+    private func saveCuesNow(_ d: Int) {
+        guard let api, let id = trackIDs[d], let saved = savedCues[d], decks[d].loaded else { return }
+        let cur = currentCues(d)
+        guard cur != saved else { return }
+        savedCues[d] = cur
+        Task { [weak self] in
+            do { try await api.savePerformCues(id, cur) } catch {
+                self?.toasts?.error(PerfS.cuesNotSaved(self?.plain(error) ?? error.localizedDescription))
+            }
+        }
+    }
+
+    // MARK: commands (UI)
+
+    func send(_ c: EngineCommand) {
+        guard let engine else { refuse(nil, PerfS.audioOffHint); return }
+        if !engine.trySend(c) { toasts?.error(PerfS.commandRefused) }
+    }
+
+    func togglePlay(_ d: Int) { send(.togglePlay(deck: d)) }
+    func cue(_ d: Int, down: Bool) { send(.cue(deck: d, down: down)) }
+    func sync(_ d: Int) { send(.sync(deck: d)) }
+    func setPFL(_ d: Int, _ on: Bool) { send(.pfl(deck: d, on: on)) }
+    func setKeylock(_ d: Int, _ on: Bool) { send(.keylock(deck: d, on: on)) }
+    func setPitchRange(_ d: Int, _ p: Double) { send(.pitchRange(deck: d, percent: p)) }
+
+    func loop(_ d: Int, beats: Double) {
+        let active = decks[d].loopBeats
+        send(.loop(deck: d, beats: active == beats ? 0 : beats))
+    }
+
+    func hotcue(_ d: Int, _ i: Int) {
+        let wasEmpty = decks[d].hotcues[i] == nil && decks[d].loaded
+        send(.hotcue(deck: d, index: i, action: .trigger))
+        if !wasEmpty { player?.pause() }
+        // Setting a pad is undoable (⌘Z clears it again; redo sets it back where it was).
+        if wasEmpty { registerHotcueUndo(d, i, restore: nil) }
+    }
+
+    func clearHotcue(_ d: Int, _ i: Int) {
+        guard let at = decks[d].hotcues[i] else { return }
+        send(.hotcue(deck: d, index: i, action: .clear))
+        registerHotcueUndo(d, i, restore: at)
+        toasts?.show(PerfS.hotcueCleared(i + 1), undo: { [weak self] in self?.undoManager?.undo() })
+    }
+
+    /// Undo for a pad: `restore` = the time to put back (nil = clear it). Registers its own inverse, so redo works.
+    private func registerHotcueUndo(_ d: Int, _ i: Int, restore: Double?) {
+        guard let um = undoManager else { return }
+        let token = trackIDs[d]
+        um.registerUndo(withTarget: self) { m in
+            MainActor.assumeIsolated {
+                guard m.trackIDs[d] == token else { return }   // another track is on the deck now
+                let now = m.decks[d].hotcues[i]
+                if let restore { m.send(.hotcue(deck: d, index: i, action: .set, seconds: restore)) }
+                else { m.send(.hotcue(deck: d, index: i, action: .clear)) }
+                m.registerHotcueUndo(d, i, restore: now)
+            }
+        }
+        um.setActionName(restore == nil ? PerfS.undoSetPad(i + 1) : PerfS.undoClearPad(i + 1))
+    }
+
+    /// Jump to `t` (seconds). While playing with a beat grid it lands on the nearest beat, keeping the phase.
+    func jump(_ d: Int, to t: Double, quantize: Bool = true) {
+        guard let engine, decks[d].loaded else { return }
+        var target = t
+        if quantize, decks[d].playing, let bpm = decks[d].bpm, let f = frame {
+            let len = 60 / bpm
+            let off = f.deck(d).beatOffset
+            let pos = playhead[d]
+            var phase = (pos - off).truncatingRemainder(dividingBy: len)
+            if phase < 0 { phase += len }
+            let beat = off + ((t - off) / len).rounded() * len
+            target = beat + phase
+        }
+        target = min(max(target, 0), max(decks[d].duration - 0.01, 0))
+        engine.trySend(.seek(deck: d, seconds: target))
+    }
+
+    func scrub(_ d: Int, to t: Double) {
+        guard let engine, decks[d].loaded else { return }
+        engine.trySend(.seek(deck: d, seconds: min(max(t, 0), decks[d].duration)))
+    }
+
+    // Continuous controls: held locally for 450 ms so the engine's echo doesn't jitter them.
+    func setPitch(_ d: Int, _ v: Double) {
+        let x = abs(v) < 0.015 ? 0 : min(max(v, -1), 1)
+        decks[d].pitch = x; hold("pitch\(d)")
+        engine?.trySend(.pitch(deck: d, value: x))
+    }
+    func setVolume(_ d: Int, _ v: Double) { decks[d].volume = v; hold("vol\(d)"); engine?.trySend(.volume(deck: d, value: v)) }
+    func setEQ(_ d: Int, _ band: EQBand, _ v: Double) {
+        let x = abs(v - 0.5) < 0.012 ? 0.5 : v
+        switch band {
+        case .high: decks[d].eqHigh = x; hold("hi\(d)")
+        case .mid: decks[d].eqMid = x; hold("mid\(d)")
+        case .low: decks[d].eqLow = x; hold("low\(d)")
+        }
+        engine?.trySend(.eq(deck: d, band: band, value: x))
+    }
+    func setFilter(_ d: Int, _ v: Double) {
+        let x = abs(v - 0.5) < 0.012 ? 0.5 : v
+        decks[d].filter = x; hold("flt\(d)"); engine?.trySend(.filter(deck: d, value: x))
+    }
+    func setCrossfader(_ v: Double) {
+        let x = abs(v - 0.5) < 0.012 ? 0.5 : v
+        mixer.crossfader = x; hold("xf"); engine?.trySend(.crossfader(x)); updateReference()
+    }
+    func setMaster(_ v: Double) {
+        let x = Self.volumeCap.map { min(v, $0) } ?? v
+        mixer.master = x; hold("master"); engine?.trySend(.masterVolume(x))
+    }
+    func setPhones(_ v: Double) {
+        let x = Self.volumeCap.map { min(v, $0) } ?? v
+        mixer.phones = x; hold("phones"); engine?.trySend(.headphoneVolume(x))
+    }
+    func setCueMix(_ v: Double) { mixer.cueMix = v; hold("cuemix"); engine?.trySend(.cueMix(v)) }
+    func setHeadphoneMode(_ m: HeadphoneMode) { send(.headphoneMode(m)) }
+
+    @discardableResult
+    func connectMIDI(_ name: String?) -> Bool {
+        guard let engine else { refuse(nil, PerfS.audioOffHint); return false }
+        let ok = engine.connectMIDI(name)
+        if !ok { toasts?.error(PerfS.midiConnectFailed(name ?? "DJControl")) }
+        lastPortsCheck = 0
+        return ok
+    }
+
+    // MARK: derived
+
+    /// PerformCamelot key of a deck's track, shifted by the tempo when key lock is off.
+    func key(of d: Int) -> (key: String?, shifted: String?, semitones: Double) {
+        let k = trackIDs[d].flatMap { library?.track(id: $0)?.key }
+        let deck = decks[d]
+        guard !deck.keylock, deck.rate > 0 else { return (k, nil, 0) }
+        let semis = 12 * log2(deck.rate)
+        guard abs(semis) >= 0.5, let k else { return (k, nil, semis) }
+        return (k, PerformCamelot.shift(k, semitones: Int(semis.rounded())), semis)
+    }
+
+    /// Reference for Matches: (bpm at the current tempo, key as heard).
+    var matchReference: (deck: Int, bpm: Double?, key: String?)? {
+        guard let d = reference else { return nil }
+        let k = key(of: d)
+        return (d, decks[d].effectiveBPM ?? decks[d].bpm, k.shifted ?? k.key)
+    }
+}
+
+private struct PerformWeakSink { weak var value: PerformFrameSink? }
+
+// MARK: - PerformCamelot
+
+enum PerformCamelot {
+    static func parse(_ k: String) -> (Int, Character)? {
+        let s = k.trimmingCharacters(in: .whitespaces).uppercased()
+        guard let l = s.last, l == "A" || l == "B", let n = Int(s.dropLast()), (1...12).contains(n) else { return nil }
+        return (n, l)
+    }
+
+    /// Each semitone up moves 7 steps round the wheel.
+    static func shift(_ k: String, semitones: Int) -> String? {
+        guard let (n, l) = parse(k) else { return nil }
+        let m = ((n - 1 + 7 * semitones) % 12 + 12) % 12 + 1
+        return "\(m)\(l)"
+    }
+
+    /// Same number (either letter) or same letter ±1.
+    static func compatible(_ a: String?, _ b: String?) -> Bool {
+        guard let a, let b, let (n1, l1) = parse(a), let (n2, l2) = parse(b) else { return false }
+        if n1 == n2 { return true }
+        let d = abs(n1 - n2)
+        return l1 == l2 && (d == 1 || d == 11)
+    }
+
+    static func sortKey(_ k: String?) -> Int {
+        guard let k, let (n, l) = parse(k) else { return 99 }
+        return n * 2 + (l == "B" ? 1 : 0)
+    }
+}
+
+/// BPM within 6 % (also at double / half time).
+func performBPMMatches(_ a: Double?, _ b: Double?) -> Bool {
+    guard let a, let b, a > 0, b > 0 else { return false }
+    for m in [1.0, 2.0, 0.5] where abs(a * m - b) / b <= 0.06 { return true }
+    return false
+}
