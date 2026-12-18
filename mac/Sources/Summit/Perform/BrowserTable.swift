@@ -29,7 +29,7 @@ enum PerformBrowserColumn: String, CaseIterable {
         case .genre: return (96, 50, 400)
         case .time: return (54, 50, 70)
         case .load: return (58, 58, 58)
-        case .shift: return (178, 150, 240)   // [shift-match]
+        case .shift: return (178, 92, 240)   // [shift-match]
         }
     }
     var numeric: Bool { [.index, .bpm, .time].contains(self) }
@@ -160,6 +160,9 @@ struct PerformBrowserTable: NSViewRepresentable {
             table.tableColumn(withIdentifier: .init("index"))?.isHidden = !np.showIndex
             table.tableColumn(withIdentifier: .init("shift"))?.isHidden = !np.shiftColumn   // [shift-match]
             table.tableColumn(withIdentifier: .init("genre"))?.isHidden = np.shiftColumn   // room for Shift
+            table.tableColumn(withIdentifier: .init("time"))?.isHidden = np.shiftColumn
+            if np.shiftColumn { DispatchQueue.main.async { [weak self] in self?.fitShiftColumn() } }
+            else { table.tableColumn(withIdentifier: .init("artist"))?.isHidden = false }
             let rowsChanged = force || np.rows != rows
             if rowsChanged {
                 rows = np.rows
@@ -191,6 +194,26 @@ struct PerformBrowserTable: NSViewRepresentable {
             let sel = IndexSet(rows.indices.filter { np.selection.contains(rows[$0].id) })
             if sel != table.selectedRowIndexes { applying = true; table.selectRowIndexes(sel, byExtendingSelection: false); applying = false }
             ready = true
+        }
+
+        /// [shift-match] Keep the Shift column on screen in a narrow pane (the Lighting browser): take the width it
+        /// needs from Title, then Artist, down to their minimums.
+        private func fitShiftColumn() {
+            guard let table, let clip = table.enclosingScrollView?.contentView.bounds.width, clip > 0 else { return }
+            func excess() -> CGFloat { table.tableColumns.filter { !$0.isHidden }.reduce(0) { $0 + $1.width } - clip }
+            var e = excess()
+            guard e > 1 else { return }
+            for id in ["title", "artist", "shift"] where e > 0 {
+                guard let c = table.tableColumn(withIdentifier: .init(id)) else { continue }
+                c.minWidth = PerformBrowserColumn(rawValue: id)?.width.1 ?? c.minWidth
+                let take = min(e, c.width - c.minWidth)
+                if take > 0 { c.width -= take; e -= take }
+            }
+            // Still too narrow: Artist makes way (back when Shift match is off).
+            if e > 1, let a = table.tableColumn(withIdentifier: .init("artist")) {
+                a.isHidden = true
+                if let c = table.tableColumn(withIdentifier: .init("shift")) { c.width += min(-excess(), 60) }
+            }
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }

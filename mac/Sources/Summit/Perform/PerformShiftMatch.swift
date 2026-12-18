@@ -355,6 +355,7 @@ struct PerformShiftBar: View {
     @Bindable var state: PerformBrowserState
     @Bindable var store = PerformShiftStore.shared
     @Environment(AppModel.self) private var app
+    @State private var width: CGFloat = 1000
 
     var body: some View {
         let offers = store.offers(model)
@@ -376,9 +377,10 @@ struct PerformShiftBar: View {
                         Text(PerfShiftS.offer(o.deck, o.hit)).foregroundStyle(Tokens.text).lineLimit(1).truncationMode(.tail)
                             .help(store.ref.map { PerfShiftS.tooltip(o.hit, $0) } ?? "")
                         Spacer(minLength: 0)
-                        FlatButton(PerfShiftS.match, icon: "metronome", compact: true) {
+                        FlatButton(width < 640 ? "" : PerfShiftS.match, icon: "metronome", compact: true) {
                             store.apply(o.deck, model, toasts: app.toasts)
                         }
+                        .help(PerfShiftS.match)
                         IconButton("xmark", size: 9, help: PerfShiftS.dismiss) {
                             if let id = model.trackIDs[o.deck] { store.dismissedOffers.insert("\(o.deck):\(id)") }
                         }
@@ -396,6 +398,7 @@ struct PerformShiftBar: View {
                 .padding(.horizontal, Tokens.s3)
                 .frame(height: 30)
         }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: { width = $0 })
     }
 }
 
@@ -414,28 +417,50 @@ final class PerformShiftCell: NSTableCellView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    private var hit: PerformShiftHit?
+    private var shownMode: Int?
+
     func set(_ h: PerformShiftHit?, tip: String?) {
         toolTip = tip
         gauge.isHidden = h == nil
-        guard let h else { label.stringValue = ""; return }
+        hit = h
+        shownMode = nil
+        render()
+        needsLayout = true
+    }
+
+    /// Narrow column (the Lighting screen's browser): "+5.3% → 6A" without the original key.
+    private func text(_ h: PerformShiftHit, _ mode: Int) -> NSAttributedString {
         let a = NSMutableAttributedString(string: h.pctText, attributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium),
             .foregroundColor: h.tempoPct >= 0 ? NSColor.white : NSTokens.muted,
         ])
-        a.append(NSAttributedString(string: "  \(h.key) → ", attributes: [
+        a.append(NSAttributedString(string: mode == 0 ? "  \(h.key) → " : mode == 1 ? " → " : " ", attributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular), .foregroundColor: NSTokens.muted,
         ]))
         a.append(NSAttributedString(string: h.effectiveKey, attributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold), .foregroundColor: PerformShiftColor.ns,
         ]))
-        label.attributedStringValue = a
+        return a
+    }
+
+    /// As much as fits: "+5.2%  1A → 8A" + gauge, "+5.2% → 8A" + gauge, or "+5.2% 8A" (narrow Lighting browser).
+    private func render() {
+        guard bounds.width > 0 else { return }
+        guard let h = hit else { label.stringValue = ""; shownMode = 2; return }
+        var mode = 2
+        for m in 0...1 where text(h, m).size().width <= bounds.width - 58 { mode = m; break }
+        guard shownMode != mode else { return }
+        shownMode = mode
+        label.attributedStringValue = text(h, mode)
         gauge.cents = h.cents
-        needsLayout = true
+        gauge.isHidden = mode == 2
     }
 
     override func layout() {
         super.layout()
-        let gw: CGFloat = 26
+        render()
+        let gw: CGFloat = shownMode == 2 ? -14 : 26
         gauge.frame = NSRect(x: bounds.width - gw - 8, y: (bounds.height - 10) / 2, width: gw, height: 10)
         label.frame = NSRect(x: 8, y: (bounds.height - 16) / 2, width: max(0, bounds.width - gw - 22), height: 16)
     }
