@@ -34,8 +34,9 @@ const LOG_MULTIPLIER: f32 = 1000.0;
 /// What frames no chunk covered hold (as the reference; never the case with these chunk starts).
 const UNSET: f32 = -1000.0;
 
-/// The default execution provider and intra-op threads, by measurement (ML.md, "Beat This"): on CPU the model
-/// takes ~0.5 s per 4-minute track with 4 threads; `SUMMIT_ML_EP` / `SUMMIT_ML_THREADS` override.
+/// The default execution provider and intra-op threads, by measurement (ML.md, "Beat This"): the CPU provider
+/// with 4 threads beat CoreML on 83 of 88 paired track runs, loads in ~0.5 s instead of 2–10 s, and leaves the
+/// GPU to the other analyzers. `SUMMIT_ML_EP` / `SUMMIT_ML_THREADS` override.
 pub const DEFAULT_EP: Ep = Ep::Cpu;
 pub const DEFAULT_THREADS: usize = 4;
 
