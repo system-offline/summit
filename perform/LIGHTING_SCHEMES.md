@@ -1,0 +1,393 @@
+# Summit Lighting — colour schemes, and which effects they suit
+
+Built 2026-12-18. Code is in `lighting/src/schemes/` (`mod.rs` holds the library and colour maths, `affinity.rs` the
+matrix, `plan.rs` the choice and realisation). Tests are in `lighting/tests/schemes.rs`, and the UI is in
+`mac/Sources/Summit/Lighting/LightSchemes.swift`. This builds on `LIGHTING.md` (show schema, generator),
+`LIGHTING_BLOCKS.md` and `LIGHTING_BLOCKS_2.md` (the blocks), and `LIGHTING_PIXELS.md`.
+
+The user asked for this: "We also need some teams working on lighting schemes and coordinating them with the
+effects. Some lighting schemes will look better with certain effects... when we want high contrast or minimal
+lighting / focused attention, might want to use like an intense orange or red or blue". A later correction said
+**SoundSwitch is not the benchmark for colour.** Professional shows are: Skrillex, Four Tet, Fred again..,
+Justice and the like. SoundSwitch is kept only for parity, so old shows stay unchanged.
+
+**Rig:** MAIN has 10 Rockwedge RGBWA+UV uplighters (true white, amber and UV dies) and 5 RGB bars.
+
+---
+
+## 1. Research
+
+Sources are [C1]…[C42] at the end. [F] marks a page that was read in full. [S] marks a search summary only, because
+the page refused automated fetches. *(unsourced)* marks general knowledge.
+
+### 1.1 How designers pick palettes
+
+- **Few hues per look.** Cory Pattak limits his colour library on purpose. In his words, "certain songs and scenes
+  live within a restricted palette", and picking freely from the console is "too busy and fussy" [C1 F]. A
+  Chauvet designer uses three colours or fewer at a time [C2 S]. A DJ-lighting guide says two visible colours at
+  most [C3 S]. Pierre Claude builds looks from shades of a single colour [C4 S].
+- **Monochrome and withholding colour.** Ed Warren (Four Tet, Berlin Velodrom) used only white and off-whites
+  (2,700–6,500 K) for the first hour, "so later colour would hit harder". Spots and strobes waited until hour three.
+  Then he committed to **one dominant colour, amber**, graded from almost-yellow to orange [C5 F]. Justice
+  (Vincent Lérisson) has had a white-only rule for about 20 years. The one exception is red for "Stress", "because
+  it was very powerful" [C35 F]. In theatre, Paule Constable treats white states as "the muscle" of a show, and
+  saturated colour can arrive only at the climax [C40 S].
+- **Warm/cool tension.** Theatre's classic method puts a warm key against a cool fill and varies the balance
+  between them. One colour over the whole stage "can look flat" [C6 F].
+- **Complements.** Additive complements (red/cyan, yellow/blue, green/magenta) mix towards white [C6 F]. They work
+  for contrast *between* fixtures or *in time*, not as a mix *within* one fixture (inference).
+- **Saturation costs brightness.** Congo Blue 181 passes about 1 % of the light [C7 S]. On LEDs, deep red and blue
+  look dim because the eye's sensitivity peaks in green *(unsourced)*. Saturated looks need level. Brightness comes
+  from white and pastels.
+- **Haze vs surfaces.** Saturated light gives "an intense atmosphere" [C8 S], and amber in haze makes "the air look
+  like it is glowing" [C10 S]. Saturated narrow-band beams stay defined in haze, while pastels melt into it [C9 S,
+  weak].
+- **Camera.** Pure red or blue LED light records through one sensor channel and clips, giving blotchy, soft, "blue
+  burn" footage [C11 S][C12 S]. Videographers ask for no pure blue or red [C13 S]. RGB LEDs bias towards magenta on
+  video [C14 F]. *Implication for the video feature:* add a little white or amber to deep blues and reds in
+  camera-facing renders (`SchemeParams.saturation` < 1 does this).
+
+### 1.2 Which colours pair with which effects
+
+- **Strobes and blinders are white, or a single section hue, and they are rationed.** Bennett's NIN rigs use walls of
+  white strobes and "primarily white blinders" [C15 S][C16 S]. Warren rations strobes over five hours [C5 F].
+  Rüfüs Du Sol flash the **whole stage one solid colour** at key moments [C17 S].
+- **Crossfades between complements turn muddy.** An RGB fade from yellow to blue passes through a 50/50/50 "dirty
+  white", and red to blue passes through pink. The fixes are to fade the old colour out first, route the fade, or cut
+  [C18 F]. HSV/HSI interpolation helps [C19 S]. **Rule:** slow waves and washes use analogous hues. Changes between
+  complements are cuts or go through black.
+- **Rainbow is the beginner's reflex** and "far from the best use of colour" [C21 S]. Many saturated colours at once
+  look "messy" [C3 S].
+
+### 1.3 Mood, genre and what to avoid
+
+- **Music–colour emotion (Palmer et al. 2013, PNAS)** [C22 F]: fast, major-key music goes with lighter, more
+  saturated, yellower colours. Slow, minor-key music goes with darker, desaturated, bluer colours. The link runs
+  through emotion (r = 0.89–0.99), in both the US and Mexico. It was replicated by Whiteford et al. 2018 [C23 S].
+  This is how the planner (and Emotional Temperature) maps mode and tempo to colour.
+- Warm colours read as warmth and happy times, pale blues as sadder times [C6 F]. Red with white suits techno
+  [C25 S]. Red carries heat and intensity [C26 S].
+- **Avoid green on faces.** It looks "dead" or "sickly". Green belongs in back or side light only [C6 F][C27 S].
+  The library has one green, Acid lime, for short stabs and mostly on the bars.
+- **Use the real white and amber dies.** RGB white has spectral gaps and renders skin badly [C28 S][C29 S]. Whites,
+  warm tones and sodium come from W and A, not from RGB.
+- **UV.** UV-A is far less hazardous than UV-B/C. Don't aim it at faces at close range [C30 S][C31 S].
+
+### 1.4 What the professional reference board shows (measured)
+
+The Reference agent's board is at `~/summit/data/lighting-refs/`. It holds 198 usable stills from Skrillex, Four Tet,
+Fred again.., Justice, Eric Prydz, Bicep, Rüfüs, Printworks, Cercle, Boiler Room and others. I measured them myself
+with `research/autoscript_eval/refstats.py`, because the board's `STATS.json` hadn't landed yet. For each image:
+pixels with value ≥ 0.25 count as lit; hue families are 30° sectors plus one family for white; a family counts at ≥
+5 % of the lit pixels.
+
+| | hue families per look (incl. white) | chroma families | white share of lit | dark share |
+|---|---|---|---|---|
+| **all references, median per image** | **2** | **2** | **0.14** | **0.25** |
+| Justice (2 tours) | 2 | 1 | 0.39–0.68 | 0.10–0.30 |
+| Four Tet / Squidsoup | 2 | 2 | 0.10 | 0.51 |
+| Eric Prydz EPIC | 2 | 2 | 0.07 | 0.40 |
+| Printworks | 3 | 2 | 0.04 | 0.06 |
+| Skrillex live | 2 | 2 | 0.20 | 0.31 |
+
+One look = one or two hues, white as an accent, a lot of darkness. Looking at the photos by eye agrees: Printworks
+is sodium orange plus white shafts, Skrillex is white with a blue neon edge, Justice is white. *Caveat:* some
+board images are noise. One "fred-again-arena" image is a fashion photo. Photos also include skin, stage
+structure and audience lighting.
+
+---
+
+## 2. The scheme model
+
+**Swatch** (`schemes::sw`): one colour, with three values.
+
+- `target`: what it should look like, as sRGB. This is what the generator writes and the UI shows. Each target is
+  unique in the library.
+- `wedge`: the RGBWA+UV recipe.
+- `bar`: the RGB recipe.
+
+The colours that matter for accuracy, and how the wedges make them:
+
+| swatch | wedge (R G B W A UV) | bar (RGB) | why |
+|---|---|---|---|
+| Sodium orange | 255 25 0 · 0 · 255 · 0 | 255 75 0 | the **amber die**: an RGB orange is thin and greenish |
+| Primary red | 255 0 0 | 255 0 0 | true red: no amber, no green |
+| Congo blue | 40 0 255 · 0 · 0 · 200 | 45 0 255 | **UV under the blue** reaches the violet-blue (Lee 181) |
+| Deep blue | 0 10 255 · 0 · 0 · 60 | 0 20 255 | a touch of UV for depth |
+| UV | 0 0 40 · 0 · 0 · 255 | 70 0 230 | the **U channel**; the bars' best violet |
+| Warm white 2700 K | 0 0 0 · 200 · 210 · 0 | 255 170 90 | W + A dies, not RGB |
+| White (punctuation) | 255 255 255 · 255 · 0 · 0 | 255 255 255 | the brightest the wedge can do |
+
+**Scheme** (`schemes::Scheme`):
+
+- **Roles:** `base` (the room colour), `contrast` (the second colour that chases and alternates play against),
+  `accent` (a neighbour of base, for variation without a new hue), `punct` (punctuation: strobes, drop hits,
+  impacts).
+- **Rules:** `kind` (monochrome, complementary, split-complementary, analogous, triad, whites, pastel); `hues`, the
+  hue limit; `saturation`; `temperature`; the `energy` range it suits; `valence` (mood); `tension`; style priors;
+  genre words; and `strobe_base`, which makes strobes flash in base rather than white (for pastel, ember, noir and
+  Ganzfeld).
+
+**User parameters** (`GenParams.scheme_params`):
+
+- `saturation` (×, 0–1.5) and `temperature` (−1 warm … +1 cool) are applied to every realised swatch.
+- `max_hues`: 1 swaps a two-hue scheme's contrast for white.
+- `max_schemes` per track.
+
+**Section variation, inside one scheme:**
+
+- Drops: [base, contrast, accent], and [contrast, base, accent] on alternate phrases for pairs.
+- Grooves: [base, accent, contrast].
+- Breaks: [accent, base, white].
+- Intros and outros: [base, accent, white].
+
+Slot 3 (the bars in chases, phrase-end fills) is the accent, not white. White stays punctuation. This came from
+the reference stats: white is about 14 % of lit pixels, not a role in every look.
+
+### The library (26)
+
+| id | name | kind | base · contrast · accent · punct | suits |
+|---|---|---|---|---|
+| `sodium` | Single-source sodium | mono | sodium · ember · amber · warm white | deep, minimal, dub; restraint; focus |
+| `blood_red` | Blood red focus | mono | red · deep red · crimson · white | techno, industrial; tension |
+| `congo` | Deep congo blue | mono | congo · midnight · deep blue · cool white | ambient, deep, dnb; calm focus, melancholy |
+| `uv_punch` | UV + white punch | mono | UV · purple · congo · white | rave, acid, trance |
+| `mono_teal` | Monochrome teal | mono | teal · deep teal · cyan · cool white | progressive, melodic |
+| `mono_magenta` | Monochrome magenta | mono | magenta · rose · purple · white | disco, house, pop |
+| `ganzfeld` | Ganzfeld single hue | mono (sat 0.5) | lavender · rose · purple | ambient, drone, beatless |
+| `ice_fire` | Ice & fire | complementary | sodium · ice cyan · amber · white | dubstep, bass, big room |
+| `techno_rw` | Techno red / white | mono + white | red · white · deep red · white | techno, Berlin basement |
+| `red_blue` | Red & deep blue | complementary | red · congo · deep red · white | warm key / cool fill |
+| `magenta_cyan` | Magenta / cyan | complementary | magenta · cyan · purple · white | electro, euphoric |
+| `split_amber_teal` | Amber vs teal & blue | split-comp. | amber · teal · deep blue · warm white | house, afro, melodic |
+| `acid_uv` | Acid lime & UV | complementary | UV · lime · purple · white | acid (lime in short stabs) |
+| `sunset` | Analogous sunset | analogous | orange · rose · gold · warm white | balearic, disco, uplift |
+| `deep_ocean` | Deep ocean | analogous | deep blue · teal · cyan · cool white | liquid dnb, progressive |
+| `rose_violet` | Rose & violet | analogous | purple · rose · lavender · white | melodic, synthpop |
+| `ember` | Embers | analogous | ember · deep red · sodium · warm white | long dark grooves, endings |
+| `pastel_drift` | Ambient pastel drift | pastel | lavender · peach · mint (never strobes) | ambient, daytime |
+| `earned` | Earned colour | whites → colour | crimson after the earn point (Earned Colour block on) | explicit only |
+| `tungsten` | Tungsten & amber | whites | warm white · amber · ember · white | Four Tet desk lamps |
+| `daylight_steel` | Daylight & steel | whites | cool white · steel · midnight · white | stark, Panorama Bar blinds |
+| `noir` | Noir: white & dark | whites | white only | Justice, Ikeda |
+| `festival` | Festival primaries | triad | red · deep blue · gold · white | main stage; three hues, never a rainbow |
+| `gold_white` | Gold & white | analogous | gold · amber · orange · white | anthems, trance |
+| `crimson_gold` | Crimson & gold | analogous | crimson · gold · sodium · white | afro, latin |
+| `purple_amber` | Purple & amber | complementary | purple · amber · congo · warm white | house, garage |
+
+---
+
+## 3. Scheme × effect affinity (`schemes/affinity.rs`)
+
+Each score runs from 0 to 1 and comes with a reason. Scores come from what each effect needs from colour, applied to
+the scheme's traits (kind, saturation, temperature). A few named pairings are added on top. The matrix covers 28
+effects and blocks:
+
+- the classic looks: wash, chase, alternate, run, pulse, sparkle, rainbow, strobe, build;
+- batch 1: wave, reveal, aperture, zoetrope, notes, freeze, single source, house;
+- batch 2: listening dark, Ganzfeld, contrast, afterimage, data scroll, physics body, timbre light;
+- **pixel families:** flow (waterfall, comet, plasma…), reactive (shockwave, bounce, sparks, lightning,
+  sequencer, barcode), fire, spectrum/meter.
+
+`cargo run --release -p perform_lighting --example schemes_table` prints the matrix.
+
+| needs | high | low |
+|---|---|---|
+| **strobe / zoetrope / aperture / afterimage**: a saturated field to cut against | saturated monochrome 1.0 ("strobes read best on saturated monochrome"), whites 0.9 | pastel 0.05–0.1 |
+| **chase / alternate**: two legible colours | complementary / split 0.95, triad 0.85, colour + white alternate 0.85 | pastel 0.3, monochrome 0.45–0.55 (becomes an intensity chase) |
+| **wash / wave / Ganzfeld**: neighbouring hues | analogous / pastel / whites 0.95 | complementary 0.35 ("RGB fades across complements pass through grey") |
+| **single source / listening dark**: one warm or deep ember | sodium, tungsten, ember 1.0; congo 0.95 | complements 0.4–0.5 |
+| **simultaneous contrast**: a complementary surround | complementary 0.95 | monochrome 0.45 |
+| **rainbow** | triad 0.45 at best | everything else 0.05 (breaks the hue limit) |
+| **pixel fire** | warm schemes 0.95 | cool / pastel 0.15 |
+| **pixel reactive** | saturated mono / pairs 0.9 | pastel 0.2 |
+
+---
+
+## 4. Choosing schemes from the music, together with the effects (`schemes/plan.rs`)
+
+`GenParams.scheme` takes one of three values:
+
+- `"auto"` (the default in every style) chooses from the music.
+- `"off"` uses the classic palette families, unchanged.
+- A scheme id forces that scheme.
+
+`"auto"` defers to an explicit `palette`, so choosing "warm" still means the old warm family.
+
+1. **Features per section:**
+   - energy;
+   - brightness;
+   - **mood** (valence from the Emotional Temperature analysis: mode × tempo, used only when key clarity ≥ 0.35);
+   - harmonic tension;
+   - exposed lead.
+2. **Likely effects per section**, before any are chosen: the style's look pool for the section kind (drops: chase,
+   alternate, run, pulse, strobes × `strobe`), plus the blocks that are on (zoetrope on hard drops, compression in
+   builds, single source / slow sheet / listening dark / Ganzfeld in breaks, unfurl in intros), plus pixel families
+   × `pixels.amount`.
+3. **Score** every scheme on every section:
+   - 0.20 energy range fit;
+   - 0.18 valence fit (Palmer);
+   - 0.10 tension fit;
+   - 0.05 brightness → temperature;
+   - 0.20 style prior;
+   - 0.27 mean affinity with the likely effects;
+   - 15 % genre match when `GenParams.genre` is given;
+   - a seeded jitter of ≤ 0.035, so Regenerate offers another near-equal scheme.
+4. **Coherence:**
+   - **Home** scheme: the best score over the whole track, weighted by duration.
+   - **Drop scheme:** allowed when colour variety is ≥ 0.3. It takes over at the **first drop** and holds through the
+     last drop, so the change is deliberate and happens at the drop. The outro returns to home, like a bookend.
+   - **Breakdown scheme:** allowed at variety ≥ 0.7. It covers the longest quiet section inside the drop span.
+   - This gives at most 2 changes (4 with a breakdown scheme), always on section boundaries, which sit on phrase
+     lines.
+5. **Effects chosen with the scheme:** the generator takes each chunk's palette from its section's scheme. Its look
+   pool is weighted by `0.25 + affinity`. A monochrome scheme therefore gets fewer two-colour chases and more
+   pulses and runs; a complementary scheme gets chases and alternates.
+6. **Finish**, after blocks and pixels:
+   - fades across complements (> 100°) become holds;
+   - white strobes and accents take the scheme's strobe colour;
+   - pixel palettes take base / accent / contrast (white is replaced, so the bars don't read white);
+   - every swatch becomes its **wedge recipe** on `wedges` and `fixture:` tracks, its **bar recipe** on `bars`, and
+     bar RGB plus the wedge's W/A/UV on `all`;
+   - `Show.schemes` (spans + why) and each section's why are written.
+7. **Emotional Temperature with a scheme:** the harmony shifts the scheme's temperature and saturation per section
+   ("…→ cooler, desaturated (within the scheme)"). Its lane stays. It does not recolour hues, because that would
+   break the fixture recipes and the scheme.
+
+Every choice writes a why. Examples:
+
+- "Blood red focus: sparse, minor-key break; strobes read best on saturated monochrome: one colour, then white or
+  black (home scheme)".
+- Show notes: "home scheme Techno red / white (fit 0.71)" and "scheme change at the drop: …".
+
+**Earned Colour:**
+
+- In the restraint style, the Earned Colour block already whitens everything until the earn point. Auto then skips
+  the whites schemes and picks the colour that is earned.
+- The `earned` scheme turns the block on in any style.
+
+---
+
+## 5. Colour accuracy
+
+- Recipes are per fixture type, as in the swatch table: amber for sodium and orange, UV for UV and congo, the
+  white die for whites, and true red without amber.
+- Blocks 2's renderer calibration has landed (`blocks2/output.rs`). It folds W and A into RGB on RGB-only
+  fixtures, and applies a measured per-profile 3×3 matrix when `data/lighting/calibration.json` has one. Schemes
+  write the bar recipes directly, so they don't depend on the fold. The matrix still applies on top once it has been
+  measured in the room.
+- `tests/schemes.rs › fixtures_make_the_colours_with_the_right_emitters` renders through the real MAIN venue to DMX
+  and checks four things:
+  - sodium lights the Amber channel, and the sodium bars have no blue;
+  - UV lights the U channel, and the UV bars show RGB violet;
+  - blood red has no amber and no green on the wedges.
+- **Not verified on hardware** (no DMX to fixtures). The recipes are by design. Whether wedges and bars match by
+  eye in the room needs the calibration matrix.
+
+---
+
+## 6. App
+
+- **Generate sheet › Scheme:** Auto / Off / any scheme, with swatch chips and the scheme's one-line summary. With
+  an explicit palette, Auto explains that it defers to it.
+- **Live › Scheme menu** (next to House, Freeze and Set clock): switches the whole rig's palette mid-show. This is
+  the `OverrideKind::Scheme` override, with a 400 ms fade. Effects, levels, strobes and timing are kept. Colours
+  are remapped by hue sector to base / contrast / accent, whites go to punctuation, and each fixture gets its own
+  recipe. Choosing it again, or "Back to the show's colours", releases it.
+- **Timeline › Why:** the section's scheme as chips plus its name, with the why in the tooltip. The why text no
+  longer repeats it.
+- FFI: `pe_light_call("schemes.catalog")` returns the schemes with swatches, kinds, summaries (EN/JA) and each
+  affinity row.
+
+---
+
+## 7. Evidence
+
+**Parity** (`tests/schemes.rs`):
+
+- `scheme: "off"` writes no `schemes` record and no scheme why, and an explicit palette equals `off`.
+- A v1 JSON show loads and re-serialises without the new field.
+- A generated show renders byte-identically with and without its `schemes` record (the renderer ignores it).
+- A SoundSwitch import ("Good Time") round-trips and renders identically.
+- The batch-1 and batch-2 parity tests still pass. They compare old shows and imports against the pre-blocks
+  evaluator and the pre-calibration bytes.
+
+**Colour discipline:** 60 of the user's tracks; `blocks_eval` renders 10 wedges + 5 bars every ¼ beat. Medians per
+track:
+
+| | hue families / track | per 8-bar look | per moment | white share | dark bars | schemes | changes |
+|---|---|---|---|---|---|---|---|
+| **pro references** (per still) | — | — | **2** | **0.14** | — | — | — |
+| club, scheme off (classic) | 11 | 3 | 2 | 0.07 | 0.04 | — | — |
+| **club, auto** | **5** | 3 | 2 | 0.05 | 0.04 | 1 | 0 (2 on 15 / 60 tracks) |
+| restraint off → auto | 7 → **3** | 2 → 2 | 2 → **1** | 0.19 → 0.10 | 0.13 | 1 | 0 |
+| party off → auto | 11 → **5** | 4 → 3 | 2 | 0.10 → 0.09 | 0.04 | 1 | 0 (≤ 4) |
+| chill off → auto | 7 → 5 | 2 → 3 | 2 | 0.32 → 0.02 | 0.01 | 2 | 2 |
+| big room off → auto | 11 → **3** | 3 | 2 | 0.17 → 0.11 | 0.04 | 1 | 0 |
+
+- Scheme changes always fall on section boundaries, which sit on 8-bar phrase lines (1.00).
+- SoundSwitch, for context only: about 5 colours / 5 hue families per track (LIGHTING_BLOCKS.md).
+- **What's left vs the pros:**
+  - Darkness. Pros keep about 25 % of the frame dark, and blackness is the restraint blocks' job, not the
+    schemes'.
+  - White. The pro white share is about 0.14, and chill (0.02) and club (0.05) use less.
+- Scheme variety across the 60 tracks:
+  - club: magenta/cyan 16, techno red/white 14, purple/amber 13, red/blue 12, split amber/teal 9 …;
+  - restraint: sodium 33, blood red 20 …;
+  - big room: ice & fire 42, festival 16 …
+
+**Generation time:** release build, all 60 tracks, club. Median 0.58 ms and max 2.95 ms with schemes off; median
+0.68 ms and max 3.06 ms with auto. The scheme layer adds about 0.1 ms.
+
+**Snapshots** (`show_frames` → `Summit --viz-show`, front view, "Don't Listen (Tom VR Edit)", drop 1 and break 1):
+sodium, blood red, congo, UV punch, ice & fire, sunset, techno red/white and pastel drift are in
+`scratchpad/schemes/shots/`. Looked at:
+
+- Sodium reads as amber-orange beams with amber bars.
+- Blood red and techno are red only.
+- Congo is violet-blue.
+- UV is purple.
+- Ice & fire alternates orange and cyan wedges.
+- Sunset's break is a dim gold wash.
+
+The first pass had near-white bars, because pixel palettes included white. White is now replaced in pixel palettes.
+Blood red's crimson accent read magenta because of its UV and blue, so the UV is now taken out.
+
+---
+
+## Sources
+
+- [C1] "The Complexities of Color" (Cory Pattak), Chauvet Professional. https://chauvetprofessional.com/news/the-complexities-of-color/
+- [C2] Chauvet Professional designer interview (Dave Quinn). https://chauvetprofessional.com/?p=41633
+- [C3] "7 Most Common Lighting Mistakes DJs Make", BetopperDJ. https://betopperdj.com/blogs/news/the-7-most-common-lighting-mistakes-djs-make-and-how-to-fix-them-like-a-pro-ld
+- [C4] "Pierre Claude: Lighting With Less", Chauvet Professional. https://chauvetprofessional.com/news/pierre-claude-lighting-with-less/
+- [C5] "Color Talk with Ed Warren – Four Tet at Berlin's Velodrom", Chauvet Professional. https://www.chauvetprofessional.com/news/color-talk-with-ed-warren-four-tet-at-berlins-velodrom
+- [C6] "Choosing and Using Colour", Theatrecrafts. https://theatrecrafts.com/pages/home/topics/lighting/choosing-and-using-colour/
+- [C7] LEE 181 Congo Blue / Rosco E-Colour 181. https://usa.leefiltersdirect.com/products/181-congo-blue
+- [C8] "White and coloured", ERCO. https://www.erco.com/en/guide/design-examples-indoor/white-and-coloured-4917
+- [C9] Haze spatial texture guide, UKing. https://www.uking-online.com/blogs/stage-lighting-dmx-knowledge-hub/haze-spatial-texture-guide
+- [C10] "Color Talk: Jonathan Rikner's Sculpted Amber", Chauvet. https://chauvetprofessional.com/news/color-talk-jonathan-rikners-sculpted-amber/
+- [C11] "How to avoid blue clipping in low light shooting", Wolfcrow. https://wolfcrow.com/how-to-avoid-blue-clipping-in-low-light-shooting/
+- [C12] "Why do red or blue LED stage lights make concert photos look soft or blown out?", Unique Photo. https://www.uniquephoto.com/community/qa/why-do-red-or-blue-led-stage-lights-make-concert-photos-look-soft-or-blown-out
+- [C13] Creative Cow forum. https://creativecow.net/?p=788294
+- [C14] "Seeing Colors: Cameras, LED Lighting, and Color Fidelity", Panasonic. https://connect.na.panasonic.com/blog/av/proav/seeing-colors-cameras-led-lighting-and-color-fidelity-in-video-production
+- [C15] "SGM X-5 Strobes as Hard as Nails", Live-Production.tv. https://www.live-production.tv/news/products/sgm-x-5-strobes-hard-nails
+- [C16] "NIN opts for GLP's LED hybrid strobe", LSi Online. https://lsionline.co.uk/news/nin-opts-for-glp-s-led-hybrid-strobe
+- [C17] "Martin LED lights Rüfüs Du Sol", LSi Online. https://lsionline.com/martin-led-lights-rufus-du-sol
+- [C18] "Colour Mixing Crossfades", On Stage Lighting. https://onstagelighting.co.uk/led-stage-lighting/colour-mixing-crossfades/
+- [C19] "HSV & Color Spaces", Applied EE. https://applied-ee.github.io/embedded/docs/led-systems/color-management/hsv-and-color-spaces/
+- [C21] "How Do I Create Great Lighting Effects With Color?", Learn Stage Lighting. https://www.learnstagelighting.com/blog/create-lighting-effects-color%2F
+- [C22] Palmer, Schloss, Xu, Prado-León (2013), "Music–color associations are mediated by emotion", PNAS 110(22). https://pmc.ncbi.nlm.nih.gov/articles/PMC3670360
+- [C23] Whiteford et al. (2018), i-Perception. https://journals.sagepub.com/doi/10.1177/2041669518808535
+- [C25] "A Flash of Emotion: Psychological Effects of Club Lighting", Electronic Beats (search summary only). https://electronicbeats.net/investigating-the-psychological-effects-of-club-lighting
+- [C26] FX Design commentary. https://www.fxdesign.co.uk/?p=186018
+- [C27] Blue Room forum "Green light". https://www.blue-room.org.uk/topic/68240-green-light/
+- [C28] Stage Supply guide. https://stagesupply.co.uk/?p=183124
+- [C29] TPi #269. https://issuu.com/mondiale/docs/tpi269_digitallr/98
+- [C30] US Army PHC, UV-A hazard alert. https://ph.health.mil/PHC%20Resource%20Library/HazardAlertforUltraviolet-AFlashlightsandBlackLightsUsedforInspections_FS_24-014-0815.pdf
+- [C31] Chauvet UV Blacklight. https://chauvetprofessional.com/fixture/uv-blacklight/
+- [C35] "Inside Justice's Hyperdrama Tour", ALIA. https://alia.com.au/inside-justices-hyperdrama-tour-custom-fabrication-design-philosophy
+- [C40] Swan Lake lighting Q&A, New Adventures. https://new-adventures.net/behind-the-scenes/swan-lake/backstage/lighting
+
+Not found, so nothing is claimed: published colour descriptions for Bicep, Eric Prydz HOLO, Fred again.. USB002,
+Boiler Room, Cercle, Kraftwerk and Daft Punk. Their stills on the reference board are measured in §1.4.
