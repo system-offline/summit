@@ -167,8 +167,8 @@ pub fn fit(id: &str, a: &Analysis, p: &GenParams) -> Option<Fit> {
             fits(
                 score,
                 at,
-                format!("{} into the drop at {}: mirror pairs sweep in, accelerating; rings burst from the centre on each downbeat ({:.0} kicks/bar)", if build_into_drop.is_some() { "a build from {at}" } else { "from {at}" }, clock(secs[di].start), d.kicks_per_bar[di]),
-                format!("{} {} のドロップへ：鏡像のペアが加速しながら内へ、ドロップでは小節頭ごとに中央からリング（1 小節 {:.0} キック）", if build_into_drop.is_some() { "{at} からのビルドで" } else { "{at} から" }, clock(secs[di].start), d.kicks_per_bar[di]),
+                format!("{} into the drop at {}: mirror pairs sweep between the edges and the centre, accelerating; on the drop a ring on every downbeat ({:.0} kicks/bar)", if build_into_drop.is_some() { "a build from {at}" } else { "from {at}" }, clock(secs[di].start), d.kicks_per_bar[di]),
+                format!("{} {} のドロップへ：鏡像のペアが外側と中央の間を加速しながらスイープし、ドロップでは小節頭ごとにリング（1 小節 {:.0} キック）", if build_into_drop.is_some() { "{at} からのビルドで" } else { "{at} から" }, clock(secs[di].start), d.kicks_per_bar[di]),
             )
         }
         "pixel_waterfall" => {

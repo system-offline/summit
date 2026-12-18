@@ -16,6 +16,20 @@ fn main() {
         eprintln!("spatial_frames <venue> <out.json> [family|all] [beats] [step] [analysis dir]");
         std::process::exit(2);
     }
+    // `spatial_frames <venue> <out show.json> gen <analysis.json> <idea,idea…> [style]`: a generated show with the
+    // spatial ideas asked for (then `show_frames` / `--viz-show` it)
+    if a.get(3).map(|s| s.as_str()) == Some("gen") {
+        let an: perform_lighting::analysis::Analysis = serde_json::from_str(&std::fs::read_to_string(&a[4]).expect("analysis")).expect("analysis json");
+        let mut p = perform_lighting::generate::GenParams::preset(a.get(6).map(|s| s.as_str()).unwrap_or("club"));
+        p.ideas = perform_lighting::ideas::IdeaParams::auto();
+        p.ideas.with = a[5].split(',').map(String::from).collect();
+        let show = perform_lighting::generate::generate_with(&an, &p);
+        for s in &show.sections {
+            println!("{:>6.1}–{:<6.1} {:<8} {}", s.start, s.end, s.label, s.why);
+        }
+        std::fs::write(&a[2], serde_json::to_string(&show).unwrap()).unwrap();
+        return;
+    }
     let venue = Venue::load(&a[1]).expect("venue");
     let only = a.get(3).cloned().unwrap_or("all".into());
     let beats: f64 = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(8.0);
