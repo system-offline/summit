@@ -11,11 +11,13 @@ import SwiftUI
 final class PerformStemsModel {
     static let shared = PerformStemsModel()
 
-    private(set) var deck = [StemsDeckState.empty, StemsDeckState.empty]
-    private(set) var track = [StemsTrackStatus.none, StemsTrackStatus.none]
+    /// One slot per engine deck (4), whatever the layout shows: 4-deck mode loads onto C and D.
+    static let decks = 4
+    private(set) var deck = [StemsDeckState](repeating: .empty, count: decks)
+    private(set) var track = [StemsTrackStatus](repeating: .none, count: decks)
     private(set) var status: StemsStatus?
-    @ObservationIgnored private(set) var paths: [String?] = [nil, nil]
-    @ObservationIgnored private var gens: [UInt64] = [0, 0]
+    @ObservationIgnored private(set) var paths = [String?](repeating: nil, count: decks)
+    @ObservationIgnored private var gens = [UInt64](repeating: 0, count: decks)
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var busy = false
 
@@ -29,6 +31,7 @@ final class PerformStemsModel {
 
     /// Called by PerformModel after a track is live on a deck.
     func deckLoaded(_ d: Int, path: String, gen: UInt64) {
+        guard paths.indices.contains(d) else { return }
         paths[d] = path
         gens[d] = gen
         engine?.stemsDeckLoaded(deck: d, path: path, gen: gen, autoPrepare: autoPrepare)
@@ -36,7 +39,7 @@ final class PerformStemsModel {
         poll()
     }
 
-    func deckEjected(_ d: Int) { paths[d] = nil; poll() }
+    func deckEjected(_ d: Int) { guard paths.indices.contains(d) else { return }; paths[d] = nil; poll() }
 
     /// "Prepare stems" for the track on a deck: separate now (front of the queue), attach when done.
     func prepareDeck(_ d: Int) {
@@ -97,7 +100,7 @@ final class PerformStemsModel {
         let engine = engine
         let paths = paths
         Task.detached(priority: .utility) {
-            let decks = (0..<2).map { engine?.stemsState(deck: $0) ?? .empty }
+            let decks = (0..<Self.decks).map { engine?.stemsState(deck: $0) ?? .empty }
             let tracks = paths.map { $0.map { Stems.track($0) } ?? .none }
             let st = Stems.status()
             await MainActor.run { [weak self] in

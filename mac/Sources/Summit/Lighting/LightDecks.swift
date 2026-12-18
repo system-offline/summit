@@ -99,6 +99,7 @@ struct LightMiniDeck: View {
                 PerformDeckButton(title: "SYNC", lit: deck.synced, color: Tokens.green,
                                   reason: ready ? nil : L("light.deck.loadFirst", en: "Load a track first", ja: "先に曲をロードしてください"),
                                   help: L("light.deck.sync", en: "Match this deck's tempo to the other deck", ja: "もう一方のデッキにテンポを合わせる"), height: 22) { model.sync(d) }
+                PerformGridToggle(model: model, d: d, height: 22)   // [sync] Static / Dynamic grid
                 PerformLiveText(model: model, size: 11) { m in
                     let dk = m.decks[d]
                     let left = (dk.duration - m.playhead[d]) / max(dk.rate, 0.01)

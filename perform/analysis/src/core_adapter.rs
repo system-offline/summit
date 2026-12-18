@@ -45,6 +45,8 @@ pub fn to_core(g: &BeatGrid) -> CoreGrid {
             vec![]
         },
         confidence: Some(g.confidence as f64),
+        // [sync] The beat lab's port fills this for analysed dynamic grids (SCHEMA.md).
+        static_grid: None,
     }
 }
 

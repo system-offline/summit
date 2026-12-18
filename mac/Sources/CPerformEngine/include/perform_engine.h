@@ -64,7 +64,7 @@ typedef struct PEDeckFrame {
     bool quantize;
     bool key_sync;
     bool reverse;
-    uint8_t _pad[1];
+    uint8_t grid;            /* [sync] 1 = dynamic grid in use, 2 = dynamic grid exists, 4 = low confidence here */
     uint64_t load_gen;       /* changes on every load / eject: refetch the waveform when it does */
     double position;         /* seconds (latency-compensated) */
     double duration;         /* seconds */
@@ -400,6 +400,19 @@ char *pe_light_usb_devices_json(void);
  * minor, -1 unknown. Strings may be NULL. Artwork: baseline JPEG, 240x240 ideal, NULL/0 = none. */
 int32_t pe_set_track_info(const PEEngine *h, int32_t deck, const char *title, const char *artist,
                           const char *album, int32_t key, const uint8_t *artwork_jpeg, size_t artwork_len);
+/* [sync] The track's static and dynamic grids for the load `gen` (pe_load's out_gen), JSON:
+ * {"static":{"bpm","first_beat","beats_per_bar","markers":[{"time","bpm","beat_in_bar","flags"}],
+ * "confidence"},"dynamic":{...},"mode":"static"|"dynamic"}. Command sync_grid {deck,mode} switches. */
+int32_t pe_set_grids(const PEEngine *h, int32_t deck, uint64_t gen, const char *json);
+/* [sync] Beats of the deck's selected grid in [from, to) seconds (waveform beat lines). Returns the
+ * count written (<= cap) or a negative error. */
+typedef struct {
+    double time;             /* seconds */
+    uint8_t beat_in_bar;     /* 1 = downbeat */
+    bool unsure;             /* low-confidence span */
+    uint8_t _pad[6];
+} PEBeat;
+int32_t pe_grid_beats(const PEEngine *h, int32_t deck, double from, double to, PEBeat *out, size_t cap);
 /* Drained JSON array of app requests: load {deck}, next_track {deck}, instant_double {deck},
  * browse {delta}, browse_press, back. Free with pe_string_free. Poll with the display frame. */
 char *pe_controller_events_json(const PEEngine *h);
