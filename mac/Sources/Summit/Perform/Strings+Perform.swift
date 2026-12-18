@@ -91,7 +91,7 @@ enum PerfS {
     static var cueHelp: String { t("cueHelp", "Cue: stopped → sets the cue point here (or jumps back to it); hold at the cue point to preview; while playing → back to the cue point and stop. Controller: CUE", "キュー：停止中→ここにキューポイントを設定（または戻る）。キューポイントで押し続けるとプレビュー。再生中→キューポイントに戻って停止。コントローラー：CUE") }
     static var playHelp: String { t("playHelp", "Play / pause. Controller: ▶‖", "再生／一時停止。コントローラー：▶‖") }
     static var syncTitle: String { t("sync", "SYNC", "シンク") }
-    static var syncHelp: String { t("syncHelp", "Sync: match this deck's tempo (and beats) to the other deck. Moving the tempo fader leaves sync. Controller: SYNC", "シンク：このデッキのテンポ（と拍）をもう一方に合わせます。テンポフェーダーを動かすと解除。コントローラー：SYNC") }
+    static var syncHelp: String { t("syncHelp2", "Sync: match this deck's tempo (and beats) to the master deck; press again to leave sync. While synced, the master's tempo fader leads. Controller: SYNC", "シンク：このデッキのテンポ（と拍）をマスターデッキに合わせます。もう一度押すと解除。シンク中はマスターのテンポフェーダーが基準です。コントローラー：SYNC") }
     static var syncNoBPM: String { t("syncNoBPM", "This track has no BPM to sync with", "この曲にはシンクに使うBPMがありません") }
     static var syncOtherEmpty: String { t("syncOtherEmpty", "Load a track on the other deck to sync to", "シンク先として、もう一方のデッキに曲を読み込んでください") }
     static var syncOtherNoBPM: String { t("syncOtherNoBPM", "The other deck's track has no BPM", "もう一方のデッキの曲にBPMがありません") }
@@ -304,4 +304,17 @@ enum PerfS {
     // Undo menu names for hot cues (integration).
     @MainActor static func undoSetPad(_ n: Int) -> String { L("perform.undoSetPad", en: "Set Hot Cue {n}", ja: "ホットキュー {n} の設定", ["n": n]) }
     @MainActor static func undoClearPad(_ n: Int) -> String { L("perform.undoClearPad", en: "Clear Hot Cue {n}", ja: "ホットキュー {n} の消去", ["n": n]) }
+
+    // MARK: [fourdeck] master, beat jump, 4-deck overflow, zoom
+    static func syncedFader(_ m: Int) -> String { t("syncedFader", "Synced to deck {d}: press MASTER here to lead, or SYNC to leave sync", "デッキ{d}にシンク中：このデッキでMASTERを押すと基準になります。SYNCで解除", ["d": deck(m)]) }
+    static var masterBadgeHelp: String { t("masterBadgeHelp", "This deck is the tempo master: synced decks follow its tempo fader", "このデッキがテンポマスターです。シンクしたデッキはこのテンポフェーダーに合わせます") }
+    static var jumpTitle: String { t("jumpTitle", "JUMP", "ジャンプ") }
+    static func jumpBackHelp(_ n: String) -> String { t("jumpBackHelp", "Beat jump back {n} beats (stays on the beat). Controller: ◀◀ / pads in Beat Jump mode", "{n}拍戻る（拍はそのまま）。コントローラー：◀◀ / ビートジャンプモードのパッド", ["n": n]) }
+    static func jumpFwdHelp(_ n: String) -> String { t("jumpFwdHelp", "Beat jump forward {n} beats (stays on the beat). Controller: ▶▶ / pads in Beat Jump mode", "{n}拍進む（拍はそのまま）。コントローラー：▶▶ / ビートジャンプモードのパッド", ["n": n]) }
+    static var jumpSizeHelp: String { t("jumpSizeHelp", "Beat jump size in beats: click to change, right-click to pick", "ビートジャンプの拍数：クリックで変更、右クリックで選択") }
+    static func jumpBeats(_ n: String) -> String { t("jumpBeats", "{n} beats", "{n}拍", ["n": n]) }
+    static var moreDeckHelp: String { t("moreDeckHelp", "More for this deck: stems, slip, quantize, memory cues", "このデッキのその他：ステム、スリップ、クオンタイズ、メモリーキュー") }
+    static var zoomHelp2: String { t("zoomHelp2", "Click to jump there (on the beat while playing), drag to scrub. Zoom: scroll or pinch here, ⌘= / ⌘−, or the magnifiers. Controller: jog wheel", "クリックでジャンプ（再生中は拍に合わせて）、ドラッグでスクラブ。ズーム：ここでスクロールかピンチ、⌘= / ⌘−、または虫眼鏡ボタン。コントローラー：ジョグホイール") }
+    static var zoomInHelp: String { t("zoomInHelp", "Zoom in (⌘=, or pinch out on the waveforms)", "ズームイン（⌘=、または波形上でピンチアウト）") }
+    static var zoomOutHelp: String { t("zoomOutHelp", "Zoom out (⌘−, or pinch in on the waveforms)", "ズームアウト（⌘−、または波形上でピンチイン）") }
 }

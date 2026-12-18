@@ -191,3 +191,140 @@ fn new_commands_round_trip_json() {
     assert!(Command::from_json(r#"{"type":"key","deck":0,"key":24}"#).is_err());
     assert!(Command::from_json(r#"{"type":"key_shift","deck":0,"semitones":13}"#).is_err());
 }
+
+/// The user's report: two synced decks playing, MASTER on the other deck, then its fader must drive
+/// the old master (CDJ hand-over). Also: SYNC pressed on the master itself latches (lit), so it
+/// follows once it loses master.
+#[test]
+fn master_hand_over_between_two_synced_decks() {
+    let (mut core, mut h) = core();
+    load(&mut h, 0, clicks(120.0, 0.0, 60.0), Some(120.0));
+    load(&mut h, 1, clicks(126.0, 0.1, 60.0), Some(126.0));
+    render(&mut core, 256);
+    h.command(Command::Play { deck: 0 }).unwrap();
+    h.command(Command::Play { deck: 1 }).unwrap();
+    render(&mut core, 256);
+    assert_eq!(snap(&mut h).master, 0);
+    // SYNC on both (the one-shot button the app and the DJControl send).
+    h.command(Command::Sync { deck: 1 }).unwrap();
+    h.command(Command::Sync { deck: 0 }).unwrap();
+    render(&mut core, secs(0.2));
+    let s = snap(&mut h);
+    assert!(s.decks[0].synced && s.decks[1].synced, "SYNC on the master latches too");
+    assert!((s.decks[0].rate - 1.0).abs() < 1e-9, "the master keeps its tempo");
+    assert!((s.decks[1].bpm * s.decks[1].rate - 120.0).abs() < 1e-6);
+    // The master's own fader drives the follower and keeps its sync latched.
+    h.command(Command::Pitch { deck: 0, value: 0.25 }).unwrap(); // +2 % → 122.4
+    render(&mut core, 256);
+    let s = snap(&mut h);
+    assert!(s.decks[0].synced);
+    assert!((s.decks[1].bpm * s.decks[1].rate - 122.4).abs() < 1e-6);
+    // Hand over: MASTER on deck 1.
+    h.command(Command::Master { deck: 1 }).unwrap();
+    render(&mut core, secs(0.1));
+    let s = snap(&mut h);
+    assert_eq!(s.master, 1);
+    assert!(s.decks[1].master && !s.decks[0].master);
+    // The new master's fader drives the old one, which stays synced.
+    h.command(Command::Pitch { deck: 1, value: 0.0 }).unwrap(); // deck 1 back to 126
+    render(&mut core, secs(0.1));
+    let s = snap(&mut h);
+    assert_eq!(s.master, 1, "master stays on deck 1 while both play");
+    assert!(s.decks[0].synced && s.decks[1].synced);
+    assert!((s.decks[1].bpm * s.decks[1].rate - 126.0).abs() < 1e-6);
+    assert!((s.decks[0].bpm * s.decks[0].rate - 126.0).abs() < 1e-6, "old master follows: {}", s.decks[0].bpm * s.decks[0].rate);
+    // Phase stays aligned after the hand-over.
+    let phase = |p: f64, off: f64, bpm: f64| ((p - off) * bpm / 60.0).rem_euclid(1.0);
+    let mut d = (phase(s.decks[0].position, s.decks[0].beat_offset, 120.0)
+        - phase(s.decks[1].position, s.decks[1].beat_offset, 126.0))
+    .abs();
+    d = d.min(1.0 - d);
+    assert!(d < 0.02, "phase diff {d}");
+    // And back again.
+    h.command(Command::Master { deck: 0 }).unwrap();
+    h.command(Command::Pitch { deck: 0, value: 0.0 }).unwrap(); // 120
+    render(&mut core, secs(0.1));
+    let s = snap(&mut h);
+    assert_eq!(s.master, 0);
+    assert!((s.decks[1].bpm * s.decks[1].rate - 120.0).abs() < 1e-6);
+}
+
+/// 4-deck mode: master, sync, beat jump and quantized hot cues on decks C and D (2, 3).
+#[test]
+fn decks_c_and_d_sync_master_and_beat_jump() {
+    let (mut core, mut h) = core();
+    load(&mut h, 2, clicks(120.0, 0.0, 60.0), Some(120.0));
+    load(&mut h, 3, clicks(124.0, 0.0, 60.0), Some(124.0));
+    render(&mut core, 256);
+    h.command(Command::Play { deck: 2 }).unwrap();
+    h.command(Command::Play { deck: 3 }).unwrap();
+    h.command(Command::Master { deck: 3 }).unwrap();
+    h.command(Command::Sync { deck: 2 }).unwrap();
+    render(&mut core, 256);
+    let s = snap(&mut h);
+    assert_eq!(s.master, 3);
+    assert!((s.decks[2].bpm * s.decks[2].rate - 124.0).abs() < 1e-6);
+    h.command(Command::Pitch { deck: 3, value: -0.25 }).unwrap(); // 124 × 0.98
+    render(&mut core, 256);
+    let s = snap(&mut h);
+    assert!((s.decks[2].bpm * s.decks[2].rate - 124.0 * 0.98).abs() < 1e-6);
+    for d in [2u8, 3] {
+        h.command(Command::Pause { deck: d }).unwrap();
+        h.command(Command::Seek { deck: d, seconds: 10.0 }).unwrap();
+        h.command(Command::BeatJump { deck: d, beats: 4.0 }).unwrap();
+        render(&mut core, 256);
+        let s = snap(&mut h);
+        let beat = 60.0 / s.decks[d as usize].bpm;
+        assert!((s.decks[d as usize].position - (10.0 + 4.0 * beat)).abs() < 1e-3, "deck {d}");
+        h.command(Command::BeatJump { deck: d, beats: -8.0 }).unwrap();
+        render(&mut core, 256);
+        let s = snap(&mut h);
+        assert!((s.decks[d as usize].position - (10.0 - 4.0 * beat)).abs() < 1e-3, "deck {d}");
+        // Quantized hot cue on C/D lands on the grid.
+        h.command(Command::Quantize { deck: d, on: true }).unwrap();
+        h.command(Command::Seek { deck: d, seconds: 20.1 }).unwrap();
+        h.command(Command::Hotcue { deck: d, index: 7, action: perform_engine::HotcueAction::Set, seconds: None })
+            .unwrap();
+        render(&mut core, 256);
+        let s = snap(&mut h);
+        let at = s.decks[d as usize].hotcues[7];
+        assert!(((at / beat) - (at / beat).round()).abs() < 0.01, "deck {d} pad 8 at {at}");
+    }
+}
+
+/// CDJ: a synced follower's tempo fader is ignored (it used to jump off tempo while still showing
+/// synced). SYNC off gives the fader back; MASTER on that deck makes its fader lead.
+#[test]
+fn synced_follower_fader_is_ignored_until_it_leads() {
+    let (mut core, mut h) = core();
+    load(&mut h, 0, clicks(120.0, 0.0, 60.0), Some(120.0));
+    load(&mut h, 1, clicks(126.0, 0.0, 60.0), Some(126.0));
+    render(&mut core, 256);
+    h.command(Command::Play { deck: 0 }).unwrap();
+    h.command(Command::Play { deck: 1 }).unwrap();
+    h.command(Command::Master { deck: 0 }).unwrap();
+    h.command(Command::SyncMode { deck: 1, on: true }).unwrap();
+    render(&mut core, 256);
+    h.command(Command::Pitch { deck: 1, value: -0.8 }).unwrap();
+    render(&mut core, secs(0.1));
+    let s = snap(&mut h);
+    assert!(s.decks[1].synced, "still synced");
+    assert!((s.decks[1].bpm * s.decks[1].rate - 120.0).abs() < 1e-6, "ignored: {}", s.decks[1].bpm * s.decks[1].rate);
+    // MASTER here: now this fader leads and deck 0 (not synced) keeps its own tempo.
+    h.command(Command::Master { deck: 1 }).unwrap();
+    h.command(Command::SyncMode { deck: 0, on: true }).unwrap();
+    h.command(Command::Pitch { deck: 1, value: 0.5 }).unwrap(); // 126 × 1.04 = 131.04
+    render(&mut core, secs(0.1));
+    let s = snap(&mut h);
+    assert!((s.decks[1].bpm * s.decks[1].rate - 131.04).abs() < 1e-6);
+    assert!((s.decks[0].bpm * s.decks[0].rate - 131.04).abs() < 1e-6);
+    // Deck 0's fader is now the ignored one; SYNC off hands it back.
+    h.command(Command::Pitch { deck: 0, value: 0.0 }).unwrap();
+    render(&mut core, 256);
+    assert!((snap(&mut h).decks[0].bpm * snap(&mut h).decks[0].rate - 131.04).abs() < 1e-6);
+    h.command(Command::SyncMode { deck: 0, on: false }).unwrap();
+    h.command(Command::Pitch { deck: 0, value: 0.0 }).unwrap();
+    render(&mut core, 256);
+    let s = snap(&mut h);
+    assert!(!s.decks[0].synced && (s.decks[0].rate - 1.0).abs() < 1e-9);
+}
