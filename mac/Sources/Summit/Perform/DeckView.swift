@@ -64,6 +64,10 @@ struct PerformDeckPanel: View {
     @Environment(LibraryStore.self) private var library
     @AppStorage("perform.more") private var more = true
     @State private var targeted = false
+    @State private var overflowOpen = false   // [fourdeck] stems / slip / quantize / memory in 4-deck mode
+    /// [fourdeck] 4 decks on screen: every deck keeps transport, sync, master, 8 hot cues, loops and beat jump;
+    /// stems, slip, quantize and memory cues move into the ⋯ popover.
+    private var four: Bool { model.deckCount == 4 }
 
     private var deck: PerformDeckUI { model.decks[d] }
     private var track: Track? { model.trackIDs[d].flatMap { library.track(id: $0) } }
@@ -78,17 +82,22 @@ struct PerformDeckPanel: View {
     var body: some View {
         HStack(spacing: Tokens.s3) {
             if d % 2 == 0 { pitchColumn }
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: four ? 4 : 7) {
                 header
                 PerformWaveLane(kind: .overview, deck: d, model: model, help: PerfS.overviewHelp)
-                    .frame(height: compact ? 30 : 38)
+                    .frame(height: four ? 22 : compact ? 30 : 38)
                 timeRow
                 transport
-                if features && (!compact || model.deckCount == 4) { featureRow }   // [xdjaz] slip / Q / master / memory cues
-                if more && !compact {
-                    pads
-                    loops
-                    PerformStemPads(d: d, model: model, emptyReason: emptyReason)   // Stems (PerformStems.swift)
+                if four {   // [fourdeck]
+                    compactPads
+                    loopJumpRow
+                } else {
+                    if features && !compact { featureRow }   // [xdjaz] slip / Q / master / memory cues
+                    if more && !compact {
+                        pads
+                        loops
+                        PerformStemPads(d: d, model: model, emptyReason: emptyReason)   // Stems (PerformStems.swift)
+                    }
                 }
                 Spacer(minLength: 0)
             }
@@ -140,19 +149,29 @@ struct PerformDeckPanel: View {
                 Text(deck.effectiveBPM.map { String(format: "%.1f", $0) } ?? "—")
                     .font(Typo.mono(compact ? 14 : 17)).foregroundStyle(deck.synced ? Tokens.green : Tokens.hi)
                     .help(PerfS.bpmHelp)
-                Text(deck.bpm.map { PerfS.orig(String(format: "%.1f", $0)) } ?? PerfS.noBPM)
-                    .font(Typo.mono(9.5)).foregroundStyle(Tokens.faint)
+                if isMasterShown {   // [fourdeck] which deck leads, on every layout
+                    Text(PerfS.masterTitle).font(Typo.label(8.5)).tracking(1).foregroundStyle(Tokens.green)
+                        .help(PerfS.masterBadgeHelp)
+                } else {
+                    Text(deck.bpm.map { PerfS.orig(String(format: "%.1f", $0)) } ?? PerfS.noBPM)
+                        .font(Typo.mono(9.5)).foregroundStyle(Tokens.faint)
+                }
             }
             .fixedSize()
             keyView
             LightDeckStrip(deck: d, trackID: model.trackIDs[d], compact: compact)   // Lighting: show state + live strip
-            if let id = model.trackIDs[d] {   // Grid editor agent: edit grid & cues
+            if !four, let id = model.trackIDs[d] {   // Grid editor agent: edit grid & cues ([fourdeck] in ⋯ with 4 decks)
                 IconButton("slider.horizontal.below.rectangle", size: 11, help: GES.deckHelp) { GridEditorWindows.shared.open(uid: id) }
             }
             if model.trackIDs[d] != nil {
                 IconButton("eject", size: 11, help: PerfS.ejectHelp) { model.eject(d) }
             }
         }
+    }
+
+    /// [fourdeck] The tempo master, shown once another deck is loaded (alone it's trivially the master).
+    private var isMasterShown: Bool {
+        deck.master && deck.loaded && (0..<PerformModel.maxDecks).contains { $0 != d && model.decks[$0].loaded }
     }
 
     private var titleText: String {
@@ -237,6 +256,7 @@ struct PerformDeckPanel: View {
             PerformDeckButton(title: PerfS.syncTitle, lit: deck.synced, color: Tokens.green, reason: syncReason, help: PerfS.syncHelp,
                        onRefuse: refuse) { model.sync(d) }
                 .uiAnchor("perf.sync.\(d)")
+            if four || self.compact { masterButton(short: true) }   // [fourdeck] MASTER stays reachable
             PerformDeckButton(icon: "headphones", lit: deck.pfl, color: Tokens.cyan, reason: model.audioOn ? nil : PerfS.audioOffHint,
                        help: PerfS.pflHelp, onRefuse: refuse) { model.setPFL(d, !deck.pfl) }
             if compact {
@@ -248,6 +268,7 @@ struct PerformDeckPanel: View {
                            help: PerfS.keylockHelp, onRefuse: refuse) { model.setKeylock(d, !deck.keylock) }
             }
             Spacer(minLength: 0)
+            if four { overflowButton }   // [fourdeck]
             if !compact { rangePicker }
             if !self.compact {
                 IconButton(more ? "chevron.up" : "chevron.down", size: 10, help: more ? PerfS.lessHelp : PerfS.moreHelp) {
@@ -334,6 +355,7 @@ struct PerformDeckPanel: View {
             PerformDeckButton(title: PerfS.exitTitle, lit: false, reason: deck.loopBeats == nil ? (loopReason ?? PerfS.noLoop) : nil,
                        help: PerfS.loopExitHelp, height: 22, onRefuse: refuse) { model.send(.loop(deck: d, beats: 0)) }
             Spacer(minLength: 0)
+            jumpControl(height: 22)   // [fourdeck] beat jump
         }
     }
 
@@ -349,8 +371,7 @@ struct PerformDeckPanel: View {
                               help: PerfS.slipHelp, height: 22, onRefuse: refuse) { model.setSlip(d, !deck.slip) }
             PerformDeckButton(title: PerfS.quantizeTitle, lit: deck.quantize, color: Tokens.tube, reason: model.audioOn ? nil : PerfS.audioOffHint,
                               help: PerfS.quantizeHelp, height: 22, onRefuse: refuse) { model.setQuantize(d, !deck.quantize) }
-            PerformDeckButton(title: short ? "" : PerfS.masterTitle, icon: short ? "crown" : nil, lit: deck.master, color: Tokens.green, reason: emptyReason ?? (deck.bpm == nil ? PerfS.syncNoBPM : nil),
-                              help: PerfS.masterDeckHelp, height: 22, onRefuse: refuse) { model.makeMaster(d) }
+            masterButton(short: short, height: 22)
             PerformGridToggle(model: model, d: d, height: 22, short: short, onRefuse: refuse)   // [sync] Static / Dynamic grid
             Spacer(minLength: 4)
             PerformDeckButton(icon: "chevron.left", lit: false, reason: emptyReason ?? (deck.memoryCues.isEmpty ? PerfS.memoryHelp : nil),
@@ -367,6 +388,92 @@ struct PerformDeckPanel: View {
             if !short && !deck.memoryCues.isEmpty {
                 Text(PerfS.memoryCount(deck.memoryCues.count)).font(Typo.mono(9)).foregroundStyle(Tokens.faint).fixedSize()
             }
+        }
+    }
+
+    /// MASTER: crown icon when short. Lit on the tempo master.
+    private func masterButton(short: Bool, height: CGFloat = 26) -> some View {
+        PerformDeckButton(title: short ? "" : PerfS.masterTitle, icon: short ? "crown" : nil, lit: deck.master, color: Tokens.green,
+                          reason: emptyReason ?? (deck.bpm == nil ? PerfS.syncNoBPM : nil),
+                          help: PerfS.masterDeckHelp, height: height, onRefuse: refuse) { model.makeMaster(d) }
+            .uiAnchor("perf.master.\(d)")
+    }
+
+    // MARK: [fourdeck] 4-deck rows: compact pads, loops + beat jump, ⋯ overflow
+
+    private var compactPads: some View {
+        HStack(spacing: 3) {
+            ForEach(0..<8, id: \.self) { i in PerformHotCuePad(d: d, i: i, model: model, reason: emptyReason, compact: true) }
+        }
+    }
+
+    private var loopJumpRow: some View {
+        ViewThatFits(in: .horizontal) { loopJumpRow(full: true); loopJumpRow(full: false) }
+    }
+
+    /// full: a loop glyph and EXIT; otherwise a lit loop button exits (as it always does).
+    private func loopJumpRow(full: Bool) -> some View {
+        HStack(spacing: 4) {
+            if full {
+                Image(systemName: "repeat").font(.system(size: 10, weight: .semibold)).foregroundStyle(Tokens.faint)
+                    .help(PerfS.loopTitle)
+            }
+            ForEach([1.0, 2.0, 4.0, 8.0], id: \.self) { b in
+                PerformDeckButton(title: "\(Int(b))", lit: deck.loopBeats == b, color: performDeckColor(d), reason: loopReason,
+                                  help: PerfS.loopHelp(Int(b)), height: 20, onRefuse: refuse) { model.loop(d, beats: b) }
+            }
+            if full {
+                PerformDeckButton(title: PerfS.exitTitle, lit: false, reason: deck.loopBeats == nil ? (loopReason ?? PerfS.noLoop) : nil,
+                                  help: PerfS.loopExitHelp, height: 20, onRefuse: refuse) { model.send(.loop(deck: d, beats: 0)) }
+            }
+            Spacer(minLength: 4)
+            jumpControl(height: 20)
+        }
+    }
+
+    /// Beat jump: ◀◀ size ▶▶ (the size cycles on click; right-click picks).
+    func jumpControl(height: CGFloat) -> some View {
+        let n = PerformModel.jumpSizes.contains(model.jumpBeats[d]) ? model.jumpBeats[d] : 4
+        let label = String(Int(n))
+        return HStack(spacing: 2) {
+            PerformDeckButton(icon: "chevron.backward.2", lit: false, reason: loopReason, help: PerfS.jumpBackHelp(label),
+                              width: 26, height: height, onRefuse: refuse) { model.beatJump(d, -1) }
+                .uiAnchor("perf.jump.back.\(d)")
+            Text(label).font(Typo.mono(10)).foregroundStyle(Tokens.tube)
+                .frame(minWidth: 20, minHeight: height)
+                .contentShape(Rectangle())
+                .onTapGesture { model.cycleJump(d) }
+                .contextMenu {
+                    ForEach(PerformModel.jumpSizes, id: \.self) { b in
+                        Button(PerfS.jumpBeats(String(Int(b)))) { model.jumpBeats[d] = b }
+                    }
+                }
+                .help(PerfS.jumpSizeHelp)
+            PerformDeckButton(icon: "chevron.forward.2", lit: false, reason: loopReason, help: PerfS.jumpFwdHelp(label),
+                              width: 26, height: height, onRefuse: refuse) { model.beatJump(d, 1) }
+                .uiAnchor("perf.jump.fwd.\(d)")
+        }
+    }
+
+    private var overflowButton: some View {
+        IconButton("ellipsis", size: 11, active: overflowOpen || PerformStemsModel.shared.deck[d].active, help: PerfS.moreDeckHelp) {
+            overflowOpen.toggle()
+        }
+        .uiAnchor("perf.more.\(d)")
+        .popover(isPresented: $overflowOpen, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 8) {
+                featureRow(short: false)
+                PerformStemPads(d: d, model: model, emptyReason: emptyReason)
+                if let id = model.trackIDs[d] {
+                    FlatButton(GES.deckHelp, icon: "slider.horizontal.below.rectangle", kind: .ghost, compact: true) {
+                        overflowOpen = false
+                        GridEditorWindows.shared.open(uid: id)
+                    }
+                }
+            }
+            .padding(12)
+            .frame(width: 400)
+            .environment(library)
         }
     }
 
@@ -401,17 +508,23 @@ struct PerformHotCuePad: View {
     let i: Int
     let model: PerformModel
     let reason: String?
+    /// [fourdeck] 4-deck rows: shorter, and the time only when it fits.
+    var compact = false
     @State private var hover = false
 
     var body: some View {
         let at = model.decks[d].hotcues[i]
         let c = Color(hex: PerformColors.pads[i])
-        HStack(spacing: 3) {
-            Text("\(i + 1)").font(Typo.label(10)).foregroundStyle(at != nil ? Tokens.ink : c)
-            Text(at.map(PerformTimeText.short) ?? "—").font(Typo.mono(9)).foregroundStyle(at != nil ? Tokens.ink.opacity(0.8) : Tokens.faint)
-                .lineLimit(1)
+        let number = Text("\(i + 1)").font(Typo.label(10)).foregroundStyle(at != nil ? Tokens.ink : c)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 3) {
+                number
+                Text(at.map(PerformTimeText.short) ?? "—").font(Typo.mono(9)).foregroundStyle(at != nil ? Tokens.ink.opacity(0.8) : Tokens.faint)
+                    .lineLimit(1).fixedSize()
+            }
+            number
         }
-        .frame(maxWidth: .infinity, minHeight: 24)
+        .frame(maxWidth: .infinity, minHeight: compact ? 20 : 24)
         .background(RoundedRectangle(cornerRadius: Tokens.radius).fill(at != nil ? c.opacity(hover ? 1 : 0.85) : hover ? c.opacity(0.12) : .clear))
         .overlay(RoundedRectangle(cornerRadius: Tokens.radius).strokeBorder(c.opacity(at != nil ? 1 : 0.45)))
         .overlay(alignment: .topTrailing) {
