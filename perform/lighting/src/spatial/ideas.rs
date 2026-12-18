@@ -198,11 +198,11 @@ pub fn fit(id: &str, a: &Analysis, p: &GenParams) -> Option<Fit> {
         "pixel_glitter" => {
             let i = (0..n).filter(|&i| secs[i].bars >= 4).max_by(|&x, &y| d.hats_per_bar[x].total_cmp(&d.hats_per_bar[y]))?;
             let hats = d.hats_per_bar[i];
-            if hats < 5.0 {
+            if hats < 4.5 {
                 return None;
             }
             let bass = drops.iter().map(|&i| secs[i].low).fold(0.0f32, f32::max);
-            let score = 0.32 + 0.25 * ((hats - 5.0) / 7.0).clamp(0.0, 1.0) + 0.1 * bass.clamp(0.0, 1.0);
+            let score = 0.4 + 0.3 * ((hats - 4.5) / 5.0).clamp(0.0, 1.0) + 0.1 * bass.clamp(0.0, 1.0);
             fits(
                 score,
                 secs[i].start,

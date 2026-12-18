@@ -347,7 +347,7 @@ pub fn sweep_look(fx: &SweepFx, b: f64, len: f64, idx: usize, n: usize, base: [f
         let rev = fx.reverse;
         let outward = (fx.family == Family::Burst) != rev;
         let pos = if outward { m - 1.0 - u } else { u };
-        let cycles: &[f64] = if oneshot { &[0.0] } else { &[0.0, 1.0] };
+        let cycles: &[f64] = if oneshot || p < m { &[0.0] } else { &[0.0, 1.0] };
         let (cyc, q) = if oneshot { (0i64, p) } else { ((p / m).floor() as i64, p - (p / m).floor() * m) };
         for &back in cycles {
             let d = q + back * m - pos;
@@ -373,7 +373,8 @@ pub fn sweep_look(fx: &SweepFx, b: f64, len: f64, idx: usize, n: usize, base: [f
         let kmax = tail.ceil() as i64 + 1;
         'outer: for back in 0..=kmax {
             let st = s - back;
-            if oneshot && (st < 0 || st >= l as i64) {
+            // nothing before the cue starts (no tail from a sweep that never ran); one-shots run once
+            if st < 0 || (oneshot && st >= l as i64) {
                 continue;
             }
             for h in 0..heads {

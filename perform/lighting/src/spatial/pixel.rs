@@ -209,7 +209,10 @@ pub fn sample(fx: &PixelFx, f: &Frame, px: &Px) -> [f32; 3] {
     let sp = fx.speed_beats.max(0.0625);
     let dc = dcen(col, ncol);
     let floor = fx.floor.clamp(0.0, 1.0);
-    let bg = scale(f.pc(0), floor);
+    // the palette: base + accent from the scheme; without colours, the cue's colour alone (one hue,
+    // not the generic fallback's hue rotation)
+    let (c0, c1) = (f.pc(0), if fx.colors.len() >= 2 { f.pc(1) } else { f.pc(0) });
+    let bg = scale(c0, floor);
     let out = |c: [f32; 3], lv: f32| -> [f32; 3] {
         let lv = lv.clamp(0.0, 1.0);
         let e = scale(c, lv);
@@ -241,7 +244,7 @@ pub fn sample(fx: &PixelFx, f: &Frame, px: &Px) -> [f32; 3] {
                 };
                 best = best.max(lv);
             }
-            out(lerp3(f.pc(0), f.pc(1), if best < 1.0 { 0.5 * (1.0 - best) } else { 0.0 }), best)
+            out(lerp3(c0, c1, if best < 1.0 { 0.5 * (1.0 - best) } else { 0.0 }), best)
         }
         Pattern::Rise => {
             let len = f.len.max(1.0);
@@ -255,12 +258,12 @@ pub fn sample(fx: &PixelFx, f: &Frame, px: &Px) -> [f32; 3] {
             if len - b < 1.0 {
                 // last beat: the whole bar on, flashing on the 16ths
                 let on = ((b * 4.0).floor() as i64) % 2 == 0;
-                return out(f.pc(1), if on { 1.0 } else { 0.25 });
+                return out(c1, if on { 1.0 } else { 0.25 });
             }
             if r + 1 < filled {
-                out(f.pc(0), 0.7)
+                out(c0, 0.7)
             } else if r + 1 == filled {
-                out(lerp3(f.pc(0), f.pc(1), 0.6), 0.75 + 0.25 * pulse)
+                out(lerp3(c0, c1, 0.6), 0.75 + 0.25 * pulse)
             } else {
                 bg
             }
@@ -280,7 +283,7 @@ pub fn sample(fx: &PixelFx, f: &Frame, px: &Px) -> [f32; 3] {
             let (_, lv) = super::sweep_look(&s, b as f64, f.len as f64, col, ncol, [0.0; 6]);
             // the lit bar carries a gentle base → accent gradient up its length
             let y = (row as f32 + 0.5) / nrow as f32;
-            out(lerp3(f.pc(0), f.pc(1), 0.5 * y), lv)
+            out(lerp3(c0, c1, 0.5 * y), lv)
         }
         Pattern::CentreOut => {
             let stagger = if fx.mirror { dc * 0.5 } else { 0.0 };
@@ -298,7 +301,7 @@ pub fn sample(fx: &PixelFx, f: &Frame, px: &Px) -> [f32; 3] {
             } else {
                 0.0
             };
-            out(lerp3(f.pc(0), f.pc(1), (1.0 - lv) * 0.5), lv)
+            out(lerp3(c0, c1, (1.0 - lv) * 0.5), lv)
         }
         Pattern::Glitter => {
             let hats = fx.events.as_ref().filter(|e| !e.hats.is_empty()).map(|e| e.hats.as_slice());
@@ -313,7 +316,7 @@ pub fn sample(fx: &PixelFx, f: &Frame, px: &Px) -> [f32; 3] {
                 let hsh = h3(seed, i as u64 + 977, cell);
                 if hsh < p {
                     let lv = (-age / dec).exp();
-                    let c = if hsh < p * 0.25 { f.pc(1) } else { f.pc(0) };
+                    let c = if hsh < p * 0.25 { c1 } else { c0 };
                     let x = scale(c, lv);
                     e = [e[0].max(x[0]), e[1].max(x[1]), e[2].max(x[2])];
                 }
@@ -342,9 +345,9 @@ pub fn sample(fx: &PixelFx, f: &Frame, px: &Px) -> [f32; 3] {
             let pk = ((peak * cells as f32).round() as usize).min(cells.saturating_sub(1));
             if r < lit {
                 let top = r + 2 >= lit;
-                out(if top { f.pc(1) } else { f.pc(0) }, if top { 1.0 } else { 0.8 })
+                out(if top { c1 } else { c0 }, if top { 1.0 } else { 0.8 })
             } else if r == pk {
-                out(f.pc(1), 0.9)
+                out(c1, 0.9)
             } else {
                 bg
             }
@@ -372,7 +375,7 @@ pub fn sample(fx: &PixelFx, f: &Frame, px: &Px) -> [f32; 3] {
             } else {
                 0.0
             };
-            out(lerp3(f.pc(0), f.pc(1), (1.0 - lv) * 0.6), lv)
+            out(lerp3(c0, c1, (1.0 - lv) * 0.6), lv)
         }
         _ => bg,
     }
