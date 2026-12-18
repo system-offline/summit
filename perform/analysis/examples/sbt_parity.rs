@@ -5,10 +5,15 @@
 //! cargo run --release -p summit_analysis --example sbt_parity -- DIR [ID-SUBSTRING ...] [--repeat N]
 //!
 //! `--repeat N` analyses each track N times and reports the fastest run's stage timings.
+//!
+//! `--raw` starts from DIR/<id>.rawcoarse.json (the neural tracker's beats as they are): writes
+//! the conditioned beats and the conditioning info to DIR/<id>.rscoarse_fixed.json
+//! (`{"beats", "downbeats", "info"}`) and the result of `analyze_with_coarse_raw` to
+//! DIR/<id>.rsraw.json. Check with `perform/analysis/examples/sbt_parity_check.py DIR`.
 
 use std::path::Path;
 
-use summit_analysis::sbt::{analyze, Coarse, Params};
+use summit_analysis::sbt::{analyze, analyze_with_coarse_raw, coarse_fix, Coarse, Params};
 
 /// Minimal RIFF/WAVE reader: PCM 16/24/32-bit or IEEE float 32/64, any channel count, averaged to
 /// mono in float32 (as the prototype's `x.mean(axis=1)` on float32 samples).
@@ -82,8 +87,10 @@ fn main() {
         repeat = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(1).max(1);
         args.drain(i..(i + 2).min(args.len()));
     }
+    let raw = args.iter().any(|a| a == "--raw");
+    args.retain(|a| a != "--raw");
     let Some(dir) = args.first().cloned() else {
-        eprintln!("usage: sbt_parity DIR [ID-SUBSTRING ...] [--repeat N]");
+        eprintln!("usage: sbt_parity DIR [ID-SUBSTRING ...] [--repeat N] [--raw]");
         std::process::exit(2);
     };
     let filters = &args[1..];
@@ -104,11 +111,25 @@ fn main() {
                 continue;
             }
         };
-        let cj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(Path::new(&dir).join(format!("{id}.coarse.json"))).expect("coarse json")).expect("coarse json");
+        let cname = if raw { "rawcoarse" } else { "coarse" };
+        let Ok(ctext) = std::fs::read_to_string(Path::new(&dir).join(format!("{id}.{cname}.json"))) else {
+            eprintln!("{id}: no {cname}.json");
+            continue;
+        };
+        let cj: serde_json::Value = serde_json::from_str(&ctext).expect("coarse json");
         let coarse = Coarse { beats: floats(&cj, "beats"), downbeats: floats(&cj, "downbeats") };
-        let mut best = analyze(&mono, sr, &coarse, &prm);
+        if raw {
+            let t = std::time::Instant::now();
+            let (fixed, info) = coarse_fix::condition(&mono, sr, &coarse);
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            println!("{id:22} condition {ms:6.1} ms beats {} -> {} downbeats {} -> {} {info:?}", coarse.beats.len(), fixed.beats.len(), coarse.downbeats.len(), fixed.downbeats.len());
+            let j = serde_json::json!({"beats": fixed.beats, "downbeats": fixed.downbeats, "info": info});
+            std::fs::write(Path::new(&dir).join(format!("{id}.rscoarse_fixed.json")), j.to_string()).expect("write rscoarse_fixed.json");
+        }
+        let run = |c: &Coarse| if raw { analyze_with_coarse_raw(&mono, sr, c, &prm) } else { analyze(&mono, sr, c, &prm) };
+        let mut best = run(&coarse);
         for _ in 1..repeat {
-            let r = analyze(&mono, sr, &coarse, &prm);
+            let r = run(&coarse);
             if r.timings.total < best.timings.total {
                 best = r;
             }
@@ -134,6 +155,6 @@ fn main() {
             t.fit_dyn * 1e3,
             t.assemble * 1e3
         );
-        std::fs::write(Path::new(&dir).join(format!("{id}.rs.json")), serde_json::to_string(&best).expect("json")).expect("write rs.json");
+        std::fs::write(Path::new(&dir).join(format!("{id}.{}.json", if raw { "rsraw" } else { "rs" })), serde_json::to_string(&best).expect("json")).expect("write rs.json");
     }
 }

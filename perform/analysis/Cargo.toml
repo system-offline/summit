@@ -17,5 +17,6 @@ realfft = "3.5"
 summit_codec = { path = "../codec" }
 
 [dev-dependencies]
-serde_json = "1"
+# float_roundtrip: the parity example must read the fixtures' beats exactly as Python does
+serde_json = { version = "1", features = ["float_roundtrip"] }
 tempfile = "3"

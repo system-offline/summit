@@ -21,6 +21,7 @@
 //! left out.
 
 pub mod assemble;
+pub mod coarse_fix;
 pub mod dsp;
 pub mod dynamic;
 pub mod lattice;
@@ -259,6 +260,14 @@ fn steepest_rise(env: &[f64], ms: f64, pre: usize) -> i64 {
     let lo = pre - (4.0 * ms) as usize;
     let hi = (pre + (6.0 * ms) as usize).min(d.len());
     (lo + np::argmax(&d[lo.min(hi)..hi])) as i64
+}
+
+/// The whole pipeline from the neural tracker's beats as they are: coarse conditioning
+/// ([`coarse_fix::condition`]), then the fine stage ([`analyze`]). `mono` is (L+R)/2 at the file's
+/// own rate.
+pub fn analyze_with_coarse_raw(mono: &[f32], sample_rate: u32, raw: &Coarse, prm: &Params) -> SbtResult {
+    let (coarse, _info) = coarse_fix::condition(mono, sample_rate, raw);
+    analyze(mono, sample_rate, &coarse, prm)
 }
 
 /// Sample-precise beats from decoded audio and coarse beats. `mono` is (L+R)/2 at the file's own
