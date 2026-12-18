@@ -50,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             NSApp.activate(ignoringOtherApps: true)
             installKeyMonitor()
             SessionGuard.shared.launch(model) // [rec] crash recovery: restore decks/lights after an unexpected quit
+            if !UITest.isRequested { SVPQueue.shared.attach(model) }   // [video] resume show-video jobs left by a quit or crash
             LiveSafety.runScripted(app: model) // [rec] SUMMIT_LIVE_TEST=1 measurement runs only
             Task {
                 await model.start()
@@ -130,6 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
             switch (e.keyCode, mods) {
             case (53, []) where self.model.toasts.current != nil: self.model.toasts.dismiss()   // Esc: dismiss the toast
+            case (49, []) where r.screen == .lighting && SVPQueue.shared.handleSpace(): break   // [video] Space plays the selected show video
             case (49, []) where r.screen == .perform || r.screen == .lighting: break  // Perform / Lighting: Space never starts the player over the mix
             case (49, []) where windows?.entry(slot: .perform) != nil: break   // …nor while Perform is open in its own window
             case (49, []) where windows?.entry(slot: .lighting) != nil: break  // …or Lighting (it plays the decks too)

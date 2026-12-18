@@ -1,0 +1,132 @@
+import Foundation
+import SummitUI
+
+/// Lighting › Videos strings (EN/JA). Keys are prefixed `video.`.
+@MainActor
+enum SVPS {
+    static var tab: String { L("video.tab", en: "Videos", ja: "動画") }
+    static var stage: String { L("video.stage", en: "Stage", ja: "ステージ") }
+    static var tabHelp: String { L("video.tab.help", en: "Stage: the live lighting. Videos: show videos you've made, to send to someone planning an event.",
+                                   ja: "ステージ：ライブ照明。動画：作成したショー動画（イベントを検討中の方に送れます）。") }
+    static var makeMenu: String { L("video.menu.make", en: "Make Show Video…", ja: "ショー動画を作成…") }
+    static var makeMenuNeedsShow: String { L("video.menu.needsShow", en: "Make Show Video… (generate a light show first)", ja: "ショー動画を作成…（先にライトショーを生成）") }
+    static var makeButton: String { L("video.make", en: "Make show video…", ja: "ショー動画を作成…") }
+    static var makeHelp: String { L("video.make.help", en: "Film the selected track's light show from moving cameras around the stage, in sync with the song",
+                                    ja: "選んだ曲のライトショーを、ステージを巡るカメラで曲に合わせて撮影します") }
+    static var open: String { L("video.open", en: "Open", ja: "開く") }
+    static var reveal: String { L("video.reveal", en: "Show in Finder", ja: "Finder で表示") }
+    static var copyDownloads: String { L("video.copyDl", en: "Copy to Downloads", ja: "ダウンロードにコピー") }
+    static var share: String { L("video.share", en: "Share…", ja: "共有…") }
+    static var delete: String { L("video.delete", en: "Delete", ja: "削除") }
+    static var deleteAll: String { L("video.deleteAll", en: "Delete all…", ja: "すべて削除…") }
+    static var play: String { L("video.play", en: "Play", ja: "再生") }
+    static var close: String { L("video.close", en: "Close", ja: "閉じる") }
+    static var cancel: String { L("video.cancel", en: "Cancel", ja: "キャンセル") }
+    static var pause: String { L("video.pause", en: "Pause", ja: "一時停止") }
+    static var resume: String { L("video.resume", en: "Resume", ja: "再開") }
+    static var retry: String { L("video.retry", en: "Try again", ja: "再試行") }
+    static var copyFailed: String { L("video.copyFailed", en: "Couldn't copy", ja: "コピーできません") }
+
+    static func noShow(_ t: String) -> String { L("video.noShow", en: "“{t}” has no light show yet. Generate one first.", ja: "「{t}」にはまだライトショーがありません。先に生成してください。", ["t": t]) }
+    static func noAudio(_ t: String) -> String { L("video.noAudio", en: "Couldn't find the audio file for “{t}”.", ja: "「{t}」の音声ファイルが見つかりません。", ["t": t]) }
+    static func queued(_ t: String) -> String { L("video.queued", en: "Making a show video of “{t}”", ja: "「{t}」のショー動画を作成中", ["t": t]) }
+    static func done(_ t: String) -> String { L("video.done", en: "Show video of “{t}” is ready", ja: "「{t}」のショー動画ができました", ["t": t]) }
+    static func failed(_ t: String, _ e: String) -> String { L("video.failed", en: "Show video of “{t}” failed: {e}", ja: "「{t}」のショー動画に失敗：{e}", ["t": t, "e": e]) }
+    static func copied(_ n: Int) -> String { n == 1 ? L("video.copied1", en: "Copied to Downloads", ja: "ダウンロードにコピーしました") : L("video.copiedN", en: "Copied {n} videos to Downloads", ja: "{n} 本をダウンロードにコピーしました", ["n": n]) }
+    static func deleted(_ n: Int) -> String { n == 1 ? L("video.deleted1", en: "Moved the video to the Trash", ja: "動画をゴミ箱に移しました") : L("video.deletedN", en: "Moved {n} videos to the Trash", ja: "{n} 本の動画をゴミ箱に移しました", ["n": n]) }
+    static func deleteAction(_ n: Int) -> String { L("video.deleteAct", en: "Delete {n} Videos", ja: "動画 {n} 本の削除", ["n": n]) }
+    static func deleteAllConfirm(_ n: Int, _ size: String) -> String { L("video.deleteAllQ", en: "Move all {n} show videos ({s}) to the Trash?", ja: "ショー動画 {n} 本（{s}）をすべてゴミ箱に移しますか？", ["n": n, "s": size]) }
+    static var deleteAllInfo: String { L("video.deleteAllInfo", en: "You can put them back from the Trash, or with Undo.", ja: "ゴミ箱または取り消しで元に戻せます。") }
+
+    static var holdLive: String { L("video.hold.live", en: "Waiting: Live mode is on", ja: "待機中：ライブモード中") }
+    static var holdDecks: String { L("video.hold.decks", en: "Waiting: a deck is playing", ja: "待機中：デッキ再生中") }
+
+    // the list
+    static var emptyTitle: String { L("video.empty.title", en: "No show videos yet", ja: "ショー動画はまだありません") }
+    static var emptyMsg: String { L("video.empty.msg", en: "Right-click any track › Make Show Video… Summit films its light show in real time from cameras moving around the stage, cut to the music, at 120 frames a second. Send it to anyone planning an event.",
+                                    ja: "曲を右クリック ›「ショー動画を作成…」。ライトショーをステージを巡るカメラで実時間のまま撮影し、曲に合わせて編集します（毎秒 120 コマ）。イベントを検討中の方に送れます。") }
+    static var emptyAction: String { L("video.empty.action", en: "Make one for the selected track", ja: "選んだ曲で作成") }
+    static func total(_ n: Int, _ size: String) -> String { L("video.total", en: "{n} videos · {s}", ja: "動画 {n} 本・{s}", ["n": n, "s": size]) }
+    static var folderHelp: String { L("video.folder.help", en: "Open the folder (~/Documents/Summit Show Videos)", ja: "フォルダを開く（~/Documents/Summit Show Videos）") }
+    static var rowHelp: String { L("video.row.help", en: "Double-click or Space to play · drag to Finder, Mail or Messages · right-click for more",
+                                   ja: "ダブルクリックまたはスペースで再生・Finder／メール／メッセージへドラッグ・右クリックでその他") }
+    static var rendering: String { L("video.st.rendering", en: "Rendering", ja: "レンダリング中") }
+    static var directing: String { L("video.st.directing", en: "Planning the shots…", ja: "ショットを計画中…") }
+    static var finishing: String { L("video.st.finishing", en: "Adding the sound…", ja: "音声を合成中…") }
+    static var queuedSt: String { L("video.st.queued", en: "Queued", ja: "待機中") }
+    static var pausedSt: String { L("video.st.paused", en: "Paused", ja: "一時停止中") }
+    static var failedSt: String { L("video.st.failed", en: "Failed", ja: "失敗") }
+    static func etaLeft(_ s: String) -> String { L("video.eta", en: "{t} left", ja: "残り {t}", ["t": s]) }
+    static func fpsText(_ f: Double) -> String { L("video.fps", en: "{f} frames/s", ja: "毎秒 {f} コマ", ["f": String(format: "%.1f", f)]) }
+    static var whyTitle: String { L("video.why", en: "How it was made", ja: "作り方") }
+
+    // the sheet
+    static var sheetTitle: String { L("video.sheet.title", en: "Make show video", ja: "ショー動画を作成") }
+    static var sheetIntro: String { L("video.sheet.intro", en: "The song plays through in real time with its light show; cameras move around the stage and cut to the music. No people, just the lighting.",
+                                      ja: "曲をそのままの速さで流し、ライトショーをステージを巡るカメラで撮り、曲に合わせてカットします。人は映さず、照明だけ。") }
+    static var style: String { L("video.sheet.style", en: "Style", ja: "スタイル") }
+    static var length: String { L("video.sheet.length", en: "Length", ja: "長さ") }
+    static var quality: String { L("video.sheet.quality", en: "Quality", ja: "画質") }
+    static var titles: String { L("video.sheet.titles", en: "Titles (track name, rig, end card)", ja: "タイトル（曲名・機材・エンドカード）") }
+    static var make: String { L("video.sheet.make", en: "Make video", ja: "作成") }
+    static func estimate(_ time: String, _ size: String) -> String { L("video.sheet.est", en: "About {t} to make · about {s}", ja: "作成に約 {t}・約 {s}", ["t": time, "s": size]) }
+    static var estimateWhy: String { L("video.sheet.estWhy", en: "Rendering is offline: every frame gets motion blur, haze and depth of field, so it takes longer than the song. It pauses while Live mode is on or a deck plays, and picks up where it left off after a quit.",
+                                       ja: "オフライン描画です。各コマにモーションブラー・ヘイズ・被写界深度をかけるため曲より長くかかります。ライブモード中やデッキ再生中は一時停止し、終了しても続きから再開します。") }
+    static func styleName(_ s: SVPStyle) -> String {
+        switch s {
+        case .showcase: L("video.style.showcase", en: "Showcase", ja: "ショーケース")
+        case .minimal: L("video.style.minimal", en: "Minimal", ja: "ミニマル")
+        }
+    }
+    static func styleDesc(_ s: SVPStyle) -> String {
+        switch s {
+        case .showcase: L("video.style.showcase.d", en: "Cameras on the move from many vantage points: cranes, orbits, low angles, cut to the beat.",
+                          ja: "クレーン・周回・ローアングルなど多くの視点からカメラが動き、ビートに合わせてカット。")
+        case .minimal: L("video.style.minimal.d", en: "Few, long, slow shots that show the rig as architecture.",
+                         ja: "少数の長くゆっくりしたショットで、照明をひとつの建築として見せます。")
+        }
+    }
+    static func lengthName(_ l: SVPLength) -> String {
+        switch l {
+        case .full: L("video.len.full", en: "Full track", ja: "曲全体")
+        case .s60: L("video.len.60", en: "60 s highlight", ja: "60 秒ハイライト")
+        case .s30: L("video.len.30", en: "30 s highlight", ja: "30 秒ハイライト")
+        }
+    }
+    static func qualityName(_ q: SVPQuality) -> String { q.label }
+    static func qualityDesc(_ q: SVPQuality) -> String {
+        let mb = Int(SVPEstimate.mbPerMinute(q).rounded())
+        switch q {
+        case .p1080_120: return L("video.q.1080_120", en: "Smoothest motion · {m} MB/min", ja: "最も滑らか・{m} MB/分", ["m": mb])
+        case .p1080_60: return L("video.q.1080_60", en: "Smaller, renders faster · {m} MB/min", ja: "小さく速い・{m} MB/分", ["m": mb])
+        case .p2160_60: return L("video.q.4k", en: "Sharpest, slow to render · {m} MB/min", ja: "最も精細・描画に時間・{m} MB/分", ["m": mb])
+        }
+    }
+
+    /// Overlay text in the current language, for the job to keep.
+    static func overlayStrings() -> SVPOverlayStrings {
+        var s = SVPOverlayStrings()
+        s.titleSub = L("video.ov.titleSub", en: "{artist} · Light show · {venue}", ja: "{artist}・ライトショー・{venue}")
+        s.rigSub = L("video.ov.rigSub", en: "{venue} rig", ja: "{venue} の照明")
+        s.autoTitle = L("video.ov.auto", en: "Auto-generated by Summit", ja: "Summit が自動生成")
+        s.autoSub = L("video.ov.autoSub", en: "Cut to the music · {bpm} BPM · {n} shots", ja: "音楽に合わせた編集・{bpm} BPM・{n} ショット")
+        s.endTitle = "Summit Lighting"
+        if Localizer.shared.lang == .ja {
+            s.kinds = ["wedge": L("light.kind.wedge", en: "{n} wedges", ja: "ウェッジ {n}"), "bar": L("light.kind.bar", en: "{n} bars", ja: "バー {n}"),
+                       "par": L("light.kind.par", en: "{n} pars", ja: "パー {n}"), "mover": L("light.kind.mover", en: "{n} moving heads", ja: "ムービング {n}")]
+        }
+        return s
+    }
+
+    static func duration(_ s: Double) -> String {
+        let t = Int(s.rounded())
+        return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%d:%02d", t / 60, t % 60)
+    }
+    /// "3 h 10 min", "12 min", "40 s".
+    static func span(_ s: Double) -> String {
+        if s >= 3600 { return L("video.span.h", en: "{h} h {m} min", ja: "{h} 時間 {m} 分", ["h": Int(s) / 3600, "m": Int(s) / 60 % 60]) }
+        if s >= 90 { return L("video.span.m", en: "{m} min", ja: "{m} 分", ["m": Int((s / 60).rounded())]) }
+        return L("video.span.s", en: "{s} s", ja: "{s} 秒", ["s": max(1, Int(s.rounded()))])
+    }
+    static func bytes(_ b: Int64) -> String { ByteCountFormatter.string(fromByteCount: b, countStyle: .file) }
+}
