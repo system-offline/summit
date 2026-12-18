@@ -367,6 +367,21 @@ impl Engine {
         self.inner.command(c)
     }
 
+    /// [sync] Beats of deck `deck`'s selected grid in [from, to) seconds: (seconds, 1-based place
+    /// in the bar, low confidence). Empty without a grid. For waveform beat lines.
+    pub fn grid_beats(&self, deck: u8, from: f64, to: f64) -> Vec<(f64, u8, bool)> {
+        let d = (deck as usize).min(crate::command::DECKS - 1);
+        let ds = self.inner.snapshot().decks[d];
+        let meta = self.inner.meta.lock().unwrap();
+        let m = &meta[d];
+        if ds.gen != m.gen || !ds.loaded || !(to > from) || to - from > 3600.0 {
+            return Vec::new();
+        }
+        let mode = if ds.grid_mode == 1 { crate::grid::GridMode::Dynamic } else { crate::grid::GridMode::Static };
+        let g = m.grids.as_ref().and_then(|s| s.get(mode)).or(m.track.as_ref().and_then(|t| t.grid.as_ref()));
+        g.map(|g| g.beats_between(from, to)).unwrap_or_default()
+    }
+
     /// [sync] The static and dynamic grids of the track loaded with `gen` (JSON `GridsSpec`,
     /// perform/engine/src/grid.rs): `{"static": {bpm, first_beat, beats_per_bar, markers,
     /// confidence, source}, "dynamic": {…}, "mode": "static"|"dynamic"}`. Call any time after

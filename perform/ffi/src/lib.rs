@@ -760,6 +760,38 @@ pub unsafe extern "C" fn pe_set_grids(h: *const PEEngine, deck: i32, gen: u64, j
     guard(|| result(e.set_grids(deck as u8, gen, &j)))
 }
 
+/// [sync] One beat of a deck's selected grid (`pe_grid_beats`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PEBeat {
+    /// Seconds of track time.
+    pub time: f64,
+    /// 1-based place in the bar (1 = downbeat).
+    pub beat_in_bar: u8,
+    /// In a low-confidence span of the grid.
+    pub unsure: bool,
+    pub _pad: [u8; 6],
+}
+
+/// [sync] Beats of the deck's selected grid (static or dynamic) in [from, to) seconds into `out`
+/// (up to `cap`); returns how many (≤ cap), or a negative error. For waveform beat lines.
+#[no_mangle]
+pub unsafe extern "C" fn pe_grid_beats(h: *const PEEngine, deck: i32, from: f64, to: f64, out: *mut PEBeat, cap: usize) -> i32 {
+    let Some(e) = engine(h) else { return PE_ERR_NULL };
+    if !(0..PE_DECKS as i32).contains(&deck) || (out.is_null() && cap > 0) {
+        set_error("pe_grid_beats: bad deck or buffer");
+        return PE_ERR_ARG;
+    }
+    guard(|| {
+        let beats = e.grid_beats(deck as u8, from, to);
+        let n = beats.len().min(cap).min(i32::MAX as usize);
+        for (i, (t, b, u)) in beats.into_iter().take(n).enumerate() {
+            *out.add(i) = PEBeat { time: t, beat_in_bar: b, unsure: u, _pad: [0; 6] };
+        }
+        n as i32
+    })
+}
+
 /// Controller requests for the app, drained: JSON array of
 /// {"type":"load","deck"} | {"type":"next_track","deck"} | {"type":"instant_double","deck"}
 /// | {"type":"browse","delta"} | {"type":"browse_press"} | {"type":"back"}. Free with pe_string_free.

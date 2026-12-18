@@ -93,6 +93,12 @@ enum PerfS {
     static var cueHelp: String { t("cueHelp", "Cue: stopped → sets the cue point here (or jumps back to it); hold at the cue point to preview; while playing → back to the cue point and stop. Controller: CUE", "キュー：停止中→ここにキューポイントを設定（または戻る）。キューポイントで押し続けるとプレビュー。再生中→キューポイントに戻って停止。コントローラー：CUE") }
     static var playHelp: String { t("playHelp", "Play / pause. Controller: ▶‖", "再生／一時停止。コントローラー：▶‖") }
     static var syncTitle: String { t("sync", "SYNC", "シンク") }
+    // [sync] Static / Dynamic grid toggle
+    static var gridStatic: String { t("gridStatic", "STATIC", "固定") }
+    static var gridDynamic: String { t("gridDynamic", "DYNAMIC", "可変") }
+    static var gridHelp: String { t("gridHelp", "Grid: STATIC = one tempo for the whole track; DYNAMIC = follows the track's tempo changes beat by beat. Sync, loops, beat jumps and quantize use the one shown. Click to switch; the track remembers it.", "グリッド：固定＝曲全体で一定のテンポ、可変＝曲のテンポ変化に拍ごとに追従。シンク・ループ・ビートジャンプ・クオンタイズは表示中のグリッドを使います。クリックで切替（曲ごとに記憶）。") }
+    static var gridUnsureHelp: String { t("gridUnsure", "The dynamic grid is unsure here (few clear hits): sync holds the tempo and corrects gently.", "この区間は可変グリッドの確度が低い（明確な打音が少ない）ため、シンクはテンポを保ち、緩やかに補正します。") }
+    static var gridNoDynamic: String { t("gridNoDynamic", "This track has no dynamic grid yet: it appears once Summit has analysed the track's tempo changes", "この曲にはまだ可変グリッドがありません（テンポ変化の解析後に使えます）") }
     static var syncHelp: String { t("syncHelp", "Sync: match this deck's tempo (and beats) to the other deck. Moving the tempo fader leaves sync. Controller: SYNC", "シンク：このデッキのテンポ（と拍）をもう一方に合わせます。テンポフェーダーを動かすと解除。コントローラー：SYNC") }
     static var syncNoBPM: String { t("syncNoBPM", "This track has no BPM to sync with", "この曲にはシンクに使うBPMがありません") }
     static var syncOtherEmpty: String { t("syncOtherEmpty", "Load a track on the other deck to sync to", "シンク先として、もう一方のデッキに曲を読み込んでください") }

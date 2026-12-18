@@ -237,6 +237,7 @@ struct PerformDeckPanel: View {
             PerformDeckButton(title: PerfS.syncTitle, lit: deck.synced, color: Tokens.green, reason: syncReason, help: PerfS.syncHelp,
                        onRefuse: refuse) { model.sync(d) }
                 .uiAnchor("perf.sync.\(d)")
+            PerformGridToggle(model: model, d: d, height: 26, onRefuse: refuse)   // [sync]
             PerformDeckButton(icon: "headphones", lit: deck.pfl, color: Tokens.cyan, reason: model.audioOn ? nil : PerfS.audioOffHint,
                        help: PerfS.pflHelp, onRefuse: refuse) { model.setPFL(d, !deck.pfl) }
             if compact {
@@ -436,5 +437,28 @@ struct PerformHotCuePad: View {
         .help(at.map { PerfS.padSetHelp(i + 1, PerformTimeText.precise($0)) } ?? PerfS.padEmptyHelp(i + 1))
         .accessibilityLabel(PerfS.padA11y(i + 1))
         .accessibilityAddTraits(.isButton)
+    }
+}
+
+// [sync] Static / Dynamic grid toggle (Perform decks and Lighting's compact decks). Lit = dynamic;
+// violet while the playhead is in a low-confidence span of the dynamic grid.
+struct PerformGridToggle: View {
+    let model: PerformModel
+    let d: Int
+    var height: CGFloat = 26
+    var onRefuse: (String) -> Void = { _ in }
+
+    var body: some View {
+        let deck = model.decks[d]
+        let dynamic = deck.gridDynamic && deck.hasDynamicGrid
+        let reason: String? = !deck.loaded ? nil : (deck.hasDynamicGrid || deck.gridDynamic ? nil : PerfS.gridNoDynamic)
+        PerformDeckButton(title: dynamic ? PerfS.gridDynamic : PerfS.gridStatic, lit: dynamic,
+                          color: dynamic && deck.gridUnsure ? Tokens.violet : Tokens.cyan,
+                          reason: deck.loaded ? reason : nil,
+                          help: PerfS.gridHelp + (dynamic && deck.gridUnsure ? "\n" + PerfS.gridUnsureHelp : ""),
+                          height: height, onRefuse: onRefuse) {
+            model.setSyncGrid(d, dynamic: !deck.gridDynamic)
+        }
+        .uiAnchor("perf.grid.\(d)")
     }
 }

@@ -75,6 +75,12 @@ public struct DeckFrame: Sendable {
     public var slipPosition: Double? { raw.slip_position.isNaN ? nil : raw.slip_position }
     /// Key shift in semitones.
     public var keyShift: Double { raw.key_shift }
+    /// [sync] Plays, loops and syncs to its dynamic grid (else the static one).
+    public var gridDynamic: Bool { raw.grid & 1 != 0 }
+    /// [sync] The track has a dynamic grid to switch to.
+    public var hasDynamicGrid: Bool { raw.grid & 2 != 0 }
+    /// [sync] The beat at the playhead is in a low-confidence span of the grid.
+    public var gridUnsure: Bool { raw.grid & 4 != 0 }
     /// Changes on every load and eject: refetch the waveform / cues when it does.
     public var loadGen: UInt64 { raw.load_gen }
     /// Seconds, as published (see `position(at:)`).
