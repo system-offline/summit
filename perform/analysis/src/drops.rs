@@ -52,10 +52,11 @@ fn mean(v: &[f32]) -> f32 {
 
 /// Score every candidate bar; `downbeats` / `origin` as in `cues::Bars`. Sorted best first.
 pub fn candidates(a: &Analysis, downbeats: &[f64], origin: usize, duration: f64) -> Vec<DropCandidate> {
-    let beats = &a.beats;
-    let nb = beats.len();
     let c = &a.curves;
-    if nb < 64 || c.low.len() != nb || c.loudness.len() != nb || downbeats.len() < origin + 9 || duration <= 0.0 {
+    // the beat curves should have one value per beat; if a caller's are shorter, score what both cover
+    let nb = a.beats.len().min(c.low.len()).min(c.loudness.len());
+    let beats = &a.beats[..nb];
+    if nb < 64 || downbeats.len() < origin + 9 || !(duration > 0.0) {
         return vec![];
     }
     let bi = |x: f64| -> usize { beats.partition_point(|&b| b < x - 1e-3).min(nb - 1) };
@@ -192,6 +193,28 @@ mod tests {
         let c = candidates(&a, &db, 0, dur);
         assert_eq!(c[0].bar, 32, "{:?}", &c[..3]);
         assert!(c[0].parts.iter().take(5).any(|p| p.0.starts_with("bass")), "{:?}", c[0].parts);
+    }
+
+    /// The synthetic track (hats intro, kick + bass from bar 16, build, drop at 40) scores the same way whatever
+    /// the grid's phase (± a few ms, a downbeat 1–3 beats off) and sample rate: bar 16 first, bar 40 next.
+    #[test]
+    fn the_pick_is_stable_under_grid_phase_and_sample_rate() {
+        use crate::sections::{analyse_pcm, synth_track};
+        for sr in [22050u32, 44100] {
+            let (pcm, bpm, offset) = synth_track(sr);
+            let dur = pcm.len() as f64 / 2.0 / sr as f64;
+            let p = 60.0 / bpm;
+            for (beats, dt) in [(0.0, 0.0), (0.0, 0.01), (0.0, -0.01), (0.0, 0.03), (1.0, 0.0), (2.0, 0.0), (3.0, 0.0)] {
+                let off = offset + beats * p + dt;
+                let g = crate::grid::BeatGrid::constant(bpm, off, 1);
+                let a = analyse_pcm(&pcm, sr, bpm, off);
+                let b = crate::cues::Bars::new(&g, dur, &a);
+                let c = candidates(&a, &b.downbeats, b.origin, dur);
+                assert!(c.len() > 40, "sr {sr} shift {beats}/{dt}: {} candidates", c.len());
+                assert_eq!(c[0].bar - b.origin, 16, "sr {sr} shift {beats}/{dt}: {:?}", &c[..3]);
+                assert!(c[0].score - c.iter().find(|x| x.bar.abs_diff(c[0].bar) >= 4).unwrap().score > 0.25, "margin, sr {sr} shift {beats}/{dt}");
+            }
+        }
     }
 
     #[test]

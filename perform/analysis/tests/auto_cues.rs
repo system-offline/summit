@@ -61,7 +61,14 @@ fn first_analysis_places_auto_cues_and_sections() {
     assert!((load.start_ms / 1000.0 - offset - k * beat).abs() < 0.03, "load {}", load.start_ms);
     let drop = cs.iter().find(|c| c.kind == "hot" && c.name.as_deref() == Some("Drop 1")).expect("drop 1");
     // Drop 1 where the kick and bass enter (bar 16, see cues.rs's synthetic test); the drop after the build is Drop 2
-    assert!(((drop.start_ms / 1000.0 - offset) / bar - 16.0).abs() <= 1.1, "drop at bar {}", (drop.start_ms / 1000.0 - offset) / bar);
+    let segs = core.db.read(|c| library::segments(c, t)).unwrap();
+    let why: Vec<&str> = segs.iter().filter_map(|s| s.label.as_deref()).filter(|l| l.contains("Drop 1 at bar")).collect();
+    let grids = core.db.read(|c| library::grids(c, t)).unwrap();
+    assert!(
+        ((drop.start_ms / 1000.0 - offset) / bar - 16.0).abs() <= 1.1,
+        "drop at bar {} (scorer: {why:?}; no reason = the scorer had no candidates and the fallback placed it; grids {grids:?})",
+        (drop.start_ms / 1000.0 - offset) / bar
+    );
     let d2 = cs.iter().find(|c| c.kind == "hot" && c.name.as_deref() == Some("Drop 2")).expect("drop 2");
     assert!(((d2.start_ms / 1000.0 - offset) / bar - 40.0).abs() <= 1.1, "drop 2 at bar {}", (d2.start_ms / 1000.0 - offset) / bar);
     let segs = core.db.read(|c| library::segments(c, t)).unwrap();
