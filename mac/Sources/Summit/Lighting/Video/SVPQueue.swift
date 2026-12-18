@@ -121,7 +121,7 @@ final class SVPQueue {
         return r
     }
 
-    static func newID() -> String { String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)).lowercased() }
+    nonisolated static func newID() -> String { String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)).lowercased() }
 
     func open() {
         UserDefaults.standard.set("videos", forKey: "light.view")
@@ -351,6 +351,36 @@ final class SVPQueue {
                 progress["snapshot"] = Progress(framesDone: r.totalFrames! * 37 / 100, totalFrames: r.totalFrames!, fps: 11.8)
                 runningID = "snapshot"
             }
+            // App-path checks in an invisible snapshot process (no window on screen), through the same methods the
+            // sheet and the buttons call: `make:<id>` (the sheet's Make with its current choices), `vplay`,
+            // `vcopy`, `vdelete`, `vundo` (on the newest film). Each logs what it did to stderr.
+            else if part.hasPrefix("make:") {
+                snapshotView = "videos"
+                let d = UserDefaults.standard
+                let style = d.string(forKey: "video.style").flatMap(SVPStyle.init(rawValue:)) ?? .showcase
+                let length = d.string(forKey: "video.length").flatMap(SVPLength.init(rawValue:)) ?? .full
+                let quality = d.string(forKey: "video.quality").flatMap(SVPQuality.init(rawValue:)) ?? .p1080_120
+                enqueue(trackID: String(part.dropFirst(5)), style: style, length: length, quality: quality, titles: d.bool(forKey: "video.titles"))
+                log("make \(part.dropFirst(5)) \(style.rawValue) \(length.rawValue) \(quality.rawValue)")
+            }
+            else if let f = films.first {
+                switch part {
+                case "vplay": snapshotView = "videos"; selection = [f.id]; playingID = f.id; log("play \(f.url.lastPathComponent)")
+                case "vcopy":
+                    copyToDownloads([f.id])
+                    log("copied \(f.url.lastPathComponent) to Downloads")
+                case "vdelete":
+                    delete([f.id])
+                    log("deleted \(f.url.lastPathComponent): film there \(FileManager.default.fileExists(atPath: f.url.path)), \(films.count) left")
+                default: break
+                }
+            }
+            if part == "vundo" {
+                app?.toasts.runAction()   // the toast's Undo button
+                log("undo: \(films.count) films, newest \(films.first?.url.lastPathComponent ?? "-")")
+            }
         }
     }
+
+    private func log(_ s: String) { FileHandle.standardError.write("video: \(s)\n".data(using: .utf8)!) }
 }
