@@ -176,6 +176,29 @@ public final class LibraryStore {
         for f in onPayload { f(p) }
     }
 
+    // [cuesgrid] A grid / key edit (Grid & Cue editor): patch the row in place, so the BPM and key columns, the
+    // BPM sort, search and everything keyed on `revision` (browser, shift match) update now, without a reload.
+    /// Returns true when the row changed.
+    @discardableResult
+    public func patchTrack(id: String, bpm: Double?, key: String?) -> Bool {
+        guard let k = byID[id] else { return false }
+        let b = bpm.flatMap { $0 > 0 ? Int($0.rounded()) : nil }
+        guard tracks[k].bpm != b || tracks[k].key != key else { return false }
+        tracks[k].bpm = b
+        tracks[k].key = key
+        let t = tracks[k]
+        let fold = Self.fold
+        if haystack.indices.contains(k) {
+            haystack[k] = Array("\(fold(t.title)) \(fold(t.artist)) \(fold(t.album)) \(t.key.map(fold) ?? "") \(t.bpm.map(String.init) ?? "")".utf8)
+        }
+        if titleN.count == tracks.count {
+            byBPM = byBPM.sorted { (tracks[$0].bpm ?? 999, titleN[$0]) < (tracks[$1].bpm ?? 999, titleN[$1]) }
+        }
+        revision += 1
+        return true
+    }
+    // [/cuesgrid]
+
     // MARK: lookup
 
     public func index(of id: String) -> Int? { byID[id] }

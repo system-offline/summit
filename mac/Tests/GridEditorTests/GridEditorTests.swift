@@ -2,6 +2,7 @@
 // restore grid, key and cues. Runs on a temp database with a synthetic 128 BPM track (no real library).
 import Foundation
 import PerformEngine
+import SummitKit
 import Testing
 @testable import Summit
 
@@ -127,4 +128,85 @@ func makeEditor() throws -> (GridEditorModel, SummitCore, URL) {
     #expect(m.state.grid?.source == "analyzed")
     m.undo()
     #expect(abs((m.bpm ?? 0) - 126) < 0.01)
+}
+
+// [cuesgrid] A grid edit with the track on a deck: the deck's grid (beat phase, BPM) changes in place while it plays,
+// the library row's BPM / key update, and a bound lighting show's clock can follow. No reload.
+@MainActor
+@Test func gridEditsReachTheDeckAndTheLibraryRow() async throws {
+    let (m, core, dir) = try makeEditor()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let path = try #require(m.path)
+    let g0 = try #require(m.state.grid)
+
+    // the library as the app holds it (BPM / key columns read this)
+    let lib = LibraryStore(api: APIClient())
+    lib.apply(LibraryPayload(tracks: [Track(id: m.uid, artist: "Synth", title: "Track", bpm: Int(g0.bpm.rounded()), key: nil)]))
+    PerformModel.shared.library = lib
+    let rev0 = lib.revision
+
+    // the track on deck A, playing, with the library's grids (what PerformModel.load sends)
+    let e = try Engine(.null)
+    let ready = try await e.load(deck: 0, path: path, bpm: g0.bpm)
+    func grids() throws -> JSONValue? {
+        let info = try core.call("app.perform_track", ["id": CoreJSON.string(m.uid)], as: JSONValue.self)
+        if case .object(let o) = info { return o["grids"] }
+        return nil
+    }
+    PerformModel.sendGrids(e, 0, gen: ready.loadGen, try grids())
+    try e.send(.play(deck: 0))
+    try await Task.sleep(for: .milliseconds(300))
+    let a = e.snapshot().deck(0)
+    #expect(a.isPlaying)
+    #expect(abs(a.beatOffset - (g0.firstBeatMs / 1000).truncatingRemainder(dividingBy: 60 / g0.bpm)) < 0.002 || abs(a.beatOffset - g0.firstBeatMs / 1000) < 0.002,
+            "deck on the library grid: \(a.beatOffset) vs \(g0.firstBeatMs)")
+
+    // the edit: nudge +20 ms and set the BPM to 127; the editor posts .summitGridEdited (uid, bpm, key)
+    var posted: [[AnyHashable: Any]] = []
+    let tok = NotificationCenter.default.addObserver(forName: .summitGridEdited, object: nil, queue: nil) { posted.append($0.userInfo ?? [:]) }
+    defer { NotificationCenter.default.removeObserver(tok) }
+    m.nudge(ms: 20)
+    #expect(posted.last?["uid"] as? String == m.uid)
+    // GridEditRefresh (started by the editor) patched the library row: no reload
+    m.setBPM(127)
+    #expect(lib.track(id: m.uid)?.bpm == 127, "library BPM column")
+    #expect(lib.revision > rev0, "browser / shift match key on revision")
+    m.setKey("8A")
+    #expect(lib.track(id: m.uid)?.key == "8A", "library key column")
+
+    // the deck gets the edited grids for the same load (PerformModel.regrid does exactly this per deck)
+    let before = e.snapshot().deck(0)
+    PerformModel.sendGrids(e, 0, gen: before.loadGen, try grids())
+    try await Task.sleep(for: .milliseconds(150))
+    let b = e.snapshot().deck(0)
+    #expect(b.loadGen == ready.loadGen, "no reload")
+    #expect(b.isPlaying, "still playing")
+    #expect(b.position > before.position, "playhead kept going: \(before.position) → \(b.position)")
+    #expect(abs((b.bpm ?? 0) - 127) < 1e-6, "deck BPM \(b.bpm ?? 0)")
+    let g1 = try #require(m.state.grid)
+    #expect(abs(b.beatOffset - (g1.firstBeatMs / 1000).truncatingRemainder(dividingBy: 60 / 127)) < 0.002 || abs(b.beatOffset - g1.firstBeatMs / 1000) < 0.002,
+            "deck on the edited grid: \(b.beatOffset) vs \(g1.firstBeatMs)")
+    #expect(abs(b.beatOffset - a.beatOffset) > 0.005, "beat phase moved: \(a.beatOffset) → \(b.beatOffset)")
+}
+
+@Test func showClockFollowsTheGrid() throws {
+    let show = #"{"version":1,"meta":{"track_id":"t1","title":"a \"bpm\":1 b","bpm":128.0,"beat_offset_ms":250.0,"seed":18446744073709551615,"generator":"x"},"timebase":"beats","tracks":[]}"#
+    let d = Data(show.utf8)
+    let c = try #require(GridEditRefresh.showClock(d))
+    #expect(c.bpm == 128 && c.offsetMs == 250)
+    let out = try #require(GridEditRefresh.retimed(d, bpm: 127.5, offsetMs: 270))
+    let s = String(decoding: out, as: UTF8.self)
+    #expect(s.contains(#""bpm":127.5"#) && s.contains(#""beat_offset_ms":270.0"#))
+    #expect(s.contains(#""title":"a \"bpm\":1 b""#), "strings untouched")
+    #expect(s.contains("18446744073709551615"), "64-bit seed kept exactly")
+    #expect(GridEditRefresh.showClock(Data(#"{"meta":{"bpm":120},"timebase":"ms"}"#.utf8)) == nil, "ms shows follow track time")
+    // beat 0 → the new grid's nearest downbeat, tempo from the grid there
+    var beats: [(time: Double, inBar: Int)] = []
+    for i in 0..<32 {
+        let t: Double = 0.27 + Double(i) * 60.0 / 127.5
+        beats.append((time: t, inBar: i % 4 + 1))
+    }
+    let g = try #require(GridEditRefresh.nearestDownbeat(beats, to: 0.25))
+    #expect(abs(g.time - 0.27) < 1e-9 && abs(g.bpm - 127.5) < 1e-6)
+    #expect(GridEditRefresh.showFileName("a/b c") == "a_b_c.json")
 }

@@ -36,7 +36,7 @@ let package = Package(
         // Map agent: pure map logic (colours, names, labels, camera, picking, lasso) in the app target.
         .testTarget(name: "MapTests", dependencies: ["Summit"], path: "Tests/MapTests", swiftSettings: v5),
         // Grid editor agent: the grid & cue editor's model on a temp core database.
-        .testTarget(name: "GridEditorTests", dependencies: ["Summit", "PerformEngine"], path: "Tests/GridEditorTests", swiftSettings: v5),
+        .testTarget(name: "GridEditorTests", dependencies: ["Summit", "PerformEngine", "SummitKit"], path: "Tests/GridEditorTests", swiftSettings: v5),
         .testTarget(name: "SummitCoreKitTests", dependencies: ["SummitCoreKit"], path: "Tests/SummitCoreKitTests",
                     swiftSettings: v5),
         .testTarget(name: "SummitKitTests", dependencies: ["SummitKit"], path: "Tests/SummitKitTests",
