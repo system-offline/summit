@@ -200,9 +200,9 @@ macro_rules! scheme {
     };
 }
 
-/// The library (26 schemes). Order = the picker's order: focus monochromes, contrast pairs,
+/// The library (28 schemes; each maps to a reference-board archetype: [`archetype`]). Order = the picker's order: focus monochromes, contrast pairs,
 /// gradients, whites, then party schemes.
-pub const LIBRARY: [Scheme; 26] = [
+pub const LIBRARY: [Scheme; 28] = [
     // ---- focus: one saturated hue, all variation in intensity
     scheme!("sodium", "Single-source sodium", "ナトリウム単色",
         "One intense orange from the wedges' amber die, like a sodium street lamp; white only as a rare punch. Focus, warmth, grit.",
@@ -245,7 +245,20 @@ pub const LIBRARY: [Scheme; 26] = [
         "部屋全体を一様な柔らかい色に。パターンなし、気づかないほどゆっくり変わる。タレルの空間。",
         Monochrome, [LAVENDER, ROSE, PURPLE, LAVENDER], strobe_base: true, hues: 1, sat: 0.5, temp: 0.4,
         energy: (0.0, 0.45), valence: 0.0, tension: 0.2, styles: &[("chill", 0.7), ("restraint", 0.6)],
-        genres: &["ambient", "drone", "beatless", "neo classical", "downtempo"]),
+        genres: &["ambient", "drone", "beatless", "neo classical", "downtempo"], explicit: true),
+    // [schemes] reference-board archetypes (data/lighting-refs/REFERENCES.md): Analogous Fire, Deep Cool
+    scheme!("fire", "Analogous fire", "アナログの炎",
+        "Red with orange from the amber die: the warm club peak (Printworks' amber fan, Peggy Gou, Skrillex's Mothership). Two neighbours, never a clash.",
+        "赤と、アンバーで出すオレンジ。クラブの暖かいピーク（Printworks、Peggy Gou、Skrillex）。隣り合う二色で、ぶつからない。",
+        Analogous, [RED, SODIUM, DEEP_RED, WHITE], strobe_base: false, hues: 2, sat: 1.0, temp: -1.0,
+        energy: (0.4, 1.0), valence: 0.0, tension: 0.7, styles: &[("club", 0.8), ("big_room", 0.8), ("party", 0.7), ("restraint", 0.5)],
+        genres: &["house", "tech house", "techno", "dubstep", "bass", "garage"]),
+    scheme!("deep_cool", "Deep cool", "ディープクール",
+        "Deep blue with UV: the cool counterpart to fire, for long grooves and breakdowns (Four Tet at Ally Pally, Daft Punk). Two neighbours.",
+        "深い青と UV。炎の対になる寒色で、長いグルーヴやブレイクダウンに（Four Tet、Daft Punk）。隣り合う二色。",
+        Analogous, [DEEP_BLUE, UV, CONGO, COOL_WHITE], strobe_base: false, hues: 2, sat: 1.0, temp: 1.0,
+        energy: (0.0, 0.9), valence: -0.3, tension: 0.4, styles: &[("club", 0.8), ("chill", 0.8), ("restraint", 0.6), ("big_room", 0.5)],
+        genres: &["techno", "deep", "progressive", "trance", "dnb", "ambient", "electronica"]),
     // ---- contrast pairs
     scheme!("ice_fire", "Ice & fire", "氷と炎",
         "Sodium orange against ice cyan, the complementary pair that never looks muddy if it never fades between them.",
@@ -313,7 +326,7 @@ pub const LIBRARY: [Scheme; 26] = [
         "ラベンダー、ピーチ、ミントの淡い色がゆっくり漂う。昼間、アンビエント、ビートレス。ストロボなし。",
         Pastel, [LAVENDER, PEACH, MINT, WHITE], strobe_base: true, hues: 3, sat: 0.4, temp: 0.0,
         energy: (0.0, 0.5), valence: 0.5, tension: 0.0, styles: &[("chill", 0.8)],
-        genres: &["ambient", "chill", "downtempo", "lofi", "balearic", "beatless"]),
+        genres: &["ambient", "chill", "downtempo", "lofi", "balearic", "beatless"], explicit: true),
     // ---- whites
     scheme!("earned", "Earned colour", "獲得する色",
         "Whites only (2700–6500 K) until the biggest drop, then one colour (crimson) lands like a punch. Ed Warren, Justice.",
@@ -372,6 +385,73 @@ pub fn by_id(id: &str) -> Option<&'static Scheme> {
 
 pub fn swatch_of(target: Color) -> Option<&'static Swatch> {
     sw::ALL.iter().find(|s| s.target == target)
+}
+
+/// The reference board's palette archetypes (data/lighting-refs/REFERENCES.md › "Palette
+/// archetypes"): id, name, name (ja), and how the planner may use them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Archetype {
+    /// One saturated hue, the room dark (26 % of pro frames): the default.
+    MonochromeFlood,
+    /// White beams / strobes only (17 %).
+    WhiteArchitecture,
+    /// One hue + white punctuation (10 %).
+    HueWhiteKey,
+    /// Red + orange/amber: the warm peak.
+    AnalogousFire,
+    /// Blue + UV / cyan: the cool counterpart.
+    DeepCool,
+    /// Red against cyan/blue: peaks only (≤ 10 % of looks).
+    SignatureContrast,
+    /// Near dark, one warm point.
+    SingleSource,
+    /// 3+ hues: rare, one or two moments a set.
+    FullSpectrum,
+}
+
+impl Archetype {
+    pub fn id(self) -> &'static str {
+        match self {
+            Archetype::MonochromeFlood => "monochrome_flood",
+            Archetype::WhiteArchitecture => "white_architecture",
+            Archetype::HueWhiteKey => "hue_white_key",
+            Archetype::AnalogousFire => "analogous_fire",
+            Archetype::DeepCool => "deep_cool",
+            Archetype::SignatureContrast => "signature_contrast",
+            Archetype::SingleSource => "single_source",
+            Archetype::FullSpectrum => "full_spectrum",
+        }
+    }
+    pub fn name(self) -> (&'static str, &'static str) {
+        match self {
+            Archetype::MonochromeFlood => ("Monochrome flood", "単色の洪水"),
+            Archetype::WhiteArchitecture => ("White architecture", "白の建築"),
+            Archetype::HueWhiteKey => ("Hue + white key", "色と白のキー"),
+            Archetype::AnalogousFire => ("Analogous fire", "アナログの炎"),
+            Archetype::DeepCool => ("Deep cool", "ディープクール"),
+            Archetype::SignatureContrast => ("Signature contrast (peaks only)", "シグネチャー対比（ピークのみ）"),
+            Archetype::SingleSource => ("Single source / near dark", "単一光源・暗がり"),
+            Archetype::FullSpectrum => ("Full spectrum (rare)", "フルスペクトル（まれ）"),
+        }
+    }
+    /// Only at drops (the deliberate exception): contrast pairs and full spectrum.
+    pub fn peaks_only(self) -> bool {
+        matches!(self, Archetype::SignatureContrast | Archetype::FullSpectrum)
+    }
+}
+
+/// Which archetype a library scheme realises.
+pub fn archetype(s: &Scheme) -> Archetype {
+    match s.id {
+        "blood_red" | "congo" | "mono_teal" | "mono_magenta" | "sodium" | "ganzfeld" => Archetype::MonochromeFlood,
+        "noir" | "daylight_steel" | "earned" => Archetype::WhiteArchitecture,
+        "techno_rw" | "uv_punch" | "gold_white" => Archetype::HueWhiteKey,
+        "fire" | "crimson_gold" | "sunset" => Archetype::AnalogousFire,
+        "deep_cool" | "deep_ocean" | "rose_violet" => Archetype::DeepCool,
+        "ember" | "tungsten" | "pastel_drift" => Archetype::SingleSource,
+        "festival" | "acid_uv" => Archetype::FullSpectrum,
+        _ => Archetype::SignatureContrast, // ice_fire, red_blue, magenta_cyan, split_amber_teal, purple_amber
+    }
 }
 
 // ------------------------------------------------------------------ parameters
@@ -569,6 +649,7 @@ pub fn catalog() -> serde_json::Value {
                 "id": s.id, "name": s.name, "name_ja": s.name_ja, "summary": s.summary, "summary_ja": s.summary_ja,
                 "kind": s.kind.name(), "hues": s.hues, "temperature": s.temperature, "saturation": s.saturation,
                 "explicit_only": s.explicit_only,
+                "archetype": archetype(s).id(), "archetype_name": archetype(s).name().0, "archetype_name_ja": archetype(s).name().1,
                 "base": swj(&s.base), "contrast": swj(&s.contrast), "accent": swj(&s.accent), "punct": swj(&s.punct),
                 "affinity": aff,
             })

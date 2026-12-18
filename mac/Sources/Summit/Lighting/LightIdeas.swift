@@ -15,7 +15,21 @@ struct LightIdeas: Codable, Equatable, Sendable {
     var without: [String] = []
     var with: [String] = []
     var recent: [String] = []
+    /// [schemes] Schemes the set's previous tracks used (the planner varies hue and warmth over a set).
+    var recent_schemes: [String] = []
     var isAuto: Bool { mode == "auto" }
+
+    init() {}
+    /// Tolerant: fields added later take their defaults.
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "auto"
+        boldness = try c.decodeIfPresent(Double.self, forKey: .boldness) ?? 0.5
+        without = try c.decodeIfPresent([String].self, forKey: .without) ?? []
+        with = try c.decodeIfPresent([String].self, forKey: .with) ?? []
+        recent = try c.decodeIfPresent([String].self, forKey: .recent) ?? []
+        recent_schemes = try c.decodeIfPresent([String].self, forKey: .recent_schemes) ?? []
+    }
 }
 
 /// `show.ideas` (ideas/mod.rs `IdeasReport`).
@@ -29,6 +43,14 @@ struct LightIdeasReport: Decodable, Sendable, Equatable {
     var picked: [Pick] = []
     var offer: [Pick] = []
     var notes: [String] = []
+
+    /// The scheme ids a saved show uses (set memory for the next track).
+    nonisolated static func schemes(_ id: String) -> [String] {
+        struct Span: Decodable { var scheme: String }
+        struct Doc: Decodable { var schemes: [Span]? }
+        guard let d = try? Data(contentsOf: LightModel.showsDir.appendingPathComponent("\(id).json")) else { return [] }
+        return (try? JSONDecoder().decode(Doc.self, from: d))?.schemes?.map(\.scheme) ?? []
+    }
 
     /// The `ideas` part of a saved show (nil: generated before ideas, or manual).
     nonisolated static func load(_ id: String) -> LightIdeasReport? {

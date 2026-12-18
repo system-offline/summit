@@ -50,11 +50,15 @@ pub struct IdeaParams {
     /// Ideas the tracks before this one in the set used (repeats score lower).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recent: Vec<String>,
+    /// Colour schemes the tracks before this one in the set used (the scheme planner varies them:
+    /// 3–4 hue families per set). Read in manual mode too.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent_schemes: Vec<String>,
 }
 
 impl Default for IdeaParams {
     fn default() -> Self {
-        IdeaParams { mode: "manual".into(), boldness: 0.5, without: vec![], with: vec![], recent: vec![] }
+        IdeaParams { mode: "manual".into(), boldness: 0.5, without: vec![], with: vec![], recent: vec![], recent_schemes: vec![] }
     }
 }
 
@@ -131,6 +135,11 @@ fn style_prior(style: &str, id: &str) -> f32 {
         "restraint" => (&["earned_colour", "slow_sheet", "unfurl", "compression", "zoetrope", "single_source", "freeze", "leitmotif", "listening_dark", "pianissimo", "ganzfeld", "emotional_temperature"], &["data_scroll", "pixel_patterns"]),
         _ => (&["physics_body", "data_scroll", "timbre_light", "pianissimo", "compression", "freeze", "unfurl", "leitmotif", "emotional_temperature", "pixel_patterns"], &[]),
     };
+    // white-until-the-drop is a restraint signature; elsewhere it makes the rig too white (the
+    // reference board: white ≈ 10 % of the light)
+    if id == "earned_colour" && style != "restraint" && !dislike.contains(&id) {
+        return -0.15;
+    }
     if like.contains(&id) {
         0.12
     } else if dislike.contains(&id) {

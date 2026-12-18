@@ -396,15 +396,19 @@ impl<'a> Ctx<'a> {
     #[allow(clippy::too_many_arguments)]
     fn look(&mut self, kind: LookKind, s: f64, e: f64, pal: [Color; 3], level: f32, sec_level: f32, beat_pulse: bool) {
         let [m, k, x] = pal;
+        // [schemes] black in a slot = that part of the rig stays dark (one hue at once, half the rig
+        // dark: the reference board's default look); nothing fades to or sparkles in black
+        let dark = k == Color::BLACK;
+        let x = if x == Color::BLACK && kind == LookKind::Sparkle { m } else { x };
         let mv = self.p.movement.clamp(0.0, 1.0);
         match kind {
             LookKind::Wash => {
                 let mut w = cue(s, e, m, level);
-                w.color_to = Some(k);
+                w.color_to = if dark { None } else { Some(k) };
                 w.fade_in = (e - s).min(2.0) * 0.5;
                 self.wedges.push(w);
                 let mut b = cue(s, e, k, sec_level);
-                b.color_to = Some(m);
+                b.color_to = if dark { None } else { Some(m) };
                 self.bars.push(b);
             }
             LookKind::BeatChase => {
@@ -485,10 +489,11 @@ impl<'a> Ctx<'a> {
                 c.end = fs;
             }
         }
-        let mut w = cue(fs, e, pal[2], level);
+        let fc = if pal[2] == Color::BLACK { pal[0] } else { pal[2] }; // [schemes] never a black fill
+        let mut w = cue(fs, e, fc, level);
         w.effect = Some(Effect::Run { step_beats: self.speed(0.25), direction: Direction::Forward, tail: 2.0, floor: 0.0 });
         self.wedges.push(w);
-        self.bars.push(cue(fs, e, pal[2], 0.0));
+        self.bars.push(cue(fs, e, fc, 0.0));
         true
     }
 }
@@ -848,7 +853,9 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     strobe: strobe * (0.5 + 0.5 * drama),
                     movement: p.movement.clamp(0.0, 1.0),
                     tension: drama > 0.85 && sec.energy < 0.5,
-                    desaturate: 0.4 + 0.6 * drama,
+                    // [schemes] with a scheme the build peaks in its own hue (white is punctuation,
+                    // ≈ 10 % of the light on the reference board), not a wash to white
+                    desaturate: if splan.is_some() { 0.15 + 0.2 * drama } else { 0.4 + 0.6 * drama },
                     // the black hold and the drop hit are their own accent cues
                     release: crate::build::BuildRelease::Straight,
                     fog: false,
@@ -890,7 +897,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     strobe: strobe * (0.3 + 0.4 * drama),
                     movement: p.movement.clamp(0.0, 1.0),
                     tension: false,
-                    desaturate: 0.3 + 0.5 * drama,
+                    desaturate: if splan.is_some() { 0.1 + 0.2 * drama } else { 0.3 + 0.5 * drama }, // [schemes]
                     release: crate::build::BuildRelease::Straight,
                     fog: false,
                     colors: vec![palc[0], palc[1]],
@@ -1022,7 +1029,8 @@ fn colour_name(c: Color) -> &'static str {
 }
 
 fn colour_names(p: &[Color; 3]) -> String {
-    format!("{} / {} / {}", colour_name(p[0]), colour_name(p[1]), colour_name(p[2]))
+    // [schemes] black = the dark half of the rig (the scheme planner's one-hue looks)
+    p.iter().map(|&c| if c == Color::BLACK { "dark" } else { colour_name(c) }).collect::<Vec<_>>().join(" / ")
 }
 
 // ------------------------------------------------------------------ autoloops

@@ -144,7 +144,7 @@ The colours that matter for accuracy, and how the wedges make them:
 Slot 3 (the bars in chases, phrase-end fills) is the accent, not white. White stays punctuation. This came from
 the reference stats: white is about 14 % of lit pixels, not a role in every look.
 
-### The library (26)
+### The library (28)
 
 | id | name | kind | base · contrast · accent · punct | suits |
 |---|---|---|---|---|
@@ -174,6 +174,45 @@ the reference stats: white is about 14 % of lit pixels, not a role in every look
 | `gold_white` | Gold & white | analogous | gold · amber · orange · white | anthems, trance |
 | `crimson_gold` | Crimson & gold | analogous | crimson · gold · sodium · white | afro, latin |
 | `purple_amber` | Purple & amber | complementary | purple · amber · congo · warm white | house, garage |
+| `fire` | Analogous fire | analogous | red · sodium orange · deep red · white | the warm club peak (Printworks, Peggy Gou) |
+| `deep_cool` | Deep cool | analogous | deep blue · UV · congo · cool white | the cool counterpart: long grooves, breakdowns (Four Tet, Daft Punk) |
+
+`pastel_drift` and `ganzfeld` are explicit-only now. The reference board has no pastels ("full or nothing").
+
+### Archetypes and the reference-board retune (`schemes::archetype`, `plan.rs`)
+
+The targets come from `data/lighting-refs/REFERENCES.md` › "Targets for Summit". Every scheme maps to one of its
+8 archetypes:
+
+| archetype | schemes | how the planner uses it |
+|---|---|---|
+| Monochrome flood | blood red, congo, mono teal, mono magenta, sodium, (ganzfeld) | default |
+| White architecture | noir, daylight steel, (earned) | × 0.95 |
+| Hue + white key | techno red/white, UV punch, gold & white | default; white on every other drop phrase |
+| Analogous fire | **fire**, crimson & gold, sunset | default (warm) |
+| Deep cool | **deep cool**, deep ocean, rose & violet | default (cool) |
+| Signature contrast | ice & fire, red & blue, magenta/cyan, amber/teal, purple/amber | × 0.7 off the drops, × 0.9 on them: in practice a drop scheme |
+| Single source / near dark | ember, tungsten, (pastel drift) | × 0.85 above energy 0.4 |
+| Full spectrum | festival, acid UV | × 0.5 off the drops, × 0.8 on them: rare |
+
+**Palettes with the retune.** When a scheme is active (Auto or named), the generator follows these palettes:
+
+- **One hue at once, with half the rig dark.** Slot 2 of every non-peak palette is black. The chases alternate
+  base and dark, Alternate swaps them, and the bars stay off in washes and pulses. Washes don't fade into black,
+  sparkles never use black, and a phrase-end fill never runs black.
+- **Drops:** a neighbour (≤ 60°) or white on alternating phrases. Contrast and full-spectrum schemes show their
+  opposite pair only on every other drop phrase, about 15 % of a track at most.
+- **Builds** peak in the scheme's own hue: the wash to white is 0.15–0.35 instead of 0.4–1.0.
+- **Choosing:**
+  - red- and blue-based schemes get +0.03;
+  - the drop scheme prefers one that shares a hue family with home (+0.04, else −0.02), aiming at 2 families
+    per track.
+- **Set memory** (`ideas.recent_schemes`, filled by the app's batch generation and by `blocks_eval`):
+  - each use of a scheme by the previous three tracks costs −0.05;
+  - a warm streak penalises warm schemes, and a cool streak cool ones (−0.12 × mean temperature × the scheme's
+    temperature). The aim is 30–50 % warm over a set.
+- The live Scheme override keeps black black. Ganzfeld's drift cues stay plain RGB, so the field looks the same on
+  wedges and bars.
 
 ---
 
@@ -352,6 +391,111 @@ sodium, blood red, congo, UV punch, ice & fire, sunset, techno red/white and pas
 
 The first pass had near-white bars, because pixel palettes included white. White is now replaced in pixel palettes.
 Blood red's crimson accent read magenta because of its UV and blue, so the UV is now taken out.
+
+**Reference-board retune** (`blocks_eval`, 60 tracks played as one set in file order, with Auto ideas and set
+memory). The number for each style is the median per track; warm share is the mean over the set:
+
+| | dark fixtures (≤ 10 %) | at moderate energy | white share of light | moments with ≤ 1 hue | opposite hues together | warm share (set) |
+|---|---|---|---|---|---|---|
+| **target** (REFERENCES.md) | ≈ 0.50 | ≈ 0.45 | ≈ 0.10 | 0.54 | ≤ 0.10 (drops only) | 0.30–0.50 |
+| club before → after | 0.39 → **0.53** | 0.32 → **0.54** | 0.14 → 0.19 | 0.56 → 0.80 | 0.13 → **0.00** | 0.56 → 0.57 |
+| chill | 0.50 → 0.61 | 0.35 → 0.57 | 0.06 → 0.17 | 0.59 → 0.84 | 0.25 → **0.00** | 0.52 → 0.51 |
+| party | 0.37 → **0.51** | 0.29 → **0.50** | 0.09 → 0.15 | 0.25 → **0.70** | 0.19 → **0.00** | 0.36 → **0.45** |
+| big room | 0.31 → **0.49** | 0.26 → **0.49** | 0.16 → 0.21 | 0.58 → 0.80 | 0.39 → **0.00** | 0.72 → 0.65 |
+| restraint | 0.40 → 0.55 | 0.45 → 0.60 | 0.12 → 0.21 | 0.86 → 0.99 | 0.00 | 0.76 → 0.61 |
+
+"Before" is Auto schemes before the retune. Scheme counts per style, after the retune:
+
+- **club:** techno red/white 15, deep cool 14, UV punch 14, mono magenta 10, fire 9, blood red 6, crimson & gold 6.
+  Contrast pairs only as drop schemes: red/blue 5, purple/amber 4.
+- **big room:** UV punch 19, fire 17, deep cool 10, techno 9, ice & fire 9 (all on drops).
+  It was ice & fire on 40 of 60 tracks.
+
+**Still off target:**
+
+- **White is about 0.2 of the light, against ≈ 0.1.** The strobes, the hue + white schemes' white phrases and
+  the blocks' kelvin whites (Slow Sheet, Unfurl, Timbre Light) make it up.
+- **Hue families per track: 3–4 at the 1 % threshold, against 2.** Warm whites at 2400–2700 K count as orange, and
+  the accent shades count as neighbours.
+- **Hue families over a 12-track set: 5–7, against 3–4.**
+- **Warm share over a set: 0.45–0.65, against 0.30–0.50.** The blocks' warm whites count as warm, so
+  club and big room still lean warm.
+
+Generation time stays under 5 ms. With the release train building on the same machine, the median was 0.3–0.9 ms
+and the max 4.0 ms (party).
+
+The next step is strobes in the scheme colour for floods, which the reference board allows at peaks.
+
+---
+
+## 8. Ideas: Auto building blocks (`src/ideas/`)
+
+The Generate sheet had a checkbox and a submenu for every block. Now the generator decides, per track, from the
+music.
+
+- **Fit.** Each idea (blocks 11–20 except House and Accretion, the 10 batch-2 blocks and pixel patterns) declares:
+  - a precondition: the passage it needs exists, using the same tests the block's pass uses;
+  - a fit score with a reason that names the place ("exposed lead after the first peak at 2:14");
+  - an intensity (0 subtle … 1 bold);
+  - the effect it shows, for the scheme × effect affinity.
+
+  Contrast and Afterimage stay opt-in: "+" offers them, but Auto never picks them.
+- **Dramatic budget.** The budget is 2 + round(2 × Boldness) signature ideas per track. An idea whose intensity is
+  above 0.35 + 0.65 × Boldness loses score, so "subtle" never picks Listening Dark or Zoetrope. Foundations
+  (Leitmotif, Emotional Temperature, pixel patterns) don't count against the budget. Signatures are chosen first,
+  then the foundations around them.
+- **Compatibility** (`ideas/compat.rs`, 26 rows with reasons, EN/JA):
+  - **pairs** add +0.08 and the "pairs with …" text. Examples: Listening Dark + Pianissimo, Earned Colour +
+    Unfurl, Compression + Zoetrope.
+  - **conflicts** are never picked together. Examples: Physics Body vs Data Scroll (two motion languages on the
+    same wedges), Afterimage vs Timbre Light / Compression / Earned Colour (it needs 20 s of still colour),
+    Contrast vs Ganzfeld.
+  - **redundancies** are left out. Examples: Slow Sheet / Single Source / Ganzfeld all take the quiet parts,
+    and Emotional Temperature before an earn point has nothing to tint.
+- **Scoring also uses:**
+  - the style prior;
+  - the scheme affinity, ±0.15 × (affinity − 0.5), adding "suits ‹scheme›" when ≥ 0.75;
+  - set variety: −0.15 for each previous-track use, through `ideas.recent`, which the app fills during batch
+    generation;
+  - a seeded ±0.02.
+- **Why.** After generation, each pick is checked against its lane: picks that found no place are dropped with a
+  note. The why names the first place it fired, for example: "Pianissimo Drop: two drops of similar size (0:46
+  and 2:17): the first at 0:46 plays at 12 %, the second hits full". `show.ideas` holds the picks, what "+" may
+  add (ideas that fit and conflict with no pick) and the notes on what was left out.
+- **Modes and parity.**
+  - `ideas.mode` is "manual" by default in Rust. A params JSON without `ideas` keeps its exact show (tested).
+  - The app sends "auto".
+  - Settings saved before ideas that had blocks set by hand restore as manual.
+  - Touching a block under Advanced switches to manual, and "Let Auto choose" switches back.
+
+**Generate sheet:**
+
+- the top level is Style, Palette, Scheme, **Ideas** (chips; click one to drop it, "+" adds a compatible one,
+  the why is on hover), **Boldness**, Intensity, Strobe and Movement;
+- everything else (colour variety, chase, builds, pixels, every block by hand) sits under one **Advanced**
+  disclosure, collapsed by default and remembered;
+- the timeline's why line lists the track's ideas, with their whys on hover.
+
+**Evidence:**
+
+- `ideas_eval <analyses> <style> <boldness> <n>` runs the user's tracks as one set, with set memory, at club and
+  Boldness 0.5:
+  - 24 tracks gave 21 distinct signature sets, never the same set twice in a row;
+  - the median was 3 signatures per track;
+  - generation took a median of 0.6 ms and at most 2.6 ms.
+- Usage over the 24 tracks: pixel patterns 23, leitmotif 20, emotional temperature 16, compression 12, unfurl 10,
+  timbre light 9, earned colour 8, physics body 8, pianissimo 8, data scroll 5, freeze 4, note lights 3,
+  slow sheet 1.
+- Listening Dark never fits this corpus: its analyses predate `lead_beats`, and the block's own test needs it.
+- `tests/ideas.rs`:
+  - parity for manual and old JSON;
+  - picks fit, fire, explain themselves, and neither conflict nor repeat;
+  - "+" offers only compatible ideas;
+  - Boldness scales the budget;
+  - dropping and adding ideas;
+  - the next track gets different signatures;
+  - the catalog;
+  - generation time.
 
 ---
 

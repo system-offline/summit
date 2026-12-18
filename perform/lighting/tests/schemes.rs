@@ -270,7 +270,8 @@ fn live_scheme_override_recolours_and_keeps_intensity() {
     let mut lit = 0;
     for &i in &wedges {
         assert!((r0.looks[i].intensity - r1.looks[i].intensity).abs() < 1e-3, "intensity kept");
-        if r1.looks[i].intensity > 0.05 {
+        // lit = level and a colour (the dark half of a one-hue look is black at full level)
+        if r1.looks[i].intensity > 0.05 && r1.looks[i].color.iter().cloned().fold(0.0f32, f32::max) > 1.0 {
             let red = by_id("blood_red").unwrap();
             let c = r1.looks[i].color;
             assert!(c[1] < 1.0 && c[4] < 1.0, "blood red: no green, no amber ({c:?})");
@@ -297,5 +298,5 @@ fn generation_stays_fast() {
     let ms = t0.elapsed().as_secs_f64() * 1e3 / 5.0;
     eprintln!("club with auto scheme: {ms:.2} ms per show (debug build)");
     assert!(ms < 60.0, "{ms} ms (debug); release target < 5 ms");
-    assert_eq!(LIBRARY.len(), 26);
+    assert_eq!(LIBRARY.len(), 28);
 }
