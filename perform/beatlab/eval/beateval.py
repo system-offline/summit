@@ -30,7 +30,8 @@ def stage_prep(truths, force=False):
     if not os.path.exists(BLPREP) or any(os.path.getmtime(p) > os.path.getmtime(BLPREP) for p in glob.glob(os.path.join(HERE, "rs", "src", "*.rs"))):
         log("[prep] building blprep")
         env = dict(os.environ, PATH=os.path.expanduser("~/.cargo/bin") + ":" + os.environ["PATH"])
-        subprocess.run(["cargo", "build", "--release", "-q"], cwd=os.path.join(HERE, "rs"), check=True, env=env)
+        heavy = os.path.expanduser("~/summit-wt/.bin/heavy")  # the machine-wide limiter for builds (AGENT_RULES › Resources)
+        subprocess.run(([heavy] if os.path.exists(heavy) else []) + ["cargo", "build", "--release", "-q"], cwd=os.path.join(HERE, "rs"), check=True, env=env)
     os.makedirs(C.CACHE, exist_ok=True)
     lst = os.path.join(C.CACHE, "list.tsv")
     missing = []
@@ -42,7 +43,7 @@ def stage_prep(truths, force=False):
                 missing.append(t.id)
     if missing:
         log(f"[prep] no audio for: {', '.join(missing)}")
-    r = subprocess.run([BLPREP, "prep", lst, C.CACHE] + (["--force"] if force else []))
+    r = subprocess.run([BLPREP, "prep", lst, C.CACHE, "--threads", "4"] + (["--force"] if force else []))
     if r.returncode:
         log("[prep] some tracks failed to decode")
     for tid in list(truths):
@@ -75,16 +76,42 @@ def rb_beats(tempos, dur):
         i0 = -int(start / p) if k == 0 else 0  # extend the first marker back to 0
         n = int(np.floor((end - start) / p - 1e-6)) + 1
         for i in range(i0, max(n, 1)):
+            if i > 0 and start + i * p > end - 0.25 * p:  # the next marker is this beat
+                break
             beats.append(start + i * p)
             inbar.append((bib - 1 + i) % bpb + 1)
     return beats, inbar
 
 
+def mp3_lame_trim(path):
+    """Samples a gapless decoder (symphonia, CoreAudio) trims from the start of this MP3: 529 + the
+    LAME/Lavc encoder delay when the first frame carries a Xing/Info tag with that extension, else 0.
+    The file is only read."""
+    with open(path, "rb") as f:
+        data = f.read(400000)
+    pos = 0
+    if data[:3] == b"ID3":
+        z = data[6:10]
+        pos = 10 + ((z[0] << 21) | (z[1] << 14) | (z[2] << 7) | z[3]) + (10 if data[5] & 0x10 else 0)
+    while pos < len(data) - 4 and not (data[pos] == 0xFF and (data[pos + 1] & 0xE0) == 0xE0):
+        pos += 1
+    fr = data[pos:pos + 2000]
+    if not any(0 <= fr.find(t) < 60 for t in (b"Xing", b"Info")):
+        return 0
+    i = max(fr.find(b"LAME"), fr.find(b"Lavc"))
+    if i <= 0:
+        return 0
+    d = fr[i + 21:i + 24]
+    return 529 + ((d[0] << 4) | (d[1] >> 4))
+
+
 def stage_rekordbox(truths):
-    """rekordbox_raw: the XML grid as is. rekordbox: the same with rekordbox's MP3 decoder offset
-    removed (rekordbox's MP3 timeline sits 0, 1 or 2 MP3 frames (1152 samples) after symphonia's,
-    per file; we take the whole number of frames nearest the grid's median error against truth, so
-    only rekordbox's error *within* a frame is scored. Other formats: no correction)."""
+    """rekordbox_raw: the XML grid as is (rekordbox's own timeline). rekordbox: the same moved onto
+    the summit_codec timeline. For MP3, Pioneer's timeline is the untrimmed decode, often plus one
+    MPEG frame (perform/export/EXPORT.md): rekordbox time = ours + (trim + k·1152)/sr, with trim read
+    from the file's LAME tag and k ∈ {0, 1, 2} not predictable from headers, so k is the value that
+    best explains the grid's median error against truth. Only rekordbox's error within a frame is
+    therefore scored on MP3s. Other formats: no correction."""
     if not os.path.exists(RB_XML):
         return
     idx = rekordbox_index()
@@ -100,12 +127,14 @@ def stage_rekordbox(truths):
         beats = np.array(beats)
         base = dict(id=t.id, sample_rate=info["sample_rate"], beat_in_bar=inbar, markers=len(e["tempos"]), dynamic=len(e["tempos"]) > 1, bpm=e["bpm"])
         json.dump(dict(base, algo="rekordbox_raw", beats=beats.tolist()), open(os.path.join(C.PRED, "rekordbox_raw", t.id + ".json"), "w"))
-        off = 0.0
+        off, extra = 0.0, {}
         if info["codec"] == "mp3":
-            err = beats[M.nearest(beats, t.ref)] - t.ref
-            frame = 1152.0 / info["sample_rate"]
-            off = float(np.clip(np.round(np.median(err) / frame), 0, 2) * frame)
-        json.dump(dict(base, algo="rekordbox", beats=(beats - off).tolist(), offset_removed_ms=off * 1000), open(os.path.join(C.PRED, "rekordbox", t.id + ".json"), "w"))
+            trim = mp3_lame_trim(t.audio)
+            err = np.median(beats[M.nearest(beats, t.refv)] - t.refv) * info["sample_rate"]
+            k = min((0, 1, 2), key=lambda k: abs(err - (trim + 1152 * k)))
+            off = (trim + 1152 * k) / info["sample_rate"]
+            extra = dict(mp3_trim=trim, mp3_extra_frames=k)
+        json.dump(dict(base, algo="rekordbox", beats=(beats - off).tolist(), offset_removed_ms=off * 1000, **extra), open(os.path.join(C.PRED, "rekordbox", t.id + ".json"), "w"))
         n += 1
     log(f"[rekordbox] {n} tracks found in rekordbox.xml")
 
@@ -139,7 +168,7 @@ def stage_candidates(truths, only_algos):
             r = subprocess.run(cmd, cwd=C.LAB, capture_output=True, text=True)
             if r.returncode:
                 log(f"[{name}] FAILED {' '.join(cmd[-2:])}: {r.stderr.strip()[-300:]}")
-        with ThreadPoolExecutor(spec.get("jobs", max(1, (os.cpu_count() or 4) - 2))) as ex:
+        with ThreadPoolExecutor(min(4, spec.get("jobs", 4))) as ex:
             list(ex.map(run, jobs))
         log(f"[{name}] {len(jobs)} tracks in {time.time() - t0:.1f}s")
 
@@ -148,12 +177,13 @@ def stage_candidates(truths, only_algos):
 
 def oracle_pred(name, T):
     if name == "oracle_onset":
-        b = T.ref
+        b = T.full
     elif name == "oracle_pulse":
         b = T.pulse
     else:  # the best possible single-tempo grid (least squares on every truth beat)
         k = np.arange(len(T.pulse))
-        a, c = np.polyfit(k, T.ref, 1)
+        ok = ~np.isnan(T.ref)
+        a, c = np.polyfit(k[ok], T.ref[ok], 1)
         b = c + a * k
     return C.Pred({"beats": b.tolist(), "beat_in_bar": T.bar_pos.tolist() if (T.bar_pos > 0).all() else None})
 
@@ -349,7 +379,7 @@ def report(truths, res, sync, pairs, elapsed):
                 bad.append(f"`{tid}` ({', '.join(why)})")
         L.append(f"- **{a}**: " + ("; ".join(bad) if bad else "none") + "\n")
     L.append("\n## Tracks\n")
-    L.append(table(["id", "group", "bpm", "beats", "trusted onsets", "what"], [[t.id, t.group, f"{t.bpm:.2f}", str(len(t.pulse)), str(int((~np.isnan(t.onset)).sum())), (t.title if t.kind == "real" else "") + " " + t.note.replace("\n", " ").replace("|", "/")[:160]] for t in sorted(truths.values(), key=lambda t: (t.group, t.id))]))
+    L.append(table(["id", "group", "bpm", "beats", "trusted onsets", "what"], [[t.id, t.group, f"{t.bpm:.2f}", str(len(t.pulse)), f"{int((~np.isnan(t.onset)).sum())} ({t.ref_is})", (t.title if t.kind == "real" else "") + " " + t.note.replace("\n", " ").replace("|", "/")[:160]] for t in sorted(truths.values(), key=lambda t: (t.group, t.id))]))
     open(os.path.join(HERE, "RESULTS.md"), "w").write("".join(L))
     json.dump({"summary": summary, "tracks": {a: res[a] for a in algos}}, open(os.path.join(C.CACHE, "results.json"), "w"), default=lambda o: None)
     return summary
@@ -362,7 +392,7 @@ def main():
     ap.add_argument("--no-baselines", action="store_true")
     ap.add_argument("--no-plots", action="store_true")
     ap.add_argument("--force-prep", action="store_true")
-    ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 4) - 2))
+    ap.add_argument("--jobs", type=int, default=min(4, max(1, (os.cpu_count() or 4) - 2)), help="worker processes (AGENT_RULES Resources: at most 4)")
     a = ap.parse_args()
     t0 = time.time()
     only_algos = [x for x in a.algos.split(",") if x]

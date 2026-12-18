@@ -117,7 +117,7 @@ def main():
     ap.add_argument("--only", default="")
     ap.add_argument("--ids", default="", help="file with one track id per line (default: every cached PCM)")
     ap.add_argument("--force", action="store_true")
-    ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 4) - 2))
+    ap.add_argument("--jobs", type=int, default=min(4, max(1, (os.cpu_count() or 4) - 2)), help="worker processes (AGENT_RULES Resources: at most 4)")
     a = ap.parse_args()
     ids = [l.strip() for l in open(a.ids)] if a.ids else [os.path.basename(p)[:-4] for p in sorted(glob.glob(os.path.join(PCM, "*.wav")))]
     jobs = []
