@@ -48,6 +48,7 @@ extension AppModel {
             .action(L("tm.tree", en: "Explore in Tree", ja: "ツリーでたどる"), symbol: "point.3.connected.trianglepath.dotted") { [router] in router.go(.tree, "track:\(t.index)") },
         ]
         items.append(.divider); items += LightModel.shared.menuItems(ids)   // Lighting: generate / regenerate / remove
+        items.append(StemsQueue.shared.menuItem(ids))   // Stems: prepare for the whole selection (StemsQueue.swift)
         if !extra.isEmpty { items.append(.divider); items += extra }
         return items
     }

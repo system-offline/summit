@@ -37,6 +37,8 @@ let package = Package(
         .testTarget(name: "MapTests", dependencies: ["Summit"], path: "Tests/MapTests", swiftSettings: v5),
         // Grid editor agent: the grid & cue editor's model on a temp core database.
         .testTarget(name: "GridEditorTests", dependencies: ["Summit", "PerformEngine"], path: "Tests/GridEditorTests", swiftSettings: v5),
+        // Stems menu: the right-click "Prepare Stems" label (counts, cached skipped).
+        .testTarget(name: "StemsMenuTests", dependencies: ["Summit"], path: "Tests/StemsMenuTests", swiftSettings: v5),
         .testTarget(name: "SummitCoreKitTests", dependencies: ["SummitCoreKit"], path: "Tests/SummitCoreKitTests",
                     swiftSettings: v5),
         .testTarget(name: "SummitKitTests", dependencies: ["SummitKit"], path: "Tests/SummitKitTests",

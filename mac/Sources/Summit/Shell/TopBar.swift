@@ -17,6 +17,7 @@ struct TopBar: View {
             Text(router.screen.title).titleStyle(14).padding(.leading, Tokens.s2)
                 .lineLimit(1)
             Spacer(minLength: Tokens.s4)
+            StemsActivityButton()   // Stems: "STEMS 3/12 · 1:10" while preparing (StemsQueue.swift)
             ToolsButton()
             // The Search screen has its own big field: one search box per screen (QA P2-9).
             if router.screen != .search {
