@@ -26,3 +26,4 @@ mockups/library.json
 /perform/**/target*/
 /mac/**/.build*/
 /data/lighting-refs/
+/perform/target-mlx

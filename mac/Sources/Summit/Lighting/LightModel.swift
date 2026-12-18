@@ -274,6 +274,15 @@ final class LightModel {
                                            toasts: app.toasts, undo: app.undoManager)
                 PerformModel.shared.load(id, deck: 0)
             }
+            else if part.hasPrefix("seek:"), let t = Double(part.dropFirst(5)) {
+                // after the load: park deck A at t (lighting renders the paused deck's position)
+                Task { @MainActor in
+                    let p = PerformModel.shared
+                    for _ in 0..<100 where !(p.decks[0].loaded) { try? await Task.sleep(for: .milliseconds(100)) }
+                    try? await Task.sleep(for: .milliseconds(300))
+                    p.send(.seek(deck: 0, seconds: t))
+                }
+            }
         }
     }
 

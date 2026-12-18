@@ -110,6 +110,10 @@ struct LightTimeline: View {
     @State private var picked: Int?
     @State private var hoverX: CGFloat?
     @State private var drag: DragState?
+    /// The show as rendered (lanes); nil while it renders or when the engine can't.
+    @State private var strip: LightStrip?
+    /// A clicked moment (track seconds): the why line lists what's active there.
+    @State private var pickedT: Double?
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
@@ -118,6 +122,7 @@ struct LightTimeline: View {
             if let id = m.selectedID, let doc {
                 lanes(doc, id: id)
                 whyLine(doc)
+                if let t = pickedT { momentLine(doc, t: t) }
             } else {
                 EmptyState(m.selectedID == nil ? L("light.tl.pick", en: "Pick a track on the right to see its show", ja: "右の曲を選ぶとショーが表示されます")
                                                : L("light.tl.noshow", en: "This track has no light show yet", ja: "この曲にはまだライトショーがありません"),
@@ -172,6 +177,12 @@ struct LightTimeline: View {
         }.value
         guard m.selectedID == id else { return }
         doc = d
+        pickedT = nil
+        strip = nil
+        guard d != nil else { return }
+        let st = await m.loadStrip(id)
+        guard m.selectedID == id else { return }
+        strip = st
     }
 
     private var deck: Int? { m.selectedID.flatMap { PerformModel.shared.trackIDs.firstIndex(of: $0) } }
@@ -209,11 +220,11 @@ struct LightTimeline: View {
 
     @ViewBuilder private func lanes(_ doc: LightShowDoc, id: String) -> some View {
         let groups = (doc.tracks ?? []).map(\.group)
-        let specs = [LaneSpec(label: L("light.tl.sections", en: "Sections", ja: "セクション"), group: nil),
-                     LaneSpec(label: L("light.tl.builds", en: "Builds", ja: "ビルド"), group: nil, builds: true)]
-            + ((doc.blocks ?? []).isEmpty ? [] : [LaneSpec(label: L("light.tl.blocks", en: "Blocks", ja: "ブロック"), group: nil, blocks: true)])   // [blocks]
-            + ["wedges", "bars", "all"].filter(groups.contains).map { LaneSpec(label: laneName($0), group: $0) }
-            + groups.filter { !["wedges", "bars", "all"].contains($0) }.uniqued().prefix(3).map { LaneSpec(label: $0, group: $0) }
+        let lanesHead: [LaneSpec] = [LaneSpec(label: L("light.tl.sections", en: "Sections", ja: "セクション"), group: nil),
+                                     LaneSpec(label: L("light.tl.builds", en: "Builds", ja: "ビルド"), group: nil, builds: true)]
+        let blockLane: [LaneSpec] = (doc.blocks ?? []).isEmpty ? [] : [LaneSpec(label: L("light.tl.blocks", en: "Blocks", ja: "ブロック"), group: nil, blocks: true)]   // [blocks]
+        let groupLanes: [LaneSpec] = laneSpecs(groups)
+        let specs: [LaneSpec] = lanesHead + blockLane + groupLanes
         let dur = doc.duration
         let builds = doc.builds
         HStack(spacing: 0) {
@@ -238,7 +249,14 @@ struct LightTimeline: View {
                             } else if s.builds {
                                 drawBuilds(ctx, doc: doc, builds: builds, y: y, h: laneH, w: w, dur: dur)
                             } else if let grp = s.group {
-                                drawLane(ctx, doc: doc, group: grp, y: y, h: laneH, w: w, dur: dur)
+                                if let st = strip, let img = st.images[grp] {
+                                    // what the renderer plays: one row per fixture
+                                    ctx.fill(Path(CGRect(x: 0, y: y, width: w, height: laneH)), with: .color(Color.black))
+                                    let x0 = CGFloat(st.startS / dur) * w, x1 = CGFloat((st.startS + st.duration) / dur) * w
+                                    ctx.draw(Image(decorative: img, scale: 1), in: CGRect(x: x0, y: y, width: x1 - x0, height: laneH))
+                                } else {
+                                    drawLane(ctx, doc: doc, group: grp, y: y, h: laneH, w: w, dur: dur)
+                                }
                             } else {
                                 drawSections(ctx, doc: doc, y: y, h: laneH, w: w, dur: dur)
                             }
@@ -304,7 +322,7 @@ struct LightTimeline: View {
                         drag = nil
                         guard let r else { return }
                         switch st.mode {
-                        case .create: m.addBuild(id, start: r.0, end: r.1)
+                        case .create: m.addBuild(id, start: r.0, end: r.1, doc: doc)
                         case .move(let s), .resizeStart(let s): m.moveBuild(id, s, start: r.0, end: r.1)
                         case .resizeEnd(let s): m.moveBuild(id, s, start: r.0, end: r.1)
                         case .tap: break
@@ -318,7 +336,7 @@ struct LightTimeline: View {
                     } else if let u {
                         Button(L("light.build.addHere", en: "Add Build Here", ja: "ここにビルドを追加")) {
                             let r = buildHere(u, doc: doc)
-                            m.addBuild(id, start: r.0, end: r.1)
+                            m.addBuild(id, start: r.0, end: r.1, doc: doc)
                         }
                     }
                 }
@@ -326,6 +344,14 @@ struct LightTimeline: View {
         }
         .padding(.horizontal, Tokens.s4).padding(.vertical, 4)
         .frame(maxHeight: .infinity)
+    }
+
+    /// Group lanes: the venue's groups when the rendered strip is in, else the show's own tracks.
+    private func laneSpecs(_ groups: [String]) -> [LaneSpec] {
+        if let st = strip { return st.groups.map { LaneSpec(label: laneName($0.name), group: $0.name) } }
+        let known: [LaneSpec] = ["wedges", "bars", "all"].filter(groups.contains).map { LaneSpec(label: laneName($0), group: $0) }
+        let other: [LaneSpec] = groups.filter { !["wedges", "bars", "all"].contains($0) }.uniqued().prefix(3).map { LaneSpec(label: $0, group: $0) }
+        return known + other
     }
 
     private func xOf(_ u: Double, _ doc: LightShowDoc, _ w: CGFloat, _ dur: Double) -> CGFloat { CGFloat(doc.seconds(u) / dur) * w }
@@ -376,6 +402,7 @@ struct LightTimeline: View {
             return
         }
         m.pickedBuild = nil
+        pickedT = t
         picked = doc.sections?.firstIndex { doc.seconds($0.start) <= t && t < doc.seconds($0.end) }
         if let d = deck { PerformModel.shared.send(.seek(deck: d, seconds: max(0, t))) }
     }
@@ -395,8 +422,12 @@ struct LightTimeline: View {
     private func drawBuilds(_ ctx: GraphicsContext, doc: LightShowDoc, builds: [LightBuildSeg], y: CGFloat, h: CGFloat, w: CGFloat, dur: Double) {
         ctx.fill(Path(CGRect(x: 0, y: y, width: w, height: h)), with: .color(Color.black.opacity(0.35)))
         if builds.isEmpty, w > 200 {
-            let t = ctx.resolve(Text(L("light.tl.buildsHint", en: "Drag here to add a build · right-click › Add Build Here",
-                                       ja: "ここをドラッグしてビルドを追加・右クリック › ここにビルドを追加"))
+            let stale = doc.meta.generator?.hasPrefix("summit") == true && (doc.sections ?? []).contains { $0.kind == "build" }
+            let t = ctx.resolve(Text(stale
+                ? L("light.tl.buildsStale", en: "This show has build sections but no builds (made before builds existed): Regenerate… adds them · or drag here",
+                    ja: "ビルド区間はありますがビルドがありません（ビルド対応前に生成）：再生成…で追加・またはここをドラッグ")
+                : L("light.tl.buildsHint", en: "Drag here to add a build · right-click › Add Build Here",
+                    ja: "ここをドラッグしてビルドを追加・右クリック › ここにビルドを追加"))
                 .font(Typo.label(9)).foregroundColor(Tokens.faint))
             ctx.draw(t, at: CGPoint(x: 6, y: y + h / 2), anchor: .leading)
         }
@@ -480,6 +511,46 @@ struct LightTimeline: View {
     private func rgb(_ c: LightShowDoc.RGB) -> Color { Color(red: c.r / 255, green: c.g / 255, blue: c.b / 255) }
 
     /// The picked (or hovered) section's reason, plus the generator's notes.
+    /// What's active at a clicked moment: each lane's cues (look, colours, level, strobe), and what the renderer
+    /// actually outputs there (from the strip).
+    @ViewBuilder private func momentLine(_ doc: LightShowDoc, t: Double) -> some View {
+        let u = doc.units(t)
+        let parts: [String] = (doc.tracks ?? []).compactMap { lane in
+            let on = lane.cues.filter { $0.start <= u && u < $0.end }
+            guard !on.isEmpty else { return nil }
+            let d = on.map { c -> String in
+                var s = c.effect?.type ?? L("light.tl.solid", en: "solid", ja: "単色")
+                let cols = (c.effect?.colors?.isEmpty == false ? c.effect!.colors! : c.color.map { [$0] } ?? [])
+                if !cols.isEmpty { s += " " + cols.prefix(3).map(hex).joined(separator: "/") }
+                s += " \(Int(((c.intensity ?? 1) * 100).rounded()))%"
+                if c.strobe != nil { s += " " + L("light.tl.strobe", en: "STROBE", ja: "ストロボ") }
+                return s
+            }.joined(separator: " + ")
+            return "\(laneName(lane.group)): \(d)"
+        }
+        let out: String = strip.map { st in
+            st.groups.map { g in
+                let cs = g.rows.compactMap { st.color(row: $0, at: t) }
+                let n = Double(max(1, cs.count))
+                let avg = cs.reduce((0.0, 0.0, 0.0)) { ($0.0 + $1.0 / n, $0.1 + $1.1 / n, $0.2 + $1.2 / n) }
+                return "\(laneName(g.name)) " + String(format: "#%02X%02X%02X", Int(avg.0), Int(avg.1), Int(avg.2))
+            }.joined(separator: " · ")
+        } ?? ""
+        let text = (parts.isEmpty ? [L("light.tl.nothing", en: "no cues", ja: "キューなし")] : parts).joined(separator: "  ·  ")
+        HStack(alignment: .firstTextBaseline, spacing: Tokens.s2) {
+            Text(L("light.tl.at", en: "At {t}", ja: "{t} の時点", ["t": time(t)])).labelStyle(9.5, color: Tokens.tube).fixedSize()
+            Text(text).font(Typo.mono(10)).foregroundStyle(Tokens.text).lineLimit(1).truncationMode(.tail).help(text + (out.isEmpty ? "" : "\n→ " + out))
+            Spacer(minLength: 0)
+            if !out.isEmpty {
+                Text("→ " + out).font(Typo.mono(10)).foregroundStyle(Tokens.muted).lineLimit(1).fixedSize()
+                    .help(L("light.tl.outHelp", en: "What the lights actually output here (average per group)", ja: "この時点の実際の出力（グループ平均）"))
+            }
+        }
+        .padding(.horizontal, Tokens.s4).padding(.bottom, 4)
+    }
+
+    private func hex(_ c: LightShowDoc.RGB) -> String { String(format: "#%02X%02X%02X", Int(c.r), Int(c.g), Int(c.b)) }
+
     @ViewBuilder private func whyLine(_ doc: LightShowDoc) -> some View {
         let w = doc.seconds(0) >= 0 ? doc : doc
         let sec: LightShowDoc.Section? = picked.flatMap { doc.sections?[safe: $0] }

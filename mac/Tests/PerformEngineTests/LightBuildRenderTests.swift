@@ -98,6 +98,8 @@ import PerformEngine
         try await Task.sleep(for: .milliseconds(200))
         let pre = try await Self.sample(e, dur: 4 * 60 / bpm)
         try e.lighting.startBuild()
+        try await Task.sleep(for: .milliseconds(100))
+        if let st = try? e.lighting.liveStatus() { print("clock after press: deck \(st.clock.deck) beat \(st.clock.beat) bpm \(st.clock.bpm); playing \(e.snapshot().a.isPlaying) pos \(e.snapshot().a.position)") }
         let lf = e.lighting.liveFrame()
         print("live frame after startBuild: building \(lf.building) progress \(String(describing: lf.buildProgress)) beatsLeft \(String(describing: lf.buildBeatsLeft)) beat \(lf.beat) bpm \(lf.bpm)")
         let s2 = try await Self.sample(e, dur: 30 * 60 / bpm)
