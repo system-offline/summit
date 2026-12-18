@@ -44,6 +44,7 @@ P = dict(
     bpm_min=70.0, bpm_max=180.0,
     onset_q_min=20.0,    # below this attack-to-baseline ratio the >1 kHz onset is not trusted
     sigma0_l=0.5, rho_l=0.75,
+    lam=1000.0,          # smoother stiffness (3rd-difference penalty) of the dynamic pulse
     causal=1,            # causal attack-band filters (no pre-ringing before the hit)
 )
 
@@ -427,9 +428,10 @@ def is_tight(fit, tau, sig):
     wc = 1.0 / np.maximum(sig, 0.1) ** 2
     tol = max(1.0, 4 * fit["s"])
     inl = float((wc * (np.abs(r) < tol)).sum() / wc.sum())
+    inl_n = float((np.abs(r) < tol).mean())   # by count: a small precise cluster must not pass for the track
     tmax, trms, tc, tr, wmin = trend_stats(tau, r, w, tol=max(2.0, 5 * fit["s"]))
-    st = dict(inlier=inl, sigma=float(fit["s"]), trend_max=tmax, trend_rms=trms, win_inlier_min=wmin)
-    ok = inl >= P["tight_inlier"] and fit["s"] <= P["tight_sigma_ms"] and tmax <= P["tight_trend_ms"] and wmin >= 0.5
+    st = dict(inlier=inl, sigma=float(fit["s"]), trend_max=tmax, trend_rms=trms, win_inlier_min=wmin, inlier_n=inl_n)
+    ok = inl >= P["tight_inlier"] and fit["s"] <= P["tight_sigma_ms"] and tmax <= P["tight_trend_ms"] and wmin >= 0.5 and inl_n >= 0.5
     return ok, st
 
 
@@ -455,7 +457,7 @@ def smooth_dynamic(y, sig, lams=None):
     # remove the line (numerical conditioning)
     a, q, _ = wline(k.astype(float), yms, w0)
     res = yms - (a + q * k)
-    lams = lams or [1e-2, 1e-1, 1, 10, 100, 1e3, 1e4]
+    lams = lams or ([P["lam"]] if P.get("lam") else [1e-2, 1e-1, 1, 10, 100, 1e3, 1e4])
     best = None
     for lam in lams:
         w = w0.copy()
@@ -728,26 +730,32 @@ def analyze(path, key=None, verbose=False, coarse=None):
         segs = refine_boundaries(merge_segments(grow_segments(ht, hs, cb), ht, hs), ht) if len(ht) >= 24 else []
     T["fit_const"] = time.time() - t0; t0 = time.time()
     n_h = len(ht)
-    covered = sum(s_["i1"] - s_["i0"] for s_ in segs) / max(n_h, 1)
-    whole = len(segs) > 0 and covered >= 0.97 and len(segs) <= 8
-    # ranges of the tight segments on the time axis
-    for j, s_ in enumerate(segs):
+    ct = np.sort(cands / sr)
+    for s_ in segs:
         pb = s_["fit"]["p"]
-        s_["r0"] = -np.inf if s_["i0"] == 0 else ht[s_["i0"]] - 0.25 * pb
-        s_["r1"] = np.inf if s_["i1"] >= n_h else ht[s_["i1"] - 1] + 0.25 * pb
-    for j in range(len(segs) - 1):
-        # no (or, when the whole track is tight, only stray) hits between: A runs up to B's first hit
-        if segs[j]["i1"] == segs[j + 1]["i0"] or whole:
-            segs[j]["r1"] = segs[j + 1]["r0"]
+        s_["h0"], s_["h1"] = float(ht[s_["i0"]]), float(ht[s_["i1"] - 1])
+        s_["r0"] = -np.inf if s_["i0"] == 0 else s_["h0"] - 0.25 * pb
+        s_["r1"] = np.inf if s_["i1"] >= n_h else s_["h1"] + 0.25 * pb
+        segment_lattice(s_, cb, ht, hs)
+    bridge_gaps(segs, ct)
+    inside = np.zeros(n_h, dtype=bool)
+    for s_ in segs:
+        inside |= (ht >= s_["r0"]) & (ht < s_["r1"])
+    covered = float(inside.mean()) if n_h else 0.0
+    whole = len(segs) > 0 and covered >= 0.97 and len(segs) <= 12
     if whole:
         segs[0]["r0"], segs[-1]["r1"] = -np.inf, np.inf
+        for j in range(len(segs) - 1):
+            if segs[j]["r1"] < segs[j + 1]["r0"]:
+                segs[j]["r1"] = segs[j + 1]["r0"]
+    snap_junctions(segs)
     dyn = None
     if not whole:
         zb, zsd, zon, dyn = beats_dynamic(cb, ht, hs, hpos, dur)
         res["dynamic"] = dyn
     beats, sd, src, onset_obs = [], [], [], []
     for j, s_ in enumerate(segs):
-        bt, bsd = segment_beats(s_, cb, dur, ht, hs)
+        bt, bsd = segment_beats(s_, dur)
         beats += bt; sd += bsd; src += [j] * len(bt); onset_obs += [np.nan] * len(bt)
     if dyn is not None:
         for t_, s2, on_ in zip(zb, zsd, zon):
@@ -885,6 +893,65 @@ def grow_segments(t, s, cb, min_hits=24):
     return segs
 
 
+def bridge_gaps(segs, ct, tol_ms=3.0):
+    """Between two tight segments the hits may be too few or too odd for a segment of their own (a
+    fill, a break with only hats). Raw transient candidates still say which lattice runs there: put
+    the boundary where they switch from A's 16th lattice to B's; extend only where they agree."""
+    def on(sgm, t):
+        q = sgm["p_beat"] / 4
+        r = ((t - sgm["a_beat"]) / q - np.round((t - sgm["a_beat"]) / q)) * q * 1000.0
+        return (np.abs(r) < tol_ms).astype(float)
+
+    for j in range(len(segs) - 1):
+        A, B = segs[j], segs[j + 1]
+        g = ct[(ct > A["r1"]) & (ct < B["r0"])]
+        if len(g) < 4:
+            A["r1"] = B["r0"]
+            continue
+        oa, ob = on(A, g), on(B, g)
+        sc = np.concatenate([[0], np.cumsum(oa - ob)])
+        k = int(np.argmax(sc))
+        ra = oa[:k].mean() if k > 0 else 1.0
+        rb = ob[k:].mean() if k < len(g) else 1.0
+        split = B["r0"] if k >= len(g) else (A["r1"] if k == 0 else 0.5 * (g[k - 1] + g[k]))
+        if ra >= 0.3 and rb >= 0.3:
+            A["r1"] = B["r0"] = split
+        else:
+            if ra >= 0.3 and k > 0:
+                A["r1"] = g[k - 1] + 0.25 * A["p_beat"]
+            if rb >= 0.3 and k < len(g):
+                B["r0"] = g[k] - 0.25 * B["p_beat"]
+    # the ends of the track
+    if segs:
+        A = segs[0]
+        g = ct[ct < A["r0"]]
+        if len(g) < 4 or on(A, g).mean() >= 0.3:
+            A["r0"] = -np.inf
+        B = segs[-1]
+        g = ct[ct > B["r1"]]
+        if len(g) < 4 or on(B, g).mean() >= 0.3:
+            B["r1"] = np.inf
+
+
+def snap_junctions(segs, tol=0.7e-3, reach=8):
+    """A tempo-mapped production changes tempo ON a beat: where two adjacent segments' lattices
+    share a beat near their boundary, the boundary goes exactly there."""
+    for j in range(len(segs) - 1):
+        A, B = segs[j], segs[j + 1]
+        if A["r1"] != B["r0"] or not np.isfinite(A["r1"]):
+            continue
+        tb = A["r1"]
+        k0 = int(np.round((tb - A["a_beat"]) / A["p_beat"]))
+        ks = np.arange(k0 - reach, k0 + reach + 1)
+        ta = A["a_beat"] + ks * A["p_beat"]
+        d = (ta - B["a_beat"]) / B["p_beat"]
+        d = np.abs(d - np.round(d)) * B["p_beat"]
+        i = int(np.argmin(d + 1e-6 * np.abs(ta - tb)))
+        if d[i] < tol:
+            A["r1"] = B["r0"] = float(ta[i]) - 0.25 * min(A["p_beat"], B["p_beat"])
+            A["junction_ms"] = float(d[i] * 1000)
+
+
 def lattice_ok(f, t):
     q = f["q"]
     r = ((t - f["a"]) / q - np.round((t - f["a"]) / q)) * q * 1000.0
@@ -934,12 +1001,13 @@ def merge_segments(segs, t, s):
     return out
 
 
-def segment_beats(sgm, cb, dur, ht, hs):
-    """Beats on a tight segment's lattice inside its range; the beat sub-position (which quarter of
-    the lattice is the beat) from the coarse beats; final line fit on on-beat hits only."""
+def segment_lattice(sgm, cb, ht, hs):
+    """The beat lattice of a tight segment: the beat sub-position (which quarter of the lattice is
+    the beat) from the coarse beats; final line fit on on-beat hits only; whole/half/0.01 BPM snap
+    when the data cannot tell the difference."""
     f = sgm["fit"]
     p, a = f["p"], f["a"]
-    t_lo, t_hi = sgm["r0"], sgm["r1"]
+    t_lo, t_hi = sgm["h0"] - 0.5 * p, sgm["h1"] + 0.5 * p
     c = cb[(cb >= t_lo) & (cb < t_hi)]
     if len(c) < 4:
         c = cb
@@ -963,7 +1031,31 @@ def segment_beats(sgm, cb, dur, ht, hs):
             r2 = (ht[onb] - a2 - nb * p2) * 1000
             s2 = 1.4826 * np.median(np.abs(r2[w > 0] - np.median(r2[w > 0]))) + 1e-3
             aa, pp, cov, qsub, s_res, n_off = a2, p2, cov2, 1.0, s2, 0
+    # snap the tempo when the snapped lattice stays within the fit's own uncertainty over the segment
+    nbeats = max((sgm["h1"] - sgm["h0"]) / pp, 1.0)
+    se_p = np.sqrt(max(cov[1, 1], 0)) * max(1.0, s_res / 0.1) * qsub / 1000.0  # s per beat
+    centre = 0.5 * (sgm["h0"] + sgm["h1"])
+    kc = (centre - aa) / pp
+    for step in (1.0, 0.5, 0.1, 0.01):
+        bs = round(60.0 / pp / step) * step
+        if bs <= 0:
+            continue
+        ps = 60.0 / bs
+        slip = abs(ps - pp) * nbeats / 2.0
+        if slip < max(0.15e-3, 3 * se_p * nbeats / 2.0) and slip < 0.4e-3:
+            aa = aa + kc * (pp - ps)   # pivot at the segment centre
+            pp = ps
+            sgm["snapped"] = step
+            break
     sgm["a_beat"], sgm["p_beat"] = aa, pp
+    sgm["cov"], sgm["qsub"], sgm["n_off"], sgm["s_res"] = cov, qsub, n_off, s_res
+
+
+def segment_beats(sgm, dur):
+    """Beats of a tight segment inside its range, with the 1-sigma of the fitted line at each."""
+    aa, pp = sgm["a_beat"], sgm["p_beat"]
+    cov, qsub, n_off, s_res = sgm["cov"], sgm["qsub"], sgm["n_off"], sgm["s_res"]
+    t_lo, t_hi = sgm["r0"], sgm["r1"]
     lo = max(t_lo, 0.0)
     k0 = int(np.ceil((lo - aa) / pp - 1e-9))
     k1 = int(np.ceil((min(t_hi, dur) - aa) / pp - 1e-9)) - 1
