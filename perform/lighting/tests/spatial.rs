@@ -1,0 +1,358 @@
+//! [spatial] Spatial families (`src/spatial/`): mirror symmetry and beat-locking of the wedge
+//! sweeps and the pixel families, the generator pass, the Pixel effects toggle, generation time.
+use std::sync::OnceLock;
+
+use perform_lighting::analysis::{analyse_pcm, Analysis};
+use perform_lighting::generate::{generate_with, GenParams, STYLES};
+use perform_lighting::ideas::IdeaParams;
+use perform_lighting::pixels::effects::{prepare, sample, Ctx, Px};
+use perform_lighting::pixels::{Pattern, PixelFx, PxDir};
+use perform_lighting::show::{Color, Effect, Look, Show};
+use perform_lighting::spatial::{self, sweep_look, Family, SweepFx, Variation};
+
+fn story() -> &'static Analysis {
+    static A: OnceLock<Analysis> = OnceLock::new();
+    A.get_or_init(|| {
+        let sr = 22050;
+        let (pcm, bpm, off, _) = summit_analysis::dramaturgy::synth_story_track(sr);
+        analyse_pcm(&pcm, sr, bpm, off)
+    })
+}
+
+const BASE: [f32; 6] = [255.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+
+fn row(fx: &SweepFx, b: f64, len: f64, n: usize) -> Vec<([f32; 6], f32)> {
+    (0..n).map(|i| sweep_look(fx, b, len, i, n, BASE)).collect()
+}
+
+fn variants(f: Family) -> Vec<SweepFx> {
+    let mut v = vec![SweepFx::preset(f), SweepFx::new(f)];
+    let mut a = SweepFx::preset(f);
+    a.reverse = true;
+    a.density = 1.0;
+    a.colors = vec![Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)];
+    v.push(a);
+    let mut b = SweepFx::preset(f);
+    b.span = 0.6;
+    b.accel = 2;
+    b.floor = 0.1;
+    v.push(b);
+    let mut c = SweepFx::preset(f);
+    c.every_beats = 4.0;
+    c.sweep_beats = 2.0;
+    v.push(c);
+    v
+}
+
+#[test]
+fn symmetric_families_are_exact_mirrors() {
+    for f in Family::ALL.iter().copied().filter(|f| f.symmetric()) {
+        for fx in variants(f) {
+            for n in [10usize, 9, 5, 4] {
+                for k in 0..400 {
+                    let b = k as f64 * 0.0731;
+                    let r = row(&fx, b, 32.0, n);
+                    for i in 0..n {
+                        let (a, z) = (r[i], r[n - 1 - i]);
+                        assert!((a.1 - z.1).abs() < 1e-6 && a.0 == z.0, "{} n={n} b={b:.3} fixture {i}: {:?} vs {:?}", f.id(), a, z);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn left_right_and_odd_even_mirror_the_other_way() {
+    // Sides: the right half's light is the left half's, half a cycle later (left ↔ right)
+    let mut fx = SweepFx::preset(Family::Sides);
+    fx.tail = 0.0;
+    for k in 0..16 {
+        let r = row(&fx, k as f64 + 0.5, 32.0, 10);
+        let left_on = r[..5].iter().all(|x| x.1 > 0.99);
+        let right_on = r[5..].iter().all(|x| x.1 > 0.99);
+        assert!(left_on != right_on, "beat {k}: {r:?}");
+        assert_eq!(left_on, k % 2 == 0);
+    }
+    let mut oe = SweepFx::preset(Family::OddEven);
+    oe.tail = 0.0;
+    for k in 0..8 {
+        let r = row(&oe, k as f64 + 0.25, 32.0, 10);
+        for (i, x) in r.iter().enumerate() {
+            assert_eq!(x.1 > 0.99, i % 2 == k % 2, "beat {k} fixture {i}");
+        }
+    }
+}
+
+#[test]
+fn stepped_sweeps_are_locked_to_the_beat() {
+    for f in [Family::PairsIn, Family::PairsOut, Family::PingPong, Family::Chase, Family::Bounce, Family::Twin, Family::Sides, Family::OddEven] {
+        for step in [0.5f32, 1.0, 0.25] {
+            let mut fx = SweepFx::new(f);
+            fx.step_beats = step;
+            fx.tail = 0.0;
+            for k in 0..24 {
+                let t0 = k as f64 * step as f64;
+                let a = row(&fx, t0 + 0.001, 64.0, 10);
+                let z = row(&fx, t0 + step as f64 - 0.001, 64.0, 10);
+                assert_eq!(a, z, "{} step {step}: the look changed inside step {k}", f.id());
+                assert!(a.iter().any(|x| x.1 > 0.99), "{} step {k}: nothing lit", f.id());
+            }
+        }
+    }
+    // the first step of an outside → in sweep is the outer pair, from the cue's first beat
+    let mut fx = SweepFx::new(Family::PairsIn);
+    fx.tail = 0.0;
+    let r = row(&fx, 0.01, 16.0, 10);
+    assert!(r[0].1 > 0.99 && r[9].1 > 0.99 && r[1..9].iter().all(|x| x.1 < 0.01), "{r:?}");
+    // inside → out starts with the centre pair
+    fx.family = Family::PairsOut;
+    let r = row(&fx, 0.01, 16.0, 10);
+    assert!(r[4].1 > 0.99 && r[5].1 > 0.99 && r[0].1 < 0.01);
+}
+
+#[test]
+fn one_shots_restart_on_every_period_and_sweeps_fit_their_bars() {
+    // a burst every bar: the centre pair flashes on each downbeat, the edges a beat later, dark after
+    let mut fx = SweepFx::preset(Family::Burst);
+    fx.tail = 0.5;
+    for bar in 0..8 {
+        let b0 = bar as f64 * 4.0;
+        let r = row(&fx, b0 + 0.05, 32.0, 10);
+        assert!(r[4].1 > 0.9 && r[0].1 < 0.05, "bar {bar}: {r:?}");
+        let r = row(&fx, b0 + 0.9, 32.0, 10);
+        assert!(r[0].1 > 0.5, "bar {bar}: ring reached the edge {r:?}");
+        let r = row(&fx, b0 + 3.0, 32.0, 10);
+        assert!(r.iter().all(|x| x.1 < 0.01), "bar {bar}: dark after the ring {r:?}");
+    }
+    // a stepped sweep over exactly one bar (sweep_beats 4, 5 pairs): last pair on the 4th beat's end
+    let mut s = SweepFx::new(Family::PairsIn);
+    s.sweep_beats = 4.0;
+    s.tail = 0.0;
+    s.every_beats = 4.0;
+    for bar in 0..4 {
+        let b0 = bar as f64 * 4.0;
+        assert!(row(&s, b0 + 0.01, 32.0, 10)[0].1 > 0.99);
+        assert!(row(&s, b0 + 3.99, 32.0, 10)[4].1 > 0.99);
+    }
+}
+
+#[test]
+fn builds_accelerate_on_whole_steps() {
+    let mut fx = SweepFx::new(Family::PairsIn);
+    fx.accel = 2;
+    fx.tail = 0.0;
+    // 32-beat build: steps of 1 beat to beat 16, ½ to 24, ¼ to the end; every boundary on the grid
+    assert_eq!(spatial::steps_at(16.0, 32.0, 1.0, 2), 16.0);
+    assert_eq!(spatial::steps_at(24.0, 32.0, 1.0, 2), 32.0);
+    let changes = |a: f64, b: f64| {
+        let mut n = 0;
+        let mut prev = row(&fx, a, 32.0, 10);
+        let mut t = a;
+        while t < b {
+            t += 1.0 / 64.0;
+            let r = row(&fx, t, 32.0, 10);
+            if r != prev {
+                n += 1;
+            }
+            prev = r;
+        }
+        n
+    };
+    let (slow, fast) = (changes(0.0, 8.0), changes(24.0, 32.0));
+    assert!(fast >= 3 * slow, "steps in the first 8 beats {slow}, in the last 8 {fast}");
+}
+
+fn frame_of(fx: &PixelFx, b: f32, len: f32, ncol: usize, nrow: usize) -> Vec<Vec<[f32; 3]>> {
+    let base = Look { color: [255.0, 40.0, 0.0, 0.0, 0.0, 0.0], intensity: 1.0 };
+    let f = prepare(fx, &Ctx { b, len, beat: b as f64 }, &base, ncol, nrow);
+    (0..ncol)
+        .map(|c| {
+            (0..nrow)
+                .map(|r| {
+                    let px = Px { x: c as f32 / (ncol - 1).max(1) as f32, y: (r as f32 + 0.5) / nrow as f32, col: c as u16, ncol: ncol as u16, row: r as u16, nrow: nrow as u16 };
+                    sample(fx, &f, &px)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn mirrored_pixel_families_are_symmetric_across_the_bars() {
+    let cases: Vec<PixelFx> = vec![
+        PixelFx::preset(Pattern::BarPairs),
+        {
+            let mut f = PixelFx::preset(Pattern::BarPairs);
+            f.direction = PxDir::Out;
+            f
+        },
+        {
+            let mut f = PixelFx::preset(Pattern::CentreOut);
+            f.mirror = true;
+            f
+        },
+        {
+            let mut f = PixelFx::preset(Pattern::Cascade);
+            f.mirror = true;
+            f
+        },
+        {
+            let mut f = PixelFx::preset(Pattern::Rise);
+            f.mirror = true;
+            f
+        },
+        PixelFx::preset(Pattern::Vu),
+    ];
+    for fx in &cases {
+        for k in 0..64 {
+            let b = k as f32 * 0.23;
+            let fr = frame_of(fx, b, 32.0, 5, 16);
+            for c in 0..5 {
+                assert_eq!(fr[c], fr[4 - c], "{:?} b={b}: bar {c}", fx.pattern);
+            }
+        }
+    }
+}
+
+#[test]
+fn cascade_falls_one_segment_at_a_time_on_the_beat_and_waves_across() {
+    let mut fx = PixelFx::preset(Pattern::Cascade);
+    fx.speed_beats = 1.0;
+    fx.decay = 0.0;
+    fx.colors = vec![Color::rgb(255, 0, 0)];
+    let head = |fr: &Vec<Vec<[f32; 3]>>, c: usize| fr[c].iter().rposition(|x| x[0] > 0.99);
+    // bar 0: the head starts in the top segment on the beat and reaches the bottom by its end
+    for beat in 0..4 {
+        let fr = frame_of(&fx, beat as f32 + 0.01, 16.0, 5, 16);
+        assert_eq!(head(&fr, 0), Some(15), "beat {beat}");
+        let fr = frame_of(&fx, beat as f32 + 0.99, 16.0, 5, 16);
+        assert_eq!(head(&fr, 0), Some(0), "beat {beat}");
+    }
+    // the wave: bar 2 is behind bar 0 by 2/5 of a fall
+    let fr = frame_of(&fx, 0.5, 16.0, 5, 16);
+    let (h0, h2) = (head(&fr, 0).unwrap(), head(&fr, 2).unwrap());
+    assert!(h2 > h0, "bar 2 ({h2}) should be higher than bar 0 ({h0})");
+    // keep blacks black: everything that isn't head or tail is exactly dark
+    let dark = fr.iter().flatten().filter(|x| x[0] == 0.0 && x[1] == 0.0 && x[2] == 0.0).count();
+    assert!(dark >= 5 * 16 - 5 * 2, "{dark} dark cells");
+}
+
+#[test]
+fn glitter_follows_the_hats() {
+    let mut fx = PixelFx::preset(Pattern::Glitter);
+    fx.events = Some(perform_lighting::pixels::PxEvents { hats: vec![1.0, 3.0], ..Default::default() });
+    let lit = |b: f32| frame_of(&fx, b, 8.0, 5, 16).iter().flatten().filter(|x| x[0] > 0.05).count();
+    assert_eq!(lit(0.9), 0);
+    assert!(lit(1.02) > 0);
+    assert_eq!(lit(2.5), 0);
+    assert!(lit(3.02) > 0);
+}
+
+fn ideas_with(st: &str, with: &[&str], pixel_fx: &str) -> Show {
+    let mut p = GenParams::preset(st);
+    p.ideas = IdeaParams::auto();
+    p.ideas.with = with.iter().map(|s| s.to_string()).collect();
+    p.spatial.pixel_fx = pixel_fx.into();
+    generate_with(story(), &p)
+}
+
+fn sweeps(s: &Show) -> usize {
+    s.tracks.iter().flat_map(|t| &t.cues).filter(|c| matches!(c.effect, Some(Effect::Sweep(_)))).count()
+}
+
+fn pixel_cues(s: &Show) -> Vec<Pattern> {
+    s.tracks.iter().flat_map(|t| &t.cues).filter_map(|c| if let Some(Effect::Pixel(p)) = &c.effect { Some(p.pattern) } else { None }).collect()
+}
+
+#[test]
+fn asked_for_sweeps_and_pixel_languages_fire_and_explain() {
+    for st in STYLES {
+        let s = ideas_with(st, &["pair_sweeps", "pixel_sweeps"], "auto");
+        assert!(sweeps(&s) > 0, "{st}: no wedge sweeps");
+        let px = pixel_cues(&s);
+        assert!(px.iter().any(|p| matches!(p, Pattern::BarPairs | Pattern::CentreOut | Pattern::Scan)), "{st}: {px:?}");
+        // one pixel language: the generic patterns stay out (redundant)
+        let r = s.ideas.clone().unwrap();
+        assert!(!r.picked.iter().any(|x| x.id == "pixel_patterns"), "{st}");
+        for id in ["pair_sweeps", "pixel_sweeps"] {
+            let x = r.picked.iter().find(|x| x.id == id).unwrap_or_else(|| panic!("{st}: {id} not picked"));
+            assert!(s.blocks.iter().any(|b| b.block == id), "{st}: {id} has no lane");
+            assert!(!x.why.contains("{at}") && !x.why_ja.is_empty());
+        }
+        assert!(s.sections.iter().any(|x| x.why.contains("mirror sweeps")), "{st}");
+    }
+    for (lang, pats) in [("pixel_waterfall", vec![Pattern::Cascade, Pattern::Rise]), ("pixel_glitter", vec![Pattern::Glitter, Pattern::Vu, Pattern::Rise])] {
+        let s = ideas_with("club", &[lang], "auto");
+        let px = pixel_cues(&s);
+        assert!(px.iter().any(|p| pats.contains(p)), "{lang}: {px:?}");
+        assert!(px.iter().all(|p| pats.contains(p)), "{lang}: one language per track, got {px:?}");
+    }
+}
+
+#[test]
+fn pixel_effects_off_keeps_the_bars_whole() {
+    for st in STYLES {
+        let s = ideas_with(st, &["pixel_waterfall", "pixel_patterns"], "off");
+        assert!(pixel_cues(&s).is_empty(), "{st}: pixel cues with Pixel effects off");
+    }
+    // on: a pixel language is used even when Auto wouldn't pick one
+    let s = ideas_with("restraint", &[], "on");
+    let px = pixel_cues(&s);
+    assert!(px.iter().any(|p| spatial::pixel::is_spatial(*p)), "{px:?}");
+}
+
+#[test]
+fn not_every_track_gets_them() {
+    // over seeds and styles, Auto picks the spatial ideas sometimes, not always
+    let (mut with, mut total) = (0, 0);
+    for st in STYLES {
+        for seed in 1..6 {
+            let mut p = GenParams::preset(st);
+            p.seed = seed;
+            p.ideas = IdeaParams::auto();
+            let s = generate_with(story(), &p);
+            let r = s.ideas.unwrap();
+            total += 1;
+            if r.picked.iter().any(|x| x.id == "pair_sweeps" || x.id.starts_with("pixel_") && x.id != "pixel_patterns") {
+                with += 1;
+            }
+        }
+    }
+    assert!(with < total, "spatial ideas on every one of {total} generations");
+}
+
+#[test]
+fn motif_api_builds_varied_families() {
+    let v = Variation { speed: 2.0, spread: 0.6, invert: true, accel: 1, ..Default::default() };
+    let f = spatial::sweep(Family::PairsIn, 1.0, &v, vec![]);
+    assert_eq!(f.step_beats, 0.5);
+    assert!(f.reverse && f.span == 0.6 && f.accel == 1);
+    let px = spatial::pixel_fx(Pattern::Cascade, &v, vec![Color::rgb(255, 0, 0)]);
+    assert_eq!(px.direction, PxDir::Up);
+    assert!(px.speed_beats < PixelFx::preset(Pattern::Cascade).speed_beats);
+    let fam = spatial::families();
+    assert_eq!(fam.iter().filter(|x| x.kind == "wedges").count(), 10);
+    assert_eq!(fam.iter().filter(|x| x.kind == "pixels").count(), 8);
+    assert!(fam.iter().all(|x| !x.name_ja.is_empty() && !x.about_ja.is_empty()));
+    let cue = spatial::sweep_cue(0.0, 16.0, Color::rgb(255, 0, 0), 0.9, f);
+    let j = serde_json::to_string(&cue).unwrap();
+    assert!(j.contains("\"type\":\"sweep\"") && j.contains("\"family\":\"pairs_in\""), "{j}");
+}
+
+#[test]
+fn generation_stays_fast() {
+    let mut ts = vec![];
+    for st in STYLES {
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let _ = ideas_with(st, &["pair_sweeps", "pixel_waterfall"], "auto");
+            ts.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    ts.sort_by(|a, b| a.total_cmp(b));
+    let med = ts[ts.len() / 2];
+    eprintln!("generation with spatial ideas: median {med:.2} ms, max {:.2} ms", ts[ts.len() - 1]);
+    // debug builds are slower; the release bound (5 ms) is checked by `spatial_eval`
+    assert!(med < 50.0, "median {med:.1} ms");
+}

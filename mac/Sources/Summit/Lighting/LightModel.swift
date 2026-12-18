@@ -57,6 +57,8 @@ struct LightGenParams: Codable, Equatable, Sendable {
     var build_drama: Double = 0.6
     /// [pixels] pixel-bar patterns (generate.rs `GenParams.pixels`): negative = the style's default.
     var pixels = LightPixelStyle()
+    /// [spatial] the Pixel effects switch (LightSpatial.swift), remembered across styles.
+    var spatial = LightSpatial()
     /// [blocks] 0 … 1: how much the show holds back (LIGHTING_BLOCKS.md; the Restraint style = 0.7).
     var restraint: Double = 0
     /// [blocks] Block settings changed from the style's preset only: `blocks[id][key]` (LightBlocks.swift);

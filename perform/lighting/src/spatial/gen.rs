@@ -220,7 +220,8 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
     if (!sp.pair_sweeps && lang.is_none()) || show.sections.is_empty() {
         return;
     }
-    let taken: Vec<(f64, f64)> = show.blocks.iter().filter(|b| b.block != "pianissimo").map(|b| (b.start, b.end)).collect();
+    // level / palette rules (pianissimo, earned colour's whites) render over whatever is underneath: not a span to avoid
+    let taken: Vec<(f64, f64)> = show.blocks.iter().filter(|b| !matches!(b.block.as_str(), "pianissimo" | "earned_colour")).map(|b| (b.start, b.end)).collect();
     let seed = p.seed;
     let inward = h(seed, 1) < 0.5;
     let master = p.intensity.clamp(0.05, 1.0);
