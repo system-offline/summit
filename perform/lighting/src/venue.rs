@@ -62,6 +62,10 @@ pub struct Fixture {
     /// The fixture-profile id it was patched from (`profiles::library`), for the venue editor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_id: Option<String>,
+    /// [spatial] Pixel fixtures mounted upside down: DMX cell 1 is at the top, so the output writes
+    /// logical cell k (0 = bottom) to segment `cells - k`. Effects, viz and previews stay logical.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip: bool,
 }
 
 fn one_u16() -> u16 {

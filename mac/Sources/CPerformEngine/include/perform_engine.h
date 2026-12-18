@@ -385,6 +385,8 @@ char *pe_light_pixel_preview_layout_json(const PELightPixelPreview *p);
 /* Engine-free (lighting may be off): {"catalog":[…],"venue":{name,exists,mode,cells,plan:[…]}|{error}};
  * create = save "MAIN (pixel bars)" derived from MAIN. NULL on error; free with pe_string_free. */
 char *pe_light_pixel_info_json(bool create);
+/// [spatial] Mark pixel bar `id` upside down (segment 1 at the top) in "MAIN (pixel bars)". 0 = ok, < 0 = error.
+int32_t pe_light_pixel_flip(uint32_t id, bool flip);
 char *pe_light_import_venue(const char *name);  /* import from SoundSwitch + save; venue JSON or NULL */
 /* Control One / Micro DMX units on the bus, read-only (nothing opened):
  * [{"model","vendor_id","product_id","serial","location_id","device_version"}] */

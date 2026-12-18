@@ -66,6 +66,15 @@ final class LightPixelModel {
         if m.isOn { m.turnOff(); m.turnOn() }
     }
 
+    /// [spatial] Bar `id` is mounted upside down (segment 1 at the top): saved in the pixel venue.
+    func setFlip(_ id: UInt32, _ on: Bool) {
+        do { try Lighting.pixelFlip(id: id, on) } catch { planError = error.localizedDescription; return }
+        plan = Lighting.pixelInfo()?.venue ?? plan
+        select(selected)
+        let m = LightModel.shared
+        if pixelBars, m.isOn { m.turnOff(); m.turnOn() }
+    }
+
     var lighting: Lighting? {
         guard LightModel.shared.isOn, let e = PerformModel.shared.engine, e.lighting.isEnabled else { return nil }
         return e.lighting
@@ -141,8 +150,8 @@ struct LightPixelPanel: View {
 
     private var setup: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(L("px.setup.steps", en: "On each bar: MENU → Addr → 53CH → set the address → ENTER. Keep \"dir\" the same on all five (cell 1 at the bottom). Wedges stay as they are.",
-                   ja: "各バーで MENU → Addr → 53CH → アドレス設定 → ENTER。5台とも「dir」を同じに（セル1が下）。ウェッジはそのまま。"))
+            Text(L("px.setup.steps", en: "On each bar: MENU → Addr → 53CH → set the address → ENTER. Keep \"dir\" the same on all five (cell 1 at the bottom). A bar hung the other way up: flip it here (↕). Wedges stay as they are.",
+                   ja: "各バーで MENU → Addr → 53CH → アドレス設定 → ENTER。5台とも「dir」を同じに（セル1が下）。逆さに付けたバーはここで反転（↕）。ウェッジはそのまま。"))
                 .font(Typo.small).foregroundStyle(Tokens.text).fixedSize(horizontal: false, vertical: true)
             if let plan = model.plan {
                 ForEach(plan.plan) { r in
@@ -153,6 +162,15 @@ struct LightPixelPanel: View {
                         Text(r.changed ? "\(r.from) → \(r.to)" : "\(r.to)")
                             .font(Typo.mono(10.5)).foregroundStyle(r.changed ? Tokens.green : Tokens.muted)
                             .frame(width: 86, alignment: .trailing)
+                        Button { model.setFlip(r.id, !(r.flip ?? false)) } label: {
+                            Image(systemName: "arrow.up.arrow.down").font(.system(size: 10, weight: .semibold))
+                        }
+                        .buttonStyle(FlatButtonStyle(.outline, active: r.flip ?? false, compact: true)).fixedSize()
+                        .help(r.flip ?? false
+                              ? L("px.flip.on", en: "Upside down: segment 1 is at the top. Click if this bar has segment 1 at the bottom.",
+                                  ja: "逆さ：セグメント1が上。セグメント1が下ならクリック。")
+                              : L("px.flip.off", en: "Segment 1 at the bottom. Click if this bar is hung the other way up (waterfalls would run upwards).",
+                                  ja: "セグメント1が下。逆さに付けている場合はクリック（滝が上向きに流れるため）。"))
                     }
                     Hairline(color: Tokens.lineSoft)
                 }

@@ -504,7 +504,8 @@ impl Renderer {
                 if a >= 512 {
                     continue;
                 }
-                let l = self.px.cell_look(fi, ch.cell, l0); // [pixels] this channel's cell (= l0 unless pixel-mapped)
+                let cell = if f.flip && ch.cell < f.cells { f.cells - 1 - ch.cell } else { ch.cell }; // [spatial] upside-down bar
+                let l = self.px.cell_look(fi, cell, l0); // [pixels] this channel's cell (= l0 unless pixel-mapped)
                 // [blocks2] calibrated colour: W/A folded into RGB-only fixtures, profile matrix (identity by default)
                 let l = Look { color: tuning.colour(fi, l.color), intensity: l.intensity };
                 u[a] = match ch.kind {

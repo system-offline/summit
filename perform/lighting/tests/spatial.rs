@@ -356,3 +356,53 @@ fn generation_stays_fast() {
     // debug builds are slower; the release bound (5 ms) is checked by `spatial_eval`
     assert!(med < 50.0, "median {med:.1} ms");
 }
+
+/// [spatial] DMX direction: the cascade's head starts on segment 16 (top of a bar with segment 1 at
+/// the bottom) and falls; rise fills from segment 1; a bar with `flip` writes the same picture reversed.
+#[test]
+fn cascade_falls_on_dmx_and_flip_reverses_the_bar() {
+    use std::sync::Arc;
+    use perform_lighting::pixels::venue::pixel_bars_venue;
+    use perform_lighting::pixels::{Pattern, PixelFx};
+    use perform_lighting::render::DeckShow;
+    use perform_lighting::show::*;
+    use perform_lighting::{DeckInput, MixInput, Renderer, Settings};
+    let b = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/SoundSwitchVenues.bin")).unwrap();
+    let main = perform_lighting::soundswitch::venues::import(&b, "MAIN", "test").unwrap();
+    let v = pixel_bars_venue(&main).unwrap();
+    let bar = v.resolve_group("bars")[0];
+    let render = |v: &perform_lighting::Venue, p: Pattern, beat: f64| -> Vec<u32> {
+        let mut s = Show::new(ShowMeta { track_id: "dir".into(), bpm: 120.0, generator: "t".into(), ..Default::default() });
+        s.timebase = Timebase::Beats;
+        let cue = Cue { start: 0.0, end: 32.0, color: Color::rgb(255, 0, 80), intensity: 1.0, effect: Some(Effect::Pixel(Box::new(PixelFx::preset(p)))), ..Default::default() };
+        s.tracks = vec![GroupTrack { group: "bars".into(), cues: vec![cue] }];
+        let mut r = Renderer::new(v.clone());
+        let ps = Arc::new(r.prepare(s));
+        r.decks[0] = Some(DeckShow { show: ps, gen: Some(1) });
+        let t = beat * 0.5; // seconds at 120 BPM
+        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: t, rate: 1.0, volume: 1.0, bpm: 120.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN };
+        r.render(&MixInput { decks: [d, DeckInput::default()], crossfader: 0.5, published_at: 0.0 }, t, &Settings { autoloop: None, ..Default::default() });
+        let f = &r.venue.fixtures[bar];
+        let u = &r.universes.iter().find(|(n, _)| *n == f.universe).unwrap().1;
+        let a = f.address as usize - 1;
+        (0..16).map(|c| u[a + 1 + 3 * c] as u32 + u[a + 2 + 3 * c] as u32 + u[a + 3 + 3 * c] as u32).collect()
+    };
+    let brightest = |c: &[u32]| (0..16).max_by_key(|&i| c[i]).unwrap();
+    // cascade: the head walks from segment 16 (index 15) down within the fall
+    let early = render(&v, Pattern::Cascade, 0.1);
+    let late = render(&v, Pattern::Cascade, 1.5);
+    assert!(brightest(&early) > brightest(&late), "cascade must fall: {early:?} → {late:?}");
+    assert!(brightest(&early) >= 13, "cascade starts at the top: {early:?}");
+    // rise: lit from segment 1 upwards
+    let r = render(&v, Pattern::Rise, 4.5);
+    assert!(r[0] > 0 && r[15] <= r[0], "rise fills from the bottom: {r:?}");
+    // flip: the same picture, segment order reversed
+    let mut vf = v.clone();
+    vf.fixtures[bar].flip = true;
+    for (p, beat) in [(Pattern::Cascade, 0.1), (Pattern::Cascade, 1.5), (Pattern::Rise, 4.5)] {
+        let n = render(&v, p, beat);
+        let mut f = render(&vf, p, beat);
+        f.reverse();
+        assert_eq!(n, f, "{p:?} at beat {beat}: flipped bar must be the reverse");
+    }
+}

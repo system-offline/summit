@@ -152,6 +152,7 @@ pub fn import(bytes: &[u8], venue_name: &str, source: &str) -> Result<Venue, Str
             aim: None,
             mount: None,
             profile_id: None,
+            flip: false,
         });
     }
     let groups = default_groups(&mut fixtures);

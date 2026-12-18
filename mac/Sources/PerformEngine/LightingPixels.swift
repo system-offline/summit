@@ -50,6 +50,8 @@ extension Lighting {
         public var from: Int
         public var to: Int
         public var changed: Bool
+        /// [spatial] mounted upside down: segment 1 at the top (output reversed)
+        public var flip: Bool?
     }
     public struct PixelVenueInfo: Decodable, Sendable {
         public var name: String
@@ -88,6 +90,12 @@ extension Lighting {
         guard let p = pe_light_pixel_info_json(create) else { return nil }
         defer { pe_string_free(p) }
         return try? JSONDecoder().decode(PixelInfo.self, from: Data(String(cString: p).utf8))
+    }
+
+    /// [spatial] Mark a pixel bar upside down (segment 1 at the top) in "MAIN (pixel bars)" (saves the venue).
+    public static func pixelFlip(id: UInt32, _ flip: Bool) throws {
+        let r = pe_light_pixel_flip(id, flip)
+        if r < 0 { throw EngineError.last(r) }
     }
 
     /// Offline preview of one pattern (no lighting system, nothing sent to any output).

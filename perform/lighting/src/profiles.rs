@@ -548,6 +548,7 @@ pub fn apply_venue_op(v: &mut Venue, op: &VenueOp) -> Result<Vec<u32>, String> {
                     aim,
                     mount: mount.clone(),
                     profile_id: Some(p.id.clone()),
+                    flip: false,
                 });
                 ids.push(id);
             }
