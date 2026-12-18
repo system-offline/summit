@@ -99,6 +99,19 @@ pub enum OverrideKind {
         mode: crate::blocks::FreezeMode,
     },
     // [/blocks]
+    // [schemes]
+    /// Live scheme: the whole rig's palette switches to a scheme (`schemes::LIBRARY` id), keeping
+    /// the show's intensity, patterns and timing; each fixture gets its own recipe (wedges' amber /
+    /// UV / white, bars' RGB). `saturation` / `temperature` as in `SchemeParams`.
+    Scheme {
+        scheme: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        params: Option<crate::schemes::SchemeParams>,
+        /// Per venue fixture, filled on press (not part of the JSON).
+        #[serde(skip)]
+        realised: Vec<crate::schemes::Realised>,
+    },
+    // [/schemes]
     /// Multiply the speed of every beat-based effect (chases, pulses, autoloops, scene effects);
     /// 0.25..4. Cue timing stays on the track.
     ChaseSpeed { factor: f32 },
@@ -117,6 +130,7 @@ impl OverrideKind {
             OverrideKind::Build { .. } => "build",
             OverrideKind::House { .. } => "house",
             OverrideKind::FreezeFrame { .. } => "freeze_frame",
+            OverrideKind::Scheme { .. } => "scheme", // [schemes]
         }
     }
 
@@ -134,6 +148,7 @@ impl OverrideKind {
             OverrideKind::Build { .. } => 40,
             OverrideKind::House { .. } => 35,
             OverrideKind::FreezeFrame { .. } => 30,
+            OverrideKind::Scheme { .. } => 12, // [schemes] just above a colour override
         }
     }
 }
@@ -657,6 +672,7 @@ impl Live {
         for a in &mut self.overrides {
             a.fixtures = resolve(&a.ov.groups, venue);
             a.snapshot.resize(n, Look::DARK);
+            crate::schemes::realise_override(&mut a.ov.kind, venue); // [schemes]
         }
         for slot in [&mut self.cur, &mut self.prev].into_iter().flatten() {
             let show = slot.prep.compiled.show.clone();
@@ -789,8 +805,9 @@ impl Live {
         }
     }
 
-    fn press(&mut self, ov: Override, venue: &Venue, now: f64) {
+    fn press(&mut self, mut ov: Override, venue: &Venue, now: f64) {
         let fixtures = resolve(&ov.groups, venue);
+        crate::schemes::realise_override(&mut ov.kind, venue); // [schemes]
         let n = venue.fixtures.len();
         let prio = ov.priority();
         if let Some(a) = self.overrides.iter_mut().find(|a| a.ov.id == ov.id) {
@@ -1117,6 +1134,19 @@ impl Live {
                                 }
                             };
                             *l = blend(*l, target, e);
+                        }
+                    }
+                }
+                // [schemes] live scheme: recolour, keep intensity and patterns
+                OverrideKind::Scheme { scheme, realised, .. } => {
+                    if let Some(s) = crate::schemes::by_id(scheme) {
+                        for &f in &a.fixtures {
+                            if let (Some(l), Some(r)) = (looks.get_mut(f), realised.get(f)) {
+                                let c = crate::schemes::remap(l, s, r);
+                                for k in 0..6 {
+                                    l.color[k] += (c[k] - l.color[k]) * e;
+                                }
+                            }
                         }
                     }
                 }

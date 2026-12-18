@@ -1,0 +1,294 @@
+//! Colour schemes (LIGHTING_SCHEMES.md; `src/schemes/`): parity for shows without schemes, the
+//! automatic choice (coherent, explained, effects chosen with it), colour on the real MAIN
+//! fixtures (amber, UV, true red; RGB bars), the live Scheme override, generation time.
+use std::sync::{Arc, OnceLock};
+
+use perform_lighting::analysis::{analyse_pcm, Analysis};
+use perform_lighting::blocks2::output::{CalibrationFile, OutputTuning};
+use perform_lighting::generate::{generate_with, GenParams, STYLES};
+use perform_lighting::live::{LiveCmd, Override, OverrideKind};
+use perform_lighting::render::DeckShow;
+use perform_lighting::schemes::{self, by_id, hue_family, LIBRARY};
+use perform_lighting::show::*;
+use perform_lighting::venue::{ChannelKind, Venue};
+use perform_lighting::{DeckInput, MixInput, Renderer, Settings};
+
+fn story() -> &'static Analysis {
+    static A: OnceLock<Analysis> = OnceLock::new();
+    A.get_or_init(|| {
+        let sr = 22050;
+        let (pcm, bpm, off, _) = summit_analysis::dramaturgy::synth_story_track(sr);
+        analyse_pcm(&pcm, sr, bpm, off)
+    })
+}
+
+fn main_venue() -> Venue {
+    let b = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/SoundSwitchVenues.bin")).unwrap();
+    perform_lighting::soundswitch::venues::import(&b, "MAIN", "test").unwrap()
+}
+
+fn with(style: &str, f: impl Fn(&mut GenParams)) -> (GenParams, Show) {
+    let mut p = GenParams::preset(style);
+    f(&mut p);
+    let s = generate_with(story(), &p);
+    (p, s)
+}
+
+/// Render `show` on MAIN at track time `t` (s) → universes.
+fn dmx(show: &Show, t: f64, ov: Option<Override>) -> (Renderer, Vec<(u16, [u8; 512])>) {
+    let v = main_venue();
+    let mut r = Renderer::new(v.clone());
+    r.tuning = OutputTuning::with_calibration(&v, &CalibrationFile::default());
+    let ps = Arc::new(r.prepare(show.clone()));
+    r.decks[0] = Some(DeckShow { show: ps, gen: Some(1) });
+    let s = Settings { autoloop: None, ..Default::default() };
+    if let Some(o) = ov {
+        r.command(LiveCmd::Press(o), 0.0);
+    }
+    let mut u = vec![];
+    // a few frames so override envelopes settle
+    for k in 0..60 {
+        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: t + k as f64 * 0.001, rate: 1.0, volume: 1.0, bpm: show.meta.bpm, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN };
+        let inp = MixInput { decks: [d, DeckInput::default()], crossfader: 0.5, published_at: 0.0 };
+        u = r.render(&inp, k as f64 * 0.05, &s).to_vec();
+    }
+    (r, u)
+}
+
+fn channel(v: &Venue, u: &[(u16, [u8; 512])], fi: usize, k: ChannelKind) -> Option<u8> {
+    let f = &v.fixtures[fi];
+    let ch = f.channels.iter().find(|c| c.kind == k)?;
+    let univ = &u.iter().find(|x| x.0 == f.universe)?.1;
+    Some(univ[f.address as usize - 1 + ch.offset as usize])
+}
+
+// ------------------------------------------------------------------ parity
+
+#[test]
+fn parity_scheme_off_and_old_shows() {
+    let a = story();
+    for style in STYLES {
+        let mut p = GenParams::preset(style);
+        p.scheme = "off".into();
+        let s = generate_with(a, &p);
+        assert!(s.schemes.is_empty() && !s.to_json().contains("\"schemes\""), "{style}: off = no schemes");
+        assert!(!s.sections.iter().any(|x| x.why.starts_with("Scheme")));
+        // an explicit palette with "auto" keeps the classic palettes too
+        let mut q = GenParams::preset(style);
+        q.palette = "warm".into();
+        let mut q2 = q.clone();
+        q2.scheme = "off".into();
+        assert_eq!(generate_with(a, &q), generate_with(a, &q2), "{style}: explicit palette wins over auto");
+    }
+    // a v1 show (before schemes) loads, renders and re-serialises without the new field
+    let v1 = r#"{"version":1,"meta":{"track_id":"x","bpm":128,"generator":"summit-autoscript"},"timebase":"beats",
+        "tracks":[{"group":"wedges","cues":[{"start":0,"end":64,"color":{"r":255,"g":40,"b":0},"intensity":0.8,
+        "effect":{"type":"chase","colors":[{"r":255,"g":0,"b":0},{"r":0,"g":0,"b":255}],"step_beats":1,"fade":0.2}}]}]}"#;
+    let s = Show::from_json(v1).unwrap();
+    assert!(s.schemes.is_empty() && !s.to_json().contains("schemes"));
+    // the renderer ignores `schemes`: a show with and without the record renders identically
+    let (_, gen) = with("club", |_| {});
+    assert!(!gen.schemes.is_empty());
+    let mut bare = gen.clone();
+    bare.schemes.clear();
+    for t in [20.0, 70.0, 130.0] {
+        assert_eq!(dmx(&gen, t, None).1, dmx(&bare, t, None).1);
+    }
+}
+
+/// SoundSwitch import (the user's "Good Time", skipped when the project isn't here): no scheme
+/// record, and the renderer output equals the plain evaluation (the pre-scheme path).
+#[test]
+fn parity_soundswitch_import() {
+    let Some(home) = std::env::var("HOME").ok() else { return };
+    let file = std::path::PathBuf::from(home).join("Music/SoundSwitch/grant-sarah-2027 export.ssproj/{DC471288-4CE4-49F9-8BB2-DA8092BCA68A}.ssfile");
+    if !file.exists() {
+        eprintln!("SoundSwitch project not found: skipped");
+        return;
+    }
+    let v = main_venue();
+    let show = perform_lighting::soundswitch::ssfile::import_file(&file, &v, "0524ab2ce9404baa", 126.0).unwrap();
+    assert!(show.schemes.is_empty());
+    let json = show.to_json();
+    let back = Show::from_json(&json).unwrap();
+    assert_eq!(back, show);
+    for t in [30.0, 90.0, 150.0] {
+        assert_eq!(dmx(&show, t, None).1, dmx(&back, t, None).1);
+    }
+}
+
+// ------------------------------------------------------------------ the automatic choice
+
+#[test]
+fn auto_picks_coherent_explained_schemes() {
+    for style in STYLES {
+        let (p, s) = with(style, |_| {});
+        assert!(!s.schemes.is_empty(), "{style}");
+        let distinct: std::collections::BTreeSet<&str> = s.schemes.iter().map(|x| x.scheme.as_str()).collect();
+        let max = if p.colour_variety < 0.3 { 1 } else if p.colour_variety < 0.7 { 2 } else { 3 };
+        assert!(distinct.len() <= max, "{style}: {distinct:?}");
+        // changes only on section boundaries
+        for sp in &s.schemes {
+            assert!(s.sections.iter().any(|x| (x.start - sp.start).abs() < 1e-6), "{style}: span starts off a section");
+            assert!(by_id(&sp.scheme).is_some());
+        }
+        for sec in &s.sections {
+            assert!(sec.why.starts_with("Scheme · "), "{style}: {}", sec.why);
+            let name = by_id(&s.schemes.iter().find(|x| x.start <= sec.start + 1e-6 && sec.start < x.end).unwrap().scheme).unwrap().name;
+            assert!(sec.why.contains(name), "{}", sec.why);
+        }
+        eprintln!("{style}: {:?} · {}", distinct, s.sections[0].why);
+    }
+}
+
+#[test]
+fn named_scheme_holds_its_hues_and_strobes() {
+    for id in ["blood_red", "sodium", "congo", "uv_punch", "techno_rw", "ice_fire"] {
+        let sc = by_id(id).unwrap();
+        let (p, s) = with("club", |p| p.scheme = id.into());
+        assert!(s.schemes.iter().all(|x| x.scheme == id));
+        // the rendered rig keeps the scheme's hue limit (+ white punctuation)
+        let cs = CompiledShow::new(s.clone());
+        let mut fams = std::collections::BTreeSet::new();
+        let mut b = 0.0;
+        while b < s.sections.last().unwrap().end {
+            for l in perform_lighting::generate::sample_rig(&cs, &p, 10, 5, s.to_ms(b)) {
+                if l.intensity > 0.05 {
+                    if let Some(f) = hue_family(&l.color) {
+                        fams.insert(f);
+                    }
+                }
+            }
+            b += 1.0;
+        }
+        let chroma = fams.iter().filter(|f| **f != 12).count();
+        assert!(chroma <= (sc.hues as usize) * 2, "{id}: hue families {fams:?}");
+        // strobe accents: the scheme's strobe colour realised for the whole rig
+        let strobes: Vec<&Cue> = s.tracks.iter().filter(|t| t.group == "all").flat_map(|t| &t.cues).filter(|c| c.strobe.is_some()).collect();
+        for c in strobes {
+            let want = sc.strobe().bar;
+            assert_eq!((c.color.r, c.color.g, c.color.b), (want.r, want.g, want.b), "{id}");
+        }
+    }
+}
+
+#[test]
+fn effects_are_chosen_with_the_scheme() {
+    // a monochrome scheme gets fewer two-colour chases than a complementary one
+    let count = |id: &str| {
+        let mut chase = 0;
+        let mut n = 0;
+        for seed in 1..12 {
+            let (_, s) = with("club", |p| {
+                p.scheme = id.into();
+                p.seed = seed;
+            });
+            for c in s.tracks.iter().filter(|t| t.group == "wedges").flat_map(|t| &t.cues) {
+                n += 1;
+                if matches!(c.effect, Some(Effect::Chase { .. }) | Some(Effect::Alternate { .. })) {
+                    chase += 1;
+                }
+            }
+        }
+        chase as f32 / n.max(1) as f32
+    };
+    let mono = count("blood_red");
+    let pair = count("ice_fire");
+    assert!(pair > mono, "chases: complementary {pair:.2} vs monochrome {mono:.2}");
+    // no complementary RGB fades
+    let (_, s) = with("chill", |p| p.scheme = "ice_fire".into());
+    for c in s.tracks.iter().flat_map(|t| &t.cues) {
+        if let Some(to) = c.color_to {
+            let d = schemes::hue_deg(c.color, to);
+            assert!(d <= 100.0, "fade across complements {:?} → {:?}", c.color, to);
+        }
+    }
+}
+
+#[test]
+fn emotion_shifts_inside_the_scheme() {
+    let (_, off) = with("club", |p| p.scheme = "sunset".into());
+    let (_, on) = with("club", |p| {
+        p.scheme = "sunset".into();
+        p.emotion = 1.0;
+    });
+    assert!(on.blocks.iter().any(|b| b.block == "emotional_temperature"));
+    assert!(on.sections.iter().any(|x| x.why.contains("within the scheme")));
+    assert_ne!(on.tracks[0].cues, off.tracks[0].cues);
+    assert!(on.schemes.iter().all(|x| x.scheme == "sunset"), "emotion never changes the scheme");
+}
+
+// ------------------------------------------------------------------ colour on the real fixtures
+
+#[test]
+fn fixtures_make_the_colours_with_the_right_emitters() {
+    let v = main_venue();
+    let wedge = v.fixtures.iter().position(|f| f.has(ChannelKind::Amber) && f.has(ChannelKind::Uv)).unwrap();
+    let bar = v.fixtures.iter().position(|f| !f.has(ChannelKind::White)).unwrap();
+    // a held look in each scheme, mid-drop
+    let probe = |id: &str| {
+        let (_, s) = with("club", |p| {
+            p.scheme = id.into();
+            p.movement = 0.0; // washes: every fixture lit
+            p.pixels.amount = 0.0;
+            p.strobe = 0.0;
+        });
+        let drop = s.sections.iter().find(|x| x.kind == SectionKind::Drop).unwrap();
+        let t = s.to_ms(drop.start + 9.0) / 1000.0;
+        dmx(&s, t, None).1
+    };
+    let u = probe("sodium");
+    assert!(channel(&v, &u, wedge, ChannelKind::Amber).unwrap() > 100, "sodium: the amber die");
+    assert_eq!(channel(&v, &u, bar, ChannelKind::Blue).unwrap(), 0, "sodium bar: RGB orange, no blue");
+    let u = probe("uv_punch");
+    let uv = channel(&v, &u, wedge, ChannelKind::Uv).unwrap();
+    assert!(uv > 100, "UV: the U channel ({uv})");
+    assert!(channel(&v, &u, bar, ChannelKind::Blue).unwrap() > 100, "UV bars: RGB violet");
+    let u = probe("blood_red");
+    assert!(channel(&v, &u, wedge, ChannelKind::Red).unwrap() > 100);
+    assert_eq!(channel(&v, &u, wedge, ChannelKind::Amber).unwrap(), 0, "true red: no amber");
+    assert_eq!(channel(&v, &u, wedge, ChannelKind::Green).unwrap(), 0);
+}
+
+#[test]
+fn live_scheme_override_recolours_and_keeps_intensity() {
+    let v = main_venue();
+    let (_, s) = with("club", |p| p.scheme = "ice_fire".into());
+    let drop = s.sections.iter().find(|x| x.kind == SectionKind::Drop).unwrap();
+    let t = s.to_ms(drop.start + 9.0) / 1000.0;
+    let (r0, _) = dmx(&s, t, None);
+    let ov = Override::new("scheme", OverrideKind::Scheme { scheme: "blood_red".into(), params: None, realised: vec![] });
+    let (r1, u1) = dmx(&s, t, Some(ov));
+    let wedges: Vec<usize> = (0..v.fixtures.len()).filter(|&i| v.fixtures[i].has(ChannelKind::Uv)).collect();
+    let mut lit = 0;
+    for &i in &wedges {
+        assert!((r0.looks[i].intensity - r1.looks[i].intensity).abs() < 1e-3, "intensity kept");
+        if r1.looks[i].intensity > 0.05 {
+            let red = by_id("blood_red").unwrap();
+            let c = r1.looks[i].color;
+            assert!(c[1] < 1.0 && c[4] < 1.0, "blood red: no green, no amber ({c:?})");
+            assert!(c[0] > 100.0 || c[3] > 100.0, "red or white punctuation {c:?} {red:?}");
+            lit += 1;
+        }
+    }
+    assert!(lit > 0);
+    assert!(channel(&v, &u1, wedges[0], ChannelKind::Intensity).is_some());
+    // the scheme exists in the library and JSON round-trips without the realised cache
+    let j = serde_json::to_string(&OverrideKind::Scheme { scheme: "congo".into(), params: None, realised: vec![[[1.0; 6]; 4]] }).unwrap();
+    assert!(!j.contains("realised"), "{j}");
+}
+
+#[test]
+fn generation_stays_fast() {
+    let a = story();
+    let p = GenParams::preset("club");
+    let _ = generate_with(a, &p);
+    let t0 = std::time::Instant::now();
+    for _ in 0..5 {
+        let _ = generate_with(a, &p);
+    }
+    let ms = t0.elapsed().as_secs_f64() * 1e3 / 5.0;
+    eprintln!("club with auto scheme: {ms:.2} ms per show (debug build)");
+    assert!(ms < 60.0, "{ms} ms (debug); release target < 5 ms");
+    assert_eq!(LIBRARY.len(), 26);
+}

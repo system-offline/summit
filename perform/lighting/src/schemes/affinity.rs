@@ -405,19 +405,19 @@ pub fn affinity(s: &Scheme, e: EffectKind) -> (f32, &'static str) {
     (score.clamp(0.0, 1.0), why)
 }
 
-/// Mean affinity of `s` for a set of (effect, weight).
+/// Mean affinity of `s` for a set of (effect, weight), and the reason worth telling: among the
+/// section's main effects (weight ≥ half the largest), the one the scheme suits best.
 pub fn mean(s: &Scheme, effects: &[(EffectKind, f32)]) -> (f32, Option<(EffectKind, &'static str)>) {
     let mut sum = 0.0;
     let mut w = 0.0;
+    let wmax = effects.iter().map(|x| x.1).fold(0.0f32, f32::max);
     let mut best: Option<(f32, EffectKind, &'static str)> = None;
     for &(e, x) in effects {
         let (a, why) = affinity(s, e);
         sum += a * x;
         w += x;
-        // the reason worth telling: the most important effect it suits well
-        let tell = a * x;
-        if best.is_none_or(|b| tell > b.0) {
-            best = Some((tell, e, why));
+        if x >= 0.5 * wmax && best.is_none_or(|b| a > b.0) {
+            best = Some((a, e, why));
         }
     }
     (if w > 0.0 { sum / w } else { 0.5 }, best.map(|b| (b.1, b.2)))

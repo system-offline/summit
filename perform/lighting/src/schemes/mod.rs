@@ -529,6 +529,17 @@ pub fn remap(look: &Look, s: &Scheme, r: &Realised) -> [f32; 6] {
     r[roles[i]]
 }
 
+/// Fill a live Scheme override's per-fixture recipes for `venue` (no-op for other kinds).
+pub fn realise_override(k: &mut crate::live::OverrideKind, venue: &crate::venue::Venue) {
+    if let crate::live::OverrideKind::Scheme { scheme, params, realised } = k {
+        let p = params.clone().unwrap_or_default();
+        *realised = match by_id(scheme) {
+            Some(s) => venue.fixtures.iter().map(|f| realise_for(s, f, &p)).collect(),
+            None => vec![],
+        };
+    }
+}
+
 /// Number of distinct hue families in a list of colours (whites count as one).
 pub fn hue_count(cols: &[Color]) -> usize {
     let mut seen = [false; 13];
