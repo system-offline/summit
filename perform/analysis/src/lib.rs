@@ -22,6 +22,7 @@ pub mod events; // [blocks] onset classes, notes, gaps for lighting blocks
 pub mod grid;
 pub mod key;
 pub mod loudness;
+pub mod sbt; // Summit Beat Tracker fine stage (port of beatlab/algo/sbt.py); not yet wired to an analyzer
 pub mod sections;
 pub mod structure;
 pub mod waveform;
