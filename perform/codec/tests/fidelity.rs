@@ -131,7 +131,7 @@ fn aac_low_rate() {
 fn mp3_gapless() {
     // LAME header: symphonia trims; no header: we drop the 529-frame decoder delay like Apple
     let p = assert_aligned("lame.mp3", "src_44k_16.wav", Some(88200));
-    assert_eq!(p.info.trim_start, 0);
+    assert_eq!((p.info.trim_start, p.info.gapless_basis.as_str()), (1105, "LAME/Xing header"));
     // without the header nobody can know LAME's own 576-frame encoder delay (Apple neither: the
     // Apple comparison below has it at offset 0); the decoder delay is gone
     let p = assert_lag("notag.mp3", "src_44k_16.wav", None, 576);
@@ -315,5 +315,17 @@ fn mp3_itunsmpb_wins() {
             assert_eq!(apple.frames(), pcm.frames(), "{src}: Apple length");
             assert_eq!(lag(&apple.samples, 2, &ints, ch as usize, 32768.0, 44100), -424, "{src}: Apple");
         }
+    }
+}
+
+/// `timeline()` (headers only) reports what `decode()` trims, for every fixture.
+#[test]
+fn timeline_matches_decode() {
+    for f in ["aac_44k.m4a", "aac_48k.m4a", "aac_elst.m4a", "alac24_44k.m4a", "lame.mp3", "notag.mp3", "pcm24.aiff", "heaac_44k.m4a"] {
+        let t = summit_codec::timeline(&fx(f)).unwrap();
+        let r = decode(&fx(f), &DecodeOptions::default());
+        let Ok(p) = r else { continue }; // HE-AAC off the Mac
+        assert_eq!((t.trim_start, t.sample_rate), (p.info.trim_start, p.sample_rate), "{f}: {t:?} vs {:?}", p.info);
+        assert_eq!(t.gapless_basis.is_empty(), false, "{f}");
     }
 }

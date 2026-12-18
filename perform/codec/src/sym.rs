@@ -18,6 +18,76 @@ use crate::{push_frames, Backend, DecodeError, DecodeOptions, Info, Pcm};
 /// when a LAME/Xing header says so.
 pub const MP3_DECODER_DELAY: u64 = 529;
 
+/// The gapless timeline of a file without decoding it: what [`decode`] will trim (same rules).
+pub fn timeline(path: &Path, mp4: Option<&Mp4Audio>) -> Result<Info, DecodeError> {
+    let file = File::open(path).map_err(|e| DecodeError::Io(format!("{}: {e}", path.display())))?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(&ext.to_ascii_lowercase());
+    }
+    let format = symphonia::default::get_probe()
+        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+        .map_err(|e| DecodeError::Unsupported(format!("format: {e}")))?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or_else(|| DecodeError::Unsupported("no audio track symphonia can read".into()))?;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .ok_or_else(|| DecodeError::Unsupported("no audio codec parameters".into()))?
+        .clone();
+    let rate = params.sample_rate.or(mp4.and_then(|m| m.asc_rate)).unwrap_or(0);
+    let smpb = if params.codec == CODEC_ID_MP3 { id3_smpb(path) } else { None };
+    let lame = track.delay.is_some() && smpb.is_none();
+    let (trim_start, valid_frames) = if let Some(m) = mp4 {
+        m.trims(rate)
+    } else if params.codec == CODEC_ID_MP3 {
+        if lame {
+            // symphonia's own trim from the LAME/Xing header: 529 + encoder delay
+            (track.delay.unwrap_or(0) as u64, None)
+        } else {
+            (MP3_DECODER_DELAY + smpb.map(|s| s.0).unwrap_or(0), smpb.map(|s| s.2).filter(|&v| v > 0))
+        }
+    } else {
+        (0, None)
+    };
+    Ok(Info {
+        codec: codec_name(params.codec).into(),
+        backend: Backend::Symphonia,
+        bits: None,
+        source_channels: params.channels.as_ref().map(|c| c.count() as u16).unwrap_or(0),
+        trim_start,
+        valid_frames,
+        sample_rate: rate,
+        gapless_basis: basis(mp4, params.codec == CODEC_ID_MP3, lame, smpb.is_some()).into(),
+    })
+}
+
+fn codec_name(c: symphonia::core::codecs::audio::AudioCodecId) -> &'static str {
+    match c {
+        CODEC_ID_MP3 => "mp3",
+        CODEC_ID_AAC => "aac",
+        CODEC_ID_ALAC => "alac",
+        CODEC_ID_FLAC => "flac",
+        _ => "pcm",
+    }
+}
+
+/// Where the trim came from, for the "why" view.
+fn basis(mp4: Option<&Mp4Audio>, mp3: bool, lame: bool, smpb: bool) -> &'static str {
+    match (mp4, mp3) {
+        (Some(m), _) if m.edit.is_some_and(|e| e.0 > 0) => "mp4 edit list",
+        (Some(m), _) if m.smpb.is_some() => "iTunSMPB",
+        (Some(_), _) => "none",
+        (None, true) if smpb => "iTunSMPB + 529 decoder delay",
+        (None, true) if lame => "LAME/Xing header",
+        (None, true) => "529 decoder delay (no header)",
+        _ => "none",
+    }
+}
+
 pub fn decode(path: &Path, opts: &DecodeOptions, mp4: Option<&Mp4Audio>) -> Result<Pcm, DecodeError> {
     let file = File::open(path).map_err(|e| DecodeError::Io(format!("{}: {e}", path.display())))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -42,15 +112,10 @@ pub fn decode(path: &Path, opts: &DecodeOptions, mp4: Option<&Mp4Audio>) -> Resu
     // iTunSMPB (iTunes / Apple encoders) wins over a LAME/Xing header, as in Apple's AudioFile
     let smpb = if params.codec == CODEC_ID_MP3 { id3_smpb(path) } else { None };
     let lame_delay = track.delay.is_some() && smpb.is_none();
+    let track_delay = track.delay.unwrap_or(0);
     let mut rate = params.sample_rate.unwrap_or(0);
     let source_channels = params.channels.as_ref().map(|c| c.count() as u16).unwrap_or(0);
-    let codec = match params.codec {
-        CODEC_ID_MP3 => "mp3",
-        CODEC_ID_AAC => "aac",
-        CODEC_ID_ALAC => "alac",
-        CODEC_ID_FLAC => "flac",
-        _ => "pcm",
-    };
+    let codec = codec_name(params.codec);
     // when we trim an MP3 ourselves (iTunSMPB / no header), symphonia must not trim too
     let mut dec_opts = AudioDecoderOptions::default();
     dec_opts.gapless = lame_delay || params.codec != CODEC_ID_MP3;
@@ -144,7 +209,10 @@ pub fn decode(path: &Path, opts: &DecodeOptions, mp4: Option<&Mp4Audio>) -> Resu
         out.resize(out.len() + MP3_DECODER_DELAY as usize * out_ch, 0.0);
     }
     opts.progress(1.0);
-    let (trim_start, valid_frames) = trims(rate);
+    let (mut trim_start, valid_frames) = trims(rate);
+    if params.codec == CODEC_ID_MP3 && lame_delay {
+        trim_start = track_delay as u64; // trimmed by symphonia itself
+    }
     let bits = match codec {
         "mp3" | "aac" => None,
         _ => params
@@ -163,6 +231,8 @@ pub fn decode(path: &Path, opts: &DecodeOptions, mp4: Option<&Mp4Audio>) -> Resu
             source_channels,
             trim_start,
             valid_frames,
+            sample_rate: rate,
+            gapless_basis: basis(mp4, params.codec == CODEC_ID_MP3, lame_delay, smpb.is_some()).into(),
         },
     })
 }
