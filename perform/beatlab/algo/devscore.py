@@ -33,8 +33,7 @@ if __name__ == "__main__":
         except Exception as ex:
             import traceback; traceback.print_exc(); print(id_, "ERR", ex); continue
         dt = time.time() - t0
-        os.makedirs(os.path.join(sbt.HERE, "pred", "sbt"), exist_ok=True)
-        json.dump(r, open(os.path.join(sbt.HERE, "pred", "sbt", id_ + ".json"), "w"))
+        sbt.write_preds(r, id_, dt)
         s = score(t, r["beats"])
         db = ""
         if t.bar_pos.any() and len(r["downbeats"]):
