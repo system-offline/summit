@@ -44,7 +44,7 @@ pub fn to_core(g: &BeatGrid) -> CoreGrid {
                     position_ms: m.time * 1000.0,
                     bpm: m.bpm as f32,
                     beat_in_bar: m.beat_in_bar,
-                    flags: if user { MARKER_USER } else { 0 },
+                    flags: m.flags | if user { MARKER_USER } else { 0 },
                 })
                 .collect()
         } else {
@@ -64,23 +64,26 @@ pub fn from_core(c: &CoreGrid, locked: bool) -> BeatGrid {
         "imported" => GridSource::Imported,
         _ => GridSource::Analyzed,
     };
-    let mut g = if c.markers.is_empty() {
-        BeatGrid::constant(c.bpm, c.first_beat_ms / 1000.0, 1)
-    } else {
-        let mut g = BeatGrid::constant(c.bpm, c.first_beat_ms / 1000.0, 1);
-        g.markers = c
-            .markers
-            .iter()
-            .map(|m| TempoMarker { time: m.position_ms / 1000.0, bpm: m.bpm as f64, beat_in_bar: m.beat_in_bar })
-            .collect();
-        g.normalize();
-        g.bpm = c.bpm;
-        g
+    // The bar length first: `normalize` moves the first marker back to the first beat ≥ 0 and
+    // finds the first downbeat, both in bars of `beats_per_bar`. No merging: the row's markers
+    // (per-beat rows of analysed grids, their anchor/unsure flags) stay as stored.
+    let mut g = BeatGrid {
+        bpm: c.bpm,
+        markers: if c.markers.is_empty() {
+            vec![TempoMarker { time: c.first_beat_ms / 1000.0, bpm: c.bpm, beat_in_bar: 1, flags: 0 }]
+        } else {
+            c.markers.iter().map(|m| TempoMarker { time: m.position_ms / 1000.0, bpm: m.bpm as f64, beat_in_bar: m.beat_in_bar, flags: m.flags }).collect()
+        },
+        dynamic: false,
+        first_downbeat: 0.0,
+        beats_per_bar: c.beats_per_bar.clamp(1, 16) as u32,
+        confidence: 1.0,
+        source,
+        locked,
     };
-    g.beats_per_bar = c.beats_per_bar.clamp(1, 16) as u32;
+    g.normalize_keep_markers();
+    g.bpm = c.bpm;
     g.confidence = c.confidence.unwrap_or(1.0) as f32;
-    g.source = source;
-    g.locked = locked;
     g
 }
 
@@ -676,5 +679,90 @@ mod tests {
         let e = edit_core_grid(&to_core(&g), false, |x| grid_shift(x, 0.01));
         assert_eq!(e.source, "user");
         assert!((e.first_beat_ms - (g.first_downbeat + 0.01) * 1000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn marker_flags_are_the_database_bits() {
+        assert_eq!((FLAG_USER, FLAG_ANCHOR, FLAG_UNSURE), (MARKER_USER, MARKER_ANCHOR, MARKER_UNSURE));
+    }
+
+    /// An analysed per-beat row in 3/4 as `sbt_to_core` writes it: beats every 0.5 s exactly (so
+    /// consecutive markers continue each other's tempo), a tight stretch, an unsure stretch.
+    fn per_beat_row() -> CoreGrid {
+        let markers: Vec<CoreMarker> = (0..48)
+            .map(|i| CoreMarker {
+                // the row starts on beat 2 of a bar, within one beat of 0
+                position_ms: 250.0 + 500.0 * i as f64 + if (30..34).contains(&i) { 0.4 } else { 0.0 },
+                bpm: 120.0,
+                beat_in_bar: ((i + 1) % 3 + 1) as u8,
+                flags: if i < 12 { MARKER_ANCHOR } else if (20..28).contains(&i) { MARKER_UNSURE } else { 0 },
+            })
+            .collect();
+        CoreGrid {
+            id: 0,
+            source: "analyzed".into(),
+            imported_from: None,
+            analyzer_version: Some(BEATGRID_VERSION as i64),
+            is_active: false,
+            bpm: 120.0,
+            first_beat_ms: 1250.0,
+            beats_per_bar: 3,
+            markers,
+            confidence: Some(0.8),
+            static_grid: None,
+        }
+    }
+
+    #[test]
+    fn per_beat_row_keeps_its_markers_flags_and_bar() {
+        let row = per_beat_row();
+        let g = from_core(&row, false);
+        assert_eq!(g.beats_per_bar, 3);
+        assert_eq!(g.source, GridSource::Analyzed);
+        // every marker survives where it was (0.4 ms offsets included), with its flags
+        assert_eq!(g.markers.len(), row.markers.len());
+        for (m, c) in g.markers.iter().zip(&row.markers) {
+            assert_eq!((m.time * 1000.0, m.beat_in_bar, m.flags), (c.position_ms, c.beat_in_bar, c.flags));
+        }
+        // the first downbeat is found in bars of three
+        assert!((g.first_downbeat - 1.25).abs() < 1e-9, "{}", g.first_downbeat);
+        let beats = g.beats(24.0);
+        assert_eq!(beats.len(), 48);
+        assert!(beats.iter().enumerate().all(|(i, b)| b.in_bar as usize == (i + 1) % 3 + 1));
+        // and the row comes back the same
+        let back = to_core(&g);
+        assert_eq!(back.markers, row.markers);
+        assert_eq!((back.beats_per_bar, back.bpm, back.first_beat_ms), (3, 120.0, 1250.0));
+        assert_eq!(back.markers.iter().filter(|m| m.flags & MARKER_UNSURE != 0).count(), 8);
+        assert_eq!(back.markers.iter().filter(|m| m.flags & MARKER_ANCHOR != 0).count(), 12);
+    }
+
+    #[test]
+    fn a_three_four_row_starting_late_moves_back_in_bars_of_three() {
+        // constant 3/4 row whose first downbeat is 4 beats in: the first beat ≥ 0 is beat 3
+        let row = CoreGrid { markers: vec![], first_beat_ms: 2000.0, ..per_beat_row() };
+        let g = from_core(&row, false);
+        assert!((g.markers[0].time - 0.0).abs() < 1e-9);
+        assert_eq!(g.markers[0].beat_in_bar, 3);
+        assert!((g.first_downbeat - 0.5).abs() < 1e-9, "{}", g.first_downbeat);
+        assert!((to_core(&g).first_beat_ms - 500.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_edit_of_a_per_beat_row_merges_only_what_is_redundant() {
+        let row = per_beat_row();
+        let e = edit_core_grid(&row, false, |x| grid_shift(x, 0.01));
+        assert_eq!(e.source, "user");
+        assert!(e.markers.iter().all(|m| m.flags & MARKER_USER != 0));
+        // the unsure span and the anchored span are still there, and no beat moved by the merge
+        let g = from_core(&e, false);
+        let beats = g.beats(24.2);
+        assert_eq!(beats.len(), 48);
+        for (b, c) in beats.iter().zip(&row.markers) {
+            assert!((b.time - (c.position_ms / 1000.0 + 0.01)).abs() < 1e-4 + 1e-9, "beat at {} vs {}", b.time, c.position_ms);
+            let f = g.markers[g.marker_at(b.time + 1e-6)].flags;
+            assert_eq!(f & (MARKER_ANCHOR | MARKER_UNSURE), c.flags, "flags at {}", b.time);
+        }
+        assert!(e.markers.len() < row.markers.len());
     }
 }

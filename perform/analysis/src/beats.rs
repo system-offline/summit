@@ -536,7 +536,7 @@ pub fn estimate_grid(nov: &Novelty, duration: f64, bpm_min: f64, bpm_max: f64, m
     } else {
         let first = phase.rem_euclid(period);
         // beat index of `first` relative to the beat list (beats[0] == first here)
-        vec![TempoMarker { time: first, bpm, beat_in_bar: bar_pos(0, db_phase) }]
+        vec![TempoMarker { time: first, bpm, beat_in_bar: bar_pos(0, db_phase), flags: 0 }]
     };
     if dynamic {
         beats.retain(|&t| t >= 0.0);
@@ -696,14 +696,14 @@ fn fit_markers(beats: &[f64], db_phase: usize, tol: f64) -> Vec<TempoMarker> {
             e += 1;
         }
         let p = anchored(&beats[s..=good]);
-        markers.push(TempoMarker { time: beats[s], bpm: 60.0 / p, beat_in_bar: bar_pos(s, db_phase) });
+        markers.push(TempoMarker { time: beats[s], bpm: 60.0 / p, beat_in_bar: bar_pos(s, db_phase), flags: 0 });
         if good >= n - 1 {
             break;
         }
         s = good;
     }
     if markers.is_empty() && !beats.is_empty() {
-        markers.push(TempoMarker { time: beats[0], bpm: 120.0, beat_in_bar: bar_pos(0, db_phase) });
+        markers.push(TempoMarker { time: beats[0], bpm: 120.0, beat_in_bar: bar_pos(0, db_phase), flags: 0 });
     }
     markers
 }

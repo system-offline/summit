@@ -18,7 +18,7 @@ use summit_analysis::{analyze_grid, decode_file, sections, AnalysisOptions};
 fn rb_grid(tempos: &[Value]) -> Option<BeatGrid> {
     let ms: Vec<TempoMarker> = tempos
         .iter()
-        .filter_map(|t| Some(TempoMarker { time: t[0].as_f64()?, bpm: t[1].as_f64()?, beat_in_bar: t[2].as_u64().unwrap_or(1).clamp(1, 4) as u8 }))
+        .filter_map(|t| Some(TempoMarker { time: t[0].as_f64()?, bpm: t[1].as_f64()?, beat_in_bar: t[2].as_u64().unwrap_or(1).clamp(1, 4) as u8, flags: 0 }))
         .collect();
     let first = ms.first()?.clone();
     let mut g = BeatGrid::constant(first.bpm, first.time, first.beat_in_bar);
