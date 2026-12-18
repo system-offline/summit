@@ -341,7 +341,7 @@ fn foreign_offsets() {
     assert_eq!(f(Tool::Pioneer, "alac24_44k.m4a"), 0);
     assert_eq!(f(Tool::Pioneer, "pcm24.aiff"), 0);
     assert_eq!(f(Tool::Pioneer, "lame.mp3"), 1105 + 1152);
-    assert_eq!(f(Tool::SoundSwitch, "lame.mp3"), 1105 + 1152);
+    assert_eq!(f(Tool::SoundSwitch, "lame.mp3"), 1105 + 1152 - 198); // − 4.5 ms measured residual
     assert_eq!(f(Tool::Pioneer, "notag.mp3"), 529);
     let o = offset(Tool::Pioneer, &fx("aac_44k.m4a")).unwrap();
     assert!((o.ms - 47.89).abs() < 0.01, "{o:?}");

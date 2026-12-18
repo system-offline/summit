@@ -7,7 +7,8 @@
 //!   class isn't predictable from the headers: `perform_export::mp3` measures it against a rekordbox grid
 //!   when it can, and assumes +1 frame otherwise). ALAC / AIFF / WAV: 0.
 //! - **SoundSwitch**: AAC / ALAC / PCM agree with Summit (it decodes with Apple's frameworks); MP3 is the
-//!   untrimmed decode plus the Info frame when there is one (one class, no split).
+//!   untrimmed decode plus the Info frame when there is one (one class, no split), less a further
+//!   4.5 ms measured on every MP3 class (no header, LAME, iTunSMPB; 77 scripts) and on no other format.
 //!
 //! `Offset::ms` is added to a Summit position to get the tool's position (subtract it to import).
 
@@ -16,6 +17,10 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::DecodeError;
+
+/// SoundSwitch's MP3 scripts sit this much earlier than "untrimmed + Info frame" predicts (median of
+/// 77 library scripts against Summit's grid, relative to its AAC / ALAC / PCM scripts).
+pub const SOUNDSWITCH_MP3_RESIDUAL_MS: f64 = 4.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -45,7 +50,10 @@ pub fn offset(tool: Tool, path: &Path) -> Result<Offset, DecodeError> {
     let (frames, basis, info_frame, fs) = match t.codec.as_str() {
         "mp3" => {
             let (info, fs) = mp3_info_frame(path).unwrap_or((false, 1152));
-            let extra = if info { fs as i64 } else { 0 };
+            let mut extra = if info { fs as i64 } else { 0 };
+            if tool == Tool::SoundSwitch {
+                extra -= (SOUNDSWITCH_MP3_RESIDUAL_MS * rate as f64 / 1000.0).round() as i64;
+            }
             let b = if info { format!("mp3 untrimmed ({}) + Info frame", t.gapless_basis) } else { format!("mp3 untrimmed ({})", t.gapless_basis) };
             (t.trim_start as i64 + extra, b, info, fs)
         }

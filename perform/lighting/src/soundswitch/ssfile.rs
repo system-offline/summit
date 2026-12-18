@@ -326,7 +326,7 @@ mod timeline_tests {
         let fx = concat!(env!("CARGO_MANIFEST_DIR"), "/../codec/tests/fixtures/");
         let mut s = show(&format!("{fx}lame.mp3"));
         let ms = align_to_summit(&mut s);
-        assert!((ms - (1105.0 + 1152.0) / 44.1).abs() < 1e-6, "{ms}");
+        assert!((ms - (1105.0 + 1152.0 - 198.0) / 44.1).abs() < 1e-6, "{ms}");
         assert!((s.tracks[0].cues[0].start - (1000.0 - ms)).abs() < 1e-9);
         assert_eq!(s.tracks[0].cues.len(), 1, "a cue wholly before 0 is dropped");
         assert_eq!(align_to_summit(&mut s), 0.0, "never twice");
