@@ -16,7 +16,7 @@ pub enum ShotKind {
     TopDown,
     RackFocus,
     MacroLens,
-    BeamRide,
+    BeamRow,
     FixturePush,
     BarTrack,
     SideProfile,
@@ -35,7 +35,7 @@ impl ShotKind {
         ShotKind::TopDown,
         ShotKind::RackFocus,
         ShotKind::MacroLens,
-        ShotKind::BeamRide,
+        ShotKind::BeamRow,
         ShotKind::FixturePush,
         ShotKind::BarTrack,
         ShotKind::SideProfile,
@@ -55,7 +55,7 @@ impl ShotKind {
             TopDown => "top_down",
             RackFocus => "rack_focus",
             MacroLens => "macro_lens",
-            BeamRide => "beam_ride",
+            BeamRow => "beam_row",
             FixturePush => "fixture_push",
             BarTrack => "bar_track",
             SideProfile => "side_profile",
@@ -68,8 +68,8 @@ impl ShotKind {
         use ShotKind::*;
         match self {
             WideEstablishing | HeroWide | CraneRise | TopDown | DroneFlyover | PullBack | DollyPush => "wide",
-            OrbitArc | LowBeam | SideProfile | BarTrack => "medium",
-            RackFocus | BeamRide | FixturePush => "close",
+            OrbitArc | LowBeam | SideProfile | BarTrack | BeamRow => "medium",
+            RackFocus | FixturePush => "close",
             MacroLens => "macro",
         }
     }
@@ -77,12 +77,12 @@ impl ShotKind {
     /// No screen direction (straight down, or so tight there is no left and right): a cut through
     /// one of these may cross the 180° line.
     pub fn neutral(self) -> bool {
-        matches!(self, ShotKind::TopDown | ShotKind::BeamRide | ShotKind::MacroLens)
+        matches!(self, ShotKind::TopDown | ShotKind::MacroLens)
     }
 
     /// About one fixture: the director picks a lit one.
     pub fn targeted(self) -> bool {
-        matches!(self, ShotKind::MacroLens | ShotKind::BeamRide | ShotKind::FixturePush)
+        matches!(self, ShotKind::MacroLens | ShotKind::FixturePush)
     }
 }
 
@@ -137,7 +137,7 @@ pub struct ShotCtx<'a> {
     /// Mean brightness per fixture over the shot, and the x of the light's centre.
     pub lit: &'a [f32],
     pub centroid_x: f64,
-    /// Force the subject of a targeted shot (match-cut runs).
+    /// Force the subject of a targeted shot.
     pub fixture: Option<usize>,
     pub rng: &'a mut Rng,
 }
@@ -279,22 +279,19 @@ pub fn build(kind: ShotKind, ctx: &mut ShotCtx) -> Proto {
             r.fixture = Some(f.id);
             Proto { rig: r, path: PathKind::Linear, keys: vec![key(st, 0.0, a, lens, 100.0, 2.0, 0.0), key(st, 1.0, b, lens, 100.0, 2.0, 0.0)], ease: Ease::OutQuad }
         }
-        BeamRide => {
-            let fi = ctx.fixture.or_else(|| brightest(st, ctx.lit)).unwrap_or(0);
-            let f = &st.fixtures[fi.min(st.fixtures.len().saturating_sub(1))];
-            let lens = v::add(f.pos, [0.0, 0.2, 0.0]);
-            // travel up the beam just outside the cone's edge, looking along it: the edge of the
-            // light and the haze inside it both read (from inside a wash there is only even fog)
-            let side = v::norm(v::sub([s, 0.0, 0.0], v::mul(f.aim, f.aim[0] * s)));
-            let reach = ((top - 0.7 - lens[1]) / f.aim[1].abs().max(0.2)).clamp(0.8, 6.0);
-            let at = |d: f64| v::add(v::add(lens, v::mul(f.aim, d)), v::mul(side, d * f.half_angle.tan() + 0.35));
-            // stay in the lower half, so most of the cone is always ahead of the lens
-            let (d0, d1) = (0.5, 0.5 + (reach - 0.5) * (0.2 + 0.3 * k.min(1.0)));
-            // aimed a little back into the cone, so its near edge cuts across the frame
-            let look = |d: f64| v::add(lens, v::mul(f.aim, d + 3.5));
-            let mut r = rig(RigKind::BeamFollow);
-            r.fixture = Some(f.id);
-            Proto { rig: r, path: PathKind::Linear, keys: vec![key(st, 0.0, at(d0), look(d0), 20.0, 2.8, 0.0), key(st, 1.0, at(d1), look(d1), 20.0, 2.8, 0.0)], ease: Ease::InOutSine }
+        BeamRow => {
+            // a low dolly parallel to the front row, just in front of it, looking along the row and up:
+            // the cones recede one behind the other, so the beams read as a sequence
+            // always from one end of the row, so the whole row is ahead of the lens
+            let z = st.front_z + 1.0;
+            let x0 = c[0] - s * (hw + 1.4);
+            let first = st.fixtures.iter().filter(|f| f.kind != "bar").min_by(|p, q| (p.pos[0] - x0).abs().total_cmp(&(q.pos[0] - x0).abs()));
+            let a = [x0, 0.8, z];
+            let b = [x0 + s * 2.6 * k.min(1.0), 0.8, z];
+            let look = |p: V3| [p[0] + s * 6.0, 2.3, st.front_z - 0.4];
+            let mut r = rig(RigKind::Dolly);
+            r.fixture = first.map(|f| f.id);
+            Proto { rig: r, path: PathKind::Linear, keys: vec![key(st, 0.0, a, look(a), 24.0, 2.8, 0.0), key(st, 1.0, b, look(b), 24.0, 2.8, 0.0)], ease: Ease::InOutSine }
         }
         FixturePush => {
             // a slow push from across the floor into one working fixture

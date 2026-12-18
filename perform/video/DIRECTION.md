@@ -50,14 +50,14 @@ shot. Distances are for MAIN (rig 9 m wide; wedges at z = 2, bars at z = 0.5; ro
 | `top_down` | drone | 14 mm f/4 | From the ceiling: the pattern of the rig and its light on the floor, slowly turning | Chases and symmetric looks |
 | `rack_focus` | static | 85 mm f/1.8 | Down the row of lenses, focus pulled from the nearest to the farthest | Verses, breaks, builds |
 | `macro_lens` | beam-follow | 100 mm f/2 | 1 m from one lens, drifting | Breaks, builds |
-| `beam_ride` | beam-follow | 20 mm f/2.8 | Travels up one beam just outside the cone's edge (35 cm clear), looking along it, so the edge of the light and the haze inside it read. Never inside the cone: from there a wash is even fog | Builds, verses |
+| `beam_row` | dolly | 24 mm f/2.8 | A low dolly parallel to the front row, starting beyond one end of it, 1 m in front and outside every cone, looking along the row and up: the cones recede one behind the other, so the beams read as a sequence. (It replaces `beam_row`: end-on, a wide wash is only even fog) | Builds, verses |
 | `fixture_push` | dolly | 50 mm f/2 | A slow push across the floor into one working fixture | Builds, breaks, verses |
 | `bar_track` | dolly | 28 mm f/2.8 | Low, along the back row (the bars), so a chase runs past the lens | Whenever the rig is chasing or strobing |
 | `side_profile` | dolly | 35 mm f/2.8 | From the side wall: the beams as a fan in profile, tracking towards the stage | Drops, verses |
 | `drone_flyover` | drone | 20 mm f/4 | From high at the back of the room, descending towards the rig | Intros, breaks |
 | `pull_back` | crane | 28→24 mm | Back and up to the wide | **The last shot of every film** |
 
-Targeted shots (`macro_lens`, `beam_ride`, `fixture_push`, and the framing of `low_beam`) are aimed at the light: the
+Targeted shots (`macro_lens`, `fixture_push`, and the framing of `low_beam`) are aimed at the light: the
 brightest fixture, or the light's centre of mass, over the shot's own time range. `bar_track` is weighted by how much
 the rig is moving (0.4× on a held wash, up to 2.4× on a chase).
 
@@ -102,10 +102,10 @@ turns slowly about its own axis (that is rotation of a plan view, not a tilt).
 ### 4.4 Exposure follows the show
 
 A dim passage of the show would film as a near-black frame. Each shot measures the rig's mean brightness over its own
-time range (0 to 1) and asks for an exposure lift in its `look`: nothing from 0.3 up, rising linearly to **+0.9 stop** as
+time range (0 to 1) and asks for an exposure lift in its `look`: nothing from 0.3 up, rising linearly to **+1.2 stops** as
 the show gets dimmer, in steps of 0.05. A blackout (below 0.01) gets no lift, so black stays black. The lift is a
 per-shot constant; quiet parts dissolve, and the renderer blends the look across the dissolve. On the three sample
-tracks the lifts used run from +0.05 to +0.75. The ceiling (`MAX_EXPOSURE_LIFT` in `engine.rs`) is the number to agree
+tracks the lifts used run from +0.05 to +1.0. The ceiling (`MAX_EXPOSURE_LIFT` in `engine.rs`) is the number to agree
 with the Cinematographer.
 
 ### 4.5 Continuity rules (enforced, and tested)
@@ -161,6 +161,5 @@ which way they mirror; it never moves a cut.
 
 ## 7. What the Director asks of the renderer
 
-See `EDL.md` section 6. In short: an empty room (no crowd, no DJ), haze that makes beams read from the floor and from
-inside a beam, depth of field that honours aperture and focus distance, and a floor that takes the light, since the
+See `EDL.md` section 6. In short: an empty room (no crowd, no DJ), haze that makes beams read from the floor and along a row of cones, depth of field that honours aperture and focus distance, and a floor that takes the light, since the
 floor is now in most frames.

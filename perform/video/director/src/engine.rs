@@ -234,19 +234,19 @@ fn grammar(kind: SectionKind, k: ShotKind) -> f64 {
             OrbitArc | SideProfile | LowBeam => 2.0,
             RackFocus | BarTrack | FixturePush => 1.5,
             WideEstablishing | TopDown | CraneRise => 1.2,
-            MacroLens | BeamRide => 1.0,
+            MacroLens | BeamRow => 1.0,
             _ => 0.0,
         },
         S::Chorus => match k {
             OrbitArc => 2.5,
             WideEstablishing | LowBeam | TopDown => 2.0,
             CraneRise | SideProfile | BarTrack => 1.5,
-            DroneFlyover | BeamRide => 1.0,
+            DroneFlyover | BeamRow => 1.0,
             _ => 0.0,
         },
         S::Build => match k {
             DollyPush => 3.0,
-            LowBeam | FixturePush | BeamRide => 2.0,
+            LowBeam | FixturePush | BeamRow => 2.0,
             RackFocus | BarTrack | MacroLens => 1.5,
             OrbitArc | SideProfile => 1.0,
             CraneRise => 0.8,
@@ -256,14 +256,14 @@ fn grammar(kind: SectionKind, k: ShotKind) -> f64 {
             OrbitArc | LowBeam => 2.5,
             TopDown | SideProfile | BarTrack => 2.0,
             CraneRise | DroneFlyover => 1.5,
-            WideEstablishing | BeamRide => 1.0,
+            WideEstablishing | BeamRow => 1.0,
             _ => 0.0,
         },
         S::Break | S::Bridge => match k {
             OrbitArc => 2.5,
             CraneRise | TopDown | RackFocus | DroneFlyover | FixturePush => 2.0,
             MacroLens | WideEstablishing | SideProfile => 1.5,
-            BeamRide => 1.0,
+            BeamRow => 1.0,
             _ => 0.0,
         },
         S::Outro => match k {
@@ -288,7 +288,7 @@ fn reason(k: ShotKind) -> &'static str {
         TopDown => "from the ceiling: the pattern of the rig and its light on the floor, slowly turning",
         RackFocus => "long lens down the row of lenses, focus pulled from the nearest to the farthest",
         MacroLens => "close on one lens",
-        BeamRide => "riding up one beam, looking along it",
+        BeamRow => "low dolly along the front row, the cones receding one behind the other",
         FixturePush => "slow push across the floor into one fixture",
         BarTrack => "tracking along the back row as the light runs past",
         SideProfile => "from the side wall: the beams as a fan in profile",
@@ -403,7 +403,7 @@ impl<'a> Ctx<'a> {
             transition_out: Transition::cut(),
             look: {
                 // thicker air for the shots that live among the beams
-                let haze = if matches!(kind, ShotKind::LowBeam | ShotKind::BeamRide) { 1.25 } else { 1.0 };
+                let haze = if matches!(kind, ShotKind::LowBeam | ShotKind::BeamRow) { 1.25 } else { 1.0 };
                 let lift = exposure_lift(self.field.total_window(slot.src0, slot.src1) as f64);
                 if haze != 1.0 || lift > 0.0 {
                     Some(self.look(haze, lift))
@@ -421,7 +421,7 @@ impl<'a> Ctx<'a> {
 }
 
 /// Exposure lift (stops) for a dim passage of the show, from the rig's mean brightness over the
-/// shot (0..1): nothing from 0.3 up, rising to +0.9 as the show gets dimmer, in steps of 0.05. A
+/// shot (0..1): nothing from 0.3 up, rising to +1.2 as the show gets dimmer, in steps of 0.05. A
 /// blackout gets none: black stays black.
 pub fn exposure_lift(level: f64) -> f64 {
     if level < 0.01 {
@@ -432,7 +432,7 @@ pub fn exposure_lift(level: f64) -> f64 {
 }
 
 /// The most a dim shot is lifted, stops.
-pub const MAX_EXPOSURE_LIFT: f64 = 0.9;
+pub const MAX_EXPOSURE_LIFT: f64 = 1.2;
 
 /// How large the subject reads: focal length over distance.
 fn image_size(c: &Camera) -> f64 {

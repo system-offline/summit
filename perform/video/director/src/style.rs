@@ -43,7 +43,7 @@ impl Style {
         match self.id {
             "minimal" => match k {
                 WideEstablishing | TopDown | SideProfile | CraneRise | OrbitArc => 1.8,
-                MacroLens | BeamRide | BarTrack => 0.5,
+                MacroLens | BeamRow | BarTrack => 0.5,
                 _ => 1.0,
             },
             _ => 1.0,

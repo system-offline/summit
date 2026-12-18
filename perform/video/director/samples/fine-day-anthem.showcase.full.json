@@ -119,7 +119,7 @@
       },
       "look": {
         "haze": 1.0,
-        "exposure": 0.75,
+        "exposure": 1.0,
         "wet_floor": 0.6
       },
       "why": "Opening, 8 bars: the whole stage, wide. Slow, so the room reads before anything moves. 10 of 15 fixtures lit; 100% of the light in frame.",
@@ -131,8 +131,8 @@
     },
     {
       "id": 2,
-      "name": "fixture_push",
-      "size": "close",
+      "name": "beam_row",
+      "size": "medium",
       "out_start_ms": 13915.043,
       "out_end_ms": 27828.087,
       "src_start_ms": 13915.043,
@@ -143,42 +143,42 @@
       "energy": 0.271,
       "rig": {
         "kind": "dolly",
-        "fixture": 1251
+        "fixture": 1246
       },
       "path": "linear",
       "keys": [
         {
           "u": 0.0,
           "pos": [
-            2.1,
-            1.25,
-            6.4
+            -5.9,
+            0.8,
+            3.0
           ],
           "look_at": [
-            0.5,
-            0.35,
-            2.0
+            0.1,
+            2.3,
+            1.6
           ],
-          "focal_mm": 50.0,
-          "aperture": 2.0,
-          "focus_m": 4.768,
+          "focal_mm": 24.0,
+          "aperture": 2.8,
+          "focus_m": 6.341,
           "roll_deg": 0.0
         },
         {
           "u": 1.0,
           "pos": [
-            1.3,
-            0.85,
-            4.855
+            -4.355,
+            0.8,
+            3.0
           ],
           "look_at": [
-            0.5,
-            0.35,
-            2.0
+            1.645,
+            2.3,
+            1.6
           ],
-          "focal_mm": 50.0,
-          "aperture": 2.0,
-          "focus_m": 3.007,
+          "focal_mm": 24.0,
+          "aperture": 2.8,
+          "focus_m": 6.341,
           "roll_deg": 0.0
         }
       ],
@@ -241,14 +241,14 @@
         "duration_ms": 0.0
       },
       "look": {
-        "haze": 1.0,
+        "haze": 1.25,
         "exposure": 0.05,
         "wet_floor": 0.6
       },
-      "why": "The build starts, 8 bars: slow push across the floor into one fixture. 15 of 15 fixtures lit, moving; 21% of the light in frame.",
+      "why": "The build starts, 8 bars: low dolly along the front row, the cones receding one behind the other. 15 of 15 fixtures lit, moving; 69% of the light in frame.",
       "score": {
-        "interest": 0.172,
-        "coverage": 0.207,
+        "interest": 0.225,
+        "coverage": 0.687,
         "lit_seen": 1.0
       }
     },
@@ -401,7 +401,7 @@
         "kind": "cut",
         "duration_ms": 0.0
       },
-      "why": "Drop on the downbeat of bar 17 (0:27.8), 4 bars: hard cut from the close shot to the widest frame, low and dead centre, easing in. 15 of 15 fixtures lit, moving; 92% of the light in frame.",
+      "why": "Drop on the downbeat of bar 17 (0:27.8), 4 bars: hard cut from the medium shot to the widest frame, low and dead centre, easing in. 15 of 15 fixtures lit, moving; 92% of the light in frame.",
       "score": {
         "interest": 0.583,
         "coverage": 0.916,
@@ -560,7 +560,7 @@
       },
       "look": {
         "haze": 1.0,
-        "exposure": 0.15,
+        "exposure": 0.2,
         "wet_floor": 0.6
       },
       "why": "Drop (energy 0.89), 4 bars from bar 21: from the side wall: the beams as a fan in profile. 15 of 15 fixtures lit, moving; 82% of the light in frame.",
@@ -2015,7 +2015,7 @@
       },
       "look": {
         "haze": 1.0,
-        "exposure": 0.55,
+        "exposure": 0.7,
         "wet_floor": 0.6
       },
       "why": "Break (energy 0.28), 4 bars from bar 61: descending from high at the back of the room towards the rig. 15 of 15 fixtures lit; 99% of the light in frame.",
@@ -2027,7 +2027,7 @@
     },
     {
       "id": 14,
-      "name": "beam_ride",
+      "name": "fixture_push",
       "size": "close",
       "out_start_ms": 111306.348,
       "out_end_ms": 125219.391,
@@ -2038,7 +2038,7 @@
       "section": "build",
       "energy": 0.26,
       "rig": {
-        "kind": "beam_follow",
+        "kind": "dolly",
         "fixture": 1246
       },
       "path": "linear",
@@ -2046,35 +2046,35 @@
         {
           "u": 0.0,
           "pos": [
-            -5.07,
-            0.58,
-            1.878
+            -6.1,
+            1.25,
+            6.4
           ],
           "look_at": [
-            -5.258,
-            3.941,
-            0.803
+            -4.5,
+            0.35,
+            2.0
           ],
-          "focal_mm": 20.0,
-          "aperture": 2.8,
-          "focus_m": 3.533,
+          "focal_mm": 50.0,
+          "aperture": 2.0,
+          "focus_m": 4.768,
           "roll_deg": 0.0
         },
         {
           "u": 1.0,
           "pos": [
-            -5.693,
-            1.802,
-            1.488
+            -5.3,
+            0.85,
+            4.882
           ],
           "look_at": [
-            -5.518,
-            5.229,
-            0.391
+            -4.5,
+            0.35,
+            2.0
           ],
-          "focal_mm": 20.0,
-          "aperture": 2.8,
-          "focus_m": 3.602,
+          "focal_mm": 50.0,
+          "aperture": 2.0,
+          "focus_m": 3.032,
           "roll_deg": 0.0
         }
       ],
@@ -2136,15 +2136,10 @@
         "kind": "dissolve",
         "duration_ms": 1500.0
       },
-      "look": {
-        "haze": 1.25,
-        "exposure": 0.0,
-        "wet_floor": 0.6
-      },
-      "why": "The build starts, 8 bars: riding up one beam, looking along it. 15 of 15 fixtures lit; 4% of the light in frame.",
+      "why": "The build starts, 8 bars: slow push across the floor into one fixture. 15 of 15 fixtures lit; 14% of the light in frame.",
       "score": {
-        "interest": 0.033,
-        "coverage": 0.042,
+        "interest": 0.115,
+        "coverage": 0.135,
         "lit_seen": 1.0
       }
     },
@@ -2578,7 +2573,7 @@
       },
       "look": {
         "haze": 1.0,
-        "exposure": 0.25,
+        "exposure": 0.35,
         "wet_floor": 0.6
       },
       "why": "Drop (energy 0.97), 4 bars from bar 85: from the side wall: the beams as a fan in profile. 15 of 15 fixtures lit; 82% of the light in frame.",
@@ -2948,7 +2943,7 @@
       },
       "look": {
         "haze": 1.0,
-        "exposure": 0.15,
+        "exposure": 0.2,
         "wet_floor": 0.6
       },
       "why": "Drop (energy 0.99), 4 bars from bar 93: from the ceiling: the pattern of the rig and its light on the floor, slowly turning. 10 of 15 fixtures lit, moving; 68% of the light in frame. The cut lands on a colour change.",
@@ -3070,7 +3065,7 @@
       },
       "look": {
         "haze": 1.0,
-        "exposure": 0.35,
+        "exposure": 0.45,
         "wet_floor": 0.6
       },
       "why": "Outro (energy 0.58), 8 bars from bar 97: crane rising from the floor to over the rig. 15 of 15 fixtures lit; 96% of the light in frame. The cut lands on a colour change.",
@@ -3193,7 +3188,7 @@
       },
       "look": {
         "haze": 1.0,
-        "exposure": 0.25,
+        "exposure": 0.3,
         "wet_floor": 0.6
       },
       "why": "Outro (energy 0.37), 8 bars from bar 105: long lens down the row of lenses, focus pulled from the nearest to the farthest (fixture 1246). 15 of 15 fixtures lit; 42% of the light in frame.",
@@ -3335,7 +3330,7 @@
       },
       "look": {
         "haze": 1.0,
-        "exposure": 0.35,
+        "exposure": 0.45,
         "wet_floor": 0.6
       },
       "why": "Last 12 bars: pulling back and up to the wide, and fade out. 15 of 15 fixtures lit; 73% of the light in frame.",

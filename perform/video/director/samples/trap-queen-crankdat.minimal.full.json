@@ -119,7 +119,7 @@
       },
       "look": {
         "haze": 0.7,
-        "exposure": 0.6,
+        "exposure": 0.8,
         "wet_floor": 0.85
       },
       "why": "Opening, 8 bars: the whole stage, wide. Slow, so the room reads before anything moves. 10 of 15 fixtures lit; 100% of the light in frame.",
@@ -883,7 +883,7 @@
       },
       "look": {
         "haze": 0.7,
-        "exposure": 0.2,
+        "exposure": 0.25,
         "wet_floor": 0.85
       },
       "why": "Drop (energy 0.95), 4 bars from bar 33: from the ceiling: the pattern of the rig and its light on the floor, slowly turning. 15 of 15 fixtures lit; 76% of the light in frame.",

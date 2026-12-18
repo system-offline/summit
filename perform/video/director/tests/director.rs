@@ -326,27 +326,37 @@ fn dim_passages_are_lifted_and_black_stays_black() {
 }
 
 #[test]
-fn the_beam_ride_stays_outside_the_cone() {
+fn the_beam_row_looks_along_the_cones_from_outside_them() {
     use summit_director::edl::path_at;
     use summit_director::shots::{build, ShotCtx, ShotKind};
     let stage = Stage::from_venue(&venue());
     let lit = vec![1.0f32; stage.fixtures.len()];
+    let wedges: Vec<_> = stage.fixtures.iter().filter(|f| f.kind != "bar").collect();
     for (fi, f) in stage.fixtures.iter().enumerate().filter(|(_, f)| f.kind != "bar") {
         for (side, energy) in [(1.0, 0.2), (-1.0, 1.0)] {
             let mut rng = summit_director::Rng::new(1);
-            let p = build(ShotKind::BeamRide, &mut ShotCtx { stage: &stage, dur: 8.0, energy, motion: 1.0, side, lit: &lit, centroid_x: 0.0, fixture: Some(fi), rng: &mut rng });
-            assert_eq!(p.rig.fixture, Some(f.id));
-            let lens = [f.pos[0], f.pos[1] + 0.2, f.pos[2]];
+            let p = build(ShotKind::BeamRow, &mut ShotCtx { stage: &stage, dur: 8.0, energy, motion: 1.0, side, lit: &lit, centroid_x: 0.0, fixture: Some(fi), rng: &mut rng });
+            let (first, last) = (path_at(&p.keys, p.path, 0.0), path_at(&p.keys, p.path, 1.0));
+            // a dolly parallel to the row: only x changes
+            assert!((first.pos[1] - last.pos[1]).abs() < 1e-9 && (first.pos[2] - last.pos[2]).abs() < 1e-9 && (last.pos[0] - first.pos[0]) * side > 0.5);
             for i in 0..=10 {
                 let c = path_at(&p.keys, p.path, i as f64 / 10.0);
-                let d = [c.pos[0] - lens[0], c.pos[1] - lens[1], c.pos[2] - lens[2]];
-                let along = d[0] * f.aim[0] + d[1] * f.aim[1] + d[2] * f.aim[2];
-                let off = ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) - along * along).max(0.0).sqrt();
-                assert!(off > along * f.half_angle.tan() + 0.1, "fixture {}: {off} m off the axis at {along} m is inside the cone", f.id);
-                // and it looks along the beam, not across it
+                // outside every cone
+                for w in &wedges {
+                    let lens = [w.pos[0], w.pos[1] + 0.2, w.pos[2]];
+                    let d = [c.pos[0] - lens[0], c.pos[1] - lens[1], c.pos[2] - lens[2]];
+                    let along = d[0] * w.aim[0] + d[1] * w.aim[1] + d[2] * w.aim[2];
+                    let off = ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) - along * along).max(0.0).sqrt();
+                    assert!(along < 0.0 || off > along * w.half_angle.tan() + 0.3, "fixture {}: camera inside the cone of {}", f.id, w.id);
+                }
+                // looking along the row
                 let v = [c.look_at[0] - c.pos[0], c.look_at[1] - c.pos[1], c.look_at[2] - c.pos[2]];
-                let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-                assert!((v[0] * f.aim[0] + v[1] * f.aim[1] + v[2] * f.aim[2]) / l > 0.8);
+                assert!(v[0] * side > 3.0 * v[2].abs() && v[0] * side > 2.0 * v[1].abs());
+                // with a sequence of beams in frame (2 m up each cone), unless it has reached the end of the row
+                let ahead = wedges.iter().filter(|w| (w.pos[0] - c.pos[0]) * side > 0.5).count();
+                let seen = wedges.iter().filter(|w| c.project([w.pos[0] + w.aim[0] * 2.0, 0.2 + w.aim[1] * 2.0, w.pos[2] + w.aim[2] * 2.0], 16.0 / 9.0).is_some_and(|(x, y, _)| x.abs() < 1.0 && y.abs() < 1.0)).count();
+                assert!(ahead >= 8, "the whole row is ahead of the lens");
+                assert!(seen >= 4, "fixture {} side {side}: {seen} beams in frame of {ahead} ahead", f.id);
             }
         }
     }

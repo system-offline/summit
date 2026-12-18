@@ -50,8 +50,8 @@ camera values for a port: `director/testdata/vectors_edl.json` + `camera_vectors
 gain ramps inside the segment (20 ms at a splice).
 
 `look`: renderer dials, 1 = the renderer's default amount (`exposure` in stops). A shot may carry its own `look`, which
-replaces the film's for that shot and blends across a dissolve. Today: `low_beam` and `beam_ride` ask for 1.25× haze,
-and a shot over a dim passage of the show asks for an exposure lift of up to +0.9 stop (DIRECTION.md section 4.4; never
+replaces the film's for that shot and blends across a dissolve. Today: `low_beam` and `beam_row` ask for 1.25× haze,
+and a shot over a dim passage of the show asks for an exposure lift of up to +1.2 stops (DIRECTION.md section 4.4; never
 on a blackout).
 
 ## 3. A shot
@@ -173,7 +173,7 @@ heavy cargo run -p summit_director --example direct -- --track 8b6ac8ed59da42b4 
    in the way between z = 0.5 and the back of the room.
 3. **The floor is in most frames.** Wet-floor reflections and the pools of light under the beams carry the wide and
    top-down shots.
-4. **Haze** dense enough that beams read from 22 cm off the floor and from inside a beam (`beam_ride`); **depth of field**
+4. **Haze** dense enough that beams read from 22 cm off the floor and from beside a row of cones (`beam_row`); **depth of field**
    that honours `aperture` and `focus_m` (the rack focus is 85 mm f/1.8, pulled from 1.4 m to about 10 m).
 5. `top_down` sits at y = 4.55, above the truss (y = 4.0, z = 0.9), which will cross the frame. If that looks bad, tell
    me and I will move the camera forward of it.
