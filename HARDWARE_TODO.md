@@ -37,6 +37,12 @@ them to GitHub issues once `gh` is logged in.
   `SIDE_BEND_SCALE` in `perform/engine/src/xdjaz_map.rs` if it doesn't feel 1:1.
 - [ ] **Instant double (hold BEAT SYNC), slip, memory cues, needle search:** built and tested on the virtual unit
   only.
+- [ ] **STEMS pads** (SHIFT + BEAT LOOP): pad 1 VOCAL, 2 INST, 3 DRUMS (rekordbox's CSV order), pad 4 MUTE/SOLO switch
+  (CSV), SHIFT + pad = solo, pad 5 = all back, pad 6 = BASS (not in the CSV). LEDs stay dark until the deck's stems are
+  ready. Check the pad order printed on the unit; if it differs, change `PAD_STEMS` in `perform/engine/src/xdjaz_map.rs`.
+- [ ] **Decks 3/4 audio:** AZ outputs 5–6 / 7–8 for decks 3/4 (`AZ_PAIRS = [0, 2, 4, 6]`), unverified.
+- [ ] **Memory cues / CALL / DELETE** (`9n 0A`/`0B`/`0C`/`0D` per the CSV) and **needle search** (`Bn 1C`+`3C`, only while
+  paused) were never pressed on the unit.
 
 ### Display protocol fields still unconfirmed (see `perform/XDJAZ_DISPLAY.md`)
 - [ ] Displayed BPM encoding (bytes 24/42 of 0x21) and the key-byte formula. Only F minor (0x12) has been observed; check several keys.
@@ -61,3 +67,8 @@ them to GitHub issues once `gh` is logged in.
 
 ## Hercules DJControl MIX / Pioneer DDJ controllers
 - [ ] Verify the ported DJControl MIX map and any imported DDJ maps on real hardware once the mapping layer lands (tested on the virtual harness until then).
+
+## Recording (added 2026-12-18)
+- [ ] With the XDJ-AZ connected and the user's OK: inspect its 6 input channels, record "XDJ-AZ in 1–2" for a few minutes, and check the level and the tracklist (external-mixer mode counts any playing deck as heard).
+- [ ] Physical unplug/replug of the USB/headphone output during playback: measure recovery time (simulated: about 21–23 ms).
+- [ ] Check whether input recording triggers the microphone permission (Info.plist NSMicrophoneUsageDescription).
