@@ -16,6 +16,13 @@ struct ExpOpenButton: View {
         FlatButton(L("exp.open", en: "CDJ / rekordbox", ja: "CDJ / rekordbox"), icon: "externaldrive.badge.plus", kind: .ghost, compact: true) { open = true }
             .tip(L("exp.openTip", en: "Put playlists on a USB stick for CDJ / XDJ players, or save a rekordbox XML", ja: "プレイリストを CDJ / XDJ 用 USB に書き出す、または rekordbox XML を保存"))
             .sheet(isPresented: $open) { ExpSheet(core: app.core.core) { open = false } }
+            .overlay(alignment: .topTrailing) {
+                // Snapshot-only (SUMMIT_EXPORT_SHOT, with SUMMIT_CORE_DB on a scratch copy): sheets are separate windows the
+                // offscreen snapshot can't capture, so the sheet is drawn over the screen instead.
+                if ExpSheet.shot != nil, let core = app.core.core {
+                    ExpSheet(core: core) {}.frame(width: 980, height: 680).border(Tokens.line)
+                }
+            }
     }
 }
 
@@ -27,6 +34,9 @@ struct ExpSheet: View {
     @State private var openTrack: String?
 
     enum ExpFilter: Hashable { case changes, problems, all }
+
+    /// `SUMMIT_EXPORT_SHOT=usb|xml:<target path>:<playlist ids,…>[:export]` (snapshots only).
+    static let shot = ProcessInfo.processInfo.environment["SUMMIT_EXPORT_SHOT"]
 
     init(core: SummitCore?, close: @escaping () -> Void) {
         _m = State(initialValue: ExpModel(core: core))
@@ -57,7 +67,10 @@ struct ExpSheet: View {
         }
         .frame(minWidth: 860, idealWidth: 980, minHeight: 560, idealHeight: 680)
         .background(Tokens.bg)
-        .task { await m.load() }
+        .task {
+            await m.load()
+            if let shot = Self.shot { m.applyShot(shot) }
+        }
         .onDisappear { m.stop() }
     }
 

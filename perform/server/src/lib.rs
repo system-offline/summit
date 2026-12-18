@@ -12,6 +12,7 @@
 //! there), so adding a method never changes the C ABI.
 
 pub mod devsync;
+pub mod garmin;
 pub mod http;
 pub mod lan;
 pub mod media;
@@ -114,7 +115,7 @@ pub struct Inner {
     pub media: Arc<media::Media>,
     pub spaces: vectors::Spaces,
     pub text: RwLock<Option<Arc<dyn vectors::TextEncoder>>>,
-    /// The Music app's playlists ([(folder path + name, [Summit uid])]), handed over by the app (ITLibrary).
+    /// The Music app's playlists ([(folder path + name, [file path])]), handed over by the app (ITLibrary).
     pub music: RwLock<Vec<(Vec<String>, Vec<String>)>>,
     pub sync: devsync::Sync,
     pub mac_name: String,

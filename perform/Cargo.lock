@@ -3700,6 +3700,7 @@ dependencies = [
  "tokio-util",
  "unicode-general-category",
  "unicode-normalization",
+ "walkdir",
 ]
 
 [[package]]

@@ -397,7 +397,7 @@ pub fn route(inner: &Arc<Inner>, r: &Req) -> Result<Resp, ApiError> {
             let a = apk_info(&inner.cfg.read().unwrap().apk_dirs).and_then(|a| a.dm).ok_or_else(|| ApiError::new(404, "no compile profile"))?;
             Ok(Resp::File { path: a, mime: "application/octet-stream".into(), extra: vec![("content-disposition", "attachment; filename=\"summit.dm\"".into())] })
         }
-        (_, ["api", "card", ..]) | (_, ["api", "sync", "wifi"]) => crate::devsync::http(inner, r, &segs),
+        (_, ["api", "card", ..]) | (_, ["api", "sync", ..]) => crate::devsync::http(inner, r, &segs),
         _ => Err(ApiError::new(404, "Not Found")),
     }
 }
@@ -492,40 +492,45 @@ pub fn similar(inner: &Inner, kind: &str, p: &Value) -> Result<Value, ApiError> 
 /// The Music app's playlists for the phone (read-only, filed in an "iTunes" folder, negative ids). rekordbox's
 /// came here too until rekordbox became export-only (2026-12-18).
 pub fn ext_playlists(inner: &Inner) -> Result<Value, ApiError> {
-    let music = inner.music.read().unwrap();
+    let music = inner.music.read().unwrap().clone();
+    let by_key = uid_by_path_key(inner)?;
     let pls: Vec<Value> = music
         .iter()
         .enumerate()
-        .map(|(k, (parts, ids))| {
+        .map(|(k, (parts, paths))| {
+            let mut ids: Vec<&String> = vec![];
+            for p in paths {
+                if let Some(u) = by_key.get(&summit_core::media::path_key(p)) {
+                    if !ids.contains(&u) {
+                        ids.push(u);
+                    }
+                }
+            }
             json!({"id": -(k as i64) - 1, "name": parts.join(" › "), "kind": "card", "ids": ids, "version": 0, "folder": -2, "source": "itunes"})
         })
         .collect();
     Ok(json!({"playlists": pls, "folders": [{"id": -2, "name": "iTunes"}]}))
 }
 
-/// The app hands over the Music app's playlists: [{parts: [folder…, name], paths: [file…]}]. Files become Summit
-/// track uids (by path, NFC + case-folded); files Summit doesn't have are left out.
-pub fn set_music_playlists(inner: &Inner, lists: &[Value]) -> Result<usize, ApiError> {
-    let by_key: HashMap<String, String> = inner.db.read(|c| {
+fn uid_by_path_key(inner: &Inner) -> Result<HashMap<String, String>, ApiError> {
+    Ok(inner.db.read(|c| {
         Ok(c.prepare("SELECT f.path_key, t.uid FROM files f JOIN tracks t ON t.id = f.track_id WHERE f.status = 'ok' AND t.hidden = 0")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
-    })?;
+    })?)
+}
+
+/// The app hands over the Music app's playlists: [{parts: [folder…, name], paths: [file…]}] (read through
+/// ITLibrary, read-only). The phone gets them as Summit track uids (files Summit has); device sync uses the files.
+pub fn set_music_playlists(inner: &Inner, lists: &[Value]) -> Result<usize, ApiError> {
     let mut out = vec![];
     for l in lists {
         let parts: Vec<String> = l["parts"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
         if parts.is_empty() {
             continue;
         }
-        let mut ids: Vec<String> = vec![];
-        for p in l["paths"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            if let Some(u) = by_key.get(&summit_core::media::path_key(p)) {
-                if !ids.contains(u) {
-                    ids.push(u.clone());
-                }
-            }
-        }
-        out.push((parts, ids));
+        let paths: Vec<String> = l["paths"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+        out.push((parts, paths));
     }
     let n = out.len();
     *inner.music.write().unwrap() = out;

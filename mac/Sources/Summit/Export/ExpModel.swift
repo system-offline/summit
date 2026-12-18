@@ -298,6 +298,16 @@ final class ExpModel {
 
     func stop() { poll?.cancel() }
 
+    /// Snapshot fixture: target, playlists, then preview (or export, into a scratch target only).
+    func applyShot(_ s: String) {
+        let parts = s.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 3 else { return }
+        kind = parts[0] == "xml" ? .xml : .usb
+        if kind == .xml { xmlPath = parts[1] } else { usbPath = parts[1] }
+        selected = Set(parts[2].split(separator: ",").compactMap { Int64($0) })
+        if parts.count > 3, parts[3] == "export" { start() } else { preview() }
+    }
+
     // MARK: selection
 
     func children(of id: Int64?) -> [ExpPlaylist] { playlists.filter { $0.parentId == id } }

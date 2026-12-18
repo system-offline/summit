@@ -53,6 +53,8 @@ struct LightGenParams: Codable, Equatable, Sendable {
     var chase_speed: Double = 1
     var blackout_before_drop = true
     var dark_intro = true
+    /// Builds into drops: 0 = simple chase + end strobe … 1 = 16-bar builds (generate.rs `build_drama`).
+    var build_drama: Double = 0.6
 
     static let styles = ["club", "chill", "party", "big_room"]
     static let palettes = ["auto", "warm", "cool", "neon", "pastel", "rainbow"]
@@ -64,14 +66,25 @@ struct LightGenParams: Codable, Equatable, Sendable {
         switch s {
         case "chill":
             p.intensity = 0.6; p.colour_variety = 0.35; p.strobe = 0; p.movement = 0.3; p.chase_speed = 0.5
-            p.blackout_before_drop = false; p.dark_intro = false
+            p.blackout_before_drop = false; p.dark_intro = false; p.build_drama = 0.2
         case "party":
-            p.intensity = 0.95; p.colour_variety = 0.85; p.strobe = 0.6; p.movement = 0.85
+            p.intensity = 0.95; p.colour_variety = 0.85; p.strobe = 0.6; p.movement = 0.85; p.build_drama = 0.8
         case "big_room":
-            p.intensity = 1; p.colour_variety = 0.5; p.strobe = 0.9; p.movement = 0.75
+            p.intensity = 1; p.colour_variety = 0.5; p.strobe = 0.9; p.movement = 0.75; p.build_drama = 1
         default: break
         }
         return p
+    }
+
+    /// Saved parameters laid over their style's preset, so fields added later (build_drama…) get the preset value.
+    static func restore(_ d: Data) -> LightGenParams? {
+        guard let saved = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
+        let base = preset(saved["style"] as? String ?? "club")
+        guard let bd = try? JSONEncoder().encode(base),
+              var merged = (try? JSONSerialization.jsonObject(with: bd)) as? [String: Any] else { return nil }
+        merged.merge(saved) { _, new in new }
+        guard let md = try? JSONSerialization.data(withJSONObject: merged) else { return nil }
+        return try? JSONDecoder().decode(LightGenParams.self, from: md)
     }
 
     var json: String {
@@ -184,7 +197,7 @@ final class LightModel {
     nonisolated static var showsDir: URL { dataDir.appendingPathComponent("shows") }
 
     private init() {
-        if let d = UserDefaults.standard.data(forKey: "light.params"), let p = try? JSONDecoder().decode(LightGenParams.self, from: d) {
+        if let d = UserDefaults.standard.data(forKey: "light.params"), let p = LightGenParams.restore(d) {
             params = p
         } else {
             params = .preset("club")

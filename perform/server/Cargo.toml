@@ -19,6 +19,7 @@ unicode-normalization = "0.1"
 unicode-general-category = "1"
 serde_urlencoded = "0.7"
 plist = "1"
+walkdir = "2"
 
 [dev-dependencies]
 tempfile = "3"

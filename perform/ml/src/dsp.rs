@@ -23,13 +23,14 @@ pub const EFFNET_MELS: usize = 96;
 pub const EFFNET_PATCH: usize = 128;
 pub const EFFNET_PATCH_HOP: usize = 62;
 
-/// Interleaved PCM → mono (mean of channels).
+/// Interleaved PCM → mono the way the Python pipeline's `ffmpeg -ac 1` did it: stereo is (L + R)/√2 (libswresample's
+/// default downmix), not the mean. The level matters: both front ends are log-compressed.
 pub fn mono(samples: &[f32], channels: u16) -> Vec<f32> {
     let ch = channels.max(1) as usize;
     if ch == 1 {
         return samples.to_vec();
     }
-    let inv = 1.0 / ch as f32;
+    let inv = if ch == 2 { std::f32::consts::FRAC_1_SQRT_2 } else { 1.0 / ch as f32 };
     samples.chunks_exact(ch).map(|f| f.iter().sum::<f32>() * inv).collect()
 }
 

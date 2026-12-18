@@ -17,6 +17,7 @@ pub mod cues;
 pub mod core_adapter;
 pub mod decode;
 pub mod dsp;
+pub mod events; // [blocks] onset classes, notes, gaps for lighting blocks
 pub mod grid;
 pub mod key;
 pub mod loudness;

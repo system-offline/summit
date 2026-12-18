@@ -153,6 +153,16 @@ pub struct Analysis {
     pub onsets: Vec<f64>,
     pub risers: Vec<Riser>,
     pub impacts: Vec<f64>,
+    // [blocks] onset classes, melodic onsets and dead stops (`events.rs`, LIGHTING_BLOCKS.md 15/18/20)
+    #[serde(default)]
+    pub hits: Vec<crate::events::Hit>,
+    #[serde(default)]
+    pub rolls: Vec<crate::events::Roll>,
+    #[serde(default)]
+    pub notes: Vec<crate::events::NoteOnset>,
+    #[serde(default)]
+    pub gaps: Vec<crate::events::Gap>,
+    // [/blocks]
     /// Wall time this analysis took (ms).
     pub elapsed_ms: f64,
 }
@@ -273,6 +283,13 @@ pub fn analyse_channels(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64
     let onsets = peak_times(&onset_env, fr.rate, 0.08, 1.3);
     let risers = find_risers(&sections, &sync.high_db, &beats, period);
     let impacts = find_impacts(&sync, &beats, &sections);
+    // [blocks] onset classes / notes / gaps from the same frames (events.rs)
+    let ev = crate::events::detect(
+        &crate::events::FrameInput { rate: fr.rate, lag: env_lag(fr.rate), low: &fr.low, mid: &fr.mid, high: &fr.high, total: &fr.total, bands: &fr.bands, chroma: &fr.chroma },
+        &beats,
+        period,
+    );
+    // [/blocks]
 
     let curves = BeatCurves {
         low: low_n,
@@ -305,6 +322,10 @@ pub fn analyse_channels(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64
         onsets,
         risers,
         impacts,
+        hits: ev.hits,
+        rolls: ev.rolls,
+        notes: ev.notes,
+        gaps: ev.gaps,
         elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
     }
 }
