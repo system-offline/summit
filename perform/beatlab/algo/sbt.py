@@ -504,7 +504,13 @@ def analyze(path, key=None, verbose=False, coarse=None):
     ms = sr / 1000.0
     T["decode"] = time.time() - t0; t0 = time.time()
     key = key or hashlib.sha1(os.path.abspath(path).encode()).hexdigest()[:16]
-    cb, cdb = coarse if coarse is not None else coarse_beats(x, sr, key)
+    if coarse is not None:
+        cb, cdb = coarse
+    else:
+        # coarse stage = neural beats + conditioning (one metrical level, unlocked stretches bridged)
+        import coarse_fix
+        cb, cdb = coarse_beats(x, sr, key)
+        cb, cdb, _cf = coarse_fix.condition(x, sr, cb, cdb)
     T["coarse"] = time.time() - t0; t0 = time.time()
     res = dict(path=path, sr=sr, duration=dur, coarse_beats=len(cb))
     if len(cb) >= 8:

@@ -20,6 +20,8 @@ if sys.argv[1] == "dump":
         if not t.audio or not os.path.exists(t.audio): continue
         x, sr = sbt.load_audio(t.audio)
         cb, cdb = sbt.coarse_beats(x, sr, id_)
+        import coarse_fix
+        cb, cdb, _ = coarse_fix.condition(x, sr, cb, cdb)   # the Rust fine stage takes the conditioned coarse beats
         json.dump(dict(beats=cb.tolist(), downbeats=cdb.tolist()), open(f"{OUT}/{id_}.coarse.json", "w"))
         src = t.audio
         if os.path.splitext(src)[1].lower() != ".wav":
