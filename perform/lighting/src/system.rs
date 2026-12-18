@@ -178,9 +178,14 @@ impl LightingSystem {
     /// Put a show on a deck (None = back to autoloop). `gen` = the deck's load generation the show
     /// belongs to (None = whatever track is on the deck at the next frame).
     pub fn load_show(&self, deck: usize, show: Option<Show>, gen: Option<u64>) {
+        // [fourdeck] The light show follows decks A and B only. Decks C/D used to land on B's slot
+        // (deck.min(1)), so loading deck C or D replaced deck B's show.
+        if deck > 1 {
+            return;
+        }
         let v = self.venue();
         let ds = show.map(|s| DeckShow { show: Arc::new(PreparedShow::new(s, &v)), gen });
-        self.pending.lock().unwrap().decks[deck.min(1)] = Some(ds);
+        self.pending.lock().unwrap().decks[deck] = Some(ds);
     }
 
     pub fn set_output(&self, spec: &OutputSpec) -> Result<(), String> {
