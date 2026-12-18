@@ -57,4 +57,12 @@ import Testing
         #expect(k?.count == 16)
         #expect(StemsQueue.scanCache(URL(fileURLWithPath: "/nonexistent")).isEmpty)
     }
+
+    /// With STEMS_TEST_CACHE=<a cache the Rust service wrote>, every entry is found (Swift key == Rust key).
+    @Test func scansRealCache() throws {
+        guard let d = ProcessInfo.processInfo.environment["STEMS_TEST_CACHE"] else { return }
+        let dirs = try FileManager.default.contentsOfDirectory(atPath: d)
+        #expect(!dirs.isEmpty)
+        #expect(StemsQueue.scanCache(URL(fileURLWithPath: d)).count == dirs.count)
+    }
 }
