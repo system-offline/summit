@@ -116,6 +116,17 @@ and resumed:
 - sync against the source file by cross-correlation at 2, 5 and 8 s: +0.00, −0.02, +0.00 ms (correlation 0.98–0.99);
 - 4.7 MB (28 MB per minute).
 
+Tests (`ShowVideoTests`, 10 tests, all passing): the state machine (every transition, refused events), the
+checkpoint (only finished chunk files count; a crashed job comes back queued), the sidecar round trip (EDL inside),
+overlay fades, the bit-rate choice, an interrupt in the middle of a chunk followed by a resume (270 frames, 4.500 s),
+and a real 10 s 1080p60 30 s-highlight film: 600 frames, 60.000 fps, `hvc1` Main 10, 10-bit luma and chroma, AAC
+stereo 48 kHz, audio length = video length, sync −0.02…+0.02 ms against the source at the mapped track time
+(correlation 0.987–0.9997), the cut in range 0.0004 ms off the beat grid; 29.9 MB (24 Mbit/s: a drop is busy).
+
+App path (snapshot process, invisible window, the queue's own methods): Make → queue → direct → render → mux →
+Videos list; Copy to Downloads (file copied, byte-identical), Delete (film and sidecar in the Trash, list updated),
+Undo (both back, list restored).
+
 ## 7. Checking
 
 ```
