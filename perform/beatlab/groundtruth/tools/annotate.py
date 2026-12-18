@@ -115,19 +115,33 @@ def interp_cross(env, i0, i1, thr):
 
 
 class Track:
-    def __init__(self, wav):
+    def __init__(self, wav, stem=None):
+        """wav: the mix (summit_codec decode). stem: optional drums stem of the same decode
+        (HTDemucs, same length): hits are then found and timed on the stem and cross-checked on
+        the mix."""
         self.x, self.sr = read_wav(wav)
         sr = self.sr
         self.dur = len(self.x) / sr
         nyq = sr / 2
-        self.bb = sos_zero(self.x, signal.butter(2, 30 / nyq, "high", output="sos"))
-        self.hi = sos_zero(self.x, signal.butter(4, 1000 / nyq, "high", output="sos"))
-        self.lo = sos_zero(self.x, signal.butter(4, [30 / nyq, 110 / nyq], "band", output="sos"))
-        self.mid = sos_zero(self.x, signal.butter(4, [150 / nyq, 1000 / nyq], "band", output="sos"))
-        # Hilbert envelopes in blocks (a whole-track FFT is fine too, but this keeps memory flat)
-        self.ehi = smooth(self._henv(self.hi), int(0.00025 * sr))
+        hp = signal.butter(4, 1000 / nyq, "high", output="sos")
+        self.mix_hi = sos_zero(self.x, hp)
+        self.mix_ehi = smooth(self._henv(self.mix_hi), int(0.00025 * sr))
+        self.has_stem = stem is not None
+        if stem is not None:
+            d, sr2 = read_wav(stem)
+            assert sr2 == sr and abs(len(d) - len(self.x)) <= 1, "stem must be the same decode"
+            src = np.zeros(len(self.x))
+            src[: min(len(d), len(src))] = d[: len(src)]
+        else:
+            src = self.x
+        self.src = src
+        self.bb = sos_zero(src, signal.butter(2, 30 / nyq, "high", output="sos"))
+        self.hi = sos_zero(src, hp) if stem is not None else self.mix_hi
+        self.lo = sos_zero(src, signal.butter(4, [30 / nyq, 110 / nyq], "band", output="sos"))
+        self.mid = sos_zero(src, signal.butter(4, [150 / nyq, 1000 / nyq], "band", output="sos"))
+        self.ehi = smooth(self._henv(self.hi), int(0.00025 * sr)) if stem is not None else self.mix_ehi
         self.ebb = smooth(self._henv(self.bb), int(0.001 * sr))
-        # coarse 1 ms band energies -> log flux
+        # coarse ~1 ms band energies -> log flux
         h = self.h = int(sr / 1000)
         n = len(self.x) // h
 
@@ -323,6 +337,28 @@ def annotate(wav, seed, fix, plots=None, meta=None, verbose=True):
         if r is not None:
             cfd_t[i], cfd_snr[i], cfd_sig[i] = r[0], r[1], r[2]
 
+    # ---- 2b. with a stem: the same rule on the mix, right at the stem's onset (cross-check)
+    mix_t = np.full(n, np.nan)
+    if T.has_stem:
+        for i in range(n):
+            if not np.isnan(cfd_t[i]) and not soft[i]:
+                r = T.cfd(cfd_t[i] + 0.001, env=T.mix_ehi, pre_ms=4.0, post_ms=4.0)
+                if r is not None and r[1] >= 6.0:
+                    mix_t[i] = r[0]
+
+    # ---- 2c. which instrument is the beat: kick, else snare (FORMAT.md). A hi-hat or cymbal within a
+    # few ms must not be timed instead. The broadband (>= 30 Hz, 1 ms) envelope is dominated by the
+    # drum's body; its own 10 % point trails the click by a per-track constant. A hit whose click
+    # is > 2.5 ms from where its body says it should be was timed on something else.
+    body_d = np.full(n, np.nan)
+    for i in range(n):
+        if not np.isnan(cfd_t[i]) and not soft[i]:
+            r = T.cfd(cfd_t[i] + 0.002, env=T.ebb, pre_ms=10.0, post_ms=10.0)
+            if r is not None:
+                body_d[i] = (r[0] - cfd_t[i]) * 1000
+    body_med = np.nanmedian(body_d) if np.isfinite(body_d).any() else 0.0
+    not_body = np.abs(body_d - body_med) > 2.5
+
     # ---- 3. fine B (templates). Hits are first split by band (kick = low-band rise), then each
     # hit goes to the template it correlates with best, and the templates are rebuilt.
     A_MS, B_MS, LAG_MS = -3.0, 22.0, 2.5
@@ -394,7 +430,8 @@ def annotate(wav, seed, fix, plots=None, meta=None, verbose=True):
         for i in ids:
             x_t[i] += t_off
         med_rho = float(np.median(w_))
-        sampled[k] = med_rho >= 0.95
+        # the same sample every time: hits correlate, and template and per-hit times agree tightly
+        sampled[k] = med_rho >= 0.9 and sc <= 0.00015
         tmpl_info[k] = {"n": len(ids), "median_rho": round(med_rho, 3), "cfd_vs_template_mad_ms": round(1000 * sc, 4),
                         "mode": "sampled (template timing)" if sampled[k] else "played (per-hit CFD timing)"}
 
@@ -438,6 +475,27 @@ def annotate(wav, seed, fix, plots=None, meta=None, verbose=True):
             conf[i] = float(np.clip(0.35 + 0.04 * min(cfd_snr[i], 10), 0, 0.75))
             if cfd_snr[i] < 12:
                 flags[i].append("weak")
+        if T.has_stem:
+            if np.isnan(mix_t[i]):
+                flags[i].append("stem_only")  # masked in the mix: timed on the drums stem alone
+                conf[i] = min(conf[i], 0.7)
+                sigma[i] = max(sigma[i], 0.3)
+            elif abs(mix_t[i] - onset[i]) <= 0.0005 and abs(mix_t[i] - cfd_t[i]) <= 0.0005 and cfd_snr[i] >= 10 and "disagree" not in flags[i]:
+                # the same attack found independently on the stem and on the mix: trusted even when
+                # the hit matches no template (a drum that is played differently every time)
+                if conf[i] < 0.82:
+                    conf[i] = 0.82
+                    sigma[i] = float(np.clip(max(sigma[i] if not np.isnan(sigma[i]) else 0, abs(mix_t[i] - cfd_t[i]) * 1000), 0.08, 0.3))
+                    if "weak" in flags[i]:
+                        flags[i].remove("weak")
+            elif abs(mix_t[i] - onset[i]) > 0.0005:
+                flags[i].append("mix_differs")
+                conf[i] = min(conf[i], 0.6)
+                sigma[i] = max(sigma[i], abs(mix_t[i] - onset[i]) * 1000 / 2)
+        if not_body[i]:
+            flags[i].append("other_attack")  # the click and the drum body start > 2.5 ms apart (hat / flam)
+            conf[i] = min(conf[i], 0.5)
+            sigma[i] = max(sigma[i], 2.5)
         if soft[i]:
             flags[i].append("soft_attack")
             sigma[i] = max(sigma[i], 1.0)
@@ -446,7 +504,9 @@ def annotate(wav, seed, fix, plots=None, meta=None, verbose=True):
     # ---- 5. pulse (multi-scale local quadratic), outliers
     has = ~np.isnan(onset)
     idx = np.arange(n)
-    ok = has & (conf >= 0.5)
+    ok = has & (conf >= 0.65)
+    if ok.sum() < max(12, 0.15 * n):
+        ok = has & (conf >= 0.5)
     if ok.sum() < 12:
         ok = has
     brk = list(fix.get("pulse_breaks", []))
@@ -484,6 +544,23 @@ def annotate(wav, seed, fix, plots=None, meta=None, verbose=True):
         ph = robust_pulse(idx[ok], onset[ok], idx[bad], half=half, breaks=brk)
         pulse[bad] = np.where(np.isnan(ph), pulse[bad], ph)
         scale[bad] = half
+    if fix.get("pulse_line"):
+        tr_ = has & (conf >= 0.8)
+        edges = [0] + sorted(brk) + [n]
+        for a_, b_ in zip(edges[:-1], edges[1:]):
+            m = tr_ & (idx >= a_) & (idx < b_)
+            if m.sum() < 8:
+                continue
+            x_, y_ = idx[m].astype(float), onset[m]
+            w_ = np.ones(len(x_))
+            for _ in range(6):
+                A_ = np.stack([np.ones(len(x_)), x_], 1)
+                co = np.linalg.lstsq(A_ * w_[:, None] ** 0.5, y_ * w_ ** 0.5, rcond=None)[0]
+                r_ = y_ - A_ @ co
+                s_ = 1.4826 * np.median(np.abs(r_)) + 2e-5
+                w_ = (1 - (r_ / (6 * s_)) ** 2).clip(0, 1) ** 2
+            pulse[a_:b_] = co[0] + co[1] * idx[a_:b_]
+            scale[a_:b_] = 0  # 0 = straight line over the span
     nanp = np.isnan(pulse)
     if nanp.any():
         pulse[nanp] = sb[nanp] + np.nanmedian(pulse - sb)
@@ -494,6 +571,13 @@ def annotate(wav, seed, fix, plots=None, meta=None, verbose=True):
             flags[i].append("outlier")
             conf[i] = min(conf[i], 0.4)
 
+    stem_mix = None
+    if T.has_stem:
+        dm = (cfd_t - mix_t)[~np.isnan(mix_t) & ~np.isnan(cfd_t)] * 1000
+        if len(dm):
+            stem_mix = {"n": int(len(dm)), "median": round(float(np.median(dm)), 4),
+                        "mad": round(float(1.4826 * np.median(np.abs(dm - np.median(dm)))), 4),
+                        "share_within_0.5ms": round(float((np.abs(dm) <= 0.5).mean()), 3)}
     beats = []
     for i in range(n):
         beats.append({"i": i, "bar_pos": int(spos[i]), "pulse": round(float(pulse[i]), 6), "pulse_scale": int(scale[i]),
@@ -504,7 +588,8 @@ def annotate(wav, seed, fix, plots=None, meta=None, verbose=True):
                       "dbg": {"cfd": None if np.isnan(cfd_t[i]) else round(float(cfd_t[i]), 6),
                               "tmpl": None if np.isnan(x_t[i]) else round(float(x_t[i]), 6),
                               "rho": round(float(rho[i]), 3), "snr": round(float(cfd_snr[i]), 1),
-                              "seed": round(float(sb[i]), 6)}})
+                              "seed": round(float(sb[i]), 6),
+                              "mix_cfd": None if np.isnan(mix_t[i]) else round(float(mix_t[i]), 6)}})
     ibi = np.diff(pulse)
     out = {"schema": "beatlab.truth/1", "kind": "real", "convention": "onset_start/1",
            "audio": {"sample_rate": sr, "frames": len(T.x)},
@@ -516,7 +601,8 @@ def annotate(wav, seed, fix, plots=None, meta=None, verbose=True):
                      "onset_minus_pulse_ms": {"mad": round(float(s), 3), "rms": round(float(np.sqrt(np.nanmean(res[has] ** 2))), 3) if has.any() else None},
                      "onset_minus_seed_ms_median": round(float(np.nanmedian((onset - sb)[has]) * 1000), 3) if has.any() else None,
                      "tempo_bpm_p05_p95": [round(float(60 / np.percentile(ibi, 95)), 3), round(float(60 / np.percentile(ibi, 5)), 3)],
-                     "templates": tmpl_info, "pulse_breaks": sorted(int(b_) for b_ in brk)}}
+                     "templates": tmpl_info, "timed_on": "drums stem (HTDemucs) + mix cross-check" if T.has_stem else "mix",
+                     "stem_minus_mix_ms": stem_mix, "pulse_breaks": sorted(int(b_) for b_ in brk)}}
     if meta:
         out = {**out, **meta, "audio": {**meta.get("audio", {}), **out["audio"]}}
     if plots:
@@ -572,7 +658,9 @@ def make_plots(T, out, d, sb):
                 continue
             tt = (np.arange(i0, i1) / sr - c) * 1000
             a.axis("on")
-            a.plot(tt, T.x[i0:i1], lw=0.5, color="#888")
+            a.plot(tt, T.x[i0:i1], lw=0.5, color="#bbb")
+            if T.has_stem:
+                a.plot(tt, T.src[i0:i1], lw=0.5, color="#1f77b4")
             a.plot(tt, T.hi[i0:i1], lw=0.5, color="#d95f02")
             e = T.ehi[i0:i1]
             a.plot(tt, e, lw=0.6, color="k")
@@ -582,8 +670,11 @@ def make_plots(T, out, d, sb):
             a.axvline((b["pulse"] - c) * 1000, color="b", lw=0.5, ls=":")
             if b["dbg"]["cfd"] is not None:
                 a.axvline((b["dbg"]["cfd"] - c) * 1000, color="m", lw=0.5, ls="--")
+            if b["dbg"].get("mix_cfd") is not None:
+                a.axvline((b["dbg"]["mix_cfd"] - c) * 1000, color="r", lw=0.5, ls=":")
             if b["dbg"]["tmpl"] is not None:
                 a.axvline((b["dbg"]["tmpl"] - c) * 1000, color="c", lw=0.5, ls="--")
+            a.set_xlim(-half_ms, half_ms)
             a.set_title(f"#{i} {c:.3f}s {b['inst']} r{b['dbg']['rho']:.2f} {','.join(f[:4] for f in b['flags'])}", fontsize=5.5)
             a.tick_params(labelsize=4, length=1)
             a.set_yticks([])
