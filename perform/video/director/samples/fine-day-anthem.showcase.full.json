@@ -117,6 +117,11 @@
         "kind": "dissolve",
         "duration_ms": 1500.0
       },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.75,
+        "wet_floor": 0.6
+      },
       "why": "Opening, 8 bars: the whole stage, wide. Slow, so the room reads before anything moves. 10 of 15 fixtures lit; 100% of the light in frame.",
       "score": {
         "interest": 0.035,
@@ -234,6 +239,11 @@
       "transition_out": {
         "kind": "cut",
         "duration_ms": 0.0
+      },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.05,
+        "wet_floor": 0.6
       },
       "why": "The build starts, 8 bars: slow push across the floor into one fixture. 15 of 15 fixtures lit, moving; 21% of the light in frame.",
       "score": {
@@ -547,6 +557,11 @@
       "transition_out": {
         "kind": "cut",
         "duration_ms": 0.0
+      },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.15,
+        "wet_floor": 0.6
       },
       "why": "Drop (energy 0.89), 4 bars from bar 21: from the side wall: the beams as a fan in profile. 15 of 15 fixtures lit, moving; 82% of the light in frame.",
       "score": {
@@ -1028,6 +1043,11 @@
       "transition_out": {
         "kind": "cut",
         "duration_ms": 0.0
+      },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.05,
+        "wet_floor": 0.6
       },
       "why": "The build starts, 8 bars: slow push-in down the centre line. 15 of 15 fixtures lit, moving; 91% of the light in frame. The cut lands on a colour change.",
       "score": {
@@ -1993,6 +2013,11 @@
         "kind": "dissolve",
         "duration_ms": 1500.0
       },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.55,
+        "wet_floor": 0.6
+      },
       "why": "Break (energy 0.28), 4 bars from bar 61: descending from high at the back of the room towards the rig. 15 of 15 fixtures lit; 99% of the light in frame.",
       "score": {
         "interest": 0.085,
@@ -2021,36 +2046,36 @@
         {
           "u": 0.0,
           "pos": [
-            -4.557,
-            0.481,
-            1.91
+            -5.07,
+            0.58,
+            1.878
           ],
           "look_at": [
-            -3.714,
-            4.221,
-            1.313
+            -5.258,
+            3.941,
+            0.803
           ],
-          "focal_mm": 16.0,
+          "focal_mm": 20.0,
           "aperture": 2.8,
-          "focus_m": 3.881,
+          "focus_m": 3.533,
           "roll_deg": 0.0
         },
         {
           "u": 1.0,
           "pos": [
-            -5.078,
-            3.054,
-            1.087
+            -5.693,
+            1.802,
+            1.488
           ],
           "look_at": [
-            -4.236,
-            6.795,
-            0.49
+            -5.518,
+            5.229,
+            0.391
           ],
-          "focal_mm": 16.0,
+          "focal_mm": 20.0,
           "aperture": 2.8,
-          "focus_m": 3.881,
-          "roll_deg": -4.0
+          "focus_m": 3.602,
+          "roll_deg": 0.0
         }
       ],
       "ease": "in_out_sine",
@@ -2116,10 +2141,10 @@
         "exposure": 0.0,
         "wet_floor": 0.6
       },
-      "why": "The build starts, 8 bars: riding up one beam, looking along it. 15 of 15 fixtures lit; 6% of the light in frame.",
+      "why": "The build starts, 8 bars: riding up one beam, looking along it. 15 of 15 fixtures lit; 4% of the light in frame.",
       "score": {
-        "interest": 0.041,
-        "coverage": 0.059,
+        "interest": 0.033,
+        "coverage": 0.042,
         "lit_seen": 1.0
       }
     },
@@ -2232,6 +2257,11 @@
       "transition_out": {
         "kind": "cut",
         "duration_ms": 0.0
+      },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.05,
+        "wet_floor": 0.6
       },
       "why": "Last shot before the drop, 8 bars: close on one lens (fixture 1253). Tight, so the cut to the widest frame lands hardest. 15 of 15 fixtures lit, moving; 3% of the light in frame.",
       "score": {
@@ -2545,6 +2575,11 @@
       "transition_out": {
         "kind": "cut",
         "duration_ms": 0.0
+      },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.25,
+        "wet_floor": 0.6
       },
       "why": "Drop (energy 0.97), 4 bars from bar 85: from the side wall: the beams as a fan in profile. 15 of 15 fixtures lit; 82% of the light in frame.",
       "score": {
@@ -2911,6 +2946,11 @@
         "kind": "dissolve",
         "duration_ms": 1500.0
       },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.15,
+        "wet_floor": 0.6
+      },
       "why": "Drop (energy 0.99), 4 bars from bar 93: from the ceiling: the pattern of the rig and its light on the floor, slowly turning. 10 of 15 fixtures lit, moving; 68% of the light in frame. The cut lands on a colour change.",
       "score": {
         "interest": 0.243,
@@ -3027,6 +3067,11 @@
       "transition_out": {
         "kind": "cut",
         "duration_ms": 0.0
+      },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.35,
+        "wet_floor": 0.6
       },
       "why": "Outro (energy 0.58), 8 bars from bar 97: crane rising from the floor to over the rig. 15 of 15 fixtures lit; 96% of the light in frame. The cut lands on a colour change.",
       "score": {
@@ -3145,6 +3190,11 @@
       "transition_out": {
         "kind": "dissolve",
         "duration_ms": 1500.0
+      },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.25,
+        "wet_floor": 0.6
       },
       "why": "Outro (energy 0.37), 8 bars from bar 105: long lens down the row of lenses, focus pulled from the nearest to the farthest (fixture 1246). 15 of 15 fixtures lit; 42% of the light in frame.",
       "score": {
@@ -3282,6 +3332,11 @@
       "transition_out": {
         "kind": "fade_out",
         "duration_ms": 3000.0
+      },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.35,
+        "wet_floor": 0.6
       },
       "why": "Last 12 bars: pulling back and up to the wide, and fade out. 15 of 15 fixtures lit; 73% of the light in frame.",
       "score": {

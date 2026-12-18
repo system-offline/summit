@@ -234,6 +234,11 @@
         "kind": "dissolve",
         "duration_ms": 1500.0
       },
+      "look": {
+        "haze": 0.7,
+        "exposure": 0.65,
+        "wet_floor": 0.85
+      },
       "why": "Intro (energy 0.45), 8 bars from bar 9: from the ceiling: the pattern of the rig and its light on the floor, slowly turning. 10 of 15 fixtures lit; 75% of the light in frame.",
       "score": {
         "interest": 0.054,
@@ -790,6 +795,11 @@
       "transition_out": {
         "kind": "dissolve",
         "duration_ms": 1500.0
+      },
+      "look": {
+        "haze": 0.7,
+        "exposure": 0.2,
+        "wet_floor": 0.85
       },
       "why": "Verse (energy 0.26), 8 bars from bar 37: slow arc around the rig, so the beams slide against each other. 15 of 15 fixtures lit; 84% of the light in frame. The cut lands on a colour change.",
       "score": {
@@ -1635,6 +1645,11 @@
       "transition_out": {
         "kind": "fade_out",
         "duration_ms": 3000.0
+      },
+      "look": {
+        "haze": 0.7,
+        "exposure": 0.7,
+        "wet_floor": 0.85
       },
       "why": "Last 2 bars: pulling back and up to the wide, and fade out. 10 of 15 fixtures lit; 72% of the light in frame.",
       "score": {

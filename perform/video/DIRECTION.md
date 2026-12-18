@@ -50,7 +50,7 @@ shot. Distances are for MAIN (rig 9 m wide; wedges at z = 2, bars at z = 0.5; ro
 | `top_down` | drone | 14 mm f/4 | From the ceiling: the pattern of the rig and its light on the floor, slowly turning | Chases and symmetric looks |
 | `rack_focus` | static | 85 mm f/1.8 | Down the row of lenses, focus pulled from the nearest to the farthest | Verses, breaks, builds |
 | `macro_lens` | beam-follow | 100 mm f/2 | 1 m from one lens, drifting | Breaks, builds |
-| `beam_ride` | beam-follow | 16 mm f/2.8 | Starts at a lens and rides up its beam, the neighbours' beams alongside | Builds, verses |
+| `beam_ride` | beam-follow | 20 mm f/2.8 | Travels up one beam just outside the cone's edge (35 cm clear), looking along it, so the edge of the light and the haze inside it read. Never inside the cone: from there a wash is even fog | Builds, verses |
 | `fixture_push` | dolly | 50 mm f/2 | A slow push across the floor into one working fixture | Builds, breaks, verses |
 | `bar_track` | dolly | 28 mm f/2.8 | Low, along the back row (the bars), so a chase runs past the lens | Whenever the rig is chasing or strobing |
 | `side_profile` | dolly | 35 mm f/2.8 | From the side wall: the beams as a fan in profile, tracking towards the stage | Drops, verses |
@@ -99,7 +99,16 @@ turns slowly about its own axis (that is rotation of a plan view, not a tilt).
 - **Speed limits**: dolly 3 m/s, crane 2.5, orbit 3.5, drone 6, beam-follow 2.5; the view turns at most 90°/s. With long
   takes the real speeds are far lower (an orbit covers about 8 m in 7 to 14 s).
 
-### 4.4 Continuity rules (enforced, and tested)
+### 4.4 Exposure follows the show
+
+A dim passage of the show would film as a near-black frame. Each shot measures the rig's mean brightness over its own
+time range (0 to 1) and asks for an exposure lift in its `look`: nothing from 0.3 up, rising linearly to **+0.9 stop** as
+the show gets dimmer, in steps of 0.05. A blackout (below 0.01) gets no lift, so black stays black. The lift is a
+per-shot constant; quiet parts dissolve, and the renderer blends the look across the dissolve. On the three sample
+tracks the lifts used run from +0.05 to +0.75. The ceiling (`MAX_EXPOSURE_LIFT` in `engine.rs`) is the number to agree
+with the Cinematographer.
+
+### 4.5 Continuity rules (enforced, and tested)
 
 - **Never point the camera at nothing.** A candidate is rejected if, while lights are on, some of them are in frame in
   fewer than 60 % of the sampled moments.
@@ -113,7 +122,7 @@ turns slowly about its own axis (that is rotation of a plan view, not a tilt).
 - If no candidate passes, the 30° rule is relaxed first and the EDL's `notes` say so. On the six real shows tested, none
   needed it.
 
-### 4.5 How a shot is chosen
+### 4.6 How a shot is chosen
 
 For each slot every shot in the vocabulary is built in both mirror images and scored:
 

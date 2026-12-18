@@ -50,7 +50,9 @@ camera values for a port: `director/testdata/vectors_edl.json` + `camera_vectors
 gain ramps inside the segment (20 ms at a splice).
 
 `look`: renderer dials, 1 = the renderer's default amount (`exposure` in stops). A shot may carry its own `look`, which
-replaces the film's for that shot and blends across a dissolve (today: `low_beam` and `beam_ride` ask for 1.25× haze).
+replaces the film's for that shot and blends across a dissolve. Today: `low_beam` and `beam_ride` ask for 1.25× haze,
+and a shot over a dim passage of the show asks for an exposure lift of up to +0.9 stop (DIRECTION.md section 4.4; never
+on a blackout).
 
 ## 3. A shot
 

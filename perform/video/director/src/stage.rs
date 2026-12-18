@@ -29,6 +29,8 @@ pub struct Fx {
     pub pos: V3,
     /// Unit beam direction at rest.
     pub aim: V3,
+    /// Half the beam's cone angle, radians.
+    pub half_angle: f64,
 }
 
 /// A point that glows when its fixture is lit: the lens, and stations along the beam in haze.
@@ -82,7 +84,11 @@ impl Stage {
                         _ => v::norm([p[0] * 0.045, 1.0, -0.32]),
                     },
                 };
-                Fx { id: f.id, kind: f.kind.clone(), pos: p, aim }
+                let half_angle = match f.beam_angle {
+                    Some(a) if a > 0.0 => (a as f64 / 2.0).to_radians(),
+                    _ => (if f.kind == "mover" { 7.0f64 } else { 15.0 }).to_radians(),
+                };
+                Fx { id: f.id, kind: f.kind.clone(), pos: p, aim, half_angle }
             })
             .collect();
         let mut points = Vec::new();

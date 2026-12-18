@@ -303,6 +303,11 @@
         "kind": "cut",
         "duration_ms": 0.0
       },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.65,
+        "wet_floor": 0.6
+      },
       "why": "Intro (energy 0.45), 8 bars from bar 9: descending from high at the back of the room towards the rig. 10 of 15 fixtures lit; 97% of the light in frame.",
       "score": {
         "interest": 0.054,
@@ -1258,7 +1263,7 @@
       },
       "look": {
         "haze": 1.25,
-        "exposure": 0.0,
+        "exposure": 0.2,
         "wet_floor": 0.6
       },
       "why": "Verse (energy 0.26), 8 bars from bar 37: floor-level track looking up through the beams. 15 of 15 fixtures lit; 36% of the light in frame. The cut lands on a colour change.",
@@ -1417,6 +1422,11 @@
         "kind": "cut",
         "duration_ms": 0.0
       },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.05,
+        "wet_floor": 0.6
+      },
       "why": "The build starts, 4 bars: slow push-in down the centre line. 15 of 15 fixtures lit; 84% of the light in frame. The cut lands on a colour change.",
       "score": {
         "interest": 0.202,
@@ -1445,36 +1455,36 @@
         {
           "u": 0.0,
           "pos": [
-            -1.519,
-            0.485,
-            1.909
+            -2.015,
+            0.646,
+            1.857
           ],
           "look_at": [
-            -0.176,
-            4.287,
-            1.292
+            -1.757,
+            4.002,
+            0.783
           ],
-          "focal_mm": 16.0,
+          "focal_mm": 20.0,
           "aperture": 2.8,
-          "focus_m": 4.079,
+          "focus_m": 3.533,
           "roll_deg": 0.0
         },
         {
           "u": 1.0,
           "pos": [
-            -1.743,
-            3.795,
-            0.85
+            -2.606,
+            2.31,
+            1.325
           ],
           "look_at": [
-            -0.399,
-            7.597,
-            0.233
+            -1.871,
+            5.696,
+            0.241
           ],
-          "focal_mm": 16.0,
+          "focal_mm": 20.0,
           "aperture": 2.8,
-          "focus_m": 4.079,
-          "roll_deg": -4.0
+          "focus_m": 3.63,
+          "roll_deg": 0.0
         }
       ],
       "ease": "in_out_sine",
@@ -1580,11 +1590,11 @@
         "exposure": 0.0,
         "wet_floor": 0.6
       },
-      "why": "Last shot before the drop, 4 bars: riding up one beam, looking along it (fixture 1249). Tight, so the cut to the widest frame lands hardest. 15 of 15 fixtures lit, moving; 4% of the light in frame.",
+      "why": "Last shot before the drop, 4 bars: riding up one beam, looking along it (fixture 1249). Tight, so the cut to the widest frame lands hardest. 15 of 15 fixtures lit, moving; 6% of the light in frame.",
       "score": {
-        "interest": 0.034,
-        "coverage": 0.044,
-        "lit_seen": 0.75
+        "interest": 0.056,
+        "coverage": 0.057,
+        "lit_seen": 1.0
       }
     },
     {
@@ -2303,6 +2313,11 @@
       "transition_out": {
         "kind": "fade_out",
         "duration_ms": 3000.0
+      },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.7,
+        "wet_floor": 0.6
       },
       "why": "Last 2 bars: pulling back and up to the wide, and fade out. 10 of 15 fixtures lit; 77% of the light in frame.",
       "score": {

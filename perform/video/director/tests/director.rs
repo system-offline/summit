@@ -307,3 +307,47 @@ fn real_tracks() {
     }
     eprintln!("real tracks: {done} generated shows, {imports} SoundSwitch imports");
 }
+
+#[test]
+fn dim_passages_are_lifted_and_black_stays_black() {
+    use summit_director::engine::{exposure_lift, MAX_EXPOSURE_LIFT};
+    assert_eq!(exposure_lift(0.0), 0.0, "a blackout is not lifted");
+    assert_eq!(exposure_lift(0.3), 0.0);
+    assert_eq!(exposure_lift(0.9), 0.0);
+    assert!(exposure_lift(0.15) > 0.3 && exposure_lift(0.02) > exposure_lift(0.15) && exposure_lift(0.02) <= MAX_EXPOSURE_LIFT);
+    let (a, show, venue) = fixture();
+    let field = LightField::new(&show, &venue, a.duration);
+    let edl = direct_show(&show, &venue, Some(&a), &opts("showcase", Cut::Full, 1));
+    for s in &edl.shots {
+        let level = field.total_window(s.src_start_ms / 1000.0, s.src_end_ms / 1000.0) as f64;
+        let lift = s.look.as_ref().map(|l| l.exposure - edl.look.exposure).unwrap_or(0.0);
+        assert!((lift - exposure_lift(level)).abs() < 1e-9 && (0.0..=MAX_EXPOSURE_LIFT).contains(&lift), "shot {}: level {level}, lift {lift}", s.id);
+    }
+}
+
+#[test]
+fn the_beam_ride_stays_outside_the_cone() {
+    use summit_director::edl::path_at;
+    use summit_director::shots::{build, ShotCtx, ShotKind};
+    let stage = Stage::from_venue(&venue());
+    let lit = vec![1.0f32; stage.fixtures.len()];
+    for (fi, f) in stage.fixtures.iter().enumerate().filter(|(_, f)| f.kind != "bar") {
+        for (side, energy) in [(1.0, 0.2), (-1.0, 1.0)] {
+            let mut rng = summit_director::Rng::new(1);
+            let p = build(ShotKind::BeamRide, &mut ShotCtx { stage: &stage, dur: 8.0, energy, motion: 1.0, side, lit: &lit, centroid_x: 0.0, fixture: Some(fi), rng: &mut rng });
+            assert_eq!(p.rig.fixture, Some(f.id));
+            let lens = [f.pos[0], f.pos[1] + 0.2, f.pos[2]];
+            for i in 0..=10 {
+                let c = path_at(&p.keys, p.path, i as f64 / 10.0);
+                let d = [c.pos[0] - lens[0], c.pos[1] - lens[1], c.pos[2] - lens[2]];
+                let along = d[0] * f.aim[0] + d[1] * f.aim[1] + d[2] * f.aim[2];
+                let off = ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) - along * along).max(0.0).sqrt();
+                assert!(off > along * f.half_angle.tan() + 0.1, "fixture {}: {off} m off the axis at {along} m is inside the cone", f.id);
+                // and it looks along the beam, not across it
+                let v = [c.look_at[0] - c.pos[0], c.look_at[1] - c.pos[1], c.look_at[2] - c.pos[2]];
+                let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                assert!((v[0] * f.aim[0] + v[1] * f.aim[1] + v[2] * f.aim[2]) / l > 0.8);
+            }
+        }
+    }
+}

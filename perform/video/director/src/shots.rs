@@ -283,15 +283,18 @@ pub fn build(kind: ShotKind, ctx: &mut ShotCtx) -> Proto {
             let fi = ctx.fixture.or_else(|| brightest(st, ctx.lit)).unwrap_or(0);
             let f = &st.fixtures[fi.min(st.fixtures.len().saturating_sub(1))];
             let lens = v::add(f.pos, [0.0, 0.2, 0.0]);
-            // ride up the beam, looking along it and a little across the neighbours' beams
-            let reach = ((top - 0.6 - lens[1]) / f.aim[1].abs().max(0.2)).clamp(0.6, 6.0);
-            let a = v::add(lens, v::mul(f.aim, 0.3));
-            let b = v::add(lens, v::mul(f.aim, 0.3 + (reach - 0.3) * (0.4 + 0.5 * k.min(1.0))));
-            let across = [(c[0] - f.pos[0]).clamp(-1.0, 1.0) * 1.6 + if (c[0] - f.pos[0]).abs() < 0.3 { s * 1.2 } else { 0.0 }, 0.0, 0.6];
-            let look = |p: V3| v::add(v::add(p, v::mul(f.aim, 4.0)), across);
+            // travel up the beam just outside the cone's edge, looking along it: the edge of the
+            // light and the haze inside it both read (from inside a wash there is only even fog)
+            let side = v::norm(v::sub([s, 0.0, 0.0], v::mul(f.aim, f.aim[0] * s)));
+            let reach = ((top - 0.7 - lens[1]) / f.aim[1].abs().max(0.2)).clamp(0.8, 6.0);
+            let at = |d: f64| v::add(v::add(lens, v::mul(f.aim, d)), v::mul(side, d * f.half_angle.tan() + 0.35));
+            // stay in the lower half, so most of the cone is always ahead of the lens
+            let (d0, d1) = (0.5, 0.5 + (reach - 0.5) * (0.2 + 0.3 * k.min(1.0)));
+            // aimed a little back into the cone, so its near edge cuts across the frame
+            let look = |d: f64| v::add(lens, v::mul(f.aim, d + 3.5));
             let mut r = rig(RigKind::BeamFollow);
             r.fixture = Some(f.id);
-            Proto { rig: r, path: PathKind::Linear, keys: vec![key(st, 0.0, a, look(a), 16.0, 2.8, 0.0), key(st, 1.0, b, look(b), 16.0, 2.8, s * 4.0)], ease: Ease::InOutSine }
+            Proto { rig: r, path: PathKind::Linear, keys: vec![key(st, 0.0, at(d0), look(d0), 20.0, 2.8, 0.0), key(st, 1.0, at(d1), look(d1), 20.0, 2.8, 0.0)], ease: Ease::InOutSine }
         }
         FixturePush => {
             // a slow push from across the floor into one working fixture

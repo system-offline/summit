@@ -117,6 +117,11 @@
         "kind": "dissolve",
         "duration_ms": 1500.0
       },
+      "look": {
+        "haze": 0.7,
+        "exposure": 0.75,
+        "wet_floor": 0.85
+      },
       "why": "Opening, 8 bars: the whole stage, wide. Slow, so the room reads before anything moves. 10 of 15 fixtures lit; 100% of the light in frame.",
       "score": {
         "interest": 0.035,
@@ -234,6 +239,11 @@
       "transition_out": {
         "kind": "cut",
         "duration_ms": 0.0
+      },
+      "look": {
+        "haze": 0.7,
+        "exposure": 0.05,
+        "wet_floor": 0.85
       },
       "why": "The build starts, 8 bars: slow push across the floor into one fixture. 15 of 15 fixtures lit, moving; 24% of the light in frame.",
       "score": {
@@ -583,6 +593,11 @@
       "transition_out": {
         "kind": "cut",
         "duration_ms": 0.0
+      },
+      "look": {
+        "haze": 0.7,
+        "exposure": 0.05,
+        "wet_floor": 0.85
       },
       "why": "The build starts, 8 bars: slow push-in down the centre line. 15 of 15 fixtures lit, moving; 94% of the light in frame. The cut lands on a colour change.",
       "score": {
@@ -1182,6 +1197,11 @@
         "kind": "dissolve",
         "duration_ms": 1500.0
       },
+      "look": {
+        "haze": 0.7,
+        "exposure": 0.55,
+        "wet_floor": 0.85
+      },
       "why": "Break (energy 0.28), 4 bars from bar 61: crane rising from the floor to over the rig. 15 of 15 fixtures lit; 95% of the light in frame.",
       "score": {
         "interest": 0.105,
@@ -1456,6 +1476,11 @@
         "kind": "dissolve",
         "duration_ms": 1500.0
       },
+      "look": {
+        "haze": 0.7,
+        "exposure": 0.1,
+        "wet_floor": 0.85
+      },
       "why": "Drop on the downbeat of bar 81 (2:19.1), 8 bars: hard cut from the close shot to the widest frame, low and dead centre, easing in. 15 of 15 fixtures lit, moving; 96% of the light in frame.",
       "score": {
         "interest": 0.286,
@@ -1643,6 +1668,11 @@
         "kind": "dissolve",
         "duration_ms": 1500.0
       },
+      "look": {
+        "haze": 0.7,
+        "exposure": 0.3,
+        "wet_floor": 0.85
+      },
       "why": "Outro (energy 0.47), 16 bars from bar 97: the whole stage, wide. 15 of 15 fixtures lit; 100% of the light in frame. The cut lands on a colour change.",
       "score": {
         "interest": 0.163,
@@ -1779,6 +1809,11 @@
       "transition_out": {
         "kind": "fade_out",
         "duration_ms": 3000.0
+      },
+      "look": {
+        "haze": 0.7,
+        "exposure": 0.35,
+        "wet_floor": 0.85
       },
       "why": "Last 12 bars: pulling back and up to the wide, and fade out. 15 of 15 fixtures lit; 70% of the light in frame.",
       "score": {

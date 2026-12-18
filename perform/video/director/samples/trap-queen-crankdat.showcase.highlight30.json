@@ -169,6 +169,11 @@
         "kind": "cut",
         "duration_ms": 0.0
       },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.4,
+        "wet_floor": 0.6
+      },
       "why": "Intro (energy 0.54), 2 bars from bar 7: the whole stage, wide. 15 of 15 fixtures lit; 100% of the light in frame.",
       "score": {
         "interest": 0.124,

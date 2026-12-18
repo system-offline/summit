@@ -291,6 +291,11 @@
         "kind": "cut",
         "duration_ms": 0.0
       },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.3,
+        "wet_floor": 0.6
+      },
       "why": "Intro (energy 0.54), 4 bars from bar 5: descending from high at the back of the room towards the rig. 15 of 15 fixtures lit; 99% of the light in frame.",
       "score": {
         "interest": 0.114,
@@ -1284,6 +1289,11 @@
         "kind": "cut",
         "duration_ms": 0.0
       },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.1,
+        "wet_floor": 0.6
+      },
       "why": "Drop on the downbeat of bar 29 (1:28.5), 4 bars: hard cut from the close shot to the widest frame, low and dead centre, easing in. 15 of 15 fixtures lit, moving; 96% of the light in frame.",
       "score": {
         "interest": 0.332,
@@ -1440,6 +1450,11 @@
       "transition_out": {
         "kind": "cut",
         "duration_ms": 0.0
+      },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.2,
+        "wet_floor": 0.6
       },
       "why": "Drop (energy 0.95), 4 bars from bar 33: from the ceiling: the pattern of the rig and its light on the floor, slowly turning. 15 of 15 fixtures lit; 74% of the light in frame.",
       "score": {
@@ -1915,6 +1930,11 @@
         "kind": "cut",
         "duration_ms": 0.0
       },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.05,
+        "wet_floor": 0.6
+      },
       "why": "Drop on the downbeat of bar 45 (2:19.0), 4 bars: hard cut from the medium shot to the widest frame, low and dead centre, easing in. 15 of 15 fixtures lit, moving; 94% of the light in frame.",
       "score": {
         "interest": 0.339,
@@ -2071,6 +2091,11 @@
       "transition_out": {
         "kind": "cut",
         "duration_ms": 0.0
+      },
+      "look": {
+        "haze": 1.0,
+        "exposure": 0.15,
+        "wet_floor": 0.6
       },
       "why": "Drop (energy 0.95), 4 bars from bar 49: tracking along the back row as the light runs past. 15 of 15 fixtures lit, moving; 32% of the light in frame.",
       "score": {
@@ -2257,36 +2282,36 @@
         {
           "u": 0.0,
           "pos": [
-            4.557,
-            0.481,
-            1.91
+            5.07,
+            0.58,
+            1.878
           ],
           "look_at": [
-            3.714,
-            4.221,
-            1.313
+            5.258,
+            3.941,
+            0.803
           ],
-          "focal_mm": 16.0,
+          "focal_mm": 20.0,
           "aperture": 2.8,
-          "focus_m": 3.881,
+          "focus_m": 3.533,
           "roll_deg": 0.0
         },
         {
           "u": 1.0,
           "pos": [
-            5.156,
-            3.441,
-            0.963
+            5.797,
+            2.005,
+            1.422
           ],
           "look_at": [
-            4.314,
-            7.182,
-            0.366
+            5.562,
+            5.443,
+            0.322
           ],
-          "focal_mm": 16.0,
+          "focal_mm": 20.0,
           "aperture": 2.8,
-          "focus_m": 3.881,
-          "roll_deg": 4.0
+          "focus_m": 3.617,
+          "roll_deg": 0.0
         }
       ],
       "ease": "in_out_sine",
@@ -2392,11 +2417,11 @@
         "exposure": 0.0,
         "wet_floor": 0.6
       },
-      "why": "The build starts, 4 bars: riding up one beam, looking along it. 15 of 15 fixtures lit; 4% of the light in frame. The cut lands on a colour change.",
+      "why": "The build starts, 4 bars: riding up one beam, looking along it. 15 of 15 fixtures lit; 3% of the light in frame. The cut lands on a colour change.",
       "score": {
-        "interest": 0.022,
-        "coverage": 0.037,
-        "lit_seen": 0.778
+        "interest": 0.021,
+        "coverage": 0.031,
+        "lit_seen": 1.0
       }
     },
     {

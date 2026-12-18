@@ -401,10 +401,15 @@ impl<'a> Ctx<'a> {
             timing: make_timing(self.tl, slot, proto.ease),
             transition_in: Transition::cut(),
             transition_out: Transition::cut(),
-            look: match kind {
-                // thicker air for the shots that live inside the beams
-                ShotKind::LowBeam | ShotKind::BeamRide => Some(self.look(1.25, 0.0)),
-                _ => None,
+            look: {
+                // thicker air for the shots that live among the beams
+                let haze = if matches!(kind, ShotKind::LowBeam | ShotKind::BeamRide) { 1.25 } else { 1.0 };
+                let lift = exposure_lift(self.field.total_window(slot.src0, slot.src1) as f64);
+                if haze != 1.0 || lift > 0.0 {
+                    Some(self.look(haze, lift))
+                } else {
+                    None
+                }
             },
             why: String::new(),
             score: Score::default(),
@@ -414,6 +419,20 @@ impl<'a> Ctx<'a> {
         shot
     }
 }
+
+/// Exposure lift (stops) for a dim passage of the show, from the rig's mean brightness over the
+/// shot (0..1): nothing from 0.3 up, rising to +0.9 as the show gets dimmer, in steps of 0.05. A
+/// blackout gets none: black stays black.
+pub fn exposure_lift(level: f64) -> f64 {
+    if level < 0.01 {
+        return 0.0;
+    }
+    let lift = MAX_EXPOSURE_LIFT * (1.0 - level / 0.3).clamp(0.0, 1.0);
+    (lift * 20.0).round() / 20.0
+}
+
+/// The most a dim shot is lifted, stops.
+pub const MAX_EXPOSURE_LIFT: f64 = 0.9;
 
 /// How large the subject reads: focal length over distance.
 fn image_size(c: &Camera) -> f64 {
