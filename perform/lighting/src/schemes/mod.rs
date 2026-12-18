@@ -61,7 +61,7 @@ pub mod sw {
     use super::*;
     sw!(RED, "red", "Primary red", "原色の赤", c3(255, 0, 0), c3(255, 0, 0), c3(255, 0, 0));
     sw!(DEEP_RED, "deep_red", "Deep red", "深い赤", c3(170, 0, 10), c6(170, 0, 6, 0, 0, 0), c3(170, 0, 10));
-    sw!(CRIMSON, "crimson", "Crimson", "クリムゾン", c3(255, 0, 50), c6(255, 0, 40, 0, 0, 40), c3(255, 0, 50));
+    sw!(CRIMSON, "crimson", "Crimson", "クリムゾン", c3(255, 0, 50), c6(255, 0, 22, 0, 0, 0), c3(255, 0, 30));
     sw!(SODIUM, "sodium", "Sodium orange", "ナトリウムオレンジ", c3(255, 100, 0), c6(255, 25, 0, 0, 255, 0), c3(255, 75, 0));
     sw!(ORANGE, "orange", "Orange", "オレンジ", c3(255, 60, 0), c6(255, 18, 0, 0, 150, 0), c3(255, 55, 0));
     sw!(AMBER, "amber", "Amber", "アンバー", c3(255, 150, 10), c6(110, 30, 0, 0, 255, 0), c3(255, 125, 0));
@@ -208,7 +208,7 @@ pub const LIBRARY: [Scheme; 26] = [
         "One intense orange from the wedges' amber die, like a sodium street lamp; white only as a rare punch. Focus, warmth, grit.",
         "ウェッジのアンバーで出す強烈なオレンジ一色。街灯のナトリウム灯のように。白はまれなアクセントだけ。",
         Monochrome, [SODIUM, EMBER, AMBER, WARM_WHITE], strobe_base: false, hues: 1, sat: 1.0, temp: -1.0,
-        energy: (0.0, 0.75), valence: -0.1, tension: 0.6, styles: &[("restraint", 0.9), ("club", 0.6), ("chill", 0.4)],
+        energy: (0.0, 0.75), valence: -0.1, tension: 0.6, styles: &[("restraint", 0.75), ("club", 0.6), ("chill", 0.4)],
         genres: &["deep", "minimal", "dub", "house", "lofi", "breaks"]),
     scheme!("blood_red", "Blood red focus", "血の赤",
         "Primary red on every fixture, deep red for the dips, white strobes. The techno-club look: tension, sweat, no distraction.",

@@ -324,39 +324,44 @@ pub fn plan(a: &Analysis, p: &GenParams) -> Option<SchemePlan> {
     let is_quiet = |f: &Feat| matches!(f.kind, SectionKind::Break | SectionKind::Intro | SectionKind::Outro) && f.energy < 0.5;
     let mut used = vec![home];
     let margin = 0.03;
-    if max >= 2 && feats.iter().any(is_drop) {
+    // The drop scheme takes over at the first drop and holds through the last drop (sections in
+    // between keep it: no flipping back and forth); the outro returns to the home scheme (a
+    // bookend). So at most 2 changes, plus 2 for one breakdown scheme at 3 schemes.
+    let first_drop = feats.iter().position(is_drop);
+    let last_drop = feats.iter().rposition(is_drop);
+    if let (true, Some(d0), Some(d1)) = (max >= 2, first_drop, last_drop) {
+        let span = |i: usize| i >= d0 && i <= d1;
+        let in_span = |f: &Feat| is_drop(f);
         let here = {
-            let (s, w) = total(home, &is_drop);
+            let (s, w) = total(home, &in_span);
             s / w.max(1.0)
         };
-        if let Some((alt, sc)) = best(&is_drop, &used) {
+        if let Some((alt, sc)) = best(&in_span, &used) {
             if sc > here + margin {
-                for (i, f) in feats.iter().enumerate() {
-                    if is_drop(f) {
-                        chosen[i] = alt;
+                for (i, c) in chosen.iter_mut().enumerate() {
+                    if span(i) {
+                        *c = alt;
                     }
                 }
                 used.push(alt);
                 notes.push(format!(
-                    "scheme change at the drop: {} → {} ({:.2} vs {:.2} on the drops)",
-                    cands[home].name, cands[alt].name, sc, here
+                    "scheme change at the drop: {} → {} ({:.2} vs {:.2} on the drops), back to {} after the last drop",
+                    cands[home].name, cands[alt].name, sc, here, cands[home].name
                 ));
-            }
-        }
-    }
-    if max >= 3 && feats.iter().any(is_quiet) {
-        let here = {
-            let (s, w) = total(home, &is_quiet);
-            s / w.max(1.0)
-        };
-        if let Some((alt, sc)) = best(&is_quiet, &used) {
-            if sc > here + 2.0 * margin {
-                for (i, f) in feats.iter().enumerate() {
-                    if is_quiet(f) && chosen[i] == home {
-                        chosen[i] = alt;
+                // one breakdown scheme: the longest quiet section inside the drop span
+                if max >= 3 {
+                    let bd = (d0..=d1).filter(|&i| is_quiet(&feats[i])).max_by(|&x, &y| feats[x].beats.total_cmp(&feats[y].beats));
+                    if let Some(bi) = bd {
+                        let bdone = |f: &Feat| std::ptr::eq(f, &feats[bi]);
+                        let here = total(alt, &bdone).0 / feats[bi].beats.max(1.0);
+                        if let Some((q, qs)) = best(&bdone, &used) {
+                            if qs > here + 2.0 * margin {
+                                chosen[bi] = q;
+                                notes.push(format!("breakdown in {} ({:.2} vs {:.2})", cands[q].name, qs, here));
+                            }
+                        }
                     }
                 }
-                notes.push(format!("quiet sections in {} ({:.2} vs {:.2})", cands[alt].name, sc, here));
             }
         }
     }
@@ -365,7 +370,15 @@ pub fn plan(a: &Analysis, p: &GenParams) -> Option<SchemePlan> {
         .map(|i| {
             let c = chosen[i];
             let s = cands[c];
-            let tag = if c == home { "home scheme" } else if is_drop(&feats[i]) { "changes at the drop" } else { "quiet sections" };
+            let tag = if c == home {
+                "home scheme"
+            } else if first_drop == Some(i) {
+                "changes at the drop"
+            } else if is_quiet(&feats[i]) && used.get(1) != Some(&c) {
+                "breakdown scheme"
+            } else {
+                "drop scheme"
+            };
             Choice { scheme: s, kind: feats[i].kind, why: reason(s, &feats[i], table[c][i].1, tag), score: table[c][i].0, emotion: emotion(p, &feats, i) }
         })
         .collect();
@@ -442,14 +455,17 @@ impl SchemePlan {
         let s = ch.scheme;
         let (b, c, a, x) = (s.base, self.contrast(s), s.accent, s.punct);
         let odd = ci % 2 == 1;
+        // slot 3 (bars in chases, phrase-end fills) is the accent, a neighbour of base: a look shows
+        // base + one other hue, and white stays punctuation (strobes, hits) as in the reference shows
+        let pair = matches!(s.kind, SchemeKind::Complementary | SchemeKind::SplitComplementary | SchemeKind::Triad);
         let sw: [Swatch; 3] = match ch.kind {
             SectionKind::Drop | SectionKind::Chorus | SectionKind::Build => {
-                if odd && matches!(s.kind, SchemeKind::Complementary | SchemeKind::SplitComplementary | SchemeKind::Triad) {
-                    [c, b, x]
+                if odd && pair {
+                    [c, b, a]
                 } else if odd {
-                    [b, a, x]
+                    [b, a, c]
                 } else {
-                    [b, c, x]
+                    [b, c, a]
                 }
             }
             SectionKind::Break => [a, b, x],
@@ -593,8 +609,16 @@ fn realise_cue(c: &mut Cue, role: Role, s: &Scheme, p: &SchemeParams) {
         }
         Some(Effect::Pixel(fx)) => {
             // pixel bars are RGB: bar recipes; patterns with their own colours get the scheme's
+            // white is punctuation, not a pixel colour (the bars read white otherwise)
             if fx.colors.is_empty() {
-                fx.colors = vec![s.base.target, s.accent.target, s.punct.target];
+                fx.colors = vec![s.base.target, s.accent.target, s.contrast.target];
+            }
+            if s.kind != SchemeKind::Whites {
+                for x in fx.colors.iter_mut() {
+                    if *x == Color::WHITE {
+                        *x = if s.hues >= 2 { s.contrast.target } else { s.accent.target };
+                    }
+                }
             }
             for x in fx.colors.iter_mut() {
                 *x = realise(*x, Role::Bar, p);
