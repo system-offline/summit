@@ -82,7 +82,7 @@ fn apply_mask(cs: &CompiledShow, c: &crate::show::CCue, e: &Effect, under: Look,
             if under.intensity <= 0.0 {
                 return under;
             }
-            let k = w.kelvin + w.spread * coolness(&under.color);
+            let k = w.kelvin_for(&under.color);
             // the cue's own envelope / intensity scale the effect's depth (fades in and out)
             let own = eval_cue_masked(c, t, beat, j, n, mask);
             let depth = own.intensity.clamp(0.0, 1.0);

@@ -293,9 +293,6 @@ impl Ctx<'_> {
     fn beat_of(&self, t: f64) -> f64 {
         self.a.beat_at(t) + self.beat0
     }
-    fn traits(&self, si: usize) -> Option<&SectionTraits> {
-        self.a.traits.get(si)
-    }
 }
 
 fn why(show: &mut Show, si: usize, text: String) {
@@ -1060,7 +1057,13 @@ fn listening_dark(cx: &mut Ctx, show: &mut Show) {
         .filter(|&i| cx.a.traits[i].lead_alone && cx.a.sections[i].bars >= 4 && cx.a.sections[i].kind != SectionKind::Intro && !cx.taken[i])
         .max_by(|&x, &y| cx.a.traits[x].lead_score.total_cmp(&cx.a.traits[y].lead_score));
     let Some(si) = best else { return };
-    let (a0, a1) = cx.spans[si];
+    // the exposed part (a merged break + build is scored part by part)
+    let (l0, l1) = cx.a.traits[si].lead_beats;
+    let (s0, s1) = cx.spans[si];
+    let (a0, a1) = (cx.sb(l0).max(s0), cx.sb(l1).min(s1));
+    if a1 - a0 < 16.0 {
+        return;
+    }
     let bars = (a1 - a0) / 4.0;
     let st = if bars > ld.max_bars as f64 { a1 - 32.0 } else { a0 };
     let mut tracks = vec![GroupTrack { group: "all".into(), cues: vec![new_cue(st, a1, Color::BLACK, 0.0, None)] }];
@@ -1072,12 +1075,25 @@ fn listening_dark(cx: &mut Ctx, show: &mut Show) {
     show.tracks.extend(tracks);
     // gentle return unless the beat comes back with a drop
     let mut ret = "";
-    if let Some(nx) = cx.a.sections.get(si + 1) {
-        if nx.kind != SectionKind::Drop {
+    let next_kind = if a1 < s1 - 1e-6 { Some(cx.a.sections[si].kind) } else { cx.a.sections.get(si + 1).map(|x| x.kind) };
+    if let Some(nk) = next_kind {
+        if nk != SectionKind::Drop {
             for ti in [cx.primary, cx.secondary].into_iter().flatten() {
-                for c in show.tracks[ti].cues.iter_mut().filter(|c| (c.start - a1).abs() < 1e-6) {
+                // cut the cues at the return so the first phrase back can fade in
+                let tr = &mut show.tracks[ti];
+                let mut cues = vec![];
+                for c in &tr.cues {
+                    if c.start < a1 - 1e-6 && c.end > a1 + 1e-6 {
+                        cues.extend(crate::edit::slice_cue(c, f64::NEG_INFINITY, a1));
+                        cues.extend(crate::edit::slice_cue(c, a1, f64::INFINITY));
+                    } else {
+                        cues.push(c.clone());
+                    }
+                }
+                for c in cues.iter_mut().filter(|c| (c.start - a1).abs() < 1e-6) {
                     c.fade_in = c.fade_in.max(4.0_f64.min(c.end - c.start));
                 }
+                tr.cues = cues;
             }
             ret = ", the next phrase fades back in";
         }

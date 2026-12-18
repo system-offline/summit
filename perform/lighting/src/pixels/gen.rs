@@ -107,6 +107,8 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
     let mut cues: Vec<Cue> = vec![];
     let mut whys: Vec<(usize, String)> = vec![];
     let mut prev: Option<Pattern> = None;
+    // building blocks own their spans (they shape the bars themselves): pixel patterns stay out
+    let spans: Vec<(f64, f64)> = show.blocks.iter().map(|b| (b.start, b.end)).collect();
     let mut count = 0usize;
     for (si, sec) in show.sections.clone().iter().enumerate() {
         let (s, e) = (sec.start.max(0.0), sec.end);
@@ -135,7 +137,7 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
                 SectionKind::Outro => amount * 0.6,
                 _ => amount,
             };
-            if r(1) >= gate {
+            if r(1) >= gate || spans.iter().any(|&(a, b)| a < ce && cs < b) {
                 cs = ce;
                 ci += 1;
                 continue;

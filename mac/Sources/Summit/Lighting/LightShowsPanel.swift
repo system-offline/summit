@@ -207,7 +207,7 @@ struct LightShowRow: View {
         }
         .contentShape(Rectangle())
         .onHover { hover = $0 }
-        .onTapGesture(count: 2) { PerformModel.shared.loadToFreeDeck(track.id) }
+        .onTapGesture(count: 2) { PerformModel.shared.loadToFreeDeck(track.id, play: true) }
         .simultaneousGesture(TapGesture().onEnded { m.selectedID = track.id })
         .onDrag { TrackDrag.provider(ids: [track.id]) }
         .trackContextMenu([track.id])

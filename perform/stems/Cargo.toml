@@ -2,9 +2,14 @@
 name = "perform_stems"
 version.workspace = true
 edition.workspace = true
-description = "Summit Perform: stem separation jobs (HTDemucs on MLX via a Python worker), the stems cache, and loading stems onto decks"
+description = "Summit Perform: stem separation jobs (HTDemucs on MLX / Metal, in process), the stems cache, and loading stems onto decks"
+build = "build.rs"
 
 [dependencies]
 perform_engine = { path = "../engine" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The native separator (native/htdemucs.cpp, built by build.rs) is loaded with dlopen on first use.
+libloading = "0.8"
+# Writes the cached stems (16-bit FLAC), in process.
+flacenc = { version = "0.5", default-features = false, features = ["par"] }

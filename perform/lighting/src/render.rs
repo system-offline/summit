@@ -86,6 +86,8 @@ pub struct PreparedShow {
     pub has_build: bool,
     /// [blocks] per venue fixture: white / amber emitters (colour temperature).
     pub caps: Vec<crate::blocks::Caps>,
+    /// [blocks2] section levels (Pianissimo) and the smooth-fade flag (dithering).
+    pub b2: crate::blocks2::ShowExtras,
 }
 
 impl PreparedShow {
@@ -106,7 +108,8 @@ impl PreparedShow {
             .collect();
         let has_build = compiled.show.tracks.iter().any(|t| t.cues.iter().any(|c| matches!(c.effect, Some(crate::show::Effect::Build(_)))));
         let caps = venue.fixtures.iter().map(crate::blocks::Caps::of).collect();
-        PreparedShow { compiled, groups, has_build, caps }
+        let b2 = crate::blocks2::ShowExtras::of(&compiled.show); // [blocks2]
+        PreparedShow { compiled, groups, has_build, caps, b2 }
     }
 
     /// Movement from active Build cues into `out` (fixtures that move only). Returns true if any.
@@ -141,6 +144,7 @@ impl PreparedShow {
     /// [blocks] `eval` under a Slow Accretion layer budget (masks, freeze and whites included).
     pub fn eval_masked(&self, t_ms: f64, beat: f64, out: &mut [Look], mask: crate::blocks::LayerMask) {
         crate::blocks::eval::eval_tracks(&self.compiled, &self.groups, &self.caps, t_ms, beat, out, mask);
+        self.b2.apply(self.compiled.local_ms(t_ms), out); // [blocks2] section levels (no-op without)
     }
 }
 
@@ -205,6 +209,10 @@ pub struct Renderer {
     motion_dirty: bool,
     /// Fixtures with pan/tilt or an effect motor (movers, derbies): the only ones Build moves.
     pub moves: Vec<bool>,
+    /// [pixels] per-cell looks of pixel fixtures, live pixel triggers (`pixels/render.rs`).
+    pub px: crate::pixels::RenderPx,
+    /// [blocks2] colour calibration per fixture type + low-level dithering (`blocks2/output.rs`).
+    pub tuning: crate::blocks2::output::OutputTuning,
 }
 
 fn moving(f: &crate::venue::Fixture) -> bool {
@@ -229,10 +237,13 @@ impl Renderer {
         let universes = venue.universes().into_iter().map(|u| (u, [0u8; 512])).collect();
         let live = Live::new(n, &venue);
         let moves = venue.fixtures.iter().map(moving).collect();
+        let tuning = crate::blocks2::output::OutputTuning::new(&venue); // [blocks2]
         Renderer {
+            tuning,
             motion: vec![Motion::NONE; n],
             motion_dirty: false,
             moves,
+            px: crate::pixels::RenderPx::new(&venue),
             live,
             chase: [ChaseClock::default(); 3],
             clock: Clock { beat: 0.0, bpm: 120.0, deck: -1 },
@@ -262,13 +273,21 @@ impl Renderer {
         self.looks = vec![Look::DARK; n];
         self.motion = vec![Motion::NONE; n];
         self.moves = venue.fixtures.iter().map(moving).collect();
+        let dither = self.tuning.dither; // [blocks2]
+        self.tuning = crate::blocks2::output::OutputTuning::new(&venue);
+        self.tuning.dither = dither;
         self.universes = venue.universes().into_iter().map(|u| (u, [0u8; 512])).collect();
         self.live.rebind(&venue);
+        self.px.rebind(&venue); // [pixels]
         self.venue = venue;
     }
 
     /// Apply a live command (render thread).
     pub fn command(&mut self, cmd: crate::live::LiveCmd, now: f64) {
+        if let crate::live::LiveCmd::Pixel(c) = cmd {
+            self.px.live.command(c, &self.venue); // [pixels]
+            return;
+        }
         self.live.command(cmd, &self.venue, now);
     }
 
@@ -321,6 +340,7 @@ impl Renderer {
                 }
             }
             self.deck_light[i] = DeckLight::None;
+            self.px.deck_idle(i); // [pixels]
             if !d.loaded {
                 continue;
             }
@@ -337,6 +357,7 @@ impl Renderer {
                 bpms[i] = ds.show.compiled.show.meta.bpm;
                 let mb = self.chase[i].map(beat, factor);
                 ds.show.eval_masked(t_ms, mb, &mut self.scratch[i], layer_mask);
+                self.px.eval_deck(i, &ds.show, t_ms, mb, &mut self.scratch[i]); // [pixels]
                 self.deck_light[i] = DeckLight::Show;
             } else if let Some((_, al)) = &self.autoloop {
                 // lock the loop to the deck's own grid
@@ -347,6 +368,7 @@ impl Renderer {
                 let mb = self.chase[i].map(beat, factor);
                 let t_auto = al.compiled.show.to_ms(mb);
                 al.eval_masked(t_auto, mb, &mut self.scratch[i], layer_mask);
+                self.px.eval_deck(i, al, t_auto, mb, &mut self.scratch[i]); // [pixels]
                 self.deck_light[i] = DeckLight::Autoloop;
             } else {
                 w[i] = 0.0;
@@ -410,6 +432,9 @@ impl Renderer {
             }
             self.looks[f] = Look { color: col, intensity: inten.min(1.0) };
         }
+        // [pixels] decks' cells mixed like the looks; remember the looks before the live layer
+        self.px.mix(&w, &self.scratch);
+        self.px.before_live(&self.looks);
         // movement (Build cues of the leading deck's show)
         if self.motion_dirty {
             self.motion.fill(Motion::NONE);
@@ -434,6 +459,12 @@ impl Renderer {
                 l.intensity *= master;
             }
         }
+        // [pixels] live / master changes onto the cells, live Build fill meter, live pixel triggers
+        let build = self.live.build_level();
+        self.px.finish(&mut self.looks, self.clock, now, master, build);
+        // [blocks2] dither low levels while a show that asks for smooth fades contributes
+        self.tuning.smooth_show = (0..2).any(|i| w[i] > 0.0 && self.deck_light[i] == DeckLight::Show && self.decks[i].as_ref().is_some_and(|d| d.show.b2.smooth));
+        self.tuning.next_frame();
         self.write_dmx();
         &self.universes
     }
@@ -464,20 +495,26 @@ impl Renderer {
             let l = self.looks[fi];
             let has_dimmer = f.has(ChannelKind::Intensity);
             let scale = if has_dimmer { 1.0 } else { l.intensity };
-            let byte = |v: f32| (v * scale).round().clamp(0.0, 255.0) as u8;
+            // [blocks2] dithered bytes (plain rounding unless dithering is on)
+            let tuning = &self.tuning;
+            let byte = |v: f32, k: usize| tuning.byte(fi, k, v * scale);
+            let l0 = l;
             for ch in &f.channels {
                 let a = f.address as usize - 1 + ch.offset as usize;
                 if a >= 512 {
                     continue;
                 }
+                let l = self.px.cell_look(fi, ch.cell, l0); // [pixels] this channel's cell (= l0 unless pixel-mapped)
+                // [blocks2] calibrated colour: W/A folded into RGB-only fixtures, profile matrix (identity by default)
+                let l = Look { color: tuning.colour(fi, l.color), intensity: l.intensity };
                 u[a] = match ch.kind {
-                    ChannelKind::Intensity => (l.intensity * 255.0).round().clamp(0.0, 255.0) as u8,
-                    ChannelKind::Red => byte(l.color[0]),
-                    ChannelKind::Green => byte(l.color[1]),
-                    ChannelKind::Blue => byte(l.color[2]),
-                    ChannelKind::White => byte(l.color[3]),
-                    ChannelKind::Amber => byte(l.color[4]),
-                    ChannelKind::Uv => byte(l.color[5]),
+                    ChannelKind::Intensity => tuning.byte(fi, 6, l.intensity * 255.0),
+                    ChannelKind::Red => byte(l.color[0], 0),
+                    ChannelKind::Green => byte(l.color[1], 1),
+                    ChannelKind::Blue => byte(l.color[2], 2),
+                    ChannelKind::White => byte(l.color[3], 3),
+                    ChannelKind::Amber => byte(l.color[4], 4),
+                    ChannelKind::Uv => byte(l.color[5], 5),
                     ChannelKind::Pan | ChannelKind::Tilt | ChannelKind::FunctionSpeed if !self.motion[fi].is_none() => {
                         let m = self.motion[fi];
                         let off = |v: f32| (ch.default as f32 + v * 127.0).round().clamp(0.0, 255.0) as u8;

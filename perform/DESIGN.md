@@ -172,7 +172,11 @@ UI can interpolate positions between polls.
   copies position, play state, tempo, loop, cues and key; refused while the destination is playing. FFI: `PE_DECKS 4`,
   `PEDeckFrame` 248 bytes (adds `master`, `slip`, `quantize`, `key_sync`, `reverse`, `slip_position`, `key_shift`),
   `PEFrame` 1080 bytes; `pe_set_output_route(h, device, pairs, n)` takes one output pair per deck. Android/JNI stays
-  on decks 0/1.
+  on decks 0/1: `nativeCommand` refuses `deck`/`from` ≥ 2 and `nativeState` returns 2 decks.
+- Memory cues persist in summit_core's `cues` table (kind `memory`, `end_ms` NULL): `app.cues.get` /
+  `app.perform_track` return `memory` (seconds, sorted); `app.cues.put` with `memory` replaces them (a cue within 20 ms
+  of a stored one keeps its source, so auto cues stay auto; new ones are `user`), without it leaves them alone. The Mac
+  app restores them on load (`memory_cue set`) and saves them with the hot cues.
 - Virtual controller harness (2026-12-18), for every controller map (XDJ-AZ, DJControl MIX, DDJ):
   `perform_engine::controller_sim`: `Script` (timed MIDI, built in code or parsed from capture lines
   `"<secs> MIDI <hex>"`), `MidiPort` (`send` input, `take_output` LEDs) with `EngineMidi(&engine)` for the

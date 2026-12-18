@@ -64,6 +64,8 @@ struct PerformBrowserTable: NSViewRepresentable {
     var onDropIDs: ([String], Int) -> Void
     var onDelete: (Set<String>) -> Void
     var menu: ([String]) -> [TrackMenuItem]
+    /// [xdjaz] 2 or 4: how many load buttons each row shows.
+    var decks = 2
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -131,6 +133,7 @@ struct PerformBrowserTable: NSViewRepresentable {
         var rows: [Track] = []
         private var lastMatch: PerformMatchRef?
         private var lastDeck: [String?] = [nil, nil]
+        private var loadDecks = 2
         private var applying = false
         private var autoTimer: Timer?
 
@@ -158,6 +161,14 @@ struct PerformBrowserTable: NSViewRepresentable {
             }
             lastMatch = np.match
             lastDeck = np.onDeck
+            if np.decks != loadDecks || force {   // [xdjaz] A B ↔ A B C D
+                loadDecks = np.decks
+                if let tc = table.tableColumn(withIdentifier: .init(PerformBrowserColumn.load.rawValue)) {
+                    let w = PerformLoadButtonsCell.width(np.decks)
+                    (tc.minWidth, tc.maxWidth) = (w, w); tc.width = w
+                }
+                if !rowsChanged { table.reloadData() }
+            }
             // Sort indicator.
             let want: [NSSortDescriptor] = np.sort.column.map { [NSSortDescriptor(key: $0, ascending: np.sort.ascending)] } ?? []
             if table.sortDescriptors != want { applying = true; table.sortDescriptors = want; applying = false }
@@ -178,7 +189,7 @@ struct PerformBrowserTable: NSViewRepresentable {
                 let id = NSUserInterfaceItemIdentifier("load")
                 let v = (tv.makeView(withIdentifier: id, owner: nil) as? PerformLoadButtonsCell) ?? PerformLoadButtonsCell()
                 v.identifier = id
-                v.configure { [weak self] d in self?.p.onLoad(t, d) }
+                v.configure(decks: p.decks) { [weak self] d in self?.p.onLoad(t, d) }
                 return v
             }
             let id = NSUserInterfaceItemIdentifier("text")
@@ -443,14 +454,14 @@ final class PerformBrowserTextCell: NSTableCellView {
     }
 }
 
-/// "A" / "B" load buttons in each row.
+/// "A" / "B" (and "C" / "D" with 4 decks) load buttons in each row.
 final class PerformLoadButtonsCell: NSTableCellView {
     private var buttons: [NSButton] = []
     private var onLoad: ((Int) -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        for d in 0..<2 {
+        for d in 0..<4 {
             let b = NSButton(title: performDeckLetter(d), target: nil, action: nil)
             b.isBordered = false
             b.font = .systemFont(ofSize: 10, weight: .bold)
@@ -471,7 +482,12 @@ final class PerformLoadButtonsCell: NSTableCellView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ load: @escaping (Int) -> Void) { onLoad = load }
+    func configure(decks: Int, _ load: @escaping (Int) -> Void) {
+        onLoad = load
+        for (d, b) in buttons.enumerated() { b.isHidden = d >= decks }
+    }
+
+    static func width(_ decks: Int) -> CGFloat { 6 + CGFloat(decks) * 24 + 8 }
 
     @objc private func tap(_ b: NSButton) { onLoad?(b.tag) }
 

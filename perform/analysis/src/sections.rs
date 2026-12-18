@@ -163,6 +163,12 @@ pub struct Analysis {
     #[serde(default)]
     pub gaps: Vec<crate::events::Gap>,
     // [/blocks]
+    // [blocks2] per-section traits (motif, mode, exposed lead) + timbre curves (`dramaturgy.rs`, LIGHTING_BLOCKS_2.md 11–15)
+    #[serde(default)]
+    pub traits: Vec<crate::dramaturgy::SectionTraits>,
+    #[serde(default)]
+    pub timbre: crate::dramaturgy::TimbreCurves,
+    // [/blocks2]
     /// Wall time this analysis took (ms).
     pub elapsed_ms: f64,
 }
@@ -290,6 +296,12 @@ pub fn analyse_channels(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64
         period,
     );
     // [/blocks]
+    // [blocks2] section traits and timbre curves (dramaturgy.rs)
+    let (traits, timbre) = crate::dramaturgy::analyse(
+        &crate::dramaturgy::TraitInput { rate: fr.rate, bands: &fr.bands, chroma: &fr.chroma, feats: &feats, low: &low_n, loud: &loud_n, beats: &beats, period, kicks: &kicks, onsets: &onsets },
+        &sections,
+    );
+    // [/blocks2]
 
     let curves = BeatCurves {
         low: low_n,
@@ -326,6 +338,8 @@ pub fn analyse_channels(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64
         rolls: ev.rolls,
         notes: ev.notes,
         gaps: ev.gaps,
+        traits,
+        timbre,
         elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
     }
 }

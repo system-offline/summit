@@ -57,6 +57,10 @@ struct Published {
     /// Build movement per fixture (empty when nothing moves: the common case).
     motion: Vec<crate::build::Motion>,
     universes: Vec<(u16, [u8; 512])>,
+    /// [pixels] per-cell looks, `max(1, cells)` per fixture in venue order (empty: no pixel fixtures).
+    cells: Vec<Look>,
+    /// [pixels] running live pixel triggers.
+    px_status: Vec<crate::pixels::live::PxStatus>,
 }
 
 #[derive(Default)]
@@ -226,6 +230,20 @@ impl LightingSystem {
         true
     }
 
+    /// [pixels] Per-cell looks (`max(1, cells)` per fixture, venue order) into `out`; returns how
+    /// many exist (0 = the venue has no pixel fixtures: use `looks`).
+    pub fn cells(&self, out: &mut [Look]) -> usize {
+        let p = self.published.lock().unwrap();
+        let n = p.cells.len().min(out.len());
+        out[..n].copy_from_slice(&p.cells[..n]);
+        p.cells.len()
+    }
+
+    /// [pixels] Live pixel triggers running now.
+    pub fn pixel_status(&self) -> Vec<crate::pixels::live::PxStatus> {
+        self.published.lock().unwrap().px_status.clone()
+    }
+
     pub fn universes(&self) -> Vec<(u16, [u8; 512])> {
         self.published.lock().unwrap().universes.clone()
     }
@@ -367,6 +385,18 @@ fn run(
             p.motion.clear();
             if r.motion.iter().any(|m| !m.is_none()) {
                 p.motion.extend_from_slice(&r.motion);
+            }
+            // [pixels]
+            if r.px.map.has_pixels() {
+                let Published { cells, .. } = &mut *p;
+                r.px.cells_into(&r.venue, &r.looks, cells);
+            } else {
+                p.cells.clear();
+            }
+            if r.px.live.is_empty() {
+                p.px_status.clear();
+            } else {
+                p.px_status = r.px.live.status();
             }
             p.universes.clear();
             p.universes.extend_from_slice(&r.universes);

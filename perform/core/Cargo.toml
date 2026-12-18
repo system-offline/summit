@@ -13,7 +13,8 @@ lofty = "0.22"
 sha1 = "0.10"
 unicode-normalization = "0.1"
 walkdir = "2"
-symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "aac", "alac", "flac", "pcm", "isomp4", "aiff", "wav", "id3v2", "opt-simd"] }
+# decoding: the engine's decoder
+summit_codec = { path = "../codec" }
 
 [dev-dependencies]
 tempfile = "3"

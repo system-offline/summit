@@ -1,0 +1,12 @@
+[package]
+name = "summit_codec"
+version.workspace = true
+edition.workspace = true
+description = "Summit: the one audio decoder every crate uses (engine, analysis, lighting, stems, core). symphonia everywhere, with Apple-exact gapless trims; AudioToolbox on macOS for what symphonia can't decode (HE-AAC)."
+
+[dependencies]
+# the one symphonia build (files are opened read-only and only decoded)
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "aac", "alac", "flac", "pcm", "isomp4", "aiff", "wav", "id3v2", "opt-simd"] }
+
+[dev-dependencies]
+tempfile = "3"

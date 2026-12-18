@@ -148,7 +148,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         case .overview: q = (ph / max(d.duration, 1) * px * 2).rounded()
         }
         var s: [Double] = [q, PerformWaveZoom.seconds, px, Double(bounds.height), Double(m.waveGen[deck]), d.duration, d.cuePoint,
-                           Double(d.status.rawValue), d.playing ? 1 : 0, d.loopBeats ?? -1, d.bpm ?? 0, hover ? 1 : 0,
+                           Double(d.status.rawValue), d.playing ? 1 : 0, d.loopBeats ?? -1, d.bpm ?? 0, hover ? 1 : 0, d.slipPosition ?? -1,
                            m.waveforms[deck] == nil ? 0 : 1]
         for i in 0..<8 { s.append(d.hotcues[i] ?? -1) }
         if let l = m.frame?.deck(deck).loop { s.append(l.start); s.append(l.end) }
@@ -257,6 +257,17 @@ final class PerformWaveView: NSView, PerformFrameSink {
                 add(hx + fw * 0.08, fy + fh * 0.05, hx + fw * 0.92, fy + fh * 0.95, SIMD4<Float>(hex: 0x020814), kind: 1,
                     uv: PerformWaveRenderer.atlasUV(i))
             }
+        }
+
+        // [xdjaz] Slip shadow playhead: where the deck lands when the scratch / loop / reverse ends. Dashed violet
+        // line, drawn only while it has drifted away from the real playhead.
+        if d.loaded, let sp = d.slipPosition, abs(sp - ph) > 0.02 {
+            let sx = x(sp)
+            let c = SIMD4<Float>(hex: 0xA48BFF)
+            let dash: Float = 6 * s
+            var y: Float = 0
+            while y < H { add(sx - 1 * s, y, sx + 1 * s, min(y + dash, H), c.alpha(0.9)); y += dash * 2 }
+            add(sx - 4 * s, 0, sx + 4 * s, 3 * s, c)
         }
 
         // Playhead.

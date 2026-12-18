@@ -129,9 +129,18 @@ final class LightModel {
     private(set) var followMaster = false
     private(set) var autoloop: String? = "dynamic"
     private(set) var autoloops: [String] = ["dynamic", "upbeat", "smooth", "random"]
-    /// The Build effect (live trigger, timeline segments, generator "build drama") exists in the engine. False until
-    /// the Live Lighting agent's API lands; the UI shows its controls disabled.
-    let buildAvailable = false
+    /// The live Build button needs the engine (lighting on); timeline builds and "build drama" work either way.
+    var buildAvailable: Bool { isOn }
+    // Build + follow source (LightBuild.swift sets these from the poll).
+    /// A live build is running (latched or held).
+    var building = false
+    /// The Build button is held down (manual build until release).
+    var buildHeld = false
+    /// What the decks' lights follow: Summit's own decks or Pro DJ Link players (saved, applied at turn-on).
+    var source: Lighting.Source = Lighting.Source(rawValue: UserDefaults.standard.string(forKey: "light.source") ?? "") ?? .engine
+    var sourceStatus: Lighting.SourceStatus?
+    /// The timeline's selected Build segment (its start, show units): opens its inspector.
+    var pickedBuild: Double?
     /// Snapshots only: show this right-panel tab without touching the saved choice.
     var snapshotSide: String?
     /// The live 3D stage source (nil when off).
@@ -234,6 +243,13 @@ final class LightModel {
             else if part.hasPrefix("sel:") { selectedID = String(part.dropFirst(4)) }
             else if part.hasPrefix("gen:") { generate([String(part.dropFirst(4))]) }
             else if part.hasPrefix("sheet:") { sheetIDs = [String(part.dropFirst(6))] }
+            else if part.hasPrefix("addbuild:") { snapshotAddBuild(String(part.dropFirst(9))) }
+            else if part == "holdbuild" {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(1))
+                    LightModel.shared.holdBuild()
+                }
+            }
             else if part.hasPrefix("deck:") {
                 let id = String(part.dropFirst(5))
                 PerformModel.shared.attach(api: app.api, library: app.library, playlists: app.playlists, player: app.player,
@@ -279,6 +295,7 @@ final class LightModel {
         try? l.setAutoloop(autoloop)
         try? l.setBlackout(blackout)
         applyOutput(output, announce: false)
+        if source != .engine { try? l.setSource(source) }
         if let v = l.venue() { venue = v }
         liveSource = VizEngineSource(engine: e)
         isOn = true
@@ -297,6 +314,7 @@ final class LightModel {
         isOn = false
         fps = 0; renderMicros = 0; outputOK = false; outputError = nil; outputName = nil
         deckLight = [.none, .none]; deckWeight = [0, 0]
+        building = false; buildHeld = false; sourceStatus = nil
         stopPolling()
     }
 
@@ -329,12 +347,15 @@ final class LightModel {
     }
 
     /// Slow state: fps, output health, per-deck source. Detects Perform's engine going away (Stop audio).
+    /// The running engine's lighting (nil when off).
+    var liveLighting: Lighting? { isOn ? engine?.lighting : nil }
+
     func refresh() {
         guard isOn else { return }
         guard let e = engine, PerformModel.shared.engine === e else {
             // Perform's audio was stopped: drop our reference so the engine (and lighting with it) goes away.
             engine?.lighting.disable()
-            engine = nil; liveSource = nil; isOn = false
+            engine = nil; liveSource = nil; isOn = false; building = false; buildHeld = false; sourceStatus = nil
             lastError = L("light.err.audioStopped", en: "Lighting turned off because Perform's audio was stopped.",
                           ja: "パフォームの音声が停止したため、照明もオフになりました。")
             poll?.invalidate(); poll = nil
@@ -356,6 +377,7 @@ final class LightModel {
             let now = Date().timeIntervalSince1970
             if now - (rebindAt[d] ?? 0) > 1 { rebindAt[d] = now; _ = try? e.lighting.loadSavedShow(deck: d, trackId: id) }
         }
+        refreshLive(e.lighting)
         let w = [Double(f.weight(0)), Double(f.weight(1))].map { ($0 * 20).rounded() / 20 }
         if w != deckWeight { deckWeight = w }
         if let s = e.lighting.status() {
@@ -592,7 +614,7 @@ final class LightModel {
         return .other(gen)
     }
 
-    private func updateShow(_ id: String) {
+    func updateShow(_ id: String) {
         let url = Self.showsDir.appendingPathComponent("\(id).json")
         if FileManager.default.fileExists(atPath: url.path) { shows[id] = Self.readState(url) } else { shows[id] = nil }
         showsRevision += 1
@@ -608,7 +630,7 @@ final class LightModel {
 
     // MARK: worker engine (generation + import only while they run)
 
-    private func acquireWorker() throws -> Engine {
+    func acquireWorker() throws -> Engine {
         workerIdle?.cancel(); workerIdle = nil
         workerUsers += 1
         if let w = worker { return w }
@@ -622,7 +644,7 @@ final class LightModel {
         }
     }
 
-    private func releaseWorker() {
+    func releaseWorker() {
         workerUsers = max(0, workerUsers - 1)
         guard workerUsers == 0 else { return }
         workerIdle = Task { [weak self] in
@@ -667,6 +689,7 @@ final class LightModel {
                     let dur = app.library.track(id: id).map { Double($0.dur) }
                     var pj = p
                     if previous[id] != nil { pj.seed = UInt64.random(in: 2...999_999) }   // Regenerate = a new variation
+                    let started = Date()
                     _ = try await worker.lighting.generateAndWait(trackId: id, path: info.path, bpm: info.bpm, beatOffset: nil,
                                                                    duration: dur, style: pj.json) { pr in
                         Task { @MainActor in
@@ -674,6 +697,7 @@ final class LightModel {
                             if m.jobs[id] != nil { m.jobs[id]?.progress = Double(max(0.02, pr)) }
                         }
                     }
+                    Self.adoptGenerated(id, since: started)
                     ok += 1
                 } catch {
                     lastError = (error as? LightError)?.message ?? error.localizedDescription
@@ -686,6 +710,16 @@ final class LightModel {
             self.releaseWorker()
             self.finishGenerate(todo: todo, ok: ok, error: lastError, previous: previous)
         }
+    }
+
+    /// A show with timeline edits (builds…) keeps the edit and the engine puts a new generation aside as
+    /// `<id>.generated.json`. Generating from here is an explicit ask, so the new show becomes active (undo restores).
+    nonisolated static func adoptGenerated(_ id: String, since: Date) {
+        let fm = FileManager.default
+        let gen = showsDir.appendingPathComponent("\(id).generated.json")
+        guard let m = (try? fm.attributesOfItem(atPath: gen.path))?[.modificationDate] as? Date, m >= since.addingTimeInterval(-1) else { return }
+        let active = showsDir.appendingPathComponent("\(id).json")
+        _ = try? fm.replaceItemAt(active, withItemAt: gen)
     }
 
     private func finishGenerate(todo: [String], ok: Int, error: String?, previous: [String: Data]) {

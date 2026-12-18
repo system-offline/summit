@@ -74,10 +74,10 @@ fn user_cues_survive_regeneration_and_accept_clear_work() {
     // the user moves hot cue B and sets their own load cue (as the deck does)
     let mut all = cues(&core, t);
     for c in all.iter_mut() {
-        if c.kind == "hot" && c.slot == Some(1) {
+        if c.kind == "hot" && c.slot == Some(3) {
             c.start_ms = 12_345.0;
             c.source = "user".into();
-            c.name = Some("my B".into());
+            c.name = Some("my D".into());
         }
         if c.kind == "load" {
             c.start_ms = 2_000.0;
@@ -98,7 +98,7 @@ fn user_cues_survive_regeneration_and_accept_clear_work() {
         assert!(after_user.iter().any(|a| a.kind == u.kind && a.slot == u.slot && a.start_ms == u.start_ms && a.name == u.name));
     }
     assert_eq!(after.iter().filter(|c| c.kind == "load").count(), 1, "no second load cue");
-    // auto drop 1 moved to a free slot (F)
+    // auto drop 1 moved to a free slot (F: the synthetic track has no break)
     let d1 = after.iter().find(|c| c.source == "analyzed" && c.name.as_deref() == Some("Drop 1")).unwrap();
     assert_eq!(d1.slot, Some(5));
 

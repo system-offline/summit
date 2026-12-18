@@ -112,6 +112,7 @@ struct LightScreen: View {
                 }
                 .allowsHitTesting(false)
             }
+            LightBuildCountdown()
             if !m.isOn {
                 HStack(spacing: 6) {
                     Text(L("light.preview", en: "Preview", ja: "プレビュー")).labelStyle(9.5, color: Tokens.ink, tracking: 1.5)
@@ -307,6 +308,9 @@ struct LightStatusLine: View {
             Image(systemName: "rectangle.3.group").font(.system(size: 10)).foregroundStyle(Tokens.faint)
             Text(venueText).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1).truncationMode(.middle)
                 .help(m.venueSource ?? "")
+            Hairline(.vertical).frame(height: 14)
+            LightSourceMenu()
+            if !narrow { LightSourceStatusText().layoutPriority(-1) }
             Spacer(minLength: Tokens.s2)
             if m.isOn {
                 Text(String(format: "%.0f fps", m.fps)).font(Typo.mono(10.5))
@@ -449,23 +453,6 @@ enum LightNames {
         case "outro": Color(hex: 0x4A5A7A)
         default: Tokens.muted
         }
-    }
-}
-
-/// Build: a bar-quantised suspense ramp into a drop hit (accelerating chases, ramping strobe, faster movement).
-/// Press = until the next phrase, hold = manual length, release fires the drop. The engine API comes from the Live
-/// Lighting agent; until it lands the button is shown, explained and disabled (`LightModel.buildAvailable`).
-struct LightBuildButton: View {
-    private var m: LightModel { LightModel.shared }
-    var body: some View {
-        Button {} label: {
-            Label(L("light.build", en: "Build", ja: "ビルド"), systemImage: "chart.line.uptrend.xyaxis")
-        }
-        .buttonStyle(FlatButtonStyle(.outline, compact: true))
-        .fixedSize()
-        .disabled(!m.buildAvailable)
-        .help(L("light.build.help", en: "Build-up into a drop: press for the next phrase, hold for your own length, release to hit. Coming with the live lighting update.",
-                ja: "ドロップへのビルドアップ：押すと次のフレーズまで、長押しで任意の長さ、離すとヒット。ライブ照明の更新で使えるようになります。"))
     }
 }
 

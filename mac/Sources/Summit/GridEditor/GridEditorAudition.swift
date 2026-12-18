@@ -1,0 +1,101 @@
+import AVFoundation
+import Foundation
+
+/// Plays the track (read-only) with a metronome click on the edited grid, sample-locked to it: the click is
+/// rendered into a buffer from the grid's beats and started at the same audio time as the music, so what you
+/// hear is exactly where the lines are. A grid edit while playing re-renders the click from the current spot.
+/// Its own small AVAudioEngine, alive only while auditioning (nothing runs when the editor is closed).
+@MainActor
+final class GridEditorAudition {
+    private var engine: AVAudioEngine?
+    private var music: AVAudioPlayerNode?
+    private var click: AVAudioPlayerNode?
+    private var file: AVAudioFile?
+    private var path: String?
+    private var startedAt: Double = 0
+    private var beats: [GEBeat] = []
+    private var metronome = true
+    private(set) var playing = false
+
+    /// Track time now (seconds).
+    var position: Double {
+        guard playing, let music, let rt = music.lastRenderTime, let pt = music.playerTime(forNodeTime: rt), pt.sampleRate > 0 else { return startedAt }
+        return startedAt + Double(pt.sampleTime) / pt.sampleRate
+    }
+
+    func play(path: String, from t: Double, beats: [GEBeat], metronome: Bool) {
+        stop()
+        self.beats = beats
+        self.metronome = metronome
+        do {
+            let f = try AVAudioFile(forReading: URL(fileURLWithPath: path))
+            let e = AVAudioEngine()
+            let m = AVAudioPlayerNode()
+            let c = AVAudioPlayerNode()
+            e.attach(m)
+            e.attach(c)
+            e.connect(m, to: e.mainMixerNode, format: f.processingFormat)
+            let cf = AVAudioFormat(standardFormatWithSampleRate: f.processingFormat.sampleRate, channels: 2)!
+            e.connect(c, to: e.mainMixerNode, format: cf)
+            try e.start()
+            engine = e; music = m; click = c; file = f; self.path = path
+            start(at: t)
+        } catch {
+            stop()
+        }
+    }
+
+    private func start(at t: Double) {
+        guard let f = file, let m = music, let c = click, let e = engine else { return }
+        let sr = f.processingFormat.sampleRate
+        let startFrame = AVAudioFramePosition(max(0, t) * sr)
+        guard startFrame < f.length else { return }
+        m.stop(); c.stop()
+        m.scheduleSegment(f, startingFrame: startFrame, frameCount: AVAudioFrameCount(f.length - startFrame), at: nil)
+        if metronome, let buf = clickBuffer(from: t, seconds: 90, sampleRate: sr) {
+            c.scheduleBuffer(buf, at: nil)
+        }
+        startedAt = t
+        // start both on the same render cycle, a few ms ahead
+        let when = AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.05))
+        m.play(at: when)
+        c.play(at: when)
+        _ = e
+        playing = true
+    }
+
+    /// New grid / metronome while playing: restart from where we are (inaudible jump).
+    func updateBeats(_ beats: [GEBeat], metronome: Bool) {
+        self.beats = beats
+        self.metronome = metronome
+        if playing { start(at: position) }
+    }
+
+    func stop() {
+        music?.stop(); click?.stop(); engine?.stop()
+        engine = nil; music = nil; click = nil; file = nil
+        playing = false
+    }
+
+    /// Clicks for the beats in [t, t + seconds): 1.6 kHz on downbeats, 1 kHz on other beats, 25 ms each.
+    private func clickBuffer(from t: Double, seconds: Double, sampleRate sr: Double) -> AVAudioPCMBuffer? {
+        let n = AVAudioFrameCount(seconds * sr)
+        guard let fmt = AVAudioFormat(standardFormatWithSampleRate: sr, channels: 2),
+              let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: n), let ch = buf.floatChannelData else { return nil }
+        buf.frameLength = n
+        for k in 0..<2 { memset(ch[k], 0, Int(n) * MemoryLayout<Float>.size) }
+        let len = Int(0.025 * sr)
+        for b in beats where b.t >= t - 0.0005 && b.t < t + seconds {
+            let at = Int(((b.t - t) * sr).rounded())
+            let f = b.b == 1 ? 1600.0 : 1000.0
+            let amp: Float = b.b == 1 ? 0.5 : 0.3
+            for i in 0..<len where at + i >= 0 && at + i < Int(n) {
+                let env = Float(exp(-Double(i) / (0.006 * sr)))
+                let v = amp * env * Float(sin(2 * .pi * f * Double(i) / sr))
+                ch[0][at + i] += v
+                ch[1][at + i] += v
+            }
+        }
+        return buf
+    }
+}

@@ -146,6 +146,9 @@ struct PerformDeckPanel: View {
             .fixedSize()
             keyView
             LightDeckStrip(deck: d, trackID: model.trackIDs[d], compact: compact)   // Lighting: show state + live strip
+            if let id = model.trackIDs[d] {   // Grid editor agent: edit grid & cues
+                IconButton("slider.horizontal.below.rectangle", size: 11, help: GES.deckHelp) { GridEditorWindows.shared.open(uid: id) }
+            }
             if model.trackIDs[d] != nil {
                 IconButton("eject", size: 11, help: PerfS.ejectHelp) { model.eject(d) }
             }

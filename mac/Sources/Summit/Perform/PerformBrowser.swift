@@ -146,6 +146,8 @@ final class PerformBrowserState {
 struct PerformBrowserPane: View {
     let model: PerformModel
     @Bindable var state: PerformBrowserState
+    /// Double-click also starts playback when no deck is playing (the Lighting screen; Perform only cues).
+    var playOnActivate = false
     @Environment(LibraryStore.self) private var library
     @Environment(PlaylistStore.self) private var playlists
     @Environment(AppModel.self) private var app
@@ -170,7 +172,7 @@ struct PerformBrowserPane: View {
                 PerformBrowserTable(rows: rows, showIndex: state.isPlaylist, reorderable: canReorder, acceptsDrops: editable != nil,
                              selection: $state.selection, sort: $state.sort, match: match, onDeck: model.trackIDs,
                              genres: model.genres,
-                             onActivate: { model.loadToFreeDeck($0.id) },
+                             onActivate: { model.loadToFreeDeck($0.id, play: playOnActivate) },
                              onLoad: { t, d in model.load(t.id, deck: d) },
                              onReorder: { from, to in
                                  guard let p = editable else { return }
@@ -185,7 +187,7 @@ struct PerformBrowserPane: View {
                              onDelete: { ids in
                                  if let p = editable { playlists.remove(trackIDs: ids, from: p.id) }
                              },
-                             menu: { ids in menuItems(ids, editable: editable) })
+                             menu: { ids in menuItems(ids, editable: editable) }, decks: model.deckCount)
                 if rows.isEmpty { emptyState(editable: editable) }
             }
             Hairline()
@@ -288,6 +290,10 @@ struct PerformBrowserPane: View {
         if let first = ids.first {
             extra.append(.action(PerfS.loadOn(0), symbol: "a.square") { model.load(first, deck: 0) })
             extra.append(.action(PerfS.loadOn(1), symbol: "b.square") { model.load(first, deck: 1) })
+            if model.deckCount == 4 {   // [xdjaz]
+                extra.append(.action(PerfS.loadOn(2), symbol: "c.square") { model.load(first, deck: 2) })
+                extra.append(.action(PerfS.loadOn(3), symbol: "d.square") { model.load(first, deck: 3) })
+            }
             extra.append(.action(PerfS.newFromSelection(ids.count), symbol: "plus.rectangle.on.rectangle") { newPlaylist(ids) })
             extra.append(.action(ids.count == 1 ? StemS.menuPrepare : StemS.menuPrepareMany(ids.count), symbol: "waveform.path") {
                 PerformStemsModel.shared.prepare(ids: ids)   // Stems (PerformStems.swift)

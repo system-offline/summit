@@ -17,3 +17,14 @@ if ! cmp -s "$src" "$dst"; then
     cp "$src" "$dst"
 fi
 echo "engine: $dst ($(du -h "$dst" | cut -f1))"
+# Stems agent: the native stems separator (perform/stems/native, built by perform/stems/build.rs and
+# dlopen'd on first use) and the MLX runtime it links (perform/stems/tools/fetch-mlx.sh). bundle.sh
+# puts these three in Contents/Frameworks; `swift build` runs find them at their build paths.
+mlx="${SUMMIT_MLX_DIR:-$perform/target-mlx/mlx-0.32.5}/lib"
+for f in "$perform/target/aarch64-apple-darwin/release/libsummit_htdemucs.dylib" "$mlx/libmlx.dylib" "$mlx/mlx.metallib"; do
+    if [ -f "$f" ]; then
+        cmp -s "$f" "$here/Engine/lib/$(basename "$f")" || cp "$f" "$here/Engine/lib/"
+    else
+        echo "engine: warning: $f missing (stems separation will be unavailable in the bundle)" >&2
+    fi
+done

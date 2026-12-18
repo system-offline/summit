@@ -50,6 +50,13 @@ enum SnapshotRunner {
         await model.start()
         let loaded = Date()
         try? await Task.sleep(for: .seconds(o.wait))
+        // Grid editor agent: SUMMIT_SNAPSHOT_GRIDEDIT=<track uid> renders the grid & cue editor as the window's content.
+        if let uid = ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_GRIDEDIT"], let core = model.core.core {
+            let host = NSHostingView(rootView: GridEditorWindows.snapshotView(uid: uid, core: core))
+            host.sizingOptions = []   // keep the snapshot size
+            window.contentView = host
+            try? await Task.sleep(for: .seconds(o.wait))
+        }
         let view = window.contentView!.superview ?? window.contentView!
         if o.bench == "scroll" { benchScroll(view, model: model); exit(0) }
         view.layoutSubtreeIfNeeded()

@@ -285,9 +285,15 @@ pub fn detect(fr: &FrameInput, beats: &[f64], period: f64) -> Events {
                     return false;
                 }
                 let (a, b) = (s - k * bar, f - k * bar);
-                db(fr.total[a..b].iter().sum::<f32>() / (b - a).max(1) as f32) > r - 12.0
+                // at most a quarter of those frames were quiet
+                td[a..b].iter().filter(|&&v| v < r - 20.0).count() * 4 <= b - a
             };
-            if len >= min_len && back && f < last && (was_loud(1) || was_loud(2)) {
+            // and the music resumes at its level: the bar after the stop is about as loud as before
+            let resumes = {
+                let b = (f + bar).min(n);
+                b > f && db(fr.total[f..b].iter().sum::<f32>() / (b - f) as f32) > r - 6.0
+            };
+            if len >= min_len && back && f < last && was_loud(1) && was_loud(2) && resumes {
                 let depth = r - td[s..f].iter().cloned().fold(f32::MIN, f32::max);
                 ev.gaps.push(Gap { start: t_of(s), end: t_of(f), depth_db: depth });
             }
@@ -296,79 +302,83 @@ pub fn detect(fr: &FrameInput, beats: &[f64], period: f64) -> Events {
     ev
 }
 
+/// 128 BPM test track: 8 bars of kick + snare on 2/4 (with a 4-beat snare roll at the end),
+/// then a 2-beat dead stop, 8 more bars of kick+snare, then 8 bars of sparse sine notes (no
+/// kick) climbing C D E G A, then 4 bars of kick.
+#[doc(hidden)]
+pub fn events_test_track() -> (Vec<f32>, f64, f64, Vec<f64>, Vec<(f64, u8)>) {
+    const SR: u32 = 22050;
+    let bpm = 128.0;
+    let p = 60.0 / bpm;
+    let off = 0.5;
+    let total_beats = 4 * (8 + 8 + 8 + 4) + 2;
+    let n = ((off + total_beats as f64 * p + 1.0) * SR as f64) as usize;
+    let mut x = vec![0f32; n];
+    let mut rng = 777u32;
+    let mut noise = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        (rng as f32 / u32::MAX as f32) * 2.0 - 1.0
+    };
+    let add = |t0: f64, len: f64, f: &mut dyn FnMut(f64) -> f32, x: &mut Vec<f32>| {
+        let a = (t0 * SR as f64) as usize;
+        let b = (((t0 + len) * SR as f64) as usize).min(x.len());
+        for i in a..b {
+            x[i] += f((i - a) as f64 / SR as f64);
+        }
+    };
+    let kick = |t: f64| (0.8 * (2.0 * std::f64::consts::PI * (50.0 + 90.0 * (-t * 30.0).exp()) * t).sin() * (-t * 14.0).exp()) as f32;
+    let mut snares = vec![];
+    let mut notes = vec![];
+    let gap_beat = 32usize; // beats 32, 33 silent
+    let mut beat_t = |b: usize| off + b as f64 * p + if b >= gap_beat { 2.0 * p } else { 0.0 };
+    // groove A (beats 0..32) and B (34..66 in time = beat index 32..64 shifted)
+    for b in 0..64usize {
+        let t = beat_t(b);
+        add(t, 0.3, &mut |s| kick(s), &mut x);
+        // sustained bass under the groove (stops in the dead stop with everything else)
+        add(t, p, &mut |s| (0.15 * (2.0 * std::f64::consts::PI * 55.0 * s).sin()) as f32, &mut x);
+        let in_roll = (28..32).contains(&b);
+        if b % 2 == 1 || in_roll {
+            let subs = if in_roll { 2 } else { 1 };
+            for k in 0..subs {
+                let ts = t + k as f64 * p / 2.0;
+                let mut nz = |s: f64| 0.5 * noise() * (-s as f32 * 25.0).exp();
+                add(ts, 0.2, &mut nz, &mut x);
+                snares.push(ts);
+            }
+        }
+    }
+    // notes section: beats 64..96, one note every 2 beats, no kick
+    let pcs = [(261.63, 0u8), (293.66, 2), (329.63, 4), (392.0, 7), (440.0, 9)];
+    for (i, b) in (64..96usize).step_by(2).enumerate() {
+        let (hz, pc) = pcs[i % pcs.len()];
+        let t = beat_t(b);
+        add(t, 0.6, &mut |s| (0.35 * (2.0 * std::f64::consts::PI * hz * s).sin() * (-s * 5.0).exp()) as f32, &mut x);
+        notes.push((t, pc));
+    }
+    for b in 96..112usize {
+        add(beat_t(b), 0.3, &mut |s| kick(s), &mut x);
+    }
+    let mut st = vec![0f32; n * 2];
+    for i in 0..n {
+        st[2 * i] = x[i];
+        st[2 * i + 1] = x[i];
+    }
+    let _ = &mut beat_t;
+    (st, bpm, off, snares, notes)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::sections::analyse_pcm;
 
     const SR: u32 = 22050;
 
-    /// 128 BPM test track: 8 bars of kick + snare on 2/4 (with a 4-beat snare roll at the end),
-    /// then a 2-beat dead stop, 8 more bars of kick+snare, then 8 bars of sparse sine notes (no
-    /// kick) climbing C D E G A, then 4 bars of kick.
-    pub fn test_track() -> (Vec<f32>, f64, f64, Vec<f64>, Vec<(f64, u8)>) {
-        let bpm = 128.0;
-        let p = 60.0 / bpm;
-        let off = 0.5;
-        let total_beats = 4 * (8 + 8 + 8 + 4) + 2;
-        let n = ((off + total_beats as f64 * p + 1.0) * SR as f64) as usize;
-        let mut x = vec![0f32; n];
-        let mut rng = 777u32;
-        let mut noise = || {
-            rng ^= rng << 13;
-            rng ^= rng >> 17;
-            rng ^= rng << 5;
-            (rng as f32 / u32::MAX as f32) * 2.0 - 1.0
-        };
-        let mut add = |t0: f64, len: f64, f: &mut dyn FnMut(f64) -> f32, x: &mut Vec<f32>| {
-            let a = (t0 * SR as f64) as usize;
-            let b = (((t0 + len) * SR as f64) as usize).min(x.len());
-            for i in a..b {
-                x[i] += f((i - a) as f64 / SR as f64);
-            }
-        };
-        let kick = |t: f64| (0.8 * (2.0 * std::f64::consts::PI * (50.0 + 90.0 * (-t * 30.0).exp()) * t).sin() * (-t * 14.0).exp()) as f32;
-        let mut snares = vec![];
-        let mut notes = vec![];
-        let gap_beat = 32usize; // beats 32, 33 silent
-        let mut beat_t = |b: usize| off + b as f64 * p + if b >= gap_beat { 2.0 * p } else { 0.0 };
-        // groove A (beats 0..32) and B (34..66 in time = beat index 32..64 shifted)
-        for b in 0..64usize {
-            let t = beat_t(b);
-            add(t, 0.3, &mut |s| kick(s), &mut x);
-            let in_roll = (28..32).contains(&b);
-            if b % 2 == 1 || in_roll {
-                let subs = if in_roll { 2 } else { 1 };
-                for k in 0..subs {
-                    let ts = t + k as f64 * p / 2.0;
-                    let mut nz = |s: f64| 0.5 * noise() * (-s as f32 * 25.0).exp();
-                    add(ts, 0.2, &mut nz, &mut x);
-                    snares.push(ts);
-                }
-            }
-        }
-        // notes section: beats 64..96, one note every 2 beats, no kick
-        let pcs = [(261.63, 0u8), (293.66, 2), (329.63, 4), (392.0, 7), (440.0, 9)];
-        for (i, b) in (64..96usize).step_by(2).enumerate() {
-            let (hz, pc) = pcs[i % pcs.len()];
-            let t = beat_t(b);
-            add(t, 0.6, &mut |s| (0.35 * (2.0 * std::f64::consts::PI * hz * s).sin() * (-s * 5.0).exp()) as f32, &mut x);
-            notes.push((t, pc));
-        }
-        for b in 96..112usize {
-            add(beat_t(b), 0.3, &mut |s| kick(s), &mut x);
-        }
-        let mut st = vec![0f32; n * 2];
-        for i in 0..n {
-            st[2 * i] = x[i];
-            st[2 * i + 1] = x[i];
-        }
-        let _ = &mut beat_t;
-        (st, bpm, off, snares, notes)
-    }
-
     #[test]
     fn snares_rolls_notes_and_gaps() {
-        let (pcm, bpm, off, snares, notes) = test_track();
+        let (pcm, bpm, off, snares, notes) = super::events_test_track();
         let a = analyse_pcm(&pcm, SR, bpm, off);
         let p = 60.0 / bpm;
         // snares: most found, as snare class

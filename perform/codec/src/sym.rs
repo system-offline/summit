@@ -1,0 +1,188 @@
+//! The symphonia backend, with Apple-exact gapless trims.
+
+use std::fs::File;
+use std::path::Path;
+
+use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_ALAC, CODEC_ID_FLAC, CODEC_ID_MP3};
+use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::errors::Error as SymError;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+
+use crate::mp4::Mp4Audio;
+use crate::{push_frames, Backend, DecodeError, DecodeOptions, Info, Pcm};
+
+/// MP3's synthesis filterbank delay. Apple (and LAME's own decoder) drop it; symphonia only does
+/// when a LAME/Xing header says so.
+pub const MP3_DECODER_DELAY: u64 = 529;
+
+pub fn decode(path: &Path, opts: &DecodeOptions, mp4: Option<&Mp4Audio>) -> Result<Pcm, DecodeError> {
+    let file = File::open(path).map_err(|e| DecodeError::Io(format!("{}: {e}", path.display())))?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(&ext.to_ascii_lowercase());
+    }
+    let mut format = symphonia::default::get_probe()
+        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+        .map_err(|e| DecodeError::Unsupported(format!("format: {e}")))?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or_else(|| DecodeError::Unsupported("no audio track symphonia can read".into()))?;
+    let track_id = track.id;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .ok_or_else(|| DecodeError::Unsupported("no audio codec parameters".into()))?
+        .clone();
+    let est_frames = track.num_frames.unwrap_or(0);
+    // iTunSMPB (iTunes / Apple encoders) wins over a LAME/Xing header, as in Apple's AudioFile
+    let smpb = if params.codec == CODEC_ID_MP3 { id3_smpb(path) } else { None };
+    let lame_delay = track.delay.is_some() && smpb.is_none();
+    let mut rate = params.sample_rate.unwrap_or(0);
+    let source_channels = params.channels.as_ref().map(|c| c.count() as u16).unwrap_or(0);
+    let codec = match params.codec {
+        CODEC_ID_MP3 => "mp3",
+        CODEC_ID_AAC => "aac",
+        CODEC_ID_ALAC => "alac",
+        CODEC_ID_FLAC => "flac",
+        _ => "pcm",
+    };
+    // when we trim an MP3 ourselves (iTunSMPB / no header), symphonia must not trim too
+    let mut dec_opts = AudioDecoderOptions::default();
+    dec_opts.gapless = lame_delay || params.codec != CODEC_ID_MP3;
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(&params, &dec_opts)
+        .map_err(|e| DecodeError::Unsupported(format!("codec: {e}")))?;
+
+    // Gapless: what symphonia leaves for us to trim (frames at the start, valid length).
+    let trims = |rate: u32| -> (u64, Option<u64>) {
+        if let Some(m) = mp4 {
+            return m.trims(rate);
+        }
+        if params.codec == CODEC_ID_MP3 && !lame_delay {
+            let start = MP3_DECODER_DELAY + smpb.map(|s| s.0).unwrap_or(0);
+            return (start, smpb.map(|s| s.2).filter(|&v| v > 0));
+        }
+        (0, None)
+    };
+
+    let mut out: Vec<f32> = Vec::new();
+    let mut out_ch = 0usize;
+    let mut buf: Vec<f32> = Vec::new();
+    let mut skip = 0u64;
+    let mut valid: Option<u64> = None;
+    let mut errors = 0usize;
+    let mut packets = 0usize;
+    loop {
+        packets += 1;
+        if packets % 256 == 0 {
+            if opts.cancelled() {
+                return Err(DecodeError::Cancelled);
+            }
+            if est_frames > 0 && out_ch > 0 {
+                opts.progress((out.len() / out_ch) as f32 / est_frames as f32);
+            }
+        }
+        let packet = match format.next_packet() {
+            Ok(Some(p)) => p,
+            Ok(None) | Err(SymError::ResetRequired) => break,
+            Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(e) if out.is_empty() => return Err(DecodeError::Decode(format!("read: {e}"))),
+            Err(_) => break,
+        };
+        if packet.track_id != track_id {
+            continue;
+        }
+        match decoder.decode(&packet) {
+            Ok(audio) => {
+                let ch = audio.spec().channels().count().max(1);
+                if rate == 0 {
+                    rate = audio.spec().rate();
+                }
+                if out_ch == 0 {
+                    out_ch = if opts.stereo { 2 } else { ch.min(2) };
+                    out.reserve((est_frames as usize + 4096) * out_ch);
+                    let (s, v) = trims(rate);
+                    skip = s;
+                    valid = v;
+                }
+                let n = audio.samples_interleaved();
+                if n == 0 {
+                    continue;
+                }
+                buf.resize(n, 0.0);
+                audio.copy_to_slice_interleaved(&mut buf[..]);
+                let frames = (n / ch) as u64;
+                let drop = skip.min(frames);
+                skip -= drop;
+                push_frames(&mut out, &buf[drop as usize * ch..frames as usize * ch], ch, out_ch);
+            }
+            Err(SymError::DecodeError(_)) | Err(SymError::IoError(_)) => {
+                errors += 1;
+                if errors > 1000 {
+                    return Err(DecodeError::Decode("too many decode errors".into()));
+                }
+            }
+            Err(e) => return Err(DecodeError::Decode(format!("{e}"))),
+        }
+    }
+    if out.is_empty() || rate == 0 || out_ch == 0 {
+        return Err(DecodeError::Decode("no audio decoded".into()));
+    }
+    if let Some(v) = valid {
+        let keep = v as usize * out_ch;
+        if keep < out.len() {
+            out.truncate(keep);
+        }
+    } else if params.codec == CODEC_ID_MP3 && !lame_delay {
+        // Apple flushes the filterbank's last 529 frames; symphonia can't. Keep the same length
+        // (the tail of the last frame, ~12 ms; near-silent at the end of a track).
+        out.resize(out.len() + MP3_DECODER_DELAY as usize * out_ch, 0.0);
+    }
+    opts.progress(1.0);
+    let (trim_start, valid_frames) = trims(rate);
+    let bits = match codec {
+        "mp3" | "aac" => None,
+        _ => params
+            .bits_per_sample
+            .or(params.bits_per_coded_sample)
+            .or(mp4.map(|m| m.bits as u32).filter(|&b| b > 0)),
+    };
+    Ok(Pcm {
+        samples: out,
+        sample_rate: rate,
+        channels: out_ch as u16,
+        info: Info {
+            codec: codec.into(),
+            backend: Backend::Symphonia,
+            bits,
+            source_channels,
+            trim_start,
+            valid_frames,
+        },
+    })
+}
+
+/// iTunes-encoded MP3s carry their gapless info as an ID3v2 comment `iTunSMPB`.
+fn id3_smpb(path: &Path) -> Option<(u64, u64, u64)> {
+    use std::io::Read;
+    let mut f = File::open(path).ok()?;
+    let mut h = [0u8; 10];
+    f.read_exact(&mut h).ok()?;
+    if &h[..3] != b"ID3" {
+        return None;
+    }
+    let size = ((h[6] as usize & 0x7f) << 21) | ((h[7] as usize & 0x7f) << 14) | ((h[8] as usize & 0x7f) << 7) | (h[9] as usize & 0x7f);
+    // the comment frames sit before the cover art in iTunes files; don't read megabytes of art
+    let mut tag = vec![0u8; size.min(4 << 20)];
+    f.read_exact(&mut tag).ok()?;
+    let i = tag.windows(8).position(|w| w == b"iTunSMPB")?;
+    // latin-1 or UTF-16: drop NULs and BOMs, then skip to the first space / hex digit
+    let text: Vec<u8> = tag[i + 8..(i + 8 + 300).min(tag.len())].iter().copied().filter(|&c| c != 0 && c != 0xff && c != 0xfe).collect();
+    let start = text.iter().position(|&c| c == b' ' || c.is_ascii_hexdigit())?;
+    crate::mp4::parse_smpb(&text[start..])
+}

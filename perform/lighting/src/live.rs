@@ -270,6 +270,8 @@ pub enum LiveCmd {
     StackRelease { fade_ms: f32 },
     /// [blocks] Slow Accretion set clock: arm (optionally with a new schedule) / disarm / nudge.
     Accretion { armed: bool, settings: Option<crate::blocks::accretion::AccretionSettings>, offset_min: Option<f32> },
+    /// [pixels] live pixel triggers (handled by the renderer's `pixels::RenderPx`).
+    Pixel(crate::pixels::live::PixelCmd),
 }
 
 /// The beat clock overrides, scenes and stacks follow.
@@ -771,6 +773,7 @@ impl Live {
                 self.stack = None;
                 self.scene_release(fade_ms);
             }
+            LiveCmd::Pixel(_) => {} // [pixels] the renderer takes these before us
             LiveCmd::Accretion { armed, settings, offset_min } => {
                 if armed {
                     if !self.accretion.armed || settings.is_some() {
@@ -1190,6 +1193,11 @@ impl Live {
     }
 
     /// Fill `out` (reusing its allocations).
+    /// [pixels] Progress of the running live Build (the pixel bars show it as a fill meter).
+    pub fn build_level(&self) -> Option<f32> {
+        self.overrides.iter().filter(|a| !a.releasing).find_map(|a| a.build.map(|b| b.p))
+    }
+
     pub fn status_into(&self, out: &mut LiveStatus, now: f64) {
         out.mode = self.mode;
         out.mix = self.mix;

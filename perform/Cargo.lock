@@ -2729,6 +2729,7 @@ dependencies = [
  "serde_json",
  "signalsmith-stretch",
  "summit_analysis",
+ "summit_codec",
  "symphonia",
  "triple_buffer",
 ]
@@ -2747,6 +2748,8 @@ dependencies = [
  "summit_analysis",
  "summit_core",
  "summit_export",
+ "summit_ml",
+ "summit_server",
 ]
 
 [[package]]
@@ -2756,6 +2759,7 @@ dependencies = [
  "jni",
  "ndk-context",
  "perform_engine",
+ "serde_json",
 ]
 
 [[package]]
@@ -2768,7 +2772,7 @@ dependencies = [
  "serde",
  "serde_json",
  "summit_analysis",
- "symphonia",
+ "summit_codec",
  "unicode-normalization",
 ]
 
@@ -3692,7 +3696,15 @@ dependencies = [
  "realfft",
  "serde",
  "serde_json",
+ "summit_codec",
  "summit_core",
+ "tempfile",
+]
+
+[[package]]
+name = "summit_codec"
+version = "0.1.0"
+dependencies = [
  "symphonia",
  "tempfile",
 ]
@@ -3707,7 +3719,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
- "symphonia",
+ "summit_codec",
  "tempfile",
  "unicode-normalization",
  "walkdir",

@@ -51,6 +51,8 @@ struct PerformDeckUI: Equatable {
     /// XDJ-AZ additions: tempo master, slip mode, quantize, memory cues (seconds).
     var master = false
     var slip = false
+    /// Where the deck lands when slip ends (seconds), while slip is on and diverted; nil otherwise.
+    var slipPosition: Double?
     var quantize = false
     var memoryCues: [Double] = []
 
@@ -408,6 +410,7 @@ final class PerformModel {
             n.filter = held("flt\(d)") ? old.filter : x.filter
             n.master = x.isMaster
             n.slip = x.slip
+            n.slipPosition = x.slip ? x.slipPosition : nil
             n.quantize = x.quantize
             n.memoryCues = old.memoryCues   // from the 4 Hz state (applySlow)
             if n != old {
@@ -525,7 +528,7 @@ final class PerformModel {
             let err = st.decks[d].status == "error" ? (st.decks[d].error ?? PerfS.couldNotDecode) : nil
             if err != deckErrors[d] { deckErrors[d] = err }
             let mem = st.decks[d].memoryCues ?? []
-            if mem != decks[d].memoryCues { decks[d].memoryCues = mem }
+            if mem != decks[d].memoryCues { decks[d].memoryCues = mem; scheduleCueSave(d) }   // [xdjaz] saved with the cues
         }
     }
 
@@ -564,7 +567,10 @@ final class PerformModel {
                 PerformStemsModel.shared.deckLoaded(d, path: info.path, gen: ready.loadGen)   // Stems: attach when ready
                 LightModel.shared.deckLoaded(d, trackID: id)   // Lighting: bind the track's show to the deck
                 // Restore saved cues (not while it's already playing, e.g. started from the controller).
-                let saved = PerformCues(cuePoint: info.cuePoint, hotcues: info.hotcues)
+                let saved = PerformCues(cuePoint: info.cuePoint, hotcues: info.hotcues, memory: info.memory ?? [])
+                for at in info.memory ?? [] {   // [xdjaz] memory cues from the library (they never move the playhead)
+                    try? engine.send(json: #"{"type":"memory_cue","deck":\#(d),"action":"set","seconds":\#(at)}"#)
+                }
                 if !ready.isPlaying {
                     for (i, at) in info.hotcues.enumerated() where i < 8 {
                         if let at { engine.trySend(.hotcue(deck: d, index: i, action: .set, seconds: at)) }
@@ -601,10 +607,11 @@ final class PerformModel {
     enum LoadError: Error { case missing(String) }
 
     /// Double-click / Return in the browser: load onto the deck that isn't playing (an empty one first).
-    func loadToFreeDeck(_ id: String) {
+    /// `play`: start it once loaded, but only if nothing else is playing (never interrupt a mix).
+    func loadToFreeDeck(_ id: String, play: Bool = false) {
         let free = (0..<deckCount).filter { !decks[$0].playing && loadingIDs[$0] == nil }
         if let d = free.first(where: { decks[$0].status == .empty }) ?? free.first {
-            load(id, deck: d)
+            load(id, deck: d, play: play && !(0..<deckCount).contains { decks[$0].playing })
         } else {
             refuse(nil, PerfS.bothPlaying)
         }
@@ -661,11 +668,11 @@ final class PerformModel {
         func r(_ v: Double?) -> Double? { v.map { ($0 * 1000).rounded() / 1000 } }
         var h = c.hotcues.map(r)
         if h.count < 8 { h += Array(repeating: nil, count: 8 - h.count) }
-        return PerformCues(cuePoint: r(c.cuePoint), hotcues: Array(h.prefix(8)))
+        return PerformCues(cuePoint: r(c.cuePoint), hotcues: Array(h.prefix(8)), memory: c.memory.map { $0.compactMap(r) })
     }
 
     private func currentCues(_ d: Int) -> PerformCues {
-        Self.rounded(PerformCues(cuePoint: decks[d].cuePoint, hotcues: decks[d].hotcues.array))
+        Self.rounded(PerformCues(cuePoint: decks[d].cuePoint, hotcues: decks[d].hotcues.array, memory: decks[d].memoryCues))
     }
 
     private func scheduleCueSave(_ d: Int) {

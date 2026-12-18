@@ -20,3 +20,8 @@ mockups/library.json
 *.onnx
 *.mlpackage/
 *.safetensors
+/perform/beatlab/**/.venv/
+/perform/beatlab/**/audio/
+*.wav.cache
+/perform/**/target*/
+/mac/**/.build*/

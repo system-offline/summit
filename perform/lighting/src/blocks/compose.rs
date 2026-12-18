@@ -308,6 +308,8 @@ struct Pass<'a> {
     notes: Vec<String>,
     /// Section index → claimed by a replace-type block (12, 16, 17, 18).
     claimed: Vec<bool>,
+    /// Unfurl already placed (once per track).
+    unfurled: bool,
 }
 
 impl Pass<'_> {
@@ -344,7 +346,7 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
         return;
     }
     let master = p.intensity.clamp(0.05, 1.0);
-    let mut pass = Pass { a, p, master, spans: vec![], whys: vec![vec![]; show.sections.len()], notes: vec![], claimed: vec![false; show.sections.len()] };
+    let mut pass = Pass { a, p, master, spans: vec![], whys: vec![vec![]; show.sections.len()], notes: vec![], claimed: vec![false; show.sections.len()], unfurled: false };
     let mut tr = Tracks {
         primary: show.tracks.iter().position(|t| t.group == p.primary_group),
         secondary: show.tracks.iter().position(|t| t.group == p.secondary_group),
@@ -400,6 +402,7 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
             pass.claimed[si] = true;
         }
     }
+    dark_until_the_beat(&mut pass, show, &mut tr, &secs);
     unfurl(&mut pass, &mut tr, &secs);
     compression(&mut pass, &mut tr, &secs);
     zoetrope(&mut pass, &mut tr, &secs);
@@ -469,7 +472,7 @@ fn house(pass: &mut Pass, show: &mut Show, tr: &mut Tracks, secs: &[Sec], first_
     replace_on(show, tr.primary, s, e, vec![c.clone()]);
     replace_on(show, tr.secondary, s, e, vec![c]);
     let mut w = cue(s, e, Color::WHITE, 1.0);
-    w.effect = Some(Effect::Whites(WhitesParams { kelvin: k, spread: 0.0 }));
+    w.effect = Some(Effect::Whites(WhitesParams { kelvin: k, spread: 0.0, steps: vec![] }));
     tr.whites.push(w);
     // a black beat before the drop (the generator's own hold may be off)
     tr.accents.retain(|c| !(c.end > e && c.start < drop.s && c.intensity == 0.0));
@@ -550,7 +553,7 @@ fn single_source(pass: &mut Pass, show: &mut Show, tr: &mut Tracks, si: usize, s
     replace_on(show, tr.primary, s, e, cues);
     replace_on(show, tr.secondary, s, e, vec![cue(s, e, Color::BLACK, 0.0)]);
     let mut w = cue(s, e, Color::WHITE, 1.0);
-    w.effect = Some(Effect::Whites(WhitesParams { kelvin: ss.kelvin, spread: 0.0 }));
+    w.effect = Some(Effect::Whites(WhitesParams { kelvin: ss.kelvin, spread: 0.0, steps: vec![] }));
     tr.whites.push(w);
     pass.mark(
         si,
@@ -597,7 +600,7 @@ fn slow_sheet(pass: &mut Pass, show: &mut Show, tr: &mut Tracks, si: usize, sec:
     bars.layer = Some(Layer::Wash);
     replace_on(show, tr.secondary, s, e, vec![bars]);
     let mut w = cue(s, e, Color::WHITE, 1.0);
-    w.effect = Some(Effect::Whites(WhitesParams { kelvin: sh.kelvin, spread: 0.0 }));
+    w.effect = Some(Effect::Whites(WhitesParams { kelvin: sh.kelvin, spread: 0.0, steps: vec![] }));
     tr.whites.push(w);
     pass.mark(
         si,
@@ -620,6 +623,50 @@ fn slow_sheet(pass: &mut Pass, show: &mut Show, tr: &mut Tracks, si: usize, sec:
     true
 }
 
+// ------------------------------------------------------------------ restraint: dark until the beat
+
+/// Restraint ≥ 0.5: an intro that doesn't groove yet stays dark (the room starts dark; Unfurl
+/// brings it in), unless a block already lights it (Single Source / Slow Sheet).
+fn dark_until_the_beat(pass: &mut Pass, show: &mut Show, tr: &mut Tracks, secs: &[Sec]) {
+    if pass.p.restraint < 0.5 {
+        return;
+    }
+    for (si, sec) in secs.iter().enumerate() {
+        if sec.seg.kind != SectionKind::Intro || pass.claimed[si] {
+            continue;
+        }
+        if sec.seg.energy >= 0.6 {
+            // a DJ intro that already grooves: dark, then its last phrase unfurls into the track
+            if sec.bars < 16.0 {
+                continue;
+            }
+            let cut = sec.e - 32.0;
+            replace_on(show, tr.primary, sec.s, cut, vec![]);
+            replace_on(show, tr.secondary, sec.s, cut, vec![]);
+            pass.claimed[si] = true;
+            let why = format!("Restraint: the grooving intro stays dark until its last phrase (energy {:.2})", sec.seg.energy);
+            if let Some(w) = pass.whys.get_mut(si) {
+                w.push(why);
+            }
+            if pass.p.blocks.unfurl.on && !pass.unfurled {
+                let mut c = cue(cut, sec.e, Color::kelvin(3500.0), 0.6 * pass.master);
+                c.effect = Some(Effect::Reveal(RevealParams { order: pass.p.blocks.unfurl.order, fade: 0.12, furl: false }));
+                c.layer = Some(Layer::Movement);
+                tr.mask.push(c);
+                pass.unfurled = true;
+                pass.mark(si, "unfurl", cut, sec.e, "Unfurl: the intro's last phrase reveals the rig pair by pair, out of the dark".into());
+            }
+            continue;
+        }
+        replace_on(show, tr.primary, sec.s, sec.e, vec![]);
+        replace_on(show, tr.secondary, sec.s, sec.e, vec![]);
+        pass.claimed[si] = true;
+        if let Some(w) = pass.whys.get_mut(si) {
+            w.push(format!("Restraint: the intro stays dark (energy {:.2}, the beat isn't in yet)", sec.seg.energy));
+        }
+    }
+}
+
 // ------------------------------------------------------------------ 13 Unfurl
 
 fn unfurl(pass: &mut Pass, tr: &mut Tracks, secs: &[Sec]) {
@@ -628,7 +675,7 @@ fn unfurl(pass: &mut Pass, tr: &mut Tracks, secs: &[Sec]) {
         return;
     }
     // the first section where the beat enters after a sparse start
-    let entry = (1..secs.len()).find(|&i| !secs[i].kick_absent && (secs[i - 1].kick_absent || secs[i - 1].seg.kind == SectionKind::Intro) && !pass.claimed[i]);
+    let entry = (1..secs.len()).filter(|_| !pass.unfurled).find(|&i| !secs[i].kick_absent && (secs[i - 1].kick_absent || secs[i - 1].seg.kind == SectionKind::Intro) && !pass.claimed[i]);
     if let Some(i) = entry {
         let sec = &secs[i];
         let prev_bars = secs[i - 1].bars;
@@ -966,7 +1013,7 @@ fn earned_colour(pass: &mut Pass, show: &mut Show, tr: &mut Tracks, secs: &[Sec]
             continue;
         }
         let mut w = cue(s, e, Color::WHITE, 1.0);
-        w.effect = Some(Effect::Whites(WhitesParams { kelvin: k, spread: 1200.0 }));
+        w.effect = Some(Effect::Whites(WhitesParams { kelvin: k, spread: 1200.0, steps: vec![ec.warm_k, 4000.0, ec.cool_k] }));
         w.layer = Some(Layer::Wash);
         tr.whites.push(w);
         let _ = si;
@@ -1027,7 +1074,7 @@ fn accretion(pass: &mut Pass, show: &mut Show, tr: &mut Tracks, secs: &[Sec]) {
             tr.accents.retain(|c| !(c.start >= s && c.start < e && c.intensity > 0.0 && matches!(infer_layer(c), Layer::Strobe | Layer::Accent) && !allowed.allows(Layer::Strobe)));
             if !allowed.allows(Layer::Colour) && !tr.whites.iter().any(|w| w.start <= s && w.end >= e) {
                 let mut w = cue(s, e, Color::WHITE, 1.0);
-                w.effect = Some(Effect::Whites(WhitesParams { kelvin: 4000.0, spread: 1500.0 }));
+                w.effect = Some(Effect::Whites(WhitesParams { kelvin: 4000.0, spread: 1500.0, steps: vec![2700.0, 4000.0, 6500.0] }));
                 tr.whites.push(w);
             }
             pass.mark(si, "accretion", s, e, format!("Slow Accretion (in track): this section may use {}", allowed.names().join(", ")));

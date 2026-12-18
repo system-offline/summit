@@ -151,7 +151,7 @@ struct LightMiniDeck: View {
 }
 
 /// Track browser: playlist menu + Perform's browser (search, Matches, A/B load buttons, drag to a deck,
-/// double-click loads the free deck).
+/// double-click loads the free deck and plays it if nothing is playing).
 struct LightBrowser: View {
     @Environment(PlaylistStore.self) private var playlists
     @State private var state = PerformBrowserState()
@@ -178,7 +178,7 @@ struct LightBrowser: View {
             .padding(.horizontal, Tokens.s3)
             .frame(height: 32)
             Hairline(color: Tokens.lineSoft)
-            PerformBrowserPane(model: model, state: state)
+            PerformBrowserPane(model: model, state: state, playOnActivate: true)
         }
     }
 

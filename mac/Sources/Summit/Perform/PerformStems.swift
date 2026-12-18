@@ -225,7 +225,10 @@ struct PerformStemsInfo: View {
             }
             Divider().overlay(Tokens.lineSoft)
             if let s = stems.status {
-                row(StemS.worker, "\(s.worker.state)\(s.worker.error.map { " — \($0)" } ?? "")")
+                row(StemS.worker, "\(s.worker.state)" + (s.worker.runtime == "native" && !s.worker.mlx.isEmpty ? " · MLX \(s.worker.mlx) \(s.worker.device)" : "")
+                    + (s.worker.runtime == "python" ? " · Python (dev)" : "")
+                    + (s.paused == true ? " · " + StemS.paused : "")
+                    + (s.worker.error.map { " — \($0)" } ?? ""))
                 if let r = s.running {
                     row(StemS.now, "\((r.path as NSString).lastPathComponent) · \(r.stage) \(Int(r.progress * 100))%")
                 }
@@ -310,6 +313,7 @@ enum StemS {
     static var onDeck: String { t("onDeck", "ON DECK", "デッキ") }
     static var noneYet: String { t("noneYet", "No stems for this track yet. Press Prepare stems on the deck, or right-click tracks in the list › Prepare stems.", "この曲のステムはまだありません。デッキの「ステムを準備」を押すか、リストで右クリック › 「ステムを準備」。") }
     static var worker: String { t("worker", "WORKER", "ワーカー") }
+    static var paused: String { t("paused", "paused for live mode (only on-demand jobs run)", "ライブモード中は一時停止（手動の準備のみ実行）") }
     static var queue: String { t("queue", "QUEUE", "待ち行列") }
     static var cache: String { t("cache", "CACHE", "キャッシュ") }
     static var weights: String { t("weights", "WEIGHTS", "重み") }

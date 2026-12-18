@@ -223,6 +223,13 @@ public extension APIClient {
     /// Like `request`, but a 409 keeps the server's message ("Busy: Syncing Garmin") instead of the playlist-conflict text.
     private func syncCall<T: Decodable & Sendable>(_ method: String, _ path: String, _ body: JSONValue? = nil,
                                                    timeout: TimeInterval? = nil) async throws -> T {
+        // --- Native services agent: device sync answered in-process (perform/server) when the app has it.
+        if let local, let answered = try await local.respond(method, path, query: [:], body: try body.map { try JSONEncoder().encode($0) }) {
+            do { return try JSONDecoder().decode(T.self, from: answered) } catch let e as DecodingError {
+                throw SummitError.decoding(what: path, detail: SummitError.describe(e))
+            }
+        }
+        // --- end Native services agent
         var req = URLRequest(url: url(path))
         req.httpMethod = method
         if let timeout { req.timeoutInterval = timeout }

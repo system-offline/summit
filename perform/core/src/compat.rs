@@ -504,10 +504,18 @@ pub fn perform_cues(c: &Connection, uid: &str) -> Result<Value> {
             hot[slot as usize] = s;
         }
     }
-    Ok(json!({"cue_point": cue, "hotcues": hot}))
+    // Memory cues (kind 'memory', any source: auto ones show on the deck too), sorted.
+    let memory: Vec<f64> = c
+        .prepare_cached("SELECT start_ms FROM cues WHERE track_id = ? AND kind = 'memory' AND end_ms IS NULL ORDER BY start_ms")?
+        .query_map([id], |r| r.get::<_, f64>(0))?
+        .map(|r| r.map(|ms| ms / 1000.0))
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(json!({"cue_point": cue, "hotcues": hot, "memory": memory}))
 }
 
-/// Replace the CUE point and the hot cues A–H (loops and memory cues are kept).
+/// Replace the CUE point and the hot cues A–H (loops are kept). With `memory` (seconds), also replace the track's
+/// memory cues (memory loops are kept): one within 20 ms of a stored one keeps its source, name and colour (an auto
+/// cue stays auto until accepted or moved), new ones are `user`. Without `memory`, memory cues are untouched.
 pub fn put_perform_cues(c: &Connection, uid: &str, p: &Value) -> Result<Value> {
     let id = tid(c, uid)?;
     let now = now_ms();
@@ -543,6 +551,27 @@ pub fn put_perform_cues(c: &Connection, uid: &str, p: &Value) -> Result<Value> {
             }
         }
     }
+    if let Some(m) = p.get("memory").and_then(Value::as_array) {
+        let mut want: Vec<f64> = m.iter().filter_map(Value::as_f64).filter(|s| s.is_finite() && *s >= 0.0).map(|s| s * 1000.0).collect();
+        want.sort_by(f64::total_cmp);
+        want.dedup_by(|a, b| (*a - *b).abs() < 20.0);
+        let old: Vec<(f64, String, Option<String>, Option<String>)> = c
+            .prepare_cached("SELECT start_ms, source, name, color FROM cues WHERE track_id = ? AND kind = 'memory' AND end_ms IS NULL")?
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        c.execute("DELETE FROM cues WHERE track_id = ? AND kind = 'memory' AND end_ms IS NULL", [id])?;
+        for ms in want {
+            let (start, src, name, color) = old
+                .iter()
+                .find(|q| (q.0 - ms).abs() < 20.0)
+                .map(|q| (q.0, q.1.clone(), q.2.clone(), q.3.clone()))
+                .unwrap_or((ms, "user".into(), None, None));
+            c.execute(
+                "INSERT INTO cues (track_id, kind, slot, start_ms, name, color, source, created_at, updated_at) VALUES (?, 'memory', NULL, ?, ?, ?, ?, ?, ?)",
+                params![id, start, name, color, src, now, now],
+            )?;
+        }
+    }
     perform_cues(c, uid)
 }
 
@@ -558,7 +587,7 @@ pub fn perform_track(c: &Connection, uid: &str) -> Result<Value> {
     let exists = !path.is_empty() && std::fs::metadata(&path).map(|m| m.is_file()).unwrap_or(false);
     let cues = perform_cues(c, uid)?;
     Ok(json!({"id": uid, "path": path, "exists": exists, "bpm": bpm.filter(|b| *b > 0.0), "key": key,
-              "cue_point": cues["cue_point"], "hotcues": cues["hotcues"]}))
+              "cue_point": cues["cue_point"], "hotcues": cues["hotcues"], "memory": cues["memory"]}))
 }
 
 /// Genre per track uid: rekordbox's Genre where the imported collection has one, else the file's tag.

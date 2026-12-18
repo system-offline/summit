@@ -4,6 +4,11 @@
 //!   cargo run --release -p perform_stems --example stems -- prepare FILE...   separate, print timings
 //!   cargo run --release -p perform_stems --example stems -- check FILE [RATE] stem sum / alignment check
 //!   cargo run --release -p perform_stems --example stems -- cpu FILE          CPU per deck with stems
+//!   cargo run --release -p perform_stems --example stems -- mix FILE OUT.f32  the separator's input
+//!       (engine decode, 44.1 kHz, interleaved stereo f32), e.g. for the demucs-mlx parity check
+//!   cargo run --release -p perform_stems --example stems -- separate IN.f32 OUT.f32 [REPS]
+//!       native separation of that input: planar f32 [drums,bass,other,vocals][L,R][frames]; prints
+//!       load / cold / warm times
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -56,7 +61,15 @@ fn main() {
             check(&svc, &p, rate);
         }
         Some("cpu") => cpu(&svc, Path::new(&args[1])),
-        _ => eprintln!("usage: stems prepare FILE... | check FILE [RATE] | cpu FILE"),
+        Some("mix") => {
+            let dec = perform_engine::track::decode_file(Path::new(&args[1])).expect("decode");
+            let pcm = perform_engine::track::resample_stereo_parallel(&dec.samples, dec.sample_rate, perform_stems::MODEL_RATE).expect("resample");
+            let bytes: Vec<u8> = pcm.iter().flat_map(|x| x.to_le_bytes()).collect();
+            std::fs::write(&args[2], bytes).expect("write");
+            println!("{} frames at {} Hz (source {} Hz)", pcm.len() / 2, perform_stems::MODEL_RATE, dec.sample_rate);
+        }
+        Some("separate") => separate(&args[1], &args[2], args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1)),
+        _ => eprintln!("usage: stems prepare FILE... | check FILE [RATE] | cpu FILE | mix FILE OUT.f32 | separate IN.f32 OUT.f32 [REPS]"),
     }
 }
 
@@ -169,4 +182,24 @@ fn cpu(svc: &Service, p: &Path) {
     bench("mix, scratching", false, &sc);
     bench("stems vocals+bass off, scratching", true, &[sc[0], mute(0), mute(2)]);
     let _ = StemSet::bytes;
+}
+
+fn separate(inp: &str, out: &str, reps: usize) {
+    use perform_stems::native;
+    let bytes = std::fs::read(inp).expect("read");
+    let pcm: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    let weights = Config::default().models_dir.join("htdemucs.safetensors");
+    let t0 = Instant::now();
+    let (info, lib) = native::runtime_info().expect("native separator");
+    let mut m = native::Model::load(&weights).expect("load");
+    println!("runtime {info} ({}), load {:.0} ms", lib.display(), t0.elapsed().as_secs_f64() * 1e3);
+    let cancel = std::sync::atomic::AtomicI32::new(0);
+    let mut stems = Vec::new();
+    for r in 0..reps.max(1) {
+        let t = Instant::now();
+        stems = m.separate(&pcm, |_| {}, &cancel).expect("separate");
+        println!("{} {:.0} s of audio: separate {:.2} s", if r == 0 { "cold" } else { "warm" }, pcm.len() as f64 / 2.0 / 44100.0, t.elapsed().as_secs_f64());
+    }
+    let b: Vec<u8> = stems.iter().flat_map(|x| x.to_le_bytes()).collect();
+    std::fs::write(out, b).expect("write");
 }

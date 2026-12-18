@@ -35,6 +35,7 @@ extension AppModel {
             },
             .divider,
             .action(L("tm.info", en: "Track Info", ja: "曲の情報"), symbol: "info.circle") { [weak self] in self?.showTrackInfo(t.index) },
+            .action(GES.menuItem, symbol: "metronome", enabled: n == 1) { GridEditorWindows.shared.open(uid: first) },   // Grid editor agent
             .action(L("tm.finder", en: "Show in Finder", ja: "Finder で表示"), symbol: "folder") { [weak self] in self?.revealInFinder(ids) },
             .action(L("tm.copy", en: "Copy", ja: "コピー"), symbol: "doc.on.doc") { [weak self] in self?.copyTracks(ids) },
             .action(L("tm.similar", en: "Similar Songs", ja: "似ている曲"), symbol: "waveform.path.ecg") { [router] in router.go(.search, "similar:\(t.index)") },

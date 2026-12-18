@@ -185,6 +185,34 @@ fn main() {
             w("effnet.f32", &embed::effnet(&x16).unwrap().0);
             println!("starts {:?}", s0);
         }
+        Some("bench") => {
+            let per = summit_ml::dsp::EFFNET_PATCH * summit_ml::dsp::EFFNET_MELS;
+            let x: Vec<f32> = (0..64 * per).map(|i| ((i * 7919) % 1000) as f32 / 1000.0).collect();
+            for k in 0..4 {
+                let t0 = Instant::now();
+                summit_ml::models::run_effnet(&x, 64).unwrap();
+                println!("effnet b64 #{k}: {:.0} ms", t0.elapsed().as_secs_f64() * 1e3);
+            }
+            let m: Vec<Vec<f32>> = (0..6).map(|_| vec![-40.0f32; 1001 * 64]).collect();
+            for k in 0..4 {
+                let t0 = Instant::now();
+                summit_ml::models::run_clap_audio(&m).unwrap();
+                println!("clap b6 #{k}: {:.0} ms", t0.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+        Some("api") => {
+            // api DB METHOD [PARAMS_JSON]… (DB must be a scratch copy: methods may write)
+            let db = std::sync::Arc::new(summit_core::Db::open(&a[1]).unwrap());
+            let mut i = 2;
+            while i < a.len() {
+                let params = a.get(i + 1).filter(|p| p.starts_with('{')).cloned().unwrap_or_else(|| "{}".into());
+                let t0 = Instant::now();
+                let out = summit_ml::api::call_json(&db, None, &a[i], &params);
+                let short: String = out.chars().take(1500).collect();
+                println!("{} {} ({:.1} ms): {short}", a[i], params, t0.elapsed().as_secs_f64() * 1e3);
+                i += if params == "{}" && a.get(i + 1).is_none_or(|p| !p.starts_with('{')) { 1 } else { 2 };
+            }
+        }
         _ => eprintln!("usage: parity DB N [seed] | text Q… | textref FILE | file PATH"),
     }
 }

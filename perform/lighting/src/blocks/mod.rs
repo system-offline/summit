@@ -343,11 +343,22 @@ pub struct FreezeParams {
 pub struct WhitesParams {
     pub kelvin: f32,
     pub spread: f32,
+    /// Snap to these temperatures (a palette of whites; empty = continuous).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<f32>,
 }
 
 impl Default for WhitesParams {
     fn default() -> Self {
-        WhitesParams { kelvin: 4000.0, spread: 1200.0 }
+        WhitesParams { kelvin: 4000.0, spread: 1200.0, steps: vec![] }
+    }
+}
+
+impl WhitesParams {
+    /// Temperature for a colour underneath.
+    pub fn kelvin_for(&self, c: &[f32; 6]) -> f32 {
+        let k = self.kelvin + self.spread * coolness(c);
+        self.steps.iter().copied().min_by(|a, b| (a - k).abs().total_cmp(&(b - k).abs())).unwrap_or(k)
     }
 }
 

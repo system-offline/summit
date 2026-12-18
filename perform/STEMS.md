@@ -7,7 +7,8 @@ Status (2026-12-18): researched, built, tested and measured.
 
 | Part | Where | State |
 |---|---|---|
-| Separation worker | `perform/stems/worker/worker.py` (Python, MLX) | Done |
+| Separator (in process, no Python) | `perform/stems/native/htdemucs.cpp` (C++ on MLX/Metal), `perform/stems/src/native.rs` | Done (2026-12-18, replaces the Python worker) |
+| Python worker (dev fallback only, `SUMMIT_STEMS_BACKEND=python`) | `perform/stems/worker/worker.py` | Kept as the parity reference; never used by default |
 | Job queue, cache, attaching stems to decks | `perform/stems` (crate `perform_stems`) | Done |
 | Deck playback | `perform/engine/src/stems.rs`, plus small hooks | Done |
 | C ABI | `perform/ffi/src/stems.rs` (`pe_stems_*`) | Done |
@@ -20,10 +21,14 @@ Status (2026-12-18): researched, built, tested and measured.
 ## 1. Decision
 
 - **Model: HTDemucs** (Demucs v4 hybrid transformer, 4 stems), the `htdemucs` checkpoint.
-- **Runtime: MLX** (Apple's array framework, Metal GPU) through `demucs-mlx`, in a long-lived Python worker.
+- **Runtime: MLX** (Apple's array framework, Metal GPU), **in process**: a C++ port of `demucs-mlx`'s HTDemucs
+  (`perform/stems/native/htdemucs.cpp`) against Apple's prebuilt MLX runtime, built by the `perform_stems` crate and
+  loaded with dlopen on first use. **No Python at run time** (§1.1). The Python worker that came first is kept only
+  as an opt-in dev fallback and the parity reference.
 - **When:** separate **offline** (on demand, on load if you turn that on, or in a background batch), cache the result,
   and play the stems in real time from the cache.
-- **Speed:** a 5.5–6-minute track takes about **7 s** end to end on this Mac (M4 Pro, 24 GB).
+- **Speed:** a 5.5–6-minute track separates in about **7–8 s** on this Mac (M4 Pro, 24 GB), the same as the Python
+  worker (§3).
 
 ### Models
 
@@ -52,18 +57,56 @@ Measured or reported numbers for HTDemucs:
 | Core ML conversion (`htdemucs-coreml`) | reported 42× on an M1 Ultra GPU | Would need a Swift or Obj-C host. Comparable speed to MLX, more integration work. |
 | candle / ort from Rust | no HTDemucs port; ort means ONNX, as above | Would mean writing the model by hand. |
 
-**Why a Python worker and not a Rust crate:** the fast path (MLX, Metal kernels for the transformer and the STFT) only
-exists in Python (`demucs-mlx`) and Swift (`demucs-mlx-swift`). A pure Rust route means ONNX, which is 10× slower on the
-CPU and has an unproven CoreML compile, or porting the model.
+### 1.1 In process, no Python (2026-12-18)
 
-The worker is small: about 150 lines, JSON lines over stdin/stdout. Everything around it is Rust in `perform_stems`:
+The first version ran `demucs-mlx` in a Python worker. The user's decision: no Python at run time, everything baked into
+the app. Options evaluated for an in-process separator:
+
+| Option | Verdict | Why |
+|---|---|---|
+| (a) **mlx-rs** (Rust bindings to MLX) + a Rust port | Not usable here | `mlx-sys` 0.7 builds MLX from source with CMake, which compiles the Metal kernels with `xcrun metal`. That tool ships only with Xcode; this Mac has the Command Line Tools only (`xcrun -f metal` fails, verified). No option to link a prebuilt MLX. |
+| (b) **mlx-swift** + a Swift port (a `demucs-mlx-swift` exists), called from Rust through a C callback | Not usable here | Same blocker: mlx-swift's SwiftPM target compiles `.metal` sources, which needs Xcode's Metal toolchain. Also splits the separator out of the Rust crate (no `cargo test`). |
+| (c) Core ML conversion | Not chosen | Conversion needs coremltools; the STFT/iSTFT and the shift/overlap logic stay outside; a Swift/Obj-C host; no measured gain over MLX. |
+| (d) ONNX Runtime + CoreML EP | Not chosen | As above: reported multi-minute first compile, STFT outside the graph, CPU EP 5× real time. |
+| **(a′) MLX's own C++ API + a C++ port, inside `perform_stems`** | **Chosen** | Apple publishes MLX prebuilt (the `mlx-metal` wheel on PyPI: `libmlx.dylib`, the compiled kernels `mlx.metallib`, and the C++ headers; MIT). The C++ API mirrors the Python one op for op, so `demucs-mlx`'s model ports line by line, the result runs the same Metal kernels, and the separator stays in the Rust crate (`cargo test` covers it). |
+
+How it fits together:
+
+- `perform/stems/tools/fetch-mlx.sh` downloads the pinned `mlx_metal-0.32.5-py3-none-macosx_14_0_arm64.whl`
+  (SHA-256 checked; a wheel is a zip, so curl + unzip, no Python) into `perform/target-mlx/mlx-0.32.5/` (gitignored).
+  `build.rs` runs it on the first build if that folder is missing.
+- `perform/stems/build.rs` compiles `native/htdemucs.cpp` with the system `c++` into `libsummit_htdemucs.dylib`
+  (linked to `libmlx.dylib`; rpath `@loader_path` for the bundle, the fetched runtime for dev) and copies it next to
+  the crate's artifacts (`target/<triple>/release/`). If it can't (not Apple Silicon, offline first build), the crate
+  still builds and the service reports "native separator not built: …".
+- `src/native.rs` dlopens the dylib **on first use** (so MLX and the GPU aren't touched until a track is separated),
+  looking at `$SUMMIT_STEMS_NATIVE_LIB`, then `<exe>/../Frameworks/` (the .app), then the build path (`cargo test`,
+  `swift build`). `libmlx` finds `mlx.metallib` next to itself.
+- The app bundle: `mac/scripts/build-engine.sh` copies the dylib, `libmlx.dylib` and `mlx.metallib` (153 MB) into
+  `mac/Engine/lib/`; `mac/scripts/bundle.sh` puts them in `Summit.app/Contents/Frameworks/` (ad-hoc signing with
+  `--deep` passes, verified on a test bundle). The engine static library doesn't link MLX, so `Package.swift` is
+  unchanged.
+- Weights: the same file `demucs-mlx` uses, `~/summit/models/stems/htdemucs.safetensors` (MLX layout, read directly;
+  no conversion step). If it's missing it is downloaded once with `/usr/bin/curl` from the demucs-mlx Hugging Face
+  repo and checked against the SHA-256 that demucs-mlx pins (`SUMMIT_STEMS_NO_DOWNLOAD=1` turns that off). The
+  config JSON next to it is checked against the architecture the port implements.
+
+The port (`native/htdemucs.cpp`, ~900 lines) follows `demucs-mlx` 1.6.1 exactly, including its speed tricks: phased
+stride-4 transposed convolutions, fused-GEMM 1×1 convolutions, the DConv chain in channels-last layout, fused QKV
+projections with float16 attention (as demucs-mlx's default), the waveform branch on a second GPU stream, and the
+forward compiled per batch shape (`mx::compile`). The STFT/iSTFT are torch-compatible (centre reflect padding, periodic
+Hann, window-square normalisation). The shift trick uses demucs-mlx's offset for `seed=0` (12623 samples), segments of
+7.8 s with 25 % overlap and triangular overlap-add, batches of 2 segments (what demucs-mlx auto-picks on an M4 Pro),
+with the GPU running batch k+1 while the CPU overlap-adds batch k.
+
+Everything else stays in Rust (`perform_stems`):
 
 - decoding with the **engine's own decoder**, so the stems line up with the deck sample-for-sample;
-- the queue, the cache and the timings;
+- the queue, the cache and the timings; the FLAC encoding (`flacenc`, fixed predictors), levels and residual;
 - attaching stems to decks.
 
-This matches VISION.md ("Python shrinks to an optional ML worker"). The worker gets its own uv environment
-(`perform/stems/worker/pyproject.toml`), so it doesn't touch Summit's.
+Inside the crate, a small `Separator` trait has two implementations: `NativeSeparator` (default) and `PythonWorker`
+(only with `SUMMIT_STEMS_BACKEND=python`, never started otherwise: tested, §4).
 
 ### Offline or real time
 
@@ -90,11 +133,12 @@ This matches VISION.md ("Python shrinks to an optional ML worker"). The worker g
  Perform UI ── right-click › Prepare stems / deck "Prepare stems" / auto on load / batch
       │ pe_stems_prepare / pe_stems_deck_loaded
       ▼
- perform_stems (Rust)                                                 worker.py (Python, MLX/Metal)
-   queue (on-demand first, batch after) ─► decode with the engine's   ─► HTDemucs, progress per segment
-   decoder ─► 44.1 kHz (rubato) ─► .mix.f32 ─────── JSON lines ───────►  writes vocals/drums/bass.flac
-   ◄─ progress / done (timings, levels, residual) ──────────────────────
-   meta.json ─► cache  ~/summit/data/cache/stems/<fnv(path|size|mtime)>/
+ perform_stems (Rust, job runner thread)              libsummit_htdemucs.dylib (C++, MLX/Metal; dlopen'd once)
+   queue (on-demand first, batch after; batch held   ─► shd_separate: segments ─► HTDemucs forward (GPU)
+   while paused) ─► decode with the engine's decoder     ─► overlap-add, progress per batch, cancel flag
+   ─► 44.1 kHz (rubato) ─► f32 in memory ──────────────►  ◄─ 4 stems, planar f32
+   ─► scale, 3 × FLAC (flacenc, parallel), levels, residual ─► meta.json
+   ─► cache  ~/summit/data/cache/stems/<fnv(path|size|mtime)>/
       │ deck ready + stems ready
       ▼
  decode 3 FLACs (parallel) ─► engine rate ─► StemSet (i16) ─► Msg::Stems ─► deck (audio thread)

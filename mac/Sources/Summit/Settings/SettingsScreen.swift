@@ -16,8 +16,10 @@ struct SettingsScreen: View {
                 VStack(alignment: .leading, spacing: 0) {
                     section("look") { AppearanceSection() }
                     section("database") { CoreSection() }
+                    section("sound") { MLSoundSection() }   // Native ML agent
                     section("service") { ServiceSection() }
                     section("library") { DevicesSection(m: m) }
+                    section("phone") { PhoneSyncSection() }   // Native services agent
                     section("wifi") {
                         if app.api.isLocal && m.availability != .forbidden { LanPairingSection(m: m) }
                         else {
@@ -48,7 +50,7 @@ struct SettingsScreen: View {
     }
 
     func scroll(_ proxy: ScrollViewProxy, _ p: String?) {
-        guard let p, ["look", "database", "service", "library", "devices", "wifi", "about"].contains(p) else { return }
+        guard let p, ["look", "database", "service", "library", "devices", "phone", "wifi", "about"].contains(p) else { return }
         DispatchQueue.main.async { withAnimation(Tokens.smooth) { proxy.scrollTo(p, anchor: .top) } }
         // "devices" sits inside the form, which appears once the settings have loaded: scroll again then.
         if p == "devices" { DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { withAnimation(Tokens.smooth) { proxy.scrollTo(p, anchor: .top) } } }

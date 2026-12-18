@@ -14,8 +14,8 @@ unicode-normalization = "0.1"
 summit_analysis = { path = "../analysis" }
 # SoundSwitch Control One (vendor bulk USB). Pure Rust, IOKit backend on macOS.
 nusb = "0.2"
-# auto-scripter (analysis): FFT features and file decoding (same symphonia build as the engine)
+# auto-scripter (analysis): FFT features; file decoding with the engine's decoder
 realfft = "3.5"
-symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "aac", "alac", "flac", "pcm", "isomp4", "aiff", "wav", "id3v2", "opt-simd"] }
+summit_codec = { path = "../codec" }
 
 [dev-dependencies]

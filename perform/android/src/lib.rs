@@ -11,6 +11,9 @@
 //!   // additive: LED feedback for the controller Kotlin owns
 //!   external fun nativeMidiConnected(h: Long, connected: Boolean)
 //!   external fun nativeMidiOut(h: Long): ByteArray                            // bytes to send to the controller
+//!
+//! The phone is a 2-deck player: the engine has 4 decks (DESIGN.md), but commands for decks 2/3 are refused here and
+//! the state JSON carries decks 0/1 only, so the app never sees a deck it has no UI for.
 
 use jni::objects::{JByteArray, JString};
 use jni::sys::{jboolean, jdouble, jint, jlong, jobject};
@@ -127,6 +130,7 @@ pub extern "system" fn Java_com_willlauer_summit_perform_PerformEngine_nativeCom
     env.with_env(|env| -> Result<(), PerfError> {
         let e = engine(h)?;
         let s = jstr(env, &json)?;
+        phone_deck_check(&s).map_err(PerfError)?;
         e.command_json(&s)?;
         Ok(())
     })
@@ -141,7 +145,7 @@ pub extern "system" fn Java_com_willlauer_summit_perform_PerformEngine_nativeSta
 ) -> JString<'l> {
     env.with_env(|env| -> Result<JString<'l>, PerfError> {
         let e = engine(h)?;
-        Ok(JString::from_str(env, e.state_json())?)
+        Ok(JString::from_str(env, phone_state(e.state_json()))?)
     })
     .resolve::<Policy>()
 }
@@ -218,4 +222,47 @@ pub extern "system" fn Java_com_willlauer_summit_perform_PerformEngine_nativeDes
         Ok(())
     })
     .resolve::<Policy>()
+}
+
+/// Phone decks: 0 and 1.
+const PHONE_DECKS: u64 = 2;
+
+/// Refuses a command addressed to deck 2/3 (the engine would accept it; the phone has no UI for those decks).
+fn phone_deck_check(json: &str) -> Result<(), String> {
+    let v: serde_json::Value = match serde_json::from_str(json) {
+        Ok(v) => v,
+        Err(_) => return Ok(()), // the engine reports bad JSON itself
+    };
+    for key in ["deck", "from"] {
+        if let Some(d) = v.get(key).and_then(serde_json::Value::as_u64) {
+            if d >= PHONE_DECKS {
+                return Err(format!("{key} must be 0 or 1 on the phone, got {d}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The state JSON with `decks` cut to the phone's two.
+fn phone_state(json: String) -> String {
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&json) else { return json };
+    if let Some(d) = v.get_mut("decks").and_then(serde_json::Value::as_array_mut) {
+        d.truncate(PHONE_DECKS as usize);
+    }
+    v.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phone_is_two_decks() {
+        assert!(phone_deck_check(r#"{"type":"play","deck":1}"#).is_ok());
+        assert!(phone_deck_check(r#"{"type":"play","deck":2}"#).is_err());
+        assert!(phone_deck_check(r#"{"type":"crossfader","value":0.5}"#).is_ok());
+        let e = Engine::new(OutputConfig::null(44_100)).unwrap();
+        let s: serde_json::Value = serde_json::from_str(&phone_state(e.state_json())).unwrap();
+        assert_eq!(s["decks"].as_array().unwrap().len(), 2);
+    }
 }

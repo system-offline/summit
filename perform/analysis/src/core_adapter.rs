@@ -347,10 +347,12 @@ pub fn call(method: &str, p: &serde_json::Value) -> Result<serde_json::Value, St
         }
         "cues.plan_info" => Ok(json!([
             {"role": "mix_in", "slot": 0, "name": "Mix in", "color": cues::GREEN},
-            {"role": "drop1", "slot": 1, "name": "Drop 1", "color": cues::RED},
-            {"role": "break", "slot": 2, "name": "Break", "color": cues::BLUE},
-            {"role": "drop2", "slot": 3, "name": "Drop 2", "color": cues::RED},
+            {"role": "phrase", "slot": 1, "name": "Lead-in", "color": cues::PURPLE},
+            {"role": "build", "slot": 2, "name": "Build", "color": cues::YELLOW},
+            {"role": "drop1", "slot": 3, "name": "Drop 1", "color": cues::RED},
             {"role": "mix_out", "slot": 4, "name": "Mix out", "color": cues::ORANGE},
+            {"role": "break", "slot": 5, "name": "Break", "color": cues::BLUE},
+            {"role": "drop2", "slot": 6, "name": "Drop 2", "color": cues::RED},
         ])),
         other => Err(format!("unknown method {other}")),
     }

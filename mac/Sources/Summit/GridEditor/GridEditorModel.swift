@@ -1,0 +1,490 @@
+import AppKit
+import PerformEngine
+import SummitUI
+import SwiftUI
+
+// Grid & cue editor (Auto Cues & Grid Editor agent). Everything is read from and written to Summit's own
+// database (`SummitCore`): grids through `grid.set / activate / reset / lock` (a hand edit is a `user` grid and
+// locks the track, SCHEMA.md "Manual tempo, grid and key"), keys through `key.*`, cues through `cues.*`.
+// Grid maths (shift, set BPM, ×½/×2, set downbeat, tempo markers, tap tempo) is summit_analysis's
+// (`grid.edit` / `grid.tap`, perform/analysis/src/core_adapter.rs), so the editor and the analyzer agree.
+// Undo / redo: every change records the state before it (grid, locks, key, cues) and undo writes it back.
+
+/// One beat of the active grid.
+struct GEBeat: Decodable, Hashable { var t: Double; var b: Int }
+
+/// A tempo marker as the grid maths sees it (seconds).
+struct GEMarker: Decodable, Hashable { var t: Double; var bpm: Double; var beatInBar: Int }
+
+/// A phrase / section (`segments`).
+struct GESegment: Decodable, Hashable {
+    var level: String
+    var startMs: Double
+    var endMs: Double
+    var kind: String?
+    var label: String?
+    var energy: Double?
+    var source: String
+}
+
+/// What undo / redo restore.
+struct GEState: Equatable {
+    var grid: CoreBeatgrid?
+    var gridLocked: Bool
+    var key: String?
+    var keySource: String?
+    var keyLocked: Bool
+    var cues: [CoreCue]
+}
+
+/// rgb3band_u8 waveform: low / mid / high byte per bin.
+struct GEWave {
+    var bps: Double
+    var bytes: [UInt8]
+    var bins: Int { bytes.count / 3 }
+}
+
+@MainActor @Observable
+final class GridEditorModel {
+    let uid: String
+    @ObservationIgnored let core: SummitCore
+    private(set) var trackID: Int64 = 0
+    private(set) var title = ""
+    private(set) var artist = ""
+    private(set) var path: String?
+    private(set) var duration: Double = 0
+    private(set) var state = GEState(grid: nil, gridLocked: false, key: nil, keySource: nil, keyLocked: false, cues: [])
+    private(set) var analyzedGrid: CoreBeatgrid?
+    private(set) var analyzedKey: String?
+    private(set) var beats: [GEBeat] = []
+    private(set) var markers: [GEMarker] = []
+    private(set) var segments: [GESegment] = []
+    private(set) var detail: GEWave?
+    private(set) var overview: GEWave?
+    private(set) var busy: String?
+    private(set) var error: String?
+    private(set) var loaded = false
+
+    // view state
+    var playhead: Double = 0
+    var viewStart: Double = 0
+    /// Seconds across the zoomed waveform.
+    var span: Double = 8
+    /// While dragging the grid: preview offset in seconds.
+    var dragShift: Double = 0
+    var selectedMarker: Int?
+    var selectedCue: Int64?
+    var metronome = true
+
+    @ObservationIgnored private var undoStack: [GEState] = []
+    @ObservationIgnored private var redoStack: [GEState] = []
+    private(set) var canUndo = false
+    private(set) var canRedo = false
+    @ObservationIgnored private var taps: [Double] = []
+    @ObservationIgnored let audition = GridEditorAudition()
+
+    init(uid: String, core: SummitCore) {
+        self.uid = uid
+        self.core = core
+    }
+
+    // MARK: loading
+
+    func load() {
+        guard let t = try? core.track(uid: uid) else { error = GES.noTrack; return }
+        trackID = t.id
+        title = t.title ?? ""
+        artist = t.artist ?? ""
+        path = t.path
+        duration = Double(t.durationMs ?? 0) / 1000
+        if detail == nil {
+            detail = core.waveform(trackID: t.id, resolution: "detail").map { GEWave(bps: $0.binsPerSecond, bytes: [UInt8]($0.data)) }
+            overview = core.waveform(trackID: t.id, resolution: "overview").map { GEWave(bps: $0.binsPerSecond, bytes: [UInt8]($0.data)) }
+        }
+        let active = t.grids.first { $0.isActive }
+        analyzedGrid = t.grids.first { $0.source == "analyzed" }
+        analyzedKey = t.keys.first { $0.source == "analyzed" }?.key
+        state = GEState(grid: active, gridLocked: t.gridLocked, key: t.key, keySource: t.keySource, keyLocked: t.keyLocked,
+                        cues: t.cues.sorted(by: GridEditorModel.cueOrder))
+        segments = (try? core.call("segments.list", ["id": CoreJSON.int(t.id)], as: [GESegment].self)) ?? []
+        refreshBeats()
+        if !loaded {
+            loaded = true
+            if let first = beats.first(where: { $0.b == 1 })?.t { playhead = first; viewStart = max(0, first - span * 0.25) }
+            // Nothing analysed yet: do it now (a few hundred ms), so the editor never opens on an empty screen.
+            if active == nil || detail == nil || segments.isEmpty { analyse() }
+        }
+    }
+
+    static func cueOrder(_ a: CoreCue, _ b: CoreCue) -> Bool {
+        if a.startMs != b.startMs { return a.startMs < b.startMs }
+        return (a.slot ?? -1) < (b.slot ?? -1)
+    }
+
+    private struct EditReply: Decodable { var grid: CoreBeatgrid; var beats: [GEBeat]; var markers: [GEMarker] }
+
+    /// The grid maths in Rust: `op` applied to `grid` (nil op = just the beats).
+    private func edit(_ grid: CoreBeatgrid, _ op: String, _ extra: [String: CoreJSON] = [:]) -> EditReply? {
+        struct P: Encodable { var grid: CoreBeatgrid; var op: String; var durationS: Double; var extra: [String: CoreJSON]
+            enum K: String, CodingKey { case grid, op, durationS }
+            func encode(to e: Encoder) throws {
+                var c = e.container(keyedBy: K.self)
+                try c.encode(grid, forKey: .grid); try c.encode(op, forKey: .op); try c.encode(durationS, forKey: .durationS)
+                try extra.encode(to: e)
+            }
+        }
+        do {
+            return try core.call("grid.edit", P(grid: grid, op: op, durationS: max(duration, 1), extra: extra), as: EditReply.self)
+        } catch {
+            self.error = "\(error)"
+            return nil
+        }
+    }
+
+    private func refreshBeats() {
+        guard let g = state.grid, let r = edit(g, "none") else { beats = []; markers = []; return }
+        beats = r.beats
+        markers = r.markers
+    }
+
+    // MARK: derived
+
+    var bpm: Double? { state.grid?.bpm }
+    var gridIsUser: Bool { state.grid?.source == "user" }
+    var sections: [GESegment] { segments.filter { $0.level == "section" } }
+    var autoCues: [CoreCue] { state.cues.filter { $0.source == "analyzed" } }
+    var userCues: [CoreCue] { state.cues.filter { $0.source != "analyzed" } }
+
+    func bpmAt(_ t: Double) -> Double? {
+        if let m = markers.last(where: { $0.t <= t }) { return m.bpm }
+        return markers.first?.bpm ?? bpm
+    }
+
+    /// Bar number (1-based) of the downbeat at or before `t`.
+    func barNumber(_ t: Double) -> Int? {
+        let downs = beats.filter { $0.b == 1 }
+        guard let i = downs.lastIndex(where: { $0.t <= t + 0.002 }) else { return nil }
+        return i + 1
+    }
+
+    func nearestBeat(_ t: Double) -> GEBeat? { beats.min { abs($0.t - t) < abs($1.t - t) } }
+
+    // MARK: undo
+
+    /// Record the current state, write `next` and reload what the database says.
+    private func commit(_ next: GEState, label: String? = nil) {
+        let before = state
+        guard next != before else { return }
+        write(next, from: before)
+        undoStack.append(before)
+        if undoStack.count > 200 { undoStack.removeFirst() }
+        redoStack.removeAll()
+        syncUndo()
+        reloadAfterWrite()
+    }
+
+    func undo() {
+        guard let prev = undoStack.popLast() else { return }
+        redoStack.append(state)
+        write(prev, from: state)
+        syncUndo()
+        reloadAfterWrite()
+    }
+
+    func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(state)
+        write(next, from: state)
+        syncUndo()
+        reloadAfterWrite()
+    }
+
+    /// Record a change made by an API call (accept / clear / regenerate): undo writes `before` back.
+    private func recorded(_ before: GEState) {
+        undoStack.append(before)
+        redoStack.removeAll()
+        syncUndo()
+    }
+
+    private func syncUndo() {
+        canUndo = !undoStack.isEmpty
+        canRedo = !redoStack.isEmpty
+    }
+
+    private func reloadAfterWrite() {
+        load()
+        audition.updateBeats(beats, metronome: metronome)
+        NotificationCenter.default.post(name: .summitGridEdited, object: nil, userInfo: ["uid": uid])
+    }
+
+    private func write(_ s: GEState, from old: GEState) {
+        do {
+            let id = trackID
+            if s.grid != old.grid || s.gridLocked != old.gridLocked, let g = s.grid {
+                if g.source == "user" {
+                    try core.setGrid(trackID: id, g)
+                    if !s.gridLocked { try core.lockGrid(trackID: id, false) }
+                } else {
+                    try core.lockGrid(trackID: id, false)
+                    try core.activateGrid(trackID: id, source: g.source)
+                    if s.gridLocked { try core.lockGrid(trackID: id, true) }
+                }
+            }
+            if s.key != old.key || s.keySource != old.keySource || s.keyLocked != old.keyLocked {
+                if s.keySource == "user", let k = s.key {
+                    try core.setKey(trackID: id, k)
+                    if !s.keyLocked { try core.lockKey(trackID: id, false) }
+                } else {
+                    try core.resetKey(trackID: id)
+                    if s.keyLocked { try core.lockKey(trackID: id, true) }
+                }
+            }
+            if s.cues != old.cues {
+                try core.setCues(trackID: id, s.cues)
+            }
+            error = nil
+        } catch {
+            self.error = "\(error)"
+        }
+    }
+
+    // MARK: grid edits
+
+    private func gridOp(_ op: String, _ extra: [String: CoreJSON] = [:]) {
+        guard let g = state.grid, let r = edit(g, op, extra) else { return }
+        var s = state
+        s.grid = r.grid
+        s.gridLocked = true
+        commit(s)
+    }
+
+    func nudge(ms: Double) { gridOp("shift", ["seconds": .double(ms / 1000)]) }
+    func commitDrag() {
+        let d = dragShift
+        dragShift = 0
+        if abs(d) > 0.0005 { gridOp("shift", ["seconds": .double(d)]) }
+    }
+    func setBPM(_ v: Double) {
+        guard v > 20, v < 400 else { return }
+        gridOp("set_bpm", ["bpm": .double(v), "anchor_s": .double(playhead)])
+    }
+    func halve() { gridOp("halve") }
+    func double() { gridOp("double") }
+    func setDownbeatHere() { gridOp("set_downbeat", ["at_s": .double(playhead)]) }
+    func addMarkerHere() { gridOp("add_marker", ["at_s": .double(playhead)]) }
+    func moveMarker(_ i: Int, to t: Double) { gridOp("move_marker", ["index": .int(Int64(i)), "at_s": .double(t)]) }
+    func setMarkerBPM(_ i: Int, _ v: Double) { gridOp("set_marker_bpm", ["index": .int(Int64(i)), "bpm": .double(v)]) }
+    func removeMarker(_ i: Int) {
+        gridOp("remove_marker", ["index": .int(Int64(i))])
+        selectedMarker = nil
+    }
+    func makeConstant() { gridOp("make_constant") }
+
+    func setGridLocked(_ on: Bool) {
+        var s = state
+        s.gridLocked = on
+        if on, var g = s.grid, g.source != "user" { g.source = "user"; s.grid = g }
+        commit(s)
+    }
+
+    /// Back to Summit's analysis (the hand-made grid stays stored: undo brings it back).
+    func resetGrid() {
+        guard let a = analyzedGrid else { return }
+        var s = state
+        s.grid = a
+        s.gridLocked = false
+        commit(s)
+    }
+
+    /// Tap tempo: after 4 taps within 2 s of each other, the BPM follows the taps.
+    func tap() {
+        let now = CACurrentMediaTime()
+        if let last = taps.last, now - last > 2 { taps.removeAll() }
+        taps.append(now)
+        if taps.count > 16 { taps.removeFirst() }
+        tapCount = taps.count
+        guard taps.count >= 4 else { return }
+        let base = taps[0]
+        if let v = try? core.call("grid.tap", ["taps": CoreJSON.array(taps.map { .double($0 - base) })], as: Double?.self) {
+            tapBPM = v
+        }
+    }
+    private(set) var tapCount = 0
+    private(set) var tapBPM: Double?
+    func applyTap() {
+        if let v = tapBPM { setBPM((v * 100).rounded() / 100) }
+        taps.removeAll(); tapCount = 0; tapBPM = nil
+    }
+
+    // MARK: key
+
+    func setKey(_ k: String) {
+        var s = state
+        s.key = k
+        s.keySource = "user"
+        s.keyLocked = true
+        commit(s)
+    }
+    func setKeyLocked(_ on: Bool) {
+        var s = state
+        s.keyLocked = on
+        if on, s.keySource != "user" { s.keySource = "user" }
+        commit(s)
+    }
+    func resetKey() {
+        var s = state
+        s.key = analyzedKey ?? s.key
+        s.keySource = "analyzed"
+        s.keyLocked = false
+        commit(s)
+    }
+
+    // MARK: cues
+
+    private func snapped(_ t: Double) -> Double { nearestBeat(t)?.t ?? t }
+
+    func addMemoryCue() {
+        var s = state
+        let t = snapped(playhead)
+        s.cues.append(CoreCue(kind: "memory", startMs: t * 1000, name: nil, color: nil))
+        s.cues.sort(by: GridEditorModel.cueOrder)
+        commit(s)
+    }
+
+    func setLoadCue() {
+        var s = state
+        s.cues.removeAll { $0.kind == "load" }
+        s.cues.append(CoreCue(kind: "load", startMs: snapped(playhead) * 1000))
+        s.cues.sort(by: GridEditorModel.cueOrder)
+        commit(s)
+    }
+
+    func setHotCue(_ slot: Int) {
+        var s = state
+        s.cues.removeAll { $0.kind == "hot" && $0.slot == slot }
+        s.cues.append(CoreCue(kind: "hot", slot: slot, startMs: snapped(playhead) * 1000, color: GridEditorModel.slotColor(slot)))
+        s.cues.sort(by: GridEditorModel.cueOrder)
+        commit(s)
+    }
+
+    func deleteCue(_ c: CoreCue) {
+        var s = state
+        s.cues.removeAll { $0 == c }
+        commit(s)
+    }
+
+    func renameCue(_ c: CoreCue, _ name: String) {
+        var s = state
+        guard let i = s.cues.firstIndex(of: c) else { return }
+        s.cues[i].name = name.isEmpty ? nil : name
+        commit(s)
+    }
+
+    /// Move a cue to `t` (snapped to the nearest beat): a moved auto cue becomes the user's.
+    func moveCue(_ c: CoreCue, to t: Double) {
+        var s = state
+        guard let i = s.cues.firstIndex(of: c) else { return }
+        let st = snapped(t)
+        let len = s.cues[i].endMs.map { $0 - s.cues[i].startMs }
+        s.cues[i].startMs = st * 1000
+        if let len { s.cues[i].endMs = st * 1000 + len }
+        s.cues[i].source = "user"
+        s.cues.sort(by: GridEditorModel.cueOrder)
+        commit(s)
+    }
+
+    func acceptCue(_ c: CoreCue) {
+        var s = state
+        guard let i = s.cues.firstIndex(of: c) else { return }
+        s.cues[i].source = "user"
+        commit(s)
+    }
+
+    func acceptAllAuto() {
+        var s = state
+        for i in s.cues.indices where s.cues[i].source == "analyzed" { s.cues[i].source = "user" }
+        commit(s)
+    }
+
+    func clearAuto() {
+        var s = state
+        s.cues.removeAll { $0.source == "analyzed" }
+        commit(s)
+    }
+
+    /// Place auto cues again (sections + cues, on the current grid). The user's cues are never touched.
+    func regenerate() { runAnalysis(kinds: ["structure"], label: GES.placing) }
+
+    /// Analyse what's missing (grid, waveform, sections + auto cues), e.g. a track that was just added.
+    func analyse() {
+        var kinds = ["structure"]
+        if state.grid == nil { kinds.insert("beatgrid", at: 0) }
+        if detail == nil { kinds.append("waveform") }
+        if state.key == nil { kinds.append("key") }
+        runAnalysis(kinds: kinds, label: GES.analysing)
+    }
+
+    private func runAnalysis(kinds: [String], label: String) {
+        guard busy == nil else { return }
+        busy = label
+        let before = state
+        let core = core
+        let id = trackID
+        Task.detached {
+            let r = Result { try core.call("analysis.run_now", ["id": CoreJSON.int(id), "kinds": CoreJSON.array(kinds.map { .string($0) })], as: CoreJSON.self) }
+            await MainActor.run {
+                self.busy = nil
+                if case .failure(let e) = r { self.error = "\(e)" }
+                self.detail = nil
+                self.load()
+                if self.state != before { self.recorded(before) }
+                self.audition.updateBeats(self.beats, metronome: self.metronome)
+            }
+        }
+    }
+
+    nonisolated static func slotColor(_ slot: Int) -> String {
+        ["#28E214", "#A48BFF", "#FFD200", "#E62828", "#FF8C00", "#305AFF", "#E62828", "#10B1B0"][max(0, min(slot, 7))]
+    }
+
+    // MARK: audition
+
+    func togglePlay() {
+        if audition.playing {
+            playhead = audition.position
+            audition.stop()
+        } else if let path {
+            audition.play(path: path, from: playhead, beats: beats, metronome: metronome)
+        }
+    }
+
+    func setMetronome(_ on: Bool) {
+        metronome = on
+        audition.updateBeats(beats, metronome: on)
+    }
+
+    func seek(_ t: Double) {
+        playhead = min(max(0, t), max(duration, 0))
+        if audition.playing, let path { audition.play(path: path, from: playhead, beats: beats, metronome: metronome) }
+    }
+
+    /// Keep the playhead in view while playing.
+    func tick() {
+        guard audition.playing else { return }
+        playhead = audition.position
+        if playhead > viewStart + span * 0.8 || playhead < viewStart { viewStart = max(0, playhead - span * 0.25) }
+    }
+
+    func zoom(_ factor: Double) {
+        let c = viewStart + span / 2
+        span = min(max(span * factor, 1.5), 64)
+        viewStart = max(0, c - span / 2)
+    }
+
+    func close() { audition.stop() }
+}
+
+extension Notification.Name {
+    /// A grid / key / cue edit was saved for `userInfo["uid"]` (decks and lists may reload it).
+    static let summitGridEdited = Notification.Name("summit.gridEdited")
+}

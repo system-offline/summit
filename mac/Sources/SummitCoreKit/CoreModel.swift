@@ -124,6 +124,8 @@ public final class CoreModel {
     public private(set) var phase: Phase = .off
     public let paths: CorePaths?
     public private(set) var backend: CoreBackend?
+    /// Native services agent: the built-in phone sync / device sync (NativeServices.swift).
+    public private(set) var services: NativeServices?
     public var core: SummitCore? { backend?.core }
 
     public private(set) var status: CoreStatus?
@@ -170,7 +172,12 @@ public final class CoreModel {
             let core = try await Task.detached(priority: .userInitiated) { try SummitCore(path: paths.db.path) }.value
             let backend = CoreBackend(core: core, helper: api.helperOnly)
             self.backend = backend
-            api.install(local: backend)
+            // --- Native services agent: phone sync / device sync in-process, in front of CoreBackend.
+            let services = NativeServices(core: core, next: backend)
+            self.services = services
+            api.install(local: services.routes)
+            Task { await services.startIfOn() }
+            // --- end Native services agent
             phase = .ready
         } catch {
             phase = .failed("\(error)")

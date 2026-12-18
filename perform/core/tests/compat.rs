@@ -152,6 +152,16 @@ fn likes_plays_cues_info_genres() {
     assert_eq!(p["bpm"], 124.5);
     assert_eq!(p["exists"], false);
     assert_eq!(p["hotcues"][1], 10.0);
+    // Memory cues: replaced only when sent, sorted, deduplicated, user source; hot cues untouched.
+    let hot = json!([null, 10.0, null, null, null, null, null, null]);
+    let c = call(&core, "app.cues.put", json!({"id": "t0", "cue_point": 1.5, "hotcues": hot, "memory": [40.0, 12.5, 12.51]}));
+    assert_eq!(c["memory"], json!([12.5, 40.0]));
+    assert_eq!(c["hotcues"][1], 10.0);
+    let c = call(&core, "app.cues.put", json!({"id": "t0", "cue_point": 1.5, "hotcues": hot}));
+    assert_eq!(c["memory"], json!([12.5, 40.0]), "kept when not sent");
+    assert_eq!(call(&core, "app.perform_track", json!({"id": "t0"}))["memory"], json!([12.5, 40.0]));
+    let c = call(&core, "app.cues.put", json!({"id": "t0", "cue_point": 1.5, "hotcues": hot, "memory": [40.0]}));
+    assert_eq!(c["memory"], json!([40.0]));
     let i = call(&core, "app.track_info", json!({"id": "t0"}));
     assert_eq!(i["track"]["file"], "/lib/Artist/Album/00 Song.mp3");
     assert_eq!(i["loudness"]["median"], -10.0);
@@ -162,8 +172,9 @@ fn likes_plays_cues_info_genres() {
     assert_eq!(call(&core, "app.library", json!({}))["families"]["clap"][0]["label"], "Warm");
     assert_eq!(call(&core, "app.search", json!({"q": "song 3"})), json!(["t3"]));
     let q = call(&core, "analysis.queue_missing", json!({}));
-    // 6 tracks × (beatgrid, key, waveform) + loudness for the 4 without an imported measurement.
-    assert_eq!(q["queued"], 6 * 3 + 4);
+    // 6 tracks × (beatgrid, key, waveform, structure = sections + auto cues) + loudness for the 4 without an
+    // imported measurement.
+    assert_eq!(q["queued"], 6 * 4 + 4);
     call(&core, "settings.set", json!({"key": "k", "value": {"a": 1}}));
     assert_eq!(call(&core, "settings.get", json!({"key": "k"})), json!({"a": 1}));
 }

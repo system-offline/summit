@@ -117,6 +117,8 @@ pub struct Inner {
     pub text: RwLock<Option<Arc<dyn vectors::TextEncoder>>>,
     /// The Music app's playlists ([(folder path + name, [file path])]), handed over by the app (ITLibrary).
     pub music: RwLock<Vec<(Vec<String>, Vec<String>)>>,
+    /// The Music app read's status as the app reported it: {"error", "playlists", "tracks"}; null = not read yet.
+    pub music_status: RwLock<Value>,
     pub sync: devsync::Sync,
     pub mac_name: String,
 }
@@ -140,6 +142,7 @@ impl Server {
                 spaces: Default::default(),
                 text: RwLock::new(None),
                 music: RwLock::new(vec![]),
+                music_status: RwLock::new(Value::Null),
                 sync,
                 mac_name: sys::computer_name(),
             }),
@@ -229,6 +232,10 @@ impl Server {
 
     fn awake_state(&self) -> Value {
         let active = self.running.lock().unwrap().as_ref().is_some_and(|r| r.awake.is_some());
+        self.awake_state_locked(active)
+    }
+
+    fn awake_state_locked(&self, active: bool) -> Value {
         json!({"keep_awake": self.keep_awake_setting(), "active": active})
     }
 
@@ -239,7 +246,13 @@ impl Server {
         s["running"] = json!(g.is_some());
         s["name"] = json!(self.inner.mac_name);
         s["addresses"] = json!(addresses());
-        s["port"] = json!(g.as_ref().and_then(|r| r.lan).map(|a| a.port()));
+        let cfg_port = self.inner.cfg.read().unwrap().lan_port;
+        s["port"] = json!(g.as_ref().and_then(|r| r.lan).map(|a| a.port()).or(cfg_port).unwrap_or(lan::PORT));
+        s["apk"] = match http::apk_info(&self.inner.cfg.read().unwrap().apk_dirs) {
+            Some(a) => json!({"versionCode": a.code, "versionName": a.name, "bytes": a.bytes, "built": a.built, "profile": a.dm.is_some()}),
+            None => Value::Null,
+        };
+        s["keep_awake"] = self.awake_state_locked(g.as_ref().is_some_and(|r| r.awake.is_some()));
         s["local_port"] = json!(g.as_ref().and_then(|r| r.local).map(|a| a.port()));
         s["bonjour"] = json!(g.as_ref().is_some_and(|r| r._advert.is_some()));
         s["errors"] = json!(g.as_ref().map(|r| r.errors.clone()).unwrap_or_default());
@@ -309,8 +322,11 @@ impl Server {
             "phone.music_playlists" => {
                 let lists = p.get("playlists").and_then(Value::as_array).cloned().unwrap_or_default();
                 let n = http::set_music_playlists(inner, &lists)?;
-                json!({"playlists": n})
+                let st = json!({"error": p["error"], "playlists": n, "tracks": p["tracks"].as_u64().unwrap_or(0)});
+                *inner.music_status.write().unwrap() = st.clone();
+                st
             }
+            "phone.ext_playlists" => http::ext_playlists(inner)?,
             "phone.neighbors" | "phone.suggest" | "phone.discover" | "phone.search" => http::similar(inner, &method[6..], p)?,
             m if m.starts_with("sync.") => devsync::call(inner, &m[5..], p)?,
             _ => return Err(ApiError::new(404, format!("unknown method {method}"))),

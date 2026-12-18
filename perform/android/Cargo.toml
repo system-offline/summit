@@ -15,5 +15,6 @@ keylock = ["perform_engine/keylock"]
 [dependencies]
 perform_engine = { path = "../engine", default-features = false }
 jni = "0.22"
+serde_json = "1"
 # cpal's AAudio host needs the JavaVM + a Context registered (see ensure_android_context in lib.rs)
 ndk-context = "0.1"

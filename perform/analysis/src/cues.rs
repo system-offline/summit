@@ -2,9 +2,13 @@
 //! (`sections`, shared with the lighting auto-scripter).
 //!
 //! - **load cue** (the CUE point a deck parks on): the first downbeat where the music starts;
-//! - **hot cues** A–E: A *Mix in* (= the load cue), B *Drop 1*, C *Break* (the first breakdown after
-//!   drop 1), D *Drop 2* (the first drop after that break), E *Mix out* (where the outro starts). A role
-//!   the track doesn't have leaves its slot empty, so a slot means the same thing on every track;
+//! - **hot cues** A–G, laid out like the hot cues the user already set in rekordbox (measured on 600 of
+//!   their tracks, `examples/cue_eval.rs`): A *Mix in* (= the load cue), B *Lead-in*, the phrase before
+//!   the build (where the user's B usually is: the section start before C), C *Build* (8 bars before the drop —
+//!   the user's C is there in most tracks), D *Drop 1* (the first drop at least 16 bars in), E *Mix out*
+//!   (where the outro starts), F *Break* (the first breakdown after drop 1), G *Drop 2* (the first drop
+//!   after that break). A role the track doesn't have leaves its slot empty, so a slot means the same
+//!   thing on every track;
 //! - **memory cues** at every section start (*Build*, *Drop*, *Break*, *Outro* …);
 //! - **memory loops**: an 8- or 16-bar intro loop from *Mix in* and outro loop from *Mix out*.
 //!
@@ -20,6 +24,7 @@ use crate::sections::{Analysis, SectionKind};
 
 /// Bump when placements change (re-queues the "structure" analyzer).
 pub const CUES_VERSION: u32 = 1;
+
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,6 +49,9 @@ impl CueKind {
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     MixIn,
+    /// B: the phrase before the build.
+    Phrase,
+    Build,
     Drop1,
     Break,
     Drop2,
@@ -101,6 +109,7 @@ pub const ORANGE: &str = "#FF8C00";
 pub const YELLOW: &str = "#FFD200";
 pub const TEAL: &str = "#10B1B0";
 pub const GREY: &str = "#9A9A9A";
+pub const PURPLE: &str = "#A48BFF";
 
 pub fn section_color(k: SectionKind) -> &'static str {
     match k {
@@ -239,13 +248,25 @@ pub fn plan(grid: &BeatGrid, duration: f64, a: &Analysis, opts: &CueOptions) -> 
 
     out.push(cue(CueKind::Load, None, mix_in, None, "Mix in", GREEN, Role::MixIn));
 
-    let mut drop1 = first_of(SectionKind::Drop, Some(mix_in));
+    // Drop 1: the first drop at least 16 bars in (an early "drop" is usually a loud intro)
+    let mut drop1 = first_of(SectionKind::Drop, Some(mix_in + 15)).or_else(|| first_of(SectionKind::Drop, Some(mix_in)));
     let mut drop1_name = "Drop 1";
     if drop1.is_none() {
         // no drop: the first loud section after the intro is where the track is "in"
         drop1 = secs.iter().find(|s| s.1 > mix_in && s.0 != SectionKind::Intro && s.0 != SectionKind::Outro && s.2 >= 0.6).map(|s| s.1);
         drop1_name = "Main";
     }
+    // C: the build, 8 bars before the drop
+    let build = drop1.filter(|&d| d >= mix_in + 12).map(|d| d - 8);
+    // B: the section start before the build (else 16 bars in, else 16 bars before the drop)
+    let pre = build.and_then(|c| {
+        secs.iter()
+            .filter(|s| s.1 > mix_in && s.1 + 2 <= c)
+            .map(|s| s.1)
+            .last()
+            .or_else(|| (mix_in + 16 + 2 <= c).then_some(mix_in + 16))
+            .or_else(|| (c >= mix_in + 10).then_some(c - 8))
+    });
     let brk = drop1.and_then(|d| first_of(SectionKind::Break, Some(d)));
     let drop2 = match (drop1, brk) {
         (_, Some(b)) => first_of(SectionKind::Drop, Some(b)),
@@ -257,24 +278,27 @@ pub fn plan(grid: &BeatGrid, duration: f64, a: &Analysis, opts: &CueOptions) -> 
         // no outro found: 32 bars before the end, on the phrase grid
         mix_out = Some(bars.snap_bar(bars.time(last_bar.saturating_sub(32))));
     }
-    // keep hot cues in order and at least 4 bars apart (a later one that clashes is dropped)
+    // a hot cue within 4 bars of one already placed is dropped
     if opts.hot_cues {
-        let mut prev = mix_in;
+        let mut placed: Vec<usize> = vec![];
         let hot = [
             (0u8, Some(mix_in), "Mix in", GREEN, Role::MixIn),
-            (1, drop1, drop1_name, RED, Role::Drop1),
-            (2, brk, "Break", BLUE, Role::Break),
-            (3, drop2, "Drop 2", RED, Role::Drop2),
+            (3, drop1, drop1_name, RED, Role::Drop1),
+            (2, build, "Build", YELLOW, Role::Build),
+            (1, pre, "Lead-in", PURPLE, Role::Phrase),
             (4, mix_out, "Mix out", ORANGE, Role::MixOut),
+            (5, brk, "Break", BLUE, Role::Break),
+            (6, drop2, "Drop 2", RED, Role::Drop2),
         ];
         for (slot, bar, name, color, role) in hot {
             let Some(b) = bar else { continue };
-            if slot > 0 && b < prev + 4 {
+            if placed.iter().any(|&p| p.abs_diff(b) < 4) {
                 continue;
             }
             out.push(cue(CueKind::Hot, Some(slot), b, None, name, color, role));
-            prev = b;
+            placed.push(b);
         }
+        out.sort_by_key(|c| (c.kind != CueKind::Load, c.slot));
     }
     if opts.section_memory_cues {
         let mut last: Option<usize> = None;
@@ -370,7 +394,9 @@ mod tests {
         // the intro has hats from bar 0: the music starts at the first downbeat
         assert!((load.start - offset).abs() < 1e-6, "load {}", load.start);
         assert_eq!(at(0), Some(0));
-        assert_eq!(at(1), Some(40), "drop 1: {cues:#?}");
+        assert_eq!(at(3), Some(40), "drop 1: {cues:#?}");
+        assert_eq!(at(2), Some(32), "build: {cues:#?}");
+        assert_eq!(at(1), Some(16), "pre-build phrase: {cues:#?}");
         // every cue is on a downbeat of the grid
         let downs: Vec<f64> = g.beats(dur).iter().filter(|b| b.in_bar == 1).map(|b| b.time).collect();
         for c in &cues {
@@ -387,7 +413,7 @@ mod tests {
         // intro loop: 16 bars (the intro is 16 bars long)
         let il = cues.iter().find(|c| c.role == Role::IntroLoop).unwrap();
         assert!(((il.end.unwrap() - il.start) / bar - 16.0).abs() < 1e-6, "{il:?}");
-        // mix out at the outro (bar 56) with an 8-bar loop
+        // mix out at the outro (bar 56)
         if let Some(mo) = at(4) {
             assert!((mo - 56).abs() <= 1, "mix out at {mo}");
         }
@@ -413,16 +439,16 @@ mod tests {
         let planned = plan(&g, dur, &a, &CueOptions::default());
         let user = vec![
             ExistingCue { kind: CueKind::Load, slot: None, start: 3.0, end: None },
-            // the user's hot cue B somewhere else: auto "Drop 1" moves to a free slot
-            ExistingCue { kind: CueKind::Hot, slot: Some(1), start: 10.0, end: None },
+            // the user's hot cue D somewhere else: auto "Drop 1" moves to a free slot
+            ExistingCue { kind: CueKind::Hot, slot: Some(3), start: 10.0, end: None },
             // the user's own cue right at the break of bar 32: auto skips it
             ExistingCue { kind: CueKind::Memory, slot: None, start: offset + 32.0 * bar + 0.01, end: None },
         ];
         let m = merge(planned.clone(), &user);
         assert!(m.iter().all(|c| c.kind != CueKind::Load), "a second load cue");
         let d1 = m.iter().find(|c| c.role == Role::Drop1).unwrap();
-        assert_eq!(d1.slot, Some(5), "drop 1 moved to F");
-        assert!(m.iter().filter(|c| c.kind == CueKind::Hot).all(|c| c.slot != Some(1)));
+        assert!(d1.slot.unwrap() >= 5, "drop 1 moved to a free slot from F: {:?}", d1.slot);
+        assert!(m.iter().filter(|c| c.kind == CueKind::Hot).all(|c| c.slot != Some(3)));
         assert!(!m.iter().any(|c| c.kind == CueKind::Memory && c.end.is_none() && (c.start - (offset + 32.0 * bar)).abs() < 0.25));
         // all slots full: hot cues that can't move are dropped, not forced
         let full: Vec<ExistingCue> = (0..8).map(|s| ExistingCue { kind: CueKind::Hot, slot: Some(s), start: 100.0 + s as f64, end: None }).collect();

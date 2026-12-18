@@ -147,7 +147,7 @@ Note: the current (uncommitted) Python `db.py` drops the tagging tables on its n
 copy imported here still had them, so they came across; deleting them from the new database is one statement
 if the user confirms tagging is gone for good.
 
-### Embeddings and the map (Python ML worker)
+### Embeddings and the map (perform/ml, in-process; see perform/ml/ML.md)
 
 `embeddings (track, kind, model, dim, vec)` (clap, effnet, rhythm, …), `embedding_windows` (per-window CLAP
 vectors with offsets), `map_spaces` (clap/effnet/combined: which kinds, UMAP params), `map_points` (2D `x,y`
@@ -155,8 +155,8 @@ and 3D `x3,y3,z3`, cluster, family, per space), `map_regions` (cluster/family na
 `similarity_judgments` (odd-one-out answers), `external_meta` (cached Discogs / Last.fm / MusicBrainz lookups,
 rhythm features, the rekordbox collection attributes, as JSON).
 
-The worker opens the database with any SQLite client (WAL allows it alongside the app) and writes these tables
-only.
+`summit_ml` (analyzer `embed` on the job queue) writes `embeddings` (clap, effnet), `embedding_windows` and
+`map_points` for new tracks (placed next to their neighbours; existing points never move). No Python worker.
 
 ### Lighting
 
@@ -342,8 +342,8 @@ Release build, M-series Mac:
   when the user turns it on). UI: Settings › Library database.
 - Database path: `~/summit/data/summit-core.db` for the real app only; tests and test servers must pass
   `SUMMIT_CORE_DB` (see `CorePaths.resolve`). `SUMMIT_CORE=0` runs the app the old way.
-- Still on the Python helper: CLAP text search, Discover / similar, the map layout of new tracks (tracks without a
-  point sit at the map's centre in no region until then), device / phone sync, rekordbox (rbguard), loudness jobs.
+- Native now (perform/ml, `ml.*` methods, `NativeSoundServices`): CLAP text search, Discover / similar / suggest,
+  embeddings of new tracks and their map placement. Still on the Python helper: device / phone sync, rekordbox (rbguard), loudness jobs.
 - Seams for going Python-free (SummitKit `SoundServices.swift`): `SoundServices` (vibe search, similar, suggest,
   Discover; by uid; today `PythonSoundServices`, set `CoreBackend.sound` to the native one) and
   `DeviceSyncService` (today `HelperBridge`; the core-served phone sync replaces it). Map layout of new tracks

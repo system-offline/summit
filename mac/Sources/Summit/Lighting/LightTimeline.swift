@@ -24,7 +24,19 @@ struct LightShowDoc: Decodable, Sendable {
         var energy: Double?
         var why: String?
     }
-    struct Effect: Decodable, Sendable { var type: String; var colors: [RGB]? }
+    struct Effect: Decodable, Sendable {
+        var type: String
+        var colors: [RGB]?
+        /// `{"type":"build",…}`: the Build look (LightBuild.swift).
+        var build: Lighting.BuildParams?
+        private enum K: String, CodingKey { case type, colors }
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: K.self)
+            type = try c.decode(String.self, forKey: .type)
+            colors = try? c.decodeIfPresent([RGB].self, forKey: .colors)
+            build = type == "build" ? (try? Lighting.BuildParams(from: d)) ?? Lighting.BuildParams() : nil
+        }
+    }
     struct Cue: Decodable, Sendable {
         var start: Double
         var end: Double
@@ -52,6 +64,27 @@ struct LightShowDoc: Decodable, Sendable {
         return x / 1000
     }
 
+    /// Track seconds → show time unit (inverse of `seconds`).
+    func units(_ sec: Double) -> Double {
+        if timebase == "beats" {
+            let bpm = (meta.bpm ?? 0) > 0 ? meta.bpm! : 120
+            return (sec - (meta.beat_offset_ms ?? 0) / 1000) * bpm / 60
+        }
+        return sec * 1000
+    }
+
+    /// One bar in show units (4 beats; ms shows use the meta BPM, else 120).
+    var bar: Double {
+        let bpm = (meta.bpm ?? 0) > 0 ? meta.bpm! : 120
+        return timebase == "beats" ? 4 : 4 * 60_000 / bpm
+    }
+
+    /// Show units snapped to the bar grid.
+    func snap(_ u: Double) -> Double {
+        let o = timebase == "beats" ? 0 : (meta.beat_offset_ms ?? 0)
+        return ((u - o) / bar).rounded() * bar + o
+    }
+
     var duration: Double {
         if let d = meta.duration_ms, d > 0 { return d / 1000 }
         let ends = (sections ?? []).map { seconds($0.end) } + (tracks ?? []).flatMap { $0.cues.map { seconds($0.end) } }
@@ -68,6 +101,7 @@ struct LightTimeline: View {
     @State private var loadedKey = ""
     @State private var picked: Int?
     @State private var hoverX: CGFloat?
+    @State private var drag: DragState?
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
@@ -89,6 +123,17 @@ struct LightTimeline: View {
             }
         }
         .task(id: "\(m.selectedID ?? "")#\(m.showsRevision)") { await load() }
+        .overlay(alignment: .topTrailing) {
+            // Snapshots can't capture popovers: the build inspector is drawn above the timeline instead.
+            if LightModel.isSnapshot, let id = m.selectedID, let doc, let seg = doc.builds.first(where: { $0.start == m.pickedBuild }) {
+                LightBuildInspector(id: id, seg: seg, doc: doc)
+                    .fixedSize()
+                    .background(Tokens.panel)
+                    .overlay(Rectangle().strokeBorder(Tokens.line, lineWidth: 1))
+                    .frame(height: 0, alignment: .bottom)   // grows upward from the timeline's top edge
+                    .padding(.trailing, Tokens.s4)
+            }
+        }
     }
 
     /// Why the selected track has no show: its SoundSwitch import error, how its script was matched, or what to do.
@@ -148,18 +193,24 @@ struct LightTimeline: View {
         .frame(height: 30)
     }
 
-    private struct LaneSpec { var label: String; var group: String? }
+    private struct LaneSpec { var label: String; var group: String?; var builds = false }
+
+    /// A drag on the Sections / Builds lanes: draw a new build, move one, or drag its edges.
+    private enum DragMode { case create, move(LightBuildSeg), resizeStart(LightBuildSeg), resizeEnd(LightBuildSeg), tap }
+    private struct DragState { var mode: DragMode; var x0: CGFloat; var x: CGFloat }
 
     @ViewBuilder private func lanes(_ doc: LightShowDoc, id: String) -> some View {
         let groups = (doc.tracks ?? []).map(\.group)
-        let specs = [LaneSpec(label: L("light.tl.sections", en: "Sections", ja: "セクション"), group: nil)]
+        let specs = [LaneSpec(label: L("light.tl.sections", en: "Sections", ja: "セクション"), group: nil),
+                     LaneSpec(label: L("light.tl.builds", en: "Builds", ja: "ビルド"), group: nil, builds: true)]
             + ["wedges", "bars", "all"].filter(groups.contains).map { LaneSpec(label: laneName($0), group: $0) }
             + groups.filter { !["wedges", "bars", "all"].contains($0) }.uniqued().prefix(3).map { LaneSpec(label: $0, group: $0) }
         let dur = doc.duration
+        let builds = doc.builds
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(specs.indices, id: \.self) { i in
-                    Text(specs[i].label).font(Typo.label(9)).foregroundStyle(Tokens.faint).lineLimit(1)
+                    Text(specs[i].label).font(Typo.label(9)).foregroundStyle(specs[i].builds ? LightBuildLook.color.opacity(0.8) : Tokens.faint).lineLimit(1)
                         .frame(maxHeight: .infinity, alignment: .center)
                 }
             }
@@ -167,19 +218,29 @@ struct LightTimeline: View {
             GeometryReader { g in
                 let w = g.size.width, h = g.size.height
                 let laneH = (h - CGFloat(specs.count - 1) * 2) / CGFloat(specs.count)
+                let buildsY = laneH + 2
+                let picked = builds.first { $0.start == m.pickedBuild }
                 ZStack(alignment: .topLeading) {
                     Canvas { ctx, size in
                         for (i, s) in specs.enumerated() {
                             let y = CGFloat(i) * (laneH + 2)
-                            if let grp = s.group {
+                            if s.builds {
+                                drawBuilds(ctx, doc: doc, builds: builds, y: y, h: laneH, w: w, dur: dur)
+                            } else if let grp = s.group {
                                 drawLane(ctx, doc: doc, group: grp, y: y, h: laneH, w: w, dur: dur)
                             } else {
                                 drawSections(ctx, doc: doc, y: y, h: laneH, w: w, dur: dur)
                             }
                         }
-                        if let p = picked, let sec = doc.sections?[safe: p] {
+                        if let p = self.picked, let sec = doc.sections?[safe: p] {
                             let x0 = CGFloat(doc.seconds(sec.start) / dur) * w, x1 = CGFloat(doc.seconds(sec.end) / dur) * w
                             ctx.stroke(Path(CGRect(x: x0, y: 0.5, width: max(1, x1 - x0), height: size.height - 1)), with: .color(Tokens.hi), lineWidth: 1)
+                        }
+                        if let r = draft(doc, w: w, dur: dur) {
+                            let x0 = xOf(r.0, doc, w, dur), x1 = xOf(r.1, doc, w, dur)
+                            let rect = CGRect(x: x0, y: 0, width: max(2, x1 - x0), height: size.height)
+                            ctx.fill(Path(rect), with: .color(LightBuildLook.color.opacity(0.14)))
+                            ctx.stroke(Path(rect.insetBy(dx: 0.5, dy: 0.5)), with: .color(LightBuildLook.color), lineWidth: 1)
                         }
                     }
                     if let x = hoverX {
@@ -194,20 +255,153 @@ struct LightTimeline: View {
                         }
                         .allowsHitTesting(false)
                     }
+                    if let seg = picked, !LightModel.isSnapshot {
+                        // Anchor for the inspector popover (layout position, so the popover points at the segment).
+                        let x0 = xOf(seg.start, doc, w, dur), x1 = xOf(seg.end, doc, w, dur)
+                        Color.clear.frame(width: max(2, x1 - x0), height: laneH)
+                            .padding(.leading, max(0, x0)).padding(.top, buildsY)
+                            .allowsHitTesting(false)
+                            .popover(isPresented: Binding(get: { m.pickedBuild == seg.start }, set: { if !$0 { m.pickedBuild = nil } }),
+                                     arrowEdge: .top) {
+                                LightBuildInspector(id: id, seg: seg, doc: doc)
+                            }
+                    }
                 }
                 .contentShape(Rectangle())
                 .onContinuousHover { ph in
                     if case .active(let p) = ph { hoverX = p.x } else { hoverX = nil }
                 }
-                .gesture(SpatialTapGesture().onEnded { e in
-                    let t = Double(e.location.x / max(1, w)) * dur
-                    picked = doc.sections?.firstIndex { doc.seconds($0.start) <= t && t < doc.seconds($0.end) }
-                    if let d = deck { PerformModel.shared.send(.seek(deck: d, seconds: max(0, t))) }
-                })
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { e in
+                        if drag == nil {
+                            drag = DragState(mode: mode(at: e.startLocation, doc: doc, builds: builds, laneH: laneH, w: w, dur: dur),
+                                             x0: e.startLocation.x, x: e.location.x)
+                        } else {
+                            drag?.x = e.location.x
+                        }
+                    }
+                    .onEnded { e in
+                        let st = drag
+                        drag = nil
+                        guard let st else { return }
+                        if abs(e.location.x - e.startLocation.x) < 3 {
+                            tap(e.location, doc: doc, builds: builds, laneH: laneH, w: w, dur: dur)
+                            return
+                        }
+                        drag = st
+                        let r = draft(doc, w: w, dur: dur)
+                        drag = nil
+                        guard let r else { return }
+                        switch st.mode {
+                        case .create: m.addBuild(id, start: r.0, end: r.1)
+                        case .move(let s), .resizeStart(let s): m.moveBuild(id, s, start: r.0, end: r.1)
+                        case .resizeEnd(let s): m.moveBuild(id, s, start: r.0, end: r.1)
+                        case .tap: break
+                        }
+                    })
+                .contextMenu {
+                    let u = hoverX.map { doc.units(Double($0 / max(1, w)) * dur) }
+                    if let u, let seg = builds.first(where: { $0.start <= u && u < $0.end }) {
+                        Button(L("light.build.edit", en: "Edit Build…", ja: "ビルドを編集…")) { m.pickedBuild = seg.start }
+                        Button(L("light.build.del", en: "Delete Build", ja: "ビルドを削除")) { m.deleteBuild(id, seg) }
+                    } else if let u {
+                        Button(L("light.build.addHere", en: "Add Build Here", ja: "ここにビルドを追加")) {
+                            let r = buildHere(u, doc: doc)
+                            m.addBuild(id, start: r.0, end: r.1)
+                        }
+                    }
+                }
             }
         }
         .padding(.horizontal, Tokens.s4).padding(.vertical, 4)
         .frame(maxHeight: .infinity)
+    }
+
+    private func xOf(_ u: Double, _ doc: LightShowDoc, _ w: CGFloat, _ dur: Double) -> CGFloat { CGFloat(doc.seconds(u) / dur) * w }
+    private func uOf(_ x: CGFloat, _ doc: LightShowDoc, _ w: CGFloat, _ dur: Double) -> Double { doc.units(Double(x / max(1, w)) * dur) }
+
+    /// What a press at `p` will do: on a build (Builds lane): move or resize; on the Sections / Builds lanes: draw a
+    /// new build; elsewhere: a click (seek).
+    private func mode(at p: CGPoint, doc: LightShowDoc, builds: [LightBuildSeg], laneH: CGFloat, w: CGFloat, dur: Double) -> DragMode {
+        let lane = Int(p.y / (laneH + 2))
+        guard lane <= 1 else { return .tap }
+        if lane == 1 {
+            for s in builds {
+                let x0 = xOf(s.start, doc, w, dur), x1 = xOf(s.end, doc, w, dur)
+                guard p.x >= x0 - 4, p.x <= x1 + 4 else { continue }
+                if p.x - x0 < 6 { return .resizeStart(s) }
+                if x1 - p.x < 6 { return .resizeEnd(s) }
+                return .move(s)
+            }
+        }
+        return .create
+    }
+
+    /// The span the current drag would produce (show units, bar-snapped). For a resize/move it is the whole cue
+    /// (hit included); for a new build it is [start, drop) (the engine adds the hit after).
+    private func draft(_ doc: LightShowDoc, w: CGFloat, dur: Double) -> (Double, Double)? {
+        guard let d = drag, abs(d.x - d.x0) >= 3 else { return nil }
+        let bar = doc.bar
+        switch d.mode {
+        case .tap: return nil
+        case .create:
+            let a = doc.snap(uOf(min(d.x0, d.x), doc, w, dur)), b = doc.snap(uOf(max(d.x0, d.x), doc, w, dur))
+            return (a, max(b, a + bar))
+        case .move(let s):
+            let delta = ((uOf(d.x, doc, w, dur) - uOf(d.x0, doc, w, dur)) / bar).rounded() * bar
+            return (s.start + delta, s.end + delta)
+        case .resizeStart(let s):
+            return (min(doc.snap(uOf(d.x, doc, w, dur)), s.end - s.hit(doc) - bar), s.end)
+        case .resizeEnd(let s):
+            let drop = max(doc.snap(uOf(d.x, doc, w, dur)), s.start + bar)
+            return (s.start, drop + s.hit(doc))
+        }
+    }
+
+    private func tap(_ p: CGPoint, doc: LightShowDoc, builds: [LightBuildSeg], laneH: CGFloat, w: CGFloat, dur: Double) {
+        let t = Double(p.x / max(1, w)) * dur
+        if Int(p.y / (laneH + 2)) == 1, let s = builds.first(where: { xOf($0.start, doc, w, dur) - 4 <= p.x && p.x <= xOf($0.end, doc, w, dur) + 4 }) {
+            m.pickedBuild = s.start
+            return
+        }
+        m.pickedBuild = nil
+        picked = doc.sections?.firstIndex { doc.seconds($0.start) <= t && t < doc.seconds($0.end) }
+        if let d = deck { PerformModel.shared.send(.seek(deck: d, seconds: max(0, t))) }
+    }
+
+    /// "Add Build Here": into the next section change (the whole section if it is a build, else its last 4 bars);
+    /// with no sections, 4 bars from the bar under the pointer.
+    private func buildHere(_ u: Double, doc: LightShowDoc) -> (Double, Double) {
+        if let s = doc.sections?.first(where: { $0.start <= u && u < $0.end }) {
+            if s.kind == "build" { return (s.start, s.end) }
+            return (max(s.start, s.end - 4 * doc.bar), s.end)
+        }
+        let a = doc.snap(u)
+        return (a, a + 4 * doc.bar)
+    }
+
+    /// Builds: a rising ramp to the drop, then the hit (white). The selected one is outlined.
+    private func drawBuilds(_ ctx: GraphicsContext, doc: LightShowDoc, builds: [LightBuildSeg], y: CGFloat, h: CGFloat, w: CGFloat, dur: Double) {
+        ctx.fill(Path(CGRect(x: 0, y: y, width: w, height: h)), with: .color(Color.black.opacity(0.35)))
+        if builds.isEmpty, w > 200 {
+            let t = ctx.resolve(Text(L("light.tl.buildsHint", en: "Drag here to add a build · right-click › Add Build Here",
+                                       ja: "ここをドラッグしてビルドを追加・右クリック › ここにビルドを追加"))
+                .font(Typo.label(9)).foregroundColor(Tokens.faint))
+            ctx.draw(t, at: CGPoint(x: 6, y: y + h / 2), anchor: .leading)
+        }
+        for s in builds {
+            let x0 = xOf(s.start, doc, w, dur), x1 = xOf(s.end, doc, w, dur), xd = xOf(s.end - s.hit(doc), doc, w, dur)
+            var ramp = Path()
+            ramp.move(to: CGPoint(x: x0, y: y + h))
+            ramp.addLine(to: CGPoint(x: xd, y: y + 1))
+            ramp.addLine(to: CGPoint(x: xd, y: y + h))
+            ramp.closeSubpath()
+            ctx.fill(ramp, with: .linearGradient(Gradient(colors: [LightBuildLook.color.opacity(0.25), LightBuildLook.color]),
+                                                 startPoint: CGPoint(x: x0, y: 0), endPoint: CGPoint(x: xd, y: 0)))
+            ctx.fill(Path(CGRect(x: xd, y: y, width: max(1.5, x1 - xd), height: h)), with: .color(.white.opacity(0.9)))
+            let box = CGRect(x: x0, y: y + 0.5, width: max(2, x1 - x0), height: h - 1)
+            ctx.stroke(Path(box), with: .color(s.start == m.pickedBuild ? Tokens.hi : LightBuildLook.color.opacity(0.5)), lineWidth: 1)
+        }
     }
 
     private func laneName(_ g: String) -> String {
@@ -236,7 +430,7 @@ struct LightTimeline: View {
     private func drawLane(_ ctx: GraphicsContext, doc: LightShowDoc, group: String, y: CGFloat, h: CGFloat, w: CGFloat, dur: Double) {
         ctx.fill(Path(CGRect(x: 0, y: y, width: w, height: h)), with: .color(Color.black.opacity(0.35)))
         for lane in doc.tracks ?? [] where lane.group == group {
-            for c in lane.cues {
+            for c in lane.cues where c.effect?.build == nil {   // builds: their own lane
                 let x0 = CGFloat(doc.seconds(c.start) / dur) * w, x1 = CGFloat(doc.seconds(c.end) / dur) * w
                 guard x1 > x0 else { continue }
                 let i = CGFloat(min(1, max(0, c.intensity ?? 1)))

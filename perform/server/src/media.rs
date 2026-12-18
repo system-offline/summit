@@ -309,13 +309,17 @@ impl Media {
         if out.exists() {
             return Some(out);
         }
-        let aid = t.artwork_id?;
         let l = self.lock(&format!("art:{}", t.uid));
         let _g = l.lock().unwrap();
         if out.exists() {
             return Some(out);
         }
-        let (bytes, _mime) = summit_core::scan::artwork_bytes(&self.db, aid).ok()??;
+        // The core's artwork row when the scanner has found it, else the file's own front cover (read only).
+        let from_core = t.artwork_id.and_then(|aid| summit_core::scan::artwork_bytes(&self.db, aid).ok().flatten());
+        let (bytes, _mime) = match from_core {
+            Some(b) => b,
+            None => summit_core::media::read_file(Path::new(&t.path), true).ok()?.picture?,
+        };
         let jpg = square_jpeg(&bytes, size)?;
         std::fs::create_dir_all(&dir).ok()?;
         let tmp = dir.join(format!(".{}_{size}.{}.tmp", t.uid, std::process::id()));

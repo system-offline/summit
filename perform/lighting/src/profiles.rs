@@ -81,6 +81,12 @@ fn builtin(id: &str, name: &str, kind: &str, beam: Option<f32>, modes: Vec<Profi
 
 /// The built-in generic profiles.
 pub fn builtins() -> Vec<FixtureProfile> {
+    let mut v = builtins_generic();
+    v.push(crate::pixels::venue::oppsk_profile()); // [pixels] the MAIN bars with their pixel modes
+    v
+}
+
+fn builtins_generic() -> Vec<FixtureProfile> {
     use ChannelKind::*;
     vec![
         builtin(

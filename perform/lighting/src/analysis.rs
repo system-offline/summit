@@ -48,104 +48,12 @@ pub fn analyze(req: &AnalysisRequest, progress: &dyn Fn(f32), cancel: &AtomicBoo
     Ok(a)
 }
 
-/// Decode a whole file to interleaved stereo f32 at its own rate (read-only), with progress by
-/// bytes read. Same symphonia setup as the engine.
+/// Decode a whole file to interleaved stereo f32 at its own rate (read-only), with progress.
+/// The engine's decoder (`summit_codec`), so the auto-scripter's beats sit where playback's do.
 pub fn decode_file(path: &Path, progress: &dyn Fn(f32), cancel: &AtomicBool) -> Result<(Vec<f32>, u32), String> {
-    use symphonia::core::codecs::audio::AudioDecoderOptions;
-    use symphonia::core::errors::Error as SymError;
-    use symphonia::core::formats::probe::Hint;
-    use symphonia::core::formats::{FormatOptions, TrackType};
-    use symphonia::core::io::MediaSourceStream;
-    use symphonia::core::meta::MetadataOptions;
-
-    let file = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
-    let size = file.metadata().map(|m| m.len()).unwrap_or(0).max(1);
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(&ext.to_ascii_lowercase());
-    }
-    let mut format = symphonia::default::get_probe()
-        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
-        .map_err(|e| format!("unsupported format: {e}"))?;
-    let track = format.default_track(TrackType::Audio).ok_or("no audio track")?;
-    let track_id = track.id;
-    let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("no audio codec parameters")?.clone();
-    let mut rate = params.sample_rate.unwrap_or(0);
-    let est_frames = track.num_frames.unwrap_or(0) as usize;
-    let mut decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(&params, &AudioDecoderOptions::default())
-        .map_err(|e| format!("unsupported codec: {e}"))?;
-    let mut out: Vec<f32> = Vec::with_capacity(est_frames * 2 + 4096);
-    let mut buf: Vec<f32> = Vec::new();
-    let mut errors = 0usize;
-    let mut packets = 0usize;
-    loop {
-        let packet = match format.next_packet() {
-            Ok(Some(p)) => p,
-            Ok(None) => break,
-            Err(SymError::ResetRequired) => break,
-            Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(e) => {
-                if out.is_empty() {
-                    return Err(format!("read: {e}"));
-                }
-                break;
-            }
-        };
-        packets += 1;
-        if packets % 256 == 0 {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("cancelled".into());
-            }
-            if est_frames > 0 {
-                progress((out.len() / 2) as f32 / est_frames as f32);
-            } else {
-                progress(((out.len() * 2) as f32 / size as f32).min(0.99));
-            }
-        }
-        if packet.track_id != track_id {
-            continue;
-        }
-        match decoder.decode(&packet) {
-            Ok(audio) => {
-                let ch = audio.spec().channels().count().max(1);
-                if rate == 0 {
-                    rate = audio.spec().rate();
-                }
-                let n = audio.samples_interleaved();
-                if n == 0 {
-                    continue;
-                }
-                buf.resize(n, 0.0);
-                audio.copy_to_slice_interleaved(&mut buf[..]);
-                let frames = n / ch;
-                if ch == 1 {
-                    for &s in &buf[..frames] {
-                        out.push(s);
-                        out.push(s);
-                    }
-                } else {
-                    for f in 0..frames {
-                        out.push(buf[f * ch]);
-                        out.push(buf[f * ch + 1]);
-                    }
-                }
-            }
-            Err(SymError::DecodeError(_)) | Err(SymError::IoError(_)) => {
-                errors += 1;
-                if errors > 1000 {
-                    return Err("too many decode errors".into());
-                }
-            }
-            Err(e) => return Err(format!("decode: {e}")),
-        }
-    }
-    if out.is_empty() || rate == 0 {
-        return Err("no audio decoded".into());
-    }
-    progress(1.0);
-    Ok((out, rate))
+    let opts = summit_codec::DecodeOptions { stereo: true, cancel: Some(cancel), progress: Some(progress), ..Default::default() };
+    let pcm = summit_codec::decode(path, &opts).map_err(|e| e.to_string())?;
+    Ok((pcm.samples, pcm.sample_rate))
 }
 
 

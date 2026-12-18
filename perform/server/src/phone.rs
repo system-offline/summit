@@ -96,13 +96,21 @@ pub fn folders(c: &Connection, ids: &Ids) -> summit_core::Result<Vec<Value>> {
 /// `/api/library`: tracks (BPM as a whole number, as the phone's model expects), the map, playlists, folders, likes.
 pub fn library(c: &Connection, ids: &Ids) -> summit_core::Result<Value> {
     let mut v = compat::library(c, json!([]), Value::Null)?;
+    // Whole numbers rounded the way Python's round() does (half to even), from the exact values.
+    let exact: HashMap<String, (i64, Option<i64>)> = c
+        .prepare_cached("SELECT uid, added_at, duration_ms FROM tracks")?
+        .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+        .collect::<rusqlite::Result<_>>()?;
     if let Some(ts) = v["tracks"].as_array_mut() {
         for t in ts {
             if let Some(b) = t["bpm"].as_f64() {
-                t["bpm"] = json!(b.round() as i64);
+                t["bpm"] = json!(b.round_ties_even() as i64);
             }
-            if let Some(a) = t["added"].as_f64() {
-                t["added"] = json!(a.round() as i64);
+            if let Some((added, dur)) = t["id"].as_str().and_then(|u| exact.get(u)) {
+                t["added"] = json!((*added as f64 / 1000.0).round_ties_even() as i64);
+                if let Some(d) = dur {
+                    t["dur"] = json!((*d as f64 / 1000.0).round_ties_even() as i64);
+                }
             }
         }
     }

@@ -330,7 +330,6 @@ fn free_and_capacity(p: &Path) -> (f64, f64) {
             f_reserved: [u32; 7],
         }
         extern "C" {
-            #[cfg_attr(target_os = "macos", link_name = "statfs$INODE64")]
             fn statfs(path: *const std::ffi::c_char, buf: *mut Statfs) -> i32;
         }
         use std::os::unix::ffi::OsStrExt;
@@ -758,17 +757,31 @@ pub fn build(inner: &Inner, force: bool) -> Result<SyncLib, ApiError> {
         });
     }
     let ids = inner.db.read(phone::Ids::load)?;
-    for p in &playlists {
-        let mut parts = path_of(p["folder"].as_i64());
-        parts.push(p["name"].as_str().unwrap_or("").to_string());
-        meta.push(PlMeta {
-            name: unique(&flatten(&parts), ""),
-            label: parts.join(" › "),
-            source: "summit",
-            id: json!(ids.playlist_out(p["id"].as_i64().unwrap_or(0))),
-            ids: p["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|i| format!("s:{i}")).collect(),
-            parts: vec![],
-        });
+    // Summit's own playlists first (they keep their names on a clash), then the ones mirrored from rekordbox: those
+    // keep rekordbox's path as their device name ("<name> (rekordbox)" on a clash), so the card's .m3u8 files keep
+    // their names now that rekordbox no longer feeds them.
+    let rb_path = |p: &Value| -> Option<Vec<String>> {
+        p["data"]["rekordbox"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>())
+            .filter(|v| !v.is_empty())
+    };
+    for mirrored in [false, true] {
+        for p in playlists.iter().filter(|p| rb_path(p).is_some() == mirrored) {
+            let parts = rb_path(p).unwrap_or_else(|| {
+                let mut parts = path_of(p["folder"].as_i64());
+                parts.push(p["name"].as_str().unwrap_or("").to_string());
+                parts
+            });
+            meta.push(PlMeta {
+                name: unique(&flatten(&parts), if mirrored { "rekordbox" } else { "" }),
+                label: parts.join(" › "),
+                source: "summit",
+                id: json!(ids.playlist_out(p["id"].as_i64().unwrap_or(0))),
+                ids: p["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|i| format!("s:{i}")).collect(),
+                parts: vec![],
+            });
+        }
     }
     let it_count = it_lists.len();
     for (parts, ids) in it_lists {
@@ -781,7 +794,10 @@ pub fn build(inner: &Inner, force: bool) -> Result<SyncLib, ApiError> {
         .filter(|(i, r)| i.starts_with("s:") && r.rel.is_some())
         .map(|(i, r)| (r.rel.clone().unwrap(), i[2..].to_string()))
         .collect();
-    let itunes = if music.is_empty() {
+    let reported = inner.music_status.read().unwrap().clone();
+    let itunes = if !reported.is_null() {
+        reported
+    } else if music.is_empty() {
         json!({"error": "The Music app's playlists haven't been read yet (Summit reads them when you open Sync).", "playlists": 0, "tracks": 0})
     } else {
         json!({"error": null, "playlists": it_count, "tracks": music.iter().map(|m| m.1.len()).sum::<usize>()})

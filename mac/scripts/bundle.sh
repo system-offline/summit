@@ -10,6 +10,11 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Fonts"
 cp "$BIN" "$APP/Contents/MacOS/Summit"
 cp Sources/SummitUI/Fonts/*.ttf "$APP/Contents/Resources/Fonts/"
+# Stems: native separator + MLX runtime (libmlx finds mlx.metallib next to itself). See perform/STEMS.md.
+if [ -f Engine/lib/libsummit_htdemucs.dylib ]; then
+  mkdir -p "$APP/Contents/Frameworks"
+  cp Engine/lib/libsummit_htdemucs.dylib Engine/lib/libmlx.dylib Engine/lib/mlx.metallib "$APP/Contents/Frameworks/"
+fi
 ICON=../src/summit/assets/icon.png
 if [ -f "$ICON" ]; then
   SET=build/AppIcon.iconset; rm -rf "$SET"; mkdir -p "$SET"
@@ -39,6 +44,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
   <key>CADisableMinimumFrameDurationOnPhone</key><true/>
+  <!-- Native services agent: built-in phone sync (Bonjour _summit._tcp on the Wi-Fi) and the Music app's playlists for device sync. -->
+  <key>NSLocalNetworkUsageDescription</key><string>Summit lets your paired phone stream and sync your library over Wi-Fi.</string>
+  <key>NSBonjourServices</key><array><string>_summit._tcp</string></array>
+  <key>NSAppleMusicUsageDescription</key><string>Summit reads your Music app playlists (read only) so they can go to your phone and devices.</string>
   <key>UTExportedTypeDeclarations</key><array><dict>
     <key>UTTypeIdentifier</key><string>com.willlauer.summit.track-ids</string>
     <key>UTTypeDescription</key><string>Summit tracks</string>

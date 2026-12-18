@@ -128,3 +128,21 @@ pub fn ensure_pixel_venue() -> Result<Venue, String> {
     v.save()?;
     Ok(v)
 }
+
+/// The bar as a library profile (venue editor), every mode Summit drives.
+pub fn oppsk_profile() -> crate::profiles::FixtureProfile {
+    crate::profiles::FixtureProfile {
+        id: "oppsk-224led-bar".into(),
+        name: "224LED RGB 3IN1 Indoor Bar (Washer Wall Light)".into(),
+        maker: "OPPSK".into(),
+        kind: "bar".into(),
+        modes: oppsk_modes(),
+        beam_angle: Some(30.0),
+        origin: "builtin".into(),
+        notes: vec![
+            "224 × SMD5050 RGB in 16 segments of 14 LEDs. Mode: MENU → Addr → 53CH (or 48CH), then the start address.".into(),
+            "53CH: CH50 / CH51 must stay below 10 for per-pixel control (Summit keeps them at 0); CH53 0–9 = no strobe.".into(),
+            "Cell 1 is the end the bar's 'dir' setting starts from: Summit treats it as the bottom.".into(),
+        ],
+    }
+}

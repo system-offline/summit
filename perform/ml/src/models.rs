@@ -70,6 +70,11 @@ fn session(path: &Path, ep: Ep, threads: usize) -> Result<Session, String> {
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(e)?
         .with_intra_threads(threads)
+        .map_err(e)?
+        // no busy-waiting: CLAP and EffNet run side by side, and the app (playback, Perform) comes first
+        .with_config_entry("session.intra_op.allow_spinning", "0")
+        .map_err(e)?
+        .with_config_entry("session.inter_op.allow_spinning", "0")
         .map_err(e)?;
     if ep == Ep::CoreMl {
         use ort::ep::coreml::{ComputeUnits, CoreML, ModelFormat};
@@ -106,9 +111,13 @@ macro_rules! lazy_model {
     };
 }
 
-lazy_model!(clap_audio, clap_audio_path(), Ep::Cpu, 4);
-lazy_model!(clap_text, clap_text_path(), Ep::Cpu, 4);
-lazy_model!(effnet, effnet_path(), Ep::Cpu, 2);
+fn threads(default: usize) -> usize {
+    std::env::var("SUMMIT_ML_THREADS").ok().and_then(|s| s.parse().ok()).unwrap_or(default)
+}
+
+lazy_model!(clap_audio, clap_audio_path(), Ep::Cpu, threads(4));
+lazy_model!(clap_text, clap_text_path(), Ep::Cpu, threads(4));
+lazy_model!(effnet, effnet_path(), Ep::Cpu, threads(4));
 
 /// Unnormalised CLAP audio embeddings (B × 512) for B log-mel windows (each 1001 × 64).
 pub fn run_clap_audio(mels: &[Vec<f32>]) -> Result<Vec<Vec<f32>>, String> {

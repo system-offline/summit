@@ -69,6 +69,14 @@ pub struct GenParams {
     pub restraint: f32,
     /// Building blocks, each on/off with its own parameters (all off in the classic styles).
     pub blocks: crate::blocks::compose::BlockSet,
+    /// [pixels] pixel-bar patterns: how much and how varied (`pixels::gen`; negative = the style's).
+    pub pixels: crate::pixels::gen::PixelStyle,
+    // [blocks2] LIGHTING_BLOCKS_2.md (`blocks2/gen.rs`)
+    /// 0..1: how far each section's palette follows its harmony (Emotional Temperature; 0 = off).
+    pub emotion: f32,
+    /// Batch-2 blocks, each on/off with its parameters (all off in the classic styles).
+    pub blocks2: crate::blocks2::gen::Blocks2Params,
+    // [/blocks2]
 }
 
 impl Default for GenParams {
@@ -96,6 +104,9 @@ impl GenParams {
             secondary_group: "bars".into(),
             restraint: 0.0,
             blocks: Default::default(),
+            pixels: Default::default(),
+            emotion: 0.0,                // [blocks2]
+            blocks2: Default::default(), // [blocks2]
         };
         match style {
             "chill" => GenParams {
@@ -146,6 +157,8 @@ impl GenParams {
                 build_drama: 0.5,
                 restraint: 0.7,
                 blocks: crate::blocks::compose::BlockSet::restraint(),
+                emotion: crate::blocks2::gen::RESTRAINT_EMOTION,             // [blocks2]
+                blocks2: crate::blocks2::gen::Blocks2Params::restraint(), // [blocks2]
                 ..base
             },
             _ => base,
@@ -883,6 +896,10 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     }
     // [blocks] compose the enabled building blocks (no-op for the classic styles)
     crate::blocks::compose::apply(a, p, &mut show);
+    // [blocks2] batch-2 blocks (no-op when none is on)
+    crate::blocks2::gen::apply(a, p, &mut show);
+    // [pixels] pixel patterns on the bars, outside the blocks' spans (no-op at pixels.amount 0)
+    crate::pixels::gen::apply(a, p, &mut show);
     show
 }
 
@@ -1053,6 +1070,10 @@ pub fn sample_rig(show: &CompiledShow, params: &GenParams, n_primary: usize, n_s
         .collect();
     let caps: Vec<crate::blocks::Caps> = (0..n_all).map(|i| if i < n_primary { crate::blocks::Caps::RGBWA } else { crate::blocks::Caps::RGB }).collect();
     crate::blocks::eval::eval_tracks(show, &groups, &caps, t, beat, &mut out, crate::blocks::LayerMask::ALL);
+    // [blocks2] section levels (Pianissimo), as the renderer applies them
+    if !show.show.marks.is_empty() {
+        crate::blocks2::ShowExtras::of(&show.show).apply(t, &mut out);
+    }
     out
 }
 
