@@ -86,6 +86,9 @@ impl Default for Vinyl {
     }
 }
 const NO_CUE: f64 = f64::NAN;
+/// [sync] Keylock transient bias, seconds of source per unit of (tempo − 1), default preset
+/// (block 120 ms, interval 30 ms): measured 9 ms (tests/sync_dynamic.rs).
+pub const STRETCH_BIAS_S: f64 = 0.009;
 /// Memory cues per deck.
 pub const MEMORY_CUES: usize = 32;
 
@@ -222,6 +225,9 @@ pub struct Deck {
     lat_tempo: f64,
     /// Test/A-B only: the old steady-tempo latency formula.
     pub legacy_latency: bool,
+    /// Source frames of transient bias per unit of (tempo − 1) under keylock (0.3 × the
+    /// stretcher's 30 ms interval on the default preset; 0 = unmeasured preset).
+    stretch_bias: f64,
 
     /// Stems (vocals/drums/bass/inst mixed at the source; engine/src/stems.rs).
     pub stems: crate::stems::DeckStems,
@@ -339,6 +345,7 @@ impl Deck {
             lat_n: 0,
             lat_tempo: 1.0,
             legacy_latency: false,
+            stretch_bias: if cfg!(target_os = "android") { 0.0 } else { STRETCH_BIAS_S * sample_rate as f64 },
             stems: crate::stems::DeckStems::new(sample_rate, (3.0 * in_lat) as usize + 128),
         }
     }
@@ -1437,7 +1444,12 @@ impl Deck {
             }
             i += 1;
         }
-        lat + need * tempo // before the history starts: the priming tempo
+        // Before the history starts: the priming tempo. Plus the stretcher's transient bias:
+        // measured on the default preset (tests/sync_dynamic.rs `keylock_latency_probe`), a hit
+        // comes out STRETCH_BIAS × (tempo − 1) source frames later than the latency model says,
+        // for |tempo − 1| up to ~5 % (saturating beyond), the same for a 1.5 kHz click and a 400 Hz kick.
+        let t_now = self.tempo();
+        lat + need * tempo + self.stretch_bias * (t_now - 1.0).clamp(-0.05, 0.05)
     }
 
     fn lat_push(&mut self, out: usize, inp: usize) {
