@@ -332,7 +332,7 @@ struct ExpSheet: View {
                 Text(dry ? L("exp.wouldDo", en: "Would export", ja: "書き出し予定") : L("exp.did", en: "Exported", ja: "書き出し完了")).font(Typo.label())
                 Text(parts.joined(separator: " · ")).font(Typo.small)
                 Spacer()
-                if !dry, let b = r.copiedBytes { Text(L("exp.copied", en: "{b} copied", ja: "{b} コピー", ["b": ExpText.bytes(b)])).font(Typo.small).foregroundStyle(Tokens.muted) }
+                if !dry, let b = r.copiedBytes, b > 0 { Text(L("exp.copied", en: "{b} copied", ja: "{b} コピー", ["b": ExpText.bytes(b)])).font(Typo.small).foregroundStyle(Tokens.muted) }
                 if !dry, let ms = r.ms { Text(String(format: "%.1f s", Double(ms) / 1000)).font(Typo.mono(10.5)).foregroundStyle(Tokens.faint) }
             }
             if !pl.isEmpty {
