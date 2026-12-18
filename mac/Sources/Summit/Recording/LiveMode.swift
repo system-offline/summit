@@ -22,14 +22,11 @@ final class LiveMode {
     @ObservationIgnored private var activity: NSObjectProtocol?
     @ObservationIgnored private var wasAnalysing = false
     @ObservationIgnored private var wasWatching = false
-    @ObservationIgnored private var bridgeWasRunning = false
     @ObservationIgnored weak var core: CoreModel?
-    @ObservationIgnored weak var bridge: HelperBridge?
     @ObservationIgnored weak var toasts: ToastCenter?
 
-    func attach(core: CoreModel?, bridge: HelperBridge?, toasts: ToastCenter?) {
+    func attach(core: CoreModel?, toasts: ToastCenter?) {
         self.core = core
-        self.bridge = bridge
         self.toasts = toasts
     }
 
@@ -67,12 +64,6 @@ final class LiveMode {
             p.append("analysis")
             p.append("watch")
         }
-        // Phone / helper sync.
-        if let b = bridge {
-            b.stop()
-            bridgeWasRunning = true
-            p.append("sync")
-        }
         // Stems: batch separation waits (deck-requested jobs still run).
         Stems.setPaused(true)
         p.append("stems")
@@ -90,7 +81,6 @@ final class LiveMode {
                 if analyse { try? c.startAnalysis(workers: workers) }
             }
         }
-        if bridgeWasRunning { bridge?.start(); bridgeWasRunning = false }
         Stems.setPaused(false)
         paused = []
     }

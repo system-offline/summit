@@ -76,9 +76,9 @@ enum SnapshotRunner {
         guard let out = ctx.makeImage(), let png = NSBitmapImageRep(cgImage: out).representation(using: .png, properties: [:]) else { fail("encode") }
         do { try png.write(to: URL(fileURLWithPath: o.out)) } catch { fail("write \(o.out): \(error)") }
         let lib = model.library
-        print(String(format: "snapshot %@ %dx%d → %@  (server %@, library %@ %d tracks in %.2fs; total %.2fs)",
+        print(String(format: "snapshot %@ %dx%d → %@  (database %@, library %@ %d tracks in %.2fs; total %.2fs)",
                      o.screen.rawValue, Int(o.size.width), Int(o.size.height), o.out,
-                     model.server.isOnline ? "online" : "offline", "\(lib.state)", lib.tracks.count,
+                     "\(model.core.phase)", "\(lib.state)", lib.tracks.count,
                      loaded.timeIntervalSince(t0), Date().timeIntervalSince(t0)))
         exit(0)
     }

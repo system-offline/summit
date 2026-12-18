@@ -3,8 +3,9 @@ import SummitKit
 import SummitUI
 import SwiftUI
 
-/// Settings: Appearance (language), Summit service, Library & devices (sync config), Wi-Fi sync (pairing), About.
-/// Route param = a section to scroll to: "look" | "service" | "library" | "devices" | "wifi" | "about".
+/// Settings: Appearance (language), Library database, Sound features, Library & devices (sync config), Phone sync,
+/// Wi-Fi pairing, About. Route param = a section to scroll to: "look" | "database" | "sound" | "library" | "devices" |
+/// "phone" | "wifi" | "about".
 struct SettingsScreen: View {
     @Environment(AppModel.self) private var app
     @Environment(Router.self) private var router
@@ -17,18 +18,9 @@ struct SettingsScreen: View {
                     section("look") { AppearanceSection() }
                     section("database") { CoreSection() }
                     section("sound") { MLSoundSection() }   // Native ML agent
-                    section("service") { ServiceSection() }
                     section("library") { DevicesSection(m: m) }
                     section("phone") { PhoneSyncSection() }   // Native services agent
-                    section("wifi") {
-                        if app.api.isLocal && m.availability != .forbidden { LanPairingSection(m: m) }
-                        else {
-                            VStack(alignment: .leading) {
-                                SyncHead(L("set.wifi"))
-                                SyncNote(text: SyncText.localOnlyTitle + ".")
-                            }
-                        }
-                    }
+                    section("wifi") { LanPairingSection(m: m) }
                     section("about", last: true) { AboutSection() }
                 }
                 .frame(maxWidth: 720, alignment: .leading)
@@ -43,14 +35,14 @@ struct SettingsScreen: View {
             m.start()
             // Pairing list / code refresh every 10 s while Settings is open.
             while !Task.isCancelled {
-                if app.api.isLocal { await m.loadPhone() }
+                await m.loadPhone()
                 try? await Task.sleep(for: .seconds(10))
             }
         }
     }
 
     func scroll(_ proxy: ScrollViewProxy, _ p: String?) {
-        guard let p, ["look", "database", "service", "library", "devices", "phone", "wifi", "about"].contains(p) else { return }
+        guard let p, ["look", "database", "sound", "library", "devices", "phone", "wifi", "about"].contains(p) else { return }
         DispatchQueue.main.async { withAnimation(Tokens.smooth) { proxy.scrollTo(p, anchor: .top) } }
         // "devices" sits inside the form, which appears once the settings have loaded: scroll again then.
         if p == "devices" { DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { withAnimation(Tokens.smooth) { proxy.scrollTo(p, anchor: .top) } } }
@@ -280,7 +272,6 @@ private extension Binding where Value == String? {
 // MARK: About
 
 private struct AboutSection: View {
-    @Environment(ServerMonitor.self) private var server
     @Environment(LibraryStore.self) private var library
     @Environment(PlaylistStore.self) private var playlists
 
@@ -288,10 +279,8 @@ private struct AboutSection: View {
         VStack(alignment: .leading, spacing: 0) {
             SyncHead(L("set.about"))
             SyncKV(key: L("set.app", en: "Summit for Mac", ja: "Summit for Mac"), value: appVersion).help(appVersionFull)
-            SyncKV(key: L("set.server"), value: SettingsVersion.short(serverVersion)).help(serverVersion)
             SyncKV(key: L("set.library", en: "Library", ja: "ライブラリ"),
                   value: L("set.libSize", ["n": SyncFmt.num(library.tracks.count), "p": playlists.playlists.count]))
-            SyncKV(key: "rekordbox", value: rekordbox)
             Text(L("set.shortcut")).font(Typo.small).foregroundStyle(Tokens.faint).padding(.top, Tokens.s3)
         }
     }
@@ -300,14 +289,6 @@ private struct AboutSection: View {
     var appVersionFull: String {
         let i = Bundle.main.infoDictionary
         return (i?["CFBundleShortVersionString"] as? String).map { v in "\(v) (\(i?["CFBundleVersion"] as? String ?? "dev"))" } ?? "dev"
-    }
-    var serverVersion: String { if case .online(let v) = server.status { return v }; return "—" }
-    var rekordbox: String {
-        guard let rb = library.rekordbox else { return "—" }
-        if (rb.imported ?? 0) > 0 {
-            return L("rbStatus", ["n": SyncFmt.num(rb.matched), "p": rb.playlists ?? 0, "a": rb.exported.map { Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .omitted) } ?? "—"])
-        }
-        return L("rbNone", ["p": rb.path ?? ""])
     }
 }
 

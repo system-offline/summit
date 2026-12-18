@@ -12,11 +12,13 @@ import PerformEngine
 enum UITest {
     static var isRequested: Bool { ProcessInfo.processInfo.environment["SUMMIT_UITEST"] != nil }
 
-    /// Tests write playlists, likes and cues: refuse anything but an explicit test server (never the live 8766).
-    static func guardServer() {
-        let s = ProcessInfo.processInfo.environment["SUMMIT_SERVER"] ?? ""
-        guard let u = URL(string: s), let port = u.port, port != 8766, ["127.0.0.1", "localhost"].contains(u.host ?? "") else {
-            FileHandle.standardError.write("SUMMIT_UITEST needs SUMMIT_SERVER pointing at a local test server (not 8766); got '\(s)'\n".data(using: .utf8)!)
+    /// Tests write playlists, likes and cues: refuse anything but an explicit scratch database (`SUMMIT_CORE_DB`),
+    /// never the real ~/summit/data/summit-core.db.
+    static func guardDatabase() {
+        let s = ProcessInfo.processInfo.environment["SUMMIT_CORE_DB"] ?? ""
+        let real = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("summit/data/summit-core.db").standardizedFileURL.path
+        guard !s.isEmpty, URL(fileURLWithPath: s).standardizedFileURL.path != real else {
+            FileHandle.standardError.write("SUMMIT_UITEST needs SUMMIT_CORE_DB pointing at a scratch copy (never the real database); got '\(s)'\n".data(using: .utf8)!)
             exit(3)
         }
     }

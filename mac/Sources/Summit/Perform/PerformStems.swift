@@ -226,7 +226,6 @@ struct PerformStemsInfo: View {
             Divider().overlay(Tokens.lineSoft)
             if let s = stems.status {
                 row(StemS.worker, "\(s.worker.state)" + (s.worker.runtime == "native" && !s.worker.mlx.isEmpty ? " · MLX \(s.worker.mlx) \(s.worker.device)" : "")
-                    + (s.worker.runtime == "python" ? " · Python (dev)" : "")
                     + (s.paused == true ? " · " + StemS.paused : "")
                     + (s.worker.error.map { " — \($0)" } ?? ""))
                 if let r = s.running {
