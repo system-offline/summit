@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use rusqlite::{params, OptionalExtension};
@@ -42,26 +42,33 @@ pub struct Service {
     last_search_ms: Mutex<Option<f64>>,
 }
 
-fn registry() -> &'static Mutex<HashMap<PathBuf, Arc<Service>>> {
-    static R: OnceLock<Mutex<HashMap<PathBuf, Arc<Service>>>> = OnceLock::new();
+/// Weak: a closed core (its job queue holds the strong reference through the analyzer) frees its service and with
+/// it the database connection. Holding it strongly leaked the import's connection, so the first-run import deleted
+/// a live WAL and the real open then failed with "disk I/O error" (retirepy, 2026-12-18).
+fn registry() -> &'static Mutex<HashMap<PathBuf, Weak<Service>>> {
+    static R: OnceLock<Mutex<HashMap<PathBuf, Weak<Service>>>> = OnceLock::new();
     R.get_or_init(Default::default)
 }
 
-/// The service for a database (one per path; created on first use).
+/// The service for a database (one per open database; created on first use).
 pub fn service(db: &Arc<Db>) -> Arc<Service> {
     let mut r = registry().lock().unwrap();
-    r.entry(db.path().to_path_buf())
-        .or_insert_with(|| {
-            Arc::new(Service {
-                db: db.clone(),
-                index: RwLock::new(None),
-                paused: AtomicBool::new(false),
-                embedded: AtomicU64::new(0),
-                last: Mutex::new(None),
-                last_search_ms: Mutex::new(None),
-            })
-        })
-        .clone()
+    let key = db.path().to_path_buf();
+    if let Some(s) = r.get(&key).and_then(Weak::upgrade) {
+        if Arc::ptr_eq(&s.db, db) {
+            return s;
+        }
+    }
+    let s = Arc::new(Service {
+        db: db.clone(),
+        index: RwLock::new(None),
+        paused: AtomicBool::new(false),
+        embedded: AtomicU64::new(0),
+        last: Mutex::new(None),
+        last_search_ms: Mutex::new(None),
+    });
+    r.insert(key, Arc::downgrade(&s));
+    s
 }
 
 /// Register the embedding analyzer on the core's job queue. Tracks whose embeddings were imported (the Python

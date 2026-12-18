@@ -56,7 +56,7 @@ func fixture(_ name: String) throws -> Data {
     }
 
     @Test func errorMessagesArePlain() {
-        #expect(SummitError.unreachable(server: "127.0.0.1:8766").message.contains("Start it"))
+        #expect(SummitError.notAvailable("/api/rekordbox").message.contains("retired"))
         #expect(SummitError.http(status: 404, detail: "no such playlist").message == "no such playlist.")
         #expect(APIClient.detail(Data(#"{"detail":"Wrong code"}"#.utf8)) == "Wrong code")
         #expect(APIClient.detail(Data("<!DOCTYPE html><p>x".utf8)) == nil)

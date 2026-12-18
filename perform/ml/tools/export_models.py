@@ -2,7 +2,7 @@
 
 Run once on a dev machine (Python is used here only, never at run time):
 
-    cd ~/summit && uv run --no-sync --with onnx python perform/ml/tools/export_models.py
+    cd ~/summit && uv run --project perform/ml/tools python perform/ml/tools/export_models.py
 
 Writes:
   models/clap/clap_audio.onnx   CLAP (laion/larger_clap_music_and_speech) audio tower + projection: (B,1,1001,64) log-mel -> (B,512)

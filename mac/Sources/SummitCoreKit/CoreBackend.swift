@@ -1,22 +1,20 @@
 // The Mac app's data source on Summit's own database (perform/core, `SummitCore`).
 //
-// The SummitKit stores (LibraryStore, PlaylistStore, PlayerStore, ArtCache, the Perform model …) talk to the API
-// paths the Python service has always served. `CoreBackend` is installed on the `APIClient` (`api.install(local:)`)
-// and answers the paths the core owns in-process, in the service's JSON shapes (summit_core::compat, `app.*`
-// methods), so screens keep their models and only the source of the data changes:
+// The SummitKit stores (LibraryStore, PlaylistStore, PlayerStore, ArtCache, the Perform model …) talk in API paths
+// (the same ones the phone speaks). `CoreBackend` is installed on the `APIClient` (behind NativeServices' routes) and
+// answers them in-process, in the JSON shapes the stores decode (summit_core::compat, `app.*` methods):
 //
-//   core (in-process)            /api/library, /api/playlists[/id], /api/folders[/id], /api/likes, /api/plays,
+//   core                         /api/library, /api/playlists[/id], /api/folders[/id], /api/likes, /api/plays,
 //                                /api/clusters, /api/track/info, /api/perform/{track,cues,genres}, /art/{id},
-//                                /api/search?mode=name (and the name half of the others when the helper is down)
-//   SoundServices (SummitKit)    /api/search (vibe), /api/neighbors, /api/suggest, /api/discover: by uid through
-//                                the `sound` seam (today PythonSoundServices; Native ML replaces it); the
-//                                library's indices are mapped here. /api/rekordbox/tagging: the helper's indices
-//                                are mapped too
-//   helper (as is)               everything else (device sync, rekordbox via rbguard, Wi-Fi/phone admin, loudness
-//                                jobs, library update/map layout, streaming)
+//                                /api/search?mode=name, /api/version
+//   SoundServices                /api/search (vibe), /api/neighbors, /api/suggest, /api/discover: by uid through
+//                                `sound` (NativeSoundServices: perform/ml in-process); the library's indices are
+//                                mapped here
+//   CoreBackend+Tools            /api/pending, /api/update (scan → analyse → place on the map), /api/reload,
+//                                /api/loudness[/run|/outliers] (from the core's own loudness analysis)
 //
-// When the helper isn't running, its paths fail with a plain "needs the Summit helper" message instead of a
-// connection error; everything the core serves keeps working.
+// Paths nobody answers fail with `SummitError.notAvailable` (APIClient): there is no server behind this any more
+// (the Python helper was retired on 2026-12-18).
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -26,14 +24,12 @@ import UniformTypeIdentifiers
 
 public final class CoreBackend: LocalRoutes, @unchecked Sendable {
     public let core: SummitCore
-    /// The Summit helper (the Python service) without this data source: only for paths not yet native.
-    public let helper: APIClient
-    /// Sound features (vibe search, similar, Discover): the seam for the native replacement.
+    /// Sound features (vibe search, similar, Discover).
     public var sound: any SoundServices
-    /// The Python implementation when that is what `sound` is (rekordbox parts of the library, tagging indices).
-    public let python: PythonSoundServices
-    /// Called after the core changed playlists / folders / likes (the phone bridge pushes them).
+    /// Called after the core changed playlists / folders / likes.
     public var onLocalEdit: (@Sendable (LocalEdit) -> Void)?
+    /// Library update / loudness job state (CoreBackend+Tools).
+    let tools = ToolsJob()
 
     public enum LocalEdit: Sendable {
         case playlist(Int), playlistDeleted(Int, legacy: Int?), folder(Int), folderDeleted(Int, legacy: Int?), like(String, Bool)
@@ -44,12 +40,9 @@ public final class CoreBackend: LocalRoutes, @unchecked Sendable {
     private var order: [String] = []
     private var orderIndex: [String: Int] = [:]
     private var artIDs: [String: Int64] = [:]
-    public init(core: SummitCore, helper: APIClient, sound: (any SoundServices)? = nil) {
+    public init(core: SummitCore, sound: (any SoundServices)? = nil) {
         self.core = core
-        self.helper = helper
-        python = PythonSoundServices(helper: helper)
-        // Native ML is the default (no Python at run time); SUMMIT_SOUND=python keeps the helper for comparison.
-        self.sound = sound ?? (ProcessInfo.processInfo.environment["SUMMIT_SOUND"] == "python" ? python : NativeSoundServices(core: core))
+        self.sound = sound ?? NativeSoundServices(core: core)
     }
 
     // MARK: core calls
@@ -84,31 +77,12 @@ public final class CoreBackend: LocalRoutes, @unchecked Sendable {
 
     // MARK: LocalRoutes
 
-    public func helperUnavailable(_ path: String) -> SummitError {
-        .other(Self.helperMessage(for: path))
-    }
-
-    public static func helperMessage(for path: String) -> String {
-        let what: String
-        switch path {
-        case _ where path.hasPrefix("/api/search"): what = "Searching by sound (a vibe)"
-        case _ where path.hasPrefix("/api/discover"), _ where path.hasPrefix("/api/neighbors"), _ where path.hasPrefix("/api/suggest"):
-            what = "Discover and similar tracks"
-        case _ where path.hasPrefix("/api/sync"), _ where path.hasPrefix("/api/lan"): what = "Syncing to the phone"
-        case _ where path.hasPrefix("/api/rekordbox"): what = "rekordbox tools"
-        case _ where path.hasPrefix("/api/pending"), _ where path.hasPrefix("/api/update"):
-            what = "Laying out new tracks on the sound map"
-        case _ where path.hasPrefix("/api/loudness"): what = "Loudness tools"
-        default: what = "This"
-        }
-        return "\(what) needs the Summit helper (the Python service), which isn't running. Start it in Settings › Service; your library, playlists and Perform work without it."
-    }
-
     public func respond(_ method: String, _ path: String, query: [String: String], body raw: Data?) async throws -> Data? {
         let parts = path.split(separator: "/").map(String.init)   // ["api", "playlists", "12"]
         let b = body(raw)
         let a = parts.first == "api" ? Array(parts.dropFirst()) : parts
         let s0 = a.first ?? "", s1 = a.count > 1 ? a[1] : "", s2 = a.count > 2 ? a[2] : ""
+        if let d = try tool(method, a, query: query, body: b) { return d }
         switch (method, a.count, s0, s1) {
         case ("GET", 1, "library", _):
             return try await library()
@@ -170,7 +144,8 @@ public final class CoreBackend: LocalRoutes, @unchecked Sendable {
         case ("GET", 2, "perform", "genres"):
             return try ok("app.genres")
         case ("GET", 2, "art", let id) where parts.first == "art":
-            return try art(id, size: Int(query["s"] ?? "") ?? 256)
+            guard let d = try art(id, size: Int(query["s"] ?? "") ?? 256) else { throw SummitError.http(status: 404, detail: "no art") }
+            return d
         case ("GET", 1, "search", _):
             return try await search(query)
         case ("GET", 1, "neighbors", _):
@@ -192,18 +167,6 @@ public final class CoreBackend: LocalRoutes, @unchecked Sendable {
             }
             let basis: Any = d.basisKind.map { ["kind": $0, "tracks": indices(d.basisTracks), "plays": d.plays, "days": d.days] as [String: Any] } ?? NSNull()
             return try Self.encode(["far": indices(d.far), "near": indices(d.near), "basis": basis] as [String: Any])
-        case ("GET", 2, "rekordbox", "tagging"):
-            let d = try await helper.data("/api/rekordbox/tagging", query: query, timeout: 60)
-            guard var o = try JSONSerialization.jsonObject(with: d) as? [String: Any] else { return d }
-            if let u = o["untagged"] as? [[String: Any]] {
-                if python.rekordboxParts == nil { await python.refresh() }
-                o["untagged"] = u.map { row -> [String: Any] in
-                    var r = row
-                    if let i = r["i"] as? Int { r["i"] = python.uids([i]).first.flatMap { index(of: $0) } ?? NSNull() }
-                    return r
-                }
-            }
-            return try Self.encode(o)
         default:
             return nil
         }
@@ -211,13 +174,9 @@ public final class CoreBackend: LocalRoutes, @unchecked Sendable {
 
     // MARK: library
 
-    /// The core's library, with the helper's rekordbox playlists / status when it's running.
+    /// The core's library.
     func library() async throws -> Data {
-        // rekordbox's playlists / status come from the helper (rbguard) while it runs.
-        await python.refresh(timeout: 4)
-        var p: [String: Any] = [:]
-        if let rb = python.rekordboxParts { p["rb_playlists"] = rb.playlists; p["rekordbox"] = rb.status }
-        let data = try ok("app.library", p)
+        let data = try ok("app.library")
         // The order this payload uses (Track.index), and art ids, for the paths that take an index or a track id.
         let ids = Self.trackIDs(data)
         let rows = (try? core.tracks(CoreTrackQuery())) ?? []
@@ -242,12 +201,9 @@ public final class CoreBackend: LocalRoutes, @unchecked Sendable {
     /// Uids → the library's indices (unknown ones dropped).
     func indices(_ uids: [String]) -> [Int] { lock.withLock { uids.compactMap { orderIndex[$0] } } }
 
-    /// A sound-service call, with "needs the Summit helper" instead of a connection error.
+    /// A sound-service call (kept as one seam for errors).
     func soundCall<T>(_ path: String, _ f: @escaping () async throws -> T) async throws -> T {
-        do { return try await f() } catch let e as SummitError {
-            if case .unreachable = e { throw helperUnavailable(path) }
-            throw e
-        }
+        try await f()
     }
 
     // MARK: search
@@ -259,21 +215,15 @@ public final class CoreBackend: LocalRoutes, @unchecked Sendable {
             return uids.compactMap { index(of: $0) }.map { ["i": $0, "score": 1.0] }
         }
         if mode == "name" { return try Self.encode(names()) }
-        do {
-            let hits = try await sound.vibeSearch(q["q"] ?? "", n: n, mode: mode == "vibe" ? .vibe : .both)
-            let mapped = hits.compactMap { h -> [String: Any]? in index(of: h.uid).map { ["i": $0, "score": h.score] } }
-            return try Self.encode(mapped)
-        } catch let e as SummitError {
-            guard case .unreachable = e else { throw e }
-            if mode == "vibe" { throw helperUnavailable("/api/search") }
-            return try Self.encode(names())   // by name until the sound service is back
-        }
+        let hits = try await sound.vibeSearch(q["q"] ?? "", n: n, mode: mode == "vibe" ? .vibe : .both)
+        let mapped = hits.compactMap { h -> [String: Any]? in index(of: h.uid).map { ["i": $0, "score": h.score] } }
+        return try Self.encode(mapped)
     }
 
     // MARK: art
 
     /// Embedded cover art, scaled to `size` and JPEG-encoded (what `/art/{id}?s=` sends). nil: no art in the
-    /// core for this track (the helper is asked).
+    /// core for this track (the caller shows no art).
     func art(_ uid: String, size: Int) throws -> Data? {
         guard let aid = lock.withLock({ artIDs[uid] }), let bytes = core.artwork(id: aid) else { return nil }
         guard let src = CGImageSourceCreateWithData(bytes as CFData, nil) else { return nil }
@@ -290,7 +240,7 @@ public final class CoreBackend: LocalRoutes, @unchecked Sendable {
         return out as Data
     }
 
-    // MARK: helpers for the bridge
+    // MARK: legacy ids (the phone keeps them)
 
     func legacyID(playlist id: Int) -> Int? {
         ((try? json("app.playlists")) as? [[String: Any]])?.first { $0["id"] as? Int == id }?["legacy"] as? Int

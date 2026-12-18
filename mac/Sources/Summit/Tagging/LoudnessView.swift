@@ -113,7 +113,7 @@ struct LoudnessView: View {
                             Task { await m.startLoudness(toasts: toasts) }
                         }
                         .disabled(m.loudBusy)
-                        .tip(L("tagging.measureTip", en: "Reads each new or changed file with ffmpeg; files are never changed", ja: "新しい・変更されたファイルを ffmpeg で読みます。ファイルは変更しません"))
+                        .tip(L("tagging.measureTip", en: "Queues the unmeasured tracks for background analysis; files are only read", ja: "未測定の曲をバックグラウンド解析に追加します。ファイルは読むだけです"))
                     } else {
                         Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(Tokens.green)
                         Text(TG.allMeasured).font(Typo.body(12.5)).foregroundStyle(Tokens.green)

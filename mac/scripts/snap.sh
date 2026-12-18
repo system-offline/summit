@@ -1,7 +1,7 @@
 #!/bin/sh
 # Headless screenshot of one screen: scripts/snap.sh <screen> <out.png> [--size 1440x900] [--wait 0.8] [--param x] [--scale 2] [--lang ja]
 # Screens: map tagging tree search discover library playlists liked perform sync settings
-# Server: SUMMIT_SERVER (default http://127.0.0.1:8766/; use your agent's test server, e.g. http://127.0.0.1:8820/).
+# Data: a temp copy of ~/summit/data/summit-core.db (read only, made per launch), or SUMMIT_CORE_DB=<scratch copy>.
 # Build dir: SUMMIT_BUILD_DIR (default .build) so agents can build in parallel without waiting on each other's lock.
 # SNAP_NOBUILD=1 skips the build.
 set -e

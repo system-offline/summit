@@ -8,7 +8,7 @@ Status (2026-12-18): researched, built, tested and measured.
 | Part | Where | State |
 |---|---|---|
 | Separator (in process, no Python) | `perform/stems/native/htdemucs.cpp` (C++ on MLX/Metal), `perform/stems/src/native.rs` | Done (2026-12-18, replaces the Python worker) |
-| Python worker (dev fallback only, `SUMMIT_STEMS_BACKEND=python`) | `perform/stems/worker/worker.py` | Kept as the parity reference; never used by default |
+| Python worker (dev fallback) | removed 2026-12-18 with the rest of Summit's Python (in git history) | Gone: `SUMMIT_STEMS_BACKEND` no longer exists |
 | Job queue, cache, attaching stems to decks | `perform/stems` (crate `perform_stems`) | Done |
 | Deck playback | `perform/engine/src/stems.rs`, plus small hooks | Done |
 | C ABI | `perform/ffi/src/stems.rs` (`pe_stems_*`) | Done |
@@ -105,8 +105,8 @@ Everything else stays in Rust (`perform_stems`):
 - the queue, the cache and the timings; the FLAC encoding (`flacenc`, fixed predictors), levels and residual;
 - attaching stems to decks.
 
-Inside the crate, a small `Separator` trait has two implementations: `NativeSeparator` (default) and `PythonWorker`
-(only with `SUMMIT_STEMS_BACKEND=python`, never started otherwise: tested, §4).
+Inside the crate, a small `Separator` trait has one implementation, `NativeSeparator`. (The `PythonWorker` dev fallback
+was removed on 2026-12-18; it is in git history.)
 
 ### Offline or real time
 
@@ -323,6 +323,7 @@ rate):
   - **`separates_without_python`**: a real native separation with the fake-Python PATH; ready, marker absent.
   - **`cancel_stops_native_separation`**: cancel-all mid-separation stops the job ("cancelled") within ~0.3 s; the
     model stays loaded.
+  - (removed 2026-12-18 with the worker; the numbers below are its last run)
   - **`native_matches_python_worker`**: the same file through both backends (needs the worker's venv): per-stem
     residual of the cached FLACs < −40 dB (measured −78.4 to −81.7 dB), levels within 0.2 dB, residual within 0.5 dB.
 
@@ -411,7 +412,7 @@ already running finishes. `paused` shows in the status JSON and the ⓘ view. `s
 - **Native separator:** the MLX runtime adds ~175 MB to the app (`mlx.metallib` 153 MB, `libmlx.dylib` 22 MB). The
   first separation after each new build pays a one-off Metal compile (~5 s). Building MLX from source with only the
   kernels HTDemucs uses would shrink it, but needs Xcode's Metal compiler.
-- **Remove the Python worker** (`perform/stems/worker/`) once nobody needs the parity reference.
+- ~~Remove the Python worker~~: done 2026-12-18 (git history keeps it).
 - **Cache management:** a size cap and least-recently-used eviction. Today there is only "delete this track's stems";
   the cache grows ~12 MB per minute of audio.
 - **Android:** `pe_stems_*` is Mac-only (feature `stems`; the separator needs Apple Silicon + Metal). The engine's stems work anywhere `Msg::Stems` is
