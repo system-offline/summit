@@ -162,9 +162,13 @@ impl Core {
             Jog { deck, delta, mode } => self.decks[deck as usize].jog(delta, mode),
             JogTouch { deck, down } => self.decks[deck as usize].jog_touch(down),
             Pitch { deck, value } => {
-                // The master's fader drives the synced decks; its own SYNC stays latched (CDJ), so it
-                // follows again after a hand-over. A follower's fader takes it out of sync, as before.
+                // CDJ: the master's fader drives the synced decks and its own SYNC stays latched, so it
+                // follows again after a hand-over. A synced follower's fader is ignored (the app says
+                // "press MASTER here to lead"); SYNC off or MASTER gives it back.
                 let d = deck as usize;
+                if self.decks[d].synced && self.leader(d).is_some() {
+                    return;
+                }
                 let keep = self.master == Some(d) && self.decks[d].synced;
                 self.decks[d].set_pitch(value);
                 if keep {
@@ -174,7 +178,16 @@ impl Core {
             }
             PitchRange { deck, percent } => self.decks[deck as usize].set_range(percent),
             Keylock { deck, on } => self.decks[deck as usize].set_keylock(on),
-            Sync { deck } => self.sync(deck as usize),
+            Sync { deck } => {
+                // CDJ: SYNC on a synced deck turns sync off (it keeps its current tempo).
+                let d = deck as usize;
+                if self.decks[d].synced {
+                    self.decks[d].synced = false;
+                    self.sync_mult[d] = 1.0;
+                } else {
+                    self.sync(d);
+                }
+            }
             Volume { deck, value } => self.decks[deck as usize].set_volume(value),
             Eq { deck, band, value } => self.decks[deck as usize].set_eq(band.index(), value),
             Filter { deck, value } => self.decks[deck as usize].set_filter(value),

@@ -291,3 +291,40 @@ fn decks_c_and_d_sync_master_and_beat_jump() {
         assert!(((at / beat) - (at / beat).round()).abs() < 0.01, "deck {d} pad 8 at {at}");
     }
 }
+
+/// CDJ: a synced follower's tempo fader is ignored (it used to jump off tempo while still showing
+/// synced). SYNC off gives the fader back; MASTER on that deck makes its fader lead.
+#[test]
+fn synced_follower_fader_is_ignored_until_it_leads() {
+    let (mut core, mut h) = core();
+    load(&mut h, 0, clicks(120.0, 0.0, 60.0), Some(120.0));
+    load(&mut h, 1, clicks(126.0, 0.0, 60.0), Some(126.0));
+    render(&mut core, 256);
+    h.command(Command::Play { deck: 0 }).unwrap();
+    h.command(Command::Play { deck: 1 }).unwrap();
+    h.command(Command::Master { deck: 0 }).unwrap();
+    h.command(Command::SyncMode { deck: 1, on: true }).unwrap();
+    render(&mut core, 256);
+    h.command(Command::Pitch { deck: 1, value: -0.8 }).unwrap();
+    render(&mut core, secs(0.1));
+    let s = snap(&mut h);
+    assert!(s.decks[1].synced, "still synced");
+    assert!((s.decks[1].bpm * s.decks[1].rate - 120.0).abs() < 1e-6, "ignored: {}", s.decks[1].bpm * s.decks[1].rate);
+    // MASTER here: now this fader leads and deck 0 (not synced) keeps its own tempo.
+    h.command(Command::Master { deck: 1 }).unwrap();
+    h.command(Command::SyncMode { deck: 0, on: true }).unwrap();
+    h.command(Command::Pitch { deck: 1, value: 0.5 }).unwrap(); // 126 × 1.04 = 131.04
+    render(&mut core, secs(0.1));
+    let s = snap(&mut h);
+    assert!((s.decks[1].bpm * s.decks[1].rate - 131.04).abs() < 1e-6);
+    assert!((s.decks[0].bpm * s.decks[0].rate - 131.04).abs() < 1e-6);
+    // Deck 0's fader is now the ignored one; SYNC off hands it back.
+    h.command(Command::Pitch { deck: 0, value: 0.0 }).unwrap();
+    render(&mut core, 256);
+    assert!((snap(&mut h).decks[0].bpm * snap(&mut h).decks[0].rate - 131.04).abs() < 1e-6);
+    h.command(Command::SyncMode { deck: 0, on: false }).unwrap();
+    h.command(Command::Pitch { deck: 0, value: 0.0 }).unwrap();
+    render(&mut core, 256);
+    let s = snap(&mut h);
+    assert!(!s.decks[0].synced && (s.decks[0].rate - 1.0).abs() < 1e-9);
+}
