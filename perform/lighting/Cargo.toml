@@ -8,6 +8,8 @@ description = "Summit: Perform lighting subsystem (Mac only): venues, shows, 44 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
+# section analysis shared with auto cues (one source); no `core` feature
+summit_analysis = { path = "../analysis" }
 # SoundSwitch Control One (vendor bulk USB). Pure Rust, IOKit backend on macOS.
 nusb = "0.2"
 # auto-scripter (analysis): FFT features and file decoding (same symphonia build as the engine)

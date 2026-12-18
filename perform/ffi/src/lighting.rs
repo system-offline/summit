@@ -27,6 +27,8 @@ pub struct LightState {
     pub settings: Option<Settings>,
     /// Live lighting: open editors, fog settings, control surface (lighting_live.rs).
     pub live: crate::lighting_live::LiveState,
+    /// Deck source: Summit's decks or Pro DJ Link (lighting_link.rs).
+    pub follow: crate::lighting_link::Follow,
 }
 
 pub const PE_LIGHT_OUTPUT_NONE: i32 = 0;
@@ -94,7 +96,7 @@ pub struct PELightJob {
 }
 
 /// Reads the engine's per-frame state (the same path as `pe_frame`: never waits on the audio thread).
-struct EngineSource(Arc<Engine>);
+pub(crate) struct EngineSource(pub(crate) Arc<Engine>);
 
 impl DeckSource for EngineSource {
     fn read(&mut self) -> MixInput {
@@ -197,7 +199,7 @@ pub unsafe extern "C" fn pe_light_enable(h: *const PEEngine, venue: *const c_cha
             drop(old);
         }
         let settings = l.settings.clone().unwrap_or_default();
-        let r = result(LightingSystem::start(v, Box::new(EngineSource(p.engine.clone())), settings).map(|s| {
+        let r = result(LightingSystem::start(v, Box::new(crate::lighting_link::FollowSource::new(EngineSource(p.engine.clone()), &l.follow)), settings).map(|s| {
             l.system = Some(s);
         }));
         if r == PE_OK {
@@ -295,6 +297,14 @@ pub unsafe extern "C" fn pe_light_load_track(h: *const PEEngine, deck: i32, trac
         };
         let gen = p.engine.frame().load_gen[deck as usize];
         let loaded = show.is_some();
+        {
+            let mut l = p.light.lock().unwrap();
+            l.follow.engine_loads[deck as usize] = Some((id.clone(), gen));
+            // following Pro DJ Link: remembered for when the lights follow Summit's decks again
+            if l.follow.mode.load(std::sync::atomic::Ordering::Relaxed) == crate::lighting_link::SOURCE_PRODJLINK {
+                return if loaded { 1 } else { 0 };
+            }
+        }
         with_system(p, |s| {
             s.load_show(deck as usize, show, Some(gen));
             if loaded {
@@ -513,7 +523,8 @@ pub extern "C" fn pe_light_serial_ports_json() -> *mut c_char {
 }
 
 /// Commands as JSON: {"type":"blackout","on":bool} | {"type":"master","value":0..1} |
-/// {"type":"follow_master","on":bool} | {"type":"autoloop","name":"dynamic"|"upbeat"|"smooth"|"random"|null}.
+/// {"type":"follow_master","on":bool} | {"type":"autoloop","name":"dynamic"|"upbeat"|"smooth"|"random"|null} |
+/// {"type":"source","name":"engine"|"prodjlink"} (which decks the lights follow; lighting_link.rs).
 #[no_mangle]
 pub unsafe extern "C" fn pe_light_command(h: *const PEEngine, json: *const c_char) -> i32 {
     let Some(p) = state(h) else { return PE_ERR_NULL };
@@ -526,6 +537,9 @@ pub unsafe extern "C" fn pe_light_command(h: *const PEEngine, json: *const c_cha
     };
     guard(|| {
         let ty = j["type"].as_str().unwrap_or("");
+        if ty == "source" {
+            return set_source(p, j["name"].as_str().unwrap_or(""));
+        }
         let apply: Box<dyn FnOnce(&mut Settings)> = match ty {
             "blackout" => {
                 let on = j["on"].as_bool().unwrap_or(true);
@@ -564,6 +578,38 @@ pub unsafe extern "C" fn pe_light_command(h: *const PEEngine, json: *const c_cha
         }
         PE_OK
     })
+}
+
+/// Switch the deck source live (no restart). Back to Summit's decks: the shows last loaded with
+/// `pe_light_load_track` come back if those tracks are still on the decks.
+fn set_source(p: &PEEngine, name: &str) -> i32 {
+    use crate::lighting_link::{SOURCE_ENGINE, SOURCE_PRODJLINK};
+    let m = match name {
+        "engine" | "summit" => SOURCE_ENGINE,
+        "prodjlink" => SOURCE_PRODJLINK,
+        n => {
+            set_error(format!("unknown lighting source {n:?} (engine | prodjlink)"));
+            return PE_ERR_ARG;
+        }
+    };
+    let l = p.light.lock().unwrap();
+    let old = l.follow.mode.swap(m, std::sync::atomic::Ordering::Relaxed);
+    if let Some(s) = &l.system {
+        if old != m {
+            let gens = p.engine.frame().load_gen;
+            for d in 0..2 {
+                let show = match (&l.follow.engine_loads[d], m) {
+                    (Some((id, g)), SOURCE_ENGINE) if *g == gens[d] => Show::load(id).ok().map(|sh| (sh, *g)),
+                    _ => None,
+                };
+                match show {
+                    Some((sh, g)) => s.load_show(d, Some(sh), Some(g)),
+                    None => s.load_show(d, None, None),
+                }
+            }
+        }
+    }
+    PE_OK
 }
 
 // ------------------------------------------------------------------ state
@@ -625,6 +671,7 @@ pub unsafe extern "C" fn pe_light_fixtures(h: *const PEEngine, out: *mut PELight
         if total <= 64 {
             s.looks(&mut buf[..total]);
             fill(out, &buf[..total], &v.fixtures[..total], 0);
+            motion(s, out, total);
         } else {
             let mut all = vec![Look::DARK; n];
             s.looks(&mut all);
@@ -633,9 +680,30 @@ pub unsafe extern "C" fn pe_light_fixtures(h: *const PEEngine, out: *mut PELight
                 fill(out, &all[start..end], &v.fixtures[start..end], start);
                 start = end;
             }
+            motion(s, out, total);
         }
         n as i32
     })
+}
+
+/// Build movement (live-lighting agent): pan/tilt -1..1 for fixtures that move this frame.
+unsafe fn motion(s: &LightingSystem, out: *mut PELightFixture, total: usize) {
+    use perform_lighting::build::Motion;
+    let mut stack = [Motion::NONE; 64];
+    let mut heap;
+    let buf: &mut [Motion] = if total <= 64 {
+        &mut stack[..total]
+    } else {
+        heap = vec![Motion::NONE; total];
+        &mut heap
+    };
+    if !s.motion(buf) {
+        return; // nothing moves (the common case): pan/tilt stay NaN
+    }
+    for (i, m) in buf.iter().enumerate() {
+        (*out.add(i)).pan = m.pan;
+        (*out.add(i)).tilt = m.tilt;
+    }
 }
 
 unsafe fn fill(out: *mut PELightFixture, looks: &[Look], fx: &[perform_lighting::Fixture], at: usize) {

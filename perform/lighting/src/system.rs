@@ -22,6 +22,12 @@ pub trait DeckSource: Send + 'static {
     fn read(&mut self) -> MixInput;
     /// Host clock, seconds (same clock as `MixInput::published_at`).
     fn now(&mut self) -> f64;
+    /// Sources that pick their own shows (Pro DJ Link: the matched track's show) hand them over
+    /// here, polled once per frame after `read()`: `(deck, show or None = autoloop, load_gen)`.
+    /// Must not block (load from disk elsewhere). Default: none (the host loads shows).
+    fn take_show(&mut self) -> Option<(usize, Option<crate::show::Show>, u64)> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -48,6 +54,8 @@ pub struct Status {
 struct Published {
     status: Status,
     looks: Vec<Look>,
+    /// Build movement per fixture (empty when nothing moves: the common case).
+    motion: Vec<crate::build::Motion>,
     universes: Vec<(u16, [u8; 512])>,
 }
 
@@ -207,6 +215,17 @@ impl LightingSystem {
         p.looks.len()
     }
 
+    /// Movement per fixture this frame (pan/tilt -1..1, NaN = at rest) into `out`; false = nothing moves.
+    pub fn motion(&self, out: &mut [crate::build::Motion]) -> bool {
+        let p = self.published.lock().unwrap();
+        if p.motion.is_empty() {
+            return false;
+        }
+        let n = p.motion.len().min(out.len());
+        out[..n].copy_from_slice(&p.motion[..n]);
+        true
+    }
+
     pub fn universes(&self) -> Vec<(u16, [u8; 512])> {
         self.published.lock().unwrap().universes.clone()
     }
@@ -324,6 +343,11 @@ fn run(
             }
         }
         let input = source.read();
+        while let Some((i, show, gen)) = source.take_show() {
+            if i < 2 {
+                r.decks[i] = show.map(|s| DeckShow { show: Arc::new(PreparedShow::new(s, &r.venue)), gen: Some(gen) });
+            }
+        }
         r.render(&input, now, &settings);
         if let Some(o) = output.as_mut() {
             output_error = o.send(&r.universes).err();
@@ -340,6 +364,10 @@ fn run(
             let mut p = published.lock().unwrap();
             p.looks.clear();
             p.looks.extend_from_slice(&r.looks);
+            p.motion.clear();
+            if r.motion.iter().any(|m| !m.is_none()) {
+                p.motion.extend_from_slice(&r.motion);
+            }
             p.universes.clear();
             p.universes.extend_from_slice(&r.universes);
             let st = &mut p.status;

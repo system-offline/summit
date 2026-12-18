@@ -319,7 +319,10 @@ char *pe_light_venues_json(void);               /* {"saved":[…],"soundswitch":
  * stack.list|get|save|delete|load|go|back|goto|release, show.open|get|apply|undo|redo|save|close|versions|
  * restore|adopt_generated|regenerate_section, venue.list|get|create|rename|delete|open|apply|undo|redo|save|
  * close|use, profiles.list, profile.save|delete, control.status|ports|connect|disconnect|mock|midi_in|map|
- * map.set|map.reset|binding.delete|learn|learn.cancel|refresh. */
+ * map.set|map.reset|binding.delete|learn|learn.cancel|refresh, source.status.
+ * Build: override {"type":"build","bars":0|N,"until_drop":bool,"manual":bool,"params":{…}}; show op
+ * {"op":"insert_build","start","end","groups","params","hit_beats"}. Source: pe_light_command
+ * {"type":"source","name":"engine"|"prodjlink"}. */
 char *pe_light_call(const PEEngine *h, const char *method, const char *params_json);
 
 #define PE_LIGHT_OV_STROBE 1u
@@ -329,6 +332,7 @@ char *pe_light_call(const PEEngine *h, const char *method, const char *params_js
 #define PE_LIGHT_OV_FLASH 16u
 #define PE_LIGHT_OV_FREEZE 32u
 #define PE_LIGHT_OV_CHASE 64u
+#define PE_LIGHT_OV_BUILD 128u /* build into a drop (progress below) */
 
 /* Live layer per display frame (struct copy, no allocation; zeroed with stack_index -1 when off). */
 typedef struct {
@@ -352,6 +356,10 @@ typedef struct {
     int32_t clock_deck;      /* -1 = free-running */
     double beat;
     double bpm;
+    float build_progress;    /* running build 0..1, -1 none / manual (held) */
+    float build_beats_left;  /* beats to the drop, -1 unknown */
+    int32_t source;          /* lights follow: 0 Summit's decks, 1 Pro DJ Link */
+    int32_t _pad2;
 } PELightLive;
 int32_t pe_light_live(const PEEngine *h, PELightLive *out);
 char *pe_light_import_venue(const char *name);  /* import from SoundSwitch + save; venue JSON or NULL */

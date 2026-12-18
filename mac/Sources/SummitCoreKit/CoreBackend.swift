@@ -8,9 +8,10 @@
 //   core (in-process)            /api/library, /api/playlists[/id], /api/folders[/id], /api/likes, /api/plays,
 //                                /api/clusters, /api/track/info, /api/perform/{track,cues,genres}, /art/{id},
 //                                /api/search?mode=name (and the name half of the others when the helper is down)
-//   helper (Python, remapped)    /api/search (vibe), /api/neighbors, /api/suggest, /api/discover,
-//                                /api/rekordbox/tagging: their track indices are translated between the helper's
-//                                track order and the core's
+//   SoundServices (SummitKit)    /api/search (vibe), /api/neighbors, /api/suggest, /api/discover: by uid through
+//                                the `sound` seam (today PythonSoundServices; Native ML replaces it); the
+//                                library's indices are mapped here. /api/rekordbox/tagging: the helper's indices
+//                                are mapped too
 //   helper (as is)               everything else (device sync, rekordbox via rbguard, Wi-Fi/phone admin, loudness
 //                                jobs, library update/map layout, streaming)
 //
@@ -25,8 +26,12 @@ import UniformTypeIdentifiers
 
 public final class CoreBackend: LocalRoutes, @unchecked Sendable {
     public let core: SummitCore
-    /// The Summit helper (the Python service) without this data source.
+    /// The Summit helper (the Python service) without this data source: only for paths not yet native.
     public let helper: APIClient
+    /// Sound features (vibe search, similar, Discover): the seam for the native replacement.
+    public var sound: any SoundServices
+    /// The Python implementation when that is what `sound` is (rekordbox parts of the library, tagging indices).
+    public let python: PythonSoundServices
     /// Called after the core changed playlists / folders / likes (the phone bridge pushes them).
     public var onLocalEdit: (@Sendable (LocalEdit) -> Void)?
 
@@ -39,14 +44,11 @@ public final class CoreBackend: LocalRoutes, @unchecked Sendable {
     private var order: [String] = []
     private var orderIndex: [String: Int] = [:]
     private var artIDs: [String: Int64] = [:]
-    /// The helper's track order (its indices) and its rekordbox parts, from its own `/api/library`.
-    private var helperOrder: [String]?
-    private var helperIndex: [String: Int] = [:]
-    private var helperRB: (playlists: Any, status: Any)?
-
-    public init(core: SummitCore, helper: APIClient) {
+    public init(core: SummitCore, helper: APIClient, sound: (any SoundServices)? = nil) {
         self.core = core
         self.helper = helper
+        python = PythonSoundServices(helper: helper)
+        self.sound = sound ?? python
     }
 
     // MARK: core calls
@@ -171,25 +173,32 @@ public final class CoreBackend: LocalRoutes, @unchecked Sendable {
         case ("GET", 1, "search", _):
             return try await search(query)
         case ("GET", 1, "neighbors", _):
-            guard let i = Int(query["i"] ?? "") else { return nil }
-            let hi = try await toHelper(i)
-            var q = query; q["i"] = String(hi)
-            let r: [Int] = try await helper.get("/api/neighbors", query: q)
-            return try Self.encode(fromHelper(r))
+            guard let i = Int(query["i"] ?? ""), let u = uid(at: i) else { return nil }
+            let r = try await soundCall("/api/neighbors") {
+                try await self.sound.similar(to: u, k: Int(query["k"] ?? "") ?? 10, space: query["space"] ?? "combined")
+            }
+            return try Self.encode(indices(r))
         case ("POST", 1, "suggest", _):
-            let r: [Int] = try await helper.request("POST", "/api/suggest", body: JSONValue.from(b))
-            _ = try await helperMap()
-            return try Self.encode(fromHelper(r))
+            let ids = b["ids"] as? [String] ?? []
+            let r = try await soundCall("/api/suggest") {
+                try await self.sound.suggest(for: ids, k: b["k"] as? Int ?? 20, space: b["space"] as? String ?? "combined")
+            }
+            return try Self.encode(indices(r))
         case ("POST", 1, "discover", _):
-            return try await discover(b)
+            let ex = (b["exclude"] as? [Int] ?? []).compactMap { uid(at: $0) }
+            let d = try await soundCall("/api/discover") {
+                try await self.sound.discover(space: b["space"] as? String ?? "combined", n: b["n"] as? Int ?? 20, exclude: ex)
+            }
+            let basis: Any = d.basisKind.map { ["kind": $0, "tracks": indices(d.basisTracks), "plays": d.plays, "days": d.days] as [String: Any] } ?? NSNull()
+            return try Self.encode(["far": indices(d.far), "near": indices(d.near), "basis": basis] as [String: Any])
         case ("GET", 2, "rekordbox", "tagging"):
             let d = try await helper.data("/api/rekordbox/tagging", query: query, timeout: 60)
             guard var o = try JSONSerialization.jsonObject(with: d) as? [String: Any] else { return d }
             if let u = o["untagged"] as? [[String: Any]] {
-                _ = try? await helperMap()
+                if python.rekordboxParts == nil { await python.refresh() }
                 o["untagged"] = u.map { row -> [String: Any] in
                     var r = row
-                    if let i = r["i"] as? Int { r["i"] = fromHelper([i]).first ?? NSNull() }
+                    if let i = r["i"] as? Int { r["i"] = python.uids([i]).first.flatMap { index(of: $0) } ?? NSNull() }
                     return r
                 }
             }
@@ -203,9 +212,10 @@ public final class CoreBackend: LocalRoutes, @unchecked Sendable {
 
     /// The core's library, with the helper's rekordbox playlists / status when it's running.
     func library() async throws -> Data {
-        await refreshHelper(timeout: 4)
+        // rekordbox's playlists / status come from the helper (rbguard) while it runs.
+        await python.refresh(timeout: 4)
         var p: [String: Any] = [:]
-        if let rb = lock.withLock({ helperRB }) { p["rb_playlists"] = rb.playlists; p["rekordbox"] = rb.status }
+        if let rb = python.rekordboxParts { p["rb_playlists"] = rb.playlists; p["rekordbox"] = rb.status }
         let data = try ok("app.library", p)
         // The order this payload uses (Track.index), and art ids, for the paths that take an index or a track id.
         let ids = Self.trackIDs(data)
@@ -228,44 +238,14 @@ public final class CoreBackend: LocalRoutes, @unchecked Sendable {
     public func uid(at index: Int) -> String? { lock.withLock { order.indices.contains(index) ? order[index] : nil } }
     public func index(of uid: String) -> Int? { lock.withLock { orderIndex[uid] } }
 
-    // MARK: helper (Python) track order
+    /// Uids → the library's indices (unknown ones dropped).
+    func indices(_ uids: [String]) -> [Int] { lock.withLock { uids.compactMap { orderIndex[$0] } } }
 
-    /// Fetch the helper's library (its track order and rekordbox parts). Quiet when it isn't running.
-    @discardableResult
-    public func refreshHelper(timeout: TimeInterval = 4) async -> Bool {
-        guard let d = try? await helper.data("/api/library", timeout: timeout),
-              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return false }
-        let ids = (o["tracks"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
-        lock.withLock {
-            helperOrder = ids
-            helperIndex = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
-            helperRB = (o["rbPlaylists"] ?? [], o["rekordbox"] ?? NSNull())
-        }
-        return true
-    }
-
-    private func helperMap() async throws -> [String] {
-        if let h = lock.withLock({ helperOrder }) { return h }
-        if await refreshHelper(timeout: 10), let h = lock.withLock({ helperOrder }) { return h }
-        throw helperUnavailable("/api/discover")
-    }
-
-    /// Core index → the helper's index for the same track.
-    func toHelper(_ i: Int) async throws -> Int {
-        _ = try await helperMap()
-        guard let uid = uid(at: i), let h = lock.withLock({ helperIndex[uid] }) else {
-            throw SummitError.other("This track isn't on the sound map yet. The Summit helper lays out new tracks (Tools › Update library).")
-        }
-        return h
-    }
-
-    /// Helper indices → core indices (tracks the core doesn't list are dropped).
-    func fromHelper(_ idx: [Int]) -> [Int] {
-        lock.withLock {
-            idx.compactMap { i in
-                guard let h = helperOrder, h.indices.contains(i) else { return nil }
-                return orderIndex[h[i]]
-            }
+    /// A sound-service call, with "needs the Summit helper" instead of a connection error.
+    func soundCall<T>(_ path: String, _ f: @escaping () async throws -> T) async throws -> T {
+        do { return try await f() } catch let e as SummitError {
+            if case .unreachable = e { throw helperUnavailable(path) }
+            throw e
         }
     }
 
@@ -279,38 +259,14 @@ public final class CoreBackend: LocalRoutes, @unchecked Sendable {
         }
         if mode == "name" { return try Self.encode(names()) }
         do {
-            let hits: [SearchHit] = try await helper.get("/api/search", query: q)
-            _ = try await helperMap()
-            let mapped = hits.compactMap { h -> [String: Any]? in
-                guard let i = fromHelper([h.i]).first else { return nil }
-                return ["i": i, "score": h.score]
-            }
+            let hits = try await sound.vibeSearch(q["q"] ?? "", n: n, mode: mode == "vibe" ? .vibe : .both)
+            let mapped = hits.compactMap { h -> [String: Any]? in index(of: h.uid).map { ["i": $0, "score": h.score] } }
             return try Self.encode(mapped)
         } catch let e as SummitError {
             guard case .unreachable = e else { throw e }
             if mode == "vibe" { throw helperUnavailable("/api/search") }
-            return try Self.encode(names())   // by name until the helper is back
+            return try Self.encode(names())   // by name until the sound service is back
         }
-    }
-
-    // MARK: discover
-
-    func discover(_ b: [String: Any]) async throws -> Data {
-        var p = b
-        _ = try await helperMap()
-        let ex = (b["exclude"] as? [Int] ?? []).compactMap { i -> Int? in
-            guard let u = uid(at: i) else { return nil }
-            return lock.withLock { helperIndex[u] }
-        }
-        p["exclude"] = ex
-        let d = try await helper.data("/api/discover", timeout: 60, method: "POST", body: Self.encode(p))
-        guard var o = try JSONSerialization.jsonObject(with: d) as? [String: Any] else { return d }
-        for k in ["far", "near"] { if let a = o[k] as? [Int] { o[k] = fromHelper(a) } }
-        if var basis = o["basis"] as? [String: Any], let t = basis["tracks"] as? [Int] {
-            basis["tracks"] = fromHelper(t)
-            o["basis"] = basis
-        }
-        return try Self.encode(o)
     }
 
     // MARK: art

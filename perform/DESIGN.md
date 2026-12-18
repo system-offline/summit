@@ -115,7 +115,8 @@ Cargo workspace at `perform/`:
   `state::{host_ticks, host_seconds, Frame, DeckStatus}`, `Engine::frame()` (resolved per-frame state, no JSON) and
   `Engine::load_with_gen()` (returns the load generation, shown as `Frame::load_gen`, to await a load).
 
-Commands are JSON, `{"type": ..., "deck": 0|1, ...}`. Knobs are 0..1 with 0.5 = centre/flat unless noted.
+Commands are JSON, `{"type": ..., "deck": 0..3, ...}` (4 decks since 2026-12-18; decks 2/3 = C/D, idle and not
+rendered while empty). Knobs are 0..1 with 0.5 = centre/flat unless noted.
 
 | type | fields |
 |---|---|
@@ -150,6 +151,10 @@ Commands are JSON, `{"type": ..., "deck": 0|1, ...}`. Knobs are 0..1 with 0.5 = 
 | `beat_jump` | deck, `beats` (±, on the grid; 120 BPM without one) |
 | `loop_in` / `loop_out` / `reloop` | deck (manual loop; reloop exits or re-enters the last loop) |
 | `quantize` | deck, `on` (hot cues and loop points snap to the nearest beat) |
+| `slip` | deck, `on` (a shadow playhead runs during scratch, reverse, loops and pause; when they end the deck jumps to it) |
+| `memory_cue` | deck, `action`: `set` \| `delete` \| `clear`; optional `seconds` (default: current position; delete = nearest within 0.5 s). Up to 32, sorted |
+| `call_cue` | deck, `direction` −1 \| 1 (jump to the previous/next memory cue and stop there, CDJ CALL) |
+| `crossfader_assign` | deck, `side`: `a` \| `thru` \| `b` (default A, B, A, B) |
 
 State JSON: `{ "sample_rate", "decks": [ { "path", "status": "empty|loading|ready|error", "error", "duration",
 "position", "playing", "bpm", "rate", "effective_bpm", "keylock", "pitch_range", "volume", "eq": {low,mid,high}, "filter",
@@ -161,6 +166,13 @@ State JSON: `{ "sample_rate", "decks": [ { "path", "status": "empty|loading|read
 "load_max"}, "seq", "time" }`. `time` is the engine clock so the
 UI can interpolate positions between polls.
 
+- 4 decks (2026-12-18): `DECKS = 4` (`command.rs`); `Snapshot`/`Frame`/state `decks` have 4 entries. Additive per deck:
+  `slip`, `slip_position` (seconds or null), `memory_cues` (sorted seconds), `crossfader_assign` (`a`/`thru`/`b`).
+  Instant double: `Engine::instant_double(deck, from)` (FFI `pe_instant_double`) shares the source's decoded track and
+  copies position, play state, tempo, loop, cues and key; refused while the destination is playing. FFI: `PE_DECKS 4`,
+  `PEDeckFrame` 248 bytes (adds `master`, `slip`, `quantize`, `key_sync`, `reverse`, `slip_position`, `key_shift`),
+  `PEFrame` 1080 bytes; `pe_set_output_route(h, device, pairs, n)` takes one output pair per deck. Android/JNI stays
+  on decks 0/1.
 - Virtual controller harness (2026-12-18), for every controller map (XDJ-AZ, DJControl MIX, DDJ):
   `perform_engine::controller_sim`: `Script` (timed MIDI, built in code or parsed from capture lines
   `"<secs> MIDI <hex>"`), `MidiPort` (`send` input, `take_output` LEDs) with `EngineMidi(&engine)` for the

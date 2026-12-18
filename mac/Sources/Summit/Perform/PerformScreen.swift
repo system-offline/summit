@@ -31,22 +31,23 @@ struct PerformScreen: View {
                     alertBar(a)
                     Hairline()
                 }
-                zoomStrip(compact: compact)
+                zoomStrip(compact: compact || (model.deckCount == 4 && g.size.height < 860))
                 Hairline()
                 // [decks] 2 decks: A | mixer | B. 4 decks: C | C/D channels | D under it, all compact.
                 let four = model.deckCount == 4
+                let tight = four && g.size.height < 860   // 4 decks in a short window: no feature row, so the browser keeps room
                 ForEach(0..<(four ? 2 : 1), id: \.self) { pair in
                     if pair == 1 { Hairline() }
                     HStack(spacing: 0) {
-                        PerformDeckPanel(d: 2 * pair, model: model, compact: compact || four)
+                        PerformDeckPanel(d: 2 * pair, model: model, compact: compact || four, features: !tight)
                         Hairline(.vertical)
                         PerformMixerPanel(model: model, compact: compact || four, pair: pair)
                             .fixedSize(horizontal: !four, vertical: false)
                             .frame(width: four ? 250 : nil)   // both rows' channel strips line up
                         Hairline(.vertical)
-                        PerformDeckPanel(d: 2 * pair + 1, model: model, compact: compact || four)
+                        PerformDeckPanel(d: 2 * pair + 1, model: model, compact: compact || four, features: !tight)
                     }
-                    .frame(height: four ? 184 : compact ? 178 : 262)
+                    .frame(height: four ? (tight && pair == 1 ? 150 : 184) : compact ? 178 : 262)   // the A/B mixer keeps its master section
                 }
                 Hairline()
                 HStack(spacing: 0) {

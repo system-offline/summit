@@ -47,9 +47,15 @@ pub const PAD_KEY_SHIFT: [f64; 8] = [1.0, 2.0, 3.0, 4.0, -1.0, -2.0, -3.0, -4.0]
 pub const PAD_ON: u8 = 0x7F;
 /// Needle search works only while the deck is paused (CDJ needle lock). Tunable.
 pub const NEEDLE_WHILE_PLAYING: bool = false;
-/// Stems pads (TRACK SEPARATION mode): pad 1 vocals, 2 inst, 3 drums (rekordbox CSV), 5 bass
-/// (not in the CSV), as engine stem indices (0 vocals, 1 drums, 2 bass, 3 inst).
-pub const PAD_STEMS: [Option<u8>; 8] = [Some(0), Some(3), Some(1), None, Some(2), None, None, None];
+/// Stems pads (TRACK SEPARATION mode, SHIFT + BEAT LOOP): pad 1 VOCAL, 2 INST, 3 DRUMS (rekordbox's
+/// XDJ-AZ CSV: ActivePartVocal/Inst/Drums on pads 1–3; its pad 4 is the MUTE/SOLO switch), pad 6
+/// BASS (not in the CSV), as engine stem indices (STEMS.md: 0 vocals, 1 drums, 2 bass, 3 inst).
+/// Pad 5 = all stems back (reset). Unverified on the unit (HARDWARE_TODO.md).
+pub const PAD_STEMS: [Option<u8>; 8] = [Some(0), Some(3), Some(1), None, None, Some(2), None, None];
+/// Stems pad that brings every stem back.
+pub const PAD_STEMS_RESET: usize = 4;
+/// Stems pad that switches the other pads between mute (toggle) and solo (rekordbox MUTE/SOLO).
+pub const PAD_STEMS_MODE: usize = 3;
 /// Jog ring: 72 segments; one revolution = 1.8 s of audio (33⅓ rpm).
 pub const RING_SEGMENTS: f64 = 72.0;
 pub const RING_SECONDS_PER_REV: f64 = 1.8;
@@ -326,18 +332,20 @@ impl AzMapper {
                     }
                     0x04..=0x08 => none("pad FX: not in the engine yet"),
                     0x0B | 0x0C => none("keyboard: not in the engine yet"),
-                    0x0D | 0x0E if pad == 3 => {
+                    0x0D | 0x0E if pad == PAD_STEMS_MODE => {
                         let i = deck as usize;
                         self.stem_solo[i] = !self.stem_solo[i];
                         none(if self.stem_solo[i] { "stems pads: solo" } else { "stems pads: mute" })
                     }
+                    0x0D | 0x0E if pad == PAD_STEMS_RESET => (
+                        vec![Command::Stem { deck, stem: 0, action: crate::stems::StemAction::Reset, level: None }],
+                        Some("stems: all back".into()),
+                    ),
                     0x0D | 0x0E => match PAD_STEMS[pad] {
                         Some(stem) => {
-                            let action = if self.stem_solo[deck as usize] {
-                                crate::stems::StemAction::Solo
-                            } else {
-                                crate::stems::StemAction::Toggle
-                            };
+                            // SHIFT + pad (0x0E) solos; so does the pad in SOLO mode.
+                            let solo = off == 0x0E || self.stem_solo[deck as usize];
+                            let action = if solo { crate::stems::StemAction::Solo } else { crate::stems::StemAction::Toggle };
                             one(Command::Stem { deck, stem, action, level: None })
                         }
                         None => none("stems: no stem on this pad"),
@@ -475,10 +483,11 @@ impl AzMapper {
                     PadMode::BeatLoop => looping && (s.loop_beats - PAD_LOOP_BEATS[pad]).abs() < 1e-9,
                     PadMode::BeatJump => s.loaded,
                     PadMode::KeyShift => (s.key_shift - PAD_KEY_SHIFT[pad]).abs() < 1e-6,
-                    PadMode::Stems => match PAD_STEMS[pad] {
-                        Some(st) => s.stems.ready && s.stems.on[st as usize],
-                        None => pad == 3 && self.stem_solo[i],
-                    },
+                    PadMode::Stems => s.stems.ready
+                        && match PAD_STEMS[pad] {
+                            Some(st) => s.stems.on[st as usize],
+                            None => (pad == PAD_STEMS_MODE && self.stem_solo[i]) || pad == PAD_STEMS_RESET,
+                        },
                     _ => false,
                 };
                 let off = match self.pad_mode[i] {
@@ -665,6 +674,33 @@ mod tests {
         assert_eq!(m.events.pop(), Some(CtlEvent::Load { deck: 1 }));
         // deck 3
         assert_eq!(cmds(&mut m, &s, &[0x92, 0x00, 0x7F]), vec![Command::TogglePlay { deck: 2 }]);
+    }
+
+    #[test]
+    fn stems_pads() {
+        use crate::stems::StemAction;
+        let s = snap();
+        let mut m = AzMapper::new();
+        let stem = |deck, stem, action| vec![Command::Stem { deck, stem, action, level: None }];
+        // pad 1 VOCAL, pad 2 INST, pad 3 DRUMS (deck 1 pads on channel 5), pad 6 BASS (channel 9)
+        assert_eq!(cmds(&mut m, &s, &[0x95, 0x0D, 0x7F]), stem(0, 0, StemAction::Toggle));
+        assert_eq!(cmds(&mut m, &s, &[0x95, 0x20, 0x7F]), stem(0, 3, StemAction::Toggle));
+        assert_eq!(cmds(&mut m, &s, &[0x95, 0x33, 0x7F]), stem(0, 1, StemAction::Toggle));
+        assert_eq!(cmds(&mut m, &s, &[0x99, 0x20, 0x7F]), stem(0, 2, StemAction::Toggle));
+        // SHIFT + pad solos; pad 5 resets; pad 4 switches the pads to solo
+        assert_eq!(cmds(&mut m, &s, &[0x96, 0x0E, 0x7F]), stem(1, 0, StemAction::Solo));
+        assert_eq!(cmds(&mut m, &s, &[0x99, 0x0D, 0x7F]), stem(0, 0, StemAction::Reset));
+        assert!(cmds(&mut m, &s, &[0x95, 0x46, 0x7F]).is_empty());
+        assert_eq!(cmds(&mut m, &s, &[0x95, 0x0D, 0x7F]), stem(0, 0, StemAction::Solo));
+        // LEDs: dark until stems are ready, then follow the stems
+        m.pad_mode[0] = PadMode::Stems;
+        let lit = |m: &AzMapper, s: &Snapshot| m.leds(s, false).iter().any(|&(st, n, v)| st == 0x95 && n == 0x0D && v > 0);
+        assert!(!lit(&m, &s));
+        let mut s2 = snap();
+        s2.decks[0].stems.ready = true;
+        assert!(lit(&m, &s2));
+        s2.decks[0].stems.on[0] = false;
+        assert!(!lit(&m, &s2));
     }
 
     #[test]

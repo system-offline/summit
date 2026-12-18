@@ -214,18 +214,19 @@ struct LightDisplayLinkHost: NSViewRepresentable {
                 timer?.invalidate(); timer = nil
                 if window != nil {
                     claimIfFree()
-                    let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.claimIfFree() } }
+                    let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.claimIfFree() } }
                     RunLoop.main.add(t, forMode: .common)
                     timer = t
                 } else if attached {
                     attached = false
-                    PerformModel.shared.detachDisplay()
+                    // Only let go of the link if it's still ours (Perform may have taken it in its own window).
+                    if PerformModel.shared.drivingView === self { PerformModel.shared.detachDisplay() }
                 }
             }
         }
         @MainActor private func claimIfFree() {
             let m = PerformModel.shared
-            guard window != nil, m.engine != nil, !m.isDriving else { return }
+            guard window != nil, m.engine != nil, !m.isDriving || m.drivingView == nil else { return }
             m.attachDisplay(self)
             attached = true
         }

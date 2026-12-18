@@ -234,6 +234,15 @@ fn remove_empty_dirs(dir: &Path, stop: &Path) {
     }
 }
 
+/// A private scratch folder in the system temp dir (the plain OneLibrary is built there, never on the stick).
+pub fn unique_scratch(what: &str) -> PathBuf {
+    use std::sync::atomic::AtomicU64;
+    static N: AtomicU64 = AtomicU64::new(0);
+    let p = std::env::temp_dir().join(format!("summit-export-{what}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let _ = fs::create_dir_all(&p);
+    p
+}
+
 pub fn read_manifest(root: &Path) -> Option<Manifest> {
     let s = fs::read_to_string(root.join(MANIFEST)).ok()?;
     serde_json::from_str(&s).ok()
@@ -322,7 +331,8 @@ pub fn export(
             continue;
         }
         let prev = old.tracks.get(&t.uid);
-        let same_src = prev.map(|m| m.src_hash == t.content_hash && m.src_size == t.size).unwrap_or(false);
+        // Same source file: same hash and size (and, without a hash, the same mtime).
+        let same_src = prev.map(|m| m.src_hash == t.content_hash && m.src_size == t.size && (t.content_hash.is_some() || m.src_mtime_ns == t.mtime_ns)).unwrap_or(false);
         let usb = match prev {
             Some(m) if !taken.contains(&m.usb_path.to_lowercase()) => m.usb_path.clone(),
             _ => usb_path_for(t, &taken),
@@ -517,8 +527,10 @@ pub fn export(
     };
     set("database", 1, 2);
     if opts.one_library {
-        let scratch = std::env::temp_dir();
-        onelib::write(&rbdir, &scratch, &date, &name, &plan, &lib.nodes, &ids)?;
+        let scratch = unique_scratch("build");
+        let r = onelib::write(&rbdir, &scratch, &date, &name, &plan, &lib.nodes, &ids);
+        let _ = fs::remove_dir_all(&scratch);
+        r?;
         report.written.push("PIONEER/rekordbox/exportLibrary.db".into());
     }
     set("database", 2, 2);
@@ -538,6 +550,20 @@ pub fn export(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn artwork_thumbnails_are_80_and_240_jpegs() {
+        let d = tempfile::tempdir().unwrap();
+        let img = image::RgbImage::from_fn(500, 300, |x, y| image::Rgb([x as u8, y as u8, 128]));
+        let mut png = std::io::Cursor::new(vec![]);
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let (s, m) = (d.path().join("PIONEER/Artwork/00001/a1.jpg"), d.path().join("PIONEER/Artwork/00001/a1_m.jpg"));
+        thumbs(png.get_ref(), &s, &m).unwrap();
+        for (p, n) in [(s, 80), (m, 240)] {
+            let i = image::open(&p).unwrap();
+            assert_eq!((i.width(), i.height()), (n, n));
+        }
+    }
+
     #[test]
     fn sanitizes_for_fat() {
         assert_eq!(sanitize("AC/DC: Live?", 80), "AC_DC_ Live_");

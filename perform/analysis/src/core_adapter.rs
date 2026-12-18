@@ -8,9 +8,11 @@
 use std::sync::Arc;
 
 use summit_core::jobs::{Analyzer, Context, Input, Output, SegmentOut, WaveformOut};
+use summit_core::library::Cue as CoreCue;
 use summit_core::library::{Beatgrid as CoreGrid, KeyResult, TempoMarker as CoreMarker, MARKER_USER};
 
-use crate::{AnalysisOptions, BeatGrid, GridSource, PcmView, TempoMarker, ANALYSIS_VERSION};
+use crate::cues::{self, AutoCue, CueKind, CueOptions, ExistingCue};
+use crate::{sections, AnalysisOptions, BeatGrid, GridSource, PcmView, TempoMarker, ANALYSIS_VERSION};
 
 /// This crate's grid → the database row (source/active are set by `library::put_grid`).
 pub fn to_core(g: &BeatGrid) -> CoreGrid {
@@ -102,23 +104,9 @@ impl Analyzer for GridAnalyzer {
         let opts = AnalysisOptions { kinds: crate::Kinds { grid: true, structure: true, key: false, waveform: false, loudness: false }, ..self.opts.clone() };
         let a = with_pcm(input, |p| crate::analyze_view(p, &opts))?.map_err(|e| e.to_string())?;
         let Some(g) = a.grid else { return Ok(Output::Nothing) };
-        let mut out = vec![Output::Beatgrid(to_core(&g))];
-        if let Some(s) = a.structure {
-            let mut segs = vec![];
-            for (i, &t) in s.phrases.iter().enumerate() {
-                let end = s.phrases.get(i + 1).copied().unwrap_or(a.duration);
-                segs.push(SegmentOut { level: "phrase".into(), start_ms: t * 1000.0, end_ms: end * 1000.0, kind: None, label: None, energy: None, confidence: None });
-            }
-            let intro = s.intro_end.unwrap_or(0.0);
-            let outro = s.outro_start.unwrap_or(a.duration);
-            if intro > 0.0 {
-                segs.push(SegmentOut { level: "section".into(), start_ms: 0.0, end_ms: intro * 1000.0, kind: Some("intro".into()), label: None, energy: None, confidence: None });
-            }
-            if outro < a.duration {
-                segs.push(SegmentOut { level: "section".into(), start_ms: outro * 1000.0, end_ms: a.duration * 1000.0, kind: Some("outro".into()), label: None, energy: None, confidence: None });
-            }
-            out.push(Output::Segments(segs));
-        }
+        // Phrases and sections (with intro/outro) come from the "structure" analyzer, which also places auto cues.
+        let _ = a.structure;
+        let out = vec![Output::Beatgrid(to_core(&g))];
         Ok(Output::Many(out))
     }
 }
@@ -181,9 +169,112 @@ impl Analyzer for WaveformAnalyzer {
     }
 }
 
+/// Sections (the analysis shared with lighting), 8-bar phrases and auto cues, kind "structure". Runs after
+/// "beatgrid" (registered after it) and snaps to the grid the user sees: their own grid if they made one,
+/// else Summit's analysed grid (imported grids only carry a BPM), else one computed here.
+pub struct StructureAnalyzer {
+    pub opts: AnalysisOptions,
+    pub cues: CueOptions,
+}
+
+/// The `segments` rows and the auto cues for a track, from its decoded audio and grid.
+pub fn structure_outputs(p: PcmView<'_>, grid: &BeatGrid, existing: &[ExistingCue], opts: &CueOptions) -> (Vec<SegmentOut>, Vec<AutoCue>) {
+    let dur = p.duration();
+    let a = sections::analyse_channels(p.samples, p.channels.max(1) as usize, p.sample_rate, grid.bpm, grid.first_downbeat);
+    let bars = cues::Bars::new(grid, dur, &a);
+    let mut segs = vec![];
+    let ph = bars.phrases();
+    for (i, &b) in ph.iter().enumerate() {
+        let end = ph.get(i + 1).map(|&e| bars.time(e)).unwrap_or(dur);
+        segs.push(SegmentOut { level: "phrase".into(), start_ms: bars.time(b) * 1000.0, end_ms: end * 1000.0, kind: None, label: None, energy: None, confidence: None });
+    }
+    for s in &a.sections {
+        segs.push(SegmentOut {
+            level: "section".into(),
+            start_ms: s.start * 1000.0,
+            end_ms: s.end * 1000.0,
+            kind: Some(s.kind.as_str().into()),
+            label: Some(s.reason.clone()),
+            energy: Some(s.energy as f64),
+            confidence: None,
+        });
+    }
+    let planned = cues::plan(grid, dur, &a, opts);
+    (segs, cues::merge(planned, existing))
+}
+
+pub fn to_core_cue(c: &AutoCue) -> CoreCue {
+    CoreCue {
+        id: 0,
+        kind: c.kind.as_str().into(),
+        slot: c.slot.map(|s| s as i64),
+        start_ms: c.start * 1000.0,
+        end_ms: c.end.map(|e| e * 1000.0),
+        name: Some(c.name.clone()),
+        color: Some(c.color.clone()),
+        source: "analyzed".into(),
+    }
+}
+
+pub fn existing_from_core(cues: &[CoreCue]) -> Vec<ExistingCue> {
+    cues.iter()
+        .filter(|c| c.source != "analyzed")
+        .map(|c| ExistingCue {
+            kind: match c.kind.as_str() {
+                "load" => CueKind::Load,
+                "hot" => CueKind::Hot,
+                _ => CueKind::Memory,
+            },
+            slot: c.slot.map(|s| s as u8),
+            start: c.start_ms / 1000.0,
+            end: c.end_ms.map(|e| e / 1000.0),
+        })
+        .collect()
+}
+
+impl Analyzer for StructureAnalyzer {
+    fn kind(&self) -> &str {
+        "structure"
+    }
+    fn version(&self) -> u32 {
+        cues::CUES_VERSION
+    }
+    fn run(&self, input: Input<'_>, cx: &Context<'_>) -> Result<Output, String> {
+        if cx.cancelled() {
+            return Err("cancelled".into());
+        }
+        let id = cx.track.id;
+        let (stored, locked, existing) = cx
+            .db
+            .read(|c| {
+                let grids = summit_core::library::grids(c, id)?;
+                let locked: bool = c.query_row("SELECT grid_locked FROM tracks WHERE id = ?", [id], |r| r.get(0)).unwrap_or(false);
+                Ok((grids, locked, summit_core::library::cues(c, id)?))
+            })
+            .map_err(|e| e.to_string())?;
+        let pick = stored
+            .iter()
+            .find(|g| g.is_active && g.source == "user")
+            .or_else(|| stored.iter().find(|g| g.source == "analyzed"));
+        let existing = existing_from_core(&existing);
+        let opts = self.cues.clone();
+        let grid_opts = self.opts.clone();
+        let (segs, auto) = with_pcm(input, |p| {
+            let grid = match pick {
+                Some(g) => Some(from_core(g, locked)),
+                None => crate::analyze_grid(p, &grid_opts),
+            };
+            grid.map(|g| structure_outputs(p, &g, &existing, &opts))
+        })?
+        .ok_or_else(|| "no beatgrid".to_string())?;
+        Ok(Output::Many(vec![Output::Segments(segs), Output::Cues(auto.iter().map(to_core_cue).collect())]))
+    }
+}
+
 /// Register all of this crate's analyzers on the core's queue.
 pub fn register_all(q: &summit_core::jobs::Queue, opts: AnalysisOptions) {
-    q.register(Arc::new(GridAnalyzer { opts }));
+    q.register(Arc::new(GridAnalyzer { opts: opts.clone() }));
+    q.register(Arc::new(StructureAnalyzer { opts: opts.clone(), cues: CueOptions::default() }));
     q.register(Arc::new(KeyAnalyzer));
     q.register(Arc::new(LoudnessAnalyzer));
     q.register(Arc::new(WaveformAnalyzer));
@@ -195,6 +286,88 @@ pub fn edit_core_grid(stored: &CoreGrid, locked: bool, edit: impl FnOnce(&BeatGr
     let mut g = edit(&from_core(stored, locked));
     g.source = GridSource::User;
     to_core(&g)
+}
+
+
+// ------------------------------------------------------------------ grid editor methods (via `sc_call`)
+
+/// Methods this crate answers for the app's grid editor (`perform_ffi` routes them here): pure
+/// computations, nothing is saved — the editor saves with `grid.set` and keeps its own undo stack.
+///
+/// - `grid.edit {grid, op, …}` → `{grid, beats}`: `op` = `shift {seconds}`, `set_bpm {bpm, anchor_s}`,
+///   `halve`, `double`, `set_downbeat {at_s}`, `relabel_downbeat {at_s}`, `add_marker {at_s, bpm?}`,
+///   `move_marker {index, at_s}`, `remove_marker {index}`, `set_marker_bpm {index, bpm}`, `make_constant`,
+///   `none` (just the beats). `grid` is a database row (`grid.list`); the result is a `user` row.
+/// - `grid.tap {taps: [seconds]}` → BPM or null.
+/// - `cues.plan_info` → the auto-cue roles, names and colours (for the editor's legend).
+pub fn handles(method: &str) -> bool {
+    matches!(method, "grid.edit" | "grid.tap" | "cues.plan_info")
+}
+
+#[derive(serde::Serialize)]
+struct BeatOut {
+    t: f64,
+    b: u8,
+}
+
+pub fn call(method: &str, p: &serde_json::Value) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    let f = |k: &str| p.get(k).and_then(|v| v.as_f64());
+    match method {
+        "grid.edit" => {
+            let row: CoreGrid = serde_json::from_value(p.get("grid").cloned().unwrap_or_default()).map_err(|e| format!("grid: {e}"))?;
+            let duration = f("duration_s").unwrap_or(600.0);
+            let g = from_core(&row, false);
+            let op = p.get("op").and_then(|v| v.as_str()).unwrap_or("none");
+            let idx = p.get("index").and_then(|v| v.as_u64()).map(|i| i as usize);
+            let need = |k: &str| f(k).ok_or_else(|| format!("{op}: missing {k}"));
+            let e = match op {
+                "none" => g.clone(),
+                "shift" => crate::grid_shift(&g, need("seconds")?),
+                "set_bpm" => crate::grid_set_bpm(&g, need("bpm")?, f("anchor_s").unwrap_or(g.first_downbeat)),
+                "halve" => crate::grid_halve(&g),
+                "double" => crate::grid_double(&g),
+                "set_downbeat" => crate::grid_set_downbeat(&g, need("at_s")?),
+                "relabel_downbeat" => crate::grid_relabel_downbeat(&g, need("at_s")?),
+                "add_marker" => crate::grid_add_marker(&g, need("at_s")?, f("bpm"), true),
+                "move_marker" => crate::grid_move_marker(&g, idx.ok_or("move_marker: index")?, need("at_s")?),
+                "remove_marker" => crate::grid_remove_marker(&g, idx.ok_or("remove_marker: index")?),
+                "set_marker_bpm" => crate::grid_set_marker_bpm(&g, idx.ok_or("set_marker_bpm: index")?, need("bpm")?),
+                "make_constant" => crate::grid_make_constant(&g),
+                other => return Err(format!("grid.edit: unknown op {other}")),
+            };
+            let out = if op == "none" { row.clone() } else { to_core(&BeatGrid { source: GridSource::User, ..e.clone() }) };
+            let beats: Vec<BeatOut> = e.beats(duration).iter().map(|b| BeatOut { t: b.time, b: b.in_bar }).collect();
+            let markers: Vec<serde_json::Value> = e.markers.iter().map(|m| json!({"t": m.time, "bpm": m.bpm, "beat_in_bar": m.beat_in_bar})).collect();
+            Ok(json!({"grid": out, "beats": beats, "markers": markers, "bpm": e.bpm, "first_downbeat_s": e.first_downbeat}))
+        }
+        "grid.tap" => {
+            let taps: Vec<f64> = serde_json::from_value(p.get("taps").cloned().unwrap_or_default()).map_err(|e| format!("taps: {e}"))?;
+            Ok(json!(crate::tap_tempo(&taps)))
+        }
+        "cues.plan_info" => Ok(json!([
+            {"role": "mix_in", "slot": 0, "name": "Mix in", "color": cues::GREEN},
+            {"role": "drop1", "slot": 1, "name": "Drop 1", "color": cues::RED},
+            {"role": "break", "slot": 2, "name": "Break", "color": cues::BLUE},
+            {"role": "drop2", "slot": 3, "name": "Drop 2", "color": cues::RED},
+            {"role": "mix_out", "slot": 4, "name": "Mix out", "color": cues::ORANGE},
+        ])),
+        other => Err(format!("unknown method {other}")),
+    }
+}
+
+/// `call` with JSON text in / out: `{"ok": …}` or `{"error": "…"}` (the `sc_call` envelope).
+pub fn call_json(method: &str, params: &str) -> String {
+    let p: serde_json::Value = if params.trim().is_empty() { serde_json::json!({}) } else {
+        match serde_json::from_str(params) {
+            Ok(v) => v,
+            Err(e) => return serde_json::json!({"error": format!("params: {e}")}).to_string(),
+        }
+    };
+    match call(method, &p) {
+        Ok(v) => serde_json::json!({"ok": v}).to_string(),
+        Err(e) => serde_json::json!({"error": e}).to_string(),
+    }
 }
 
 #[cfg(test)]

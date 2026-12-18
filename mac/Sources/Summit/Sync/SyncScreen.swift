@@ -87,6 +87,7 @@ struct SyncBody: View {
         HStack(spacing: Tokens.s3) {
             libLine
             Spacer(minLength: 0)
+            ExpOpenButton()  // Export agent: CDJ/XDJ USB + rekordbox XML (mac/Sources/Summit/Export)
             if m.availability == .available || m.availability == .unknown {
                 FlatButton(m.libLoading ? L("sy.loading") : L("sy.reload"), icon: "arrow.clockwise", kind: .ghost, compact: true) {
                     Task { await m.loadLibrary(force: true) }

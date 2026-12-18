@@ -296,6 +296,8 @@ final class PerformModel {
     }
 
     @ObservationIgnored private weak var displayView: NSView?
+    /// The view whose display drives frames now (Lighting agent: other screens' hosts only detach their own).
+    var drivingView: NSView? { displayView }
 
     private func makeDriver() {
         driver?.stop()

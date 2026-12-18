@@ -240,7 +240,7 @@ fn json_commands_round_trip_through_state() {
     assert_eq!(unsafe { pe_frame(std::ptr::null(), &mut f2) }, PE_ERR_NULL);
     let bad = CString::new("/nonexistent/x.mp3").unwrap();
     let mut gen = 0;
-    assert_eq!(unsafe { pe_load(h, 3, bad.as_ptr(), f64::NAN, &mut gen) }, PE_ERR_ARG);
+    assert_eq!(unsafe { pe_load(h, 4, bad.as_ptr(), f64::NAN, &mut gen) }, PE_ERR_ARG);
     assert_eq!(unsafe { pe_load(h, 1, bad.as_ptr(), f64::NAN, &mut gen) }, PE_OK);
     let f = wait_ready(h, 1, gen);
     assert_eq!(f.decks[1].status, 3);

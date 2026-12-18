@@ -188,6 +188,12 @@ final class SessionGuard {
         if ProcessInfo.processInfo.environment["SUMMIT_PERF"] != nil || ProcessInfo.processInfo.environment["SUMMIT_TIMING"] != nil {
             FileHandle.standardError.write(String(format: "timing: crash restore, process start → decks ready %.0f ms\n", lastRestoreMs ?? 0).data(using: .utf8)!)
         }
+        if ProcessInfo.processInfo.environment["SUMMIT_TIMING"] != nil {
+            let now = Date().timeIntervalSince1970
+            let got = (0..<p.decks.count).map { String(format: "%.2f", p.engine?.snapshot().deck($0).position ?? -1) }
+            let want = s.decks.map { $0.map { String(format: "%.2f", $0.position + ($0.playing ? now - s.savedAt : 0)) } ?? "-" }
+            FileHandle.standardError.write("timing: restored decks \(s.decks.map { $0?.trackID ?? "-" }) positions \(got) (saved+elapsed \(want)); lights \(LightModel.shared.isOn); live \(LiveMode.shared.isOn); recording restarts \(s.recording)\n".data(using: .utf8)!)
+        }
         pending = nil
         if s.recording { RecModel.shared.start() }
         app?.toasts.show(RecS.restored, action: RecS.resume, seconds: 20) {

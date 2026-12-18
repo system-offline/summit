@@ -59,6 +59,8 @@ struct PerformDeckPanel: View {
     let d: Int
     let model: PerformModel
     let compact: Bool
+    /// [xdjaz] false in a short 4-deck window: drop the SLIP/Q/MASTER/MEM row.
+    var features = true
     @Environment(LibraryStore.self) private var library
     @AppStorage("perform.more") private var more = true
     @State private var targeted = false
@@ -82,7 +84,7 @@ struct PerformDeckPanel: View {
                     .frame(height: compact ? 30 : 38)
                 timeRow
                 transport
-                if !compact || model.deckCount == 4 { featureRow }   // [xdjaz] slip / Q / master / memory cues
+                if features && (!compact || model.deckCount == 4) { featureRow }   // [xdjaz] slip / Q / master / memory cues
                 if more && !compact {
                     pads
                     loops
@@ -214,7 +216,16 @@ struct PerformDeckPanel: View {
 
     // MARK: transport
 
+    /// Wide: KEY LOCK as a word and the range picker. Narrow decks (small windows): lock icon, no picker
+    /// (the ±8 under the tempo fader still cycles the range), so nothing spills onto the mixer.
     private var transport: some View {
+        ViewThatFits(in: .horizontal) {
+            transportRow(compact: compact)
+            transportRow(compact: true)
+        }
+    }
+
+    private func transportRow(compact: Bool) -> some View {
         HStack(spacing: 6) {
             cueButton
             PerformDeckButton(icon: deck.playing ? "pause.fill" : "play.fill", lit: deck.playing, color: performDeckColor(d),
@@ -234,8 +245,8 @@ struct PerformDeckPanel: View {
                            help: PerfS.keylockHelp, onRefuse: refuse) { model.setKeylock(d, !deck.keylock) }
             }
             Spacer(minLength: 0)
-            if !compact {
-                rangePicker
+            if !compact { rangePicker }
+            if !self.compact {
                 IconButton(more ? "chevron.up" : "chevron.down", size: 10, help: more ? PerfS.lessHelp : PerfS.moreHelp) {
                     withAnimation(Tokens.smooth) { more.toggle() }
                 }
@@ -325,12 +336,17 @@ struct PerformDeckPanel: View {
 
     // [xdjaz] slip, quantize, master, memory cues (the XDJ-AZ's buttons, also here)
     private var featureRow: some View {
+        ViewThatFits(in: .horizontal) { featureRow(short: false); featureRow(short: true) }
+    }
+
+    /// short: MASTER as a crown icon and no memory count, for narrow decks.
+    private func featureRow(short: Bool) -> some View {
         HStack(spacing: 4) {
             PerformDeckButton(title: PerfS.slipTitle, lit: deck.slip, color: Tokens.violet, reason: emptyReason,
                               help: PerfS.slipHelp, height: 22, onRefuse: refuse) { model.setSlip(d, !deck.slip) }
             PerformDeckButton(title: PerfS.quantizeTitle, lit: deck.quantize, color: Tokens.tube, reason: model.audioOn ? nil : PerfS.audioOffHint,
                               help: PerfS.quantizeHelp, height: 22, onRefuse: refuse) { model.setQuantize(d, !deck.quantize) }
-            PerformDeckButton(title: PerfS.masterTitle, lit: deck.master, color: Tokens.green, reason: emptyReason ?? (deck.bpm == nil ? PerfS.syncNoBPM : nil),
+            PerformDeckButton(title: short ? "" : PerfS.masterTitle, icon: short ? "crown" : nil, lit: deck.master, color: Tokens.green, reason: emptyReason ?? (deck.bpm == nil ? PerfS.syncNoBPM : nil),
                               help: PerfS.masterDeckHelp, height: 22, onRefuse: refuse) { model.makeMaster(d) }
             Spacer(minLength: 4)
             PerformDeckButton(icon: "chevron.left", lit: false, reason: emptyReason ?? (deck.memoryCues.isEmpty ? PerfS.memoryHelp : nil),
@@ -344,7 +360,7 @@ struct PerformDeckPanel: View {
                 }
             PerformDeckButton(icon: "chevron.right", lit: false, reason: emptyReason ?? (deck.memoryCues.isEmpty ? PerfS.memoryHelp : nil),
                               help: PerfS.memoryHelp, width: 24, height: 22, onRefuse: refuse) { model.callCue(d, 1) }
-            if !deck.memoryCues.isEmpty {
+            if !short && !deck.memoryCues.isEmpty {
                 Text(PerfS.memoryCount(deck.memoryCues.count)).font(Typo.mono(9)).foregroundStyle(Tokens.faint).fixedSize()
             }
         }

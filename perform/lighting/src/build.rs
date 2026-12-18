@@ -171,7 +171,7 @@ pub fn build_frame(bp: &BuildParams, p: f32, beats_left: f64, beat: f64, idx: us
             let x = (p - start) / (1.0 - start);
             let period = strobe_step(x) as f64;
             let on = (beat / period).rem_euclid(1.0) < 0.35;
-            let depth = (x * s).min(1.0);
+            let depth = (x * s / 0.8).min(1.0); // full gating over the last fifth at strobe 1
             let gated = if on { 1.0 } else { 0.0 };
             level = level * (1.0 - depth) + gated * depth;
             if on {

@@ -1,0 +1,18 @@
+[package]
+name = "summit_ml"
+version.workspace = true
+edition.workspace = true
+description = "Summit: in-process ML (no Python): CLAP audio/text + Discogs-EffNet embeddings (ONNX Runtime), vibe search, similar/suggest/discover, placing new tracks on the map"
+
+[dependencies]
+summit_core = { path = "../core" }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "coreml", "copy-dylibs", "tls-native"] }
+tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
+realfft = "3.5"
+rubato = "5.1"
+rusqlite = { version = "0.38", features = ["bundled", "functions"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

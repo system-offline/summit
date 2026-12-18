@@ -119,6 +119,8 @@ final class LightModel {
     /// The Build effect (live trigger, timeline segments, generator "build drama") exists in the engine. False until
     /// the Live Lighting agent's API lands; the UI shows its controls disabled.
     let buildAvailable = false
+    /// Snapshots only: show this right-panel tab without touching the saved choice.
+    var snapshotSide: String?
     /// The live 3D stage source (nil when off).
     private(set) var liveSource: LightingFrameSource?
 
@@ -132,11 +134,15 @@ final class LightModel {
     private(set) var ssAvailable: Set<String> = []
     /// How each available track was matched to its SoundSwitch script: "path", "file" (file name) or "title".
     private(set) var ssMatch: [String: String] = [:]
+    /// The path check above has finished at least once.
+    private(set) var ssMatchDone = false
     /// Why a track's SoundSwitch import failed (persisted; cleared on success).
     private(set) var importErrors: [String: String] = UserDefaults.standard.dictionary(forKey: "light.importErrors") as? [String: String] ?? [:] {
         didSet { UserDefaults.standard.set(importErrors, forKey: "light.importErrors") }
     }
     @ObservationIgnored private var trackPaths: [String: String] = [:]
+    /// SoundSwitch's own path for each matched track's script (the importer finds scripts by exact path bytes).
+    @ObservationIgnored private var ssEntryPath: [String: String] = [:]
     @ObservationIgnored private var matchTask: Task<Void, Never>?
     private(set) var ssProject: String?
     private(set) var showsLoaded = false
@@ -205,9 +211,10 @@ final class LightModel {
         guard let app else { return }
         for part in p.split(separator: ",").map(String.init) {
             if part == "on" { turnOn() }
+            else if part == "shows" { snapshotSide = "shows" }
             else if part == "import" {
                 Task { @MainActor in
-                    while !LightModel.shared.showsLoaded { try? await Task.sleep(for: .milliseconds(100)) }
+                    while !LightModel.shared.ssMatchDone { try? await Task.sleep(for: .milliseconds(100)) }
                     LightModel.shared.importSoundSwitch()
                 }
             }
@@ -328,6 +335,14 @@ final class LightModel {
         if f.outputOK != outputOK { outputOK = f.outputOK }
         let dl = [f.deckLight(0), f.deckLight(1)]
         if dl != deckLight { deckLight = dl }
+        // A show bound right as a load finished can land on the previous load generation (the engine then drops it
+        // and plays the autoloop): rebind once per second while a deck with a saved show is on its autoloop.
+        let perf = PerformModel.shared
+        for d in 0..<2 where dl[d] == .autoloop {
+            guard d < perf.trackIDs.count, let id = perf.trackIDs[d], shows[id] != nil, perf.decks[d].loaded else { continue }
+            let now = Date().timeIntervalSince1970
+            if now - (rebindAt[d] ?? 0) > 1 { rebindAt[d] = now; _ = try? e.lighting.loadSavedShow(deck: d, trackId: id) }
+        }
         let w = [Double(f.weight(0)), Double(f.weight(1))].map { ($0 * 20).rounded() / 20 }
         if w != deckWeight { deckWeight = w }
         if let s = e.lighting.status() {
@@ -407,6 +422,50 @@ final class LightModel {
         return e.lighting.fixtures(into: &buffer)
     }
 
+    // MARK: why is the stage dark?
+
+    @ObservationIgnored private var rebindAt: [Int: Double] = [:]
+    @ObservationIgnored private var firstLitCache: [String: Double?] = [:]
+    @ObservationIgnored private var darkBuffer: [LightFixture] = []
+
+    /// Track time (s) where a show first lights anything, nil if never / no show. Cached per show revision.
+    func firstLit(_ id: String) -> Double? {
+        let key = "\(id)#\(showsRevision)"
+        if let v = firstLitCache[key] { return v }
+        var v: Double?
+        if let js = Lighting.showJSON(trackId: id), let doc = try? JSONDecoder().decode(LightShowDoc.self, from: Data(js.utf8)) {
+            v = (doc.tracks ?? []).flatMap(\.cues).filter { max($0.intensity ?? 1, $0.intensity_to ?? 0) > 0.02 }
+                .map { doc.seconds($0.start) }.min()
+        }
+        firstLitCache[key] = v
+        return v
+    }
+
+    /// A plain reason when the rig is dark while lighting is on, nil when something is lit.
+    func darkReason() -> String? {
+        guard isOn else { return nil }
+        if darkBuffer.isEmpty { darkBuffer = Array(repeating: LightFixture(), count: 32) }
+        let n = fixtures(into: &darkBuffer)
+        if n > 0, darkBuffer.prefix(n).contains(where: { $0.intensity > 0.02 }) { return nil }
+        if blackout { return L("light.dark.blackout", en: "Blackout is on", ja: "ブラックアウト中です") }
+        if master < 0.02 { return L("light.dark.master", en: "Master dimmer is at 0", ja: "マスターが 0 です") }
+        let perf = PerformModel.shared
+        let loaded = (0..<min(perf.deckCount, perf.trackIDs.count)).filter { perf.trackIDs[$0] != nil && perf.decks[$0].loaded }
+        if loaded.isEmpty { return L("light.dark.empty", en: "Load a track: the lights follow the decks", ja: "曲をロードしてください：照明はデッキに連動します") }
+        let d = perf.reference.flatMap { loaded.contains($0) ? $0 : nil } ?? loaded[0]
+        guard let id = perf.trackIDs[d] else { return nil }
+        if shows[id] != nil {
+            let pos = perf.playhead[d]
+            if let start = firstLit(id), pos < start {
+                return L("light.dark.intro", en: "Dark intro: lights start at {t}", ja: "暗いイントロ：{t} から点灯します",
+                         ["t": String(format: "%d:%02d", Int(start) / 60, Int(start) % 60)])
+            }
+            return L("light.dark.show", en: "The show is dark here", ja: "ショーのこの部分は消灯です")
+        }
+        if autoloop == nil { return L("light.dark.noAuto", en: "No show for this track, and tracks without one are set to Dark", ja: "この曲にはショーがなく、ショーなしの曲は消灯に設定されています") }
+        return nil
+    }
+
     // MARK: Perform hooks
 
     /// A track finished loading on a deck: bind its saved show (or the autoloop).
@@ -450,9 +509,15 @@ final class LightModel {
     /// path match is kept only when it's the one library track with that artist + title.
     private func matchSoundSwitch(_ ss: [LightSSEntry], candidates: [(String, String)]) {
         guard let api = app?.api else { return }
-        let byPath = Set(ss.map(\.path))
-        let byFile = Set(ss.map { ($0.path as NSString).lastPathComponent.lowercased() })
+        // Swift compares strings canonically (NFC = NFD), the engine compares bytes: keep SoundSwitch's own spelling of
+        // the path and hand that to the importer (accented names like "Tiësto" otherwise fail as "no script").
+        var byPath: [String: String] = [:], byFile: [String: String] = [:]
+        for e in ss {
+            byPath[e.path.precomposedStringWithCanonicalMapping] = e.path
+            byFile[(e.path as NSString).lastPathComponent.precomposedStringWithCanonicalMapping.lowercased()] = e.path
+        }
         let keyCount = Dictionary(candidates.map { ($0.1, 1) }, uniquingKeysWith: +)
+        let ssPathByKey = Dictionary(ss.map { (LightSoundSwitch.key(artist: $0.artist, title: $0.title), $0.path) }, uniquingKeysWith: { a, _ in a })
         matchTask?.cancel()
         matchTask = Task { [weak self] in
             guard let self else { return }
@@ -461,13 +526,16 @@ final class LightModel {
                 if Task.isCancelled { return }
                 if self.trackPaths[id] == nil, let info = try? await api.performTrack(id) { self.trackPaths[id] = info.path }
                 let path = self.trackPaths[id]
-                if let path, byPath.contains(path) { match[id] = "path" }
-                else if let path, byFile.contains((path as NSString).lastPathComponent.lowercased()) { match[id] = "file" }
-                else if keyCount[key] == 1 { match[id] = "title" }
+                if let path, let p = byPath[path.precomposedStringWithCanonicalMapping] { match[id] = "path"; self.ssEntryPath[id] = p }
+                else if let path, let p = byFile[(path as NSString).lastPathComponent.precomposedStringWithCanonicalMapping.lowercased()] {
+                    match[id] = "file"; self.ssEntryPath[id] = p
+                }
+                else if keyCount[key] == 1 { match[id] = "title"; self.ssEntryPath[id] = ssPathByKey[key] }
             }
             if match != self.ssMatch { self.ssMatch = match }
             let avail = Set(match.keys)
             if avail != self.ssAvailable { self.ssAvailable = avail }
+            self.ssMatchDone = true
         }
     }
 
@@ -698,8 +766,10 @@ final class LightModel {
                 do {
                     let info = try await app.api.performTrack(id)
                     let lighting = worker.lighting
+                    // Hand the importer SoundSwitch's own spelling of the path (Unicode form, title-only matches).
+                    let path = self.ssEntryPath[id] ?? info.path
                     try await Task.detached(priority: .userInitiated) {
-                        try lighting.importSoundSwitchShow(trackId: id, path: info.path, bpm: info.bpm)
+                        try lighting.importSoundSwitchShow(trackId: id, path: path, bpm: info.bpm)
                     }.value
                     self.updateShow(id)
                     self.importErrors[id] = nil

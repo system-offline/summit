@@ -81,6 +81,16 @@ pub unsafe extern "C" fn sc_call(
         cstr(params_json, "params_json").unwrap_or("{}")
     };
     let core = &(*h).core;
+    // --- Export agent: "export.*" goes to perform/export (rekordbox XML, CDJ/XDJ USB).
+    if summit_export::api::handles(method) {
+        return guard_ptr(|| into_c_string(summit_export::api::call_json(&core.db, method, params)));
+    }
+    // --- end Export agent
+    // --- Grid editor agent: grid.edit / grid.tap / cues.plan_info (pure grid math in summit_analysis).
+    if summit_analysis::core_adapter::handles(method) {
+        return guard_ptr(|| into_c_string(summit_analysis::core_adapter::call_json(method, params)));
+    }
+    // --- end Grid editor agent
     guard_ptr(|| into_c_string(summit_core::api::call_json(core, method, params)))
 }
 

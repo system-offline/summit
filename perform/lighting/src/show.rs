@@ -126,19 +126,8 @@ pub struct Section {
     pub why: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum SectionKind {
-    Intro,
-    Verse,
-    Chorus,
-    Build,
-    Drop,
-    Break,
-    Bridge,
-    Outro,
-    Other,
-}
+/// Section labels: shared with summit_analysis (auto cues, `segments.kind`), same serde names.
+pub use summit_analysis::sections::SectionKind;
 
 /// One fixture group's cue list.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

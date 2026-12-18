@@ -59,6 +59,11 @@ pub const METHODS: &[&str] = &[
     "key.lock",
     "cues.get",
     "cues.set",
+    "cues.auto",
+    "cues.accept",
+    "cues.clear_auto",
+    "segments.list",
+    "analysis.run_now",
     "playlists.list",
     "playlists.create",
     "playlists.update",
@@ -251,6 +256,39 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
             db.write(|c| library::set_cues(c, id, &cues))?;
             json!(true)
         }
+        "cues.auto" => {
+            // {id|uid}: (re)generate the track's auto cues now (the "structure" analyzer: sections + cues);
+            // user cues are never touched. Returns the track's cues afterwards.
+            let id = track_id(core, p)?;
+            let ran = core.analysis.run_now(id, &["structure".to_string()])?;
+            let failed: Option<String> = db.read(|c| {
+                Ok(c.query_row(
+                    "SELECT error FROM analysis_state WHERE track_id = ? AND kind = 'structure' AND status = 'failed'",
+                    [id],
+                    |r| r.get(0),
+                )
+                .ok())
+            })?;
+            if let Some(e) = failed {
+                return Err(Error::Msg(format!("auto cues: {e}")));
+            }
+            json!({"ran": ran, "cues": db.read(|c| library::cues(c, id))?})
+        }
+        "cues.accept" => {
+            // {id|uid, ids?: [cue id]}: auto cues become the user's.
+            let id = track_id(core, p)?;
+            let ids: Option<Vec<i64>> = opt(p, "ids")?;
+            json!({"accepted": db.write(|c| library::accept_auto_cues(c, id, ids.as_deref()))?})
+        }
+        "cues.clear_auto" => {
+            let id = track_id(core, p)?;
+            let ids: Option<Vec<i64>> = opt(p, "ids")?;
+            json!({"cleared": db.write(|c| library::clear_auto_cues(c, id, ids.as_deref()))?})
+        }
+        "segments.list" => {
+            let id = track_id(core, p)?;
+            json!(db.read(|c| library::segments(c, id))?)
+        }
 
         // ---------------------------------------------------------------- playlists
         "playlists.list" => json!(db.read(library::playlists)?),
@@ -363,6 +401,12 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
             json!({"queued": core.analysis.enqueue(&tracks, &kinds, prio, force)?})
         }
         "analysis.status" => json!(core.analysis.status()?),
+        "analysis.run_now" => {
+            // {id|uid, kinds?}: analyse one track now on the calling thread (forced).
+            let id = track_id(core, p)?;
+            let kinds: Vec<String> = opt(p, "kinds")?.unwrap_or_default();
+            json!({"ran": core.analysis.run_now(id, &kinds)?})
+        }
         "analysis.start" => {
             let n: usize = opt(p, "workers")?.unwrap_or(2);
             core.analysis.start(n);
@@ -443,7 +487,7 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
         "analysis.queue_missing" => {
             // {kinds?}: queue what tracks don't have yet (low priority); loudness only where none was imported.
             let kinds: Vec<String> = opt(p, "kinds")?.unwrap_or_else(|| {
-                ["beatgrid", "key", "waveform", "loudness"].iter().map(|s| s.to_string()).collect()
+                ["beatgrid", "key", "waveform", "loudness", "structure"].iter().map(|s| s.to_string()).collect()
             });
             let k: Vec<&str> = kinds.iter().map(String::as_str).collect();
             let n = db.write(|c| compat::queue_missing_analysis(c, &k))?;

@@ -320,3 +320,6 @@ public final class HelperBridge {
         return changed
     }
 }
+
+/// The phone seam (SummitKit `DeviceSyncService`): the Native Services agent's core-served sync replaces this.
+extension HelperBridge: DeviceSyncService {}

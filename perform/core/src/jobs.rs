@@ -39,6 +39,9 @@ pub struct TrackInfo {
 pub struct Context<'a> {
     pub track: &'a TrackInfo,
     pub cancel: &'a AtomicBool,
+    /// Read access for analyzers that build on stored results (auto cues read the active grid and the
+    /// user's cues). Results are still returned as `Output`, never written here.
+    pub db: &'a Db,
 }
 
 impl Context<'_> {
@@ -85,6 +88,9 @@ pub enum Output {
     Segments(Vec<SegmentOut>),
     /// Most representative moment, ms.
     Preview(f64),
+    /// Auto cues (`source = 'analyzed'`): replace the track's previous auto cues; user / imported cues are
+    /// never touched (`library::put_auto_cues`).
+    Cues(Vec<library::Cue>),
     /// Anything else, stored in analysis_blobs under (track, kind).
     Blob {
         kind: String,
@@ -297,6 +303,29 @@ impl Queue {
         })
     }
 
+    /// Run `kinds` for one track now, on the calling thread ("Regenerate" in the app): queued with `force` and
+    /// processed here, with the same storage rules as the workers. Returns false when a worker had already
+    /// picked the track up (it finishes there).
+    pub fn run_now(&self, track: i64, kinds: &[String]) -> Result<bool> {
+        self.enqueue(&[track], kinds, 1000, true)?;
+        let analyzers: Vec<Arc<dyn Analyzer>> = self
+            .analyzers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| kinds.is_empty() || kinds.iter().any(|k| k == a.kind()))
+            .cloned()
+            .collect();
+        let cancel = AtomicBool::new(false);
+        match claim_where(&self.db, &analyzers, Some(track))? {
+            Some((t, k)) => {
+                process(&self.db, &analyzers, &t, &k, &cancel)?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
     /// Run everything queued on the calling thread until the queue is empty (tests, CLI).
     pub fn run_until_empty(&self) -> Result<usize> {
         let analyzers = self.analyzers.lock().unwrap().clone();
@@ -342,6 +371,10 @@ fn worker(
 
 /// Claim the highest-priority queued track and all its queued kinds that have an analyzer.
 fn claim(db: &Db, analyzers: &[Arc<dyn Analyzer>]) -> Result<Option<(TrackInfo, Vec<String>)>> {
+    claim_where(db, analyzers, None)
+}
+
+fn claim_where(db: &Db, analyzers: &[Arc<dyn Analyzer>], only: Option<i64>) -> Result<Option<(TrackInfo, Vec<String>)>> {
     let known: Vec<String> = analyzers.iter().map(|a| a.kind().to_string()).collect();
     if known.is_empty() {
         return Ok(None);
@@ -352,9 +385,9 @@ fn claim(db: &Db, analyzers: &[Arc<dyn Analyzer>]) -> Result<Option<(TrackInfo, 
             .query_row(
                 "SELECT t.id, t.uid, f.path, t.duration_ms, t.bpm, f.status FROM analysis_state a JOIN tracks t ON t.id = a.track_id
                  LEFT JOIN files f ON f.id = t.file_id
-                 WHERE a.status = 'queued' AND a.kind IN (SELECT value FROM json_each(?1))
+                 WHERE a.status = 'queued' AND a.kind IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR a.track_id = ?2)
                  ORDER BY a.priority DESC, a.queued_at LIMIT 1",
-                [&kinds_json],
+                params![&kinds_json, only],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
             .optional()?;
@@ -405,7 +438,7 @@ fn process(
     } else {
         None
     };
-    let cx = Context { track: t, cancel };
+    let cx = Context { track: t, cancel, db };
     for a in chosen {
         let t0 = std::time::Instant::now();
         let res = if a.wants_pcm() {
@@ -498,6 +531,9 @@ pub fn store(c: &rusqlite::Connection, track: i64, version: u32, out: &Output) -
                     params![track, s.level, s.start_ms, s.end_ms, s.kind, s.label, s.energy, s.confidence, version],
                 )?;
             }
+        }
+        Output::Cues(cues) => {
+            library::put_auto_cues(c, track, cues)?;
         }
         Output::Preview(ms) => {
             c.execute(

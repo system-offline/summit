@@ -732,6 +732,106 @@ pub fn set_cues(c: &Connection, track: i64, cues: &[Cue]) -> Result<()> {
     Ok(())
 }
 
+/// Store auto cues (`source = 'analyzed'`): the track's previous auto cues go, user and imported cues stay
+/// untouched. A cue that would collide with one of them (a taken hot-cue slot, a second load cue) is skipped,
+/// as is a memory cue within 20 ms of an existing cue. Returns how many were stored.
+pub fn put_auto_cues(c: &Connection, track: i64, cues: &[Cue]) -> Result<usize> {
+    c.execute("DELETE FROM cues WHERE track_id = ? AND source = 'analyzed'", [track])?;
+    let now = now_ms();
+    let mut n = 0;
+    for q in cues {
+        if q.kind == "memory" {
+            let near: i64 = c.query_row(
+                "SELECT COUNT(*) FROM cues WHERE track_id = ? AND abs(start_ms - ?) < 20 AND (end_ms IS NULL) = (? IS NULL)",
+                params![track, q.start_ms, q.end_ms],
+                |r| r.get(0),
+            )?;
+            if near > 0 {
+                continue;
+            }
+        }
+        n += c.execute(
+            "INSERT OR IGNORE INTO cues (track_id, kind, slot, start_ms, end_ms, name, color, source, created_at, updated_at)
+             VALUES (?,?,?,?,?,?,?,'analyzed',?,?)",
+            params![track, q.kind, q.slot, q.start_ms, q.end_ms, q.name, q.color, now, now],
+        )?;
+    }
+    Ok(n)
+}
+
+/// Accept auto cues: they become the user's (`source = 'user'`), so re-analysis leaves them alone.
+/// `ids` = None accepts all of the track's auto cues.
+pub fn accept_auto_cues(c: &Connection, track: i64, ids: Option<&[i64]>) -> Result<usize> {
+    let now = now_ms();
+    Ok(match ids {
+        None => c.execute(
+            "UPDATE cues SET source = 'user', updated_at = ? WHERE track_id = ? AND source = 'analyzed'",
+            params![now, track],
+        )?,
+        Some(ids) => {
+            let mut n = 0;
+            for id in ids {
+                n += c.execute(
+                    "UPDATE cues SET source = 'user', updated_at = ? WHERE track_id = ? AND id = ? AND source = 'analyzed'",
+                    params![now, track, id],
+                )?;
+            }
+            n
+        }
+    })
+}
+
+/// Remove auto cues (all of the track's, or `ids`); user and imported cues stay.
+pub fn clear_auto_cues(c: &Connection, track: i64, ids: Option<&[i64]>) -> Result<usize> {
+    Ok(match ids {
+        None => c.execute("DELETE FROM cues WHERE track_id = ? AND source = 'analyzed'", [track])?,
+        Some(ids) => {
+            let mut n = 0;
+            for id in ids {
+                n += c.execute(
+                    "DELETE FROM cues WHERE track_id = ? AND id = ? AND source = 'analyzed'",
+                    params![track, id],
+                )?;
+            }
+            n
+        }
+    })
+}
+
+/// A phrase or section (`segments`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Segment {
+    pub level: String,
+    pub start_ms: f64,
+    pub end_ms: f64,
+    pub kind: Option<String>,
+    pub label: Option<String>,
+    pub energy: Option<f64>,
+    pub confidence: Option<f64>,
+    pub source: String,
+}
+
+pub fn segments(c: &Connection, track: i64) -> Result<Vec<Segment>> {
+    let mut st = c.prepare_cached(
+        "SELECT level, start_ms, end_ms, kind, label, energy, confidence, source FROM segments WHERE track_id = ? ORDER BY level, start_ms",
+    )?;
+    let v = st
+        .query_map([track], |r| {
+            Ok(Segment {
+                level: r.get(0)?,
+                start_ms: r.get(1)?,
+                end_ms: r.get(2)?,
+                kind: r.get(3)?,
+                label: r.get(4)?,
+                energy: r.get(5)?,
+                confidence: r.get(6)?,
+                source: r.get(7)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(v)
+}
+
 // =========================================================================================== likes, plays
 
 pub fn set_like(c: &Connection, track: i64, liked: bool) -> Result<()> {

@@ -196,6 +196,31 @@ func makeLegacy(_ path: String) {
         #expect(s.map { lib.tracks[$0.i].id } == ["t0"])
     }
 
+    /// The seam: a native SoundServices replaces the helper without the screens noticing (uids in, indices out).
+    @Test func soundServicesSeam() async throws {
+        struct Native: SoundServices {
+            var providerName: String { "Summit" }
+            func vibeSearch(_ q: String, n: Int, mode: SearchMode) async throws -> [SoundHit] { [SoundHit(uid: "t2", score: 0.9)] }
+            func similar(to uid: String, k: Int, space: String) async throws -> [String] { uid == "t0" ? ["t1", "nope"] : [] }
+            func suggest(for uids: [String], k: Int, space: String) async throws -> [String] { ["t4"] }
+            func discover(space: String, n: Int, exclude: [String]) async throws -> DiscoverPicks {
+                DiscoverPicks(far: ["t3"], near: ["t1"], basisKind: "liked", basisTracks: ["t2"], plays: 0, days: 30)
+            }
+        }
+        let (dir, core, api) = try setup()
+        defer { core.stop(); try? FileManager.default.removeItem(at: dir) }
+        HelperMock.reset(down: true)
+        core.analysisEnabled = false
+        await core.start(api: api)
+        core.backend!.sound = Native()
+        let lib = LibraryStore(api: api)
+        await lib.load()
+        #expect(try await api.search("warm", mode: .vibe).map { lib.tracks[$0.i].id } == ["t2"])
+        #expect(try await api.neighbors(of: lib.index(of: "t0")!).map { lib.tracks[$0].id } == ["t1"])
+        #expect(try await api.suggest(ids: ["t0"]).map { lib.tracks[$0].id } == ["t4"])
+        #expect(!HelperMock.requests.contains { $0.url!.path != "/api/library" }, "no helper call for sound features")
+    }
+
     @Test func dailyBackupsKeepSeven() async throws {
         let (dir, core, api) = try setup()
         defer { core.stop(); try? FileManager.default.removeItem(at: dir) }

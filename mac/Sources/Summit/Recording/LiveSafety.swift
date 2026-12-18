@@ -168,6 +168,25 @@ final class LiveSafety {
         }
     }
 
+    /// Crash-recovery rehearsal (SUMMIT_LIVE_TEST=demo): two demo tracks playing on Perform, lights on (output as
+    /// saved: none or Art-Net to localhost), Live mode on, recording. Then it just runs until the test kills it (-9).
+    static func runDemoSession(app: AppModel) {
+        Task { @MainActor in
+            app.router.go(.perform, "demo")
+            for _ in 0..<400 {
+                let p = PerformModel.shared
+                if p.decks.count > 1, p.decks[0].playing, p.decks[1].loaded { break }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            LightModel.shared.turnOn()
+            LiveMode.shared.set(true, announce: false)
+            RecModel.shared.start()
+            try? await Task.sleep(for: .seconds(3))
+            let p = PerformModel.shared
+            FileHandle.standardError.write("live-safety demo: running; decks \(p.trackIDs) at \(p.playhead.map { String(format: "%.2f", $0) }) playing \(p.decks.map(\.playing)); lights \(LightModel.shared.isOn); live \(LiveMode.shared.isOn); recording \(RecModel.shared.isRecording)\n".data(using: .utf8)!)
+        }
+    }
+
     // MARK: scripted measurement run (SUMMIT_LIVE_TEST=1)
 
     /// Test launch: cold-start → playing time, dropouts over a window (optionally under load), the 5 s UI hang, device
@@ -175,6 +194,7 @@ final class LiveSafety {
     /// SUMMIT_LIVE_TEST_SCREEN (a screen to show during the window, e.g. map). Plays at master volume 0 (silent).
     static func runScripted(app: AppModel) {
         let env = ProcessInfo.processInfo.environment
+        if env["SUMMIT_LIVE_TEST"] == "demo" { runDemoSession(app: app); return }
         guard env["SUMMIT_LIVE_TEST"] == "1" else { return }
         Task { @MainActor in
             let perf = PerformModel.shared

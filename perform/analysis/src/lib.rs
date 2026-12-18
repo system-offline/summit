@@ -12,6 +12,7 @@
 //! one core (see `examples/eval.rs --bench`); `analyze_batch` runs a whole library on N threads.
 
 pub mod beats;
+pub mod cues;
 #[cfg(feature = "core")]
 pub mod core_adapter;
 pub mod decode;
@@ -19,6 +20,7 @@ pub mod dsp;
 pub mod grid;
 pub mod key;
 pub mod loudness;
+pub mod sections;
 pub mod structure;
 pub mod waveform;
 

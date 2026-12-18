@@ -9,6 +9,8 @@ struct LightScreen: View {
     @Environment(AppModel.self) private var app
     @State private var demo = VizDemoSource()
     @AppStorage("light.side") private var side = "tracks"
+    /// Right panel width (drag its left edge; double-click resets).
+    @AppStorage("light.panelWidth") private var panelWidth = 420.0
     private var m: LightModel { LightModel.shared }
     private var perf: PerformModel { PerformModel.shared }
 
@@ -42,7 +44,7 @@ struct LightScreen: View {
                         LightStatusLine(narrow: narrow)
                     }
                     .frame(maxWidth: .infinity)
-                    Hairline(.vertical)
+                    LightPanelDivider(width: $panelWidth, maxWidth: geo.size.width * 0.6)
                     VStack(spacing: 0) {
                         Segmented(selection: $side, options: [("tracks", L("light.side.tracks", en: "Tracks", ja: "曲")),
                                                               ("shows", L("light.side.shows", en: "Light shows", ja: "ライトショー"))],
@@ -51,9 +53,9 @@ struct LightScreen: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, Tokens.s3).frame(height: 34)
                         Hairline(color: Tokens.lineSoft)
-                        if side == "shows" { LightShowsPanel(narrow: narrow) } else { LightBrowser() }
+                        if (m.snapshotSide ?? side) == "shows" { LightShowsPanel(narrow: narrow) } else { LightBrowser() }
                     }
-                    .frame(width: narrow ? 300 : 420)
+                    .frame(width: min(max(narrow && panelWidth == 420 ? 300 : panelWidth, 280), max(280, geo.size.width * 0.6)))   // default 300 when narrow
                 }
             }
         }
@@ -96,9 +98,20 @@ struct LightScreen: View {
 
     @ViewBuilder private var stage: some View {
         ZStack(alignment: .topLeading) {
-            VizStageScreen(source: ShellWindows.shared?.isOpen(.visualizer) == true ? nil : (m.liveSource ?? demo),   // popped out: no 2nd stage offscreen: LightModel.isSnapshot,
+            // Popped out (Windows agent): no second stage here.
+            VizStageScreen(source: ShellWindows.shared?.isOpen(.visualizer) == true ? nil : (m.liveSource ?? demo),
+                           offscreen: LightModel.isSnapshot,
                            snapshotTime: LightModel.isSnapshot ? 12 : nil, showStats: m.isOn)
                 .id(m.isOn)   // a new canvas when switching demo ↔ live
+            if m.isOn {
+                TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                    if let why = m.darkReason() {
+                        Label(why, systemImage: "moon.zzz").font(Typo.small).foregroundStyle(Tokens.muted)
+                            .padding(.top, 38 + Tokens.s2).padding(.leading, Tokens.s3)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
             if !m.isOn {
                 HStack(spacing: 6) {
                     Text(L("light.preview", en: "Preview", ja: "プレビュー")).labelStyle(9.5, color: Tokens.ink, tracking: 1.5)
@@ -453,5 +466,27 @@ struct LightBuildButton: View {
         .disabled(!m.buildAvailable)
         .help(L("light.build.help", en: "Build-up into a drop: press for the next phrase, hold for your own length, release to hit. Coming with the live lighting update.",
                 ja: "ドロップへのビルドアップ：押すと次のフレーズまで、長押しで任意の長さ、離すとヒット。ライブ照明の更新で使えるようになります。"))
+    }
+}
+
+/// Drag to resize the Tracks / Light shows panel (280 pt … 60 % of the screen); double-click resets to 420.
+struct LightPanelDivider: View {
+    @Binding var width: Double
+    var maxWidth: Double
+    @State private var start: Double?
+    @State private var hover = false
+    var body: some View {
+        Rectangle().fill(hover || start != nil ? Tokens.sign.opacity(0.6) : Tokens.line)
+            .frame(width: 1)
+            .overlay(Color.clear.frame(width: 7).contentShape(Rectangle())
+                .onHover { h in hover = h; if h { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { g in
+                        if start == nil { start = width }
+                        width = min(max((start ?? width) - g.translation.width, 280), max(280, maxWidth))
+                    }
+                    .onEnded { _ in start = nil })
+                .onTapGesture(count: 2) { width = 420 })
+            .help(L("light.panel.resize", en: "Drag to resize · double-click to reset", ja: "ドラッグで幅を変更・ダブルクリックで戻す"))
     }
 }

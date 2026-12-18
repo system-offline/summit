@@ -23,10 +23,33 @@ struct RecHeaderControls: View {
             IconButton("list.bullet.rectangle", size: 11, active: showList, help: RecS.recordingsHelp) { showList.toggle() }
                 .popover(isPresented: $showList, arrowEdge: .bottom) { RecordingsPopover().environment(app) }
         }
+        .fixedSize()
         .onAppear {
             rec.toasts = app.toasts
             LiveMode.shared.attach(core: app.core, bridge: app.bridge, toasts: app.toasts)
             rec.ensurePolling()
+            // Snapshots only: show the recording + LIVE state (SUMMIT_REC_DEMO=1; files go to SUMMIT_RECORDINGS_DIR).
+            // Snapshots only (popovers don't render offscreen): SUMMIT_REC_PANEL_OUT=<dir> renders both panels to PNGs.
+            if PerformModel.isSnapshot, let dir = ProcessInfo.processInfo.environment["SUMMIT_REC_PANEL_OUT"] {
+                _ = Engine.recRepair(dir: RecModel.folder.path)
+                rec.refreshList()
+                Task {
+                    try? await Task.sleep(for: .seconds(2.5))
+                    for (name, v) in [("rec-list", AnyView(RecordingsPopover().environment(app))), ("rec-health", AnyView(LiveHealthPopover())),
+                                    ("rec-rows", AnyView(VStack(spacing: 0) { ForEach(Array(rec.recordings.prefix(3).enumerated()), id: \.offset) { i, r in RecordingRow(r: r, open: i == 0) {}; Hairline(color: Tokens.lineSoft) } }.frame(width: 460).background(Tokens.menuBg)))] {
+                        let r = ImageRenderer(content: v.environment(\.colorScheme, .dark))
+                        r.scale = 2
+                        if let img = r.nsImage, let t = img.tiffRepresentation, let b = NSBitmapImageRep(data: t),
+                           let png = b.representation(using: .png, properties: [:]) {
+                            try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+                        }
+                    }
+                }
+            }
+            if PerformModel.isSnapshot, ProcessInfo.processInfo.environment["SUMMIT_REC_DEMO"] == "1" {
+                LiveMode.shared.set(true, announce: false)
+                Task { try? await Task.sleep(for: .seconds(1.5)); rec.start(); rec.wantFast(seconds: 30) }
+            }
         }
     }
 
@@ -65,7 +88,7 @@ struct RecHeaderControls: View {
                     .foregroundStyle(Tokens.danger)
                 if on {
                     Text(rec.status.stopping ? RecS.stopping : RecModel.duration(rec.status.seconds))
-                        .font(Typo.mono(11)).foregroundStyle(Tokens.text)
+                        .font(Typo.mono(11)).foregroundStyle(Tokens.text).lineLimit(1).fixedSize()
                     RecLevel(peak: rec.status.peak)
                 } else if !narrow {
                     Text(RecS.record)
@@ -124,7 +147,7 @@ struct LiveHealthPopover: View {
             Hairline().padding(.vertical, 4)
             Text(RecS.health).font(Typo.label(11)).tracking(1.2).foregroundStyle(Tokens.muted)
             if let h = rec.health {
-                row(RecS.dropouts(h.gaps), h.gaps == 0 ? RecS.noDropouts : "\(h.dropouts) + \(h.starved)", warn: h.gaps > 0)
+                row(RecS.dropoutsLabel, h.gaps == 0 ? RecS.noDropouts : "\(h.dropouts) + \(h.starved)", warn: h.gaps > 0)
                 row(RecS.overruns, "\(h.overruns)", warn: h.overruns > 0)
                 row(RecS.lastRecovery, h.lastRecoveryMs.map { String(format: "%.0f ms", $0) } ?? "—", warn: h.recovering)
                 if !h.events.isEmpty {
@@ -142,7 +165,7 @@ struct LiveHealthPopover: View {
                 Text(PerfS.audioOffStatus).font(Typo.small).foregroundStyle(Tokens.muted)
             }
             Hairline().padding(.vertical, 4)
-            HStack(spacing: Tokens.s2) {
+            VStack(alignment: .leading, spacing: Tokens.s2) {
                 FlatButton(RecS.safetyTest, icon: "hourglass", compact: true) {
                     testing = true
                     Task { _ = await safety.runHang(seconds: 5); testing = false }

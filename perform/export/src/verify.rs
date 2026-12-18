@@ -284,8 +284,7 @@ pub fn verify_usb(root: &Path, lib: &Library, manifest: &Manifest, opts: &UsbOpt
 
     // ---- OneLibrary
     if opts.one_library {
-        let scratch = std::env::temp_dir().join(format!("summit-verify-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&scratch);
+        let scratch = crate::usb::unique_scratch("verify");
         match crate::onelib::open_decrypted(&root.join("PIONEER/rekordbox/exportLibrary.db"), &scratch) {
             Ok(c) => {
                 let mut ic: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap_or_else(|e| e.to_string());

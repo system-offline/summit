@@ -10,3 +10,4 @@ pub mod onelib;
 pub mod pdb;
 pub mod usb;
 pub mod verify;
+pub mod api;

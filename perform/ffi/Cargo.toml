@@ -16,7 +16,7 @@ stems = ["dep:perform_stems"]
 lighting = ["dep:perform_lighting", "perform_prodjlink/lighting", "dep:midir", "dep:serde"]
 # Summit core (perform/core): the library database, scanner, analysis queue: sc_* functions (header
 # perform/ffi/include/summit_core.h). Off by default until the app switches over; perform_jni never links it.
-core = ["dep:summit_core", "dep:summit_analysis"]
+core = ["dep:summit_core", "dep:summit_analysis", "dep:summit_export"]
 
 [dependencies]
 perform_engine = { path = "../engine" }
@@ -30,4 +30,6 @@ summit_core = { path = "../core", optional = true }
 # Summit's analyzers (BPM/grid, key, loudness, waveforms) registered on the core's job queue (feature `core`).
 summit_analysis = { path = "../analysis", optional = true, features = ["core"] }
 perform_stems = { path = "../stems", optional = true }
+# Export agent: rekordbox XML + CDJ/XDJ USB export (sc_call "export.*", feature `core`).
+summit_export = { path = "../export", optional = true }
 serde_json = "1"

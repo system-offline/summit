@@ -70,6 +70,7 @@ enum RecS {
     // health
     static var health: String { t("health", "Audio health", "オーディオの状態") }
     static func dropouts(_ n: Int) -> String { t("dropouts", "{n} dropouts", "途切れ {n} 回", ["n": n]) }
+    static var dropoutsLabel: String { t("dropoutsLabel", "Dropouts", "途切れ") }
     static var noDropouts: String { t("noDropouts", "No dropouts", "途切れなし") }
     static func deviceLost(_ why: String) -> String { t("deviceLost", "Audio device lost ({w}). Reconnecting; the decks keep their place.", "オーディオデバイスが失われました（{w}）。再接続中。デッキの位置は保たれます。", ["w": why]) }
     static func deviceBack(_ dev: String, _ ms: Int) -> String { t("deviceBack", "Audio back on {d} after {ms} ms. Decks kept their place.", "{ms} ms で {d} に復帰しました。デッキの位置はそのままです。", ["d": dev, "ms": ms]) }

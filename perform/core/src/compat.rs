@@ -511,11 +511,23 @@ pub fn perform_cues(c: &Connection, uid: &str) -> Result<Value> {
 pub fn put_perform_cues(c: &Connection, uid: &str, p: &Value) -> Result<Value> {
     let id = tid(c, uid)?;
     let now = now_ms();
+    // A cue the deck sends back unchanged keeps its source (an auto cue stays auto until accepted or moved).
+    let prev: Vec<(String, Option<i64>, f64, String, Option<String>, Option<String>)> = c
+        .prepare_cached("SELECT kind, slot, start_ms, source, name, color FROM cues WHERE track_id = ? AND end_ms IS NULL AND kind IN ('load','hot')")?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let kept = |kind: &str, slot: Option<i64>, ms: f64| -> (String, Option<String>, Option<String>) {
+        prev.iter()
+            .find(|q| q.0 == kind && q.1 == slot && (q.2 - ms).abs() < 1.0)
+            .map(|q| (q.3.clone(), q.4.clone(), q.5.clone()))
+            .unwrap_or_else(|| ("user".into(), None, None))
+    };
     c.execute("DELETE FROM cues WHERE track_id = ? AND end_ms IS NULL AND kind IN ('load','hot')", [id])?;
     if let Some(s) = p.get("cue_point").and_then(Value::as_f64).filter(|s| *s >= 0.0) {
+        let (src, name, color) = kept("load", None, s * 1000.0);
         c.execute(
-            "INSERT INTO cues (track_id, kind, slot, start_ms, source, created_at, updated_at) VALUES (?, 'load', NULL, ?, 'user', ?, ?)",
-            params![id, s * 1000.0, now, now],
+            "INSERT INTO cues (track_id, kind, slot, start_ms, name, color, source, created_at, updated_at) VALUES (?, 'load', NULL, ?, ?, ?, ?, ?, ?)",
+            params![id, s * 1000.0, name, color, src, now, now],
         )?;
     }
     if let Some(h) = p.get("hotcues").and_then(Value::as_array) {
@@ -523,9 +535,10 @@ pub fn put_perform_cues(c: &Connection, uid: &str, p: &Value) -> Result<Value> {
             if let Some(s) = v.as_f64().filter(|s| *s >= 0.0) {
                 // A hot loop may hold this slot: the plain hot cue replaces it.
                 c.execute("DELETE FROM cues WHERE track_id = ? AND kind = 'hot' AND slot = ?", params![id, slot as i64])?;
+                let (src, name, color) = kept("hot", Some(slot as i64), s * 1000.0);
                 c.execute(
-                    "INSERT INTO cues (track_id, kind, slot, start_ms, source, created_at, updated_at) VALUES (?, 'hot', ?, ?, 'user', ?, ?)",
-                    params![id, slot as i64, s * 1000.0, now, now],
+                    "INSERT INTO cues (track_id, kind, slot, start_ms, name, color, source, created_at, updated_at) VALUES (?, 'hot', ?, ?, ?, ?, ?, ?, ?)",
+                    params![id, slot as i64, s * 1000.0, name, color, src, now, now],
                 )?;
             }
         }

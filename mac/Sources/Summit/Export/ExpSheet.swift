@@ -1,0 +1,402 @@
+// The Export sheet: playlists on the left; on the right where to (USB stick for CDJ/XDJ, or a rekordbox XML),
+// "Preview changes" (dry run: what's new / updated / removed and why a track is worse than it could be), Export with
+// progress, and the read-back check. Flat: hairlines, no panels.
+import AppKit
+import PerformEngine
+import SummitUI
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The button that opens the sheet (Sync header). Owns its sheet state so the hook in other screens is one line.
+struct ExpOpenButton: View {
+    @Environment(AppModel.self) private var app
+    @State private var open = false
+
+    var body: some View {
+        FlatButton(L("exp.open", en: "CDJ / rekordbox", ja: "CDJ / rekordbox"), icon: "externaldrive.badge.plus", kind: .ghost, compact: true) { open = true }
+            .tip(L("exp.openTip", en: "Put playlists on a USB stick for CDJ / XDJ players, or save a rekordbox XML", ja: "プレイリストを CDJ / XDJ 用 USB に書き出す、または rekordbox XML を保存"))
+            .sheet(isPresented: $open) { ExpSheet(core: app.core.core) { open = false } }
+    }
+}
+
+struct ExpSheet: View {
+    @State private var m: ExpModel
+    let close: () -> Void
+    @State private var dropTarget = false
+    @State private var filter: ExpFilter = .changes
+    @State private var openTrack: String?
+
+    enum ExpFilter: Hashable { case changes, problems, all }
+
+    init(core: SummitCore?, close: @escaping () -> Void) {
+        _m = State(initialValue: ExpModel(core: core))
+        self.close = close
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(L("exp.title", en: "Export for CDJ / rekordbox", ja: "CDJ / rekordbox に書き出し")).font(Typo.label(13))
+                Spacer()
+                IconButton("xmark", help: L("exp.close", en: "Close", ja: "閉じる")) { m.stop(); close() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, Tokens.s4).frame(height: 40)
+            Hairline()
+            if m.core == nil {
+                EmptyState(L("exp.noCore", en: "Summit's library database isn't open", ja: "Summit のライブラリ DB が開いていません"),
+                           symbol: "externaldrive.badge.xmark",
+                           message: L("exp.noCoreMsg", en: "Export reads Summit's own database. Open it in Settings › Library database.", ja: "書き出しは Summit 自身の DB を使います。設定 › ライブラリ DB で開いてください。"))
+            } else {
+                HStack(spacing: 0) {
+                    playlistColumn.frame(width: 280)
+                    Hairline(.vertical)
+                    rightColumn
+                }
+            }
+        }
+        .frame(minWidth: 860, idealWidth: 980, minHeight: 560, idealHeight: 680)
+        .background(Tokens.bg)
+        .task { await m.load() }
+        .onDisappear { m.stop() }
+    }
+
+    // MARK: playlists
+
+    var playlistColumn: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(L("exp.playlists", en: "Playlists", ja: "プレイリスト")).font(Typo.label())
+                Spacer()
+                if !m.selected.isEmpty {
+                    FlatButton(L("exp.none", en: "None", ja: "解除"), kind: .ghost, compact: true) { m.selected = []; m.plan = nil }
+                }
+                if m.playlists.contains(where: \.export) {
+                    FlatButton(L("exp.flagged", en: "Usual", ja: "いつもの"), kind: .ghost, compact: true) { m.selectFlagged() }
+                        .tip(L("exp.flaggedTip", en: "The playlists marked for export", ja: "書き出し対象に印を付けたプレイリスト"))
+                }
+            }
+            .padding(.horizontal, Tokens.s3).frame(height: 34)
+            Hairline(color: Tokens.lineSoft)
+            if m.playlists.isEmpty {
+                EmptyState(L("exp.noPlaylists", en: "No playlists yet", ja: "プレイリストがありません"), symbol: "music.note.list",
+                           message: L("exp.noPlaylistsMsg", en: "Make playlists in Summit first; they're what goes on the stick.", ja: "先に Summit でプレイリストを作ると、それが USB に入ります。"))
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(m.playlists) { p in playlistRow(p) }
+                    }
+                }
+            }
+            Hairline(color: Tokens.lineSoft)
+            Text(selectionLine).font(Typo.small).foregroundStyle(Tokens.muted)
+                .padding(.horizontal, Tokens.s3).frame(height: 28)
+        }
+    }
+
+    var selectionLine: String {
+        let n = m.playlists.filter { !$0.isFolder && m.selected.contains($0.id) }
+        return L("exp.selLine", en: "{p} playlists · {t} entries", ja: "{p} プレイリスト · {t} 曲", ["p": n.count, "t": n.map(\.count).reduce(0, +)])
+    }
+
+    func playlistRow(_ p: ExpPlaylist) -> some View {
+        let on = m.selected.contains(p.id)
+        return Button { m.toggle(p) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: on ? "checkmark.square.fill" : "square").foregroundStyle(on ? Tokens.sign : Tokens.faint)
+                Image(systemName: p.isFolder ? "folder" : "music.note.list").font(.system(size: 10)).foregroundStyle(Tokens.muted)
+                Text(p.name).lineLimit(1)
+                Spacer(minLength: 4)
+                if !p.isFolder { Text("\(p.count)").font(Typo.mono(10.5)).foregroundStyle(Tokens.faint) }
+            }
+            .font(Typo.body(12))
+            .padding(.leading, Tokens.s3 + CGFloat(m.depth(p)) * 14).padding(.trailing, Tokens.s3)
+            .frame(height: Tokens.rowHeight).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: right side
+
+    var rightColumn: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            targetSection
+            Hairline(color: Tokens.lineSoft)
+            actionRow
+            Hairline(color: Tokens.lineSoft)
+            results
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    var targetSection: some View {
+        VStack(alignment: .leading, spacing: Tokens.s2) {
+            Segmented(selection: Binding(get: { m.kind }, set: { m.kind = $0; m.plan = nil }),
+                      options: [(.usb, L("exp.usb", en: "USB stick for CDJ / XDJ", ja: "CDJ / XDJ 用 USB")), (.xml, L("exp.xml", en: "rekordbox XML", ja: "rekordbox XML"))], compact: true)
+            if m.kind == .usb { usbTarget } else { xmlTarget }
+        }
+        .padding(Tokens.s3)
+        .background(dropTarget ? Tokens.selection : .clear)
+        .onDrop(of: [.fileURL], isTargeted: $dropTarget) { providers in
+            guard let pr = providers.first else { return false }
+            _ = pr.loadObject(ofClass: URL.self) { url, _ in
+                if let url { Task { @MainActor in m.dropped(url) } }
+            }
+            return true
+        }
+    }
+
+    @ViewBuilder var usbTarget: some View {
+        if m.volumes.isEmpty && m.usbPath == nil {
+            HStack(spacing: Tokens.s2) {
+                Image(systemName: "externaldrive").foregroundStyle(Tokens.faint)
+                Text(L("exp.plugIn", en: "Plug in a USB stick (FAT32 or exFAT), or drop a folder here to try it out", ja: "USB メモリ（FAT32 / exFAT）を挿すか、試すならフォルダをここにドロップ"))
+                    .font(Typo.small).foregroundStyle(Tokens.muted)
+                Spacer()
+                FlatButton(L("exp.rescan", en: "Look again", ja: "再確認"), icon: "arrow.clockwise", kind: .ghost, compact: true) { Task { await m.refreshVolumes() } }
+                FlatButton(L("exp.folder", en: "Folder…", ja: "フォルダ…"), kind: .ghost, compact: true) { m.chooseFolder() }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(m.volumes) { v in volumeRow(v) }
+                if let p = m.usbPath, !m.volumes.contains(where: { $0.path == p }) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "largecircle.fill.circle").foregroundStyle(Tokens.sign)
+                        Image(systemName: "folder").foregroundStyle(Tokens.muted)
+                        Text(p).lineLimit(1).truncationMode(.middle)
+                    }.font(Typo.body(12)).frame(height: Tokens.rowHeight)
+                }
+                HStack {
+                    FlatButton(L("exp.rescan", en: "Look again", ja: "再確認"), icon: "arrow.clockwise", kind: .ghost, compact: true) { Task { await m.refreshVolumes() } }
+                    FlatButton(L("exp.folder", en: "Folder…", ja: "フォルダ…"), kind: .ghost, compact: true) { m.chooseFolder() }
+                    Spacer()
+                    Toggle(L("exp.devlib", en: "CDJ-3000 and older (export.pdb)", ja: "CDJ-3000 以前（export.pdb）"), isOn: Binding(get: { m.deviceLibrary }, set: { m.deviceLibrary = $0; m.plan = nil }))
+                    Toggle(L("exp.onelib", en: "XDJ-AZ / OPUS-QUAD (OneLibrary)", ja: "XDJ-AZ / OPUS-QUAD（OneLibrary）"), isOn: Binding(get: { m.oneLibrary }, set: { m.oneLibrary = $0; m.plan = nil }))
+                }
+                .toggleStyle(.checkbox).font(Typo.small)
+                if (m.selectedVolume?.foreignRekordbox ?? false) || (m.plan?.foreign ?? false) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(Tokens.danger)
+                        Text(L("exp.foreign", en: "This stick already has a rekordbox library Summit didn't make. Exporting replaces its database (its music files stay).", ja: "この USB には Summit 以外が作った rekordbox ライブラリがあります。書き出すとデータベースを置き換えます（音楽ファイルは残ります）。"))
+                            .font(Typo.small).foregroundStyle(Tokens.text).fixedSize(horizontal: false, vertical: true)
+                        Toggle(L("exp.replace", en: "Replace it", ja: "置き換える"), isOn: $m.replaceForeign).toggleStyle(.checkbox).font(Typo.small)
+                    }
+                }
+            }
+        }
+    }
+
+    func volumeRow(_ v: ExpVolume) -> some View {
+        let on = m.usbPath == v.path
+        return Button { m.usbPath = v.path; m.plan = nil } label: {
+            HStack(spacing: 6) {
+                Image(systemName: on ? "largecircle.fill.circle" : "circle").foregroundStyle(on ? Tokens.sign : Tokens.faint)
+                Image(systemName: "externaldrive").foregroundStyle(Tokens.muted)
+                Text(v.name)
+                Text(v.summitStick ? L("exp.summitStick", en: "Summit stick: updates only what changed", ja: "Summit の USB：変更分だけ更新")
+                     : v.foreignRekordbox ? L("exp.rbStick", en: "has a rekordbox library", ja: "rekordbox ライブラリあり")
+                     : L("exp.newStick", en: "new", ja: "新規"))
+                    .font(Typo.small).foregroundStyle(v.foreignRekordbox && !v.summitStick ? Tokens.danger : Tokens.muted)
+                Spacer()
+            }
+            .font(Typo.body(12)).frame(height: Tokens.rowHeight).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    var xmlTarget: some View {
+        HStack(spacing: Tokens.s2) {
+            Image(systemName: "doc.text").foregroundStyle(Tokens.muted)
+            if let p = m.xmlPath {
+                Text(p).font(Typo.body(12)).lineLimit(1).truncationMode(.middle)
+            } else {
+                Text(L("exp.xmlHint", en: "Pick where to save it, then import it in rekordbox (Preferences › Advanced › rekordbox xml). Ratings and colours are never written.", ja: "保存先を選び、rekordbox（環境設定 › 詳細 › rekordbox xml）で読み込みます。レーティングとカラーは書きません。"))
+                    .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            FlatButton(L("exp.saveAs", en: "Save as…", ja: "保存先…"), kind: .ghost, compact: true) { m.chooseXML() }
+        }
+    }
+
+    var actionRow: some View {
+        HStack(spacing: Tokens.s2) {
+            if m.running, let p = m.progress {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text(ExpText.phase(p.phase)).font(Typo.small)
+                        if let c = p.current { Text(c).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1) }
+                        Spacer()
+                        if p.bytesTotal > 0 { Text("\(ExpText.bytes(p.bytesDone)) / \(ExpText.bytes(p.bytesTotal))").font(Typo.mono(10.5)).foregroundStyle(Tokens.muted) }
+                    }
+                    ProgressView(value: p.total > 0 ? Double(p.done) / Double(p.total) : 0).progressViewStyle(.linear).tint(Tokens.sign)
+                }
+                FlatButton(L("exp.cancel", en: "Stop", ja: "停止"), kind: .danger, compact: true) { m.cancel() }
+            } else if m.running {
+                ProgressView().controlSize(.small)
+                Text(ExpText.phase("starting")).font(Typo.small)
+                Spacer()
+            } else {
+                if let e = m.error {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(Tokens.danger)
+                    Text(e).font(Typo.small).foregroundStyle(Tokens.danger).lineLimit(2)
+                } else if m.selected.isEmpty {
+                    Text(L("exp.tickHint", en: "Tick the playlists to export", ja: "書き出すプレイリストにチェック")).font(Typo.small).foregroundStyle(Tokens.muted)
+                } else if m.targetPath == nil {
+                    Text(m.kind == .usb ? L("exp.pickUSB", en: "Choose the stick", ja: "USB を選ぶ") : L("exp.pickXMLShort", en: "Choose where to save", ja: "保存先を選ぶ"))
+                        .font(Typo.small).foregroundStyle(Tokens.muted)
+                }
+                Spacer()
+                FlatButton(m.planning ? L("exp.previewing", en: "Checking…", ja: "確認中…") : L("exp.preview", en: "Preview changes", ja: "変更を確認"), icon: "eye", kind: .outline, compact: true) { m.preview() }
+                    .disabled(m.targetPath == nil || m.selected.isEmpty || m.planning)
+                    .tip(L("exp.previewTip", en: "See what would be added, updated and removed, and why, without writing anything", ja: "何も書き込まずに、追加・更新・削除される曲とその理由を見る"))
+                FlatButton(L("exp.go", en: "Export", ja: "書き出す"), icon: "square.and.arrow.down", kind: .primary, compact: true) { m.start() }
+                    .disabled(!m.canRun)
+            }
+        }
+        .padding(.horizontal, Tokens.s3).frame(minHeight: 44)
+    }
+
+    // MARK: results
+
+    var report: ExpReport? { m.progress?.report ?? m.plan?.report }
+
+    @ViewBuilder var results: some View {
+        if let r = report {
+            VStack(alignment: .leading, spacing: 0) {
+                summary(r)
+                if let v = r.verify { verifyBlock(v) }
+                Hairline(color: Tokens.lineSoft)
+                HStack {
+                    Segmented(selection: $filter, options: [(.changes, L("exp.f.changes", en: "Changes", ja: "変更")), (.problems, L("exp.f.problems", en: "Needs attention", ja: "要確認")), (.all, L("exp.f.all", en: "All", ja: "すべて"))], compact: true)
+                    Spacer()
+                }
+                .padding(.horizontal, Tokens.s3).frame(height: 34)
+                let rows = rowsFor(r)
+                if rows.isEmpty {
+                    Text(filter == .problems ? L("exp.noProblems", en: "Nothing to fix: every track has a grid, key and waveform.", ja: "問題なし：全曲にグリッド・キー・波形があります。")
+                         : L("exp.noChanges", en: "Nothing changed since the last export.", ja: "前回の書き出しから変更なし。"))
+                        .font(Typo.small).foregroundStyle(Tokens.muted).padding(Tokens.s3)
+                    Spacer()
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(rows) { c in changeRow(c, verify: r.verify) }
+                        }
+                    }
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: Tokens.s2) {
+                Text(L("exp.howTitle", en: "How it works", ja: "しくみ")).font(Typo.label())
+                Text(L("exp.how", en: "Summit writes the stick itself: the music files, beat grids, waveforms (incl. 3-band colour), cues, loops and phrases from its own analysis, and both player databases. Next time only what changed is copied, and tracks you took out are removed. Nothing is written until you press Export; Preview shows what would change first.", ja: "Summit が USB を直接書きます：音楽ファイル、自前の解析によるビートグリッド・波形（3 バンドカラー含む）・キュー・ループ・フレーズ、そして 2 種類のプレーヤー用データベース。次回は変わった分だけコピーし、外した曲は削除します。「書き出す」を押すまで何も書きません。「変更を確認」で先に内容を見られます。"))
+                    .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(Tokens.s3)
+            Spacer()
+        }
+    }
+
+    func rowsFor(_ r: ExpReport) -> [ExpChange] {
+        let all = r.changes ?? []
+        switch filter {
+        case .changes: return all.filter { $0.what != "unchanged" }
+        case .problems: return all.filter { !$0.reasons.isEmpty || r.verify?.tracks[$0.uid] != nil }
+        case .all: return all
+        }
+    }
+
+    func summary(_ r: ExpReport) -> some View {
+        let dry = r.dryRun ?? false
+        var parts: [String] = []
+        if let a = r.added, a > 0 { parts.append(L("exp.s.added", en: "{n} new", ja: "新規 {n}", ["n": a])) }
+        if let u = r.updated, u > 0 { parts.append(L("exp.s.updated", en: "{n} updated", ja: "更新 {n}", ["n": u])) }
+        if let x = r.removed, x > 0 { parts.append(L("exp.s.removed", en: "{n} removed", ja: "削除 {n}", ["n": x])) }
+        if let s = r.unchanged, s > 0 { parts.append(L("exp.s.unchanged", en: "{n} unchanged", ja: "変更なし {n}", ["n": s])) }
+        if let s = r.skipped, s > 0 { parts.append(L("exp.s.skipped", en: "{n} skipped", ja: "スキップ {n}", ["n": s])) }
+        let pl = (r.playlistsAdded ?? []).map { "+ \($0)" } + (r.playlistsChanged ?? []).map { "~ \($0)" } + (r.playlistsRemoved ?? []).map { "− \($0)" }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(dry ? L("exp.wouldDo", en: "Would export", ja: "書き出し予定") : L("exp.did", en: "Exported", ja: "書き出し完了")).font(Typo.label())
+                Text(parts.joined(separator: " · ")).font(Typo.small)
+                Spacer()
+                if !dry, let b = r.copiedBytes { Text(L("exp.copied", en: "{b} copied", ja: "{b} コピー", ["b": ExpText.bytes(b)])).font(Typo.small).foregroundStyle(Tokens.muted) }
+                if !dry, let ms = r.ms { Text(String(format: "%.1f s", Double(ms) / 1000)).font(Typo.mono(10.5)).foregroundStyle(Tokens.faint) }
+            }
+            if !pl.isEmpty {
+                Text(L("exp.plChanges", en: "Playlists: {l}", ja: "プレイリスト：{l}", ["l": pl.joined(separator: "  ")])).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(2)
+            }
+        }
+        .padding(Tokens.s3)
+    }
+
+    func verifyBlock(_ v: ExpVerify) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Image(systemName: v.ok ? "checkmark.seal" : "xmark.seal").foregroundStyle(v.ok ? Tokens.green : Tokens.danger)
+                Text(v.ok ? L("exp.v.ok", en: "Read back and checked: everything matches", ja: "読み戻して確認：すべて一致")
+                          : L("exp.v.bad", en: "Read-back found problems", ja: "読み戻しで問題あり")).font(Typo.small)
+            }
+            ForEach(v.checks, id: \.name) { c in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: c.ok ? "checkmark" : "xmark").font(.system(size: 9)).foregroundStyle(c.ok ? Tokens.green : Tokens.danger)
+                    Text(c.name).font(Typo.small)
+                    Text(c.detail).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1).truncationMode(.tail)
+                }
+            }
+        }
+        .padding(.horizontal, Tokens.s3).padding(.bottom, Tokens.s2)
+    }
+
+    @ViewBuilder func changeRow(_ c: ExpChange, verify: ExpVerify?) -> some View {
+        let open = openTrack == c.id
+        let problems = c.reasons + (verify?.tracks[c.uid] ?? [])
+        Button { openTrack = open ? nil : c.id } label: {
+            HStack(spacing: 8) {
+                Text(ExpText.what(c.what)).font(Typo.small).foregroundStyle(c.what == "skipped" || c.what == "removed" ? Tokens.danger : c.what == "unchanged" ? Tokens.faint : Tokens.cyan)
+                    .frame(width: 84, alignment: .leading)
+                Text(c.title).font(Typo.body(12)).lineLimit(1)
+                Spacer(minLength: 4)
+                if !problems.isEmpty {
+                    Image(systemName: "exclamationmark.circle").font(.system(size: 10)).foregroundStyle(c.reasons.contains("file_missing") ? Tokens.danger : Tokens.muted)
+                    Text("\(problems.count)").font(Typo.mono(10.5)).foregroundStyle(Tokens.muted)
+                }
+                Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 9)).foregroundStyle(Tokens.faint)
+            }
+            .padding(.horizontal, Tokens.s3).frame(height: Tokens.rowHeight).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        if open { whyView(c, extra: verify?.tracks[c.uid] ?? []) }
+        Hairline(color: Tokens.lineSoft)
+    }
+
+    /// Why a track is (or isn't) exported the way it is.
+    @ViewBuilder func whyView(_ c: ExpChange, extra: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(c.reasons, id: \.self) { r in Label(ExpText.issue(r), systemImage: "exclamationmark.circle").font(Typo.small) }
+            ForEach(extra, id: \.self) { r in Label(r, systemImage: "xmark.octagon").font(Typo.small).foregroundStyle(Tokens.danger) }
+            if let w = m.why[c.uid] {
+                if let p = w.path {
+                    Text(p).font(Typo.mono(10.5)).foregroundStyle(w.fileOk ? Tokens.muted : Tokens.danger).lineLimit(1).truncationMode(.middle)
+                }
+                HStack(spacing: Tokens.s3) {
+                    if let g = w.grid {
+                        Text(L("exp.why.grid", en: "Grid: {s} · {b} BPM · first beat {f} ms", ja: "グリッド：{s} · {b} BPM · 最初の拍 {f} ms",
+                               ["s": g.importedFrom.map { "\(g.source)/\($0)" } ?? g.source, "b": String(format: "%.2f", g.bpm), "f": String(format: "%.1f", g.firstBeatMs)]))
+                    }
+                    if let k = w.key { Text(L("exp.why.key", en: "Key {k}", ja: "キー {k}", ["k": k])) }
+                    Text(L("exp.why.cues", en: "{n} cues", ja: "キュー {n}", ["n": w.cues]))
+                }
+                .font(Typo.small).foregroundStyle(Tokens.muted)
+                if let t = w.timing, t.basis != "none" {
+                    Text(L("exp.why.timing", en: "MP3 timing: +{ms} ms ({why})", ja: "MP3 タイミング：+{ms} ms（{why}）", ["ms": String(format: "%.1f", t.offsetMs), "why": ExpText.basis(t.basis)]))
+                        .font(Typo.small).foregroundStyle(Tokens.muted)
+                }
+            } else if c.what == "removed" {
+                Text(L("exp.why.removed", en: "No longer in the chosen playlists: its file and analysis are removed from the stick.", ja: "選んだプレイリストに含まれなくなったため、USB からファイルと解析を削除します。"))
+                    .font(Typo.small).foregroundStyle(Tokens.muted)
+            }
+        }
+        .padding(.leading, Tokens.s3 + 92).padding(.trailing, Tokens.s3).padding(.bottom, Tokens.s2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}

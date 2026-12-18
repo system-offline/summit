@@ -344,6 +344,10 @@ Release build, M-series Mac:
   `SUMMIT_CORE_DB` (see `CorePaths.resolve`). `SUMMIT_CORE=0` runs the app the old way.
 - Still on the Python helper: CLAP text search, Discover / similar, the map layout of new tracks (tracks without a
   point sit at the map's centre in no region until then), device / phone sync, rekordbox (rbguard), loudness jobs.
+- Seams for going Python-free (SummitKit `SoundServices.swift`): `SoundServices` (vibe search, similar, suggest,
+  Discover; by uid; today `PythonSoundServices`, set `CoreBackend.sound` to the native one) and
+  `DeviceSyncService` (today `HelperBridge`; the core-served phone sync replaces it). Map layout of new tracks
+  belongs on `SoundServices` once native.
 - `app.*` methods: `app.library|playlists|playlist.create|update|delete|folders|folder.create|update|delete|like|
   play|track_info|perform_track|cues.get|cues.put|genres|rename_region|search|set_legacy`; plus `db.backup`,
   `db.report`, `settings.get|set`, `analysis.queue_missing|failures|track`.

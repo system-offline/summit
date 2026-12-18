@@ -305,6 +305,15 @@ Python module turns it off.
 - **Audio**: while the session is live the output switches to "XDJ-AZ AUDIO" (10 out, 44.1 kHz), deck 1 on
   channels 1–2 and deck 2 on 3–4, pre-fader with Summit's EQ/filter bypassed (`Route::External`).
   Switches back to the default output when the unit goes away.
+- **4 decks, slip, memory, needle, stems (2026-12-18, virtual unit only; HARDWARE_TODO.md):** decks 3/4 on MIDI
+  channels 2/3 (pads 7+n / 11+n), display slots 3/4, audio pairs `AZ_PAIRS = [0, 2, 4, 6]` (outs 1–2 … 7–8).
+  From the CSV: SEARCH `02`/`03` (±1 beat), TRACK `04`/`05`, MEMORY `0A`, CALL ◀/▶ `0B`/`0C`, DELETE `0D`, needle
+  touch `36` + CC `1C`/`3C` (14-bit, paused decks only, `NEEDLE_WHILE_PLAYING`). SLIP `2C` → `slip`. Holding BEAT
+  SYNC (`47`) instant-doubles from the master (else the paired deck) onto a stopped deck: the app is told through
+  `take_controller_events` (`InstantDouble`) so its deck metadata follows. STEMS pads (SHIFT + BEAT LOOP; offsets
+  `0D`, `0E` with SHIFT): pad 1 VOCAL, 2 INST, 3 DRUMS, 4 MUTE/SOLO switch, 5 all back, 6 BASS; SHIFT + pad solos;
+  LEDs dark until the deck's stems are ready (`PAD_STEMS`). Tests: `engine/tests/xdjaz_virtual.rs`,
+  `engine/tests/deck_features.rs`, `xdjaz_map` unit tests.
 
 ## Sources
 

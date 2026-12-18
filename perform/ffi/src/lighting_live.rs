@@ -145,7 +145,7 @@ pub unsafe extern "C" fn pe_light_call(h: *const PEEngine, method: *const c_char
 pub fn call(l: &mut LightState, m: &str, p: &Value) -> R {
     let (ns, _) = m.split_once('.').unwrap_or((m, ""));
     match ns {
-        "override" | "fog" | "mode" | "mix" | "live" | "palette" => live_call(l, m, p),
+        "override" | "fog" | "mode" | "mix" | "live" | "palette" | "source" => live_call(l, m, p),
         "scene" | "stack" => scene_call(l, m, p),
         "show" => show_call(l, m, p),
         "venue" | "profile" | "profiles" => venue_call(l, m, p),
@@ -158,6 +158,7 @@ pub fn call(l: &mut LightState, m: &str, p: &Value) -> R {
 
 fn live_call(l: &mut LightState, m: &str, p: &Value) -> R {
     match m {
+        "source.status" => Ok(l.follow.status_json()),
         "palette" => Ok(Value::Array(palette().into_iter().map(|(n, c)| json!({"name": n, "color": c})).collect())),
         "live.status" => {
             let s = sys(l)?;
@@ -566,6 +567,7 @@ pub const PE_LIGHT_OV_INTENSITY: u32 = 8;
 pub const PE_LIGHT_OV_FLASH: u32 = 16;
 pub const PE_LIGHT_OV_FREEZE: u32 = 32;
 pub const PE_LIGHT_OV_CHASE: u32 = 64;
+pub const PE_LIGHT_OV_BUILD: u32 = 128;
 
 /// Live layer state per display frame (no allocation).
 #[repr(C)]
@@ -599,6 +601,12 @@ pub struct PELightLive {
     pub clock_deck: i32,
     pub beat: f64,
     pub bpm: f64,
+    /// Running build: progress 0..1 (-1 none / manual) and beats to the drop (-1 unknown).
+    pub build_progress: f32,
+    pub build_beats_left: f32,
+    /// Deck source: 0 Summit's decks, 1 Pro DJ Link.
+    pub source: i32,
+    pub _pad2: i32,
 }
 
 #[no_mangle]
@@ -610,7 +618,8 @@ pub unsafe extern "C" fn pe_light_live(h: *const PEEngine, out: *mut PELightLive
     let p = &*h;
     super::guard(|| {
         let l = p.light.lock().unwrap();
-        let mut f = PELightLive { stack_index: -1, stack_follow_in_s: -1.0, clock_deck: -1, chase_factor: 1.0, ..Default::default() };
+        let mut f = PELightLive { stack_index: -1, stack_follow_in_s: -1.0, clock_deck: -1, chase_factor: 1.0, build_progress: -1.0, build_beats_left: -1.0, ..Default::default() };
+        f.source = l.follow.mode.load(std::sync::atomic::Ordering::Relaxed) as i32;
         if let Some(s) = &l.system {
             s.with_status(|st| {
                 let lv = &st.live;
@@ -632,8 +641,13 @@ pub unsafe extern "C" fn pe_light_live(h: *const PEEngine, out: *mut PELightLive
                         "flash" => PE_LIGHT_OV_FLASH,
                         "freeze" => PE_LIGHT_OV_FREEZE,
                         "chase_speed" => PE_LIGHT_OV_CHASE,
+                        "build" => PE_LIGHT_OV_BUILD,
                         _ => 0,
                     };
+                    if o.kind == "build" && !o.releasing {
+                        f.build_progress = o.progress.unwrap_or(-1.0);
+                        f.build_beats_left = o.beats_left.unwrap_or(-1.0);
+                    }
                 }
                 f.chase_factor = lv.chase_factor;
                 f.fog_armed = lv.fog.armed;

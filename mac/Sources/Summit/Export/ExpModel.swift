@@ -1,0 +1,404 @@
+// Export (perform/export through `sc_call "export.*"`): rekordbox XML and CDJ/XDJ USB sticks from Summit's own
+// library. The model talks to the in-process core; calls block, so they run off the main thread.
+import AppKit
+import Foundation
+import Observation
+import PerformEngine
+import SummitUI
+
+// MARK: - Wire types (snake_case → camelCase by SummitCore's decoder)
+
+struct ExpPlaylist: Decodable, Identifiable, Hashable {
+    var id: Int64
+    var parentId: Int64?
+    var kind: String
+    var name: String
+    var export: Bool
+    var count: Int
+    var isFolder: Bool { kind == "folder" }
+}
+
+struct ExpVolume: Decodable, Identifiable, Hashable {
+    var name: String
+    var path: String
+    var summitStick: Bool
+    var foreignRekordbox: Bool
+    var uuid: String?
+    var id: String { path }
+}
+
+struct ExpChange: Decodable, Identifiable, Hashable {
+    var uid: String
+    var title: String
+    var what: String
+    var reasons: [String]
+    var id: String { uid + what }
+}
+
+struct ExpCheck: Decodable, Hashable {
+    var name: String
+    var ok: Bool
+    var detail: String
+}
+
+struct ExpVerify: Decodable, Hashable {
+    var ok: Bool
+    var checks: [ExpCheck]
+    var tracks: [String: [String]]
+}
+
+struct ExpReport: Decodable, Hashable {
+    var target: String?
+    var dryRun: Bool?
+    var tracks: Int?
+    var added: Int?
+    var updated: Int?
+    var removed: Int?
+    var unchanged: Int?
+    var skipped: Int?
+    var copiedBytes: Int64?
+    var playlists: Int?
+    var playlistsAdded: [String]?
+    var playlistsRemoved: [String]?
+    var playlistsChanged: [String]?
+    var changes: [ExpChange]?
+    var written: [String]?
+    var ms: Int?
+    var verify: ExpVerify?
+}
+
+struct ExpPlan: Decodable {
+    var report: ExpReport
+    var foreign: Bool?
+    var summitStick: Bool?
+    var exists: Bool?
+}
+
+struct ExpProgressState: Decodable, Hashable {
+    var phase: String
+    var done: Int
+    var total: Int
+    var bytesDone: Int64
+    var bytesTotal: Int64
+    var current: String?
+    var finished: Bool
+    var error: String?
+    var report: ExpReport?
+}
+
+struct ExpProgressReply: Decodable {
+    var running: Bool
+    var progress: ExpProgressState?
+}
+
+struct ExpIssue: Decodable, Hashable {
+    var code: String
+    var blocking: Bool
+}
+
+struct ExpGrid: Decodable, Hashable {
+    var source: String
+    var importedFrom: String?
+    var bpm: Double
+    var firstBeatMs: Double
+    var dynamic: Bool
+}
+
+struct ExpTiming: Decodable, Hashable {
+    var offsetMs: Double
+    var basis: String
+    var extraFrames: Int?
+    var adjustMs: Double?
+}
+
+struct ExpWhyTrack: Decodable, Identifiable, Hashable {
+    var id: Int64
+    var uid: String
+    var title: String
+    var artist: String?
+    var path: String?
+    var fileOk: Bool
+    var format: String?
+    var bpm: Double?
+    var key: String?
+    var grid: ExpGrid?
+    var cues: Int
+    var analysis: [String: String]?
+    var timing: ExpTiming?
+    var issues: [ExpIssue]
+}
+
+struct ExpWhy: Decodable {
+    var tracks: [ExpWhyTrack]
+}
+
+struct ExpTargetRow: Decodable, Identifiable {
+    struct Settings: Decodable { var playlists: [Int64]? }
+    var id: Int64
+    var kind: String
+    var name: String
+    var location: String?
+    var volumeUuid: String?
+    var settings: Settings?
+    var lastExportAt: Int64?
+}
+
+struct ExpEnvelope<T: Decodable>: Decodable {
+    var ok: T?
+    var error: String?
+}
+
+// MARK: - Model
+
+@MainActor @Observable
+final class ExpModel {
+    enum Kind: String, Hashable { case usb, xml }
+
+    let core: SummitCore?
+
+    var kind: Kind = .usb
+    var playlists: [ExpPlaylist] = []
+    var selected: Set<Int64> = []
+    var volumes: [ExpVolume] = []
+    /// The USB target: a mounted volume's path, or a folder the user dropped / picked.
+    var usbPath: String?
+    var xmlPath: String?
+    var replaceForeign = false
+    var deviceLibrary = true
+    var oneLibrary = true
+
+    var plan: ExpPlan?
+    var planning = false
+    var progress: ExpProgressState?
+    var running = false
+    var error: String?
+    var why: [String: ExpWhyTrack] = [:]
+    var targets: [ExpTargetRow] = []
+
+    @ObservationIgnored private var poll: Task<Void, Never>?
+
+    init(core: SummitCore?) { self.core = core }
+
+    var targetPath: String? { kind == .usb ? usbPath : xmlPath }
+    var selectedVolume: ExpVolume? { volumes.first { $0.path == usbPath } }
+    var needsReplaceConfirm: Bool { kind == .usb && (plan?.foreign ?? selectedVolume?.foreignRekordbox ?? false) && !replaceForeign }
+    var canRun: Bool { core != nil && targetPath != nil && !selected.isEmpty && !running && !needsReplaceConfirm }
+
+    // MARK: calls
+
+    private nonisolated static func call<T: Decodable & Sendable>(_ core: SummitCore, _ method: String, _ params: [String: Any] = [:], as: T.Type) async throws -> T {
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: params), as: UTF8.self)
+        return try await Task.detached(priority: .userInitiated) {
+            let data = try core.callRaw(method, json)
+            let d = JSONDecoder()
+            d.keyDecodingStrategy = .convertFromSnakeCase
+            let e = try d.decode(ExpEnvelope<T>.self, from: data)
+            if let err = e.error { throw ExpError.message(err) }
+            guard let ok = e.ok else { throw ExpError.message("\(method): empty reply") }
+            return ok
+        }.value
+    }
+
+    enum ExpError: Error, CustomStringConvertible {
+        case message(String)
+        var description: String { if case .message(let m) = self { return m }; return "" }
+    }
+
+    private func params() -> [String: Any] {
+        var o: [String: Any] = ["verify": true, "device_library": deviceLibrary, "one_library": oneLibrary, "replace_foreign": replaceForeign]
+        let ref = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/rekordbox.xml").path
+        if FileManager.default.fileExists(atPath: ref) { o["reference_xml"] = ref }  // a user export: measures each MP3's timing class
+        return [
+            "target": ["kind": kind == .usb ? "device_usb" : "rekordbox_xml", "location": targetPath ?? ""],
+            "playlists": Array(selected),
+            "options": o,
+        ]
+    }
+
+    func load() async {
+        guard let core else { return }
+        do {
+            playlists = try await Self.call(core, "export.playlists", as: [ExpPlaylist].self)
+            targets = (try? await Self.call(core, "export.targets", as: [ExpTargetRow].self)) ?? []
+            await refreshVolumes()
+            // Pick up the last run: its target and playlists.
+            if selected.isEmpty, let last = targets.first {
+                kind = last.kind == "rekordbox_xml" ? .xml : .usb
+                if kind == .xml { xmlPath = last.location } else if volumes.contains(where: { $0.path == last.location }) { usbPath = last.location }
+                selected = Set(last.settings?.playlists ?? [])
+            }
+            let p = try await Self.call(core, "export.progress", as: ExpProgressReply.self)
+            if p.running { running = true; progress = p.progress; startPolling() }
+        } catch { self.error = "\(error)" }
+    }
+
+    func refreshVolumes() async {
+        guard let core else { return }
+        volumes = (try? await Self.call(core, "export.volumes", as: [ExpVolume].self)) ?? []
+        if usbPath == nil, volumes.count == 1 { usbPath = volumes[0].path }
+    }
+
+    func preview() {
+        guard let core, targetPath != nil, !selected.isEmpty else { return }
+        planning = true; error = nil
+        let p = params()
+        Task {
+            defer { planning = false }
+            do {
+                plan = try await Self.call(core, "export.plan", p, as: ExpPlan.self)
+                await loadWhy()
+            } catch { self.error = "\(error)"; plan = nil }
+        }
+    }
+
+    func loadWhy() async {
+        guard let core else { return }
+        if let w = try? await Self.call(core, "export.why", ["playlists": Array(selected)], as: ExpWhy.self) {
+            why = Dictionary(w.tracks.map { ($0.uid, $0) }, uniquingKeysWith: { a, _ in a })
+        }
+    }
+
+    func start() {
+        guard let core, canRun else { return }
+        error = nil; running = true; progress = nil
+        let p = params()
+        Task {
+            do {
+                struct Started: Decodable { var runId: Int64 }
+                _ = try await Self.call(core, "export.start", p, as: Started.self)
+                startPolling()
+            } catch { self.error = "\(error)"; running = false }
+        }
+    }
+
+    func cancel() {
+        guard let core else { return }
+        Task { _ = try? await Self.call(core, "export.cancel", as: Bool.self) }
+    }
+
+    private func startPolling() {
+        poll?.cancel()
+        guard let core else { return }
+        poll = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let r = try? await Self.call(core, "export.progress", as: ExpProgressReply.self) else { break }
+                guard let self else { return }
+                self.progress = r.progress
+                if !r.running {
+                    self.running = false
+                    if let e = r.progress?.error { self.error = e }
+                    await self.loadWhy()
+                    await self.refreshVolumes()
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+
+    func stop() { poll?.cancel() }
+
+    // MARK: selection
+
+    func children(of id: Int64?) -> [ExpPlaylist] { playlists.filter { $0.parentId == id } }
+
+    func depth(_ p: ExpPlaylist) -> Int {
+        var d = 0, cur = p.parentId
+        let byId = Dictionary(playlists.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        while let c = cur, let n = byId[c] { d += 1; cur = n.parentId }
+        return d
+    }
+
+    private func subtree(_ id: Int64) -> [Int64] {
+        [id] + children(of: id).flatMap { subtree($0.id) }
+    }
+
+    func toggle(_ p: ExpPlaylist) {
+        let ids = subtree(p.id)
+        if selected.contains(p.id) { selected.subtract(ids) } else { selected.formUnion(ids) }
+        plan = nil
+    }
+
+    func selectFlagged() { selected = Set(playlists.filter(\.export).map(\.id)); plan = nil }
+
+    // MARK: targets
+
+    func chooseFolder() {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true
+        p.message = L("exp.pickFolder", en: "Pick the USB stick (or an empty folder to try it out)", ja: "USB メモリを選ぶ（試すなら空のフォルダ）")
+        if p.runModal() == .OK, let u = p.url { usbPath = u.path; plan = nil }
+    }
+
+    func chooseXML() {
+        let p = NSSavePanel()
+        p.nameFieldStringValue = "Summit.xml"
+        p.allowedContentTypes = [.xml]
+        p.message = L("exp.pickXML", en: "Where to save the rekordbox XML (then import it in rekordbox › Preferences › Advanced)", ja: "rekordbox XML の保存先（rekordbox の 環境設定 › 詳細 で読み込み）")
+        if p.runModal() == .OK, let u = p.url { xmlPath = u.path; plan = nil }
+    }
+
+    /// Drag & drop: a folder → USB target, an .xml file → XML target.
+    func dropped(_ url: URL) {
+        var isDir: ObjCBool = false
+        FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+        if isDir.boolValue { kind = .usb; usbPath = url.path } else if url.pathExtension.lowercased() == "xml" { kind = .xml; xmlPath = url.path }
+        plan = nil
+    }
+}
+
+// MARK: - Text
+
+@MainActor
+enum ExpText {
+    static func issue(_ code: String) -> String {
+        switch code {
+        case "no_file": return L("exp.i.noFile", en: "No audio file", ja: "音声ファイルなし")
+        case "file_missing": return L("exp.i.fileMissing", en: "File missing: not exported", ja: "ファイルが見つからない：書き出さない")
+        case "no_grid": return L("exp.i.noGrid", en: "No beat grid: players will analyse BPM themselves", ja: "ビートグリッドなし：プレーヤー側で BPM を解析")
+        case "grid_unanalyzed": return L("exp.i.gridUnanalyzed", en: "Imported BPM without a first beat: analyse it for an in-phase grid", ja: "最初の拍がない取り込み BPM：解析するとグリッドが合う")
+        case "no_key": return L("exp.i.noKey", en: "No key", ja: "キーなし")
+        case "no_waveform": return L("exp.i.noWaveform", en: "No waveform yet: the player shows a blank waveform", ja: "波形なし：プレーヤーの波形が空になる")
+        case "mp3_offset_assumed": return L("exp.i.mp3Assumed", en: "MP3 timing assumed (+1 frame): no rekordbox reference grid to measure it", ja: "MP3 のずれを推定（+1 フレーム）：rekordbox の基準グリッドなし")
+        case "mp3_unreadable": return L("exp.i.mp3Unreadable", en: "MP3 header unreadable: no timing correction", ja: "MP3 ヘッダーが読めない：タイミング補正なし")
+        default: return code
+        }
+    }
+
+    static func what(_ w: String) -> String {
+        switch w {
+        case "added": return L("exp.w.added", en: "New", ja: "新規")
+        case "updated": return L("exp.w.updated", en: "Updated", ja: "更新")
+        case "audio": return L("exp.w.audio", en: "File changed", ja: "ファイル変更")
+        case "removed": return L("exp.w.removed", en: "Removed", ja: "削除")
+        case "skipped": return L("exp.w.skipped", en: "Skipped", ja: "スキップ")
+        default: return L("exp.w.unchanged", en: "Unchanged", ja: "変更なし")
+        }
+    }
+
+    static func phase(_ p: String) -> String {
+        switch p {
+        case "reading": return L("exp.p.reading", en: "Reading the library", ja: "ライブラリを読み込み中")
+        case "removing": return L("exp.p.removing", en: "Removing what left", ja: "外したものを削除中")
+        case "tracks": return L("exp.p.tracks", en: "Copying tracks and writing analysis", ja: "曲をコピーして解析を書き込み中")
+        case "database": return L("exp.p.database", en: "Writing the player databases", ja: "プレーヤー用データベースを書き込み中")
+        case "verifying": return L("exp.p.verifying", en: "Reading it back to check", ja: "読み戻して確認中")
+        case "writing": return L("exp.p.writing", en: "Writing the XML", ja: "XML を書き込み中")
+        case "done": return L("exp.p.done", en: "Done", ja: "完了")
+        case "failed": return L("exp.p.failed", en: "Failed", ja: "失敗")
+        default: return L("exp.p.starting", en: "Starting", ja: "開始中")
+        }
+    }
+
+    static func basis(_ b: String) -> String {
+        switch b {
+        case "mp3_measured": return L("exp.b.measured", en: "measured against your rekordbox grid", ja: "rekordbox のグリッドで計測")
+        case "mp3_default": return L("exp.b.default", en: "assumed (most files)", ja: "推定（多くのファイル）")
+        case "mp3_no_tag": return L("exp.b.noTag", en: "no encoder delay tag", ja: "エンコーダー遅延タグなし")
+        case "mp3_unreadable": return L("exp.b.unreadable", en: "header unreadable", ja: "ヘッダーが読めない")
+        default: return L("exp.b.none", en: "not needed", ja: "不要")
+        }
+    }
+
+    static func bytes(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
+}

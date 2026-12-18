@@ -123,8 +123,11 @@ extension Lighting {
         case freeze
         /// 0.25 … 4.
         case chaseSpeed(factor: Double)
+        /// Build into a drop. bars 0 = to the next 8-bar phrase line; untilDrop = to the leading deck's
+        /// next drop (show sections); manual = until released. Release (or the end) fires the drop hit.
+        case build(bars: Int = 0, untilDrop: Bool = false, manual: Bool = false, params: BuildParams = .init())
 
-        enum K: String, CodingKey { case type, hz, every_beats, duty, color, level, decay_ms, factor }
+        enum K: String, CodingKey { case type, hz, every_beats, duty, color, level, decay_ms, factor, bars, until_drop, manual, params }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: K.self)
@@ -140,6 +143,11 @@ extension Lighting {
             case "flash": self = .flash(color: try c.decodeIfPresent(Color.self, forKey: .color), decayMs: try c.decodeIfPresent(Double.self, forKey: .decay_ms) ?? 600)
             case "freeze": self = .freeze
             case "chase_speed": self = .chaseSpeed(factor: try c.decode(Double.self, forKey: .factor))
+            case "build":
+                self = .build(bars: try c.decodeIfPresent(Int.self, forKey: .bars) ?? 0,
+                              untilDrop: try c.decodeIfPresent(Bool.self, forKey: .until_drop) ?? false,
+                              manual: try c.decodeIfPresent(Bool.self, forKey: .manual) ?? false,
+                              params: try c.decodeIfPresent(BuildParams.self, forKey: .params) ?? .init())
             case let t: throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "unknown override \(t)")
             }
         }
@@ -158,8 +166,36 @@ extension Lighting {
                 try c.encode("flash", forKey: .type); try c.encodeIfPresent(color, forKey: .color); try c.encode(decay, forKey: .decay_ms)
             case .freeze: try c.encode("freeze", forKey: .type)
             case .chaseSpeed(let f): try c.encode("chase_speed", forKey: .type); try c.encode(f, forKey: .factor)
+            case let .build(bars, untilDrop, manual, params):
+                try c.encode("build", forKey: .type); try c.encode(bars, forKey: .bars); try c.encode(untilDrop, forKey: .until_drop)
+                try c.encode(manual, forKey: .manual); try c.encode(params, forKey: .params)
             }
         }
+    }
+
+    /// What happens at the drop.
+    public enum BuildRelease: String, Codable, Sendable, CaseIterable { case hit, blackout_hit, hold_hit, straight }
+
+    /// The Build effect's look (live override, show cue effect `{"type":"build",…}`, generator).
+    public struct BuildParams: Codable, Sendable, Equatable {
+        public var intensity: Double = 1
+        /// 0 none … 1 strobe over the last 60 %, down to 1/16 beats.
+        public var strobe: Double = 0.6
+        /// Pan/tilt sweeps, derby spin, chase busyness.
+        public var movement: Double = 0.6
+        /// Room dims, only the chase pulses (instead of a swell).
+        public var tension = false
+        /// Wash to white by the end, 0…1.
+        public var desaturate: Double = 0.8
+        public var release: BuildRelease = .hit
+        /// Fog burst near the end (live; needs fog armed).
+        public var fog = true
+        public var colors: [Color]? = nil
+        /// Show cues: the last N beats are the drop hit.
+        public var hit_beats: Double? = nil
+        /// Inserted by the user: regenerating the section keeps it.
+        public var user: Bool? = nil
+        public init() {}
     }
 
     public struct Override: Codable, Sendable, Equatable {
@@ -199,7 +235,11 @@ extension Lighting {
     /// Mix fader 0 (show) … 1 (scene); switches to mix mode.
     public func setMix(_ v: Double) throws { try call("mix.set", ["value": .number(max(0, min(1, v)))]) }
 
-    public struct OverrideStatus: Codable, Sendable { public var id, kind: String; public var level: Float; public var priority: Int; public var releasing: Bool }
+    public struct OverrideStatus: Codable, Sendable {
+        public var id, kind: String; public var level: Float; public var priority: Int; public var releasing: Bool
+        /// Build: progress 0…1 and beats to the drop (nil for manual builds / other kinds).
+        public var progress: Float?; public var beats_left: Float?
+    }
     public struct StackStatus: Codable, Sendable {
         public var id, name: String; public var index: Int?; public var steps: Int
         public var current, next: String; public var follow_in_s: Float?
@@ -257,7 +297,41 @@ extension Lighting {
         public var clockDeck: Int? { raw.clock_deck >= 0 ? Int(raw.clock_deck) : nil }
         public var beat: Double { raw.beat }
         public var bpm: Double { raw.bpm }
+        public var building: Bool { has(PE_LIGHT_OV_BUILD) }
+        /// Running build progress 0…1 (nil: none, or a held/manual build).
+        public var buildProgress: Float? { raw.build_progress >= 0 ? raw.build_progress : nil }
+        public var buildBeatsLeft: Float? { raw.build_beats_left >= 0 ? raw.build_beats_left : nil }
+        public var source: Source { raw.source == 1 ? .prodjlink : .engine }
     }
+
+    // MARK: build (live)
+
+    /// Build button: tap = to the next phrase line (or `bars` / the next drop); `manual` = while held
+    /// (call `dropBuild()` on release). Bar-quantised, beat-synced to the leading deck.
+    public func startBuild(id: String = "build", bars: Int = 0, untilDrop: Bool = false, manual: Bool = false,
+                           params: BuildParams = .init(), groups: [String]? = nil) throws {
+        try press(Override(id: id, kind: .build(bars: bars, untilDrop: untilDrop, manual: manual, params: params), groups: groups, latched: !manual))
+    }
+    /// The drop: ends the build with its release style's hit.
+    public func dropBuild(id: String = "build") throws { try release(override: id) }
+
+    // MARK: deck source
+
+    /// Which decks the lights follow.
+    public enum Source: String, Codable, Sendable { case engine, prodjlink }
+    public struct SourceDeck: Codable, Sendable {
+        public var player: Int?; public var track_id: String?
+        public var show: Bool; public var absolute: Bool
+        /// "show", "no match", "no show for this track", "beats only", "no player".
+        public var why: String
+    }
+    public struct SourceStatus: Codable, Sendable { public var source: Source; public var link_running: Bool; public var decks: [SourceDeck] }
+    /// Live switch (no restart). Pro DJ Link: shows load for matched tracks on CDJ-3000s; others autoloop.
+    public func setSource(_ s: Source) throws {
+        let r = pe_light_command(engine.h, #"{"type":"source","name":"\#(s.rawValue)"}"#)
+        if r != PE_OK { throw EngineError.last(r) }
+    }
+    public func sourceStatus() throws -> SourceStatus { try req("source.status", as: SourceStatus.self) }
 
     public func liveFrame() -> LiveFrame {
         var f = PELightLive()
@@ -404,6 +478,12 @@ extension Lighting {
             var o = f; o["op"] = .string(name); return ShowOp(.object(o))
         }
         /// `cue`: {"start","end","color",…} (show cue JSON).
+        /// A Build segment [start, end) (show timebase units) on groups (empty = "all", on top), then a
+        /// `hitBeats` drop hit. Kept by regenerate-section; move/resize like any cue.
+        public static func insertBuild(start: Double, end: Double, groups: [String] = [], params: BuildParams = .init(), hitBeats: Double = 2) -> ShowOp {
+            op("insert_build", ["start": .number(start), "end": .number(end), "groups": .array(groups.map { .string($0) }),
+                                "params": .from(params), "hit_beats": .number(hitBeats)])
+        }
         public static func addCue(group: String, cue: LightJSON) -> ShowOp { op("add_cue", ["group": .string(group), "cue": cue]) }
         public static func addCue(track: Int, cue: LightJSON) -> ShowOp { op("add_cue", ["track": .number(Double(track)), "cue": cue]) }
         public static func moveCue(track: Int, index: Int, start: Double) -> ShowOp {
