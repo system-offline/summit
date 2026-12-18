@@ -161,8 +161,15 @@ fn named_scheme_holds_its_hues_and_strobes() {
             }
             b += 1.0;
         }
-        let chroma = fams.iter().filter(|f| **f != 12).count();
-        assert!(chroma <= (sc.hues as usize) * 2, "{id}: hue families {fams:?}");
+        // every colour stays within 60° of the scheme's base or contrast hue (white aside)
+        let anchors: Vec<u8> = [sc.base, sc.contrast].iter().filter_map(|w| hue_family(&w.wedge.to_f())).filter(|f| *f != 12).collect();
+        for f in fams.iter().filter(|f| **f != 12) {
+            let near = anchors.iter().any(|a| {
+                let d = (*f as i32 - *a as i32).rem_euclid(12);
+                d.min(12 - d) <= 2
+            });
+            assert!(near, "{id}: hue family {f} off-scheme ({fams:?}, anchors {anchors:?})");
+        }
         // strobe accents: the scheme's strobe colour realised for the whole rig
         let strobes: Vec<&Cue> = s.tracks.iter().filter(|t| t.group == "all").flat_map(|t| &t.cues).filter(|c| c.strobe.is_some()).collect();
         for c in strobes {
