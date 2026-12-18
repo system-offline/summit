@@ -1,0 +1,44 @@
+# Hardware to-do: work waiting for devices (started 2026-12-18)
+
+The XDJ-AZ was disconnected on 2026-12-18 and will be away for a couple of weeks. Everything below needs the real hardware.
+Until then, agents test against the virtual controller harness (see `perform/DESIGN.md`). Tick items off here, or move
+them to GitHub issues once `gh` is logged in.
+
+## XDJ-AZ (plug in to the Mac's USB-C, no hub; SOURCE → SOFTWARE CONTROL → LOAD; rekordbox/Serato closed)
+
+### Quick checks (about 5 min, with the user at the unit)
+- [ ] **Final control check, not yet confirmed** (Summit drives the AZ itself, with 2 tracks loaded):
+  1. The jog screens and the 10.1" show the right title, artwork, waveform, BPM and key per deck.
+  2. Which channel fader controls deck 1 / deck 2 (checks the external-mixer audio routing).
+  3. Deck 2 BEAT SYNC lines up the beats, and the SYNC light comes on.
+  4. Jog-top scratch works, and side-turn pitch bend works.
+  5. LOOP IN / LOOP OUT / RELOOP-EXIT.
+- [ ] **10.1" waveform smoothness:** the user reported it "laggy and slow, not smooth" on 2026-12-18. A fix that matches rekordbox's update cadence is being built against the simulator; verify on the unit.
+- [ ] **Jog calibration:** resolution and scratch scaling come from rekordbox's constants, not the user's turns. Verify it feels 1:1 like vinyl, both touch and side.
+- [ ] **Controller check view:** press every control and confirm the mapping. Fix any that came from the CSV or logs but were never observed: browse, back, track search, search, PLAY after DECK 3/4 layer, and pad modes.
+- [ ] **Decks 3/4:** layer buttons, display and audio.
+- [ ] **Stems pad mode** on the AZ → Summit's stem toggles.
+
+### Display protocol fields still unconfirmed (see `perform/XDJAZ_DISPLAY.md`)
+- [ ] Displayed BPM encoding (bytes 24/42 of 0x21) and the key-byte formula. Only F minor (0x12) has been observed; check several keys.
+- [ ] Overview waveform colour roles (front vs back colour).
+- [ ] Hot-cue and memory-cue entry formats with real cues (only empty slots were captured).
+- [ ] 10.1" touch input (DECK INFO and waveform seek) and jog touch over HID in session mode.
+- [ ] Idle-screen label still says "rekordbox". It's probably the keep-alive's `02` byte. Trying other values needs the user's OK (unknown commands). Cosmetic.
+
+### Sound fidelity captures (see `perform/FIDELITY.md` §4, steps C1–C10 and M1–M6)
+- [ ] Put the test-signal WAVs on a USB stick, change the Utility settings as listed, and record the AZ master at 44.1 kHz.
+- [ ] Highest value: brake and start times at VINYL SPEED ADJ 1–5 (replaces the placeholder `AZ_VINYL_TIME_S`), backspin release, WIDE tempo resampling, loop/jump seams and the pitch-bend curve.
+
+### USB export
+- [ ] Write a test export to a **dedicated spare USB stick** (the user picks which one). Load it on the AZ in standalone (USB source): tracks, playlists, waveforms, grids, cues and MP3 grid alignment.
+
+### Don't
+- Don't update the XDJ-AZ/CDJ firmware until Pro DJ Link support has been checked against it (AlphaTheta started encrypting the link in 2026 firmware).
+
+## SoundSwitch Control One (see `perform/CONTROL_ONE.md`)
+- [ ] Supervised first DMX output. Quit SoundSwitch, plug in the Control One, select the Mac's USB port, and set both DMX OUTPUT MODEs to USB/MIXED. The first frame is wedge 1 at 10% red on DMX 2, then blackout. Confirms which universe byte is which and what jack mode means.
+- [ ] Its pads, faders, LEDs and screen over MIDI as a lighting control surface (a mock is being built now).
+
+## Hercules DJControl MIX / Pioneer DDJ controllers
+- [ ] Verify the ported DJControl MIX map and any imported DDJ maps on real hardware once the mapping layer lands (tested on the virtual harness until then).
