@@ -85,18 +85,7 @@ struct PerformControllerPanel: View {
                     .font(Typo.body(11)).foregroundStyle(Tokens.faint).padding(.top, 2)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                ForEach(model.midi.recent) { e in
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 6) {
-                            Text(e.bytes).font(Typo.mono(10)).foregroundStyle(Tokens.tube)
-                            Image(systemName: "arrow.right").font(.system(size: 8)).foregroundStyle(Tokens.faint)
-                            Text(e.command ?? PerfS.noCommand).font(Typo.mono(10))
-                                .foregroundStyle(e.command == nil ? Tokens.faint : Tokens.green).lineLimit(1)
-                        }
-                        if let n = e.note { Text(n).font(Typo.body(10)).foregroundStyle(Tokens.muted).lineLimit(2) }
-                    }
-                    .textSelection(.enabled)
-                }
+                ForEach(model.midi.recent) { e in PerformWhyRow(bytes: e.bytes, command: e.command, note: e.note) }
             }
         }
     }
@@ -174,16 +163,7 @@ struct PerformAzSection: View {
             if let az, az.connected {
                 Text(PerfS.azCheckHelp).font(Typo.body(10.5)).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
                 ForEach(Array(az.recent.suffix(30).reversed().enumerated()), id: \.offset) { _, e in
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 6) {
-                            Text(e.bytes).font(Typo.mono(10)).foregroundStyle(Tokens.tube)
-                            Image(systemName: "arrow.right").font(.system(size: 8)).foregroundStyle(Tokens.faint)
-                            Text(e.command ?? PerfS.noCommand).font(Typo.mono(10))
-                                .foregroundStyle(e.command == nil ? Tokens.faint : Tokens.green).lineLimit(1)
-                        }
-                        if let n = e.note { Text(n).font(Typo.body(10)).foregroundStyle(Tokens.muted).lineLimit(2) }
-                    }
-                    .textSelection(.enabled)
+                    PerformWhyRow(bytes: e.bytes, command: e.command, note: e.note)
                 }
             }
         }
@@ -195,5 +175,26 @@ struct PerformAzSection: View {
         if az.live { return PerfS.azLive }
         if az.connected { return PerfS.azNotLive }
         return PerfS.azSearching
+    }
+}
+
+/// One controller message and what it did: the {bytes, command, note} entry every controller log
+/// uses (DJControl map, XDJ-AZ, generic maps).
+struct PerformWhyRow: View {
+    let bytes: String
+    let command: String?
+    let note: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 6) {
+                Text(bytes).font(Typo.mono(10)).foregroundStyle(Tokens.tube)
+                Image(systemName: "arrow.right").font(.system(size: 8)).foregroundStyle(Tokens.faint)
+                Text(command ?? PerfS.noCommand).font(Typo.mono(10))
+                    .foregroundStyle(command == nil ? Tokens.faint : Tokens.green).lineLimit(1)
+            }
+            if let note { Text(note).font(Typo.body(10)).foregroundStyle(Tokens.muted).lineLimit(2) }
+        }
+        .textSelection(.enabled)
     }
 }

@@ -1040,6 +1040,20 @@ mod tests {
     }
 
     #[test]
+    fn builds_use_the_build_effect_scaled_by_drama() {
+        // Live-lighting agent: the Build effect replaces the end-of-build strobe; drama 0 = old look.
+        let a = synth_analysis();
+        let show = generate(&a, "big_room");
+        let drop = show.sections.iter().find(|s| s.kind == SectionKind::Drop).unwrap().start;
+        let all = show.tracks.iter().find(|t| t.group == "all").unwrap();
+        let b = all.cues.iter().find(|c| matches!(c.effect, Some(Effect::Build(_)))).expect("a Build cue");
+        assert!((b.end - drop).abs() < 1e-9 && b.end - b.start >= 16.0, "{} .. {}", b.start, b.end);
+        assert!(show.sections.iter().any(|s| s.why.contains("chase 1 → ⅛")));
+        let flat = generate(&a, r#"{"style":"big_room","build_drama":0}"#);
+        assert!(!flat.tracks.iter().flat_map(|t| &t.cues).any(|c| matches!(c.effect, Some(Effect::Build(_)))));
+    }
+
+    #[test]
     fn build_and_drop_get_their_looks() {
         let a = synth_analysis();
         let show = generate(&a, "club");

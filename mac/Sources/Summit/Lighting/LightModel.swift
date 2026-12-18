@@ -130,6 +130,14 @@ final class LightModel {
     private(set) var shows: [String: LightShowState] = [:]
     /// Library track ids SoundSwitch has a script for.
     private(set) var ssAvailable: Set<String> = []
+    /// How each available track was matched to its SoundSwitch script: "path", "file" (file name) or "title".
+    private(set) var ssMatch: [String: String] = [:]
+    /// Why a track's SoundSwitch import failed (persisted; cleared on success).
+    private(set) var importErrors: [String: String] = UserDefaults.standard.dictionary(forKey: "light.importErrors") as? [String: String] ?? [:] {
+        didSet { UserDefaults.standard.set(importErrors, forKey: "light.importErrors") }
+    }
+    @ObservationIgnored private var trackPaths: [String: String] = [:]
+    @ObservationIgnored private var matchTask: Task<Void, Never>?
     private(set) var ssProject: String?
     private(set) var showsLoaded = false
     /// Bumped when any show file changes (timeline reloads).
@@ -425,15 +433,41 @@ final class LightModel {
             let shows = LightModel.scanShows()
             let ss = LightSoundSwitch.scripted()
             let keys = Set(ss.map { LightSoundSwitch.key(artist: $0.artist, title: $0.title) })
-            let avail = Set(tracks.filter { keys.contains($0.1) }.map(\.0))
+            let candidates = tracks.filter { keys.contains($0.1) }
             let proj = LightSoundSwitch.projectPath()
             await MainActor.run {
                 let m = LightModel.shared
                 if m.shows != shows { m.shows = shows; m.badgesChanged() }
-                if m.ssAvailable != avail { m.ssAvailable = avail }
                 m.ssProject = proj
                 m.showsLoaded = true
+                m.matchSoundSwitch(ss, candidates: candidates)
             }
+        }
+    }
+
+    /// Which library track each SoundSwitch script belongs to. Artist + title only nominates candidates; the file
+    /// path decides (exact path, then file name — the same rule the engine's importer uses). A title match with no
+    /// path match is kept only when it's the one library track with that artist + title.
+    private func matchSoundSwitch(_ ss: [LightSSEntry], candidates: [(String, String)]) {
+        guard let api = app?.api else { return }
+        let byPath = Set(ss.map(\.path))
+        let byFile = Set(ss.map { ($0.path as NSString).lastPathComponent.lowercased() })
+        let keyCount = Dictionary(candidates.map { ($0.1, 1) }, uniquingKeysWith: +)
+        matchTask?.cancel()
+        matchTask = Task { [weak self] in
+            guard let self else { return }
+            var match: [String: String] = [:]
+            for (id, key) in candidates {
+                if Task.isCancelled { return }
+                if self.trackPaths[id] == nil, let info = try? await api.performTrack(id) { self.trackPaths[id] = info.path }
+                let path = self.trackPaths[id]
+                if let path, byPath.contains(path) { match[id] = "path" }
+                else if let path, byFile.contains((path as NSString).lastPathComponent.lowercased()) { match[id] = "file" }
+                else if keyCount[key] == 1 { match[id] = "title" }
+            }
+            if match != self.ssMatch { self.ssMatch = match }
+            let avail = Set(match.keys)
+            if avail != self.ssAvailable { self.ssAvailable = avail }
         }
     }
 
@@ -668,9 +702,11 @@ final class LightModel {
                         try lighting.importSoundSwitchShow(trackId: id, path: info.path, bpm: info.bpm)
                     }.value
                     self.updateShow(id)
+                    self.importErrors[id] = nil
                 } catch {
                     failed += 1
                     if firstError == nil { firstError = error.localizedDescription }
+                    self.importErrors[id] = error.localizedDescription
                 }
                 done += 1
                 self.importProgress = (done, list.count, failed)

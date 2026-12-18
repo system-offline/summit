@@ -141,7 +141,7 @@ fn led_feedback_follows_state_and_only_sends_changes() {
     status.settings.blackout = true;
     status.live.scene = Some("s1".into());
     status.live.scene_level = 1.0;
-    status.live.overrides.push(OverrideStatus { id: "surface-strobe".into(), kind: "strobe".into(), level: 1.0, priority: 50, releasing: false });
+    status.live.overrides.push(OverrideStatus { id: "surface-strobe".into(), kind: "strobe".into(), level: 1.0, priority: 50, releasing: false, ..Default::default() });
     s.feedback(&status);
     let msgs = rec.0.lock().unwrap().clone();
     assert!(msgs.contains(&vec![0x90, 0x2E, 0x30]), "blackout lit");

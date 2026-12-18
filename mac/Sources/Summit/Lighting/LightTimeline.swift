@@ -81,8 +81,7 @@ struct LightTimeline: View {
                                                : L("light.tl.noshow", en: "This track has no light show yet", ja: "この曲にはまだライトショーがありません"),
                            symbol: "timeline.selection",
                            message: m.selectedID == nil ? L("light.tl.pickMsg", en: "Sections, looks and the reasons behind them appear here.", ja: "セクション・ルック・その理由がここに表示されます。")
-                                                        : L("light.tl.noshowMsg", en: "Generate one, or tracks without a show get an autoloop that follows the beat.",
-                                                            ja: "生成するか、ショーのない曲はビートに合わせた自動ループで照らされます。"),
+                                                        : noShowWhy(m.selectedID!),
                            actionTitle: m.selectedID == nil ? nil : L("light.generate", en: "Generate…", ja: "生成…")) {
                     if let id = m.selectedID { m.askGenerate([id]) }
                 }
@@ -90,6 +89,25 @@ struct LightTimeline: View {
             }
         }
         .task(id: "\(m.selectedID ?? "")#\(m.showsRevision)") { await load() }
+    }
+
+    /// Why the selected track has no show: its SoundSwitch import error, how its script was matched, or what to do.
+    private func noShowWhy(_ id: String) -> String {
+        if let e = m.importErrors[id] {
+            return L("light.tl.ssFailed", en: "SoundSwitch import failed: {e}. Generate one instead, or try Use SoundSwitch Script again.",
+                     ja: "SoundSwitch の取り込みに失敗しました：{e}。代わりに生成するか、もう一度お試しください。", ["e": e])
+        }
+        if let how = m.ssMatch[id] {
+            let by: String = switch how {
+            case "path": L("light.match.path", en: "the same file path", ja: "同じファイルパス")
+            case "file": L("light.match.file", en: "the same file name", ja: "同じファイル名")
+            default: L("light.match.title", en: "artist and title (no path match)", ja: "アーティスト名と曲名（パス一致なし）")
+            }
+            return L("light.tl.ssWaiting", en: "SoundSwitch has a script for this track (matched by {by}), not imported yet. Import it from the Light shows tab.",
+                     ja: "SoundSwitch にこの曲のスクリプトがあります（{by}で一致）。未取り込みです。ライトショーのタブから取り込めます。", ["by": by])
+        }
+        return L("light.tl.noshowMsg", en: "Generate one, or tracks without a show get an autoloop that follows the beat.",
+                 ja: "生成するか、ショーのない曲はビートに合わせた自動ループで照らされます。")
     }
 
     private func load() async {

@@ -183,8 +183,13 @@ struct LightShowRow: View {
             if let job {
                 Text("\(Int((job.progress * 100).rounded()))%").font(Typo.mono(10)).foregroundStyle(Tokens.violet)
             } else {
-                Text(LightNames.state(state, available: avail)).font(Typo.small)
-                    .foregroundStyle(state == nil ? Tokens.faint : Tokens.muted).lineLimit(1)
+                if state == nil, let e = m.importErrors[track.id] {
+                    Text(L("light.st.failed", en: "Import failed", ja: "取り込み失敗")).font(Typo.small)
+                        .foregroundStyle(Tokens.danger).lineLimit(1).help(e)
+                } else {
+                    Text(LightNames.state(state, available: avail)).font(Typo.small)
+                        .foregroundStyle(state == nil ? Tokens.faint : Tokens.muted).lineLimit(1)
+                }
             }
         }
         .padding(.horizontal, Tokens.s3)
