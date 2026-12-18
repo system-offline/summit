@@ -260,15 +260,33 @@ pub fn read_track_map(b: &[u8]) -> Vec<TrackMapEntry> {
 }
 
 /// Find a track's script in a SoundSwitch project by its file path (through the TrackMap).
+/// NFC form (macOS hands out NFD file names; SoundSwitch may have stored either).
+fn nfc(s: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    s.nfc().collect()
+}
+
+fn file_name(p: &str) -> &str {
+    p.rsplit('/').next().unwrap_or(p)
+}
+
+/// The track map entry for a path: exact, then Unicode-normalised path, then normalised file name.
+pub fn find_entry<'a>(map: &'a [TrackMapEntry], track_path: &str) -> Option<&'a TrackMapEntry> {
+    if let Some(e) = map.iter().find(|e| e.path == track_path) {
+        return Some(e);
+    }
+    let want = nfc(track_path);
+    if let Some(e) = map.iter().find(|e| nfc(&e.path) == want) {
+        return Some(e);
+    }
+    let fname = file_name(&want);
+    (!fname.is_empty()).then(|| map.iter().find(|e| nfc(file_name(&e.path)) == fname)).flatten()
+}
+
 pub fn find_script(project: &Path, track_path: &str) -> Option<PathBuf> {
     let b = std::fs::read(project.join("SoundSwitchTrackMap.bin")).ok()?;
-    let want = std::path::Path::new(track_path);
-    let fname = want.file_name();
     let map = read_track_map(&b);
-    let e = map
-        .iter()
-        .find(|e| e.path == track_path)
-        .or_else(|| map.iter().find(|e| fname.is_some() && Path::new(&e.path).file_name() == fname))?;
+    let e = find_entry(&map, track_path)?;
     let p = project.join(format!("{{{}}}.ssfile", e.guid));
     p.exists().then_some(p)
 }

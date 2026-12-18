@@ -90,7 +90,7 @@ fn live_api_build_and_prodjlink_source() {
     // the live API: palette, unknown method, an override, a build in the editor
     assert_eq!(call(h, "palette", json!({})).unwrap().as_array().unwrap().len(), 12);
     assert!(call(h, "nope.x", json!({})).is_err());
-    call(h, "override.press", json!({"override": {"id": "b", "type": "build", "bars": 4}})).unwrap();
+    call(h, "override.press", json!({"override": {"id": "b", "kind": {"type": "build", "bars": 4}}})).unwrap();
     wait_for("build status", 2.0, || {
         let st = call(h, "live.status", json!({})).unwrap();
         st["overrides"].as_array().unwrap().iter().any(|o| o["kind"] == "build" && o["beats_left"].as_f64().is_some())
@@ -104,7 +104,7 @@ fn live_api_build_and_prodjlink_source() {
     let cues = r["show"]["tracks"][0]["cues"].as_array().unwrap();
     assert!(cues.iter().any(|c| c["effect"]["type"] == "build" && c["effect"]["user"] == true), "{cues:?}");
     call(h, "show.undo", json!({"track_id": "linked"})).unwrap();
-    call(h, "show.close", json!({"track_id": "linked"})).unwrap();
+    call(h, "show.close", json!({"track_id": "linked", "discard": true})).unwrap();
 
     // source: unknown name rejected; Pro DJ Link before the listener runs: dark, status says so
     assert_eq!(cmd(h, json!({"type": "source", "name": "rekordbox"})), PE_ERR_ARG);

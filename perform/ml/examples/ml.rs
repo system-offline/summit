@@ -159,6 +159,32 @@ fn main() {
                 r.clap.windows.len()
             );
         }
+        Some("dump") => {
+            // dump PATH|RAW48.f32 OUTDIR: intermediates as raw little-endian f32 (for comparing with Python)
+            let (x48, x16) = if a[1].ends_with(".f32") {
+                let x48 = blob(&std::fs::read(&a[1]).unwrap());
+                let x16 = summit_ml::dsp::resample(&x48, 48_000, 16_000).unwrap();
+                (x48, x16)
+            } else {
+                let pcm = summit_core::media::decode(std::path::Path::new(&a[1])).unwrap();
+                embed::mono48_16(&pcm.samples, pcm.sample_rate, pcm.channels).unwrap()
+            };
+            let out = std::path::Path::new(&a[2]);
+            std::fs::create_dir_all(out).unwrap();
+            let w = |name: &str, v: &[f32]| {
+                std::fs::write(out.join(name), v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()).unwrap()
+            };
+            w("x48.f32", &x48);
+            w("x16.f32", &x16);
+            let s0 = summit_ml::dsp::window_starts(x48.len());
+            w("clapfeat0.f32", &summit_ml::dsp::clap_logmel(&summit_ml::dsp::window(&x48, s0[0])));
+            w("effmel.f32", &summit_ml::dsp::effnet_mel(&x16));
+            let c = embed::clap(&x48).unwrap();
+            w("clap.f32", &c.mean);
+            w("clapwins.f32", &c.windows.iter().flat_map(|(_, v)| v.clone()).collect::<Vec<_>>());
+            w("effnet.f32", &embed::effnet(&x16).unwrap().0);
+            println!("starts {:?}", s0);
+        }
         _ => eprintln!("usage: parity DB N [seed] | text Q… | textref FILE | file PATH"),
     }
 }

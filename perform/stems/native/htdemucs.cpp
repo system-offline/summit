@@ -123,6 +123,22 @@ array center_trim(const array &x, int ref) {
   return slice_last(x, start, x.shape(-1) - (delta - start));
 }
 
+// A second GPU stream for the waveform branch, so it overlaps the spectral branch (demucs-mlx's
+// thread_side_stream). MLX streams belong to the thread that made them: one per thread.
+mx::Stream side_stream() {
+  thread_local std::optional<mx::Stream> s;
+  if (!s) s = mx::new_stream(mx::default_device());
+  return *s;
+}
+bool g_side = true;
+
+struct SideCtx {  // StreamContext on the side stream (or nothing when disabled)
+  std::optional<mx::StreamContext> c;
+  SideCtx() {
+    if (g_side) c.emplace(side_stream());
+  }
+};
+
 // ------------------------------------------------------------------ weights
 
 struct Weights {
@@ -482,23 +498,35 @@ struct CrossTransformer {
     x = mx::reshape(mx::transpose(x, {0, 3, 2, 1}), {B, T1 * Fr, C});
     x = norm_in(x) + pe;
     int T2 = xt.shape(2);
-    xt = mx::transpose(xt, {0, 2, 1});
-    array pos = mx::transpose(sin_embedding(T2, C), {1, 0, 2});
-    xt = norm_in_t(xt) + pos;
+    {
+      SideCtx sc;
+      xt = mx::transpose(xt, {0, 2, 1});
+      array pos = mx::transpose(sin_embedding(T2, C), {1, 0, 2});
+      xt = norm_in_t(xt) + pos;
+    }
     int si = 0, ci = 0;
     for (int i = 0; i < kTLayers; ++i) {
       if (i % 2 == 0) {
-        xt = self_lt[si](xt);
+        {
+          SideCtx sc;
+          xt = self_lt[si](xt);
+        }
         x = self_l[si](x);
         ++si;
       } else {
         array ox = x, oxt = xt;
-        xt = cross_lt[ci](oxt, ox);
+        {
+          SideCtx sc;
+          xt = cross_lt[ci](oxt, ox);
+        }
         x = cross_l[ci](ox, oxt);
         ++ci;
       }
     }
-    xt = mx::transpose(xt, {0, 2, 1});
+    {
+      SideCtx sc;
+      xt = mx::transpose(xt, {0, 2, 1});
+    }
     x = mx::transpose(mx::reshape(x, {B, T1, Fr, C}), {0, 3, 2, 1});
     return {x, xt};
   }
@@ -594,10 +622,25 @@ struct HTDemucs {
     int length = mix.shape(-1);
     if (length != kSegment) throw std::runtime_error("forward: input must be one segment long");
 
-    // Time branch input.
-    array meant = mx::mean(mix, {1, 2}, true);
-    array stdt = mx::std(mix, {1, 2}, true, 1);
-    array xt = (mix - meant) / (1e-5f + stdt);
+    // Waveform branch: normalise and encode on the side stream.
+    std::vector<array> saved, saved_t;
+    std::vector<int> lengths_t;
+    std::optional<array> meant_o, stdt_o, xt_o;
+    {
+      SideCtx sc;
+      array meant = mx::mean(mix, {1, 2}, true);
+      array stdt = mx::std(mix, {1, 2}, true, 1);
+      array xt = (mix - meant) / (1e-5f + stdt);
+      for (int i = 0; i < kDepth; ++i) {
+        lengths_t.push_back(xt.shape(-1));
+        xt = tenc[i](xt);
+        saved_t.push_back(xt);
+      }
+      meant_o = meant;
+      stdt_o = stdt;
+      xt_o = xt;
+    }
+    array meant = *meant_o, stdt = *stdt_o, xt = *xt_o;
 
     // Spectrogram (_spec), cac magnitude.
     int le = (int)std::ceil((double)length / kHop);
@@ -613,13 +656,6 @@ struct HTDemucs {
     array stdv = mx::std(mag, {1, 2, 3}, true, 1);
     array x = (mag - mean) / (1e-5f + stdv);
 
-    std::vector<array> saved, saved_t;
-    std::vector<int> lengths_t;
-    for (int i = 0; i < kDepth; ++i) {
-      lengths_t.push_back(xt.shape(-1));
-      xt = tenc[i](xt);
-      saved_t.push_back(xt);
-    }
     for (int i = 0; i < kDepth; ++i) {
       x = enc[i](x);
       if (i == 0) {
@@ -635,23 +671,28 @@ struct HTDemucs {
     // Bottleneck: 384 -> 512 channels, cross transformer, back.
     int b = x.shape(0), c = x.shape(1), f = x.shape(2), t = x.shape(3);
     x = mx::reshape(x, {b, c, f * t});
-    xt = conv1d_ncl(xt, upt_w, upt_b);
+    {
+      SideCtx sc;
+      xt = conv1d_ncl(xt, upt_w, upt_b);
+    }
     x = mx::reshape(conv1d_ncl(x, up_w, up_b), {b, up_w.shape(0), f, t});
     auto r = (*xf)(x, xt);
     x = mx::reshape(r.first, {b, up_w.shape(0), f * t});
-    xt = conv1d_ncl(r.second, downt_w, downt_b);
     x = mx::reshape(conv1d_ncl(x, down_w, down_b), {b, c, f, t});
-
-    for (int i = 0; i < kDepth; ++i) {
-      int lt = lengths_t.back();
-      lengths_t.pop_back();
-      array skip_t = saved_t.back();
-      saved_t.pop_back();
-      xt = tdec[i](xt, skip_t, lt);
+    {
+      SideCtx sc;
+      xt = conv1d_ncl(r.second, downt_w, downt_b);
+      for (int i = 0; i < kDepth; ++i) {
+        int lt = lengths_t.back();
+        lengths_t.pop_back();
+        array skip_t = saved_t.back();
+        saved_t.pop_back();
+        xt = tdec[i](xt, skip_t, lt);
+      }
+      int actual = xt.shape(-1);
+      xt = mx::reshape(xt, {B, kSources, -1, actual});
+      xt = xt * mx::expand_dims(stdt, 1) + mx::expand_dims(meant, 1);
     }
-    int actual = xt.shape(-1);
-    xt = mx::reshape(xt, {B, kSources, -1, actual});
-    xt = xt * mx::expand_dims(stdt, 1) + mx::expand_dims(meant, 1);
 
     for (int i = 0; i < kDepth; ++i) {
       array skip = saved.back();
@@ -741,6 +782,8 @@ shd_model *shd_load(const char *path, char *err, size_t errlen) {
     mx::eval(derived);
     const char *nc = std::getenv("SUMMIT_STEMS_NO_COMPILE");
     m->use_compile = !(nc && *nc && std::string(nc) != "0");
+    const char *ns = std::getenv("SUMMIT_STEMS_ONE_STREAM");
+    g_side = !(ns && *ns && std::string(ns) != "0");
     return m;
   } catch (const std::exception &e) {
     set_err(err, errlen, e.what());
@@ -816,38 +859,34 @@ int shd_separate(shd_model *m, const float *interleaved, int64_t frames64, float
       return it->second({x})[0];
     };
 
-    std::vector<float> host;
-    for (int b0 = 0; b0 < nchunks; b0 += eff) {
-      if (cancel && *cancel) throw std::runtime_error("cancelled");
-      int nb = std::min(eff, nchunks - b0);
-      // Build the batch: each chunk padded (centred) to a full segment, reading neighbouring
-      // samples of the padded mix as TensorChunk.padded does.
+    // Build one batch: each chunk padded (centred) to a full segment, reading neighbouring
+    // samples of the padded mix as TensorChunk.padded does.
+    auto build = [&](int b0, int nb) {
       std::vector<float> in((size_t)nb * kChannels * seg, 0.0f);
-      std::vector<int> lens(nb);
       for (int j = 0; j < nb; ++j) {
         int64_t off = offsets[b0 + j];
         int64_t clen = std::min<int64_t>(seg, len_s - off);
-        lens[j] = (int)clen;
-        int64_t delta = seg - clen;
-        int64_t start = shift + off - delta / 2;
+        int64_t start = shift + off - (seg - clen) / 2;
         for (int c = 0; c < kChannels; ++c) {
           float *dst = &in[((size_t)j * kChannels + c) * seg];
           const float *src = &padded[(size_t)c * total];
-          for (int64_t i = 0; i < seg; ++i) {
-            int64_t k = start + i;
-            if (k >= 0 && k < total) dst[i] = src[k];
-          }
+          int64_t i0 = std::max<int64_t>(0, -start), i1 = std::min<int64_t>(seg, total - start);
+          if (i1 > i0) std::memcpy(dst + i0, src + start + i0, (size_t)(i1 - i0) * sizeof(float));
         }
       }
       array x(in.data(), {nb, kChannels, seg}, mx::float32);
-      array y = forward(x);  // (nb, 4, 2, seg)
-      y = mx::contiguous(y);
+      array y = mx::contiguous(forward(x));  // (nb, 4, 2, seg)
+      mx::async_eval(y);
+      return y;
+    };
+    // Weighted overlap-add of one finished batch (center_trim each chunk to its own length).
+    auto add = [&](int b0, int nb, array &y) {
       mx::eval(y);
       const float *yp = y.data<float>();
       for (int j = 0; j < nb; ++j) {
         int64_t off = offsets[b0 + j];
-        int clen = lens[j];
-        int st = (seg - clen) / 2;  // center_trim
+        int clen = (int)std::min<int64_t>(seg, len_s - off);
+        int st = (seg - clen) / 2;
         for (int i = 0; i < clen; ++i) wsum[(size_t)(off + i)] += win[i];
         for (int s = 0; s < nout; ++s) {
           const float *src = yp + ((size_t)j * nout + s) * seg + st;
@@ -855,8 +894,26 @@ int shd_separate(shd_model *m, const float *interleaved, int64_t frames64, float
           for (int i = 0; i < clen; ++i) dst[i] += src[i] * win[i];
         }
       }
-      if (progress) progress(user, std::min(1.0, (double)(b0 + nb) / nchunks));
+    };
+    // Pipelined: the GPU runs batch k+1 while the CPU overlap-adds batch k.
+    std::optional<std::pair<int, array>> pending;
+    for (int b0 = 0; b0 < nchunks; b0 += eff) {
+      if (cancel && *cancel) throw std::runtime_error("cancelled");
+      int nb = std::min(eff, nchunks - b0);
+      array y = build(b0, nb);
+      if (pending) {
+        int p0 = pending->first;
+        add(p0, std::min(eff, nchunks - p0), pending->second);
+        if (progress) progress(user, (double)(p0 + std::min(eff, nchunks - p0)) / nchunks);
+      }
+      pending.emplace(b0, y);
     }
+    if (pending) {
+      int p0 = pending->first;
+      add(p0, std::min(eff, nchunks - p0), pending->second);
+      if (progress) progress(user, 1.0);
+    }
+    pending.reset();
 
     // Normalise and drop the shift: output frame t = shifted frame t + (max_shift - shift).
     const int64_t drop = max_shift - shift;

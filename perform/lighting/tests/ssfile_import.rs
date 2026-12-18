@@ -59,3 +59,14 @@ fn good_time_imports_for_main() {
     let json = serde_json::to_string(&show).unwrap();
     assert!(json.len() > 10_000);
 }
+
+#[test]
+fn track_map_lookup_ignores_unicode_normalisation() {
+    // live-lighting agent: macOS gives NFD names ("Tie\u{308}sto"), the map may hold NFC ("Tiësto")
+    use perform_lighting::soundswitch::ssfile::{find_entry, TrackMapEntry};
+    let e = |p: &str| TrackMapEntry { guid: "G".into(), title: String::new(), artist: String::new(), path: p.into() };
+    let map = vec![e("/Music/Ti\u{eb}sto/Red Lights.mp3"), e("/Other/Mal\u{f3}ne - Track.mp3")];
+    assert_eq!(find_entry(&map, "/Music/Tie\u{308}sto/Red Lights.mp3").unwrap().path, map[0].path);
+    assert_eq!(find_entry(&map, "/Moved/Malo\u{301}ne - Track.mp3").unwrap().path, map[1].path, "by file name");
+    assert!(find_entry(&map, "/Music/Tiesto/Red Lights.mp3").is_none());
+}
