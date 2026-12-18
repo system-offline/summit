@@ -10,12 +10,12 @@ public enum TrackBadges {
     /// Stems (StemsQueue): cached stems, or queued / separating now. nil = nothing to show.
     public static var stems: (String) -> TrackStemsBadge? = { _ in nil }
 
-    /// Small waveform after the title: faint when the stems are cached, accent while queued or separating.
+    /// Small waveform after the title: waveform (faint) when the stems are cached, hourglass (accent) while queued or separating.
     public static func stemsSuffix(_ b: TrackStemsBadge, size: CGFloat = 9.5) -> NSAttributedString {
         let a = NSMutableAttributedString(string: "  ")
         let color = b == .ready ? NSColor(Tokens.faint) : NSColor(Tokens.tube)
         let cfg = NSImage.SymbolConfiguration(pointSize: size, weight: .medium).applying(.init(paletteColors: [color]))
-        let name = b == .ready ? "waveform" : "waveform.badge.ellipsis"
+        let name = b == .ready ? "waveform" : "hourglass"
         if let img = (NSImage(systemSymbolName: name, accessibilityDescription: b == .ready ? "Stems ready" : "Preparing stems")
                       ?? NSImage(systemSymbolName: "waveform", accessibilityDescription: nil))?.withSymbolConfiguration(cfg) {
             let att = NSTextAttachment()

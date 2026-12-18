@@ -21,6 +21,8 @@ final class StemsQueue {
         var paths: [String] = []
         var started = Date()
         var failed = 0
+        /// Last time paths were added: a status read just before that can't end the batch.
+        var touched = Date()
     }
 
     private(set) var status: StemsStatus?
@@ -57,12 +59,7 @@ final class StemsQueue {
         let first = self.app == nil
         self.app = app
         if first { TrackBadges.stems = { [weak self] id in self?.badge(id) } }
-        if let d = Self.demo, first {
-            let ids = app.library.tracks.prefix(d.ready + d.working).map(\.id)
-            demoReady = Set(ids.prefix(d.ready)); demoWorking = Set(ids.dropFirst(d.ready))
-            batch = Batch(paths: ids.map { "demo:\($0)" }, started: Date().addingTimeInterval(-24))
-            return
-        }
+        if Self.demo != nil, first { batch = Batch(paths: (0..<12).map { "demo:\($0)" }, started: Date().addingTimeInterval(-24)); return }
         guard Self.demo == nil else { return }
         let hasCache = ((try? FileManager.default.contentsOfDirectory(atPath: Self.cacheDir.path))?.isEmpty == false)
         guard hasCache || !pathByID.isEmpty else { return }
@@ -78,7 +75,11 @@ final class StemsQueue {
 
     /// How a selection stands: cached, queued, separating now, or still to do (unknown files count as to do).
     func counts(_ ids: [String]) -> StemsMenuCounts {
-        if Self.demo != nil {
+        if let d = Self.demo {
+            if demoReady.isEmpty && demoWorking.isEmpty {   // the first rows of the selection the menu opens on
+                demoReady = Set(ids.prefix(d.ready)); demoWorking = Set(ids.dropFirst(d.ready).prefix(d.working))
+                NotificationCenter.default.post(name: TrackBadges.changed, object: nil)
+            }
             return StemsMenuCounts(total: ids.count, ready: ids.filter(demoReady.contains).count,
                                    queued: ids.filter(demoWorking.contains).count, running: 0)
         }
@@ -136,8 +137,11 @@ final class StemsQueue {
             let now = Set(st?.queue ?? []).union(st?.running.map { [$0.path] } ?? [])
             queued = todo.filter(now.contains)
         }
-        if batch == nil { batch = Batch() }
-        for p in queued where !(batch?.paths.contains(p) ?? false) { batch?.paths.append(p) }
+        if !queued.isEmpty {
+            if batch == nil { batch = Batch() }
+            for p in queued where !(batch?.paths.contains(p) ?? false) { batch?.paths.append(p) }
+            batch?.touched = Date()
+        }
         let skipped = asked - queued.count
         if queued.isEmpty { toasts?.show(StemsQS.nothingQueued) }
         else if !front { toasts?.show(StemsQS.queuedMany(queued.count, skipped: skipped)) }
@@ -179,7 +183,7 @@ final class StemsQueue {
 
     var progress: Progress? {
         if let d = Self.demo, let b = batch {
-            let t = app?.library.tracks.dropFirst(d.ready).first
+            let t = demoWorking.first.flatMap { app?.library.track(id: $0) } ?? app?.library.tracks.dropFirst(d.ready).first
             return Progress(index: 3, total: b.paths.count, title: t.map { "\($0.artist) – \($0.title)" }, fraction: 2.42 / Double(max(1, b.paths.count)),
                             eta: 70, paused: false)
         }
@@ -202,6 +206,7 @@ final class StemsQueue {
 
     /// PerformStemsModel's poll shares its status, so jobs started from a deck show here too.
     func observe(_ st: StemsStatus?) {
+        guard Self.demo == nil else { return }
         apply(st)
         if active { start() }
     }
@@ -236,7 +241,7 @@ final class StemsQueue {
         }
         workingPaths = working
         if st != status { status = st }
-        if let b = batch, working.isEmpty {   // batch finished
+        if let b = batch, working.isEmpty, Date().timeIntervalSince(b.touched) > 1.5 {   // batch finished
             let failed = b.failed
             batch = nil
             if b.paths.count > 1 { app?.toasts.show(StemsQS.finished(b.paths.count - failed, failed: failed)) }
