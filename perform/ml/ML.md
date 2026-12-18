@@ -90,8 +90,11 @@ Leave-one-out against the Python layout (400 tracks per space):
 | `clap/tokenizer.json` | 3.6 MB | RoBERTa tokenizer (MIT) |
 | `discogs-effnet-bsdynamic-1.onnx` (+ `.json`) | 18 MB | Essentia models: CC BY-NC-SA 4.0 per essentia.upf.edu (not stated in the .json; non-commercial, fine for personal use) |
 
-Export once: `cd ~/summit && uv run --no-sync --with onnx python perform/ml/tools/export_models.py` (uses the
-Hugging Face cache; `HF_HUB_OFFLINE=1` works once it's cached).
+Export once: `cd ~/summit && uv run --project perform/ml/tools python perform/ml/tools/export_models.py` (uses the
+Hugging Face cache; `HF_HUB_OFFLINE=1` works once it's cached). The tool has its own tiny project
+(`perform/ml/tools/pyproject.toml`: torch, transformers, onnx) so the repo root has no Python project; uv makes
+its venv in `perform/ml/tools/.venv` (gitignored) on first run. This is the only Python left in the app's build, and
+it runs once per model change, never at run time.
 
 ONNX Runtime itself comes from `ort` 2.0.0-rc.15's prebuilt static library (MIT), linked into
 `libperform_ffi.a` (the archive grows to ~270 MB; the app binary much less after dead stripping).

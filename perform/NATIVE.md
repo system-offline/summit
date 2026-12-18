@@ -1,5 +1,12 @@
 # Native services: Summit with no Python process
 
+**Done 2026-12-18 (retirepy):** the user said "switch over now" and "delete it now". `src/summit`, the web UI, the
+Windows client, `perform/py` and the Python tests are deleted (git history keeps them). The helper's LaunchAgent plist
+is in `data/retired/`. The Mac app no longer probes 127.0.0.1:8766; the paths below marked (a)/(b) are answered
+in-process (NSRoutes, CoreBackend, CoreBackend+Tools: version, pending/update, loudness). Paths marked (d) now fail with
+"not part of Summit any more". Built-in phone sync turns itself on (Wi-Fi + the Tailscale port 8766) for anyone whose
+`data/lan.json` says the helper's phone sync was on. The tables below are the inventory as it was at the switch.
+
 Decided 2026-12-18 (user): "having a separate python helper is no longer acceptable, everything needs to be baked
 into the app." This file is the inventory of what the Python service (`src/summit`, FastAPI on 127.0.0.1:8766 plus
 the Wi-Fi listener on 0.0.0.0:8767) does, who ports each piece, and the state of the native replacement.

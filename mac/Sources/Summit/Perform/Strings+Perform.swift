@@ -37,7 +37,6 @@ enum PerfS {
     static var noSoundOutput: String { t("noSoundOutput", "No sound output", "音声出力なし") }
     static func engineFailed(_ e: String) -> String { t("engineFailed", "The audio engine didn't start: {e}. Check System Settings › Sound, then press Start audio.", "オーディオエンジンを開始できませんでした：{e}。システム設定 › サウンドを確認して「オーディオ開始」を押してください。", ["e": e]) }
     static func noOutput(_ e: String) -> String { t("noOutput", "No sound card: {e}. Decks play silently. Check System Settings › Sound, then Stop audio and Start audio.", "サウンドカードがありません：{e}。デッキは無音で再生されます。システム設定 › サウンドを確認し、オーディオを停止→開始してください。", ["e": e]) }
-    static var serverLost: String { t("serverLost", "Summit's server isn't answering; retrying… If this stays, quit and reopen Summit.", "Summitのサーバーが応答しません。再試行中… 続く場合はSummitを再起動してください。") }
     static var dismiss: String { t("dismiss", "Dismiss", "閉じる") }
     static var noController: String { t("noController", "No controller", "コントローラーなし") }
     static var controllerButtonHelp: String { t("controllerButtonHelp", "Show or hide the controller panel (Hercules DJControl MIX: connection, pairing, what each button did)", "コントローラーパネルの表示／非表示（Hercules DJControl MIX：接続・ペアリング・各ボタンの動作履歴）") }
@@ -52,7 +51,6 @@ enum PerfS {
     static func fileMissing(_ p: String) -> String { t("fileMissing", "The file isn't where Summit last saw it ({p}). Reconnect the drive, or rescan the library.", "ファイルが前回の場所にありません（{p}）。ドライブを接続するか、ライブラリを再スキャンしてください。", ["p": p]) }
     static var notInLibrary: String { t("notInLibrary", "This track isn't in Summit's library any more.", "この曲はSummitのライブラリにもうありません。") }
     static var libraryLoading: String { t("libraryLoading", "Summit is still loading the library; try again in a moment.", "Summitがライブラリを読み込み中です。少し待ってから再試行してください。") }
-    static var serverDown: String { t("serverDown", "Summit's server didn't answer. Check it's running, then try again.", "Summitのサーバーが応答しませんでした。起動しているか確認して再試行してください。") }
     static func engineSays(_ e: String) -> String { t("engineSays", "The audio engine said: {e}", "オーディオエンジン：{e}", ["e": e]) }
     static var couldNotDecode: String { t("couldNotDecode", "the file couldn't be decoded", "ファイルをデコードできませんでした") }
     static var commandRefused: String { t("commandRefused", "The audio engine refused that (it may be restarting).", "オーディオエンジンが受け付けませんでした（再起動中の可能性があります）。") }

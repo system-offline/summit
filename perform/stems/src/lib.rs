@@ -5,8 +5,6 @@
 //!   loaded once and kept. This crate decodes the track with the engine's own decoder (so stems
 //!   line up sample-for-sample with what the deck plays), resamples to 44.1 kHz (the model's rate),
 //!   separates, and writes the FLACs and meta.json itself. No Python is involved.
-//! - **Dev fallback only:** `SUMMIT_STEMS_BACKEND=python` runs the old demucs-mlx worker
-//!   (`worker/worker.py`, its own uv venv) instead. Never used unless that variable is set.
 //! - **Cache:** `~/summit/data/cache/stems/<key>/{vocals,drums,bass}.flac + meta.json`, `key` from the
 //!   file's path, size and mtime. Derived data only: music files are opened read-only.
 //! - **Jobs:** one queue (on-demand jobs go to the front, batches to the back), one job at a time
@@ -17,9 +15,8 @@
 pub mod native;
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
-use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -51,12 +48,8 @@ fn home() -> PathBuf {
 #[derive(Clone, Debug)]
 pub struct Config {
     pub cache_dir: PathBuf,
-    /// Only for the opt-in Python dev fallback (`backend = "python"`).
-    pub worker_dir: PathBuf,
     pub models_dir: PathBuf,
     pub model: String,
-    /// "native" (default: in process, MLX) or "python" (dev fallback, `SUMMIT_STEMS_BACKEND=python`).
-    pub backend: String,
 }
 
 impl Default for Config {
@@ -64,14 +57,8 @@ impl Default for Config {
         let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
         Config {
             cache_dir: env("SUMMIT_STEMS_CACHE").unwrap_or_else(|| home().join("summit/data/cache/stems")),
-            worker_dir: env("SUMMIT_STEMS_WORKER")
-                .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/worker"))),
             models_dir: env("SUMMIT_STEMS_MODELS").unwrap_or_else(|| home().join("summit/models/stems")),
             model: std::env::var("SUMMIT_STEMS_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into()),
-            backend: match std::env::var("SUMMIT_STEMS_BACKEND").as_deref() {
-                Ok("python") => "python".into(),
-                _ => "native".into(),
-            },
         }
     }
 }
@@ -123,19 +110,20 @@ pub struct Meta {
 
 #[derive(Clone, Debug, Serialize, Default)]
 pub struct WorkerInfo {
-    /// "stopped" | "downloading" | "starting" | "ready" | "error" (python fallback: also "installing")
+    /// "stopped" | "downloading" | "starting" | "ready" | "error"
     pub state: String,
-    /// "native" (in process, MLX) | "python" (dev fallback)
+    /// Always "native" (in process, MLX).
     pub runtime: String,
     pub model: String,
     pub device: String,
     pub mlx: String,
     pub load_ms: f64,
     pub error: Option<String>,
-    /// Python fallback: the interpreter. Native: the separator library's path.
+    /// The separator library's path (field name kept for the app's decoder).
     pub python: String,
     pub weights_dir: String,
     pub weights_bytes: u64,
+    /// Always None (no worker process any more; kept for the app's decoder).
     pub pid: Option<u32>,
 }
 
@@ -202,12 +190,6 @@ pub struct DeckWant {
 
 // ------------------------------------------------------------------ service
 
-struct Worker {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-}
-
 /// What a separation produced; the FLACs are already in the track's cache dir.
 struct Separated {
     model: String,
@@ -273,7 +255,7 @@ impl Service {
         {
             let mut st = s.st.lock().unwrap();
             st.worker.state = "stopped".into();
-            st.worker.runtime = s.cfg.backend.clone();
+            st.worker.runtime = "native".into();
             st.worker.model = s.cfg.model.clone();
             st.worker.weights_dir = s.cfg.models_dir.display().to_string();
         }
@@ -538,11 +520,7 @@ impl Service {
     }
 
     fn separator(&self) -> Box<dyn Separator> {
-        if self.cfg.backend == "python" {
-            Box::new(PythonWorker { w: None })
-        } else {
-            Box::new(NativeSeparator { model: None })
-        }
+        Box::new(NativeSeparator { model: None })
     }
 
     fn run_job(&self, sep: &mut dyn Separator, path: &Path, id: u64) -> Result<Meta, String> {
@@ -804,165 +782,6 @@ fn write_flac(dst: &Path, l: &[f32], r: &[f32], scale: f32) -> Result<(), String
     std::fs::rename(&tmp, dst).map_err(|e| e.to_string())
 }
 
-// ------------------------------------------------------------------ Python worker (dev fallback)
-
-/// The old demucs-mlx worker (worker/worker.py in its own uv venv). Only with
-/// SUMMIT_STEMS_BACKEND=python; never started otherwise.
-struct PythonWorker {
-    w: Option<Worker>,
-}
-
-impl Separator for PythonWorker {
-    fn ensure(&mut self, svc: &Service) -> Result<(), String> {
-        let w = &mut self.w;
-        if let Some(wk) = w.as_mut() {
-            if wk.child.try_wait().ok().flatten().is_none() {
-                return Ok(());
-            }
-            *w = None;
-        }
-        let py = svc.cfg.worker_dir.join(".venv/bin/python");
-        if !py.is_file() {
-            svc.st.lock().unwrap().worker.state = "installing".into();
-            let uv = find_uv().ok_or("the stems worker needs uv (https://docs.astral.sh/uv/) to install its Python environment")?;
-            let out = Command::new(uv)
-                .arg("sync")
-                .arg("--project")
-                .arg(&svc.cfg.worker_dir)
-                .output()
-                .map_err(|e| format!("uv sync: {e}"))?;
-            if !out.status.success() {
-                return Err(format!("uv sync failed: {}", String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("")));
-            }
-        }
-        {
-            let mut st = svc.st.lock().unwrap();
-            st.worker.state = "starting".into();
-            st.worker.python = py.display().to_string();
-        }
-        std::fs::create_dir_all(&svc.cfg.models_dir).ok();
-        let mut child = Command::new(&py)
-            .arg("-I")
-            .arg(svc.cfg.worker_dir.join("worker.py"))
-            .env("DEMUCS_MLX_CACHE_DIR", &svc.cfg.models_dir)
-            .env("SUMMIT_STEMS_MODEL", &svc.cfg.model)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("start worker: {e}"))?;
-        let stdin = child.stdin.take().ok_or("worker stdin")?;
-        let mut stdout = BufReader::new(child.stdout.take().ok_or("worker stdout")?);
-        let pid = child.id();
-        let mut line = String::new();
-        loop {
-            line.clear();
-            if stdout.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("the stems worker exited while starting".into());
-            }
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else { continue };
-            match v["event"].as_str() {
-                Some("ready") => {
-                    let mut st = svc.st.lock().unwrap();
-                    st.worker.state = "ready".into();
-                    st.worker.error = None;
-                    st.worker.model = v["model"].as_str().unwrap_or("").into();
-                    st.worker.device = v["device"].as_str().unwrap_or("").into();
-                    st.worker.mlx = v["mlx"].as_str().unwrap_or("").into();
-                    st.worker.load_ms = v["load_ms"].as_f64().unwrap_or(0.0);
-                    st.worker.pid = Some(pid);
-                    st.worker.weights_bytes = dir_bytes(&svc.cfg.models_dir);
-                    break;
-                }
-                Some("fatal") => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(v["error"].as_str().unwrap_or("worker failed").into());
-                }
-                _ => {}
-            }
-        }
-        *w = Some(Worker { child, stdin, stdout });
-        Ok(())
-    }
-
-    fn separate(&mut self, svc: &Service, pcm: Vec<f32>, dir: &Path, id: u64) -> Result<Separated, String> {
-        let pcm_path = dir.join(".mix.f32");
-        {
-            let mut bytes = Vec::with_capacity(pcm.len() * 4);
-            for x in &pcm {
-                bytes.extend_from_slice(&x.to_le_bytes());
-            }
-            std::fs::write(&pcm_path, bytes).map_err(|e| format!("write pcm: {e}"))?;
-        }
-        drop(pcm);
-        let w = &mut self.w;
-        let wk = w.as_mut().ok_or("worker not started")?;
-        let req = serde_json::json!({
-            "id": id, "pcm": pcm_path, "rate": MODEL_RATE, "out": dir, "model": svc.cfg.model,
-        });
-        let send = writeln!(wk.stdin, "{req}").and_then(|_| wk.stdin.flush());
-        if let Err(e) = send {
-            *w = None;
-            return Err(format!("worker: {e}"));
-        }
-        let mut line = String::new();
-        let done = loop {
-            line.clear();
-            match wk.stdout.read_line(&mut line) {
-                Ok(0) | Err(_) => {
-                    let _ = std::fs::remove_file(&pcm_path);
-                    let cancelled = svc.st.lock().unwrap().cancel_running;
-                    *w = None;
-                    return Err(if cancelled { "cancelled".into() } else { "the stems worker stopped".into() });
-                }
-                Ok(_) => {}
-            }
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else { continue };
-            if v["id"].as_u64() != Some(id) {
-                continue;
-            }
-            match v["event"].as_str() {
-                Some("progress") => {
-                    let p = v["p"].as_f64().unwrap_or(0.0);
-                    svc.set_progress(if p >= 1.0 { "encode" } else { "separate" }, 0.05 + 0.85 * p);
-                }
-                Some("done") => break v,
-                Some("error") => {
-                    let _ = std::fs::remove_file(&pcm_path);
-                    return Err(v["error"].as_str().unwrap_or("separation failed").into());
-                }
-                _ => {}
-            }
-        };
-        let _ = std::fs::remove_file(&pcm_path);
-        Ok(Separated {
-            model: done["model"].as_str().unwrap_or(&svc.cfg.model).into(),
-            separate_ms: done["separate_ms"].as_f64().unwrap_or(0.0),
-            encode_ms: done["encode_ms"].as_f64().unwrap_or(0.0),
-            scale: done["scale"].as_f64().unwrap_or(1.0),
-            residual_db: done["residual_db"].as_f64().unwrap_or(0.0),
-            levels_db: done["levels_db"]
-                .as_object()
-                .map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_f64().unwrap_or(0.0))).collect())
-                .unwrap_or_default(),
-        })
-    }
-
-    fn loaded(&self) -> bool {
-        self.w.is_some()
-    }
-
-    fn shutdown(&mut self) {
-        if let Some(mut w) = self.w.take() {
-            let _ = writeln!(w.stdin, "{{\"cmd\":\"quit\"}}");
-            let _ = w.child.wait();
-        }
-    }
-}
-
 fn runner(weak: Weak<Service>) {
     let mut sep: Option<Box<dyn Separator>> = None;
     let mut id = 0u64;
@@ -997,27 +816,6 @@ fn runner(weak: Weak<Service>) {
         let Some(path) = path else { break };
         id += 1;
         let sp = sep.get_or_insert_with(|| s.separator());
-        // Cancel-all: the native separator polls `cancel_flag`; the Python worker is killed from a
-        // watcher so a long separation stops at once.
-        let watch = {
-            let ws = Arc::downgrade(&s);
-            std::thread::spawn(move || loop {
-                std::thread::sleep(Duration::from_millis(100));
-                let Some(s) = ws.upgrade() else { return };
-                let st = s.st.lock().unwrap();
-                if st.running.is_none() {
-                    return;
-                }
-                if st.cancel_running {
-                    let pid = st.worker.pid;
-                    drop(st);
-                    if let Some(pid) = pid {
-                        let _ = Command::new("/bin/kill").arg(pid.to_string()).status();
-                    }
-                    return;
-                }
-            })
-        };
         let t0 = Instant::now();
         let res = s.run_job(sp.as_mut(), &path, id);
         let loaded = sp.loaded();
@@ -1051,7 +849,6 @@ fn runner(weak: Weak<Service>) {
             st.recent.push_front(fin);
             st.recent.truncate(20);
         }
-        let _ = watch.join();
         if res.is_ok() {
             s.attach_if_wanted(&path);
         }
@@ -1090,19 +887,6 @@ pub fn load_set_from_dir(dir: &Path, meta: &Meta, sample_rate: u32) -> Result<St
         v.push(s?);
     }
     Ok(StemSet::from_f32([&v[0], &v[1], &v[2]], sample_rate, &meta.path))
-}
-
-fn find_uv() -> Option<PathBuf> {
-    let mut c = vec![
-        PathBuf::from("/opt/homebrew/bin/uv"),
-        PathBuf::from("/usr/local/bin/uv"),
-        home().join(".local/bin/uv"),
-        home().join(".cargo/bin/uv"),
-    ];
-    if let Some(p) = std::env::var_os("PATH") {
-        c.extend(std::env::split_paths(&p).map(|d| d.join("uv")));
-    }
-    c.into_iter().find(|p| p.is_file())
 }
 
 fn dir_bytes(dir: &Path) -> u64 {

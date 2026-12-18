@@ -41,3 +41,11 @@ Read with `CLAUDE.md` (iTunes/music files read-only; rekordbox only via `summit.
 - Build only the crates you need: `cargo test -p <crate>`, not `--workspace`, except a final check before you report.
 - Python and numeric work: at most 4 worker processes; no background jobs left running; kill what you start.
 - Don't create new big target or cache directories inside ~/summit. Use your worktree's `perform/target`. Delete scratch audio and renders you no longer need.
+
+## Release train (from 2026-12-18 03:50, user request: share builds, stop starving teams)
+- **You test only your own piece:** `heavy cargo test -p <your crates>` (debug, incremental) and, if you touched Swift, `heavy swift build` in your worktree. Do NOT run `--workspace` tests, `swift test` for everything, the UI tests or `bundle.sh` yourself. The train does those once for everyone.
+- **When a commit is ready to ship,** tag it in your worktree: `git tag -f ready/<name>` (name = your worktree name). Then keep working; later commits are picked up when you re-tag.
+- **The coordinator runs the train** (`~/summit-wt/.bin/train --ship`) roughly every 45 min, or when several teams are ready. It merges all `ready/*` tags into a fresh integration tree, runs the full Rust tests, Swift build and tests, and the UI tests once, then on green updates main, pushes, and builds one app bundle for the user.
+- **If the train goes red because of your branch,** you'll be told the failing test. Fix it, then re-tag. If your merge conflicts, you're skipped: run `git merge main`, resolve, and re-tag.
+- **After a train ships,** run `git merge main` at your next convenient point, so everyone stays close to main and merges stay small.
+- `heavy` is now a fair first-come-first-served queue (3 slots); the train gets priority.

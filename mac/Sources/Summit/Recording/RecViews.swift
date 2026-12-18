@@ -26,7 +26,7 @@ struct RecHeaderControls: View {
         .fixedSize()
         .onAppear {
             rec.toasts = app.toasts
-            LiveMode.shared.attach(core: app.core, bridge: app.bridge, toasts: app.toasts)
+            LiveMode.shared.attach(core: app.core, toasts: app.toasts)
             rec.ensurePolling()
             // Snapshots only: show the recording + LIVE state (SUMMIT_REC_DEMO=1; files go to SUMMIT_RECORDINGS_DIR).
             // Snapshots only (popovers don't render offscreen): SUMMIT_REC_PANEL_OUT=<dir> renders both panels to PNGs.

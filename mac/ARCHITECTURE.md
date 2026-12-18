@@ -1,38 +1,42 @@
 # Summit for Mac — native app
 
 Decided 2026-12-17: Summit becomes a **native Mac app** (SwiftUI + AppKit + Metal) and the **Android app**
-(Kotlin/Compose, unchanged stack). The web UI (`src/summit/web/`, pywebview window, Windows thin client) is retired once
-the Mac app reaches parity (see PARITY.md). Goal: peak smoothness — 120 Hz where the display allows it, no hitches,
+(Kotlin/Compose, unchanged stack). The Python helper, its web UI and the Windows thin client were retired and deleted on
+2026-12-18 (git history keeps them). Goal: peak smoothness — 120 Hz where the display allows it, no hitches,
 instant response.
 
 ## Shape
 
-**Update 2026-12-18:** the app runs on Summit's own database (`perform/core`, `~/summit/data/summit-core.db`)
-through `Sources/SummitCoreKit` (see perform/core/SCHEMA.md "The app on the core"). The Python service below is now
-the optional **Summit helper**: vibe (CLAP) search, Discover / similar, the map layout of new tracks, phone and
-device sync, rekordbox via rbguard. The stores still speak the service's API paths; `CoreBackend` answers the ones
-the core owns in-process.
+Since 2026-12-18 the app is the whole of Summit on the Mac: no helper process, no Python, no HTTP to itself. Its data
+is Summit's own database (`perform/core`, `~/summit/data/summit-core.db`; see perform/core/SCHEMA.md "The app on the
+core").
 
 ```
- Summit.app (Swift, this folder)                         Python service (unchanged role, 127.0.0.1:8766)
- ├─ SummitKit    API client + models + stores  ── HTTP ──► library, map/embeddings, search, tags, playlists,
- ├─ SummitUI     design system (Ice Wire, no cards)        rekordbox (rbguard), device sync, LAN for the phone,
- ├─ Screens      Map, Library, Search, Playlists, …        analysis pipeline, streaming, cues storage
- └─ Perform      decks, mixer, browser ── C ABI ──► perform_ffi (Rust engine, in-process, its own audio thread)
+ Summit.app (one process)
+ ├─ SummitKit       models + observable stores; APIClient routes API *paths* in-process (no network)
+ ├─ SummitCoreKit   the data source behind those paths:
+ │    NSRoutes      phone sync, device sync, phone copies (perform/server)          ─┐
+ │    CoreBackend   library, playlists, likes, cues, art, search, tools             ─┤ sc_call ─► perform_ffi (Rust)
+ │    NativeSound…  vibe search, similar, Discover, map placement (perform/ml)      ─┘   core · analysis · ml · server
+ ├─ SummitUI        design system (Ice Wire, no cards)
+ ├─ Summit          screens: Map, Library, Playlists, Perform, Lighting, Sync, Settings …
+ └─ PerformEngine   decks, mixer, stems, lighting ── C ABI ──► perform_ffi (own audio / DMX threads)
 ```
 
-- The Python service stays the backend: the ML pipeline, sync and the phone's API live there. The Mac app is a client
-  of its HTTP API (the same one Android uses). It does not render any HTML.
-- The Perform engine runs **inside the Mac app process** through `perform/ffi` (C ABI, static library). The UI reads the
-  engine's lock-free state snapshot every display frame — no HTTP, no polling latency. The Python `summit_perform`
-  module becomes unused by the app (kept only if tests need it).
-- Hot cues / cue points stay in Summit's database through the service (`/api/perform/cues/{track_id}`); a PUT endpoint
-  is added there if missing.
+- The stores still speak the API paths the phone uses (`/api/library`, `/art/{id}` …) so models are shared with
+  Android, but `APIClient` never opens a socket in the app: the installed `LocalRoutes` (NSRoutes → CoreBackend) answers
+  every path, and anything else is `SummitError.notAvailable`. Only tests that pass a mock `URLSessionConfiguration`
+  reach the network layer.
+- The phone talks to `perform/server` inside the app: Wi-Fi on :8767 (Bonjour, paired tokens in `data/lan.json`), and
+  optionally 127.0.0.1:8766 for `tailscale serve`. Settings › Phone sync turns it on; users of the old helper's phone
+  sync get it on automatically (perform/NATIVE.md).
+- The Perform engine runs **inside the app process** through `perform/ffi`. The UI reads the engine's lock-free state
+  snapshot every display frame.
 
 ## Toolchain (no Xcode on this Mac)
 
 - Command Line Tools only: Swift 6.1.2, macOS 15.7 SDK. Build with **SwiftPM** (`swift build -c release`) and wrap the
-  binary into `Summit.app` with `mac/scripts/bundle.sh` (Info.plist, icon from `src/summit/assets/icon.png`, ad-hoc
+  binary into `Summit.app` with `mac/scripts/bundle.sh` (Info.plist, icon from `mac/Resources/icon.png`, ad-hoc
   `codesign -s -`). No `.xcodeproj`, no Interface Builder, no asset catalogs that need actool.
 - **Metal**: no offline `metal` compiler without Xcode. Compile shaders at runtime from source strings
   (`device.makeLibrary(source:options:)`), cached per launch.
@@ -64,7 +68,7 @@ screen needs a new API model or endpoint wrapper, add it in a new file `SummitKi
 - **No cards.** No rounded, bordered, filled or glowing boxes around areas or controls. Areas divided by 1 px hairlines
   (`Tokens.line`) or whitespace. Flat controls: thin outline, tinted fill only when active. Popovers/menus/sheets may
   have a solid surface + hairline edge. The map's stars and glows are content, not cards.
-- Ice Wire palette and typography (see `src/summit/web/shared.css` `:root` tokens and `android/.../ui/Theme.kt`):
+- Ice Wire palette and typography (`Sources/SummitUI/Tokens.swift`, `android/.../ui/Theme.kt`):
   dark navy background, ice blue accent, Michroma/Exo-style display face for titles (bundled fonts in
   `android/app/src/main/res/font/` may be reused), Inter for text.
 - **Usable without a manual.** Drag and drop wherever natural (tracks → decks, playlists, new playlist; reorder by drag;
@@ -79,25 +83,17 @@ screen needs a new API model or endpoint wrapper, add it in a new file `SummitKi
 
 ## Repo rules (from CLAUDE.md, still binding)
 
-- The music library and iTunes files are READ ONLY. rekordbox only through `summit.rbguard`; never unlock the lock;
-  never write star ratings or colours.
-- The repo has someone else's **uncommitted work** (list: `/private/tmp/claude-501/s/597899920548/scratchpad/preexisting-changes.txt`).
-  Don't modify, revert, stash or stage it. Python server changes go in new files or small listed hooks.
-- **Never restart or reload the live Summit service or app** (the working tree would drop tagging tables and the live
-  app would break). Test against a **test server on a copy of the database**: see
-  `/private/tmp/claude-501/s/597899920548/scratchpad/pf/serve.py` and `setup.sh`. Use a port other than 8766 per agent
-  (Foundation 8820, Map 8821, Library 8822, Playlists 8823, Tagging 8824, Sync 8825, Perform 8826, QA 8827); the app
-  takes the server URL from `SUMMIT_SERVER` (default `http://127.0.0.1:8766/`).
-- **Never point a test app (Mac or Android emulator, incl. `adb reverse`) at the live server on port 8766.** It writes
-  the user's real playlists and data. Always use your own test server on a copy of the database. (An emulator test
-  once added a track to a real playlist through 8766.)
-- Don't install over `/Applications/Summit.app`. The new app builds to `mac/build/Summit.app` and runs from there.
-- Don't commit; the coordinator commits.
+- The music library and iTunes files are READ ONLY. Summit never reads or writes rekordbox's database; rekordbox is
+  export-only via `perform/export`. Never write star ratings or colours.
+- Never point a test app (Mac or Android emulator) at the real `~/summit/data/summit-core.db`: snapshots run on a temp
+  copy automatically, UI tests on a scratch copy (`SUMMIT_CORE_DB`), and the app refuses UI-test mode without one.
+- Don't install over `/Applications/Summit.app`. The app builds to `mac/build/Summit.app` and runs from there.
 
 ## Verification
 
 - `swift build` clean, tests pass.
-- Screenshots: `mac/scripts/snap.sh <screen> <out.png> [--size 1440x900]` launches the app in a snapshot mode
+- Screenshots: `mac/scripts/snap.sh <screen> <out.png> [--size 1440x900]` launches the app (on a temp copy of the
+  library database) in a snapshot mode
   (`--snapshot <screen>` renders the window offscreen via `NSView.cacheDisplay`/`bitmapImageRepForCachingDisplay` and
   exits), so no screen-recording permission is needed. Look at the images yourself.
 - Perform audio: play only at very low volume (master/headphone ≤ 0.05) or with the null output.

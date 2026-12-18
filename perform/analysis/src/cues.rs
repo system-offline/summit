@@ -23,7 +23,8 @@ use crate::grid::BeatGrid;
 use crate::sections::{Analysis, SectionKind};
 
 /// Bump when placements change (re-queues the "structure" analyzer).
-pub const CUES_VERSION: u32 = 1;
+/// 2: the gapless decode (summit_codec): AAC / some MP3 positions moved.
+pub const CUES_VERSION: u32 = 2;
 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

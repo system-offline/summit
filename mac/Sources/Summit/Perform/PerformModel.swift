@@ -665,7 +665,6 @@ final class PerformModel {
         if let e = error as? SummitError {
             if case .http(404, let detail) = e, detail?.contains("no track") == true { return PerfS.notInLibrary }
             if case .http(503, _) = e { return PerfS.libraryLoading }
-            if case .unreachable = e { return PerfS.serverDown }
             return e.message
         }
         if let e = error as? EngineError { return PerfS.engineSays(e.localizedDescription) }

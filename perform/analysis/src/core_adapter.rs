@@ -120,7 +120,7 @@ impl Analyzer for KeyAnalyzer {
         "key"
     }
     fn version(&self) -> u32 {
-        ANALYSIS_VERSION
+        crate::key::KEY_VERSION // [shift-match] 2: + tuning estimate
     }
     fn run(&self, input: Input<'_>, _cx: &Context<'_>) -> Result<Output, String> {
         Ok(match with_pcm(input, crate::analyze_key)? {
@@ -128,8 +128,9 @@ impl Analyzer for KeyAnalyzer {
                 source: "analyzed".into(),
                 key: k.camelot.clone(),
                 confidence: Some(k.confidence as f64),
-                alternatives: Some(serde_json::json!({"runner_up": k.runner_up, "name": k.name, "open_key": k.open_key})),
-                analyzer_version: Some(ANALYSIS_VERSION as i64),
+                alternatives: Some(serde_json::json!({"runner_up": k.runner_up, "name": k.name, "open_key": k.open_key,
+                                                      "tuning_cents": k.tuning_cents})),
+                analyzer_version: Some(crate::key::KEY_VERSION as i64),
                 is_active: false,
             }),
             None => Output::Nothing,

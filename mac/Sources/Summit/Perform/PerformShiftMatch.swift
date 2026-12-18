@@ -164,7 +164,8 @@ final class PerformShiftStore {
         guard let ref = table.ref, let rd = ref.deck else { return [] }
         return (0..<model.deckCount).compactMap { d in
             guard d != rd, let id = model.trackIDs[d], let h = table.hits[id], model.decks[d].loaded,
-                  !(model.decks[d].synced && !model.decks[d].keylock), !dismissedOffers.contains("\(d):\(id)") else { return nil }
+                  !(Self.target(d, rd, model).map { abs($0.rate - model.decks[d].rate) < 0.0005 } == true && !model.decks[d].keylock),
+                  !dismissedOffers.contains("\(d):\(id)") else { return nil }
             return (d, h)
         }
     }
@@ -186,16 +187,36 @@ final class PerformShiftStore {
         for _ in 0..<200 where table.ref?.deck != 0 || ranked.isEmpty { try? await Task.sleep(for: .milliseconds(25)) }
         if let best = ranked.first(where: { lib.track(id: $0).map { ok.contains($0.ext.lowercased()) } == true }) {
             model.load(best, deck: 1, announce: false)
+            // SUMMIT_SHIFT_DEMO=apply: also press "Match tempo, keylock off".
+            if ProcessInfo.processInfo.environment["SUMMIT_SHIFT_DEMO"] == "apply" {
+                for _ in 0..<200 where !(model.decks[1].loaded && model.trackIDs[1] == best) { try? await Task.sleep(for: .milliseconds(25)) }
+                apply(1, model, toasts: nil)
+            }
         }
     }
 
     /// "Match tempo, keylock off": keylock off, then sync (the engine picks ½ / 2× the same way). Undo restores both.
+    /// The rate that puts deck `d` on the reference deck `rd`'s heard tempo (½ / 1 / 2× whichever is closest, as the
+    /// match was scored), and the narrowest pitch range (8 / 16 / 50 %) that reaches it.
+    static func target(_ d: Int, _ rd: Int, _ model: PerformModel) -> (rate: Double, range: Double)? {
+        guard let mine = model.decks[d].bpm, mine > 0, let theirs = model.decks[rd].bpm, theirs > 0 else { return nil }
+        let heard = theirs * (model.decks[rd].rate > 0 ? model.decks[rd].rate : 1)
+        let rate = [1.0, 2.0, 0.5].map { heard / (mine * $0) }.min { abs(log($0)) < abs(log($1)) } ?? 1
+        let range = [model.decks[d].pitchRange, 8, 16, 50].first { abs(rate - 1) * 100 <= $0 * 0.999 } ?? 50
+        return (rate, range)
+    }
+
+    /// "Match tempo, keylock off": a one-shot tempo set against the reference deck itself (not the tempo master, so
+    /// it's right with four decks too), keylock off. Undo restores the pitch, its range and keylock.
     func apply(_ d: Int, _ model: PerformModel, toasts: ToastCenter?) {
-        let before = (pitch: model.decks[d].pitch, keylock: model.decks[d].keylock)
+        guard let rd = table.ref?.deck, let t = Self.target(d, rd, model) else { return }
+        let before = (pitch: model.decks[d].pitch, range: model.decks[d].pitchRange, keylock: model.decks[d].keylock)
         model.setKeylock(d, false)
-        model.sync(d)
+        if t.range != before.range { model.setPitchRange(d, t.range) }
+        model.setPitch(d, (t.rate - 1) * 100 / t.range)
         toasts?.show(PerfShiftS.applied(d), undo: { [weak model] in
             guard let model else { return }
+            if model.decks[d].pitchRange != before.range { model.setPitchRange(d, before.range) }
             model.setPitch(d, before.pitch)
             model.setKeylock(d, before.keylock)
         })
@@ -417,28 +438,50 @@ final class PerformShiftCell: NSTableCellView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    private var hit: PerformShiftHit?
+    private var shownMode: Int?
+
     func set(_ h: PerformShiftHit?, tip: String?) {
         toolTip = tip
         gauge.isHidden = h == nil
-        guard let h else { label.stringValue = ""; return }
+        hit = h
+        shownMode = nil
+        render()
+        needsLayout = true
+    }
+
+    /// Narrow column (the Lighting screen's browser): "+5.3% → 6A" without the original key.
+    private func text(_ h: PerformShiftHit, _ mode: Int) -> NSAttributedString {
         let a = NSMutableAttributedString(string: h.pctText, attributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium),
             .foregroundColor: h.tempoPct >= 0 ? NSColor.white : NSTokens.muted,
         ])
-        a.append(NSAttributedString(string: "  \(h.key) → ", attributes: [
+        a.append(NSAttributedString(string: mode == 0 ? "  \(h.key) → " : mode == 1 ? " → " : " ", attributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular), .foregroundColor: NSTokens.muted,
         ]))
         a.append(NSAttributedString(string: h.effectiveKey, attributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold), .foregroundColor: PerformShiftColor.ns,
         ]))
-        label.attributedStringValue = a
+        return a
+    }
+
+    /// As much as fits: "+5.2%  1A → 8A" + gauge, "+5.2% → 8A" + gauge, or "+5.2% 8A" (narrow Lighting browser).
+    private func render() {
+        guard bounds.width > 0 else { return }
+        guard let h = hit else { label.stringValue = ""; shownMode = 2; return }
+        var mode = 2
+        for m in 0...1 where text(h, m).size().width <= bounds.width - 58 { mode = m; break }
+        guard shownMode != mode else { return }
+        shownMode = mode
+        label.attributedStringValue = text(h, mode)
         gauge.cents = h.cents
-        needsLayout = true
+        gauge.isHidden = mode == 2
     }
 
     override func layout() {
         super.layout()
-        let gw: CGFloat = 26
+        render()
+        let gw: CGFloat = shownMode == 2 ? -14 : 26
         gauge.frame = NSRect(x: bounds.width - gw - 8, y: (bounds.height - 10) / 2, width: gw, height: 10)
         label.frame = NSRect(x: 8, y: (bounds.height - 16) / 2, width: max(0, bounds.width - gw - 22), height: 16)
     }

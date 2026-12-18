@@ -360,13 +360,11 @@ Release build, M-series Mac:
   helper's order and the core's), `HelperBridge` (phone: pull from the helper always, push Mac edits to it only
   when the user turns it on). UI: Settings › Library database.
 - Database path: `~/summit/data/summit-core.db` for the real app only; tests and test servers must pass
-  `SUMMIT_CORE_DB` (see `CorePaths.resolve`). `SUMMIT_CORE=0` runs the app the old way.
+  `SUMMIT_CORE_DB` (see `CorePaths.resolve`); snapshots run on a temp copy. (`SUMMIT_CORE=0` is gone with the helper.)
 - Native now (perform/ml, `ml.*` methods, `NativeSoundServices`): CLAP text search, Discover / similar / suggest,
-  embeddings of new tracks and their map placement. Still on the Python helper: device / phone sync, rekordbox (rbguard), loudness jobs.
-- Seams for going Python-free (SummitKit `SoundServices.swift`): `SoundServices` (vibe search, similar, suggest,
-  Discover; by uid; today `PythonSoundServices`, set `CoreBackend.sound` to the native one) and
-  `DeviceSyncService` (today `HelperBridge`; the core-served phone sync replaces it). Map layout of new tracks
-  belongs on `SoundServices` once native.
+  embeddings of new tracks and their map placement. Device / phone sync is perform/server; loudness is core analysis. The Python helper was retired on 2026-12-18.
+- `SoundServices` (SummitKit): vibe search, similar, suggest, Discover by uid; `NativeSoundServices` is the only
+  implementation (`PythonSoundServices` and `HelperBridge` were deleted 2026-12-18).
 - `app.*` methods: `app.library|playlists|playlist.create|update|delete|folders|folder.create|update|delete|like|
   play|track_info|perform_track|cues.get|cues.put|genres|rename_region|search|set_legacy`; plus `db.backup`,
   `db.report`, `settings.get|set`, `analysis.queue_missing|failures|track`.

@@ -6,23 +6,6 @@ import SummitUI
 /// (`tgs.*`, `rbl.*`, `rh.*`, `ld.*`, `rbt.*`) are used through `L("key")` directly.
 @MainActor
 enum TG {
-    // sections
-    /// The tab lists played tracks with no My Tag; its badge is how many (QA P1-4: "My Tags 1,870" read as "1,870 tags").
-    static var secMyTags: String { L("tagging.sec.untagged", en: "Untagged", ja: "タグなし") }
-    static var secLoudness: String { L("part.loud") }
-    static var secHealth: String { L("tagging.sec.health", en: "Library health", ja: "ライブラリの状態") }
-    static var secLock: String { L("tagging.sec.lock", en: "Lock & backups", ja: "ロックとバックアップ") }
-    static func secTip(_ s: TaggingSection) -> String {
-        switch s {
-        case .mytags: return L("tagging.tip.untagged", en: "Tracks you've played in rekordbox that have no My Tag yet (the number), and how many are tagged. Read only: you tag them in rekordbox",
-                               ja: "rekordbox で再生したのにマイタグがまだ無い曲 (数字) と、タグ付け済みの割合。読み取りのみ: タグ付けは rekordbox で")
-        case .loudness: return L("part.loud.sub")
-        case .health: return L("part.rbh.sub")
-        case .lock: return L("tagging.tip.lock", en: "The switch that decides whether Summit may change rekordbox, and the backups taken before each change",
-                             ja: "Summit が rekordbox を変更できるかを決めるスイッチと、変更前のバックアップ")
-        }
-    }
-
     // lock
     static var unlockOnce: String { L("tagging.unlockOnce", en: "Unlock for one change", ja: "1 回だけ解除") }
     static var onceState: String { L("tagging.onceState", en: "Unlocked for the next change only", ja: "次の変更 1 回だけ解除中") }
@@ -157,8 +140,8 @@ enum TG {
     static var loudFailed: String { L("tagging.loudFailed", en: "Measuring stopped with an error (see the log below).", ja: "エラーで測定が止まりました (下のログを参照)。") }
     static func loudStopped(_ n: Int) -> String { L("tagging.loudStopped", en: "Stopped. {n} still to measure; Measure picks up where it stopped.", ja: "停止しました。残り {n} 曲。測定は続きから再開します。", ["n": n]) }
     static var loudEmpty: String {
-        L("tagging.loudEmpty", en: "Nothing measured yet. Measure reads every file once with ffmpeg (about a second per track) and never changes it.",
-          ja: "まだ測定していません。測定は ffmpeg で各ファイルを一度読み (1 曲約 1 秒)、ファイルは変更しません。")
+        L("tagging.loudEmpty", en: "Nothing measured yet. Background analysis measures every track (Settings › Library database); files are only read.",
+          ja: "まだ測定していません。バックグラウンド解析が全曲を測定します (設定 › ライブラリ データベース)。ファイルは読むだけです。")
     }
     static var allMeasured: String { L("tagging.allMeasured", en: "Every track is measured", ja: "全曲測定済み") }
     static var measuring: String { L("tagging.measuring", en: "Measuring", ja: "測定中") }

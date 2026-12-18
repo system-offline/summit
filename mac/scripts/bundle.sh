@@ -20,7 +20,7 @@ fi
 # (brew install libmtp lame). Each library's Homebrew references are rewritten to @loader_path. All LGPL, linked dynamically.
 scripts/bundle-libs.sh "$APP/Contents/Frameworks" || echo "warning: Garmin libraries not bundled (brew install libmtp lame); Garmin sync will say so"
 # --- end Native services agent
-ICON=../src/summit/assets/icon.png
+ICON=Resources/icon.png
 if [ -f "$ICON" ]; then
   SET=build/AppIcon.iconset; rm -rf "$SET"; mkdir -p "$SET"
   for s in 16 32 128 256 512; do

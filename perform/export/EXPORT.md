@@ -62,32 +62,29 @@ Music library.
 **Grid choice:** the active grid is used, except when it is a legacy import with no first beat (BPM only, unknown
 phase). In that case a user grid or an analyzed grid is used instead. Summit's own active grid is not changed.
 
-## MP3 timing (the grid offset)
+## Timing (the grid offset)
 
-Summit decodes MP3s gaplessly with symphonia. When the first frame has a Xing/Info tag with a LAME extension, the
-decoder trims `529 + enc_delay` samples (usually 1105, or 25.06 ms). CoreAudio does the same. Pioneer's timeline is
-the **untrimmed** decode, often plus one more MPEG frame (the Info frame counted as audio).
+Summit's positions are in Summit's decode time (`summit_codec`, Apple-exact gapless trims). Pioneer's timeline is
+the **untrimmed** decode. Re-measured on 2026-12-18 against `~/Documents/rekordbox.xml` (180 files, 30 per class,
+rekordbox − Summit after the offset below; perform/DESIGN.md › Codecs):
 
-I measured this on 293 exact-BPM library MP3s by comparing rekordbox's grid with Summit's, with the analyzer's
-3.8 ms bias removed:
-
-| class | files | residual after correction (median) |
+| class | Pioneer offset | residual (median) |
 |---|---|---|
-| no Xing/LAME tag (offset 0) | 41 | −0.33 ms |
-| trim only | 89 | −0.86 ms |
-| trim + 1 frame (1152 samples) | 166 | −0.72 ms |
-| trim + 2 frames | 3 | outliers |
+| AAC (m4a) | + priming (2112 frames, 47.9 ms) | −0.4 ms |
+| ALAC, AIFF, WAV | 0 | +0.8 / −0.4 ms |
+| MP3, no Xing/LAME header | + 529 (12.0 ms) | −1.3 ms |
+| MP3 with iTunSMPB | + 529 + its delay (+1 frame if an Info frame) | −1.2 ms |
+| MP3 with LAME header | + 529 + LAME delay (usually 1105, 25.06 ms), +1152 on the majority class | −1.1 ms (17/30 in the +1 class) |
 
-Which class a file falls into **cannot be predicted from its headers**. I checked the encoder string, LAME CRC,
-flags, ID3 size, `main_data_begin`, date added and track id. Files from the same Lavc58.35 encoder split 44/40
-between classes. So:
+Which class a tagged MP3 falls into (+0 or +1 frame) **cannot be predicted from its headers**. I checked the
+encoder string, LAME CRC, flags, ID3 size, `main_data_begin`, date added and track id. Files from the same
+Lavc58.35 encoder split 44/40 between classes. So:
 
-- **offset = trim + extra_frames × 1152 samples (+ a user adjustment)**;
+- **offset = Summit's trim + extra_frames × 1152 samples (+ a user adjustment)** for MP3, the priming for AAC;
 - `extra_frames` is **measured per file** when `~/Documents/rekordbox.xml` (a user export, read only) has a grid
-  with the same BPM;
+  with the same BPM (analyzer MP3 bias 1.3 ms removed);
 - otherwise `extra_frames` defaults to **+1 frame**, the majority class, and the why view shows
-  `mp3_offset_assumed`;
-- non-MP3 formats get 0.
+  `mp3_offset_assumed`.
 
 The offset is added to every position written: grid, cues, and waveform time.
 

@@ -131,7 +131,7 @@ fn aac_low_rate() {
 fn mp3_gapless() {
     // LAME header: symphonia trims; no header: we drop the 529-frame decoder delay like Apple
     let p = assert_aligned("lame.mp3", "src_44k_16.wav", Some(88200));
-    assert_eq!(p.info.trim_start, 0);
+    assert_eq!((p.info.trim_start, p.info.gapless_basis.as_str()), (1105, "LAME/Xing header"));
     // without the header nobody can know LAME's own 576-frame encoder delay (Apple neither: the
     // Apple comparison below has it at offset 0); the decoder delay is gone
     let p = assert_lag("notag.mp3", "src_44k_16.wav", None, 576);
@@ -316,4 +316,33 @@ fn mp3_itunsmpb_wins() {
             assert_eq!(lag(&apple.samples, 2, &ints, ch as usize, 32768.0, 44100), -424, "{src}: Apple");
         }
     }
+}
+
+/// `timeline()` (headers only) reports what `decode()` trims, for every fixture.
+#[test]
+fn timeline_matches_decode() {
+    for f in ["aac_44k.m4a", "aac_48k.m4a", "aac_elst.m4a", "alac24_44k.m4a", "lame.mp3", "notag.mp3", "pcm24.aiff", "heaac_44k.m4a"] {
+        let t = summit_codec::timeline(&fx(f)).unwrap();
+        let r = decode(&fx(f), &DecodeOptions::default());
+        let Ok(p) = r else { continue }; // HE-AAC off the Mac
+        assert_eq!((t.trim_start, t.sample_rate), (p.info.trim_start, p.sample_rate), "{f}: {t:?} vs {:?}", p.info);
+        assert_eq!(t.gapless_basis.is_empty(), false, "{f}");
+    }
+}
+
+/// Other tools' timelines (foreign.rs): rekordbox doesn't trim; SoundSwitch trims AAC, not MP3.
+#[test]
+fn foreign_offsets() {
+    use summit_codec::foreign::{offset, Tool};
+    let f = |t, n: &str| offset(t, &fx(n)).unwrap().frames;
+    assert_eq!(f(Tool::Pioneer, "aac_44k.m4a"), 2112);
+    assert_eq!(f(Tool::SoundSwitch, "aac_44k.m4a"), 0);
+    assert_eq!(f(Tool::Pioneer, "aac_elst.m4a"), 1024);
+    assert_eq!(f(Tool::Pioneer, "alac24_44k.m4a"), 0);
+    assert_eq!(f(Tool::Pioneer, "pcm24.aiff"), 0);
+    assert_eq!(f(Tool::Pioneer, "lame.mp3"), 1105 + 1152);
+    assert_eq!(f(Tool::SoundSwitch, "lame.mp3"), 1105 + 1152 - 198); // − 4.5 ms measured residual
+    assert_eq!(f(Tool::Pioneer, "notag.mp3"), 529);
+    let o = offset(Tool::Pioneer, &fx("aac_44k.m4a")).unwrap();
+    assert!((o.ms - 47.89).abs() < 0.01, "{o:?}");
 }

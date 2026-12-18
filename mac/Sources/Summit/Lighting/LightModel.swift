@@ -250,6 +250,7 @@ final class LightModel {
         for part in p.split(separator: ",").map(String.init) {
             if part == "on" { turnOn() }
             else if part == "shows" { snapshotSide = "shows" }
+            else if part == "pixels" { snapshotSide = "pixels" }   // [pixels]
             else if part == "import" {
                 Task { @MainActor in
                     while !LightModel.shared.ssMatchDone { try? await Task.sleep(for: .milliseconds(100)) }
@@ -271,6 +272,15 @@ final class LightModel {
                 PerformModel.shared.attach(api: app.api, library: app.library, playlists: app.playlists, player: app.player,
                                            toasts: app.toasts, undo: app.undoManager)
                 PerformModel.shared.load(id, deck: 0)
+            }
+            else if part.hasPrefix("seek:"), let t = Double(part.dropFirst(5)) {
+                // after the load: park deck A at t (lighting renders the paused deck's position)
+                Task { @MainActor in
+                    let p = PerformModel.shared
+                    for _ in 0..<100 where !(p.decks[0].loaded) { try? await Task.sleep(for: .milliseconds(100)) }
+                    try? await Task.sleep(for: .milliseconds(300))
+                    p.send(.seek(deck: 0, seconds: t))
+                }
             }
         }
     }
