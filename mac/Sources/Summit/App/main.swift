@@ -12,6 +12,7 @@ SVRCLI.runIfRequested()   // --video-render / --video-info / --video-check (show
 SVPCLI.runIfRequested()   // [video] --video-make / --video-probe (show-video pipeline harness)
 let app = NSApplication.shared
 MainActor.assumeIsolated { VizDemo.runIfRequested(app) }   // --viz-demo / --viz-bench / --viz-live (Lighting visualizer)
+MainActor.assumeIsolated { VizPixelSnap.runIfRequested(app) }   // [pixels] --viz-pixels <outdir>: pixel-bar pattern stills
 let delegate = MainActor.assumeIsolated { AppDelegate() }
 app.delegate = delegate
 app.run()
@@ -19,7 +20,7 @@ app.run()
 enum CoreImportCommand {
     static func run() -> Never {
         guard let paths = CorePaths.resolve(testMode: false) else {
-            print("core is off for this launch (SUMMIT_CORE=0, or SUMMIT_SERVER is a test server without SUMMIT_CORE_DB)"); exit(2)
+            print("no database for this launch (snapshot / test mode without SUMMIT_CORE_DB)"); exit(2)
         }
         if FileManager.default.fileExists(atPath: paths.db.path) { print("already exists: \(paths.db.path)"); exit(1) }
         do {

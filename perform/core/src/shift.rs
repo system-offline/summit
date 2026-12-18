@@ -299,16 +299,26 @@ pub fn top_matches(rows: &[ShiftRow], reference: &ShiftRef, opts: &ShiftOpts, ex
 /// Every present, visible track with a BPM and a key.
 pub fn rows(c: &Connection) -> Result<Vec<ShiftRow>> {
     let mut st = c.prepare_cached(
-        "SELECT t.id, t.uid, t.bpm, t.key FROM tracks t JOIN files f ON f.id = t.file_id
+        "SELECT t.id, t.uid, t.bpm, t.key, json_extract(tk.alternatives, '$.tuning_cents')
+         FROM tracks t JOIN files f ON f.id = t.file_id
+         LEFT JOIN track_keys tk ON tk.track_id = t.id AND tk.source = 'analyzed' AND json_valid(tk.alternatives)
          WHERE t.hidden = 0 AND f.status = 'ok' AND t.bpm > 0 AND t.key IS NOT NULL",
     )?;
     let rows = st
         .query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)?, r.get::<_, String>(3)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, f64>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<f64>>(4)?,
+            ))
         })?
         .filter_map(|r| r.ok())
-        .filter_map(|(id, uid, bpm, key)| {
-            Camelot::parse(&key).map(|key| ShiftRow { id, uid, bpm, key, tuning_cents: 0.0 })
+        .filter_map(|(id, uid, bpm, key, tuning)| {
+            // Tuning (cents off A440) from the key analysis; 0 when unknown.
+            let tuning_cents = tuning.filter(|c| c.is_finite() && c.abs() <= 50.0).unwrap_or(0.0);
+            Camelot::parse(&key).map(|key| ShiftRow { id, uid, bpm, key, tuning_cents })
         })
         .collect();
     Ok(rows)
@@ -327,6 +337,12 @@ pub fn query(c: &Connection, p: &serde_json::Value) -> Result<serde_json::Value>
         let Some(r) = rows.iter().find(|r| r.uid == uid) else { return Ok(serde_json::json!([])) };
         reference.bpm = r.bpm;
         reference.key = r.key.name();
+    }
+    // The reference track's own tuning, unless the caller gave one.
+    if let (Some(uid), None) = (ref_uid, rv.get("tuning_cents")) {
+        if let Some(r) = rows.iter().find(|r| r.uid == uid) {
+            reference.tuning_cents = r.tuning_cents;
+        }
     }
     let opts: ShiftOpts = match p.get("opts") {
         Some(o) if !o.is_null() => serde_json::from_value(o.clone()).map_err(|e| crate::Error::Msg(format!("opts: {e}")))?,

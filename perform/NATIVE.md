@@ -1,5 +1,12 @@
 # Native services: Summit with no Python process
 
+**Done 2026-12-18 (retirepy):** the user said "switch over now" and "delete it now". `src/summit`, the web UI, the
+Windows client, `perform/py` and the Python tests are deleted (git history keeps them). The helper's LaunchAgent plist
+is in `data/retired/`. The Mac app no longer probes 127.0.0.1:8766; the paths below marked (a)/(b) are answered
+in-process (NSRoutes, CoreBackend, CoreBackend+Tools: version, pending/update, loudness). Paths marked (d) now fail with
+"not part of Summit any more". Built-in phone sync turns itself on (Wi-Fi + the Tailscale port 8766) for anyone whose
+`data/lan.json` says the helper's phone sync was on. The tables below are the inventory as it was at the switch.
+
 Decided 2026-12-18 (user): "having a separate python helper is no longer acceptable, everything needs to be baked
 into the app." This file is the inventory of what the Python service (`src/summit`, FastAPI on 127.0.0.1:8766 plus
 the Wi-Fi listener on 0.0.0.0:8767) does, who ports each piece, and the state of the native replacement.
@@ -124,6 +131,7 @@ because it lists in a different order.
 | Phone copies job, offline set | ported | offline sets agree (4 tracks) |
 | FiiO card plan/sync/wipe/eject, Wi-Fi card manifest/library/file | ported | manifest: same art and playlists; card .m3u8 text identical for 84/87 |
 | Garmin (MTP via bundled libmtp, mass-storage, MP3 via bundled LAME + ID3v2.3; `garmin_format: "aac"` option) | ported | volume mode end to end on a disk image: sync, re-sync, deselect, wipe, contents; numbered files continue from the shared index; reuses the helper's MP3 cache. MTP is not tested: no watch was connected. |
+| Decoding through summit_codec (phone AAC and Garmin MP3; AudioToolbox only encodes AAC) | done | AIFF / WAV / ALAC → AAC through `/stream`, durations exact; MP3 for the Garmin 320k with the right duration |
 | Bundling (`mac/scripts/bundle-libs.sh`): libmtp, libusb, LAME, mpg123 → Contents/Frameworks, @loader_path | done | references rewritten and signed; `bundled_libraries_load` test loads both from the bundled folder |
 | Mac: Settings › Phone sync, in-process routing (`NativeServices.swift`), Music app playlists via ITLibrary | written, `swift build` green | Settings snapshot renders (off state). The on state is not yet exercised in the app (the same `Server::start` is covered by `examples/serve`). |
 | Android | verified | 29/29 unit tests; PerformJM21 emulator on the native server (adb reverse to test port 8842): library, art, playback (/stream), adding to a playlist (PUT, version 1→2) |

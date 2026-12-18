@@ -30,7 +30,6 @@ struct ShellDetachedRoot: View {
         .environment(model.player)
         .environment(model.toasts)
         .environment(entry.router)
-        .environment(model.server)
         .environment(\.artCache, model.art)
         .sheet(isPresented: Binding(get: { model.trackInfoIndex != nil && ShellWindows.shared?.activeID == entry.id },
                                     set: { if !$0 { model.trackInfoIndex = nil } })) {

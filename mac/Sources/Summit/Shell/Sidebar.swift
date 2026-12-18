@@ -3,13 +3,12 @@ import SummitUI
 import SwiftUI
 
 /// Sections as in the web app: Explore (Map, Tagging, Tree), Library (Search, Discover, Library, Playlists, Liked,
-/// Perform), Devices (Sync); Settings at the foot with the connection status.
+/// Perform), Devices (Sync); Settings at the foot with the library database's status.
 struct Sidebar: View {
     var compact = false
     @Environment(Router.self) private var router
     @Environment(LibraryStore.self) private var library
     @Environment(PlaylistStore.self) private var playlists
-    @Environment(ServerMonitor.self) private var server
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -135,10 +134,9 @@ struct NavItem: View {
     }
 }
 
-/// Green dot + "Connected" / red + "Offline": the server state at a glance.
+/// Green dot + "Library": Summit's own database at a glance (opening, ready, or why it didn't open).
 struct ConnectionBadge: View {
     var compact = false
-    @Environment(ServerMonitor.self) private var server
     @Environment(AppModel.self) private var app
     var body: some View {
         HStack(spacing: 6) {
@@ -148,21 +146,17 @@ struct ConnectionBadge: View {
         .tip(help)
     }
     var color: Color {
-        switch server.status { case .online: return Tokens.green; case .checking, .starting: return Tokens.tube; case .offline: return app.core.isOn ? Tokens.faint : Tokens.danger }
+        switch app.core.phase { case .ready: return Tokens.green; case .failed: return Tokens.danger; default: return Tokens.tube }
     }
     var text: String {
-        switch server.status {
-        case .online: return server.serverLabel
-        case .checking: return "Connecting…"
-        case .starting: return "Starting service…"
-        case .offline: return app.core.isOn ? "Helper offline" : "Service offline"
+        switch app.core.phase {
+        case .ready: return L("shell.db.ready", en: "Library", ja: "ライブラリ")
+        case .failed: return L("shell.db.failed", en: "Database error", ja: "データベース エラー")
+        default: return L("shell.db.opening", en: "Opening…", ja: "開いています…")
         }
     }
     var help: String {
-        // With Summit's own database the service is the optional helper (vibe search, Discover, phone sync).
-        let name = app.core.isOn ? "Summit helper" : "Summit service"
-        if case .online(let v) = server.status { return "\(name) \(v) at \(server.serverLabel)" }
-        if app.core.isOn { return "Summit helper at \(server.serverLabel) isn't running: library, playlists and Perform work; vibe search, Discover and phone sync need it." }
-        return "\(name) at \(server.serverLabel)"
+        if case .failed(let m) = app.core.phase { return L("shell.db.failedTip", en: "Summit's library database didn't open: {m}. Details in Settings › Library database.", ja: nil, ["m": m]) }
+        return app.core.paths.map { L("shell.db.tip", en: "Summit's library database: {p}", ja: "ライブラリ データベース: {p}", ["p": $0.db.path]) } ?? ""
     }
 }

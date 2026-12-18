@@ -1,6 +1,6 @@
 """Summit Beat Tracker prototype (Beat Lab B): coarse neural beats + sample-precise fine stage.
 
-Pipeline (see DESIGN.md next to this file):
+Pipeline:
   1. coarse   Beat This! (beats + downbeats, ~20 ms precision)  [cached]
   2. onsets   high-resolution transient candidates from the >1 kHz envelope
   3. templates  the track's own hit templates (waveform domain, then envelope domain), learned by
@@ -42,6 +42,11 @@ P = dict(
     tight_sigma_ms=0.6,  # ...and the inlier scatter (robust) is below this
     tight_inlier=0.70,
     bpm_min=70.0, bpm_max=180.0,
+    onset_q_min=20.0,    # below this attack-to-baseline ratio the >1 kHz onset is not trusted
+    sigma0_l=0.5, rho_l=0.75,
+    lam_dyn=30.0,        # smoother stiffness (3rd-difference penalty) of the dynamic pulse
+    loose=0,             # second pass (looser constant-tempo runs of all onsets): off
+    causal=1,            # causal attack-band filters (no pre-ringing before the hit)
 )
 
 
@@ -142,6 +147,35 @@ def cfd_onset(env, sr, i_guess, frac=None):
             break
         on = new
     return on, q
+
+
+def foot_onset(w, sr, i_from):
+    """Start of a soft attack in an averaged (clean) waveform: the first sample after `i_from` where
+    |w| leaves the pre-hit noise (4 sigma, at least 3 % of the early peak), walked back along the
+    rising edge to its extrapolated zero."""
+    ms = sr / 1000.0
+    a = np.abs(w)
+    pre = a[max(0, i_from - int(6 * ms)):i_from]
+    noise = float(np.sqrt(np.mean(pre ** 2))) if len(pre) else 0.0
+    z = min(len(a), i_from + int(14 * ms))
+    if z <= i_from + 2:
+        return None
+    p = float(a[i_from:z].max())
+    thr = max(4 * noise, 0.03 * p)
+    if p <= thr:
+        return None
+    k = i_from + int(np.argmax(a[i_from:z] > thr))
+    if k <= 0:
+        return None
+    t1 = (k - 1) + (thr - a[k - 1]) / max(a[k] - a[k - 1], 1e-20) if a[k - 1] < thr else float(k)
+    # second crossing at 3x the threshold -> extrapolate the edge back to zero (linear)
+    thr3 = min(3 * thr, 0.5 * p)
+    k3 = k + int(np.argmax(a[k:z] > thr3))
+    if k3 > k:
+        t3 = (k3 - 1) + (thr3 - a[k3 - 1]) / max(a[k3] - a[k3 - 1], 1e-20)
+        t0 = t1 - (t3 - t1) * thr / max(thr3 - thr, 1e-20)
+        return float(max(t0, t1 - 2 * ms))
+    return float(t1)
 
 
 # ----------------------------------------------------------------------------- onset candidates
@@ -388,16 +422,31 @@ def trend_stats(t, r, w, span_s=8.0, min_hits=6, tol=2.0):
     return float(np.max(np.abs(tr))), float(np.sqrt(np.mean(tr ** 2))), np.array(tc), tr, float(np.min(share))
 
 
-def is_tight(fit, tau, sig):
+LOOSE = dict(sigma=1.5, trend=1.5, inlier=0.6, inlier_n=0.45, wmin=0.35)
+
+
+def is_tight(fit, tau, sig, loose=False):
     if fit is None:
         return False, {}
+    if loose:
+        r, w = fit["r"], fit["w"]
+        wc = 1.0 / np.maximum(sig, 0.1) ** 2
+        tol = max(2.0, 4 * fit["s"])
+        inl = float((wc * (np.abs(r) < tol)).sum() / wc.sum())
+        inl_n = float((np.abs(r) < tol).mean())
+        tmax, trms, tc, tr, wmin = trend_stats(tau, r, w, tol=max(3.0, 5 * fit["s"]))
+        st = dict(inlier=inl, sigma=float(fit["s"]), trend_max=tmax, trend_rms=trms, win_inlier_min=wmin, inlier_n=inl_n)
+        ok = (inl >= LOOSE["inlier"] and fit["s"] <= LOOSE["sigma"] and tmax <= LOOSE["trend"]
+              and wmin >= LOOSE["wmin"] and inl_n >= LOOSE["inlier_n"])
+        return ok, st
     r, w = fit["r"], fit["w"]
     wc = 1.0 / np.maximum(sig, 0.1) ** 2
     tol = max(1.0, 4 * fit["s"])
     inl = float((wc * (np.abs(r) < tol)).sum() / wc.sum())
+    inl_n = float((np.abs(r) < tol).mean())   # by count: a small precise cluster must not pass for the track
     tmax, trms, tc, tr, wmin = trend_stats(tau, r, w, tol=max(2.0, 5 * fit["s"]))
-    st = dict(inlier=inl, sigma=float(fit["s"]), trend_max=tmax, trend_rms=trms, win_inlier_min=wmin)
-    ok = inl >= P["tight_inlier"] and fit["s"] <= P["tight_sigma_ms"] and tmax <= P["tight_trend_ms"] and wmin >= 0.5
+    st = dict(inlier=inl, sigma=float(fit["s"]), trend_max=tmax, trend_rms=trms, win_inlier_min=wmin, inlier_n=inl_n)
+    ok = inl >= P["tight_inlier"] and fit["s"] <= P["tight_sigma_ms"] and tmax <= P["tight_trend_ms"] and wmin >= 0.5 and inl_n >= 0.5
     return ok, st
 
 
@@ -465,11 +514,7 @@ def analyze(path, key=None, verbose=False, coarse=None):
             nb_ = np.empty(2 * len(cb) - 1); nb_[0::2] = cb; nb_[1::2] = 0.5 * (cb[:-1] + cb[1:]); cb = nb_
         elif m0 == 0.5:
             # keep the beats that carry the coarse downbeats
-            if len(cdb):
-                j0 = int(np.argmin(np.abs(cb - cdb[len(cdb) // 2]))) % 2
-            else:
-                j0 = 0
-            cb = cb[j0::2]
+            cb = halve_beats(x, sr, cb, cdb)
     if len(cb) < 8:
         res.update(klass="unsure", reason="too few coarse beats", beats=[], beat_in_bar=[], downbeats=[], markers=[])
         return res
@@ -478,11 +523,11 @@ def analyze(path, key=None, verbose=False, coarse=None):
     sos_w = sg.butter(2, P["hp_w"], "hp", fs=sr, output="sos")
     sos_h = sg.butter(4, P["hp_hi"], "hp", fs=sr, output="sos")
     xw = sg.sosfiltfilt(sos_w, x).astype(np.float32)
+    xb = sg.sosfilt(sg.butter(2, 30.0, "hp", fs=sr, output="sos"), x).astype(np.float32)
     nsm = int(round(P["env_smooth_ms"] * ms)) | 1
     if P.get("causal"):
         # causal attack band: nothing before the hit leaks back in time (no pre-ringing), so the
         # envelope leaves its baseline exactly at the physical start of the transient
-        sos_h = sg.butter(2, P["hp_hi"], "hp", fs=sr, output="sos")
         hi = sg.sosfilt(sos_h, x).astype(np.float32)
         envh = boxcar(np.abs(hi), nsm)
         envh = np.concatenate([np.zeros(nsm // 2, np.float32), envh[:len(envh) - nsm // 2]])
@@ -555,6 +600,20 @@ def analyze(path, key=None, verbose=False, coarse=None):
         lo_, hi_ = pre - int(4 * ms), pre + int(6 * ms)
         ig = lo_ + int(np.argmax(d[lo_:hi_]))
         on, qual = cfd_onset(env, sr, ig)
+        if qual < P["onset_q_min"]:
+            # no usable click above 1 kHz (soft kick, bass note): the foot of the averaged
+            # broadband waveform itself
+            accx = np.zeros(pre + post); c2 = 0
+            for i in mem:
+                st = SW.start[i] + int(round(best_lag[i])) + SW.pre
+                a = st - pre
+                if a < 0 or a + pre + post > len(x):
+                    continue
+                accx += xb[a:a + pre + post].astype(np.float64) / (np.sqrt(np.sum(xw[st - SW.pre: st + SW.post].astype(np.float64) ** 2)) + 1e-12)
+                c2 += 1
+            fo = foot_onset(accx / max(c2, 1), sr, pre - int(4 * ms))
+            if fo is not None:
+                return fo - pre, -1.0
         return on - pre, qual  # offset (samples) from the template's nominal centre
 
     def template_onset_e(ci):
@@ -589,6 +648,8 @@ def analyze(path, key=None, verbose=False, coarse=None):
             tau[i] = (SW.start[i] + best_lag[i] + SW.pre + o) / sr
             r = min(best_rho[i], 0.9999)
             sig[i] = max(P["sigma0_w"] * np.sqrt(1 - r * r) / r, P["sigma_floor"]); dom[i] = 1
+            if 0 <= qual < P["onset_q_min"]:
+                sig[i] = max(sig[i], 5.0)   # the template's onset point is not trustworthy (no clean attack)
         elif e_cls[i] >= 0 and e_rho[i] >= P["rho_e"]:
             o, qual = off_e[e_cls[i]]
             tau[i] = (SE.start[i] + e_lag[i] + SE.pre + o) / sr
@@ -596,15 +657,89 @@ def analyze(path, key=None, verbose=False, coarse=None):
             sig[i] = max(P["sigma0_e"] * np.sqrt(1 - r * r) / r, 0.1); dom[i] = 2
     hit = np.isfinite(tau)
     T["match"] = time.time() - t0; t0 = time.time()
+
+    # --- low-band domain: beats that no click/envelope template explains (soft kicks, 808s)
+    tl_info = []
+    kb = np.round(pos[hit]).astype(int)
+    onb_hit = np.abs(pos[hit] - kb) < 0.12
+    covered_beats = np.zeros(len(cb), dtype=bool)
+    covered_beats[kb[onb_hit & (kb >= 0) & (kb < len(cb))]] = True
+    lt_tau, lt_sig, lt_pos = np.array([]), np.array([]), np.array([])
+    if (~covered_beats).mean() > 0.25:
+        sos_l = sg.butter(2, [30.0, 300.0], "bp", fs=sr, output="sos")
+        dec = max(1, int(sr // 11000))
+        xl = sg.sosfiltfilt(sos_l, x)[::dec].astype(np.float32)
+        srl = sr / dec; msl = srl / 1000.0
+        envl = boxcar(np.abs(xl), int(8 * msl) | 1)
+        # the steepest rise of the low-band envelope near each uncovered beat
+        d = np.diff(envl, prepend=envl[:1])
+        d = boxcar(d, int(4 * msl) | 1)
+        lc = []
+        for k in np.flatnonzero(~covered_beats):
+            c0 = int(cb[k] * srl)
+            a_, z_ = max(0, c0 - int(60 * msl)), min(len(d), c0 + int(60 * msl))
+            if z_ - a_ < 8:
+                continue
+            j = a_ + int(np.argmax(d[a_:z_]))
+            if d[j] > 0:
+                lc.append((j, d[j], k))
+        if len(lc) >= 12:
+            lc_i = np.array([v[0] for v in lc]); lc_s = np.array([v[1] for v in lc]); lc_k = np.array([v[2] for v in lc])
+            # the rise is steepest a few ms into the attack: centre the window a little earlier
+            lc_i = lc_i - int(6 * msl)
+            SL = Segs(xl, lc_i, int(8 * msl), int(60 * msl), int(15 * msl))
+            tl = learn_templates(SL, np.arange(len(lc_i)), lc_s, 2, P["rho_l"], max(8, int(0.15 * len(lc_i))), "l")
+            l_rho = np.zeros(len(lc_i)); l_lag = np.zeros(len(lc_i)); l_cls = -np.ones(len(lc_i), dtype=int)
+            for ci, tp in enumerate(tl):
+                rho, lagf, _ = SL.ncc(tp["tmpl"])
+                up = rho > l_rho
+                l_rho[up], l_lag[up], l_cls[up] = rho[up], lagf[up], ci
+            offs = []
+            for ci, tp in enumerate(tl):
+                mem = np.where((l_cls == ci) & (l_rho >= P["rho_l"]))[0]
+                mem = mem[np.argsort(-l_rho[mem])[:300]]
+                pre, post = int(25 * ms), int(30 * ms)
+                acc = np.zeros(pre + post); cnt = 0
+                for i in mem:
+                    st = int(round((SL.start[i] + l_lag[i] + SL.pre) * dec))
+                    a_ = st - pre
+                    if a_ < 0 or a_ + pre + post > len(xb):
+                        continue
+                    wv = xb[a_:a_ + pre + post].astype(np.float64)
+                    acc += wv / (np.sqrt(np.sum(wv * wv)) + 1e-12); cnt += 1
+                fo = foot_onset(acc / max(cnt, 1), sr, pre - int(18 * ms)) if cnt else None
+                # search window: the template centre sits ~8 ms after the window start
+                offs.append(None if fo is None else (fo - pre) / dec)
+                tl_info.append(dict(domain="l", n=int(len(mem)), rho=round(tp["rho_med"], 3), onset_q=-1.0 if fo is not None else 0.0))
+            tt, ss, pp_ = [], [], []
+            for i in range(len(lc_i)):
+                if l_cls[i] >= 0 and l_rho[i] >= P["rho_l"] and offs[l_cls[i]] is not None:
+                    tt.append((SL.start[i] + l_lag[i] + SL.pre + offs[l_cls[i]]) / srl)
+                    r = min(l_rho[i], 0.9999)
+                    ss.append(max(P["sigma0_l"] * np.sqrt(1 - r * r) / r, 0.1)); pp_.append(float(lc_k[i]))
+            lt_tau, lt_sig, lt_pos = np.array(tt), np.array(ss), np.array(pp_)
+    T["lowband"] = time.time() - t0; t0 = time.time()
     res["templates"] = [dict(domain="w", n=t["n"], rho=round(t["rho_med"], 3), onset_q=round(off_w[i][1], 1)) for i, t in enumerate(tw)] + \
                        [dict(domain="e", n=t["n"], rho=round(t["rho_med"], 3), onset_q=round(off_e[i][1], 1)) for i, t in enumerate(te)]
     res["n_candidates"] = int(N); res["n_hits"] = int(hit.sum()); res["n_hits_w"] = int((dom == 1).sum())
 
     p0 = robust_period(cb)
-    ht, hs = tau[hit], sig[hit]
-    hpos = pos[hit]
+    ht, hs = np.concatenate([tau[hit], lt_tau]), np.concatenate([sig[hit], lt_sig])
+    hpos = np.concatenate([pos[hit], lt_pos])
+    res["templates"] += tl_info
+    res["n_hits_l"] = int(len(lt_tau))
     o = np.argsort(ht)
     ht, hs, hpos = ht[o], hs[o], hpos[o]
+    # third tier: every other transient by the per-hit onset rule (weaker, but it is evidence)
+    c_tau, c_sig, c_pos = [], [], []
+    for i in np.flatnonzero(~hit):
+        on_, q_ = cfd_onset(envh, sr, int(cands[i]))
+        if q_ >= 4.0:
+            c_tau.append(on_ / sr); c_sig.append(0.6 if q_ >= 20 else 1.2); c_pos.append(pos[i])
+    at = np.concatenate([ht, np.array(c_tau)]); asg = np.concatenate([hs, np.array(c_sig)]); apos = np.concatenate([hpos, np.array(c_pos)])
+    o = np.argsort(at)
+    at, asg, apos = at[o], asg[o], apos[o]
+    res["n_hits_cfd"] = len(c_tau)
 
     # ---------------- model 1: one constant tempo; model 2: tight constant segments
     fit = fit_constant(ht, hs, p0) if len(ht) >= 16 else None
@@ -618,33 +753,62 @@ def analyze(path, key=None, verbose=False, coarse=None):
         segs = refine_boundaries(merge_segments(grow_segments(ht, hs, cb), ht, hs), ht) if len(ht) >= 24 else []
     T["fit_const"] = time.time() - t0; t0 = time.time()
     n_h = len(ht)
-    covered = sum(s_["i1"] - s_["i0"] for s_ in segs) / max(n_h, 1)
-    whole = len(segs) > 0 and covered >= 0.97 and len(segs) <= 8
-    # ranges of the tight segments on the time axis
-    for j, s_ in enumerate(segs):
+    ct = np.sort(cands / sr)
+    for s_ in segs:
+        s_["h0"], s_["h1"] = float(ht[s_["i0"]]), float(ht[s_["i1"] - 1])
+        s_["loose"] = False
+    # pass 2: in what the template hits left open, constant-tempo runs of ALL onsets (looser test)
+    if not tight and P.get("loose"):
+        edges = [-np.inf] + [v for s_ in segs for v in (s_["h0"], s_["h1"])] + [np.inf]
+        extra = []
+        for a_, z_ in zip(edges[0::2], edges[1::2]):
+            m = (at > a_ + 0.05) & (at < z_ - 0.05)
+            if m.sum() < 32:
+                continue
+            tg, sg2 = at[m], asg[m]
+            for g_ in refine_boundaries(merge_segments(grow_segments(tg, sg2, cb, 32, True), tg, sg2, True), tg):
+                g_["h0"], g_["h1"] = float(tg[g_["i0"]]), float(tg[g_["i1"] - 1])
+                g_["loose"] = True
+                extra.append(g_)
+        segs = sorted(segs + extra, key=lambda v: v["h0"])
+    res["n_loose_segments"] = sum(1 for s_ in segs if s_["loose"])
+    for s_ in segs:
         pb = s_["fit"]["p"]
-        s_["r0"] = -np.inf if s_["i0"] == 0 else ht[s_["i0"]] - 0.25 * pb
-        s_["r1"] = np.inf if s_["i1"] >= n_h else ht[s_["i1"] - 1] + 0.25 * pb
-    for j in range(len(segs) - 1):
-        # no (or, when the whole track is tight, only stray) hits between: A runs up to B's first hit
-        if segs[j]["i1"] == segs[j + 1]["i0"] or whole:
-            segs[j]["r1"] = segs[j + 1]["r0"]
+        s_["r0"] = s_["h0"] - 0.25 * pb
+        s_["r1"] = s_["h1"] + 0.25 * pb
+        if s_["loose"]:
+            segment_lattice(s_, cb, at, asg)
+        else:
+            segment_lattice(s_, cb, ht, hs)
+    if tight:
+        segs[0]["r0"], segs[0]["r1"] = -np.inf, np.inf
+    bridge_gaps(segs, ct)
+    inside = np.zeros(len(at), dtype=bool)
+    for s_ in segs:
+        inside |= (at >= s_["r0"]) & (at < s_["r1"])
+    covered = float(inside.mean()) if len(at) else 0.0
+    whole = len(segs) > 0 and covered >= 0.97 and len(segs) <= 12
     if whole:
         segs[0]["r0"], segs[-1]["r1"] = -np.inf, np.inf
+        for j in range(len(segs) - 1):
+            if segs[j]["r1"] < segs[j + 1]["r0"]:
+                segs[j]["r1"] = segs[j + 1]["r0"]
+    snap_junctions(segs)
     dyn = None
     if not whole:
-        zb, zsd, zon, dyn = beats_dynamic(cb, ht, hs, hpos, dur)
+        zb, zsd, zon, zcf, zpulse, dyn = beats_dynamic(cb, at, asg, apos, dur)
         res["dynamic"] = dyn
-    beats, sd, src, onset_obs = [], [], [], []
+    beats, sd, src, onset_obs, conf, pulse = [], [], [], [], [], []
     for j, s_ in enumerate(segs):
-        bt, bsd = segment_beats(s_, cb, dur, ht, hs)
-        beats += bt; sd += bsd; src += [j] * len(bt); onset_obs += [np.nan] * len(bt)
+        bt, bsd = segment_beats(s_, dur)
+        beats += bt; sd += bsd; src += [j] * len(bt); onset_obs += [np.nan] * len(bt); conf += [1.0] * len(bt); pulse += bt
     if dyn is not None:
-        for t_, s2, on_ in zip(zb, zsd, zon):
+        for t_, s2, on_, c_, pu_ in zip(zb, zsd, zon, zcf, zpulse):
             if not any(s_["r0"] <= t_ < s_["r1"] for s_ in segs):
-                beats.append(float(t_)); sd.append(float(s2)); src.append(-1); onset_obs.append(on_)
+                beats.append(float(t_)); sd.append(float(s2)); src.append(-1); onset_obs.append(on_); conf.append(float(c_)); pulse.append(float(pu_))
     o = np.argsort(beats)
     beats = np.array(beats)[o]; sd = np.array(sd)[o]; src = np.array(src)[o]; onset_obs = np.array(onset_obs)[o]
+    conf = np.array(conf)[o]; pulse = np.array(pulse)[o]
     # junction clean-up: two beats closer than half a local period -> drop the dynamic / earlier one
     keep = np.ones(len(beats), dtype=bool)
     for i in range(1, len(beats)):
@@ -655,11 +819,42 @@ def analyze(path, key=None, verbose=False, coarse=None):
             drop = i if src[i] == -1 else i - 1
             keep[drop] = False
     beats, sd, src, onset_obs = beats[keep], sd[keep], src[keep], onset_obs[keep]
+    conf, pulse = conf[keep], pulse[keep]
+    # regularity repair outside tight segments: an interval far from its neighbours' is a tracker
+    # slip (never a real beat) -> drop the weaker of two crowded beats, fill a double-length hole
+    for _ in range(3):
+        d = np.diff(beats)
+        if len(d) < 9:
+            break
+        med = sg.medfilt(d, 9)
+        ratio = d / np.maximum(med, 1e-6)
+        drop = np.zeros(len(beats), dtype=bool); ins = []
+        for i in np.flatnonzero((ratio < 0.62) | ((ratio > 1.6) & (ratio < 2.5))):
+            if src[i] >= 0 and src[i + 1] >= 0:
+                continue          # machine-tight on both sides: a real tempo step or phase jump
+            if ratio[i] < 0.62:
+                j = i if (conf[i] < conf[i + 1] and src[i] < 0) or src[i + 1] >= 0 else i + 1
+                if src[j] < 0 and not drop[max(j - 1, 0)]:
+                    drop[j] = True
+            else:
+                ins.append(i)
+        if not drop.any() and not ins:
+            break
+        add_t = np.array([0.5 * (beats[i] + beats[i + 1]) for i in ins if not (drop[i] or drop[i + 1])])
+        keep2 = ~drop
+        beats = np.concatenate([beats[keep2], add_t]); sd = np.concatenate([sd[keep2], np.full(len(add_t), 15.0)])
+        src = np.concatenate([src[keep2], np.full(len(add_t), -1, dtype=src.dtype)]); onset_obs = np.concatenate([onset_obs[keep2], np.full(len(add_t), np.nan)])
+        conf = np.concatenate([conf[keep2], np.full(len(add_t), 0.2)]); pulse = np.concatenate([pulse[keep2], add_t])
+        o = np.argsort(beats)
+        beats, sd, src, onset_obs, conf, pulse = beats[o], sd[o], src[o], onset_obs[o], conf[o], pulse[o]
     if whole:
         klass = "machine_tight"
     else:
         klass = "live_drifting"
-        if dyn["hit_share"] < 0.35 and covered < 0.5:
+        ibi_c = np.diff(cb)
+        medl = sg.medfilt(ibi_c, 9) if len(ibi_c) >= 9 else ibi_c
+        res["coarse_unstable"] = float((np.abs(ibi_c / np.maximum(medl, 1e-6) - 1) > 0.12).mean())
+        if (conf >= 0.9).mean() < 0.35 or res["coarse_unstable"] > 0.10:
             klass = "unsure"
     res["tight_coverage"] = float(covered)
     T["fit_dyn"] = time.time() - t0; t0 = time.time()
@@ -670,7 +865,7 @@ def analyze(path, key=None, verbose=False, coarse=None):
     in_bar = bar_phase_runs(beats, in_bar, src, cdb, bpb)
     phase = int(np.argmax(in_bar == 1)) if (in_bar == 1).any() else 0
     bpm_med = 60.0 / float(np.median(np.diff(beats)))
-    mult = octave_choice(bpm_med)
+    mult = 1   # the octave was decided on the coarse beats
     if mult == 2:
         mid = 0.5 * (beats[:-1] + beats[1:])
         nb = np.empty(2 * len(beats) - 1); nb[0::2] = beats; nb[1::2] = mid
@@ -689,7 +884,7 @@ def analyze(path, key=None, verbose=False, coarse=None):
         for s_ in segs:
             s_["p_beat"] *= 2
     res["octave_mult"] = mult
-    res["segments"] = [dict(t0=float(max(s_["r0"], 0)), t1=float(min(s_["r1"], dur)), bpm=60.0 / s_["p_beat"], sigma_ms=float(s_["fit"]["s"])) for s_ in segs]
+    res["segments"] = [dict(t0=float(max(s_["r0"], 0)), t1=float(min(s_["r1"], dur)), bpm=60.0 / s_["p_beat"], sigma_ms=float(s_["fit"]["s"]), loose=bool(s_["loose"])) for s_ in segs]
     bpm_med = 60.0 / float(np.median(np.diff(beats)))
     res.update(
         klass=klass, bpm=bpm_med if not (whole and len(segs) == 1) else 60.0 / segs[0]["p_beat"], beats_per_bar=int(bpb),
@@ -699,10 +894,59 @@ def analyze(path, key=None, verbose=False, coarse=None):
         err_ms_p99=float(np.percentile(sd, 99) * 2.58) if len(sd) else None,
     )
     res["beat_onsets"] = [None if not np.isfinite(v) else float(v) for v in onset_obs]
+    res["beat_conf"] = [float(v) for v in conf]
+    res["pulse"] = [float(v) for v in pulse]
+    # confidence sections for the UI: runs of equal confidence class
+    cls = np.where(src >= 0, 3, np.where(conf >= 0.9, 2, np.where(conf >= 0.5, 1, 0)))
+    names = {3: "tight", 2: "hits", 1: "sparse", 0: "bridged"}
+    secs = []; i0 = 0
+    for i in range(1, len(beats) + 1):
+        if i == len(beats) or cls[i] != cls[i0]:
+            if secs and (i - i0) < 4 and cls[i0] != 0:
+                secs[-1]["t1"] = float(beats[i - 1])     # absorb tiny runs
+            else:
+                secs.append(dict(t0=float(beats[i0]), t1=float(beats[i - 1]), kind=names[int(cls[i0])], confidence=float(np.mean(conf[i0:i]))))
+            i0 = i
+    res["confidence_sections"] = secs
+    sbpm, sanchor, sbeats = static_grid(beats, conf, src, segs, dur)
+    res["static"] = dict(bpm=float(sbpm), anchor=float(sanchor), beats=[float(v) for v in sbeats])
     res["markers"] = markers_from(beats, in_bar, src, segs)
     T["assemble"] = time.time() - t0
     res["timings"] = {k: round(v, 3) for k, v in T.items()}
     return res
+
+
+def halve_beats(x, sr, cb, cdb):
+    """Keep every other coarse beat. Which half: the one that carries the low-band (kick) attacks,
+    with the coarse downbeats as a second opinion; decided per 16-beat window with hysteresis, so
+    a tracker that slipped by one beat mid-track is followed instead of trusted."""
+    dec = max(1, int(sr // 4000))
+    lo = np.abs(sg.sosfiltfilt(sg.butter(2, [30.0, 180.0], "bp", fs=sr, output="sos"), x)[::dec])
+    srl = sr / dec
+    env = boxcar(lo.astype(np.float32), int(0.02 * srl) | 1).astype(np.float64)
+    e = np.zeros(len(cb))
+    for k, t_ in enumerate(cb):
+        i = int(t_ * srl); a_, z_ = max(0, i - int(0.04 * srl)), min(len(env) - 1, i + int(0.06 * srl))
+        if z_ > a_ + 2:
+            e[k] = max(env[i:z_].max() - env[a_:i + 1].min(), 0.0) if i > a_ and z_ > i else 0.0
+    dbv = np.zeros(len(cb))
+    for d_ in cdb:
+        dbv[int(np.argmin(np.abs(cb - d_)))] += 1.0
+    e = e / (np.median(e[e > 0]) + 1e-12) if (e > 0).any() else e
+    score = e + 0.5 * dbv
+    W = 16
+    par = []
+    cur = None
+    glob = int(score[1::2].sum() > score[0::2].sum())
+    for a_ in range(0, len(cb), W):
+        sc0, sc1 = score[a_:a_ + W][(np.arange(a_, min(a_ + W, len(cb))) % 2) == 0].sum(), score[a_:a_ + W][(np.arange(a_, min(a_ + W, len(cb))) % 2) == 1].sum()
+        want = glob if abs(sc0 - sc1) < 0.3 * max(sc0, sc1, 1e-9) else int(sc1 > sc0)
+        cur = want if cur is None else (want if abs(sc0 - sc1) > 0.5 * max(sc0, sc1, 1e-9) else cur)
+        par.append(cur)
+    keep = np.array([(k % 2) == par[k // W] for k in range(len(cb))])
+    out = cb[keep]
+    # a parity switch can leave two kept beats adjacent or three apart: fine, the fine stage re-times
+    return out
 
 
 def robust_period(cb):
@@ -725,7 +969,7 @@ def octave_choice(bpm, centre=118.0):
     return best
 
 
-def grow_segments(t, s, cb, min_hits=24):
+def grow_segments(t, s, cb, min_hits=24, loose=False):
     """Greedy: from the first hit, grow the longest run that one constant tempo explains tightly.
     `t` sorted. Returns segments with hit index ranges [i0, i1)."""
     n = len(t)
@@ -740,7 +984,7 @@ def grow_segments(t, s, cb, min_hits=24):
         if z - a < min_hits:
             return None
         f = fit_constant(t[a:z], s[a:z], local_p(a, z), span=0.04)
-        ok, st = is_tight(f, t[a:z], s[a:z])
+        ok, st = is_tight(f, t[a:z], s[a:z], loose)
         return f if ok else None
 
     guard = 0
@@ -775,6 +1019,65 @@ def grow_segments(t, s, cb, min_hits=24):
     return segs
 
 
+def bridge_gaps(segs, ct, tol_ms=3.0):
+    """Between two tight segments the hits may be too few or too odd for a segment of their own (a
+    fill, a break with only hats). Raw transient candidates still say which lattice runs there: put
+    the boundary where they switch from A's 16th lattice to B's; extend only where they agree."""
+    def on(sgm, t):
+        q = sgm["p_beat"] / 4
+        r = ((t - sgm["a_beat"]) / q - np.round((t - sgm["a_beat"]) / q)) * q * 1000.0
+        return (np.abs(r) < tol_ms).astype(float)
+
+    for j in range(len(segs) - 1):
+        A, B = segs[j], segs[j + 1]
+        g = ct[(ct > A["r1"]) & (ct < B["r0"])]
+        if len(g) < 4:
+            A["r1"] = B["r0"]
+            continue
+        oa, ob = on(A, g), on(B, g)
+        sc = np.concatenate([[0], np.cumsum(oa - ob)])
+        k = int(np.argmax(sc))
+        ra = oa[:k].mean() if k > 0 else 1.0
+        rb = ob[k:].mean() if k < len(g) else 1.0
+        split = B["r0"] if k >= len(g) else (A["r1"] if k == 0 else 0.5 * (g[k - 1] + g[k]))
+        if ra >= 0.3 and rb >= 0.3:
+            A["r1"] = B["r0"] = split
+        else:
+            if ra >= 0.3 and k > 0:
+                A["r1"] = g[k - 1] + 0.25 * A["p_beat"]
+            if rb >= 0.3 and k < len(g):
+                B["r0"] = g[k] - 0.25 * B["p_beat"]
+    # the ends of the track
+    if segs:
+        A = segs[0]
+        g = ct[ct < A["r0"]]
+        if len(g) < 4 or on(A, g).mean() >= 0.3:
+            A["r0"] = -np.inf
+        B = segs[-1]
+        g = ct[ct > B["r1"]]
+        if len(g) < 4 or on(B, g).mean() >= 0.3:
+            B["r1"] = np.inf
+
+
+def snap_junctions(segs, tol=0.7e-3, reach=8):
+    """A tempo-mapped production changes tempo ON a beat: where two adjacent segments' lattices
+    share a beat near their boundary, the boundary goes exactly there."""
+    for j in range(len(segs) - 1):
+        A, B = segs[j], segs[j + 1]
+        if A["r1"] != B["r0"] or not np.isfinite(A["r1"]):
+            continue
+        tb = A["r1"]
+        k0 = int(np.round((tb - A["a_beat"]) / A["p_beat"]))
+        ks = np.arange(k0 - reach, k0 + reach + 1)
+        ta = A["a_beat"] + ks * A["p_beat"]
+        d = (ta - B["a_beat"]) / B["p_beat"]
+        d = np.abs(d - np.round(d)) * B["p_beat"]
+        i = int(np.argmin(d + 1e-6 * np.abs(ta - tb)))
+        if d[i] < tol:
+            A["r1"] = B["r0"] = float(ta[i]) - 0.25 * min(A["p_beat"], B["p_beat"])
+            A["junction_ms"] = float(d[i] * 1000)
+
+
 def lattice_ok(f, t):
     q = f["q"]
     r = ((t - f["a"]) / q - np.round((t - f["a"]) / q)) * q * 1000.0
@@ -806,7 +1109,7 @@ def refine_boundaries(segs, t):
     return [sgm for sgm in segs if sgm["i1"] - sgm["i0"] >= 8]
 
 
-def merge_segments(segs, t, s):
+def merge_segments(segs, t, s, loose=False):
     """Join neighbours that one lattice explains (a breakdown between them, or a split by a fill)."""
     out = []
     for sgm in segs:
@@ -816,7 +1119,7 @@ def merge_segments(segs, t, s):
             if abs(sgm["fit"]["p"] / pa - 1) < 2e-3:
                 i0, i1 = a["i0"], sgm["i1"]
                 f = fit_constant(t[i0:i1], s[i0:i1], pa, span=0.004)
-                ok, st = is_tight(f, t[i0:i1], s[i0:i1])
+                ok, st = is_tight(f, t[i0:i1], s[i0:i1], loose)
                 if ok:
                     out[-1] = dict(fit=f, i0=i0, i1=i1)
                     continue
@@ -824,12 +1127,13 @@ def merge_segments(segs, t, s):
     return out
 
 
-def segment_beats(sgm, cb, dur, ht, hs):
-    """Beats on a tight segment's lattice inside its range; the beat sub-position (which quarter of
-    the lattice is the beat) from the coarse beats; final line fit on on-beat hits only."""
+def segment_lattice(sgm, cb, ht, hs):
+    """The beat lattice of a tight segment: the beat sub-position (which quarter of the lattice is
+    the beat) from the coarse beats; final line fit on on-beat hits only; whole/half/0.01 BPM snap
+    when the data cannot tell the difference."""
     f = sgm["fit"]
     p, a = f["p"], f["a"]
-    t_lo, t_hi = sgm["r0"], sgm["r1"]
+    t_lo, t_hi = sgm["h0"] - 0.5 * p, sgm["h1"] + 0.5 * p
     c = cb[(cb >= t_lo) & (cb < t_hi)]
     if len(c) < 4:
         c = cb
@@ -839,7 +1143,7 @@ def segment_beats(sgm, cb, dur, ht, hs):
     a_b = a + sub * p / 4
     n4 = np.round((ht - a_b) / (p / 4)).astype(np.int64)
     r = (ht - a_b - n4 * p / 4) * 1000
-    inseg = np.zeros(len(ht), dtype=bool); inseg[sgm["i0"]:sgm["i1"]] = True
+    inseg = (ht >= sgm["h0"] - 1e-6) & (ht <= sgm["h1"] + 1e-6)
     onb = inseg & (n4 % 4 == 0) & (np.abs(r) < max(1.0, 5 * f["s"]))
     cov, qsub, aa, pp, s_res = f["cov"], 4.0, a_b, p, f["s"]
     n_off = sub  # lattice index offset of the beat phase
@@ -853,7 +1157,31 @@ def segment_beats(sgm, cb, dur, ht, hs):
             r2 = (ht[onb] - a2 - nb * p2) * 1000
             s2 = 1.4826 * np.median(np.abs(r2[w > 0] - np.median(r2[w > 0]))) + 1e-3
             aa, pp, cov, qsub, s_res, n_off = a2, p2, cov2, 1.0, s2, 0
+    # snap the tempo when the snapped lattice stays within the fit's own uncertainty over the segment
+    nbeats = max((sgm["h1"] - sgm["h0"]) / pp, 1.0)
+    se_p = np.sqrt(max(cov[1, 1], 0)) * max(1.0, s_res / 0.1) * qsub / 1000.0  # s per beat
+    centre = 0.5 * (sgm["h0"] + sgm["h1"])
+    kc = (centre - aa) / pp
+    for step in (1.0, 0.5, 0.1, 0.01):
+        bs = round(60.0 / pp / step) * step
+        if bs <= 0:
+            continue
+        ps = 60.0 / bs
+        slip = abs(ps - pp) * nbeats / 2.0
+        if slip < max(0.15e-3, 3 * se_p * nbeats / 2.0) and slip < 0.4e-3:
+            aa = aa + kc * (pp - ps)   # pivot at the segment centre
+            pp = ps
+            sgm["snapped"] = step
+            break
     sgm["a_beat"], sgm["p_beat"] = aa, pp
+    sgm["cov"], sgm["qsub"], sgm["n_off"], sgm["s_res"] = cov, qsub, n_off, s_res
+
+
+def segment_beats(sgm, dur):
+    """Beats of a tight segment inside its range, with the 1-sigma of the fitted line at each."""
+    aa, pp = sgm["a_beat"], sgm["p_beat"]
+    cov, qsub, n_off, s_res = sgm["cov"], sgm["qsub"], sgm["n_off"], sgm["s_res"]
+    t_lo, t_hi = sgm["r0"], sgm["r1"]
     lo = max(t_lo, 0.0)
     k0 = int(np.ceil((lo - aa) / pp - 1e-9))
     k1 = int(np.ceil((min(t_hi, dur) - aa) / pp - 1e-9)) - 1
@@ -869,46 +1197,122 @@ def segment_beats(sgm, cb, dur, ht, hs):
 
 
 def beats_dynamic(cb, ht, hs, hpos, dur):
-    """One observation per coarse beat (best hit near it, else the coarse beat itself with a large
-    sigma), robust smoother -> pulse per beat."""
+    """Dynamic grid. One observation per coarse beat (the best onset near it); wrong onsets are
+    rejected against a robust smooth pulse; where there is no evidence for a while (drumless,
+    ambient) the coarse tracker is NOT trusted: the tempo of the confident sections on both sides
+    is carried through, the number of beats in the gap is whatever keeps that tempo continuous, and
+    the span is marked low-confidence. Before the first / after the last confident beat the nearest
+    confident tempo is extended. Returns beats (hit onset where there is one, pulse elsewhere),
+    sd (ms), observed onsets, confidence per beat, pulse, info."""
     n = len(cb)
     k_near = np.round(hpos).astype(int)
     ok = (np.abs(hpos - k_near) < 0.15) & (k_near >= 0) & (k_near < n)
-    y = cb.copy(); sg_ = np.full(n, P["sigma_coarse"])
+    bias = float(np.median(ht[ok] - cb[k_near[ok]])) if ok.sum() >= 8 else 0.0
+    y = cb + bias
+    sg_ = np.full(n, P["sigma_coarse"])
     have = np.zeros(n, dtype=bool)
-    # coarse bias: median (hit - coarse beat)
-    if ok.sum() >= 8:
-        bias = float(np.median(ht[ok] - cb[k_near[ok]]))
-    else:
-        bias = 0.0
-    y = y + bias
-    order = np.argsort(hs)  # best (smallest sigma) first
-    for i in order:
+    for i in np.argsort(hs):  # best (smallest sigma) first
         if not ok[i]:
             continue
         k = k_near[i]
-        if have[k]:
+        if have[k] or abs(ht[i] - (cb[k] + bias)) > 0.060:
             continue
-        if abs(ht[i] - (cb[k] + bias)) > 0.060:
+        if hs[i] >= 3.0:
+            continue   # untrusted onset point: not a beat observation
+        y[k], sg_[k], have[k] = ht[i], max(hs[i], 0.3), True
+    # reject onsets that are not the beat (ghost notes, fills, vocals): against a robust pulse
+    lam = P["lam_dyn"]
+    for _ in range(2):
+        z, post_sd, _, w, s_ = smooth_dynamic(y, sg_, [lam])
+        r = (y - z) * 1000
+        if have.sum() < 8:
+            break
+        mad = 1.4826 * np.median(np.abs(r[have] - np.median(r[have])))
+        bad = have & (np.abs(r) > max(12.0, 4 * mad))
+        if not bad.any():
+            break
+        y[bad] = cb[bad] + bias; sg_[bad] = P["sigma_coarse"]; have[bad] = False
+    info = dict(lam=lam, hit_share=float(have.mean()), coarse_bias_ms=bias * 1000, bridged=[])
+    if have.sum() < 8:
+        zz = np.maximum.accumulate(z)
+        return zz, post_sd, np.full(n, np.nan), np.full(n, 0.2), zz, info
+
+    # ---- re-index: confident runs kept, long gaps bridged by tempo carry
+    hk = np.flatnonzero(have)
+    GAP = 6
+    ys, ws, hv, cf = [], [], [], []   # new sequence: observation, sigma, has-hit, confidence
+    def local_p(k, side):
+        idx = hk[hk <= k][-9:] if side < 0 else hk[hk >= k][:9]
+        if len(idx) < 3:
+            idx = hk[:9] if side > 0 else hk[-9:]
+        return float((y[idx[-1]] - y[idx[0]]) / max(idx[-1] - idx[0], 1))
+    for a_, b_ in zip(hk[:-1], hk[1:]):
+        ys.append(y[a_]); ws.append(sg_[a_]); hv.append(True); cf.append(1.0)
+        m = b_ - a_ - 1
+        if m == 0:
             continue
-        y[k], sg_[k], have[k] = ht[i], hs[i], True
-    z, post_sd, lam, w, s = smooth_dynamic(y, sg_)
-    # keep beats monotonic
+        if m < GAP:
+            for k in range(a_ + 1, b_):
+                ys.append(y[k]); ws.append(sg_[k]); hv.append(False); cf.append(0.6)
+            continue
+        pa, pb = local_p(a_, -1), local_p(b_, +1)
+        pm = 0.5 * (pa + pb)
+        span = y[b_] - y[a_]
+        n_true = int(round(span / pm))
+        if n_true < 1 or abs(span / max(n_true, 1) / pm - 1) > 0.04:
+            n_true = b_ - a_   # the tempo itself changes across the gap: keep the tracker's count
+        for j in range(1, n_true):
+            ys.append(y[a_] + span * j / n_true); ws.append(400.0); hv.append(False); cf.append(0.2)
+        info["bridged"].append(dict(t0=float(y[a_]), t1=float(y[b_]), beats=int(n_true), tracker_beats=int(b_ - a_)))
+    ys.append(y[hk[-1]]); ws.append(sg_[hk[-1]]); hv.append(True); cf.append(1.0)
+    ys, ws, hv, cf = np.array(ys), np.array(ws), np.array(hv), np.array(cf)
+    z, post_sd, _, w, s_ = smooth_dynamic(ys, ws, [lam])
     z = np.maximum.accumulate(z)
-    onset = np.where(have, y, np.nan)
-    resid = (y - z)[have] * 1000
-    # extend to the ends of the file with the edge tempo
-    beats = list(z)
-    sd = list(post_sd)
-    p_a, p_z = np.median(np.diff(z[:8])), np.median(np.diff(z[-8:]))
-    on = list(onset)
+    out = np.where(hv, ys, z)
+    # monotonic safety: a followed hit may not cross its neighbours
+    for i in range(1, len(out)):
+        if out[i] <= out[i - 1] + 0.05:
+            out[i] = max(z[i], out[i - 1] + 0.05)
+    resid = (ys - z)[hv] * 1000
+    info["microtiming_rms_ms"] = float(np.sqrt(np.mean(resid ** 2)))
+    info["microtiming_mad_ms"] = float(1.4826 * np.median(np.abs(resid - np.median(resid))))
+    post_sd = np.where(hv, np.maximum(ws, 0.3), np.where(cf > 0.5, 5.0, 15.0))
+    # ---- ends: extend the nearest confident tempo
+    beats, sd, on, conf, pulse = list(out), list(post_sd), list(np.where(hv, ys, np.nan)), list(cf), list(z)
+    p_a, p_z = local_p(hk[0], +1), local_p(hk[-1], -1)
     while beats[0] - p_a >= 0:
-        beats.insert(0, beats[0] - p_a); sd.insert(0, sd[0] * 1.5 + 1); on.insert(0, np.nan)
+        beats.insert(0, beats[0] - p_a); pulse.insert(0, pulse[0] - p_a); sd.insert(0, min(sd[0] + 2.0, 50.0)); on.insert(0, np.nan); conf.insert(0, 0.2)
     while beats[-1] + p_z < dur:
-        beats.append(beats[-1] + p_z); sd.append(sd[-1] * 1.5 + 1); on.append(np.nan)
-    dyn = dict(lam=lam, hit_share=float(have.mean()), microtiming_rms_ms=float(np.sqrt(np.mean(resid ** 2))) if len(resid) else None,
-               microtiming_mad_ms=float(1.4826 * np.median(np.abs(resid - np.median(resid)))) if len(resid) else None, coarse_bias_ms=bias * 1000)
-    return np.array(beats), np.array(sd), np.array(on), dyn
+        beats.append(beats[-1] + p_z); pulse.append(pulse[-1] + p_z); sd.append(min(sd[-1] + 2.0, 50.0)); on.append(np.nan); conf.append(0.2)
+    return np.array(beats), np.array(sd), np.array(on), np.array(conf), np.array(pulse), info
+
+
+def static_grid(beats, conf, src, segs, dur):
+    """The best single-tempo grid: the longest machine-tight segment's lattice when there is one,
+    else a robust line through the confident beats. Returns (bpm, anchor time of a beat, beats)."""
+    best = None
+    for j, s_ in enumerate(segs):
+        m = src == j
+        if m.sum() >= 16 and (best is None or m.sum() > best[0]):
+            best = (int(m.sum()), s_["a_beat"], s_["p_beat"])
+    tight_share = (src >= 0).mean() if len(src) else 0
+    if best is not None and best[0] >= 0.4 * len(beats):
+        a, p = best[1], best[2]
+    else:
+        k = np.arange(len(beats), dtype=float)
+        w = np.where(conf >= 0.9, 1.0, np.where(conf >= 0.5, 0.2, 0.02))
+        a, p, _ = wline(k, beats, w)
+        for _ in range(8):
+            r = (beats - a - k * p) * 1000
+            sc = 1.4826 * np.median(np.abs(r[conf >= 0.5] - np.median(r[conf >= 0.5]))) + 0.5 if (conf >= 0.5).sum() > 4 else 20.0
+            a, p, _ = wline(k, beats, w * tukey(r - np.median(r), max(4.685 * sc, 5.0)) + 1e-9)
+        bs = round(60.0 / p)
+        if abs(60.0 / bs - p) * len(beats) / 2 < 0.010:   # a whole BPM within 10 ms over the track
+            kc = len(beats) / 2
+            a = a + kc * (p - 60.0 / bs); p = 60.0 / bs
+    k0 = int(np.ceil((0 - a) / p - 1e-9)); k1 = int(np.floor((dur - a) / p))
+    sb = a + np.arange(k0, k1 + 1) * p
+    return 60.0 / p, float(sb[0]) if len(sb) else float(a), sb
 
 
 def bar_phase(beats, cb, cdb):
@@ -979,6 +1383,31 @@ def markers_from(beats, in_bar, src, segs):
             d = beats[i + 1] - beats[i] if i + 1 < n else beats[i] - beats[i - 1]
             out.append(dict(time=float(beats[i]), bpm=float(60.0 / d), beat_in_bar=int(in_bar[i]), tight=False))
     return out
+
+
+def write_preds(r, id_, seconds=None):
+    """Predictions for Lab C's harness: sbt (dynamic), sbt_static, sbt_pulse (smooth dynamic),
+    sbt_auto (dynamic where confident, the static grid's nearest line elsewhere)."""
+    b = np.array(r["beats"]); inb = r["beat_in_bar"]
+    def put(name, d):
+        os.makedirs(os.path.join(HERE, "pred", name), exist_ok=True)
+        if seconds is not None:
+            d["seconds"] = seconds
+        json.dump(d, open(os.path.join(HERE, "pred", name, id_ + ".json"), "w"))
+    full = dict(r); put("sbt", full)
+    if not len(b) or "static" not in r:
+        return
+    sb = np.array(r["static"]["beats"])
+    put("sbt_static", dict(beats=sb.tolist(), klass=r["klass"]))
+    put("sbt_pulse", dict(beats=r["pulse"], beat_in_bar=inb, klass=r["klass"]))
+    cf = np.array(r["beat_conf"])
+    au = b.copy()
+    if len(sb) > 1:
+        j = np.clip(np.searchsorted(sb, b), 1, len(sb) - 1)
+        near = np.where(np.abs(sb[j - 1] - b) < np.abs(sb[j] - b), sb[j - 1], sb[j])
+        au = np.where(cf < 0.5, near, b)
+        au = np.unique(np.round(au, 6))
+    put("sbt_auto", dict(beats=au.tolist(), klass=r["klass"]))
 
 
 if __name__ == "__main__":

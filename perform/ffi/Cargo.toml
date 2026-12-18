@@ -22,6 +22,8 @@ ml = ["dep:summit_ml"]
 
 [dependencies]
 perform_engine = { path = "../engine" }
+# Codec agent: pe_codec_info (the decoder's codec / gapless trim per file)
+summit_codec = { path = "../codec" }
 perform_lighting = { path = "../lighting", optional = true }
 # [video] show videos: the director (pe_video_direct: show + venue + analysis -> EDL JSON), with `lighting`.
 summit_director = { path = "../video/director", optional = true }

@@ -11,11 +11,11 @@ cd ~/summit/mac
 scripts/build-engine.sh && swift build            # debug build (engine lib first; ~no-op when unchanged)
 swift test                                         # SummitKit tests (+ PerformEngine tests)
 scripts/bundle.sh                                  # release → mac/build/Summit.app (never /Applications)
-SUMMIT_SERVER=http://127.0.0.1:88xx/ .build/debug/Summit          # run against your test server
+SUMMIT_CORE_DB=$D/summit-core.db .build/debug/Summit   # run on a scratch copy (see below)
 SUMMIT_TIMING=1 …                                                   # prints launch→library-loaded time
 
 # Headless screenshot of one screen (no screen-recording permission; the window is invisible):
-SUMMIT_SERVER=http://127.0.0.1:88xx/ scripts/snap.sh <screen> /abs/out.png [--size 1440x900] [--wait 0.8] [--param x] [--scale 2]
+scripts/snap.sh <screen> /abs/out.png [--size 1440x900] [--wait 0.8] [--param x] [--scale 2]
 #   screens: map tagging tree search discover library playlists liked perform sync settings
 #   --param sets Route.param (e.g. a playlist id); --wait = extra seconds after the library loaded (art, your own fetches)
 #   SUMMIT_BUILD_DIR=.build-<you> builds in your own scratch dir so agents don't wait on each other's SwiftPM lock
@@ -24,21 +24,19 @@ SUMMIT_SERVER=http://127.0.0.1:88xx/ scripts/snap.sh <screen> /abs/out.png [--si
 
 Look at the PNG yourself (Read tool). Check 1440×900 and a small window (e.g. 900×600; min window is 760×480).
 
-## Test server recipe (copy of the DB, your own port)
+## Scratch database recipe
 
-Never use the live service (8766) for writes, never restart it. Per agent: Foundation 8820, Map 8821, Library 8822,
-Playlists 8823, Tagging 8824, Sync 8825, Perform 8826, QA 8827.
+There is no server any more (the Python helper was retired 2026-12-18): the app reads Summit's own database in-process.
+Snapshots (`--snapshot`, snap.sh) copy the real database to a temp folder by themselves. For anything that writes
+(playlists, likes, cues), run on your own copy:
 
 ```sh
 D=/private/tmp/claude-501/s/597899920548/scratchpad/<you>; mkdir -p $D
-sqlite3 ~/summit/data/summit.db ".backup '$D/summit.db'"          # consistent copy even with WAL
-cp /private/tmp/claude-501/s/597899920548/scratchpad/foundation/serve.py $D/serve.py   # uses $D/summit.db (next to it)
-cd ~/summit && (nohup uv run python $D/serve.py 88xx > $D/server.log 2>&1 &)
-curl -s http://127.0.0.1:88xx/api/version
+sqlite3 ~/summit/data/summit-core.db ".backup '$D/summit-core.db'"   # consistent copy even with WAL
+SUMMIT_CORE_DB=$D/summit-core.db SUMMIT_CORE_ANALYSIS=0 .build/debug/Summit
 ```
 
-serve.py points `db.DB_PATH` at the copy and disables the LAN listener, transcodes and the CLAP warm-up
-(so vibe search may answer name-matches only until CLAP loads). Add `SUMMIT_PERFORM_FAKE=1` for the stand-in engine.
+`SUMMIT_PERFORM_FAKE=1` gives the stand-in engine. UI tests (`UITests/run.sh`) make their own copy.
 
 ## Adding a screen
 
@@ -184,8 +182,8 @@ state with **Start Summit service**.
 
 ## Localization (English / Japanese)
 
-- `L("key", ["n": 3])` → string from the web's i18n table (`Strings.web`, generated from `src/summit/web/i18n.js` by
-  `node mac/scripts/gen-strings.mjs` into `SummitUI/Strings/Strings+Web.swift`; 621 live keys, same names as the web).
+- `L("key", ["n": 3])` → string from the web's i18n table (`Strings.web`, generated once from the retired web UI's i18n.js, now edited by hand;
+  `SummitUI/Strings/Strings+Web.swift`; 621 keys).
   `{name}` placeholders are filled from the dictionary. Unknown keys show the key itself.
 - `Text(L: "key")` for SwiftUI text.
 - New strings the web never had: **don't edit a shared table.** Put them in your own file

@@ -1,0 +1,15 @@
+# Build-time only: exports Summit's ML models to ~/summit/models (see ../ML.md). Never used at run time; the app
+# runs the exported ONNX files in-process. Run from the repo root:
+#   uv run --project perform/ml/tools python perform/ml/tools/export_models.py
+[project]
+name = "summit-export-models"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "torch>=2.14.1",
+    "transformers>=4.46,<5",
+    "onnx",
+]
+
+[tool.uv]
+package = false

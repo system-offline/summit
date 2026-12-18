@@ -49,6 +49,7 @@ extension AppModel {
         ]
         items.append(.divider); items += LightModel.shared.menuItems(ids)   // Lighting: generate / regenerate / remove
         items += SVPQueue.shared.menuItems(ids)   // [video] Make Show Video…
+        items.append(.divider); items.append(StemsQueue.shared.menuItem(ids))   // Stems: prepare for the whole selection (StemsQueue.swift)
         if !extra.isEmpty { items.append(.divider); items += extra }
         return items
     }

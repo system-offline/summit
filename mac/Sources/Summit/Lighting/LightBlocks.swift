@@ -265,6 +265,7 @@ struct LightBlockPads: View {
                 .help(L("light.ff.help", en: "Freeze Frame: hold the look, cut to black or keep one light (right-click to choose). Click again to let go.",
                         ja: "フリーズフレーム：ルックを静止／暗転／1 灯だけ残す（右クリックで選択）。もう一度クリックで解除。"))
             clockMenu
+            LSchemeLive()   // [schemes] live scheme switch (LightSchemes.swift)
         }
         .opacity(m.isOn ? 1 : 0.4)
         .allowsHitTesting(m.isOn)

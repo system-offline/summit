@@ -16,8 +16,13 @@ public struct PerformTrackInfo: Codable, Sendable {
     public var hotcues: [Double?]
     /// Memory cues (seconds, sorted); nil from a server without them.
     public var memory: [Double]?
+    /// [sync] Static and dynamic grids for the engine (`Engine.setGrids`), as the library sends
+    /// them; nil = none (the engine estimates a grid from `bpm`).
+    public var grids: JSONValue?
+    /// [sync] "static" | "dynamic": this track's remembered choice, else the app default.
+    public var syncGrid: String?
 
-    enum CodingKeys: String, CodingKey { case id, path, exists, bpm, key, cuePoint = "cue_point", hotcues, memory }
+    enum CodingKeys: String, CodingKey { case id, path, exists, bpm, key, cuePoint = "cue_point", hotcues, memory, grids, syncGrid = "sync_grid" }
 }
 
 /// A track's saved cue point and 8 hot cues (seconds or nil), in Summit's database.
@@ -36,6 +41,11 @@ public extension APIClient {
     // Served in-process by Summit's own database (SummitCoreKit's CoreBackend) when the app runs on the core.
 
     func performTrack(_ id: String) async throws -> PerformTrackInfo { try await get("/api/perform/track/\(id)") }
+
+    /// [sync] Remember the track's Static / Dynamic grid choice (nil = back to the app default).
+    func setPerformSyncGrid(_ id: String, _ mode: String?) async throws {
+        let _: JSONValue = try await put("/api/perform/sync_grid/\(id)", .object(["mode": mode.map(JSONValue.string) ?? .null]))
+    }
 
     func performCues(_ id: String) async throws -> PerformCues { try await get("/api/perform/cues/\(id)") }
 

@@ -1,4 +1,4 @@
-//! Phone audio: any file macOS can read → AAC in an .m4a, in-process with AudioToolbox (ExtAudioFile), the same
+//! Phone audio: any file summit_codec decodes → AAC in an .m4a, encoded in-process by AudioToolbox (ExtAudioFile), the same
 //! Apple AAC encoder the Python service reached through `ffmpeg -c:a aac_at`. The result is rewritten "fast start"
 //! (moov before mdat) so a phone can start playing after the first request. Sources are only read.
 
@@ -46,7 +46,6 @@ mod at {
 
     #[link(name = "AudioToolbox", kind = "framework")]
     extern "C" {
-        pub fn ExtAudioFileOpenURL(url: *const c_void, out: *mut ExtAudioFileRef) -> OSStatus;
         pub fn ExtAudioFileCreateWithURL(
             url: *const c_void,
             file_type: u32,
@@ -57,7 +56,6 @@ mod at {
         ) -> OSStatus;
         pub fn ExtAudioFileGetProperty(f: ExtAudioFileRef, id: u32, size: *mut u32, data: *mut c_void) -> OSStatus;
         pub fn ExtAudioFileSetProperty(f: ExtAudioFileRef, id: u32, size: u32, data: *const c_void) -> OSStatus;
-        pub fn ExtAudioFileRead(f: ExtAudioFileRef, frames: *mut u32, data: *mut AudioBufferList) -> OSStatus;
         pub fn ExtAudioFileWrite(f: ExtAudioFileRef, frames: u32, data: *const AudioBufferList) -> OSStatus;
         pub fn ExtAudioFileDispose(f: ExtAudioFileRef) -> OSStatus;
         pub fn AudioConverterSetProperty(c: *mut c_void, id: u32, size: u32, data: *const c_void) -> OSStatus;
@@ -89,30 +87,26 @@ fn url(p: &Path) -> *const std::ffi::c_void {
     unsafe { at::CFURLCreateFromFileSystemRepresentation(std::ptr::null(), b.as_ptr(), b.len() as isize, 0) }
 }
 
-/// Encode `src` as AAC at `kbps` into `dst` (an .m4a, replaced if it exists), then make it fast-start.
+/// Encode `src` as AAC at `kbps` into `dst` (an .m4a, replaced if it exists), then make it fast-start. Decoding is
+/// summit_codec's (Apple-exact gapless trims); AudioToolbox is only the AAC encoder (ExtAudioFile resamples above
+/// 48 kHz).
 #[cfg(target_os = "macos")]
 pub fn to_aac(src: &Path, dst: &Path, kbps: u32) -> Result<(), String> {
     use at::*;
     use std::ffi::c_void;
     let chk = |s: OSStatus, what: &str| if s == 0 { Ok(()) } else { Err(format!("{what} failed ({s})")) };
+    let mut pcm = summit_codec::decode(src, &summit_codec::DecodeOptions::default()).map_err(|e| e.to_string())?;
+    let ch = pcm.channels.clamp(1, 2) as u32;
+    if pcm.channels as u32 > ch {
+        let n = pcm.channels as usize;
+        pcm.samples = pcm.samples.chunks(n).flat_map(|f| [f[0], f[1]]).collect();
+    }
+    let in_rate = pcm.sample_rate as f64;
+    let rate = if in_rate > 48000.0 || in_rate < 8000.0 { 48000.0 } else { in_rate };
     unsafe {
-        let su = url(src);
-        if su.is_null() {
-            return Err("bad source path".into());
-        }
-        let mut inf: ExtAudioFileRef = std::ptr::null_mut();
-        let s = ExtAudioFileOpenURL(su, &mut inf);
-        crate::sys::CFRelease(su);
-        chk(s, "open")?;
-        let inf = Ext(inf);
-        let mut ff = ASBD::default();
-        let mut size = std::mem::size_of::<ASBD>() as u32;
-        chk(ExtAudioFileGetProperty(inf.0, fourcc(b"ffmt"), &mut size, &mut ff as *mut _ as *mut c_void), "read format")?;
-        let ch = ff.mChannelsPerFrame.clamp(1, 2);
-        let rate = if ff.mSampleRate > 48000.0 || ff.mSampleRate < 8000.0 { 48000.0 } else { ff.mSampleRate };
-        // What we read and write: interleaved f32 at the output's rate and channel count (ExtAudioFile converts).
+        // What we hand over: interleaved f32 at the decoded rate (ExtAudioFile converts to the file's rate).
         let client = ASBD {
-            mSampleRate: rate,
+            mSampleRate: in_rate,
             mFormatID: fourcc(b"lpcm"),
             mFormatFlags: 1 | 8, // float, packed
             mBytesPerPacket: 4 * ch,
@@ -122,10 +116,6 @@ pub fn to_aac(src: &Path, dst: &Path, kbps: u32) -> Result<(), String> {
             mBitsPerChannel: 32,
             mReserved: 0,
         };
-        chk(
-            ExtAudioFileSetProperty(inf.0, fourcc(b"cfmt"), std::mem::size_of::<ASBD>() as u32, &client as *const _ as *const c_void),
-            "set read format",
-        )?;
         let aac = ASBD { mSampleRate: rate, mFormatID: fourcc(b"aac "), mChannelsPerFrame: ch, ..Default::default() };
         let du = url(dst);
         if du.is_null() {
@@ -148,19 +138,13 @@ pub fn to_aac(src: &Path, dst: &Path, kbps: u32) -> Result<(), String> {
             let cfg: *const c_void = std::ptr::null();
             let _ = ExtAudioFileSetProperty(outf.0, fourcc(b"acfg"), std::mem::size_of::<*const c_void>() as u32, &cfg as *const _ as *const c_void);
         }
-        const FRAMES: u32 = 8192;
-        let mut buf = vec![0f32; (FRAMES * ch) as usize];
-        loop {
-            let mut abl = AudioBufferList {
+        const FRAMES: usize = 8192;
+        for chunk in pcm.samples.chunks_mut(FRAMES * ch as usize) {
+            let n = (chunk.len() / ch as usize) as u32;
+            let abl = AudioBufferList {
                 mNumberBuffers: 1,
-                mBuffers: [AudioBuffer { mNumberChannels: ch, mDataByteSize: FRAMES * 4 * ch, mData: buf.as_mut_ptr() as *mut c_void }],
+                mBuffers: [AudioBuffer { mNumberChannels: ch, mDataByteSize: n * 4 * ch, mData: chunk.as_mut_ptr() as *mut c_void }],
             };
-            let mut n = FRAMES;
-            chk(ExtAudioFileRead(inf.0, &mut n, &mut abl), "read")?;
-            if n == 0 {
-                break;
-            }
-            abl.mBuffers[0].mDataByteSize = n * 4 * ch;
             chk(ExtAudioFileWrite(outf.0, n, &abl), "encode")?;
         }
         drop(outf); // finalises the file (writes moov)
@@ -168,64 +152,17 @@ pub fn to_aac(src: &Path, dst: &Path, kbps: u32) -> Result<(), String> {
     faststart(dst).map_err(|e| format!("fast start: {e}"))
 }
 
-/// Decode `src` (anything macOS reads) to interleaved f32 at its own rate (capped to 8–48 kHz) and at most two
-/// channels, handing `f(samples, channels, rate)` one chunk at a time. Returns (channels, rate).
-#[cfg(target_os = "macos")]
+/// Decode `src` with summit_codec (Summit's one decoder: the same samples playback and analysis see) to interleaved
+/// f32 at the file's own rate, one or two channels, handing `f(samples, channels, rate)` one chunk at a time.
+/// Returns (channels, rate). The file is only read.
 pub fn read_pcm(src: &Path, mut f: impl FnMut(&[f32], u32, f64) -> Result<(), String>) -> Result<(u32, f64), String> {
-    use at::*;
-    use std::ffi::c_void;
-    let chk = |s: OSStatus, what: &str| if s == 0 { Ok(()) } else { Err(format!("{what} failed ({s})")) };
-    unsafe {
-        let su = url(src);
-        if su.is_null() {
-            return Err("bad source path".into());
-        }
-        let mut inf: ExtAudioFileRef = std::ptr::null_mut();
-        let s = ExtAudioFileOpenURL(su, &mut inf);
-        crate::sys::CFRelease(su);
-        chk(s, "open")?;
-        let inf = Ext(inf);
-        let mut ff = ASBD::default();
-        let mut size = std::mem::size_of::<ASBD>() as u32;
-        chk(ExtAudioFileGetProperty(inf.0, fourcc(b"ffmt"), &mut size, &mut ff as *mut _ as *mut c_void), "read format")?;
-        let ch = ff.mChannelsPerFrame.clamp(1, 2);
-        let rate = if ff.mSampleRate > 48000.0 || ff.mSampleRate < 8000.0 { 48000.0 } else { ff.mSampleRate };
-        let client = ASBD {
-            mSampleRate: rate,
-            mFormatID: fourcc(b"lpcm"),
-            mFormatFlags: 1 | 8,
-            mBytesPerPacket: 4 * ch,
-            mFramesPerPacket: 1,
-            mBytesPerFrame: 4 * ch,
-            mChannelsPerFrame: ch,
-            mBitsPerChannel: 32,
-            mReserved: 0,
-        };
-        chk(
-            ExtAudioFileSetProperty(inf.0, fourcc(b"cfmt"), std::mem::size_of::<ASBD>() as u32, &client as *const _ as *const c_void),
-            "set read format",
-        )?;
-        const FRAMES: u32 = 8192;
-        let mut buf = vec![0f32; (FRAMES * ch) as usize];
-        loop {
-            let mut abl = AudioBufferList {
-                mNumberBuffers: 1,
-                mBuffers: [AudioBuffer { mNumberChannels: ch, mDataByteSize: FRAMES * 4 * ch, mData: buf.as_mut_ptr() as *mut c_void }],
-            };
-            let mut n = FRAMES;
-            chk(ExtAudioFileRead(inf.0, &mut n, &mut abl), "read")?;
-            if n == 0 {
-                break;
-            }
-            f(&buf[..(n * ch) as usize], ch, rate)?;
-        }
-        Ok((ch, rate))
+    let pcm = summit_codec::decode(src, &summit_codec::DecodeOptions::default()).map_err(|e| e.to_string())?;
+    let ch = pcm.channels.clamp(1, 2) as u32;
+    let rate = pcm.sample_rate as f64;
+    for chunk in pcm.samples.chunks(8192 * ch as usize) {
+        f(chunk, ch, rate)?;
     }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn read_pcm(_src: &Path, _f: impl FnMut(&[f32], u32, f64) -> Result<(), String>) -> Result<(u32, f64), String> {
-    Err("decoding needs macOS (AudioToolbox)".into())
+    Ok((ch, rate))
 }
 
 #[cfg(not(target_os = "macos"))]

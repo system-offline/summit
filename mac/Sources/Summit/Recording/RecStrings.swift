@@ -53,7 +53,7 @@ enum RecS {
     // live mode
     static var live: String { t("live", "LIVE", "LIVE") }
     static var liveMode: String { t("liveMode", "Live mode", "ライブモード") }
-    static var liveHelp: String { t("liveHelp", "Live mode: pauses library scanning, background analysis and phone sync, keeps the Mac awake, and watches the audio device. Turn on before a gig.", "ライブモード：ライブラリのスキャン、バックグラウンド解析、スマホ同期を一時停止し、Macをスリープさせず、オーディオデバイスを監視します。本番前にオンに。") }
+    static var liveHelp: String { t("liveHelp", "Live mode: pauses library scanning, background analysis and batch stem separation, keeps the Mac awake, and watches the audio device. Turn on before a gig.", "ライブモード：ライブラリのスキャン、バックグラウンド解析、ステムの一括分離を一時停止し、Macをスリープさせず、オーディオデバイスを監視します。本番前にオンに。") }
     static var liveOn: String { t("liveOn", "Live mode on: background work paused, sleep off", "ライブモード オン：バックグラウンド処理を停止、スリープ無効") }
     static var liveOff: String { t("liveOff", "Live mode off: background work resumed", "ライブモード オフ：バックグラウンド処理を再開") }
     static var livePaused: String { t("livePaused", "Paused while live", "ライブ中は停止") }
@@ -61,7 +61,7 @@ enum RecS {
     static var liveItems: [String] {
         [t("li1", "Library folder watching and scans: paused", "ライブラリフォルダーの監視とスキャン：停止"),
          t("li2", "Background analysis (BPM, key, waveforms): paused", "バックグラウンド解析（BPM・キー・波形）：停止"),
-         t("li3", "Phone / helper sync: paused", "スマホ／ヘルパー同期：停止"),
+         t("li3b", "Batch stem separation: paused (stems a deck asks for still run)", "ステム分離の一括処理：停止（デッキが要求する分は実行）"),
          t("li4", "Display and system sleep: prevented", "ディスプレイとシステムのスリープ：防止"),
          t("li5", "App Nap and timer coalescing: off (latency-critical)", "App Nap とタイマー統合：オフ（低遅延優先）"),
          t("li6", "Audio runs on its own real-time thread, lights on their own thread: a frozen window doesn't stop either", "音声は専用のリアルタイムスレッド、照明も専用スレッド：画面が固まっても止まりません")]

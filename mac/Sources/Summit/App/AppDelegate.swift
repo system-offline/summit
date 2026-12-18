@@ -19,8 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         snapshot = SnapshotOptions.parse(CommandLine.arguments)
         if UITest.isRequested {
             // Scripted-input tests (mac/UITests): headless like a snapshot, but events are synthesized and sent
-            // to this window only. Never the live server.
-            UITest.guardServer()
+            // to this window only. Never the real database (SUMMIT_CORE_DB must be a scratch copy).
+            UITest.guardDatabase()
             NSApp.setActivationPolicy(.accessory)
             model = AppModel(route: Route(.library), snapshot: true)
             model.launchedAt = t0

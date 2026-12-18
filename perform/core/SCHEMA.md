@@ -89,8 +89,20 @@ Downbeats are not stored separately: they follow from the active grid (`first_be
 
 **Dynamic grid markers** (`beatgrids.markers`, NULL = static grid) are packed 16 bytes each, little-endian:
 `f64 position_ms`, `f32 bpm` (tempo from this marker to the next), `u8 beat_in_bar` (1-based), `u8 flags`
-(bit 0 = placed or moved by the user, bit 1 = anchor pinned to a transient), `u16` reserved. Rust:
-`library::{pack_markers, unpack_markers, TempoMarker}`; per-beat grids of a 6-minute track are ~12 KB.
+(bit 0 = placed or moved by the user, bit 1 = anchor pinned to a transient, bit 2 = low confidence from this
+marker to the next: no clear hits, rubato, a bridged drumless span), `u16` reserved. Rust:
+`library::{pack_markers, unpack_markers, TempoMarker, MARKER_UNSURE}`; per-beat grids of a 6-minute track are ~12 KB.
+
+**Static and dynamic grids** (migration 2, `sync_grids`). The analyser stores both in its one `analyzed` row:
+`markers` = the dynamic grid (tempo segments, or one marker per beat, each at the beat's time with the tempo to the
+next), `bpm` = its representative tempo, `first_beat_ms` = its first downbeat; and `static_bpm`,
+`static_first_beat_ms`, `static_confidence` = the constant grid (one tempo from that downbeat; `Beatgrid::static_grid`).
+A constant track stores no markers and may leave the static columns NULL (the row itself is static). `put_grid`
+rules are unchanged: user and imported grids win. `tracks.sync_grid` (`static` | `dynamic` | NULL = setting
+`perform.sync_grid`) is the track's remembered Perform choice (`app.perform_sync_grid {id, mode}`).
+`app.perform_track` returns `grids` for the engine's `set_grids`: dynamic = the active grid if it has markers, else
+the analysed dynamic grid unless the active grid is the user's; static = the active grid if it has no markers, else
+its static columns, else null (the engine fits a constant grid to the dynamic one).
 
 #### Manual tempo, grid and key (rekordbox-style grid edit)
 
@@ -348,13 +360,11 @@ Release build, M-series Mac:
   helper's order and the core's), `HelperBridge` (phone: pull from the helper always, push Mac edits to it only
   when the user turns it on). UI: Settings › Library database.
 - Database path: `~/summit/data/summit-core.db` for the real app only; tests and test servers must pass
-  `SUMMIT_CORE_DB` (see `CorePaths.resolve`). `SUMMIT_CORE=0` runs the app the old way.
+  `SUMMIT_CORE_DB` (see `CorePaths.resolve`); snapshots run on a temp copy. (`SUMMIT_CORE=0` is gone with the helper.)
 - Native now (perform/ml, `ml.*` methods, `NativeSoundServices`): CLAP text search, Discover / similar / suggest,
-  embeddings of new tracks and their map placement. Still on the Python helper: device / phone sync, rekordbox (rbguard), loudness jobs.
-- Seams for going Python-free (SummitKit `SoundServices.swift`): `SoundServices` (vibe search, similar, suggest,
-  Discover; by uid; today `PythonSoundServices`, set `CoreBackend.sound` to the native one) and
-  `DeviceSyncService` (today `HelperBridge`; the core-served phone sync replaces it). Map layout of new tracks
-  belongs on `SoundServices` once native.
+  embeddings of new tracks and their map placement. Device / phone sync is perform/server; loudness is core analysis. The Python helper was retired on 2026-12-18.
+- `SoundServices` (SummitKit): vibe search, similar, suggest, Discover by uid; `NativeSoundServices` is the only
+  implementation (`PythonSoundServices` and `HelperBridge` were deleted 2026-12-18).
 - `app.*` methods: `app.library|playlists|playlist.create|update|delete|folders|folder.create|update|delete|like|
   play|track_info|perform_track|cues.get|cues.put|genres|rename_region|search|set_legacy`; plus `db.backup`,
   `db.report`, `settings.get|set`, `analysis.queue_missing|failures|track`.

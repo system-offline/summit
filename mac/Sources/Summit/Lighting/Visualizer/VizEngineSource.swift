@@ -59,7 +59,7 @@ final class VizEngineSource: LightingFrameSource, @unchecked Sendable {
                 let end = i + 1 < frame.cellStart.count ? frame.cellStart[i + 1] : nc
                 for k in start..<min(end, nc) {
                     let c = cellBuf[k]
-                    frame.cells[k] = SIMD4(Float(c.r) / 255, Float(c.g) / 255, Float(c.b) / 255, fi > 0 ? min(1, c.intensity / fi) : 0)
+                    frame.cells[k] = SIMD4(Float(c.r) / 255, Float(c.g) / 255, Float(c.b) / 255, max(1e-6, fi > 0 ? min(1, c.intensity / fi) : 0))   // > 0: a dark cell stays dark (0 = "use the fixture colour")
                 }
             }
         }

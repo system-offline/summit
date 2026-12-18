@@ -30,6 +30,8 @@ final class LightPixelModel {
     var preview: Lighting.PixelPreview?
     var status: Lighting.PixelStatus?
     var lastFired: (name: String, at: Date)?
+    /// Audition on the 3D stage while Lighting is off (LightScreen shows it on the Pixel bars tab).
+    let stage = VizPixelSource()
 
     func load() {
         guard catalog.isEmpty else { return }
@@ -44,8 +46,8 @@ final class LightPixelModel {
     func select(_ p: String) {
         selected = p
         // the pixel venue's layout even while the rig is in 8-ch mode: the gallery shows what the bars can do
-        preview = Lighting.PixelPreview(venue: plan?.exists == true ? LightPixelPrefs.venueName : "MAIN", fx: p)
-            ?? Lighting.PixelPreview(fx: p)
+        preview = Lighting.PixelPreview(fx: p)
+        stage.preview = preview
     }
 
     func setPixelBars(_ on: Bool) {
@@ -171,7 +173,7 @@ struct LightPixelPanel: View {
                         .buttonStyle(FlatButtonStyle(.outline, compact: true)).fixedSize()
                 }
             }
-            HStack(spacing: 6) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
                 ForEach(Self.pads, id: \.self) { p in
                     Button { model.fire(p) } label: {
                         Text(model.catalog.first { $0.pattern == p }.map(label) ?? p.capitalized)

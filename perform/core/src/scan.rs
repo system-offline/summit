@@ -553,6 +553,7 @@ fn insert_track(
                 beats_per_bar: 4,
                 markers: vec![],
                 confidence: Some(0.0),
+                static_grid: None,
             },
         )?;
     }

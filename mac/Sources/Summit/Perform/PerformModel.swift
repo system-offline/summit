@@ -55,6 +55,10 @@ struct PerformDeckUI: Equatable {
     var slipPosition: Double?
     var quantize = false
     var memoryCues: [Double] = []
+    /// [sync] Plays/syncs to its dynamic grid; the track has one; the beat here is low-confidence.
+    var gridDynamic = false
+    var hasDynamicGrid = false
+    var gridUnsure = false
 
     var loaded: Bool { status == .ready }
 }
@@ -148,6 +152,10 @@ final class PerformModel {
     var dismissedEngineError: String?
     /// Bumped to shake a deck / control that refused an action.
     private(set) var shake = Array(repeating: 0, count: PerformModel.maxDecks)
+    /// [fourdeck] Beat jump size per deck, in beats (the ◀ n ▶ control; cycles through `jumpSizes`).
+    var jumpBeats = Array(repeating: 4.0, count: PerformModel.maxDecks)
+    static let jumpSizes: [Double] = [1, 2, 4, 8, 16, 32]
+    @ObservationIgnored private var faderRefusedAt = Array(repeating: 0.0, count: PerformModel.maxDecks)
     var genres: [String: String] = [:]
     /// Snapshot "mid-drag" rendering.
     var demoDrag = false
@@ -155,6 +163,8 @@ final class PerformModel {
 
     // Per frame (not observed).
     @ObservationIgnored private(set) var engine: Engine?
+    /// [sync] For waveform beat lines (read-only use from the wave views).
+    var engineForGrid: Engine? { engine }
     @ObservationIgnored private(set) var frame: EngineFrame?
     @ObservationIgnored private(set) var time: Double = 0
     @ObservationIgnored private(set) var playhead = Array(repeating: 0.0, count: PerformModel.maxDecks)
@@ -387,6 +397,9 @@ final class PerformModel {
             n.loadGen = x.loadGen
             n.playing = x.isPlaying
             n.synced = x.synced
+            n.gridDynamic = x.gridDynamic       // [sync]
+            n.hasDynamicGrid = x.hasDynamicGrid
+            n.gridUnsure = x.gridUnsure
             n.pfl = x.pfl
             n.keylock = x.keylock
             n.duration = x.duration
@@ -559,6 +572,7 @@ final class PerformModel {
                 self.trackIDs[d] = id
                 self.savedCues[d] = nil
                 let ready = try await engine.load(deck: d, path: info.path, bpm: info.bpm)
+                Self.sendGrids(engine, d, gen: ready.loadGen, info.grids)   // [sync] static + dynamic grids
                 RecModel.shared.label(path: info.path, trackID: id) // [rec] names the file in the recording's tracklist
                 guard self.loadTokens[d] == token else { return }
                 self.sendTrackInfo(d, id: id, key: info.key)   // [xdjaz] titles, artwork and key for the AZ screens / key sync
@@ -566,6 +580,7 @@ final class PerformModel {
                 self.loadingIDs[d] = nil
                 PerformStemsModel.shared.deckLoaded(d, path: info.path, gen: ready.loadGen)   // Stems: attach when ready
                 LightModel.shared.deckLoaded(d, trackID: id)   // Lighting: bind the track's show to the deck
+                if GridEditRefresh.gridsAreUsers(info.grids) { LightModel.shared.followDeckGrid(d, trackID: id) }   // [cuesgrid] show clock on the user's grid
                 // Restore saved cues (not while it's already playing, e.g. started from the controller).
                 let saved = PerformCues(cuePoint: info.cuePoint, hotcues: info.hotcues, memory: info.memory ?? [])
                 for at in info.memory ?? [] {   // [xdjaz] memory cues from the library (they never move the playhead)
@@ -655,7 +670,6 @@ final class PerformModel {
         if let e = error as? SummitError {
             if case .http(404, let detail) = e, detail?.contains("no track") == true { return PerfS.notInLibrary }
             if case .http(503, _) = e { return PerfS.libraryLoading }
-            if case .unreachable = e { return PerfS.serverDown }
             return e.message
         }
         if let e = error as? EngineError { return PerfS.engineSays(e.localizedDescription) }
@@ -707,8 +721,44 @@ final class PerformModel {
     func togglePlay(_ d: Int) { send(.togglePlay(deck: d)) }
     func cue(_ d: Int, down: Bool) { send(.cue(deck: d, down: down)) }
     func sync(_ d: Int) { send(.sync(deck: d)) }
+
+    /// [fourdeck] The deck a synced deck follows (nil when it isn't synced or is the master itself).
+    func syncLeader(of d: Int) -> Int? {
+        guard decks[d].synced, !decks[d].master else { return nil }
+        if let m = (0..<Self.maxDecks).first(where: { $0 != d && decks[$0].master }) { return m }
+        return (0..<Self.maxDecks).first { $0 != d && decks[$0].loaded && decks[$0].bpm != nil }
+    }
+
+    /// [fourdeck] Beat jump by the deck's jump size (direction ±1). Whole beats, so the phase stays on the grid.
+    func beatJump(_ d: Int, _ direction: Double) {
+        guard let engine else { refuse(d, PerfS.audioOffHint); return }
+        let beats = direction * jumpBeats[d]
+        do { try engine.send(json: #"{"type":"beat_jump","deck":\#(d),"beats":\#(beats)}"#) }
+        catch { toasts?.error(PerfS.commandRefused) }
+    }
+
+    func cycleJump(_ d: Int) {
+        let i = Self.jumpSizes.firstIndex(of: jumpBeats[d]) ?? 2
+        jumpBeats[d] = Self.jumpSizes[(i + 1) % Self.jumpSizes.count]
+    }
     func setPFL(_ d: Int, _ on: Bool) { send(.pfl(deck: d, on: on)) }
     func setKeylock(_ d: Int, _ on: Bool) { send(.keylock(deck: d, on: on)) }
+
+    // [sync] Static / Dynamic grid per deck: the engine switches now, the track remembers it.
+    func setSyncGrid(_ d: Int, dynamic: Bool) {
+        guard let engine else { refuse(d, PerfS.audioOffHint); return }
+        do { try engine.send(json: #"{"type":"sync_grid","deck":\#(d),"mode":"\#(dynamic ? "dynamic" : "static")"}"#) }
+        catch { toasts?.error(PerfS.commandRefused); return }
+        guard let api, let id = trackIDs[d] else { return }
+        Task { try? await api.setPerformSyncGrid(id, dynamic ? "dynamic" : "static") }
+    }
+
+    /// [sync] Hand the library's grids to the engine for this load (no-op without any).
+    static func sendGrids(_ engine: Engine, _ d: Int, gen: UInt64, _ grids: JSONValue?) {
+        guard let grids, grids != .null, let data = try? JSONEncoder().encode(grids),
+              let json = String(data: data, encoding: .utf8) else { return }
+        try? engine.setGrids(deck: d, gen: gen, json: json)
+    }
     func setPitchRange(_ d: Int, _ p: Double) { send(.pitchRange(deck: d, percent: p)) }
 
     func loop(_ d: Int, beats: Double) {
@@ -771,6 +821,12 @@ final class PerformModel {
 
     // Continuous controls: held locally for 450 ms so the engine's echo doesn't jitter them.
     func setPitch(_ d: Int, _ v: Double) {
+        // [fourdeck] CDJ: a synced follower's fader is ignored (the engine does too); say how to lead instead.
+        if let m = syncLeader(of: d) {
+            let now = CACurrentMediaTime()
+            if now - faderRefusedAt[d] > 2 { faderRefusedAt[d] = now; refuse(d, PerfS.syncedFader(m)) }
+            return
+        }
         let x = abs(v) < 0.015 ? 0 : min(max(v, -1), 1)
         decks[d].pitch = x; hold("pitch\(d)")
         engine?.trySend(.pitch(deck: d, value: x))

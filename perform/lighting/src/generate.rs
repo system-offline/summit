@@ -77,6 +77,20 @@ pub struct GenParams {
     /// Batch-2 blocks, each on/off with its parameters (all off in the classic styles).
     pub blocks2: crate::blocks2::gen::Blocks2Params,
     // [/blocks2]
+    // [schemes] LIGHTING_SCHEMES.md (`schemes/`)
+    /// Colour scheme: "auto" (chosen per track / section from the music, jointly with the effects),
+    /// a scheme id ("blood_red", …: `schemes::LIBRARY`), or "off" (the classic palette families).
+    /// "auto" defers to an explicit `palette`.
+    pub scheme: String,
+    /// Saturation / temperature / hue-count / scheme-count adjustments.
+    pub scheme_params: crate::schemes::SchemeParams,
+    /// Genre words of the track (from the library's tags), a hint for the scheme choice.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub genre: String,
+    // [/schemes]
+    /// [ideas] "auto" = the generator picks the building blocks from the music (`ideas/`);
+    /// "manual" (default) = `blocks` / `blocks2` / `emotion` as given.
+    pub ideas: crate::ideas::IdeaParams,
 }
 
 impl Default for GenParams {
@@ -107,6 +121,10 @@ impl GenParams {
             pixels: Default::default(),
             emotion: 0.0,                // [blocks2]
             blocks2: Default::default(), // [blocks2]
+            scheme: "auto".into(),       // [schemes]
+            scheme_params: Default::default(),
+            genre: String::new(),
+            ideas: Default::default(), // [ideas]
         };
         match style {
             "chill" => GenParams {
@@ -291,6 +309,18 @@ enum LookKind {
 }
 
 impl LookKind {
+    /// [schemes] the affinity matrix's effect id.
+    fn id(self) -> &'static str {
+        match self {
+            LookKind::Wash => "wash",
+            LookKind::BeatChase => "chase",
+            LookKind::Alternate => "alternate",
+            LookKind::Run => "run",
+            LookKind::PulseWave => "pulse",
+            LookKind::Sparkle => "sparkle",
+            LookKind::Rainbow => "rainbow",
+        }
+    }
     fn describe(self) -> &'static str {
         match self {
             LookKind::Wash => "slow colour wash",
@@ -366,15 +396,19 @@ impl<'a> Ctx<'a> {
     #[allow(clippy::too_many_arguments)]
     fn look(&mut self, kind: LookKind, s: f64, e: f64, pal: [Color; 3], level: f32, sec_level: f32, beat_pulse: bool) {
         let [m, k, x] = pal;
+        // [schemes] black in a slot = that part of the rig stays dark (one hue at once, half the rig
+        // dark: the reference board's default look); nothing fades to or sparkles in black
+        let dark = k == Color::BLACK;
+        let x = if x == Color::BLACK && kind == LookKind::Sparkle { m } else { x };
         let mv = self.p.movement.clamp(0.0, 1.0);
         match kind {
             LookKind::Wash => {
                 let mut w = cue(s, e, m, level);
-                w.color_to = Some(k);
+                w.color_to = if dark { None } else { Some(k) };
                 w.fade_in = (e - s).min(2.0) * 0.5;
                 self.wedges.push(w);
                 let mut b = cue(s, e, k, sec_level);
-                b.color_to = Some(m);
+                b.color_to = if dark { None } else { Some(m) };
                 self.bars.push(b);
             }
             LookKind::BeatChase => {
@@ -455,10 +489,11 @@ impl<'a> Ctx<'a> {
                 c.end = fs;
             }
         }
-        let mut w = cue(fs, e, pal[2], level);
+        let fc = if pal[2] == Color::BLACK { pal[0] } else { pal[2] }; // [schemes] never a black fill
+        let mut w = cue(fs, e, fc, level);
         w.effect = Some(Effect::Run { step_beats: self.speed(0.25), direction: Direction::Forward, tail: 2.0, floor: 0.0 });
         self.wedges.push(w);
-        self.bars.push(cue(fs, e, pal[2], 0.0));
+        self.bars.push(cue(fs, e, fc, 0.0));
         true
     }
 }
@@ -549,6 +584,12 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
         return show;
     }
     let family = custom_family(p).unwrap_or_else(|| palette_family(&p.palette, &p.style));
+    // [schemes] colour schemes chosen from the music with the effects (None = classic palettes)
+    // [ideas] Auto: pick the building blocks from the music first (they shape the scheme choice)
+    let iplan = crate::ideas::choose(a, p);
+    let pi = iplan.as_ref().map(|ip| ip.params(p));
+    let p = pi.as_ref().unwrap_or(p);
+    let splan = crate::schemes::plan::plan(a, p);
     let mut ctx = Ctx { p, a, beat0: -(a.downbeat_phase as f64), wedges: vec![], bars: vec![], accents: vec![] };
     let strobe = p.strobe.clamp(0.0, 1.0);
     let master = p.intensity.clamp(0.05, 1.0);
@@ -649,6 +690,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 }
                 pal
             };
+            let pal = splan.as_ref().map(|sp| sp.palette(si, ci)).unwrap_or(pal); // [schemes]
             let follow = |lvl: f32| (lvl * (0.55 + 0.45 * en)).clamp(0.0, 1.0) * master;
             match sec.kind {
                 SectionKind::Intro => {
@@ -740,6 +782,9 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     if p.movement < 0.15 {
                         pool = vec![(LookKind::Wash, 1.0), (LookKind::PulseWave, 0.5)];
                     }
+                    if let Some(sp) = &splan {
+                        pool.iter_mut().for_each(|x| x.1 *= sp.weight(si, x.0.id())); // [schemes] effects that suit the scheme
+                    }
                     // same look twice in a row only at low movement
                     let mut look = rng.pick(&pool);
                     if Some(look) == prev_look && p.movement >= 0.3 {
@@ -756,7 +801,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 }
                 _ => {
                     // verse / groove
-                    let pool: Vec<(LookKind, f32)> = if p.movement < 0.15 {
+                    let mut pool: Vec<(LookKind, f32)> = if p.movement < 0.15 {
                         vec![(LookKind::Wash, 1.0)]
                     } else {
                         vec![
@@ -767,6 +812,9 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                             (LookKind::Run, 0.3 * p.movement),
                         ]
                     };
+                    if let Some(sp) = &splan {
+                        pool.iter_mut().for_each(|x| x.1 *= sp.weight(si, x.0.id())); // [schemes]
+                    }
                     let mut look = rng.pick(&pool);
                     if Some(look) == prev_look && p.movement >= 0.3 {
                         look = rng.pick(&pool);
@@ -799,13 +847,15 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 // Live-lighting agent: the Build effect (build.rs) over the end of the build, on top
                 let max_beats = 4.0 * if drama > 0.75 { 16.0 } else if drama > 0.4 { 8.0 } else { 4.0 };
                 let st = (drop_b - max_beats).max(s_beat);
-                let palc = family[pal_idx];
+                let palc = splan.as_ref().map(|sp| sp.palette(si, 0)).unwrap_or(family[pal_idx]); // [schemes]
                 let bp = crate::build::BuildParams {
                     intensity: master.min(1.0),
                     strobe: strobe * (0.5 + 0.5 * drama),
                     movement: p.movement.clamp(0.0, 1.0),
                     tension: drama > 0.85 && sec.energy < 0.5,
-                    desaturate: 0.4 + 0.6 * drama,
+                    // [schemes] with a scheme the build peaks in its own hue (white is punctuation,
+                    // ≈ 10 % of the light on the reference board), not a wash to white
+                    desaturate: if splan.is_some() { 0.15 + 0.2 * drama } else { 0.4 + 0.6 * drama },
                     // the black hold and the drop hit are their own accent cues
                     release: crate::build::BuildRelease::Straight,
                     fog: false,
@@ -841,13 +891,13 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
             let max_beats = 4.0 * if drama > 0.75 { 16.0 } else if drama > 0.4 { 8.0 } else { 4.0 };
             let st = (e_beat - max_beats).max(s_beat);
             if e_beat - st >= 4.0 {
-                let palc = family[pal_idx];
+                let palc = splan.as_ref().map(|sp| sp.palette(si, 0)).unwrap_or(family[pal_idx]); // [schemes]
                 let bp = crate::build::BuildParams {
                     intensity: master.min(1.0),
                     strobe: strobe * (0.3 + 0.4 * drama),
                     movement: p.movement.clamp(0.0, 1.0),
                     tension: false,
-                    desaturate: 0.3 + 0.5 * drama,
+                    desaturate: if splan.is_some() { 0.1 + 0.2 * drama } else { 0.3 + 0.5 * drama }, // [schemes]
                     release: crate::build::BuildRelease::Straight,
                     fog: false,
                     colors: vec![palc[0], palc[1]],
@@ -877,7 +927,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
             }
             detail = format!("looks: {}", uniq.join("; "));
         }
-        let pal = family[pal_idx];
+        let pal = splan.as_ref().map(|sp| sp.palette(si, 0)).unwrap_or(family[pal_idx]); // [schemes]
         show.sections.push(Section {
             start: s_beat,
             end: e_beat,
@@ -920,12 +970,23 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     if !accents.is_empty() {
         show.tracks.push(GroupTrack { group: "all".into(), cues: accents });
     }
+    // [schemes] later passes see the plan's params (Emotional Temperature feeds the choice instead)
+    let pe = splan.as_ref().map(|sp| sp.effective(p));
+    let p = pe.as_ref().unwrap_or(p);
     // [blocks] compose the enabled building blocks (no-op for the classic styles)
     crate::blocks::compose::apply(a, p, &mut show);
     // [blocks2] batch-2 blocks (no-op when none is on)
     crate::blocks2::gen::apply(a, p, &mut show);
     // [pixels] pixel patterns on the bars, outside the blocks' spans (no-op at pixels.amount 0)
     crate::pixels::gen::apply(a, p, &mut show);
+    // [schemes] realise swatches per fixture type, strobe colours, record schemes + why
+    if let Some(sp) = &splan {
+        sp.finish(p, &mut show);
+    }
+    // [ideas] which picks fired, where, why (show.ideas: the Generate sheet's chips)
+    if let Some(ip) = &iplan {
+        ip.report(a, &mut show);
+    }
     show
 }
 
@@ -968,7 +1029,8 @@ fn colour_name(c: Color) -> &'static str {
 }
 
 fn colour_names(p: &[Color; 3]) -> String {
-    format!("{} / {} / {}", colour_name(p[0]), colour_name(p[1]), colour_name(p[2]))
+    // [schemes] black = the dark half of the rig (the scheme planner's one-hue looks)
+    p.iter().map(|&c| if c == Color::BLACK { "dark" } else { colour_name(c) }).collect::<Vec<_>>().join(" / ")
 }
 
 // ------------------------------------------------------------------ autoloops

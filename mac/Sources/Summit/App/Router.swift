@@ -10,7 +10,7 @@ enum Screen: String, CaseIterable, Identifiable, Codable {
     @MainActor var title: String {
         switch self {
         case .map: return L("mode.map")
-        case .tagging: return L("nav.rekordbox", en: "rekordbox", ja: "rekordbox")   // coverage + lock + backups (QA P1-4)
+        case .tagging: return L("nav.loudness", en: "Loudness", ja: "ラウドネス")   // was the rekordbox screen (dropped 2026-12-18)
         case .tree: return L("mode.tree")
         case .search: return L("nav.search")
         case .discover: return L("nav.discover")
@@ -27,7 +27,7 @@ enum Screen: String, CaseIterable, Identifiable, Codable {
     var symbol: String {
         switch self {
         case .map: return "circle.hexagongrid"
-        case .tagging: return "tag"
+        case .tagging: return "speaker.wave.2"
         case .tree: return "point.3.connected.trianglepath.dotted"
         case .search: return "magnifyingglass"
         case .discover: return "sparkles"

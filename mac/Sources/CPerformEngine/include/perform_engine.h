@@ -64,7 +64,7 @@ typedef struct PEDeckFrame {
     bool quantize;
     bool key_sync;
     bool reverse;
-    uint8_t _pad[1];
+    uint8_t grid;            /* [sync] 1 = dynamic grid in use, 2 = dynamic grid exists, 4 = low confidence here */
     uint64_t load_gen;       /* changes on every load / eject: refetch the waveform when it does */
     double position;         /* seconds (latency-compensated) */
     double duration;         /* seconds */
@@ -374,7 +374,7 @@ _Static_assert(sizeof(PELightCell) == 8, "PELightCell layout");
 /* Per-cell output: max(1, cells) entries per venue fixture, venue order. Returns the count (may exceed cap);
  * 0 when off or when the venue has no pixel fixtures. Per display frame, no allocation. */
 int32_t pe_light_cells(const PEEngine *h, PELightCell *out, size_t cap);
-/* Offline gallery preview (no lighting system, nothing sent). venue: name | JSON | NULL (pixel venue, else MAIN);
+/* Offline gallery preview (no lighting system, nothing sent). venue: name | JSON | NULL (the pixel venue, derived from MAIN if not saved);
  * fx: PixelFx JSON or a pattern name; group NULL = "bars". Render returns the cell count (pe_light_cells layout). */
 typedef struct PELightPixelPreview PELightPixelPreview;
 PELightPixelPreview *pe_light_pixel_preview_new(const char *venue, const char *fx, const char *group);
@@ -426,6 +426,19 @@ char *pe_light_usb_devices_json(void);
  * minor, -1 unknown. Strings may be NULL. Artwork: baseline JPEG, 240x240 ideal, NULL/0 = none. */
 int32_t pe_set_track_info(const PEEngine *h, int32_t deck, const char *title, const char *artist,
                           const char *album, int32_t key, const uint8_t *artwork_jpeg, size_t artwork_len);
+/* [sync] The track's static and dynamic grids for the load `gen` (pe_load's out_gen), JSON:
+ * {"static":{"bpm","first_beat","beats_per_bar","markers":[{"time","bpm","beat_in_bar","flags"}],
+ * "confidence"},"dynamic":{...},"mode":"static"|"dynamic"}. Command sync_grid {deck,mode} switches. */
+int32_t pe_set_grids(const PEEngine *h, int32_t deck, uint64_t gen, const char *json);
+/* [sync] Beats of the deck's selected grid in [from, to) seconds (waveform beat lines). Returns the
+ * count written (<= cap) or a negative error. */
+typedef struct {
+    double time;             /* seconds */
+    uint8_t beat_in_bar;     /* 1 = downbeat */
+    bool unsure;             /* low-confidence span */
+    uint8_t _pad[6];
+} PEBeat;
+int32_t pe_grid_beats(const PEEngine *h, int32_t deck, double from, double to, PEBeat *out, size_t cap);
 /* Drained JSON array of app requests: load {deck}, next_track {deck}, instant_double {deck},
  * browse {delta}, browse_press, back. Free with pe_string_free. Poll with the display frame. */
 char *pe_controller_events_json(const PEEngine *h);
@@ -484,6 +497,12 @@ int32_t pe_health_test(const PEEngine *h, int32_t kind);  /* 0 stream error, 1 n
  * {"ok":…} or {"error":"…"}; free with pe_string_free. h may be NULL for methods that need no
  * engine (actions, builtin, rekordbox.list|import, map.validate, prodjlink.*). */
 char *pe_controller_call(const PEEngine *h, const char *method, const char *params_json);
+
+/* [codec] What Summit's decoder does with a file (headers only, no decode; read-only), for "why"
+ * views: JSON {"codec","backend" ("symphonia"|"audiotoolbox"),"bits","source_channels","sample_rate",
+ * "trim_start" (frames dropped from the raw decode: AAC priming, MP3 delays),"trim_ms","valid_frames",
+ * "gapless_basis"} or {"error","protected"}. NULL if path is NULL / not UTF-8. Free with pe_string_free. */
+char *pe_codec_info(const char *path);
 
 #ifdef __cplusplus
 }

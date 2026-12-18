@@ -1,4 +1,4 @@
-> **Status (2026-10-17):** Phases 0–5 implemented (`src/summit/`). See README.md for usage. Sections below are the original plan; the Decisions table reflects what was built.
+> **Historical (2026-10-17 plan of the retired Python app; `src/summit/` was deleted 2026-12-18, see mac/ARCHITECTURE.md).** Phases 0–5 implemented then. See README.md for usage. Sections below are the original plan; the Decisions table reflects what was built.
 
 # Summit: Implementation Plan
 

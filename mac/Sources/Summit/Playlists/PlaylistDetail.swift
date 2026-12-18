@@ -28,7 +28,6 @@ struct PlaylistDetail: View {
     @State private var ui = PlaylistsUI.shared
     @State private var selection = Set<String>()
     @State private var sort: TrackSort?
-    @State private var askFollow = false
     @State private var emptyTargeted = false
 
     var body: some View {
@@ -150,13 +149,6 @@ struct PlaylistDetail: View {
                         withAnimation(Tokens.smooth) { ui.buildOpen.toggle() }
                     }
                 }
-                if let m = shown.mirror, !m.following, m.rbID != nil, ui.rekordbox?.mirrorState != nil || library.rekordbox?.mirrorState != nil {
-                    act(L("rbMirrorFollow"), "arrow.uturn.backward", .ghost, labels: labels) { askFollow = true }
-                        .confirmationDialog(L("rbMirrorFollow"), isPresented: $askFollow) {
-                            Button(L("rbMirrorFollow"), role: .destructive) { Task { await follow(p.id) } }
-                            Button(PLS.cancel, role: .cancel) {}
-                        } message: { Text(L("rbMirrorFollowAsk", ["x": p.name])) }
-                }
             }
         }
     }
@@ -172,15 +164,6 @@ struct PlaylistDetail: View {
             ])
         }
         .padding(.top, 2)
-    }
-
-    func follow(_ id: Int) async {
-        ui.job = .follow
-        defer { ui.job = nil }
-        do {
-            let r = try await model.api.rekordboxMirror(force: [id])
-            await PlaylistsScreenModel.applyMirror(r, model: model) { router.replaceParam($0) }
-        } catch { toasts.error(error, prefix: PLS.couldntMirror()) }
     }
 
     // MARK: hints

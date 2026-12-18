@@ -7,7 +7,7 @@ import SwiftUI
 
 /// Settings › Library database: Summit's own database (perform/core). Where it is, what the first-run import
 /// brought across, the watched music folder (read only) and its scans, background analysis (progress, pause, and
-/// why a track isn't analysed), daily backups, and keeping the phone in step through the Summit helper.
+/// why a track isn't analysed), and daily backups.
 struct CoreSection: View {
     @Environment(AppModel.self) private var app
     @State private var showImport = false
@@ -19,9 +19,9 @@ struct CoreSection: View {
             SyncHead(L("core.title", en: "Library database", ja: "ライブラリ データベース"))
             switch core.phase {
             case .off:
-                SyncNote(text: L("core.off", en: "Off in this window (a test server or SUMMIT_CORE=0): everything comes from the Summit service.", ja: nil))
+                SyncNote(text: L("core.off", en: "No library database in this window.", ja: nil))
             case .failed(let m):
-                SyncNote(text: L("core.failedNote", en: "Didn't open: {m}. The app uses the Summit helper until this is fixed.", ja: nil, ["m": m]), kind: .error)
+                SyncNote(text: L("core.failedNote", en: "Didn't open: {m}. Your library can't be shown until this is fixed; the daily copies in backups/core can be put back in its place.", ja: nil, ["m": m]), kind: .error)
             case .importing, .opening:
                 HStack { ProgressView().controlSize(.small); Text(app.coreLoadingText ?? "").font(Typo.small).foregroundStyle(Tokens.muted) }
             case .ready:
@@ -85,8 +85,6 @@ struct CoreSection: View {
             }
         }
         if let e = core.lastBackupError { SyncNote(text: e, kind: .error) }
-
-        if let b = app.bridge { PhoneBridgeRows(bridge: b) }
     }
 
     // MARK: rows
@@ -195,42 +193,5 @@ struct CoreSection: View {
         guard let last = core.backups.first else { return L("core.noBackup", en: "One copy a day, the last 7 kept, in {d}. None yet.", ja: nil, ["d": dir]) }
         return L("core.backupText", en: "One copy a day, the last 7 kept, in {d}. Latest: {f} ({n} kept).", ja: nil,
                  ["d": dir, "f": last.lastPathComponent, "n": core.backups.count])
-    }
-}
-
-/// Keeping the phone in step: the phone still syncs through the Summit helper (the Python service and the old
-/// summit.db). Changes made there always come in; sending the Mac's edits out is the user's switch.
-private struct PhoneBridgeRows: View {
-    @Bindable var bridge: HelperBridge
-    @State private var showLog = false
-
-    var body: some View {
-        SyncOption(L("core.phone", en: "Send Mac edits to the phone", ja: "Mac の編集をスマホへ送る"),
-                   subtitle: L("core.phoneSub", en: "The phone and device sync still read the Summit helper's database. On: your playlist, folder and like edits on the Mac are sent to the helper (it writes its own summit.db) so the phone sees them. Off: the phone keeps the library as it was at the switch. Changes made on the phone always come in.",
-                               ja: "スマホとデバイス同期はまだ Summit ヘルパーのデータベースを読みます。オン: Mac でのプレイリスト・フォルダー・お気に入りの変更をヘルパーへ送ります (ヘルパーが summit.db に書き込みます)。オフ: スマホは切り替え時点のまま。スマホでの変更は常に取り込みます。")) {
-            Toggle("", isOn: $bridge.push).toggleStyle(.switch).controlSize(.small).labelsHidden().tint(Tokens.sign)
-        }
-        HStack(spacing: Tokens.s2) {
-            Text(status).font(Typo.small).foregroundStyle(bridge.lastError == nil ? Tokens.muted : Color(syncHex: 0xFFC46B))
-            Spacer()
-            FlatButton(L("core.syncNow", en: "Check now", ja: "今すぐ確認"), compact: true) { Task { await bridge.sync() } }.disabled(bridge.syncing)
-            if !bridge.events.isEmpty { FlatButton(L("core.log", en: "What changed", ja: "変更履歴"), active: showLog, compact: true) { showLog.toggle() } }
-        }
-        .padding(.bottom, 4)
-        if showLog {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(bridge.events.prefix(30)) { e in
-                    Text("\(e.at.formatted(date: .omitted, time: .shortened))  \(e.text)").font(Typo.small)
-                        .foregroundStyle(e.conflict ? Color(syncHex: 0xFFC46B) : Tokens.muted)
-                }
-            }
-            .padding(.leading, Tokens.s3)
-        }
-    }
-
-    var status: String {
-        if let e = bridge.lastError { return e }
-        if let d = bridge.lastSync { return L("core.synced", en: "Checked the helper at {t}.", ja: "{t} に確認しました。", ["t": d.formatted(date: .omitted, time: .shortened)]) }
-        return L("core.notSynced", en: "Not checked yet.", ja: "まだ確認していません。")
     }
 }

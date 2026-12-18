@@ -25,3 +25,5 @@ mockups/library.json
 *.wav.cache
 /perform/**/target*/
 /mac/**/.build*/
+/data/lighting-refs/
+/perform/target-mlx

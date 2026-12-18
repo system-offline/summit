@@ -1,5 +1,5 @@
-// Summit's own services, in the app (perform/server through `sc_call("phone.*" / "sync.*")`): what the Python
-// helper used to do for the phone and devices. See perform/NATIVE.md.
+// Summit's own services, in the app (perform/server through `sc_call("phone.*" / "sync.*")`): the phone's and
+// devices' side of Summit (the retired Python helper's job until 2026-12-18). See perform/NATIVE.md.
 //
 // - `NativeServices` (observable): Settings › Phone sync. Turns the built-in phone sync on/off (Wi-Fi listener +
 //   Bonjour, optionally the localhost port `tailscale serve` forwards to), shows pairing and status.
@@ -8,8 +8,8 @@
 //                /api/offline, /api/extplaylists
 //   (The Mac's own neighbors / suggest / discover stay with CoreBackend's SoundServices, which map uids to the Mac's
 //   track order; the phone's go through perform/server's vectors.rs.)
-//     when on    /api/lan/info, /api/lan/settings, /api/lan/devices/{id} (pairing for the built-in listener)
-//   Everything else goes on to CoreBackend (and from there to the helper).
+//                /api/lan/info, /api/lan/settings, /api/lan/devices/{id} (pairing)
+//   Everything else goes on to CoreBackend.
 import Foundation
 import Observation
 import PerformEngine
@@ -42,9 +42,10 @@ public struct NSPhoneStatus: Decodable, Hashable, Sendable {
 public struct NSSettings: Codable, Hashable, Sendable {
     /// Phone sync listener on (Wi-Fi 8767 + Bonjour).
     public var phone = false
-    /// Also serve on 127.0.0.1:8766 for `tailscale serve` (only once the helper no longer holds that port).
+    /// Also serve on 127.0.0.1:8766 for `tailscale serve`.
     public var tailscale = false
     public init() {}
+    public init(phone: Bool, tailscale: Bool) { self.phone = phone; self.tailscale = tailscale }
 }
 
 final class NSFlags: @unchecked Sendable {
@@ -89,14 +90,29 @@ public final class NativeServices {
     @ObservationIgnored public let routes: NSRoutes
     @ObservationIgnored let version: String
 
-    public init(core: SummitCore, next: any LocalRoutes) {
+    /// `dataDir`: the database's folder (where the phone's `lan.json` lives).
+    public init(core: SummitCore, next: any LocalRoutes, dataDir: URL? = nil) {
         caller = NSCaller(core: core)
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
         version = "Summit for Mac \(v ?? "dev")"
         routes = NSRoutes(caller: caller, next: next, flags: flags)
         if let d = try? caller.raw("settings.get", ["key": "native_services"]),
            let s = try? JSONDecoder().decode(NSSettings.self, from: d) { settings = s }
+        else if let dataDir, let s = Self.migrated(dataDir: dataDir) {
+            // First launch after the helper was retired: the user had its phone sync, so keep the phone working.
+            settings = s
+            save()
+        }
         flags.phone = settings.phone
+    }
+
+    /// Settings for a user who never touched built-in phone sync: on (Wi-Fi + the Tailscale port the helper served)
+    /// when the helper's pairing file says its phone sync was on; nil (stay off) otherwise.
+    nonisolated static func migrated(dataDir: URL) -> NSSettings? {
+        guard let d = try? Data(contentsOf: dataDir.appendingPathComponent("lan.json")),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
+        guard o["enabled"] as? Bool ?? true else { return nil }
+        return NSSettings(phone: true, tailscale: true)
     }
 
     private func save() {
@@ -189,8 +205,6 @@ public final class NSRoutes: LocalRoutes, @unchecked Sendable {
         self.flags = flags
     }
 
-    public func helperUnavailable(_ path: String) -> SummitError { next.helperUnavailable(path) }
-
     /// Read the Music app's playlists and hand them to device sync and the phone.
     static func pushMusic(_ c: NSCaller) {
         let r = NSMusicLibrary.read()
@@ -239,7 +253,7 @@ public final class NSRoutes: LocalRoutes, @unchecked Sendable {
         case ("GET", 1, "extplaylists"):
             // the same reply the phone gets
             return try c.raw("phone.ext_playlists")
-        case (_, _, "lan") where flags.phone:
+        case (_, _, "lan"):
             switch (method, Array(p.dropFirst())) {
             case ("GET", ["info"]): return try c.raw("phone.status")
             case ("POST", ["settings"]): return try c.raw("phone.settings", b)
