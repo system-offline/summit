@@ -27,68 +27,82 @@ pub fn octave_choice(bpm: f64, prm: &Params) -> f64 {
     best
 }
 
-/// Keep every other coarse beat. Which half: the one that carries the low-band (kick) attacks,
-/// with the coarse downbeats as a second opinion; decided per 16-beat window with hysteresis, so
-/// a tracker that slipped by one beat mid-track is followed instead of trusted.
-pub fn halve_beats(x: &[f32], sr: f64, cb: &[f64], cdb: &[f64]) -> Vec<f64> {
-    let dec = ((sr / 4000.0).floor() as usize).max(1);
+/// The bands of the halving evidence: kick, snare body, mids, highs (`None` = high-pass).
+const HALVE_BANDS: [(f64, Option<f64>); 4] = [(30.0, Some(180.0)), (180.0, Some(800.0)), (800.0, Some(3000.0)), (3000.0, None)];
+
+/// Attack strength in one band at each time: the 10 ms envelope's rise from 40 ms before to
+/// 60 ms after.
+fn band_rise(x: &[f32], sr: f64, lo: f64, hi: Option<f64>, times: &[f64]) -> Vec<f64> {
+    let dec = if hi.is_some() { ((sr / 8000.0).floor() as usize).max(1) } else { 1 };
+    let sos = match hi {
+        Some(h) => butter_sos(2, Band::Pass(lo, h), sr),
+        None => butter_sos(2, Band::High(lo), sr),
+    };
     let srl = sr / dec as f64;
-    let lo: Vec<f32> = sosfiltfilt(&butter_sos(2, Band::Pass(30.0, 180.0), sr), x).iter().step_by(dec).map(|v| v.abs() as f32).collect();
-    let env: Vec<f64> = boxcar(&lo, (0.02 * srl) as usize | 1).iter().map(|&v| v as f64).collect();
-    let n = cb.len();
+    let band: Vec<f32> = sosfiltfilt(&sos, x).iter().step_by(dec).map(|v| v.abs() as f32).collect();
+    let env: Vec<f64> = boxcar(&band, (0.01 * srl) as usize | 1).iter().map(|&v| v as f64).collect();
     let ne = env.len() as i64;
-    let mut e = vec![0.0; n];
-    for (k, &t) in cb.iter().enumerate() {
-        let i = (t * srl) as i64;
-        let a_ = (i - (0.04 * srl) as i64).max(0);
-        let z_ = (ne - 1).min(i + (0.06 * srl) as i64);
-        if z_ > a_ + 2 && i > a_ && z_ > i {
-            let hi = env[i as usize..z_ as usize].iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-            let lo = env[a_ as usize..=i as usize].iter().cloned().fold(f64::INFINITY, f64::min);
-            e[k] = (hi - lo).max(0.0);
-        }
-    }
-    let mut dbv = vec![0.0; n];
-    for &d in cdb {
-        let dist: Vec<f64> = cb.iter().map(|&c| (c - d).abs()).collect();
-        dbv[np::argmin(&dist)] += 1.0;
-    }
-    let pos: Vec<f64> = e.iter().cloned().filter(|&v| v > 0.0).collect();
-    if !pos.is_empty() {
-        let m = np::median(&pos) + 1e-12;
-        for v in e.iter_mut() {
-            *v /= m;
-        }
-    }
-    let score: Vec<f64> = (0..n).map(|k| e[k] + 0.5 * dbv[k]).collect();
-    const W: usize = 16;
-    let odd: Vec<f64> = score.iter().skip(1).step_by(2).cloned().collect();
-    let even: Vec<f64> = score.iter().step_by(2).cloned().collect();
-    let glob = (np::sum(&odd) > np::sum(&even)) as usize;
-    let mut par = Vec::new();
-    let mut cur: Option<usize> = None;
-    let mut a_ = 0;
-    while a_ < n {
-        let z_ = (a_ + W).min(n);
-        let s0: Vec<f64> = (a_..z_).filter(|k| k % 2 == 0).map(|k| score[k]).collect();
-        let s1: Vec<f64> = (a_..z_).filter(|k| k % 2 == 1).map(|k| score[k]).collect();
-        let (sc0, sc1) = (np::sum(&s0), np::sum(&s1));
-        let big = sc0.max(sc1).max(1e-9);
-        let want = if (sc0 - sc1).abs() < 0.3 * big { glob } else { (sc1 > sc0) as usize };
-        cur = Some(match cur {
-            None => want,
-            Some(c) => {
-                if (sc0 - sc1).abs() > 0.5 * big {
-                    want
-                } else {
-                    c
-                }
+    times
+        .iter()
+        .map(|&t| {
+            let i = (t * srl) as i64;
+            let a_ = (i - (0.04 * srl) as i64).max(0);
+            let z_ = (ne - 1).min(i + (0.06 * srl) as i64);
+            if 0 <= a_ && a_ < i && i < z_ {
+                let hi = env[i as usize..z_ as usize].iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+                let lo = env[a_ as usize..=i as usize].iter().cloned().fold(f64::INFINITY, f64::min);
+                (hi - lo).max(0.0)
+            } else {
+                0.0
             }
-        });
-        par.push(cur.unwrap());
-        a_ += W;
+        })
+        .collect()
+}
+
+/// Keep every other coarse beat: ONE parity for the whole track. Which half: the one whose beats
+/// carry the attacks, summed over four bands as contrasts (kick, snare body, mids, highs: no
+/// single band is the beat on every track - a syncopated kick or bass puts the low band on the
+/// off-beat). The beat count only restarts where the coarse beats skip or add one (an interval
+/// far from its neighbours'); such a run takes the other parity only when its own evidence
+/// clearly says so. `_cdb`: the coarse downbeats, no longer a vote (kept for the call shape).
+pub fn halve_beats(x: &[f32], sr: f64, cb: &[f64], _cdb: &[f64], prm: &Params) -> Vec<f64> {
+    let n = cb.len();
+    let e: Vec<Vec<f64>> = HALVE_BANDS.iter().map(|&(lo, hi)| band_rise(x, sr, lo, hi, cb)).collect();
+    // evidence for parity `par` (of the index) over beats [a_, z_): sum over bands of (on - off) / (on + off)
+    let contrast = |a_: usize, z_: usize, par: usize| -> f64 {
+        let mut c = 0.0;
+        for eb in &e {
+            let on: Vec<f64> = (a_..z_).filter(|k| k % 2 == par).map(|k| eb[k]).collect();
+            let off: Vec<f64> = (a_..z_).filter(|k| k % 2 != par).map(|k| eb[k]).collect();
+            let (s1, s0) = (np::sum(&on), np::sum(&off));
+            if s1 + s0 > 0.0 {
+                c += (s1 - s0) / (s1 + s0);
+            }
+        }
+        c
+    };
+    let glob = (contrast(0, n, 1) > 0.0) as usize;
+    // runs of beats without a skipped or extra beat
+    let ibi: Vec<f64> = cb.windows(2).map(|w| w[1] - w[0]).collect();
+    let med = if ibi.len() >= 9 { medfilt(&ibi, 9) } else { vec![np::median(&ibi); ibi.len()] };
+    let mut cuts = vec![0usize];
+    for i in 0..ibi.len() {
+        let ratio = ibi[i] / med[i].max(1e-6);
+        if ratio < 0.62 || ratio > 1.6 {
+            cuts.push(i + 1);
+        }
     }
-    (0..n).filter(|&k| k % 2 == par[k / W]).map(|k| cb[k]).collect()
+    cuts.push(n);
+    let mut out = Vec::with_capacity(n / 2 + 1);
+    for w in cuts.windows(2) {
+        let (a_, z_) = (w[0], w[1]);
+        let mut par = glob;
+        if z_ - a_ >= 16 && contrast(a_, z_, 1 - glob) > prm.halve_run_contrast {
+            par = 1 - glob;
+        }
+        out.extend((a_..z_).filter(|k| k % 2 == par).map(|k| cb[k]));
+    }
+    out
 }
 
 /// The assembled beats (parallel arrays). `src` = segment index, or -1 for a dynamic beat.

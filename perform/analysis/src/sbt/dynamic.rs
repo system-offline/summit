@@ -164,6 +164,8 @@ pub struct Bridged {
     pub t1: f64,
     pub beats: i64,
     pub tracker_beats: i64,
+    /// The coarse beats shaped this bridge (the tracker stayed locked through the gap).
+    pub locked: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -310,13 +312,30 @@ pub fn beats_dynamic(cb: &[f64], ht: &[f64], hs: &[f64], hpos: &[f64], dur: f64,
         if n_true < 1 || (span / n_true.max(1) as f64 / pm - 1.0).abs() > 0.04 {
             n_true = (b_ - a_) as i64; // the tempo itself changes across the gap: keep the tracker's count
         }
-        for j in 1..n_true {
-            ys.push(y[a_] + span * j as f64 / n_true as f64);
-            ws.push(400.0);
-            hv.push(false);
-            cf.push(0.2);
+        // Where the coarse tracker stayed locked through the gap (regular beats, the same count
+        // as the tempo carry), its beats shape the bridge: pinned to the hits at both ends (their
+        // offsets from the coarse beats interpolated across), loosely weighted. Elsewhere the
+        // bridge is free (uniform, tempo-continuous).
+        let ibi_g: Vec<f64> = cb[a_..=b_].windows(2).map(|w| w[1] - w[0]).collect();
+        let med_g = np::median(&ibi_g);
+        let locked = n_true == (b_ - a_) as i64 && ibi_g.iter().map(|d| (d / med_g - 1.0).abs()).fold(0.0, f64::max) < prm.bridge_reg_tol;
+        if locked {
+            let (oa, ob) = (y[a_] - cb[a_], y[b_] - cb[b_]);
+            for k in a_ + 1..b_ {
+                ys.push(cb[k] + oa + (ob - oa) * (k - a_) as f64 / (b_ - a_) as f64);
+                ws.push(prm.sigma_coarse);
+                hv.push(false);
+                cf.push(0.2);
+            }
+        } else {
+            for j in 1..n_true {
+                ys.push(y[a_] + span * j as f64 / n_true as f64);
+                ws.push(400.0);
+                hv.push(false);
+                cf.push(0.2);
+            }
         }
-        info.bridged.push(Bridged { t0: y[a_], t1: y[b_], beats: n_true, tracker_beats: (b_ - a_) as i64 });
+        info.bridged.push(Bridged { t0: y[a_], t1: y[b_], beats: n_true, tracker_beats: (b_ - a_) as i64, locked });
     }
     let last = hk[hk.len() - 1];
     ys.push(y[last]);

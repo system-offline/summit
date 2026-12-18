@@ -86,6 +86,11 @@ pub struct Params {
     pub loose: bool,
     /// Causal attack-band filters (no pre-ringing before the hit).
     pub causal: bool,
+    /// Dynamic grid: coarse beats this regular across a hitless gap shape the bridge.
+    pub bridge_reg_tol: f64,
+    /// Halving: a run of coarse beats leaves the track's parity when its four-band contrast for
+    /// the other one exceeds this.
+    pub halve_run_contrast: f64,
     /// Fused bar phase ([`downbeats::fuse`]: neural downbeats + audio evidence + continuity)
     /// instead of the prototype's neural-only vote. `None` = the entry point's default: off in
     /// [`analyze`] (the prototype, bit for bit), on in [`analyze_with_coarse_raw`]. Only bar
@@ -122,6 +127,8 @@ impl Default for Params {
             lam_dyn: 30.0,
             loose: false,
             causal: true,
+            bridge_reg_tol: 0.12,
+            halve_run_contrast: 0.6,
             fuse_downbeats: None,
         }
     }
@@ -324,8 +331,8 @@ pub fn analyze(mono: &[f32], sample_rate: u32, coarse: &Coarse, prm: &Params) ->
             }
             cb = nb;
         } else if m0 == 0.5 {
-            // keep the beats that carry the coarse downbeats
-            cb = assemble::halve_beats(x, sr, &cb, cdb);
+            // keep the half that carries the attacks (one parity for the track)
+            cb = assemble::halve_beats(x, sr, &cb, cdb, prm);
         }
     }
     if cb.len() < 8 || too_short {

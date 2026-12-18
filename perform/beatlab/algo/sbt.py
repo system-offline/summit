@@ -47,6 +47,8 @@ P = dict(
     lam_dyn=30.0,        # smoother stiffness (3rd-difference penalty) of the dynamic pulse
     loose=0,             # second pass (looser constant-tempo runs of all onsets): off
     causal=1,            # causal attack-band filters (no pre-ringing before the hit)
+    bridge_reg_tol=0.12,     # dynamic grid: coarse beats this regular across a hitless gap shape the bridge
+    halve_run_contrast=0.6,  # halving: a run of coarse beats leaves the track parity when its 4-band contrast for the other one exceeds this
 )
 
 
@@ -922,37 +924,60 @@ def analyze(path, key=None, verbose=False, coarse=None):
     return res
 
 
-def halve_beats(x, sr, cb, cdb):
-    """Keep every other coarse beat. Which half: the one that carries the low-band (kick) attacks,
-    with the coarse downbeats as a second opinion; decided per 16-beat window with hysteresis, so
-    a tracker that slipped by one beat mid-track is followed instead of trusted."""
-    dec = max(1, int(sr // 4000))
-    lo = np.abs(sg.sosfiltfilt(sg.butter(2, [30.0, 180.0], "bp", fs=sr, output="sos"), x)[::dec])
+HALVE_BANDS = ((30.0, 180.0), (180.0, 800.0), (800.0, 3000.0), (3000.0, None))
+
+
+def _band_rise(x, sr, lo, hi, times):
+    """Attack strength in one band at each time: the 10 ms envelope's rise from 40 ms before to
+    60 ms after."""
+    dec = max(1, int(sr // 8000)) if hi is not None else 1
+    sos = sg.butter(2, [lo, hi], "bp", fs=sr, output="sos") if hi is not None else sg.butter(2, lo, "hp", fs=sr, output="sos")
+    env = boxcar(np.abs(sg.sosfiltfilt(sos, x)[::dec]).astype(np.float32), int(0.01 * (sr / dec)) | 1).astype(np.float64)
     srl = sr / dec
-    env = boxcar(lo.astype(np.float32), int(0.02 * srl) | 1).astype(np.float64)
-    e = np.zeros(len(cb))
-    for k, t_ in enumerate(cb):
+    out = np.zeros(len(times))
+    for k, t_ in enumerate(times):
         i = int(t_ * srl); a_, z_ = max(0, i - int(0.04 * srl)), min(len(env) - 1, i + int(0.06 * srl))
-        if z_ > a_ + 2:
-            e[k] = max(env[i:z_].max() - env[a_:i + 1].min(), 0.0) if i > a_ and z_ > i else 0.0
-    dbv = np.zeros(len(cb))
-    for d_ in cdb:
-        dbv[int(np.argmin(np.abs(cb - d_)))] += 1.0
-    e = e / (np.median(e[e > 0]) + 1e-12) if (e > 0).any() else e
-    score = e + 0.5 * dbv
-    W = 16
-    par = []
-    cur = None
-    glob = int(score[1::2].sum() > score[0::2].sum())
-    for a_ in range(0, len(cb), W):
-        sc0, sc1 = score[a_:a_ + W][(np.arange(a_, min(a_ + W, len(cb))) % 2) == 0].sum(), score[a_:a_ + W][(np.arange(a_, min(a_ + W, len(cb))) % 2) == 1].sum()
-        want = glob if abs(sc0 - sc1) < 0.3 * max(sc0, sc1, 1e-9) else int(sc1 > sc0)
-        cur = want if cur is None else (want if abs(sc0 - sc1) > 0.5 * max(sc0, sc1, 1e-9) else cur)
-        par.append(cur)
-    keep = np.array([(k % 2) == par[k // W] for k in range(len(cb))])
-    out = cb[keep]
-    # a parity switch can leave two kept beats adjacent or three apart: fine, the fine stage re-times
+        if 0 <= a_ < i < z_:
+            out[k] = max(env[i:z_].max() - env[a_:i + 1].min(), 0.0)
     return out
+
+
+def halve_beats(x, sr, cb, cdb):
+    """Keep every other coarse beat: ONE parity for the whole track. Which half: the one whose
+    beats carry the attacks, summed over four bands as contrasts (kick, snare body, mids, highs:
+    no single band is the beat on every track - a syncopated kick or bass puts the low band on
+    the off-beat). The beat count only restarts where the coarse beats skip or add one (an
+    interval far from its neighbours'); such a run takes the other parity only when its own
+    evidence clearly says so."""
+    n = len(cb)
+    e = [_band_rise(x, sr, lo, hi, cb) for lo, hi in HALVE_BANDS]
+    idx = np.arange(n)
+
+    def contrast(a_, z_, par):
+        """Evidence for parity `par` (of the index) over beats [a_, z_): sum over bands of (on - off) / (on + off)."""
+        c = 0.0
+        m1 = (idx[a_:z_] % 2) == par
+        for eb in e:
+            s1, s0 = eb[a_:z_][m1].sum(), eb[a_:z_][~m1].sum()
+            if s1 + s0 > 0:
+                c += (s1 - s0) / (s1 + s0)
+        return c
+
+    glob = int(contrast(0, n, 1) > 0)
+    # runs of beats without a skipped or extra beat
+    ibi = np.diff(cb)
+    med = sg.medfilt(ibi, 9) if len(ibi) >= 9 else np.full(len(ibi), np.median(ibi))
+    ratio = ibi / np.maximum(med, 1e-6)
+    cuts = [0] + [int(i) + 1 for i in np.flatnonzero((ratio < 0.62) | (ratio > 1.6))] + [n]
+    keep = np.zeros(n, bool)
+    for a_, z_ in zip(cuts[:-1], cuts[1:]):
+        par = glob
+        if z_ - a_ >= 16:
+            c = contrast(a_, z_, 1 - glob)
+            if c > P["halve_run_contrast"]:
+                par = 1 - glob
+        keep[a_:z_] = (idx[a_:z_] % 2) == par
+    return cb[keep]
 
 
 def robust_period(cb):
@@ -1267,9 +1292,20 @@ def beats_dynamic(cb, ht, hs, hpos, dur):
         n_true = int(round(span / pm))
         if n_true < 1 or abs(span / max(n_true, 1) / pm - 1) > 0.04:
             n_true = b_ - a_   # the tempo itself changes across the gap: keep the tracker's count
-        for j in range(1, n_true):
-            ys.append(y[a_] + span * j / n_true); ws.append(400.0); hv.append(False); cf.append(0.2)
-        info["bridged"].append(dict(t0=float(y[a_]), t1=float(y[b_]), beats=int(n_true), tracker_beats=int(b_ - a_)))
+        # Where the coarse tracker stayed locked through the gap (regular beats, the same count as
+        # the tempo carry), its beats shape the bridge: pinned to the hits at both ends (their
+        # offsets from the coarse beats interpolated across), loosely weighted. Elsewhere the
+        # bridge is free (uniform, tempo-continuous).
+        ibi_g = np.diff(cb[a_:b_ + 1])
+        locked = n_true == b_ - a_ and float(np.max(np.abs(ibi_g / np.median(ibi_g) - 1.0))) < P["bridge_reg_tol"]
+        if locked:
+            oa, ob = y[a_] - cb[a_], y[b_] - cb[b_]
+            for k in range(a_ + 1, b_):
+                ys.append(cb[k] + oa + (ob - oa) * (k - a_) / (b_ - a_)); ws.append(P["sigma_coarse"]); hv.append(False); cf.append(0.2)
+        else:
+            for j in range(1, n_true):
+                ys.append(y[a_] + span * j / n_true); ws.append(400.0); hv.append(False); cf.append(0.2)
+        info["bridged"].append(dict(t0=float(y[a_]), t1=float(y[b_]), beats=int(n_true), tracker_beats=int(b_ - a_), locked=bool(locked)))
     ys.append(y[hk[-1]]); ws.append(sg_[hk[-1]]); hv.append(True); cf.append(1.0)
     ys, ws, hv, cf = np.array(ys), np.array(ws), np.array(hv), np.array(cf)
     z, post_sd, _, w, s_ = smooth_dynamic(ys, ws, [lam])
