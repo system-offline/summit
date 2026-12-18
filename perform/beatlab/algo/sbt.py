@@ -820,6 +820,33 @@ def analyze(path, key=None, verbose=False, coarse=None):
             keep[drop] = False
     beats, sd, src, onset_obs = beats[keep], sd[keep], src[keep], onset_obs[keep]
     conf, pulse = conf[keep], pulse[keep]
+    # regularity repair outside tight segments: an interval far from its neighbours' is a tracker
+    # slip (never a real beat) -> drop the weaker of two crowded beats, fill a double-length hole
+    for _ in range(3):
+        d = np.diff(beats)
+        if len(d) < 9:
+            break
+        med = sg.medfilt(d, 9)
+        ratio = d / np.maximum(med, 1e-6)
+        drop = np.zeros(len(beats), dtype=bool); ins = []
+        for i in np.flatnonzero((ratio < 0.62) | ((ratio > 1.6) & (ratio < 2.5))):
+            if src[i] >= 0 and src[i + 1] >= 0:
+                continue          # machine-tight on both sides: a real tempo step or phase jump
+            if ratio[i] < 0.62:
+                j = i if (conf[i] < conf[i + 1] and src[i] < 0) or src[i + 1] >= 0 else i + 1
+                if src[j] < 0 and not drop[max(j - 1, 0)]:
+                    drop[j] = True
+            else:
+                ins.append(i)
+        if not drop.any() and not ins:
+            break
+        add_t = np.array([0.5 * (beats[i] + beats[i + 1]) for i in ins if not (drop[i] or drop[i + 1])])
+        keep2 = ~drop
+        beats = np.concatenate([beats[keep2], add_t]); sd = np.concatenate([sd[keep2], np.full(len(add_t), 15.0)])
+        src = np.concatenate([src[keep2], np.full(len(add_t), -1, dtype=src.dtype)]); onset_obs = np.concatenate([onset_obs[keep2], np.full(len(add_t), np.nan)])
+        conf = np.concatenate([conf[keep2], np.full(len(add_t), 0.2)]); pulse = np.concatenate([pulse[keep2], add_t])
+        o = np.argsort(beats)
+        beats, sd, src, onset_obs, conf, pulse = beats[o], sd[o], src[o], onset_obs[o], conf[o], pulse[o]
     if whole:
         klass = "machine_tight"
     else:
