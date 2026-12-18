@@ -99,6 +99,7 @@ mod tests {
             beats_per_bar: 4,
             markers: vec![],
             confidence: None,
+            static_grid: None,
         }
     }
 

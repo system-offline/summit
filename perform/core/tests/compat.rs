@@ -101,6 +101,7 @@ fn analysis_is_stored_next_to_imported_values() {
         beats_per_bar: 4,
         markers: vec![],
         confidence: Some(0.9),
+        static_grid: None,
     };
     let (_, active) = core.db.write(|c| library::put_grid(c, id, "analyzed", &g)).unwrap();
     assert!(!active, "an analysis never replaces the imported (rekordbox) BPM");
@@ -177,4 +178,59 @@ fn likes_plays_cues_info_genres() {
     assert_eq!(q["queued"], 6 * 4 + 4);
     call(&core, "settings.set", json!({"key": "k", "value": {"a": 1}}));
     assert_eq!(call(&core, "settings.get", json!({"key": "k"})), json!({"a": 1}));
+}
+
+#[test]
+fn perform_track_gives_static_and_dynamic_grids() {
+    // [sync] Both analysed grids in one row; the imported (rekordbox) grid stays active and is the
+    // static grid; the analysed tempo map is the dynamic one; the track remembers its choice.
+    let (_d, core) = setup();
+    let id = core.db.read(|c| library::track_id_by_uid(c, "t0")).unwrap().unwrap();
+    let m = |ms: f64, bpm: f32, b: u8, f: u8| library::TempoMarker { position_ms: ms, bpm, beat_in_bar: b, flags: f };
+    let g = library::Beatgrid {
+        id: 0,
+        source: "analyzed".into(),
+        imported_from: None,
+        analyzer_version: Some(2),
+        is_active: false,
+        bpm: 124.0,
+        first_beat_ms: 100.0,
+        beats_per_bar: 4,
+        markers: vec![m(100.0, 124.0, 1, 0), m(60_100.0, 125.0, 1, library::MARKER_UNSURE)],
+        confidence: Some(0.8),
+        static_grid: Some(library::StaticGrid { bpm: 124.4, first_beat_ms: 98.0, confidence: Some(0.7) }),
+    };
+    core.db.write(|c| library::put_grid(c, id, "analyzed", &g)).unwrap();
+    let back = core.db.read(|c| library::grids(c, id)).unwrap();
+    let a = back.iter().find(|x| x.source == "analyzed").unwrap();
+    assert_eq!(a.static_grid, g.static_grid, "static grid stored next to the dynamic one");
+    let p = call(&core, "app.perform_track", json!({"id": "t0"}));
+    assert_eq!(p["sync_grid"], "static");
+    assert_eq!(p["grids"]["static"]["bpm"], 124.5, "the active imported grid is the static grid");
+    assert_eq!(p["grids"]["dynamic"]["markers"].as_array().unwrap().len(), 2);
+    assert_eq!(p["grids"]["dynamic"]["markers"][1]["flags"], 4);
+    assert_eq!(p["grids"]["dynamic"]["markers"][1]["time"], 60.1);
+    // Analysed grid active: its own static grid.
+    call(&core, "grid.reset", json!({"id": id}));
+    let p = call(&core, "app.perform_track", json!({"id": "t0"}));
+    assert_eq!(p["grids"]["static"]["bpm"], 124.4);
+    assert_eq!(p["grids"]["static"]["source"], "analyzed_static");
+    // Remembered per track, then the app default.
+    call(&core, "app.perform_sync_grid", json!({"id": "t0", "mode": "dynamic"}));
+    let p = call(&core, "app.perform_track", json!({"id": "t0"}));
+    assert_eq!((p["sync_grid"].as_str(), p["sync_grid_remembered"].as_bool()), (Some("dynamic"), Some(true)));
+    assert_eq!(p["grids"]["mode"], "dynamic");
+    call(&core, "app.perform_sync_grid", json!({"id": "t0", "mode": null}));
+    call(&core, "settings.set", json!({"key": "perform.sync_grid", "value": "dynamic"}));
+    let p = call(&core, "app.perform_track", json!({"id": "t0"}));
+    assert_eq!((p["sync_grid"].as_str(), p["sync_grid_remembered"].as_bool()), (Some("dynamic"), Some(false)));
+    assert!(api::call(&core, "app.perform_sync_grid", &json!({"id": "t0", "mode": "wobbly"})).is_err());
+    // A user's constant grid wins: no dynamic grid offered.
+    let mut u = g.clone();
+    u.markers.clear();
+    u.static_grid = None;
+    core.db.write(|c| library::put_grid(c, id, "user", &u)).unwrap();
+    let p = call(&core, "app.perform_track", json!({"id": "t0"}));
+    assert!(p["grids"]["dynamic"].is_null());
+    assert_eq!(p["grids"]["static"]["source"], "user");
 }
