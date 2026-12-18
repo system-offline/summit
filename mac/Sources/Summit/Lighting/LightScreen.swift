@@ -68,7 +68,14 @@ struct LightScreen: View {
         // The timeline follows the deck you're hearing (until you pick another track).
         .onChange(of: perf.reference) { _, r in followDeck(r) }
         .onChange(of: app.player.isPlaying) { _, playing in if playing && perf.audioOn { perf.pausePlayer() } }
-        .onChange(of: perf.trackIDs) { _, _ in followDeck(perf.reference) }
+        .onChange(of: perf.trackIDs) { old, new in
+            followDeck(perf.reference)
+            // Loading a track here means you want to see its show: lighting comes on (output stays as chosen).
+            if !LightModel.isSnapshot, zip(old, new).contains(where: { $0 != $1 && $1 != nil }) { m.autoOn() }
+        }
+        .onChange(of: perf.decks.map(\.playing)) { _, playing in
+            if !LightModel.isSnapshot, playing.contains(true) { m.autoOn() }
+        }
         .overlay {
             // Snapshots can't capture sheet windows: draw the sheet in place.
             if LightModel.isSnapshot, let ids = m.sheetIDs {
@@ -116,19 +123,7 @@ struct LightScreen: View {
                 .allowsHitTesting(false)
             }
             LightBuildCountdown()
-            if !m.isOn {
-                HStack(spacing: 6) {
-                    Text(L("light.preview", en: "Preview", ja: "プレビュー")).labelStyle(9.5, color: Tokens.ink, tracking: 1.5)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Tokens.tube)
-                    Text(L("light.preview.msg", en: "Demo animation. Turn Lighting on to see your real show.",
-                           ja: "デモ表示です。照明をオンにすると実際のショーが表示されます。"))
-                        .font(Typo.small).foregroundStyle(Tokens.text)
-                        .shadow(color: .black, radius: 3)
-                }
-                .padding(.top, 38 + Tokens.s2).padding(.leading, Tokens.s3)
-                .allowsHitTesting(false)
-            }
+            if !m.isOn { LightOffOverlay() }
         }
         // Windows agent: pop the stage out (projector / second display); while out, this spot says where it is.
         .overlay { ShellPoppedOut(kind: .visualizer) }

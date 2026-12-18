@@ -49,6 +49,7 @@ pub mod build;
 pub mod blocks; // lighting building blocks 11–20 (LIGHTING_BLOCKS.md)
 pub mod blocks2; // [blocks2] building blocks batch 2 (LIGHTING_BLOCKS_2.md)
 pub mod pixels; // [pixels] pixel-bar effects (LIGHTING_PIXELS.md)
+pub mod strip; // Lighting UI agent: rendered timeline strips (what the lanes draw)
 
 pub use render::{DeckInput, DeckLight, MixInput, Renderer, Settings};
 pub use system::{DeckSource, LightingSystem, Status};

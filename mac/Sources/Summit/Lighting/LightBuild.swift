@@ -84,6 +84,18 @@ extension LightModel {
         app?.toasts.error(L("light.build.err", en: "The build didn't start: {e}", ja: "ビルドを開始できません：{e}", ["e": e.localizedDescription]))
     }
 
+    // MARK: auto on
+
+    /// A deck was loaded or started from the Lighting screen while lighting is off: turn it on so the stage, the
+    /// timeline and builds follow what's playing. Output stays as chosen (never hardware picked here).
+    func autoOn() {
+        guard !isOn, !starting else { return }
+        turnOn()
+        if isOn {
+            app?.toasts.show(L("light.autoOn", en: "Lighting on: following your decks", ja: "照明オン：デッキに連動しています"))
+        }
+    }
+
     // MARK: follow source
 
     func setSource(_ s: Lighting.Source) {
@@ -436,4 +448,29 @@ struct LightBuildInspector: View {
     }
 
     private func time(_ s: Double) -> String { String(format: "%d:%02d", Int(max(0, s)) / 60, Int(max(0, s)) % 60) }
+}
+
+// MARK: - off overlay
+
+/// Lighting off: the stage runs a demo, and says so unmistakably (scrim + message + Turn on).
+struct LightOffOverlay: View {
+    private var m: LightModel { LightModel.shared }
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.55)
+            VStack(spacing: Tokens.s3) {
+                Image(systemName: "lightbulb.slash").font(.system(size: 26, weight: .light)).foregroundStyle(Tokens.muted)
+                Text(L("light.offOverlay", en: "Lighting is off · this is a demo preview", ja: "照明はオフです・これはデモ表示です"))
+                    .font(Typo.body(15, .medium)).foregroundStyle(Tokens.hi)
+                Text(L("light.offOverlay.sub", en: "Turn it on to see your tracks' shows, builds and colours follow the decks. Playing a track here turns it on too.",
+                       ja: "オンにすると、曲のショー・ビルド・色がデッキに合わせて表示されます。ここで曲を再生してもオンになります。"))
+                    .font(Typo.small).foregroundStyle(Tokens.text).multilineTextAlignment(.center).frame(maxWidth: 420)
+                Button { m.turnOn() } label: { Label(L("light.turnOn", en: "Turn Lighting On", ja: "照明をオンにする"), systemImage: "power") }
+                    .buttonStyle(FlatButtonStyle(.primary))
+                    .fixedSize()
+                    .disabled(m.starting)
+            }
+            .padding(Tokens.s4)
+        }
+    }
 }

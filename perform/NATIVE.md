@@ -123,6 +123,8 @@ because it lists in a different order.
 | `/stream` AAC (AudioToolbox, faststart), Range, `/art` (incl. embedded art when the core has none) | ported | AIFF/WAV/24-bit ALAC → AAC 256k/128k, moov first, 206 ranges, 40/40 art codes match Python |
 | Phone copies job, offline set | ported | offline sets agree (4 tracks) |
 | FiiO card plan/sync/wipe/eject, Wi-Fi card manifest/library/file | ported | manifest: same art and playlists; card .m3u8 text identical for 84/87 |
-| Garmin | stub (501) | still to do |
-| Mac: Settings › Phone sync, in-process routing (`NativeServices.swift`), Music app playlists via ITLibrary | written, `swift build` green | not yet exercised in a running app |
+| Garmin (MTP via bundled libmtp, mass-storage, MP3 via bundled LAME + ID3v2.3; `garmin_format: "aac"` option) | ported | volume mode end to end on a disk image: sync, re-sync, deselect, wipe, contents; numbered files continue from the shared index; reuses the helper's MP3 cache. MTP is not tested: no watch was connected. |
+| Bundling (`mac/scripts/bundle-libs.sh`): libmtp, libusb, LAME, mpg123 → Contents/Frameworks, @loader_path | done | references rewritten and signed; `bundled_libraries_load` test loads both from the bundled folder |
+| Mac: Settings › Phone sync, in-process routing (`NativeServices.swift`), Music app playlists via ITLibrary | written, `swift build` green | Settings snapshot renders (off state). The on state is not yet exercised in the app (the same `Server::start` is covered by `examples/serve`). |
+| Android | verified | 29/29 unit tests; PerformJM21 emulator on the native server (adb reverse to test port 8842): library, art, playback (/stream), adding to a playlist (PUT, version 1→2) |
 

@@ -122,8 +122,8 @@ class Track:
         nyq = sr / 2
         self.bb = sos_zero(self.x, signal.butter(2, 30 / nyq, "high", output="sos"))
         self.hi = sos_zero(self.x, signal.butter(4, 1000 / nyq, "high", output="sos"))
-        self.lo = sos_zero(self.x, signal.butter(4, [30 / nyq, 200 / nyq], "band", output="sos"))
-        self.mid = sos_zero(self.x, signal.butter(4, [200 / nyq, 1000 / nyq], "band", output="sos"))
+        self.lo = sos_zero(self.x, signal.butter(4, [30 / nyq, 110 / nyq], "band", output="sos"))
+        self.mid = sos_zero(self.x, signal.butter(4, [150 / nyq, 1000 / nyq], "band", output="sos"))
         # Hilbert envelopes in blocks (a whole-track FFT is fine too, but this keeps memory flat)
         self.ehi = smooth(self._henv(self.hi), int(0.00025 * sr))
         self.ebb = smooth(self._henv(self.bb), int(0.001 * sr))
@@ -201,24 +201,25 @@ class Track:
 
 
 def xcorr_lag(seg, tmpl, max_lag):
-    """Lag (samples, fractional) of seg relative to tmpl maximising normalised correlation."""
+    """Lag (samples, fractional) of seg relative to tmpl maximising the normalised correlation
+    (Pearson, per lag), with parabolic interpolation of the peak."""
     n = len(tmpl)
-    best = []
     tn = tmpl - tmpl.mean()
     tnorm = np.sqrt((tn ** 2).sum()) + 1e-20
-    lags = np.arange(-max_lag, max_lag + 1)
-    r = np.empty(len(lags))
-    for q, L in enumerate(lags):
-        s = seg[max_lag + L: max_lag + L + n]
-        s = s - s.mean()
-        r[q] = (s * tn).sum() / (tnorm * (np.sqrt((s ** 2).sum()) + 1e-20))
+    num = np.correlate(seg, tn, "valid")[: 2 * max_lag + 1]
+    c1 = np.concatenate([[0.0], np.cumsum(seg)])
+    c2 = np.concatenate([[0.0], np.cumsum(seg * seg)])
+    k0 = np.arange(2 * max_lag + 1)
+    s1 = c1[k0 + n] - c1[k0]
+    s2 = c2[k0 + n] - c2[k0]
+    r = num / (tnorm * (np.sqrt(np.maximum(s2 - s1 * s1 / n, 0)) + 1e-20))
     k = int(np.argmax(r))
     if 0 < k < len(r) - 1:
         a, b, c = r[k - 1], r[k], r[k + 1]
         off = 0.5 * (a - c) / (a - 2 * b + c + 1e-20)
     else:
         off = 0.0
-    return lags[k] + off, float(r[k])
+    return k - max_lag + off, float(r[k])
 
 
 def robust_pulse(idx, t, all_idx, half=8, breaks=()):
@@ -240,7 +241,7 @@ def robust_pulse(idx, t, all_idx, half=8, breaks=()):
         d = np.abs(ii - i)
         # widen the window until it holds >= 8 points
         h = half
-        while (d <= h).sum() < min(8, len(ii)) and h < 4096:
+        while (d <= h).sum() < min(max(5, half + 1), len(ii)) and h < 4096:
             h *= 2
         sel = d <= h
         x, y = ii[sel] - i, tt[sel]
@@ -248,7 +249,7 @@ def robust_pulse(idx, t, all_idx, half=8, breaks=()):
         rw = np.ones(len(x))
         for _ in range(4):
             W = w * rw
-            A = np.stack([np.ones(len(x)), x], 1)
+            A = np.stack([np.ones(len(x)), x, x * x], 1) if len(x) >= 10 and h >= 4 and (x < -2).sum() >= 3 and (x > 2).sum() >= 3 else np.stack([np.ones(len(x)), x], 1)
             try:
                 coef = np.linalg.lstsq(A * W[:, None] ** 0.5, y * W ** 0.5, rcond=None)[0]
             except np.linalg.LinAlgError:
@@ -261,7 +262,7 @@ def robust_pulse(idx, t, all_idx, half=8, breaks=()):
 
 
 def annotate(wav, seed, fix, plots=None, meta=None, verbose=True):
-    T = Track(wav)
+    T = wav if isinstance(wav, Track) else Track(wav)
     sr = T.sr
     sb, spos = seed_beats(seed, T.dur)
     sb = sb + fix.get("shift_seed", 0.0)
@@ -322,57 +323,80 @@ def annotate(wav, seed, fix, plots=None, meta=None, verbose=True):
         if r is not None:
             cfd_t[i], cfd_snr[i], cfd_sig[i] = r[0], r[1], r[2]
 
-    # ---- 3. fine B (template per instrument)
+    # ---- 3. fine B (templates). Hits are first split by band (kick = low-band rise), then each
+    # hit goes to the template it correlates with best, and the templates are rebuilt.
     A_MS, B_MS, LAG_MS = -3.0, 22.0, 2.5
     max_lag = int(LAG_MS * sr / 1000)
     x_t = np.full(n, np.nan)
     rho = np.zeros(n)
     tmpl_info = {}
-    for name in ("kick", "snare", "other"):
-        ids = [i for i in range(n) if inst[i] == name and not np.isnan(cfd_t[i]) and not soft[i]]
-        if len(ids) < 6:
-            continue
-        cur = {i: cfd_t[i] for i in ids}
-        tmpl = None
-        for it in range(3):
-            segs = []
-            for i in ids:
-                s = T.seg(cur[i], A_MS, B_MS)
-                if s is not None:
-                    # fractional alignment is handled by the lag estimate; integer here
-                    segs.append(s[0] / (np.sqrt((s[0] ** 2).mean()) + 1e-12))
-            if len(segs) < 6:
-                break
-            tmpl = np.median(np.stack(segs), 0)
-            for i in ids:
-                c = int(round(cur[i] * sr))
-                a = c + int(A_MS * sr / 1000) - max_lag
-                b = c + int(B_MS * sr / 1000) + max_lag
-                if a < 0 or b > len(T.bb):
-                    continue
-                L, r = xcorr_lag(T.bb[a:b], tmpl, max_lag)
-                rho[i] = r
-                x_t[i] = c / sr + L / sr  # time at which the template's reference (its index -A) sits
-                if r > 0.5:
-                    cur[i] = x_t[i]
-        if tmpl is None:
-            continue
-        # template onset start: rule 2 on the template itself (its hi band), reference = index of t=0
-        ref = -int(A_MS * sr / 1000)
-        pad = np.concatenate([np.zeros(2048), tmpl * signal.windows.tukey(len(tmpl), 0.1), np.zeros(2048)])
-        thi = signal.sosfiltfilt(signal.butter(4, 1000 / (sr / 2), "high", output="sos"), pad)
-        tenv = smooth(np.abs(signal.hilbert(thi)), int(0.00025 * sr))
-        k = int(np.argmax(smooth(np.diff(tenv[2048:2048 + ref + int(0.006 * sr)]), 5))) + 2048
-        pk = k + int(np.argmax(tenv[k:k + int(0.004 * sr)]))
-        base = np.median(tenv[max(2048, k - int(0.008 * sr)):max(2049, k - int(0.002 * sr) + 1)])
-        thr = base + 0.10 * (tenv[pk] - base)
-        xo = interp_cross(tenv, pk - int(0.006 * sr), pk + 1, thr)
-        t_off = ((xo - 2048) - ref) / sr if xo is not None else 0.0
-        tmpl_info[name] = {"n": len(ids), "template_onset_offset_ms": round(1000 * t_off, 4),
-                           "median_rho": round(float(np.median([rho[i] for i in ids])), 3)}
+    cand = [i for i in range(n) if not np.isnan(cfd_t[i]) and not soft[i]]
+
+    def build(ids, cur):
+        segs = []
         for i in ids:
-            if not np.isnan(x_t[i]):
-                x_t[i] += t_off
+            sg = T.seg(cur[i], A_MS, B_MS)
+            if sg is not None:
+                segs.append(sg[0] / (np.sqrt((sg[0] ** 2).mean()) + 1e-12))
+        return np.median(np.stack(segs), 0) if len(segs) >= 6 else None
+
+    def lag_of(i, tmpl, cur):
+        c = int(round(cur[i] * sr))
+        a_ = c + int(A_MS * sr / 1000) - max_lag
+        b_ = c + int(B_MS * sr / 1000) + max_lag
+        if a_ < 0 or b_ > len(T.bb):
+            return None
+        L, r = xcorr_lag(T.bb[a_:b_], tmpl, max_lag)
+        return c / sr + L / sr, r
+
+    cur = {i: cfd_t[i] for i in cand}
+    groups = {name: [i for i in cand if inst[i] == name] for name in ("kick", "snare")}
+    tmpls = {}
+    for it in range(3):
+        tmpls = {k: build(v, cur) for k, v in groups.items()}
+        tmpls = {k: v for k, v in tmpls.items() if v is not None}
+        if not tmpls:
+            break
+        newg = {k: [] for k in tmpls}
+        for i in cand:
+            best = None
+            for k, tm in tmpls.items():
+                r_ = lag_of(i, tm, cur)
+                if r_ is not None and (best is None or r_[1] > best[2]):
+                    best = (k, r_[0], r_[1])
+            if best is None:
+                continue
+            rho[i], x_t[i] = best[2], best[1]
+            if best[2] >= 0.5:
+                newg[best[0]].append(i)
+                inst[i] = best[0]
+                if it < 2:
+                    cur[i] = best[1] if abs(best[1] - cfd_t[i]) < 0.002 else cfd_t[i]
+            else:
+                x_t[i] = np.nan
+                if inst[i] in tmpls:
+                    inst[i] = "other"
+        groups = newg
+    # absolute calibration: the template only gives relative timing (its own high band is the part
+    # of the attack that repeats, which is not all of it); the onset-start convention comes from
+    # the per-hit CFD, as the median offset over the group.
+    sampled = {}
+    for k, ids in groups.items():
+        ids = [i for i in ids if not np.isnan(x_t[i])]
+        if len(ids) < 6:
+            for i in ids:
+                x_t[i] = np.nan
+            continue
+        dd = np.array([cfd_t[i] - x_t[i] for i in ids])
+        w_ = np.array([rho[i] for i in ids])
+        t_off = float(np.median(dd[w_ >= np.median(w_)]))
+        sc = float(1.4826 * np.median(np.abs(dd - t_off)))
+        for i in ids:
+            x_t[i] += t_off
+        med_rho = float(np.median(w_))
+        sampled[k] = med_rho >= 0.95
+        tmpl_info[k] = {"n": len(ids), "median_rho": round(med_rho, 3), "cfd_vs_template_mad_ms": round(1000 * sc, 4),
+                        "mode": "sampled (template timing)" if sampled[k] else "played (per-hit CFD timing)"}
 
     # ---- 4. combine
     onset = np.full(n, np.nan)
@@ -390,37 +414,76 @@ def annotate(wav, seed, fix, plots=None, meta=None, verbose=True):
             inst[i] = "none"
             continue
         have_x = not np.isnan(x_t[i]) and rho[i] >= 0.6
+        csig = float(np.clip(max(cfd_sig[i], 0.05), 0.05, 3.0))
         if have_x:
             d = (x_t[i] - cfd_t[i]) * 1000
-            if abs(d) <= 1.0:
-                onset[i] = x_t[i]
-                sigma[i] = float(np.clip(0.02 + 0.6 * (1 - rho[i]), 0.02, 0.5))
-                conf[i] = float(np.clip(0.6 + 0.4 * rho[i], 0, 1))
+            is_s = sampled.get(inst[i], False) and rho[i] >= 0.9
+            tol = 1.0 if is_s else 2.0
+            if abs(d) <= tol:
+                if is_s:  # the same sample every time: the template time is far better than one CFD
+                    onset[i], sigma[i] = x_t[i], float(np.clip(0.02 + 0.5 * (1 - rho[i]), 0.02, 0.3))
+                    conf[i] = float(np.clip(0.6 + 0.4 * rho[i], 0, 1))
+                else:  # a played drum: every hit has its own shape; trust the hit's own attack
+                    onset[i], sigma[i] = cfd_t[i], float(np.clip(csig, 0.08, 1.0))
+                    conf[i] = float(np.clip(0.55 + 0.03 * min(cfd_snr[i], 10) + 0.1 * rho[i], 0, 0.95))
             else:
                 flags[i].append("disagree")
-                # the template wins when the correlation is strong (the hit is the same sample)
-                if rho[i] >= 0.85:
-                    onset[i], sigma[i], conf[i] = x_t[i], 0.1, 0.8
+                if is_s and rho[i] >= 0.97:
+                    onset[i], sigma[i], conf[i] = x_t[i], 0.1, 0.7
                 else:
                     onset[i], sigma[i], conf[i] = cfd_t[i], max(abs(d) / 2, 0.3), 0.5
         else:
             onset[i] = cfd_t[i]
-            sigma[i] = float(np.clip(max(cfd_sig[i], 0.08), 0.08, 3.0))
+            sigma[i] = float(np.clip(csig, 0.08, 3.0))
             conf[i] = float(np.clip(0.35 + 0.04 * min(cfd_snr[i], 10), 0, 0.75))
             if cfd_snr[i] < 12:
                 flags[i].append("weak")
         if soft[i]:
             flags[i].append("soft_attack")
             sigma[i] = max(sigma[i], 1.0)
-            conf[i] = min(conf[i], 0.6)
+            conf[i] = min(conf[i], 0.45)
 
-    # ---- 5. pulse, outliers
+    # ---- 5. pulse (multi-scale local quadratic), outliers
     has = ~np.isnan(onset)
     idx = np.arange(n)
-    wgt_ok = has & (conf >= 0.5)
-    if wgt_ok.sum() < 8:
-        wgt_ok = has
-    pulse = robust_pulse(idx[wgt_ok], onset[wgt_ok], idx, breaks=fix.get("pulse_breaks", []))
+    ok = has & (conf >= 0.5)
+    if ok.sum() < 12:
+        ok = has
+    brk = list(fix.get("pulse_breaks", []))
+    # automatic breaks: an abrupt tempo step (the next 4 inter-beat intervals differ from the last 4
+    # by > 10 %) or a hold (one interval > 1.25x both neighbourhoods). The pulse is not smoothed
+    # across a break.
+    oi = idx[ok]
+    ot = onset[ok]
+    if len(oi) > 12 and fix.get("auto_breaks", True):
+        ib = np.diff(ot) / np.diff(oi)  # per-beat interval between consecutive trusted onsets
+        for q in range(4, len(ib) - 4):
+            before, after = np.median(ib[q - 4:q]), np.median(ib[q + 1:q + 5])
+            step = abs(np.log(np.median(ib[q:q + 4]) / before)) > 0.10 and abs(np.log(np.median(ib[max(0, q - 1):q + 3]) / before)) <= 0.10
+            hold = oi[q + 1] - oi[q] == 1 and ib[q] > 1.25 * before and ib[q] > 1.25 * after
+            if step or hold:
+                b_ = int(oi[q + 1]) if hold else int(oi[q]) + 1
+                if not any(abs(b_ - e) < 3 for e in brk):
+                    brk.append(b_)
+    p8 = robust_pulse(idx[ok], onset[ok], idx, half=8, breaks=brk)
+    r8 = (onset - p8) * 1000
+    s8 = 1.4826 * np.nanmedian(np.abs(r8[ok])) if ok.any() else 0.0
+    thr = max(3.0 * s8, 1.0)
+    pulse = p8.copy()
+    scale = np.full(n, 8)
+    for half in (4, 2):
+        # where the trusted onsets near a beat sit consistently off the current fit, refit tighter
+        bad = np.zeros(n, bool)
+        rr = (onset - pulse) * 1000
+        for i in range(n):
+            m = ok & (np.abs(idx - i) <= 3)
+            if m.sum() >= 3 and np.abs(np.median(rr[m])) > thr * 0.5 or (m.sum() >= 3 and np.median(np.abs(rr[m])) > thr):
+                bad[i] = True
+        if not bad.any():
+            break
+        ph = robust_pulse(idx[ok], onset[ok], idx[bad], half=half, breaks=brk)
+        pulse[bad] = np.where(np.isnan(ph), pulse[bad], ph)
+        scale[bad] = half
     nanp = np.isnan(pulse)
     if nanp.any():
         pulse[nanp] = sb[nanp] + np.nanmedian(pulse - sb)
@@ -433,7 +496,7 @@ def annotate(wav, seed, fix, plots=None, meta=None, verbose=True):
 
     beats = []
     for i in range(n):
-        beats.append({"i": i, "bar_pos": int(spos[i]), "pulse": round(float(pulse[i]), 6),
+        beats.append({"i": i, "bar_pos": int(spos[i]), "pulse": round(float(pulse[i]), 6), "pulse_scale": int(scale[i]),
                       "onset": round(float(onset[i]), 6) if has[i] else None, "inst": inst[i] if has[i] else "none",
                       "conf": round(float(conf[i]), 3) if has[i] else 0.0,
                       "sigma_ms": round(float(sigma[i]), 3) if has[i] else None,
@@ -453,7 +516,7 @@ def annotate(wav, seed, fix, plots=None, meta=None, verbose=True):
                      "onset_minus_pulse_ms": {"mad": round(float(s), 3), "rms": round(float(np.sqrt(np.nanmean(res[has] ** 2))), 3) if has.any() else None},
                      "onset_minus_seed_ms_median": round(float(np.nanmedian((onset - sb)[has]) * 1000), 3) if has.any() else None,
                      "tempo_bpm_p05_p95": [round(float(60 / np.percentile(ibi, 95)), 3), round(float(60 / np.percentile(ibi, 5)), 3)],
-                     "templates": tmpl_info}}
+                     "templates": tmpl_info, "pulse_breaks": sorted(int(b_) for b_ in brk)}}
     if meta:
         out = {**out, **meta, "audio": {**meta.get("audio", {}), **out["audio"]}}
     if plots:

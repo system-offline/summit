@@ -399,6 +399,20 @@ fn show_call(l: &mut LightState, m: &str, p: &Value) -> R {
             }
             Ok(Value::Null)
         }
+        // Lighting UI agent: the saved show as the renderer plays it (timeline lanes). rgb = base64 of
+        // fixtures × samples × 3 bytes (colour × intensity).
+        "show.strip" => {
+            let fps = p.get("fps").and_then(|v| v.as_f64()).unwrap_or(10.0);
+            let show = Show::load(&id)?;
+            let venue = match p.get("venue").and_then(|v| v.as_str()) {
+                Some(n) => perform_lighting::Venue::load(n)?,
+                None => perform_lighting::Venue::load("MAIN")?,
+            };
+            let st = perform_lighting::strip::render_strip(&show, &venue, fps);
+            let mut v = to(&st);
+            v["rgb"] = Value::String(b64(&st.rgb));
+            Ok(v)
+        }
         "show.versions" => Ok(to(&perform_lighting::edit::versions(&id))),
         "show.restore" => {
             let v = s_arg(p, "version")?;
@@ -695,4 +709,18 @@ pub unsafe extern "C" fn pe_light_live(h: *const PEEngine, out: *mut PELightLive
         *out = f;
         super::PE_OK
     })
+}
+
+/// Standard base64 (Lighting UI agent: show.strip).
+fn b64(b: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut o = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        o.push(T[(n >> 18) as usize & 63] as char);
+        o.push(T[(n >> 12) as usize & 63] as char);
+        o.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        o.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    o
 }

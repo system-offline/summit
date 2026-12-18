@@ -204,14 +204,15 @@ struct GridEditorView: View {
                     .onSubmit { model.renameCue(c, renameText); renaming = nil }
                     .onExitCommand { renaming = nil }
             } else {
-                Text(c.name ?? GES.unnamed).font(Typo.body(12.5)).foregroundStyle(c.name == nil ? Tokens.faint : Tokens.text).lineLimit(1)
+                Text(c.name.map { c.source == "analyzed" ? GES.autoName($0) : $0 } ?? GES.unnamed).font(Typo.body(12.5)).foregroundStyle(c.name == nil ? Tokens.faint : Tokens.text).lineLimit(1)
                     .onTapGesture(count: 2) { renaming = c.id; renameText = c.name ?? "" }
                     .help(GES.renameHelp)
             }
             Spacer(minLength: 4)
             Text(GES.time(s)).font(Typo.mono(11)).foregroundStyle(Tokens.muted)
             Text(model.barNumber(s).map { GES.bar($0) } ?? "").font(Typo.mono(11)).foregroundStyle(Tokens.faint).frame(width: 58, alignment: .trailing)
-            if let e = c.endMs { Text(GES.loopBars((e - c.startMs) / 1000, model.bpmAt(s))).font(Typo.mono(10.5)).foregroundStyle(Tokens.faint) }
+            Text(c.endMs.map { GES.loopBars(($0 - c.startMs) / 1000, model.bpmAt(s)) } ?? "").font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
+                .frame(width: 56, alignment: .trailing)
             Chip(auto ? GES.auto : GES.yours, color: auto ? Tokens.cyan : Tokens.green, dashed: auto)
                 .help(auto ? GES.autoHelp : GES.yoursHelp)
             if auto {
@@ -346,6 +347,15 @@ enum GES {
     static func loopBars(_ secs: Double, _ bpm: Double?) -> String {
         guard let bpm, bpm > 0 else { return "" }
         return L("ge.loopBars", en: "{n} bars", ja: "{n} 小節", ["n": Int((secs * bpm / 240).rounded())])
+    }
+    /// Auto cue names are stored in English (they travel to rekordbox / USB exports); shown translated.
+    static func autoName(_ n: String) -> String {
+        let ja: [String: String] = ["Mix in": "ミックスイン", "Lead-in": "リードイン", "Build": "ビルド", "Drop 1": "ドロップ 1", "Drop 2": "ドロップ 2",
+                                    "Main": "メイン", "Break": "ブレイク", "Mix out": "ミックスアウト", "Drop": "ドロップ", "Groove": "グルーヴ",
+                                    "Intro": "イントロ", "Outro": "アウトロ", "Chorus": "サビ", "Bridge": "ブリッジ", "Section": "セクション",
+                                    "Intro loop 16": "イントロループ 16", "Intro loop 8": "イントロループ 8",
+                                    "Outro loop 16": "アウトロループ 16", "Outro loop 8": "アウトロループ 8"]
+        return L("ge.autoName", en: n, ja: ja[n] ?? n)
     }
     static var key: String { L("ge.key", en: "Key", ja: "キー") }
     static var keyYours: String { L("ge.keyYours", en: "Your key (re-analysis keeps it)", ja: "あなたのキー（再解析で変わりません）") }

@@ -29,7 +29,7 @@ enum PerformBrowserColumn: String, CaseIterable {
         case .genre: return (96, 50, 400)
         case .time: return (54, 50, 70)
         case .load: return (58, 58, 58)
-        case .shift: return (150, 120, 220)   // [shift-match]
+        case .shift: return (178, 150, 240)   // [shift-match]
         }
     }
     var numeric: Bool { [.index, .bpm, .time].contains(self) }
@@ -140,6 +140,9 @@ struct PerformBrowserTable: NSViewRepresentable {
         private var lastDeck: [String?] = [nil, nil]
         private var loadDecks = 2
         private var applying = false
+        /// [shift-match] Until the first update, sort changes come from the column autosave restoring the last
+        /// sort; they must not overwrite the current source's (or Shift match's) own sort.
+        private var ready = false
         private var autoTimer: Timer?
 
         init(_ p: PerformBrowserTable) {
@@ -156,6 +159,7 @@ struct PerformBrowserTable: NSViewRepresentable {
             guard let table else { return }
             table.tableColumn(withIdentifier: .init("index"))?.isHidden = !np.showIndex
             table.tableColumn(withIdentifier: .init("shift"))?.isHidden = !np.shiftColumn   // [shift-match]
+            table.tableColumn(withIdentifier: .init("genre"))?.isHidden = np.shiftColumn   // room for Shift
             let rowsChanged = force || np.rows != rows
             if rowsChanged {
                 rows = np.rows
@@ -186,6 +190,7 @@ struct PerformBrowserTable: NSViewRepresentable {
             // Selection.
             let sel = IndexSet(rows.indices.filter { np.selection.contains(rows[$0].id) })
             if sel != table.selectedRowIndexes { applying = true; table.selectRowIndexes(sel, byExtendingSelection: false); applying = false }
+            ready = true
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
@@ -262,7 +267,7 @@ struct PerformBrowserTable: NSViewRepresentable {
         }
 
         func tableView(_ tv: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) {
-            guard !applying else { return }
+            guard !applying, ready else { return }
             let s = tv.sortDescriptors.first
             let new = PerformBrowserSort(column: s?.key == "index" ? nil : s?.key, ascending: s?.ascending ?? true)
             if new != p.sort { p.sort = new }

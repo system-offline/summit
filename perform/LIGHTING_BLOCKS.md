@@ -411,6 +411,39 @@ and more colourful than both SoundSwitch and these designers. New primitives in 
 
 ---
 
+## 4. As built (blocks 11–20, 2026-12-18)
+
+**Show schema v2** (`lighting/src/show.rs`, `SHOW_VERSION = 2`; v1 shows and SoundSwitch imports load and render
+identically: `blocks::tests::parity_*`). New, all optional:
+
+| field / effect | meaning |
+|---|---|
+| `blocks: [{block, start, end, why}]` | spans the timeline's Blocks lane shows, with reasons |
+| `cue.layer` | `wash`/`pulse`/`movement`/`strobe`/`colour`/`accent` (untagged cues are inferred) |
+| `wave {period_beats, width, softness, direction, floor, centre}` | a soft band drifting across the group; `centre` = start / static position (Physics Body drives it) |
+| `reveal {order, fade, furl}` | mask: fixtures switch on (or off, `furl`) one by one over the cue |
+| `aperture {width_from, width_to, centre, edge, brighten, release}` | mask: the lit width closes to the centre, brighter as it narrows |
+| `hits {times, decay_beats, floor}` | black with one flash per listed (off-grid) beat |
+| `notes {events, map, decay_beats, colour_by_pitch}` | one fixture per note, by pitch class |
+| `freeze {at, mode: freeze/cut/single}` | holds the look at `at`, or black, or one light |
+| `whites {kelvin, spread, steps}` | palette rule: recolours what's underneath to colour temperatures (real W/A on RGBWA) |
+
+Masks (`reveal`, `aperture`, `whites`) shape the look on the tracks below them. **Analysis** (`analysis/src/events.rs`):
+`hits` (snare / stab), `rolls`, `notes` (pitch class), `gaps` (dead stops), ≈0.6 ms per 6-minute track.
+**Generator:** `GenParams.restraint` (0…1) and `GenParams.blocks.<id>` (each block's switch and parameters,
+deep-merged over the style); the `restraint` style turns on 11, 12, 13, 14, 15, 16 (suggest), 17, 20
+(`blocks/compose.rs`). Classic styles are unchanged. **Live:** House pad (`override.press {"type":"house"}`,
+releases itself at the next drop), Freeze Frame (`{"type":"freeze_frame","mode":…}`), the set clock
+(`accretion.arm/disarm/status`, `LiveCmd::Accretion`). **App:** Restraint in the style picker, "Building blocks"
+in the Generate sheet (from `blocks.catalog`), House / Freeze / Set clock next to Build, a Blocks lane in the
+timeline. Offline snapshots: `show_frames` example → `Summit --viz-show <frames.json> <outdir>`.
+
+Eval (60 tuning tracks, rendered 10 wedges + 5 bars, median per track): SoundSwitch dark bars 18 %, 5 colours;
+club 4 %, 14 colours (11 hue families); restraint 10 %, 12 quantised colours (7 hue families, most of them
+temperatures of white before the earn point).
+
+---
+
 ## Appendix: dropped blocks 1–10 (conventional)
 
 1. **Kick Pulse:** intensity jumps on each beat and decays.

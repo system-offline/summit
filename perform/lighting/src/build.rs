@@ -158,8 +158,9 @@ pub fn build_frame(bp: &BuildParams, p: f32, beats_left: f64, beat: f64, idx: us
         let room = 0.35 * (1.0 - p);
         room + (1.0 - room) * chase * (0.5 + 0.5 * p)
     } else {
-        // swell with the chase riding on top
-        let swell = 0.3 + 0.7 * p;
+        // swell with the chase riding on top (starts at about half: a build never opens darker than the
+        // groove before it, then climbs to full)
+        let swell = 0.45 + 0.55 * p;
         let depth = 0.25 + 0.35 * bp.movement.clamp(0.0, 1.0);
         swell * (1.0 - depth + depth * chase)
     };
