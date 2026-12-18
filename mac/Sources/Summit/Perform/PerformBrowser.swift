@@ -36,7 +36,8 @@ final class PerformBrowserState {
         didSet { UserDefaults.standard.set(onlyMatches, forKey: "perform.matches"); if onlyMatches { onlyShift = false } }
     }
     /// [shift-match] Only tracks that fit when played at the deck's tempo with keylock off (PerformShiftMatch.swift).
-    var onlyShift = UserDefaults.standard.bool(forKey: "perform.shift") || PerformShiftStore.demoRequested {
+    var onlyShift = UserDefaults.standard.bool(forKey: "perform.shift")
+        || (PerformShiftStore.demoRequested && ProcessInfo.processInfo.environment["SUMMIT_SHIFT_DEMO"] != "list") {
         didSet {
             if !PerformModel.isSnapshot { UserDefaults.standard.set(onlyShift, forKey: "perform.shift") }
             if onlyShift { onlyMatches = false }

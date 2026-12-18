@@ -45,6 +45,20 @@ fn four_thousand_tracks_fast() {
     let by_uid = by_uid.as_array().unwrap();
     assert!(!by_uid.is_empty());
     assert!(by_uid.iter().all(|h| h["uid"] != format!("{:016x}", 7)));
+    // Tuning stored with the analyzed key counts: a candidate 40 c sharp lands 40 c off.
+    db.write(|c| {
+        c.execute("UPDATE tracks SET bpm = 120.0, key = '3A' WHERE uid = ?", [format!("{:016x}", 9)])?;
+        c.execute(
+            "INSERT INTO track_keys (track_id, source, key, alternatives, created_at)
+             SELECT id, 'analyzed', '3A', '{\"tuning_cents\": 40.0}', 0 FROM tracks WHERE uid = ?",
+            [format!("{:016x}", 9)],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let v = db.read(|c| shift::query(c, &json!({"ref": {"bpm": 127.14, "key": "10A"}, "limit": 4000}))).unwrap();
+    let h = v.as_array().unwrap().iter().find(|h| h["uid"] == format!("{:016x}", 9)).expect("tuned track");
+    assert!((h["cents"].as_f64().unwrap() - 40.0).abs() < 1.5, "{h}");
     println!("shift.matches over 4000 tracks: {n} hits in {best:.2} ms (query + score + json)");
     assert!(n > 0);
     assert!(best < 20.0, "{best:.2} ms");
