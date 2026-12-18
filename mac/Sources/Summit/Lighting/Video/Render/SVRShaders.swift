@@ -55,7 +55,7 @@ inline float fBeam(float cd, float cosOuter, float soft) {
     float f = (1.0 - cd) / max(1.0 - cosOuter, 1e-4);
     if (f >= 1.0) return 0.0;
     // nearly flat across the beam with a brighter centre, then a short edge: the cone reads as a shape in the haze
-    return (0.17 + 0.75 * exp(-5.0 * f)) * (1.0 - smoothstep(mix(soft, 1.0, 0.6), 1.0, f));
+    return (0.17 + 0.75 * exp(-5.0 * f)) * (1.0 - smoothstep(mix(soft, 1.0, 0.85), 1.0, f));
 }
 
 vertex FGOut filmGeoVert(uint vid [[vertex_id]],
