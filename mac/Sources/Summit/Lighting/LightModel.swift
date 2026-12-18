@@ -67,6 +67,8 @@ struct LightGenParams: Codable, Equatable, Sendable {
     /// [blocks2] Batch-2 block settings changed from the style's preset only: `blocks2[id][key]`
     /// (LightBlocks2.swift); deep-merged over the preset like `blocks`.
     var blocks2: [String: [String: LightJSON]] = [:]
+    /// [schemes] "auto" (from the music, with the effects), "off" (classic palettes) or a scheme id (LightSchemes.swift).
+    var scheme = "auto"
 
     static let styles = ["club", "chill", "party", "big_room", "restraint"]
     static let palettes = ["auto", "warm", "cool", "neon", "pastel", "rainbow"]

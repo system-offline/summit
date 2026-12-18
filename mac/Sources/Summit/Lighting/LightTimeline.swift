@@ -59,6 +59,9 @@ struct LightShowDoc: Decodable, Sendable {
     /// [blocks2] Per-section motif / level marks (Leitmotif, Pianissimo Drop: LIGHTING_BLOCKS_2.md).
     struct Mark: Decodable, Sendable { var start: Double; var end: Double; var motif: Int?; var occurrence: Int?; var level: Double? }
     var marks: [Mark]?
+    /// [schemes] colour schemes over the show, with why (LightSchemes.swift).
+    struct SchemeSpan: Decodable, Sendable { var start: Double; var end: Double; var scheme: String; var why: String }
+    var schemes: [SchemeSpan]?
 
     /// Show time unit → track seconds.
     func seconds(_ x: Double) -> Double {
@@ -485,7 +488,9 @@ struct LightTimeline: View {
             if let sec {
                 Text("\(LightNames.sectionTitle(sec.kind, sec.label)) · \(time(w.seconds(sec.start)))–\(time(w.seconds(sec.end)))")
                     .font(Typo.body(11.5, .medium)).foregroundStyle(LightNames.sectionColor(sec.kind)).fixedSize()
-                Text(sec.why ?? "—").font(Typo.small).foregroundStyle(Tokens.text).lineLimit(compact ? 1 : 2)
+                // [schemes] the section's scheme as chips + name (its why in the tooltip)
+                if let sp = doc.schemes?.first(where: { $0.start <= sec.start + 1e-6 && sec.start < $0.end }) { LSchemeTag(span: sp) }
+                Text(sec.why.map(LSchemeTag.stripped) ?? "—").font(Typo.small).foregroundStyle(Tokens.text).lineLimit(compact ? 1 : 2)
                     .help(sec.why ?? "")
                 // [blocks] the blocks shaping this section (each name's tooltip = its reason)
                 ForEach(Array(LightBlockLane.within(doc.blocks ?? [], sec.start, sec.end).enumerated()), id: \.offset) { _, b in

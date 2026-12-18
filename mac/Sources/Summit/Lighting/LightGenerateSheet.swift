@@ -28,6 +28,7 @@ struct LightGenerateSheet: View {
                 }
                 .labelsHidden().frame(width: 140)
             }
+            LSchemePicker(p: $p)   // [schemes] colour scheme (LightSchemes.swift)
             slider(L("light.sheet.intensity", en: "Intensity", ja: "明るさ"), $p.intensity, 0.2...1,
                    L("light.sheet.intensity.h", en: "Overall level", ja: "全体の明るさ"))
             slider(L("light.sheet.variety", en: "Colour variety", ja: "色の変化"), $p.colour_variety, 0...1,
