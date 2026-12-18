@@ -136,6 +136,9 @@ final class PerformModel {
     private(set) var trackIDs: [String?] = Array(repeating: nil, count: PerformModel.maxDecks)
     private(set) var loadingIDs: [String?] = Array(repeating: nil, count: PerformModel.maxDecks)
     private(set) var deckErrors: [String?] = Array(repeating: nil, count: PerformModel.maxDecks)
+    /// [beatlab] Per deck: the loaded track's static-grid fit when it is poor (STATIC is dimmed, with the number in
+    /// its tooltip); nil = fine, a constant track, or nothing loaded.
+    var poorStaticFit: [Double?] = Array(repeating: nil, count: PerformModel.maxDecks)
     /// Decks on screen: 2 or 4 (remembered).
     var deckCount: Int = UserDefaults.standard.integer(forKey: "perform.decks") == 4 ? 4 : 2 {
         didSet { if !Self.isSnapshot { UserDefaults.standard.set(deckCount, forKey: "perform.decks") } }
@@ -450,6 +453,7 @@ final class PerformModel {
             // Ejected (UI or controller): forget the track so no stale cue saves.
             trackIDs[d] = nil
             savedCues[d] = nil
+            poorStaticFit[d] = nil   // [beatlab]
         }
         if new.hotcues != old.hotcues || new.cuePoint != old.cuePoint { scheduleCueSave(d) }
         if new.playing != old.playing || new.volume != old.volume || new.status != old.status { updateReference() }
@@ -569,6 +573,7 @@ final class PerformModel {
                 self.savedCues[d] = nil
                 let ready = try await engine.load(deck: d, path: info.path, bpm: info.bpm)
                 Self.sendGrids(engine, d, gen: ready.loadGen, info.grids)   // [sync] static + dynamic grids
+                self.poorStaticFit[d] = info.poorStaticGridFit   // [beatlab]
                 RecModel.shared.label(path: info.path, trackID: id) // [rec] names the file in the recording's tracklist
                 guard self.loadTokens[d] == token else { return }
                 self.sendTrackInfo(d, id: id, key: info.key)   // [xdjaz] titles, artwork and key for the AZ screens / key sync
@@ -631,6 +636,7 @@ final class PerformModel {
     func setDoubled(_ d: Int, id: String) {
         saveCuesNow(d)
         loadTokens[d] += 1
+        poorStaticFit[d] = trackIDs.firstIndex(of: id).flatMap { $0 == d ? nil : poorStaticFit[$0] }   // [beatlab] the same track
         trackIDs[d] = id
         loadingIDs[d] = nil
         deckErrors[d] = nil
