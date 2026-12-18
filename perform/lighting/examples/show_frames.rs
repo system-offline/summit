@@ -32,7 +32,19 @@ fn main() {
     for (i, s) in show.sections.iter().enumerate() {
         moments.push((format!("s{:02}-{}", i, s.label.replace(' ', "_").to_lowercase()), s.start + 0.5 * (s.end - s.start) + 0.1, s.why.clone()));
     }
-    moments.sort_by(|x, y| x.1.total_cmp(&y.1));
+    // SECTION_STRIP="2,1,7,3": only those sections, 4 frames half a beat apart from mid-section
+    // (the motion of each look, for side-by-side comparisons)
+    if let Ok(list) = std::env::var("SECTION_STRIP") {
+        moments.clear();
+        for (k, si) in list.split(',').filter_map(|x| x.trim().parse::<usize>().ok()).enumerate() {
+            let Some(s) = show.sections.get(si) else { continue };
+            let mid = (s.start + 0.5 * (s.end - s.start)).floor();
+            for f in 0..4 {
+                moments.push((format!("{k}-s{si:02}-{}-{f}", s.label.replace(' ', "_").to_lowercase()), mid + 0.5 * f as f64 + 0.1, s.why.clone()));
+            }
+        }
+    }
+    moments.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)));
     if moments.len() > max {
         let step = moments.len() as f64 / max as f64;
         moments = (0..max).map(|k| moments[(k as f64 * step) as usize].clone()).collect();

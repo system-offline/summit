@@ -499,6 +499,93 @@ music.
 
 ---
 
+## 9. Motif: one idea per track (`src/motif/`)
+
+The user's critique of release 4 ("Human (OYB remix)"): lots of different ideas tossed together instead of one
+vision built on. Before this, every 8-bar phrase drew a new look from a pool (chase, alternate, run, pulse,
+sparkle…), so a track used about 5 movement families and changed family about 4 times a minute. Now every show has
+one **Motif**, and every section is a variation of it.
+
+1. **Profile** (`motif::profile`), read from the analysis that already exists:
+   - pulse character: straight, driving 16ths, swung (onsets on the triplet 8th), or half-time (kick density);
+   - density (onsets per bar in the drops);
+   - texture (spectral flatness: gritty or smooth);
+   - exposed-lead share;
+   - dynamics (drop energy against the rest);
+   - mode;
+   - which section repeats which (`traits.echo_of`, or the motif letter for older analyses).
+2. **Motif** (`motif::choose`): one movement family and spatial shape, one rhythmic signature and one palette anchor.
+   - Families: pulse, chase, run, alternate or wash. Shapes: centre-out, sweeping (linear) or edges-in.
+   - Rhythmic signature: half-time, on the beat, or on 8ths.
+   - Palette anchor: the first drop's main colour.
+   - The choice is scored from the profile, Style, Movement, the scheme's effect affinity, the set memory
+     (`ideas.recent_motifs`: the last 3 tracks' motifs score lower) and a seed jitter, so Regenerate can pick a
+     close runner-up.
+   - Stored in `Show::motif` with a why in EN and JA. Example: "Motif: centre-out run, primary red, on 8ths — 16ths
+     drive the groove, busy (132 BPM); every section varies it".
+3. **Variation grammar** (`motif::variations`, `motif::looks`): a section may only change the motif along these
+   axes: intensity, speed (½× or 2×), spread (the lit width of the rig, around its centre), density (bars in or
+   out), colour within the scheme, inversion (mirror), and building in a build.
+
+   | Section | Variation |
+   |---|---|
+   | Intro, interlude | stated sparsely: the centre of the rig, ½ speed, low (a dark intro waits for its last phrase) |
+   | Verse, groove | most of the rig (80 % width), at tempo |
+   | Build | developing: widening from 30 % to the full rig, ½× → 1× → 2× in steps; the Build effect covers only its last 4–8 bars |
+   | Drop 1 | the full statement: full rig; odd phrases answer it mirrored; the fill is the motif's own fragment, doubled |
+   | Drop 2+ | escalated: 2× speed, then a second scheme colour, then the bars doubling (the last drop of three or more is the climax) |
+   | Break or verse after a drop | the afterimage: dim, half the rig, ½ speed, a glow under it |
+   | Outro | resolving: narrowing to the centre, ½ speed, fading |
+
+   - Repeated material (not drops) takes the earlier section's variation again: "(as Verse 1)".
+   - Pixel bars play the same movement: one peak pattern and one calm pattern per track. Centre-out uses shockwave
+     and kaleido, a run uses comet and scanner. Both take the scheme's colours. Escalated drops play them mirrored
+     and faster.
+4. **Ideas through the motif.**
+   - Ideas that bring a second movement language (`MOTION_IDEAS`: Slow Sheet, Zoetrope, Note Lights, Physics Body,
+     Data Scroll) are picked at most once per track.
+   - `motif::confine` keeps that idea's span at one structural peak (the strongest drop or the longest breakdown) and
+     restores the motif's cues elsewhere. `Show::motif.contrast` records that one moment.
+   - The other ideas already are variation axes: Pianissimo (intensity), Compression and Single Source (spread),
+     Unfurl (develop), Emotional Temperature and Earned Colour (colour).
+   - Leitmotif no longer copies cues over a returning section: with a motif, the grammar recalls the look and drops
+     still escalate.
+5. **Renderer:** one effect, `{"type":"motif","family","shape","colors","step_beats","reverse","width","floor",
+   "soft","stagger"}` (`motif::motif_look`). It maps each fixture to a position under the shape, applies the
+   family, then the width mask.
+6. **Spatial families** (`motif::SPATIAL`, marked `// [spatial]`): another module can register movement families,
+   such as wedge pair sweeps or pixel-bar blocks.
+   - Each entry gives an id, EN and JA names, a nearest built-in, `fit(profile, params)` and `cue(SpatialCall)`.
+   - `SpatialCall` carries the variation axes: shape and mirror, `step_beats` (speed), `width` (spread), `floor`
+     (density), the scheme's colours, and whether the call is for the secondary group.
+   - Registered families compete with the built-ins when the motif is chosen. Their cues replace `Effect::Motif`.
+7. **Params:** `cohesion` (default 1). 0 keeps the classic per-phrase pools, for A/B comparison and older tests.
+   - There is no slider in Generate. Regenerate already varies the motif and Boldness governs the Ideas, so a
+     Cohesion slider would only expose the old "tossed together" mode.
+
+**App.** The Why line shows "Motif: centre-out run, primary red, on 8ths" before the Ideas; its tooltip gives the
+motif's why and the contrasting moment. A picked section shows its variation next to its scheme tag, e.g.
+"Drop 2 · 1:56–2:25 · Techno red / white · Motif escalated: full rig, 2× speed", in EN and JA. Batch generation passes
+`recent_motifs`.
+
+**Evidence** (`examples/blocks_eval.rs` cohesion metrics; 60-track set played as a set, Ideas Auto; before =
+`cohesion 0`):
+
+| club, median per track | before | after |
+|---|---|---|
+| movement families on the wedges (≥ 3 % of lit time) | 5 | 2 (the motif + its one contrasting moment; only the motif in 20 of 60 tracks) |
+| pixel patterns | 3 | 1 |
+| family changes per minute | 4.10 | 0.25 |
+| repeated-section similarity (family mix + hue mix) | 0.60 | 0.75 |
+| drop-to-drop similarity | 0.69 | 0.94 |
+| dark fixtures (moderate energy) | 0.53 (0.54) | 0.54 (0.61) |
+| generate, median / max | 0.44 / 1.82 ms | 0.44 / 1.74 ms |
+
+Big room, chill, party and restraint move the same way: families 4–5 → 1–2, family changes per minute 2.2–4.5 →
+0–0.36, drop similarity 0.62–0.74 → 0.88–0.94. "Human (feat. Echoes) [OYB Remix]" went from 5 families (alternate,
+chase, pulse, run, wash) and 4.28 changes per minute to one motif, "centre-out run, primary red, on 8ths", with 0
+changes per minute. Its repeated sections are 0.66 → 0.90 alike and its drops 0.82 → 0.94.
+
 ## Sources
 
 - [C1] "The Complexities of Color" (Cory Pattak), Chauvet Professional. https://chauvetprofessional.com/news/the-complexities-of-color/

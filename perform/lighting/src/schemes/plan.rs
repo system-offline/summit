@@ -661,7 +661,7 @@ fn realise_cue(c: &mut Cue, role: Role, s: &Scheme, p: &SchemeParams) {
         c.color_to = Some(realise(t, role, p));
     }
     match &mut c.effect {
-        Some(Effect::Chase { colors, .. }) | Some(Effect::Alternate { colors, .. }) => {
+        Some(Effect::Chase { colors, .. }) | Some(Effect::Alternate { colors, .. }) | Some(Effect::Motif(crate::motif::MotifFx { colors, .. })) => {
             for x in colors.iter_mut() {
                 *x = realise(*x, role, p);
             }

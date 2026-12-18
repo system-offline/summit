@@ -76,7 +76,7 @@ fn colours_at(show: &Show, group: &str, b: f64) -> Option<(Color, Option<Color>)
     let t = show.tracks.iter().find(|t| t.group == group)?;
     let c = t.cues.iter().find(|c| c.start <= b && b < c.end && c.intensity > 0.0)?;
     let first = match &c.effect {
-        Some(Effect::Chase { colors, .. }) | Some(Effect::Alternate { colors, .. }) if !colors.is_empty() => colors[0],
+        Some(Effect::Chase { colors, .. }) | Some(Effect::Alternate { colors, .. }) | Some(Effect::Motif(crate::motif::MotifFx { colors, .. })) if !colors.is_empty() => colors[0],
         _ => c.color,
     };
     Some((first, c.color_to))
@@ -111,6 +111,9 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
     // (level-only marks such as pianissimo scale everything at render time: not a span to avoid)
     let spans: Vec<(f64, f64)> = show.blocks.iter().filter(|b| !matches!(b.block.as_str(), "pianissimo")).map(|b| (b.start, b.end)).collect();
     let mut count = 0usize;
+    // [motif] the pixel bars play the motif's movement too: one peak and one calm pattern a track
+    let motif: Option<(Pattern, Pattern, Vec<crate::motif::VarKind>)> =
+        show.motif.as_ref().and_then(|m| Some((m.px_peak?, m.px_calm?, m.sections.iter().map(|v| v.kind).collect())));
     for (si, sec) in show.sections.clone().iter().enumerate() {
         let (s, e) = (sec.start.max(0.0), sec.end);
         if e - s < 4.0 || sec.energy < 0.06 {
@@ -144,7 +147,15 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
                 continue;
             }
             let wild = variety > 0.75;
-            let (pattern, reason): (Pattern, String) = match sec.kind {
+            let mvar = motif.as_ref().map(|(pk, calm, ks)| (*pk, *calm, ks.get(si).copied().unwrap_or_default()));
+            let (pattern, reason): (Pattern, String) = match (sec.kind, mvar) {
+                (k, Some((pk, calm, vk))) if k != SectionKind::Build => {
+                    use crate::motif::VarKind;
+                    let peak = matches!(vk, VarKind::Statement | VarKind::Escalated) || (vk == VarKind::Groove && has_kick);
+                    let pat = if peak { if pk == Pattern::Shockwave && !has_kick { Pattern::Spectrum } else { pk } } else { calm };
+                    (pat, format!("the motif in pixels: {}{}", pat.name(), if vk == VarKind::Escalated { ", mirrored and faster" } else { "" }))
+                }
+                (k, _) => match k {
                 SectionKind::Build => {
                     if has_build_cue {
                         // the Build cue on top already becomes a fill meter on pixel bars
@@ -220,8 +231,11 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
                     };
                     (pat, reason)
                 }
+            },
             };
             prev = Some(pattern);
+            // [motif] one direction per track (not per phrase)
+            let r = |k: u64| if mvar.is_some() { h3(seed, 7, k) } else { r(k) };
             let mut fx = PixelFx::preset(pattern);
             fx.seed = (seed as u32).wrapping_mul(31).wrapping_add(count as u32);
             fx.speed_beats = speed(fx.speed_beats);
@@ -239,11 +253,16 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
                 Pattern::Alternate => fx.direction = [PxDir::Left, PxDir::Up, PxDir::Out][(r(7) * 3.0) as usize % 3],
                 _ => {}
             }
+            if mvar.is_some_and(|m| m.2 == crate::motif::VarKind::Escalated) {
+                fx.mirror = true;
+                fx.speed_beats = (fx.speed_beats / 2.0).max(0.125);
+            }
             // the show's palette for this phrase (wedges main, bars, white)
             let mid = cs + (ce - cs) / 2.0;
             let wc = colours_at(show, &p.primary_group, mid).map(|c| c.0);
             let bc = colours_at(show, &p.secondary_group, mid).map(|c| c.0);
-            if !matches!(pattern, Pattern::Spectrum | Pattern::Meter) || p.palette != "auto" {
+            // [motif] the motif's patterns take the scheme's colours (no spectrum rainbow)
+            if mvar.is_some() || !matches!(pattern, Pattern::Spectrum | Pattern::Meter) || p.palette != "auto" {
                 let mut cols: Vec<Color> = vec![];
                 for c in [wc, bc].into_iter().flatten() {
                     if !cols.contains(&c) && c != Color::BLACK {
@@ -251,7 +270,7 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
                     }
                 }
                 if !cols.is_empty() {
-                    if pattern != Pattern::Fire || p.palette != "auto" {
+                    if mvar.is_some() || pattern != Pattern::Fire || p.palette != "auto" {
                         cols.push(Color::WHITE);
                         fx.colors = cols;
                     }

@@ -189,10 +189,12 @@ fn effects_are_chosen_with_the_scheme() {
             let (_, s) = with("club", |p| {
                 p.scheme = id.into();
                 p.seed = seed;
+                p.cohesion = 0.0; // the classic per-phrase pools (the motif takes affinity once per track)
             });
             for c in s.tracks.iter().filter(|t| t.group == "wedges").flat_map(|t| &t.cues) {
                 n += 1;
-                if matches!(c.effect, Some(Effect::Chase { .. }) | Some(Effect::Alternate { .. })) {
+                let motif_chase = matches!(&c.effect, Some(Effect::Motif(fx)) if matches!(fx.family, perform_lighting::motif::Family::Chase | perform_lighting::motif::Family::Alternate));
+                if matches!(c.effect, Some(Effect::Chase { .. }) | Some(Effect::Alternate { .. })) || motif_chase {
                     chase += 1;
                 }
             }

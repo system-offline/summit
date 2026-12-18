@@ -1048,6 +1048,11 @@ fn earned_colour(pass: &mut Pass, show: &mut Show, tr: &mut Tracks, secs: &[Sec]
                         match c.effect.as_mut() {
                             Some(Effect::Chase { colors, .. }) | Some(Effect::Alternate { colors, .. }) => *colors = vec![sig, Color::kelvin(ec.cool_k)],
                             Some(Effect::Rainbow { .. }) => c.effect = None,
+                            Some(Effect::Motif(fx)) => {
+                                for x in fx.colors.iter_mut().filter(|x| **x != Color::BLACK) {
+                                    *x = sig;
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -1118,10 +1123,11 @@ fn degrade(c: &mut Cue, m: LayerMask) {
     if !m.allows(Layer::Strobe) {
         c.strobe = None;
     }
-    let pulse = matches!(c.effect, Some(Effect::Pulse { .. }) | Some(Effect::Sparkle { .. }) | Some(Effect::Notes(_)));
-    let movement = matches!(c.effect, Some(Effect::Chase { .. }) | Some(Effect::Run { .. }) | Some(Effect::Rainbow { .. }) | Some(Effect::Alternate { .. }) | Some(Effect::Wave(_)));
+    let mfam = if let Some(Effect::Motif(fx)) = &c.effect { Some(fx.family) } else { None };
+    let pulse = matches!(c.effect, Some(Effect::Pulse { .. }) | Some(Effect::Sparkle { .. }) | Some(Effect::Notes(_))) || mfam == Some(crate::motif::Family::Pulse);
+    let movement = matches!(c.effect, Some(Effect::Chase { .. }) | Some(Effect::Run { .. }) | Some(Effect::Rainbow { .. }) | Some(Effect::Alternate { .. }) | Some(Effect::Wave(_))) || matches!(mfam, Some(crate::motif::Family::Chase | crate::motif::Family::Run | crate::motif::Family::Alternate));
     if (pulse && !m.allows(Layer::Pulse)) || (movement && !m.allows(Layer::Movement)) {
-        if let Some(Effect::Chase { colors, .. }) | Some(Effect::Alternate { colors, .. }) = &c.effect {
+        if let Some(Effect::Chase { colors, .. }) | Some(Effect::Alternate { colors, .. }) | Some(Effect::Motif(crate::motif::MotifFx { colors, .. })) = &c.effect {
             if let Some(&first) = colors.first() {
                 c.color = first;
             }

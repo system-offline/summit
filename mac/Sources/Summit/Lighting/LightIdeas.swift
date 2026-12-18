@@ -17,6 +17,8 @@ struct LightIdeas: Codable, Equatable, Sendable {
     var recent: [String] = []
     /// [schemes] Schemes the set's previous tracks used (the planner varies hue and warmth over a set).
     var recent_schemes: [String] = []
+    /// [motif] Motifs ("pulse/centre_out") of the set's previous tracks (the set moves on).
+    var recent_motifs: [String] = []
     var isAuto: Bool { mode == "auto" }
 
     init() {}
@@ -29,6 +31,46 @@ struct LightIdeas: Codable, Equatable, Sendable {
         with = try c.decodeIfPresent([String].self, forKey: .with) ?? []
         recent = try c.decodeIfPresent([String].self, forKey: .recent) ?? []
         recent_schemes = try c.decodeIfPresent([String].self, forKey: .recent_schemes) ?? []
+        recent_motifs = try c.decodeIfPresent([String].self, forKey: .recent_motifs) ?? []
+    }
+}
+
+/// [motif] `show.motif` (motif/mod.rs `MotifReport`): the track's one idea and each section's variation.
+struct LightMotif: Decodable, Sendable, Equatable {
+    struct Variation: Decodable, Sendable, Equatable { var kind: String; var label: String; var label_ja: String }
+    var id: String = ""
+    var name: String
+    var name_ja: String
+    var why: String
+    var why_ja: String
+    var sections: [Variation] = []
+    var contrast: String?
+    var contrast_ja: String?
+
+    @MainActor var title: String { L("light.motif.name", en: "Motif: {n}", ja: "モチーフ：{n}", ["n": L("light.motif.n", en: name, ja: name_ja)]) }
+    @MainActor var explanation: String {
+        let w = L("light.motif.why", en: why, ja: why_ja)
+        guard let c = contrast else { return w }
+        return w + "\n" + L("light.motif.contrast", en: c, ja: contrast_ja ?? c)
+    }
+    @MainActor func variation(_ i: Int) -> String? {
+        guard sections.indices.contains(i) else { return nil }
+        return L("light.motif.var", en: sections[i].label, ja: sections[i].label_ja)
+    }
+
+    /// The section's why without the variation label (shown on its own, localised).
+    static func stripped(_ why: String, _ m: LightMotif?, _ i: Int?) -> String {
+        guard let m, let i, m.sections.indices.contains(i) else { return why }
+        let l = m.sections[i].label
+        return why.replacingOccurrences(of: "; " + l, with: "").replacingOccurrences(of: l + "; ", with: "").replacingOccurrences(of: l, with: "")
+    }
+
+    /// The motif id of a saved show (set memory for the next track).
+    nonisolated static func id(_ track: String) -> String? {
+        struct M: Decodable { var id: String? }
+        struct Doc: Decodable { var motif: M? }
+        guard let d = try? Data(contentsOf: LightModel.showsDir.appendingPathComponent("\(track).json")) else { return nil }
+        return (try? JSONDecoder().decode(Doc.self, from: d))?.motif?.id
     }
 }
 
