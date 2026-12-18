@@ -10,6 +10,7 @@ import SummitUI
 if CommandLine.arguments.contains("--core-import") { CoreImportCommand.run() }
 let app = NSApplication.shared
 MainActor.assumeIsolated { VizDemo.runIfRequested(app) }   // --viz-demo / --viz-bench / --viz-live (Lighting visualizer)
+MainActor.assumeIsolated { VizPixelSnap.runIfRequested(app) }   // [pixels] --viz-pixels <outdir>: pixel-bar pattern stills
 let delegate = MainActor.assumeIsolated { AppDelegate() }
 app.delegate = delegate
 app.run()
