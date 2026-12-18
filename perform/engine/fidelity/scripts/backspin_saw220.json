@@ -1,0 +1,51 @@
+{
+ "_doc": "220 Hz band-limited sawtooth (harmonics to 21 kHz), play, backspin: throw the platter 0.4 rev back in 0.2 s and let go at ~7x; Vinyl Speed Adjust Touch&Release time 1 brings it back through zero to +1x. Where |speed| x tone > Nyquist, anything heard is aliasing.",
+ "sample_rate": 44100,
+ "duration": 4.0,
+ "decks": [
+  {
+   "signal": {
+    "kind": "saw",
+    "freq": 220,
+    "secs": 120,
+    "amp": 0.4
+   }
+  }
+ ],
+ "events": [
+  {
+   "t": 0.0,
+   "cmd": {
+    "type": "seek",
+    "deck": 0,
+    "seconds": 60
+   }
+  },
+  {
+   "t": 0.0,
+   "cmd": {
+    "type": "vinyl_speed",
+    "deck": 0,
+    "on": true,
+    "method": "touch_release",
+    "time": 1
+   }
+  },
+  {
+   "t": 0.05,
+   "cmd": {
+    "type": "play",
+    "deck": 0
+   }
+  },
+  {
+   "t": 1.0,
+   "gesture": {
+    "kind": "backspin",
+    "deck": 0,
+    "revs": -0.4,
+    "secs": 0.2
+   }
+  }
+ ]
+}

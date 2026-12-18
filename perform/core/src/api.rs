@@ -1,0 +1,405 @@
+//! JSON method dispatch: what the C ABI (`sc_call`) and any future phone API expose. One function, so adding a
+//! method never changes the ABI. Every method takes a JSON object and returns JSON; errors are `Err(String)`.
+//!
+//! Tracks are addressed by `id` (integer, Mac-local) or `uid` (string, stable everywhere).
+
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+
+use crate::library::{self, ListQuery};
+use crate::{Core, Error, Result};
+
+fn arg<T: DeserializeOwned>(p: &Value, k: &str) -> Result<T> {
+    serde_json::from_value(p.get(k).cloned().unwrap_or(Value::Null))
+        .map_err(|e| Error::Msg(format!("{k}: {e}")))
+}
+
+fn opt<T: DeserializeOwned>(p: &Value, k: &str) -> Result<Option<T>> {
+    match p.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => serde_json::from_value(v.clone())
+            .map(Some)
+            .map_err(|e| Error::Msg(format!("{k}: {e}"))),
+    }
+}
+
+fn track_id(core: &Core, p: &Value) -> Result<i64> {
+    if let Some(id) = p
+        .get("id")
+        .and_then(Value::as_i64)
+        .or_else(|| p.get("track_id").and_then(Value::as_i64))
+    {
+        return Ok(id);
+    }
+    let uid: String = arg(p, "uid")?;
+    core.db
+        .read(|c| library::track_id_by_uid(c, &uid))?
+        .ok_or_else(|| Error::Msg(format!("no track {uid}")))
+}
+
+/// The methods, for discovery (`methods`).
+pub const METHODS: &[&str] = &[
+    "status",
+    "methods",
+    "tracks.list",
+    "tracks.get",
+    "tracks.update",
+    "tracks.hide",
+    "tracks.like",
+    "grid.list",
+    "grid.set",
+    "grid.activate",
+    "grid.reset",
+    "grid.lock",
+    "key.list",
+    "key.set",
+    "key.activate",
+    "key.reset",
+    "key.lock",
+    "cues.get",
+    "cues.set",
+    "playlists.list",
+    "playlists.create",
+    "playlists.update",
+    "playlists.delete",
+    "playlists.tracks",
+    "playlists.set_tracks",
+    "playlists.add",
+    "plays.record",
+    "folders.list",
+    "folders.add",
+    "folders.remove",
+    "scan.start",
+    "scan.progress",
+    "watch.start",
+    "watch.stop",
+    "analysis.enqueue",
+    "analysis.status",
+    "analysis.start",
+    "analysis.stop",
+    "shows.list",
+    "shows.get",
+    "shows.put",
+    "shows.activate",
+    "venues.get",
+    "venues.put",
+    "changes.since",
+    "legacy.import",
+];
+
+pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
+    let db = &core.db;
+    Ok(match method {
+        "methods" => json!(METHODS),
+        "status" => {
+            let counts = db.read(library::counts)?;
+            json!({
+                "schema": crate::db::schema_version(),
+                "path": db.path().to_string_lossy(),
+                "counts": counts,
+                "scan": core.scanner.progress(),
+                "watching": core.watching(),
+                "analysis": core.analysis.status()?,
+            })
+        }
+
+        // ---------------------------------------------------------------- tracks
+        "tracks.list" => {
+            let q: ListQuery = serde_json::from_value(p.clone()).unwrap_or_default();
+            json!(db.read(|c| library::list_tracks(c, &q))?)
+        }
+        "tracks.get" => {
+            // Unknown id/uid: null, not an error.
+            let Ok(id) = track_id(core, p) else {
+                return Ok(Value::Null);
+            };
+            let t = db.read(|c| library::track(c, id))?;
+            let mut v = json!(t);
+            if v.is_object() {
+                v["cues"] = json!(db.read(|c| library::cues(c, id))?);
+                v["grids"] = json!(db.read(|c| library::grids(c, id))?);
+                v["keys"] = json!(db.read(|c| library::keys(c, id))?);
+                v["shows"] = json!(db.read(|c| library::shows(c, id))?);
+            }
+            v
+        }
+        "tracks.update" => {
+            let id = track_id(core, p)?;
+            let fields: serde_json::Map<String, Value> = arg(p, "fields")?;
+            db.write(|c| library::update_track(c, id, &fields))?;
+            json!(true)
+        }
+        "tracks.hide" => {
+            let id = track_id(core, p)?;
+            let h: bool = opt(p, "hidden")?.unwrap_or(true);
+            db.write(|c| library::set_hidden(c, id, h))?;
+            json!(true)
+        }
+        "tracks.like" => {
+            let id = track_id(core, p)?;
+            let liked: bool = opt(p, "liked")?.unwrap_or(true);
+            db.write(|c| library::set_like(c, id, liked))?;
+            json!(true)
+        }
+
+        // ---------------------------------------------------------------- grids and keys (manual editing)
+        "grid.list" => {
+            let id = track_id(core, p)?;
+            json!(db.read(|c| library::grids(c, id))?)
+        }
+        "grid.set" => {
+            // {id|uid, grid: {bpm, first_beat_ms, beats_per_bar?, markers?}, source?: "user"}
+            let id = track_id(core, p)?;
+            let g: library::Beatgrid = arg(p, "grid")?;
+            let source: String = opt(p, "source")?.unwrap_or_else(|| "user".into());
+            let (gid, active) = db.write(|c| library::put_grid(c, id, &source, &g))?;
+            json!({"id": gid, "active": active})
+        }
+        "grid.activate" => {
+            let id = track_id(core, p)?;
+            let source: String = arg(p, "source")?;
+            db.write(|c| library::activate_grid(c, id, &source))?;
+            json!(true)
+        }
+        "grid.reset" => {
+            let id = track_id(core, p)?;
+            let discard: bool = opt(p, "discard_user")?.unwrap_or(false);
+            db.write(|c| library::reset_grid(c, id, discard))?;
+            json!(true)
+        }
+        "grid.lock" => {
+            let id = track_id(core, p)?;
+            let locked: bool = opt(p, "locked")?.unwrap_or(true);
+            db.write(|c| library::set_grid_locked(c, id, locked))?;
+            json!(true)
+        }
+        "key.list" => {
+            let id = track_id(core, p)?;
+            json!(db.read(|c| library::keys(c, id))?)
+        }
+        "key.set" => {
+            let id = track_id(core, p)?;
+            let key: String = arg(p, "key")?;
+            let key = crate::scan::to_camelot(&key)
+                .ok_or_else(|| Error::Msg(format!("not a key: {key}")))?;
+            let source: String = opt(p, "source")?.unwrap_or_else(|| "user".into());
+            let k = library::KeyResult {
+                source: source.clone(),
+                key,
+                confidence: opt(p, "confidence")?,
+                alternatives: None,
+                analyzer_version: None,
+                is_active: false,
+            };
+            json!({"active": db.write(|c| library::put_key(c, id, &source, &k))?})
+        }
+        "key.activate" => {
+            let id = track_id(core, p)?;
+            let source: String = arg(p, "source")?;
+            db.write(|c| library::activate_key(c, id, &source))?;
+            json!(true)
+        }
+        "key.reset" => {
+            let id = track_id(core, p)?;
+            let discard: bool = opt(p, "discard_user")?.unwrap_or(false);
+            db.write(|c| library::reset_key(c, id, discard))?;
+            json!(true)
+        }
+        "key.lock" => {
+            let id = track_id(core, p)?;
+            let locked: bool = opt(p, "locked")?.unwrap_or(true);
+            db.write(|c| library::set_key_locked(c, id, locked))?;
+            json!(true)
+        }
+
+        // ---------------------------------------------------------------- cues
+        "cues.get" => {
+            let id = track_id(core, p)?;
+            json!(db.read(|c| library::cues(c, id))?)
+        }
+        "cues.set" => {
+            let id = track_id(core, p)?;
+            let cues: Vec<library::Cue> = arg(p, "cues")?;
+            db.write(|c| library::set_cues(c, id, &cues))?;
+            json!(true)
+        }
+
+        // ---------------------------------------------------------------- playlists
+        "playlists.list" => json!(db.read(library::playlists)?),
+        "playlists.create" => {
+            let name: String = arg(p, "name")?;
+            let kind: String = opt(p, "kind")?.unwrap_or_else(|| "playlist".into());
+            let parent: Option<i64> = opt(p, "parent_id")?;
+            let smart: Option<Value> = opt(p, "smart")?;
+            json!({"id": db.write(|c| library::create_playlist(c, &name, &kind, parent, smart.as_ref()))?})
+        }
+        "playlists.update" => {
+            let id: i64 = arg(p, "id")?;
+            let name: Option<String> = opt(p, "name")?;
+            let parent: Option<Option<i64>> = if p.get("parent_id").is_some() {
+                Some(opt(p, "parent_id")?)
+            } else {
+                None
+            };
+            let pos: Option<f64> = opt(p, "position")?;
+            let ver: Option<i64> = opt(p, "version")?;
+            json!({"version": db.write(|c| library::update_playlist(c, id, name.as_deref(), parent, pos, ver))?})
+        }
+        "playlists.delete" => {
+            let id: i64 = arg(p, "id")?;
+            db.write(|c| library::delete_playlist(c, id))?;
+            json!(true)
+        }
+        "playlists.tracks" => {
+            let q = ListQuery {
+                playlist_id: Some(arg(p, "id")?),
+                include_missing: true,
+                ..Default::default()
+            };
+            json!(db.read(|c| library::list_tracks(c, &q))?)
+        }
+        "playlists.set_tracks" => {
+            let id: i64 = arg(p, "id")?;
+            let tracks: Vec<i64> = arg(p, "tracks")?;
+            db.write(|c| library::set_playlist_tracks(c, id, &tracks))?;
+            json!(true)
+        }
+        "playlists.add" => {
+            let id: i64 = arg(p, "id")?;
+            let tracks: Vec<i64> = arg(p, "tracks")?;
+            db.write(|c| library::add_to_playlist(c, id, &tracks))?;
+            json!(true)
+        }
+        "plays.record" => {
+            let id = track_id(core, p)?;
+            let secs: f64 = opt(p, "secs")?.unwrap_or(0.0);
+            let client: String = opt(p, "client")?.unwrap_or_else(|| "mac".into());
+            let context: String = opt(p, "context")?.unwrap_or_else(|| "listen".into());
+            json!({"id": db.write(|c| library::record_play(c, id, secs, &client, &context, opt(p, "set_id")?, opt(p, "deck")?))?})
+        }
+
+        // ---------------------------------------------------------------- library sources
+        "folders.list" => json!(db.read(library::watch_folders)?),
+        "folders.add" => {
+            let path: String = arg(p, "path")?;
+            json!({"id": db.write(|c| library::add_watch_folder(c, &path))?})
+        }
+        "folders.remove" => {
+            let id: i64 = arg(p, "id")?;
+            db.write(|c| library::remove_watch_folder(c, id))?;
+            json!(true)
+        }
+        "scan.start" => {
+            // Runs in the background; poll scan.progress. {folder_id?}
+            let folder: Option<i64> = opt(p, "folder_id")?;
+            let force: bool = opt(p, "force")?.unwrap_or(false);
+            let s = core.scanner.clone();
+            std::thread::Builder::new()
+                .name("summit-core-scan".into())
+                .spawn(move || {
+                    let _ = match folder {
+                        Some(f) => s.scan_folder_with(f, force),
+                        None => s.scan_all_with(force),
+                    };
+                })
+                .map_err(|e| Error::Msg(e.to_string()))?;
+            json!(true)
+        }
+        "scan.progress" => json!(core.scanner.progress()),
+        "watch.start" => {
+            core.start_watching()?;
+            json!(true)
+        }
+        "watch.stop" => {
+            core.stop_watching();
+            json!(true)
+        }
+
+        // ---------------------------------------------------------------- analysis
+        "analysis.enqueue" => {
+            let tracks: Vec<i64> = opt(p, "tracks")?.unwrap_or_default();
+            let kinds: Vec<String> = opt(p, "kinds")?.unwrap_or_default();
+            let prio: i64 = opt(p, "priority")?.unwrap_or(0);
+            let force: bool = opt(p, "force")?.unwrap_or(false);
+            json!({"queued": core.analysis.enqueue(&tracks, &kinds, prio, force)?})
+        }
+        "analysis.status" => json!(core.analysis.status()?),
+        "analysis.start" => {
+            let n: usize = opt(p, "workers")?.unwrap_or(2);
+            core.analysis.start(n);
+            json!(true)
+        }
+        "analysis.stop" => {
+            core.analysis.stop();
+            json!(true)
+        }
+
+        // ---------------------------------------------------------------- lighting
+        "shows.list" => {
+            let id = track_id(core, p)?;
+            json!(db.read(|c| library::shows(c, id))?)
+        }
+        "shows.get" => {
+            let id = track_id(core, p)?;
+            let sid: Option<i64> = opt(p, "show_id")?;
+            db.read(|c| library::show_data(c, id, sid))?
+                .unwrap_or(Value::Null)
+        }
+        "shows.put" => {
+            let id = track_id(core, p)?;
+            let s: library::NewShow = arg(p, "show")?;
+            json!({"id": db.write(|c| library::put_show(c, id, &s))?})
+        }
+        "shows.activate" => {
+            let sid: i64 = arg(p, "show_id")?;
+            db.write(|c| library::activate_show(c, sid))?;
+            json!(true)
+        }
+        "venues.get" => json!(db.read(|c| library::venue(c, opt(p, "id")?))?),
+        "venues.put" => {
+            let v: library::VenueDoc = arg(p, "venue")?;
+            json!({"id": db.write(|c| library::put_venue(c, &v))?})
+        }
+
+        // ---------------------------------------------------------------- sync
+        "changes.since" => {
+            let cursor: i64 = opt(p, "cursor")?.unwrap_or(0);
+            let limit: i64 = opt(p, "limit")?.unwrap_or(5000);
+            let (rows, next) = db.read(|c| library::changes_since(c, cursor, limit))?;
+            json!({"changes": rows, "cursor": next})
+        }
+
+        // ---------------------------------------------------------------- migration
+        "legacy.import" => {
+            // {source: path to a COPY of the legacy summit.db, library_root?, shows_dir?}
+            let src: String = arg(p, "source")?;
+            let opts = crate::legacy::ImportOptions {
+                library_root: opt(p, "library_root")?,
+                shows_dir: opt::<String>(p, "shows_dir")?.map(Into::into),
+            };
+            json!(crate::legacy::import(
+                db,
+                std::path::Path::new(&src),
+                &opts
+            )?)
+        }
+        other => return Err(Error::Msg(format!("unknown method {other}"))),
+    })
+}
+
+/// `call` with string in / string out: `{"ok": result}` or `{"error": "message"}`.
+pub fn call_json(core: &Core, method: &str, params: &str) -> String {
+    let p: Value = if params.trim().is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_str(params) {
+            Ok(v) => v,
+            Err(e) => return json!({"error": format!("params: {e}")}).to_string(),
+        }
+    };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(core, method, &p))) {
+        Ok(Ok(v)) => json!({"ok": v}).to_string(),
+        Ok(Err(e)) => json!({"error": e.to_string()}).to_string(),
+        Err(_) => json!({"error": format!("{method}: internal panic")}).to_string(),
+    }
+}

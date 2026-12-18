@@ -1,0 +1,8 @@
+{ "_doc": "437 Hz tone (not a whole number of cycles per loop) with a 1/4-beat loop at 123 BPM: every seam is a phase splice.",
+  "sample_rate": 44100, "duration": 3.0,
+  "decks": [ { "signal": { "kind": "tone", "freq": 437, "secs": 30, "amp": 0.5 }, "bpm": 123.0 } ],
+  "events": [
+    { "t": 0.05, "cmd": { "type": "play", "deck": 0 } },
+    { "t": 0.5, "cmd": { "type": "loop", "deck": 0, "beats": 0.25 } },
+    { "t": 2.5, "cmd": { "type": "loop", "deck": 0, "beats": 0 } }
+  ] }

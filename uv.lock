@@ -2374,6 +2374,7 @@ dependencies = [
     { name = "pywebview" },
     { name = "scikit-learn" },
     { name = "soxr" },
+    { name = "summit-perform" },
     { name = "torch" },
     { name = "transformers" },
     { name = "umap-learn" },
@@ -2392,11 +2393,17 @@ requires-dist = [
     { name = "pywebview", specifier = ">=6.2.1" },
     { name = "scikit-learn", specifier = ">=1.9.1" },
     { name = "soxr", specifier = ">=1.1.0" },
+    { name = "summit-perform", directory = "perform/py" },
     { name = "torch", specifier = ">=2.14.1" },
     { name = "transformers", specifier = ">=4.46,<5" },
     { name = "umap-learn", specifier = ">=0.5.12" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.54.0" },
 ]
+
+[[package]]
+name = "summit-perform"
+version = "0.1.0"
+source = { directory = "perform/py" }
 
 [[package]]
 name = "sympy"

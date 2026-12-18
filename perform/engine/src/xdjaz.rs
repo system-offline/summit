@@ -1,0 +1,334 @@
+//! XDJ-AZ controller thread (macOS): holds the HID session, maps the unit's MIDI to engine
+//! commands, drives LEDs, the jog rings and the jog/10.1" screens from the engine's decks, and
+//! switches audio to the AZ's channels (external-mixer mode) while the unit is live.
+//!
+//! Everything runs on this one thread (IOHID needs its run loop pumped where it was opened).
+//! The device is released (session ended, HID and MIDI closed, LEDs off) when the engine is
+//! dropped or `set_xdjaz_enabled(false)` is called.
+
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use perform_xdjaz::{protocol, Key, OverviewCol, Track as AzTrack, XdjAz};
+
+use crate::engine::Inner;
+use crate::output::Route;
+use crate::track::Track;
+use crate::xdjaz_map::{TrackInfo, PORT_MATCH};
+
+/// AZ output channels for decks 1/2 (0-based first channel of each stereo pair).
+/// The AZ has 10 outputs: pairs 1-2, 3-4, 5-6, 7-8 = mixer channels 1–4 (to be confirmed by ear).
+pub const AZ_PAIRS: [usize; 2] = [0, 2];
+pub const AZ_AUDIO_NAME: &str = "XDJ-AZ";
+
+const LED_EVERY: Duration = Duration::from_millis(20);
+const RING_EVERY: Duration = Duration::from_millis(12); // rekordbox JogIndicatorInterval
+const STATE_EVERY: Duration = Duration::from_millis(50);
+const RETRY_EVERY: Duration = Duration::from_secs(2);
+
+struct Session {
+    az: XdjAz,
+    _midi_in: midir::MidiInputConnection<()>,
+    rx: mpsc::Receiver<Vec<u8>>,
+    /// What each deck shows: (load gen, info pointer) it was built from.
+    shown: [Option<(u64, usize)>; 2],
+    was_live: bool,
+}
+
+fn port_present() -> bool {
+    crate::midi_io::list_ports().iter().any(|p| p.contains(PORT_MATCH))
+}
+
+fn open() -> Result<Session, String> {
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let mut mi = midir::MidiInput::new("Summit XDJ-AZ").map_err(|e| e.to_string())?;
+    mi.ignore(midir::Ignore::None);
+    let port = mi
+        .ports()
+        .into_iter()
+        .find(|p| mi.port_name(p).map(|n| n.contains(PORT_MATCH)).unwrap_or(false))
+        .ok_or("no XDJ-AZ MIDI port")?;
+    let conn = mi
+        .connect(&port, "summit-xdjaz-in", move |_, m, _| {
+            let _ = tx.send(m.to_vec());
+        }, ())
+        .map_err(|e| e.to_string())?;
+    let az = XdjAz::open().map_err(|e| e.to_string())?;
+    Ok(Session { az, _midi_in: conn, rx, shown: [None, None], was_live: false })
+}
+
+pub(crate) fn run(inner: Arc<Inner>) {
+    let mut sess: Option<Session> = None;
+    let mut last_try = Instant::now() - RETRY_EVERY;
+    let (mut last_led, mut last_ring, mut last_state) = (Instant::now(), Instant::now(), Instant::now());
+    let mut routed = false;
+    let t0 = Instant::now();
+    while !inner.stop.load(Ordering::SeqCst) {
+        let enabled = inner.az.enabled.load(Ordering::SeqCst);
+        if !enabled {
+            if let Some(s) = sess.take() {
+                close(&inner, s);
+            }
+            if routed {
+                inner.output.set_route(Route::Default);
+                routed = false;
+            }
+            set_status(&inner, |st| {
+                st.connected = false;
+                st.live = false;
+                st.audio = false;
+            });
+            std::thread::sleep(Duration::from_millis(200));
+            continue;
+        }
+        if sess.is_none() {
+            if last_try.elapsed() >= RETRY_EVERY {
+                last_try = Instant::now();
+                if port_present() {
+                    match open() {
+                        Ok(s) => {
+                            inner.az.mapper.lock().unwrap().reset_connection();
+                            sess = Some(s);
+                            set_status(&inner, |st| {
+                                st.connected = true;
+                                st.error = None;
+                            });
+                        }
+                        Err(e) => set_status(&inner, |st| {
+                            st.connected = false;
+                            st.error = Some(e);
+                        }),
+                    }
+                } else {
+                    set_status(&inner, |st| {
+                        st.connected = false;
+                        st.live = false;
+                        st.error = None;
+                    });
+                }
+            }
+            if sess.is_none() {
+                if routed {
+                    inner.output.set_route(Route::Default);
+                    routed = false;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+        }
+        let s = sess.as_mut().unwrap();
+
+        // Session: keep-alive, HID input (liveness), reconnect after a replug.
+        let _ = s.az.pump(Duration::from_millis(4));
+        let live = s.az.is_live();
+        if live && !s.was_live {
+            // (Re)started session: redraw everything.
+            s.shown = [None, None];
+            inner.az.mapper.lock().unwrap().reset_connection();
+        }
+        s.was_live = live;
+
+        // MIDI from the unit → commands.
+        let mut bytes = Vec::new();
+        while let Ok(m) = s.rx.try_recv() {
+            bytes.extend_from_slice(&m);
+        }
+        if !bytes.is_empty() {
+            let snap = inner.snapshot();
+            let cmds = inner.az.mapper.lock().unwrap().feed(&bytes, &snap);
+            inner.controller_commands(cmds);
+        }
+
+        // Audio: external-mixer mode while the unit is live.
+        let want_route = live && inner.az.auto_audio.load(Ordering::SeqCst);
+        if want_route != routed {
+            inner.output.set_route(if want_route {
+                Route::External { device: AZ_AUDIO_NAME.into(), pairs: AZ_PAIRS }
+            } else {
+                Route::Default
+            });
+            routed = want_route;
+        }
+
+        if live {
+            // Screens: (re)load decks whose track or info changed.
+            for d in 0..2usize {
+                let (gen, status, track, info) = inner.deck_display(d);
+                let key = (gen, info.as_ref().map(|i| Arc::as_ptr(i) as usize).unwrap_or(0));
+                let want = if status == "ready" { Some(key) } else { None };
+                if s.shown[d] != want {
+                    let ok = match (&track, want) {
+                        (Some(t), Some(_)) => s.az.load(d as u8 + 1, &az_track(t, info.as_deref())).is_ok(),
+                        _ => !s.az.is_loaded(d as u8 + 1) || s.az.unload(d as u8 + 1).is_ok(),
+                    };
+                    if ok {
+                        s.shown[d] = want;
+                    }
+                }
+            }
+            let now = Instant::now();
+            if now - last_state >= STATE_EVERY {
+                last_state = now;
+                let snap = inner.snapshot();
+                for d in 0..2usize {
+                    let ds = &snap.decks[d];
+                    if s.shown[d].is_none() {
+                        continue;
+                    }
+                    s.az.set_position(d as u8 + 1, (ds.position * 1000.0).round() as i64);
+                    if ds.bpm > 0.0 {
+                        s.az.set_bpm(d as u8 + 1, (ds.bpm * ds.rate) as f32);
+                    }
+                    s.az.set_key(d as u8 + 1, shifted_key(ds.key, ds.key_shift));
+                }
+                let _ = s.az.send_state();
+            }
+            if now - last_led >= LED_EVERY {
+                last_led = now;
+                let snap = inner.snapshot();
+                let blink = (t0.elapsed().as_millis() / 300) % 2 == 0;
+                let out = inner.az.mapper.lock().unwrap().led_updates(&snap, blink, false);
+                let _ = s.az.send_midi(&out);
+            }
+            if now - last_ring >= RING_EVERY {
+                last_ring = now;
+                let snap = inner.snapshot();
+                let out = inner.az.mapper.lock().unwrap().ring_updates(&snap, false);
+                let _ = s.az.send_midi(&out);
+            }
+        }
+        let sessions = s.az.sessions;
+        set_status(&inner, |st| {
+            st.live = live;
+            st.sessions = sessions;
+            st.audio = routed;
+        });
+    }
+    if let Some(s) = sess.take() {
+        close(&inner, s);
+    }
+    if routed {
+        inner.output.set_route(Route::Default);
+    }
+}
+
+fn close(inner: &Inner, mut s: Session) {
+    let off = inner.az.mapper.lock().unwrap().all_off();
+    let _ = s.az.send_midi(&off);
+    let _ = s.az.unload(1);
+    let _ = s.az.unload(2);
+    drop(s); // ends the session: app name cleared, HID and MIDI closed
+}
+
+fn set_status(inner: &Inner, f: impl FnOnce(&mut crate::xdjaz_map::AzState)) {
+    let mut st = inner.az.status.lock().unwrap();
+    f(&mut st);
+}
+
+/// Engine key code (+ shift) → display key.
+fn shifted_key(key: i8, shift: f64) -> Option<Key> {
+    if !(0..=23).contains(&key) {
+        return None;
+    }
+    let tonic = ((key % 12) as i32 + shift.round() as i32).rem_euclid(12) as u8;
+    Some(Key { tonic, minor: key >= 12 })
+}
+
+fn rgb565(r: f32, g: f32, b: f32) -> u16 {
+    let c = |x: f32, bits: u32| (x.clamp(0.0, 1.0) * ((1 << bits) - 1) as f32).round() as u16;
+    (c(r, 5) << 11) | (c(g, 6) << 5) | c(b, 5)
+}
+
+/// Band peaks (low, mid, high 0..255) → colour, rekordbox 3-band style: low = blue,
+/// mid = amber, high = white, normalised so the strongest channel is full.
+fn band_colour(l: u8, m: u8, h: u8) -> (f32, f32, f32) {
+    let (l, m, h) = (l as f32 / 255.0, m as f32 / 255.0, h as f32 / 255.0);
+    let r = 0.1 * l + 1.0 * m + 0.9 * h;
+    let g = 0.35 * l + 0.6 * m + 0.9 * h;
+    let b = 1.0 * l + 0.1 * m + 0.9 * h;
+    let mx = r.max(g).max(b).max(1e-6);
+    (r / mx, g / mx, b / mx)
+}
+
+/// Engine track + app info → what the AZ draws.
+pub(crate) fn az_track(t: &Track, info: Option<&TrackInfo>) -> AzTrack {
+    let total_ms = (t.duration() * 1000.0).round() as u32;
+    let wf = &t.waveform; // 150 bins/s × (low, mid, high)
+    let bins = wf.len() / 3;
+    let bin = |i: usize| (wf[3 * i], wf[3 * i + 1], wf[3 * i + 2]);
+    // Detail: the engine's 150 bins/s are exactly the unit's 150 entries/s.
+    let detail: Vec<u16> = (0..bins)
+        .map(|i| {
+            let (l, m, h) = bin(i);
+            let (r, g, b) = band_colour(l, m, h);
+            let peak = l.max(m).max(h) as f32 / 255.0;
+            protocol::detail_entry((r * 7.0) as u8, (g * 7.0) as u8, (b * 7.0) as u8, (peak * 31.0).round() as u8)
+        })
+        .collect();
+    let overview: Vec<OverviewCol> = (0..protocol::OVERVIEW_COLS)
+        .map(|c| {
+            let a = c * bins / protocol::OVERVIEW_COLS;
+            let e = ((c + 1) * bins / protocol::OVERVIEW_COLS).max(a + 1).min(bins);
+            let (mut pl, mut pm, mut ph, mut sum, mut n) = (0u8, 0u8, 0u8, 0f32, 0f32);
+            for i in a..e {
+                let (l, m, h) = bin(i);
+                pl = pl.max(l);
+                pm = pm.max(m);
+                ph = ph.max(h);
+                sum += l.max(m).max(h) as f32;
+                n += 1.0;
+            }
+            let (r, g, b) = band_colour(pl, pm, ph);
+            let peak = pl.max(pm).max(ph) as f32 / 255.0;
+            let mean = if n > 0.0 { sum / n / 255.0 } else { 0.0 };
+            OverviewCol {
+                color1: rgb565(r, g, b),
+                color2: rgb565(1.0, 1.0, 1.0),
+                h1: (peak * 63.0).round() as u8,
+                h2: (mean * 40.0).round() as u8,
+                kind: 0,
+            }
+        })
+        .collect();
+    let bpm = t.bpm.unwrap_or(0.0) as f32;
+    let grid = if bpm > 0.0 { protocol::even_grid(bpm, (t.beat_offset * 1000.0) as f32, total_ms) } else { Vec::new() };
+    let (title, artist, album, key, art) = match info {
+        Some(i) => (i.title.clone(), i.artist.clone(), i.album.clone(), i.key, i.artwork_jpeg.clone()),
+        None => (String::new(), String::new(), String::new(), -1, Vec::new()),
+    };
+    AzTrack {
+        title,
+        artist,
+        album,
+        bpm,
+        key: shifted_key(key, 0.0),
+        total_ms,
+        art_jpeg: if art.len() <= 0x4afde { art } else { Vec::new() },
+        overview,
+        detail,
+        grid,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn track_conversion() {
+        let mut t = Track::from_samples(vec![0.0; 2 * 48000 * 10], 48000, Some(128.0));
+        t.waveform = (0..1500).flat_map(|i| [(i % 256) as u8, 100, 30]).collect();
+        let info = TrackInfo { title: "T".into(), key: 21, ..Default::default() };
+        let a = az_track(&t, Some(&info));
+        assert_eq!(a.total_ms, 10_000);
+        assert_eq!(a.detail.len(), 1500);
+        assert_eq!(a.overview.len(), 600);
+        assert_eq!(a.key, Some(Key { tonic: 9, minor: true }));
+        assert_eq!(a.key.unwrap().camelot(), "8A");
+        assert_eq!(a.grid.first(), Some(&(1, (t.beat_offset * 1000.0) as u32)));
+        assert_eq!(shifted_key(21, -3.0), Some(Key { tonic: 6, minor: true }));
+        assert_eq!(shifted_key(-1, 0.0), None);
+    }
+}

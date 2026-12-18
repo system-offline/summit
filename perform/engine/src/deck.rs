@@ -1,0 +1,1238 @@
+//! One deck: transport (CDJ cue, hot cues, loops, jog), tempo (varispeed or keylock), EQ + filter.
+//! Everything here runs on the audio thread: no locks, no allocation, no I/O.
+#![cfg_attr(not(feature = "keylock"), allow(dead_code))]
+
+use std::sync::Arc;
+
+use crate::command::{HotcueAction, JogMode};
+use crate::dsp::{eq_gain, fader_gain, filter_params, Isolator, Smooth, Svf};
+use crate::interp::{self, SincTable};
+use crate::state::DeckSnap;
+use crate::track::Track;
+
+/// Frames processed between control updates.
+pub const CTRL: usize = 64;
+/// Fade used for play/pause/seek so nothing clicks.
+const FADE_MS: f32 = 4.0;
+/// Jog wheel: ticks per revolution and seconds of audio per revolution at 33⅓ rpm.
+pub const JOG_TICKS_PER_REV: f64 = 248.0;
+pub const JOG_SECONDS_PER_REV: f64 = 1.8;
+const MAX_TEMPO: f64 = 4.0;
+/// Fastest platter speed a scratch or backspin can reach (× normal).
+pub const MAX_SCRATCH: f64 = 8.0;
+/// Crossfade at loop seams and at jumps while playing (varispeed path), instead of a hard splice.
+/// Inferred, not measured on the XDJ-AZ: tune against captures (perform/FIDELITY.md).
+pub const SEAM_XFADE_MS: f64 = 3.0;
+/// Below this speed difference a ramp finishes as a short exponential glide (and keylock may
+/// re-engage); above it the vinyl start/brake ramps run at constant acceleration.
+const RAMP_SNAP: f64 = 0.05;
+/// Time constant of the final glide onto the target speed.
+const GLIDE_S: f64 = 0.008;
+
+/// Vinyl-mode platter physics (XDJ-AZ / CDJ "VINYL SPEED ADJ"). Each time is how long the platter
+/// takes to go between 0 and 1× (constant acceleration, so a backspin released at −3× takes 4× the
+/// release time to come back up to +1×). 0 = instant (CDJ behaviour).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Vinyl {
+    /// Touching the platter top while it turns: time to stop under the hand.
+    pub touch: f64,
+    /// Letting go: time to get back up to speed (also the backspin return).
+    pub release: f64,
+    /// PLAY/PAUSE to pause: time to brake to a stop.
+    pub brake: f64,
+    /// PLAY from stopped: time to reach speed.
+    pub start: f64,
+}
+
+impl Vinyl {
+    /// Instant everything: the pre-fidelity behaviour (and the CDJ with VINYL SPEED ADJ at minimum).
+    pub const INSTANT: Vinyl = Vinyl { touch: 0.0, release: 0.0, brake: 0.0, start: 0.0 };
+}
+
+impl Vinyl {
+    /// The XDJ-AZ's Vinyl Speed Adjust (manual p.75/132): METHOD Touch (default) / Touch&Release /
+    /// Release, TIME 1–5 (default 3). "Touch" sets how fast playback stops when the jog top or
+    /// PLAY/PAUSE is pressed; "Release" how fast normal speed resumes. `time` may be fractional.
+    /// The seconds per step are NOT documented: `AZ_VINYL_TIME_S` is a placeholder until the
+    /// brake/start captures in perform/FIDELITY.md are run.
+    pub fn az(on: bool, method: VinylMethod, time: f64) -> Vinyl {
+        if !on {
+            return Vinyl::INSTANT;
+        }
+        let t = time.clamp(1.0, 5.0) - 1.0;
+        let i = (t.floor() as usize).min(3);
+        let f = t - i as f64;
+        let secs = AZ_VINYL_TIME_S[i] + (AZ_VINYL_TIME_S[i + 1] - AZ_VINYL_TIME_S[i]) * f;
+        let (touch, release) = match method {
+            VinylMethod::Touch => (secs, 0.0),
+            VinylMethod::Release => (0.0, secs),
+            VinylMethod::TouchRelease => (secs, secs),
+        };
+        Vinyl { touch, release, brake: touch, start: release }
+    }
+}
+
+/// TUNABLE, unmeasured: seconds from 1× to a stop (or back) for AZ Vinyl Speed Adjust Time 1..5.
+pub const AZ_VINYL_TIME_S: [f64; 5] = [0.2, 0.4, 0.7, 1.1, 1.6];
+/// Vinyl Speed Adjust is off until switched on (AZ: VINYL SPEED ADJUST button): instant, as a CDJ.
+pub const VINYL_DEFAULT: Vinyl = Vinyl::INSTANT;
+
+pub use crate::command::VinylMethod;
+
+impl Default for Vinyl {
+    fn default() -> Self {
+        VINYL_DEFAULT
+    }
+}
+const NO_CUE: f64 = f64::NAN;
+
+#[cfg(feature = "keylock")]
+type Stretcher = signalsmith_stretch::Stretch;
+
+pub struct Deck {
+    sr: f64,
+    pub track: Option<Arc<Track>>,
+    pub gen: u64,
+    /// Audible position, frames.
+    pub pos: f64,
+
+    // transport
+    pub playing: bool,
+    pub preview: bool,
+    running: bool,
+    fade: f32,
+    fade_target: f32,
+    fade_step: f32,
+    pending_jump: Option<f64>,
+    /// Relative move applied at the jump point (keeps phase moves exact while the fade runs).
+    pending_shift: f64,
+    pending_load: Option<(Arc<Track>, u64)>,
+    pending_unload: bool,
+    pending_resync: bool,
+    /// Old tracks waiting to be handed back to a non-real-time thread for dropping.
+    pub garbage: [Option<Arc<Track>>; 2],
+
+    // tempo
+    pub rate: f64,
+    pub range: f64,
+    pub keylock: bool,
+    pub synced: bool,
+    bend: f64,
+    pub scratch: bool,
+    scratch_target: f64,
+    scratch_vel: f64,
+    /// Platter speed actually played (× normal, signed): what the varispeed reads at.
+    pub vel: f64,
+    /// `vel` at the start of the current control block (per-sample interpolation inside it).
+    vel_prev: f64,
+    /// Motor speed still in the platter when it was touched, decaying over `vinyl.touch`.
+    touch_residual: f64,
+    pub vinyl: Vinyl,
+    pub reverse: bool,
+    /// Old Hermite path (A/B renders only; see `Core::set_legacy_resampler`).
+    pub legacy_interp: bool,
+    // resampler
+    sinc: Arc<SincTable>,
+    taps: Vec<f32>,
+    /// Crossfade from an old read position after a seam (loop wrap / jump): frames left, length.
+    xf_pos: f64,
+    xf_left: usize,
+    xf_len: usize,
+
+    // cues and loops (frames)
+    pub cue_point: f64,
+    pub hotcues: [f64; 8],
+    pub loop_: Option<(f64, f64)>,
+    pub loop_beats: f64,
+    /// Manual loop: in point set by LOOP IN, waiting for LOOP OUT.
+    loop_in_mark: Option<f64>,
+    /// Last loop (for RELOOP after exit).
+    last_loop: Option<(f64, f64, f64)>,
+    pub quantize: bool,
+    /// Track key (0..11 major on C..B, 12..23 minor, −1 unknown) and the key shift in semitones.
+    pub key: i8,
+    pub key_shift: f64,
+    #[cfg(feature = "keylock")]
+    applied_shift: f64,
+    /// External-mixer output: skip this deck's EQ/filter (the hardware mixer does them).
+    pub bypass_fx: bool,
+
+    // mixer-facing params (targets) and their smoothers
+    pub volume: f64,
+    pub eq: [f64; 3],
+    pub filter: f64,
+    pub pfl: bool,
+    pub vol_s: Smooth,
+    pub pfl_s: Smooth,
+    eq_s: [Smooth; 3],
+    /// 0 = EQ bypassed (all knobs flat: bit-exact input), 1 = EQ path. Crossfaded.
+    eq_mix: Smooth,
+    lp_wet: Smooth,
+    hp_wet: Smooth,
+    lp_fc: f32,
+    hp_fc: f32,
+    /// Filter gains (tan(π·fc/sr)) at the start and end of the current control block.
+    lp_g: [f32; 2],
+    hp_g: [f32; 2],
+    iso: Isolator,
+    lp: Svf,
+    hp: Svf,
+
+    /// Seconds per 1× of the ramp in progress (start, brake or release); 0 = instant.
+    ramp_t: f64,
+
+    // keylock
+    #[cfg(feature = "keylock")]
+    stretch: Option<Stretcher>,
+    using_stretch: bool,
+    read_head: f64,
+    stretch_frac: f64,
+    in_buf: Vec<f32>,
+    in_lat: f64,
+    out_lat: f64,
+}
+
+const FILTER_Q: f32 = 0.9;
+
+impl Deck {
+    pub fn new(sample_rate: u32) -> Deck {
+        let sr = sample_rate as f32;
+        #[cfg(feature = "keylock")]
+        let (stretch, in_lat, out_lat) = {
+            #[cfg(target_os = "android")]
+            let mut s = Stretcher::preset_cheaper(2, sample_rate);
+            #[cfg(not(target_os = "android"))]
+            let mut s = Stretcher::preset_default(2, sample_rate);
+            // Warm up once here so the internal scratch vectors reach full capacity off the audio thread.
+            let warm = vec![0f32; 2 * 16384];
+            s.seek(&warm[..], 1.0);
+            let mut o = vec![0f32; 2 * 256];
+            s.process(&warm[..2 * 256], &mut o[..]);
+            s.reset();
+            let (il, ol) = (s.input_latency() as f64, s.output_latency() as f64);
+            (Some(s), il, ol)
+        };
+        #[cfg(not(feature = "keylock"))]
+        let (in_lat, out_lat) = (0.0, 0.0);
+        Deck {
+            sr: sample_rate as f64,
+            track: None,
+            gen: 0,
+            pos: 0.0,
+            playing: false,
+            preview: false,
+            running: false,
+            fade: 0.0,
+            fade_target: 0.0,
+            fade_step: 1.0 / (FADE_MS * 0.001 * sr),
+            pending_jump: None,
+            pending_shift: 0.0,
+            pending_load: None,
+            pending_unload: false,
+            pending_resync: false,
+            garbage: [None, None],
+            rate: 1.0,
+            range: 0.08,
+            keylock: false,
+            synced: false,
+            bend: 0.0,
+            scratch: false,
+            scratch_target: 0.0,
+            scratch_vel: 0.0,
+            vel: 0.0,
+            vel_prev: 0.0,
+            touch_residual: 0.0,
+            vinyl: Vinyl::default(),
+            reverse: false,
+            legacy_interp: false,
+            ramp_t: 0.0,
+            loop_in_mark: None,
+            last_loop: None,
+            quantize: false,
+            key: -1,
+            key_shift: 0.0,
+            #[cfg(feature = "keylock")]
+            applied_shift: 0.0,
+            bypass_fx: false,
+            sinc: SincTable::get(),
+            taps: vec![0f32; interp::MAX_TAPS + 4],
+            xf_pos: 0.0,
+            xf_left: 0,
+            xf_len: ((SEAM_XFADE_MS * 0.001 * sample_rate as f64) as usize).max(1),
+            cue_point: 0.0,
+            hotcues: [NO_CUE; 8],
+            loop_: None,
+            loop_beats: 0.0,
+            volume: 1.0,
+            eq: [0.5; 3],
+            filter: 0.5,
+            pfl: false,
+            vol_s: Smooth::new(fader_gain(1.0), sr, 8.0),
+            pfl_s: Smooth::new(0.0, sr, 8.0),
+            eq_s: [Smooth::new(1.0, sr, 8.0); 3],
+            eq_mix: Smooth::new(0.0, sr, 10.0),
+            lp_wet: Smooth::new(0.0, sr, 15.0),
+            hp_wet: Smooth::new(0.0, sr, 15.0),
+            lp_fc: 18000.0,
+            hp_fc: 20.0,
+            lp_g: [Svf::g_for(18000.0, sr); 2],
+            hp_g: [Svf::g_for(20.0, sr); 2],
+            iso: Isolator::new(sr),
+            lp: Svf::new(18000.0, FILTER_Q, sr),
+            hp: Svf::new(20.0, FILTER_Q, sr),
+            #[cfg(feature = "keylock")]
+            stretch,
+            using_stretch: false,
+            read_head: 0.0,
+            stretch_frac: 0.0,
+            in_buf: vec![0f32; 2 * (CTRL * MAX_TEMPO as usize + 8)],
+            in_lat,
+            out_lat,
+        }
+    }
+
+    pub fn loaded(&self) -> bool {
+        self.track.is_some()
+    }
+    fn frames(&self) -> f64 {
+        self.track.as_ref().map(|t| t.frames as f64).unwrap_or(0.0)
+    }
+    pub fn bpm(&self) -> Option<f64> {
+        self.track.as_ref().and_then(|t| t.bpm)
+    }
+    /// Beat length in frames, falling back to 120 BPM when the track has none.
+    fn beat_frames(&self) -> f64 {
+        60.0 / self.bpm().unwrap_or(120.0) * self.sr
+    }
+    fn grid_offset_frames(&self) -> f64 {
+        self.track.as_ref().map(|t| t.beat_offset * t.sample_rate as f64).unwrap_or(0.0)
+    }
+    /// Position the deck will be at once any pending jump lands.
+    fn target_pos(&self) -> f64 {
+        self.pending_jump.unwrap_or(self.pos + self.pending_shift)
+    }
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+    pub fn pitch(&self) -> f64 {
+        (self.rate - 1.0) / self.range
+    }
+
+    // ---------------------------------------------------------------- loading
+
+    /// Queue a new track (swapped in at silence).
+    pub fn load(&mut self, track: Arc<Track>, gen: u64) {
+        if let Some((old, _)) = self.pending_load.take() {
+            self.push_garbage(old);
+        }
+        self.pending_load = Some((track, gen));
+        self.pending_unload = false;
+        if !self.running {
+            // Silent already: swap now, so commands queued right behind the load apply to it.
+            self.apply_pending();
+        }
+    }
+    pub fn eject(&mut self) {
+        if let Some((old, _)) = self.pending_load.take() {
+            self.push_garbage(old);
+        }
+        self.pending_unload = true;
+        self.playing = false;
+        self.preview = false;
+    }
+    fn push_garbage(&mut self, t: Arc<Track>) {
+        for slot in self.garbage.iter_mut() {
+            if slot.is_none() {
+                *slot = Some(t);
+                return;
+            }
+        }
+        // Both slots full (should not happen: the core empties them every block). Leak rather
+        // than free memory on the audio thread.
+        std::mem::forget(t);
+    }
+
+    fn apply_pending(&mut self) {
+        if let Some((t, gen)) = self.pending_load.take() {
+            if let Some(old) = self.track.replace(t) {
+                self.push_garbage(old);
+            }
+            self.gen = gen;
+            self.reset_for_new_track();
+        }
+        if self.pending_unload {
+            self.pending_unload = false;
+            if let Some(old) = self.track.take() {
+                self.push_garbage(old);
+            }
+            self.gen = 0;
+            self.reset_for_new_track();
+        }
+        if let Some(p) = self.pending_jump.take() {
+            self.pos = p.clamp(0.0, self.frames());
+            self.pending_resync = true;
+        }
+        if self.pending_shift != 0.0 {
+            self.pos = (self.pos + self.pending_shift).clamp(0.0, self.frames());
+            self.pending_shift = 0.0;
+            self.pending_resync = true;
+        }
+        let want_stretch = self.want_stretch();
+        if want_stretch != self.using_stretch {
+            self.using_stretch = want_stretch;
+            self.pending_resync = true;
+        }
+        if self.pending_resync {
+            self.pending_resync = false;
+            if self.using_stretch {
+                self.prime_stretch();
+            }
+        }
+    }
+
+    fn reset_for_new_track(&mut self) {
+        self.pos = 0.0;
+        self.playing = false;
+        self.preview = false;
+        self.scratch = false;
+        self.bend = 0.0;
+        self.vel = 0.0;
+        self.vel_prev = 0.0;
+        self.touch_residual = 0.0;
+        self.xf_left = 0;
+        // XDJ-AZ: reverse does not carry over to the next track (manual p.69).
+        self.reverse = false;
+        self.cue_point = 0.0;
+        self.hotcues = [NO_CUE; 8];
+        self.loop_ = None;
+        self.loop_beats = 0.0;
+        self.loop_in_mark = None;
+        self.last_loop = None;
+        self.key_shift = 0.0;
+        self.synced = false;
+        self.iso.reset();
+        self.lp.reset();
+        self.hp.reset();
+    }
+
+    fn want_stretch(&self) -> bool {
+        #[cfg(feature = "keylock")]
+        {
+            (self.keylock || self.key_shift != 0.0) && !self.scratch && !self.reverse && !self.ramping() && self.stretch.is_some()
+        }
+        #[cfg(not(feature = "keylock"))]
+        {
+            false
+        }
+    }
+
+    // --------------------------------------------------------------- commands
+
+    pub fn play(&mut self) {
+        if self.loaded() {
+            if self.pos >= self.frames() - 1.0 && !self.reverse {
+                return;
+            }
+            if !self.playing && !self.preview && !self.scratch {
+                self.ramp_t = self.vinyl.start;
+            }
+            self.playing = true;
+        }
+    }
+    pub fn pause(&mut self) {
+        if (self.playing || self.preview) && !self.scratch {
+            self.ramp_t = self.vinyl.brake;
+        }
+        self.playing = false;
+        self.preview = false;
+    }
+    pub fn toggle_play(&mut self) {
+        if self.playing {
+            self.pause()
+        } else if self.preview {
+            // Play pressed while previewing from cue: latch play.
+            self.playing = true;
+        } else {
+            self.play()
+        }
+    }
+
+    /// CDJ cue. Playing: back to cue and stop. Stopped at cue: preview while held. Stopped
+    /// elsewhere: set the cue here. Release while previewing: back to cue.
+    pub fn cue(&mut self, down: bool) {
+        if !self.loaded() {
+            return;
+        }
+        let tol = 0.01 * self.sr; // 10 ms
+        if down {
+            if self.playing {
+                self.playing = false;
+                self.preview = false;
+                self.jump(self.cue_point);
+            } else if (self.target_pos() - self.cue_point).abs() <= tol {
+                self.jump(self.cue_point);
+                self.preview = true;
+            } else {
+                self.cue_point = self.target_pos();
+            }
+        } else if self.preview {
+            self.preview = false;
+            if !self.playing {
+                self.jump(self.cue_point);
+            }
+        }
+    }
+
+    pub fn seek(&mut self, seconds: f64) {
+        if self.loaded() {
+            self.jump(seconds * self.sr);
+        }
+    }
+
+    fn jump(&mut self, frames: f64) {
+        let p = frames.clamp(0.0, self.frames());
+        self.pending_jump = Some(p);
+        self.pending_shift = 0.0;
+        if !self.running {
+            self.apply_pending();
+        }
+    }
+
+    /// Move by `frames` relative to wherever the deck is when the move lands.
+    fn shift(&mut self, frames: f64) {
+        let end = self.frames();
+        match self.pending_jump.as_mut() {
+            Some(p) => *p = (*p + frames).clamp(0.0, end),
+            None => self.pending_shift += frames,
+        }
+        if !self.running {
+            self.apply_pending();
+        }
+    }
+
+    pub fn jog(&mut self, delta: f64, mode: JogMode) {
+        if !self.loaded() {
+            return;
+        }
+        let per_tick = JOG_SECONDS_PER_REV / JOG_TICKS_PER_REV * self.sr;
+        match mode {
+            JogMode::Scratch => {
+                if self.scratch {
+                    self.scratch_target += delta * per_tick;
+                } else if self.running {
+                    self.nudge(delta);
+                } else {
+                    self.jump(self.target_pos() + delta * per_tick);
+                }
+            }
+            JogMode::Nudge => {
+                if self.running && !self.scratch {
+                    self.nudge(delta);
+                } else if !self.running {
+                    self.jump(self.target_pos() + delta * per_tick);
+                }
+            }
+            JogMode::Seek => {
+                let step = if self.bpm().is_some() { self.beat_frames() } else { 0.5 * self.sr };
+                self.shift(delta * step);
+            }
+        }
+    }
+
+    fn nudge(&mut self, delta: f64) {
+        self.bend = (self.bend + delta * 0.02).clamp(-0.5, 0.5);
+    }
+
+    pub fn jog_touch(&mut self, down: bool) {
+        if !self.loaded() {
+            self.scratch = false;
+            return;
+        }
+        if down && !self.scratch {
+            self.scratch = true;
+            self.scratch_target = self.target_pos();
+            // The platter keeps turning under the hand for `vinyl.touch` (0 = stops dead).
+            self.touch_residual = if self.running && self.vinyl.touch > 0.0 { self.vel } else { 0.0 };
+            self.scratch_vel = if self.running { self.vel } else { 0.0 };
+        } else if !down && self.scratch {
+            self.scratch = false;
+            // Let go: the motor pulls the platter from wherever the hand left it (a backspin
+            // released at −3× comes back up through 0) at the release rate.
+            self.vel = if self.running { self.scratch_vel } else { 0.0 };
+            self.vel_prev = self.vel;
+            self.scratch_vel = 0.0;
+            self.touch_residual = 0.0;
+            self.ramp_t = if self.playing || self.preview { self.vinyl.release } else { self.vinyl.brake };
+        }
+    }
+
+    pub fn set_pitch(&mut self, value: f64) {
+        self.rate = 1.0 + value.clamp(-1.0, 1.0) * self.range;
+        self.synced = false;
+    }
+    pub fn set_range(&mut self, percent: f64) {
+        // Keep the fader position, change what it means (Mixxx/rekordbox behaviour).
+        let p = self.pitch().clamp(-1.0, 1.0);
+        self.range = percent / 100.0;
+        self.rate = 1.0 + p * self.range;
+        self.synced = false;
+    }
+    pub fn set_rate(&mut self, rate: f64) {
+        self.rate = rate.clamp(0.25, MAX_TEMPO / 1.5);
+    }
+    pub fn set_vinyl(&mut self, v: Vinyl) {
+        self.vinyl = v;
+    }
+    /// Reverse playback (CDJ/XDJ REV): the platter turns backwards at the set tempo.
+    pub fn set_reverse(&mut self, on: bool) {
+        self.reverse = on;
+        if self.playing && !self.scratch {
+            self.ramp_t = self.vinyl.release.min(self.vinyl.start);
+        }
+        if !self.running {
+            self.apply_pending();
+        }
+    }
+    /// Key shift in semitones (plays through the time-stretcher, as with keylock).
+    pub fn set_key_shift(&mut self, semitones: f64) {
+        let s = semitones.clamp(-12.0, 12.0);
+        if (s - self.key_shift).abs() < 1e-6 {
+            return;
+        }
+        self.key_shift = s;
+        if !self.running {
+            self.apply_pending();
+        }
+    }
+
+    /// Nearest grid beat to `p` (frames) when quantize is on and the track has a grid.
+    fn quantized(&self, p: f64) -> f64 {
+        if self.quantize && self.bpm().is_some() {
+            let b = self.beat_frames();
+            let off = self.grid_offset_frames();
+            (off + ((p - off) / b).round() * b).clamp(0.0, self.frames())
+        } else {
+            p
+        }
+    }
+
+    /// Jump by `beats` (±) of this deck's grid; 120 BPM without one.
+    pub fn beat_jump(&mut self, beats: f64) {
+        if self.loaded() {
+            self.shift(beats * self.beat_frames());
+        }
+    }
+
+    pub fn loop_in(&mut self) {
+        if !self.loaded() {
+            return;
+        }
+        self.loop_in_mark = Some(self.quantized(self.target_pos()));
+    }
+
+    pub fn loop_out(&mut self) {
+        if !self.loaded() {
+            return;
+        }
+        let Some(s) = self.loop_in_mark else { return };
+        let e = self.quantized(self.target_pos());
+        if e <= s + 0.01 * self.sr {
+            return;
+        }
+        self.loop_in_mark = None;
+        self.start_loop(s, e);
+    }
+
+    fn start_loop(&mut self, s: f64, e: f64) {
+        self.loop_ = Some((s, e));
+        self.loop_beats = (e - s) / self.beat_frames();
+        self.last_loop = Some((s, e, self.loop_beats));
+        let p = self.target_pos();
+        if p >= e || p < s {
+            self.jump(s + (p - s).rem_euclid(e - s));
+        }
+        if self.using_stretch {
+            while self.read_head >= e {
+                self.read_head -= e - s;
+            }
+        }
+    }
+
+    /// Exit the active loop, or re-enter the last loop from its start.
+    pub fn reloop(&mut self) {
+        if !self.loaded() {
+            return;
+        }
+        if let Some((s, e)) = self.loop_ {
+            self.last_loop = Some((s, e, self.loop_beats));
+            self.loop_ = None;
+            self.loop_beats = 0.0;
+        } else if let Some((s, e, beats)) = self.last_loop {
+            self.loop_ = Some((s, e));
+            self.loop_beats = beats;
+            self.jump(s);
+        }
+    }
+
+    pub fn set_keylock(&mut self, on: bool) {
+        self.keylock = on;
+        if !self.running {
+            self.apply_pending();
+        }
+    }
+
+    pub fn set_volume(&mut self, v: f64) {
+        self.volume = v.clamp(0.0, 1.0);
+        self.vol_s.set(fader_gain(self.volume));
+    }
+    pub fn set_eq(&mut self, band: usize, v: f64) {
+        self.eq[band] = v.clamp(0.0, 1.0);
+        self.eq_s[band].set(eq_gain(self.eq[band]));
+        let flat = self.eq.iter().all(|&v| v == 0.5);
+        self.eq_mix.set(if flat { 0.0 } else { 1.0 });
+    }
+    pub fn set_filter(&mut self, v: f64) {
+        self.filter = v.clamp(0.0, 1.0);
+        let (_, _, lw, hw) = filter_params(self.filter);
+        self.lp_wet.set(lw);
+        self.hp_wet.set(hw);
+    }
+    pub fn set_pfl(&mut self, on: bool) {
+        self.pfl = on;
+        self.pfl_s.set(if on { 1.0 } else { 0.0 });
+    }
+
+    pub fn hotcue(&mut self, index: usize, action: HotcueAction, seconds: Option<f64>) {
+        if !self.loaded() || index >= 8 {
+            return;
+        }
+        match action {
+            HotcueAction::Set => {
+                let at = seconds.map(|s| s * self.sr).unwrap_or_else(|| self.quantized(self.target_pos()));
+                self.hotcues[index] = at.clamp(0.0, self.frames());
+            }
+            HotcueAction::Trigger => {
+                let h = self.hotcues[index];
+                if h.is_nan() {
+                    self.hotcues[index] = self.quantized(self.target_pos());
+                } else {
+                    self.jump(h);
+                    self.play();
+                }
+            }
+            HotcueAction::Clear => self.hotcues[index] = NO_CUE,
+        }
+    }
+
+    /// Beat loop of `beats` beats (0 = exit). Starts on the nearest beat of the grid.
+    pub fn set_loop(&mut self, beats: f64) {
+        if !self.loaded() {
+            return;
+        }
+        if beats <= 0.0 {
+            if let Some((s, e)) = self.loop_ {
+                self.last_loop = Some((s, e, self.loop_beats));
+            }
+            self.loop_ = None;
+            self.loop_beats = 0.0;
+            return;
+        }
+        let len = beats * self.beat_frames();
+        if let Some((s, _)) = self.loop_ {
+            if (self.loop_beats - beats).abs() < 1e-9 {
+                return;
+            }
+            self.loop_ = Some((s, s + len));
+        } else {
+            let p = self.target_pos();
+            let start = if self.bpm().is_some() {
+                let b = self.beat_frames();
+                let off = self.grid_offset_frames();
+                off + ((p - off) / b).round() * b
+            } else {
+                p
+            };
+            let start = start.max(0.0);
+            self.loop_ = Some((start, start + len));
+        }
+        self.loop_beats = beats;
+        if let Some((s, e)) = self.loop_ {
+            self.last_loop = Some((s, e, beats));
+        }
+        // Already past the end (e.g. shrinking the loop): wrap back in.
+        if let Some((s, e)) = self.loop_ {
+            let p = self.target_pos();
+            if p >= e {
+                let l = e - s;
+                self.jump(s + (p - s).rem_euclid(l));
+            }
+            if self.using_stretch {
+                while self.read_head >= e {
+                    self.read_head -= e - s;
+                }
+            }
+        }
+    }
+
+    /// Beat phase in [0, 1) at the current position, if the track has a grid.
+    pub fn beat_phase(&self) -> Option<f64> {
+        let bpm = self.bpm()?;
+        let b = 60.0 / bpm * self.sr;
+        Some(((self.target_pos() - self.grid_offset_frames()) / b).rem_euclid(1.0))
+    }
+
+    /// Shift the position by `beats` of this deck's grid (phase sync).
+    pub fn shift_beats(&mut self, beats: f64) {
+        if self.bpm().is_some() {
+            self.shift(beats * self.beat_frames());
+        }
+    }
+
+    // ----------------------------------------------------------------- render
+
+    /// Render `n` frames (interleaved stereo into `out`): transport + tempo + EQ + filter,
+    /// before the channel fader.
+    pub fn render(&mut self, out: &mut [f32], n: usize) {
+        let mut i = 0;
+        while i < n {
+            let m = CTRL.min(n - i);
+            let chunk = &mut out[2 * i..2 * (i + m)];
+            self.control(m);
+            if self.running {
+                if self.using_stretch {
+                    self.render_stretch(chunk, m);
+                } else {
+                    self.render_vari(chunk, m);
+                }
+                self.apply_fade(chunk, m);
+            } else {
+                chunk.fill(0.0);
+            }
+            if !self.bypass_fx {
+                self.fx(chunk, m);
+            }
+            i += m;
+        }
+    }
+
+    /// Speed the motor is driving towards (× normal, signed).
+    fn goal(&self) -> f64 {
+        if self.playing || self.preview {
+            let t = self.tempo();
+            if self.reverse {
+                -t
+            } else {
+                t
+            }
+        } else {
+            0.0
+        }
+    }
+
+    /// A vinyl start/brake/release ramp is still in its constant-acceleration part.
+    fn ramping(&self) -> bool {
+        !self.scratch && self.ramp_t > 0.0 && (self.goal() - self.vel).abs() > RAMP_SNAP
+    }
+
+    /// Wants sound: playing, previewing, held/scratched, or still coasting down under the brake.
+    fn want_running(&self) -> bool {
+        let motor = self.playing || self.preview;
+        let coasting = !motor && !self.scratch && self.ramp_t > 0.0 && self.vel != 0.0;
+        self.loaded() && (motor || self.scratch || coasting)
+    }
+
+    fn control(&mut self, m: usize) {
+        // Jumps while playing on the varispeed path: splice with a short crossfade instead of
+        // dipping to silence (no gap, no click).
+        if self.running
+            && !self.using_stretch
+            && self.fade >= 1.0
+            && self.fade_target >= 1.0
+            && (self.pending_jump.is_some() || self.pending_shift != 0.0)
+            && self.pending_load.is_none()
+            && !self.pending_unload
+            && self.want_stretch() == self.using_stretch
+            && self.want_running()
+            && !self.legacy_interp
+        {
+            let old = self.pos;
+            self.apply_pending();
+            self.start_xfade(old);
+        }
+        let dip = self.pending_jump.is_some()
+            || self.pending_shift != 0.0
+            || self.pending_load.is_some()
+            || self.pending_unload
+            || self.pending_resync
+            || self.want_stretch() != self.using_stretch;
+        if !self.running {
+            self.apply_pending();
+            if self.want_running() {
+                self.running = true;
+                self.fade = 0.0;
+                self.fade_target = 1.0;
+            }
+        } else {
+            self.fade_target = if dip || !self.want_running() { 0.0 } else { 1.0 };
+            if self.fade <= 0.0 && self.fade_target == 0.0 {
+                self.apply_pending();
+                if self.want_running() {
+                    self.fade_target = 1.0;
+                } else {
+                    self.running = false;
+                    self.vel = 0.0;
+                    self.xf_left = 0;
+                }
+            }
+        }
+        // Nudge decays back to the set tempo (~60 ms).
+        self.bend *= (-(m as f64) / (0.06 * self.sr)).exp();
+        if self.bend.abs() < 1e-5 {
+            self.bend = 0.0;
+        }
+        self.update_speed(m);
+        // Filter cutoffs, smoothed in the log domain per control block.
+        let (lpf, hpf, _, _) = filter_params(self.filter);
+        let k = 1.0 - (-(m as f32) / (0.012 * self.sr as f32)).exp(); // ~12 ms glide
+        self.lp_fc = (self.lp_fc.ln() + (lpf.ln() - self.lp_fc.ln()) * k).exp();
+        self.hp_fc = (self.hp_fc.ln() + (hpf.ln() - self.hp_fc.ln()) * k).exp();
+        let sr = self.sr as f32;
+        self.lp_g = [self.lp_g[1], Svf::g_for(self.lp_fc, sr)];
+        self.hp_g = [self.hp_g[1], Svf::g_for(self.hp_fc, sr)];
+    }
+
+    /// Platter physics for one control block: sets `vel_prev` → `vel`.
+    fn update_speed(&mut self, m: usize) {
+        self.vel_prev = self.vel;
+        let dt = m as f64 / self.sr;
+        if self.scratch {
+            // Hand on the platter: the motor's leftover push dies away over `vinyl.touch`, the
+            // hand's ticks move the target, and the platter follows the target (critically
+            // damped-ish servo, ~20 ms), so coarse jog ticks don't zipper.
+            if self.touch_residual != 0.0 {
+                let r0 = self.touch_residual;
+                let dec = dt / self.vinyl.touch.max(1e-6);
+                let r1 = if r0 > 0.0 { (r0 - dec).max(0.0) } else { (r0 + dec).min(0.0) };
+                self.scratch_target += 0.5 * (r0 + r1) * m as f64;
+                self.touch_residual = r1;
+            }
+            let want_vel = ((self.scratch_target - self.pos) / (0.02 * self.sr)).clamp(-MAX_SCRATCH, MAX_SCRATCH);
+            self.scratch_vel += (want_vel - self.scratch_vel) * 0.35;
+            self.vel = if self.running { self.scratch_vel } else { 0.0 };
+            return;
+        }
+        if !self.running {
+            self.vel = 0.0;
+            self.vel_prev = 0.0;
+            return;
+        }
+        let goal = self.goal();
+        if self.using_stretch {
+            self.vel = goal;
+            self.vel_prev = goal;
+            return;
+        }
+        if !(self.playing || self.preview) && self.ramp_t <= 0.0 {
+            // Instant stop (no brake): keep turning through the 4 ms fade-out, as before.
+            return;
+        }
+        let d = goal - self.vel;
+        if d.abs() <= RAMP_SNAP || self.ramp_t <= 0.0 && d.abs() > RAMP_SNAP {
+            if self.ramp_t <= 0.0 && d.abs() > RAMP_SNAP {
+                // Instant (no vinyl ramp): a step in speed, as before.
+                self.vel = goal;
+                self.vel_prev = goal;
+            } else {
+                // Final glide (and pitch-fader moves): exponential, ~8 ms.
+                let k = 1.0 - (-dt / GLIDE_S).exp();
+                self.vel += d * k;
+                if (goal - self.vel).abs() < 1e-7 {
+                    self.vel = goal;
+                }
+            }
+        } else {
+            // Constant acceleration: 1× per `ramp_t` seconds.
+            let step = dt / self.ramp_t;
+            self.vel += d.signum() * step.min(d.abs());
+        }
+        if goal == 0.0 && (self.vel.abs() < 1e-4) {
+            self.vel = 0.0;
+        }
+    }
+
+    fn start_xfade(&mut self, old_pos: f64) {
+        if self.legacy_interp {
+            return; // old behaviour: hard splice
+        }
+        self.xf_pos = old_pos;
+        self.xf_left = self.xf_len;
+    }
+
+    fn tempo(&self) -> f64 {
+        (self.rate * (1.0 + self.bend)).clamp(0.0, MAX_TEMPO)
+    }
+
+    fn apply_fade(&mut self, chunk: &mut [f32], m: usize) {
+        if self.fade == 1.0 && self.fade_target == 1.0 {
+            return;
+        }
+        for f in 0..m {
+            if self.fade < self.fade_target {
+                self.fade = (self.fade + self.fade_step).min(self.fade_target);
+            } else if self.fade > self.fade_target {
+                self.fade = (self.fade - self.fade_step).max(self.fade_target);
+            }
+            // Raised-cosine shape for the ramp.
+            let g = 0.5 - 0.5 * (std::f32::consts::PI * self.fade).cos();
+            chunk[2 * f] *= g;
+            chunk[2 * f + 1] *= g;
+        }
+    }
+
+    fn end_of_track(&mut self) {
+        self.playing = false;
+        self.preview = false;
+    }
+
+    fn render_vari(&mut self, chunk: &mut [f32], m: usize) {
+        let track = match &self.track {
+            Some(t) => t.clone(),
+            None => {
+                chunk.fill(0.0);
+                return;
+            }
+        };
+        let s = &track.samples;
+        let frames = track.frames;
+        let ff = frames as f64;
+        let (v0, v1) = (self.vel_prev, self.vel);
+        let mut ended = false;
+        let xl = self.xf_len as f32;
+        for f in 0..m {
+            // Speed changes smoothly inside the block (no per-block steps in pitch).
+            let step = if self.legacy_interp { v1 } else { v0 + (v1 - v0) * (f + 1) as f64 / m as f64 };
+            let p = self.pos;
+            let mut y = if step == 1.0 && p.fract() == 0.0 {
+                // Plain playback on whole frames: bit-exact.
+                let i = p as usize;
+                if i < frames {
+                    [s[2 * i], s[2 * i + 1]]
+                } else {
+                    [0.0, 0.0]
+                }
+            } else if self.legacy_interp {
+                let i = p.floor() as i64;
+                let t = (p - i as f64) as f32;
+                let get = |i: i64, c: usize| if i < 0 || i >= frames as i64 { 0.0 } else { s[i as usize * 2 + c] };
+                let h = |c| crate::dsp::hermite(get(i - 1, c), get(i, c), get(i + 1, c), get(i + 2, c), t);
+                [h(0), h(1)]
+            } else {
+                interp::read(&self.sinc, s, frames, p, step, &mut self.taps)
+            };
+            if self.xf_left > 0 {
+                // Raised-cosine crossfade from the old read position (which keeps playing on).
+                let old = interp::read(&self.sinc, s, frames, self.xf_pos, step, &mut self.taps);
+                let g = 1.0 - self.xf_left as f32 / xl;
+                let g = 0.5 - 0.5 * (std::f32::consts::PI * g).cos();
+                y = [old[0] + (y[0] - old[0]) * g, old[1] + (y[1] - old[1]) * g];
+                self.xf_pos += step;
+                self.xf_left -= 1;
+            }
+            chunk[2 * f] = y[0];
+            chunk[2 * f + 1] = y[1];
+            self.pos += step;
+            if let Some((ls, le)) = self.loop_ {
+                if step > 0.0 && self.pos >= le && p < le {
+                    let old = self.pos;
+                    self.pos -= le - ls;
+                    self.start_xfade(old);
+                } else if step < 0.0 && self.pos < ls && p >= ls {
+                    // Reverse or scratching back through the loop start: wrap to the end.
+                    let old = self.pos;
+                    self.pos += le - ls;
+                    self.start_xfade(old);
+                }
+            }
+            if self.pos >= ff {
+                self.pos = ff;
+                ended = true;
+            } else if self.pos < 0.0 {
+                self.pos = 0.0;
+                if self.reverse && !self.scratch {
+                    ended = true;
+                }
+            }
+        }
+        if ended && !self.scratch {
+            self.end_of_track();
+            if self.ramp_t > 0.0 {
+                // Hit the end while coasting: stop dead (with the usual fade).
+                self.ramp_t = 0.0;
+            }
+        }
+        // Keep `track` alive only for this block: the deck still owns its own Arc.
+        drop(track);
+    }
+
+    #[cfg(not(feature = "keylock"))]
+    fn prime_stretch(&mut self) {}
+    #[cfg(not(feature = "keylock"))]
+    fn render_stretch(&mut self, chunk: &mut [f32], m: usize) {
+        self.render_vari(chunk, m)
+    }
+
+    /// Latency between the stretcher's read head and what is audible, in source frames.
+    fn stretch_latency(&self, tempo: f64) -> f64 {
+        self.in_lat + self.out_lat * tempo
+    }
+
+    #[cfg(feature = "keylock")]
+    fn prime_stretch(&mut self) {
+        let tempo = self.tempo().max(0.01);
+        let lat = self.stretch_latency(tempo);
+        let (Some(st), Some(track)) = (self.stretch.as_mut(), self.track.as_ref()) else { return };
+        st.reset();
+        let head = (self.pos + lat).round().max(0.0);
+        self.read_head = head;
+        self.stretch_frac = 0.0;
+        let h = (head as usize).min(track.frames);
+        let prime = (3.0 * self.in_lat) as usize + 64;
+        let start = h.saturating_sub(prime);
+        if h > start {
+            st.seek(&track.samples[2 * start..2 * h], tempo);
+        }
+    }
+
+    #[cfg(feature = "keylock")]
+    fn render_stretch(&mut self, chunk: &mut [f32], m: usize) {
+        let tempo = self.tempo();
+        let inf = self.stretch_frac + m as f64 * tempo;
+        let in_n = (inf.floor() as usize).min(self.in_buf.len() / 2);
+        self.stretch_frac = inf - in_n as f64;
+        if self.applied_shift != self.key_shift {
+            self.applied_shift = self.key_shift;
+            if let Some(st) = self.stretch.as_mut() {
+                st.set_transpose_factor_semitones(self.key_shift as f32, None);
+            }
+        }
+        let Some(track) = self.track.as_ref() else {
+            chunk.fill(0.0);
+            return;
+        };
+        let frames = track.frames as f64;
+        // Gather input frames from the read head, following the loop and padding past the end.
+        let mut h = self.read_head;
+        for f in 0..in_n {
+            if let Some((ls, le)) = self.loop_ {
+                if h >= le {
+                    h -= le - ls;
+                }
+            }
+            let i = h as usize;
+            if h >= 0.0 && i < track.frames {
+                self.in_buf[2 * f] = track.samples[2 * i];
+                self.in_buf[2 * f + 1] = track.samples[2 * i + 1];
+            } else {
+                self.in_buf[2 * f] = 0.0;
+                self.in_buf[2 * f + 1] = 0.0;
+            }
+            h += 1.0;
+        }
+        if let Some((ls, le)) = self.loop_ {
+            if h >= le {
+                h -= le - ls;
+            }
+        }
+        self.read_head = h;
+        if let Some(st) = self.stretch.as_mut() {
+            st.process(&self.in_buf[..2 * in_n], &mut chunk[..2 * m]);
+        }
+        let mut p = self.read_head - self.stretch_latency(tempo);
+        if let Some((ls, le)) = self.loop_ {
+            if p < ls && self.read_head >= ls && self.read_head < le {
+                p += le - ls;
+            }
+        }
+        self.pos = p.max(0.0);
+        if self.pos >= frames {
+            self.pos = frames;
+            self.end_of_track();
+        }
+    }
+
+    fn fx(&mut self, chunk: &mut [f32], m: usize) {
+        let sweeping = self.lp_g[0] != self.lp_g[1] || self.hp_g[0] != self.hp_g[1];
+        if !sweeping {
+            self.lp.set_g(self.lp_g[1]);
+            self.hp.set_g(self.hp_g[1]);
+        }
+        for f in 0..m {
+            if sweeping {
+                let t = (f + 1) as f32 / m as f32;
+                self.lp.set_g(self.lp_g[0] + (self.lp_g[1] - self.lp_g[0]) * t);
+                self.hp.set_g(self.hp_g[0] + (self.hp_g[1] - self.hp_g[0]) * t);
+            }
+            let gl = self.eq_s[0].next();
+            let gm = self.eq_s[1].next();
+            let gh = self.eq_s[2].next();
+            let wl = self.lp_wet.next();
+            let wh = self.hp_wet.next();
+            let em = self.eq_mix.next();
+            for c in 0..2 {
+                let x = chunk[2 * f + c];
+                // Always run the crossover so it is warm when a knob moves off flat.
+                let (l, mi, h) = self.iso.split(c, x);
+                let mut y = if em == 0.0 { x } else { x * (1.0 - em) + (l * gl + mi * gm + h * gh) * em };
+                let lo = self.lp.tick(c, y).low;
+                let hi = self.hp.tick(c, y).high;
+                if wl != 0.0 || wh != 0.0 {
+                    y = y * (1.0 - wl - wh) + lo * wl + hi * wh;
+                }
+                chunk[2 * f + c] = y;
+            }
+        }
+    }
+
+    pub fn snap(&self) -> DeckSnap {
+        let sr = self.sr;
+        let t = self.track.as_ref();
+        let bpm = t.and_then(|t| t.bpm).unwrap_or(0.0);
+        let mut hot = [f64::NAN; 8];
+        for (i, h) in self.hotcues.iter().enumerate() {
+            hot[i] = h / sr;
+        }
+        DeckSnap {
+            gen: self.gen,
+            loaded: t.is_some(),
+            position: self.target_pos() / sr,
+            duration: t.map(|t| t.duration()).unwrap_or(0.0),
+            playing: self.playing || self.preview,
+            running: self.running,
+            rate: self.rate,
+            pitch: self.pitch(),
+            pitch_range: self.range * 100.0,
+            keylock: self.keylock,
+            synced: self.synced,
+            volume: self.volume,
+            eq: self.eq,
+            filter: self.filter,
+            pfl: self.pfl,
+            cue_point: self.cue_point / sr,
+            hotcues: hot,
+            loop_start: self.loop_.map(|l| l.0 / sr).unwrap_or(f64::NAN),
+            loop_end: self.loop_.map(|l| l.1 / sr).unwrap_or(f64::NAN),
+            loop_beats: self.loop_beats,
+            bpm,
+            beat_offset: t.map(|t| t.beat_offset).unwrap_or(0.0),
+            scratch: self.scratch,
+            speed: if self.using_stretch { self.tempo() } else { self.vel },
+            reverse: self.reverse,
+            vinyl: self.vinyl,
+            master: false,
+            key_sync: false,
+            key: self.key,
+            key_shift: self.key_shift,
+            quantize: self.quantize,
+        }
+    }
+}

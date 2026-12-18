@@ -1,0 +1,595 @@
+//! Audio output: owns the cpal stream and follows the system default output device.
+//!
+//! The `Core` (decks, mixer, all transport state) lives outside any stream, so the stream can be
+//! torn down and rebuilt on a new device without losing anything. The stream is reopened when:
+//! - the stream reports an error that needs it (device gone, default changed, stream invalidated:
+//!   CoreAudio on the Mac; AAudio `DISCONNECTED` on Android when headphones are unplugged),
+//! - the system default output device differs from the one we're on (polled every 500 ms),
+//! - there is no device: retried every 500 ms; meanwhile a silent clock keeps rendering so decks
+//!   keep their place in time (playing decks keep playing, paused stay paused).
+//!
+//! The stream always asks for the engine's sample rate (CoreAudio's default output unit and AAudio
+//! both convert); if a device refuses, a small streaming resampler bridges the two rates.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::core::{Core, CoreHandle};
+use crate::dsp::hermite;
+use crate::engine::{OutputConfig, OutputDevice};
+
+#[derive(Default, Clone, Debug)]
+pub struct OutputInfo {
+    pub device: Option<String>,
+    pub buffer_frames: Option<u32>,
+    pub device_sample_rate: Option<u32>,
+    /// Device rate differs from the engine rate: the output resampler is in use.
+    pub resampling: bool,
+    /// Times the stream was reopened (device switches, recoveries).
+    pub switches: u64,
+    /// Why there is no device / why the last switch happened.
+    pub error: Option<String>,
+    pub last_event: Option<String>,
+}
+
+/// Where the engine's audio goes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Route {
+    /// The system default output: the headphone mix (master + cue) on its first two channels.
+    #[default]
+    Default,
+    /// External-mixer mode (XDJ-AZ, DJMs, multichannel interfaces): the first output device whose
+    /// name contains `device`, with each deck's own signal (no Summit EQ, filter, fader or
+    /// crossfader) on its own stereo pair. `pairs[d]` is the first channel (0-based) of deck d's
+    /// pair; other channels are silent.
+    External { device: String, pairs: [usize; 2] },
+}
+
+/// Shared between the output thread, the stream's error callback and the engine.
+#[derive(Default)]
+pub struct OutputShared {
+    pub route: Mutex<Route>,
+    pub info: Mutex<OutputInfo>,
+    reopen: AtomicBool,
+    reason: Mutex<Option<String>>,
+    /// Test hook: pretend there is no output device.
+    test_no_device: AtomicBool,
+    test_default: Mutex<Option<&'static str>>,
+    pub stop: AtomicBool,
+    opens: AtomicU64,
+}
+
+/// Test hooks (no hardware needed to exercise the recovery paths).
+#[derive(Clone, Copy, Debug)]
+pub enum OutputTestEvent {
+    /// As if the stream reported `DeviceNotAvailable`.
+    StreamError,
+    /// Make every device open fail (true) or work again (false).
+    NoDevice(bool),
+    /// Pretend the system default output is now the device with this id (as when AirPods
+    /// connect); exercises the default-device poll.
+    FakeDefault(&'static str),
+}
+
+impl OutputShared {
+    /// Change the route; the stream is reopened (decks carry on).
+    pub fn set_route(&self, r: Route) {
+        let changed = {
+            let mut cur = self.route.lock().unwrap();
+            let c = *cur != r;
+            *cur = r;
+            c
+        };
+        if changed {
+            self.request_reopen("output route changed");
+        }
+    }
+    fn route(&self) -> Route {
+        self.route.lock().unwrap().clone()
+    }
+    pub fn request_reopen(&self, why: &str) {
+        if let Ok(mut r) = self.reason.lock() {
+            *r = Some(why.to_string());
+        }
+        self.reopen.store(true, Ordering::SeqCst);
+    }
+    pub fn test_event(&self, e: OutputTestEvent) {
+        match e {
+            OutputTestEvent::StreamError => self.request_reopen("stream error: device not available (test)"),
+            OutputTestEvent::FakeDefault(id) => *self.test_default.lock().unwrap() = Some(id),
+            OutputTestEvent::NoDevice(on) => {
+                self.test_no_device.store(on, Ordering::SeqCst);
+                if on {
+                    self.request_reopen("device removed (test)");
+                }
+            }
+        }
+    }
+}
+
+type SharedCore = Arc<Mutex<Core>>;
+pub type Ready = mpsc::Sender<Result<(CoreHandle, u32), String>>;
+
+/// Output thread body. Sends the core handle once the engine rate is known, then keeps a stream
+/// (or the silent clock) running until `shared.stop`.
+pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>) {
+    let follow = cfg.device == OutputDevice::Default;
+    // Engine rate: the default device's rate at start-up (the null rate otherwise). Fixed for the
+    // engine's life: tracks are decoded at it.
+    let sr = if follow { probe_rate().unwrap_or(cfg.sample_rate.unwrap_or(48000)) } else { cfg.sample_rate.unwrap_or(48000) };
+    let (core, handle) = Core::new(sr);
+    let core: SharedCore = Arc::new(Mutex::new(core));
+    let mut ready = Some((ready, handle));
+    let send_ready = |ready: &mut Option<(Ready, CoreHandle)>| -> bool {
+        match ready.take() {
+            Some((tx, h)) => tx.send(Ok((h, sr))).is_ok(),
+            None => true,
+        }
+    };
+    let block = cfg.buffer_frames.unwrap_or(256).max(32) as usize;
+    let mut clock = SilentClock::new(sr, block);
+    if !follow {
+        *shared.info.lock().unwrap() = OutputInfo {
+            device: Some("null".into()),
+            buffer_frames: Some(block as u32),
+            device_sample_rate: Some(sr),
+            ..Default::default()
+        };
+        if !send_ready(&mut ready) {
+            return;
+        }
+        while !shared.stop.load(Ordering::SeqCst) {
+            clock.tick(&core);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        return;
+    }
+
+    let mut current: Option<Live> = None;
+    let mut last_poll = Instant::now();
+    let mut last_try = Instant::now() - Duration::from_secs(10);
+    while !shared.stop.load(Ordering::SeqCst) {
+        let mut why: Option<String> = None;
+        if shared.reopen.swap(false, Ordering::SeqCst) {
+            why = shared.reason.lock().ok().and_then(|mut r| r.take()).or(Some("stream error".into()));
+        }
+        if current.is_some()
+            && why.is_none()
+            && shared.route() == Route::Default
+            && last_poll.elapsed() >= Duration::from_millis(500)
+        {
+            last_poll = Instant::now();
+            if let Some(live) = &current {
+                let now = default_id(&shared);
+                if now != live.id {
+                    why = Some(match &now {
+                        Some(_) => "default output device changed".into(),
+                        None => "no default output device".into(),
+                    });
+                }
+            }
+        }
+        if why.is_some() {
+            if let Some(old) = current.take() {
+                drop(old.stream); // stop the old callback before the new one starts
+            }
+        }
+        if current.is_none() && (why.is_some() || last_try.elapsed() >= Duration::from_millis(500)) {
+            last_try = Instant::now();
+            match open(&shared, &core, sr, cfg.buffer_frames) {
+                Ok((live, info)) => {
+                    let n = shared.opens.fetch_add(1, Ordering::SeqCst);
+                    let mut i = shared.info.lock().unwrap();
+                    let switches = if n == 0 { 0 } else { i.switches + 1 };
+                    *i = OutputInfo { switches, last_event: why.clone().or(i.last_event.clone()), ..info };
+                    current = Some(live);
+                    clock.reset();
+                }
+                Err(e) => {
+                    let mut i = shared.info.lock().unwrap();
+                    i.device = None;
+                    i.buffer_frames = None;
+                    i.device_sample_rate = None;
+                    i.resampling = false;
+                    i.error = Some(e);
+                    if why.is_some() {
+                        i.last_event = why.clone();
+                    }
+                }
+            }
+        }
+        // The engine starts once the first open attempt has settled (state is accurate from then).
+        if !send_ready(&mut ready) {
+            return;
+        }
+        if current.is_none() {
+            // No device: keep time moving silently so the decks stay live.
+            clock.tick(&core);
+            std::thread::sleep(Duration::from_millis(2));
+        } else {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    drop(current);
+}
+
+/// Renders at real-time pace into nowhere.
+struct SilentClock {
+    sr: u32,
+    block: usize,
+    buf: Vec<f32>,
+    next: Instant,
+}
+
+impl SilentClock {
+    fn new(sr: u32, block: usize) -> Self {
+        SilentClock { sr, block, buf: vec![0.0; 2 * block], next: Instant::now() }
+    }
+    fn reset(&mut self) {
+        self.next = Instant::now();
+    }
+    fn tick(&mut self, core: &SharedCore) {
+        let period = Duration::from_secs_f64(self.block as f64 / self.sr as f64);
+        let now = Instant::now();
+        if now.saturating_duration_since(self.next) > Duration::from_millis(200) {
+            self.next = now; // don't try to catch up after a long gap
+        }
+        while self.next <= now {
+            if let Ok(mut c) = core.lock() {
+                c.render(&mut self.buf);
+            }
+            self.next += period;
+        }
+    }
+}
+
+struct Live {
+    stream: cpal::Stream,
+    id: Option<String>,
+}
+
+fn device_key(d: &cpal::Device) -> Option<String> {
+    use cpal::traits::DeviceTrait;
+    match (d.id(), d.description()) {
+        (Ok(id), _) => Some(format!("{id:?}")),
+        (_, Ok(desc)) => Some(desc.name().to_string()),
+        _ => None,
+    }
+}
+
+fn default_id(shared: &OutputShared) -> Option<String> {
+    use cpal::traits::HostTrait;
+    if shared.test_no_device.load(Ordering::SeqCst) {
+        return None;
+    }
+    let d = cpal::default_host().default_output_device()?;
+    keyed(shared, &d)
+}
+
+fn keyed(shared: &OutputShared, d: &cpal::Device) -> Option<String> {
+    if let Some(fake) = *shared.test_default.lock().unwrap() {
+        return Some(fake.to_string());
+    }
+    device_key(d)
+}
+
+fn probe_rate() -> Option<u32> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let d = cpal::default_host().default_output_device()?;
+    d.default_output_config().ok().map(|c| c.sample_rate())
+}
+
+fn open(shared: &Arc<OutputShared>, core: &SharedCore, sr: u32, want_frames: Option<u32>) -> Result<(Live, OutputInfo), String> {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    if shared.test_no_device.load(Ordering::SeqCst) {
+        return Err("no output device (test)".into());
+    }
+    let route = shared.route();
+    if let Ok(mut c) = core.lock() {
+        c.set_bypass_fx(matches!(route, Route::External { .. }));
+    }
+    let device = match &route {
+        Route::Default => cpal::default_host().default_output_device().ok_or("no default output device")?,
+        Route::External { device: want, .. } => {
+            let want_l = want.to_lowercase();
+            cpal::default_host()
+                .output_devices()
+                .map_err(|e| e.to_string())?
+                .find(|d| d.description().map(|x| x.name().to_lowercase().contains(&want_l)).unwrap_or(false))
+                .ok_or_else(|| format!("output device \"{want}\" not found"))?
+        }
+    };
+    let pairs = match &route {
+        Route::External { pairs, .. } => Some(*pairs),
+        Route::Default => None,
+    };
+    let name = device.description().map(|d| d.name().to_string()).ok();
+    let id = keyed(shared, &device);
+    let supported = device.default_output_config().map_err(|e| e.to_string())?;
+    let channels = supported.channels();
+    let fmt = supported.sample_format();
+    let mut buffer = cpal::BufferSize::Default;
+    let mut buffer_frames = None;
+    if let Some(want) = want_frames {
+        if let cpal::SupportedBufferSize::Range { min, max } = supported.buffer_size() {
+            let f = want.clamp(*min, *max);
+            buffer = cpal::BufferSize::Fixed(f);
+            buffer_frames = Some(f);
+        }
+    }
+    // Engine rate first (no conversion on our side); the device's own rate as a fallback.
+    let mut attempts = vec![(sr, buffer, buffer_frames), (sr, cpal::BufferSize::Default, None)];
+    if supported.sample_rate() != sr {
+        attempts.push((supported.sample_rate(), buffer, buffer_frames));
+        attempts.push((supported.sample_rate(), cpal::BufferSize::Default, None));
+    }
+    let mut last_err = String::from("no attempt");
+    for (dev_sr, bs, frames) in attempts {
+        let config = cpal::StreamConfig { channels, sample_rate: dev_sr, buffer_size: bs };
+        let r = match (fmt, pairs) {
+            (cpal::SampleFormat::F32, None) => build::<f32>(&device, &config, core.clone(), sr, shared.clone()),
+            (cpal::SampleFormat::I16, None) => build::<i16>(&device, &config, core.clone(), sr, shared.clone()),
+            (cpal::SampleFormat::I32, None) => build::<i32>(&device, &config, core.clone(), sr, shared.clone()),
+            (cpal::SampleFormat::F32, Some(p)) => build_ext::<f32>(&device, &config, core.clone(), sr, shared.clone(), p),
+            (cpal::SampleFormat::I16, Some(p)) => build_ext::<i16>(&device, &config, core.clone(), sr, shared.clone(), p),
+            (cpal::SampleFormat::I32, Some(p)) => build_ext::<i32>(&device, &config, core.clone(), sr, shared.clone(), p),
+            (other, _) => return Err(format!("unsupported sample format {other}")),
+        };
+        match r {
+            Ok(stream) => {
+                stream.play().map_err(|e| e.to_string())?;
+                let info = OutputInfo {
+                    device: name,
+                    buffer_frames: frames,
+                    device_sample_rate: Some(dev_sr),
+                    resampling: dev_sr != sr,
+                    ..Default::default()
+                };
+                return Ok((Live { stream, id }, info));
+            }
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
+fn build<T>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    core: SharedCore,
+    engine_sr: u32,
+    shared: Arc<OutputShared>,
+) -> Result<cpal::Stream, String>
+where
+    T: cpal::SizedSample + cpal::FromSample<f32> + Send + 'static,
+{
+    use cpal::traits::DeviceTrait;
+    let ch = config.channels as usize;
+    let mut tmp = vec![0f32; 2 * 4096];
+    let mut rs = if config.sample_rate != engine_sr {
+        Some(OutputResampler::new(engine_sr, config.sample_rate, 256))
+    } else {
+        None
+    };
+    device
+        .build_output_stream(
+            *config,
+            move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+                let frames = data.len() / ch.max(1);
+                // try_lock: uncontended except for an instant during a device switch, and never
+                // blocks the audio thread. On contention we output one buffer of silence.
+                let mut guard = core.try_lock().ok();
+                let mut done = 0;
+                while done < frames {
+                    let n = (frames - done).min(4096);
+                    let out = &mut tmp[..2 * n];
+                    match guard.as_deref_mut() {
+                        Some(c) => match rs.as_mut() {
+                            Some(r) => r.fill(out, |b| c.render(b)),
+                            None => c.render(out),
+                        },
+                        None => out.fill(0.0),
+                    }
+                    for f in 0..n {
+                        let (l, r) = (tmp[2 * f], tmp[2 * f + 1]);
+                        let o = &mut data[(done + f) * ch..(done + f + 1) * ch];
+                        if ch == 1 {
+                            o[0] = T::from_sample(0.5 * (l + r));
+                        } else {
+                            o[0] = T::from_sample(l);
+                            o[1] = T::from_sample(r);
+                            for s in o.iter_mut().skip(2) {
+                                *s = T::from_sample(0.0);
+                            }
+                        }
+                    }
+                    done += n;
+                }
+            },
+            move |e: cpal::Error| {
+                use cpal::ErrorKind as K;
+                match e.kind() {
+                    K::Xrun | K::RealtimeDenied | K::DeviceBusy => {}
+                    _ => shared.request_reopen(&format!("stream error: {e}")),
+                }
+            },
+            None,
+        )
+        .map_err(|e| e.to_string())
+}
+
+/// External-mixer stream: deck d's stem on channels `pairs[d]`, `pairs[d] + 1`.
+fn build_ext<T>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    core: SharedCore,
+    engine_sr: u32,
+    shared: Arc<OutputShared>,
+    pairs: [usize; 2],
+) -> Result<cpal::Stream, String>
+where
+    T: cpal::SizedSample + cpal::FromSample<f32> + Send + 'static,
+{
+    use cpal::traits::DeviceTrait;
+    let ch = config.channels as usize;
+    if pairs.iter().any(|&p| p + 2 > ch) {
+        return Err(format!("device has {ch} channels; deck pairs at {pairs:?} don't fit"));
+    }
+    const MAXF: usize = 4096;
+    let mut mix = vec![0f32; 2 * MAXF];
+    let mut s0 = vec![0f32; 2 * MAXF];
+    let mut s1 = vec![0f32; 2 * MAXF];
+    let mut quad = vec![0f32; 4 * MAXF];
+    let mut rs = if config.sample_rate != engine_sr {
+        Some(MultiResampler::new(engine_sr, config.sample_rate, 256, 4))
+    } else {
+        None
+    };
+    device
+        .build_output_stream(
+            *config,
+            move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+                let frames = data.len() / ch.max(1);
+                let mut guard = core.try_lock().ok();
+                let mut done = 0;
+                while done < frames {
+                    let n = (frames - done).min(MAXF);
+                    let q = &mut quad[..4 * n];
+                    let mut render4 = |b: &mut [f32]| {
+                        let m = b.len() / 4;
+                        match guard.as_deref_mut() {
+                            Some(c) => {
+                                c.render_with_stems(&mut mix[..2 * m], Some([&mut s0[..2 * m], &mut s1[..2 * m]]));
+                                for f in 0..m {
+                                    b[4 * f] = s0[2 * f];
+                                    b[4 * f + 1] = s0[2 * f + 1];
+                                    b[4 * f + 2] = s1[2 * f];
+                                    b[4 * f + 3] = s1[2 * f + 1];
+                                }
+                            }
+                            None => b.fill(0.0),
+                        }
+                    };
+                    match rs.as_mut() {
+                        Some(r) => r.fill(q, render4),
+                        None => render4(q),
+                    }
+                    for f in 0..n {
+                        let o = &mut data[(done + f) * ch..(done + f + 1) * ch];
+                        for s in o.iter_mut() {
+                            *s = T::from_sample(0.0);
+                        }
+                        for d in 0..2 {
+                            o[pairs[d]] = T::from_sample(q[4 * f + 2 * d].clamp(-1.0, 1.0));
+                            o[pairs[d] + 1] = T::from_sample(q[4 * f + 2 * d + 1].clamp(-1.0, 1.0));
+                        }
+                    }
+                    done += n;
+                }
+            },
+            move |e: cpal::Error| {
+                use cpal::ErrorKind as K;
+                match e.kind() {
+                    K::Xrun | K::RealtimeDenied | K::DeviceBusy => {}
+                    _ => shared.request_reopen(&format!("stream error: {e}")),
+                }
+            },
+            None,
+        )
+        .map_err(|e| e.to_string())
+}
+
+/// N-channel version of [`OutputResampler`] (external-mixer mode). Preallocated; real-time safe.
+pub struct MultiResampler {
+    ch: usize,
+    step: f64,
+    frac: f64,
+    hist: Vec<f32>,
+    src: Vec<f32>,
+    src_pos: usize,
+    src_len: usize,
+}
+
+impl MultiResampler {
+    pub fn new(from: u32, to: u32, block: usize, ch: usize) -> Self {
+        MultiResampler {
+            ch,
+            step: from as f64 / to as f64,
+            frac: 0.0,
+            hist: vec![0.0; 4 * ch],
+            src: vec![0.0; ch * block],
+            src_pos: 0,
+            src_len: 0,
+        }
+    }
+
+    /// Fill `out` (interleaved, `ch` channels, device rate), pulling engine-rate audio.
+    pub fn fill(&mut self, out: &mut [f32], mut source: impl FnMut(&mut [f32])) {
+        let ch = self.ch;
+        for f in 0..out.len() / ch {
+            while self.frac >= 1.0 {
+                if self.src_pos >= self.src_len {
+                    source(&mut self.src);
+                    self.src_len = self.src.len() / ch;
+                    self.src_pos = 0;
+                }
+                self.hist.copy_within(ch.., 0);
+                let at = 3 * ch;
+                self.hist[at..at + ch].copy_from_slice(&self.src[ch * self.src_pos..ch * (self.src_pos + 1)]);
+                self.src_pos += 1;
+                self.frac -= 1.0;
+            }
+            let t = self.frac as f32;
+            for c in 0..ch {
+                out[ch * f + c] = hermite(self.hist[c], self.hist[ch + c], self.hist[2 * ch + c], self.hist[3 * ch + c], t);
+            }
+            self.frac += self.step;
+        }
+    }
+}
+
+/// Streaming rate converter for the output stage (engine rate → device rate), 4-point Hermite.
+/// Preallocated; real-time safe. Only used when a device refuses the engine rate.
+pub struct OutputResampler {
+    step: f64,
+    frac: f64,
+    hist: [[f32; 2]; 4],
+    src: Vec<f32>,
+    src_pos: usize,
+    src_len: usize,
+}
+
+impl OutputResampler {
+    pub fn new(from: u32, to: u32, block: usize) -> Self {
+        OutputResampler {
+            step: from as f64 / to as f64,
+            frac: 0.0,
+            hist: [[0.0; 2]; 4],
+            src: vec![0.0; 2 * block],
+            src_pos: 0,
+            src_len: 0,
+        }
+    }
+
+    /// Fill `out` (interleaved stereo at the device rate), pulling engine-rate audio from `source`.
+    pub fn fill(&mut self, out: &mut [f32], mut source: impl FnMut(&mut [f32])) {
+        for f in 0..out.len() / 2 {
+            while self.frac >= 1.0 {
+                if self.src_pos >= self.src_len {
+                    source(&mut self.src);
+                    self.src_len = self.src.len() / 2;
+                    self.src_pos = 0;
+                }
+                self.hist = [self.hist[1], self.hist[2], self.hist[3], [self.src[2 * self.src_pos], self.src[2 * self.src_pos + 1]]];
+                self.src_pos += 1;
+                self.frac -= 1.0;
+            }
+            let t = self.frac as f32;
+            for c in 0..2 {
+                out[2 * f + c] = hermite(self.hist[0][c], self.hist[1][c], self.hist[2][c], self.hist[3][c], t);
+            }
+            self.frac += self.step;
+        }
+    }
+}

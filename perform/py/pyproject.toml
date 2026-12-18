@@ -1,0 +1,25 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "summit-perform"
+version = "0.1.0"
+description = "Summit: Perform real-time DJ engine (Rust, PyO3)"
+requires-python = ">=3.11"
+
+[tool.maturin]
+module-name = "summit_perform"
+features = ["pyo3/extension-module"]
+profile = "release"
+
+[tool.uv]
+# Rebuild when the Rust sources change (uv caches path dependencies otherwise).
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "src/**/*.rs" },
+    { file = "../engine/Cargo.toml" },
+    { file = "../engine/src/**/*.rs" },
+    { file = "../Cargo.toml" },
+]

@@ -1,0 +1,754 @@
+//! perform_ffi: C ABI over the Perform engine, for the native Mac app (Swift links the static
+//! library; header: mac/Sources/CPerformEngine/include/perform_engine.h). See perform/DESIGN.md.
+//!
+//! Thread rules: every function except `pe_destroy` may be called from any thread, concurrently.
+//! None of them touch the audio thread (commands go through a lock-free queue, state comes from a
+//! triple buffer); they take short engine mutexes that are only held for microseconds.
+//! `pe_destroy` must be the last call on a handle. Strings and byte buffers returned by the
+//! library are owned by the caller and freed with `pe_string_free` / `pe_bytes_free`.
+
+#![allow(clippy::missing_safety_doc)] // the C contract is documented in the header
+
+use std::cell::RefCell;
+use std::ffi::{c_char, CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::ptr;
+
+use perform_engine::state::{host_seconds, host_ticks, Frame};
+use perform_engine::{Command, Engine, EqBand, HeadphoneMode, HotcueAction, JogMode, OutputConfig};
+
+pub const PE_ABI_VERSION: u32 = 1;
+
+pub const PE_OK: i32 = 0;
+pub const PE_ERR_NULL: i32 = -1;
+pub const PE_ERR_ARG: i32 = -2;
+pub const PE_ERR_ENGINE: i32 = -3;
+pub const PE_ERR_PANIC: i32 = -4;
+
+/// Opaque engine handle.
+pub struct PEEngine {
+    engine: std::sync::Arc<Engine>,
+    /// Lighting subsystem (Mac only, feature `lighting`): empty until `pe_light_enable`.
+    #[cfg(feature = "lighting")]
+    light: std::sync::Mutex<lighting::LightState>,
+}
+
+impl Drop for PEEngine {
+    fn drop(&mut self) {
+        // lighting first: its render thread holds a reference to the engine
+        #[cfg(feature = "lighting")]
+        if let Ok(mut l) = self.light.lock() {
+            *l = lighting::LightState::default();
+        }
+    }
+}
+
+#[cfg(feature = "lighting")]
+pub mod lighting;
+#[cfg(feature = "core")]
+pub mod core_db;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct PEConfig {
+    /// 0 = system default output (follows device changes), 1 = null (no sound card).
+    pub output: i32,
+    /// 0 = default (device rate; 48000 for null).
+    pub sample_rate: u32,
+    /// 0 = default (256).
+    pub buffer_frames: u32,
+    /// Watch for a DJControl CoreMIDI port and keep reconnecting to it.
+    pub midi_autoconnect: bool,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PEDeckFrame {
+    /// 0 empty, 1 loading, 2 ready, 3 error.
+    pub status: i32,
+    pub playing: bool,
+    pub keylock: bool,
+    pub synced: bool,
+    pub pfl: bool,
+    pub scratching: bool,
+    pub loop_active: bool,
+    pub _pad: [u8; 6],
+    /// Changes on every load/eject: refetch the waveform when it does.
+    pub load_gen: u64,
+    pub position: f64,
+    pub duration: f64,
+    pub rate: f64,
+    /// Fader position −1..1 (can sit outside after sync).
+    pub pitch: f64,
+    /// Percent: 8, 16 or 50.
+    pub pitch_range: f64,
+    /// 0 = unknown.
+    pub bpm: f64,
+    /// bpm × rate, 0 = unknown.
+    pub effective_bpm: f64,
+    pub beat_offset: f64,
+    pub cue_point: f64,
+    /// Seconds, NaN = empty slot.
+    pub hotcues: [f64; 8],
+    /// NaN when no loop.
+    pub loop_start: f64,
+    pub loop_end: f64,
+    pub loop_beats: f64,
+    pub volume: f64,
+    /// low, mid, high.
+    pub eq: [f64; 3],
+    pub filter: f64,
+    /// Last decode + analysis time, ms; NaN = none.
+    pub load_ms: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PEFrame {
+    pub decks: [PEDeckFrame; 2],
+    pub crossfader: f64,
+    pub master_volume: f64,
+    pub headphone_volume: f64,
+    pub cue_mix: f64,
+    /// Peak levels [l, r].
+    pub master_level: [f32; 2],
+    pub cue_level: [f32; 2],
+    /// Audio callback load (smoothed, recent worst).
+    pub load: f32,
+    pub load_max: f32,
+    /// 0 blend, 1 split.
+    pub headphone_mode: i32,
+    pub sample_rate: u32,
+    /// Engine clock, seconds of audio rendered.
+    pub time: f64,
+    /// Host time (CACurrentMediaTime base) when the audio thread published this state.
+    pub host_time: f64,
+    /// Increments on every audio buffer.
+    pub seq: u64,
+}
+
+/// Command kinds for `pe_command` (the command table in DESIGN.md, in order).
+pub mod kind {
+    pub const PLAY: i32 = 1;
+    pub const PAUSE: i32 = 2;
+    pub const TOGGLE_PLAY: i32 = 3;
+    pub const CUE: i32 = 4;
+    pub const SEEK: i32 = 5;
+    pub const JOG: i32 = 6;
+    pub const JOG_TOUCH: i32 = 7;
+    pub const PITCH: i32 = 8;
+    pub const PITCH_RANGE: i32 = 9;
+    pub const KEYLOCK: i32 = 10;
+    pub const SYNC: i32 = 11;
+    pub const VOLUME: i32 = 12;
+    pub const EQ: i32 = 13;
+    pub const FILTER: i32 = 14;
+    pub const PFL: i32 = 15;
+    pub const CROSSFADER: i32 = 16;
+    pub const MASTER_VOLUME: i32 = 17;
+    pub const HEADPHONE_VOLUME: i32 = 18;
+    pub const CUE_MIX: i32 = 19;
+    pub const HEADPHONE_MODE: i32 = 20;
+    pub const HOTCUE: i32 = 21;
+    pub const LOOP: i32 = 22;
+    pub const EJECT: i32 = 23;
+}
+
+/// A typed command without JSON. Field use per kind is documented in the header.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PECommand {
+    pub kind: i32,
+    pub deck: i32,
+    /// down/on (0/1), jog mode, eq band, hotcue index, headphone mode.
+    pub arg: i32,
+    /// hotcue action.
+    pub arg2: i32,
+    /// value / seconds / delta / percent / beats (NaN = none for hotcue set).
+    pub value: f64,
+}
+
+// ------------------------------------------------------------------ errors
+
+thread_local! {
+    static LAST_ERROR: RefCell<CString> = RefCell::new(CString::default());
+}
+
+fn set_error(msg: impl Into<String>) {
+    let s = msg.into().replace('\0', " ");
+    LAST_ERROR.with(|e| *e.borrow_mut() = CString::new(s).unwrap_or_default());
+}
+
+fn clear_error() {
+    LAST_ERROR.with(|e| {
+        let mut e = e.borrow_mut();
+        if !e.as_bytes().is_empty() {
+            *e = CString::default();
+        }
+    });
+}
+
+/// Run `f`, turning panics into PE_ERR_PANIC.
+fn guard(f: impl FnOnce() -> i32) -> i32 {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(c) => c,
+        Err(p) => {
+            let msg = p
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "panic".into());
+            set_error(format!("engine panic: {msg}"));
+            PE_ERR_PANIC
+        }
+    }
+}
+
+fn guard_ptr<T>(f: impl FnOnce() -> *mut T) -> *mut T {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(p) => p,
+        Err(_) => {
+            set_error("engine panic");
+            ptr::null_mut()
+        }
+    }
+}
+
+fn result(r: Result<(), String>) -> i32 {
+    match r {
+        Ok(()) => {
+            clear_error();
+            PE_OK
+        }
+        Err(e) => {
+            set_error(e);
+            PE_ERR_ENGINE
+        }
+    }
+}
+
+unsafe fn engine<'a>(h: *const PEEngine) -> Option<&'a Engine> {
+    if h.is_null() {
+        set_error("null engine handle");
+        None
+    } else {
+        Some(&*(*h).engine)
+    }
+}
+
+unsafe fn cstr<'a>(p: *const c_char, what: &str) -> Result<&'a str, String> {
+    if p.is_null() {
+        return Err(format!("{what} is null"));
+    }
+    CStr::from_ptr(p).to_str().map_err(|_| format!("{what} is not UTF-8"))
+}
+
+fn into_c_string(s: String) -> *mut c_char {
+    CString::new(s.replace('\0', " ")).map(|c| c.into_raw()).unwrap_or(ptr::null_mut())
+}
+
+fn into_bytes(v: Vec<u8>, out_len: *mut usize) -> *mut u8 {
+    let b = v.into_boxed_slice();
+    if !out_len.is_null() {
+        unsafe { *out_len = b.len() };
+    }
+    if b.is_empty() {
+        return ptr::null_mut();
+    }
+    Box::into_raw(b) as *mut u8
+}
+
+// ------------------------------------------------------------------ lifecycle
+
+/// ABI version of this library (PE_ABI_VERSION in the header).
+#[no_mangle]
+pub extern "C" fn pe_abi_version() -> u32 {
+    PE_ABI_VERSION
+}
+
+/// Thread-local message for the last failed call on this thread ("" if none). Valid until the
+/// next `pe_` call on the same thread.
+#[no_mangle]
+pub extern "C" fn pe_last_error() -> *const c_char {
+    LAST_ERROR.with(|e| e.borrow().as_ptr())
+}
+
+/// Host time in seconds (same base as `PEFrame.host_time` and `CACurrentMediaTime()`).
+#[no_mangle]
+pub extern "C" fn pe_host_time() -> f64 {
+    host_seconds(host_ticks())
+}
+
+/// Start the engine. `cfg` NULL = default output, 256 frames, MIDI autoconnect. Returns NULL on
+/// failure (see `pe_last_error`). Blocks until the output is open (normally a few ms).
+#[no_mangle]
+pub unsafe extern "C" fn pe_create(cfg: *const PEConfig) -> *mut PEEngine {
+    let cfg = if cfg.is_null() { None } else { Some(*cfg) };
+    guard_ptr(|| {
+        let mut oc = match cfg.map(|c| c.output).unwrap_or(0) {
+            0 => OutputConfig::default(),
+            1 => OutputConfig::null(48000),
+            o => {
+                set_error(format!("output must be 0 (default) or 1 (null), got {o}"));
+                return ptr::null_mut();
+            }
+        };
+        if let Some(c) = cfg {
+            if c.sample_rate > 0 {
+                oc.sample_rate = Some(c.sample_rate);
+            }
+            if c.buffer_frames > 0 {
+                oc.buffer_frames = Some(c.buffer_frames);
+            }
+            oc.midi_autoconnect = c.midi_autoconnect;
+        }
+        match Engine::new(oc) {
+            Ok(engine) => {
+                clear_error();
+                Box::into_raw(Box::new(PEEngine {
+                    engine: std::sync::Arc::new(engine),
+                    #[cfg(feature = "lighting")]
+                    light: Default::default(),
+                }))
+            }
+            Err(e) => {
+                set_error(e);
+                ptr::null_mut()
+            }
+        }
+    })
+}
+
+/// Stop the engine and free it. Must be the last call on `h` (no concurrent calls). NULL is a no-op.
+#[no_mangle]
+pub unsafe extern "C" fn pe_destroy(h: *mut PEEngine) {
+    if !h.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(Box::from_raw(h))));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn pe_sample_rate(h: *const PEEngine) -> u32 {
+    engine(h).map(|e| e.sample_rate()).unwrap_or(0)
+}
+
+// ------------------------------------------------------------------ commands
+
+/// Decode `path` (UTF-8) into `deck` on a worker thread. `bpm` NaN or ≤ 0 = unknown.
+/// `out_gen` (may be NULL) receives the load generation: the load is finished when
+/// `PEFrame.decks[deck].load_gen == gen` and its status is ready (2) or error (3).
+#[no_mangle]
+pub unsafe extern "C" fn pe_load(h: *const PEEngine, deck: i32, path: *const c_char, bpm: f64, out_gen: *mut u64) -> i32 {
+    let Some(e) = engine(h) else { return PE_ERR_NULL };
+    let path = match cstr(path, "path") {
+        Ok(p) => p,
+        Err(m) => {
+            set_error(m);
+            return PE_ERR_ARG;
+        }
+    };
+    if !(0..=1).contains(&deck) {
+        set_error(format!("deck must be 0 or 1, got {deck}"));
+        return PE_ERR_ARG;
+    }
+    let bpm = if bpm.is_finite() && bpm > 0.0 { Some(bpm) } else { None };
+    guard(|| match e.load_with_gen(deck as u8, path, bpm) {
+        Ok(gen) => {
+            if !out_gen.is_null() {
+                *out_gen = gen;
+            }
+            clear_error();
+            PE_OK
+        }
+        Err(m) => {
+            set_error(m);
+            PE_ERR_ENGINE
+        }
+    })
+}
+
+/// One command as JSON (DESIGN.md table), e.g. `{"type":"play","deck":0}`. PE_ERR_ARG on bad JSON
+/// or values.
+#[no_mangle]
+pub unsafe extern "C" fn pe_command_json(h: *const PEEngine, json: *const c_char) -> i32 {
+    let Some(e) = engine(h) else { return PE_ERR_NULL };
+    let json = match cstr(json, "json") {
+        Ok(j) => j,
+        Err(m) => {
+            set_error(m);
+            return PE_ERR_ARG;
+        }
+    };
+    guard(|| match Command::from_json(json) {
+        Ok(c) => result(e.command(c)),
+        Err(m) => {
+            set_error(m);
+            PE_ERR_ARG
+        }
+    })
+}
+
+/// PECommand → engine Command.
+pub fn to_command(c: &PECommand) -> Result<Command, String> {
+    let deck = c.deck;
+    let d = || -> Result<u8, String> {
+        if (0..=1).contains(&deck) {
+            Ok(deck as u8)
+        } else {
+            Err(format!("deck must be 0 or 1, got {deck}"))
+        }
+    };
+    let on = c.arg != 0;
+    let v = c.value;
+    use kind::*;
+    Ok(match c.kind {
+        PLAY => Command::Play { deck: d()? },
+        PAUSE => Command::Pause { deck: d()? },
+        TOGGLE_PLAY => Command::TogglePlay { deck: d()? },
+        CUE => Command::Cue { deck: d()?, down: on },
+        SEEK => Command::Seek { deck: d()?, seconds: v },
+        JOG => Command::Jog {
+            deck: d()?,
+            delta: v,
+            mode: match c.arg {
+                0 => JogMode::Scratch,
+                1 => JogMode::Nudge,
+                2 => JogMode::Seek,
+                m => return Err(format!("jog mode must be 0..2, got {m}")),
+            },
+        },
+        JOG_TOUCH => Command::JogTouch { deck: d()?, down: on },
+        PITCH => Command::Pitch { deck: d()?, value: v },
+        PITCH_RANGE => Command::PitchRange { deck: d()?, percent: v },
+        KEYLOCK => Command::Keylock { deck: d()?, on },
+        SYNC => Command::Sync { deck: d()? },
+        VOLUME => Command::Volume { deck: d()?, value: v },
+        EQ => Command::Eq {
+            deck: d()?,
+            band: match c.arg {
+                0 => EqBand::Low,
+                1 => EqBand::Mid,
+                2 => EqBand::High,
+                b => return Err(format!("eq band must be 0..2, got {b}")),
+            },
+            value: v,
+        },
+        FILTER => Command::Filter { deck: d()?, value: v },
+        PFL => Command::Pfl { deck: d()?, on },
+        CROSSFADER => Command::Crossfader { value: v },
+        MASTER_VOLUME => Command::MasterVolume { value: v },
+        HEADPHONE_VOLUME => Command::HeadphoneVolume { value: v },
+        CUE_MIX => Command::CueMix { value: v },
+        HEADPHONE_MODE => Command::HeadphoneMode {
+            mode: match c.arg {
+                0 => HeadphoneMode::Blend,
+                1 => HeadphoneMode::Split,
+                m => return Err(format!("headphone mode must be 0 or 1, got {m}")),
+            },
+        },
+        HOTCUE => Command::Hotcue {
+            deck: d()?,
+            index: if (0..=7).contains(&c.arg) { c.arg as u8 } else { return Err(format!("hotcue index must be 0..7, got {}", c.arg)) },
+            action: match c.arg2 {
+                0 => HotcueAction::Set,
+                1 => HotcueAction::Trigger,
+                2 => HotcueAction::Clear,
+                a => return Err(format!("hotcue action must be 0..2, got {a}")),
+            },
+            seconds: if v.is_nan() { None } else { Some(v) },
+        },
+        LOOP => Command::Loop { deck: d()?, beats: v },
+        EJECT => Command::Eject { deck: d()? },
+        k => return Err(format!("unknown command kind {k}")),
+    })
+}
+
+/// One typed command (no JSON; the hot path for faders, jog and pitch). PE_ERR_ARG on bad values.
+#[no_mangle]
+pub unsafe extern "C" fn pe_command(h: *const PEEngine, cmd: *const PECommand) -> i32 {
+    let Some(e) = engine(h) else { return PE_ERR_NULL };
+    if cmd.is_null() {
+        set_error("command is null");
+        return PE_ERR_ARG;
+    }
+    let c = *cmd;
+    guard(|| match to_command(&c).and_then(|c| c.validate().map(|_| c)) {
+        Ok(c) => result(e.command(c)),
+        Err(m) => {
+            set_error(m);
+            PE_ERR_ARG
+        }
+    })
+}
+
+// ------------------------------------------------------------------ state
+
+/// Fill `out` with the per-frame state. Cheap (a struct copy and two short mutexes), never
+/// waits on the audio thread, no allocation. Call it every display frame.
+#[no_mangle]
+pub unsafe extern "C" fn pe_frame(h: *const PEEngine, out: *mut PEFrame) -> i32 {
+    let Some(e) = engine(h) else { return PE_ERR_NULL };
+    if out.is_null() {
+        set_error("out is null");
+        return PE_ERR_ARG;
+    }
+    guard(|| {
+        *out = to_frame(&e.frame());
+        PE_OK
+    })
+}
+
+pub fn to_frame(f: &Frame) -> PEFrame {
+    let s = &f.snap;
+    let deck = |i: usize| {
+        let d = &s.decks[i];
+        PEDeckFrame {
+            status: f.status[i] as i32,
+            playing: d.playing,
+            keylock: d.keylock,
+            synced: d.synced,
+            pfl: d.pfl,
+            scratching: d.scratch,
+            loop_active: !d.loop_start.is_nan(),
+            _pad: [0; 6],
+            load_gen: f.load_gen[i],
+            position: d.position,
+            duration: d.duration,
+            rate: d.rate,
+            pitch: d.pitch,
+            pitch_range: d.pitch_range,
+            bpm: d.bpm,
+            effective_bpm: d.bpm * d.rate,
+            beat_offset: d.beat_offset,
+            cue_point: d.cue_point,
+            hotcues: d.hotcues,
+            loop_start: d.loop_start,
+            loop_end: d.loop_end,
+            loop_beats: if d.loop_start.is_nan() { 0.0 } else { d.loop_beats },
+            volume: d.volume,
+            eq: d.eq,
+            filter: d.filter,
+            load_ms: f.load_ms[i],
+        }
+    };
+    PEFrame {
+        decks: [deck(0), deck(1)],
+        crossfader: s.crossfader,
+        master_volume: s.master_volume,
+        headphone_volume: s.headphone_volume,
+        cue_mix: s.cue_mix,
+        master_level: s.master_level,
+        cue_level: s.cue_level,
+        load: s.load,
+        load_max: s.load_max,
+        headphone_mode: s.split as i32,
+        sample_rate: f.sample_rate,
+        time: s.time,
+        host_time: if s.host_ticks == 0 { 0.0 } else { host_seconds(s.host_ticks) },
+        seq: s.seq,
+    }
+}
+
+/// Full state JSON (DESIGN.md): MIDI log, output device, errors, paths. Free with `pe_string_free`.
+/// Heavier than `pe_frame` (allocates, serialises); call it a few times a second at most.
+#[no_mangle]
+pub unsafe extern "C" fn pe_state_json(h: *const PEEngine) -> *mut c_char {
+    let Some(e) = engine(h) else { return ptr::null_mut() };
+    guard_ptr(|| into_c_string(e.state_json()))
+}
+
+/// Waveform of `deck`: returns 3 bytes per bin (low, mid, high peak), `*out_len` = bins × 3, and
+/// `*bins_per_second`. NULL with length 0 when the deck has no track. Free with `pe_bytes_free`.
+#[no_mangle]
+pub unsafe extern "C" fn pe_waveform(h: *const PEEngine, deck: i32, bins_per_second: *mut u32, out_len: *mut usize) -> *mut u8 {
+    if !out_len.is_null() {
+        *out_len = 0;
+    }
+    let Some(e) = engine(h) else { return ptr::null_mut() };
+    if !(0..=1).contains(&deck) {
+        set_error(format!("deck must be 0 or 1, got {deck}"));
+        return ptr::null_mut();
+    }
+    guard_ptr(|| {
+        let w = e.waveform(deck as u8);
+        if !bins_per_second.is_null() {
+            *bins_per_second = w.bins_per_second;
+        }
+        into_bytes(w.data, out_len)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn pe_bytes_free(p: *mut u8, len: usize) {
+    if !p.is_null() && len > 0 {
+        drop(Box::from_raw(ptr::slice_from_raw_parts_mut(p, len)));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn pe_string_free(s: *mut c_char) {
+    if !s.is_null() {
+        drop(CString::from_raw(s));
+    }
+}
+
+// ------------------------------------------------------------------ MIDI
+
+/// Raw MIDI bytes as if from the controller (tests, other transports).
+#[no_mangle]
+pub unsafe extern "C" fn pe_midi_in(h: *const PEEngine, bytes: *const u8, len: usize) -> i32 {
+    let Some(e) = engine(h) else { return PE_ERR_NULL };
+    if len == 0 {
+        return PE_OK;
+    }
+    if bytes.is_null() {
+        set_error("bytes is null");
+        return PE_ERR_ARG;
+    }
+    let b = std::slice::from_raw_parts(bytes, len);
+    guard(|| {
+        e.midi_in(b);
+        PE_OK
+    })
+}
+
+/// MIDI input port names, as a JSON array of strings. Free with `pe_string_free`.
+#[no_mangle]
+pub unsafe extern "C" fn pe_midi_ports_json(h: *const PEEngine) -> *mut c_char {
+    let Some(e) = engine(h) else { return ptr::null_mut() };
+    guard_ptr(|| into_c_string(serde_json::to_string(&e.midi_ports()).unwrap_or_else(|_| "[]".into())))
+}
+
+/// Connect to a MIDI port (`name` NULL = first port containing "DJControl"). PE_OK when connected
+/// now; otherwise PE_ERR_ENGINE, and the engine keeps reconnecting when the port appears.
+#[no_mangle]
+pub unsafe extern "C" fn pe_connect_midi(h: *const PEEngine, name: *const c_char) -> i32 {
+    let Some(e) = engine(h) else { return PE_ERR_NULL };
+    let name = if name.is_null() {
+        None
+    } else {
+        match cstr(name, "name") {
+            Ok(n) => Some(n),
+            Err(m) => {
+                set_error(m);
+                return PE_ERR_ARG;
+            }
+        }
+    };
+    guard(|| result(e.connect_midi(name)))
+}
+
+/// An externally owned controller connected/disconnected (only when the app owns the MIDI port).
+#[no_mangle]
+pub unsafe extern "C" fn pe_midi_external_connected(h: *const PEEngine, connected: bool) -> i32 {
+    let Some(e) = engine(h) else { return PE_ERR_NULL };
+    guard(|| {
+        e.midi_external_connected(connected);
+        PE_OK
+    })
+}
+
+/// LED bytes for an externally owned controller (drains the queue). Free with `pe_bytes_free`.
+#[no_mangle]
+pub unsafe extern "C" fn pe_take_midi_out(h: *const PEEngine, out_len: *mut usize) -> *mut u8 {
+    if !out_len.is_null() {
+        *out_len = 0;
+    }
+    let Some(e) = engine(h) else { return ptr::null_mut() };
+    guard_ptr(|| into_bytes(e.take_midi_out(), out_len))
+}
+
+// ------------------------------------------------------------------ XDJ-AZ controller
+
+/// Optional C string → owned String ("" when NULL).
+unsafe fn opt_string(p: *const c_char) -> String {
+    if p.is_null() {
+        String::new()
+    } else {
+        CStr::from_ptr(p).to_string_lossy().into_owned()
+    }
+}
+
+/// Track details from Summit's library for `deck` (shown on the XDJ-AZ screens; `key` feeds key
+/// sync): strings may be NULL; key = tonic semitone (C = 0) + 12 if minor, -1 unknown; artwork is
+/// a baseline JPEG (240x240 is what the jog screens show), NULL/0 for none. Call after pe_load.
+#[no_mangle]
+pub unsafe extern "C" fn pe_set_track_info(
+    h: *const PEEngine,
+    deck: i32,
+    title: *const c_char,
+    artist: *const c_char,
+    album: *const c_char,
+    key: i32,
+    artwork_jpeg: *const u8,
+    artwork_len: usize,
+) -> i32 {
+    let Some(e) = engine(h) else { return PE_ERR_NULL };
+    if !(0..=1).contains(&deck) {
+        set_error(format!("deck must be 0 or 1, got {deck}"));
+        return PE_ERR_ARG;
+    }
+    let art = if artwork_jpeg.is_null() || artwork_len == 0 {
+        Vec::new()
+    } else {
+        std::slice::from_raw_parts(artwork_jpeg, artwork_len).to_vec()
+    };
+    let info = perform_engine::TrackInfo {
+        title: opt_string(title),
+        artist: opt_string(artist),
+        album: opt_string(album),
+        key: key.clamp(-1, 23) as i8,
+        artwork_jpeg: art,
+    };
+    guard(|| result(e.set_track_info(deck as u8, info)))
+}
+
+/// Controller requests for the app, drained: JSON array of
+/// {"type":"load","deck"} | {"type":"next_track","deck"} | {"type":"instant_double","deck"}
+/// | {"type":"browse","delta"} | {"type":"browse_press"} | {"type":"back"}. Free with pe_string_free.
+#[no_mangle]
+pub unsafe extern "C" fn pe_controller_events_json(h: *const PEEngine) -> *mut c_char {
+    let Some(e) = engine(h) else { return ptr::null_mut() };
+    guard_ptr(|| into_c_string(serde_json::to_string(&e.take_controller_events()).unwrap_or_else(|_| "[]".into())))
+}
+
+/// Look for an XDJ-AZ and hold its session (on by default when MIDI autoconnect is on), or
+/// release it. `auto_audio`: send each deck to the AZ's own channels while it is live.
+#[no_mangle]
+pub unsafe extern "C" fn pe_xdjaz_enable(h: *const PEEngine, on: bool, auto_audio: bool) -> i32 {
+    let Some(e) = engine(h) else { return PE_ERR_NULL };
+    guard(|| {
+        e.set_xdjaz_auto_audio(auto_audio);
+        e.set_xdjaz_enabled(on);
+        PE_OK
+    })
+}
+
+/// {"enabled","connected","live","sessions","error","audio","shift":[..],"vinyl":[..],
+/// "pad_mode":[..],"recent":[{"bytes","command","note"}]}: the controller-check view's data.
+#[no_mangle]
+pub unsafe extern "C" fn pe_xdjaz_state_json(h: *const PEEngine) -> *mut c_char {
+    let Some(e) = engine(h) else { return ptr::null_mut() };
+    guard_ptr(|| into_c_string(serde_json::to_string(&e.xdjaz_state()).unwrap_or_default()))
+}
+
+/// Output route: device NULL = system default (headphone mix); otherwise external-mixer mode on
+/// the first output device whose name contains `device`, deck 1 on channels pair0, pair0+1 and
+/// deck 2 on pair1, pair1+1 (0-based).
+#[no_mangle]
+pub unsafe extern "C" fn pe_set_output_route(h: *const PEEngine, device: *const c_char, pair0: i32, pair1: i32) -> i32 {
+    let Some(e) = engine(h) else { return PE_ERR_NULL };
+    if !device.is_null() && (pair0 < 0 || pair1 < 0) {
+        set_error("channel pairs must be >= 0");
+        return PE_ERR_ARG;
+    }
+    let r = if device.is_null() {
+        perform_engine::Route::Default
+    } else {
+        perform_engine::Route::External { device: opt_string(device), pairs: [pair0 as usize, pair1 as usize] }
+    };
+    guard(|| {
+        e.set_output_route(r);
+        PE_OK
+    })
+}

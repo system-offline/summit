@@ -1,0 +1,19 @@
+[package]
+name = "perform_jni"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "perform_jni"
+crate-type = ["cdylib"]
+
+[features]
+default = ["keylock"]
+# Signalsmith Stretch (C++): needs the NDK's clang++ (cargo-ndk sets it up).
+keylock = ["perform_engine/keylock"]
+
+[dependencies]
+perform_engine = { path = "../engine", default-features = false }
+jni = "0.22"
+# cpal's AAudio host needs the JavaVM + a Context registered (see ensure_android_context in lib.rs)
+ndk-context = "0.1"

@@ -1,0 +1,605 @@
+//! Show model: a versioned, serde-JSON timeline of cues per fixture group, plus metadata and
+//! sections (the "why" view). Owned by the Lighting Engine; the auto-scripter (`generate`) and
+//! the SoundSwitch importer produce it, the renderer plays it. Schema documented in LIGHTING.md.
+//!
+//! Rules the renderer follows (the contract for generators):
+//! - All times in a show (cue start/end, fades, section bounds) are in the show's `timebase`:
+//!   milliseconds of track time, or beats of the track's own grid (`meta.bpm`, `meta.beat_offset_ms`;
+//!   beat 0 = the downbeat at `beat_offset_ms`, beat b = beat_offset_ms + b · 60000 / bpm).
+//!   Track time is the deck position, so tempo changes, seeks and loops need nothing special.
+//! - Effect periods (`step_beats`, `every_beats`, `cycle_beats`) are always in beats of the track grid.
+//! - A cue covers `start <= t < end`. Within one group track the latest-starting active cue wins.
+//! - Group tracks are layered in list order: a later track overrides earlier ones on the fixtures it
+//!   covers while it has an active cue (LTP). Fixtures with no active cue are dark.
+//! - `loop_beats` set = the show is an endless pattern (autoloop): time wraps modulo that length.
+
+use serde::{Deserialize, Serialize};
+
+/// Current schema version. Readers accept any version <= this one (fields are only ever added,
+/// with serde defaults).
+pub const SHOW_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Show {
+    pub version: u32,
+    pub meta: ShowMeta,
+    #[serde(default)]
+    pub timebase: Timebase,
+    /// Set for endless patterns (autoloops): the timeline repeats every `loop_beats` beats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_beats: Option<f64>,
+    /// Detected song structure and why the generator did what it did (UI timeline).
+    #[serde(default)]
+    pub sections: Vec<Section>,
+    /// Cue timelines, one per fixture group, layered in order (later wins).
+    pub tracks: Vec<GroupTrack>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Timebase {
+    #[default]
+    Ms,
+    Beats,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct ShowMeta {
+    /// Summit track id (`tracks.id` in summit.db), also the file name `shows/<track_id>.json`.
+    pub track_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub duration_ms: f64,
+    /// The track's native BPM (deck rate 1.0). 0 = unknown (beat-based times then assume 120).
+    pub bpm: f64,
+    /// Track time of beat 0 (a downbeat), ms.
+    #[serde(default)]
+    pub beat_offset_ms: f64,
+    #[serde(default = "default_beats_per_bar")]
+    pub beats_per_bar: u32,
+    /// Style preset name ("club", "chill", "party", …; free-form, the generator's vocabulary).
+    #[serde(default)]
+    pub style: String,
+    /// Who made it: "summit-autoscript", "placeholder", "soundswitch-import", "autoloop", "manual".
+    pub generator: String,
+    #[serde(default)]
+    pub generator_version: String,
+    #[serde(default)]
+    pub seed: u64,
+    /// Unix seconds when generated.
+    #[serde(default)]
+    pub created: u64,
+    /// The venue the show was written for (group names refer to it). None = generic groups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub venue: Option<String>,
+    /// Free-form notes for the "why" view (generator warnings, import gaps).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+fn default_beats_per_bar() -> u32 {
+    4
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Section {
+    pub start: f64,
+    pub end: f64,
+    pub kind: SectionKind,
+    #[serde(default)]
+    pub label: String,
+    /// 0..1, relative energy the generator saw.
+    #[serde(default)]
+    pub energy: f32,
+    /// Human-readable reason ("bass drops out for 16 bars → break: slow colour wash").
+    #[serde(default)]
+    pub why: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SectionKind {
+    Intro,
+    Verse,
+    Chorus,
+    Build,
+    Drop,
+    Break,
+    Bridge,
+    Outro,
+    Other,
+}
+
+/// One fixture group's cue list.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GroupTrack {
+    /// A venue group name (`Venue::groups`, e.g. "wedges", "bars"), "all", or "fixture:<id>" for a
+    /// single fixture (used by the SoundSwitch importer).
+    pub group: String,
+    /// Sorted by `start` (the loader sorts if not).
+    pub cues: Vec<Cue>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Cue {
+    pub start: f64,
+    pub end: f64,
+    /// Base colour. With an effect that has its own colours, the effect's colours win.
+    #[serde(default)]
+    pub color: Color,
+    /// If set, the colour fades linearly from `color` to `color_to` across the cue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_to: Option<Color>,
+    /// 0..1.
+    #[serde(default = "one")]
+    pub intensity: f32,
+    /// If set, intensity ramps linearly from `intensity` to `intensity_to` across the cue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intensity_to: Option<f32>,
+    /// Intensity envelope: ramps up from 0 over the first `fade_in` and down to 0 over the last
+    /// `fade_out` (show timebase units).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fade_in: f64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fade_out: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strobe: Option<Strobe>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<Effect>,
+}
+
+fn one() -> f32 {
+    1.0
+}
+fn is_zero(x: &f64) -> bool {
+    *x == 0.0
+}
+fn is_zero_u8(x: &u8) -> bool {
+    *x == 0
+}
+
+/// Fixture colour, 0..255 per emitter. Fixtures without an emitter ignore it (no colour mixing
+/// emulation: RGB-only fixtures show r,g,b; white/amber/uv are dropped).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Color {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub w: u8,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub a: u8,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub uv: u8,
+}
+
+impl Color {
+    pub const BLACK: Color = Color::rgb(0, 0, 0);
+    pub const WHITE: Color = Color::rgb(255, 255, 255);
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Color {
+        Color { r, g, b, w: 0, a: 0, uv: 0 }
+    }
+    pub fn to_f(self) -> [f32; 6] {
+        [self.r as f32, self.g as f32, self.b as f32, self.w as f32, self.a as f32, self.uv as f32]
+    }
+}
+
+/// Software strobe: gates the cue's intensity on/off. Either a fixed rate or beat-synced.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Strobe {
+    /// Flashes per second (used when `every_beats` is 0).
+    #[serde(default)]
+    pub hz: f32,
+    /// One flash every n beats (0.25 = sixteenths). Takes precedence over `hz`.
+    #[serde(default)]
+    pub every_beats: f32,
+    /// Fraction of each period that is on.
+    #[serde(default = "half")]
+    pub duty: f32,
+}
+
+fn half() -> f32 {
+    0.5
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    #[default]
+    Forward,
+    Backward,
+    PingPong,
+    Random,
+}
+
+/// Beat-relative patterns over the fixtures of the cue's group (fixture order = group order).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Effect {
+    /// Step through `colors`, one step every `step_beats`; fixture i is offset by `spread · i` steps.
+    /// `fade` 0 = hard cuts, 1 = crossfade over the whole step.
+    Chase {
+        colors: Vec<Color>,
+        step_beats: f32,
+        #[serde(default = "one")]
+        spread: f32,
+        #[serde(default)]
+        direction: Direction,
+        #[serde(default)]
+        fade: f32,
+    },
+    /// A light running along the group: one fixture lit per step (others at `floor`).
+    Run {
+        step_beats: f32,
+        #[serde(default)]
+        direction: Direction,
+        /// Steps the light trails behind it (0 = sharp).
+        #[serde(default)]
+        tail: f32,
+        #[serde(default)]
+        floor: f32,
+    },
+    /// Intensity pulse: jumps to full every `every_beats`, decays to `min` over `decay` of the period.
+    /// `spread` offsets fixture i by `spread · i` periods.
+    Pulse {
+        every_beats: f32,
+        #[serde(default = "half")]
+        decay: f32,
+        #[serde(default)]
+        min: f32,
+        #[serde(default)]
+        spread: f32,
+    },
+    /// Hue rotation, a full cycle every `cycle_beats`; fixture i offset by `spread · i` of a cycle.
+    Rainbow {
+        cycle_beats: f32,
+        #[serde(default)]
+        spread: f32,
+    },
+    /// Alternate fixtures (even/odd) between `colors[0]` and `colors[1]` every `every_beats`.
+    Alternate { colors: Vec<Color>, every_beats: f32 },
+    /// Random fixtures flash each `every_beats`, `density` 0..1 of the group (deterministic).
+    Sparkle {
+        every_beats: f32,
+        #[serde(default = "half")]
+        density: f32,
+    },
+}
+
+// ------------------------------------------------------------------ IO
+
+impl Show {
+    pub fn new(meta: ShowMeta) -> Show {
+        Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![] }
+    }
+
+    pub fn from_json(s: &str) -> Result<Show, String> {
+        let show: Show = serde_json::from_str(s).map_err(|e| format!("show JSON: {e}"))?;
+        if show.version > SHOW_VERSION {
+            return Err(format!("show version {} is newer than this build ({SHOW_VERSION})", show.version));
+        }
+        Ok(show)
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("show serialises")
+    }
+
+    /// `~/summit/data/lighting/shows/<track_id>.json`.
+    pub fn path_for(track_id: &str) -> std::path::PathBuf {
+        crate::data_dir().join("shows").join(format!("{}.json", sanitize(track_id)))
+    }
+
+    pub fn load(track_id: &str) -> Result<Show, String> {
+        let p = Show::path_for(track_id);
+        let s = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        Show::from_json(&s)
+    }
+
+    /// Atomic write (tmp + rename) to `path_for(meta.track_id)`.
+    pub fn save(&self) -> Result<std::path::PathBuf, String> {
+        let p = Show::path_for(&self.meta.track_id);
+        crate::write_atomic(&p, self.to_json().as_bytes())?;
+        Ok(p)
+    }
+
+    /// Milliseconds per beat of the track grid (120 BPM when unknown).
+    pub fn ms_per_beat(&self) -> f64 {
+        ms_per_beat(self.meta.bpm)
+    }
+
+    /// Show-timebase value → track ms.
+    pub fn to_ms(&self, t: f64) -> f64 {
+        match self.timebase {
+            Timebase::Ms => t,
+            Timebase::Beats => self.meta.beat_offset_ms + t * self.ms_per_beat(),
+        }
+    }
+
+    /// Show-timebase duration → ms.
+    pub fn dur_ms(&self, d: f64) -> f64 {
+        match self.timebase {
+            Timebase::Ms => d,
+            Timebase::Beats => d * self.ms_per_beat(),
+        }
+    }
+}
+
+pub fn ms_per_beat(bpm: f64) -> f64 {
+    if bpm > 0.0 && bpm.is_finite() {
+        60000.0 / bpm
+    } else {
+        500.0
+    }
+}
+
+pub(crate) fn sanitize(id: &str) -> String {
+    id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+}
+
+// ------------------------------------------------------------------ evaluation
+
+/// What one fixture shows at one instant: colour (0..255 floats: r,g,b,w,a,uv) and intensity 0..1
+/// (strobe and envelope already applied).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Look {
+    pub color: [f32; 6],
+    pub intensity: f32,
+}
+
+impl Look {
+    pub const DARK: Look = Look { color: [0.0; 6], intensity: 0.0 };
+}
+
+/// A cue with all times resolved to track ms (internal).
+#[derive(Clone, Debug)]
+pub(crate) struct CCue {
+    pub start: f64,
+    pub end: f64,
+    pub fade_in: f64,
+    pub fade_out: f64,
+    pub cue: Cue,
+}
+
+/// A show prepared for playback: times in ms, cues sorted, ready for binary search.
+#[derive(Clone, Debug)]
+pub struct CompiledShow {
+    pub show: Show,
+    pub(crate) tracks: Vec<(String, Vec<CCue>)>,
+    pub(crate) ms_per_beat: f64,
+    pub(crate) beat_offset_ms: f64,
+    pub(crate) loop_ms: Option<f64>,
+}
+
+impl CompiledShow {
+    pub fn new(show: Show) -> CompiledShow {
+        let mut tracks = Vec::with_capacity(show.tracks.len());
+        for gt in &show.tracks {
+            let mut cues: Vec<CCue> = gt
+                .cues
+                .iter()
+                .filter(|c| c.end > c.start)
+                .map(|c| CCue {
+                    start: show.to_ms(c.start),
+                    end: show.to_ms(c.end),
+                    fade_in: show.dur_ms(c.fade_in),
+                    fade_out: show.dur_ms(c.fade_out),
+                    cue: c.clone(),
+                })
+                .collect();
+            cues.sort_by(|a, b| a.start.total_cmp(&b.start));
+            tracks.push((gt.group.clone(), cues));
+        }
+        let mpb = show.ms_per_beat();
+        let loop_ms = show.loop_beats.filter(|b| *b > 0.0).map(|b| b * mpb);
+        CompiledShow { ms_per_beat: mpb, beat_offset_ms: show.meta.beat_offset_ms, loop_ms, tracks, show }
+    }
+
+    /// Wrap a track time into the loop for autoloops (identity otherwise).
+    pub(crate) fn local_ms(&self, t_ms: f64) -> f64 {
+        match self.loop_ms {
+            Some(l) => {
+                let x = (t_ms - self.beat_offset_ms).rem_euclid(l);
+                self.beat_offset_ms + x
+            }
+            None => t_ms,
+        }
+    }
+
+    /// Index of the active cue on track `ti` at `t_ms` (already loop-wrapped), if any.
+    pub(crate) fn active(&self, ti: usize, t_ms: f64) -> Option<&CCue> {
+        let cues = &self.tracks[ti].1;
+        // last cue with start <= t
+        let n = cues.partition_point(|c| c.start <= t_ms);
+        // latest-starting active cue wins; overlaps are rare, so scan back a little
+        let mut i = n;
+        let mut scanned = 0;
+        while i > 0 && scanned < 8 {
+            i -= 1;
+            scanned += 1;
+            if t_ms < cues[i].end {
+                return Some(&cues[i]);
+            }
+        }
+        None
+    }
+
+    /// Evaluate the active cue for fixture `idx` of `n` in its group at track time `t_ms`.
+    /// `beat` is the beat position on the track grid (for effects and synced strobes).
+    pub(crate) fn eval_cue(&self, c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usize) -> Look {
+        eval_cue(c, t_ms, beat, idx, n)
+    }
+
+    /// Track-grid beat at a track time.
+    pub fn beat_at(&self, t_ms: f64) -> f64 {
+        (t_ms - self.beat_offset_ms) / self.ms_per_beat
+    }
+}
+
+fn lerp(a: f32, b: f32, x: f32) -> f32 {
+    a + (b - a) * x
+}
+
+fn lerp_color(a: [f32; 6], b: [f32; 6], x: f32) -> [f32; 6] {
+    let mut o = [0.0; 6];
+    for i in 0..6 {
+        o[i] = lerp(a[i], b[i], x);
+    }
+    o
+}
+
+/// Deterministic hash → 0..1.
+fn hash01(a: u64, b: u64) -> f32 {
+    let mut x = a.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ b.wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    x ^= x >> 31;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 29;
+    (x >> 40) as f32 / (1u64 << 24) as f32
+}
+
+fn hsv(h: f32) -> [f32; 6] {
+    let h = h.rem_euclid(1.0) * 6.0;
+    let i = h.floor();
+    let f = h - i;
+    let (r, g, b) = match i as i32 {
+        0 => (1.0, f, 0.0),
+        1 => (1.0 - f, 1.0, 0.0),
+        2 => (0.0, 1.0, f),
+        3 => (0.0, 1.0 - f, 1.0),
+        4 => (f, 0.0, 1.0),
+        _ => (1.0, 0.0, 1.0 - f),
+    };
+    [r * 255.0, g * 255.0, b * 255.0, 0.0, 0.0, 0.0]
+}
+
+fn step_index(direction: Direction, step: i64, k: usize, salt: u64) -> usize {
+    if k == 0 {
+        return 0;
+    }
+    let k = k as i64;
+    match direction {
+        Direction::Forward => step.rem_euclid(k) as usize,
+        Direction::Backward => (-step).rem_euclid(k) as usize,
+        Direction::PingPong => {
+            if k == 1 {
+                return 0;
+            }
+            let p = 2 * (k - 1);
+            let s = step.rem_euclid(p);
+            (if s < k { s } else { p - s }) as usize
+        }
+        Direction::Random => (hash01(step as u64, salt) * k as f32) as usize % k as usize,
+    }
+}
+
+pub(crate) fn eval_cue(c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usize) -> Look {
+    let cue = &c.cue;
+    let len = (c.end - c.start).max(1e-9);
+    let x = ((t_ms - c.start) / len).clamp(0.0, 1.0) as f32;
+    let mut color = match cue.color_to {
+        Some(to) => lerp_color(cue.color.to_f(), to.to_f(), x),
+        None => cue.color.to_f(),
+    };
+    let mut intensity = match cue.intensity_to {
+        Some(to) => lerp(cue.intensity, to, x),
+        None => cue.intensity,
+    };
+    // envelope
+    if c.fade_in > 0.0 && t_ms - c.start < c.fade_in {
+        intensity *= ((t_ms - c.start) / c.fade_in).clamp(0.0, 1.0) as f32;
+    }
+    if c.fade_out > 0.0 && c.end - t_ms < c.fade_out {
+        intensity *= ((c.end - t_ms) / c.fade_out).clamp(0.0, 1.0) as f32;
+    }
+    let fi = idx as f32;
+    if let Some(e) = &cue.effect {
+        match e {
+            Effect::Chase { colors, step_beats, spread, direction, fade } => {
+                if !colors.is_empty() && *step_beats > 0.0 {
+                    let pos = beat as f32 / step_beats + spread * fi;
+                    let step = pos.floor();
+                    let frac = pos - step;
+                    let k = colors.len();
+                    let a = colors[step_index(*direction, step as i64, k, 1)].to_f();
+                    color = if *fade > 0.0 && frac > 1.0 - fade {
+                        let b = colors[step_index(*direction, step as i64 + 1, k, 1)].to_f();
+                        lerp_color(a, b, (frac - (1.0 - fade)) / fade)
+                    } else {
+                        a
+                    };
+                }
+            }
+            Effect::Run { step_beats, direction, tail, floor } => {
+                if *step_beats > 0.0 && n > 0 {
+                    let step = (beat as f32 / step_beats).floor() as i64;
+                    let lit = step_index(*direction, step, n, 2);
+                    let frac = beat as f32 / step_beats - step as f32;
+                    let level = if lit == idx {
+                        1.0
+                    } else if *tail > 0.0 {
+                        // distance behind the light, in steps
+                        let mut best = f32::MAX;
+                        for back in 1..=n {
+                            if step_index(*direction, step - back as i64, n, 2) == idx {
+                                best = back as f32 - 1.0 + frac;
+                                break;
+                            }
+                        }
+                        (1.0 - best / tail).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    intensity *= floor + (1.0 - floor) * level;
+                }
+            }
+            Effect::Pulse { every_beats, decay, min, spread } => {
+                if *every_beats > 0.0 {
+                    let ph = (beat as f32 / every_beats - spread * fi).rem_euclid(1.0);
+                    let d = decay.max(1e-3);
+                    let level = if ph < d { 1.0 - ph / d } else { 0.0 };
+                    intensity *= min + (1.0 - min) * level;
+                }
+            }
+            Effect::Rainbow { cycle_beats, spread } => {
+                if *cycle_beats > 0.0 {
+                    color = hsv(beat as f32 / cycle_beats + spread * fi);
+                }
+            }
+            Effect::Alternate { colors, every_beats } => {
+                if colors.len() >= 2 && *every_beats > 0.0 {
+                    let step = (beat as f32 / every_beats).floor() as i64;
+                    let which = ((step + idx as i64) & 1) as usize;
+                    color = colors[which].to_f();
+                }
+            }
+            Effect::Sparkle { every_beats, density } => {
+                if *every_beats > 0.0 {
+                    let step = (beat as f32 / every_beats).floor() as i64;
+                    let on = hash01(step as u64, idx as u64 + 17) < *density;
+                    if !on {
+                        intensity = 0.0;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(s) = &cue.strobe {
+        let duty = s.duty.clamp(0.01, 0.99);
+        let ph = if s.every_beats > 0.0 {
+            Some((beat as f32 / s.every_beats).rem_euclid(1.0))
+        } else if s.hz > 0.0 {
+            Some(((t_ms - c.start) as f32 / 1000.0 * s.hz).rem_euclid(1.0))
+        } else {
+            None
+        };
+        if let Some(ph) = ph {
+            if ph >= duty {
+                intensity = 0.0;
+            }
+        }
+    }
+    Look { color, intensity: intensity.clamp(0.0, 1.0) }
+}

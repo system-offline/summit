@@ -1,0 +1,728 @@
+//! AlphaTheta XDJ-AZ in SOFTWARE CONTROL (HID session) mode: MIDI bytes → Commands and app
+//! events, plus LED and jog-ring feedback. Pure logic (no I/O), tested message by message.
+//!
+//! Every control below was captured from the user's unit during a live Summit session
+//! (2026-12-18, keep-alive running); the layout matches rekordbox's `XDJ-AZ.midi.csv`. Deck n
+//! (0-based) uses MIDI channel n for its buttons, channel 5+n for pads 1–4 and 9+n for pads 5–8.
+//! Global controls (browser, mixer) use channel 4. In session mode the unit sends the jogs over
+//! MIDI as well as HID: touch `9n 20`, top `Bn 22`, side `Bn 21`, relative around 0x40.
+//! Resolution: rekordbox builds both AZ jog processors with 9720 counts per revolution
+//! (`HidMapXDJAZSub::createUnit`, `mov w1, #0x25f8` into `JogProcessor`/`JogValue`), on the HID
+//! counter (input block + 0x13, u16). The MIDI jog CCs carry exactly a third of the HID counts
+//! (logged side by side: 9765 HID ↔ 3257 MIDI, 9798 ↔ 3266), so 3240 MIDI ticks per revolution.
+//!
+//! Not sent by the unit in session mode (captured: nothing on MIDI or HID): the browse encoder,
+//! its push and BACK, and deck 3/4 buttons after pressing DECK 3. LOAD is sent (`9n 51`).
+
+use std::collections::VecDeque;
+
+use serde::Serialize;
+
+use crate::command::{Command, HotcueAction, JogMode};
+use crate::midi::LOG_LEN;
+use crate::state::{MidiLogEntry, Snapshot};
+
+/// Port name (CoreMIDI) and USB ids.
+pub const PORT_MATCH: &str = "XDJ-AZ";
+/// HID jog counts per platter revolution (rekordbox's constant for the AZ).
+pub const HID_JOG_COUNTS_PER_REV: f64 = 9720.0;
+/// MIDI jog ticks per platter revolution (HID counts / 3). Tunable.
+pub const JOG_TICKS_PER_REV: f64 = HID_JOG_COUNTS_PER_REV / 3.0;
+/// Side-wheel (pitch bend) sensitivity relative to the top plate's nudge. Tunable.
+pub const SIDE_BEND_SCALE: f64 = 1.0;
+/// Engine jog ticks per revolution (`deck.rs`: 248 ticks = 1.8 s).
+const ENGINE_TICKS_PER_REV: f64 = 248.0;
+/// Tempo ranges of TEMPO RANGE, in order (±6, ±10, ±16 %, WIDE).
+pub const TEMPO_RANGES: [f64; 4] = [6.0, 10.0, 16.0, 100.0];
+/// BEAT JUMP button size, beats.
+pub const BEAT_JUMP_BEATS: f64 = 4.0;
+/// Pads in BEAT JUMP mode: pairs (REV, FWD) of 1, 2, 4, 8 beats (rekordbox REV1/FWD1 …).
+pub const PAD_JUMP_BEATS: [f64; 8] = [-1.0, 1.0, -2.0, 2.0, -4.0, 4.0, -8.0, 8.0];
+/// Pads in BEAT LOOP mode (CDJ-3000 default sizes).
+pub const PAD_LOOP_BEATS: [f64; 8] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
+/// Pads in KEY SHIFT mode: top row +1..+4, bottom row −1..−4 semitones.
+pub const PAD_KEY_SHIFT: [f64; 8] = [1.0, 2.0, 3.0, 4.0, -1.0, -2.0, -3.0, -4.0];
+/// Pad LED value when lit.
+pub const PAD_ON: u8 = 0x7F;
+/// Jog ring: 72 segments; one revolution = 1.8 s of audio (33⅓ rpm).
+pub const RING_SEGMENTS: f64 = 72.0;
+pub const RING_SECONDS_PER_REV: f64 = 1.8;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PadMode {
+    #[default]
+    HotCue,
+    BeatLoop,
+    PadFx,
+    BeatJump,
+    Keyboard,
+    Stems,
+    KeyShift,
+    Sampler,
+}
+
+/// Things the app has to do (the engine has no library browser): poll with
+/// `Engine::take_controller_events`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CtlEvent {
+    /// LOAD on deck: load the browser's selected track there.
+    Load { deck: u8 },
+    /// Browse encoder turned (± rows). (Not sent by the unit in session mode yet.)
+    Browse { delta: i32 },
+    BrowsePress,
+    Back,
+    /// TRACK SEARCH forward: load the next track of the current list.
+    NextTrack { deck: u8 },
+    /// SYNC held: instant double (copy the other deck's track and position).
+    InstantDouble { deck: u8 },
+}
+
+#[derive(Default)]
+pub struct AzMapper {
+    pub shift: [bool; 2],
+    /// Jog mode: VINYL on = top plate scratches; off = the top bends like the side.
+    pub vinyl: [bool; 2],
+    touch: [bool; 2],
+    pub pad_mode: [PadMode; 2],
+    tempo_msb: [Option<u8>; 2],
+    range_index: [usize; 2],
+    pub slip: [bool; 2],
+    running: Option<u8>,
+    partial: Vec<u8>,
+    pub log: VecDeque<MidiLogEntry>,
+    pub events: Vec<CtlEvent>,
+    leds_sent: std::collections::HashMap<(u8, u8), u8>,
+    ring_sent: [Option<u8>; 4],
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02X}")).collect::<Vec<_>>().join(" ")
+}
+
+/// Relative jog/encoder value around 0x40 → signed ticks.
+pub fn rel40(v: u8) -> f64 {
+    v as f64 - 64.0
+}
+
+impl AzMapper {
+    pub fn new() -> AzMapper {
+        AzMapper { vinyl: [true; 2], range_index: [0; 2], ..Default::default() }
+    }
+
+    pub fn reset_connection(&mut self) {
+        self.running = None;
+        self.partial.clear();
+        self.leds_sent.clear();
+        self.ring_sent = [None; 4];
+        self.shift = [false; 2];
+        self.touch = [false; 2];
+        self.tempo_msb = [None; 2];
+    }
+
+    /// Feed raw MIDI bytes (SysEx and realtime skipped). Returns the commands.
+    pub fn feed(&mut self, bytes: &[u8], snap: &Snapshot) -> Vec<Command> {
+        let mut out = Vec::new();
+        for &b in bytes {
+            if b >= 0xF8 {
+                continue;
+            }
+            if b >= 0xF0 {
+                self.running = None;
+                self.partial.clear();
+                continue;
+            }
+            if b & 0x80 != 0 {
+                self.running = Some(b);
+                self.partial.clear();
+                self.partial.push(b);
+                continue;
+            }
+            let Some(st) = self.running else { continue };
+            if self.partial.is_empty() {
+                self.partial.push(st);
+            }
+            self.partial.push(b);
+            let need = if matches!(st & 0xF0, 0xC0 | 0xD0) { 2 } else { 3 };
+            if self.partial.len() == need {
+                let msg = std::mem::take(&mut self.partial);
+                let (cmds, note) = self.map(&msg, snap);
+                // Jog ticks are many per second: log only the first of a run.
+                let jog = msg[0] & 0xF0 == 0xB0 && matches!(msg[1], 0x21 | 0x22);
+                let repeat = jog && self.log.back().is_some_and(|e| e.bytes.get(..5) == Some(&hex(&msg)[..5]));
+                if !repeat {
+                    self.push_log(&msg, cmds.first(), note);
+                }
+                out.extend(cmds);
+            }
+        }
+        out
+    }
+
+    fn push_log(&mut self, msg: &[u8], cmd: Option<&Command>, note: Option<String>) {
+        if self.log.len() >= LOG_LEN {
+            self.log.pop_front();
+        }
+        self.log.push_back(MidiLogEntry {
+            bytes: hex(msg),
+            command: cmd.and_then(|c| serde_json::to_value(c).ok()),
+            note,
+        });
+    }
+
+    /// Map one complete message: commands (usually 0 or 1) and a note for the log.
+    pub fn map(&mut self, msg: &[u8], snap: &Snapshot) -> (Vec<Command>, Option<String>) {
+        let status = msg[0];
+        let d1 = msg.get(1).copied().unwrap_or(0);
+        let mut d2 = msg.get(2).copied().unwrap_or(0);
+        let kind = status & 0xF0;
+        let ch = status & 0x0F;
+        if kind == 0x80 {
+            d2 = 0;
+        }
+        let press = d2 > 0;
+        let one = |c: Command| (vec![c], None);
+        let none = |n: &str| (Vec::new(), Some(n.to_string()));
+        match (kind, ch) {
+            (0x80 | 0x90, 0..=3) => {
+                if ch >= 2 {
+                    return none("deck 3/4: Summit has 2 decks");
+                }
+                let deck = ch;
+                let i = deck as usize;
+                let ds = &snap.decks[i];
+                match d1 {
+                    0x3F => {
+                        self.shift[i] = press;
+                        (Vec::new(), Some(format!("shift {}", if press { "held" } else { "released" })))
+                    }
+                    0x20 | 0x48 => {
+                        self.touch[i] = press;
+                        if self.vinyl[i] {
+                            one(Command::JogTouch { deck, down: press })
+                        } else {
+                            none("jog touch: vinyl mode off (top plate bends)")
+                        }
+                    }
+                    0x01 => one(Command::Cue { deck, down: press }),
+                    _ if !press => (Vec::new(), None),
+                    0x00 => one(Command::TogglePlay { deck }),
+                    0x1F => one(Command::SyncMode { deck, on: !ds.synced }),
+                    0x47 => {
+                        self.events.push(CtlEvent::InstantDouble { deck });
+                        none("sync held: instant double (app)")
+                    }
+                    0x1E => one(Command::Master { deck }),
+                    0x14 => one(Command::KeySync { deck, on: !ds.key_sync }),
+                    0x11 => one(Command::Keylock { deck, on: !ds.keylock }),
+                    0x13 => one(Command::Pitch { deck, value: 0.0 }),
+                    0x10 => {
+                        let cur = TEMPO_RANGES.iter().position(|r| (r - ds.pitch_range).abs() < 0.5);
+                        let next = cur.map(|c| (c + 1) % TEMPO_RANGES.len()).unwrap_or(0);
+                        self.range_index[i] = next;
+                        one(Command::PitchRange { deck, percent: TEMPO_RANGES[next] })
+                    }
+                    0x12 => {
+                        self.vinyl[i] = !self.vinyl[i];
+                        (Vec::new(), Some(format!("vinyl (jog) mode {}", if self.vinyl[i] { "on" } else { "off" })))
+                    }
+                    0x1A => one(Command::Quantize { deck, on: !ds.quantize }),
+                    0x2C => {
+                        self.slip[i] = !self.slip[i];
+                        none("slip: not in the engine yet")
+                    }
+                    0x06 => one(Command::LoopIn { deck }),
+                    0x45 => one(Command::Loop { deck, beats: 4.0 }),
+                    0x07 => one(Command::LoopOut { deck }),
+                    0x08 => one(Command::Reloop { deck }),
+                    0x43 => one(Command::Loop { deck, beats: if ds.loop_beats == 4.0 { 0.0 } else { 4.0 } }),
+                    0x44 => one(Command::Loop { deck, beats: if ds.loop_beats == 8.0 { 0.0 } else { 8.0 } }),
+                    0x16 => one(Command::BeatJump { deck, beats: BEAT_JUMP_BEATS }),
+                    0x18 => one(Command::BeatJump { deck, beats: -BEAT_JUMP_BEATS }),
+                    0x17 => one(Command::BeatJump { deck, beats: 4.0 * BEAT_JUMP_BEATS }),
+                    0x19 => one(Command::BeatJump { deck, beats: -4.0 * BEAT_JUMP_BEATS }),
+                    0x02 => one(Command::BeatJump { deck, beats: 1.0 }),
+                    0x03 => one(Command::BeatJump { deck, beats: -1.0 }),
+                    0x05 => one(Command::Seek { deck, seconds: 0.0 }),
+                    0x04 => {
+                        self.events.push(CtlEvent::NextTrack { deck });
+                        none("track search forward: next track (app)")
+                    }
+                    0x51 => {
+                        self.events.push(CtlEvent::Load { deck });
+                        none("load (app)")
+                    }
+                    0x22..=0x29 => {
+                        self.pad_mode[i] = match d1 {
+                            0x22 => PadMode::HotCue,
+                            0x23 => PadMode::BeatLoop,
+                            0x24 => PadMode::PadFx,
+                            0x25 => PadMode::BeatJump,
+                            0x26 => PadMode::Keyboard,
+                            0x27 => PadMode::Stems,
+                            0x28 => PadMode::KeyShift,
+                            _ => PadMode::Sampler,
+                        };
+                        (Vec::new(), Some(format!("pad mode {:?}", self.pad_mode[i])))
+                    }
+                    0x15 => none("deck select state"),
+                    _ => none("unmapped deck button"),
+                }
+            }
+            (0x80 | 0x90, 5..=12) => {
+                let deck = (ch - 5) % 4;
+                if deck >= 2 {
+                    return none("deck 3/4 pads: Summit has 2 decks");
+                }
+                if !press {
+                    return (Vec::new(), None);
+                }
+                let pad = (d1 / 0x13) as usize + if ch >= 9 { 4 } else { 0 };
+                let off = d1 % 0x13;
+                if pad >= 8 {
+                    return none("unmapped pad");
+                }
+                let ds = &snap.decks[deck as usize];
+                match off {
+                    0x00 => {
+                        let set = !ds.hotcues[pad].is_nan();
+                        let action = if set { HotcueAction::Trigger } else { HotcueAction::Set };
+                        one(Command::Hotcue { deck, index: pad as u8, action, seconds: None })
+                    }
+                    0x01 => (
+                        vec![Command::Hotcue { deck, index: pad as u8, action: HotcueAction::Clear, seconds: None }],
+                        Some("shift + pad: delete hot cue".into()),
+                    ),
+                    0x02 | 0x03 => {
+                        let beats = PAD_LOOP_BEATS[pad];
+                        let b = if (ds.loop_beats - beats).abs() < 1e-9 { 0.0 } else { beats };
+                        one(Command::Loop { deck, beats: b })
+                    }
+                    0x09 => one(Command::BeatJump { deck, beats: PAD_JUMP_BEATS[pad] }),
+                    0x0F => {
+                        let s = PAD_KEY_SHIFT[pad];
+                        let s = if (ds.key_shift - s).abs() < 1e-6 { 0.0 } else { s };
+                        one(Command::KeyShift { deck, semitones: s })
+                    }
+                    0x04..=0x08 => none("pad FX: not in the engine yet"),
+                    0x0B | 0x0C => none("keyboard: not in the engine yet"),
+                    0x0D | 0x0E => none("stems: not in the engine yet"),
+                    0x11 | 0x12 => none("sampler: not in the engine yet"),
+                    _ => none("unmapped pad"),
+                }
+            }
+            (0x80 | 0x90, 4) => {
+                if !press {
+                    return (Vec::new(), None);
+                }
+                match d1 {
+                    0x33 | 0x61 => {
+                        self.events.push(CtlEvent::BrowsePress);
+                        none("browse press (app)")
+                    }
+                    0x32 => {
+                        self.events.push(CtlEvent::Back);
+                        none("back (app)")
+                    }
+                    _ => none("unmapped browser/mixer button"),
+                }
+            }
+            (0xB0, 0..=3) => {
+                if ch >= 2 {
+                    return none("deck 3/4: Summit has 2 decks");
+                }
+                let deck = ch;
+                let i = deck as usize;
+                let scale = ENGINE_TICKS_PER_REV / JOG_TICKS_PER_REV;
+                match d1 {
+                    0x22 => {
+                        let mode = if self.vinyl[i] && self.touch[i] { JogMode::Scratch } else { JogMode::Nudge };
+                        one(Command::Jog { deck, delta: rel40(d2) * scale, mode })
+                    }
+                    0x21 | 0x26 => one(Command::Jog { deck, delta: rel40(d2) * scale * SIDE_BEND_SCALE, mode: JogMode::Nudge }),
+                    0x29 => (
+                        vec![Command::Jog { deck, delta: rel40(d2).signum(), mode: JogMode::Seek }],
+                        Some("shift + jog: search".into()),
+                    ),
+                    0x00 => {
+                        self.tempo_msb[i] = Some(d2);
+                        (Vec::new(), Some("tempo MSB (waiting for LSB)".into()))
+                    }
+                    0x20 => match self.tempo_msb[i] {
+                        Some(msb) => {
+                            let v14 = ((msb as u16) << 7) | d2 as u16;
+                            // Fader away from the DJ (top) = 0 = slower (measured).
+                            let value = (v14 as f64 / 16383.0) * 2.0 - 1.0;
+                            if ds_synced(snap, i) {
+                                (
+                                    vec![Command::Pitch { deck, value }],
+                                    Some("tempo moved: beat sync off".into()),
+                                )
+                            } else {
+                                one(Command::Pitch { deck, value })
+                            }
+                        }
+                        None => none("tempo LSB before MSB"),
+                    },
+                    0x1E => none("vinyl speed adjust knob (unmapped)"),
+                    0x1C | 0x3C => none("needle search (unmapped)"),
+                    _ => none("unmapped deck CC"),
+                }
+            }
+            (0xB0, 4) => match d1 {
+                0x4F => {
+                    self.events.push(CtlEvent::Browse { delta: rel40(d2) as i32 });
+                    none("browse (app)")
+                }
+                0x11..=0x14 | 0x0B | 0x41..=0x44 => none("hardware mixer (the AZ mixes; state only)"),
+                _ => none("unmapped mixer CC"),
+            },
+            _ => none("unmapped message"),
+        }
+    }
+
+    /// Button LEDs as they should be now: (status, note, value). `blink` toggles ~2 Hz.
+    pub fn leds(&self, snap: &Snapshot, blink: bool) -> Vec<(u8, u8, u8)> {
+        let on = |b: bool| if b { 0x7F } else { 0 };
+        let mut v = Vec::with_capacity(64);
+        for d in 0..2u8 {
+            let i = d as usize;
+            let s = &snap.decks[i];
+            let st = 0x90 + d;
+            let at_cue = s.loaded && (s.position - s.cue_point).abs() < 0.02;
+            // CDJ: PLAY lit while playing, blinks when paused; CUE lit at the cue point or while
+            // playing from it, blinks when paused elsewhere.
+            v.push((st, 0x00, on(s.loaded && (s.playing || blink))));
+            v.push((st, 0x01, on(s.loaded && (at_cue || s.playing || blink))));
+            v.push((st, 0x1F, on(s.synced)));
+            v.push((st, 0x1E, on(s.master)));
+            v.push((st, 0x14, on(s.key_sync)));
+            v.push((st, 0x11, on(s.keylock)));
+            v.push((st, 0x12, on(self.vinyl[i])));
+            v.push((st, 0x13, on(s.loaded && s.pitch.abs() > 1e-6)));
+            v.push((st, 0x1A, on(s.quantize)));
+            v.push((st, 0x2C, on(self.slip[i])));
+            let looping = !s.loop_start.is_nan();
+            v.push((st, 0x06, on(looping)));
+            v.push((st, 0x07, on(looping)));
+            v.push((st, 0x08, on(looping)));
+            v.push((st, 0x45, on(looping && s.loop_beats == 4.0)));
+            for (note, m) in [
+                (0x22, PadMode::HotCue),
+                (0x23, PadMode::BeatLoop),
+                (0x24, PadMode::PadFx),
+                (0x25, PadMode::BeatJump),
+                (0x26, PadMode::Keyboard),
+                (0x27, PadMode::Stems),
+                (0x28, PadMode::KeyShift),
+                (0x29, PadMode::Sampler),
+            ] {
+                v.push((st, note, on(self.pad_mode[i] == m)));
+            }
+            v.push((0x9D, d, on(s.loaded)));
+            for pad in 0..8usize {
+                let pch = if pad < 4 { 0x95 + d } else { 0x99 + d };
+                let base = (pad % 4) as u8 * 0x13;
+                let lit = match self.pad_mode[i] {
+                    PadMode::HotCue => !s.hotcues[pad].is_nan(),
+                    PadMode::BeatLoop => looping && (s.loop_beats - PAD_LOOP_BEATS[pad]).abs() < 1e-9,
+                    PadMode::BeatJump => s.loaded,
+                    PadMode::KeyShift => (s.key_shift - PAD_KEY_SHIFT[pad]).abs() < 1e-6,
+                    _ => false,
+                };
+                let off = match self.pad_mode[i] {
+                    PadMode::HotCue => 0x00,
+                    PadMode::BeatLoop => 0x02,
+                    PadMode::BeatJump => 0x09,
+                    PadMode::KeyShift => 0x0F,
+                    _ => continue,
+                };
+                v.push((pch, base + off, if lit { PAD_ON } else { 0 }));
+            }
+        }
+        v
+    }
+
+    /// Changed LED bytes (all when `force`).
+    pub fn led_updates(&mut self, snap: &Snapshot, blink: bool, force: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (st, note, val) in self.leds(snap, blink) {
+            if force || self.leds_sent.get(&(st, note)) != Some(&val) {
+                out.extend_from_slice(&[st, note, val]);
+                self.leds_sent.insert((st, note), val);
+            }
+        }
+        out
+    }
+
+    /// Jog ring (`BD 0n v`, v = 1..72): the platter position of the playhead (1.8 s per turn),
+    /// and the cue marker (`BD 04+n`). Only changed values.
+    pub fn ring_updates(&mut self, snap: &Snapshot, force: bool) -> Vec<u8> {
+        let seg = |t: f64| (1.0 + ((t / RING_SECONDS_PER_REV).rem_euclid(1.0) * RING_SEGMENTS).floor()).clamp(1.0, 72.0) as u8;
+        let mut out = Vec::new();
+        for d in 0..2usize {
+            let s = &snap.decks[d];
+            if !s.loaded {
+                continue;
+            }
+            for (k, t) in [(d, s.position), (d + 2, s.cue_point)] {
+                let v = seg(t);
+                if force || self.ring_sent[k] != Some(v) {
+                    self.ring_sent[k] = Some(v);
+                    let cc = if k < 2 { d as u8 } else { 4 + d as u8 };
+                    out.extend_from_slice(&[0xBD, cc, v]);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Track details the engine doesn't decode itself (from Summit's library): shown on the AZ's
+/// screens, and the key feeds key sync.
+#[derive(Clone, Debug, Default)]
+pub struct TrackInfo {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// 0..11 major on C..B, 12..23 minor, −1 unknown.
+    pub key: i8,
+    /// Artwork as a baseline JPEG, ideally 240×240 (what the jog screens show).
+    pub artwork_jpeg: Vec<u8>,
+}
+
+/// The XDJ-AZ controller as the app sees it (`State.xdjaz`).
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct AzState {
+    /// Summit looks for the unit (off: the device is released).
+    pub enabled: bool,
+    /// HID + MIDI open.
+    pub connected: bool,
+    /// The unit answers the session keep-alive (its screens show Summit's decks).
+    pub live: bool,
+    pub sessions: u32,
+    pub error: Option<String>,
+    /// Audio goes to the AZ's channels (external-mixer mode).
+    pub audio: bool,
+    pub shift: [bool; 2],
+    pub vinyl: [bool; 2],
+    pub pad_mode: [PadMode; 2],
+    /// Controller check: last ~50 messages from the unit, what they did and why.
+    pub recent: Vec<MidiLogEntry>,
+}
+
+/// Shared between the engine and its XDJ-AZ thread.
+pub struct AzShared {
+    pub enabled: std::sync::atomic::AtomicBool,
+    /// Switch audio to the AZ automatically while it is live.
+    pub auto_audio: std::sync::atomic::AtomicBool,
+    pub mapper: std::sync::Mutex<AzMapper>,
+    pub status: std::sync::Mutex<AzState>,
+}
+
+impl AzShared {
+    pub fn new(enabled: bool) -> AzShared {
+        AzShared {
+            enabled: std::sync::atomic::AtomicBool::new(enabled),
+            auto_audio: std::sync::atomic::AtomicBool::new(true),
+            mapper: std::sync::Mutex::new(AzMapper::new()),
+            status: std::sync::Mutex::new(AzState { enabled, ..Default::default() }),
+        }
+    }
+
+    pub fn state(&self) -> AzState {
+        let mut s = self.status.lock().unwrap().clone();
+        s.enabled = self.enabled.load(std::sync::atomic::Ordering::SeqCst);
+        let m = self.mapper.lock().unwrap();
+        s.shift = m.shift;
+        s.vinyl = m.vinyl;
+        s.pad_mode = m.pad_mode;
+        s.recent = m.log.iter().cloned().collect();
+        s
+    }
+
+    pub fn take_events(&self) -> Vec<CtlEvent> {
+        std::mem::take(&mut self.mapper.lock().unwrap().events)
+    }
+}
+
+impl AzMapper {
+    /// Every LED and ring value this mapper has lit, set to off (on disconnect).
+    pub fn all_off(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (&(st, note), &v) in self.leds_sent.iter() {
+            if v != 0 {
+                out.extend_from_slice(&[st, note, 0]);
+            }
+        }
+        self.leds_sent.clear();
+        self.ring_sent = [None; 4];
+        out
+    }
+}
+
+fn ds_synced(snap: &Snapshot, i: usize) -> bool {
+    snap.decks[i].synced
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snap() -> Snapshot {
+        let mut s = Snapshot::default();
+        for d in s.decks.iter_mut() {
+            d.hotcues = [f64::NAN; 8];
+            d.loop_start = f64::NAN;
+            d.loop_end = f64::NAN;
+            d.pitch_range = 8.0;
+            d.loaded = true;
+        }
+        s
+    }
+
+    fn cmds(m: &mut AzMapper, s: &Snapshot, b: &[u8]) -> Vec<Command> {
+        m.feed(b, s)
+    }
+
+    #[test]
+    fn transport_and_sync_buttons() {
+        let s = snap();
+        let mut m = AzMapper::new();
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x00, 0x7F]), vec![Command::TogglePlay { deck: 0 }]);
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x00, 0x00]), vec![]);
+        assert_eq!(cmds(&mut m, &s, &[0x91, 0x01, 0x7F]), vec![Command::Cue { deck: 1, down: true }]);
+        assert_eq!(cmds(&mut m, &s, &[0x91, 0x01, 0x00]), vec![Command::Cue { deck: 1, down: false }]);
+        // BEAT SYNC tap (captured: 90 1F 7F then 00 in the same ms)
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x1F, 0x7F, 0x90, 0x1F, 0x00]), vec![Command::SyncMode { deck: 0, on: true }]);
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x1E, 0x7F]), vec![Command::Master { deck: 0 }]);
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x14, 0x7F]), vec![Command::KeySync { deck: 0, on: true }]);
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x11, 0x7F]), vec![Command::Keylock { deck: 0, on: true }]);
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x1A, 0x7F]), vec![Command::Quantize { deck: 0, on: true }]);
+        // held sync = instant double event
+        assert!(cmds(&mut m, &s, &[0x90, 0x47, 0x7F]).is_empty());
+        assert_eq!(m.events.pop(), Some(CtlEvent::InstantDouble { deck: 0 }));
+        assert!(cmds(&mut m, &s, &[0x91, 0x51, 0x7F]).is_empty());
+        assert_eq!(m.events.pop(), Some(CtlEvent::Load { deck: 1 }));
+        // deck 3
+        assert!(cmds(&mut m, &s, &[0x92, 0x00, 0x7F]).is_empty());
+    }
+
+    #[test]
+    fn synced_deck_turns_sync_off() {
+        let mut s = snap();
+        s.decks[0].synced = true;
+        let mut m = AzMapper::new();
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x1F, 0x7F]), vec![Command::SyncMode { deck: 0, on: false }]);
+    }
+
+    #[test]
+    fn tempo_fader_14_bit_top_is_slower() {
+        let s = snap();
+        let mut m = AzMapper::new();
+        assert_eq!(cmds(&mut m, &s, &[0xB0, 0x00, 0x00, 0xB0, 0x20, 0x00]), vec![Command::Pitch { deck: 0, value: -1.0 }]);
+        assert_eq!(cmds(&mut m, &s, &[0xB0, 0x00, 0x7F, 0xB0, 0x20, 0x7F]), vec![Command::Pitch { deck: 0, value: 1.0 }]);
+        let c = cmds(&mut m, &s, &[0xB0, 0x00, 0x40, 0xB0, 0x20, 0x00]);
+        let Command::Pitch { value, .. } = c[0] else { panic!() };
+        assert!(value.abs() < 1e-3);
+    }
+
+    #[test]
+    fn tempo_range_cycles() {
+        let mut s = snap();
+        let mut m = AzMapper::new();
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x10, 0x7F]), vec![Command::PitchRange { deck: 0, percent: 6.0 }]);
+        s.decks[0].pitch_range = 16.0;
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x10, 0x7F]), vec![Command::PitchRange { deck: 0, percent: 100.0 }]);
+        s.decks[0].pitch_range = 100.0;
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x10, 0x7F]), vec![Command::PitchRange { deck: 0, percent: 6.0 }]);
+    }
+
+    #[test]
+    fn jog_touch_scratch_and_side_bend() {
+        let s = snap();
+        let mut m = AzMapper::new();
+        let k = ENGINE_TICKS_PER_REV / JOG_TICKS_PER_REV;
+        assert_eq!(cmds(&mut m, &s, &[0xB0, 0x22, 0x41]), vec![Command::Jog { deck: 0, delta: k, mode: JogMode::Nudge }]);
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x20, 0x7F]), vec![Command::JogTouch { deck: 0, down: true }]);
+        assert_eq!(cmds(&mut m, &s, &[0xB0, 0x22, 0x3F]), vec![Command::Jog { deck: 0, delta: -k, mode: JogMode::Scratch }]);
+        assert_eq!(cmds(&mut m, &s, &[0xB0, 0x21, 0x42]), vec![Command::Jog { deck: 0, delta: 2.0 * k, mode: JogMode::Nudge }]);
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x20, 0x00]), vec![Command::JogTouch { deck: 0, down: false }]);
+        // VINYL off: top plate bends, touch ignored
+        assert!(cmds(&mut m, &s, &[0x90, 0x12, 0x7F]).is_empty());
+        assert!(cmds(&mut m, &s, &[0x90, 0x20, 0x7F]).is_empty());
+        assert_eq!(cmds(&mut m, &s, &[0xB0, 0x22, 0x41]), vec![Command::Jog { deck: 0, delta: k, mode: JogMode::Nudge }]);
+        // one revolution of the AZ = one revolution of the engine's platter (1.8 s)
+        assert!((3240.0 * k - 248.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn loops_and_jumps() {
+        let s = snap();
+        let mut m = AzMapper::new();
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x06, 0x7F]), vec![Command::LoopIn { deck: 0 }]);
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x07, 0x7F]), vec![Command::LoopOut { deck: 0 }]);
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x08, 0x7F]), vec![Command::Reloop { deck: 0 }]);
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x43, 0x7F]), vec![Command::Loop { deck: 0, beats: 4.0 }]);
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x16, 0x7F]), vec![Command::BeatJump { deck: 0, beats: 4.0 }]);
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x18, 0x7F]), vec![Command::BeatJump { deck: 0, beats: -4.0 }]);
+    }
+
+    #[test]
+    fn pads_captured_notes() {
+        let mut s = snap();
+        let mut m = AzMapper::new();
+        // HOT CUE pad 1 (95 00) and pad 5 (99 00), deck 1
+        assert_eq!(
+            cmds(&mut m, &s, &[0x95, 0x00, 0x7F]),
+            vec![Command::Hotcue { deck: 0, index: 0, action: HotcueAction::Set, seconds: None }]
+        );
+        assert_eq!(
+            cmds(&mut m, &s, &[0x99, 0x00, 0x7F]),
+            vec![Command::Hotcue { deck: 0, index: 4, action: HotcueAction::Set, seconds: None }]
+        );
+        s.decks[1].hotcues[1] = 3.0;
+        assert_eq!(
+            cmds(&mut m, &s, &[0x96, 0x13, 0x7F]),
+            vec![Command::Hotcue { deck: 1, index: 1, action: HotcueAction::Trigger, seconds: None }]
+        );
+        assert_eq!(
+            cmds(&mut m, &s, &[0x96, 0x14, 0x7F]),
+            vec![Command::Hotcue { deck: 1, index: 1, action: HotcueAction::Clear, seconds: None }]
+        );
+        // BEAT LOOP pad 1 (95 02), BEAT JUMP pads 1/2 (95 09, 95 1C)
+        assert_eq!(cmds(&mut m, &s, &[0x95, 0x02, 0x7F]), vec![Command::Loop { deck: 0, beats: 0.25 }]);
+        assert_eq!(cmds(&mut m, &s, &[0x95, 0x09, 0x7F]), vec![Command::BeatJump { deck: 0, beats: -1.0 }]);
+        assert_eq!(cmds(&mut m, &s, &[0x95, 0x1C, 0x7F]), vec![Command::BeatJump { deck: 0, beats: 1.0 }]);
+        // pad mode button
+        cmds(&mut m, &s, &[0x90, 0x23, 0x7F]);
+        assert_eq!(m.pad_mode[0], PadMode::BeatLoop);
+    }
+
+    #[test]
+    fn leds_and_ring() {
+        let mut s = snap();
+        s.decks[0].playing = true;
+        s.decks[0].synced = true;
+        s.decks[0].master = false;
+        s.decks[1].master = true;
+        s.decks[0].position = 0.9; // half a turn → segment 37
+        s.decks[0].hotcues[0] = 1.0;
+        let mut m = AzMapper::new();
+        let leds = m.leds(&s, false);
+        assert!(leds.contains(&(0x90, 0x00, 0x7F)));
+        assert!(leds.contains(&(0x90, 0x1F, 0x7F)));
+        assert!(leds.contains(&(0x91, 0x1E, 0x7F)));
+        assert!(leds.contains(&(0x90, 0x1E, 0x00)));
+        assert!(leds.contains(&(0x95, 0x00, PAD_ON)));
+        assert!(leds.contains(&(0x91, 0x00, 0x00))); // deck 2 paused, blink phase off
+        assert!(m.leds(&s, true).contains(&(0x91, 0x00, 0x7F)));
+        let first = m.led_updates(&s, false, false);
+        assert!(!first.is_empty());
+        assert!(m.led_updates(&s, false, false).is_empty());
+        let r = m.ring_updates(&s, false);
+        assert_eq!(&r[..3], &[0xBD, 0x00, 37]);
+        assert!(m.ring_updates(&s, false).is_empty());
+    }
+}

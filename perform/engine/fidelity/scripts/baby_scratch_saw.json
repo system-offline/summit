@@ -1,0 +1,8 @@
+{ "_doc": "220 Hz saw, baby scratch: 6 cycles of a quarter turn at 0.25 s each (peak ~±5.7x).",
+  "sample_rate": 44100, "duration": 3.5,
+  "decks": [ { "signal": { "kind": "saw", "freq": 220, "secs": 30, "amp": 0.4 } } ],
+  "events": [
+    { "t": 0.0, "cmd": { "type": "seek", "deck": 0, "seconds": 10 } },
+    { "t": 0.05, "cmd": { "type": "play", "deck": 0 } },
+    { "t": 0.8, "gesture": { "kind": "scratch", "deck": 0, "revs": -0.45, "period": 0.25, "cycles": 6 } }
+  ] }

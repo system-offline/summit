@@ -1,0 +1,4 @@
+[env]
+# The PyO3 crate builds against Summit's venv Python (3.11+, abi3) when run through plain cargo.
+# maturin and explicit PYO3_PYTHON settings take precedence.
+PYO3_PYTHON = { value = "../.venv/bin/python", relative = true }

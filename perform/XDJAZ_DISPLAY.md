@@ -1,0 +1,282 @@
+# XDJ-AZ jog screens and 10.1" display from Summit
+
+Research and proof of concept, 2026-12-17/18. The unit was connected to this Mac over USB-C in SOFTWARE CONTROL
+mode. rekordbox, Serato and djay were not launched. Static analysis used only the rekordbox 7 app bundle on disk.
+Nothing was sent that could write settings or firmware: no DFU, no USB control requests, no feature reports. Only HID
+output reports of display data types and MIDI LED/indicator notes were sent.
+
+Code: `perform/xdjaz` (crate `perform_xdjaz`, with protocol encoder and tests, a macOS IOHID transport, and the
+`xdjaz_demo` example). Scratch tools (Swift): `/private/tmp/claude-501/s/597899920548/scratchpad/xdjaz/tool/`.
+
+## Status in one paragraph
+
+The protocol rekordbox uses for the AZ's screens is now known from the binary. The unit is **not a framebuffer**: it
+draws its own jog-screen and 10.1" UI from structured data the host sends. That data is JPEG artwork, UTF-16 text,
+3-band waveforms, cue and grid data, and a per-deck state block with times and BPM. All of it goes over one
+vendor-HID interface in 1024-byte reports, and the AZ needs **no authentication handshake**. **Nothing is confirmed on
+hardware yet.** In every test the unit stayed in its "USB - MIDI" software-control mode: the 10.1" header showed
+"MIDI / USB - MIDI" and the jogs showed "rekordbox". In that mode it sends no HID input and ignores HID output, and it
+reports the jogs over MIDI instead. The open question is what makes the unit pick its HID session instead of USB-MIDI.
+See "Mode problem" below.
+
+## USB enumeration (confirmed, local)
+
+The unit appears as two USB devices behind its internal hub.
+
+| Device | VID:PID | bcdDevice | Interfaces |
+|---|---|---|---|
+| XDJ-AZ (main) | 2B73:004B | 1.30, serial FBMP014411CC | 0: Audio Control ("XDJ-AZ MIDI"); 1: MIDI Streaming (2 bulk EPs); **2: HID "XDJ-AZ HID"** (2 interrupt EPs) |
+| XDJ-AZ (audio) | 2B73:004A | 1.03 | 0: Audio Control; 1, 2: Audio Streaming. **No HID.** |
+
+- **Audio** (004A): CoreAudio "XDJ-AZ AUDIO", 10 output channels and 6 input channels at 44.1 kHz.
+- **MIDI**: one CoreMIDI port "XDJ-AZ" (source and destination).
+- **HID report descriptor** (interface 2):
+  `06a0ff 0901 a101 0902 a100 06a1ff 0903 0904 1580 257f 3500 45ff 7508 960001 8102 0905 0906 1580 257f 3500 45ff
+  7508 960004 9102 c0 c0`
+  - Vendor page 0xFFA0, usage 1.
+  - **Input: 256 bytes. Output: 1024 bytes.** There are no report IDs and no feature reports.
+  - ReportInterval 1 ms.
+- **No USB network interface.**
+- Chrome holds a plain `AppleUSBHostDeviceUserClient` on both devices. That is device enumeration only; no
+  AlphaTheta web page was open.
+
+### MIDI traffic
+
+At connect the unit sends a state dump:
+- `94 3D 7F`, `94 41 7F`
+- `B4 35 7F`, `B4 41..44 40`
+- `B0..B3 64 7F`
+
+When the unit sends `B0 64 xx`, rekordbox answers with the `@Dump` SysEx below.
+
+Jog, in USB-MIDI mode:
+- Turning from the side sends `B0 21 xx` (relative: 0x41 is +1, 0x3F is −1).
+- Pressing the top plate and turning sends `B0 22 xx`.
+- Touch sends note `90 20`.
+- A burst of CC 0x3A–0x3F on channel 1 also appeared during jog handling and is not yet mapped.
+
+## Where the logic lives in rekordbox (local, static)
+
+All of it is in `rekordbox.app/Contents/MacOS/rekordbox` (arm64 slice, symbols present):
+
+| Class | Role |
+|---|---|
+| `djplay::HidMapXDJAZ` | Whole unit: the 0x21 control packet for 4 decks, app-name text, browser lists, small album art. Owns four `HidMapXDJAZSub`. |
+| `djplay::HidMapXDJAZSub` | One per deck: song text, waveforms, cue/hot-cue/grid, large album art. |
+| `ControllerDisplay2Builder::setFieldMapForXDJAZ` | Bit/byte layout of a deck block in the 0x21 packet. |
+| `*2Builder`, `LargeAlbumArtBuilder`, `ThreeBand*WaveformBuilder`, … | Payload formats and fragmentation. |
+| `PdjUsbHidOutputHelper`, `DeviceHid`, `MAC_HidInput` | Transport: `IOHIDDeviceSetReport(dev, Output, reportID 0, buf+1, len-1)`. This is the only HID write call in the binary. |
+| `DeviceAuth` / `DeviceAuth2` | MIDI/HID challenge-response, documented publicly by swiftb0y. **XDJ-AZ is not on either supported-device list, so there is no auth.** |
+| `MidiMapXDJAZ` | Registers only two SysEx messages: `@Dump` (`F0 00 40 05 00 00 04 0B 00 03 01 F7`) and `@SerialNumber` (`F0 00 40 05 00 00 04 0B 00 51 …`). It also sends play-status (`… 0x31 …`) and beat (`… 0x32 …`) SysEx. None of these switches modes. |
+
+The SysEx header is `F0 00 40 05` (AlphaTheta), followed by the PID 0x004B spread one nibble per byte: `00 00 04 0B`.
+
+## Output protocol (static; derived, not yet hardware-confirmed)
+
+Every report is 1024 bytes and starts with a 6-byte header. The AZ uses rekordbox's large-packet constants
+(`0x401` / `0x3FA`), set in the `HidMapXDJAZ` and `HidMapXDJAZSub` constructors. The 64-byte defaults are for older
+units.
+
+| Byte | Field |
+|---|---|
+| 0 | `deck << 4` (deck 1–4; 0 = whole unit) |
+| 1 | data ID |
+| 2–3 | fragment index, 1-based, u16 LE |
+| 4–5 | fragment count, u16 LE |
+| 6–1023 | up to 1018 payload bytes, zero-padded |
+
+| ID | Sender | Payload |
+|---|---|---|
+| 0x21 | unit | Control/state. Bytes 2–3 are not a fragment header: byte 2 = bitmap of decks (d1 0x08, d2 0x04, d3 0x02, d4 0x01), echoing input byte 0x12. Then four 80-byte deck blocks at offsets 4, 84, 164, 244. In deck *k*, field byte *b* is at `80(k−1)+b`. |
+| 0x22–0x26 | deck / unit | Song-information text, UTF-16LE, ≤256 bytes, 1 fragment. Deck 0 + 0x26 is the application name; rekordbox sends `"rekordbox"`. |
+| 0x2a | unit | Browser rows (`BrowsingInformation2WithBpmAndKeyBuilder`, 11 lines). Not decoded yet. |
+| 0x2b | unit/deck | Album art: u16 LE length + JPEG (max 0x100004). |
+| 0x2c | deck | Whole waveform (`Waveform2Builder`, 4200-byte buffer). Not decoded yet. |
+| 0x2d / 0x30 | deck | Cue points / hot cues. Not decoded yet. |
+| 0x2e | deck | Detailed waveform, u16 samples. Not decoded yet. |
+| 0x2f | deck | Beat grid, u32 list. Not decoded yet. |
+| 0x31 | deck | Beat FX. |
+| **0x33** | deck | **Large album art (jog screen)**: 3-byte LE length (bits 6–7 of the 3rd byte = art type when 0/1) + JPEG, max 0x4AFDE bytes. rekordbox sends the track's own artwork JPEG unchanged, with no resize (JUCE JPEG, quality 0.85 when re-encoding). |
+| **0x37** | deck | **3-band overview**: `0x80` + 1200 × 3 bytes. |
+| **0x38** | deck | **3-band detailed waveform**: u32 LE column count + N × 3 bytes. |
+| 0x3a | unit | Detailed browsing info. |
+
+Deck block fields, from `setFieldMapForXDJAZ` as (field, byte, bit, width) and the setters:
+
+| Field | Byte | Meaning / encoding |
+|---|---|---|
+| 0x1b | 13, 32 bit | current time: `[minutes (bit 7 = negative), seconds, ms u16 LE]`, clamped to 99:59.999 |
+| 0x1c | 17, 32 bit | total time, same encoding |
+| 0x1d | 21, 16 bit | track number |
+| 0x1e / 0x1f | 24 / 26, 16 bit | BPM / tempo (BCD-like digits; see `setBpm`) |
+| 0x31 / 0x33 / 0x34 / 0x35 | 28 / 31 / 34 / 37 | loop in / loop out / cue / slip time |
+| 0x36, 0x38, 0x39, 0x3f | 42, 44, 46, 48 | sync-slave BPM, countdown beats, original BPM |
+| 0x37, 0x43, 0x44 | 56, 59, 60 | jog cue-marker time, type, colour |
+| 0x46 / 0x47 | 62 / 63 | key / key shift |
+| 0x21–0x30, 0x42, 0x45, 0x4b–0x4e, 0x5e | 4–12 | single-bit LED/mode flags |
+
+## Input protocol (static; the unit has not sent any yet)
+
+Input reports are 256 bytes, with byte 1 = 0x20.
+
+| Bytes | Meaning |
+|---|---|
+| 2, bit 0x08 / 0x04 | left / right layer shows deck 3 / deck 4 |
+| 0x12, bits 3..0 | decks 1–4 under host control |
+| 0x16.. | left-jog block (decks 1/3) |
+| 0x35.. | right-jog block (decks 2/4) |
+| block +2, bit 4 | jog touch |
+| block +2, bit 5 | direction |
+| block +2, bit 6 | moving |
+| block +0x13 | u16 LE jog counter |
+| 0x11, bits 3/4 | screen buttons ("Info" / "TrackFilter" units) |
+
+**Touch on the 10.1"**: the AZ is not a full touchscreen to the host. VirtualDJ documents only DECK INFO and the
+waveform seek area as touch-active in PC mode. Those touches presumably arrive as input bits here, but that is not
+mapped yet.
+
+## Mode problem (the blocker)
+
+- The 10.1" shows "MIDI" / "USB - MIDI" and all four decks at 0:00. SOURCE offers only CLOUD LOG IN and SOFTWARE
+  CONTROL, and there is no protocol choice on the screen.
+- The manual (p. 129–130) says: SOURCE → SOFTWARE CONTROL → LOAD n, "Launch the DJ software. The unit starts
+  communication."
+- In rekordbox, the AZ session becomes "Device Available" only after the unit spontaneously sends HID input
+  (`DeviceHid::run`). rekordbox sends nothing special first: no auth, no `@Activate`, no product-info request (those
+  exist only for other models).
+
+Tests so far, with no HID input received in any of them:
+
+1. Artwork 0x33 to decks 1/2, sent first in 64-byte fragments and then in 1018-byte fragments.
+2. MIDI LoadedIndicator `9D 00/01 7F`. LOAD 1/2 LEDs went dark, so MIDI is accepted.
+3. 0x21 state at 10 Hz with running clocks.
+4. 0x26 app name "SUMMIT". The jogs still showed "rekordbox".
+5. A silent CoreAudio stream to the AZ, at the same time as the above.
+6. HID held open and polled (app name + 0x21 every 200 ms) across a USB replug. Re-opened 1.5 s after
+   re-enumeration, then SOURCE → SOFTWARE CONTROL → LOAD 1/2. The header stayed "USB - MIDI", the jogs stayed
+   "rekordbox", and no HID input arrived. (One all-zero 256-byte input report did arrive 0.2 s after the very first
+   open, before the replug, and nothing after it.)
+
+Remaining hypotheses, in order:
+
+- **(a)** ~~The unit picks HID only if the host is polling the HID IN endpoint when SOFTWARE CONTROL or LOAD is
+  entered.~~ Ruled out by test 6.
+- **(a2)** Untested host-side triggers found in the binary, all read-only requests or display data:
+  - the `@Dump` SysEx `F0 00 40 05 00 00 04 0B 00 03 01 F7`, which rekordbox sends 1 s after init and on `B0 64`;
+  - the `@SerialNumber` SysEx (id 0x51);
+  - play-status (0x31) and beat (0x32) SysEx.
+
+  None of these looks like a mode switch, but rekordbox does send `@Dump` and we never have.
+- **(b)** The unit recognises a specific USB-level detail of rekordbox's session that macOS IOHID does not reproduce.
+- **(c)** HID mode exists only for licensed partners: rekordbox, Serato, djay and VirtualDJ (which poses as
+  rekordbox).
+
+If static analysis is exhausted, the ground truth needs a capture of rekordbox talking to the AZ. That means either:
+- a Windows/Linux VM with USB passthrough and USBPcap/Wireshark (none installed here; UTM is free), or
+- a hardware USB analyzer.
+
+Either way rekordbox must run, which touches the rekordbox library, so it needs the user's explicit permission.
+
+## Update 2026-12-18: session trigger found (confirmed)
+
+The user ran a copy of rekordbox 7 with a logging-only interposer (`scratchpad/xdjaz/shim/shim.c`). Its log is
+`scratchpad/xdjaz/rbshim.log`, and the UMP traffic decoded to MIDI 1.0 is in `rbdecoded.txt`.
+
+- **The trigger is a MIDI SysEx keep-alive, `F0 00 40 05 00 00 04 0B 00 50 02 F7`, sent every 200 ms.** rekordbox
+  sent it 485 times. The unit answers each one with a 256-byte HID input report (`00 20 c0 …`) about 50–100 ms
+  later. The 10.1" header changes from "USB - MIDI" to "rekordbox".
+  - This message is not in `MidiMapXDJAZ`'s SysEx table, which is why static analysis missed it.
+  - CoreMIDI carries rekordbox's MIDI as UMP (MIDI 1.0 in MIDI 2.0 packets). On the wire it is ordinary SysEx.
+- **Confirmed from Summit's side.** The unit's first HID input arrived 0.45 s after our first keep-alive (and 0.085 s
+  in a later run).
+- **The unit accepts output.** Every HID output report returns success, at about 830–880 reports/s.
+- **rekordbox's startup order:**
+  1. keep-alive;
+  2. 0x31 play-status for decks 0–3, then `@Dump`, then `00 51 00` (serial-number request; the unit replies
+     `… 51 "BFBMP014411CC"`);
+  3. after about 2 s, 0x21 control packets at about 1–5 Hz;
+  4. per deck: 0x22–0x25 and 0x27 text, 0x2c (5 fragments), 0x2e, 0x2f, 0x30, 0x2d, 0x33, 0x37 (4 fragments) and
+     0x38, all empty because no track was loaded;
+  5. 0x2a/0x3a/0x2b browser data (0x2b = 2-byte length + a 4360-byte JPEG);
+  6. 0x26 "rekordbox";
+  7. at quit, an empty 0x26 in a 64-byte report.
+- **Not rendered yet.** Our 0x26 "SUMMIT", artwork, text and waveforms changed nothing on screen. The same is true of
+  an exact replay of rekordbox's whole recorded session (1494 MIDI + 271 HID messages, original timing) with only the
+  name swapped. The top-left keeps saying "rekordbox".
+- **LOAD.** The LOAD buttons arrive as MIDI notes `90 51` / `91 51`. HID input byte 0x12, which rekordbox maps to
+  deck flags, stayed 0. rekordbox itself ignored LOAD in that run.
+- **Licence.** rekordbox showed "user authentication error". The re-signed copy can't read its keychain login, so it
+  probably ran without a valid licence and never took deck control.
+
+### Open hypotheses for rendering
+
+1. **The app label comes from the keep-alive, not 0x26.** The `02` in `00 50 02` may be the app ID ("rekordbox"),
+   and 0x26 is a secondary string. Other values of that byte are untested. Their meaning is unknown, so per the
+   safety rules I haven't tried them.
+2. **Deck content renders only for "loaded" decks.** We never set the 0x21 deck bitmap (byte 2) to non-zero during a
+   live session: rekordbox sent 0, and our live test echoed input byte 0x12, which was 0. A forced `0x0c` plus
+   artwork is the cheapest next test.
+3. **Real "track loaded" packets differ from the empty ones captured.** A second capture with a track loaded on deck 1
+   in the rekordbox copy would show them. Loading by dragging in rekordbox should work even without a licence; the
+   HID map was active and sending in this run.
+
+## Update 2026-12-18 (later): track display working
+
+**Confirmed on hardware.** The user saw the result on the unit. A second rekordbox capture (`rbshim2.log`) with a
+track dragged onto deck 1 showed the artwork, title and waveform on jog 1 and the 10.1". A replay of that session
+with Summit's title, artist and artwork swapped in showed **Summit content on the AZ**. After loading, the 10.1"
+top-left reads "WAVEFORM". That is the unit's own view name, not the app name; 0x26 has never visibly changed
+anything, and the "rekordbox" label on the idle screen probably comes from the keep-alive's `02` byte.
+
+### What "loaded" requires
+
+On the AZ, rekordbox does **not** use 0x37/0x38 (3-band) or 0x2b for decks. A loaded deck is drawn from the
+following, sent in this order. All values are in `perform/xdjaz/src/protocol.rs`, with tests built from the
+logged bytes.
+
+| ID | Payload (deck = 1..4 in byte 0 high nibble) |
+|---|---|
+| 0x21 | Deck block for deck k at packet offset 80(k−1). Loaded: `[4] \|= 0x04`, `[9]=0xb2`, `[11]=0xb4`, `[12]=0x80`; `[13..17]` current time; `[17..21]` total time; `[24..26]`, `[42..44]` and `[48..50]` BPM `[int, tenths<<4]` (132.0 → `84 00`; bytes 24/42 were `87 90` in steady state, meaning unknown); `[44..48]=ff×4`; `[50]=0x21`; `[59]=0x01`; `[62]` key (F minor/4A = 0x12; hypothesis 1 + tonic + 12·minor); `[63]=0x0d`. Unloaded decks keep the idle block. |
+| 0x22 / 0x23 / 0x24 | Title / artist / album, UTF-16LE |
+| 0x25 | BPM×100 as text ("13200") |
+| 0x27 | Key as text, Camelot ("4A") |
+| 0x30 | Hot cues: total time (4 bytes) with no hot cues; entry format with hot cues not captured |
+| 0x2d | Memory cues: total time (4) + u16 count (10) + 10 × `00 9e 2f 27 01 00` (empty slot) |
+| 0x33 | Artwork: 3-byte LE length + 240×240 JPEG (19 fragments for 19 KB) |
+| 0x2c | Overview: `0x80` + 600 × [colour1 u16 LE RGB565, colour2 u16 LE, height1 (0–63), height2 (0–63), type (0–7)] (`Waveform2Builder::setData`) |
+| 0x2f | Grid: u16 LE count + [beat-in-bar u8, time ms u24 LE] per beat |
+| 0x2e | Detail: u32 LE count + u16 LE entries, 150/s, packed like PWV5 r(15–13) g(12–10) b(9–7) h(6–2); 35460 entries = 3:56.4 |
+| 0x41–0x48 | KUVO metadata (ISRC, genre, composer, lyricist, label, info, comment); not needed for the display |
+
+rekordbox resends 0x21 at about 5–50 Hz while a deck is loaded (4689 packets in about 90 s).
+
+### Input
+
+LOAD 1/2 arrive as MIDI notes `90 51` / `91 51`, not HID. HID input stays `00 20 c0 …`, and byte 16 toggles
+0x80 on each report. Jog touch and turn in HID mode are not mapped yet. In MIDI mode the jog sends `B0 21` (side)
+and `B0 22` (top). `perform_xdjaz::protocol::parse_input` implements rekordbox's documented layout and is still
+unconfirmed.
+
+### Crate status (`perform/xdjaz`)
+
+- `XdjAz::open()` opens HID and MIDI and starts the keep-alive.
+- `load(deck, &Track)` sends everything above from Summit data: title, artist, album, BPM, key, length, a
+  240×240 JPEG, 600 overview columns, 150/s detail and the grid.
+- `set_position` + `send_state` drive the playhead.
+- `pump()` keeps the session alive, collects input and reconnects after an unplug. On reconnect it resends the app
+  name and all loaded decks.
+- Measured: about 830–880 reports/s; 2 decks (about 160 reports) in 0.23 s.
+- Demo: `cargo run --release -p perform_xdjaz --example xdjaz_demo -- deck1.jpg deck2.jpg 200`.
+
+## Sources
+
+- rekordbox 7 bundle (local): symbols and disassembly of the classes above, and `MidiMappings/XDJ-AZ.midi.csv`
+  (`LoadedIndicator` = `9D 0n`, `JogPlayPauseIndicator` = `BD 0n`).
+- swiftb0y, *CDJ HID Protocol* (https://github.com/swiftb0y/CDJHidProtocol): extended header, FNV-1a auth, vendor
+  constants. It matches rekordbox's `DeviceAuth::makeHash` (FNV-1a), the PioneerDJ secret `0x680131FB`, and the
+  10-byte device-ID table at file offset 0x2EC8A25.
+- AlphaTheta XDJ-AZ Operating Instructions, DRI1936C, p. 129–130:
+  https://downloads.support.alphatheta.com/manuals/all-in-one-dj-systems/XDJ-AZ/XDJ-AZ_DRI1936C_manual_EN.pdf
+- VirtualDJ XDJ-AZ manual and forum (jog screens show cover and pad info only; partial touch):
+  https://virtualdj.com/manuals/hardware/alphatheta/xdjaz/layout/browser.html,
+  https://virtualdj.com/forums/262812/VirtualDJ_Technical_Support/XDJ-AZ.html

@@ -1,0 +1,23 @@
+[package]
+name = "perform_ffi"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "perform_ffi"
+# staticlib: linked into the Mac app (mac/scripts/build-engine.sh). rlib: for the Rust tests.
+crate-type = ["staticlib", "rlib"]
+
+[features]
+default = ["lighting"]
+# Lighting subsystem (perform/lighting, Mac only): pe_light_* functions. perform_jni never links it.
+lighting = ["dep:perform_lighting"]
+# Summit core (perform/core): the library database, scanner, analysis queue: sc_* functions (header
+# perform/ffi/include/summit_core.h). Off by default until the app switches over; perform_jni never links it.
+core = ["dep:summit_core"]
+
+[dependencies]
+perform_engine = { path = "../engine" }
+perform_lighting = { path = "../lighting", optional = true }
+summit_core = { path = "../core", optional = true }
+serde_json = "1"

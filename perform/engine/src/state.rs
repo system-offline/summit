@@ -1,0 +1,282 @@
+//! Snapshots from the audio thread (plain data, copied through a triple buffer) and the JSON
+//! state the UIs read.
+
+use serde::Serialize;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DeckSnap {
+    pub gen: u64,
+    pub loaded: bool,
+    pub position: f64,
+    pub duration: f64,
+    pub playing: bool,
+    pub running: bool,
+    pub rate: f64,
+    pub pitch: f64,
+    pub pitch_range: f64,
+    pub keylock: bool,
+    pub synced: bool,
+    pub volume: f64,
+    pub eq: [f64; 3],
+    pub filter: f64,
+    pub pfl: bool,
+    pub cue_point: f64,
+    pub hotcues: [f64; 8],
+    pub loop_start: f64,
+    pub loop_end: f64,
+    pub loop_beats: f64,
+    pub bpm: f64,
+    pub beat_offset: f64,
+    pub scratch: bool,
+    /// Platter speed actually playing (× normal, signed: negative = backwards).
+    pub speed: f64,
+    pub reverse: bool,
+    pub vinyl: crate::deck::Vinyl,
+    /// Additive (XDJ-AZ controls): tempo master, key sync, track key (−1 unknown, 0..11 major,
+    /// 12..23 minor on C..B), key shift in semitones, quantize.
+    pub master: bool,
+    pub key_sync: bool,
+    pub key: i8,
+    pub key_shift: f64,
+    pub quantize: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Snapshot {
+    pub decks: [DeckSnap; 2],
+    /// Tempo master deck, −1 = none. Additive.
+    pub master: i8,
+    pub crossfader: f64,
+    pub master_volume: f64,
+    pub headphone_volume: f64,
+    pub cue_mix: f64,
+    pub split: bool,
+    /// Peak levels [l, r], master and cue buses.
+    pub master_level: [f32; 2],
+    pub cue_level: [f32; 2],
+    pub seq: u64,
+    /// Engine clock: frames rendered / sample rate.
+    pub time: f64,
+    /// Audio callback load: render time / buffer duration (smoothed, and worst recent).
+    pub load: f32,
+    pub load_max: f32,
+    /// Host clock when this snapshot was published (`host_ticks()`; mach_absolute_time on Apple),
+    /// so a UI can extrapolate positions to its display time. Additive (FFI fast path).
+    pub host_ticks: u64,
+}
+
+// ------------------------------------------------------------------ host clock
+
+#[cfg(target_vendor = "apple")]
+mod host_clock {
+    #[repr(C)]
+    struct MachTimebase {
+        numer: u32,
+        denom: u32,
+    }
+    extern "C" {
+        fn mach_absolute_time() -> u64;
+        fn mach_timebase_info(info: *mut MachTimebase) -> i32;
+    }
+    /// Real-time safe (a commpage read).
+    pub fn ticks() -> u64 {
+        unsafe { mach_absolute_time() }
+    }
+    pub fn seconds(ticks: u64) -> f64 {
+        static TB: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+        let k = *TB.get_or_init(|| {
+            let mut tb = MachTimebase { numer: 0, denom: 0 };
+            unsafe { mach_timebase_info(&mut tb) };
+            if tb.denom == 0 {
+                1e-9
+            } else {
+                tb.numer as f64 / tb.denom as f64 * 1e-9
+            }
+        });
+        ticks as f64 * k
+    }
+}
+
+#[cfg(not(target_vendor = "apple"))]
+mod host_clock {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    /// Nanoseconds since the first call in this process.
+    pub fn ticks() -> u64 {
+        EPOCH.get_or_init(Instant::now).elapsed().as_nanos() as u64
+    }
+    pub fn seconds(ticks: u64) -> f64 {
+        ticks as f64 * 1e-9
+    }
+}
+
+/// Host clock ticks. On Apple platforms this is `mach_absolute_time()`, the clock behind
+/// `CACurrentMediaTime()` and display-link timestamps.
+pub fn host_ticks() -> u64 {
+    host_clock::ticks()
+}
+
+/// Host ticks → seconds (same base as `CACurrentMediaTime()` on Apple platforms).
+pub fn host_seconds(ticks: u64) -> f64 {
+    host_clock::seconds(ticks)
+}
+
+// ------------------------------------------------------------------ per-frame state
+
+/// Deck load status, as in the JSON state's `status`.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DeckStatus {
+    #[default]
+    Empty = 0,
+    Loading = 1,
+    Ready = 2,
+    Error = 3,
+}
+
+impl DeckStatus {
+    pub fn from_name(s: &str) -> DeckStatus {
+        match s {
+            "loading" => DeckStatus::Loading,
+            "ready" => DeckStatus::Ready,
+            "error" => DeckStatus::Error,
+            _ => DeckStatus::Empty,
+        }
+    }
+}
+
+/// Everything a UI draws every display frame, resolved like `State` (decks that are not live
+/// read as empty: position 0, no cues, bpm 0) but without allocation or JSON. Additive (FFI).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Frame {
+    pub snap: Snapshot,
+    pub status: [DeckStatus; 2],
+    /// Load generation per deck: changes on every load/eject (refetch the waveform when it does).
+    pub load_gen: [u64; 2],
+    /// Last decode + analysis time, ms (NaN when none).
+    pub load_ms: [f64; 2],
+    pub sample_rate: u32,
+}
+
+// ------------------------------------------------------------------ JSON state
+
+#[derive(Serialize, Clone, Copy, Debug)]
+pub struct EqState {
+    pub low: f64,
+    pub mid: f64,
+    pub high: f64,
+}
+
+#[derive(Serialize, Clone, Copy, Debug)]
+pub struct LoopState {
+    pub start: f64,
+    pub end: f64,
+    pub beats: f64,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct DeckState {
+    pub path: Option<String>,
+    pub status: &'static str,
+    pub error: Option<String>,
+    pub duration: f64,
+    pub position: f64,
+    pub playing: bool,
+    pub bpm: Option<f64>,
+    pub rate: f64,
+    pub effective_bpm: Option<f64>,
+    pub keylock: bool,
+    pub pitch_range: f64,
+    pub volume: f64,
+    pub eq: EqState,
+    pub filter: f64,
+    pub pfl: bool,
+    pub cue_point: f64,
+    pub hotcues: [Option<f64>; 8],
+    #[serde(rename = "loop")]
+    pub loop_: Option<LoopState>,
+    pub beat_offset: f64,
+    // Extras beyond the original contract (additive).
+    pub pitch: f64,
+    pub synced: bool,
+    pub scratching: bool,
+    pub load_ms: Option<f64>,
+    /// Platter speed (× normal, signed), reverse playback, and the vinyl ramp times in seconds
+    /// (`touch`, `release`, `brake`, `start`; all 0 = Vinyl Speed Adjust off). Additive.
+    pub speed: f64,
+    pub reverse: bool,
+    pub vinyl: crate::deck::Vinyl,
+    /// Additive: tempo master, key sync on, track key (−1 unknown, 0..11 major, 12..23 minor
+    /// on C..B), key shift in semitones, quantize.
+    pub master: bool,
+    pub key_sync: bool,
+    pub key: i8,
+    pub key_shift: f64,
+    pub quantize: bool,
+}
+
+#[derive(Serialize, Clone, Copy, Debug)]
+pub struct Levels {
+    pub master: [f32; 2],
+    pub cue: [f32; 2],
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct MidiLogEntry {
+    /// Raw message, hex ("B1 0A 01").
+    pub bytes: String,
+    /// The command it produced (same JSON as `command()` takes), or null.
+    pub command: Option<serde_json::Value>,
+    /// Why, when it is not obvious: "shift layer", "soft takeover: waiting", "unmapped", ...
+    pub note: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct MidiState {
+    pub connected: bool,
+    pub port: Option<String>,
+    pub shift: bool,
+    pub vinyl: bool,
+    /// Last ~50 messages, oldest first.
+    pub recent: Vec<MidiLogEntry>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct OutputState {
+    /// Current output device name; null while there is none (decks keep running silently).
+    pub device: Option<String>,
+    pub buffer_frames: Option<u32>,
+    pub device_sample_rate: Option<u32>,
+    /// The device runs at another rate than the engine; converted at the output.
+    pub resampling: bool,
+    /// How many times the stream was reopened (device switches and recoveries).
+    pub switches: u64,
+    /// Why the last switch happened ("default output device changed", "stream error: ...").
+    pub last_event: Option<String>,
+    /// Why there is no device right now.
+    pub error: Option<String>,
+    /// Audio callback CPU load (render time / buffer duration), smoothed and recent worst.
+    pub load: f32,
+    pub load_max: f32,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct State {
+    pub sample_rate: u32,
+    pub decks: [DeckState; 2],
+    pub crossfader: f64,
+    pub master_volume: f64,
+    pub headphone_volume: f64,
+    pub cue_mix: f64,
+    pub headphone_mode: &'static str,
+    pub levels: Levels,
+    pub midi: MidiState,
+    pub output: OutputState,
+    pub seq: u64,
+    pub time: f64,
+    /// Tempo master deck (null = none). Additive.
+    pub master: Option<u8>,
+    /// The XDJ-AZ controller: connection, session, audio routing, and the controller-check log.
+    pub xdjaz: crate::xdjaz_map::AzState,
+}

@@ -1,0 +1,9 @@
+{ "_doc": "1 kHz tone. Vinyl Speed Adjust Touch&Release time 3: PLAY/PAUSE brake to a stop, then PLAY start ramp. Compare with the AZ capture of the same buttons (analyze.py ramp).",
+  "sample_rate": 44100, "duration": 6.0,
+  "decks": [ { "signal": { "kind": "tone", "freq": 1000, "secs": 30, "amp": 0.5 } } ],
+  "events": [
+    { "t": 0.0, "cmd": { "type": "vinyl_speed", "deck": 0, "on": true, "method": "touch_release", "time": 3 } },
+    { "t": 0.1, "cmd": { "type": "play", "deck": 0 } },
+    { "t": 1.5, "cmd": { "type": "pause", "deck": 0 } },
+    { "t": 3.5, "cmd": { "type": "play", "deck": 0 } }
+  ] }

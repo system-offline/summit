@@ -1,0 +1,16 @@
+[package]
+name = "perform_xdjaz"
+version.workspace = true
+edition.workspace = true
+description = "Summit: AlphaTheta XDJ-AZ jog-screen / 10.1\" display protocol (vendor HID, rekordbox 'Display2' format). See ../XDJAZ_DISPLAY.md"
+
+[dependencies]
+
+[[example]]
+name = "xdjaz_demo"
+
+[dev-dependencies]
+midir = "0.11"
+
+[[example]]
+name = "xdjaz_listen"

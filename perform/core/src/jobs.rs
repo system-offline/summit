@@ -1,0 +1,519 @@
+//! Analysis job queue. The queue lives in the database (`analysis_state`), so it survives restarts and the app
+//! can show per-track, per-kind status ("why is this track not analysed?").
+//!
+//! Analyzers plug in through [`Analyzer`]. Workers take one track at a time, decode it once (if any queued
+//! analyzer wants PCM), run every queued kind for it, and store the results with the lock rules of
+//! [`crate::library::put_grid`] / [`crate::library::put_key`] (a user's grid or key is never replaced).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+use crate::db::{now_ms, Db};
+use crate::library::{self, Beatgrid, KeyResult};
+use crate::media::{self, Pcm};
+use crate::Result;
+
+/// What an analyzer gets.
+pub enum Input<'a> {
+    /// Decoded audio: interleaved stereo f32 at the file's rate.
+    Pcm(&'a Pcm),
+    /// The file itself (read-only!), for analyzers that decode on their own or call out to a worker.
+    Path(&'a Path),
+}
+
+#[derive(Debug, Clone)]
+pub struct TrackInfo {
+    pub id: i64,
+    pub uid: String,
+    pub path: PathBuf,
+    pub duration_ms: Option<i64>,
+    /// The track's current effective BPM (a hint; may be imported / user-set).
+    pub bpm: Option<f64>,
+}
+
+pub struct Context<'a> {
+    pub track: &'a TrackInfo,
+    pub cancel: &'a AtomicBool,
+}
+
+impl Context<'_> {
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WaveformOut {
+    /// overview | detail | hires
+    pub resolution: String,
+    /// e.g. rgb3band_u8
+    pub format: String,
+    pub bins_per_second: f64,
+    #[serde(skip)]
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SegmentOut {
+    /// phrase | section
+    pub level: String,
+    pub start_ms: f64,
+    pub end_ms: f64,
+    pub kind: Option<String>,
+    pub label: Option<String>,
+    pub energy: Option<f64>,
+    pub confidence: Option<f64>,
+}
+
+/// What an analyzer returns. `Many` lets one analyzer produce several (e.g. grid + key from one pass).
+#[derive(Debug, Clone)]
+pub enum Output {
+    Beatgrid(Beatgrid),
+    Key(KeyResult),
+    Loudness {
+        integrated_lufs: f64,
+        true_peak_db: Option<f64>,
+        lra: Option<f64>,
+    },
+    Waveforms(Vec<WaveformOut>),
+    /// Replaces the track's analysed segments (user-edited ones stay).
+    Segments(Vec<SegmentOut>),
+    /// Most representative moment, ms.
+    Preview(f64),
+    /// Anything else, stored in analysis_blobs under (track, kind).
+    Blob {
+        kind: String,
+        format: String,
+        data: Vec<u8>,
+    },
+    Many(Vec<Output>),
+    Nothing,
+}
+
+pub trait Analyzer: Send + Sync {
+    /// Stable name: "beatgrid", "key", "loudness", "waveform", "structure", ...
+    fn kind(&self) -> &str;
+    /// Bump when results change meaningfully: older results are re-queued by `enqueue_outdated`.
+    fn version(&self) -> u32;
+    /// true: gets `Input::Pcm` (decoded once per track, shared). false: gets `Input::Path`.
+    fn wants_pcm(&self) -> bool {
+        true
+    }
+    fn run(&self, input: Input<'_>, cx: &Context<'_>) -> std::result::Result<Output, String>;
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct QueueStatus {
+    pub running: bool,
+    pub workers: usize,
+    pub kinds: Vec<String>,
+    /// kind -> status -> count
+    pub counts: HashMap<String, HashMap<String, i64>>,
+    pub current: Vec<String>,
+}
+
+pub struct Queue {
+    db: Arc<Db>,
+    analyzers: Mutex<Vec<Arc<dyn Analyzer>>>,
+    wake: Arc<(Mutex<bool>, Condvar)>,
+    stop: Arc<AtomicBool>,
+    cancel_current: Arc<AtomicBool>,
+    threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    current: Arc<Mutex<Vec<String>>>,
+}
+
+impl Queue {
+    pub fn new(db: Arc<Db>) -> Queue {
+        // A crash mid-run leaves rows 'running': put them back.
+        let _ = db.write(|c| {
+            c.execute(
+                "UPDATE analysis_state SET status = 'queued' WHERE status = 'running'",
+                [],
+            )?;
+            Ok(())
+        });
+        Queue {
+            db,
+            analyzers: Mutex::new(Vec::new()),
+            wake: Arc::new((Mutex::new(false), Condvar::new())),
+            stop: Arc::new(AtomicBool::new(false)),
+            cancel_current: Arc::new(AtomicBool::new(false)),
+            threads: Mutex::new(Vec::new()),
+            current: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Register an analyzer (replaces one of the same kind).
+    pub fn register(&self, a: Arc<dyn Analyzer>) {
+        let mut v = self.analyzers.lock().unwrap();
+        v.retain(|x| x.kind() != a.kind());
+        v.push(a);
+    }
+
+    pub fn kinds(&self) -> Vec<String> {
+        self.analyzers
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|a| a.kind().to_string())
+            .collect()
+    }
+
+    /// Queue `kinds` (empty = every registered kind) for `tracks` (empty = every track with a playable file).
+    /// Without `force`, kinds already done at the analyzer's current version are left alone.
+    pub fn enqueue(
+        &self,
+        tracks: &[i64],
+        kinds: &[String],
+        priority: i64,
+        force: bool,
+    ) -> Result<usize> {
+        let analyzers = self.analyzers.lock().unwrap().clone();
+        let chosen: Vec<(String, u32)> = analyzers
+            .iter()
+            .filter(|a| kinds.is_empty() || kinds.iter().any(|k| k == a.kind()))
+            .map(|a| (a.kind().to_string(), a.version()))
+            .collect();
+        let n = self.db.write(|c| {
+            let ids: Vec<i64> = if tracks.is_empty() {
+                let mut st = c.prepare("SELECT t.id FROM tracks t JOIN files f ON f.id = t.file_id WHERE f.status = 'ok' AND t.hidden = 0")?;
+                let v = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
+                v
+            } else {
+                tracks.to_vec()
+            };
+            let now = now_ms();
+            let mut n = 0;
+            let mut st = c.prepare_cached(
+                "INSERT INTO analysis_state (track_id, kind, version, status, priority, queued_at) VALUES (?1, ?2, 0, 'queued', ?3, ?4)
+                 ON CONFLICT (track_id, kind) DO UPDATE SET status = 'queued', priority = MAX(priority, excluded.priority), queued_at = excluded.queued_at,
+                   error = NULL
+                 WHERE ?5 OR (status <> 'running' AND (status = 'failed' OR version < ?6))",
+            )?;
+            for id in &ids {
+                for (k, v) in &chosen {
+                    n += st.execute(params![id, k, priority, now, force, v])?;
+                }
+            }
+            Ok(n)
+        })?;
+        self.notify();
+        Ok(n)
+    }
+
+    /// Queue every track whose result is missing or older than the registered analyzer's version.
+    pub fn enqueue_outdated(&self) -> Result<usize> {
+        self.enqueue(&[], &[], 0, false)
+    }
+
+    fn notify(&self) {
+        let (m, cv) = &*self.wake;
+        *m.lock().unwrap() = true;
+        cv.notify_all();
+    }
+
+    /// Start `n` worker threads (no-op if already running).
+    pub fn start(&self, n: usize) {
+        let mut threads = self.threads.lock().unwrap();
+        if !threads.is_empty() {
+            return;
+        }
+        self.stop.store(false, Ordering::Relaxed);
+        for i in 0..n.max(1) {
+            let db = self.db.clone();
+            let analyzers = self.analyzers.lock().unwrap().clone();
+            let wake = self.wake.clone();
+            let stop = self.stop.clone();
+            let cancel = self.cancel_current.clone();
+            let current = self.current.clone();
+            threads.push(
+                std::thread::Builder::new()
+                    .name(format!("summit-analysis-{i}"))
+                    .spawn(move || worker(db, analyzers, wake, stop, cancel, current))
+                    .expect("spawn analysis worker"),
+            );
+        }
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.cancel_current.store(true, Ordering::Relaxed);
+        self.notify();
+        for t in self.threads.lock().unwrap().drain(..) {
+            let _ = t.join();
+        }
+        self.cancel_current.store(false, Ordering::Relaxed);
+    }
+
+    pub fn running(&self) -> bool {
+        !self.threads.lock().unwrap().is_empty()
+    }
+
+    /// Remove queued work (running jobs finish).
+    pub fn clear(&self) -> Result<usize> {
+        self.db.write(|c| {
+            Ok(c.execute(
+                "DELETE FROM analysis_state WHERE status = 'queued' AND version = 0",
+                [],
+            )? + c.execute(
+                "UPDATE analysis_state SET status = 'done' WHERE status = 'queued'",
+                [],
+            )?)
+        })
+    }
+
+    pub fn status(&self) -> Result<QueueStatus> {
+        let counts = self.db.read(|c| {
+            let mut st = c.prepare_cached(
+                "SELECT kind, status, COUNT(*) FROM analysis_state GROUP BY kind, status",
+            )?;
+            let mut m: HashMap<String, HashMap<String, i64>> = HashMap::new();
+            for r in st.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })? {
+                let (k, s, n) = r?;
+                m.entry(k).or_default().insert(s, n);
+            }
+            Ok(m)
+        })?;
+        Ok(QueueStatus {
+            running: self.running(),
+            workers: self.threads.lock().unwrap().len(),
+            kinds: self.kinds(),
+            counts,
+            current: self.current.lock().unwrap().clone(),
+        })
+    }
+
+    /// Run everything queued on the calling thread until the queue is empty (tests, CLI).
+    pub fn run_until_empty(&self) -> Result<usize> {
+        let analyzers = self.analyzers.lock().unwrap().clone();
+        let cancel = AtomicBool::new(false);
+        let mut n = 0;
+        while let Some((t, kinds)) = claim(&self.db, &analyzers)? {
+            process(&self.db, &analyzers, &t, &kinds, &cancel)?;
+            n += 1;
+        }
+        Ok(n)
+    }
+}
+
+fn worker(
+    db: Arc<Db>,
+    analyzers: Vec<Arc<dyn Analyzer>>,
+    wake: Arc<(Mutex<bool>, Condvar)>,
+    stop: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+    current: Arc<Mutex<Vec<String>>>,
+) {
+    while !stop.load(Ordering::Relaxed) {
+        match claim(&db, &analyzers) {
+            Ok(Some((t, kinds))) => {
+                current.lock().unwrap().push(t.uid.clone());
+                let _ = process(&db, &analyzers, &t, &kinds, &cancel);
+                current.lock().unwrap().retain(|u| u != &t.uid);
+            }
+            Ok(None) | Err(_) => {
+                let (m, cv) = &*wake;
+                let mut g = m.lock().unwrap();
+                if !*g {
+                    g = cv
+                        .wait_timeout(g, std::time::Duration::from_secs(5))
+                        .unwrap()
+                        .0;
+                }
+                *g = false;
+            }
+        }
+    }
+}
+
+/// Claim the highest-priority queued track and all its queued kinds that have an analyzer.
+fn claim(db: &Db, analyzers: &[Arc<dyn Analyzer>]) -> Result<Option<(TrackInfo, Vec<String>)>> {
+    let known: Vec<String> = analyzers.iter().map(|a| a.kind().to_string()).collect();
+    if known.is_empty() {
+        return Ok(None);
+    }
+    let kinds_json = serde_json::to_string(&known)?;
+    db.write(|c| {
+        let row: Option<(i64, String, Option<String>, Option<i64>, Option<f64>, Option<String>)> = c
+            .query_row(
+                "SELECT t.id, t.uid, f.path, t.duration_ms, t.bpm, f.status FROM analysis_state a JOIN tracks t ON t.id = a.track_id
+                 LEFT JOIN files f ON f.id = t.file_id
+                 WHERE a.status = 'queued' AND a.kind IN (SELECT value FROM json_each(?1))
+                 ORDER BY a.priority DESC, a.queued_at LIMIT 1",
+                [&kinds_json],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .optional()?;
+        let Some((id, uid, path, duration_ms, bpm, fstatus)) = row else { return Ok(None) };
+        let now = now_ms();
+        let mut st = c.prepare_cached(
+            "UPDATE analysis_state SET status = 'running', started_at = ?2, attempts = attempts + 1
+             WHERE track_id = ?1 AND status = 'queued' AND kind IN (SELECT value FROM json_each(?3)) RETURNING kind",
+        )?;
+        let kinds = st.query_map(params![id, now, kinds_json], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(st);
+        if path.is_none() || fstatus.as_deref() != Some("ok") {
+            c.execute(
+                "UPDATE analysis_state SET status = 'failed', error = 'file missing', finished_at = ?2 WHERE track_id = ?1 AND status = 'running'",
+                params![id, now],
+            )?;
+            return Ok(Some((TrackInfo { id, uid, path: PathBuf::new(), duration_ms, bpm }, vec![])));
+        }
+        Ok(Some((TrackInfo { id, uid, path: PathBuf::from(path.unwrap()), duration_ms, bpm }, kinds)))
+    })
+}
+
+fn process(
+    db: &Db,
+    analyzers: &[Arc<dyn Analyzer>],
+    t: &TrackInfo,
+    kinds: &[String],
+    cancel: &AtomicBool,
+) -> Result<()> {
+    if kinds.is_empty() {
+        return Ok(());
+    }
+    let chosen: Vec<&Arc<dyn Analyzer>> = analyzers
+        .iter()
+        .filter(|a| kinds.iter().any(|k| k == a.kind()))
+        .collect();
+    let input_hash: Option<String> = db.read(|c| {
+        Ok(c.query_row(
+            "SELECT content_hash FROM files f JOIN tracks t ON t.file_id = f.id WHERE t.id = ?",
+            [t.id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten())
+    })?;
+    let pcm = if chosen.iter().any(|a| a.wants_pcm()) {
+        Some(media::decode(&t.path))
+    } else {
+        None
+    };
+    let cx = Context { track: t, cancel };
+    for a in chosen {
+        let t0 = std::time::Instant::now();
+        let res = if a.wants_pcm() {
+            match pcm.as_ref().unwrap() {
+                Ok(p) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    a.run(Input::Pcm(p), &cx)
+                }))
+                .unwrap_or_else(|_| Err("analyzer panicked".into())),
+                Err(e) => Err(format!("decode: {e}")),
+            }
+        } else {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                a.run(Input::Path(&t.path), &cx)
+            }))
+            .unwrap_or_else(|_| Err("analyzer panicked".into()))
+        };
+        let ms = t0.elapsed().as_millis() as i64;
+        let kind = a.kind().to_string();
+        let version = a.version();
+        db.write(|c| {
+            match &res {
+                Ok(out) => {
+                    store(c, t.id, version, out)?;
+                    c.execute(
+                        "UPDATE analysis_state SET status = 'done', version = ?3, error = NULL, finished_at = ?4, run_ms = ?5, input_hash = ?6
+                         WHERE track_id = ?1 AND kind = ?2",
+                        params![t.id, kind, version, now_ms(), ms, input_hash],
+                    )?;
+                }
+                Err(e) => {
+                    c.execute(
+                        "UPDATE analysis_state SET status = 'failed', error = ?3, finished_at = ?4, run_ms = ?5 WHERE track_id = ?1 AND kind = ?2",
+                        params![t.id, kind, e, now_ms(), ms],
+                    )?;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// Store an analyzer's output (within a write transaction).
+pub fn store(c: &rusqlite::Connection, track: i64, version: u32, out: &Output) -> Result<()> {
+    let now = now_ms();
+    match out {
+        Output::Beatgrid(g) => {
+            let mut g = g.clone();
+            g.analyzer_version = Some(version as i64);
+            library::put_grid(c, track, "analyzed", &g)?;
+        }
+        Output::Key(k) => {
+            let mut k = k.clone();
+            k.analyzer_version = Some(version as i64);
+            library::put_key(c, track, "analyzed", &k)?;
+        }
+        Output::Loudness {
+            integrated_lufs,
+            true_peak_db,
+            lra,
+        } => {
+            c.execute(
+                "INSERT OR REPLACE INTO loudness (track_id, integrated_lufs, true_peak_db, lra, analyzer_version, measured_at) VALUES (?,?,?,?,?,?)",
+                params![track, integrated_lufs, true_peak_db, lra, version, now],
+            )?;
+            c.execute(
+                "UPDATE tracks SET lufs = ? WHERE id = ?",
+                params![integrated_lufs, track],
+            )?;
+        }
+        Output::Waveforms(ws) => {
+            for w in ws {
+                c.execute(
+                    "INSERT INTO waveforms (track_id, resolution, format, bins_per_second, data, analyzer_version) VALUES (?,?,?,?,?,?)
+                     ON CONFLICT (track_id, resolution) DO UPDATE SET format = excluded.format, bins_per_second = excluded.bins_per_second,
+                       data = excluded.data, analyzer_version = excluded.analyzer_version",
+                    params![track, w.resolution, w.format, w.bins_per_second, w.data, version],
+                )?;
+            }
+        }
+        Output::Segments(segs) => {
+            c.execute(
+                "DELETE FROM segments WHERE track_id = ? AND source = 'analyzed'",
+                [track],
+            )?;
+            for s in segs {
+                c.execute(
+                    "INSERT INTO segments (track_id, level, start_ms, end_ms, kind, label, energy, confidence, source, analyzer_version)
+                     VALUES (?,?,?,?,?,?,?,?,'analyzed',?)",
+                    params![track, s.level, s.start_ms, s.end_ms, s.kind, s.label, s.energy, s.confidence, version],
+                )?;
+            }
+        }
+        Output::Preview(ms) => {
+            c.execute(
+                "UPDATE tracks SET preview_ms = ? WHERE id = ?",
+                params![ms, track],
+            )?;
+        }
+        Output::Blob { kind, format, data } => {
+            c.execute(
+                "INSERT OR REPLACE INTO analysis_blobs (track_id, kind, format, data, analyzer_version, updated_at) VALUES (?,?,?,?,?,?)",
+                params![track, kind, format, data, version, now],
+            )?;
+        }
+        Output::Many(v) => {
+            for o in v {
+                store(c, track, version, o)?;
+            }
+        }
+        Output::Nothing => {}
+    }
+    Ok(())
+}

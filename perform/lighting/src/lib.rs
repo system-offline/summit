@@ -1,0 +1,45 @@
+//! perform_lighting: Summit's lighting subsystem (Mac only; linked into perform/ffi behind the
+//! `lighting` feature, never into perform_jni). See perform/LIGHTING.md.
+//!
+//! Zero cost when off: everything lives in a [`LightingSystem`] that the host keeps in an
+//! `Option` and drops on disable (render thread joined, sockets/ports closed, shows freed).
+
+pub mod show;
+
+pub use show::{Color, CompiledShow, Cue, Direction, Effect, GroupTrack, Look, Section, SectionKind, Show, ShowMeta, Strobe, Timebase, SHOW_VERSION};
+
+use std::path::PathBuf;
+
+/// `~/summit/data/lighting` (override with `SUMMIT_LIGHTING_DIR`, used by tests).
+pub fn data_dir() -> PathBuf {
+    if let Ok(d) = std::env::var("SUMMIT_LIGHTING_DIR") {
+        return PathBuf::from(d);
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join("summit").join("data").join("lighting")
+}
+
+/// Write via a temp file + rename so readers never see half a file.
+pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub mod analysis;
+pub mod generate;
+pub mod soundswitch;
+pub mod venue;
+
+pub use venue::{Channel, ChannelKind, Fixture, Group, Venue};
+pub mod autoloop;
+pub mod jobs;
+pub mod output;
+pub mod render;
+pub mod system;
+
+pub use render::{DeckInput, DeckLight, MixInput, Renderer, Settings};
+pub use system::{DeckSource, LightingSystem, Status};

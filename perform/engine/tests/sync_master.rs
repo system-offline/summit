@@ -1,0 +1,193 @@
+//! Master deck, latched beat sync, key sync, beat jump, manual loops, quantize (XDJ-AZ buttons).
+mod common;
+use common::*;
+use perform_engine::Command;
+
+#[test]
+fn auto_master_follows_the_playing_deck() {
+    let (mut core, mut h) = core();
+    load(&mut h, 0, clicks(120.0, 0.0, 30.0), Some(120.0));
+    load(&mut h, 1, clicks(125.0, 0.0, 30.0), Some(125.0));
+    render(&mut core, 256);
+    // Nothing playing: the first deck with a grid is master.
+    let s = snap(&mut h);
+    assert_eq!(s.master, 0);
+    assert!(s.decks[0].master && !s.decks[1].master);
+    // Deck 1 plays alone: master hands over.
+    h.command(Command::Play { deck: 1 }).unwrap();
+    render(&mut core, 256);
+    assert_eq!(snap(&mut h).master, 1);
+    // Both play: master stays.
+    h.command(Command::Play { deck: 0 }).unwrap();
+    render(&mut core, 256);
+    assert_eq!(snap(&mut h).master, 1);
+    // MASTER on deck 0 takes it.
+    h.command(Command::Master { deck: 0 }).unwrap();
+    render(&mut core, 256);
+    assert_eq!(snap(&mut h).master, 0);
+    // Master stops while the other plays: hand over.
+    h.command(Command::Pause { deck: 0 }).unwrap();
+    render(&mut core, 256);
+    assert_eq!(snap(&mut h).master, 1);
+}
+
+#[test]
+fn latched_sync_follows_master_tempo_and_phase() {
+    let (mut core, mut h) = core();
+    load(&mut h, 0, clicks(120.0, 0.0, 60.0), Some(120.0));
+    load(&mut h, 1, clicks(126.0, 0.1, 60.0), Some(126.0));
+    render(&mut core, 256);
+    h.command(Command::Play { deck: 0 }).unwrap();
+    h.command(Command::Master { deck: 0 }).unwrap();
+    h.command(Command::Seek { deck: 1, seconds: 2.37 }).unwrap();
+    h.command(Command::Play { deck: 1 }).unwrap();
+    render(&mut core, secs(0.7));
+    h.command(Command::SyncMode { deck: 1, on: true }).unwrap();
+    render(&mut core, secs(0.3));
+    let s = snap(&mut h);
+    assert!(s.decks[1].synced);
+    assert!((s.decks[1].bpm * s.decks[1].rate - 120.0).abs() < 1e-6);
+    let phase = |p: f64, off: f64, bpm: f64| ((p - off) * bpm / 60.0).rem_euclid(1.0);
+    let mut d = (phase(s.decks[0].position, s.decks[0].beat_offset, 120.0)
+        - phase(s.decks[1].position, s.decks[1].beat_offset, 126.0))
+    .abs();
+    d = d.min(1.0 - d);
+    assert!(d < 0.01, "phase diff {d}");
+    // Master tempo moves: the synced deck follows.
+    h.command(Command::Pitch { deck: 0, value: 0.5 }).unwrap(); // +4 % → 124.8
+    render(&mut core, 256);
+    let s = snap(&mut h);
+    assert!((s.decks[1].bpm * s.decks[1].rate - 124.8).abs() < 1e-6, "{}", s.decks[1].bpm * s.decks[1].rate);
+    // Sync off: stays where it is, stops following.
+    h.command(Command::SyncMode { deck: 1, on: false }).unwrap();
+    h.command(Command::Pitch { deck: 0, value: 0.0 }).unwrap();
+    render(&mut core, 256);
+    let s = snap(&mut h);
+    assert!(!s.decks[1].synced);
+    assert!((s.decks[1].bpm * s.decks[1].rate - 124.8).abs() < 1e-6);
+}
+
+#[test]
+fn sync_on_the_master_itself_does_nothing() {
+    let (mut core, mut h) = core();
+    load(&mut h, 0, clicks(120.0, 0.0, 10.0), Some(120.0));
+    load(&mut h, 1, clicks(126.0, 0.0, 10.0), Some(126.0));
+    render(&mut core, 256);
+    h.command(Command::Master { deck: 1 }).unwrap();
+    h.command(Command::SyncMode { deck: 1, on: true }).unwrap();
+    render(&mut core, 256);
+    assert!((snap(&mut h).decks[1].rate - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn key_sync_matches_master_key() {
+    let (mut core, mut h) = core();
+    load(&mut h, 0, sine(440.0, 10.0, 0.3), Some(120.0));
+    load(&mut h, 1, sine(440.0, 10.0, 0.3), Some(120.0));
+    render(&mut core, 256);
+    // Master deck 0 in A minor (8A = 9 + 12), deck 1 in C minor (5A = 0 + 12).
+    h.command(Command::Key { deck: 0, key: 21 }).unwrap();
+    h.command(Command::Key { deck: 1, key: 12 }).unwrap();
+    h.command(Command::Master { deck: 0 }).unwrap();
+    h.command(Command::KeySync { deck: 1, on: true }).unwrap();
+    render(&mut core, 256);
+    let s = snap(&mut h);
+    assert!(s.decks[1].key_sync && s.decks[1].keylock);
+    // C minor → A minor: −3 semitones (nearest way round).
+    assert!((s.decks[1].key_shift + 3.0).abs() < 1e-9, "{}", s.decks[1].key_shift);
+    // Relative keys count as a match: A minor master, C major follower → 0.
+    h.command(Command::Key { deck: 1, key: 0 }).unwrap();
+    render(&mut core, 256);
+    assert!(snap(&mut h).decks[1].key_shift.abs() < 1e-9);
+    // Unknown key: no shift. Key sync off: shift back to 0.
+    h.command(Command::Key { deck: 1, key: 14 }).unwrap(); // D minor → A minor = −5
+    render(&mut core, 256);
+    assert!((snap(&mut h).decks[1].key_shift + 5.0).abs() < 1e-9);
+    h.command(Command::KeySync { deck: 1, on: false }).unwrap();
+    render(&mut core, 256);
+    assert_eq!(snap(&mut h).decks[1].key_shift, 0.0);
+}
+
+#[cfg(feature = "keylock")]
+#[test]
+fn key_shift_changes_pitch_not_tempo() {
+    let (mut core, mut h) = core();
+    unity_mixer(&mut h);
+    load(&mut h, 0, sine(440.0, 10.0, 0.5), Some(120.0));
+    render(&mut core, 256);
+    h.command(Command::KeyShift { deck: 0, semitones: 2.0 }).unwrap();
+    h.command(Command::Play { deck: 0 }).unwrap();
+    render(&mut core, secs(1.0));
+    let out = render(&mut core, secs(1.0));
+    let f = dominant_freq(&left(&out), 400.0, 560.0, 1.0);
+    let want = 440.0 * 2f64.powf(2.0 / 12.0); // 493.9
+    assert!((f - want).abs() < 4.0, "freq {f}, want {want}");
+    let s = snap(&mut h);
+    assert!((s.decks[0].position - 2.0).abs() < 0.05, "tempo unchanged: pos {}", s.decks[0].position);
+}
+
+#[test]
+fn beat_jump_loops_and_quantize() {
+    let (mut core, mut h) = core();
+    load(&mut h, 0, clicks(120.0, 0.0, 60.0), Some(120.0));
+    render(&mut core, 256);
+    h.command(Command::Seek { deck: 0, seconds: 10.0 }).unwrap();
+    h.command(Command::BeatJump { deck: 0, beats: 4.0 }).unwrap();
+    render(&mut core, 256);
+    assert!((snap(&mut h).decks[0].position - 12.0).abs() < 1e-3);
+    h.command(Command::BeatJump { deck: 0, beats: -8.0 }).unwrap();
+    render(&mut core, 256);
+    assert!((snap(&mut h).decks[0].position - 8.0).abs() < 1e-3);
+    // Manual loop with quantize: in at 8.1 → 8.0, out at 9.9 → 10.0 (4 beats).
+    h.command(Command::Quantize { deck: 0, on: true }).unwrap();
+    h.command(Command::Seek { deck: 0, seconds: 8.1 }).unwrap();
+    h.command(Command::LoopIn { deck: 0 }).unwrap();
+    h.command(Command::Seek { deck: 0, seconds: 9.9 }).unwrap();
+    h.command(Command::LoopOut { deck: 0 }).unwrap();
+    render(&mut core, 256);
+    let s = snap(&mut h);
+    assert!(s.decks[0].quantize);
+    assert!((s.decks[0].loop_start - 8.0).abs() < 1e-3 && (s.decks[0].loop_end - 10.0).abs() < 1e-3);
+    assert!((s.decks[0].loop_beats - 4.0).abs() < 1e-9);
+    // Play through: stays inside.
+    h.command(Command::Play { deck: 0 }).unwrap();
+    render(&mut core, secs(3.0));
+    let p = snap(&mut h).decks[0].position;
+    assert!((8.0..10.0).contains(&p), "pos {p}");
+    // Reloop/exit, then re-enter.
+    h.command(Command::Reloop { deck: 0 }).unwrap();
+    render(&mut core, 256);
+    assert!(snap(&mut h).decks[0].loop_start.is_nan());
+    h.command(Command::Reloop { deck: 0 }).unwrap();
+    render(&mut core, 256);
+    let s = snap(&mut h);
+    assert!((s.decks[0].loop_start - 8.0).abs() < 1e-3);
+    // Quantized hot cue.
+    h.command(Command::Pause { deck: 0 }).unwrap();
+    h.command(Command::Reloop { deck: 0 }).unwrap();
+    h.command(Command::Seek { deck: 0, seconds: 20.2 }).unwrap();
+    h.command(Command::Hotcue { deck: 0, index: 0, action: perform_engine::HotcueAction::Set, seconds: None })
+        .unwrap();
+    render(&mut core, 256);
+    assert!((snap(&mut h).decks[0].hotcues[0] - 20.0).abs() < 1e-3);
+}
+
+#[test]
+fn new_commands_round_trip_json() {
+    for j in [
+        r#"{"type":"sync_mode","deck":0,"on":true}"#,
+        r#"{"type":"master","deck":1}"#,
+        r#"{"type":"key_sync","deck":0,"on":true}"#,
+        r#"{"type":"key","deck":0,"key":21}"#,
+        r#"{"type":"key_shift","deck":0,"semitones":-2}"#,
+        r#"{"type":"beat_jump","deck":0,"beats":-4}"#,
+        r#"{"type":"loop_in","deck":0}"#,
+        r#"{"type":"loop_out","deck":0}"#,
+        r#"{"type":"reloop","deck":0}"#,
+        r#"{"type":"quantize","deck":1,"on":false}"#,
+    ] {
+        Command::from_json(j).unwrap_or_else(|e| panic!("{j}: {e}"));
+    }
+    assert!(Command::from_json(r#"{"type":"key","deck":0,"key":24}"#).is_err());
+    assert!(Command::from_json(r#"{"type":"key_shift","deck":0,"semitones":13}"#).is_err());
+}

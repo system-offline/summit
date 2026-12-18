@@ -1,0 +1,135 @@
+//! Light-show generation jobs: analyse + generate + save on a worker thread, with progress for
+//! the UI. Threads exist only while a job runs; dropping `Jobs` cancels and joins them.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Instant;
+
+use crate::analysis::{analyze, AnalysisRequest};
+use crate::generate::generate;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct JobState {
+    pub id: u64,
+    pub track_id: String,
+    /// 0..1 (analysis is 0..0.9, generation + save the rest).
+    pub progress: f32,
+    pub done: bool,
+    pub error: Option<String>,
+    /// Saved show file when done.
+    pub show_path: Option<String>,
+    pub elapsed_ms: f64,
+}
+
+struct Job {
+    state: Arc<Mutex<JobState>>,
+    cancel: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+#[derive(Default)]
+pub struct Jobs {
+    next: u64,
+    jobs: Vec<Job>,
+}
+
+impl Jobs {
+    pub fn new() -> Jobs {
+        Jobs::default()
+    }
+
+    /// Start generating a show for a track; returns the job id.
+    pub fn start(&mut self, req: AnalysisRequest, style: String) -> u64 {
+        self.reap();
+        self.next += 1;
+        let id = self.next;
+        let state = Arc::new(Mutex::new(JobState { id, track_id: req.track_id.clone(), ..Default::default() }));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (st, c) = (state.clone(), cancel.clone());
+        let thread = std::thread::Builder::new()
+            .name("summit-lighting-gen".into())
+            .spawn(move || {
+                let t0 = Instant::now();
+                let set = |f: &dyn Fn(&mut JobState)| {
+                    let mut s = st.lock().unwrap();
+                    f(&mut s);
+                    s.elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                };
+                let prog = |x: f32| set(&|s: &mut JobState| s.progress = x.clamp(0.0, 1.0) * 0.9);
+                let r = analyze(&req, &prog, &c).and_then(|a| {
+                    if c.load(Ordering::Relaxed) {
+                        return Err("cancelled".to_string());
+                    }
+                    let show = generate(&a, &style);
+                    show.save()
+                });
+                match r {
+                    Ok(p) => set(&|s: &mut JobState| {
+                        s.progress = 1.0;
+                        s.done = true;
+                        s.show_path = Some(p.display().to_string());
+                    }),
+                    Err(e) => set(&|s: &mut JobState| {
+                        s.done = true;
+                        s.error = Some(e.clone());
+                    }),
+                }
+            })
+            .expect("spawn generator");
+        self.jobs.push(Job { state, cancel, thread: Some(thread) });
+        id
+    }
+
+    pub fn state(&self, id: u64) -> Option<JobState> {
+        self.jobs.iter().map(|j| j.state.lock().unwrap().clone()).find(|s| s.id == id)
+    }
+
+    pub fn cancel(&self, id: u64) {
+        for j in &self.jobs {
+            if j.state.lock().unwrap().id == id {
+                j.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Join finished workers; keep the last 32 finished states for polling.
+    pub fn reap(&mut self) {
+        for j in &mut self.jobs {
+            if j.state.lock().unwrap().done {
+                if let Some(t) = j.thread.take() {
+                    let _ = t.join();
+                }
+            }
+        }
+        let finished = self.jobs.iter().filter(|j| j.thread.is_none()).count();
+        if finished > 32 {
+            let mut drop_n = finished - 32;
+            self.jobs.retain(|j| {
+                if drop_n > 0 && j.thread.is_none() {
+                    drop_n -= 1;
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+    }
+
+    pub fn running(&self) -> usize {
+        self.jobs.iter().filter(|j| !j.state.lock().unwrap().done).count()
+    }
+}
+
+impl Drop for Jobs {
+    fn drop(&mut self) {
+        for j in &self.jobs {
+            j.cancel.store(true, Ordering::Relaxed);
+        }
+        for j in &mut self.jobs {
+            if let Some(t) = j.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+}

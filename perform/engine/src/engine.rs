@@ -1,0 +1,658 @@
+//! The public engine: owns the audio output (cpal or a null clock), the worker threads, the
+//! controller map and MIDI I/O. Everything here is off the audio thread.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crate::command::Command;
+use crate::core::{CoreHandle, Msg};
+use crate::midi::Mapper;
+use crate::output::{output_thread, OutputShared, OutputTestEvent};
+use crate::state::*;
+use crate::track::{load_track, Track, WAVEFORM_BINS_PER_SECOND};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum OutputDevice {
+    /// The system default output (CoreAudio on the Mac, AAudio on Android).
+    Default,
+    /// No device: a thread renders at real-time pace and discards the audio.
+    Null,
+}
+
+#[derive(Clone, Debug)]
+pub struct OutputConfig {
+    pub device: OutputDevice,
+    /// Null output rate (the device's own rate is used otherwise).
+    pub sample_rate: Option<u32>,
+    /// Requested device buffer, frames. Falls back to the device default if refused.
+    pub buffer_frames: Option<u32>,
+    /// Look for a DJControl port and keep reconnecting to it (Mac; no-op without the `midi` feature).
+    pub midi_autoconnect: bool,
+}
+
+impl Default for OutputConfig {
+    fn default() -> Self {
+        OutputConfig { device: OutputDevice::Default, sample_rate: None, buffer_frames: Some(256), midi_autoconnect: true }
+    }
+}
+
+impl OutputConfig {
+    pub fn null(sample_rate: u32) -> Self {
+        OutputConfig {
+            device: OutputDevice::Null,
+            sample_rate: Some(sample_rate),
+            buffer_frames: Some(256),
+            midi_autoconnect: false,
+        }
+    }
+}
+
+/// Waveform summary of a loaded track.
+pub struct Waveform {
+    pub bins_per_second: u32,
+    /// 3 bytes per bin: low, mid, high peak.
+    pub data: Vec<u8>,
+}
+
+impl Waveform {
+    /// Contract bytes: u32 LE bins/second, then 3 × u8 per bin.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut v = Vec::with_capacity(4 + self.data.len());
+        v.extend_from_slice(&self.bins_per_second.to_le_bytes());
+        v.extend_from_slice(&self.data);
+        v
+    }
+}
+
+#[derive(Default)]
+struct DeckMeta {
+    path: Option<String>,
+    status: &'static str,
+    error: Option<String>,
+    gen: u64,
+    track: Option<Arc<Track>>,
+    load_ms: Option<f64>,
+    /// Title/artist/artwork/key from the app (`set_track_info`), for the AZ screens and key sync.
+    info: Option<Arc<crate::xdjaz_map::TrackInfo>>,
+}
+
+
+pub(crate) struct Inner {
+    sr: u32,
+    core: Mutex<CoreHandle>,
+    meta: Mutex<[DeckMeta; 2]>,
+    pub(crate) mapper: Mutex<Mapper>,
+    pub(crate) output: Arc<OutputShared>,
+    pub(crate) stop: AtomicBool,
+    pub(crate) az: Arc<crate::xdjaz_map::AzShared>,
+    gen: AtomicU64,
+    /// MIDI comes from outside (Android/Kotlin): LED bytes are queued for `take_midi_out`.
+    external_midi: AtomicBool,
+    midi_out_queue: Mutex<Vec<u8>>,
+    force_leds: AtomicBool,
+    #[cfg(all(feature = "midi", not(target_os = "android")))]
+    pub(crate) midi: Mutex<crate::midi_io::MidiIo>,
+}
+
+pub struct Engine {
+    inner: Arc<Inner>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl Inner {
+    pub(crate) fn snapshot(&self) -> crate::state::Snapshot {
+        self.core.lock().unwrap().snapshot()
+    }
+
+    /// Commands from a controller (XDJ-AZ thread).
+    pub(crate) fn controller_commands(&self, cmds: Vec<Command>) {
+        if cmds.is_empty() {
+            return;
+        }
+        let mut core = self.core.lock().unwrap();
+        for c in cmds {
+            let _ = core.command(c);
+        }
+    }
+
+    /// What a display needs for deck `d`: load generation, status, decoded track, app info.
+    pub(crate) fn deck_display(
+        &self,
+        d: usize,
+    ) -> (u64, &'static str, Option<Arc<Track>>, Option<Arc<crate::xdjaz_map::TrackInfo>>) {
+        let meta = self.meta.lock().unwrap();
+        let m = &meta[d];
+        (m.gen, m.status, m.track.clone(), m.info.clone())
+    }
+
+    /// Raw MIDI from any source → mapped commands → audio thread.
+    pub(crate) fn midi_in(&self, bytes: &[u8]) {
+        let snap = self.snapshot();
+        let cmds = self.mapper.lock().unwrap().feed(bytes, &snap);
+        if cmds.is_empty() {
+            return;
+        }
+        let mut core = self.core.lock().unwrap();
+        for c in cmds {
+            let _ = core.command(c);
+        }
+    }
+
+    fn command(&self, c: Command) -> Result<(), String> {
+        c.validate()?;
+        self.mapper.lock().unwrap().note_external(&c);
+        let r = self.core.lock().unwrap().command(c);
+        if let Command::Eject { deck } = c {
+            let mut meta = self.meta.lock().unwrap();
+            let m = &mut meta[deck as usize];
+            *m = DeckMeta { status: "empty", gen: self.gen.fetch_add(1, Ordering::SeqCst) + 1, ..Default::default() };
+        }
+        r
+    }
+
+    /// LED bytes that changed since the last call.
+    fn led_updates(&self) -> Vec<u8> {
+        let snap = self.snapshot();
+        let force = self.force_leds.swap(false, Ordering::SeqCst);
+        self.mapper.lock().unwrap().led_updates(&snap, force)
+    }
+}
+
+impl Engine {
+    pub fn new(config: OutputConfig) -> Result<Engine, String> {
+        let (tx, rx) = mpsc::channel::<Result<(CoreHandle, u32), String>>();
+        let output = Arc::new(OutputShared::default());
+        let out_shared = output.clone();
+        let cfg = config.clone();
+        let out_thread = std::thread::Builder::new()
+            .name("perform-output".into())
+            .spawn(move || output_thread(cfg, tx, out_shared))
+            .map_err(|e| e.to_string())?;
+        let (handle, sr) = rx
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|_| "audio output did not start".to_string())??;
+
+        let inner = Arc::new(Inner {
+            sr,
+            core: Mutex::new(handle),
+            meta: Mutex::new([
+                DeckMeta { status: "empty", ..Default::default() },
+                DeckMeta { status: "empty", ..Default::default() },
+            ]),
+            mapper: Mutex::new(Mapper::new()),
+            output: output.clone(),
+            stop: AtomicBool::new(false),
+            gen: AtomicU64::new(0),
+            external_midi: AtomicBool::new(false),
+            midi_out_queue: Mutex::new(Vec::new()),
+            force_leds: AtomicBool::new(false),
+            #[cfg(all(feature = "midi", not(target_os = "android")))]
+            midi: Mutex::new(crate::midi_io::MidiIo::new(config.midi_autoconnect)),
+            az: Arc::new(crate::xdjaz_map::AzShared::new(config.midi_autoconnect)),
+        });
+
+        let hk_inner = inner.clone();
+        let hk = std::thread::Builder::new()
+            .name("perform-housekeeping".into())
+            .spawn(move || housekeeping(hk_inner))
+            .map_err(|e| e.to_string())?;
+
+        // The output thread stops when the engine's stop flag is set; bridge the two flags.
+        let bridge_inner = inner.clone();
+        let bridge = std::thread::Builder::new()
+            .name("perform-output-watch".into())
+            .spawn(move || {
+                while !bridge_inner.stop.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                bridge_inner.output.stop.store(true, Ordering::SeqCst);
+                let _ = out_thread.join();
+            })
+            .map_err(|e| e.to_string())?;
+
+        #[allow(unused_mut)]
+        let mut threads = vec![hk, bridge];
+        #[cfg(all(feature = "xdjaz", target_os = "macos"))]
+        if config.midi_autoconnect {
+            let az_inner = inner.clone();
+            threads.push(
+                std::thread::Builder::new()
+                    .name("perform-xdjaz".into())
+                    .spawn(move || crate::xdjaz::run(az_inner))
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        Ok(Engine { inner, threads })
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.inner.sr
+    }
+
+    /// Decode `path` on a worker thread and load it into `deck` (0 or 1). State shows `loading`.
+    pub fn load(&self, deck: u8, path: &str, bpm: Option<f64>) -> Result<(), String> {
+        self.load_with_gen(deck, path, bpm).map(|_| ())
+    }
+
+    /// `load`, returning the load generation (`Frame::load_gen`) this load will show when done.
+    pub fn load_with_gen(&self, deck: u8, path: &str, bpm: Option<f64>) -> Result<u64, String> {
+        if deck > 1 {
+            return Err(format!("deck must be 0 or 1, got {deck}"));
+        }
+        let gen = self.inner.gen.fetch_add(1, Ordering::SeqCst) + 1;
+        {
+            let mut meta = self.inner.meta.lock().unwrap();
+            meta[deck as usize] = DeckMeta {
+                path: Some(path.to_string()),
+                status: "loading",
+                error: None,
+                gen,
+                track: None,
+                load_ms: None,
+                info: None,
+            };
+        }
+        let inner = self.inner.clone();
+        let path = PathBuf::from(path);
+        std::thread::Builder::new()
+            .name("perform-decode".into())
+            .spawn(move || {
+                let t0 = Instant::now();
+                let res = load_track(&path, inner.sr, bpm);
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                let mut meta = inner.meta.lock().unwrap();
+                let m = &mut meta[deck as usize];
+                if m.gen != gen {
+                    return; // superseded by a newer load
+                }
+                match res {
+                    Ok(t) => {
+                        let t = Arc::new(t);
+                        m.track = Some(t.clone());
+                        m.status = "ready";
+                        m.load_ms = Some(ms);
+                        let key = m.info.as_ref().map(|i| i.key).unwrap_or(-1);
+                        drop(meta);
+                        let mut core = inner.core.lock().unwrap();
+                        let _ = core.send(Msg::Load { deck, track: t, gen });
+                        if key >= 0 {
+                            let _ = core.command(Command::Key { deck, key });
+                        }
+                    }
+                    Err(e) => {
+                        m.status = "error";
+                        m.error = Some(e);
+                        m.load_ms = Some(ms);
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(gen)
+    }
+
+    /// Load an already-built track (tests, generated audio).
+    pub fn load_track(&self, deck: u8, track: Track, label: &str) -> Result<(), String> {
+        if deck > 1 {
+            return Err("deck must be 0 or 1".into());
+        }
+        let gen = self.inner.gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let t = Arc::new(track);
+        {
+            let mut meta = self.inner.meta.lock().unwrap();
+            meta[deck as usize] = DeckMeta {
+                path: Some(label.to_string()),
+                status: "ready",
+                error: None,
+                gen,
+                track: Some(t.clone()),
+                load_ms: Some(0.0),
+                info: None,
+            };
+        }
+        self.inner.core.lock().unwrap().send(Msg::Load { deck, track: t, gen })
+    }
+
+    pub fn command(&self, c: Command) -> Result<(), String> {
+        self.inner.command(c)
+    }
+
+    /// Title, artist, album, key and artwork of the track on `deck` (from Summit's library), for
+    /// the XDJ-AZ screens and key sync. Call after `load`; it applies to the current load only.
+    pub fn set_track_info(&self, deck: u8, info: crate::xdjaz_map::TrackInfo) -> Result<(), String> {
+        if deck > 1 {
+            return Err(format!("deck must be 0 or 1, got {deck}"));
+        }
+        if !(-1..=23).contains(&info.key) {
+            return Err(format!("key must be -1..23, got {}", info.key));
+        }
+        let key = info.key;
+        let ready = {
+            let mut meta = self.inner.meta.lock().unwrap();
+            meta[deck as usize].info = Some(Arc::new(info));
+            meta[deck as usize].status == "ready"
+        };
+        if ready {
+            self.inner.core.lock().unwrap().command(Command::Key { deck, key })?;
+        }
+        Ok(())
+    }
+
+    /// Controller requests the app handles (LOAD, browse, next track, instant double): drains
+    /// the queue. Poll with the display frame.
+    pub fn take_controller_events(&self) -> Vec<crate::xdjaz_map::CtlEvent> {
+        self.inner.az.take_events()
+    }
+
+    /// Look for an XDJ-AZ (and hold its session) or release it.
+    pub fn set_xdjaz_enabled(&self, on: bool) {
+        self.inner.az.enabled.store(on, Ordering::SeqCst);
+    }
+
+    /// Switch audio to the AZ automatically while it is the controller (default on).
+    pub fn set_xdjaz_auto_audio(&self, on: bool) {
+        self.inner.az.auto_audio.store(on, Ordering::SeqCst);
+    }
+
+    pub fn xdjaz_state(&self) -> crate::xdjaz_map::AzState {
+        self.inner.az.state()
+    }
+
+    /// Output route: the default device's headphone mix, or external-mixer mode.
+    pub fn set_output_route(&self, r: crate::output::Route) {
+        self.inner.output.set_route(r)
+    }
+
+    pub fn output_route(&self) -> crate::output::Route {
+        self.inner.output.route.lock().unwrap().clone()
+    }
+
+    pub fn command_json(&self, json: &str) -> Result<(), String> {
+        self.inner.command(Command::from_json(json)?)
+    }
+
+    /// Raw MIDI bytes from outside (Android forwards BLE MIDI here). Marks MIDI as external, so
+    /// LED feedback is queued for `take_midi_out`.
+    pub fn midi_in(&self, bytes: &[u8]) {
+        self.inner.external_midi.store(true, Ordering::SeqCst);
+        self.inner.midi_in(bytes);
+    }
+
+    /// External controller connected/disconnected (Android). On connect, queues `B0 7F 7F` and a
+    /// full LED refresh; on disconnect, `B0 7F 00`.
+    pub fn midi_external_connected(&self, connected: bool) {
+        self.inner.external_midi.store(connected, Ordering::SeqCst);
+        let mut q = self.inner.midi_out_queue.lock().unwrap();
+        if connected {
+            self.inner.mapper.lock().unwrap().reset_connection();
+            q.extend_from_slice(&crate::midi::HELLO);
+            self.inner.force_leds.store(true, Ordering::SeqCst);
+        } else {
+            q.clear();
+        }
+    }
+
+    /// MIDI bytes to send to an externally owned controller (LED feedback). Drains the queue.
+    pub fn take_midi_out(&self) -> Vec<u8> {
+        if self.inner.external_midi.load(Ordering::SeqCst) {
+            let leds = self.inner.led_updates();
+            let mut q = self.inner.midi_out_queue.lock().unwrap();
+            q.extend_from_slice(&leds);
+            std::mem::take(&mut *q)
+        } else {
+            std::mem::take(&mut *self.inner.midi_out_queue.lock().unwrap())
+        }
+    }
+
+    pub fn midi_ports(&self) -> Vec<String> {
+        #[cfg(all(feature = "midi", not(target_os = "android")))]
+        {
+            crate::midi_io::list_ports()
+        }
+        #[cfg(not(all(feature = "midi", not(target_os = "android"))))]
+        {
+            Vec::new()
+        }
+    }
+
+    /// Connect to a MIDI port (None = first port whose name contains "DJControl"), and keep
+    /// reconnecting when it comes back.
+    pub fn connect_midi(&self, name: Option<&str>) -> Result<(), String> {
+        #[cfg(all(feature = "midi", not(target_os = "android")))]
+        {
+            let weak = Arc::downgrade(&self.inner);
+            let r = {
+                let mut m = self.inner.midi.lock().unwrap();
+                m.set_target(name);
+                m.try_connect(weak)
+            };
+            if r.is_ok() {
+                self.inner.mapper.lock().unwrap().reset_connection();
+                self.inner.force_leds.store(true, Ordering::SeqCst);
+            }
+            r
+        }
+        #[cfg(not(all(feature = "midi", not(target_os = "android"))))]
+        {
+            let _ = name;
+            Err("MIDI ports are not handled by the engine on this platform".into())
+        }
+    }
+
+    pub fn waveform(&self, deck: u8) -> Waveform {
+        let meta = self.inner.meta.lock().unwrap();
+        let data = meta
+            .get(deck as usize)
+            .and_then(|m| m.track.as_ref())
+            .map(|t| t.waveform.clone())
+            .unwrap_or_default();
+        Waveform { bins_per_second: WAVEFORM_BINS_PER_SECOND, data }
+    }
+
+    /// Per-display-frame state: the audio snapshot resolved like `state()` (decks that are not
+    /// live read as empty), without allocation or JSON. Never waits on the audio thread; it takes
+    /// two short engine mutexes that other threads only hold for microseconds.
+    pub fn frame(&self) -> Frame {
+        let mut snap = self.inner.snapshot();
+        let mut f = Frame { sample_rate: self.inner.sr, ..Default::default() };
+        {
+            let meta = self.inner.meta.lock().unwrap();
+            for i in 0..2 {
+                let m = &meta[i];
+                let s = &mut snap.decks[i];
+                let mut status = DeckStatus::from_name(m.status);
+                if status == DeckStatus::Ready && s.gen != m.gen {
+                    status = DeckStatus::Loading;
+                }
+                let live = s.gen == m.gen && s.loaded;
+                if !live {
+                    s.duration = m.track.as_ref().map(|t| t.duration()).unwrap_or(0.0);
+                    s.position = 0.0;
+                    s.playing = false;
+                    s.running = false;
+                    s.cue_point = 0.0;
+                    s.hotcues = [f64::NAN; 8];
+                    s.loop_start = f64::NAN;
+                    s.loop_end = f64::NAN;
+                    s.beat_offset = 0.0;
+                    s.bpm = 0.0;
+                    s.scratch = false;
+                }
+                f.status[i] = status;
+                f.load_gen[i] = m.gen;
+                f.load_ms[i] = m.load_ms.unwrap_or(f64::NAN);
+            }
+        }
+        f.snap = snap;
+        f
+    }
+
+    pub fn state(&self) -> State {
+        let snap = self.inner.snapshot();
+        let meta = self.inner.meta.lock().unwrap();
+        let deck = |i: usize| -> DeckState {
+            let s = &snap.decks[i];
+            let m = &meta[i];
+            let mut status = m.status;
+            if status == "ready" && s.gen != m.gen {
+                status = "loading"; // decoded, not yet swapped in by the audio thread
+            }
+            let live = s.gen == m.gen && s.loaded;
+            let bpm = if live && s.bpm > 0.0 { Some(s.bpm) } else { None };
+            let opt = |x: f64| if x.is_nan() { None } else { Some(x) };
+            DeckState {
+                path: m.path.clone(),
+                status,
+                error: m.error.clone(),
+                duration: if live { s.duration } else { m.track.as_ref().map(|t| t.duration()).unwrap_or(0.0) },
+                position: if live { s.position } else { 0.0 },
+                playing: live && s.playing,
+                bpm,
+                rate: s.rate,
+                effective_bpm: bpm.map(|b| b * s.rate),
+                keylock: s.keylock,
+                pitch_range: s.pitch_range,
+                volume: s.volume,
+                eq: EqState { low: s.eq[0], mid: s.eq[1], high: s.eq[2] },
+                filter: s.filter,
+                pfl: s.pfl,
+                cue_point: if live { s.cue_point } else { 0.0 },
+                hotcues: if live { s.hotcues.map(opt) } else { [None; 8] },
+                loop_: if live && !s.loop_start.is_nan() {
+                    Some(LoopState { start: s.loop_start, end: s.loop_end, beats: s.loop_beats })
+                } else {
+                    None
+                },
+                beat_offset: if live { s.beat_offset } else { 0.0 },
+                pitch: s.pitch,
+                synced: s.synced,
+                scratching: s.scratch,
+                load_ms: m.load_ms,
+                speed: if live { s.speed } else { 0.0 },
+                reverse: s.reverse,
+                vinyl: s.vinyl,
+                master: live && s.master,
+                key_sync: s.key_sync,
+                key: s.key,
+                key_shift: s.key_shift,
+                quantize: s.quantize,
+            }
+        };
+        let decks = [deck(0), deck(1)];
+        drop(meta);
+        let mapper = self.inner.mapper.lock().unwrap();
+        let (connected, port) = self.midi_connection();
+        let midi = MidiState {
+            connected,
+            port,
+            shift: mapper.shift,
+            vinyl: mapper.vinyl,
+            recent: mapper.log.iter().cloned().collect(),
+        };
+        drop(mapper);
+        let o = self.inner.output.info.lock().unwrap().clone();
+        State {
+            sample_rate: self.inner.sr,
+            decks,
+            crossfader: snap.crossfader,
+            master_volume: snap.master_volume,
+            headphone_volume: snap.headphone_volume,
+            cue_mix: snap.cue_mix,
+            headphone_mode: if snap.split { "split" } else { "blend" },
+            levels: Levels { master: snap.master_level, cue: snap.cue_level },
+            midi,
+            output: OutputState {
+                device: o.device,
+                buffer_frames: o.buffer_frames,
+                device_sample_rate: o.device_sample_rate,
+                resampling: o.resampling,
+                switches: o.switches,
+                last_event: o.last_event,
+                error: o.error,
+                load: snap.load,
+                load_max: snap.load_max,
+            },
+            seq: snap.seq,
+            time: snap.time,
+            master: if snap.master >= 0 { Some(snap.master as u8) } else { None },
+            xdjaz: self.inner.az.state(),
+        }
+    }
+
+    /// Exercise the output recovery paths without hardware (tests, the dev harness).
+    #[doc(hidden)]
+    pub fn output_test_event(&self, e: OutputTestEvent) {
+        self.inner.output.test_event(e)
+    }
+
+    pub fn state_json(&self) -> String {
+        serde_json::to_string(&self.state()).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
+    }
+
+    fn midi_connection(&self) -> (bool, Option<String>) {
+        #[cfg(all(feature = "midi", not(target_os = "android")))]
+        {
+            let m = self.inner.midi.lock().unwrap();
+            if m.connected() {
+                return (true, m.port.clone());
+            }
+        }
+        if self.inner.external_midi.load(Ordering::SeqCst) {
+            return (true, Some("external".into()));
+        }
+        (false, None)
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        #[cfg(all(feature = "midi", not(target_os = "android")))]
+        {
+            let conns = self.inner.midi.lock().unwrap().shutdown();
+            drop(conns);
+        }
+        self.inner.stop.store(true, Ordering::SeqCst);
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
+fn housekeeping(inner: Arc<Inner>) {
+    let mut last_scan = Instant::now() - Duration::from_secs(10);
+    while !inner.stop.load(Ordering::SeqCst) {
+        inner.core.lock().unwrap().collect_garbage();
+        #[cfg(all(feature = "midi", not(target_os = "android")))]
+        {
+            if last_scan.elapsed() >= Duration::from_secs(1) {
+                last_scan = Instant::now();
+                let weak = Arc::downgrade(&inner);
+                let (dropped, connected_now) = {
+                    let mut m = inner.midi.lock().unwrap();
+                    let dropped = m.check_alive();
+                    let connected_now = if !m.connected() && m.auto() { m.try_connect(weak).is_ok() } else { false };
+                    (dropped, connected_now)
+                };
+                drop(dropped); // close vanished connections outside the lock
+                if connected_now {
+                    inner.mapper.lock().unwrap().reset_connection();
+                    inner.force_leds.store(true, Ordering::SeqCst);
+                }
+            }
+            let has_out = inner.midi.lock().unwrap().has_output();
+            if has_out {
+                let bytes = inner.led_updates();
+                if !bytes.is_empty() {
+                    inner.midi.lock().unwrap().send(&bytes);
+                }
+            }
+        }
+        #[cfg(not(all(feature = "midi", not(target_os = "android"))))]
+        {
+            let _ = &mut last_scan;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}

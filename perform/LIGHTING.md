@@ -1,0 +1,335 @@
+# Summit Lighting — design
+
+Decided 2026-12-17 with the user. Lighting is a **subsystem of Summit's Mac app** (not Android/JM21): music and lights
+in one app, SoundSwitch no longer needed. Background research: `SOUNDSWITCH.md`.
+
+## What the user wants
+
+- Click (or right-click) **any** track → "Generate light show" → a scripted show is generated **in seconds** and can
+  play immediately. Everything the user had in SoundSwitch was auto-scripted, so Summit's own auto-scripter replaces it.
+- Tracks without a generated show still get lights: Summit's own **autoloops** that follow the beat.
+- **Zero cost when off:** with Lighting disabled, no thread, no timer, no analysis, no device I/O, no memory beyond
+  the code. Turning it on starts it; turning it off tears it all down.
+- Venue: the user's SoundSwitch **MAIN** venue (10 wedges + 5 bars). Hardware: **SoundSwitch Control One** (USB).
+  Personal use only; SoundSwitch format stays at 2.10.3.
+- **Mac only.** Nothing lighting-related builds into Android (`perform_jni` must not link it).
+
+## Shape
+
+```
+perform/lighting  (Rust crate `perform_lighting`, macOS only; linked into perform/ffi behind a cargo feature)
+ ├─ venue      Venue / Fixture / Channel model; import of SoundSwitch venues (SoundSwitchVenues.bin → MAIN)
+ ├─ analysis   per-track lighting analysis from decoded PCM: beats/downbeats (uses the engine's grid), phrases
+ │             and sections (intro/build/drop/break/outro), energy per band, onsets; target < 2 s per 6-min track
+ ├─ show       Show = timeline of cues per fixture group (time-based, ms) + metadata; generator from analysis
+ │             (deterministic, seeded; style presets); autoloop generator (beat-relative, endless)
+ ├─ import     optional: SoundSwitch .ssfile → Show (decoder from SOUNDSWITCH.md research)
+ ├─ render     44 Hz render thread: both decks' shows at their deck positions/rates, mixed by deck volume ×
+ │             crossfader (or "follow master deck"), blackout/master dimmer, → DMX universes (512 ch each)
+ └─ output     Art-Net (UDP, LightViz for testing), Enttec DMX USB Pro (serial), SoundSwitch Control One (if usable)
+```
+
+- The engine already decodes each loaded track to PCM and knows BPM/beat offset → analysis runs on that buffer
+  on a worker thread when the user asks (or automatically on load when "auto-generate" is on).
+- Shows are stored per track under `~/summit/data/lighting/shows/<track_id>.json` (small, versioned schema), so a
+  show generated once loads instantly next time; regenerate with a different style any time.
+- The render thread never touches the audio thread: it reads the engine's lock-free deck frame (position, rate,
+  playing, loop, volume, crossfader) like the UI does.
+
+## C ABI (in perform/ffi, feature `lighting`)
+
+`pe_light_enable(h, venue_json|path)` / `pe_light_disable(h)` (frees everything), `pe_light_generate(h, track_path,
+bpm, beat_offset, style, &job)` + `pe_light_job_progress`, `pe_light_load_show(h, deck, show_json)`,
+`pe_light_set_output(h, kind, target)`, `pe_light_frame(h, *LightFrame)` (status, fps, per-fixture current colour
+and intensity for the UI preview), `pe_light_command(h, json)` (blackout, master dimmer, style, follow mode).
+Exact signatures: see "Lighting engine (as built)" below.
+
+## Mac UI (Sources/Summit/Lighting/ + small hooks)
+
+- Sidebar entry **Lighting** (only shown on Mac — it's the only build): on/off switch (off = zero cost), venue view
+  with a live 2D preview of the fixtures, output picker (Control One / Enttec / Art-Net / none) with status,
+  blackout + master dimmer, style presets, the generated show's timeline with detected sections (the "why" view).
+- Track context menu: **Generate light show** / **Regenerate…** (style) / **Remove light show**; progress inline;
+  a small lights badge on tracks that have a show (Library, Perform browser).
+- Perform: deck headers show the show state (generated / autoloop / none); a compact live preview strip.
+
+## Safety
+
+- Never send DMX to real fixtures in automated tests; Art-Net to localhost/LightViz only. Real output only when
+  the user turns Lighting on and picks a real output in the UI.
+- SoundSwitch files are read-only. The music library is read-only.
+
+## Show schema v1 (as built, `perform/lighting/src/show.rs`)
+
+Stored as `~/summit/data/lighting/shows/<track_id>.json` (`Show::save` / `Show::load`, atomic write).
+Generators produce it; the renderer plays it. Fields are only ever added (with serde defaults); `version` ≤
+`SHOW_VERSION` (1) is accepted.
+
+```jsonc
+{
+  "version": 1,
+  "meta": {
+    "track_id": "0524ab2ce9404baa", "track_path": "/…/Good Time.mp3", "title": "Good Time",
+    "duration_ms": 207000, "bpm": 126.0,          // track's native BPM (rate 1.0); 0 = unknown → 120 assumed
+    "beat_offset_ms": 312.0,                      // track time of beat 0 (a downbeat)
+    "beats_per_bar": 4, "style": "club",
+    "generator": "summit-autoscript", "generator_version": "1.0", "seed": 7, "created": 1797500000,
+    "venue": "MAIN", "notes": ["…"]
+  },
+  "timebase": "beats",            // "ms" | "beats": unit of every cue/section time and fade in this show
+  "loop_beats": 16,               // optional: endless pattern (autoloop), time wraps modulo this
+  "sections": [ { "start": 0, "end": 64, "kind": "intro", "label": "Intro", "energy": 0.3,
+                  "why": "kick absent, pads only → slow blue wash" } ],
+  "tracks": [                      // one per fixture group, layered in order (later wins, LTP)
+    { "group": "wedges",          // venue group name | "all" | "fixture:<id>"
+      "cues": [ {
+        "start": 64, "end": 96,
+        "color": {"r":255,"g":40,"b":0, "w":0,"a":0,"uv":0},   // w/a/uv optional
+        "color_to": {"r":0,"g":0,"b":255},                    // optional: linear fade across the cue
+        "intensity": 1.0, "intensity_to": 0.2,                // optional ramp
+        "fade_in": 0.5, "fade_out": 1,                         // intensity envelope, timebase units
+        "strobe": {"every_beats": 0.25, "duty": 0.5},         // or {"hz": 10}
+        "effect": {"type": "chase", "colors": [{…},{…}], "step_beats": 1, "spread": 1,
+                   "direction": "forward|backward|ping_pong|random", "fade": 0.2}
+      } ] } ]
+}
+```
+
+- Effects (`effect.type`), periods always in beats of the track grid, fixture order = group order:
+  `chase` (colours step per `step_beats`, fixture i offset `spread·i` steps, `fade` 0 hard..1 crossfade),
+  `run` (one fixture lit per step, `tail`, `floor`), `pulse` (`every_beats`, `decay`, `min`, `spread`),
+  `rainbow` (`cycle_beats`, `spread`), `alternate` (`colors[0..2]`, `every_beats`), `sparkle` (`every_beats`, `density`).
+- `section.kind`: intro, verse, chorus, build, drop, break, bridge, outro, other.
+- Generator entry point: `perform_lighting::generate::generate(&Analysis, style: &str) -> Show` and
+  `perform_lighting::analysis::analyze(&AnalysisRequest, progress, cancel) -> Result<Analysis, String>`. Both files are
+  placeholders owned by the auto-scripter agent, which replaces them wholesale (keep the names and signatures; add
+  fields freely). `generate::STYLES` lists the style presets for the UI.
+- Group names a generator should use for MAIN: `all`, `wedges` (10 Rockwedges, stage order), `bars` (5 LED bars).
+
+## Lighting engine (as built, 2026-12-17)
+
+### Crate layout (`perform/lighting`, `perform_lighting`)
+
+| File | What |
+|---|---|
+| `show.rs` | Show schema v1 (above) + evaluation: `CompiledShow` (times → ms, sorted cues, binary search), `eval_cue` (colour/intensity ramps, fades, software strobe, effects) |
+| `venue.rs` | Venue / Fixture / Channel / Group model, JSON in `~/summit/data/lighting/venues/<name>.json`, `resolve_group`, patch `check()` |
+| `soundswitch/` | read-only importers: `container.rs` (AA AA 09 55 v3, Qt strings), `venues.rs` (SoundSwitchVenues.bin → Venue), `ssfile.rs` (.ssfile → Show; TrackMap GUID ↔ path), `mod.rs` (active project from SoundSwitch's prefs) |
+| `autoloop.rs` | Summit's own autoloops `dynamic`, `upbeat`, `smooth`, `random`: beat-relative shows with `loop_beats` |
+| `render.rs` | `Renderer`: per deck show/autoloop at the (extrapolated) position, mix, master/blackout, DMX layout |
+| `output/` | `DmxOutput` trait; `artnet.rs` (ArtDMX over UDP), `enttec.rs` (USB Pro framing over a `SerialIo`, raw termios on macOS), `control_one.rs` (SoundSwitch Control One / Micro DMX over USB, nusb) |
+| `system.rs` | `LightingSystem` (44 Hz thread, start/drop), `DeckSource` trait, `Status` |
+| `jobs.rs` | generate jobs (analyse → generate → save) on worker threads, progress, cancel |
+| `analysis.rs`, `generate.rs` | auto-scripter (other agent) |
+| `research/` | the SoundSwitch research decoders (Python/Node) + README |
+| `examples/` | `ss_venue` (print/save a venue), `lightviz_run` (Art-Net demo), `cpu` (on/off CPU) |
+
+### Venue schema v1 (`venues/<name>.json`)
+
+```jsonc
+{ "version": 1, "name": "MAIN", "source": "SoundSwitch: …/SoundSwitchVenues.bin",
+  "fixtures": [ { "id": 1246, "name": "Rockwedge LED 54W RGBWA+UV - 1", "kind": "wedge|bar|par|mover|effect|other",
+      "profile": "Rockwedge LED 54W RGBWA+UV", "maker": "Rockville", "mode": "Mode 2",
+      "universe": 1, "address": 1,                 // 0-based universe (Art-Net; SoundSwitch "Universe One" = 0), 1-based address
+      "channels": [ { "offset": 0, "kind": "intensity", "name": "Intensity", "default": 0 }, … ],
+      "cells": 1, "position": [-4.5, 0, 2], "beam_angle": 30 } ],   // metres, x right, y up, z to audience
+  "groups": [ { "name": "wedges", "fixtures": [1246, …] }, { "name": "bars", "fixtures": [1404, 1403, 1400, 1401, 1402] } ],
+  "notes": ["…import assumptions…"] }
+```
+
+Channel kinds: intensity, red, green, blue, white, amber, uv, strobe, function, function_speed, pan, pan_fine, tilt,
+tilt_fine, gobo, color_wheel, other. DMX mapping: fixtures with an intensity channel get colour at full and the
+dimmer carries intensity; fixtures without one get colour × intensity. Strobe/function/movement channels rest at
+`default` (strobes are done in software by gating intensity).
+
+**MAIN as imported** (matches SOUNDSWITCH.md): 10 Rockwedges, ids 1246–1255, universe 1 @ 1, 11 … 91, Mode 2 = 10 ch
+(Intensity, R, G, B, **White, Amber**, UV, Strobe, Function, Function Speed; the profile lists Amber before White but
+the offsets say W = 4, A = 5); 5 bars, ids 1400–1404, universe 0 @ 268, 260, 207, 154, 101. **Correction to the
+research:** SoundSwitch's bar profile ("224LED RGB 3IN1 Indoor Bar", OPPSK) has one 8-ch mode (Intensity, R, G, B,
+Built In Effects, LED Segment, Static Color, Strobe), not 53 ch. That fits the patch (260 + 8 = 268, no overlap) and
+LightViz's scene4 (`oppskbar_8ch`). The odd address 268 is real (bar "Center"). The Control One drives two universes
+("Universe One & Two" in SoundSwitch's log).
+
+SoundSwitchVenues.bin decode (`soundswitch/venues.rs` header has the byte layout): venue name → profiles (name,
+maker, GUID, modes = channel records with type id + offset, then "Cell n", "SSON", mode name) → patch records
+("Fixture N"; GUID at +0xBA, flag, universe, address, mode id) → instances (id, name). Still inferred: instance ↔
+patch link (by order within a profile, consistent in MAIN and home), and mode choice when a profile has several
+(largest mode that fits the address spacing; the patch's mode id isn't linked to a mode yet).
+
+### Renderer
+
+- 44 Hz thread (`summit-lighting`), absolute deadlines (no drift, no burst after a stall). Each frame: read the
+  engine's `Frame` (same path as `pe_frame`; the audio thread is never touched), extrapolate each playing deck's
+  position from the snapshot's host time (`pos + dt × rate`, wrapped inside an active loop), evaluate.
+- Per deck: the show bound to the deck's load generation (loading another track drops it), else the selected
+  autoloop locked to the deck's grid (bpm, beat_offset; 120 BPM if unknown), else dark.
+- Mix: weight = volume² × crossfader curve (engine curve: full to the centre, cosine over the far half). Intensity =
+  min(1, Σ wᵢ·Iᵢ); colour = Σ wᵢ·Iᵢ·cᵢ / Σ wᵢ·Iᵢ (a dark deck doesn't wash the colour). Paused decks only show when
+  nothing plays (static preview at the playhead). `follow_master`: only the heavier deck (0.1 hysteresis).
+- Master dimmer, blackout → DMX universes (only the venue's universes) → output. Off: a blackout frame, then the
+  output is closed.
+
+### C ABI (perform/ffi feature `lighting`, default on; header `perform_engine.h`, lighting section)
+
+`pe_light_enable(h, venue)` (NULL = MAIN; name | path | JSON; imports from SoundSwitch on first use) /
+`pe_light_disable` / `pe_light_enabled`; shows: `pe_light_load_show(h, deck, json|NULL)`,
+`pe_light_load_track(h, deck, track_id)` (1 loaded / 0 none → autoloop), `pe_light_has_show(id)`,
+`pe_light_show_json(id)`, `pe_light_remove_show(id)`, `pe_light_import_soundswitch_show(h, id, path, bpm)`;
+generation: `pe_light_generate(h, track_id, path, bpm, beat_offset_s, duration_s, style, &job)` (works while off),
+`pe_light_job(h, job, PELightJob*)`, `pe_light_job_json`, `pe_light_job_cancel`; output:
+`pe_light_set_output(h, kind, target, universe)` (0 none, 1 Art-Net "host[:port]", 2 Enttec "/dev/cu.…" + universe,
+3 Control One / Micro DMX, target = serial or NULL), `pe_light_serial_ports_json()`, `pe_light_usb_devices_json()`
+(read-only enumeration); `pe_light_command(h, json)` (`blackout`, `master`,
+`follow_master`, `autoloop`; accepted while off); state: `pe_light_frame(h, PELightFrame*)` (72 B: enabled,
+running, fps, render µs, master, blackout, per-deck light source / weight / position, jobs running),
+`pe_light_fixtures(h, PELightFixture*, cap)` (24 B each: id, r g b w a uv, intensity, pan, tilt — the visualizer's
+per-frame input, venue order; positions/beam angles from `pe_light_venue_json`), `pe_light_dmx(h, universe, out512)`,
+`pe_light_venue_json`, `pe_light_status_json`, `pe_light_venues_json()`, `pe_light_import_venue(name)`.
+
+Swift: `engine.lighting` (`mac/Sources/PerformEngine/Lighting.swift`): `enable(venue:)`, `disable()`, `isEnabled`,
+`loadShow(deck:json:)`, `loadSavedShow(deck:trackId:) -> Bool`, `Lighting.hasShow/showJSON/removeShow(trackId:)`,
+`importSoundSwitchShow`, `generate(...) -> job`, `job(_:)`, `jobDetails(_:)`, `cancel(job:)`,
+`generateAndWait(... progress:) async -> path`, `setOutput(.none | .artNet(target:) | .enttec(port:universe:) |
+.controlOne(serial:))`, `Lighting.serialPorts()`, `Lighting.usbDevices()`, `setBlackout/setMaster/setFollowMaster/setAutoloop`, `frame() -> Frame`,
+`fixtures(into: &[LightFixture]) -> Int`, `dmx(universe:)`, `venue() -> Venue`, `status() -> Status`,
+`Lighting.venues()`, `Lighting.importVenue(_:)`.
+
+Android: `perform_jni` doesn't depend on `perform_ffi` or `perform_lighting` (checked with `cargo tree`);
+`cargo check --target aarch64-linux-android -p perform_jni --no-default-features` passes.
+
+### Measured
+
+- CPU (`cargo run --release -p perform_lighting --example cpu`, M-series, process CPU via getrusage): off 0.000 %
+  of a core (no thread exists); on, two decks on autoloop, no output 0.06 %; with Art-Net (2 universes) 0.18 %;
+  render + send 16.5 µs per frame at 44.2 fps; after disable back to 0.000 %. Disable returns in < 100 ms (tested).
+- LightViz (`examples/lightviz_run`, "Good Time" imported from its .ssfile for MAIN, fake playhead play 60 s → seek
+  120 s → rate 1.06): 885 frames sent in 20 s (44.2 Hz); the bridge forwarded 1324 frames, **1324/1324
+  byte-identical** to a sent frame (465 of 470 distinct frames seen); intensity drops to 0 at ~122 s as the script says.
+  No screen capture (evidence = the DMX bytes LightViz received).
+
+### Left to do
+
+- SoundSwitch import: strobe, position/movement, gobo/effect/attribute-cue clips (TODOs in `ssfile.rs`); per-cell
+  channels for multi-cell profiles; linking the patch mode id to a mode; verifying the instance ↔ patch order and
+  native render against SoundSwitch's own Art-Net output (needs SoundSwitch's GUI once).
+- Hardware strobe channels (rate maps per profile) and movement (pan/tilt presets) in the show schema.
+- Control One: the supervised first live test (see below).
+- Persisting the chosen output / settings across launches (UI side).
+
+### SoundSwitch Control One output (`output/control_one.rs`, protocol from CONTROL_ONE.md)
+
+- Devices: `15E4:0054` Control One (2 universes), `15E4:0053` / `005A` Micro DMX (1 universe). Discovery
+  (`discover()`, `pe_light_usb_devices_json`, `Lighting.usbDevices()`) only enumerates; it opens nothing.
+- Open (on the driver's own thread): set configuration 1 (errors ignored), claim interface 0, bulk OUT EP 0x01; send
+  the control packet `73 54 52 74 02 00 08 00 | 00 00 01 00 | 01 00 01 00` (jack 0 and 1 → mode 1; Micro DMX: mode 1 +
+  LED brightness FFFF). Then every 25 ms (40 Hz) one 522-byte frame per universe, `73 54 52 74 01 00 02 02 UU 00` +
+  512 slots, 100 ms write timeout. Venue universe 0 → UU 0 (DMX 1), 1 → UU 1 (DMX 2): **unverified**, as are the jack
+  mode values.
+- The render thread only copies universes into a slot, so a stuck USB write can't stall rendering.
+- Errors: claim busy → "…in use by another app: quit SoundSwitch…"; unplug / stall / timeout → interface released,
+  message for the UI, rescan every second (hot-plug reconnect; the control packet is re-sent). Errors show as the
+  output error (`pe_light_status_json` `output_error`, `PELightFrame.output_ok`).
+- Off / output change: a blackout frame on both universes, then the interface is released and the thread joined.
+- **Real device only via an explicit `pe_light_set_output(h, PE_LIGHT_OUTPUT_CONTROL_ONE, serial|NULL, 0)`**
+  (Swift `setOutput(.controlOne(serial:))`). Tests use a mock transport (`tests/control_one.rs`: packet formats,
+  open/init/stream at 40 Hz, busy → SoundSwitch message → retry, unplug → release → reconnect, blackout + release on
+  drop, Micro DMX, errors surfacing in `LightingSystem` status).
+- `cargo run -p perform_lighting --example control_one -- --dry-run` prints the exact transfers of the planned
+  first test (control packet, all-zero frames, then MAIN wedge 1 at dimmer 25 / red 255, then blackout), produced by
+  the real driver code against a printing transport. `--list` = read-only enumeration.
+- Supervised first test, when the user OKs it: quit SoundSwitch, plug the unit in, select the Mac's USB port on it,
+  DMX OUTPUT MODE = USB (or MIXED) for both outputs; enable lighting with output Control One; check the wedge on
+  DMX 2 lights red at 10 % and the bars on DMX 1 stay dark (confirms the universe byte mapping).
+
+## Auto-scripter (as built, 2026-12-18): `analysis.rs`, `generate.rs`
+
+Any track gets a scripted show in well under a second: decode (symphonia, read-only) + analysis ≈ 0.2–0.7 s for a
+4–9 minute track on one core of the M4 Pro, generation < 1 ms. Deterministic: same audio + parameters + seed = same show.
+
+### Analysis (`analysis::analyze(&AnalysisRequest, progress, cancel)`, or `analyse_pcm(pcm, sr, bpm, offset_s)`)
+
+One pass: mono, decimated to ~22 kHz → 2048-pt STFT (hop 512) for band energies (low 30–150 Hz, mid 150–2500,
+high 2.5–11 kHz), 24 log bands ("MFCC-lite"), chroma, spectral flux; plus a 5.8 ms time-domain onset envelope
+(loudness-weighted log-energy rise, low band ×2) for the beat grid. Then everything runs per beat:
+
+| Output (`Analysis`) | How |
+|---|---|
+| `bpm` (refined), `bpm_input` | Whole-track comb search ±0.6 % around the given BPM, coarse → fine, then a round BPM (integer / .5) if it fits as well. **Summit's stored BPMs are often 0.1–0.5 % off** (127.6 for 128, 141.6 for 142, 125.3 for 125): over a track that drifts 1–2 beats. Refined BPM matches rekordbox's on 56/60 and 57/60 tracks (the rest: live, variable-tempo recordings). No BPM → estimated (autocorrelation + the same search). |
+| `beats`, `beat_offset_ms` | Constant grid. The caller's phase (the engine's) is kept only when the tempo needed no correction and it scores ≥ 85 % of the best phase; otherwise a whole-beat search. `beat_offset_ms` is the **first downbeat** (= Show `beat_offset_ms`, beat 0). |
+| `downbeat_phase`, `bars` | Phase of 4 voted by bass onsets, harmonic (chroma) change and novelty on the beat, plus a small prior that the beat where the music starts is a downbeat. |
+| `phrase_phase`, `phrases` | 8-bar grid phase from bar-level novelty, prior on the music-start bar (DJ edits start on a phrase). |
+| `sections` (`Segment`: kind, start/end s, beats, bars, energy, low, high, trend, `reason`, `cuts`) | Foote checkerboard novelty (4- and 8-bar kernels) on a beat self-similarity matrix of chroma + timbre + band energy, plus an energy-step novelty → boundaries on bar starts weighted toward the phrase grid (8-bar 1, 4-bar 0.6, 2-bar 0.2, odd 0.1), min 4 bars apart, long stretches split every 16 bars. Labels (show `SectionKind`): **drop** = this track's top energy tier with full bass (tier relative to the track's own spread, ≤ 45 % of the track), **build** = ≤ 16 bars leading into a drop / energy jump, rising or bass-less, **break** = bass out after a drop, **intro** / **outro** by position, else **verse** (groove). Consecutive same-kind sections are merged (`cuts` keep the inner phrase edges). `reason` says why. |
+| `curves` (per beat: `low`, `mid`, `high`, `loudness` 0..1 within the track, `loudness_db`, `novelty`) | for intensity-follows-energy and the UI |
+| `kicks`, `onsets` (s) | low-band / broadband flux peaks, adaptive threshold |
+| `risers` (start, end, rise_db), `impacts` (s) | high-band rise ≥ 4 dB over 4–8 bars into a boundary (r > 0.7); big broadband / bass-return jumps (top 3 % onsets with +3 dB, or ≥ +4 dB / bass +8 dB at a boundary) |
+
+Measured (release, one core): synthetic 6 min 155 ms; 60 library tracks (mean 4 min): decode median 154 ms /
+max 420 ms, analysis median 130 ms / max 318 ms (≤ 0.4 s per 6 minutes); "Feel (Extended)" 7.5 min mp3: 300 + 176 ms.
+
+### Generator (`generate::generate(&Analysis, style_or_params_json)`, `generate_with(&Analysis, &GenParams)`)
+
+`generate`'s second argument is a style name **or** a `GenParams` JSON object (missing fields take that style's
+preset), so the UI's parameter sheet goes through the existing `pe_light_generate(…, style, …)` unchanged. Shows use
+`timebase: "beats"`; groups `wedges` (primary), `bars` (secondary), `all` (accent overlay, last = wins).
+
+`GenParams` (all 0..1 unless noted; presets `STYLES` = club, chill, party, big_room):
+
+| field | meaning | club | chill | party | big_room |
+|---|---|---|---|---|---|
+| `seed` | variation; "Regenerate" bumps it | 1 | 1 | 1 | 1 |
+| `intensity` | overall level | 0.85 | 0.6 | 0.95 | 1.0 |
+| `palette` | auto / warm / cool / neon / pastel / rainbow / mono (`custom_colors[0]`) / custom (`custom_colors`) | auto→club | auto→pastel | auto→rainbow | auto→neon |
+| `colour_variety` | 0 one palette per track, 0.5 per section (+ sister palette every other phrase), 1 per phrase | 0.5 | 0.35 | 0.85 | 0.5 |
+| `strobe` | 0 never; ≥ .25 build-end strobe; > 0 drop hit; ≥ .6 impact hits; > .75 faster / longer | 0.5 | 0 | 0.6 | 0.9 |
+| `movement` | 0 washes only … 1 runs / sparkle / 4-bar drop phrases | 0.6 | 0.3 | 0.85 | 0.75 |
+| `chase_speed` | step multiplier (0.25–4, quantised to musical steps) | 1 | 0.5 | 1 | 1 |
+| `blackout_before_drop` | 1 beat of black before each drop (2 for big_room) | yes | no | yes | yes |
+| `dark_intro` | quiet intros stay dark until their last phrase | yes | no | yes | yes |
+| `primary_group`, `secondary_group` | venue groups | wedges, bars | | | |
+
+Rules (each section's `why` lists the reason, the looks and the palette; `meta.notes` the tempo correction etc.):
+- Sections are cut into phrase chunks on bar lines (8 bars; 4 in drops at movement > 0.8; merged-section cuts kept).
+  Each chunk gets a look: wash (colour fade), beat chase, alternate, running light with tail, staggered pulse wave,
+  sparkle on 8ths, rainbow. Drops/verses draw from a seeded, movement-weighted pool (no immediate repeats).
+- **Intensity follows energy**: chunk level = role base × (0.55 + 0.45 × chunk loudness) × `intensity`. Bases calibrated
+  on what SoundSwitch did per section kind on the user's scripts: intro 0.25/0.1 (wedges/bars; dark first phrases),
+  verse 0.65 alternating 0.45, build ramp 0.35 → 0.95 with chase 1 → ½ → ¼ beat, drop 1.0 with bars 0.6 / 0.15 on
+  alternate phrases, break 0.25 / bars 0.45 (bars carry breakdowns, slow fade-in), outro 0.45 fading to 0.
+- Phrase-end **fill**: last bar of each full 8-bar phrase in drops/verses = fast run in the accent colour, bars out.
+- Accents on `all`: hold/black before drops, white strobe hit on the drop downbeat, accelerating white strobe over
+  the last 1–2 bars of a build, white decaying hits on impacts (strobe ≥ 0.6). Strobe ≤ 8 Hz (¼ beat at 128).
+- Palettes: 3 colours [main, contrast, accent] per palette; per section kind (drops share an order so drop 2 echoes
+  drop 1 in the next palette), sister palette on alternate phrases.
+- Silent stretches (energy ≈ 0, after the music ends) are dark.
+
+### Autoloops (`generate::autoloop(&GenParams, level, variant)`, `autoloop_bank(&GenParams, per_level)`, `autoloop_level`)
+
+Endless 8-bar (`loop_beats` 32) beat-relative shows with `meta.bpm = 0` (the renderer locks them to the deck's grid,
+as it already does for autoloops), two contrasting 4-bar halves. `level` < .34 low (washes), < .67 mid (chases,
+pulses), else high (fast chases, runs, sparkle). Energy-aware: `autoloop_level(live_level, previous_band)` maps the
+deck's smoothed level to a band with hysteresis (up .30/.62, down .22/.52); without live levels use mid (beat-only).
+`sample_rig(&CompiledShow, &GenParams, n_primary, n_secondary, t_ms)` renders a show for tests / thumbnails.
+
+### Evaluation against the user's SoundSwitch auto-scripts (`research/autoscript_eval/`)
+
+120 SoundSwitch-scripted tracks (active project, MAIN fixtures decoded from the .ssfile) with a rekordbox grid from
+`~/Documents/rekordbox.xml` (read-only export): 60 tuned on, 60 held out. SoundSwitch "look changes" = bars where the
+MAIN rig's look over the next 2 bars differs from the previous 2 (wedge/bar level ±0.3, palette Jaccard < 0.5, or
+pulsing on/off), at the sharpest bar of each run.
+
+| metric | tuning set | holdout |
+|---|---|---|
+| tempo within 0.07 % of rekordbox | 56/60 | 57/60 |
+| beat phase within 70 ms of rekordbox (mp3s sit 20–55 ms early: decoder-delay convention, same in the engine) | 84–92 % | 88 % |
+| downbeat right (tracks with constant rekordbox tempo) | 84–92 % | 71 % |
+| SoundSwitch changes on our 4-bar grid ±1 beat (oracle: best single 4-bar phase per track = 67 %) | 52 % | 50 % |
+| our section boundaries matching a SoundSwitch change ±1 beat / ±1 bar | 39 % / 57 % | 30 % / 49 % |
+| SoundSwitch changes matched by a section boundary ±1 beat / ±1 bar (SS changes every ~4 bars inside sections too) | 18 % / 27 % | 15 % / 24 % |
+| rendered show: SS changes matched by a show change, same bar / ±1 bar | 18 % / 44 % | 18 % / 42 % |
+| rendered show: our changes matching an SS change, same bar / ±1 bar (without the phrase-end fills: 45 % / 68 %) | 28 % / 65 % | 25 % / 59 % |
+
+Show dynamics (median per track, club preset, tuning set): SoundSwitch vs Summit: dark bars 19 % vs 3 %, palette
+changes 0.67 vs 1.6 /min, distinct colours 6 vs 11, mean wedge intensity 0.50 vs 0.39, wedge intensity s.d. across
+bars 0.43 vs 0.24, beat-pulsing bars 13 % vs 7 %, look changes 4.2 vs 2.8 /min. Deliberate differences: more colour
+(SoundSwitch users' top complaint is "the same 2–3 colours"), fewer black bars (SoundSwitch blacks out 56 % of intro
+bars and ~20 % of drop bars).

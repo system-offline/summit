@@ -1,0 +1,257 @@
+# Summit: Perform — design
+
+Two-deck DJ mixing inside Summit, on the Mac and on the FiiO JM21, driven by a Hercules DJControl MIX.
+Headphones only for now: one stereo output, with the master and the cue mixed into it.
+
+## Shape
+
+One real-time engine, written in Rust, shared by both apps. Everything else in Summit stays as it is.
+
+```
+            ┌────────────────────── perform-engine (Rust) ──────────────────────┐
+ MIDI bytes │ control: DJControl MIX map → Command                               │
+ ─────────► │ decks ×2: decode (symphonia) → time-stretch (keylock) → EQ/filter  │
+            │ mixer: master bus + cue bus → headphone blend / split → output     │──► audio out (cpal:
+            │ analysis: waveform summary, beat-grid phase (BPM comes from Summit) │     CoreAudio / AAudio)
+            └───────────────▲───────────────────────────────▲────────────────────┘
+                            │ PyO3 module                    │ JNI (cdylib, aarch64-linux-android)
+               Summit server (Python, Mac)         Summit Android app (Kotlin)
+               + Perform page in the web UI         + Perform screen in Compose
+               + MIDI via CoreMIDI (in Rust)        + MIDI via android.media.midi (BLE), raw bytes → engine
+```
+
+- The controller → audio path never crosses Python or Kotlin on its way to the sound card: MIDI bytes go straight into the
+  engine, which owns its own audio thread. The UI only reads state (positions, waveforms, levels) and sends the same
+  commands the controller does.
+- The library comes from Summit: tracks, BPM, Camelot key, tags, playlists. Search by tag/vibe is the Perform browser.
+- Not a full Rust rewrite of Summit: the analysis pipeline (CLAP, Discogs-EffNet, UMAP, HDBSCAN) is Python-native and
+  runs offline, so a port buys no speed you'd feel and stalls Perform by months. Revisit only for a measured bottleneck.
+
+## Audio
+
+- Engine renders internally as two separate stereo buses, **master** and **cue**, mixed only at the output stage, so a
+  second physical output (speakers) later is a routing change, not a rewrite.
+- Headphone modes (Shift + PFL on the controller, and a button in the UI):
+  - **Blend**: headphone = (1−m)·cue + m·master, m from the cue-mix control.
+  - **Split**: left = mono cue, right = mono master.
+- Formats in the library: mp3 (2049), m4a AAC/ALAC (1349), aiff/aif (536), wav (145). symphonia covers all of them.
+- Keylock: Signalsmith Stretch (MIT). Pitch fader range ±8% default, ±16/±50 selectable.
+- Read-only: the engine opens library files for reading only (Summit CLAUDE.md rule). Any caches go under `data/`.
+
+## Controller: Hercules DJControl MIX
+
+Source: Mixxx's mapping (`Hercules DJControl MIX.midi.xml`, `Hercules-DJControl-MIX-scripts.js`), message numbers only.
+Mixxx documents USB; BLE messages are assumed identical and must be checked on the device.
+
+| Control | Status | Note / CC | Encoding |
+|---|---|---|---|
+| Shift | 0x90 | note 0x03 | held when ≥ 0x40 |
+| Vinyl (scratch mode) | 0x91 | note 0x03 | toggle |
+| Play / Cue / Sync / PFL — deck A | 0x91 | notes 0x07 / 0x06 / 0x05 / 0x0C | button; shifted on 0x94 |
+| Play / Cue / Sync / PFL — deck B | 0x92 | notes 0x07 / 0x06 / 0x05 / 0x0C | button; shifted on 0x95 |
+| Jog touch A / B | 0x91 / 0x92 | note 0x08 | button |
+| Jog top (scratch) A / B | 0xB1 / 0xB2 | CC 0x0A | relative: 0x01 cw, 0x7F ccw; shifted (seek) on 0xB4 / 0xB5 |
+| Jog edge (nudge) A / B | 0xB1 / 0xB2 | CC 0x09 | relative |
+| Pitch fader A / B | 0xB1 / 0xB2 | CC 0x08 MSB + CC 0x28 LSB | 14-bit; soft takeover |
+| Volume A / B | 0xB1 / 0xB2 | CC 0x00 | 7-bit |
+| EQ low A / B | 0xB1 / 0xB2 | CC 0x02 | 7-bit |
+| Filter A / B | 0xB1 / 0xB2 | CC 0x01 | 7-bit |
+| Crossfader | 0xB0 | CC 0x00 | 7-bit |
+| Master volume / headphone volume | 0xB0 | CC 0x03 / CC 0x04 | 7-bit |
+| Pads A / B | 0x96 / 0x97 | hot cue 0x00–03 (shift clear 0x08–0B), loop 0x30–33, FX 0x20–23, sampler 0x10–13 | button |
+
+- LEDs: same status/note as the button, 0x7F on, 0x00 off (hot-cue pads reportedly 0x7E; unverified).
+- On connect send `B0 7F 7F` (controller reports all knob and fader positions); on exit `B0 7F 00` (LEDs off).
+- To check on the device: BLE message parity, pad-mode buttons (not in Mixxx's map), the Filter/Bass toggle.
+- Mac over Bluetooth: pair once in Audio MIDI Setup › MIDI Studio › Bluetooth Configuration. USB needs nothing.
+
+## Build order
+
+1. Engine crate + a test harness: load two files, play, pitch with keylock, crossfade, cue blend/split; unit tests on
+   the mixer maths and the MIDI map; render-to-WAV tests so audio is checked without speakers.
+2. Mac: PyO3 module in the Summit server, a Perform page (two decks, waveforms, browser from Summit), controller over
+   CoreMIDI. Screenshots at desktop and phone width per CLAUDE.md.
+3. Android: NDK build of the engine, JNI, Perform screen in Compose, BLE MIDI. Install on the JM21 with the existing
+   updater.
+4. Beat-grid phase and sync, hot cues saved in Summit's database (not rekordbox's), waveform colouring.
+
+## Interface contract (all three sides build against this)
+
+Cargo workspace at `perform/`:
+
+- `perform/engine` — crate `perform_engine`. `Engine::new(OutputConfig)` opens the default output with cpal and owns the
+  audio thread. `load(deck, path, bpm: Option<f64>)` decodes on a worker thread (state shows `loading`).
+  `command(Command)`, `midi_in(&[u8])` (DJControl MIX map → Commands), `state() -> State`,
+  `waveform(deck) -> Waveform`. Lock-free hand-off to the audio thread (no locks or allocation in the callback).
+- `perform/py` — PyO3 module `summit_perform`, built with maturin, a path dependency of Summit's `pyproject.toml`:
+  `Engine()`, `.load(deck:int, path:str, bpm:float|None)`, `.command(json:str)`, `.state() -> str` (JSON),
+  `.waveform(deck) -> bytes`, `.midi_ports() -> list[str]`, `.connect_midi(name:str|None) -> bool` (None = first port
+  whose name contains "DJControl"; True if connected now; either way the engine reconnects when the controller comes
+  back). `.command` raises `ValueError` on bad JSON or values.
+  Additive: `Engine(output=None|"default"|"null", sample_rate=None, buffer_frames=None, midi=True)` (`"null"` = no
+  sound card, for tests; `midi=False` = don't watch for the controller), `.midi_in(bytes)` (feed controller bytes by
+  hand), `.sample_rate`. `Engine()` already watches for a DJControl port, so `connect_midi` is only needed to pick
+  another port. Type stub: `perform/py/summit_perform.pyi`.
+- `perform/android` — cdylib `perform_jni` for `com.willlauer.summit.perform.PerformEngine`: `nativeCreate(): Long`,
+  `nativeLoad(h, deck, path, bpm)`, `nativeCommand(h, json)`, `nativeState(h): String`, `nativeMidi(h, ByteArray)`,
+  `nativeWaveform(h, deck): ByteArray`, `nativeDestroy(h)`. Kotlin owns BLE MIDI and forwards raw bytes.
+  Types: `h: Long`, `deck: Int`, `bpm: Double` (≤ 0 or NaN = unknown). Errors throw `RuntimeException`
+  (`nativeCommand` with bad JSON, a null handle). Instance methods or companion `@JvmStatic` both work (the receiver is
+  ignored). Additive, for LED feedback: `nativeMidiConnected(h, connected: Boolean)` (call on BLE connect/disconnect:
+  resets soft takeover and queues `B0 7F 7F` + a full LED refresh) and `nativeMidiOut(h): ByteArray` (poll ~every
+  20 ms; send the bytes, whole 3-byte messages, to the controller).
+
+- `perform/ffi` — crate `perform_ffi`, staticlib `libperform_ffi.a` for the native Mac app (Swift, in-process). Header
+  `mac/Sources/CPerformEngine/include/perform_engine.h` (hand-written; `ffi/tests/ffi.rs::layout_matches_header` and
+  `_Static_assert`s keep the structs in step), Swift wrapper `mac/Sources/PerformEngine`, built by
+  `mac/scripts/build-engine.sh`. `pe_create(PEConfig*)` / `pe_destroy`, `pe_load(h, deck, path, bpm|NaN, &gen)`,
+  `pe_command_json(h, json)` and `pe_command(h, PECommand*)` (typed, no JSON: kind + deck + arg/arg2 + value),
+  `pe_frame(h, PEFrame*)` (per-display-frame fast path: all per-deck transport/mixer fields, levels, engine time,
+  `host_time`, `seq`; ~0.1 µs, no allocation), `pe_state_json` (slow path), `pe_waveform` (+ `pe_bytes_free`), MIDI
+  (`pe_midi_in`, `pe_midi_ports_json`, `pe_connect_midi`, external-controller calls), errors as negative return
+  codes + thread-local `pe_last_error()`. Callable from any thread; never blocks the audio thread.
+  Engine additions for it (additive, 2026-12-17): `Snapshot.host_ticks` (host clock at publish —
+  `mach_absolute_time` on Apple, the `CACurrentMediaTime` base — so UIs extrapolate positions to the display time),
+  `state::{host_ticks, host_seconds, Frame, DeckStatus}`, `Engine::frame()` (resolved per-frame state, no JSON) and
+  `Engine::load_with_gen()` (returns the load generation, shown as `Frame::load_gen`, to await a load).
+
+Commands are JSON, `{"type": ..., "deck": 0|1, ...}`. Knobs are 0..1 with 0.5 = centre/flat unless noted.
+
+| type | fields |
+|---|---|
+| `play` / `pause` / `toggle_play` | deck |
+| `cue` | deck, `down: bool` (CDJ cue: stopped → set/return; held at cue point → preview) |
+| `seek` | deck, `seconds` |
+| `jog` | deck, `delta` (ticks, ±), `mode`: `scratch` \| `nudge` \| `seek` |
+| `jog_touch` | deck, `down` |
+| `pitch` | deck, `value` −1..1 (scaled by range) |
+| `pitch_range` | deck, `percent`: 8 \| 16 \| 50 |
+| `keylock` | deck, `on` |
+| `sync` | deck (match tempo to the other deck; phase when both have grids) |
+| `volume` | deck, `value` |
+| `eq` | deck, `band`: `low` \| `mid` \| `high`, `value` (0 = kill, 0.5 = flat, 1 = +6 dB) |
+| `filter` | deck, `value` (0.5 off, <0.5 low-pass, >0.5 high-pass) |
+| `pfl` | deck, `on` |
+| `crossfader` | `value` (0 = A, 1 = B) |
+| `master_volume` / `headphone_volume` | `value` |
+| `cue_mix` | `value` (0 = cue only, 1 = master only) |
+| `headphone_mode` | `mode`: `blend` \| `split` |
+| `hotcue` | deck, `index` 0..7, `action`: `set` \| `trigger` \| `clear`; optional `seconds` for `set` (restore saved cues) |
+| `loop` | deck, `beats` (0 = exit loop) |
+| `eject` | deck |
+| `vinyl_speed` | deck, `on`, `method`: `touch` \| `touch_release` \| `release`, `time` 1..5 (XDJ-AZ Vinyl Speed Adjust; default off) |
+| `vinyl_times` | deck, `touch`, `release`, `brake`, `start`: seconds 0..10 for 1× ↔ stop (tuning against captures) |
+| `reverse` | deck, `on` (reverse playback; cleared on load) |
+
+State JSON: `{ "sample_rate", "decks": [ { "path", "status": "empty|loading|ready|error", "error", "duration",
+"position", "playing", "bpm", "rate", "effective_bpm", "keylock", "pitch_range", "volume", "eq": {low,mid,high}, "filter",
+"pfl", "cue_point", "hotcues": [8 × seconds|null], "loop": {start,end,beats}|null, "beat_offset",
+"pitch", "synced", "scratching", "load_ms", "speed", "reverse", "vinyl": {touch,release,brake,start} } ×2 ], "crossfader",
+"master_volume", "headphone_volume", "cue_mix", "headphone_mode", "levels": {master:[l,r], cue:[l,r]},
+"midi": {"connected", "port", "shift", "vinyl", "recent": [{"bytes", "command", "note"}]},
+"output": {"device", "buffer_frames", "device_sample_rate", "resampling", "switches", "last_event", "error", "load",
+"load_max"}, "seq", "time" }`. `time` is the engine clock so the
+UI can interpolate positions between polls.
+
+- `midi.recent` is the controller's "why" view: the last 50 messages, oldest first. `bytes` is hex (`"B1 0A 01"`),
+  `command` the command it produced (same JSON as `command()` takes) or null, `note` why when it isn't obvious
+  (`"shift layer"`, `"soft takeover: waiting (control 0.940, engine 0.300)"`, `"unmapped: FX pad"`, `"vinyl (scratch)
+  mode off"`, ...).
+- `output.load` is audio-callback CPU time / buffer duration (smoothed); `load_max` the recent worst.
+- The engine follows the system default output (headphones plugged in, AirPods connecting, unplugging). `device` is
+  the current device's name, or null while there is none; `error` says why there is none; `switches` counts stream
+  reopens and `last_event` says why the last one happened ("default output device changed", "stream error: ...").
+  Deck state is never lost across a switch: playing decks carry on (a short gap while the stream reopens), paused
+  decks stay paused. With no device at all, a silent clock keeps the decks running in time and a device is retried
+  every 500 ms.
+- `pitch` is the fader position −1..1 (`rate` = 1 + pitch × range); after `sync` it can sit outside ±1. `synced` clears
+  when the pitch moves. `load_ms` is the last decode + analysis time for the deck.
+
+Waveform bytes: header `u32 LE bins_per_second`, then per bin 3 × u8 (low, mid, high band peaks), whole track.
+
+## Engine notes (as built)
+
+- Decode: symphonia 0.6 (mp3, m4a AAC/ALAC, aiff/aif, wav, flac), whole track to f32 stereo; rubato 5 FFT resampler to
+  the output rate (one thread per channel), waveform and beat phase computed in parallel on the native-rate audio.
+  A 6½-minute track takes ~0.45 s (mp3) / ~0.28 s (aiff) on the M-series Mac, ~150 MB RAM per loaded deck at 48 kHz.
+- Keylock: signalsmith-stretch 0.1.3 (Signalsmith Stretch, MIT; C++ built with `cc`), `presetDefault` on the Mac,
+  `presetCheaper` on Android. Position is latency-compensated (what you hear is what `position` says). Keylock off by
+  default. Scratching, brakes, reverse and pitched playback without keylock run varispeed through a
+  speed-tracking Kaiser-windowed sinc (`engine/src/interp.rs`, anti-aliased above 1×, bit-exact at 1×
+  on whole frames); platter physics (vinyl touch/release/brake/start ramps, backspin release) in
+  `deck.rs`. See `perform/FIDELITY.md` (XDJ-AZ sound matching, capture rig, `engine/fidelity/`).
+- Transport: CDJ cue (playing → back to cue and stop; stopped at cue → preview while held; stopped elsewhere → set cue;
+  play pressed during preview latches play). Hot cue `trigger` jumps and plays (rekordbox); `trigger` on an empty slot
+  sets it. Loops start on the nearest grid beat; without a BPM they assume 120. Play and pause have a 4 ms
+  raised-cosine fade; jumps while playing (hot cues, beat jumps, sync phase moves) and loop seams
+  crossfade over 3 ms on the varispeed path (dip-fade under keylock). Sync matches tempo (picking ×½/×2 when closer) and, when the other deck is playing and both have
+  grids, beat phase.
+- Mixer: EQ is a 3-band isolator (LR4 crossovers at 220 Hz and 2.8 kHz, bands in phase, kill = −24 dB/oct and
+  deeper), bypassed bit-exact while all three knobs are flat. Filter: 2-pole low-pass below 0.48, high-pass above 0.52.
+  Crossfader: both full in the middle, cosine fade over the far half. Faders/volumes: gain = value². Defaults: master
+  and headphone volume 0.8, cue mix 0.5, blend. Soft clip above 0.9 on the headphone output.
+- Output device following (`engine/src/output.rs`): the `Core` lives outside the stream (the callback takes it with
+  a non-blocking `try_lock`), so a stream can be dropped and rebuilt without touching deck state. Reopen triggers:
+  stream errors other than xrun/realtime/busy (CoreAudio `DeviceNotAvailable`/`DeviceChanged`/`StreamInvalidated`;
+  AAudio `DISCONNECTED` on headphone unplug arrives as `DeviceNotAvailable`), and a 500 ms poll of the default device
+  id (catches backends that don't report a change; on Android the AAudio error is what fires). The new stream asks for
+  the engine's sample rate (fixed at start-up, tracks are decoded at it; CoreAudio's default output unit and AAudio
+  convert); if a device refuses, the output stage converts with a streaming Hermite resampler (`resampling: true`).
+  Test hooks: `Engine::output_test_event(StreamError | NoDevice(bool) | FakeDefault(id))`.
+- Real-time: commands → rtrb queue; snapshot ← triple buffer; old tracks go back to a housekeeping thread to be freed.
+  `Core::render` has no device dependency (tests render offline). Mac: 256-frame CoreAudio buffer, ~1 % CPU for two
+  decks with keylock on one.
+- Controller details (all from the table above): vinyl mode starts on; jog top touched + vinyl = scratch, otherwise
+  nudge; edge = nudge; 248 ticks per revolution = 1.8 s of audio. Shift layer: shift+play = play/pause, shift+cue =
+  back to the start, shift+sync = keylock on/off, shift+PFL = headphone blend/split, shift+jog = seek one beat per tick
+  (0.5 s without BPM). Pitch fader: 14-bit, value applied on the LSB (MSB-only controllers detected), top (0) = −
+  (slower), CDJ convention — check on the device. Soft takeover on pitch, volume, EQ low, filter, crossfader, master
+  and headphone volume after the UI or sync moves them. Loop pads 1/2/4/8 beats; the lit pad again exits. LEDs: play,
+  cue (stopped at cue point), sync, PFL, vinyl, hot-cue pads (set), loop pads (active), value 0x7F.
+- Dev harness: `cargo run --release -p perform_engine --example perform_dev -- play A B [--null] [--mute]`,
+  `bench`, `render A B out.wav`, `midi`. Tests: `cargo test` in `perform/`, and from `~/summit`
+  `uv run --with pytest pytest perform/py/tests`.
+- Android build: needs the NDK (cargo-ndk sets `CXX`/`CC` for signalsmith's C++, and bindgen may need
+  `BINDGEN_EXTRA_CLANG_ARGS=--sysroot=<ndk>/toolchains/llvm/prebuilt/<host>/sysroot`). The cc crate links
+  `c++_shared` on Android, so package `libc++_shared.so` with the APK (or build with `CXXSTDLIB=c++_static`).
+  `cargo check --target aarch64-linux-android -p perform_jni --no-default-features` (no keylock) passes without the NDK.
+
+## Toolchain
+
+- Rust installed via rustup (2026-12-17), target `aarch64-linux-android`.
+- Android NDK — not installed yet (the SDK is).
+
+## Track analysis (`perform/analysis`, crate `summit_analysis`)
+
+Summit's own BPM/grid, key, waveforms, loudness and intro/outro hints, replacing rekordbox's. Files are opened
+read-only and only decoded (symphonia, same build as the engine).
+
+- API: `analyze_file(path, &AnalysisOptions) -> TrackAnalysis`, `analyze_pcm(&Pcm)` / `analyze_view(PcmView)`,
+  per kind `analyze_grid|key|waveform|loudness(PcmView)`, `analyze_batch(paths, opts, threads, cancel, on_result)`,
+  trait `Analyzer` + `SummitAnalyzer`. Feature `core`: `core_adapter::register_all(&queue, opts)` registers
+  `beatgrid` (+ phrase/intro/outro segments), `key`, `loudness`, `waveform` analyzers on `summit_core`'s job queue,
+  and `to_core` / `from_core` / `edit_core_grid` convert grids to and from the `beatgrids` rows (perform/core/SCHEMA.md).
+- Options: BPM range (default 70–180, octave errors fold into it), grid mode `auto` (constant unless the tempo
+  clearly and smoothly drifts) / `constant` / `dynamic`, which kinds to run, `debug` (the "why" data: tempo
+  candidates, on/off-beat and downbeat evidence, key scores, pitch profile).
+- Grid = rekordbox-style tempo markers (`time`, `bpm`, `beat_in_bar`), one for a constant grid; maps 1:1 to rekordbox
+  XML `<TEMPO>`. Hand edits are pure functions in `grid.rs`: `grid_set_bpm`, `grid_halve`/`grid_double`, `grid_shift`,
+  `grid_set_downbeat` (shift so a beat lands on t and make it beat 1), `grid_relabel_downbeat`, `grid_add_marker`,
+  `grid_move_marker`, `grid_set_marker_bpm`, `grid_remove_marker`, `grid_make_constant`, `grid_set_locked`,
+  `tap_tempo`, `snap_bpm`, `BeatGrid::snap|nearest_beat|beats`; every edit sets `source = user`;
+  `merge_reanalysis` keeps locked/user grids.
+- Methods: onset novelty at ~11 kHz (512-pt STFT, hop 64 = 5.8 ms, log spectral flux, broadband/kick/clap bands);
+  tempo from an autocorrelation harmonic comb with a log-normal prior in the range; the novelty folded onto one beat
+  period for ±1.5 % of tempos (0.02 then 0.002 BPM) — the sharpest fold gives tempo and phase, snapped to a whole or
+  half BPM when that costs < 3 %; an on/off-beat check (kick and clap evidence); Ellis DP beat tracking + anchored
+  piecewise tempo markers (±10 ms) when dynamic; downbeat from section changes, kick onsets, claps on 2 & 4 and the
+  first strong beat. Key: spectral peaks C2–C7 at ~5.5 kHz → bass and upper chroma → a linear 24-key model trained
+  on the library. Loudness: BS.1770-4 / EBU R128 (integrated, LRA, 4× true peak). Waveforms: 150 bins/s 3-band peaks
+  (the engine format, `to_engine_bytes`), `mip(k)` levels, a 1200-bin overview.
+- Timeline: grids are in symphonia/ffmpeg decode time (what the engine plays). rekordbox's MP3 grids sit 0, ~25 or
+  ~50 ms later than ours depending on the file (not predictable from the MP3 headers); other formats agree within
+  ~1 ms. Exporting grids to rekordbox needs that per-file MP3 offset (or keeping rekordbox's own grid for MP3s).
+- Measured (2026-12-18) against rekordbox.xml on 300 held-out tracks (+1000 tuning tracks): see the analysis report;
+  ~0.7–1.2 s per 6-minute track on one core (ALAC decode is the slowest part).
+- Tuning tools: `cargo run --release -p summit_analysis --example eval -- LIST OUT.jsonl` (batch, JSONL with debug)
+  and `--bench FILE` (per-stage timings).

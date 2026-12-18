@@ -1,0 +1,19 @@
+[package]
+name = "summit_core"
+version.workspace = true
+edition.workspace = true
+description = "Summit's core: the library database (SQLite), watch-folder scanner, analysis job queue, legacy importer"
+
+[dependencies]
+rusqlite = { version = "0.38", features = ["bundled", "functions"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+lofty = "0.22"
+sha1 = "0.10"
+unicode-normalization = "0.1"
+walkdir = "2"
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "aac", "alac", "flac", "pcm", "isomp4", "aiff", "wav", "id3v2", "opt-simd"] }
+
+[dev-dependencies]
+tempfile = "3"

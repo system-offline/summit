@@ -4,3 +4,14 @@ __pycache__/
 *.pyc
 /models/
 mockups/library.json
+# native app / Rust build output
+/mac/.build*/
+/mac/build/
+/mac/Engine/lib/
+/perform/target/
+/android/app/src/main/jniLibs/
+*.dSYM/
+# full-library dumps (personal data; regenerate locally)
+/mac/Tests/SummitKitTests/Fixtures/library.json
+/mac/Tests/SummitKitTests/Fixtures/playlists.json
+/perform/lighting/research/autoscript_eval/matched.json
