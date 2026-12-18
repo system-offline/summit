@@ -7,30 +7,30 @@ use super::np;
 pub fn find_candidates(envh: &[f32], sr: f64) -> (Vec<i64>, Vec<f64>) {
     let ms = sr / 1000.0;
     let n = envh.len();
-    let mut c = Vec::with_capacity(n + 1);
-    let mut acc = 0.0f64;
-    c.push(0.0);
-    for &v in envh {
-        acc += v as f64;
-        c.push(acc);
-    }
     let step = (np::rint(0.25 * ms) as i64).max(1);
     let (w3, w12, w1) = ((3.0 * ms) as i64, (12.0 * ms) as i64, (1.0 * ms) as i64);
     let nn = n as i64;
-    let sq: Vec<f64> = envh.iter().map(|&v| (v as f64) * (v as f64)).collect();
-    let eps = 1e-3 * (np::mean(&sq).sqrt() + 1e-9);
-    drop(sq);
+    let eps = 1e-3 * ((np::sum_by(n, &|i| (envh[i] as f64) * (envh[i] as f64)) / n as f64).sqrt() + 1e-9);
     let nt = if n == 0 { 0 } else { (n as i64 + step - 1) / step };
     let mut after = Vec::with_capacity(nt as usize);
     let mut nov = Vec::with_capacity(nt as usize);
+    // float64 running sum of the envelope, kept in a ring that spans one step's windows
+    let mask = ((w12 + w3 + 2) as usize).next_power_of_two() - 1;
+    let mut ring = vec![0.0f64; mask + 1];
+    let (mut acc, mut have) = (0.0f64, 0usize); // ring holds c[j] for j <= have
     for k in 0..nt {
         let t = k * step;
-        let a1 = t.clamp(0, nn);
-        let z1 = (t + w3).clamp(0, nn);
-        let a0 = (t - w12).clamp(0, nn);
-        let z0 = (t - w1).clamp(0, nn);
-        let af = (c[z1 as usize] - c[a1 as usize]) / (z1 - a1).max(1) as f64;
-        let bf = (c[z0 as usize] - c[a0 as usize]) / (z0 - a0).max(1) as f64;
+        let a1 = t.clamp(0, nn) as usize;
+        let z1 = (t + w3).clamp(0, nn) as usize;
+        let a0 = (t - w12).clamp(0, nn) as usize;
+        let z0 = (t - w1).clamp(0, nn) as usize;
+        while have < z1 {
+            acc += envh[have] as f64;
+            have += 1;
+            ring[have & mask] = acc;
+        }
+        let af = (ring[z1 & mask] - ring[a1 & mask]) / (z1 as i64 - a1 as i64).max(1) as f64;
+        let bf = (ring[z0 & mask] - ring[a0 & mask]) / (z0 as i64 - a0 as i64).max(1) as f64;
         after.push(af);
         nov.push(((af + eps) / (bf + eps)).ln());
     }

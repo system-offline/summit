@@ -109,91 +109,150 @@ pub fn sosfilt_zi(sos: &[[f64; 6]]) -> Vec<[f64; 2]> {
         .collect()
 }
 
-/// `scipy.signal.sosfilt` in place (direct form II transposed, all sections per sample).
-pub fn sosfilt_in_place(sos: &[[f64; 6]], zi: &mut [[f64; 2]], x: &mut [f64]) {
-    match sos.len() {
+/// One second-order section, direct form II transposed (the arithmetic of scipy's `_sosfilt`).
+#[derive(Clone, Copy)]
+struct Biquad {
+    b: [f64; 3],
+    a: [f64; 2],
+    z: [f64; 2],
+}
+
+impl Biquad {
+    fn new(s: &[f64; 6], zi: [f64; 2]) -> Biquad {
+        Biquad { b: [s[0], s[1], s[2]], a: [s[4], s[5]], z: zi }
+    }
+
+    #[inline(always)]
+    fn step(&mut self, x: f64) -> f64 {
+        let y = self.b[0] * x + self.z[0];
+        self.z[0] = self.b[1] * x - self.a[0] * y + self.z[1];
+        self.z[1] = self.b[2] * x - self.a[1] * y;
+        y
+    }
+}
+
+/// All sections per sample, as scipy does. The section state lives in locals (registers) for the
+/// one- and two-section filters the tracker uses.
+fn run<'a>(secs: &mut [Biquad], it: impl Iterator<Item = &'a mut f64>) {
+    match secs.len() {
         1 => {
-            let s = sos[0];
-            let (mut z0, mut z1) = (zi[0][0], zi[0][1]);
-            for v in x.iter_mut() {
-                let xc = *v;
-                let xn = s[0] * xc + z0;
-                z0 = s[1] * xc - s[4] * xn + z1;
-                z1 = s[2] * xc - s[5] * xn;
-                *v = xn;
+            let mut s0 = secs[0];
+            for v in it {
+                *v = s0.step(*v);
             }
-            zi[0] = [z0, z1];
+            secs[0] = s0;
         }
         2 => {
-            let (s, t) = (sos[0], sos[1]);
-            let (mut z0, mut z1, mut y0, mut y1) = (zi[0][0], zi[0][1], zi[1][0], zi[1][1]);
-            for v in x.iter_mut() {
-                let xc = *v;
-                let xn = s[0] * xc + z0;
-                z0 = s[1] * xc - s[4] * xn + z1;
-                z1 = s[2] * xc - s[5] * xn;
-                let yn = t[0] * xn + y0;
-                y0 = t[1] * xn - t[4] * yn + y1;
-                y1 = t[2] * xn - t[5] * yn;
-                *v = yn;
+            let (mut s0, mut s1) = (secs[0], secs[1]);
+            for v in it {
+                *v = s1.step(s0.step(*v));
             }
-            zi[0] = [z0, z1];
-            zi[1] = [y0, y1];
+            secs[0] = s0;
+            secs[1] = s1;
         }
         _ => {
-            for v in x.iter_mut() {
-                let mut xc = *v;
-                for (s, z) in sos.iter().zip(zi.iter_mut()) {
-                    let xn = s[0] * xc + z[0];
-                    z[0] = s[1] * xc - s[4] * xn + z[1];
-                    z[1] = s[2] * xc - s[5] * xn;
-                    xc = xn;
+            for v in it {
+                let mut x = *v;
+                for s in secs.iter_mut() {
+                    x = s.step(x);
                 }
-                *v = xc;
+                *v = x;
             }
         }
     }
+}
+
+fn sections(sos: &[[f64; 6]], zi: Option<(&[[f64; 2]], f64)>) -> Vec<Biquad> {
+    sos.iter()
+        .enumerate()
+        .map(|(i, s)| Biquad::new(s, zi.map_or([0.0; 2], |(z, x0)| [z[i][0] * x0, z[i][1] * x0])))
+        .collect()
 }
 
 /// `scipy.signal.sosfilt(sos, x)` (zero initial state) of a float32 signal.
 pub fn sosfilt(sos: &[[f64; 6]], x: &[f32]) -> Vec<f64> {
     let mut y: Vec<f64> = x.iter().map(|&v| v as f64).collect();
-    let mut zi = vec![[0.0; 2]; sos.len()];
-    sosfilt_in_place(sos, &mut zi, &mut y);
+    run(&mut sections(sos, None), y.iter_mut());
     y
 }
 
-/// `scipy.signal.sosfiltfilt(sos, x)` of a float32 signal (the odd extension is formed in float32,
-/// as scipy does for a float32 input; everything after it in float64).
+fn filtfilt_edge(sos: &[[f64; 6]]) -> usize {
+    let ntaps = 2 * sos.len() + 1 - sos.iter().filter(|s| s[2] == 0.0).count().min(sos.iter().filter(|s| s[5] == 0.0).count());
+    3 * ntaps
+}
+
+/// The odd extension of a float32 signal (formed in float32, as scipy does for a float32 input).
+fn odd_ext(x: &[f32], edge: usize) -> (Vec<f64>, Vec<f64>) {
+    let n = x.len();
+    let left = (0..edge).map(|i| (2.0f32 * x[0] - x[edge - i]) as f64).collect();
+    let right = (0..edge).map(|i| (2.0f32 * x[n - 1] - x[n - 2 - i]) as f64).collect();
+    (left, right)
+}
+
+/// `scipy.signal.sosfiltfilt(sos, x)` of a float32 signal: odd padding of 3 * ntaps samples,
+/// steady-state initial conditions (`sosfilt_zi`), everything after the padding in float64.
 pub fn sosfiltfilt(sos: &[[f64; 6]], x: &[f32]) -> Vec<f64> {
     let n = x.len();
-    let ntaps = 2 * sos.len() + 1
-        - sos.iter().filter(|s| s[2] == 0.0).count().min(sos.iter().filter(|s| s[5] == 0.0).count());
-    let edge = 3 * ntaps;
+    let edge = filtfilt_edge(sos);
     if n <= edge {
         // scipy raises here; a signal this short never reaches the tracker
         return x.iter().map(|&v| v as f64).collect();
     }
-    let mut ext: Vec<f64> = Vec::with_capacity(n + 2 * edge);
-    for i in 0..edge {
-        ext.push((2.0f32 * x[0] - x[edge - i]) as f64);
+    let (mut left, right) = odd_ext(x, edge);
+    let zi = sosfilt_zi(sos);
+    // forward: the left padding only sets the state, its output is never used again
+    let mut secs = sections(sos, Some((&zi, left[0])));
+    run(&mut secs, left.iter_mut());
+    let mut y: Vec<f64> = Vec::with_capacity(n + edge);
+    y.extend(x.iter().map(|&v| v as f64));
+    y.extend_from_slice(&right);
+    run(&mut secs, y.iter_mut());
+    // backward, from the end of the right padding down to the first real sample
+    let mut secs = sections(sos, Some((&zi, y[n + edge - 1])));
+    run(&mut secs, y.iter_mut().rev());
+    y.truncate(n);
+    y
+}
+
+/// The tracker's three filters of the raw signal in one pass (their recurrences are independent,
+/// so the CPU runs them side by side): `sosfiltfilt(sos_w, x)`, `sosfilt(sos_b, x)` and
+/// `sosfilt(sos_h, x)`, each as float32. `sos_w` and `sos_b` have one section, `sos_h` two.
+/// Results are identical to the separate calls.
+pub fn filter_bank(x: &[f32], sos_w: &[[f64; 6]], sos_b: &[[f64; 6]], sos_h: &[[f64; 6]]) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    let n = x.len();
+    let edge = filtfilt_edge(sos_w);
+    if sos_w.len() != 1 || sos_b.len() != 1 || sos_h.len() != 2 || n <= edge {
+        let f = |v: Vec<f64>| v.into_iter().map(|x| x as f32).collect();
+        return (f(sosfiltfilt(sos_w, x)), f(sosfilt(sos_b, x)), f(sosfilt(sos_h, x)));
     }
-    ext.extend(x.iter().map(|&v| v as f64));
-    for i in 0..edge {
-        ext.push((2.0f32 * x[n - 1] - x[n - 2 - i]) as f64);
+    let (mut left, right) = odd_ext(x, edge);
+    let zi = sosfilt_zi(sos_w);
+    let mut secs = sections(sos_w, Some((&zi, left[0])));
+    run(&mut secs, left.iter_mut());
+    let mut w = secs[0];
+    let mut b = Biquad::new(&sos_b[0], [0.0; 2]);
+    let (mut h0, mut h1) = (Biquad::new(&sos_h[0], [0.0; 2]), Biquad::new(&sos_h[1], [0.0; 2]));
+    let mut yw = vec![0f64; n + edge];
+    let mut xb = vec![0f32; n];
+    let mut hi = vec![0f32; n];
+    for (((&v, yo), bo), ho) in x.iter().zip(yw.iter_mut()).zip(xb.iter_mut()).zip(hi.iter_mut()) {
+        let xc = v as f64;
+        *yo = w.step(xc);
+        *bo = b.step(xc) as f32;
+        *ho = h1.step(h0.step(xc)) as f32;
     }
-    let zi0 = sosfilt_zi(sos);
-    let x0 = ext[0];
-    let mut zi: Vec<[f64; 2]> = zi0.iter().map(|z| [z[0] * x0, z[1] * x0]).collect();
-    sosfilt_in_place(sos, &mut zi, &mut ext);
-    let y0 = ext[ext.len() - 1];
-    ext.reverse();
-    let mut zi: Vec<[f64; 2]> = zi0.iter().map(|z| [z[0] * y0, z[1] * y0]).collect();
-    sosfilt_in_place(sos, &mut zi, &mut ext);
-    ext.reverse();
-    ext.drain(..edge);
-    ext.truncate(n);
-    ext
+    for (&v, yo) in right.iter().zip(yw[n..].iter_mut()) {
+        *yo = w.step(v);
+    }
+    let mut back = sections(sos_w, Some((&zi, yw[n + edge - 1])))[0];
+    for v in yw[n..].iter().rev() {
+        back.step(*v);
+    }
+    let mut xw = vec![0f32; n];
+    for (o, v) in xw.iter_mut().zip(&yw[..n]).rev() {
+        *o = back.step(*v) as f32;
+    }
+    (xw, xb, hi)
 }
 
 /// The prototype's `boxcar`: zero-phase moving average over `n | 1` samples, shrinking at the
@@ -203,22 +262,35 @@ pub fn boxcar(x: &[f32], n: usize) -> Vec<f32> {
     if n == 1 {
         return x.to_vec();
     }
-    let len = x.len();
-    let mut c = Vec::with_capacity(len + 1);
-    let mut acc = 0.0f64;
-    c.push(0.0);
-    for &v in x {
-        acc += v as f64;
-        c.push(acc);
-    }
+    boxcar_of(x.len(), |i| x[i] as f64, n, 0)
+}
+
+/// `boxcar(np.abs(x), n)` delayed by `delay` samples (zeros in front, the tail dropped), i.e. the
+/// prototype's causal envelope `concatenate([zeros(delay), boxcar(abs(x), n)[:len - delay]])`.
+pub fn boxcar_abs_delayed(x: &[f32], n: usize, delay: usize) -> Vec<f32> {
+    boxcar_of(x.len(), |i| x[i].abs() as f64, n.max(1) | 1, delay.min(x.len()))
+}
+
+/// The running sum is kept in a small ring instead of a whole array; the differences taken are the
+/// same ones (`c[z] - c[a]` of the float64 cumulative sum).
+fn boxcar_of(len: usize, x: impl Fn(usize) -> f64, n: usize, delay: usize) -> Vec<f32> {
     let h = n / 2;
-    (0..len)
-        .map(|i| {
-            let a = i.saturating_sub(h);
-            let z = (i + h + 1).min(len);
-            ((c[z] - c[a]) / (z - a) as f64) as f32
-        })
-        .collect()
+    let mask = (n + 2).next_power_of_two() - 1;
+    let mut ring = vec![0.0f64; mask + 1];
+    let mut out = vec![0f32; len];
+    let mut acc = 0.0f64;
+    let mut k = 0usize; // ring holds c[j] for j <= k
+    for i in 0..len - delay {
+        let z = (i + h + 1).min(len);
+        while k < z {
+            acc += x(k);
+            k += 1;
+            ring[k & mask] = acc;
+        }
+        let a = i.saturating_sub(h);
+        out[i + delay] = ((ring[z & mask] - ring[a & mask]) / (z - a) as f64) as f32;
+    }
+    out
 }
 
 /// `scipy.signal.medfilt(x, k)` (zero padded at the ends; k odd).

@@ -9,40 +9,44 @@ pub fn rint(x: f64) -> f64 {
 
 /// `np.sum` of a contiguous 1-D float64 array: first element plus numpy's pairwise sum of the rest.
 pub fn sum(a: &[f64]) -> f64 {
-    match a.len() {
+    sum_by(a.len(), &|i| a[i])
+}
+
+/// `np.sum` of the values `f(0..n)` without materialising them.
+pub fn sum_by<F: Fn(usize) -> f64>(n: usize, f: &F) -> f64 {
+    match n {
         0 => 0.0,
-        _ => a[0] + pairwise(&a[1..]),
+        _ => f(0) + pairwise(f, 1, n - 1),
     }
 }
 
-fn pairwise(a: &[f64]) -> f64 {
-    let n = a.len();
+fn pairwise<F: Fn(usize) -> f64>(f: &F, o: usize, n: usize) -> f64 {
     if n < 8 {
         // numpy starts from -0.0 so that a sum of negative zeros stays negative zero
         let mut r = -0.0;
-        for &v in a {
-            r += v;
+        for i in 0..n {
+            r += f(o + i);
         }
         r
     } else if n <= 128 {
-        let mut r = [a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]];
+        let mut r = [f(o), f(o + 1), f(o + 2), f(o + 3), f(o + 4), f(o + 5), f(o + 6), f(o + 7)];
         let m = n - n % 8;
         let mut i = 8;
         while i < m {
             for j in 0..8 {
-                r[j] += a[i + j];
+                r[j] += f(o + i + j);
             }
             i += 8;
         }
         let mut res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
-        for &v in &a[m..] {
-            res += v;
+        for i in m..n {
+            res += f(o + i);
         }
         res
     } else {
         let mut n2 = n / 2;
         n2 -= n2 % 8;
-        pairwise(&a[..n2]) + pairwise(&a[n2..])
+        pairwise(f, o, n2) + pairwise(f, o + n2, n - n2)
     }
 }
 
@@ -99,14 +103,14 @@ pub fn percentile(a: &[f64], q: f64) -> f64 {
     if n == 0 {
         return f64::NAN;
     }
-    let mut v = a.to_vec();
-    v.sort_unstable_by(|a, b| a.total_cmp(b));
     let vi = (n - 1) as f64 * (q / 100.0);
     let lo = vi.floor();
     let t = vi - lo;
     let i = (lo as usize).min(n - 1);
-    let j = (i + 1).min(n - 1);
-    let (x, y) = (v[i], v[j]);
+    let mut v = a.to_vec();
+    let (_, x, above) = v.select_nth_unstable_by(i, |a, b| a.total_cmp(b));
+    let x = *x;
+    let y = if i + 1 < n { above.iter().cloned().fold(f64::INFINITY, f64::min) } else { x };
     let d = y - x;
     if t >= 0.5 {
         y - d * (1.0 - t)
@@ -300,10 +304,12 @@ pub fn searchsorted_right(a: &[f64], v: f64) -> usize {
     a.partition_point(|&x| x <= v)
 }
 
-/// `np.arange(start, stop, step)` for floats.
+/// `np.arange(start, stop, step)` for floats. numpy fills it as `start + i * d` with
+/// `d = (start + step) - start`, which is not always exactly `step`.
 pub fn arange(start: f64, stop: f64, step: f64) -> Vec<f64> {
     let n = ((stop - start) / step).ceil().max(0.0) as usize;
-    (0..n).map(|i| start + i as f64 * step).collect()
+    let d = (start + step) - start;
+    (0..n).map(|i| if i == 1 { start + step } else { start + i as f64 * d }).collect()
 }
 
 /// `np.linspace(start, stop, num)`.

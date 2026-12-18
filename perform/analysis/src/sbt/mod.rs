@@ -300,25 +300,20 @@ pub fn analyze(mono: &[f32], sample_rate: u32, coarse: &Coarse, prm: &Params) ->
     res.timings.octave = lap(&mut t0);
 
     // --- signals
+    let sos_w = butter_sos(2, Band::High(prm.hp_w), sr);
+    let sos_b = butter_sos(2, Band::High(30.0), sr);
     let sos_h = butter_sos(4, Band::High(prm.hp_hi), sr);
-    let xw = to_f32(sosfiltfilt(&butter_sos(2, Band::High(prm.hp_w), sr), x));
-    let xb = to_f32(sosfilt(&butter_sos(2, Band::High(30.0), sr), x));
     let nsm = (rint(prm.env_smooth_ms * ms) as usize) | 1;
-    let (hi, envh): (Vec<f32>, Vec<f32>) = if prm.causal {
+    let (xw, xb, hi, envh): (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) = if prm.causal {
         // causal attack band: nothing before the hit leaks back in time (no pre-ringing), so the
         // envelope leaves its baseline exactly at the physical start of the transient
-        let hi = to_f32(sosfilt(&sos_h, x));
-        let abs: Vec<f32> = hi.iter().map(|v| v.abs()).collect();
-        let e = boxcar(&abs, nsm);
-        let h = nsm / 2;
-        let mut envh = vec![0f32; h.min(e.len())];
-        envh.extend_from_slice(&e[..e.len() - h.min(e.len())]);
-        (hi, envh)
+        let (xw, xb, hi) = dsp::filter_bank(x, &sos_w, &sos_b, &sos_h);
+        let envh = dsp::boxcar_abs_delayed(&hi, nsm, nsm / 2);
+        (xw, xb, hi, envh)
     } else {
         let hi = to_f32(sosfiltfilt(&sos_h, x));
-        let abs: Vec<f32> = hi.iter().map(|v| v.abs()).collect();
-        let e = boxcar(&abs, nsm);
-        (hi, e)
+        let e = dsp::boxcar_abs_delayed(&hi, nsm, 0);
+        (to_f32(sosfiltfilt(&sos_w, x)), to_f32(sosfilt(&sos_b, x)), hi, e)
     };
     res.timings.filters = lap(&mut t0);
 
