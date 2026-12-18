@@ -161,10 +161,33 @@ impl Core {
             Seek { deck, seconds } => self.decks[deck as usize].seek(seconds),
             Jog { deck, delta, mode } => self.decks[deck as usize].jog(delta, mode),
             JogTouch { deck, down } => self.decks[deck as usize].jog_touch(down),
-            Pitch { deck, value } => self.decks[deck as usize].set_pitch(value),
+            Pitch { deck, value } => {
+                // CDJ: the master's fader drives the synced decks and its own SYNC stays latched, so it
+                // follows again after a hand-over. A synced follower's fader is ignored (the app says
+                // "press MASTER here to lead"); SYNC off or MASTER gives it back.
+                let d = deck as usize;
+                if self.decks[d].synced && self.leader(d).is_some() {
+                    return;
+                }
+                let keep = self.master == Some(d) && self.decks[d].synced;
+                self.decks[d].set_pitch(value);
+                if keep {
+                    self.decks[d].synced = true;
+                    self.sync_mult[d] = 1.0;
+                }
+            }
             PitchRange { deck, percent } => self.decks[deck as usize].set_range(percent),
             Keylock { deck, on } => self.decks[deck as usize].set_keylock(on),
-            Sync { deck } => self.sync(deck as usize),
+            Sync { deck } => {
+                // CDJ: SYNC on a synced deck turns sync off (it keeps its current tempo).
+                let d = deck as usize;
+                if self.decks[d].synced {
+                    self.decks[d].synced = false;
+                    self.sync_mult[d] = 1.0;
+                } else {
+                    self.sync(d);
+                }
+            }
             Volume { deck, value } => self.decks[deck as usize].set_volume(value),
             Eq { deck, band, value } => self.decks[deck as usize].set_eq(band.index(), value),
             Filter { deck, value } => self.decks[deck as usize].set_filter(value),
@@ -216,13 +239,12 @@ impl Core {
             Master { deck } => {
                 let d = deck as usize;
                 if self.decks[d].loaded() && self.decks[d].bpm().is_some() {
-                    if let Some(old) = self.master {
-                        // The old master follows the new one if it was synced (CDJ hand-over).
-                        if old != d && self.decks[old].synced {
-                            self.sync(old);
-                        }
+                    let old = self.master.replace(d);
+                    // The old master follows the new one if it was synced (CDJ hand-over). The new
+                    // master must be set first: sync() follows the leader, and the old master had none.
+                    if let Some(old) = old.filter(|&o| o != d && self.decks[o].synced) {
+                        self.sync(old);
                     }
-                    self.master = Some(d);
                 }
             }
             KeySync { deck, on } => {
@@ -310,7 +332,12 @@ impl Core {
     /// the other deck is playing. Picks ×½ / ×2 when that is closer (half/double-time tracks).
     fn sync(&mut self, d: usize) {
         let Some(o) = self.leader(d) else {
-            // This deck is the master: nothing to follow.
+            // This deck is the master: nothing to follow now, but SYNC latches (lit, CDJ) so it
+            // follows the next master after a hand-over.
+            if self.master == Some(d) {
+                self.decks[d].synced = true;
+                self.sync_mult[d] = 1.0;
+            }
             return;
         };
         let (Some(my_bpm), Some(their_bpm)) = (self.decks[d].bpm(), self.decks[o].bpm()) else {

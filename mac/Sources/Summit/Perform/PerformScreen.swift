@@ -30,7 +30,7 @@ struct PerformScreen: View {
                     alertBar(a)
                     Hairline()
                 }
-                zoomStrip(compact: compact || (model.deckCount == 4 && g.size.height < 860))
+                zoomStrip(compact: compact || (model.deckCount == 4 && g.size.height < 860), tight: model.deckCount == 4 && g.size.height < 720)
                 Hairline()
                 // [decks] 2 decks: A | mixer | B. 4 decks: C | C/D channels | D under it, all compact.
                 let four = model.deckCount == 4
@@ -46,7 +46,8 @@ struct PerformScreen: View {
                         Hairline(.vertical)
                         PerformDeckPanel(d: 2 * pair + 1, model: model, compact: compact || four, features: !tight)
                     }
-                    .frame(height: four ? (tight && pair == 1 ? 150 : 184) : compact ? 178 : 262)   // the A/B mixer keeps its master section
+                    // [fourdeck] every deck keeps pads, loops and beat jump: 170 is the least that holds them
+                    .frame(height: four ? (tight ? 170 : 184) : compact ? 178 : 262)   // the A/B mixer keeps its master section
                 }
                 Hairline()
                 HStack(spacing: 0) {
@@ -111,7 +112,7 @@ struct PerformScreen: View {
                 try? await Task.sleep(for: .milliseconds(25))
             }
             try? await Task.sleep(for: .milliseconds(150))
-            for d in 0..<2 {
+            for d in 0..<model.deckCount {   // [fourdeck] cues on C/D too
                 for (i, t) in [16.0, 48.0, 80.0, 112.0].enumerated() where model.decks[d].hotcues[i] == nil {
                     model.send(.hotcue(deck: d, index: i, action: .set, seconds: t + Double(d) * 8))
                 }
@@ -124,7 +125,7 @@ struct PerformScreen: View {
                 model.send(.loop(deck: 1, beats: 4))
                 model.setPFL(1, true)
             }
-            await PerformDeckStyle.showcase(model)   // [deckstyle] snapshots of the control styles
+            await PerformDeckShowcase.run(model)   // [deckstyle] snapshots of the control styles
         }
     }
 
@@ -213,14 +214,14 @@ struct PerformScreen: View {
 
     // MARK: zoomed waveforms
 
-    private func zoomStrip(compact: Bool) -> some View {
+    private func zoomStrip(compact: Bool, tight: Bool = false) -> some View {
         VStack(spacing: 0) {
             ForEach(0..<model.deckCount, id: \.self) { d in
                 if d > 0 { Hairline(color: Tokens.lineSoft) }
                 HStack(spacing: 0) {
                     Text(performDeckLetter(d)).font(Typo.display(12)).foregroundStyle(performDeckColor(d))
                         .frame(width: 22)
-                    PerformWaveLane(kind: .zoom, deck: d, model: model, help: PerfS.zoomHelp)
+                    PerformWaveLane(kind: .zoom, deck: d, model: model, help: PerfS.zoomHelp2)
                         .overlay { laneMessage(d).allowsHitTesting(false) }
                         .overlay(alignment: .topLeading) {
                             if zoomTarget[d] || (model.demoDrag && d == 0) {
@@ -231,15 +232,22 @@ struct PerformScreen: View {
                             TrackDrag.ids(from: p) { ids in if let id = ids.first { model.load(id, deck: d) } }
                         }
                 }
-                .frame(height: model.deckCount == 4 ? (compact ? 28 : 36) : compact ? 44 : 76)
+                .frame(height: model.deckCount == 4 ? (tight ? 24 : compact ? 28 : 36) : compact ? 44 : 76)
             }
         }
         .overlay(alignment: .bottomTrailing) {
+            // [fourdeck] Also ⌘= / ⌘− (and ⌘+), pinch and scroll on the lanes.
             HStack(spacing: 0) {
-                IconButton("minus.magnifyingglass", size: 10, help: PerfS.zoomOut) { PerformWaveZoom.zoom(by: 1.5) }
-                IconButton("plus.magnifyingglass", size: 10, help: PerfS.zoomIn) { PerformWaveZoom.zoom(by: 1 / 1.5) }
+                IconButton("minus.magnifyingglass", size: 10, help: PerfS.zoomOutHelp) { PerformWaveZoom.zoom(by: 1.5) }
+                    .keyboardShortcut("-", modifiers: .command)
+                IconButton("plus.magnifyingglass", size: 10, help: PerfS.zoomInHelp) { PerformWaveZoom.zoom(by: 1 / 1.5) }
+                    .keyboardShortcut("=", modifiers: .command)
             }
-            .background(Tokens.bg.opacity(0.7))
+            .background(Tokens.bg.opacity(0.85))
+            .background {   // ⌘+ (⌘⇧=) as well
+                Button("") { PerformWaveZoom.zoom(by: 1 / 1.5) }.keyboardShortcut("+", modifiers: .command)
+                    .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+            }
         }
     }
 

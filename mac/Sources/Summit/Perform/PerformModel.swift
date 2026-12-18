@@ -148,6 +148,10 @@ final class PerformModel {
     var dismissedEngineError: String?
     /// Bumped to shake a deck / control that refused an action.
     private(set) var shake = Array(repeating: 0, count: PerformModel.maxDecks)
+    /// [fourdeck] Beat jump size per deck, in beats (the ◀ n ▶ control; cycles through `jumpSizes`).
+    var jumpBeats = Array(repeating: 4.0, count: PerformModel.maxDecks)
+    static let jumpSizes: [Double] = [1, 2, 4, 8, 16, 32]
+    @ObservationIgnored private var faderRefusedAt = Array(repeating: 0.0, count: PerformModel.maxDecks)
     var genres: [String: String] = [:]
     /// Snapshot "mid-drag" rendering.
     var demoDrag = false
@@ -706,6 +710,26 @@ final class PerformModel {
     func togglePlay(_ d: Int) { send(.togglePlay(deck: d)) }
     func cue(_ d: Int, down: Bool) { send(.cue(deck: d, down: down)) }
     func sync(_ d: Int) { send(.sync(deck: d)) }
+
+    /// [fourdeck] The deck a synced deck follows (nil when it isn't synced or is the master itself).
+    func syncLeader(of d: Int) -> Int? {
+        guard decks[d].synced, !decks[d].master else { return nil }
+        if let m = (0..<Self.maxDecks).first(where: { $0 != d && decks[$0].master }) { return m }
+        return (0..<Self.maxDecks).first { $0 != d && decks[$0].loaded && decks[$0].bpm != nil }
+    }
+
+    /// [fourdeck] Beat jump by the deck's jump size (direction ±1). Whole beats, so the phase stays on the grid.
+    func beatJump(_ d: Int, _ direction: Double) {
+        guard let engine else { refuse(d, PerfS.audioOffHint); return }
+        let beats = direction * jumpBeats[d]
+        do { try engine.send(json: #"{"type":"beat_jump","deck":\#(d),"beats":\#(beats)}"#) }
+        catch { toasts?.error(PerfS.commandRefused) }
+    }
+
+    func cycleJump(_ d: Int) {
+        let i = Self.jumpSizes.firstIndex(of: jumpBeats[d]) ?? 2
+        jumpBeats[d] = Self.jumpSizes[(i + 1) % Self.jumpSizes.count]
+    }
     func setPFL(_ d: Int, _ on: Bool) { send(.pfl(deck: d, on: on)) }
     func setKeylock(_ d: Int, _ on: Bool) { send(.keylock(deck: d, on: on)) }
     func setPitchRange(_ d: Int, _ p: Double) { send(.pitchRange(deck: d, percent: p)) }
@@ -770,6 +794,12 @@ final class PerformModel {
 
     // Continuous controls: held locally for 450 ms so the engine's echo doesn't jitter them.
     func setPitch(_ d: Int, _ v: Double) {
+        // [fourdeck] CDJ: a synced follower's fader is ignored (the engine does too); say how to lead instead.
+        if let m = syncLeader(of: d) {
+            let now = CACurrentMediaTime()
+            if now - faderRefusedAt[d] > 2 { faderRefusedAt[d] = now; refuse(d, PerfS.syncedFader(m)) }
+            return
+        }
         let x = abs(v) < 0.015 ? 0 : min(max(v, -1), 1)
         decks[d].pitch = x; hold("pitch\(d)")
         engine?.trySend(.pitch(deck: d, value: x))
