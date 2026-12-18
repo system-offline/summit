@@ -579,6 +579,9 @@ fn prepare_particles(f: &mut Frame, fx: &PixelFx, b: f32, len: f32) {
 
 /// Emitted light at one pixel (0..1 per channel, may exceed 1).
 pub fn sample(fx: &PixelFx, f: &Frame, px: &Px) -> [f32; 3] {
+    if crate::spatial::pixel::is_spatial(fx.pattern) {
+        return crate::spatial::pixel::sample(fx, f, px); // [spatial] (floor handled there)
+    }
     let mut e = [0.0f32; 3];
     let b = f.b;
     let seed = fx.seed as u64;
@@ -977,6 +980,7 @@ pub fn sample(fx: &PixelFx, f: &Frame, px: &Px) -> [f32; 3] {
                 add(&mut e, f.pc(0), 0.05);
             }
         }
+        _ => {} // [spatial] sampled in spatial/pixel.rs
     }
     if fx.floor > 0.0 {
         maxed(&mut e, f.pc(0), fx.floor);

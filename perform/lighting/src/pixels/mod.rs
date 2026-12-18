@@ -81,10 +81,19 @@ pub enum Pattern {
     Particles,
     /// Fill meter for builds: the bars fill bottom to top across the cue, meniscus pulsing.
     Meter,
+    // [spatial] spatial families (`spatial/pixel.rs`): segment effects, beat-stepped
+    Cascade,
+    Rise,
+    BarChase,
+    BarPairs,
+    CentreOut,
+    Glitter,
+    Vu,
+    Scan,
 }
 
 impl Pattern {
-    pub const ALL: [Pattern; 21] = [
+    pub const ALL: [Pattern; 29] = [
         Pattern::Waterfall,
         Pattern::Matrix,
         Pattern::Fire,
@@ -106,6 +115,15 @@ impl Pattern {
         Pattern::Stack,
         Pattern::Particles,
         Pattern::Meter,
+        // [spatial]
+        Pattern::Cascade,
+        Pattern::Rise,
+        Pattern::BarChase,
+        Pattern::BarPairs,
+        Pattern::CentreOut,
+        Pattern::Glitter,
+        Pattern::Vu,
+        Pattern::Scan,
     ];
 
     pub fn name(self) -> &'static str {
@@ -131,6 +149,7 @@ impl Pattern {
             Pattern::Stack => "stack",
             Pattern::Particles => "particles",
             Pattern::Meter => "meter",
+            p => crate::spatial::pixel::name(p).unwrap_or("?"), // [spatial]
         }
     }
 
@@ -317,6 +336,7 @@ impl PixelFx {
                 f.colors = vec![Color::rgb(0, 255, 60), Color::rgb(255, 210, 0), Color::rgb(255, 30, 0)];
                 f.direction = PxDir::Up; // fills from the floor
             }
+            _ => crate::spatial::pixel::preset(&mut f), // [spatial]
         }
         f
     }
@@ -576,6 +596,9 @@ pub fn catalog() -> Vec<CatalogEntry> {
         e(Particles, "Particles", "パーティクル", "section", "Dust assembles into the bars on the drop (or dissolves)", "ドロップで粒子が集まる（または散る）", "progress"),
         e(Meter, "Fill meter", "メーター", "section", "The bars fill up across a build, meniscus pulsing on the beat", "ビルドでバーが満ちていく", "progress"),
     ]
+    .into_iter()
+    .chain(crate::spatial::pixel::catalog()) // [spatial]
+    .collect()
 }
 
 /// Effect length a gallery preview / live trigger uses when none is given (beats).

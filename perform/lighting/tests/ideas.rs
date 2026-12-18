@@ -118,7 +118,7 @@ fn a_set_gets_different_signatures() {
 #[test]
 fn catalog_lists_ideas_and_the_table() {
     let c = ideas::catalog();
-    assert_eq!(c["ideas"].as_array().unwrap().len(), ideas::IDEAS.len());
+    assert_eq!(c["ideas"].as_array().unwrap().len(), ideas::all().count());
     assert!(c["compat"].as_array().unwrap().len() >= 20);
 }
 

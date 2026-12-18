@@ -51,6 +51,7 @@ pub mod blocks2; // [blocks2] building blocks batch 2 (LIGHTING_BLOCKS_2.md)
 pub mod schemes; // [schemes] colour schemes + scheme × effect affinity (LIGHTING_SCHEMES.md)
 pub mod ideas; // [ideas] auto building blocks (LIGHTING_SCHEMES.md › Ideas)
 pub mod pixels; // [pixels] pixel-bar effects (LIGHTING_PIXELS.md)
+pub mod spatial; // [spatial] wedge sweeps + pixel families (LIGHTING_SCHEMES.md › Spatial families)
 pub mod strip; // Lighting UI agent: rendered timeline strips (what the lanes draw)
 
 pub use render::{DeckInput, DeckLight, MixInput, Renderer, Settings};

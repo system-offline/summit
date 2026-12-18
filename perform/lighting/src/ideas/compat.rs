@@ -60,10 +60,10 @@ pub const TABLE: &[(&str, &str, Rel, &str, &str)] = &[
 
 /// The relation between two ideas (either order), with its reason (EN, JA).
 pub fn rel(a: &str, b: &str) -> Option<(Rel, &'static str, &'static str)> {
-    TABLE.iter().find(|(x, y, ..)| (*x == a && *y == b) || (*x == b && *y == a)).map(|(_, _, r, en, ja)| (*r, *en, *ja))
+    TABLE.iter().find(|(x, y, ..)| (*x == a && *y == b) || (*x == b && *y == a)).map(|(_, _, r, en, ja)| (*r, *en, *ja)).or_else(|| crate::spatial::ideas::rel(a, b)) // [spatial]
 }
 
 /// The table as JSON rows (for the UI / docs).
 pub fn rows() -> Vec<serde_json::Value> {
-    TABLE.iter().map(|(a, b, r, en, ja)| serde_json::json!({ "a": a, "b": b, "rel": r.id(), "why": en, "why_ja": ja })).collect()
+    TABLE.iter().chain(crate::spatial::ideas::TABLE.iter()).map(|(a, b, r, en, ja)| serde_json::json!({ "a": a, "b": b, "rel": r.id(), "why": en, "why_ja": ja })).collect()
 }

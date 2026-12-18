@@ -71,6 +71,8 @@ pub struct GenParams {
     pub blocks: crate::blocks::compose::BlockSet,
     /// [pixels] pixel-bar patterns: how much and how varied (`pixels::gen`; negative = the style's).
     pub pixels: crate::pixels::gen::PixelStyle,
+    /// [spatial] wedge sweeps + pixel families: the Pixel effects toggle and the blocks Auto picked (`spatial/`).
+    pub spatial: crate::spatial::ideas::SpatialParams,
     // [blocks2] LIGHTING_BLOCKS_2.md (`blocks2/gen.rs`)
     /// 0..1: how far each section's palette follows its harmony (Emotional Temperature; 0 = off).
     pub emotion: f32,
@@ -119,6 +121,7 @@ impl GenParams {
             restraint: 0.0,
             blocks: Default::default(),
             pixels: Default::default(),
+            spatial: Default::default(), // [spatial]
             emotion: 0.0,                // [blocks2]
             blocks2: Default::default(), // [blocks2]
             scheme: "auto".into(),       // [schemes]
@@ -586,6 +589,8 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     let family = custom_family(p).unwrap_or_else(|| palette_family(&p.palette, &p.style));
     // [schemes] colour schemes chosen from the music with the effects (None = classic palettes)
     // [ideas] Auto: pick the building blocks from the music first (they shape the scheme choice)
+    let sx = crate::spatial::ideas::prepare(a, p); // [spatial] the Pixel effects toggle (auto / on / off)
+    let p = sx.as_ref().unwrap_or(p);
     let iplan = crate::ideas::choose(a, p);
     let pi = iplan.as_ref().map(|ip| ip.params(p));
     let p = pi.as_ref().unwrap_or(p);

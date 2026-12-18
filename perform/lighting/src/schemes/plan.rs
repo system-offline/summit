@@ -671,6 +671,7 @@ fn realise_cue(c: &mut Cue, role: Role, s: &Scheme, p: &SchemeParams) {
                 *x = realise(*x, role, p);
             }
         }
+        Some(Effect::Sweep(sw)) => sw.colors.iter_mut().for_each(|x| *x = realise(*x, role, p)), // [spatial]
         Some(Effect::Pixel(fx)) => {
             // pixel bars are RGB: bar recipes; patterns with their own colours get the scheme's
             // white is punctuation, not a pixel colour (the bars read white otherwise)
