@@ -197,3 +197,38 @@ struct LightBrowser: View {
         }
     }
 }
+
+/// Drives Perform's display link from the Lighting screen without stealing it: attaches only when nothing drives it
+/// (e.g. Perform isn't on screen), detaches only what it attached, and re-attaches if another screen let go (Lighting
+/// in a detached window while Perform closes in the main one).
+struct LightDisplayLinkHost: NSViewRepresentable {
+    func makeNSView(context: Context) -> HostView { HostView() }
+    func updateNSView(_ v: HostView, context: Context) {}
+
+    final class HostView: NSView {
+        private var attached = false
+        private var timer: Timer?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            MainActor.assumeIsolated {
+                timer?.invalidate(); timer = nil
+                if window != nil {
+                    claimIfFree()
+                    let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.claimIfFree() } }
+                    RunLoop.main.add(t, forMode: .common)
+                    timer = t
+                } else if attached {
+                    attached = false
+                    PerformModel.shared.detachDisplay()
+                }
+            }
+        }
+        @MainActor private func claimIfFree() {
+            let m = PerformModel.shared
+            guard window != nil, m.engine != nil, !m.isDriving else { return }
+            m.attachDisplay(self)
+            attached = true
+        }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}

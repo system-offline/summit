@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use crate::build::Motion;
 use crate::live::{Clock, DropCue, Live};
 use crate::show::{eval_cue, CompiledShow, Look, SectionKind, Show};
 use crate::venue::{ChannelKind, Venue};
@@ -18,6 +19,15 @@ pub struct ChaseClock {
 }
 
 impl ChaseClock {
+    /// The last mapped beat if this clock is the one that mapped `beat` (else `beat`).
+    pub fn mapped_or(&self, beat: f64) -> f64 {
+        if self.init && self.last == beat {
+            self.mapped
+        } else {
+            beat
+        }
+    }
+
     pub fn map(&mut self, beat: f64, factor: f32) -> f64 {
         if factor == 1.0 || !beat.is_finite() {
             *self = ChaseClock { mapped: beat, last: beat, init: true };
@@ -72,6 +82,8 @@ pub struct MixInput {
 pub struct PreparedShow {
     pub compiled: CompiledShow,
     pub groups: Vec<Vec<usize>>,
+    /// Has Build cues (movement output); false = `motion` is never called.
+    pub has_build: bool,
 }
 
 impl PreparedShow {
@@ -90,7 +102,32 @@ impl PreparedShow {
                 }
             })
             .collect();
-        PreparedShow { compiled, groups }
+        let has_build = compiled.show.tracks.iter().any(|t| t.cues.iter().any(|c| matches!(c.effect, Some(crate::show::Effect::Build(_)))));
+        PreparedShow { compiled, groups, has_build }
+    }
+
+    /// Movement from active Build cues into `out` (fixtures that move only). Returns true if any.
+    pub fn motion(&self, t_ms: f64, beat: f64, moves: &[bool], out: &mut [Motion]) -> bool {
+        if !self.has_build {
+            return false;
+        }
+        let t = self.compiled.local_ms(t_ms);
+        let mut any = false;
+        for (ti, fixtures) in self.groups.iter().enumerate() {
+            if let Some(c) = self.compiled.active(ti, t) {
+                if let Some(crate::show::Effect::Build(bp)) = &c.cue.effect {
+                    let crate::build::CuePhase::Build { p, .. } = crate::build::cue_phase(bp, c.start, c.end, t, c.mpb) else { continue };
+                    let n = fixtures.len();
+                    for (j, &fi) in fixtures.iter().enumerate() {
+                        if fi < out.len() && moves.get(fi).copied().unwrap_or(false) {
+                            out[fi] = crate::build::build_motion(bp, p, beat, j, n);
+                            any = true;
+                        }
+                    }
+                }
+            }
+        }
+        any
     }
 
     /// Evaluate at show time `t_ms` and grid beat `beat` into `out` (one look per venue fixture).
@@ -169,6 +206,15 @@ pub struct Renderer {
     /// The live beat clock (leading deck, else free-running).
     pub clock: Clock,
     last_now: Option<f64>,
+    /// Per-fixture movement this frame (Build: shows and live); NaN = channels at rest.
+    pub motion: Vec<Motion>,
+    motion_dirty: bool,
+    /// Fixtures with pan/tilt or an effect motor (movers, derbies): the only ones Build moves.
+    pub moves: Vec<bool>,
+}
+
+fn moving(f: &crate::venue::Fixture) -> bool {
+    f.has(ChannelKind::Pan) || f.has(ChannelKind::Tilt) || f.kind == "effect" || f.kind == "mover"
 }
 
 fn xf_gain(cf: f64, deck: usize) -> f64 {
@@ -188,7 +234,11 @@ impl Renderer {
         let n = venue.fixtures.len();
         let universes = venue.universes().into_iter().map(|u| (u, [0u8; 512])).collect();
         let live = Live::new(n, &venue);
+        let moves = venue.fixtures.iter().map(moving).collect();
         Renderer {
+            motion: vec![Motion::NONE; n],
+            motion_dirty: false,
+            moves,
             live,
             chase: [ChaseClock::default(); 3],
             clock: Clock { beat: 0.0, bpm: 120.0, deck: -1 },
@@ -216,6 +266,8 @@ impl Renderer {
         self.autoloop = None;
         self.scratch = [vec![Look::DARK; n], vec![Look::DARK; n]];
         self.looks = vec![Look::DARK; n];
+        self.motion = vec![Motion::NONE; n];
+        self.moves = venue.fixtures.iter().map(moving).collect();
         self.universes = venue.universes().into_iter().map(|u| (u, [0u8; 512])).collect();
         self.live.rebind(&venue);
         self.venue = venue;
@@ -362,11 +414,23 @@ impl Renderer {
             }
             self.looks[f] = Look { color: col, intensity: inten.min(1.0) };
         }
+        // movement (Build cues of the leading deck's show)
+        if self.motion_dirty {
+            self.motion.fill(Motion::NONE);
+            self.motion_dirty = false;
+        }
+        if let Some(i) = lead {
+            if let Some(ds) = &self.decks[i] {
+                let t_ms = self.positions[i] * 1000.0;
+                let b = self.chase[i].mapped_or(beats[i]);
+                self.motion_dirty |= ds.show.motion(t_ms, b, &self.moves, &mut self.motion);
+            }
+        }
         if !self.live.idle() {
             let drop = if self.live.wants_drops() { self.next_drop(input, lead) } else { None };
             let scene_beat = self.chase[2].map(self.clock.beat, factor);
             let clock = self.clock;
-            self.live.apply(&mut self.looks, now, clock, scene_beat, drop.as_ref(), &self.venue);
+            self.motion_dirty |= self.live.apply(&mut self.looks, now, clock, scene_beat, drop.as_ref(), &self.venue, &self.moves, &mut self.motion);
         }
         let master = if settings.blackout { 0.0 } else { settings.master.clamp(0.0, 1.0) };
         if master < 1.0 {
@@ -418,6 +482,16 @@ impl Renderer {
                     ChannelKind::White => byte(l.color[3]),
                     ChannelKind::Amber => byte(l.color[4]),
                     ChannelKind::Uv => byte(l.color[5]),
+                    ChannelKind::Pan | ChannelKind::Tilt | ChannelKind::FunctionSpeed if !self.motion[fi].is_none() => {
+                        let m = self.motion[fi];
+                        let off = |v: f32| (ch.default as f32 + v * 127.0).round().clamp(0.0, 255.0) as u8;
+                        match ch.kind {
+                            ChannelKind::Pan if m.pan.is_finite() => off(m.pan),
+                            ChannelKind::Tilt if m.tilt.is_finite() => off(m.tilt),
+                            ChannelKind::FunctionSpeed if m.spin.is_finite() => (m.spin * 255.0).round().clamp(0.0, 255.0) as u8,
+                            _ => ch.default,
+                        }
+                    }
                     // fog: only the fog controller drives it (not shows, master or blackout)
                     ChannelKind::Fog => (self.live.fog_level * 255.0).round().clamp(0.0, 255.0) as u8,
                     // TODO(movement/strobe hw): pan/tilt/gobo/strobe channels rest at their defaults;

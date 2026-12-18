@@ -99,6 +99,18 @@ pub enum Action {
         id: Option<String>,
     },
     StackBack,
+    /// Button: Build. Tap = a build that ends on the next phrase line (`bars` 0), after `bars`
+    /// bars, or at the next drop; hold (> 0.5 s) = a manual build that drops on release.
+    Build {
+        #[serde(default)]
+        bars: u32,
+        #[serde(default)]
+        until_drop: bool,
+        #[serde(default)]
+        params: crate::build::BuildParams,
+    },
+    /// Button: drop now (ends a running build with its hit).
+    BuildDrop,
     /// Button: fog while held.
     FogHold,
     FogBurst,
@@ -196,13 +208,15 @@ pub struct Surface {
     /// Last LED value sent per input key.
     leds: HashMap<InputKey, u8>,
     feedback_due: bool,
+    /// Build buttons held: when they went down.
+    build_down: HashMap<InputKey, std::time::Instant>,
 }
 
 const STROBE_STEPS: [f32; 5] = [1.0, 0.5, 0.25, 0.125, 0.0625];
 
 impl Surface {
     pub fn new(shared: Arc<Mutex<Shared>>, sink: Box<dyn MidiSink>) -> Surface {
-        Surface { shared, sink, strobe_beats: 0.25, held: HashMap::new(), leds: HashMap::new(), feedback_due: true }
+        Surface { shared, sink, strobe_beats: 0.25, held: HashMap::new(), leds: HashMap::new(), feedback_due: true, build_down: HashMap::new() }
     }
 
     fn strobe_fixup(&self, mut ov: Override) -> Override {
@@ -337,6 +351,24 @@ impl SurfaceHandler for Surface {
                     live(LiveCmd::StackBack);
                 }
             }
+            Action::Build { bars, until_drop, params } => {
+                if pressed {
+                    self.build_down.insert(key.clone(), std::time::Instant::now());
+                    let mut ov = Override::new(SURFACE_BUILD, OverrideKind::Build { bars, until_drop, manual: false, params: params.clone() });
+                    ov.latched = true;
+                    live(LiveCmd::Press(ov));
+                } else if let Some(t0) = self.build_down.remove(&key) {
+                    // held: a manual-length build, the release is the drop
+                    if t0.elapsed().as_secs_f32() > 0.5 {
+                        live(LiveCmd::Release(SURFACE_BUILD.into()));
+                    }
+                }
+            }
+            Action::BuildDrop => {
+                if pressed {
+                    live(LiveCmd::Release(SURFACE_BUILD.into()));
+                }
+            }
             Action::FogHold => live(LiveCmd::FogHold(pressed)),
             Action::FogBurst => {
                 if pressed {
@@ -376,6 +408,7 @@ impl SurfaceHandler for Surface {
                     _ => false,
                 },
                 Action::FogHold | Action::FogBurst => lv.fog.on,
+                Action::Build { .. } | Action::BuildDrop => lv.overrides.iter().any(|o| o.kind == "build" && !o.releasing),
                 Action::Mode { mode } => lv.mode == *mode,
                 Action::ReleaseOverrides => !lv.overrides.is_empty(),
                 _ => false,
@@ -408,6 +441,9 @@ impl SurfaceHandler for Surface {
         }
     }
 }
+
+/// Override id of builds fired from a surface.
+pub const SURFACE_BUILD: &str = "surface-build";
 
 /// Inputs of a map that two bindings share (shown as a warning).
 pub fn conflicts(map: &ControlMap) -> Vec<String> {
@@ -506,6 +542,7 @@ pub fn control_one_default_map() -> ControlMap {
     add(note(0x33), Action::StackGo { id: None }, "Stack GO", Some(Led { on: 0x0C, off: 0x04 }));
     add(note(0x35), Action::StackBack, "Stack back", None);
     add(note(0x37), Action::SceneRelease, "Release scene", None);
+    add(note(0x36), Action::Build { bars: 0, until_drop: false, params: crate::build::BuildParams::default() }, "Build (tap: to the next phrase; hold: until release) (Tap button)", Some(Led { on: 0x3C, off: 0x14 }));
     // effect buttons
     let mut freeze = Override::new("surface-freeze", OverrideKind::Freeze);
     freeze.latched = true;

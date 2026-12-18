@@ -45,6 +45,7 @@ pub mod scene;
 pub mod edit;
 pub mod profiles;
 pub mod control;
+pub mod build;
 
 pub use render::{DeckInput, DeckLight, MixInput, Renderer, Settings};
 pub use system::{DeckSource, LightingSystem, Status};

@@ -7,11 +7,7 @@ import SwiftUI
 /// timeline ("why" view) on the left; the Shows panel (every track's show state, import, generate) on the right.
 struct LightScreen: View {
     @Environment(AppModel.self) private var app
-    @State private var demo: VizDemoSource = {
-        let d = VizDemoSource()
-        if LightModel.isSnapshot { d.frozenTime = 12 }   // deterministic snapshots (and t - t0 stays ≥ 0)
-        return d
-    }()
+    @State private var demo = VizDemoSource()
     @AppStorage("light.side") private var side = "tracks"
     private var m: LightModel { LightModel.shared }
     private var perf: PerformModel { PerformModel.shared }
@@ -62,10 +58,11 @@ struct LightScreen: View {
             }
         }
         // Perform's waveforms and times on this screen are drawn from the display link this view hosts.
-        .background(PerformDisplayLinkHost(model: PerformModel.shared).frame(width: 1, height: 1), alignment: .topLeading)
+        .background(LightDisplayLinkHost().frame(width: 1, height: 1), alignment: .topLeading)
         .background(Tokens.bg)
         // The timeline follows the deck you're hearing (until you pick another track).
         .onChange(of: perf.reference) { _, r in followDeck(r) }
+        .onChange(of: app.player.isPlaying) { _, playing in if playing && perf.audioOn { perf.pausePlayer() } }
         .onChange(of: perf.trackIDs) { _, _ in followDeck(perf.reference) }
         .overlay {
             // Snapshots can't capture sheet windows: draw the sheet in place.
@@ -81,6 +78,7 @@ struct LightScreen: View {
             perf.attach(api: app.api, library: app.library, playlists: app.playlists, player: app.player,
                         toasts: app.toasts, undo: app.undoManager)
             followDeck(perf.reference)
+            if perf.audioOn { perf.pausePlayer() }   // one audio path: the decks
             m.attach(app)
             m.screenAppeared()
             if LightModel.isSnapshot { snapshotSetup() }

@@ -63,6 +63,20 @@ pub enum OverrideKind {
     },
     /// Hold the look on stage at the moment of the press.
     Freeze,
+    /// High-suspense build into a drop (`build.rs`), bar-quantised: ends on the next 8-bar phrase
+    /// line (`bars` 0), after `bars` bars (ending on a bar line), or at the leading deck's next drop
+    /// (`until_drop`, from the show's sections). `manual`: no set end, it builds until released.
+    /// Release (or reaching the end) = the drop: the release style's hit fires.
+    Build {
+        #[serde(default)]
+        bars: u32,
+        #[serde(default)]
+        until_drop: bool,
+        #[serde(default)]
+        manual: bool,
+        #[serde(default)]
+        params: crate::build::BuildParams,
+    },
     /// Multiply the speed of every beat-based effect (chases, pulses, autoloops, scene effects);
     /// 0.25..4. Cue timing stays on the track.
     ChaseSpeed { factor: f32 },
@@ -78,6 +92,7 @@ impl OverrideKind {
             OverrideKind::Flash { .. } => "flash",
             OverrideKind::Freeze => "freeze",
             OverrideKind::ChaseSpeed { .. } => "chase_speed",
+            OverrideKind::Build { .. } => "build",
         }
     }
 
@@ -92,6 +107,7 @@ impl OverrideKind {
             OverrideKind::Flash { .. } => 60,
             OverrideKind::Blackout => 100,
             OverrideKind::ChaseSpeed { .. } => 0,
+            OverrideKind::Build { .. } => 40,
         }
     }
 }
@@ -249,6 +265,11 @@ pub struct OverrideStatus {
     pub level: f32,
     pub priority: i32,
     pub releasing: bool,
+    /// Build: progress 0..1 and beats until the drop (None for other kinds / manual builds).
+    #[serde(default)]
+    pub progress: Option<f32>,
+    #[serde(default)]
+    pub beats_left: Option<f32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -511,6 +532,18 @@ struct Active {
     releasing: bool,
     t0: f64,
     snapshot: Vec<Look>,
+    /// Build run state (set on its first frame), and "drop now" (released).
+    build: Option<BuildRun>,
+    finish: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BuildRun {
+    start: f64,
+    end: f64,
+    fog_fired: bool,
+    p: f32,
+    left: f64,
 }
 
 struct SceneSlot {
@@ -602,7 +635,7 @@ impl Live {
 
     /// Wants the next drop of the leading deck (fog before drop is armed).
     pub fn wants_drops(&self) -> bool {
-        self.fog.s.armed && self.fog.s.before_drop
+        (self.fog.s.armed && self.fog.s.before_drop) || self.overrides.iter().any(|a| matches!(a.ov.kind, OverrideKind::Build { until_drop: true, .. }) && a.build.is_none())
     }
 
     pub fn fog_settings(&self) -> &FogSettings {
@@ -713,7 +746,7 @@ impl Live {
         } else {
             self.seq += 1;
             let freeze = matches!(ov.kind, OverrideKind::Freeze);
-            self.overrides.push(Active { ov, prio, seq: self.seq, fixtures, level: 0.0, releasing: false, t0: now, snapshot: vec![Look::DARK; n] });
+            self.overrides.push(Active { ov, prio, seq: self.seq, fixtures, level: 0.0, releasing: false, t0: now, snapshot: vec![Look::DARK; n], build: None, finish: false });
             if freeze {
                 self.pending_freeze = true;
             }
@@ -724,6 +757,10 @@ impl Live {
     fn release(&mut self, id: &str, fade_ms: Option<f32>) {
         for a in &mut self.overrides {
             if a.ov.id == id {
+                if matches!(a.ov.kind, OverrideKind::Build { .. }) {
+                    a.finish = true; // release = the drop
+                    continue;
+                }
                 a.releasing = true;
                 if let Some(f) = fade_ms {
                     a.ov.fade_out_ms = f;
@@ -807,7 +844,11 @@ impl Live {
     }
 
     /// Per frame, after the decks are mixed into `looks` (no master yet). `dt` from `now`.
-    pub fn apply(&mut self, looks: &mut [Look], now: f64, clock: Clock, scene_beat: f64, drop: Option<&DropCue>, venue: &Venue) {
+    /// Returns true if it wrote movement into `motion` (Build on moving fixtures).
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply(&mut self, looks: &mut [Look], now: f64, clock: Clock, scene_beat: f64, drop: Option<&DropCue>, venue: &Venue, moves: &[bool], motion: &mut [crate::build::Motion]) -> bool {
+        let mut moved = false;
+        let mut spawn: Vec<Override> = vec![];
         let dt = match self.last_now {
             Some(t) => (now - t).clamp(0.0, 0.25) as f32,
             None => 0.0,
@@ -974,12 +1015,76 @@ impl Live {
                     }
                 }
                 OverrideKind::ChaseSpeed { .. } => {}
+                OverrideKind::Build { bars, until_drop, manual, params } => {
+                    let beat = clock.beat;
+                    let mpb = 60.0 / clock.bpm.max(1.0);
+                    // start on the first frame; a seek back before the start restarts it
+                    if a.build.map(|b| beat < b.start - 0.5).unwrap_or(true) {
+                        let end = if *manual {
+                            beat + if *bars > 0 { *bars as f64 * 4.0 } else { 32.0 }
+                        } else if *until_drop && drop.is_some() {
+                            let d = drop.unwrap();
+                            beat + d.in_ms / 1000.0 / mpb
+                        } else {
+                            crate::build::end_beat(beat, *bars)
+                        };
+                        a.build = Some(BuildRun { start: beat, end: end.max(beat + 1.0), fog_fired: false, p: 0.0, left: end - beat });
+                    }
+                    let mut run = a.build.unwrap();
+                    let span = (run.end - run.start).max(1.0);
+                    let mut p = ((beat - run.start) / span) as f32;
+                    let mut left = run.end - beat;
+                    if *manual {
+                        p = p.min(0.97);
+                        left = left.max(2.0);
+                    } else if beat >= run.end {
+                        a.finish = true;
+                    }
+                    run.p = p.clamp(0.0, 1.0);
+                    run.left = left.max(0.0);
+                    if params.fog && !run.fog_fired && p >= 0.8 {
+                        run.fog_fired = true;
+                        let ms = ((left.max(1.0) * mpb * 1000.0) as u32).min(4000);
+                        let _ = self.fog.request(now, ms, "build");
+                    }
+                    a.build = Some(run);
+                    if a.finish {
+                        if params.release != crate::build::BuildRelease::Straight {
+                            let mut hit = Override::new("build-hit", OverrideKind::Flash { color: Some(Color::WHITE), decay_ms: crate::build::hit_decay_ms(clock.bpm) });
+                            hit.groups = a.ov.groups.clone();
+                            spawn.push(hit);
+                        }
+                        a.releasing = true;
+                        a.level = 0.0;
+                        continue;
+                    }
+                    let n = a.fixtures.len();
+                    for (j, &f) in a.fixtures.iter().enumerate() {
+                        if let Some(l) = looks.get_mut(f) {
+                            let b = crate::build::build_frame(params, p, left, scene_beat, j, n, *l);
+                            for k in 0..6 {
+                                l.color[k] += (b.color[k] - l.color[k]) * e;
+                            }
+                            l.intensity += (b.intensity - l.intensity) * e;
+                        }
+                        if moves.get(f).copied().unwrap_or(false) {
+                            if let Some(m) = motion.get_mut(f) {
+                                *m = crate::build::build_motion(params, p, scene_beat, j, n);
+                                moved = true;
+                            }
+                        }
+                    }
+                }
             }
         }
         self.overrides.retain(|a| !(a.releasing && a.level <= 0.0));
+        for ov in spawn {
+            self.press(ov, venue, now);
+        }
 
         // fog
         self.fog_level = self.fog.tick(now, drop);
+        moved
     }
 
     /// Fill `out` (reusing its allocations).
@@ -1005,6 +1110,9 @@ impl Live {
             o.level = a.level;
             o.priority = a.prio;
             o.releasing = a.releasing;
+            let manual = matches!(a.ov.kind, OverrideKind::Build { manual: true, .. });
+            o.progress = a.build.filter(|_| !manual).map(|b| b.p);
+            o.beats_left = a.build.filter(|_| !manual).map(|b| b.left as f32);
         }
         out.chase_factor = self.chase_factor();
         match &self.stack {

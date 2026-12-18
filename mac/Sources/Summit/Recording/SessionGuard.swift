@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import PerformEngine
+import SummitCoreKit
 import SummitKit
 import SummitUI
 
@@ -45,6 +46,7 @@ final class SessionGuard {
     private var lastWritten: Data?
     private var pending: Session?
     private weak var app: AppModel?
+    var coreModel: CoreModel? { app?.core }
     private var enabled = false
 
     static var file: URL {

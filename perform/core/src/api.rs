@@ -67,6 +67,7 @@ pub const METHODS: &[&str] = &[
     "playlists.set_tracks",
     "playlists.add",
     "plays.record",
+    "sets.save",
     "folders.list",
     "folders.add",
     "folders.remove",
@@ -296,6 +297,17 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
             let tracks: Vec<i64> = arg(p, "tracks")?;
             db.write(|c| library::add_to_playlist(c, id, &tracks))?;
             json!(true)
+        }
+        // [rec] a recorded set + tracklist: {kind?, name?, started_at, ended_at?, notes?, plays:[{uid, at, secs, deck?}]}
+        "sets.save" => {
+            let kind: String = opt(p, "kind")?.unwrap_or_else(|| "set".into());
+            let name: Option<String> = opt(p, "name")?;
+            let notes: Option<String> = opt(p, "notes")?;
+            let started: i64 = arg(p, "started_at")?;
+            let ended: Option<i64> = opt(p, "ended_at")?;
+            let plays: Vec<library::SetPlay> = opt(p, "plays")?.unwrap_or_default();
+            let (id, n) = db.write(|c| library::save_set(c, &kind, name.as_deref(), started, ended, notes.as_deref(), &plays))?;
+            json!({"id": id, "plays": n})
         }
         "plays.record" => {
             let id = track_id(core, p)?;

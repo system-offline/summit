@@ -29,7 +29,7 @@ fn default_map_is_complete_and_conflict_free() {
     let m = control_one_default_map();
     assert!(conflicts(&m).is_empty());
     // 32 pads + 4 bank + 9 colour + full/blackout/UV + play/back/override + 4 effect + 2 knobs + strip
-    assert_eq!(m.bindings.len(), 32 + 4 + 9 + 3 + 3 + 4 + 2 + 1);
+    assert_eq!(m.bindings.len(), 32 + 4 + 9 + 3 + 4 + 4 + 2 + 1);
     // SoundSwitch's autoloop numbering: note n → slot (n%4)*8 + n/4
     let slot_of = |n: u8| m.bindings.iter().find(|b| b.input == format!("note:1:{n}")).map(|b| b.action.clone());
     assert_eq!(slot_of(0), Some(Action::SceneSlot { slot: 0 }));

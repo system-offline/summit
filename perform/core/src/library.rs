@@ -762,6 +762,48 @@ pub fn record_play(
     Ok(c.last_insert_rowid())
 }
 
+// [rec] Recording & Reliability: a recorded DJ set and its tracklist (sets / plays). -----------------
+
+/// One tracklist entry of a recorded set: the track, when it was first heard (unix ms), how long.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SetPlay {
+    pub uid: String,
+    pub at: i64,
+    pub secs: f64,
+    #[serde(default)]
+    pub deck: Option<i64>,
+}
+
+/// Save a set (kind set/practice/listening) with its plays (context `deck`, client `mac`). Plays whose
+/// track isn't in the library are skipped. Returns (set id, plays written).
+pub fn save_set(
+    c: &Connection,
+    kind: &str,
+    name: Option<&str>,
+    started_at: i64,
+    ended_at: Option<i64>,
+    notes: Option<&str>,
+    plays: &[SetPlay],
+) -> Result<(i64, usize)> {
+    c.execute(
+        "INSERT INTO sets (uid, kind, name, started_at, ended_at, notes) VALUES (?,?,?,?,?,?)",
+        params![new_uid(), kind, name, started_at, ended_at, notes],
+    )?;
+    let set = c.last_insert_rowid();
+    let mut n = 0;
+    for p in plays {
+        if let Some(t) = track_id_by_uid(c, &p.uid)? {
+            c.execute(
+                "INSERT INTO plays (track_id, at, secs, client, context, set_id, deck) VALUES (?,?,?,'mac','deck',?,?)",
+                params![t, p.at, p.secs, set, p.deck],
+            )?;
+            n += 1;
+        }
+    }
+    Ok((set, n))
+}
+// [/rec] --------------------------------------------------------------------------------------------
+
 // =========================================================================================== playlists
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

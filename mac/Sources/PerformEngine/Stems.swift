@@ -12,6 +12,9 @@ public struct StemsDeckState: Decodable, Equatable, Sendable {
     public var active: Bool
     public var on: [Bool]
     public var level: [Double]
+    public init(ready: Bool, active: Bool, on: [Bool], level: [Double]) {
+        self.ready = ready; self.active = active; self.on = on; self.level = level
+    }
     public static let empty = StemsDeckState(ready: false, active: false, on: [true, true, true, true],
                                              level: [1, 1, 1, 1])
 }
@@ -39,6 +42,9 @@ public struct StemsTrackStatus: Decodable, Equatable, Sendable {
     public var stage: String?
     public var error: String?
     public var meta: StemsMeta?
+    public init(state: String, progress: Double, stage: String?, error: String?, meta: StemsMeta?) {
+        self.state = state; self.progress = progress; self.stage = stage; self.error = error; self.meta = meta
+    }
     public static let none = StemsTrackStatus(state: "none", progress: 0, stage: nil, error: nil, meta: nil)
 }
 

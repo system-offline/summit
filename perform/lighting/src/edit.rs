@@ -18,6 +18,10 @@ use serde_json::Value;
 use crate::show::{Color, Cue, EditInfo, GroupTrack, SectionKind, Show};
 
 const UNDO_DEPTH: usize = 200;
+
+fn two() -> f64 {
+    2.0
+}
 const KEEP_VERSIONS: usize = 30;
 
 /// A cue reference: track index + cue index.
@@ -93,6 +97,22 @@ pub enum EditOp {
         #[serde(default)]
         why: Option<String>,
     },
+    /// Insert a Build (build.rs) over [start, end) on `groups` (empty = "all", layered on top) plus a
+    /// `hit_beats` drop hit after `end` (0 = none). Marked as a user build: regenerating the section
+    /// keeps it. Move / resize it like any cue; its look is edited through `params` (set_cue patch
+    /// `{"effect":{"type":"build",…}}`).
+    InsertBuild {
+        start: f64,
+        end: f64,
+        #[serde(default)]
+        groups: Vec<String>,
+        #[serde(default)]
+        params: crate::build::BuildParams,
+        #[serde(default = "two")]
+        hit_beats: f64,
+    },
+    /// Regenerate one section from a freshly generated show (keeps user builds).
+    RegenerateSection { section: usize, from: Box<Show> },
     AddTrack { group: String },
     RemoveTrack { track: usize },
 }
@@ -451,6 +471,53 @@ fn apply_op(show: &mut Show, op: &EditOp) -> Result<Option<usize>, String> {
             }
             Ok(Some(*index))
         }
+        EditOp::InsertBuild { start, end, groups, params, hit_beats } => {
+            if !(end > start) {
+                return Err("a build needs end > start".into());
+            }
+            let hit = match show.timebase {
+                crate::show::Timebase::Beats => hit_beats.max(0.0),
+                crate::show::Timebase::Ms => hit_beats.max(0.0) * show.ms_per_beat(),
+            };
+            let mut bp = params.clone();
+            bp.user = true;
+            bp.hit_beats = hit_beats.max(0.0) as f32;
+            let color = bp.colors.first().copied().unwrap_or(Color::WHITE);
+            let cue = Cue {
+                start: *start,
+                end: end + hit,
+                color,
+                color_to: None,
+                intensity: bp.intensity.clamp(0.0, 1.0),
+                intensity_to: None,
+                fade_in: 0.0,
+                fade_out: 0.0,
+                strobe: None,
+                effect: Some(crate::show::Effect::Build(bp)),
+            };
+            let groups = if groups.is_empty() { vec!["all".to_string()] } else { groups.clone() };
+            let mut first = None;
+            for g in &groups {
+                let t = match show.tracks.iter().rposition(|tr| &tr.group == g) {
+                    Some(t) => t,
+                    None => {
+                        show.tracks.push(GroupTrack { group: g.clone(), cues: vec![] });
+                        show.tracks.len() - 1
+                    }
+                };
+                let tr = &mut show.tracks[t];
+                clear(tr, *start, end + hit);
+                tr.cues.push(cue.clone());
+                let i = tr.cues.len() - 1;
+                let idx = sort_track(tr, Some(i));
+                first.get_or_insert(idx);
+            }
+            Ok(first.flatten())
+        }
+        EditOp::RegenerateSection { section, from } => {
+            regenerate_section(show, *section, from)?;
+            Ok(Some(*section))
+        }
         EditOp::AddTrack { group } => {
             show.tracks.push(GroupTrack { group: group.clone(), cues: vec![] });
             Ok(Some(show.tracks.len() - 1))
@@ -505,7 +572,27 @@ pub fn splice(show: &mut Show, a: f64, b: f64, src: &Show) {
 pub fn regenerate_section(show: &mut Show, section: usize, generated: &Show) -> Result<(), String> {
     let n = show.sections.len();
     let (a, b) = show.sections.get(section).map(|s| (s.start, s.end)).ok_or_else(|| format!("no section {section} (show has {n})"))?;
+    // user-inserted builds overlapping the section survive (they are edits, not generated looks)
+    let keep: Vec<(String, Cue)> = show
+        .tracks
+        .iter()
+        .flat_map(|t| t.cues.iter().map(move |c| (t.group.clone(), c)))
+        .filter(|(_, c)| c.end > a && c.start < b && matches!(&c.effect, Some(crate::show::Effect::Build(bp)) if bp.user))
+        .map(|(g, c)| (g, c.clone()))
+        .collect();
     splice(show, a, b, generated);
+    for (g, c) in keep {
+        let t = match show.tracks.iter().rposition(|t| t.group == g) {
+            Some(t) => t,
+            None => {
+                show.tracks.push(GroupTrack { group: g.clone(), cues: vec![] });
+                show.tracks.len() - 1
+            }
+        };
+        clear(&mut show.tracks[t], c.start, c.end);
+        show.tracks[t].cues.push(c);
+        sort_track(&mut show.tracks[t], None);
+    }
     let mid = show.to_ms((a + b) / 2.0);
     if let Some(gs) = generated.sections.iter().find(|s| generated.to_ms(s.start) <= mid && mid < generated.to_ms(s.end)) {
         show.sections[section].why = format!("regenerated ({} seed {}): {}", generated.meta.style, generated.meta.seed, gs.why);

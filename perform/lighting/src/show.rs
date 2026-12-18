@@ -294,6 +294,10 @@ pub enum Effect {
         #[serde(default = "half")]
         density: f32,
     },
+    /// High-suspense ramp across the cue into a drop (`build.rs`): accelerating chase, swell or
+    /// tension, desaturation to white, ramping strobe, faster movement, black / held last beat.
+    /// JSON: `{"type":"build","strobe":0.8,"movement":0.6,"release":"blackout_hit",…}`.
+    Build(crate::build::BuildParams),
 }
 
 // ------------------------------------------------------------------ IO
@@ -402,6 +406,8 @@ pub(crate) struct CCue {
     pub fade_in: f64,
     pub fade_out: f64,
     pub cue: Cue,
+    /// ms per beat of the show grid (Build progress / beats left).
+    pub mpb: f64,
 }
 
 /// A show prepared for playback: times in ms, cues sorted, ready for binary search.
@@ -417,6 +423,7 @@ pub struct CompiledShow {
 impl CompiledShow {
     pub fn new(show: Show) -> CompiledShow {
         let mut tracks = Vec::with_capacity(show.tracks.len());
+        let mpb0 = show.ms_per_beat();
         for gt in &show.tracks {
             let mut cues: Vec<CCue> = gt
                 .cues
@@ -428,6 +435,7 @@ impl CompiledShow {
                     fade_in: show.dur_ms(c.fade_in),
                     fade_out: show.dur_ms(c.fade_out),
                     cue: c.clone(),
+                    mpb: mpb0,
                 })
                 .collect();
             cues.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -614,6 +622,15 @@ pub(crate) fn eval_cue(c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usize) -> 
                     let which = ((step + idx as i64) & 1) as usize;
                     color = colors[which].to_f();
                 }
+            }
+            Effect::Build(bp) => {
+                let base = Look { color, intensity };
+                let l = match crate::build::cue_phase(bp, c.start, c.end, t_ms, c.mpb) {
+                    crate::build::CuePhase::Build { p, beats_left } => crate::build::build_frame(bp, p, beats_left, beat, idx, n, base),
+                    crate::build::CuePhase::Hit(x) => crate::build::hit_look(bp, x, base),
+                };
+                color = l.color;
+                intensity = l.intensity;
             }
             Effect::Sparkle { every_beats, density } => {
                 if *every_beats > 0.0 {

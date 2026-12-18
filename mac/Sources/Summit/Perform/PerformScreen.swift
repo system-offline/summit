@@ -41,11 +41,12 @@ struct PerformScreen: View {
                         PerformDeckPanel(d: 2 * pair, model: model, compact: compact || four)
                         Hairline(.vertical)
                         PerformMixerPanel(model: model, compact: compact || four, pair: pair)
-                            .fixedSize(horizontal: true, vertical: false)
+                            .fixedSize(horizontal: !four, vertical: false)
+                            .frame(width: four ? 250 : nil)   // both rows' channel strips line up
                         Hairline(.vertical)
                         PerformDeckPanel(d: 2 * pair + 1, model: model, compact: compact || four)
                     }
-                    .frame(height: four ? 196 : compact ? 178 : 262)
+                    .frame(height: four ? 184 : compact ? 178 : 262)
                 }
                 Hairline()
                 HStack(spacing: 0) {
@@ -230,7 +231,7 @@ struct PerformScreen: View {
                             TrackDrag.ids(from: p) { ids in if let id = ids.first { model.load(id, deck: d) } }
                         }
                 }
-                .frame(height: model.deckCount == 4 ? (compact ? 30 : 44) : compact ? 44 : 76)
+                .frame(height: model.deckCount == 4 ? (compact ? 28 : 36) : compact ? 44 : 76)
             }
         }
         .overlay(alignment: .bottomTrailing) {

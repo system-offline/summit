@@ -8,7 +8,7 @@ struct PlayerBar: View {
     @Environment(Router.self) private var router
 
     var body: some View {
-        if router.screen == .perform { PerformPlayerStrip() } else { ShellPlayerBar() }
+        if router.screen == .perform || router.screen == .lighting { PerformPlayerStrip() } else { ShellPlayerBar() }   // Lighting plays the decks too
     }
 }
 

@@ -28,7 +28,7 @@ pub fn build_plain(plain_path: &Path, date: &str, name: &str, plan: &[Planned], 
     let _ = std::fs::remove_file(plain_path);
     let c = Connection::open(plain_path).map_err(|e| e.to_string())?;
     // Page size 4096 and 80 reserved bytes per page (SQLCipher's IV + HMAC), before any table exists.
-    c.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA page_size = 4096; PRAGMA journal_mode = DELETE;").map_err(|e| e.to_string())?;
+    c.execute_batch("PRAGMA foreign_keys = ON; PRAGMA page_size = 4096; PRAGMA journal_mode = DELETE;").map_err(|e| e.to_string())?;
     unsafe {
         let mut n: i32 = sqlcipher::RESERVE as i32;
         let db = c.handle();
@@ -114,7 +114,7 @@ pub fn build_plain(plain_path: &Path, date: &str, name: &str, plan: &[Planned], 
         let analysed = if p.has_structure { 121 } else { 105 };
         c.execute(
             "INSERT INTO content (content_id, title, titleForSearch, subtitle, bpmx100, length, trackNo, discNo, artist_id_artist, artist_id_remixer,
-               originalartist_id, artist_id_composer, artist_id_lyricist, album_id, genre_id, label_id, key_id, color_id, image_id, djComment, rating,
+               artist_id_originalArtist, artist_id_composer, artist_id_lyricist, album_id, genre_id, label_id, key_id, color_id, image_id, djComment, rating,
                releaseYear, releaseDate, dateCreated, dateAdded, path, fileName, fileSize, fileType, bitrate, bitDepth, samplingRate, isrc,
                isHotCueAutoLoadOn, isKuvoDeliverStatusOn, kuvoDeliveryComment, masterDbId, masterContentId, analysisDataFilePath, analysedBits,
                contentLink, hasModified, cueUpdateCount, analysisDataUpdateCount, informationUpdateCount)

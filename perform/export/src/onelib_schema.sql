@@ -1,5 +1,5 @@
 -- OneLibrary (exportLibrary.db) schema and default rows, from rbox-onelib 0.3.2 (GPL-3.0, Dylan Jones).
--- rekordbox's OneLibrary schema
+-- rekordbox's OneLibrary schema. Summit fixes: content.artist_id_originalArtist (rbox schema.sql had originalartist_id; rbox diesel schema.rs and pyrekordbox agree on this name) and adds content.djPlayCount (pyrekordbox). Foreign keys point at the real primary keys (rbox: `x`(`id`), which SQLite rejects as a mismatch once enforced).
 
 CREATE TABLE `album`(
     `album_id` INTEGER PRIMARY KEY,
@@ -8,8 +8,8 @@ CREATE TABLE `album`(
     `image_id` INTEGER,
     `isComplation` INTEGER NOT NULL,
     `nameForSearch` TEXT,
-    FOREIGN KEY (`artist_id`) REFERENCES `artist`(`id`),
-    FOREIGN KEY (`image_id`) REFERENCES `image`(`id`)
+    FOREIGN KEY (`artist_id`) REFERENCES `artist`(`artist_id`),
+    FOREIGN KEY (`image_id`) REFERENCES `image`(`image_id`)
 );
 
 CREATE TABLE `artist`(
@@ -41,7 +41,7 @@ CREATE TABLE `content`(
     `discNo` INTEGER,
     `artist_id_artist` INTEGER,
     `artist_id_remixer` INTEGER,
-    `originalartist_id` INTEGER,
+    `artist_id_originalArtist` INTEGER,
     `artist_id_composer` INTEGER,
     `artist_id_lyricist` INTEGER,
     `album_id` INTEGER,
@@ -64,6 +64,7 @@ CREATE TABLE `content`(
     `bitDepth` INTEGER,
     `samplingRate` INTEGER,
     `isrc` TEXT,
+    `djPlayCount` INTEGER,
     `isHotCueAutoLoadOn` INTEGER,
     `isKuvoDeliverStatusOn` INTEGER,
     `kuvoDeliveryComment` TEXT,
@@ -76,12 +77,12 @@ CREATE TABLE `content`(
     `cueUpdateCount` INTEGER,
     `analysisDataUpdateCount` INTEGER,
     `informationUpdateCount` INTEGER,
-    FOREIGN KEY (`album_id`) REFERENCES `album`(`id`),
-    FOREIGN KEY (`genre_id`) REFERENCES `genre`(`id`),
-    FOREIGN KEY (`label_id`) REFERENCES `label`(`id`),
-    FOREIGN KEY (`key_id`) REFERENCES `key`(`id`),
-    FOREIGN KEY (`color_id`) REFERENCES `color`(`id`),
-    FOREIGN KEY (`image_id`) REFERENCES `image`(`id`)
+    FOREIGN KEY (`album_id`) REFERENCES `album`(`album_id`),
+    FOREIGN KEY (`genre_id`) REFERENCES `genre`(`genre_id`),
+    FOREIGN KEY (`label_id`) REFERENCES `label`(`label_id`),
+    FOREIGN KEY (`key_id`) REFERENCES `key`(`key_id`),
+    FOREIGN KEY (`color_id`) REFERENCES `color`(`color_id`),
+    FOREIGN KEY (`image_id`) REFERENCES `image`(`image_id`)
 );
 
 CREATE TABLE `cue`(

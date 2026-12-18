@@ -288,7 +288,11 @@ pub fn verify_usb(root: &Path, lib: &Library, manifest: &Manifest, opts: &UsbOpt
         let _ = std::fs::create_dir_all(&scratch);
         match crate::onelib::open_decrypted(&root.join("PIONEER/rekordbox/exportLibrary.db"), &scratch) {
             Ok(c) => {
-                let ic: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap_or_else(|e| e.to_string());
+                let mut ic: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap_or_else(|e| e.to_string());
+                let fk = c.prepare("PRAGMA foreign_key_check").and_then(|mut s| s.query_map([], |_| Ok(())).map(|r| r.count())).unwrap_or(usize::MAX);
+                if fk != 0 {
+                    ic = format!("{ic}, {fk} foreign-key violations");
+                }
                 let count = |sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap_or(-1) };
                 let contents = count("SELECT COUNT(*) FROM content");
                 let pls = count("SELECT COUNT(*) FROM playlist");
@@ -316,7 +320,7 @@ pub fn verify_usb(root: &Path, lib: &Library, manifest: &Manifest, opts: &UsbOpt
                 r.add(
                     "exportLibrary.db (SQLCipher → SQLite)",
                     ic == "ok" && contents == n as i64 && pls == playlists.len() as i64 && cues == want_cues as i64 && rated == 0 && bad == 0,
-                    format!("integrity {ic}; {contents} contents (want {n}), {pls} playlists (want {}), {cues} cues (want {want_cues}), {bad} rows differ, rating/colour rows {rated}", playlists.len()),
+                    format!("integrity + foreign keys {ic}; {contents} contents (want {n}), {pls} playlists (want {}), {cues} cues (want {want_cues}), {bad} rows differ, rating/colour rows {rated}", playlists.len()),
                 );
             }
             Err(e) => r.add("exportLibrary.db (SQLCipher → SQLite)", false, e),

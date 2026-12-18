@@ -45,7 +45,7 @@ final class VizDemoSource: LightingFrameSource, @unchecked Sendable {
     private static let chasePalette = [magenta, cyan, amber, blue]
 
     func fill(_ frame: VizFrame, at t: CFTimeInterval) {
-        let song = frozenTime ?? (t - t0)
+        let song = max(0, frozenTime ?? (t - t0))   // a snapshot time before t0 must not index a look at -1
         frame.time = frozenTime ?? t
         let beat = song * bpm / 60
         let look = self.look ?? Look.allCases.filter { $0 != .movers }[Int(beat / 32) % 5]

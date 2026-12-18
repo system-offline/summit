@@ -423,9 +423,7 @@ fn show_call(l: &mut LightState, m: &str, p: &Value) -> R {
             }
             let generated = perform_lighting::generate::generate_with(&analysis, &gp);
             let e = editor(l, &id)?;
-            let sec = e.show.sections.get(section).cloned().ok_or_else(|| format!("no section {section}"))?;
-            let r = e.apply(&EditOp::Splice { start: sec.start, end: sec.end, from: Box::new(generated.clone()) })?;
-            perform_lighting::edit::regenerate_section(&mut e.show, section, &generated).ok();
+            let r = e.apply(&EditOp::RegenerateSection { section, from: Box::new(generated) })?;
             let show = e.show.clone();
             preview(l, &show);
             Ok(json!({"state": r, "seed": gp.seed, "show": if want_show { to(&show) } else { Value::Null }}))

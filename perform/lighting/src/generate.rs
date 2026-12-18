@@ -58,6 +58,9 @@ pub struct GenParams {
     pub blackout_before_drop: bool,
     /// Keep the rig dim in the intro (instead of a low wash).
     pub dark_intro: bool,
+    /// Drama of builds into drops (0 = the simple chase + end strobe; 1 = 16-bar builds with an
+    /// accelerating chase, strobe ramp, wash to white and movement: `build.rs`). Live-lighting agent.
+    pub build_drama: f32,
     /// Venue group names: primary (pattern) group and secondary (pulse) group.
     pub primary_group: String,
     pub secondary_group: String,
@@ -83,6 +86,7 @@ impl GenParams {
             chase_speed: 1.0,
             blackout_before_drop: true,
             dark_intro: true,
+            build_drama: 0.6,
             primary_group: "wedges".into(),
             secondary_group: "bars".into(),
         };
@@ -96,6 +100,7 @@ impl GenParams {
                 chase_speed: 0.5,
                 blackout_before_drop: false,
                 dark_intro: false,
+                build_drama: 0.2,
                 ..base
             },
             "party" => GenParams {
@@ -105,6 +110,7 @@ impl GenParams {
                 strobe: 0.6,
                 movement: 0.85,
                 chase_speed: 1.0,
+                build_drama: 0.8,
                 ..base
             },
             "big_room" => GenParams {
@@ -115,6 +121,7 @@ impl GenParams {
                 movement: 0.75,
                 chase_speed: 1.0,
                 dark_intro: true,
+                build_drama: 1.0,
                 ..base
             },
             _ => base,
@@ -736,7 +743,35 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 ctx.accents.push(cue(drop_b - hold, drop_b, Color::BLACK, 0.0));
                 why.push(format!("{} beat{} of black before the drop", hold, if hold > 1.0 { "s" } else { "" }));
             }
-            if strobe >= 0.25 && sec.kind == SectionKind::Build {
+            let drama = p.build_drama.clamp(0.0, 1.0);
+            if drama > 0.0 && sec.kind == SectionKind::Build {
+                // Live-lighting agent: the Build effect (build.rs) over the end of the build, on top
+                let max_beats = 4.0 * if drama > 0.75 { 16.0 } else if drama > 0.4 { 8.0 } else { 4.0 };
+                let st = (drop_b - max_beats).max(s_beat);
+                let palc = family[pal_idx];
+                let bp = crate::build::BuildParams {
+                    intensity: master.min(1.0),
+                    strobe: strobe * (0.5 + 0.5 * drama),
+                    movement: p.movement.clamp(0.0, 1.0),
+                    tension: drama > 0.85 && sec.energy < 0.5,
+                    desaturate: 0.4 + 0.6 * drama,
+                    // the black hold and the drop hit are their own accent cues
+                    release: crate::build::BuildRelease::Straight,
+                    fog: false,
+                    colors: vec![palc[0], palc[1]],
+                    hit_beats: 0.0,
+                    user: false,
+                };
+                let mut c = cue(st, drop_b, palc[0], master);
+                c.effect = Some(Effect::Build(bp));
+                ctx.accents.push(c);
+                why.push(format!(
+                    "build over the last {} bars: chase 1 → ⅛ beat, {}wash to white{}",
+                    ((drop_b - st) / 4.0).round(),
+                    if drama > 0.85 && sec.energy < 0.5 { "room dims, " } else { "swell, " },
+                    if strobe > 0.0 { ", strobe ramping" } else { "" }
+                ));
+            } else if strobe >= 0.25 && sec.kind == SectionKind::Build {
                 let hold = if p.blackout_before_drop { if p.style == "big_room" { 2.0 } else { 1.0 } } else { 0.0 };
                 let bars = if strobe > 0.75 { 2.0 } else { 1.0 };
                 let st = (drop_b - hold - 4.0 * bars).max(s_beat);

@@ -256,12 +256,21 @@ final class RecModel {
     }
 }
 
-/// Saves a finished recording as a "set" in Summit's own database (perform/core sets/plays) when the core is on.
-/// The core API has no sets method yet: the sidecar tracklist JSON next to the audio is the record until it does.
+/// Saves a finished recording as a "set" in Summit's own database (perform/core `sets.save`: a `sets` row and one
+/// `plays` row per tracklist entry, context "deck") when the core is on. The sidecar JSON next to the audio is kept
+/// either way.
 @MainActor
 enum SummitSetStore {
     static func save(_ info: RecordingInfo) {
-        // Deliberately a no-op until perform/core exposes `sets.create` (see the Recording report).
-        _ = info
+        guard let core = SessionGuard.shared.coreModel?.core else { return }
+        let plays: [[String: Any]] = info.tracks.compactMap { e in
+            guard let uid = e.trackId else { return nil }
+            return ["uid": uid, "at": info.startedAt + Int64(e.start * 1000), "secs": e.audible, "deck": e.deck]
+        }
+        var p: [String: Any] = ["kind": "set", "name": info.name, "started_at": info.startedAt, "notes": info.path, "plays": plays]
+        if let end = info.endedAt { p["ended_at"] = end }
+        guard let d = try? JSONSerialization.data(withJSONObject: p) else { return }
+        let js = String(decoding: d, as: UTF8.self)
+        Task.detached(priority: .utility) { _ = try? core.callRaw("sets.save", js) }
     }
 }

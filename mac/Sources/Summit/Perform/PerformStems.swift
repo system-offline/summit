@@ -82,7 +82,16 @@ final class PerformStemsModel {
         timer = t
     }
 
+    /// Snapshot QA only (`--snapshot perform` with SUMMIT_STEMS_DEMO=1): deck A ready with vocals muted, deck B separating.
+    static let demo = PerformModel.isSnapshot && ProcessInfo.processInfo.environment["SUMMIT_STEMS_DEMO"] != nil
+
     func poll() {
+        if Self.demo {
+            deck = [StemsDeckState(ready: true, active: true, on: [false, true, true, true], level: [1, 1, 1, 1]), .empty]
+            track = [StemsTrackStatus(state: "ready", progress: 1, stage: nil, error: nil, meta: nil),
+                     StemsTrackStatus(state: "running", progress: 0.42, stage: "separate", error: nil, meta: nil)]
+            return
+        }
         guard !busy else { return }
         busy = true
         let engine = engine
@@ -148,7 +157,7 @@ struct PerformStemPads: View {
 
     private func pad(_ k: StemKind) -> some View {
         PerformDeckButton(title: StemS.name(k), lit: st.on[k.rawValue], color: Self.colors[k.rawValue],
-                          reason: emptyReason, help: StemS.padHelp(k), height: 22, onRefuse: { model.refuse(d, $0) }) {
+                          reason: PerformStemsModel.demo ? nil : emptyReason, help: StemS.padHelp(k), height: 22, onRefuse: { model.refuse(d, $0) }) {
             stems.toggle(d, k)
         }
         .contextMenu {
@@ -158,7 +167,7 @@ struct PerformStemPads: View {
     }
 
     @ViewBuilder private var notReady: some View {
-        if let why = emptyReason {
+        if let why = PerformStemsModel.demo ? nil : emptyReason {
             Text(why).font(Typo.body(10.5)).foregroundStyle(Tokens.faint).lineLimit(1)
         } else {
             switch tr.state {

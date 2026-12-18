@@ -76,11 +76,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.tabbingMode = .disallowed
+        windows = ShellWindows(model: model, main: window)   // before the content: views observe it from their first render
         let host = NSHostingView(rootView: RootView().environment(model))
         host.sizingOptions = []
         window.contentView = host
         model.window = window
-        windows = ShellWindows(model: model, main: window)
         if snapshot == nil && !UITest.isRequested {
             window.setFrameAutosaveName("SummitMain")
             if !window.setFrameUsingName("SummitMain") { window.center() }
@@ -130,8 +130,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
             switch (e.keyCode, mods) {
             case (53, []) where self.model.toasts.current != nil: self.model.toasts.dismiss()   // Esc: dismiss the toast
-            case (49, []) where r.screen == .perform: break  // Perform: Space never starts the player over the mix
+            case (49, []) where r.screen == .perform || r.screen == .lighting: break  // Perform / Lighting: Space never starts the player over the mix
             case (49, []) where windows?.entry(slot: .perform) != nil: break   // …nor while Perform is open in its own window
+            case (49, []) where windows?.entry(slot: .lighting) != nil: break  // …or Lighting (it plays the decks too)
             case (49, []): p.toggle()                    // Space
             case (123, [.option]): r.back()              // ⌥←
             case (124, [.option]): r.forward()           // ⌥→
