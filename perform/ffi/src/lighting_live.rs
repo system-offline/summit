@@ -158,6 +158,11 @@ pub fn call(l: &mut LightState, m: &str, p: &Value) -> R {
             "schemes.catalog" => Ok(perform_lighting::schemes::catalog()),
             _ => Err(format!("unknown method {m:?}")),
         },
+        // [ideas] auto building blocks: the ideas and their compatibility table (Generate sheet)
+        "ideas" => match m {
+            "ideas.catalog" => Ok(perform_lighting::ideas::catalog()),
+            _ => Err(format!("unknown method {m:?}")),
+        },
         _ => Err(format!("unknown method {m:?}")),
     }
 }

@@ -8,6 +8,7 @@ struct LightGenerateSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     @State private var p = LightModel.shared.params
+    @AppStorage("light.sheet.advanced") private var advanced = false
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
@@ -29,14 +30,58 @@ struct LightGenerateSheet: View {
                 .labelsHidden().frame(width: 140)
             }
             LSchemePicker(p: $p)   // [schemes] colour scheme (LightSchemes.swift)
+            LIdeasRow(p: $p, ids: ids)   // [ideas] what Auto picks per track + Boldness (LightIdeas.swift)
             slider(L("light.sheet.intensity", en: "Intensity", ja: "明るさ"), $p.intensity, 0.2...1,
                    L("light.sheet.intensity.h", en: "Overall level", ja: "全体の明るさ"))
-            slider(L("light.sheet.variety", en: "Colour variety", ja: "色の変化"), $p.colour_variety, 0...1,
-                   L("light.sheet.variety.h", en: "0 = one palette per track · ½ = per section · 1 = per phrase", ja: "0＝曲ごと・½＝セクションごと・1＝フレーズごと"))
             slider(L("light.sheet.strobe", en: "Strobe", ja: "ストロボ"), $p.strobe, 0...1,
                    L("light.sheet.strobe.h", en: "0 = never · ½ = drop hits and build ends · 1 = every impact", ja: "0＝なし・½＝ドロップとビルド終わり・1＝すべてのヒット"))
             slider(L("light.sheet.movement", en: "Movement", ja: "動き"), $p.movement, 0...1,
                    L("light.sheet.movement.h", en: "0 = calm washes · 1 = busy chases, runs and sparkle", ja: "0＝落ち着いたウォッシュ・1＝にぎやかなチェイス"))
+            // [ideas] everything per block (and the finer knobs) behind one disclosure, collapsed by default
+            Button { advanced.toggle() } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: advanced ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold))
+                    Text(L("light.sheet.adv", en: "Advanced", ja: "詳細設定")).labelStyle(10)
+                    Text(L("light.sheet.adv.h", en: "colour variety, chase, builds, pixels, every block by hand", ja: "色の変化・チェイス・ビルド・ピクセル・ブロックの手動設定"))
+                        .font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1)
+                }
+            }
+            .buttonStyle(.plain)
+            if advanced {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Tokens.s3) { advancedContent }.padding(.vertical, 2)
+                }
+                .frame(maxHeight: 380)
+            }
+            Hairline()
+            HStack {
+                Button(L("light.sheet.reset", en: "Reset to {s}", ja: "{s} に戻す", ["s": LightNames.style(p.style)])) { p = .preset(p.style) }
+                    .buttonStyle(FlatButtonStyle(.ghost, compact: true)).disabled(p.isPreset)
+                Spacer()
+                Button(L("cancel", en: "Cancel", ja: "キャンセル")) { dismiss() }
+                    .buttonStyle(FlatButtonStyle(.outline)).keyboardShortcut(.cancelAction)
+                Button(ids.count == 1 ? L("light.sheet.go", en: "Generate", ja: "生成") : L("light.sheet.goN", en: "Generate {n}", ja: "{n} 曲を生成", ["n": ids.count])) {
+                    var keep = p   // [ideas] dropped / added ideas are for this generation only
+                    keep.ideas.with = []; keep.ideas.without = []
+                    m.params = keep
+                    m.generate(ids, params: p)
+                    dismiss()
+                }
+                .buttonStyle(FlatButtonStyle(.primary)).keyboardShortcut(.defaultAction)
+                .disabled(ids.isEmpty)
+            }
+        }
+        .padding(Tokens.s6)
+        .frame(width: 520)
+        // [ideas] setting a block by hand under Advanced = manual blocks (the Ideas row offers "Let Auto choose")
+        .onChange(of: p.blocks) { _, _ in if p.ideas.isAuto { p.ideas.mode = "manual" } }
+        .onChange(of: p.blocks2) { _, _ in if p.ideas.isAuto { p.ideas.mode = "manual" } }
+        .background(Tokens.panel)
+    }
+
+    @ViewBuilder private var advancedContent: some View {
+            slider(L("light.sheet.variety", en: "Colour variety", ja: "色の変化"), $p.colour_variety, 0...1,
+                   L("light.sheet.variety.h", en: "0 = one palette per track · ½ = per section · 1 = per phrase", ja: "0＝曲ごと・½＝セクションごと・1＝フレーズごと"))
             slider(L("light.sheet.chase", en: "Chase speed", ja: "チェイス速度"), $p.chase_speed, 0.25...4,
                    L("light.sheet.chase.h", en: "× the beat (snaps to musical steps)", ja: "ビートの倍率（音楽的な刻みに丸めます）"), format: { String(format: "×%.2g", $0) })
             slider(L("light.sheet.build", en: "Build drama", ja: "ビルドの演出"), $p.build_drama, 0...1,
@@ -56,25 +101,6 @@ struct LightGenerateSheet: View {
             }
             LightBlocksSection(p: $p)   // [blocks] building blocks 11–20 (LightBlocks.swift)
             LB2GenerateSection(p: $p)   // [blocks2] batch-2 blocks (LightBlocks2.swift)
-            Hairline()
-            HStack {
-                Button(L("light.sheet.reset", en: "Reset to {s}", ja: "{s} に戻す", ["s": LightNames.style(p.style)])) { p = .preset(p.style) }
-                    .buttonStyle(FlatButtonStyle(.ghost, compact: true)).disabled(p.isPreset)
-                Spacer()
-                Button(L("cancel", en: "Cancel", ja: "キャンセル")) { dismiss() }
-                    .buttonStyle(FlatButtonStyle(.outline)).keyboardShortcut(.cancelAction)
-                Button(ids.count == 1 ? L("light.sheet.go", en: "Generate", ja: "生成") : L("light.sheet.goN", en: "Generate {n}", ja: "{n} 曲を生成", ["n": ids.count])) {
-                    m.params = p
-                    m.generate(ids, params: p)
-                    dismiss()
-                }
-                .buttonStyle(FlatButtonStyle(.primary)).keyboardShortcut(.defaultAction)
-                .disabled(ids.isEmpty)
-            }
-        }
-        .padding(Tokens.s6)
-        .frame(width: 520)
-        .background(Tokens.panel)
     }
 
     private var title: String {

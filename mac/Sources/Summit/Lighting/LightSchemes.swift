@@ -26,8 +26,12 @@ struct LSchemeCatalog: Decodable, Sendable {
     var schemes: [Scheme]
 
     @MainActor static var shared: LSchemeCatalog? = {
-        guard let e = PerformModel.shared.engine else { return nil }
-        return try? e.lighting.call("schemes.catalog", as: LSchemeCatalog.self)
+        // Perform's engine when it runs, else the generation worker (works with Perform and lighting off)
+        if let e = PerformModel.shared.engine, let c = try? e.lighting.call("schemes.catalog", as: LSchemeCatalog.self) { return c }
+        let m = LightModel.shared
+        guard let w = try? m.acquireWorker() else { return nil }
+        defer { m.releaseWorker() }
+        return try? w.lighting.call("schemes.catalog", as: LSchemeCatalog.self)
     }()
 
     func scheme(_ id: String) -> Scheme? { schemes.first { $0.id == id } }

@@ -88,6 +88,9 @@ pub struct GenParams {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub genre: String,
     // [/schemes]
+    /// [ideas] "auto" = the generator picks the building blocks from the music (`ideas/`);
+    /// "manual" (default) = `blocks` / `blocks2` / `emotion` as given.
+    pub ideas: crate::ideas::IdeaParams,
 }
 
 impl Default for GenParams {
@@ -121,6 +124,7 @@ impl GenParams {
             scheme: "auto".into(),       // [schemes]
             scheme_params: Default::default(),
             genre: String::new(),
+            ideas: Default::default(), // [ideas]
         };
         match style {
             "chill" => GenParams {
@@ -576,6 +580,10 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     }
     let family = custom_family(p).unwrap_or_else(|| palette_family(&p.palette, &p.style));
     // [schemes] colour schemes chosen from the music with the effects (None = classic palettes)
+    // [ideas] Auto: pick the building blocks from the music first (they shape the scheme choice)
+    let iplan = crate::ideas::choose(a, p);
+    let pi = iplan.as_ref().map(|ip| ip.params(p));
+    let p = pi.as_ref().unwrap_or(p);
     let splan = crate::schemes::plan::plan(a, p);
     let mut ctx = Ctx { p, a, beat0: -(a.downbeat_phase as f64), wedges: vec![], bars: vec![], accents: vec![] };
     let strobe = p.strobe.clamp(0.0, 1.0);
@@ -967,6 +975,10 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     // [schemes] realise swatches per fixture type, strobe colours, record schemes + why
     if let Some(sp) = &splan {
         sp.finish(p, &mut show);
+    }
+    // [ideas] which picks fired, where, why (show.ideas: the Generate sheet's chips)
+    if let Some(ip) = &iplan {
+        ip.report(a, &mut show);
     }
     show
 }

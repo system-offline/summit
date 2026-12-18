@@ -48,6 +48,9 @@ pub struct Show {
     /// [schemes] Colour schemes in use and why (timeline / "why" view; `schemes/`). Not read by the renderer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schemes: Vec<crate::schemes::SchemeSpan>,
+    /// [ideas] What Auto picked (blocks per track) and why; `ideas/`. Not read by the renderer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ideas: Option<crate::ideas::IdeasReport>,
     /// [codec] Set when the show's times came from another tool's timeline and were moved onto
     /// Summit's (e.g. a SoundSwitch import on an MP3). None = authored in Summit's timeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -363,7 +366,7 @@ impl Effect {
 
 impl Show {
     pub fn new(meta: ShowMeta) -> Show {
-        Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![], edit: None, blocks: vec![], marks: vec![], schemes: vec![], timeline: None }
+        Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![], edit: None, blocks: vec![], marks: vec![], schemes: vec![], ideas: None, timeline: None }
     }
 
     pub fn from_json(s: &str) -> Result<Show, String> {

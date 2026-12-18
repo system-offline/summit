@@ -69,6 +69,8 @@ struct LightGenParams: Codable, Equatable, Sendable {
     var blocks2: [String: [String: LightJSON]] = [:]
     /// [schemes] "auto" (from the music, with the effects), "off" (classic palettes) or a scheme id (LightSchemes.swift).
     var scheme = "auto"
+    /// [ideas] Auto building blocks: picked per track from the music (LightIdeas.swift); "manual" = `blocks`/`blocks2`.
+    var ideas = LightIdeas()
 
     static let styles = ["club", "chill", "party", "big_room", "restraint"]
     static let palettes = ["auto", "warm", "cool", "neon", "pastel", "rainbow"]
@@ -101,6 +103,10 @@ struct LightGenParams: Codable, Equatable, Sendable {
         guard let bd = try? JSONEncoder().encode(base),
               var merged = (try? JSONSerialization.jsonObject(with: bd)) as? [String: Any] else { return nil }
         merged.merge(saved) { _, new in new }
+        // [ideas] settings saved before ideas with blocks set by hand keep them (manual)
+        if saved["ideas"] == nil, !((saved["blocks"] as? [String: Any]) ?? [:]).isEmpty || !((saved["blocks2"] as? [String: Any]) ?? [:]).isEmpty {
+            merged["ideas"] = ["mode": "manual", "boldness": 0.5, "without": [String](), "with": [String](), "recent": [String]()]
+        }
         guard let md = try? JSONSerialization.data(withJSONObject: merged) else { return nil }
         return try? JSONDecoder().decode(LightGenParams.self, from: md)
     }
@@ -713,6 +719,7 @@ final class LightModel {
             guard let self else { return }
             var ok = 0
             var lastError: String?
+            var recent: [[String]] = []   // [ideas] the previous tracks' signature ideas: a set gets different ones
             for (k, id) in todo.enumerated() {
                 if self.cancelGenerate { self.jobs[id] = nil; continue }
                 self.jobs[id] = LightJobUI(progress: 0.02, label: L("light.job.analyse", en: "Analysing…", ja: "解析中…"))
@@ -722,6 +729,7 @@ final class LightModel {
                     let dur = app.library.track(id: id).map { Double($0.dur) }
                     var pj = p
                     if previous[id] != nil { pj.seed = UInt64.random(in: 2...999_999) }   // Regenerate = a new variation
+                    if pj.ideas.isAuto { pj.ideas.recent = recent.suffix(3).flatMap { $0 } }
                     let started = Date()
                     _ = try await worker.lighting.generateAndWait(trackId: id, path: info.path, bpm: info.bpm, beatOffset: nil,
                                                                    duration: dur, style: pj.json) { pr in
@@ -731,6 +739,7 @@ final class LightModel {
                         }
                     }
                     Self.adoptGenerated(id, since: started)
+                    if let r = LightIdeasReport.load(id) { recent.append(r.picked.filter(\.signature).map(\.id)) }
                     ok += 1
                 } catch {
                     lastError = (error as? LightError)?.message ?? error.localizedDescription
