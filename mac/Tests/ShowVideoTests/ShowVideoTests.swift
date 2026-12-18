@@ -181,4 +181,45 @@ struct ShowVideoTests {
         #expect(FileManager.default.fileExists(atPath: SVPStorage.posterURL(r.id).path))
         SVPStorage.removeJob(r.id)
     }
+
+    /// The hold (Live mode, a playing deck) and Pause stop a running job mid-chunk: the half-written chunk is dropped,
+    /// the checkpoint stays, and the next run picks up from it and finishes.
+    @Test(.enabled(if: FileManager.default.isReadableFile(atPath: show) && FileManager.default.isReadableFile(atPath: audio) && MTLCreateSystemDefaultDevice() != nil))
+    func interruptMidChunkThenResume() throws {
+        var sp = SVPJobSpec(trackID: "8b6ac8ed59da42b4", title: "Fine Day Anthem", artist: "A", showPath: Self.show, audioPath: Self.audio)
+        sp.quality = .p1080_60
+        sp.limitSeconds = 4.5        // chunk 0: 240 frames, chunk 1: 30
+        var r = SVPJobRecord(id: SVPQueue.newID(), spec: sp, created: Date())
+        try SVPStorage.save(r)
+        r.apply(.start(hasEDL: false))
+        try SVPWorker.direct(&r)
+        r.apply(.directed)
+        let control = SVPControl()
+        var stoppedAt = 0
+        do {
+            try SVPWorker.render(&r, control: control, checkpoint: { try? SVPStorage.save($0) }, progress: { done, _ in
+                if done > 252 && control.stop == nil { control.stop = .interrupt; stoppedAt = done }
+            })
+            Issue.record("should have stopped")
+        } catch SVPError.stopped(let s) {
+            #expect(s == .interrupt)
+        }
+        #expect(stoppedAt > 240)
+        #expect(r.doneChunks == [0])
+        #expect(!FileManager.default.fileExists(atPath: SVPStorage.chunkURL(r.id, 1, part: true).path))
+        #expect(ap(&r, .interrupt) && r.state == .queued)
+        try SVPStorage.save(r)
+        // as after a relaunch
+        var back = try #require(SVPStorage.loadJobs().first { $0.id == r.id })
+        #expect(back.doneChunks == [0] && back.nextChunk == 1)
+        #expect(ap(&back, .start(hasEDL: true)) && back.state == .rendering)
+        try SVPWorker.render(&back, control: SVPControl(), checkpoint: { try? SVPStorage.save($0) }, progress: { _, _ in })
+        #expect(back.doneChunks == [0, 1])
+        back.apply(.rendered)
+        let side = try SVPWorker.finish(back, control: SVPControl())
+        let p = try SVPCLI.measure(film: SVPStorage.root.appendingPathComponent(side.file), source: nil, edl: nil)
+        #expect(p.frames == 270)
+        #expect(abs(p.videoDuration - 4.5) < 0.001)
+        SVPStorage.removeJob(r.id)
+    }
 }
