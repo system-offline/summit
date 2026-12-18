@@ -231,6 +231,7 @@ impl Core {
                 let d = deck as usize;
                 if self.decks[d].synced {
                     self.decks[d].synced = false;
+                    self.decks[d].sync_drive = false; // [sync] same as SyncMode off
                     self.sync_mult[d] = 1.0;
                 } else {
                     self.sync(d);

@@ -126,6 +126,7 @@ struct PerformScreen: View {
                 model.send(.loop(deck: 1, beats: 4))
                 model.setPFL(1, true)
             }
+            await PerformDeckShowcase.run(model)   // [deckstyle] snapshots of the control styles
         }
     }
 

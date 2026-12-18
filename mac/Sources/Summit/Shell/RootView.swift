@@ -77,6 +77,7 @@ struct ScreenHost: View {
         }
         .background(Tokens.bg)
         .task(id: model.library.revision) { LightModel.shared.attach(model) }   // Lighting: show badges + track menu
+        .task(id: model.library.revision) { if model.library.state.isLoaded { StemsQueue.shared.attach(model) } }   // Stems: row glyphs
     }
 
     @ViewBuilder var screen: some View {

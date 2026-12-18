@@ -339,7 +339,8 @@ public struct TrackTable: NSViewRepresentable {
             }
             let faintDash = c == .album && s == "–"
             cell.set(s, color: playing ? (c == .title ? NSTokens.hi : NSTokens.tube) : (c == .title ? NSTokens.text : faintDash ? NSTokens.faint : NSTokens.muted),
-                     playingMark: playing && c == .title, lights: c == .title && TrackBadges.hasLights(t.id))
+                     playingMark: playing && c == .title, lights: c == .title && TrackBadges.hasLights(t.id),
+                     stems: c == .title ? TrackBadges.stems(t.id) : nil)
             return cell
         }
 
@@ -550,11 +551,12 @@ final class TextCell: NSTableCellView {
         ])
     }
     required init?(coder: NSCoder) { fatalError() }
-    func set(_ s: String, color: NSColor, playingMark: Bool, lights: Bool = false) {
-        if playingMark || lights {
+    func set(_ s: String, color: NSColor, playingMark: Bool, lights: Bool = false, stems: TrackStemsBadge? = nil) {
+        if playingMark || lights || stems != nil {
             let a = NSMutableAttributedString(string: playingMark ? "▶ " : "", attributes: [.foregroundColor: NSTokens.sign, .font: Self.markFont])
             a.append(NSAttributedString(string: s, attributes: [.foregroundColor: color, .font: playingMark ? Self.playingFont : Self.bodyFont]))
             if lights { a.append(TrackBadges.lightsSuffix()) }   // Lighting: track has a light show
+            if let stems { a.append(TrackBadges.stemsSuffix(stems)) }   // Stems: cached / preparing
             label.attributedStringValue = a
             wasMarked = true
         } else {

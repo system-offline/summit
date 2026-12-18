@@ -341,9 +341,6 @@ struct PerformBrowserPane: View {
                 extra.append(.action(PerfS.loadOn(3), symbol: "d.square") { model.load(first, deck: 3) })
             }
             extra.append(.action(PerfS.newFromSelection(ids.count), symbol: "plus.rectangle.on.rectangle") { newPlaylist(ids) })
-            extra.append(.action(ids.count == 1 ? StemS.menuPrepare : StemS.menuPrepareMany(ids.count), symbol: "waveform.path") {
-                PerformStemsModel.shared.prepare(ids: ids)   // Stems (PerformStems.swift)
-            })
         }
         if let p = editable {
             extra.append(.action(PerfS.removeFrom(p.name), symbol: "minus.circle", key: "⌫") {

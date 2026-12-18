@@ -359,10 +359,18 @@ state depends on the track:
   job, queue length, cache (tracks, size, folder), weights (size, folder), stems in memory, last job.
 - **Cancel all** and **Delete this track's stems.**
 
-**Browser right-click:**
+**Right-click, any track list** (the shared track menu: Library, playlists, Perform and Lighting browsers;
+`mac/Sources/Summit/Perform/StemsQueue.swift`). Stems stay lazy: nothing is separated unless asked for.
 
-- **Prepare stems** for one track (front of the queue).
-- **Prepare stems for N tracks** for a selection (background batch, with a toast saying how many were already done).
+- **Prepare Stems** for one track (front of the queue, on demand; "Prepare Stems Now" promotes a queued one).
+- **Prepare Stems for N Tracks · 3 already ready · 2 in progress** for a Cmd-/Shift-click selection (background
+  batch: cached and queued tracks are skipped; held in Live mode; deck loads jump ahead). All cached: a disabled
+  **Stems Ready**.
+- **Progress:** a quiet top-bar entry while anything is queued or running ("STEMS 3/12 · 1:10"); click for the
+  current track, overall progress, time left, the Live-mode pause and **Cancel All**.
+- **Rows:** a faint waveform after the title when the stems are cached, an hourglass while queued or separating.
+  The cached set comes from scanning the cache (meta.json `path`, checked against the same FNV key as `cache_key`)
+  only when the cache has entries or a menu opens.
 
 ---
 
