@@ -82,3 +82,22 @@ Per sub-frame: planar floor reflection (scene and haze from the mirrored camera,
 - Photosensitive-safe: the cap is 2.5 per second and the gate is a raised cosine of half depth; `flash_white` drops to 40 %.
 - In a hyperlapse (show running faster than 1.25×, fully by 2×) fixtures hold their envelope, because every chase would otherwise become a strobe.
 - `Summit --video-check` measures flashes per second (WCAG 2.3.1 general flash) in rendered frames for both modes.
+
+## 7. Measured (M4 Pro, 24 GB, 2026-12-18, debug build, other teams' jobs running)
+
+Film: `director/samples/fine-day-anthem.hype.highlight30.json` on the stored show `8b6ac8ed59da42b4` (venue MAIN), 29.6 s, 19 shots.
+
+| output | sub-frames | render speed | 3.5 min track takes | process memory (peak) | GPU memory |
+|---|---|---|---|---|---|
+| 1080p, 120 fps, x420 10-bit | 6 | 11.6 to 13.0 frames/s (3,547 frames, whole film) | about 35 min | 381 to 398 MB | 125 to 160 MB |
+| 1080p, 60 fps, x420 10-bit | 10 | 7.2 frames/s (120 frames) | about 30 min | 325 MB | 125 MB |
+| 2160p, 120 fps, x420 10-bit | 6 | 2.9 frames/s (120 frames) | about 2 h 25 min | 716 MB | 485 MB |
+
+- After `releaseResources()`: 3 MB of GPU allocations.
+- The test encode (HEVC Main10 through AVAssetWriter at 9 bits per pixel-second) gave 64.5 MB for 29.6 s at 1080p120, 131 MB per minute; `ffprobe` reads it as hevc Main 10, yuv420p10le, 120/1 fps, 3,547 frames. The bitrate is the Producer's to choose.
+- Determinism (`Summit --video-check`): 7 frames from two renderers, forward and reverse order, identical SHA-256 in all four pixel formats.
+- Flash rate in the rendered film's first 12 s (the show has a 25 per second shimmer in the build): 8.5 per second in normal mode (cap 10), 2.5 in photosensitive-safe mode (limit 3). Without the limiter the same passage measured 16.5.
+- Camera port (`Summit --video-check-camera`): 171 reference rows, worst error 2e-17.
+- `pe_video_direct` with `{"style":"hype","cut":30}` returns the same EDL as the Director's stored sample (compared as parsed JSON).
+
+Not covered yet: Swift unit tests in the package (the checks above are harness commands), a release-build measurement, HDR (PQ/HLG) output, shadows cast by people and truss, mover gobos.
