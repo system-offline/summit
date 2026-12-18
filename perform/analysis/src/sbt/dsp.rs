@@ -355,3 +355,101 @@ pub fn find_peaks(x: &[f64], height: f64, distance: usize) -> (Vec<usize>, Vec<f
     let h = idx.iter().map(|&p| x[p]).collect();
     (idx, h)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Reference values from scipy 1.18 (`scipy.signal.butter(..., output="sos")`, `sosfilt`,
+    // `sosfiltfilt`, `sosfilt_zi`, `medfilt`, `find_peaks`).
+
+    fn close(a: &[f64], b: &[f64], tol: f64) {
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(b) {
+            assert!((x - y).abs() <= tol, "{x} vs {y} (all: {a:?} vs {b:?})");
+        }
+    }
+
+    fn signal() -> Vec<f32> {
+        (0..96).map(|i| ((i * 37) % 101) as f32 / 64.0 - 0.75).collect()
+    }
+
+    #[test]
+    fn butterworth_sections_match_scipy() {
+        let s = butter_sos(2, Band::High(150.0), 44100.0);
+        close(&s[0], &[0.9850017578724192, -1.9700035157448383, 0.9850017578724192, 1.0, -1.96977855582618, 0.9702284756634976], 2e-15);
+        let s = butter_sos(4, Band::High(1000.0), 44100.0);
+        assert_eq!(s.len(), 2);
+        close(&s[0], &[0.8299925814131711, -1.6599851628263422, 0.8299925814131711, 1.0, -1.7501415049742755, 0.7680563844159684], 2e-15);
+        close(&s[1], &[1.0, -2.0, 1.0, 1.0, -1.8777026972159967, 0.8969233244352001], 2e-15);
+        let s = butter_sos(2, Band::High(30.0), 44100.0);
+        close(&s[0], &[0.9969821934042312, -1.9939643868084624, 0.9969821934042312, 1.0, -1.9939552796310775, 0.9939734939858469], 2e-15);
+        let s = butter_sos(2, Band::Pass(30.0, 300.0), 44100.0);
+        close(&s[0], &[3.6011714897650097e-04, 7.2023429795300194e-04, 3.6011714897650097e-04, 1.0, -1.9510126547119724, 9.5251941973737952e-01], 2e-15);
+        close(&s[1], &[1.0, -2.0, 1.0, 1.0, -1.9942371216804633, 9.9425868348415647e-01], 2e-15);
+        let s = butter_sos(2, Band::Pass(30.0, 180.0), 48000.0);
+        close(&s[0], &[9.5060029449229054e-05, 1.9012005889845811e-04, 9.5060029449229054e-05, 1.0, -1.9768775818376516, 9.7731312643008050e-01], 2e-15);
+        close(&s[1], &[1.0, -2.0, 1.0, 1.0, -1.9951723723601777, 9.9519175892563472e-01], 2e-15);
+    }
+
+    #[test]
+    fn sosfilt_and_sosfiltfilt_match_scipy() {
+        let x = signal();
+        let pick = |v: &[f64]| [v[0], v[1], v[17], v[50], v[95]];
+        let y = sosfiltfilt(&butter_sos(2, Band::High(150.0), 44100.0), &x);
+        close(&pick(&y), &[-0.015896142263165353, 0.551468257238121, 0.14849252029879645, -0.16007692915859045, -0.2499663920640788], 1e-12);
+        let y = sosfilt(&butter_sos(4, Band::High(1000.0), 44100.0), &x);
+        close(&pick(&y), &[-0.6224944360598783, 0.08900993855359204, -0.46305709772904124, -0.4227662777610475, 0.4596140817741549], 1e-12);
+        let bp = butter_sos(2, Band::Pass(30.0, 300.0), 44100.0);
+        // the low band-pass's steady state is ill-conditioned (poles next to z = 1): looser bound
+        let y = sosfiltfilt(&bp, &x);
+        close(&pick(&y), &[-0.40043704201698394, -0.38489216037370366, -0.1603930696032554, 0.02481890884568627, -0.0015425604101053647], 1e-9);
+        let zi = sosfilt_zi(&bp);
+        close(&zi[0], &[0.9556407002424254, -0.910249226701142], 1e-9);
+        close(&zi[1], &[-0.9560008173914017, 0.9560008173914017], 1e-9);
+    }
+
+    #[test]
+    fn filter_bank_equals_the_separate_filters() {
+        let x: Vec<f32> = (0..5000).map(|i| ((i * 37) % 101) as f32 / 64.0 - 0.75 + if i % 997 == 0 { 3.0 } else { 0.0 }).collect();
+        let (w, b, h) = (butter_sos(2, Band::High(150.0), 44100.0), butter_sos(2, Band::High(30.0), 44100.0), butter_sos(4, Band::High(1000.0), 44100.0));
+        let (xw, xb, hi) = filter_bank(&x, &w, &b, &h);
+        let f = |v: Vec<f64>| -> Vec<f32> { v.into_iter().map(|x| x as f32).collect() };
+        assert_eq!(xw, f(sosfiltfilt(&w, &x)));
+        assert_eq!(xb, f(sosfilt(&b, &x)));
+        assert_eq!(hi, f(sosfilt(&h, &x)));
+    }
+
+    #[test]
+    fn boxcar_is_the_prototypes_moving_average() {
+        let x = signal();
+        let direct = |n: usize| -> Vec<f32> {
+            let mut c = vec![0.0f64];
+            for &v in &x {
+                c.push(c[c.len() - 1] + v as f64);
+            }
+            let h = n / 2;
+            (0..x.len()).map(|i| ((c[(i + h + 1).min(x.len())] - c[i.saturating_sub(h)]) / ((i + h + 1).min(x.len()) - i.saturating_sub(h)) as f64) as f32).collect()
+        };
+        for n in [3usize, 11, 23, 89] {
+            assert_eq!(boxcar(&x, n), direct(n), "n = {n}");
+        }
+        assert_eq!(boxcar(&x, 4), direct(5)); // n | 1
+        assert_eq!(boxcar(&x, 1), x);
+        let pos: Vec<f32> = x.iter().map(|v| v.abs()).collect();
+        let d = boxcar_abs_delayed(&x, 11, 5);
+        assert_eq!(&d[..5], &[0.0; 5]);
+        assert_eq!(&d[5..], &boxcar(&pos, 11)[..x.len() - 5]);
+    }
+
+    #[test]
+    fn medfilt_and_find_peaks_match_scipy() {
+        let d: Vec<f64> = (0..20).map(|i| ((i * 29) % 17) as f64 * 0.25).collect();
+        assert_eq!(medfilt(&d, 9), vec![0.0, 0.5, 1.0, 1.75, 2.25, 2.25, 1.75, 2.25, 2.25, 2.0, 2.0, 2.5, 2.0, 1.5, 2.0, 2.0, 1.75, 1.25, 1.25, 0.0]);
+        let mut y: Vec<f64> = (0..60).map(|i| ((i * 53) % 23) as f64).collect();
+        y[10..13].fill(30.0); // a plateau: its middle sample is the peak
+        let (pk, h) = find_peaks(&y, 12.0, 4);
+        assert_eq!(pk, vec![3, 11, 16, 22, 26, 32, 36, 42, 49, 55]);
+        assert_eq!(h, vec![21.0, 30.0, 20.0, 16.0, 21.0, 17.0, 22.0, 18.0, 21.0, 17.0]);
+    }
+}

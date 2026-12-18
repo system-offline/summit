@@ -443,3 +443,57 @@ pub fn static_grid(beats: &[f64], conf: &[f64], src: &[i64], segs: &[Seg], dur: 
     let sb: Vec<f64> = (k0..=k1).map(|k| a + k as f64 * p).collect();
     (60.0 / p, sb.first().cloned().unwrap_or(a), sb)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dense reference: A = diag(w) + lam D'D, solved and inverted by Gauss-Jordan.
+    fn dense(w: &[f64], lam: f64, y: &[f64]) -> (Vec<f64>, Vec<f64>) {
+        let n = w.len();
+        let mut a = vec![vec![0.0; 2 * n + 1]; n];
+        let c = [-1.0, 3.0, -3.0, 1.0];
+        for r in 0..n - 3 {
+            for i in 0..4 {
+                for j in 0..4 {
+                    a[r + i][r + j] += lam * c[i] * c[j];
+                }
+            }
+        }
+        for i in 0..n {
+            a[i][i] += w[i];
+            a[i][n + i] = 1.0;
+            a[i][2 * n] = w[i] * y[i];
+        }
+        for i in 0..n {
+            let p = a[i][i];
+            for v in a[i].iter_mut() {
+                *v /= p;
+            }
+            for k in 0..n {
+                if k != i {
+                    let f = a[k][i];
+                    let row = a[i].clone();
+                    for (v, r) in a[k].iter_mut().zip(&row) {
+                        *v -= f * r;
+                    }
+                }
+            }
+        }
+        ((0..n).map(|i| a[i][2 * n]).collect(), (0..n).map(|i| a[i][n + i]).collect())
+    }
+
+    #[test]
+    fn banded_whittaker_equals_the_dense_solve() {
+        let n = 40;
+        let w: Vec<f64> = (0..n).map(|i| 0.0025 + ((i * 7) % 5) as f64 * 2.0).collect();
+        let y: Vec<f64> = (0..n).map(|i| ((i * 13) % 11) as f64 - 5.0 + 0.1 * i as f64).collect();
+        let (z, d) = dense(&w, 30.0, &y);
+        let zb = whittaker(&y, &w, 30.0);
+        let db = whittaker_inv_diag(&w, 30.0);
+        for i in 0..n {
+            assert!((z[i] - zb[i]).abs() < 1e-9, "z[{i}] {} vs {}", z[i], zb[i]);
+            assert!((d[i] - db[i]).abs() < 1e-9 * d[i].abs().max(1.0), "diag[{i}] {} vs {}", d[i], db[i]);
+        }
+    }
+}

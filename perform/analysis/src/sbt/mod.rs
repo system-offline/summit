@@ -733,3 +733,105 @@ pub fn analyze(mono: &[f32], sample_rate: u32, coarse: &Coarse, prm: &Params) ->
     res.timings.total = t_all.elapsed().as_secs_f64();
     res
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SR: u32 = 44100;
+
+    /// Kick-like hits (a decaying 60 Hz sine plus a 2 ms noise click, identical every time) at the
+    /// given times; cf. `clicks` in the `beats` tests.
+    fn clicks_at(times: &[f64], secs: f64) -> Vec<f32> {
+        let sr = SR as f64;
+        let n = (sr * secs) as usize;
+        let mut x = vec![0f32; n];
+        for (k, &t) in times.iter().enumerate() {
+            let i0 = (t * sr).round() as usize;
+            let amp = if k % 4 == 0 { 1.0 } else { 0.6 };
+            // long enough for the tail to die away (a cut-off tail would be a second transient)
+            for i in 0..(0.15 * sr) as usize {
+                if i0 + i < n {
+                    let tt = i as f64 / sr;
+                    x[i0 + i] += amp * ((2.0 * std::f64::consts::PI * 60.0 * tt).sin() * (-tt / 0.01).exp()) as f32
+                        + 0.3 * amp * (((i * 7919) % 101) as f32 / 50.0 - 1.0) * (-tt / 0.002).exp() as f32;
+                }
+            }
+        }
+        x
+    }
+
+    /// Coarse beats as a neural tracker would give them: the true beats jittered by up to ±15 ms.
+    fn jittered(times: &[f64]) -> Coarse {
+        let mut s = 12345u64;
+        let beats: Vec<f64> = times
+            .iter()
+            .map(|&t| {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                t + (((s >> 33) as f64 / (1u64 << 31) as f64) * 2.0 - 1.0) * 0.015
+            })
+            .collect();
+        Coarse { downbeats: beats.iter().step_by(4).cloned().collect(), beats }
+    }
+
+    #[test]
+    fn constant_click_track_is_machine_tight() {
+        let (bpm, offset, secs) = (128.0, 0.25, 60.0);
+        let p = 60.0 / bpm;
+        let times: Vec<f64> = (0..).map(|k| offset + k as f64 * p).take_while(|&t| t < secs - 0.1).collect();
+        let r = analyze(&clicks_at(&times, secs), SR, &jittered(&times), &Params::default());
+        assert_eq!(r.klass, "machine_tight");
+        assert_eq!(r.markers.len(), 1, "{:?}", r.markers);
+        assert!((r.bpm - bpm).abs() < 0.001, "bpm {}", r.bpm);
+        assert!((r.markers[0].bpm - bpm).abs() < 0.001);
+        assert_eq!(r.beats.len(), times.len());
+        // every beat within 0.1 ms of a constant offset from the true beat
+        let d: Vec<f64> = r.beats.iter().zip(&times).map(|(b, t)| (b - t) * 1000.0).collect();
+        let (lo, hi) = d.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+        assert!(hi - lo < 0.1 && lo.abs() < 1.0, "beat - truth spans {lo}..{hi} ms");
+        assert_eq!(r.beats_per_bar, 4);
+        assert_eq!(&r.beat_in_bar[..5], &[1, 2, 3, 4, 1]);
+        assert_eq!(r.confidence_sections.len(), 1);
+        assert_eq!(r.confidence_sections[0].kind, "tight");
+        assert!((r.static_grid.bpm - bpm).abs() < 0.001);
+        assert!(serde_json::to_string(&r).unwrap().contains("\"klass\":\"machine_tight\""));
+    }
+
+    #[test]
+    fn tempo_step_gives_two_markers() {
+        let (p1, p2) = (60.0 / 120.0, 60.0 / 132.0);
+        let mut times: Vec<f64> = (0..64).map(|k| 0.5 + k as f64 * p1).collect();
+        let t1 = 0.5 + 64.0 * p1;
+        times.extend((0..64).map(|k| t1 + k as f64 * p2));
+        let secs = times[times.len() - 1] + 1.0;
+        let r = analyze(&clicks_at(&times, secs), SR, &jittered(&times), &Params::default());
+        assert_eq!(r.klass, "machine_tight");
+        assert_eq!(r.markers.len(), 2, "{:?}", r.markers);
+        assert!((r.markers[0].bpm - 120.0).abs() < 0.01 && (r.markers[1].bpm - 132.0).abs() < 0.01, "{:?}", r.markers);
+        assert!((r.markers[1].time - t1).abs() < 0.002, "step at {} (true {t1})", r.markers[1].time);
+        // the two lattices run to the ends of the audio: a beat before the first hit, one after the last
+        assert!(r.beats.len() >= times.len() && r.beats.len() <= times.len() + 3, "{} beats", r.beats.len());
+        for t in &times {
+            let d = r.beats.iter().map(|b| (b - t).abs()).fold(f64::INFINITY, f64::min);
+            assert!(d < 0.2e-3, "no beat within 0.2 ms of the hit at {t} (nearest {d} s)");
+        }
+    }
+
+    #[test]
+    fn degenerate_inputs_do_not_panic() {
+        let prm = Params::default();
+        // too few coarse beats
+        let r = analyze(&vec![0f32; SR as usize * 5], SR, &Coarse { beats: vec![1.0, 1.5, 2.0], downbeats: vec![] }, &prm);
+        assert_eq!((r.klass.as_str(), r.beats.len()), ("unsure", 0));
+        // digital silence with plausible coarse beats: nothing to refine, the coarse pulse comes back
+        let beats: Vec<f64> = (0..40).map(|k| 0.5 + 0.5 * k as f64).collect();
+        let r = analyze(&vec![0f32; SR as usize * 21], SR, &Coarse { downbeats: vec![], beats: beats.clone() }, &prm);
+        assert_eq!(r.klass, "unsure");
+        assert_eq!(r.reason.as_deref(), Some("no transients"));
+        assert_eq!(r.beats.len(), beats.len());
+        assert!(serde_json::to_string(&r).is_ok());
+        // no audio at all
+        let r = analyze(&[], SR, &Coarse { beats, downbeats: vec![] }, &prm);
+        assert_eq!(r.klass, "unsure");
+    }
+}

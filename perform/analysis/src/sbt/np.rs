@@ -7,17 +7,17 @@ pub fn rint(x: f64) -> f64 {
     x.round_ties_even()
 }
 
-/// `np.sum` of a contiguous 1-D float64 array: first element plus numpy's pairwise sum of the rest.
+/// `np.sum` of a contiguous 1-D float64 array (numpy's pairwise summation).
 pub fn sum(a: &[f64]) -> f64 {
     sum_by(a.len(), &|i| a[i])
 }
 
 /// `np.sum` of the values `f(0..n)` without materialising them.
 pub fn sum_by<F: Fn(usize) -> f64>(n: usize, f: &F) -> f64 {
-    match n {
-        0 => 0.0,
-        _ => f(0) + pairwise(f, 1, n - 1),
+    if n == 0 {
+        return 0.0;
     }
+    pairwise(f, 0, n)
 }
 
 fn pairwise<F: Fn(usize) -> f64>(f: &F, o: usize, n: usize) -> f64 {
@@ -132,7 +132,7 @@ pub fn argsort(v: &[f64]) -> Vec<usize> {
     if num < 2 {
         return t;
     }
-    const SMALL: isize = 16;
+    const SMALL: isize = 15;
     let mut stack: Vec<(isize, isize, i32)> = Vec::new();
     let (mut pl, mut pr) = (0isize, num as isize - 1);
     let mut cdepth = (usize::BITS - 1 - num.leading_zeros()) as i32 * 2;
@@ -355,4 +355,50 @@ pub fn round_to(x: f64, digits: usize) -> f64 {
         return x;
     }
     format!("{:.*}", digits, x).parse().unwrap_or(x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Reference values from numpy 2.5.
+
+    #[test]
+    fn sum_is_numpys_pairwise_sum() {
+        for (n, want) in [(7usize, 2.5928571428571425), (130, 5.4485913382659765), (1000, 7.485470860550345), (4097, 8.895347978001228)] {
+            let v: Vec<f64> = (0..n).map(|i| 1.0 / (1.0 + i as f64)).collect();
+            assert_eq!(sum(&v), want, "n = {n}");
+        }
+    }
+
+    #[test]
+    fn argsort_orders_ties_like_numpy() {
+        let v: Vec<f64> = (0..100).map(|i| ((i * 7919) % 13) as f64).collect();
+        let want = [
+            0, 26, 39, 91, 52, 78, 13, 65, 46, 20, 98, 59, 33, 72, 7, 85, 27, 53, 79, 40, 92, 1, 66, 14, 60, 73, 47, 86, 34, 99, 21, 8, 15, 54,
+            80, 41, 2, 67, 28, 93, 61, 35, 87, 9, 22, 48, 74, 68, 16, 55, 94, 3, 81, 29, 42, 75, 10, 23, 62, 88, 36, 49, 82, 4, 69, 95, 30, 43,
+            56, 17, 63, 24, 11, 89, 50, 76, 37, 5, 83, 18, 57, 31, 70, 96, 44, 38, 90, 25, 12, 51, 77, 64, 45, 19, 6, 32, 71, 58, 97, 84,
+        ];
+        assert_eq!(argsort(&v), want);
+        let v: Vec<f64> = (0..3000).map(|i| ((i * 7919) % 17) as f64).collect();
+        let chk: u64 = argsort(&v).iter().enumerate().map(|(k, &i)| (k as u64 + 1) * i as u64).sum();
+        assert_eq!(chk, 6745906002);
+    }
+
+    #[test]
+    fn rounding_percentile_median_arange() {
+        assert_eq!((rint(0.5), rint(1.5), rint(2.5), rint(-0.5), rint(-1.5)), (0.0, 2.0, 2.0, -0.0, -2.0));
+        let v: Vec<f64> = (0..48).map(|i| 0.1 * (i * i) as f64).collect();
+        assert_eq!(percentile(&v, 75.0), 124.275);
+        let v: Vec<f64> = (0..1000).map(|i| 0.1 * i as f64).collect();
+        assert_eq!(percentile(&v, 99.0), 98.90100000000001);
+        assert_eq!(median(&[3.0, 1.0, 2.0, 10.0]), 2.5);
+        assert_eq!(median_f32(&[3.0, 1.0, 2.0]), 2.0);
+        assert_eq!(arange(0.2809023292616441, 10.0, 4.0), vec![0.2809023292616441, 4.280902329261644, 8.280902329261645]);
+        let e = arange(-60.37 - 0.5, 60.37 + 1.0, 1.0);
+        assert_eq!((e.len(), e[57]), (123, -3.8699999999999974));
+        assert_eq!(interp(1.5, &[0.0, 1.0, 2.0], &[0.0, 10.0, 30.0]), 20.0);
+        assert_eq!((interp(-1.0, &[0.0, 1.0], &[5.0, 6.0]), interp(9.0, &[0.0, 1.0], &[5.0, 6.0])), (5.0, 6.0));
+        assert_eq!((pymod(-1, 4), pymod(5, 4)), (3, 1));
+    }
 }
