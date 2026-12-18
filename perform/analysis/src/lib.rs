@@ -17,6 +17,7 @@ pub mod cues;
 pub mod core_adapter;
 pub mod decode;
 pub mod dsp;
+pub mod drops; // Drop 1 scoring for auto cues
 pub mod dramaturgy; // [blocks2] section traits + timbre curves for lighting blocks 11–15
 pub mod events; // [blocks] onset classes, notes, gaps for lighting blocks
 pub mod grid;
