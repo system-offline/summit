@@ -478,9 +478,17 @@ def analyze(path, key=None, verbose=False, coarse=None):
     sos_w = sg.butter(2, P["hp_w"], "hp", fs=sr, output="sos")
     sos_h = sg.butter(4, P["hp_hi"], "hp", fs=sr, output="sos")
     xw = sg.sosfiltfilt(sos_w, x).astype(np.float32)
-    hi = sg.sosfiltfilt(sos_h, x).astype(np.float32)
     nsm = int(round(P["env_smooth_ms"] * ms)) | 1
-    envh = boxcar(np.abs(hi), nsm)
+    if P.get("causal"):
+        # causal attack band: nothing before the hit leaks back in time (no pre-ringing), so the
+        # envelope leaves its baseline exactly at the physical start of the transient
+        sos_h = sg.butter(2, P["hp_hi"], "hp", fs=sr, output="sos")
+        hi = sg.sosfilt(sos_h, x).astype(np.float32)
+        envh = boxcar(np.abs(hi), nsm)
+        envh = np.concatenate([np.zeros(nsm // 2, np.float32), envh[:len(envh) - nsm // 2]])
+    else:
+        hi = sg.sosfiltfilt(sos_h, x).astype(np.float32)
+        envh = boxcar(np.abs(hi), nsm)
     T["filters"] = time.time() - t0; t0 = time.time()
 
     cands, strength, loud = find_candidates(envh, sr)
@@ -541,6 +549,8 @@ def analyze(path, key=None, verbose=False, coarse=None):
         if cnt == 0:
             return 0.0, 0.0
         env = boxcar(np.abs(acc / cnt).astype(np.float32), nsm).astype(np.float64)
+        if P.get("causal"):
+            env = np.concatenate([np.zeros(nsm // 2), env[:len(env) - nsm // 2]])
         d = np.diff(boxcar(env.astype(np.float32), int(0.5 * ms) | 1).astype(np.float64))
         lo_, hi_ = pre - int(4 * ms), pre + int(6 * ms)
         ig = lo_ + int(np.argmax(d[lo_:hi_]))
@@ -918,7 +928,9 @@ def bar_phase(beats, cb, cdb):
     good = np.abs(beats[idx] - cdb) < 0.1
     if good.sum() == 0:
         return bpb, 0
-    votes = np.bincount(idx[good] % bpb, minlength=bpb)
+    votes = np.bincount(idx[good] % bpb, minlength=bpb).astype(float)
+    # ties (a tracker that marks every half bar): the earliest regular coarse downbeat decides
+    votes[idx[good][0] % bpb] *= 1.25
     return bpb, int(np.argmax(votes))
 
 

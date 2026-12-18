@@ -112,6 +112,9 @@ func makeEditor() throws -> (GridEditorModel, SummitCore, URL) {
     defer { try? FileManager.default.removeItem(at: dir) }
     m.playhead = 40
     m.addMarkerHere()
+    let at = try #require(m.pendingMarker)
+    #expect(m.markers.count <= 1, "nothing stored until the tempo is entered")
+    m.addMarker(at: at, bpm: 128)
     #expect(m.markers.count == 2)
     m.setMarkerBPM(1, 130)
     #expect(abs((m.markers.last?.bpm ?? 0) - 130) < 0.01)

@@ -84,6 +84,11 @@ struct GEZoomedWave: View {
                         }
                         ctx.fill(Path(CGRect(x: x(t), y: size.height - 6, width: 1, height: 6)), with: .color(GEColors.downbeat))
                     }
+                    if let pm = model.pendingMarker, pm >= t0, pm <= t1 {
+                        var p = Path()
+                        p.move(to: CGPoint(x: x(pm) - 6, y: 2)); p.addLine(to: CGPoint(x: x(pm) + 6, y: 2)); p.addLine(to: CGPoint(x: x(pm), y: 12)); p.closeSubpath()
+                        ctx.stroke(p, with: .color(Tokens.green), lineWidth: 1)
+                    }
                     if model.markers.count > 1 {
                         for (i, m) in model.markers.enumerated() {
                             let t = (markerDrag?.0 == i ? markerDrag!.1 : m.t) + shift

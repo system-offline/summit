@@ -117,7 +117,16 @@ struct GridEditorView: View {
             Hairline(.vertical).frame(height: 20)
             FlatButton(GES.downbeatHere, icon: "1.circle", compact: true) { model.setDownbeatHere() }.help(GES.downbeatHelp)
             FlatButton(GES.addMarker, icon: "plus", compact: true) { model.addMarkerHere() }.help(GES.addMarkerHelp)
-            if let i = model.selectedMarker, i < model.markers.count, model.markers.count > 1 {
+            if let t = model.pendingMarker {
+                TextField("", text: $markerBPMText)
+                    .textFieldStyle(.plain).font(Typo.mono(12)).frame(width: 52)
+                    .padding(.horizontal, 5).frame(height: 22)
+                    .overlay(RoundedRectangle(cornerRadius: Tokens.radius).strokeBorder(Tokens.green))
+                    .onAppear { markerBPMText = String(format: "%.2f", model.bpmAt(t) ?? 120) }
+                    .onSubmit { if let v = Double(markerBPMText.replacingOccurrences(of: ",", with: ".")) { model.addMarker(at: t, bpm: v) } }
+                    .help(GES.pendingMarkerHelp)
+                IconButton("xmark", size: 10, help: GES.cancel) { model.pendingMarker = nil }
+            } else             if let i = model.selectedMarker, i < model.markers.count, model.markers.count > 1 {
                 TextField("", text: $markerBPMText)
                     .textFieldStyle(.plain).font(Typo.mono(12)).frame(width: 52)
                     .padding(.horizontal, 5).frame(height: 22)
@@ -308,6 +317,8 @@ enum GES {
     static var downbeatHelp: String { L("ge.downbeatHelp", en: "Move the grid so the beat at the playhead is beat 1 of a bar", ja: "再生ヘッドの拍が小節の 1 拍目になるようにグリッドを動かします") }
     static var addMarker: String { L("ge.addMarker", en: "Tempo marker", ja: "テンポマーカー") }
     static var addMarkerHelp: String { L("ge.addMarkerHelp", en: "Add a tempo marker at the playhead (for tracks that change tempo); drag its handle in the ruler to move it", ja: "再生ヘッドにテンポマーカーを追加（テンポが変わる曲用）。ルーラーのつまみをドラッグで移動") }
+    static var pendingMarkerHelp: String { L("ge.pendingMarker", en: "Tempo from the new marker on: type it and press Return", ja: "新しいマーカー以降のテンポを入力して Return") }
+    static var cancel: String { L("ge.cancel", en: "Cancel", ja: "キャンセル") }
     static var markerBPMHelp: String { L("ge.markerBPM", en: "Tempo from this marker on (Return to apply)", ja: "このマーカー以降のテンポ（Return で適用）") }
     static var removeMarker: String { L("ge.removeMarker", en: "Remove this tempo marker", ja: "このテンポマーカーを削除") }
     static var lockHelp: String { L("ge.lockHelp", en: "Locked grids are never replaced by re-analysis", ja: "ロックしたグリッドは再解析で置き換えられません") }
