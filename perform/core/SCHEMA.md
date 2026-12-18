@@ -89,8 +89,20 @@ Downbeats are not stored separately: they follow from the active grid (`first_be
 
 **Dynamic grid markers** (`beatgrids.markers`, NULL = static grid) are packed 16 bytes each, little-endian:
 `f64 position_ms`, `f32 bpm` (tempo from this marker to the next), `u8 beat_in_bar` (1-based), `u8 flags`
-(bit 0 = placed or moved by the user, bit 1 = anchor pinned to a transient), `u16` reserved. Rust:
-`library::{pack_markers, unpack_markers, TempoMarker}`; per-beat grids of a 6-minute track are ~12 KB.
+(bit 0 = placed or moved by the user, bit 1 = anchor pinned to a transient, bit 2 = low confidence from this
+marker to the next: no clear hits, rubato, a bridged drumless span), `u16` reserved. Rust:
+`library::{pack_markers, unpack_markers, TempoMarker, MARKER_UNSURE}`; per-beat grids of a 6-minute track are ~12 KB.
+
+**Static and dynamic grids** (migration 2, `sync_grids`). The analyser stores both in its one `analyzed` row:
+`markers` = the dynamic grid (tempo segments, or one marker per beat, each at the beat's time with the tempo to the
+next), `bpm` = its representative tempo, `first_beat_ms` = its first downbeat; and `static_bpm`,
+`static_first_beat_ms`, `static_confidence` = the constant grid (one tempo from that downbeat; `Beatgrid::static_grid`).
+A constant track stores no markers and may leave the static columns NULL (the row itself is static). `put_grid`
+rules are unchanged: user and imported grids win. `tracks.sync_grid` (`static` | `dynamic` | NULL = setting
+`perform.sync_grid`) is the track's remembered Perform choice (`app.perform_sync_grid {id, mode}`).
+`app.perform_track` returns `grids` for the engine's `set_grids`: dynamic = the active grid if it has markers, else
+the analysed dynamic grid unless the active grid is the user's; static = the active grid if it has no markers, else
+its static columns, else null (the engine fits a constant grid to the dynamic one).
 
 #### Manual tempo, grid and key (rekordbox-style grid edit)
 
