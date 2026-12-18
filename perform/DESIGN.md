@@ -382,7 +382,11 @@ AudioToolbox for comparison: ALAC 105–248 ms/min (1.2–1.7× faster than symp
 late on MP3s that have no LAME header or carry an iTunSMPB comment. To fix it:
 
 - `ANALYSIS_VERSION` and `CUES_VERSION` are now 2, so the jobs queue re-runs analyzed grids, sections and cues.
-- The `summit-autoscript` shows were regenerated with a note saying so (see below).
+- The 20 `summit-autoscript` shows were re-analysed on the new decode, first on copies. Only one beat grid moved: a
+  header-less MP3, by −12.0 ms. The other 19 match to 0.1 ms; their AAC show had already been made on the new decode.
+  Full regeneration would have dropped the palettes chosen in the generation sheet, which the shows don't store. So
+  only `meta.beat_offset_ms` was updated, in place, with a "timeline checked 2026-12-18 …" note on every show. Each
+  old file is kept in `.versions/`.
 - Imported grids hold BPM only (rekordbox and legacy imports have `first_beat_ms` 0), so they have nothing to move.
 
 **Other tools' timelines** (`summit_codec::foreign`, measured 2026-12-18). Method: compare Summit's analyzed grid on
