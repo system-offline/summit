@@ -58,7 +58,7 @@ struct PerformDeckPanel: View {
                     if features && !compact { featureRow }   // [xdjaz] slip / Q / master / memory cues
                     if more && !compact {
                         pads
-                        loops
+                        ViewThatFits(in: .horizontal) { loops; loopJumpRow(full: false) }   // [deckstyle] narrow decks
                         PerformStemPads(d: d, model: model, emptyReason: emptyReason)   // Stems (PerformStems.swift)
                     }
                 }
@@ -213,10 +213,10 @@ struct PerformDeckPanel: View {
     private func transportRow(compact: Bool) -> some View {
         HStack(spacing: 6) {
             PerformDeckGroup(hero: true) {   // [deckstyle] hero keys, then one rail: sync · master · phones · key lock
-                PerformCueKey(d: d, model: model, reason: emptyReason, height: four ? 22 : 26, onRefuse: refuse)
+                PerformCueKey(d: d, model: model, reason: emptyReason, width: compact ? 38 : 44, height: four ? 22 : 26, onRefuse: refuse)
                 PerformDeckButton(icon: deck.playing ? "pause.fill" : "play.fill", lit: deck.playing, blink: deck.loaded && !deck.playing,
                                   role: .play, color: performDeckColor(d),
-                           reason: emptyReason, help: PerfS.playHelp, height: four ? 22 : 26, onRefuse: refuse) { model.togglePlay(d) }
+                           reason: emptyReason, help: PerfS.playHelp, width: compact ? 38 : 44, height: four ? 22 : 26, onRefuse: refuse) { model.togglePlay(d) }
                     .uiAnchor("perf.play.\(d)")
             }
             PerformDeckGroup {

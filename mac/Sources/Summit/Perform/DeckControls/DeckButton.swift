@@ -92,9 +92,9 @@ struct PerformDeckKey: View {
             let ledOn = f.lit || (f.blink && blinkOn)
             label
                 .foregroundStyle(f.lit ? Tokens.hi : live ? Tokens.hi : Tokens.tube.opacity(0.85))
-                .padding(.horizontal, f.height < 22 ? 6 : 8)
+                .padding(.horizontal, f.height < 24 || f.title.count == 1 ? 6 : 8)
                 .frame(width: f.width, height: f.height)
-                .frame(minWidth: f.height < 22 ? 22 : 28)
+                .frame(minWidth: f.height < 24 ? 22 : 28)
                 .background(pressed ? f.color.opacity(0.34) : f.lit ? f.color.opacity(0.18) : live ? Tokens.tint(0.06) : .clear)
                 .overlay(alignment: .top) {
                     if ledOn {
@@ -109,6 +109,7 @@ struct PerformDeckKey: View {
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: inRail ? 0 : Tokens.radius))
+                .fixedSize(horizontal: f.width == nil, vertical: false)
                 .opacity(f.enabled ? 1 : 0.4)
         }
     }
@@ -133,7 +134,9 @@ struct PerformLEDKey: View {
         let ringOn = lit || (blink && blinkOn)
         content
             .foregroundStyle(filled ? Tokens.ink : lit ? Tokens.hi : ringOn ? color : hover ? Tokens.hi : Tokens.tube)
-            .frame(width: width, height: height)
+            .padding(.horizontal, 8)
+            .frame(minWidth: width, minHeight: height, maxHeight: height)
+            .fixedSize(horizontal: true, vertical: false)   // grows for a longer label (キュー), never clips
             .background(RoundedRectangle(cornerRadius: 4).fill(filled ? color : pressed ? color.opacity(0.3) : lit ? color.opacity(0.14) : hover && enabled ? Tokens.tint(0.06) : .clear))
             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(PerformDeckInk.railBorder, lineWidth: 1))
             .overlay(

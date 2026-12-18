@@ -91,11 +91,13 @@ private struct PerformPadStyle: ButtonStyle {
         let set = at != nil
         let live = hover && enabled
         let number = Text("\(i + 1)").font(Typo.label(10)).foregroundStyle(set ? Tokens.ink : c)
+        // Empty pads show just the number (the colour edge says "empty"); set pads add the time when it fits.
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 3) {
                 number
-                Text(at.map(PerformTimeText.short) ?? "—").font(Typo.mono(9)).lineLimit(1).fixedSize()
-                    .foregroundStyle(set ? Tokens.ink.opacity(0.75) : Tokens.faint)
+                if let at {
+                    Text(PerformTimeText.short(at)).font(Typo.mono(9)).lineLimit(1).fixedSize().foregroundStyle(Tokens.ink.opacity(0.75))
+                }
             }
             number
         }
