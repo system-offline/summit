@@ -6,6 +6,9 @@
 # with SUMMIT_UITEST against it (invisible window, null audio output), prints every check and exits non-zero on a
 # failure. Results: $OUT/report.json, screenshots per flow: $OUT/uitest-<flow>.png. The copy is deleted afterwards
 # unless --keep.
+# The app runs on Summit's own database (perform/core) built from that copy in $OUT/core (first-run import, as on
+# the user's Mac; never the real ~/summit/data/summit-core.db), with the test server as the helper.
+# SUMMIT_UITEST_CORE=0: the old way (everything from the test server).
 set -e
 cd "$(dirname "$0")/.."
 FLOWS=all; CONF=debug; KEEP=
@@ -23,14 +26,20 @@ cp UITests/serve.py "$OUT/serve.py"
 PY="$(cd .. && pwd)/.venv/bin/python"; [ -x "$PY" ] || PY="uv run --no-sync python"
 (cd .. && nohup $PY "$OUT/serve.py" "$PORT" > "$OUT/server.log" 2>&1 &)
 for i in $(seq 1 60); do curl -sf "http://127.0.0.1:$PORT/api/version" >/dev/null && break; sleep 0.5; done
-stop() { pkill -f "$OUT/serve.py" 2>/dev/null || true; [ -n "$KEEP" ] || rm -f "$OUT/summit.db" "$OUT/summit.db-wal" "$OUT/summit.db-shm"; }
+stop() { pkill -f "$OUT/serve.py" 2>/dev/null || true; [ -n "$KEEP" ] || rm -rf "$OUT/summit.db" "$OUT/summit.db-wal" "$OUT/summit.db-shm" "$OUT/core"; }
 trap stop EXIT
 if [ -z "$SUMMIT_UITEST_NOBUILD" ]; then
   scripts/build-engine.sh >/dev/null
   if [ "$CONF" = release ]; then swift build -c release --build-path "$BUILD" -q; else swift build --build-path "$BUILD" -q; fi
 fi
 set +e
-SUMMIT_SERVER="http://127.0.0.1:$PORT/" SUMMIT_UITEST="$FLOWS" SUMMIT_UITEST_OUT="$OUT/report.json" SUMMIT_UITEST_SHOTS="$OUT" \
+CORE_ENV="SUMMIT_CORE=0"
+if [ "${SUMMIT_UITEST_CORE:-1}" != 0 ]; then
+  mkdir -p "$OUT/core"
+  # Analysis stays off in tests (it would read the whole music library); scanning is read-only.
+  CORE_ENV="SUMMIT_CORE_DB=$OUT/core/summit-core.db SUMMIT_LEGACY_DB=$OUT/summit.db SUMMIT_CORE_ANALYSIS=0"
+fi
+env $CORE_ENV SUMMIT_SERVER="http://127.0.0.1:$PORT/" SUMMIT_UITEST="$FLOWS" SUMMIT_UITEST_OUT="$OUT/report.json" SUMMIT_UITEST_SHOTS="$OUT" \
   SUMMIT_PERFORM_OUTPUT=null "$BUILD/$CONF/Summit" &
 APP=$!
 # Watchdog: a stuck run fails instead of hanging (SUMMIT_UITEST_TIMEOUT seconds, default 600).

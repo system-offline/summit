@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Deck letter colour.
 func performDeckColor(_ d: Int) -> Color { Color(hex: PerformColors.deck[d]) }
-func performDeckLetter(_ d: Int) -> String { d == 0 ? "A" : "B" }
+func performDeckLetter(_ d: Int) -> String { ["A", "B", "C", "D"][min(max(d, 0), 3)] }
 
 /// A flat deck button: outline, tinted fill when lit. Disabled ones stay hoverable and say why when clicked.
 struct PerformDeckButton: View {
@@ -75,20 +75,22 @@ struct PerformDeckPanel: View {
 
     var body: some View {
         HStack(spacing: Tokens.s3) {
-            if d == 0 { pitchColumn }
+            if d % 2 == 0 { pitchColumn }
             VStack(alignment: .leading, spacing: 7) {
                 header
                 PerformWaveLane(kind: .overview, deck: d, model: model, help: PerfS.overviewHelp)
                     .frame(height: compact ? 30 : 38)
                 timeRow
                 transport
+                if !compact || model.deckCount == 4 { featureRow }   // [xdjaz] slip / Q / master / memory cues
                 if more && !compact {
                     pads
                     loops
+                    PerformStemPads(d: d, model: model, emptyReason: emptyReason)   // Stems (PerformStems.swift)
                 }
                 Spacer(minLength: 0)
             }
-            if d == 1 { pitchColumn }
+            if d % 2 == 1 { pitchColumn }
         }
         .padding(.horizontal, compact ? Tokens.s2 : Tokens.s3)
         .padding(.vertical, compact ? 6 : Tokens.s2)
@@ -127,6 +129,11 @@ struct PerformDeckPanel: View {
             .contentShape(Rectangle())
             .onDrag { TrackDrag.provider(ids: model.trackIDs[d].map { [$0] } ?? []) }
             .help(model.trackIDs[d] == nil ? PerfS.emptyDeckHint : PerfS.dragDeckHelp)
+            .contextMenu {   // [xdjaz] instant doubles
+                ForEach((0..<model.deckCount).filter { $0 != d && model.decks[$0].loaded }, id: \.self) { o in
+                    Button(PerfS.doubleFrom(o)) { model.instantDouble(d, from: o) }
+                }
+            }
             VStack(alignment: .trailing, spacing: 1) {
                 Text(deck.effectiveBPM.map { String(format: "%.1f", $0) } ?? "—")
                     .font(Typo.mono(compact ? 14 : 17)).foregroundStyle(deck.synced ? Tokens.green : Tokens.hi)
@@ -241,9 +248,9 @@ struct PerformDeckPanel: View {
     private var syncReason: String? {
         if let r = emptyReason { return r }
         if deck.bpm == nil { return PerfS.syncNoBPM }
-        let o = model.decks[1 - d]
-        if !o.loaded { return PerfS.syncOtherEmpty }
-        if o.bpm == nil { return PerfS.syncOtherNoBPM }
+        let others = (0..<PerformModel.maxDecks).filter { $0 != d }.map { model.decks[$0] }
+        if !others.contains(where: \.loaded) { return PerfS.syncOtherEmpty }
+        if !others.contains(where: { $0.loaded && $0.bpm != nil }) { return PerfS.syncOtherNoBPM }
         return nil
     }
 
@@ -313,6 +320,33 @@ struct PerformDeckPanel: View {
             PerformDeckButton(title: PerfS.exitTitle, lit: false, reason: deck.loopBeats == nil ? (loopReason ?? PerfS.noLoop) : nil,
                        help: PerfS.loopExitHelp, height: 22, onRefuse: refuse) { model.send(.loop(deck: d, beats: 0)) }
             Spacer(minLength: 0)
+        }
+    }
+
+    // [xdjaz] slip, quantize, master, memory cues (the XDJ-AZ's buttons, also here)
+    private var featureRow: some View {
+        HStack(spacing: 4) {
+            PerformDeckButton(title: PerfS.slipTitle, lit: deck.slip, color: Tokens.violet, reason: emptyReason,
+                              help: PerfS.slipHelp, height: 22, onRefuse: refuse) { model.setSlip(d, !deck.slip) }
+            PerformDeckButton(title: PerfS.quantizeTitle, lit: deck.quantize, color: Tokens.tube, reason: model.audioOn ? nil : PerfS.audioOffHint,
+                              help: PerfS.quantizeHelp, height: 22, onRefuse: refuse) { model.setQuantize(d, !deck.quantize) }
+            PerformDeckButton(title: PerfS.masterTitle, lit: deck.master, color: Tokens.green, reason: emptyReason ?? (deck.bpm == nil ? PerfS.syncNoBPM : nil),
+                              help: PerfS.masterDeckHelp, height: 22, onRefuse: refuse) { model.makeMaster(d) }
+            Spacer(minLength: 4)
+            PerformDeckButton(icon: "chevron.left", lit: false, reason: emptyReason ?? (deck.memoryCues.isEmpty ? PerfS.memoryHelp : nil),
+                              help: PerfS.memoryHelp, width: 24, height: 22, onRefuse: refuse) { model.callCue(d, -1) }
+            PerformDeckButton(title: PerfS.memoryTitle, lit: false, color: Color(hex: PerformColors.cue), reason: emptyReason,
+                              help: PerfS.memoryHelp, height: 22, onRefuse: refuse) { model.memoryCue(d) }
+                .contextMenu {
+                    ForEach(deck.memoryCues, id: \.self) { t in
+                        Button(PerfS.deleteMemory(PerformTimeText.precise(t))) { model.deleteMemoryCue(d, at: t) }
+                    }
+                }
+            PerformDeckButton(icon: "chevron.right", lit: false, reason: emptyReason ?? (deck.memoryCues.isEmpty ? PerfS.memoryHelp : nil),
+                              help: PerfS.memoryHelp, width: 24, height: 22, onRefuse: refuse) { model.callCue(d, 1) }
+            if !deck.memoryCues.isEmpty {
+                Text(PerfS.memoryCount(deck.memoryCues.count)).font(Typo.mono(9)).foregroundStyle(Tokens.faint).fixedSize()
+            }
         }
     }
 

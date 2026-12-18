@@ -92,8 +92,8 @@ fn cmd(h: *mut PEEngine, kind: i32, deck: i32, arg: i32, arg2: i32, value: f64) 
 #[test]
 fn layout_matches_header() {
     // perform_engine.h has _Static_assert on these.
-    assert_eq!(std::mem::size_of::<PEDeckFrame>(), 232);
-    assert_eq!(std::mem::size_of::<PEFrame>(), 552);
+    assert_eq!(std::mem::size_of::<PEDeckFrame>(), 248);
+    assert_eq!(std::mem::size_of::<PEFrame>(), 1080);
     assert_eq!(std::mem::size_of::<PECommand>(), 24);
     assert_eq!(std::mem::size_of::<PEConfig>(), 16);
 }

@@ -46,8 +46,13 @@ pub enum OverrideKind {
     Blackout,
     /// Replace the colour, keep the show's intensity and movement.
     Color { color: Color },
-    /// Hold intensity at `level` (1 = full "hit" while held); dark fixtures light white.
-    Intensity { level: f32 },
+    /// Hold intensity at `level` (1 = full "hit" while held); dark fixtures light white, or `color`
+    /// when given ("full white" = level 1 + white).
+    Intensity {
+        level: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<Color>,
+    },
     /// One-shot hit: jumps to full and decays over `decay_ms` ("drop" flash = white, ~600–1500 ms).
     /// Ends by itself.
     Flash {
@@ -931,10 +936,15 @@ impl Live {
                         }
                     }
                 }
-                OverrideKind::Intensity { level } => {
+                OverrideKind::Intensity { level, color } => {
+                    let c = color.map(|c| c.to_f());
                     for &f in &a.fixtures {
                         if let Some(l) = looks.get_mut(f) {
-                            if is_black(&l.color) {
+                            if let Some(c) = c {
+                                for k in 0..6 {
+                                    l.color[k] += (c[k] - l.color[k]) * e;
+                                }
+                            } else if is_black(&l.color) {
                                 l.color = WHITE;
                             }
                             l.intensity += (level.clamp(0.0, 1.0) - l.intensity) * e;

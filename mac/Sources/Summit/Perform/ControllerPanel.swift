@@ -1,3 +1,4 @@
+import PerformEngine
 import SummitUI
 import SwiftUI
 
@@ -19,6 +20,8 @@ struct PerformControllerPanel: View {
             Hairline()
             ScrollView {
                 VStack(alignment: .leading, spacing: Tokens.s3) {
+                    PerformAzSection(model: model)   // [xdjaz] XDJ-AZ status + controller check
+                    Hairline(color: Tokens.lineSoft)
                     status
                     if !model.midi.connected { pairing }
                     Hairline(color: Tokens.lineSoft)
@@ -139,5 +142,58 @@ struct PerformLED: View {
         Circle().fill(busy ? Tokens.danger : on ? Tokens.green : Tokens.faint.opacity(0.6))
             .frame(width: 7, height: 7)
             .shadow(color: on ? Tokens.green.opacity(0.8) : .clear, radius: 4)
+    }
+}
+
+// [xdjaz] The XDJ-AZ: connection, audio routing, screen timing and the controller check (press a
+// control on the unit, see the message and what Summit did with it).
+struct PerformAzSection: View {
+    let model: PerformModel
+
+    var body: some View {
+        let az = model.az
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 7) {
+                PerformLED(on: az?.live == true, busy: az?.error != nil)
+                Text(PerfS.azTitle).font(Typo.body(12.5, .medium)).foregroundStyle(az?.live == true ? Tokens.hi : Tokens.muted)
+                Spacer()
+                if model.audioOn, let az {
+                    FlatButton(az.enabled ? PerfS.azRelease : PerfS.azUse, kind: .ghost, compact: true) {
+                        model.engine?.setXdjAz(enabled: !az.enabled, autoAudio: true)
+                    }
+                }
+            }
+            Text(statusLine(az)).font(Typo.body(11)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+            if let az, az.live {
+                Text(PerfS.azAudio(az.audio)).font(Typo.body(11)).foregroundStyle(Tokens.muted)
+                if let hz = az.stateHz, hz > 0 {
+                    Text(PerfS.azTiming(hz, az.stateJitterMs ?? 0)).font(Typo.mono(10)).foregroundStyle(Tokens.faint)
+                }
+            }
+            if let e = az?.error { Text(e).font(Typo.body(11)).foregroundStyle(Tokens.danger).lineLimit(3) }
+            if let az, az.connected {
+                Text(PerfS.azCheckHelp).font(Typo.body(10.5)).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
+                ForEach(Array(az.recent.suffix(30).reversed().enumerated()), id: \.offset) { _, e in
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 6) {
+                            Text(e.bytes).font(Typo.mono(10)).foregroundStyle(Tokens.tube)
+                            Image(systemName: "arrow.right").font(.system(size: 8)).foregroundStyle(Tokens.faint)
+                            Text(e.command ?? PerfS.noCommand).font(Typo.mono(10))
+                                .foregroundStyle(e.command == nil ? Tokens.faint : Tokens.green).lineLimit(1)
+                        }
+                        if let n = e.note { Text(n).font(Typo.body(10)).foregroundStyle(Tokens.muted).lineLimit(2) }
+                    }
+                    .textSelection(.enabled)
+                }
+            }
+        }
+    }
+
+    private func statusLine(_ az: XdjAzState?) -> String {
+        guard model.audioOn else { return PerfS.audioIsOff }
+        guard let az, az.enabled else { return PerfS.azSearching }
+        if az.live { return PerfS.azLive }
+        if az.connected { return PerfS.azNotLive }
+        return PerfS.azSearching
     }
 }

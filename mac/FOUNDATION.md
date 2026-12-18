@@ -177,7 +177,7 @@ anywhere: `TrackDrag.pasteboardType` / `TrackDrag.utType` / `TrackDrag.ids(from:
 ## Shell behaviour you get for free
 
 Sidebar (Explore / Library / Devices / Settings, counts, resizable, ⌃⌘S hides), top bar (back/forward ⌘[ ⌘],
-title, global search ⌘F → Search screen), player bar, toasts with Undo, menus (File: New Playlist ⌘N, New Folder ⇧⌘N,
+title, global search ⌘F → Search screen), player bar, toasts with Undo, menus (File: New Playlist ⌘N, New Folder ⌥⌘N,
 Reload ⌘R; Edit: Undo/Redo; View: screens ⌘1…⌘9; Controls: Next ⌘→, Previous ⌘←, Volume ⌘↑/⌘↓, Like ⌘L),
 Space = play/pause unless a text field has focus, window frame / sidebar / last screen restored, "service offline"
 state with **Start Summit service**.
@@ -240,7 +240,7 @@ written yet. Check with `swift build 2>&1 | grep "error:" | grep "Sources/Summit
 - **Local-only features**: `model.isLocalServer`; show `LocalOnlyState(feature: "Device sync")` when false.
 - **Help layer**: `HelpHint("…")` renders a hint only while `HelpLayer.shared.isOn` (Settings toggle; ⌃⌥⇧D anywhere).
 - **Keys handled by the shell**: Space play/pause, ⌥←/⌥→ back/forward, ⇧←/⇧→ previous/next track (all not while
-  typing), mouse side buttons back/forward, ⌘[ ⌘] ⌘F ⌘N ⇧⌘N ⌘R ⌘L ⌘←/→ ⌘↑/↓ ⌘1…⌘9 ⌃⌘S from the menus.
+  typing), mouse side buttons back/forward, ⌘[ ⌘] ⌘F ⌘N ⌥⌘N ⇧⌘N ⌘R ⌘L ⌘←/→ ⌘↑/↓ ⌘1…⌘9 ⌃⌘S from the menus.
 - **Name clashes**: all screens share one Swift module. Mark helper views `private`/`fileprivate` or prefix them with
   your screen name (`PerformKnobRow`, not `KnobRow`). Shell helpers are prefixed `Tools…`, `Shell…`, `MenuItemsView`.
 
@@ -270,3 +270,17 @@ never reach the test window.
 - Drags: `NSView.beginDraggingSession` is swapped for a recorder during tests; the driver puts the captured items on a
   private pasteboard and calls the drop target's NSDraggingDestination methods (SwiftUI `.onDrop` areas included).
 - Perform frames come from a 60 Hz timer in tests (a hidden window's display link doesn't fire).
+
+## Detached windows (Shell/ShellWindows.swift)
+
+Any sidebar screen can live in its own window (drag the sidebar item out of the window, right-click › Open in New
+Window, ⇧⌘N / Window › Open … in New Window), and the Lighting visualizer alone (`ShellPopOutButton(kind: .visualizer)`,
+Window › Pop Out Visualizer). All windows share the one AppModel, stores, engine and Perform state; a detached window
+has only its own `Router` (in the environment, pinned to its screen), a slim bar (title, full screen, Back to main
+window) and no sidebar or player bar. A screen is in one window at a time: `router.go(.x)` to a screen that has its
+own window brings that window forward (the route goes there). So screens should read `@Environment(Router.self)` (the
+window's router); `model.router` is the main window's. Library and Liked share a window. Open windows, routes, frames,
+displays and full screen are restored at launch. Hidden content is free: closing a window drops its content;
+miniaturising or fully hiding one takes its content out of the window (NSViews get `viewDidMoveToWindow` with nil:
+stop display links there). Toasts and the track-info sheet show in the window in use. Tests: `run.sh windows`, then
+`run.sh windowsRelaunch` (a real relaunch).

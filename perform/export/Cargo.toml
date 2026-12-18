@@ -19,6 +19,9 @@ rbox-devlib = { version = "0.3.2", default-features = false }
 # Independent reader (MPL-2.0) for read-back verification.
 rekordcrate = "0.3.0"
 binrw = "0.14"
+quick-xml = { version = "0.37", features = ["serialize"] }
+rekordbox-pdb = "0.1.0"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # SQLCipher 4 page encryption (AES-256-CBC, HMAC-SHA512, PBKDF2).
 aes = "0.8"
 cbc = "0.1"
@@ -31,3 +34,4 @@ unicode-normalization = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
+summit_analysis = { path = "../analysis", features = ["core"] }

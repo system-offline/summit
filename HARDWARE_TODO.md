@@ -19,6 +19,25 @@ them to GitHub issues once `gh` is logged in.
 - [ ] **Decks 3/4:** layer buttons, display and audio.
 - [ ] **Stems pad mode** on the AZ → Summit's stem toggles.
 
+### Specifics from the XDJ-AZ integration agent (2026-12-18)
+- [ ] **Audio pairs:** deck 1 → AZ outputs 1–2, deck 2 → 3–4 (`AZ_PAIRS` in `perform/engine/src/xdjaz.rs`). If channel
+  fader 1 doesn't control deck 1, swap the pairs there. Summit's EQ/filter is bypassed in this mode (the AZ mixer does it).
+- [ ] **Waveform smoothness fix to verify:** 0x21 now goes out every 8 ms like rekordbox (measured on the unit before
+  unplug: 125.0 Hz, p99 jitter 1.7 ms). `State.xdjaz.state_hz` / `state_jitter_ms` show it live in the Controller check.
+- [ ] **0x21 play-state flags:** rekordbox's deck block bytes 4–12 while playing (`04 00 14 00 01 b2 00 b4 80` seen
+  in rbshim2.log) aren't decoded. If the unit could interpolate playback itself with a "playing" flag, capture
+  rekordbox playing vs paused (`rbshim` session) and diff those bytes.
+- [ ] **Pad LED colours:** pads light with 0x7F on the pad note (hot cue set). rekordbox sends colours via
+  velocity; check what the unit shows, and capture rekordbox's pad LED values per mode.
+- [ ] **Browse encoder, its push and BACK sent nothing** in session mode (MIDI and HID). rekordbox fills the unit's
+  browser (0x2a/0x3a/0x2b data); try it while that's populated. Until then LOAD loads the app's browser selection.
+- [ ] **Deck 3/4 layer:** with DECK 3 pressed, deck 3 PLAY sent nothing in the capture. Check whether the unit
+  needs the 0x21 block for decks 3/4 marked loaded before it sends layer 3/4 controls on channels 2/3.
+- [ ] **Jog:** 3240 MIDI ticks per revolution (rekordbox's 9720 HID counts ÷ 3), `JOG_TICKS_PER_REV` and
+  `SIDE_BEND_SCALE` in `perform/engine/src/xdjaz_map.rs` if it doesn't feel 1:1.
+- [ ] **Instant double (hold BEAT SYNC), slip, memory cues, needle search:** built and tested on the virtual unit
+  only.
+
 ### Display protocol fields still unconfirmed (see `perform/XDJAZ_DISPLAY.md`)
 - [ ] Displayed BPM encoding (bytes 24/42 of 0x21) and the key-byte formula. Only F minor (0x12) has been observed; check several keys.
 - [ ] Overview waveform colour roles (front vs back colour).

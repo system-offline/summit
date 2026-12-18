@@ -32,7 +32,7 @@ struct Sidebar: View {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 1) {
                     section(L("nav.explore"), [.map, .tagging, .tree])
-                    section(L("nav.library"), [.search, .discover, .library, .playlists, .liked, .perform, .lighting])
+                    section(L("nav.library"), [.search, .discover, .library, .playlists, .liked, .perform, .lighting, .controllers])
                     if model.syncAvailable { section(L("nav.devices"), [.sync]) }
                 }
                 .padding(.bottom, Tokens.s4)
@@ -108,7 +108,7 @@ struct NavItem: View {
                         .help(led.help)
                 }
                 if let count { Text("\(count)").font(Typo.mono(10)).foregroundStyle(on ? Tokens.tube : Tokens.faint).lineLimit(1).fixedSize() }
-                if detached { Image(systemName: "macwindow").font(.system(size: 9.5)).foregroundStyle(Tokens.faint).help(L("shell.win.inOwn", en: "Open in its own window", ja: "別ウィンドウで表示中")) }
+                if detached { Image(systemName: "macwindow").font(.system(size: 9.5)).foregroundStyle(Tokens.faint).help(L("shell.win.inOwn", en: "Open in its own window", ja: "別ウィンドウで表示中")).uiAnchor("nav.win.\(screen.rawValue)") }
                 }
             }
             .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
@@ -139,6 +139,7 @@ struct NavItem: View {
 struct ConnectionBadge: View {
     var compact = false
     @Environment(ServerMonitor.self) private var server
+    @Environment(AppModel.self) private var app
     var body: some View {
         HStack(spacing: 6) {
             Circle().fill(color).frame(width: 6, height: 6).shadow(color: color, radius: 3)
@@ -147,18 +148,21 @@ struct ConnectionBadge: View {
         .tip(help)
     }
     var color: Color {
-        switch server.status { case .online: return Tokens.green; case .checking, .starting: return Tokens.tube; case .offline: return Tokens.danger }
+        switch server.status { case .online: return Tokens.green; case .checking, .starting: return Tokens.tube; case .offline: return app.core.isOn ? Tokens.faint : Tokens.danger }
     }
     var text: String {
         switch server.status {
         case .online: return server.serverLabel
         case .checking: return "Connecting…"
         case .starting: return "Starting service…"
-        case .offline: return "Service offline"
+        case .offline: return app.core.isOn ? "Helper offline" : "Service offline"
         }
     }
     var help: String {
-        if case .online(let v) = server.status { return "Summit service \(v) at \(server.serverLabel)" }
-        return "Summit service at \(server.serverLabel)"
+        // With Summit's own database the service is the optional helper (vibe search, Discover, phone sync).
+        let name = app.core.isOn ? "Summit helper" : "Summit service"
+        if case .online(let v) = server.status { return "\(name) \(v) at \(server.serverLabel)" }
+        if app.core.isOn { return "Summit helper at \(server.serverLabel) isn't running: library, playlists and Perform work; vibe search, Discover and phone sync need it." }
+        return "\(name) at \(server.serverLabel)"
     }
 }

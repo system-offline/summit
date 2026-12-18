@@ -386,13 +386,13 @@ pub fn import_csv(text: &str, file: &str) -> ImportResult {
         }
     }
     let decks = decks.max(2);
-    let routing: Vec<Option<u8>> = (0..decks).map(|d| (d < 2).then_some(d)).collect();
+    let routing: Vec<Option<u8>> = (0..decks).map(Some).collect();
     let mut notes = vec![
         format!("Imported from rekordbox's {file} (read-only). Check jogs and the tempo fader direction with the monitor."),
         format!("Jog resolution assumed {PIONEER_JOG_TICKS} ticks per revolution."),
     ];
     if decks > 2 {
-        notes.push(format!("{decks}-deck controller: decks 3 and 4 are not routed (Summit has 2 decks)."));
+        notes.push(format!("{decks}-deck controller: decks 3 and 4 work when Summit runs 4 decks (change the routing to fold them onto A/B)."));
     }
     if let Some(i) = midi_out_interval {
         notes.push(format!("rekordbox paces LED output at {i} ms."));

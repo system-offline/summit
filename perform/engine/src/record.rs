@@ -686,7 +686,12 @@ fn make_sampler(ctx: &WriterCtx, sr: u32) -> Sampler {
                 let gain = if external {
                     1.0
                 } else {
-                    let xf = if i % 2 == 0 { xa } else { xb };
+                    let _ = i;
+                    let xf = match d.crossfader_assign {
+                        "a" => xa,
+                        "b" => xb,
+                        _ => 1.0,
+                    };
                     crate::dsp::fader_gain(d.volume) as f64 * xf as f64 * master_on
                 };
                 DeckSample { path: if ready { d.path.clone() } else { None }, playing: ready && d.playing, gain }

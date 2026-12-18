@@ -84,7 +84,7 @@ struct DeckMeta {
 pub(crate) struct Inner {
     sr: u32,
     core: Mutex<CoreHandle>,
-    meta: Mutex<[DeckMeta; 2]>,
+    meta: Mutex<[DeckMeta; crate::command::DECKS]>,
     pub(crate) mapper: Mutex<Mapper>,
     pub(crate) output: Arc<OutputShared>,
     pub(crate) stop: AtomicBool,
@@ -119,6 +119,38 @@ impl Inner {
         for c in cmds {
             let _ = core.command(c);
         }
+    }
+
+    /// Instant double: `deck` gets `from`'s track (no decode), position, play state, tempo, cues
+    /// and loop, in the same audio block. Refused while `deck` is playing or `from` is empty.
+    pub(crate) fn instant_double(&self, deck: u8, from: u8) -> Result<(), String> {
+        let n = crate::command::DECKS;
+        if deck as usize >= n || from as usize >= n || deck == from {
+            return Err(format!("instant double needs two different decks 0..{}", n - 1));
+        }
+        if self.snapshot().decks[deck as usize].playing {
+            return Err(format!("deck {} is playing", deck + 1));
+        }
+        let gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let track = {
+            let mut meta = self.meta.lock().unwrap();
+            let src = &meta[from as usize];
+            let Some(t) = src.track.clone().filter(|_| src.status == "ready") else {
+                return Err(format!("deck {} has no track", from + 1));
+            };
+            let copy = DeckMeta {
+                path: src.path.clone(),
+                status: "ready",
+                error: None,
+                gen,
+                track: Some(t.clone()),
+                load_ms: Some(0.0),
+                info: src.info.clone(),
+            };
+            meta[deck as usize] = copy;
+            t
+        };
+        self.core.lock().unwrap().send(Msg::Double { deck, from, track, gen })
     }
 
     /// What a display needs for deck `d`: load generation, status, decoded track, app info.
@@ -181,10 +213,7 @@ impl Engine {
         let inner = Arc::new(Inner {
             sr,
             core: Mutex::new(handle),
-            meta: Mutex::new([
-                DeckMeta { status: "empty", ..Default::default() },
-                DeckMeta { status: "empty", ..Default::default() },
-            ]),
+            meta: Mutex::new(std::array::from_fn(|_| DeckMeta { status: "empty", ..Default::default() })),
             mapper: Mutex::new(Mapper::new()),
             output: output.clone(),
             stop: AtomicBool::new(false),
@@ -242,8 +271,8 @@ impl Engine {
 
     /// `load`, returning the load generation (`Frame::load_gen`) this load will show when done.
     pub fn load_with_gen(&self, deck: u8, path: &str, bpm: Option<f64>) -> Result<u64, String> {
-        if deck > 1 {
-            return Err(format!("deck must be 0 or 1, got {deck}"));
+        if deck as usize >= crate::command::DECKS {
+            return Err(format!("deck must be 0..3, got {deck}"));
         }
         let gen = self.inner.gen.fetch_add(1, Ordering::SeqCst) + 1;
         {
@@ -298,8 +327,8 @@ impl Engine {
 
     /// Load an already-built track (tests, generated audio).
     pub fn load_track(&self, deck: u8, track: Track, label: &str) -> Result<(), String> {
-        if deck > 1 {
-            return Err("deck must be 0 or 1".into());
+        if deck as usize >= crate::command::DECKS {
+            return Err("deck must be 0..3".into());
         }
         let gen = self.inner.gen.fetch_add(1, Ordering::SeqCst) + 1;
         let t = Arc::new(track);
@@ -325,8 +354,8 @@ impl Engine {
     /// Title, artist, album, key and artwork of the track on `deck` (from Summit's library), for
     /// the XDJ-AZ screens and key sync. Call after `load`; it applies to the current load only.
     pub fn set_track_info(&self, deck: u8, info: crate::xdjaz_map::TrackInfo) -> Result<(), String> {
-        if deck > 1 {
-            return Err(format!("deck must be 0 or 1, got {deck}"));
+        if deck as usize >= crate::command::DECKS {
+            return Err(format!("deck must be 0..3, got {deck}"));
         }
         if !(-1..=23).contains(&info.key) {
             return Err(format!("key must be -1..23, got {}", info.key));
@@ -349,6 +378,12 @@ impl Engine {
         let mut ev = self.inner.az.take_events();
         ev.extend(self.inner.mapper.lock().unwrap().take_events()); // Controllers agent: generic maps' load/browse
         ev
+    }
+
+    /// Instant double (rekordbox INSTANT DOUBLES): `deck` plays `from`'s track from the same
+    /// position, tempo, cues and loop, at once (the decoded audio is shared, nothing is decoded).
+    pub fn instant_double(&self, deck: u8, from: u8) -> Result<(), String> {
+        self.inner.instant_double(deck, from)
     }
 
     /// Look for an XDJ-AZ (and hold its session) or release it.
@@ -499,7 +534,7 @@ impl Engine {
         let mut f = Frame { sample_rate: self.inner.sr, ..Default::default() };
         {
             let meta = self.inner.meta.lock().unwrap();
-            for i in 0..2 {
+            for i in 0..crate::command::DECKS {
                 let m = &meta[i];
                 let s = &mut snap.decks[i];
                 let mut status = DeckStatus::from_name(m.status);
@@ -578,9 +613,13 @@ impl Engine {
                 key: s.key,
                 key_shift: s.key_shift,
                 quantize: s.quantize,
+                slip: s.slip,
+                slip_position: if live { opt(s.slip_position) } else { None },
+                memory_cues: if live { s.memory.iter().copied().filter(|m| !m.is_nan()).collect() } else { Vec::new() },
+                crossfader_assign: ["a", "thru", "b"][(s.xf_assign as usize).min(2)],
             }
         };
-        let decks = [deck(0), deck(1)];
+        let decks: Vec<DeckState> = (0..crate::command::DECKS).map(deck).collect();
         drop(meta);
         let mapper = self.inner.mapper.lock().unwrap();
         let (connected, port) = self.midi_connection();
@@ -707,15 +746,15 @@ impl Engine {
     /// The deck's load: (path, status "empty|loading|ready|error", load generation).
     pub fn deck_load_info(&self, deck: u8) -> (Option<String>, &'static str, u64) {
         let meta = self.inner.meta.lock().unwrap();
-        let m = &meta[(deck as usize).min(1)];
+        let m = &meta[(deck as usize).min(crate::command::DECKS - 1)];
         (m.path.clone(), m.status, m.gen)
     }
 
     /// Attach separated stems to the track loaded with `gen` (from `deck_load_info`, once its
     /// status is ready). Err if the deck has moved on to another load.
     pub fn attach_stems(&self, deck: u8, gen: u64, set: Arc<crate::stems::StemSet>) -> Result<(), String> {
-        if deck > 1 {
-            return Err(format!("deck must be 0 or 1, got {deck}"));
+        if deck as usize >= crate::command::DECKS {
+            return Err(format!("deck must be 0..3, got {deck}"));
         }
         let (_, status, g) = self.deck_load_info(deck);
         if g != gen || status != "ready" {
@@ -727,6 +766,6 @@ impl Engine {
 
     /// Stems state of a deck as of the last audio block.
     pub fn stems_snap(&self, deck: u8) -> crate::stems::StemsSnap {
-        self.inner.snapshot().decks[(deck as usize).min(1)].stems
+        self.inner.snapshot().decks[(deck as usize).min(crate::command::DECKS - 1)].stems
     }
 }

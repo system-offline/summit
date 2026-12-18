@@ -38,6 +38,15 @@ struct LightGenerateSheet: View {
                    L("light.sheet.movement.h", en: "0 = calm washes · 1 = busy chases, runs and sparkle", ja: "0＝落ち着いたウォッシュ・1＝にぎやかなチェイス"))
             slider(L("light.sheet.chase", en: "Chase speed", ja: "チェイス速度"), $p.chase_speed, 0.25...4,
                    L("light.sheet.chase.h", en: "× the beat (snaps to musical steps)", ja: "ビートの倍率（音楽的な刻みに丸めます）"), format: { String(format: "×%.2g", $0) })
+            row(L("light.sheet.build", en: "Build drama", ja: "ビルドの演出")) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Slider(value: .constant(0.5), in: 0...1).controlSize(.small).frame(width: 240).disabled(true)
+                    Text(L("light.sheet.build.h", en: "Suspense before drops: strobe ramps, faster chases (coming soon)",
+                           ja: "ドロップ前の緊張感：ストロボの加速、速いチェイス（近日対応）"))
+                        .font(Typo.small).foregroundStyle(Tokens.faint)
+                }
+                .opacity(m.buildAvailable ? 1 : 0.5)
+            }
             row("") {
                 VStack(alignment: .leading, spacing: 6) {
                     Toggle(L("light.sheet.bbd", en: "Blackout on the beat before each drop", ja: "ドロップ直前の 1 拍を暗転"), isOn: $p.blackout_before_drop)
@@ -63,7 +72,7 @@ struct LightGenerateSheet: View {
         }
         .padding(Tokens.s6)
         .frame(width: 520)
-        .background(Tokens.menuBg)
+        .background(Tokens.panel)
     }
 
     private var title: String {

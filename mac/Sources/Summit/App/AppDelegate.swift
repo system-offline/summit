@@ -49,6 +49,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             windows.restore()   // detached screen windows open at the last quit, where they were
             NSApp.activate(ignoringOtherApps: true)
             installKeyMonitor()
+            SessionGuard.shared.launch(model) // [rec] crash recovery: restore decks/lights after an unexpected quit
+            LiveSafety.runScripted(app: model) // [rec] SUMMIT_LIVE_TEST=1 measurement runs only
             Task {
                 await model.start()
                 if ProcessInfo.processInfo.environment["SUMMIT_TIMING"] != nil {

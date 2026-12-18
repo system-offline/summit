@@ -28,7 +28,7 @@ pub struct ControllerMap {
     /// Number of decks on the controller.
     #[serde(default = "two")]
     pub decks: u8,
-    /// Controller deck → Summit deck (null = not used). Default: identity for 0 and 1.
+    /// Controller deck → Summit deck (null = not used). Default: identity.
     #[serde(default)]
     pub routing: Vec<Option<u8>>,
     /// Sent on connect / on disconnect (hex messages, e.g. "B0 7F 7F").
@@ -377,7 +377,7 @@ impl ControllerMap {
     /// Controller deck → Summit deck.
     pub fn route(&self, deck: u8) -> Option<u8> {
         if self.routing.is_empty() {
-            return if deck < 2 { Some(deck) } else { None };
+            return Some(deck); // identity; the runner drops decks the engine doesn't have
         }
         self.routing.get(deck as usize).copied().flatten()
     }

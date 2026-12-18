@@ -25,6 +25,8 @@ pub struct LightState {
     pub jobs: Jobs,
     /// Settings survive disable/enable within a session.
     pub settings: Option<Settings>,
+    /// Live lighting: open editors, fog settings, control surface (lighting_live.rs).
+    pub live: crate::lighting_live::LiveState,
 }
 
 pub const PE_LIGHT_OUTPUT_NONE: i32 = 0;
@@ -195,9 +197,13 @@ pub unsafe extern "C" fn pe_light_enable(h: *const PEEngine, venue: *const c_cha
             drop(old);
         }
         let settings = l.settings.clone().unwrap_or_default();
-        result(LightingSystem::start(v, Box::new(EngineSource(p.engine.clone())), settings).map(|s| {
+        let r = result(LightingSystem::start(v, Box::new(EngineSource(p.engine.clone())), settings).map(|s| {
             l.system = Some(s);
-        }))
+        }));
+        if r == PE_OK {
+            crate::lighting_live::on_enable(&mut l);
+        }
+        r
     })
 }
 
@@ -207,6 +213,7 @@ pub unsafe extern "C" fn pe_light_disable(h: *const PEEngine) -> i32 {
     let Some(p) = state(h) else { return PE_ERR_NULL };
     guard(|| {
         let mut l = p.light.lock().unwrap();
+        crate::lighting_control::on_disable(&mut l);
         if let Some(s) = l.system.take() {
             l.settings = Some(s.settings());
             drop(s);
@@ -370,7 +377,7 @@ pub unsafe extern "C" fn pe_light_import_soundswitch_show(h: *const PEEngine, tr
             let f = perform_lighting::soundswitch::ssfile::find_script(&proj, &path).ok_or("no SoundSwitch script for this track")?;
             let mut show = perform_lighting::soundswitch::ssfile::import_file(&f, &venue, &id, if bpm > 0.0 { bpm } else { 0.0 })?;
             show.meta.track_path = Some(path.clone());
-            show.save().map(|_| ())
+            perform_lighting::edit::save_generated(&show).map(|_| ())
         })();
         result(r.map_err(|e: String| e))
     })
@@ -678,7 +685,7 @@ pub unsafe extern "C" fn pe_light_venue_json(h: *const PEEngine) -> *mut c_char 
     guard_ptr(|| {
         let l = p.light.lock().unwrap();
         match &l.system {
-            Some(s) => into_c_string(serde_json::to_string(s.venue()).unwrap()),
+            Some(s) => into_c_string(serde_json::to_string(&*s.venue()).unwrap()),
             None => {
                 set_error("lighting is off");
                 std::ptr::null_mut()

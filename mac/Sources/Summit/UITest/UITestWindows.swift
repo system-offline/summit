@@ -29,6 +29,7 @@ enum UITestWindows {
         let perf = wm.entry(slot: .perform) ?? wm.open(.screen(.perform))
         c.check(c.router.screen == .library, "…and the main window stays on Library", "main on \(c.router.screen)")
         c.check(perf.window.title.contains(Screen.perform.title), "the window is titled after its screen", perf.window.title)
+        await c.expect("the sidebar marks Perform as open in its own window", timeout: 2) { UIAnchors.frames["nav.win.perform"] != nil }
         let d2 = UIDriver(window: perf.window)
         await d2.settle(1.5)
 
@@ -116,8 +117,8 @@ enum UITestWindows {
         let map = wm.open(.screen(.map))
         let viz = wm.open(.visualizer)
         let o = NSScreen.screens.first?.frame.origin ?? .zero
-        map.window.setFrame(NSRect(x: o.x + 120, y: o.y + 90, width: 900, height: 600), display: false)
-        viz.window.setFrame(NSRect(x: o.x + 300, y: o.y + 60, width: 820, height: 520), display: false)
+        map.window.setFrame(NSRect(x: o.x + 120, y: o.y + 160, width: 900, height: 600), display: false)
+        viz.window.setFrame(NSRect(x: o.x + 300, y: o.y + 200, width: 820, height: 520), display: false)
         wm.save()
         let want = [map.window.frame, viz.window.frame].map { NSStringFromRect($0) }
         wm.store?.set(want, forKey: expectKey)

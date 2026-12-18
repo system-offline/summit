@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 public enum ControllerEvent: Equatable, Sendable {
     case load(deck: Int)
     case nextTrack(deck: Int)
-    case instantDouble(deck: Int)
+    case instantDouble(deck: Int, from: Int)
     case browse(delta: Int)
     case browsePress
     case back
@@ -52,11 +52,16 @@ public struct XdjAzState: Decodable, Equatable, Sendable {
     public let shift: [Bool]
     public let vinyl: [Bool]
     public let padMode: [String]
+    /// Deck-state packets per second (target 125, as rekordbox) and their p99 timing deviation (ms).
+    public let stateHz: Double?
+    public let stateJitterMs: Double?
     public let recent: [ControllerLogEntry]
 
     enum CodingKeys: String, CodingKey {
         case enabled, connected, live, sessions, error, audio, shift, vinyl, recent
         case padMode = "pad_mode"
+        case stateHz = "state_hz"
+        case stateJitterMs = "state_jitter_ms"
     }
 }
 
@@ -128,7 +133,7 @@ extension Engine {
             switch e["type"] as? String {
             case "load": return .load(deck: deck)
             case "next_track": return .nextTrack(deck: deck)
-            case "instant_double": return .instantDouble(deck: deck)
+            case "instant_double": return .instantDouble(deck: deck, from: e["from"] as? Int ?? (deck ^ 1))
             case "browse": return .browse(delta: e["delta"] as? Int ?? 0)
             case "browse_press": return .browsePress
             case "back": return .back
@@ -151,12 +156,18 @@ extension Engine {
 
     /// Output route: nil = the system default (headphone mix); otherwise external-mixer mode on
     /// the device whose name contains `device`, decks on the given 0-based channel pairs.
-    public func setOutputRoute(device: String?, pairs: (Int, Int) = (0, 2)) {
-        if let device {
-            _ = pe_set_output_route(h, device, Int32(pairs.0), Int32(pairs.1))
-        } else {
-            _ = pe_set_output_route(h, nil, 0, 0)
+    public func setOutputRoute(device: String?, pairs: [Int] = [0, 2, 4, 6]) {
+        let p = pairs.map(Int32.init)
+        p.withUnsafeBufferPointer { b in
+            _ = pe_set_output_route(h, device, device == nil ? nil : b.baseAddress, device == nil ? 0 : b.count)
         }
+    }
+
+    /// Instant double: `deck` takes `from`'s track, position, play state, tempo, cues and loop at
+    /// once (no decode). Throws when `deck` is playing or `from` is empty.
+    public func instantDouble(deck: Int, from: Int) throws {
+        let r = pe_instant_double(h, Int32(deck), Int32(from))
+        if r != PE_OK { throw EngineError.last(r) }
     }
 }
 

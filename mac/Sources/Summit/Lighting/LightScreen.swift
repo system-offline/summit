@@ -12,11 +12,14 @@ struct LightScreen: View {
         if LightModel.isSnapshot { d.frozenTime = 12 }   // deterministic snapshots (and t - t0 stays ≥ 0)
         return d
     }()
+    @AppStorage("light.side") private var side = "tracks"
     private var m: LightModel { LightModel.shared }
+    private var perf: PerformModel { PerformModel.shared }
 
     var body: some View {
         GeometryReader { geo in
             let narrow = geo.size.width < 1000
+            let short = geo.size.height < 640
             VStack(spacing: 0) {
                 LightControlBar(narrow: narrow)
                 Hairline()
@@ -29,34 +32,64 @@ struct LightScreen: View {
                     .padding(.horizontal, Tokens.s4).padding(.vertical, 6)
                     Hairline()
                 }
+                LightDeckRow(compact: short)
+                    .frame(height: perf.deckCount > 2 ? (short ? 150 : 176) : (short ? 78 : 100))
+                Hairline()
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
                         stage
                             .frame(maxHeight: .infinity)
                         Hairline()
-                        LightTimeline(compact: geo.size.height < 560)
-                            .frame(height: geo.size.height < 560 ? 132 : 196)
+                        LightTimeline(compact: short)
+                            .frame(height: short ? 118 : 176)
                         Hairline()
                         LightStatusLine(narrow: narrow)
                     }
                     .frame(maxWidth: .infinity)
                     Hairline(.vertical)
-                    LightShowsPanel(narrow: narrow)
-                        .frame(width: narrow ? 290 : 380)
+                    VStack(spacing: 0) {
+                        Segmented(selection: $side, options: [("tracks", L("light.side.tracks", en: "Tracks", ja: "曲")),
+                                                              ("shows", L("light.side.shows", en: "Light shows", ja: "ライトショー"))],
+                                  compact: true)
+                            .fixedSize()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, Tokens.s3).frame(height: 34)
+                        Hairline(color: Tokens.lineSoft)
+                        if side == "shows" { LightShowsPanel(narrow: narrow) } else { LightBrowser() }
+                    }
+                    .frame(width: narrow ? 300 : 420)
                 }
             }
         }
+        // Perform's waveforms and times on this screen are drawn from the display link this view hosts.
+        .background(PerformDisplayLinkHost(model: PerformModel.shared).frame(width: 1, height: 1), alignment: .topLeading)
         .background(Tokens.bg)
-        .sheet(isPresented: Binding(get: { m.sheetIDs != nil }, set: { if !$0 { m.sheetIDs = nil } })) {
+        // The timeline follows the deck you're hearing (until you pick another track).
+        .onChange(of: perf.reference) { _, r in followDeck(r) }
+        .onChange(of: perf.trackIDs) { _, _ in followDeck(perf.reference) }
+        .overlay {
+            // Snapshots can't capture sheet windows: draw the sheet in place.
+            if LightModel.isSnapshot, let ids = m.sheetIDs {
+                ZStack { Color.black.opacity(0.5); LightGenerateSheet(ids: ids).overlay(Rectangle().stroke(Tokens.line)) }
+            }
+        }
+        .sheet(isPresented: Binding(get: { m.sheetIDs != nil && !LightModel.isSnapshot }, set: { if !$0 { m.sheetIDs = nil } })) {
             LightGenerateSheet(ids: m.sheetIDs ?? [])
                 .environment(app)
         }
         .onAppear {
+            perf.attach(api: app.api, library: app.library, playlists: app.playlists, player: app.player,
+                        toasts: app.toasts, undo: app.undoManager)
+            followDeck(perf.reference)
             m.attach(app)
             m.screenAppeared()
             if LightModel.isSnapshot { snapshotSetup() }
         }
         .onDisappear { m.screenDisappeared() }
+    }
+
+    private func followDeck(_ r: Int?) {
+        if let r, r < perf.trackIDs.count, let id = perf.trackIDs[r] { m.selectedID = id }
     }
 
     private func snapshotSetup() {
@@ -123,6 +156,7 @@ struct LightControlBar: View {
                 .buttonStyle(FlatButtonStyle(m.blackout ? .danger : .outline, active: m.blackout, compact: true))
                 .fixedSize()
                 .help(L("light.blackout.help", en: "All lights dark until you press it again", ja: "もう一度押すまで全灯を消します"))
+                LightBuildButton()
                 HStack(spacing: Tokens.s2) {
                     Text(L("light.master", en: "Master", ja: "マスター")).labelStyle(10).fixedSize()
                     Slider(value: Binding(get: { m.master }, set: { m.setMaster($0) }), in: 0...1)
@@ -404,5 +438,22 @@ enum LightNames {
         case "outro": Color(hex: 0x4A5A7A)
         default: Tokens.muted
         }
+    }
+}
+
+/// Build: a bar-quantised suspense ramp into a drop hit (accelerating chases, ramping strobe, faster movement).
+/// Press = until the next phrase, hold = manual length, release fires the drop. The engine API comes from the Live
+/// Lighting agent; until it lands the button is shown, explained and disabled (`LightModel.buildAvailable`).
+struct LightBuildButton: View {
+    private var m: LightModel { LightModel.shared }
+    var body: some View {
+        Button {} label: {
+            Label(L("light.build", en: "Build", ja: "ビルド"), systemImage: "chart.line.uptrend.xyaxis")
+        }
+        .buttonStyle(FlatButtonStyle(.outline, compact: true))
+        .fixedSize()
+        .disabled(!m.buildAvailable)
+        .help(L("light.build.help", en: "Build-up into a drop: press for the next phrase, hold for your own length, release to hit. Coming with the live lighting update.",
+                ja: "ドロップへのビルドアップ：押すと次のフレーズまで、長押しで任意の長さ、離すとヒット。ライブ照明の更新で使えるようになります。"))
     }
 }

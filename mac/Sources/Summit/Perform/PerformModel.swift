@@ -48,6 +48,11 @@ struct PerformDeckUI: Equatable {
     var volume = 0.8
     var eqHigh = 0.5, eqMid = 0.5, eqLow = 0.5
     var filter = 0.5
+    /// XDJ-AZ additions: tempo master, slip mode, quantize, memory cues (seconds).
+    var master = false
+    var slip = false
+    var quantize = false
+    var memoryCues: [Double] = []
 
     var loaded: Bool { status == .ready }
 }
@@ -118,11 +123,19 @@ final class PerformModel {
     // Observed, changes rarely.
     private(set) var audioOn = false
     private(set) var engineError: String?
-    private(set) var decks = [PerformDeckUI(), PerformDeckUI()]
+    // [decks] The engine has 4 decks; the screen shows 2 or 4 (`deckCount`). Arrays are always 4 long.
+    static let maxDecks = 4
+    private(set) var decks = Array(repeating: PerformDeckUI(), count: PerformModel.maxDecks)
     private(set) var mixer = PerformMixerUI()
-    private(set) var trackIDs: [String?] = [nil, nil]
-    private(set) var loadingIDs: [String?] = [nil, nil]
-    private(set) var deckErrors: [String?] = [nil, nil]
+    private(set) var trackIDs: [String?] = Array(repeating: nil, count: PerformModel.maxDecks)
+    private(set) var loadingIDs: [String?] = Array(repeating: nil, count: PerformModel.maxDecks)
+    private(set) var deckErrors: [String?] = Array(repeating: nil, count: PerformModel.maxDecks)
+    /// Decks on screen: 2 or 4 (remembered).
+    var deckCount: Int = UserDefaults.standard.integer(forKey: "perform.decks") == 4 ? 4 : 2 {
+        didSet { if !Self.isSnapshot { UserDefaults.standard.set(deckCount, forKey: "perform.decks") } }
+    }
+    /// [xdjaz] XDJ-AZ status and its controller-check log (refreshed while the controller panel shows).
+    private(set) var az: XdjAzState?
     private(set) var output = PerformOutputInfo()
     private(set) var midi = PerformMidiInfo()
     private(set) var perf = PerformPerfStats()
@@ -132,7 +145,7 @@ final class PerformModel {
     var userError: String?
     var dismissedEngineError: String?
     /// Bumped to shake a deck / control that refused an action.
-    private(set) var shake = [0, 0]
+    private(set) var shake = Array(repeating: 0, count: PerformModel.maxDecks)
     var genres: [String: String] = [:]
     /// Snapshot "mid-drag" rendering.
     var demoDrag = false
@@ -142,10 +155,13 @@ final class PerformModel {
     @ObservationIgnored private(set) var engine: Engine?
     @ObservationIgnored private(set) var frame: EngineFrame?
     @ObservationIgnored private(set) var time: Double = 0
-    @ObservationIgnored private(set) var playhead = [0.0, 0.0]
-    @ObservationIgnored private(set) var waveforms: [Waveform?] = [nil, nil]
-    @ObservationIgnored private(set) var waveGen: [UInt64] = [0, 0]
-    @ObservationIgnored private var smoothers = [PlayheadSmoother(), PlayheadSmoother()]
+    @ObservationIgnored private(set) var playhead = Array(repeating: 0.0, count: PerformModel.maxDecks)
+    @ObservationIgnored private(set) var waveforms: [Waveform?] = Array(repeating: nil, count: PerformModel.maxDecks)
+    @ObservationIgnored private(set) var waveGen: [UInt64] = Array(repeating: 0, count: PerformModel.maxDecks)
+    @ObservationIgnored private var smoothers = Array(repeating: PlayheadSmoother(), count: PerformModel.maxDecks)
+    /// [xdjaz] The browser's rows / selection for LOAD, TRACK SEARCH and browse (set by the browser pane).
+    @ObservationIgnored var browserHook: PerformBrowserHook?
+    @ObservationIgnored private var eventPoll = 0
     @ObservationIgnored private var sinks: [PerformWeakSink] = []
     @ObservationIgnored private var driver: FrameDriver?
     @ObservationIgnored private var slowTimer: Timer?
@@ -153,9 +169,9 @@ final class PerformModel {
     @ObservationIgnored private var holds: [String: Double] = [:]
     @ObservationIgnored private var lastLoaded: Int?
     /// Cues as last saved / restored per deck (nil while restoring: no saves).
-    @ObservationIgnored private var savedCues: [PerformCues?] = [nil, nil]
-    @ObservationIgnored private var cueSaveTask: [Task<Void, Never>?] = [nil, nil]
-    @ObservationIgnored private var loadTokens = [0, 0]
+    @ObservationIgnored private var savedCues: [PerformCues?] = Array(repeating: nil, count: PerformModel.maxDecks)
+    @ObservationIgnored private var cueSaveTask: [Task<Void, Never>?] = Array(repeating: nil, count: PerformModel.maxDecks)
+    @ObservationIgnored private var loadTokens = Array(repeating: 0, count: PerformModel.maxDecks)
     @ObservationIgnored private var midiLogSeq = 0
     @ObservationIgnored private var lastMidiKey = ""
     @ObservationIgnored private var lastPortsCheck = 0.0
@@ -210,6 +226,7 @@ final class PerformModel {
             let e = try Engine(null ? .null : Engine.Config())
             engine = e
             audioOn = true
+            CtlModel.shared.engineStarted(e)   // Controllers agent: the user's saved controller map
             engineError = nil
             audioOffPref = false
             if let cap = Self.volumeCap {
@@ -235,10 +252,10 @@ final class PerformModel {
     /// Stop audio: drop the engine (frees the sound card, empties both decks). Undo starts it again and reloads.
     func stopAudio() {
         guard let e = engine else { return }
-        let restore = (0..<2).compactMap { d -> (Int, String, Double)? in
+        let restore = (0..<Self.maxDecks).compactMap { d -> (Int, String, Double)? in
             trackIDs[d].map { (d, $0, playhead[d]) }
         }
-        for d in 0..<2 { saveCuesNow(d) }
+        for d in 0..<Self.maxDecks { saveCuesNow(d) }
         driver?.stop()
         driver = nil
         _ = e
@@ -246,9 +263,13 @@ final class PerformModel {
         frame = nil
         audioOn = false
         audioOffPref = true
-        trackIDs = [nil, nil]; loadingIDs = [nil, nil]; deckErrors = [nil, nil]
-        savedCues = [nil, nil]; waveforms = [nil, nil]; waveGen = [0, 0]
-        decks = [PerformDeckUI(), PerformDeckUI()]
+        let n = Self.maxDecks
+        trackIDs = Array(repeating: nil, count: n); loadingIDs = Array(repeating: nil, count: n)
+        deckErrors = Array(repeating: nil, count: n)
+        savedCues = Array(repeating: nil, count: n); waveforms = Array(repeating: nil, count: n)
+        waveGen = Array(repeating: 0, count: n)
+        decks = Array(repeating: PerformDeckUI(), count: n)
+        az = nil
         slowTimer?.invalidate(); slowTimer = nil
         renderSinks()
         if !restore.isEmpty {
@@ -299,9 +320,11 @@ final class PerformModel {
         let t0 = CACurrentMediaTime()
         frame = f
         time = t
-        playhead[0] = smoothers[0].position(f.a, at: t)
-        playhead[1] = smoothers[1].position(f.b, at: t)
+        for d in 0..<Self.maxDecks { playhead[d] = smoothers[d].position(f.deck(d), at: t) }
         sync(f)
+        // [xdjaz] Controller requests (LOAD, TRACK SEARCH, instant double): every 3rd frame (~50 ms).
+        eventPoll += 1
+        if eventPoll % 3 == 0 { pollControllerEvents() }
         for s in sinks { s.value?.render(self) }
         record(t0: t0, target: t)
     }
@@ -312,8 +335,7 @@ final class PerformModel {
             let t = Engine.hostTime()
             let f = engine.snapshot()
             frame = f; time = t
-            playhead[0] = smoothers[0].position(f.a, at: t)
-            playhead[1] = smoothers[1].position(f.b, at: t)
+            for d in 0..<Self.maxDecks { playhead[d] = smoothers[d].position(f.deck(d), at: t) }
             sync(f)
         }
         for s in sinks { s.value?.render(self) }
@@ -353,7 +375,7 @@ final class PerformModel {
     private func hold(_ k: String) { holds[k] = CACurrentMediaTime() + 0.45 }
 
     private func sync(_ f: EngineFrame) {
-        for d in 0..<2 {
+        for d in 0..<Self.maxDecks {
             let x = f.deck(d)
             let old = decks[d]
             var n = PerformDeckUI()
@@ -382,6 +404,10 @@ final class PerformModel {
             n.eqMid = held("mid\(d)") ? old.eqMid : x.eqMid
             n.eqLow = held("low\(d)") ? old.eqLow : x.eqLow
             n.filter = held("flt\(d)") ? old.filter : x.filter
+            n.master = x.isMaster
+            n.slip = x.slip
+            n.quantize = x.quantize
+            n.memoryCues = old.memoryCues   // from the 4 Hz state (applySlow)
             if n != old {
                 decks[d] = n
                 deckChanged(d, old: old, new: n)
@@ -418,14 +444,14 @@ final class PerformModel {
     private func updateReference() {
         var best: Int?
         var bestGain = 0.0
-        for d in 0..<2 where decks[d].playing && decks[d].loaded {
+        for d in 0..<Self.maxDecks where decks[d].playing && decks[d].loaded {
             let x = mixer.crossfader
-            let xf = d == 0 ? (x <= 0.5 ? 1 : cos((x - 0.5) * .pi)) : (x >= 0.5 ? 1 : cos((0.5 - x) * .pi))
+            let xf = d % 2 == 0 ? (x <= 0.5 ? 1 : cos((x - 0.5) * .pi)) : (x >= 0.5 ? 1 : cos((0.5 - x) * .pi))
             let g = decks[d].volume * decks[d].volume * xf
             if best == nil || g > bestGain { best = d; bestGain = g }
         }
         if best == nil, let l = lastLoaded, decks[l].loaded { best = l }
-        if best == nil { best = (0..<2).first { decks[$0].loaded } }
+        if best == nil { best = (0..<Self.maxDecks).first { decks[$0].loaded } }
         if best != reference { reference = best }
     }
 
@@ -446,10 +472,15 @@ final class PerformModel {
         slowBusy = true
         let wantPorts = controllerPanelVisible && !midi.connected && CACurrentMediaTime() - lastPortsCheck > 3
         if wantPorts { lastPortsCheck = CACurrentMediaTime() }
+        let wantAz = true   // [xdjaz] status for the header button; the log is small
         Task.detached(priority: .utility) { [engine] in
             let st = try? engine.state()
             let ports = wantPorts ? engine.midiPorts() : nil
-            await MainActor.run { [weak self] in self?.applySlow(st, ports: ports) }
+            let az = wantAz ? engine.xdjAzState() : nil
+            await MainActor.run { [weak self] in
+                self?.applySlow(st, ports: ports)
+                if let az, self?.az != az { self?.az = az }
+            }
         }
     }
 
@@ -488,9 +519,11 @@ final class PerformModel {
             }
         }
         if m != midi { midi = m }
-        for d in 0..<2 {
+        for d in 0..<min(st.decks.count, Self.maxDecks) {
             let err = st.decks[d].status == "error" ? (st.decks[d].error ?? PerfS.couldNotDecode) : nil
             if err != deckErrors[d] { deckErrors[d] = err }
+            let mem = st.decks[d].memoryCues ?? []
+            if mem != decks[d].memoryCues { decks[d].memoryCues = mem }
         }
     }
 
@@ -521,9 +554,12 @@ final class PerformModel {
                 self.trackIDs[d] = id
                 self.savedCues[d] = nil
                 let ready = try await engine.load(deck: d, path: info.path, bpm: info.bpm)
+                RecModel.shared.label(path: info.path, trackID: id) // [rec] names the file in the recording's tracklist
                 guard self.loadTokens[d] == token else { return }
+                self.sendTrackInfo(d, id: id, key: info.key)   // [xdjaz] titles, artwork and key for the AZ screens / key sync
                 self.lastLoaded = d
                 self.loadingIDs[d] = nil
+                PerformStemsModel.shared.deckLoaded(d, path: info.path, gen: ready.loadGen)   // Stems: attach when ready
                 LightModel.shared.deckLoaded(d, trackID: id)   // Lighting: bind the track's show to the deck
                 // Restore saved cues (not while it's already playing, e.g. started from the controller).
                 let saved = PerformCues(cuePoint: info.cuePoint, hotcues: info.hotcues)
@@ -564,12 +600,24 @@ final class PerformModel {
 
     /// Double-click / Return in the browser: load onto the deck that isn't playing (an empty one first).
     func loadToFreeDeck(_ id: String) {
-        let free = (0..<2).filter { !decks[$0].playing && loadingIDs[$0] == nil }
+        let free = (0..<deckCount).filter { !decks[$0].playing && loadingIDs[$0] == nil }
         if let d = free.first(where: { decks[$0].status == .empty }) ?? free.first {
             load(id, deck: d)
         } else {
             refuse(nil, PerfS.bothPlaying)
         }
+    }
+
+    /// [xdjaz] Deck `d` was instant-doubled from another deck showing `id` (PerformModel+Controller).
+    func setDoubled(_ d: Int, id: String) {
+        saveCuesNow(d)
+        loadTokens[d] += 1
+        trackIDs[d] = id
+        loadingIDs[d] = nil
+        deckErrors[d] = nil
+        savedCues[d] = trackIDs.firstIndex(of: id).flatMap { $0 == d ? nil : savedCues[$0] }
+        lastLoaded = d
+        updateReference()
     }
 
     func eject(_ d: Int) {

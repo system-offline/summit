@@ -88,7 +88,7 @@ public final class APIClient: Sendable {
             }
             do { return try await network(method, url, body: body, timeout: timeout) } catch let e as SummitError {
                 // Not answered here: it needs the helper. Say so in words when the helper isn't running.
-                if case .unreachable = e { throw local.helperUnavailable(path) }
+                if case .unreachable = e, path != "/api/version" { throw local.helperUnavailable(path) }
                 throw e
             }
         }

@@ -59,7 +59,12 @@ typedef struct PEDeckFrame {
     bool pfl;
     bool scratching;
     bool loop_active;
-    uint8_t _pad[6];
+    bool master;             /* tempo master */
+    bool slip;               /* slip mode on */
+    bool quantize;
+    bool key_sync;
+    bool reverse;
+    uint8_t _pad[1];
     uint64_t load_gen;       /* changes on every load / eject: refetch the waveform when it does */
     double position;         /* seconds (latency-compensated) */
     double duration;         /* seconds */
@@ -78,10 +83,14 @@ typedef struct PEDeckFrame {
     double eq[3];            /* low, mid, high: 0 kill, 0.5 flat, 1 +6 dB */
     double filter;           /* 0.5 off */
     double load_ms;          /* last decode + analysis time, NaN = none */
+    double slip_position;    /* slip mode's shadow playhead (seconds) during a slip action, NaN otherwise */
+    double key_shift;        /* semitones */
 } PEDeckFrame;
 
+#define PE_DECKS 4
+
 typedef struct PEFrame {
-    PEDeckFrame decks[2];
+    PEDeckFrame decks[PE_DECKS];
     double crossfader;       /* 0 = A, 1 = B */
     double master_volume;
     double headphone_volume;
@@ -98,8 +107,8 @@ typedef struct PEFrame {
 } PEFrame;
 
 #if defined(__STDC_VERSION__) || defined(__cplusplus)
-_Static_assert(sizeof(PEDeckFrame) == 232, "PEDeckFrame layout");
-_Static_assert(sizeof(PEFrame) == 552, "PEFrame layout");
+_Static_assert(sizeof(PEDeckFrame) == 248, "PEDeckFrame layout");
+_Static_assert(sizeof(PEFrame) == 1080, "PEFrame layout");
 #endif
 
 /* ------------------------------------------------------------------ typed commands */
@@ -301,6 +310,50 @@ int32_t pe_light_dmx(const PEEngine *h, int32_t universe, uint8_t *out);
 char *pe_light_venue_json(const PEEngine *h);   /* running venue (fixtures, patch, positions, groups) */
 char *pe_light_status_json(const PEEngine *h);  /* output name/error, show ids, settings, styles, autoloops */
 char *pe_light_venues_json(void);               /* {"saved":[…],"soundswitch":[…],"soundswitch_project"} */
+
+/* --- live lighting (Live Lighting agent; perform/ffi/src/lighting_live.rs, LIGHTING.md "Live lighting API") ---
+ * One JSON method call for overrides, fog, scenes, cue stacks, the show timeline editor, the venue editor
+ * and the control surface: returns {"ok":true,"result":…} or {"ok":false,"error":"…"}; params NULL = {}.
+ * Free with pe_string_free. Methods: override.press|toggle|release|release_all, fog.settings|arm|burst|hold|stop,
+ * mode.set, mix.set, live.status, palette, scene.list|get|save|delete|go|release|record,
+ * stack.list|get|save|delete|load|go|back|goto|release, show.open|get|apply|undo|redo|save|close|versions|
+ * restore|adopt_generated|regenerate_section, venue.list|get|create|rename|delete|open|apply|undo|redo|save|
+ * close|use, profiles.list, profile.save|delete, control.status|ports|connect|disconnect|mock|midi_in|map|
+ * map.set|map.reset|binding.delete|learn|learn.cancel|refresh. */
+char *pe_light_call(const PEEngine *h, const char *method, const char *params_json);
+
+#define PE_LIGHT_OV_STROBE 1u
+#define PE_LIGHT_OV_BLACKOUT 2u
+#define PE_LIGHT_OV_COLOR 4u
+#define PE_LIGHT_OV_INTENSITY 8u
+#define PE_LIGHT_OV_FLASH 16u
+#define PE_LIGHT_OV_FREEZE 32u
+#define PE_LIGHT_OV_CHASE 64u
+
+/* Live layer per display frame (struct copy, no allocation; zeroed with stack_index -1 when off). */
+typedef struct {
+    int32_t mode;            /* 0 show, 1 scene, 2 mix */
+    float mix;               /* mix fader 0..1 */
+    float scene_level;       /* how much of the output is the scene (animated) */
+    float crossfade;         /* scene → scene progress 0..1 */
+    uint32_t override_count;
+    uint32_t override_mask;  /* PE_LIGHT_OV_* */
+    float chase_factor;
+    bool fog_armed;
+    bool fog_on;
+    bool fog_blocked;        /* last request refused: reason in live.status fog.blocked */
+    bool control_connected;  /* control surface attached (MIDI input or simulated) */
+    float fog_level;
+    float fog_remaining_s;
+    float fog_cooldown_s;
+    int32_t stack_index;     /* -1 = none / not started */
+    int32_t stack_steps;     /* 0 = no stack loaded */
+    float stack_follow_in_s; /* -1 = waits for GO */
+    int32_t clock_deck;      /* -1 = free-running */
+    double beat;
+    double bpm;
+} PELightLive;
+int32_t pe_light_live(const PEEngine *h, PELightLive *out);
 char *pe_light_import_venue(const char *name);  /* import from SoundSwitch + save; venue JSON or NULL */
 /* Control One / Micro DMX units on the bus, read-only (nothing opened):
  * [{"model","vendor_id","product_id","serial","location_id","device_version"}] */
@@ -327,7 +380,50 @@ int32_t pe_xdjaz_enable(const PEEngine *h, bool on, bool auto_audio);
 char *pe_xdjaz_state_json(const PEEngine *h);
 /* device NULL = default output (headphone mix); else external-mixer mode on the first output
  * whose name contains device: deck 1 on channels pair0/pair0+1, deck 2 on pair1/pair1+1. */
-int32_t pe_set_output_route(const PEEngine *h, const char *device, int32_t pair0, int32_t pair1);
+/* deck d on channels pairs[d], pairs[d]+1 (0-based) for d < n (n <= 4); device NULL = default output. */
+int32_t pe_set_output_route(const PEEngine *h, const char *device, const int32_t *pairs, size_t n);
+/* Instant double: `deck` takes `from`'s track, position, play state, tempo, cues and loop at once. */
+int32_t pe_instant_double(const PEEngine *h, int32_t deck, int32_t from);
+
+/* ---- Stems (perform/STEMS.md; perform/ffi/src/stems.rs) ----------------------------------------
+ * Separation (HTDemucs on MLX in a Python worker), cache under ~/summit/data/cache/stems, stems on
+ * decks. Mute/solo/level are engine commands through pe_command_json:
+ * {"type":"stem","deck":0,"stem":0..3,"action":"toggle|on|off|solo|reset","level":0..1 (optional)}
+ * with stems 0 vocals, 1 drums, 2 bass, 3 inst. Strings are freed with pe_string_free. */
+char *pe_stems_status_json(void);                        /* worker, running job, queue, recent, cache, decks */
+char *pe_stems_track_json(const char *path);             /* {"state":"none|queued|running|ready|error","progress","stage","error","meta"} */
+int32_t pe_stems_prepare(const char *path, bool front);  /* queue (front = on demand, next up) */
+int32_t pe_stems_prepare_batch(const char *paths_json);  /* JSON array of paths; returns how many were queued */
+int32_t pe_stems_cancel(const char *path);               /* NULL = everything, incl. the running job */
+int32_t pe_stems_remove(const char *path);               /* delete a track's cached stems */
+/* After pe_load (same path, its gen): attach the stems when load and stems are both ready;
+ * auto_prepare separates them first (front of the queue) when not cached. */
+int32_t pe_stems_deck_loaded(const PEEngine *h, int32_t deck, const char *path, uint64_t gen, bool auto_prepare);
+char *pe_stems_deck_json(const PEEngine *h, int32_t deck); /* {"ready","active","on":[4],"level":[4]} */
+
+/* ---- Recording & reliability (perform/engine/src/record.rs, health.rs; ffi/src/record.rs) --------
+ * Mix recording from a lock-free tap on the master (+ cue) bus, or an input device's channel pair
+ * (external mixer). JSON in/out; strings freed with pe_string_free. */
+/* opts: {"dir","name"?,"format"?:"wav_f32|wav24|wav16|flac24|flac16","cue"?:bool,
+ *        "source"?:{"kind":"master"}|{"kind":"input","device":"XDJ-AZ","left":0}} */
+int32_t pe_rec_start(const PEEngine *h, const char *opts_json);
+char *pe_rec_stop(const PEEngine *h);                    /* RecordingInfo JSON; NULL + error if idle */
+char *pe_rec_status_json(const PEEngine *h);             /* recording, seconds, peak[2], tracks, last, error */
+int32_t pe_rec_label(const PEEngine *h, const char *path, const char *label_json); /* {"track_id","title","artist"} */
+char *pe_rec_list_json(const char *dir);                 /* [RecordingInfo], newest first */
+char *pe_rec_repair_json(const PEEngine *h, const char *dir); /* finish crash-interrupted recordings: [paths] */
+char *pe_rec_export(const char *audio_path, const char *kind); /* "txt" | "cue" | "json" */
+char *pe_rec_input_devices_json(void);                   /* [{"name","channels","sample_rate","sample_format"}] */
+char *pe_health_json(const PEEngine *h);                 /* dropouts, overruns, recoveries, events[] */
+int32_t pe_health_reset(const PEEngine *h);
+int32_t pe_health_test(const PEEngine *h, int32_t kind);  /* 0 stream error, 1 no device, 2 device back */
+
+/* ---- Controllers (perform/CONTROLLERS.md; perform/ffi/src/controllers.rs) ----------------------
+ * One JSON entry point: controller maps (summit.controller-map/1), MIDI learn, the control monitor,
+ * the rekordbox CSV importer, and the passive Pro DJ Link listener ("prodjlink.*"). Reply
+ * {"ok":…} or {"error":"…"}; free with pe_string_free. h may be NULL for methods that need no
+ * engine (actions, builtin, rekordbox.list|import, map.validate, prodjlink.*). */
+char *pe_controller_call(const PEEngine *h, const char *method, const char *params_json);
 
 #ifdef __cplusplus
 }

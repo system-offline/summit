@@ -41,11 +41,17 @@ pub struct DeckSnap {
     pub quantize: bool,
     /// Additive: stems on this deck (engine/src/stems.rs).
     pub stems: crate::stems::StemsSnap,
+    /// Additive (2026-12-18): slip mode, the shadow playhead while a slip action runs (NaN
+    /// otherwise), memory cues (seconds, sorted, NaN-padded), crossfader side (0 A, 1 THRU, 2 B).
+    pub slip: bool,
+    pub slip_position: f64,
+    pub memory: [f64; crate::deck::MEMORY_CUES],
+    pub xf_assign: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Snapshot {
-    pub decks: [DeckSnap; 2],
+    pub decks: [DeckSnap; crate::command::DECKS],
     /// Tempo master deck, −1 = none. Additive.
     pub master: i8,
     pub crossfader: f64,
@@ -153,11 +159,11 @@ impl DeckStatus {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Frame {
     pub snap: Snapshot,
-    pub status: [DeckStatus; 2],
+    pub status: [DeckStatus; crate::command::DECKS],
     /// Load generation per deck: changes on every load/eject (refetch the waveform when it does).
-    pub load_gen: [u64; 2],
+    pub load_gen: [u64; crate::command::DECKS],
     /// Last decode + analysis time, ms (NaN when none).
-    pub load_ms: [f64; 2],
+    pub load_ms: [f64; crate::command::DECKS],
     pub sample_rate: u32,
 }
 
@@ -216,6 +222,12 @@ pub struct DeckState {
     pub key: i8,
     pub key_shift: f64,
     pub quantize: bool,
+    /// Additive (2026-12-18): slip mode; the shadow playhead (seconds) while a slip action runs;
+    /// memory cues (seconds, sorted); crossfader side "a" | "thru" | "b".
+    pub slip: bool,
+    pub slip_position: Option<f64>,
+    pub memory_cues: Vec<f64>,
+    pub crossfader_assign: &'static str,
 }
 
 #[derive(Serialize, Clone, Copy, Debug)]
@@ -266,7 +278,8 @@ pub struct OutputState {
 #[derive(Serialize, Clone, Debug)]
 pub struct State {
     pub sample_rate: u32,
-    pub decks: [DeckState; 2],
+    /// Four decks (additive: was two). The Mac app shows 2 or 4; Android shows the first two.
+    pub decks: Vec<DeckState>,
     pub crossfader: f64,
     pub master_volume: f64,
     pub headphone_volume: f64,

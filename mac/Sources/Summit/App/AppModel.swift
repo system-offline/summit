@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import SummitCoreKit
 import SummitKit
+import SummitUI
 
 /// Everything the window shares. Screens read stores from the environment:
 /// `@Environment(LibraryStore.self)`, `PlaylistStore`, `PlayerStore`, `ToastCenter`, `Router`, `AppModel`.

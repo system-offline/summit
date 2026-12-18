@@ -1,0 +1,267 @@
+import AppKit
+import AVFoundation
+import Observation
+import PerformEngine
+import SummitKit
+import SummitUI
+
+/// Mix recording (master or the external mixer's record channels), the recordings list with tracklists and
+/// playback, and the audio-health watch (device loss → toast, dropout count). One per app.
+@MainActor @Observable
+final class RecModel {
+    static let shared = RecModel()
+
+    // Observed.
+    private(set) var status = RecStatus.idle
+    private(set) var recordings: [RecordingInfo] = []
+    private(set) var health: AudioHealth?
+    private(set) var inputDevices: [RecInputDevice] = []
+    private(set) var busy = false
+    /// Playback of a recording.
+    private(set) var playingPath: String?
+    private(set) var playProgress = 0.0
+    private(set) var playPaused = false
+
+    var format: RecFormat {
+        get { RecFormat(rawValue: UserDefaults.standard.string(forKey: "rec.format") ?? "") ?? .wav24 }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "rec.format"); bump() }
+    }
+    var recordCue: Bool {
+        get { UserDefaults.standard.bool(forKey: "rec.cue") }
+        set { UserDefaults.standard.set(newValue, forKey: "rec.cue"); bump() }
+    }
+    /// nil = Summit's master; else an input device name + first channel.
+    var inputSource: (device: String, left: Int)? {
+        get {
+            guard let d = UserDefaults.standard.string(forKey: "rec.inputDevice"), !d.isEmpty else { return nil }
+            return (d, UserDefaults.standard.integer(forKey: "rec.inputLeft"))
+        }
+        set {
+            UserDefaults.standard.set(newValue?.device ?? "", forKey: "rec.inputDevice")
+            UserDefaults.standard.set(newValue?.left ?? 0, forKey: "rec.inputLeft")
+            bump()
+        }
+    }
+    private(set) var prefsRev = 0
+    private func bump() { prefsRev += 1 }
+
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var fastUntil = 0.0
+    @ObservationIgnored private var lastEventSeq: Int?
+    @ObservationIgnored private var player: AVAudioPlayer?
+    @ObservationIgnored private var warnedClip = false
+    @ObservationIgnored private var lastError: String?
+    @ObservationIgnored weak var toasts: ToastCenter?
+
+    /// ~/Music/Summit Recordings (a new folder: never the Music/iTunes library). SUMMIT_RECORDINGS_DIR overrides (tests).
+    static var folder: URL {
+        if let d = ProcessInfo.processInfo.environment["SUMMIT_RECORDINGS_DIR"], !d.isEmpty { return URL(fileURLWithPath: d) }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/Summit Recordings", isDirectory: true)
+    }
+
+    var isRecording: Bool { status.recording }
+    private var engine: Engine? { PerformModel.shared.engine }
+
+    // MARK: polling
+
+    /// Status 10×/s while recording or the list is open, health 1×/s while the engine runs; nothing otherwise.
+    func ensurePolling() {
+        guard timer == nil else { return }
+        let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    func wantFast(seconds: Double = 2) { fastUntil = max(fastUntil, CACurrentMediaTime() + seconds); ensurePolling() }
+
+    @ObservationIgnored private var tickN = 0
+    private func tick() {
+        tickN += 1
+        guard let e = engine else {
+            if status.recording { status = .idle }
+            health = nil
+            if CACurrentMediaTime() > fastUntil && playingPath == nil { timer?.invalidate(); timer = nil }
+            return
+        }
+        let fast = status.recording || status.stopping || CACurrentMediaTime() < fastUntil
+        if fast {
+            let s = e.recStatus()
+            if s != status { status = s }
+            if s.maxPeak >= 0.999 && !warnedClip { warnedClip = true; toasts?.show(RecS.clipping) }
+            if let err = s.error, err != lastError { lastError = err; toasts?.error(RecS.writeError(err)) }
+        }
+        if tickN % 10 == 0 { pollHealth(e) }
+        if let p = player, playingPath != nil {
+            let v = p.duration > 0 ? p.currentTime / p.duration : 0
+            if abs(v - playProgress) > 0.0005 { playProgress = v }
+            if !p.isPlaying && !playPaused { stopPlayback() }
+        }
+    }
+
+    private func pollHealth(_ e: Engine) {
+        guard let h = e.health() else { return }
+        if h != health { health = h }
+        defer { lastEventSeq = h.eventSeq }
+        guard let seen = lastEventSeq, h.eventSeq > seen else { return }
+        // newest events not yet shown (the log keeps 32)
+        let fresh = h.events.suffix(min(h.eventSeq - seen, h.events.count))
+        for ev in fresh {
+            switch ev.kind {
+            case "lost": toasts?.error(RecS.deviceLost(ev.message))
+            case "recovered":
+                toasts?.show(RecS.deviceBack(ev.device ?? PerfS.noSoundOutput, Int((ev.recoveryMs ?? 0).rounded())))
+            default: break // dropouts: counted in the header badge, no toast storm
+            }
+        }
+    }
+
+    // MARK: record
+
+    func toggle() { isRecording ? stop() : start() }
+
+    func start() {
+        guard !busy, !isRecording else { return }
+        let perf = PerformModel.shared
+        if perf.engine == nil { perf.startAudio() }
+        guard let e = perf.engine else { toasts?.error(RecS.failed(perf.engineError ?? "no audio engine")); return }
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd HH.mm"
+        let name = "Summit set " + fmt.string(from: Date())
+        let source: RecSource = inputSource.map { .input(device: $0.device, left: $0.left) } ?? .master
+        let opts = RecOptions(dir: Self.folder.path, name: name, format: format, cue: recordCue && source == .master, source: source)
+        busy = true
+        warnedClip = false
+        lastError = nil
+        Task.detached(priority: .userInitiated) {
+            let r: Result<Void, Error> = Result { try e.recStart(opts) }
+            await MainActor.run {
+                self.busy = false
+                switch r {
+                case .success:
+                    self.status = e.recStatus()
+                    self.toasts?.show(RecS.started(name))
+                    self.ensurePolling()
+                    SessionGuard.shared.saveSoon()
+                case .failure(let err):
+                    self.toasts?.error(RecS.failed(err.localizedDescription))
+                }
+            }
+        }
+    }
+
+    func stop() {
+        guard !busy, isRecording, let e = engine else { return }
+        busy = true
+        Task.detached(priority: .userInitiated) {
+            let r: Result<RecordingInfo, Error> = Result { try e.recStop() }
+            await MainActor.run {
+                self.busy = false
+                self.status = e.recStatus()
+                switch r {
+                case .success(let info):
+                    self.refreshList()
+                    self.toasts?.show(RecS.saved(info.name, info.tracks.count, Self.duration(info.seconds)), action: RecS.show) {
+                        NSWorkspace.shared.activateFileViewerSelecting([info.url])
+                    }
+                    SummitSetStore.save(info)
+                case .failure(let err):
+                    self.toasts?.error(RecS.writeError(err.localizedDescription))
+                }
+                SessionGuard.shared.saveSoon()
+            }
+        }
+    }
+
+    /// The tracklist's name for a file: called by Perform when a deck loads it.
+    func label(path: String, trackID: String) {
+        let t = PerformModel.shared.library?.track(id: trackID)
+        engine?.recLabel(path: path, trackID: trackID, title: t?.title, artist: t?.artist)
+    }
+
+    // MARK: list
+
+    func refreshList() {
+        let dir = Self.folder.path
+        Task.detached(priority: .utility) {
+            let list = Engine.recList(dir: dir)
+            let inputs = Engine.recInputDevices()
+            await MainActor.run {
+                if list != self.recordings { self.recordings = list }
+                if inputs != self.inputDevices { self.inputDevices = inputs }
+            }
+        }
+    }
+
+    func revealFolder() {
+        try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(Self.folder)
+    }
+
+    func export(_ r: RecordingInfo, kind: String) {
+        guard let text = Engine.recExport(path: r.path, kind: kind) else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = r.name + "." + (kind == "json" ? "tracklist.json" : kind)
+        panel.directoryURL = r.url.deletingLastPathComponent()
+        if panel.runModal() == .OK, let u = panel.url { try? text.write(to: u, atomically: true, encoding: .utf8) }
+    }
+
+    func copyTracklist(_ r: RecordingInfo) {
+        guard let text = Engine.recExport(path: r.path, kind: "txt") else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        toasts?.show(RecS.copied)
+    }
+
+    // MARK: playback
+
+    func togglePlay(_ r: RecordingInfo) {
+        if playingPath == r.path, let p = player {
+            if p.isPlaying { p.pause(); playPaused = true } else { p.play(); playPaused = false }
+            return
+        }
+        stopPlayback()
+        guard let p = try? AVAudioPlayer(contentsOf: r.url) else { toasts?.error(RecS.failed(r.path)); return }
+        PerformModel.shared.player?.pause()
+        player = p
+        playingPath = r.path
+        playPaused = false
+        p.play()
+        ensurePolling()
+    }
+
+    func seek(_ r: RecordingInfo, to fraction: Double) {
+        if playingPath != r.path { togglePlay(r) }
+        guard let p = player else { return }
+        p.currentTime = max(0, min(1, fraction)) * p.duration
+        playProgress = fraction
+    }
+
+    func seek(_ r: RecordingInfo, seconds: Double) {
+        if playingPath != r.path { togglePlay(r) }
+        guard let p = player, p.duration > 0 else { return }
+        seek(r, to: seconds / p.duration)
+    }
+
+    func stopPlayback() {
+        player?.stop()
+        player = nil
+        playingPath = nil
+        playProgress = 0
+        playPaused = false
+    }
+
+    static func duration(_ s: Double) -> String {
+        let t = Int(s.rounded(.down))
+        return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%d:%02d", t / 60, t % 60)
+    }
+}
+
+/// Saves a finished recording as a "set" in Summit's own database (perform/core sets/plays) when the core is on.
+/// The core API has no sets method yet: the sidecar tracklist JSON next to the audio is the record until it does.
+@MainActor
+enum SummitSetStore {
+    static func save(_ info: RecordingInfo) {
+        // Deliberately a no-op until perform/core exposes `sets.create` (see the Recording report).
+        _ = info
+    }
+}

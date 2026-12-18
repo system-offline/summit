@@ -43,7 +43,8 @@ pub enum Route {
     /// name contains `device`, with each deck's own signal (no Summit EQ, filter, fader or
     /// crossfader) on its own stereo pair. `pairs[d]` is the first channel (0-based) of deck d's
     /// pair; other channels are silent.
-    External { device: String, pairs: [usize; 2] },
+        /// Decks whose pair doesn't fit the device's channels are left out.
+    External { device: String, pairs: Vec<usize> },
 }
 
 /// Shared between the output thread, the stream's error callback and the engine.
@@ -117,6 +118,7 @@ pub type Ready = mpsc::Sender<Result<(CoreHandle, u32), String>>;
 /// Output thread body. Sends the core handle once the engine rate is known, then keeps a stream
 /// (or the silent clock) running until `shared.stop`.
 pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>) {
+    crate::health::raise_thread_qos(); // [rec] watchdog + silent clock stay responsive under load
     let follow = cfg.device == OutputDevice::Default;
     // Engine rate: the default device's rate at start-up (the null rate otherwise). Fixed for the
     // engine's life: tracks are decoded at it.
@@ -316,7 +318,7 @@ fn open(shared: &Arc<OutputShared>, core: &SharedCore, sr: u32, want_frames: Opt
         }
     };
     let pairs = match &route {
-        Route::External { pairs, .. } => Some(*pairs),
+        Route::External { pairs, .. } => Some(pairs.clone()),
         Route::Default => None,
     };
     let name = device.description().map(|d| d.name().to_string()).ok();
@@ -342,7 +344,7 @@ fn open(shared: &Arc<OutputShared>, core: &SharedCore, sr: u32, want_frames: Opt
     let mut last_err = String::from("no attempt");
     for (dev_sr, bs, frames) in attempts {
         let config = cpal::StreamConfig { channels, sample_rate: dev_sr, buffer_size: bs };
-        let r = match (fmt, pairs) {
+        let r = match (fmt, pairs.clone()) {
             (cpal::SampleFormat::F32, None) => build::<f32>(&device, &config, core.clone(), sr, shared.clone()),
             (cpal::SampleFormat::I16, None) => build::<i16>(&device, &config, core.clone(), sr, shared.clone()),
             (cpal::SampleFormat::I32, None) => build::<i32>(&device, &config, core.clone(), sr, shared.clone()),
@@ -452,23 +454,26 @@ fn build_ext<T>(
     core: SharedCore,
     engine_sr: u32,
     shared: Arc<OutputShared>,
-    pairs: [usize; 2],
+    pairs: Vec<usize>,
 ) -> Result<cpal::Stream, String>
 where
     T: cpal::SizedSample + cpal::FromSample<f32> + Send + 'static,
 {
     use cpal::traits::DeviceTrait;
     let ch = config.channels as usize;
-    if pairs.iter().any(|&p| p + 2 > ch) {
+    // Decks in order while their pair fits (a 4-channel interface carries decks 1–2).
+    let fit = pairs.iter().take_while(|&&p| p + 2 <= ch).count();
+    if fit == 0 {
         return Err(format!("device has {ch} channels; deck pairs at {pairs:?} don't fit"));
     }
+    let pairs: Vec<usize> = pairs[..fit].to_vec();
     const MAXF: usize = 4096;
     let mut mix = vec![0f32; 2 * MAXF];
-    let mut s0 = vec![0f32; 2 * MAXF];
-    let mut s1 = vec![0f32; 2 * MAXF];
-    let mut quad = vec![0f32; 4 * MAXF];
+    let nd = pairs.len().min(crate::command::DECKS);
+    let mut st: Vec<Vec<f32>> = (0..nd).map(|_| vec![0f32; 2 * MAXF]).collect();
+    let mut quad = vec![0f32; 2 * nd * MAXF];
     let mut rs = if config.sample_rate != engine_sr {
-        Some(MultiResampler::new(engine_sr, config.sample_rate, 256, 4))
+        Some(MultiResampler::new(engine_sr, config.sample_rate, 256, 2 * nd))
     } else {
         None
     };
@@ -488,17 +493,22 @@ where
                 let mut done = 0;
                 while done < frames {
                     let n = (frames - done).min(MAXF);
-                    let q = &mut quad[..4 * n];
+                    let w = 2 * nd;
+                    let q = &mut quad[..w * n];
                     let mut render4 = |b: &mut [f32]| {
-                        let m = b.len() / 4;
+                        let m = b.len() / w;
                         match guard.as_deref_mut() {
                             Some(c) => {
-                                c.render_with_stems(&mut mix[..2 * m], Some([&mut s0[..2 * m], &mut s1[..2 * m]]));
+                                let mut slices: [&mut [f32]; crate::command::DECKS] = Default::default();
+                                for (i, v) in st.iter_mut().enumerate() {
+                                    slices[i] = &mut v[..2 * m];
+                                }
+                                c.render_with_stems(&mut mix[..2 * m], Some(&mut slices[..nd]));
                                 for f in 0..m {
-                                    b[4 * f] = s0[2 * f];
-                                    b[4 * f + 1] = s0[2 * f + 1];
-                                    b[4 * f + 2] = s1[2 * f];
-                                    b[4 * f + 3] = s1[2 * f + 1];
+                                    for d in 0..nd {
+                                        b[w * f + 2 * d] = st[d][2 * f];
+                                        b[w * f + 2 * d + 1] = st[d][2 * f + 1];
+                                    }
                                 }
                             }
                             None => b.fill(0.0),
@@ -513,9 +523,9 @@ where
                         for s in o.iter_mut() {
                             *s = T::from_sample(0.0);
                         }
-                        for d in 0..2 {
-                            o[pairs[d]] = T::from_sample(q[4 * f + 2 * d].clamp(-1.0, 1.0));
-                            o[pairs[d] + 1] = T::from_sample(q[4 * f + 2 * d + 1].clamp(-1.0, 1.0));
+                        for d in 0..nd {
+                            o[pairs[d]] = T::from_sample(q[w * f + 2 * d].clamp(-1.0, 1.0));
+                            o[pairs[d] + 1] = T::from_sample(q[w * f + 2 * d + 1].clamp(-1.0, 1.0));
                         }
                     }
                     done += n;

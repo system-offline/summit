@@ -7,6 +7,12 @@ instant response.
 
 ## Shape
 
+**Update 2026-12-18:** the app runs on Summit's own database (`perform/core`, `~/summit/data/summit-core.db`)
+through `Sources/SummitCoreKit` (see perform/core/SCHEMA.md "The app on the core"). The Python service below is now
+the optional **Summit helper**: vibe (CLAP) search, Discover / similar, the map layout of new tracks, phone and
+device sync, rekordbox via rbguard. The stores still speak the service's API paths; `CoreBackend` answers the ones
+the core owns in-process.
+
 ```
  Summit.app (Swift, this folder)                         Python service (unchanged role, 127.0.0.1:8766)
  ├─ SummitKit    API client + models + stores  ── HTTP ──► library, map/embeddings, search, tags, playlists,

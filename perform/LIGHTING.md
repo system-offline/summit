@@ -333,3 +333,24 @@ changes 0.67 vs 1.6 /min, distinct colours 6 vs 11, mean wedge intensity 0.50 vs
 bars 0.43 vs 0.24, beat-pulsing bars 13 % vs 7 %, look changes 4.2 vs 2.8 /min. Deliberate differences: more colour
 (SoundSwitch users' top complaint is "the same 2–3 colours"), fewer black bars (SoundSwitch blacks out 56 % of intro
 bars and ~20 % of drop bars).
+
+## Pro DJ Link deck source (Controllers agent, proposed interface — lighting owner to wire)
+
+Lets the lights follow other DJs on CDJs/XDJs (perform/CONTROLLERS.md › Pro DJ Link). Nothing in `perform/lighting`
+changed; the source is a second `DeckSource` implementation in crate `perform_prodjlink`:
+
+- `perform_ffi::controllers::prodjlink_deck_source() -> Option<LinkDeckSource>` (Some while the listener runs).
+  Wiring it is the lighting owner's call, e.g. a setting `{"type":"source","name":"engine"|"prodjlink"}` in
+  `pe_light_command` that restarts `LightingSystem` with this source instead of `EngineSource`.
+- Summit lighting deck 0/1 ← the players chosen in Controllers › Pro DJ Link (`prodjlink.assign`; automatic = the two
+  lowest-numbered players).
+- `DeckInput` per deck: `loaded` = player heard; `playing`; `rate` = player pitch; `volume` = 0 when the mixer says
+  off air, else 1; `crossfader` 0.5; `published_at` 0 (position is computed at `read()` time); loops NaN.
+  - **CDJ-3000** (absolute position packets): `position` = real playhead (extrapolated), `bpm`/`beat_offset` from the
+    matched Summit track (`prodjlink.set_match`) or the player's BPM and 0. A generated show for the matched track
+    lines up; load it with the matched `track_id` (`pe_light_load_track`).
+  - **Other players** (beats only): `position` is a **beat clock** (bar-aligned beat count + phase since the last
+    beat, at the track BPM), `beat_offset` 0. Beat-relative looks (autoloops) follow exactly; a track-timed show
+    can't be positioned — use an autoloop.
+- `load_gen` changes when the player's track changes (new length / rekordbox id) or the assignment/match changes, so
+  the renderer rebinds the show.

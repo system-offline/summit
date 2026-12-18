@@ -41,6 +41,10 @@ public struct EngineState: Decodable, Sendable {
         public var synced: Bool
         public var scratching: Bool
         public var loadMs: Double?
+        /// Additive (4 decks / XDJ-AZ): memory cues (seconds, sorted), slip, crossfader side.
+        public var memoryCues: [Double]?
+        public var slip: Bool?
+        public var crossfaderAssign: String?
     }
 
     public struct EQ: Decodable, Sendable { public var low, mid, high: Double }

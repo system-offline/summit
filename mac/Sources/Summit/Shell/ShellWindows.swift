@@ -92,7 +92,7 @@ final class ShellWindows {
     @ObservationIgnored private var hiddenTimers: [ObjectIdentifier: Timer] = [:]
     @ObservationIgnored private var terminating = false
     @ObservationIgnored private var restoring = false
-    @ObservationIgnored let store: UserDefaults?
+    let store: UserDefaults?
     static let stateKey = "windows.detached"
     /// UI tests: windows are invisible and click-through, nothing is made key.
     let testMode = UITest.isRequested

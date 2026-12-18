@@ -18,7 +18,7 @@ struct PerformScreen: View {
     @State private var browser = PerformBrowserState()
     @AppStorage("perform.ctl") private var panelOpen = true
     @AppStorage("perform.side") private var sideOpen = true
-    @State private var zoomTarget = [false, false]
+    @State private var zoomTarget = Array(repeating: false, count: PerformModel.maxDecks)
 
     var body: some View {
         GeometryReader { g in
@@ -33,15 +33,20 @@ struct PerformScreen: View {
                 }
                 zoomStrip(compact: compact)
                 Hairline()
-                HStack(spacing: 0) {
-                    PerformDeckPanel(d: 0, model: model, compact: compact)
-                    Hairline(.vertical)
-                    PerformMixerPanel(model: model, compact: compact)
-                        .fixedSize(horizontal: true, vertical: false)
-                    Hairline(.vertical)
-                    PerformDeckPanel(d: 1, model: model, compact: compact)
+                // [decks] 2 decks: A | mixer | B. 4 decks: C | C/D channels | D under it, all compact.
+                let four = model.deckCount == 4
+                ForEach(0..<(four ? 2 : 1), id: \.self) { pair in
+                    if pair == 1 { Hairline() }
+                    HStack(spacing: 0) {
+                        PerformDeckPanel(d: 2 * pair, model: model, compact: compact || four)
+                        Hairline(.vertical)
+                        PerformMixerPanel(model: model, compact: compact || four, pair: pair)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Hairline(.vertical)
+                        PerformDeckPanel(d: 2 * pair + 1, model: model, compact: compact || four)
+                    }
+                    .frame(height: four ? 196 : compact ? 178 : 262)
                 }
-                .frame(height: compact ? 178 : 262)
                 Hairline()
                 HStack(spacing: 0) {
                     if sideOpen && !(narrow && panelOpen) {
@@ -78,6 +83,8 @@ struct PerformScreen: View {
         if flags.contains("ctl") { panelOpen = true }
         if flags.contains("noctl") { panelOpen = false }
         if flags.contains("drag") { model.demoDrag = true }
+        if flags.contains("decks4") { model.deckCount = 4 }   // [decks] snapshots
+        if flags.contains("decks2") { model.deckCount = 2 }
         if !model.audioOffPref || flags.contains("demo") { model.startAudio() }
         if flags.contains("demo") && model.trackIDs.allSatisfy({ $0 == nil }) { demo(play: !flags.contains("paused")) }
         if flags.contains("sel") {
@@ -93,6 +100,10 @@ struct PerformScreen: View {
         let a = pool[pool.count / 3], b = pool[pool.count / 3 + 7 < pool.count ? pool.count / 3 + 7 : 1]
         model.load(a.id, deck: 0, announce: false)
         model.load(b.id, deck: 1, announce: false)
+        if model.deckCount == 4, pool.count > 20 {   // [decks]
+            model.load(pool[pool.count / 2].id, deck: 2, announce: false)
+            model.load(pool[pool.count / 2 + 5].id, deck: 3, announce: false)
+        }
         Task {
             for _ in 0..<200 {
                 if model.decks[0].loaded && model.decks[1].loaded { break }
@@ -122,12 +133,17 @@ struct PerformScreen: View {
             Text(PerfS.pageHint).font(Typo.body(11.5)).foregroundStyle(Tokens.muted).lineLimit(1).truncationMode(.tail)
                 .help(PerfS.pageHintHelp)
             Spacer(minLength: Tokens.s2)
+            RecHeaderControls(narrow: narrow) // [rec] Live mode · record · recordings · audio health
+            Segmented(selection: Binding(get: { model.deckCount }, set: { model.setDeckCount($0) }),   // [decks]
+                      options: [(2, "2"), (4, "4")], compact: true)
+                .help(PerfS.decksHelp)
             engineStatus(narrow: narrow)
             Button { withAnimation(Tokens.smooth) { panelOpen.toggle() } } label: {
                 HStack(spacing: 6) {
-                    PerformLED(on: model.midi.connected)
+                    PerformLED(on: model.midi.connected || model.az?.live == true)
                     if narrow { Image(systemName: "dial.medium") } else {
-                        Text(model.midi.connected ? (model.midi.port ?? "DJControl") : PerfS.noController).lineLimit(1)
+                        Text(model.az?.live == true ? PerfS.azTitle   // [xdjaz]
+                             : model.midi.connected ? (model.midi.port ?? "DJControl") : PerfS.noController).lineLimit(1)
                     }
                 }
             }
@@ -198,8 +214,8 @@ struct PerformScreen: View {
 
     private func zoomStrip(compact: Bool) -> some View {
         VStack(spacing: 0) {
-            ForEach(0..<2, id: \.self) { d in
-                if d == 1 { Hairline(color: Tokens.lineSoft) }
+            ForEach(0..<model.deckCount, id: \.self) { d in
+                if d > 0 { Hairline(color: Tokens.lineSoft) }
                 HStack(spacing: 0) {
                     Text(performDeckLetter(d)).font(Typo.display(12)).foregroundStyle(performDeckColor(d))
                         .frame(width: 22)
@@ -214,7 +230,7 @@ struct PerformScreen: View {
                             TrackDrag.ids(from: p) { ids in if let id = ids.first { model.load(id, deck: d) } }
                         }
                 }
-                .frame(height: compact ? 44 : 76)
+                .frame(height: model.deckCount == 4 ? (compact ? 30 : 44) : compact ? 44 : 76)
             }
         }
         .overlay(alignment: .bottomTrailing) {

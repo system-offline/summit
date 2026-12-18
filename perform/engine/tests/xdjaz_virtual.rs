@@ -166,3 +166,60 @@ fn virtual_az_unplug_and_replug() {
     assert!(l.hid_out.len() > n + 20, "decks resent");
     assert_eq!(l.text(1, DataId::Title).as_deref(), Some("Track 1"));
 }
+
+#[test]
+fn virtual_az_slip_memory_needle_double_and_decks_3_4() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (e, mut az) = engine();
+    // Decks 3/4: loaded through the engine, driven from channels 2/3, shown on the unit.
+    e.load_track(2, Track::from_samples(clicks(126.0, 60.0), SR, Some(126.0)), "t2").unwrap();
+    e.set_track_info(2, TrackInfo { title: "Track 3".into(), ..Default::default() }).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(az.sim.lock().text(3, DataId::Title).as_deref(), Some("Track 3"));
+    Script::new().at(0.0, &[0x92, 0x00, 0x7F]).at(0.0, &[0x92, 0x00, 0x00]).play(&mut az, true, |_| {});
+    wait(&e, "deck 3 playing", |s| s.decks[2].playing);
+
+    // Needle search: refused on playing deck 3 (needle lock), works on paused deck 1.
+    let p3 = e.state().decks[2].position;
+    Script::new().at(0.0, &[0xB2, 0x1C, 0x7F]).at(0.0, &[0xB2, 0x3C, 0x7F]).play(&mut az, true, |_| {});
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(e.state().decks[2].position < p3 + 1.0, "needle lock while playing");
+    assert!(e.xdjaz_state().recent.iter().any(|r| r.note.as_deref() == Some("needle search: pause first (needle lock)")));
+    Script::new().at(0.0, &[0xB0, 0x1C, 0x40]).at(0.0, &[0xB0, 0x3C, 0x00]).play(&mut az, true, |_| {});
+    wait(&e, "needle search to the middle", |s| (s.decks[0].position - 45.0).abs() < 0.5);
+    Script::new().at(0.0, &[0x92, 0x00, 0x7F]).play(&mut az, true, |_| {}); // pause deck 3
+    wait(&e, "deck 3 paused", |s| !s.decks[2].playing);
+
+    // Memory cues: MEMORY at two cue points, CALL ◄ goes back to the first.
+    for (t, _) in [(10.0, 0), (20.0, 1)] {
+        e.command(perform_engine::Command::Seek { deck: 0, seconds: t }).unwrap();
+        Script::new()
+            .at(0.0, &[0x90, 0x01, 0x7F])
+            .at(0.0, &[0x90, 0x01, 0x00])
+            .at(0.05, &[0x90, 0x0A, 0x7F])
+            .at(0.05, &[0x90, 0x0A, 0x00])
+            .play(&mut az, true, |_| {});
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    wait(&e, "two memory cues", |s| s.decks[0].memory_cues.len() == 2);
+    Script::new().at(0.0, &[0x90, 0x0C, 0x7F]).play(&mut az, true, |_| {});
+    wait(&e, "call ◄ to 10 s", |s| (s.decks[0].cue_point - 10.0).abs() < 0.01);
+
+    // Slip: SLIP button, LED follows.
+    Script::new().at(0.0, &[0x90, 0x2C, 0x7F]).play(&mut az, true, |_| {});
+    wait(&e, "slip on", |s| s.decks[0].slip);
+    std::thread::sleep(Duration::from_millis(60));
+    let mut leds = LedState::default();
+    leds.apply(&az.take_output());
+    assert!(leds.lit(0x90, 0x2C), "SLIP lit");
+
+    // Instant double: hold BEAT SYNC on deck 2 (paused) while deck 1 plays → deck 2 = deck 1.
+    Script::new().at(0.0, &[0x90, 0x00, 0x7F]).at(0.3, &[0x91, 0x47, 0x7F]).play(&mut az, true, |_| {});
+    wait(&e, "deck 2 doubled", |s| s.decks[1].playing && s.decks[1].path.as_deref() == Some("t0"));
+    let s = e.state();
+    assert!((s.decks[0].position - s.decks[1].position).abs() < 0.02, "{} vs {}", s.decks[0].position, s.decks[1].position);
+    let ev = e.take_controller_events();
+    assert!(ev.contains(&perform_engine::CtlEvent::InstantDouble { deck: 1, from: 0 }), "{ev:?}");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(az.sim.lock().text(2, DataId::Title).as_deref(), Some("Track 1"), "deck 2 screen shows the double");
+}

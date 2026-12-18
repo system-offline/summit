@@ -31,6 +31,8 @@ pub struct PEEngine {
     /// Lighting subsystem (Mac only, feature `lighting`): empty until `pe_light_enable`.
     #[cfg(feature = "lighting")]
     light: std::sync::Mutex<lighting::LightState>,
+    /// [rec] Mix recording + tracklist (pe_rec_*, record.rs).
+    rec: perform_engine::record::RecordHub,
 }
 
 impl Drop for PEEngine {
@@ -45,8 +47,18 @@ impl Drop for PEEngine {
 
 #[cfg(feature = "lighting")]
 pub mod lighting;
+// Live lighting agent: pe_light_call / pe_light_live (overrides, scenes, editors, control surface).
+#[cfg(feature = "lighting")]
+pub mod lighting_live;
+#[cfg(feature = "lighting")]
+pub mod lighting_control;
+// Controllers agent: pe_controller_call (controller maps, MIDI learn, rekordbox import, Pro DJ Link).
+pub mod controllers;
 #[cfg(feature = "core")]
 pub mod core_db;
+pub mod record; // [rec] pe_rec_* / pe_health_*
+#[cfg(feature = "stems")]
+pub mod stems;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -72,7 +84,13 @@ pub struct PEDeckFrame {
     pub pfl: bool,
     pub scratching: bool,
     pub loop_active: bool,
-    pub _pad: [u8; 6],
+    /// Tempo master, slip mode on, quantize on, key sync on, reverse.
+    pub master: bool,
+    pub slip: bool,
+    pub quantize: bool,
+    pub key_sync: bool,
+    pub reverse: bool,
+    pub _pad: [u8; 1],
     /// Changes on every load/eject: refetch the waveform when it does.
     pub load_gen: u64,
     pub position: f64,
@@ -100,12 +118,19 @@ pub struct PEDeckFrame {
     pub filter: f64,
     /// Last decode + analysis time, ms; NaN = none.
     pub load_ms: f64,
+    /// Slip mode's shadow playhead (seconds) while a slip action runs; NaN otherwise.
+    pub slip_position: f64,
+    /// Key shift, semitones.
+    pub key_shift: f64,
 }
+
+/// Decks in `PEFrame.decks` (the engine has 4; Android shows 2).
+pub const PE_DECKS: usize = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PEFrame {
-    pub decks: [PEDeckFrame; 2],
+    pub decks: [PEDeckFrame; PE_DECKS],
     pub crossfader: f64,
     pub master_volume: f64,
     pub headphone_volume: f64,
@@ -305,8 +330,10 @@ pub unsafe extern "C" fn pe_create(cfg: *const PEConfig) -> *mut PEEngine {
         match Engine::new(oc) {
             Ok(engine) => {
                 clear_error();
+                let engine = std::sync::Arc::new(engine);
                 Box::into_raw(Box::new(PEEngine {
-                    engine: std::sync::Arc::new(engine),
+                    rec: perform_engine::record::RecordHub::new(&engine), // [rec]
+                    engine,
                     #[cfg(feature = "lighting")]
                     light: Default::default(),
                 }))
@@ -347,8 +374,8 @@ pub unsafe extern "C" fn pe_load(h: *const PEEngine, deck: i32, path: *const c_c
             return PE_ERR_ARG;
         }
     };
-    if !(0..=1).contains(&deck) {
-        set_error(format!("deck must be 0 or 1, got {deck}"));
+    if !(0..PE_DECKS as i32).contains(&deck) {
+        set_error(format!("deck must be 0..3, got {deck}"));
         return PE_ERR_ARG;
     }
     let bpm = if bpm.is_finite() && bpm > 0.0 { Some(bpm) } else { None };
@@ -392,10 +419,10 @@ pub unsafe extern "C" fn pe_command_json(h: *const PEEngine, json: *const c_char
 pub fn to_command(c: &PECommand) -> Result<Command, String> {
     let deck = c.deck;
     let d = || -> Result<u8, String> {
-        if (0..=1).contains(&deck) {
+        if (0..PE_DECKS as i32).contains(&deck) {
             Ok(deck as u8)
         } else {
-            Err(format!("deck must be 0 or 1, got {deck}"))
+            Err(format!("deck must be 0..3, got {deck}"))
         }
     };
     let on = c.arg != 0;
@@ -510,7 +537,12 @@ pub fn to_frame(f: &Frame) -> PEFrame {
             pfl: d.pfl,
             scratching: d.scratch,
             loop_active: !d.loop_start.is_nan(),
-            _pad: [0; 6],
+            master: d.master,
+            slip: d.slip,
+            quantize: d.quantize,
+            key_sync: d.key_sync,
+            reverse: d.reverse,
+            _pad: [0; 1],
             load_gen: f.load_gen[i],
             position: d.position,
             duration: d.duration,
@@ -529,10 +561,12 @@ pub fn to_frame(f: &Frame) -> PEFrame {
             eq: d.eq,
             filter: d.filter,
             load_ms: f.load_ms[i],
+            slip_position: d.slip_position,
+            key_shift: d.key_shift,
         }
     };
     PEFrame {
-        decks: [deck(0), deck(1)],
+        decks: std::array::from_fn(deck),
         crossfader: s.crossfader,
         master_volume: s.master_volume,
         headphone_volume: s.headphone_volume,
@@ -565,8 +599,8 @@ pub unsafe extern "C" fn pe_waveform(h: *const PEEngine, deck: i32, bins_per_sec
         *out_len = 0;
     }
     let Some(e) = engine(h) else { return ptr::null_mut() };
-    if !(0..=1).contains(&deck) {
-        set_error(format!("deck must be 0 or 1, got {deck}"));
+    if !(0..PE_DECKS as i32).contains(&deck) {
+        set_error(format!("deck must be 0..3, got {deck}"));
         return ptr::null_mut();
     }
     guard_ptr(|| {
@@ -684,8 +718,8 @@ pub unsafe extern "C" fn pe_set_track_info(
     artwork_len: usize,
 ) -> i32 {
     let Some(e) = engine(h) else { return PE_ERR_NULL };
-    if !(0..=1).contains(&deck) {
-        set_error(format!("deck must be 0 or 1, got {deck}"));
+    if !(0..PE_DECKS as i32).contains(&deck) {
+        set_error(format!("deck must be 0..3, got {deck}"));
         return PE_ERR_ARG;
     }
     let art = if artwork_jpeg.is_null() || artwork_len == 0 {
@@ -733,22 +767,35 @@ pub unsafe extern "C" fn pe_xdjaz_state_json(h: *const PEEngine) -> *mut c_char 
 }
 
 /// Output route: device NULL = system default (headphone mix); otherwise external-mixer mode on
-/// the first output device whose name contains `device`, deck 1 on channels pair0, pair0+1 and
-/// deck 2 on pair1, pair1+1 (0-based).
+/// the first output device whose name contains `device`, deck d on channels pairs[d], pairs[d]+1
+/// (0-based) for d < n (n ≤ 4; decks whose pair doesn't fit the device are left out).
 #[no_mangle]
-pub unsafe extern "C" fn pe_set_output_route(h: *const PEEngine, device: *const c_char, pair0: i32, pair1: i32) -> i32 {
+pub unsafe extern "C" fn pe_set_output_route(h: *const PEEngine, device: *const c_char, pairs: *const i32, n: usize) -> i32 {
     let Some(e) = engine(h) else { return PE_ERR_NULL };
-    if !device.is_null() && (pair0 < 0 || pair1 < 0) {
-        set_error("channel pairs must be >= 0");
+    let p: Vec<i32> = if pairs.is_null() { Vec::new() } else { std::slice::from_raw_parts(pairs, n.min(PE_DECKS)).to_vec() };
+    if !device.is_null() && (p.is_empty() || p.iter().any(|&x| x < 0)) {
+        set_error("channel pairs must be >= 0, at least one");
         return PE_ERR_ARG;
     }
     let r = if device.is_null() {
         perform_engine::Route::Default
     } else {
-        perform_engine::Route::External { device: opt_string(device), pairs: [pair0 as usize, pair1 as usize] }
+        perform_engine::Route::External { device: opt_string(device), pairs: p.iter().map(|&x| x as usize).collect() }
     };
     guard(|| {
         e.set_output_route(r);
         PE_OK
     })
+}
+
+/// Instant double: `deck` takes `from`'s track, position, play state, tempo, cues and loop at once
+/// (shared audio, no decode). PE_ERR_ENGINE when `deck` is playing or `from` is empty.
+#[no_mangle]
+pub unsafe extern "C" fn pe_instant_double(h: *const PEEngine, deck: i32, from: i32) -> i32 {
+    let Some(e) = engine(h) else { return PE_ERR_NULL };
+    if !(0..PE_DECKS as i32).contains(&deck) || !(0..PE_DECKS as i32).contains(&from) {
+        set_error(format!("decks must be 0..3, got {deck} and {from}"));
+        return PE_ERR_ARG;
+    }
+    guard(|| result(e.instant_double(deck as u8, from as u8)))
 }

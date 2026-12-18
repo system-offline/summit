@@ -13,10 +13,20 @@ public struct EngineFrame: Sendable {
 
     @usableFromInline init(raw: PEFrame) { self.raw = raw }
 
+    /// Decks the engine has (the app shows 2 or 4).
+    public static let deckCount = Int(PE_DECKS)
+
     public var a: DeckFrame { DeckFrame(raw: raw.decks.0, hostTime: raw.host_time) }
     public var b: DeckFrame { DeckFrame(raw: raw.decks.1, hostTime: raw.host_time) }
-    /// Deck 0 (A) or 1 (B).
-    public func deck(_ i: Int) -> DeckFrame { i == 0 ? a : b }
+    /// Deck 0...3 (1–4).
+    public func deck(_ i: Int) -> DeckFrame {
+        switch i {
+        case 1: return b
+        case 2: return DeckFrame(raw: raw.decks.2, hostTime: raw.host_time)
+        case 3: return DeckFrame(raw: raw.decks.3, hostTime: raw.host_time)
+        default: return a
+        }
+    }
 
     public var crossfader: Double { raw.crossfader }
     public var masterVolume: Double { raw.master_volume }
@@ -55,6 +65,16 @@ public struct DeckFrame: Sendable {
     public var synced: Bool { raw.synced }
     public var pfl: Bool { raw.pfl }
     public var scratching: Bool { raw.scratching }
+    /// Tempo master, slip mode, quantize, key sync, reverse.
+    public var isMaster: Bool { raw.master }
+    public var slip: Bool { raw.slip }
+    public var quantize: Bool { raw.quantize }
+    public var keySync: Bool { raw.key_sync }
+    public var reverse: Bool { raw.reverse }
+    /// Slip mode's shadow playhead (seconds) while a slip action runs.
+    public var slipPosition: Double? { raw.slip_position.isNaN ? nil : raw.slip_position }
+    /// Key shift in semitones.
+    public var keyShift: Double { raw.key_shift }
     /// Changes on every load and eject: refetch the waveform / cues when it does.
     public var loadGen: UInt64 { raw.load_gen }
     /// Seconds, as published (see `position(at:)`).

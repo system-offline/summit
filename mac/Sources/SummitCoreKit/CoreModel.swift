@@ -103,6 +103,8 @@ public enum CoreSetup {
             if let o = try? JSONSerialization.jsonObject(with: report) as? [String: Any], let ok = o["ok"] {
                 let v: [String: Any] = ["value": ["report": ok, "at": Date().timeIntervalSince1970, "source": paths.legacy.path], "key": "import_report"]
                 _ = try core.callRaw("settings.set", String(decoding: try JSONSerialization.data(withJSONObject: v), as: UTF8.self))
+                // The first open re-reads every file once (album artist, label, art …), however the import was started.
+                _ = try core.callRaw("settings.set", #"{"key": "needs_full_scan", "value": true}"#)
             }
         }   // closed here: the WAL is checkpointed into the file
         for x in ["-wal", "-shm"] { try? fm.removeItem(atPath: side.path + x) }
@@ -144,6 +146,8 @@ public final class CoreModel {
 
     public var isOn: Bool { backend != nil }
     public var analysisWorkers = 2
+    /// `SUMMIT_CORE_ANALYSIS=0` (tests): don't start analysis workers.
+    public var analysisEnabled = ProcessInfo.processInfo.environment["SUMMIT_CORE_ANALYSIS"] != "0"
 
     public init(paths: CorePaths?) {
         self.paths = paths
@@ -173,18 +177,20 @@ public final class CoreModel {
             return
         }
         guard let core else { return }
-        let workers = analysisWorkers
+        let workers = analysisWorkers, analyse = analysisEnabled
         Task.detached(priority: .utility) {
             // A forced scan after the import re-reads every file's tags and art once (~3 s); later launches only
             // look for changes. Then watch, and queue what isn't analysed yet.
-            try? core.scan(force: fresh)
+            let full = fresh || (try? core.callRaw("settings.get", #"{"key": "needs_full_scan"}"#)).map { String(decoding: $0, as: UTF8.self).contains("true") } == true
+            try? core.scan(force: full)
+            if full { _ = try? core.callRaw("settings.set", #"{"key": "needs_full_scan", "value": null}"#) }
             try? core.startWatching()
             for _ in 0..<600 {
                 if let p = try? core.scanProgress(), !p.running { break }
                 try? await Task.sleep(for: .milliseconds(250))
             }
             _ = try? core.callRaw("analysis.queue_missing")
-            try? core.startAnalysis(workers: workers)
+            if analyse { try? core.startAnalysis(workers: workers) }
         }
         await refresh()
         backupIfDue()
@@ -280,7 +286,7 @@ public final class CoreModel {
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
     }
 
-    static let dayFormat: DateFormatter = {
+    nonisolated(unsafe) static let dayFormat: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.locale = Locale(identifier: "en_US_POSIX"); return f
     }()
 
@@ -290,13 +296,15 @@ public final class CoreModel {
         guard let paths, let backend else { return }
         Task.detached(priority: .background) { [weak self] in
             let err = CoreModel.backup(paths: paths, backend: backend, force: force)
-            await MainActor.run { self?.lastBackupError = err; self?.backups = self?.listBackups() ?? [] }
+            await self?.backupDone(err)
         }
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(6 * 3600))
             self?.backupIfDue()
         }
     }
+
+    private func backupDone(_ err: String?) { lastBackupError = err; backups = listBackups() }
 
     nonisolated static func backup(paths: CorePaths, backend: CoreBackend, force: Bool, now: Date = Date()) -> String? {
         let fm = FileManager.default

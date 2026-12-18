@@ -197,7 +197,7 @@ struct State {
     errors: std::collections::HashMap<PathBuf, String>,
     worker: WorkerInfo,
     cache: Option<CacheInfo>,
-    wants: [Option<Want>; 2],
+    wants: [Option<Want>; perform_engine::command::DECKS],
     cancel_running: bool,
 }
 
@@ -358,7 +358,7 @@ impl Service {
     /// A deck just started loading `path` (load generation `gen`). Attach its stems as soon as
     /// both are ready; with `auto_prepare`, separate them first if they aren't cached.
     pub fn want_on_deck(self: &Arc<Self>, engine: &Arc<Engine>, deck: u8, path: &Path, gen: u64, auto_prepare: bool) {
-        let d = (deck as usize).min(1);
+        let d = (deck as usize).min(perform_engine::command::DECKS - 1);
         {
             let mut st = self.st.lock().unwrap();
             st.wants[d] = Some(Want {
@@ -376,7 +376,7 @@ impl Service {
 
     /// Stems for a deck's current track (e.g. after "Prepare stems" finishes for it).
     pub fn attach_if_wanted(self: &Arc<Self>, path: &Path) {
-        for d in 0..2 {
+        for d in 0..perform_engine::command::DECKS {
             let hit = {
                 let st = self.st.lock().unwrap();
                 st.wants[d].as_ref().is_some_and(|w| Path::new(&w.info.path) == path && w.info.state == "waiting")

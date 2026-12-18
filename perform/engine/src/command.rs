@@ -52,6 +52,30 @@ pub enum HotcueAction {
     Clear,
 }
 
+/// Memory cue action (CDJ MEMORY / DELETE).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryAction {
+    /// Store a memory cue at `seconds`, or (none) at the cue point when paused / here when playing.
+    Set,
+    /// Delete the memory cue at `seconds`, or (none) the one at the cue point.
+    Delete,
+    /// Delete every memory cue.
+    Clear,
+}
+
+/// Which crossfader side a channel is on (mixer's A / THRU / B switch).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum XfSide {
+    A,
+    Thru,
+    B,
+}
+
+/// Number of decks the engine has (the Mac app shows 2 or 4; Android 2).
+pub const DECKS: usize = 4;
+
 /// Every command the engine accepts. JSON form: `{"type": "<snake_case variant>", ...fields}`.
 /// Plain-old-data only (no heap), so it can cross the lock-free queue into the audio thread.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -126,6 +150,21 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         level: Option<f64>,
     },
+    /// Slip mode (CDJ SLIP): while on, scratching, loops, reverse and pause play over a "shadow"
+    /// playhead that keeps going at the set tempo; when they end, playback continues from it.
+    Slip { deck: u8, on: bool },
+    /// Memory cues (up to 32 per deck, kept sorted).
+    MemoryCue {
+        deck: u8,
+        action: MemoryAction,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seconds: Option<f64>,
+    },
+    /// CUE/LOOP CALL: go to the next (`direction` > 0) or previous memory cue and make it the cue
+    /// point. The deck stops there (cue standby), as on a CDJ.
+    CallCue { deck: u8, direction: i8 },
+    /// Crossfader assignment of a channel (default: decks 1 and 3 on A, 2 and 4 on B).
+    CrossfaderAssign { deck: u8, side: XfSide },
 }
 
 impl Command {
@@ -139,7 +178,8 @@ impl Command {
             | Eject { deck } | VinylSpeed { deck, .. } | VinylTimes { deck, .. } | Reverse { deck, .. }
             | SyncMode { deck, .. } | Master { deck } | KeySync { deck, .. } | Key { deck, .. }
             | KeyShift { deck, .. } | BeatJump { deck, .. } | LoopIn { deck } | LoopOut { deck }
-            | Reloop { deck } | Quantize { deck, .. } | Stem { deck, .. } => Some(deck),
+            | Reloop { deck } | Quantize { deck, .. } | Stem { deck, .. } | Slip { deck, .. }
+            | MemoryCue { deck, .. } | CallCue { deck, .. } | CrossfaderAssign { deck, .. } => Some(deck),
             _ => None,
         }
     }
@@ -156,7 +196,7 @@ impl Command {
 
     /// Allocation-free check for the audio thread (same rules as `validate`).
     pub fn is_valid(&self) -> bool {
-        if self.deck().is_some_and(|d| d > 1) {
+        if self.deck().is_some_and(|d| d as usize >= DECKS) {
             return false;
         }
         match *self {
@@ -173,6 +213,7 @@ impl Command {
             Command::KeyShift { semitones, .. } => semitones.is_finite() && (-12.0..=12.0).contains(&semitones),
             Command::BeatJump { beats, .. } => beats.is_finite() && beats.abs() <= 512.0,
             Command::Stem { stem, level, .. } => stem <= 3 && level.is_none_or(|l| l.is_finite()),
+            Command::MemoryCue { seconds, .. } => seconds.is_none_or(|s| s.is_finite() && s >= 0.0),
             Command::Pitch { value, .. }
             | Command::Volume { value, .. }
             | Command::Eq { value, .. }
@@ -187,8 +228,8 @@ impl Command {
 
     pub fn validate(&self) -> Result<(), String> {
         if let Some(d) = self.deck() {
-            if d > 1 {
-                return Err(format!("deck must be 0 or 1, got {d}"));
+            if d as usize >= DECKS {
+                return Err(format!("deck must be 0..{}, got {d}", DECKS - 1));
             }
         }
         let finite = |x: f64, what: &str| {
@@ -243,6 +284,11 @@ impl Command {
             Command::BeatJump { beats, .. } => {
                 if !self.is_valid() {
                     return Err(format!("beat jump must be a finite number of beats (|beats| <= 512), got {beats}"));
+                }
+            }
+            Command::MemoryCue { .. } => {
+                if !self.is_valid() {
+                    return Err("memory cue seconds must be a finite time >= 0".into());
                 }
             }
             Command::Stem { stem, .. } => {

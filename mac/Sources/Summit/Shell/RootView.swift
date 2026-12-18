@@ -62,7 +62,7 @@ struct ScreenHost: View {
         Group {
             switch model.server.status {
             case .offline, .starting:
-                if model.library.state.isLoaded { screen }
+                if model.library.state.isLoaded || router.screen == .controllers { screen }   // Controllers agent: no service needed
                 else if let t = model.coreLoadingText { LoadingView(text: t) }
                 else { ServerOfflineView() }
             default:
@@ -98,6 +98,7 @@ struct ScreenHost: View {
         case .playlists: PlaylistsScreen()
         case .perform: PerformScreen()
         case .lighting: LightScreen()
+        case .controllers: CtlScreen()   // Controllers agent
         case .sync: SyncScreen()
         case .settings: SettingsScreen()
         }

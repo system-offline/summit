@@ -85,6 +85,8 @@ impl Default for Vinyl {
     }
 }
 const NO_CUE: f64 = f64::NAN;
+/// Memory cues per deck.
+pub const MEMORY_CUES: usize = 32;
 
 #[cfg(feature = "keylock")]
 type Stretcher = signalsmith_stretch::Stretch;
@@ -149,6 +151,16 @@ pub struct Deck {
     /// Last loop (for RELOOP after exit).
     last_loop: Option<(f64, f64, f64)>,
     pub quantize: bool,
+    /// Memory cues (frames), sorted, `memory_n` used.
+    pub memory: [f64; MEMORY_CUES],
+    pub memory_n: usize,
+    /// Slip mode and its shadow playhead (frames) while a slip action runs.
+    pub slip: bool,
+    pub slip_pos: Option<f64>,
+    /// The shadow advances (the deck was playing when the slip action began).
+    slip_running: bool,
+    /// Paused in slip mode: the shadow keeps going; PLAY resumes from it.
+    slip_paused: bool,
     /// Track key (0..11 major on C..B, 12..23 minor, −1 unknown) and the key shift in semitones.
     pub key: i8,
     pub key_shift: f64,
@@ -266,6 +278,12 @@ impl Deck {
             hotcues: [NO_CUE; 8],
             loop_: None,
             loop_beats: 0.0,
+            memory: [NO_CUE; MEMORY_CUES],
+            memory_n: 0,
+            slip: false,
+            slip_pos: None,
+            slip_running: false,
+            slip_paused: false,
             volume: 1.0,
             eq: [0.5; 3],
             filter: 0.5,
@@ -412,6 +430,10 @@ impl Deck {
         self.loop_beats = 0.0;
         self.loop_in_mark = None;
         self.last_loop = None;
+        self.memory = [NO_CUE; MEMORY_CUES];
+        self.memory_n = 0;
+        self.slip_pos = None;
+        self.slip_paused = false;
         self.key_shift = 0.0;
         self.synced = false;
         self.stems.detach(); // stems belong to the old track (the keeper frees them)
@@ -434,6 +456,7 @@ impl Deck {
     // --------------------------------------------------------------- commands
 
     pub fn play(&mut self) {
+        self.slip_paused = false;
         if self.loaded() {
             if self.pos >= self.frames() - 1.0 && !self.reverse {
                 return;
@@ -445,6 +468,10 @@ impl Deck {
         }
     }
     pub fn pause(&mut self) {
+        if self.slip && self.playing && self.loaded() {
+            self.slip_begin();
+            self.slip_paused = true;
+        }
         if (self.playing || self.preview) && !self.scratch {
             self.ramp_t = self.vinyl.brake;
         }
@@ -456,6 +483,7 @@ impl Deck {
             self.pause()
         } else if self.preview {
             // Play pressed while previewing from cue: latch play.
+            self.slip_paused = false;
             self.playing = true;
         } else {
             self.play()
@@ -554,6 +582,7 @@ impl Deck {
             return;
         }
         if down && !self.scratch {
+            self.slip_begin();
             self.scratch = true;
             self.scratch_target = self.target_pos();
             // The platter keeps turning under the hand for `vinyl.touch` (0 = stops dead).
@@ -590,6 +619,9 @@ impl Deck {
     }
     /// Reverse playback (CDJ/XDJ REV): the platter turns backwards at the set tempo.
     pub fn set_reverse(&mut self, on: bool) {
+        if on && !self.reverse {
+            self.slip_begin();
+        }
         self.reverse = on;
         if self.playing && !self.scratch {
             self.ramp_t = self.vinyl.release.min(self.vinyl.start);
@@ -649,6 +681,7 @@ impl Deck {
     }
 
     fn start_loop(&mut self, s: f64, e: f64) {
+        self.slip_begin();
         self.loop_ = Some((s, e));
         self.loop_beats = (e - s) / self.beat_frames();
         self.last_loop = Some((s, e, self.loop_beats));
@@ -673,9 +706,150 @@ impl Deck {
             self.loop_ = None;
             self.loop_beats = 0.0;
         } else if let Some((s, e, beats)) = self.last_loop {
+            self.slip_begin();
             self.loop_ = Some((s, e));
             self.loop_beats = beats;
             self.jump(s);
+        }
+    }
+
+    // ------------------------------------------------------------- slip mode
+
+    pub fn set_slip(&mut self, on: bool) {
+        self.slip = on;
+        if !on {
+            // Turning slip off mid-action keeps playing from where the deck is.
+            self.slip_pos = None;
+            self.slip_paused = false;
+        }
+    }
+
+    /// A slip action starts (scratch, loop, reverse, pause): remember where playback would be.
+    fn slip_begin(&mut self) {
+        if self.slip && self.slip_pos.is_none() && self.loaded() {
+            self.slip_pos = Some(self.target_pos());
+            self.slip_running = self.playing;
+        }
+    }
+
+    fn slip_active(&self) -> bool {
+        self.scratch || self.loop_.is_some() || self.reverse || (self.slip_paused && !self.playing)
+    }
+
+    /// Per control block: advance the shadow; when no slip action is left, continue from it.
+    fn slip_control(&mut self, m: usize) {
+        let Some(p) = self.slip_pos else { return };
+        let p = if self.slip_running { (p + self.rate * m as f64).min(self.frames()) } else { p };
+        if self.slip_active() {
+            self.slip_pos = Some(p);
+        } else {
+            self.slip_pos = None;
+            self.slip_paused = false;
+            self.jump(p);
+        }
+    }
+
+    // ----------------------------------------------------------- memory cues
+
+    /// Store a memory cue (frames). Ignored when full or one is within 10 ms.
+    fn memory_insert(&mut self, at: f64) {
+        let at = at.clamp(0.0, self.frames());
+        let tol = 0.01 * self.sr;
+        let used = &self.memory[..self.memory_n];
+        if self.memory_n >= MEMORY_CUES || used.iter().any(|m| (m - at).abs() <= tol) {
+            return;
+        }
+        let i = used.iter().position(|&m| m > at).unwrap_or(self.memory_n);
+        self.memory.copy_within(i..self.memory_n, i + 1);
+        self.memory[i] = at;
+        self.memory_n += 1;
+    }
+
+    fn memory_remove_near(&mut self, at: f64) {
+        let tol = 0.01 * self.sr;
+        if let Some(i) = self.memory[..self.memory_n].iter().position(|m| (m - at).abs() <= tol) {
+            self.memory.copy_within(i + 1..self.memory_n, i);
+            self.memory_n -= 1;
+            self.memory[self.memory_n] = NO_CUE;
+        }
+    }
+
+    pub fn memory_cue(&mut self, action: crate::command::MemoryAction, seconds: Option<f64>) {
+        use crate::command::MemoryAction::*;
+        if !self.loaded() {
+            return;
+        }
+        let here = || if self.playing { self.quantized(self.target_pos()) } else { self.cue_point };
+        match action {
+            Set => {
+                let at = seconds.map(|s| s * self.sr).unwrap_or_else(here);
+                self.memory_insert(at);
+            }
+            Delete => {
+                let at = seconds.map(|s| s * self.sr).unwrap_or_else(here);
+                self.memory_remove_near(at);
+            }
+            Clear => {
+                self.memory = [NO_CUE; MEMORY_CUES];
+                self.memory_n = 0;
+            }
+        }
+    }
+
+    /// CUE/LOOP CALL ◄ / ►: the previous / next memory cue becomes the cue point; the deck
+    /// stops there (cue standby).
+    pub fn call_cue(&mut self, direction: i8) {
+        if !self.loaded() || self.memory_n == 0 || direction == 0 {
+            return;
+        }
+        let tol = 0.01 * self.sr;
+        // From the cue point when paused at it, else from the playhead.
+        let from = if !self.playing { self.cue_point } else { self.target_pos() };
+        let used = &self.memory[..self.memory_n];
+        let pick = if direction > 0 {
+            used.iter().copied().find(|&m| m > from + tol)
+        } else {
+            used.iter().rev().copied().find(|&m| m < from - tol)
+        };
+        let Some(at) = pick else { return };
+        self.playing = false;
+        self.preview = false;
+        self.slip_pos = None;
+        self.slip_paused = false;
+        self.cue_point = at;
+        self.jump(at);
+    }
+
+    // ---------------------------------------------------------- instant double
+
+    /// Instant double: take `src`'s track (already swapped in here by `load`), position, play
+    /// state, tempo, cues and loop. Call right after `load` on a silent deck.
+    pub fn copy_from(&mut self, src: &Deck) {
+        self.rate = src.rate;
+        self.range = src.range;
+        self.keylock = src.keylock;
+        self.key = src.key;
+        self.key_shift = src.key_shift;
+        self.quantize = src.quantize;
+        self.vinyl = src.vinyl;
+        self.cue_point = src.cue_point;
+        self.hotcues = src.hotcues;
+        self.memory = src.memory;
+        self.memory_n = src.memory_n;
+        self.loop_ = src.loop_;
+        self.loop_beats = src.loop_beats;
+        self.last_loop = src.last_loop;
+        self.reverse = src.reverse;
+        self.jump(src.target_pos());
+        if src.playing {
+            // In step with the source: no start ramp.
+            self.playing = true;
+            self.ramp_t = 0.0;
+            self.vel = self.goal();
+            self.vel_prev = self.vel;
+        }
+        if !self.running {
+            self.apply_pending();
         }
     }
 
@@ -749,6 +923,7 @@ impl Deck {
             }
             self.loop_ = Some((s, s + len));
         } else {
+            self.slip_begin();
             let p = self.target_pos();
             let start = if self.bpm().is_some() {
                 let b = self.beat_frames();
@@ -812,6 +987,7 @@ impl Deck {
                 self.apply_fade(chunk, m);
             } else {
                 chunk.fill(0.0);
+                self.stems.settle(); // silent: stem gains jump to their targets
             }
             if !self.bypass_fx {
                 self.fx(chunk, m);
@@ -847,6 +1023,7 @@ impl Deck {
     }
 
     fn control(&mut self, m: usize) {
+        self.slip_control(m);
         // Jumps while playing on the varispeed path: splice with a short crossfade instead of
         // dipping to silence (no gap, no click).
         if self.running
@@ -1269,6 +1446,16 @@ impl Deck {
             key_shift: self.key_shift,
             quantize: self.quantize,
             stems: self.stems.snap(),
+            slip: self.slip,
+            slip_position: self.slip_pos.map(|p| p / sr).unwrap_or(f64::NAN),
+            memory: {
+                let mut m = [f64::NAN; MEMORY_CUES];
+                for (i, f) in self.memory[..self.memory_n].iter().enumerate() {
+                    m[i] = f / sr;
+                }
+                m
+            },
+            xf_assign: 0,
         }
     }
 }

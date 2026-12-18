@@ -19,9 +19,11 @@ use crate::output::Route;
 use crate::track::Track;
 use crate::xdjaz_map::{TrackInfo, PORT_MATCH};
 
-/// AZ output channels for decks 1/2 (0-based first channel of each stereo pair).
-/// The AZ has 10 outputs: pairs 1-2, 3-4, 5-6, 7-8 = mixer channels 1–4 (to be confirmed by ear).
-pub const AZ_PAIRS: [usize; 2] = [0, 2];
+/// AZ output channels for decks 1–4 (0-based first channel of each stereo pair).
+/// The AZ has 10 outputs: pairs 1-2, 3-4, 5-6, 7-8 = mixer channels 1–4 (to be confirmed by ear,
+/// HARDWARE_TODO.md).
+pub const AZ_PAIRS: [usize; 4] = [0, 2, 4, 6];
+const NDECK: usize = crate::command::DECKS;
 pub const AZ_AUDIO_NAME: &str = "XDJ-AZ";
 
 const LED_EVERY: Duration = Duration::from_millis(20);
@@ -46,7 +48,7 @@ struct Session {
     az: XdjAz,
     _midi_in: Option<midir::MidiInputConnection<()>>,
     /// What each deck shows: (load gen, info pointer) it was built from.
-    shown: [Option<(u64, usize)>; 2],
+    shown: [Option<(u64, usize)>; NDECK],
     was_live: bool,
 }
 
@@ -64,7 +66,7 @@ fn open(src: &Source, queue: &MidiQueue) -> Result<Session, String> {
             let sim = sim.clone();
             let az = XdjAz::with_opener(Box::new(move || sim.open().map(|t| Box::new(t) as Box<dyn Transport>)))
                 .map_err(|e| e.to_string())?;
-            Ok(Session { az, _midi_in: None, shown: [None, None], was_live: false })
+            Ok(Session { az, _midi_in: None, shown: [None; NDECK], was_live: false })
         }
     }
 }
@@ -88,7 +90,7 @@ fn open_hardware(queue: &MidiQueue) -> Result<Session, String> {
         }, ())
         .map_err(|e| e.to_string())?;
     let az = XdjAz::open().map_err(|e| e.to_string())?;
-    Ok(Session { az, _midi_in: Some(conn), shown: [None, None], was_live: false })
+    Ok(Session { az, _midi_in: Some(conn), shown: [None; NDECK], was_live: false })
 }
 
 pub(crate) fn run(inner: Arc<Inner>, src: Source) {
@@ -166,7 +168,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
         let live = s.az.is_live();
         if live && !s.was_live {
             // (Re)started session: redraw everything.
-            s.shown = [None, None];
+            s.shown = [None; NDECK];
             inner.az.mapper.lock().unwrap().reset_connection();
         }
         s.was_live = live;
@@ -178,8 +180,26 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
         }
         if !bytes.is_empty() {
             let snap = inner.snapshot();
-            let cmds = inner.az.mapper.lock().unwrap().feed(&bytes, &snap);
+            let (cmds, doubles) = {
+                let mut m = inner.az.mapper.lock().unwrap();
+                let cmds = m.feed(&bytes, &snap);
+                let doubles: Vec<(u8, u8)> = m
+                    .events
+                    .iter()
+                    .skip(m.events_done)
+                    .filter_map(|e| match *e {
+                        crate::xdjaz_map::CtlEvent::InstantDouble { deck, from } => Some((deck, from)),
+                        _ => None,
+                    })
+                    .collect();
+                m.events_done = m.events.len();
+                (cmds, doubles)
+            };
             inner.controller_commands(cmds);
+            // Instant doubles happen here, at once (the app only updates its bookkeeping).
+            for (deck, from) in doubles {
+                let _ = inner.instant_double(deck, from);
+            }
         }
 
         // Audio: external-mixer mode while the unit is live.
@@ -187,7 +207,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
         let want_route = live && hardware && inner.az.auto_audio.load(Ordering::SeqCst);
         if want_route != routed {
             inner.output.set_route(if want_route {
-                Route::External { device: AZ_AUDIO_NAME.into(), pairs: AZ_PAIRS }
+                Route::External { device: AZ_AUDIO_NAME.into(), pairs: AZ_PAIRS.to_vec() }
             } else {
                 Route::Default
             });
@@ -196,7 +216,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
 
         if live {
             // Screens: (re)load decks whose track or info changed.
-            for d in 0..2usize {
+            for d in 0..NDECK {
                 let (gen, status, track, info) = inner.deck_display(d);
                 let key = (gen, info.as_ref().map(|i| Arc::as_ptr(i) as usize).unwrap_or(0));
                 let want = if status == "ready" { Some(key) } else { None };
@@ -225,7 +245,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                 let age = (crate::state::host_seconds(crate::state::host_ticks())
                     - crate::state::host_seconds(snap.host_ticks))
                 .clamp(0.0, 0.05);
-                for d in 0..2usize {
+                for d in 0..NDECK {
                     let ds = &snap.decks[d];
                     if s.shown[d].is_none() {
                         continue;
@@ -304,8 +324,11 @@ impl Timing {
 fn close(inner: &Inner, mut s: Session) {
     let off = inner.az.mapper.lock().unwrap().all_off();
     let _ = s.az.send_midi(&off);
-    let _ = s.az.unload(1);
-    let _ = s.az.unload(2);
+    for d in 1..=NDECK as u8 {
+        if s.az.is_loaded(d) {
+            let _ = s.az.unload(d);
+        }
+    }
     drop(s); // ends the session: app name cleared, HID and MIDI closed
 }
 

@@ -60,7 +60,7 @@ fn imports_a_rekordbox_csv() {
     assert_eq!(m.name, "TEST-4DECK");
     assert_eq!(m.id, "rekordbox-test-4deck");
     assert_eq!(m.decks, 4);
-    assert_eq!(m.routing, vec![Some(0), Some(1), None, None]);
+    assert_eq!(m.routing, vec![Some(0), Some(1), Some(2), Some(3)]);
     // Per-deck channels ORed into the status.
     let play: Vec<_> = m.inputs.iter().filter(|b| b.action == "deck.play_toggle").map(|b| (b.midi.as_str(), b.deck)).collect();
     assert_eq!(play, vec![("90 0B", Some(0)), ("91 0B", Some(1)), ("92 0B", Some(2)), ("93 0B", Some(3))]);
@@ -99,7 +99,10 @@ fn imported_map_runs() {
     let mut r = Runner::with_map(import_csv(CSV, "TEST-4DECK.midi.csv").map);
     let s = snap();
     assert_eq!(r.feed(&[0x91, 0x0B, 0x7F], &s), vec![Command::TogglePlay { deck: 1 }]);
-    // Deck 3 is not routed.
+    // Deck 3 only exists on a 4-deck engine; with routing off it is dropped with a reason.
+    let mut m2 = r.map().clone();
+    m2.routing[2] = None;
+    r.set_map(m2);
     assert!(r.feed(&[0x92, 0x0B, 0x7F], &s).is_empty());
     assert!(r.log.back().unwrap().note.as_deref().unwrap().contains("not routed"));
     // Pioneer jog: 0x41 = +1 tick at 720/rev → engine ticks 248/720.
@@ -127,7 +130,7 @@ fn imported_map_runs() {
     // Load and browse become app events.
     r.feed(&[0x96, 0x47, 0x7F, 0xB6, 0x40, 0x7F], &s);
     assert_eq!(r.take_events(), vec![CtlEvent::Load { deck: 1 }, CtlEvent::Browse { delta: -1 }]);
-    // LEDs: deck 3/4 outputs are skipped (not routed).
+    // LEDs: outputs of unrouted decks are skipped.
     let leds = r.leds(&s);
     assert!(leds.iter().any(|l| (l.0, l.1) == (0x9F, 0x01)));
     assert!(!leds.iter().any(|l| (l.0, l.1) == (0x9F, 0x02)));

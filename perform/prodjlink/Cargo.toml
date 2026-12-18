@@ -1,0 +1,16 @@
+[package]
+name = "perform_prodjlink"
+version.workspace = true
+edition.workspace = true
+description = "Summit: passive Pro DJ Link listener (CDJ/XDJ beat, position, status) as a lighting deck source"
+
+[features]
+default = ["lighting"]
+# DeckSource for perform/lighting (Mac).
+lighting = ["dep:perform_lighting"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+perform_lighting = { path = "../lighting", optional = true }

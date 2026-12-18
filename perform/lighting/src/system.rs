@@ -85,6 +85,19 @@ pub struct LightingSystem {
     seq: Arc<AtomicU64>,
 }
 
+/// Feeds raw MIDI into the render thread's control surface (see `LightingSystem::midi_inlet`).
+#[derive(Clone)]
+pub struct MidiInlet(Arc<Mutex<Pending>>);
+
+impl MidiInlet {
+    pub fn send(&self, msg: &[u8]) {
+        let mut p = self.0.lock().unwrap();
+        if p.midi.len() < 256 {
+            p.midi.push(msg.to_vec());
+        }
+    }
+}
+
 /// Count of render threads alive in the process (tests check the toggle frees them).
 pub static RENDER_THREADS: AtomicU64 = AtomicU64::new(0);
 
@@ -140,6 +153,11 @@ impl LightingSystem {
         }
     }
 
+    /// A cloneable handle that feeds MIDI in from another thread (a CoreMIDI callback).
+    pub fn midi_inlet(&self) -> MidiInlet {
+        MidiInlet(self.pending.clone())
+    }
+
     /// Install (or remove) the control-surface handler.
     pub fn set_surface(&self, h: Option<Box<dyn SurfaceHandler>>) {
         self.pending.lock().unwrap().surface = Some(h);
@@ -174,6 +192,11 @@ impl LightingSystem {
 
     pub fn status(&self) -> Status {
         self.published.lock().unwrap().status.clone()
+    }
+
+    /// Read the latest status without cloning it (per-display-frame paths).
+    pub fn with_status<R>(&self, f: impl FnOnce(&Status) -> R) -> R {
+        f(&self.published.lock().unwrap().status)
     }
 
     /// Copy the current per-fixture looks (venue fixture order) into `out`; returns how many.

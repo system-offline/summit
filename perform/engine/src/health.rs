@@ -185,6 +185,21 @@ impl Health {
     }
 }
 
+/// Run the calling thread at user-interactive QoS (macOS): the output watchdog / silent clock.
+/// The audio callback itself is CoreAudio's real-time thread and needs nothing.
+pub fn raise_thread_qos() {
+    #[cfg(target_vendor = "apple")]
+    {
+        extern "C" {
+            fn pthread_set_qos_class_self_np(qos: u32, relative_priority: i32) -> i32;
+        }
+        const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+        unsafe {
+            pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+        }
+    }
+}
+
 /// Per-stream callback bookkeeping, owned by the audio callback (no locks, no allocation).
 pub struct CallbackClock {
     rate: f64,

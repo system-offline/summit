@@ -12,13 +12,14 @@
 //! (logged side by side: 9765 HID ↔ 3257 MIDI, 9798 ↔ 3266), so 3240 MIDI ticks per revolution.
 //!
 //! Not sent by the unit in session mode (captured: nothing on MIDI or HID): the browse encoder,
-//! its push and BACK, and deck 3/4 buttons after pressing DECK 3. LOAD is sent (`9n 51`).
+//! its push and BACK, and deck 3/4 buttons after pressing DECK 3 (decks 3/4 are mapped on
+//! channels 2/3 per the CSV; unverified). LOAD is sent (`9n 51`).
 
 use std::collections::VecDeque;
 
 use serde::Serialize;
 
-use crate::command::{Command, HotcueAction, JogMode};
+use crate::command::{Command, HotcueAction, JogMode, MemoryAction, DECKS};
 use crate::midi::LOG_LEN;
 use crate::state::{MidiLogEntry, Snapshot};
 
@@ -44,6 +45,11 @@ pub const PAD_LOOP_BEATS: [f64; 8] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0]
 pub const PAD_KEY_SHIFT: [f64; 8] = [1.0, 2.0, 3.0, 4.0, -1.0, -2.0, -3.0, -4.0];
 /// Pad LED value when lit.
 pub const PAD_ON: u8 = 0x7F;
+/// Needle search works only while the deck is paused (CDJ needle lock). Tunable.
+pub const NEEDLE_WHILE_PLAYING: bool = false;
+/// Stems pads (TRACK SEPARATION mode): pad 1 vocals, 2 inst, 3 drums (rekordbox CSV), 5 bass
+/// (not in the CSV), as engine stem indices (0 vocals, 1 drums, 2 bass, 3 inst).
+pub const PAD_STEMS: [Option<u8>; 8] = [Some(0), Some(3), Some(1), None, Some(2), None, None, None];
 /// Jog ring: 72 segments; one revolution = 1.8 s of audio (33⅓ rpm).
 pub const RING_SEGMENTS: f64 = 72.0;
 pub const RING_SECONDS_PER_REV: f64 = 1.8;
@@ -75,26 +81,31 @@ pub enum CtlEvent {
     Back,
     /// TRACK SEARCH forward: load the next track of the current list.
     NextTrack { deck: u8 },
-    /// SYNC held: instant double (copy the other deck's track and position).
-    InstantDouble { deck: u8 },
+    /// SYNC held: instant double. The engine already copied `from`'s track, position and state to
+    /// `deck`; the app updates what it shows for `deck` (track id, cues).
+    InstantDouble { deck: u8, from: u8 },
 }
 
 #[derive(Default)]
 pub struct AzMapper {
-    pub shift: [bool; 2],
+    pub shift: [bool; DECKS],
     /// Jog mode: VINYL on = top plate scratches; off = the top bends like the side.
-    pub vinyl: [bool; 2],
-    touch: [bool; 2],
-    pub pad_mode: [PadMode; 2],
-    tempo_msb: [Option<u8>; 2],
-    range_index: [usize; 2],
-    pub slip: [bool; 2],
+    pub vinyl: [bool; DECKS],
+    touch: [bool; DECKS],
+    pub pad_mode: [PadMode; DECKS],
+    tempo_msb: [Option<u8>; DECKS],
+    needle_msb: [Option<u8>; DECKS],
+    range_index: [usize; DECKS],
+    /// Stems pads solo instead of mute (pad 4 toggles).
+    stem_solo: [bool; DECKS],
     running: Option<u8>,
     partial: Vec<u8>,
     pub log: VecDeque<MidiLogEntry>,
     pub events: Vec<CtlEvent>,
+    /// Events already acted on by the AZ thread (instant doubles).
+    pub events_done: usize,
     leds_sent: std::collections::HashMap<(u8, u8), u8>,
-    ring_sent: [Option<u8>; 4],
+    ring_sent: [Option<u8>; 2 * DECKS],
 }
 
 fn hex(b: &[u8]) -> String {
@@ -108,17 +119,18 @@ pub fn rel40(v: u8) -> f64 {
 
 impl AzMapper {
     pub fn new() -> AzMapper {
-        AzMapper { vinyl: [true; 2], range_index: [0; 2], ..Default::default() }
+        AzMapper { vinyl: [true; DECKS], range_index: [0; DECKS], ..Default::default() }
     }
 
     pub fn reset_connection(&mut self) {
         self.running = None;
         self.partial.clear();
         self.leds_sent.clear();
-        self.ring_sent = [None; 4];
-        self.shift = [false; 2];
-        self.touch = [false; 2];
-        self.tempo_msb = [None; 2];
+        self.ring_sent = [None; 2 * DECKS];
+        self.shift = [false; DECKS];
+        self.touch = [false; DECKS];
+        self.tempo_msb = [None; DECKS];
+        self.needle_msb = [None; DECKS];
     }
 
     /// Feed raw MIDI bytes (SysEx and realtime skipped). Returns the commands.
@@ -186,9 +198,6 @@ impl AzMapper {
         let none = |n: &str| (Vec::new(), Some(n.to_string()));
         match (kind, ch) {
             (0x80 | 0x90, 0..=3) => {
-                if ch >= 2 {
-                    return none("deck 3/4: Summit has 2 decks");
-                }
                 let deck = ch;
                 let i = deck as usize;
                 let ds = &snap.decks[i];
@@ -210,8 +219,19 @@ impl AzMapper {
                     0x00 => one(Command::TogglePlay { deck }),
                     0x1F => one(Command::SyncMode { deck, on: !ds.synced }),
                     0x47 => {
-                        self.events.push(CtlEvent::InstantDouble { deck });
-                        none("sync held: instant double (app)")
+                        // From the master deck, else the paired deck (1↔2, 3↔4).
+                        let from = match snap.master {
+                            m if m >= 0 && m as u8 != deck && snap.decks[m as usize].loaded => m as u8,
+                            _ => deck ^ 1,
+                        };
+                        if !snap.decks[from as usize].loaded {
+                            return none("sync held: instant double, but the other deck is empty");
+                        }
+                        if ds.playing {
+                            return none("sync held: instant double refused, this deck is playing");
+                        }
+                        self.events.push(CtlEvent::InstantDouble { deck, from });
+                        (Vec::new(), Some(format!("sync held: instant double from deck {}", from + 1)))
                     }
                     0x1E => one(Command::Master { deck }),
                     0x14 => one(Command::KeySync { deck, on: !ds.key_sync }),
@@ -228,10 +248,12 @@ impl AzMapper {
                         (Vec::new(), Some(format!("vinyl (jog) mode {}", if self.vinyl[i] { "on" } else { "off" })))
                     }
                     0x1A => one(Command::Quantize { deck, on: !ds.quantize }),
-                    0x2C => {
-                        self.slip[i] = !self.slip[i];
-                        none("slip: not in the engine yet")
-                    }
+                    0x2C => one(Command::Slip { deck, on: !ds.slip }),
+                    0x0A => one(Command::MemoryCue { deck, action: MemoryAction::Set, seconds: None }),
+                    0x0D => one(Command::MemoryCue { deck, action: MemoryAction::Delete, seconds: None }),
+                    0x0B => one(Command::CallCue { deck, direction: 1 }),
+                    0x0C => one(Command::CallCue { deck, direction: -1 }),
+                    0x36 => none("needle search touch"),
                     0x06 => one(Command::LoopIn { deck }),
                     0x45 => one(Command::Loop { deck, beats: 4.0 }),
                     0x07 => one(Command::LoopOut { deck }),
@@ -242,9 +264,9 @@ impl AzMapper {
                     0x18 => one(Command::BeatJump { deck, beats: -BEAT_JUMP_BEATS }),
                     0x17 => one(Command::BeatJump { deck, beats: 4.0 * BEAT_JUMP_BEATS }),
                     0x19 => one(Command::BeatJump { deck, beats: -4.0 * BEAT_JUMP_BEATS }),
-                    0x02 => one(Command::BeatJump { deck, beats: 1.0 }),
-                    0x03 => one(Command::BeatJump { deck, beats: -1.0 }),
-                    0x05 => one(Command::Seek { deck, seconds: 0.0 }),
+                    0x02 => (vec![Command::BeatJump { deck, beats: 1.0 }], Some("search ►: one beat per press".into())),
+                    0x03 => (vec![Command::BeatJump { deck, beats: -1.0 }], Some("search ◄: one beat per press".into())),
+                    0x05 => (vec![Command::Seek { deck, seconds: 0.0 }], Some("track search ◄: back to the start".into())),
                     0x04 => {
                         self.events.push(CtlEvent::NextTrack { deck });
                         none("track search forward: next track (app)")
@@ -272,9 +294,6 @@ impl AzMapper {
             }
             (0x80 | 0x90, 5..=12) => {
                 let deck = (ch - 5) % 4;
-                if deck >= 2 {
-                    return none("deck 3/4 pads: Summit has 2 decks");
-                }
                 if !press {
                     return (Vec::new(), None);
                 }
@@ -307,7 +326,22 @@ impl AzMapper {
                     }
                     0x04..=0x08 => none("pad FX: not in the engine yet"),
                     0x0B | 0x0C => none("keyboard: not in the engine yet"),
-                    0x0D | 0x0E => none("stems: not in the engine yet"),
+                    0x0D | 0x0E if pad == 3 => {
+                        let i = deck as usize;
+                        self.stem_solo[i] = !self.stem_solo[i];
+                        none(if self.stem_solo[i] { "stems pads: solo" } else { "stems pads: mute" })
+                    }
+                    0x0D | 0x0E => match PAD_STEMS[pad] {
+                        Some(stem) => {
+                            let action = if self.stem_solo[deck as usize] {
+                                crate::stems::StemAction::Solo
+                            } else {
+                                crate::stems::StemAction::Toggle
+                            };
+                            one(Command::Stem { deck, stem, action, level: None })
+                        }
+                        None => none("stems: no stem on this pad"),
+                    },
                     0x11 | 0x12 => none("sampler: not in the engine yet"),
                     _ => none("unmapped pad"),
                 }
@@ -329,9 +363,6 @@ impl AzMapper {
                 }
             }
             (0xB0, 0..=3) => {
-                if ch >= 2 {
-                    return none("deck 3/4: Summit has 2 decks");
-                }
                 let deck = ch;
                 let i = deck as usize;
                 let scale = ENGINE_TICKS_PER_REV / JOG_TICKS_PER_REV;
@@ -366,7 +397,22 @@ impl AzMapper {
                         None => none("tempo LSB before MSB"),
                     },
                     0x1E => none("vinyl speed adjust knob (unmapped)"),
-                    0x1C | 0x3C => none("needle search (unmapped)"),
+                    0x1C => {
+                        self.needle_msb[i] = Some(d2);
+                        (Vec::new(), Some("needle search MSB (waiting for LSB)".into()))
+                    }
+                    0x3C => {
+                        let Some(msb) = self.needle_msb[i] else { return none("needle search LSB before MSB") };
+                        let ds = &snap.decks[i];
+                        if !ds.loaded {
+                            return none("needle search: deck empty");
+                        }
+                        if ds.playing && !NEEDLE_WHILE_PLAYING {
+                            return none("needle search: pause first (needle lock)");
+                        }
+                        let v = (((msb as u16) << 7) | d2 as u16) as f64 / 16383.0;
+                        (vec![Command::Seek { deck, seconds: v * ds.duration }], Some(format!("needle search {:.0}%", v * 100.0)))
+                    }
                     _ => none("unmapped deck CC"),
                 }
             }
@@ -386,7 +432,7 @@ impl AzMapper {
     pub fn leds(&self, snap: &Snapshot, blink: bool) -> Vec<(u8, u8, u8)> {
         let on = |b: bool| if b { 0x7F } else { 0 };
         let mut v = Vec::with_capacity(64);
-        for d in 0..2u8 {
+        for d in 0..DECKS as u8 {
             let i = d as usize;
             let s = &snap.decks[i];
             let st = 0x90 + d;
@@ -402,7 +448,7 @@ impl AzMapper {
             v.push((st, 0x12, on(self.vinyl[i])));
             v.push((st, 0x13, on(s.loaded && s.pitch.abs() > 1e-6)));
             v.push((st, 0x1A, on(s.quantize)));
-            v.push((st, 0x2C, on(self.slip[i])));
+            v.push((st, 0x2C, on(s.slip)));
             let looping = !s.loop_start.is_nan();
             v.push((st, 0x06, on(looping)));
             v.push((st, 0x07, on(looping)));
@@ -429,6 +475,10 @@ impl AzMapper {
                     PadMode::BeatLoop => looping && (s.loop_beats - PAD_LOOP_BEATS[pad]).abs() < 1e-9,
                     PadMode::BeatJump => s.loaded,
                     PadMode::KeyShift => (s.key_shift - PAD_KEY_SHIFT[pad]).abs() < 1e-6,
+                    PadMode::Stems => match PAD_STEMS[pad] {
+                        Some(st) => s.stems.ready && s.stems.on[st as usize],
+                        None => pad == 3 && self.stem_solo[i],
+                    },
                     _ => false,
                 };
                 let off = match self.pad_mode[i] {
@@ -436,6 +486,7 @@ impl AzMapper {
                     PadMode::BeatLoop => 0x02,
                     PadMode::BeatJump => 0x09,
                     PadMode::KeyShift => 0x0F,
+                    PadMode::Stems => 0x0D,
                     _ => continue,
                 };
                 v.push((pch, base + off, if lit { PAD_ON } else { 0 }));
@@ -461,16 +512,16 @@ impl AzMapper {
     pub fn ring_updates(&mut self, snap: &Snapshot, force: bool) -> Vec<u8> {
         let seg = |t: f64| (1.0 + ((t / RING_SECONDS_PER_REV).rem_euclid(1.0) * RING_SEGMENTS).floor()).clamp(1.0, 72.0) as u8;
         let mut out = Vec::new();
-        for d in 0..2usize {
+        for d in 0..DECKS {
             let s = &snap.decks[d];
             if !s.loaded {
                 continue;
             }
-            for (k, t) in [(d, s.position), (d + 2, s.cue_point)] {
+            for (k, t) in [(d, s.position), (d + DECKS, s.cue_point)] {
                 let v = seg(t);
                 if force || self.ring_sent[k] != Some(v) {
                     self.ring_sent[k] = Some(v);
-                    let cc = if k < 2 { d as u8 } else { 4 + d as u8 };
+                    let cc = if k < DECKS { d as u8 } else { 4 + d as u8 };
                     out.extend_from_slice(&[0xBD, cc, v]);
                 }
             }
@@ -505,9 +556,9 @@ pub struct AzState {
     pub error: Option<String>,
     /// Audio goes to the AZ's channels (external-mixer mode).
     pub audio: bool,
-    pub shift: [bool; 2],
-    pub vinyl: [bool; 2],
-    pub pad_mode: [PadMode; 2],
+    pub shift: [bool; DECKS],
+    pub vinyl: [bool; DECKS],
+    pub pad_mode: [PadMode; DECKS],
     /// Deck-state (0x21) send rate and p99 timing deviation, ms (target 125 Hz, as rekordbox).
     pub state_hz: f64,
     pub state_jitter_ms: f64,
@@ -546,7 +597,11 @@ impl AzShared {
     }
 
     pub fn take_events(&self) -> Vec<CtlEvent> {
-        std::mem::take(&mut self.mapper.lock().unwrap().events)
+        // The AZ thread acts on instant doubles under the same lock as `feed`, so every event
+        // here has been seen.
+        let mut m = self.mapper.lock().unwrap();
+        m.events_done = 0;
+        std::mem::take(&mut m.events)
     }
 }
 
@@ -560,7 +615,7 @@ impl AzMapper {
             }
         }
         self.leds_sent.clear();
-        self.ring_sent = [None; 4];
+        self.ring_sent = [None; 2 * DECKS];
         out
     }
 }
@@ -605,11 +660,11 @@ mod tests {
         assert_eq!(cmds(&mut m, &s, &[0x90, 0x1A, 0x7F]), vec![Command::Quantize { deck: 0, on: true }]);
         // held sync = instant double event
         assert!(cmds(&mut m, &s, &[0x90, 0x47, 0x7F]).is_empty());
-        assert_eq!(m.events.pop(), Some(CtlEvent::InstantDouble { deck: 0 }));
+        assert_eq!(m.events.pop(), Some(CtlEvent::InstantDouble { deck: 0, from: 1 }));
         assert!(cmds(&mut m, &s, &[0x91, 0x51, 0x7F]).is_empty());
         assert_eq!(m.events.pop(), Some(CtlEvent::Load { deck: 1 }));
         // deck 3
-        assert!(cmds(&mut m, &s, &[0x92, 0x00, 0x7F]).is_empty());
+        assert_eq!(cmds(&mut m, &s, &[0x92, 0x00, 0x7F]), vec![Command::TogglePlay { deck: 2 }]);
     }
 
     #[test]

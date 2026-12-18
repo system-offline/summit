@@ -116,6 +116,9 @@ final class LightModel {
     private(set) var followMaster = false
     private(set) var autoloop: String? = "dynamic"
     private(set) var autoloops: [String] = ["dynamic", "upbeat", "smooth", "random"]
+    /// The Build effect (live trigger, timeline segments, generator "build drama") exists in the engine. False until
+    /// the Live Lighting agent's API lands; the UI shows its controls disabled.
+    let buildAvailable = false
     /// The live 3D stage source (nil when off).
     private(set) var liveSource: LightingFrameSource?
 

@@ -417,7 +417,7 @@ mod tests {
         // full-scale extremes and a constant stretch
         v[100] = amp as i32;
         v[101] = -(amp as i32) - 1;
-        for x in v[20000..30000].iter_mut() {
+        for x in v[10000..14000].iter_mut() {
             *x = 7;
         }
         v

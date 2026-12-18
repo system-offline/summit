@@ -1,4 +1,4 @@
-//! The real-time core: two decks and the mixer. `Core::render` is independent of any audio
+//! The real-time core: four decks and the mixer. `Core::render` is independent of any audio
 //! device, so tests render offline into a buffer and the cpal callback just calls it.
 
 use std::sync::Arc;
@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::command::Command;
+use crate::command::{Command, XfSide, DECKS};
 use crate::deck::Deck;
 use crate::dsp::{crossfader_gains, fader_gain, headphone_mix, soft_clip, Smooth};
 use crate::state::Snapshot;
@@ -21,11 +21,16 @@ pub enum Msg {
     /// Stems for the track loaded with `gen` (ignored if the deck has moved on). The sender keeps
     /// a reference (`stems::keep`), so the audio thread never frees a set.
     Stems { deck: u8, gen: u64, set: Arc<crate::stems::StemSet> },
+    /// Instant double: `deck` takes `from`'s track (`track`, the same Arc), position, play state,
+    /// tempo, cues and loop. Ignored if `deck` is playing.
+    Double { deck: u8, from: u8, track: Arc<Track>, gen: u64 },
 }
 
 pub struct Core {
     sr: u32,
-    pub decks: [Deck; 2],
+    pub decks: [Deck; DECKS],
+    /// Crossfader side per channel.
+    xf_assign: [XfSide; DECKS],
     crossfader: f64,
     master_volume: f64,
     headphone_volume: f64,
@@ -45,13 +50,13 @@ pub struct Core {
     rx: Consumer<Msg>,
     garbage: Producer<Arc<Track>>,
     snap_in: triple_buffer::Input<Snapshot>,
-    buf: [Vec<f32>; 2],
+    buf: [Vec<f32>; DECKS],
     measure: bool,
     /// Tempo master deck (CDJ MASTER); picked automatically when none is set or it stops.
     master: Option<usize>,
     /// ×½ / ×2 tempo multiplier chosen when sync engaged (half/double-time tracks).
-    sync_mult: [f64; 2],
-    key_sync: [bool; 2],
+    sync_mult: [f64; DECKS],
+    key_sync: [bool; DECKS],
     /// [rec] Recording tap: master + cue buses into a lock-free ring (crate::record).
     rec: crate::record::Tap,
 }
@@ -93,7 +98,8 @@ impl Core {
         let (xa, xb) = crossfader_gains(0.5);
         let mut core = Core {
             sr: sample_rate,
-            decks: [Deck::new(sample_rate), Deck::new(sample_rate)],
+            decks: std::array::from_fn(|_| Deck::new(sample_rate)),
+            xf_assign: [XfSide::A, XfSide::B, XfSide::A, XfSide::B],
             crossfader: 0.5,
             master_volume: 0.8,
             headphone_volume: 0.8,
@@ -113,11 +119,11 @@ impl Core {
             rx,
             garbage: gtx,
             snap_in,
-            buf: [vec![0.0; 2 * MAX_BLOCK], vec![0.0; 2 * MAX_BLOCK]],
+            buf: std::array::from_fn(|_| vec![0.0; 2 * MAX_BLOCK]),
             measure: true,
             master: None,
-            sync_mult: [1.0; 2],
-            key_sync: [false; 2],
+            sync_mult: [1.0; DECKS],
+            key_sync: [false; DECKS],
             rec: crate::record::Tap::new(sample_rate),
         };
         core.publish();
@@ -239,15 +245,24 @@ impl Core {
             Reloop { deck } => self.decks[deck as usize].reloop(),
             Quantize { deck, on } => self.decks[deck as usize].quantize = on,
             Stem { deck, stem, action, level } => self.decks[deck as usize].stems.command(stem as usize, action, level),
+            Slip { deck, on } => self.decks[deck as usize].set_slip(on),
+            MemoryCue { deck, action, seconds } => self.decks[deck as usize].memory_cue(action, seconds),
+            CallCue { deck, direction } => self.decks[deck as usize].call_cue(direction),
+            CrossfaderAssign { deck, side } => self.xf_assign[deck as usize] = side,
         }
     }
 
-    /// The deck to follow: the master when it is another deck, else the other deck.
+    /// The deck to follow: the master when it is another deck; without a master, another loaded
+    /// deck with a grid (a playing one first, the paired deck 1↔2 / 3↔4 next).
     fn leader(&self, d: usize) -> Option<usize> {
         match self.master {
             Some(m) if m != d => Some(m),
             Some(_) => None,
-            None => Some(1 - d),
+            None => {
+                let ok = |i: usize| i != d && self.decks[i].loaded() && self.decks[i].bpm().is_some();
+                let playing = |i: usize| ok(i) && (self.decks[i].playing || self.decks[i].preview);
+                (0..DECKS).find(|&i| playing(i)).or_else(|| ok(d ^ 1).then_some(d ^ 1)).or_else(|| (0..DECKS).find(|&i| ok(i)))
+            }
         }
     }
 
@@ -259,14 +274,14 @@ impl Core {
         if let Some(m) = self.master {
             if !ok(self, m) {
                 self.master = None;
-            } else if playing(self, m) || !(0..2).any(|i| playing(self, i)) {
+            } else if playing(self, m) || !(0..DECKS).any(|i| playing(self, i)) {
                 return;
             }
         }
-        let pick = (0..2)
+        let pick = (0..DECKS)
             .filter(|&i| playing(self, i))
             .min_by_key(|&i| self.decks[i].synced as u8)
-            .or_else(|| if self.master.is_none() { (0..2).find(|&i| ok(self, i)) } else { None });
+            .or_else(|| if self.master.is_none() { (0..DECKS).find(|&i| ok(self, i)) } else { None });
         if pick.is_some() {
             self.master = pick;
         }
@@ -274,7 +289,7 @@ impl Core {
 
     /// Latched sync and key sync follow the master every block.
     fn follow_master(&mut self) {
-        for d in 0..2 {
+        for d in 0..DECKS {
             let Some(o) = self.leader(d) else { continue };
             if self.decks[d].synced {
                 if let (Some(my), Some(their)) = (self.decks[d].bpm(), self.decks[o].bpm()) {
@@ -330,7 +345,7 @@ impl Core {
             match m {
                 Msg::Cmd(c) => self.handle(c),
                 Msg::Load { deck, track, gen } => {
-                    if deck < 2 {
+                    if (deck as usize) < DECKS {
                         self.decks[deck as usize].load(track, gen);
                         self.decks[deck as usize].key = -1; // a Key command follows when known
                     } else {
@@ -338,9 +353,22 @@ impl Core {
                     }
                 }
                 Msg::Stems { deck, gen, set } => {
-                    let d = &mut self.decks[(deck as usize).min(1)];
+                    let d = &mut self.decks[(deck as usize).min(DECKS - 1)];
                     if d.gen == gen && d.track.as_ref().is_some_and(|t| t.frames.abs_diff(set.frames) <= 4096) {
                         d.stems.attach(set);
+                    }
+                }
+                Msg::Double { deck, from, track, gen } => {
+                    let (d, f) = (deck as usize, from as usize);
+                    let same = self.decks[f].track.as_ref().is_some_and(|t| Arc::ptr_eq(t, &track));
+                    if d < DECKS && f < DECKS && d != f && same && !self.decks[d].is_running() {
+                        self.decks[d].load(track, gen); // silent deck: swapped in now
+                        let [a, b] = self.decks.get_disjoint_mut([d, f]).unwrap();
+                        a.copy_from(b);
+                        self.sync_mult[d] = self.sync_mult[f];
+                        self.decks[d].synced = self.decks[f].synced;
+                    } else {
+                        let _ = self.garbage.push(track);
                     }
                 }
             }
@@ -348,7 +376,7 @@ impl Core {
     }
 
     fn take_garbage(&mut self) {
-        for d in 0..2 {
+        for d in 0..DECKS {
             for slot in 0..2 {
                 if let Some(t) = self.decks[d].garbage[slot].take() {
                     if let Err(rtrb::PushError::Full(t)) = self.garbage.push(t) {
@@ -367,7 +395,8 @@ impl Core {
     /// Like `render`, and also copy each deck's own output (after its EQ/filter, before the
     /// channel fader and crossfader) into `stems` (each as long as `out`). This is the signal an
     /// external mixer (XDJ-AZ in PC mode) gets per channel; the fidelity harness records it.
-    pub fn render_with_stems(&mut self, out: &mut [f32], mut stems: Option<[&mut [f32]; 2]>) {
+    /// `stems[d]` gets deck d (fewer slices than decks: the rest are skipped).
+    pub fn render_with_stems(&mut self, out: &mut [f32], mut stems: Option<&mut [&mut [f32]]>) {
         let t0 = if self.measure { Some(Instant::now()) } else { None };
         self.drain();
         let total = out.len() / 2;
@@ -376,8 +405,8 @@ impl Core {
             let n = MAX_BLOCK.min(total - done);
             self.render_block(&mut out[2 * done..2 * (done + n)], n);
             if let Some(st) = stems.as_mut() {
-                for d in 0..2 {
-                    st[d][2 * done..2 * (done + n)].copy_from_slice(&self.buf[d][..2 * n]);
+                for (d, s) in st.iter_mut().enumerate().take(DECKS) {
+                    s[2 * done..2 * (done + n)].copy_from_slice(&self.buf[d][..2 * n]);
                 }
             }
             done += n;
@@ -399,18 +428,35 @@ impl Core {
     fn render_block(&mut self, out: &mut [f32], n: usize) {
         self.update_master();
         self.follow_master();
-        let [b0, b1] = &mut self.buf;
-        self.decks[0].render(&mut b0[..2 * n], n);
-        self.decks[1].render(&mut b1[..2 * n], n);
+        // Decks 3/4 cost nothing while empty and silent.
+        let mut live = [false; DECKS];
+        for d in 0..DECKS {
+            let deck = &mut self.decks[d];
+            live[d] = d < 2 || deck.loaded() || deck.is_running();
+            if live[d] {
+                deck.render(&mut self.buf[d][..2 * n], n);
+            }
+        }
         let mut peaks = [[0f32; 2]; 2];
         self.rec.begin(); // [rec]
         for f in 0..n {
             let xa = self.xf_s[0].next();
             let xb = self.xf_s[1].next();
-            let va = self.decks[0].vol_s.next();
-            let vb = self.decks[1].vol_s.next();
-            let pa = self.decks[0].pfl_s.next();
-            let pb = self.decks[1].pfl_s.next();
+            let mut gain = [0f32; DECKS];
+            let mut pfl = [0f32; DECKS];
+            for d in 0..DECKS {
+                let v = self.decks[d].vol_s.next();
+                let p = self.decks[d].pfl_s.next();
+                if live[d] {
+                    let x = match self.xf_assign[d] {
+                        XfSide::A => xa,
+                        XfSide::Thru => 1.0,
+                        XfSide::B => xb,
+                    };
+                    gain[d] = v * x;
+                    pfl[d] = p;
+                }
+            }
             let mg = self.master_s.next();
             let hg = self.hp_s.next();
             let cm = self.cue_mix_s.next();
@@ -418,10 +464,16 @@ impl Core {
             let mut master = [0f32; 2];
             let mut cue = [0f32; 2];
             for c in 0..2 {
-                let a = b0[2 * f + c];
-                let b = b1[2 * f + c];
-                master[c] = (a * va * xa + b * vb * xb) * mg;
-                cue[c] = a * pa + b * pb;
+                let (mut m, mut q) = (0f32, 0f32);
+                for d in 0..DECKS {
+                    if live[d] {
+                        let x = self.buf[d][2 * f + c];
+                        m += x * gain[d];
+                        q += x * pfl[d];
+                    }
+                }
+                master[c] = m * mg;
+                cue[c] = q;
                 peaks[0][c] = peaks[0][c].max(master[c].abs());
                 peaks[1][c] = peaks[1][c].max(cue[c].abs());
             }
@@ -446,6 +498,7 @@ impl Core {
         let mut s = self.decks[d].snap();
         s.master = self.master == Some(d);
         s.key_sync = self.key_sync[d];
+        s.xf_assign = self.xf_assign[d] as u8;
         s
     }
 
@@ -459,7 +512,7 @@ impl Core {
     fn publish(&mut self) {
         self.seq += 1;
         let snap = Snapshot {
-            decks: [self.snap_deck(0), self.snap_deck(1)],
+            decks: std::array::from_fn(|d| self.snap_deck(d)),
             master: self.master.map(|m| m as i8).unwrap_or(-1),
             crossfader: self.crossfader,
             master_volume: self.master_volume,

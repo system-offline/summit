@@ -233,6 +233,10 @@ Waveform bytes: header `u32 LE bins_per_second`, then per bin 3 × u8 (low, mid,
   (slower), CDJ convention — check on the device. Soft takeover on pitch, volume, EQ low, filter, crossfader, master
   and headphone volume after the UI or sync moves them. Loop pads 1/2/4/8 beats; the lit pad again exits. LEDs: play,
   cue (stopped at cue point), sync, PFL, vinyl, hot-cue pads (set), loop pads (active), value 0x7F.
+- Controller maps are data since 2026-12-18 (perform/CONTROLLERS.md): the DJControl MIX table above lives in
+  `engine/src/controller/maps/djcontrol_mix.json`, run by `controller::Runner` (parity-tested against `midi::Mapper`).
+  A virtual-controller harness can drive any map through `Runner::feed` / `Engine::midi_in` and assert on commands and
+  LED bytes (see CONTROLLERS.md).
 - Dev harness: `cargo run --release -p perform_engine --example perform_dev -- play A B [--null] [--mute]`,
   `bench`, `render A B out.wav`, `midi`. Tests: `cargo test` in `perform/`, and from `~/summit`
   `uv run --with pytest pytest perform/py/tests`.

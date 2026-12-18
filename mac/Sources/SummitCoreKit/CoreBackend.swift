@@ -104,83 +104,85 @@ public final class CoreBackend: LocalRoutes, @unchecked Sendable {
     public func respond(_ method: String, _ path: String, query: [String: String], body raw: Data?) async throws -> Data? {
         let parts = path.split(separator: "/").map(String.init)   // ["api", "playlists", "12"]
         let b = body(raw)
-        switch (method, parts.first == "api" ? Array(parts.dropFirst()) : parts) {
-        case ("GET", ["library"]):
+        let a = parts.first == "api" ? Array(parts.dropFirst()) : parts
+        let s0 = a.first ?? "", s1 = a.count > 1 ? a[1] : "", s2 = a.count > 2 ? a[2] : ""
+        switch (method, a.count, s0, s1) {
+        case ("GET", 1, "library", _):
             return try await library()
-        case ("GET", ["playlists"]):
+        case ("GET", 1, "playlists", _):
             return try ok("app.playlists")
-        case ("POST", ["playlists"]):
+        case ("POST", 1, "playlists", _):
             let d = try ok("app.playlist.create", b)
             if let id = (try? JSONSerialization.jsonObject(with: d) as? [String: Any])?["id"] as? Int { onLocalEdit?(.playlist(id)) }
             return d
-        case ("PUT", ["playlists", let id]):
+        case ("PUT", 2, "playlists", let id):
             guard let id = Int(id) else { return nil }
             var p = b; p["id"] = id
             let d = try ok("app.playlist.update", p)
             if let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], o["conflict"] as? Bool == true { throw SummitError.conflict }
             onLocalEdit?(.playlist(id))
             return d
-        case ("DELETE", ["playlists", let id]):
+        case ("DELETE", 2, "playlists", let id):
             guard let id = Int(id) else { return nil }
             let legacy = legacyID(playlist: id)
             let d = try ok("app.playlist.delete", ["id": id])
             onLocalEdit?(.playlistDeleted(id, legacy: legacy))
             return d
-        case ("GET", ["folders"]):
+        case ("GET", 1, "folders", _):
             return try ok("app.folders")
-        case ("POST", ["folders"]):
+        case ("POST", 1, "folders", _):
             let d = try ok("app.folder.create", b)
             if let id = (try? JSONSerialization.jsonObject(with: d) as? [String: Any])?["id"] as? Int { onLocalEdit?(.folder(id)) }
             return d
-        case ("PUT", ["folders", let id]):
+        case ("PUT", 2, "folders", let id):
             guard let id = Int(id) else { return nil }
             var p = b; p["id"] = id
             let d = try ok("app.folder.update", p)
             onLocalEdit?(.folder(id))
             return d
-        case ("DELETE", ["folders", let id]):
+        case ("DELETE", 2, "folders", let id):
             guard let id = Int(id) else { return nil }
             let legacy = legacyID(folder: id)
             let d = try ok("app.folder.delete", ["id": id])
             onLocalEdit?(.folderDeleted(id, legacy: legacy))
             return d
-        case ("POST", ["likes"]):
+        case ("POST", 1, "likes", _):
             let d = try ok("app.like", b)
             if let id = b["id"] as? String { onLocalEdit?(.like(id, b["liked"] as? Bool ?? true)) }
             return d
-        case ("POST", ["plays"]):
+        case ("POST", 1, "plays", _):
             return try ok("app.play", b)
-        case ("POST", ["clusters"]):
+        case ("POST", 1, "clusters", _):
             return try ok("app.rename_region", b)
-        case ("GET", ["track", "info"]):
+        case ("GET", 2, "track", "info"):
             guard let i = Int(query["i"] ?? ""), let uid = uid(at: i) else { throw SummitError.http(status: 404, detail: nil) }
             return try ok("app.track_info", ["id": uid])
-        case ("GET", ["perform", "track", let id]):
-            return try ok("app.perform_track", ["id": id])
-        case ("GET", ["perform", "cues", let id]):
-            return try ok("app.cues.get", ["id": id])
-        case ("PUT", ["perform", "cues", let id]):
-            var p = b; p["id"] = id
+        case ("GET", 3, "perform", "track"):
+            return try ok("app.perform_track", ["id": s2])
+        case ("GET", 3, "perform", "cues"):
+            return try ok("app.cues.get", ["id": s2])
+        case ("PUT", 3, "perform", "cues"):
+            var p = b; p["id"] = s2
             return try ok("app.cues.put", p)
-        case ("GET", ["perform", "genres"]):
+        case ("GET", 2, "perform", "genres"):
             return try ok("app.genres")
-        case ("GET", ["art", let id]) where parts.first == "art":
+        case ("GET", 2, "art", let id) where parts.first == "art":
             return try art(id, size: Int(query["s"] ?? "") ?? 256)
-        case ("GET", ["search"]):
+        case ("GET", 1, "search", _):
             return try await search(query)
-        case ("GET", ["neighbors"]):
+        case ("GET", 1, "neighbors", _):
             guard let i = Int(query["i"] ?? "") else { return nil }
             let hi = try await toHelper(i)
             var q = query; q["i"] = String(hi)
             let r: [Int] = try await helper.get("/api/neighbors", query: q)
             return try Self.encode(fromHelper(r))
-        case ("POST", ["suggest"]):
+        case ("POST", 1, "suggest", _):
             let r: [Int] = try await helper.request("POST", "/api/suggest", body: JSONValue.from(b))
             _ = try await helperMap()
             return try Self.encode(fromHelper(r))
-        case ("POST", ["discover"]):
+        case ("POST", 1, "discover", _):
             return try await discover(b)
-        case ("GET", ["rekordbox", "tagging"]):
+        case ("GET", 2, "rekordbox", "tagging"):
             let d = try await helper.data("/api/rekordbox/tagging", query: query, timeout: 60)
             guard var o = try JSONSerialization.jsonObject(with: d) as? [String: Any] else { return d }
             if let u = o["untagged"] as? [[String: Any]] {

@@ -2104,8 +2104,12 @@ dependencies = [
 name = "perform_ffi"
 version = "0.1.0"
 dependencies = [
+ "midir",
  "perform_engine",
  "perform_lighting",
+ "perform_prodjlink",
+ "perform_stems",
+ "serde",
  "serde_json",
  "summit_analysis",
  "summit_core",
@@ -2130,6 +2134,16 @@ dependencies = [
  "serde",
  "serde_json",
  "symphonia",
+]
+
+[[package]]
+name = "perform_prodjlink"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "perform_lighting",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2556,6 +2570,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "rekordbox-pdb"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a5c748a2f596d999010b766c6c497fd6eb2bc91458c15c8c786b0cbce355a71"
+
+[[package]]
 name = "rekordcrate"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2923,16 +2943,20 @@ dependencies = [
  "cbc",
  "getrandom 0.2.17",
  "hmac",
+ "image",
  "pbkdf2",
+ "quick-xml 0.37.5",
  "rbox-anlz",
  "rbox-core",
  "rbox-devlib",
+ "rekordbox-pdb",
  "rekordcrate",
  "rusqlite",
  "serde",
  "serde_json",
  "sha1",
  "sha2",
+ "summit_analysis",
  "summit_core",
  "tempfile",
  "unicode-normalization",

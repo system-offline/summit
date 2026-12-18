@@ -43,6 +43,8 @@ pub mod system;
 pub mod live;
 pub mod scene;
 pub mod edit;
+pub mod profiles;
+pub mod control;
 
 pub use render::{DeckInput, DeckLight, MixInput, Renderer, Settings};
 pub use system::{DeckSource, LightingSystem, Status};

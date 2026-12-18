@@ -163,6 +163,14 @@ impl DeckStems {
         }
     }
 
+    /// The deck is silent: gains go straight to their targets (no ramp needed).
+    #[inline]
+    pub fn settle(&mut self) {
+        for k in 0..4 {
+            self.cur[k] = self.target(k);
+        }
+    }
+
     /// Advance the gain ramps by one frame; returns the mix coefficients
     /// `[c_mix, c_vocals, c_drums, c_bass]`.
     #[inline]

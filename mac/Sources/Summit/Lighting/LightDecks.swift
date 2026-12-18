@@ -1,0 +1,199 @@
+import PerformEngine
+import SummitKit
+import SummitUI
+import SwiftUI
+
+// Playback on the Lighting screen: the same decks as Perform (PerformModel.shared, one engine, one audio path), in a
+// compact row (2 or 4 decks), plus a track browser (Perform's browser table with a playlist menu). Every moving part is
+// Perform's own (PerformWaveLane, PerformLiveText) driven by the display link this screen hosts.
+
+/// All decks side by side (2) or in a 2×2 grid (4), crossfader on the right.
+struct LightDeckRow: View {
+    var compact: Bool
+    private var model: PerformModel { PerformModel.shared }
+
+    var body: some View {
+        let n = model.deckCount
+        HStack(spacing: 0) {
+            if n > 2 {
+                VStack(spacing: 0) {
+                    HStack(spacing: 0) { LightMiniDeck(d: 0, compact: true); Hairline(.vertical); LightMiniDeck(d: 1, compact: true) }
+                    Hairline()
+                    HStack(spacing: 0) { LightMiniDeck(d: 2, compact: true); Hairline(.vertical); LightMiniDeck(d: 3, compact: true) }
+                }
+            } else {
+                LightMiniDeck(d: 0, compact: compact)
+                Hairline(.vertical)
+                LightMiniDeck(d: 1, compact: compact)
+            }
+            Hairline(.vertical)
+            crossfader
+        }
+        .opacity(model.audioOn ? 1 : 0.85)
+    }
+
+    private var crossfader: some View {
+        VStack(spacing: 4) {
+            Text(L("light.xf", en: "Crossfader", ja: "クロスフェーダー")).labelStyle(8.5).lineLimit(1)
+            HStack(spacing: 4) {
+                Text("A").font(Typo.label(9)).foregroundStyle(performDeckColor(0))
+                Slider(value: Binding(get: { model.mixer.crossfader }, set: { model.setCrossfader($0) }), in: 0...1)
+                    .controlSize(.mini).tint(Tokens.sign)
+                    .frame(width: compact ? 70 : 96)
+                    .help(L("light.xf.help", en: "Crossfader (the lights follow it unless Follow is Master deck)",
+                            ja: "クロスフェーダー（連動が「マスターデッキ」以外なら照明も追従）"))
+                Text("B").font(Typo.label(9)).foregroundStyle(performDeckColor(1))
+            }
+            if !model.audioOn {
+                Text(L("light.audioOff", en: "Audio off: loading a track starts it", ja: "音声オフ：曲をロードすると起動"))
+                    .font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(2).multilineTextAlignment(.center)
+                    .frame(width: compact ? 110 : 140)
+            }
+        }
+        .padding(.horizontal, Tokens.s2)
+        .frame(maxHeight: .infinity)
+    }
+}
+
+/// One deck: title, overview waveform (click jumps), cue / play / sync, time left, tempo and volume.
+struct LightMiniDeck: View {
+    let d: Int
+    var compact: Bool
+    @Environment(LibraryStore.self) private var library
+    @State private var cueDown = false
+    @State private var targeted = false
+    private var model: PerformModel { PerformModel.shared }
+
+    var body: some View {
+        let deck = model.decks[d]
+        let id = model.trackIDs[d]
+        let track = id.flatMap { library.track(id: $0) }
+        let ready = deck.loaded
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: Tokens.s2) {
+                Text(performDeckLetter(d)).font(Typo.display(13)).foregroundStyle(performDeckColor(d))
+                    .shadow(color: performDeckColor(d).opacity(0.7), radius: 5)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(track?.title ?? (model.loadingIDs[d] != nil ? L("light.deck.loading", en: "Loading…", ja: "ロード中…")
+                                                                     : L("light.deck.empty", en: "Empty deck", ja: "空のデッキ")))
+                        .font(Typo.body(12, .semibold)).foregroundStyle(ready ? Tokens.hi : Tokens.muted).lineLimit(1)
+                    if !compact {
+                        Text(track?.artist ?? L("light.deck.drop", en: "Drag a track here or double-click one", ja: "曲をここへドラッグ、またはダブルクリック"))
+                            .font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onDrag { TrackDrag.provider(ids: id.map { [$0] } ?? []) }
+                Text(deck.effectiveBPM.map { String(format: "%.1f", $0) } ?? "—")
+                    .font(Typo.mono(12)).foregroundStyle(deck.synced ? Tokens.green : Tokens.hi).fixedSize()
+                LightDeckStrip(deck: d, trackID: id, compact: true)
+            }
+            PerformWaveLane(kind: .overview, deck: d, model: model,
+                            help: L("light.deck.wave", en: "Click to jump there", ja: "クリックでその位置へ"))
+                .frame(height: compact ? 20 : 28)
+            HStack(spacing: 6) {
+                cueButton(ready)
+                PerformDeckButton(icon: deck.playing ? "pause.fill" : "play.fill", lit: deck.playing, color: performDeckColor(d),
+                                  reason: ready ? nil : L("light.deck.loadFirst", en: "Load a track first", ja: "先に曲をロードしてください"),
+                                  help: L("light.deck.play", en: "Play / pause", ja: "再生／一時停止"), height: 22) { model.togglePlay(d) }
+                PerformDeckButton(title: "SYNC", lit: deck.synced, color: Tokens.green,
+                                  reason: ready ? nil : L("light.deck.loadFirst", en: "Load a track first", ja: "先に曲をロードしてください"),
+                                  help: L("light.deck.sync", en: "Match this deck's tempo to the other deck", ja: "もう一方のデッキにテンポを合わせる"), height: 22) { model.sync(d) }
+                PerformLiveText(model: model, size: 11) { m in
+                    let dk = m.decks[d]
+                    let left = (dk.duration - m.playhead[d]) / max(dk.rate, 0.01)
+                    return ("-" + PerformTimeText.short(dk.loaded ? left : 0), dk.playing && left < 30 ? NSColor(Tokens.danger) : NSTokens.muted)
+                }
+                .frame(width: 40, height: 14)
+                Spacer(minLength: 2)
+                if !compact {
+                    Text(L("light.deck.tempo", en: "Tempo", ja: "テンポ")).labelStyle(8.5).fixedSize()
+                    Slider(value: Binding(get: { deck.pitch }, set: { model.setPitch(d, $0) }), in: -1...1)
+                        .controlSize(.mini).frame(minWidth: 50, maxWidth: 90).tint(Tokens.tube)
+                        .help(L("light.deck.tempo.help", en: "Tempo ±{r}% (double-click the Perform fader to reset)", ja: "テンポ ±{r}%", ["r": Int(deck.pitchRange)]))
+                        .onTapGesture(count: 2) { model.setPitch(d, 0) }
+                }
+                Text(L("light.deck.vol", en: "Vol", ja: "音量")).labelStyle(8.5).fixedSize()
+                Slider(value: Binding(get: { deck.volume }, set: { model.setVolume(d, $0) }), in: 0...1)
+                    .controlSize(.mini).frame(minWidth: 44, maxWidth: 80).tint(performDeckColor(d))
+                    .help(L("light.deck.vol.help", en: "Channel volume (also weights this deck's lights)", ja: "チャンネル音量（このデッキの照明の比重にもなります）"))
+            }
+        }
+        .padding(.horizontal, Tokens.s3).padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .background(targeted ? performDeckColor(d).opacity(0.10) : .clear)
+        .onDrop(of: [TrackDrag.utType], isTargeted: $targeted) { providers in
+            TrackDrag.ids(from: providers) { ids in if let id = ids.first { model.load(id, deck: d) } }
+        }
+    }
+
+    private func cueButton(_ ready: Bool) -> some View {
+        let atCue = model.decks[d].atCue
+        return Text("CUE").font(Typo.label(9.5)).tracking(1)
+            .foregroundStyle(atCue ? Tokens.ink : Tokens.tube)
+            .frame(width: 36, height: 22)
+            .background(RoundedRectangle(cornerRadius: Tokens.radius).fill(atCue ? Color(hex: PerformColors.cue) : .clear))
+            .overlay(RoundedRectangle(cornerRadius: Tokens.radius).strokeBorder(atCue ? Color(hex: PerformColors.cue) : Tokens.tube.opacity(0.28)))
+            .opacity(ready ? 1 : 0.38)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    guard !cueDown, ready else { return }
+                    cueDown = true
+                    model.cue(d, down: true)
+                }
+                .onEnded { _ in
+                    if cueDown { model.cue(d, down: false) }
+                    cueDown = false
+                })
+            .help(L("light.deck.cue", en: "Cue: hold to preview, release to go back", ja: "キュー：押している間プレビュー、離すと戻る"))
+    }
+}
+
+/// Track browser: playlist menu + Perform's browser (search, Matches, A/B load buttons, drag to a deck,
+/// double-click loads the free deck).
+struct LightBrowser: View {
+    @Environment(PlaylistStore.self) private var playlists
+    @State private var state = PerformBrowserState()
+    private var model: PerformModel { PerformModel.shared }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: Tokens.s2) {
+                Image(systemName: "music.note.list").font(.system(size: 11)).foregroundStyle(Tokens.muted)
+                Menu {
+                    Button(L("light.br.all", en: "All tracks", ja: "すべての曲")) { state.source = .all }
+                    Button(L("light.br.liked", en: "Liked", ja: "お気に入り")) { state.source = .liked }
+                    Divider()
+                    ForEach(sortedPlaylists, id: \.0.id) { p, label in
+                        Button(label) { state.source = .playlist(p.id) }
+                    }
+                } label: {
+                    Text(sourceTitle).font(Typo.body(12, .medium))
+                }
+                .menuStyle(.borderlessButton).fixedSize()
+                .help(L("light.br.src.help", en: "Browse a playlist", ja: "プレイリストを選ぶ"))
+                Spacer()
+            }
+            .padding(.horizontal, Tokens.s3)
+            .frame(height: 32)
+            Hairline(color: Tokens.lineSoft)
+            PerformBrowserPane(model: model, state: state)
+        }
+    }
+
+    private var sortedPlaylists: [(Playlist, String)] {
+        playlists.playlists.filter { $0.kind == "playlist" }
+            .map { p in (p, (playlists.path(of: p.folder) + [p.name]).joined(separator: " › ")) }
+            .sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
+    }
+
+    private var sourceTitle: String {
+        switch state.source {
+        case .all: L("light.br.all", en: "All tracks", ja: "すべての曲")
+        case .liked: L("light.br.liked", en: "Liked", ja: "お気に入り")
+        case .playlist(let id): playlists.playlist(id)?.name ?? "?"
+        case .rekordbox(let k): k
+        }
+    }
+}

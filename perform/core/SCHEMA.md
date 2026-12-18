@@ -103,8 +103,9 @@ The analyzer can be wrong; the user must be able to fix BPM, grid and key by han
 - **Rules** (`library::put_grid` / `put_key`, used by the job queue for every analyzer result):
   - a `user` grid/key is always activated and locks the track;
   - an `analyzed` result is **stored** (replacing the previous analyzed row) but **activated only if** the track
-    isn't locked and no user row is active — so re-analysis never overwrites a user's grid, and the newest
-    analysis is always available alongside it;
+    isn't locked and no user **or imported** row is active — so re-analysis never overwrites a user's grid nor the
+    imported rekordbox BPM/key the user mixes with (decided 2026-12-18), and the newest analysis is always
+    available alongside it (`reset_grid` / `reset_key` switch a track to it);
   - an `imported` value is activated only if nothing (or another imported value) is active.
 - **Reset to analyzed**: `library::reset_grid(track, discard_user)` / `reset_key` — unlock, activate the
   analyzed row; the user's row is kept (switch back with `activate_grid(track, "user")`) unless discarded.
@@ -265,11 +266,11 @@ empty core database. Mapping:
 
 | legacy | core |
 |---|---|
-| `tracks` | `files` (path, hash, size, mtime → ns, format, duration, missing) + `tracks` (old id → `uid`, title, artist, album, genre, year, duration, audition → `preview_ms`); BPM → an `imported` grid (`imported_from = legacy`, first beat unknown), key → an `imported` Camelot key — both replaced by Summit's analysis unless the user locks them |
+| `tracks` | `files` (path, hash, size, mtime → ns, format, duration, missing) + `tracks` (old id → `uid`, title, artist, album, genre, year, duration, audition → `preview_ms`); BPM → an `imported` grid (`imported_from = legacy`, first beat unknown), key → an `imported` Camelot key — they stay active; Summit's analysis is stored next to them |
 | library root | a watch folder (`~/Music/Music/Media.localized`, read-only) |
 | `skipped` | `files` with status `skipped` |
 | `loudness` | `loudness` + `tracks.lufs` |
-| `rb_tracks` (collection export attributes) | `external_meta('rekordbox')`; label, remixer and comment fill empty fields |
+| `rb_tracks` (collection export attributes) | `external_meta('rekordbox')`; label, remixer and comment fill empty fields; rekordbox's `AverageBpm` / `Tonality` replace the legacy BPM / key as the imported values (`imported_from = rekordbox`), as the Python app showed them |
 | `ext_meta` | `external_meta` (Discogs, Last.fm, MusicBrainz, rhythm) |
 | `vectors` (clap, effnet, rhythm) / `clap_windows` | `embeddings` / `embedding_windows` (Discogs `styles` vectors left behind: the Python app removed them) |
 | `layouts` + `layouts3d` | `map_points` (2D + 3D); `clusters`/`families` → `map_regions` (only user-given names kept, like the Python app) |
@@ -328,16 +329,21 @@ Release build, M-series Mac:
 
 `tests/speed.rs` asserts the 10k listing, sorted listing and search each stay under 20 ms.
 
-## Switching the app over (not done yet)
+## The app on the core (switched 2026-12-18)
 
-1. `mac/scripts/build-engine.sh`: build `perform_ffi` with `--features core`.
-2. `CPerformEngine/module.modulemap`: add `summit_core.h`; `Package.swift`: `.define("SUMMIT_CORE")` on
-   PerformEngine.
-3. First launch: copy `data/summit.db` (VACUUM INTO / file copy), `legacy.import` into
-   `~/summit/data/summit-core.db` (location needs the user's go-ahead), then `scan.start {force: true}` and
-   `watch.start`; show the import report in the UI (counts, notes).
-4. Point the Library / Playlists / Map / Perform stores at `SummitCore` instead of the Python API; register the
-   Analysis agent's analyzers with the queue (an adapter implementing `jobs::Analyzer` over
-   `summit_analysis`) and start workers.
-5. The Python worker writes `embeddings`/`map_points` into the core database; the phone API moves to the core
-   (`changes.since`), then the Python server retires.
+- `mac/scripts/build-engine.sh` builds `perform_ffi --features core` (which also links `summit_analysis` and
+  registers its analyzers on the queue in `sc_open`); `CPerformEngine/module.modulemap` includes `summit_core.h`;
+  `PerformEngine` is compiled with `SUMMIT_CORE`.
+- `mac/Sources/SummitCoreKit`: `CoreModel` (paths, first-run import from a copy of `summit.db` through SQLite's
+  backup API, forced scan, watching, `analysis.queue_missing` + 2 background-priority workers, daily backups in
+  `data/backups/core/`, keep 7), `CoreBackend` (answers the stores' API paths in-process with the `app.*` methods
+  of `src/compat.rs`, the Python service's JSON shapes; helper paths with track indices are translated between the
+  helper's order and the core's), `HelperBridge` (phone: pull from the helper always, push Mac edits to it only
+  when the user turns it on). UI: Settings › Library database.
+- Database path: `~/summit/data/summit-core.db` for the real app only; tests and test servers must pass
+  `SUMMIT_CORE_DB` (see `CorePaths.resolve`). `SUMMIT_CORE=0` runs the app the old way.
+- Still on the Python helper: CLAP text search, Discover / similar, the map layout of new tracks (tracks without a
+  point sit at the map's centre in no region until then), device / phone sync, rekordbox (rbguard), loudness jobs.
+- `app.*` methods: `app.library|playlists|playlist.create|update|delete|folders|folder.create|update|delete|like|
+  play|track_info|perform_track|cues.get|cues.put|genres|rename_region|search|set_legacy`; plus `db.backup`,
+  `db.report`, `settings.get|set`, `analysis.queue_missing|failures|track`.

@@ -1,0 +1,130 @@
+import AppKit
+import PerformEngine
+import SummitKit
+
+// [xdjaz] Controller hooks (XDJ-AZ and any map that sends LOAD / browse): track details for the
+// unit's screens, controller requests the engine can't carry out (it has no browser), and the
+// commands behind slip / memory cues / instant doubles / 4 decks. Kept out of PerformModel.swift so
+// other agents' edits there don't collide.
+
+/// What the browser pane exposes to the controller: its rows in order and the selection.
+@MainActor
+struct PerformBrowserHook {
+    /// Visible rows, in order (track ids).
+    var rows: () -> [String]
+    /// Selected ids.
+    var selection: () -> Set<String>
+    /// Select one row (and scroll to it).
+    var select: (String) -> Void
+}
+
+extension PerformModel {
+    // MARK: track details for the AZ screens
+
+    /// Title, artist, album, key and 240 px artwork of the track just loaded on `d` (the AZ's
+    /// jog screens and 10.1" display; the key also drives key sync).
+    func sendTrackInfo(_ d: Int, id: String, key: String?) {
+        guard let engine else { return }
+        let t = library?.track(id: id)
+        let title = t?.title ?? "", artist = t?.artist ?? "", album = t?.album ?? ""
+        let gen = engine.snapshot().deck(d).loadGen
+        Task { [weak self, api] in
+            let art = try? await api?.data("/art/\(id)", query: ["s": "240"], timeout: 2)
+            guard let self, let engine = self.engine, engine.snapshot().deck(d).loadGen == gen else { return }
+            engine.setTrackInfo(deck: d, title: title, artist: artist, album: album, key: key, artwork: art)
+        }
+    }
+
+    // MARK: controller requests
+
+    func pollControllerEvents() {
+        guard let engine else { return }
+        let events = engine.takeControllerEvents()
+        guard !events.isEmpty else { return }
+        for e in events { handle(e) }
+    }
+
+    private func handle(_ e: ControllerEvent) {
+        switch e {
+        case .load(let d):
+            guard d < PerformModel.maxDecks else { return }
+            if d >= deckCount { deckCount = 4 }
+            guard let id = browserSelectionFirst() else {
+                refuse(d, PerfS.selectToLoad)
+                return
+            }
+            load(id, deck: d)
+        case .nextTrack(let d):
+            guard let hook = browserHook else { return }
+            let rows = hook.rows()
+            let cur = trackIDs[d].flatMap { rows.firstIndex(of: $0) }
+            let next = cur.map { $0 + 1 } ?? 0
+            guard next < rows.count else { refuse(d, PerfS.endOfList); return }
+            hook.select(rows[next])
+            load(rows[next], deck: d)
+        case .instantDouble(let d, let from):
+            adoptDouble(d, from: from)
+        case .browse(let delta):
+            guard let hook = browserHook else { return }
+            let rows = hook.rows()
+            guard !rows.isEmpty else { return }
+            let i = browserSelectionFirst().flatMap { rows.firstIndex(of: $0) } ?? (delta > 0 ? -1 : rows.count)
+            hook.select(rows[min(max(i + delta, 0), rows.count - 1)])
+        case .browsePress, .back:
+            break
+        }
+    }
+
+    private func browserSelectionFirst() -> String? {
+        guard let hook = browserHook else { return nil }
+        let sel = hook.selection()
+        guard !sel.isEmpty else { return nil }
+        return hook.rows().first { sel.contains($0) } ?? sel.first
+    }
+
+    // MARK: instant doubles
+
+    /// Copy deck `from` onto `d` at once (same track, position, tempo, cues, loop).
+    func instantDouble(_ d: Int, from: Int) {
+        guard let engine else { refuse(d, PerfS.audioOffHint); return }
+        do {
+            try engine.instantDouble(deck: d, from: from)
+            adoptDouble(d, from: from)
+        } catch {
+            refuse(d, plain(error))
+        }
+    }
+
+    /// The engine doubled `from` onto `d`: the deck now holds `from`'s track.
+    private func adoptDouble(_ d: Int, from: Int) {
+        guard d < PerformModel.maxDecks, from < PerformModel.maxDecks, let id = trackIDs[from] else { return }
+        if d >= deckCount { deckCount = 4 }
+        setDoubled(d, id: id)
+        toasts?.show(PerfS.doubled(from, d))
+    }
+
+    // MARK: deck features (XDJ-AZ buttons, also on screen)
+
+    func setSlip(_ d: Int, _ on: Bool) { sendJSON(#"{"type":"slip","deck":\#(d),"on":\#(on)}"#) }
+    func setQuantize(_ d: Int, _ on: Bool) { sendJSON(#"{"type":"quantize","deck":\#(d),"on":\#(on)}"#) }
+    func makeMaster(_ d: Int) { sendJSON(#"{"type":"master","deck":\#(d)}"#) }
+    func memoryCue(_ d: Int) { sendJSON(#"{"type":"memory_cue","deck":\#(d),"action":"set"}"#) }
+    func deleteMemoryCue(_ d: Int, at t: Double) {
+        sendJSON(#"{"type":"memory_cue","deck":\#(d),"action":"delete","seconds":\#(t)}"#)
+    }
+    func callCue(_ d: Int, _ direction: Int) { sendJSON(#"{"type":"call_cue","deck":\#(d),"direction":\#(direction)}"#) }
+
+    private func sendJSON(_ json: String) {
+        guard let engine else { refuse(nil, PerfS.audioOffHint); return }
+        do { try engine.send(json: json) } catch { toasts?.error(PerfS.commandRefused) }
+    }
+
+    /// 2 or 4 decks on screen. Going back to 2 is refused while deck C or D plays.
+    func setDeckCount(_ n: Int) {
+        if n == 2, (2..<PerformModel.maxDecks).contains(where: { decks[$0].playing }) {
+            refuse(nil, PerfS.cdPlaying)
+            return
+        }
+        deckCount = n == 4 ? 4 : 2
+    }
+}

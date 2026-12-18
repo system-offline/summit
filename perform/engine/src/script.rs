@@ -294,7 +294,7 @@ pub fn render(script: &Script) -> Result<Rendered, String> {
         let t0 = std::time::Instant::now();
         core.render_with_stems(
             &mut master[2 * at..2 * end],
-            Some([&mut da[2 * at..2 * end], &mut db[2 * at..2 * end]]),
+            Some(&mut [&mut da[2 * at..2 * end], &mut db[2 * at..2 * end]]),
         );
         cpu += t0.elapsed().as_secs_f64();
         h.collect_garbage();

@@ -23,7 +23,7 @@ struct ShellDragOutModifier: ViewModifier {
                     ghost?.close(); ghost = nil
                     guard let m = ShellWindows.shared, let w = m.main else { return }
                     let p = Self.screenPoint(g.location, in: w)
-                    if !w.frame.contains(p) { m.open(.screen(screen), at: p) }
+                    if !w.frame.contains(p) { let s = screen; DispatchQueue.main.async { m.open(.screen(s), at: p) } }   // after the gesture's update
                 })
     }
 

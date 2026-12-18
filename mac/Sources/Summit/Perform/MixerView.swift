@@ -6,18 +6,23 @@ import SwiftUI
 struct PerformMixerPanel: View {
     let model: PerformModel
     let compact: Bool
+    /// [decks] 0: channels A/B with the master section; 1: channels C/D (4-deck layout, under it).
+    var pair = 0
 
     var body: some View {
+        let (l, r) = (2 * pair, 2 * pair + 1)
         VStack(spacing: compact ? 4 : 8) {
             HStack(alignment: .top, spacing: compact ? 3 : 6) {
-                knobs(0)
-                fader(0)
-                meters
-                fader(1)
-                knobs(1)
+                knobs(l)
+                fader(l)
+                if pair == 0 { meters } else { Spacer().frame(width: 40) }
+                fader(r)
+                knobs(r)
             }
-            crossfader
-            outputRow
+            if pair == 0 {
+                crossfader
+                outputRow
+            }
         }
         .padding(.horizontal, compact ? 4 : Tokens.s2)
         .padding(.vertical, compact ? 4 : Tokens.s2)

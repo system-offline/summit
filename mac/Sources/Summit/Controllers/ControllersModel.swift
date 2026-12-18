@@ -1,0 +1,370 @@
+import AppKit
+import Foundation
+import Observation
+import PerformEngine
+import SummitKit
+import SummitUI
+
+/// Controllers screen state: detected MIDI controllers, the active mapping, the live monitor, MIDI learn with undo,
+/// saved/imported maps (JSON files in ~/summit/data/controllers), the rekordbox importer, and the Pro DJ Link
+/// listener. Talks to the engine only through `pe_controller_call` (PerformEngine/Controllers.swift).
+@MainActor @Observable
+final class CtlModel {
+    static let shared = CtlModel()
+
+    private(set) var actions: [ControllerAction] = []
+    private(set) var state: ControllerEngineState?
+    private(set) var map: ControllerMapDoc?
+    private(set) var monitor: [ControllerMonitorEntry] = []
+    private(set) var saved: [ControllerMapDoc] = []
+    private(set) var builtin: [ControllerMapDoc] = []
+    private(set) var rekordboxFiles: [RekordboxCSVFile] = []
+    private(set) var rekordboxError: String?
+    var importReport: RekordboxImport?
+    private(set) var undoStack: [[ControllerBinding]] = []
+    private(set) var message: String?
+    private(set) var error: String?
+    private(set) var link: ProLinkState?
+    private(set) var linkMatch: [Int: ProLinkMatchResult] = [:]
+
+    @ObservationIgnored private var lastSeq: UInt64 = 0
+    @ObservationIgnored private var lastRevision: UInt64?
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var visible = 0
+
+    var engine: Engine? { PerformModel.shared.engine }
+    var audioOn: Bool { PerformModel.shared.audioOn }
+    var learning: ControllerLearnTarget? { state?.learn.armed }
+
+    /// `SUMMIT_CONTROLLERS_DIR` (tests) or ~/summit/data/controllers.
+    static var dir: URL {
+        if let d = ProcessInfo.processInfo.environment["SUMMIT_CONTROLLERS_DIR"] { return URL(fileURLWithPath: d) }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("summit/data/controllers")
+    }
+
+    // MARK: lifecycle
+
+    func appear() {
+        visible += 1
+        if actions.isEmpty {
+            actions = (try? ControllerAPI.call(nil, "actions", as: [ControllerAction].self)) ?? []
+            builtin = (try? ControllerAPI.call(nil, "builtin", as: [ControllerMapDoc].self)) ?? []
+        }
+        loadSaved()
+        loadRekordboxList()
+        demoIfRequested()
+        poll()
+        if timer == nil {
+            timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+                MainActor.assumeIsolated { CtlModel.shared.poll() }
+            }
+        }
+    }
+
+    /// Snapshots only (`SUMMIT_CONTROLLERS_DEMO=midi|link` with `--snapshot controllers`): a null engine with a few
+    /// controller messages fed in, or the simulated Pro DJ Link rig, so the screen can be checked without hardware.
+    func demoIfRequested() {
+        guard PerformModel.isSnapshot, let demo = ProcessInfo.processInfo.environment["SUMMIT_CONTROLLERS_DEMO"] else { return }
+        if demo == "link" {
+            UserDefaults.standard.set(1, forKey: "controllers.tab")
+            startLink(simulate: true)
+            return
+        }
+        UserDefaults.standard.set(0, forKey: "controllers.tab")
+        PerformModel.shared.startAudio()
+        guard let e = engine else { return }
+        // Hot cue pad, a jog turn, the B volume fader, shift + cue (DJControl MIX map).
+        e.midiIn([0x96, 0x00, 0x7F, 0xB1, 0x0A, 0x01, 0xB2, 0x00, 0x50, 0x90, 0x03, 0x7F, 0x94, 0x06, 0x7F, 0x90, 0x03, 0x00, 0x91, 0x07, 0x7F])
+        if let a = actions.first(where: { $0.id == "deck.loop" }) { learn(a, deck: 1, params: .object(["beats": .number(4)])) }
+    }
+
+    func disappear() {
+        visible -= 1
+        guard visible <= 0 else { return }
+        visible = 0
+        if learning != nil { cancelLearn() }
+        timer?.invalidate()
+        timer = nil
+    }
+
+    /// Hook from PerformModel.startAudio: put the user's saved map on the auto-connected controller.
+    func engineStarted(_ e: Engine) {
+        loadSaved()
+        guard let st = try? ControllerAPI.call(e, "state", as: ControllerEngineState.self) else { return }
+        if let user = saved.first(where: { $0.id == "user-" + st.map.id || ($0.ports ?? []) == st.map.ports }) {
+            _ = try? ControllerAPI.call(e, "map.set", key: "map", value: user, as: Bool.self)
+        }
+    }
+
+    func poll() {
+        if let e = engine {
+            do {
+                let st = try ControllerAPI.call(e, "state", as: ControllerEngineState.self)
+                if st != state { state = st }
+                if st.revision != lastRevision || map?.id != st.map.id {
+                    let changed = lastRevision != nil && st.revision != lastRevision
+                    lastRevision = st.revision
+                    map = try? ControllerAPI.call(e, "map.get", as: ControllerMapDoc.self)
+                    if changed { autosave() }
+                }
+                let new = try ControllerAPI.call(e, "monitor", ["since": lastSeq], as: [ControllerMonitorEntry].self)
+                if let last = new.last {
+                    lastSeq = last.seq
+                    monitor.append(contentsOf: new)
+                    if monitor.count > 60 { monitor.removeFirst(monitor.count - 60) }
+                }
+            } catch {
+                self.error = error.localizedDescription
+            }
+        } else if state != nil {
+            state = nil; map = nil; lastRevision = nil
+        }
+        if link?.running == true || link == nil {
+            let l = try? ControllerAPI.call(nil, "prodjlink.state", as: ProLinkState.self)
+            if l != link { link = l }
+        }
+    }
+
+    // MARK: devices
+
+    /// Connect to a port with the best map for it: the user's saved map, a built-in, rekordbox's CSV, or a new empty
+    /// map to learn into.
+    func connect(_ port: String) {
+        guard let e = engine else { return }
+        let m = bestMap(for: port)
+        do {
+            _ = try ControllerAPI.call(e, "connect", ["port": port, "map": try mapObject(m)], as: Bool.self)
+            message = CtlS.connectedWith(port, m.name)
+            error = nil
+        } catch { self.error = error.localizedDescription }
+        poll()
+    }
+
+    func bestMap(for port: String) -> ControllerMapDoc {
+        if let m = saved.first(where: { $0.matches(port: port) }) { return m }
+        if let m = builtin.first(where: { $0.matches(port: port) }) { return m }
+        let key = port.lowercased()
+        if let f = rekordboxFiles.first(where: { key.contains($0.name.lowercased()) || $0.name.lowercased().contains(key) }),
+           let r = try? ControllerAPI.call(nil, "rekordbox.import", ["path": f.path], as: RekordboxImport.self) {
+            var m = r.map
+            m.ports = [port]
+            return m
+        }
+        return ControllerMapDoc(id: "user-" + ctlSlug(port), name: port, ports: [port])
+    }
+
+    /// The XDJ-AZ has its own integration (HID session, screens): Summit's XDJ-AZ support handles it.
+    static func isXdjAz(_ port: String) -> Bool { port.uppercased().contains("XDJ-AZ") }
+
+    // MARK: maps
+
+    func use(_ m: ControllerMapDoc) {
+        guard let e = engine else { error = CtlS.needsAudio; return }
+        do {
+            _ = try ControllerAPI.call(e, "map.set", key: "map", value: m, as: Bool.self)
+            undoStack = []
+            message = CtlS.using(m.name)
+        } catch { self.error = error.localizedDescription }
+        poll()
+    }
+
+    /// Edited maps are saved on every change. A built-in becomes the user's copy on the first edit.
+    private func autosave() {
+        guard var m = map else { return }
+        if m.source == "builtin" {
+            m.source = "user"
+            m.id = "user-" + m.id
+            m.name = CtlS.myCopy(m.name)
+            if let e = engine { _ = try? ControllerAPI.call(e, "map.set", key: "map", value: m, as: Bool.self) }
+            map = m
+        }
+        save(m)
+    }
+
+    func save(_ m: ControllerMapDoc) {
+        do {
+            try FileManager.default.createDirectory(at: Self.dir, withIntermediateDirectories: true)
+            try ControllerAPI.encodeMap(m).write(to: Self.dir.appendingPathComponent(ctlSlug(m.id) + ".json"), options: .atomic)
+            loadSaved()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func loadSaved() {
+        let urls = (try? FileManager.default.contentsOfDirectory(at: Self.dir, includingPropertiesForKeys: nil)) ?? []
+        saved = urls.filter { $0.pathExtension == "json" }
+            .compactMap { try? ControllerAPI.decodeMap(Data(contentsOf: $0)) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    func deleteSaved(_ m: ControllerMapDoc) {
+        try? FileManager.default.removeItem(at: Self.dir.appendingPathComponent(ctlSlug(m.id) + ".json"))
+        loadSaved()
+    }
+
+    func exportMap() {
+        guard let m = map else { return }
+        let p = NSSavePanel()
+        p.nameFieldStringValue = ctlSlug(m.name) + ".summit-controller.json"
+        p.allowedContentTypes = [.json]
+        guard p.runModal() == .OK, let url = p.url else { return }
+        do { try ControllerAPI.encodeMap(m).write(to: url, options: .atomic); message = CtlS.exported(url.lastPathComponent) }
+        catch { self.error = error.localizedDescription }
+    }
+
+    func importFile() {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.json]
+        guard p.runModal() == .OK, let url = p.url else { return }
+        importFile(url)
+    }
+
+    /// A dropped or chosen .json map: validated by the engine, saved, used.
+    func importFile(_ url: URL) {
+        do {
+            let m = try ControllerAPI.decodeMap(Data(contentsOf: url))
+            _ = try ControllerAPI.call(nil, "map.validate", key: "map", value: m, as: Bool.self)
+            save(m)
+            if engine != nil { use(m) }
+            message = CtlS.imported(m.name)
+        } catch { self.error = CtlS.importFailed(error.localizedDescription) }
+    }
+
+    // MARK: rekordbox
+
+    func loadRekordboxList() {
+        do { rekordboxFiles = try ControllerAPI.call(nil, "rekordbox.list", as: [RekordboxCSVFile].self); rekordboxError = nil }
+        catch { rekordboxFiles = []; rekordboxError = error.localizedDescription }
+    }
+
+    func importRekordbox(_ f: RekordboxCSVFile) {
+        do { importReport = try ControllerAPI.call(nil, "rekordbox.import", ["path": f.path], as: RekordboxImport.self) }
+        catch { self.error = error.localizedDescription }
+    }
+
+    func adoptImport() {
+        guard let r = importReport else { return }
+        save(r.map)
+        if engine != nil { use(r.map) }
+        importReport = nil
+    }
+
+    // MARK: learn, edit, undo
+
+    func learn(_ a: ControllerAction, deck: Int?, params: ControllerJSON? = nil) {
+        guard let e = engine else { error = CtlS.needsAudio; return }
+        if let m = map { pushUndo(m.inputs) }
+        let t = ControllerLearnTarget(action: a.id, deck: a.deck ? deck : nil, params: params)
+        do {
+            let data = try ControllerAPI.encoder.encode(t)
+            _ = try ControllerAPI.callJSON(e, "learn.arm", String(decoding: data, as: UTF8.self))
+            error = nil
+        } catch { self.error = error.localizedDescription; _ = undoStack.popLast() }
+        poll()
+    }
+
+    func cancelLearn() {
+        if let e = engine { _ = try? ControllerAPI.call(e, "learn.cancel", as: Bool.self) }
+        _ = undoStack.popLast()
+        poll()
+    }
+
+    func remove(_ b: ControllerBinding) {
+        guard let m = map else { return }
+        setInputs(m.inputs.filter { $0 != b }, undoable: true)
+    }
+
+    func undo() {
+        guard let prev = undoStack.popLast() else { return }
+        setInputs(prev, undoable: false)
+    }
+
+    private func pushUndo(_ inputs: [ControllerBinding]) {
+        undoStack.append(inputs)
+        if undoStack.count > 50 { undoStack.removeFirst() }
+    }
+
+    private func setInputs(_ inputs: [ControllerBinding], undoable: Bool) {
+        guard let e = engine, let m = map else { return }
+        if undoable { pushUndo(m.inputs) }
+        do { _ = try ControllerAPI.call(e, "map.set_inputs", key: "inputs", value: inputs, as: Bool.self) }
+        catch { self.error = error.localizedDescription }
+        poll()
+    }
+
+    /// Bindings for an action (and deck / params), for the function table.
+    func bindings(_ action: String, deck: Int?, params: ControllerJSON? = nil) -> [ControllerBinding] {
+        guard let m = map else { return [] }
+        let route = m.routing ?? []
+        return m.inputs.filter { b in
+            guard b.action == action else { return false }
+            if let deck {
+                let sd = b.deck.map { $0 < route.count ? (route[$0] ?? -1) : $0 }
+                if sd != deck { return false }
+            }
+            if let params, b.params != params { return false }
+            return true
+        }
+    }
+
+    // MARK: Pro DJ Link
+
+    func startLink(simulate: Bool) {
+        do {
+            _ = try ControllerAPI.call(nil, "prodjlink.start", ["simulate": simulate], as: ProLinkState.self)
+            error = nil
+        } catch { self.error = error.localizedDescription }
+        link = nil
+        poll()
+    }
+
+    func stopLink() {
+        _ = try? ControllerAPI.call(nil, "prodjlink.stop", as: Bool.self)
+        link = nil
+        linkMatch = [:]
+        poll()
+    }
+
+    func assign(deck: Int, player: Int?) {
+        var p: [String: Any] = ["deck": deck]
+        if let player { p["player"] = player }
+        _ = try? ControllerAPI.call(nil, "prodjlink.assign", p, as: Bool.self)
+        poll()
+    }
+
+    /// Match a player's track to the library (length + tempo), and use it for the deck if it's confident.
+    func match(player: ProLinkPlayer, library: [Track]) {
+        let cands: [[String: Any]] = library.map { t in
+            ["id": t.id, "title": t.title, "artist": t.artist, "duration": Double(t.dur), "bpm": Double(t.bpm ?? 0)]
+        }
+        do {
+            let r = try ControllerAPI.call(nil, "prodjlink.match", ["player": player.number, "candidates": cands],
+                                           as: ProLinkMatchReply.self)
+            linkMatch[player.number] = r.result
+            if r.result.confident, let best = r.result.best, let deck = player.summitDeck {
+                setMatch(deck: deck, trackID: best.id, bpm: library.first { $0.id == best.id }?.bpm.map(Double.init))
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func setMatch(deck: Int, trackID: String?, bpm: Double?) {
+        var p: [String: Any] = ["deck": deck]
+        if let trackID { p["track_id"] = trackID }
+        if let bpm { p["bpm"] = bpm }
+        _ = try? ControllerAPI.call(nil, "prodjlink.set_match", p, as: Bool.self)
+        poll()
+    }
+
+    func clearMessage() { message = nil; error = nil }
+
+    private func mapObject(_ m: ControllerMapDoc) throws -> Any {
+        try JSONSerialization.jsonObject(with: ControllerAPI.encodeMap(m))
+    }
+}
+
+func ctlSlug(_ s: String) -> String {
+    var o = ""
+    for c in s.lowercased() {
+        if c.isLetter || c.isNumber { o.append(c) } else if !o.hasSuffix("-") { o.append("-") }
+    }
+    return o.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+}

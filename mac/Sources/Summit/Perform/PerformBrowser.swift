@@ -191,6 +191,7 @@ struct PerformBrowserPane: View {
             Hairline()
             footer(rows.count, editable: editable, canReorder: canReorder)
         }
+        .onAppear(perform: installHook)   // [xdjaz]
     }
 
     // MARK: header
@@ -247,6 +248,17 @@ struct PerformBrowserPane: View {
         .frame(height: 26)
     }
 
+    /// [xdjaz] Lets the controller's LOAD / TRACK SEARCH / browse use this list.
+    private func installHook() {
+        model.browserHook = PerformBrowserHook(
+            rows: { [state, library, playlists, model] in
+                let m = model.matchReference.map { PerformMatchRef(bpm: $0.bpm.map { ($0 * 2).rounded() / 2 }, key: $0.key) }
+                return state.rows(library, playlists, genres: model.genres, match: m).map(\.id)
+            },
+            selection: { [state] in state.selection },
+            select: { [state] id in state.selection = [id] })
+    }
+
     private func orderedSelection() -> [String] {
         let rows = state.rows(library, playlists, genres: model.genres, match: match)
         return rows.map(\.id).filter { state.selection.contains($0) }
@@ -277,6 +289,9 @@ struct PerformBrowserPane: View {
             extra.append(.action(PerfS.loadOn(0), symbol: "a.square") { model.load(first, deck: 0) })
             extra.append(.action(PerfS.loadOn(1), symbol: "b.square") { model.load(first, deck: 1) })
             extra.append(.action(PerfS.newFromSelection(ids.count), symbol: "plus.rectangle.on.rectangle") { newPlaylist(ids) })
+            extra.append(.action(ids.count == 1 ? StemS.menuPrepare : StemS.menuPrepareMany(ids.count), symbol: "waveform.path") {
+                PerformStemsModel.shared.prepare(ids: ids)   // Stems (PerformStems.swift)
+            })
         }
         if let p = editable {
             extra.append(.action(PerfS.removeFrom(p.name), symbol: "minus.circle", key: "⌫") {

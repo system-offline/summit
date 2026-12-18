@@ -237,6 +237,35 @@ enum PerfS {
     static var delete: String { t("delete", "Delete", "削除") }
 
     // MARK: controller panel
+    // [xdjaz] XDJ-AZ, 4 decks, slip / memory cues / instant doubles
+    static var selectToLoad: String { t("selectToLoad", "Select a track in the list, then press LOAD", "リストで曲を選んでからLOADを押してください") }
+    static var endOfList: String { t("endOfList", "No next track: this is the end of the list", "次の曲がありません（リストの最後です）") }
+    static func doubled(_ from: Int, _ to: Int) -> String {
+        t("doubled", "Deck {to} now plays deck {from}'s track, in step", "デッキ{to}がデッキ{from}の曲を同じ位置で再生中", ["from": deck(from), "to": deck(to)])
+    }
+    static var cdPlaying: String { t("cdPlaying", "Deck C or D is playing: stop it before going back to 2 decks", "デッキCかDが再生中です。2デッキに戻す前に停止してください") }
+    static var decksHelp: String { t("decksHelp", "Show 2 or 4 decks. Decks C and D sit under A and B; on the mixer C is on the crossfader's A side and D on B.", "2デッキ／4デッキ表示。CとDはAとBの下に並び、ミキサーではCはクロスフェーダーのA側、DはB側です。") }
+    static var slipTitle: String { t("slipTitle", "SLIP", "スリップ") }
+    static var slipHelp: String { t("slipHelp", "Slip: scratch, loop, reverse or pause, and when you let go the track carries on where it would have been", "スリップ：スクラッチ・ループ・リバース・一時停止の後、本来の位置から再生を続けます") }
+    static var quantizeTitle: String { t("quantizeTitle", "Q", "Q") }
+    static var quantizeHelp: String { t("quantizeHelp", "Quantize: hot cues, memory cues and loop points snap to the nearest beat", "クオンタイズ：ホットキュー・メモリーキュー・ループ位置を最寄りの拍に合わせます") }
+    static var masterTitle: String { t("masterTitle", "MASTER", "マスター") }
+    static var masterDeckHelp: String { t("masterDeckHelp", "Tempo master: synced decks follow this deck's tempo. Without one, the playing deck leads.", "テンポマスター：シンクしたデッキはこのデッキのテンポに合わせます。指定がなければ再生中のデッキが基準になります。") }
+    static var memoryTitle: String { t("memoryTitle", "MEM", "メモリー") }
+    static var memoryHelp: String { t("memoryHelp", "Memory cue: store the cue point (or here, while playing). ◀ ▶ call the previous / next one and stop there. Right-click a memory cue to delete it.", "メモリーキュー：キューポイント（再生中は現在位置）を保存。◀ ▶ で前後のメモリーキューを呼び出して停止します。右クリックで削除。") }
+    static func memoryCount(_ n: Int) -> String { t("memoryCount", "{n} saved", "{n}件", ["n": n]) }
+    static func deleteMemory(_ at: String) -> String { t("deleteMemory", "Delete memory cue at {at}", "{at} のメモリーキューを削除", ["at": at]) }
+    static func doubleFrom(_ from: Int) -> String { t("doubleFrom", "Instant double from deck {d}", "デッキ{d}からインスタントダブル", ["d": deck(from)]) }
+    static var azTitle: String { t("azTitle", "XDJ-AZ", "XDJ-AZ") }
+    static var azSearching: String { t("azSearching", "Not found. On the unit: SOURCE › SOFTWARE CONTROL, USB-C to this Mac.", "見つかりません。本体で SOURCE › SOFTWARE CONTROL を選び、USB-Cでこの Mac に接続してください。") }
+    static var azLive: String { t("azLive", "Connected: screens, lights and audio are Summit's", "接続中：画面・ライト・音声は Summit が担当") }
+    static var azNotLive: String { t("azNotLive", "Found, waiting for the unit to answer (SOFTWARE CONTROL)", "検出、本体の応答待ち（SOFTWARE CONTROL）") }
+    static func azAudio(_ on: Bool) -> String { on ? t("azAudioOn", "Audio: each deck on its own AZ channel (external mixer)", "音声：各デッキをAZの各チャンネルへ（外部ミキサー）") : t("azAudioOff", "Audio: this Mac's output", "音声：この Mac の出力") }
+    static func azTiming(_ hz: Double, _ jitter: Double) -> String { t("azTiming", "Screen updates {hz}/s · jitter {j} ms", "画面更新 {hz}/秒・ゆらぎ {j} ms", ["hz": Int(hz.rounded()), "j": String(format: "%.1f", jitter)]) }
+    static var azCheckHelp: String { t("azCheckHelp", "Controller check: press any control on the unit and see what it did here", "コントローラーチェック：本体のコントロールを押すと、ここに動作が表示されます") }
+    static var azRelease: String { t("azRelease", "Release", "解放") }
+    static var azUse: String { t("azUse", "Use XDJ-AZ", "XDJ-AZを使う") }
+
     static var controllerTitle: String { t("controllerTitle", "CONTROLLER", "コントローラー") }
     static var hidePanel: String { t("hidePanel", "Hide the controller panel", "コントローラーパネルを隠す") }
     static var audioIsOff: String { t("audioIsOff", "Audio is off", "オーディオ停止中") }

@@ -23,6 +23,8 @@ pub const MONITOR_LEN: usize = 200;
 /// Engine jog ticks per revolution (deck.rs: 248 ticks = 1.8 s).
 const ENGINE_TICKS_PER_REV: f64 = 248.0;
 const PITCH_RANGES: [f64; 3] = [8.0, 16.0, 50.0];
+/// Most Summit decks a map can address (the engine's snapshot may have fewer).
+pub const MAX_DECKS: usize = 4;
 
 #[derive(Default, Clone, Copy, Debug)]
 struct Takeover {
@@ -91,7 +93,7 @@ pub struct Runner {
     lsb_index: HashMap<u16, usize>,
     pub shift: bool,
     pub vinyl: bool,
-    touch: [bool; 2],
+    touch: [bool; MAX_DECKS],
     /// 14-bit pairs per (action, Summit deck): MSB and LSB may arrive on different bindings' channels.
     fourteen: HashMap<String, Fourteen>,
     takeover: HashMap<String, Takeover>,
@@ -134,7 +136,7 @@ impl Runner {
             index: HashMap::new(),
             lsb_index: HashMap::new(),
             shift: false,
-            touch: [false; 2],
+            touch: [false; MAX_DECKS],
             fourteen: HashMap::new(),
             takeover: HashMap::new(),
             running_status: None,
@@ -200,7 +202,7 @@ impl Runner {
         self.partial.clear();
         self.leds_sent.clear();
         self.shift = false;
-        self.touch = [false; 2];
+        self.touch = [false; MAX_DECKS];
     }
 
     /// Something other than the controller changed a value the controller also owns: the control
@@ -550,8 +552,8 @@ impl Runner {
         let Some(info) = action_info(action) else { return (None, Some(format!("unknown action {action}"))) };
         let deck = match b.deck {
             Some(cd) => match self.map.route(cd) {
-                Some(sd) if sd < 2 => Some(sd),
-                _ => return (None, Some(format!("controller deck {} is not routed to a Summit deck", cd + 1))),
+                Some(sd) if (sd as usize) < snap.decks.len().min(MAX_DECKS) => Some(sd),
+                _ => return (None, Some(format!("controller deck {} is not routed to a Summit deck (routing, or the engine has {} decks)", cd + 1, snap.decks.len()))),
             },
             None => None,
         };
@@ -777,7 +779,7 @@ impl Runner {
             let Ok(k) = key_of(&l.midi) else { continue };
             let deck = match l.deck {
                 Some(cd) => match self.map.route(cd) {
-                    Some(sd) if sd < 2 => Some(sd as usize),
+                    Some(sd) if (sd as usize) < snap.decks.len().min(MAX_DECKS) => Some(sd as usize),
                     _ => continue,
                 },
                 None => None,
