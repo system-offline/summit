@@ -62,7 +62,9 @@ The decoder (`SVREDL.decode`) reads `EDL.md` version 1 and nothing else. Evaluat
 - Not drawn by the renderer: `overlays` (the Producer's), `rig.foreground`, `rig.fixture`.
 
 Notes for the Director, from looking at frames:
-- `beam_ride` and other cameras that sit inside a wash light's cone see mostly even fog (MAIN's wedges are wide washes); framing the cone from just outside it, across its edge, shows the haze texture far better.
+- `beam_ride` from 35 cm outside a wash cone's edge shows the cone end-on as one soft oval with the truss across it; MAIN's wedges are too wide for this shot to read as a beam. Looking along the row of cones would.
+- `low_beam` (18 mm f/2.8, focus 4.6 m) is already at its hyperfocal distance: the softness of the cones there is the cone's own edge seen large, not depth of field (the frame is the same with depth of field off).
+- `look.exposure` is applied per shot (blended across a dissolve). At +1 stop the room stays black; +2 turns the haze milky. A cap of about +1.2 is safe.
 - Within about 6 m of an emitter the renderer stops the emitter itself down (to 3.5 % at half a metre) so macro shots show the LED lattice instead of a clipped white face; the beam in the haze is not dimmed.
 
 ## 5. Picture
@@ -84,6 +86,8 @@ Per sub-frame: planar floor reflection (scene and haze from the mirrored camera,
 - `Summit --video-check` measures flashes per second (WCAG 2.3.1 general flash) in rendered frames for both modes.
 
 ## 7. Measured (M4 Pro, 24 GB, 2026-12-18, debug build, other teams' jobs running)
+
+Release against debug, back to back, 240 frames 1080p120 on a heavily loaded machine (load average 25, other GPU work running): 3.4 against 3.2 frames/s. The renderer is GPU-bound; the build configuration hardly matters.
 
 Latest run (empty room, EDL revision 2, Fine Day Anthem showcase, programme 62–82 s, 1080p120 x420 10-bit, 6 sub-frames, debug build on a loaded machine): 2,400 frames at 6.8 frames/s, process peak 429 MB, GPU 125 MB, 40.2 MB file. The figures below are from the first film (crowd still drawn, quieter machine).
 
