@@ -59,7 +59,7 @@ pub struct CoarseFixInfo {
 }
 
 /// The 30-180 Hz envelope, decimated to about 4 kHz and smoothed over 20 ms; and its rate.
-fn env_lo(x: &[f32], sr: u32) -> (Vec<f64>, f64) {
+pub(super) fn env_lo(x: &[f32], sr: u32) -> (Vec<f64>, f64) {
     let dec = ((sr / 4000) as usize).max(1);
     let lo: Vec<f64> = sosfiltfilt(&butter_sos(2, Band::Pass(30.0, 180.0), sr as f64), x).iter().step_by(dec).map(|v| v.abs()).collect();
     let srl = sr as f64 / dec as f64;
@@ -84,7 +84,7 @@ fn env_lo(x: &[f32], sr: u32) -> (Vec<f64>, f64) {
 }
 
 /// Low-band attack strength at each time: envelope rise from 40 ms before to 60 ms after.
-fn rise(env: &[f64], srl: f64, times: &[f64]) -> Vec<f64> {
+pub(super) fn rise(env: &[f64], srl: f64, times: &[f64]) -> Vec<f64> {
     let ne = env.len() as i64;
     times
         .iter()
@@ -166,7 +166,7 @@ fn ratio_class(r: f64) -> Option<f64> {
 }
 
 /// The same chain half a beat later (midpoints, plus one extrapolated at the end).
-fn shift_half(b: &[f64]) -> Vec<f64> {
+pub(super) fn shift_half(b: &[f64]) -> Vec<f64> {
     let n = b.len();
     let mut out: Vec<f64> = b.windows(2).map(|p| 0.5 * (p[0] + p[1])).collect();
     out.push(b[n - 1] + 0.5 * (b[n - 1] - b[n - 2]));

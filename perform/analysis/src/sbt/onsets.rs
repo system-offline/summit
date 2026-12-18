@@ -2,9 +2,10 @@
 
 use super::dsp::find_peaks;
 use super::np;
+use super::Params;
 
 /// Transient candidates from the attack-band envelope: sample indices and strengths.
-pub fn find_candidates(envh: &[f32], sr: f64) -> (Vec<i64>, Vec<f64>) {
+pub fn find_candidates(envh: &[f32], sr: f64, prm: &Params) -> (Vec<i64>, Vec<f64>) {
     let ms = sr / 1000.0;
     let n = envh.len();
     let step = (np::rint(0.25 * ms) as i64).max(1);
@@ -36,12 +37,18 @@ pub fn find_candidates(envh: &[f32], sr: f64) -> (Vec<i64>, Vec<f64>) {
     }
     let (pk, heights) = find_peaks(&nov, (1.8f64).ln(), (30.0 * ms / step as f64) as usize);
     let p99 = np::percentile(&after, 99.0);
-    let strength = pk
-        .iter()
-        .zip(&heights)
-        .map(|(&p, &h)| h * (after[p] / (p99 + 1e-12)).sqrt().clamp(0.0, 1.0))
-        .collect();
-    (pk.iter().map(|&p| p as i64 * step).collect(), strength)
+    // A rise this far below the track's loud attacks, and no more than a few times the band's
+    // typical level, is not a hit: it is the ripple of sustained tones leaking into the attack
+    // band (their beating makes "onsets" at every phase).
+    let floor = (prm.cand_floor * p99).min(prm.cand_floor_med * np::median(&after));
+    let (mut cands, mut strength) = (Vec::new(), Vec::new());
+    for (&p, &h) in pk.iter().zip(&heights) {
+        if after[p] >= floor {
+            cands.push(p as i64 * step);
+            strength.push(h * (after[p] / (p99 + 1e-12)).sqrt().clamp(0.0, 1.0));
+        }
+    }
+    (cands, strength)
 }
 
 /// `cfd_onset` on a float64 envelope: baseline = median over 8..2 ms before the hit, peak = max in

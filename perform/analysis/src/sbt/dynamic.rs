@@ -408,7 +408,7 @@ fn tukey(r: f64, c: f64) -> f64 {
 
 /// The best single-tempo grid: the longest machine-tight segment's lattice when there is one,
 /// else a robust line through the confident beats. Returns (bpm, anchor time of a beat, beats).
-pub fn static_grid(beats: &[f64], conf: &[f64], src: &[i64], segs: &[Seg], dur: f64) -> (f64, f64, Vec<f64>) {
+pub fn static_grid(beats: &[f64], conf: &[f64], src: &[i64], segs: &[Seg], dur: f64, prm: &Params) -> (f64, f64, Vec<f64>) {
     let nb = beats.len();
     let mut best: Option<(usize, f64, f64)> = None;
     for (j, s) in segs.iter().enumerate() {
@@ -457,9 +457,9 @@ pub fn static_grid(beats: &[f64], conf: &[f64], src: &[i64], segs: &[Seg], dur: 
     if !(p > 0.0) || !a.is_finite() {
         return (f64::NAN, f64::NAN, vec![]);
     }
-    let k0 = ((0.0 - a) / p - 1e-9).ceil() as i64;
+    let k0 = ((-prm.start_slack - a) / p - 1e-9).ceil() as i64;
     let k1 = ((dur - a) / p).floor() as i64;
-    let sb: Vec<f64> = (k0..=k1).map(|k| a + k as f64 * p).collect();
+    let sb: Vec<f64> = (k0..=k1).map(|k| (a + k as f64 * p).max(0.0)).collect();
     (60.0 / p, sb.first().cloned().unwrap_or(a), sb)
 }
 

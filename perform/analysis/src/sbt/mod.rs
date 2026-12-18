@@ -86,6 +86,19 @@ pub struct Params {
     pub loose: bool,
     /// Causal attack-band filters (no pre-ringing before the hit).
     pub causal: bool,
+    /// Candidates below this share (-30 dB) of the 99th-percentile attack level and below
+    /// `cand_floor_med` times the median level are dropped (the ripple of sustained tones).
+    pub cand_floor: f64,
+    pub cand_floor_med: f64,
+    /// A template with at least `metr_min_n` matches whose beat positions concentrate less than
+    /// this at every subdivision is a texture, not a drum.
+    pub metr_r: f64,
+    pub metr_min_n: usize,
+    /// Low-band attacks this many times stronger on the half-beats than on the beats (in 90 % of
+    /// the 32-beat windows): the beats move onto them.
+    pub kick_phase_ratio: f64,
+    /// Seconds: a lattice beat this little before 0 is kept, at 0.
+    pub start_slack: f64,
     /// Dynamic grid: coarse beats this regular across a hitless gap shape the bridge.
     pub bridge_reg_tol: f64,
     /// Halving: a run of coarse beats leaves the track's parity when its four-band contrast for
@@ -127,6 +140,12 @@ impl Default for Params {
             lam_dyn: 30.0,
             loose: false,
             causal: true,
+            cand_floor: 0.0316,
+            cand_floor_med: 4.0,
+            metr_r: 0.2,
+            metr_min_n: 64,
+            kick_phase_ratio: 4.0,
+            start_slack: 1e-3,
             bridge_reg_tol: 0.12,
             halve_run_contrast: 0.6,
             fuse_downbeats: None,
@@ -201,6 +220,11 @@ pub struct SbtResult {
     pub coarse_beats: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coarse_octave: Option<f64>,
+    /// The coarse beats were moved half a beat onto the kick ([`kick_phase`]).
+    pub kick_phase_shift: bool,
+    /// Templates dropped as textures ([`metrical_templates`]).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub texture_templates: usize,
     /// "machine_tight" | "live_drifting" | "unsure"
     pub klass: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -254,6 +278,67 @@ fn lap(t: &mut Instant) -> f64 {
 
 fn to_f32(v: Vec<f64>) -> Vec<f32> {
     v.into_iter().map(|x| x as f32).collect()
+}
+
+fn is_zero(v: &usize) -> bool {
+    *v == 0
+}
+
+/// The subdivisions of the beat a template's matches may concentrate at.
+const METR_H: [f64; 6] = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0];
+
+/// A drum template's matches sit on the metrical grid: at some subdivision of the coarse beat,
+/// their positions concentrate. A template whose matches are spread evenly over the beat is not
+/// a drum - it is a texture (the beating of a sustained chord that leaks into the attack band
+/// makes "onsets" at every phase, and they all look alike). Such templates are dropped.
+fn metrical_templates(s: &Segs, tmpls: Vec<Template>, pos: &[f64], rho_min: f64, prm: &Params, dropped: &mut usize) -> Vec<Template> {
+    let mut keep = Vec::with_capacity(tmpls.len());
+    for tp in tmpls {
+        let m = s.ncc(&tp.tmpl, None);
+        let ph: Vec<f64> = (0..s.rows()).filter(|&i| m.rho[i] >= rho_min).map(|i| pos[i]).collect();
+        let n = ph.len();
+        let mut r = 1.0f64;
+        if n > 0 {
+            r = f64::NEG_INFINITY;
+            for h in METR_H {
+                let c: Vec<f64> = ph.iter().map(|&p| (2.0 * std::f64::consts::PI * h * p).cos()).collect();
+                let q: Vec<f64> = ph.iter().map(|&p| (2.0 * std::f64::consts::PI * h * p).sin()).collect();
+                r = r.max(np::sum(&c).hypot(np::sum(&q)) / n as f64);
+            }
+        }
+        if n >= prm.metr_min_n && r < prm.metr_r {
+            *dropped += 1;
+            continue;
+        }
+        keep.push(tp);
+    }
+    keep
+}
+
+/// The coarse tracker on the off-beat of a four-on-the-floor kick (it followed the off-beat hat):
+/// when the low band's attacks sit on the half-beats, overwhelmingly and along the whole track,
+/// the beats move half a beat onto them. Deliberately far from the ambiguous cases - a syncopated
+/// bass or a kick on the "and" gives ratios of 1 to 3 - so those are left alone. Returns the
+/// beats and whether they were moved.
+pub fn kick_phase(x: &[f32], sample_rate: u32, cb: Vec<f64>, prm: &Params) -> (Vec<f64>, bool) {
+    let (env, srl) = coarse_fix::env_lo(x, sample_rate);
+    let half = coarse_fix::shift_half(&cb);
+    let (on, off) = (coarse_fix::rise(&env, srl, &cb), coarse_fix::rise(&env, srl, &half));
+    const W: usize = 32;
+    let (mut n_w, mut wins) = (0usize, 0usize);
+    let mut a_ = 0;
+    while a_ + W / 2 < cb.len() {
+        let z_ = (a_ + W).min(cb.len());
+        n_w += 1;
+        if np::sum(&off[a_..z_]) > prm.kick_phase_ratio * np::sum(&on[a_..z_]) {
+            wins += 1;
+        }
+        a_ += W;
+    }
+    if n_w >= 2 && wins as f64 >= 0.9 * n_w as f64 && np::sum(&off) > prm.kick_phase_ratio * np::sum(&on) {
+        return (half, true);
+    }
+    (cb, false)
 }
 
 /// Best template per row: (rho, fractional lag, class or -1).
@@ -335,6 +420,11 @@ pub fn analyze(mono: &[f32], sample_rate: u32, coarse: &Coarse, prm: &Params) ->
             cb = assemble::halve_beats(x, sr, &cb, cdb, prm);
         }
     }
+    if cb.len() >= 8 && !too_short {
+        let (b, moved) = kick_phase(x, sample_rate, cb, prm);
+        cb = b;
+        res.kick_phase_shift = moved;
+    }
     if cb.len() < 8 || too_short {
         res.klass = "unsure".into();
         res.reason = Some(if too_short { "audio too short" } else { "too few coarse beats" }.into());
@@ -361,7 +451,7 @@ pub fn analyze(mono: &[f32], sample_rate: u32, coarse: &Coarse, prm: &Params) ->
     };
     res.timings.filters = lap(&mut t0);
 
-    let (cands, strength) = onsets::find_candidates(&envh, sr);
+    let (cands, strength) = onsets::find_candidates(&envh, sr, prm);
     if cands.len() < 8 {
         res.reason = Some("no transients".into());
     }
@@ -391,6 +481,7 @@ pub fn analyze(mono: &[f32], sample_rate: u32, coarse: &Coarse, prm: &Params) ->
     let sw = Segs::new(&xw, &cands, (prm.w_pre_ms * ms) as usize, (prm.w_post_ms * ms) as usize, lag, false);
     let min_mem = 8.max((0.04 * onbeat.len() as f64) as usize);
     let tw = learn_templates(&sw, &onbeat, &strength, 3, prm.rho_w, min_mem);
+    let tw = metrical_templates(&sw, tw, &pos, prm.rho_w, prm, &mut res.texture_templates);
     let (best_rho, best_lag, best_cls) = classify(&sw, &tw);
     let w_ok: Vec<bool> = best_rho.iter().map(|&r| r >= prm.rho_w).collect();
     res.timings.templates_w = lap(&mut t0);
@@ -400,6 +491,7 @@ pub fn analyze(mono: &[f32], sample_rate: u32, coarse: &Coarse, prm: &Params) ->
     drop(sqrt_env);
     let pool_e: Vec<usize> = onbeat.iter().cloned().filter(|&i| !w_ok[i]).collect();
     let te = if pool_e.len() >= 8 { learn_templates(&se, &pool_e, &strength, 2, prm.rho_e, min_mem) } else { vec![] };
+    let te = metrical_templates(&se, te, &pos, prm.rho_e, prm, &mut res.texture_templates);
     let (e_rho, e_lag, e_cls) = classify(&se, &te);
     res.timings.templates_e = lap(&mut t0);
 
@@ -722,7 +814,7 @@ pub fn analyze(mono: &[f32], sample_rate: u32, coarse: &Coarse, prm: &Params) ->
     lattice::snap_junctions(&mut segs);
     let mut b = Beats::default();
     for (j, s) in segs.iter().enumerate() {
-        let (bt, bsd) = lattice::segment_beats(s, dur);
+        let (bt, bsd) = lattice::segment_beats(s, dur, prm);
         for (t, sd) in bt.into_iter().zip(bsd) {
             b.push(t, sd, j as i64, f64::NAN, 1.0, t);
         }
@@ -771,7 +863,7 @@ pub fn analyze(mono: &[f32], sample_rate: u32, coarse: &Coarse, prm: &Params) ->
     res.err_ms_p99 = if nb > 0 { Some(np::percentile(&b.sd, 99.0) * 2.58) } else { None };
     res.beat_onsets = b.onset.iter().map(|&v| if v.is_finite() { Some(v) } else { None }).collect();
     res.confidence_sections = assemble::confidence_sections(&b.t, &b.src, &b.conf);
-    let (sbpm, sanchor, sbeats) = dynamic::static_grid(&b.t, &b.conf, &b.src, &segs, dur);
+    let (sbpm, sanchor, sbeats) = dynamic::static_grid(&b.t, &b.conf, &b.src, &segs, dur, prm);
     res.static_grid = StaticGrid { bpm: sbpm, anchor: sanchor, beats: sbeats };
     res.markers = assemble::markers_from(&b.t, &in_bar, &b.src, &segs);
     res.beat_in_bar = in_bar;

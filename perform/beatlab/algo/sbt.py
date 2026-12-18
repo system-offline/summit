@@ -47,6 +47,10 @@ P = dict(
     lam_dyn=30.0,        # smoother stiffness (3rd-difference penalty) of the dynamic pulse
     loose=0,             # second pass (looser constant-tempo runs of all onsets): off
     causal=1,            # causal attack-band filters (no pre-ringing before the hit)
+    start_slack=1e-3,        # s: a lattice beat this little before 0 is kept, at 0
+    kick_phase_ratio=4.0,    # low-band attacks this many times stronger on the half-beats than on the beats (90 % of 32-beat windows): the beats move onto them
+    cand_floor=0.0316, cand_floor_med=4.0,   # candidates below -30 dB of the 99th-percentile attack level and below 4x the median level are dropped
+    metr_r=0.2, metr_min_n=64,   # a template with this many matches whose beat positions concentrate less than this (at every subdivision) is a texture
     bridge_reg_tol=0.12,     # dynamic grid: coarse beats this regular across a hitless gap shape the bridge
     halve_run_contrast=0.6,  # halving: a run of coarse beats leaves the track parity when its 4-band contrast for the other one exceeds this
 )
@@ -197,8 +201,13 @@ def find_candidates(envh, sr):
     nov = np.log((after + eps) / (before + eps))
     # loudness-weighted so tiny clicks in silence do not outrank real hits
     pk, pr = sg.find_peaks(nov, height=np.log(1.8), distance=int(30 * ms / step))
-    strength = pr["peak_heights"] * np.sqrt(after[pk] / (np.percentile(after, 99) + 1e-12)).clip(0, 1)
-    return (pk * step).astype(np.int64), strength.astype(np.float64), after[pk]
+    p99 = np.percentile(after, 99)
+    strength = pr["peak_heights"] * np.sqrt(after[pk] / (p99 + 1e-12)).clip(0, 1)
+    # A rise this far below the track's loud attacks, and no more than a few times the band's
+    # typical level, is not a hit: it is the ripple of sustained tones leaking into the attack
+    # band (their beating makes "onsets" at every phase).
+    ok = after[pk] >= min(P["cand_floor"] * p99, P["cand_floor_med"] * float(np.median(after)))
+    return (pk[ok] * step).astype(np.int64), strength[ok].astype(np.float64), after[pk][ok]
 
 
 # ----------------------------------------------------------------------------- NCC machinery
@@ -311,6 +320,32 @@ def _grow_template(S, best_seed, remaining, rho_min, min_members):
                 tmpl = acc / len(sel)
             members = remaining[np.where(rho >= thr)[0]]
         return tmpl if members is not None else None
+
+
+METR_H = (1, 2, 3, 4, 6, 8)
+
+
+def metrical_templates(S, tmpls, pos, rho_min, res):
+    """A drum template's matches sit on the metrical grid: at some subdivision of the coarse
+    beat, their positions concentrate. A template whose matches are spread evenly over the beat
+    is not a drum - it is a texture (the beating of a sustained chord that leaks into the attack
+    band makes "onsets" at every phase, and they all look alike). Such templates are dropped.
+    Returns the kept templates and their (rho, lag) over all candidates."""
+    keep, match = [], []
+    for tp in tmpls:
+        rho, lagf, _ = S.ncc(tp["tmpl"])
+        m = rho >= rho_min
+        n = int(m.sum())
+        r = 1.0
+        if n > 0:
+            ph = pos[m]
+            r = max(float(np.hypot(np.cos(2 * np.pi * h * ph).sum(), np.sin(2 * np.pi * h * ph).sum())) / n for h in METR_H)
+        tp["metr"] = r
+        if n >= P["metr_min_n"] and r < P["metr_r"]:
+            res["texture_templates"] = res.get("texture_templates", 0) + 1
+            continue
+        keep.append(tp); match.append((rho, lagf))
+    return keep, match
 
 
 # ----------------------------------------------------------------------------- fitting
@@ -523,6 +558,8 @@ def analyze(path, key=None, verbose=False, coarse=None):
         elif m0 == 0.5:
             # keep the beats that carry the coarse downbeats
             cb = halve_beats(x, sr, cb, cdb)
+    if len(cb) >= 8:
+        cb, res["kick_phase_shift"] = kick_phase(x, sr, cb)
     if len(cb) < 8:
         res.update(klass="unsure", reason="too few coarse beats", beats=[], beat_in_bar=[], downbeats=[], markers=[])
         return res
@@ -566,8 +603,8 @@ def analyze(path, key=None, verbose=False, coarse=None):
     tw = learn_templates(SW, onbeat, strength, 3, P["rho_w"], min_mem, "w")
     N = len(cands)
     best_rho = np.zeros(N); best_lag = np.zeros(N); best_cls = -np.ones(N, dtype=int)
-    for ci, tp in enumerate(tw):
-        rho, lagf, _ = SW.ncc(tp["tmpl"])
+    tw, w_match = metrical_templates(SW, tw, pos, P["rho_w"], res)
+    for ci, (rho, lagf) in enumerate(w_match):
         up = rho > best_rho
         best_rho[up], best_lag[up], best_cls[up] = rho[up], lagf[up], ci
     w_ok = best_rho >= P["rho_w"]
@@ -577,8 +614,8 @@ def analyze(path, key=None, verbose=False, coarse=None):
     pool_e = np.array([i for i in onbeat if not w_ok[i]], dtype=np.int64)
     te = learn_templates(SE, pool_e, strength, 2, P["rho_e"], max(8, int(0.04 * len(onbeat))), "e") if len(pool_e) >= 8 else []
     e_rho = np.zeros(N); e_lag = np.zeros(N); e_cls = -np.ones(N, dtype=int)
-    for ci, tp in enumerate(te):
-        rho, lagf, _ = SE.ncc(tp["tmpl"])
+    te, e_match = metrical_templates(SE, te, pos, P["rho_e"], res)
+    for ci, (rho, lagf) in enumerate(e_match):
         up = rho > e_rho
         e_rho[up], e_lag[up], e_cls[up] = rho[up], lagf[up], ci
     T["templates_e"] = time.time() - t0; t0 = time.time()
@@ -980,6 +1017,26 @@ def halve_beats(x, sr, cb, cdb):
     return cb[keep]
 
 
+def kick_phase(x, sr, cb):
+    """The coarse tracker on the off-beat of a four-on-the-floor kick (it followed the off-beat
+    hat): when the low band's attacks sit on the half-beats, overwhelmingly and along the whole
+    track, the beats move half a beat onto them. Deliberately far from the ambiguous cases - a
+    syncopated bass or a kick on the "and" gives ratios of 1 to 3 - so those are left alone.
+    Returns the beats and whether they were moved."""
+    import coarse_fix
+    env, srl = coarse_fix._env_lo(x, sr)
+    half = coarse_fix._shift_half(cb)
+    on, off = coarse_fix._rise(env, srl, cb), coarse_fix._rise(env, srl, half)
+    W = 32
+    n_w = wins = 0
+    for a_ in range(0, len(cb) - W // 2, W):
+        n_w += 1
+        wins += bool(off[a_:a_ + W].sum() > P["kick_phase_ratio"] * on[a_:a_ + W].sum())
+    if n_w >= 2 and wins >= 0.9 * n_w and off.sum() > P["kick_phase_ratio"] * on.sum():
+        return half, True
+    return cb, False
+
+
 def robust_period(cb):
     """Beat period of the coarse beats (their 20 ms frame quantisation averaged out)."""
     n = len(cb)
@@ -1213,11 +1270,13 @@ def segment_beats(sgm, dur):
     aa, pp = sgm["a_beat"], sgm["p_beat"]
     cov, qsub, n_off, s_res = sgm["cov"], sgm["qsub"], sgm["n_off"], sgm["s_res"]
     t_lo, t_hi = sgm["r0"], sgm["r1"]
-    lo = max(t_lo, 0.0)
+    # a beat the fit puts a hair before the start of the file (a track that starts on its first
+    # beat) is the beat at 0
+    lo = max(t_lo, -P["start_slack"])
     k0 = int(np.ceil((lo - aa) / pp - 1e-9))
     k1 = int(np.ceil((min(t_hi, dur) - aa) / pp - 1e-9)) - 1
     ks = np.arange(k0, k1 + 1)
-    bt = aa + ks * pp
+    bt = np.maximum(aa + ks * pp, 0.0)
     # 1-sigma of the fitted line at each beat. Weights are in ms^-2 and the abscissa in lattice
     # steps, so cov is [ms^2, ms^2/step, ms^2/step^2].
     nn = ks * qsub + n_off
@@ -1352,8 +1411,8 @@ def static_grid(beats, conf, src, segs, dur):
         if abs(60.0 / bs - p) * len(beats) / 2 < 0.010:   # a whole BPM within 10 ms over the track
             kc = len(beats) / 2
             a = a + kc * (p - 60.0 / bs); p = 60.0 / bs
-    k0 = int(np.ceil((0 - a) / p - 1e-9)); k1 = int(np.floor((dur - a) / p))
-    sb = a + np.arange(k0, k1 + 1) * p
+    k0 = int(np.ceil((-P["start_slack"] - a) / p - 1e-9)); k1 = int(np.floor((dur - a) / p))
+    sb = np.maximum(a + np.arange(k0, k1 + 1) * p, 0.0)
     return 60.0 / p, float(sb[0]) if len(sb) else float(a), sb
 
 

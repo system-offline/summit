@@ -521,9 +521,11 @@ pub fn segment_lattice(sgm: &mut Seg, cb: &[f64], ht: &[f64], hs: &[f64], prm: &
 }
 
 /// Beats of a tight segment inside its range, with the 1-sigma of the fitted line at each.
-pub fn segment_beats(sgm: &Seg, dur: f64) -> (Vec<f64>, Vec<f64>) {
+pub fn segment_beats(sgm: &Seg, dur: f64, prm: &Params) -> (Vec<f64>, Vec<f64>) {
     let (aa, pp) = (sgm.a_beat, sgm.p_beat);
-    let lo = sgm.r0.max(0.0);
+    // a beat the fit puts a hair before the start of the file (a track that starts on its first
+    // beat) is the beat at 0
+    let lo = sgm.r0.max(-prm.start_slack);
     let k0 = ((lo - aa) / pp - 1e-9).ceil() as i64;
     let k1 = ((sgm.r1.min(dur) - aa) / pp - 1e-9).ceil() as i64 - 1;
     let chi = (1.0f64).max(sgm.s_res / 0.1); // inflate when the scatter exceeds the nominal per-hit sigma
@@ -531,7 +533,7 @@ pub fn segment_beats(sgm: &Seg, dur: f64) -> (Vec<f64>, Vec<f64>) {
     let mut sd = Vec::new();
     let mut k = k0;
     while k <= k1 {
-        bt.push(aa + k as f64 * pp);
+        bt.push((aa + k as f64 * pp).max(0.0));
         // 1-sigma of the fitted line at each beat (weights in ms^-2, abscissa in lattice steps)
         let nn = k as f64 * sgm.qsub + sgm.n_off;
         let var = sgm.cov[0] + 2.0 * nn * sgm.cov[1] + nn * nn * sgm.cov[2];
