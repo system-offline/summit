@@ -45,7 +45,8 @@ pub use structure::Structure;
 pub use waveform::Waveforms;
 
 /// Bumped whenever results change; stored with each analysis so the library can re-run old ones.
-pub const ANALYSIS_VERSION: u32 = 1;
+/// 2: the gapless decode (summit_codec, 2026-12): AAC and header-less / iTunSMPB MP3 positions moved 12-48 ms.
+pub const ANALYSIS_VERSION: u32 = 2;
 
 /// Rate the beat/structure analysis runs at (approximately: an integer decimation of the file rate).
 const ANALYSIS_RATE: f64 = 11025.0;

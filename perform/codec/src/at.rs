@@ -177,6 +177,8 @@ pub fn decode(path: &Path, opts: &DecodeOptions) -> Result<Pcm, DecodeError> {
                 source_channels: src_ch as u16,
                 trim_start: 0,
                 valid_frames: Some(frames),
+                sample_rate: rate.round() as u32,
+                gapless_basis: "Core Audio".into(),
             },
         })
     }

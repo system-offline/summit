@@ -459,6 +459,12 @@ int32_t pe_health_test(const PEEngine *h, int32_t kind);  /* 0 stream error, 1 n
  * engine (actions, builtin, rekordbox.list|import, map.validate, prodjlink.*). */
 char *pe_controller_call(const PEEngine *h, const char *method, const char *params_json);
 
+/* [codec] What Summit's decoder does with a file (headers only, no decode; read-only), for "why"
+ * views: JSON {"codec","backend" ("symphonia"|"audiotoolbox"),"bits","source_channels","sample_rate",
+ * "trim_start" (frames dropped from the raw decode: AAC priming, MP3 delays),"trim_ms","valid_frames",
+ * "gapless_basis"} or {"error","protected"}. NULL if path is NULL / not UTF-8. Free with pe_string_free. */
+char *pe_codec_info(const char *path);
+
 #ifdef __cplusplus
 }
 #endif

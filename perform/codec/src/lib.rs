@@ -17,6 +17,7 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub mod foreign;
 pub mod mp4;
 mod sym;
 #[cfg(target_os = "macos")]
@@ -57,9 +58,57 @@ pub struct Info {
     pub bits: Option<u32>,
     /// Source channel count.
     pub source_channels: u16,
-    /// Frames dropped from the start (encoder delay / priming) and the gapless length, if known.
+    /// Frames dropped from the start of the raw decoder output (encoder delay / priming / MP3 decoder
+    /// delay) and the gapless length, if known. Summit's timeline = raw decode minus `trim_start`.
     pub trim_start: u64,
     pub valid_frames: Option<u64>,
+    /// Decoded sample rate.
+    pub sample_rate: u32,
+    /// Where the trim came from: "mp4 edit list", "iTunSMPB", "LAME/Xing header", … ("none").
+    pub gapless_basis: String,
+}
+
+impl Info {
+    /// `trim_start` in milliseconds.
+    pub fn trim_ms(&self) -> f64 {
+        if self.sample_rate == 0 {
+            0.0
+        } else {
+            self.trim_start as f64 * 1000.0 / self.sample_rate as f64
+        }
+    }
+}
+
+/// The file's gapless timeline without decoding (fast: headers only): which decoder [`decode`] would
+/// use and what it trims. Use it to convert positions from tools that don't trim (Pioneer: see
+/// `perform_export::mp3`) into Summit's timeline.
+pub fn timeline(path: &Path) -> Result<Info, DecodeError> {
+    let mut head = [0u8; 16];
+    let n = File::open(path)
+        .and_then(|mut f| f.read(&mut head))
+        .map_err(|e| DecodeError::Io(format!("{}: {e}", path.display())))?;
+    let mp4 = if mp4::sniff(&head[..n]) { mp4::parse(path).unwrap_or(None) } else { None };
+    if mp4.as_ref().is_some_and(|m| m.protected) {
+        return Err(DecodeError::Protected);
+    }
+    let r = mp4.as_ref().map(route).unwrap_or(Route::Symphonia);
+    if r == Route::Required || (r == Route::AudioToolbox && cfg!(target_os = "macos")) {
+        // Core Audio applies the file's own priming (iTunSMPB / edit list at the output rate)
+        let m = mp4.as_ref().unwrap();
+        let rate = if m.sbr { m.asc_rate.unwrap_or(0) * 2 } else { m.asc_rate.unwrap_or(m.entry_rate) };
+        let (trim_start, valid_frames) = m.trims(rate);
+        return Ok(Info {
+            codec: if m.sbr { "he-aac".into() } else { "aac".into() },
+            backend: Backend::AudioToolbox,
+            source_channels: m.channels,
+            trim_start,
+            valid_frames,
+            sample_rate: rate,
+            gapless_basis: if m.smpb.is_some() { "iTunSMPB".into() } else { "Core Audio".into() },
+            ..Default::default()
+        });
+    }
+    sym::timeline(path, mp4.as_ref())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -137,11 +186,11 @@ pub fn decode(path: &Path, opts: &DecodeOptions) -> Result<Pcm, DecodeError> {
         Route::Required => Backend::AudioToolbox,
     });
     match backend {
-        Backend::AudioToolbox => at_decode(path, opts),
+        Backend::AudioToolbox => at_decode(path, opts, mp4.as_ref()),
         Backend::Symphonia => match sym::decode(path, opts, mp4.as_ref()) {
             // anything symphonia can't read, Core Audio may (macOS)
             Err(DecodeError::Unsupported(m)) if cfg!(target_os = "macos") && opts.force.is_none() => {
-                at_decode(path, opts).map_err(|e| match e {
+                at_decode(path, opts, mp4.as_ref()).map_err(|e| match e {
                     DecodeError::Cancelled => e,
                     _ => DecodeError::Unsupported(m),
                 })
@@ -187,12 +236,21 @@ pub fn decode_stereo(path: &Path) -> Result<Pcm, DecodeError> {
 
 
 #[cfg(target_os = "macos")]
-fn at_decode(path: &Path, opts: &DecodeOptions) -> Result<Pcm, DecodeError> {
-    at::decode(path, opts)
+fn at_decode(path: &Path, opts: &DecodeOptions, m: Option<&mp4::Mp4Audio>) -> Result<Pcm, DecodeError> {
+    let mut p = at::decode(path, opts)?;
+    if let Some(m) = m {
+        // Core Audio trimmed the file's own priming: report it for the "why" view
+        let (t, _) = m.trims(p.sample_rate);
+        p.info.trim_start = t;
+        if m.smpb.is_some() {
+            p.info.gapless_basis = "iTunSMPB (Core Audio)".into();
+        }
+    }
+    Ok(p)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn at_decode(_path: &Path, _opts: &DecodeOptions) -> Result<Pcm, DecodeError> {
+fn at_decode(_path: &Path, _opts: &DecodeOptions, _m: Option<&mp4::Mp4Audio>) -> Result<Pcm, DecodeError> {
     Err(DecodeError::Unsupported("HE-AAC and this codec can only be decoded on the Mac (Core Audio)".into()))
 }
 
