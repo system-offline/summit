@@ -223,7 +223,7 @@ struct GridEditorView: View {
             Text(c.endMs.map { GES.loopBars(($0 - c.startMs) / 1000, model.bpmAt(s)) } ?? "").font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
                 .frame(width: 56, alignment: .trailing)
             Chip(auto ? GES.auto : GES.yours, color: auto ? Tokens.cyan : Tokens.green, dashed: auto)
-                .help(auto ? GES.autoHelp : GES.yoursHelp)
+                .help(auto ? model.autoWhy(c).map { GES.autoHelp + "\n\n" + $0 } ?? GES.autoHelp : GES.yoursHelp)
             if auto {
                 IconButton("checkmark", size: 10, help: GES.acceptOne) { model.acceptCue(c) }
             }

@@ -113,6 +113,7 @@ pub const METHODS: &[&str] = &[
     "app.play",
     "app.track_info",
     "app.perform_track",
+    "app.perform_sync_grid",
     "app.cues.get",
     "app.cues.put",
     "app.genres",
@@ -548,6 +549,12 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
         "app.perform_track" => {
             let uid: String = arg(p, "id")?;
             db.read(|c| compat::perform_track(c, &uid))?
+        }
+        "app.perform_sync_grid" => {
+            // [sync] {id, mode: "static"|"dynamic"|null}
+            let uid: String = arg(p, "id")?;
+            let mode = p.get("mode").and_then(Value::as_str).map(String::from);
+            db.write(|c| compat::set_perform_sync_grid(c, &uid, mode.as_deref()))?
         }
         "app.cues.get" => {
             let uid: String = arg(p, "id")?;

@@ -53,7 +53,7 @@ fn setup() -> Fx {
         .write(|c| {
             let ids: Vec<i64> = c.prepare("SELECT id FROM tracks ORDER BY id")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
             for (i, &id) in ids.iter().enumerate() {
-                let g = Beatgrid { id: 0, source: "user".into(), imported_from: None, analyzer_version: None, is_active: true, bpm: 120.0 + i as f64, first_beat_ms: 250.0, beats_per_bar: 4, markers: vec![], confidence: None };
+                let g = Beatgrid { id: 0, source: "user".into(), imported_from: None, analyzer_version: None, is_active: true, bpm: 120.0 + i as f64, first_beat_ms: 250.0, beats_per_bar: 4, markers: vec![], confidence: None, static_grid: None };
                 library::put_grid(c, id, "user", &g)?;
                 library::activate_grid(c, id, "user")?;
                 library::set_cues(c, id, &[

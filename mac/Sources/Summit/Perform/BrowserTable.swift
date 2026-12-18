@@ -279,6 +279,7 @@ struct PerformBrowserTable: NSViewRepresentable {
             cell.set(text, color: color, right: col.numeric, badge: badge, bold: col == .title)
             cell.toolTip = col == .key ? shiftTip(t) : nil   // [shift-match]
             if col == .title, TrackBadges.hasLights(t.id) { cell.appendLights() }   // Lighting: has a light show
+            if col == .title, let b = TrackBadges.stems(t.id) { cell.appendStems(b) }   // Stems: cached / preparing
             return cell
         }
 
@@ -508,6 +509,13 @@ final class PerformBrowserTextCell: NSTableCellView {
             badgeLabel.layer?.backgroundColor = badge.1.cgColor
         }
         needsLayout = true
+    }
+
+    /// Stems: the "stems cached / preparing" mark after the title.
+    func appendStems(_ b: TrackStemsBadge) {
+        let a = NSMutableAttributedString(attributedString: label.attributedStringValue)
+        a.append(TrackBadges.stemsSuffix(b))
+        label.attributedStringValue = a
     }
 
     /// Lighting agent: the "has a light show" mark after the title.

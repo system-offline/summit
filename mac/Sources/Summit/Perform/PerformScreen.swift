@@ -89,6 +89,7 @@ struct PerformScreen: View {
         if flags.contains("decks2") { model.deckCount = 2 }
         if !model.audioOffPref || flags.contains("demo") { model.startAudio() }
         if flags.contains("demo") && model.trackIDs.allSatisfy({ $0 == nil }) { demo(play: !flags.contains("paused")) }
+        if flags.contains("regrid") { GridEditRefresh.snapshotDemo(model, core: app.core.core) { browser.setQuery($0) } }   // [cuesgrid] grid edit → deck + row
         if flags.contains("sel") {
             browser.selection = Set(library.tracks.prefix(12).dropFirst(3).prefix(3).map(\.id))
         }
@@ -125,6 +126,7 @@ struct PerformScreen: View {
                 model.send(.loop(deck: 1, beats: 4))
                 model.setPFL(1, true)
             }
+            await PerformDeckShowcase.run(model)   // [deckstyle] snapshots of the control styles
         }
     }
 

@@ -24,7 +24,8 @@ use crate::sections::{Analysis, SectionKind};
 
 /// Bump when placements change (re-queues the "structure" analyzer).
 /// 2: the gapless decode (summit_codec): AAC / some MP3 positions moved.
-pub const CUES_VERSION: u32 = 2;
+/// 3: Drop 1 scored per bar (`drops`), a downbeat just before 0 kept as the first bar.
+pub const CUES_VERSION: u32 = 3;
 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +78,9 @@ pub struct AutoCue {
     pub role: Role,
     /// Bar number (0-based from the first downbeat) for the "why" view.
     pub bar: usize,
+    /// Why it is here, when there is more to say than the role (Drop 1: the scorer's reasons).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
 }
 
 /// A cue already on the track (the user's or imported): auto cues fit around it.
@@ -147,7 +151,16 @@ pub struct Bars {
 
 impl Bars {
     pub fn new(grid: &BeatGrid, duration: f64, a: &Analysis) -> Bars {
-        let downbeats: Vec<f64> = grid.beats(duration).iter().filter(|b| b.in_bar == 1).map(|b| b.time).collect();
+        let mut downbeats: Vec<f64> = grid.beats(duration).iter().filter(|b| b.in_bar == 1).map(|b| b.time).collect();
+        // A downbeat just before 0 (a rekordbox grid moved onto the gapless timeline starts up to
+        // ~50 ms early on AAC / MP3) is the track's first bar: keep it, at 0, or every phrase counted
+        // from Mix in would slip a bar.
+        if let Some(&d0) = downbeats.first() {
+            let bar = 4.0 * 60.0 / grid.bpm.max(1.0);
+            if d0 > 1e-6 && d0 - bar < 0.0 && d0 - bar >= -(0.1f64.min(bar / 8.0)) {
+                downbeats.insert(0, 0.0);
+            }
+        }
         let start = music_start(a);
         // the first downbeat at (or within a beat before) the music's start
         let tol = 60.0 / grid.bpm.max(1.0) * 0.5;
@@ -235,6 +248,7 @@ pub fn plan(grid: &BeatGrid, duration: f64, a: &Analysis, opts: &CueOptions) -> 
         color: color.into(),
         role,
         bar,
+        why: String::new(),
     };
 
     // sections snapped to bars (the first section starts at Mix in)
@@ -249,13 +263,18 @@ pub fn plan(grid: &BeatGrid, duration: f64, a: &Analysis, opts: &CueOptions) -> 
 
     out.push(cue(CueKind::Load, None, mix_in, None, "Mix in", GREEN, Role::MixIn));
 
-    // Drop 1: the first drop at least 16 bars in (an early "drop" is usually a loud intro)
-    let mut drop1 = first_of(SectionKind::Drop, Some(mix_in + 15)).or_else(|| first_of(SectionKind::Drop, Some(mix_in)));
-    let mut drop1_name = "Drop 1";
+    // Drop 1: the best-scoring bar (`drops`: loud, full bass, the bass / energy jumping in after a
+    // build, break or filter-out, early rather than biggest; fitted on the user's own hot cues D)
+    let cands = crate::drops::candidates(a, &bars.downbeats, mix_in, duration);
+    let mut drop1 = cands.first().map(|c| c.bar);
+    let drop1_why = cands.first().map(|c| crate::drops::why(c, cands.iter().find(|r| r.bar.abs_diff(c.bar) >= 4), mix_in)).unwrap_or_default();
+    let has_drop = secs.iter().any(|s| s.0 == SectionKind::Drop);
+    let drop1_name = if has_drop { "Drop 1" } else { "Main" };
     if drop1.is_none() {
-        // no drop: the first loud section after the intro is where the track is "in"
-        drop1 = secs.iter().find(|s| s.1 > mix_in && s.0 != SectionKind::Intro && s.0 != SectionKind::Outro && s.2 >= 0.6).map(|s| s.1);
-        drop1_name = "Main";
+        // too short to score: the first drop at least 16 bars in, else the first loud section
+        drop1 = first_of(SectionKind::Drop, Some(mix_in + 15))
+            .or_else(|| first_of(SectionKind::Drop, Some(mix_in)))
+            .or_else(|| secs.iter().find(|s| s.1 > mix_in && s.0 != SectionKind::Intro && s.0 != SectionKind::Outro && s.2 >= 0.6).map(|s| s.1));
     }
     // C: the build, 8 bars before the drop
     let build = drop1.filter(|&d| d >= mix_in + 12).map(|d| d - 8);
@@ -296,7 +315,11 @@ pub fn plan(grid: &BeatGrid, duration: f64, a: &Analysis, opts: &CueOptions) -> 
             if placed.iter().any(|&p| p.abs_diff(b) < 4) {
                 continue;
             }
-            out.push(cue(CueKind::Hot, Some(slot), b, None, name, color, role));
+            let mut c = cue(CueKind::Hot, Some(slot), b, None, name, color, role);
+            if role == Role::Drop1 {
+                c.why = drop1_why.clone();
+            }
+            out.push(c);
             placed.push(b);
         }
         out.sort_by_key(|c| (c.kind != CueKind::Load, c.slot));
@@ -395,9 +418,15 @@ mod tests {
         // the intro has hats from bar 0: the music starts at the first downbeat
         assert!((load.start - offset).abs() < 1e-6, "load {}", load.start);
         assert_eq!(at(0), Some(0));
-        assert_eq!(at(3), Some(40), "drop 1: {cues:#?}");
-        assert_eq!(at(2), Some(32), "build: {cues:#?}");
-        assert_eq!(at(1), Some(16), "pre-build phrase: {cues:#?}");
+        // Drop 1 is where the kick and bass come in out of the near-silent hats intro (bar 16): on the
+        // user's own cues the first full-bass entry beats a later, slightly louder drop (`drops`). The
+        // drop after the build (bar 40) is the runner-up, and is Drop 2.
+        assert_eq!(at(3), Some(16), "drop 1: {cues:#?}");
+        let d1 = cues.iter().find(|c| c.role == Role::Drop1).unwrap();
+        assert!(d1.why.starts_with("Drop 1 at bar 17: ") && d1.why.contains("bass") && d1.why.contains("next best bar 41"), "{}", d1.why);
+        assert_eq!(at(2), Some(8), "build: 8 bars before drop 1: {cues:#?}");
+        assert_eq!(at(1), None, "no phrase before the build to lead in from: {cues:#?}");
+        assert_eq!(at(6), Some(40), "drop 2: {cues:#?}");
         // every cue is on a downbeat of the grid
         let downs: Vec<f64> = g.beats(dur).iter().filter(|b| b.in_bar == 1).map(|b| b.time).collect();
         for c in &cues {

@@ -543,6 +543,34 @@ final class LightModel {
         _ = try? e.lighting.loadSavedShow(deck: d, trackId: trackID)
     }
 
+    // [cuesgrid] The show clock follows the deck's grid (grid edits; GridEditor/GridEditRefresh.swift).
+    /// Re-time the show bound to deck `d` onto the deck's grid as the engine has it now: beat 0 moves to the
+    /// grid's downbeat nearest the show's own, the BPM to the grid's there (beat-timebase shows; the file stays).
+    func followDeckGrid(_ d: Int, trackID: String) {
+        guard isOn, engine != nil, d < 2 else { return }
+        let url = Self.showsDir.appendingPathComponent(GridEditRefresh.showFileName(trackID))
+        Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: url), let clock = GridEditRefresh.showClock(data) else { return }
+            await MainActor.run { LightModel.shared.retime(d, trackID: trackID, show: data, clock: clock) }
+        }
+    }
+
+    private func retime(_ d: Int, trackID: String, show: Data, clock: (bpm: Double, offsetMs: Double)) {
+        guard isOn, let e = engine, PerformModel.shared.trackIDs[d] == trackID else { return }
+        var beats: [GridBeat] = []
+        let t0 = clock.offsetMs / 1000
+        e.gridBeats(deck: d, from: max(0, t0 - 8), to: t0 + 8, into: &beats)
+        guard let g = GridEditRefresh.nearestDownbeat(beats.map { ($0.time, $0.inBar) }, to: t0),
+              abs(g.time * 1000 - clock.offsetMs) > 0.5 || abs(g.bpm - clock.bpm) > 1e-3,
+              let out = GridEditRefresh.retimed(show, bpm: g.bpm, offsetMs: g.time * 1000),
+              let json = String(data: out, encoding: .utf8) else { return }
+        try? e.lighting.loadShow(deck: d, json: json)
+        retimedDecks[d] = (trackID, g.bpm, g.time * 1000)
+    }
+    /// Last re-time per deck (track, bpm, beat 0 ms) for the "why" / tests.
+    @ObservationIgnored private(set) var retimedDecks: [Int: (String, Double, Double)] = [:]
+    // [/cuesgrid]
+
     /// A show file changed: rebind it on any deck holding that track.
     private func rebind(_ id: String) {
         guard isOn, let e = engine else { return }
