@@ -169,6 +169,16 @@ pub struct StageTimings {
     pub total: f64,
 }
 
+/// The coarse stage as the fine stage needs it: beats and downbeats from decoded audio, e.g. the
+/// neural tracker (Beat This!). This crate has no model of its own; the app passes an
+/// implementation (see `core_adapter::register_all_with_coarse`).
+pub trait CoarseTracker: Send + Sync {
+    /// `mono` is (L+R)/2 at the file's own rate `sample_rate`. Beats and downbeats in seconds from
+    /// sample 0, as the tracker gives them (no conditioning). May be called from several worker
+    /// threads at once.
+    fn track(&self, mono: &[f32], sample_rate: u32) -> Result<Coarse, String>;
+}
+
 /// What the prototype's result dict carries (same JSON field names).
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct SbtResult {
@@ -212,6 +222,10 @@ pub struct SbtResult {
     pub static_grid: StaticGrid,
     pub markers: Vec<Marker>,
     pub timings: StageTimings,
+    /// What the coarse conditioning did ([`analyze_with_coarse_raw`] only; not in the prototype's
+    /// result).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coarse_fix: Option<coarse_fix::CoarseFixInfo>,
 }
 
 fn lap(t: &mut Instant) -> f64 {
@@ -266,8 +280,10 @@ fn steepest_rise(env: &[f64], ms: f64, pre: usize) -> i64 {
 /// ([`coarse_fix::condition`]), then the fine stage ([`analyze`]). `mono` is (L+R)/2 at the file's
 /// own rate.
 pub fn analyze_with_coarse_raw(mono: &[f32], sample_rate: u32, raw: &Coarse, prm: &Params) -> SbtResult {
-    let (coarse, _info) = coarse_fix::condition(mono, sample_rate, raw);
-    analyze(mono, sample_rate, &coarse, prm)
+    let (coarse, info) = coarse_fix::condition(mono, sample_rate, raw);
+    let mut res = analyze(mono, sample_rate, &coarse, prm);
+    res.coarse_fix = Some(info);
+    res
 }
 
 /// Sample-precise beats from decoded audio and coarse beats. `mono` is (L+R)/2 at the file's own
