@@ -184,6 +184,10 @@ impl PixelPreview {
     }
 }
 
+fn pixel_venue() -> Result<Venue, String> {
+    Venue::load(pxvenue::PIXEL_VENUE).or_else(|_| pxvenue::pixel_bars_venue(&Venue::load("MAIN")?))
+}
+
 fn cstr<'a>(p: *const c_char) -> Option<&'a str> {
     if p.is_null() {
         None
@@ -192,14 +196,16 @@ fn cstr<'a>(p: *const c_char) -> Option<&'a str> {
     }
 }
 
-/// Make a preview. venue: name | JSON | NULL ("MAIN (pixel bars)" if saved, else MAIN);
+/// Make a preview. venue: name | JSON | NULL = "MAIN (pixel bars)" (derived from MAIN if not saved);
 /// fx: a `PixelFx` JSON or a pattern name; group: NULL = "bars". NULL on error (pe_last_error).
 #[no_mangle]
 pub unsafe extern "C" fn pe_light_pixel_preview_new(venue: *const c_char, fx: *const c_char, group: *const c_char) -> *mut PixelPreview {
     let v = match cstr(venue).map(str::trim).filter(|s| !s.is_empty()) {
         Some(s) if s.starts_with('{') => Venue::from_json(s),
+        // the pixel venue previews even before it's saved (derived from MAIN, not written)
+        Some(s) if s == pxvenue::PIXEL_VENUE => pixel_venue(),
         Some(s) => Venue::load(s),
-        None => Venue::load(pxvenue::PIXEL_VENUE).or_else(|_| Venue::load("MAIN")),
+        None => pixel_venue(),
     };
     let v = match v {
         Ok(v) => v,

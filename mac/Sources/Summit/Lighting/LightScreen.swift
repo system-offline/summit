@@ -109,10 +109,10 @@ struct LightScreen: View {
     @ViewBuilder private var stage: some View {
         ZStack(alignment: .topLeading) {
             // Popped out (Windows agent): no second stage here.
-            VizStageScreen(source: ShellWindows.shared?.isOpen(.visualizer) == true ? nil : (m.liveSource ?? demo),
+            VizStageScreen(source: ShellWindows.shared?.isOpen(.visualizer) == true ? nil : (m.liveSource ?? (side == "pixels" ? LightPixelModel.shared.stage : demo)),   // [pixels] audition patterns
                            offscreen: LightModel.isSnapshot,
                            snapshotTime: LightModel.isSnapshot ? 12 : nil, showStats: m.isOn)
-                .id(m.isOn)   // a new canvas when switching demo ↔ live
+                .id(m.isOn ? "live" : side == "pixels" ? "pixels" : "demo")   // a new canvas when switching demo ↔ live ↔ [pixels] gallery
             if m.isOn {
                 TimelineView(.periodic(from: .now, by: 0.5)) { _ in
                     if let why = m.darkReason() {
