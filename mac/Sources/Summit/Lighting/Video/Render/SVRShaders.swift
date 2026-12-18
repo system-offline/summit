@@ -22,7 +22,7 @@ struct FUniforms {
     float4x4 invViewProj;
     float4 eye;        // xyz (this pass's eye: mirrored in the reflection pass), w time (s)
     float4 realEye;    // xyz the camera, w 1 in the reflection pass
-    float4 params;     // x haze density, y light count, z sub-frame seed, w crowd density
+    float4 params;     // x haze density, y light count, z sub-frame seed, w unused
     float4 viewport;   // w, h, 1/w, 1/h of the full frame
     float4 lens;       // x focus distance, y coc scale (px), z max coc (px), w blades
     float4 lens2;      // x kernel rotation, y sub-sample offset 0..1, z dof on, w wet floor 0..1
@@ -36,7 +36,6 @@ struct FGOut {
     float4 pos [[position]];
     float3 world;
     float3 nrm;
-    float3 tint;
     uint mat [[flat]];
     int emit [[flat]];
 };
@@ -55,7 +54,8 @@ inline float fHash(float3 p) {
 inline float fBeam(float cd, float cosOuter, float soft) {
     float f = (1.0 - cd) / max(1.0 - cosOuter, 1e-4);
     if (f >= 1.0) return 0.0;
-    return (0.35 * exp(-1.2 * f) + 1.0 * exp(-7.0 * f)) * (1.0 - smoothstep(soft, 1.0, f));
+    // nearly flat across the beam with a brighter centre, then a short edge: the cone reads as a shape in the haze
+    return (0.17 + 0.75 * exp(-5.0 * f)) * (1.0 - smoothstep(mix(soft, 1.0, 0.6), 1.0, f));
 }
 
 vertex FGOut filmGeoVert(uint vid [[vertex_id]],
@@ -69,99 +69,49 @@ vertex FGOut filmGeoVert(uint vid [[vertex_id]],
     o.pos = u.viewProj * w;
     o.world = w.xyz;
     o.nrm = normalize((m * float4(float3(v.nrm), 0)).xyz);
-    o.tint = float3(1);
     o.mat = v.mat;
     o.emit = v.emit;
     return o;
 }
 
-// ---------------------------------------------------------------- crowd
-
-struct CVertex {
-    packed_float3 pos;
-    packed_float3 nrm;
-    float part;      // 0 body, 1 left arm, 2 right arm, 3 head
-    float pad;
-};
-
-struct CInstance {
-    float4 posYaw;   // xyz feet, w yaw
-    float4 p;        // x height scale, y phase 0..1, z arms-up threshold, w shade
-};
-
-inline float3 fRotX(float3 v, float a) { float c = cos(a), s = sin(a); return float3(v.x, c * v.y - s * v.z, s * v.y + c * v.z); }
-inline float3 fRotY(float3 v, float a) { float c = cos(a), s = sin(a); return float3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z); }
-
-vertex FGOut filmCrowdVert(uint vid [[vertex_id]], uint iid [[instance_id]],
-                           const device CVertex* verts [[buffer(0)]],
-                           constant FUniforms& u [[buffer(1)]],
-                           const device CInstance* inst [[buffer(2)]]) {
-    CVertex v = verts[vid];
-    CInstance I = inst[iid];
-    float beat = u.camRight.w, e = saturate(u.camUp.w);
-    float ph = I.p.y;
-    float b = beat - ph * 0.07;
-    float3 p = float3(v.pos), n = float3(v.nrm);
-    int part = int(v.part + 0.5);
-    if (part == 1 || part == 2) {
-        float side = part == 1 ? -1.0 : 1.0;
-        float thr = I.p.z + (part == 2 ? 0.17 * fract(ph * 7.31) : 0.0);
-        float up = smoothstep(thr - 0.06, thr + 0.06, e * 0.85);
-        float a = mix(0.08 + 0.12 * fract(ph * 3.7), 1.7 + 1.2 * fract(ph * 5.3), up) + up * 0.24 * sin(6.2831853 * b + ph * 4.0);
-        float3 pivot = float3(side * 0.215, 1.43, 0);
-        p = pivot + fRotX(p - pivot, a);
-        n = fRotX(n, a);
-        p.x += side * up * (0.02 + 0.3 * fract(ph * 9.1)) * (p.y - 1.43);
-    }
-    // weight shifts side to side every two beats, the upper body dips on the beat
-    float sway = sin(3.14159265 * b + ph * 6.2831853) * (0.012 + 0.03 * e);
-    p.x += sway * p.y;
-    float dip = 0.5 + 0.5 * cos(6.2831853 * b);
-    p.y -= (0.012 + 0.055 * e) * (0.5 + ph) * dip * dip * smoothstep(0.0, 0.9, p.y);
-    if (part == 3) p.z -= 0.02 * dip * e;
-    p *= I.p.x;
-    p = fRotY(p, I.posYaw.w);
-    n = fRotY(n, I.posYaw.w);
-    float3 base = I.posYaw.xyz;
-    // people make room for the camera
-    float2 d = base.xz - u.realEye.xz;
-    float dl = length(d);
-    base.xz += d / max(dl, 1e-3) * max(0.0, 0.8 - dl) * step(u.realEye.y, 2.4);
-    float3 w = base + p;
-    FGOut o;
-    o.pos = u.viewProj * float4(w, 1);
-    o.world = w;
-    o.nrm = normalize(n);
-    float sh = I.p.w;
-    o.tint = part == 3 ? float3(0.011, 0.009, 0.008) * (0.7 + 0.6 * sh)
-                       : mix(float3(0.005, 0.005, 0.007), float3(0.018, 0.016, 0.022), sh * sh);
-    o.mat = 9;
-    o.emit = -1;
-    return o;
-}
-
 // ---------------------------------------------------------------- surfaces
 
-constant float4 kFAlbedo[10] = {
-    float4(0.026, 0.027, 0.031, 0), // floor
-    float4(0.060, 0.064, 0.076, 0), // wall
-    float4(0.030, 0.032, 0.038, 0), // ceiling
-    float4(0.420, 0.430, 0.460, 0), // truss
-    float4(0.020, 0.020, 0.023, 0), // body
-    float4(0.040, 0.040, 0.047, 0), // booth
-    float4(0.015, 0.015, 0.020, 0), // lens (off)
-    float4(0.016, 0.016, 0.018, 0), // speaker grill
-    float4(0.030, 0.030, 0.030, 0), // led frame
-    float4(0.030, 0.030, 0.035, 0)  // crowd (tinted)
+// The room is a black box: drapes, a dark ceiling, a polished black floor. What you see is the light.
+constant float4 kFAlbedo[9] = {
+    float4(0.010, 0.010, 0.012, 0), // floor
+    float4(0.007, 0.007, 0.009, 0), // wall (black drape)
+    float4(0.016, 0.016, 0.018, 0), // ceiling
+    float4(0.110, 0.112, 0.120, 0), // truss (aluminium: mostly specular)
+    float4(0.010, 0.010, 0.012, 0), // fixture body
+    float4(0.014, 0.014, 0.017, 0), // booth
+    float4(0.006, 0.006, 0.008, 0), // lens (off)
+    float4(0.008, 0.008, 0.009, 0), // speaker grill
+    float4(0.012, 0.012, 0.012, 0)  // led frame
 };
-constant float2 kFSpec[10] = {
-    float2(120, 0.35), float2(6, 0.02), float2(4, 0.01), float2(48, 0.8), float2(30, 0.25),
-    float2(24, 0.12), float2(160, 1.2), float2(4, 0.04), float2(20, 0.2), float2(10, 0.05)
+// x specular power, y specular strength
+constant float2 kFSpec[9] = {
+    float2(140, 0.5), float2(5, 0.006), float2(4, 0.004), float2(70, 2.4), float2(36, 0.35),
+    float2(30, 0.16), float2(220, 2.0), float2(6, 0.02), float2(26, 0.25)
 };
 
 struct FGBuf {
     half4 color [[color(0)]];
 };
+
+// LED emitters behind a lens or a diffuser: a hexagonal lattice of hot points, each inside its own small optic.
+// `q` is the position on the face in units of the lattice pitch; the mean over the face is about 1.
+inline float fLedLattice(float2 q, float fw) {
+    float2 a = float2(q.x, q.y * 1.1547005);
+    float2 g1 = fract(a) - 0.5, g2 = fract(a + 0.5) - 0.5;
+    g1.y /= 1.1547005; g2.y /= 1.1547005;
+    // rows half a pitch apart, offset by half a pitch
+    float2 r1 = float2(g1.x, g1.y * 1.0), r2 = float2(g2.x, g2.y * 1.0);
+    float d = sqrt(min(dot(r1, r1), dot(r2, r2)));
+    float core = exp(-d * d / 0.022) * 5.5;
+    float optic = (1.0 - smoothstep(0.36, 0.44, d)) * (0.42 + 0.5 * smoothstep(0.2, 0.4, d));
+    float p = 0.05 + optic + core;
+    return mix(p, 1.0, smoothstep(0.22, 0.85, fw));
+}
 
 fragment FGBuf filmGeoFrag(FGOut in [[stage_in]],
                            constant FUniforms& u [[buffer(1)]],
@@ -171,7 +121,7 @@ fragment FGBuf filmGeoFrag(FGOut in [[stage_in]],
                            texture3d<float> noise [[texture(1)]]) {
     constexpr sampler ts(coord::normalized, filter::linear, mip_filter::linear, address::clamp_to_edge);
     constexpr sampler ns(coord::normalized, filter::linear, address::repeat);
-    uint mi = min(in.mat, 9u);
+    uint mi = min(in.mat, 8u);
     bool reflPass = u.realEye.w > 0.5;
     float3 P = in.world;
     if (reflPass && (mi == 0 || P.y < 0.0)) discard_fragment();
@@ -179,7 +129,7 @@ fragment FGBuf filmGeoFrag(FGOut in [[stage_in]],
     float3 V = normalize(u.eye.xyz - P);
     float3 albedo = kFAlbedo[mi].rgb;
     float2 sp = kFSpec[mi];
-    float wet = 0, crowdShade = 1;
+    float wet = 0;
 
     if (mi == 0) {
         // polished dance floor: large tiles, faint seams, wet patches that come and go with a slow noise
@@ -190,31 +140,26 @@ fragment FGBuf filmGeoFrag(FGOut in [[stage_in]],
         float amt = u.lens2.w;
         wet = smoothstep(0.62 - 0.5 * amt, 0.80 - 0.5 * amt, pn) * step(0.001, amt);
         wet *= 1.0 - 0.7 * seam;
-        // people standing on it: the floor between them is in their shade
-        float cz = smoothstep(3.0, 4.0, P.z) * (1.0 - smoothstep(14.4, 15.2, P.z));
-        float cx = 1.0 - smoothstep(6.9, 7.6, abs(P.x));
-        crowdShade = 1.0 - 0.55 * cz * cx * saturate(u.params.w);
         sp.y *= (0.5 + 1.2 * wet) * (1.0 - 0.6 * seam);
-    } else if (mi == 1) {   // walls: vertical acoustic slats
+    } else if (mi == 1) {   // walls: the folds of a drape
         float c = abs(N.z) > 0.5 ? P.x : P.z;
-        float s = smoothstep(0.42, 0.5, abs(fract(c * 2.2) - 0.5));
-        albedo *= 0.78 + 0.35 * (1.0 - s);
+        float fold = 0.5 + 0.5 * sin(c * 9.0 + 1.7 * sin(c * 2.3));
+        albedo *= 0.55 + 0.6 * fold;
+    } else if (mi == 3) {   // truss: brushed tube, scuffed
+        float sc = noise.sample(ns, P * 1.7).r;
+        sp.y *= 0.6 + 0.8 * sc;
+        albedo *= 0.8 + 0.4 * sc;
     } else if (mi == 7) {   // grill mesh
         float2 q = abs(N.z) > 0.5 ? P.xy : P.zy;
         float2 g = abs(fract(q * 40.0) - 0.5);
         albedo *= 0.6 + 0.6 * step(0.3, min(g.x, g.y));
-    } else if (mi == 9) {
-        albedo = in.tint;
     }
 
     float3 col = albedo * u.ambient.rgb;
-    if (mi == 9) {
-        // people read as silhouettes; the lit haze around them catches their edges
-        float edge = pow(1.0 - saturate(dot(N, V)), 2.5);
-        col += u.ambient.rgb * (0.004 + 0.03 * edge);
-    }
+    float nv = saturate(dot(N, V));
+    // metal and glass throw back more at grazing angles
+    float fresnel = (mi == 3 || mi == 6) ? 1.0 + 3.0 * pow(1.0 - nv, 4.0) : 1.0;
     int n = int(u.params.y);
-    float wrap = mi == 9 ? 0.35 : 0.0;
     for (int i = 0; i < n; i++) {
         VLight l = lights[i];
         float sw = l.color.w;
@@ -225,17 +170,15 @@ fragment FGBuf filmGeoFrag(FGOut in [[stage_in]],
         L /= d;
         float cd = dot(-L, l.dir.xyz);
         float spot = fBeam(cd, l.pos.w, l.extra.y);
-        spot += 0.004 * smoothstep(-0.2, 1.0, cd);
-        float ndl = (dot(N, L) + wrap) / (1.0 + wrap);
+        // what leaks past the optics is very little
+        spot += 0.0007 * smoothstep(-0.2, 1.0, cd);
+        float ndl = dot(N, L);
         if (ndl <= 0.0 || spot <= 0.0) continue;
         float atten = 1.0 / (0.35 + d2);
         float3 Hh = normalize(L + V);
-        float spec = pow(max(dot(N, Hh), 0.0), sp.x) * sp.y * (sp.x + 8.0) / 25.0;
-        // rim on people: light from behind catches their edges
-        float rim = mi == 9 ? pow(1.0 - saturate(dot(N, V)), 3.0) * saturate(dot(-L, V) + 0.3) * 0.5 : 0.0;
-        col += l.color.rgb * sw * spot * atten * (ndl * (albedo + spec) + rim * 0.12);
+        float spec = pow(max(dot(N, Hh), 0.0), sp.x) * sp.y * (sp.x + 8.0) / 25.0 * fresnel;
+        col += l.color.rgb * sw * spot * atten * ndl * (albedo + spec);
     }
-    col *= crowdShade;
 
     if (mi == 0 && !reflPass) {
         // planar reflection, blurred by roughness: wet patches are mirrors, dry floor a soft sheen
@@ -243,18 +186,30 @@ fragment FGBuf filmGeoFrag(FGOut in [[stage_in]],
         float dist = distance(u.eye.xyz, P);
         float3 nn = noise.sample(ns, float3(P.xz * 0.9, 0.13)).rrr;
         float2 rip = (float2(noise.sample(ns, float3(P.xz * 0.7, 0.5)).r, nn.x) - 0.5) * 0.006 / max(dist * 0.25, 0.6);
-        float nv = saturate(dot(N, V));
-        float fres = 0.05 + 0.95 * pow(1.0 - nv, 4.0);
-        float lod = mix(3.6, 0.6, wet) + 0.6 * saturate(dist / 14.0);
+        float fres = 0.06 + 0.94 * pow(1.0 - nv, 4.0);
+        float lod = mix(3.2, 0.5, wet) + 0.6 * saturate(dist / 14.0);
         float3 r = float3(refl.sample(ts, suv + rip * (0.3 + 0.7 * wet), level(lod)).rgb);
-        float gloss = mix(0.22, 0.95, wet);
-        col += r * fres * gloss * (0.55 + 0.45 * crowdShade);
+        float gloss = mix(0.30, 0.95, wet);
+        col += r * fres * gloss;
     }
 
     if (in.emit >= 0) {
-        float3 e = emissive[in.emit].rgb;
+        float4 e4 = emissive[in.emit];
+        float3 e = e4.rgb;
         float facing = saturate(dot(N, V));
-        col += e * (0.35 + 0.65 * facing);
+        float pat = 1.0;
+        if (e4.w > 0.0) {
+            // the face's own plane, from its normal (static fixtures; a moving head's pattern follows its normal)
+            float3 tx = normalize(abs(N.y) < 0.9 ? cross(float3(0, 1, 0), N) : cross(float3(1, 0, 0), N));
+            float3 ty = cross(N, tx);
+            float2 q = float2(dot(P, tx), dot(P, ty)) / e4.w;
+            float fw = max(length(dfdx(q)), length(dfdy(q)));
+            pat = fLedLattice(q, fw);
+        }
+        // a camera this close to a source is stopped down for it: the emitter keeps its structure instead of clipping
+        float dist = distance(u.realEye.xyz * float3(1, reflPass ? 1.0 : 1.0, 1), P);
+        float nd = mix(0.035, 1.0, smoothstep(0.5, 6.0, dist));
+        col += e * pat * nd * (0.3 + 0.7 * facing * facing);
     }
     FGBuf o;
     o.color = half4(half3(min(col, 6e4)), 1);
@@ -334,8 +289,12 @@ fragment FVolOut filmVolFrag(FOut in [[stage_in]],
             float h2 = noise.sample(ns, x * 0.37 + drift2 + (warp - 0.5) * 0.3).r;
             float h3 = noise.sample(ns, x * 0.93 - drift * 2.3).r;
             float hh = smoothstep(0.25, 0.80, h * 0.56 + h2 * 0.30 + h3 * 0.14);
-            float haze = 0.22 + 2.3 * hh * hh;
-            haze *= 0.75 + 0.35 * smoothstep(0.0, 3.5, x.y);
+            // close to a source the beam is narrow enough to show the fine curls of the haze drifting through it
+            float h4 = noise.sample(ns, x * 2.9 + drift2 * 5.0 + (h3 - 0.5) * 0.4).r;
+            float fine = (h4 - 0.5) * 1.1 / (1.0 + 0.5 * r);
+            float haze = max(0.5 + 1.05 * hh + fine, 0.05);
+            // the haze hangs in the room and thins out under the ceiling; right at the lens it is out of the picture
+            haze *= (0.8 + 0.2 * smoothstep(0.0, 1.5, x.y)) * (1.0 - 0.8 * smoothstep(2.9, 4.7, x.y)) * smoothstep(0.15, 1.6, t);
             float cth = dot(rel / r, -v);
             // forward-scattering lobe (Henyey-Greenstein, g = 0.55) on an isotropic base
             float phase = 0.45 + 0.55 * (0.6975 / pow(1.3025 - 1.1 * cth, 1.5));
@@ -350,7 +309,7 @@ fragment FVolOut filmVolFrag(FOut in [[stage_in]],
         tsum += lum * (sum > 0 ? tw / sum : t0);
     }
     float mean = wsum > 1e-6 ? tsum / wsum : min(tmax, 200.0);
-    o.color = half4(half3(min(acc * density * 2.4, 6e4)), half(mean));
+    o.color = half4(half3(min(acc * density * 1.7, 6e4)), half(mean));
     return o;
 }
 
@@ -389,7 +348,7 @@ fragment half4 filmCombine(FOut in [[stage_in]],
     float3 c = float3(hdr.sample(ps, uv).rgb);
     // aerial haze: distance fades into the room's bounce colour
     float T = z >= 1.0 ? 1.0 : exp(-u.ambient.w * min(tFull, 60.0));
-    c = c * T + u.ambient.rgb * 0.5 * (1.0 - T);
+    c = c * T + u.ambient.rgb * 0.08 * (1.0 - T);
     float lv = fLuma(vc), lc = fLuma(c);
     float tEff = mix(tFull, min(mean, tFull), lv / (lv + lc + 1e-4));
     float zv = tEff * max(dot(v, u.camFwd.xyz), 0.05);

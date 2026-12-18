@@ -55,8 +55,6 @@ struct SVRSettings: Codable, Sendable, Equatable {
     var apertureBlades = 7
     var grain: Float = 0.25
     var vignette: Float = 0.5
-    /// Crowd density 0 (empty room) … 1.
-    var crowd: Float = 1
     /// 0 = dry matte floor … 1 = wet mirror.
     var wetFloor: Float = 0.6
     /// Haze 0 = off … 1 = show haze … 2 = thick.
@@ -68,7 +66,7 @@ struct SVRSettings: Codable, Sendable, Equatable {
     /// transitions become soft blooms.
     var photosensitiveSafe = false
 
-    /// Seed for everything random (grain, haze jitter, crowd, handheld shake offsets).
+    /// Seed for everything random (grain, haze jitter, handheld shake offsets).
     var seed: UInt32 = 1
 
     static func preset(_ r: Resolution, fps: Int = 120) -> SVRSettings {

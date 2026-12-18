@@ -9,12 +9,12 @@ import simd
 /// Producer's job queue (Lighting › Videos); this exists so the renderer can be measured and looked at by itself.
 ///
 ///   Summit --video-info <show.json> [--venue name]
-///       JSON for shot planning: room bounds, fixtures (position, aim, kind), crowd area, anchors, sections.
+///       JSON for shot planning: room bounds, fixtures (position, aim, kind), anchors, sections.
 ///   Summit --video-render <show.json | demo> <outdir> [--edl edl.json] [--venue name]
 ///          [--size 1920x1080] [--fps 120] [--format bgra8|rgb10|yuv420_10|yuv422_10] [--samples 6]
 ///          [--start 30] [--seconds 10] [--clip name]        render a clip → <outdir>/<name>.mov (HEVC, test encode)
 ///          [--stills 31.2,40,55.5]                         full-resolution PNG stills at these track times
-///          [--safe] [--cap 10] [--no-dof] [--no-crowd] [--haze 1] [--wet 0.6] [--exposure 0] [--tonemap agx|aces] [--grain 0.25]
+///          [--safe] [--cap 10] [--no-dof] [--haze 1] [--wet 0.6] [--exposure 0] [--tonemap agx|aces] [--grain 0.25]
 ///          [--edl edl.json | --direct <style> [--cut 30]]   a Director EDL from a file, or directed in process
 ///          [--from 0]                                      program time the clip starts at (--start is track time, test reel only)
 ///   Summit --video-check-camera <edl.json> <camera_vectors.json>
@@ -56,7 +56,6 @@ enum SVRCLI {
         if a.contains("--safe") { s.photosensitiveSafe = true }
         if let c = value(a, "--cap").flatMap(Double.init) { s.strobeCapHz = c }
         if a.contains("--no-dof") { s.depthOfField = false }
-        if a.contains("--no-crowd") { s.crowd = 0 }
         if let h = value(a, "--haze").flatMap(Float.init) { s.haze = h }
         if let h = value(a, "--wet").flatMap(Float.init) { s.wetFloor = h }
         if let h = value(a, "--exposure").flatMap(Float.init) { s.exposure = h }
@@ -90,8 +89,7 @@ enum SVRCLI {
             "title": src.title, "duration": src.duration, "bpm": src.bpm, "venue": v.name,
             "units": "metres; x right (from the audience), y up, z towards the audience",
             "room": ["x": [-VizScene.roomHalfWidth, VizScene.roomHalfWidth], "y": [0, VizScene.ceiling], "z": [VizScene.backWall, VizScene.frontEdge]],
-            "crowd": ["x": [SVRCrowd.area.x.lowerBound, SVRCrowd.area.x.upperBound], "z": [SVRCrowd.area.z.lowerBound, SVRCrowd.area.z.upperBound], "head_height": [1.55, 1.9], "hands_up": 2.3],
-            "anchors": ["booth": [0, 1.1, -1.05], "dj": [0.1, 1.85, -1.62], "truss_centre": [0, 4.0, 0.9], "truss_left": [-6.2, 4.0, 0.9], "truss_right": [6.2, 4.0, 0.9],
+            "anchors": ["booth": [0, 1.1, -1.05], "truss_centre": [0, 4.0, 0.9], "truss_left": [-6.2, 4.0, 0.9], "truss_right": [6.2, 4.0, 0.9],
                         "speaker_left": [-6.4, 1.2, -1.6], "speaker_right": [6.4, 1.2, -1.6], "rig_centre": [0, 1.2, 1.5], "foh": [0, 1.7, 13]],
             "fixtures": fixtures,
         ]

@@ -11,7 +11,6 @@ struct SVREDL: Sendable {
         var exposure: Float?
         /// Multipliers on the renderer's defaults.
         var haze: Float?
-        var crowd: Float?
         var wetFloor: Float?
     }
 
@@ -32,7 +31,6 @@ struct SVREDL: Sendable {
     }
 
     struct TimingKey: Sendable { var t: Double; var u: Double; var rest: Bool }
-    struct WarpKey: Sendable { var t: Double; var show: Double }
 
     struct Shake: Sendable {
         var posAmp: Double
@@ -60,12 +58,10 @@ struct SVREDL: Sendable {
         var section: String
         var rig: String
         var fixture: UInt32?
-        var foregroundCrowd = false
         var shake: Shake?
         var spline = false
         var keys: [Key]
         var timing: [TimingKey]
-        var showTime: [WarpKey] = []
         var transitionIn = Transition()
         var transitionOut = Transition()
         var look: Look?
@@ -92,8 +88,8 @@ struct SVREDL: Sendable {
     var sourceRange: ClosedRange<Double> {
         var lo = Double.infinity, hi = -Double.infinity
         for s in shots {
-            lo = min(lo, s.srcStart, s.showTime.map(\.show).min() ?? s.srcStart)
-            hi = max(hi, s.srcEnd, s.showTime.map(\.show).max() ?? s.srcEnd)
+            lo = min(lo, s.srcStart)
+            hi = max(hi, s.srcEnd)
         }
         return lo.isFinite && hi >= lo ? lo...hi : 0...max(durationMs, 1)
     }
@@ -174,18 +170,11 @@ struct SVREDL: Sendable {
         return c
     }
 
-    /// Track time (ms) the light show is evaluated at, at program time `tMs` in shot `i` (speed ramps: the hang, the
-    /// hyperlapse). Runs on at speed 1 outside the shot.
+    /// Track time (ms) the light show is evaluated at, at program time `tMs` in shot `i`. Always real time: one
+    /// second of film is one second of the song, so the lights stay on the music.
     func showMs(shot i: Int, atMs t: Double) -> Double {
-        let s = shots[i], k = s.showTime
-        if k.isEmpty { return s.srcStart + (t - s.outStart) }
-        if t <= k[0].t { return k[0].show + (t - k[0].t) }
-        let n = k.count
-        if t >= k[n - 1].t { return k[n - 1].show + (t - k[n - 1].t) }
-        var j = 0
-        while j + 2 < n && t >= k[j + 1].t { j += 1 }
-        let x = (t - k[j].t) / (k[j + 1].t - k[j].t)
-        return k[j].show + (k[j + 1].show - k[j].show) * x
+        let s = shots[i]
+        return s.srcStart + (t - s.outStart)
     }
 
     /// Index of the shot on screen at program time `tMs`.
@@ -286,7 +275,7 @@ extension SVREDL {
         func look(_ v: Any?) -> Look? {
             guard let o = v as? [String: Any] else { return nil }
             return Look(exposure: num(o["exposure"]).map(Float.init), haze: num(o["haze"]).map(Float.init),
-                        crowd: num(o["crowd"]).map(Float.init), wetFloor: num(o["wet_floor"]).map(Float.init))
+                        wetFloor: num(o["wet_floor"]).map(Float.init))
         }
         func transition(_ v: Any?) -> Transition {
             guard let o = v as? [String: Any], let k = (o["kind"] as? String).flatMap(Transition.Kind.init(rawValue:)) else { return Transition() }
@@ -319,7 +308,6 @@ extension SVREDL {
             var s = Shot(id: (o["id"] as? NSNumber)?.intValue ?? n + 1, name: o["name"] as? String ?? "", outStart: os, outEnd: oe, srcStart: ss, srcEnd: se,
                          section: o["section"] as? String ?? "", rig: rig["kind"] as? String ?? "static", keys: keys, timing: timing, why: o["why"] as? String ?? "")
             s.fixture = (rig["fixture"] as? NSNumber)?.uint32Value
-            s.foregroundCrowd = (rig["foreground"] as? String) == "crowd"
             if let sh = rig["shake"] as? [String: Any] {
                 let ph = (sh["phases"] as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
                 if ph.count >= 6 {
@@ -327,9 +315,6 @@ extension SVREDL {
                 }
             }
             s.spline = (o["path"] as? String) == "spline"
-            for k in (o["show_time"] as? [[String: Any]]) ?? [] {
-                if let t = num(k["t_ms"]), let m = num(k["show_ms"]) { s.showTime.append(WarpKey(t: t, show: m)) }
-            }
             s.transitionIn = transition(o["transition_in"])
             s.transitionOut = transition(o["transition_out"])
             s.look = look(o["look"])
@@ -359,7 +344,7 @@ extension SVREDL {
         let moves: [(String, K, K, Transition.Kind, Bool)] = [
             ("crane-rise", (SIMD3(-0.4, 2.3, 11.5), SIMD3(0, 1.7, 1.0), 24, 2.8), (SIMD3(0.6, 3.7, 13.0), SIMD3(0, 2.0, 1.0), 26, 2.8), .fade_in, false),
             ("low-floor-push", (SIMD3(-3.4, 0.2, 3.3), SIMD3(-0.3, 1.3, 1.2), 18, 2.0), (SIMD3(-1.2, 0.24, 3.2), SIMD3(0.5, 1.6, 1.2), 18, 2.0), .dissolve, false),
-            ("crowd-pov", (SIMD3(1.6, 1.72, 8.6), SIMD3(0.2, 2.1, 1.5), 35, 1.8), (SIMD3(1.1, 1.74, 7.9), SIMD3(-0.2, 2.2, 1.5), 35, 1.8), .cut, true),
+            ("floor-handheld", (SIMD3(1.6, 1.72, 8.6), SIMD3(0.2, 2.1, 1.5), 35, 1.8), (SIMD3(1.1, 1.74, 7.9), SIMD3(-0.2, 2.2, 1.5), 35, 1.8), .cut, true),
             ("side-track", (SIMD3(-7.6, 1.5, 4.6), SIMD3(-1.0, 1.9, 1.6), 32, 2.4), (SIMD3(-7.2, 1.7, 1.2), SIMD3(0.5, 2.0, 1.8), 32, 2.4), .whip, false),
             ("dj-reverse", (SIMD3(-1.4, 2.3, -2.6), SIMD3(0.4, 1.2, 6.0), 18, 3.2), (SIMD3(1.4, 2.5, -2.6), SIMD3(-0.4, 1.2, 6.0), 18, 3.2), .flash_white, false),
             ("top-orbit", (SIMD3(-4.5, 4.4, 6.5), SIMD3(0, 0.6, 1.8), 22, 4.0), (SIMD3(4.5, 4.4, 6.5), SIMD3(0, 0.6, 1.8), 22, 4.0), .dissolve, false),

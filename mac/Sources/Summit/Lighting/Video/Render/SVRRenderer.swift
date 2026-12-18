@@ -69,7 +69,7 @@ final class SVRRenderer {
     static let baseExposure: Float = 5
 
     // pipelines
-    private let geoPipe, geoReflPipe, crowdPipe, crowdReflPipe: MTLRenderPipelineState
+    private let geoPipe, geoReflPipe: MTLRenderPipelineState
     private let volPipe, combinePipe, tilePipe, spreadPipe, dofPipe, flarePipe: MTLRenderPipelineState
     private let prefilterPipe, downPipe, upPipe, lumaPipe, chromaPipe: MTLRenderPipelineState
     private let compositePipe: MTLRenderPipelineState
@@ -80,8 +80,6 @@ final class SVRRenderer {
     private let frame: VizFrame
     private let vbuf: MTLBuffer, ibuf: MTLBuffer
     private let noise: MTLTexture
-    private var crowd: SVRCrowd
-    private var crowdV: MTLBuffer?, crowdI: MTLBuffer?, crowdInst: MTLBuffer?
 
     // targets (lazy)
     private struct Targets {
@@ -142,8 +140,6 @@ final class SVRRenderer {
         let H = Self.hdr
         geoPipe = try pipe("filmGeoVert", "filmGeoFrag", [H], samples: 4, depth: true)
         geoReflPipe = try pipe("filmGeoVert", "filmGeoFrag", [H], depth: true)
-        crowdPipe = try pipe("filmCrowdVert", "filmGeoFrag", [H], samples: 4, depth: true)
-        crowdReflPipe = try pipe("filmCrowdVert", "filmGeoFrag", [H], depth: true)
         volPipe = try pipe("fullVert", "filmVolFrag", [H, .r32Float])
         combinePipe = try pipe("fullVert", "filmCombine", [H])
         tilePipe = try pipe("fullVert", "filmCocTile", [.r16Float])
@@ -174,13 +170,6 @@ final class SVRRenderer {
               let ib = scene.indices.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: max($0.count, 4)) }),
               let nz = Self.makeNoise(device) else { throw SVRError.buffer("scene buffers") }
         vbuf = vb; ibuf = ib; noise = nz
-        let density = settings.crowd * (edl.look.crowd ?? 1)
-        crowd = SVRCrowd(seed: settings.seed, density: density, venue: venue)
-        if !crowd.instances.isEmpty {
-            crowdV = crowd.vertices.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count) }
-            crowdI = crowd.indices.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count) }
-            crowdInst = crowd.instances.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count) }
-        }
         let src = edl.sourceRange
         strobeGuard = SVRStrobeGuard(source: source, range: max(0, src.lowerBound / 1000)...max(src.upperBound / 1000, src.lowerBound / 1000 + 0.1),
                                      capHz: settings.effectiveStrobeCap, safe: settings.photosensitiveSafe)
@@ -359,13 +348,12 @@ final class SVRRenderer {
             let look = edl.look(shot: layer.shot)
             exposureEV += (look.exposure ?? 0) * layer.weight
             for s in 0..<N {
-                // program time of this sub-frame → the camera; the lights come from the (possibly ramped) show time
+                // program time of this sub-frame → the camera; the lights are sampled at the matching time of the song
                 let ts = t + (Double(s) + 0.5) / Double(N) * shutter
                 let cam = edl.camera(shot: layer.shot, atMs: ts * 1000).state
                 let showT = edl.showMs(shot: layer.shot, atMs: ts * 1000) / 1000
-                let speed = (edl.showMs(shot: layer.shot, atMs: ts * 1000 + 50) - edl.showMs(shot: layer.shot, atMs: ts * 1000 - 50)) / 100
                 guard let cb = queue.makeCommandBuffer() else { throw SVRError.buffer("command buffer") }
-                encodeSubframe(cb, T, slot: slots[li * N + s], cam: cam, look: look, time: ts, showTime: showT, speed: speed, sub: s, of: N,
+                encodeSubframe(cb, T, slot: slots[li * N + s], cam: cam, look: look, time: ts, showTime: showT, sub: s, of: N,
                                seed: index &* N &+ s, weight: layer.weight / Float(N), clear: first)
                 first = false
                 cb.commit()
@@ -516,11 +504,11 @@ final class SVRRenderer {
     }
 
     private func encodeSubframe(_ cb: MTLCommandBuffer, _ T: Targets, slot: Slot, cam: SVRCameraState, look: SVREDL.Look,
-                                time tp: Double, showTime ts: Double, speed: Double, sub: Int, of N: Int, seed: Int, weight: Float, clear: Bool) {
+                                time tp: Double, showTime ts: Double, sub: Int, of N: Int, seed: Int, weight: Float, clear: Bool) {
         // lights at this instant of the show
         frame.reset()
         source.sample(at: ts, into: frame)
-        strobeGuard.apply(to: frame, at: ts, programTime: tp, speed: speed)
+        strobeGuard.apply(to: frame, at: ts, programTime: tp)
 
         var objs = scene.objects
         for (i, h) in scene.heads where i < frame.states.count {
@@ -566,8 +554,10 @@ final class SVRRenderer {
             let s = frame.states[e.fixture]
             let c = cellColor(e.cell, e.cell, fixture: e.fixture, base: VizRenderer.displayColor(s))
             // a wedge's lens is a small, blinding source; a bar's long strip is far less intense per area
-            let hot: Float = source.venue.fixtures[e.fixture].kind == "bar" ? 9 : 70
-            ep[k] = SIMD4(c * s.intensity * e.gain * hot, 0)
+            // w: pitch of the LED lattice on the face (a strip's diodes sit closer than a wash light's)
+            let bar = source.venue.fixtures[e.fixture].kind == "bar"
+            let hot: Float = bar ? 9 : 70
+            ep[k] = SIMD4(c * s.intensity * e.gain * hot, bar ? 0.0125 : 0.021)
             bounce += c * s.intensity * e.gain * 0.02
         }
 
@@ -582,13 +572,12 @@ final class SVRRenderer {
         let hazeLevel = settings.haze * (look.haze ?? 1)
         let hazeDensity = hazeLevel * 0.06
         let maxCoc = W * 0.02
-        let ambient = SIMD3<Float>(0.004, 0.0045, 0.007) + bounce * 0.0004
-        let crowdDensity: Float = crowd.instances.isEmpty ? 0 : settings.crowd * (look.crowd ?? 1)
+        let ambient = SIMD3<Float>(0.0008, 0.0009, 0.0014) + bounce * 0.00012
         var u = Uniforms(
             viewProj: vp, invViewProj: vp.inverse,
             eye: SIMD4(cam.pos, Float(tp.truncatingRemainder(dividingBy: 10000))),
             realEye: SIMD4(cam.pos, 0),
-            params: SIMD4(hazeDensity, Float(nl), Float(seed % 64), crowdDensity),
+            params: SIMD4(hazeDensity, Float(nl), Float(seed % 64), 0),
             viewport: SIMD4(W, H, 1 / W, 1 / H),
             lens: SIMD4(cam.focusDistance, cam.cocScale(width: W), maxCoc, Float(settings.apertureBlades)),
             lens2: SIMD4(Float(sub) * 2.39996323 * 0.37 + 0.4, (Float(sub) + 0.5) / Float(N), settings.depthOfField ? 1 : 0,
@@ -623,14 +612,6 @@ final class SVRRenderer {
             e.setFragmentTexture(reflection ? nil : T.refl, index: 0)
             e.setFragmentTexture(noise, index: 1)
             e.drawIndexedPrimitives(type: .triangle, indexCount: scene.indices.count, indexType: .uint32, indexBuffer: ibuf, indexBufferOffset: 0)
-            if crowdDensity > 0, let crowdV, let crowdI, let crowdInst {
-                e.setRenderPipelineState(reflection ? crowdReflPipe : crowdPipe)
-                e.setCullMode(.none)
-                e.setVertexBuffer(crowdV, offset: 0, index: 0)
-                e.setVertexBuffer(crowdInst, offset: 0, index: 2)
-                e.drawIndexedPrimitives(type: .triangle, indexCount: crowd.indices.count, indexType: .uint32, indexBuffer: crowdI,
-                                        indexBufferOffset: 0, instanceCount: crowd.instances.count)
-            }
         }
         func volume(_ color: MTLTexture, _ dist: MTLTexture, depth: MTLTexture, uniforms: MTLBuffer) {
             full(cb, color, second: dist) { e in

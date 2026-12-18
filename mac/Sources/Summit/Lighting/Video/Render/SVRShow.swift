@@ -11,9 +11,9 @@ protocol SVRLightSource: AnyObject {
     var title: String { get }
     /// Fill `frame` (sized for `venue`) with every fixture's output at track time `t`.
     func sample(at t: Double, into frame: VizFrame)
-    /// Track-grid beat at `t` (crowd movement).
+    /// Track-grid beat at `t`.
     func beat(at t: Double) -> Double
-    /// 0…1 energy of the music at `t` (crowd excitement), smooth in time.
+    /// 0…1 energy of the music at `t`, smooth in time.
     func energy(at t: Double) -> Float
 }
 
@@ -304,20 +304,16 @@ final class SVRStrobeGuard {
     }
 
     /// Rewrite `frame` (sampled at show time `t`, shown at `programTime`) where the show flashes faster than the cap.
-    /// `speed` = show seconds per film second: in a hyperlapse every chase would become a strobe, so there the
-    /// fixtures hold their envelope instead (a time-lapse glow); in slow motion flashes only get slower.
-    func apply(to frame: VizFrame, at t: Double, programTime: Double, speed: Double = 1) {
+    func apply(to frame: VizFrame, at t: Double, programTime: Double) {
         let x = (t - t0) * Self.rate
         guard x >= 0, n > 1 else { return }
         let k = min(Int(x), n - 2)
         let f = Float(min(x - Double(k), 1))
         let g = gate(at: programTime)
-        let hx = Float(min(max((speed - 1.25) / 0.75, 0), 1))
-        let hyper = hx * hx * (3 - 2 * hx)
         for i in 0..<min(fixtures, frame.states.count) {
             let b = i * n + k
             let w = weight[b] + (weight[b + 1] - weight[b]) * f
-            guard w > 0.001 || hyper > 0.001 else { continue }
+            guard w > 0.001 else { continue }
             let env = envelope[b] + (envelope[b + 1] - envelope[b]) * f
             var s = frame.states[i]
             let cmax = min(1, simd_reduce_max(VizRenderer.displayColor(s)))
@@ -325,7 +321,6 @@ final class SVRStrobeGuard {
             let dp = min(depth[b], 1) * (safe ? 0.5 : 1)
             let target = (cmax > 0.02 ? min(1, env / cmax) : 0) * (1 - dp * (1 - g))
             s.intensity += (target - s.intensity) * w
-            if hyper > 0 { s.intensity += ((cmax > 0.02 ? min(1, env / cmax) : 0) * 0.85 - s.intensity) * hyper }
             frame.states[i] = s
         }
     }
