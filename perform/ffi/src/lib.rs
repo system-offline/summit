@@ -96,7 +96,9 @@ pub struct PEDeckFrame {
     pub quantize: bool,
     pub key_sync: bool,
     pub reverse: bool,
-    pub _pad: [u8; 1],
+    /// [sync] Grid bits: 1 = the deck uses its dynamic grid, 2 = a dynamic grid exists,
+    /// 4 = the beat at the playhead is in a low-confidence span. (Was padding: same layout.)
+    pub grid: u8,
     /// Changes on every load/eject: refetch the waveform when it does.
     pub load_gen: u64,
     pub position: f64,
@@ -548,7 +550,7 @@ pub fn to_frame(f: &Frame) -> PEFrame {
             quantize: d.quantize,
             key_sync: d.key_sync,
             reverse: d.reverse,
-            _pad: [0; 1],
+            grid: (d.grid_mode == 1) as u8 | (d.has_dynamic as u8) << 1 | (d.grid_unsure as u8) << 2,
             load_gen: f.load_gen[i],
             position: d.position,
             duration: d.duration,
@@ -741,6 +743,21 @@ pub unsafe extern "C" fn pe_set_track_info(
         artwork_jpeg: art,
     };
     guard(|| result(e.set_track_info(deck as u8, info)))
+}
+
+/// [sync] The static and dynamic grids of the track loaded with `gen` (from `pe_load`), as JSON:
+/// `{"static": {"bpm", "first_beat" (s, a downbeat), "beats_per_bar", "markers": [{"time" (s),
+/// "bpm", "beat_in_bar", "flags"}], "confidence"}, "dynamic": {…}, "mode": "static"|"dynamic"}`
+/// (perform/engine/src/grid.rs). May be called while the load is still decoding.
+#[no_mangle]
+pub unsafe extern "C" fn pe_set_grids(h: *const PEEngine, deck: i32, gen: u64, json: *const c_char) -> i32 {
+    let Some(e) = engine(h) else { return PE_ERR_NULL };
+    if !(0..PE_DECKS as i32).contains(&deck) || json.is_null() {
+        set_error(format!("deck must be 0..3 and json non-null, got {deck}"));
+        return PE_ERR_ARG;
+    }
+    let j = CStr::from_ptr(json).to_string_lossy().into_owned();
+    guard(|| result(e.set_grids(deck as u8, gen, &j)))
 }
 
 /// Controller requests for the app, drained: JSON array of

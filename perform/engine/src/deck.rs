@@ -1642,7 +1642,7 @@ impl Deck {
             has_dynamic: self.has_dynamic(),
             beat,
             beat_in_bar: g.map(|g| g.in_bar((beat + 1e-6).floor() as i64)).unwrap_or(0),
-            local_bpm: g.map(|g| g.bpm_at(here)).unwrap_or(0.0),
+            local_bpm: g.map(|g| g.display_bpm_at(here)).unwrap_or(0.0),
             grid_confidence: g.map(|g| g.confidence).unwrap_or(0.0),
             grid_unsure: g.is_some_and(|g| g.unsure_at(here)),
             sync_error_ms: f64::NAN,

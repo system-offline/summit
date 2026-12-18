@@ -78,6 +78,8 @@ struct DeckMeta {
     load_ms: Option<f64>,
     /// Title/artist/artwork/key from the app (`set_track_info`), for the AZ screens and key sync.
     info: Option<Arc<crate::xdjaz_map::TrackInfo>>,
+    /// [sync] The track's static/dynamic grids (`set_grids`), for this load.
+    grids: Option<Arc<crate::grid::GridSet>>,
 }
 
 
@@ -146,6 +148,7 @@ impl Inner {
                 track: Some(t.clone()),
                 load_ms: Some(0.0),
                 info: src.info.clone(),
+                grids: src.grids.clone(),
             };
             meta[deck as usize] = copy;
             t
@@ -161,6 +164,11 @@ impl Inner {
         let meta = self.meta.lock().unwrap();
         let m = &meta[d];
         (m.gen, m.status, m.track.clone(), m.info.clone())
+    }
+
+    /// [sync] The grids the app set for deck `d`'s current load (displays).
+    pub(crate) fn deck_grids(&self, d: usize) -> Option<Arc<crate::grid::GridSet>> {
+        self.meta.lock().unwrap()[d].grids.clone()
     }
 
     /// Raw MIDI from any source → mapped commands → audio thread.
@@ -285,6 +293,7 @@ impl Engine {
                 track: None,
                 load_ms: None,
                 info: None,
+                grids: None,
             };
         }
         let inner = self.inner.clone();
@@ -307,9 +316,15 @@ impl Engine {
                         m.status = "ready";
                         m.load_ms = Some(ms);
                         let key = m.info.as_ref().map(|i| i.key).unwrap_or(-1);
-                        drop(meta);
+                        let grids = m.grids.clone();
+                        // Send while holding `meta` so a concurrent `set_grids` can't overtake
+                        // the load on the queue (lock order: meta, then core).
                         let mut core = inner.core.lock().unwrap();
                         let _ = core.send(Msg::Load { deck, track: t, gen });
+                        if let Some(grids) = grids {
+                            let _ = core.send(Msg::Grids { deck, gen, grids });
+                        }
+                        drop(meta);
                         if key >= 0 {
                             let _ = core.command(Command::Key { deck, key });
                         }
@@ -342,6 +357,7 @@ impl Engine {
                 track: Some(t.clone()),
                 load_ms: Some(0.0),
                 info: None,
+                grids: None,
             };
         }
         self.inner.core.lock().unwrap().send(Msg::Load { deck, track: t, gen })
@@ -349,6 +365,27 @@ impl Engine {
 
     pub fn command(&self, c: Command) -> Result<(), String> {
         self.inner.command(c)
+    }
+
+    /// [sync] The static and dynamic grids of the track loaded with `gen` (JSON `GridsSpec`,
+    /// perform/engine/src/grid.rs): `{"static": {bpm, first_beat, beats_per_bar, markers,
+    /// confidence, source}, "dynamic": {…}, "mode": "static"|"dynamic"}`. Call any time after
+    /// `load_with_gen` (also while it is still decoding); replaces the estimated grid.
+    pub fn set_grids(&self, deck: u8, gen: u64, json: &str) -> Result<(), String> {
+        if deck as usize >= crate::command::DECKS {
+            return Err(format!("deck must be 0..3, got {deck}"));
+        }
+        let set = Arc::new(crate::grid::GridSet::from_json(json, self.inner.sr)?);
+        let mut meta = self.inner.meta.lock().unwrap();
+        let m = &mut meta[deck as usize];
+        if m.gen != gen {
+            return Err("deck has another track now".into());
+        }
+        m.grids = Some(set.clone());
+        if m.status == "ready" {
+            self.inner.core.lock().unwrap().send(Msg::Grids { deck, gen, grids: set })?;
+        }
+        Ok(())
     }
 
     /// Title, artist, album, key and artwork of the track on `deck` (from Summit's library), for
@@ -554,6 +591,10 @@ impl Engine {
                     s.beat_offset = 0.0;
                     s.bpm = 0.0;
                     s.scratch = false;
+                    s.has_dynamic = false;
+                    s.beat = f64::NAN;
+                    s.local_bpm = 0.0;
+                    s.sync_error_ms = f64::NAN;
                 }
                 f.status[i] = status;
                 f.load_gen[i] = m.gen;
@@ -617,6 +658,14 @@ impl Engine {
                 slip_position: if live { opt(s.slip_position) } else { None },
                 memory_cues: if live { s.memory.iter().copied().filter(|m| !m.is_nan()).collect() } else { Vec::new() },
                 crossfader_assign: ["a", "thru", "b"][(s.xf_assign as usize).min(2)],
+                grid_mode: if s.grid_mode == 1 { "dynamic" } else { "static" },
+                grid_dynamic: live && s.has_dynamic,
+                beat: if live { opt(s.beat) } else { None },
+                beat_in_bar: if live { s.beat_in_bar } else { 0 },
+                local_bpm: if live && s.local_bpm > 0.0 { Some(s.local_bpm) } else { None },
+                grid_confidence: if live { s.grid_confidence } else { 0.0 },
+                grid_unsure: live && s.grid_unsure,
+                sync_error_ms: if live { opt(s.sync_error_ms) } else { None },
             }
         };
         let decks: Vec<DeckState> = (0..crate::command::DECKS).map(deck).collect();

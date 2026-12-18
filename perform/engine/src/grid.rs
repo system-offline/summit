@@ -327,6 +327,17 @@ impl Grid {
         60.0 * self.sr / self.period_at(f)
     }
 
+    /// Tempo for displays: averaged over the bar around `f` (a drummer's per-beat scatter
+    /// doesn't make the number flicker; a tempo step shows within a bar).
+    pub fn display_bpm_at(&self, f: f64) -> f64 {
+        if !self.dynamic {
+            return self.bpm;
+        }
+        let b = self.beat_at(f);
+        let half = self.bpb.max(1) as f64 / 2.0;
+        60.0 * self.sr * 2.0 * half / (self.frame_at(b + half) - self.frame_at(b - half))
+    }
+
     /// Phase within the beat, [0, 1).
     #[inline]
     pub fn phase(&self, f: f64) -> f64 {
