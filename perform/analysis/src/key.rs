@@ -47,7 +47,14 @@ pub struct Key {
     /// Model score of the best key.
     pub score: f32,
     pub runner_up: String,
+    /// [shift-match] How far the track is tuned off A440, cents (−50…50); None if there was too little tonal
+    /// material to tell. See [`tuning_cents`].
+    #[serde(default)]
+    pub tuning_cents: Option<f32>,
 }
+
+/// The key analyzer's version (bumped from 1 when the tuning estimate was added: re-queues old key results).
+pub const KEY_VERSION: u32 = 2;
 
 const NAMES: [&str; 12] = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
 const NAMES_MINOR: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "Bb", "B"];
@@ -99,8 +106,76 @@ impl Key {
             confidence,
             score,
             runner_up,
+            tuning_cents: None,
         }
     }
+}
+
+/// [shift-match] Tuning offset from A440 in cents (−50…50), for "Shift match" (pitch-shifted key matches care
+/// about a quarter tone). Spectral peaks above G3 (where a bin is ≤ ~10 cents and parabolic refinement is good)
+/// are placed on the semitone grid; their deviations are averaged on the circle (so −49 c and +49 c agree),
+/// weighted by peak magnitude and frame loudness. Every other frame is used (it's a global average). None
+/// when the result isn't clear (too few peaks or no dominant deviation).
+pub fn tuning_cents(x: &[f32], sr: f64) -> Option<f32> {
+    if x.len() < N {
+        return None;
+    }
+    let n = (x.len() - N) / HOP + 1;
+    let mut planner = RealFftPlanner::<f32>::new();
+    let fft: Arc<dyn RealToComplex<f32>> = planner.plan_fft_forward(N);
+    let window: Vec<f32> = (0..N).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / N as f32).cos()).collect();
+    let mut buf = fft.make_input_vec();
+    let mut spec = fft.make_output_vec();
+    let mut scratch = fft.make_scratch_vec();
+    let nbin = N / 2 + 1;
+    let bin_hz = sr / N as f64;
+    let k_lo = ((440.0 * 2f64.powf((55.0 - 69.0) / 12.0)) / bin_hz).floor().max(2.0) as usize; // G3
+    let k_hi = (((440.0 * 2f64.powf((MIDI_HI as f64 - 69.0) / 12.0)) / bin_hz).ceil() as usize).min(nbin - 2);
+    let mut mag = vec![0f32; nbin];
+    let (mut sx, mut sy, mut sw, mut peaks) = (0f64, 0f64, 0f64, 0usize);
+    for f in (0..n).step_by(2) {
+        let s = &x[f * HOP..f * HOP + N];
+        let mut e = 0f32;
+        for i in 0..N {
+            buf[i] = s[i] * window[i];
+            e += s[i] * s[i];
+        }
+        let _ = fft.process_with_scratch(&mut buf, &mut spec, &mut scratch);
+        for k in 0..nbin {
+            mag[k] = (spec[k].re * spec[k].re + spec[k].im * spec[k].im).sqrt();
+        }
+        let mmax = mag[k_lo..k_hi].iter().fold(0f32, |m, &v| m.max(v));
+        if mmax <= 0.0 {
+            continue;
+        }
+        let rms = (e / N as f32).sqrt() as f64;
+        // Strong, clearly isolated peaks only (≥ 10 % of the frame's loudest).
+        let floor = mmax * 0.1;
+        for k in k_lo.max(1)..k_hi {
+            let c = mag[k];
+            if c < floor || c < mag[k - 1] || c < mag[k + 1] {
+                continue;
+            }
+            let (l, r) = ((mag[k - 1] + 1e-12).ln(), (mag[k + 1] + 1e-12).ln());
+            let d = crate::dsp::parabolic(l, (c + 1e-12).ln(), r) as f64;
+            let midi = 69.0 + 12.0 * (((k as f64 + d) * bin_hz) / 440.0).log2();
+            let a = 2.0 * std::f64::consts::PI * (midi - midi.round());
+            let w = (c / mmax) as f64 * rms;
+            sx += w * a.cos();
+            sy += w * a.sin();
+            sw += w;
+            peaks += 1;
+        }
+    }
+    if peaks < 50 || sw <= 0.0 {
+        return None;
+    }
+    // Resultant length: 1 = every peak agrees; random deviations → ~0.
+    let r = (sx * sx + sy * sy).sqrt() / sw;
+    if r < 0.15 {
+        return None;
+    }
+    Some((sy.atan2(sx) / (2.0 * std::f64::consts::PI) * 100.0) as f32)
 }
 
 /// The whole-track pitch profile: `NPITCH` semitones from C2.
@@ -263,6 +338,55 @@ mod tests {
                 assert_eq!(parse_camelot(&camelot(t, m)), Some((t, m)));
             }
         }
+    }
+
+    fn chord(cents: f64, secs: f64) -> (Vec<f32>, f64) {
+        let sr = 5512.5;
+        let n = (sr * secs) as usize;
+        // A minor material with a few harmonics, tuned `cents` off A440, changing chords every 2 s.
+        let chords = [[57.0, 60.0, 64.0, 45.0], [52.0, 55.0, 59.0, 40.0], [53.0, 57.0, 60.0, 41.0], [55.0, 59.0, 62.0, 43.0]];
+        let x = (0..n)
+            .map(|i| {
+                let t = i as f64 / sr;
+                let notes = chords[(t / 2.0) as usize % 4];
+                let mut v = 0.0;
+                for m in notes {
+                    let f0 = 440.0 * 2f64.powf((m - 69.0 + cents / 100.0) / 12.0);
+                    for h in 1..=4 {
+                        v += (2.0 * std::f64::consts::PI * f0 * h as f64 * t).sin() / h as f64;
+                    }
+                }
+                (v * 0.05) as f32
+            })
+            .collect();
+        (x, sr)
+    }
+
+    #[test]
+    fn tuning_estimate() {
+        for want in [0.0, 12.0, -20.0, 35.0, -45.0] {
+            let (x, sr) = chord(want, 16.0);
+            let got = tuning_cents(&x, sr).expect("tonal") as f64;
+            // On the circle: 45 and −55 are the same tuning.
+            let err = ((got - want + 50.0).rem_euclid(100.0) - 50.0).abs();
+            assert!(err < 4.0, "want {want} got {got}");
+        }
+    }
+
+    #[test]
+    fn tuning_needs_tonal_material() {
+        // White-ish noise: no clear tuning.
+        let mut s = 12345u32;
+        let x: Vec<f32> = (0..5512 * 10)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 17;
+                s ^= s << 5;
+                (s as f32 / u32::MAX as f32 - 0.5) * 0.2
+            })
+            .collect();
+        assert_eq!(tuning_cents(&x, 5512.5), None);
+        assert_eq!(tuning_cents(&[0.0; 100], 5512.5), None);
     }
 
     #[test]

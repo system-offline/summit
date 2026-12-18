@@ -280,6 +280,9 @@ pub fn analyze_view(pcm: PcmView<'_>, opts: &AnalysisOptions) -> Result<TrackAna
         let t = Instant::now();
         let prof = key::pitch_profile(&p.key, p.key_rate);
         out.key = key::key_from_profile(&prof);
+        if let Some(k) = out.key.as_mut() {
+            k.tuning_cents = key::tuning_cents(&p.key, p.key_rate); // [shift-match]
+        }
         if opts.debug {
             dbg.key_scores = key::key_scores(&prof).to_vec();
             dbg.chroma = key::chroma(&prof);
@@ -314,7 +317,9 @@ pub fn analyze_grid(pcm: PcmView<'_>, opts: &AnalysisOptions) -> Option<BeatGrid
 
 pub fn analyze_key(pcm: PcmView<'_>) -> Option<Key> {
     let p = prepare(pcm);
-    key::key_from_profile(&key::pitch_profile(&p.key, p.key_rate))
+    let mut k = key::key_from_profile(&key::pitch_profile(&p.key, p.key_rate))?;
+    k.tuning_cents = key::tuning_cents(&p.key, p.key_rate); // [shift-match]
+    Some(k)
 }
 
 pub fn analyze_waveform(pcm: PcmView<'_>) -> Waveforms {
