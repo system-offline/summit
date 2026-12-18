@@ -6,6 +6,8 @@ description = "Summit: export to rekordbox XML and Pioneer CDJ/XDJ USB (export.p
 # Links GPL-3.0 crates (rbox-*): fine for this personal, undistributed app (perform/export/README in lib.rs docs).
 
 [dependencies]
+# Summit's decoder: the per-file gapless trim that sets Summit's timeline (mp3.rs)
+summit_codec = { path = "../codec" }
 summit_core = { path = "../core" }
 rusqlite = { version = "0.38", features = ["bundled", "functions"] }
 serde = { version = "1", features = ["derive"] }

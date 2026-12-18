@@ -3749,6 +3749,7 @@ dependencies = [
  "sha1",
  "sha2",
  "summit_analysis",
+ "summit_codec",
  "summit_core",
  "tempfile",
  "unicode-normalization",
