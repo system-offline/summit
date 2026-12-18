@@ -85,6 +85,8 @@ Per sub-frame: planar floor reflection (scene and haze from the mirrored camera,
 
 ## 7. Measured (M4 Pro, 24 GB, 2026-12-18, debug build, other teams' jobs running)
 
+Latest run (empty room, EDL revision 2, Fine Day Anthem showcase, programme 62–82 s, 1080p120 x420 10-bit, 6 sub-frames, debug build on a loaded machine): 2,400 frames at 6.8 frames/s, process peak 429 MB, GPU 125 MB, 40.2 MB file. The figures below are from the first film (crowd still drawn, quieter machine).
+
 Film: `director/samples/fine-day-anthem.hype.highlight30.json` on the stored show `8b6ac8ed59da42b4` (venue MAIN), 29.6 s, 19 shots.
 
 | output | sub-frames | render speed | 3.5 min track takes | process memory (peak) | GPU memory |
