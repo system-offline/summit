@@ -82,16 +82,16 @@ constant float4 kFAlbedo[9] = {
     float4(0.007, 0.007, 0.009, 0), // wall (black drape)
     float4(0.016, 0.016, 0.018, 0), // ceiling
     float4(0.110, 0.112, 0.120, 0), // truss (aluminium: mostly specular)
-    float4(0.010, 0.010, 0.012, 0), // fixture body
+    float4(0.0035, 0.0035, 0.004, 0), // fixture body (matte black housing)
     float4(0.014, 0.014, 0.017, 0), // booth
     float4(0.006, 0.006, 0.008, 0), // lens (off)
     float4(0.008, 0.008, 0.009, 0), // speaker grill
-    float4(0.012, 0.012, 0.012, 0)  // led frame
+    float4(0.004, 0.004, 0.004, 0)  // led frame
 };
 // x specular power, y specular strength
 constant float2 kFSpec[9] = {
-    float2(140, 0.5), float2(5, 0.006), float2(4, 0.004), float2(70, 2.4), float2(36, 0.35),
-    float2(30, 0.16), float2(220, 2.0), float2(6, 0.02), float2(26, 0.25)
+    float2(140, 0.5), float2(5, 0.006), float2(4, 0.004), float2(70, 2.4), float2(48, 0.03),
+    float2(30, 0.16), float2(220, 2.0), float2(6, 0.02), float2(40, 0.03)
 };
 
 struct FGBuf {
@@ -174,7 +174,8 @@ fragment FGBuf filmGeoFrag(FGOut in [[stage_in]],
         spot += 0.0007 * smoothstep(-0.2, 1.0, cd);
         float ndl = dot(N, L);
         if (ndl <= 0.0 || spot <= 0.0) continue;
-        float atten = 1.0 / (0.35 + d2);
+        // a housing sits right beside its neighbours' emitters, which are not points at that range
+        float atten = 1.0 / ((mi == 4 || mi == 8 ? 1.3 : 0.35) + d2);
         float3 Hh = normalize(L + V);
         float spec = pow(max(dot(N, Hh), 0.0), sp.x) * sp.y * (sp.x + 8.0) / 25.0 * fresnel;
         col += l.color.rgb * sw * spot * atten * ndl * (albedo + spec);
