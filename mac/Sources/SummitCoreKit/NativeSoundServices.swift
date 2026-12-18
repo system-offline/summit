@@ -50,7 +50,7 @@ public final class NativeSoundServices: SoundServices, @unchecked Sendable {
         try await off {
             let r = try self.ml("ml.similar", ["uid": uid, "k": k, "space": space]) as? [String] ?? []
             if r.isEmpty, k > 0 {
-                // (like PythonSoundServices' messages: English; the screens show their own localized empty states)
+                // (English; the screens show their own localized empty states)
                 throw SummitError.other("This track has no sound fingerprint yet. It is analysed in the background; try again in a moment.")
             }
             return r
