@@ -93,6 +93,9 @@ pub struct GenParams {
     /// [ideas] "auto" = the generator picks the building blocks from the music (`ideas/`);
     /// "manual" (default) = `blocks` / `blocks2` / `emotion` as given.
     pub ideas: crate::ideas::IdeaParams,
+    /// [motif] ≥ 0.5: one motif per track, every section a variation of it (`motif/`); below:
+    /// the classic per-phrase look pools (each phrase draws a new look).
+    pub cohesion: f32,
 }
 
 impl Default for GenParams {
@@ -128,6 +131,7 @@ impl GenParams {
             scheme_params: Default::default(),
             genre: String::new(),
             ideas: Default::default(), // [ideas]
+            cohesion: 1.0,             // [motif]
         };
         match style {
             "chill" => GenParams {
@@ -596,6 +600,21 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     let p = pi.as_ref().unwrap_or(p);
     let splan = crate::schemes::plan::plan(a, p);
     let mut ctx = Ctx { p, a, beat0: -(a.downbeat_phase as f64), wedges: vec![], bars: vec![], accents: vec![] };
+    // [motif] one idea for the track, a variation of it per section (`motif/`)
+    let motif = if crate::motif::active(p) && !a.sections.is_empty() {
+        let prof = crate::motif::profile(a);
+        let peak = a.sections.iter().position(|s| matches!(s.kind, SectionKind::Drop | SectionKind::Chorus)).or_else(|| (0..a.sections.len()).max_by(|&i, &j| a.sections[i].energy.total_cmp(&a.sections[j].energy))).unwrap_or(0);
+        let anchor = splan.as_ref().map(|sp| sp.palette(peak, 0)[0]).unwrap_or_else(|| {
+            let fam = custom_family(p).unwrap_or_else(|| palette_family(&p.palette, &p.style));
+            fam[(Rng::new(p.seed, 0xC0105).next() as usize) % fam.len()][0]
+        });
+        let weight = |id: &str| splan.as_ref().map(|sp| sp.weight(peak, id)).unwrap_or(1.0);
+        let m = crate::motif::choose(a, p, &prof, &weight, anchor);
+        let vars = crate::motif::variations(a, p, &prof);
+        Some((m, vars, prof))
+    } else {
+        None
+    };
     let strobe = p.strobe.clamp(0.0, 1.0);
     let master = p.intensity.clamp(0.05, 1.0);
     let nfam = family.len();
@@ -672,6 +691,11 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
             why.push("silent: rig dark".into());
         }
         let mut prev_look: Option<LookKind> = None;
+        if let Some((_, vars, _)) = &motif {
+            if !silent {
+                why.push(vars[si].label.clone());
+            }
+        }
         for (ci, &(cb, ce)) in chunks.iter().enumerate() {
             if silent {
                 break;
@@ -697,6 +721,69 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
             };
             let pal = splan.as_ref().map(|sp| sp.palette(si, ci)).unwrap_or(pal); // [schemes]
             let follow = |lvl: f32| (lvl * (0.55 + 0.45 * en)).clamp(0.0, 1.0) * master;
+            // [motif] the section's variation of the track's motif (instead of a pool pick)
+            if let Some((mt, vars, _)) = &motif {
+                use crate::motif::VarKind;
+                let v = &vars[si];
+                let last = ci + 1 == chunks.len();
+                if sec.kind == SectionKind::Intro && sec.energy < 0.6 && p.dark_intro && !last {
+                    if ci == 0 {
+                        why.push("dark intro (the motif comes in on the last intro phrase)".into());
+                    }
+                    continue;
+                }
+                let n = chunks.len() as f32;
+                let parts: Vec<(f64, f64)> = if matches!(v.kind, VarKind::Develop | VarKind::Resolve) && cend - cs >= 8.0 {
+                    let h = cs + ((cend - cs) / 8.0).round() * 4.0;
+                    vec![(cs, h), (h, cend)]
+                } else {
+                    vec![(cs, cend)]
+                };
+                let np = parts.len() as f32;
+                let odd = ci % 2 == 1;
+                for (k, &(a0, a1)) in parts.iter().enumerate() {
+                    let f = (ci as f32 + (k as f32 + 0.5) / np) / n;
+                    let quant = |b: f32| ctx.speed(b);
+                    let (pf, pl, bf, bl) = crate::motif::looks(mt, v, pal, f, odd, &quant);
+                    let mut w = cue(a0, a1, pal[0], follow(pl));
+                    if matches!(v.kind, VarKind::Afterimage | VarKind::Sparse) && ci == 0 && k == 0 {
+                        w.fade_in = ((a1 - a0) / 4.0).min(8.0);
+                    }
+                    w.effect = Some(crate::motif::effect(mt, pf, false));
+                    ctx.wedges.push(w);
+                    // inside the full statement the bars sit out every other phrase (density)
+                    let bl = if matches!(v.kind, VarKind::Statement | VarKind::Escalated) && odd && v.level < 3 { bl * 0.3 } else { bl };
+                    let bc = bf.colors.first().copied().unwrap_or(pal[0]);
+                    let mut b = cue(a0, a1, bc, follow(bl));
+                    b.effect = Some(crate::motif::effect(mt, bf, true));
+                    ctx.bars.push(b);
+                }
+                if sec.kind == SectionKind::Outro && last {
+                    for c in [ctx.wedges.last_mut(), ctx.bars.last_mut()].into_iter().flatten() {
+                        c.intensity_to = Some(0.0);
+                    }
+                }
+                // phrase-end fill: the motif's own fragment, doubled and mirrored
+                let fills = matches!(v.kind, VarKind::Statement | VarKind::Escalated) || (v.kind == VarKind::Groove && has_kick);
+                if fills && p.movement >= 0.3 && ce - cb >= 32 && cend - cs >= 32.0 {
+                    let fs = cend - 4.0;
+                    for c in [ctx.wedges.last_mut(), ctx.bars.last_mut()].into_iter().flatten() {
+                        if c.end > fs && c.start < fs {
+                            c.end = fs;
+                        }
+                    }
+                    let quant = |b: f32| ctx.speed(b);
+                    let fx = crate::motif::fill(mt, pal, &quant);
+                    let mut w = cue(fs, cend, fx.colors[0], follow(if v.kind == VarKind::Groove { 0.8 } else { 1.0 }));
+                    w.effect = Some(crate::motif::effect(mt, fx, false));
+                    ctx.wedges.push(w);
+                    ctx.bars.push(cue(fs, cend, pal[0], 0.0));
+                    if !looks_used.contains(&"fill: the motif doubled on the last bar of each phrase") {
+                        looks_used.push("fill: the motif doubled on the last bar of each phrase");
+                    }
+                }
+                continue;
+            }
             match sec.kind {
                 SectionKind::Intro => {
                     // SoundSwitch's own scripts leave most intros dark (56 % of intro bars on the
@@ -851,6 +938,8 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
             if drama > 0.0 && sec.kind == SectionKind::Build {
                 // Live-lighting agent: the Build effect (build.rs) over the end of the build, on top
                 let max_beats = 4.0 * if drama > 0.75 { 16.0 } else if drama > 0.4 { 8.0 } else { 4.0 };
+                // [motif] the motif develops through the build; the Build effect is its last stretch
+                let max_beats = if motif.is_some() { (max_beats / 2.0f64).max(16.0) } else { max_beats };
                 let st = (drop_b - max_beats).max(s_beat);
                 let palc = splan.as_ref().map(|sp| sp.palette(si, 0)).unwrap_or(family[pal_idx]); // [schemes]
                 let bp = crate::build::BuildParams {
@@ -968,6 +1057,10 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
         }
     }
 
+    if let Some((m, vars, prof)) = &motif {
+        show.motif = Some(crate::motif::report(m, prof, vars));
+        show.meta.notes.push(m.why.clone());
+    }
     let mut accents = std::mem::take(&mut ctx.accents);
     accents.sort_by(|x, y| x.start.total_cmp(&y.start));
     show.tracks.push(GroupTrack { group: p.primary_group.clone(), cues: std::mem::take(&mut ctx.wedges) });
@@ -979,9 +1072,20 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     let pe = splan.as_ref().map(|sp| sp.effective(p));
     let p = pe.as_ref().unwrap_or(p);
     // [blocks] compose the enabled building blocks (no-op for the classic styles)
+    let before = if motif.is_some() && iplan.is_some() { show.tracks.clone() } else { vec![] };
     crate::blocks::compose::apply(a, p, &mut show);
     // [blocks2] batch-2 blocks (no-op when none is on)
     crate::blocks2::gen::apply(a, p, &mut show);
+    // [motif] Auto ideas with a second movement language: one moment, at a structural peak
+    if !before.is_empty() {
+        if let Some((en, ja)) = crate::motif::confine(&mut show, &before) {
+            if let Some(m) = show.motif.as_mut() {
+                m.contrast = Some(en.clone());
+                m.contrast_ja = Some(ja);
+            }
+            show.meta.notes.push(format!("motif: {en}"));
+        }
+    }
     // [pixels] pixel patterns on the bars, outside the blocks' spans (no-op at pixels.amount 0)
     crate::pixels::gen::apply(a, p, &mut show);
     // [schemes] realise swatches per fixture type, strobe colours, record schemes + why
@@ -1009,7 +1113,7 @@ fn kind_label(k: SectionKind) -> &'static str {
     }
 }
 
-fn colour_name(c: Color) -> &'static str {
+pub(crate) fn colour_name(c: Color) -> &'static str {
     let named: &[(Color, &str)] = &[
         (RED, "red"),
         (ORANGE, "orange"),

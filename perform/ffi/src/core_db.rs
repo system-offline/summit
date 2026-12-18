@@ -19,7 +19,92 @@ pub struct SCCore {
     core: Core,
     // --- Native services agent: phone sync / device sync, made on the first phone.* / sync.* call.
     services: std::sync::OnceLock<summit_server::Server>,
+    /// [beatlab] Which beat-grid tracker `sc_open` registered: "sbt" or "dsp" (see `beatgrid.tracker`).
+    beat_tracker: &'static str,
 }
+
+// --- [beatlab] Which beat tracker makes the grids, and why a track's grid is what it is.
+
+/// `beatgrid.tracker {}` → `{"tracker": "sbt" | "dsp", "model_path", "model_present", "restart_needed"}`.
+/// `tracker` is what this open registered (the analyzer is chosen once, in `sc_open`); `model_present`
+/// is the file's state now; `restart_needed` = they disagree (the model arrived or went after the open).
+fn beat_tracker_status(registered: &str) -> serde_json::Value {
+    #[cfg(feature = "ml")]
+    let (path, present) = (summit_ml::beat_this::model_path().to_string_lossy().into_owned(), summit_ml::beat_this::available());
+    #[cfg(not(feature = "ml"))]
+    let (path, present) = (String::new(), false);
+    serde_json::json!({
+        "tracker": registered,
+        "model_path": path,
+        "model_present": present,
+        "restart_needed": present != (registered == "sbt"),
+    })
+}
+
+/// `beatgrid.why {id | uid}` → `{"why": the track's `beatgrid_why` blob (JSON) or null, "analyzer_version",
+/// "updated_at"}`. null = the grid was not made by the current beat-grid analyzer (imported, older, or none yet).
+fn beatgrid_why(core: &Core, params: &str) -> Result<serde_json::Value, String> {
+    let p: serde_json::Value = serde_json::from_str(params).map_err(|e| format!("params: {e}"))?;
+    let id = p.get("id").and_then(serde_json::Value::as_i64);
+    let uid = p.get("uid").and_then(serde_json::Value::as_str).map(String::from);
+    if id.is_none() && uid.is_none() {
+        return Err("id or uid: missing".into());
+    }
+    core.db
+        .read(|c| {
+            let mut st = c.prepare_cached(
+                "SELECT b.data, b.analyzer_version, b.updated_at FROM analysis_blobs b JOIN tracks t ON t.id = b.track_id
+                 WHERE b.kind = ?1 AND (t.id = ?2 OR t.uid = ?3)",
+            )?;
+            let mut rows = st.query((summit_analysis::core_adapter::GRID_WHY_BLOB, id, uid))?;
+            Ok(match rows.next()? {
+                Some(r) => {
+                    let data: Vec<u8> = r.get(0)?;
+                    serde_json::json!({
+                        "why": serde_json::from_slice::<serde_json::Value>(&data).unwrap_or(serde_json::Value::Null),
+                        "analyzer_version": r.get::<_, Option<i64>>(1)?,
+                        "updated_at": r.get::<_, Option<i64>>(2)?,
+                    })
+                }
+                None => serde_json::json!({"why": null, "analyzer_version": null, "updated_at": null}),
+            })
+        })
+        .map_err(|e| e.to_string())
+}
+
+/// Whether an `analysis.queue_missing` call covers `kind` (no `kinds` = all of them).
+#[cfg(feature = "ml")]
+fn wants_kind(params: &str, kind: &str) -> bool {
+    let p: serde_json::Value = serde_json::from_str(params).unwrap_or(serde_json::Value::Null);
+    match p.get("kinds").and_then(serde_json::Value::as_array) {
+        Some(k) => k.iter().any(|x| x.as_str() == Some(kind)),
+        None => true,
+    }
+}
+
+/// Queue (lowest priority, like `analysis.queue_missing`) every finished beat grid stored by an analyzer older
+/// than the Summit Beat Tracker's version. Failed and running jobs are left alone. Returns how many.
+/// The analysed row is replaced; a user's or imported grid stays the active one, as with any re-analysis.
+#[cfg(feature = "ml")]
+fn requeue_older_grids(core: &Core) -> Result<usize, String> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    let n = core
+        .db
+        .write(|c| {
+            Ok(c.execute(
+                "UPDATE analysis_state SET status = 'queued', priority = -1, queued_at = ?1, error = NULL
+                 WHERE kind = 'beatgrid' AND status = 'done' AND version < ?2
+                   AND track_id IN (SELECT t.id FROM tracks t JOIN files f ON f.id = t.file_id WHERE f.status = 'ok' AND t.hidden = 0)",
+                (now, summit_analysis::BEATGRID_VERSION as i64),
+            )?)
+        })
+        .map_err(|e| e.to_string())?;
+    if n > 0 {
+        core.analysis.notify();
+    }
+    Ok(n)
+}
+// --- end [beatlab]
 
 #[no_mangle]
 pub extern "C" fn sc_abi_version() -> u32 {
@@ -27,6 +112,18 @@ pub extern "C" fn sc_abi_version() -> u32 {
 }
 
 /// Open (creating and migrating if needed) the database at `db_path`. NULL on failure (`pe_last_error`).
+/// [beatlab] The neural coarse beat tracker (Beat This, ONNX in summit_ml) behind summit_analysis's trait.
+#[cfg(feature = "ml")]
+struct BeatThisCoarse;
+
+#[cfg(feature = "ml")]
+impl summit_analysis::sbt::CoarseTracker for BeatThisCoarse {
+    fn track(&self, mono: &[f32], sample_rate: u32) -> Result<summit_analysis::sbt::Coarse, String> {
+        let o = summit_ml::beat_this::track(mono, sample_rate)?;
+        Ok(summit_analysis::sbt::Coarse { beats: o.beats, downbeats: o.downbeats })
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn sc_open(db_path: *const c_char) -> *mut SCCore {
     let path = match cstr(db_path, "db_path") {
@@ -40,12 +137,27 @@ pub unsafe extern "C" fn sc_open(db_path: *const c_char) -> *mut SCCore {
         Ok(core) => {
             // Summit's analyzers (beatgrid + structure, key, loudness, waveform) on the job queue; workers start
             // with the `analysis.start` method.
-            summit_analysis::core_adapter::register_all(&core.analysis, Default::default());
+            // [beatlab] Beat grids by the Summit Beat Tracker when the neural coarse tracker's model is
+            // installed (summit_ml::beat_this); otherwise, and per track when it fails, the DSP tracker.
+            // Which one is reported by `beatgrid.tracker` (Settings shows it; never a silent fallback).
+            #[cfg(feature = "ml")]
+            let beat_tracker = if summit_ml::beat_this::available() {
+                summit_analysis::core_adapter::register_all_with_coarse(&core.analysis, Default::default(), std::sync::Arc::new(BeatThisCoarse));
+                "sbt"
+            } else {
+                summit_analysis::core_adapter::register_all(&core.analysis, Default::default());
+                "dsp"
+            };
+            #[cfg(not(feature = "ml"))]
+            let beat_tracker = {
+                summit_analysis::core_adapter::register_all(&core.analysis, Default::default());
+                "dsp"
+            };
             // --- Native ML agent: the embedding analyzer ("embed": CLAP + EffNet, then map placement).
             #[cfg(feature = "ml")]
             let _ = summit_ml::register(&core.db, &core.analysis);
             // --- end Native ML agent
-            Box::into_raw(Box::new(SCCore { core, services: Default::default() }))
+            Box::into_raw(Box::new(SCCore { core, services: Default::default(), beat_tracker }))
         }
         Err(e) => {
             set_error(e.to_string());
@@ -120,8 +232,25 @@ pub unsafe extern "C" fn sc_call(
         if method == "analysis.queue_missing" {
             let _ = summit_ml::queue_missing(&core.db);
         }
+        // [beatlab] ... and, when the Summit Beat Tracker is registered, the grids an older analyzer made (the
+        // basic tracker's): `analysis.queue_missing` alone only queues tracks with no result at all.
+        if method == "analysis.queue_missing" && (*h).beat_tracker == "sbt" && wants_kind(params, "beatgrid") {
+            let _ = requeue_older_grids(core);
+        }
     }
     // --- end Native ML agent
+    // --- [beatlab] beatgrid.tracker (which tracker makes the grids) / beatgrid.why (a track's grid, explained).
+    if method == "beatgrid.tracker" || method == "beatgrid.why" {
+        let registered = (*h).beat_tracker;
+        return guard_ptr(|| {
+            let r = if method == "beatgrid.tracker" { Ok(beat_tracker_status(registered)) } else { beatgrid_why(core, params) };
+            into_c_string(match r {
+                Ok(v) => serde_json::json!({ "ok": v }).to_string(),
+                Err(e) => serde_json::json!({ "error": e }).to_string(),
+            })
+        });
+    }
+    // --- end [beatlab]
     // --- Grid editor agent: grid.edit / grid.tap / cues.plan_info (pure grid math in summit_analysis).
     if summit_analysis::core_adapter::handles(method) {
         return guard_ptr(|| into_c_string(summit_analysis::core_adapter::call_json(method, params)));

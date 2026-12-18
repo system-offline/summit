@@ -49,6 +49,7 @@ pub mod build;
 pub mod blocks; // lighting building blocks 11–20 (LIGHTING_BLOCKS.md)
 pub mod blocks2; // [blocks2] building blocks batch 2 (LIGHTING_BLOCKS_2.md)
 pub mod schemes; // [schemes] colour schemes + scheme × effect affinity (LIGHTING_SCHEMES.md)
+pub mod motif; // [motif] one idea per track, sections as its variations
 pub mod ideas; // [ideas] auto building blocks (LIGHTING_SCHEMES.md › Ideas)
 pub mod pixels; // [pixels] pixel-bar effects (LIGHTING_PIXELS.md)
 pub mod spatial; // [spatial] wedge sweeps + pixel families (LIGHTING_SCHEMES.md › Spatial families)

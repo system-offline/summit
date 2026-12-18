@@ -51,6 +51,9 @@ pub struct Show {
     /// [ideas] What Auto picked (blocks per track) and why; `ideas/`. Not read by the renderer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ideas: Option<crate::ideas::IdeasReport>,
+    /// [motif] The track's one idea and each section's variation of it; `motif/`. Not read by the renderer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motif: Option<crate::motif::MotifReport>,
     /// [codec] Set when the show's times came from another tool's timeline and were moved onto
     /// Summit's (e.g. a SoundSwitch import on an MP3). None = authored in Summit's timeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -355,6 +358,8 @@ pub enum Effect {
     Envelope(crate::blocks2::EnvelopeParams),
     /// Ganzfeld Drift: `color` → `color_to` interpolated in OKLab (perceptually even).
     Drift(crate::blocks2::DriftParams),
+    // [motif] the track's one idea, in the variation a section plays (`motif/`)
+    Motif(crate::motif::MotifFx),
 }
 
 impl Effect {
@@ -368,7 +373,7 @@ impl Effect {
 
 impl Show {
     pub fn new(meta: ShowMeta) -> Show {
-        Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![], edit: None, blocks: vec![], marks: vec![], schemes: vec![], ideas: None, timeline: None }
+        Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![], edit: None, blocks: vec![], marks: vec![], schemes: vec![], ideas: None, motif: None, timeline: None }
     }
 
     pub fn from_json(s: &str) -> Result<Show, String> {
@@ -802,6 +807,16 @@ pub(crate) fn eval_cue_masked(c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usi
             Effect::Path(pp) => intensity *= crate::blocks2::path_level(pp, (t_ms - c.bo) / c.mpb.max(1e-9), idx, n),
             Effect::Drift(dp) => color = crate::blocks2::drift_color(dp, cue, x),
             Effect::Envelope(_) => {}
+            Effect::Motif(fx) => {
+                let (col, l) = if gated && !mask.allows(crate::blocks::Layer::Pulse) && fx.family == crate::motif::Family::Pulse {
+                    let (c0, _) = crate::motif::motif_look(fx, mv_beat, idx, n, color);
+                    (c0, fx.floor + (1.0 - fx.floor) * 0.3)
+                } else {
+                    crate::motif::motif_look(fx, mv_beat, idx, n, color)
+                };
+                color = col;
+                intensity *= l;
+            }
         }
     }
     if let Some(s) = cue.strobe.as_ref().filter(|_| !gated || mask.allows(crate::blocks::Layer::Strobe)) {

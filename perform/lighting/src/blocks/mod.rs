@@ -566,6 +566,9 @@ pub fn infer_layer(c: &crate::show::Cue) -> Layer {
         Some(Effect::Chase { .. }) | Some(Effect::Run { .. }) | Some(Effect::Rainbow { .. }) | Some(Effect::Alternate { .. }) | Some(Effect::Wave(_)) | Some(Effect::Reveal(_)) | Some(Effect::Aperture(_)) | Some(Effect::Build(_)) => {
             Layer::Movement
         }
+        Some(Effect::Motif(fx)) => {
+            if fx.family == crate::motif::Family::Pulse { Layer::Pulse } else if fx.family == crate::motif::Family::Wash { Layer::Wash } else { Layer::Movement }
+        }
         _ => Layer::Wash,
     }
 }

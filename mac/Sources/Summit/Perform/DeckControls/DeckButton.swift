@@ -17,6 +17,9 @@ struct PerformDeckButton: View {
     var width: CGFloat?
     var height: CGFloat = 26
     var onRefuse: (String) -> Void = { _ in }
+    /// [beatlab] A working choice that is a poor one right now (STATIC on a track whose tempo moves): the label is a
+    /// dim amber, the key still acts.
+    var dimmed = false
     let action: () -> Void
 
     var body: some View {
@@ -27,7 +30,7 @@ struct PerformDeckButton: View {
         }
         .buttonStyle(PerformDeckKeyStyle(face: PerformDeckFace(title: title, icon: icon, lit: lit, blink: blink, role: role,
                                                                badge: badge, color: color, enabled: reason == nil,
-                                                               width: width, height: height)))
+                                                               width: width, height: height, dimmed: dimmed)))
         .help(reason.map { "\(help)\n\($0)" } ?? help)
         .accessibilityLabel(title.isEmpty ? help : title)
     }
@@ -45,6 +48,8 @@ struct PerformDeckFace {
     var enabled: Bool
     var width: CGFloat?
     var height: CGFloat
+    /// [beatlab] see `PerformDeckButton.dimmed`
+    var dimmed = false
 }
 
 struct PerformDeckKeyStyle: ButtonStyle {
@@ -91,7 +96,9 @@ struct PerformDeckKey: View {
         } else {
             let ledOn = f.lit || (f.blink && blinkOn)
             label
-                .foregroundStyle(f.lit ? Tokens.hi : live ? Tokens.hi : Tokens.tube.opacity(0.85))
+                // dimmed: a dim amber, so it reads as "works, but think twice" and not as the grey of a refused key
+                .foregroundStyle(f.dimmed && !f.lit ? PerformDeckInk.caution.opacity(live ? 0.9 : 0.6)
+                                 : f.lit ? Tokens.hi : live ? Tokens.hi : Tokens.tube.opacity(0.85))
                 .padding(.horizontal, f.height < 24 || f.title.count == 1 ? 6 : 8)
                 .frame(width: f.width, height: f.height)
                 .frame(minWidth: f.height < 24 ? 22 : 28)

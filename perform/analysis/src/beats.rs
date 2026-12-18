@@ -536,7 +536,7 @@ pub fn estimate_grid(nov: &Novelty, duration: f64, bpm_min: f64, bpm_max: f64, m
     } else {
         let first = phase.rem_euclid(period);
         // beat index of `first` relative to the beat list (beats[0] == first here)
-        vec![TempoMarker { time: first, bpm, beat_in_bar: bar_pos(0, db_phase) }]
+        vec![TempoMarker { time: first, bpm, beat_in_bar: bar_pos(0, db_phase), flags: 0 }]
     };
     if dynamic {
         beats.retain(|&t| t >= 0.0);
@@ -696,22 +696,32 @@ fn fit_markers(beats: &[f64], db_phase: usize, tol: f64) -> Vec<TempoMarker> {
             e += 1;
         }
         let p = anchored(&beats[s..=good]);
-        markers.push(TempoMarker { time: beats[s], bpm: 60.0 / p, beat_in_bar: bar_pos(s, db_phase) });
+        markers.push(TempoMarker { time: beats[s], bpm: 60.0 / p, beat_in_bar: bar_pos(s, db_phase), flags: 0 });
         if good >= n - 1 {
             break;
         }
         s = good;
     }
     if markers.is_empty() && !beats.is_empty() {
-        markers.push(TempoMarker { time: beats[0], bpm: 120.0, beat_in_bar: bar_pos(0, db_phase) });
+        markers.push(TempoMarker { time: beats[0], bpm: 120.0, beat_in_bar: bar_pos(0, db_phase), flags: 0 });
     }
     markers
 }
 
-/// Which beat (0..4) of `beats` is the first downbeat. Section changes land on bar starts: score
-/// each of the 4 positions by how much the band energies change across it (4 beats before vs
-/// after), plus how strong the low-band onset is on it.
-fn downbeat_phase(nov: &Novelty, beats: &[f64]) -> (usize, [f32; 4], [[f32; DB_FEATS]; 4]) {
+/// Per-beat audio evidence for the bar line (shared by [`downbeat_phase`] and SBT's fused bar
+/// phase, `sbt::downbeats`).
+pub(crate) struct BeatFeats {
+    /// Change of the three band energies (dB) across the beat: the 4 beats before vs the 4 from it.
+    pub change: Vec<f32>,
+    /// Low-band (kick) onset strength on the beat.
+    pub lowon: Vec<f32>,
+    /// Clap/snare-band onset strength on the beat.
+    pub midon: Vec<f32>,
+    /// Loudness of the beat (dB, sum of the bands).
+    pub loud: Vec<f32>,
+}
+
+pub(crate) fn beat_feats(nov: &Novelty, beats: &[f64]) -> BeatFeats {
     let nb = beats.len();
     // per-beat band energies in dB and low onset strength
     let mut feat = vec![[0f32; 3]; nb];
@@ -757,57 +767,81 @@ fn downbeat_phase(nov: &Novelty, beats: &[f64]) -> (usize, [f32; 4], [[f32; DB_F
         midon[j] = nov.mid[lo..hi].iter().fold(0f32, |m, &x| m.max(x));
         loud[j] = 10.0 * (feat[j].iter().map(|d| 10f32.powf(d / 10.0)).sum::<f32>() + 1e-10).log10();
     }
-    let thr = percentile(&change, 0.75);
-    let low_mean = lowon.iter().sum::<f32>() / nb.max(1) as f32 + 1e-6;
-    let mid_mean = midon.iter().sum::<f32>() / nb.max(1) as f32 + 1e-6;
-    let change_mean = change.iter().sum::<f32>() / nb.max(1) as f32 + 1e-6;
+    BeatFeats { change, lowon, midon, loud }
+}
+
+/// Which beat (0..4) of `beats` is the first downbeat. Section changes land on bar starts: score
+/// each of the 4 positions by how much the band energies change across it (4 beats before vs
+/// after), plus how strong the low-band onset is on it.
+fn downbeat_phase(nov: &Novelty, beats: &[f64]) -> (usize, [f32; 4], [[f32; DB_FEATS]; 4]) {
+    let BeatFeats { change, lowon, midon, loud } = beat_feats(nov, beats);
+    let pf = position_feats(&change, &lowon, &midon, &loud, 4);
     let mut f = [[0f32; DB_FEATS]; 4];
-    let mut counts = [0f32; 4];
-    for j in 0..nb {
-        let p = j % 4;
-        f[p][0] += (change[j] - thr).max(0.0) / change_mean;
-        f[p][1] += lowon[j] / low_mean;
-        if j + 3 < nb {
-            f[p][2] += (midon[j + 1] + midon[j + 3] - midon[j] - midon[j + 2]) / mid_mean;
-        }
-        counts[p] += 1.0;
-    }
-    for p in 0..4 {
-        for k in 0..3 {
-            f[p][k] /= counts[p].max(1.0);
-        }
-    }
-    // the track's first strong beat, and its biggest change, tend to be downbeats
-    let loud_ref = percentile(&loud, 0.9);
-    if let Some(j) = loud.iter().position(|&l| l > loud_ref - 15.0) {
-        f[j % 4][3] = 1.0;
-    }
-    if let Some((j, _)) = change.iter().enumerate().max_by(|a, b| a.1.partial_cmp(b.1).unwrap()) {
-        f[j % 4][4] = 1.0;
-    }
-    if let Some(j) = loud.iter().position(|&l| l > loud_ref - 25.0) {
-        f[j % 4][5] = 1.0;
-    }
-    if let Some(j) = lowon.iter().position(|&l| l > low_mean) {
-        f[j % 4][6] = 1.0;
-    }
-    if let Some(j) = loud.iter().position(|&l| l > loud_ref - 8.0) {
-        f[j % 4][7] = 1.0;
-    }
+    f.copy_from_slice(&pf);
     let mut scores = [0f32; 4];
     for p in 0..4 {
-        scores[p] = (0..DB_FEATS).map(|k| DB_WEIGHTS[k] * f[p][k]).sum();
+        scores[p] = position_score(&f[p]);
     }
     let best = (0..4).fold(0, |b, p| if scores[p] > scores[b] { p } else { b });
     (best, scores, f)
 }
 
-const DB_FEATS: usize = 8;
+/// The weighted downbeat score of one bar position's features.
+pub(crate) fn position_score(f: &[f32; DB_FEATS]) -> f32 {
+    (0..DB_FEATS).map(|k| DB_WEIGHTS[k] * f[k]).sum()
+}
+
+/// The downbeat features (see `DB_WEIGHTS`) of each of the `bpb` bar positions of a stretch of
+/// beats: position p = the beats p, p + bpb, … of the slices. The clap-on-2-and-4 feature is only
+/// defined for 4 beats per bar (0 otherwise).
+pub(crate) fn position_feats(change: &[f32], lowon: &[f32], midon: &[f32], loud: &[f32], bpb: usize) -> Vec<[f32; DB_FEATS]> {
+    let nb = change.len();
+    let thr = percentile(change, 0.75);
+    let low_mean = lowon.iter().sum::<f32>() / nb.max(1) as f32 + 1e-6;
+    let mid_mean = midon.iter().sum::<f32>() / nb.max(1) as f32 + 1e-6;
+    let change_mean = change.iter().sum::<f32>() / nb.max(1) as f32 + 1e-6;
+    let mut f = vec![[0f32; DB_FEATS]; bpb];
+    let mut counts = vec![0f32; bpb];
+    for j in 0..nb {
+        let p = j % bpb;
+        f[p][0] += (change[j] - thr).max(0.0) / change_mean;
+        f[p][1] += lowon[j] / low_mean;
+        if bpb == 4 && j + 3 < nb {
+            f[p][2] += (midon[j + 1] + midon[j + 3] - midon[j] - midon[j + 2]) / mid_mean;
+        }
+        counts[p] += 1.0;
+    }
+    for p in 0..bpb {
+        for k in 0..3 {
+            f[p][k] /= counts[p].max(1.0);
+        }
+    }
+    // the track's first strong beat, and its biggest change, tend to be downbeats
+    let loud_ref = percentile(loud, 0.9);
+    if let Some(j) = loud.iter().position(|&l| l > loud_ref - 15.0) {
+        f[j % bpb][3] = 1.0;
+    }
+    if let Some((j, _)) = change.iter().enumerate().max_by(|a, b| a.1.partial_cmp(b.1).unwrap()) {
+        f[j % bpb][4] = 1.0;
+    }
+    if let Some(j) = loud.iter().position(|&l| l > loud_ref - 25.0) {
+        f[j % bpb][5] = 1.0;
+    }
+    if let Some(j) = lowon.iter().position(|&l| l > low_mean) {
+        f[j % bpb][6] = 1.0;
+    }
+    if let Some(j) = loud.iter().position(|&l| l > loud_ref - 8.0) {
+        f[j % bpb][7] = 1.0;
+    }
+    f
+}
+
+pub(crate) const DB_FEATS: usize = 8;
 /// Weights of the downbeat features [section change, kick onset, clap on 2 & 4, first beat within
 /// 15 dB of the loud part, biggest change, first beat within 25 dB, first kick, first beat within
 /// 8 dB]. Fitted on 745 library tracks against rekordbox's downbeats (≈ 83 % of tracks right,
 /// split-half holdout 81–83 %).
-const DB_WEIGHTS: [f32; DB_FEATS] = [1.0, 1.0, 0.25, 0.5, 0.5, 0.5, 0.5, 0.0];
+pub(crate) const DB_WEIGHTS: [f32; DB_FEATS] = [1.0, 1.0, 0.25, 0.5, 0.5, 0.5, 0.5, 0.0];
 
 #[cfg(test)]
 mod tests {

@@ -23,6 +23,7 @@ pub mod events; // [blocks] onset classes, notes, gaps for lighting blocks
 pub mod grid;
 pub mod key;
 pub mod loudness;
+pub mod sbt; // Summit Beat Tracker (port of beatlab/algo/sbt.py + coarse_fix.py); the beat-grid analyzer when the app supplies a coarse tracker
 pub mod sections;
 pub mod structure;
 pub mod waveform;
@@ -48,6 +49,14 @@ pub use waveform::Waveforms;
 /// Bumped whenever results change; stored with each analysis so the library can re-run old ones.
 /// 2: the gapless decode (summit_codec, 2026-12): AAC and header-less / iTunSMPB MP3 positions moved 12-48 ms.
 pub const ANALYSIS_VERSION: u32 = 2;
+
+/// Version of the beat-grid analyzer when it runs the Summit Beat Tracker (a coarse tracker is
+/// registered, `core_adapter::register_all_with_coarse`). Higher than the grids stored so far
+/// (`ANALYSIS_VERSION`), so `Queue::enqueue_outdated` re-queues them; key, loudness and waveform
+/// keep `ANALYSIS_VERSION`. Must stay above `ANALYSIS_VERSION` (3 since that became 2 with the gapless
+/// decode), or DSP grids are never re-queued when the tracker's model arrives.
+pub const BEATGRID_VERSION: u32 = 3;
+const _: () = assert!(BEATGRID_VERSION > ANALYSIS_VERSION);
 
 /// Rate the beat/structure analysis runs at (approximately: an integer decimation of the file rate).
 const ANALYSIS_RATE: f64 = 11025.0;

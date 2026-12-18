@@ -59,6 +59,8 @@ final class GridEditorModel {
     private(set) var beats: [GEBeat] = []
     private(set) var markers: [GEMarker] = []
     private(set) var segments: [GESegment] = []
+    /// [beatlab] Why the analysed grid is what it is (tracker, class, static fit); nil = nothing stored.
+    private(set) var gridWhy: BeatGridWhy?
     private(set) var detail: GEWave?
     private(set) var overview: GEWave?
     private(set) var busy: String?
@@ -108,6 +110,7 @@ final class GridEditorModel {
         state = GEState(grid: active, gridLocked: t.gridLocked, key: t.key, keySource: t.keySource, keyLocked: t.keyLocked,
                         cues: t.cues.sorted(by: GridEditorModel.cueOrder))
         segments = (try? core.call("segments.list", ["id": CoreJSON.int(t.id)], as: [GESegment].self)) ?? []
+        gridWhy = core.beatGridWhy(trackID: t.id)   // [beatlab]
         refreshBeats()
         if !loaded {
             loaded = true

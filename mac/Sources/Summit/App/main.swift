@@ -8,6 +8,8 @@ import SummitUI
 // `Summit --core-import`: create Summit's own database from a copy of the old one (what the first launch does),
 // print the import report and exit. Refuses when the database already exists.
 if CommandLine.arguments.contains("--core-import") { CoreImportCommand.run() }
+SVRCLI.runIfRequested()   // --video-render / --video-info / --video-check (show-video renderer harness)
+SVPCLI.runIfRequested()   // [video] --video-make / --video-probe (show-video pipeline harness)
 let app = NSApplication.shared
 MainActor.assumeIsolated { VizDemo.runIfRequested(app) }   // --viz-demo / --viz-bench / --viz-live (Lighting visualizer)
 MainActor.assumeIsolated { VizPixelSnap.runIfRequested(app) }   // [pixels] --viz-pixels <outdir>: pixel-bar pattern stills

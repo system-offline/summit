@@ -25,6 +25,25 @@ public struct PerformTrackInfo: Codable, Sendable {
     enum CodingKeys: String, CodingKey { case id, path, exists, bpm, key, cuePoint = "cue_point", hotcues, memory, grids, syncGrid = "sync_grid" }
 }
 
+// [beatlab] How well one constant tempo fits a tempo-mapped track.
+public extension PerformTrackInfo {
+    /// Below this, the static grid "fits poorly" and the deck's STATIC is dimmed (it stays clickable).
+    /// From the 44 parity fixtures (perform/DESIGN.md, "Static grid fit"): tracks where one tempo does not hold
+    /// score 0.02–0.36, tracks where it does 0.55–1.00; 0.5 sits in the gap.
+    static let poorStaticFit = 0.5
+
+    /// The static grid's fit (0…1: the share of the track's real beats within 10 ms of the constant grid), when
+    /// the static grid was derived from a tempo-mapped grid. nil for a constant track (its one grid is the static
+    /// grid: nothing to compare), for a track without grids, and for grids stored before the fit was measured.
+    var staticGridFit: Double? {
+        guard let s = grids?["static"], s["source"]?.string?.hasSuffix("_static") == true else { return nil }
+        return s["confidence"]?.double
+    }
+
+    /// The fit, when it is poor enough to warn about; nil otherwise.
+    var poorStaticGridFit: Double? { staticGridFit.flatMap { $0 < Self.poorStaticFit ? $0 : nil } }
+}
+
 /// A track's saved cue point and 8 hot cues (seconds or nil), in Summit's database.
 public struct PerformCues: Codable, Sendable, Equatable {
     public var cuePoint: Double?

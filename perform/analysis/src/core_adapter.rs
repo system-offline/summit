@@ -2,17 +2,23 @@
 //! database's `Beatgrid`, and the analyzers to register on the core's job queue.
 //!
 //! ```ignore
-//! summit_analysis::core_adapter::register_all(&queue);   // beatgrid (+ structure), key, loudness, waveform
+//! summit_analysis::core_adapter::register_all(&queue, opts);   // beatgrid (+ structure), key, loudness, waveform
+//! summit_analysis::core_adapter::register_all_with_coarse(&queue, opts, tracker);   // the same, beat grids by SBT
 //! ```
+//!
+//! With a [`CoarseTracker`] the beat-grid analyzer runs the Summit Beat Tracker and stores its
+//! result as [`sbt_to_core`] maps it (static + dynamic grid, SCHEMA.md); the DSP grid is the
+//! fallback.
 
 use std::sync::Arc;
 
 use summit_core::jobs::{Analyzer, Context, Input, Output, SegmentOut, WaveformOut};
 use summit_core::library::Cue as CoreCue;
-use summit_core::library::{Beatgrid as CoreGrid, KeyResult, TempoMarker as CoreMarker, MARKER_USER};
+use summit_core::library::{Beatgrid as CoreGrid, KeyResult, StaticGrid as CoreStatic, TempoMarker as CoreMarker, MARKER_ANCHOR, MARKER_UNSURE, MARKER_USER};
 
 use crate::cues::{self, AutoCue, CueKind, CueOptions, ExistingCue};
-use crate::{sections, AnalysisOptions, BeatGrid, GridSource, PcmView, TempoMarker, ANALYSIS_VERSION};
+use crate::sbt::{self, CoarseTracker, SbtResult};
+use crate::{sections, AnalysisOptions, BeatGrid, GridSource, PcmView, TempoMarker, ANALYSIS_VERSION, BEATGRID_VERSION};
 
 /// This crate's grid → the database row (source/active are set by `library::put_grid`).
 pub fn to_core(g: &BeatGrid) -> CoreGrid {
@@ -38,14 +44,15 @@ pub fn to_core(g: &BeatGrid) -> CoreGrid {
                     position_ms: m.time * 1000.0,
                     bpm: m.bpm as f32,
                     beat_in_bar: m.beat_in_bar,
-                    flags: if user { MARKER_USER } else { 0 },
+                    flags: m.flags | if user { MARKER_USER } else { 0 },
                 })
                 .collect()
         } else {
             vec![]
         },
         confidence: Some(g.confidence as f64),
-        // [sync] The beat lab's port fills this for analysed dynamic grids (SCHEMA.md).
+        // The DSP analyzer and hand edits have no static grid of their own; SBT results carry one
+        // (`sbt_to_core`).
         static_grid: None,
     }
 }
@@ -57,23 +64,26 @@ pub fn from_core(c: &CoreGrid, locked: bool) -> BeatGrid {
         "imported" => GridSource::Imported,
         _ => GridSource::Analyzed,
     };
-    let mut g = if c.markers.is_empty() {
-        BeatGrid::constant(c.bpm, c.first_beat_ms / 1000.0, 1)
-    } else {
-        let mut g = BeatGrid::constant(c.bpm, c.first_beat_ms / 1000.0, 1);
-        g.markers = c
-            .markers
-            .iter()
-            .map(|m| TempoMarker { time: m.position_ms / 1000.0, bpm: m.bpm as f64, beat_in_bar: m.beat_in_bar })
-            .collect();
-        g.normalize();
-        g.bpm = c.bpm;
-        g
+    // The bar length first: `normalize` moves the first marker back to the first beat ≥ 0 and
+    // finds the first downbeat, both in bars of `beats_per_bar`. No merging: the row's markers
+    // (per-beat rows of analysed grids, their anchor/unsure flags) stay as stored.
+    let mut g = BeatGrid {
+        bpm: c.bpm,
+        markers: if c.markers.is_empty() {
+            vec![TempoMarker { time: c.first_beat_ms / 1000.0, bpm: c.bpm, beat_in_bar: 1, flags: 0 }]
+        } else {
+            c.markers.iter().map(|m| TempoMarker { time: m.position_ms / 1000.0, bpm: m.bpm as f64, beat_in_bar: m.beat_in_bar, flags: m.flags }).collect()
+        },
+        dynamic: false,
+        first_downbeat: 0.0,
+        beats_per_bar: c.beats_per_bar.clamp(1, 16) as u32,
+        confidence: 1.0,
+        source,
+        locked,
     };
-    g.beats_per_bar = c.beats_per_bar.clamp(1, 16) as u32;
+    g.normalize_keep_markers();
+    g.bpm = c.bpm;
     g.confidence = c.confidence.unwrap_or(1.0) as f32;
-    g.source = source;
-    g.locked = locked;
     g
 }
 
@@ -88,8 +98,247 @@ fn with_pcm<T>(input: Input<'_>, f: impl FnOnce(PcmView<'_>) -> T) -> Result<T, 
     }
 }
 
+// ------------------------------------------------------------------ SBT result → stored grid
+
+/// SBT results with fewer beats than this are not stored (the DSP grid is used instead).
+pub const SBT_MIN_BEATS: usize = 8;
+/// A dynamic beat counts as "on the static grid" within this (seconds).
+pub const STATIC_TOLERANCE_S: f64 = 0.010;
+/// A run of beats without a hit of their own is flagged unsure from this length on (the same
+/// minimum the tracker's "sparse" confidence sections have).
+pub const UNSURE_MIN_RUN: usize = 4;
+/// `confidence` of a grid whose class is "unsure" is at most this.
+pub const UNSURE_MAX_CONFIDENCE: f64 = 0.3;
+
+/// Per beat: is it on a machine-tight segment's lattice? (`SbtResult::markers` has one tight
+/// marker at the start of each such run and one non-tight marker per beat elsewhere.)
+fn sbt_tight_beats(r: &SbtResult) -> Vec<bool> {
+    let mut j = 0;
+    r.beats
+        .iter()
+        .map(|&t| {
+            while j + 1 < r.markers.len() && r.markers[j + 1].time <= t {
+                j += 1;
+            }
+            r.markers.get(j).is_some_and(|m| m.tight && m.time <= t)
+        })
+        .collect()
+}
+
+/// Per beat: no clear hits here. A beat is unsure when it is not on a tight segment and either
+/// was bridged (`beat_conf` < 0.5: six or more beats in a row without a hit, an extrapolated end,
+/// a repaired slip) or sits in a run of at least [`UNSURE_MIN_RUN`] consecutive beats without a
+/// hit of their own (0.5 <= `beat_conf` < 0.9). One to three hitless beats between two hits are
+/// not flagged: they are interpolated between sure neighbours. Every flagged beat lies in a
+/// `confidence_sections` span of kind "bridged" or "sparse".
+fn sbt_unsure_beats(r: &SbtResult, tight: &[bool]) -> Vec<bool> {
+    let n = r.beats.len();
+    let sparse = |i: usize| !tight[i] && r.beat_conf[i] >= 0.5 && r.beat_conf[i] < 0.9;
+    let mut out: Vec<bool> = (0..n).map(|i| !tight[i] && r.beat_conf[i] < 0.5).collect();
+    let mut i = 0;
+    while i < n {
+        if !sparse(i) {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < n && sparse(j) {
+            j += 1;
+        }
+        if j - i >= UNSURE_MIN_RUN {
+            out[i..j].iter_mut().for_each(|v| *v = true);
+        }
+        i = j;
+    }
+    out
+}
+
+/// The constant grid of a non-constant result: the tracker's static lattice (`SbtResult::static`),
+/// starting at the lattice beat that is a downbeat nearest the dynamic grid's first downbeat. Which
+/// lattice beats are downbeats: the bar phase most of the dynamic downbeats agree on (each votes
+/// for its nearest lattice beat when that is within a quarter beat). `confidence` = the share of
+/// dynamic beats within [`STATIC_TOLERANCE_S`] of a lattice beat.
+fn sbt_static(r: &SbtResult, first_downbeat: f64, bpb: i64) -> Option<CoreStatic> {
+    let bpm = r.static_grid.bpm;
+    let a = r.static_grid.anchor;
+    if !(bpm.is_finite() && bpm > 0.0 && bpm < 1000.0 && a.is_finite()) {
+        return None;
+    }
+    let p = 60.0 / bpm;
+    let k_of = |t: f64| ((t - a) / p).round() as i64;
+    let on = r.beats.iter().filter(|&&t| (t - (a + k_of(t) as f64 * p)).abs() <= STATIC_TOLERANCE_S).count();
+    let mut votes = vec![0usize; bpb as usize];
+    for &d in &r.downbeats {
+        let k = k_of(d);
+        if (d - (a + k as f64 * p)).abs() < 0.25 * p {
+            votes[k.rem_euclid(bpb) as usize] += 1;
+        }
+    }
+    let k0 = k_of(first_downbeat);
+    let best = (0..bpb as usize).fold(0, |b, i| if votes[i] > votes[b] { i } else { b });
+    let phase = if votes[best] > 0 { best as i64 } else { k0.rem_euclid(bpb) };
+    // the two lattice downbeats around the dynamic first downbeat; the nearer one, not before 0
+    let hi = k0 + (phase - k0).rem_euclid(bpb);
+    let lo = hi - bpb;
+    let t_of = |k: i64| a + k as f64 * p;
+    let mut k = if (t_of(lo) - first_downbeat).abs() < (t_of(hi) - first_downbeat).abs() { lo } else { hi };
+    while t_of(k) < -1e-9 {
+        k += bpb;
+    }
+    Some(CoreStatic { bpm, first_beat_ms: t_of(k).max(0.0) * 1000.0, confidence: Some(on as f64 / r.beats.len() as f64) })
+}
+
+/// A Summit Beat Tracker result → the database row (SCHEMA.md, "Static and dynamic grids"). None
+/// when the result is not usable as a grid: fewer than [`SBT_MIN_BEATS`] beats, beats not strictly
+/// increasing, or no valid tempo.
+///
+/// - **Constant** (class `machine_tight`, one segment, one marker): no markers, `bpm` = the
+///   lattice tempo, `first_beat_ms` = the first downbeat, no static columns (the row is static).
+/// - **Tempo segments** (class `machine_tight`, several segments): one marker per segment at its
+///   first beat with the segment's tempo, flagged [`MARKER_ANCHOR`].
+/// - **Otherwise** (`live_drifting`, `unsure`): one marker per beat at the beat's time, with the
+///   tempo to the next beat (the last one repeats the previous interval) and the beat's position
+///   in its bar; [`MARKER_ANCHOR`] on beats of machine-tight segments, [`MARKER_UNSURE`] on beats
+///   without clear hits (see `sbt_unsure_beats`: bridged beats and runs of four or more hitless
+///   beats).
+///
+/// `bpm` = the tracker's representative tempo, `first_beat_ms` = the first downbeat of the dynamic
+/// grid, times in milliseconds. `confidence` = the mean of the per-beat confidences (1 for a beat
+/// on a tight segment or with a hit of its own, 0.6 for a hitless beat in a short gap, 0.2 for a
+/// bridged one), at most [`UNSURE_MAX_CONFIDENCE`] when the class is `unsure`. Every non-constant
+/// row also carries the static grid (`sbt_static`).
+pub fn sbt_to_core(r: &SbtResult) -> Option<CoreGrid> {
+    let n = r.beats.len();
+    if n < SBT_MIN_BEATS || r.beat_in_bar.len() != n || r.beat_conf.len() != n {
+        return None;
+    }
+    if !(r.bpm.is_finite() && r.bpm > 0.0 && r.bpm < 1000.0) || !r.beats[0].is_finite() || r.beats.windows(2).any(|w| !(w[1] > w[0] && w[1].is_finite())) {
+        return None;
+    }
+    let bpb = r.beats_per_bar.clamp(1, 16);
+    let in_bar = |v: i64| v.clamp(1, bpb) as u8;
+    let first_downbeat = r.downbeats.first().copied().unwrap_or(r.beats[0]);
+    let machine = r.klass == "machine_tight" && !r.markers.is_empty() && r.markers.iter().all(|m| m.tight && m.bpm.is_finite() && m.bpm > 0.0);
+    let constant = machine && r.markers.len() == 1 && r.segments.len() == 1;
+    let markers: Vec<CoreMarker> = if constant {
+        vec![]
+    } else if machine {
+        r.markers.iter().map(|m| CoreMarker { position_ms: m.time * 1000.0, bpm: m.bpm as f32, beat_in_bar: in_bar(m.beat_in_bar), flags: MARKER_ANCHOR }).collect()
+    } else {
+        let tight = sbt_tight_beats(r);
+        let unsure = sbt_unsure_beats(r, &tight);
+        (0..n)
+            .map(|i| {
+                let d = if i + 1 < n { r.beats[i + 1] - r.beats[i] } else { r.beats[i] - r.beats[i - 1] };
+                CoreMarker {
+                    position_ms: r.beats[i] * 1000.0,
+                    bpm: (60.0 / d) as f32,
+                    beat_in_bar: in_bar(r.beat_in_bar[i]),
+                    flags: if tight[i] { MARKER_ANCHOR } else { 0 } | if unsure[i] { MARKER_UNSURE } else { 0 },
+                }
+            })
+            .collect()
+    };
+    let mut confidence = (r.beat_conf.iter().sum::<f64>() / n as f64).clamp(0.0, 1.0);
+    if r.klass == "unsure" {
+        confidence = confidence.min(UNSURE_MAX_CONFIDENCE);
+    }
+    Some(CoreGrid {
+        id: 0,
+        source: "analyzed".into(),
+        imported_from: None,
+        analyzer_version: Some(BEATGRID_VERSION as i64),
+        is_active: false,
+        bpm: r.bpm,
+        first_beat_ms: first_downbeat * 1000.0,
+        beats_per_bar: bpb,
+        markers,
+        confidence: Some(confidence),
+        static_grid: if constant { None } else { sbt_static(r, first_downbeat, bpb) },
+    })
+}
+
+/// Why [`sbt_grid`] has no grid.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SbtSkip {
+    /// The job was cancelled.
+    Cancelled,
+    /// Use the DSP grid; the reason, for the "why" record.
+    Fallback(String),
+}
+
+/// The Summit Beat Tracker on decoded audio: mono mix at the file's rate → `tracker` →
+/// conditioning + fine stage → the database row. `cancelled` is asked between the stages (the
+/// stages themselves are not interruptible: the tracker is the app's, the rest takes well under a
+/// second per track).
+pub fn sbt_grid(p: PcmView<'_>, tracker: &dyn CoarseTracker, cancelled: &dyn Fn() -> bool) -> Result<(CoreGrid, SbtResult), SbtSkip> {
+    if cancelled() {
+        return Err(SbtSkip::Cancelled);
+    }
+    let mono = crate::dsp::mono(p.samples, p.channels.max(1) as usize);
+    let raw = tracker.track(&mono, p.sample_rate).map_err(|e| SbtSkip::Fallback(format!("coarse tracker: {e}")))?;
+    if cancelled() {
+        return Err(SbtSkip::Cancelled);
+    }
+    if raw.beats.iter().chain(&raw.downbeats).any(|t| !t.is_finite()) || raw.beats.windows(2).any(|w| w[1] <= w[0]) {
+        return Err(SbtSkip::Fallback("coarse tracker: beats not finite and increasing".into()));
+    }
+    let r = sbt::analyze_with_coarse_raw(&mono, p.sample_rate, &raw, &sbt::Params::default());
+    if cancelled() {
+        return Err(SbtSkip::Cancelled);
+    }
+    match sbt_to_core(&r) {
+        Some(g) => Ok((g, r)),
+        None => Err(SbtSkip::Fallback(match &r.reason {
+            Some(why) => format!("sbt: {} beats ({why})", r.beats.len()),
+            None => format!("sbt: {} beats, no usable grid", r.beats.len()),
+        })),
+    }
+}
+
+/// Kind of the blob the beat-grid analyzer stores next to an SBT (or fallback) grid: JSON
+/// `{"path": "sbt" | "dsp", "fallback": reason?, "klass", "reason", "bpm", "beats", "markers",
+/// "unsure_markers", "tight_coverage", "coarse_beats", "coarse_fix": {...}, "static": {bpm,
+/// first_beat_ms, confidence}, "sections": [{t0, t1, kind, confidence}]}` — the "why" of a grid.
+pub const GRID_WHY_BLOB: &str = "beatgrid_why";
+
+fn why_blob(v: serde_json::Value) -> Output {
+    Output::Blob { kind: GRID_WHY_BLOB.into(), format: "json".into(), data: v.to_string().into_bytes() }
+}
+
+fn sbt_why(g: &CoreGrid, r: &SbtResult) -> Output {
+    why_blob(serde_json::json!({
+        "path": "sbt",
+        "klass": r.klass,
+        "reason": r.reason,
+        "bpm": g.bpm,
+        "beats": r.beats.len(),
+        "markers": g.markers.len(),
+        "unsure_markers": g.markers.iter().filter(|m| m.flags & MARKER_UNSURE != 0).count(),
+        "tight_coverage": r.tight_coverage,
+        "coarse_beats": r.coarse_beats,
+        "coarse_fix": r.coarse_fix,
+        "static": g.static_grid,
+        "sections": r.confidence_sections,
+    }))
+}
+
+/// The beat-grid analyzer (kind "beatgrid"). With a coarse tracker: the Summit Beat Tracker
+/// ([`sbt_grid`]), version [`BEATGRID_VERSION`]; the DSP grid when the tracker fails or the result
+/// is not usable. Without one: the DSP grid, version [`ANALYSIS_VERSION`], as before.
 pub struct GridAnalyzer {
     pub opts: AnalysisOptions,
+    pub coarse: Option<Arc<dyn CoarseTracker>>,
+}
+
+impl GridAnalyzer {
+    fn dsp_grid(&self, p: PcmView<'_>) -> Result<Option<CoreGrid>, String> {
+        let opts = AnalysisOptions { kinds: crate::Kinds { grid: true, structure: true, key: false, waveform: false, loudness: false }, ..self.opts.clone() };
+        let a = crate::analyze_view(p, &opts).map_err(|e| e.to_string())?;
+        // Phrases and sections (with intro/outro) come from the "structure" analyzer, which also places auto cues.
+        let _ = a.structure;
+        Ok(a.grid.as_ref().map(to_core))
+    }
 }
 
 impl Analyzer for GridAnalyzer {
@@ -97,19 +346,36 @@ impl Analyzer for GridAnalyzer {
         "beatgrid"
     }
     fn version(&self) -> u32 {
-        ANALYSIS_VERSION
+        if self.coarse.is_some() {
+            BEATGRID_VERSION
+        } else {
+            ANALYSIS_VERSION
+        }
     }
     fn run(&self, input: Input<'_>, cx: &Context<'_>) -> Result<Output, String> {
         if cx.cancelled() {
             return Err("cancelled".into());
         }
-        let opts = AnalysisOptions { kinds: crate::Kinds { grid: true, structure: true, key: false, waveform: false, loudness: false }, ..self.opts.clone() };
-        let a = with_pcm(input, |p| crate::analyze_view(p, &opts))?.map_err(|e| e.to_string())?;
-        let Some(g) = a.grid else { return Ok(Output::Nothing) };
-        // Phrases and sections (with intro/outro) come from the "structure" analyzer, which also places auto cues.
-        let _ = a.structure;
-        let out = vec![Output::Beatgrid(to_core(&g))];
-        Ok(Output::Many(out))
+        with_pcm(input, |p| {
+            let mut fallback = None;
+            if let Some(tracker) = &self.coarse {
+                match sbt_grid(p, tracker.as_ref(), &|| cx.cancelled()) {
+                    Ok((g, r)) => return Ok(Output::Many(vec![sbt_why(&g, &r), Output::Beatgrid(g)])),
+                    Err(SbtSkip::Cancelled) => return Err("cancelled".to_string()),
+                    Err(SbtSkip::Fallback(why)) => fallback = Some(why),
+                }
+            }
+            let Some(g) = self.dsp_grid(p)? else { return Ok(Output::Nothing) };
+            if cx.cancelled() {
+                return Err("cancelled".into());
+            }
+            let mut out = vec![];
+            if let Some(why) = fallback {
+                out.push(why_blob(serde_json::json!({"path": "dsp", "fallback": why, "bpm": g.bpm, "markers": g.markers.len()})));
+            }
+            out.push(Output::Beatgrid(g));
+            Ok(Output::Many(out))
+        })?
     }
 }
 
@@ -286,9 +552,20 @@ impl Analyzer for StructureAnalyzer {
     }
 }
 
-/// Register all of this crate's analyzers on the core's queue.
+/// Register all of this crate's analyzers on the core's queue (beat grids by the DSP analyzer).
 pub fn register_all(q: &summit_core::jobs::Queue, opts: AnalysisOptions) {
-    q.register(Arc::new(GridAnalyzer { opts: opts.clone() }));
+    register(q, opts, None);
+}
+
+/// [`register_all`] with the Summit Beat Tracker as the beat-grid analyzer: `tracker` is the
+/// coarse stage (the neural model, owned by the app). The "beatgrid" analyzer then has version
+/// [`BEATGRID_VERSION`], so `Queue::enqueue_outdated` re-queues the grids analysed before.
+pub fn register_all_with_coarse(q: &summit_core::jobs::Queue, opts: AnalysisOptions, tracker: Arc<dyn CoarseTracker>) {
+    register(q, opts, Some(tracker));
+}
+
+fn register(q: &summit_core::jobs::Queue, opts: AnalysisOptions, coarse: Option<Arc<dyn CoarseTracker>>) {
+    q.register(Arc::new(GridAnalyzer { opts: opts.clone(), coarse }));
     q.register(Arc::new(StructureAnalyzer { opts: opts.clone(), cues: CueOptions::default() }));
     q.register(Arc::new(KeyAnalyzer));
     q.register(Arc::new(LoudnessAnalyzer));
@@ -415,5 +692,90 @@ mod tests {
         let e = edit_core_grid(&to_core(&g), false, |x| grid_shift(x, 0.01));
         assert_eq!(e.source, "user");
         assert!((e.first_beat_ms - (g.first_downbeat + 0.01) * 1000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn marker_flags_are_the_database_bits() {
+        assert_eq!((FLAG_USER, FLAG_ANCHOR, FLAG_UNSURE), (MARKER_USER, MARKER_ANCHOR, MARKER_UNSURE));
+    }
+
+    /// An analysed per-beat row in 3/4 as `sbt_to_core` writes it: beats every 0.5 s exactly (so
+    /// consecutive markers continue each other's tempo), a tight stretch, an unsure stretch.
+    fn per_beat_row() -> CoreGrid {
+        let markers: Vec<CoreMarker> = (0..48)
+            .map(|i| CoreMarker {
+                // the row starts on beat 2 of a bar, within one beat of 0
+                position_ms: 250.0 + 500.0 * i as f64 + if (30..34).contains(&i) { 0.4 } else { 0.0 },
+                bpm: 120.0,
+                beat_in_bar: ((i + 1) % 3 + 1) as u8,
+                flags: if i < 12 { MARKER_ANCHOR } else if (20..28).contains(&i) { MARKER_UNSURE } else { 0 },
+            })
+            .collect();
+        CoreGrid {
+            id: 0,
+            source: "analyzed".into(),
+            imported_from: None,
+            analyzer_version: Some(BEATGRID_VERSION as i64),
+            is_active: false,
+            bpm: 120.0,
+            first_beat_ms: 1250.0,
+            beats_per_bar: 3,
+            markers,
+            confidence: Some(0.8),
+            static_grid: None,
+        }
+    }
+
+    #[test]
+    fn per_beat_row_keeps_its_markers_flags_and_bar() {
+        let row = per_beat_row();
+        let g = from_core(&row, false);
+        assert_eq!(g.beats_per_bar, 3);
+        assert_eq!(g.source, GridSource::Analyzed);
+        // every marker survives where it was (0.4 ms offsets included), with its flags
+        assert_eq!(g.markers.len(), row.markers.len());
+        for (m, c) in g.markers.iter().zip(&row.markers) {
+            assert_eq!((m.time * 1000.0, m.beat_in_bar, m.flags), (c.position_ms, c.beat_in_bar, c.flags));
+        }
+        // the first downbeat is found in bars of three
+        assert!((g.first_downbeat - 1.25).abs() < 1e-9, "{}", g.first_downbeat);
+        let beats = g.beats(24.0);
+        assert_eq!(beats.len(), 48);
+        assert!(beats.iter().enumerate().all(|(i, b)| b.in_bar as usize == (i + 1) % 3 + 1));
+        // and the row comes back the same
+        let back = to_core(&g);
+        assert_eq!(back.markers, row.markers);
+        assert_eq!((back.beats_per_bar, back.bpm, back.first_beat_ms), (3, 120.0, 1250.0));
+        assert_eq!(back.markers.iter().filter(|m| m.flags & MARKER_UNSURE != 0).count(), 8);
+        assert_eq!(back.markers.iter().filter(|m| m.flags & MARKER_ANCHOR != 0).count(), 12);
+    }
+
+    #[test]
+    fn a_three_four_row_starting_late_moves_back_in_bars_of_three() {
+        // constant 3/4 row whose first downbeat is 4 beats in: the first beat ≥ 0 is beat 3
+        let row = CoreGrid { markers: vec![], first_beat_ms: 2000.0, ..per_beat_row() };
+        let g = from_core(&row, false);
+        assert!((g.markers[0].time - 0.0).abs() < 1e-9);
+        assert_eq!(g.markers[0].beat_in_bar, 3);
+        assert!((g.first_downbeat - 0.5).abs() < 1e-9, "{}", g.first_downbeat);
+        assert!((to_core(&g).first_beat_ms - 500.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_edit_of_a_per_beat_row_merges_only_what_is_redundant() {
+        let row = per_beat_row();
+        let e = edit_core_grid(&row, false, |x| grid_shift(x, 0.01));
+        assert_eq!(e.source, "user");
+        assert!(e.markers.iter().all(|m| m.flags & MARKER_USER != 0));
+        // the unsure span and the anchored span are still there, and no beat moved by the merge
+        let g = from_core(&e, false);
+        let beats = g.beats(24.2);
+        assert_eq!(beats.len(), 48);
+        for (b, c) in beats.iter().zip(&row.markers) {
+            assert!((b.time - (c.position_ms / 1000.0 + 0.01)).abs() < 1e-4 + 1e-9, "beat at {} vs {}", b.time, c.position_ms);
+            let f = g.markers[g.marker_at(b.time + 1e-6)].flags;
+            assert_eq!(f & (MARKER_ANCHOR | MARKER_UNSURE), c.flags, "flags at {}", b.time);
+        }
+        assert!(e.markers.len() < row.markers.len());
     }
 }

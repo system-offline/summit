@@ -26,7 +26,22 @@ pub struct TempoMarker {
     pub bpm: f64,
     /// Position of this beat in its bar, 1..=beats_per_bar (1 = downbeat).
     pub beat_in_bar: u8,
+    /// Marker flags, the database's bits ([`FLAG_USER`], [`FLAG_ANCHOR`], [`FLAG_UNSURE`]); they
+    /// hold from this marker to the next, like the tempo.
+    #[serde(default)]
+    pub flags: u8,
 }
+
+/// Marker flag: placed or moved by the user (`summit_core::library::MARKER_USER`).
+pub const FLAG_USER: u8 = 1;
+/// Marker flag: pinned to a transient (`MARKER_ANCHOR`).
+pub const FLAG_ANCHOR: u8 = 2;
+/// Marker flag: low confidence from this marker to the next (`MARKER_UNSURE`).
+pub const FLAG_UNSURE: u8 = 4;
+
+/// How far (seconds) a marker may sit from the previous marker's lattice and still be merged into
+/// it as redundant (same tempo, same flags, same bar position).
+const MERGE_TOLERANCE_S: f64 = 1e-4;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BeatGrid {
@@ -60,7 +75,7 @@ impl BeatGrid {
     pub fn constant(bpm: f64, beat_time: f64, beat_in_bar: u8) -> BeatGrid {
         let mut g = BeatGrid {
             bpm,
-            markers: vec![TempoMarker { time: beat_time, bpm, beat_in_bar: beat_in_bar.clamp(1, 4) }],
+            markers: vec![TempoMarker { time: beat_time, bpm, beat_in_bar: beat_in_bar.clamp(1, 4), flags: 0 }],
             dynamic: false,
             first_downbeat: 0.0,
             beats_per_bar: 4,
@@ -78,11 +93,25 @@ impl BeatGrid {
 
     /// Re-establish the invariants after an edit: sorted markers, first marker moved back to the
     /// earliest beat ≥ 0, merged duplicates, `first_downbeat`, `bpm`, `dynamic`.
+    ///
+    /// The merge removes markers an edit made redundant (a marker that continues the previous
+    /// one: same tempo, same anchor/unsure flags, same bar position, on its lattice within 0.1 ms), so no beat
+    /// moves by more than that and no flag is lost.
     pub fn normalize(&mut self) {
+        self.normalize_markers(true);
+    }
+
+    /// [`normalize`](Self::normalize) without the merge: every marker of a stored row stays where
+    /// it is (the per-beat rows of analysed grids, with their flags).
+    pub fn normalize_keep_markers(&mut self) {
+        self.normalize_markers(false);
+    }
+
+    fn normalize_markers(&mut self, merge: bool) {
         let bpb = self.bpb();
         self.markers.retain(|m| m.bpm.is_finite() && m.bpm > 1.0 && m.time.is_finite());
         if self.markers.is_empty() {
-            self.markers.push(TempoMarker { time: 0.0, bpm: if self.bpm > 1.0 { self.bpm } else { 120.0 }, beat_in_bar: 1 });
+            self.markers.push(TempoMarker { time: 0.0, bpm: if self.bpm > 1.0 { self.bpm } else { 120.0 }, beat_in_bar: 1, flags: 0 });
         }
         self.markers.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap());
         self.markers.dedup_by(|b, a| (b.time - a.time).abs() < 1e-4);
@@ -101,11 +130,11 @@ impl BeatGrid {
         // merge markers that continue the previous tempo exactly
         let mut out: Vec<TempoMarker> = Vec::with_capacity(self.markers.len());
         for m in self.markers.drain(..) {
-            if let Some(last) = out.last() {
+            if let (true, Some(last)) = (merge, out.last()) {
                 let k = ((m.time - last.time) * last.bpm / 60.0).round();
-                let on = (last.time + k * 60.0 / last.bpm - m.time).abs() < 1e-3;
+                let on = (last.time + k * 60.0 / last.bpm - m.time).abs() < MERGE_TOLERANCE_S;
                 let pos = ((last.beat_in_bar as i64 - 1 + k as i64).rem_euclid(bpb) + 1) as u8;
-                if (last.bpm - m.bpm).abs() < 1e-6 && on && pos == m.beat_in_bar {
+                if (last.bpm - m.bpm).abs() < 1e-6 && on && pos == m.beat_in_bar && (last.flags ^ m.flags) & !FLAG_USER == 0 {
                     continue;
                 }
             }
@@ -311,7 +340,7 @@ pub fn grid_add_marker(g: &BeatGrid, t: f64, bpm: Option<f64>, snap: bool) -> Be
     let k = ((at - m.time) * m.bpm / 60.0).round() as i64;
     let in_bar = ((m.beat_in_bar as i64 - 1 + k).rem_euclid(g.bpb()) + 1) as u8;
     let mut out = g.clone();
-    out.markers.push(TempoMarker { time: at, bpm: bpm.filter(|b| b.is_finite() && *b > 1.0).unwrap_or(m.bpm), beat_in_bar: in_bar });
+    out.markers.push(TempoMarker { time: at, bpm: bpm.filter(|b| b.is_finite() && *b > 1.0).unwrap_or(m.bpm), beat_in_bar: in_bar, flags: FLAG_USER });
     out.dynamic = true;
     out.edited()
 }
@@ -325,6 +354,8 @@ pub fn grid_move_marker(g: &BeatGrid, idx: usize, t: f64) -> BeatGrid {
     let hi = g.markers.get(idx + 1).map(|m| m.time - 1e-3).unwrap_or(f64::INFINITY);
     let mut out = g.clone();
     out.markers[idx].time = t.clamp(lo, hi);
+    // a moved marker is the user's: no longer pinned to a transient or unsure
+    out.markers[idx].flags = FLAG_USER;
     out.edited()
 }
 

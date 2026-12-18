@@ -24,7 +24,7 @@ fn open_call_close() {
         let h = sc_open(path.as_ptr());
         assert!(!h.is_null());
         let st = call(h, "status", "{}");
-        assert_eq!(st["ok"]["schema"], 1);
+        assert_eq!(st["ok"]["schema"], 2); // migrations 0001 + 0002 (sync grids)
         let r = call(h, "playlists.create", r#"{"name": "A"}"#);
         assert_eq!(r["ok"]["id"], 1);
         assert!(call(h, "bogus", "{}")["error"].is_string());

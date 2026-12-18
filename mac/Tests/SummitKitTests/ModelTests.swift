@@ -62,3 +62,32 @@ func fixture(_ name: String) throws -> Data {
         #expect(APIClient.detail(Data("<!DOCTYPE html><p>x".utf8)) == nil)
     }
 }
+
+// [beatlab] Static grid fit: only a static grid derived from a tempo-mapped grid has one, and only a poor one warns.
+@Suite struct StaticGridFit {
+    func info(_ grids: String) throws -> PerformTrackInfo {
+        try JSONDecoder().decode(PerformTrackInfo.self, from: Data(#"{"id":"a","path":"/x.mp3","exists":true,"bpm":126,"hotcues":[],"grids":\#(grids),"sync_grid":"static"}"#.utf8))
+    }
+
+    @Test func poorFitWarns() throws {
+        let t = try info(#"{"static":{"bpm":126.28,"first_beat":0.04,"beats_per_bar":4,"markers":[],"confidence":0.07,"source":"analyzed_static"},"dynamic":{"bpm":126,"markers":[]},"mode":"static"}"#)
+        #expect(t.staticGridFit == 0.07)
+        #expect(t.poorStaticGridFit == 0.07)
+    }
+
+    @Test func goodFitDoesNot() throws {
+        let t = try info(#"{"static":{"bpm":113.2,"first_beat":0.1,"markers":[],"confidence":0.74,"source":"analyzed_static"},"dynamic":{"bpm":113,"markers":[]},"mode":"static"}"#)
+        #expect(t.staticGridFit == 0.74)
+        #expect(t.poorStaticGridFit == nil)
+    }
+
+    @Test func constantTrackIsNeverDimmed() throws {
+        // the active grid has no markers: it is the static grid; its confidence is the tracker's, not a fit
+        let t = try info(#"{"static":{"bpm":128,"first_beat":0.25,"markers":[],"confidence":0.2,"source":"analyzed"},"dynamic":null,"mode":"static"}"#)
+        #expect(t.staticGridFit == nil && t.poorStaticGridFit == nil)
+        #expect(try info("null").poorStaticGridFit == nil)
+        // a stored static grid without a measured fit
+        let old = try info(#"{"static":{"bpm":128,"first_beat":0.25,"markers":[],"confidence":null,"source":"analyzed_static"},"dynamic":null,"mode":"static"}"#)
+        #expect(old.poorStaticGridFit == nil)
+    }
+}

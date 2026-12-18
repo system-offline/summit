@@ -96,6 +96,13 @@ enum PerfS {
     static var gridDynamic: String { t("gridDynamic", "DYNAMIC", "可変") }
     static var gridHelp: String { t("gridHelp", "Grid: STATIC = one tempo for the whole track; DYNAMIC = follows the track's tempo changes beat by beat. Sync, loops, beat jumps and quantize use the one shown. Click to switch; the track remembers it.", "グリッド：固定＝曲全体で一定のテンポ、可変＝曲のテンポ変化に拍ごとに追従。シンク・ループ・ビートジャンプ・クオンタイズは表示中のグリッドを使います。クリックで切替（曲ごとに記憶）。") }
     static var gridUnsureHelp: String { t("gridUnsure", "The dynamic grid is unsure here (few clear hits): sync holds the tempo and corrects gently.", "この区間は可変グリッドの確度が低い（明確な打音が少ない）ため、シンクはテンポを保ち、緩やかに補正します。") }
+    // [beatlab] conf = share of the track's beats within 10 ms of the one-tempo grid
+    static func gridStaticPoor(_ conf: Double, showing: Bool) -> String {
+        let c = String(format: "%.2f", conf)
+        return showing
+            ? t("gridStaticPoor", "Static grid fits poorly (confidence {c}): this track's tempo moves, so one tempo drifts off its beats. Click for DYNAMIC, which follows them.", "固定グリッドはこの曲に合っていません（確度 {c}）：テンポが動くため、一定テンポでは拍からずれていきます。クリックで可変に切り替えると拍に追従します。", ["c": c])
+            : t("gridStaticPoorOther", "Static grid fits poorly (confidence {c}): this track's tempo moves, so DYNAMIC is the better choice here.", "固定グリッドはこの曲に合っていません（確度 {c}）：テンポが動くため、ここでは可変が適しています。", ["c": c])
+    }
     static var gridNoDynamic: String { t("gridNoDynamic", "This track has no dynamic grid yet: it appears once Summit has analysed the track's tempo changes", "この曲にはまだ可変グリッドがありません（テンポ変化の解析後に使えます）") }
     static var syncHelp: String { t("syncHelp2", "Sync: match this deck's tempo (and beats) to the master deck; press again to leave sync. While synced, the master's tempo fader leads. Controller: SYNC", "シンク：このデッキのテンポ（と拍）をマスターデッキに合わせます。もう一度押すと解除。シンク中はマスターのテンポフェーダーが基準です。コントローラー：SYNC") }
     static var syncNoBPM: String { t("syncNoBPM", "This track has no BPM to sync with", "この曲にはシンクに使うBPMがありません") }

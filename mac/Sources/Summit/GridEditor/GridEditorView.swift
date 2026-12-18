@@ -23,6 +23,10 @@ struct GridEditorView: View {
             } else {
                 gridBar
                 Hairline()
+                if model.analyzedGrid != nil {   // [beatlab] which tracker made the grid, what it found, static fit
+                    BeatlabGridWhyStrip(why: model.gridWhy, editingAnalysed: model.state.grid?.source == "analyzed")
+                    Hairline()
+                }
                 GEZoomedWave(model: model).frame(minHeight: 150)
                 GEOverview(model: model).frame(height: 38)
                 Hairline()

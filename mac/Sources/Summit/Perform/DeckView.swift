@@ -465,12 +465,15 @@ struct PerformGridToggle: View {
         let deck = model.decks[d]
         let dynamic = deck.gridDynamic && deck.hasDynamicGrid
         let reason: String? = !deck.loaded ? nil : (deck.hasDynamicGrid || deck.gridDynamic ? nil : PerfS.gridNoDynamic)
+        // [beatlab] One tempo doesn't hold for this track: STATIC is dimmed (still clickable) and says why.
+        let poor: Double? = deck.loaded && d < model.poorStaticFit.count ? model.poorStaticFit[d] : nil
         PerformDeckButton(title: short ? "" : (dynamic ? PerfS.gridDynamic : PerfS.gridStatic),
                           icon: short ? (dynamic ? "waveform.path" : "minus") : nil, lit: dynamic,
                           color: dynamic && deck.gridUnsure ? Tokens.violet : Tokens.cyan,
                           reason: deck.loaded ? reason : L("light.deck.loadFirst", en: "Load a track first", ja: "先に曲をロードしてください"),
-                          help: PerfS.gridHelp + (dynamic && deck.gridUnsure ? "\n" + PerfS.gridUnsureHelp : ""),
-                          height: height, onRefuse: onRefuse) {
+                          help: (poor.map { PerfS.gridStaticPoor($0, showing: !dynamic) + "\n" } ?? "") + PerfS.gridHelp
+                              + (dynamic && deck.gridUnsure ? "\n" + PerfS.gridUnsureHelp : ""),
+                          height: height, onRefuse: onRefuse, dimmed: poor != nil && !dynamic) {
             model.setSyncGrid(d, dynamic: !deck.gridDynamic)
         }
         .uiAnchor("perf.grid.\(d)")

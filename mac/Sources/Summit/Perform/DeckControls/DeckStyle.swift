@@ -21,6 +21,8 @@ enum PerformDeckInk {
     /// Opaque equivalents of tube outlines (rails draw dividers under their border, so these must not stack).
     static let railBorder = Color(hex: 0x2E3D57)
     static let railDivider = Color(hex: 0x1A2640)
+    /// [beatlab] A choice that works but is a poor one right now (the app's warning amber).
+    static let caution = Color(hex: 0xFFC46B)
 }
 
 /// True inside a rail: a segment draws no outline of its own, only a leading divider.

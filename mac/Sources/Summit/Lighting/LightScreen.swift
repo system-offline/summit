@@ -11,6 +11,7 @@ struct LightScreen: View {
     @AppStorage("light.side") private var side = "tracks"
     /// Right panel width (drag its left edge; double-click resets).
     @AppStorage("light.panelWidth") private var panelWidth = 420.0
+    @AppStorage("light.view") private var lightView = "stage"   // [video] stage | videos
     private var m: LightModel { LightModel.shared }
     private var perf: PerformModel { PerformModel.shared }
 
@@ -21,6 +22,7 @@ struct LightScreen: View {
             VStack(spacing: 0) {
                 LightControlBar(narrow: narrow)
                 Hairline()
+                if (SVPQueue.shared.snapshotView ?? lightView) == "videos" { SVPVideosView() } else {   // [video] Lighting › Videos
                 if let e = m.lastError {
                     HStack(spacing: Tokens.s2) {
                         Image(systemName: "exclamationmark.triangle").foregroundStyle(Tokens.danger)
@@ -60,6 +62,7 @@ struct LightScreen: View {
                     }
                     .frame(width: min(max(narrow && panelWidth == 420 ? 300 : panelWidth, 280), max(280, geo.size.width * 0.6)))   // default 300 when narrow
                 }
+                }   // [video]
             }
         }
         // Perform's waveforms and times on this screen are drawn from the display link this view hosts.
@@ -92,6 +95,7 @@ struct LightScreen: View {
             followDeck(perf.reference)
             if perf.audioOn { perf.pausePlayer() }   // one audio path: the decks
             m.attach(app)
+            SVPQueue.shared.attach(app)   // [video]
             m.screenAppeared()
             if LightModel.isSnapshot { snapshotSetup() }
         }
@@ -103,7 +107,7 @@ struct LightScreen: View {
     }
 
     private func snapshotSetup() {
-        if let p = app.router.route.param { m.runSnapshotScript(p) }
+        if let p = app.router.route.param { m.runSnapshotScript(p); SVPQueue.shared.snapshot(p) }   // [video] videos, vsheet:<id>, vrender:<id>
     }
 
     @ViewBuilder private var stage: some View {
@@ -154,6 +158,7 @@ struct LightControlBar: View {
                             : L("light.off", en: "Off · costs nothing", ja: "オフ・負荷なし"))
                     .font(Typo.small).foregroundStyle(m.isOn ? Tokens.green : Tokens.faint).lineLimit(1)
                     .layoutPriority(-1)
+                SVPViewSwitch()   // [video] Stage | Videos
                 Spacer(minLength: Tokens.s2)
                 LightOutputMenu()
             }

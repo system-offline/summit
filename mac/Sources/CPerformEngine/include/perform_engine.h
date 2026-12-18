@@ -387,6 +387,32 @@ char *pe_light_pixel_preview_layout_json(const PELightPixelPreview *p);
 char *pe_light_pixel_info_json(bool create);
 /// [spatial] Mark pixel bar `id` upside down (segment 1 at the top) in "MAIN (pixel bars)". 0 = ok, < 0 = error.
 int32_t pe_light_pixel_flip(uint32_t id, bool flip);
+/* --- [video] offline show sampler (show-video renderer; perform/ffi/src/lighting_video.rs, perform/video/RENDER.md) ---
+ * A show evaluated on a venue at any track time, in memory: no engine, no output, nothing sent or written.
+ * show: path to a show JSON or the JSON; venue: saved name | JSON | NULL (the show's venue, else MAIN). */
+typedef struct PELightShowSampler PELightShowSampler;
+typedef struct PELightSample {
+    float r, g, b, w, a, uv; /* emitter colour 0..1 */
+    float intensity;         /* 0..1, the show's strobes and envelopes applied */
+    float pan, tilt, spin;   /* -1..1; NaN = not moved by the show */
+} PELightSample;
+typedef struct PELightCellF {
+    float r, g, b, intensity; /* cell colour 0..1, absolute intensity 0..1 */
+} PELightCellF;
+_Static_assert(sizeof(PELightSample) == 40, "PELightSample layout");
+_Static_assert(sizeof(PELightCellF) == 16, "PELightCellF layout");
+PELightShowSampler *pe_light_show_sampler_new(const char *show, const char *venue); /* NULL on error (pe_last_error) */
+/* out: venue fixture order; cells (may be NULL): max(1, cells) per fixture, venue order. Returns the fixture count. */
+int32_t pe_light_sample_show(PELightShowSampler *s, double t_seconds, PELightSample *out, size_t cap,
+                             PELightCellF *cells, size_t cells_cap);
+double pe_light_show_sampler_beat(const PELightShowSampler *s, double t_seconds);
+char *pe_light_show_sampler_info_json(const PELightShowSampler *s); /* show meta, sections, venue; pe_string_free */
+void pe_light_show_sampler_free(PELightShowSampler *s);
+/* [video] Direct a film: show + venue + analysis -> EDL JSON (perform/video/EDL.md). Deterministic; reads files only.
+ * show: path | JSON. venue: name | JSON | NULL. analysis: path | JSON | NULL (NULL = the stored analysis if any).
+ * options: NULL | {"style":"festival|club|architectural|hype","seed":1,"cut":"full"|<seconds>,"overlays":true,"aspect":1.7777}.
+ * NULL on error (pe_last_error); free with pe_string_free. */
+char *pe_video_direct(const char *show, const char *venue, const char *analysis, const char *options);
 char *pe_light_import_venue(const char *name);  /* import from SoundSwitch + save; venue JSON or NULL */
 /* Control One / Micro DMX units on the bus, read-only (nothing opened):
  * [{"model","vendor_id","product_id","serial","location_id","device_version"}] */

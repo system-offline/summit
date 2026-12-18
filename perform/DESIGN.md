@@ -442,6 +442,23 @@ cheaper preset, unmeasured). Before: in + out × tempo, off by 0.18 ms at +2 % a
 | played, Dynamic, keylock on | 0.13 | 0.47 | 0.56 |
 | any of these on the Static grid | 26–29 | 48–50 (most kicks > 50 ms apart) | |
 
+**Static grid fit (the deck dims STATIC).** An analysed tempo-mapped grid stores a static grid with a
+confidence: the share of the track's beats within 10 ms of that one-tempo lattice (`Beatgrid.static_grid.confidence`;
+`app.perform_track` → `grids.static.confidence`, with `source` ending in `_static`). Below **0.5**
+(`PerformTrackInfo.poorStaticFit`) the deck's grid button dims STATIC and its tooltip reads "Static grid fits poorly
+(confidence 0.07)…"; it stays clickable. A constant track (no markers, no stored static grid: its one grid is the
+static grid) is never dimmed. The threshold is from the 44 parity fixtures (`parity_fixtures_map_to_rows` in
+`analysis/tests/sbt_grid.rs`), of which 27 have a tempo-mapped grid:
+
+| group | n | static confidence |
+|---|---|---|
+| one tempo does not hold | 19 | 0.02–0.36 (median 0.06; 18 of 19 ≤ 0.23). The synthetic ramps, rubato and wandering tempo: 0.02–0.03; synthetic played takes (`s04_live_rock`, `s05_live_tight`): 0.10, 0.23; 13 library tracks: 0.04–0.36 (9 live, 3 unsure, 1 machine-tight with tempo steps) |
+| in between | 2 | 0.55 (`s09_soft_sidechain`: constant tempo, soft hits, every beat unsure — Static is the right grid) and 0.66 (`syn_step_120_132`: Static is right for two thirds of the track) |
+| one tempo holds | 6 | 0.74–1.00 (4 live library tracks that keep their tempo: 0.74, 0.85, 0.89, 0.98; machine-tight: 0.87, 1.00) |
+
+0.5 is the middle of the widest gap (0.36–0.55). It leaves both in-between tracks undimmed; 0.7 would dim both,
+and the first of them is a track where Static is the better grid. The 17 constant fixtures have no static grid.
+
 The XDJ-AZ screens get the selected grid's real beats and bar positions (`grid_beats`) and the local tempo
 (bar-averaged); summit does not send Pro DJ Link beat packets (listen only), so there is nothing to keep in step there.
 - `ANALYSIS_VERSION` and `CUES_VERSION` are now 2, so the jobs queue re-runs analyzed grids, sections and cues.

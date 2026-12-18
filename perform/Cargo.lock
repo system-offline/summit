@@ -2748,6 +2748,7 @@ dependencies = [
  "summit_analysis",
  "summit_codec",
  "summit_core",
+ "summit_director",
  "summit_export",
  "summit_ml",
  "summit_server",
@@ -3667,6 +3668,15 @@ dependencies = [
  "tempfile",
  "unicode-normalization",
  "walkdir",
+]
+
+[[package]]
+name = "summit_director"
+version = "0.1.0"
+dependencies = [
+ "perform_lighting",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

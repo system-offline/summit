@@ -13,7 +13,7 @@ default = ["lighting", "stems"]
 # Stems (perform/stems): separation jobs, cache, attaching stems to decks: pe_stems_* functions.
 stems = ["dep:perform_stems"]
 # Lighting subsystem (perform/lighting, Mac only): pe_light_* functions. perform_jni never links it.
-lighting = ["dep:perform_lighting", "perform_prodjlink/lighting", "dep:midir", "dep:serde"]
+lighting = ["dep:perform_lighting", "perform_prodjlink/lighting", "dep:midir", "dep:serde", "dep:summit_director"]
 # Summit core (perform/core): the library database, scanner, analysis queue: sc_* functions (header
 # perform/ffi/include/summit_core.h). Off by default until the app switches over; perform_jni never links it.
 core = ["dep:summit_core", "dep:summit_analysis", "dep:summit_export", "dep:summit_server", "ml"]
@@ -25,6 +25,8 @@ perform_engine = { path = "../engine" }
 # Codec agent: pe_codec_info (the decoder's codec / gapless trim per file)
 summit_codec = { path = "../codec" }
 perform_lighting = { path = "../lighting", optional = true }
+# [video] show videos: the director (pe_video_direct: show + venue + analysis -> EDL JSON), with `lighting`.
+summit_director = { path = "../video/director", optional = true }
 # Lighting control surface (Control One MIDI port, input only): pe_light_call "control.*".
 midir = { version = "0.11", optional = true }
 serde = { version = "1", optional = true }

@@ -290,6 +290,14 @@ fn synth_analysis() -> Analysis {
 fn generator_adds_pixel_patterns_with_reasons() {
     let a = synth_analysis();
     let mut p = perform_lighting::generate::GenParams::preset("party");
+    // [motif] with the motif on, the drop's pixel pattern is the motif's peak pattern
+    let ms = perform_lighting::generate::generate_with(&a, &p);
+    let m = ms.motif.as_ref().expect("a motif");
+    let ds = ms.sections.iter().find(|s| s.kind == SectionKind::Drop).unwrap().start;
+    let dp: Vec<Pattern> = ms.tracks.iter().flat_map(|t| &t.cues).filter(|c| c.start >= ds && c.start < ds + 48.0).filter_map(|c| if let Some(Effect::Pixel(f)) = &c.effect { Some(f.pattern) } else { None }).collect();
+    assert!(!dp.is_empty() && dp.iter().all(|x| Some(*x) == m.px_peak || *x == Pattern::Spectrum), "{dp:?} vs {:?}", m.px_peak);
+    // the classic pools (cohesion 0): the drop opens with the shockwave
+    p.cohesion = 0.0;
     let show = perform_lighting::generate::generate_with(&a, &p);
     let px: Vec<&Cue> = show.tracks.iter().flat_map(|t| &t.cues).filter(|c| matches!(c.effect, Some(Effect::Pixel(_)))).collect();
     assert!(px.len() >= 3, "{} pixel cues", px.len());
