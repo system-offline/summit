@@ -67,7 +67,7 @@ data class LanState(
 )
 
 /**
- * Wi-Fi sync with Summit on the Mac (src/summit/lan.py): same Wi-Fi, no Tailscale. The Mac advertises "_summit._tcp"
+ * Wi-Fi sync with Summit on the Mac (perform/server lan.rs, in Summit.app): same Wi-Fi, no Tailscale. The Mac advertises "_summit._tcp"
  * over Bonjour; the app finds it, pairs once with the code from the Mac's Settings › Wi-Fi sync, and then sends a
  * token with every request to it.
  * - Phone: while the Mac is reachable on the Wi-Fi the app talks to it directly (faster than Tailscale).
