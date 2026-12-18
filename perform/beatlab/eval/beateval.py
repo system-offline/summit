@@ -80,11 +80,35 @@ def rb_beats(tempos, dur):
     return beats, inbar
 
 
+def mp3_lame_trim(path):
+    """Samples a gapless decoder (symphonia, CoreAudio) trims from the start of this MP3: 529 + the
+    LAME/Lavc encoder delay when the first frame carries a Xing/Info tag with that extension, else 0.
+    The file is only read."""
+    with open(path, "rb") as f:
+        data = f.read(400000)
+    pos = 0
+    if data[:3] == b"ID3":
+        z = data[6:10]
+        pos = 10 + ((z[0] << 21) | (z[1] << 14) | (z[2] << 7) | z[3]) + (10 if data[5] & 0x10 else 0)
+    while pos < len(data) - 4 and not (data[pos] == 0xFF and (data[pos + 1] & 0xE0) == 0xE0):
+        pos += 1
+    fr = data[pos:pos + 2000]
+    if not any(0 <= fr.find(t) < 60 for t in (b"Xing", b"Info")):
+        return 0
+    i = max(fr.find(b"LAME"), fr.find(b"Lavc"))
+    if i <= 0:
+        return 0
+    d = fr[i + 21:i + 24]
+    return 529 + ((d[0] << 4) | (d[1] >> 4))
+
+
 def stage_rekordbox(truths):
-    """rekordbox_raw: the XML grid as is. rekordbox: the same with rekordbox's MP3 decoder offset
-    removed (rekordbox's MP3 timeline sits 0, 1 or 2 MP3 frames (1152 samples) after symphonia's,
-    per file; we take the whole number of frames nearest the grid's median error against truth, so
-    only rekordbox's error *within* a frame is scored. Other formats: no correction)."""
+    """rekordbox_raw: the XML grid as is (rekordbox's own timeline). rekordbox: the same moved onto
+    the summit_codec timeline. For MP3, Pioneer's timeline is the untrimmed decode, often plus one
+    MPEG frame (perform/export/EXPORT.md): rekordbox time = ours + (trim + k·1152)/sr, with trim read
+    from the file's LAME tag and k ∈ {0, 1, 2} not predictable from headers, so k is the value that
+    best explains the grid's median error against truth. Only rekordbox's error within a frame is
+    therefore scored on MP3s. Other formats: no correction."""
     if not os.path.exists(RB_XML):
         return
     idx = rekordbox_index()
@@ -100,12 +124,14 @@ def stage_rekordbox(truths):
         beats = np.array(beats)
         base = dict(id=t.id, sample_rate=info["sample_rate"], beat_in_bar=inbar, markers=len(e["tempos"]), dynamic=len(e["tempos"]) > 1, bpm=e["bpm"])
         json.dump(dict(base, algo="rekordbox_raw", beats=beats.tolist()), open(os.path.join(C.PRED, "rekordbox_raw", t.id + ".json"), "w"))
-        off = 0.0
+        off, extra = 0.0, {}
         if info["codec"] == "mp3":
-            err = beats[M.nearest(beats, t.ref)] - t.ref
-            frame = 1152.0 / info["sample_rate"]
-            off = float(np.clip(np.round(np.median(err) / frame), 0, 2) * frame)
-        json.dump(dict(base, algo="rekordbox", beats=(beats - off).tolist(), offset_removed_ms=off * 1000), open(os.path.join(C.PRED, "rekordbox", t.id + ".json"), "w"))
+            trim = mp3_lame_trim(t.audio)
+            err = np.median(beats[M.nearest(beats, t.ref)] - t.ref) * info["sample_rate"]
+            k = min((0, 1, 2), key=lambda k: abs(err - (trim + 1152 * k)))
+            off = (trim + 1152 * k) / info["sample_rate"]
+            extra = dict(mp3_trim=trim, mp3_extra_frames=k)
+        json.dump(dict(base, algo="rekordbox", beats=(beats - off).tolist(), offset_removed_ms=off * 1000, **extra), open(os.path.join(C.PRED, "rekordbox", t.id + ".json"), "w"))
         n += 1
     log(f"[rekordbox] {n} tracks found in rekordbox.xml")
 
