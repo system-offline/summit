@@ -1,4 +1,4 @@
-// Summit's own library database in the app: where it lives, the first-run import from the Python app's database,
+// Summit's own library database in the app: where it lives, the first-run import from the old (Python-era) database,
 // scanning + watching the music folder (read only), background analysis, daily backups, and the state the
 // Settings › Library database section shows (trigger, progress, why).
 import Foundation
@@ -23,14 +23,13 @@ public struct CorePaths: Sendable, Equatable {
         self.db = db; self.legacy = legacy; self.libraryRoot = libraryRoot; self.backups = backups
     }
 
-    /// The paths for this launch, or nil = run without the core (as before: everything from the service).
+    /// The paths for this launch (nil only when a snapshot has no database to copy).
     ///
-    /// - `SUMMIT_CORE=0`: off.
     /// - `SUMMIT_CORE_DB` (+ `SUMMIT_LEGACY_DB`, `SUMMIT_LIBRARY_ROOT`): explicit paths (tests use scratch copies).
-    /// - Otherwise the real `~/summit/data/summit-core.db` — but only for the real app: not in snapshot / UI-test
-    ///   mode and not when `SUMMIT_SERVER` points at a test server, so a test never touches the real database.
+    /// - Snapshot / UI-test mode without `SUMMIT_CORE_DB`: a fresh read-only copy of the real database in a temp
+    ///   folder (`snapshotCopy`), so a test never writes the real one.
+    /// - Otherwise the real `~/summit/data/summit-core.db`.
     public static func resolve(env: [String: String] = ProcessInfo.processInfo.environment, testMode: Bool) -> CorePaths? {
-        if env["SUMMIT_CORE"] == "0" { return nil }
         let home = FileManager.default.homeDirectoryForCurrentUser
         let root = env["SUMMIT_ROOT"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent("summit")
         let musicRoot = env["SUMMIT_LIBRARY_ROOT"] ?? home.appendingPathComponent("Music/Music/Media.localized").path
@@ -40,11 +39,31 @@ public struct CorePaths: Sendable, Equatable {
             return CorePaths(db: db, legacy: legacy, libraryRoot: musicRoot,
                              backups: db.deletingLastPathComponent().appendingPathComponent("backups/core"))
         }
-        if testMode { return nil }
-        if let s = env["SUMMIT_SERVER"], !s.contains(":8766") { return nil }
         let data = root.appendingPathComponent("data")
+        if testMode { return snapshotCopy(of: data.appendingPathComponent("summit-core.db"), libraryRoot: musicRoot) }
         return CorePaths(db: data.appendingPathComponent("summit-core.db"), legacy: data.appendingPathComponent("summit.db"),
                          libraryRoot: musicRoot, backups: data.appendingPathComponent("backups/core"))
+    }
+}
+
+extension CorePaths {
+    /// A consistent copy (SQLite online backup, source opened read-only) of `real` in a new temp folder, for
+    /// snapshots: nil when there is no database to copy. The copy is the app's database for that launch only.
+    static func snapshotCopy(of real: URL, libraryRoot: String) -> CorePaths? {
+        guard FileManager.default.fileExists(atPath: real.path) else { return nil }
+        let tmp = FileManager.default.temporaryDirectory
+        // Copies left by earlier snapshot launches whose process is gone (~200 MB each).
+        for d in (try? FileManager.default.contentsOfDirectory(atPath: tmp.path)) ?? [] where d.hasPrefix("summit-snapshot-") {
+            if let pid = Int32(d.dropFirst("summit-snapshot-".count)), kill(pid, 0) != 0 {
+                try? FileManager.default.removeItem(at: tmp.appendingPathComponent(d))
+            }
+        }
+        let dir = tmp.appendingPathComponent("summit-snapshot-\(ProcessInfo.processInfo.processIdentifier)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let db = dir.appendingPathComponent("summit-core.db")
+        do { try CoreSetup.copyDatabase(from: real, to: db) } catch { return nil }
+        return CorePaths(db: db, legacy: dir.appendingPathComponent("summit.db"), libraryRoot: libraryRoot,
+                         backups: dir.appendingPathComponent("backups/core"))
     }
 }
 
@@ -151,8 +170,12 @@ public final class CoreModel {
     /// `SUMMIT_CORE_ANALYSIS=0` (tests): don't start analysis workers.
     public var analysisEnabled = ProcessInfo.processInfo.environment["SUMMIT_CORE_ANALYSIS"] != "0"
 
-    public init(paths: CorePaths?) {
+    /// Snapshot / UI-test launch: no phone listener, no folder watching side effects beyond the scratch copy.
+    public let testMode: Bool
+
+    public init(paths: CorePaths?, testMode: Bool = false) {
         self.paths = paths
+        self.testMode = testMode
     }
 
     /// Open (importing first if there is no database yet), install the data source on `api`, start scanning,
@@ -170,13 +193,13 @@ public final class CoreModel {
                 importedThisLaunch = true
             }
             let core = try await Task.detached(priority: .userInitiated) { try SummitCore(path: paths.db.path) }.value
-            let backend = CoreBackend(core: core, helper: api.helperOnly)
+            let backend = CoreBackend(core: core)
             self.backend = backend
             // --- Native services agent: phone sync / device sync in-process, in front of CoreBackend.
-            let services = NativeServices(core: core, next: backend)
+            let services = NativeServices(core: core, next: backend, dataDir: paths.db.deletingLastPathComponent())
             self.services = services
             api.install(local: services.routes)
-            Task { await services.startIfOn() }
+            if !testMode { Task { await services.startIfOn() } }
             // --- end Native services agent
             phase = .ready
         } catch {

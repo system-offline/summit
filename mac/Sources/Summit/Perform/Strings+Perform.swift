@@ -37,7 +37,6 @@ enum PerfS {
     static var noSoundOutput: String { t("noSoundOutput", "No sound output", "音声出力なし") }
     static func engineFailed(_ e: String) -> String { t("engineFailed", "The audio engine didn't start: {e}. Check System Settings › Sound, then press Start audio.", "オーディオエンジンを開始できませんでした：{e}。システム設定 › サウンドを確認して「オーディオ開始」を押してください。", ["e": e]) }
     static func noOutput(_ e: String) -> String { t("noOutput", "No sound card: {e}. Decks play silently. Check System Settings › Sound, then Stop audio and Start audio.", "サウンドカードがありません：{e}。デッキは無音で再生されます。システム設定 › サウンドを確認し、オーディオを停止→開始してください。", ["e": e]) }
-    static var serverLost: String { t("serverLost", "Summit's server isn't answering; retrying… If this stays, quit and reopen Summit.", "Summitのサーバーが応答しません。再試行中… 続く場合はSummitを再起動してください。") }
     static var dismiss: String { t("dismiss", "Dismiss", "閉じる") }
     static var noController: String { t("noController", "No controller", "コントローラーなし") }
     static var controllerButtonHelp: String { t("controllerButtonHelp", "Show or hide the controller panel (Hercules DJControl MIX: connection, pairing, what each button did)", "コントローラーパネルの表示／非表示（Hercules DJControl MIX：接続・ペアリング・各ボタンの動作履歴）") }
@@ -52,7 +51,6 @@ enum PerfS {
     static func fileMissing(_ p: String) -> String { t("fileMissing", "The file isn't where Summit last saw it ({p}). Reconnect the drive, or rescan the library.", "ファイルが前回の場所にありません（{p}）。ドライブを接続するか、ライブラリを再スキャンしてください。", ["p": p]) }
     static var notInLibrary: String { t("notInLibrary", "This track isn't in Summit's library any more.", "この曲はSummitのライブラリにもうありません。") }
     static var libraryLoading: String { t("libraryLoading", "Summit is still loading the library; try again in a moment.", "Summitがライブラリを読み込み中です。少し待ってから再試行してください。") }
-    static var serverDown: String { t("serverDown", "Summit's server didn't answer. Check it's running, then try again.", "Summitのサーバーが応答しませんでした。起動しているか確認して再試行してください。") }
     static func engineSays(_ e: String) -> String { t("engineSays", "The audio engine said: {e}", "オーディオエンジン：{e}", ["e": e]) }
     static var couldNotDecode: String { t("couldNotDecode", "the file couldn't be decoded", "ファイルをデコードできませんでした") }
     static var commandRefused: String { t("commandRefused", "The audio engine refused that (it may be restarting).", "オーディオエンジンが受け付けませんでした（再起動中の可能性があります）。") }
@@ -106,7 +104,7 @@ enum PerfS {
             : t("gridStaticPoorOther", "Static grid fits poorly (confidence {c}): this track's tempo moves, so DYNAMIC is the better choice here.", "固定グリッドはこの曲に合っていません（確度 {c}）：テンポが動くため、ここでは可変が適しています。", ["c": c])
     }
     static var gridNoDynamic: String { t("gridNoDynamic", "This track has no dynamic grid yet: it appears once Summit has analysed the track's tempo changes", "この曲にはまだ可変グリッドがありません（テンポ変化の解析後に使えます）") }
-    static var syncHelp: String { t("syncHelp", "Sync: match this deck's tempo (and beats) to the other deck. Moving the tempo fader leaves sync. Controller: SYNC", "シンク：このデッキのテンポ（と拍）をもう一方に合わせます。テンポフェーダーを動かすと解除。コントローラー：SYNC") }
+    static var syncHelp: String { t("syncHelp2", "Sync: match this deck's tempo (and beats) to the master deck; press again to leave sync. While synced, the master's tempo fader leads. Controller: SYNC", "シンク：このデッキのテンポ（と拍）をマスターデッキに合わせます。もう一度押すと解除。シンク中はマスターのテンポフェーダーが基準です。コントローラー：SYNC") }
     static var syncNoBPM: String { t("syncNoBPM", "This track has no BPM to sync with", "この曲にはシンクに使うBPMがありません") }
     static var syncOtherEmpty: String { t("syncOtherEmpty", "Load a track on the other deck to sync to", "シンク先として、もう一方のデッキに曲を読み込んでください") }
     static var syncOtherNoBPM: String { t("syncOtherNoBPM", "The other deck's track has no BPM", "もう一方のデッキの曲にBPMがありません") }
@@ -319,4 +317,17 @@ enum PerfS {
     // Undo menu names for hot cues (integration).
     @MainActor static func undoSetPad(_ n: Int) -> String { L("perform.undoSetPad", en: "Set Hot Cue {n}", ja: "ホットキュー {n} の設定", ["n": n]) }
     @MainActor static func undoClearPad(_ n: Int) -> String { L("perform.undoClearPad", en: "Clear Hot Cue {n}", ja: "ホットキュー {n} の消去", ["n": n]) }
+
+    // MARK: [fourdeck] master, beat jump, 4-deck overflow, zoom
+    static func syncedFader(_ m: Int) -> String { t("syncedFader", "Synced to deck {d}: press MASTER here to lead, or SYNC to leave sync", "デッキ{d}にシンク中：このデッキでMASTERを押すと基準になります。SYNCで解除", ["d": deck(m)]) }
+    static var masterBadgeHelp: String { t("masterBadgeHelp", "This deck is the tempo master: synced decks follow its tempo fader", "このデッキがテンポマスターです。シンクしたデッキはこのテンポフェーダーに合わせます") }
+    static var jumpTitle: String { t("jumpTitle", "JUMP", "ジャンプ") }
+    static func jumpBackHelp(_ n: String) -> String { t("jumpBackHelp", "Beat jump back {n} beats (stays on the beat). Controller: ◀◀ / pads in Beat Jump mode", "{n}拍戻る（拍はそのまま）。コントローラー：◀◀ / ビートジャンプモードのパッド", ["n": n]) }
+    static func jumpFwdHelp(_ n: String) -> String { t("jumpFwdHelp", "Beat jump forward {n} beats (stays on the beat). Controller: ▶▶ / pads in Beat Jump mode", "{n}拍進む（拍はそのまま）。コントローラー：▶▶ / ビートジャンプモードのパッド", ["n": n]) }
+    static var jumpSizeHelp: String { t("jumpSizeHelp", "Beat jump size in beats: click to change, right-click to pick", "ビートジャンプの拍数：クリックで変更、右クリックで選択") }
+    static func jumpBeats(_ n: String) -> String { t("jumpBeats", "{n} beats", "{n}拍", ["n": n]) }
+    static var moreDeckHelp: String { t("moreDeckHelp", "More for this deck: stems, slip, quantize, memory cues", "このデッキのその他：ステム、スリップ、クオンタイズ、メモリーキュー") }
+    static var zoomHelp2: String { t("zoomHelp2", "Click to jump there (on the beat while playing), drag to scrub. Zoom: scroll or pinch here, ⌘= / ⌘−, or the magnifiers. Controller: jog wheel", "クリックでジャンプ（再生中は拍に合わせて）、ドラッグでスクラブ。ズーム：ここでスクロールかピンチ、⌘= / ⌘−、または虫眼鏡ボタン。コントローラー：ジョグホイール") }
+    static var zoomInHelp: String { t("zoomInHelp", "Zoom in (⌘=, or pinch out on the waveforms)", "ズームイン（⌘=、または波形上でピンチアウト）") }
+    static var zoomOutHelp: String { t("zoomOutHelp", "Zoom out (⌘−, or pinch in on the waveforms)", "ズームアウト（⌘−、または波形上でピンチイン）") }
 }

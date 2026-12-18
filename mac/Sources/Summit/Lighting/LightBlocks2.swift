@@ -23,8 +23,12 @@ struct LB2Catalog: Decodable, Sendable {
     var suggested: [String: [String]]
 
     @MainActor static var shared: LB2Catalog? = {
-        guard let e = PerformModel.shared.engine else { return nil }
-        return try? e.lighting.call("blocks2.catalog", as: LB2Catalog.self)
+        // Perform's engine when it runs, else the generation worker (works with Perform and lighting off)
+        if let e = PerformModel.shared.engine, let c = try? e.lighting.call("blocks2.catalog", as: LB2Catalog.self) { return c }
+        let m = LightModel.shared
+        guard let w = try? m.acquireWorker() else { return nil }
+        defer { m.releaseWorker() }
+        return try? w.lighting.call("blocks2.catalog", as: LB2Catalog.self)
     }()
 }
 

@@ -13,28 +13,30 @@ public enum SummitError: LocalizedError, Sendable, Equatable {
     case timedOut
     case cancelled
     case other(String)
+    /// A path Summit doesn't serve any more (it was the retired Python helper's).
+    case notAvailable(String)
 
     public var errorDescription: String? { message }
 
     public var message: String {
         switch self {
         case .unreachable(let s):
-            return "Can't reach the Summit service at \(s). Start it from the banner, or run `summit service install`."
+            return "Can't reach \(s)."
         case .http(let status, let detail):
             let d = detail.map { $0.hasSuffix(".") ? $0 : $0 + "." }
             switch status {
-            case 404: return d ?? "That item no longer exists on the server. Reload the library (⌘R)."
-            case 403: return d ?? "The server refused this change."
-            case 423: return d ?? "rekordbox is open or locked. Close rekordbox and try again."
-            case 500...: return "The Summit service hit an error\(d.map { ": " + $0 } ?? "."). Check ~/Library/Logs/Summit-server.log."
-            default: return d ?? "The server answered with error \(status)."
+            case 404: return d ?? "That item no longer exists. Reload the library (⌘R)."
+            case 403: return d ?? "This change was refused."
+            case 500...: return "Summit hit an error\(d.map { ": " + $0 } ?? ".")"
+            default: return d ?? "Error \(status)."
             }
         case .decoding(let what, let detail):
-            return "The server's reply for \(what) wasn't understood (\(detail)). The app and the service may be different versions."
+            return "The reply for \(what) wasn't understood (\(detail))."
         case .conflict: return "This playlist changed on another device. It has been reloaded; make the change again."
-        case .timedOut: return "The Summit service took too long to answer. It may be busy analyzing; try again in a moment."
+        case .timedOut: return "That took too long. Summit may be busy analyzing; try again in a moment."
         case .cancelled: return "Cancelled."
         case .other(let s): return s
+        case .notAvailable(let p): return "This isn't part of Summit any more (\(p) belonged to the retired Python helper)."
         }
     }
 

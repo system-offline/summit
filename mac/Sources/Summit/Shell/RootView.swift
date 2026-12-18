@@ -44,7 +44,6 @@ struct RootView: View {
         .environment(model.player)
         .environment(model.toasts)
         .environment(model.router)
-        .environment(model.server)
         .environment(\.artCache, model.art)
         .animation(Tokens.smooth, value: collapsed)
         .sheet(isPresented: Binding(get: { model.trackInfoIndex != nil && ShellWindows.shared?.activeID == nil }, set: { if !$0 { model.trackInfoIndex = nil } })) {
@@ -53,36 +52,32 @@ struct RootView: View {
     }
 }
 
-/// The current screen, or the "service not running" state.
+/// The current screen, or the library database's loading / failure state.
 struct ScreenHost: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
 
     var body: some View {
         Group {
-            switch model.server.status {
-            case .offline, .starting:
-                if model.library.state.isLoaded || router.screen == .controllers { screen }   // Controllers agent: no service needed
-                else if let t = model.coreLoadingText { LoadingView(text: t) }
-                else { ServerOfflineView() }
-            default:
-                if let err = model.library.state.errorMessage {
-                    EmptyState("Library didn't load", symbol: "exclamationmark.triangle", message: err, actionTitle: "Try again") {
-                        Task { await model.reload() }
-                    }
-                } else if model.library.state != .loaded, let t = model.coreLoadingText {
-                    LoadingView(text: t)
-                } else if model.library.state != .loaded && model.server.status == .checking {
-                    LoadingView(text: "Connecting to \(model.server.serverLabel)…")
-                } else if model.library.state != .loaded {
-                    LoadingView(text: L("loading") + "…")
-                } else {
-                    screen
+            if model.library.state.isLoaded || router.screen == .controllers || router.screen == .settings {
+                screen   // Controllers and Settings work without the library (Settings shows why it didn't open)
+            } else if case .failed(let m) = model.core.phase {
+                EmptyState(L("core.failedTitle", en: "Summit's library database didn't open", ja: "ライブラリ データベースを開けませんでした"),
+                           symbol: "exclamationmark.triangle", message: m,
+                           actionTitle: L("core.openSettings", en: "Library database settings", ja: "ライブラリ データベースの設定")) {
+                    router.go(.settings)
                 }
+            } else if let err = model.library.state.errorMessage {
+                EmptyState("Library didn't load", symbol: "exclamationmark.triangle", message: err, actionTitle: "Try again") {
+                    Task { await model.reload() }
+                }
+            } else {
+                LoadingView(text: model.coreLoadingText ?? (L("loading") + "…"))
             }
         }
         .background(Tokens.bg)
         .task(id: model.library.revision) { LightModel.shared.attach(model) }   // Lighting: show badges + track menu
+        .task(id: model.library.revision) { if model.library.state.isLoaded { StemsQueue.shared.attach(model) } }   // Stems: row glyphs
     }
 
     @ViewBuilder var screen: some View {

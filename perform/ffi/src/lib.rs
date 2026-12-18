@@ -65,6 +65,7 @@ pub mod core_db;
 pub mod record; // [rec] pe_rec_* / pe_health_*
 #[cfg(feature = "stems")]
 pub mod stems;
+pub mod codec; // [codec] pe_codec_info: decoder / gapless trim per file (why views)
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]

@@ -15,13 +15,9 @@ final class AppModel {
     let playlists: PlaylistStore
     let player: PlayerStore
     let art: ArtCache
-    let server: ServerMonitor
     let router: Router
-    /// Summit's own library database (perform/core): the app's source of truth when on. The Python service is then
-    /// the optional "Summit helper" (vibe search, Discover, map layout of new tracks, phone/device sync).
+    /// Summit's own library database (perform/core) and services: the app's only data source.
     let core: CoreModel
-    /// Keeps the phone (which syncs through the helper) in step with the core. nil when the core is off.
-    var bridge: HelperBridge?
     /// The window's undo manager (Edit › Undo, ⌘Z); stores register their undo actions here.
     let undoManager = UndoManager()
     let snapshot: Bool
@@ -40,16 +36,14 @@ final class AppModel {
     var searchMode: SearchMode = SearchMode(rawValue: UserDefaults.standard.string(forKey: "search.mode") ?? "") ?? .both {
         didSet { UserDefaults.standard.set(searchMode.rawValue, forKey: "search.mode") }
     }
-    /// Devices for the sidebar Sync LED (polled every 8 s). `syncAvailable` is false when the server says 403
-    /// (not on the Mac that runs Summit): the Devices section is hidden.
+    /// Devices for the sidebar Sync LED (polled every 8 s). `syncAvailable` is false when device sync says 403:
+    /// the Devices section is hidden.
     var syncDevices: [SyncDeviceStatus] = []
     var syncAvailable = true
     /// Library update state for the Tools button (new-files indicator).
     var pending: PendingInfo?
     /// True after a library update this window watched finished: offer "Reload".
     var updateFinished = false
-    /// The server is on this Mac (local-only features like Sync and LAN admin work).
-    var isLocalServer: Bool { ["127.0.0.1", "localhost", "::1"].contains(api.base.host ?? "") }
 
     init(api: APIClient = APIClient(), route: Route? = nil, snapshot: Bool = false) {
         self.api = api
@@ -58,29 +52,20 @@ final class AppModel {
         playlists = PlaylistStore(api: api, toasts: toasts)
         player = PlayerStore(api: api, library: library, toasts: toasts)
         art = ArtCache(api: api)
-        server = ServerMonitor(api: api)
         router = Router(initial: route, persist: !snapshot)
-        core = CoreModel(paths: CorePaths.resolve(testMode: snapshot && ProcessInfo.processInfo.environment["SUMMIT_CORE_DB"] == nil))
+        core = CoreModel(paths: CorePaths.resolve(testMode: snapshot), testMode: snapshot)
         library.undoManager = undoManager
         playlists.undoManager = undoManager
         if snapshot { player.publishesNowPlaying = false }
         library.onPayload.append { [weak playlists] p in playlists?.apply(p) }
     }
 
-    /// Connect: check the server, load the library, keep watching the connection.
+    /// Open the library database, load the library, start the background polling.
     func start() async {
         await startCore()
-        if core.isOn { _ = await server.check(); await loadLibrary() } else if await server.check() { await loadLibrary() }
+        if core.isOn { await loadLibrary() }
         guard !snapshot else { await pollPending(); await pollDevices(); return }
-        server.startPolling()
         startPolling()
-        // When the service comes back, load what's missing.
-        Task { [weak self] in
-            while let self, !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
-                if self.server.isOnline || self.core.isOn, !self.library.state.isLoaded, self.library.state != .loading { await self.loadLibrary() }
-            }
-        }
     }
 
     func showTrackInfo(_ index: Int) { trackInfoIndex = index }
@@ -96,20 +81,15 @@ final class AppModel {
         }
     }
 
-    /// Open Summit's own database (first run: import a copy of the old one), install it as the stores' data
-    /// source, and start the phone bridge.
+    /// Open Summit's own database (first run: import a copy of the old one) and install it as the stores' data
+    /// source.
     func startCore() async {
         await core.start(api: api)
         if case .failed(let m) = core.phase {
-            toasts.error(L("core.failed", en: "Summit's library database didn't open (\(m)). Using the Summit helper for now.", ja: nil))
+            toasts.error(L("core.failed2", en: "Summit's library database didn't open ({m}). See Settings › Library database.", ja: nil, ["m": m]))
         }
-        guard let backend = core.backend else { return }
+        guard core.backend != nil else { return }
         core.onLibraryChanged = { [weak self] in Task { await self?.loadLibrary() } }
-        let bridge = HelperBridge(backend: backend)
-        bridge.onCoreChanged = { [weak self] in Task { await self?.loadLibrary() } }
-        backend.onLocalEdit = { _ in Task { @MainActor in bridge.localEdit() } }
-        self.bridge = bridge
-        if !snapshot { bridge.start() }
         if core.importedThisLaunch {
             toasts.show(L("core.imported", en: "Summit now runs on its own library database. Your library was imported; details in Settings › Library database.",
                           ja: "Summit は独自のライブラリ データベースで動くようになりました。詳細は 設定 › ライブラリ データベース。"))
@@ -121,13 +101,13 @@ final class AppModel {
     func startPolling() {
         Task { [weak self] in
             while let self, !Task.isCancelled, self.syncAvailable {
-                if self.server.isOnline { await self.pollDevices() }
+                await self.pollDevices()
                 try? await Task.sleep(for: .seconds(8))
             }
         }
         Task { [weak self] in
             while let self, !Task.isCancelled {
-                if self.server.isOnline { await self.pollPending() }
+                await self.pollPending()
                 try? await Task.sleep(for: .seconds(self.pending?.job.running == true ? 1.5 : 30))
             }
         }
@@ -152,9 +132,10 @@ final class AppModel {
         if wasRunning && !p.job.running { updateFinished = true }
     }
 
-    /// Playlists changed on the phone: replace ours when the server's differ (only when no local edit is in flight).
+    /// Playlists changed on the phone (written to the core by built-in phone sync): replace ours when they differ
+    /// (only when no local edit is in flight).
     func pickUpPlaylistEdits() async {
-        guard server.isOnline, playlists.state.isLoaded else { return }
+        guard playlists.state.isLoaded else { return }
         await playlists.refreshIfChanged()
     }
 
@@ -173,7 +154,7 @@ final class AppModel {
     }
 
     func reload() async {
-        if await server.check() || core.isOn { await loadLibrary() }
+        if core.isOn { await loadLibrary() }
     }
 
     /// File › New Playlist: create one (from the selection when given) and open it.

@@ -45,6 +45,27 @@ pub struct Show {
     /// [blocks2] Per-section motif (Leitmotif) and level (Pianissimo), keyed by time (`blocks2`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<crate::blocks2::SectionMark>,
+    /// [schemes] Colour schemes in use and why (timeline / "why" view; `schemes/`). Not read by the renderer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schemes: Vec<crate::schemes::SchemeSpan>,
+    /// [ideas] What Auto picked (blocks per track) and why; `ideas/`. Not read by the renderer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ideas: Option<crate::ideas::IdeasReport>,
+    /// [codec] Set when the show's times came from another tool's timeline and were moved onto
+    /// Summit's (e.g. a SoundSwitch import on an MP3). None = authored in Summit's timeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<TimelineShift>,
+}
+
+/// [codec] How an imported show was moved onto Summit's timeline (`summit_codec::foreign`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct TimelineShift {
+    /// "soundswitch", "pioneer".
+    pub from: String,
+    /// Subtracted from every imported time (ms): the tool's position − Summit's.
+    pub shift_ms: f64,
+    /// Why ("mp3 untrimmed (LAME/Xing header) + Info frame", "same timeline (Apple decoder)", …).
+    pub basis: String,
 }
 
 /// Provenance of a user-edited show (mirrors the beat-grid `source = user` rule).
@@ -345,14 +366,17 @@ impl Effect {
 
 impl Show {
     pub fn new(meta: ShowMeta) -> Show {
-        Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![], edit: None, blocks: vec![], marks: vec![] }
+        Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![], edit: None, blocks: vec![], marks: vec![], schemes: vec![], ideas: None, timeline: None }
     }
 
     pub fn from_json(s: &str) -> Result<Show, String> {
-        let show: Show = serde_json::from_str(s).map_err(|e| format!("show JSON: {e}"))?;
+        let mut show: Show = serde_json::from_str(s).map_err(|e| format!("show JSON: {e}"))?;
         if show.version > SHOW_VERSION {
             return Err(format!("show version {} is newer than this build ({SHOW_VERSION})", show.version));
         }
+        // [codec] SoundSwitch imports saved before the timeline fix are in SoundSwitch's timeline:
+        // move them onto Summit's once (marked in `timeline`, so never twice). Reads only headers.
+        crate::soundswitch::ssfile::align_to_summit(&mut show);
         Ok(show)
     }
 
@@ -382,6 +406,40 @@ impl Show {
         let p = Show::path_for(track_id);
         let s = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         Show::from_json(&s)
+    }
+
+    /// [codec] Move every time in the show by `-ms` (Ms timebase: cue/section/mark/block times; Beats
+    /// timebase: the grid phase). Times are kept ≥ 0.
+    pub fn shift_earlier(&mut self, ms: f64) {
+        if ms == 0.0 {
+            return;
+        }
+        match self.timebase {
+            Timebase::Beats => self.meta.beat_offset_ms -= ms,
+            Timebase::Ms => {
+                let sh = |t: &mut f64| *t = (*t - ms).max(0.0);
+                for tr in &mut self.tracks {
+                    for c in &mut tr.cues {
+                        sh(&mut c.start);
+                        sh(&mut c.end);
+                    }
+                    // a cue that lay wholly before the new 0 is gone
+                    tr.cues.retain(|c| c.end > c.start);
+                }
+                for sct in &mut self.sections {
+                    sh(&mut sct.start);
+                    sh(&mut sct.end);
+                }
+                for m in &mut self.marks {
+                    sh(&mut m.start);
+                    sh(&mut m.end);
+                }
+                for b in &mut self.blocks {
+                    sh(&mut b.start);
+                    sh(&mut b.end);
+                }
+            }
+        }
     }
 
     /// Atomic write (tmp + rename) to `path_for(meta.track_id)`.

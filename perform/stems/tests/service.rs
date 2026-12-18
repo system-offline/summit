@@ -1,7 +1,6 @@
 //! Service tests. The ones that separate audio need the GPU and the model weights
 //! (~/summit/models/stems), so they are ignored by default:
 //!   cargo test --release -p perform_stems -- --ignored
-//! `native_matches_python_worker` also needs the dev-only Python worker's venv (perform/stems/worker).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -181,7 +180,7 @@ fn default_backend_never_starts_python() {
     let (bin, marker) = fake_python_path(&d);
     std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin.display()));
     std::env::set_var("SUMMIT_STEMS_NO_DOWNLOAD", "1");
-    let cfg = Config { cache_dir: d.join("cache"), models_dir: d.join("models"), backend: "native".into(), ..Config::default() };
+    let cfg = Config { cache_dir: d.join("cache"), models_dir: d.join("models"), ..Config::default() };
     let svc = Service::start(cfg);
     assert_eq!(svc.status().worker.runtime, "native");
     let f = d.join("c.wav");
@@ -203,7 +202,7 @@ fn default_backend_never_starts_python() {
 fn pause_holds_batch_jobs_but_not_on_demand() {
     let d = scratch("pause");
     std::env::set_var("SUMMIT_STEMS_NO_DOWNLOAD", "1");
-    let cfg = Config { cache_dir: d.join("cache"), models_dir: d.join("models"), backend: "native".into(), ..Config::default() };
+    let cfg = Config { cache_dir: d.join("cache"), models_dir: d.join("models"), ..Config::default() };
     let svc = Service::start(cfg);
     svc.set_paused(true);
     assert!(svc.status().paused);
@@ -245,7 +244,6 @@ fn separates_without_python() {
     let d = scratch("nopy");
     let (bin, marker) = fake_python_path(&d);
     std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin.display()));
-    std::env::remove_var("SUMMIT_STEMS_BACKEND");
     let f = d.join("song.wav");
     write_wav(&f, 44100, &song(44100, 12.0));
     let svc = Service::start(Config { cache_dir: d.join("cache"), ..Config::default() });
@@ -260,46 +258,6 @@ fn separates_without_python() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// Native vs the demucs-mlx Python worker (the reference implementation) on the same file: the
-/// cached 16-bit stems must be essentially identical (per-stem residual far below −40 dB).
-#[test]
-#[ignore]
-fn native_matches_python_worker() {
-    let d = scratch("parity");
-    let f = d.join("song.wav");
-    write_wav(&f, 44100, &song(44100, 20.0));
-    let mut sets = Vec::new();
-    for backend in ["native", "python"] {
-        let svc = Service::start(Config { cache_dir: d.join(format!("cache-{backend}")), backend: backend.into(), ..Config::default() });
-        svc.prepare(&f, true).unwrap();
-        let s = wait_done(&svc, &f, 600);
-        assert_eq!(s.state, "ready", "{backend}: {:?}", s.error);
-        let m = s.meta.unwrap();
-        eprintln!("{backend}: separate {:.0} ms, levels {:?}, residual {} dB, scale {}", m.separate_ms, m.levels_db, m.residual_db, m.scale);
-        sets.push((svc.load_set(&f, 44100).unwrap(), m));
-    }
-    let (a, ma) = &sets[0];
-    let (b, mb) = &sets[1];
-    assert_eq!(a.frames, b.frames);
-    for (k, name) in ["vocals", "drums", "bass"].iter().enumerate() {
-        let (mut e, mut r) = (0f64, 0f64);
-        for i in 0..2 * a.frames {
-            let x = b.data[k][i] as f64 * b.unit as f64;
-            let y = a.data[k][i] as f64 * a.unit as f64;
-            e += x * x;
-            r += (x - y) * (x - y);
-        }
-        let db = 10.0 * (r / e.max(1e-30)).max(1e-30).log10();
-        eprintln!("{name}: native vs python residual {db:.1} dB");
-        assert!(db < -40.0, "{name}: {db:.1} dB");
-    }
-    for k in ["vocals", "drums", "bass", "inst"] {
-        assert!((ma.levels_db[k] - mb.levels_db[k]).abs() <= 0.2, "{k}: {} vs {}", ma.levels_db[k], mb.levels_db[k]);
-    }
-    assert!((ma.residual_db - mb.residual_db).abs() <= 0.5);
-    let _ = std::fs::remove_dir_all(&d);
-}
-
 /// Cancel-all stops a running native separation at the next segment batch (the model stays
 /// loaded; the next job runs).
 #[test]
@@ -308,7 +266,7 @@ fn cancel_stops_native_separation() {
     let d = scratch("cancel");
     let f = d.join("long.wav");
     write_wav(&f, 44100, &song(44100, 90.0));
-    let svc = Service::start(Config { cache_dir: d.join("cache"), backend: "native".into(), ..Config::default() });
+    let svc = Service::start(Config { cache_dir: d.join("cache"), ..Config::default() });
     svc.prepare(&f, true).unwrap();
     let t0 = Instant::now();
     while svc.track_status(&f).stage.as_deref() != Some("separate") || svc.track_status(&f).progress < 0.1 {

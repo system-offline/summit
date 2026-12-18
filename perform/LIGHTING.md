@@ -502,3 +502,11 @@ one.
 - `generate.rs`: `builds_use_the_build_effect_scaled_by_drama`.
 - `ffi/tests/lighting_live.rs`: pe_light_call, a build in the live layer and the editor, and Pro DJ Link source
   switching against the simulated rig.
+
+## Colour schemes (schemes agent, 2026-12-18)
+
+Named, parameterised palettes with roles (base / contrast / accent / punctuation), 26 of them, chosen per track
+and drop from the music, together with the effects that suit them (scheme × effect affinity). They are realised
+per fixture type: the wedges' amber, UV and white dies, and RGB on the bars. `GenParams.scheme`
+("auto" | "off" | id) and `scheme_params`; `Show.schemes` (spans + why); a live `scheme` override;
+`schemes.catalog`. Design, research and evidence: `LIGHTING_SCHEMES.md`.

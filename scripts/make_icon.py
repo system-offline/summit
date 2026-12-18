@@ -1,7 +1,7 @@
 """Render Summit's icon in the Ice Wire look: a neon-tube mountain peak (electric blue glow, ice-white core) under a
 four-point glint, inside a cut-corner frame like the app's buttons, with light rain over a near-black blue night.
 
-Writes the macOS icon (src/summit/assets/icon.png, 1024 px, used by `summit bundle` and the Dock; Big Sur proportions:
+Writes the macOS icon (mac/Resources/icon.png, 1024 px, used by mac/scripts/bundle.sh; Big Sur proportions:
 an 824 px rounded square with room around it), and the Android launcher layers (android/app/src/main/res/
 mipmap-xxxhdpi): the adaptive foreground and a monochrome silhouette for themed icons. Drawn 4x large and scaled down,
 so the tubes stay smooth.
@@ -97,7 +97,7 @@ shadow = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
 ImageDraw.Draw(shadow).rounded_rectangle([100, 112, 924, 936], radius=185, fill=(0, 0, 0, 110))
 mac = Image.alpha_composite(mac, shadow.filter(ImageFilter.GaussianBlur(14)))
 mac.alpha_composite(art, (100, 100))
-out = ROOT / "src/summit/assets/icon.png"
+out = ROOT / "mac/Resources/icon.png"
 mac.save(out)
 print(out)
 

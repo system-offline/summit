@@ -60,7 +60,6 @@ struct LightMiniDeck: View {
     let d: Int
     var compact: Bool
     @Environment(LibraryStore.self) private var library
-    @State private var cueDown = false
     @State private var targeted = false
     private var model: PerformModel { PerformModel.shared }
 
@@ -92,11 +91,14 @@ struct LightMiniDeck: View {
                             help: L("light.deck.wave", en: "Click to jump there", ja: "クリックでその位置へ"))
                 .frame(height: compact ? 20 : 28)
             HStack(spacing: 6) {
-                cueButton(ready)
-                PerformDeckButton(icon: deck.playing ? "pause.fill" : "play.fill", lit: deck.playing, color: performDeckColor(d),
+                PerformCueKey(d: d, model: model, reason: ready ? nil : L("light.deck.loadFirst", en: "Load a track first", ja: "先に曲をロードしてください"),
+                              help: L("light.deck.cue", en: "Cue: hold to preview, release to go back", ja: "キュー：押している間プレビュー、離すと戻る"),
+                              width: 36, height: 22)   // [deckstyle]
+                PerformDeckButton(icon: deck.playing ? "pause.fill" : "play.fill", lit: deck.playing, blink: ready && !deck.playing, role: .play,
+                                  color: performDeckColor(d),
                                   reason: ready ? nil : L("light.deck.loadFirst", en: "Load a track first", ja: "先に曲をロードしてください"),
                                   help: L("light.deck.play", en: "Play / pause", ja: "再生／一時停止"), height: 22) { model.togglePlay(d) }
-                PerformDeckButton(title: "SYNC", lit: deck.synced, color: Tokens.green,
+                PerformDeckButton(title: "SYNC", lit: deck.synced, role: .toggle, color: Tokens.green,
                                   reason: ready ? nil : L("light.deck.loadFirst", en: "Load a track first", ja: "先に曲をロードしてください"),
                                   help: L("light.deck.sync", en: "Match this deck's tempo to the other deck", ja: "もう一方のデッキにテンポを合わせる"), height: 22) { model.sync(d) }
                 PerformGridToggle(model: model, d: d, height: 22)   // [sync] Static / Dynamic grid
@@ -126,28 +128,6 @@ struct LightMiniDeck: View {
         .onDrop(of: [TrackDrag.utType], isTargeted: $targeted) { providers in
             TrackDrag.ids(from: providers) { ids in if let id = ids.first { model.load(id, deck: d) } }
         }
-    }
-
-    private func cueButton(_ ready: Bool) -> some View {
-        let atCue = model.decks[d].atCue
-        return Text("CUE").font(Typo.label(9.5)).tracking(1)
-            .foregroundStyle(atCue ? Tokens.ink : Tokens.tube)
-            .frame(width: 36, height: 22)
-            .background(RoundedRectangle(cornerRadius: Tokens.radius).fill(atCue ? Color(hex: PerformColors.cue) : .clear))
-            .overlay(RoundedRectangle(cornerRadius: Tokens.radius).strokeBorder(atCue ? Color(hex: PerformColors.cue) : Tokens.tube.opacity(0.28)))
-            .opacity(ready ? 1 : 0.38)
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    guard !cueDown, ready else { return }
-                    cueDown = true
-                    model.cue(d, down: true)
-                }
-                .onEnded { _ in
-                    if cueDown { model.cue(d, down: false) }
-                    cueDown = false
-                })
-            .help(L("light.deck.cue", en: "Cue: hold to preview, release to go back", ja: "キュー：押している間プレビュー、離すと戻る"))
     }
 }
 

@@ -11,11 +11,13 @@ import SwiftUI
 final class PerformStemsModel {
     static let shared = PerformStemsModel()
 
-    private(set) var deck = [StemsDeckState.empty, StemsDeckState.empty]
-    private(set) var track = [StemsTrackStatus.none, StemsTrackStatus.none]
+    /// One slot per engine deck (4), whatever the layout shows: 4-deck mode loads onto C and D.
+    static let decks = 4
+    private(set) var deck = [StemsDeckState](repeating: .empty, count: decks)
+    private(set) var track = [StemsTrackStatus](repeating: .none, count: decks)
     private(set) var status: StemsStatus?
-    @ObservationIgnored private(set) var paths: [String?] = [nil, nil]
-    @ObservationIgnored private var gens: [UInt64] = [0, 0]
+    @ObservationIgnored private(set) var paths = [String?](repeating: nil, count: decks)
+    @ObservationIgnored private var gens = [UInt64](repeating: 0, count: decks)
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var busy = false
 
@@ -29,6 +31,7 @@ final class PerformStemsModel {
 
     /// Called by PerformModel after a track is live on a deck.
     func deckLoaded(_ d: Int, path: String, gen: UInt64) {
+        guard paths.indices.contains(d) else { return }
         paths[d] = path
         gens[d] = gen
         engine?.stemsDeckLoaded(deck: d, path: path, gen: gen, autoPrepare: autoPrepare)
@@ -36,7 +39,7 @@ final class PerformStemsModel {
         poll()
     }
 
-    func deckEjected(_ d: Int) { paths[d] = nil; poll() }
+    func deckEjected(_ d: Int) { guard paths.indices.contains(d) else { return }; paths[d] = nil; poll() }
 
     /// "Prepare stems" for the track on a deck: separate now (front of the queue), attach when done.
     func prepareDeck(_ d: Int) {
@@ -44,27 +47,6 @@ final class PerformStemsModel {
         Stems.prepare(p, front: true)
         engine?.stemsDeckLoaded(deck: d, path: p, gen: gens[d], autoPrepare: true)
         poll()
-    }
-
-    /// Browser: one track goes to the front, several queue in the background.
-    func prepare(ids: [String]) {
-        guard let api = PerformModel.shared.api else { return }
-        let toasts = PerformModel.shared.toasts
-        Task { [weak self] in
-            var paths: [String] = []
-            for id in ids {
-                if let info = try? await api.performTrack(id), info.exists { paths.append(info.path) }
-            }
-            if paths.count == 1 {
-                Stems.prepare(paths[0], front: true)
-                toasts?.show(StemS.preparingOne)
-            } else {
-                let n = Stems.prepareBatch(paths)
-                toasts?.show(StemS.preparingMany(n, already: paths.count - n))
-            }
-            self?.start()
-            self?.poll()
-        }
     }
 
     func toggle(_ d: Int, _ k: StemKind) {
@@ -97,7 +79,7 @@ final class PerformStemsModel {
         let engine = engine
         let paths = paths
         Task.detached(priority: .utility) {
-            let decks = (0..<2).map { engine?.stemsState(deck: $0) ?? .empty }
+            let decks = (0..<Self.decks).map { engine?.stemsState(deck: $0) ?? .empty }
             let tracks = paths.map { $0.map { Stems.track($0) } ?? .none }
             let st = Stems.status()
             await MainActor.run { [weak self] in
@@ -106,6 +88,7 @@ final class PerformStemsModel {
                 if decks != self.deck { self.deck = decks }
                 if tracks != self.track { self.track = tracks }
                 if st != self.status { self.status = st }
+                StemsQueue.shared.observe(st)   // top-bar progress / row glyphs for deck jobs too
             }
         }
     }
@@ -226,7 +209,6 @@ struct PerformStemsInfo: View {
             Divider().overlay(Tokens.lineSoft)
             if let s = stems.status {
                 row(StemS.worker, "\(s.worker.state)" + (s.worker.runtime == "native" && !s.worker.mlx.isEmpty ? " · MLX \(s.worker.mlx) \(s.worker.device)" : "")
-                    + (s.worker.runtime == "python" ? " · Python (dev)" : "")
                     + (s.paused == true ? " · " + StemS.paused : "")
                     + (s.worker.error.map { " — \($0)" } ?? ""))
                 if let r = s.running {
@@ -311,7 +293,7 @@ enum StemS {
     static var levels: String { t("levels", "LEVELS", "レベル") }
     static var residual: String { t("residual", "RESIDUAL", "残差") }
     static var onDeck: String { t("onDeck", "ON DECK", "デッキ") }
-    static var noneYet: String { t("noneYet", "No stems for this track yet. Press Prepare stems on the deck, or right-click tracks in the list › Prepare stems.", "この曲のステムはまだありません。デッキの「ステムを準備」を押すか、リストで右クリック › 「ステムを準備」。") }
+    static var noneYet: String { t("noneYet", "No stems for this track yet. Press Prepare stems on the deck, or right-click tracks in any list › Prepare Stems (Cmd-click several first).", "この曲のステムはまだありません。デッキの「ステムを準備」を押すか、リストで右クリック › 「ステムを準備」（⌘クリックで複数選択可）。") }
     static var worker: String { t("worker", "WORKER", "ワーカー") }
     static var paused: String { t("paused", "paused for live mode (only on-demand jobs run)", "ライブモード中は一時停止（手動の準備のみ実行）") }
     static var queue: String { t("queue", "QUEUE", "待ち行列") }
@@ -321,10 +303,4 @@ enum StemS {
     static var last: String { t("last", "LAST", "直近") }
     static var cancelAll: String { t("cancelAll", "Cancel all", "すべてキャンセル") }
     static var remove: String { t("remove", "Delete this track's stems", "この曲のステムを削除") }
-    static var menuPrepare: String { t("menuPrepare", "Prepare stems", "ステムを準備") }
-    static func menuPrepareMany(_ n: Int) -> String { t("menuPrepareMany", "Prepare stems for {n} tracks", "{n}曲のステムを準備", ["n": n]) }
-    static var preparingOne: String { t("preparingOne", "Preparing stems…", "ステムを準備中…") }
-    static func preparingMany(_ n: Int, already: Int) -> String {
-        t("preparingMany", "Preparing stems for {n} tracks in the background ({a} already done)", "{n}曲のステムをバックグラウンドで準備中（{a}曲は準備済み）", ["n": n, "a": already])
-    }
 }

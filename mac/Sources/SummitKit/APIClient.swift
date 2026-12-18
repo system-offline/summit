@@ -1,6 +1,9 @@
 import Foundation
 
-/// HTTP client for the Summit service (the same API the Android app uses).
+/// The stores' data access, addressed by the API paths the phone also speaks (`/api/library`, `/art/{id}` …).
+/// In the app every path is answered in-process by the installed `LocalRoutes` (Summit's own database and services,
+/// SummitCoreKit); there is no server to fall back to. Only tests that pass a `URLSessionConfiguration` (a mock
+/// URLProtocol) reach the network layer.
 /// All methods are `nonisolated async`: requests and JSON decoding run off the main actor.
 /// Errors are always `SummitError` (plain-language `message`).
 public final class APIClient: Sendable {
@@ -8,29 +11,20 @@ public final class APIClient: Sendable {
     let session: URLSession
     private let localBox = LocalBox()
 
-    /// The in-process data source (Summit's own database) that answers the paths it owns before the network is
-    /// tried; nil = everything goes to the service. See `LocalRoutes`.
+    /// Only tests (a mock URLProtocol) may use the network layer; the app never does.
+    let allowsNetwork: Bool
+
+    /// The in-process data source (Summit's own database and services) that answers every path. See `LocalRoutes`.
     public var local: (any LocalRoutes)? { localBox.value }
     public func install(local: (any LocalRoutes)?) { localBox.value = local }
 
-    /// The same server without the local data source: the Summit helper (Python service) itself.
-    public var helperOnly: APIClient { APIClient(base: base, session: session) }
+    /// A placeholder origin for path URLs: nothing listens there and nothing is sent to it.
+    public static let inProcessBase = URL(string: "http://summit.invalid/")!
 
-    init(base: URL, session: URLSession) {
+    /// `configuration`: tests pass one with a mock URLProtocol (that turns the network layer on).
+    public init(base: URL = APIClient.inProcessBase, configuration: URLSessionConfiguration? = nil) {
         self.base = base
-        self.session = session
-    }
-
-    /// The server URL: `SUMMIT_SERVER` env var, else the `server` user default, else http://127.0.0.1:8766/.
-    public static var configuredBase: URL {
-        let env = ProcessInfo.processInfo.environment["SUMMIT_SERVER"]
-        let s = env ?? UserDefaults.standard.string(forKey: "server") ?? "http://127.0.0.1:8766/"
-        return URL(string: s.hasSuffix("/") ? s : s + "/") ?? URL(string: "http://127.0.0.1:8766/")!
-    }
-
-    /// `configuration`: tests pass one with a mock URLProtocol.
-    public init(base: URL = APIClient.configuredBase, configuration: URLSessionConfiguration? = nil) {
-        self.base = base
+        allowsNetwork = configuration != nil
         let cfg = configuration ?? URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 30
         cfg.httpMaximumConnectionsPerHost = 8
@@ -39,7 +33,7 @@ public final class APIClient: Sendable {
         session = URLSession(configuration: cfg)
     }
 
-    /// "127.0.0.1:8766", for messages.
+    /// "host:port", for messages.
     public var hostLabel: String { "\(base.host ?? "?")\(base.port.map { ":\($0)" } ?? "")" }
 
     /// Absolute URL for a path like "/art/abc?s=256".
@@ -86,11 +80,10 @@ public final class APIClient: Sendable {
             if let data = try await local.respond(method, path, query: query, body: body) {
                 return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }
-            do { return try await network(method, url, body: body, timeout: timeout) } catch let e as SummitError {
-                // Not answered here: it needs the helper. Say so in words when the helper isn't running.
-                if case .unreachable = e, path != "/api/version" { throw local.helperUnavailable(path) }
-                throw e
-            }
+            if !allowsNetwork { throw SummitError.notAvailable(path) }
+        }
+        guard allowsNetwork else {
+            throw SummitError.other("Summit's library database isn't open yet, so nothing can be shown. See Settings › Library database.")
         }
         return try await network(method, url, body: body, timeout: timeout)
     }
@@ -153,13 +146,11 @@ public final class APIClient: Sendable {
     }
 }
 
-/// An in-process data source for API paths (the Mac app's own database). `respond` returns the JSON / bytes the
-/// service would have sent for that path, or nil when the path isn't one it serves (then the request goes to the
-/// service: the "Summit helper"). Errors are `SummitError` (`.conflict` for a stale playlist edit).
+/// An in-process data source for API paths (the Mac app's own database and services). `respond` returns the JSON /
+/// bytes for that path, or nil when the path isn't one Summit serves (the caller gets `SummitError.notAvailable`).
+/// Errors are `SummitError` (`.conflict` for a stale playlist edit).
 public protocol LocalRoutes: Sendable {
     func respond(_ method: String, _ path: String, query: [String: String], body: Data?) async throws -> Data?
-    /// The error for a helper-only feature when the helper isn't running.
-    func helperUnavailable(_ path: String) -> SummitError
 }
 
 final class LocalBox: @unchecked Sendable {

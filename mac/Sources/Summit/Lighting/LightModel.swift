@@ -67,6 +67,10 @@ struct LightGenParams: Codable, Equatable, Sendable {
     /// [blocks2] Batch-2 block settings changed from the style's preset only: `blocks2[id][key]`
     /// (LightBlocks2.swift); deep-merged over the preset like `blocks`.
     var blocks2: [String: [String: LightJSON]] = [:]
+    /// [schemes] "auto" (from the music, with the effects), "off" (classic palettes) or a scheme id (LightSchemes.swift).
+    var scheme = "auto"
+    /// [ideas] Auto building blocks: picked per track from the music (LightIdeas.swift); "manual" = `blocks`/`blocks2`.
+    var ideas = LightIdeas()
 
     static let styles = ["club", "chill", "party", "big_room", "restraint"]
     static let palettes = ["auto", "warm", "cool", "neon", "pastel", "rainbow"]
@@ -99,6 +103,10 @@ struct LightGenParams: Codable, Equatable, Sendable {
         guard let bd = try? JSONEncoder().encode(base),
               var merged = (try? JSONSerialization.jsonObject(with: bd)) as? [String: Any] else { return nil }
         merged.merge(saved) { _, new in new }
+        // [ideas] settings saved before ideas with blocks set by hand keep them (manual)
+        if saved["ideas"] == nil, !((saved["blocks"] as? [String: Any]) ?? [:]).isEmpty || !((saved["blocks2"] as? [String: Any]) ?? [:]).isEmpty {
+            merged["ideas"] = ["mode": "manual", "boldness": 0.5, "without": [String](), "with": [String](), "recent": [String](), "recent_schemes": [String]()]
+        }
         guard let md = try? JSONSerialization.data(withJSONObject: merged) else { return nil }
         return try? JSONDecoder().decode(LightGenParams.self, from: md)
     }
@@ -250,6 +258,7 @@ final class LightModel {
         for part in p.split(separator: ",").map(String.init) {
             if part == "on" { turnOn() }
             else if part == "shows" { snapshotSide = "shows" }
+            else if part == "pixels" { snapshotSide = "pixels" }   // [pixels]
             else if part == "import" {
                 Task { @MainActor in
                     while !LightModel.shared.ssMatchDone { try? await Task.sleep(for: .milliseconds(100)) }
@@ -271,6 +280,15 @@ final class LightModel {
                 PerformModel.shared.attach(api: app.api, library: app.library, playlists: app.playlists, player: app.player,
                                            toasts: app.toasts, undo: app.undoManager)
                 PerformModel.shared.load(id, deck: 0)
+            }
+            else if part.hasPrefix("seek:"), let t = Double(part.dropFirst(5)) {
+                // after the load: park deck A at t (lighting renders the paused deck's position)
+                Task { @MainActor in
+                    let p = PerformModel.shared
+                    for _ in 0..<100 where !(p.decks[0].loaded) { try? await Task.sleep(for: .milliseconds(100)) }
+                    try? await Task.sleep(for: .milliseconds(300))
+                    p.send(.seek(deck: 0, seconds: t))
+                }
             }
         }
     }
@@ -525,6 +543,34 @@ final class LightModel {
         _ = try? e.lighting.loadSavedShow(deck: d, trackId: trackID)
     }
 
+    // [cuesgrid] The show clock follows the deck's grid (grid edits; GridEditor/GridEditRefresh.swift).
+    /// Re-time the show bound to deck `d` onto the deck's grid as the engine has it now: beat 0 moves to the
+    /// grid's downbeat nearest the show's own, the BPM to the grid's there (beat-timebase shows; the file stays).
+    func followDeckGrid(_ d: Int, trackID: String) {
+        guard isOn, engine != nil, d < 2 else { return }
+        let url = Self.showsDir.appendingPathComponent(GridEditRefresh.showFileName(trackID))
+        Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: url), let clock = GridEditRefresh.showClock(data) else { return }
+            await MainActor.run { LightModel.shared.retime(d, trackID: trackID, show: data, clock: clock) }
+        }
+    }
+
+    private func retime(_ d: Int, trackID: String, show: Data, clock: (bpm: Double, offsetMs: Double)) {
+        guard isOn, let e = engine, PerformModel.shared.trackIDs[d] == trackID else { return }
+        var beats: [GridBeat] = []
+        let t0 = clock.offsetMs / 1000
+        e.gridBeats(deck: d, from: max(0, t0 - 8), to: t0 + 8, into: &beats)
+        guard let g = GridEditRefresh.nearestDownbeat(beats.map { ($0.time, $0.inBar) }, to: t0),
+              abs(g.time * 1000 - clock.offsetMs) > 0.5 || abs(g.bpm - clock.bpm) > 1e-3,
+              let out = GridEditRefresh.retimed(show, bpm: g.bpm, offsetMs: g.time * 1000),
+              let json = String(data: out, encoding: .utf8) else { return }
+        try? e.lighting.loadShow(deck: d, json: json)
+        retimedDecks[d] = (trackID, g.bpm, g.time * 1000)
+    }
+    /// Last re-time per deck (track, bpm, beat 0 ms) for the "why" / tests.
+    @ObservationIgnored private(set) var retimedDecks: [Int: (String, Double, Double)] = [:]
+    // [/cuesgrid]
+
     /// A show file changed: rebind it on any deck holding that track.
     private func rebind(_ id: String) {
         guard isOn, let e = engine else { return }
@@ -701,6 +747,8 @@ final class LightModel {
             guard let self else { return }
             var ok = 0
             var lastError: String?
+            var recent: [[String]] = []   // [ideas] the previous tracks' signature ideas: a set gets different ones
+            var recentSchemes: [[String]] = []   // [schemes] … and their schemes
             for (k, id) in todo.enumerated() {
                 if self.cancelGenerate { self.jobs[id] = nil; continue }
                 self.jobs[id] = LightJobUI(progress: 0.02, label: L("light.job.analyse", en: "Analysing…", ja: "解析中…"))
@@ -710,6 +758,8 @@ final class LightModel {
                     let dur = app.library.track(id: id).map { Double($0.dur) }
                     var pj = p
                     if previous[id] != nil { pj.seed = UInt64.random(in: 2...999_999) }   // Regenerate = a new variation
+                    if pj.ideas.isAuto { pj.ideas.recent = recent.suffix(3).flatMap { $0 } }
+                    pj.ideas.recent_schemes = recentSchemes.suffix(3).flatMap { $0 }
                     let started = Date()
                     _ = try await worker.lighting.generateAndWait(trackId: id, path: info.path, bpm: info.bpm, beatOffset: nil,
                                                                    duration: dur, style: pj.json) { pr in
@@ -719,6 +769,8 @@ final class LightModel {
                         }
                     }
                     Self.adoptGenerated(id, since: started)
+                    if let r = LightIdeasReport.load(id) { recent.append(r.picked.filter(\.signature).map(\.id)) }
+                    recentSchemes.append(LightIdeasReport.schemes(id))
                     ok += 1
                 } catch {
                     lastError = (error as? LightError)?.message ?? error.localizedDescription

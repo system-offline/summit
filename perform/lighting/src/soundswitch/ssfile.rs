@@ -216,6 +216,21 @@ pub fn import_file(path: &Path, venue: &Venue, track_id: &str, bpm: f64) -> Resu
     Ok(to_show(&scripts, meta))
 }
 
+/// [codec] Move a SoundSwitch import onto Summit's timeline: SoundSwitch's MP3 timeline is the
+/// untrimmed decode plus the Info frame (measured on 40+ library scripts, perform/DESIGN.md › Codecs);
+/// AAC / ALAC / PCM agree. Uses `meta.track_path`; does nothing if the show isn't a SoundSwitch import,
+/// was already moved, or the file can't be read. Returns the shift applied (ms).
+pub fn align_to_summit(show: &mut Show) -> f64 {
+    if show.meta.generator != "soundswitch-import" || show.timeline.is_some() {
+        return 0.0;
+    }
+    let Some(path) = show.meta.track_path.clone() else { return 0.0 };
+    let Ok(o) = summit_codec::foreign::offset(summit_codec::foreign::Tool::SoundSwitch, Path::new(&path)) else { return 0.0 };
+    show.shift_earlier(o.ms);
+    show.timeline = Some(crate::show::TimelineShift { from: "soundswitch".into(), shift_ms: o.ms, basis: o.basis });
+    o.ms
+}
+
 // ------------------------------------------------------------------ track map
 
 #[derive(Clone, Debug)]
@@ -290,4 +305,37 @@ pub fn find_script(project: &Path, track_path: &str) -> Option<PathBuf> {
     let e = find_entry(&map, track_path)?;
     let p = project.join(format!("{{{}}}.ssfile", e.guid));
     p.exists().then_some(p)
+}
+
+#[cfg(test)]
+mod timeline_tests {
+    use super::*;
+
+    fn cue(start: f64, end: f64) -> Cue {
+        Cue { start, end, color: Color::rgb(255, 0, 0), color_to: None, intensity: 1.0, intensity_to: None, fade_in: 0.0, fade_out: 0.0, strobe: None, effect: None, layer: None }
+    }
+
+    fn show(path: &str) -> Show {
+        let mut s = Show::new(ShowMeta { track_id: "t".into(), generator: "soundswitch-import".into(), track_path: Some(path.into()), ..Default::default() });
+        s.tracks.push(GroupTrack { group: "all".into(), cues: vec![cue(1000.0, 1500.0), cue(10.0, 20.0)] });
+        s
+    }
+
+    #[test]
+    fn soundswitch_mp3_moves_onto_summit_timeline_once() {
+        let fx = concat!(env!("CARGO_MANIFEST_DIR"), "/../codec/tests/fixtures/");
+        let mut s = show(&format!("{fx}lame.mp3"));
+        let ms = align_to_summit(&mut s);
+        assert!((ms - (1105.0 + 1152.0 - 198.0) / 44.1).abs() < 1e-6, "{ms}");
+        assert!((s.tracks[0].cues[0].start - (1000.0 - ms)).abs() < 1e-9);
+        assert_eq!(s.tracks[0].cues.len(), 1, "a cue wholly before 0 is dropped");
+        assert_eq!(align_to_summit(&mut s), 0.0, "never twice");
+        let j = s.to_json();
+        assert!(j.contains("\"timeline\""));
+        // AAC: SoundSwitch decodes with Apple's frameworks: same timeline
+        let mut a = show(&format!("{fx}aac_44k.m4a"));
+        assert_eq!(align_to_summit(&mut a), 0.0);
+        assert_eq!(a.tracks[0].cues[0].start, 1000.0);
+        assert_eq!(a.timeline.as_ref().unwrap().from, "soundswitch");
+    }
 }

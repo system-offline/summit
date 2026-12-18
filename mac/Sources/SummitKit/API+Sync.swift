@@ -1,7 +1,7 @@
 import Foundation
 
 // Device sync (Garmin watch, FiiO MicroSD card), the FiiO card over Wi-Fi, LAN pairing (phone / JM21), phone streaming
-// and the Android app update offered to devices. Server side: src/summit/sync/api.py, sync/wifi.py, lan.py, server.py.
+// and the Android app update offered to devices. Answered in-process by perform/server (SummitCoreKit's NSRoutes).
 // All /api/sync/* and /api/lan/{info,settings,devices} answer only requests made on the Mac that runs Summit (403 else).
 
 /// One playlist that can go to a device (`GET /api/sync/library` .playlists).
@@ -218,7 +218,8 @@ public struct LanInfo: Codable, Hashable, Sendable {
 
 public extension APIClient {
     /// True when the server is on this Mac (device sync, pairing and the service only work there).
-    var isLocal: Bool { ["127.0.0.1", "localhost", "::1"].contains(base.host ?? "") }
+    /// Always true now: everything is served in-process on this Mac (kept for the screens' checks).
+    var isLocal: Bool { true }
 
     /// Like `request`, but a 409 keeps the server's message ("Busy: Syncing Garmin") instead of the playlist-conflict text.
     private func syncCall<T: Decodable & Sendable>(_ method: String, _ path: String, _ body: JSONValue? = nil,

@@ -88,6 +88,7 @@ final class GridEditorModel {
     init(uid: String, core: SummitCore) {
         self.uid = uid
         self.core = core
+        GridEditRefresh.shared.start()   // decks, library and lighting follow every saved edit
     }
 
     // MARK: loading
@@ -158,6 +159,17 @@ final class GridEditorModel {
     var autoCues: [CoreCue] { state.cues.filter { $0.source == "analyzed" } }
     var userCues: [CoreCue] { state.cues.filter { $0.source != "analyzed" } }
 
+    /// Why an auto cue is where it is, when the analysis said more than its name (Drop 1: the scorer's reasons and
+    /// the runner-up bar, stored on the section label by the "structure" analyzer).
+    func autoWhy(_ c: CoreCue) -> String? {
+        guard c.source == "analyzed", c.kind == "hot", c.slot == 3 else { return nil }
+        for s in sections {
+            guard let l = s.label, let r = l.range(of: "Drop 1 at bar ") else { continue }
+            return String(l[r.lowerBound...])
+        }
+        return nil
+    }
+
     func bpmAt(_ t: Double) -> Double? {
         if let m = markers.last(where: { $0.t <= t }) { return m.bpm }
         return markers.first?.bpm ?? bpm
@@ -217,7 +229,15 @@ final class GridEditorModel {
     private func reloadAfterWrite() {
         load()
         audition.updateBeats(beats, metronome: metronome)
-        NotificationCenter.default.post(name: .summitGridEdited, object: nil, userInfo: ["uid": uid])
+        postEdited()
+    }
+
+    /// Tell decks, the library and lighting (GridEditRefresh) what the track's grid and key are now.
+    private func postEdited() {
+        var info: [String: Any] = ["uid": uid]
+        if let b = state.grid?.bpm { info["bpm"] = b }
+        if let k = state.key { info["key"] = k }
+        NotificationCenter.default.post(name: .summitGridEdited, object: nil, userInfo: info)
     }
 
     private func write(_ s: GEState, from old: GEState) {
@@ -456,6 +476,7 @@ final class GridEditorModel {
                 self.detail = nil
                 self.load()
                 if self.state != before { self.recorded(before) }
+                if self.state.grid != before.grid || self.state.key != before.key { self.postEdited() }
                 self.audition.updateBeats(self.beats, metronome: self.metronome)
             }
         }
@@ -503,6 +524,7 @@ final class GridEditorModel {
 }
 
 extension Notification.Name {
-    /// A grid / key / cue edit was saved for `userInfo["uid"]` (decks and lists may reload it).
+    /// A grid / key / cue edit was saved for `userInfo["uid"]` (+ "bpm" Double, "key" String as saved): decks,
+    /// the library and lighting follow it (GridEditRefresh).
     static let summitGridEdited = Notification.Name("summit.gridEdited")
 }

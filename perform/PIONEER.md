@@ -290,8 +290,8 @@ Not planned: Summit serving media on the link; HID jog-display support for DDJs.
 
 Rule check (`CLAUDE.md`): none of this touches rekordbox's library. The CSV maps live in the read-only app bundle
 under `/Applications`, not in `master.db`, `~/Library/Pioneer` or `~/Library/Application Support/Pioneer`. USB export
-writes only to the stick, from Summit's own database. Anything that would read rekordbox's library still has to go
-through `summit.rbguard`.
+writes only to the stick, from Summit's own database. Summit never reads or writes rekordbox's library
+(rbguard went with the Python helper on 2026-12-18).
 
 ## Recommended crates
 

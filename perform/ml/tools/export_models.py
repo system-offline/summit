@@ -2,7 +2,7 @@
 
 Run once on a dev machine (Python is used here only, never at run time):
 
-    cd ~/summit && uv run --no-sync --with onnx python perform/ml/tools/export_models.py [clap] [effnet] [beat_this]
+    cd ~/summit && uv run --project perform/ml/tools python perform/ml/tools/export_models.py [clap] [effnet] [beat_this]
 
 No names = all of them. The output directory is `$SUMMIT_MODELS` when set (as in the app), else ~/summit/models.
 

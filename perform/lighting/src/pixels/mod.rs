@@ -298,6 +298,7 @@ impl PixelFx {
             Pattern::Spectrum => {
                 f.colors = vec![Color::rgb(0, 255, 60), Color::rgb(255, 210, 0), Color::rgb(255, 30, 0)];
                 f.mirror = true;
+                f.direction = PxDir::Up; // levels rise from the floor (down = hanging from the top)
             }
             Pattern::Sparks => {
                 f.density = 0.6;
@@ -314,6 +315,7 @@ impl PixelFx {
             }
             Pattern::Meter => {
                 f.colors = vec![Color::rgb(0, 255, 60), Color::rgb(255, 210, 0), Color::rgb(255, 30, 0)];
+                f.direction = PxDir::Up; // fills from the floor
             }
         }
         f

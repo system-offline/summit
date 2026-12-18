@@ -59,6 +59,8 @@ enum SnapshotRunner {
         }
         let view = window.contentView!.superview ?? window.contentView!
         if o.bench == "scroll" { benchScroll(view, model: model); exit(0) }
+        if SnapshotMenu.rows != nil { SnapshotMenu.select(view); try? await Task.sleep(for: .seconds(0.5)) }   // Stems menu agent
+        let shotMenu = SnapshotMenu.menu(view)
         view.layoutSubtreeIfNeeded()
         view.displayIfNeeded()
         let bounds = view.bounds
@@ -73,12 +75,13 @@ enum SnapshotRunner {
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
         ctx.interpolationQuality = .high
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        if let (m, at) = shotMenu { SnapshotMenu.draw(m, at: at, in: ctx, size: bounds.size, scale: o.scale) }
         guard let out = ctx.makeImage(), let png = NSBitmapImageRep(cgImage: out).representation(using: .png, properties: [:]) else { fail("encode") }
         do { try png.write(to: URL(fileURLWithPath: o.out)) } catch { fail("write \(o.out): \(error)") }
         let lib = model.library
-        print(String(format: "snapshot %@ %dx%d → %@  (server %@, library %@ %d tracks in %.2fs; total %.2fs)",
+        print(String(format: "snapshot %@ %dx%d → %@  (database %@, library %@ %d tracks in %.2fs; total %.2fs)",
                      o.screen.rawValue, Int(o.size.width), Int(o.size.height), o.out,
-                     model.server.isOnline ? "online" : "offline", "\(lib.state)", lib.tracks.count,
+                     "\(model.core.phase)", "\(lib.state)", lib.tracks.count,
                      loaded.timeIntervalSince(t0), Date().timeIntervalSince(t0)))
         exit(0)
     }

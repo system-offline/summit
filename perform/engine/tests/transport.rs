@@ -157,8 +157,11 @@ fn sync_tempo_and_phase() {
     render(&mut core, secs(0.5));
     let s = snap(&mut h);
     let eff_b = s.decks[1].bpm * s.decks[1].rate;
-    assert!((eff_b - 120.0).abs() < 1e-6, "effective BPM {eff_b}");
-    assert!((s.decks[1].rate - 0.96).abs() < 1e-9);
+    // [sync] The phase lock trims the rate by a few ppm (the realign jump lands on a whole frame; the PI takes
+    // up the sub-sample rest), so the tempo is exact to 0.01 BPM and the phase to 0.1 ms, not bit-exact.
+    assert!((eff_b - 120.0).abs() < 0.01, "effective BPM {eff_b}");
+    assert!((s.decks[1].rate - 0.96).abs() < 1e-4);
+    assert!(s.decks[1].sync_error_ms.abs() < 0.1, "sync error {} ms", s.decks[1].sync_error_ms);
     assert!(s.decks[1].synced);
     let phase = |p: f64, off: f64, bpm: f64| ((p - off) * bpm / 60.0).rem_euclid(1.0);
     let pa = phase(s.decks[0].position, s.decks[0].beat_offset, 120.0);
@@ -166,10 +169,18 @@ fn sync_tempo_and_phase() {
     let mut d = (pa - pb).abs();
     d = d.min(1.0 - d);
     assert!(d < 0.01, "phase A {pa:.3} B {pb:.3}");
-    // Moving the pitch drops sync.
+    // A synced follower's fader is ignored (CDJ); SYNC again turns sync off and keeps the tempo.
     h.command(Command::Pitch { deck: 1, value: 0.1 }).unwrap();
     render(&mut core, 256);
-    assert!(!snap(&mut h).decks[1].synced);
+    let s = snap(&mut h);
+    assert!(s.decks[1].synced && (s.decks[1].rate - 0.96).abs() < 1e-4, "fader ignored: rate {}", s.decks[1].rate);
+    h.command(Command::Sync { deck: 1 }).unwrap();
+    render(&mut core, 256);
+    let s = snap(&mut h);
+    assert!(!s.decks[1].synced && (s.decks[1].rate - 0.96).abs() < 1e-4, "kept tempo: rate {}", s.decks[1].rate);
+    h.command(Command::Pitch { deck: 1, value: 0.1 }).unwrap();
+    render(&mut core, 256);
+    assert!((snap(&mut h).decks[1].rate - 1.008).abs() < 1e-9);
     // Half/double time: 70 BPM track syncs to 140 at ×2 → rate 1.0.
     let (mut core, mut h) = common::core();
     load(&mut h, 0, clicks(140.0, 0.0, 10.0), Some(140.0));
@@ -177,7 +188,7 @@ fn sync_tempo_and_phase() {
     render(&mut core, 256);
     h.command(Command::Sync { deck: 1 }).unwrap();
     render(&mut core, 256);
-    assert!((snap(&mut h).decks[1].rate - 1.0).abs() < 1e-9);
+    assert!((snap(&mut h).decks[1].rate - 1.0).abs() < 1e-4);   // [sync] PLL trim, see above
 }
 
 #[test]

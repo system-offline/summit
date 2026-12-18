@@ -98,7 +98,7 @@ models' export script (needs the `beat_this` package and torch — `perform/beat
 when the calling Python has not; the `small0` checkpoint is downloaded from CPJKU on the first run):
 
 ```
-cd ~/summit && uv run --no-sync --with onnx python perform/ml/tools/export_models.py beat_this
+cd ~/summit && uv run --project perform/ml/tools python perform/ml/tools/export_models.py beat_this
 ```
 
 (`export_models.py` without names makes every model; an existing `beat_this_small0.onnx` is kept. The step runs
@@ -181,10 +181,14 @@ Python on a synthetic kick pattern; skipped without the model file).
 | `beat_this_small0.onnx` | 12 MB | Beat This! (CPJKU), code and weights MIT. Made by `export_models.py beat_this` (which runs `perform/beatlab/algo/export_onnx.py`), see "Beat This" |
 | `discogs-effnet-bsdynamic-1.onnx` (+ `.json`) | 18 MB | Essentia models: CC BY-NC-SA 4.0 per essentia.upf.edu (not stated in the .json; non-commercial, fine for personal use) |
 
-Export once: `cd ~/summit && uv run --no-sync --with onnx python perform/ml/tools/export_models.py` (uses the
-Hugging Face cache; `HF_HUB_OFFLINE=1` works once it's cached). Names pick models: `export_models.py beat_this`
-makes only that one (`clap`, `effnet`, `beat_this`); `$SUMMIT_MODELS` moves the output directory, as in the app.
-The models are not part of `Summit.app`: a new Mac needs this step (or a copy of `~/summit/models`).
+Export once: `cd ~/summit && uv run --project perform/ml/tools python perform/ml/tools/export_models.py` (uses the
+Hugging Face cache; `HF_HUB_OFFLINE=1` works once it's cached). The tool has its own tiny project
+(`perform/ml/tools/pyproject.toml`: torch, transformers, onnx) so the repo root has no Python project; uv makes
+its venv in `perform/ml/tools/.venv` (gitignored) on first run. This is the only Python left in the app's build, and
+it runs once per model change, never at run time. Names pick models: `export_models.py beat_this` makes only that
+one (`clap`, `effnet`, `beat_this`); `$SUMMIT_MODELS` moves the output directory, as in the app. The tool's project
+has no `beat_this` package, so that step runs in `perform/beatlab/algo/.venv` (see "Beat This"). The models are not
+part of `Summit.app`: a new Mac needs this step (or a copy of `~/summit/models`).
 
 ONNX Runtime itself comes from `ort` 2.0.0-rc.15's prebuilt static library (MIT), linked into
 `libperform_ffi.a` (the archive grows to ~270 MB; the app binary much less after dead stripping).

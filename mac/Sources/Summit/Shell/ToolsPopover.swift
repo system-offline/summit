@@ -56,13 +56,7 @@ struct ToolsPopover: View {
                 librarySection
                 streamSection
                 loudnessSection
-                VStack(alignment: .leading, spacing: 6) {
-                    SectionHeader("rekordbox")
-                    Text(L("tools.rbMoved", en: "Library health, the lock and backups are on the Tagging screen.",
-                           ja: "ライブラリの健全性・ロック・バックアップはタグ付け画面にあります。"))
-                        .font(Typo.small).foregroundStyle(Tokens.muted)
-                    FlatButton(L("mode.tagging"), icon: "arrow.right", compact: true) { model.router.go(.tagging) }
-                }
+                FlatButton(L("tools.loudScreen", en: "Loudness screen", ja: "ラウドネス画面"), icon: "arrow.right", compact: true) { model.router.go(.tagging) }
             }
             .padding(Tokens.s4)
         }

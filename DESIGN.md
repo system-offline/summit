@@ -2,8 +2,8 @@
 
 *Shares MusicSync's visual language (`~/Documents/MusicSync/static/style.css`) so the two apps read as a family.*
 
-Adopted 2026-10-17, replacing the earlier "Neon Terminal" pixel spec. Implemented in `src/summit/web/shared.css` (components)
-and `src/summit/web/map.js` (map marks). Pages add layout only.
+Adopted 2026-10-17, replacing the earlier "Neon Terminal" pixel spec. Implemented in `mac/Sources/SummitUI` (tokens, components;
+first built in the retired web UI) and the Mac map renderer. Pages add layout only.
 
 ## Principles
 1. **Night city terminal.** Neon on near-black, monospace everywhere, chamfered frames, static CRT scanlines.
