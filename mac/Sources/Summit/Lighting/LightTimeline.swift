@@ -59,6 +59,11 @@ struct LightShowDoc: Decodable, Sendable {
     /// [blocks2] Per-section motif / level marks (Leitmotif, Pianissimo Drop: LIGHTING_BLOCKS_2.md).
     struct Mark: Decodable, Sendable { var start: Double; var end: Double; var motif: Int?; var occurrence: Int?; var level: Double? }
     var marks: [Mark]?
+    /// [schemes] colour schemes over the show, with why (LightSchemes.swift).
+    struct SchemeSpan: Decodable, Sendable { var start: Double; var end: Double; var scheme: String; var why: String }
+    var schemes: [SchemeSpan]?
+    /// [ideas] what Auto picked for this track (LightIdeas.swift)
+    var ideas: LightIdeasReport?
 
     /// Show time unit → track seconds.
     func seconds(_ x: Double) -> Double {
@@ -166,7 +171,7 @@ struct LightTimeline: View {
     }
 
     private func load() async {
-        picked = nil
+        picked = LightModel.isSnapshot ? ProcessInfo.processInfo.environment["SUMMIT_LIGHT_SECTION"].flatMap(Int.init) : nil   // [ideas] snapshot QA
         guard let id = m.selectedID else { doc = nil; return }
         let d: LightShowDoc? = await Task.detached(priority: .userInitiated) {
             guard let s = Lighting.showJSON(trackId: id) else { return nil }
@@ -548,6 +553,15 @@ struct LightTimeline: View {
 
     private func hex(_ c: LightShowDoc.RGB) -> String { String(format: "#%02X%02X%02X", Int(c.r), Int(c.g), Int(c.b)) }
 
+    /// [ideas] "  ·  Ideas: Freeze Frame · Unfurl …" (else the first note).
+    private func ideasLine(_ doc: LightShowDoc) -> String {
+        if let r = doc.ideas, !r.picked.isEmpty {
+            return "  ·  " + L("light.tl.ideas", en: "Ideas: {l}", ja: "アイデア：{l}",
+                               ["l": r.picked.map { L("li.name", en: $0.name, ja: $0.name_ja) }.joined(separator: " · ")])
+        }
+        return doc.meta.notes?.first.map { "  ·  " + $0 } ?? ""
+    }
+
     @ViewBuilder private func whyLine(_ doc: LightShowDoc) -> some View {
         let w = doc.seconds(0) >= 0 ? doc : doc
         let sec: LightShowDoc.Section? = picked.flatMap { doc.sections?[safe: $0] }
@@ -556,7 +570,9 @@ struct LightTimeline: View {
             if let sec {
                 Text("\(LightNames.sectionTitle(sec.kind, sec.label)) · \(time(w.seconds(sec.start)))–\(time(w.seconds(sec.end)))")
                     .font(Typo.body(11.5, .medium)).foregroundStyle(LightNames.sectionColor(sec.kind)).fixedSize()
-                Text(sec.why ?? "—").font(Typo.small).foregroundStyle(Tokens.text).lineLimit(compact ? 1 : 2)
+                // [schemes] the section's scheme as chips + name (its why in the tooltip)
+                if let sp = doc.schemes?.first(where: { $0.start <= sec.start + 1e-6 && sec.start < $0.end }) { LSchemeTag(span: sp) }
+                Text(sec.why.map(LSchemeTag.stripped) ?? "—").font(Typo.small).foregroundStyle(Tokens.text).lineLimit(compact ? 1 : 2)
                     .help(sec.why ?? "")
                 // [blocks] the blocks shaping this section (each name's tooltip = its reason)
                 ForEach(Array(LightBlockLane.within(doc.blocks ?? [], sec.start, sec.end).enumerated()), id: \.offset) { _, b in
@@ -572,8 +588,9 @@ struct LightTimeline: View {
                     .font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(2)
             } else {
                 Text(L("light.tl.whyHint", en: "Click a section to see why it looks the way it does.", ja: "セクションをクリックすると、そのルックの理由が表示されます。")
-                     + (doc.meta.notes?.first.map { "  ·  " + $0 } ?? ""))
+                     + ideasLine(doc))
                     .font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(compact ? 1 : 2)
+                    .help((doc.ideas?.picked ?? []).map { L("li.why", en: $0.why, ja: $0.why_ja) }.joined(separator: "\n"))
             }
             Spacer(minLength: 0)
         }
