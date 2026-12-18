@@ -28,3 +28,10 @@ Read with `CLAUDE.md` (iTunes/music files read-only; rekordbox only via `summit.
   - Don't commit; the coordinator commits.
   - Stop any process you start.
   - Report what's verified vs. assumed, with evidence (tests, measurements, screenshots you looked at).
+
+## Worktrees (from 2026-12-18 03:00, user's decision)
+- Each agent works ONLY in its own worktree, `~/summit-wt/<name>`, on branch `agent/<name>`. Don't edit files in `~/summit` (main) any more.
+- Commit to your own branch often, in small green commits: Rust builds and Swift builds pass in your worktree. This replaces "agents don't commit". Never commit to main, never push, never merge, never rebase other branches; the coordinator merges `agent/*` into main and pushes.
+- To pick up others' work, the coordinator tells you when main has moved. Then run `git merge main` in your worktree and resolve any conflicts in your own files.
+- Build in your worktree: `mac/scripts/build-engine.sh`, then `swift build` in `mac/`, and cargo in `perform/` (its `target/` is a clone-copied cache).
+- Absolute data paths are unchanged (`~/summit/data`, `~/summit/models`, scratch dirs). Every data safety rule still applies.
