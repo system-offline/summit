@@ -4,6 +4,7 @@
 //! time):
 //! - `clap/clap_audio.onnx`, `clap/clap_text.onnx`, `clap/tokenizer.json` (laion/larger_clap_music_and_speech)
 //! - `discogs-effnet-bsdynamic-1.onnx` (essentia.upf.edu)
+//! - `beat_this_small0.onnx` (Beat This!, CPJKU; exported by `perform/beatlab/algo/export_onnx.py`), see `beat_this`
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -58,9 +59,13 @@ fn env() -> Result<&'static ort::environment::Environment, String> {
 }
 
 fn session(path: &Path, ep: Ep, threads: usize) -> Result<Session, String> {
+    session_with(path, ep, threads, ort::ep::coreml::ComputeUnits::CPUAndGPU)
+}
+
+fn session_with(path: &Path, ep: Ep, threads: usize, units: ort::ep::coreml::ComputeUnits) -> Result<Session, String> {
     if !path.exists() {
         return Err(format!(
-            "model missing: {} (run perform/ml/tools/export_models.py once to export it)",
+            "model missing: {} (export it once: perform/ml/tools/export_models.py, or perform/beatlab/algo/export_onnx.py for Beat This; see perform/ml/ML.md)",
             path.display()
         ));
     }
@@ -77,13 +82,13 @@ fn session(path: &Path, ep: Ep, threads: usize) -> Result<Session, String> {
         .with_config_entry("session.inter_op.allow_spinning", "0")
         .map_err(e)?;
     if ep == Ep::CoreMl {
-        use ort::ep::coreml::{ComputeUnits, CoreML, ModelFormat};
+        use ort::ep::coreml::{CoreML, ModelFormat};
         let cache = models_dir().join("cache").join("coreml");
         let _ = std::fs::create_dir_all(&cache);
         b = b
             .with_execution_providers([CoreML::default()
                 .with_model_format(ModelFormat::MLProgram)
-                .with_compute_units(ComputeUnits::CPUAndGPU)
+                .with_compute_units(units)
                 .with_model_cache_dir(cache.to_string_lossy())
                 .build()])
             .map_err(e)?;
@@ -157,4 +162,61 @@ pub fn run_effnet(patches: &[f32], b: usize) -> Result<Vec<Vec<f32>>, String> {
     let (shape, v) = out["embeddings"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
     let d = shape[shape.len() - 1] as usize;
     Ok(v.chunks_exact(d).map(|c| c.to_vec()).collect())
+}
+
+// ---------------------------------------------------------------------------------------------- Beat This!
+
+pub const BEAT_THIS_MODEL: &str = "beat_this_small0";
+/// The exported graph has a fixed input of [1, 1500, 128] (30 s of log-mel at 50 fps).
+pub const BEAT_THIS_FRAMES: usize = 1500;
+pub const BEAT_THIS_MELS: usize = 128;
+
+pub fn beat_this_path() -> PathBuf {
+    models_dir().join(format!("{BEAT_THIS_MODEL}.onnx"))
+}
+
+/// CoreML compute units for Beat This when nothing is said (cache code, units); see ML.md for the measurement.
+const BEAT_THIS_COREML_UNITS: (u8, ort::ep::coreml::ComputeUnits) = (4, ort::ep::coreml::ComputeUnits::CPUAndGPU);
+
+/// The Beat This session for an execution provider and intra-op thread count (loaded once per combination;
+/// the app only ever asks for one). `SUMMIT_BT_COREML_UNITS=all|ane|gpu|cpu` picks CoreML's compute units
+/// (read at each call, so a measurement can compare them in one process).
+pub fn beat_this(ep: Ep, threads: usize) -> Result<std::sync::Arc<Model>, String> {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use ort::ep::coreml::ComputeUnits;
+    static M: OnceLock<Mutex<HashMap<(u8, usize), Result<Arc<Model>, String>>>> = OnceLock::new();
+    let (code, units) = match (ep, std::env::var("SUMMIT_BT_COREML_UNITS").as_deref()) {
+        (Ep::Cpu, _) => (0, ComputeUnits::CPUOnly),
+        (_, Ok("all")) => (1, ComputeUnits::All),
+        (_, Ok("ane")) => (2, ComputeUnits::CPUAndNeuralEngine),
+        (_, Ok("cpu")) => (3, ComputeUnits::CPUOnly),
+        (_, Ok("gpu")) => (4, ComputeUnits::CPUAndGPU),
+        _ => BEAT_THIS_COREML_UNITS,
+    };
+    let mut map = M.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+    map.entry((code, threads))
+        .or_insert_with(|| {
+            let s = session_with(&beat_this_path(), ep, threads, units)?;
+            Ok(Arc::new(Model { ep, session: Mutex::new(s) }))
+        })
+        .clone()
+}
+
+/// Beat and downbeat logits (1500 each) for one log-mel chunk of 1500 × 128.
+pub fn run_beat_this(m: &Model, spect: &[f32]) -> Result<(Vec<f32>, Vec<f32>), String> {
+    if spect.len() != BEAT_THIS_FRAMES * BEAT_THIS_MELS {
+        return Err(format!("beat_this: chunk of {} values, expected {}", spect.len(), BEAT_THIS_FRAMES * BEAT_THIS_MELS));
+    }
+    let t = Tensor::from_array(([1, BEAT_THIS_FRAMES, BEAT_THIS_MELS], spect.to_vec())).map_err(|e| e.to_string())?;
+    let mut s = m.session.lock().unwrap();
+    let out = s.run(ort::inputs!["spect" => t]).map_err(|e| e.to_string())?;
+    let (_, b) = out["beat"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
+    let (_, d) = out["downbeat"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
+    Ok((b.to_vec(), d.to_vec()))
+}
+
+/// `SUMMIT_ML_EP` / `SUMMIT_ML_THREADS` applied to a model's defaults (for modules with their own session cache).
+pub fn resolve(default_ep: Ep, default_threads: usize) -> (Ep, usize) {
+    (ep_for(default_ep), threads(default_threads))
 }
