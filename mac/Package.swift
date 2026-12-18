@@ -35,6 +35,8 @@ let package = Package(
                     swiftSettings: v5),
         // Map agent: pure map logic (colours, names, labels, camera, picking, lasso) in the app target.
         .testTarget(name: "MapTests", dependencies: ["Summit"], path: "Tests/MapTests", swiftSettings: v5),
+        // [video] Show videos (Producer): queue state machine, resume, sidecar, one real 10 s encode.
+        .testTarget(name: "ShowVideoTests", dependencies: ["Summit"], path: "Tests/ShowVideoTests", swiftSettings: v5),
         // Grid editor agent: the grid & cue editor's model on a temp core database.
         .testTarget(name: "GridEditorTests", dependencies: ["Summit", "PerformEngine", "SummitKit"], path: "Tests/GridEditorTests", swiftSettings: v5),
         // Stems menu: the right-click "Prepare Stems" label (counts, cached skipped).

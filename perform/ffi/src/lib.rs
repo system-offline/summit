@@ -58,6 +58,8 @@ pub mod lighting_link; // live-lighting agent: follow Summit decks or Pro DJ Lin
 pub mod lighting_pixels; // [pixels] pixel bars: pixel.* calls, pe_light_cells, gallery preview
 #[cfg(feature = "lighting")]
 pub mod lighting_blocks; // [blocks] building blocks 11–20: blocks.catalog, accretion.*
+#[cfg(feature = "lighting")]
+pub mod lighting_video; // [video] offline show sampler for the show-video renderer (pe_light_sample_show)
 // Controllers agent: pe_controller_call (controller maps, MIDI learn, rekordbox import, Pro DJ Link).
 pub mod controllers;
 #[cfg(feature = "core")]

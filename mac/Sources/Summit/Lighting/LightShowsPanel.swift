@@ -84,6 +84,7 @@ struct LightShowsPanel: View {
                 .disabled(sel.isEmpty)
                 .fixedSize()
                 .help(L("light.generate.help", en: "Make a light show for the selected track (style and options)", ja: "選んだ曲のライトショーを作ります（スタイルとオプション）"))
+                SVPMakeButton(ids: sel)   // [video] Make show video…
             }
         }
         .padding(.horizontal, Tokens.s3)
