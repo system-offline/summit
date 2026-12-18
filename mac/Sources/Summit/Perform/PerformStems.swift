@@ -49,27 +49,6 @@ final class PerformStemsModel {
         poll()
     }
 
-    /// Browser: one track goes to the front, several queue in the background.
-    func prepare(ids: [String]) {
-        guard let api = PerformModel.shared.api else { return }
-        let toasts = PerformModel.shared.toasts
-        Task { [weak self] in
-            var paths: [String] = []
-            for id in ids {
-                if let info = try? await api.performTrack(id), info.exists { paths.append(info.path) }
-            }
-            if paths.count == 1 {
-                Stems.prepare(paths[0], front: true)
-                toasts?.show(StemS.preparingOne)
-            } else {
-                let n = Stems.prepareBatch(paths)
-                toasts?.show(StemS.preparingMany(n, already: paths.count - n))
-            }
-            self?.start()
-            self?.poll()
-        }
-    }
-
     func toggle(_ d: Int, _ k: StemKind) {
         if NSEvent.modifierFlags.contains(.option) { solo(d, k); return }
         engine?.stem(deck: d, k, action: "toggle")
@@ -109,6 +88,7 @@ final class PerformStemsModel {
                 if decks != self.deck { self.deck = decks }
                 if tracks != self.track { self.track = tracks }
                 if st != self.status { self.status = st }
+                StemsQueue.shared.observe(st)   // top-bar progress / row glyphs for deck jobs too
             }
         }
     }
@@ -313,7 +293,7 @@ enum StemS {
     static var levels: String { t("levels", "LEVELS", "レベル") }
     static var residual: String { t("residual", "RESIDUAL", "残差") }
     static var onDeck: String { t("onDeck", "ON DECK", "デッキ") }
-    static var noneYet: String { t("noneYet", "No stems for this track yet. Press Prepare stems on the deck, or right-click tracks in the list › Prepare stems.", "この曲のステムはまだありません。デッキの「ステムを準備」を押すか、リストで右クリック › 「ステムを準備」。") }
+    static var noneYet: String { t("noneYet", "No stems for this track yet. Press Prepare stems on the deck, or right-click tracks in any list › Prepare Stems (Cmd-click several first).", "この曲のステムはまだありません。デッキの「ステムを準備」を押すか、リストで右クリック › 「ステムを準備」（⌘クリックで複数選択可）。") }
     static var worker: String { t("worker", "WORKER", "ワーカー") }
     static var paused: String { t("paused", "paused for live mode (only on-demand jobs run)", "ライブモード中は一時停止（手動の準備のみ実行）") }
     static var queue: String { t("queue", "QUEUE", "待ち行列") }
@@ -323,10 +303,4 @@ enum StemS {
     static var last: String { t("last", "LAST", "直近") }
     static var cancelAll: String { t("cancelAll", "Cancel all", "すべてキャンセル") }
     static var remove: String { t("remove", "Delete this track's stems", "この曲のステムを削除") }
-    static var menuPrepare: String { t("menuPrepare", "Prepare stems", "ステムを準備") }
-    static func menuPrepareMany(_ n: Int) -> String { t("menuPrepareMany", "Prepare stems for {n} tracks", "{n}曲のステムを準備", ["n": n]) }
-    static var preparingOne: String { t("preparingOne", "Preparing stems…", "ステムを準備中…") }
-    static func preparingMany(_ n: Int, already: Int) -> String {
-        t("preparingMany", "Preparing stems for {n} tracks in the background ({a} already done)", "{n}曲のステムをバックグラウンドで準備中（{a}曲は準備済み）", ["n": n, "a": already])
-    }
 }
