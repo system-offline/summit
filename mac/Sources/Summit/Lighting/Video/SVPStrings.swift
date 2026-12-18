@@ -58,6 +58,7 @@ enum SVPS {
     static var failedSt: String { L("video.st.failed", en: "Failed", ja: "失敗") }
     static func etaLeft(_ s: String) -> String { L("video.eta", en: "{t} left", ja: "残り {t}", ["t": s]) }
     static func fpsText(_ f: Double) -> String { L("video.fps", en: "{f} frames/s", ja: "毎秒 {f} コマ", ["f": String(format: "%.1f", f)]) }
+    static func shots(_ n: Int) -> String { L("video.shots", en: "{n} shots", ja: "{n} ショット", ["n": n]) }
     static var whyTitle: String { L("video.why", en: "How it was made", ja: "作り方") }
 
     // the sheet
@@ -70,6 +71,8 @@ enum SVPS {
     static var titles: String { L("video.sheet.titles", en: "Titles (track name, rig, end card)", ja: "タイトル（曲名・機材・エンドカード）") }
     static var make: String { L("video.sheet.make", en: "Make video", ja: "作成") }
     static func estimate(_ time: String, _ size: String) -> String { L("video.sheet.est", en: "About {t} to make · about {s}", ja: "作成に約 {t}・約 {s}", ["t": time, "s": size]) }
+    static var estimateShort: String { L("video.sheet.estShort", en: "Runs in the background; pauses for Live mode and playing decks, resumes after a quit.",
+                                         ja: "バックグラウンドで動作。ライブモードやデッキ再生中は一時停止、終了後も再開します。") }
     static var estimateWhy: String { L("video.sheet.estWhy", en: "Rendering is offline: every frame gets motion blur, haze and depth of field, so it takes longer than the song. It pauses while Live mode is on or a deck plays, and picks up where it left off after a quit.",
                                        ja: "オフライン描画です。各コマにモーションブラー・ヘイズ・被写界深度をかけるため曲より長くかかります。ライブモード中やデッキ再生中は一時停止し、終了しても続きから再開します。") }
     static func styleName(_ s: SVPStyle) -> String {

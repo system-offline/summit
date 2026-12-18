@@ -97,21 +97,37 @@ struct SVPVideosView: View {
     }
 
     private var header: some View {
+        ViewThatFits(in: .horizontal) {
+            headerRow(compact: false)
+            headerRow(compact: true)
+        }
+        .padding(.horizontal, Tokens.s4)
+        .frame(height: 40)
+        .clipped()
+    }
+
+    /// `compact`: icon buttons (with their names as tooltips) when the list is narrow (player open, small window).
+    private func headerRow(compact: Bool) -> some View {
         HStack(spacing: Tokens.s3) {
-            Text(SVPS.tab).labelStyle(11, color: Tokens.text)
-            Text(SVPS.total(q.films.count, SVPS.bytes(q.totalBytes))).font(Typo.small).foregroundStyle(Tokens.muted)
-            if let h = q.holdReason, !q.jobs.isEmpty {
-                Label(h, systemImage: "pause.circle").font(Typo.small).foregroundStyle(Tokens.tube).lineLimit(1)
+            Text(SVPS.tab).labelStyle(11, color: Tokens.text).fixedSize()
+            Text(SVPS.total(q.films.count, SVPS.bytes(q.totalBytes))).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1).fixedSize()
+            if let h = q.holdReason, !q.jobs.isEmpty, !compact {
+                Label(h, systemImage: "pause.circle").font(Typo.small).foregroundStyle(Tokens.tube).lineLimit(1).fixedSize()
             }
-            Spacer()
+            Spacer(minLength: Tokens.s2)
             if !q.selection.isEmpty {
                 let sel = q.selection
-                Button { q.copyToDownloads(sel) } label: { Label(SVPS.copyDownloads, systemImage: "arrow.down.circle") }
-                    .buttonStyle(FlatButtonStyle(.outline, compact: true)).fixedSize()
-                Button { q.delete(sel) } label: { Label(SVPS.delete, systemImage: "trash") }
-                    .buttonStyle(FlatButtonStyle(.ghost, compact: true)).fixedSize()
+                if compact {
+                    IconButton("arrow.down.circle", size: 13, help: SVPS.copyDownloads) { q.copyToDownloads(sel) }
+                    IconButton("trash", size: 13, help: SVPS.delete) { q.delete(sel) }
+                } else {
+                    Button { q.copyToDownloads(sel) } label: { Label(SVPS.copyDownloads, systemImage: "arrow.down.circle") }
+                        .buttonStyle(FlatButtonStyle(.outline, compact: true)).fixedSize()
+                    Button { q.delete(sel) } label: { Label(SVPS.delete, systemImage: "trash") }
+                        .buttonStyle(FlatButtonStyle(.ghost, compact: true)).fixedSize()
+                }
             }
-            if !q.films.isEmpty {
+            if !q.films.isEmpty && !compact {
                 Button { confirmDeleteAll() } label: { Text(SVPS.deleteAll) }
                     .buttonStyle(FlatButtonStyle(.ghost, compact: true)).fixedSize()
             }
@@ -119,15 +135,18 @@ struct SVPVideosView: View {
                 try? SVPStorage.ensure()
                 NSWorkspace.shared.open(SVPStorage.root)
             }
-            Button {
-                q.sheetIDs = LightModel.shared.selectedID.map { [$0] } ?? []
-            } label: { Label(SVPS.makeButton, systemImage: "film") }
-                .buttonStyle(FlatButtonStyle(.primary, compact: true)).fixedSize()
-                .disabled(LightModel.shared.selectedID == nil)
-                .help(SVPS.makeHelp)
+            if compact {
+                IconButton("film", size: 13, help: SVPS.makeButton + " · " + SVPS.makeHelp) { q.sheetIDs = LightModel.shared.selectedID.map { [$0] } ?? [] }
+                    .disabled(LightModel.shared.selectedID == nil)
+            } else {
+                Button {
+                    q.sheetIDs = LightModel.shared.selectedID.map { [$0] } ?? []
+                } label: { Label(SVPS.makeButton, systemImage: "film") }
+                    .buttonStyle(FlatButtonStyle(.primary, compact: true)).fixedSize()
+                    .disabled(LightModel.shared.selectedID == nil)
+                    .help(SVPS.makeHelp)
+            }
         }
-        .padding(.horizontal, Tokens.s4)
-        .frame(height: 40)
     }
 
     private func click(_ id: String) {
@@ -299,7 +318,7 @@ struct SVPPlayerPane: View {
             }
             .padding(.horizontal, Tokens.s4).frame(height: 40)
             Hairline()
-            VideoPlayer(player: player)
+            SVPAVPlayerView(player: player)
                 .aspectRatio(16 / 9, contentMode: .fit)
                 .background(Color.black)
             Hairline()
@@ -337,7 +356,7 @@ struct SVPPlayerPane: View {
                 if case .object(let o)? = s.edl, case .array(let a)? = o["shots"] { return a.count }
                 return 0
             }()
-            Text("\(SVPS.styleName(s.style)) · \(SVPS.lengthName(s.length)) · \(shots) shots · \(SVPS.duration(s.durationSeconds))")
+            Text("\(SVPS.styleName(s.style)) · \(SVPS.lengthName(s.length)) · \(SVPS.shots(shots)) · \(SVPS.duration(s.durationSeconds))")
             Text("\(s.settings.width)×\(s.settings.height) · \(s.settings.fps) fps · HEVC Main10 · \(s.settings.videoBitrate / 1_000_000) Mbit/s · AAC \(s.settings.audioBitrate / 1000) kbit/s")
             Text("\(SVPS.bytes(s.bytes)) · \(SVPS.span(s.renderSeconds)) · \(s.created.formatted(date: .abbreviated, time: .shortened))")
         }
@@ -360,7 +379,7 @@ struct SVPMakeSheet: View {
 
     var body: some View {
         let track = ids.first.flatMap { app.library.track(id: $0) }
-        VStack(alignment: .leading, spacing: Tokens.s4) {
+        VStack(alignment: .leading, spacing: Tokens.s3) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(SVPS.sheetTitle).titleStyle(15)
                 if let t = track { Text("\(t.artist) – \(t.title)").font(Typo.body(12.5, .medium)).foregroundStyle(Tokens.text).lineLimit(1) }
@@ -376,9 +395,8 @@ struct SVPMakeSheet: View {
                 Segmented(selection: $length, options: SVPLength.allCases.map { ($0, SVPS.lengthName($0)) }, compact: true).fixedSize()
             }
             section(SVPS.quality) {
-                ForEach(SVPQuality.allCases, id: \.self) { x in
-                    radio(quality == x, x.label, SVPS.qualityDesc(x)) { quality = x }
-                }
+                Segmented(selection: $quality, options: SVPQuality.allCases.map { ($0, $0.label) }, compact: true).fixedSize()
+                Text(SVPS.qualityDesc(quality)).font(Typo.small).foregroundStyle(Tokens.muted)
             }
             Toggle(SVPS.titles, isOn: $titles).toggleStyle(.checkbox).font(Typo.body(12.5))
             Hairline()
@@ -387,7 +405,9 @@ struct SVPMakeSheet: View {
                 Text(SVPS.estimate(SVPS.span(SVPEstimate.renderSeconds(programSeconds: secs, quality: quality, measuredFPS: q.measuredFPS(quality))),
                                    SVPS.bytes(SVPEstimate.bytes(programSeconds: secs, quality: quality))))
                     .font(Typo.body(12.5, .medium)).foregroundStyle(Tokens.text)
-                Text(SVPS.estimateWhy).font(Typo.small).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
+                    .help(SVPS.estimateWhy)
+                Text(SVPS.estimateShort).font(Typo.small).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
+                    .help(SVPS.estimateWhy)
             }
             HStack {
                 Spacer()
@@ -400,7 +420,7 @@ struct SVPMakeSheet: View {
                 .disabled(track == nil)
             }
         }
-        .padding(Tokens.s6)
+        .padding(Tokens.s4 + 4)
         .frame(width: 500)
         .background(Tokens.panel)
     }
@@ -414,13 +434,19 @@ struct SVPMakeSheet: View {
         }
     }
 
-    private func radio(_ on: Bool, _ title: String, _ desc: String, _ pick: @escaping () -> Void) -> some View {
+    private func radio(_ on: Bool, _ title: String, _ desc: String, inline: Bool = false, _ pick: @escaping () -> Void) -> some View {
         Button(action: pick) {
             HStack(alignment: .firstTextBaseline, spacing: Tokens.s2) {
                 Image(systemName: on ? "largecircle.fill.circle" : "circle").font(.system(size: 11)).foregroundStyle(on ? Tokens.sign : Tokens.faint)
+                if inline {
+                    Text(title).font(Typo.body(12.5, on ? .semibold : .regular)).foregroundStyle(on ? Tokens.hi : Tokens.text)
+                        .frame(width: 76, alignment: .leading)
+                    Text(desc).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1)
+                } else {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(Typo.body(12.5, on ? .semibold : .regular)).foregroundStyle(on ? Tokens.hi : Tokens.text)
                     Text(desc).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+                }
                 }
                 Spacer(minLength: 0)
             }
@@ -428,4 +454,18 @@ struct SVPMakeSheet: View {
         }
         .buttonStyle(.plain)
     }
+}
+
+/// AVKit's player view (inline controls, full screen button, scrubbing), hosted directly.
+struct SVPAVPlayerView: NSViewRepresentable {
+    let player: AVPlayer
+    func makeNSView(context: Context) -> AVPlayerView {
+        let v = AVPlayerView()
+        v.controlsStyle = .inline
+        v.showsFullScreenToggleButton = true
+        v.showsSharingServiceButton = false
+        v.player = player
+        return v
+    }
+    func updateNSView(_ v: AVPlayerView, context: Context) { if v.player !== player { v.player = player } }
 }
