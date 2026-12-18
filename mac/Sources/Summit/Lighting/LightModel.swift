@@ -252,6 +252,7 @@ final class LightModel {
         for part in p.split(separator: ",").map(String.init) {
             if part == "on" { turnOn() }
             else if part == "shows" { snapshotSide = "shows" }
+            else if part == "pixels" { snapshotSide = "pixels" }   // [pixels]
             else if part == "import" {
                 Task { @MainActor in
                     while !LightModel.shared.ssMatchDone { try? await Task.sleep(for: .milliseconds(100)) }

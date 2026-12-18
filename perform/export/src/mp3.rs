@@ -1,19 +1,16 @@
-//! MP3 timing: Summit's timeline vs. the Pioneer (rekordbox / CDJ) timeline.
+//! Timing: Summit's timeline vs. the Pioneer (rekordbox / CDJ) timeline, per file.
 //!
-//! Summit's grids, cues and waveforms are in **symphonia gapless time**: symphonia 0.6 (the analyzer's and the
-//! engine's decoder, `AudioDecoderOptions::default()` = gapless) drops `529 + encoder delay` samples at the start
-//! of an MP3 whose first frame carries a Xing/Info tag with a LAME/Lavc/Lavf extension (usually 1105 samples =
-//! 25.06 ms at 44.1 kHz), and nothing for MP3s without one. CoreAudio trims the same amount (measured: identical
-//! to the sample on 8 files).
+//! Summit's grids, cues and waveforms are in **Summit's decode time** (`summit_codec`: Apple-exact gapless
+//! trims). Pioneer never trims (measured against rekordbox.xml on 180 library files, 2026-12-18, perform/DESIGN.md
+//! › Codecs › Other tools' timelines):
 //!
-//! Pioneer's timeline does not trim: measured against rekordbox's own grids for 293 library MP3s
-//! (`perform/export/EXPORT.md`), files without a Xing/Info frame agree with Summit (0 ms), and files with one sit
-//! later by the trimmed amount (one class, 85 files: +25 ms) or by the trimmed amount plus one more MPEG frame
-//! (the other class, 161 files: +51 ms; the Info frame counted as a frame of silence). Which class a file falls in
-//! is not predictable from its headers (encoder, LAME CRC, flags, ID3 size, bit reservoir were all checked), so:
-//!
-//! - with a rekordbox reference grid for the file (a `rekordbox.xml` the user exported), the class is measured;
-//! - otherwise the majority class (+1 frame) is used, and the "why" view says so.
+//! - **AAC**: rekordbox includes the encoder priming: +2112 frames (47.9 ms at 44.1 kHz). ALAC / AIFF / WAV: 0.
+//! - **MP3**: rekordbox is the untrimmed decode, so it sits Summit's whole trim later: 529 frames with no header,
+//!   529 + iTunSMPB delay, or 529 + LAME delay (usually 1105 = 25.06 ms); files with a Xing/Info frame often by one
+//!   more MPEG frame (the Info frame counted as audio). Which of those two classes a tagged file falls in is not
+//!   predictable from its headers (encoder, LAME CRC, flags, ID3 size, bit reservoir were all checked), so:
+//!   - with a rekordbox reference grid for the file (a `rekordbox.xml` the user exported), the class is measured;
+//!   - otherwise the majority class (+1 frame) is used, and the "why" view says so.
 //!
 //! `Timing::offset_ms` is added to every Summit position to get the Pioneer position.
 
@@ -238,9 +235,10 @@ pub struct ReferenceGrid {
     pub bpm: f64,
 }
 
-/// The analyzer's bias on MP3s (Summit beats sit this much later than rekordbox's on files whose timelines agree;
-/// median of the 44 no-tag MP3s). Used only to pick the class, never added to exported positions.
-const ANALYZER_MP3_BIAS_MS: f64 = 3.8;
+/// The analyzer's bias on MP3s (Summit beats sit this much later than rekordbox's once the timelines are aligned;
+/// median residual of 26 no-header MP3s on the Apple-exact decode, 2026-12-18). Used only to pick the class,
+/// never added to exported positions.
+const ANALYZER_MP3_BIAS_MS: f64 = 1.3;
 
 /// Decide the offset for one file.
 /// `summit_grid`: Summit's (first beat ms, bpm) — needed only to measure against `reference`.
@@ -254,7 +252,11 @@ pub fn timing(
     let is_mp3 = format.map(|f| f.eq_ignore_ascii_case("mp3")).unwrap_or(false)
         || path.extension().map(|e| e.eq_ignore_ascii_case("mp3")).unwrap_or(false);
     if !is_mp3 {
-        return Timing::zero();
+        // AAC: rekordbox keeps the encoder priming that Summit's decode drops
+        return match summit_codec::foreign::offset(summit_codec::foreign::Tool::Pioneer, path) {
+            Ok(o) if o.frames != 0 => Timing { offset_ms: o.ms, basis: "aac_priming".into(), extra_frames: None, mp3: None, adjust_ms: 0.0 },
+            _ => Timing::zero(),
+        };
     }
     let info = match probe(path) {
         Ok(Some(i)) => i,
@@ -263,10 +265,14 @@ pub fn timing(
         }
     };
     let sr = info.sample_rate.max(1) as f64;
-    let trim_ms = info.symphonia_trim as f64 * 1000.0 / sr;
+    // Summit's whole trim (the decoder's own rules: LAME header, iTunSMPB, or the 529-frame decoder delay)
+    let trim = summit_codec::timeline(path)
+        .map(|t| t.trim_start)
+        .unwrap_or(if info.symphonia_trim > 0 { info.symphonia_trim as u64 } else { 529 });
+    let trim_ms = trim as f64 * 1000.0 / sr;
     let frame_ms = info.frame_samples as f64 * 1000.0 / sr;
     if info.tag.is_none() {
-        return Timing { offset_ms: adjust_mp3_ms, basis: "mp3_no_tag".into(), extra_frames: Some(0), mp3: Some(info), adjust_ms: adjust_mp3_ms };
+        return Timing { offset_ms: trim_ms + adjust_mp3_ms, basis: "mp3_no_tag".into(), extra_frames: Some(0), mp3: Some(info), adjust_ms: adjust_mp3_ms };
     }
     let mut extra = 1u32;
     let mut basis = "mp3_default";
@@ -368,13 +374,23 @@ mod tests {
     }
 
     #[test]
-    fn no_tag_means_no_offset() {
+    fn no_tag_means_decoder_delay_only() {
+        // Summit drops the 529-frame decoder delay (as Apple does); Pioneer doesn't
         let d = tempfile::tempdir().unwrap();
         let p = write_mp3(d.path(), "b.mp3", false, false);
         let t = timing(&p, Some("mp3"), None, None, 0.0);
         assert_eq!(t.basis, "mp3_no_tag");
-        assert_eq!(t.offset_ms, 0.0);
+        assert!((t.offset_ms - 529.0 / 44.1).abs() < 1e-9, "{}", t.offset_ms);
         assert_eq!(timing(Path::new("x.m4a"), Some("m4a"), None, None, 5.0).offset_ms, 0.0);
+    }
+
+    #[test]
+    fn aac_priming_and_alac() {
+        let fx = concat!(env!("CARGO_MANIFEST_DIR"), "/../codec/tests/fixtures/");
+        let t = timing(Path::new(&format!("{fx}aac_44k.m4a")), Some("m4a"), None, None, 0.0);
+        assert_eq!(t.basis, "aac_priming");
+        assert!((t.offset_ms - 2112.0 / 44.1).abs() < 1e-9);
+        assert_eq!(timing(Path::new(&format!("{fx}alac24_44k.m4a")), Some("m4a"), None, None, 0.0).offset_ms, 0.0);
     }
 
     #[test]
@@ -383,12 +399,12 @@ mod tests {
         let p = write_mp3(d.path(), "c.mp3", true, true);
         let trim = 1105.0 / 44.1;
         // rekordbox grid sits trim − bias later than Summit's (class "+0 frames").
-        let rf = ReferenceGrid { first_beat_ms: 100.0 + trim - 3.8 + 500.0 * 3.0, bpm: 120.0 };
+        let rf = ReferenceGrid { first_beat_ms: 100.0 + trim - ANALYZER_MP3_BIAS_MS + 500.0 * 3.0, bpm: 120.0 };
         let t = timing(&p, Some("mp3"), Some((100.0, 120.0)), Some(rf), 0.0);
         assert_eq!(t.basis, "mp3_measured");
         assert_eq!(t.extra_frames, Some(0));
         assert!((t.offset_ms - trim).abs() < 1e-9);
-        let rf = ReferenceGrid { first_beat_ms: 100.0 + trim + 1152.0 / 44.1 - 3.8, bpm: 120.0 };
+        let rf = ReferenceGrid { first_beat_ms: 100.0 + trim + 1152.0 / 44.1 - ANALYZER_MP3_BIAS_MS, bpm: 120.0 };
         let t = timing(&p, Some("mp3"), Some((100.0, 120.0)), Some(rf), 2.0);
         assert_eq!(t.extra_frames, Some(1));
         assert!((t.offset_ms - (trim + 1152.0 / 44.1 + 2.0)).abs() < 1e-9);

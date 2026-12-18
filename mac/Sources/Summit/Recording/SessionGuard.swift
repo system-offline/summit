@@ -60,7 +60,7 @@ final class SessionGuard {
         self.app = app
         enabled = true
         RecModel.shared.toasts = app.toasts
-        LiveMode.shared.attach(core: app.core, bridge: app.bridge, toasts: app.toasts)
+        LiveMode.shared.attach(core: app.core, toasts: app.toasts)
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { SessionGuard.shared.cleanExit() }
         }

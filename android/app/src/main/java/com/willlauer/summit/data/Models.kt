@@ -3,7 +3,7 @@ package com.willlauer.summit.data
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-// Wire format of the Summit server (src/summit/server.py). Only what the phone uses; unknown keys are ignored.
+// Wire format of Summit for Mac's phone API (perform/server, in Summit.app; originally src/summit/server.py). Only what the phone uses; unknown keys are ignored.
 
 @Serializable
 data class Track(

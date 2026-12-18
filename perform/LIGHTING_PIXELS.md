@@ -212,6 +212,18 @@ App, Lighting screen, right panel, "Pixel bars" tab:
 - "Fire on the rig" pads (shockwave, waterfall, bounce, lightning, sparks) with live progress
 - a live preview of the selected pattern
 - the gallery grouped as above (click to preview; right-click to fire)
+- while Lighting is off and this tab is open, the 3D stage plays the selected pattern too (`VizPixelSource`, offline)
+
+The 3D stage draws each bar's 16 cells, from `pe_light_cells` when Lighting is on or from the preview when it's off.
+A cell sent with weight 0 means "use the fixture colour", so dark cells are sent with weight 1e-6.
+
+Evidence tools:
+
+- `Summit --viz-pixels <outdir> [--only name|panel] [--size WxH]` writes front-of-house stills of every pattern
+  (beats 2, 5 and 9) and the panel.
+- `cargo run --release -p perform_lighting --example pixels_strip -- <outdir> [frames] [step_beats]` writes frame
+  strips read back from the rendered 53-ch DMX (`index.ppm`: one row per pattern, plus live shockwave, waterfall and
+  bounce).
 
 ## 8. Cost
 

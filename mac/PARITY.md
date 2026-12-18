@@ -1,5 +1,9 @@
 # Summit for Mac — feature parity checklist
 
+> **Historical.** The web UI, the Python service it describes (`SUMMIT_SERVER`, port 8766, `src/summit`) and the
+> Windows client were deleted on 2026-12-18; the app now runs everything in-process (ARCHITECTURE.md). Paths and
+> commands below refer to that retired code (git history).
+
 Source of truth: the **working tree** of `~/summit` on 2026-12-17 (uncommitted work included; HEAD = `499af4f`
 "MusicBrainz lookups, and originals for remixes and edits"). Every user-visible feature of the retired web UI
 (`src/summit/web/`) is listed here as a checkbox; a native screen is done when every box in its area is ticked or

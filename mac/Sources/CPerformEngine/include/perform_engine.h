@@ -374,7 +374,7 @@ _Static_assert(sizeof(PELightCell) == 8, "PELightCell layout");
 /* Per-cell output: max(1, cells) entries per venue fixture, venue order. Returns the count (may exceed cap);
  * 0 when off or when the venue has no pixel fixtures. Per display frame, no allocation. */
 int32_t pe_light_cells(const PEEngine *h, PELightCell *out, size_t cap);
-/* Offline gallery preview (no lighting system, nothing sent). venue: name | JSON | NULL (pixel venue, else MAIN);
+/* Offline gallery preview (no lighting system, nothing sent). venue: name | JSON | NULL (the pixel venue, derived from MAIN if not saved);
  * fx: PixelFx JSON or a pattern name; group NULL = "bars". Render returns the cell count (pe_light_cells layout). */
 typedef struct PELightPixelPreview PELightPixelPreview;
 PELightPixelPreview *pe_light_pixel_preview_new(const char *venue, const char *fx, const char *group);
@@ -458,6 +458,12 @@ int32_t pe_health_test(const PEEngine *h, int32_t kind);  /* 0 stream error, 1 n
  * {"ok":…} or {"error":"…"}; free with pe_string_free. h may be NULL for methods that need no
  * engine (actions, builtin, rekordbox.list|import, map.validate, prodjlink.*). */
 char *pe_controller_call(const PEEngine *h, const char *method, const char *params_json);
+
+/* [codec] What Summit's decoder does with a file (headers only, no decode; read-only), for "why"
+ * views: JSON {"codec","backend" ("symphonia"|"audiotoolbox"),"bits","source_channels","sample_rate",
+ * "trim_start" (frames dropped from the raw decode: AAC priming, MP3 delays),"trim_ms","valid_frames",
+ * "gapless_basis"} or {"error","protected"}. NULL if path is NULL / not UTF-8. Free with pe_string_free. */
+char *pe_codec_info(const char *path);
 
 #ifdef __cplusplus
 }

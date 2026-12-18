@@ -146,7 +146,7 @@ fun ConnectScreen(status: Status) {
                 Spacer(Modifier.height(12.dp))
                 PillButton("Connect", PI.Link, { app.repo.serverUrl = url; app.repo.refresh() }, primary = true)
                 Spacer(Modifier.height(18.dp))
-                Text("Use the address from `tailscale serve` on the Mac (https://<mac>.<tailnet>.ts.net), with the Summit server running (summit service install).",
+                Text("Use the address from `tailscale serve` on the Mac (https://<mac>.<tailnet>.ts.net), with Settings › Phone sync (and its Tailscale option) turned on in Summit for Mac.",
                     style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
             }
         }

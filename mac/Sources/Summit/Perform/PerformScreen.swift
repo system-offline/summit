@@ -13,7 +13,6 @@ struct PerformScreen: View {
     @Environment(PlayerStore.self) private var player
     @Environment(ToastCenter.self) private var toasts
     @Environment(Router.self) private var router
-    @Environment(ServerMonitor.self) private var server
     @State private var model = PerformModel.shared
     @State private var browser = PerformBrowserState()
     @AppStorage("perform.ctl") private var panelOpen = true
@@ -190,7 +189,6 @@ struct PerformScreen: View {
     // MARK: alert
 
     private var alert: (String, Bool)? {
-        if !server.isOnline { return (PerfS.serverLost, false) }
         if let e = model.engineError { return (e, true) }
         if let e = model.output.error, model.dismissedEngineError != e { return (PerfS.noOutput(e), true) }
         if let e = model.userError { return (e, false) }

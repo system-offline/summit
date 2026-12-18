@@ -378,8 +378,41 @@ art in moov, an iTunSMPB MP3, and (ignored, slow) 16-minute ALAC-24 / AAC files 
 AudioToolbox for comparison: ALAC 105–248 ms/min (1.2–1.7× faster than symphonia), AAC 90 ms/min and MP3 140 ms/min
 (3× and 2× slower). ALAC stays on symphonia (bit-exact, and the phone needs it); AudioToolbox only where it's needed.
 
-**Timeline change.** Grids, cues and shows computed before this change sit 47.9 ms late on AAC files (2112 frames) and
-12–24 ms late on MP3s without a LAME header or with an iTunSMPB comment. `summit-core.db` holds only imported grids so far
-(none from Summit's analysis); the 12 `summit-autoscript` shows (2 m4a) should be regenerated. Whether rekordbox's
-and SoundSwitch's AAC timelines include the priming is not yet measured (131 SoundSwitch-imported m4a shows).
+**Timeline change.** Anything Summit computed on the old decode sits 47.9 ms late on AAC files (2112 frames) and 12-24 ms
+late on MP3s that have no LAME header or carry an iTunSMPB comment. To fix it:
 
+- `ANALYSIS_VERSION` and `CUES_VERSION` are now 2, so the jobs queue re-runs analyzed grids, sections and cues.
+- The 20 `summit-autoscript` shows were re-analysed on the new decode, first on copies. Only one beat grid moved: a
+  header-less MP3, by −12.0 ms. The other 19 match to 0.1 ms; their AAC show had already been made on the new decode.
+  Full regeneration would have dropped the palettes chosen in the generation sheet, which the shows don't store. So
+  only `meta.beat_offset_ms` was updated, in place, with a "timeline checked 2026-12-18 …" note on every show. Each
+  old file is kept in `.versions/`.
+- Imported grids hold BPM only (rekordbox and legacy imports have `first_beat_ms` 0), so they have nothing to move.
+
+**Other tools' timelines** (`summit_codec::foreign`, measured 2026-12-18). Method: compare Summit's analyzed grid on
+the new decode with rekordbox.xml `TEMPO Inizio` (30 files per class) and with SoundSwitch script cue starts (all
+imported shows). Each figure is the tool minus Summit, in ms, median.
+
+| class | rekordbox raw | rekordbox after offset | SoundSwitch raw | SoundSwitch after offset |
+|---|---|---|---|---|
+| AIFF / WAV | −0.4 | −0.4 | −3.8 (14) | −3.8 |
+| ALAC | +0.8 | +0.8 | −3.3 (16) | −3.3 |
+| AAC (iTunSMPB, 2112) | +47.5 | −0.4 | −4.5 (32) | −4.5 |
+| MP3, no header (529) | +10.7 | −1.3 | +3.0 (33) | −4.5 |
+| MP3, LAME (529 + 576) | ~23 / ~49, two classes | −1.1 (17/30 within 15 ms) | +42 (40, one class) | −4 |
+| MP3, iTunSMPB (529 + delay) | ~22 / ~49 | −1.2 | 13, 15 (4) | |
+
+- **rekordbox / CDJs never trim.** The offset is Summit's whole trim (the priming for AAC; 529 + header delay for MP3),
+  plus one MPEG frame on most MP3s that carry a Xing/Info frame. That extra frame can't be predicted from the headers
+  (EXPORT.md), so export measures it per file against a rekordbox grid when it can. Implemented in
+  `export/src/mp3.rs` (AAC was 0 before, so exported m4a grids and cues were 48 ms early on CDJs).
+- **SoundSwitch** decodes AAC/ALAC with Apple's frameworks: same timeline as Summit. On MP3 it uses the untrimmed
+  decode, plus the Info frame when there is one. A further −4.5 ms is measured on every MP3 class and on no other.
+- **Fix for SoundSwitch.** Before this change, imported MP3 shows played ~46 ms late (LAME) or ~12 ms late (no
+  header). `ssfile::align_to_summit` now moves an imported show onto Summit's timeline once, at import and whenever
+  an older import is loaded, and records the move in `show.timeline {from, shift_ms, basis}`. Files on disk are
+  rewritten only when the show is next saved.
+- **"Why" view:** `pe_codec_info(path)` (Swift `PerformCodecInfo.of(path:)`) gives the codec, the backend, bit depth,
+  source channels, sample rate, frames trimmed and the basis for the trim, from the headers only.
+- **The residual ~4 ms** between SoundSwitch cues and Summit's grid, the same on every format, is SoundSwitch's own
+  placement (its cues lead the beat). It is not a decode offset and is left alone.

@@ -389,6 +389,7 @@ pub unsafe extern "C" fn pe_light_import_soundswitch_show(h: *const PEEngine, tr
             let f = perform_lighting::soundswitch::ssfile::find_script(&proj, &path).ok_or("no SoundSwitch script for this track")?;
             let mut show = perform_lighting::soundswitch::ssfile::import_file(&f, &venue, &id, if bpm > 0.0 { bpm } else { 0.0 })?;
             show.meta.track_path = Some(path.clone());
+            perform_lighting::soundswitch::ssfile::align_to_summit(&mut show); // [codec] SoundSwitch → Summit timeline
             perform_lighting::edit::save_generated(&show).map(|_| ())
         })();
         result(r.map_err(|e: String| e))

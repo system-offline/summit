@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.Serializable
 import java.io.File
 
-/** The "card" section of Summit/library.json (written by the Mac's device sync, src/summit/sync/fiio.py). */
+/** The "card" section of Summit/library.json (written by the Mac's device sync, perform/server devsync.rs). */
 @Serializable
 data class CardInfo(
     val version: Int = 1,

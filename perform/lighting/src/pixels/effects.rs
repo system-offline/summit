@@ -882,10 +882,11 @@ pub fn sample(fx: &PixelFx, f: &Frame, px: &Px) -> [f32; 3] {
                     if sy < -0.05 {
                         continue;
                     }
-                    let wc = (1.0 - (colf - sx).abs() / 0.35).max(0.0);
-                    let wy = (1.0 - (px.y - sy).abs() / 0.07).max(0.0);
+                    // a spark lights the bar it's nearest and the cell it's in (+ a soft neighbour)
+                    let wc = (1.0 - (colf - sx).abs() / 0.5).max(0.0).sqrt();
+                    let wy = (1.0 - (px.y - sy).abs() / (1.5 * cellh).max(0.07)).max(0.0);
                     if wc * wy > 0.0 {
-                        let k = (1.0 - a / life) * wc * wy;
+                        let k = (1.0 - a / life).sqrt() * wc * wy;
                         add(&mut e, lerp3(f.pc(2), f.pc(0), a / life), k);
                     }
                 }

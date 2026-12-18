@@ -1,0 +1,12 @@
+{
+ "no_line": true,
+ "notes": "A DJ transition edit: about 80 BPM for the first bars, then 102 BPM. One straight line does not describe it, so the pulse is local with automatic breaks at the tempo steps.",
+ "sections": [
+  {
+   "t0": 0,
+   "t1": 9.5,
+   "kind": "tempo_change",
+   "note": "80 BPM intro, then a step to 102 (see stats.pulse_breaks)"
+  }
+ ]
+}
