@@ -13,5 +13,10 @@ module CPerformEngine [system] {
     link framework "CoreMIDI"
     link framework "CoreFoundation"
     link framework "Foundation"
+    // Native ML agent: ONNX Runtime (perform/ml) links its CoreML execution provider.
+    link framework "CoreML"
+    // Native services agent - perform/server: power assertions, the computer name.
+    link framework "IOKit"
+    link framework "SystemConfiguration"
     export *
 }

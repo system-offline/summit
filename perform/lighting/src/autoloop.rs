@@ -7,7 +7,7 @@ use crate::show::*;
 pub const NAMES: &[&str] = &["dynamic", "upbeat", "smooth", "random"];
 
 fn cue(start: f64, end: f64, color: Color, effect: Option<Effect>) -> Cue {
-    Cue { start, end, color, color_to: None, intensity: 1.0, intensity_to: None, fade_in: 0.0, fade_out: 0.0, strobe: None, effect }
+    Cue { start, end, color, color_to: None, intensity: 1.0, intensity_to: None, fade_in: 0.0, fade_out: 0.0, strobe: None, effect, layer: None }
 }
 
 fn base(name: &str, loop_beats: f64) -> Show {

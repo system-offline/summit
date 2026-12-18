@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::build::Motion;
 use crate::live::{Clock, DropCue, Live};
-use crate::show::{eval_cue, CompiledShow, Look, SectionKind, Show};
+use crate::show::{CompiledShow, Look, SectionKind, Show};
 use crate::venue::{ChannelKind, Venue};
 
 /// Phase-continuous beat scaling for the chase-speed override: with factor 1 it is the identity
@@ -84,6 +84,8 @@ pub struct PreparedShow {
     pub groups: Vec<Vec<usize>>,
     /// Has Build cues (movement output); false = `motion` is never called.
     pub has_build: bool,
+    /// [blocks] per venue fixture: white / amber emitters (colour temperature).
+    pub caps: Vec<crate::blocks::Caps>,
 }
 
 impl PreparedShow {
@@ -103,7 +105,8 @@ impl PreparedShow {
             })
             .collect();
         let has_build = compiled.show.tracks.iter().any(|t| t.cues.iter().any(|c| matches!(c.effect, Some(crate::show::Effect::Build(_)))));
-        PreparedShow { compiled, groups, has_build }
+        let caps = venue.fixtures.iter().map(crate::blocks::Caps::of).collect();
+        PreparedShow { compiled, groups, has_build, caps }
     }
 
     /// Movement from active Build cues into `out` (fixtures that move only). Returns true if any.
@@ -132,21 +135,12 @@ impl PreparedShow {
 
     /// Evaluate at show time `t_ms` and grid beat `beat` into `out` (one look per venue fixture).
     pub fn eval(&self, t_ms: f64, beat: f64, out: &mut [Look]) {
-        out.fill(Look::DARK);
-        let t = self.compiled.local_ms(t_ms);
-        for (ti, fixtures) in self.groups.iter().enumerate() {
-            if fixtures.is_empty() {
-                continue;
-            }
-            if let Some(c) = self.compiled.active(ti, t) {
-                let n = fixtures.len();
-                for (j, &fi) in fixtures.iter().enumerate() {
-                    if fi < out.len() {
-                        out[fi] = eval_cue(c, t, beat, j, n);
-                    }
-                }
-            }
-        }
+        self.eval_masked(t_ms, beat, out, crate::blocks::LayerMask::ALL);
+    }
+
+    /// [blocks] `eval` under a Slow Accretion layer budget (masks, freeze and whites included).
+    pub fn eval_masked(&self, t_ms: f64, beat: f64, out: &mut [Look], mask: crate::blocks::LayerMask) {
+        crate::blocks::eval::eval_tracks(&self.compiled, &self.groups, &self.caps, t_ms, beat, out, mask);
     }
 }
 
@@ -310,6 +304,8 @@ impl Renderer {
         }
 
         let factor = self.live.chase_factor();
+        // [blocks] Slow Accretion: the set clock's layer budget (ALL when disarmed)
+        let layer_mask = self.live.layer_mask(now, input.decks.iter().any(|d| d.loaded && d.playing));
         let mut beats = [f64::NAN; 2];
         let mut bpms = [0.0f64; 2];
         let mut w = [0.0f64; 2];
@@ -340,7 +336,7 @@ impl Renderer {
                 beats[i] = beat;
                 bpms[i] = ds.show.compiled.show.meta.bpm;
                 let mb = self.chase[i].map(beat, factor);
-                ds.show.eval(t_ms, mb, &mut self.scratch[i]);
+                ds.show.eval_masked(t_ms, mb, &mut self.scratch[i], layer_mask);
                 self.deck_light[i] = DeckLight::Show;
             } else if let Some((_, al)) = &self.autoloop {
                 // lock the loop to the deck's own grid
@@ -350,7 +346,7 @@ impl Renderer {
                 bpms[i] = d.bpm;
                 let mb = self.chase[i].map(beat, factor);
                 let t_auto = al.compiled.show.to_ms(mb);
-                al.eval(t_auto, mb, &mut self.scratch[i]);
+                al.eval_masked(t_auto, mb, &mut self.scratch[i], layer_mask);
                 self.deck_light[i] = DeckLight::Autoloop;
             } else {
                 w[i] = 0.0;

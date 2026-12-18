@@ -75,7 +75,7 @@ fn live_api_build_and_prodjlink_source() {
     std::env::set_var("SUMMIT_LIGHTING_DIR", &dir);
     // a show for the "matched" track: red on everything for 10 minutes
     let mut show = Show::new(ShowMeta { track_id: "linked".into(), bpm: 124.0, generator: "test".into(), ..Default::default() });
-    show.tracks.push(GroupTrack { group: "all".into(), cues: vec![Cue { start: 0.0, end: 600_000.0, color: Color::rgb(255, 0, 0), color_to: None, intensity: 1.0, intensity_to: None, fade_in: 0.0, fade_out: 0.0, strobe: None, effect: None }] });
+    show.tracks.push(GroupTrack { group: "all".into(), cues: vec![Cue { start: 0.0, end: 600_000.0, color: Color::rgb(255, 0, 0), color_to: None, intensity: 1.0, intensity_to: None, fade_in: 0.0, fade_out: 0.0, strobe: None, effect: None, layer: None }] });
     show.save().unwrap();
 
     let cfg = PEConfig { output: 1, sample_rate: 48000, buffer_frames: 256, midi_autoconnect: false };

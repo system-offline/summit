@@ -494,6 +494,7 @@ fn apply_op(show: &mut Show, op: &EditOp) -> Result<Option<usize>, String> {
                 fade_out: 0.0,
                 strobe: None,
                 effect: Some(crate::show::Effect::Build(bp)),
+                layer: None,
             };
             let groups = if groups.is_empty() { vec!["all".to_string()] } else { groups.clone() };
             let mut first = None;

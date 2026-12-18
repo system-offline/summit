@@ -3,7 +3,7 @@ use perform_lighting::show::*;
 use perform_lighting::{Channel, ChannelKind, Fixture, Group, Venue};
 
 pub fn cue(start: f64, end: f64, color: Color) -> Cue {
-    Cue { start, end, color, color_to: None, intensity: 1.0, intensity_to: None, fade_in: 0.0, fade_out: 0.0, strobe: None, effect: None }
+    Cue { start, end, color, color_to: None, intensity: 1.0, intensity_to: None, fade_in: 0.0, fade_out: 0.0, strobe: None, effect: None, layer: None }
 }
 
 fn sample_show() -> Show {

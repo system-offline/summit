@@ -23,8 +23,8 @@ unsafe fn path_arg(p: *const c_char) -> Result<PathBuf, i32> {
 }
 
 /// Worker, running job, queue, recent jobs, cache size, stems in memory, per-deck attach state:
-/// {"worker":{"state","model","device","mlx","load_ms","error","python","weights_dir",
-/// "weights_bytes","pid"},"running":{"path","stage","progress","elapsed_ms"}|null,"queue":[paths],
+/// {"worker":{"state","runtime","model","device","mlx","load_ms","error","python","weights_dir",
+/// "weights_bytes","pid"},"paused":bool,"running":{"path","stage","progress","elapsed_ms"}|null,"queue":[paths],
 /// "recent":[{"path","ok","error","total_ms","separate_ms","bytes","finished"}],
 /// "cache":{"dir","tracks","bytes"},"memory":[sets,bytes],"decks":[{"deck","path","state","error","load_ms"}]}.
 /// Free with pe_string_free.
@@ -90,6 +90,17 @@ pub unsafe extern "C" fn pe_stems_cancel(path: *const c_char) -> i32 {
     };
     guard(|| {
         Service::global().cancel(p.as_deref());
+        PE_OK
+    })
+}
+
+/// Live mode: while paused, background (batch) separation jobs stay queued and don't start; jobs
+/// asked for on demand (`pe_stems_prepare` with `front`, auto-prepare on load) still run. A job that
+/// is already running finishes. `"paused"` in `pe_stems_status_json` reflects it.
+#[no_mangle]
+pub extern "C" fn pe_stems_set_paused(paused: bool) -> i32 {
+    guard(|| {
+        Service::global().set_paused(paused);
         PE_OK
     })
 }

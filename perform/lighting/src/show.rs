@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 
 /// Current schema version. Readers accept any version <= this one (fields are only ever added,
 /// with serde defaults).
-pub const SHOW_VERSION: u32 = 1;
+/// v2 (blocks 11–20): effects `wave`, `reveal`, `aperture`, `hits`, `notes`, `freeze`, `whites`,
+/// cue `layer` tags, `blocks` (timeline lanes). v1 shows read and render unchanged.
+pub const SHOW_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Show {
@@ -37,6 +39,12 @@ pub struct Show {
     /// never overwrites it; see `edit.rs`). None = machine-made (generated / imported / autoloop).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit: Option<EditInfo>,
+    /// Building blocks the generator used and why (timeline lanes; `blocks/`). Empty for v1 shows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<crate::blocks::BlockSpan>,
+    /// [blocks2] Per-section motif (Leitmotif) and level (Pianissimo), keyed by time (`blocks2`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<crate::blocks2::SectionMark>,
 }
 
 /// Provenance of a user-edited show (mirrors the beat-grid `source = user` rule).
@@ -165,6 +173,16 @@ pub struct Cue {
     pub strobe: Option<Strobe>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effect: Option<Effect>,
+    /// Lighting vocabulary layer (Slow Accretion gates by it; untagged cues are inferred from
+    /// their content, `blocks::infer_layer`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<crate::blocks::Layer>,
+}
+
+impl Default for Cue {
+    fn default() -> Self {
+        Cue { start: 0.0, end: 0.0, color: Color::BLACK, color_to: None, intensity: 1.0, intensity_to: None, fade_in: 0.0, fade_out: 0.0, strobe: None, effect: None, layer: None }
+    }
 }
 
 fn one() -> f32 {
@@ -287,13 +305,47 @@ pub enum Effect {
     /// tension, desaturation to white, ramping strobe, faster movement, black / held last beat.
     /// JSON: `{"type":"build","strobe":0.8,"movement":0.6,"release":"blackout_hit",…}`.
     Build(crate::build::BuildParams),
+    // ---- blocks 11–20 (`blocks/`) ----
+    /// Slow Sheet: a soft band drifting across the group (`blocks::WaveParams`).
+    Wave(crate::blocks::WaveParams),
+    /// Unfurl: fixtures switch on one by one across the cue (a mask over the look underneath).
+    Reveal(crate::blocks::RevealParams),
+    /// Compression / Single Source: the lit width closes in (a mask over the look underneath).
+    Aperture(crate::blocks::ApertureParams),
+    /// Zoetrope Accents: a flash per listed beat, black (or `floor`) between.
+    Hits(crate::blocks::HitsParams),
+    /// Note Lights: each melodic onset lights the fixture its pitch maps to.
+    Notes(crate::blocks::NotesParams),
+    /// Freeze Frame: the tracks underneath hold their look at `at` (or cut / single light).
+    Freeze(crate::blocks::FreezeParams),
+    /// Earned Colour palette rule: everything underneath becomes white at a colour temperature
+    /// (warm hues warmer, cool hues cooler), rendered per fixture (real W/A where it exists).
+    Whites(crate::blocks::WhitesParams),
+    // [pixels] per-cell pattern on pixel bars (`pixels/`): `{"type":"pixel","pattern":"waterfall",…}`
+    Pixel(Box<crate::pixels::PixelFx>),
+    // ---- [blocks2] batch 2 (`blocks2/`) ----
+    /// Data Scroll: onsets as bits shifting across the group (`blocks2::ScrollParams`).
+    Scroll(crate::blocks2::ScrollParams),
+    /// Physics Body: a baked path drives a `wave` band's centre (`blocks2::PathParams`).
+    Path(crate::blocks2::PathParams),
+    /// Timbre Light: sampled curves → intensity / grain / temperature, a mask over what's underneath.
+    Envelope(crate::blocks2::EnvelopeParams),
+    /// Ganzfeld Drift: `color` → `color_to` interpolated in OKLab (perceptually even).
+    Drift(crate::blocks2::DriftParams),
+}
+
+impl Effect {
+    /// Mask effects scale / recolour the look underneath instead of replacing it (blocks).
+    pub fn is_mask(&self) -> bool {
+        matches!(self, Effect::Reveal(_) | Effect::Aperture(_) | Effect::Whites(_) | Effect::Envelope(_))
+    }
 }
 
 // ------------------------------------------------------------------ IO
 
 impl Show {
     pub fn new(meta: ShowMeta) -> Show {
-        Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![], edit: None }
+        Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![], edit: None, blocks: vec![], marks: vec![] }
     }
 
     pub fn from_json(s: &str) -> Result<Show, String> {
@@ -397,6 +449,8 @@ pub(crate) struct CCue {
     pub cue: Cue,
     /// ms per beat of the show grid (Build progress / beats left).
     pub mpb: f64,
+    /// Track ms of grid beat 0 (event effects: `hits`, `notes`).
+    pub bo: f64,
 }
 
 /// A show prepared for playback: times in ms, cues sorted, ready for binary search.
@@ -425,6 +479,7 @@ impl CompiledShow {
                     fade_out: show.dur_ms(c.fade_out),
                     cue: c.clone(),
                     mpb: mpb0,
+                    bo: show.meta.beat_offset_ms,
                 })
                 .collect();
             cues.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -466,6 +521,7 @@ impl CompiledShow {
 
     /// Evaluate the active cue for fixture `idx` of `n` in its group at track time `t_ms`.
     /// `beat` is the beat position on the track grid (for effects and synced strobes).
+    #[allow(dead_code)]
     pub(crate) fn eval_cue(&self, c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usize) -> Look {
         eval_cue(c, t_ms, beat, idx, n)
     }
@@ -532,8 +588,18 @@ fn step_index(direction: Direction, step: i64, k: usize, salt: u64) -> usize {
     }
 }
 
+#[allow(dead_code)] // the v1 path, kept as the parity reference (blocks tests)
 pub(crate) fn eval_cue(c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usize) -> Look {
+    eval_cue_masked(c, t_ms, beat, idx, n, crate::blocks::LayerMask::ALL)
+}
+
+/// `eval_cue` under a Slow Accretion layer budget (`LayerMask::ALL` = unchanged): without
+/// `movement` patterns hold still, without `pulse` pulses hold their mean, without `strobe`
+/// software strobes don't gate. (Colour and skipped accents are handled per track, `blocks::eval`.)
+pub(crate) fn eval_cue_masked(c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usize, mask: crate::blocks::LayerMask) -> Look {
     let cue = &c.cue;
+    let gated = !mask.is_all();
+    let beat = if gated && !mask.allows(crate::blocks::Layer::Movement) { (c.start - c.bo) / c.mpb.max(1e-9) } else { beat };
     let len = (c.end - c.start).max(1e-9);
     let x = ((t_ms - c.start) / len).clamp(0.0, 1.0) as f32;
     let mut color = match cue.color_to {
@@ -593,7 +659,9 @@ pub(crate) fn eval_cue(c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usize) -> 
                 }
             }
             Effect::Pulse { every_beats, decay, min, spread } => {
-                if *every_beats > 0.0 {
+                if gated && !mask.allows(crate::blocks::Layer::Pulse) {
+                    intensity *= min + (1.0 - min) * 0.5 * decay.clamp(0.0, 1.0);
+                } else if *every_beats > 0.0 {
                     let ph = (beat as f32 / every_beats - spread * fi).rem_euclid(1.0);
                     let d = decay.max(1e-3);
                     let level = if ph < d { 1.0 - ph / d } else { 0.0 };
@@ -622,7 +690,9 @@ pub(crate) fn eval_cue(c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usize) -> 
                 intensity = l.intensity;
             }
             Effect::Sparkle { every_beats, density } => {
-                if *every_beats > 0.0 {
+                if gated && !mask.allows(crate::blocks::Layer::Pulse) {
+                    intensity *= density.clamp(0.0, 1.0);
+                } else if *every_beats > 0.0 {
                     let step = (beat as f32 / every_beats).floor() as i64;
                     let on = hash01(step as u64, idx as u64 + 17) < *density;
                     if !on {
@@ -630,9 +700,37 @@ pub(crate) fn eval_cue(c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usize) -> 
                     }
                 }
             }
+            Effect::Wave(w) => intensity *= crate::blocks::wave_level(w, beat, idx, n),
+            Effect::Reveal(r) => intensity *= crate::blocks::reveal_level(r, x, idx, n),
+            Effect::Aperture(a) => {
+                let left = (c.end - t_ms) / c.mpb.max(1e-9);
+                let (m, g) = crate::blocks::aperture_level(a, x, left, idx, n);
+                intensity = (intensity * m * g).min(1.0);
+            }
+            Effect::Hits(h) => {
+                let gb = (t_ms - c.bo) / c.mpb.max(1e-9);
+                intensity *= crate::blocks::hits_level(h, gb);
+            }
+            Effect::Notes(nt) => {
+                let gb = (t_ms - c.bo) / c.mpb.max(1e-9);
+                let (l, col) = if gated && !mask.allows(crate::blocks::Layer::Pulse) { (0.3, None) } else { crate::blocks::notes_level(nt, gb, idx, n) };
+                intensity *= l;
+                if let Some(col) = col {
+                    color = col;
+                }
+            }
+            // evaluated per track in `blocks::eval` (they need the looks underneath)
+            Effect::Freeze(_) | Effect::Whites(_) => {}
+            // [pixels] cells are rendered by `pixels::RenderPx` on top of this base look
+            Effect::Pixel(_) => {}
+            // [blocks2] scroll / path run on the grid beat (events), drift recolours; envelope is a mask
+            Effect::Scroll(sp) => intensity *= crate::blocks2::scroll_level(sp, (t_ms - c.bo) / c.mpb.max(1e-9), idx, n),
+            Effect::Path(pp) => intensity *= crate::blocks2::path_level(pp, (t_ms - c.bo) / c.mpb.max(1e-9), idx, n),
+            Effect::Drift(dp) => color = crate::blocks2::drift_color(dp, cue, x),
+            Effect::Envelope(_) => {}
         }
     }
-    if let Some(s) = &cue.strobe {
+    if let Some(s) = cue.strobe.as_ref().filter(|_| !gated || mask.allows(crate::blocks::Layer::Strobe)) {
         let duty = s.duty.clamp(0.01, 0.99);
         let ph = if s.every_beats > 0.0 {
             Some((beat as f32 / s.every_beats).rem_euclid(1.0))

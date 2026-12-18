@@ -121,6 +121,7 @@ impl SceneLayer {
             fade_out: 0.0,
             strobe: self.strobe,
             effect: self.effect.clone(),
+            layer: None,
         }
     }
 }

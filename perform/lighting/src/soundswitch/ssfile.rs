@@ -182,6 +182,7 @@ pub fn to_show(scripts: &[FixtureScript], meta: ShowMeta) -> Show {
                 fade_out: 0.0,
                 strobe: None,
                 effect: None,
+                layer: None,
             });
             max_t = max_t.max(b);
         }

@@ -6,6 +6,27 @@ fn main() {
     let sr = 22050;
     let (pcm, bpm, off) = summit_analysis::sections::synth_track(sr);
     let a = perform_lighting::analysis::analyse_pcm(&pcm, sr, bpm, off);
+    let (pcm2, bpm2, off2, _, _) = summit_analysis::events::events_test_track();
+    let a2 = perform_lighting::analysis::analyse_pcm(&pcm2, 22050, bpm2, off2);
+    for (name, an) in [("restraint", &a), ("restraint_events", &a2)] {
+        let mut p = perform_lighting::generate::GenParams::preset("restraint");
+        if name == "restraint_events" {
+            p.blocks.note_lights.on = true;
+        }
+        let t = std::time::Instant::now();
+        let show = perform_lighting::generate::generate_with(an, &p);
+        eprintln!("{name}: generate {:.2} ms, {} sections, {} block spans", t.elapsed().as_secs_f64() * 1e3, show.sections.len(), show.blocks.len());
+        for b in &show.blocks {
+            eprintln!("  [{:>6.1}..{:>6.1}] {:14} {}", b.start, b.end, b.block, b.why);
+        }
+        for n in &show.meta.notes {
+            eprintln!("  note: {n}");
+        }
+        for s in &show.sections {
+            eprintln!("  {:?} {:.0}..{:.0}: {}", s.kind, s.start, s.end, s.why);
+        }
+        std::fs::write(out.join(format!("{name}.show.json")), show.to_json()).unwrap();
+    }
     for style in ["club", "chill", "party", "big_room"] {
         let show = perform_lighting::generate::generate(&a, style);
         let p = perform_lighting::generate::GenParams::preset(style);

@@ -28,7 +28,7 @@ pub const GENERATOR_VERSION: &str = "1.0";
 
 /// Style presets the UI offers. Each is a full parameter set ([`GenParams::preset`]); the user can
 /// then adjust the individual parameters.
-pub const STYLES: &[&str] = &["club", "chill", "party", "big_room"];
+pub const STYLES: &[&str] = &["club", "chill", "party", "big_room", "restraint"];
 
 /// User-facing generation parameters (the "Generate light show" sheet). All 0..1 unless noted.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -64,6 +64,11 @@ pub struct GenParams {
     /// Venue group names: primary (pattern) group and secondary (pulse) group.
     pub primary_group: String,
     pub secondary_group: String,
+    // [blocks] LIGHTING_BLOCKS.md 11–20 (`blocks/compose.rs`)
+    /// 0..1: lowers base levels outside drops (the Restraint style's knob).
+    pub restraint: f32,
+    /// Building blocks, each on/off with its own parameters (all off in the classic styles).
+    pub blocks: crate::blocks::compose::BlockSet,
 }
 
 impl Default for GenParams {
@@ -89,6 +94,8 @@ impl GenParams {
             build_drama: 0.6,
             primary_group: "wedges".into(),
             secondary_group: "bars".into(),
+            restraint: 0.0,
+            blocks: Default::default(),
         };
         match style {
             "chill" => GenParams {
@@ -122,6 +129,23 @@ impl GenParams {
                 chase_speed: 1.0,
                 dark_intro: true,
                 build_drama: 1.0,
+                ..base
+            },
+            // [blocks] the Warren / Lérisson counterpart to club / party: whites until colour is
+            // earned, slow sheets and a single source in the quiet parts, unfurl, compression,
+            // zoetrope flashes on hard drops, freeze frames (LIGHTING_BLOCKS.md › next step)
+            "restraint" => GenParams {
+                style: "restraint".into(),
+                intensity: 0.8,
+                colour_variety: 0.1,
+                strobe: 0.6,
+                movement: 0.25,
+                chase_speed: 0.5,
+                blackout_before_drop: true,
+                dark_intro: true,
+                build_drama: 0.5,
+                restraint: 0.7,
+                blocks: crate::blocks::compose::BlockSet::restraint(),
                 ..base
             },
             _ => base,
@@ -289,6 +313,7 @@ fn cue(start: f64, end: f64, color: Color, intensity: f32) -> Cue {
         fade_out: 0.0,
         strobe: None,
         effect: None,
+        layer: None,
     }
 }
 
@@ -455,13 +480,26 @@ impl GenParams {
         let mut base = serde_json::to_value(GenParams::preset(&style)).unwrap_or_default();
         if let (Some(b), Some(o)) = (base.as_object_mut(), v.as_object()) {
             for (k, x) in o {
-                b.insert(k.clone(), x.clone());
+                // [blocks] nested objects (`blocks.<id>.<param>`) merge into the preset's
+                merge_json(b.entry(k.clone()).or_insert(serde_json::Value::Null), x);
             }
         }
         match serde_json::from_value::<GenParams>(base) {
             Ok(p) => (p, None),
             Err(e) => (GenParams::preset(&style), Some(format!("bad generation parameters ({e}): used the {style} preset"))),
         }
+    }
+}
+
+/// Deep-merge `src` into `dst` (objects merge key by key, anything else replaces).
+fn merge_json(dst: &mut serde_json::Value, src: &serde_json::Value) {
+    match (dst.as_object_mut(), src.as_object()) {
+        (Some(d), Some(s)) => {
+            for (k, v) in s {
+                merge_json(d.entry(k.clone()).or_insert(serde_json::Value::Null), v);
+            }
+        }
+        _ => *dst = src.clone(),
     }
 }
 
@@ -843,6 +881,8 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     if !accents.is_empty() {
         show.tracks.push(GroupTrack { group: "all".into(), cues: accents });
     }
+    // [blocks] compose the enabled building blocks (no-op for the classic styles)
+    crate::blocks::compose::apply(a, p, &mut show);
     show
 }
 
@@ -994,22 +1034,25 @@ pub fn sample_rig(show: &CompiledShow, params: &GenParams, n_primary: usize, n_s
     let mut out = vec![Look::DARK; n_all];
     let t = show.local_ms(t_ms);
     let beat = show.beat_at(t);
-    for (ti, (group, _)) in show.tracks.iter().enumerate() {
-        let (first, n) = if *group == params.primary_group {
-            (0, n_primary)
-        } else if *group == params.secondary_group {
-            (n_primary, n_secondary)
-        } else if group == "all" {
-            (0, n_all)
-        } else {
-            continue;
-        };
-        if let Some(c) = show.active(ti, t) {
-            for i in 0..n {
-                out[first + i] = show.eval_cue(c, t, beat, i, n);
+    // [blocks] same evaluation as the renderer (masks, freeze, whites); primary = RGBWA wedges,
+    // secondary = RGB bars (the MAIN rig)
+    let groups: Vec<Vec<usize>> = show
+        .tracks
+        .iter()
+        .map(|(group, _)| {
+            if *group == params.primary_group {
+                (0..n_primary).collect()
+            } else if *group == params.secondary_group {
+                (n_primary..n_all).collect()
+            } else if group == "all" {
+                (0..n_all).collect()
+            } else {
+                vec![]
             }
-        }
-    }
+        })
+        .collect();
+    let caps: Vec<crate::blocks::Caps> = (0..n_all).map(|i| if i < n_primary { crate::blocks::Caps::RGBWA } else { crate::blocks::Caps::RGB }).collect();
+    crate::blocks::eval::eval_tracks(show, &groups, &caps, t, beat, &mut out, crate::blocks::LayerMask::ALL);
     out
 }
 

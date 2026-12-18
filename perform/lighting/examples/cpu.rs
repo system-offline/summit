@@ -43,6 +43,13 @@ fn main() {
     sys.set_output_boxed(Some(Box::new(ArtNet::new("127.0.0.1:9").unwrap())));
     measure("on: 2 decks autoloop, Art-Net (2 universes)", secs);
     println!("render+send per frame: {:.1} µs, fps {:.1}", sys.status().render_us, sys.status().fps);
+    // live layer busy: a manual build (chase, strobe ramp, movement) + a colour override + a scene
+    use perform_lighting::live::{LiveCmd, Override, OverrideKind};
+    sys.send(LiveCmd::Press(Override::new("b", OverrideKind::Build { bars: 0, until_drop: false, manual: true, params: Default::default() })));
+    sys.send(LiveCmd::Press(Override::new("c", OverrideKind::Color { color: perform_lighting::show::Color::rgb(0, 0, 255) })));
+    sys.send(LiveCmd::SceneGo { scene: perform_lighting::Scene::solid("s", "S", "all", perform_lighting::show::Color::rgb(255, 0, 0), 1.0), fade_ms: 0.0 });
+    measure("on: + build, colour override, scene (live)", secs);
+    println!("render+send per frame: {:.1} µs, fps {:.1}", sys.status().render_us, sys.status().fps);
     drop(sys);
     measure("off again (disabled)", secs);
 }

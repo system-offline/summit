@@ -24,7 +24,7 @@ fn with_dir<T>(name: &str, f: impl FnOnce() -> T) -> T {
 }
 
 fn c(start: f64, end: f64, col: Color) -> Cue {
-    Cue { start, end, color: col, color_to: None, intensity: 1.0, intensity_to: None, fade_in: 0.0, fade_out: 0.0, strobe: None, effect: None }
+    Cue { start, end, color: col, color_to: None, intensity: 1.0, intensity_to: None, fade_in: 0.0, fade_out: 0.0, strobe: None, effect: None, layer: None }
 }
 
 const RED: Color = Color::rgb(255, 0, 0);

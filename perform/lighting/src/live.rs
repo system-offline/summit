@@ -25,6 +25,12 @@ fn half() -> f32 {
 fn d_decay() -> f32 {
     600.0
 }
+fn d_house_k() -> f32 {
+    3000.0
+}
+fn d_house_level() -> f32 {
+    0.6
+}
 
 /// What an override does to the fixtures it covers.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -77,6 +83,22 @@ pub enum OverrideKind {
         #[serde(default)]
         params: crate::build::BuildParams,
     },
+    // [blocks] 16 / 20
+    /// House Lights → Drop: flat warm room light that releases itself at the leading deck's next
+    /// drop (from its show's sections); without a known drop it holds until released.
+    House {
+        #[serde(default = "d_house_k")]
+        kelvin: f32,
+        #[serde(default = "d_house_level")]
+        level: f32,
+    },
+    /// Freeze Frame, live: hold the look (`freeze`), go black (`cut`) or keep only the centre
+    /// fixture's look (`single`) while held.
+    FreezeFrame {
+        #[serde(default)]
+        mode: crate::blocks::FreezeMode,
+    },
+    // [/blocks]
     /// Multiply the speed of every beat-based effect (chases, pulses, autoloops, scene effects);
     /// 0.25..4. Cue timing stays on the track.
     ChaseSpeed { factor: f32 },
@@ -93,6 +115,8 @@ impl OverrideKind {
             OverrideKind::Freeze => "freeze",
             OverrideKind::ChaseSpeed { .. } => "chase_speed",
             OverrideKind::Build { .. } => "build",
+            OverrideKind::House { .. } => "house",
+            OverrideKind::FreezeFrame { .. } => "freeze_frame",
         }
     }
 
@@ -108,6 +132,8 @@ impl OverrideKind {
             OverrideKind::Blackout => 100,
             OverrideKind::ChaseSpeed { .. } => 0,
             OverrideKind::Build { .. } => 40,
+            OverrideKind::House { .. } => 35,
+            OverrideKind::FreezeFrame { .. } => 30,
         }
     }
 }
@@ -242,6 +268,8 @@ pub enum LiveCmd {
     StackBack,
     StackGoto(usize),
     StackRelease { fade_ms: f32 },
+    /// [blocks] Slow Accretion set clock: arm (optionally with a new schedule) / disarm / nudge.
+    Accretion { armed: bool, settings: Option<crate::blocks::accretion::AccretionSettings>, offset_min: Option<f32> },
 }
 
 /// The beat clock overrides, scenes and stacks follow.
@@ -324,6 +352,9 @@ pub struct LiveStatus {
     pub stack: Option<StackStatus>,
     pub fog: FogStatus,
     pub clock: Clock,
+    /// [blocks] Slow Accretion set clock.
+    #[serde(default)]
+    pub accretion: crate::blocks::accretion::AccretionStatus,
 }
 
 // ------------------------------------------------------------------ helpers
@@ -535,6 +566,8 @@ struct Active {
     /// Build run state (set on its first frame), and "drop now" (released).
     build: Option<BuildRun>,
     finish: bool,
+    /// [blocks] House: the drop it waits for ((deck, load_gen, section), ms until it).
+    house: Option<((usize, u64, usize), f64)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -582,6 +615,8 @@ pub struct Live {
     last_now: Option<f64>,
     pub clock: Clock,
     pending_freeze: bool,
+    /// [blocks] Slow Accretion set clock.
+    pub accretion: crate::blocks::accretion::SetClock,
 }
 
 impl Live {
@@ -607,6 +642,7 @@ impl Live {
             last_now: None,
             clock: Clock { beat: 0.0, bpm: 120.0, deck: -1 },
             pending_freeze: false,
+            accretion: Default::default(),
         }
     }
 
@@ -635,11 +671,23 @@ impl Live {
 
     /// Wants the next drop of the leading deck (fog before drop is armed).
     pub fn wants_drops(&self) -> bool {
-        (self.fog.s.armed && self.fog.s.before_drop) || self.overrides.iter().any(|a| matches!(a.ov.kind, OverrideKind::Build { until_drop: true, .. }) && a.build.is_none())
+        (self.fog.s.armed && self.fog.s.before_drop)
+            || self.overrides.iter().any(|a| matches!(a.ov.kind, OverrideKind::House { .. }) && !a.releasing)
+            || self.overrides.iter().any(|a| matches!(a.ov.kind, OverrideKind::Build { until_drop: true, .. }) && a.build.is_none())
     }
 
     pub fn fog_settings(&self) -> &FogSettings {
         &self.fog.s
+    }
+
+    /// [blocks] Slow Accretion: the allowed layers now (`ALL` when disarmed). Starts the set
+    /// clock on the first play when it waits for one.
+    pub fn layer_mask(&mut self, now: f64, playing: bool) -> crate::blocks::LayerMask {
+        if !self.accretion.armed {
+            return crate::blocks::LayerMask::ALL;
+        }
+        self.accretion.tick(now, playing);
+        self.accretion.mask(now)
     }
 
     /// Effective chase-speed multiplier (1 = unchanged).
@@ -723,6 +771,18 @@ impl Live {
                 self.stack = None;
                 self.scene_release(fade_ms);
             }
+            LiveCmd::Accretion { armed, settings, offset_min } => {
+                if armed {
+                    if !self.accretion.armed || settings.is_some() {
+                        self.accretion.arm(settings, now, false);
+                    }
+                    if let Some(m) = offset_min {
+                        self.accretion.offset_min = m;
+                    }
+                } else {
+                    self.accretion.disarm();
+                }
+            }
         }
     }
 
@@ -732,7 +792,7 @@ impl Live {
         let prio = ov.priority();
         if let Some(a) = self.overrides.iter_mut().find(|a| a.ov.id == ov.id) {
             let restart = matches!(ov.kind, OverrideKind::Flash { .. }) || a.releasing;
-            let refreeze = matches!(ov.kind, OverrideKind::Freeze) && a.releasing;
+            let refreeze = matches!(ov.kind, OverrideKind::Freeze | OverrideKind::FreezeFrame { .. }) && a.releasing;
             a.ov = ov;
             a.prio = prio;
             a.fixtures = fixtures;
@@ -745,8 +805,8 @@ impl Live {
             }
         } else {
             self.seq += 1;
-            let freeze = matches!(ov.kind, OverrideKind::Freeze);
-            self.overrides.push(Active { ov, prio, seq: self.seq, fixtures, level: 0.0, releasing: false, t0: now, snapshot: vec![Look::DARK; n], build: None, finish: false });
+            let freeze = matches!(ov.kind, OverrideKind::Freeze | OverrideKind::FreezeFrame { .. });
+            self.overrides.push(Active { ov, prio, seq: self.seq, fixtures, level: 0.0, releasing: false, t0: now, snapshot: vec![Look::DARK; n], build: None, finish: false, house: None });
             if freeze {
                 self.pending_freeze = true;
             }
@@ -929,7 +989,7 @@ impl Live {
         if self.pending_freeze {
             self.pending_freeze = false;
             for a in &mut self.overrides {
-                if matches!(a.ov.kind, OverrideKind::Freeze) && a.level == 0.0 {
+                if matches!(a.ov.kind, OverrideKind::Freeze | OverrideKind::FreezeFrame { .. }) && a.level == 0.0 {
                     let n = looks.len().min(a.snapshot.len());
                     a.snapshot[..n].copy_from_slice(&looks[..n]);
                 }
@@ -1015,6 +1075,48 @@ impl Live {
                     }
                 }
                 OverrideKind::ChaseSpeed { .. } => {}
+                // [blocks] 16: House Lights → Drop (released by the drop itself)
+                OverrideKind::House { kelvin, level } => {
+                    let key = drop.map(|d| ((d.deck, d.load_gen, d.section), d.in_ms));
+                    match (key, a.house) {
+                        (Some((k, ms)), None) => a.house = Some((k, ms)),
+                        (Some((k, ms)), Some((h, _))) if k == h => a.house = Some((h, ms)),
+                        (_, Some(_)) => {
+                            // the drop it waited for has arrived (or the deck changed): out at once
+                            a.releasing = true;
+                            a.level = 0.0;
+                            continue;
+                        }
+                        (None, None) => {}
+                    }
+                    for &f in &a.fixtures {
+                        if let Some(l) = looks.get_mut(f) {
+                            let caps = venue.fixtures.get(f).map(crate::blocks::Caps::of).unwrap_or_default();
+                            let target = Look { color: crate::blocks::kelvin_look(*kelvin, caps), intensity: level.clamp(0.0, 1.0) };
+                            *l = blend(*l, target, e);
+                        }
+                    }
+                }
+                // [blocks] 20: Freeze Frame, live
+                OverrideKind::FreezeFrame { mode } => {
+                    let centre = a.fixtures.get(a.fixtures.len() / 2).copied();
+                    for &f in &a.fixtures {
+                        if let (Some(l), Some(s)) = (looks.get_mut(f), a.snapshot.get(f)) {
+                            let target = match mode {
+                                crate::blocks::FreezeMode::Freeze => *s,
+                                crate::blocks::FreezeMode::Cut => Look { color: l.color, intensity: 0.0 },
+                                crate::blocks::FreezeMode::Single => {
+                                    if Some(f) == centre {
+                                        *s
+                                    } else {
+                                        Look { color: l.color, intensity: 0.0 }
+                                    }
+                                }
+                            };
+                            *l = blend(*l, target, e);
+                        }
+                    }
+                }
                 OverrideKind::Build { bars, until_drop, manual, params } => {
                     let beat = clock.beat;
                     let mpb = 60.0 / clock.bpm.max(1.0);
@@ -1113,6 +1215,10 @@ impl Live {
             let manual = matches!(a.ov.kind, OverrideKind::Build { manual: true, .. });
             o.progress = a.build.filter(|_| !manual).map(|b| b.p);
             o.beats_left = a.build.filter(|_| !manual).map(|b| b.left as f32);
+            if let Some((_, ms)) = a.house {
+                // [blocks] House: beats until the drop that releases it
+                o.beats_left = Some((ms / 1000.0 * self.clock.bpm.max(1.0) / 60.0).max(0.0) as f32);
+            }
         }
         out.chase_factor = self.chase_factor();
         match &self.stack {
@@ -1182,6 +1288,9 @@ impl Live {
             fs.settings = f.s.clone();
         }
         out.clock = self.clock;
+        if self.accretion.armed || out.accretion.armed || out.accretion.settings != self.accretion.settings {
+            out.accretion = self.accretion.status(now);
+        }
     }
 }
 

@@ -334,7 +334,7 @@ bars 0.43 vs 0.24, beat-pulsing bars 13 % vs 7 %, look changes 4.2 vs 2.8 /min. 
 (SoundSwitch users' top complaint is "the same 2–3 colours"), fewer black bars (SoundSwitch blacks out 56 % of intro
 bars and ~20 % of drop bars).
 
-## Pro DJ Link deck source (Controllers agent, proposed interface — lighting owner to wire)
+## Pro DJ Link deck source (Controllers agent interface; wired by the live-lighting agent, see "Deck source" below)
 
 Lets the lights follow other DJs on CDJs/XDJs (perform/CONTROLLERS.md › Pro DJ Link). Nothing in `perform/lighting`
 changed; the source is a second `DeckSource` implementation in crate `perform_prodjlink`:
@@ -354,3 +354,151 @@ changed; the source is a second `DeckSource` implementation in crate `perform_pr
     can't be positioned — use an autoloop.
 - `load_gen` changes when the player's track changes (new length / rekordbox id) or the assignment/match changes, so
   the renderer rebinds the show.
+
+**Wired (live-lighting agent, 2026-12-18):** `perform/ffi/src/lighting_link.rs` `FollowSource` wraps the engine source and
+the link source; see "Live lighting API › Deck source".
+
+## Live lighting API (live-lighting agent, as built 2026-12-18)
+
+Everything below lives inside `LightingSystem` (off = nothing runs). The live layer runs after the deck mix and before
+master/blackout, and is skipped entirely while idle (no overrides, no scene, no fog, no build).
+
+### Storage: JSON files, not the core DB (yet)
+`summit_core` is behind perform_ffi feature `core` (off by default, not in `build-engine.sh`), so live data is JSON under
+`~/summit/data/lighting/` (`SUMMIT_LIGHTING_DIR` in tests). The documents map 1:1 onto the core `scenes` / `cue_stacks` /
+`shows` tables for a later move:
+- `scenes.json`, `stacks.json`;
+- `fog.json` (never saved armed);
+- `profiles/user-*.json`;
+- `controls/control-one.json` (MIDI map);
+- `venues/<name>.json`;
+- `shows/<id>.json` (active), `shows/<id>.generated.json`, `shows/<id>.versions/<ms>.json` (30 kept);
+- `analysis/<id>.json`.
+
+### Crate modules
+| module | what |
+|---|---|
+| `live.rs` | overrides, scenes and cue stacks in play, show / scene / mix modes, fog controller, beat clock |
+| `scene.rs` | Scene / SceneLayer / CueStack / StackStep / Follow and their stores |
+| `edit.rs` | `ShowEditor` (ops, undo/redo 200, user-edit save), splice, regenerate one section, versions |
+| `profiles.rs` | fixture profile library (built-ins + from venues + user), `VenueEditor` / `VenueOp`, multi-venue |
+| `control.rs` | MIDI control surface: parse, `ControlMap`, MIDI learn, Control One default map, LED feedback, SysEx builders |
+| `build.rs` | the Build effect |
+
+### FFI
+- `char *pe_light_call(h, method, params_json)` returns `{"ok":true,"result":…}` or `{"ok":false,"error":"…"}`; free it
+  with `pe_string_free`.
+- `pe_light_live(h, *PELightLive)` is the per-frame struct.
+- Swift: `mac/Sources/PerformEngine/LightingLive.swift` (`extension Lighting`).
+
+| namespace | methods |
+|---|---|
+| live | `palette`, `live.status`, `override.press/toggle/release/release_all`, `mode.set {mode}`, `mix.set {value}` |
+| fog | `fog.settings {settings?}`, `fog.arm {on}`, `fog.burst {ms?}`, `fog.hold {on}`, `fog.stop` |
+| scenes | `scene.list/get/save/delete/go/release/record` |
+| stacks | `stack.list/get/save/delete/load/go/back/goto/release` |
+| show editor | `show.open/get/apply {op}/undo/redo/save/close {discard?}/versions/restore/adopt_generated/regenerate_section` |
+| venues | `venue.list/get/create/rename/delete/open/apply/undo/redo/save/close/use`, `profiles.list`, `profile.save/delete` |
+| control | `control.status/ports/connect/disconnect/mock/midi_in/map/map.set/map.reset/binding.delete/learn/learn.cancel/refresh` |
+| source | `source.status` |
+
+**Override JSON:** `{"id","kind":{"type":…},"groups"?,"priority"?,"fade_in_ms","fade_out_ms","latched"}`.
+
+| kind | fields | default priority |
+|---|---|---|
+| `strobe` | `hz`, `every_beats`, `duty`, `color?` | 50 |
+| `blackout` | — | 100 |
+| `color` | `color` | 10 |
+| `intensity` | `level`, `color?` | 20 |
+| `flash` | `color?`, `decay_ms` | 60 |
+| `freeze` | — | 30 |
+| `chase_speed` | `factor` | — |
+| `build` | `bars`, `until_drop`, `manual`, `params` | 40 |
+
+**Show edit ops** (`{"op":…}`):
+- cues: `add_cue`, `move_cue`, `resize_cue`, `delete_cue`, `set_cue {patch}`, `set_cues`, `move_cues`, `delete_cues`;
+- ranges: `copy_range`, `copy_section`, `clear_range`, `splice`;
+- structure: `set_section`, `add_track`, `remove_track`;
+- builds and regeneration: `insert_build`, `regenerate_section`.
+
+**User-source rule:** a saved edit sets `show.edit` (version, parent, base generator/seed/style). Re-generation then
+writes `<id>.generated.json` and never overwrites the active show. `adopt_generated` swaps it in after archiving the old
+one.
+
+### Build effect (`build.rs`)
+**Curves** (progress p from 0 to 1, beat-synced):
+- accelerating chase: 1 → ½ → ¼ → ⅛ beat by quarters, 1/16 at movement > 0.8;
+- swell (30 % → 100 %), or tension (the room dims, only the chase pulses);
+- wash to white (`desaturate`);
+- strobe over the last 60 % × `strobe`, period ½ → 1/16 beat, depth ramping to full gating;
+- pan/tilt sweeps widening and speeding up, plus derby/gobo `FunctionSpeed` spin, on fixtures with Pan/Tilt or of
+  kind mover/effect;
+- last beat: black (`blackout_hit`) or held white (`hold_hit`);
+- drop: a white hit (`hit`, `blackout_hit`, `hold_hit`) or none (`straight`).
+
+**Params** (`BuildParams`; JSON defaults):
+- `intensity` 1, `strobe` 0.6, `movement` 0.6, `tension` false, `desaturate` 0.8;
+- `release` "hit", `fog` true, `colors` [];
+- show cues only: `hit_beats`, `user`.
+
+**Live** (`OverrideKind::Build`):
+- Start: bar-quantised from the press.
+  - `bars` N: ends on a bar line N bars on;
+  - `bars` 0: the next 8-bar phrase line, at least 2 bars away;
+  - `until_drop`: the leading deck's next Drop section (`DropCue`);
+  - `manual`: no end, progress held at 0.97 until released.
+- Release, or reaching the end, is the drop: a `build-hit` flash (white, 1.5 beats, at least 600 ms) unless `straight`.
+- Fog: one burst at p ≥ 0.8 if `params.fog` (fog must be armed; limits apply).
+- Status: `OverrideStatus.progress/beats_left`; `PELightLive.build_progress/build_beats_left` and `PE_LIGHT_OV_BUILD`.
+- Control One: the Tap button (0x36) by default. Tap = to the phrase line; hold > 0.5 s = manual, release = drop.
+  Action `build {bars, until_drop, params}` and `build_drop`.
+
+**Show cue:** `Effect::Build` (`{"type":"build",…}`).
+- `insert_build {start, end, groups (default "all", on top), params, hit_beats (2)}` makes one cue covering build + hit,
+  marked `user`.
+- `regenerate_section` keeps user builds that overlap the section.
+
+**Auto-scripter:** `GenParams.build_drama` (club 0.6, chill 0.2, party 0.8, big_room 1.0).
+- If above 0, Build sections get a Build cue on `all`: 4 bars, 8 bars above drama 0.4, 16 bars above 0.75.
+- Strobe = `strobe × (0.5 + 0.5 × drama)`, movement from the style, tension when drama > 0.85 on a quiet build.
+- The release is `straight`: the existing black hold and drop strobe stay separate accent cues.
+- `build_drama` 0 gives the previous look (chase + end strobe).
+
+**API for other blocks:** `build::{BuildParams, build_frame, build_motion, cue_phase, end_beat, chase_step}`,
+`live::DropCue`, `Renderer::next_drop`, `Live::wants_drops`.
+
+### Deck source: Summit decks or Pro DJ Link (`ffi/src/lighting_link.rs`)
+- Switch with `pe_light_command {"type":"source","name":"engine"|"prodjlink"}`. It applies live (no restart; output,
+  live state and editors stay) and is kept across enable/disable. Engine mode costs one atomic load per frame.
+- Pro DJ Link:
+  - deck inputs come from `LinkDeckSource`;
+  - the matched Summit track's show (`prodjlink.set_match`) loads on a loader thread and reaches the render thread
+    through the new `DeckSource::take_show` with the player's `load_gen`;
+  - shows load only for players with an absolute playhead (CDJ-3000); beats-only players and unmatched tracks get
+    the autoloop;
+  - if the listener stops, the decks go dark and it reconnects when the listener runs again.
+- `source.status`: `{source, link_running, decks:[{player, track_id, show, absolute, why}]}`, where `why` is one of
+  "show", "no match", "no show for this track", "beats only", "no player".
+- Switching back to the engine restores the shows last loaded with `pe_light_load_track` if those tracks are still on
+  the decks. While following Pro DJ Link, `pe_light_load_track` only remembers.
+- Tested with the listener's simulation (`prodjlink.start {simulate:true}`, no sockets) in `ffi/tests/lighting_live.rs`.
+
+### Safety
+- Fog: unarmed at start and never saved armed.
+  - Bursts are capped (`max_burst_ms`), with a cooldown, a duty-cycle window and a minimum gap.
+  - It is not affected by master or blackout: only the fog controller drives Fog channels.
+  - A refused request shows `fog.blocked` with the reason.
+- The control surface opens **MIDI input only**. LED feedback goes to a `NullSink` and is logged
+  (`control.status led_log`); nothing is sent to the Control One. See CONTROL_ONE.md › MIDI control surface.
+- Tests output Art-Net to 127.0.0.1 only.
+
+### Tests
+- `lighting/tests`:
+  - `live.rs`: overrides, priorities, envelopes, scenes, modes, stacks, fog, idle cost;
+  - `editors.rs`: show editor, user-edit save, venue editor, profiles, stores;
+  - `control_surface.rs`: map, learn, LEDs, a running system;
+  - `build.rs`: curves, live bar/phrase/drop/manual, fog, the mover, show cue + hit, regenerate keeps builds;
+  - `ssfile_import.rs`: NFC/NFD path lookup.
+- `generate.rs`: `builds_use_the_build_effect_scaled_by_drama`.
+- `ffi/tests/lighting_live.rs`: pe_light_call, a build in the live layer and the editor, and Pro DJ Link source
+  switching against the simulated rig.

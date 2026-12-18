@@ -17,6 +17,8 @@ pub const SC_ABI_VERSION: u32 = 1;
 /// Opaque handle.
 pub struct SCCore {
     core: Core,
+    // --- Native services agent: phone sync / device sync, made on the first phone.* / sync.* call.
+    services: std::sync::OnceLock<summit_server::Server>,
 }
 
 #[no_mangle]
@@ -39,7 +41,11 @@ pub unsafe extern "C" fn sc_open(db_path: *const c_char) -> *mut SCCore {
             // Summit's analyzers (beatgrid + structure, key, loudness, waveform) on the job queue; workers start
             // with the `analysis.start` method.
             summit_analysis::core_adapter::register_all(&core.analysis, Default::default());
-            Box::into_raw(Box::new(SCCore { core }))
+            // --- Native ML agent: the embedding analyzer ("embed": CLAP + EffNet, then map placement).
+            #[cfg(feature = "ml")]
+            let _ = summit_ml::register(&core.db, &core.analysis);
+            // --- end Native ML agent
+            Box::into_raw(Box::new(SCCore { core, services: Default::default() }))
         }
         Err(e) => {
             set_error(e.to_string());
@@ -86,6 +92,36 @@ pub unsafe extern "C" fn sc_call(
         return guard_ptr(|| into_c_string(summit_export::api::call_json(&core.db, method, params)));
     }
     // --- end Export agent
+    // --- Native services agent: "phone.*" / "sync.*" go to perform/server (phone sync API, device sync).
+    if method.starts_with("phone.") || method.starts_with("sync.") {
+        let hh = &*h;
+        return guard_ptr(|| {
+            let s = hh.services.get_or_init(|| {
+                let s = summit_server::Server::new(hh.core.db.clone(), summit_server::Config::new(&hh.core.data_dir));
+                #[cfg(feature = "ml")] // Native ML agent: the phone's vibe search uses the in-process CLAP text tower
+                s.set_text_encoder(Some(std::sync::Arc::new(MlText)));
+                s
+            });
+            let p: serde_json::Value = serde_json::from_str(params).unwrap_or_else(|_| serde_json::json!({}));
+            let r = match s.call(method, &p) {
+                Ok(v) => serde_json::json!({ "ok": v }),
+                Err(e) => serde_json::json!({ "error": format!("{}: {}", e.status, e.detail) }),
+            };
+            into_c_string(r.to_string())
+        });
+    }
+    // --- end Native services agent
+    // --- Native ML agent: "ml.*" goes to perform/ml; queueing missing analysis also queues missing embeddings.
+    #[cfg(feature = "ml")]
+    {
+        if summit_ml::api::handles(method) {
+            return guard_ptr(|| into_c_string(summit_ml::api::call_json(&core.db, Some(&core.analysis), method, params)));
+        }
+        if method == "analysis.queue_missing" {
+            let _ = summit_ml::queue_missing(&core.db);
+        }
+    }
+    // --- end Native ML agent
     // --- Grid editor agent: grid.edit / grid.tap / cues.plan_info (pure grid math in summit_analysis).
     if summit_analysis::core_adapter::handles(method) {
         return guard_ptr(|| into_c_string(summit_analysis::core_adapter::call_json(method, params)));
@@ -204,3 +240,14 @@ pub unsafe extern "C" fn sc_tracks(
         },
     )
 }
+
+// --- Native ML agent: CLAP text tower for perform/server's vibe search.
+#[cfg(feature = "ml")]
+struct MlText;
+#[cfg(feature = "ml")]
+impl summit_server::vectors::TextEncoder for MlText {
+    fn embed(&self, text: &str) -> Option<Vec<f32>> {
+        summit_ml::text::embed(&[text]).ok().and_then(|mut v| v.pop())
+    }
+}
+// --- end Native ML agent

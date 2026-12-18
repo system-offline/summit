@@ -1,0 +1,343 @@
+//! Renderer side of pixel bars: per-deck cell evaluation, deck mix, live overrides on whole bars,
+//! live triggers on top, and the per-cell DMX look. Owned by `render::Renderer` (`px` field);
+//! everything early-outs when the venue has no pixel fixtures and nothing pixel is playing.
+
+use super::effects::{self, Ctx, Frame, Px};
+use super::live::PxLive;
+use super::{emitted_to_look, summarize, PixelMap};
+use crate::render::PreparedShow;
+use crate::show::{Effect, Look};
+use crate::venue::Venue;
+
+/// Virtual rows single-cell fixtures sample their column with.
+const VROWS: usize = 16;
+
+pub struct RenderPx {
+    pub map: PixelMap,
+    deck_cells: [Vec<Look>; 2],
+    deck_px: [bool; 2],
+    /// Final per-cell looks (pixel fixtures, `map.range(fi)`), valid when `!uniform`.
+    pub cells: Vec<Look>,
+    /// True = no per-cell content this frame: every cell shows its fixture's look.
+    pub uniform: bool,
+    pre: Vec<Look>,
+    claimed: Vec<bool>,
+    frame: Box<Frame>,
+    /// Per deck: (PreparedShow address, has pixel content) so the check runs once per show.
+    cache: [(usize, bool); 2],
+    pub live: PxLive,
+    /// y of every cell (0..1 along its bar), same layout as `cells`.
+    cell_y: Vec<f32>,
+}
+
+fn show_has_px(show: &PreparedShow, map: &PixelMap) -> bool {
+    show.compiled.show.tracks.iter().flat_map(|t| &t.cues).any(|c| match &c.effect {
+        Some(Effect::Pixel(_)) => true,
+        Some(Effect::Build(_)) => map.has_pixels(),
+        _ => false,
+    })
+}
+
+impl RenderPx {
+    pub fn new(venue: &Venue) -> RenderPx {
+        let map = PixelMap::new(venue);
+        let n = venue.fixtures.len();
+        let mut cell_y = vec![0.0; map.ncells];
+        for (fi, _) in venue.fixtures.iter().enumerate() {
+            let r = map.range(fi);
+            let nc = r.len();
+            for (k, i) in r.enumerate() {
+                cell_y[i] = (k as f32 + 0.5) / nc as f32;
+            }
+        }
+        RenderPx {
+            deck_cells: [vec![Look::DARK; map.ncells], vec![Look::DARK; map.ncells]],
+            deck_px: [false; 2],
+            cells: vec![Look::DARK; map.ncells],
+            uniform: true,
+            pre: vec![Look::DARK; n],
+            claimed: vec![false; n],
+            frame: Box::new(Frame::blank()),
+            cache: [(0, false); 2],
+            live: PxLive::default(),
+            cell_y,
+            map,
+        }
+    }
+
+    /// Re-resolve against a changed venue (keeps nothing: triggers are short-lived).
+    pub fn rebind(&mut self, venue: &Venue) {
+        *self = RenderPx::new(venue);
+    }
+
+    /// A deck has no show / autoloop this frame.
+    pub fn deck_idle(&mut self, i: usize) {
+        self.deck_px[i] = false;
+    }
+
+    /// After the deck's show was evaluated into `looks` (fixture level): per-cell content for
+    /// pixel fixtures under pixel / Build cues, and column samples for single-cell fixtures
+    /// under pixel cues. `beat` = the deck's (chase-mapped) grid beat.
+    pub fn eval_deck(&mut self, i: usize, show: &PreparedShow, t_ms: f64, beat: f64, looks: &mut [Look]) {
+        let key = show as *const PreparedShow as usize;
+        if self.cache[i].0 != key {
+            self.cache[i] = (key, show_has_px(show, &self.map));
+        }
+        if !self.cache[i].1 {
+            self.deck_px[i] = false;
+            return;
+        }
+        self.deck_px[i] = true;
+        let cs = &show.compiled;
+        let t = cs.local_ms(t_ms);
+        let cells = &mut self.deck_cells[i];
+        cells.fill(Look::DARK);
+        self.claimed.fill(false);
+        let ntr = show.groups.len().min(cs.tracks.len());
+        for ti in (0..ntr).rev() {
+            let fixtures = &show.groups[ti];
+            if fixtures.is_empty() {
+                continue;
+            }
+            let Some(c) = cs.active(ti, t) else { continue };
+            let n = fixtures.len();
+            match &c.cue.effect {
+                Some(Effect::Pixel(fx)) => {
+                    let mpb = c.mpb.max(1e-6);
+                    let ctx = Ctx { b: ((t - c.start) / mpb) as f32, len: ((c.end - c.start) / mpb) as f32, beat };
+                    let nrow = fixtures.iter().map(|&fi| self.map.range(fi).len()).max().unwrap_or(0);
+                    let nrow = if nrow > 1 { nrow } else { VROWS };
+                    let base0 = crate::show::eval_cue(c, t, beat, 0, n);
+                    effects::prepare_into(&mut self.frame, fx, &ctx, &base0, n, nrow);
+                    for (j, &fi) in fixtures.iter().enumerate() {
+                        if fi >= looks.len() || self.claimed[fi] {
+                            continue;
+                        }
+                        self.claimed[fi] = true;
+                        let base = crate::show::eval_cue(c, t, beat, j, n);
+                        let x = col_x(&self.map, fi, j, n);
+                        let r = self.map.range(fi);
+                        if r.len() > 1 {
+                            let nc = r.len();
+                            for (k, ci) in r.clone().enumerate() {
+                                let px = Px { x, y: (k as f32 + 0.5) / nc as f32, col: j as u16, ncol: n as u16, row: k as u16, nrow: nc as u16 };
+                                cells[ci] = emitted_to_look(effects::sample(fx, &self.frame, &px), &base);
+                            }
+                            looks[fi] = summarize(&cells[r]);
+                        } else {
+                            looks[fi] = emitted_to_look(column_mean(fx, &self.frame, x, j, n), &base);
+                        }
+                    }
+                }
+                Some(Effect::Build(bp)) => {
+                    let ph = crate::build::cue_phase(bp, c.start, c.end, t, c.mpb);
+                    for &fi in fixtures.iter() {
+                        if fi >= looks.len() || self.claimed[fi] {
+                            continue;
+                        }
+                        self.claimed[fi] = true;
+                        let r = self.map.range(fi);
+                        if r.len() > 1 {
+                            let cellh = 1.0 / r.len() as f32;
+                            for ci in r {
+                                cells[ci] = match ph {
+                                    crate::build::CuePhase::Build { p, .. } => effects::build_meter(&looks[fi], p, beat, self.cell_y[ci], cellh),
+                                    crate::build::CuePhase::Hit(_) => looks[fi],
+                                };
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    for &fi in fixtures.iter() {
+                        if fi >= looks.len() || self.claimed[fi] {
+                            continue;
+                        }
+                        self.claimed[fi] = true;
+                        let r = self.map.range(fi);
+                        if r.len() > 1 {
+                            cells[r].fill(looks[fi]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Mix the decks' cells with the same rule as fixture looks (weights `w`); `scratch` are the
+    /// decks' fixture looks (a deck without cell content shows its fixture look in every cell).
+    pub fn mix(&mut self, w: &[f64; 2], scratch: &[Vec<Look>; 2]) {
+        let any = (0..2).any(|i| self.deck_px[i] && w[i] > 0.0);
+        if !any || !self.map.has_pixels() {
+            self.uniform = true;
+            return;
+        }
+        self.uniform = false;
+        for (fi, fc) in self.map.fx.iter().enumerate() {
+            if fc.cells <= 1 {
+                continue;
+            }
+            for ci in fc.cell0 as usize..fc.cell0 as usize + fc.cells as usize {
+                let mut inten = 0.0f32;
+                let mut col = [0.0f32; 6];
+                for i in 0..2 {
+                    if w[i] <= 0.0 {
+                        continue;
+                    }
+                    let l = if self.deck_px[i] { self.deck_cells[i][ci] } else { scratch[i][fi] };
+                    let k = w[i] as f32 * l.intensity;
+                    inten += k;
+                    for c in 0..6 {
+                        col[c] += l.color[c] * k;
+                    }
+                }
+                if inten > 0.0 {
+                    for c in col.iter_mut() {
+                        *c /= inten;
+                    }
+                }
+                self.cells[ci] = Look { color: col, intensity: inten.min(1.0) };
+            }
+        }
+    }
+
+    /// Fixture looks before the live layer and master (to carry their changes onto the cells).
+    pub fn before_live(&mut self, looks: &[Look]) {
+        if !self.uniform {
+            let n = self.pre.len().min(looks.len());
+            self.pre[..n].copy_from_slice(&looks[..n]);
+        }
+    }
+
+    /// After live overrides and master: whole-bar changes onto the cells (intensity ratio, colour
+    /// override), the live Build as a fill meter, live pixel triggers on top; fixture looks of
+    /// pixel fixtures become their cells' summary (the dimmer).
+    pub fn finish(&mut self, looks: &mut [Look], clock: crate::live::Clock, now: f64, master: f32, build: Option<f32>) {
+        self.live.advance(now, clock.bpm);
+        if self.uniform && self.live.is_empty() && build.is_none() {
+            return;
+        }
+        let has_px = self.map.has_pixels();
+        if has_px {
+            for (fi, fc) in self.map.fx.iter().enumerate() {
+                if fc.cells <= 1 || fi >= looks.len() {
+                    continue;
+                }
+                let r = fc.cell0 as usize..fc.cell0 as usize + fc.cells as usize;
+                let fin = looks[fi];
+                if self.uniform {
+                    self.cells[r].fill(fin);
+                    continue;
+                }
+                let pre = self.pre[fi];
+                if pre.intensity > 1e-4 {
+                    let ratio = fin.intensity / pre.intensity;
+                    let recolour = (0..6).any(|k| (fin.color[k] - pre.color[k]).abs() > 2.0);
+                    for c in &mut self.cells[r] {
+                        c.intensity = (c.intensity * ratio).min(1.0);
+                        if recolour {
+                            c.color = fin.color;
+                        }
+                    }
+                } else {
+                    self.cells[r].fill(fin);
+                }
+            }
+            if let Some(p) = build {
+                for (fi, fc) in self.map.fx.iter().enumerate() {
+                    if fc.cells <= 1 || fi >= looks.len() {
+                        continue;
+                    }
+                    let cellh = 1.0 / fc.cells as f32;
+                    for ci in fc.cell0 as usize..fc.cell0 as usize + fc.cells as usize {
+                        self.cells[ci] = effects::build_meter(&self.cells[ci], p, clock.beat, self.cell_y[ci], cellh);
+                    }
+                }
+            }
+        }
+        self.uniform = false;
+        if !self.live.is_empty() {
+            self.live.render(&self.map, &mut self.frame, looks, &mut self.cells, clock, master);
+        }
+        if has_px {
+            for (fi, fc) in self.map.fx.iter().enumerate() {
+                if fc.cells > 1 && fi < looks.len() {
+                    looks[fi] = summarize(&self.cells[fc.cell0 as usize..fc.cell0 as usize + fc.cells as usize]);
+                }
+            }
+        }
+    }
+
+    /// The look one DMX colour channel of fixture `fi`, cell `cell` should use: the cell's colour
+    /// scaled relative to the fixture look `l` (whose intensity drives the dimmer / scale).
+    #[inline]
+    pub fn cell_look(&self, fi: usize, cell: u16, l: Look) -> Look {
+        if self.uniform {
+            return l;
+        }
+        let Some(fc) = self.map.fx.get(fi) else { return l };
+        if fc.cells <= 1 || cell >= fc.cells {
+            return l;
+        }
+        let c = self.cells[fc.cell0 as usize + cell as usize];
+        if l.intensity <= 1e-6 {
+            return Look { color: [0.0; 6], intensity: l.intensity };
+        }
+        let k = c.intensity / l.intensity;
+        let mut col = c.color;
+        for v in col.iter_mut() {
+            *v *= k;
+        }
+        Look { color: col, intensity: l.intensity }
+    }
+
+    /// Per-cell looks for every venue fixture (`max(1, cells)` each, venue order) into `out`:
+    /// the visualizer's layout. Single-cell fixtures and uniform frames repeat the fixture look.
+    pub fn cells_into(&self, venue: &Venue, looks: &[Look], out: &mut Vec<Look>) {
+        out.clear();
+        for (fi, f) in venue.fixtures.iter().enumerate() {
+            let l = looks.get(fi).copied().unwrap_or(Look::DARK);
+            let n = f.cells.max(1) as usize;
+            let r = self.map.range(fi);
+            if !self.uniform && r.len() == n {
+                out.extend_from_slice(&self.cells[r]);
+            } else {
+                for _ in 0..n {
+                    out.push(l);
+                }
+            }
+        }
+    }
+}
+
+/// x of fixture `fi` on the canvas (its stage position), else its place in the group.
+pub fn col_x(map: &PixelMap, fi: usize, j: usize, n: usize) -> f32 {
+    match map.fx.get(fi) {
+        Some(c) if c.x.is_finite() => c.x,
+        _ => {
+            if n > 1 {
+                j as f32 / (n - 1) as f32
+            } else {
+                0.5
+            }
+        }
+    }
+}
+
+/// A single-cell fixture's view of a pixel pattern: the mean of its column.
+pub fn column_mean(fx: &super::PixelFx, frame: &Frame, x: f32, j: usize, n: usize) -> [f32; 3] {
+    let mut e = [0.0f32; 3];
+    let rows = [2usize, 6, 9, 13];
+    for &r in &rows {
+        let px = Px { x, y: (r as f32 + 0.5) / VROWS as f32, col: j as u16, ncol: n as u16, row: r as u16, nrow: VROWS as u16 };
+        let s = effects::sample(fx, frame, &px);
+        for k in 0..3 {
+            e[k] += s[k] / rows.len() as f32;
+        }
+    }
+    // a column mean is dim compared with the brightest cell: lift it so wedges read
+    for v in e.iter_mut() {
+        *v = (*v * 1.6).min(1.0);
+    }
+    e
+}

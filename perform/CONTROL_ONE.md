@@ -122,6 +122,82 @@ should send both universes every ~25 ms (40 Hz), each as its own transfer.
 - macOS: not sandboxed, so no entitlement is needed. If the Summit Mac app is ever sandboxed, it needs
   `com.apple.security.device.usb`.
 
+## MIDI control surface (live-lighting agent, as built 2026-12-18): input only, nothing sent
+
+The protocol comes from the SoundSwitch app bundle, read only. The full research report is
+`scratchpad/c1midi/REPORT.md`; this section summarises it.
+
+- **Port:** "SoundSwitch Control One". `perform/ffi/src/lighting_control.rs` opens it with midir, **input only**, when
+  lighting is enabled and the port exists; otherwise a mock. Everything runs in the render thread
+  (`SurfaceHandler`); MIDI comes in through `MidiInlet`.
+
+**Inputs** (channel 1):
+
+| input | what |
+|---|---|
+| notes 0x00–0x1F | the 32 pads; SoundSwitch slot = (n % 4)·8 + n / 4 |
+| 0x20–0x23 | bank buttons |
+| 0x24–0x2C | colour pads |
+| 0x2D | Full White |
+| 0x2E | Blackout |
+| 0x2F | UV |
+| 0x30 | encoder push |
+| 0x33 | Play |
+| 0x34 | Shift |
+| 0x35 | Back |
+| 0x36 | Tap |
+| 0x37 | Override scripted |
+| 0x38–0x3B | Movement / Strobe / Hue / Smoke |
+| 0x3C–0x3F | strip target |
+| CC 0x16 | encoder (relative) |
+| CC 0x19 | USB switch |
+| CC 0x47 / 0x48 | knobs A / B |
+| pitch bend | touch strip (14-bit) |
+
+**Default map** (`control::control_one_default_map`, 59 bindings; MIDI learn re-binds any input; saved as
+`data/lighting/controls/control-one.json`):
+
+| input | action |
+|---|---|
+| pads | scene slots 1–32 |
+| 0x20 | release overrides |
+| 0x21 | release scene |
+| 0x22 | Show mode |
+| 0x23 | Mix mode |
+| colour pads | latched colour override |
+| Full White | hold white hit |
+| Blackout | blackout |
+| UV | UV |
+| Play | cue-stack GO |
+| Back | stack back |
+| **Tap** | **Build**: tap = to the next phrase line; hold = manual, release = the drop |
+| Override scripted | release scene |
+| Movement | freeze (latched) |
+| Strobe | strobe while held |
+| Hue | drop flash |
+| Smoke | fog while held (fog must be armed) |
+| knob A | strobe rate |
+| knob B | chase speed |
+| touch strip | master |
+
+**Feedback:**
+- LEDs would be `90 <note> <RGB222 velocity 0..63>`, and the strip `E0 (mask & 0x7F) (((mask >> 7) & 7) | (b << 3))`.
+- Today they go to a `NullSink` and are only logged (`control.status` `led_log`, as hex). **Nothing is sent to the
+  device.**
+- SysEx frame: `F0 00 01 3F 00 54 cmd lenHi lenLo payload F7`.
+  - Builders in `control::sysex` (never called): inquiry 0x01, QueryActiveUSBPort 0x05, DrawText 0x08, Fill 0x0A.
+  - **Never send** 0x6A / 0x6B / 0x6C (storage) or 0x79 (WriteSerialNumber).
+
+**Supervised first test** (only after the user's OK, relayed by the coordinator; SoundSwitch quit):
+1. Inputs only: connect, press every control, check `control.status` `input_log` against the table above.
+2. Read-only SysEx: device inquiry (0x01), then QueryActiveUSBPort (0x05). Check the replies.
+3. One visible write each, stopping at the first surprise:
+   - clear the screen (0x0A);
+   - one DrawText line;
+   - one LED `90 24 30`;
+   - one touch-strip frame.
+4. Only then switch the sink from `NullSink` to the real port.
+
 ## Risks
 - **Unverified details:** the universe byte values (0/1 assumed) and the meaning of jack mode 1. A live test on the
   user's rig settles both. Start with all-zero frames, then one channel at low level.

@@ -51,6 +51,8 @@ public struct StemsTrackStatus: Decodable, Equatable, Sendable {
 public struct StemsStatus: Decodable, Equatable, Sendable {
     public struct Worker: Decodable, Equatable, Sendable {
         public var state: String
+        /// "native" (in process, MLX) | "python" (dev fallback, SUMMIT_STEMS_BACKEND=python)
+        public var runtime: String?
         public var model: String
         public var device: String
         public var mlx: String
@@ -87,6 +89,8 @@ public struct StemsStatus: Decodable, Equatable, Sendable {
         public var load_ms: Double?
     }
     public var worker: Worker
+    /// Live mode: batch jobs wait (on-demand jobs still run).
+    public var paused: Bool?
     public var running: Running?
     public var queue: [String]
     public var recent: [Finished]
@@ -126,6 +130,9 @@ public enum Stems {
     }
 
     public static func remove(_ path: String) { _ = pe_stems_remove(path) }
+
+    /// Live mode: pause background (batch) separation; on-demand jobs still run. Resume with false.
+    public static func setPaused(_ paused: Bool) { _ = pe_stems_set_paused(paused) }
 }
 
 extension Engine {

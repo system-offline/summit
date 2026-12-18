@@ -394,7 +394,7 @@ int32_t pe_set_output_route(const PEEngine *h, const char *device, const int32_t
 int32_t pe_instant_double(const PEEngine *h, int32_t deck, int32_t from);
 
 /* ---- Stems (perform/STEMS.md; perform/ffi/src/stems.rs) ----------------------------------------
- * Separation (HTDemucs on MLX in a Python worker), cache under ~/summit/data/cache/stems, stems on
+ * Separation (HTDemucs on MLX, in process: perform/stems/native), cache under ~/summit/data/cache/stems, stems on
  * decks. Mute/solo/level are engine commands through pe_command_json:
  * {"type":"stem","deck":0,"stem":0..3,"action":"toggle|on|off|solo|reset","level":0..1 (optional)}
  * with stems 0 vocals, 1 drums, 2 bass, 3 inst. Strings are freed with pe_string_free. */
@@ -404,6 +404,9 @@ int32_t pe_stems_prepare(const char *path, bool front);  /* queue (front = on de
 int32_t pe_stems_prepare_batch(const char *paths_json);  /* JSON array of paths; returns how many were queued */
 int32_t pe_stems_cancel(const char *path);               /* NULL = everything, incl. the running job */
 int32_t pe_stems_remove(const char *path);               /* delete a track's cached stems */
+/* Live mode: paused = batch (background) jobs stay queued; on-demand jobs (prepare front, auto-prepare on
+ * load) still run; a running job finishes. Shows as "paused" in pe_stems_status_json. */
+int32_t pe_stems_set_paused(bool paused);
 /* After pe_load (same path, its gen): attach the stems when load and stems are both ready;
  * auto_prepare separates them first (front of the queue) when not cached. */
 int32_t pe_stems_deck_loaded(const PEEngine *h, int32_t deck, const char *path, uint64_t gen, bool auto_prepare);
