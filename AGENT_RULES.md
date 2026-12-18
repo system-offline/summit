@@ -35,3 +35,9 @@ Read with `CLAUDE.md` (iTunes/music files read-only; rekordbox only via `summit.
 - To pick up others' work, the coordinator tells you when main has moved. Then run `git merge main` in your worktree and resolve any conflicts in your own files.
 - Build in your worktree: `mac/scripts/build-engine.sh`, then `swift build` in `mac/`, and cargo in `perform/` (its `target/` is a clone-copied cache).
 - Absolute data paths are unchanged (`~/summit/data`, `~/summit/models`, scratch dirs). Every data safety rule still applies.
+
+## Resources (user request, 2026-12-18: be resource conscious; the Mac has 24 GB RAM)
+- Run EVERY cargo build/test, swift build/test, bundle.sh and build-engine.sh through `~/summit-wt/.bin/heavy <command>`. It allows 3 heavy jobs machine-wide and sets CARGO_BUILD_JOBS=4.
+- Build only the crates you need: `cargo test -p <crate>`, not `--workspace`, except a final check before you report.
+- Python and numeric work: at most 4 worker processes; no background jobs left running; kill what you start.
+- Don't create new big target or cache directories inside ~/summit. Use your worktree's `perform/target`. Delete scratch audio and renders you no longer need.

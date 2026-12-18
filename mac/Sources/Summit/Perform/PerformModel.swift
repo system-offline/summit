@@ -55,6 +55,10 @@ struct PerformDeckUI: Equatable {
     var slipPosition: Double?
     var quantize = false
     var memoryCues: [Double] = []
+    /// [sync] Plays/syncs to its dynamic grid; the track has one; the beat here is low-confidence.
+    var gridDynamic = false
+    var hasDynamicGrid = false
+    var gridUnsure = false
 
     var loaded: Bool { status == .ready }
 }
@@ -155,6 +159,8 @@ final class PerformModel {
 
     // Per frame (not observed).
     @ObservationIgnored private(set) var engine: Engine?
+    /// [sync] For waveform beat lines (read-only use from the wave views).
+    var engineForGrid: Engine? { engine }
     @ObservationIgnored private(set) var frame: EngineFrame?
     @ObservationIgnored private(set) var time: Double = 0
     @ObservationIgnored private(set) var playhead = Array(repeating: 0.0, count: PerformModel.maxDecks)
@@ -387,6 +393,9 @@ final class PerformModel {
             n.loadGen = x.loadGen
             n.playing = x.isPlaying
             n.synced = x.synced
+            n.gridDynamic = x.gridDynamic       // [sync]
+            n.hasDynamicGrid = x.hasDynamicGrid
+            n.gridUnsure = x.gridUnsure
             n.pfl = x.pfl
             n.keylock = x.keylock
             n.duration = x.duration
@@ -559,6 +568,7 @@ final class PerformModel {
                 self.trackIDs[d] = id
                 self.savedCues[d] = nil
                 let ready = try await engine.load(deck: d, path: info.path, bpm: info.bpm)
+                Self.sendGrids(engine, d, gen: ready.loadGen, info.grids)   // [sync] static + dynamic grids
                 RecModel.shared.label(path: info.path, trackID: id) // [rec] names the file in the recording's tracklist
                 guard self.loadTokens[d] == token else { return }
                 self.sendTrackInfo(d, id: id, key: info.key)   // [xdjaz] titles, artwork and key for the AZ screens / key sync
@@ -709,6 +719,22 @@ final class PerformModel {
     func sync(_ d: Int) { send(.sync(deck: d)) }
     func setPFL(_ d: Int, _ on: Bool) { send(.pfl(deck: d, on: on)) }
     func setKeylock(_ d: Int, _ on: Bool) { send(.keylock(deck: d, on: on)) }
+
+    // [sync] Static / Dynamic grid per deck: the engine switches now, the track remembers it.
+    func setSyncGrid(_ d: Int, dynamic: Bool) {
+        guard let engine else { refuse(d, PerfS.audioOffHint); return }
+        do { try engine.send(json: #"{"type":"sync_grid","deck":\#(d),"mode":"\#(dynamic ? "dynamic" : "static")"}"#) }
+        catch { toasts?.error(PerfS.commandRefused); return }
+        guard let api, let id = trackIDs[d] else { return }
+        Task { try? await api.setPerformSyncGrid(id, dynamic ? "dynamic" : "static") }
+    }
+
+    /// [sync] Hand the library's grids to the engine for this load (no-op without any).
+    static func sendGrids(_ engine: Engine, _ d: Int, gen: UInt64, _ grids: JSONValue?) {
+        guard let grids, grids != .null, let data = try? JSONEncoder().encode(grids),
+              let json = String(data: data, encoding: .utf8) else { return }
+        try? engine.setGrids(deck: d, gen: gen, json: json)
+    }
     func setPitchRange(_ d: Int, _ p: Double) { send(.pitchRange(deck: d, percent: p)) }
 
     func loop(_ d: Int, beats: Double) {

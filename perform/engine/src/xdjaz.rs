@@ -48,7 +48,7 @@ struct Session {
     az: XdjAz,
     _midi_in: Option<midir::MidiInputConnection<()>>,
     /// What each deck shows: (load gen, info pointer) it was built from.
-    shown: [Option<(u64, usize)>; NDECK],
+    shown: [Option<(u64, usize, usize)>; NDECK],
     was_live: bool,
 }
 
@@ -216,13 +216,26 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
 
         if live {
             // Screens: (re)load decks whose track or info changed.
+            let grid_snap = inner.snapshot();
             for d in 0..NDECK {
                 let (gen, status, track, info) = inner.deck_display(d);
-                let key = (gen, info.as_ref().map(|i| Arc::as_ptr(i) as usize).unwrap_or(0));
+                // [sync] The screen's beat grid is the deck's selected grid: reload on a new
+                // grid set or a Static/Dynamic switch.
+                let grids = inner.deck_grids(d);
+                let mode = grid_snap.decks[d].grid_mode;
+                let key = (
+                    gen,
+                    info.as_ref().map(|i| Arc::as_ptr(i) as usize).unwrap_or(0),
+                    grids.as_ref().map(|g| Arc::as_ptr(g) as usize).unwrap_or(0) ^ mode as usize,
+                );
                 let want = if status == "ready" { Some(key) } else { None };
                 if s.shown[d] != want {
                     let ok = match (&track, want) {
-                        (Some(t), Some(_)) => s.az.load(d as u8 + 1, &az_track(t, info.as_deref())).is_ok(),
+                        (Some(t), Some(_)) => {
+                            let m = if mode == 1 { crate::grid::GridMode::Dynamic } else { crate::grid::GridMode::Static };
+                            let g = grids.as_ref().and_then(|g| g.get(m)).or(t.grid.as_ref());
+                            s.az.load(d as u8 + 1, &az_track_grid(t, info.as_deref(), g)).is_ok()
+                        }
                         _ => !s.az.is_loaded(d as u8 + 1) || s.az.unload(d as u8 + 1).is_ok(),
                     };
                     if ok {
@@ -253,7 +266,9 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                     let pos = if ds.running { (ds.position + ds.speed * age).clamp(0.0, ds.duration) } else { ds.position };
                     s.az.set_position(d as u8 + 1, (pos * 1000.0).round() as i64);
                     if ds.bpm > 0.0 {
-                        s.az.set_bpm(d as u8 + 1, (ds.bpm * ds.rate) as f32);
+                        // [sync] The tempo playing now (dynamic grids: the local tempo).
+                        let b = if ds.local_bpm > 0.0 { ds.local_bpm } else { ds.bpm };
+                        s.az.set_bpm(d as u8 + 1, (b * ds.rate) as f32);
                     }
                     s.az.set_key(d as u8 + 1, shifted_key(ds.key, ds.key_shift));
                 }
@@ -363,7 +378,22 @@ fn band_colour(l: u8, m: u8, h: u8) -> (f32, f32, f32) {
 }
 
 /// Engine track + app info → what the AZ draws.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn az_track(t: &Track, info: Option<&TrackInfo>) -> AzTrack {
+    az_track_grid(t, info, t.grid.as_ref())
+}
+
+/// [sync] The unit's beat grid (beat number in bar, ms) from the deck's selected grid: its
+/// beat and bar counters and grid lines follow a dynamic grid's beats exactly.
+pub(crate) fn grid_beats(g: &crate::grid::Grid, total_ms: u32) -> Vec<(u8, u32)> {
+    g.beats_between(0.0, total_ms as f64 / 1000.0)
+        .into_iter()
+        .take(0xffff)
+        .map(|(t, in_bar, _)| (in_bar.clamp(1, 4), (t * 1000.0).max(0.0) as u32))
+        .collect()
+}
+
+pub(crate) fn az_track_grid(t: &Track, info: Option<&TrackInfo>, g: Option<&crate::grid::Grid>) -> AzTrack {
     let total_ms = (t.duration() * 1000.0).round() as u32;
     let wf = &t.waveform; // 150 bins/s × (low, mid, high)
     let bins = wf.len() / 3;
@@ -402,8 +432,12 @@ pub(crate) fn az_track(t: &Track, info: Option<&TrackInfo>) -> AzTrack {
             }
         })
         .collect();
-    let bpm = t.bpm.unwrap_or(0.0) as f32;
-    let grid = if bpm > 0.0 { protocol::even_grid(bpm, (t.beat_offset * 1000.0) as f32, total_ms) } else { Vec::new() };
+    let bpm = g.map(|g| g.bpm).or(t.bpm).unwrap_or(0.0) as f32;
+    let grid = match g {
+        Some(g) => grid_beats(g, total_ms),
+        None if bpm > 0.0 => protocol::even_grid(bpm, (t.beat_offset * 1000.0) as f32, total_ms),
+        None => Vec::new(),
+    };
     let (title, artist, album, key, art) = match info {
         Some(i) => (i.title.clone(), i.artist.clone(), i.album.clone(), i.key, i.artwork_jpeg.clone()),
         None => (String::new(), String::new(), String::new(), -1, Vec::new()),
@@ -440,5 +474,34 @@ mod tests {
         assert_eq!(a.grid.first(), Some(&(1, (t.beat_offset * 1000.0) as u32)));
         assert_eq!(shifted_key(21, -3.0), Some(Key { tonic: 6, minor: true }));
         assert_eq!(shifted_key(-1, 0.0), None);
+    }
+
+    #[test]
+    fn dynamic_grid_on_the_screen() {
+        // [sync] A tempo map 120 → 126 BPM at 8 s with a downbeat there: the unit's grid has
+        // every beat at its real time and the bar counter restarts on the marker.
+        use crate::grid::{GridSet, GridsSpec, GridSpec, Marker, GridMode};
+        let t = Track::from_samples(vec![0.0; 2 * 48000 * 20], 48000, Some(120.0));
+        let dynamic = GridSpec {
+            bpm: 123.0, first_beat: 0.0, beats_per_bar: 4, confidence: Some(1.0), source: None,
+            markers: vec![
+                Marker { time: 0.25, bpm: 120.0, beat_in_bar: 1, flags: 0 },
+                Marker { time: 8.0, bpm: 126.0, beat_in_bar: 1, flags: 0 },
+            ],
+        };
+        let set = GridSet::from_spec(&GridsSpec { static_: None, dynamic: Some(dynamic), mode: None }, 48000);
+        let a = az_track_grid(&t, None, set.get(GridMode::Dynamic));
+        assert_eq!(a.grid[0], (1, 250));
+        // 120 BPM: beats every 500 ms until 7.75 s, then the marker at 8.0 s is beat 1.
+        let at8 = a.grid.iter().position(|&(_, ms)| ms == 8000).expect("beat at 8 s");
+        assert_eq!(a.grid[at8].0, 1);
+        assert_eq!(a.grid[at8 - 1], (4, 7750));
+        let p = 60_000.0 / 126.0;
+        assert_eq!(a.grid[at8 + 1].1, (8000.0 + p) as u32);
+        assert!(a.grid.windows(2).all(|w| w[1].0 == w[0].0 % 4 + 1 || w[1].0 == 1));
+        // Static mode: the constant fit, beats evenly spaced.
+        let s = az_track_grid(&t, None, set.get(GridMode::Static));
+        let d: Vec<i64> = s.grid.windows(2).map(|w| w[1].1 as i64 - w[0].1 as i64).collect();
+        assert!(d.iter().all(|x| (x - d[0]).abs() <= 1));
     }
 }

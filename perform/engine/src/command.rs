@@ -120,6 +120,9 @@ pub enum Command {
     /// Latched beat sync (CDJ BEAT SYNC): match the master deck's tempo and phase now, and keep
     /// following its tempo until turned off (moving this deck's pitch also turns it off).
     SyncMode { deck: u8, on: bool },
+    /// [sync] Which grid the deck plays, loops, jumps, quantizes and syncs to: `static` (one
+    /// tempo) or `dynamic` (follows the music). A synced deck re-locks on the new grid.
+    SyncGrid { deck: u8, mode: crate::grid::GridMode },
     /// Make this deck the tempo master (CDJ MASTER). Without one, the engine picks one: the
     /// playing deck, handing over when the master stops.
     Master { deck: u8 },
@@ -179,7 +182,8 @@ impl Command {
             | SyncMode { deck, .. } | Master { deck } | KeySync { deck, .. } | Key { deck, .. }
             | KeyShift { deck, .. } | BeatJump { deck, .. } | LoopIn { deck } | LoopOut { deck }
             | Reloop { deck } | Quantize { deck, .. } | Stem { deck, .. } | Slip { deck, .. }
-            | MemoryCue { deck, .. } | CallCue { deck, .. } | CrossfaderAssign { deck, .. } => Some(deck),
+            | MemoryCue { deck, .. } | CallCue { deck, .. } | CrossfaderAssign { deck, .. }
+            | SyncGrid { deck, .. } => Some(deck),
             _ => None,
         }
     }
