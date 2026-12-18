@@ -17,6 +17,16 @@ unsafe fn call(h: *const SCCore, m: &str, p: &str) -> serde_json::Value {
     v
 }
 
+fn state(db: &std::path::Path) -> Vec<(i64, String, i64)> {
+    let side = summit_core::Db::open(db).unwrap();
+    side.read(|c| {
+        let mut st = c.prepare("SELECT track_id, status, version FROM analysis_state WHERE kind = 'beatgrid' ORDER BY track_id")?;
+        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<Vec<_>, _>>()?;
+        Ok(v)
+    })
+    .unwrap()
+}
+
 #[test]
 fn tracker_status_and_why() {
     let dir = std::env::temp_dir().join(format!("sc-ffi-beatgrid-{}", std::process::id()));
@@ -66,6 +76,25 @@ fn tracker_status_and_why() {
         assert_eq!(st["ok"]["tracker"], "dsp");
         assert_eq!(st["ok"]["model_present"], true);
         assert_eq!(st["ok"]["restart_needed"], true);
+        // A grid the basic tracker finished (version 2) and one that failed, each with a playable file.
+        let side = summit_core::Db::open(&db).unwrap();
+        side.write(|c| {
+            c.execute("INSERT INTO tracks (id, uid, added_at, updated_at) VALUES (8, 'def', 1, 1)", ())?;
+            for id in [7, 8] {
+                c.execute(
+                    "INSERT INTO files (id, path, path_key, size, mtime_ns, status, first_seen_at, last_seen_at) VALUES (?1, ?2, ?2, 1, 1, 'ok', 1, 1)",
+                    (id, format!("/nowhere/{id}.wav")),
+                )?;
+                c.execute("UPDATE tracks SET file_id = ?1 WHERE id = ?1", [id])?;
+            }
+            c.execute("INSERT INTO analysis_state (track_id, kind, version, status) VALUES (7, 'beatgrid', 2, 'done'), (8, 'beatgrid', 0, 'failed')", ())?;
+            Ok(())
+        })
+        .unwrap();
+        drop(side);
+        // The basic tracker is registered: queue_missing leaves finished grids alone.
+        call(h, "analysis.queue_missing", "{}");
+        assert_eq!(state(&db), vec![(7, "done".to_string(), 2), (8, "failed".to_string(), 0)]);
         sc_close(h);
 
         // Opened with the model in place: the Summit Beat Tracker.
@@ -73,6 +102,12 @@ fn tracker_status_and_why() {
         let st = call(h, "beatgrid.tracker", "{}");
         assert_eq!(st["ok"]["tracker"], "sbt");
         assert_eq!(st["ok"]["restart_needed"], false);
+        // ... and queue_missing now also queues the basic tracker's finished grids: not for another kind's call,
+        // and never a failed one.
+        call(h, "analysis.queue_missing", r#"{"kinds": ["loudness"]}"#);
+        assert_eq!(state(&db)[0], (7, "done".to_string(), 2));
+        call(h, "analysis.queue_missing", "{}");
+        assert_eq!(state(&db), vec![(7, "queued".to_string(), 2), (8, "failed".to_string(), 0)]);
         sc_close(h);
     }
     let _ = std::fs::remove_dir_all(dir);

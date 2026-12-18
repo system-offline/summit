@@ -71,6 +71,39 @@ fn beatgrid_why(core: &Core, params: &str) -> Result<serde_json::Value, String> 
         })
         .map_err(|e| e.to_string())
 }
+
+/// Whether an `analysis.queue_missing` call covers `kind` (no `kinds` = all of them).
+#[cfg(feature = "ml")]
+fn wants_kind(params: &str, kind: &str) -> bool {
+    let p: serde_json::Value = serde_json::from_str(params).unwrap_or(serde_json::Value::Null);
+    match p.get("kinds").and_then(serde_json::Value::as_array) {
+        Some(k) => k.iter().any(|x| x.as_str() == Some(kind)),
+        None => true,
+    }
+}
+
+/// Queue (lowest priority, like `analysis.queue_missing`) every finished beat grid stored by an analyzer older
+/// than the Summit Beat Tracker's version. Failed and running jobs are left alone. Returns how many.
+/// The analysed row is replaced; a user's or imported grid stays the active one, as with any re-analysis.
+#[cfg(feature = "ml")]
+fn requeue_older_grids(core: &Core) -> Result<usize, String> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    let n = core
+        .db
+        .write(|c| {
+            Ok(c.execute(
+                "UPDATE analysis_state SET status = 'queued', priority = -1, queued_at = ?1, error = NULL
+                 WHERE kind = 'beatgrid' AND status = 'done' AND version < ?2
+                   AND track_id IN (SELECT t.id FROM tracks t JOIN files f ON f.id = t.file_id WHERE f.status = 'ok' AND t.hidden = 0)",
+                (now, summit_analysis::BEATGRID_VERSION as i64),
+            )?)
+        })
+        .map_err(|e| e.to_string())?;
+    if n > 0 {
+        core.analysis.notify();
+    }
+    Ok(n)
+}
 // --- end [beatlab]
 
 #[no_mangle]
@@ -198,6 +231,11 @@ pub unsafe extern "C" fn sc_call(
         }
         if method == "analysis.queue_missing" {
             let _ = summit_ml::queue_missing(&core.db);
+        }
+        // [beatlab] ... and, when the Summit Beat Tracker is registered, the grids an older analyzer made (the
+        // basic tracker's): `analysis.queue_missing` alone only queues tracks with no result at all.
+        if method == "analysis.queue_missing" && (*h).beat_tracker == "sbt" && wants_kind(params, "beatgrid") {
+            let _ = requeue_older_grids(core);
         }
     }
     // --- end Native ML agent
