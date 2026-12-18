@@ -164,7 +164,8 @@ final class PerformShiftStore {
         guard let ref = table.ref, let rd = ref.deck else { return [] }
         return (0..<model.deckCount).compactMap { d in
             guard d != rd, let id = model.trackIDs[d], let h = table.hits[id], model.decks[d].loaded,
-                  !(model.decks[d].synced && !model.decks[d].keylock), !dismissedOffers.contains("\(d):\(id)") else { return nil }
+                  !(Self.target(d, rd, model).map { abs($0.rate - model.decks[d].rate) < 0.0005 } == true && !model.decks[d].keylock),
+                  !dismissedOffers.contains("\(d):\(id)") else { return nil }
             return (d, h)
         }
     }
@@ -186,16 +187,36 @@ final class PerformShiftStore {
         for _ in 0..<200 where table.ref?.deck != 0 || ranked.isEmpty { try? await Task.sleep(for: .milliseconds(25)) }
         if let best = ranked.first(where: { lib.track(id: $0).map { ok.contains($0.ext.lowercased()) } == true }) {
             model.load(best, deck: 1, announce: false)
+            // SUMMIT_SHIFT_DEMO=apply: also press "Match tempo, keylock off".
+            if ProcessInfo.processInfo.environment["SUMMIT_SHIFT_DEMO"] == "apply" {
+                for _ in 0..<200 where !(model.decks[1].loaded && model.trackIDs[1] == best) { try? await Task.sleep(for: .milliseconds(25)) }
+                apply(1, model, toasts: nil)
+            }
         }
     }
 
     /// "Match tempo, keylock off": keylock off, then sync (the engine picks ½ / 2× the same way). Undo restores both.
+    /// The rate that puts deck `d` on the reference deck `rd`'s heard tempo (½ / 1 / 2× whichever is closest, as the
+    /// match was scored), and the narrowest pitch range (8 / 16 / 50 %) that reaches it.
+    static func target(_ d: Int, _ rd: Int, _ model: PerformModel) -> (rate: Double, range: Double)? {
+        guard let mine = model.decks[d].bpm, mine > 0, let theirs = model.decks[rd].bpm, theirs > 0 else { return nil }
+        let heard = theirs * (model.decks[rd].rate > 0 ? model.decks[rd].rate : 1)
+        let rate = [1.0, 2.0, 0.5].map { heard / (mine * $0) }.min { abs(log($0)) < abs(log($1)) } ?? 1
+        let range = [model.decks[d].pitchRange, 8, 16, 50].first { abs(rate - 1) * 100 <= $0 * 0.999 } ?? 50
+        return (rate, range)
+    }
+
+    /// "Match tempo, keylock off": a one-shot tempo set against the reference deck itself (not the tempo master, so
+    /// it's right with four decks too), keylock off. Undo restores the pitch, its range and keylock.
     func apply(_ d: Int, _ model: PerformModel, toasts: ToastCenter?) {
-        let before = (pitch: model.decks[d].pitch, keylock: model.decks[d].keylock)
+        guard let rd = table.ref?.deck, let t = Self.target(d, rd, model) else { return }
+        let before = (pitch: model.decks[d].pitch, range: model.decks[d].pitchRange, keylock: model.decks[d].keylock)
         model.setKeylock(d, false)
-        model.sync(d)
+        if t.range != before.range { model.setPitchRange(d, t.range) }
+        model.setPitch(d, (t.rate - 1) * 100 / t.range)
         toasts?.show(PerfShiftS.applied(d), undo: { [weak model] in
             guard let model else { return }
+            if model.decks[d].pitchRange != before.range { model.setPitchRange(d, before.range) }
             model.setPitch(d, before.pitch)
             model.setKeylock(d, before.keylock)
         })
