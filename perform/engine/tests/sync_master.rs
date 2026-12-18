@@ -46,7 +46,10 @@ fn latched_sync_follows_master_tempo_and_phase() {
     render(&mut core, secs(0.3));
     let s = snap(&mut h);
     assert!(s.decks[1].synced);
-    assert!((s.decks[1].bpm * s.decks[1].rate - 120.0).abs() < 1e-6);
+    // [sync] Tempo matches up to the phase loop's small, bounded correction (±1 % at most; here a
+    // few µs of residual error after the alignment jump).
+    assert!((s.decks[1].bpm * s.decks[1].rate - 120.0).abs() < 0.01, "{}", s.decks[1].bpm * s.decks[1].rate);
+    assert!(s.decks[1].sync_error_ms.abs() < 0.1, "sync error {} ms", s.decks[1].sync_error_ms);
     let phase = |p: f64, off: f64, bpm: f64| ((p - off) * bpm / 60.0).rem_euclid(1.0);
     let mut d = (phase(s.decks[0].position, s.decks[0].beat_offset, 120.0)
         - phase(s.decks[1].position, s.decks[1].beat_offset, 126.0))
@@ -55,16 +58,17 @@ fn latched_sync_follows_master_tempo_and_phase() {
     assert!(d < 0.01, "phase diff {d}");
     // Master tempo moves: the synced deck follows.
     h.command(Command::Pitch { deck: 0, value: 0.5 }).unwrap(); // +4 % → 124.8
-    render(&mut core, 256);
+    // [sync] The follower tracks the master's played speed (its 8 ms pitch glide included).
+    render(&mut core, secs(0.1));
     let s = snap(&mut h);
-    assert!((s.decks[1].bpm * s.decks[1].rate - 124.8).abs() < 1e-6, "{}", s.decks[1].bpm * s.decks[1].rate);
+    assert!((s.decks[1].bpm * s.decks[1].rate - 124.8).abs() < 0.05, "{}", s.decks[1].bpm * s.decks[1].rate);
     // Sync off: stays where it is, stops following.
     h.command(Command::SyncMode { deck: 1, on: false }).unwrap();
     h.command(Command::Pitch { deck: 0, value: 0.0 }).unwrap();
     render(&mut core, 256);
     let s = snap(&mut h);
     assert!(!s.decks[1].synced);
-    assert!((s.decks[1].bpm * s.decks[1].rate - 124.8).abs() < 1e-6);
+    assert!((s.decks[1].bpm * s.decks[1].rate - 124.8).abs() < 0.05);
 }
 
 #[test]

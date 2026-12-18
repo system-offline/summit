@@ -12,7 +12,10 @@ use crate::Result;
 
 /// Versioned migrations, applied in order, each in its own transaction. Never edit a released one: add a new one.
 pub const MIGRATIONS: &[(u32, &str, &str)] =
-    &[(1, "init", include_str!("../migrations/0001_init.sql"))];
+    &[
+        (1, "init", include_str!("../migrations/0001_init.sql")),
+        (2, "sync_grids", include_str!("../migrations/0002_sync_grids.sql")), // [sync]
+    ];
 
 pub fn schema_version() -> u32 {
     MIGRATIONS.last().map(|m| m.0).unwrap_or(0)
