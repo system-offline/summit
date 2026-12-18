@@ -142,7 +142,7 @@ def score(T, P):
     sr_, e_ref, hit_ref, _ = phase_stats(T.ref, est, per, "")
     r.update(so); r.update(sp); r.update(sr_)
     if len(e_ref):
-        r.update(drift_stats(T.ref, e_ref, hit_ref))
+        r.update(drift_stats(T.refv, e_ref, hit_ref))
     # tempo curve, at the estimate's own metrical level
     fac = LEVEL_FACTOR.get(level, 1.0)
     tc_t = tempo_curve(T.pulse)
@@ -164,7 +164,7 @@ def score(T, P):
             ok = hit_pu & known
             if ok.any():
                 r["db_acc"] = float((P.in_bar[j][ok] == T.bar_pos[ok]).mean())
-    series = {"t_ref": T.ref, "e_ref": e_ref, "hit_ref": hit_ref, "tempo_truth": tc_t, "tempo_est": tc_e * fac, "t_pulse": T.pulse}
+    series = {"t_ref": T.refv, "e_ref": e_ref, "hit_ref": hit_ref, "tempo_truth": tc_t, "tempo_est": tc_e * fac, "t_pulse": T.pulse}
     return r, series
 
 
@@ -188,20 +188,26 @@ def sync_flam(TX, gX, TY, gY, overlap=120.0, mode="lock"):
     """
     if len(gX) < 8 or len(gY) < 8:
         return np.array([])
-    i0 = _start_index(gX, TX.ref, 0.30, overlap)
-    j0 = _start_index(gY, TY.ref, 0.20, overlap * TY.bpm / max(TX.bpm, 1e-6) if TX.bpm else overlap)
+    rx, ry = TX.refv, TY.refv
+    if len(rx) < 8 or len(ry) < 8:
+        return np.array([])
+    i0 = _start_index(gX, rx, 0.30, overlap)
+    j0 = _start_index(gY, ry, 0.20, overlap * TY.bpm / max(TX.bpm, 1e-6) if TX.bpm else overlap)
     x0 = gX[i0]
     if mode == "lock":
-        u = np.interp(TY.ref, gY, np.arange(len(gY)), left=np.nan, right=np.nan) - j0 + i0
+        u = np.interp(ry, gY, np.arange(len(gY)), left=np.nan, right=np.nan) - j0 + i0
         xm = np.interp(u, np.arange(len(gX)), gX, left=np.nan, right=np.nan)
     else:
         pX = np.median(np.diff(gX[i0:i0 + 17]))
         pY = np.median(np.diff(gY[j0:j0 + 17]))
-        xm = x0 + (TY.ref - gY[j0]) * pX / pY
+        xm = x0 + (ry - gY[j0]) * pX / pY
     xm = xm[~np.isnan(xm)]
     if len(xm) < 4:
         return np.array([])
-    tx = TX.ref[(TX.ref >= x0 - 1e-6) & (TX.ref <= x0 + overlap) & (TX.ref >= xm[0]) & (TX.ref <= xm[-1])]
+    tx = rx[(rx >= x0 - 1e-6) & (rx <= x0 + overlap) & (rx >= xm[0]) & (rx <= xm[-1])]
     if len(tx) < 4:
         return np.array([])
-    return (xm[nearest(xm, tx)] - tx) * MS
+    f = (xm[nearest(xm, tx)] - tx) * MS
+    # only where both decks really have a kick (real tracks: trusted onsets are sparse, so an X kick with no
+    # Y kick within half a beat is a gap in the truth, not a flam)
+    return f[np.abs(f) < 0.5 * np.median(np.diff(gX)) * MS] if TX.ref_is != "onset+pulse" or TY.ref_is != "onset+pulse" else f

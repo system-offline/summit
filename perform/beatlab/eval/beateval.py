@@ -30,7 +30,8 @@ def stage_prep(truths, force=False):
     if not os.path.exists(BLPREP) or any(os.path.getmtime(p) > os.path.getmtime(BLPREP) for p in glob.glob(os.path.join(HERE, "rs", "src", "*.rs"))):
         log("[prep] building blprep")
         env = dict(os.environ, PATH=os.path.expanduser("~/.cargo/bin") + ":" + os.environ["PATH"])
-        subprocess.run(["cargo", "build", "--release", "-q"], cwd=os.path.join(HERE, "rs"), check=True, env=env)
+        heavy = os.path.expanduser("~/summit-wt/.bin/heavy")  # the machine-wide limiter for builds (AGENT_RULES › Resources)
+        subprocess.run(([heavy] if os.path.exists(heavy) else []) + ["cargo", "build", "--release", "-q"], cwd=os.path.join(HERE, "rs"), check=True, env=env)
     os.makedirs(C.CACHE, exist_ok=True)
     lst = os.path.join(C.CACHE, "list.tsv")
     missing = []
@@ -42,7 +43,7 @@ def stage_prep(truths, force=False):
                 missing.append(t.id)
     if missing:
         log(f"[prep] no audio for: {', '.join(missing)}")
-    r = subprocess.run([BLPREP, "prep", lst, C.CACHE] + (["--force"] if force else []))
+    r = subprocess.run([BLPREP, "prep", lst, C.CACHE, "--threads", "4"] + (["--force"] if force else []))
     if r.returncode:
         log("[prep] some tracks failed to decode")
     for tid in list(truths):
@@ -75,6 +76,8 @@ def rb_beats(tempos, dur):
         i0 = -int(start / p) if k == 0 else 0  # extend the first marker back to 0
         n = int(np.floor((end - start) / p - 1e-6)) + 1
         for i in range(i0, max(n, 1)):
+            if i > 0 and start + i * p > end - 0.25 * p:  # the next marker is this beat
+                break
             beats.append(start + i * p)
             inbar.append((bib - 1 + i) % bpb + 1)
     return beats, inbar
@@ -127,7 +130,7 @@ def stage_rekordbox(truths):
         off, extra = 0.0, {}
         if info["codec"] == "mp3":
             trim = mp3_lame_trim(t.audio)
-            err = np.median(beats[M.nearest(beats, t.ref)] - t.ref) * info["sample_rate"]
+            err = np.median(beats[M.nearest(beats, t.refv)] - t.refv) * info["sample_rate"]
             k = min((0, 1, 2), key=lambda k: abs(err - (trim + 1152 * k)))
             off = (trim + 1152 * k) / info["sample_rate"]
             extra = dict(mp3_trim=trim, mp3_extra_frames=k)
@@ -165,7 +168,7 @@ def stage_candidates(truths, only_algos):
             r = subprocess.run(cmd, cwd=C.LAB, capture_output=True, text=True)
             if r.returncode:
                 log(f"[{name}] FAILED {' '.join(cmd[-2:])}: {r.stderr.strip()[-300:]}")
-        with ThreadPoolExecutor(spec.get("jobs", max(1, (os.cpu_count() or 4) - 2))) as ex:
+        with ThreadPoolExecutor(min(4, spec.get("jobs", 4))) as ex:
             list(ex.map(run, jobs))
         log(f"[{name}] {len(jobs)} tracks in {time.time() - t0:.1f}s")
 
@@ -174,12 +177,13 @@ def stage_candidates(truths, only_algos):
 
 def oracle_pred(name, T):
     if name == "oracle_onset":
-        b = T.ref
+        b = T.full
     elif name == "oracle_pulse":
         b = T.pulse
     else:  # the best possible single-tempo grid (least squares on every truth beat)
         k = np.arange(len(T.pulse))
-        a, c = np.polyfit(k, T.ref, 1)
+        ok = ~np.isnan(T.ref)
+        a, c = np.polyfit(k[ok], T.ref[ok], 1)
         b = c + a * k
     return C.Pred({"beats": b.tolist(), "beat_in_bar": T.bar_pos.tolist() if (T.bar_pos > 0).all() else None})
 
@@ -375,7 +379,7 @@ def report(truths, res, sync, pairs, elapsed):
                 bad.append(f"`{tid}` ({', '.join(why)})")
         L.append(f"- **{a}**: " + ("; ".join(bad) if bad else "none") + "\n")
     L.append("\n## Tracks\n")
-    L.append(table(["id", "group", "bpm", "beats", "trusted onsets", "what"], [[t.id, t.group, f"{t.bpm:.2f}", str(len(t.pulse)), str(int((~np.isnan(t.onset)).sum())), (t.title if t.kind == "real" else "") + " " + t.note.replace("\n", " ").replace("|", "/")[:160]] for t in sorted(truths.values(), key=lambda t: (t.group, t.id))]))
+    L.append(table(["id", "group", "bpm", "beats", "trusted onsets", "what"], [[t.id, t.group, f"{t.bpm:.2f}", str(len(t.pulse)), f"{int((~np.isnan(t.onset)).sum())} ({t.ref_is})", (t.title if t.kind == "real" else "") + " " + t.note.replace("\n", " ").replace("|", "/")[:160]] for t in sorted(truths.values(), key=lambda t: (t.group, t.id))]))
     open(os.path.join(HERE, "RESULTS.md"), "w").write("".join(L))
     json.dump({"summary": summary, "tracks": {a: res[a] for a in algos}}, open(os.path.join(C.CACHE, "results.json"), "w"), default=lambda o: None)
     return summary
@@ -388,7 +392,7 @@ def main():
     ap.add_argument("--no-baselines", action="store_true")
     ap.add_argument("--no-plots", action="store_true")
     ap.add_argument("--force-prep", action="store_true")
-    ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 4) - 2))
+    ap.add_argument("--jobs", type=int, default=min(4, max(1, (os.cpu_count() or 4) - 2)), help="worker processes (AGENT_RULES Resources: at most 4)")
     a = ap.parse_args()
     t0 = time.time()
     only_algos = [x for x in a.algos.split(",") if x]

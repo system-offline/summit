@@ -20,7 +20,7 @@ Either of:
 2. **Register a command** in `eval/algos.json`; the harness runs it for every track whose output is missing or older
    than a watched file:
 
-       {"myalgo": {"cmd": ["algo/target/release/myalgo", "{audio}", "{out}"], "watch": ["algo/target/release/myalgo"], "jobs": 8}}
+       {"myalgo": {"cmd": ["algo/target/release/myalgo", "{audio}", "{out}"], "watch": ["algo/target/release/myalgo"], "jobs": 4}}
 
    `{audio}` the original file (decode with `summit_codec`), `{wav}` mono 16-bit PCM of exactly that decode
    (`cache/pcm/<id>.wav`), `{out}` the JSON to write, `{id}`. Paths are relative to `perform/beatlab/`.
