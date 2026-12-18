@@ -64,6 +64,8 @@ struct LightShowDoc: Decodable, Sendable {
     var schemes: [SchemeSpan]?
     /// [ideas] what Auto picked for this track (LightIdeas.swift)
     var ideas: LightIdeasReport?
+    /// [motif] the track's motif and each section's variation (LightIdeas.swift)
+    var motif: LightMotif?
 
     /// Show time unit → track seconds.
     func seconds(_ x: Double) -> Double {
@@ -555,6 +557,11 @@ struct LightTimeline: View {
 
     /// [ideas] "  ·  Ideas: Freeze Frame · Unfurl …" (else the first note).
     private func ideasLine(_ doc: LightShowDoc) -> String {
+        let motif = doc.motif.map { "  ·  " + $0.title } ?? ""   // [motif]
+        return motif + ideasPart(doc)
+    }
+
+    private func ideasPart(_ doc: LightShowDoc) -> String {
         if let r = doc.ideas, !r.picked.isEmpty {
             return "  ·  " + L("light.tl.ideas", en: "Ideas: {l}", ja: "アイデア：{l}",
                                ["l": r.picked.map { L("li.name", en: $0.name, ja: $0.name_ja) }.joined(separator: " · ")])
@@ -572,7 +579,12 @@ struct LightTimeline: View {
                     .font(Typo.body(11.5, .medium)).foregroundStyle(LightNames.sectionColor(sec.kind)).fixedSize()
                 // [schemes] the section's scheme as chips + name (its why in the tooltip)
                 if let sp = doc.schemes?.first(where: { $0.start <= sec.start + 1e-6 && sec.start < $0.end }) { LSchemeTag(span: sp) }
-                Text(sec.why.map(LSchemeTag.stripped) ?? "—").font(Typo.small).foregroundStyle(Tokens.text).lineLimit(compact ? 1 : 2)
+                // [motif] which variation of the track's motif this section plays
+                if let m = doc.motif, let i = picked, let v = m.variation(i) {
+                    Text(v).font(Typo.small.weight(.medium)).foregroundStyle(Tokens.tube).lineLimit(1).fixedSize()
+                        .help(m.title + "\n" + m.explanation)
+                }
+                Text(sec.why.map { LightMotif.stripped(LSchemeTag.stripped($0), doc.motif, picked) } ?? "—").font(Typo.small).foregroundStyle(Tokens.text).lineLimit(compact ? 1 : 2)
                     .help(sec.why ?? "")
                 // [blocks] the blocks shaping this section (each name's tooltip = its reason)
                 ForEach(Array(LightBlockLane.within(doc.blocks ?? [], sec.start, sec.end).enumerated()), id: \.offset) { _, b in
@@ -590,7 +602,7 @@ struct LightTimeline: View {
                 Text(L("light.tl.whyHint", en: "Click a section to see why it looks the way it does.", ja: "セクションをクリックすると、そのルックの理由が表示されます。")
                      + ideasLine(doc))
                     .font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(compact ? 1 : 2)
-                    .help((doc.ideas?.picked ?? []).map { L("li.why", en: $0.why, ja: $0.why_ja) }.joined(separator: "\n"))
+                    .help(([doc.motif?.explanation].compactMap { $0 } + (doc.ideas?.picked ?? []).map { L("li.why", en: $0.why, ja: $0.why_ja) }).joined(separator: "\n"))
             }
             Spacer(minLength: 0)
         }

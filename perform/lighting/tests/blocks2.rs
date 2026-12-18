@@ -144,7 +144,15 @@ fn leitmotif_returns_get_the_first_look() {
     let (_, s) = club_with(|p| {
         p.blocks2.leitmotif.on = true;
         p.blocks2.leitmotif.variation = 0.0;
+        p.cohesion = 0.0; // the copy is the classic path; with the motif the grammar recalls (below)
     });
+    // [motif] with the motif on, the return keeps the motif's escalation (nothing copied over it)
+    let (_, m) = club_with(|p| {
+        p.blocks2.leitmotif.on = true;
+        p.blocks2.leitmotif.variation = 0.0;
+    });
+    let md2 = sec(&m, SectionKind::Drop, 1);
+    assert!(md2.why.contains("motif again — Motif escalated"), "{}", md2.why);
     let (d1, d2) = (sec(&s, SectionKind::Drop, 0), sec(&s, SectionKind::Drop, 1));
     assert!(d2.why.contains("returns as motif"), "{}", d2.why);
     assert!(s.marks.iter().any(|m| m.start == d2.start && m.occurrence == Some(2)), "{:?}", s.marks);

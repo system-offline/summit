@@ -54,11 +54,14 @@ pub struct IdeaParams {
     /// 3–4 hue families per set). Read in manual mode too.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recent_schemes: Vec<String>,
+    /// [motif] Motifs ("pulse/centre_out") of the tracks before this one (the set varies them).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent_motifs: Vec<String>,
 }
 
 impl Default for IdeaParams {
     fn default() -> Self {
-        IdeaParams { mode: "manual".into(), boldness: 0.5, without: vec![], with: vec![], recent: vec![], recent_schemes: vec![] }
+        IdeaParams { mode: "manual".into(), boldness: 0.5, without: vec![], with: vec![], recent: vec![], recent_schemes: vec![], recent_motifs: vec![] }
     }
 }
 
@@ -708,6 +711,14 @@ pub fn choose(a: &Analysis, p: &GenParams) -> Option<IdeaPlan> {
             notes.push(format!("{}: {} {} ({why})", c.idea.name, if rel == Rel::Conflict { "conflicts with" } else { "says the same as" }, other.name));
             rest.push(Cand { score: f32::MIN, ..c }); // stays out of the picks, but "+" knows it fits
             continue;
+        }
+        // [motif] one motif per track: a second movement language only once (its one moment)
+        if crate::motif::active(p) && crate::motif::MOTION_IDEAS.contains(&c.idea.id) {
+            if let Some(q) = picks.iter().find(|q| crate::motif::MOTION_IDEAS.contains(&q.idea.id)) {
+                notes.push(format!("{}: a second movement language next to {} (the motif keeps one contrasting moment)", c.idea.name, q.idea.name));
+                rest.push(Cand { score: f32::MIN, ..c });
+                continue;
+            }
         }
         if c.idea.signature {
             sigs += 1;

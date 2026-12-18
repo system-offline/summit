@@ -14,6 +14,7 @@ fn main() {
     // and signature ideas as set memory, like the app's batch generation
     let mut set_schemes: Vec<Vec<String>> = vec![];
     let mut set_ideas: Vec<Vec<String>> = vec![];
+    let mut set_motifs: Vec<String> = vec![]; // [motif]
     let mut files: Vec<_> = std::fs::read_dir(&src).unwrap().flatten().map(|e| e.path()).collect();
     files.sort();
     for p in files {
@@ -24,7 +25,9 @@ fn main() {
         let mut params = GenParams::parse(&style).0;
         params.ideas.recent_schemes = set_schemes.iter().rev().take(3).flatten().cloned().collect();
         params.ideas.recent = set_ideas.iter().rev().take(3).flatten().cloned().collect();
+        params.ideas.recent_motifs = set_motifs.iter().rev().take(3).cloned().collect();
         let show = perform_lighting::generate::generate_with(&an, &params);
+        set_motifs.push(show.motif.as_ref().map(|m| m.id.clone()).unwrap_or_default());
         gen_ms.push(t.elapsed().as_secs_f64() * 1e3);
         set_schemes.push(show.schemes.iter().map(|s| s.scheme.clone()).collect());
         set_ideas.push(show.ideas.as_ref().map(|r| r.picked.iter().filter(|x| x.signature).map(|x| x.id.clone()).collect()).unwrap_or_default());
@@ -48,7 +51,11 @@ fn main() {
             rows.push(serde_json::json!([tm.round(), i, c]));
             tm += step;
         }
-        colour.push(discipline(&guid, &cs, &params, &show, an.bpm, an.duration_ms)); // [schemes]
+        let mut d = discipline(&guid, &cs, &params, &show, an.bpm, an.duration_ms); // [schemes]
+        if let (Some(o), serde_json::Value::Object(c)) = (d.as_object_mut(), cohesion(&an, &cs, &params, &show)) {
+            o.extend(c); // [motif]
+        }
+        colour.push(d);
         std::fs::write(out.join(format!("{guid}.rigp.json")), serde_json::to_string(&rows).unwrap()).unwrap();
         std::fs::write(out.join(format!("{guid}.show.json")), show.to_json()).unwrap();
     }
@@ -66,6 +73,10 @@ fn main() {
     eprintln!(
         "vs the reference board: dark fixtures {:.2} (at moderate energy {:.2}; target ≈ 0.50), white share of light {:.2} (≈ 0.10), moments with ≤ 1 hue {:.2} (0.54), opposite hues together {:.2} (≤ 0.10), warm share over the set {:.2} (0.30–0.50)",
         med("dark_fixtures"), med("dark_fixtures_moderate"), med("white_light"), med("one_hue_moments"), med("opposite_moments"), { let v: Vec<f64> = colour.iter().filter_map(|c| c["warm_share"].as_f64()).collect(); v.iter().sum::<f64>() / v.len().max(1) as f64 }
+    );
+    eprintln!(
+        "cohesion (median per track): movement families {:.1}, pixel patterns {:.1}, family changes/min {:.2}, repeated-section similarity {:.2}, drop-to-drop similarity {:.2}",
+        med("families"), med("pixel_patterns"), med("family_changes_min"), med("repeat_similarity"), med("drop_similarity")
     );
     eprintln!("{} shows, generate median {:.2} ms, max {:.2} ms", gen_ms.len(), gen_ms[gen_ms.len() / 2], gen_ms.last().unwrap());
 }
@@ -178,5 +189,132 @@ fn discipline(guid: &str, cs: &perform_lighting::CompiledShow, p: &GenParams, sh
         "scheme_ids": schemes.iter().collect::<Vec<_>>(),
         "scheme_changes": changes,
         "changes_on_phrase": if changes > 0 { on_phrase as f64 / changes as f64 } else { 1.0 },
+    })
+}
+
+/// [motif] Movement family of a cue (None = not a movement look: masks, black, accents).
+fn family(c: &perform_lighting::Cue) -> Option<String> {
+    use perform_lighting::Effect as E;
+    if c.intensity <= 0.02 || c.end - c.start < 2.0 {
+        return None;
+    }
+    Some(match &c.effect {
+        None => {
+            if c.color == perform_lighting::Color::BLACK {
+                return None;
+            }
+            "wash".into()
+        }
+        Some(E::Chase { .. }) => "chase".into(),
+        Some(E::Alternate { .. }) => "alternate".into(),
+        Some(E::Run { .. }) => "run".into(),
+        Some(E::Pulse { .. }) => "pulse".into(),
+        Some(E::Sparkle { .. }) => "sparkle".into(),
+        Some(E::Rainbow { .. }) => "rainbow".into(),
+        Some(E::Build(_)) => "build".into(),
+        Some(E::Wave(_)) => "sheet".into(),
+        Some(E::Hits(_)) => "hits".into(),
+        Some(E::Notes(_)) => "notes".into(),
+        Some(E::Path(_)) => "path".into(),
+        Some(E::Scroll(_)) => "scroll".into(),
+        Some(E::Drift(_)) => "wash".into(),
+        Some(E::Motif(fx)) => fx.family.id().into(),
+        Some(E::Pixel(px)) => format!("px:{}", px.pattern.name()),
+        _ => return None,
+    })
+}
+
+/// [motif] Cohesion: distinct movement families (primary group, ≥ 3 % of its lit beats), pixel
+/// patterns, family changes per minute along the primary group, and how alike repeated sections
+/// look (echoes from the analysis; drop after drop): 0.5 × family-mix overlap + 0.5 × hue-mix
+/// overlap (rig sampled every beat).
+fn cohesion(an: &perform_lighting::analysis::Analysis, cs: &perform_lighting::CompiledShow, p: &GenParams, show: &perform_lighting::Show) -> serde_json::Value {
+    use std::collections::BTreeMap;
+    let prim: Vec<&perform_lighting::Cue> = {
+        let mut v: Vec<&perform_lighting::Cue> = show.tracks.iter().filter(|t| t.group == p.primary_group).flat_map(|t| t.cues.iter()).collect();
+        v.sort_by(|a, b| a.start.total_cmp(&b.start));
+        v
+    };
+    let mut fam_beats: BTreeMap<String, f64> = BTreeMap::new();
+    let mut seq: Vec<String> = vec![];
+    for c in &prim {
+        if let Some(f) = family(c) {
+            *fam_beats.entry(f.clone()).or_default() += c.end - c.start;
+            if seq.last() != Some(&f) {
+                seq.push(f);
+            }
+        }
+    }
+    let tot: f64 = fam_beats.values().sum();
+    let families = fam_beats.values().filter(|&&b| tot > 0.0 && b / tot >= 0.03).count();
+    let pixels: std::collections::BTreeSet<String> = show.tracks.iter().flat_map(|t| t.cues.iter()).filter_map(|c| family(c).filter(|f| f.starts_with("px:"))).collect();
+    let minutes = an.duration_ms / 60000.0;
+    // per-section look signature
+    let mpb = 60000.0 / an.bpm.max(1.0);
+    let sig = |si: usize| -> (BTreeMap<String, f64>, [f64; 13]) {
+        let s = &show.sections[si];
+        let mut f: BTreeMap<String, f64> = BTreeMap::new();
+        for c in &prim {
+            let ov = c.end.min(s.end) - c.start.max(s.start);
+            if ov > 0.0 {
+                if let Some(x) = family(c) {
+                    *f.entry(x).or_default() += ov;
+                }
+            }
+        }
+        let t: f64 = f.values().sum();
+        f.values_mut().for_each(|v| *v /= t.max(1e-9));
+        let mut h = [0.0f64; 13];
+        let mut b = s.start.max(0.0);
+        while b < s.end {
+            let t = show.meta.beat_offset_ms + b * mpb;
+            for l in sample_rig(cs, p, 10, 5, t) {
+                if l.intensity > 0.05 {
+                    if let Some(k) = perform_lighting::schemes::hue_family(&l.color) {
+                        h[k as usize] += l.intensity as f64;
+                    }
+                }
+            }
+            b += 1.0;
+        }
+        let ht: f64 = h.iter().sum();
+        h.iter_mut().for_each(|v| *v /= ht.max(1e-9));
+        (f, h)
+    };
+    let simil = |i: usize, j: usize| -> f64 {
+        let (fa, ha) = sig(i);
+        let (fb, hb) = sig(j);
+        let keys: std::collections::BTreeSet<&String> = fa.keys().chain(fb.keys()).collect();
+        let lf: f64 = keys.iter().map(|k| (fa.get(*k).unwrap_or(&0.0) - fb.get(*k).unwrap_or(&0.0)).abs()).sum();
+        let lh: f64 = (0..13).map(|k| (ha[k] - hb[k]).abs()).sum();
+        0.5 * (1.0 - lf / 2.0) + 0.5 * (1.0 - lh / 2.0)
+    };
+    let ns = show.sections.len().min(an.sections.len());
+    let mut rep = vec![];
+    for i in 0..ns {
+        if let Some(j) = perform_lighting::motif::echo(an, i) {
+            rep.push(simil(i, j));
+        }
+    }
+    let drops: Vec<usize> = (0..ns).filter(|&i| matches!(show.sections[i].kind, perform_lighting::SectionKind::Drop | perform_lighting::SectionKind::Chorus)).collect();
+    let dsim: Vec<f64> = drops.windows(2).map(|w| simil(w[0], w[1])).collect();
+    let mean = |v: &[f64]| if v.is_empty() { f64::NAN } else { v.iter().sum::<f64>() / v.len() as f64 };
+    let secs: Vec<serde_json::Value> = (0..ns)
+        .map(|i| {
+            let (f, _) = sig(i);
+            serde_json::json!({"label": show.sections[i].label, "families": f.keys().collect::<Vec<_>>(),
+                "variation": show.motif.as_ref().and_then(|m| m.sections.get(i)).map(|v| v.label.clone())})
+        })
+        .collect();
+    serde_json::json!({
+        "families": families,
+        "family_list": fam_beats.keys().collect::<Vec<_>>(),
+        "pixel_patterns": pixels.len(),
+        "family_changes_min": seq.len().saturating_sub(1) as f64 / minutes.max(0.1),
+        "repeat_similarity": mean(&rep),
+        "drop_similarity": mean(&dsim),
+        "motif": show.motif.as_ref().map(|m| m.name.clone()),
+        "contrast": show.motif.as_ref().and_then(|m| m.contrast.clone()),
+        "sections": secs,
     })
 }
