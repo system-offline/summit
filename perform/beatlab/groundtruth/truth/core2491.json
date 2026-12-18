@@ -15,7 +15,7 @@
  "beats": [
   {
    "i": 0,
-   "bar_pos": 0,
+   "bar_pos": 1,
    "pulse": 0.035803,
    "pulse_scale": 8,
    "onset": 0.054789,
@@ -36,7 +36,7 @@
   },
   {
    "i": 1,
-   "bar_pos": 0,
+   "bar_pos": 2,
    "pulse": 0.614607,
    "pulse_scale": 2,
    "onset": null,
@@ -183,7 +183,7 @@
   },
   {
    "i": 8,
-   "bar_pos": 0,
+   "bar_pos": 1,
    "pulse": 4.741096,
    "pulse_scale": 2,
    "onset": null,
@@ -204,7 +204,7 @@
   },
   {
    "i": 9,
-   "bar_pos": 0,
+   "bar_pos": 2,
    "pulse": 5.299744,
    "pulse_scale": 2,
    "onset": 5.303677,
@@ -343,7 +343,7 @@
   },
   {
    "i": 16,
-   "bar_pos": 0,
+   "bar_pos": 1,
    "pulse": 9.450314,
    "pulse_scale": 2,
    "onset": 9.425977,
@@ -407,7 +407,7 @@
   },
   {
    "i": 19,
-   "bar_pos": 0,
+   "bar_pos": 4,
    "pulse": 11.116721,
    "pulse_scale": 8,
    "onset": 11.215679,
@@ -692,7 +692,7 @@
   },
   {
    "i": 33,
-   "bar_pos": 1,
+   "bar_pos": 0,
    "pulse": 18.991676,
    "pulse_scale": 8,
    "onset": null,
@@ -713,7 +713,7 @@
   },
   {
    "i": 34,
-   "bar_pos": 2,
+   "bar_pos": 0,
    "pulse": 19.554196,
    "pulse_scale": 8,
    "onset": 19.554824,
@@ -800,7 +800,7 @@
   },
   {
    "i": 38,
-   "bar_pos": 0,
+   "bar_pos": 2,
    "pulse": 21.804256,
    "pulse_scale": 8,
    "onset": 21.80364,
@@ -819,7 +819,7 @@
   },
   {
    "i": 39,
-   "bar_pos": 0,
+   "bar_pos": 3,
    "pulse": 22.366852,
    "pulse_scale": 8,
    "onset": null,
@@ -1168,7 +1168,7 @@
   },
   {
    "i": 55,
-   "bar_pos": 0,
+   "bar_pos": 3,
    "pulse": 31.778609,
    "pulse_scale": 2,
    "onset": 31.787661,
@@ -1190,7 +1190,7 @@
   },
   {
    "i": 56,
-   "bar_pos": 0,
+   "bar_pos": 4,
    "pulse": 32.360422,
    "pulse_scale": 2,
    "onset": 32.391378,
@@ -1212,7 +1212,7 @@
   },
   {
    "i": 57,
-   "bar_pos": 0,
+   "bar_pos": 1,
    "pulse": 32.942026,
    "pulse_scale": 2,
    "onset": 32.971722,
@@ -8665,7 +8665,7 @@
   "seed": "dp",
   "bpm_prior": 101.99,
   "rekordbox_bpm": 101.99,
-  "agree_seed_vs_rekordbox": 0.029,
+  "agree_seed_vs_rekordbox": 0.051,
   "agree_seed_vs_summit_dynamic": 0.622,
   "summit_auto_bpm": 102.0,
   "summit_auto_markers": 1,
@@ -8673,21 +8673,14 @@
   "dp_local_bpm_p05_p95": [
    101.52,
    106.61
-  ]
+  ],
+  "trusted_onset_minus_rekordbox_ms": {
+   "median": -265.67,
+   "p10": -272.0,
+   "p90": -253.8
+  }
  },
  "candidate_disagreements": [
-  {
-   "vs": "rekordbox",
-   "t0": 9.43,
-   "t1": 18.43,
-   "beats": 17
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 21.8,
-   "t1": 241.58,
-   "beats": 375
-  },
   {
    "vs": "summit_dynamic",
    "t0": 8.89,
@@ -8718,5 +8711,7 @@
    "t1": 204.53,
    "beats": 66
   }
- ]
+ ],
+ "rekordbox_offset_ms": 51.179,
+ "rekordbox_offset_basis": "mp3 untrimmed: 529 + LAME delay 576 + Info frame 1152 (assumed)"
 }

@@ -12963,7 +12963,7 @@
   "seed": "dp",
   "bpm_prior": 140.75,
   "rekordbox_bpm": 140.75,
-  "agree_seed_vs_rekordbox": 0.834,
+  "agree_seed_vs_rekordbox": 0.833,
   "agree_seed_vs_summit_dynamic": 0.834,
   "summit_auto_bpm": 140.765,
   "summit_auto_markers": 1,
@@ -12971,39 +12971,14 @@
   "dp_local_bpm_p05_p95": [
    137.92,
    144.09
-  ]
+  ],
+  "trusted_onset_minus_rekordbox_ms": {
+   "median": -15.44,
+   "p10": -44.1,
+   "p90": 14.9
+  }
  },
  "candidate_disagreements": [
-  {
-   "vs": "rekordbox",
-   "t0": 0.17,
-   "t1": 7.03,
-   "beats": 17
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 9.49,
-   "t1": 14.75,
-   "beats": 13
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 21.21,
-   "t1": 26.73,
-   "beats": 14
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 30.79,
-   "t1": 36.71,
-   "beats": 15
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 254.42,
-   "t1": 262.22,
-   "beats": 20
-  },
   {
    "vs": "summit_dynamic",
    "t0": 4.07,
@@ -13034,5 +13009,7 @@
    "t1": 266.0,
    "beats": 29
   }
- ]
+ ],
+ "rekordbox_offset_ms": 0.0,
+ "rekordbox_offset_basis": "same timeline"
 }

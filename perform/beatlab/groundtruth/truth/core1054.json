@@ -6635,7 +6635,7 @@
   },
   {
    "i": 311,
-   "bar_pos": 4,
+   "bar_pos": 0,
    "pulse": 148.450165,
    "pulse_scale": 8,
    "onset": null,
@@ -6656,7 +6656,7 @@
   },
   {
    "i": 312,
-   "bar_pos": 1,
+   "bar_pos": 0,
    "pulse": 148.874446,
    "pulse_scale": 8,
    "onset": 148.925417,
@@ -6680,7 +6680,7 @@
   },
   {
    "i": 313,
-   "bar_pos": 2,
+   "bar_pos": 0,
    "pulse": 149.348776,
    "pulse_scale": 8,
    "onset": null,
@@ -6765,7 +6765,7 @@
   },
   {
    "i": 317,
-   "bar_pos": 0,
+   "bar_pos": 2,
    "pulse": 151.238924,
    "pulse_scale": 8,
    "onset": null,
@@ -6848,7 +6848,7 @@
   },
   {
    "i": 321,
-   "bar_pos": 0,
+   "bar_pos": 2,
    "pulse": 153.109603,
    "pulse_scale": 8,
    "onset": null,
@@ -6869,7 +6869,7 @@
   },
   {
    "i": 322,
-   "bar_pos": 0,
+   "bar_pos": 3,
    "pulse": 153.576144,
    "pulse_scale": 8,
    "onset": 153.586345,
@@ -6913,7 +6913,7 @@
   },
   {
    "i": 324,
-   "bar_pos": 0,
+   "bar_pos": 1,
    "pulse": 154.509509,
    "pulse_scale": 8,
    "onset": 154.533405,
@@ -6936,7 +6936,7 @@
   },
   {
    "i": 325,
-   "bar_pos": 0,
+   "bar_pos": 2,
    "pulse": 154.979266,
    "pulse_scale": 8,
    "onset": 154.98262,
@@ -6978,7 +6978,7 @@
   },
   {
    "i": 327,
-   "bar_pos": 0,
+   "bar_pos": 4,
    "pulse": 156.033133,
    "pulse_scale": 8,
    "onset": null,
@@ -6999,7 +6999,7 @@
   },
   {
    "i": 328,
-   "bar_pos": 0,
+   "bar_pos": 1,
    "pulse": 156.510421,
    "pulse_scale": 8,
    "onset": null,
@@ -7062,7 +7062,7 @@
   },
   {
    "i": 331,
-   "bar_pos": 0,
+   "bar_pos": 4,
    "pulse": 157.930251,
    "pulse_scale": 8,
    "onset": null,
@@ -7104,7 +7104,7 @@
   },
   {
    "i": 333,
-   "bar_pos": 0,
+   "bar_pos": 2,
    "pulse": 158.884743,
    "pulse_scale": 8,
    "onset": null,
@@ -7125,7 +7125,7 @@
   },
   {
    "i": 334,
-   "bar_pos": 0,
+   "bar_pos": 3,
    "pulse": 159.361894,
    "pulse_scale": 8,
    "onset": 159.305174,
@@ -7215,7 +7215,7 @@
   },
   {
    "i": 338,
-   "bar_pos": 0,
+   "bar_pos": 3,
    "pulse": 161.26973,
    "pulse_scale": 8,
    "onset": null,
@@ -7236,7 +7236,7 @@
   },
   {
    "i": 339,
-   "bar_pos": 0,
+   "bar_pos": 4,
    "pulse": 161.746492,
    "pulse_scale": 8,
    "onset": null,
@@ -7257,7 +7257,7 @@
   },
   {
    "i": 340,
-   "bar_pos": 0,
+   "bar_pos": 1,
    "pulse": 162.22323,
    "pulse_scale": 8,
    "onset": 162.129675,
@@ -10408,7 +10408,7 @@
   },
   {
    "i": 484,
-   "bar_pos": 1,
+   "bar_pos": 0,
    "pulse": 230.865566,
    "pulse_scale": 8,
    "onset": null,
@@ -10570,7 +10570,7 @@
   },
   {
    "i": 491,
-   "bar_pos": 0,
+   "bar_pos": 4,
    "pulse": 234.154324,
    "pulse_scale": 8,
    "onset": 234.042747,
@@ -10825,7 +10825,7 @@
   },
   {
    "i": 502,
-   "bar_pos": 0,
+   "bar_pos": 3,
    "pulse": 239.322428,
    "pulse_scale": 8,
    "onset": 239.258008,
@@ -11406,7 +11406,7 @@
   },
   {
    "i": 528,
-   "bar_pos": 0,
+   "bar_pos": 1,
    "pulse": 251.49953,
    "pulse_scale": 8,
    "onset": 251.654292,
@@ -12758,7 +12758,7 @@
   },
   {
    "i": 592,
-   "bar_pos": 4,
+   "bar_pos": 0,
    "pulse": 281.839392,
    "pulse_scale": 8,
    "onset": 281.74408,
@@ -13055,7 +13055,7 @@
   },
   {
    "i": 605,
-   "bar_pos": 0,
+   "bar_pos": 1,
    "pulse": 287.903417,
    "pulse_scale": 8,
    "onset": null,
@@ -13411,7 +13411,7 @@
   },
   {
    "i": 621,
-   "bar_pos": 0,
+   "bar_pos": 1,
    "pulse": 295.347335,
    "pulse_scale": 8,
    "onset": null,
@@ -15052,7 +15052,7 @@
   },
   {
    "i": 698,
-   "bar_pos": 1,
+   "bar_pos": 0,
    "pulse": 331.771787,
    "pulse_scale": 8,
    "onset": 331.770789,
@@ -15073,7 +15073,7 @@
   },
   {
    "i": 699,
-   "bar_pos": 2,
+   "bar_pos": 0,
    "pulse": 332.243405,
    "pulse_scale": 8,
    "onset": 332.243447,
@@ -15095,7 +15095,7 @@
   },
   {
    "i": 700,
-   "bar_pos": 3,
+   "bar_pos": 0,
    "pulse": 332.71585,
    "pulse_scale": 8,
    "onset": null,
@@ -15116,7 +15116,7 @@
   },
   {
    "i": 701,
-   "bar_pos": 4,
+   "bar_pos": 0,
    "pulse": 333.188281,
    "pulse_scale": 8,
    "onset": null,
@@ -15137,7 +15137,7 @@
   },
   {
    "i": 702,
-   "bar_pos": 1,
+   "bar_pos": 0,
    "pulse": 333.660743,
    "pulse_scale": 8,
    "onset": 333.660145,
@@ -15158,7 +15158,7 @@
   },
   {
    "i": 703,
-   "bar_pos": 2,
+   "bar_pos": 0,
    "pulse": 334.132944,
    "pulse_scale": 4,
    "onset": 334.133023,
@@ -15179,7 +15179,7 @@
   },
   {
    "i": 704,
-   "bar_pos": 3,
+   "bar_pos": 0,
    "pulse": 334.605448,
    "pulse_scale": 4,
    "onset": 334.606241,
@@ -15200,7 +15200,7 @@
   },
   {
    "i": 705,
-   "bar_pos": 4,
+   "bar_pos": 0,
    "pulse": 335.078004,
    "pulse_scale": 4,
    "onset": 335.077616,
@@ -15221,7 +15221,7 @@
   },
   {
    "i": 706,
-   "bar_pos": 1,
+   "bar_pos": 0,
    "pulse": 335.550599,
    "pulse_scale": 4,
    "onset": 335.550366,
@@ -15240,7 +15240,7 @@
   },
   {
    "i": 707,
-   "bar_pos": 2,
+   "bar_pos": 0,
    "pulse": 336.014418,
    "pulse_scale": 8,
    "onset": 336.02336,
@@ -15285,7 +15285,7 @@
   },
   {
    "i": 709,
-   "bar_pos": 4,
+   "bar_pos": 0,
    "pulse": 336.956122,
    "pulse_scale": 8,
    "onset": 336.968507,
@@ -15326,7 +15326,7 @@
   },
   {
    "i": 711,
-   "bar_pos": 2,
+   "bar_pos": 0,
    "pulse": 337.90391,
    "pulse_scale": 8,
    "onset": 337.912219,
@@ -15521,7 +15521,7 @@
   },
   {
    "i": 720,
-   "bar_pos": 0,
+   "bar_pos": 3,
    "pulse": 342.144995,
    "pulse_scale": 8,
    "onset": 342.12276,
@@ -15595,7 +15595,7 @@
   "seed": "dp",
   "bpm_prior": 126.02,
   "rekordbox_bpm": 126.02,
-  "agree_seed_vs_rekordbox": 0.181,
+  "agree_seed_vs_rekordbox": 0.184,
   "agree_seed_vs_summit_dynamic": 0.629,
   "summit_auto_bpm": 125.994,
   "summit_auto_markers": 1,
@@ -15603,39 +15603,14 @@
   "dp_local_bpm_p05_p95": [
    125.54,
    127.18
-  ]
+  ],
+  "trusted_onset_minus_rekordbox_ms": {
+   "median": 211.06,
+   "p10": -221.0,
+   "p90": 218.7
+  }
  },
  "candidate_disagreements": [
-  {
-   "vs": "rekordbox",
-   "t0": 0.0,
-   "t1": 137.04,
-   "beats": 289
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 142.77,
-   "t1": 148.0,
-   "beats": 12
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 163.7,
-   "t1": 230.39,
-   "beats": 141
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 256.84,
-   "t1": 281.36,
-   "beats": 53
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 295.43,
-   "t1": 331.3,
-   "beats": 77
-  },
   {
    "vs": "summit_dynamic",
    "t0": 122.84,
@@ -15654,5 +15629,7 @@
    "t1": 256.84,
    "beats": 60
   }
- ]
+ ],
+ "rekordbox_offset_ms": 47.891,
+ "rekordbox_offset_basis": "aac priming"
 }

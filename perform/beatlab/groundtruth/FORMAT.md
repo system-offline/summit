@@ -60,7 +60,8 @@ Top-level fields added by the annotator: `tempo_kind` ("machine (one straight li
 through the trusted onsets, carried through drumless spans; or "played or edited (local pulse)"), `line_fit`,
 `evidence` ("low" when fewer than 40 trusted onsets or < 10 % of beats: use such tracks for robustness scoring only,
 not for sub-ms claims), `candidates` and `candidate_disagreements` (rekordbox / current analyzer vs the seed),
-`stats` (incl. `stem_minus_mix_ms`), and per beat `pulse_scale` (half-width in beats of the local fit; 0 = straight
+`rekordbox_offset_ms` (rekordbox position − Summit position for this file: subtract it from rekordbox times
+before comparing; `tools/rb_offset.py`), `stats` (incl. `stem_minus_mix_ms`), and per beat `pulse_scale` (half-width in beats of the local fit; 0 = straight
 line) and `dbg`. `bar_pos` comes from rekordbox's bar line where its grid is on the beat, else 0 (unknown); it has
 not been checked by ear.
 

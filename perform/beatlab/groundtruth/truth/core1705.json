@@ -5471,7 +5471,12 @@
   "dp_local_bpm_p05_p95": [
    95.69,
    96.43
-  ]
+  ],
+  "trusted_onset_minus_rekordbox_ms": {
+   "median": 0.05,
+   "p10": -2.4,
+   "p90": 0.7
+  }
  },
  "candidate_disagreements": [
   {
@@ -5480,5 +5485,7 @@
    "t1": 159.02,
    "beats": 12
   }
- ]
+ ],
+ "rekordbox_offset_ms": 0.0,
+ "rekordbox_offset_basis": "same timeline"
 }

@@ -18231,129 +18231,14 @@
   "dp_local_bpm_p05_p95": [
    118.86,
    123.49
-  ]
+  ],
+  "trusted_onset_minus_rekordbox_ms": {
+   "median": -26.53,
+   "p10": -224.0,
+   "p90": 172.9
+  }
  },
  "candidate_disagreements": [
-  {
-   "vs": "rekordbox",
-   "t0": 0.84,
-   "t1": 24.57,
-   "beats": 49
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 28.47,
-   "t1": 48.44,
-   "beats": 42
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 54.28,
-   "t1": 65.95,
-   "beats": 25
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 69.53,
-   "t1": 77.15,
-   "beats": 16
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 91.43,
-   "t1": 103.95,
-   "beats": 26
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 107.99,
-   "t1": 116.59,
-   "beats": 18
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 120.67,
-   "t1": 125.05,
-   "beats": 10
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 126.29,
-   "t1": 130.72,
-   "beats": 10
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 135.27,
-   "t1": 141.46,
-   "beats": 13
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 150.15,
-   "t1": 158.01,
-   "beats": 17
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 176.65,
-   "t1": 186.23,
-   "beats": 20
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 211.08,
-   "t1": 214.5,
-   "beats": 8
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 238.03,
-   "t1": 250.21,
-   "beats": 26
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 252.14,
-   "t1": 268.56,
-   "beats": 34
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 273.57,
-   "t1": 304.58,
-   "beats": 64
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 318.39,
-   "t1": 368.57,
-   "beats": 104
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 369.99,
-   "t1": 385.87,
-   "beats": 33
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 388.03,
-   "t1": 391.78,
-   "beats": 8
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 398.75,
-   "t1": 408.3,
-   "beats": 20
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 410.41,
-   "t1": 417.48,
-   "beats": 15
-  },
   {
    "vs": "summit_dynamic",
    "t0": 2.48,
@@ -18420,5 +18305,7 @@
    "t1": 417.48,
    "beats": 26
   }
- ]
+ ],
+ "rekordbox_offset_ms": 0.0,
+ "rekordbox_offset_basis": "same timeline"
 }

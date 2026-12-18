@@ -20,6 +20,9 @@ for s in sel:
     if only and s["core_id"] not in only:
         continue
     tid = f"core{s['core_id']}"
+    # rekordbox never trims encoder delay: bring its grid into Summit's timeline (tools/rb_offset.py)
+    _o = s.get("rb_offset_ms", 0.0) / 1000.0
+    s["rb_tempos"] = [[x[0] - _o, x[1], x[2]] for x in s["rb_tempos"]]
     fixp = os.path.join(here, "..", "fixes", tid + ".json")
     fix = json.load(open(fixp)) if os.path.exists(fixp) else {}
     stem = os.path.join(stems, f"{s['core_id']}.drums.wav") if stems else None

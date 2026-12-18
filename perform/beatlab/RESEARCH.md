@@ -452,22 +452,22 @@ supposed to match is itself an estimate from ~10 noisy hits. Sub-ms scoring on p
 
 | id | track | codec | BPM (median) | beats | onsets | trusted | median abs(onset − pulse) ms, trusted | tempo | evidence | rekordbox / current-analyzer BPM | share of beats rekordbox's grid is within 60 ms of | stem − mix ms (median / MAD) |
 |---|---|---|--:|--:|--:|--:|--:|---|---|---|--:|---|
-| core1054 | Daft Punk – Around the World / Harder, | aac | 126.04 | 721 | 528 | 99 | 0.37 | played | ok | 126.02 / 125.994 | 0.181 | -0.0878 / 0.1952 |
-| core1079 | Daft Punk – Giorgio by Moroder | aac | 113.19 | 1031 | 873 | 423 | 1.32 | played | ok | 113.18 / 113.185 | 0.62 | -0.0136 / 0.0325 |
+| core1054 | Daft Punk – Around the World / Harder, | aac | 126.04 | 721 | 528 | 99 | 0.37 | played | ok | 126.02 / 125.994 | 0.184 | -0.0878 / 0.1952 |
+| core1079 | Daft Punk – Giorgio by Moroder | aac | 113.19 | 1031 | 873 | 423 | 1.32 | played | ok | 113.18 / 113.185 | 0.611 | -0.0136 / 0.0325 |
 | core1123 | Dave Matthews Band – Pig | alac | 121.62 | 842 | 606 | 68 | 18.68 | played | low | 123.2 / 120.745 | 0.274 | -0.0721 / 0.2996 |
 | core1466 | Eric Prydz – Generate (Original Mix) | mp3 | 127.00 | 910 | 607 | 355 | 0.03 | machine | ok | 127.0 / 126.995 | 0.0 | -0.0308 / 0.0516 |
 | core1547 | Foo Fighters – Best Of You | alac | 130.83 | 558 | 400 | 27 | 4.58 | played | low | 131.0 / 119.655 | 0.29 | -0.4396 / 0.5875 |
 | core1705 | Gorillaz – 5/4 | alac | 96.40 | 256 | 185 | 44 | 0.95 | machine | ok | 96.4 / 96.396 | 1.0 | -0.126 / 0.1917 |
-| core2491 | Mike Posner & Davi – I Went Back To Ibiza - Kid | mp3 | 102.00 | 412 | 345 | 131 | 0.31 | played | ok | 101.99 / 102.0 | 0.029 | -0.0438 / 0.0721 |
-| core2730 | Paul Simon – Diamonds On The Soles Of H | alac | 110.81 | 646 | 522 | 196 | 2.81 | played | ok | 110.68 / 110.181 | 0.355 | -0.019 / 0.0406 |
-| core282 | Bee Gees – Stayin Alive (Album Versio | mp3 | 103.57 | 492 | 448 | 211 | 1.76 | played | ok | 103.56 / 103.563 | 0.959 | -0.0405 / 0.0628 |
-| core2861 | Rush – YYZ | alac | 140.79 | 624 | 503 | 220 | 5.83 | played | ok | 140.75 / 140.765 | 0.834 | -0.0701 / 0.1238 |
-| core2863 | Rush – The Camera Eye | alac | 165.26 | 1824 | 1313 | 353 | 5.37 | played | ok | 165.18 / 109.86 | 0.455 | -0.2979 / 0.4317 |
-| core3038 | Smallpools – American Love | aac | 156.90 | 467 | 363 | 101 | 1.19 | played | ok | 156.49 / 157.0 | 0.215 | -0.1456 / 0.2499 |
-| core3039 | Smallpools – Killer Whales | aac | 145.54 | 541 | 413 | 137 | 0.42 | played | ok | 145.67 / 143.859 | 0.225 | -0.0667 / 0.2374 |
-| core3043 | Smallpools – Mason Jar | aac | 132.03 | 482 | 356 | 65 | 1.49 | played | ok | 129.57 / 135.0 | 0.248 | -0.3651 / 0.524 |
+| core2491 | Mike Posner & Davi – I Went Back To Ibiza - Kid | mp3 | 102.00 | 412 | 345 | 131 | 0.31 | played | ok | 101.99 / 102.0 | 0.051 | -0.0438 / 0.0721 |
+| core2730 | Paul Simon – Diamonds On The Soles Of H | alac | 110.81 | 646 | 522 | 196 | 2.81 | played | ok | 110.68 / 110.181 | 0.356 | -0.019 / 0.0406 |
+| core282 | Bee Gees – Stayin Alive (Album Versio | mp3 | 103.57 | 492 | 448 | 211 | 1.76 | played | ok | 103.56 / 103.563 | 1.0 | -0.0405 / 0.0628 |
+| core2861 | Rush – YYZ | alac | 140.79 | 624 | 503 | 220 | 5.83 | played | ok | 140.75 / 140.765 | 0.833 | -0.0701 / 0.1238 |
+| core2863 | Rush – The Camera Eye | alac | 165.26 | 1824 | 1313 | 353 | 5.37 | played | ok | 165.18 / 109.86 | 0.454 | -0.2979 / 0.4317 |
+| core3038 | Smallpools – American Love | aac | 156.90 | 467 | 363 | 101 | 1.19 | played | ok | 156.49 / 157.0 | 0.332 | -0.1456 / 0.2499 |
+| core3039 | Smallpools – Killer Whales | aac | 145.54 | 541 | 413 | 137 | 0.42 | played | ok | 145.67 / 143.859 | 0.275 | -0.0667 / 0.2374 |
+| core3043 | Smallpools – Mason Jar | aac | 132.03 | 482 | 356 | 65 | 1.49 | played | ok | 129.57 / 135.0 | 0.286 | -0.3651 / 0.524 |
 | core3049 | Smallpools – 9 To 5 | aac | 98.00 | 214 | 151 | 59 | 11.41 | played | ok | 98.01 / 131.355 | 0.056 | -0.0351 / 0.095 |
-| core3051 | Smallpools – (Submarine) | aac | 144.68 | 471 | 243 | 10 | 4.55 | played | low | 143.43 / 145.0 | 0.288 | -0.8046 / 1.0725 |
+| core3051 | Smallpools – (Submarine) | aac | 144.68 | 471 | 243 | 10 | 4.55 | played | low | 143.43 / 145.0 | 0.24 | -0.8046 / 1.0725 |
 | core3246 | The Police – Walking On The Moon | alac | 146.43 | 734 | 505 | 102 | 6.83 | played | ok | 146.31 / 141.235 | 0.29 | -0.0082 / 0.0198 |
 | core395 | Bonobo – Fire on the Water (Instrum | pcm | 73.00 | 223 | 201 | 86 | 0.43 | played | ok | 72.93 / 145.992 | 0.049 | -0.0099 / 0.0969 |
 | s01_const_edm | synthetic – s01_const_edm | pcm | 128.00 | 190 | 190 | 190 | 0.00 | exact | exact |  /  |  |  /  |
@@ -506,10 +506,20 @@ where template and per-hit time differ by 2–4 ms: left untrusted). **Not every
 flagged beats carry `conf ≤ 0.6` and are excluded from trusted scoring instead. Bar positions and the metrical level
 of *9 To 5*, *The Camera Eye* and *Pig* were taken from rekordbox's BPM and not verified by ear.
 
+rekordbox columns are in Summit's timeline: rekordbox and CDJs never trim encoder delay, so its grid is shifted
+back by 47.9 ms on AAC and by 529 + LAME delay (+ one 1152-sample frame when the file has a Xing/Info frame,
+assumed) on MP3, 0 on ALAC / PCM (`tools/rb_offset.py`, rules from `summit_codec::foreign`; per track in
+`rekordbox_offset_ms`). The truth itself never used rekordbox times, only its BPM as a prior and its bar labels;
+`bar_pos` and the agreement shares were recomputed with the offset. On *Stayin' Alive* the trusted onsets sit
++22.8 ms from the converted grid, close to one MP3 frame (26.1 ms): that file is probably in the class where
+rekordbox does *not* count the Info frame.
+
 Rekordbox grid of core1466 (*Generate*), asked by the coordinator: confirmed from `rekordbox.xml` (read-only) and
-the audio. Its grid lines fall 211.5 ms (0.45 beat) *before* the kicks for the whole track (kick-band energy by
-phase within rekordbox's beat peaks at 0.50–0.65 and is lowest at 0.35–0.45). The current analyzer's grid is on the
-kicks. So for this file the user's rekordbox grid is about half a beat off.
+the audio. After the timeline conversion (51.2 ms), its grid lines fall 209.5 ms after the kicks (p10–p90 −210.1 to
+−209.0 ms; the beat is 472.4 ms), i.e. 0.44 beat off, for the whole track. Kick-band energy by phase within
+rekordbox's raw beat peaks at 0.50–0.65. Without the +1 frame assumption it would be 0.39 beat; either way it is
+not on the kick. The current analyzer's grid is on the kicks. The transition edit (core2491) shows the same
+picture: 265.7 ms (0.45 beat) off, constant.
 
 ### 4.5 Known weaknesses of this truth
 

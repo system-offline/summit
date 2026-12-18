@@ -38342,7 +38342,7 @@
   "seed": "dp",
   "bpm_prior": 165.18,
   "rekordbox_bpm": 165.18,
-  "agree_seed_vs_rekordbox": 0.455,
+  "agree_seed_vs_rekordbox": 0.454,
   "agree_seed_vs_summit_dynamic": 0.294,
   "summit_auto_bpm": 109.86,
   "summit_auto_markers": 1,
@@ -38350,141 +38350,14 @@
   "dp_local_bpm_p05_p95": [
    162.31,
    168.03
-  ]
+  ],
+  "trusted_onset_minus_rekordbox_ms": {
+   "median": -3.41,
+   "p10": -147.2,
+   "p90": 158.1
+  }
  },
  "candidate_disagreements": [
-  {
-   "vs": "rekordbox",
-   "t0": 0.01,
-   "t1": 8.93,
-   "beats": 26
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 24.06,
-   "t1": 31.09,
-   "beats": 21
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 33.64,
-   "t1": 42.01,
-   "beats": 24
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 45.62,
-   "t1": 56.36,
-   "beats": 30
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 59.65,
-   "t1": 62.16,
-   "beats": 8
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 63.25,
-   "t1": 66.54,
-   "beats": 10
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 67.64,
-   "t1": 71.64,
-   "beats": 12
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 74.32,
-   "t1": 80.54,
-   "beats": 18
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 81.27,
-   "t1": 84.12,
-   "beats": 9
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 92.71,
-   "t1": 108.82,
-   "beats": 46
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 127.2,
-   "t1": 134.25,
-   "beats": 21
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 139.92,
-   "t1": 164.77,
-   "beats": 70
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 210.89,
-   "t1": 213.45,
-   "beats": 8
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 214.53,
-   "t1": 303.94,
-   "beats": 247
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 358.24,
-   "t1": 376.19,
-   "beats": 51
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 383.8,
-   "t1": 388.74,
-   "beats": 14
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 403.78,
-   "t1": 408.88,
-   "beats": 15
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 413.44,
-   "t1": 457.4,
-   "beats": 122
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 471.58,
-   "t1": 474.12,
-   "beats": 8
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 509.28,
-   "t1": 535.28,
-   "beats": 73
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 629.2,
-   "t1": 632.27,
-   "beats": 10
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 637.58,
-   "t1": 657.93,
-   "beats": 57
-  },
   {
    "vs": "summit_dynamic",
    "t0": 4.27,
@@ -38551,5 +38424,7 @@
    "t1": 653.48,
    "beats": 12
   }
- ]
+ ],
+ "rekordbox_offset_ms": 0.0,
+ "rekordbox_offset_basis": "same timeline"
 }

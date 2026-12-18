@@ -18896,15 +18896,14 @@
   "dp_local_bpm_p05_p95": [
    126.27,
    127.43
-  ]
+  ],
+  "trusted_onset_minus_rekordbox_ms": {
+   "median": -209.51,
+   "p10": -210.1,
+   "p90": -209.0
+  }
  },
  "candidate_disagreements": [
-  {
-   "vs": "rekordbox",
-   "t0": 0.49,
-   "t1": 429.95,
-   "beats": 910
-  },
   {
    "vs": "summit_dynamic",
    "t0": 181.91,
@@ -18917,5 +18916,7 @@
    "t1": 429.95,
    "beats": 18
   }
- ]
+ ],
+ "rekordbox_offset_ms": 51.179,
+ "rekordbox_offset_basis": "mp3 untrimmed: 529 + LAME delay 576 + Info frame 1152 (assumed)"
 }

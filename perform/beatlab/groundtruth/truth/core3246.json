@@ -15695,51 +15695,14 @@
   "dp_local_bpm_p05_p95": [
    144.48,
    148.16
-  ]
+  ],
+  "trusted_onset_minus_rekordbox_ms": {
+   "median": -15.67,
+   "p10": -152.9,
+   "p90": 167.1
+  }
  },
  "candidate_disagreements": [
-  {
-   "vs": "rekordbox",
-   "t0": 0.21,
-   "t1": 21.81,
-   "beats": 53
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 47.23,
-   "t1": 109.56,
-   "beats": 153
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 126.51,
-   "t1": 143.33,
-   "beats": 42
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 157.94,
-   "t1": 169.44,
-   "beats": 29
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 194.86,
-   "t1": 201.01,
-   "beats": 16
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 201.97,
-   "t1": 279.47,
-   "beats": 190
-  },
-  {
-   "vs": "rekordbox",
-   "t0": 287.54,
-   "t1": 300.87,
-   "beats": 34
-  },
   {
    "vs": "summit_dynamic",
    "t0": 195.23,
@@ -15752,5 +15715,7 @@
    "t1": 233.59,
    "beats": 49
   }
- ]
+ ],
+ "rekordbox_offset_ms": 0.0,
+ "rekordbox_offset_basis": "same timeline"
 }
