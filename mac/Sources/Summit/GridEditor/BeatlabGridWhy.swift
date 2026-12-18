@@ -70,7 +70,7 @@ enum BeatlabGridWhyText {
         default: break
         }
         if let u = w.unsureMarkers, u > 0, w.klass != "unsure" {
-            out.append(Part(text: L("ge.why.unsureBeats", en: "{u} unsure beats", ja: "不確かな拍 {u}", ["u": u]),
+            out.append(Part(text: L("ge.why.unsureBeats", en: u == 1 ? "1 unsure beat" : "{u} unsure beats", ja: "不確かな拍 {u}", ["u": u]),
                             help: L("ge.why.unsureBeatsHelp", en: "Beats in passages without clear hits (breakdowns, intros): placed by carrying the tempo across. Shown grey in the deck's waveform.", ja: "明確な打音のない区間（ブレイク・イントロ）の拍：テンポを引き継いで配置。デッキの波形では灰色で表示されます。")))
         }
         if let c = w.static?.confidence {

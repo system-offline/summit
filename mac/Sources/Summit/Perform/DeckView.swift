@@ -29,8 +29,9 @@ struct PerformDeckButton: View {
             if let icon { Image(systemName: icon).font(.system(size: 11, weight: .semibold)) }
             if !title.isEmpty { Text(title).font(Typo.label(10)).tracking(1).lineLimit(1).fixedSize() }
         }
-        .foregroundStyle(lit ? Tokens.hi : hover && enabled ? Tokens.hi : Tokens.tube)
-        .opacity(dimmed ? 0.4 : 1)
+        // dimmed: a dim amber, so it reads as "works, but think twice" and not as the grey of a refused button
+        .foregroundStyle(dimmed ? Color(red: 1, green: 0.77, blue: 0.42) : lit ? Tokens.hi : hover && enabled ? Tokens.hi : Tokens.tube)
+        .opacity(dimmed ? (hover ? 0.8 : 0.5) : 1)
         .padding(.horizontal, 7)
         .frame(width: width, height: height)
         .frame(minWidth: 28)

@@ -12,7 +12,8 @@ struct BeatlabTrackerRow: View {
     @State private var st: BeatTrackerStatus?
 
     var body: some View {
-        Group {
+        // A stack, not a Group: it exists before the first answer, so its task runs.
+        VStack(alignment: .leading, spacing: 0) {
             if let st {
                 SyncOption(L("beatlab.title", en: "Beat grids", ja: "ビートグリッド"), subtitle: BeatlabTrackerText.line(st)) {
                     HStack(spacing: Tokens.s2) {
