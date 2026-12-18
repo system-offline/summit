@@ -159,42 +159,57 @@ struct LightControlBar: View {
             }
             .frame(height: 40)
             Hairline(color: Tokens.lineSoft)
-            HStack(spacing: Tokens.s3) {
-                Button { m.setBlackout(!m.blackout) } label: {
-                    Label(L("light.blackout", en: "Blackout", ja: "ブラックアウト"), systemImage: "moon.fill")
-                }
-                .buttonStyle(FlatButtonStyle(m.blackout ? .danger : .outline, active: m.blackout, compact: true))
-                .fixedSize()
-                .help(L("light.blackout.help", en: "All lights dark until you press it again", ja: "もう一度押すまで全灯を消します"))
-                LightBuildButton()
-                LightBlockPads()   // [blocks] House · Freeze · set clock (LightBlocks.swift)
-                HStack(spacing: Tokens.s2) {
-                    Text(L("light.master", en: "Master", ja: "マスター")).labelStyle(10).fixedSize()
-                    Slider(value: Binding(get: { m.master }, set: { m.setMaster($0) }), in: 0...1)
-                        .controlSize(.small).tint(Tokens.sign)
-                        .frame(minWidth: 70, maxWidth: 160)
-                    Text("\(Int((m.master * 100).rounded()))%").font(Typo.mono(10.5)).foregroundStyle(Tokens.muted)
-                        .frame(width: 34, alignment: .trailing)
-                }
-                .help(L("light.master.help", en: "Master dimmer for every fixture", ja: "全フィクスチャのマスター調光"))
-                Hairline(.vertical).frame(height: 16)
-                Text(L("light.follow", en: "Follow", ja: "連動")).labelStyle(10).fixedSize()
-                Segmented(selection: Binding(get: { m.followMaster }, set: { m.setFollowMaster($0) }),
-                          options: [(false, L("light.follow.mix", en: "Crossfader", ja: "クロスフェーダー")),
-                                    (true, L("light.follow.master", en: "Master deck", ja: "マスターデッキ"))],
-                          compact: true)
-                    .fixedSize()
-                    .help(L("light.follow.help", en: "Crossfader: both decks' shows blend like the audio. Master deck: only the louder deck drives the lights.",
-                            ja: "クロスフェーダー：両デッキのショーを音と同じように混ぜます。マスターデッキ：大きい方のデッキだけが照明を動かします。"))
-                if !narrow {
+            // One row when it fits; at narrow widths the master / follow half moves to its own row
+            // (never clipped off the right edge).
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Tokens.s3) {
+                    pads
                     Hairline(.vertical).frame(height: 16)
-                    autoloopMenu
+                    mixControls
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
+                .frame(height: 36)
+                VStack(spacing: 0) {
+                    HStack(spacing: Tokens.s3) { pads; Spacer(minLength: 0) }.frame(height: 36)
+                    HStack(spacing: Tokens.s3) { mixControls; Spacer(minLength: 0) }.frame(height: 32)
+                }
             }
-            .frame(height: 36)
         }
         .padding(.horizontal, Tokens.s4)
+    }
+
+    @ViewBuilder private var pads: some View {
+        Button { m.setBlackout(!m.blackout) } label: {
+            Label(L("light.blackout", en: "Blackout", ja: "ブラックアウト"), systemImage: "moon.fill")
+        }
+        .buttonStyle(FlatButtonStyle(m.blackout ? .danger : .outline, active: m.blackout, compact: true))
+        .fixedSize()
+        .help(L("light.blackout.help", en: "All lights dark until you press it again", ja: "もう一度押すまで全灯を消します"))
+        LightBuildButton()
+        LightBlockPads()   // [blocks] House · Freeze · set clock (LightBlocks.swift)
+    }
+
+    @ViewBuilder private var mixControls: some View {
+        HStack(spacing: Tokens.s2) {
+            Text(L("light.master", en: "Master", ja: "マスター")).labelStyle(10).fixedSize()
+            Slider(value: Binding(get: { m.master }, set: { m.setMaster($0) }), in: 0...1)
+                .controlSize(.small).tint(Tokens.sign)
+                .frame(minWidth: 70, maxWidth: 160)
+            Text("\(Int((m.master * 100).rounded()))%").font(Typo.mono(10.5)).foregroundStyle(Tokens.muted)
+                .frame(width: 34, alignment: .trailing)
+        }
+        .help(L("light.master.help", en: "Master dimmer for every fixture", ja: "全フィクスチャのマスター調光"))
+        Hairline(.vertical).frame(height: 16)
+        Text(L("light.follow", en: "Follow", ja: "連動")).labelStyle(10).fixedSize()
+        Segmented(selection: Binding(get: { m.followMaster }, set: { m.setFollowMaster($0) }),
+                  options: [(false, L("light.follow.mix", en: "Crossfader", ja: "クロスフェーダー")),
+                            (true, L("light.follow.master", en: "Master deck", ja: "マスターデッキ"))],
+                  compact: true)
+            .fixedSize()
+            .help(L("light.follow.help", en: "Crossfader: both decks' shows blend like the audio. Master deck: only the louder deck drives the lights.",
+                    ja: "クロスフェーダー：両デッキのショーを音と同じように混ぜます。マスターデッキ：大きい方のデッキだけが照明を動かします。"))
+        Hairline(.vertical).frame(height: 16)
+        autoloopMenu
     }
 
     private var autoloopMenu: some View {
@@ -280,14 +295,18 @@ struct LightOutputMenu: View {
     @ViewBuilder private var controlOneState: some View {
         let found = !m.controlOnes.isEmpty
         let inUse: Bool = { if case .controlOne = m.output { return true }; return false }()
+        let icon = Image(systemName: "cable.connector").font(.system(size: 10)).foregroundStyle(found ? Tokens.green : Tokens.faint)
+        ViewThatFits(in: .horizontal) {   // narrow: just the icon (the tooltip still says it)
         HStack(spacing: 4) {
-            Image(systemName: "cable.connector").font(.system(size: 10)).foregroundStyle(found ? Tokens.green : Tokens.faint)
+            icon
             Text(found ? (inUse ? L("light.c1.inuse", en: "Control One in use", ja: "Control One 使用中")
                                 : L("light.c1.found", en: "Control One found · not used", ja: "Control One 検出・未使用"))
                        : L("light.c1.missing", en: "No Control One", ja: "Control One なし"))
                 .font(Typo.small).foregroundStyle(found ? Tokens.muted : Tokens.faint).lineLimit(1)
         }
         .fixedSize()
+            icon
+        }
         .help(found ? L("light.c1.help.found", en: "Detected on USB. Summit only sends to it if you choose it in Output.",
                         ja: "USB で検出しました。出力で選んだ時だけ送信します。")
                     : L("light.c1.help.missing", en: "Plug the Control One in by USB (and quit SoundSwitch) to use it.",
