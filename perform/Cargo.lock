@@ -1238,6 +1238,7 @@ dependencies = [
  "serde",
  "serde_json",
  "signalsmith-stretch",
+ "summit_analysis",
  "symphonia",
  "triple_buffer",
 ]
@@ -1249,6 +1250,7 @@ dependencies = [
  "perform_engine",
  "perform_lighting",
  "serde_json",
+ "summit_analysis",
  "summit_core",
 ]
 

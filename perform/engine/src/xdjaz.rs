@@ -25,7 +25,9 @@ pub const AZ_AUDIO_NAME: &str = "XDJ-AZ";
 
 const LED_EVERY: Duration = Duration::from_millis(20);
 const RING_EVERY: Duration = Duration::from_millis(12); // rekordbox JogIndicatorInterval
-const STATE_EVERY: Duration = Duration::from_millis(50);
+/// Deck-state (0x21) period: rekordbox sends it every 8 ms (125 Hz, p10–p90 7.9–8.1 ms in the
+/// logged session) and the unit scrolls its waveforms from these positions, so it must be steady.
+pub const STATE_EVERY: Duration = Duration::from_millis(8);
 const RETRY_EVERY: Duration = Duration::from_secs(2);
 
 struct Session {
@@ -62,7 +64,9 @@ fn open() -> Result<Session, String> {
 pub(crate) fn run(inner: Arc<Inner>) {
     let mut sess: Option<Session> = None;
     let mut last_try = Instant::now() - RETRY_EVERY;
-    let (mut last_led, mut last_ring, mut last_state) = (Instant::now(), Instant::now(), Instant::now());
+    let (mut last_led, mut last_ring) = (Instant::now(), Instant::now());
+    let mut next_state = Instant::now();
+    let mut timing = Timing::default();
     let mut routed = false;
     let t0 = Instant::now();
     while !inner.stop.load(Ordering::SeqCst) {
@@ -120,8 +124,10 @@ pub(crate) fn run(inner: Arc<Inner>) {
         }
         let s = sess.as_mut().unwrap();
 
-        // Session: keep-alive, HID input (liveness), reconnect after a replug.
-        let _ = s.az.pump(Duration::from_millis(4));
+        // Session: keep-alive, HID input (liveness), reconnect after a replug. Wait in the run loop
+        // until the next deck-state send is due.
+        let wait = next_state.saturating_duration_since(Instant::now()).min(Duration::from_millis(8));
+        let _ = s.az.pump(wait.max(Duration::from_micros(200)));
         let live = s.az.is_live();
         if live && !s.was_live {
             // (Re)started session: redraw everything.
@@ -169,15 +175,27 @@ pub(crate) fn run(inner: Arc<Inner>) {
                 }
             }
             let now = Instant::now();
-            if now - last_state >= STATE_EVERY {
-                last_state = now;
+            if now >= next_state {
+                // Fixed cadence: the next send is due one period after this one was due, so jitter
+                // doesn't accumulate; after a stall (track upload) restart from now.
+                next_state += STATE_EVERY;
+                if next_state <= now {
+                    next_state = now + STATE_EVERY;
+                }
+                timing.tick(now);
                 let snap = inner.snapshot();
+                // The snapshot is from the last audio callback (~5 ms steps): extrapolate playing
+                // decks to now with their platter speed, so positions advance smoothly.
+                let age = (crate::state::host_seconds(crate::state::host_ticks())
+                    - crate::state::host_seconds(snap.host_ticks))
+                .clamp(0.0, 0.05);
                 for d in 0..2usize {
                     let ds = &snap.decks[d];
                     if s.shown[d].is_none() {
                         continue;
                     }
-                    s.az.set_position(d as u8 + 1, (ds.position * 1000.0).round() as i64);
+                    let pos = if ds.running { (ds.position + ds.speed * age).clamp(0.0, ds.duration) } else { ds.position };
+                    s.az.set_position(d as u8 + 1, (pos * 1000.0).round() as i64);
                     if ds.bpm > 0.0 {
                         s.az.set_bpm(d as u8 + 1, (ds.bpm * ds.rate) as f32);
                     }
@@ -200,10 +218,13 @@ pub(crate) fn run(inner: Arc<Inner>) {
             }
         }
         let sessions = s.az.sessions;
+        let (hz, jit) = timing.stats();
         set_status(&inner, |st| {
             st.live = live;
             st.sessions = sessions;
             st.audio = routed;
+            st.state_hz = hz;
+            st.state_jitter_ms = jit;
         });
     }
     if let Some(s) = sess.take() {
@@ -211,6 +232,36 @@ pub(crate) fn run(inner: Arc<Inner>) {
     }
     if routed {
         inner.output.set_route(Route::Default);
+    }
+}
+
+/// Deck-state send timing over the last ~2 s: rate and the worst deviation from the period.
+#[derive(Default)]
+struct Timing {
+    last: Option<Instant>,
+    dts: std::collections::VecDeque<f64>,
+}
+
+impl Timing {
+    fn tick(&mut self, now: Instant) {
+        if let Some(l) = self.last {
+            if self.dts.len() >= 250 {
+                self.dts.pop_front();
+            }
+            self.dts.push_back((now - l).as_secs_f64() * 1000.0);
+        }
+        self.last = Some(now);
+    }
+    /// (Hz, p99 |dt − period| in ms)
+    fn stats(&self) -> (f64, f64) {
+        if self.dts.is_empty() {
+            return (0.0, 0.0);
+        }
+        let mean = self.dts.iter().sum::<f64>() / self.dts.len() as f64;
+        let p = STATE_EVERY.as_secs_f64() * 1000.0;
+        let mut dev: Vec<f64> = self.dts.iter().map(|d| (d - p).abs()).collect();
+        dev.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        (1000.0 / mean, dev[(dev.len() * 99 / 100).min(dev.len() - 1)])
     }
 }
 

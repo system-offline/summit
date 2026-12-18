@@ -8,7 +8,8 @@ perform="$here/../perform"
 export PATH="$HOME/.cargo/bin:$PATH"
 export MACOSX_DEPLOYMENT_TARGET=14.0
 cd "$perform"
-cargo build --release -p perform_ffi --target aarch64-apple-darwin
+# --features core: Summit's own library database (perform/core) + analyzers, the app's source of truth.
+cargo build --release -p perform_ffi --features core --target aarch64-apple-darwin
 mkdir -p "$here/Engine/lib"
 src="$perform/target/aarch64-apple-darwin/release/libperform_ffi.a"
 dst="$here/Engine/lib/libperform_ffi.a"

@@ -6,6 +6,7 @@
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
+use crate::compat;
 use crate::library::{self, ListQuery};
 use crate::{Core, Error, Result};
 
@@ -85,6 +86,30 @@ pub const METHODS: &[&str] = &[
     "venues.put",
     "changes.since",
     "legacy.import",
+    "db.backup",
+    "db.report",
+    "settings.get",
+    "settings.set",
+    "analysis.queue_missing",
+    "analysis.track",
+    "app.library",
+    "app.playlists",
+    "app.playlist.create",
+    "app.playlist.update",
+    "app.playlist.delete",
+    "app.folders",
+    "app.folder.create",
+    "app.folder.update",
+    "app.folder.delete",
+    "app.like",
+    "app.play",
+    "app.track_info",
+    "app.perform_track",
+    "app.cues.get",
+    "app.cues.put",
+    "app.genres",
+    "app.rename_region",
+    "app.search",
 ];
 
 pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
@@ -382,6 +407,86 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
                 std::path::Path::new(&src),
                 &opts
             )?)
+        }
+        // ---------------------------------------------------------------- database upkeep
+        "db.backup" => {
+            // {path}: a consistent copy (VACUUM INTO) at path, which must not exist yet.
+            let path: String = arg(p, "path")?;
+            db.backup_to(std::path::Path::new(&path))?;
+            json!(true)
+        }
+        "db.report" => db.read(compat::report)?,
+        "settings.get" => {
+            let k: String = arg(p, "key")?;
+            db.read(|c| compat::setting(c, &k))?
+        }
+        "settings.set" => {
+            let k: String = arg(p, "key")?;
+            let v = p.get("value").cloned().unwrap_or(Value::Null);
+            db.write(|c| compat::set_setting(c, &k, &v))?;
+            json!(true)
+        }
+        "analysis.queue_missing" => {
+            // {kinds?}: queue what tracks don't have yet (low priority); loudness only where none was imported.
+            let kinds: Vec<String> = opt(p, "kinds")?.unwrap_or_else(|| {
+                ["beatgrid", "key", "waveform", "loudness"].iter().map(|s| s.to_string()).collect()
+            });
+            let k: Vec<&str> = kinds.iter().map(String::as_str).collect();
+            let n = db.write(|c| compat::queue_missing_analysis(c, &k))?;
+            core.analysis.notify();
+            json!({"queued": n})
+        }
+        "analysis.track" => {
+            let uid: String = arg(p, "uid")?;
+            db.read(|c| compat::track_analysis(c, &uid))?
+        }
+
+        // ---------------------------------------------------------------- the Python service's shapes (compat.rs)
+        "app.library" => db.read(compat::library)?,
+        "app.playlists" => json!(db.read(compat::playlists)?),
+        "app.playlist.create" => db.write(|c| compat::create_playlist(c, p))?,
+        "app.playlist.update" => {
+            let id: i64 = arg(p, "id")?;
+            db.write(|c| compat::update_playlist(c, id, p))?
+        }
+        "app.playlist.delete" => {
+            let id: i64 = arg(p, "id")?;
+            db.write(|c| compat::delete_playlist(c, id))?
+        }
+        "app.folders" => json!(db.read(compat::folders)?),
+        "app.folder.create" => db.write(|c| compat::create_folder(c, p))?,
+        "app.folder.update" => {
+            let id: i64 = arg(p, "id")?;
+            db.write(|c| compat::update_folder(c, id, p))?
+        }
+        "app.folder.delete" => {
+            let id: i64 = arg(p, "id")?;
+            db.write(|c| compat::delete_folder(c, id))?
+        }
+        "app.like" => db.write(|c| compat::like(c, p))?,
+        "app.play" => db.write(|c| compat::play(c, p))?,
+        "app.track_info" => {
+            let uid: String = arg(p, "id")?;
+            db.read(|c| compat::track_info(c, &uid))?
+        }
+        "app.perform_track" => {
+            let uid: String = arg(p, "id")?;
+            db.read(|c| compat::perform_track(c, &uid))?
+        }
+        "app.cues.get" => {
+            let uid: String = arg(p, "id")?;
+            db.read(|c| compat::perform_cues(c, &uid))?
+        }
+        "app.cues.put" => {
+            let uid: String = arg(p, "id")?;
+            db.write(|c| compat::put_perform_cues(c, &uid, p))?
+        }
+        "app.genres" => db.read(compat::genres)?,
+        "app.rename_region" => db.write(|c| compat::rename_region(c, p))?,
+        "app.search" => {
+            let q: String = arg(p, "q")?;
+            let n: i64 = opt(p, "n")?.unwrap_or(200);
+            json!(db.read(|c| compat::search(c, &q, n))?)
         }
         other => return Err(Error::Msg(format!("unknown method {other}"))),
     })

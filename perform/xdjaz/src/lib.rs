@@ -9,6 +9,7 @@
 //! continuously (pump keeps the session alive, reads input and reconnects after an unplug).
 
 pub mod protocol;
+pub mod sim;
 
 #[cfg(target_os = "macos")]
 mod hid_macos;
@@ -55,16 +56,50 @@ pub struct Track {
     pub grid: Vec<(u8, u32)>,
 }
 
+/// How the driver reaches the unit: HID reports out and in, MIDI out (keep-alive, LEDs).
+/// [`MacTransport`] is the real device; [`sim::VirtualAz`] records and answers in tests.
+pub trait Transport {
+    fn send_hid(&mut self, report: &[u8; REPORT_LEN]) -> Result<(), Error>;
+    /// Wait up to `wait` for input reports (pumping whatever event loop the transport needs).
+    fn poll_hid(&mut self, wait: Duration) -> Vec<Vec<u8>>;
+    fn send_midi(&mut self, bytes: &[u8]) -> Result<(), Error>;
+}
+
+/// The real unit: IOHID (2B73:004B) + CoreMIDI destination "XDJ-AZ".
 #[cfg(target_os = "macos")]
-struct Link {
+pub struct MacTransport {
     hid: hid_macos::Device,
     midi: midi_macos::MidiOut,
 }
 
+#[cfg(target_os = "macos")]
+impl MacTransport {
+    pub fn open() -> Result<Self, Error> {
+        let hid = hid_macos::Device::open(0x2b73, 0x004b)?;
+        let midi = midi_macos::MidiOut::open("XDJ-AZ")?;
+        Ok(Self { hid, midi })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Transport for MacTransport {
+    fn send_hid(&mut self, report: &[u8; REPORT_LEN]) -> Result<(), Error> {
+        self.hid.send(report)
+    }
+    fn poll_hid(&mut self, wait: Duration) -> Vec<Vec<u8>> {
+        self.hid.poll(wait)
+    }
+    fn send_midi(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.midi.send(bytes)
+    }
+}
+
+type Opener = Box<dyn FnMut() -> Result<Box<dyn Transport>, Error>>;
+
 /// An XDJ-AZ display session.
 pub struct XdjAz {
-    #[cfg(target_os = "macos")]
-    link: Option<Link>,
+    link: Option<Box<dyn Transport>>,
+    opener: Opener,
     tracks: [Option<Track>; 4],
     state: [DeckState; 4],
     app_name: String,
@@ -81,29 +116,32 @@ impl XdjAz {
     pub fn open() -> Result<Self, Error> {
         #[cfg(target_os = "macos")]
         {
-            let mut az = Self {
-                link: None,
-                tracks: Default::default(),
-                state: Default::default(),
-                app_name: "SUMMIT".into(),
-                last_keepalive: None,
-                last_input: None,
-                last_reconnect: Instant::now(),
-                sessions: 0,
-            };
-            az.connect()?;
-            Ok(az)
+            Self::with_opener(Box::new(|| MacTransport::open().map(|t| Box::new(t) as Box<dyn Transport>)))
         }
         #[cfg(not(target_os = "macos"))]
         Err(Error::Unsupported)
     }
 
-    #[cfg(target_os = "macos")]
+    /// A session over any transport; `opener` is called again to reconnect after a loss.
+    pub fn with_opener(opener: Opener) -> Result<Self, Error> {
+        let mut az = Self {
+            link: None,
+            opener,
+            tracks: Default::default(),
+            state: Default::default(),
+            app_name: "SUMMIT".into(),
+            last_keepalive: None,
+            last_input: None,
+            last_reconnect: Instant::now(),
+            sessions: 0,
+        };
+        az.connect()?;
+        Ok(az)
+    }
+
     fn connect(&mut self) -> Result<(), Error> {
         self.last_reconnect = Instant::now();
-        let hid = hid_macos::Device::open(0x2b73, 0x004b)?;
-        let midi = midi_macos::MidiOut::open("XDJ-AZ")?;
-        self.link = Some(Link { hid, midi });
+        self.link = Some((self.opener)()?);
         self.last_input = None;
         self.keepalive()?;
         Ok(())
@@ -115,19 +153,15 @@ impl XdjAz {
     }
 
     fn drop_link(&mut self) {
-        #[cfg(target_os = "macos")]
-        {
-            self.link = None;
-        }
+        self.link = None;
         self.last_input = None;
     }
 
     /// Send the session keep-alive now.
     pub fn keepalive(&mut self) -> Result<(), Error> {
         self.last_keepalive = Some(Instant::now());
-        #[cfg(target_os = "macos")]
-        if let Some(l) = &self.link {
-            if let Err(e) = l.midi.send(&protocol::KEEPALIVE_SYSEX) {
+        if let Some(l) = self.link.as_mut() {
+            if let Err(e) = l.send_midi(&protocol::KEEPALIVE_SYSEX) {
                 self.drop_link();
                 return Err(e);
             }
@@ -136,20 +170,12 @@ impl XdjAz {
     }
 
     fn send(&mut self, report: &[u8; REPORT_LEN]) -> Result<(), Error> {
-        #[cfg(target_os = "macos")]
-        {
-            let Some(l) = &self.link else { return Err(Error::NotFound) };
-            if let Err(e) = l.hid.send(report) {
-                self.drop_link();
-                return Err(e);
-            }
-            Ok(())
+        let Some(l) = self.link.as_mut() else { return Err(Error::NotFound) };
+        if let Err(e) = l.send_hid(report) {
+            self.drop_link();
+            return Err(e);
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = report;
-            Err(Error::Unsupported)
-        }
+        Ok(())
     }
 
     fn send_all(&mut self, reports: &[[u8; REPORT_LEN]]) -> Result<(), Error> {
@@ -223,23 +249,15 @@ impl XdjAz {
 
     /// Plain MIDI to the unit (LEDs, jog ring). Whole messages only.
     pub fn send_midi(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        #[cfg(target_os = "macos")]
-        {
-            let Some(l) = &self.link else { return Err(Error::NotFound) };
-            if bytes.is_empty() {
-                return Ok(());
-            }
-            if let Err(e) = l.midi.send(bytes) {
-                self.drop_link();
-                return Err(e);
-            }
-            Ok(())
+        let Some(l) = self.link.as_mut() else { return Err(Error::NotFound) };
+        if bytes.is_empty() {
+            return Ok(());
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = bytes;
-            Err(Error::Unsupported)
+        if let Err(e) = l.send_midi(bytes) {
+            self.drop_link();
+            return Err(e);
         }
+        Ok(())
     }
 
     /// Send the 0x21 deck-state packet (call at 10-30 Hz while playing).
@@ -254,41 +272,36 @@ impl XdjAz {
         let end = Instant::now() + wait;
         let mut out = Vec::new();
         loop {
-            #[cfg(target_os = "macos")]
-            {
-                if self.link.is_none() {
-                    if self.last_reconnect.elapsed() >= Duration::from_secs(1) {
-                        let _ = self.connect(); // sessions are counted when the unit answers
-                    }
-                } else if self.last_keepalive.map_or(true, |t| t.elapsed() >= protocol::KEEPALIVE_INTERVAL) {
-                    let _ = self.keepalive();
+            if self.link.is_none() {
+                if self.last_reconnect.elapsed() >= Duration::from_secs(1) {
+                    let _ = self.connect(); // sessions are counted when the unit answers
                 }
-                if let Some(l) = &self.link {
-                    let due = self.last_keepalive.unwrap_or_else(Instant::now) + protocol::KEEPALIVE_INTERVAL;
-                    let slice = end.min(due).saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
-                    let got = l.hid.poll(slice);
-                    if !got.is_empty() {
-                        if !self.is_live() {
-                            // session (re)started: the unit forgets our data, resend it
-                            self.sessions += 1;
-                            self.last_input = Some(Instant::now());
-                            let name = self.app_name.clone();
-                            let _ = self.set_app_name(&name);
-                            for d in 1..=4 {
-                                let _ = self.send_track(d);
-                            }
-                        }
-                        self.last_input = Some(Instant::now());
-                        out.extend(got);
-                    } else if self.last_input.is_some_and(|t| t.elapsed() > Duration::from_secs(3)) {
-                        self.drop_link(); // unit stopped answering: unplugged or left SOFTWARE CONTROL
-                    }
-                } else {
-                    std::thread::sleep(end.saturating_duration_since(Instant::now()).min(Duration::from_millis(100)));
-                }
+            } else if self.last_keepalive.map_or(true, |t| t.elapsed() >= protocol::KEEPALIVE_INTERVAL) {
+                let _ = self.keepalive();
             }
-            #[cfg(not(target_os = "macos"))]
-            std::thread::sleep(end.saturating_duration_since(Instant::now()));
+            if self.link.is_some() {
+                let due = self.last_keepalive.unwrap_or_else(Instant::now) + protocol::KEEPALIVE_INTERVAL;
+                let slice = end.min(due).saturating_duration_since(Instant::now()).max(Duration::from_micros(100));
+                let got = self.link.as_mut().map(|l| l.poll_hid(slice)).unwrap_or_default();
+                if !got.is_empty() {
+                    if !self.is_live() {
+                        // session (re)started: the unit forgets our data, resend it
+                        self.sessions += 1;
+                        self.last_input = Some(Instant::now());
+                        let name = self.app_name.clone();
+                        let _ = self.set_app_name(&name);
+                        for d in 1..=4 {
+                            let _ = self.send_track(d);
+                        }
+                    }
+                    self.last_input = Some(Instant::now());
+                    out.extend(got);
+                } else if self.last_input.is_some_and(|t| t.elapsed() > Duration::from_secs(3)) {
+                    self.drop_link(); // unit stopped answering: unplugged or left SOFTWARE CONTROL
+                }
+            } else {
+                std::thread::sleep(end.saturating_duration_since(Instant::now()).min(Duration::from_millis(100)));
+            }
             if Instant::now() >= end {
                 break;
             }

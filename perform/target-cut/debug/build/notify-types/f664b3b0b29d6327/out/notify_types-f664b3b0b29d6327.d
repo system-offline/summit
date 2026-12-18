@@ -1,0 +1,10 @@
+/Users/wlauer/summit/perform/target-cut/debug/build/notify-types/f664b3b0b29d6327/out/notify_types-f664b3b0b29d6327.d: /Users/wlauer/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/lib.rs /Users/wlauer/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/debouncer_full.rs /Users/wlauer/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/debouncer_mini.rs /Users/wlauer/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/event.rs
+
+/Users/wlauer/summit/perform/target-cut/debug/build/notify-types/f664b3b0b29d6327/out/libnotify_types-f664b3b0b29d6327.rlib: /Users/wlauer/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/lib.rs /Users/wlauer/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/debouncer_full.rs /Users/wlauer/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/debouncer_mini.rs /Users/wlauer/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/event.rs
+
+/Users/wlauer/summit/perform/target-cut/debug/build/notify-types/f664b3b0b29d6327/out/libnotify_types-f664b3b0b29d6327.rmeta: /Users/wlauer/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/lib.rs /Users/wlauer/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/debouncer_full.rs /Users/wlauer/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/debouncer_mini.rs /Users/wlauer/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/event.rs
+
+/Users/wlauer/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/lib.rs:
+/Users/wlauer/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/debouncer_full.rs:
+/Users/wlauer/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/debouncer_mini.rs:
+/Users/wlauer/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/notify-types-2.3.1/src/event.rs:

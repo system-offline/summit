@@ -508,6 +508,9 @@ pub struct AzState {
     pub shift: [bool; 2],
     pub vinyl: [bool; 2],
     pub pad_mode: [PadMode; 2],
+    /// Deck-state (0x21) send rate and p99 timing deviation, ms (target 125 Hz, as rekordbox).
+    pub state_hz: f64,
+    pub state_jitter_ms: f64,
     /// Controller check: last ~50 messages from the unit, what they did and why.
     pub recent: Vec<MidiLogEntry>,
 }

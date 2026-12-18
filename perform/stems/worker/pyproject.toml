@@ -1,0 +1,10 @@
+[project]
+name = "summit-stems-worker"
+version = "0.1.0"
+description = "Summit Perform stem separation worker (HTDemucs on MLX / Metal)"
+requires-python = ">=3.11"
+dependencies = [
+    "demucs-mlx>=1.1",
+    "numpy",
+    "soundfile",
+]

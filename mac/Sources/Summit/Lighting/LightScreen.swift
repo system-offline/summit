@@ -7,7 +7,11 @@ import SwiftUI
 /// timeline ("why" view) on the left; the Shows panel (every track's show state, import, generate) on the right.
 struct LightScreen: View {
     @Environment(AppModel.self) private var app
-    @State private var demo = VizDemoSource()
+    @State private var demo: VizDemoSource = {
+        let d = VizDemoSource()
+        if LightModel.isSnapshot { d.frozenTime = 12 }   // deterministic snapshots (and t - t0 stays ≥ 0)
+        return d
+    }()
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
@@ -50,8 +54,27 @@ struct LightScreen: View {
         .onAppear {
             m.attach(app)
             m.screenAppeared()
+            if LightModel.isSnapshot { snapshotSetup() }
         }
         .onDisappear { m.screenDisappeared() }
+    }
+
+    /// Snapshot / test hooks from `--param`, comma-separated: `on`, `sel:<id>`, `gen:<id>`, `import`, `sheet:<id>`.
+    private func snapshotSetup() {
+        guard let p = app.router.route.param else { return }
+        for part in p.split(separator: ",").map(String.init) {
+            if part == "on" { m.turnOn() }
+            else if part == "import" { m.importSoundSwitch() }
+            else if part.hasPrefix("sel:") { m.selectedID = String(part.dropFirst(4)) }
+            else if part.hasPrefix("gen:") { m.generate([String(part.dropFirst(4))]) }
+            else if part.hasPrefix("sheet:") { m.sheetIDs = [String(part.dropFirst(6))] }
+            else if part.hasPrefix("deck:") {
+                let id = String(part.dropFirst(5))
+                PerformModel.shared.attach(api: app.api, library: app.library, playlists: app.playlists, player: app.player,
+                                           toasts: app.toasts, undo: app.undoManager)
+                PerformModel.shared.load(id, deck: 0)
+            }
+        }
     }
 
     @ViewBuilder private var stage: some View {
@@ -146,13 +169,11 @@ struct LightControlBar: View {
                 Button { m.setAutoloop(a) } label: { Text(LightNames.autoloop(a) + (m.autoloop == a ? "  ✓" : "")) }
             }
         } label: {
-            HStack(spacing: 4) {
-                Text(L("light.autoloop", en: "No show", ja: "ショーなし")).labelStyle(10)
-                Text("→ " + (m.autoloop.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark", ja: "消灯")))
-                    .font(Typo.small).foregroundStyle(Tokens.text)
-            }
+            Text(L("light.autoloop", en: "Without a show: {a}", ja: "ショーなしの曲：{a}",
+                   ["a": m.autoloop.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark", ja: "消灯")]))
+                .font(Typo.small)
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .menuStyle(.borderlessButton).fixedSize()
         .help(L("light.autoloop.help", en: "What tracks without a light show get: a beat-locked autoloop, or dark",
                 ja: "ライトショーのない曲：ビートに合わせた自動ループ、または消灯"))
     }
@@ -191,15 +212,11 @@ struct LightOutputMenu: View {
                     }
                 }
             } label: {
-                HStack(spacing: 6) {
-                    Circle().fill(dotColor).frame(width: 7, height: 7).shadow(color: dotColor, radius: 3)
-                    Text(outputTitle).font(Typo.body(12, .medium)).foregroundStyle(Tokens.text).lineLimit(1)
-                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Tokens.muted)
-                }
+                Text(outputTitle).font(Typo.body(12, .medium))
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .onTapGesture {}   // keep the click on the menu
+            .menuStyle(.borderlessButton).fixedSize()
             .help(outputHelp)
+            Circle().fill(dotColor).frame(width: 7, height: 7).shadow(color: dotColor, radius: 3).help(outputHelp)
             controlOneState
         }
         .onAppear { m.refreshDevices() }

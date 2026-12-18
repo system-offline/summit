@@ -136,6 +136,7 @@ struct PerformDeckPanel: View {
             }
             .fixedSize()
             keyView
+            LightDeckStrip(deck: d, trackID: model.trackIDs[d], compact: compact)   // Lighting: show state + live strip
             if model.trackIDs[d] != nil {
                 IconButton("eject", size: 11, help: PerfS.ejectHelp) { model.eject(d) }
             }

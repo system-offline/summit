@@ -30,3 +30,4 @@ midir = { version = "0.11", optional = true }
 
 [dev-dependencies]
 serde_json = "1"
+summit_analysis = { path = "../analysis" }

@@ -142,6 +142,14 @@ Commands are JSON, `{"type": ..., "deck": 0|1, ...}`. Knobs are 0..1 with 0.5 = 
 | `vinyl_speed` | deck, `on`, `method`: `touch` \| `touch_release` \| `release`, `time` 1..5 (XDJ-AZ Vinyl Speed Adjust; default off) |
 | `vinyl_times` | deck, `touch`, `release`, `brake`, `start`: seconds 0..10 for 1× ↔ stop (tuning against captures) |
 | `reverse` | deck, `on` (reverse playback; cleared on load) |
+| `sync_mode` | deck, `on` (latched beat sync: tempo + phase to the master now, then follows the master's tempo; moving this deck's pitch turns it off) |
+| `master` | deck (make it the tempo master; otherwise auto: the playing deck, handed over when the master stops) |
+| `key_sync` | deck, `on` (keylock on + key shift so the deck's Camelot number matches the master's, within ±6 semitones) |
+| `key` | deck, `key` −1..23 (track key: tonic semitone C = 0 + 12 if minor; −1 unknown). `Engine::set_track_info` sends it |
+| `key_shift` | deck, `semitones` −12..12 (through the stretcher; turns key sync off) |
+| `beat_jump` | deck, `beats` (±, on the grid; 120 BPM without one) |
+| `loop_in` / `loop_out` / `reloop` | deck (manual loop; reloop exits or re-enters the last loop) |
+| `quantize` | deck, `on` (hot cues and loop points snap to the nearest beat) |
 
 State JSON: `{ "sample_rate", "decks": [ { "path", "status": "empty|loading|ready|error", "error", "duration",
 "position", "playing", "bpm", "rate", "effective_bpm", "keylock", "pitch_range", "volume", "eq": {low,mid,high}, "filter",
@@ -153,6 +161,13 @@ State JSON: `{ "sample_rate", "decks": [ { "path", "status": "empty|loading|read
 "load_max"}, "seq", "time" }`. `time` is the engine clock so the
 UI can interpolate positions between polls.
 
+- Additive (2026-12-18, XDJ-AZ): per deck `master`, `key_sync`, `key`, `key_shift`, `quantize`; top-level `master`
+  (deck or null) and `xdjaz` (`enabled`, `connected`, `live`, `sessions`, `error`, `audio`, `shift`, `vinyl`, `pad_mode`,
+  `recent`: the controller-check log, same shape as `midi.recent`). Engine API: `set_track_info(deck, TrackInfo)`,
+  `take_controller_events()` (LOAD/next track/instant double/browse requests the app carries out),
+  `set_xdjaz_enabled`, `set_xdjaz_auto_audio`, `set_output_route(Route::Default | Route::External{device, pairs})`.
+  FFI: `pe_set_track_info`, `pe_controller_events_json`, `pe_xdjaz_enable`, `pe_xdjaz_state_json`,
+  `pe_set_output_route`; Swift: `mac/Sources/PerformEngine/XdjAz.swift`. Details: XDJAZ_DISPLAY.md "Controller".
 - `midi.recent` is the controller's "why" view: the last 50 messages, oldest first. `bytes` is hex (`"B1 0A 01"`),
   `command` the command it produced (same JSON as `command()` takes) or null, `note` why when it isn't obvious
   (`"shift layer"`, `"soft takeover: waiting (control 0.940, engine 0.300)"`, `"unmapped: FX pad"`, `"vinyl (scratch)

@@ -705,9 +705,8 @@ final class LightModel {
 }
 
 enum LightError: Error {
-    @MainActor
     case missing(String)
-    var message: String {
+    @MainActor var message: String {
         switch self {
         case .missing(let p): L("light.err.missing", en: "The file isn't there: {p}", ja: "ファイルがありません：{p}", ["p": p])
         }

@@ -2,6 +2,8 @@
 // scripts/build-engine.sh into Engine/lib/ (Package.swift adds that to the library search path).
 module CPerformEngine [system] {
     header "include/perform_engine.h"
+    // Summit core (library database): built in by scripts/build-engine.sh (--features core).
+    header "../../../perform/ffi/include/summit_core.h"
     link "perform_ffi"
     link "c++"
     link "iconv"

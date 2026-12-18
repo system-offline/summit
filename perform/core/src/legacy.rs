@@ -214,6 +214,7 @@ pub fn import(db: &Db, src: &Path, opts: &ImportOptions) -> Result<ImportReport>
         if has_table(&s, "rb_tracks") {
             let mut q = s.prepare("SELECT track_id, attrs FROM rb_tracks")?;
             let mut n = 0;
+            let (mut rb_bpm, mut rb_key) = (0i64, 0i64);
             let mut rows = q.query([])?;
             while let Some(r) = rows.next()? {
                 let Some(t) = tid(&r.get::<_, String>(0)?) else { continue };
@@ -225,10 +226,37 @@ pub fn import(db: &Db, src: &Path, opts: &ImportOptions) -> Result<ImportReport>
                         "UPDATE tracks SET label = COALESCE(label, ?), remixer = COALESCE(remixer, ?), comment = COALESCE(comment, ?) WHERE id = ?",
                         params![get("Label"), get("Remixer"), get("Comments"), t],
                     )?;
+                    // rekordbox's BPM and key are what the user mixes with (the Python app showed them first):
+                    // they become the imported values (Summit's own analysis is stored next to them, not over them).
+                    if let Some(bpm) = get("AverageBpm").and_then(|b| b.parse::<f64>().ok()).filter(|b| *b > 0.0 && *b < 1000.0) {
+                        let up = tx.execute(
+                            "UPDATE beatgrids SET bpm = ?, imported_from = 'rekordbox', updated_at = ? WHERE track_id = ? AND source = 'imported'",
+                            params![bpm, now, t],
+                        )?;
+                        if up == 0 {
+                            tx.execute(
+                                "INSERT INTO beatgrids (track_id, source, imported_from, is_active, bpm, first_beat_ms, created_at, updated_at, confidence)
+                                 VALUES (?, 'imported', 'rekordbox', 1, ?, 0, ?, ?, 0)",
+                                params![t, bpm, now, now],
+                            )?;
+                        }
+                        tx.execute("UPDATE tracks SET bpm = ?, bpm_source = 'imported' WHERE id = ?", params![bpm, t])?;
+                        rb_bpm += 1;
+                    }
+                    if let Some(k) = get("Tonality").and_then(|k| crate::scan::to_camelot(&k)) {
+                        tx.execute(
+                            "INSERT OR REPLACE INTO track_keys (track_id, source, key, created_at) VALUES (?, 'imported', ?, ?)",
+                            params![t, k, now],
+                        )?;
+                        tx.execute("UPDATE tracks SET key = ?, key_source = 'imported' WHERE id = ?", params![k, t])?;
+                        rb_key += 1;
+                    }
                 }
                 n += 1;
             }
             rep.add("rekordbox attributes", count(&s, "SELECT COUNT(*) FROM rb_tracks"), n);
+            rep.add("rekordbox BPM used", count(&s, "SELECT COUNT(*) FROM rb_tracks WHERE CAST(json_extract(attrs, '$.AverageBpm') AS REAL) > 0"), rb_bpm);
+            rep.add("rekordbox key used", count(&s, "SELECT COUNT(*) FROM rb_tracks WHERE COALESCE(json_extract(attrs, '$.Tonality'), '') <> ''"), rb_key);
         }
 
         // ---- external lookups (Discogs, Last.fm, MusicBrainz, rhythm features)

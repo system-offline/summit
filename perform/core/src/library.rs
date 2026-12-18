@@ -441,7 +441,9 @@ pub fn put_grid(c: &Connection, track: i64, source: &str, g: &Beatgrid) -> Resul
     )?;
     let activate = match source {
         "user" => true,
-        "analyzed" => !locked && active_src.as_deref() != Some("user"),
+        // An analysis never displaces a user's or an imported value (rekordbox's BPM the user relies on): it is
+        // stored next to it, and the user switches to it with `activate_grid(.., "analyzed")` / `reset_grid`.
+        "analyzed" => !locked && matches!(active_src.as_deref(), None | Some("analyzed")),
         _ => !locked && matches!(active_src.as_deref(), None | Some("imported")),
     };
     if activate {
@@ -585,7 +587,7 @@ pub fn put_key(c: &Connection, track: i64, source: &str, k: &KeyResult) -> Resul
     )?;
     let activate = match source {
         "user" => true,
-        "analyzed" => !locked && cur.as_deref() != Some("user"),
+        "analyzed" => !locked && matches!(cur.as_deref(), None | Some("analyzed")),
         _ => !locked && matches!(cur.as_deref(), None | Some("imported")),
     } || cur.as_deref() == Some(source);
     if activate {

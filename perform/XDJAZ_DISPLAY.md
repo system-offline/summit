@@ -268,6 +268,38 @@ unconfirmed.
 - Measured: about 830–880 reports/s; 2 decks (about 160 reports) in 0.23 s.
 - Demo: `cargo run --release -p perform_xdjaz --example xdjaz_demo -- deck1.jpg deck2.jpg 200`.
 
+## Controller in session mode (2026-12-18, built and run on the unit)
+
+Code: `engine/src/xdjaz_map.rs` (map, LEDs, jog ring; pure, tested), `engine/src/xdjaz.rs` (thread: session, MIDI in,
+display from the engine's decks, audio routing). The engine starts it with MIDI autoconnect on (the Mac app); the
+Python module turns it off.
+
+- **Input arrives over MIDI** while the HID session is live, with the rekordbox CSV layout: deck n on channel n,
+  pads 1–4 on channel 5+n, pads 5–8 on 9+n. The HID input report mirrors the buttons (bit flags at 0x16–0x22) and
+  carries the jogs at 3× MIDI resolution, but MIDI alone is enough. Captured on the unit: PLAY `00`, CUE `01`,
+  TRACK SEARCH fwd `04`, LOOP IN/OUT `06`/`07`, TEMPO RANGE `10`, MASTER TEMPO `11`, VINYL `12`, KEY SYNC `14`,
+  DECK 3 → `15` (deck-select state), BEAT JUMP fwd/rev `16`/`18`, QUANTIZE `1A` (sent on channels 0 and 1),
+  MASTER `1E`, BEAT SYNC `1F` (a tap arrives as press+release in the same ms; holding sends `47`, instant
+  doubles), jog touch `20`, pad modes `22`–`25`, SLIP `2C`, SHIFT `3F`, 4/8-beat loop `43`/`44`, LOAD `51`;
+  CC `00`/`20` tempo (14-bit, fader away from the DJ = 0 = slower), `21` side jog, `22` top jog (relative,
+  0x40 = 0), `1E` vinyl-speed knob. Pads: hot cue `95 00`/`99 00`, beat loop `95 02`, beat jump `95 09`/`95 1C`.
+- **Jog resolution**: rekordbox builds both AZ jog processors with **9720 counts per revolution**
+  (`HidMapXDJAZSub::createUnit`, `#0x25f8` into `JogProcessor`/`JogValue`); the HID counter is u16 at jog block
+  +0x13, sign from block+2 bit 0x20. The MIDI CCs carry exactly ⅓ of the HID counts (logged side by side), so
+  **3240 MIDI ticks per revolution** = one 1.8 s platter turn (`JOG_TICKS_PER_REV`, `SIDE_BEND_SCALE` are tunable).
+- **Not sent in session mode** (nothing on MIDI or HID): the browse encoder, its push, BACK, and deck 3/4 transport
+  after DECK 3. rekordbox fills the unit's browser with 0x2a/0x3a/0x2b data; the encoder probably only reports while
+  that browser is populated (untested).
+- **Feedback**: button LEDs on the input note (0x7F on); PLAY/CUE blink when paused; SYNC, MASTER, KEY SYNC, MASTER
+  TEMPO, VINYL, QUANTIZE, loop, pad-mode and pad LEDs from the engine state; `9D 0n` loaded; jog ring `BD 0n`
+  (playhead) and `BD 04+n` (cue) at 1 + 72 × (t / 1.8 s mod 1), every 12 ms when changed.
+- **Display**: each deck's 0x21 block, text, artwork, overview (600 columns), detail (the engine's 150 bins/s) and
+  grid are built from the engine's loaded track plus `TrackInfo` (title, artist, key, 240×240 JPEG), resent on
+  every load and info change, with position, effective BPM and shifted key every 50 ms.
+- **Audio**: while the session is live the output switches to "XDJ-AZ AUDIO" (10 out, 44.1 kHz), deck 1 on
+  channels 1–2 and deck 2 on 3–4, pre-fader with Summit's EQ/filter bypassed (`Route::External`).
+  Switches back to the default output when the unit goes away.
+
 ## Sources
 
 - rekordbox 7 bundle (local): symbols and disassembly of the classes above, and `MidiMappings/XDJ-AZ.midi.csv`

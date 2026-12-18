@@ -1,0 +1,97 @@
+import SummitKit
+import SummitUI
+import SwiftUI
+
+/// Style preset + the auto-scripter's parameters (perform/LIGHTING.md "GenParams"), for one or more tracks.
+struct LightGenerateSheet: View {
+    let ids: [String]
+    @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    @State private var p = LightModel.shared.params
+    private var m: LightModel { LightModel.shared }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.s3) {
+            Text(title).font(Typo.body(14, .semibold)).foregroundStyle(Tokens.hi).lineLimit(2)
+            Text(L("light.sheet.sub", en: "A scripted show in about a second. Regenerating gives a new variation; Undo brings the old one back.",
+                   ja: "約 1 秒でショーを作ります。再生成すると別のバリエーションになり、取り消しで元に戻せます。"))
+                .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+            Hairline()
+            row(L("light.sheet.style", en: "Style", ja: "スタイル")) {
+                Segmented(selection: Binding(get: { p.style }, set: { p = .preset($0) }),
+                          options: LightGenParams.styles.map { ($0, LightNames.style($0)) }, compact: true)
+                    .fixedSize()
+            }
+            row(L("light.sheet.palette", en: "Palette", ja: "パレット")) {
+                Picker("", selection: $p.palette) {
+                    ForEach(LightGenParams.palettes, id: \.self) { Text(LightNames.palette($0)).tag($0) }
+                }
+                .labelsHidden().frame(width: 140)
+            }
+            slider(L("light.sheet.intensity", en: "Intensity", ja: "明るさ"), $p.intensity, 0.2...1,
+                   L("light.sheet.intensity.h", en: "Overall level", ja: "全体の明るさ"))
+            slider(L("light.sheet.variety", en: "Colour variety", ja: "色の変化"), $p.colour_variety, 0...1,
+                   L("light.sheet.variety.h", en: "0 = one palette per track · ½ = per section · 1 = per phrase", ja: "0＝曲ごと・½＝セクションごと・1＝フレーズごと"))
+            slider(L("light.sheet.strobe", en: "Strobe", ja: "ストロボ"), $p.strobe, 0...1,
+                   L("light.sheet.strobe.h", en: "0 = never · ½ = drop hits and build ends · 1 = every impact", ja: "0＝なし・½＝ドロップとビルド終わり・1＝すべてのヒット"))
+            slider(L("light.sheet.movement", en: "Movement", ja: "動き"), $p.movement, 0...1,
+                   L("light.sheet.movement.h", en: "0 = calm washes · 1 = busy chases, runs and sparkle", ja: "0＝落ち着いたウォッシュ・1＝にぎやかなチェイス"))
+            slider(L("light.sheet.chase", en: "Chase speed", ja: "チェイス速度"), $p.chase_speed, 0.25...4,
+                   L("light.sheet.chase.h", en: "× the beat (snaps to musical steps)", ja: "ビートの倍率（音楽的な刻みに丸めます）"), format: { String(format: "×%.2g", $0) })
+            row("") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle(L("light.sheet.bbd", en: "Blackout on the beat before each drop", ja: "ドロップ直前の 1 拍を暗転"), isOn: $p.blackout_before_drop)
+                    Toggle(L("light.sheet.dark", en: "Keep quiet intros dark", ja: "静かなイントロは暗く"), isOn: $p.dark_intro)
+                }
+                .toggleStyle(.checkbox).font(Typo.small)
+            }
+            Hairline()
+            HStack {
+                Button(L("light.sheet.reset", en: "Reset to {s}", ja: "{s} に戻す", ["s": LightNames.style(p.style)])) { p = .preset(p.style) }
+                    .buttonStyle(FlatButtonStyle(.ghost, compact: true)).disabled(p.isPreset)
+                Spacer()
+                Button(L("cancel", en: "Cancel", ja: "キャンセル")) { dismiss() }
+                    .buttonStyle(FlatButtonStyle(.outline)).keyboardShortcut(.cancelAction)
+                Button(ids.count == 1 ? L("light.sheet.go", en: "Generate", ja: "生成") : L("light.sheet.goN", en: "Generate {n}", ja: "{n} 曲を生成", ["n": ids.count])) {
+                    m.params = p
+                    m.generate(ids, params: p)
+                    dismiss()
+                }
+                .buttonStyle(FlatButtonStyle(.primary)).keyboardShortcut(.defaultAction)
+                .disabled(ids.isEmpty)
+            }
+        }
+        .padding(Tokens.s6)
+        .frame(width: 520)
+        .background(Tokens.menuBg)
+    }
+
+    private var title: String {
+        if ids.count == 1, let t = app.library.track(id: ids[0]) {
+            return (m.shows[ids[0]] == nil ? L("light.sheet.t1", en: "Light show for “{t}”", ja: "「{t}」のライトショー", ["t": t.title])
+                                           : L("light.sheet.re1", en: "Regenerate “{t}”", ja: "「{t}」を再生成", ["t": t.title]))
+        }
+        return L("light.sheet.tN", en: "Light shows for {n} tracks", ja: "{n} 曲のライトショー", ["n": ids.count])
+    }
+
+    private func row<C: View>(_ label: String, @ViewBuilder _ c: () -> C) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
+            Text(label).labelStyle(10).frame(width: 110, alignment: .leading)
+            c()
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func slider(_ label: String, _ v: Binding<Double>, _ r: ClosedRange<Double>, _ help: String,
+                        format: @escaping (Double) -> String = { "\(Int(($0 * 100).rounded()))%" }) -> some View {
+        row(label) {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack {
+                    Slider(value: v, in: r).controlSize(.small).tint(Tokens.sign).frame(width: 240)
+                    Text(format(v.wrappedValue)).font(Typo.mono(10.5)).foregroundStyle(Tokens.muted).frame(width: 44, alignment: .trailing)
+                }
+                Text(help).font(Typo.small).foregroundStyle(Tokens.faint)
+            }
+        }
+    }
+}

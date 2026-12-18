@@ -14,10 +14,12 @@ default = ["lighting"]
 lighting = ["dep:perform_lighting"]
 # Summit core (perform/core): the library database, scanner, analysis queue: sc_* functions (header
 # perform/ffi/include/summit_core.h). Off by default until the app switches over; perform_jni never links it.
-core = ["dep:summit_core"]
+core = ["dep:summit_core", "dep:summit_analysis"]
 
 [dependencies]
 perform_engine = { path = "../engine" }
 perform_lighting = { path = "../lighting", optional = true }
 summit_core = { path = "../core", optional = true }
+# Summit's analyzers (BPM/grid, key, loudness, waveforms) registered on the core's job queue (feature `core`).
+summit_analysis = { path = "../analysis", optional = true, features = ["core"] }
 serde_json = "1"

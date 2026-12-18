@@ -8,6 +8,7 @@
 //! - [`api`]: JSON method dispatch used by the C ABI (`perform/ffi`, feature `core`).
 
 pub mod api;
+pub mod compat;
 pub mod db;
 pub mod jobs;
 pub mod legacy;

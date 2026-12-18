@@ -35,7 +35,12 @@ pub unsafe extern "C" fn sc_open(db_path: *const c_char) -> *mut SCCore {
         }
     };
     guard_ptr(|| match Core::open(&path) {
-        Ok(core) => Box::into_raw(Box::new(SCCore { core })),
+        Ok(core) => {
+            // Summit's analyzers (beatgrid + structure, key, loudness, waveform) on the job queue; workers start
+            // with the `analysis.start` method.
+            summit_analysis::core_adapter::register_all(&core.analysis, Default::default());
+            Box::into_raw(Box::new(SCCore { core }))
+        }
         Err(e) => {
             set_error(e.to_string());
             ptr::null_mut()

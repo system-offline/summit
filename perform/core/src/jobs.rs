@@ -211,7 +211,7 @@ impl Queue {
         self.enqueue(&[], &[], 0, false)
     }
 
-    fn notify(&self) {
+    pub fn notify(&self) {
         let (m, cv) = &*self.wake;
         *m.lock().unwrap() = true;
         cv.notify_all();
@@ -234,7 +234,10 @@ impl Queue {
             threads.push(
                 std::thread::Builder::new()
                     .name(format!("summit-analysis-{i}"))
-                    .spawn(move || worker(db, analyzers, wake, stop, cancel, current))
+                    .spawn(move || {
+                        background_priority();
+                        worker(db, analyzers, wake, stop, cancel, current)
+                    })
                     .expect("spawn analysis worker"),
             );
         }
@@ -516,4 +519,21 @@ pub fn store(c: &rusqlite::Connection, track: i64, version: u32, out: &Output) -
         Output::Nothing => {}
     }
     Ok(())
+}
+
+/// Analysis runs in the background: on macOS the worker threads take the "background" scheduling band (lowest
+/// CPU priority, throttled disk reads), so playback, Perform and the UI always come first.
+fn background_priority() {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+        }
+        const PRIO_DARWIN_THREAD: i32 = 3;
+        const PRIO_DARWIN_BG: i32 = 0x1000;
+        // SAFETY: plain libc call on the current thread.
+        unsafe {
+            setpriority(PRIO_DARWIN_THREAD, 0, PRIO_DARWIN_BG);
+        }
+    }
 }
