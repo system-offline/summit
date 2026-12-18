@@ -362,6 +362,29 @@ typedef struct {
     int32_t _pad2;
 } PELightLive;
 int32_t pe_light_live(const PEEngine *h, PELightLive *out);
+
+/* --- pixel bars (Pixel Bars agent; perform/ffi/src/lighting_pixels.rs, perform/LIGHTING_PIXELS.md) ---
+ * pe_light_call methods: pixel.catalog, pixel.trigger {pattern[,hold,color,id]} | {id,fx,beats,groups,level,hold},
+ * pixel.release {id}, pixel.release_all, pixel.status, pixel.venue {create?}. */
+typedef struct PELightCell {
+    uint8_t r, g, b, _pad;  /* cell colour at full, 0..255 */
+    float intensity;        /* 0..1 after mixing, strobe and master */
+} PELightCell;
+_Static_assert(sizeof(PELightCell) == 8, "PELightCell layout");
+/* Per-cell output: max(1, cells) entries per venue fixture, venue order. Returns the count (may exceed cap);
+ * 0 when off or when the venue has no pixel fixtures. Per display frame, no allocation. */
+int32_t pe_light_cells(const PEEngine *h, PELightCell *out, size_t cap);
+/* Offline gallery preview (no lighting system, nothing sent). venue: name | JSON | NULL (pixel venue, else MAIN);
+ * fx: PixelFx JSON or a pattern name; group NULL = "bars". Render returns the cell count (pe_light_cells layout). */
+typedef struct PELightPixelPreview PELightPixelPreview;
+PELightPixelPreview *pe_light_pixel_preview_new(const char *venue, const char *fx, const char *group);
+int32_t pe_light_pixel_preview_render(PELightPixelPreview *p, double beat, double len_beats, PELightCell *out, size_t cap);
+void pe_light_pixel_preview_free(PELightPixelPreview *p);
+/* [{"id","name","kind","x","cells","on"}] in venue order (on = in the previewed group); free with pe_string_free. */
+char *pe_light_pixel_preview_layout_json(const PELightPixelPreview *p);
+/* Engine-free (lighting may be off): {"catalog":[…],"venue":{name,exists,mode,cells,plan:[…]}|{error}};
+ * create = save "MAIN (pixel bars)" derived from MAIN. NULL on error; free with pe_string_free. */
+char *pe_light_pixel_info_json(bool create);
 char *pe_light_import_venue(const char *name);  /* import from SoundSwitch + save; venue JSON or NULL */
 /* Control One / Micro DMX units on the bus, read-only (nothing opened):
  * [{"model","vendor_id","product_id","serial","location_id","device_version"}] */

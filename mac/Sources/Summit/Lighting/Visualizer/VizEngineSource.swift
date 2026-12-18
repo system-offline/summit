@@ -13,6 +13,8 @@ final class VizEngineSource: LightingFrameSource, @unchecked Sendable {
     let venueRevision: Int
     private let lighting: Lighting
     private var buffer: [PELightFixture]
+    /// [pixels] per-cell output (pixel bars), same layout as `VizFrame.cells`.
+    private var cellBuf: [LightCell] = []
     private let lock = NSLock()
     nonisolated(unsafe) private static var revisions = 0
 
@@ -23,7 +25,7 @@ final class VizEngineSource: LightingFrameSource, @unchecked Sendable {
         venue = VizVenue(name: v.name, source: v.source, fixtures: v.fixtures.map {
             VizFixture(id: $0.id, name: $0.name, kind: $0.kind, profile: $0.profile, mode: $0.mode,
                        channels: $0.channels.map { VizChannel(offset: $0.offset, kind: $0.kind) },
-                       cells: 1, position: $0.position, beam_angle: $0.beam_angle)
+                       cells: $0.cells ?? 1, position: $0.position, beam_angle: $0.beam_angle)
         }, groups: v.groups.map { VizGroup(name: $0.name, fixtures: $0.fixtures) })
         buffer = Array(repeating: PELightFixture(), count: v.fixtures.count)
         Self.revisions += 1
@@ -46,6 +48,20 @@ final class VizEngineSource: LightingFrameSource, @unchecked Sendable {
             s.pan = f.pan.isNaN ? 0 : f.pan * 270
             s.tilt = f.tilt.isNaN ? 0 : f.tilt * 135
             frame.states[i] = s
+        }
+        // [pixels] per-cell colours of pixel bars (0 = venue without pixel fixtures: cells stay dark → fixture colour)
+        let nc = lighting.cells(into: &cellBuf)
+        if nc > 0 && nc == frame.cells.count {
+            // the stage multiplies by the fixture intensity (= the bar's dimmer): cells carry their level relative to it
+            for i in 0..<min(frame.states.count, frame.cellStart.count) {
+                let fi = frame.states[i].intensity
+                let start = frame.cellStart[i]
+                let end = i + 1 < frame.cellStart.count ? frame.cellStart[i + 1] : nc
+                for k in start..<min(end, nc) {
+                    let c = cellBuf[k]
+                    frame.cells[k] = SIMD4(Float(c.r) / 255, Float(c.g) / 255, Float(c.b) / 255, fi > 0 ? min(1, c.intensity / fi) : 0)
+                }
+            }
         }
     }
 }

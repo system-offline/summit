@@ -154,6 +154,8 @@ pub fn resolve_venue(arg: Option<&str>) -> Result<Venue, String> {
     }
     match Venue::load(a) {
         Ok(v) => Ok(v),
+        // [pixels] derived from MAIN on first use
+        Err(_) if a == perform_lighting::pixels::venue::PIXEL_VENUE => perform_lighting::pixels::venue::ensure_pixel_venue(),
         Err(_) => import_venue(a),
     }
 }

@@ -236,7 +236,7 @@ struct VizScene {
         box(SIMD3(0, 0.015, 0), SIMD3(0.12, 0.015, 0.09), r, obj: obj, mat: .body)
         box(SIMD3(0, y0 + len / 2, -0.012), SIMD3(0.028, len / 2, 0.03), r, obj: obj, mat: .body)
         let cells = f.cellCount
-        let segs = 28
+        let segs = cells > 1 ? cells * max(1, 28 / cells) : 28  // [pixels] whole segments per cell
         let segH = len / Float(segs)
         let zf: Float = 0.0185
         for s in 0..<segs {

@@ -38,6 +38,8 @@ struct LightShowsPanel: View {
                     .onAppear { if let s = m.selectedID { proxy.scrollTo(s, anchor: .center) } }
                 }
             }
+            Hairline()   // [blocks2] blocks 19–20 in the room (LightBlocks2.swift)
+            LB2PerceptionTest().padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
         }
         .background(Tokens.panel.opacity(0.35))
     }

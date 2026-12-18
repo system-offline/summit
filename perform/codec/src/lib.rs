@@ -119,7 +119,8 @@ pub fn decode(path: &Path, opts: &DecodeOptions) -> Result<Pcm, DecodeError> {
         .and_then(|mut f| f.read(&mut head))
         .map_err(|e| DecodeError::Io(format!("{}: {e}", path.display())))?;
     let mp4 = if mp4::sniff(&head[..n]) {
-        mp4::parse(path).map_err(|e| DecodeError::Io(e.to_string()))?
+        // best effort: a moov we can't parse just means no trims / routing hints
+        mp4::parse(path).unwrap_or(None)
     } else {
         None
     };

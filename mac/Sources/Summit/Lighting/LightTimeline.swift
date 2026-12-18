@@ -54,6 +54,11 @@ struct LightShowDoc: Decodable, Sendable {
     var timebase: String?
     var sections: [Section]?
     var tracks: [Lane]?
+    /// [blocks] building-block spans with their reasons (LightBlocks.swift).
+    var blocks: [LightBlockSpan]?
+    /// [blocks2] Per-section motif / level marks (Leitmotif, Pianissimo Drop: LIGHTING_BLOCKS_2.md).
+    struct Mark: Decodable, Sendable { var start: Double; var end: Double; var motif: Int?; var occurrence: Int?; var level: Double? }
+    var marks: [Mark]?
 
     /// Show time unit → track seconds.
     func seconds(_ x: Double) -> Double {
@@ -193,7 +198,7 @@ struct LightTimeline: View {
         .frame(height: 30)
     }
 
-    private struct LaneSpec { var label: String; var group: String?; var builds = false }
+    private struct LaneSpec { var label: String; var group: String?; var builds = false; var blocks = false }
 
     /// A drag on the Sections / Builds lanes: draw a new build, move one, or drag its edges.
     private enum DragMode { case create, move(LightBuildSeg), resizeStart(LightBuildSeg), resizeEnd(LightBuildSeg), tap }
@@ -203,6 +208,7 @@ struct LightTimeline: View {
         let groups = (doc.tracks ?? []).map(\.group)
         let specs = [LaneSpec(label: L("light.tl.sections", en: "Sections", ja: "セクション"), group: nil),
                      LaneSpec(label: L("light.tl.builds", en: "Builds", ja: "ビルド"), group: nil, builds: true)]
+            + ((doc.blocks ?? []).isEmpty ? [] : [LaneSpec(label: L("light.tl.blocks", en: "Blocks", ja: "ブロック"), group: nil, blocks: true)])   // [blocks]
             + ["wedges", "bars", "all"].filter(groups.contains).map { LaneSpec(label: laneName($0), group: $0) }
             + groups.filter { !["wedges", "bars", "all"].contains($0) }.uniqued().prefix(3).map { LaneSpec(label: $0, group: $0) }
         let dur = doc.duration
@@ -224,7 +230,9 @@ struct LightTimeline: View {
                     Canvas { ctx, size in
                         for (i, s) in specs.enumerated() {
                             let y = CGFloat(i) * (laneH + 2)
-                            if s.builds {
+                            if s.blocks {   // [blocks]
+                                LightBlockLane.draw(ctx, spans: doc.blocks ?? [], seconds: doc.seconds, y: y, h: laneH, w: w, dur: dur)
+                            } else if s.builds {
                                 drawBuilds(ctx, doc: doc, builds: builds, y: y, h: laneH, w: w, dur: dur)
                             } else if let grp = s.group {
                                 drawLane(ctx, doc: doc, group: grp, y: y, h: laneH, w: w, dur: dur)
@@ -424,6 +432,15 @@ struct LightTimeline: View {
                 let t = ctx.resolve(Text(LightNames.sectionTitle(s.kind, s.label)).font(Typo.label(9)).foregroundColor(Tokens.hi))
                 ctx.draw(t, at: CGPoint(x: x0 + 4, y: y + 2), anchor: .topLeading)
             }
+            // [blocks2] motif letter ("B·2" = second time motif B returns) and held-back level
+            if let mk = doc.marks?.first(where: { abs($0.start - s.start) < 0.01 }), x1 - x0 > 24 {
+                var tag = mk.motif.map { String(UnicodeScalar(UInt8(65 + $0 % 26))) + (mk.occurrence.map { $0 > 1 ? "·\($0)" : "" } ?? "") } ?? ""
+                if let lv = mk.level, lv < 0.999 { tag += (tag.isEmpty ? "" : " ") + "\(Int((lv * 100).rounded()))%" }
+                if !tag.isEmpty {
+                    let t = ctx.resolve(Text(tag).font(Typo.mono(9)).foregroundColor(Tokens.text))
+                    ctx.draw(t, at: CGPoint(x: x1 - 5, y: y + h - 2), anchor: .bottomTrailing)
+                }
+            }
         }
     }
 
@@ -469,6 +486,13 @@ struct LightTimeline: View {
                 Text("\(LightNames.sectionTitle(sec.kind, sec.label)) · \(time(w.seconds(sec.start)))–\(time(w.seconds(sec.end)))")
                     .font(Typo.body(11.5, .medium)).foregroundStyle(LightNames.sectionColor(sec.kind)).fixedSize()
                 Text(sec.why ?? "—").font(Typo.small).foregroundStyle(Tokens.text).lineLimit(compact ? 1 : 2)
+                    .help(sec.why ?? "")
+                // [blocks] the blocks shaping this section (each name's tooltip = its reason)
+                ForEach(Array(LightBlockLane.within(doc.blocks ?? [], sec.start, sec.end).enumerated()), id: \.offset) { _, b in
+                    Text(LightBlockCatalog.shared.info(b.block).map(LightBlockCatalog.name) ?? b.block.replacingOccurrences(of: "_", with: " "))
+                        .font(Typo.label(9)).foregroundStyle(LightBlockLook.color(b.block)).lineLimit(1).fixedSize()
+                        .help(b.why)
+                }
             } else if doc.sections?.isEmpty ?? true {
                 Text(doc.meta.generator?.hasPrefix("soundswitch") == true
                      ? L("light.tl.ssWhy", en: "Imported from your SoundSwitch script as it was; it has no section analysis.",

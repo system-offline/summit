@@ -21,6 +21,8 @@
 pub mod accretion;
 pub mod compose;
 pub mod eval;
+#[cfg(test)]
+mod tests;
 
 use serde::{Deserialize, Serialize};
 
@@ -255,7 +257,7 @@ pub struct ApertureParams {
 
 impl Default for ApertureParams {
     fn default() -> Self {
-        ApertureParams { width_from: 1.0, width_to: 0.2, centre: 0.5, edge: 0.15, brighten: true, release: ApertureRelease::Snap }
+        ApertureParams { width_from: 1.0, width_to: 0.2, centre: 0.5, edge: 0.1, brighten: true, release: ApertureRelease::Snap }
     }
 }
 
@@ -478,10 +480,10 @@ pub fn aperture_level(a: &ApertureParams, p: f32, beats_left: f64, idx: usize, n
     let x = pos(idx, n);
     // the lit core covers fixtures within w/2 of the centre (+ one fixture's worth so width 1 = all)
     let step = if n > 1 { 1.0 / (n - 1) as f32 } else { 1.0 };
-    let half = 0.5 * w + 0.5 * step;
+    let core = 0.5 * w + 0.5 * step;
     let d = (x - a.centre).abs();
     let edge = a.edge.max(1e-3);
-    let m = if d <= half - edge { 1.0 } else if d >= half { 0.0 } else { (half - d) / edge };
+    let m = if d <= core { 1.0 } else { (1.0 - (d - core) / edge).max(0.0) };
     let gain = if a.brighten { 1.0 + 0.6 * (1.0 - w).clamp(0.0, 1.0) } else { 1.0 };
     (m, gain)
 }

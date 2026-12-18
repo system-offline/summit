@@ -122,6 +122,13 @@ The analyzer can be wrong; the user must be able to fix BPM, grid and key by han
 A–H, unique per track); `end_ms` set = a loop (hot loop / memory loop); name, colour (#rrggbb), `source`
 (user / analyzed / imported). CHECK: a hot cue has a slot, nothing else does.
 
+**Auto cues** are `source = 'analyzed'` (the UI says "Auto"; the `structure` analyzer, perform/analysis/src/cues.rs).
+`library::put_auto_cues` replaces only the track's previous auto cues and never a user / imported one (a taken
+hot-cue slot or load cue makes the auto one skip; INSERT OR IGNORE guards races). Accepting one makes it `user`
+(`cues.accept {id, ids?}`); `cues.clear_auto {id, ids?}` removes them; `cues.auto {id}` regenerates now
+(`Queue::run_now`, also `analysis.run_now {id, kinds}`). `app.cues.put` (the deck) keeps the source, name and
+colour of a cue it sends back unchanged. `segments.list {id}` returns phrases and sections.
+
 ### Playlists, likes, history
 
 - `playlists` is one tree: `kind` = `folder | playlist | smart`, `parent_id` (folder; NULL = root), `position`

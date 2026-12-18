@@ -65,6 +65,20 @@ them to GitHub issues once `gh` is logged in.
 - [ ] Supervised first DMX output. Quit SoundSwitch, plug in the Control One, select the Mac's USB port, and set both DMX OUTPUT MODEs to USB/MIXED. The first frame is wedge 1 at 10% red on DMX 2, then blackout. Confirms which universe byte is which and what jack mode means.
 - [ ] Its pads, faders, LEDs and screen over MIDI as a lighting control surface (a mock is being built now).
 
+## LED bars → pixel mode (Pixel Bars agent, 2026-12-18; see `perform/LIGHTING_PIXELS.md`)
+The five OPPSK 224-LED bars can run 16 RGB cells each (53CH mode) instead of one colour (8CH, SoundSwitch's mode).
+Do these on the units themselves. Summit never changes fixture settings or sends DMX for this.
+- [ ] On each bar: **MENU → Addr → 53CH**, then set the start address and press **ENTER**:
+  View Left **101** · View Center Left **154** · Right **207** · View Center Right **260** · Center **313** (was 268).
+  The first four keep their address; only the Center bar moves. Wedges stay as they are.
+- [ ] **MENU → Set → dir**: the same direction on all five bars. Note which end is cell 1.
+- [ ] In Summit: Lighting › Pixel bars tab › Bars: **Pixel bars (53-ch)**. Switch back to *One colour (8-ch)* any time
+  (then set the bars back to 8CH at 101/154/207/260/268 for SoundSwitch).
+- [ ] Supervised check, only with the user's OK: fire *Waterfall* from the Pixel bars tab. Drops should fall from the
+  top to the floor on every bar. If they rise, flip `dir` on the bars (or tell an agent to flip the cell order in the
+  venue). Then check *Shockwave* (the ring starts at the Center bar) and that nothing outside the bars changed.
+- [ ] Note for SoundSwitch: in 53CH its 8CH profile no longer matches. Use Summit, or set the bars back first.
+
 ## Hercules DJControl MIX / Pioneer DDJ controllers
 - [ ] Verify the ported DJControl MIX map and any imported DDJ maps on real hardware once the mapping layer lands (tested on the virtual harness until then).
 

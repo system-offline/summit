@@ -33,7 +33,14 @@ final class PerformBrowserState {
     var query = ""
     var appliedQuery = ""
     var onlyMatches = UserDefaults.standard.bool(forKey: "perform.matches") {
-        didSet { UserDefaults.standard.set(onlyMatches, forKey: "perform.matches") }
+        didSet { UserDefaults.standard.set(onlyMatches, forKey: "perform.matches"); if onlyMatches { onlyShift = false } }
+    }
+    /// [shift-match] Only tracks that fit when played at the deck's tempo with keylock off (PerformShiftMatch.swift).
+    var onlyShift = UserDefaults.standard.bool(forKey: "perform.shift") || PerformShiftStore.demoRequested {
+        didSet {
+            if !PerformModel.isSnapshot { UserDefaults.standard.set(onlyShift, forKey: "perform.shift") }
+            if onlyShift { onlyMatches = false }
+        }
     }
     var sorts: [String: PerformBrowserSort] = {
         guard let d = UserDefaults.standard.data(forKey: "perform.sorts"),
@@ -43,6 +50,7 @@ final class PerformBrowserState {
         didSet { if let d = try? JSONEncoder().encode(sorts) { UserDefaults.standard.set(d, forKey: "perform.sorts") } }
     }
     var selection: Set<String> = []
+    @ObservationIgnored var seenPin = 0   // [shift-match]
     var renaming: Int?
     var flash: Int?
 
@@ -53,10 +61,11 @@ final class PerformBrowserState {
 
     /// Playlists default to their own order; other sources to artist.
     var sort: PerformBrowserSort {
-        get { sorts[sortKey] ?? (isPlaylist ? PerformBrowserSort(column: nil) : PerformBrowserSort(column: "artist")) }
+        get { sorts[sortKey] ?? (isPlaylist || onlyShift ? PerformBrowserSort(column: nil) : PerformBrowserSort(column: "artist")) }
         set { sorts[sortKey] = newValue }
     }
-    private var sortKey: String { isPlaylist ? "playlist" : source.key == "liked" ? "liked" : "all" }
+    /// [shift-match] Shift match has its own sort; "#" (no column) = best score first.
+    private var sortKey: String { onlyShift ? "shift" : isPlaylist ? "playlist" : source.key == "liked" ? "liked" : "all" }
     var isPlaylist: Bool { if case .playlist = source { return true }; if case .rekordbox = source { return true }; return false }
 
     func setQuery(_ q: String) {
@@ -90,7 +99,9 @@ final class PerformBrowserState {
     @ObservationIgnored private var memoKey: [AnyHashable] = []
     @ObservationIgnored private var memoRows: [Track] = []
 
-    func rows(_ lib: LibraryStore, _ pl: PlaylistStore, genres: [String: String], match: PerformMatchRef?) -> [Track] {
+    func rows(_ lib: LibraryStore, _ pl: PlaylistStore, genres: [String: String], match: PerformMatchRef?,
+              shift: PerformShiftStore? = nil) -> [Track] {
+        let shift = shift ?? .shared
         var srcVersion: AnyHashable = 0
         switch source {
         case .playlist(let id): srcVersion = AnyHashable(pl.playlist(id)?.ids ?? [])
@@ -100,15 +111,17 @@ final class PerformBrowserState {
         }
         let key: [AnyHashable] = [source.key, srcVersion, appliedQuery, onlyMatches, sort.column ?? "", sort.ascending,
                                   lib.revision, genres.count, onlyMatches ? AnyHashable(match?.bpm) : 0,
-                                  onlyMatches ? AnyHashable(match?.key) : 0]
+                                  onlyMatches ? AnyHashable(match?.key) : 0,
+                                  onlyShift, onlyShift ? shift.table.version : 0]   // [shift-match]
         if key == memoKey { return memoRows }
-        let r = computeRows(lib, pl, genres: genres, match: match)
+        let r = computeRows(lib, pl, genres: genres, match: match, shift: shift)
         memoKey = key
         memoRows = r
         return r
     }
 
-    private func computeRows(_ lib: LibraryStore, _ pl: PlaylistStore, genres: [String: String], match: PerformMatchRef?) -> [Track] {
+    private func computeRows(_ lib: LibraryStore, _ pl: PlaylistStore, genres: [String: String], match: PerformMatchRef?,
+                             shift: PerformShiftStore) -> [Track] {
         var ts = sourceTracks(lib, pl)
         let words = Self.fold(appliedQuery).split(separator: " ").map(String.init)
         if !words.isEmpty {
@@ -117,6 +130,11 @@ final class PerformBrowserState {
         }
         if onlyMatches, let m = match {
             ts = ts.filter { performBPMMatches($0.bpm.map(Double.init), m.bpm) && PerformCamelot.compatible($0.key, m.key) }
+        }
+        if onlyShift {   // [shift-match]
+            let rank = shift.rank
+            ts = ts.filter { rank[$0.id] != nil }
+            if sort.column == nil { ts.sort { rank[$0.id]! < rank[$1.id]! } }
         }
         let s = sort
         if let c = s.column {
@@ -156,6 +174,7 @@ struct PerformBrowserPane: View {
     private var match: PerformMatchRef? {
         model.matchReference.map { PerformMatchRef(bpm: $0.bpm.map { ($0 * 2).rounded() / 2 }, key: $0.key) }
     }
+    private var shift: PerformShiftStore { .shared }   // [shift-match]
     private var editablePlaylist: Playlist? {
         if case .playlist(let id) = state.source, let p = playlists.playlist(id), !p.isRekordboxMirror { return p }
         return nil
@@ -165,11 +184,14 @@ struct PerformBrowserPane: View {
         let rows = state.rows(library, playlists, genres: model.genres, match: match)
         let editable = editablePlaylist
         let canReorder = editable != nil && state.sort.column == nil && state.sort.ascending && state.appliedQuery.isEmpty && !state.onlyMatches
+            && !state.onlyShift
+        let shiftRef = shift.reference(model, library)   // [shift-match]
         VStack(spacing: 0) {
-            header
+            header(shiftRef)
+            PerformShiftBar(model: model, state: state)   // [shift-match] pinned track / "Match tempo, keylock off"
             Hairline()
             ZStack {
-                PerformBrowserTable(rows: rows, showIndex: state.isPlaylist, reorderable: canReorder, acceptsDrops: editable != nil,
+                PerformBrowserTable(rows: rows, showIndex: state.isPlaylist || state.onlyShift, reorderable: canReorder, acceptsDrops: editable != nil,
                              selection: $state.selection, sort: $state.sort, match: match, onDeck: model.trackIDs,
                              genres: model.genres,
                              onActivate: { model.loadToFreeDeck($0.id, play: playOnActivate) },
@@ -187,13 +209,23 @@ struct PerformBrowserPane: View {
                              onDelete: { ids in
                                  if let p = editable { playlists.remove(trackIDs: ids, from: p.id) }
                              },
-                             menu: { ids in menuItems(ids, editable: editable) }, decks: model.deckCount)
+                             menu: { ids in menuItems(ids, editable: editable) }, decks: model.deckCount,
+                             shift: shift.table, shiftColumn: state.onlyShift)
                 if rows.isEmpty { emptyState(editable: editable) }
             }
             Hairline()
             footer(rows.count, editable: editable, canReorder: canReorder)
         }
         .onAppear(perform: installHook)   // [xdjaz]
+        // [shift-match] Recompute shift matches when the reference, the options or the library change.
+        .task(id: shiftRef.map { shift.query(for: $0, revision: library.revision) }) {
+            try? await Task.sleep(for: .milliseconds(60))
+            guard !Task.isCancelled else { return }
+            await shift.refresh(shiftRef, revision: library.revision)
+        }
+        .onChange(of: shift.pinRequest, initial: true) {   // "Find Shift Matches" (track menu) turns Shift match on
+            if shift.pinRequest != state.seenPin { state.seenPin = shift.pinRequest; state.onlyShift = true }
+        }
     }
 
     // MARK: header
@@ -207,7 +239,7 @@ struct PerformBrowserPane: View {
         }
     }
 
-    private var header: some View {
+    private func header(_ shiftRef: PerformShiftRef?) -> some View {
         HStack(spacing: Tokens.s3) {
             Text(sourceName).font(Typo.body(13, .semibold)).foregroundStyle(Tokens.hi).lineLimit(1)
                 .frame(maxWidth: 220, alignment: .leading)
@@ -217,7 +249,12 @@ struct PerformBrowserPane: View {
             PerformDeckButton(title: PerfS.matchesTitle, icon: "checkmark.seal", lit: state.onlyMatches, color: Tokens.green,
                        reason: match == nil ? PerfS.matchesNoDeck : nil, help: PerfS.matchesHelp, height: 24,
                        onRefuse: { model.refuse(nil, $0) }) { state.onlyMatches.toggle() }
-            if let m = model.matchReference {
+            PerformShiftControls(model: model, state: state, reference: shiftRef)   // [shift-match]
+            if state.onlyShift, let r = shift.ref {
+                Text(PerfShiftS.legend(r)).foregroundStyle(PerformShiftColor.color)
+                    .font(Typo.body(11)).lineLimit(1).truncationMode(.tail)
+                    .help(PerfShiftS.legendHelp(r))
+            } else if let m = model.matchReference {
                 Text(PerfS.greenFits(m.deck)).foregroundStyle(Tokens.green)
                     .font(Typo.body(11)).lineLimit(1).truncationMode(.tail)
                     .help(PerfS.greenFits(m.deck) + " " + PerfS.refDetail(m.bpm, m.key) + ". " + PerfS.matchRowHelp)
@@ -272,6 +309,9 @@ struct PerformBrowserPane: View {
                        actionTitle: state.source == .all ? nil : PerfS.searchAll) {
                 state.source = .all
             }
+        } else if state.onlyShift {   // [shift-match]
+            EmptyState(PerfShiftS.noFitsTitle, symbol: "arrow.up.and.down.text.horizontal", message: shift.ref == nil ? PerfShiftS.noDeck : PerfShiftS.noFits,
+                       actionTitle: PerfShiftS.off) { state.onlyShift = false }
         } else if state.onlyMatches {
             EmptyState(PerfS.noFitsTitle, symbol: "checkmark.seal", message: PerfS.noFits, actionTitle: PerfS.matchesOff) { state.onlyMatches = false }
         } else if editable != nil {

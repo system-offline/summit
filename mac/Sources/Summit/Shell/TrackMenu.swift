@@ -39,6 +39,11 @@ extension AppModel {
             .action(L("tm.finder", en: "Show in Finder", ja: "Finder で表示"), symbol: "folder") { [weak self] in self?.revealInFinder(ids) },
             .action(L("tm.copy", en: "Copy", ja: "コピー"), symbol: "doc.on.doc") { [weak self] in self?.copyTracks(ids) },
             .action(L("tm.similar", en: "Similar Songs", ja: "似ている曲"), symbol: "waveform.path.ecg") { [router] in router.go(.search, "similar:\(t.index)") },
+            // [shift-match] Tracks that fit this one when played at its tempo with keylock off (Perform browser).
+            .action(PerfShiftS.find, symbol: "arrow.up.and.down.text.horizontal", enabled: n == 1 && t.key != nil) { [router] in
+                PerformShiftStore.shared.pin(first)
+                if router.route.screen != .perform && router.route.screen != .lighting { router.go(.perform) }
+            },
             .action(L("showOnMap"), symbol: "circle.hexagongrid") { [router] in router.go(.map, "track:\(t.index)") },
             .action(L("tm.tree", en: "Explore in Tree", ja: "ツリーでたどる"), symbol: "point.3.connected.trianglepath.dotted") { [router] in router.go(.tree, "track:\(t.index)") },
         ]

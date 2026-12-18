@@ -150,6 +150,9 @@ pub fn call(l: &mut LightState, m: &str, p: &Value) -> R {
         "show" => show_call(l, m, p),
         "venue" | "profile" | "profiles" => venue_call(l, m, p),
         "control" => crate::lighting_control::call(l, m, p),
+        "pixel" => crate::lighting_pixels::call(l, m, p), // [pixels]
+        "blocks" | "accretion" => crate::lighting_blocks::call(l, m, p), // [blocks]
+        "perception" | "blocks2" => scene_call(l, m, p), // [blocks2]
         _ => Err(format!("unknown method {m:?}")),
     }
 }
@@ -300,6 +303,28 @@ fn scene_call(l: &mut LightState, m: &str, p: &Value) -> R {
             sys(l)?.send(LiveCmd::StackRelease { fade_ms: f32_or(p, "fade_ms", 500.0) });
             Ok(Value::Null)
         }
+        // [blocks2] Perception test (LIGHTING_BLOCKS_2.md 19–20): a built-in timed stack, not saved.
+        "perception.start" => {
+            let test = p.get("test").and_then(|v| v.as_str()).unwrap_or("all");
+            let (stack, scenes) = perform_lighting::blocks2::perception::stack(test);
+            sys(l)?.send(LiveCmd::StackLoad { stack, scenes, go: true });
+            Ok(json!({ "duration_ms": perform_lighting::blocks2::perception::duration_ms(test) }))
+        }
+        // → {blocks: [BlockInfo], presets: {style: {emotion, blocks2}}, suggested: {style: [id]}}
+        "blocks2.catalog" => {
+            use perform_lighting::generate::{GenParams, STYLES};
+            let presets: serde_json::Map<String, Value> = STYLES
+                .iter()
+                .map(|s| {
+                    let g = GenParams::preset(s);
+                    (s.to_string(), json!({"emotion": g.emotion, "blocks2": g.blocks2}))
+                })
+                .collect();
+            let suggested: serde_json::Map<String, Value> =
+                STYLES.iter().map(|s| (s.to_string(), json!(perform_lighting::blocks2::gen::suggested(s)))).collect();
+            Ok(json!({"blocks": perform_lighting::blocks2::gen::catalog(), "presets": presets, "suggested": suggested}))
+        }
+        // [/blocks2]
         _ => Err(format!("unknown method {m:?}")),
     }
 }

@@ -564,18 +564,29 @@ fn leitmotif(cx: &mut Ctx, show: &mut Show) {
     let n = cx.a.sections.len();
     let mut first: std::collections::BTreeMap<u8, usize> = Default::default();
     let mut last: std::collections::BTreeMap<u8, usize> = Default::default();
+    let mut count: std::collections::BTreeMap<u8, usize> = Default::default();
     for si in 0..n {
         let t = &cx.a.traits[si];
         first.entry(t.motif).or_insert(si);
         last.insert(t.motif, si);
+        *count.entry(t.motif).or_insert(0) += 1;
+    }
+    // a loop-based tool track is one motif throughout: nothing to recall (a no-op)
+    let biggest = count.values().copied().max().unwrap_or(0);
+    let one_motif = n >= 4 && biggest * 10 >= n * 7;
+    if one_motif {
+        cx.notes.push(format!("leitmotif: {biggest} of {n} sections are the same music (a loop-based track): looks not repeated"));
     }
     for si in 0..n {
         let t = cx.a.traits[si].clone();
         let (a0, a1) = cx.spans[si];
         let letter = motif_letter(t.motif);
         show.marks.push(SectionMark { start: a0, end: a1, motif: Some(t.motif), occurrence: Some(t.occurrence), level: 1.0 });
-        let f = first[&t.motif];
-        if f == si {
+        if one_motif {
+            continue;
+        }
+        let f = t.echo_of.map(|x| x as usize).filter(|&x| x < si).unwrap_or(first[&t.motif]);
+        if first[&t.motif] == si {
             let returns = (si + 1..n).filter(|&j| cx.a.traits[j].motif == t.motif).count();
             if returns > 0 {
                 why(show, si, format!("motif {letter}: first heard here (returns {returns}×)"));
@@ -583,6 +594,10 @@ fn leitmotif(cx: &mut Ctx, show: &mut Show) {
             continue;
         }
         let label_f = show.sections[f].label.clone();
+        if summit_analysis::dramaturgy::kind_class(cx.a.sections[f].kind) != summit_analysis::dramaturgy::kind_class(cx.a.sections[si].kind) {
+            why(show, si, format!("motif {letter} ({}): the music of {label_f} returns in another role, keeps its own look", t.occurrence));
+            continue;
+        }
         if t.similarity < lm.min_similarity {
             why(show, si, format!("motif {letter} ({}): too loose a match ({:.0} %) to repeat {label_f}'s look", t.occurrence, t.similarity * 100.0));
             continue;
@@ -673,7 +688,7 @@ fn ordinal(n: u8) -> String {
 fn quiet(cx: &Ctx, si: usize) -> bool {
     let s = &cx.a.sections[si];
     let t = &cx.a.traits[si];
-    !matches!(s.kind, SectionKind::Drop | SectionKind::Build | SectionKind::Chorus) && s.energy < 0.5 && (s.low < 0.45 || t.kick_density < 1.0) && s.energy >= 0.06
+    !matches!(s.kind, SectionKind::Drop | SectionKind::Build | SectionKind::Chorus) && s.energy < 0.5 && (s.low < 0.45 || t.kick_density < 1.0)
 }
 
 fn ganzfeld(cx: &mut Ctx, show: &mut Show) {
@@ -691,6 +706,8 @@ fn ganzfeld(cx: &mut Ctx, show: &mut Show) {
             sj += 1;
         }
         let (a0, a1) = (cx.spans[si].0, cx.spans[sj].1);
+        // start where the generator lit the passage (a dark intro stays dark)
+        let a0 = cx.primary.and_then(|ti| show.tracks[ti].cues.iter().filter(|c| c.end > a0 && c.start < a1 && c.intensity > 0.01).map(|c| c.start.max(a0)).next()).unwrap_or(a1);
         let bars = (a1 - a0) / 4.0;
         if bars + 1e-9 < g.min_bars as f64 {
             si = sj + 1;
@@ -751,7 +768,7 @@ fn hex(c: Color) -> String {
 fn contrast(cx: &mut Ctx, show: &mut Show) {
     let cp = cx.p.blocks2.contrast.clone();
     let mut cands: Vec<usize> = (0..cx.a.sections.len())
-        .filter(|&i| !cx.taken[i] && matches!(cx.a.sections[i].kind, SectionKind::Verse | SectionKind::Other | SectionKind::Bridge) && cx.a.sections[i].bars >= 8)
+        .filter(|&i| !cx.taken[i] && matches!(cx.a.sections[i].kind, SectionKind::Verse | SectionKind::Other | SectionKind::Bridge) && cx.a.sections[i].bars >= 8 && cx.a.sections[i].energy < 0.8)
         .collect();
     cands.sort_by_key(|&i| std::cmp::Reverse(cx.a.sections[i].bars));
     cands.truncate(cp.max_sections as usize);
@@ -873,7 +890,7 @@ fn scroll_and_body(cx: &mut Ctx, show: &mut Show) {
         }
         let s = &cx.a.sections[si];
         let t = cx.a.traits[si].clone();
-        let groove = matches!(s.kind, SectionKind::Verse | SectionKind::Other | SectionKind::Bridge | SectionKind::Intro);
+        let groove = matches!(s.kind, SectionKind::Verse | SectionKind::Other | SectionKind::Bridge | SectionKind::Intro | SectionKind::Outro);
         if !groove || s.bars < 8 || s.energy < 0.12 || t.lead_alone {
             continue;
         }
@@ -881,7 +898,7 @@ fn scroll_and_body(cx: &mut Ctx, show: &mut Show) {
         let Some((col, lvl)) = look_in(show, cx.primary, a0, a1) else { continue };
         // percussive (drums lead, no clear key) → scroll; a groove with harmony → body
         let density_ok = (3.0..=12.0).contains(&t.onset_density) || (3.0..=12.0).contains(&(t.kick_density * 2.0));
-        let percussive = t.key_clarity < 0.5 || s.kind == SectionKind::Intro;
+        let percussive = t.key_clarity < 0.5 || matches!(s.kind, SectionKind::Intro | SectionKind::Outro);
         if want_scroll && density_ok && percussive && s.energy < 0.8 && t.kick_density >= 0.5 {
             let ds = cx.p.blocks2.data_scroll.clone();
             let step = scroll_step(bpm);
@@ -917,7 +934,7 @@ fn scroll_and_body(cx: &mut Ctx, show: &mut Show) {
             lane(show, "data_scroll", a0, a1, text);
             continue;
         }
-        if want_body && t.kick_density >= 0.75 && (0.2..0.85).contains(&s.energy) && cx.p.movement >= 0.3 {
+        if want_body && t.kick_density >= 0.75 && s.energy >= 0.2 && cx.p.movement >= 0.3 && s.kind != SectionKind::Outro {
             let pb = cx.p.blocks2.physics_body.clone();
             let loud = &cx.a.curves.loudness;
             let impulses: Vec<(f64, f32)> = cx
@@ -925,11 +942,15 @@ fn scroll_and_body(cx: &mut Ctx, show: &mut Show) {
                 .kicks
                 .iter()
                 .filter(|&&k| k >= s.start && k < s.end)
-                .map(|&k| {
-                    let bi = cx.a.beat_at(k).round().max(0.0) as usize;
-                    (cx.beat_of(k), loud.get(bi).copied().unwrap_or(0.7).clamp(0.3, 1.0))
+                .filter_map(|&k| {
+                    // kicks near a beat, one per beat (bass notes between beats don't throw it)
+                    let b = cx.a.beat_at(k);
+                    let bi = b.round();
+                    ((b - bi).abs() < 0.15).then(|| (bi + cx.beat0, loud.get(bi.max(0.0) as usize).copied().unwrap_or(0.7).clamp(0.3, 1.0)))
                 })
                 .collect();
+            let mut impulses = impulses;
+            impulses.dedup_by(|x, y| (x.0 - y.0).abs() < 0.5);
             let dt = 0.0625;
             let x = simulate_body(&pb, &impulses, a0, a1, dt);
             let path = PathParams {
@@ -967,8 +988,10 @@ fn timbre_light(cx: &mut Ctx, show: &mut Show) {
         let s = &cx.a.sections[si];
         let t = &cx.a.traits[si];
         let riser = cx.a.risers.iter().any(|r| r.end > s.start && r.start < s.end);
-        let noisy = riser || t.flatness_sd > 0.08 || (t.flatness > 0.45 && s.kind == SectionKind::Build);
-        let sweep = tl.temperature && t.centroid_range > 0.35;
+        // risers and sound design that moves (not a steady groove's hats)
+        let calm = matches!(s.kind, SectionKind::Verse | SectionKind::Other);
+        let noisy = riser || (!calm && t.flatness_sd > 0.25) || (t.flatness > 0.45 && s.kind == SectionKind::Build);
+        let sweep = tl.temperature && t.centroid_range > 0.5 && matches!(s.kind, SectionKind::Build | SectionKind::Break | SectionKind::Intro | SectionKind::Outro);
         if !(noisy || sweep) || cx.taken[si] && !riser {
             continue;
         }
@@ -1011,8 +1034,8 @@ fn afterimage(cx: &mut Ctx, show: &mut Show) {
         }
         let (a0, a1) = cx.spans[si];
         let secs = (a1 - a0) * mpb / 1000.0;
-        if secs < 16.0 {
-            continue;
+        if secs < 20.0 {
+            continue; // the eye needs ≥ ~20 s of unchanging colour to adapt
         }
         let adapt_beats = ((ap.adapt_s.max(20.0) as f64 * 1000.0 / mpb) / 4.0).round() * 4.0;
         let st = (a1 - adapt_beats).max(a0);
@@ -1048,10 +1071,12 @@ fn listening_dark(cx: &mut Ctx, show: &mut Show) {
     let ld = cx.p.blocks2.listening_dark.clone();
     let n = cx.a.sections.len();
     // the track's emotional peak: the loudest drop (else the loudest section)
-    let peak = (0..n)
-        .filter(|&i| cx.a.sections[i].kind == SectionKind::Drop)
-        .max_by(|&x, &y| cx.a.sections[x].energy.total_cmp(&cx.a.sections[y].energy))
-        .or_else(|| (0..n).max_by(|&x, &y| cx.a.sections[x].energy.total_cmp(&cx.a.sections[y].energy)));
+    // (the first of equals: the darkness follows the first time the track peaks)
+    let loudest = |it: &mut dyn Iterator<Item = usize>| it.fold(None::<usize>, |b, i| match b {
+        Some(j) if cx.a.sections[j].energy >= cx.a.sections[i].energy - 0.02 => Some(j),
+        _ => Some(i),
+    });
+    let peak = loudest(&mut (0..n).filter(|&i| cx.a.sections[i].kind == SectionKind::Drop)).or_else(|| loudest(&mut (0..n)));
     let Some(peak) = peak else { return };
     let best = (peak + 1..n)
         .filter(|&i| cx.a.traits[i].lead_alone && cx.a.sections[i].bars >= 4 && cx.a.sections[i].kind != SectionKind::Intro && !cx.taken[i])

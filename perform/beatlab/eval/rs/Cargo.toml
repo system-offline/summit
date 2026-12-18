@@ -1,0 +1,16 @@
+# Standalone (own workspace, own target dir) so the beat lab never touches perform's shared build.
+[package]
+name = "blprep"
+version = "0.1.0"
+edition = "2021"
+description = "Beat lab eval: decode through summit_codec (the engine's timeline) and dump Summit's own grids"
+
+[workspace]
+
+[dependencies]
+summit_codec = { path = "../../../codec" }
+summit_analysis = { path = "../../../analysis" }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3

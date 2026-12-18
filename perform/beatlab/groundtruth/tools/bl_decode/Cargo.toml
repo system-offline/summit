@@ -1,0 +1,16 @@
+# Beat Lab A: decode a library file (read-only) through Summit's one decoder into a float WAV in a
+# scratch dir, so ground truth is in exactly the timeline the engine plays. Standalone (not a
+# workspace member): build with
+#   cargo build --release --manifest-path perform/beatlab/groundtruth/tools/bl_decode/Cargo.toml --target-dir <scratch>/target
+[package]
+name = "bl_decode"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+summit_codec = { path = "../../../../codec" }
+
+[profile.release]
+opt-level = 3

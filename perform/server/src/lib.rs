@@ -16,6 +16,7 @@ pub mod garmin;
 pub mod http;
 pub mod lan;
 pub mod media;
+pub mod mtp;
 pub mod phone;
 pub mod sys;
 pub mod transcode;

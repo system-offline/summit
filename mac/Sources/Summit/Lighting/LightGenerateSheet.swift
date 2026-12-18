@@ -41,6 +41,11 @@ struct LightGenerateSheet: View {
             slider(L("light.sheet.build", en: "Build drama", ja: "ビルドの演出"), $p.build_drama, 0...1,
                    L("light.sheet.build.h2", en: "0 = simple chase into drops · 1 = 16-bar builds: strobe ramp, wash to white",
                      ja: "0＝シンプルなチェイス・1＝16小節のビルド（ストロボ加速・白へ）"))
+            // [pixels] pixel-bar patterns (LightPixelGallery.swift)
+            slider(L("px.sheet.amount", en: "Pixel patterns", ja: "ピクセル"), LightPixelStyle.amount($p), 0...1,
+                   L("px.sheet.amount.h", en: "Bars: 0 = no patterns · 1 = waterfall, shockwave… every phrase", ja: "バー：0＝なし・1＝全フレーズで滝や衝撃波など"))
+            slider(L("px.sheet.variety", en: "Pattern variety", ja: "パターンの変化"), LightPixelStyle.variety($p), 0...1,
+                   L("px.sheet.variety.h", en: "0 = one per section kind · 1 = new every phrase, wild ones too", ja: "0＝セクションの種類ごと・1＝フレーズごと（派手なものも）"))
             row("") {
                 VStack(alignment: .leading, spacing: 6) {
                     Toggle(L("light.sheet.bbd", en: "Blackout on the beat before each drop", ja: "ドロップ直前の 1 拍を暗転"), isOn: $p.blackout_before_drop)
@@ -48,6 +53,8 @@ struct LightGenerateSheet: View {
                 }
                 .toggleStyle(.checkbox).font(Typo.small)
             }
+            LightBlocksSection(p: $p)   // [blocks] building blocks 11–20 (LightBlocks.swift)
+            LB2GenerateSection(p: $p)   // [blocks2] batch-2 blocks (LightBlocks2.swift)
             Hairline()
             HStack {
                 Button(L("light.sheet.reset", en: "Reset to {s}", ja: "{s} に戻す", ["s": LightNames.style(p.style)])) { p = .preset(p.style) }

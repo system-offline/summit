@@ -306,7 +306,7 @@ impl Card {
     }
 }
 
-fn free_and_capacity(p: &Path) -> (f64, f64) {
+pub fn free_and_capacity(p: &Path) -> (f64, f64) {
     #[cfg(unix)]
     unsafe {
         #[repr(C)]
@@ -420,7 +420,7 @@ pub struct Sync {
     dir: PathBuf,
     cfg_lock: Mutex<()>,
     job: Mutex<Option<Arc<SJob>>>,
-    contents: Mutex<HashMap<String, Value>>,
+    pub(crate) contents: Mutex<HashMap<String, Value>>,
     index: Mutex<(PathBuf, Option<Instant>, Arc<HashMap<String, String>>)>,
     served: Mutex<HashMap<String, String>>,
 }
@@ -825,7 +825,7 @@ pub fn fiio_status(cfg: &Map<String, Value>) -> Value {
     out
 }
 
-fn is_mount(p: &Path) -> bool {
+pub fn is_mount(p: &Path) -> bool {
     let dev = std::fs::metadata(p).map(|m| m.dev()).ok();
     let pdev = p.parent().and_then(|q| std::fs::metadata(q).ok()).map(|m| m.dev());
     dev.is_some() && dev != pdev

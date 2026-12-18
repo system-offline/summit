@@ -47,13 +47,16 @@ struct LightScreen: View {
                     LightPanelDivider(width: $panelWidth, maxWidth: geo.size.width * 0.6)
                     VStack(spacing: 0) {
                         Segmented(selection: $side, options: [("tracks", L("light.side.tracks", en: "Tracks", ja: "曲")),
-                                                              ("shows", L("light.side.shows", en: "Light shows", ja: "ライトショー"))],
+                                                              ("shows", L("light.side.shows", en: "Light shows", ja: "ライトショー")),
+                                                              ("pixels", L("light.side.pixels", en: "Pixel bars", ja: "ピクセルバー"))],   // [pixels]
                                   compact: true)
                             .fixedSize()
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, Tokens.s3).frame(height: 34)
                         Hairline(color: Tokens.lineSoft)
-                        if (m.snapshotSide ?? side) == "shows" { LightShowsPanel(narrow: narrow) } else { LightBrowser() }
+                        if (m.snapshotSide ?? side) == "shows" { LightShowsPanel(narrow: narrow) }
+                        else if (m.snapshotSide ?? side) == "pixels" { LightPixelPanel() }   // [pixels]
+                        else { LightBrowser() }
                     }
                     .frame(width: min(max(narrow && panelWidth == 420 ? 300 : panelWidth, 280), max(280, geo.size.width * 0.6)))   // default 300 when narrow
                 }
@@ -169,6 +172,7 @@ struct LightControlBar: View {
                 .fixedSize()
                 .help(L("light.blackout.help", en: "All lights dark until you press it again", ja: "もう一度押すまで全灯を消します"))
                 LightBuildButton()
+                LightBlockPads()   // [blocks] House · Freeze · set clock (LightBlocks.swift)
                 HStack(spacing: Tokens.s2) {
                     Text(L("light.master", en: "Master", ja: "マスター")).labelStyle(10).fixedSize()
                     Slider(value: Binding(get: { m.master }, set: { m.setMaster($0) }), in: 0...1)
@@ -366,6 +370,7 @@ enum LightNames {
         case "chill": L("light.style.chill", en: "Chill", ja: "チル")
         case "party": L("light.style.party", en: "Party", ja: "パーティー")
         case "big_room": L("light.style.bigroom", en: "Big room", ja: "ビッグルーム")
+        case "restraint": L("light.style.restraint", en: "Restraint", ja: "抑制")   // [blocks]
         default: s.capitalized
         }
     }

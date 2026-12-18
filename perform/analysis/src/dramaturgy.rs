@@ -25,8 +25,12 @@ pub struct SectionTraits {
     pub motif: u8,
     /// 1 = first time this motif is heard, 2 = its first return …
     pub occurrence: u8,
-    /// Similarity 0..1 to the motif's first occurrence (1 for the first).
+    /// Similarity 0..1 to `echo_of` (1 for a first occurrence).
     pub similarity: f32,
+    /// The earlier section (index) this one returns as: the best-matching earlier section of the
+    /// same motif, preferring one of the same kind class (a drop echoes a drop, not the intro).
+    #[serde(default)]
+    pub echo_of: Option<u16>,
     /// −1 = clearly minor … +1 = clearly major (0 = can't tell).
     pub mode: f32,
     /// 0..1: how clearly one key fits (low = drums only, atonal, dense chromatic harmony).
@@ -339,6 +343,7 @@ fn section_traits(inp: &TraitInput, s: &Segment, flat: &[f32], bright: &[f32]) -
         motif: 0,
         occurrence: 1,
         similarity: 1.0,
+        echo_of: None,
         mode,
         key_clarity,
         tonic,
@@ -475,8 +480,31 @@ fn motifs(inp: &TraitInput, sections: &[Segment], traits: &mut [SectionTraits]) 
         for (k, &s) in c.iter().enumerate() {
             traits[s].motif = m.min(255) as u8;
             traits[s].occurrence = (k + 1).min(255) as u8;
-            traits[s].similarity = if k == 0 { 1.0 } else { sim[c[0]][s] };
+            if k == 0 {
+                traits[s].similarity = 1.0;
+                continue;
+            }
+            let class = kind_class(sections[s].kind);
+            let best = c[..k].iter().copied().max_by(|&x, &y| sim[x][s].total_cmp(&sim[y][s])).unwrap();
+            let same = c[..k].iter().copied().filter(|&x| kind_class(sections[x].kind) == class).max_by(|&x, &y| sim[x][s].total_cmp(&sim[y][s]));
+            let echo = match same {
+                Some(x) if sim[x][s] >= 0.9 * sim[best][s] => x,
+                _ => best,
+            };
+            traits[s].echo_of = Some(echo as u16);
+            traits[s].similarity = sim[echo][s];
         }
+    }
+}
+
+/// Kinds that play the same role (a return copies a look only within its class).
+pub fn kind_class(k: SectionKind) -> u8 {
+    match k {
+        SectionKind::Drop | SectionKind::Chorus => 0,
+        SectionKind::Verse | SectionKind::Bridge | SectionKind::Other => 1,
+        SectionKind::Build => 2,
+        SectionKind::Break => 3,
+        SectionKind::Intro | SectionKind::Outro => 4,
     }
 }
 
@@ -623,7 +651,7 @@ pub fn synth_story_track(sr: u32) -> (Vec<f32>, f64, f64, Vec<usize>) {
         }
         let duck = 0.3 + 0.7 * (ph / 0.12).min(1.0) as f32;
         match sec {
-            0 => s += chord(t, &[261.63, 329.63, 392.0], 0.02),
+            0 => s += chord(t, &[261.63, 329.63, 392.0], 0.06),
             1 => {
                 s += 0.25 * duck * (2.0 * PI * if alt { 87.31 } else { 65.41 } * t).sin() as f32;
                 s += chord(t, if alt { &[349.23, 440.0, 523.25] } else { &[261.63, 329.63, 392.0] }, 0.05);

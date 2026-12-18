@@ -108,7 +108,8 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
     let mut whys: Vec<(usize, String)> = vec![];
     let mut prev: Option<Pattern> = None;
     // building blocks own their spans (they shape the bars themselves): pixel patterns stay out
-    let spans: Vec<(f64, f64)> = show.blocks.iter().map(|b| (b.start, b.end)).collect();
+    // (level-only marks such as pianissimo scale everything at render time: not a span to avoid)
+    let spans: Vec<(f64, f64)> = show.blocks.iter().filter(|b| !matches!(b.block.as_str(), "pianissimo")).map(|b| (b.start, b.end)).collect();
     let mut count = 0usize;
     for (si, sec) in show.sections.clone().iter().enumerate() {
         let (s, e) = (sec.start.max(0.0), sec.end);

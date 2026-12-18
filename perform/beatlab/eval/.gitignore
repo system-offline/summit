@@ -1,0 +1,6 @@
+.venv/
+cache/
+rs/target/
+plots/
+__pycache__/
+*.log

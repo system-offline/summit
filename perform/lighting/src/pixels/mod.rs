@@ -472,6 +472,33 @@ impl PixelMap {
     }
 }
 
+// ------------------------------------------------------------------ fixture-level fallback
+
+thread_local! {
+    static RAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Evaluate with pixel cues giving their raw base look (no fallback pattern): the renderer's
+/// per-cell pass needs the cue's colour / envelope / strobe before the pattern.
+pub(crate) fn raw<R>(f: impl FnOnce() -> R) -> R {
+    RAW.with(|r| r.set(true));
+    let out = f();
+    RAW.with(|r| r.set(false));
+    out
+}
+
+/// A pixel cue at fixture level (`eval_cue`; scenes, thumbnails, `sample_rig`): the mean of the
+/// fixture's column of the pattern, fixture `idx` of `n` spread evenly across the canvas.
+pub fn fallback(fx: &PixelFx, b: f32, len: f32, beat: f64, idx: usize, n: usize, base: Look) -> Look {
+    if RAW.with(|r| r.get()) {
+        return base;
+    }
+    let mut fr = effects::Frame::blank();
+    effects::prepare_into(&mut fr, fx, &effects::Ctx { b, len, beat }, &base, n, 16);
+    let x = if n > 1 { idx as f32 / (n - 1) as f32 } else { 0.5 };
+    emitted_to_look(render::column_mean(fx, &fr, x, idx, n), &base)
+}
+
 // ------------------------------------------------------------------ colour helpers
 
 /// Emitted light (0..1 per r,g,b; may exceed 1) → a Look (colour at full, intensity = peak).

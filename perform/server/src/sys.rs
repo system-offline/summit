@@ -33,6 +33,14 @@ extern "C" {
 }
 
 /// "Will's MacBook Pro" (System Settings › General › Sharing), as `scutil --get ComputerName`.
+/// A CFString's text (not released).
+#[cfg(target_os = "macos")]
+pub fn cf_string(s: CFStringRef) -> Option<String> {
+    let mut buf = vec![0 as c_char; 1024];
+    let ok = unsafe { CFStringGetCString(s, buf.as_mut_ptr(), buf.len() as isize, kCFStringEncodingUTF8) };
+    (ok != 0).then(|| unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned())
+}
+
 pub fn computer_name() -> String {
     #[cfg(target_os = "macos")]
     unsafe {

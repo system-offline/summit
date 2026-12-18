@@ -1,0 +1,455 @@
+import AppKit
+import Observation
+import PerformEngine
+import SummitKit
+import SummitUI
+import SwiftUI
+
+// [shift-match] "Shift match": tracks that land in a fitting key when played at the deck's tempo with keylock off
+// (perform/core/src/shift.rs, `shift.matches`). Slower tracks sped up are favoured. Shared by the Perform and
+// Lighting browsers (both embed PerformBrowserPane).
+
+/// The highlight colour: lilac, apart from Matches' green and the selection blue.
+enum PerformShiftColor {
+    static let color = Color(hex: 0xC6A2FF)
+    static let ns = NSColor(color)
+    /// 30–50 cents: borderline.
+    static let borderline = Color(hex: 0xFFC46B)
+    static func cents(_ c: Double) -> Color { abs(c) <= 30 ? color : borderline }
+}
+
+/// One candidate (`shift.matches` row).
+struct PerformShiftHit: Decodable, Equatable, Sendable {
+    let uid: String
+    let bpm: Double
+    let ratio: Double
+    let tempoPct: Double
+    let timeMult: Double
+    let semitones: Double
+    let transpose: Int
+    let cents: Double
+    let centsOff: Double
+    let key: String
+    let effectiveKey: String
+    let refKey: String
+    let relation: String
+    let score: Double
+
+    var pctText: String { String(format: "%+.1f%%", tempoPct) }
+    var keyText: String { "\(key) → \(effectiveKey)" }
+}
+
+/// What the hits were computed against: the deck you're hearing, or a track picked with "Find shift matches".
+struct PerformShiftRef: Hashable {
+    /// nil = a pinned track (its own tempo and key).
+    var deck: Int?
+    var uid: String
+    var bpm: Double?
+    var key: String?
+    var pitch: Double
+    var heardKey: String?
+    var title: String
+}
+
+/// What the browser table needs (compared by version only, so updates stay cheap).
+struct PerformShiftTable: Equatable {
+    var version = 0
+    var hits: [String: PerformShiftHit] = [:]
+    var ref: PerformShiftRef?
+    static func == (a: Self, b: Self) -> Bool { a.version == b.version && a.ref == b.ref }
+}
+
+@MainActor @Observable
+final class PerformShiftStore {
+    static let shared = PerformShiftStore()
+
+    var speedUpOnly = UserDefaults.standard.bool(forKey: "perform.shift.upOnly") {
+        didSet { UserDefaults.standard.set(speedUpOnly, forKey: "perform.shift.upOnly") }
+    }
+    var maxUp: Double = UserDefaults.standard.object(forKey: "perform.shift.maxUp") as? Double ?? 8 {
+        didSet { UserDefaults.standard.set(maxUp, forKey: "perform.shift.maxUp") }
+    }
+    var maxDown: Double = UserDefaults.standard.object(forKey: "perform.shift.maxDown") as? Double ?? 4 {
+        didSet { UserDefaults.standard.set(maxDown, forKey: "perform.shift.maxDown") }
+    }
+    var extended = UserDefaults.standard.bool(forKey: "perform.shift.extended") {
+        didSet { UserDefaults.standard.set(extended, forKey: "perform.shift.extended") }
+    }
+    /// A track picked with "Find shift matches for this track" (instead of the deck).
+    var pinned: String?
+    /// Bumped by "Find shift matches" so open browsers switch to Shift match.
+    private(set) var pinRequest = 0
+
+    private(set) var table = PerformShiftTable()
+    /// Score order (best first).
+    private(set) var ranked: [String] = []
+    private(set) var rank: [String: Int] = [:]
+    /// Deck offers dismissed (deck, track) this session.
+    var dismissedOffers: Set<String> = []
+
+    @ObservationIgnored private var done: Query?
+
+    func pin(_ uid: String) {
+        pinned = uid
+        pinRequest += 1
+    }
+
+    var hits: [String: PerformShiftHit] { table.hits }
+    var ref: PerformShiftRef? { table.ref }
+
+    /// The reference to use now.
+    func reference(_ model: PerformModel, _ lib: LibraryStore) -> PerformShiftRef? {
+        if let uid = pinned, let t = lib.track(id: uid) {
+            return PerformShiftRef(deck: nil, uid: uid, bpm: nil, key: nil, pitch: 0, heardKey: t.key, title: t.title)
+        }
+        guard let d = model.reference, let id = model.trackIDs[d], let t = lib.track(id: id), let k = t.key,
+              let bpm = model.decks[d].bpm, bpm > 0 else { return nil }
+        let deck = model.decks[d]
+        let rate = deck.rate > 0 ? deck.rate : 1
+        let pitch = deck.keylock ? 0 : 12 * log2(rate)
+        return PerformShiftRef(deck: d, uid: id, bpm: (bpm * rate * 100).rounded() / 100, key: k,
+                               pitch: (pitch * 100).rounded() / 100, heardKey: model.key(of: d).shifted ?? k, title: t.title)
+    }
+
+    struct Query: Encodable, Hashable {
+        struct R: Encodable, Hashable { var uid: String; var bpm: Double?; var key: String?; var pitch: Double }
+        struct O: Encodable, Hashable {
+            var maxUpPct: Double
+            var maxDownPct: Double
+            var speedUpOnly: Bool
+            var preferSpeedUp = true
+            var maxCents = 50.0
+            var extended: Bool
+        }
+        var ref: R
+        var limit = 2000
+        var opts: O
+        var revision: Int
+    }
+
+    func query(for r: PerformShiftRef, revision: Int) -> Query {
+        Query(ref: .init(uid: r.uid, bpm: r.bpm, key: r.key, pitch: r.pitch),
+              opts: .init(maxUpPct: maxUp, maxDownPct: speedUpOnly ? 0 : maxDown, speedUpOnly: speedUpOnly, extended: extended),
+              revision: revision)
+    }
+
+    /// Recompute when the reference, the options or the library changed (a few ms in the core, off the main thread).
+    func refresh(_ r: PerformShiftRef?, revision: Int) async {
+        guard let r else {
+            if table.ref != nil { set([], ref: nil) }
+            done = nil
+            return
+        }
+        let q = query(for: r, revision: revision)
+        guard q != done else { return }
+        guard let core = SessionGuard.shared.coreModel?.core else { return }
+        let hits = await Task.detached(priority: .userInitiated) {
+            (try? core.call("shift.matches", q, as: [PerformShiftHit].self)) ?? []
+        }.value
+        guard !Task.isCancelled else { return }
+        done = q
+        set(hits, ref: r)
+    }
+
+    private func set(_ hits: [PerformShiftHit], ref: PerformShiftRef?) {
+        var m: [String: PerformShiftHit] = [:]
+        for h in hits { m[h.uid] = h }
+        ranked = hits.map(\.uid)
+        rank = Dictionary(uniqueKeysWithValues: ranked.enumerated().map { ($1, $0) })
+        table = PerformShiftTable(version: table.version + 1, hits: m, ref: ref)
+    }
+
+    /// Decks (other than the reference) holding a shift match that isn't tempo-matched with keylock off yet.
+    func offers(_ model: PerformModel) -> [(deck: Int, hit: PerformShiftHit)] {
+        guard let ref = table.ref, let rd = ref.deck else { return [] }
+        return (0..<model.deckCount).compactMap { d in
+            guard d != rd, let id = model.trackIDs[d], let h = table.hits[id], model.decks[d].loaded,
+                  !(model.decks[d].synced && !model.decks[d].keylock), !dismissedOffers.contains("\(d):\(id)") else { return nil }
+            return (d, h)
+        }
+    }
+
+    /// Snapshots (SUMMIT_SHIFT_DEMO=1): deck A plays a 120–130 BPM track, deck B gets its best shift match (not yet
+    /// tempo-matched, so the offer shows). The output is null in snapshot runs.
+    @ObservationIgnored private var demoRan = false
+    static let demoRequested = ProcessInfo.processInfo.environment["SUMMIT_SHIFT_DEMO"] != nil
+    func runDemo(_ model: PerformModel, _ lib: LibraryStore) async {
+        guard Self.demoRequested, !demoRan else { return }
+        demoRan = true
+        let ok = Set(["mp3", "aiff", "aif", "wav", "m4a", "flac"])
+        let pool = lib.tracks.filter { ($0.bpm ?? 0) >= 122 && ($0.bpm ?? 0) <= 130 && $0.key != nil && ok.contains($0.ext.lowercased()) && $0.dur > 150 }
+        guard let a = pool.dropFirst(pool.count / 3).first else { return }
+        if model.trackIDs[0] == nil { model.load(a.id, deck: 0, announce: false) }
+        for _ in 0..<200 where !model.decks[0].loaded { try? await Task.sleep(for: .milliseconds(25)) }
+        model.send(.seek(deck: 0, seconds: 60))
+        model.send(.play(deck: 0))
+        for _ in 0..<200 where table.ref?.deck != 0 || ranked.isEmpty { try? await Task.sleep(for: .milliseconds(25)) }
+        if let best = ranked.first(where: { lib.track(id: $0).map { ok.contains($0.ext.lowercased()) } == true }) {
+            model.load(best, deck: 1, announce: false)
+        }
+    }
+
+    /// "Match tempo, keylock off": keylock off, then sync (the engine picks ½ / 2× the same way). Undo restores both.
+    func apply(_ d: Int, _ model: PerformModel, toasts: ToastCenter?) {
+        let before = (pitch: model.decks[d].pitch, keylock: model.decks[d].keylock)
+        model.setKeylock(d, false)
+        model.sync(d)
+        toasts?.show(PerfShiftS.applied(d), undo: { [weak model] in
+            guard let model else { return }
+            model.setPitch(d, before.pitch)
+            model.setKeylock(d, before.keylock)
+        })
+    }
+}
+
+// MARK: - strings
+
+@MainActor
+enum PerfShiftS {
+    private static func t(_ k: String, _ en: String, _ ja: String, _ v: [String: CustomStringConvertible] = [:]) -> String {
+        L("perform.shift." + k, en: en, ja: ja, v)
+    }
+    static var title: String { t("title", "Shift match", "ピッチ相性") }
+    static var help: String {
+        t("help", "Tracks that land in a fitting key when you play them at the deck's tempo with keylock off — no keylock, cleaner sound. Slower tracks sped up come first.",
+          "キーロックなしでデッキのテンポに合わせると、合うキーになる曲。キーロック不要で音がきれいです。遅い曲を速める組み合わせを優先します。")
+    }
+    static var noDeck: String { t("noDeck", "Load a track onto a deck first: Shift match compares with it", "先にデッキに曲を読み込んでください（ピッチ相性はその曲と比較します）") }
+    static var noCore: String { t("noCore", "Shift match needs Summit's library database", "ピッチ相性にはSummitのライブラリデータベースが必要です") }
+    static var column: String { t("column", "Shift", "シフト") }
+    static func legend(_ ref: PerformShiftRef) -> String {
+        if let d = ref.deck { return t("legend", "Lilac = fits deck {d} when shifted", "薄紫＝シフトでデッキ{d}に合う", ["d": performDeckLetter(d)]) }
+        return t("legendPinned", "Lilac = fits “{t}” when shifted", "薄紫＝シフトで「{t}」に合う", ["t": ref.title])
+    }
+    static func legendHelp(_ ref: PerformShiftRef) -> String {
+        t("legendHelp", "Lilac rows fit {r} ({k}) once played at its tempo without keylock. The Shift column shows the tempo change, the key it becomes, and how far off pitch it lands (dot in the middle = in tune).",
+          "薄紫の行は、キーロックなしで{r}（{k}）のテンポに合わせると合う曲です。シフト列はテンポ変化、変化後のキー、ピッチのずれ（点が中央＝ぴったり）を示します。",
+          ["r": refName(ref), "k": ref.heardKey ?? "—"])
+    }
+    static func refName(_ ref: PerformShiftRef) -> String {
+        if let d = ref.deck { return t("refDeck", "deck {d}", "デッキ{d}", ["d": performDeckLetter(d)]) }
+        return "“\(ref.title)”"
+    }
+    static func pinned(_ title: String) -> String { t("pinned", "Shift matches for “{t}”", "「{t}」のピッチ相性", ["t": title]) }
+    static var unpin: String { t("unpin", "Back to the deck", "デッキに戻す") }
+    static var options: String { t("options", "Shift match options", "ピッチ相性の設定") }
+    static var upOnly: String { t("upOnly", "Speed-ups only", "速める曲だけ") }
+    static var upOnlyHelp: String { t("upOnlyHelp", "Only tracks that get faster (slower songs sped up)", "テンポが上がる曲だけ（遅い曲を速める）") }
+    static var maxUp: String { t("maxUp", "Speed up at most", "速める上限") }
+    static var maxDown: String { t("maxDown", "Slow down at most", "遅くする上限") }
+    static var extended: String { t("extended", "Also energy boost (+2) and diagonal moves", "エナジーブースト（+2）と斜め移動も含める") }
+    static var cleanerNote: String {
+        t("cleanerNote", "1% tempo ≈ 17 cents of pitch; a semitone is ±5.9%. Speed-ups are ranked first; under 30 cents is good, 30–50 is borderline (amber).",
+          "テンポ1% ≈ ピッチ17セント。半音は±5.9%。速める方を上位に。30セント以下は良好、30〜50は微妙（琥珀色）。")
+    }
+    static var noFitsTitle: String { t("noFitsTitle", "Nothing fits when shifted", "シフトで合う曲がありません") }
+    static var noFits: String {
+        t("noFits", "No track here lands in a fitting key at this tempo. Allow a bigger tempo change in the options, or turn Shift match off.",
+          "このテンポで合うキーになる曲がありません。設定でテンポ変化の上限を広げるか、ピッチ相性をオフにしてください。")
+    }
+    static var off: String { t("off", "Turn off Shift match", "ピッチ相性をオフ") }
+    static var find: String { t("find", "Find Shift Matches", "ピッチ相性の曲を探す") }
+    static var match: String { t("match", "Match tempo, keylock off", "テンポを合わせる（キーロック解除）") }
+    static func offer(_ d: Int, _ h: PerformShiftHit) -> String {
+        h.tempoPct >= 0
+            ? t("offerUp", "Deck {d} fits when sped up {p} ({k}, {c} c)", "デッキ{d}は{p}速めると合います（{k}、{c}セント）",
+                ["d": performDeckLetter(d), "p": h.pctText, "k": h.keyText, "c": Int(h.centsOff.rounded())])
+            : t("offerDown", "Deck {d} fits when slowed {p} ({k}, {c} c)", "デッキ{d}は{p}遅くすると合います（{k}、{c}セント）",
+                ["d": performDeckLetter(d), "p": h.pctText, "k": h.keyText, "c": Int(h.centsOff.rounded())])
+    }
+    static func applied(_ d: Int) -> String { t("applied", "Deck {d}: tempo matched, keylock off", "デッキ{d}：テンポを合わせ、キーロックを解除", ["d": performDeckLetter(d)]) }
+    static var dismiss: String { t("dismiss", "Dismiss", "閉じる") }
+
+    static func relation(_ r: String) -> String {
+        switch r {
+        case "same": return t("rel.same", "same key", "同じキー")
+        case "relative": return t("rel.relative", "relative major/minor", "平行調")
+        case "up": return t("rel.up", "one step up the wheel", "ホイールで1つ上")
+        case "down": return t("rel.down", "one step down the wheel", "ホイールで1つ下")
+        case "boost": return t("rel.boost", "energy boost (+2)", "エナジーブースト（+2）")
+        default: return t("rel.diagonal", "diagonal move", "斜め移動")
+        }
+    }
+
+    /// "Speed up 5.2% without keylock → key becomes 9A, 12 cents off; fits deck A's 9A (same key)."
+    static func tooltip(_ h: PerformShiftHit, _ ref: PerformShiftRef) -> String {
+        let pct = String(format: "%.1f%%", abs(h.tempoPct))
+        let c = Int(h.centsOff.rounded())
+        let cents = c < 5 ? t("inTune", "in tune", "ほぼぴったり")
+            : (c > 30 ? t("centsBorder", "{c} cents off (borderline)", "{c}セントずれ（微妙）", ["c": c]) : t("cents", "{c} cents off", "{c}セントずれ", ["c": c]))
+        let fits: String
+        if let d = ref.deck {
+            fits = t("fitsDeck", "fits deck {d}'s {k}", "デッキ{d}の{k}に合う", ["d": performDeckLetter(d), "k": h.refKey])
+        } else {
+            fits = t("fitsTrack", "fits “{t}” ({k})", "「{t}」（{k}）に合う", ["t": ref.title, "k": h.refKey])
+        }
+        var s = h.tempoPct >= 0
+            ? t("tipUp", "Speed up {p} without keylock → key becomes {k}, {c}; {f} ({r}).", "キーロックなしで{p}速める → キーは{k}、{c}。{f}（{r}）。",
+                ["p": pct, "k": h.effectiveKey, "c": cents, "f": fits, "r": relation(h.relation)])
+            : t("tipDown", "Slow down {p} without keylock → key becomes {k}, {c}; {f} ({r}).", "キーロックなしで{p}遅くする → キーは{k}、{c}。{f}（{r}）。",
+                ["p": pct, "k": h.effectiveKey, "c": cents, "f": fits, "r": relation(h.relation)])
+        if h.timeMult == 2 { s += " " + t("double", "Counted at double time ({b} BPM → {x}).", "倍テンポで数えます（{b} BPM → {x}）。", ["b": fmt(h.bpm), "x": fmt(h.bpm * 2)]) }
+        if h.timeMult == 0.5 { s += " " + t("half", "Counted at half time ({b} BPM → {x}).", "半分のテンポで数えます（{b} BPM → {x}）。", ["b": fmt(h.bpm), "x": fmt(h.bpm / 2)]) }
+        return s
+    }
+    private static func fmt(_ b: Double) -> String { b.rounded() == b ? String(Int(b)) : String(format: "%.1f", b) }
+}
+
+// MARK: - header controls
+
+/// The Shift match toggle, its options popover and the legend (next to Matches in the browser header).
+struct PerformShiftControls: View {
+    let model: PerformModel
+    @Bindable var state: PerformBrowserState
+    @Bindable var store = PerformShiftStore.shared
+    let reference: PerformShiftRef?
+    @State private var showOptions = false
+    @Environment(LibraryStore.self) private var library
+
+    var body: some View {
+        let reason: String? = SessionGuard.shared.coreModel?.core == nil ? PerfShiftS.noCore : reference == nil ? PerfShiftS.noDeck : nil
+        HStack(spacing: 4) {
+            PerformDeckButton(title: PerfShiftS.title, icon: "arrow.up.and.down.text.horizontal", lit: state.onlyShift, color: PerformShiftColor.color,
+                              reason: reason, help: PerfShiftS.help, height: 24,
+                              onRefuse: { model.refuse(nil, $0) }) { state.onlyShift.toggle() }
+            IconButton("slider.horizontal.3", size: 11, help: PerfShiftS.options) { showOptions.toggle() }
+                .popover(isPresented: $showOptions, arrowEdge: .bottom) { options }
+        }
+        .task { await store.runDemo(model, library) }
+    }
+
+    private var options: some View {
+        VStack(alignment: .leading, spacing: Tokens.s3) {
+            Text(PerfShiftS.options).font(Typo.body(12, .semibold)).foregroundStyle(Tokens.hi)
+            Toggle(PerfShiftS.upOnly, isOn: $store.speedUpOnly).help(PerfShiftS.upOnlyHelp)
+            stepper(PerfShiftS.maxUp, value: $store.maxUp, range: 1...16)
+            stepper(PerfShiftS.maxDown, value: $store.maxDown, range: 0...12).disabled(store.speedUpOnly)
+                .opacity(store.speedUpOnly ? 0.4 : 1)
+            Toggle(PerfShiftS.extended, isOn: $store.extended)
+            Hairline()
+            Text(PerfShiftS.cleanerNote).font(Typo.body(11)).foregroundStyle(Tokens.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(Typo.body(12))
+        .toggleStyle(.checkbox)
+        .padding(Tokens.s4)
+        .frame(width: 300)
+    }
+
+    private func stepper(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        HStack {
+            Text(title).foregroundStyle(Tokens.text)
+            Spacer()
+            Text(String(format: "%.0f%%", value.wrappedValue)).font(.system(size: 12, design: .monospaced)).foregroundStyle(Tokens.hi)
+            Stepper("", value: value, in: range, step: 1).labelsHidden()
+        }
+    }
+}
+
+/// Under the header, only when there's something to say: the pinned reference ("Shift matches for …") and decks
+/// holding a shift match that aren't tempo-matched yet ("Match tempo, keylock off").
+struct PerformShiftBar: View {
+    let model: PerformModel
+    @Bindable var state: PerformBrowserState
+    @Bindable var store = PerformShiftStore.shared
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let offers = store.offers(model)
+        let pinned = store.pinned.flatMap { app.library.track(id: $0) }
+        if pinned != nil || !offers.isEmpty {
+            VStack(spacing: 0) {
+                if let t = pinned {
+                    row {
+                        Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(PerformShiftColor.color)
+                        Text(PerfShiftS.pinned(t.title)).foregroundStyle(Tokens.text).lineLimit(1).truncationMode(.middle)
+                        if let k = t.key { Text("\(t.bpm.map(String.init) ?? "—") BPM · \(k)").foregroundStyle(Tokens.muted).lineLimit(1) }
+                        Spacer(minLength: 0)
+                        FlatButton(PerfShiftS.unpin, icon: "xmark", kind: .ghost, compact: true) { store.pinned = nil }
+                    }
+                }
+                ForEach(offers, id: \.deck) { o in
+                    row {
+                        Circle().fill(PerformShiftColor.color).frame(width: 6, height: 6)
+                        Text(PerfShiftS.offer(o.deck, o.hit)).foregroundStyle(Tokens.text).lineLimit(1).truncationMode(.tail)
+                            .help(store.ref.map { PerfShiftS.tooltip(o.hit, $0) } ?? "")
+                        Spacer(minLength: 0)
+                        FlatButton(PerfShiftS.match, icon: "metronome", compact: true) {
+                            store.apply(o.deck, model, toasts: app.toasts)
+                        }
+                        IconButton("xmark", size: 9, help: PerfShiftS.dismiss) {
+                            if let id = model.trackIDs[o.deck] { store.dismissedOffers.insert("\(o.deck):\(id)") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func row(@ViewBuilder _ content: () -> some View) -> some View {
+        VStack(spacing: 0) {
+            Hairline()
+            HStack(spacing: Tokens.s2) { content() }
+                .font(Typo.body(11.5))
+                .padding(.horizontal, Tokens.s3)
+                .frame(height: 30)
+        }
+    }
+}
+
+// MARK: - table cell
+
+/// The Shift column: "+5.2%  1A → 8A" and a small cents gauge (dot in the middle = in tune; amber past 30 c).
+final class PerformShiftCell: NSTableCellView {
+    private let label = NSTextField(labelWithString: "")
+    private let gauge = PerformCentsGauge()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        label.lineBreakMode = .byTruncatingTail
+        addSubview(label)
+        addSubview(gauge)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func set(_ h: PerformShiftHit?, tip: String?) {
+        toolTip = tip
+        gauge.isHidden = h == nil
+        guard let h else { label.stringValue = ""; return }
+        let a = NSMutableAttributedString(string: h.pctText, attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium),
+            .foregroundColor: h.tempoPct >= 0 ? NSColor.white : NSTokens.muted,
+        ])
+        a.append(NSAttributedString(string: "  \(h.key) → ", attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular), .foregroundColor: NSTokens.muted,
+        ]))
+        a.append(NSAttributedString(string: h.effectiveKey, attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold), .foregroundColor: PerformShiftColor.ns,
+        ]))
+        label.attributedStringValue = a
+        gauge.cents = h.cents
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let gw: CGFloat = 26
+        gauge.frame = NSRect(x: bounds.width - gw - 8, y: (bounds.height - 10) / 2, width: gw, height: 10)
+        label.frame = NSRect(x: 8, y: (bounds.height - 16) / 2, width: max(0, bounds.width - gw - 22), height: 16)
+    }
+}
+
+/// ±50 cents: a hairline, a centre tick, a dot where the track lands.
+final class PerformCentsGauge: NSView {
+    var cents = 0.0 { didSet { needsDisplay = true } }
+    override func draw(_ r: NSRect) {
+        let mid = bounds.midY
+        NSTokens.lineSoft.withAlphaComponent(0.35).setFill()
+        NSRect(x: 0, y: mid - 0.5, width: bounds.width, height: 1).fill()
+        NSTokens.faint.setFill()
+        NSRect(x: bounds.midX - 0.5, y: mid - 3, width: 1, height: 6).fill()
+        let x = bounds.midX + CGFloat(max(-50, min(50, cents)) / 50) * (bounds.width / 2 - 3)
+        NSColor(PerformShiftColor.cents(cents)).setFill()
+        NSBezierPath(ovalIn: NSRect(x: x - 3, y: mid - 3, width: 6, height: 6)).fill()
+    }
+}

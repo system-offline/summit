@@ -15,6 +15,7 @@ pub mod legacy;
 pub mod library;
 pub mod media;
 pub mod scan;
+pub mod shift; // [shift-match] pitch-shift key matches
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

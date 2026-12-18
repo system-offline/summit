@@ -1,4 +1,6 @@
-"""Summit Perform stem separation worker (HTDemucs on MLX / Metal).
+"""DEV FALLBACK ONLY (SUMMIT_STEMS_BACKEND=python): the original Summit Perform stem separation worker
+(HTDemucs on MLX / Metal via demucs-mlx). The app separates in process (perform/stems/native); this
+worker is kept as the parity reference. Nothing starts it unless that variable is set.
 
 Started by the Rust crate `perform_stems` (perform/stems) and kept alive so the model stays loaded.
 Talks JSON lines: requests on stdin, events on stdout (one object per line). Logs go to stderr.

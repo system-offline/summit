@@ -107,14 +107,14 @@ impl RenderPx {
                     let ctx = Ctx { b: ((t - c.start) / mpb) as f32, len: ((c.end - c.start) / mpb) as f32, beat };
                     let nrow = fixtures.iter().map(|&fi| self.map.range(fi).len()).max().unwrap_or(0);
                     let nrow = if nrow > 1 { nrow } else { VROWS };
-                    let base0 = crate::show::eval_cue(c, t, beat, 0, n);
+                    let base0 = super::raw(|| crate::show::eval_cue(c, t, beat, 0, n));
                     effects::prepare_into(&mut self.frame, fx, &ctx, &base0, n, nrow);
                     for (j, &fi) in fixtures.iter().enumerate() {
                         if fi >= looks.len() || self.claimed[fi] {
                             continue;
                         }
                         self.claimed[fi] = true;
-                        let base = crate::show::eval_cue(c, t, beat, j, n);
+                        let base = super::raw(|| crate::show::eval_cue(c, t, beat, j, n));
                         let x = col_x(&self.map, fi, j, n);
                         let r = self.map.range(fi);
                         if r.len() > 1 {

@@ -599,7 +599,8 @@ pub(crate) fn eval_cue(c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usize) -> 
 pub(crate) fn eval_cue_masked(c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usize, mask: crate::blocks::LayerMask) -> Look {
     let cue = &c.cue;
     let gated = !mask.is_all();
-    let beat = if gated && !mask.allows(crate::blocks::Layer::Movement) { (c.start - c.bo) / c.mpb.max(1e-9) } else { beat };
+    // without the movement layer, patterns that travel hold still (at the cue's start)
+    let mv_beat = if gated && !mask.allows(crate::blocks::Layer::Movement) { (c.start - c.bo) / c.mpb.max(1e-9) } else { beat };
     let len = (c.end - c.start).max(1e-9);
     let x = ((t_ms - c.start) / len).clamp(0.0, 1.0) as f32;
     let mut color = match cue.color_to {
@@ -622,7 +623,7 @@ pub(crate) fn eval_cue_masked(c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usi
         match e {
             Effect::Chase { colors, step_beats, spread, direction, fade } => {
                 if !colors.is_empty() && *step_beats > 0.0 {
-                    let pos = beat as f32 / step_beats + spread * fi;
+                    let pos = mv_beat as f32 / step_beats + spread * fi;
                     let step = pos.floor();
                     let frac = pos - step;
                     let k = colors.len();
@@ -637,9 +638,9 @@ pub(crate) fn eval_cue_masked(c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usi
             }
             Effect::Run { step_beats, direction, tail, floor } => {
                 if *step_beats > 0.0 && n > 0 {
-                    let step = (beat as f32 / step_beats).floor() as i64;
+                    let step = (mv_beat as f32 / step_beats).floor() as i64;
                     let lit = step_index(*direction, step, n, 2);
-                    let frac = beat as f32 / step_beats - step as f32;
+                    let frac = mv_beat as f32 / step_beats - step as f32;
                     let level = if lit == idx {
                         1.0
                     } else if *tail > 0.0 {
@@ -670,12 +671,12 @@ pub(crate) fn eval_cue_masked(c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usi
             }
             Effect::Rainbow { cycle_beats, spread } => {
                 if *cycle_beats > 0.0 {
-                    color = hsv(beat as f32 / cycle_beats + spread * fi);
+                    color = hsv(mv_beat as f32 / cycle_beats + spread * fi);
                 }
             }
             Effect::Alternate { colors, every_beats } => {
                 if colors.len() >= 2 && *every_beats > 0.0 {
-                    let step = (beat as f32 / every_beats).floor() as i64;
+                    let step = (mv_beat as f32 / every_beats).floor() as i64;
                     let which = ((step + idx as i64) & 1) as usize;
                     color = colors[which].to_f();
                 }
@@ -700,7 +701,7 @@ pub(crate) fn eval_cue_masked(c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usi
                     }
                 }
             }
-            Effect::Wave(w) => intensity *= crate::blocks::wave_level(w, beat, idx, n),
+            Effect::Wave(w) => intensity *= crate::blocks::wave_level(w, mv_beat, idx, n),
             Effect::Reveal(r) => intensity *= crate::blocks::reveal_level(r, x, idx, n),
             Effect::Aperture(a) => {
                 let left = (c.end - t_ms) / c.mpb.max(1e-9);
@@ -721,8 +722,13 @@ pub(crate) fn eval_cue_masked(c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usi
             }
             // evaluated per track in `blocks::eval` (they need the looks underneath)
             Effect::Freeze(_) | Effect::Whites(_) => {}
-            // [pixels] cells are rendered by `pixels::RenderPx` on top of this base look
-            Effect::Pixel(_) => {}
+            // [pixels] fixture level: the pattern's column mean (the renderer's `pixels::RenderPx`
+            // renders the cells of pixel fixtures on top, from the raw base look)
+            Effect::Pixel(px) => {
+                let l = crate::pixels::fallback(px, ((t_ms - c.start) / c.mpb.max(1e-9)) as f32, ((c.end - c.start) / c.mpb.max(1e-9)) as f32, beat, idx, n, Look { color, intensity });
+                color = l.color;
+                intensity = l.intensity;
+            }
             // [blocks2] scroll / path run on the grid beat (events), drift recolours; envelope is a mask
             Effect::Scroll(sp) => intensity *= crate::blocks2::scroll_level(sp, (t_ms - c.bo) / c.mpb.max(1e-9), idx, n),
             Effect::Path(pp) => intensity *= crate::blocks2::path_level(pp, (t_ms - c.bo) / c.mpb.max(1e-9), idx, n),

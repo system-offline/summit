@@ -411,4 +411,29 @@ mod tests {
         let a = analyse_pcm(&pcm, SR, bpm, off);
         assert!(a.gaps.is_empty(), "{:?}", a.gaps);
     }
+
+    /// Cost of `detect` on a 6-minute track's frames (noise; ~43 frames/s): `cargo test -p summit_analysis --release events_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn events_cost() {
+        let rate = 22050.0 / 512.0;
+        let n = (360.0 * rate) as usize;
+        let mut x = 12345u32;
+        let mut r = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x % 1000) as f32 / 1000.0
+        };
+        let (low, mid, high, total): (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) =
+            ((0..n).map(|_| -40.0 + 30.0 * r()).collect(), (0..n).map(|_| -40.0 + 30.0 * r()).collect(), (0..n).map(|_| -40.0 + 30.0 * r()).collect(), (0..n).map(|_| -30.0 + 20.0 * r()).collect());
+        let bands: Vec<[f32; 24]> = (0..n).map(|_| std::array::from_fn(|_| r())).collect();
+        let chroma: Vec<[f32; 12]> = (0..n).map(|_| std::array::from_fn(|_| r())).collect();
+        let period = 60.0 / 124.0;
+        let beats: Vec<f64> = (0..(360.0 / period) as usize).map(|k| 0.1 + k as f64 * period).collect();
+        let fr = super::FrameInput { rate, lag: 0.02, low: &low, mid: &mid, high: &high, total: &total, bands: &bands, chroma: &chroma };
+        let t = std::time::Instant::now();
+        let ev = super::detect(&fr, &beats, period);
+        eprintln!("events::detect on {n} frames: {:.2} ms ({} hits, {} notes, {} gaps)", t.elapsed().as_secs_f64() * 1e3, ev.hits.len(), ev.notes.len(), ev.gaps.len());
+    }
 }

@@ -194,7 +194,55 @@ out = g_inst·mix + (g_vocals − g_inst)·vocals + (g_drums − g_inst)·drums 
 
 ## 3. Measurements (M4 Pro 14-core, 24 GB, macOS 15; 2026-12-18)
 
-**Separation.** `cargo run --release -p perform_stems --example stems -- prepare FILE…`, warm worker:
+**Native separator (current, 2026-12-18).** Measured while other agents were building (load average 35–120 on 14
+cores), so absolute numbers are noisy; Python and native were run interleaved on the same input.
+
+Separate only (`stems -- mix FILE IN.f32`, then `stems -- separate IN.f32 OUT.f32 3` vs demucs-mlx's
+`Separator(seed=0).separate_tensor` on the same f32), warm, two runs each:
+
+| Track | Length | Python demucs-mlx | **Native** |
+|---|---|---|---|
+| BS48 (mp3) | 5:28 | 6.47 / 6.73 s | **6.09 / 6.79 s** |
+| Frostbite (aiff) | 5:48 | 7.15 / 7.06 s | **6.79 / 6.85 s** |
+| Witch Doktor (m4a, 48 kHz) | 7:23 | 8.72 / 8.91 s | **8.75 / 8.69 s** |
+
+End to end through the service (`stems -- prepare FILE…`: decode + resample, separate, 3 FLACs, meta), one process:
+
+| Track | Decode | Separate | Write FLAC | **Total** | Cache |
+|---|---|---|---|---|---|
+| Frostbite (first job: includes the model load) | 0.11 s | 6.91 s | 1.27 s | **8.45 s** | 80.2 MB |
+| BS48 | 0.33 s | 6.50 s | 0.83 s | **7.74 s** | 69.1 MB |
+| Frostbite again | 0.09 s | 6.85 s | 0.50 s | **7.50 s** | 80.2 MB |
+| Witch Doktor | 1.30 s | 8.49 s | 0.39 s | **10.26 s** | 80.4 MB |
+
+- **Same speed as the Python worker**, i.e. a 6-minute track in ~8 s end to end. The forward is GPU-bound and both
+  run the same MLX kernels; the native path saves the PCM temp file and the worker round trip.
+- **Cold:** loading the dylib + MLX the first time after a build took 4.8 s once (dyld + disk), then 0.1–0.2 s; the
+  model loads in 0.1–0.3 s. The first separation by a **new binary** pays Metal's one-off kernel compilation
+  (11.9 s instead of ~7 s for BS48; 6–7 s extra on a 20 s clip); later processes of the same binary run at warm speed
+  from the first job (Frostbite, fresh process: 8.21 s cold vs 8.04–8.30 s warm). The Python worker had the same
+  one-off (11.5 s).
+- **FLAC:** written in process with `flacenc`, fixed predictors only. Its default LPC search cost 2.3–4 s per track
+  under load (0.69 s CPU-parallel per stem); fixed predictors take 0.30 s per stem for ~8 % more bytes (cache
+  69–80 MB per track, ~13 MB per minute, vs ~12 with libsndfile). flacenc writes the last block's size as the minimum
+  block size, which symphonia rejects ("unexpected end of file"); the crate patches STREAMINFO to min = max.
+
+**Parity with demucs-mlx** (the Python worker, same settings: htdemucs, seed 0, overlap 0.25, fp16 attention): float
+stems of both on the same engine-decoded input, residual energy of (native − Python) relative to each Python stem:
+
+| Track | Drums | Bass | Other | Vocals |
+|---|---|---|---|---|
+| BS48 | −100.3 dB | −80.9 dB | −82.2 dB | −91.1 dB |
+| Frostbite | −100.7 dB | −95.0 dB | −91.7 dB | −91.3 dB |
+| Witch Doktor | −92.7 dB | −86.3 dB | −82.4 dB | −86.7 dB |
+
+- Max absolute sample difference 1e-4 to 5e-4: float rounding (different op order, kernel fusion), far below 16-bit
+  resolution once the stems are written. On the cached 16-bit FLACs (generated 20 s song, both backends through the
+  service) the residual is −78 to −82 dB, the 16-bit floor; levels and Demucs residual in meta.json match to 0.1 dB.
+- `stems -- check` on the native cache gives the same numbers as the Python cache in the table below (BS48 inst
+  −21.3 dB vs other −21.7; Witch Doktor −12.2 vs −12.6; Frostbite −13.2 vs −13.3; lag 0).
+
+**Python worker (first version, kept for reference).** `stems -- prepare FILE…`, warm worker, quiet machine:
 
 | Track | Length | Source | Decode + resample | Separate (GPU) | Write FLAC | **Total** | Cache |
 |---|---|---|---|---|---|---|---|
@@ -264,11 +312,22 @@ rate):
 
 - The cache key changes with the file.
 - Status works with no jobs.
-- **End-to-end** (`#[ignore]`, needs the GPU worker): `cargo test --release -p perform_stems -- --ignored`. It
-  separates a generated 48 kHz WAV with the real worker (0.74 s for 20 s of audio) and checks that the derived inst
-  matches Demucs' "other" (−8.8 vs −9.0 dB).
+- **`default_backend_never_starts_python`** (runs by default, no GPU): PATH holds fake `python`, `python3` and `uv`
+  that write a marker file and exit 1; with no weights (downloads off) a job fails on the weights, the worker shows
+  `runtime: native`, no pid, and the marker is never written.
+- **`pause_holds_batch_jobs_but_not_on_demand`** (runs by default): paused, a batch of 3 stays queued; an on-demand job
+  runs; a queued batch track asked for on demand is promoted and runs; resuming runs the rest.
+- Ignored (need the GPU and the weights): `cargo test --release -p perform_stems -- --ignored --test-threads 1`
+  - **`end_to_end_separation`**: separates a generated 48 kHz WAV natively and checks the derived inst matches
+    Demucs' "other" (−8.8 vs −9.0 dB) and the lengths line up.
+  - **`separates_without_python`**: a real native separation with the fake-Python PATH; ready, marker absent.
+  - **`cancel_stops_native_separation`**: cancel-all mid-separation stops the job ("cancelled") within ~0.3 s; the
+    model stays loaded.
+  - **`native_matches_python_worker`**: the same file through both backends (needs the worker's venv): per-stem
+    residual of the cached FLACs < −40 dB (measured −78.4 to −81.7 dB), levels within 0.2 dB, residual within 0.5 dB.
 
-**`perform/stems/examples/stems.rs`**: the `prepare`, `check` and `cpu` measurements above.
+**`perform/stems/examples/stems.rs`**: `prepare`, `check`, `cpu`, plus `mix` (the separator's exact input as f32) and
+`separate` (native separation of that input, cold/warm timings) for the parity and speed measurements above.
 
 ---
 
@@ -295,8 +354,8 @@ state depends on the track:
 - An **auto-prepare on load** switch.
 - For this track: model and device, time (decode / separate / write) for its length, size per FLAC, stem levels vs the
   mix, Demucs residual, and attach time.
-- For the service: worker state and error, running job, queue length, cache (tracks, size, folder), weights (size,
-  folder), stems in memory, last job.
+- For the service: worker state (with the runtime: "MLX 0.32.5 gpu", or "paused for live mode") and error, running
+  job, queue length, cache (tracks, size, folder), weights (size, folder), stems in memory, last job.
 - **Cancel all** and **Delete this track's stems.**
 
 **Browser right-click:**
@@ -332,6 +391,14 @@ with the MIDI log.
 
 ---
 
+### Live mode (pause)
+
+`Stems.setPaused(true)` (Swift; C `pe_stems_set_paused`, Rust `Service::set_paused`) holds **batch** jobs (browser
+"Prepare stems for N tracks") in the queue. **On-demand** jobs still run: a deck's "Prepare stems", a single-track
+right-click, and auto-prepare on load, because the DJ asked for those stems now (a 6-minute track uses the GPU for
+~7 s; the audio path is CPU-only and unaffected). A batch track asked for on demand is promoted and runs. A job that is
+already running finishes. `paused` shows in the status JSON and the ⓘ view. `setPaused(false)` resumes the queue.
+
 ## 7. Left to do
 
 - **The XDJ-AZ pads**: the mapping above, in the AZ agent's code.
@@ -339,8 +406,14 @@ with the MIDI log.
 - **Per-stem level knobs (STEM ISO)** in the UI. The engine has `level`; the UI only does mute and solo.
 - **Stem FX** (echo or brake on one stem): not started.
 - **A "quality" model option** (`htdemucs_ft`, ~4× slower) and a "fast" option (`overlap 0.1`), from the ⓘ view.
+  The native port implements `htdemucs` only; `htdemucs_ft` is four of the same networks (a bag), so it's a small
+  extension (load 4 weight sets, weight per source).
+- **Native separator:** the MLX runtime adds ~175 MB to the app (`mlx.metallib` 153 MB, `libmlx.dylib` 22 MB). The
+  first separation after each new build pays a one-off Metal compile (~5 s). Building MLX from source with only the
+  kernels HTDemucs uses would shrink it, but needs Xcode's Metal compiler.
+- **Remove the Python worker** (`perform/stems/worker/`) once nobody needs the parity reference.
 - **Cache management:** a size cap and least-recently-used eviction. Today there is only "delete this track's stems";
   the cache grows ~12 MB per minute of audio.
-- **Python and Android:** `pe_stems_*` is Mac-only (feature `stems`). The engine's stems work anywhere `Msg::Stems` is
+- **Android:** `pe_stems_*` is Mac-only (feature `stems`; the separator needs Apple Silicon + Metal). The engine's stems work anywhere `Msg::Stems` is
   sent.
 - **Screenshots** of the UI at desktop width, done once the shared Swift build is green again (see the report).

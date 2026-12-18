@@ -102,6 +102,27 @@ Track ids are already the same (core `uid` = legacy id). Track indices (`i` in s
 served library's `tracks` list. They are consistent within the native server, but not the same numbers as Python's,
 because it lists in a different order.
 
+## User decisions (binding)
+
+1. rekordbox reading/writing is dropped (lock/health/restore, My Tags, XML import, the mirror). Summit's tags live in
+   the core DB; rekordbox is export-only (perform/export). Playlists once mirrored from rekordbox are ordinary Summit
+   playlists now: the phone sees all of them, and the FiiO card keeps their old file names.
+2. FiiO card sources: Summit's library and playlists, plus the Music app's playlists (ITLibrary, read-only).
+3. Garmin is ported: libmtp bundled in the app, AAC if the watch accepts it, otherwise MP3 through a bundled LAME.
+4. Dropped: web UI, pywebview, bundle.py, `summit reload`, the Windows client, Python Perform, the service installer
+   (after the cut-over), the ffmpeg loudness job.
+5. `/api/discover` is ported (same math).
+
 ## Status
 
-See "Native services status" at the end of this file (updated as pieces land).
+| Piece | State | Evidence |
+|---|---|---|
+| Phone API (library, playlists/folders CRUD + 409, likes, plays, search, neighbors, suggest, discover, extplaylists, app/apk, prefetch, offline) | ported | parity scripts against Python on copies: same codes and payloads. Track keys differ on 1329 tracks because core data differs, which is expected. |
+| LAN gate + pairing (lan.json shared, lockout, tokens) | ported | `writes.py`: 401/403 texts identical, pairing works, LAN writes blocked like Python |
+| Bonjour `_summit._tcp`, keep-awake, computer name | ported (FFI, no subprocess) | runs in `examples/serve` |
+| `/stream` AAC (AudioToolbox, faststart), Range, `/art` (incl. embedded art when the core has none) | ported | AIFF/WAV/24-bit ALAC → AAC 256k/128k, moov first, 206 ranges, 40/40 art codes match Python |
+| Phone copies job, offline set | ported | offline sets agree (4 tracks) |
+| FiiO card plan/sync/wipe/eject, Wi-Fi card manifest/library/file | ported | manifest: same art and playlists; card .m3u8 text identical for 84/87 |
+| Garmin | stub (501) | still to do |
+| Mac: Settings › Phone sync, in-process routing (`NativeServices.swift`), Music app playlists via ITLibrary | written, `swift build` green | not yet exercised in a running app |
+

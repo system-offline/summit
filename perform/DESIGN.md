@@ -34,7 +34,8 @@ One real-time engine, written in Rust, shared by both apps. Everything else in S
 - Headphone modes (Shift + PFL on the controller, and a button in the UI):
   - **Blend**: headphone = (1−m)·cue + m·master, m from the cue-mix control.
   - **Split**: left = mono cue, right = mono master.
-- Formats in the library: mp3 (2049), m4a AAC/ALAC (1349), aiff/aif (536), wav (145). symphonia covers all of them.
+- Formats in the library: mp3 (2049), m4a AAC/ALAC (1349), aiff/aif (536), wav (145). One decoder for all of them
+  (`perform/codec`, see **Codecs** below).
 - Keylock: Signalsmith Stretch (MIT). Pitch fader range ±8% default, ±16/±50 selectable.
 - Read-only: the engine opens library files for reading only (Summit CLAUDE.md rule). Any caches go under `data/`.
 
@@ -274,8 +275,24 @@ read-only and only decoded (symphonia, same build as the engine).
 - API: `analyze_file(path, &AnalysisOptions) -> TrackAnalysis`, `analyze_pcm(&Pcm)` / `analyze_view(PcmView)`,
   per kind `analyze_grid|key|waveform|loudness(PcmView)`, `analyze_batch(paths, opts, threads, cancel, on_result)`,
   trait `Analyzer` + `SummitAnalyzer`. Feature `core`: `core_adapter::register_all(&queue, opts)` registers
-  `beatgrid` (+ phrase/intro/outro segments), `key`, `loudness`, `waveform` analyzers on `summit_core`'s job queue,
-  and `to_core` / `from_core` / `edit_core_grid` convert grids to and from the `beatgrids` rows (perform/core/SCHEMA.md).
+  `beatgrid`, `structure` (sections + 8-bar phrases into `segments`, and auto cues), `key`, `loudness`, `waveform`
+  analyzers on `summit_core`'s job queue, and `to_core` / `from_core` / `edit_core_grid` convert grids to and from
+  the `beatgrids` rows (perform/core/SCHEMA.md). `core_adapter::call` answers the grid editor's pure methods
+  `grid.edit {grid, op, …}` → `{grid, beats, markers}`, `grid.tap {taps}` and `cues.plan_info` (routed by `sc_call`).
+- **Sections** (`sections.rs`, moved from `perform_lighting::analysis`, which re-exports it: one source for lighting
+  and cues): beat-synchronous novelty → phrases and sections intro / groove (verse) / build / drop / break / outro,
+  kicks, onsets, risers, impacts.
+- **Auto cues** (`cues.rs`, analyzer kind `structure`, runs after `beatgrid` on first analysis or `cues.auto`):
+  load cue at the first downbeat where the music starts; hot cues A Mix in, B Lead-in (the section before the build),
+  C Build (8 bars before drop 1), D Drop 1 (first drop ≥ 16 bars in), E Mix out (outro start), F Break, G Drop 2 —
+  the slot layout the user's own rekordbox hot cues follow; memory cues at section starts; 8/16-bar intro and outro
+  memory loops. Snapped to the grid's downbeats and to the 8-bar phrase grid (from Mix in) within one bar; placed on
+  the user's grid when they made one. Stored as `cues.source = 'analyzed'` (= auto) with names and colours; the
+  user's / imported cues are never replaced (`library::put_auto_cues`; a taken hot-cue slot moves the auto cue to a
+  free one; an auto cue where the user already has one is skipped). Accept (`cues.accept` → `user`), clear
+  (`cues.clear_auto`), regenerate (`cues.auto`). The deck's cue save (`app.cues.put`) keeps an unchanged cue's
+  source. Evaluation: `examples/cue_eval.rs` against rekordbox.xml hot cues (600 tracks, 2548 cues, rekordbox's
+  grid): 54 % hit within ±½ beat, 76 % within 2 bars; same slot ±½ bar A 73 %, B 27 %, C 25 %, D 43 %, E 13 %.
 - Options: BPM range (default 70–180, octave errors fold into it), grid mode `auto` (constant unless the tempo
   clearly and smoothly drifts) / `constant` / `dynamic`, which kinds to run, `debug` (the "why" data: tempo
   candidates, on/off-beat and downbeat evidence, key scores, pitch profile).
@@ -300,3 +317,69 @@ read-only and only decoded (symphonia, same build as the engine).
   ~0.7–1.2 s per 6-minute track on one core (ALAC decode is the slowest part).
 - Tuning tools: `cargo run --release -p summit_analysis --example eval -- LIST OUT.jsonl` (batch, JSONL with debug)
   and `--bench FILE` (per-stage timings).
+
+## Codecs (`perform/codec`, crate `summit_codec`)
+
+One decoder for every crate that turns a file into samples: the engine's deck load (`track::decode_file`), stems,
+`summit_analysis` (BPM/grid/key/cues), the lighting auto-scripter (`perform_lighting::analysis::decode_file`) and
+`summit_core::media::decode`. So a beat at sample N in playback is at sample N in every analysis
+(`tests/codec_path.rs` in engine, analysis and lighting pin it). Files are opened read-only.
+
+- **symphonia** (Mac and Android): MP3, AAC-LC, ALAC, FLAC, AIFF, WAV, with the gapless trims made Apple-exact:
+  - MP4 (m4a): symphonia's isomp4 ignores edit lists and iTunSMPB, so AAC came out with the encoder priming in
+    front (2112 frames = 47.9 ms late at 44.1k) and the padding at the end. `mp4.rs` reads moov (edit list first,
+    else iTunSMPB, as Apple's AudioFile does) and the decode drops / truncates to match.
+  - MP3: symphonia trims only from a LAME/Xing/Lavc header. Without one, Apple still drops the 529-frame decoder
+    delay (and pads the end by the same, its filterbank flush); with an ID3 `iTunSMPB` comment Apple uses that
+    instead of the LAME header (trim = 529 + its delay, length = its valid frames). Both are done here.
+- **AudioToolbox** (macOS, ExtAudioFile; `at.rs`): HE-AAC / HE-AAC v2 (SBR/PS; symphonia decodes only the LC core:
+  half rate, half bandwidth), AAC with an LC core at ≤ 24 kHz (usually implicit SBR), and anything symphonia rejects
+  that Core Audio reads. On Android explicit HE-AAC is a clear "Mac only" error; low-rate AAC is best effort.
+- **FairPlay** (`drms`/`drmi`/`enca`/`p…` sample entries or a `sinf`: Apple Music downloads, pre-2009 iTunes
+  purchases): refused with "protected by Apple DRM … only Music can play it" (was "no audio track"). The library
+  has one (Ellie Goulding, "Ritual", `paac`); Core Audio can't decode it either.
+- `Info` on every result: codec, backend, source bit depth, priming trimmed, gapless length (for "why" views).
+- The engine decodes whole files into memory, so seeks are sample indices into the decoded buffer: sample-accurate by
+  construction for every format (no container seek tables involved).
+
+**Fidelity vs Apple** (2026-12-18, `afconvert` to WAV from read-only library files, our decode compared sample by
+sample after a ±4000-frame lag search; integer references for lossless):
+
+| format | files | result |
+|---|---|---|
+| ALAC 16-bit 44.1k | 20 | bit-exact, length exact, offset 0 |
+| ALAC 24-bit 44.1k | 20 | bit-exact at 24 bits (f32 × 2²³ = Apple's integers), offset 0 |
+| ALAC 48k (16 + 24-bit) | 18 (all) | bit-exact, offset 0 |
+| AIFF 16/24-bit, 44.1/48k | 20 | bit-exact |
+| WAV 16/24-bit, 44.1/48k | 20 | bit-exact |
+| AAC-LC 44.1k | **491 (all)** | offset 0 and exact length on all (was +2112 frames late, +2141..3043 long); 129.4–132.6 dB SNR vs Apple |
+| random m4a (ALAC+AAC) | 120 | offset 0, exact length (1 = the FairPlay file) |
+| MP3 | 200 random | offset 0 on 197; 3 = DJ-pool files with an ID3v2.4 `iTunSMPB` that Apple's parser skips (we apply it: ours 528 frames = 12 ms earlier). Before: 5 of the first 20 were 529 or 1057 frames late. SNR vs Apple 90 dB where Apple doesn't clip (Apple's MP3 decoder is 16-bit inside and clips overs; ours keeps them, so whole-file SNR reads 33–90 dB on loud masters). Some lengths end 529/1152 frames short (a truncated last frame symphonia drops): end only |
+| HE-AAC | 0 in the library | synthetic: rate, length and offset exact via AudioToolbox; symphonia alone gave 22.05 kHz, half the length |
+
+Synthetic fixtures (`codec/tests/fixtures/make.py`: tones + click bursts at known frames, LSB detail for 24-bit;
+afconvert ALAC 16/24 at 44.1/48/96k + mono, AAC-LC 44.1/48/22.05k + mono, HE-AAC v1/v2, ffmpeg AAC with an edit list,
+lame MP3 with and without the header, AIFF 24) and `codec/tests/fidelity.rs`: lossless bit-exact against the source
+PCM, lossy at offset 0 against the source clicks, symphonia vs AudioToolbox on the Mac, FairPlay refusal, 6 MB cover
+art in moov, an iTunSMPB MP3, and (ignored, slow) 16-minute ALAC-24 / AAC files made at test time.
+
+**Speed** (release, page cache warm, best of 3, machine under load avg ~100 from other agents, median of 5 files):
+
+| format | full decode | per minute of audio | time to first audio (`load_track` → 48 kHz: decode + resample + waveform + grid) |
+|---|---|---|---|
+| ALAC 16 44.1k | 0.64 s (337× RT) | 178 ms | 0.96 s |
+| ALAC 24 44.1k | 1.52 s (208×) | 288 ms | 2.05 s |
+| ALAC 48k | 1.48 s (239×) | 251 ms | 2.24 s (7.4-min tracks) |
+| AAC-LC | 0.10 s (1967×) | 30 ms | 0.20 s |
+| MP3 | 0.35 s (955×) | 63 ms | 0.68 s |
+| AIFF / WAV | 0.04 s | 10 ms | 0.3–0.5 s |
+| 16-min ALAC 24 / AAC | 4.4 s / 1.5 s | | |
+
+AudioToolbox for comparison: ALAC 105–248 ms/min (1.2–1.7× faster than symphonia), AAC 90 ms/min and MP3 140 ms/min
+(3× and 2× slower). ALAC stays on symphonia (bit-exact, and the phone needs it); AudioToolbox only where it's needed.
+
+**Timeline change.** Grids, cues and shows computed before this change sit 47.9 ms late on AAC files (2112 frames) and
+12–24 ms late on MP3s without a LAME header or with an iTunSMPB comment. `summit-core.db` holds only imported grids so far
+(none from Summit's analysis); the 12 `summit-autoscript` shows (2 m4a) should be regenerated. Whether rekordbox's
+and SoundSwitch's AAC timelines include the priming is not yet measured (131 SoundSwitch-imported m4a shows).
+

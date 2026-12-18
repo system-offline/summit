@@ -9,13 +9,16 @@ import SwiftUI
 ///   Summit --viz-bench [--size 1440x900] [--frames 600]          offscreen GPU/CPU frame times at size × 2
 ///   Summit --viz-live [seconds] [--size 1440x900]                a real window on screen: presented fps, then the
 ///                                                                zero-cost check (hidden → no frames, GPU released)
+///   Summit --viz-show <frames.json> <outdir> [--views foh,top]     [blocks] a generated show sampled offline
+///                                                                (perform/lighting/examples/show_frames.rs), one PNG
+///                                                                per moment and view (VizShowSource)
 ///
 /// Hooked from main.swift with `VizDemo.runIfRequested(app)`; does nothing without these flags.
 @MainActor
 enum VizDemo {
     static func runIfRequested(_ app: NSApplication) {
         let a = CommandLine.arguments
-        guard a.contains("--viz-demo") || a.contains("--viz-bench") || a.contains("--viz-live") else { return }
+        guard a.contains("--viz-demo") || a.contains("--viz-bench") || a.contains("--viz-live") || a.contains("--viz-show") else { return }
         let d = VizDemoDelegate(args: a)
         app.delegate = d
         app.setActivationPolicy(a.contains("--viz-live") ? .regular : .accessory)
@@ -48,6 +51,7 @@ private final class VizDemoDelegate: NSObject, NSApplicationDelegate {
         window.isReleasedWhenClosed = false
         if args.contains("--viz-bench") { bench(); exit(0) }
         if args.contains("--viz-live") { Task { await live() }; return }
+        if args.contains("--viz-show") { showShots(); exit(0) }   // [blocks]
         shots()
         exit(0)
     }
@@ -108,6 +112,51 @@ private final class VizDemoDelegate: NSObject, NSApplicationDelegate {
             let path = (dir as NSString).appendingPathComponent("\(name).png")
             try? png.write(to: URL(fileURLWithPath: path))
             print("wrote \(path)")
+        }
+    }
+
+    // MARK: [blocks] a sampled show (VizShowSource)
+
+    func showShots() {
+        guard let i = args.firstIndex(of: "--viz-show"), i + 2 < args.count else { print("--viz-show <frames.json> <outdir>"); exit(2) }
+        let (file, dir) = (args[i + 1], args[i + 2])
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let scale = CGFloat(value("--scale").flatMap(Double.init) ?? 2)
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+        window.orderFrontRegardless()
+        let venue = VizVenue.main
+        let src: VizShowSource
+        do { src = try VizShowSource.load(file, venue: venue) } catch { print("\(file): \(error)"); exit(1) }
+        let views: [(String, VizPreset)] = (value("--views") ?? "foh").split(separator: ",").compactMap {
+            switch $0 { case "foh": ("front", .foh); case "top": ("top", .top); case "dj": ("dj", .dj); case "side": ("side", .side); case "plan": ("plan", .plan); default: nil }
+        }
+        print("\(src.doc.title ?? src.doc.track ?? "show"): \(src.doc.frames.count) moments on \(venue.name)")
+        for (k, f) in src.doc.frames.enumerated() {
+            src.index = k
+            for (vn, preset) in views {
+                let host = NSHostingView(rootView: VizStageScreen(source: src, offscreen: true, initialPreset: preset))
+                host.frame = NSRect(origin: .zero, size: size)
+                window.contentView = host
+                host.layoutSubtreeIfNeeded()
+                func find(_ v: NSView) -> VizStageView? {
+                    if let s = v as? VizStageView { return s }
+                    for c in v.subviews { if let s = find(c) { return s } }
+                    return nil
+                }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+                host.layoutSubtreeIfNeeded()
+                if let s = find(host) { s.snapshotScale = scale; s.refreshSnapshot() }
+                host.displayIfNeeded()
+                let b = host.bounds
+                guard let rep = host.bitmapImageRepForCachingDisplay(in: b) else { continue }
+                host.cacheDisplay(in: b, to: rep)
+                guard let cg = rep.cgImage, let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { continue }
+                let path = (dir as NSString).appendingPathComponent("\(f.name)-\(vn).png")
+                try? png.write(to: URL(fileURLWithPath: path))
+                print("wrote \(path)  \(f.why?.prefix(90) ?? "")")
+            }
         }
     }
 

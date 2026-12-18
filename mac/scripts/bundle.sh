@@ -15,6 +15,11 @@ if [ -f Engine/lib/libsummit_htdemucs.dylib ]; then
   mkdir -p "$APP/Contents/Frameworks"
   cp Engine/lib/libsummit_htdemucs.dylib Engine/lib/libmlx.dylib Engine/lib/mlx.metallib "$APP/Contents/Frameworks/"
 fi
+# --- Native services agent: Garmin sync. libmtp (+ libusb) and LAME (+ mpg123) go inside the app, loaded at run time
+# from Contents/Frameworks (perform/server/src/mtp.rs): Homebrew is needed only on the build Mac
+# (brew install libmtp lame). Each library's Homebrew references are rewritten to @loader_path. All LGPL, linked dynamically.
+scripts/bundle-libs.sh "$APP/Contents/Frameworks" || echo "warning: Garmin libraries not bundled (brew install libmtp lame); Garmin sync will say so"
+# --- end Native services agent
 ICON=../src/summit/assets/icon.png
 if [ -f "$ICON" ]; then
   SET=build/AppIcon.iconset; rm -rf "$SET"; mkdir -p "$SET"

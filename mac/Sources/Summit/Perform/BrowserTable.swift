@@ -4,7 +4,7 @@ import SummitUI
 import SwiftUI
 
 enum PerformBrowserColumn: String, CaseIterable {
-    case index, load, title, artist, bpm, key, genre, time
+    case index, load, title, artist, bpm, key, shift, genre, time
 
     @MainActor var title: String {
         switch self {
@@ -16,6 +16,7 @@ enum PerformBrowserColumn: String, CaseIterable {
         case .genre: return PerfS.colGenre
         case .time: return PerfS.colTime
         case .load: return PerfS.colLoad
+        case .shift: return PerfShiftS.column   // [shift-match]
         }
     }
     var width: (CGFloat, CGFloat, CGFloat) {
@@ -28,6 +29,7 @@ enum PerformBrowserColumn: String, CaseIterable {
         case .genre: return (96, 50, 400)
         case .time: return (54, 50, 70)
         case .load: return (58, 58, 58)
+        case .shift: return (150, 120, 220)   // [shift-match]
         }
     }
     var numeric: Bool { [.index, .bpm, .time].contains(self) }
@@ -66,6 +68,9 @@ struct PerformBrowserTable: NSViewRepresentable {
     var menu: ([String]) -> [TrackMenuItem]
     /// [xdjaz] 2 or 4: how many load buttons each row shows.
     var decks = 2
+    /// [shift-match] Shift matches (lilac rows, tooltips) and whether the Shift column shows.
+    var shift = PerformShiftTable()
+    var shiftColumn = false
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -150,14 +155,20 @@ struct PerformBrowserTable: NSViewRepresentable {
             p = np
             guard let table else { return }
             table.tableColumn(withIdentifier: .init("index"))?.isHidden = !np.showIndex
+            table.tableColumn(withIdentifier: .init("shift"))?.isHidden = !np.shiftColumn   // [shift-match]
             let rowsChanged = force || np.rows != rows
             if rowsChanged {
                 rows = np.rows
                 table.reloadData()
-            } else if np.match != lastMatch || np.onDeck != lastDeck || old.genres.count != np.genres.count {
+            } else if np.match != lastMatch || np.onDeck != lastDeck || old.genres.count != np.genres.count || old.shift != np.shift {
                 table.reloadData(forRowIndexes: IndexSet(integersIn: table.rows(in: table.visibleRect).lowerBound..<min(table.rows(in: table.visibleRect).upperBound + 1, rows.count)),
                                  columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
-                if np.match != lastMatch { table.enumerateAvailableRowViews { rv, _ in rv.needsDisplay = true } }
+                if np.match != lastMatch || old.shift != np.shift {
+                    table.enumerateAvailableRowViews { rv, row in
+                        if let rv = rv as? PerformBrowserRowView, row < rows.count { configure(rv, row) }   // [shift-match]
+                        rv.needsDisplay = true
+                    }
+                }
             }
             lastMatch = np.match
             lastDeck = np.onDeck
@@ -181,10 +192,20 @@ struct PerformBrowserTable: NSViewRepresentable {
 
         func bpmOK(_ t: Track) -> Bool { p.match.map { performBPMMatches(t.bpm.map(Double.init), $0.bpm) } ?? false }
         func keyOK(_ t: Track) -> Bool { p.match.map { PerformCamelot.compatible(t.key, $0.key) } ?? false }
+        /// [shift-match]
+        func shiftHit(_ t: Track) -> PerformShiftHit? { p.shift.hits[t.id] }
+        func shiftTip(_ t: Track) -> String? { shiftHit(t).flatMap { h in p.shift.ref.map { PerfShiftS.tooltip(h, $0) } } }
 
         func tableView(_ tv: NSTableView, viewFor tc: NSTableColumn?, row: Int) -> NSView? {
             guard let tc, row < rows.count, let col = PerformBrowserColumn(rawValue: tc.identifier.rawValue) else { return nil }
             let t = rows[row]
+            if col == .shift {   // [shift-match]
+                let id = NSUserInterfaceItemIdentifier("shift")
+                let v = (tv.makeView(withIdentifier: id, owner: nil) as? PerformShiftCell) ?? PerformShiftCell()
+                v.identifier = id
+                v.set(shiftHit(t), tip: shiftTip(t))
+                return v
+            }
             if col == .load {
                 let id = NSUserInterfaceItemIdentifier("load")
                 let v = (tv.makeView(withIdentifier: id, owner: nil) as? PerformLoadButtonsCell) ?? PerformLoadButtonsCell()
@@ -205,12 +226,13 @@ struct PerformBrowserTable: NSViewRepresentable {
                 if let d = p.onDeck.firstIndex(of: t.id) { badge = (performDeckLetter(d), NSColor(performDeckColor(d))) }
             case .artist: text = t.artist; color = NSTokens.muted
             case .bpm: text = t.bpm.map(String.init) ?? "—"; color = bpmOK(t) ? NSColor(Tokens.green) : NSTokens.muted
-            case .key: text = t.key ?? "—"; color = keyOK(t) ? NSColor(Tokens.green) : NSTokens.muted
+            case .key: text = t.key ?? "—"; color = keyOK(t) ? NSColor(Tokens.green) : shiftHit(t) != nil ? PerformShiftColor.ns : NSTokens.muted
             case .genre: text = p.genres[t.id] ?? ""; color = NSTokens.faint
             case .time: text = t.durationText; color = NSTokens.faint
-            case .load: break
+            case .load, .shift: break
             }
             cell.set(text, color: color, right: col.numeric, badge: badge, bold: col == .title)
+            cell.toolTip = col == .key ? shiftTip(t) : nil   // [shift-match]
             if col == .title, TrackBadges.hasLights(t.id) { cell.appendLights() }   // Lighting: has a light show
             return cell
         }
@@ -218,8 +240,15 @@ struct PerformBrowserTable: NSViewRepresentable {
         func tableView(_ tv: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
             let v = (tv.makeView(withIdentifier: .init("row"), owner: nil) as? PerformBrowserRowView) ?? PerformBrowserRowView()
             v.identifier = .init("row")
-            v.match = row < rows.count && bpmOK(rows[row]) && keyOK(rows[row])
+            configure(v, row)
             return v
+        }
+
+        private func configure(_ v: PerformBrowserRowView, _ row: Int) {
+            v.match = row < rows.count && bpmOK(rows[row]) && keyOK(rows[row])
+            // [shift-match] Lilac when it fits once shifted (and isn't already a plain match); the tooltip says why.
+            v.shift = !v.match && row < rows.count && shiftHit(rows[row]) != nil
+            v.toolTip = row < rows.count ? shiftTip(rows[row]) : nil
         }
 
         func tableView(_ tv: NSTableView, typeSelectStringFor tc: NSTableColumn?, row: Int) -> String? {
@@ -386,8 +415,9 @@ final class PerformBrowserNSTable: NSTableView {
 
 final class PerformBrowserRowView: NSTableRowView {
     var match = false { didSet { if match != oldValue { needsDisplay = true } } }
+    var shift = false { didSet { if shift != oldValue { needsDisplay = true } } }   // [shift-match]
     override func drawBackground(in dirtyRect: NSRect) {
-        (match ? NSColor(Tokens.green.opacity(0.07)) : NSTokens.bg).setFill()
+        (match ? NSColor(Tokens.green.opacity(0.07)) : shift ? NSColor(PerformShiftColor.color.opacity(0.08)) : NSTokens.bg).setFill()
         bounds.fill()
         NSTokens.lineSoft.setFill()
         NSRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1).fill()

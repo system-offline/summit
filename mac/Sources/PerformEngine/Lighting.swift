@@ -262,6 +262,8 @@ public struct Lighting: @unchecked Sendable {
             /// Metres: x right, y up, z towards the audience.
             public var position: [Float]?
             public var beam_angle: Float?
+            /// Colour cells (pixel bars: 16); nil / 1 = one colour. [pixels]
+            public var cells: Int?
         }
         public struct Group: Decodable, Sendable {
             public var name: String

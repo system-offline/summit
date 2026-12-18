@@ -81,7 +81,7 @@ pub struct Compression {
 }
 impl Default for Compression {
     fn default() -> Self {
-        Compression { on: false, width_to: 0.2, edge: 0.15, every: "alternate".into() }
+        Compression { on: false, width_to: 0.2, edge: 0.1, every: "alternate".into() }
     }
 }
 
@@ -294,6 +294,8 @@ struct Tracks {
     primary: Option<usize>,
     secondary: Option<usize>,
     mask: Vec<Cue>,
+    /// Masks on the secondary group (compression narrows the bars in their own order).
+    mask2: Vec<Cue>,
     whites: Vec<Cue>,
     accents: Vec<Cue>,
     freeze: Vec<Cue>,
@@ -351,6 +353,7 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
         primary: show.tracks.iter().position(|t| t.group == p.primary_group),
         secondary: show.tracks.iter().position(|t| t.group == p.secondary_group),
         mask: vec![],
+        mask2: vec![],
         whites: vec![],
         accents: vec![],
         freeze: vec![],
@@ -420,6 +423,7 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
         }
     };
     push(std::mem::take(&mut tr.mask), &p.primary_group);
+    push(std::mem::take(&mut tr.mask2), &p.secondary_group);
     push(std::mem::take(&mut tr.whites), "all");
     push(std::mem::take(&mut tr.accents), "all");
     push(std::mem::take(&mut tr.freeze), "all");
@@ -674,8 +678,8 @@ fn unfurl(pass: &mut Pass, tr: &mut Tracks, secs: &[Sec]) {
     if !u.on {
         return;
     }
-    // the first section where the beat enters after a sparse start
-    let entry = (1..secs.len()).filter(|_| !pass.unfurled).find(|&i| !secs[i].kick_absent && (secs[i - 1].kick_absent || secs[i - 1].seg.kind == SectionKind::Intro) && !pass.claimed[i]);
+    // the first section where the beat enters after a sparse start (not a drop: that keeps its impact)
+    let entry = (1..secs.len()).filter(|_| !pass.unfurled).find(|&i| !secs[i].kick_absent && (secs[i - 1].kick_absent || secs[i - 1].seg.kind == SectionKind::Intro) && !pass.claimed[i] && secs[i].seg.kind != SectionKind::Drop);
     if let Some(i) = entry {
         let sec = &secs[i];
         let prev_bars = secs[i - 1].bars;
@@ -736,22 +740,29 @@ fn compression(pass: &mut Pass, tr: &mut Tracks, secs: &[Sec]) {
     let low_movement = pass.p.movement < 0.4;
     let pick = |k: usize| cp.every == "all" || (k % 2 == 0) == low_movement;
     // the generator's Build cues (one per build into a drop), in order: alternate with Build
+    // (the mask goes on each group's own track, so wedges and bars each close to their centre)
     let mut k = 0;
     let mut done = vec![];
-    for c in tr.accents.iter_mut() {
+    let mut keep = Vec::with_capacity(tr.accents.len());
+    for c in std::mem::take(&mut tr.accents) {
         if !matches!(c.effect, Some(Effect::Build(ref bp)) if !bp.user) {
+            keep.push(c);
             continue;
         }
         let this = k;
         k += 1;
         if c.end - c.start < 16.0 || !pick(this) {
+            keep.push(c);
             continue;
         }
-        c.effect = Some(Effect::Aperture(ap.clone()));
-        c.intensity = 1.0;
-        c.layer = Some(Layer::Movement);
+        let mut m = cue(c.start, c.end, Color::WHITE, 1.0);
+        m.effect = Some(Effect::Aperture(ap.clone()));
+        m.layer = Some(Layer::Movement);
+        tr.mask.push(m.clone());
+        tr.mask2.push(m);
         done.push((c.start, c.end, this));
     }
+    tr.accents = keep;
     // builds without a Build cue (build_drama 0): the mask over the build's last 8 bars
     if k == 0 {
         let mut j = 0;
@@ -770,7 +781,8 @@ fn compression(pass: &mut Pass, tr: &mut Tracks, secs: &[Sec]) {
             let mut c = cue(s, drop - hold, Color::WHITE, 1.0);
             c.effect = Some(Effect::Aperture(ap.clone()));
             c.layer = Some(Layer::Movement);
-            tr.accents.push(c);
+            tr.mask.push(c.clone());
+            tr.mask2.push(c);
             done.push((s, drop, this));
         }
     }
@@ -1088,7 +1100,7 @@ fn accretion(pass: &mut Pass, show: &mut Show, tr: &mut Tracks, secs: &[Sec]) {
                 }
             }
         }
-        for c in tr.mask.iter_mut().chain(tr.whites.iter_mut()).chain(tr.freeze.iter_mut()) {
+        for c in tr.mask.iter_mut().chain(tr.mask2.iter_mut()).chain(tr.whites.iter_mut()).chain(tr.freeze.iter_mut()) {
             if c.layer.is_none() {
                 c.layer = Some(infer_layer(c));
             }

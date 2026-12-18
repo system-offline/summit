@@ -20,6 +20,8 @@ unicode-general-category = "1"
 serde_urlencoded = "0.7"
 plist = "1"
 walkdir = "2"
+sha1 = "0.10"
+lofty = "0.22"
 
 [dev-dependencies]
 tempfile = "3"

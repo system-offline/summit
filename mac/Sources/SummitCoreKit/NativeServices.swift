@@ -4,8 +4,10 @@
 // - `NativeServices` (observable): Settings › Phone sync. Turns the built-in phone sync on/off (Wi-Fi listener +
 //   Bonjour, optionally the localhost port `tailscale serve` forwards to), shows pairing and status.
 // - `NSRoutes` (LocalRoutes, in front of CoreBackend): answers the API paths the native services own, in-process:
-//     always     /api/sync/* (FiiO; Garmin still goes to the helper until it's ported), /api/stream/*,
-//                /api/offline, /api/extplaylists, /api/neighbors, /api/suggest, /api/discover
+//     always     /api/sync/* (FiiO card, Garmin watch), /api/stream/*,
+//                /api/offline, /api/extplaylists
+//   (The Mac's own neighbors / suggest / discover stay with CoreBackend's SoundServices, which map uids to the Mac's
+//   track order; the phone's go through perform/server's vectors.rs.)
 //     when on    /api/lan/info, /api/lan/settings, /api/lan/devices/{id} (pairing for the built-in listener)
 //   Everything else goes on to CoreBackend (and from there to the helper).
 import Foundation
@@ -214,7 +216,6 @@ public final class NSRoutes: LocalRoutes, @unchecked Sendable {
         let c = caller
         switch (method, p.count, p[0]) {
         case (_, _, "sync"):
-            if p.contains("garmin") { return nil }   // Garmin: still the helper until it's ported
             switch (method, Array(p.dropFirst())) {
             case ("GET", ["devices"]): return try c.raw("sync.devices")
             case ("GET", ["library"]): return try c.raw("sync.library")
@@ -238,11 +239,6 @@ public final class NSRoutes: LocalRoutes, @unchecked Sendable {
         case ("GET", 1, "extplaylists"):
             // the same reply the phone gets
             return try c.raw("phone.ext_playlists")
-        case ("GET", 1, "neighbors"):
-            guard let i = Int(query["i"] ?? "") else { return nil }
-            return try c.raw("phone.neighbors", ["i": i, "k": Int(query["k"] ?? "") ?? 10, "space": query["space"] ?? "combined"])
-        case ("POST", 1, "suggest"): return try c.raw("phone.suggest", b)
-        case ("POST", 1, "discover"): return try c.raw("phone.discover", b)
         case (_, _, "lan") where flags.phone:
             switch (method, Array(p.dropFirst())) {
             case ("GET", ["info"]): return try c.raw("phone.status")

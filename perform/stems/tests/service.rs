@@ -299,3 +299,29 @@ fn native_matches_python_worker() {
     assert!((ma.residual_db - mb.residual_db).abs() <= 0.5);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Cancel-all stops a running native separation at the next segment batch (the model stays
+/// loaded; the next job runs).
+#[test]
+#[ignore]
+fn cancel_stops_native_separation() {
+    let d = scratch("cancel");
+    let f = d.join("long.wav");
+    write_wav(&f, 44100, &song(44100, 90.0));
+    let svc = Service::start(Config { cache_dir: d.join("cache"), backend: "native".into(), ..Config::default() });
+    svc.prepare(&f, true).unwrap();
+    let t0 = Instant::now();
+    while svc.track_status(&f).stage.as_deref() != Some("separate") || svc.track_status(&f).progress < 0.1 {
+        assert!(t0.elapsed() < Duration::from_secs(120), "never started separating");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let tc = Instant::now();
+    svc.cancel(None);
+    let s = wait_done(&svc, &f, 30);
+    eprintln!("stopped {:.0} ms after cancel", tc.elapsed().as_secs_f64() * 1e3);
+    assert_eq!(s.state, "error");
+    assert_eq!(s.error.as_deref(), Some("cancelled"));
+    assert!(tc.elapsed() < Duration::from_secs(3));
+    assert_eq!(svc.status().worker.state, "ready");
+    let _ = std::fs::remove_dir_all(&d);
+}

@@ -55,8 +55,20 @@ struct LightGenParams: Codable, Equatable, Sendable {
     var dark_intro = true
     /// Builds into drops: 0 = simple chase + end strobe … 1 = 16-bar builds (generate.rs `build_drama`).
     var build_drama: Double = 0.6
+    /// [pixels] pixel-bar patterns (generate.rs `GenParams.pixels`): negative = the style's default.
+    var pixels = LightPixelStyle()
+    /// [blocks] 0 … 1: how much the show holds back (LIGHTING_BLOCKS.md; the Restraint style = 0.7).
+    var restraint: Double = 0
+    /// [blocks] Block settings changed from the style's preset only: `blocks[id][key]` (LightBlocks.swift);
+    /// the engine deep-merges them over the preset.
+    var blocks: [String: [String: LightJSON]] = [:]
+    /// [blocks2] 0 … 1: Emotional Temperature's strength (LIGHTING_BLOCKS_2.md 12; Restraint = 0.5).
+    var emotion: Double = 0
+    /// [blocks2] Batch-2 block settings changed from the style's preset only: `blocks2[id][key]`
+    /// (LightBlocks2.swift); deep-merged over the preset like `blocks`.
+    var blocks2: [String: [String: LightJSON]] = [:]
 
-    static let styles = ["club", "chill", "party", "big_room"]
+    static let styles = ["club", "chill", "party", "big_room", "restraint"]
     static let palettes = ["auto", "warm", "cool", "neon", "pastel", "rainbow"]
 
     /// The engine's presets (generate.rs `GenParams::preset`).
@@ -71,6 +83,10 @@ struct LightGenParams: Codable, Equatable, Sendable {
             p.intensity = 0.95; p.colour_variety = 0.85; p.strobe = 0.6; p.movement = 0.85; p.build_drama = 0.8
         case "big_room":
             p.intensity = 1; p.colour_variety = 0.5; p.strobe = 0.9; p.movement = 0.75; p.build_drama = 1
+        case "restraint":   // [blocks] its block set comes from the engine's preset (blocks.catalog)
+            p.intensity = 0.8; p.colour_variety = 0.1; p.strobe = 0.6; p.movement = 0.25; p.chase_speed = 0.5
+            p.build_drama = 0.5; p.restraint = 0.7
+            p.emotion = 0.5   // [blocks2] RESTRAINT_EMOTION
         default: break
         }
         return p
@@ -282,7 +298,7 @@ final class LightModel {
             return
         }
         do {
-            try e.lighting.enable(venue: nil)
+            try e.lighting.enable(venue: LightPixelPrefs.venueArg)   // [pixels] nil = MAIN
         } catch {
             starting = false
             lastError = L("light.err.enable", en: "Lighting didn't start: {e}", ja: "照明を開始できません：{e}", ["e": error.localizedDescription])
@@ -525,6 +541,11 @@ final class LightModel {
         let tracks = library.tracks.map { ($0.id, LightSoundSwitch.key(artist: $0.artist, title: $0.title)) }
         Task.detached(priority: .utility) {
             let shows = LightModel.scanShows()
+            // Publish the show index first: parsing SoundSwitch's files below can take seconds at launch.
+            await MainActor.run {
+                let m = LightModel.shared
+                if m.shows != shows { m.shows = shows; m.badgesChanged() }
+            }
             let ss = LightSoundSwitch.scripted()
             let keys = Set(ss.map { LightSoundSwitch.key(artist: $0.artist, title: $0.title) })
             let candidates = tracks.filter { keys.contains($0.1) }

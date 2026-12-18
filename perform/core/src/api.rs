@@ -118,6 +118,7 @@ pub const METHODS: &[&str] = &[
     "app.genres",
     "app.rename_region",
     "app.search",
+    "shift.matches",
 ];
 
 pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
@@ -504,6 +505,8 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
         }
 
         // ---------------------------------------------------------------- the Python service's shapes (compat.rs)
+        // [shift-match] tracks that fit the reference key when played at its tempo with keylock off (shift.rs).
+        "shift.matches" => db.read(|c| crate::shift::query(c, p))?,
         "app.library" => {
             // {rb_playlists?, rekordbox?}: the helper's rekordbox parts, passed through.
             let rb = p.get("rb_playlists").cloned().unwrap_or(Value::Null);
