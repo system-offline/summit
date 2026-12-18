@@ -256,3 +256,10 @@ How to read it:
 | syn_ramp_100_140 | synth-C | 121.55 | 478 | 478 (onset+pulse) |  continuous accelerando 100 → 140 |
 | syn_step_120_132 | synth-C | 132.00 | 451 | 451 (onset+pulse) |  tempo step 120 → 132 after 48 bars |
 | syn_waltz_150 | synth-C | 150.00 | 599 | 599 (onset+pulse) |  3/4 at 150 |
+
+## Ear checks (hand-written; kept in `../algo/EARCHECK.md`, re-add after regenerating this file)
+- **core2730 "Diamonds"**: the user listened on rekordbox's constant grid at about 1:00–4:20: "close enough, not
+  half a beat off", drifting over the section. That grid agrees with the Lab A truth from about 120 s to 220 s
+  (3–22 ms) and with the trackers only near 60 s, so the check supports the truth: sbt, Beat This and
+  summit_dynamic are on the off-beat on this track. A listen at 3:00–3:40 would confirm.
+- **core395 Bonobo**: not checked yet.
