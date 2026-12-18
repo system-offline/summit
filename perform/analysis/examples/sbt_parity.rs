@@ -89,8 +89,13 @@ fn main() {
     }
     let raw = args.iter().any(|a| a == "--raw");
     args.retain(|a| a != "--raw");
+    // `--dbfeat`: also write DIR/<id>.dbfeat.json, the per-beat bar-line evidence on the result's
+    // beats (`sbt::downbeats::evidence`), for `perform/beatlab/algo/dbfuse_eval.py`.
+    let dbfeat = args.iter().any(|a| a == "--dbfeat");
+    let no_fuse = args.iter().any(|a| a == "--no-fuse");
+    args.retain(|a| a != "--dbfeat" && a != "--no-fuse");
     let Some(dir) = args.first().cloned() else {
-        eprintln!("usage: sbt_parity DIR [ID-SUBSTRING ...] [--repeat N] [--raw]");
+        eprintln!("usage: sbt_parity DIR [ID-SUBSTRING ...] [--repeat N] [--raw] [--no-fuse] [--dbfeat]");
         std::process::exit(2);
     };
     let filters = &args[1..];
@@ -101,7 +106,9 @@ fn main() {
         .filter(|id| filters.is_empty() || filters.iter().any(|f| id.contains(f.as_str())))
         .collect();
     ids.sort();
-    let prm = Params::default();
+    // `--no-fuse`: the prototype's neural-only bar phase also with `--raw` (what the Python
+    // prototype computes; beat times are the same either way).
+    let prm = Params { fuse_downbeats: if no_fuse { Some(false) } else { None }, ..Params::default() };
     for id in ids {
         let wav = Path::new(&dir).join(format!("{id}.wav"));
         let (mono, sr) = match read_wav_mono(&wav) {
@@ -126,6 +133,7 @@ fn main() {
             let j = serde_json::json!({"beats": fixed.beats, "downbeats": fixed.downbeats, "info": info});
             std::fs::write(Path::new(&dir).join(format!("{id}.rscoarse_fixed.json")), j.to_string()).expect("write rscoarse_fixed.json");
         }
+        let cdb = if raw { coarse_fix::condition(&mono, sr, &coarse).0.downbeats } else { coarse.downbeats.clone() };
         let run = |c: &Coarse| if raw { analyze_with_coarse_raw(&mono, sr, c, &prm) } else { analyze(&mono, sr, c, &prm) };
         let mut best = run(&coarse);
         for _ in 1..repeat {
@@ -155,6 +163,11 @@ fn main() {
             t.fit_dyn * 1e3,
             t.assemble * 1e3
         );
+        if dbfeat {
+            let ev = summit_analysis::sbt::downbeats::evidence(&mono, sr, &best.beats, &cdb);
+            let j = serde_json::json!({"beats": best.beats, "src_tight": best.markers.iter().map(|m| (m.time, m.tight)).collect::<Vec<_>>(), "beats_per_bar": best.beats_per_bar, "ev": ev});
+            std::fs::write(Path::new(&dir).join(format!("{id}.dbfeat.json")), j.to_string()).expect("write dbfeat.json");
+        }
         std::fs::write(Path::new(&dir).join(format!("{id}.{}.json", if raw { "rsraw" } else { "rs" })), serde_json::to_string(&best).expect("json")).expect("write rs.json");
     }
 }

@@ -22,6 +22,7 @@
 
 pub mod assemble;
 pub mod coarse_fix;
+pub mod downbeats;
 pub mod dsp;
 pub mod dynamic;
 pub mod lattice;
@@ -85,6 +86,11 @@ pub struct Params {
     pub loose: bool,
     /// Causal attack-band filters (no pre-ringing before the hit).
     pub causal: bool,
+    /// Fused bar phase ([`downbeats::fuse`]: neural downbeats + audio evidence + continuity)
+    /// instead of the prototype's neural-only vote. `None` = the entry point's default: off in
+    /// [`analyze`] (the prototype, bit for bit), on in [`analyze_with_coarse_raw`]. Only bar
+    /// positions depend on it, never beat times.
+    pub fuse_downbeats: Option<bool>,
 }
 
 impl Default for Params {
@@ -116,6 +122,7 @@ impl Default for Params {
             lam_dyn: 30.0,
             loose: false,
             causal: true,
+            fuse_downbeats: None,
         }
     }
 }
@@ -222,6 +229,10 @@ pub struct SbtResult {
     pub static_grid: StaticGrid,
     pub markers: Vec<Marker>,
     pub timings: StageTimings,
+    /// Why the bar phase is what it is (with [`Params::fuse_downbeats`] only; not in the
+    /// prototype's result).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bar_phase: Option<downbeats::FuseInfo>,
     /// What the coarse conditioning did ([`analyze_with_coarse_raw`] only; not in the prototype's
     /// result).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -281,7 +292,8 @@ fn steepest_rise(env: &[f64], ms: f64, pre: usize) -> i64 {
 /// own rate.
 pub fn analyze_with_coarse_raw(mono: &[f32], sample_rate: u32, raw: &Coarse, prm: &Params) -> SbtResult {
     let (coarse, info) = coarse_fix::condition(mono, sample_rate, raw);
-    let mut res = analyze(mono, sample_rate, &coarse, prm);
+    let prm = Params { fuse_downbeats: Some(prm.fuse_downbeats.unwrap_or(true)), ..prm.clone() };
+    let mut res = analyze(mono, sample_rate, &coarse, &prm);
     res.coarse_fix = Some(info);
     res
 }
@@ -733,7 +745,13 @@ pub fn analyze(mono: &[f32], sample_rate: u32, coarse: &Coarse, prm: &Params) ->
     // ---------------- bar position from coarse downbeats
     let (bpb, phase) = assemble::bar_phase(&b.t, &cb, cdb);
     let in_bar: Vec<i64> = (0..nb as i64).map(|i| np::pymod(i - phase, bpb) + 1).collect();
-    let in_bar = assemble::bar_phase_runs(&b.t, &in_bar, &b.src, cdb, bpb);
+    let mut in_bar = assemble::bar_phase_runs(&b.t, &in_bar, &b.src, cdb, bpb);
+    if prm.fuse_downbeats == Some(true) && nb >= 8 {
+        let ev = downbeats::evidence(x, sample_rate, &b.t, cdb);
+        let (fused, info) = downbeats::fuse(&ev, &b.t, &b.src, bpb as usize);
+        in_bar = fused;
+        res.bar_phase = Some(info);
+    }
     res.segments = segs
         .iter()
         .map(|s| SegmentInfo { t0: s.r0.max(0.0), t1: s.r1.min(dur), bpm: 60.0 / s.p_beat, sigma_ms: s.fit.s, loose: s.loose })
