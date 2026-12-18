@@ -106,7 +106,10 @@ turns slowly about its own axis (that is rotation of a plan view, not a tilt).
 - **The 30° rule.** A cut must change the view direction by at least 30° or the image size by 1.6×.
 - **The 180° rule.** The rig's axis is the line; crossing it flips the direction of every chase. All current shots are on
   the audience side, so it holds by construction; the check stays for shots added later.
-- **Variety.** The last shot's type is all but excluded; the last seven are penalised less and less.
+- **Variety.** The last shot's type is all but excluded; the last seven are penalised less and less. Across the film the
+  vocabulary is evened out: a shot used less than the others so far is favoured, and no type may take more than a
+  quarter of the film (the drop's `hero_wide` aside: there is one per drop). On the three sample tracks every type
+  appears 2 to 6 times across the Showcase cuts and no type more than twice in one film.
 - If no candidate passes, the 30° rule is relaxed first and the EDL's `notes` say so. On the six real shows tested, none
   needed it.
 
@@ -114,7 +117,9 @@ turns slowly about its own axis (that is rotation of a plan view, not a tilt).
 
 For each slot every shot in the vocabulary is built in both mirror images and scored:
 
-`grammar weight (section) × style taste × (0.7 + light in frame ÷ best candidate's) × novelty × seeded jitter (±15 %)`
+`grammar weight (section) × style taste × (0.7 + light in frame ÷ best candidate's) × novelty × balance × seeded jitter (±15 %)`
+
+`balance = ((1 + mean uses per type) ÷ (1 + this type's uses))^1.5`, and ×0.02 once a type would pass a quarter of the film.
 
 "Light in frame" samples the show nine times across the shot with the lighting renderer's own evaluator, projects each
 fixture's lens and three points along its beam through the shot's camera, and sums brightness × how large it reads. The

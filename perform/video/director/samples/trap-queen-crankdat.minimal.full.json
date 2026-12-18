@@ -1036,8 +1036,8 @@
     },
     {
       "id": 8,
-      "name": "side_profile",
-      "size": "medium",
+      "name": "rack_focus",
+      "size": "close",
       "out_start_ms": 126403.789,
       "out_end_ms": 139035.368,
       "src_start_ms": 126403.789,
@@ -1047,42 +1047,43 @@
       "section": "verse",
       "energy": 0.709,
       "rig": {
-        "kind": "dolly"
+        "kind": "static",
+        "fixture": 1255
       },
       "path": "linear",
       "keys": [
         {
           "u": 0.0,
           "pos": [
-            7.6,
-            1.3,
-            5.05
+            5.8,
+            0.45,
+            2.4
           ],
           "look_at": [
-            -1.0,
-            1.9,
-            1.25
+            -0.9,
+            0.45,
+            2.0
           ],
-          "focal_mm": 35.0,
-          "aperture": 2.8,
-          "focus_m": 9.421,
+          "focal_mm": 85.0,
+          "aperture": 1.8,
+          "focus_m": 1.368,
           "roll_deg": 0.0
         },
         {
           "u": 1.0,
           "pos": [
-            7.6,
-            1.4,
-            3.393
+            5.8,
+            0.45,
+            2.4
           ],
           "look_at": [
-            -1.0,
-            1.9,
-            1.25
+            -0.9,
+            0.45,
+            2.0
           ],
-          "focal_mm": 35.0,
-          "aperture": 2.8,
-          "focus_m": 8.877,
+          "focal_mm": 85.0,
+          "aperture": 1.8,
+          "focus_m": 10.309,
           "roll_deg": 0.0
         }
       ],
@@ -1184,10 +1185,10 @@
         "kind": "cut",
         "duration_ms": 0.0
       },
-      "why": "Verse (energy 0.71), 4 bars from bar 41: from the side wall: the beams as a fan in profile. 15 of 15 fixtures lit; 83% of the light in frame.",
+      "why": "Verse (energy 0.71), 4 bars from bar 41: long lens down the row of lenses, focus pulled from the nearest to the farthest (fixture 1255). 15 of 15 fixtures lit; 42% of the light in frame.",
       "score": {
-        "interest": 0.358,
-        "coverage": 0.83,
+        "interest": 0.449,
+        "coverage": 0.425,
         "lit_seen": 1.0
       }
     },
@@ -1340,7 +1341,7 @@
         "kind": "dissolve",
         "duration_ms": 1500.0
       },
-      "why": "Drop on the downbeat of bar 45 (2:19.0), 4 bars: hard cut from the medium shot to the widest frame, low and dead centre, easing in. 15 of 15 fixtures lit, moving; 97% of the light in frame.",
+      "why": "Drop on the downbeat of bar 45 (2:19.0), 4 bars: hard cut from the close shot to the widest frame, low and dead centre, easing in. 15 of 15 fixtures lit, moving; 97% of the light in frame.",
       "score": {
         "interest": 0.33,
         "coverage": 0.967,
@@ -1349,8 +1350,8 @@
     },
     {
       "id": 10,
-      "name": "top_down",
-      "size": "wide",
+      "name": "low_beam",
+      "size": "medium",
       "out_start_ms": 151666.947,
       "out_end_ms": 164298.526,
       "src_start_ms": 151666.947,
@@ -1360,43 +1361,43 @@
       "section": "drop",
       "energy": 0.953,
       "rig": {
-        "kind": "drone"
+        "kind": "dolly"
       },
       "path": "linear",
       "keys": [
         {
           "u": 0.0,
           "pos": [
-            0.0,
-            4.55,
-            1.95
+            -1.324,
+            0.22,
+            4.4
           ],
           "look_at": [
-            0.0,
-            0.0,
-            1.45
+            -0.073,
+            3.0,
+            1.3
           ],
-          "focal_mm": 14.0,
-          "aperture": 4.0,
-          "focus_m": 4.577,
-          "roll_deg": 5.152
+          "focal_mm": 18.0,
+          "aperture": 2.8,
+          "focus_m": 4.348,
+          "roll_deg": 0.0
         },
         {
           "u": 1.0,
           "pos": [
-            0.0,
-            4.182,
-            1.95
+            1.178,
+            0.22,
+            4.3
           ],
           "look_at": [
-            0.0,
-            0.0,
-            1.45
+            -0.073,
+            3.0,
+            1.3
           ],
-          "focal_mm": 14.0,
-          "aperture": 4.0,
-          "focus_m": 4.212,
-          "roll_deg": -5.152
+          "focal_mm": 18.0,
+          "aperture": 2.8,
+          "focus_m": 4.277,
+          "roll_deg": 0.0
         }
       ],
       "ease": "in_out_sine",
@@ -1497,17 +1498,22 @@
         "kind": "dissolve",
         "duration_ms": 1500.0
       },
-      "why": "Drop (energy 0.95), 4 bars from bar 49: from the ceiling: the pattern of the rig and its light on the floor, slowly turning. 15 of 15 fixtures lit, moving; 80% of the light in frame.",
+      "look": {
+        "haze": 0.875,
+        "exposure": 0.0,
+        "wet_floor": 0.85
+      },
+      "why": "Drop (energy 0.95), 4 bars from bar 49: floor-level track looking up through the beams. 15 of 15 fixtures lit, moving; 28% of the light in frame.",
       "score": {
-        "interest": 0.278,
-        "coverage": 0.796,
+        "interest": 0.119,
+        "coverage": 0.283,
         "lit_seen": 1.0
       }
     },
     {
       "id": 11,
-      "name": "orbit_arc",
-      "size": "medium",
+      "name": "crane_rise",
+      "size": "wide",
       "out_start_ms": 164298.526,
       "out_end_ms": 176930.105,
       "src_start_ms": 164298.526,
@@ -1517,93 +1523,42 @@
       "section": "verse",
       "energy": 0.311,
       "rig": {
-        "kind": "orbit"
+        "kind": "crane"
       },
-      "path": "spline",
+      "path": "linear",
       "keys": [
         {
           "u": 0.0,
           "pos": [
-            2.472,
-            1.2,
-            8.858
+            -2.6,
+            0.45,
+            8.45
           ],
           "look_at": [
             0.0,
             1.9,
             1.25
           ],
-          "focal_mm": 32.0,
-          "aperture": 2.8,
-          "focus_m": 8.031,
-          "roll_deg": 0.0
-        },
-        {
-          "u": 0.25,
-          "pos": [
-            3.851,
-            1.5,
-            8.262
-          ],
-          "look_at": [
-            0.0,
-            1.9,
-            1.25
-          ],
-          "focal_mm": 32.0,
-          "aperture": 2.8,
-          "focus_m": 8.01,
-          "roll_deg": 0.0
-        },
-        {
-          "u": 0.5,
-          "pos": [
-            5.093,
-            1.8,
-            7.419
-          ],
-          "look_at": [
-            0.0,
-            1.9,
-            1.25
-          ],
-          "focal_mm": 32.0,
-          "aperture": 2.8,
-          "focus_m": 8.001,
-          "roll_deg": 0.0
-        },
-        {
-          "u": 0.75,
-          "pos": [
-            6.157,
-            2.1,
-            6.359
-          ],
-          "look_at": [
-            0.0,
-            1.9,
-            1.25
-          ],
-          "focal_mm": 32.0,
-          "aperture": 2.8,
-          "focus_m": 8.002,
+          "focal_mm": 24.0,
+          "aperture": 4.0,
+          "focus_m": 7.791,
           "roll_deg": 0.0
         },
         {
           "u": 1.0,
           "pos": [
-            7.003,
-            2.4,
-            5.118
+            -1.2,
+            2.116,
+            10.65
           ],
           "look_at": [
             0.0,
-            1.9,
+            1.3,
             1.25
           ],
-          "focal_mm": 32.0,
-          "aperture": 2.8,
-          "focus_m": 8.016,
+          "focal_mm": 28.0,
+          "aperture": 4.0,
+          "focus_m": 9.511,
           "roll_deg": 0.0
         }
       ],
@@ -1705,17 +1660,17 @@
         "kind": "dissolve",
         "duration_ms": 1500.0
       },
-      "why": "Verse (energy 0.31), 4 bars from bar 53: slow arc around the rig, so the beams slide against each other. 15 of 15 fixtures lit; 82% of the light in frame. The cut lands on a colour change.",
+      "why": "Verse (energy 0.31), 4 bars from bar 53: crane rising from the floor to over the rig. 15 of 15 fixtures lit; 95% of the light in frame. The cut lands on a colour change.",
       "score": {
-        "interest": 0.302,
-        "coverage": 0.823,
+        "interest": 0.274,
+        "coverage": 0.954,
         "lit_seen": 1.0
       }
     },
     {
       "id": 12,
-      "name": "dolly_push",
-      "size": "wide",
+      "name": "fixture_push",
+      "size": "close",
       "out_start_ms": 176930.105,
       "out_end_ms": 195877.474,
       "src_start_ms": 176930.105,
@@ -1725,46 +1680,47 @@
       "section": "build",
       "energy": 0.596,
       "rig": {
-        "kind": "dolly"
+        "kind": "dolly",
+        "fixture": 1255
       },
       "path": "linear",
       "keys": [
         {
           "u": 0.0,
           "pos": [
-            0.0,
-            1.4,
-            12.25
+            6.1,
+            1.25,
+            6.4
           ],
           "look_at": [
-            0.0,
-            1.9,
-            1.25
+            4.5,
+            0.35,
+            2.0
           ],
-          "focal_mm": 28.0,
-          "aperture": 2.8,
-          "focus_m": 11.011,
+          "focal_mm": 50.0,
+          "aperture": 2.0,
+          "focus_m": 4.768,
           "roll_deg": 0.0
         },
         {
           "u": 1.0,
           "pos": [
-            0.0,
-            1.5,
-            8.405
+            5.3,
+            0.85,
+            4.862
           ],
           "look_at": [
-            0.0,
-            1.9,
-            1.25
+            4.5,
+            0.35,
+            2.0
           ],
-          "focal_mm": 35.0,
-          "aperture": 2.8,
-          "focus_m": 7.166,
+          "focal_mm": 50.0,
+          "aperture": 2.0,
+          "focus_m": 3.013,
           "roll_deg": 0.0
         }
       ],
-      "ease": "in_quad",
+      "ease": "in_out_sine",
       "timing": [
         {
           "t_ms": 176930.105,
@@ -1774,33 +1730,34 @@
         },
         {
           "t_ms": 180088.0,
-          "u": 0.0278,
+          "u": 0.067,
           "beat": 228.0
         },
         {
           "t_ms": 183245.895,
-          "u": 0.1111,
+          "u": 0.25,
           "beat": 232.0
         },
         {
           "t_ms": 186403.789,
-          "u": 0.25,
+          "u": 0.5,
           "beat": 236.0
         },
         {
           "t_ms": 189561.684,
-          "u": 0.4444,
+          "u": 0.75,
           "beat": 240.0
         },
         {
           "t_ms": 192719.579,
-          "u": 0.6944,
+          "u": 0.933,
           "beat": 244.0
         },
         {
           "t_ms": 195877.474,
           "u": 1.0,
-          "beat": 248.0
+          "beat": 248.0,
+          "rest": true
         }
       ],
       "transition_in": {
@@ -1811,17 +1768,17 @@
         "kind": "dissolve",
         "duration_ms": 1500.0
       },
-      "why": "The build starts, 6 bars: slow push-in down the centre line. 15 of 15 fixtures lit; 93% of the light in frame. The cut lands on a colour change.",
+      "why": "The build starts, 6 bars: slow push across the floor into one fixture. 15 of 15 fixtures lit; 19% of the light in frame. The cut lands on a colour change.",
       "score": {
-        "interest": 0.237,
-        "coverage": 0.927,
+        "interest": 0.147,
+        "coverage": 0.186,
         "lit_seen": 1.0
       }
     },
     {
       "id": 13,
-      "name": "rack_focus",
-      "size": "close",
+      "name": "bar_track",
+      "size": "medium",
       "out_start_ms": 195877.474,
       "out_end_ms": 214824.842,
       "src_start_ms": 195877.474,
@@ -1831,43 +1788,42 @@
       "section": "build",
       "energy": 0.596,
       "rig": {
-        "kind": "static",
-        "fixture": 1246
+        "kind": "dolly"
       },
       "path": "linear",
       "keys": [
         {
           "u": 0.0,
           "pos": [
-            -5.8,
-            0.45,
-            2.4
+            4.05,
+            0.5,
+            1.6
           ],
           "look_at": [
-            0.9,
-            0.45,
-            2.0
+            1.45,
+            0.25,
+            0.5
           ],
-          "focal_mm": 85.0,
-          "aperture": 1.8,
-          "focus_m": 1.368,
+          "focal_mm": 28.0,
+          "aperture": 2.8,
+          "focus_m": 2.834,
           "roll_deg": 0.0
         },
         {
           "u": 1.0,
           "pos": [
-            -5.8,
-            0.45,
-            2.4
+            0.589,
+            0.5,
+            1.6
           ],
           "look_at": [
-            0.9,
-            0.45,
-            2.0
+            -2.011,
+            0.25,
+            0.5
           ],
-          "focal_mm": 85.0,
-          "aperture": 1.8,
-          "focus_m": 10.309,
+          "focal_mm": 28.0,
+          "aperture": 2.8,
+          "focus_m": 2.834,
           "roll_deg": 0.0
         }
       ],
@@ -1919,10 +1875,10 @@
         "kind": "cut",
         "duration_ms": 0.0
       },
-      "why": "Build (energy 0.60), 6 bars from bar 63: long lens down the row of lenses, focus pulled from the nearest to the farthest (fixture 1246). 15 of 15 fixtures lit, strobing; 42% of the light in frame.",
+      "why": "Build (energy 0.60), 6 bars from bar 63: tracking along the back row as the light runs past. 15 of 15 fixtures lit, strobing; 41% of the light in frame.",
       "score": {
-        "interest": 0.653,
-        "coverage": 0.42,
+        "interest": 0.403,
+        "coverage": 0.414,
         "lit_seen": 1.0
       }
     },
@@ -2075,7 +2031,7 @@
         "kind": "dissolve",
         "duration_ms": 1500.0
       },
-      "why": "Drop on the downbeat of bar 69 (3:34.8), 4 bars: hard cut from the close shot to the widest frame, low and dead centre, easing in. 15 of 15 fixtures lit, moving; 95% of the light in frame.",
+      "why": "Drop on the downbeat of bar 69 (3:34.8), 4 bars: hard cut from the medium shot to the widest frame, low and dead centre, easing in. 15 of 15 fixtures lit, moving; 95% of the light in frame.",
       "score": {
         "interest": 0.626,
         "coverage": 0.953,

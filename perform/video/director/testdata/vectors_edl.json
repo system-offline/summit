@@ -1513,8 +1513,8 @@
     },
     {
       "id": 11,
-      "name": "orbit_arc",
-      "size": "medium",
+      "name": "crane_rise",
+      "size": "wide",
       "out_start_ms": 90436.783,
       "out_end_ms": 97393.304,
       "src_start_ms": 90436.783,
@@ -1524,93 +1524,42 @@
       "section": "drop",
       "energy": 0.936,
       "rig": {
-        "kind": "orbit"
+        "kind": "crane"
       },
-      "path": "spline",
+      "path": "linear",
       "keys": [
         {
           "u": 0.0,
           "pos": [
-            -2.472,
-            1.2,
-            8.858
+            2.6,
+            0.45,
+            8.45
           ],
           "look_at": [
             0.0,
             1.9,
             1.25
           ],
-          "focal_mm": 32.0,
-          "aperture": 2.8,
-          "focus_m": 8.031,
-          "roll_deg": 0.0
-        },
-        {
-          "u": 0.25,
-          "pos": [
-            -4.655,
-            1.5,
-            7.757
-          ],
-          "look_at": [
-            0.0,
-            1.9,
-            1.25
-          ],
-          "focal_mm": 32.0,
-          "aperture": 2.8,
-          "focus_m": 8.01,
-          "roll_deg": 0.0
-        },
-        {
-          "u": 0.5,
-          "pos": [
-            -6.402,
-            1.8,
-            6.047
-          ],
-          "look_at": [
-            0.0,
-            1.9,
-            1.25
-          ],
-          "focal_mm": 32.0,
-          "aperture": 2.8,
-          "focus_m": 8.001,
-          "roll_deg": 0.0
-        },
-        {
-          "u": 0.75,
-          "pos": [
-            -7.552,
-            2.1,
-            3.889
-          ],
-          "look_at": [
-            0.0,
-            1.9,
-            1.25
-          ],
-          "focal_mm": 32.0,
-          "aperture": 2.8,
-          "focus_m": 8.002,
+          "focal_mm": 24.0,
+          "aperture": 4.0,
+          "focus_m": 7.791,
           "roll_deg": 0.0
         },
         {
           "u": 1.0,
           "pos": [
-            -7.997,
-            2.4,
-            1.485
+            1.2,
+            3.95,
+            10.65
           ],
           "look_at": [
             0.0,
-            1.9,
+            1.3,
             1.25
           ],
-          "focal_mm": 32.0,
-          "aperture": 2.8,
-          "focus_m": 8.016,
+          "focal_mm": 28.0,
+          "aperture": 4.0,
+          "focus_m": 9.84,
           "roll_deg": 0.0
         }
       ],
@@ -1712,10 +1661,10 @@
         "kind": "cut",
         "duration_ms": 0.0
       },
-      "why": "Drop (energy 0.94), 4 bars from bar 53: slow arc around the rig, so the beams slide against each other. 15 of 15 fixtures lit, moving; 80% of the light in frame.",
+      "why": "Drop (energy 0.94), 4 bars from bar 53: crane rising from the floor to over the rig. 15 of 15 fixtures lit, moving; 96% of the light in frame.",
       "score": {
-        "interest": 0.643,
-        "coverage": 0.801,
+        "interest": 0.588,
+        "coverage": 0.959,
         "lit_seen": 1.0
       }
     },
@@ -1879,7 +1828,7 @@
     },
     {
       "id": 13,
-      "name": "crane_rise",
+      "name": "drone_flyover",
       "size": "wide",
       "out_start_ms": 104349.826,
       "out_end_ms": 111306.348,
@@ -1890,42 +1839,59 @@
       "section": "break",
       "energy": 0.277,
       "rig": {
-        "kind": "crane"
+        "kind": "drone"
       },
-      "path": "linear",
+      "path": "spline",
       "keys": [
         {
           "u": 0.0,
           "pos": [
-            -2.6,
-            0.45,
-            8.45
-          ],
-          "look_at": [
-            0.0,
-            1.9,
-            1.25
-          ],
-          "focal_mm": 24.0,
-          "aperture": 4.0,
-          "focus_m": 7.791,
-          "roll_deg": 0.0
-        },
-        {
-          "u": 1.0,
-          "pos": [
-            -1.2,
-            2.548,
-            10.65
+            -1.798,
+            4.3,
+            13.25
           ],
           "look_at": [
             0.0,
             1.3,
             1.25
           ],
-          "focal_mm": 28.0,
+          "focal_mm": 20.0,
           "aperture": 4.0,
-          "focus_m": 9.558,
+          "focus_m": 12.499,
+          "roll_deg": -3.0
+        },
+        {
+          "u": 0.5,
+          "pos": [
+            -0.719,
+            3.6,
+            10.05
+          ],
+          "look_at": [
+            0.0,
+            1.3,
+            1.25
+          ],
+          "focal_mm": 20.0,
+          "aperture": 4.0,
+          "focus_m": 9.124,
+          "roll_deg": 0.0
+        },
+        {
+          "u": 1.0,
+          "pos": [
+            0.0,
+            2.6,
+            7.05
+          ],
+          "look_at": [
+            0.0,
+            1.3,
+            1.25
+          ],
+          "focal_mm": 20.0,
+          "aperture": 4.0,
+          "focus_m": 5.944,
           "roll_deg": 0.0
         }
       ],
@@ -2027,16 +1993,16 @@
         "kind": "dissolve",
         "duration_ms": 1500.0
       },
-      "why": "Break (energy 0.28), 4 bars from bar 61: crane rising from the floor to over the rig. 15 of 15 fixtures lit; 95% of the light in frame.",
+      "why": "Break (energy 0.28), 4 bars from bar 61: descending from high at the back of the room towards the rig. 15 of 15 fixtures lit; 99% of the light in frame.",
       "score": {
-        "interest": 0.105,
-        "coverage": 0.954,
+        "interest": 0.085,
+        "coverage": 0.988,
         "lit_seen": 1.0
       }
     },
     {
       "id": 14,
-      "name": "fixture_push",
+      "name": "beam_ride",
       "size": "close",
       "out_start_ms": 111306.348,
       "out_end_ms": 125219.391,
@@ -2047,7 +2013,7 @@
       "section": "build",
       "energy": 0.26,
       "rig": {
-        "kind": "dolly",
+        "kind": "beam_follow",
         "fixture": 1246
       },
       "path": "linear",
@@ -2055,36 +2021,36 @@
         {
           "u": 0.0,
           "pos": [
-            -6.1,
-            1.25,
-            6.4
+            -4.557,
+            0.481,
+            1.91
           ],
           "look_at": [
-            -4.5,
-            0.35,
-            2.0
+            -3.714,
+            4.221,
+            1.313
           ],
-          "focal_mm": 50.0,
-          "aperture": 2.0,
-          "focus_m": 4.768,
+          "focal_mm": 16.0,
+          "aperture": 2.8,
+          "focus_m": 3.881,
           "roll_deg": 0.0
         },
         {
           "u": 1.0,
           "pos": [
-            -5.3,
-            0.85,
-            4.882
+            -5.078,
+            3.054,
+            1.087
           ],
           "look_at": [
-            -4.5,
-            0.35,
-            2.0
+            -4.236,
+            6.795,
+            0.49
           ],
-          "focal_mm": 50.0,
-          "aperture": 2.0,
-          "focus_m": 3.032,
-          "roll_deg": 0.0
+          "focal_mm": 16.0,
+          "aperture": 2.8,
+          "focus_m": 3.881,
+          "roll_deg": -4.0
         }
       ],
       "ease": "in_out_sine",
@@ -2145,17 +2111,22 @@
         "kind": "dissolve",
         "duration_ms": 1500.0
       },
-      "why": "The build starts, 8 bars: slow push across the floor into one fixture. 15 of 15 fixtures lit; 14% of the light in frame.",
+      "look": {
+        "haze": 1.25,
+        "exposure": 0.0,
+        "wet_floor": 0.6
+      },
+      "why": "The build starts, 8 bars: riding up one beam, looking along it. 15 of 15 fixtures lit; 6% of the light in frame.",
       "score": {
-        "interest": 0.115,
-        "coverage": 0.135,
+        "interest": 0.041,
+        "coverage": 0.059,
         "lit_seen": 1.0
       }
     },
     {
       "id": 15,
-      "name": "beam_ride",
-      "size": "close",
+      "name": "macro_lens",
+      "size": "macro",
       "out_start_ms": 125219.391,
       "out_end_ms": 139132.435,
       "src_start_ms": 125219.391,
@@ -2173,79 +2144,78 @@
         {
           "u": 0.0,
           "pos": [
-            2.532,
-            0.484,
-            1.909
+            1.95,
+            0.5,
+            2.95
           ],
           "look_at": [
-            1.358,
-            4.272,
-            1.297
+            2.5,
+            0.2,
+            2.0
           ],
-          "focal_mm": 16.0,
-          "aperture": 2.8,
-          "focus_m": 4.013,
+          "focal_mm": 100.0,
+          "aperture": 2.0,
+          "focus_m": 1.138,
           "roll_deg": 0.0
         },
         {
           "u": 1.0,
           "pos": [
-            2.822,
-            3.064,
-            1.083
+            2.127,
+            0.56,
+            2.9
           ],
           "look_at": [
-            1.648,
-            6.852,
-            0.471
+            2.5,
+            0.2,
+            2.0
           ],
-          "focal_mm": 16.0,
-          "aperture": 2.8,
-          "focus_m": 4.013,
-          "roll_deg": 4.0
+          "focal_mm": 100.0,
+          "aperture": 2.0,
+          "focus_m": 1.039,
+          "roll_deg": 0.0
         }
       ],
-      "ease": "in_out_sine",
+      "ease": "out_quad",
       "timing": [
         {
           "t_ms": 125219.391,
           "u": 0.0,
-          "beat": 288.0,
-          "rest": true
+          "beat": 288.0
         },
         {
           "t_ms": 126958.522,
-          "u": 0.0381,
+          "u": 0.2344,
           "beat": 292.0
         },
         {
           "t_ms": 128697.652,
-          "u": 0.1464,
+          "u": 0.4375,
           "beat": 296.0
         },
         {
           "t_ms": 130436.783,
-          "u": 0.3087,
+          "u": 0.6094,
           "beat": 300.0
         },
         {
           "t_ms": 132175.913,
-          "u": 0.5,
+          "u": 0.75,
           "beat": 304.0
         },
         {
           "t_ms": 133915.043,
-          "u": 0.6913,
+          "u": 0.8594,
           "beat": 308.0
         },
         {
           "t_ms": 135654.174,
-          "u": 0.8536,
+          "u": 0.9375,
           "beat": 312.0
         },
         {
           "t_ms": 137393.304,
-          "u": 0.9619,
+          "u": 0.9844,
           "beat": 316.0
         },
         {
@@ -2263,15 +2233,10 @@
         "kind": "cut",
         "duration_ms": 0.0
       },
-      "look": {
-        "haze": 1.25,
-        "exposure": 0.0,
-        "wet_floor": 0.6
-      },
-      "why": "Last shot before the drop, 8 bars: riding up one beam, looking along it (fixture 1253). Tight, so the cut to the widest frame lands hardest. 15 of 15 fixtures lit, moving; 5% of the light in frame.",
+      "why": "Last shot before the drop, 8 bars: close on one lens (fixture 1253). Tight, so the cut to the widest frame lands hardest. 15 of 15 fixtures lit, moving; 3% of the light in frame.",
       "score": {
-        "interest": 0.036,
-        "coverage": 0.049,
+        "interest": 0.035,
+        "coverage": 0.031,
         "lit_seen": 1.0
       }
     },
@@ -2424,7 +2389,7 @@
         "kind": "cut",
         "duration_ms": 0.0
       },
-      "why": "Drop on the downbeat of bar 81 (2:19.1), 4 bars: hard cut from the close shot to the widest frame, low and dead centre, easing in. 15 of 15 fixtures lit, moving; 90% of the light in frame.",
+      "why": "Drop on the downbeat of bar 81 (2:19.1), 4 bars: hard cut from the macro shot to the widest frame, low and dead centre, easing in. 15 of 15 fixtures lit, moving; 90% of the light in frame.",
       "score": {
         "interest": 0.367,
         "coverage": 0.905,
@@ -2955,7 +2920,7 @@
     },
     {
       "id": 20,
-      "name": "wide_establishing",
+      "name": "crane_rise",
       "size": "wide",
       "out_start_ms": 166958.522,
       "out_end_ms": 180871.565,
@@ -2966,16 +2931,16 @@
       "section": "outro",
       "energy": 0.582,
       "rig": {
-        "kind": "dolly"
+        "kind": "crane"
       },
       "path": "linear",
       "keys": [
         {
           "u": 0.0,
           "pos": [
-            0.7,
-            1.5,
-            10.05
+            -2.6,
+            0.45,
+            8.45
           ],
           "look_at": [
             0.0,
@@ -2984,24 +2949,24 @@
           ],
           "focal_mm": 24.0,
           "aperture": 4.0,
-          "focus_m": 8.837,
+          "focus_m": 7.791,
           "roll_deg": 0.0
         },
         {
           "u": 1.0,
           "pos": [
-            -0.437,
-            1.6,
-            9.263
+            -1.2,
+            3.509,
+            10.65
           ],
           "look_at": [
             0.0,
-            1.9,
+            1.3,
             1.25
           ],
-          "focal_mm": 24.0,
+          "focal_mm": 28.0,
           "aperture": 4.0,
-          "focus_m": 8.031,
+          "focus_m": 9.73,
           "roll_deg": 0.0
         }
       ],
@@ -3063,17 +3028,17 @@
         "kind": "cut",
         "duration_ms": 0.0
       },
-      "why": "Outro (energy 0.58), 8 bars from bar 97: the whole stage, wide. 15 of 15 fixtures lit; 100% of the light in frame. The cut lands on a colour change.",
+      "why": "Outro (energy 0.58), 8 bars from bar 97: crane rising from the floor to over the rig. 15 of 15 fixtures lit; 96% of the light in frame. The cut lands on a colour change.",
       "score": {
-        "interest": 0.17,
-        "coverage": 1.0,
+        "interest": 0.171,
+        "coverage": 0.958,
         "lit_seen": 1.0
       }
     },
     {
       "id": 21,
-      "name": "drone_flyover",
-      "size": "wide",
+      "name": "rack_focus",
+      "size": "close",
       "out_start_ms": 180871.565,
       "out_end_ms": 194784.609,
       "src_start_ms": 180871.565,
@@ -3083,59 +3048,43 @@
       "section": "outro",
       "energy": 0.366,
       "rig": {
-        "kind": "drone"
+        "kind": "static",
+        "fixture": 1246
       },
-      "path": "spline",
+      "path": "linear",
       "keys": [
         {
           "u": 0.0,
           "pos": [
-            -2.04,
-            4.3,
-            13.25
+            -5.8,
+            0.45,
+            2.4
           ],
           "look_at": [
-            0.0,
-            1.3,
-            1.25
+            0.9,
+            0.45,
+            2.0
           ],
-          "focal_mm": 20.0,
-          "aperture": 4.0,
-          "focus_m": 12.536,
-          "roll_deg": -3.0
-        },
-        {
-          "u": 0.5,
-          "pos": [
-            -0.816,
-            3.6,
-            10.05
-          ],
-          "look_at": [
-            0.0,
-            1.3,
-            1.25
-          ],
-          "focal_mm": 20.0,
-          "aperture": 4.0,
-          "focus_m": 9.132,
+          "focal_mm": 85.0,
+          "aperture": 1.8,
+          "focus_m": 1.368,
           "roll_deg": 0.0
         },
         {
           "u": 1.0,
           "pos": [
-            0.0,
-            2.6,
-            7.05
+            -5.8,
+            0.45,
+            2.4
           ],
           "look_at": [
-            0.0,
-            1.3,
-            1.25
+            0.9,
+            0.45,
+            2.0
           ],
-          "focal_mm": 20.0,
-          "aperture": 4.0,
-          "focus_m": 5.944,
+          "focal_mm": 85.0,
+          "aperture": 1.8,
+          "focus_m": 10.309,
           "roll_deg": 0.0
         }
       ],
@@ -3197,10 +3146,10 @@
         "kind": "dissolve",
         "duration_ms": 1500.0
       },
-      "why": "Outro (energy 0.37), 8 bars from bar 105: descending from high at the back of the room towards the rig. 15 of 15 fixtures lit; 99% of the light in frame.",
+      "why": "Outro (energy 0.37), 8 bars from bar 105: long lens down the row of lenses, focus pulled from the nearest to the farthest (fixture 1246). 15 of 15 fixtures lit; 42% of the light in frame.",
       "score": {
-        "interest": 0.138,
-        "coverage": 0.986,
+        "interest": 0.261,
+        "coverage": 0.418,
         "lit_seen": 1.0
       }
     },

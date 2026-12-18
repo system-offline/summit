@@ -521,6 +521,14 @@ pub fn direct(tl: &Timeline, field: &LightField, stage: &Stage, opts: &Options) 
                     if w <= 0.0 {
                         continue;
                     }
+                    // even out the vocabulary: a shot used less than the others so far is favoured, and
+                    // none may take more than a quarter of the film
+                    let used = recent.iter().filter(|k| **k == kind).count() as f64;
+                    let mean = recent.len() as f64 / 13.0;
+                    w *= ((1.0 + mean) / (1.0 + used)).powf(1.5);
+                    if used + 1.0 > (0.25 * n as f64).max(2.0) {
+                        w *= 0.02;
+                    }
                     w *= match recent.iter().rev().position(|k| *k == kind) {
                         Some(0) => 0.05,
                         Some(1) => 0.25,

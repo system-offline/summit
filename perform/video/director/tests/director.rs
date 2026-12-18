@@ -159,6 +159,11 @@ fn the_film_is_the_show_in_real_time_with_nobody_in_it() {
         let mut bars: Vec<f64> = edl.shots.iter().map(|s| s.duration_ms() / 1000.0 / tl.bar_len()).collect();
         bars.sort_by(|a, b| a.total_cmp(b));
         assert!(bars[bars.len() / 2] >= 3.99 && bars[0] >= 1.99 && *bars.last().unwrap() <= 32.01, "{id}: {bars:?}");
+        // varied angles: no shot type takes more than about a quarter of the film
+        for s in &edl.shots {
+            let n = edl.shots.iter().filter(|x| x.name == s.name).count();
+            assert!(n as f64 <= (0.25 * edl.shots.len() as f64).max(2.0) + 1.0, "{id}: {} is {n} of {} shots", s.name, edl.shots.len());
+        }
         // the camera moves smoothly: no roll beyond a rare, slight tilt
         let tilted = edl.shots.iter().filter(|s| s.name != "top_down" && s.keys.iter().any(|k| k.roll_deg.abs() > 0.01)).count();
         assert!(tilted * 4 <= edl.shots.len() && edl.shots.iter().all(|s| s.keys.iter().all(|k| k.roll_deg.abs() <= 10.0)));
@@ -266,6 +271,10 @@ fn real_tracks() {
                 let edl = direct_show(&show, &venue, Some(&a), &opts(style, cut, 1));
                 check(&edl, &tl, &Style::preset(style), &stage);
                 if cut == Cut::Full {
+                    for s in edl.shots.iter().filter(|s| s.name != "hero_wide") {
+                        let n = edl.shots.iter().filter(|x| x.name == s.name).count();
+                        assert!(n as f64 <= (0.25 * edl.shots.len() as f64).max(2.0) + 1.0, "{id} {style}: {} is {n} of {} shots", s.name, edl.shots.len());
+                    }
                     for d in tl.sections.iter().filter(|s| s.kind == SectionKind::Drop && s.start > 0.0) {
                         assert!(edl.shots.iter().any(|s| (s.src_start_ms / 1000.0 - d.start).abs() < 0.001 && s.name == "hero_wide"), "{id}: drop at {} not cut on", d.start);
                     }
