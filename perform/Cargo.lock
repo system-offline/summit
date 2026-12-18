@@ -2746,6 +2746,7 @@ dependencies = [
  "serde",
  "serde_json",
  "summit_analysis",
+ "summit_codec",
  "summit_core",
  "summit_export",
  "summit_ml",

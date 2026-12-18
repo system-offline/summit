@@ -17,6 +17,7 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub mod foreign;
 pub mod mp4;
 mod sym;
 #[cfg(target_os = "macos")]

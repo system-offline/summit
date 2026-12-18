@@ -56,7 +56,13 @@ pub fn timeline(path: &Path, mp4: Option<&Mp4Audio>) -> Result<Info, DecodeError
     Ok(Info {
         codec: codec_name(params.codec).into(),
         backend: Backend::Symphonia,
-        bits: None,
+        bits: match params.codec {
+            CODEC_ID_MP3 | CODEC_ID_AAC => None,
+            _ => params
+                .bits_per_sample
+                .or(params.bits_per_coded_sample)
+                .or(mp4.map(|m| m.bits as u32).filter(|&b| b > 0)),
+        },
         source_channels: params.channels.as_ref().map(|c| c.count() as u16).unwrap_or(0),
         trim_start,
         valid_frames,

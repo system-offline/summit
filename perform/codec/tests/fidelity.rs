@@ -329,3 +329,20 @@ fn timeline_matches_decode() {
         assert_eq!(t.gapless_basis.is_empty(), false, "{f}");
     }
 }
+
+/// Other tools' timelines (foreign.rs): rekordbox doesn't trim; SoundSwitch trims AAC, not MP3.
+#[test]
+fn foreign_offsets() {
+    use summit_codec::foreign::{offset, Tool};
+    let f = |t, n: &str| offset(t, &fx(n)).unwrap().frames;
+    assert_eq!(f(Tool::Pioneer, "aac_44k.m4a"), 2112);
+    assert_eq!(f(Tool::SoundSwitch, "aac_44k.m4a"), 0);
+    assert_eq!(f(Tool::Pioneer, "aac_elst.m4a"), 1024);
+    assert_eq!(f(Tool::Pioneer, "alac24_44k.m4a"), 0);
+    assert_eq!(f(Tool::Pioneer, "pcm24.aiff"), 0);
+    assert_eq!(f(Tool::Pioneer, "lame.mp3"), 1105 + 1152);
+    assert_eq!(f(Tool::SoundSwitch, "lame.mp3"), 1105 + 1152);
+    assert_eq!(f(Tool::Pioneer, "notag.mp3"), 529);
+    let o = offset(Tool::Pioneer, &fx("aac_44k.m4a")).unwrap();
+    assert!((o.ms - 47.89).abs() < 0.01, "{o:?}");
+}
