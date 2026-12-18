@@ -3726,6 +3726,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "summit_director"
+version = "0.1.0"
+dependencies = [
+ "perform_lighting",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "summit_export"
 version = "0.1.0"
 dependencies = [

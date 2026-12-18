@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["engine", "py", "android", "ffi", "lighting", "core", "analysis", "xdjaz", "export", "stems", "prodjlink", "server", "ml", "codec"]
+members = ["engine", "py", "android", "ffi", "lighting", "core", "analysis", "xdjaz", "export", "stems", "prodjlink", "server", "ml", "codec", "video/director"]
 
 [workspace.package]
 version = "0.1.0"
