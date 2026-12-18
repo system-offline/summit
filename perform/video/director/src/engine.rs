@@ -1,13 +1,15 @@
 //! The director: music + light + venue → EDL.
 //!
-//! 1. Cut points: every section is tiled with shots whose length follows its kind and energy; all
-//!    cuts sit on bar lines (inside a build's last bars, on beats). Builds are laid out backwards
-//!    from the drop so the cutting accelerates into it.
+//! The film is the light show in real time: the lights are always sampled at the audio's time, the
+//! room is empty, and the camera's only job is to show the rig and its light from the best angle.
+//!
+//! 1. Cut points: every section is tiled with long takes (4–16 bars) whose length follows its
+//!    kind and energy; all cuts sit on bar lines, and a drop always starts a shot.
 //! 2. For each slot, every shot in the vocabulary is built (both mirror images), framed on the
 //!    light that is on during the slot, and scored: grammar weight for the section × the style's
 //!    taste × light in frame × novelty. Candidates that would jump-cut (30° rule), cross the line
 //!    (180° rule) or look at darkness are out.
-//! 3. Transitions, speed ramps and overlays follow from the roles (drop → flash, break → dissolve).
+//! 3. Transitions follow from the music: hard cuts at drops, dissolves in quiet parts.
 
 use crate::edl::*;
 use crate::highlight::{self, clock, Seg};
@@ -20,7 +22,7 @@ use perform_lighting::analysis::Analysis;
 use perform_lighting::{SectionKind, Show, Venue};
 
 pub const GENERATOR: &str = "summit-director";
-pub const GENERATOR_VERSION: &str = "1.0";
+pub const GENERATOR_VERSION: &str = "2.0";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cut {
@@ -35,7 +37,7 @@ pub struct Options {
     pub style: String,
     pub seed: u64,
     pub cut: Cut,
-    /// Title card, lower thirds, end card.
+    /// Title card, lower thirds, end card. Off by default: the film is the show.
     pub overlays: bool,
     /// Width / height.
     pub aspect: f64,
@@ -43,7 +45,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { style: "festival".into(), seed: 1, cut: Cut::Full, overlays: true, aspect: 16.0 / 9.0 }
+        Options { style: "showcase".into(), seed: 1, cut: Cut::Full, overlays: false, aspect: 16.0 / 9.0 }
     }
 }
 
@@ -53,11 +55,8 @@ enum Role {
     Opening,
     DropHero,
     BuildFirst,
-    /// i of n in a run of quick match cuts at the top of a build.
-    Stutter(usize, usize),
     PreDrop,
     Final,
-    Teaser,
 }
 
 #[derive(Clone, Debug)]
@@ -97,112 +96,57 @@ pub fn direct_show(show: &Show, venue: &Venue, analysis: Option<&Analysis>, opts
     edl
 }
 
-fn base_seconds(kind: SectionKind) -> f64 {
+/// Shot length in bars for a section, before the style's pace.
+fn base_bars(kind: SectionKind) -> f64 {
     match kind {
-        SectionKind::Intro | SectionKind::Outro => 10.0,
-        SectionKind::Verse | SectionKind::Other => 7.0,
-        SectionKind::Chorus => 5.0,
-        SectionKind::Drop => 3.6,
-        SectionKind::Break => 12.0,
-        SectionKind::Bridge => 9.0,
-        SectionKind::Build => 6.0,
+        SectionKind::Break => 16.0,
+        SectionKind::Chorus | SectionKind::Drop => 4.0,
+        _ => 8.0,
     }
 }
 
 /// Cut points for one section (or the part of it inside a segment): (start, end, role).
 fn plan_piece(tl: &Timeline, style: &Style, kind: SectionKind, a: f64, b: f64, energy: f64, next_is_drop: bool, whole_start: bool) -> Vec<(f64, f64, Role)> {
-    let (bar, beat) = (tl.bar_len(), tl.beat_len());
+    let bar = tl.bar_len();
     let max_hold = style.max_hold(energy);
-    let on_bar = |t: f64| tl.off_bar_beats(t) < 0.02;
-    let mut cuts: Vec<f64> = Vec::new();
-
-    if kind == SectionKind::Build && style.accelerate && next_is_drop && on_bar(b) {
-        // backwards from the drop: beats, half bars, bars, two bars, then long
-        let mut pat: Vec<f64> = Vec::new();
-        if style.beat_cuts && beat >= 0.38 {
-            pat.extend([1.0, 1.0, 1.0, 1.0]);
-        } else if 2.0 * beat >= 0.6 {
-            pat.extend([2.0, 2.0]);
-        }
-        pat.extend([4.0, 4.0, 8.0, 8.0]);
-        let long = [16.0, 8.0, 4.0].into_iter().find(|n| n * beat <= max_hold).unwrap_or(4.0);
-        cuts.push(b);
-        let (mut t, mut i, mut last_len) = (b, 0, 0.0);
-        loop {
-            let len = pat.get(i).copied().unwrap_or(long) * beat;
-            if t - len < a + 0.6 * len.min(bar) {
-                break;
-            }
-            t -= len;
-            cuts.push(t);
-            last_len = len;
-            i += 1;
-        }
-        if t - a > 1e-6 {
-            // what is left opens the build; if it is shorter than the shot after it, the two are one
-            // long opening shot (a build never starts with a short shot)
-            let rem = t - a;
-            if cuts.len() >= 2 && last_len > 2.0 * beat + 1e-6 && rem < last_len && rem + last_len <= max_hold * 1.05 {
-                cuts.pop();
-            }
-            cuts.push(a);
-        }
-        cuts.reverse();
-        let n = cuts.len() - 1;
-        let stutters = (0..n).rev().take_while(|&j| cuts[j + 1] - cuts[j] <= 2.0 * beat + 1e-6).count();
-        return (0..n)
-            .map(|j| {
-                let role = if j >= n - stutters {
-                    Role::Stutter(j - (n - stutters), stutters)
-                } else if j == n - 1 {
-                    Role::PreDrop
-                } else if j == 0 && whole_start {
-                    Role::BuildFirst
-                } else {
-                    Role::Normal
-                };
-                (cuts[j], cuts[j + 1], role)
-            })
-            .collect();
-    }
-
-    // regular tiling: a power-of-two number of bars nearest the target length
-    let target = base_seconds(kind) * (1.3 - 0.6 * energy) * style.pace;
-    let min_l = if 2.0 * beat >= 1.0 { 0.5 } else { 1.0 };
-    let mut l = 2f64.powf((target / bar).log2().round()).clamp(min_l, 16.0);
-    while l * bar > max_hold && l > min_l {
+    // long takes: a power-of-two number of bars, inside the style's shortest and longest hold
+    let mut l = base_bars(kind) * style.pace;
+    while l * bar > max_hold && l > 1.0 {
         l /= 2.0;
     }
-    let g0 = tl.beat0 + ((a - tl.beat0) / bar - 1e-6).ceil() * bar;
-    cuts.push(a);
-    let mut t = g0;
-    if g0 - a >= 1.0 && g0 < b - 1e-3 {
-        cuts.push(g0); // pickup before the first bar line
+    while l * bar < style.min_shot && l < 32.0 && 2.0 * l * bar <= max_hold {
+        l *= 2.0;
     }
-    let is_drop = kind == SectionKind::Drop && whole_start;
-    let mut j = 0usize;
+    let g0 = tl.beat0 + ((a - tl.beat0) / bar - 1e-6).ceil() * bar;
+    let mut cuts = vec![a];
+    let mut t = g0;
+    if g0 - a >= style.min_shot / 2.0 && g0 < b - 1e-3 {
+        cuts.push(g0); // a long pickup before the first bar line is its own shot
+    }
     loop {
-        let mut len = l;
-        if is_drop && j == 0 {
-            while len * bar < 2.2 {
-                len *= 2.0; // the hero frame gets time to land
-            }
-        } else if is_drop && energy > 0.85 && style.pace <= 1.0 && l / 2.0 >= min_l && l / 2.0 * bar >= 0.9 && j % 3 != 0 {
-            len = l / 2.0; // long, short, short
-        }
-        t += len * bar;
+        t += l * bar;
         if t >= b - 1e-3 {
             break;
         }
         cuts.push(t);
-        j += 1;
     }
     cuts.push(b);
     let n = cuts.len();
     if n > 2 && cuts[n - 1] - cuts[n - 2] < 0.5 * l * bar {
         cuts.remove(n - 2);
     }
-    (0..cuts.len() - 1).map(|j| (cuts[j], cuts[j + 1], if j == 0 && is_drop { Role::DropHero } else { Role::Normal })).collect()
+    let n = cuts.len() - 1;
+    (0..n)
+        .map(|j| {
+            let role = match kind {
+                SectionKind::Drop if j == 0 && whole_start => Role::DropHero,
+                SectionKind::Build if j == 0 && whole_start => Role::BuildFirst,
+                SectionKind::Build if j == n - 1 && next_is_drop => Role::PreDrop,
+                _ => Role::Normal,
+            };
+            (cuts[j], cuts[j + 1], role)
+        })
+        .collect()
 }
 
 fn plan_slots(tl: &Timeline, style: &Style, segs: &[Seg]) -> Vec<Slot> {
@@ -239,7 +183,7 @@ fn plan_slots(tl: &Timeline, style: &Style, segs: &[Seg]) -> Vec<Slot> {
     while i < slots.len() {
         let s = slots[i].clone();
         let mid = tl.snap_bar((s.src0 + s.src1) / 2.0);
-        if s.len() > style.max_hold(s.energy) * 1.05 && mid - s.src0 >= 1.5 && s.src1 - mid >= 1.5 {
+        if s.len() > style.max_hold(s.energy) * 1.05 && mid - s.src0 >= 3.0 && s.src1 - mid >= 3.0 {
             slots[i].src1 = mid;
             let mut second = s.clone();
             second.src0 = mid;
@@ -252,10 +196,10 @@ fn plan_slots(tl: &Timeline, style: &Style, segs: &[Seg]) -> Vec<Slot> {
             i += 1;
         }
     }
-    // slivers (under 0.35 s) join a neighbour in the same segment
+    // slivers (under 2 s) join a neighbour in the same segment
     let mut i = 0;
     while i < slots.len() && slots.len() > 1 {
-        if slots[i].len() < 0.35 {
+        if slots[i].len() < 2.0 {
             if i > 0 && (slots[i - 1].out0 + slots[i - 1].len() - slots[i].out0).abs() < 1e-6 && !slots[i].splice {
                 slots[i - 1].src1 = slots[i].src1;
                 slots.remove(i);
@@ -283,54 +227,49 @@ fn grammar(kind: SectionKind, k: ShotKind) -> f64 {
             CraneRise => 2.5,
             DroneFlyover => 2.0,
             TopDown => 1.5,
-            Silhouette | SideProfile | RackFocus => 1.0,
-            MacroLens => 0.8,
-            OrbitArc => 0.8,
+            SideProfile | RackFocus | OrbitArc => 1.0,
             _ => 0.0,
         },
         S::Verse | S::Other => match k {
             OrbitArc | SideProfile | LowBeam => 2.0,
-            RackFocus | CrowdPov => 1.5,
-            MacroLens => 1.2,
-            WideEstablishing | TopDown | Silhouette | BeamRide | CraneRise => 1.0,
-            DollyPush => 0.5,
+            RackFocus | BarTrack | FixturePush => 1.5,
+            WideEstablishing | TopDown | CraneRise => 1.2,
+            MacroLens | BeamRide => 1.0,
             _ => 0.0,
         },
         S::Chorus => match k {
             OrbitArc => 2.5,
-            WideEstablishing | LowBeam | CrowdPov => 2.0,
-            CraneRise | SideProfile => 1.5,
-            TopDown => 1.2,
-            DutchDrop | BeamRide | DroneFlyover => 1.0,
+            WideEstablishing | LowBeam | TopDown => 2.0,
+            CraneRise | SideProfile | BarTrack => 1.5,
+            DroneFlyover | BeamRide => 1.0,
             _ => 0.0,
         },
         S::Build => match k {
             DollyPush => 3.0,
-            LowBeam | MacroLens | BeamRide => 2.0,
-            RackFocus | CrowdPov => 1.5,
+            LowBeam | FixturePush | BeamRide => 2.0,
+            RackFocus | BarTrack | MacroLens => 1.5,
             OrbitArc | SideProfile => 1.0,
             CraneRise => 0.8,
             _ => 0.0,
         },
         S::Drop => match k {
             OrbitArc | LowBeam => 2.5,
-            DutchDrop | CrowdPov | TopDown => 2.0,
-            CraneRise | SideProfile | DroneFlyover => 1.5,
-            BeamRide | WideEstablishing => 1.0,
-            MacroLens => 0.7,
+            TopDown | SideProfile | BarTrack => 2.0,
+            CraneRise | DroneFlyover => 1.5,
+            WideEstablishing | BeamRide => 1.0,
             _ => 0.0,
         },
         S::Break | S::Bridge => match k {
-            OrbitArc | Silhouette => 2.5,
-            CraneRise | TopDown | RackFocus | DroneFlyover => 2.0,
-            MacroLens | WideEstablishing => 1.5,
-            SideProfile | BeamRide => 1.0,
+            OrbitArc => 2.5,
+            CraneRise | TopDown | RackFocus | DroneFlyover | FixturePush => 2.0,
+            MacroLens | WideEstablishing | SideProfile => 1.5,
+            BeamRide => 1.0,
             _ => 0.0,
         },
         S::Outro => match k {
             WideEstablishing | CraneRise => 2.5,
             OrbitArc | TopDown => 2.0,
-            DroneFlyover | SideProfile | Silhouette => 1.5,
+            DroneFlyover | SideProfile => 1.5,
             RackFocus => 1.0,
             _ => 0.0,
         },
@@ -340,41 +279,35 @@ fn grammar(kind: SectionKind, k: ShotKind) -> f64 {
 fn reason(k: ShotKind) -> &'static str {
     use ShotKind::*;
     match k {
-        WideEstablishing => "the whole rig, wide, so the room reads",
-        HeroWide => "the widest frame, dead centre, pushing in",
-        CraneRise => "crane rising from floor level to over the rig",
-        DollyPush => "push-in down the centre line, accelerating",
-        OrbitArc => "arc around the rig so the beams sweep against each other",
-        LowBeam => "floor-level track looking up the beams through the haze",
-        TopDown => "plan view from the ceiling, slowly rotating",
-        DutchDrop => "tilted wide, handheld, punching in",
+        WideEstablishing => "the whole stage, wide",
+        HeroWide => "the widest frame, low and dead centre, easing in",
+        CraneRise => "crane rising from the floor to over the rig",
+        DollyPush => "slow push-in down the centre line",
+        OrbitArc => "slow arc around the rig, so the beams slide against each other",
+        LowBeam => "floor-level track looking up through the beams",
+        TopDown => "from the ceiling: the pattern of the rig and its light on the floor, slowly turning",
         RackFocus => "long lens down the row of lenses, focus pulled from the nearest to the farthest",
-        Silhouette => "from behind the booth: the desk in silhouette against the light",
-        CrowdPov => "from the dance floor at head height, hands in the foreground",
-        MacroLens => "macro on one lens",
+        MacroLens => "close on one lens",
         BeamRide => "riding up one beam, looking along it",
-        Hyperlapse => "locked-off wide, the show at many times speed",
+        FixturePush => "slow push across the floor into one fixture",
+        BarTrack => "tracking along the back row as the light runs past",
         SideProfile => "from the side wall: the beams as a fan in profile",
-        DroneFlyover => "drone descending over the floor towards the rig",
+        DroneFlyover => "descending from high at the back of the room towards the rig",
         PullBack => "pulling back and up to the wide",
     }
 }
 
-/// Timing keys on the beat grid, sampled from the ease's velocity with a surge on every beat.
-fn make_timing(tl: &Timeline, slot: &Slot, ease: Ease, pulse: f64) -> Vec<TimingKey> {
+/// Timing keys on the beat grid, sampled from the ease's velocity: smooth, and locked to the music.
+fn make_timing(tl: &Timeline, slot: &Slot, ease: Ease) -> Vec<TimingKey> {
     let (d, out0) = (slot.len(), slot.out0);
     let to_key = |t_src: f64, u: f64, rest: bool| TimingKey { t_ms: r3((out0 + (t_src - slot.src0)) * 1000.0), u: (u * 10000.0).round() / 10000.0, beat: r3(tl.beat_at(t_src)), rest };
     if ease == Ease::Hold {
         return vec![to_key(slot.src0, 0.0, true), to_key(slot.src1, 1.0, true)];
     }
     const N: usize = 480;
-    let norm = 4.0 / (1.0 - (-4.0f64).exp());
     let mut cum = vec![0.0f64; N + 1];
     for i in 0..N {
-        let x = (i as f64 + 0.5) / N as f64;
-        let phase = tl.beat_at(slot.src0 + x * d).rem_euclid(1.0);
-        let g = 1.0 + pulse * ((-4.0 * phase).exp() * norm - 1.0);
-        cum[i + 1] = cum[i] + ease.velocity(x) * g.max(0.05);
+        cum[i + 1] = cum[i] + ease.velocity((i as f64 + 0.5) / N as f64);
     }
     let u_at = |t_src: f64| {
         let x = ((t_src - slot.src0) / d).clamp(0.0, 1.0) * N as f64;
@@ -382,7 +315,8 @@ fn make_timing(tl: &Timeline, slot: &Slot, ease: Ease, pulse: f64) -> Vec<Timing
         (cum[i] + (cum[i + 1] - cum[i]) * (x - i as f64)) / cum[N]
     };
     let beats = d / tl.beat_len();
-    let step = if beats <= 16.0 { 0.5 } else { 1.0 };
+    // a key per beat on short moves, per bar on long ones
+    let step = if beats <= 16.5 { 1.0 } else { tl.bpb as f64 };
     let mut keys = vec![to_key(slot.src0, 0.0, ease.rest_at_start())];
     let mut b = (tl.beat_at(slot.src0) / step).ceil() * step;
     loop {
@@ -430,7 +364,7 @@ struct Ctx<'a> {
 impl<'a> Ctx<'a> {
     fn look(&self, haze: f64, exposure: f64) -> Look {
         let l = self.style.look;
-        Look { haze: r3(l[0] * haze), exposure: r3(l[1] + exposure), crowd: l[2], wet_floor: l[3] }
+        Look { haze: r3(l[0] * haze), exposure: r3(l[1] + exposure), wet_floor: l[2] }
     }
 
     fn make(&self, slot: &Slot, idx: usize, kind: ShotKind, side: f64, fixture: Option<usize>) -> Shot {
@@ -441,7 +375,6 @@ impl<'a> Ctx<'a> {
             dur: slot.len(),
             energy: slot.energy,
             motion: self.style.motion,
-            shake: self.style.shake,
             side,
             lit: &lit,
             centroid_x: self.field.centroid_x(self.stage, &lit),
@@ -449,8 +382,6 @@ impl<'a> Ctx<'a> {
             rng: &mut rng,
         };
         let proto = shots::build(kind, &mut cx);
-        // moves surge on the beat, more when it is loud; lenses and locked-off frames stay smooth
-        let pulse = if matches!(kind, ShotKind::MacroLens | ShotKind::RackFocus | ShotKind::TopDown | ShotKind::Hyperlapse) { 0.0 } else { self.style.beat_pulse * slot.energy };
         let mut shot = Shot {
             id: idx as u32 + 1,
             name: kind.name().into(),
@@ -467,14 +398,12 @@ impl<'a> Ctx<'a> {
             path: proto.path,
             keys: proto.keys,
             ease: proto.ease.name().into(),
-            timing: make_timing(self.tl, slot, proto.ease, pulse),
-            show_time: vec![],
+            timing: make_timing(self.tl, slot, proto.ease),
             transition_in: Transition::cut(),
             transition_out: Transition::cut(),
             look: match kind {
-                // thicker air for the beam shots; the silhouette exposes for the light, not the desk
+                // thicker air for the shots that live inside the beams
                 ShotKind::LowBeam | ShotKind::BeamRide => Some(self.look(1.25, 0.0)),
-                ShotKind::Silhouette => Some(self.look(1.1, -0.4)),
                 _ => None,
             },
             why: String::new(),
@@ -537,53 +466,21 @@ pub fn direct(tl: &Timeline, field: &LightField, stage: &Stage, opts: &Options) 
         if !highlight && slots[0].role == Role::Normal {
             slots[0].role = Role::Opening;
         }
-        if highlight && style.hang && program_s >= 45.0 && slots[0].len() >= 1.5 && slots[0].src0 > 5.0 && matches!(slots[0].role, Role::Normal | Role::BuildFirst) {
-            slots[0].role = Role::Teaser;
-        }
         if n > 1 && slots[n - 1].len() >= 2.0 && slots[n - 1].role == Role::Normal {
             slots[n - 1].role = Role::Final;
         }
     }
     let cx = Ctx { tl, field, stage, style: &style, aspect: opts.aspect, seed };
-    let lens_fixtures: Vec<usize> = {
-        let mut v: Vec<usize> = (0..stage.fixtures.len()).filter(|&i| stage.fixtures[i].kind != "bar").collect();
-        if v.is_empty() {
-            v = (0..stage.fixtures.len()).collect();
-        }
-        v.sort_by(|a, b| stage.fixtures[*a].pos[0].total_cmp(&stage.fixtures[*b].pos[0]).then(a.cmp(b)));
-        v
-    };
-
     let mut out: Vec<Shot> = Vec::with_capacity(n);
     let mut recent: Vec<ShotKind> = Vec::new();
     let mut side: Option<bool> = None; // side of the line of the last shot that has one
     let mut prev_neutral = true;
-    let mut drops_seen = 0usize;
     let mut relaxed = (0usize, 0usize);
     for (i, slot) in slots.iter().enumerate() {
         let mut rng = Rng::new(seed ^ (i as u64 + 1).wrapping_mul(0xD6E8_FEB8_6659_FD93));
         let forced: Option<Shot> = match slot.role {
-            Role::DropHero => {
-                drops_seen += 1;
-                let k = if style.id == "hype" && drops_seen % 2 == 0 { ShotKind::DutchDrop } else { ShotKind::HeroWide };
-                Some(cx.make(slot, i, k, if rng.f() < 0.5 { 1.0 } else { -1.0 }, None))
-            }
+            Role::DropHero => Some(cx.make(slot, i, ShotKind::HeroWide, 1.0, None)),
             Role::Final => Some(cx.make(slot, i, ShotKind::PullBack, 1.0, None)),
-            Role::Teaser => Some(cx.make(slot, i, ShotKind::Hyperlapse, 1.0, None)),
-            Role::Stutter(j, m) => {
-                // a run across the lenses, outside in order, same framing every time
-                let first = i - j;
-                let (a, b) = (slots[first].src0, slots[first + m - 1].src1);
-                let lit = field.mean_window(a, b);
-                let mut pool: Vec<usize> = lens_fixtures.iter().copied().filter(|f| lit[*f] > 0.05).collect();
-                if pool.len() < m.min(2) {
-                    pool = lens_fixtures.clone();
-                }
-                let rev = Rng::new(seed ^ first as u64).f() < 0.5;
-                let pos = if m > 1 { j as f64 / (m - 1) as f64 } else { 0.5 };
-                let pick = ((if rev { 1.0 - pos } else { pos }) * (pool.len() - 1) as f64).round() as usize;
-                Some(cx.make(slot, i, ShotKind::MacroLens, if rev { -1.0 } else { 1.0 }, Some(pool[pick])))
-            }
             _ => None,
         };
         let shot = match forced {
@@ -606,6 +503,10 @@ pub fn direct(tl: &Timeline, field: &LightField, stage: &Stage, opts: &Options) 
                         Role::PreDrop => w *= if matches!(kind.size(), "close" | "macro") { 3.0 } else { 0.1 },
                         Role::Opening if matches!(kind.size(), "close" | "macro") => w = 0.0,
                         _ => {}
+                    }
+                    if kind == ShotKind::BarTrack {
+                        // a chase or a strobe running along the row is what this shot is for
+                        w *= 0.4 + (field.activity_window(slot.src0, slot.src1) as f64 * 12.0).min(2.0);
                     }
                     if slot.kind == SectionKind::Build {
                         // tighter as the build rises
@@ -643,7 +544,7 @@ pub fn direct(tl: &Timeline, field: &LightField, stage: &Stage, opts: &Options) 
                 }
                 let top = cands.iter().map(|c| c.shot.score.interest).fold(1e-6, f64::max);
                 for c in cands.iter_mut() {
-                    c.w *= 0.35 + c.shot.score.interest / top;
+                    c.w *= 0.7 + c.shot.score.interest / top;
                 }
                 let tiers: [&dyn Fn(&Cand) -> bool; 4] = [&|c: &Cand| c.frame && c.thirty && c.line, &|c: &Cand| c.frame && c.line, &|c: &Cand| c.frame, &|_: &Cand| true];
                 let mut chosen: Option<usize> = None;
@@ -695,26 +596,13 @@ pub fn direct(tl: &Timeline, field: &LightField, stage: &Stage, opts: &Options) 
         } else {
             let shortest = out[i].duration_ms().min(out[i - 1].duration_ms());
             let calm = matches!(slot.kind, SectionKind::Break | SectionKind::Bridge | SectionKind::Outro);
+            let quiet = slot.energy < 0.45 && slots[i - 1].energy < 0.45;
             if slot.role == Role::DropHero {
-                if style.flash {
-                    Transition { kind: TransitionKind::FlashWhite, duration_ms: r3(beat_ms.min(400.0)) }
-                } else {
-                    Transition::cut()
-                }
-            } else if matches!(slot.role, Role::Stutter(j, _) if j > 0) {
-                Transition { kind: TransitionKind::MatchCut, duration_ms: 0.0 }
+                Transition::cut() // the drop is a hard cut on the downbeat, always
             } else if slot.splice {
-                if style.whips {
-                    Transition { kind: TransitionKind::Whip, duration_ms: r3(250f64.min(shortest / 2.0)) }
-                } else {
-                    Transition { kind: TransitionKind::DipBlack, duration_ms: r3(beat_ms.min(400.0).min(shortest / 2.0)) }
-                }
-            } else if slot.boundary && calm && shortest >= 3000.0 {
+                Transition { kind: TransitionKind::DipBlack, duration_ms: r3(beat_ms.min(400.0).min(shortest / 2.0)) }
+            } else if (style.dissolves || quiet || (slot.boundary && calm)) && shortest >= 3000.0 {
                 Transition { kind: TransitionKind::Dissolve, duration_ms: r3(bar_ms.min(1500.0).min(shortest / 2.0)) }
-            } else if style.dissolves && shortest >= 4000.0 {
-                Transition { kind: TransitionKind::Dissolve, duration_ms: 800.0 }
-            } else if style.whips && slot.boundary && slot.kind == SectionKind::Chorus && shortest >= 1000.0 {
-                Transition { kind: TransitionKind::Whip, duration_ms: 250.0 }
             } else {
                 Transition::cut()
             }
@@ -726,29 +614,6 @@ pub fn direct(tl: &Timeline, field: &LightField, stage: &Stage, opts: &Options) 
     }
     if let Some(l) = out.last_mut() {
         l.transition_out = Transition { kind: TransitionKind::FadeOut, duration_ms: r3((2.0 * bar_ms).min(3000.0).min(l.duration_ms())) };
-    }
-
-    // speed ramps
-    for i in 0..out.len() {
-        let slot = &slots[i];
-        let next_hero = slots.get(i + 1).map(|s| s.role == Role::DropHero && !s.splice).unwrap_or(false);
-        if style.hang && next_hero && slot.len() >= tl.beat_len() - 1e-6 {
-            // the hang: the show slows through the last beat and snaps back in time for the downbeat
-            let s = &mut out[i];
-            let mut keys = Vec::new();
-            if s.duration_ms() > beat_ms + 1.0 {
-                keys.push(WarpKey { t_ms: s.out_start_ms, show_ms: s.src_start_ms });
-            }
-            keys.push(WarpKey { t_ms: r3(s.out_end_ms - beat_ms), show_ms: r3(s.src_end_ms - beat_ms) });
-            keys.push(WarpKey { t_ms: r3(s.out_end_ms - 0.2 * beat_ms), show_ms: r3(s.src_end_ms - 0.72 * beat_ms) });
-            keys.push(WarpKey { t_ms: s.out_end_ms, show_ms: s.src_end_ms });
-            s.show_time = keys;
-        }
-        if slot.role == Role::Teaser {
-            let s = &mut out[i];
-            let lead = (slot.src0 - 0.5).min(40.0);
-            s.show_time = vec![WarpKey { t_ms: s.out_start_ms, show_ms: r3(s.src_start_ms - lead * 1000.0) }, WarpKey { t_ms: s.out_end_ms, show_ms: s.src_end_ms }];
-        }
     }
 
     // why
@@ -763,18 +628,10 @@ pub fn direct(tl: &Timeline, field: &LightField, stage: &Stage, opts: &Options) 
         let fixture = out[i].rig.fixture.map(|f| format!(" (fixture {f})")).unwrap_or_default();
         let mut why = match slot.role {
             Role::Opening => format!("Opening, {length}: {}. Slow, so the room reads before anything moves.", reason(kind)),
-            Role::DropHero => format!(
-                "Drop on the downbeat of bar {bar_no} ({}): hard cut from the {} shot to {}{}.",
-                clock(slot.src0),
-                if prev_size.is_empty() { "previous" } else { &prev_size },
-                reason(kind),
-                if out[i].transition_in.kind == TransitionKind::FlashWhite { ", with a white flash" } else { "" }
-            ),
-            Role::Stutter(j, m) => format!("Top of the build: cut {} of {m}, {length} each, the same macro framing stepping across the lenses{fixture}. The cutting doubles into the drop.", j + 1),
+            Role::DropHero => format!("Drop on the downbeat of bar {bar_no} ({}), {length}: hard cut from the {} shot to {}.", clock(slot.src0), if prev_size.is_empty() { "previous" } else { &prev_size }, reason(kind)),
             Role::PreDrop => format!("Last shot before the drop, {length}: {}{fixture}. Tight, so the cut to the widest frame lands hardest.", reason(kind)),
             Role::BuildFirst => format!("The build starts, {length}: {}.", reason(kind)),
             Role::Final => format!("Last {length}: {}, and fade out.", reason(kind)),
-            Role::Teaser => "Teaser: the show leading up to this moment at many times speed, landing in sync with the music.".to_string(),
             Role::Normal => format!("{} (energy {:.2}), {length} from bar {bar_no}: {}{fixture}.", title_case(slot.kind.as_str()), slot.energy, reason(kind)),
         };
         let lit = field.mean_window(slot.src0, slot.src1);
@@ -783,7 +640,7 @@ pub fn direct(tl: &Timeline, field: &LightField, stage: &Stage, opts: &Options) 
         if on == 0 {
             why.push_str(" The rig is dark here.");
         } else {
-            why.push_str(&format!(" {on} of {nf} fixtures lit{}; {:.0}% of the light in frame.", if act > 0.12 { ", strobing" } else { "" }, out[i].score.coverage * 100.0));
+            why.push_str(&format!(" {on} of {nf} fixtures lit{}; {:.0}% of the light in frame.", if act > 0.12 { ", strobing" } else if act > 0.03 { ", moving" } else { "" }, out[i].score.coverage * 100.0));
         }
         if i > 0 {
             let (c0, c1) = (field.rgb_at(slot.src0 - 0.15), field.rgb_at(slot.src0 + 0.15));
@@ -791,9 +648,6 @@ pub fn direct(tl: &Timeline, field: &LightField, stage: &Stage, opts: &Options) 
             if dist > 0.45 && c0.iter().sum::<f32>() > 0.1 && c1.iter().sum::<f32>() > 0.1 {
                 why.push_str(" The cut lands on a colour change.");
             }
-        }
-        if !out[i].show_time.is_empty() && slot.role != Role::Teaser {
-            why.push_str(" The show hangs through the last beat and snaps back on the downbeat.");
         }
         out[i].why = why;
     }
@@ -833,7 +687,7 @@ pub fn direct(tl: &Timeline, field: &LightField, stage: &Stage, opts: &Options) 
             line_z: r3(stage.line_z),
             camera_bounds: stage.camera_bounds(),
         },
-        look: Look { haze: style.look[0], exposure: style.look[1], crowd: style.look[2], wet_floor: style.look[3] },
+        look: Look { haze: style.look[0], exposure: style.look[1], wet_floor: style.look[2] },
         program: Program { duration_ms: r3(program_s * 1000.0), aspect: opts.aspect, audio },
         shots: out,
         overlays,
@@ -867,7 +721,7 @@ fn make_overlays(tl: &Timeline, stage: &Stage, shots: &[Shot], slots: &[Slot], p
         shots
             .iter()
             .zip(slots)
-            .find(|(s, sl)| s.out_start_ms >= from * p && s.out_start_ms >= title_end + 500.0 && s.out_start_ms + 4500.0 <= p - 4500.0 && matches!(sl.role, Role::Normal | Role::BuildFirst) && s.duration_ms() >= 1500.0)
+            .find(|(s, sl)| s.out_start_ms >= from * p && s.out_start_ms >= title_end + 500.0 && s.out_start_ms + 4500.0 <= p - 4500.0 && matches!(sl.role, Role::Normal | Role::BuildFirst | Role::Opening) && s.duration_ms() >= 1500.0)
             .map(|(s, _)| s.out_start_ms + 300.0)
     };
     let lower = |t: f64, text: String, sub: String| Overlay { kind: "lower_third".into(), start_ms: r3(t), end_ms: r3(t + 4000.0), text, subtext: sub, position: "lower_left".into(), fade_ms: 300.0 };

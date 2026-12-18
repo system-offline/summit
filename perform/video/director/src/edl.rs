@@ -38,15 +38,13 @@ pub struct Look {
     pub haze: f64,
     /// Exposure offset, stops.
     pub exposure: f64,
-    /// Crowd amount, 0 = empty room.
-    pub crowd: f64,
     /// Floor reflectivity, 0 = matt.
     pub wet_floor: f64,
 }
 
 impl Default for Look {
     fn default() -> Look {
-        Look { haze: 1.0, exposure: 0.0, crowd: 1.0, wet_floor: 0.6 }
+        Look { haze: 1.0, exposure: 0.0, wet_floor: 0.6 }
     }
 }
 
@@ -54,7 +52,7 @@ impl Default for Look {
 pub struct Generator {
     pub name: String,
     pub version: String,
-    /// "festival" | "club" | "architectural" | "hype".
+    /// "showcase" | "minimal".
     pub style: String,
     pub seed: u64,
     /// "full" | "highlight".
@@ -120,7 +118,6 @@ pub enum RigKind {
     Dolly,
     Crane,
     Orbit,
-    Handheld,
     Drone,
     /// Tied to one fixture (`rig.fixture`): lens macro or a ride along its beam.
     BeamFollow,
@@ -134,7 +131,6 @@ impl RigKind {
             RigKind::Dolly => 3.0,
             RigKind::Crane => 2.5,
             RigKind::Orbit => 3.5,
-            RigKind::Handheld => 2.0,
             RigKind::Drone => 6.0,
             RigKind::BeamFollow => 2.5,
         }
@@ -150,22 +146,6 @@ pub struct Rig {
     /// Venue fixture id the shot is about (beam_follow; also set on rack focus).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixture: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shake: Option<Shake>,
-    /// Optional dressing in front of the lens: "crowd" = out-of-focus silhouettes of heads and
-    /// raised hands along the bottom of the frame. The renderer may ignore it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub foreground: Option<String>,
-}
-
-/// Handheld life: a sum of two sines per axis (exact, so every implementation shakes alike).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct Shake {
-    pub pos_amp_m: f64,
-    pub rot_amp_deg: f64,
-    pub freq_hz: f64,
-    /// Phases (radians) for position x, y, z and look-at x, y, z.
-    pub phases: [f64; 6],
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,27 +191,12 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// Speed ramp: at program time `t_ms` the light show is evaluated at track time `show_ms`
-/// (piecewise linear between keys). Audio is never warped.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct WarpKey {
-    pub t_ms: f64,
-    pub show_ms: f64,
-}
-
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TransitionKind {
     Cut,
-    /// Same framing, different subject, hard cut (exempt from the 30° rule by design).
-    MatchCut,
     Dissolve,
-    /// Hard cut at the peak of a white-out: attack over the last quarter of `duration_ms` before
-    /// the cut, decay over three quarters after it.
-    FlashWhite,
     DipBlack,
-    /// Motion-blurred swish across the cut.
-    Whip,
     FadeIn,
     FadeOut,
 }
@@ -285,9 +250,6 @@ pub struct Shot {
     /// "linear", "hold"), for people; the renderer uses `timing`.
     pub ease: String,
     pub timing: Vec<TimingKey>,
-    /// Empty: the show runs in sync (`show_ms = src_start + (t − out_start)`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub show_time: Vec<WarpKey>,
     pub transition_in: Transition,
     pub transition_out: Transition,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -400,7 +362,7 @@ fn catmull(p0: f64, p1: f64, p2: f64, p3: f64, s: f64) -> f64 {
     0.5 * (2.0 * p1 + (-p0 + p2) * s + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * s * s + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * s * s * s)
 }
 
-/// The camera path at progress `u` (no shake). EDL.md "Path".
+/// The camera path at progress `u`. EDL.md "Path".
 pub fn path_at(keys: &[Key], path: PathKind, u: f64) -> Camera {
     let cam = |k: &Key| Camera { pos: k.pos, look_at: k.look_at, focal_mm: k.focal_mm, aperture: k.aperture, focus_m: k.focus_m, roll_deg: k.roll_deg };
     let n = keys.len();
@@ -434,54 +396,25 @@ pub fn path_at(keys: &[Key], path: PathKind, u: f64) -> Camera {
     Camera { pos, look_at, focal_mm: l(a.focal_mm, b.focal_mm), aperture: l(a.aperture, b.aperture), focus_m: l(a.focus_m, b.focus_m), roll_deg: l(a.roll_deg, b.roll_deg) }
 }
 
-fn shake_wave(freq: f64, phase: f64, tau: f64) -> f64 {
-    let w = std::f64::consts::TAU * freq * tau;
-    ((w + phase).sin() + 0.5 * (2.17 * w + 1.3 * phase + 1.0).sin()) / 1.5
-}
-
 impl Shot {
     pub fn duration_ms(&self) -> f64 {
         self.out_end_ms - self.out_start_ms
     }
 
     /// The camera at program time `t_ms` (may lie outside the shot during a dissolve: the timing
-    /// clamps, the shake goes on). This is the reference the renderer must match.
+    /// clamps). This is the reference the renderer must match.
     pub fn camera_at(&self, t_ms: f64) -> Camera {
         let u = timing_u(&self.timing, t_ms);
-        let mut c = path_at(&self.keys, self.path, u);
-        if let Some(sh) = &self.rig.shake {
-            let tau = t_ms / 1000.0;
-            let reach = v::len(v::sub(c.look_at, c.pos)) * sh.rot_amp_deg.to_radians().tan();
-            for i in 0..3 {
-                c.pos[i] += sh.pos_amp_m * shake_wave(sh.freq_hz, sh.phases[i], tau);
-                c.look_at[i] += reach * shake_wave(sh.freq_hz, sh.phases[i + 3], tau);
-            }
-        }
-        c
+        path_at(&self.keys, self.path, u)
     }
 
-    /// Track time (ms) at which the light show is evaluated at program time `t_ms`.
+    /// Track time (ms) at which the light show is evaluated at program time `t_ms`: always the
+    /// time of the audio. The film is the show in real time.
     pub fn show_ms_at(&self, t_ms: f64) -> f64 {
-        let k = &self.show_time;
-        if k.is_empty() {
-            return self.src_start_ms + (t_ms - self.out_start_ms);
-        }
-        if t_ms <= k[0].t_ms {
-            return k[0].show_ms + (t_ms - k[0].t_ms);
-        }
-        let n = k.len();
-        if t_ms >= k[n - 1].t_ms {
-            return k[n - 1].show_ms + (t_ms - k[n - 1].t_ms);
-        }
-        let mut i = 0;
-        while i + 2 < n && t_ms >= k[i + 1].t_ms {
-            i += 1;
-        }
-        let x = (t_ms - k[i].t_ms) / (k[i + 1].t_ms - k[i].t_ms);
-        k[i].show_ms + (k[i + 1].show_ms - k[i].show_ms) * x
+        self.src_start_ms + (t_ms - self.out_start_ms)
     }
 
-    /// Peak linear (m/s) and view-direction (deg/s) speed of the move, shake excluded.
+    /// Peak linear (m/s) and view-direction (deg/s) speed of the move.
     pub fn peak_speed(&self) -> (f64, f64) {
         let n = ((self.duration_ms() / 20.0).ceil() as usize).clamp(8, 600);
         let dt = self.duration_ms() / n as f64;
@@ -598,24 +531,6 @@ impl Edl {
                         e.push(format!("{tag}: timing not monotone in 0..1"));
                         break;
                     }
-                }
-            }
-            if !s.show_time.is_empty() {
-                let (f, l) = (&s.show_time[0], &s.show_time[s.show_time.len() - 1]);
-                if (f.t_ms - s.out_start_ms).abs() > eps || (l.t_ms - s.out_end_ms).abs() > eps {
-                    e.push(format!("{tag}: show_time must span the shot"));
-                }
-                if (l.show_ms - s.src_end_ms).abs() > eps {
-                    e.push(format!("{tag}: show_time must end in sync with the audio"));
-                }
-                for w in s.show_time.windows(2) {
-                    if w[1].t_ms <= w[0].t_ms || w[1].show_ms < w[0].show_ms {
-                        e.push(format!("{tag}: show_time not monotone"));
-                        break;
-                    }
-                }
-                if f.show_ms < -eps || l.show_ms > self.track.duration_ms + eps {
-                    e.push(format!("{tag}: show_time outside the track"));
                 }
             }
             let (lin, ang) = s.peak_speed();

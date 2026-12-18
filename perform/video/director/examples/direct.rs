@@ -1,7 +1,7 @@
 //! Generate an EDL for a stored show (read-only on ~/summit/data/lighting).
 //!
-//!   cargo run -p summit_director --example direct -- --track <id> [--style festival|club|architectural|hype]
-//!       [--seed N] [--cut full|30|60] [--no-overlays] [--out file.json] [--vectors file.json] [--list]
+//!   cargo run -p summit_director --example direct -- --track <id> [--style showcase|minimal]
+//!       [--seed N] [--cut full|30|60] [--overlays] [--out file.json] [--vectors file.json] [--list]
 //!
 //! `--show`, `--analysis`, `--venue` take explicit JSON paths instead of the track id.
 
@@ -24,7 +24,7 @@ fn main() {
         None | Some("full") => Cut::Full,
         Some(s) => Cut::Highlight { seconds: s.parse().expect("--cut full|<seconds>") },
     };
-    let opts = Options { style: get("--style").unwrap_or_else(|| "festival".into()), seed: get("--seed").and_then(|s| s.parse().ok()).unwrap_or(1), cut, overlays: !args.iter().any(|a| a == "--no-overlays"), aspect: 16.0 / 9.0 };
+    let opts = Options { style: get("--style").unwrap_or_else(|| "showcase".into()), seed: get("--seed").and_then(|s| s.parse().ok()).unwrap_or(1), cut, overlays: args.iter().any(|a| a == "--overlays"), aspect: 16.0 / 9.0 };
     let t0 = std::time::Instant::now();
     let edl = direct_show(&show, &venue, analysis.as_ref(), &opts);
     let ms = t0.elapsed().as_secs_f64() * 1000.0;

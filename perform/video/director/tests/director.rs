@@ -1,5 +1,6 @@
-//! The director's contract: valid EDLs, deterministic, cuts on the grid, drops found and framed,
-//! and the rules of DIRECTION.md (30°, 180°, speed limits, holds, never framing darkness).
+//! The director's contract: valid EDLs, deterministic, real time (the show is never warped), no
+//! people, long takes cut on bar lines, drops found and framed, and the rules of DIRECTION.md
+//! (30°, 180°, speed limits, holds, never framing darkness).
 
 use perform_lighting::analysis::{analyse_pcm, synth_track, Analysis, SectionKind};
 use perform_lighting::{Show, Venue};
@@ -62,15 +63,14 @@ fn check(edl: &Edl, tl: &Timeline, style: &Style, stage: &Stage) {
     let mut prev_neutral = true;
     for (i, s) in edl.shots.iter().enumerate() {
         let t = s.src_start_ms / 1000.0;
-        // cuts: on a beat always; on a bar line outside builds
+        // real time: the show is sampled at the audio's time, everywhere in the shot
+        for k in 0..=4 {
+            let t = s.out_start_ms + s.duration_ms() * k as f64 / 4.0;
+            assert!((s.show_ms_at(t) - (s.src_start_ms + (t - s.out_start_ms))).abs() < 1e-9);
+        }
+        // every cut is on a bar line
         if i > 0 {
-            let beat = tl.beat_at(t);
-            assert!((beat - beat.round()).abs() < 0.01, "{tag}: shot {} starts off the beat ({beat})", s.id);
-            if s.section != "build" {
-                // bar lines; slow tracks (a half bar of a second or more) may also cut on the half bar
-                let half = (tl.off_bar_beats(t) - tl.bpb as f64 / 2.0).abs() < 0.01 && tl.bar_len() / 2.0 >= 1.0;
-                assert!(tl.off_bar_beats(t) < 0.01 || half, "{tag}: shot {} ({}) starts off the bar line", s.id, s.section);
-            }
+            assert!(tl.off_bar_beats(t) < 0.01, "{tag}: shot {} ({}) starts off the bar line", s.id, s.section);
         }
         // holds scale with energy
         assert!(s.duration_ms() / 1000.0 <= style.max_hold(s.energy) * 1.05 + tl.bar_len(), "{tag}: shot {} holds {} s at energy {}", s.id, s.duration_ms() / 1000.0, s.energy);
@@ -82,7 +82,7 @@ fn check(edl: &Edl, tl: &Timeline, style: &Style, stage: &Stage) {
             last = u;
         }
         // never pointing at nothing (forced shots are framed on the whole rig or on a chosen lens)
-        let forced = matches!(s.name.as_str(), "hero_wide" | "pull_back" | "hyperlapse") || s.transition_in.kind == TransitionKind::MatchCut || s.transition_out.kind == TransitionKind::MatchCut;
+        let forced = matches!(s.name.as_str(), "hero_wide" | "pull_back");
         if !forced {
             assert!(s.score.lit_seen >= 0.6, "{tag}: shot {} ({}) sees the light only {} of the time", s.id, s.name, s.score.lit_seen);
         }
@@ -90,8 +90,7 @@ fn check(edl: &Edl, tl: &Timeline, style: &Style, stage: &Stage) {
         if i > 0 {
             let p = &edl.shots[i - 1];
             let boundary = p.section != s.section || splices.iter().any(|x| (x - s.out_start_ms).abs() < 1.0);
-            let designed = matches!(s.transition_in.kind, TransitionKind::MatchCut) || forced || matches!(p.name.as_str(), "hyperlapse");
-            if !designed {
+            if !forced {
                 assert!(thirty_ok(&p.camera_at(p.out_end_ms), &s.camera_at(s.out_start_ms)), "{tag}: jump cut {} ({}) → {} ({})", p.id, p.name, s.id, s.name);
             }
             if let (Some(a), Some(b)) = (side, line_side(s, stage.line_z)) {
@@ -128,17 +127,42 @@ fn every_style_and_cut_is_valid() {
 #[test]
 fn deterministic_and_seeded() {
     let (a, show, venue) = fixture();
-    let one = direct_show(&show, &venue, Some(&a), &opts("festival", Cut::Full, 7)).to_json();
-    let two = direct_show(&show, &venue, Some(&a), &opts("festival", Cut::Full, 7)).to_json();
+    let one = direct_show(&show, &venue, Some(&a), &opts("showcase", Cut::Full, 7)).to_json();
+    let two = direct_show(&show, &venue, Some(&a), &opts("showcase", Cut::Full, 7)).to_json();
     assert_eq!(one, two, "same inputs, same bytes");
-    let other = direct_show(&show, &venue, Some(&a), &opts("festival", Cut::Full, 8));
     let first = Edl::from_json(&one).unwrap();
-    assert_ne!(first.shots.iter().map(|s| &s.name).collect::<Vec<_>>(), other.shots.iter().map(|s| &s.name).collect::<Vec<_>>(), "another seed, another edit");
+    let names = |e: &Edl| e.shots.iter().map(|s| format!("{} {:?}", s.name, s.keys[0].pos)).collect::<Vec<_>>();
+    let other = (8..12).map(|seed| direct_show(&show, &venue, Some(&a), &opts("showcase", Cut::Full, seed))).find(|e| names(e) != names(&first)).expect("another seed, another edit");
     // the cut points are the music's, not the seed's
     assert_eq!(first.shots.iter().map(|s| s.out_start_ms).collect::<Vec<_>>(), other.shots.iter().map(|s| s.out_start_ms).collect::<Vec<_>>());
-    let styles: Vec<usize> = STYLES.iter().map(|(id, _)| direct_show(&show, &venue, Some(&a), &opts(id, Cut::Full, 7)).shots.len()).collect();
-    // festival, club, architectural, hype: hype cuts fastest, architectural slowest
-    assert!(styles[3] > styles[0] && styles[0] > styles[2] && styles[1] > styles[2], "{styles:?}");
+    let minimal = direct_show(&show, &venue, Some(&a), &opts("minimal", Cut::Full, 7));
+    assert!(minimal.shots.len() < first.shots.len(), "minimal: fewer, longer shots ({} vs {})", minimal.shots.len(), first.shots.len());
+}
+
+#[test]
+fn the_film_is_the_show_in_real_time_with_nobody_in_it() {
+    let (a, show, venue) = fixture();
+    let tl = timeline(&a, &show);
+    assert_eq!(STYLES.iter().map(|s| s.0).collect::<Vec<_>>(), ["showcase", "minimal"]);
+    assert_eq!(Options::default().style, "showcase");
+    assert!(!Options::default().overlays && Options::default().cut == Cut::Full, "full track, no titles, unless asked");
+    for (id, _) in STYLES {
+        let edl = direct_show(&show, &venue, Some(&a), &Options { style: id.to_string(), ..Options::default() });
+        assert!(edl.overlays.is_empty());
+        let json = edl.to_json();
+        for gone in ["crowd", "foreground", "shake", "handheld", "show_time", "whip", "flash", "silhouette", "hyperlapse", "dutch"] {
+            assert!(!json.contains(gone), "{id}: {gone:?} is still in the EDL");
+        }
+        // program time is track time
+        assert!(edl.shots.iter().all(|s| s.out_start_ms == s.src_start_ms && s.out_end_ms == s.src_end_ms));
+        // long takes: the typical shot is four bars or more, and none is shorter than two
+        let mut bars: Vec<f64> = edl.shots.iter().map(|s| s.duration_ms() / 1000.0 / tl.bar_len()).collect();
+        bars.sort_by(|a, b| a.total_cmp(b));
+        assert!(bars[bars.len() / 2] >= 3.99 && bars[0] >= 1.99 && *bars.last().unwrap() <= 32.01, "{id}: {bars:?}");
+        // the camera moves smoothly: no roll beyond a rare, slight tilt
+        let tilted = edl.shots.iter().filter(|s| s.name != "top_down" && s.keys.iter().any(|k| k.roll_deg.abs() > 0.01)).count();
+        assert!(tilted * 4 <= edl.shots.len() && edl.shots.iter().all(|s| s.keys.iter().all(|k| k.roll_deg.abs() <= 10.0)));
+    }
 }
 
 #[test]
@@ -147,23 +171,21 @@ fn the_drop_is_a_hard_cut_to_the_widest_shot() {
     let tl = timeline(&a, &show);
     let drops: Vec<f64> = tl.sections.iter().filter(|s| s.kind == SectionKind::Drop).map(|s| s.start).collect();
     assert!(!drops.is_empty(), "{:?}", tl.sections);
-    let edl = direct_show(&show, &venue, Some(&a), &opts("festival", Cut::Full, 1));
-    for d in &drops {
-        let i = edl.shots.iter().position(|s| (s.src_start_ms / 1000.0 - d).abs() < 0.001).unwrap_or_else(|| panic!("no cut on the drop at {d}"));
-        let (hero, before) = (&edl.shots[i], &edl.shots[i - 1]);
-        assert_eq!(hero.name, "hero_wide");
-        assert_eq!(hero.transition_in.kind, TransitionKind::FlashWhite);
-        assert!(tl.off_bar_beats(*d) < 0.01);
-        let widest = edl.shots.iter().map(|s| s.keys[0].focal_mm).fold(f64::INFINITY, f64::min);
-        assert!(hero.keys[0].focal_mm <= widest + 4.0 + 1e-9, "the drop opens on (nearly) the widest lens of the film");
-        assert!(before.keys[0].focal_mm >= 2.0 * hero.keys[0].focal_mm, "tight before the drop: {} mm → {} mm", before.keys[0].focal_mm, hero.keys[0].focal_mm);
-        // the cutting accelerates into it
-        let build: Vec<f64> = edl.shots[..i].iter().rev().take_while(|s| s.section == "build").map(|s| s.duration_ms()).collect();
-        assert!(build.len() >= 3, "{build:?}");
-        assert!(build.windows(2).all(|w| w[0] <= w[1] + 1.0), "shots get shorter towards the drop: {build:?}");
-        assert!(build[0] < *build.last().unwrap());
-        // the hang ends in sync
-        assert_eq!(before.show_time.last().map(|k| k.show_ms), Some(before.src_end_ms));
+    for (id, _) in STYLES {
+        let edl = direct_show(&show, &venue, Some(&a), &opts(id, Cut::Full, 1));
+        for d in &drops {
+            let i = edl.shots.iter().position(|s| (s.src_start_ms / 1000.0 - d).abs() < 0.001).unwrap_or_else(|| panic!("no cut on the drop at {d}"));
+            let (hero, before) = (&edl.shots[i], &edl.shots[i - 1]);
+            assert_eq!(hero.name, "hero_wide");
+            assert_eq!(hero.transition_in.kind, TransitionKind::Cut, "drops are hard cuts");
+            assert!(tl.off_bar_beats(*d) < 0.01);
+            let widest = edl.shots.iter().filter(|s| s.name != "top_down").map(|s| s.keys[0].focal_mm).fold(f64::INFINITY, f64::min);
+            assert!(hero.keys[0].focal_mm <= widest + 1e-9, "the drop opens on the widest lens of the film");
+            assert_eq!(before.section, "build");
+            assert!(hero.score.coverage >= 0.8, "the whole rig is in the drop's frame: {}", hero.score.coverage);
+        }
+        // quiet parts dissolve
+        assert!(edl.shots.iter().any(|s| s.transition_in.kind == TransitionKind::Dissolve), "{id}");
     }
 }
 
@@ -184,13 +206,11 @@ fn the_highlight_is_built_on_the_drop() {
         for s in &segs {
             assert!(tl.off_bar_beats(s.src0) < 0.01 && tl.off_bar_beats(s.src1) < 0.01, "splices on bar lines");
         }
-        let edl = direct_show(&show, &venue, Some(&a), &opts("hype", Cut::Highlight { seconds }, 1));
+        let edl = direct_show(&show, &venue, Some(&a), &Options { overlays: true, ..opts("showcase", Cut::Highlight { seconds }, 1) });
         assert!((edl.program.duration_ms / 1000.0 - total).abs() < 0.01);
-        assert!(edl.shots.iter().any(|s| (s.src_start_ms / 1000.0 - best).abs() < 0.001 && matches!(s.name.as_str(), "hero_wide" | "dutch_drop")), "a cut lands on the drop");
+        assert!(edl.shots.iter().any(|s| (s.src_start_ms / 1000.0 - best).abs() < 0.001 && s.name == "hero_wide"), "a cut lands on the drop");
         assert!(edl.overlays.iter().any(|o| o.kind == "title") && edl.overlays.iter().any(|o| o.kind == "end_card"));
     }
-    let bare = direct_show(&show, &venue, Some(&a), &Options { overlays: false, ..opts("festival", Cut::Full, 1) });
-    assert!(bare.overlays.is_empty());
 }
 
 #[test]
@@ -207,8 +227,8 @@ fn without_an_analysis_the_light_gives_the_structure() {
     assert!((tl.sections[0].start, tl.sections.last().unwrap().end) == (0.0, tl.duration));
     let stage = Stage::from_venue(&venue);
     for cut in cuts() {
-        let edl = direct_show(&show, &venue, None, &opts("festival", cut, 1));
-        check(&edl, &tl, &Style::preset("festival"), &stage);
+        let edl = direct_show(&show, &venue, None, &opts("showcase", cut, 1));
+        check(&edl, &tl, &Style::preset("showcase"), &stage);
         assert_eq!(edl.track.structure_from, "light");
     }
 }
@@ -216,7 +236,7 @@ fn without_an_analysis_the_light_gives_the_structure() {
 #[test]
 fn overlays_name_the_rig() {
     let (a, show, venue) = fixture();
-    let edl = direct_show(&show, &venue, Some(&a), &opts("festival", Cut::Full, 1));
+    let edl = direct_show(&show, &venue, Some(&a), &Options { overlays: true, ..opts("showcase", Cut::Full, 1) });
     assert_eq!(edl.venue.summary, "10 wedge uplighters · 5 LED bars");
     assert_eq!(edl.overlays[0].text, "Synthetic");
     assert!(edl.overlays.iter().any(|o| o.kind == "lower_third" && o.text == "10 wedge uplighters · 5 LED bars"));
@@ -247,7 +267,7 @@ fn real_tracks() {
                 check(&edl, &tl, &Style::preset(style), &stage);
                 if cut == Cut::Full {
                     for d in tl.sections.iter().filter(|s| s.kind == SectionKind::Drop && s.start > 0.0) {
-                        assert!(edl.shots.iter().any(|s| (s.src_start_ms / 1000.0 - d.start).abs() < 0.001 && (s.name == "hero_wide" || s.name == "dutch_drop")), "{id}: drop at {} not cut on", d.start);
+                        assert!(edl.shots.iter().any(|s| (s.src_start_ms / 1000.0 - d.start).abs() < 0.001 && s.name == "hero_wide"), "{id}: drop at {} not cut on", d.start);
                     }
                 }
             }
@@ -267,8 +287,8 @@ fn real_tracks() {
             let field = LightField::new(&show, &venue, show.meta.duration_ms / 1000.0);
             let tl = Timeline::from_show(&show, &field);
             for cut in cuts() {
-                let edl = direct_show(&show, &venue, None, &opts("festival", cut, 1));
-                check(&edl, &tl, &Style::preset("festival"), &stage);
+                let edl = direct_show(&show, &venue, None, &opts("showcase", cut, 1));
+                check(&edl, &tl, &Style::preset("showcase"), &stage);
             }
             imports += 1;
             if imports >= 3 {
