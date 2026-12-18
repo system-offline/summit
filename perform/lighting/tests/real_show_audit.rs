@@ -24,7 +24,14 @@ fn audit() {
     let base = std::env::var("SUMMIT_LIGHTING_DIR")
         .unwrap_or_else(|_| format!("{}/summit/data/lighting", std::env::var("HOME").unwrap()));
     let venue = Venue::from_json(&std::fs::read_to_string(format!("{base}/venues/MAIN.json")).unwrap()).unwrap();
-    let show = Show::from_json(&std::fs::read_to_string(format!("{base}/shows/{id}.json")).unwrap()).unwrap();
+    // LIGHT_AUDIT_REGEN=<style>: generate a fresh show from the cached analysis (what Regenerate makes now)
+    let show = match std::env::var("LIGHT_AUDIT_REGEN") {
+        Ok(style) => {
+            let a: perform_lighting::analysis::Analysis = serde_json::from_str(&std::fs::read_to_string(format!("{base}/analysis/{id}.json")).unwrap()).unwrap();
+            perform_lighting::generate::generate(&a, &style)
+        }
+        Err(_) => Show::from_json(&std::fs::read_to_string(format!("{base}/shows/{id}.json")).unwrap()).unwrap(),
+    };
     let bpm = if show.meta.bpm > 0.0 { show.meta.bpm } else { 120.0 };
     let off = show.meta.beat_offset_ms / 1000.0;
     let spb = 60.0 / bpm;
