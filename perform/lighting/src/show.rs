@@ -45,6 +45,9 @@ pub struct Show {
     /// [blocks2] Per-section motif (Leitmotif) and level (Pianissimo), keyed by time (`blocks2`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<crate::blocks2::SectionMark>,
+    /// [schemes] Colour schemes in use and why (timeline / "why" view; `schemes/`). Not read by the renderer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schemes: Vec<crate::schemes::SchemeSpan>,
 }
 
 /// Provenance of a user-edited show (mirrors the beat-grid `source = user` rule).
@@ -345,7 +348,7 @@ impl Effect {
 
 impl Show {
     pub fn new(meta: ShowMeta) -> Show {
-        Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![], edit: None, blocks: vec![], marks: vec![] }
+        Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![], edit: None, blocks: vec![], marks: vec![], schemes: vec![] }
     }
 
     pub fn from_json(s: &str) -> Result<Show, String> {
