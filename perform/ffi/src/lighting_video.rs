@@ -230,8 +230,8 @@ pub unsafe extern "C" fn pe_light_show_sampler_free(s: *mut ShowSampler) {
 /// show: path to a show JSON or the JSON. venue: saved name | JSON | NULL (the show's venue, else MAIN).
 /// analysis: path | JSON | NULL (NULL = `analysis/<track_id>.json` in the lighting data dir if present; without one
 /// the structure comes from the show's sections or its light).
-/// options: NULL or JSON `{"style":"festival"|"club"|"architectural"|"hype","seed":1,"cut":"full"|<seconds>,
-/// "overlays":true,"aspect":1.7777}`. Returns NULL on error (pe_last_error); free with pe_string_free.
+/// options: NULL or JSON `{"style":"showcase"|"minimal","seed":1,"cut":"full"|<seconds>,
+/// "overlays":false,"aspect":1.7777}`. Returns NULL on error (pe_last_error); free with pe_string_free.
 #[no_mangle]
 pub unsafe extern "C" fn pe_video_direct(show: *const c_char, venue: *const c_char, analysis: *const c_char, options: *const c_char) -> *mut c_char {
     super::guard_ptr(|| {

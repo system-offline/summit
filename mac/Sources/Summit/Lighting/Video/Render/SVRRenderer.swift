@@ -333,7 +333,7 @@ final class SVRRenderer {
         try ensureSlots(2 * N)
         let fps = Double(settings.fps)
         let t = Double(index) / fps
-        let plan = edl.plan(atMs: t * 1000, safe: settings.photosensitiveSafe)
+        let plan = edl.plan(atMs: t * 1000)
         var layers: [(shot: Int, weight: Float)] = [(plan.shot, 1)]
         if let o = plan.over, o.mix > 0.002 {
             if o.mix > 0.998 { layers = [(o.shot, 1)] } else { layers = [(plan.shot, 1 - o.mix), (o.shot, o.mix)] }
@@ -746,8 +746,8 @@ final class SVRRenderer {
         let seed = Float((frameIndex &* 7919 &+ Int(settings.seed) &* 104729) % 4093)
         var p = Post(a: SIMD4(pow(2, settings.exposure + exposureEV) * Self.baseExposure * plan.fade * plan.fade, 0.028 * settings.bloom, 0.004 * settings.veilingGlare, settings.tonemap == .aces ? 1 : 0),
                      b: SIMD4(settings.vignette, settings.grain, seed, step),
-                     c: SIMD4(plan.whipBlur, plan.whipSlide, plan.whipDir.x, plan.whipDir.y),
-                     d: SIMD4(plan.flash, aspect, min(1, 1620 / Float(settings.height)), 0))
+                     c: SIMD4(0, 0, 0, 0),
+                     d: SIMD4(0, aspect, min(1, 1620 / Float(settings.height)), 0))
         full(cb, out) { e in
             e.label = "film.composite"
             e.setRenderPipelineState(compositePipe)

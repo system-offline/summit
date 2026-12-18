@@ -15,7 +15,7 @@ struct SVREDL: Sendable {
     }
 
     struct Transition: Sendable, Equatable {
-        enum Kind: String, Sendable { case cut, match_cut, dissolve, flash_white, dip_black, whip, fade_in, fade_out }
+        enum Kind: String, Sendable { case cut, dissolve, dip_black, fade_in, fade_out }
         var kind = Kind.cut
         var durationMs: Double = 0
     }
@@ -31,13 +31,6 @@ struct SVREDL: Sendable {
     }
 
     struct TimingKey: Sendable { var t: Double; var u: Double; var rest: Bool }
-
-    struct Shake: Sendable {
-        var posAmp: Double
-        var rotAmpDeg: Double
-        var freq: Double
-        var phases: [Double]
-    }
 
     /// The camera in the file's precision (the reference vectors are checked against this).
     struct Camera: Sendable {
@@ -58,7 +51,6 @@ struct SVREDL: Sendable {
         var section: String
         var rig: String
         var fixture: UInt32?
-        var shake: Shake?
         var spline = false
         var keys: [Key]
         var timing: [TimingKey]
@@ -127,7 +119,7 @@ struct SVREDL: Sendable {
         0.5 * (2 * p1 + (-p0 + p2) * s + (2 * p0 - 5 * p1 + 4 * p2 - p3) * s * s + (-p0 + 3 * p1 - 3 * p2 + p3) * s * s * s)
     }
 
-    /// The camera path at progress `u` (no shake).
+    /// The camera path at progress `u`.
     static func pathAt(_ keys: [Key], spline: Bool, _ u: Double) -> Camera {
         func cam(_ k: Key) -> Camera { Camera(pos: k.pos, lookAt: k.lookAt, focal: k.focal, aperture: k.aperture, focus: k.focus, roll: k.roll) }
         let n = keys.count
@@ -149,25 +141,10 @@ struct SVREDL: Sendable {
         return Camera(pos: pos, lookAt: look, focal: l(a.focal, b.focal), aperture: l(a.aperture, b.aperture), focus: l(a.focus, b.focus), roll: l(a.roll, b.roll))
     }
 
-    private static func shakeWave(_ freq: Double, _ phase: Double, _ tau: Double) -> Double {
-        let w = 2 * Double.pi * freq * tau
-        return (sin(w + phase) + 0.5 * sin(2.17 * w + 1.3 * phase + 1)) / 1.5
-    }
-
-    /// The camera of shot `i` at program time `tMs` (may lie outside the shot during a dissolve: the timing clamps,
-    /// the shake goes on).
+    /// The camera of shot `i` at program time `tMs` (may lie outside the shot during a dissolve: the timing clamps).
     func camera(shot i: Int, atMs t: Double) -> Camera {
         let s = shots[i]
-        var c = Self.pathAt(s.keys, spline: s.spline, Self.timingU(s.timing, t))
-        if let sh = s.shake, sh.phases.count >= 6 {
-            let tau = t / 1000
-            let reach = simd_length(c.lookAt - c.pos) * tan(sh.rotAmpDeg * .pi / 180)
-            for k in 0..<3 {
-                c.pos[k] += sh.posAmp * Self.shakeWave(sh.freq, sh.phases[k], tau)
-                c.lookAt[k] += reach * Self.shakeWave(sh.freq, sh.phases[k + 3], tau)
-            }
-        }
-        return c
+        return Self.pathAt(s.keys, spline: s.spline, Self.timingU(s.timing, t))
     }
 
     /// Track time (ms) the light show is evaluated at, at program time `tMs` in shot `i`. Always real time: one
@@ -192,17 +169,11 @@ struct SVREDL: Sendable {
         var shot: Int
         /// A second shot blended over the first (dissolve), with its weight 0…1.
         var over: (shot: Int, mix: Float)?
-        /// Whip: blur length and image slide in frame widths (signed, along `whipDir`).
-        var whipBlur: Float = 0
-        var whipSlide: Float = 0
-        var whipDir = SIMD2<Float>(1, 0)
-        /// Flash-to-white 0…1.
-        var flash: Float = 0
         /// Fade: 1 = picture, 0 = black.
         var fade: Float = 1
     }
 
-    func plan(atMs t: Double, safe: Bool = false) -> Plan {
+    func plan(atMs t: Double) -> Plan {
         let i = shotIndex(atMs: t)
         var p = Plan(shot: i)
         func sm(_ x: Double) -> Float { let c = Float(min(max(x, 0), 1)); return c * c * (3 - 2 * c) }
@@ -211,29 +182,11 @@ struct SVREDL: Sendable {
             let tr = shots[j].transitionIn, T = shots[j].outStart
             let d = max(tr.durationMs, 0)
             switch tr.kind {
-            case .cut, .match_cut, .fade_out: break
+            case .cut, .fade_out: break
             case .dissolve:
                 guard j > 0, d > 0, abs(t - T) < d / 2 else { break }
                 let m = sm((t - (T - d / 2)) / d)
                 p.over = incoming ? (j - 1, 1 - m) : (j, m)
-            case .whip:
-                guard j > 0 else { break }
-                let dd = d > 0 ? d : 300
-                guard abs(t - T) < dd / 2 else { break }
-                let e = sm(1 - abs(t - T) / (dd / 2))
-                p.whipBlur = 0.35 * e
-                p.whipSlide = (incoming ? -1 : 1) * 0.6 * e * e
-                // towards the incoming camera
-                let a = camera(shot: j - 1, atMs: T).pos, b = camera(shot: j, atMs: T).pos
-                p.whipDir = SIMD2(b.x >= a.x ? 1 : -1, 0)
-            case .flash_white:
-                let dd = d > 0 ? d : 400
-                let before = dd * 0.25, after = dd * 0.75
-                if !incoming, T - t < before {
-                    let x = Float(1 - (T - t) / before); p.flash = max(p.flash, x * x)
-                } else if incoming, t - T < after {
-                    let x = Float(1 - (t - T) / after); p.flash = max(p.flash, x * x * x)
-                }
             case .dip_black:
                 let h = (d > 0 ? d : 400) / 2
                 if abs(t - T) < h { p.fade = min(p.fade, sm(abs(t - T) / h)) }
@@ -245,7 +198,6 @@ struct SVREDL: Sendable {
             let d = last.transitionOut.durationMs
             if last.outEnd - t < d { p.fade = min(p.fade, sm((last.outEnd - t) / d)) }
         }
-        if safe { p.flash *= 0.4 }
         return p
     }
 
@@ -308,12 +260,6 @@ extension SVREDL {
             var s = Shot(id: (o["id"] as? NSNumber)?.intValue ?? n + 1, name: o["name"] as? String ?? "", outStart: os, outEnd: oe, srcStart: ss, srcEnd: se,
                          section: o["section"] as? String ?? "", rig: rig["kind"] as? String ?? "static", keys: keys, timing: timing, why: o["why"] as? String ?? "")
             s.fixture = (rig["fixture"] as? NSNumber)?.uint32Value
-            if let sh = rig["shake"] as? [String: Any] {
-                let ph = (sh["phases"] as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
-                if ph.count >= 6 {
-                    s.shake = Shake(posAmp: num(sh["pos_amp_m"]) ?? 0, rotAmpDeg: num(sh["rot_amp_deg"]) ?? 0, freq: num(sh["freq_hz"]) ?? 1, phases: ph)
-                }
-            }
             s.spline = (o["path"] as? String) == "spline"
             s.transitionIn = transition(o["transition_in"])
             s.transitionOut = transition(o["transition_out"])
@@ -344,9 +290,9 @@ extension SVREDL {
         let moves: [(String, K, K, Transition.Kind, Bool)] = [
             ("crane-rise", (SIMD3(-0.4, 2.3, 11.5), SIMD3(0, 1.7, 1.0), 24, 2.8), (SIMD3(0.6, 3.7, 13.0), SIMD3(0, 2.0, 1.0), 26, 2.8), .fade_in, false),
             ("low-floor-push", (SIMD3(-3.4, 0.2, 3.3), SIMD3(-0.3, 1.3, 1.2), 18, 2.0), (SIMD3(-1.2, 0.24, 3.2), SIMD3(0.5, 1.6, 1.2), 18, 2.0), .dissolve, false),
-            ("floor-handheld", (SIMD3(1.6, 1.72, 8.6), SIMD3(0.2, 2.1, 1.5), 35, 1.8), (SIMD3(1.1, 1.74, 7.9), SIMD3(-0.2, 2.2, 1.5), 35, 1.8), .cut, true),
-            ("side-track", (SIMD3(-7.6, 1.5, 4.6), SIMD3(-1.0, 1.9, 1.6), 32, 2.4), (SIMD3(-7.2, 1.7, 1.2), SIMD3(0.5, 2.0, 1.8), 32, 2.4), .whip, false),
-            ("dj-reverse", (SIMD3(-1.4, 2.3, -2.6), SIMD3(0.4, 1.2, 6.0), 18, 3.2), (SIMD3(1.4, 2.5, -2.6), SIMD3(-0.4, 1.2, 6.0), 18, 3.2), .flash_white, false),
+            ("floor-push", (SIMD3(1.6, 1.72, 8.6), SIMD3(0.2, 2.1, 1.5), 35, 1.8), (SIMD3(1.1, 1.74, 7.9), SIMD3(-0.2, 2.2, 1.5), 35, 1.8), .cut, false),
+            ("side-track", (SIMD3(-7.6, 1.5, 4.6), SIMD3(-1.0, 1.9, 1.6), 32, 2.4), (SIMD3(-7.2, 1.7, 1.2), SIMD3(0.5, 2.0, 1.8), 32, 2.4), .cut, false),
+            ("booth-reverse", (SIMD3(-1.4, 2.3, -2.6), SIMD3(0.4, 1.2, 6.0), 18, 3.2), (SIMD3(1.4, 2.5, -2.6), SIMD3(-0.4, 1.2, 6.0), 18, 3.2), .dissolve, false),
             ("top-orbit", (SIMD3(-4.5, 4.4, 6.5), SIMD3(0, 0.6, 1.8), 22, 4.0), (SIMD3(4.5, 4.4, 6.5), SIMD3(0, 0.6, 1.8), 22, 4.0), .dissolve, false),
             ("tele-detail", (SIMD3(5.2, 2.5, 9.5), SIMD3(-2.0, 0.6, 1.9), 135, 2.0), (SIMD3(5.6, 2.5, 9.5), SIMD3(2.5, 0.8, 1.9), 135, 2.0), .dip_black, false),
             ("wide-hero", (SIMD3(0, 2.7, 15.2), SIMD3(0, 2.0, 1.0), 21, 4.0), (SIMD3(0, 2.4, 11.5), SIMD3(0, 2.0, 1.0), 21, 4.0), .cut, false),
@@ -358,13 +304,12 @@ extension SVREDL {
             let m = moves[n % moves.count]
             let end = min(t + len, total)
             func key(_ u: Double, _ k: K) -> Key { Key(u: u, pos: k.0, lookAt: k.1, focal: k.2, aperture: k.3, focus: simd_length(k.1 - k.0), roll: 0) }
-            var s = Shot(id: n + 1, name: m.0, outStart: t, outEnd: end, srcStart: src0 + t, srcEnd: src0 + end, section: "", rig: m.4 ? "handheld" : "dolly",
+            var s = Shot(id: n + 1, name: m.0, outStart: t, outEnd: end, srcStart: src0 + t, srcEnd: src0 + end, section: "", rig: "dolly",
                          keys: [key(0, m.1), key(1, m.2)],
                          timing: [TimingKey(t: t, u: 0, rest: true), TimingKey(t: (t + end) / 2, u: 0.5, rest: false), TimingKey(t: end, u: 1, rest: true)],
                          why: "test reel: \(m.0)")
-            let d: Double = m.3 == .dissolve ? bar / 2 : m.3 == .whip ? 300 : m.3 == .flash_white ? 400 : m.3 == .dip_black ? 500 : m.3 == .fade_in ? 800 : 0
+            let d: Double = m.3 == .dissolve ? bar / 2 : m.3 == .dip_black ? 500 : m.3 == .fade_in ? 800 : 0
             s.transitionIn = Transition(kind: n == 0 ? .fade_in : (m.3 == .fade_in ? .cut : m.3), durationMs: n == 0 ? 800 : d)
-            if m.4 { s.shake = Shake(posAmp: 0.04, rotAmpDeg: 0.6, freq: 2.6, phases: [0.3, 1.9, 4.1, 2.2, 5.0, 0.7]) }
             if let prev = shots.indices.last { shots[prev].transitionOut = s.transitionIn }
             shots.append(s)
             t = end; n += 1

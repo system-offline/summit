@@ -9,7 +9,7 @@
 ///   combine     HDR + depth-aware upsampled volume + aerial haze → scene colour with circle of confusion in alpha
 ///   depth of field  gather with the aperture's shape → added into the accumulation buffer
 ///   flares      lens artefacts of fixtures shining into the lens → added into the accumulation buffer
-/// Per output frame: bloom chain → composite (whip blur, flash, exposure, tonemap, vignette, grain, encode).
+/// Per output frame: bloom chain → composite (exposure, tonemap, vignette, grain, encode).
 enum SVRShaders {
     static var source: String { VizShaders.source + film }
 
@@ -545,8 +545,8 @@ fragment half4 filmBloomPrefilter(FOut in [[stage_in]], texture2d<half> src [[te
 struct FPost {
     float4 a;   // x exposure (linear), y bloom, z veiling glare, w tonemap (0 AgX, 1 ACES)
     float4 b;   // x vignette, y grain, z frame seed, w dither step (1/255 or 1/1023; 0 = none)
-    float4 c;   // x whip blur (frame widths), y whip slide, z whip dir x, w whip dir y
-    float4 d;   // x flash 0..1, y aspect, z grain scale, w unused
+    float4 c;   // unused
+    float4 d;   // x unused, y aspect, z grain scale, w unused
 };
 
 inline float3 fAgx(float3 v) {
@@ -586,22 +586,8 @@ fragment half4 filmComposite(FOut in [[stage_in]],
     constexpr sampler ms(coord::normalized, filter::linear, address::mirrored_repeat);
     constexpr sampler ls(coord::normalized, filter::linear, address::clamp_to_edge);
     float2 uv = in.uv;
-    float2 wdir = float2(p.c.z, -p.c.w * p.d.y);   // screen y is down; lengths are in frame widths
-    float2 buv = uv + wdir * p.c.y;
-    float3 c;
-    if (p.c.x > 0.0005) {
-        // whip pan: a long directional blur in linear light
-        float3 s = 0;
-        const int N = 32;
-        float j = fIGN(in.pos.xy);
-        for (int k = 0; k < N; k++) {
-            float t = (float(k) + j) / float(N) - 0.5;
-            s += float3(acc.sample(ms, buv + wdir * p.c.x * t).rgb);
-        }
-        c = s / float(N);
-    } else {
-        c = float3(acc.sample(ms, buv).rgb);
-    }
+    float2 buv = uv;
+    float3 c = float3(acc.sample(ms, buv).rgb);
     c += float3(bloom.sample(ms, buv).rgb) * p.a.y;
     // veiling glare: light scattered inside the lens lifts the whole frame a little towards the bright sources
     c += float3(veil.sample(ls, uv).rgb) * p.a.z;
@@ -610,11 +596,7 @@ fragment half4 filmComposite(FOut in [[stage_in]],
     float2 q = (uv - 0.5) * float2(p.d.y, 1.0);
     float r2 = dot(q, q) / (0.25 * (p.d.y * p.d.y + 1.0));
     c *= 1.0 - p.b.x * 0.6 * smoothstep(0.15, 1.15, r2);
-    // flash to white: exposure blows out, then the frame is white
-    float fl = p.d.x;
-    c = c * (1.0 + fl * fl * 24.0) + fl * fl * fl * 3.0;
     float3 m = p.a.w > 0.5 ? aces(c) : fAgx(c);
-    m = mix(m, float3(1.0), smoothstep(0.75, 1.0, fl));
     m = toSRGB(saturate(m));
     if (p.b.y > 0.0) {
         // grain: strongest in the mid-tones, fine, new every frame

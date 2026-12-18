@@ -55,9 +55,9 @@ The camera is a real one: position, look-at, focal length in mm on a 36 mm wide 
 
 The decoder (`SVREDL.decode`) reads `EDL.md` version 1 and nothing else. Evaluation is a port of the Director's reference:
 
-- `timing` → `u`: monotone cubic (Fritsch–Carlson) with `rest` keys; `keys` → camera: linear or uniform Catmull-Rom; shake from explicit phases. Checked against `director/testdata/camera_vectors.json`: `Summit --video-check-camera` (171 rows, worst error 2e-17).
-- **One clock for the lights.** The frame index is program time; the camera, shake, transitions, haze drift and grain run on it. The lights are always sampled in real time: `src_start_ms + (t − out_start_ms)`, one second of film per second of the song. `show_time` keys are ignored if present. Each sub-frame of the shutter samples its own instant of the show.
-- Transitions: `cut`, `match_cut`, `dissolve` (both shots rendered and blended in linear light), `flash_white` (¼ attack, ¾ decay), `dip_black`, `whip` (directional blur and slide towards the incoming camera's x), `fade_in`, `fade_out`.
+- `timing` → `u`: monotone cubic (Fritsch–Carlson) with `rest` keys; `keys` → camera: linear or uniform Catmull-Rom. Checked against `director/testdata/camera_vectors.json`: `Summit --video-check-camera` (171 rows, worst error 2e-17).
+- **One clock for the lights.** The frame index is program time; the camera, transitions, haze drift and grain run on it. The lights are always sampled in real time: `src_start_ms + (t − out_start_ms)`, one second of film per second of the song. `show_time` keys are ignored if present. Each sub-frame of the shutter samples its own instant of the show.
+- Transitions: `cut`, `dissolve` (both shots rendered and blended in linear light), `dip_black`, `fade_in`, `fade_out`. Any other kind is treated as a cut.
 - `look`: `exposure` in stops, `haze` as a multiplier of the settings, `wet_floor` 0…1 absolute. A shot's `look` replaces the film's. `crowd` is ignored.
 - Not drawn by the renderer: `overlays` (the Producer's), `rig.foreground`, `rig.fixture`.
 
@@ -67,9 +67,9 @@ Notes for the Director, from looking at frames:
 
 ## 5. Picture
 
-Per sub-frame: planar floor reflection (scene and haze from the mirrored camera, half resolution, blurred by wetness) → geometry at 4× MSAA in HDR → beams in haze at half resolution (12 jittered steps per light, three-octave drifting noise, forward-scattering phase, clipped to the room) → depth-aware upsample, aerial haze, circle of confusion → depth of field (56-tap gather in the aperture's shape, spiral turned per sub-frame) → lens flares (glow, diffraction spikes, anamorphic streak, ghosts; occluded by depth) → accumulation. Per frame: 7-level bloom and veiling glare, whip blur, flash, exposure, AgX (or ACES) tonemap, vignette, grain, dither, sRGB encode, then BGRA8 / 10-bit RGB directly into the pixel buffer or a BT.709 video-range conversion into the two planes of `x420` / `x422`.
+Per sub-frame: planar floor reflection (scene and haze from the mirrored camera, half resolution, blurred by wetness) → geometry at 4× MSAA in HDR → beams in haze at half resolution (12 jittered steps per light, three-octave drifting noise, forward-scattering phase, clipped to the room) → depth-aware upsample, aerial haze, circle of confusion → depth of field (56-tap gather in the aperture's shape, spiral turned per sub-frame) → lens flares (glow, diffraction spikes, anamorphic streak, ghosts; occluded by depth) → accumulation. Per frame: 7-level bloom and veiling glare, exposure, AgX (or ACES) tonemap, vignette, grain, dither, sRGB encode, then BGRA8 / 10-bit RGB directly into the pixel buffer or a BT.709 video-range conversion into the two planes of `x420` / `x422`.
 
-- Motion blur: `temporalSamples` sub-frames across a 180° shutter (6 at 120 fps, 10 at 60 fps), each with its own camera, lights, crowd pose and sub-pixel jitter, so it is also the anti-aliasing and makes haze and bokeh converge.
+- Motion blur: `temporalSamples` sub-frames across a 180° shutter (6 at 120 fps, 10 at 60 fps), each with its own camera, lights and sub-pixel jitter, so it is also the anti-aliasing and makes haze and bokeh converge.
 - Temporal stability: the sampling patterns that shape the image (pixel jitter, bokeh spiral) repeat every frame; only haze integration jitter, grain and dither change per frame, seeded by the frame index.
 - Pixel bars: per-cell colours come from the sampler (`PELightCellF`) and light the bar's own segments; the bar's wash light takes the average of its cells.
 - The room is a black box (drape walls, dark ceiling, polished black floor with a planar reflection); haze thins out under the ceiling. Emitting faces carry a hexagonal LED lattice (12.5 mm pitch on bars, 21 mm on wash lights) that resolves on close shots and filters to its mean at a distance.
@@ -79,7 +79,7 @@ Per sub-frame: planar floor reflection (scene and haze from the mirrored camera,
 `SVRStrobeGuard` scans the track range the film uses at 240 Hz before rendering (well under a second), per fixture and for the rig as a whole.
 
 - Normal: where flashing is faster than `strobeCapHz` (default 10), the fixture keeps its envelope and is gated at the cap rate, in unison, on program time.
-- Photosensitive-safe: the cap is 2.5 per second and the gate is a raised cosine of half depth; `flash_white` drops to 40 %.
+- Photosensitive-safe: the cap is 2.5 per second and the gate is a raised cosine of half depth.
 
 - `Summit --video-check` measures flashes per second (WCAG 2.3.1 general flash) in rendered frames for both modes.
 

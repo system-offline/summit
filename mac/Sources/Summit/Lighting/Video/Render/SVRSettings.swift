@@ -62,11 +62,10 @@ struct SVRSettings: Codable, Sendable, Equatable {
 
     /// Fastest strobe that reaches the screen, in flashes per second. Faster strobes in the show are re-timed to it.
     var strobeCapHz: Double = 10
-    /// Photosensitive-safe: at most 3 flashes per second with softened edges and halved depth, flash-to-white
-    /// transitions become soft blooms.
+    /// Photosensitive-safe: at most 3 flashes per second with softened edges and halved depth.
     var photosensitiveSafe = false
 
-    /// Seed for everything random (grain, haze jitter, handheld shake offsets).
+    /// Seed for everything random (grain, haze jitter).
     var seed: UInt32 = 1
 
     static func preset(_ r: Resolution, fps: Int = 120) -> SVRSettings {
