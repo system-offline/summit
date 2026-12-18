@@ -17,7 +17,7 @@ export the models.
 | Swift `SoundServices` | `mac/Sources/SummitCoreKit/NativeSoundServices.swift` | Done, not yet the default in `CoreBackend` |
 | UI: Settings › Sound features (status, progress, triggers, "why") | `mac/Sources/Summit/Settings/MLSoundSection.swift` | Done |
 | Full re-layout (UMAP + HDBSCAN over the whole library) | – | Not ported (see "Left") |
-| Beat This! coarse beat tracker (resampler, log-mel, chunking, peak picking, model) | `src/beat_this.rs` | Done, parity measured; not yet called by the beat-grid analyzer (see "Beat This") |
+| Beat This! coarse beat tracker (resampler, log-mel, chunking, peak picking, model) | `src/beat_this.rs` | Done, parity measured; the beat-grid analyzer uses it when the model file is installed (see "Beat This") |
 
 ## Runtime per model
 
@@ -92,13 +92,29 @@ moved onto the nearest beat). Without the model file `available()` is false and 
 falls back to the DSP tracker.
 
 **Model file.** `beat_this_small0.onnx` in the models directory (`~/summit/models`, or `$SUMMIT_MODELS`), next to
-the others; `*.onnx` is gitignored, so it is not in the repository and has to be shipped / fetched with the other
-models. Produce it once (needs the `beat_this` package and torch; downloads the `small0` checkpoint):
+the others. It reaches a machine the same way CLAP and EffNet do: `*.onnx` is gitignored and nothing puts models
+in `Summit.app` (`mac/scripts/bundle.sh` copies none), so it is made once on the Mac that runs the app, by the
+models' export script (needs the `beat_this` package and torch — `perform/beatlab/algo/.venv` has them and is used
+when the calling Python has not; the `small0` checkpoint is downloaded from CPJKU on the first run):
 
 ```
-cd perform/beatlab/algo && .venv/bin/python export_onnx.py small0 cache/beat_this_small0.onnx
-cp cache/beat_this_small0.onnx ~/summit/models/beat_this_small0.onnx
+cd ~/summit && uv run --no-sync --with onnx python perform/ml/tools/export_models.py beat_this
 ```
+
+(`export_models.py` without names makes every model; an existing `beat_this_small0.onnx` is kept. The step runs
+`perform/beatlab/algo/export_onnx.py small0 <models>/beat_this_small0.onnx`; the result is byte-identical from run
+to run, SHA-256 `afb24968…562cf5a`.) There is no download at run time: an ONNX export of Beat This is not published
+anywhere, so a fetch-if-missing like the stems weights' would need the file hosted first.
+
+**Never a silent fallback.** `sc_open` registers the Summit Beat Tracker when the file is there and the DSP
+tracker when it is not, and the app says which:
+- `sc_call "beatgrid.tracker"` → `{tracker: "sbt" | "dsp", model_path, model_present, restart_needed}` (`tracker` =
+  what this open registered; `restart_needed` = the file arrived or went since). Settings › Library database ›
+  **Beat grids** shows "Summit Beat Tracker (neural + sample-accurate)" or "Basic tracker — neural model not
+  installed" with the expected path and what to do.
+- `sc_call "beatgrid.why" {id | uid}` → `{why, analyzer_version, updated_at}`: the track's `beatgrid_why` blob. The
+  grid editor shows it under the grid tools: tracker (or "Basic tracker — … gave no usable grid: reason"), class
+  (machine-tight / live / unsure), unsure beats, and the static grid's confidence.
 
 Input `spect` float32 [1, 1500, 128], outputs `beat` and `downbeat` logits [1, 1500]. The exported length is
 fixed, so a piece shorter than 30 s is padded with silence to 1500 frames (the reference runs the shorter chunk;
@@ -162,11 +178,13 @@ Python on a synthetic kick pattern; skipped without the model file).
 | `clap/clap_audio.onnx` | 281 MB | LAION CLAP weights: Apache-2.0 (laion/larger_clap_music_and_speech) |
 | `clap/clap_text.onnx` | 501 MB | same |
 | `clap/tokenizer.json` | 3.6 MB | RoBERTa tokenizer (MIT) |
-| `beat_this_small0.onnx` | 12 MB | Beat This! (CPJKU), code and weights MIT. Made by `perform/beatlab/algo/export_onnx.py`, see "Beat This" |
+| `beat_this_small0.onnx` | 12 MB | Beat This! (CPJKU), code and weights MIT. Made by `export_models.py beat_this` (which runs `perform/beatlab/algo/export_onnx.py`), see "Beat This" |
 | `discogs-effnet-bsdynamic-1.onnx` (+ `.json`) | 18 MB | Essentia models: CC BY-NC-SA 4.0 per essentia.upf.edu (not stated in the .json; non-commercial, fine for personal use) |
 
 Export once: `cd ~/summit && uv run --no-sync --with onnx python perform/ml/tools/export_models.py` (uses the
-Hugging Face cache; `HF_HUB_OFFLINE=1` works once it's cached).
+Hugging Face cache; `HF_HUB_OFFLINE=1` works once it's cached). Names pick models: `export_models.py beat_this`
+makes only that one (`clap`, `effnet`, `beat_this`); `$SUMMIT_MODELS` moves the output directory, as in the app.
+The models are not part of `Summit.app`: a new Mac needs this step (or a copy of `~/summit/models`).
 
 ONNX Runtime itself comes from `ort` 2.0.0-rc.15's prebuilt static library (MIT), linked into
 `libperform_ffi.a` (the archive grows to ~270 MB; the app binary much less after dead stripping).

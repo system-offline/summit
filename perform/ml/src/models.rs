@@ -4,7 +4,7 @@
 //! time):
 //! - `clap/clap_audio.onnx`, `clap/clap_text.onnx`, `clap/tokenizer.json` (laion/larger_clap_music_and_speech)
 //! - `discogs-effnet-bsdynamic-1.onnx` (essentia.upf.edu)
-//! - `beat_this_small0.onnx` (Beat This!, CPJKU; exported by `perform/beatlab/algo/export_onnx.py`), see `beat_this`
+//! - `beat_this_small0.onnx` (Beat This!, CPJKU; `export_models.py beat_this`), see `beat_this`
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -65,7 +65,7 @@ fn session(path: &Path, ep: Ep, threads: usize) -> Result<Session, String> {
 fn session_with(path: &Path, ep: Ep, threads: usize, units: ort::ep::coreml::ComputeUnits) -> Result<Session, String> {
     if !path.exists() {
         return Err(format!(
-            "model missing: {} (export it once: perform/ml/tools/export_models.py, or perform/beatlab/algo/export_onnx.py for Beat This; see perform/ml/ML.md)",
+            "model missing: {} (export it once: perform/ml/tools/export_models.py; see perform/ml/ML.md)",
             path.display()
         ));
     }
