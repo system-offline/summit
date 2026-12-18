@@ -428,6 +428,12 @@ final class PerformWaveView: NSView, PerformFrameSink {
         guard dy != 0 else { return }
         PerformWaveZoom.zoom(by: pow(1.15, -Double(dy)))
     }
+
+    /// [fourdeck] Trackpad pinch on the zoom lanes: pinch out = zoom in (same 2–64 s clamp).
+    override func magnify(with e: NSEvent) {
+        guard kind == .zoom else { super.magnify(with: e); return }
+        PerformWaveZoom.zoom(by: 1 / max(1 + Double(e.magnification), 0.2))
+    }
 }
 
 /// SwiftUI wrapper.

@@ -37,6 +37,8 @@ let package = Package(
         .testTarget(name: "MapTests", dependencies: ["Summit"], path: "Tests/MapTests", swiftSettings: v5),
         // Grid editor agent: the grid & cue editor's model on a temp core database.
         .testTarget(name: "GridEditorTests", dependencies: ["Summit", "PerformEngine"], path: "Tests/GridEditorTests", swiftSettings: v5),
+        // [fourdeck] Perform model guards (per-deck arrays sized for 4 decks).
+        .testTarget(name: "PerformTests", dependencies: ["Summit", "PerformEngine"], path: "Tests/PerformTests", swiftSettings: v5),
         .testTarget(name: "SummitCoreKitTests", dependencies: ["SummitCoreKit"], path: "Tests/SummitCoreKitTests",
                     swiftSettings: v5),
         .testTarget(name: "SummitKitTests", dependencies: ["SummitKit"], path: "Tests/SummitKitTests",
