@@ -140,8 +140,8 @@ enum TG {
     static var loudFailed: String { L("tagging.loudFailed", en: "Measuring stopped with an error (see the log below).", ja: "エラーで測定が止まりました (下のログを参照)。") }
     static func loudStopped(_ n: Int) -> String { L("tagging.loudStopped", en: "Stopped. {n} still to measure; Measure picks up where it stopped.", ja: "停止しました。残り {n} 曲。測定は続きから再開します。", ["n": n]) }
     static var loudEmpty: String {
-        L("tagging.loudEmpty", en: "Nothing measured yet. Measure reads every file once with ffmpeg (about a second per track) and never changes it.",
-          ja: "まだ測定していません。測定は ffmpeg で各ファイルを一度読み (1 曲約 1 秒)、ファイルは変更しません。")
+        L("tagging.loudEmpty", en: "Nothing measured yet. Background analysis measures every track (Settings › Library database); files are only read.",
+          ja: "まだ測定していません。バックグラウンド解析が全曲を測定します (設定 › ライブラリ データベース)。ファイルは読むだけです。")
     }
     static var allMeasured: String { L("tagging.allMeasured", en: "Every track is measured", ja: "全曲測定済み") }
     static var measuring: String { L("tagging.measuring", en: "Measuring", ja: "測定中") }
