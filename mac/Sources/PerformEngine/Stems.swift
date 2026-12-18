@@ -51,7 +51,7 @@ public struct StemsTrackStatus: Decodable, Equatable, Sendable {
 public struct StemsStatus: Decodable, Equatable, Sendable {
     public struct Worker: Decodable, Equatable, Sendable {
         public var state: String
-        /// "native" (in process, MLX) | "python" (dev fallback, SUMMIT_STEMS_BACKEND=python)
+        /// Always "native" (in process, MLX).
         public var runtime: String?
         public var model: String
         public var device: String
