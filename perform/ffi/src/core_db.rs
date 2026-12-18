@@ -27,6 +27,18 @@ pub extern "C" fn sc_abi_version() -> u32 {
 }
 
 /// Open (creating and migrating if needed) the database at `db_path`. NULL on failure (`pe_last_error`).
+/// [beatlab] The neural coarse beat tracker (Beat This, ONNX in summit_ml) behind summit_analysis's trait.
+#[cfg(feature = "ml")]
+struct BeatThisCoarse;
+
+#[cfg(feature = "ml")]
+impl summit_analysis::sbt::CoarseTracker for BeatThisCoarse {
+    fn track(&self, mono: &[f32], sample_rate: u32) -> Result<summit_analysis::sbt::Coarse, String> {
+        let o = summit_ml::beat_this::track(mono, sample_rate)?;
+        Ok(summit_analysis::sbt::Coarse { beats: o.beats, downbeats: o.downbeats })
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn sc_open(db_path: *const c_char) -> *mut SCCore {
     let path = match cstr(db_path, "db_path") {
@@ -40,6 +52,17 @@ pub unsafe extern "C" fn sc_open(db_path: *const c_char) -> *mut SCCore {
         Ok(core) => {
             // Summit's analyzers (beatgrid + structure, key, loudness, waveform) on the job queue; workers start
             // with the `analysis.start` method.
+            // [beatlab] Beat grids by the Summit Beat Tracker when the neural coarse tracker's model is
+            // installed (summit_ml::beat_this); otherwise, and per track when it fails, the DSP tracker.
+            #[cfg(feature = "ml")]
+            {
+                if summit_ml::beat_this::available() {
+                    summit_analysis::core_adapter::register_all_with_coarse(&core.analysis, Default::default(), std::sync::Arc::new(BeatThisCoarse));
+                } else {
+                    summit_analysis::core_adapter::register_all(&core.analysis, Default::default());
+                }
+            }
+            #[cfg(not(feature = "ml"))]
             summit_analysis::core_adapter::register_all(&core.analysis, Default::default());
             // --- Native ML agent: the embedding analyzer ("embed": CLAP + EffNet, then map placement).
             #[cfg(feature = "ml")]
