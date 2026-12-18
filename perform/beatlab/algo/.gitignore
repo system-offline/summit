@@ -4,3 +4,4 @@ cache/
 out/
 *.onnx
 *.ckpt
+pred/

@@ -355,6 +355,7 @@ struct PerformShiftBar: View {
     @Bindable var state: PerformBrowserState
     @Bindable var store = PerformShiftStore.shared
     @Environment(AppModel.self) private var app
+    @State private var width: CGFloat = 1000
 
     var body: some View {
         let offers = store.offers(model)
@@ -376,9 +377,10 @@ struct PerformShiftBar: View {
                         Text(PerfShiftS.offer(o.deck, o.hit)).foregroundStyle(Tokens.text).lineLimit(1).truncationMode(.tail)
                             .help(store.ref.map { PerfShiftS.tooltip(o.hit, $0) } ?? "")
                         Spacer(minLength: 0)
-                        FlatButton(PerfShiftS.match, icon: "metronome", compact: true) {
+                        FlatButton(width < 640 ? "" : PerfShiftS.match, icon: "metronome", compact: true) {
                             store.apply(o.deck, model, toasts: app.toasts)
                         }
+                        .help(PerfShiftS.match)
                         IconButton("xmark", size: 9, help: PerfShiftS.dismiss) {
                             if let id = model.trackIDs[o.deck] { store.dismissedOffers.insert("\(o.deck):\(id)") }
                         }
@@ -396,6 +398,7 @@ struct PerformShiftBar: View {
                 .padding(.horizontal, Tokens.s3)
                 .frame(height: 30)
         }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: { width = $0 })
     }
 }
 

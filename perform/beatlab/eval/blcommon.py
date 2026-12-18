@@ -54,7 +54,15 @@ class Truth:
         o = np.argsort(self.pulse)
         for k in ("pulse", "onset", "onset_all", "conf", "sigma", "bar_pos"):
             setattr(self, k, getattr(self, k)[o])
+        # What a grid is scored against. Synthetic: exact everywhere, so the hit's onset, or the pulse where no
+        # drum plays (breakdowns count). Real: only the onsets Lab A trusts; its pulse through drumless or
+        # doubtful passages is an interpolation, not a measurement (NaN there). Too few trusted onsets: the pulse.
+        self.ref_is = "onset+pulse"
         self.ref = np.where(np.isnan(self.onset), self.pulse, self.onset)
+        if self.kind != "synthetic" and (~np.isnan(self.onset)).sum() >= 16:
+            self.ref, self.ref_is = self.onset.copy(), "trusted onsets"
+        self.refv = self.ref[~np.isnan(self.ref)]
+        self.full = np.where(np.isnan(self.onset), self.pulse, self.onset)  # a complete beat list (oracles)
         self.bpm = 60.0 / np.median(np.diff(self.pulse)) if len(self.pulse) > 1 else 0.0
         self.group = ("synth-C" if self.id.startswith("syn_") else "synth-A") if self.kind == "synthetic" else "real"
 
