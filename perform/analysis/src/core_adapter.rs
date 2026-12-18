@@ -183,7 +183,7 @@ pub fn structure_outputs(p: PcmView<'_>, grid: &BeatGrid, existing: &[ExistingCu
     let dur = p.duration();
     let a = sections::analyse_channels(p.samples, p.channels.max(1) as usize, p.sample_rate, grid.bpm, grid.first_downbeat);
     let bars = cues::Bars::new(grid, dur, &a);
-    let mut segs = vec![];
+    let mut segs: Vec<SegmentOut> = vec![];
     let ph = bars.phrases();
     for (i, &b) in ph.iter().enumerate() {
         let end = ph.get(i + 1).map(|&e| bars.time(e)).unwrap_or(dur);
@@ -201,6 +201,18 @@ pub fn structure_outputs(p: PcmView<'_>, grid: &BeatGrid, existing: &[ExistingCu
         });
     }
     let planned = cues::plan(grid, dur, &a, opts);
+    // why Drop 1 sits where it is (the editor shows it on the cue and the section): appended to the
+    // label of the section it falls in
+    for c in planned.iter().filter(|c| !c.why.is_empty()) {
+        let t = c.start * 1000.0;
+        if let Some(sg) = segs.iter_mut().filter(|s| s.level == "section").find(|s| s.start_ms - 1.0 <= t && t < s.end_ms) {
+            let l = sg.label.get_or_insert_with(String::new);
+            if !l.is_empty() {
+                l.push_str(" · ");
+            }
+            l.push_str(&c.why);
+        }
+    }
     (segs, cues::merge(planned, existing))
 }
 

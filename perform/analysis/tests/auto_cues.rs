@@ -60,8 +60,14 @@ fn first_analysis_places_auto_cues_and_sections() {
     let k = ((load.start_ms / 1000.0 - offset) / beat).round();
     assert!((load.start_ms / 1000.0 - offset - k * beat).abs() < 0.03, "load {}", load.start_ms);
     let drop = cs.iter().find(|c| c.kind == "hot" && c.name.as_deref() == Some("Drop 1")).expect("drop 1");
-    assert!(((drop.start_ms / 1000.0 - offset) / bar - 40.0).abs() <= 1.1, "drop at bar {}", (drop.start_ms / 1000.0 - offset) / bar);
+    // Drop 1 where the kick and bass enter (bar 16, see cues.rs's synthetic test); the drop after the build is Drop 2
+    assert!(((drop.start_ms / 1000.0 - offset) / bar - 16.0).abs() <= 1.1, "drop at bar {}", (drop.start_ms / 1000.0 - offset) / bar);
+    let d2 = cs.iter().find(|c| c.kind == "hot" && c.name.as_deref() == Some("Drop 2")).expect("drop 2");
+    assert!(((d2.start_ms / 1000.0 - offset) / bar - 40.0).abs() <= 1.1, "drop 2 at bar {}", (d2.start_ms / 1000.0 - offset) / bar);
     let segs = core.db.read(|c| library::segments(c, t)).unwrap();
+    // the "why" of Drop 1 for the editor: on the label of the section it falls in
+    let why = segs.iter().find(|s| s.level == "section" && s.label.as_deref().is_some_and(|l| l.contains("Drop 1 at bar "))).expect("drop 1 why");
+    assert!(why.start_ms <= drop.start_ms + 1.0 && drop.start_ms < why.end_ms, "{why:?}");
     assert!(segs.iter().any(|s| s.level == "section" && s.kind.as_deref() == Some("drop")));
     assert!(segs.iter().any(|s| s.level == "phrase"));
 }

@@ -284,7 +284,7 @@ read-only and only decoded (symphonia, same build as the engine).
   kicks, onsets, risers, impacts.
 - **Auto cues** (`cues.rs`, analyzer kind `structure`, runs after `beatgrid` on first analysis or `cues.auto`):
   load cue at the first downbeat where the music starts; hot cues A Mix in, B Lead-in (the section before the build),
-  C Build (8 bars before drop 1), D Drop 1 (first drop ≥ 16 bars in), E Mix out (outro start), F Break, G Drop 2 —
+  C Build (8 bars before drop 1), D Drop 1 (the best-scoring bar, `drops.rs`, below), E Mix out (outro start), F Break, G Drop 2 —
   the slot layout the user's own rekordbox hot cues follow; memory cues at section starts; 8/16-bar intro and outro
   memory loops. Snapped to the grid's downbeats and to the 8-bar phrase grid (from Mix in) within one bar; placed on
   the user's grid when they made one. Stored as `cues.source = 'analyzed'` (= auto) with names and colours; the
@@ -292,7 +292,20 @@ read-only and only decoded (symphonia, same build as the engine).
   free one; an auto cue where the user already has one is skipped). Accept (`cues.accept` → `user`), clear
   (`cues.clear_auto`), regenerate (`cues.auto`). The deck's cue save (`app.cues.put`) keeps an unchanged cue's
   source. Evaluation: `examples/cue_eval.rs` against rekordbox.xml hot cues (600 tracks, 2548 cues, rekordbox's
-  grid): 54 % hit within ±½ beat, 76 % within 2 bars; same slot ±½ bar A 73 %, B 27 %, C 25 %, D 43 %, E 13 %.
+  grid moved onto Summit's gapless timeline with `summit_codec::foreign`, −51 ms on these files): 54 % hit within
+  ±½ beat, 76 % within 2 bars; same slot ±½ bar / ±2 bars: A 70 / 88 %, B 25 / 35 %, C 33 / 41 %, D 60 / 64 %,
+  E 12 / 16 %, G 15 / 19 % (cues v3; v2 on the same timeline: D 36 / 55 %, A 59 / 88 %).
+- **Drop 1** (`drops.rs`, cues v3): every downbeat from 4 bars after Mix in to 85 % of the track is scored by a
+  linear model over beat-curve features — the next 8 bars' loudness (vs the track's loudest) and bass, the bass and
+  energy jump over 4 bars and over the bar itself, the bass returning after a dip (filter-out), bass-less bars just
+  before (still in the break: −), a loudness recovery from a full stop (−), right after a build / break, an 8-bar
+  phrase start, position (−frac², the first 16 bars −). Fitted as a conditional logit on the user's own hot cues D
+  (450 tracks; 2-fold CV 63 % within 2 bars, 59 % within ½ bar, vs 55 / 42 % for "first drop section ≥ 16 bars").
+  What the data says the user prefers: the *first* full drop, not the biggest one later. Riser and snare-roll
+  endings, kick re-entry, 16/32-bar phrase starts and the section labels themselves carried no weight once the
+  curves were in; per-genre weights didn't beat the shared ones on held-out tracks. The why (top reasons and the
+  runner-up bar) is on the Drop 1 cue in the Grid & Cue editor and on the section label. A rekordbox grid moved
+  onto the gapless timeline can start a few ms before 0: that downbeat is kept (at 0) as bar 1.
 - Options: BPM range (default 70–180, octave errors fold into it), grid mode `auto` (constant unless the tempo
   clearly and smoothly drifts) / `constant` / `dynamic`, which kinds to run, `debug` (the "why" data: tempo
   candidates, on/off-beat and downbeat evidence, key scores, pitch profile).
