@@ -768,9 +768,10 @@ fn hex(c: Color) -> String {
 fn contrast(cx: &mut Ctx, show: &mut Show) {
     let cp = cx.p.blocks2.contrast.clone();
     let mut cands: Vec<usize> = (0..cx.a.sections.len())
-        .filter(|&i| !cx.taken[i] && matches!(cx.a.sections[i].kind, SectionKind::Verse | SectionKind::Other | SectionKind::Bridge) && cx.a.sections[i].bars >= 8 && cx.a.sections[i].energy < 0.8)
+        .filter(|&i| !cx.taken[i] && matches!(cx.a.sections[i].kind, SectionKind::Verse | SectionKind::Other | SectionKind::Bridge) && cx.a.sections[i].bars >= 8)
         .collect();
-    cands.sort_by_key(|&i| std::cmp::Reverse(cx.a.sections[i].bars));
+    // calmer verses first (the effect needs eyes that aren't busy with a peak), then longer ones
+    cands.sort_by_key(|&i| (cx.a.sections[i].energy >= 0.8, std::cmp::Reverse(cx.a.sections[i].bars)));
     cands.truncate(cp.max_sections as usize);
     cands.sort_unstable();
     // surround hues and what they make the fixed bars look like
