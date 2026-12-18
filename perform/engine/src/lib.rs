@@ -8,6 +8,7 @@ pub mod core;
 pub mod deck;
 pub mod dsp;
 pub mod engine;
+pub mod grid; // [sync] static/dynamic beat grids
 pub mod health; // [rec] Recording & Reliability
 pub mod record; // [rec]
 pub mod interp;
@@ -28,6 +29,7 @@ pub use engine::{Engine, OutputConfig, OutputDevice, Waveform};
 pub use output::OutputTestEvent;
 pub use state::State;
 pub use track::Track;
+pub use grid::{Grid, GridMode, GridSet};
 pub use output::Route;
 pub use xdjaz_map::{AzState, CtlEvent, TrackInfo};
 #[cfg(all(feature = "xdjaz", not(target_os = "android")))]

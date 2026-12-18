@@ -46,7 +46,10 @@ fn latched_sync_follows_master_tempo_and_phase() {
     render(&mut core, secs(0.3));
     let s = snap(&mut h);
     assert!(s.decks[1].synced);
-    assert!((s.decks[1].bpm * s.decks[1].rate - 120.0).abs() < 1e-6);
+    // [sync] Tempo matches up to the phase loop's small, bounded correction (±1 % at most; here a
+    // few µs of residual error after the alignment jump).
+    assert!((s.decks[1].bpm * s.decks[1].rate - 120.0).abs() < 0.01, "{}", s.decks[1].bpm * s.decks[1].rate);
+    assert!(s.decks[1].sync_error_ms.abs() < 0.1, "sync error {} ms", s.decks[1].sync_error_ms);
     let phase = |p: f64, off: f64, bpm: f64| ((p - off) * bpm / 60.0).rem_euclid(1.0);
     let mut d = (phase(s.decks[0].position, s.decks[0].beat_offset, 120.0)
         - phase(s.decks[1].position, s.decks[1].beat_offset, 126.0))
@@ -55,16 +58,17 @@ fn latched_sync_follows_master_tempo_and_phase() {
     assert!(d < 0.01, "phase diff {d}");
     // Master tempo moves: the synced deck follows.
     h.command(Command::Pitch { deck: 0, value: 0.5 }).unwrap(); // +4 % → 124.8
-    render(&mut core, 256);
+    // [sync] The follower tracks the master's played speed (its 8 ms pitch glide included).
+    render(&mut core, secs(0.1));
     let s = snap(&mut h);
-    assert!((s.decks[1].bpm * s.decks[1].rate - 124.8).abs() < 1e-6, "{}", s.decks[1].bpm * s.decks[1].rate);
+    assert!((s.decks[1].bpm * s.decks[1].rate - 124.8).abs() < 0.05, "{}", s.decks[1].bpm * s.decks[1].rate);
     // Sync off: stays where it is, stops following.
     h.command(Command::SyncMode { deck: 1, on: false }).unwrap();
     h.command(Command::Pitch { deck: 0, value: 0.0 }).unwrap();
     render(&mut core, 256);
     let s = snap(&mut h);
     assert!(!s.decks[1].synced);
-    assert!((s.decks[1].bpm * s.decks[1].rate - 124.8).abs() < 1e-6);
+    assert!((s.decks[1].bpm * s.decks[1].rate - 124.8).abs() < 0.05);
 }
 
 #[test]
@@ -192,6 +196,20 @@ fn new_commands_round_trip_json() {
     assert!(Command::from_json(r#"{"type":"key_shift","deck":0,"semitones":13}"#).is_err());
 }
 
+/// [fourdeck × sync] A synced follower's played tempo is the master's tempo times the phase loop's
+/// correction (bounded to ±1 %, near zero once locked): assert the locked tempo to 0.05 BPM (0.04 %,
+/// far inside the bound and far from any fader move) and, while both play, the beat phase within 1 ms.
+#[track_caller]
+fn locked(s: &perform_engine::state::Snapshot, d: usize, bpm: f64) {
+    let x = &s.decks[d];
+    assert!(x.synced, "deck {d} synced");
+    let eff = x.bpm * x.rate;
+    assert!((eff - bpm).abs() < 0.05, "deck {d} at {eff} BPM, want {bpm}");
+    if x.playing && x.sync_error_ms.is_finite() {
+        assert!(x.sync_error_ms.abs() < 1.0, "deck {d} phase error {} ms", x.sync_error_ms);
+    }
+}
+
 /// The user's report: two synced decks playing, MASTER on the other deck, then its fader must drive
 /// the old master (CDJ hand-over). Also: SYNC pressed on the master itself latches (lit), so it
 /// follows once it loses master.
@@ -212,13 +230,13 @@ fn master_hand_over_between_two_synced_decks() {
     let s = snap(&mut h);
     assert!(s.decks[0].synced && s.decks[1].synced, "SYNC on the master latches too");
     assert!((s.decks[0].rate - 1.0).abs() < 1e-9, "the master keeps its tempo");
-    assert!((s.decks[1].bpm * s.decks[1].rate - 120.0).abs() < 1e-6);
+    locked(&s, 1, 120.0);
     // The master's own fader drives the follower and keeps its sync latched.
     h.command(Command::Pitch { deck: 0, value: 0.25 }).unwrap(); // +2 % → 122.4
-    render(&mut core, 256);
+    render(&mut core, secs(0.1));
     let s = snap(&mut h);
     assert!(s.decks[0].synced);
-    assert!((s.decks[1].bpm * s.decks[1].rate - 122.4).abs() < 1e-6);
+    locked(&s, 1, 122.4);
     // Hand over: MASTER on deck 1.
     h.command(Command::Master { deck: 1 }).unwrap();
     render(&mut core, secs(0.1));
@@ -232,7 +250,7 @@ fn master_hand_over_between_two_synced_decks() {
     assert_eq!(s.master, 1, "master stays on deck 1 while both play");
     assert!(s.decks[0].synced && s.decks[1].synced);
     assert!((s.decks[1].bpm * s.decks[1].rate - 126.0).abs() < 1e-6);
-    assert!((s.decks[0].bpm * s.decks[0].rate - 126.0).abs() < 1e-6, "old master follows: {}", s.decks[0].bpm * s.decks[0].rate);
+    locked(&s, 0, 126.0);
     // Phase stays aligned after the hand-over.
     let phase = |p: f64, off: f64, bpm: f64| ((p - off) * bpm / 60.0).rem_euclid(1.0);
     let mut d = (phase(s.decks[0].position, s.decks[0].beat_offset, 120.0)
@@ -243,10 +261,10 @@ fn master_hand_over_between_two_synced_decks() {
     // And back again.
     h.command(Command::Master { deck: 0 }).unwrap();
     h.command(Command::Pitch { deck: 0, value: 0.0 }).unwrap(); // 120
-    render(&mut core, secs(0.1));
+    render(&mut core, secs(1.5)); // the phase loop settles after a hand-over (τ 0.35 s)
     let s = snap(&mut h);
     assert_eq!(s.master, 0);
-    assert!((s.decks[1].bpm * s.decks[1].rate - 120.0).abs() < 1e-6);
+    locked(&s, 1, 120.0);
 }
 
 /// 4-deck mode: master, sync, beat jump and quantized hot cues on decks C and D (2, 3).
@@ -260,14 +278,14 @@ fn decks_c_and_d_sync_master_and_beat_jump() {
     h.command(Command::Play { deck: 3 }).unwrap();
     h.command(Command::Master { deck: 3 }).unwrap();
     h.command(Command::Sync { deck: 2 }).unwrap();
-    render(&mut core, 256);
+    render(&mut core, secs(0.3));
     let s = snap(&mut h);
     assert_eq!(s.master, 3);
-    assert!((s.decks[2].bpm * s.decks[2].rate - 124.0).abs() < 1e-6);
+    locked(&s, 2, 124.0);
     h.command(Command::Pitch { deck: 3, value: -0.25 }).unwrap(); // 124 × 0.98
-    render(&mut core, 256);
+    render(&mut core, secs(0.1));
     let s = snap(&mut h);
-    assert!((s.decks[2].bpm * s.decks[2].rate - 124.0 * 0.98).abs() < 1e-6);
+    locked(&s, 2, 124.0 * 0.98);
     for d in [2u8, 3] {
         h.command(Command::Pause { deck: d }).unwrap();
         h.command(Command::Seek { deck: d, seconds: 10.0 }).unwrap();
@@ -304,24 +322,24 @@ fn synced_follower_fader_is_ignored_until_it_leads() {
     h.command(Command::Play { deck: 1 }).unwrap();
     h.command(Command::Master { deck: 0 }).unwrap();
     h.command(Command::SyncMode { deck: 1, on: true }).unwrap();
-    render(&mut core, 256);
+    render(&mut core, secs(0.3));
     h.command(Command::Pitch { deck: 1, value: -0.8 }).unwrap();
     render(&mut core, secs(0.1));
     let s = snap(&mut h);
     assert!(s.decks[1].synced, "still synced");
-    assert!((s.decks[1].bpm * s.decks[1].rate - 120.0).abs() < 1e-6, "ignored: {}", s.decks[1].bpm * s.decks[1].rate);
+    locked(&s, 1, 120.0);
     // MASTER here: now this fader leads and deck 0 (not synced) keeps its own tempo.
     h.command(Command::Master { deck: 1 }).unwrap();
     h.command(Command::SyncMode { deck: 0, on: true }).unwrap();
     h.command(Command::Pitch { deck: 1, value: 0.5 }).unwrap(); // 126 × 1.04 = 131.04
-    render(&mut core, secs(0.1));
+    render(&mut core, secs(1.5)); // the phase loop settles after a hand-over (τ 0.35 s)
     let s = snap(&mut h);
     assert!((s.decks[1].bpm * s.decks[1].rate - 131.04).abs() < 1e-6);
-    assert!((s.decks[0].bpm * s.decks[0].rate - 131.04).abs() < 1e-6);
+    locked(&s, 0, 131.04);
     // Deck 0's fader is now the ignored one; SYNC off hands it back.
     h.command(Command::Pitch { deck: 0, value: 0.0 }).unwrap();
-    render(&mut core, 256);
-    assert!((snap(&mut h).decks[0].bpm * snap(&mut h).decks[0].rate - 131.04).abs() < 1e-6);
+    render(&mut core, secs(0.1));
+    locked(&snap(&mut h), 0, 131.04);
     h.command(Command::SyncMode { deck: 0, on: false }).unwrap();
     h.command(Command::Pitch { deck: 0, value: 0.0 }).unwrap();
     render(&mut core, 256);

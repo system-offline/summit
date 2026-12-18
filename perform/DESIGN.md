@@ -144,7 +144,8 @@ rendered while empty). Knobs are 0..1 with 0.5 = centre/flat unless noted.
 | `vinyl_speed` | deck, `on`, `method`: `touch` \| `touch_release` \| `release`, `time` 1..5 (XDJ-AZ Vinyl Speed Adjust; default off) |
 | `vinyl_times` | deck, `touch`, `release`, `brake`, `start`: seconds 0..10 for 1× ↔ stop (tuning against captures) |
 | `reverse` | deck, `on` (reverse playback; cleared on load) |
-| `sync_mode` | deck, `on` (latched beat sync: tempo + phase to the master now, then follows the master's tempo; moving this deck's pitch turns it off) |
+| `sync_mode` | deck, `on` (latched beat sync: tempo + phase to the master now, then a continuous phase lock; moving this deck's pitch turns it off) |
+| `sync_grid` | deck, `mode` `static` \| `dynamic` (the grid this deck plays, loops, jumps, quantizes and syncs to) |
 | `master` | deck (make it the tempo master; otherwise auto: the playing deck, handed over when the master stops) |
 | `key_sync` | deck, `on` (keylock on + key shift so the deck's Camelot number matches the master's, within ±6 semitones) |
 | `key` | deck, `key` −1..23 (track key: tonic semitone C = 0 + 12 if minor; −1 unknown). `Engine::set_track_info` sends it |
@@ -226,8 +227,7 @@ Waveform bytes: header `u32 LE bins_per_second`, then per bin 3 × u8 (low, mid,
   play pressed during preview latches play). Hot cue `trigger` jumps and plays (rekordbox); `trigger` on an empty slot
   sets it. Loops start on the nearest grid beat; without a BPM they assume 120. Play and pause have a 4 ms
   raised-cosine fade; jumps while playing (hot cues, beat jumps, sync phase moves) and loop seams
-  crossfade over 3 ms on the varispeed path (dip-fade under keylock). Sync matches tempo (picking ×½/×2 when closer) and, when the other deck is playing and both have
-  grids, beat phase.
+  crossfade over 3 ms on the varispeed path (dip-fade under keylock). Sync: see "Beat sync and grids" below.
 - Mixer: EQ is a 3-band isolator (LR4 crossovers at 220 Hz and 2.8 kHz, bands in phase, kill = −24 dB/oct and
   deeper), bypassed bit-exact while all three knobs are flat. Filter: 2-pole low-pass below 0.48, high-pass above 0.52.
   Crossfader: both full in the middle, cosine fade over the far half. Faders/volumes: gain = value². Defaults: master
@@ -284,7 +284,7 @@ read-only and only decoded (symphonia, same build as the engine).
   kicks, onsets, risers, impacts.
 - **Auto cues** (`cues.rs`, analyzer kind `structure`, runs after `beatgrid` on first analysis or `cues.auto`):
   load cue at the first downbeat where the music starts; hot cues A Mix in, B Lead-in (the section before the build),
-  C Build (8 bars before drop 1), D Drop 1 (first drop ≥ 16 bars in), E Mix out (outro start), F Break, G Drop 2 —
+  C Build (8 bars before drop 1), D Drop 1 (the best-scoring bar, `drops.rs`, below), E Mix out (outro start), F Break, G Drop 2 —
   the slot layout the user's own rekordbox hot cues follow; memory cues at section starts; 8/16-bar intro and outro
   memory loops. Snapped to the grid's downbeats and to the 8-bar phrase grid (from Mix in) within one bar; placed on
   the user's grid when they made one. Stored as `cues.source = 'analyzed'` (= auto) with names and colours; the
@@ -292,7 +292,20 @@ read-only and only decoded (symphonia, same build as the engine).
   free one; an auto cue where the user already has one is skipped). Accept (`cues.accept` → `user`), clear
   (`cues.clear_auto`), regenerate (`cues.auto`). The deck's cue save (`app.cues.put`) keeps an unchanged cue's
   source. Evaluation: `examples/cue_eval.rs` against rekordbox.xml hot cues (600 tracks, 2548 cues, rekordbox's
-  grid): 54 % hit within ±½ beat, 76 % within 2 bars; same slot ±½ bar A 73 %, B 27 %, C 25 %, D 43 %, E 13 %.
+  grid moved onto Summit's gapless timeline with `summit_codec::foreign`, −51 ms on these files): 54 % hit within
+  ±½ beat, 76 % within 2 bars; same slot ±½ bar / ±2 bars: A 70 / 88 %, B 25 / 35 %, C 33 / 41 %, D 60 / 64 %,
+  E 12 / 16 %, G 15 / 19 % (cues v3; v2 on the same timeline: D 36 / 55 %, A 59 / 88 %).
+- **Drop 1** (`drops.rs`, cues v3): every downbeat from 4 bars after Mix in to 85 % of the track is scored by a
+  linear model over beat-curve features — the next 8 bars' loudness (vs the track's loudest) and bass, the bass and
+  energy jump over 4 bars and over the bar itself, the bass returning after a dip (filter-out), bass-less bars just
+  before (still in the break: −), a loudness recovery from a full stop (−), right after a build / break, an 8-bar
+  phrase start, position (−frac², the first 16 bars −). Fitted as a conditional logit on the user's own hot cues D
+  (450 tracks; 2-fold CV 63 % within 2 bars, 59 % within ½ bar, vs 55 / 42 % for "first drop section ≥ 16 bars").
+  What the data says the user prefers: the *first* full drop, not the biggest one later. Riser and snare-roll
+  endings, kick re-entry, 16/32-bar phrase starts and the section labels themselves carried no weight once the
+  curves were in; per-genre weights didn't beat the shared ones on held-out tracks. The why (top reasons and the
+  runner-up bar) is on the Drop 1 cue in the Grid & Cue editor and on the section label. A rekordbox grid moved
+  onto the gapless timeline can start a few ms before 0: that downbeat is kept (at 0) as bar 1.
 - Options: BPM range (default 70–180, octave errors fold into it), grid mode `auto` (constant unless the tempo
   clearly and smoothly drifts) / `constant` / `dynamic`, which kinds to run, `debug` (the "why" data: tempo
   candidates, on/off-beat and downbeat evidence, key scores, pitch profile).
@@ -381,6 +394,56 @@ AudioToolbox for comparison: ALAC 105–248 ms/min (1.2–1.7× faster than symp
 **Timeline change.** Anything Summit computed on the old decode sits 47.9 ms late on AAC files (2112 frames) and 12-24 ms
 late on MP3s that have no LAME header or carry an iTunSMPB comment. To fix it:
 
+
+## Beat sync and grids (sync engine, 2026-12-18)
+
+**Two grids per track.** *Static*: one tempo from a downbeat. *Dynamic*: rekordbox-style tempo markers or one
+marker per beat (flag bit 2 = low confidence from that marker on). The app sends both with
+`set_grids(deck, gen, json)` (FFI `pe_set_grids`; `GridsSpec` in `engine/src/grid.rs`), built by the core's
+`app.perform_track` (`grids`, `sync_grid`). Until then a deck uses a constant grid estimated at load from the BPM.
+Each deck has a mode (`sync_grid` command; per track remembered in `tracks.sync_grid`, else setting
+`perform.sync_grid`, else static). Beat phase, quantize, beat loops (start on the nearest beat, end N grid beats
+later), beat jumps, jog seek, hot-cue snapping and sync all use the selected grid. In the engine a grid is a sorted
+list of beat frames, linear between beats, edge tempos extrapolated (`Grid::beat_at` / `frame_at`: a binary search
+plus one interpolation, no allocation); markers expand exactly like `summit_analysis::BeatGrid::beats`. A static
+grid is the one-beat case.
+
+**Sync is a phase-lock loop** (`Core::drive_sync`, every audio block, for each synced deck and its leader):
+- Feed-forward: the follower speed that keeps the current beat relation exactly through the coming block — the
+  master's beat position at the block end (its speed including the pitch glide), mapped ×½/×1/×2 onto the
+  follower's grid. It is the instantaneous tempo ratio, exact across beat and marker boundaries inside the block.
+- Feedback: PI on the measured beat-phase error (seconds of output; follower beats wrapped at 1, or ½ in half-time),
+  τ = 0.35 s, integral time 4τ, output bounded to ±1 % of speed, anti-windup (integrate only unsaturated, integral
+  capped at half the authority). No dead zone. In low-confidence spans the gain drops to ¼.
+- Live grids (median per-beat second difference > 0.1 % of a beat: a drummer) with keylock off: the feed-forward is
+  low-passed over a bar and the correction runs over two bars at ±0.3 %, so pitch doesn't wobble beat to beat; the
+  flam is then bounded by the hits' own scatter. With keylock on the deck follows every beat.
+- Errors over 20 ms (master hot cue / unquantized jump, grid switch far off) and every (re)start jump into phase
+  (3 ms crossfade). Scratching, vinyl ramps and reverse on either deck pause the loop. Nudging a synced deck keeps
+  the resulting offset (Mixxx-style). Master changes keep the lock and restart the integrator. Synced decks play
+  their commanded rate without the 8 ms pitch glide (`Deck::sync_drive`).
+
+**Audible position.** Varispeed: `pos` is the sinc read point (linear phase, no delay) — exact. Keylock:
+`pos` = read head − (input latency + input consumed over the last output-latency frames, from a per-call history)
++ a measured transient bias of the stretcher, 9 ms × (tempo − 1) clamped at ±5 % (default preset; 0 on Android's
+cheaper preset, unmeasured). Before: in + out × tempo, off by 0.18 ms at +2 % and up to ±0.4 ms with the tempo moving.
+
+**Measured** (`engine/tests/sync_dynamic.rs`, 2 minutes per case, each deck's own output, kick-to-kick flam):
+
+| case | p50 | p99 | max |
+|---|---|---|---|
+| tempo steps 120–123 (whole-BPM map) vs 124 const, Dynamic, keylock off | 0.000 ms | 0.007 ms | 0.008 ms |
+| ramp 118→130, Dynamic, keylock off | 0.000 | 0.000 | 0.000 |
+| steps / ramp, Dynamic, keylock on (follower) | 0.011 / 0.021 | 0.100 / 0.066 | 0.117 / 0.097 |
+| master ramp + follower steps, keylock off / on | 0.000 / 0.047 | 0.008 / 0.159 | 0.009 / 0.177 |
+| loops + beat jumps on both decks, keylock off / on | 0.000 / 0.046 | 0.007 / 0.134 | 0.009 / 0.268 |
+| master switch 0→1→0 mid-sync, keylock off / on | 0.000 / 0.036 | 0.006 / 0.105 | 0.008 / 0.115 |
+| played (122 ± 1.5 BPM drift, 3 ms hit scatter), Dynamic, keylock off | 2.1 | 7.6 | 8.1 (≈ the scatter; 2.7 ¢ rms pitch) |
+| played, Dynamic, keylock on | 0.13 | 0.47 | 0.56 |
+| any of these on the Static grid | 26–29 | 48–50 (most kicks > 50 ms apart) | |
+
+The XDJ-AZ screens get the selected grid's real beats and bar positions (`grid_beats`) and the local tempo
+(bar-averaged); summit does not send Pro DJ Link beat packets (listen only), so there is nothing to keep in step there.
 - `ANALYSIS_VERSION` and `CUES_VERSION` are now 2, so the jobs queue re-runs analyzed grids, sections and cues.
 - The 20 `summit-autoscript` shows were re-analysed on the new decode, first on copies. Only one beat grid moved: a
   header-less MP3, by −12.0 ms. The other 19 match to 0.1 ms; their AAC show had already been made on the new decode.

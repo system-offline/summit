@@ -360,7 +360,24 @@ pub struct Beatgrid {
     pub markers: Vec<TempoMarker>,
     #[serde(default)]
     pub confidence: Option<f64>,
+    /// [sync] The static (one-tempo) grid stored next to a dynamic one (analysed rows; NULL
+    /// columns = none). Perform's "Sync to: Static" uses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub static_grid: Option<StaticGrid>,
 }
+
+/// [sync] A constant grid: `bpm` from the downbeat at `first_beat_ms`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct StaticGrid {
+    pub bpm: f64,
+    pub first_beat_ms: f64,
+    #[serde(default)]
+    pub confidence: Option<f64>,
+}
+
+/// [sync] Marker flag: low confidence from this marker to the next (no clear hits, rubato).
+pub const MARKER_UNSURE: u8 = 4;
+
 fn four() -> i64 {
     4
 }
@@ -379,7 +396,8 @@ fn check_source(s: &str) -> Result<()> {
 
 pub fn grids(c: &Connection, track: i64) -> Result<Vec<Beatgrid>> {
     let mut st = c.prepare_cached(
-        "SELECT id, source, imported_from, analyzer_version, is_active, bpm, first_beat_ms, beats_per_bar, markers, confidence \
+        "SELECT id, source, imported_from, analyzer_version, is_active, bpm, first_beat_ms, beats_per_bar, markers, confidence, \
+         static_bpm, static_first_beat_ms, static_confidence \
          FROM beatgrids WHERE track_id = ? ORDER BY is_active DESC, source",
     )?;
     let v = st
@@ -398,6 +416,9 @@ pub fn grids(c: &Connection, track: i64) -> Result<Vec<Beatgrid>> {
                     .map(|b| unpack_markers(&b))
                     .unwrap_or_default(),
                 confidence: r.get(9)?,
+                static_grid: r.get::<_, Option<f64>>(10)?.zip(r.get::<_, Option<f64>>(11)?).map(|(bpm, first_beat_ms)| {
+                    StaticGrid { bpm, first_beat_ms, confidence: r.get::<_, Option<f64>>(12).ok().flatten() }
+                }),
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -422,12 +443,15 @@ pub fn put_grid(c: &Connection, track: i64, source: &str, g: &Beatgrid) -> Resul
     let now = now_ms();
     let markers = (!g.markers.is_empty()).then(|| pack_markers(&g.markers));
     c.execute(
-        "INSERT INTO beatgrids (track_id, source, imported_from, analyzer_version, is_active, bpm, first_beat_ms, beats_per_bar, markers, confidence, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
+        "INSERT INTO beatgrids (track_id, source, imported_from, analyzer_version, is_active, bpm, first_beat_ms, beats_per_bar, markers, confidence, created_at, updated_at,
+           static_bpm, static_first_beat_ms, static_confidence)
+         VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13)
          ON CONFLICT (track_id, source) DO UPDATE SET imported_from = excluded.imported_from, analyzer_version = excluded.analyzer_version,
            bpm = excluded.bpm, first_beat_ms = excluded.first_beat_ms, beats_per_bar = excluded.beats_per_bar, markers = excluded.markers,
-           confidence = excluded.confidence, updated_at = excluded.updated_at",
-        params![track, source, g.imported_from, g.analyzer_version, g.bpm, g.first_beat_ms, g.beats_per_bar, markers, g.confidence, now],
+           confidence = excluded.confidence, updated_at = excluded.updated_at, static_bpm = excluded.static_bpm,
+           static_first_beat_ms = excluded.static_first_beat_ms, static_confidence = excluded.static_confidence",
+        params![track, source, g.imported_from, g.analyzer_version, g.bpm, g.first_beat_ms, g.beats_per_bar, markers, g.confidence, now,
+                g.static_grid.map(|s| s.bpm), g.static_grid.map(|s| s.first_beat_ms), g.static_grid.and_then(|s| s.confidence)],
     )?;
     let id: i64 = c.query_row(
         "SELECT id FROM beatgrids WHERE track_id = ? AND source = ?",
@@ -463,6 +487,23 @@ fn sync_bpm(c: &Connection, track: i64) -> Result<()> {
            bpm_source = (SELECT source FROM beatgrids WHERE track_id = ?1 AND is_active = 1), updated_at = ?2 WHERE id = ?1",
         params![track, now_ms()],
     )?;
+    Ok(())
+}
+
+/// [sync] Which grid Perform syncs this track to: Some("static"|"dynamic") remembered, None =
+/// the app default (setting `perform.sync_grid`).
+pub fn sync_grid(c: &Connection, track: i64) -> Result<Option<String>> {
+    Ok(c.query_row("SELECT sync_grid FROM tracks WHERE id = ?", [track], |r| r.get(0))?)
+}
+
+/// [sync] Remember (or with None forget) the track's Static/Dynamic choice.
+pub fn set_sync_grid(c: &Connection, track: i64, mode: Option<&str>) -> Result<()> {
+    if let Some(m) = mode {
+        if m != "static" && m != "dynamic" {
+            return Err(Error::Msg(format!("sync grid must be static or dynamic, got {m}")));
+        }
+    }
+    c.execute("UPDATE tracks SET sync_grid = ?, updated_at = ? WHERE id = ?", params![mode, now_ms(), track])?;
     Ok(())
 }
 
@@ -522,8 +563,10 @@ pub fn set_grid_locked(c: &Connection, track: i64, locked: bool) -> Result<()> {
             )?;
             let now = now_ms();
             c.execute(
-                "INSERT INTO beatgrids (track_id, source, imported_from, analyzer_version, is_active, bpm, first_beat_ms, beats_per_bar, markers, confidence, created_at, updated_at)
-                 SELECT track_id, 'user', imported_from, analyzer_version, 0, bpm, first_beat_ms, beats_per_bar, markers, confidence, ?, ? FROM beatgrids WHERE id = ?",
+                "INSERT INTO beatgrids (track_id, source, imported_from, analyzer_version, is_active, bpm, first_beat_ms, beats_per_bar, markers, confidence, created_at, updated_at,
+                   static_bpm, static_first_beat_ms, static_confidence)
+                 SELECT track_id, 'user', imported_from, analyzer_version, 0, bpm, first_beat_ms, beats_per_bar, markers, confidence, ?, ?,
+                   static_bpm, static_first_beat_ms, static_confidence FROM beatgrids WHERE id = ?",
                 params![now, now, g.id],
             )?;
             activate_grid(c, track, "user")?;

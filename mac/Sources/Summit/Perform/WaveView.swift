@@ -132,9 +132,16 @@ final class PerformWaveView: NSView, PerformFrameSink {
 
     private func input(_ m: PerformModel) -> WaveInput {
         let f = m.frame?.deck(deck)
-        return WaveInput(kind: kind, deck: deck, d: m.decks[deck], ph: m.playhead[deck], zoom: PerformWaveZoom.seconds,
+        var inp = WaveInput(kind: kind, deck: deck, d: m.decks[deck], ph: m.playhead[deck], zoom: PerformWaveZoom.seconds,
                          beatOffset: f?.beatOffset ?? 0, loop: f?.loop.map { ($0.start, $0.end) },
                          gen: m.waveGen[deck], wave: m.waveforms[deck], hover: hover, hoverX: hoverX, scale: scale)
+        // [sync] Dynamic grids: the real beats (and grey lines where the grid is unsure).
+        if kind == .zoom, m.decks[deck].gridDynamic, let e = m.engineForGrid {
+            let span = PerformWaveZoom.seconds
+            e.gridBeats(deck: deck, from: m.playhead[deck] - span, to: m.playhead[deck] + span, into: &beatBuf)
+            inp.beats = beatBuf
+        }
+        return inp
     }
 
     /// Everything that changes the picture; equal → skip the frame.
@@ -204,7 +211,21 @@ final class PerformWaveView: NSView, PerformFrameSink {
         let underCount = rects.count
 
         // Beat grid (zoomed only; hidden above 200 beats in view).
-        if kind == .zoom, d.loaded, let bpm = d.bpm {
+        if kind == .zoom, d.loaded, let beats = inp.beats {
+            // [sync] Dynamic grid: each beat where it is; low-confidence beats greyed.
+            if beats.count <= 400 {
+                for b in beats where b.time >= 0 && b.time <= dur && rects.count < PerformWaveView.maxRects - 60 {
+                    let bx = x(b.time)
+                    let a: Float = b.unsure ? 0.35 : 1
+                    if b.inBar == 1 {
+                        add(bx - 0.5 * s, 0, bx + 0.5 * s, H, SIMD4(1, 1, 1, 0.28 * a))
+                    } else {
+                        add(bx - 0.5 * s, 0, bx + 0.5 * s, H * 0.14, SIMD4(1, 1, 1, 0.22 * a))
+                        add(bx - 0.5 * s, H * 0.86, bx + 0.5 * s, H, SIMD4(1, 1, 1, 0.22 * a))
+                    }
+                }
+            }
+        } else if kind == .zoom, d.loaded, let bpm = d.bpm {
             let len = 60 / bpm
             let off = inp.beatOffset
             let tEnd = tStart + Double(W) * secPerPx
@@ -362,6 +383,8 @@ final class PerformWaveView: NSView, PerformFrameSink {
     private var dragging = false
     private var hover = false
     private var hoverX: CGFloat?
+    /// [sync] Reused buffer for the dynamic grid's beats.
+    private var beatBuf: [GridBeat] = []
     private var tracking: NSTrackingArea?
 
     override func updateTrackingAreas() {
@@ -464,6 +487,9 @@ struct WaveInput: @unchecked Sendable {
     var ph: Double
     var zoom: Double
     var beatOffset: Double
+    /// [sync] The selected grid's beats around the playhead (time, place in bar, unsure); nil =
+    /// draw the even grid from bpm + beatOffset.
+    var beats: [GridBeat]? = nil
     var loop: (start: Double, end: Double)?
     var gen: UInt64
     var wave: Waveform?

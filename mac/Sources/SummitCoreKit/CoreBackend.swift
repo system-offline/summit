@@ -136,6 +136,9 @@ public final class CoreBackend: LocalRoutes, @unchecked Sendable {
             return try ok("app.track_info", ["id": uid])
         case ("GET", 3, "perform", "track"):
             return try ok("app.perform_track", ["id": s2])
+        case ("PUT", 3, "perform", "sync_grid"):   // [sync]
+            var p = b; p["id"] = s2
+            return try ok("app.perform_sync_grid", p)
         case ("GET", 3, "perform", "cues"):
             return try ok("app.cues.get", ["id": s2])
         case ("PUT", 3, "perform", "cues"):

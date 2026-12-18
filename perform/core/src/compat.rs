@@ -586,8 +586,67 @@ pub fn perform_track(c: &Connection, uid: &str) -> Result<Value> {
     let path = path.unwrap_or_default();
     let exists = !path.is_empty() && std::fs::metadata(&path).map(|m| m.is_file()).unwrap_or(false);
     let cues = perform_cues(c, uid)?;
+    let (grids, mode, remembered) = perform_grids(c, id)?;
     Ok(json!({"id": uid, "path": path, "exists": exists, "bpm": bpm.filter(|b| *b > 0.0), "key": key,
-              "cue_point": cues["cue_point"], "hotcues": cues["hotcues"], "memory": cues["memory"]}))
+              "cue_point": cues["cue_point"], "hotcues": cues["hotcues"], "memory": cues["memory"],
+              "grids": grids, "sync_grid": mode, "sync_grid_remembered": remembered}))
+}
+
+/// [sync] The engine's `set_grids` JSON for a track (perform/engine/src/grid.rs `GridsSpec`):
+/// - dynamic = the active grid when it has markers (a user's or imported tempo map wins); else
+///   the analysed dynamic grid, unless the active grid is the user's (then there is none);
+/// - static = the active grid when it has no markers; else its stored static grid (analysed
+///   rows carry one); else null (the engine fits one to the dynamic grid);
+/// - mode = the track's remembered choice, else setting `perform.sync_grid`, else "static".
+///
+/// Returns (grids JSON, mode, whether the mode was remembered for this track).
+pub fn perform_grids(c: &Connection, track: i64) -> Result<(Value, String, bool)> {
+    use crate::library::{grids, Beatgrid};
+    let all = grids(c, track)?;
+    let active = all.iter().find(|g| g.is_active);
+    let analyzed = all.iter().find(|g| g.source == "analyzed");
+    let spec = |g: &Beatgrid, markers: bool| {
+        let ms: Vec<Value> = if markers {
+            g.markers
+                .iter()
+                .map(|m| json!({"time": m.position_ms / 1000.0, "bpm": m.bpm, "beat_in_bar": m.beat_in_bar, "flags": m.flags}))
+                .collect()
+        } else {
+            vec![]
+        };
+        json!({"bpm": g.bpm, "first_beat": g.first_beat_ms / 1000.0, "beats_per_bar": g.beats_per_bar,
+               "markers": ms, "confidence": g.confidence, "source": g.source})
+    };
+    let dynamic = match active {
+        Some(a) if a.markers.len() > 1 => Some(spec(a, true)),
+        Some(a) if a.source == "user" => None,
+        _ => analyzed.filter(|g| g.markers.len() > 1).map(|g| spec(g, true)),
+    };
+    let static_ = match active {
+        Some(a) if a.markers.len() <= 1 => Some(spec(a, false)),
+        Some(a) => a.static_grid.map(|s| {
+            json!({"bpm": s.bpm, "first_beat": s.first_beat_ms / 1000.0, "beats_per_bar": a.beats_per_bar,
+                   "markers": [], "confidence": s.confidence, "source": format!("{}_static", a.source)})
+        }),
+        None => None,
+    };
+    let remembered = crate::library::sync_grid(c, track)?;
+    let mode = remembered
+        .clone()
+        .or_else(|| setting(c, "perform.sync_grid").ok().and_then(|v| v.as_str().map(String::from)))
+        .filter(|m| m == "static" || m == "dynamic")
+        .unwrap_or_else(|| "static".into());
+    let has_any = dynamic.is_some() || static_.is_some();
+    let grids = if has_any { json!({"static": static_, "dynamic": dynamic, "mode": mode}) } else { Value::Null };
+    Ok((grids, mode, remembered.is_some()))
+}
+
+/// [sync] `app.perform_sync_grid {id, mode}`: remember the track's Static/Dynamic choice
+/// (mode null = forget, back to the app default).
+pub fn set_perform_sync_grid(c: &Connection, uid: &str, mode: Option<&str>) -> Result<Value> {
+    let id = tid(c, uid)?;
+    crate::library::set_sync_grid(c, id, mode)?;
+    Ok(json!({"ok": true}))
 }
 
 /// Genre per track uid: rekordbox's Genre where the imported collection has one, else the file's tag.
