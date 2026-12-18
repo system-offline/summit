@@ -46,7 +46,7 @@ enum SVPS {
     static var emptyMsg: String { L("video.empty.msg", en: "Right-click any track › Make Show Video… Summit films its light show in real time from cameras moving around the stage, cut to the music, at 120 frames a second. Send it to anyone planning an event.",
                                     ja: "曲を右クリック ›「ショー動画を作成…」。ライトショーをステージを巡るカメラで実時間のまま撮影し、曲に合わせて編集します（毎秒 120 コマ）。イベントを検討中の方に送れます。") }
     static var emptyAction: String { L("video.empty.action", en: "Make one for the selected track", ja: "選んだ曲で作成") }
-    static func total(_ n: Int, _ size: String) -> String { L("video.total", en: "{n} videos · {s}", ja: "動画 {n} 本・{s}", ["n": n, "s": size]) }
+    static func total(_ n: Int, _ size: String) -> String { n == 1 ? L("video.total1", en: "1 video · {s}", ja: "動画 1 本・{s}", ["s": size]) : L("video.total", en: "{n} videos · {s}", ja: "動画 {n} 本・{s}", ["n": n, "s": size]) }
     static var folderHelp: String { L("video.folder.help", en: "Open the folder (~/Documents/Summit Show Videos)", ja: "フォルダを開く（~/Documents/Summit Show Videos）") }
     static var rowHelp: String { L("video.row.help", en: "Double-click or Space to play · drag to Finder, Mail or Messages · right-click for more",
                                    ja: "ダブルクリックまたはスペースで再生・Finder／メール／メッセージへドラッグ・右クリックでその他") }

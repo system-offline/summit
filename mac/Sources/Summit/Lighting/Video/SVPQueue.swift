@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Observation
 import SummitKit
 import SummitUI
@@ -365,7 +366,10 @@ final class SVPQueue {
             }
             else if let f = films.first {
                 switch part {
-                case "vplay": snapshotView = "videos"; selection = [f.id]; playingID = f.id; log("play \(f.url.lastPathComponent)")
+                case "vplay":
+                    snapshotView = "videos"; selection = [f.id]; playingID = f.id
+                    let a = AVURLAsset(url: f.url)
+                    log("play \(f.url.lastPathComponent): playable \(a.isPlayable), \(String(format: "%.3f", a.duration.seconds)) s")
                 case "vcopy":
                     copyToDownloads([f.id])
                     log("copied \(f.url.lastPathComponent) to Downloads")
