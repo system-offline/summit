@@ -38,3 +38,4 @@ Docs: `mac/ARCHITECTURE.md` (app), `perform/DESIGN.md` (engine), `perform/LIGHTI
 ## Decisions log
 - 2026-12-18: switch the Mac app to `summit_core`, with the DB at `~/summit/data/summit-core.db` (first run imports a copy of `summit.db`; the old DB stays as a fallback). Tagging stays.
 - 2026-12-18: the XDJ-AZ jog screens and 10.1" display are confirmed working from Summit (session keep-alive SysEx; see perform/XDJAZ_DISPLAY.md).
+- 2026-12-18: no Python at run time; everything runs inside Summit.app (perform/NATIVE.md). Dropped: rekordbox reading/writing (lock, health, My Tags, XML import, mirror), the web UI and pywebview, the Windows client, Python Perform, the service installer and the ffmpeg loudness job. The FiiO card gets Summit's library plus Music app playlists. Garmin sync is ported natively.
