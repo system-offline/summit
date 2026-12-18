@@ -121,3 +121,34 @@ extension GridEditRefresh {
         }
     }
 }
+
+// MARK: snapshot demo (Perform param "demo,regrid"; needs SUMMIT_CORE_DB = a scratch copy: it saves a grid edit)
+
+extension GridEditRefresh {
+    /// Once deck A has its demo track: edit its grid as the editor would (+2 BPM, +20 ms), show the track's browser
+    /// row, and print the deck and the library row before / after (the snapshot is taken after this settles).
+    static func snapshotDemo(_ model: PerformModel, core: SummitCore?, showRow: @escaping (String) -> Void) {
+        guard PerformModel.isSnapshot, let core else { return }
+        Task { @MainActor in
+            for _ in 0..<200 where !(model.decks[0].loaded && model.trackIDs[0] != nil) { try? await Task.sleep(for: .milliseconds(25)) }
+            for _ in 0..<120 where !model.decks[0].playing { try? await Task.sleep(for: .milliseconds(25)) }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let uid = model.trackIDs[0], let e = model.engineForGrid else { print("regrid demo: no track on deck A"); return }
+            let t = model.library?.track(id: uid)
+            showRow(t?.title ?? "")
+            let a = e.snapshot().deck(0)
+            let ed = GridEditorModel(uid: uid, core: core)
+            ed.load()
+            guard let bpm = ed.bpm else { print("regrid demo: no grid"); return }
+            ed.setBPM(((bpm + 2) * 100).rounded() / 100)
+            ed.nudge(ms: 20)
+            try? await Task.sleep(for: .milliseconds(600))
+            let b = e.snapshot().deck(0)
+            let row = model.library?.track(id: uid)
+            print(String(format: "regrid demo: %@ | deck A bpm %.2f → %.2f, beat offset %.4f → %.4f s, gen %llu → %llu, playing %@ → %@, position %.2f → %.2f | library row bpm %@ → %@ | decks re-gridded %@",
+                         t?.title ?? uid, a.bpm ?? 0, b.bpm ?? 0, a.beatOffset, b.beatOffset, a.loadGen, b.loadGen,
+                         "\(a.isPlaying)", "\(b.isPlaying)", a.position, b.position,
+                         t?.bpm.map(String.init) ?? "-", row?.bpm.map(String.init) ?? "-", "\(GridEditRefresh.shared.lastRefresh[uid] ?? [])"))
+        }
+    }
+}
