@@ -1,1 +1,0 @@
-{"$message_type":"unused_extern","lint_level":"force-warn","unused_extern_names":["lofty","notify","rusqlite","serde","sha1","symphonia","tempfile","unicode_normalization","walkdir"]}

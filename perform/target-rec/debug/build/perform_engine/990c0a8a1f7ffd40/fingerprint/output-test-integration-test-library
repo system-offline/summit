@@ -1,1 +1,0 @@
-{"$message_type":"unused_extern","lint_level":"force-warn","unused_extern_names":["cpal","midir","perform_xdjaz","rtrb","rubato","serde","signalsmith_stretch","summit_analysis","symphonia","triple_buffer"]}

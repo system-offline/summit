@@ -1,1 +1,0 @@
-{"$message_type":"unused_extern","lint_level":"force-warn","unused_extern_names":["dasp_envelope","dasp_interpolate","dasp_peak","dasp_ring_buffer","dasp_rms","dasp_signal","dasp_slice","dasp_window"]}
