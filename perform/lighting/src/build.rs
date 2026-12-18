@@ -161,7 +161,7 @@ pub fn build_frame(bp: &BuildParams, p: f32, beats_left: f64, beat: f64, idx: us
         // swell with the chase riding on top (starts at about half: a build never opens darker than the
         // groove before it, then climbs to full)
         let swell = 0.45 + 0.55 * p;
-        let depth = 0.25 + 0.35 * bp.movement.clamp(0.0, 1.0);
+        let depth = 0.15 + 0.25 * bp.movement.clamp(0.0, 1.0);
         swell * (1.0 - depth + depth * chase)
     };
     // ramping strobe
