@@ -24,7 +24,7 @@ use std::sync::Arc;
 use realfft::{RealFftPlanner, RealToComplex};
 use serde::{Deserialize, Serialize};
 
-pub const ANALYSIS_VERSION: u32 = 1;
+pub const ANALYSIS_VERSION: u32 = 2;
 
 const FFT: usize = 2048;
 const HOP: usize = 512;
@@ -1178,8 +1178,31 @@ fn label_sections(
         l: f32,
         h: f32,
         trend: f32,
+        /// late-minus-early lift (energy, and the highs alone): see `rise`
+        rise: f32,
+        hrise: f32,
         bars: usize,
     }
+    // Late-minus-early lift over a section: the loudest 4-beat stretch of the second half minus the
+    // mean of the first half, ignoring near-silent beats (a stop or gap at the start would otherwise
+    // read as "rising"; a pull-back in the last bar before a drop doesn't hide the climb before it).
+    let rise = |v: &dyn Fn(usize) -> f32, sb: usize, eb: usize| -> f32 {
+        let xs: Vec<f32> = (sb..eb).map(v).collect();
+        if xs.len() < 4 {
+            return 0.0;
+        }
+        let mut sorted = xs.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let floor = 0.3 * sorted[sorted.len() / 2];
+        let n = xs.len();
+        let avg = |r: &[f32]| {
+            let k: Vec<f32> = r.iter().cloned().filter(|x| *x >= floor).collect();
+            if k.is_empty() { 0.0 } else { k.iter().sum::<f32>() / k.len() as f32 }
+        };
+        let w = 4.min(n / 2).max(1);
+        let late = (n / 2..=n - w).map(|i| avg(&xs[i..i + w])).fold(f32::MIN, f32::max);
+        late - avg(&xs[..n / 2])
+    };
     let mut raws: Vec<Raw> = Vec::new();
     for k in 0..bounds.len() {
         let bar0 = bounds[k];
@@ -1202,7 +1225,9 @@ fn label_sections(
             den += dx * dx;
         }
         let slope = if den > 0.0 { num / den * 32.0 } else { 0.0 };
-        raws.push(Raw { sb, eb, e: mean(loud), l: mean(low), h: mean(high), trend: slope, bars: bar1 - bar0 });
+        let r_e = rise(&|b| 0.5 * loud[b] + 0.5 * high[b], sb, eb);
+        let r_h = rise(&|b| high[b], sb, eb);
+        raws.push(Raw { sb, eb, e: mean(loud), l: mean(low), h: mean(high), trend: slope, rise: r_e, hrise: r_h, bars: bar1 - bar0 });
     }
     let n = raws.len();
     let emax = raws.iter().map(|r| r.e).fold(0f32, f32::max).max(1e-3);
@@ -1238,19 +1263,35 @@ fn label_sections(
     }
     let first_drop = kinds.iter().position(|k| *k == SectionKind::Drop);
     let last_drop = kinds.iter().rposition(|k| *k == SectionKind::Drop);
-    // 2. builds: right before a drop (or a big energy jump), rising or bass-less
+    // 2. builds: right before a drop (or a big energy jump), and actually building: the energy or
+    //    the highs (filter opening, risers, snare rolls) lift from the first half to the last
+    //    quarter. A bass-less pre-drop counts when it doesn't sag. A half-time passage or a quiet
+    //    bridge that just sits there and then jumps is not a build (it plays as a verse or break).
+    let mut no_lift = vec![String::new(); n];
     for i in 0..n.saturating_sub(1) {
         if kinds[i] == SectionKind::Drop {
             continue;
         }
-        let next_big = kinds[i + 1] == SectionKind::Drop || rel_e[i + 1] - rel_e[i] > 0.15;
-        if next_big && (raws[i].trend > 0.08 || rel_l[i] < 0.6) && raws[i].bars <= 16 && i > 0 {
+        let into_drop = kinds[i + 1] == SectionKind::Drop;
+        let next_big = into_drop || rel_e[i + 1] - rel_e[i] > 0.15;
+        let r = &raws[i];
+        let lifts = r.rise >= 0.10 || r.hrise >= 0.14;
+        let bassless_pre_drop = into_drop && rel_l[i] < 0.6 && r.rise >= 0.0 && r.hrise >= 0.0;
+        if next_big && (lifts || bassless_pre_drop) && r.bars <= 16 && i > 0 {
             kinds[i] = SectionKind::Build;
             reasons[i] = format!(
-                "leads into {} (energy trend {:+.2}/8 bars, bass {:.0}%)",
-                if kinds[i + 1] == SectionKind::Drop { "a drop" } else { "a jump in energy" },
-                raws[i].trend / 4.0,
+                "leads into {} and lifts toward it (energy {:+.0}%, highs {:+.0}% over the section, bass {:.0}%)",
+                if into_drop { "a drop" } else { "a jump in energy" },
+                r.rise * 100.0,
+                r.hrise * 100.0,
                 rel_l[i] * 100.0
+            );
+        } else if next_big && i > 0 && r.bars <= 16 {
+            no_lift[i] = format!(
+                "before {}, but no lift (energy {:+.0}%, highs {:+.0}%): not a build",
+                if into_drop { "a drop" } else { "a jump in energy" },
+                r.rise * 100.0,
+                r.hrise * 100.0
             );
         }
     }
@@ -1275,6 +1316,11 @@ fn label_sections(
             reasons[i] = format!("low energy ({:.0}%) and little bass ({:.0}%)", rel_e[i] * 100.0, rel_l[i] * 100.0);
         } else {
             reasons[i] = format!("steady groove at {:.0}% energy, bass {:.0}%", rel_e[i] * 100.0, rel_l[i] * 100.0);
+        }
+    }
+    for i in 0..n {
+        if !no_lift[i].is_empty() && kinds[i] != SectionKind::Build {
+            reasons[i] = format!("{}; {}", reasons[i], no_lift[i]);
         }
     }
     // An opening section that isn't a drop is the intro (DJ edits open on a full groove too).
@@ -1555,6 +1601,54 @@ mod tests {
         let a = analyse_pcm(&pcm, sr, f64::NAN, 0.0);
         assert!(!a.bpm_given);
         assert!((a.bpm - bpm).abs() < 1.0, "estimated {}", a.bpm);
+    }
+
+    /// Per-beat curves for sections given as (bars, loud, low, high) with an optional per-beat shape.
+    fn label(parts: &[(usize, &dyn Fn(f32) -> (f32, f32, f32))]) -> Vec<Segment> {
+        let (mut loud, mut low, mut high, mut bounds) = (vec![], vec![], vec![], vec![]);
+        let mut bar = 0;
+        for (bars, f) in parts {
+            bounds.push(bar);
+            for b in 0..bars * 4 {
+                let (l, lo, h) = f(b as f32 / (bars * 4) as f32);
+                loud.push(l);
+                low.push(lo);
+                high.push(h);
+            }
+            bar += bars;
+        }
+        let nb = loud.len();
+        let beats: Vec<f64> = (0..nb).map(|i| i as f64 * 0.5).collect();
+        let bar_beats: Vec<usize> = (0..bar).map(|b| b * 4).collect();
+        label_sections(&bounds, &bar_beats, &beats, nb, nb as f64 * 0.5, 0.5, &loud, &low, &high)
+    }
+
+    /// Sabotage: a half-time bridge that stops dead, then sits at a steady level before the band
+    /// comes back in. Before the fix the stop read as rising energy and the bridge became a "build".
+    #[test]
+    fn half_time_bridge_is_not_a_build() {
+        let full = |_: f32| (0.95f32, 0.95f32, 0.92f32);
+        let bridge = |x: f32| if x < 0.2 { (0.05f32, 0.0f32, 0.0f32) } else { (0.5, 0.45, 0.8) };
+        let s = label(&[(16, &|_| (0.6, 0.7, 0.6)), (8, &full), (6, &bridge), (16, &full), (2, &|_| (0.0, 0.0, 0.0))]);
+        let b = s.iter().find(|s| s.start_beat == 96).expect("bridge");
+        assert_ne!(b.kind, SectionKind::Build, "{s:#?}");
+        assert!(b.reason.contains("no lift"), "{}", b.reason);
+    }
+
+    /// Real builds still count: rising energy into a drop, a filter (highs) opening with the bass
+    /// out, and a climb that pulls back in its last beat.
+    #[test]
+    fn rising_sections_into_drops_are_builds() {
+        let drop = |_: f32| (1.0f32, 1.0f32, 0.9f32);
+        let groove = |_: f32| (0.6f32, 0.8f32, 0.5f32);
+        let ramp = |x: f32| (0.3 + 0.4 * x, 0.7f32, 0.3 + 0.5 * x);
+        let filter = |x: f32| (0.4f32, 0.2f32, 0.2 + 0.7 * x);
+        let pull = |x: f32| if x > 0.94 { (0.1f32, 0.0f32, 0.1f32) } else { (0.3 + 0.5 * x, 0.3, 0.3 + 0.5 * x) };
+        for (name, f) in [("ramp", &ramp as &dyn Fn(f32) -> (f32, f32, f32)), ("filter", &filter), ("pull-back", &pull)] {
+            let s = label(&[(16, &groove), (8, f), (16, &drop), (16, &groove), (2, &|_| (0.0, 0.0, 0.0))]);
+            let b = s.iter().find(|s| s.start_beat == 64).expect("build");
+            assert_eq!(b.kind, SectionKind::Build, "{name}: {s:#?}");
+        }
     }
 
     #[test]

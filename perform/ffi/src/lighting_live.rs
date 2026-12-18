@@ -153,6 +153,16 @@ pub fn call(l: &mut LightState, m: &str, p: &Value) -> R {
         "pixel" => crate::lighting_pixels::call(l, m, p), // [pixels]
         "blocks" | "accretion" => crate::lighting_blocks::call(l, m, p), // [blocks]
         "perception" | "blocks2" => scene_call(l, m, p), // [blocks2]
+        // [schemes] `schemes.catalog` → {schemes: [{id, name, swatches, kind, affinity…}], effects}
+        "schemes" => match m {
+            "schemes.catalog" => Ok(perform_lighting::schemes::catalog()),
+            _ => Err(format!("unknown method {m:?}")),
+        },
+        // [ideas] auto building blocks: the ideas and their compatibility table (Generate sheet)
+        "ideas" => match m {
+            "ideas.catalog" => Ok(perform_lighting::ideas::catalog()),
+            _ => Err(format!("unknown method {m:?}")),
+        },
         _ => Err(format!("unknown method {m:?}")),
     }
 }
