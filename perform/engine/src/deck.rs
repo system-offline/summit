@@ -9,6 +9,7 @@ use crate::dsp::{eq_gain, fader_gain, filter_params, Isolator, Smooth, Svf};
 use crate::interp::{self, SincTable};
 use crate::state::DeckSnap;
 use crate::track::Track;
+use crate::grid::{Grid, GridMode, GridSet};
 
 /// Frames processed between control updates.
 pub const CTRL: usize = 64;
@@ -113,6 +114,16 @@ pub struct Deck {
     pending_resync: bool,
     /// Old tracks waiting to be handed back to a non-real-time thread for dropping.
     pub garbage: [Option<Arc<Track>>; 2],
+    /// [sync] The track's static/dynamic grids (`Msg::Grids`), ones waiting for a pending load,
+    /// and replaced sets waiting to be freed off the audio thread.
+    pub grids: Option<Arc<GridSet>>,
+    pub pending_grids: Option<(u64, Arc<GridSet>)>,
+    pub grid_garbage: [Option<Arc<GridSet>>; 2],
+    /// [sync] Which grid this deck plays, loops, jumps, quantizes and syncs to.
+    pub grid_mode: GridMode,
+    /// [sync] Driven by the sync loop: the varispeed follows `rate` without the pitch glide (the
+    /// loop's rate is already smooth), so the commanded speed is the played speed.
+    pub sync_drive: bool,
 
     // tempo
     pub rate: f64,
@@ -202,6 +213,15 @@ pub struct Deck {
     in_buf: Vec<f32>,
     in_lat: f64,
     out_lat: f64,
+    /// [sync] (output frames, input frames) per stretcher call, newest last (ring): the audible
+    /// position is the read head minus the input consumed over the last `out_lat` output frames.
+    lat_hist: Vec<(u32, f32)>,
+    lat_head: usize,
+    lat_n: usize,
+    /// Tempo the stretcher was primed at (fills the history before it has `out_lat` frames).
+    lat_tempo: f64,
+    /// Test/A-B only: the old steady-tempo latency formula.
+    pub legacy_latency: bool,
 
     /// Stems (vocals/drums/bass/inst mixed at the source; engine/src/stems.rs).
     pub stems: crate::stems::DeckStems,
@@ -246,6 +266,11 @@ impl Deck {
             pending_unload: false,
             pending_resync: false,
             garbage: [None, None],
+            grids: None,
+            pending_grids: None,
+            grid_garbage: [None, None],
+            grid_mode: GridMode::Static,
+            sync_drive: false,
             rate: 1.0,
             range: 0.08,
             keylock: false,
@@ -309,6 +334,11 @@ impl Deck {
             in_buf: vec![0f32; 2 * (CTRL * MAX_TEMPO as usize + 8)],
             in_lat,
             out_lat,
+            lat_hist: vec![(0, 0.0); 512],
+            lat_head: 0,
+            lat_n: 0,
+            lat_tempo: 1.0,
+            legacy_latency: false,
             stems: crate::stems::DeckStems::new(sample_rate, (3.0 * in_lat) as usize + 128),
         }
     }
@@ -319,15 +349,89 @@ impl Deck {
     fn frames(&self) -> f64 {
         self.track.as_ref().map(|t| t.frames as f64).unwrap_or(0.0)
     }
+    /// Representative tempo of the selected grid (None: the track has no grid).
     pub fn bpm(&self) -> Option<f64> {
-        self.track.as_ref().and_then(|t| t.bpm)
+        self.grid().map(|g| g.bpm)
     }
-    /// Beat length in frames, falling back to 120 BPM when the track has none.
-    fn beat_frames(&self) -> f64 {
-        60.0 / self.bpm().unwrap_or(120.0) * self.sr
+    /// [sync] The selected grid: the deck's mode from the track's grid set, else the constant
+    /// grid estimated at load.
+    pub fn grid(&self) -> Option<&Grid> {
+        if self.track.is_none() {
+            return None;
+        }
+        if let Some(g) = self.grids.as_ref().and_then(|s| s.get(self.grid_mode)) {
+            return Some(g);
+        }
+        self.track.as_ref().and_then(|t| t.grid.as_ref())
     }
-    fn grid_offset_frames(&self) -> f64 {
-        self.track.as_ref().map(|t| t.beat_offset * t.sample_rate as f64).unwrap_or(0.0)
+    /// The track has a dynamic grid to switch to.
+    pub fn has_dynamic(&self) -> bool {
+        self.track.is_some() && self.grids.as_ref().is_some_and(|s| s.dynamic.as_ref().is_some_and(|g| g.dynamic))
+    }
+    /// Frame `beats` (±) of the selected grid away from `p`; 120 BPM without a grid.
+    fn beats_from(&self, p: f64, beats: f64) -> f64 {
+        match self.grid() {
+            Some(g) => g.offset_by(p, beats),
+            None => p + beats * 0.5 * self.sr,
+        }
+    }
+    /// Speed actually playing now (× normal): what the sync loop measures the master by.
+    pub fn speed_now(&self) -> f64 {
+        if !self.running {
+            0.0
+        } else if self.using_stretch {
+            self.tempo()
+        } else {
+            self.vel
+        }
+    }
+    /// [sync] Average speed over the next `n` frames: the pitch glide towards the set tempo
+    /// (~8 ms) included, so a master's tempo move reaches its followers in the same block.
+    pub fn speed_ahead(&self, n: usize) -> f64 {
+        let v = self.speed_now();
+        if !self.running || self.using_stretch || self.scratch || self.sync_drive || self.ramping() {
+            return v;
+        }
+        let g = self.goal();
+        if (g - v).abs() > RAMP_SNAP || g == v {
+            return v;
+        }
+        let tau = GLIDE_S * self.sr;
+        let t = n.max(1) as f64;
+        g + (v - g) * tau / t * (1.0 - (-t / tau).exp())
+    }
+    /// Audible position, frames (what `pos` is; exposed for the sync loop).
+    pub fn audible(&self) -> f64 {
+        self.target_pos()
+    }
+    pub fn bend(&self) -> f64 {
+        self.bend
+    }
+    /// A vinyl start/brake ramp is running (sync holds its correction).
+    pub fn in_ramp(&self) -> bool {
+        self.ramping()
+    }
+    /// [sync] Switch grids. Loops already set keep their frames.
+    pub fn set_grid_mode(&mut self, m: GridMode) {
+        self.grid_mode = m;
+    }
+    /// [sync] New grids for the loaded track (the old set goes to `grid_garbage`).
+    pub fn set_grids(&mut self, g: Arc<GridSet>) {
+        if let Some(m) = g.mode {
+            self.grid_mode = m;
+        }
+        if let Some(old) = self.grids.replace(g) {
+            self.push_grid_garbage(old);
+        }
+    }
+    pub fn push_grid_garbage(&mut self, g: Arc<GridSet>) {
+        for slot in self.grid_garbage.iter_mut() {
+            if slot.is_none() {
+                *slot = Some(g);
+                return;
+            }
+        }
+        std::mem::forget(g);
     }
     /// Position the deck will be at once any pending jump lands.
     fn target_pos(&self) -> f64 {
@@ -380,6 +484,14 @@ impl Deck {
                 self.push_garbage(old);
             }
             self.gen = gen;
+            if let Some(old) = self.grids.take() {
+                self.push_grid_garbage(old);
+            }
+            match self.pending_grids.take() {
+                Some((g, set)) if g == gen => self.set_grids(set),
+                Some((_, set)) => self.push_grid_garbage(set),
+                None => {}
+            }
             self.reset_for_new_track();
         }
         if self.pending_unload {
@@ -388,6 +500,9 @@ impl Deck {
                 self.push_garbage(old);
             }
             self.gen = 0;
+            if let Some(old) = self.grids.take() {
+                self.push_grid_garbage(old);
+            }
             self.reset_for_new_track();
         }
         if let Some(p) = self.pending_jump.take() {
@@ -531,6 +646,15 @@ impl Deck {
         }
     }
 
+    /// [sync] Generation of a load waiting to be swapped in.
+    pub fn pending_load_gen(&self) -> Option<u64> {
+        self.pending_load.as_ref().map(|(_, g)| *g)
+    }
+    /// [sync] Phase move by `frames` (sync alignment).
+    pub fn shift_frames(&mut self, frames: f64) {
+        self.shift(frames);
+    }
+
     /// Move by `frames` relative to wherever the deck is when the move lands.
     fn shift(&mut self, frames: f64) {
         let end = self.frames();
@@ -566,8 +690,9 @@ impl Deck {
                 }
             }
             JogMode::Seek => {
-                let step = if self.bpm().is_some() { self.beat_frames() } else { 0.5 * self.sr };
-                self.shift(delta * step);
+                let p = self.target_pos();
+                let to = if self.bpm().is_some() { self.beats_from(p, delta) } else { p + delta * 0.5 * self.sr };
+                self.shift(to - p);
             }
         }
     }
@@ -644,10 +769,8 @@ impl Deck {
 
     /// Nearest grid beat to `p` (frames) when quantize is on and the track has a grid.
     fn quantized(&self, p: f64) -> f64 {
-        if self.quantize && self.bpm().is_some() {
-            let b = self.beat_frames();
-            let off = self.grid_offset_frames();
-            (off + ((p - off) / b).round() * b).clamp(0.0, self.frames())
+        if let (true, Some(g)) = (self.quantize, self.grid()) {
+            g.nearest_beat(p).clamp(0.0, self.frames())
         } else {
             p
         }
@@ -656,7 +779,8 @@ impl Deck {
     /// Jump by `beats` (±) of this deck's grid; 120 BPM without one.
     pub fn beat_jump(&mut self, beats: f64) {
         if self.loaded() {
-            self.shift(beats * self.beat_frames());
+            let p = self.target_pos();
+            self.shift(self.beats_from(p, beats) - p);
         }
     }
 
@@ -683,7 +807,10 @@ impl Deck {
     fn start_loop(&mut self, s: f64, e: f64) {
         self.slip_begin();
         self.loop_ = Some((s, e));
-        self.loop_beats = (e - s) / self.beat_frames();
+        self.loop_beats = match self.grid() {
+            Some(g) => g.beat_at(e) - g.beat_at(s),
+            None => (e - s) / (0.5 * self.sr),
+        };
         self.last_loop = Some((s, e, self.loop_beats));
         let p = self.target_pos();
         if p >= e || p < s {
@@ -916,24 +1043,20 @@ impl Deck {
             self.loop_beats = 0.0;
             return;
         }
-        let len = beats * self.beat_frames();
         if let Some((s, _)) = self.loop_ {
             if (self.loop_beats - beats).abs() < 1e-9 {
                 return;
             }
-            self.loop_ = Some((s, s + len));
+            self.loop_ = Some((s, self.beats_from(s, beats)));
         } else {
             self.slip_begin();
             let p = self.target_pos();
-            let start = if self.bpm().is_some() {
-                let b = self.beat_frames();
-                let off = self.grid_offset_frames();
-                off + ((p - off) / b).round() * b
-            } else {
-                p
+            let start = match self.grid() {
+                Some(g) => g.nearest_beat(p),
+                None => p,
             };
             let start = start.max(0.0);
-            self.loop_ = Some((start, start + len));
+            self.loop_ = Some((start, self.beats_from(start, beats)));
         }
         self.loop_beats = beats;
         if let Some((s, e)) = self.loop_ {
@@ -956,15 +1079,14 @@ impl Deck {
 
     /// Beat phase in [0, 1) at the current position, if the track has a grid.
     pub fn beat_phase(&self) -> Option<f64> {
-        let bpm = self.bpm()?;
-        let b = 60.0 / bpm * self.sr;
-        Some(((self.target_pos() - self.grid_offset_frames()) / b).rem_euclid(1.0))
+        Some(self.grid()?.phase(self.target_pos()))
     }
 
     /// Shift the position by `beats` of this deck's grid (phase sync).
     pub fn shift_beats(&mut self, beats: f64) {
         if self.bpm().is_some() {
-            self.shift(beats * self.beat_frames());
+            let p = self.target_pos();
+            self.shift(self.beats_from(p, beats) - p);
         }
     }
 
@@ -1112,6 +1234,12 @@ impl Deck {
         if self.using_stretch {
             self.vel = goal;
             self.vel_prev = goal;
+            return;
+        }
+        if self.sync_drive && (self.playing || self.preview) && (goal - self.vel).abs() <= RAMP_SNAP {
+            // [sync] The sync loop sets a smooth rate every block: play it as commanded (the
+            // varispeed interpolates across the control block), no extra glide lag.
+            self.vel = goal;
             return;
         }
         if !(self.playing || self.preview) && self.ramp_t <= 0.0 {
@@ -1281,9 +1409,42 @@ impl Deck {
         self.render_vari(chunk, m)
     }
 
-    /// Latency between the stretcher's read head and what is audible, in source frames.
+    /// Latency between the stretcher's read head and what is audible, in source frames, at a
+    /// constant `tempo` (priming).
     fn stretch_latency(&self, tempo: f64) -> f64 {
         self.in_lat + self.out_lat * tempo
+    }
+
+    /// [sync] Latency from the stretcher's recent history: the output now was synthesised
+    /// `out_lat` output frames ago, from input `in_lat` behind the read head as it was then. So
+    /// it is the input consumed over the last `out_lat` output frames (at whatever tempos they
+    /// ran), plus `in_lat`. Equals `stretch_latency(tempo)` at a steady tempo; stays continuous
+    /// (no jumps in `pos`) when the tempo changes every block, as under sync.
+    fn stretch_latency_hist(&self, tempo: f64) -> f64 {
+        let mut need = self.out_lat;
+        let mut lat = self.in_lat;
+        let n = self.lat_hist.len();
+        let mut i = 0;
+        while need > 0.0 && i < self.lat_n {
+            let (o, inp) = self.lat_hist[(self.lat_head + n - 1 - i) % n];
+            let o = o as f64;
+            if o <= need {
+                lat += inp as f64;
+                need -= o;
+            } else {
+                lat += inp as f64 * need / o;
+                need = 0.0;
+            }
+            i += 1;
+        }
+        lat + need * tempo // before the history starts: the priming tempo
+    }
+
+    fn lat_push(&mut self, out: usize, inp: usize) {
+        let n = self.lat_hist.len();
+        self.lat_hist[self.lat_head] = (out as u32, inp as f32);
+        self.lat_head = (self.lat_head + 1) % n;
+        self.lat_n = (self.lat_n + 1).min(n);
     }
 
     #[cfg(feature = "keylock")]
@@ -1292,6 +1453,8 @@ impl Deck {
         let lat = self.stretch_latency(tempo);
         let (Some(st), Some(track)) = (self.stretch.as_mut(), self.track.as_ref()) else { return };
         st.reset();
+        self.lat_n = 0;
+        self.lat_tempo = tempo;
         let head = (self.pos + lat).round().max(0.0);
         self.read_head = head;
         self.stretch_frac = 0.0;
@@ -1359,7 +1522,8 @@ impl Deck {
         if let Some(st) = self.stretch.as_mut() {
             st.process(&self.in_buf[..2 * in_n], &mut chunk[..2 * m]);
         }
-        let mut p = self.read_head - self.stretch_latency(tempo);
+        self.lat_push(m, in_n);
+        let mut p = self.read_head - if self.legacy_latency { self.stretch_latency(tempo) } else { self.stretch_latency_hist(self.lat_tempo) };
         if let Some((ls, le)) = self.loop_ {
             if p < ls && self.read_head >= ls && self.read_head < le {
                 p += le - ls;
@@ -1408,7 +1572,10 @@ impl Deck {
     pub fn snap(&self) -> DeckSnap {
         let sr = self.sr;
         let t = self.track.as_ref();
-        let bpm = t.and_then(|t| t.bpm).unwrap_or(0.0);
+        let g = self.grid();
+        let bpm = g.map(|g| g.bpm).unwrap_or(0.0);
+        let here = self.target_pos();
+        let beat = g.map(|g| g.beat_at(here)).unwrap_or(f64::NAN);
         let mut hot = [f64::NAN; 8];
         for (i, h) in self.hotcues.iter().enumerate() {
             hot[i] = h / sr;
@@ -1435,7 +1602,10 @@ impl Deck {
             loop_end: self.loop_.map(|l| l.1 / sr).unwrap_or(f64::NAN),
             loop_beats: self.loop_beats,
             bpm,
-            beat_offset: t.map(|t| t.beat_offset).unwrap_or(0.0),
+            beat_offset: match g {
+                Some(g) => (g.frame_at(0.0) / sr).rem_euclid(60.0 / g.bpm),
+                None => t.map(|t| t.beat_offset).unwrap_or(0.0),
+            },
             scratch: self.scratch,
             speed: if self.using_stretch { self.tempo() } else { self.vel },
             reverse: self.reverse,
@@ -1456,6 +1626,14 @@ impl Deck {
                 m
             },
             xf_assign: 0,
+            grid_mode: self.grid_mode as u8,
+            has_dynamic: self.has_dynamic(),
+            beat,
+            beat_in_bar: g.map(|g| g.in_bar((beat + 1e-6).floor() as i64)).unwrap_or(0),
+            local_bpm: g.map(|g| g.bpm_at(here)).unwrap_or(0.0),
+            grid_confidence: g.map(|g| g.confidence).unwrap_or(0.0),
+            grid_unsure: g.is_some_and(|g| g.unsure_at(here)),
+            sync_error_ms: f64::NAN,
         }
     }
 }

@@ -47,6 +47,19 @@ pub struct DeckSnap {
     pub slip_position: f64,
     pub memory: [f64; crate::deck::MEMORY_CUES],
     pub xf_assign: u8,
+    /// [sync] Additive: grid the deck uses (0 static, 1 dynamic), whether a dynamic grid is
+    /// there to switch to, the beat number at the playhead (fractional, NaN = no grid), its
+    /// 1-based place in the bar, the local tempo there (track BPM, before `rate`), the grid's
+    /// confidence (0..1), whether the beat at the playhead is in a low-confidence span, and the
+    /// last measured sync phase error (ms of output time, NaN when not phase-locked).
+    pub grid_mode: u8,
+    pub has_dynamic: bool,
+    pub beat: f64,
+    pub beat_in_bar: u8,
+    pub local_bpm: f64,
+    pub grid_confidence: f32,
+    pub grid_unsure: bool,
+    pub sync_error_ms: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
