@@ -25,6 +25,6 @@ A per-track, cinematic, sales-quality film of the light show. Offline rendering 
   - Actions: play inline, Reveal in Finder, "Copy to Downloads", drag out to Finder or Mail, Share…, and Delete (undo via the toast). Rename optional.
   - A progress bar with ETA and Cancel.
   - Generation is started from the track menu ("Make show video…") and from the Lighting screen, with a short options sheet (style/intensity, length: full track or a 30/60 s highlight, resolution, fps).
-- **Storage:** ~/Movies/Summit Show Videos/ (or ~/summit/data/videos); pick one and document it.
+- **Storage:** ~/Documents/Summit Show Videos/ (or ~/summit/data/videos); pick one and document it.
 - **Safety:** never send DMX to real fixtures. Rendering never needs hardware. Music files are read only.
 - The UI follows the existing Summit style: no cards, hairlines, EN/JA via L(), intuitive drag & drop.
