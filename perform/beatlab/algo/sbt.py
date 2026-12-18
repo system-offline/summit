@@ -42,6 +42,9 @@ P = dict(
     tight_sigma_ms=0.6,  # ...and the inlier scatter (robust) is below this
     tight_inlier=0.70,
     bpm_min=70.0, bpm_max=180.0,
+    onset_q_min=20.0,    # below this attack-to-baseline ratio the >1 kHz onset is not trusted
+    sigma0_l=0.5, rho_l=0.75,
+    causal=1,            # causal attack-band filters (no pre-ringing before the hit)
 )
 
 
@@ -142,6 +145,35 @@ def cfd_onset(env, sr, i_guess, frac=None):
             break
         on = new
     return on, q
+
+
+def foot_onset(w, sr, i_from):
+    """Start of a soft attack in an averaged (clean) waveform: the first sample after `i_from` where
+    |w| leaves the pre-hit noise (4 sigma, at least 3 % of the early peak), walked back along the
+    rising edge to its extrapolated zero."""
+    ms = sr / 1000.0
+    a = np.abs(w)
+    pre = a[max(0, i_from - int(6 * ms)):i_from]
+    noise = float(np.sqrt(np.mean(pre ** 2))) if len(pre) else 0.0
+    z = min(len(a), i_from + int(14 * ms))
+    if z <= i_from + 2:
+        return None
+    p = float(a[i_from:z].max())
+    thr = max(4 * noise, 0.03 * p)
+    if p <= thr:
+        return None
+    k = i_from + int(np.argmax(a[i_from:z] > thr))
+    if k <= 0:
+        return None
+    t1 = (k - 1) + (thr - a[k - 1]) / max(a[k] - a[k - 1], 1e-20) if a[k - 1] < thr else float(k)
+    # second crossing at 3x the threshold -> extrapolate the edge back to zero (linear)
+    thr3 = min(3 * thr, 0.5 * p)
+    k3 = k + int(np.argmax(a[k:z] > thr3))
+    if k3 > k:
+        t3 = (k3 - 1) + (thr3 - a[k3 - 1]) / max(a[k3] - a[k3 - 1], 1e-20)
+        t0 = t1 - (t3 - t1) * thr / max(thr3 - thr, 1e-20)
+        return float(max(t0, t1 - 2 * ms))
+    return float(t1)
 
 
 # ----------------------------------------------------------------------------- onset candidates
@@ -478,9 +510,17 @@ def analyze(path, key=None, verbose=False, coarse=None):
     sos_w = sg.butter(2, P["hp_w"], "hp", fs=sr, output="sos")
     sos_h = sg.butter(4, P["hp_hi"], "hp", fs=sr, output="sos")
     xw = sg.sosfiltfilt(sos_w, x).astype(np.float32)
-    hi = sg.sosfiltfilt(sos_h, x).astype(np.float32)
+    xb = sg.sosfilt(sg.butter(2, 30.0, "hp", fs=sr, output="sos"), x).astype(np.float32)
     nsm = int(round(P["env_smooth_ms"] * ms)) | 1
-    envh = boxcar(np.abs(hi), nsm)
+    if P.get("causal"):
+        # causal attack band: nothing before the hit leaks back in time (no pre-ringing), so the
+        # envelope leaves its baseline exactly at the physical start of the transient
+        hi = sg.sosfilt(sos_h, x).astype(np.float32)
+        envh = boxcar(np.abs(hi), nsm)
+        envh = np.concatenate([np.zeros(nsm // 2, np.float32), envh[:len(envh) - nsm // 2]])
+    else:
+        hi = sg.sosfiltfilt(sos_h, x).astype(np.float32)
+        envh = boxcar(np.abs(hi), nsm)
     T["filters"] = time.time() - t0; t0 = time.time()
 
     cands, strength, loud = find_candidates(envh, sr)
@@ -541,10 +581,26 @@ def analyze(path, key=None, verbose=False, coarse=None):
         if cnt == 0:
             return 0.0, 0.0
         env = boxcar(np.abs(acc / cnt).astype(np.float32), nsm).astype(np.float64)
+        if P.get("causal"):
+            env = np.concatenate([np.zeros(nsm // 2), env[:len(env) - nsm // 2]])
         d = np.diff(boxcar(env.astype(np.float32), int(0.5 * ms) | 1).astype(np.float64))
         lo_, hi_ = pre - int(4 * ms), pre + int(6 * ms)
         ig = lo_ + int(np.argmax(d[lo_:hi_]))
         on, qual = cfd_onset(env, sr, ig)
+        if qual < P["onset_q_min"]:
+            # no usable click above 1 kHz (soft kick, bass note): the foot of the averaged
+            # broadband waveform itself
+            accx = np.zeros(pre + post); c2 = 0
+            for i in mem:
+                st = SW.start[i] + int(round(best_lag[i])) + SW.pre
+                a = st - pre
+                if a < 0 or a + pre + post > len(x):
+                    continue
+                accx += xb[a:a + pre + post].astype(np.float64) / (np.sqrt(np.sum(xw[st - SW.pre: st + SW.post].astype(np.float64) ** 2)) + 1e-12)
+                c2 += 1
+            fo = foot_onset(accx / max(c2, 1), sr, pre - int(4 * ms))
+            if fo is not None:
+                return fo - pre, -1.0
         return on - pre, qual  # offset (samples) from the template's nominal centre
 
     def template_onset_e(ci):
@@ -586,13 +642,77 @@ def analyze(path, key=None, verbose=False, coarse=None):
             sig[i] = max(P["sigma0_e"] * np.sqrt(1 - r * r) / r, 0.1); dom[i] = 2
     hit = np.isfinite(tau)
     T["match"] = time.time() - t0; t0 = time.time()
+
+    # --- low-band domain: beats that no click/envelope template explains (soft kicks, 808s)
+    tl_info = []
+    kb = np.round(pos[hit]).astype(int)
+    onb_hit = np.abs(pos[hit] - kb) < 0.12
+    covered_beats = np.zeros(len(cb), dtype=bool)
+    covered_beats[kb[onb_hit & (kb >= 0) & (kb < len(cb))]] = True
+    lt_tau, lt_sig, lt_pos = np.array([]), np.array([]), np.array([])
+    if (~covered_beats).mean() > 0.25:
+        sos_l = sg.butter(2, [30.0, 300.0], "bp", fs=sr, output="sos")
+        dec = max(1, int(sr // 11000))
+        xl = sg.sosfiltfilt(sos_l, x)[::dec].astype(np.float32)
+        srl = sr / dec; msl = srl / 1000.0
+        envl = boxcar(np.abs(xl), int(8 * msl) | 1)
+        # the steepest rise of the low-band envelope near each uncovered beat
+        d = np.diff(envl, prepend=envl[:1])
+        d = boxcar(d, int(4 * msl) | 1)
+        lc = []
+        for k in np.flatnonzero(~covered_beats):
+            c0 = int(cb[k] * srl)
+            a_, z_ = max(0, c0 - int(60 * msl)), min(len(d), c0 + int(60 * msl))
+            if z_ - a_ < 8:
+                continue
+            j = a_ + int(np.argmax(d[a_:z_]))
+            if d[j] > 0:
+                lc.append((j, d[j], k))
+        if len(lc) >= 12:
+            lc_i = np.array([v[0] for v in lc]); lc_s = np.array([v[1] for v in lc]); lc_k = np.array([v[2] for v in lc])
+            # the rise is steepest a few ms into the attack: centre the window a little earlier
+            lc_i = lc_i - int(6 * msl)
+            SL = Segs(xl, lc_i, int(8 * msl), int(60 * msl), int(15 * msl))
+            tl = learn_templates(SL, np.arange(len(lc_i)), lc_s, 2, P["rho_l"], max(8, int(0.15 * len(lc_i))), "l")
+            l_rho = np.zeros(len(lc_i)); l_lag = np.zeros(len(lc_i)); l_cls = -np.ones(len(lc_i), dtype=int)
+            for ci, tp in enumerate(tl):
+                rho, lagf, _ = SL.ncc(tp["tmpl"])
+                up = rho > l_rho
+                l_rho[up], l_lag[up], l_cls[up] = rho[up], lagf[up], ci
+            offs = []
+            for ci, tp in enumerate(tl):
+                mem = np.where((l_cls == ci) & (l_rho >= P["rho_l"]))[0]
+                mem = mem[np.argsort(-l_rho[mem])[:300]]
+                pre, post = int(25 * ms), int(30 * ms)
+                acc = np.zeros(pre + post); cnt = 0
+                for i in mem:
+                    st = int(round((SL.start[i] + l_lag[i] + SL.pre) * dec))
+                    a_ = st - pre
+                    if a_ < 0 or a_ + pre + post > len(xb):
+                        continue
+                    wv = xb[a_:a_ + pre + post].astype(np.float64)
+                    acc += wv / (np.sqrt(np.sum(wv * wv)) + 1e-12); cnt += 1
+                fo = foot_onset(acc / max(cnt, 1), sr, pre - int(18 * ms)) if cnt else None
+                # search window: the template centre sits ~8 ms after the window start
+                offs.append(None if fo is None else (fo - pre) / dec)
+                tl_info.append(dict(domain="l", n=int(len(mem)), rho=round(tp["rho_med"], 3), onset_q=-1.0 if fo is not None else 0.0))
+            tt, ss, pp_ = [], [], []
+            for i in range(len(lc_i)):
+                if l_cls[i] >= 0 and l_rho[i] >= P["rho_l"] and offs[l_cls[i]] is not None:
+                    tt.append((SL.start[i] + l_lag[i] + SL.pre + offs[l_cls[i]]) / srl)
+                    r = min(l_rho[i], 0.9999)
+                    ss.append(max(P["sigma0_l"] * np.sqrt(1 - r * r) / r, 0.1)); pp_.append(float(lc_k[i]))
+            lt_tau, lt_sig, lt_pos = np.array(tt), np.array(ss), np.array(pp_)
+    T["lowband"] = time.time() - t0; t0 = time.time()
     res["templates"] = [dict(domain="w", n=t["n"], rho=round(t["rho_med"], 3), onset_q=round(off_w[i][1], 1)) for i, t in enumerate(tw)] + \
                        [dict(domain="e", n=t["n"], rho=round(t["rho_med"], 3), onset_q=round(off_e[i][1], 1)) for i, t in enumerate(te)]
     res["n_candidates"] = int(N); res["n_hits"] = int(hit.sum()); res["n_hits_w"] = int((dom == 1).sum())
 
     p0 = robust_period(cb)
-    ht, hs = tau[hit], sig[hit]
-    hpos = pos[hit]
+    ht, hs = np.concatenate([tau[hit], lt_tau]), np.concatenate([sig[hit], lt_sig])
+    hpos = np.concatenate([pos[hit], lt_pos])
+    res["templates"] += tl_info
+    res["n_hits_l"] = int(len(lt_tau))
     o = np.argsort(ht)
     ht, hs, hpos = ht[o], hs[o], hpos[o]
 
@@ -918,7 +1038,9 @@ def bar_phase(beats, cb, cdb):
     good = np.abs(beats[idx] - cdb) < 0.1
     if good.sum() == 0:
         return bpb, 0
-    votes = np.bincount(idx[good] % bpb, minlength=bpb)
+    votes = np.bincount(idx[good] % bpb, minlength=bpb).astype(float)
+    # ties (a tracker that marks every half bar): the earliest regular coarse downbeat decides
+    votes[idx[good][0] % bpb] *= 1.25
     return bpb, int(np.argmax(votes))
 
 

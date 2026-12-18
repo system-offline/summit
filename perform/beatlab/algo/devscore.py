@@ -4,6 +4,8 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "eval"))
 import sbt, blcommon
+OLD_CACHE='/Users/wlauer/summit/perform/beatlab/eval/cache'
+if not os.path.isdir(os.path.join(blcommon.CACHE,'synth')) and os.path.isdir(OLD_CACHE): blcommon.CACHE=OLD_CACHE
 
 def score(t, beats):
     beats = np.asarray(beats)
