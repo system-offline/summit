@@ -73,6 +73,9 @@ final class LiveMode {
             bridgeWasRunning = true
             p.append("sync")
         }
+        // Stems: batch separation waits (deck-requested jobs still run).
+        Stems.setPaused(true)
+        p.append("stems")
         paused = p
     }
 
@@ -88,6 +91,7 @@ final class LiveMode {
             }
         }
         if bridgeWasRunning { bridge?.start(); bridgeWasRunning = false }
+        Stems.setPaused(false)
         paused = []
     }
 }

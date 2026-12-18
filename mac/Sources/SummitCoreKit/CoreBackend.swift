@@ -48,7 +48,8 @@ public final class CoreBackend: LocalRoutes, @unchecked Sendable {
         self.core = core
         self.helper = helper
         python = PythonSoundServices(helper: helper)
-        self.sound = sound ?? python
+        // Native ML is the default (no Python at run time); SUMMIT_SOUND=python keeps the helper for comparison.
+        self.sound = sound ?? (ProcessInfo.processInfo.environment["SUMMIT_SOUND"] == "python" ? python : NativeSoundServices(core: core))
     }
 
     // MARK: core calls
