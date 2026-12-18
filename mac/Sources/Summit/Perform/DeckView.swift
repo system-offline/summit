@@ -85,28 +85,42 @@ struct PerformDeckPanel: View {
 
     // MARK: header
 
+    /// [fourdeck] The title keeps at least 110 pt: art, the light strip and the grid-editor icon go first, in that
+    /// order, as the deck narrows (grid & cues stay in the title's right-click menu).
     private var header: some View {
+        ViewThatFits(in: .horizontal) {
+            header(level: 0)
+            header(level: 1)
+            header(level: 2)
+            header(level: 3)
+        }
+    }
+
+    /// level 0 = everything, 1 = no art, 2 = also no light strip, 3 = also no grid-editor icon.
+    private func header(level: Int) -> some View {
         HStack(spacing: Tokens.s2) {
             Text(performDeckLetter(d)).font(Typo.display(15)).foregroundStyle(performDeckColor(d))
                 .shadow(color: performDeckColor(d).opacity(0.7), radius: 6)
                 .frame(width: 18)
-            if !compact {
+            if !compact && level < 1 {
                 Art(id: model.trackIDs[d], size: 38)
                     .frame(width: 38, height: 38)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(titleText).font(Typo.body(13, .semibold)).foregroundStyle(deck.loaded ? Tokens.hi : Tokens.muted)
-                    .lineLimit(1)
-                Text(subtitleText).font(Typo.body(11.5)).foregroundStyle(Tokens.muted).lineLimit(1)
+                    .lineLimit(1).truncationMode(.tail)
+                Text(subtitleText).font(Typo.body(11.5)).foregroundStyle(Tokens.muted).lineLimit(1).truncationMode(.tail)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: level < 3 ? 110 : 60, idealWidth: level < 3 ? 110 : 60, maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
             .contentShape(Rectangle())
             .onDrag { TrackDrag.provider(ids: model.trackIDs[d].map { [$0] } ?? []) }
-            .help(model.trackIDs[d] == nil ? PerfS.emptyDeckHint : PerfS.dragDeckHelp)
+            .help(model.trackIDs[d] == nil ? PerfS.emptyDeckHint : (titleText + "\n" + PerfS.dragDeckHelp))
             .contextMenu {   // [xdjaz] instant doubles
                 ForEach((0..<model.deckCount).filter { $0 != d && model.decks[$0].loaded }, id: \.self) { o in
                     Button(PerfS.doubleFrom(o)) { model.instantDouble(d, from: o) }
                 }
+                if let id = model.trackIDs[d] { Button(GES.deckHelp) { GridEditorWindows.shared.open(uid: id) } }
             }
             VStack(alignment: .trailing, spacing: 1) {
                 Text(deck.effectiveBPM.map { String(format: "%.1f", $0) } ?? "—")
@@ -122,8 +136,10 @@ struct PerformDeckPanel: View {
             }
             .fixedSize()
             keyView
-            LightDeckStrip(deck: d, trackID: model.trackIDs[d], compact: compact)   // Lighting: show state + live strip
-            if !four, let id = model.trackIDs[d] {   // Grid editor agent: edit grid & cues ([fourdeck] in ⋯ with 4 decks)
+            if level < 2 {
+                LightDeckStrip(deck: d, trackID: model.trackIDs[d], compact: compact)   // Lighting: show state + live strip
+            }
+            if !four, level < 3, let id = model.trackIDs[d] {   // Grid editor agent: edit grid & cues ([fourdeck] in ⋯ with 4 decks)
                 IconButton("slider.horizontal.below.rectangle", size: 11, help: GES.deckHelp) { GridEditorWindows.shared.open(uid: id) }
             }
             if model.trackIDs[d] != nil {
