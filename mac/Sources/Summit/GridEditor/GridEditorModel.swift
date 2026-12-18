@@ -112,7 +112,7 @@ final class GridEditorModel {
             loaded = true
             if let first = beats.first(where: { $0.b == 1 })?.t { playhead = first; viewStart = max(0, first - span * 0.25) }
             // Nothing analysed yet: do it now (a few hundred ms), so the editor never opens on an empty screen.
-            if active == nil || detail == nil || segments.isEmpty { analyse() }
+            if active == nil || analyzedGrid == nil || detail == nil || segments.isEmpty { analyse() }
         }
     }
 
@@ -418,9 +418,9 @@ final class GridEditorModel {
     /// Analyse what's missing (grid, waveform, sections + auto cues), e.g. a track that was just added.
     func analyse() {
         var kinds = ["structure"]
-        if state.grid == nil { kinds.insert("beatgrid", at: 0) }
+        if state.grid == nil || analyzedGrid == nil { kinds.insert("beatgrid", at: 0) }
         if detail == nil { kinds.append("waveform") }
-        if state.key == nil { kinds.append("key") }
+        if state.key == nil || analyzedKey == nil { kinds.append("key") }
         runAnalysis(kinds: kinds, label: GES.analysing)
     }
 

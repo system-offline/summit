@@ -129,7 +129,7 @@ pub struct SingleSource {
 }
 impl Default for SingleSource {
     fn default() -> Self {
-        SingleSource { on: false, width: 0.15, level: 0.25, breathe: 0.1, reminder_bars: 48.0, kelvin: 2700.0 }
+        SingleSource { on: false, width: 0.1, level: 0.25, breathe: 0.1, reminder_bars: 48.0, kelvin: 2700.0 }
     }
 }
 

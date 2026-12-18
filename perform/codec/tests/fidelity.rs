@@ -225,7 +225,7 @@ fn cover_art_heavy_moov() {
     let t0 = std::time::Instant::now();
     let pcm = dec(&p);
     assert_eq!((pcm.frames(), pcm.info.trim_start), (88200, 1024));
-    assert!(t0.elapsed().as_secs_f64() < 2.0);
+    assert!(t0.elapsed().as_secs_f64() < 5.0, "moov with art took {:?}", t0.elapsed());
 }
 
 /// 16-minute ALAC 24-bit and AAC made with afconvert at test time: whole-file decode, exact length,

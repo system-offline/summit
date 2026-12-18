@@ -121,6 +121,11 @@ def score(T, P):
         return r, {}
     per = periods(T.pulse)
     level, fs = metrical(T.pulse, est)
+    # a grid that merely slides through the beats (wrong tempo, or a constant grid on a moving tempo) can
+    # score best against a doubled truth: only call it double/half/… when its tempo really is that multiple
+    ratio = (60.0 / np.median(np.diff(est))) / T.bpm if T.bpm else 1.0
+    if level not in ("ok", "lost") and abs(ratio / LEVEL_FACTOR[level] - 1) > 0.06:
+        level = "lost"
     r["level"] = level
     r["f_fast"] = fs["ok"]
     # literature metrics (mir_eval, first 5 s trimmed as usual)

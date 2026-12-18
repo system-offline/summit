@@ -134,7 +134,7 @@ final class PerformShiftStore {
     }
 
     /// Recompute when the reference, the options or the library changed (a few ms in the core, off the main thread).
-    func refresh(_ r: PerformShiftRef?, revision: Int) async {
+    func refresh(_ r: PerformShiftRef?, revision: Int, core: SummitCore?) async {
         guard let r else {
             if table.ref != nil { set([], ref: nil) }
             done = nil
@@ -142,7 +142,7 @@ final class PerformShiftStore {
         }
         let q = query(for: r, revision: revision)
         guard q != done else { return }
-        guard let core = SessionGuard.shared.coreModel?.core else { return }
+        guard let core else { return }
         let hits = await Task.detached(priority: .userInitiated) {
             (try? core.call("shift.matches", q, as: [PerformShiftHit].self)) ?? []
         }.value
@@ -303,13 +303,15 @@ struct PerformShiftControls: View {
     @Bindable var state: PerformBrowserState
     @Bindable var store = PerformShiftStore.shared
     let reference: PerformShiftRef?
+    var compact = false
     @State private var showOptions = false
     @Environment(LibraryStore.self) private var library
+    @Environment(AppModel.self) private var app
 
     var body: some View {
-        let reason: String? = SessionGuard.shared.coreModel?.core == nil ? PerfShiftS.noCore : reference == nil ? PerfShiftS.noDeck : nil
+        let reason: String? = app.core.core == nil ? PerfShiftS.noCore : reference == nil ? PerfShiftS.noDeck : nil
         HStack(spacing: 4) {
-            PerformDeckButton(title: PerfShiftS.title, icon: "arrow.up.and.down.text.horizontal", lit: state.onlyShift, color: PerformShiftColor.color,
+            PerformDeckButton(title: compact ? "" : PerfShiftS.title, icon: "arrow.up.and.down.text.horizontal", lit: state.onlyShift, color: PerformShiftColor.color,
                               reason: reason, help: PerfShiftS.help, height: 24,
                               onRefuse: { model.refuse(nil, $0) }) { state.onlyShift.toggle() }
             IconButton("slider.horizontal.3", size: 11, help: PerfShiftS.options) { showOptions.toggle() }

@@ -150,7 +150,7 @@ struct GEZoomedWave: View {
                         while flags.contains(where: { $0.intersects(flag) }) { flag.origin.y += 15 }   // stack flags at the same spot
                         flags.append(flag)
                         ctx.fill(Path(flag), with: .color(auto ? col.opacity(0.35) : col))
-                        ctx.draw(Text(label).font(Typo.label(9.5)).foregroundColor(auto ? Tokens.hi : Tokens.ink), at: CGPoint(x: flag.minX + 4, y: 7), anchor: .leading)
+                        ctx.draw(Text(label).font(Typo.label(9.5)).foregroundColor(auto ? Tokens.hi : Tokens.ink), at: CGPoint(x: flag.minX + 4, y: flag.midY), anchor: .leading)
                     }
                     let px = x(model.playhead)
                     if px >= 0, px <= size.width {

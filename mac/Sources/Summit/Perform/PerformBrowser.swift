@@ -170,6 +170,7 @@ struct PerformBrowserPane: View {
     @Environment(PlaylistStore.self) private var playlists
     @Environment(AppModel.self) private var app
     @FocusState private var searchFocus: Bool
+    @State private var headerWidth: CGFloat = 1000   // [shift-match]
 
     private var match: PerformMatchRef? {
         model.matchReference.map { PerformMatchRef(bpm: $0.bpm.map { ($0 * 2).rounded() / 2 }, key: $0.key) }
@@ -221,7 +222,7 @@ struct PerformBrowserPane: View {
         .task(id: shiftRef.map { shift.query(for: $0, revision: library.revision) }) {
             try? await Task.sleep(for: .milliseconds(60))
             guard !Task.isCancelled else { return }
-            await shift.refresh(shiftRef, revision: library.revision)
+            await shift.refresh(shiftRef, revision: library.revision, core: app.core.core)
         }
         .onChange(of: shift.pinRequest, initial: true) {   // "Find Shift Matches" (track menu) turns Shift match on
             if shift.pinRequest != state.seenPin { state.seenPin = shift.pinRequest; state.onlyShift = true }
@@ -246,11 +247,14 @@ struct PerformBrowserPane: View {
             FlatSearchField(PerfS.searchPrompt, text: Binding(get: { state.query }, set: { state.setQuery($0) }), focus: $searchFocus)
                 .frame(maxWidth: 300)
                 .onExitCommand { state.setQuery("") }
-            PerformDeckButton(title: PerfS.matchesTitle, icon: "checkmark.seal", lit: state.onlyMatches, color: Tokens.green,
+            // [shift-match] Narrow (the Lighting screen's browser): icon-only Matches / Shift match, no legend.
+            let compact = headerWidth < 720
+            PerformDeckButton(title: compact ? "" : PerfS.matchesTitle, icon: "checkmark.seal", lit: state.onlyMatches, color: Tokens.green,
                        reason: match == nil ? PerfS.matchesNoDeck : nil, help: PerfS.matchesHelp, height: 24,
                        onRefuse: { model.refuse(nil, $0) }) { state.onlyMatches.toggle() }
-            PerformShiftControls(model: model, state: state, reference: shiftRef)   // [shift-match]
-            if state.onlyShift, let r = shift.ref {
+            PerformShiftControls(model: model, state: state, reference: shiftRef, compact: compact)   // [shift-match]
+            if compact {
+            } else if state.onlyShift, let r = shift.ref {
                 Text(PerfShiftS.legend(r)).foregroundStyle(PerformShiftColor.color)
                     .font(Typo.body(11)).lineLimit(1).truncationMode(.tail)
                     .help(PerfShiftS.legendHelp(r))
@@ -263,6 +267,7 @@ struct PerformBrowserPane: View {
         }
         .padding(.horizontal, Tokens.s3)
         .frame(height: 38)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: { headerWidth = $0 })
     }
 
     private func footer(_ n: Int, editable: Playlist?, canReorder: Bool) -> some View {

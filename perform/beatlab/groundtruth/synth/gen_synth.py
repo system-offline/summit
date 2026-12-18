@@ -465,7 +465,9 @@ def s10_sparse_intro(o, td):
                 on, inst = m.add(t, snare(m.rng, 1.0)), "snare"
             else:
                 off.append(m.add(t + 0.5 * p, kick(m.rng, 1.0, attack_ms=0.3, decay=0.09)))
-            m.add(t, hat(m.rng, 0.5))
+            th = m.add(t, hat(m.rng, 0.5))
+            if inst == "none":
+                on, inst = th, "hat"  # beat 3: only a quiet hat marks it
             m.add(t + 0.5 * p, hat(m.rng, 0.7))
         beats.append(beat(i, t, on, inst, pos + 1))
     m.pad(level=0.1)

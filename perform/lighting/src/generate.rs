@@ -834,6 +834,32 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 why.push(format!("white strobe over the last {} bar{} of the build", bars, if bars > 1.0 { "s" } else { "" }));
             }
         }
+        // Lighting UI agent: a build section that doesn't lead straight into a drop (into a verse / chorus) still
+        // builds: the Build effect over its last bars, straight into what follows (no hit, no black beat).
+        let drama = p.build_drama.clamp(0.0, 1.0);
+        if !into_drop && !silent && drama > 0.0 && sec.kind == SectionKind::Build {
+            let max_beats = 4.0 * if drama > 0.75 { 16.0 } else if drama > 0.4 { 8.0 } else { 4.0 };
+            let st = (e_beat - max_beats).max(s_beat);
+            if e_beat - st >= 4.0 {
+                let palc = family[pal_idx];
+                let bp = crate::build::BuildParams {
+                    intensity: master.min(1.0),
+                    strobe: strobe * (0.3 + 0.4 * drama),
+                    movement: p.movement.clamp(0.0, 1.0),
+                    tension: false,
+                    desaturate: 0.3 + 0.5 * drama,
+                    release: crate::build::BuildRelease::Straight,
+                    fog: false,
+                    colors: vec![palc[0], palc[1]],
+                    hit_beats: 0.0,
+                    user: false,
+                };
+                let mut c = cue(st, e_beat, palc[0], master);
+                c.effect = Some(Effect::Build(bp));
+                ctx.accents.push(c);
+                why.push(format!("build over the last {} bars into the next section: chase speeds up, wash towards white", ((e_beat - st) / 4.0).round()));
+            }
+        }
         if matches!(sec.kind, SectionKind::Drop) && !silent && strobe > 0.0 {
             let len = if strobe > 0.75 { 2.0 } else { 1.0 };
             let mut c = cue(s_beat, s_beat + len, WHITE, master);
