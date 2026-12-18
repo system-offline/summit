@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,16 +54,23 @@ fun PlaylistsScreen(bottomPad: Dp) {
     val flows = loose.filter { it.kind == "flow" }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomPad + 16.dp)) {
         item {
+            // narrow screens (the JM21): icons only, so the title keeps its row
+            val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 360
             Header("Playlists", actions = {
-                TextButton(onClick = { app.dialog = Dialog.NewFolder() }) { Icon(PI.Folder, null); Spacer(Modifier.width(4.dp)); Text("Folder") }
-                TextButton(onClick = { app.dialog = Dialog.NewPlaylist(makeActive = true) }) { Icon(PI.Add, null); Spacer(Modifier.width(4.dp)); Text("New") }
+                if (narrow) {
+                    IconButton(onClick = { app.dialog = Dialog.NewFolder() }) { Icon(PI.Folder, "New folder", tint = C.Cyan) }
+                    IconButton(onClick = { app.dialog = Dialog.NewPlaylist(makeActive = true) }) { Icon(PI.Add, "New playlist", tint = C.Cyan) }
+                } else {
+                    TextButton(onClick = { app.dialog = Dialog.NewFolder() }) { Icon(PI.Folder, null); Spacer(Modifier.width(4.dp)); Text("Folder") }
+                    TextButton(onClick = { app.dialog = Dialog.NewPlaylist(makeActive = true) }) { Icon(PI.Add, null); Spacer(Modifier.width(4.dp)); Text("New") }
+                }
             })
         }
         if (mine.isEmpty() && tree.isEmpty()) item { Empty("Start one with New, or ＋ on any song", PI.Queue) }
         items(tree, key = { (_, x) -> if (x is Folder) "d${x.id}" else "p${(x as Playlist).id}" }) { (d, x) ->
             if (x is Folder) {
                 val open = x.id !in closed
-                Row(Modifier.fillMaxWidth().clickable { app.repo.toggleFolder(x.id) }.padding(start = 16.dp + 20.dp * d, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                Row(Modifier.fillMaxWidth().clickable { app.repo.toggleFolder(x.id) }.padding(start = S.Edge + 20.dp * d, end = 0.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Icon(if (open) PI.Down else PI.Right, if (open) "Close" else "Open", Modifier.size(20.dp), tint = C.Muted)
                     Spacer(Modifier.width(6.dp))
@@ -79,8 +87,8 @@ fun PlaylistsScreen(bottomPad: Dp) {
         if (flows.isNotEmpty()) {
             item { SectionTitle("Flows from the desktop") }
             items(flows, key = { "f${it.id}" }) { p ->
-                Row(Modifier.fillMaxWidth().clickable { app.playlist(p.id) }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Mosaic(p, 48.dp); Spacer(Modifier.width(14.dp))
+                Row(Modifier.fillMaxWidth().clickable { app.playlist(p.id) }.padding(horizontal = S.Edge, vertical = S.Xs), verticalAlignment = Alignment.CenterVertically) {
+                    Mosaic(p, 44.dp); Spacer(Modifier.width(S.Md))
                     Column(Modifier.weight(1f)) { Text(p.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1); Text("${p.ids.size} songs", style = MaterialTheme.typography.bodySmall) }
                 }
             }
@@ -93,14 +101,14 @@ private fun PlaylistRow(p: Playlist, active: Int?, indent: Dp = 0.dp) {
     val app = LocalApp.current
     val lib = app.repo.lib.collectAsStateWithLifecycle().value ?: return
     val dur = remember(p.ids) { app.repo.idxs(p).sumOf { lib.tracks[it].dur } }
-    Row(Modifier.fillMaxWidth().clickable { app.playlist(p.id) }.padding(start = 16.dp + indent, end = 16.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Mosaic(p, if (indent > 0.dp) 48.dp else 60.dp)
-        Spacer(Modifier.width(14.dp))
+    Row(Modifier.fillMaxWidth().clickable { app.playlist(p.id) }.padding(start = S.Edge + indent, end = S.Edge, top = S.Xs, bottom = S.Xs), verticalAlignment = Alignment.CenterVertically) {
+        Mosaic(p, 44.dp)
+        Spacer(Modifier.width(S.Md))
         Column(Modifier.weight(1f)) {
             Text(p.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("${p.ids.size} songs · ${fmtLong(dur)}" + if (p.kind == "flow") " · flow" else "", style = MaterialTheme.typography.bodySmall)
         }
-        if (p.id == active) Text("Building", Modifier.clip(Pill).background(C.Green.copy(alpha = .12f)).padding(horizontal = 10.dp, vertical = 4.dp),
+        if (p.id == active) Text("BUILDING", Modifier.padding(start = S.Sm),
             style = MaterialTheme.typography.labelSmall, color = C.Green)
     }
 }
@@ -155,20 +163,21 @@ fun PlaylistScreen(id: Int, bottomPad: Dp) {
                         }
                     }
                 })
-                Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Mosaic(p, 112.dp, corner = 14.dp)
-                    Spacer(Modifier.width(16.dp))
+                Row(Modifier.padding(start = S.Edge, end = S.Edge, top = S.Sm), verticalAlignment = Alignment.CenterVertically) {
+                    Mosaic(p, 96.dp, corner = 14.dp)
+                    Spacer(Modifier.width(S.Md))
                     Column(Modifier.weight(1f)) {
                         if (Neon) NeonTitle(p.name, Modifier.clickable(enabled = editable) { app.dialog = Dialog.Rename(p.id) }, MaterialTheme.typography.headlineSmall)
                         else Text(p.name, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.clickable(enabled = editable) { app.dialog = Dialog.Rename(p.id) })
                         Text("${order.size} songs · ${fmtLong(dur)}", style = MaterialTheme.typography.bodyMedium, color = C.Muted)
                         if (editable) {
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(S.Sm))
                             val building = active == p.id
-                            Row(Modifier.clip(Pill).background(if (building) C.Green.copy(alpha = .12f) else C.Raised2)
+                            Row(Modifier.defaultMinSize(minHeight = S.Touch).background(if (building) C.Green.copy(alpha = .1f) else Color.Transparent, PxSmall)
+                                .border(1.dp, if (building) C.Green.copy(alpha = .4f) else C.Line, PxSmall)
                                 .clickable { repo.setActive(if (building) null else p.id); repo.say(if (building) "Stopped building ${p.name}" else "＋ now adds to ${p.name}") }
-                                .padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                .padding(horizontal = S.Md), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(if (building) PI.Snowflake else PI.PlaylistAdd, null, Modifier.size(16.dp), tint = if (building) C.Green else C.Text)
                                 Spacer(Modifier.width(6.dp))
                                 Text(if (building) "Building" else "Build this", style = MaterialTheme.typography.labelMedium, color = if (building) C.Green else C.Text)
@@ -220,7 +229,6 @@ fun SimilarScreen(chain: List<Int>, bottomPad: Dp) {
     val t = lib.tracks[seed]
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomPad + 16.dp)) {
         item { Header("Similar to ${t.name}", t.by, back = true, actions = {
-            ActiveChip()
             Box {
                 IconButton(onClick = { opts = true }) { Icon(PI.Gear, "How many", tint = C.Muted) }
                 DropdownMenu(opts, { opts = false }, containerColor = C.Raised2) {
@@ -229,12 +237,13 @@ fun SimilarScreen(chain: List<Int>, bottomPad: Dp) {
                 }
             }
         }) }
+        item { ActiveChip(Modifier.padding(start = S.Edge, top = S.Sm)) }
         if (chain.size > 1) item {  // the trail you followed; tap to go back to any step
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = S.Xs), verticalAlignment = Alignment.CenterVertically) {
                 chain.forEachIndexed { k, i ->
                     if (k > 0) Icon(PI.Right, null, Modifier.size(16.dp), tint = C.Faint)
-                    Text(lib.tracks[i].name, Modifier.clip(Pill).background(if (k == chain.lastIndex) C.Raised2 else C.Raised)
-                        .clickable(enabled = k < chain.lastIndex) { repeat(chain.lastIndex - k) { app.nav.popBackStack() } }.padding(horizontal = 10.dp, vertical = 5.dp)
+                    Text(lib.tracks[i].name, Modifier
+                        .clickable(enabled = k < chain.lastIndex) { repeat(chain.lastIndex - k) { app.nav.popBackStack() } }.padding(horizontal = S.Sm, vertical = S.Md)
                         .widthIn(max = 160.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = if (k == chain.lastIndex) C.Text else C.Muted)
                 }
@@ -247,7 +256,7 @@ fun SimilarScreen(chain: List<Int>, bottomPad: Dp) {
             }
         }
         item { SongRow(seed, { app.player.play(listOf(seed) + list.orEmpty(), 0, "Similar to ${t.name}") }) }
-        item { HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = C.Line) }
+        item { HorizontalDivider(Modifier.padding(vertical = S.Xs), color = C.Line) }
         val l = list
         if (l == null) item { Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(strokeWidth = 2.dp) } }
         else items(l, key = { "n$it" }) { i ->

@@ -12,6 +12,7 @@ val describe = git("describe", "--always", "--dirty")
 android {
     namespace = "com.willlauer.summit"
     compileSdk = 37
+    ndkVersion = "28.2.13676358"  // Summit: Perform's Rust engine (perform/android); AGP installs it when missing
 
     defaultConfig {
         applicationId = "com.willlauer.summit"
@@ -28,7 +29,31 @@ android {
         }
     }
     buildFeatures { compose = true; buildConfig = true }
+    sourceSets.getByName("main").jniLibs.directories.add(layout.buildDirectory.dir("perform/jniLibs").get().asFile.path)
+    testOptions { unitTests.isReturnDefaultValues = true }
 }
+
+// Summit: Perform. Builds the Rust engine (../perform/android, cdylib libperform_jni.so) for arm64-v8a with cargo-ndk
+// into build/perform/jniLibs before every build, so a normal app build includes it. Skipped (the app falls back to its
+// Kotlin stand-in engine) while the crate doesn't exist yet. Needs rustup + `cargo install cargo-ndk`.
+val performDir = rootProject.file("../perform")
+val performOut = layout.buildDirectory.dir("perform/jniLibs")
+val ndkDir = androidComponents.sdkComponents.ndkDirectory
+val buildPerformEngine by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Builds Summit: Perform's Rust engine for arm64-v8a"
+    val manifest = File(performDir, "android/Cargo.toml")
+    onlyIf { manifest.exists() }
+    inputs.files(fileTree(performDir) { include("**/*.rs", "**/Cargo.toml", "Cargo.lock"); exclude("target/**") })
+    outputs.dir(performOut)
+    workingDir = performDir
+    val cargo = File(System.getProperty("user.home"), ".cargo/bin/cargo").path
+    // --link-libcxx-shared: the keylock stretcher is C++, so libc++_shared.so ships next to the engine
+    commandLine(cargo, "ndk", "-t", "arm64-v8a", "-P", "31", "--link-libcxx-shared", "-o", performOut.get().asFile.path,
+        "build", "--release", "--manifest-path", manifest.path)
+    doFirst { environment("ANDROID_NDK_HOME", ndkDir.get().asFile.path) }
+}
+tasks.named("preBuild") { dependsOn(buildPerformEngine) }
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
@@ -49,4 +74,5 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-compose:3.6.3")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")
     implementation("sh.calvin.reorderable:reorderable:3.1.0")
+    testImplementation("junit:junit:4.13.2")
 }

@@ -185,8 +185,9 @@ fun KeyDialog(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit
     androidx.compose.ui.window.Dialog(onDismiss, androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         DisposableEffect(Unit) { Keys.inDialog = true; onDispose { Keys.inDialog = false } }
         Box(Modifier.fillMaxSize().background(Color(0xB302060C))) {
-            Column(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 56.dp, start = 20.dp, end = 20.dp).fillMaxWidth()
-                .clip(PxBig).background(C.Raised2).border(1.dp, Brush.horizontalGradient(listOf(C.Sign, C.Tube)), PxBig).padding(20.dp), content = content)
+            // flat: a solid band across the screen with an accent hairline on top, no box or gradient frame
+            Column(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 48.dp).fillMaxWidth()
+                .background(C.Panel).hairline(color = C.Tube.copy(alpha = .45f)).padding(horizontal = S.Lg, vertical = S.Lg), content = content)
             SummitKeyboard(Modifier.align(Alignment.BottomCenter))
         }
     }

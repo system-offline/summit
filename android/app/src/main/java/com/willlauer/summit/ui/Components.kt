@@ -116,15 +116,15 @@ fun SongRow(
         modifier.fillMaxWidth()
             .combinedClickable(onClick = onClick, onLongClick = { app.sheet = Sheet.Track(i, playlistId) })
             .background(if (playing) C.Cyan.copy(alpha = .07f) else Color.Transparent)
-            .padding(start = 16.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+            .padding(start = S.Edge, end = 0.dp, top = S.Xs, bottom = S.Xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (number != null) Text("$number", Modifier.width(26.dp), style = MaterialTheme.typography.labelMedium, color = C.Faint)
         Box(Modifier.alpha(if (dim) .45f else 1f)) {
-            Art(i, 46.dp)
+            Art(i, 40.dp)
             if (playing) Box(Modifier.matchParentSize().background(Color(0x88000000), Px), contentAlignment = Alignment.Center) { Equalizer(now.second) }
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(S.Md))
         Column(Modifier.weight(1f).alpha(if (dim) .5f else 1f)) {
             Text(t.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium, fontSize = 15.sp),
                 color = if (playing) C.Cyan else C.Text)
@@ -163,9 +163,9 @@ fun ActiveChip(modifier: Modifier = Modifier) {
     val active by app.repo.active.collectAsStateWithLifecycle()
     val p = pls.find { it.id == active }
     Row(
-        modifier.snowCap(4, icicles = false, depth = 2).clip(Pill).background(if (p != null) C.Green.copy(alpha = .1f) else C.Raised)
-            .border(1.dp, if (p != null) C.Green.copy(alpha = .35f) else C.Line, Pill)
-            .clickable { app.sheet = Sheet.Active }.padding(horizontal = 12.dp, vertical = 7.dp),
+        modifier.defaultMinSize(minHeight = S.Touch).background(if (p != null) C.Green.copy(alpha = .1f) else Color.Transparent, PxSmall)
+            .border(1.dp, if (p != null) C.Green.copy(alpha = .4f) else C.Line, PxSmall)
+            .clickable { app.sheet = Sheet.Active }.padding(horizontal = S.Md, vertical = S.Xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(if (p != null) PI.Snowflake else PI.PlaylistAdd, null, Modifier.size(16.dp), tint = if (p != null) C.Green else C.Muted)
@@ -175,19 +175,23 @@ fun ActiveChip(modifier: Modifier = Modifier) {
     }
 }
 
-/** Large screen title with an optional back arrow and trailing actions. */
+/** Screen title: one row with the back arrow, the title and the actions, over a hairline. */
 @Composable
 fun Header(title: String, subtitle: String? = null, back: Boolean = false, actions: @Composable RowScope.() -> Unit = {}) {
     val app = LocalApp.current
-    Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 6.dp, bottom = 4.dp)) {
-        Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (back) IconButton(onClick = { app.nav.popBackStack() }) { Icon(PI.Back, "Back") } else Spacer(Modifier.width(12.dp))
-            Spacer(Modifier.weight(1f))
+    Column(Modifier.fillMaxWidth().statusBarsPadding().hairline(top = false).padding(bottom = S.Sm)) {
+        Row(Modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp).padding(end = S.Xs), verticalAlignment = Alignment.CenterVertically) {
+            if (back) IconButton(onClick = { app.nav.popBackStack() }) { Icon(PI.Back, "Back") } else Spacer(Modifier.width(S.Edge))
+            Box(Modifier.weight(1f)) {
+                if (title.isNotEmpty()) {
+                    if (Neon) NeonTitle(title, style = MaterialTheme.typography.headlineSmall)
+                    else Text(title, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
             actions()
         }
-        if (Neon) NeonTitle(title, Modifier.padding(horizontal = 16.dp))
-        else Text(title, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.headlineMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (subtitle != null) Text(subtitle, Modifier.padding(horizontal = 16.dp, vertical = 2.dp), style = MaterialTheme.typography.bodyMedium, color = C.Muted)
+        if (subtitle != null) Text(subtitle, Modifier.padding(start = if (back) 44.dp else S.Edge, end = S.Edge), style = MaterialTheme.typography.bodySmall, color = C.Muted,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -212,7 +216,8 @@ fun PillButton(text: String, icon: ImageVector?, onClick: () -> Unit, primary: B
 
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier, action: (@Composable () -> Unit)? = null) {
-    Row(modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 18.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().padding(top = S.Sm).hairline().defaultMinSize(minHeight = S.Touch).padding(start = S.Edge, end = S.Xs, top = S.Sm, bottom = S.Xs),
+        verticalAlignment = Alignment.CenterVertically) {
         Text(if (Neon) text.uppercase() else text, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
         action?.invoke()
     }
@@ -220,7 +225,7 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier, action: (@Composab
 
 @Composable
 fun Empty(text: String, icon: ImageVector = PI.Note) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 32.dp, horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(icon, null, Modifier.size(36.dp), tint = C.Faint)
         Spacer(Modifier.height(10.dp))
         Text(text, style = MaterialTheme.typography.bodyMedium, color = C.Muted, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
@@ -242,9 +247,18 @@ fun LetterScrubber(letters: List<Char>, modifier: Modifier = Modifier, onLetter:
             verticalArrangement = Arrangement.SpaceEvenly, horizontalAlignment = Alignment.CenterHorizontally,
         ) { letters.forEach { Text("$it", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = if (it == active) C.Cyan else C.Muted) } }
         active?.let {
-            Box(Modifier.offset(x = (-64).dp).align(Alignment.Center).size(52.dp).clip(PxBig).background(C.Raised2), contentAlignment = Alignment.Center) {
+            Box(Modifier.offset(x = (-64).dp).align(Alignment.Center).size(52.dp).background(C.Panel).border(1.dp, C.Line), contentAlignment = Alignment.Center) {
                 Text("$it", style = MaterialTheme.typography.headlineSmall, color = C.Cyan)
             }
         }
+    }
+}
+
+/** A settings-style panel's title: a hairline across the top (unless [line] is off, for the first panel), then the title. */
+@Composable
+fun PanelTitle(text: String, line: Boolean = true) {
+    Column(Modifier.fillMaxWidth()) {
+        if (line) HorizontalDivider(Modifier.padding(top = S.Md), color = C.Line)
+        Text(text, Modifier.padding(top = S.Md, bottom = S.Xs), style = MaterialTheme.typography.titleMedium)
     }
 }

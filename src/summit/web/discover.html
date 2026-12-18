@@ -8,9 +8,13 @@
 <style>
   /* layout only: components come from shared.css */
   .basis { color: var(--muted); font-size: 12px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
-  @media (max-width: 1100px) { .cols { grid-template-columns: minmax(0, 1fr); } }
-  .frame { padding: 14px 16px; }
+  .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0; align-items: stretch; }
+  .frame { padding: 0; }
+  .cols > .frame:first-child { padding-right: 20px; }
+  .cols > .frame + .frame { padding-left: 20px; border-left: 1px solid var(--line); }
+  @media (max-width: 1100px) { .cols { grid-template-columns: minmax(0, 1fr); }
+    .cols > .frame:first-child { padding-right: 0; }
+    .cols > .frame + .frame { padding: 16px 0 0; margin-top: 16px; border-left: 0; border-top: 1px solid var(--line); } }
   .frame .sub { color: var(--muted); font-size: 12px; margin: -4px 0 10px; }
   .frame .actions { margin: 0 0 8px; }
   .row .where { color: var(--faint); font-size: 11px; white-space: nowrap; max-width: 34%; overflow: hidden; text-overflow: ellipsis; }

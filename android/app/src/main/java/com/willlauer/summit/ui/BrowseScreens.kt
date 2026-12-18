@@ -68,9 +68,9 @@ fun SearchScreen(ui: SearchUi, bottomPad: Dp) {
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomPad + 16.dp)) {
         item {
-            Column(Modifier.statusBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Column(Modifier.statusBarsPadding().padding(horizontal = S.Edge, vertical = S.Xs)) {
                 Row(
-                    Modifier.fillMaxWidth().height(52.dp).clip(Pill).background(C.Raised).border(1.dp, C.Line, Pill).padding(horizontal = 16.dp),
+                    Modifier.fillMaxWidth().height(48.dp).hairline(top = false, color = C.Tube.copy(alpha = .45f)),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(PI.Search, null, tint = C.Muted)
@@ -81,7 +81,7 @@ fun SearchScreen(ui: SearchUi, bottomPad: Dp) {
                     }
                     if (q.isNotEmpty()) IconButton(onClick = { ui.query = "" }) { Icon(PI.Close, "Clear", tint = C.Muted) }
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(S.Sm))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ActiveChip()
                     Spacer(Modifier.weight(1f))
@@ -109,9 +109,9 @@ fun SearchScreen(ui: SearchUi, bottomPad: Dp) {
         if (artists.isNotEmpty()) {
             item { SectionTitle("Artists") }
             item {
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = S.Xs), horizontalArrangement = Arrangement.spacedBy(S.Xs)) {
                     artists.forEach { a ->
-                        Row(Modifier.clip(Pill).background(C.Raised).clickable { app.artist(a.name) }.padding(start = 4.dp, end = 14.dp, top = 4.dp, bottom = 4.dp),
+                        Row(Modifier.clickable { app.artist(a.name) }.padding(horizontal = S.Sm, vertical = S.Xs),
                             verticalAlignment = Alignment.CenterVertically) {
                             Art(a.tracks[0], 32.dp, corner = 16.dp, px = 96)
                             Spacer(Modifier.width(8.dp))
@@ -146,8 +146,10 @@ fun LibraryScreen(ui: LibraryUi, bottomPad: Dp) {
     val liked by app.repo.liked.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
-        Header("Library", actions = { IconButton(onClick = { app.go("settings") }) { Icon(PI.Gear, "Settings", tint = C.Muted) } })
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Header("Library", actions = {
+            TextButton(onClick = { app.go("perform") }) { Text("PERFORM", style = MaterialTheme.typography.labelMedium, color = C.Tube) }  // Summit: Perform
+            IconButton(onClick = { app.go("settings") }) { Icon(PI.Gear, "Settings", tint = C.Muted) } })
+        Row(Modifier.padding(horizontal = S.Edge, vertical = S.Sm), horizontalArrangement = Arrangement.spacedBy(S.Sm)) {
             listOf("Artists", "Songs", "Liked").forEachIndexed { k, s -> Chip(s, ui.tab == k) { ui.tab = k } }
         }
         when (ui.tab) {
@@ -160,9 +162,9 @@ fun LibraryScreen(ui: LibraryUi, bottomPad: Dp) {
                         groups.forEach { (letter, list) ->
                             stickyHeader(key = "h$letter") { LetterHeader(letter) }
                             items(list, key = { "a" + it.norm }) { a ->
-                                Row(Modifier.fillMaxWidth().clickable { app.artist(a.name) }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Art(a.tracks[0], 44.dp, corner = 22.dp, px = 128)
-                                    Spacer(Modifier.width(12.dp))
+                                Row(Modifier.fillMaxWidth().clickable { app.artist(a.name) }.padding(horizontal = S.Edge, vertical = S.Xs), verticalAlignment = Alignment.CenterVertically) {
+                                    Art(a.tracks[0], 40.dp, corner = 20.dp, px = 128)
+                                    Spacer(Modifier.width(S.Md))
                                     Column(Modifier.weight(1f)) {
                                         Text(a.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(if (a.tracks.size == 1) "1 song" else "${a.tracks.size} songs", style = MaterialTheme.typography.bodySmall)
@@ -175,7 +177,7 @@ fun LibraryScreen(ui: LibraryUi, bottomPad: Dp) {
                 }
             }
             1 -> {
-                Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.padding(horizontal = S.Edge), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("A–Z", "Recently added", "BPM").forEachIndexed { k, s -> Chip(s, ui.sort == k, small = true) { ui.sort = k } }
                 }
                 val list = when (ui.sort) { 1 -> lib.byAdded; 2 -> lib.byBpm; else -> lib.byTitle }
@@ -207,16 +209,17 @@ fun LibraryScreen(ui: LibraryUi, bottomPad: Dp) {
 
 @Composable
 private fun LetterHeader(c: Char) {
-    Text("$c", Modifier.fillMaxWidth().background(C.Bg.copy(alpha = .85f)).padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.titleMedium, color = C.Cyan)
+    Text("$c", Modifier.fillMaxWidth().background(C.Bg).padding(horizontal = S.Edge, vertical = 2.dp), style = MaterialTheme.typography.titleMedium, color = C.Cyan)
 }
 
 @Composable
 fun Chip(text: String, on: Boolean, small: Boolean = false, onClick: () -> Unit) {
     if (Neon) {  // the desktop's segmented buttons: on = blue sign tint and edge
-        Box(Modifier.background(if (on) C.Sign.copy(alpha = .24f) else C.Tube.copy(alpha = .05f), Px).border(1.dp, if (on) C.Sign else C.Tube.copy(alpha = .35f), Px)
-            .clickable(onClick = onClick).padding(horizontal = if (small) 12.dp else 14.dp, vertical = if (small) 6.dp else 8.dp)) {
-            Text(text.uppercase(), style = MaterialTheme.typography.labelMedium.copy(fontSize = if (small) 11.sp else 12.sp, letterSpacing = 1.4.sp,
-                shadow = if (on) androidx.compose.ui.graphics.Shadow(C.Tube, androidx.compose.ui.geometry.Offset.Zero, 12f) else null), color = if (on) C.Hi else C.Tube)
+        Box(Modifier.defaultMinSize(minHeight = S.Touch).background(if (on) C.Sign.copy(alpha = .22f) else Color.Transparent, PxSmall)
+            .border(1.dp, if (on) C.Sign else C.Line, PxSmall)
+            .clickable(onClick = onClick).padding(horizontal = if (small) 10.dp else S.Md), contentAlignment = Alignment.Center) {
+            Text(text.uppercase(), style = MaterialTheme.typography.labelMedium.copy(fontSize = if (small) 11.sp else 12.sp, letterSpacing = 1.4.sp),
+                color = if (on) C.Hi else C.Muted, maxLines = 1)
         }
         return
     }
@@ -229,7 +232,7 @@ fun Chip(text: String, on: Boolean, small: Boolean = false, onClick: () -> Unit)
 @Composable
 fun PlayShuffle(list: List<Int>, label: String, extra: (@Composable RowScope.() -> Unit)? = null) {
     val app = LocalApp.current
-    Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.padding(horizontal = S.Edge, vertical = S.Sm), horizontalArrangement = Arrangement.spacedBy(S.Sm), verticalAlignment = Alignment.CenterVertically) {
         PillButton("Play", PI.Play, { app.player.play(list, 0, label) }, primary = true, enabled = list.isNotEmpty())
         PillButton("Shuffle", PI.Shuffle, { app.player.play(list, 0, label, shuffle = true) }, enabled = list.isNotEmpty())
         extra?.invoke(this)
@@ -248,7 +251,7 @@ fun AlbumScreen(name: String, bottomPad: Dp) {
     val dur = remember(list) { list.sumOf { lib.tracks[it].dur } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomPad + 16.dp)) {
         item { Header(name, "$by · ${list.size} songs · ${fmtLong(dur)}", back = true) }
-        item { Art(list[0], 220.dp, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), corner = 16.dp) }
+        item { Art(list[0], 200.dp, Modifier.padding(horizontal = S.Edge, vertical = S.Sm), corner = 16.dp) }
         item {
             PlayShuffle(list, name) {
                 if (artists.size == 1) IconButton(onClick = { app.artist(artists[0]) }) { Icon(PI.Person, "Artist", tint = C.Muted) }

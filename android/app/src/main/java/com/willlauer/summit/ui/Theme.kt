@@ -4,6 +4,8 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.ripple
@@ -129,6 +131,26 @@ object C {
 }
 /** The neon (desktop) styling is on. */
 val Neon: Boolean get() = L.neon
+
+/**
+ * One spacing scale for the whole app (no cards: areas are split by [hairline]s, whitespace and alignment).
+ * Edge is the left / right inset every row, title and divider lines up on.
+ */
+object S {
+    val Xs = 4.dp
+    val Sm = 8.dp
+    val Md = 12.dp
+    val Lg = 16.dp
+    val Edge = 12.dp
+    /** The smallest touch target (phones and the JM21's 3.2-inch screen). */
+    val Touch = 40.dp
+}
+
+/** A 1 dp separator in the low-contrast line colour along the top or bottom edge, the only divider the app uses. */
+fun Modifier.hairline(top: Boolean = true, color: Color? = null): Modifier = this.drawBehind {
+    val y = if (top) 0f else size.height - 1.dp.toPx()
+    drawRect(color ?: C.Line, Offset(0f, y), Size(size.width, 1.dp.toPx()))
+}
 
 private fun pixel(w: Int) = Font(R.font.pixelify, FontWeight(w), variationSettings = FontVariation.Settings(FontVariation.weight(w)))
 private fun inter(w: Int) = Font(R.font.inter, FontWeight(w), variationSettings = FontVariation.Settings(FontVariation.weight(w)))

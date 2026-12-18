@@ -11,6 +11,11 @@
     <!-- Home screen mode: the other apps, listed in Settings › Apps. -->
     <queries><intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent></queries>
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+    <!-- Summit: Perform: the DJ controller over Bluetooth LE MIDI (perform/MidiLink.kt). No location use. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <uses-feature android:name="android.software.midi" android:required="false" />
 
     <!-- Cleartext is for the Mac over USB (adb reverse) or a Tailscale IP: both stay on your own devices. -->
     <application

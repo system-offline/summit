@@ -31,6 +31,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.compose.currentBackStackEntryAsState
 import com.willlauer.summit.BuildConfig
 import com.willlauer.summit.data.Status
 import kotlinx.coroutines.launch
@@ -55,7 +56,7 @@ fun SummitRoot(app: AppState) {
             Backdrop(snow = lib == null)
             if (lib == null) { ConnectScreen(status); LandingScreen(); SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).navigationBarsPadding()); return@Box }
             val navBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-            val bottomPad = navBar + 62.dp + (if (ps.current != null) 66.dp else 0.dp) + (if (Keys.target != null && !Keys.inDialog) Keys.height else 0.dp)
+            val bottomPad = navBar + 56.dp + (if (ps.current != null) 50.dp else 0.dp) + (if (Keys.target != null && !Keys.inDialog) Keys.height else 0.dp)
             // Back at the top level (nothing left to go back to) does nothing: Summit stays open, it's the home screen.
             BackHandler(true) {}
             // After the glitch cut from the landing page: the app jitters into place (steps of shrinking sideways jolts).
@@ -83,11 +84,12 @@ fun SummitRoot(app: AppState) {
                 composable("playlist/{id}") { PlaylistScreen(it.arguments?.getString("id")?.toIntOrNull() ?: -1, bottomPad) }
                 composable("similar/{chain}") { e -> SimilarScreen(e.arguments?.getString("chain").orEmpty().split(',').mapNotNull { it.toIntOrNull() }.ifEmpty { listOf(0) }, bottomPad) }
                 composable("settings") { SettingsScreen(bottomPad) }
+                composable("perform") { com.willlauer.summit.perform.PerformScreen() }  // Summit: Perform (full screen, no tabs)
             }
-            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Transparent, C.Bg.copy(alpha = .92f), C.Bg), startY = 0f, endY = 80f))) {
+            val onPerform = nav.currentBackStackEntryAsState().value?.destination?.route == "perform"
+            if (!onPerform) Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .background(C.Bg)) {  // solid; the mini player's progress line or a hairline is its top edge
                 MiniPlayer()
-                if (ps.current != null) Spacer(Modifier.height(6.dp))
                 BottomTabs(app)
             }
             AnimatedVisibility(app.nowPlaying, enter = slideInVertically { it }, exit = slideOutVertically { it }) { NowPlaying() }
@@ -99,7 +101,7 @@ fun SummitRoot(app: AppState) {
             DialogHost()
             LandingScreen()
             SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).padding(bottom = bottomPad)) { d ->
-                Snackbar(d, containerColor = C.Raised2, contentColor = C.Text, shape = Px)
+                Snackbar(d, Modifier.hairline(color = C.Tube.copy(alpha = .45f)), containerColor = C.Panel, contentColor = C.Text, shape = androidx.compose.ui.graphics.RectangleShape)
             }
         }
     }
@@ -107,28 +109,18 @@ fun SummitRoot(app: AppState) {
 
 @Composable
 private fun BottomTabs(app: AppState) {
-    Row(Modifier.fillMaxWidth().snowCap(5, depth = 2).navigationBarsPadding().height(62.dp), verticalAlignment = Alignment.CenterVertically) {
+    // flat: a hairline on top, the current tab in ice with a short underline, the rest muted
+    Row(Modifier.fillMaxWidth().hairline().navigationBarsPadding().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
         val items = listOf(Tab.Map to PI.Compass, Tab.Search to PI.Search, Tab.Library to PI.Library, Tab.Playlists to PI.Queue)
         items.forEach { (t, icon) ->
             val on = app.tab == t
-            Column(Modifier.weight(1f).fillMaxHeight().clickable(remember { MutableInteractionSource() }, null) { app.openTab(t) },
+            Column(Modifier.weight(1f).fillMaxHeight().clickable(remember { MutableInteractionSource() }, null) { app.openTab(t) }
+                .drawBehind { if (on) { val w = 24.dp.toPx(); drawRect(C.Tube, androidx.compose.ui.geometry.Offset((size.width - w) / 2, 0f), androidx.compose.ui.geometry.Size(w, 2.dp.toPx())) } },
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                if (Neon) {  // the desktop's lit nav item: blue sign underglow and edge, ice-white glowing label
-                    Box(Modifier.clip(Px).background(if (on) Brush.verticalGradient(listOf(Color.Transparent, C.Sign.copy(alpha = .30f))) else Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent)))
-                        .drawBehind { if (on) drawRect(C.Sign, androidx.compose.ui.geometry.Offset(0f, size.height - 2.dp.toPx()), androidx.compose.ui.geometry.Size(size.width, 2.dp.toPx())) }
-                        .padding(horizontal = 18.dp, vertical = 4.dp)) {
-                        Icon(icon, t.label, tint = if (on) C.Tube else C.Muted)
-                    }
-                    Spacer(Modifier.height(3.dp))
-                    Text(t.label.uppercase(), style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.6.sp,
-                        shadow = if (on) androidx.compose.ui.graphics.Shadow(C.Tube, androidx.compose.ui.geometry.Offset.Zero, 14f) else null), color = if (on) C.Tube else C.Muted)
-                } else {
-                Box(Modifier.clip(Pill).background(if (on) C.Cyan.copy(alpha = .16f) else Color.Transparent).padding(horizontal = 18.dp, vertical = 4.dp)) {
-                    Icon(icon, t.label, tint = if (on) C.Glacier else C.Muted)
-                }
+                Icon(icon, t.label, tint = if (on) C.Tube else C.Muted)
                 Spacer(Modifier.height(2.dp))
-                Text(t.label, style = MaterialTheme.typography.labelSmall, color = if (on) C.Text else C.Muted)
-                }
+                Text(if (Neon) t.label.uppercase() else t.label, style = MaterialTheme.typography.labelSmall.copy(letterSpacing = if (Neon) 1.4.sp else 0.sp),
+                    color = if (on) C.Tube else C.Muted)
             }
         }
     }
@@ -176,18 +168,14 @@ fun SettingsScreen(bottomPad: androidx.compose.ui.unit.Dp) {
     LaunchedEffect(status) { serverVersion = if (local) null else runCatching { app.repo.api.version() }.getOrElse { "not reachable" } }
     Column(Modifier.fillMaxSize().padding(bottom = bottomPad)) {
         Header("Settings", back = true)
-        Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(16.dp)) {  // small screens (the JM21)
+        Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = S.Edge)) {  // small screens (the JM21)
             WifiPanel()
-            Spacer(Modifier.height(24.dp))
             UpdatePanel()
-            Spacer(Modifier.height(24.dp))
             AppsPanel()
-            Spacer(Modifier.height(24.dp))
             if (local) {  // a synced card: no server; Wi-Fi sync with the Mac above (data/Card.kt, data/Lan.kt)
                 CardPanel()
             } else {
-            Text("Summit server", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
+            PanelTitle("Summit server")
             ServerField(url) { url = it }
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -196,18 +184,16 @@ fun SettingsScreen(bottomPad: androidx.compose.ui.unit.Dp) {
                 Text(when (val s = status) { Status.Ready -> "Connected"; Status.Local -> "Card"; Status.Loading -> "Connecting…"; is Status.Offline -> "Offline: ${s.message}"; is Status.Failed -> s.message },
                     style = MaterialTheme.typography.bodySmall, color = if (status == Status.Ready) C.Green else C.Muted)
             }
-            Spacer(Modifier.height(24.dp))
             CardPanel()
-            Spacer(Modifier.height(24.dp))
             StreamingPicker()
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(S.Md))
             Text("Reach your Mac from anywhere with Tailscale: run `tailscale serve --bg 8766` on the Mac and use the https://….ts.net address it prints. "
                 + "Over USB during development, `adb reverse tcp:8766 tcp:8766` makes http://127.0.0.1:8766 work.", style = MaterialTheme.typography.bodySmall)
             }
-            Spacer(Modifier.height(24.dp))
-            Text("Version", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
+            PanelTitle("Version")
             Text("App ${BuildConfig.VERSION_NAME}" + if (local) "" else "\nMac ${serverVersion ?: "…"}", style = MaterialTheme.typography.bodySmall, color = C.Muted)
+            Spacer(Modifier.height(S.Lg))
         }
     }
 }
+

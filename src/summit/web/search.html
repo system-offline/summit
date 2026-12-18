@@ -8,13 +8,16 @@
 <style>
   /* layout only: components come from shared.css */
   .bigq { flex: 1; max-width: 560px; font-size: 15px; padding: 10px 14px; }
-  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 0 16px; }
   .row .meta { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
   .row .score { width: 46px; flex: none; }
   .row .addpl { visibility: hidden; }
   .row:hover .addpl { visibility: visible; }
-  .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 28px; }
-  @media (max-width: 1100px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+  .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0; }
+  .cols > :first-child { padding-right: 20px; }
+  .cols > * + * { padding-left: 20px; border-left: 1px solid var(--line); }
+  @media (max-width: 1100px) { .cols { grid-template-columns: minmax(0, 1fr); }
+    .cols > :first-child { padding-right: 0; } .cols > * + * { padding: 16px 0 0; border-left: 0; border-top: 1px solid var(--line); } }
 </style>
 </head>
 <body>

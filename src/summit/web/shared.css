@@ -477,25 +477,24 @@ details pre, pre.log { max-height: 220px; overflow: auto; margin: 0; padding: 9p
 :root .brand::after { content: var(--n-kana); font: 600 10px var(--sans); color: var(--tube); letter-spacing: .3em; text-shadow: 0 0 8px var(--tube); }
 :root .brand svg { color: var(--sign); filter: drop-shadow(0 0 6px var(--sign)); }
 :root button:not(.navitem):not(.like):not(.addpl):not(.bare):not(.x):not(.play) {
-  clip-path: var(--n-clip); border-radius: var(--n-radius); transform: skewX(var(--n-skew)); text-transform: var(--n-case); letter-spacing: var(--n-track);
-  font-weight: 600; background: color-mix(in srgb, var(--tube) 6%, transparent); border: 1px solid color-mix(in srgb, var(--tube) 60%, transparent);
-  color: var(--tube); box-shadow: inset 0 0 12px color-mix(in srgb, var(--tube) 14%, transparent); }
+  clip-path: none; border-radius: var(--radius-sm); transform: skewX(var(--n-skew)); text-transform: var(--n-case); letter-spacing: var(--n-track);
+  font-weight: 600; background: transparent; border: 1px solid color-mix(in srgb, var(--tube) 32%, transparent);
+  color: var(--tube); box-shadow: none; }
 :root button:not(.navitem):not(.like):not(.addpl):not(.bare):not(.x):not(.play):hover:not(:disabled) {
-  background: color-mix(in srgb, var(--tube) 18%, transparent); color: var(--hi); text-shadow: 0 0 8px var(--tube);
-  box-shadow: inset 0 0 18px color-mix(in srgb, var(--tube) 40%, transparent); }
+  background: color-mix(in srgb, var(--tube) 10%, transparent); border-color: color-mix(in srgb, var(--tube) 60%, transparent); color: var(--hi); }
 :root button.primary { background: var(--n-primary, var(--sign)) !important; color: var(--n-primary-ink, #fff) !important; border-color: transparent !important;
-  text-shadow: 0 0 6px rgba(255, 255, 255, .6); box-shadow: inset 0 0 14px rgba(255, 255, 255, .3) !important; }
-:root button.primary:hover:not(:disabled) { animation: flicker 1.4s steps(1) infinite; }
+  text-shadow: none; box-shadow: none !important; }
+:root button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--n-primary, var(--sign)) 80%, #fff) !important; }
 @keyframes flicker { 0%, 100% { opacity: 1; } 8% { opacity: .55; } 10% { opacity: 1; } 52% { opacity: .75; } 54% { opacity: 1; } }
 :root button.ghost { border-color: transparent !important; background: transparent !important; box-shadow: none !important; }
 :root .seg button.on, :root .tabs button.on { color: var(--hi); background: color-mix(in srgb, var(--sign) 24%, transparent) !important; border-color: var(--sign) !important; }
 :root .ptransport .pplay { background: var(--tube) !important; color: var(--ink) !important; }
-:root :is(.frame, .card) { clip-path: var(--n-panel-clip, var(--n-clip)); border-color: color-mix(in srgb, var(--sign) 38%, transparent);
-  box-shadow: inset 0 2px 0 var(--sign), inset 0 0 30px color-mix(in srgb, var(--violet) 9%, transparent); }
+/* No cards: an area is not a box. Areas are divided by 1 px hairlines (--line) or whitespace; each page draws its own rules. */
+:root :is(.frame, .card) { clip-path: none; background: none; border: 0; border-radius: 0; box-shadow: none; }
+:root a.card:hover { transform: none; background: rgb(var(--tint) / .04); }
 :root .navitem { text-transform: var(--n-case); letter-spacing: .1em; font-size: 12px; }
-:root .navitem.on { color: var(--tube); background: linear-gradient(90deg, color-mix(in srgb, var(--sign) 26%, transparent), transparent);
-  box-shadow: inset 3px 0 0 var(--sign); text-shadow: 0 0 8px var(--tube); }
-:root #player { border-top: 1px solid transparent; border-image: linear-gradient(90deg, var(--sign), var(--tube)) 1; }
+:root .navitem.on { color: var(--tube); background: color-mix(in srgb, var(--sign) 14%, transparent); box-shadow: inset 2px 0 0 var(--sign); }
+:root #player { border-top: 1px solid var(--line); }
 :root .wave .prog { background: linear-gradient(90deg, var(--sign), var(--tube)); box-shadow: 0 0 12px var(--sign); }
 :root .chip { border-radius: var(--n-chip-radius, 2px); text-transform: var(--n-case); font-size: 10.5px; letter-spacing: .08em; }
 :root button.danger { color: var(--danger) !important; border-color: color-mix(in srgb, var(--danger) 60%, transparent) !important; }
@@ -549,3 +548,28 @@ table.ti-ev td { padding: 3px 6px; border-top: 1px solid var(--line-soft); white
 .hist span { flex: 1; min-width: 3px; background: var(--cyan); opacity: .7; border-radius: 2px 2px 0 0; }
 .hist span.mid { background: var(--yellow); opacity: 1; }
 .hist-ax { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--faint); }
+
+/* =====================================================================
+   MINIMAL SURFACES: no cards anywhere. Areas are separated by 1 px hairlines (--line between areas, --line-soft between
+   rows) or by whitespace; controls are flat (thin outline, a tinted fill only when on). Things that float over other UI
+   (menus, popups, dialogs, toasts, map overlays) keep a solid background and a hairline border, without heavy shadows.
+   ===================================================================== */
+.seg { padding: 0; gap: 4px; border: 0; border-radius: 0; background: none; }
+.stats { gap: 0; }
+.stat { background: none; border: 0; border-radius: 0; padding: 2px 16px 2px 0; min-width: 0; }
+.stat + .stat { padding-left: 16px; border-left: 1px solid var(--line); }
+.tile { border: 0; border-bottom: 1px solid var(--line-soft); border-radius: 0; background: none; }
+.tile:hover { border-color: var(--line-soft); background: rgb(var(--tint) / .04); }
+.row, .tagrow, .pick, .toolsbox .rblock { border-radius: 0; }
+.facts span { border-radius: 2px; }
+.timeline { border-radius: var(--radius-sm); }
+.float, .menu, dialog, #toast, .selbar, .g-tip, .palette .box { border-radius: var(--radius); box-shadow: none; }
+.float { background: var(--menu-bg); backdrop-filter: none; -webkit-backdrop-filter: none; }
+.frame.help, .frame.note { background: var(--menu-bg); border: 1px solid var(--line); border-radius: var(--radius); }
+.device.on { background: color-mix(in srgb, var(--cyan) 7%, transparent); box-shadow: inset 2px 0 0 var(--cyan); }
+.device:hover { background: rgb(var(--tint) / .03); }
+.device .ico { background: none; }
+.panel-head { border-bottom-color: var(--line-soft); }
+.tabs button { border-width: 0 0 2px !important; border-style: solid !important; border-color: transparent !important; border-radius: 0 !important; background: none !important; }
+:root .tabs button.on { border-color: transparent transparent var(--sign) !important; background: none !important; color: var(--hi); }
+.split-x, .split-y { background: transparent; }  /* the panel's own hairline is the divider; the handle only lights up on hover */

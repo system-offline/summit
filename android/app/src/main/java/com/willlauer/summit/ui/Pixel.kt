@@ -93,19 +93,15 @@ fun LikeIcon(on: Boolean, size: Dp = 24.dp, modifier: Modifier = Modifier) =
 fun GameButton(text: String, icon: ImageVector?, onClick: () -> Unit, primary: Boolean = false, enabled: Boolean = true, modifier: Modifier = Modifier) {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
-    if (Neon) {  // the desktop's neon tube: cut corners, tube outline and inner glow, spaced capitals; primary is a lit sign
+    if (Neon) {  // flat: a thin tube outline; primary is a tinted fill. No glow, no inset, no lip.
         val fg = when { !enabled -> C.Faint; primary -> C.Hi; else -> C.Tube }
-        val bg = when { !enabled -> Color.Transparent; primary -> C.Sign; pressed -> C.Tube.copy(alpha = .18f); else -> C.Tube.copy(alpha = .06f) }
-        val edge = when { !enabled -> C.Line; primary -> Color.Transparent; else -> C.Tube.copy(alpha = .6f) }
-        val glow = androidx.compose.ui.graphics.Shadow(if (primary) Color.White.copy(alpha = .6f) else C.Tube, Offset.Zero, if (primary || pressed) 14f else 0f)
-        val shape = Px
-        val glowTop = (if (primary) Color.White else C.Tube).copy(alpha = if (primary) .22f else .12f)
-        Row(modifier.background(bg, shape).drawBehind {  // inset glow along the top, inside the cut-corner shape
-                drawOutline(shape.createOutline(size, layoutDirection, this), Brush.verticalGradient(listOf(glowTop, Color.Transparent), endY = size.height * .5f))
-            }.border(1.dp, edge, Px).clickable(src, null, enabled = enabled, onClick = onClick).padding(horizontal = 16.dp, vertical = 11.dp),
+        val bg = when { !enabled -> Color.Transparent; primary -> C.Sign.copy(alpha = if (pressed) .4f else .26f); pressed -> C.Tube.copy(alpha = .12f); else -> Color.Transparent }
+        val edge = when { !enabled -> C.Line; primary -> C.Sign; else -> C.Tube.copy(alpha = .35f) }
+        Row(modifier.defaultMinSize(minHeight = S.Touch).background(bg, PxSmall).border(1.dp, edge, PxSmall)
+            .clickable(src, null, enabled = enabled, onClick = onClick).padding(horizontal = S.Md, vertical = S.Sm),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-            if (icon != null) { Icon(icon, null, Modifier.size(18.dp), tint = fg); Spacer(Modifier.width(8.dp)) }
-            Text(text.uppercase(), style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 2.2.sp, shadow = glow), color = fg, maxLines = 1)
+            if (icon != null) { Icon(icon, null, Modifier.size(16.dp), tint = fg); Spacer(Modifier.width(6.dp)) }
+            Text(text.uppercase(), style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, letterSpacing = 1.2.sp), color = fg, maxLines = 1)
         }
         return
     }
@@ -220,7 +216,8 @@ fun PixelField(value: String, onValueChange: (String) -> Unit, modifier: Modifie
                keyboardOptions: KeyboardOptions = KeyboardOptions.Default, onDone: () -> Unit = {}) {
     Column(modifier) {
         if (label != null) { Text(label, style = MaterialTheme.typography.labelMedium, color = C.Muted); Spacer(Modifier.height(6.dp)) }
-        Box(Modifier.fillMaxWidth().clip(Px).background(C.Raised).border(P, C.Line, Px).padding(horizontal = 14.dp, vertical = 12.dp)) {
+        // flat: no box, just the text over a hairline that lights up in the accent colour
+        Box(Modifier.fillMaxWidth().defaultMinSize(minHeight = S.Touch).hairline(top = false, color = C.Tube.copy(alpha = .45f)).padding(vertical = 10.dp)) {
             if (value.isEmpty() && placeholder != null) Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = C.Faint)
             KeyField(value, onValueChange, Modifier.fillMaxWidth(),  // Summit's keyboard (ui/Keyboard.kt)
                 digits = keyboardOptions.keyboardType == androidx.compose.ui.text.input.KeyboardType.Number || keyboardOptions.keyboardType == androidx.compose.ui.text.input.KeyboardType.NumberPassword,

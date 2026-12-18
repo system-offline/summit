@@ -255,29 +255,29 @@ fun MapScreen(ui: MapUi, bottomPad: androidx.compose.ui.unit.Dp) {
     }
 
     // ---- floating controls ----
-    Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
+    Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = S.Edge, vertical = S.Sm)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                Modifier.weight(1f).height(48.dp).snowCap(2).clip(Pill).background(C.Panel.copy(alpha = .88f)).border(1.dp, C.Line, Pill)
-                    .clickable { app.openTab(Tab.Search) }.padding(horizontal = 16.dp),
+            Row(  // flat: a thin outline over a dark wash so it reads over the stars
+                Modifier.weight(1f).height(44.dp).background(C.Bg.copy(alpha = .82f), PxSmall).border(1.dp, C.Line, PxSmall)
+                    .clickable { app.openTab(Tab.Search) }.padding(horizontal = S.Md),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(PI.Search, null, tint = C.Muted)
                 Spacer(Modifier.width(10.dp))
-                Text("Songs, artists, vibes", color = C.Muted, style = MaterialTheme.typography.bodyLarge)
+                Text("Songs, artists, vibes", color = C.Muted, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.width(8.dp))
             RoundIcon(if (v3d) PI.Cube else PI.Flat, if (v3d) "Flat map" else "3D", active = v3d, enabled = space.xyz != null) { repo.set3D(!v3d) }
             Spacer(Modifier.width(8.dp))
             RoundIcon(PI.Layers, "Map options") { app.sheet = Sheet.MapOptions }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(S.Sm))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            ActiveChip()
+            ActiveChip(Modifier.background(C.Bg.copy(alpha = .82f), PxSmall))
             if (focus != null) {
                 Spacer(Modifier.width(8.dp))
-                Row(Modifier.clip(Pill).background(C.Panel.copy(alpha = .88f)).border(1.dp, C.Line, Pill).clickable { app.mapFocus = null }
-                    .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.defaultMinSize(minHeight = S.Touch).background(C.Bg.copy(alpha = .82f), PxSmall).border(1.dp, C.Line, PxSmall).clickable { app.mapFocus = null }
+                    .padding(start = S.Md, end = S.Sm), verticalAlignment = Alignment.CenterVertically) {
                     Text(focus.label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 150.dp))
                     Spacer(Modifier.width(4.dp)); Icon(PI.Close, "Clear", Modifier.size(16.dp), tint = C.Muted)
                 }
@@ -286,8 +286,8 @@ fun MapScreen(ui: MapUi, bottomPad: androidx.compose.ui.unit.Dp) {
     }
 
     if (hint) Box(Modifier.fillMaxSize().padding(bottom = bottomPad + 12.dp), contentAlignment = Alignment.BottomCenter) {
-        Text("Drag to move · twist to turn · two fingers up / down to tilt · pinch to zoom", Modifier.padding(horizontal = 24.dp).clip(Px)
-            .background(C.Raised2.copy(alpha = .95f)).padding(horizontal = 14.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall, color = C.Text)
+        Text("Drag to move · twist to turn · two fingers up / down to tilt · pinch to zoom", Modifier.fillMaxWidth()
+            .background(C.Bg.copy(alpha = .9f)).hairline().padding(horizontal = S.Edge, vertical = S.Sm), style = MaterialTheme.typography.bodySmall, color = C.Text)
     }
 
     // ---- the tapped track ----
@@ -304,10 +304,10 @@ fun MapScreen(ui: MapUi, bottomPad: androidx.compose.ui.unit.Dp) {
 @Composable
 private fun RoundIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, desc: String, active: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
-        Modifier.size(48.dp).snowCap(desc.length, icicles = false, depth = 2).clip(Pill).background(if (active) C.Cyan else C.Panel.copy(alpha = .88f)).border(1.dp, if (active) Color.Transparent else C.Line, Pill)
+        Modifier.size(44.dp).background(if (active) C.Sign.copy(alpha = .3f) else C.Bg.copy(alpha = .82f), PxSmall).border(1.dp, if (active) C.Sign else C.Line, PxSmall)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, desc, tint = if (active) C.Ink else if (enabled) C.Text else C.Faint) }
+    ) { Icon(icon, desc, tint = if (active) C.Hi else if (enabled) C.Text else C.Faint) }
 }
 
 @Composable
@@ -317,12 +317,13 @@ private fun TrackCard(i: Int, space: SpaceData, onClose: () -> Unit, onPlay: () 
     val liked by app.repo.liked.collectAsStateWithLifecycle()
     val t = lib.tracks[i]
     Column(
-        Modifier.padding(10.dp).fillMaxWidth().snowCap(6).clip(PxBig).background(Color(0xF014141F)).border(1.dp, C.Line, PxBig)
-            .clickable { app.sheet = Sheet.Track(i) }.padding(12.dp),
+        // docked, not floating: a solid strip with an accent hairline on top, like a sheet
+        Modifier.fillMaxWidth().background(C.Panel).hairline(color = C.Tube.copy(alpha = .45f))
+            .clickable { app.sheet = Sheet.Track(i) }.padding(start = S.Edge, end = S.Xs, top = S.Sm, bottom = S.Sm),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Art(i, 64.dp, corner = 12.dp)
-            Spacer(Modifier.width(12.dp))
+            Art(i, 56.dp, corner = 12.dp)
+            Spacer(Modifier.width(S.Md))
             Column(Modifier.weight(1f)) {
                 Text(space.groupName(i), style = MaterialTheme.typography.labelSmall, color = Color(space.colorOf(i)), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(t.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -330,10 +331,10 @@ private fun TrackCard(i: Int, space: SpaceData, onClose: () -> Unit, onPlay: () 
             }
             IconButton(onClick = onClose) { Icon(PI.Close, "Close", tint = C.Muted) }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(S.Sm))
         Row(verticalAlignment = Alignment.CenterVertically) {
             PillButton("Play", PI.Play, onPlay, primary = true)
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(S.Sm))
             PillButton("Similar", PI.Similar, { app.similar(listOf(i)) })
             Spacer(Modifier.weight(1f))
             IconButton(onClick = { app.repo.toggleLike(i) }) {

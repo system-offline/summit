@@ -8,9 +8,11 @@
 <style>
   /* layout only: components come from shared.css */
   .wrap { max-width: 720px; }
-  .frame { padding: 16px 18px; margin-bottom: 16px; }
+  .frame { padding: 0 0 20px; margin-bottom: 20px; border-bottom: 1px solid var(--line) !important; }
+  .frame:last-child { border-bottom: 0 !important; }
   .opt { display: flex; align-items: center; gap: 16px; padding: 10px 0; border-top: 1px solid var(--line-soft); }
   .opt:first-of-type { border-top: 0; }
+  .panel-head + .opt { border-top: 0; }
   .opt .what { flex: 1; min-width: 0; }
   .opt .what b { display: block; font-weight: 500; color: var(--text); }
   .opt .what span { color: var(--muted); font-size: 12px; }
