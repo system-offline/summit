@@ -11,6 +11,7 @@ use crate::deck::Deck;
 use crate::dsp::{crossfader_gains, fader_gain, headphone_mix, soft_clip, Smooth};
 use crate::state::Snapshot;
 use crate::track::Track;
+use crate::grid::GridSet;
 
 /// Largest block rendered in one go; longer requests are split.
 pub const MAX_BLOCK: usize = 1024;
@@ -24,7 +25,51 @@ pub enum Msg {
     /// Instant double: `deck` takes `from`'s track (`track`, the same Arc), position, play state,
     /// tempo, cues and loop. Ignored if `deck` is playing.
     Double { deck: u8, from: u8, track: Arc<Track>, gen: u64 },
+    /// [sync] The static/dynamic grids of the track loaded with `gen` (kept for a pending load
+    /// of that gen; dropped otherwise).
+    Grids { deck: u8, gen: u64, grids: Arc<GridSet> },
 }
+
+/// Things the audio thread is done with, freed by `CoreHandle::collect_garbage`.
+pub enum Garbage {
+    Track(Arc<Track>),
+    Grids(Arc<GridSet>),
+}
+
+/// [sync] Phase-lock state of a synced deck (see `Core::drive_sync`).
+#[derive(Clone, Copy, Debug)]
+struct SyncLock {
+    leader: Option<usize>,
+    /// Integral of the phase error, seconds².
+    integ: f64,
+    /// Feed-forward speed, low-passed over about a bar on live grids.
+    ff: f64,
+    /// The user's phase offset (follower beats), kept from a nudge while synced.
+    offset: f64,
+    /// Being nudged: take the resulting offset when the nudge ends.
+    nudging: bool,
+    /// Align by a jump at the next locked block (engage, restart, after a scratch).
+    align: bool,
+    /// Last measured error, seconds of output time (NaN when not phase-locked).
+    err: f64,
+}
+
+impl Default for SyncLock {
+    fn default() -> Self {
+        SyncLock { leader: None, integ: 0.0, ff: 0.0, offset: 0.0, nudging: false, align: true, err: f64::NAN }
+    }
+}
+
+/// Sync loop tuning. Proportional time constant (s): an error of e seconds is corrected at
+/// e / TAU_P of speed; integral time 4 × TAU_P (critically damped on this integrating plant).
+pub const SYNC_TAU_P: f64 = 0.35;
+/// Largest speed correction (fraction): 1 % pulls in 10 ms in about a second.
+pub const SYNC_U_MAX: f64 = 0.01;
+/// Live (jittery) grids with keylock off: correction over two bars, at most 0.3 %.
+pub const SYNC_U_MAX_LIVE: f64 = 0.003;
+/// Above this error (s) the follower jumps into phase instead of bending (master hot cue, an
+/// unquantized jump, a grid switch that moved the beat a lot).
+pub const SYNC_REALIGN_S: f64 = 0.020;
 
 pub struct Core {
     sr: u32,
@@ -48,7 +93,7 @@ pub struct Core {
     load: f32,
     load_max: f32,
     rx: Consumer<Msg>,
-    garbage: Producer<Arc<Track>>,
+    garbage: Producer<Garbage>,
     snap_in: triple_buffer::Input<Snapshot>,
     buf: [Vec<f32>; DECKS],
     measure: bool,
@@ -57,6 +102,8 @@ pub struct Core {
     /// ×½ / ×2 tempo multiplier chosen when sync engaged (half/double-time tracks).
     sync_mult: [f64; DECKS],
     key_sync: [bool; DECKS],
+    /// [sync] Phase-lock state per deck.
+    lock: [SyncLock; DECKS],
     /// [rec] Recording tap: master + cue buses into a lock-free ring (crate::record).
     rec: crate::record::Tap,
 }
@@ -64,7 +111,7 @@ pub struct Core {
 /// Non-real-time side of a core: send messages, read snapshots, collect old tracks.
 pub struct CoreHandle {
     pub tx: Producer<Msg>,
-    pub garbage: Consumer<Arc<Track>>,
+    pub garbage: Consumer<Garbage>,
     pub snap: triple_buffer::Output<Snapshot>,
     /// [rec] The recording tap's shared side.
     pub rec: Arc<crate::record::TapShared>,
@@ -124,6 +171,7 @@ impl Core {
             master: None,
             sync_mult: [1.0; DECKS],
             key_sync: [false; DECKS],
+            lock: [SyncLock::default(); DECKS],
             rec: crate::record::Tap::new(sample_rate),
         };
         core.publish();
@@ -233,6 +281,7 @@ impl Core {
                     self.decks[d].synced = true;
                 } else {
                     self.decks[d].synced = false;
+                    self.decks[d].sync_drive = false;
                     self.sync_mult[d] = 1.0;
                 }
             }
@@ -271,6 +320,20 @@ impl Core {
             MemoryCue { deck, action, seconds } => self.decks[deck as usize].memory_cue(action, seconds),
             CallCue { deck, direction } => self.decks[deck as usize].call_cue(direction),
             CrossfaderAssign { deck, side } => self.xf_assign[deck as usize] = side,
+            SyncGrid { deck, mode } => {
+                let d = deck as usize;
+                self.decks[d].set_grid_mode(mode);
+                // Re-lock on the new grid: bend in if close, jump if far (SYNC_REALIGN_S).
+                self.lock[d].integ = 0.0;
+                self.lock[d].ff = 0.0;
+                self.lock[d].offset = 0.0;
+                for f in 0..DECKS {
+                    if self.leader(f) == Some(d) {
+                        self.lock[f].integ = 0.0;
+                        self.lock[f].ff = 0.0;
+                    }
+                }
+            }
         }
     }
 
@@ -310,16 +373,18 @@ impl Core {
     }
 
     /// Latched sync and key sync follow the master every block.
-    fn follow_master(&mut self) {
+    fn follow_master(&mut self, n: usize) {
         for d in 0..DECKS {
-            let Some(o) = self.leader(d) else { continue };
+            self.decks[d].sync_drive = false;
+            let Some(o) = self.leader(d) else {
+                self.lock[d].err = f64::NAN;
+                self.lock[d].leader = None;
+                continue;
+            };
             if self.decks[d].synced {
-                if let (Some(my), Some(their)) = (self.decks[d].bpm(), self.decks[o].bpm()) {
-                    let rate = their * self.decks[o].rate * self.sync_mult[d] / my;
-                    if (rate - self.decks[d].rate).abs() > 1e-9 {
-                        self.decks[d].set_rate(rate);
-                    }
-                }
+                self.drive_sync(d, o, n);
+            } else {
+                self.lock[d].err = f64::NAN;
             }
             if self.key_sync[d] {
                 let shift = key_sync_shift(&self.decks[d], &self.decks[o]).unwrap_or(0.0);
@@ -328,8 +393,139 @@ impl Core {
         }
     }
 
-    /// Match this deck's tempo to the other deck; align beat phase too when both have a grid and
-    /// the other deck is playing. Picks ×½ / ×2 when that is closer (half/double-time tracks).
+    /// [sync] One block of the phase-lock loop for follower `d` and leader `o`, both on their
+    /// selected grids (static or dynamic), `n` frames ahead.
+    ///
+    /// Feed-forward: the speed that keeps the current beat relation exactly through the block
+    /// (master beat position at the block end, mapped through ×½/×1/×2 onto the follower's
+    /// grid) — the instantaneous tempo ratio, exact across beat and marker boundaries inside the
+    /// block. Feedback: a PI controller on the measured beat-phase error (seconds of output
+    /// time), bounded to ±1 % of speed with anti-windup; no dead zone. Live grids (a drummer's
+    /// per-beat markers) with keylock off: the feed-forward is low-passed over a bar and the
+    /// correction slowed to two bars, so the pitch doesn't wobble beat to beat. Errors over
+    /// 20 ms (and every (re)start) jump into phase. Scratching, vinyl ramps and reverse on either
+    /// deck pause the loop; a nudge of the follower is kept as a phase offset.
+    fn drive_sync(&mut self, d: usize, o: usize, n: usize) {
+        let sr = self.sr as f64;
+        let m = self.sync_mult[d];
+        let (Some(gf), Some(gm)) = (self.decks[d].grid(), self.decks[o].grid()) else {
+            self.lock[d].err = f64::NAN;
+            return;
+        };
+        if self.lock[d].leader != Some(o) {
+            // New master: keep the lock, restart the integrator; a big error jumps.
+            self.lock[d].leader = Some(o);
+            self.lock[d].integ = 0.0;
+            self.lock[d].ff = 0.0;
+        }
+        let (pm, pf) = (self.decks[o].audible(), self.decks[d].audible());
+        let (lm, lf) = (gm.period_at(pm), gf.period_at(pf));
+        let vm = self.decks[o].speed_ahead(n);
+        let lead = &self.decks[o];
+        let me = &self.decks[d];
+        let lead_moving = lead.is_running() && (lead.playing || lead.preview) && vm > 1e-3;
+        let me_moving = (me.playing || me.preview) && !me.scratch;
+        if !lead_moving || !me_moving {
+            // Tempo only (the master's set tempo at its local grid tempo), phase on the restart.
+            let r = m * lead.rate * lf / lm;
+            if (r - me.rate).abs() > 1e-12 {
+                self.decks[d].set_rate(r);
+            }
+            let l = &mut self.lock[d];
+            l.err = f64::NAN;
+            l.integ = 0.0;
+            l.ff = 0.0;
+            l.align = true;
+            return;
+        }
+        if me.in_ramp() || lead.in_ramp() || lead.scratch || me.reverse || lead.reverse {
+            let l = &mut self.lock[d];
+            l.err = f64::NAN;
+            l.integ = 0.0;
+            l.ff = 0.0;
+            l.align = true;
+            return;
+        }
+        let (bm, bf) = (gm.beat_at(pm), gf.beat_at(pf));
+        let nf = n as f64;
+        let bm1 = gm.beat_at(pm + vm * nf);
+        let v_ff = ((gf.frame_at(bf + m * (bm1 - bm)) - pf) / nf).max(0.0);
+        let live = (gf.live || gm.live) && !me.keylock && me.key_shift == 0.0;
+        let unsure = gf.unsure_at(pf) || gm.unsure_at(pm);
+        let bpb = gf.beats_per_bar().max(1) as f64;
+        let bend = me.bend();
+        let w = if m < 1.0 { m } else { 1.0 };
+        let l = &mut self.lock[d];
+        let raw = bf - m * bm - l.offset;
+        let e_b = raw - w * (raw / w).round();
+        let v = v_ff.max(0.05);
+        let e_s = e_b * lf / (sr * v);
+        let dt = nf / sr;
+        if bend != 0.0 {
+            // The DJ is nudging this deck: follow the master's tempo only; keep the result.
+            l.nudging = true;
+            l.integ = 0.0;
+            l.err = e_s;
+            self.decks[d].set_rate(v_ff);
+            return;
+        }
+        if l.nudging {
+            l.nudging = false;
+            l.offset += e_b;
+            l.err = 0.0;
+            l.ff = v_ff;
+            self.decks[d].set_rate(v_ff);
+            return;
+        }
+        if l.align || e_s.abs() > SYNC_REALIGN_S {
+            // Jump into phase (a 3 ms crossfade on the varispeed path), then lock.
+            l.align = false;
+            l.integ = 0.0;
+            l.ff = v_ff;
+            l.err = 0.0;
+            let to = gf.frame_at(bf - e_b);
+            let deck = &mut self.decks[d];
+            if (to - pf).abs() > 1e-6 {
+                deck.shift_frames(to - pf);
+            }
+            deck.set_rate(v_ff);
+            deck.sync_drive = true;
+            return;
+        }
+        // Feed-forward, smoothed over about a bar on live grids.
+        let bar_s = bpb * lf / (sr * v);
+        let ff = if live {
+            if l.ff <= 0.0 {
+                l.ff = v_ff;
+            }
+            l.ff += (v_ff - l.ff) * (1.0 - (-dt / bar_s).exp());
+            l.ff
+        } else {
+            l.ff = v_ff;
+            v_ff
+        };
+        let (tau, umax) = if live { ((2.0 * bar_s).max(SYNC_TAU_P), SYNC_U_MAX_LIVE) } else { (SYNC_TAU_P, SYNC_U_MAX) };
+        // Low-confidence spans: a quarter of the gain (hold the tempo, trust the grid less).
+        let kp = if unsure { 0.25 / tau } else { 1.0 / tau };
+        let ti = 4.0 * tau;
+        let u_raw = -kp * (e_s + l.integ / ti);
+        let u = u_raw.clamp(-umax, umax);
+        // Anti-windup: integrate only while unsaturated (or when it unwinds), and bound the
+        // integral's share to half the authority.
+        if u == u_raw || e_s.signum() != l.integ.signum() {
+            l.integ += e_s * dt;
+        }
+        let cap = 0.5 * umax * ti / kp;
+        l.integ = l.integ.clamp(-cap, cap);
+        l.err = e_s;
+        let deck = &mut self.decks[d];
+        deck.set_rate(ff * (1.0 + u));
+        deck.sync_drive = true;
+    }
+
+    /// Engage sync: match tempo (picking ×½ / ×2 when closer: half/double-time tracks) at both
+    /// decks' local grid tempos, then lock phase continuously (`drive_sync`): the first locked
+    /// block jumps into phase exactly (no dead zone), the loop holds it from there.
     fn sync(&mut self, d: usize) {
         let Some(o) = self.leader(d) else {
             // This deck is the master: nothing to follow now, but SYNC latches (lit, CDJ) so it
@@ -340,9 +536,11 @@ impl Core {
             }
             return;
         };
-        let (Some(my_bpm), Some(their_bpm)) = (self.decks[d].bpm(), self.decks[o].bpm()) else {
+        let (Some(gf), Some(gm)) = (self.decks[d].grid(), self.decks[o].grid()) else {
             return;
         };
+        let my_bpm = gf.bpm_at(self.decks[d].audible());
+        let their_bpm = gm.bpm_at(self.decks[o].audible());
         let target = their_bpm * self.decks[o].rate;
         let mut rate = target / my_bpm;
         let mut m = 1.0;
@@ -356,14 +554,27 @@ impl Core {
         self.sync_mult[d] = m;
         self.decks[d].set_rate(rate);
         self.decks[d].synced = true;
+        self.lock[d] = SyncLock { leader: Some(o), ..SyncLock::default() };
         if self.decks[o].is_running() || self.decks[o].playing {
-            if let (Some(pm), Some(po)) = (self.decks[d].beat_phase(), self.decks[o].beat_phase()) {
-                let mut diff = po - pm;
-                diff -= diff.round();
-                if diff.abs() > 0.002 {
-                    self.decks[d].shift_beats(diff);
-                }
+            // Lock now (aligns the phase this block if this deck plays too).
+            self.drive_sync(d, o, 1);
+            if !self.decks[d].playing {
+                self.align_paused(d, o);
             }
+        }
+    }
+
+    /// A paused follower is moved into phase with the playing master right away (as before).
+    fn align_paused(&mut self, d: usize, o: usize) {
+        let m = self.sync_mult[d];
+        let (Some(gf), Some(gm)) = (self.decks[d].grid(), self.decks[o].grid()) else { return };
+        let (pm, pf) = (self.decks[o].audible(), self.decks[d].audible());
+        let w = if m < 1.0 { m } else { 1.0 };
+        let raw = gf.beat_at(pf) - m * gm.beat_at(pm);
+        let e_b = raw - w * (raw / w).round();
+        let to = gf.frame_at(gf.beat_at(pf) - e_b);
+        if (to - pf).abs() > 1e-6 {
+            self.decks[d].shift_frames(to - pf);
         }
     }
 
@@ -375,8 +586,28 @@ impl Core {
                     if (deck as usize) < DECKS {
                         self.decks[deck as usize].load(track, gen);
                         self.decks[deck as usize].key = -1; // a Key command follows when known
+                        self.lock[deck as usize] = SyncLock::default();
                     } else {
-                        let _ = self.garbage.push(track);
+                        let _ = self.garbage.push(Garbage::Track(track));
+                    }
+                }
+                Msg::Grids { deck, gen, grids } => {
+                    let d = deck as usize;
+                    if d >= DECKS {
+                        let _ = self.garbage.push(Garbage::Grids(grids));
+                        continue;
+                    }
+                    let dk = &mut self.decks[d];
+                    if dk.pending_load_gen() == Some(gen) {
+                        if let Some((_, old)) = dk.pending_grids.replace((gen, grids)) {
+                            dk.push_grid_garbage(old);
+                        }
+                    } else if dk.gen == gen && dk.loaded() && dk.pending_load_gen().is_none() {
+                        dk.set_grids(grids);
+                        self.lock[d].integ = 0.0;
+                        self.lock[d].ff = 0.0;
+                    } else {
+                        let _ = self.garbage.push(Garbage::Grids(grids));
                     }
                 }
                 Msg::Stems { deck, gen, set } => {
@@ -394,8 +625,13 @@ impl Core {
                         a.copy_from(b);
                         self.sync_mult[d] = self.sync_mult[f];
                         self.decks[d].synced = self.decks[f].synced;
+                        // Same track, same grids (the Arc is shared, not copied).
+                        self.decks[d].grid_mode = self.decks[f].grid_mode;
+                        if let Some(g) = self.decks[f].grids.clone() {
+                            self.decks[d].set_grids(g);
+                        }
                     } else {
-                        let _ = self.garbage.push(track);
+                        let _ = self.garbage.push(Garbage::Track(track));
                     }
                 }
             }
@@ -406,8 +642,13 @@ impl Core {
         for d in 0..DECKS {
             for slot in 0..2 {
                 if let Some(t) = self.decks[d].garbage[slot].take() {
-                    if let Err(rtrb::PushError::Full(t)) = self.garbage.push(t) {
+                    if let Err(rtrb::PushError::Full(t)) = self.garbage.push(Garbage::Track(t)) {
                         std::mem::forget(t);
+                    }
+                }
+                if let Some(g) = self.decks[d].grid_garbage[slot].take() {
+                    if let Err(rtrb::PushError::Full(g)) = self.garbage.push(Garbage::Grids(g)) {
+                        std::mem::forget(g);
                     }
                 }
             }
@@ -454,7 +695,7 @@ impl Core {
 
     fn render_block(&mut self, out: &mut [f32], n: usize) {
         self.update_master();
-        self.follow_master();
+        self.follow_master(n);
         // Decks 3/4 cost nothing while empty and silent.
         let mut live = [false; DECKS];
         for d in 0..DECKS {
@@ -526,6 +767,7 @@ impl Core {
         s.master = self.master == Some(d);
         s.key_sync = self.key_sync[d];
         s.xf_assign = self.xf_assign[d] as u8;
+        s.sync_error_ms = if s.synced { self.lock[d].err * 1000.0 } else { f64::NAN };
         s
     }
 

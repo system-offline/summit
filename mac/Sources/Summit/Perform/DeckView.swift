@@ -317,6 +317,7 @@ struct PerformDeckPanel: View {
                               help: PerfS.quantizeHelp, height: 22, onRefuse: refuse) { model.setQuantize(d, !deck.quantize) }
             masterButton(short: short, height: 22)
             }
+            PerformGridToggle(model: model, d: d, height: 22, short: short, onRefuse: refuse)   // [sync] Static / Dynamic grid
             Spacer(minLength: 4)
             PerformDeckGroup {
             PerformDeckButton(icon: "chevron.left", lit: false, reason: emptyReason ?? (deck.memoryCues.isEmpty ? PerfS.memoryHelp : nil),
@@ -444,5 +445,31 @@ struct PerformDeckPanel: View {
         }
         .frame(width: compact ? 34 : 42)
         .opacity(model.audioOn ? 1 : 0.4)
+    }
+}
+
+// [sync] Static / Dynamic grid toggle (Perform decks and Lighting's compact decks). Lit = dynamic;
+// violet while the playhead is in a low-confidence span of the dynamic grid.
+struct PerformGridToggle: View {
+    let model: PerformModel
+    let d: Int
+    var height: CGFloat = 26
+    /// Narrow decks: an icon (a steady line = static, a wavy line = dynamic) instead of the word.
+    var short = false
+    var onRefuse: (String) -> Void = { _ in }
+
+    var body: some View {
+        let deck = model.decks[d]
+        let dynamic = deck.gridDynamic && deck.hasDynamicGrid
+        let reason: String? = !deck.loaded ? nil : (deck.hasDynamicGrid || deck.gridDynamic ? nil : PerfS.gridNoDynamic)
+        PerformDeckButton(title: short ? "" : (dynamic ? PerfS.gridDynamic : PerfS.gridStatic),
+                          icon: short ? (dynamic ? "waveform.path" : "minus") : nil, lit: dynamic,
+                          color: dynamic && deck.gridUnsure ? Tokens.violet : Tokens.cyan,
+                          reason: deck.loaded ? reason : L("light.deck.loadFirst", en: "Load a track first", ja: "先に曲をロードしてください"),
+                          help: PerfS.gridHelp + (dynamic && deck.gridUnsure ? "\n" + PerfS.gridUnsureHelp : ""),
+                          height: height, onRefuse: onRefuse) {
+            model.setSyncGrid(d, dynamic: !deck.gridDynamic)
+        }
+        .uiAnchor("perf.grid.\(d)")
     }
 }

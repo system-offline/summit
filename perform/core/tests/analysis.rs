@@ -42,6 +42,7 @@ impl Analyzer for FakeGrid {
                 beats_per_bar: 4,
                 markers: vec![],
                 confidence: Some(0.9),
+                static_grid: None,
             }),
             Output::Key(KeyResult {
                 source: String::new(),
@@ -217,6 +218,7 @@ fn user_grid_and_key_survive_reanalysis_and_reset_works() {
             },
         ],
         confidence: None,
+        static_grid: None,
     };
     let (_, active) = core
         .db

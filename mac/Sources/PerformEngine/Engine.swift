@@ -122,6 +122,23 @@ public final class Engine: @unchecked Sendable {
         }
     }
 
+    /// [sync] The track's static and dynamic grids for load `gen` (JSON from the library's
+    /// perform_track `grids`; perform/engine/src/grid.rs). Replaces the grid estimated at load.
+    public func setGrids(deck: Int, gen: UInt64, json: String) throws {
+        let r = pe_set_grids(h, Int32(deck), gen, json)
+        if r != PE_OK { throw EngineError.last(r) }
+    }
+
+    /// [sync] Beats of the deck's selected grid in [from, to) seconds (waveform beat lines), into
+    /// `out` (cleared; capacity kept, so no allocation per frame).
+    public func gridBeats(deck: Int, from: Double, to: Double, into out: inout [GridBeat]) {
+        out.removeAll(keepingCapacity: true)
+        withUnsafeTemporaryAllocation(of: PEBeat.self, capacity: 512) { buf in
+            let n = Int(pe_grid_beats(h, Int32(deck), from, to, buf.baseAddress, buf.count))
+            for i in 0..<max(0, n) { out.append(GridBeat(time: buf[i].time, inBar: Int(buf[i].beat_in_bar), unsure: buf[i].unsure)) }
+        }
+    }
+
     // MARK: state
 
     /// Per-frame state (fast path): a struct copy, no allocation, never waits on the audio thread.
@@ -200,4 +217,11 @@ public enum EngineError: Error, LocalizedError, Equatable {
         case .superseded: return "another track was loaded on this deck first"
         }
     }
+}
+
+/// [sync] One beat of a deck's grid: seconds, 1-based place in the bar, low confidence.
+public struct GridBeat: Sendable, Equatable {
+    public var time: Double
+    public var inBar: Int
+    public var unsure: Bool
 }
