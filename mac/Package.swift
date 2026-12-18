@@ -20,17 +20,23 @@ let package = Package(
         // C module over libperform_ffi.a (perform/ffi; built by scripts/build-engine.sh into Engine/lib).
         .systemLibrary(name: "CPerformEngine", path: "Sources/CPerformEngine"),
         .target(name: "PerformEngine", dependencies: ["CPerformEngine"], path: "Sources/PerformEngine",
-                swiftSettings: v5,
+                swiftSettings: v5 + [.define("SUMMIT_CORE")],
                 linkerSettings: [.unsafeFlags(["-L\(Context.packageDirectory)/Engine/lib"])]),
+        // The app's data source on Summit's own database (perform/core): answers the stores' API paths in-process,
+        // first-run import, backups, the helper (Python service) bridge. See Sources/SummitCoreKit/README in CoreBackend.swift.
+        .target(name: "SummitCoreKit", dependencies: ["SummitKit", "PerformEngine"], path: "Sources/SummitCoreKit",
+                swiftSettings: v5),
         // Tiny Objective-C helper (exception catching for the UI-test driver).
         .target(name: "SummitObjC", path: "Sources/SummitObjC"),
         // The app: shell + one folder per screen.
-        .executableTarget(name: "Summit", dependencies: ["SummitKit", "SummitUI", "PerformEngine", "SummitObjC"],
+        .executableTarget(name: "Summit", dependencies: ["SummitKit", "SummitUI", "PerformEngine", "SummitObjC", "SummitCoreKit"],
                           path: "Sources/Summit", swiftSettings: v5),
         .testTarget(name: "PerformEngineTests", dependencies: ["PerformEngine"], path: "Tests/PerformEngineTests",
                     swiftSettings: v5),
         // Map agent: pure map logic (colours, names, labels, camera, picking, lasso) in the app target.
         .testTarget(name: "MapTests", dependencies: ["Summit"], path: "Tests/MapTests", swiftSettings: v5),
+        .testTarget(name: "SummitCoreKitTests", dependencies: ["SummitCoreKit"], path: "Tests/SummitCoreKitTests",
+                    swiftSettings: v5),
         .testTarget(name: "SummitKitTests", dependencies: ["SummitKit"], path: "Tests/SummitKitTests",
                     resources: [.copy("Fixtures")]),
     ]

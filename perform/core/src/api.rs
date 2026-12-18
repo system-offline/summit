@@ -92,7 +92,9 @@ pub const METHODS: &[&str] = &[
     "settings.set",
     "analysis.queue_missing",
     "analysis.track",
+    "analysis.failures",
     "app.library",
+    "app.set_legacy",
     "app.playlists",
     "app.playlist.create",
     "app.playlist.update",
@@ -436,13 +438,28 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
             core.analysis.notify();
             json!({"queued": n})
         }
+        "analysis.failures" => {
+            let n: i64 = opt(p, "limit")?.unwrap_or(200);
+            json!(db.read(|c| compat::analysis_failures(c, n))?)
+        }
         "analysis.track" => {
             let uid: String = arg(p, "uid")?;
             db.read(|c| compat::track_analysis(c, &uid))?
         }
 
         // ---------------------------------------------------------------- the Python service's shapes (compat.rs)
-        "app.library" => db.read(compat::library)?,
+        "app.library" => {
+            // {rb_playlists?, rekordbox?}: the helper's rekordbox parts, passed through.
+            let rb = p.get("rb_playlists").cloned().unwrap_or(Value::Null);
+            let st = p.get("rekordbox").cloned().unwrap_or(Value::Null);
+            db.read(|c| compat::library(c, rb, st))?
+        }
+        "app.set_legacy" => {
+            let id: i64 = arg(p, "id")?;
+            let legacy: i64 = arg(p, "legacy")?;
+            db.write(|c| compat::set_legacy(c, id, legacy))?;
+            json!(true)
+        }
         "app.playlists" => json!(db.read(compat::playlists)?),
         "app.playlist.create" => db.write(|c| compat::create_playlist(c, p))?,
         "app.playlist.update" => {

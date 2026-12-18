@@ -209,7 +209,7 @@ struct LightTimeline: View {
             ctx.fill(Path(CGRect(x: x0, y: y, width: max(1, x1 - x0 - 1), height: h)), with: .color(c.opacity(0.18)))
             ctx.fill(Path(CGRect(x: x0, y: y + h * (1 - e), width: max(1, x1 - x0 - 1), height: h * e)), with: .color(c.opacity(0.55)))
             if x1 - x0 > 34 {
-                let t = ctx.resolve(Text(s.label ?? LightNames.sectionKind(s.kind)).font(Typo.label(9)).foregroundColor(Tokens.hi))
+                let t = ctx.resolve(Text(LightNames.sectionTitle(s.kind, s.label)).font(Typo.label(9)).foregroundColor(Tokens.hi))
                 ctx.draw(t, at: CGPoint(x: x0 + 4, y: y + 2), anchor: .topLeading)
             }
         }
@@ -254,7 +254,7 @@ struct LightTimeline: View {
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s2) {
             Text(L("light.tl.why", en: "Why", ja: "理由")).labelStyle(9.5, color: Tokens.tube)
             if let sec {
-                Text("\(sec.label ?? LightNames.sectionKind(sec.kind)) · \(time(w.seconds(sec.start)))–\(time(w.seconds(sec.end)))")
+                Text("\(LightNames.sectionTitle(sec.kind, sec.label)) · \(time(w.seconds(sec.start)))–\(time(w.seconds(sec.end)))")
                     .font(Typo.body(11.5, .medium)).foregroundStyle(LightNames.sectionColor(sec.kind)).fixedSize()
                 Text(sec.why ?? "—").font(Typo.small).foregroundStyle(Tokens.text).lineLimit(compact ? 1 : 2)
             } else if doc.sections?.isEmpty ?? true {

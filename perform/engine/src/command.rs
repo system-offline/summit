@@ -116,6 +116,16 @@ pub enum Command {
     Reloop { deck: u8 },
     /// Quantize: hot cues and loop points snap to the nearest beat.
     Quantize { deck: u8, on: bool },
+    /// Stems (perform/STEMS.md): `stem` 0..3 = vocals, drums, bass, inst; `action` toggle | on |
+    /// off | solo | reset (all on, full level); optional `level` 0..1 for that stem. Needs stems
+    /// attached to the deck (silently kept for later otherwise; reset on every load).
+    Stem {
+        deck: u8,
+        stem: u8,
+        action: crate::stems::StemAction,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        level: Option<f64>,
+    },
 }
 
 impl Command {
@@ -129,7 +139,7 @@ impl Command {
             | Eject { deck } | VinylSpeed { deck, .. } | VinylTimes { deck, .. } | Reverse { deck, .. }
             | SyncMode { deck, .. } | Master { deck } | KeySync { deck, .. } | Key { deck, .. }
             | KeyShift { deck, .. } | BeatJump { deck, .. } | LoopIn { deck } | LoopOut { deck }
-            | Reloop { deck } | Quantize { deck, .. } => Some(deck),
+            | Reloop { deck } | Quantize { deck, .. } | Stem { deck, .. } => Some(deck),
             _ => None,
         }
     }
@@ -162,6 +172,7 @@ impl Command {
             Command::Key { key, .. } => (-1..=23).contains(&key),
             Command::KeyShift { semitones, .. } => semitones.is_finite() && (-12.0..=12.0).contains(&semitones),
             Command::BeatJump { beats, .. } => beats.is_finite() && beats.abs() <= 512.0,
+            Command::Stem { stem, level, .. } => stem <= 3 && level.is_none_or(|l| l.is_finite()),
             Command::Pitch { value, .. }
             | Command::Volume { value, .. }
             | Command::Eq { value, .. }
@@ -232,6 +243,11 @@ impl Command {
             Command::BeatJump { beats, .. } => {
                 if !self.is_valid() {
                     return Err(format!("beat jump must be a finite number of beats (|beats| <= 512), got {beats}"));
+                }
+            }
+            Command::Stem { stem, .. } => {
+                if !self.is_valid() {
+                    return Err(format!("stem must be 0..3 (vocals, drums, bass, inst) with a finite level, got {stem}"));
                 }
             }
             Command::Pitch { value, .. }

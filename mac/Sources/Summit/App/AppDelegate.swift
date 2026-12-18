@@ -9,6 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var model: AppModel!
     var snapshot: SnapshotOptions?
     var keyMonitor: Any?
+    /// Detached screen windows (Windows agent, Shell/ShellWindows.swift).
+    var windows: ShellWindows!
 
     func applicationDidFinishLaunching(_ n: Notification) {
         let t0 = Date()
@@ -24,6 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             model.launchedAt = t0
             NSApp.mainMenu = MainMenu.build(model: model, delegate: self)
             makeWindow()
+            // The relaunch half of the windows flow restores what the first run left (as a normal launch does).
+            if (ProcessInfo.processInfo.environment["SUMMIT_UITEST"] ?? "").contains("windowsRelaunch") { windows.restore() }
             Task { await UITest.run(window: window as! SummitWindow, model: model, delegate: self) }
             return
         }
@@ -42,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             Task { await SnapshotRunner.run(s, window: window, model: model) }
         } else {
             window.makeKeyAndOrderFront(nil)
+            windows.restore()   // detached screen windows open at the last quit, where they were
             NSApp.activate(ignoringOtherApps: true)
             installKeyMonitor()
             Task {
@@ -73,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         host.sizingOptions = []
         window.contentView = host
         model.window = window
+        windows = ShellWindows(model: model, main: window)
         if snapshot == nil && !UITest.isRequested {
             window.setFrameAutosaveName("SummitMain")
             if !window.setFrameUsingName("SummitMain") { window.center() }
@@ -94,7 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// ⇧← / ⇧→ previous / next track. Mouse side buttons go back / forward.
     func installKeyMonitor() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .otherMouseDown]) { [weak self] e in
-            guard let self, NSApp.keyWindow === self.window else { return e }
+            guard let self, self.windows.owns(NSApp.keyWindow) else { return e }
             return self.handleKey(e)
         }
     }
@@ -103,8 +109,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Returns nil when the key was handled.
     func handleKey(_ e: NSEvent) -> NSEvent? {
         do {
-            guard self.window.attachedSheet == nil else { return e }
-            let r = self.model.router, p = self.model.player
+            // The window in use (main or a detached screen window) and its router.
+            let win: NSWindow = windows?.keyWindow ?? self.window
+            guard win.attachedSheet == nil else { return e }
+            let r = windows?.entry(window: win)?.router ?? self.model.router, p = self.model.player
             if e.type == .otherMouseDown {
                 if e.buttonNumber == 3 { r.back(); return nil }
                 if e.buttonNumber == 4 { r.forward(); return nil }
@@ -116,11 +124,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.model.toasts.show(HelpLayer.shared.isOn ? L("helpOn") : L("helpOff"))
                 return nil
             }
-            if self.window.firstResponder is NSText { return e }   // typing in a field / text view
+            if win.firstResponder is NSText { return e }   // typing in a field / text view
             let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
             switch (e.keyCode, mods) {
             case (53, []) where self.model.toasts.current != nil: self.model.toasts.dismiss()   // Esc: dismiss the toast
             case (49, []) where r.screen == .perform: break  // Perform: Space never starts the player over the mix
+            case (49, []) where windows?.entry(slot: .perform) != nil: break   // …nor while Perform is open in its own window
             case (49, []): p.toggle()                    // Space
             case (123, [.option]): r.back()              // ⌥←
             case (124, [.option]): r.forward()           // ⌥→

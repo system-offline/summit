@@ -2,10 +2,14 @@
 //! apps. See perform/DESIGN.md for the contract.
 
 pub mod command;
+pub mod controller;
+pub mod controller_sim;
 pub mod core;
 pub mod deck;
 pub mod dsp;
 pub mod engine;
+pub mod health; // [rec] Recording & Reliability
+pub mod record; // [rec]
 pub mod interp;
 pub mod midi;
 pub mod output;
@@ -13,10 +17,11 @@ pub mod script;
 #[cfg(all(feature = "midi", not(target_os = "android")))]
 pub(crate) mod midi_io;
 pub mod state;
+pub mod stems;
 pub mod track;
 pub mod xdjaz_map;
-#[cfg(all(feature = "xdjaz", target_os = "macos"))]
-pub(crate) mod xdjaz;
+#[cfg(all(feature = "xdjaz", not(target_os = "android")))]
+pub mod xdjaz;
 
 pub use command::{Command, EqBand, HeadphoneMode, HotcueAction, JogMode, VinylMethod};
 pub use engine::{Engine, OutputConfig, OutputDevice, Waveform};
@@ -25,3 +30,7 @@ pub use state::State;
 pub use track::Track;
 pub use output::Route;
 pub use xdjaz_map::{AzState, CtlEvent, TrackInfo};
+#[cfg(all(feature = "xdjaz", not(target_os = "android")))]
+pub use perform_xdjaz;
+#[cfg(all(feature = "xdjaz", not(target_os = "android")))]
+pub use xdjaz::MidiQueue;

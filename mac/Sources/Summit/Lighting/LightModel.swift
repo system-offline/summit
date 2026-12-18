@@ -184,9 +184,34 @@ final class LightModel {
         if self.app == nil {
             self.app = app
             TrackBadges.hasLights = { [weak self] id in self?.shows[id] != nil }
+            if Self.isSnapshot, let p = ProcessInfo.processInfo.environment["SUMMIT_LIGHT_SNAP"] { runSnapshotScript(p) }
         }
         refreshShows()
     }
+
+    /// Snapshot / test hooks (`--param` on the Lighting screen, `SUMMIT_LIGHT_SNAP` on any screen), comma-separated: `on`, `sel:<id>`, `gen:<id>`, `import`, `sheet:<id>`.
+    func runSnapshotScript(_ p: String) {
+        guard let app else { return }
+        for part in p.split(separator: ",").map(String.init) {
+            if part == "on" { turnOn() }
+            else if part == "import" {
+                Task { @MainActor in
+                    while !LightModel.shared.showsLoaded { try? await Task.sleep(for: .milliseconds(100)) }
+                    LightModel.shared.importSoundSwitch()
+                }
+            }
+            else if part.hasPrefix("sel:") { selectedID = String(part.dropFirst(4)) }
+            else if part.hasPrefix("gen:") { generate([String(part.dropFirst(4))]) }
+            else if part.hasPrefix("sheet:") { sheetIDs = [String(part.dropFirst(6))] }
+            else if part.hasPrefix("deck:") {
+                let id = String(part.dropFirst(5))
+                PerformModel.shared.attach(api: app.api, library: app.library, playlists: app.playlists, player: app.player,
+                                           toasts: app.toasts, undo: app.undoManager)
+                PerformModel.shared.load(id, deck: 0)
+            }
+        }
+    }
+
 
     static func isLocalTarget(_ t: String) -> Bool {
         let host = t.split(separator: ":").first.map(String.init) ?? t
@@ -276,7 +301,8 @@ final class LightModel {
     func refresh() {
         guard isOn else { return }
         guard let e = engine, PerformModel.shared.engine === e else {
-            // Perform's audio was stopped: the engine (and lighting with it) is gone.
+            // Perform's audio was stopped: drop our reference so the engine (and lighting with it) goes away.
+            engine?.lighting.disable()
             engine = nil; liveSource = nil; isOn = false
             lastError = L("light.err.audioStopped", en: "Lighting turned off because Perform's audio was stopped.",
                           ja: "パフォームの音声が停止したため、照明もオフになりました。")

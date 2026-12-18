@@ -293,6 +293,12 @@ Python module turns it off.
 - **Feedback**: button LEDs on the input note (0x7F on); PLAY/CUE blink when paused; SYNC, MASTER, KEY SYNC, MASTER
   TEMPO, VINYL, QUANTIZE, loop, pad-mode and pad LEDs from the engine state; `9D 0n` loaded; jog ring `BD 0n`
   (playhead) and `BD 04+n` (cue) at 1 + 72 × (t / 1.8 s mod 1), every 12 ms when changed.
+- **Deck-state timing**: rekordbox sends 0x21 every **8 ms** (125 Hz; p10–p90 7.9–8.1 ms in rbshim2.log) and
+  the unit scrolls the detail waveform from those positions. Summit first sent it every 50 ms from the last audio
+  snapshot (positions in ~6 ms steps), which the user saw as a laggy waveform. Now: a fixed 8 ms schedule
+  (`STATE_EVERY`), positions extrapolated from the snapshot's host time by the deck speed, waveforms/artwork only on
+  load. Measured on the unit: 125.0 Hz, p99 deviation 1.6–1.8 ms (HID write time); virtual unit: p99 0.1 ms,
+  shown-time error p99 2 ms. `State.xdjaz.state_hz` / `state_jitter_ms` show it live.
 - **Display**: each deck's 0x21 block, text, artwork, overview (600 columns), detail (the engine's 150 bins/s) and
   grid are built from the engine's loaded track plus `TrackInfo` (title, artist, key, 240×240 JPEG), resent on
   every load and info change, with position, effective BPM and shifted key every 50 ms.

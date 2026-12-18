@@ -64,6 +64,9 @@ pub fn test_venue(n: usize) -> Venue {
             cells: 1,
             position: None,
             beam_angle: None,
+            aim: None,
+            mount: None,
+            profile_id: None,
         })
         .collect();
     let ids = fixtures.iter().map(|f| f.id).collect();

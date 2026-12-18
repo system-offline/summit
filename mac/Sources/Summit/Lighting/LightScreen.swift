@@ -59,27 +59,13 @@ struct LightScreen: View {
         .onDisappear { m.screenDisappeared() }
     }
 
-    /// Snapshot / test hooks from `--param`, comma-separated: `on`, `sel:<id>`, `gen:<id>`, `import`, `sheet:<id>`.
     private func snapshotSetup() {
-        guard let p = app.router.route.param else { return }
-        for part in p.split(separator: ",").map(String.init) {
-            if part == "on" { m.turnOn() }
-            else if part == "import" { m.importSoundSwitch() }
-            else if part.hasPrefix("sel:") { m.selectedID = String(part.dropFirst(4)) }
-            else if part.hasPrefix("gen:") { m.generate([String(part.dropFirst(4))]) }
-            else if part.hasPrefix("sheet:") { m.sheetIDs = [String(part.dropFirst(6))] }
-            else if part.hasPrefix("deck:") {
-                let id = String(part.dropFirst(5))
-                PerformModel.shared.attach(api: app.api, library: app.library, playlists: app.playlists, player: app.player,
-                                           toasts: app.toasts, undo: app.undoManager)
-                PerformModel.shared.load(id, deck: 0)
-            }
-        }
+        if let p = app.router.route.param { m.runSnapshotScript(p) }
     }
 
     @ViewBuilder private var stage: some View {
         ZStack(alignment: .topLeading) {
-            VizStageScreen(source: m.liveSource ?? demo, offscreen: LightModel.isSnapshot,
+            VizStageScreen(source: ShellWindows.shared?.isOpen(.visualizer) == true ? nil : (m.liveSource ?? demo),   // popped out: no 2nd stage offscreen: LightModel.isSnapshot,
                            snapshotTime: LightModel.isSnapshot ? 12 : nil, showStats: m.isOn)
                 .id(m.isOn)   // a new canvas when switching demo ↔ live
             if !m.isOn {
@@ -95,6 +81,11 @@ struct LightScreen: View {
                 .padding(.top, 38 + Tokens.s2).padding(.leading, Tokens.s3)
                 .allowsHitTesting(false)
             }
+        }
+        // Windows agent: pop the stage out (projector / second display); while out, this spot says where it is.
+        .overlay { ShellPoppedOut(kind: .visualizer) }
+        .overlay(alignment: .topTrailing) {
+            if !LightModel.isSnapshot { ShellPopOutButton(kind: .visualizer).padding(.top, 38 + Tokens.s2).padding(.trailing, Tokens.s3) }
         }
     }
 }
@@ -373,7 +364,7 @@ enum LightNames {
 
     static func state(_ s: LightShowState?, available: Bool) -> String {
         switch s {
-        case .soundswitch: L("light.st.ss", en: "SoundSwitch script", ja: "SoundSwitch スクリプト")
+        case .soundswitch: L("light.st.ss", en: "SoundSwitch script", ja: "SoundSwitch")
         case .generated(let st): L("light.st.gen", en: "Generated · {s}", ja: "生成・{s}", ["s": style(st)])
         case .other(let g): g.isEmpty ? L("light.st.other", en: "Show", ja: "ショー") : g
         case nil: available ? L("light.st.avail", en: "Script in SoundSwitch", ja: "SoundSwitch にあり") : L("light.st.none", en: "No show", ja: "ショーなし")
@@ -392,6 +383,13 @@ enum LightNames {
         case "outro": L("light.sec.outro", en: "Outro", ja: "アウトロ")
         default: k.capitalized
         }
+    }
+
+    /// The generator's label ("Drop 2") in English; the kind in the UI language plus the number otherwise.
+    static func sectionTitle(_ kind: String, _ label: String?) -> String {
+        if Localizer.shared.lang == .en, let label { return label }
+        let n = label?.split(separator: " ").last.flatMap { Int($0) }
+        return sectionKind(kind) + (n.map { " \($0)" } ?? "")
     }
 
     static func sectionColor(_ k: String) -> Color {

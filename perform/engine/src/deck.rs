@@ -190,6 +190,9 @@ pub struct Deck {
     in_buf: Vec<f32>,
     in_lat: f64,
     out_lat: f64,
+
+    /// Stems (vocals/drums/bass/inst mixed at the source; engine/src/stems.rs).
+    pub stems: crate::stems::DeckStems,
 }
 
 const FILTER_Q: f32 = 0.9;
@@ -288,6 +291,7 @@ impl Deck {
             in_buf: vec![0f32; 2 * (CTRL * MAX_TEMPO as usize + 8)],
             in_lat,
             out_lat,
+            stems: crate::stems::DeckStems::new(sample_rate, (3.0 * in_lat) as usize + 128),
         }
     }
 
@@ -410,6 +414,7 @@ impl Deck {
         self.last_loop = None;
         self.key_shift = 0.0;
         self.synced = false;
+        self.stems.detach(); // stems belong to the old track (the keeper frees them)
         self.iso.reset();
         self.lp.reset();
         self.hp.reset();
@@ -1005,6 +1010,8 @@ impl Deck {
         let s = &track.samples;
         let frames = track.frames;
         let ff = frames as f64;
+        // Stems: mix at the source with ramping gains (None = the plain mix, bit-exact paths).
+        let stems = if self.stems.active() && !self.legacy_interp { self.stems.set.clone() } else { None };
         let (v0, v1) = (self.vel_prev, self.vel);
         let mut ended = false;
         let xl = self.xf_len as f32;
@@ -1012,7 +1019,19 @@ impl Deck {
             // Speed changes smoothly inside the block (no per-block steps in pitch).
             let step = if self.legacy_interp { v1 } else { v0 + (v1 - v0) * (f + 1) as f64 / m as f64 };
             let p = self.pos;
-            let mut y = if step == 1.0 && p.fract() == 0.0 {
+            let co = if stems.is_some() { self.stems.advance() } else { [1.0, 0.0, 0.0, 0.0] };
+            let mut y = if let Some(st) = &stems {
+                if step == 1.0 && p.fract() == 0.0 {
+                    let i = p as usize;
+                    if i < frames {
+                        crate::stems::frame(s, st, &co, i)
+                    } else {
+                        [0.0, 0.0]
+                    }
+                } else {
+                    crate::stems::read(&self.sinc, s, st, &co, frames, p, step, &mut self.taps)
+                }
+            } else if step == 1.0 && p.fract() == 0.0 {
                 // Plain playback on whole frames: bit-exact.
                 let i = p as usize;
                 if i < frames {
@@ -1031,7 +1050,10 @@ impl Deck {
             };
             if self.xf_left > 0 {
                 // Raised-cosine crossfade from the old read position (which keeps playing on).
-                let old = interp::read(&self.sinc, s, frames, self.xf_pos, step, &mut self.taps);
+                let old = match &stems {
+                    Some(st) => crate::stems::read(&self.sinc, s, st, &co, frames, self.xf_pos, step, &mut self.taps),
+                    None => interp::read(&self.sinc, s, frames, self.xf_pos, step, &mut self.taps),
+                };
                 let g = 1.0 - self.xf_left as f32 / xl;
                 let g = 0.5 - 0.5 * (std::f32::consts::PI * g).cos();
                 y = [old[0] + (y[0] - old[0]) * g, old[1] + (y[1] - old[1]) * g];
@@ -1072,6 +1094,7 @@ impl Deck {
         }
         // Keep `track` alive only for this block: the deck still owns its own Arc.
         drop(track);
+        drop(stems);
     }
 
     #[cfg(not(feature = "keylock"))]
@@ -1099,7 +1122,11 @@ impl Deck {
         let prime = (3.0 * self.in_lat) as usize + 64;
         let start = h.saturating_sub(prime);
         if h > start {
-            st.seek(&track.samples[2 * start..2 * h], tempo);
+            if self.stems.active() {
+                st.seek(self.stems.prime_buf(&track.samples, start, h), tempo);
+            } else {
+                st.seek(&track.samples[2 * start..2 * h], tempo);
+            }
         }
     }
 
@@ -1120,6 +1147,7 @@ impl Deck {
             return;
         };
         let frames = track.frames as f64;
+        let stems = if self.stems.active() { self.stems.set.clone() } else { None };
         // Gather input frames from the read head, following the loop and padding past the end.
         let mut h = self.read_head;
         for f in 0..in_n {
@@ -1130,8 +1158,15 @@ impl Deck {
             }
             let i = h as usize;
             if h >= 0.0 && i < track.frames {
-                self.in_buf[2 * f] = track.samples[2 * i];
-                self.in_buf[2 * f + 1] = track.samples[2 * i + 1];
+                if let Some(st) = &stems {
+                    let co = self.stems.advance();
+                    let y = crate::stems::frame(&track.samples, st, &co, i);
+                    self.in_buf[2 * f] = y[0];
+                    self.in_buf[2 * f + 1] = y[1];
+                } else {
+                    self.in_buf[2 * f] = track.samples[2 * i];
+                    self.in_buf[2 * f + 1] = track.samples[2 * i + 1];
+                }
             } else {
                 self.in_buf[2 * f] = 0.0;
                 self.in_buf[2 * f + 1] = 0.0;
@@ -1233,6 +1268,7 @@ impl Deck {
             key: self.key,
             key_shift: self.key_shift,
             quantize: self.quantize,
+            stems: self.stems.snap(),
         }
     }
 }

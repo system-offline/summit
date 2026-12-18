@@ -161,6 +161,16 @@ State JSON: `{ "sample_rate", "decks": [ { "path", "status": "empty|loading|read
 "load_max"}, "seq", "time" }`. `time` is the engine clock so the
 UI can interpolate positions between polls.
 
+- Virtual controller harness (2026-12-18), for every controller map (XDJ-AZ, DJControl MIX, DDJ):
+  `perform_engine::controller_sim`: `Script` (timed MIDI, built in code or parsed from capture lines
+  `"<secs> MIDI <hex>"`), `MidiPort` (`send` input, `take_output` LEDs) with `EngineMidi(&engine)` for the
+  `midi_in`/`take_midi_out` path and `VirtualAzPort::attach(&engine)` for a virtual XDJ-AZ
+  (`Engine::start_virtual_xdjaz(SimHandle)`, same thread as the hardware, no audio routing), `LedState` for
+  LED assertions. `perform_xdjaz::sim`: `VirtualAz` transport (answers keep-alives, records every HID report and
+  MIDI message, unplug/replug) and `SimLog` checks: `items()` (fragment reassembly), `text`, `missing_deck_items`,
+  `deck_time_ms`/`deck_times`, `deck_bpm`, `leds`, `keepalives`, `control_times`; `interval_stats` and
+  `position_error` for timing. Example: `engine/tests/xdjaz_virtual.rs`; captured input in `engine/tests/fixtures`.
+  New HID controllers implement `perform_xdjaz::Transport` the same way.
 - Additive (2026-12-18, XDJ-AZ): per deck `master`, `key_sync`, `key`, `key_shift`, `quantize`; top-level `master`
   (deck or null) and `xdjaz` (`enabled`, `connected`, `live`, `sessions`, `error`, `audio`, `shift`, `vinyl`, `pad_mode`,
   `recent`: the controller-check log, same shape as `midi.recent`). Engine API: `set_track_info(deck, TrackInfo)`,

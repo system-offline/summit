@@ -33,6 +33,33 @@ pub struct Show {
     pub sections: Vec<Section>,
     /// Cue timelines, one per fixture group, layered in order (later wins).
     pub tracks: Vec<GroupTrack>,
+    /// Set when the user edited this show in the timeline editor (the "user source" rule: generation
+    /// never overwrites it; see `edit.rs`). None = machine-made (generated / imported / autoloop).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<EditInfo>,
+}
+
+/// Provenance of a user-edited show (mirrors the beat-grid `source = user` rule).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct EditInfo {
+    /// Version number of this saved edit (1, 2, 3 …; `shows/<id>.versions/` keeps the older ones).
+    pub version: u32,
+    /// Version it was edited from (0 = from the machine-made show).
+    #[serde(default)]
+    pub parent: u32,
+    /// Unix seconds of the save.
+    #[serde(default)]
+    pub edited_at: u64,
+    /// What the edit started from: generator name + seed + style of the machine-made show.
+    #[serde(default)]
+    pub base_generator: String,
+    #[serde(default)]
+    pub base_seed: u64,
+    #[serde(default)]
+    pub base_style: String,
+    /// Number of edit operations in this version (for the "why" view).
+    #[serde(default)]
+    pub ops: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -273,7 +300,7 @@ pub enum Effect {
 
 impl Show {
     pub fn new(meta: ShowMeta) -> Show {
-        Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![] }
+        Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![], edit: None }
     }
 
     pub fn from_json(s: &str) -> Result<Show, String> {
@@ -286,6 +313,19 @@ impl Show {
 
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("show serialises")
+    }
+
+    /// True when the user edited this show (generation must not replace it).
+    pub fn is_user_edited(&self) -> bool {
+        self.edit.is_some()
+    }
+
+    /// Track time (ms) → show timebase value (inverse of `to_ms`).
+    pub fn from_ms(&self, ms: f64) -> f64 {
+        match self.timebase {
+            Timebase::Ms => ms,
+            Timebase::Beats => (ms - self.meta.beat_offset_ms) / self.ms_per_beat(),
+        }
     }
 
     /// `~/summit/data/lighting/shows/<track_id>.json`.

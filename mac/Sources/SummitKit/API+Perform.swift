@@ -1,6 +1,6 @@
 import Foundation
 
-// Perform endpoints the native app still needs from the service (the engine itself runs in-process):
+// Perform data the native app needs (the engine itself runs in-process):
 // resolving a track to its file + BPM, saved cue points / hot cues, and the browser's genre column.
 
 /// `GET /api/perform/track/{id}`: what loading a track onto a deck needs.
@@ -27,38 +27,14 @@ public struct PerformCues: Codable, Sendable, Equatable {
 }
 
 public extension APIClient {
-    /// An older service has no `/api/perform/*` routes: fall back to reading Summit's database read-only.
-    private func performMissing(_ error: Error) -> Bool {
-        if case SummitError.http(let status, _) = error, status == 404 || status == 405 { return isLocal }
-        return false
-    }
+    // Served in-process by Summit's own database (SummitCoreKit's CoreBackend) when the app runs on the core.
 
-    func performTrack(_ id: String) async throws -> PerformTrackInfo {
-        do {
-            return try await get("/api/perform/track/\(id)")
-        } catch where performMissing(error) {
-            if let info = LocalLibraryFallback.track(id) { return info }
-            throw error
-        }
-    }
+    func performTrack(_ id: String) async throws -> PerformTrackInfo { try await get("/api/perform/track/\(id)") }
 
-    func performCues(_ id: String) async throws -> PerformCues {
-        do {
-            return try await get("/api/perform/cues/\(id)")
-        } catch where performMissing(error) {
-            return LocalLibraryFallback.localCues(id)
-        }
-    }
+    func performCues(_ id: String) async throws -> PerformCues { try await get("/api/perform/cues/\(id)") }
 
     @discardableResult
     func savePerformCues(_ id: String, _ cues: PerformCues) async throws -> PerformCues {
-        do { return try await putPerformCues(id, cues) } catch where performMissing(error) {
-            LocalLibraryFallback.saveLocalCues(id, cues)
-            return cues
-        }
-    }
-
-    private func putPerformCues(_ id: String, _ cues: PerformCues) async throws -> PerformCues {
         let hot: [JSONValue] = cues.hotcues.map { $0.map(JSONValue.number) ?? .null }
         return try await put("/api/perform/cues/\(id)", .object([
             "cue_point": cues.cuePoint.map(JSONValue.number) ?? .null,
@@ -67,7 +43,5 @@ public extension APIClient {
     }
 
     /// Genre per track id (rekordbox's Genre where it has one, else the file's tag).
-    func performGenres() async throws -> [String: String] {
-        do { return try await get("/api/perform/genres") } catch where performMissing(error) { return [:] }
-    }
+    func performGenres() async throws -> [String: String] { try await get("/api/perform/genres") }
 }

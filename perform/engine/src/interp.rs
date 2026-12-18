@@ -91,6 +91,29 @@ impl SincTable {
 /// Frames outside the track read as silence. `w` is caller-owned scratch (≥ MAX_TAPS long).
 #[inline]
 pub fn read(table: &SincTable, s: &[f32], frames: usize, pos: f64, speed: f64, w: &mut [f32]) -> [f32; 2] {
+    read_with(table, frames, pos, speed, w, |lo, wv| {
+        let src = &s[2 * lo..2 * (lo + wv.len())];
+        let (mut l, mut r) = (0f32, 0f32);
+        for (fr, &wj) in src.chunks_exact(2).zip(wv) {
+            l += fr[0] * wj;
+            r += fr[1] * wj;
+        }
+        [l, r]
+    })
+}
+
+/// `read` with the source behind a closure: `dot(lo, weights)` returns Σ weights[j] · frame(lo + j)
+/// for frames `lo..lo + weights.len()` (all inside the track). Stems mix several buffers here
+/// (engine/src/stems.rs).
+#[inline]
+pub fn read_with(
+    table: &SincTable,
+    frames: usize,
+    pos: f64,
+    speed: f64,
+    w: &mut [f32],
+    dot: impl FnOnce(usize, &[f32]) -> [f32; 2],
+) -> [f32; 2] {
     let a = speed.abs().clamp(1.0, MAX_SPEED);
     let fc = CUTOFF / a; // cutoff, fraction of source Nyquist
     let half = ZEROS as f64 / fc; // kernel half-width in source frames
@@ -122,14 +145,8 @@ pub fn read(table: &SincTable, s: &[f32], frames: usize, pos: f64, speed: f64, w
         return [0.0, 0.0];
     }
     let n = (hi - lo + 1) as usize;
-    let src = &s[2 * lo as usize..2 * (lo as usize + n)];
-    let wv = &w[skip..skip + n];
-    let (mut l, mut r) = (0f32, 0f32);
-    for (fr, &wj) in src.chunks_exact(2).zip(wv) {
-        l += fr[0] * wj;
-        r += fr[1] * wj;
-    }
-    [l * norm, r * norm]
+    let y = dot(lo as usize, &w[skip..skip + n]);
+    [y[0] * norm, y[1] * norm]
 }
 
 #[cfg(test)]

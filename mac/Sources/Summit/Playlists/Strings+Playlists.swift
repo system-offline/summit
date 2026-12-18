@@ -11,7 +11,7 @@ enum PLS {
     }
     static var newFolder: String { L("playlists.newFolder", en: "New folder", ja: "新しいフォルダ") }
     static var folderButton: String { L("playlists.folderBtn", en: "Folder", ja: "フォルダ") }
-    static var newFolderTip: String { L("playlists.newFolderTip", en: "New folder (⇧⌘N)", ja: "新しいフォルダ (⇧⌘N)") }
+    static var newFolderTip: String { L("playlists.newFolderTip", en: "New folder (⌥⌘N)", ja: "新しいフォルダ (⌥⌘N)") }
     static var newPlaylistTip: String { L("playlists.newPlTip", en: "New playlist (⌘N)", ja: "新しいプレイリスト (⌘N)") }
     static func dropOnPlaylist(_ name: String) -> String {
         L("playlists.dropOn", en: "Drop songs to add them to “{x}”", ja: "曲をドロップして「{x}」に追加", ["x": name])

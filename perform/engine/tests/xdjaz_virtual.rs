@@ -1,0 +1,168 @@
+//! The XDJ-AZ path end to end against a virtual unit (perform_xdjaz::sim): session, display,
+//! mapping, LEDs and the deck-state timing the unit scrolls its waveforms from.
+#![cfg(all(feature = "xdjaz", not(target_os = "android")))]
+
+use std::time::{Duration, Instant};
+
+use perform_engine::controller_sim::{LedState, MidiPort, Script, VirtualAzPort};
+use perform_engine::perform_xdjaz::protocol::DataId;
+use perform_engine::perform_xdjaz::sim::{interval_stats, position_error};
+use perform_engine::{Engine, OutputConfig, Track, TrackInfo};
+
+const SR: u32 = 44_100;
+
+/// One virtual unit at a time: a second engine rendering in parallel skews the timing check.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn clicks(bpm: f64, secs: f64) -> Vec<f32> {
+    let n = (secs * SR as f64) as usize;
+    let mut v = vec![0f32; 2 * n];
+    let beat = 60.0 / bpm;
+    let mut t = 0.0;
+    while t < secs {
+        let i = (t * SR as f64) as usize;
+        for k in 0..200.min(n - i) {
+            let s = (1.0 - k as f32 / 200.0) * 0.5;
+            v[2 * (i + k)] = s;
+            v[2 * (i + k) + 1] = s;
+        }
+        t += beat;
+    }
+    v
+}
+
+fn engine() -> (Engine, VirtualAzPort) {
+    let e = Engine::new(OutputConfig::null(SR)).unwrap();
+    for (d, bpm) in [(0u8, 128.0), (1, 124.0)] {
+        e.load_track(d, Track::from_samples(clicks(bpm, 90.0), SR, Some(bpm)), &format!("t{d}")).unwrap();
+        e.set_track_info(d, TrackInfo { title: format!("Track {}", d + 1), artist: "Artist".into(), key: 9 + 12, ..Default::default() })
+            .unwrap();
+    }
+    let az = VirtualAzPort::attach(&e).unwrap();
+    assert!(az.wait_live(&e, Duration::from_secs(2)), "virtual session");
+    (e, az)
+}
+
+fn wait(e: &Engine, what: &str, f: impl Fn(&perform_engine::State) -> bool) {
+    let end = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < end {
+        if f(&e.state()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[test]
+fn virtual_az_session_mapping_display_and_timing() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (e, mut az) = engine();
+    // Display: both decks fully loaded on the unit.
+    std::thread::sleep(Duration::from_millis(300));
+    {
+        let l = az.sim.lock();
+        l.items().expect("fragments well formed");
+        assert_eq!(l.text(1, DataId::Title).as_deref(), Some("Track 1"));
+        assert_eq!(l.text(2, DataId::Title).as_deref(), Some("Track 2"));
+        assert_eq!(l.text(1, DataId::KeyText).as_deref(), Some("8A"));
+        assert!(l.missing_deck_items(1, false).is_empty(), "{:?}", l.missing_deck_items(1, false));
+        assert_eq!(l.deck_bpm(2), Some(124.0));
+    }
+
+    // PLAY deck 1, BEAT SYNC deck 2 (a tap: press + release together), PLAY deck 2.
+    Script::new()
+        .at(0.0, &[0x90, 0x00, 0x7F])
+        .at(0.0, &[0x90, 0x00, 0x00])
+        .at(0.1, &[0x91, 0x1F, 0x7F])
+        .at(0.1, &[0x91, 0x1F, 0x00])
+        .at(0.2, &[0x91, 0x00, 0x7F])
+        .at(0.2, &[0x91, 0x00, 0x00])
+        .play(&mut az, true, |_| {});
+    wait(&e, "deck 1 playing, deck 2 synced", |s| s.decks[0].playing && s.decks[1].playing && s.decks[1].synced);
+    let s = e.state();
+    assert_eq!(s.master, Some(0));
+    let eff = s.decks[1].bpm.unwrap() * (1.0 + s.decks[1].pitch * s.decks[1].pitch_range / 100.0);
+    assert!((eff - 128.0).abs() < 0.05, "deck 2 at the master tempo: bpm {:?} pitch {} eff {eff}", s.decks[1].bpm, s.decks[1].pitch);
+
+    // Deck-state timing while playing: rekordbox's 8 ms, steady, and positions advancing with
+    // wall time (what makes the unit's waveform scroll smoothly).
+    let since = Instant::now();
+    std::thread::sleep(Duration::from_secs(2));
+    {
+        let l = az.sim.lock();
+        let (n, mean, p99, max) = interval_stats(&l.control_times(Some(since)), 8.0);
+        eprintln!("0x21: {n} intervals, mean {mean:.2} ms, p99 dev {p99:.2} ms, max {max:.2} ms");
+        assert!(n > 200, "{n}");
+        assert!((mean - 8.0).abs() < 0.5, "mean {mean}");
+        assert!(p99 < 4.0, "p99 jitter {p99}");
+        let t1 = l.deck_times(1, since);
+        let (pe99, pemax) = position_error(&t1, 1.0);
+        eprintln!("deck 1 shown time vs wall: p99 {pe99:.2} ms, max {pemax:.2} ms");
+        assert!(t1.windows(2).all(|w| w[1].1 >= w[0].1), "monotonic");
+        assert!(pe99 < 4.0, "position p99 error {pe99}");
+        // No heavy data resent while playing (waveforms, artwork): only 0x21.
+        let other = l.hid_out.iter().filter(|(t, r)| *t >= since && r[1] != DataId::Control as u8).count();
+        assert_eq!(other, 0, "display data resent while playing");
+        let (_, kmean, _, _) = interval_stats(&l.keepalives(), 200.0);
+        assert!((kmean - 200.0).abs() < 15.0, "keep-alive {kmean}");
+    }
+
+    // LEDs follow the engine.
+    std::thread::sleep(Duration::from_millis(100));
+    let mut leds = LedState::default();
+    leds.apply(&az.take_output());
+    assert!(leds.lit(0x90, 0x00), "deck 1 PLAY lit");
+    assert!(leds.lit(0x91, 0x1F), "deck 2 SYNC lit");
+    assert!(leds.lit(0x90, 0x1E), "deck 1 MASTER lit");
+    assert!(!leds.lit(0x91, 0x1E), "deck 2 MASTER off");
+
+    // MASTER on deck 2, loop in/out on deck 1, then the captured batches replayed fast:
+    // nothing panics and the controller log explains every message.
+    Script::new()
+        .at(0.0, &[0x91, 0x1E, 0x7F])
+        .at(0.0, &[0x91, 0x1E, 0x00])
+        .at(0.0, &[0x90, 0x06, 0x7F])
+        .at(0.0, &[0x90, 0x06, 0x00])
+        .at(0.5, &[0x90, 0x07, 0x7F])
+        .at(0.5, &[0x90, 0x07, 0x00])
+        .play(&mut az, true, |_| {});
+    wait(&e, "master on deck 2 and a loop on deck 1", |s| s.master == Some(1) && s.decks[0].loop_.is_some());
+
+    for f in ["xdjaz_batch1.txt", "xdjaz_batch2.txt", "xdjaz_batch3.txt"] {
+        let text = std::fs::read_to_string(format!("{}/tests/fixtures/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let script = Script::from_capture(&text, 0.0, f64::MAX);
+        assert!(script.steps.len() > 50, "{f}");
+        for chunk in script.steps.chunks(64) {
+            for st in chunk {
+                az.send(&st.bytes);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let st = e.xdjaz_state();
+    assert!(st.live);
+    assert!(!st.recent.is_empty());
+    assert!(st.recent.iter().all(|r| r.command.is_some() || r.note.is_some() || r.bytes.ends_with("00")), "{:?}",
+        st.recent.iter().find(|r| r.command.is_none() && r.note.is_none() && !r.bytes.ends_with("00")));
+}
+
+#[test]
+fn virtual_az_unplug_and_replug() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (e, az) = engine();
+    az.sim.set_unplugged(true);
+    let end = Instant::now() + Duration::from_secs(6);
+    while e.xdjaz_state().live && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!e.xdjaz_state().live, "session dropped after unplug");
+    let n = az.sim.lock().hid_out.len();
+    az.sim.set_unplugged(false);
+    assert!(az.wait_live(&e, Duration::from_secs(6)), "reconnected");
+    std::thread::sleep(Duration::from_millis(300));
+    let l = az.sim.lock();
+    assert!(l.hid_out.len() > n + 20, "decks resent");
+    assert_eq!(l.text(1, DataId::Title).as_deref(), Some("Track 1"));
+}

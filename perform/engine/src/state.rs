@@ -39,6 +39,8 @@ pub struct DeckSnap {
     pub key: i8,
     pub key_shift: f64,
     pub quantize: bool,
+    /// Additive: stems on this deck (engine/src/stems.rs).
+    pub stems: crate::stems::StemsSnap,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

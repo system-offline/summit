@@ -40,6 +40,11 @@ pub mod jobs;
 pub mod output;
 pub mod render;
 pub mod system;
+pub mod live;
+pub mod scene;
+pub mod edit;
 
 pub use render::{DeckInput, DeckLight, MixInput, Renderer, Settings};
 pub use system::{DeckSource, LightingSystem, Status};
+pub use live::{FogSettings, LiveCmd, LiveMode, LiveStatus, Override, OverrideKind};
+pub use scene::{CueStack, Follow, Scene, SceneLayer, StackStep};

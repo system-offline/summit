@@ -8,6 +8,17 @@ use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use crate::engine::Inner;
 use crate::midi::{GOODBYE, HELLO};
 
+/// Controllers agent: the active map's hello/goodbye (DJControl's `B0 7F 7F`/`B0 7F 00` by default).
+fn map_bytes(inner: &Weak<Inner>, hello: bool) -> Vec<u8> {
+    match inner.upgrade() {
+        Some(i) => {
+            let r = i.mapper.lock().unwrap();
+            if hello { r.hello() } else { r.goodbye() }
+        }
+        None => if hello { HELLO.to_vec() } else { GOODBYE.to_vec() },
+    }
+}
+
 const CLIENT: &str = "Summit Perform";
 pub const DEFAULT_MATCH: &str = "DJControl";
 
@@ -18,6 +29,7 @@ pub struct MidiIo {
     input: Option<MidiInputConnection<()>>,
     output: Option<MidiOutputConnection>,
     pub port: Option<String>,
+    goodbye: Vec<u8>,
 }
 
 /// Connections taken out of the lock to be dropped (closing can wait on CoreMIDI callbacks).
@@ -30,7 +42,7 @@ pub fn list_ports() -> Vec<String> {
 
 impl MidiIo {
     pub fn new(auto: bool) -> MidiIo {
-        MidiIo { target: DEFAULT_MATCH.into(), auto, input: None, output: None, port: None }
+        MidiIo { target: DEFAULT_MATCH.into(), auto, input: None, output: None, port: None, goodbye: GOODBYE.to_vec() }
     }
 
     pub fn set_target(&mut self, name: Option<&str>) {
@@ -57,10 +69,14 @@ impl MidiIo {
             // Reconnect (maybe to a different port).
             let old = (self.input.take(), self.output.take());
             if let Some(mut o) = old.1 {
-                let _ = o.send(&GOODBYE);
+                for m in self.goodbye.chunks(3) {
+                    let _ = o.send(m);
+                }
             }
             drop(old.0);
         }
+        let hello = map_bytes(&inner, true);
+        self.goodbye = map_bytes(&inner, false);
         let mi = MidiInput::new(CLIENT).map_err(|e| e.to_string())?;
         let ports = mi.ports();
         let port = ports
@@ -92,7 +108,9 @@ impl MidiIo {
                 .cloned();
             if let Some(op) = op {
                 if let Ok(mut c) = mo.connect(&op, "summit-perform-out") {
-                    let _ = c.send(&HELLO);
+                    for m in hello.chunks(3) {
+                        let _ = c.send(m);
+                    }
                     out = Some(c);
                 }
             }
@@ -126,7 +144,9 @@ impl MidiIo {
     /// On exit: LEDs off, close everything.
     pub fn shutdown(&mut self) -> Closing {
         if let Some(o) = self.output.as_mut() {
-            let _ = o.send(&GOODBYE);
+            for m in self.goodbye.chunks(3) {
+                let _ = o.send(m);
+            }
         }
         self.auto = false;
         self.port = None;

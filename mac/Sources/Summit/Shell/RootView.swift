@@ -32,7 +32,7 @@ struct RootView: View {
             PlayerBar()
         }
         }
-        .overlay { ToastOverlay(center: model.toasts).padding(.bottom, Tokens.playerBarHeight) }
+        .overlay { if ShellWindows.shared?.activeID == nil { ToastOverlay(center: model.toasts).padding(.bottom, Tokens.playerBarHeight) } }   // toasts in the window in use (Windows agent)
         .background(Tokens.bg)
         .ignoresSafeArea(.container, edges: .top)
         .foregroundStyle(Tokens.text)
@@ -47,7 +47,7 @@ struct RootView: View {
         .environment(model.server)
         .environment(\.artCache, model.art)
         .animation(Tokens.smooth, value: collapsed)
-        .sheet(isPresented: Binding(get: { model.trackInfoIndex != nil }, set: { if !$0 { model.trackInfoIndex = nil } })) {
+        .sheet(isPresented: Binding(get: { model.trackInfoIndex != nil && ShellWindows.shared?.activeID == nil }, set: { if !$0 { model.trackInfoIndex = nil } })) {
             if let i = model.trackInfoIndex { TrackInfoSheet(index: i).environment(model).environment(\.artCache, model.art) }
         }
     }
@@ -62,12 +62,16 @@ struct ScreenHost: View {
         Group {
             switch model.server.status {
             case .offline, .starting:
-                if !model.library.state.isLoaded { ServerOfflineView() } else { screen }
+                if model.library.state.isLoaded { screen }
+                else if let t = model.coreLoadingText { LoadingView(text: t) }
+                else { ServerOfflineView() }
             default:
                 if let err = model.library.state.errorMessage {
                     EmptyState("Library didn't load", symbol: "exclamationmark.triangle", message: err, actionTitle: "Try again") {
                         Task { await model.reload() }
                     }
+                } else if model.library.state != .loaded, let t = model.coreLoadingText {
+                    LoadingView(text: t)
                 } else if model.library.state != .loaded && model.server.status == .checking {
                     LoadingView(text: "Connecting to \(model.server.serverLabel)…")
                 } else if model.library.state != .loaded {
@@ -82,6 +86,8 @@ struct ScreenHost: View {
     }
 
     @ViewBuilder var screen: some View {
+        // Windows agent: the main window's route points at a screen that lives in its own window (e.g. after Back).
+        if router === model.router, let e = ShellWindows.shared?.entry(slot: router.screen) { ShellElsewhere(entry: e) } else {
         switch router.screen {
         case .map: MapScreen()
         case .tagging: TaggingScreen()
@@ -94,6 +100,7 @@ struct ScreenHost: View {
         case .lighting: LightScreen()
         case .sync: SyncScreen()
         case .settings: SettingsScreen()
+        }
         }
     }
 }

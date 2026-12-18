@@ -84,6 +84,7 @@ struct NavItem: View {
     @State private var blink = false
     @Environment(Router.self) private var router
     @State private var hover = false
+    private var detached: Bool { ShellWindows.shared?.entry(slot: screen) != nil && screen != .liked }
 
     var body: some View {
         let on = router.flag(screen).on   // not router.screen: only the items whose highlight changes re-render
@@ -107,6 +108,7 @@ struct NavItem: View {
                         .help(led.help)
                 }
                 if let count { Text("\(count)").font(Typo.mono(10)).foregroundStyle(on ? Tokens.tube : Tokens.faint).lineLimit(1).fixedSize() }
+                if detached { Image(systemName: "macwindow").font(.system(size: 9.5)).foregroundStyle(Tokens.faint).help(L("shell.win.inOwn", en: "Open in its own window", ja: "別ウィンドウで表示中")) }
                 }
             }
             .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
@@ -118,6 +120,15 @@ struct NavItem: View {
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
+        .shellDragOut(screen)   // Windows agent: drag out of the window → its own window
+        .contextMenu {
+            if let e = ShellWindows.shared?.entry(slot: screen) {
+                Button(L("shell.win.show", en: "Show window", ja: "ウィンドウを表示")) { ShellWindows.shared?.focus(e) }
+                Button(L("shell.win.back", en: "Back to main window", ja: "メインウィンドウに戻す")) { ShellWindows.shared?.returnToMain(e) }
+            } else {
+                Button(L("shell.win.open", en: "Open in New Window", ja: "新しいウィンドウで開く")) { ShellWindows.shared?.open(.screen(screen)) }
+            }
+        }
         .navTrackDrop(screen)
         .uiAnchor("nav.\(screen.rawValue)")   // Library agent: drop tracks on Liked; spring-load Playlists / Perform / Tree
         .tip(screen.title, key: Screen.sidebarOrder.firstIndex(of: screen).flatMap { $0 < 9 ? "⌘\($0 + 1)" : nil })

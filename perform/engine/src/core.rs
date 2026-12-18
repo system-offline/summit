@@ -18,6 +18,9 @@ pub const MAX_BLOCK: usize = 1024;
 pub enum Msg {
     Cmd(Command),
     Load { deck: u8, track: Arc<Track>, gen: u64 },
+    /// Stems for the track loaded with `gen` (ignored if the deck has moved on). The sender keeps
+    /// a reference (`stems::keep`), so the audio thread never frees a set.
+    Stems { deck: u8, gen: u64, set: Arc<crate::stems::StemSet> },
 }
 
 pub struct Core {
@@ -49,6 +52,8 @@ pub struct Core {
     /// ×½ / ×2 tempo multiplier chosen when sync engaged (half/double-time tracks).
     sync_mult: [f64; 2],
     key_sync: [bool; 2],
+    /// [rec] Recording tap: master + cue buses into a lock-free ring (crate::record).
+    rec: crate::record::Tap,
 }
 
 /// Non-real-time side of a core: send messages, read snapshots, collect old tracks.
@@ -56,6 +61,8 @@ pub struct CoreHandle {
     pub tx: Producer<Msg>,
     pub garbage: Consumer<Arc<Track>>,
     pub snap: triple_buffer::Output<Snapshot>,
+    /// [rec] The recording tap's shared side.
+    pub rec: Arc<crate::record::TapShared>,
 }
 
 impl CoreHandle {
@@ -111,9 +118,11 @@ impl Core {
             master: None,
             sync_mult: [1.0; 2],
             key_sync: [false; 2],
+            rec: crate::record::Tap::new(sample_rate),
         };
         core.publish();
-        (core, CoreHandle { tx, garbage: grx, snap: snap_out })
+        let rec = core.rec.shared();
+        (core, CoreHandle { tx, garbage: grx, snap: snap_out, rec })
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -229,6 +238,7 @@ impl Core {
             LoopOut { deck } => self.decks[deck as usize].loop_out(),
             Reloop { deck } => self.decks[deck as usize].reloop(),
             Quantize { deck, on } => self.decks[deck as usize].quantize = on,
+            Stem { deck, stem, action, level } => self.decks[deck as usize].stems.command(stem as usize, action, level),
         }
     }
 
@@ -327,6 +337,12 @@ impl Core {
                         let _ = self.garbage.push(track);
                     }
                 }
+                Msg::Stems { deck, gen, set } => {
+                    let d = &mut self.decks[(deck as usize).min(1)];
+                    if d.gen == gen && d.track.as_ref().is_some_and(|t| t.frames.abs_diff(set.frames) <= 4096) {
+                        d.stems.attach(set);
+                    }
+                }
             }
         }
     }
@@ -387,6 +403,7 @@ impl Core {
         self.decks[0].render(&mut b0[..2 * n], n);
         self.decks[1].render(&mut b1[..2 * n], n);
         let mut peaks = [[0f32; 2]; 2];
+        self.rec.begin(); // [rec]
         for f in 0..n {
             let xa = self.xf_s[0].next();
             let xb = self.xf_s[1].next();
@@ -408,6 +425,7 @@ impl Core {
                 peaks[0][c] = peaks[0][c].max(master[c].abs());
                 peaks[1][c] = peaks[1][c].max(cue[c].abs());
             }
+            self.rec.put(f, master, cue); // [rec]
             let blend = headphone_mix(false, cm, master, cue);
             let split = headphone_mix(true, cm, master, cue);
             for c in 0..2 {
@@ -415,6 +433,7 @@ impl Core {
                 out[2 * f + c] = soft_clip(y);
             }
         }
+        self.rec.end(n); // [rec]
         let decay = self.level_decay.powi(n as i32);
         for bus in 0..2 {
             for c in 0..2 {

@@ -1,0 +1,969 @@
+{
+ "format": "summit.controller-map/1",
+ "id": "djcontrol-mix",
+ "name": "Hercules DJControl MIX",
+ "source": "builtin",
+ "ports": [
+  "DJControl"
+ ],
+ "decks": 2,
+ "routing": [
+  0,
+  1
+ ],
+ "hello": [
+  "B0 7F 7F"
+ ],
+ "goodbye": [
+  "B0 7F 00"
+ ],
+ "options": {
+  "vinyl_default": true,
+  "jog_ticks_per_rev": 248.0,
+  "takeover": 0.03,
+  "pitch_takeover": 0.05,
+  "led_on": 127,
+  "led_off": 0
+ },
+ "inputs": [
+  {
+   "midi": "90 03",
+   "action": "shift",
+   "label": "Shift"
+  },
+  {
+   "midi": "91 03",
+   "action": "vinyl_toggle",
+   "label": "Vinyl"
+  },
+  {
+   "midi": "91 07",
+   "deck": 0,
+   "action": "deck.play_toggle",
+   "label": "Play A"
+  },
+  {
+   "midi": "91 06",
+   "deck": 0,
+   "action": "deck.cue",
+   "label": "Cue A"
+  },
+  {
+   "midi": "91 05",
+   "deck": 0,
+   "action": "deck.sync",
+   "label": "Sync A"
+  },
+  {
+   "midi": "91 0C",
+   "deck": 0,
+   "action": "deck.pfl_toggle",
+   "label": "PFL A"
+  },
+  {
+   "midi": "91 08",
+   "deck": 0,
+   "action": "deck.jog_touch",
+   "label": "Jog touch A"
+  },
+  {
+   "midi": "94 07",
+   "deck": 0,
+   "action": "deck.play_toggle",
+   "label": "Shift + Play A",
+   "note": "shift layer"
+  },
+  {
+   "midi": "94 06",
+   "deck": 0,
+   "action": "deck.start",
+   "label": "Shift + Cue A",
+   "note": "shift + cue: back to start"
+  },
+  {
+   "midi": "94 05",
+   "deck": 0,
+   "action": "deck.keylock_toggle",
+   "label": "Shift + Sync A",
+   "note": "shift + sync: keylock"
+  },
+  {
+   "midi": "94 0C",
+   "action": "headphone_mode_toggle",
+   "label": "Shift + PFL A",
+   "note": "shift + PFL: headphone mode"
+  },
+  {
+   "midi": "94 08",
+   "deck": 0,
+   "action": "deck.jog_touch",
+   "label": "Shift + Jog touch A",
+   "note": "shift layer"
+  },
+  {
+   "midi": "96 00",
+   "deck": 0,
+   "action": "deck.hotcue",
+   "params": {
+    "index": 0
+   },
+   "label": "Hot cue pad 1 A"
+  },
+  {
+   "midi": "96 01",
+   "deck": 0,
+   "action": "deck.hotcue",
+   "params": {
+    "index": 1
+   },
+   "label": "Hot cue pad 2 A"
+  },
+  {
+   "midi": "96 02",
+   "deck": 0,
+   "action": "deck.hotcue",
+   "params": {
+    "index": 2
+   },
+   "label": "Hot cue pad 3 A"
+  },
+  {
+   "midi": "96 03",
+   "deck": 0,
+   "action": "deck.hotcue",
+   "params": {
+    "index": 3
+   },
+   "label": "Hot cue pad 4 A"
+  },
+  {
+   "midi": "96 08",
+   "deck": 0,
+   "action": "deck.hotcue_clear",
+   "params": {
+    "index": 0
+   },
+   "label": "Shift + hot cue pad 1 A",
+   "note": "shift + pad: clear hot cue"
+  },
+  {
+   "midi": "96 09",
+   "deck": 0,
+   "action": "deck.hotcue_clear",
+   "params": {
+    "index": 1
+   },
+   "label": "Shift + hot cue pad 2 A",
+   "note": "shift + pad: clear hot cue"
+  },
+  {
+   "midi": "96 0A",
+   "deck": 0,
+   "action": "deck.hotcue_clear",
+   "params": {
+    "index": 2
+   },
+   "label": "Shift + hot cue pad 3 A",
+   "note": "shift + pad: clear hot cue"
+  },
+  {
+   "midi": "96 0B",
+   "deck": 0,
+   "action": "deck.hotcue_clear",
+   "params": {
+    "index": 3
+   },
+   "label": "Shift + hot cue pad 4 A",
+   "note": "shift + pad: clear hot cue"
+  },
+  {
+   "midi": "96 30",
+   "deck": 0,
+   "action": "deck.loop",
+   "params": {
+    "beats": 1.0
+   },
+   "label": "Loop pad 1 A"
+  },
+  {
+   "midi": "96 31",
+   "deck": 0,
+   "action": "deck.loop",
+   "params": {
+    "beats": 2.0
+   },
+   "label": "Loop pad 2 A"
+  },
+  {
+   "midi": "96 32",
+   "deck": 0,
+   "action": "deck.loop",
+   "params": {
+    "beats": 4.0
+   },
+   "label": "Loop pad 3 A"
+  },
+  {
+   "midi": "96 33",
+   "deck": 0,
+   "action": "deck.loop",
+   "params": {
+    "beats": 8.0
+   },
+   "label": "Loop pad 4 A"
+  },
+  {
+   "midi": "96 20",
+   "deck": 0,
+   "action": "none",
+   "label": "FX pad",
+   "press_only": true
+  },
+  {
+   "midi": "96 21",
+   "deck": 0,
+   "action": "none",
+   "label": "FX pad",
+   "press_only": true
+  },
+  {
+   "midi": "96 22",
+   "deck": 0,
+   "action": "none",
+   "label": "FX pad",
+   "press_only": true
+  },
+  {
+   "midi": "96 23",
+   "deck": 0,
+   "action": "none",
+   "label": "FX pad",
+   "press_only": true
+  },
+  {
+   "midi": "96 10",
+   "deck": 0,
+   "action": "none",
+   "label": "sampler pad",
+   "press_only": true
+  },
+  {
+   "midi": "96 11",
+   "deck": 0,
+   "action": "none",
+   "label": "sampler pad",
+   "press_only": true
+  },
+  {
+   "midi": "96 12",
+   "deck": 0,
+   "action": "none",
+   "label": "sampler pad",
+   "press_only": true
+  },
+  {
+   "midi": "96 13",
+   "deck": 0,
+   "action": "none",
+   "label": "sampler pad",
+   "press_only": true
+  },
+  {
+   "midi": "92 07",
+   "deck": 1,
+   "action": "deck.play_toggle",
+   "label": "Play B"
+  },
+  {
+   "midi": "92 06",
+   "deck": 1,
+   "action": "deck.cue",
+   "label": "Cue B"
+  },
+  {
+   "midi": "92 05",
+   "deck": 1,
+   "action": "deck.sync",
+   "label": "Sync B"
+  },
+  {
+   "midi": "92 0C",
+   "deck": 1,
+   "action": "deck.pfl_toggle",
+   "label": "PFL B"
+  },
+  {
+   "midi": "92 08",
+   "deck": 1,
+   "action": "deck.jog_touch",
+   "label": "Jog touch B"
+  },
+  {
+   "midi": "95 07",
+   "deck": 1,
+   "action": "deck.play_toggle",
+   "label": "Shift + Play B",
+   "note": "shift layer"
+  },
+  {
+   "midi": "95 06",
+   "deck": 1,
+   "action": "deck.start",
+   "label": "Shift + Cue B",
+   "note": "shift + cue: back to start"
+  },
+  {
+   "midi": "95 05",
+   "deck": 1,
+   "action": "deck.keylock_toggle",
+   "label": "Shift + Sync B",
+   "note": "shift + sync: keylock"
+  },
+  {
+   "midi": "95 0C",
+   "action": "headphone_mode_toggle",
+   "label": "Shift + PFL B",
+   "note": "shift + PFL: headphone mode"
+  },
+  {
+   "midi": "95 08",
+   "deck": 1,
+   "action": "deck.jog_touch",
+   "label": "Shift + Jog touch B",
+   "note": "shift layer"
+  },
+  {
+   "midi": "97 00",
+   "deck": 1,
+   "action": "deck.hotcue",
+   "params": {
+    "index": 0
+   },
+   "label": "Hot cue pad 1 B"
+  },
+  {
+   "midi": "97 01",
+   "deck": 1,
+   "action": "deck.hotcue",
+   "params": {
+    "index": 1
+   },
+   "label": "Hot cue pad 2 B"
+  },
+  {
+   "midi": "97 02",
+   "deck": 1,
+   "action": "deck.hotcue",
+   "params": {
+    "index": 2
+   },
+   "label": "Hot cue pad 3 B"
+  },
+  {
+   "midi": "97 03",
+   "deck": 1,
+   "action": "deck.hotcue",
+   "params": {
+    "index": 3
+   },
+   "label": "Hot cue pad 4 B"
+  },
+  {
+   "midi": "97 08",
+   "deck": 1,
+   "action": "deck.hotcue_clear",
+   "params": {
+    "index": 0
+   },
+   "label": "Shift + hot cue pad 1 B",
+   "note": "shift + pad: clear hot cue"
+  },
+  {
+   "midi": "97 09",
+   "deck": 1,
+   "action": "deck.hotcue_clear",
+   "params": {
+    "index": 1
+   },
+   "label": "Shift + hot cue pad 2 B",
+   "note": "shift + pad: clear hot cue"
+  },
+  {
+   "midi": "97 0A",
+   "deck": 1,
+   "action": "deck.hotcue_clear",
+   "params": {
+    "index": 2
+   },
+   "label": "Shift + hot cue pad 3 B",
+   "note": "shift + pad: clear hot cue"
+  },
+  {
+   "midi": "97 0B",
+   "deck": 1,
+   "action": "deck.hotcue_clear",
+   "params": {
+    "index": 3
+   },
+   "label": "Shift + hot cue pad 4 B",
+   "note": "shift + pad: clear hot cue"
+  },
+  {
+   "midi": "97 30",
+   "deck": 1,
+   "action": "deck.loop",
+   "params": {
+    "beats": 1.0
+   },
+   "label": "Loop pad 1 B"
+  },
+  {
+   "midi": "97 31",
+   "deck": 1,
+   "action": "deck.loop",
+   "params": {
+    "beats": 2.0
+   },
+   "label": "Loop pad 2 B"
+  },
+  {
+   "midi": "97 32",
+   "deck": 1,
+   "action": "deck.loop",
+   "params": {
+    "beats": 4.0
+   },
+   "label": "Loop pad 3 B"
+  },
+  {
+   "midi": "97 33",
+   "deck": 1,
+   "action": "deck.loop",
+   "params": {
+    "beats": 8.0
+   },
+   "label": "Loop pad 4 B"
+  },
+  {
+   "midi": "97 20",
+   "deck": 1,
+   "action": "none",
+   "label": "FX pad",
+   "press_only": true
+  },
+  {
+   "midi": "97 21",
+   "deck": 1,
+   "action": "none",
+   "label": "FX pad",
+   "press_only": true
+  },
+  {
+   "midi": "97 22",
+   "deck": 1,
+   "action": "none",
+   "label": "FX pad",
+   "press_only": true
+  },
+  {
+   "midi": "97 23",
+   "deck": 1,
+   "action": "none",
+   "label": "FX pad",
+   "press_only": true
+  },
+  {
+   "midi": "97 10",
+   "deck": 1,
+   "action": "none",
+   "label": "sampler pad",
+   "press_only": true
+  },
+  {
+   "midi": "97 11",
+   "deck": 1,
+   "action": "none",
+   "label": "sampler pad",
+   "press_only": true
+  },
+  {
+   "midi": "97 12",
+   "deck": 1,
+   "action": "none",
+   "label": "sampler pad",
+   "press_only": true
+  },
+  {
+   "midi": "97 13",
+   "deck": 1,
+   "action": "none",
+   "label": "sampler pad",
+   "press_only": true
+  },
+  {
+   "midi": "B0 00",
+   "enc": "abs7",
+   "action": "crossfader",
+   "label": "Crossfader"
+  },
+  {
+   "midi": "B0 03",
+   "enc": "abs7",
+   "action": "master_volume",
+   "label": "Master volume"
+  },
+  {
+   "midi": "B0 04",
+   "enc": "abs7",
+   "action": "headphone_volume",
+   "label": "Headphone volume"
+  },
+  {
+   "midi": "B0 7F",
+   "action": "ignore",
+   "label": "controller status"
+  },
+  {
+   "midi": "B1 0A",
+   "enc": "rel_twos",
+   "deck": 0,
+   "action": "deck.jog",
+   "params": {
+    "mode": "auto"
+   },
+   "label": "Jog top A"
+  },
+  {
+   "midi": "B1 09",
+   "enc": "rel_twos",
+   "deck": 0,
+   "action": "deck.jog",
+   "params": {
+    "mode": "nudge"
+   },
+   "label": "Jog edge A"
+  },
+  {
+   "midi": "B1 08",
+   "lsb": "B1 28",
+   "enc": "abs14",
+   "deck": 0,
+   "action": "deck.pitch",
+   "label": "Pitch A"
+  },
+  {
+   "midi": "B1 00",
+   "enc": "abs7",
+   "deck": 0,
+   "action": "deck.volume",
+   "label": "Volume A"
+  },
+  {
+   "midi": "B1 02",
+   "enc": "abs7",
+   "deck": 0,
+   "action": "deck.eq_low",
+   "label": "EQ low A"
+  },
+  {
+   "midi": "B1 01",
+   "enc": "abs7",
+   "deck": 0,
+   "action": "deck.filter",
+   "label": "Filter A"
+  },
+  {
+   "midi": "B4 0A",
+   "enc": "rel_twos",
+   "deck": 0,
+   "action": "deck.jog",
+   "params": {
+    "mode": "seek"
+   },
+   "label": "Shift + Jog top A",
+   "note": "shift + jog: seek"
+  },
+  {
+   "midi": "B4 09",
+   "enc": "rel_twos",
+   "deck": 0,
+   "action": "deck.jog",
+   "params": {
+    "mode": "seek"
+   },
+   "label": "Shift + Jog edge A",
+   "note": "shift + jog: seek"
+  },
+  {
+   "midi": "B4 08",
+   "lsb": "B4 28",
+   "enc": "abs14",
+   "deck": 0,
+   "action": "deck.pitch",
+   "label": "Shift + Pitch A"
+  },
+  {
+   "midi": "B4 00",
+   "enc": "abs7",
+   "deck": 0,
+   "action": "deck.volume",
+   "label": "Shift + Volume A"
+  },
+  {
+   "midi": "B4 02",
+   "enc": "abs7",
+   "deck": 0,
+   "action": "deck.eq_low",
+   "label": "Shift + EQ low A"
+  },
+  {
+   "midi": "B4 01",
+   "enc": "abs7",
+   "deck": 0,
+   "action": "deck.filter",
+   "label": "Shift + Filter A"
+  },
+  {
+   "midi": "B2 0A",
+   "enc": "rel_twos",
+   "deck": 1,
+   "action": "deck.jog",
+   "params": {
+    "mode": "auto"
+   },
+   "label": "Jog top B"
+  },
+  {
+   "midi": "B2 09",
+   "enc": "rel_twos",
+   "deck": 1,
+   "action": "deck.jog",
+   "params": {
+    "mode": "nudge"
+   },
+   "label": "Jog edge B"
+  },
+  {
+   "midi": "B2 08",
+   "lsb": "B2 28",
+   "enc": "abs14",
+   "deck": 1,
+   "action": "deck.pitch",
+   "label": "Pitch B"
+  },
+  {
+   "midi": "B2 00",
+   "enc": "abs7",
+   "deck": 1,
+   "action": "deck.volume",
+   "label": "Volume B"
+  },
+  {
+   "midi": "B2 02",
+   "enc": "abs7",
+   "deck": 1,
+   "action": "deck.eq_low",
+   "label": "EQ low B"
+  },
+  {
+   "midi": "B2 01",
+   "enc": "abs7",
+   "deck": 1,
+   "action": "deck.filter",
+   "label": "Filter B"
+  },
+  {
+   "midi": "B5 0A",
+   "enc": "rel_twos",
+   "deck": 1,
+   "action": "deck.jog",
+   "params": {
+    "mode": "seek"
+   },
+   "label": "Shift + Jog top B",
+   "note": "shift + jog: seek"
+  },
+  {
+   "midi": "B5 09",
+   "enc": "rel_twos",
+   "deck": 1,
+   "action": "deck.jog",
+   "params": {
+    "mode": "seek"
+   },
+   "label": "Shift + Jog edge B",
+   "note": "shift + jog: seek"
+  },
+  {
+   "midi": "B5 08",
+   "lsb": "B5 28",
+   "enc": "abs14",
+   "deck": 1,
+   "action": "deck.pitch",
+   "label": "Shift + Pitch B"
+  },
+  {
+   "midi": "B5 00",
+   "enc": "abs7",
+   "deck": 1,
+   "action": "deck.volume",
+   "label": "Shift + Volume B"
+  },
+  {
+   "midi": "B5 02",
+   "enc": "abs7",
+   "deck": 1,
+   "action": "deck.eq_low",
+   "label": "Shift + EQ low B"
+  },
+  {
+   "midi": "B5 01",
+   "enc": "abs7",
+   "deck": 1,
+   "action": "deck.filter",
+   "label": "Shift + Filter B"
+  }
+ ],
+ "outputs": [
+  {
+   "midi": "91 03",
+   "state": "vinyl"
+  },
+  {
+   "midi": "91 07",
+   "deck": 0,
+   "state": "deck.playing"
+  },
+  {
+   "midi": "91 06",
+   "deck": 0,
+   "state": "deck.at_cue"
+  },
+  {
+   "midi": "91 05",
+   "deck": 0,
+   "state": "deck.synced"
+  },
+  {
+   "midi": "91 0C",
+   "deck": 0,
+   "state": "deck.pfl"
+  },
+  {
+   "midi": "96 00",
+   "deck": 0,
+   "state": "deck.hotcue",
+   "params": {
+    "index": 0
+   }
+  },
+  {
+   "midi": "96 30",
+   "deck": 0,
+   "state": "deck.loop",
+   "params": {
+    "beats": 1.0
+   }
+  },
+  {
+   "midi": "96 01",
+   "deck": 0,
+   "state": "deck.hotcue",
+   "params": {
+    "index": 1
+   }
+  },
+  {
+   "midi": "96 31",
+   "deck": 0,
+   "state": "deck.loop",
+   "params": {
+    "beats": 2.0
+   }
+  },
+  {
+   "midi": "96 02",
+   "deck": 0,
+   "state": "deck.hotcue",
+   "params": {
+    "index": 2
+   }
+  },
+  {
+   "midi": "96 32",
+   "deck": 0,
+   "state": "deck.loop",
+   "params": {
+    "beats": 4.0
+   }
+  },
+  {
+   "midi": "96 03",
+   "deck": 0,
+   "state": "deck.hotcue",
+   "params": {
+    "index": 3
+   }
+  },
+  {
+   "midi": "96 33",
+   "deck": 0,
+   "state": "deck.loop",
+   "params": {
+    "beats": 8.0
+   }
+  },
+  {
+   "midi": "92 07",
+   "deck": 1,
+   "state": "deck.playing"
+  },
+  {
+   "midi": "92 06",
+   "deck": 1,
+   "state": "deck.at_cue"
+  },
+  {
+   "midi": "92 05",
+   "deck": 1,
+   "state": "deck.synced"
+  },
+  {
+   "midi": "92 0C",
+   "deck": 1,
+   "state": "deck.pfl"
+  },
+  {
+   "midi": "97 00",
+   "deck": 1,
+   "state": "deck.hotcue",
+   "params": {
+    "index": 0
+   }
+  },
+  {
+   "midi": "97 30",
+   "deck": 1,
+   "state": "deck.loop",
+   "params": {
+    "beats": 1.0
+   }
+  },
+  {
+   "midi": "97 01",
+   "deck": 1,
+   "state": "deck.hotcue",
+   "params": {
+    "index": 1
+   }
+  },
+  {
+   "midi": "97 31",
+   "deck": 1,
+   "state": "deck.loop",
+   "params": {
+    "beats": 2.0
+   }
+  },
+  {
+   "midi": "97 02",
+   "deck": 1,
+   "state": "deck.hotcue",
+   "params": {
+    "index": 2
+   }
+  },
+  {
+   "midi": "97 32",
+   "deck": 1,
+   "state": "deck.loop",
+   "params": {
+    "beats": 4.0
+   }
+  },
+  {
+   "midi": "97 03",
+   "deck": 1,
+   "state": "deck.hotcue",
+   "params": {
+    "index": 3
+   }
+  },
+  {
+   "midi": "97 33",
+   "deck": 1,
+   "state": "deck.loop",
+   "params": {
+    "beats": 8.0
+   }
+  }
+ ],
+ "fallbacks": [
+  {
+   "status": "90",
+   "label": "note on channel 1"
+  },
+  {
+   "status": "91",
+   "label": "deck button"
+  },
+  {
+   "status": "92",
+   "label": "deck button"
+  },
+  {
+   "status": "94",
+   "label": "shifted deck button"
+  },
+  {
+   "status": "95",
+   "label": "shifted deck button"
+  },
+  {
+   "status": "96",
+   "label": "pad",
+   "press_only": true
+  },
+  {
+   "status": "97",
+   "label": "pad",
+   "press_only": true
+  },
+  {
+   "status": "9*",
+   "label": "note"
+  },
+  {
+   "status": "B0",
+   "label": "mixer CC"
+  },
+  {
+   "status": "B1",
+   "label": "deck CC"
+  },
+  {
+   "status": "B2",
+   "label": "deck CC"
+  },
+  {
+   "status": "B4",
+   "label": "deck CC"
+  },
+  {
+   "status": "B5",
+   "label": "deck CC"
+  },
+  {
+   "status": "B*",
+   "label": "CC"
+  },
+  {
+   "status": "**",
+   "label": "message"
+  }
+ ],
+ "notes": [
+  "Message numbers from Mixxx's Hercules DJControl MIX mapping (perform/DESIGN.md). BLE assumed identical to USB.",
+  "Pitch fader: 14-bit, top (0) = slower (CDJ convention)."
+ ]
+}

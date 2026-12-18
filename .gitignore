@@ -8,10 +8,15 @@ mockups/library.json
 /mac/.build*/
 /mac/build/
 /mac/Engine/lib/
-/perform/target/
+/perform/target*/
 /android/app/src/main/jniLibs/
 *.dSYM/
 # full-library dumps (personal data; regenerate locally)
 /mac/Tests/SummitKitTests/Fixtures/library.json
 /mac/Tests/SummitKitTests/Fixtures/playlists.json
 /perform/lighting/research/autoscript_eval/matched.json
+/perform/**/.venv/
+/perform/**/target/
+*.onnx
+*.mlpackage/
+*.safetensors

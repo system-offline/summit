@@ -4,8 +4,38 @@
 
 use std::sync::Arc;
 
-use crate::show::{eval_cue, CompiledShow, Look, Show};
+use crate::live::{Clock, DropCue, Live};
+use crate::show::{eval_cue, CompiledShow, Look, SectionKind, Show};
 use crate::venue::{ChannelKind, Venue};
+
+/// Phase-continuous beat scaling for the chase-speed override: with factor 1 it is the identity
+/// (shows stay locked to the grid); otherwise beats advance `factor` times faster, seeks jump through.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ChaseClock {
+    mapped: f64,
+    last: f64,
+    init: bool,
+}
+
+impl ChaseClock {
+    pub fn map(&mut self, beat: f64, factor: f32) -> f64 {
+        if factor == 1.0 || !beat.is_finite() {
+            *self = ChaseClock { mapped: beat, last: beat, init: true };
+            return beat;
+        }
+        if !self.init {
+            *self = ChaseClock { mapped: beat, last: beat, init: true };
+        }
+        let d = beat - self.last;
+        if d.abs() > 4.0 || d < -0.05 {
+            self.mapped += d; // seek / loop jump
+        } else {
+            self.mapped += d * factor as f64;
+        }
+        self.last = beat;
+        self.mapped
+    }
+}
 
 /// One deck as the renderer sees it (from the engine's frame; times in seconds).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -132,6 +162,13 @@ pub struct Renderer {
     master_deck: usize,
     /// Positions (s) the decks were evaluated at, after extrapolation.
     pub positions: [f64; 2],
+    /// Overrides, scenes / cue stacks, fog (live.rs).
+    pub live: Live,
+    /// Per deck + scenes: chase-speed beat mapping.
+    chase: [ChaseClock; 3],
+    /// The live beat clock (leading deck, else free-running).
+    pub clock: Clock,
+    last_now: Option<f64>,
 }
 
 fn xf_gain(cf: f64, deck: usize) -> f64 {
@@ -150,7 +187,12 @@ impl Renderer {
     pub fn new(venue: Venue) -> Renderer {
         let n = venue.fixtures.len();
         let universes = venue.universes().into_iter().map(|u| (u, [0u8; 512])).collect();
+        let live = Live::new(n, &venue);
         Renderer {
+            live,
+            chase: [ChaseClock::default(); 3],
+            clock: Clock { beat: 0.0, bpm: 120.0, deck: -1 },
+            last_now: None,
             venue,
             autoloop: None,
             decks: [None, None],
@@ -162,6 +204,26 @@ impl Renderer {
             master_deck: 0,
             positions: [0.0; 2],
         }
+    }
+
+    /// Swap the venue (venue editor applied live): deck shows, autoloop and live state are
+    /// re-resolved against it. Allocates; called only on a venue change.
+    pub fn set_venue(&mut self, venue: Venue) {
+        let n = venue.fixtures.len();
+        for d in self.decks.iter_mut().flatten() {
+            d.show = Arc::new(PreparedShow::new(d.show.compiled.show.clone(), &venue));
+        }
+        self.autoloop = None;
+        self.scratch = [vec![Look::DARK; n], vec![Look::DARK; n]];
+        self.looks = vec![Look::DARK; n];
+        self.universes = venue.universes().into_iter().map(|u| (u, [0u8; 512])).collect();
+        self.live.rebind(&venue);
+        self.venue = venue;
+    }
+
+    /// Apply a live command (render thread).
+    pub fn command(&mut self, cmd: crate::live::LiveCmd, now: f64) {
+        self.live.command(cmd, &self.venue, now);
     }
 
     pub fn prepare(&self, show: Show) -> PreparedShow {
@@ -195,6 +257,9 @@ impl Renderer {
             (None, _) => self.autoloop = None,
         }
 
+        let factor = self.live.chase_factor();
+        let mut beats = [f64::NAN; 2];
+        let mut bpms = [0.0f64; 2];
         let mut w = [0.0f64; 2];
         let any_playing = input.decks.iter().any(|d| d.loaded && d.playing);
         for i in 0..2 {
@@ -220,14 +285,20 @@ impl Renderer {
             let t_ms = pos * 1000.0;
             if let Some(ds) = &self.decks[i] {
                 let beat = ds.show.compiled.beat_at(t_ms);
-                ds.show.eval(t_ms, beat, &mut self.scratch[i]);
+                beats[i] = beat;
+                bpms[i] = ds.show.compiled.show.meta.bpm;
+                let mb = self.chase[i].map(beat, factor);
+                ds.show.eval(t_ms, mb, &mut self.scratch[i]);
                 self.deck_light[i] = DeckLight::Show;
             } else if let Some((_, al)) = &self.autoloop {
                 // lock the loop to the deck's own grid
                 let mpb = crate::show::ms_per_beat(d.bpm);
                 let beat = (t_ms - d.beat_offset * 1000.0) / mpb;
-                let t_auto = al.compiled.show.to_ms(beat);
-                al.eval(t_auto, beat, &mut self.scratch[i]);
+                beats[i] = beat;
+                bpms[i] = d.bpm;
+                let mb = self.chase[i].map(beat, factor);
+                let t_auto = al.compiled.show.to_ms(mb);
+                al.eval(t_auto, mb, &mut self.scratch[i]);
                 self.deck_light[i] = DeckLight::Autoloop;
             } else {
                 w[i] = 0.0;
@@ -246,7 +317,28 @@ impl Renderer {
         }
         self.weights = [w[0] as f32, w[1] as f32];
 
-        let master = if settings.blackout { 0.0 } else { settings.master.clamp(0.0, 1.0) };
+        // live beat clock: the heaviest playing deck, else free-running at the last tempo
+        let dt = self.last_now.map(|t| (now - t).clamp(0.0, 0.25)).unwrap_or(0.0);
+        self.last_now = Some(now);
+        let mut lead: Option<usize> = None;
+        for i in 0..2 {
+            let d = &input.decks[i];
+            if d.loaded && d.playing && beats[i].is_finite() && lead.map(|l| w[i] > w[l]).unwrap_or(true) {
+                lead = Some(i);
+            }
+        }
+        match lead {
+            Some(i) => {
+                let bpm = if bpms[i] > 0.0 { bpms[i] } else { 120.0 };
+                let rate = if input.decks[i].rate > 0.0 { input.decks[i].rate } else { 1.0 };
+                self.clock = Clock { beat: beats[i], bpm: bpm * rate, deck: i as i32 };
+            }
+            None => {
+                let bpm = if self.clock.bpm > 0.0 { self.clock.bpm } else { 120.0 };
+                self.clock = Clock { beat: self.clock.beat + dt * bpm / 60.0, bpm, deck: -1 };
+            }
+        }
+
         for f in 0..self.looks.len() {
             let mut inten = 0.0f32;
             let mut col = [0.0f32; 6];
@@ -268,10 +360,36 @@ impl Renderer {
                     *c /= cw;
                 }
             }
-            self.looks[f] = Look { color: col, intensity: (inten.min(1.0)) * master };
+            self.looks[f] = Look { color: col, intensity: inten.min(1.0) };
+        }
+        if !self.live.idle() {
+            let drop = if self.live.wants_drops() { self.next_drop(input, lead) } else { None };
+            let scene_beat = self.chase[2].map(self.clock.beat, factor);
+            let clock = self.clock;
+            self.live.apply(&mut self.looks, now, clock, scene_beat, drop.as_ref(), &self.venue);
+        }
+        let master = if settings.blackout { 0.0 } else { settings.master.clamp(0.0, 1.0) };
+        if master < 1.0 {
+            for l in self.looks.iter_mut() {
+                l.intensity *= master;
+            }
         }
         self.write_dmx();
         &self.universes
+    }
+
+    /// The next drop section of the leading deck's show (fog before drop).
+    fn next_drop(&self, input: &MixInput, lead: Option<usize>) -> Option<DropCue> {
+        let i = lead?;
+        let ds = self.decks[i].as_ref()?;
+        let show = &ds.show.compiled.show;
+        let pos_ms = self.positions[i] * 1000.0;
+        let rate = if input.decks[i].rate > 0.0 { input.decks[i].rate } else { 1.0 };
+        let (si, sec) = show.sections.iter().enumerate().find(|(_, s)| s.kind == SectionKind::Drop && show.to_ms(s.start) > pos_ms)?;
+        let drop_ms = show.to_ms(sec.start);
+        let bpm = if show.meta.bpm > 0.0 { show.meta.bpm } else { 120.0 };
+        let lead_ms = self.live.fog_settings().before_drop_beats as f64 * 60000.0 / (bpm * rate);
+        Some(DropCue { deck: i, load_gen: ds.gen.unwrap_or(0), section: si, drop_ms, in_ms: (drop_ms - pos_ms) / rate, lead_ms })
     }
 
     /// Per-fixture looks → DMX bytes, through each fixture's channel layout.
@@ -300,6 +418,8 @@ impl Renderer {
                     ChannelKind::White => byte(l.color[3]),
                     ChannelKind::Amber => byte(l.color[4]),
                     ChannelKind::Uv => byte(l.color[5]),
+                    // fog: only the fog controller drives it (not shows, master or blackout)
+                    ChannelKind::Fog => (self.live.fog_level * 255.0).round().clamp(0.0, 255.0) as u8,
                     // TODO(movement/strobe hw): pan/tilt/gobo/strobe channels rest at their defaults;
                     // strobes are rendered in software (intensity gating).
                     _ => ch.default,

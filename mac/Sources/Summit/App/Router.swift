@@ -61,8 +61,14 @@ final class NavFlag {
 @MainActor @Observable
 final class Router {
     private(set) var route: Route {
-        didSet { if route.screen != oldValue.screen { syncFlags() } }
+        didSet { if route.screen != oldValue.screen { syncFlags() }; if route != oldValue { onChange?(route) } }
     }
+    // Windows agent (detached windows, Shell/ShellWindows.swift): `redirect` returns true when another window shows
+    // the route (the screen lives there); `onChange` saves a detached window's route; `submittingSearch` is true while
+    // `search(_:)` navigates, so the search follows the Search screen into its window.
+    @ObservationIgnored var redirect: ((Route) -> Bool)?
+    @ObservationIgnored var onChange: ((Route) -> Void)?
+    @ObservationIgnored private(set) var submittingSearch = false
     @ObservationIgnored private let flags: [Screen: NavFlag] = Dictionary(uniqueKeysWithValues: Screen.allCases.map { ($0, NavFlag()) })
     /// The highlight flag for a sidebar item (read `.on` in the item's body).
     func flag(_ s: Screen) -> NavFlag { flags[s]! }
@@ -94,6 +100,7 @@ final class Router {
 
     func go(_ r: Route) {
         guard r != route else { return }
+        if let redirect, redirect(r) { return }   // Windows agent: shown in another window
         backStack.append(route)
         if backStack.count > 100 { backStack.removeFirst() }
         forwardStack.removeAll()
@@ -119,10 +126,26 @@ final class Router {
         searchQuery = q
         searchSubmitToken += 1
         // The Map shows results in place (search highlighting) — Map agent.
-        if screen != .search && screen != .map { go(.search) }
+        if screen != .search && screen != .map { submittingSearch = true; go(.search); submittingSearch = false }
     }
 
     func focusSearch() { focusSearchToken += 1 }
+
+    /// Windows agent: the current screen moved to its own window: go back to the latest route that `ok` accepts
+    /// (dropping the history after it), else to `fallback`.
+    func leave(to ok: (Route) -> Bool, fallback: Route) {
+        if let i = backStack.lastIndex(where: ok) {
+            let r = backStack[i]
+            backStack.removeSubrange(i...)
+            forwardStack.removeAll()
+            route = r
+        } else {
+            backStack.append(route)
+            forwardStack.removeAll()
+            route = fallback
+        }
+        save()
+    }
 
     private func save() {
         guard persist, let d = try? JSONEncoder().encode(route) else { return }

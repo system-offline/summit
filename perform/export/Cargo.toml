@@ -1,0 +1,33 @@
+[package]
+name = "summit_export"
+version.workspace = true
+edition.workspace = true
+description = "Summit: export to rekordbox XML and Pioneer CDJ/XDJ USB (export.pdb, OneLibrary exportLibrary.db, ANLZ), with read-back verification"
+# Links GPL-3.0 crates (rbox-*): fine for this personal, undistributed app (perform/export/README in lib.rs docs).
+
+[dependencies]
+summit_core = { path = "../core" }
+rusqlite = { version = "0.38", features = ["bundled", "functions"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Pioneer formats. rbox-* (GPL-3.0): ANLZ writer, DeviceSQL (export.pdb/exportExt.pdb) writer, artwork variants
+# and the USB ANLZ path hash. rbox's OneLibrary crate is not used: it pins a SQLCipher libsqlite3-sys that
+# clashes with summit_core's rusqlite, so exportLibrary.db is written with rusqlite + our own SQLCipher pages.
+rbox-core = { version = "0.3.2", default-features = false }
+rbox-anlz = "0.3.2"
+rbox-devlib = { version = "0.3.2", default-features = false }
+# Independent reader (MPL-2.0) for read-back verification.
+rekordcrate = "0.3.0"
+binrw = "0.14"
+# SQLCipher 4 page encryption (AES-256-CBC, HMAC-SHA512, PBKDF2).
+aes = "0.8"
+cbc = "0.1"
+hmac = "0.12"
+sha2 = "0.10"
+pbkdf2 = "0.12"
+getrandom = "0.2"
+sha1 = "0.10"
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+tempfile = "3"

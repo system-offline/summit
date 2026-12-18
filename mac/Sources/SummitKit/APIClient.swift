@@ -6,6 +6,20 @@ import Foundation
 public final class APIClient: Sendable {
     public let base: URL
     let session: URLSession
+    private let localBox = LocalBox()
+
+    /// The in-process data source (Summit's own database) that answers the paths it owns before the network is
+    /// tried; nil = everything goes to the service. See `LocalRoutes`.
+    public var local: (any LocalRoutes)? { localBox.value }
+    public func install(local: (any LocalRoutes)?) { localBox.value = local }
+
+    /// The same server without the local data source: the Summit helper (Python service) itself.
+    public var helperOnly: APIClient { APIClient(base: base, session: session) }
+
+    init(base: URL, session: URLSession) {
+        self.base = base
+        self.session = session
+    }
 
     /// The server URL: `SUMMIT_SERVER` env var, else the `server` user default, else http://127.0.0.1:8766/.
     public static var configuredBase: URL {
@@ -68,6 +82,32 @@ public final class APIClient: Sendable {
 
     /// Low-level: send, check status, return bytes + response.
     public func raw(_ method: String, _ url: URL, body: Data?, timeout: TimeInterval? = nil) async throws -> (Data, HTTPURLResponse) {
+        if let local, let (path, query) = localPath(url) {
+            if let data = try await local.respond(method, path, query: query, body: body) {
+                return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            do { return try await network(method, url, body: body, timeout: timeout) } catch let e as SummitError {
+                // Not answered here: it needs the helper. Say so in words when the helper isn't running.
+                if case .unreachable = e { throw local.helperUnavailable(path) }
+                throw e
+            }
+        }
+        return try await network(method, url, body: body, timeout: timeout)
+    }
+
+    /// "/api/x" and its query items when `url` is below `base`.
+    func localPath(_ url: URL) -> (String, [String: String])? {
+        guard url.host == base.host, url.port == base.port else { return nil }
+        let basePath = base.path.hasSuffix("/") ? String(base.path.dropLast()) : base.path
+        guard url.path.hasPrefix(basePath) else { return nil }
+        var path = String(url.path.dropFirst(basePath.count))
+        if !path.hasPrefix("/") { path = "/" + path }
+        var q: [String: String] = [:]
+        for i in URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? [] { q[i.name] = i.value ?? "" }
+        return (path, q)
+    }
+
+    func network(_ method: String, _ url: URL, body: Data?, timeout: TimeInterval? = nil) async throws -> (Data, HTTPURLResponse) {
         var req = URLRequest(url: url)
         req.httpMethod = method
         if let timeout { req.timeoutInterval = timeout }
@@ -110,5 +150,23 @@ public final class APIClient: Sendable {
         if let s = v["detail"]?.string { return s }
         if let a = v["detail"]?.array { return a.compactMap { $0["msg"]?.string }.joined(separator: "; ") }
         return nil
+    }
+}
+
+/// An in-process data source for API paths (the Mac app's own database). `respond` returns the JSON / bytes the
+/// service would have sent for that path, or nil when the path isn't one it serves (then the request goes to the
+/// service: the "Summit helper"). Errors are `SummitError` (`.conflict` for a stale playlist edit).
+public protocol LocalRoutes: Sendable {
+    func respond(_ method: String, _ path: String, query: [String: String], body: Data?) async throws -> Data?
+    /// The error for a helper-only feature when the helper isn't running.
+    func helperUnavailable(_ path: String) -> SummitError
+}
+
+final class LocalBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var v: (any LocalRoutes)?
+    var value: (any LocalRoutes)? {
+        get { lock.withLock { v } }
+        set { lock.withLock { v = newValue } }
     }
 }

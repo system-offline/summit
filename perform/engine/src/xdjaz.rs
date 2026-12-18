@@ -6,12 +6,13 @@
 //! The device is released (session ended, HID and MIDI closed, LEDs off) when the engine is
 //! dropped or `set_xdjaz_enabled(false)` is called.
 
+use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use perform_xdjaz::{protocol, Key, OverviewCol, Track as AzTrack, XdjAz};
+use perform_xdjaz::sim::SimHandle;
+use perform_xdjaz::{protocol, Key, OverviewCol, Track as AzTrack, Transport, XdjAz};
 
 use crate::engine::Inner;
 use crate::output::Route;
@@ -30,21 +31,46 @@ const RING_EVERY: Duration = Duration::from_millis(12); // rekordbox JogIndicato
 pub const STATE_EVERY: Duration = Duration::from_millis(8);
 const RETRY_EVERY: Duration = Duration::from_secs(2);
 
+/// MIDI from the unit (hardware: midir callback; virtual: the test's script).
+pub type MidiQueue = Arc<Mutex<VecDeque<Vec<u8>>>>;
+
+/// Where the AZ thread finds its unit.
+pub(crate) enum Source {
+    /// The real XDJ-AZ (CoreMIDI port "XDJ-AZ" + IOHID 2B73:004B; macOS).
+    Hardware,
+    /// A [`perform_xdjaz::sim::VirtualAz`]; MIDI input comes from `midi`.
+    Virtual { sim: SimHandle, midi: MidiQueue },
+}
+
 struct Session {
     az: XdjAz,
-    _midi_in: midir::MidiInputConnection<()>,
-    rx: mpsc::Receiver<Vec<u8>>,
+    _midi_in: Option<midir::MidiInputConnection<()>>,
     /// What each deck shows: (load gen, info pointer) it was built from.
     shown: [Option<(u64, usize)>; 2],
     was_live: bool,
 }
 
-fn port_present() -> bool {
-    crate::midi_io::list_ports().iter().any(|p| p.contains(PORT_MATCH))
+fn port_present(src: &Source) -> bool {
+    match src {
+        Source::Hardware => crate::midi_io::list_ports().iter().any(|p| p.contains(PORT_MATCH)),
+        Source::Virtual { sim, .. } => !sim.lock().unplugged,
+    }
 }
 
-fn open() -> Result<Session, String> {
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+fn open(src: &Source, queue: &MidiQueue) -> Result<Session, String> {
+    match src {
+        Source::Hardware => open_hardware(queue),
+        Source::Virtual { sim, .. } => {
+            let sim = sim.clone();
+            let az = XdjAz::with_opener(Box::new(move || sim.open().map(|t| Box::new(t) as Box<dyn Transport>)))
+                .map_err(|e| e.to_string())?;
+            Ok(Session { az, _midi_in: None, shown: [None, None], was_live: false })
+        }
+    }
+}
+
+fn open_hardware(queue: &MidiQueue) -> Result<Session, String> {
+    let q = queue.clone();
     let mut mi = midir::MidiInput::new("Summit XDJ-AZ").map_err(|e| e.to_string())?;
     mi.ignore(midir::Ignore::None);
     let port = mi
@@ -54,14 +80,23 @@ fn open() -> Result<Session, String> {
         .ok_or("no XDJ-AZ MIDI port")?;
     let conn = mi
         .connect(&port, "summit-xdjaz-in", move |_, m, _| {
-            let _ = tx.send(m.to_vec());
+            if let Ok(mut q) = q.lock() {
+                if q.len() < 4096 {
+                    q.push_back(m.to_vec());
+                }
+            }
         }, ())
         .map_err(|e| e.to_string())?;
     let az = XdjAz::open().map_err(|e| e.to_string())?;
-    Ok(Session { az, _midi_in: conn, rx, shown: [None, None], was_live: false })
+    Ok(Session { az, _midi_in: Some(conn), shown: [None, None], was_live: false })
 }
 
-pub(crate) fn run(inner: Arc<Inner>) {
+pub(crate) fn run(inner: Arc<Inner>, src: Source) {
+    let queue: MidiQueue = match &src {
+        Source::Virtual { midi, .. } => midi.clone(),
+        Source::Hardware => Arc::new(Mutex::new(VecDeque::new())),
+    };
+    let hardware = matches!(src, Source::Hardware);
     let mut sess: Option<Session> = None;
     let mut last_try = Instant::now() - RETRY_EVERY;
     let (mut last_led, mut last_ring) = (Instant::now(), Instant::now());
@@ -90,8 +125,8 @@ pub(crate) fn run(inner: Arc<Inner>) {
         if sess.is_none() {
             if last_try.elapsed() >= RETRY_EVERY {
                 last_try = Instant::now();
-                if port_present() {
-                    match open() {
+                if port_present(&src) {
+                    match open(&src, &queue) {
                         Ok(s) => {
                             inner.az.mapper.lock().unwrap().reset_connection();
                             sess = Some(s);
@@ -138,7 +173,7 @@ pub(crate) fn run(inner: Arc<Inner>) {
 
         // MIDI from the unit → commands.
         let mut bytes = Vec::new();
-        while let Ok(m) = s.rx.try_recv() {
+        for m in queue.lock().unwrap().drain(..) {
             bytes.extend_from_slice(&m);
         }
         if !bytes.is_empty() {
@@ -148,7 +183,8 @@ pub(crate) fn run(inner: Arc<Inner>) {
         }
 
         // Audio: external-mixer mode while the unit is live.
-        let want_route = live && inner.az.auto_audio.load(Ordering::SeqCst);
+        // (a virtual unit has no audio device)
+        let want_route = live && hardware && inner.az.auto_audio.load(Ordering::SeqCst);
         if want_route != routed {
             inner.output.set_route(if want_route {
                 Route::External { device: AZ_AUDIO_NAME.into(), pairs: AZ_PAIRS }

@@ -14,6 +14,8 @@ enum UITestFlows {
         ("map", map),
         ("tree", tree),
         ("tabs", tabs),
+        ("windows", UITestWindows.windows),                 // Windows agent: detach, cross-window drag, park, restore
+        ("windowsRelaunch", UITestWindows.windowsRelaunch), // second process after `windows` (not part of `all`)
     ]
 
     // MARK: helpers

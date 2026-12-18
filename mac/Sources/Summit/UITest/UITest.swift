@@ -48,7 +48,7 @@ enum UITest {
         await d.settle(0.5)
         let env = ProcessInfo.processInfo.environment["SUMMIT_UITEST"] ?? "all"
         let all = UITestFlows.all
-        let wanted = env == "all" || env == "1" ? all.map(\.0) : env.split(separator: ",").map(String.init)
+        let wanted = env == "all" || env == "1" ? all.map(\.0).filter { $0 != "windowsRelaunch" } : env.split(separator: ",").map(String.init)
         let ctx = UITestContext(d: d, model: model, delegate: delegate)
         for name in wanted {
             guard let f = all.first(where: { $0.0 == name }) else { d.log("unknown flow \(name)"); continue }

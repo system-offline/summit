@@ -52,6 +52,16 @@ pub struct Fixture {
     /// Beam angle in degrees (visualizer), when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beam_angle: Option<f32>,
+    /// Beam direction at rest (unit vector, same axes as `position`). None = the visualizer's
+    /// default per kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aim: Option<[f32; 3]>,
+    /// "floor" | "truss" | "wall" (visualizer model placement). None = truss when y > 2 m.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount: Option<String>,
+    /// The fixture-profile id it was patched from (`profiles::library`), for the venue editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
 }
 
 fn one_u16() -> u16 {
@@ -107,6 +117,11 @@ pub enum ChannelKind {
     TiltFine,
     Gobo,
     ColorWheel,
+    /// Fog / haze output (0 = off). Driven only by the fog controller (`live::Fog`), never by shows,
+    /// the master dimmer or blackout.
+    Fog,
+    /// Fog machine fan / haze fan speed (rests at `default`).
+    FogFan,
     Other,
 }
 

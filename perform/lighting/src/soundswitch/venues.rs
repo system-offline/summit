@@ -149,6 +149,9 @@ pub fn import(bytes: &[u8], venue_name: &str, source: &str) -> Result<Venue, Str
             cells: 1,
             position: None,
             beam_angle: if kind == "wedge" { Some(30.0) } else { None },
+            aim: None,
+            mount: None,
+            profile_id: None,
         });
     }
     let groups = default_groups(&mut fixtures);

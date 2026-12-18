@@ -9,6 +9,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::output::{DmxOutput, OutputSpec};
+use crate::live::{LiveCmd, LiveStatus};
 use crate::render::{DeckLight, DeckShow, MixInput, PreparedShow, Renderer, Settings};
 use crate::show::{Look, Show};
 use crate::venue::Venue;
@@ -39,6 +40,8 @@ pub struct Status {
     /// Render + send time per frame, µs (smoothed).
     pub render_us: f32,
     pub settings: Settings,
+    /// Overrides, scene / stack, fog, beat clock.
+    pub live: LiveStatus,
 }
 
 #[derive(Default)]
@@ -53,10 +56,28 @@ struct Pending {
     settings: Settings,
     decks: [Option<Option<DeckShow>>; 2],
     output: Option<Option<Box<dyn DmxOutput>>>,
+    /// Live commands, drained every frame (in order).
+    live: Vec<LiveCmd>,
+    /// Replace the venue (venue editor applied live).
+    venue: Option<Venue>,
+    /// Edited show: replace the show of any deck playing this track id (keeps its binding).
+    replace: Vec<Show>,
+    /// Raw MIDI messages from a control surface, handled in the render thread.
+    midi: Vec<Vec<u8>>,
+    /// Handler handed to the render thread at the next frame (Some(None) = remove).
+    surface: Option<Option<Box<dyn SurfaceHandler>>>,
+}
+
+/// Something that turns MIDI from a control surface into live commands and LED feedback; runs in
+/// the render thread (`control.rs`).
+pub trait SurfaceHandler: Send + 'static {
+    fn handle(&mut self, msg: &[u8], settings: &mut Settings, live: &mut dyn FnMut(LiveCmd), status: &Status);
+    /// After each frame: compare the status to what the device shows and emit feedback (LEDs).
+    fn feedback(&mut self, status: &Status);
 }
 
 pub struct LightingSystem {
-    venue: Arc<Venue>,
+    venue: Mutex<Arc<Venue>>,
     pending: Arc<Mutex<Pending>>,
     published: Arc<Mutex<Published>>,
     stop: Option<Sender<()>>,
@@ -87,17 +108,48 @@ impl LightingSystem {
                 RENDER_THREADS.fetch_sub(1, Ordering::SeqCst);
                 format!("lighting thread: {e}")
             })?;
-        Ok(LightingSystem { venue, pending, published, stop: Some(tx), thread: Some(thread), seq })
+        Ok(LightingSystem { venue: Mutex::new(venue), pending, published, stop: Some(tx), thread: Some(thread), seq })
     }
 
-    pub fn venue(&self) -> &Venue {
-        &self.venue
+    pub fn venue(&self) -> Arc<Venue> {
+        self.venue.lock().unwrap().clone()
+    }
+
+    /// Replace the running venue (venue editor): shows, scenes and overrides are re-resolved in the
+    /// render thread; the output keeps running (its universes follow the venue).
+    pub fn set_venue(&self, venue: Venue) {
+        *self.venue.lock().unwrap() = Arc::new(venue.clone());
+        self.pending.lock().unwrap().venue = Some(venue);
+    }
+
+    /// Queue a live command (override, scene, stack, fog); applied at the next frame (≤ 23 ms).
+    pub fn send(&self, cmd: LiveCmd) {
+        self.pending.lock().unwrap().live.push(cmd);
+    }
+
+    /// The timeline editor changed a show: decks currently playing that track id get it at once.
+    pub fn replace_show(&self, show: Show) {
+        self.pending.lock().unwrap().replace.push(show);
+    }
+
+    /// Feed raw MIDI from a control surface (any thread; handled in the render thread).
+    pub fn midi_in(&self, msg: &[u8]) {
+        let mut p = self.pending.lock().unwrap();
+        if p.midi.len() < 256 {
+            p.midi.push(msg.to_vec());
+        }
+    }
+
+    /// Install (or remove) the control-surface handler.
+    pub fn set_surface(&self, h: Option<Box<dyn SurfaceHandler>>) {
+        self.pending.lock().unwrap().surface = Some(h);
     }
 
     /// Put a show on a deck (None = back to autoloop). `gen` = the deck's load generation the show
     /// belongs to (None = whatever track is on the deck at the next frame).
     pub fn load_show(&self, deck: usize, show: Option<Show>, gen: Option<u64>) {
-        let ds = show.map(|s| DeckShow { show: Arc::new(PreparedShow::new(s, &self.venue)), gen });
+        let v = self.venue();
+        let ds = show.map(|s| DeckShow { show: Arc::new(PreparedShow::new(s, &v)), gen });
         self.pending.lock().unwrap().decks[deck.min(1)] = Some(ds);
     }
 
@@ -172,8 +224,13 @@ fn run(
     stop: mpsc::Receiver<()>,
     seq: Arc<AtomicU64>,
 ) {
-    let universe_ids = venue.universes();
+    let mut universe_ids = venue.universes();
     let mut r = Renderer::new(venue);
+    let mut surface: Option<Box<dyn SurfaceHandler>> = None;
+    let mut cmds: Vec<LiveCmd> = Vec::new();
+    let mut midi: Vec<Vec<u8>> = Vec::new();
+    let mut replace: Vec<Show> = Vec::new();
+    let mut last_status = Status::default();
     let mut output: Option<Box<dyn DmxOutput>> = None;
     let mut output_error: Option<String> = None;
     let period = Duration::from_secs_f64(1.0 / FPS);
@@ -196,8 +253,26 @@ fn run(
             next = now_i + period; // fell behind (sleep/suspend): don't burst
         }
         let t0 = Instant::now();
+        let now = source.now();
         {
             let mut p = pending.lock().unwrap();
+            if let Some(v) = p.venue.take() {
+                universe_ids = v.universes();
+                r.set_venue(v);
+            }
+            if let Some(h) = p.surface.take() {
+                surface = h;
+            }
+            std::mem::swap(&mut cmds, &mut p.live);
+            std::mem::swap(&mut midi, &mut p.midi);
+            std::mem::swap(&mut replace, &mut p.replace);
+            // control surface: MIDI → settings (master, blackout) and live commands, this frame
+            if let Some(h) = surface.as_mut() {
+                for m in midi.drain(..) {
+                    h.handle(&m, &mut p.settings, &mut |c| cmds.push(c), &last_status);
+                }
+            }
+            midi.clear();
             settings = p.settings.clone();
             for i in 0..2 {
                 if let Some(ds) = p.decks[i].take() {
@@ -212,8 +287,20 @@ fn run(
                 output_error = None;
             }
         }
+        for c in cmds.drain(..) {
+            r.command(c, now);
+        }
+        for show in replace.drain(..) {
+            let id = show.meta.track_id.clone();
+            let mut prepared: Option<Arc<PreparedShow>> = None;
+            for d in r.decks.iter_mut().flatten() {
+                if d.show.compiled.show.meta.track_id == id {
+                    let ps = prepared.get_or_insert_with(|| Arc::new(PreparedShow::new(show.clone(), &r.venue))).clone();
+                    d.show = ps;
+                }
+            }
+        }
         let input = source.read();
-        let now = source.now();
         r.render(&input, now, &settings);
         if let Some(o) = output.as_mut() {
             output_error = o.send(&r.universes).err();
@@ -249,6 +336,11 @@ fn run(
             st.output_error = output_error.clone();
             st.render_us = render_us;
             st.settings = settings.clone();
+            r.live.status_into(&mut st.live, now);
+            if let Some(h) = surface.as_mut() {
+                h.feedback(st);
+                last_status.clone_from(st);
+            }
         }
         seq.fetch_add(1, Ordering::Relaxed);
     }

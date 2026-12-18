@@ -15,6 +15,7 @@ struct SettingsScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     section("look") { AppearanceSection() }
+                    section("database") { CoreSection() }
                     section("service") { ServiceSection() }
                     section("library") { DevicesSection(m: m) }
                     section("wifi") {
@@ -47,7 +48,7 @@ struct SettingsScreen: View {
     }
 
     func scroll(_ proxy: ScrollViewProxy, _ p: String?) {
-        guard let p, ["look", "service", "library", "devices", "wifi", "about"].contains(p) else { return }
+        guard let p, ["look", "database", "service", "library", "devices", "wifi", "about"].contains(p) else { return }
         DispatchQueue.main.async { withAnimation(Tokens.smooth) { proxy.scrollTo(p, anchor: .top) } }
         // "devices" sits inside the form, which appears once the settings have loaded: scroll again then.
         if p == "devices" { DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { withAnimation(Tokens.smooth) { proxy.scrollTo(p, anchor: .top) } } }

@@ -58,6 +58,8 @@ pub struct OutputShared {
     test_default: Mutex<Option<&'static str>>,
     pub stop: AtomicBool,
     opens: AtomicU64,
+    /// Recording & Reliability: dropout counters and the watchdog's loss/recovery events.
+    pub health: Arc<crate::health::Health>,
 }
 
 /// Test hooks (no hardware needed to exercise the recovery paths).
@@ -89,6 +91,7 @@ impl OutputShared {
         self.route.lock().unwrap().clone()
     }
     pub fn request_reopen(&self, why: &str) {
+        self.health.mark_lost(why); // [rec] watchdog bookkeeping
         if let Ok(mut r) = self.reason.lock() {
             *r = Some(why.to_string());
         }
@@ -154,6 +157,11 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
         if shared.reopen.swap(false, Ordering::SeqCst) {
             why = shared.reason.lock().ok().and_then(|mut r| r.take()).or(Some("stream error".into()));
         }
+        // [rec] watchdog: a stream that stopped calling back (device gone without an error) is reopened.
+        if current.is_some() && why.is_none() && shared.health.stalled(crate::health::STALL_AFTER) {
+            why = Some("watchdog: the audio device stopped responding".into());
+            shared.health.mark_lost(why.as_deref().unwrap_or_default());
+        }
         if current.is_some()
             && why.is_none()
             && shared.route() == Route::Default
@@ -170,7 +178,8 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
                 }
             }
         }
-        if why.is_some() {
+        if let Some(w) = &why {
+            shared.health.mark_lost(w); // [rec] (default device changed / gone)
             if let Some(old) = current.take() {
                 drop(old.stream); // stop the old callback before the new one starts
             }
@@ -183,6 +192,7 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
                     let mut i = shared.info.lock().unwrap();
                     let switches = if n == 0 { 0 } else { i.switches + 1 };
                     *i = OutputInfo { switches, last_event: why.clone().or(i.last_event.clone()), ..info };
+                    shared.health.stream_opened(); // [rec]
                     current = Some(live);
                     clock.reset();
                 }
@@ -198,6 +208,11 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
                     }
                 }
             }
+        }
+        {
+            // [rec] completes a pending recovery, turns new dropouts into events
+            let dev = shared.info.lock().ok().and_then(|i| i.device.clone());
+            shared.health.poll(dev.as_deref());
         }
         // The engine starts once the first open attempt has settled (state is accurate from then).
         if !send_ready(&mut ready) {
@@ -372,14 +387,21 @@ where
     } else {
         None
     };
+    let health = shared.health.clone(); // [rec]
+    let health_err = shared.health.clone();
+    let mut clk = crate::health::CallbackClock::new(config.sample_rate);
     device
         .build_output_stream(
             *config,
-            move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+            move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
                 let frames = data.len() / ch.max(1);
+                clk.begin(&health, Some(info.timestamp().playback.as_nanos()), frames); // [rec]
                 // try_lock: uncontended except for an instant during a device switch, and never
                 // blocks the audio thread. On contention we output one buffer of silence.
                 let mut guard = core.try_lock().ok();
+                if guard.is_none() {
+                    clk.starved(&health); // [rec]
+                }
                 let mut done = 0;
                 while done < frames {
                     let n = (frames - done).min(4096);
@@ -406,11 +428,15 @@ where
                     }
                     done += n;
                 }
+                clk.end(&health); // [rec]
             },
             move |e: cpal::Error| {
                 use cpal::ErrorKind as K;
                 match e.kind() {
-                    K::Xrun | K::RealtimeDenied | K::DeviceBusy => {}
+                    K::Xrun => {
+                        health_err.xruns.fetch_add(1, Ordering::Relaxed); // [rec]
+                    }
+                    K::RealtimeDenied | K::DeviceBusy => {}
                     _ => shared.request_reopen(&format!("stream error: {e}")),
                 }
             },
@@ -446,12 +472,19 @@ where
     } else {
         None
     };
+    let health = shared.health.clone(); // [rec]
+    let health_err = shared.health.clone();
+    let mut clk = crate::health::CallbackClock::new(config.sample_rate);
     device
         .build_output_stream(
             *config,
-            move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+            move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
                 let frames = data.len() / ch.max(1);
+                clk.begin(&health, Some(info.timestamp().playback.as_nanos()), frames); // [rec]
                 let mut guard = core.try_lock().ok();
+                if guard.is_none() {
+                    clk.starved(&health); // [rec]
+                }
                 let mut done = 0;
                 while done < frames {
                     let n = (frames - done).min(MAXF);
@@ -487,11 +520,15 @@ where
                     }
                     done += n;
                 }
+                clk.end(&health); // [rec]
             },
             move |e: cpal::Error| {
                 use cpal::ErrorKind as K;
                 match e.kind() {
-                    K::Xrun | K::RealtimeDenied | K::DeviceBusy => {}
+                    K::Xrun => {
+                        health_err.xruns.fetch_add(1, Ordering::Relaxed); // [rec]
+                    }
+                    K::RealtimeDenied | K::DeviceBusy => {}
                     _ => shared.request_reopen(&format!("stream error: {e}")),
                 }
             },

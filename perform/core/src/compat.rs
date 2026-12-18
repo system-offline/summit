@@ -92,6 +92,13 @@ fn library_rows(c: &Connection) -> Result<Vec<(i64, Value)>> {
     Ok(rows)
 }
 
+/// Link a playlist / folder created here to its copy in the helper's database (the phone bridge), so a later
+/// re-import or a reader of `origin` can find it.
+pub fn set_legacy(c: &Connection, id: i64, legacy: i64) -> Result<()> {
+    let kind: String = c.query_row("SELECT kind FROM playlists WHERE id = ?", [id], |r| r.get(0))?;
+    set_origin_field(c, id, if kind == "folder" { "legacy_folder" } else { "legacy_playlist" }, &json!(legacy))
+}
+
 /// Map spaces aligned with `order` (track ids). Tracks without a point (added since the last map layout) sit at the
 /// centre of the map in no region (cluster/family -1) until the helper lays them out.
 fn spaces(c: &Connection, order: &[i64]) -> Result<(Map<String, Value>, Map<String, Value>, Map<String, Value>, Vec<Value>)> {
@@ -201,7 +208,7 @@ pub fn playlists(c: &Connection) -> Result<Vec<Value>> {
         out.push(json!({
             "id": n.id, "name": n.name, "kind": kind, "data": o.get("data").cloned().unwrap_or(Value::Null),
             "ids": items.remove(&n.id).unwrap_or_default(), "version": n.version, "updated": updated as f64 / 1000.0,
-            "folder": n.parent_id,
+            "folder": n.parent_id, "legacy": o.get("legacy_playlist").cloned().unwrap_or(Value::Null),
         }));
     }
     Ok(out)
@@ -216,8 +223,13 @@ pub fn playlist(c: &Connection, id: i64) -> Result<Value> {
 
 /// `/api/folders`: [{id, name, parent}], by name.
 pub fn folders(c: &Connection) -> Result<Vec<Value>> {
-    Ok(c.prepare_cached("SELECT id, name, parent_id FROM playlists WHERE kind = 'folder' ORDER BY name COLLATE NOCASE")?
-        .query_map([], |r| Ok(json!({"id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "parent": r.get::<_, Option<i64>>(2)?})))?
+    Ok(c.prepare_cached(
+        "SELECT id, name, parent_id, json_extract(origin, '$.legacy_folder'), version FROM playlists WHERE kind = 'folder' ORDER BY name COLLATE NOCASE",
+    )?
+    .query_map([], |r| {
+        Ok(json!({"id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "parent": r.get::<_, Option<i64>>(2)?,
+                  "legacy": r.get::<_, Option<i64>>(3)?, "version": r.get::<_, i64>(4)?}))
+    })?
         .collect::<rusqlite::Result<_>>()?)
 }
 
@@ -252,7 +264,7 @@ pub fn liked(c: &Connection) -> Result<Vec<String>> {
 }
 
 /// `/api/library` without the rekordbox parts (`rbPlaylists`, `rekordbox`: the app adds the helper's).
-pub fn library(c: &Connection) -> Result<Value> {
+pub fn library(c: &Connection, rb_playlists: Value, rekordbox: Value) -> Result<Value> {
     let rows = library_rows(c)?;
     let order: Vec<i64> = rows.iter().map(|r| r.0).collect();
     let (spaces, clusters, families, list) = spaces(c, &order)?;
@@ -261,7 +273,7 @@ pub fn library(c: &Connection) -> Result<Value> {
         "spaces": spaces, "clusters": clusters, "families": families, "spaceList": list,
         "defaultSpace": DEFAULT_SPACE,
         "playlists": playlists(c)?, "folders": folders(c)?, "liked": liked(c)?,
-        "rbPlaylists": [], "rekordbox": null,
+        "rbPlaylists": if rb_playlists.is_array() { rb_playlists } else { json!([]) }, "rekordbox": rekordbox,
     }))
 }
 
@@ -660,6 +672,21 @@ pub fn track_analysis(c: &Connection, uid: &str) -> Result<Value> {
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(json!({"states": states, "grids": crate::library::grids(c, id)?, "keys": crate::library::keys(c, id)?}))
+}
+
+/// Analysis that failed, newest first (the "why" view): track, kind, error, attempts.
+pub fn analysis_failures(c: &Connection, limit: i64) -> Result<Vec<Value>> {
+    Ok(c.prepare_cached(
+        "SELECT t.uid, COALESCE(t.artist, ''), COALESCE(t.title, ''), a.kind, a.error, a.attempts, f.path
+         FROM analysis_state a JOIN tracks t ON t.id = a.track_id LEFT JOIN files f ON f.id = t.file_id
+         WHERE a.status = 'failed' ORDER BY a.finished_at DESC LIMIT ?",
+    )?
+    .query_map([limit], |r| {
+        Ok(json!({"id": r.get::<_, String>(0)?, "artist": r.get::<_, String>(1)?, "title": r.get::<_, String>(2)?,
+                  "kind": r.get::<_, String>(3)?, "error": r.get::<_, Option<String>>(4)?, "attempts": r.get::<_, i64>(5)?,
+                  "path": r.get::<_, Option<String>>(6)?}))
+    })?
+    .collect::<rusqlite::Result<_>>()?)
 }
 
 /// New uid (exposed for the bridge's tests).

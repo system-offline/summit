@@ -39,7 +39,7 @@ enum MainMenu {
         ])
         menu("File", [
             item("New Playlist", "n") { Task { await model.newPlaylist() } },
-            item("New Folder", "n", [.command, .shift]) {
+            item("New Folder", "n", [.command, .option]) {   // ⇧⌘N opens the screen in a new window (Windows agent)
                 Task { if let id = await model.playlists.createFolder(name: "New Folder") { r.go(.playlists, "folder:\(id)") } }
             },
             .separator(),
@@ -64,12 +64,12 @@ enum MainMenu {
                 d.set(!d.bool(forKey: "sidebar.collapsed"), forKey: "sidebar.collapsed")
             },
             .separator(),
-            item("Back", "[") { r.back() },
-            item("Forward", "]") { r.forward() },
+            item("Back", "[") { (ShellWindows.shared?.activeRouter ?? r).back() },
+            item("Forward", "]") { (ShellWindows.shared?.activeRouter ?? r).forward() },
             .separator(),
         ]
         for (k, s) in Screen.sidebarOrder.enumerated() {
-            view.append(item(s.title, k < 9 ? String(k + 1) : "") { r.go(s) })
+            view.append(item(s.title, k < 9 ? String(k + 1) : "") { if let w = ShellWindows.shared { w.show(s) } else { r.go(s) } })
         }
         view += [.separator(), std("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])]
         menu("View", view)
@@ -86,6 +86,14 @@ enum MainMenu {
         let windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(std("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"))
         windowMenu.addItem(std("Zoom", #selector(NSWindow.performZoom(_:)), ""))
+        windowMenu.addItem(.separator())
+        // Windows agent: detach / return screens; AppKit lists every open window (main + screen windows) below.
+        let openItem = item("Open in New Window", "n", [.command, .shift]) { ShellWindows.shared?.detachCurrent() }
+        windowMenu.addItem(openItem)
+        windowMenu.addItem(item("Pop Out Visualizer") { ShellWindows.shared?.open(.visualizer) })
+        let backItem = item("Back to Main Window") { if let w = ShellWindows.shared, let e = w.activeEntry { w.returnToMain(e) } }
+        windowMenu.addItem(backItem)
+        ShellWindowMenu.shared.attach(windowMenu, open: openItem, back: backItem)
         windowMenu.addItem(.separator())
         windowMenu.addItem(item("Summit", "0") { delegate.window.makeKeyAndOrderFront(nil) })
         let w = NSMenuItem(title: "Window", action: nil, keyEquivalent: ""); w.submenu = windowMenu

@@ -20,6 +20,9 @@ pub struct JobState {
     /// Saved show file when done.
     pub show_path: Option<String>,
     pub elapsed_ms: f64,
+    /// The track's active show is user-edited, so the new show was kept aside
+    /// (`shows/<id>.generated.json`) instead of replacing the edit (see `edit.rs`).
+    pub kept_user_edit: bool,
 }
 
 struct Job {
@@ -61,14 +64,18 @@ impl Jobs {
                     if c.load(Ordering::Relaxed) {
                         return Err("cancelled".to_string());
                     }
-                    let show = generate(&a, &style);
-                    show.save()
+                    // cached for "regenerate this section" (best effort)
+                    let _ = crate::edit::save_analysis(&a);
+                    let mut show = generate(&a, &style);
+                    show.meta.created = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                    crate::edit::save_generated(&show)
                 });
                 match r {
-                    Ok(p) => set(&|s: &mut JobState| {
+                    Ok(g) => set(&|s: &mut JobState| {
                         s.progress = 1.0;
                         s.done = true;
-                        s.show_path = Some(p.display().to_string());
+                        s.show_path = Some(g.path.clone());
+                        s.kept_user_edit = g.kept_user_edit;
                     }),
                     Err(e) => set(&|s: &mut JobState| {
                         s.done = true;

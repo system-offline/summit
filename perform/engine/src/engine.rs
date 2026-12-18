@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use crate::command::Command;
 use crate::core::{CoreHandle, Msg};
-use crate::midi::Mapper;
+// Controllers agent: the data-driven controller runner (controller/) replaces midi::Mapper.
+use crate::controller::Runner as Mapper;
 use crate::output::{output_thread, OutputShared, OutputTestEvent};
 use crate::state::*;
 use crate::track::{load_track, Track, WAVEFORM_BINS_PER_SECOND};
@@ -92,14 +93,16 @@ pub(crate) struct Inner {
     /// MIDI comes from outside (Android/Kotlin): LED bytes are queued for `take_midi_out`.
     external_midi: AtomicBool,
     midi_out_queue: Mutex<Vec<u8>>,
-    force_leds: AtomicBool,
+    pub(crate) force_leds: AtomicBool,
     #[cfg(all(feature = "midi", not(target_os = "android")))]
     pub(crate) midi: Mutex<crate::midi_io::MidiIo>,
 }
 
 pub struct Engine {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
     threads: Vec<JoinHandle<()>>,
+    /// Controller thread started later (virtual XDJ-AZ).
+    extra: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Inner {
@@ -221,11 +224,11 @@ impl Engine {
             threads.push(
                 std::thread::Builder::new()
                     .name("perform-xdjaz".into())
-                    .spawn(move || crate::xdjaz::run(az_inner))
+                    .spawn(move || crate::xdjaz::run(az_inner, crate::xdjaz::Source::Hardware))
                     .map_err(|e| e.to_string())?,
             );
         }
-        Ok(Engine { inner, threads })
+        Ok(Engine { inner, threads, extra: Mutex::new(Vec::new()) })
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -343,7 +346,9 @@ impl Engine {
     /// Controller requests the app handles (LOAD, browse, next track, instant double): drains
     /// the queue. Poll with the display frame.
     pub fn take_controller_events(&self) -> Vec<crate::xdjaz_map::CtlEvent> {
-        self.inner.az.take_events()
+        let mut ev = self.inner.az.take_events();
+        ev.extend(self.inner.mapper.lock().unwrap().take_events()); // Controllers agent: generic maps' load/browse
+        ev
     }
 
     /// Look for an XDJ-AZ (and hold its session) or release it.
@@ -354,6 +359,28 @@ impl Engine {
     /// Switch audio to the AZ automatically while it is the controller (default on).
     pub fn set_xdjaz_auto_audio(&self, on: bool) {
         self.inner.az.auto_audio.store(on, Ordering::SeqCst);
+    }
+
+    /// Drive a virtual XDJ-AZ (tests, development without the unit) with the same thread the
+    /// hardware uses. Returns the queue its "MIDI from the unit" is read from: push messages
+    /// there. Only for engines created without MIDI autoconnect (no hardware AZ thread).
+    #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
+    pub fn start_virtual_xdjaz(&self, sim: perform_xdjaz::sim::SimHandle) -> Result<crate::xdjaz::MidiQueue, String> {
+        let mut extra = self.extra.lock().unwrap();
+        if !extra.is_empty() || (cfg!(target_os = "macos") && self.threads.len() > 2) {
+            return Err("an XDJ-AZ thread is already running".into());
+        }
+        let q: crate::xdjaz::MidiQueue = Default::default();
+        self.inner.az.enabled.store(true, Ordering::SeqCst);
+        let inner = self.inner.clone();
+        let src = crate::xdjaz::Source::Virtual { sim, midi: q.clone() };
+        extra.push(
+            std::thread::Builder::new()
+                .name("perform-xdjaz-virtual".into())
+                .spawn(move || crate::xdjaz::run(inner, src))
+                .map_err(|e| e.to_string())?,
+        );
+        Ok(q)
     }
 
     pub fn xdjaz_state(&self) -> crate::xdjaz_map::AzState {
@@ -368,6 +395,18 @@ impl Engine {
     pub fn output_route(&self) -> crate::output::Route {
         self.inner.output.route.lock().unwrap().clone()
     }
+
+    // [rec] Recording & Reliability hooks (crate::record, crate::health) ------------------------
+    /// The master/cue recording tap (see `record::RecordHub`).
+    pub fn record_tap(&self) -> Arc<crate::record::TapShared> {
+        self.inner.core.lock().unwrap().rec.clone()
+    }
+
+    /// Audio dropout counters and the output watchdog's loss/recovery events.
+    pub fn health(&self) -> Arc<crate::health::Health> {
+        self.inner.output.health.clone()
+    }
+    // [/rec] ----------------------------------------------------------------------------------
 
     pub fn command_json(&self, json: &str) -> Result<(), String> {
         self.inner.command(Command::from_json(json)?)
@@ -387,7 +426,8 @@ impl Engine {
         let mut q = self.inner.midi_out_queue.lock().unwrap();
         if connected {
             self.inner.mapper.lock().unwrap().reset_connection();
-            q.extend_from_slice(&crate::midi::HELLO);
+            let hello = self.inner.mapper.lock().unwrap().hello(); // Controllers agent: the map's hello
+            q.extend_from_slice(&hello);
             self.inner.force_leds.store(true, Ordering::SeqCst);
         } else {
             q.clear();
@@ -591,7 +631,7 @@ impl Engine {
         serde_json::to_string(&self.state()).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
     }
 
-    fn midi_connection(&self) -> (bool, Option<String>) {
+    pub(crate) fn midi_connection(&self) -> (bool, Option<String>) {
         #[cfg(all(feature = "midi", not(target_os = "android")))]
         {
             let m = self.inner.midi.lock().unwrap();
@@ -617,6 +657,9 @@ impl Drop for Engine {
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
+        for t in self.extra.lock().unwrap().drain(..) {
+            let _ = t.join();
+        }
     }
 }
 
@@ -624,6 +667,7 @@ fn housekeeping(inner: Arc<Inner>) {
     let mut last_scan = Instant::now() - Duration::from_secs(10);
     while !inner.stop.load(Ordering::SeqCst) {
         inner.core.lock().unwrap().collect_garbage();
+        crate::stems::sweep_keep(); // stems: free sets no deck holds any more
         #[cfg(all(feature = "midi", not(target_os = "android")))]
         {
             if last_scan.elapsed() >= Duration::from_secs(1) {
@@ -654,5 +698,35 @@ fn housekeeping(inner: Arc<Inner>) {
             let _ = &mut last_scan;
         }
         std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+// ------------------------------------------------------------------ stems (engine/src/stems.rs)
+
+impl Engine {
+    /// The deck's load: (path, status "empty|loading|ready|error", load generation).
+    pub fn deck_load_info(&self, deck: u8) -> (Option<String>, &'static str, u64) {
+        let meta = self.inner.meta.lock().unwrap();
+        let m = &meta[(deck as usize).min(1)];
+        (m.path.clone(), m.status, m.gen)
+    }
+
+    /// Attach separated stems to the track loaded with `gen` (from `deck_load_info`, once its
+    /// status is ready). Err if the deck has moved on to another load.
+    pub fn attach_stems(&self, deck: u8, gen: u64, set: Arc<crate::stems::StemSet>) -> Result<(), String> {
+        if deck > 1 {
+            return Err(format!("deck must be 0 or 1, got {deck}"));
+        }
+        let (_, status, g) = self.deck_load_info(deck);
+        if g != gen || status != "ready" {
+            return Err("deck has another track now".into());
+        }
+        crate::stems::keep(&set);
+        self.inner.core.lock().unwrap().send(Msg::Stems { deck, gen, set })
+    }
+
+    /// Stems state of a deck as of the last audio block.
+    pub fn stems_snap(&self, deck: u8) -> crate::stems::StemsSnap {
+        self.inner.snapshot().decks[(deck as usize).min(1)].stems
     }
 }
