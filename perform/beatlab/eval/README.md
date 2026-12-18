@@ -20,7 +20,7 @@ Either of:
 2. **Register a command** in `eval/algos.json`; the harness runs it for every track whose output is missing or older
    than a watched file:
 
-       {"myalgo": {"cmd": ["algo/target/release/myalgo", "{audio}", "{out}"], "watch": ["algo/target/release/myalgo"], "jobs": 8}}
+       {"myalgo": {"cmd": ["algo/target/release/myalgo", "{audio}", "{out}"], "watch": ["algo/target/release/myalgo"], "jobs": 4}}
 
    `{audio}` the original file (decode with `summit_codec`), `{wav}` mono 16-bit PCM of exactly that decode
    (`cache/pcm/<id>.wav`), `{out}` the JSON to write, `{id}`. Paths are relative to `perform/beatlab/`.
@@ -53,8 +53,8 @@ Track ids and audio paths: `cache/list.tsv` (written by every run).
 ## Baselines
 
 `summit_auto|constant|dynamic` (perform/analysis via `rs/` = `blprep`, which also writes the PCM every other
-algorithm reads), `rekordbox` / `rekordbox_raw` (rekordbox.xml `<TEMPO>` markers; `rekordbox` has the whole-MP3-frame
-decoder offset removed), `madmom_dbn`, `madmom_downbeat`, `beat_this`, `beatnet`, `essentia_multifeature`,
+algorithm reads), `rekordbox` / `rekordbox_raw` (rekordbox.xml `<TEMPO>` markers; `rekordbox` is moved onto our timeline: for MP3
+Pioneer's is the untrimmed decode plus 0–2 frames, see `stage_rekordbox`), `madmom_dbn`, `madmom_downbeat`, `beat_this`, `beatnet`, `essentia_multifeature`,
 `essentia_degara`, `librosa_dp` (`baselines.py`, in `.venv`; `uv venv --python 3.11 .venv` + the packages in
 `requirements.txt`).
 

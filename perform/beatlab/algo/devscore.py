@@ -4,6 +4,8 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "eval"))
 import sbt, blcommon
+OLD_CACHE='/Users/wlauer/summit/perform/beatlab/eval/cache'
+if not os.path.isdir(os.path.join(blcommon.CACHE,'synth')) and os.path.isdir(OLD_CACHE): blcommon.CACHE=OLD_CACHE
 
 def score(t, beats):
     beats = np.asarray(beats)
@@ -31,8 +33,7 @@ if __name__ == "__main__":
         except Exception as ex:
             import traceback; traceback.print_exc(); print(id_, "ERR", ex); continue
         dt = time.time() - t0
-        os.makedirs(os.path.join(sbt.HERE, "pred", "sbt"), exist_ok=True)
-        json.dump(r, open(os.path.join(sbt.HERE, "pred", "sbt", id_ + ".json"), "w"))
+        sbt.write_preds(r, id_, dt)
         s = score(t, r["beats"])
         db = ""
         if t.bar_pos.any() and len(r["downbeats"]):

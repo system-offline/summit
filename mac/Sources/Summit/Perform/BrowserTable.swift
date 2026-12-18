@@ -160,6 +160,7 @@ struct PerformBrowserTable: NSViewRepresentable {
             table.tableColumn(withIdentifier: .init("index"))?.isHidden = !np.showIndex
             table.tableColumn(withIdentifier: .init("shift"))?.isHidden = !np.shiftColumn   // [shift-match]
             table.tableColumn(withIdentifier: .init("genre"))?.isHidden = np.shiftColumn   // room for Shift
+            table.tableColumn(withIdentifier: .init("time"))?.isHidden = np.shiftColumn
             let rowsChanged = force || np.rows != rows
             if rowsChanged {
                 rows = np.rows

@@ -234,9 +234,13 @@ final class GridEditorModel {
                 if s.keySource == "user", let k = s.key {
                     try core.setKey(trackID: id, k)
                     if !s.keyLocked { try core.lockKey(trackID: id, false) }
-                } else {
-                    try core.resetKey(trackID: id)
+                } else if let src = s.keySource {
+                    try core.lockKey(trackID: id, false)
+                    _ = try core.call("key.activate", ["id": CoreJSON.int(id), "source": CoreJSON.string(src)], as: CoreJSON.self)
                     if s.keyLocked { try core.lockKey(trackID: id, true) }
+                } else {
+                    // back to "no key": the user's key goes
+                    try core.resetKey(trackID: id, discardUser: true)
                 }
             }
             if s.cues != old.cues {
@@ -271,7 +275,18 @@ final class GridEditorModel {
     func halve() { gridOp("halve") }
     func double() { gridOp("double") }
     func setDownbeatHere() { gridOp("set_downbeat", ["at_s": .double(playhead)]) }
-    func addMarkerHere() { gridOp("add_marker", ["at_s": .double(playhead)]) }
+    /// "Tempo marker": a marker at the beat nearest the playhead, waiting for its tempo (a marker that keeps the
+    /// same tempo changes nothing, so it's only stored once its BPM is entered).
+    var pendingMarker: Double?
+    func addMarkerHere() {
+        pendingMarker = nearestBeat(playhead)?.t ?? playhead
+        selectedMarker = nil
+    }
+    func addMarker(at t: Double, bpm: Double) {
+        pendingMarker = nil
+        gridOp("add_marker", ["at_s": .double(t), "bpm": .double(bpm)])
+        selectedMarker = markers.firstIndex { abs($0.t - t) < 0.01 }
+    }
     func moveMarker(_ i: Int, to t: Double) { gridOp("move_marker", ["index": .int(Int64(i)), "at_s": .double(t)]) }
     func setMarkerBPM(_ i: Int, _ v: Double) { gridOp("set_marker_bpm", ["index": .int(Int64(i)), "bpm": .double(v)]) }
     func removeMarker(_ i: Int) {
