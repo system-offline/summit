@@ -2,6 +2,16 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 15 · 2026-12-18 · 097b927
+- **Beat FX:** two FX units plus PAD FX with 14 beat-synced effects (Echo, Ping Pong, Delay, Reverb, Spiral, Flanger, Phaser, Filter, Roll, Trans, Pitch, Vinyl Brake, Helix, Noise); echo and reverb tails ring out after OFF.
+- **Stem FX:** aim an effect at just the vocal, drums, bass or instruments; without stems it asks you to prepare them instead of hitting the whole mix.
+- **Colour FX** per channel: Filter, Sweep, Space, Dub Echo, Noise, Crush, Pitch.
+- **DDJ-FLX10 mapping** for the FX section, Colour FX, PAD FX and stems pads (tested with simulated MIDI; see HARDWARE_TODO.md for the on-device checks).
+- **The fidelity ledger lists active effects** in each deck's path (e.g. "FX2 ROLL (stem FX: drums)").
+- **Drops land on the drop:** section analysis no longer counts phrases from the wrong bar (one-bar-late drops fell from 7.8% of tracks to 1.1%), and the drop section always matches the Drop 1 cue.
+- **Light shows tie drops to the audio time**, so a grid choice or edit can't move them; each show records the grid it was built on.
+- **Sync check in Lighting:** each show's drops against the analysis and your hot cues, with the offset in beats, plus **Realign** (one show) and **Realign shows** (all), with undo.
+
 ## Release 14 · 2026-12-18 · 52c4549
 - **Mixes well with:** mark that A blends into B, with a note and exit/entry cues, from the track menu, by ⌥-dragging one track onto another, or with the **Pair** button while two decks play.
 - **Pairs where you need them:** the deck header says "Pairs with A", the Perform browser has a **Pairs** filter, and paired tracks carry a link mark.
