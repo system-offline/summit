@@ -135,6 +135,7 @@ struct PerformDeckPanel: View {
                 }
             }
             .fixedSize()
+            FidelityDeckDot(d: d)   // [fidelity] what costs quality on this deck now
             keyView
             if level < 2 {
                 LightDeckStrip(deck: d, trackID: model.trackIDs[d], compact: compact)   // Lighting: show state + live strip

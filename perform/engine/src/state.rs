@@ -60,6 +60,9 @@ pub struct DeckSnap {
     pub grid_confidence: f32,
     pub grid_unsure: bool,
     pub sync_error_ms: f64,
+    /// [fidelity] The time-stretcher is in the path (keylock or key shift), and the tempo it runs at.
+    pub stretching: bool,
+    pub tempo: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -84,6 +87,8 @@ pub struct Snapshot {
     /// Host clock when this snapshot was published (`host_ticks()`; mach_absolute_time on Apple),
     /// so a UI can extrapolate positions to its display time. Additive (FFI fast path).
     pub host_ticks: u64,
+    /// [fidelity] True peak / overs / limiter / LUFS meters (crate::meter).
+    pub meters: crate::meter::MeterSnap,
 }
 
 // ------------------------------------------------------------------ host clock

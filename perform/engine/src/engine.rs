@@ -98,6 +98,8 @@ pub(crate) struct Inner {
     pub(crate) force_leds: AtomicBool,
     #[cfg(all(feature = "midi", not(target_os = "android")))]
     pub(crate) midi: Mutex<crate::midi_io::MidiIo>,
+    /// [fidelity] Source analysis per deck, for the load generation it was sent for.
+    fid_src: Mutex<[Option<(u64, crate::fidelity::SourceFacts)>; crate::command::DECKS]>,
 }
 
 pub struct Engine {
@@ -232,6 +234,7 @@ impl Engine {
             #[cfg(all(feature = "midi", not(target_os = "android")))]
             midi: Mutex::new(crate::midi_io::MidiIo::new(config.midi_autoconnect)),
             az: Arc::new(crate::xdjaz_map::AzShared::new(config.midi_autoconnect)),
+            fid_src: Mutex::new(Default::default()),
         });
 
         let hk_inner = inner.clone();
@@ -833,3 +836,41 @@ impl Engine {
         self.inner.snapshot().decks[(deck as usize).min(crate::command::DECKS - 1)].stems
     }
 }
+
+// ------------------------------------------------------------------ [fidelity] the fidelity ledger
+
+impl Engine {
+    /// The app's source analysis (`summit_analysis::fidelity::SourceFidelity` JSON) for deck `deck`'s
+    /// load `gen`. Ignored by the ledger once the deck loads something else.
+    pub fn set_source_fidelity(&self, deck: u8, gen: u64, json: &str) -> Result<(), String> {
+        if deck as usize >= crate::command::DECKS {
+            return Err("deck must be 0..3".into());
+        }
+        let f: crate::fidelity::SourceFacts = serde_json::from_str(json).map_err(|e| format!("source fidelity: {e}"))?;
+        self.inner.fid_src.lock().unwrap_or_else(|e| e.into_inner())[deck as usize] = Some((gen, f));
+        Ok(())
+    }
+
+    /// The ledger now: per deck and master, ranked (crate::fidelity). `rec`: what the recorder writes.
+    pub fn fidelity(&self, rec: Option<crate::fidelity::RecFacts>) -> crate::fidelity::Ledger {
+        let snap = self.inner.snapshot();
+        let mut live = [false; crate::command::DECKS];
+        let mut rates = [0u32; crate::command::DECKS];
+        let mut gens = [0u64; crate::command::DECKS];
+        {
+            let meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
+            for d in 0..crate::command::DECKS {
+                live[d] = meta[d].gen == snap.decks[d].gen && meta[d].status == "ready";
+                rates[d] = meta[d].track.as_ref().map(|t| t.source_rate).unwrap_or(0);
+                gens[d] = meta[d].gen;
+            }
+        }
+        let src: [Option<crate::fidelity::SourceFacts>; crate::command::DECKS] = {
+            let s = self.inner.fid_src.lock().unwrap_or_else(|e| e.into_inner());
+            std::array::from_fn(|d| s[d].as_ref().filter(|(g, _)| *g == gens[d]).map(|(_, f)| f.clone()))
+        };
+        let dev = self.inner.output.info.lock().unwrap_or_else(|e| e.into_inner()).device_sample_rate;
+        crate::fidelity::build(&snap, live, &src, rates, self.inner.sr, dev, rec)
+    }
+}
+

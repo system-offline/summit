@@ -106,6 +106,64 @@ fn requeue_older_grids(core: &Core) -> Result<usize, String> {
 }
 // --- end [beatlab]
 
+// --- [fidelity] fidelity.source: a track's source fidelity (codec, bitrate, cutoff, true peak), lazy: measured
+// on first ask (decoding the file read-only), stored in analysis_blobs, served from there afterwards.
+
+/// `fidelity.source {id | uid, force?}` → `{"source": SourceFidelity, "cached": bool, "ms": f64}`. The integrated
+/// loudness comes from the library's loudness analysis when it has one (`lufs_source: "library"`).
+fn fidelity_source(core: &Core, params: &str) -> Result<serde_json::Value, String> {
+    use summit_analysis::fidelity::{analyze_file, SourceFidelity, FIDELITY_BLOB, FIDELITY_VERSION};
+    let p: serde_json::Value = serde_json::from_str(params).map_err(|e| format!("params: {e}"))?;
+    let id = p.get("id").and_then(serde_json::Value::as_i64);
+    let uid = p.get("uid").and_then(serde_json::Value::as_str).map(String::from);
+    let force = p.get("force").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    if id.is_none() && uid.is_none() {
+        return Err("id or uid: missing".into());
+    }
+    let row = core
+        .db
+        .read(|c| {
+            let mut st = c.prepare_cached(
+                "SELECT t.id, f.path, l.integrated_lufs, l.true_peak_db,
+                        (SELECT b.data FROM analysis_blobs b WHERE b.track_id = t.id AND b.kind = ?3 AND b.analyzer_version = ?4)
+                 FROM tracks t JOIN files f ON f.id = t.file_id LEFT JOIN loudness l ON l.track_id = t.id
+                 WHERE t.id = ?1 OR t.uid = ?2",
+            )?;
+            let mut rows = st.query((id, uid, FIDELITY_BLOB, FIDELITY_VERSION as i64))?;
+            Ok(match rows.next()? {
+                Some(r) => Some((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<f64>>(2)?, r.get::<_, Option<f64>>(3)?, r.get::<_, Option<Vec<u8>>>(4)?)),
+                None => None,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let Some((tid, path, lufs, _tp, blob)) = row else { return Err("no such track".into()) };
+    if !force {
+        if let Some(s) = blob.and_then(|b| serde_json::from_slice::<SourceFidelity>(&b).ok()) {
+            return Ok(serde_json::json!({ "source": s, "cached": true, "ms": 0.0 }));
+        }
+    }
+    let t0 = std::time::Instant::now();
+    let mut s = analyze_file(std::path::Path::new(&path))?;
+    if let Some(l) = lufs {
+        s.integrated_lufs = Some(l);
+        s.lufs_source = Some("library".into());
+    }
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let data = serde_json::to_vec(&s).map_err(|e| e.to_string())?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    core.db
+        .write(|c| {
+            c.execute(
+                "INSERT OR REPLACE INTO analysis_blobs (track_id, kind, format, data, analyzer_version, updated_at) VALUES (?1, ?2, 'json', ?3, ?4, ?5)",
+                (tid, FIDELITY_BLOB, data, FIDELITY_VERSION as i64, now),
+            )?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({ "source": s, "cached": false, "ms": ms }))
+}
+// --- end [fidelity]
+
 #[no_mangle]
 pub extern "C" fn sc_abi_version() -> u32 {
     SC_ABI_VERSION
@@ -286,6 +344,16 @@ pub unsafe extern "C" fn sc_call(
         });
     }
     // --- end [beatlab]
+    // --- [fidelity] fidelity.source (lazy source analysis, stored per track)
+    if method == "fidelity.source" {
+        return guard_ptr(|| {
+            into_c_string(match fidelity_source(core, params) {
+                Ok(v) => serde_json::json!({ "ok": v }).to_string(),
+                Err(e) => serde_json::json!({ "error": e }).to_string(),
+            })
+        });
+    }
+    // --- end [fidelity]
     // --- [accents] accents.get (lazy: analyses the track if it has none yet) / accents.kinds (perform/ACCENTS.md).
     if method == "accents.get" || method == "accents.kinds" {
         return guard_ptr(|| {
