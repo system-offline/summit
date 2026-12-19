@@ -544,18 +544,30 @@ pub fn choose(a: &Analysis, p: &GenParams, prof: &Profile, weight: &dyn Fn(&str)
             why.push(("suits the scheme", "配色に合う"));
         }
         // Regenerate: another seed can pick a close runner-up
-        sc += 0.22 * h01(p.seed ^ track_hash(&a.track_id), 0x4d07 + ci as u64);
+        sc += 0.22 * h01(crate::seeds::stream(p, crate::seeds::MOTIF) ^ track_hash(&a.track_id), ci as u64);
         if sc > best.0 {
             best = (sc, (f, s), why);
         }
+    }
+    // [seeds] a locked motif stays (when it's a built-in candidate)
+    let locked = p.locks.motif.as_deref();
+    if let Some(&c) = cands.iter().find(|&&(f, s)| locked == Some(format!("{}/{}", f.id(), shape_id(s)).as_str())) {
+        best = (f32::MAX, c, vec![("kept (locked)", "固定")]);
     }
     let ((family, shape), mut reasons) = (best.1, best.2);
     // [spatial] registered families compete on the same footing (their own fit + the jitter)
     let mut spatial: Option<&'static SpatialFamily> = None;
     let mut top = best.0;
     for (k, sf) in SPATIAL.iter().enumerate() {
+        if locked == Some(sf.id) {
+            spatial = Some(sf);
+            break;
+        }
+        if best.0 == f32::MAX {
+            break;
+        }
         let rec = if p.ideas.recent_motifs.iter().any(|r| r == sf.id) { 0.15 } else { 0.0 };
-        let sc = 0.5 + (sf.fit)(prof, p) - rec + 0.22 * h01(p.seed ^ track_hash(&a.track_id), 0x5a00 + k as u64);
+        let sc = 0.5 + (sf.fit)(prof, p) - rec + 0.22 * h01(crate::seeds::stream(p, crate::seeds::MOTIF) ^ track_hash(&a.track_id), 0x5a00 + k as u64);
         if sc > top {
             top = sc;
             spatial = Some(sf);

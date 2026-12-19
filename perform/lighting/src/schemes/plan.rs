@@ -248,7 +248,7 @@ fn score(s: &Scheme, si: usize, f: &Feat, p: &GenParams, effects: &[(EffectKind,
         sc -= 0.12 * (mean * s.temperature).max(0.0);
     }
     // a little seeded variety between near-equal schemes (Regenerate gives another)
-    sc += 0.035 * hash01(p.seed, (si as u64) << 8 | LIBRARY.iter().position(|x| x.id == s.id).unwrap_or(0) as u64);
+    sc += 0.035 * hash01(crate::seeds::stream(p, crate::seeds::SCHEMES), (si as u64) << 8 | LIBRARY.iter().position(|x| x.id == s.id).unwrap_or(0) as u64);
     (sc, why)
 }
 
@@ -302,6 +302,20 @@ pub fn plan(a: &Analysis, p: &GenParams) -> Option<SchemePlan> {
             })
             .collect();
         return Some(SchemePlan { sections, reference: true, params: p.scheme_params.clone(), fixed: true, notes });
+    }
+    // [seeds] locked schemes (one id per section, from the show being re-varied) stay
+    if p.locks.schemes.len() == n {
+        let locked: Vec<&'static Scheme> = p.locks.schemes.iter().filter_map(|id| by_id(id)).collect();
+        if locked.len() == n {
+            let sections = (0..n)
+                .map(|i| {
+                    let (sc, why) = score(locked[i], i, &feats[i], p, &effects[i]);
+                    Choice { scheme: locked[i], kind: feats[i].kind, why: reason(locked[i], &feats[i], why, "kept (locked)"), score: sc, emotion: emotion(p, &feats, i) }
+                })
+                .collect();
+            notes.push("schemes kept (locked)".into());
+            return Some(SchemePlan { sections, reference: true, params: p.scheme_params.clone(), fixed: false, notes });
+        }
     }
     // with Earned Colour on, the whites are already the block's: the scheme is the colour it earns
     let earn = p.blocks.earned_colour.on;

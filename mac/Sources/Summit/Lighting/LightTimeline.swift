@@ -558,7 +558,10 @@ struct LightTimeline: View {
     /// [ideas] "  ·  Ideas: Freeze Frame · Unfurl …" (else the first note).
     private func ideasLine(_ doc: LightShowDoc) -> String {
         let motif = doc.motif.map { "  ·  " + $0.title } ?? ""   // [motif]
-        return motif + ideasPart(doc)
+        // [seeds] the variation number (Generate keeps it; type it in the sheet to get it back)
+        let variation = doc.meta.generator == "summit-autoscript"
+            ? doc.meta.seed.map { "  ·  " + L("lv.n", en: "Variation {n}", ja: "バリエーション {n}", ["n": String($0)]) } ?? "" : ""
+        return variation + motif + ideasPart(doc)
     }
 
     private func ideasPart(_ doc: LightShowDoc) -> String {

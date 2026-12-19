@@ -96,6 +96,8 @@ pub struct GenParams {
     /// [motif] ≥ 0.5: one motif per track, every section a variation of it (`motif/`); below:
     /// the classic per-phrase look pools (each phrase draws a new look).
     pub cohesion: f32,
+    /// [seeds] parts kept across a new variation (`seeds::Locks`).
+    pub locks: crate::seeds::Locks,
 }
 
 impl Default for GenParams {
@@ -132,6 +134,7 @@ impl GenParams {
             genre: String::new(),
             ideas: Default::default(), // [ideas]
             cohesion: 1.0,             // [motif]
+            locks: Default::default(), // [seeds]
         };
         match style {
             "chill" => GenParams {
@@ -591,6 +594,10 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
         return show;
     }
     let family = custom_family(p).unwrap_or_else(|| palette_family(&p.palette, &p.style));
+    // [seeds] the settings as given (the app re-opens Generate with them: tweak keeps the variation)
+    // (through JSON text: the stored numbers are what a reload reads back, so shows round-trip equal)
+    show.params = serde_json::to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok());
+    let p_given = p;
     // [schemes] colour schemes chosen from the music with the effects (None = classic palettes)
     // [ideas] Auto: pick the building blocks from the music first (they shape the scheme choice)
     let sx = crate::spatial::ideas::prepare(a, p); // [spatial] the Pixel effects toggle (auto / on / off)
@@ -606,9 +613,13 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
         let peak = a.sections.iter().position(|s| matches!(s.kind, SectionKind::Drop | SectionKind::Chorus)).or_else(|| (0..a.sections.len()).max_by(|&i, &j| a.sections[i].energy.total_cmp(&a.sections[j].energy))).unwrap_or(0);
         let anchor = splan.as_ref().map(|sp| sp.palette(peak, 0)[0]).unwrap_or_else(|| {
             let fam = custom_family(p).unwrap_or_else(|| palette_family(&p.palette, &p.style));
-            fam[(Rng::new(p.seed, 0xC0105).next() as usize) % fam.len()][0]
+            fam[(Rng::new(crate::seeds::stream(p, crate::seeds::PALETTE), 0).next() as usize) % fam.len()][0]
         });
-        let weight = |id: &str| splan.as_ref().map(|sp| sp.weight(peak, id)).unwrap_or(1.0);
+        // [seeds] the motif's scheme affinity comes from the plan before the ideas, so Boldness / an
+        // idea chip never changes the motif (only the ideas)
+        let pre = if iplan.is_some() { crate::schemes::plan::plan(a, p_given) } else { None };
+        let wplan = pre.as_ref().or(splan.as_ref());
+        let weight = |id: &str| wplan.map(|sp| sp.weight(peak, id)).unwrap_or(1.0);
         let m = crate::motif::choose(a, p, &prof, &weight, anchor);
         let vars = crate::motif::variations(a, p, &prof);
         Some((m, vars, prof))
@@ -618,7 +629,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     let strobe = p.strobe.clamp(0.0, 1.0);
     let master = p.intensity.clamp(0.05, 1.0);
     let nfam = family.len();
-    let base_pal = (Rng::new(p.seed, 0xC0105).next() as usize) % nfam;
+    let base_pal = (Rng::new(crate::seeds::stream(p, crate::seeds::PALETTE), 0).next() as usize) % nfam;
     // palette per section kind occurrence: drops share an order, verses another …
     let kind_slot = |k: SectionKind| -> usize {
         match k {
@@ -645,7 +656,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
         let label = format!("{} {}", kind_label(sec.kind), occ);
         let s_beat = if si == 0 { ctx.sb(0).min(0.0).min(ctx.sb(sec.start_beat)) } else { ctx.sb(sec.start_beat) };
         let e_beat = if si + 1 == ns { total_show_beats } else { ctx.sb(sec.end_beat) };
-        let mut rng = Rng::new(p.seed, si as u64 + 1);
+        let mut rng = Rng::new(crate::seeds::stream(p, crate::seeds::LOOKS), si as u64 + 1);
         // palette: variety 0 = one for the track; 0.5 = per section kind occurrence; 1 = also per chunk
         let pal_idx = if p.colour_variety < 0.2 {
             base_pal
