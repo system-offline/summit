@@ -2,6 +2,11 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 17 · 2026-12-18 · 38fa69c
+- **Builds end where the music comes in:** light shows check every section start against the audio and move it to the beat where the level actually steps, so a build can no longer run into the chorus (Don't You Want Me: 3.5 s overrun → on the beat).
+- **Short builds get a short ramp,** and a black beat then a hit lands exactly on the entry.
+- **Sync check flags older shows** ("Build timing not checked against the audio"); Realign or Realign shows regenerates them with the same variation.
+
 ## Release 16 · 2026-12-18 · 0a0d06e
 - **Light shows tie drops to the audio time**, so a grid choice or edit can't move them; each show records the grid it was built on.
 - **Sync check in Lighting:** each show's drops against the analysis and your hot cues, with the offset in beats, plus **Realign** (one show) and **Realign shows** (all), with undo.
