@@ -406,3 +406,72 @@ fn cascade_falls_on_dmx_and_flip_reverses_the_bar() {
         assert_eq!(n, f, "{p:?} at beat {beat}: flipped bar must be the reverse");
     }
 }
+
+/// [spatial] The frame source the 3D stage consumes (`LightingSystem::cells` = `pe_light_cells`): on
+/// "MAIN (pixel bars)" a playing pixel cue gives each bar 16 distinct, moving cell colours; on the
+/// 8-ch MAIN there are no cells (the stage shows one colour per bar, and the UI says why).
+#[test]
+fn live_frame_source_carries_pixel_cells_to_the_stage() {
+    use perform_lighting::pixels::venue::pixel_bars_venue;
+    use perform_lighting::pixels::{Pattern, PixelFx};
+    use perform_lighting::show::*;
+    use perform_lighting::{DeckInput, DeckSource, LightingSystem, MixInput, Settings};
+    use std::time::{Duration, Instant};
+    struct Playing(Instant);
+    impl DeckSource for Playing {
+        fn read(&mut self) -> MixInput {
+            let pos = 4.0 + self.0.elapsed().as_secs_f64();
+            let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: pos, rate: 1.0, volume: 1.0, bpm: 120.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN };
+            MixInput { decks: [d, DeckInput::default()], crossfader: 0.5, published_at: 0.0 }
+        }
+        fn now(&mut self) -> f64 {
+            self.0.elapsed().as_secs_f64()
+        }
+    }
+    let b = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/SoundSwitchVenues.bin")).unwrap();
+    let main = perform_lighting::soundswitch::venues::import(&b, "MAIN", "test").unwrap();
+    let show = || {
+        let mut s = Show::new(ShowMeta { track_id: "live".into(), bpm: 120.0, generator: "t".into(), ..Default::default() });
+        s.timebase = Timebase::Beats;
+        let cue = Cue { start: 0.0, end: 64.0, color: Color::rgb(255, 0, 80), intensity: 1.0, effect: Some(Effect::Pixel(Box::new(PixelFx::preset(Pattern::Cascade)))), ..Default::default() };
+        s.tracks = vec![GroupTrack { group: "bars".into(), cues: vec![cue] }];
+        s
+    };
+    let run = |v: perform_lighting::Venue| -> Vec<Vec<perform_lighting::Look>> {
+        let sys = LightingSystem::start(v, Box::new(Playing(Instant::now())), Settings { autoloop: None, ..Default::default() }).unwrap();
+        sys.load_show(0, Some(show()), Some(1));
+        sys.wait_frames(3, Duration::from_secs(2));
+        let mut frames = vec![];
+        for _ in 0..4 {
+            let mut buf = vec![perform_lighting::Look::DARK; 512];
+            let n = sys.cells(&mut buf);
+            buf.truncate(n);
+            frames.push(buf);
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        frames
+    };
+    // (a) 8-ch bars: no per-cell output (whole-bar colour on the stage)
+    assert!(run(main.clone()).iter().all(|f| f.is_empty()), "8-ch MAIN has no pixel cells");
+    // (b) pixel bars: 16 cells per bar, distinct colours, moving between frames
+    let v = pixel_bars_venue(&main).unwrap();
+    let bars = v.resolve_group("bars");
+    let starts: Vec<usize> = v.fixtures.iter().scan(0, |s, f| { let a = *s; *s += f.cells.max(1) as usize; Some(a) }).collect();
+    let total: usize = v.fixtures.iter().map(|f| f.cells.max(1) as usize).sum();
+    let frames = run(v.clone());
+    for f in &frames {
+        assert_eq!(f.len(), total, "one entry per cell, venue order");
+    }
+    let key = |l: &perform_lighting::Look| ((l.intensity * 50.0) as i32, (l.color[0] / 8.0) as i32, (l.color[2] / 8.0) as i32);
+    for &fi in &bars {
+        for f in &frames {
+            let cells = &f[starts[fi]..starts[fi] + 16];
+            let mut ks: Vec<_> = cells.iter().map(key).collect();
+            ks.sort();
+            ks.dedup();
+            assert!(ks.len() >= 2, "bar {fi}: per-cell colours, not one colour per bar: {:?}", cells.iter().map(key).collect::<Vec<_>>());
+        }
+    }
+    let b0 = starts[bars[0]];
+    assert!(frames.windows(2).any(|w| w[0][b0..b0 + 16].iter().map(key).ne(w[1][b0..b0 + 16].iter().map(key))), "cells move over time");
+}

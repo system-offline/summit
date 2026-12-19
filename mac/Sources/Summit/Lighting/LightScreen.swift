@@ -7,7 +7,7 @@ import SwiftUI
 /// timeline ("why" view) on the left; the Shows panel (every track's show state, import, generate) on the right.
 struct LightScreen: View {
     @Environment(AppModel.self) private var app
-    @State private var demo = VizDemoSource()
+    @State private var demo = VizDemoSource(venue: .active)   // [spatial] the rig's venue (pixel bars when set)
     @AppStorage("light.side") private var side = "tracks"
     /// Right panel width (drag its left edge; double-click resets).
     @AppStorage("light.panelWidth") private var panelWidth = 420.0
@@ -116,7 +116,8 @@ struct LightScreen: View {
             VizStageScreen(source: ShellWindows.shared?.isOpen(.visualizer) == true ? nil : (m.liveSource ?? (side == "pixels" ? LightPixelModel.shared.stage : demo)),   // [pixels] audition patterns
                            offscreen: LightModel.isSnapshot,
                            snapshotTime: LightModel.isSnapshot ? 12 : nil, showStats: m.isOn)
-                .id(m.isOn ? "live" : side == "pixels" ? "pixels" : "demo")   // a new canvas when switching demo ↔ live ↔ [pixels] gallery
+                .id(m.isOn ? "live" : side == "pixels" ? "pixels" : "demo\(LightPixelModel.shared.pixelBars)")   // a new canvas when switching demo ↔ live ↔ [pixels] gallery ([spatial] or 8-ch ↔ pixel bars)
+                .onChange(of: LightPixelModel.shared.pixelBars) { demo = VizDemoSource(venue: .active) }   // [spatial] demo on the rig's venue
             if m.isOn {
                 TimelineView(.periodic(from: .now, by: 0.5)) { _ in
                     if let why = m.darkReason() {
@@ -128,6 +129,7 @@ struct LightScreen: View {
             }
             LightBuildCountdown()
             if !m.isOn { LightOffOverlay() }
+            LSpatialBarsHint().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)   // [spatial] 8-ch bars: why no segments
         }
         // Windows agent: pop the stage out (projector / second display); while out, this spot says where it is.
         .overlay { ShellPoppedOut(kind: .visualizer) }

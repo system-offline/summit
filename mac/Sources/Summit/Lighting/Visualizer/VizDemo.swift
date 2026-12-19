@@ -126,9 +126,9 @@ private final class VizDemoDelegate: NSObject, NSApplicationDelegate {
         window.ignoresMouseEvents = true
         window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
         window.orderFrontRegardless()
-        let venue = VizVenue.main
         let src: VizShowSource
-        do { src = try VizShowSource.load(file, venue: venue) } catch { print("\(file): \(error)"); exit(1) }
+        do { src = try VizShowSource.load(file) } catch { print("\(file): \(error)"); exit(1) }   // [spatial] the frames' venue
+        let venue = src.venue
         let views: [(String, VizPreset)] = (value("--views") ?? "foh").split(separator: ",").compactMap {
             switch $0 { case "foh": ("front", .foh); case "top": ("top", .top); case "dj": ("dj", .dj); case "side": ("side", .side); case "plan": ("plan", .plan); default: nil }
         }
