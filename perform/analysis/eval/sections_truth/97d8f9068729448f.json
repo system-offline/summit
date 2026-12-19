@@ -1,0 +1,155 @@
+{
+ "id": 2258,
+ "uid": "97d8f9068729448f",
+ "title": "Rhyme Dust (Dimension Extended Remix)",
+ "artist": "MK, Dom Dolla",
+ "genre": "Drum & Bass",
+ "group": "bass",
+ "path": "/Users/wlauer/Music/Music/Media.localized/Music/MK, Dom Dolla/Rhyme Dust (Dimension Extended Remix)/01 Rhyme Dust (Dimension Extended Remix).mp3",
+ "duration_ms": 226206.9,
+ "grid": {
+  "source": "truth-override",
+  "bpm": 174.0,
+  "first_downbeat_ms": 24.0,
+  "markers": []
+ },
+ "bars_ms": [24.0, 1403.3, 2782.6, 4161.9, 5541.2, 6920.6, 8299.9, 9679.2, 11058.5, 12437.8, 13817.1, 15196.4, 16575.7, 17955.0, 19334.3, 20713.7, 22093.0, 23472.3, 24851.6, 26230.9, 27610.2, 28989.5, 30368.8, 31748.1, 33127.4, 34506.8, 35886.1, 37265.4, 38644.7, 40024.0, 41403.3, 42782.6, 44161.9, 45541.2, 46920.6, 48299.9, 49679.2, 51058.5, 52437.8, 53817.1, 55196.4, 56575.7, 57955.0, 59334.3, 60713.7, 62093.0, 63472.3, 64851.6, 66230.9, 67610.2, 68989.5, 70368.8, 71748.1, 73127.4, 74506.8, 75886.1, 77265.4, 78644.7, 80024.0, 81403.3, 82782.6, 84161.9, 85541.2, 86920.6, 88299.9, 89679.2, 91058.5, 92437.8, 93817.1, 95196.4, 96575.7, 97955.0, 99334.3, 100713.7, 102093.0, 103472.3, 104851.6, 106230.9, 107610.2, 108989.5, 110368.8, 111748.1, 113127.4, 114506.8, 115886.1, 117265.4, 118644.7, 120024.0, 121403.3, 122782.6, 124161.9, 125541.2, 126920.6, 128299.9, 129679.2, 131058.5, 132437.8, 133817.1, 135196.4, 136575.7, 137955.0, 139334.3, 140713.7, 142093.0, 143472.3, 144851.6, 146230.9, 147610.2, 148989.5, 150368.8, 151748.1, 153127.4, 154506.8, 155886.1, 157265.4, 158644.7, 160024.0, 161403.3, 162782.6, 164161.9, 165541.2, 166920.6, 168299.9, 169679.2, 171058.5, 172437.8, 173817.1, 175196.4, 176575.7, 177955.0, 179334.3, 180713.7, 182093.0, 183472.3, 184851.6, 186230.9, 187610.2, 188989.5, 190368.8, 191748.1, 193127.4, 194506.8, 195886.1, 197265.4, 198644.7, 200024.0, 201403.3, 202782.6, 204161.9, 205541.2, 206920.6, 208299.9, 209679.2, 211058.5, 212437.8, 213817.1, 215196.4, 216575.7, 217955.0, 219334.3, 220713.7, 222093.0, 223472.3, 224851.6],
+ "sections": [
+  {
+   "start_ms": 24.0,
+   "start_bar": 0,
+   "label": "intro",
+   "lclass": "low",
+   "alt": "groove",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 22093.0,
+   "start_bar": 16,
+   "label": "verse",
+   "lclass": "low",
+   "alt": "groove",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 44161.9,
+   "start_bar": 32,
+   "label": "build",
+   "lclass": "build",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 66230.9,
+   "start_bar": 48,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 99334.3,
+   "start_bar": 72,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 110368.8,
+   "start_bar": 80,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 132437.8,
+   "start_bar": 96,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 154506.8,
+   "start_bar": 112,
+   "label": "build",
+   "lclass": "build",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 176575.7,
+   "start_bar": 128,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 209679.2,
+   "start_bar": 152,
+   "label": "outro",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  }
+ ],
+ "end_ms": 220713.7,
+ "events": [],
+ "vocal_spans_ms": [
+  [10368.8, 71058.5],
+  [71748.1, 76575.7],
+  [77265.4, 87610.2],
+  [99679.2, 115196.4],
+  [115886.1, 120713.7],
+  [121403.3, 126230.9],
+  [126920.6, 131748.1],
+  [140713.7, 170024.0],
+  [171403.3, 172093.0],
+  [173472.3, 186920.6],
+  [187610.2, 197955.0],
+  [210024.0, 220713.7]
+ ],
+ "confidence": "medium",
+ "evidence": "GRID: the analysed grid is 116 BPM (2/3 of the tempo); truth grid = the DJ tempo 174.0 with first downbeat 24 ms (per-beat check: the drop is full from beat 1 of bar 48). Drum stem: light 0-40, rising 40-48, full 48-72, lighter 72-80, full 80-96, out 96-112, rising 112-128, full 128-152. User cues B16 C32 D48 E144.",
+ "version_group": "",
+ "labelled_by": "evidence",
+ "user_cue_hints": [
+  {
+   "slot": "A",
+   "ms": 51.0
+  },
+  {
+   "slot": "B",
+   "ms": 22091.0
+  },
+  {
+   "slot": "D",
+   "ms": 66229.0
+  },
+  {
+   "slot": "C",
+   "ms": 44160.0
+  },
+  {
+   "slot": "E",
+   "ms": 198644.0
+  }
+ ],
+ "grid_analysed": {
+  "bpm": 116.0,
+  "first_downbeat_ms": 1726.5
+ }
+}

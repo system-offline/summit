@@ -1,0 +1,161 @@
+{
+ "id": 2098,
+ "uid": "a82cf71479284021",
+ "title": "California Gurls (feat. Snoop Dogg)",
+ "artist": "Katy Perry",
+ "genre": "Pop",
+ "group": "song",
+ "path": "/Users/wlauer/Music/Music/Media.localized/Music/Katy Perry/Teenage Dream/03 California Gurls (feat. Snoop Dogg).m4a",
+ "duration_ms": 234653.3,
+ "grid": {
+  "source": "analyzed",
+  "bpm": 125.0,
+  "first_downbeat_ms": 105.7,
+  "markers": []
+ },
+ "bars_ms": [105.7, 2025.7, 3945.7, 5865.7, 7785.7, 9705.7, 11625.7, 13545.7, 15465.7, 17385.7, 19305.7, 21225.7, 23145.7, 25065.7, 26985.7, 28905.7, 30825.7, 32745.7, 34665.7, 36585.7, 38505.7, 40425.7, 42345.7, 44265.7, 46185.7, 48105.7, 50025.7, 51945.7, 53865.7, 55785.7, 57705.7, 59625.7, 61545.7, 63465.7, 65385.7, 67305.7, 69225.7, 71145.7, 73065.7, 74985.7, 76905.7, 78825.7, 80745.7, 82665.7, 84585.7, 86505.7, 88425.7, 90345.7, 92265.7, 94185.7, 96105.7, 98025.7, 99945.7, 101865.7, 103785.7, 105705.7, 107625.7, 109545.7, 111465.7, 113385.7, 115305.7, 117225.7, 119145.7, 121065.7, 122985.7, 124905.7, 126825.7, 128745.7, 130665.7, 132585.7, 134505.7, 136425.7, 138345.7, 140265.7, 142185.7, 144105.7, 146025.7, 147945.7, 149865.7, 151785.7, 153705.7, 155625.7, 157545.7, 159465.7, 161385.7, 163305.7, 165225.7, 167145.7, 169065.7, 170985.7, 172905.7, 174825.7, 176745.7, 178665.7, 180585.7, 182505.7, 184425.7, 186345.7, 188265.7, 190185.7, 192105.7, 194025.7, 195945.7, 197865.7, 199785.7, 201705.7, 203625.7, 205545.7, 207465.7, 209385.7, 211305.7, 213225.7, 215145.7, 217065.7, 218985.7, 220905.7, 222825.7, 224745.7, 226665.7, 228585.7, 230505.7, 232425.7, 234345.7],
+ "sections": [
+  {
+   "start_ms": 105.7,
+   "start_bar": 0,
+   "label": "intro",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 7785.7,
+   "start_bar": 4,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 38505.7,
+   "start_bar": 20,
+   "label": "prechorus",
+   "lclass": "groove",
+   "alt": "build",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 53865.7,
+   "start_bar": 28,
+   "label": "chorus",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 84585.7,
+   "start_bar": 44,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 99945.7,
+   "start_bar": 52,
+   "label": "prechorus",
+   "lclass": "groove",
+   "alt": "build",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 115305.7,
+   "start_bar": 60,
+   "label": "chorus",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 146025.7,
+   "start_bar": 76,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": "groove",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 153705.7,
+   "start_bar": 80,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": "rap"
+  },
+  {
+   "start_ms": 184425.7,
+   "start_bar": 96,
+   "label": "chorus",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 215145.7,
+   "start_bar": 112,
+   "label": "chorus",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": true,
+   "note": "tag over the chorus groove"
+  }
+ ],
+ "end_ms": 230505.7,
+ "events": [],
+ "vocal_spans_ms": [
+  [2985.7, 3945.7],
+  [4905.7, 5865.7],
+  [7785.7, 10185.7],
+  [11145.7, 13545.7],
+  [14985.7, 21225.7],
+  [22665.7, 25545.7],
+  [26505.7, 33225.7],
+  [34185.7, 38025.7],
+  [38985.7, 90825.7],
+  [91785.7, 99465.7],
+  [100425.7, 220425.7],
+  [221865.7, 228105.7],
+  [229065.7, 230025.7]
+ ],
+ "confidence": "high",
+ "evidence": "Bass stem in at 12, out at 44 and 76-80; drums from 3. Chorus = identical 16-bar block (efghijgk efgjilgk) at 28, 60, 96. Rap verse 80-96 has its own block. User cues B4 C20 D28 E60 F112 agree.",
+ "version_group": "",
+ "labelled_by": "evidence",
+ "user_cue_hints": [
+  {
+   "slot": "B",
+   "ms": 7833.0
+  },
+  {
+   "slot": "C",
+   "ms": 38549.0
+  },
+  {
+   "slot": "D",
+   "ms": 53906.0
+  },
+  {
+   "slot": "E",
+   "ms": 115348.0
+  },
+  {
+   "slot": "F",
+   "ms": 215190.0
+  }
+ ]
+}
