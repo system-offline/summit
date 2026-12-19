@@ -412,17 +412,23 @@ fn parity_without_accents_and_determinism() {
     let a = story();
     for st in STYLES {
         // manual params (what a JSON from before accents means): nothing changes, nothing is written
+        // (`show.params` echoes the settings as given, accent settings included: compared without it)
+        let bare = |mut s: Show| {
+            s.params = None;
+            serde_json::to_string(&s).unwrap()
+        };
         let old = generate(a, st);
-        let s = serde_json::to_string(&old).unwrap();
+        assert!(old.accents.is_none());
+        let s = bare(old);
         assert!(!s.contains("\"accents\"") && !s.contains("\"type\":\"accent\""), "{st}");
         // a set alone doesn't switch it on in manual mode
         let mut p = GenParams::preset(st);
         p.accents.set = Some(fixture::offbeat_stabs(a, 7));
-        assert_eq!(serde_json::to_string(&generate_with(a, &p)).unwrap(), s, "{st}");
+        assert_eq!(bare(generate_with(a, &p)), s, "{st}");
         // "off" wins over everything
         p.accents.on = true;
         p.accents.mode = "off".into();
-        assert_eq!(serde_json::to_string(&generate_with(a, &p)).unwrap(), s, "{st}");
+        assert_eq!(bare(generate_with(a, &p)), s, "{st}");
         // same input, same show; and it survives a JSON round trip
         p.accents.mode = "auto".into();
         let x = generate_with(a, &p);

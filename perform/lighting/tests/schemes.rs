@@ -78,7 +78,8 @@ fn parity_scheme_off_and_old_shows() {
         q.palette = "warm".into();
         let mut q2 = q.clone();
         q2.scheme = "off".into();
-        assert_eq!(generate_with(a, &q), generate_with(a, &q2), "{style}: explicit palette wins over auto");
+        let looks = |p: &GenParams| Show { params: None, ..generate_with(a, p) }; // [seeds] the stored params differ by design
+        assert_eq!(looks(&q), looks(&q2), "{style}: explicit palette wins over auto");
     }
     // a v1 show (before schemes) loads, renders and re-serialises without the new field
     let v1 = r#"{"version":1,"meta":{"track_id":"x","bpm":128,"generator":"summit-autoscript"},"timebase":"beats",

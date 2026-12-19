@@ -57,6 +57,10 @@ pub struct Show {
     /// [accents] The track's accent markers, which ones got light and why; `accents/`. Not read by the renderer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accents: Option<crate::accents::AccentReport>,
+    /// [seeds] The generation parameters as given (`GenParams` JSON, seed and locks included), so
+    /// the app can re-open Generate with them. None for imported / hand-made shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<serde_json::Value>,
     /// [codec] Set when the show's times came from another tool's timeline and were moved onto
     /// Summit's (e.g. a SoundSwitch import on an MP3). None = authored in Summit's timeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -378,7 +382,7 @@ impl Effect {
 
 impl Show {
     pub fn new(meta: ShowMeta) -> Show {
-        Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![], edit: None, blocks: vec![], marks: vec![], schemes: vec![], ideas: None, motif: None, accents: None, timeline: None }
+        Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![], edit: None, blocks: vec![], marks: vec![], schemes: vec![], ideas: None, motif: None, accents: None, params: None, timeline: None }
     }
 
     pub fn from_json(s: &str) -> Result<Show, String> {

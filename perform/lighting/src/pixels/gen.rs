@@ -102,7 +102,7 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
     if amount <= 0.0 || show.sections.is_empty() {
         return;
     }
-    let seed = p.seed;
+    let seed = crate::seeds::stream(p, crate::seeds::PIXELS); // [seeds]
     let master = p.intensity.clamp(0.05, 1.0);
     let speed = |beats: f32| (beats / p.chase_speed.clamp(0.25, 4.0)).max(0.125);
     let has_build_cue = show.tracks.iter().any(|t| t.cues.iter().any(|c| matches!(c.effect, Some(Effect::Build(_)))));

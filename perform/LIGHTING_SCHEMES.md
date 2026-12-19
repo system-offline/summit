@@ -753,6 +753,34 @@ Big room, chill, party and restraint move the same way: families 4–5 → 1–2
 chase, pulse, run, wash) and 4.28 changes per minute to one motif, "centre-out run, primary red, on 8ths", with 0
 changes per minute. Its repeated sections are 0.66 → 0.90 alike and its drops 0.82 → 0.94.
 
+## 10. Variations: tweak without losing the show (`src/seeds.rs`)
+
+- **One seed = one variation.**
+  - `GenParams.seed` is the variation number. Each subsystem draws from its own stream, `seeds::stream(p, SALT)`:
+    `LOOKS`, `PALETTE`, `MOTIF`, `IDEAS`, `SCHEMES` and `PIXELS`.
+  - Changing one setting never reshuffles another subsystem's choices. The motif's scheme affinity is read from the
+    scheme plan made before the ideas, so Boldness or an idea chip changes only the ideas, not the motif.
+  - Salts for the other lighting agents are reserved: `SPATIAL` and `ACCENTS`.
+  - Tests in `tests/seeds.rs`:
+    - Strobe changed only: the same motif, schemes and ideas, and identical wedge and bar tracks. Only the strobe and
+      accent overlay differs.
+    - Boldness changed only: the same motif.
+- **The show stores its settings** (`Show::params`: the `GenParams` as given, with its seed, locks and set memory).
+- **Generate keeps a track's variation.** Opening Generate on a show pre-fills the sheet with that show's settings and
+  number.
+  - Generate keeps each track's own seed and the set memory it was made with, so only what changed differs.
+  - **New variation** (dice, in the sheet and the track menu) rolls the seed.
+  - The number can be typed, copied, and **locked**. A locked track keeps its number in batch regeneration and on New
+    variation.
+- **Locks** (`GenParams.locks`):
+  - `motif`: the motif id. A new variation keeps the motif and re-rolls the rest.
+  - `schemes`: the scheme of each section, kept when the section count matches.
+  - `seed`: the app keeps the number.
+  - The sheet shows Motif and Scheme as lock chips.
+- **Undo:** Generate over existing shows registers with the app's undo manager. ⌘Z or the toast's Undo restores the
+  previous show files.
+- The timeline's Why line shows "Variation 48213".
+
 ## Sources
 
 - [C1] "The Complexities of Color" (Cory Pattak), Chauvet Professional. https://chauvetprofessional.com/news/the-complexities-of-color/

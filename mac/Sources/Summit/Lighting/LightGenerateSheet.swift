@@ -9,13 +9,15 @@ struct LightGenerateSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var p = LightModel.shared.params
     @AppStorage("light.sheet.advanced") private var advanced = false
+    /// [seeds] the first track's show: its variation (nil = no show / made before params were stored)
+    @State private var stored: LightStoredVariation?
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.s3) {
             Text(title).font(Typo.body(14, .semibold)).foregroundStyle(Tokens.hi).lineLimit(2)
-            Text(L("light.sheet.sub", en: "A scripted show in about a second. Regenerating gives a new variation; Undo brings the old one back.",
-                   ja: "約 1 秒でショーを作ります。再生成すると別のバリエーションになり、取り消しで元に戻せます。"))
+            Text(L("light.sheet.sub2", en: "A scripted show in about a second. Generate keeps a show's variation, so only what you change differs; Undo (⌘Z) brings the old one back.",
+                   ja: "約 1 秒でショーを作ります。「生成」はバリエーションを保つので、変えた設定だけが変わります。取り消し（⌘Z）で元に戻せます。"))
                 .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             Hairline()
             row(L("light.sheet.style", en: "Style", ja: "スタイル")) {
@@ -29,6 +31,7 @@ struct LightGenerateSheet: View {
                 }
                 .labelsHidden().frame(width: 140)
             }
+            LVariationRow(p: $p, ids: ids, stored: stored)   // [seeds] variation number + locks (LightVariation.swift)
             LSchemePicker(p: $p)   // [schemes] colour scheme (LightSchemes.swift)
             LIdeasRow(p: $p, ids: ids)   // [ideas] what Auto picks per track + Boldness (LightIdeas.swift)
             slider(L("light.sheet.intensity", en: "Intensity", ja: "明るさ"), $p.intensity, 0.2...1,
@@ -61,15 +64,22 @@ struct LightGenerateSheet: View {
                 Spacer()
                 Button(L("cancel", en: "Cancel", ja: "キャンセル")) { dismiss() }
                     .buttonStyle(FlatButtonStyle(.outline)).keyboardShortcut(.cancelAction)
-                Button(ids.count == 1 ? L("light.sheet.go", en: "Generate", ja: "生成") : L("light.sheet.goN", en: "Generate {n}", ja: "{n} 曲を生成", ["n": ids.count])) {
-                    var keep = p   // [ideas] dropped / added ideas are for this generation only
-                    keep.ideas.with = []; keep.ideas.without = []
-                    m.params = keep
-                    m.generate(ids, params: p)
-                    dismiss()
+                // [seeds] New variation: rolls the seed (locked parts stay)
+                if hasShows {
+                    Button { go(newVariation: true) } label: {
+                        Label(L("lv.new", en: "New variation", ja: "新しいバリエーション"), systemImage: "dice")
+                    }
+                    .buttonStyle(FlatButtonStyle(.outline))
+                    .disabled(ids.isEmpty || (ids.count == 1 && p.locks.seed))
+                    .help(ids.count == 1 && p.locks.seed ? L("lv.locked", en: "The variation is locked", ja: "バリエーションは固定されています")
+                                                         : L("lv.new.h2", en: "Roll a new variation (locked Motif / Scheme stay)", ja: "新しいバリエーションを作ります（固定したモチーフ・配色は保持）"))
+                }
+                Button { go(newVariation: false) } label: {
+                    Text(ids.count == 1 ? L("light.sheet.go", en: "Generate", ja: "生成") : L("light.sheet.goN", en: "Generate {n}", ja: "{n} 曲を生成", ["n": ids.count]))
                 }
                 .buttonStyle(FlatButtonStyle(.primary)).keyboardShortcut(.defaultAction)
                 .disabled(ids.isEmpty)
+                .help(hasShows ? L("lv.keep", en: "Keeps this variation: only what you changed differs", ja: "このバリエーションを保ち、変えた設定だけが変わります") : "")
             }
         }
         .padding(Tokens.s6)
@@ -78,6 +88,18 @@ struct LightGenerateSheet: View {
         .onChange(of: p.blocks) { _, _ in if p.ideas.isAuto { p.ideas.mode = "manual" } }
         .onChange(of: p.blocks2) { _, _ in if p.ideas.isAuto { p.ideas.mode = "manual" } }
         .background(Tokens.panel)
+        .onAppear { if ids.count == 1 { stored = LightStoredVariation.load(ids[0]) } }
+    }
+
+    private var hasShows: Bool { ids.contains { m.shows[$0] != nil } }
+
+    private func go(newVariation: Bool) {
+        var keep = p   // [ideas] dropped / added ideas are for this generation only; locks belong to the show
+        keep.ideas.with = []; keep.ideas.without = []
+        keep.locks = LightLocks()
+        m.params = keep
+        m.generate(ids, params: p, newVariation: newVariation)
+        dismiss()
     }
 
     @ViewBuilder private var advancedContent: some View {

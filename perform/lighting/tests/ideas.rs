@@ -35,7 +35,9 @@ fn parity_explicit_settings_are_untouched() {
         let manual = generate_with(story(), &p);
         assert_eq!(serde_json::to_string(&old).unwrap(), serde_json::to_string(&manual).unwrap(), "{st}");
         assert!(old.ideas.is_none());
-        assert!(!serde_json::to_string(&old).unwrap().contains("\"ideas\""));
+        let mut bare = old.clone();
+        bare.params = None; // [seeds] the stored params carry the (manual) ideas settings
+        assert!(!serde_json::to_string(&bare).unwrap().contains("\"ideas\""));
         assert!(GenParams::parse(&format!("{{\"style\":\"{st}\"}}")).0.ideas.mode == "manual");
     }
 }
