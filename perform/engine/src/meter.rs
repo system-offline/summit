@@ -197,6 +197,26 @@ fn k_weighting(fs: f64) -> (Bq, Bq) {
     (shelf, hp)
 }
 
+/// Stereo K-weighting (BS.1770), for loudness off the audio thread (the recording report).
+pub struct KWeight {
+    a: Bq,
+    b: Bq,
+}
+
+impl KWeight {
+    pub fn new(sample_rate: u32) -> KWeight {
+        let (a, b) = k_weighting(sample_rate as f64);
+        KWeight { a, b }
+    }
+    /// K-weighted energy of one stereo frame (sum of both channels' squares).
+    #[inline]
+    pub fn energy(&mut self, l: f32, r: f32) -> f32 {
+        let yl = self.b.tick(0, self.a.tick(0, l));
+        let yr = self.b.tick(1, self.a.tick(1, r));
+        yl * yl + yr * yr
+    }
+}
+
 /// What the UI and the ledger read (part of the `Snapshot`; plain data).
 #[derive(Clone, Copy, Debug)]
 pub struct MeterSnap {
