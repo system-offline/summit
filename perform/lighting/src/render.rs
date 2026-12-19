@@ -66,15 +66,66 @@ pub struct DeckInput {
     /// Active loop (NaN = none).
     pub loop_start: f64,
     pub loop_end: f64,
+    /// [mixlight] What the mixer does to this deck besides the fader (neutral by default).
+    pub mix: DeckMix,
 }
+
+/// [mixlight] Crossfader side of a deck.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum XfSide {
+    /// Decks 1 and 3 on A, 2 and 4 on B (the engine's default).
+    #[default]
+    ByIndex = 0,
+    A = 1,
+    Thru = 2,
+    B = 3,
+}
+
+/// [mixlight] The rest of a deck's channel strip, as far as the source knows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeckMix {
+    /// EQ gains low / mid / high, linear (1 = flat, 0 = killed).
+    pub eq: [f32; 3],
+    /// Filter knob, −1..1: below 0 low-pass, above 0 high-pass, 0 = off.
+    pub filter: f32,
+    /// Stem gains: vocals, drums, bass, instruments (1 = full, 0 = muted).
+    pub stems: [f32; 4],
+    pub xf_side: XfSide,
+    /// Track length, seconds (0 = unknown).
+    pub duration: f64,
+    /// Platter speed actually playing, × normal (a brake runs it to 0, a spinback below).
+    pub speed: f32,
+}
+
+impl Default for DeckMix {
+    fn default() -> Self {
+        DeckMix { eq: [1.0; 3], filter: 0.0, stems: [1.0; 4], xf_side: XfSide::ByIndex, duration: 0.0, speed: 1.0 }
+    }
+}
+
+/// [mixlight] Decks the lights follow.
+pub const DECKS: usize = crate::mix::DECKS;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MixInput {
-    pub decks: [DeckInput; 2],
+    pub decks: [DeckInput; DECKS],
     /// 0 = A, 1 = B.
     pub crossfader: f64,
     /// Host clock (seconds) when the engine published this state; 0 = don't extrapolate.
     pub published_at: f64,
+}
+
+impl MixInput {
+    /// Two decks (A, B) and the crossfader; decks C and D empty.
+    pub fn two(a: DeckInput, b: DeckInput, crossfader: f64) -> MixInput {
+        MixInput { decks: pad2([a, b]), crossfader, published_at: 0.0 }
+    }
+}
+
+/// `[a, b]` → four decks (C and D empty).
+pub fn pad2(d: [DeckInput; 2]) -> [DeckInput; DECKS] {
+    [d[0], d[1], DeckInput::default(), DeckInput::default()]
 }
 
 /// A show resolved against a venue: fixture indices per group track.
@@ -153,15 +204,19 @@ pub struct Settings {
     /// Master dimmer 0..1.
     pub master: f32,
     pub blackout: bool,
-    /// Only the dominant deck drives the lights (instead of mixing both).
-    pub follow_master: bool,
+    /// [mixlight] How the lights follow the decks (default: by themselves, `mix.rs`).
+    pub follow: crate::mix::FollowMode,
+    /// [mixlight] Pin the lead to this deck (Auto mode).
+    pub hold: Option<usize>,
+    /// [mixlight] The user's role per deck (Auto mode; default inferred).
+    pub roles: [crate::mix::RoleChoice; DECKS],
     /// Autoloop for decks without a show; None = such decks stay dark.
     pub autoloop: Option<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { master: 1.0, blackout: false, follow_master: false, autoloop: Some("dynamic".into()) }
+        Settings { master: 1.0, blackout: false, follow: Default::default(), hold: None, roles: Default::default(), autoloop: Some("dynamic".into()) }
     }
 }
 
@@ -186,25 +241,30 @@ pub struct DeckShow {
 pub struct Renderer {
     pub venue: Venue,
     autoloop: Option<(String, PreparedShow)>,
-    pub decks: [Option<DeckShow>; 2],
+    pub decks: [Option<DeckShow>; DECKS],
     /// [dropsync] per deck: the deck grid a show follows, and the audio → show time warp on it.
-    pub warps: [crate::dropsync::DeckWarp; 2],
-    scratch: [Vec<Look>; 2],
+    pub warps: [crate::dropsync::DeckWarp; DECKS],
+    scratch: [Vec<Look>; DECKS],
     /// Final per-fixture looks (colour = what the emitters show at full, intensity incl. master).
     pub looks: Vec<Look>,
     pub universes: Vec<(u16, [u8; 512])>,
-    pub deck_light: [DeckLight; 2],
-    /// Mix weight per deck (volume² × crossfader curve, 0 when not contributing).
-    pub weights: [f32; 2],
+    pub deck_light: [DeckLight; DECKS],
+    /// Mix weight per deck (0 when not contributing): Auto = the show's level in the blend
+    /// (`mix.rs`), Faders = volume² × crossfader curve.
+    pub weights: [f32; DECKS],
     master_deck: usize,
+    /// [mixlight] The mix brain and what it decided this frame (Auto), the fixture shares.
+    pub brain: crate::mix::MixBrain,
+    pub mix: crate::mix::MixOut,
+    shares: crate::mix::Shares,
     /// Positions (s) the decks were evaluated at, after extrapolation.
-    pub positions: [f64; 2],
+    pub positions: [f64; DECKS],
     /// [dropsync] The show time (ms) each deck's show was evaluated at (= position unless warped).
-    pub show_ms: [f64; 2],
+    pub show_ms: [f64; DECKS],
     /// Overrides, scenes / cue stacks, fog (live.rs).
     pub live: Live,
     /// Per deck + scenes: chase-speed beat mapping.
-    chase: [ChaseClock; 3],
+    chase: [ChaseClock; DECKS + 1],
     /// The live beat clock (leading deck, else free-running).
     pub clock: Clock,
     last_now: Option<f64>,
@@ -225,18 +285,6 @@ fn moving(f: &crate::venue::Fixture) -> bool {
     f.has(ChannelKind::Pan) || f.has(ChannelKind::Tilt) || f.kind == "effect" || f.kind == "mover"
 }
 
-fn xf_gain(cf: f64, deck: usize) -> f64 {
-    // engine curve: both full in the middle, cosine fade over the far half
-    let x = if deck == 0 { cf } else { 1.0 - cf };
-    if x <= 0.5 {
-        1.0
-    } else if x >= 1.0 {
-        0.0
-    } else {
-        ((x - 0.5) * std::f64::consts::PI).cos().max(0.0)
-    }
-}
-
 impl Renderer {
     pub fn new(venue: Venue) -> Renderer {
         let n = venue.fixtures.len();
@@ -244,6 +292,7 @@ impl Renderer {
         let live = Live::new(n, &venue);
         let moves = venue.fixtures.iter().map(moving).collect();
         let tuning = crate::blocks2::output::OutputTuning::new(&venue); // [blocks2]
+        let shares = crate::mix::Shares::new(&venue);
         Renderer {
             energy: Default::default(), // [energy]
             tuning,
@@ -252,21 +301,24 @@ impl Renderer {
             moves,
             px: crate::pixels::RenderPx::new(&venue),
             live,
-            chase: [ChaseClock::default(); 3],
+            chase: [ChaseClock::default(); DECKS + 1],
             clock: Clock { beat: 0.0, bpm: 120.0, deck: -1 },
             last_now: None,
             venue,
             autoloop: None,
-            decks: [None, None],
+            decks: Default::default(),
             warps: Default::default(), // [dropsync]
-            scratch: [vec![Look::DARK; n], vec![Look::DARK; n]],
+            shares,
+            brain: crate::mix::MixBrain::new(),
+            mix: Default::default(),
+            scratch: std::array::from_fn(|_| vec![Look::DARK; n]),
             looks: vec![Look::DARK; n],
             universes,
-            deck_light: [DeckLight::None; 2],
-            weights: [0.0; 2],
+            deck_light: [DeckLight::None; DECKS],
+            weights: [0.0; DECKS],
             master_deck: 0,
-            positions: [0.0; 2],
-            show_ms: [0.0; 2], // [dropsync]
+            positions: [0.0; DECKS],
+            show_ms: [0.0; DECKS], // [dropsync]
         }
     }
 
@@ -278,7 +330,8 @@ impl Renderer {
             d.show = Arc::new(PreparedShow::new(d.show.compiled.show.clone(), &venue));
         }
         self.autoloop = None;
-        self.scratch = [vec![Look::DARK; n], vec![Look::DARK; n]];
+        self.scratch = std::array::from_fn(|_| vec![Look::DARK; n]);
+        self.shares = crate::mix::Shares::new(&venue);
         self.looks = vec![Look::DARK; n];
         self.motion = vec![Motion::NONE; n];
         self.moves = venue.fixtures.iter().map(moving).collect();
@@ -335,11 +388,17 @@ impl Renderer {
         let factor = self.live.chase_factor();
         // [blocks] Slow Accretion: the set clock's layer budget (ALL when disarmed)
         let layer_mask = self.live.layer_mask(now, input.decks.iter().any(|d| d.loaded && d.playing));
-        let mut beats = [f64::NAN; 2];
-        let mut bpms = [0.0f64; 2];
-        let mut w = [0.0f64; 2];
+        let mut beats = [f64::NAN; DECKS];
+        let mut bpms = [0.0f64; DECKS];
+        let mut w = [0.0f64; DECKS];
+        let mut facts = [crate::mix::DeckFacts::default(); DECKS];
         let any_playing = input.decks.iter().any(|d| d.loaded && d.playing);
-        for i in 0..2 {
+        let cf = input.crossfader.clamp(0.0, 1.0);
+        let dt = self.last_now.map(|t| (now - t).clamp(0.0, 0.25)).unwrap_or(0.0);
+        self.last_now = Some(now);
+        // pass 1: where every deck is (position, show time, beat) and what the mixer lets through
+        let mut t_show = [0.0f64; DECKS];
+        for i in 0..DECKS {
             let d = &input.decks[i];
             // bind / drop the deck's show by load generation
             if let Some(ds) = &mut self.decks[i] {
@@ -354,10 +413,6 @@ impl Renderer {
             if !d.loaded {
                 continue;
             }
-            // paused decks only contribute when nothing is playing (static preview at the playhead)
-            if d.playing || !any_playing {
-                w[i] = d.volume.clamp(0.0, 1.0).powi(2) * xf_gain(input.crossfader.clamp(0.0, 1.0), i);
-            }
             let pos = Renderer::deck_position(d, input.published_at, now);
             self.positions[i] = pos;
             self.show_ms[i] = pos * 1000.0; // [dropsync]
@@ -366,55 +421,86 @@ impl Renderer {
                 // [dropsync] audio time → show time on the deck's grid (identity without one)
                 let t_ms = self.warps[i].map(&ds.show.compiled.show, Arc::as_ptr(&ds.show) as usize, d.load_gen, t_ms);
                 self.show_ms[i] = t_ms;
-                let beat = ds.show.compiled.beat_at(t_ms);
-                beats[i] = beat;
+                beats[i] = ds.show.compiled.beat_at(t_ms);
                 bpms[i] = ds.show.compiled.show.meta.bpm;
-                let mb = self.chase[i].map(beat, factor);
-                ds.show.eval_masked(t_ms, mb, &mut self.scratch[i], layer_mask);
-                self.px.eval_deck(i, &ds.show, t_ms, mb, &mut self.scratch[i]); // [pixels]
-                self.energy.deck_show(i, &ds.show, &self.venue, t_ms, mb, layer_mask, bpms[i] * d.rate, now, &mut self.scratch[i], &mut self.px); // [energy] towards the show's Low (nothing at High)
                 self.deck_light[i] = DeckLight::Show;
-            } else if let Some((_, al)) = &self.autoloop {
+            } else if self.autoloop.is_some() {
                 // lock the loop to the deck's own grid
                 let mpb = crate::show::ms_per_beat(d.bpm);
-                let beat = (t_ms - d.beat_offset * 1000.0) / mpb;
-                beats[i] = beat;
+                beats[i] = (t_ms - d.beat_offset * 1000.0) / mpb;
                 bpms[i] = d.bpm;
-                let mb = self.chase[i].map(beat, factor);
-                let t_auto = al.compiled.show.to_ms(mb);
-                al.eval_masked(t_auto, mb, &mut self.scratch[i], layer_mask);
-                self.px.eval_deck(i, al, t_auto, mb, &mut self.scratch[i]); // [pixels]
-                if let Some(name) = &settings.autoloop {
-                    self.energy.deck_autoloop(i, name, &self.venue, t_auto, mb, layer_mask, d.bpm * d.rate, now, &mut self.scratch[i], &mut self.px); // [energy]
-                }
                 self.deck_light[i] = DeckLight::Autoloop;
-            } else {
-                w[i] = 0.0;
             }
-            if self.deck_light[i] == DeckLight::None {
-                w[i] = 0.0;
+            t_show[i] = self.show_ms[i];
+            // paused decks only contribute when nothing is playing (static preview at the playhead)
+            let active = self.deck_light[i] != DeckLight::None && (d.playing || !any_playing);
+            let xf = crate::mix::xf_gain(cf, d.mix.xf_side, i);
+            facts[i] = crate::mix::DeckFacts::of(d, xf, active, beats[i]);
+            // what the track is doing there: the show's section (its kind and energy)
+            match &self.decks[i] {
+                Some(ds) => {
+                    let show = &ds.show.compiled.show;
+                    let t = self.show_ms[i];
+                    let sec = show.sections.iter().find(|s| t >= show.to_ms(s.start) && t < show.to_ms(s.end));
+                    facts[i].has_show = true;
+                    facts[i].content = crate::mix::section_content(sec.map(|s| s.kind));
+                    facts[i].energy = sec.map(|s| if s.energy > 0.0 { s.energy.clamp(0.2, 1.0) } else { crate::mix::section_energy(s.kind) }).unwrap_or(0.6);
+                }
+                None => facts[i].energy = 0.5,
+            }
+            if active {
+                w[i] = d.volume.clamp(0.0, 1.0).powi(2) * xf as f64; // Faders / Loudest
             }
         }
-        if settings.follow_master {
-            // the louder deck wins, with hysteresis so near-equal decks don't flicker
-            let other = 1 - self.master_deck;
-            if w[other] > w[self.master_deck] + 0.1 || w[self.master_deck] == 0.0 {
-                self.master_deck = if w[other] > w[self.master_deck] { other } else { self.master_deck };
+        // [mixlight] who leads, who blends in, who pulses on top
+        use crate::mix::FollowMode;
+        let blend = match settings.follow {
+            FollowMode::Auto => {
+                self.mix = self.brain.step(&facts, dt, &settings.roles, settings.hold);
+                for i in 0..DECKS {
+                    w[i] = self.mix.w[i] as f64;
+                }
+                crate::mix::Blend::of(&self.mix)
             }
-            w[1 - self.master_deck] = 0.0;
-        }
-        self.weights = [w[0] as f32, w[1] as f32];
+            mode => {
+                if mode == FollowMode::Loudest {
+                    // the louder deck wins, with hysteresis so near-equal decks don't flicker
+                    let m = self.master_deck;
+                    let mut best = m;
+                    for i in 0..DECKS {
+                        if w[i] > w[best] {
+                            best = i;
+                        }
+                    }
+                    if best != m && (w[best] > w[m] + 0.1 || w[m] == 0.0) {
+                        self.master_deck = best;
+                    }
+                    for i in 0..DECKS {
+                        if i != self.master_deck {
+                            w[i] = 0.0;
+                        }
+                    }
+                }
+                self.mix = Default::default();
+                crate::mix::Blend::weighted(std::array::from_fn(|i| w[i] as f32))
+            }
+        };
+        self.weights = std::array::from_fn(|i| w[i] as f32);
 
-        // live beat clock: the heaviest playing deck, else free-running at the last tempo
-        let dt = self.last_now.map(|t| (now - t).clamp(0.0, 0.25)).unwrap_or(0.0);
-        self.last_now = Some(now);
+        // the leading deck: Auto = the brain's lead; else the heaviest playing deck
         let mut lead: Option<usize> = None;
-        for i in 0..2 {
-            let d = &input.decks[i];
-            if d.loaded && d.playing && beats[i].is_finite() && lead.map(|l| w[i] > w[l]).unwrap_or(true) {
-                lead = Some(i);
+        if blend.auto {
+            lead = usize::try_from(self.mix.lead).ok().filter(|&i| input.decks[i].loaded && input.decks[i].playing && beats[i].is_finite());
+        }
+        if lead.is_none() {
+            for i in 0..DECKS {
+                let d = &input.decks[i];
+                if d.loaded && d.playing && beats[i].is_finite() && lead.map(|l| w[i] > w[l]).unwrap_or(true) {
+                    lead = Some(i);
+                }
             }
         }
+        // live beat clock: the leading deck, else free-running at the last tempo
         match lead {
             Some(i) => {
                 let bpm = if bpms[i] > 0.0 { bpms[i] } else { 120.0 };
@@ -427,31 +513,48 @@ impl Renderer {
             }
         }
 
-        for f in 0..self.looks.len() {
-            let mut inten = 0.0f32;
+        // pass 2: evaluate the shows that contribute
+        for i in 0..DECKS {
+            if w[i] <= 0.0 {
+                continue;
+            }
+            let mb = self.chase[i].map(beats[i], factor);
+            if let Some(ds) = &self.decks[i] {
+                ds.show.eval_masked(t_show[i], mb, &mut self.scratch[i], layer_mask);
+                self.px.eval_deck(i, &ds.show, t_show[i], mb, &mut self.scratch[i]); // [pixels]
+                self.energy.deck_show(i, &ds.show, &self.venue, t_show[i], mb, layer_mask, bpms[i] * input.decks[i].rate, now, &mut self.scratch[i], &mut self.px); // [energy] towards the show's Low (nothing at High)
+            } else if let Some((_, al)) = &self.autoloop {
+                let t_auto = al.compiled.show.to_ms(mb);
+                al.eval_masked(t_auto, mb, &mut self.scratch[i], layer_mask);
+                self.px.eval_deck(i, al, t_auto, mb, &mut self.scratch[i]); // [pixels]
+                if let Some(name) = &settings.autoloop {
+                    self.energy.deck_autoloop(i, name, &self.venue, t_auto, mb, layer_mask, bpms[i] * input.decks[i].rate, now, &mut self.scratch[i], &mut self.px); // [energy]
+                }
+            }
+        }
+
+        let mut blend = blend;
+        if blend.auto && blend.layer.iter().any(|&l| l) && blend.lead >= 0 && w[blend.lead as usize] > 0.0 {
+            // the lead frame's mean colour: what a layer's pulse wears on a dark fixture
             let mut col = [0.0f32; 6];
-            let mut cw = 0.0f32;
-            for i in 0..2 {
-                if w[i] <= 0.0 {
-                    continue;
-                }
-                let l = self.scratch[i][f];
-                let k = w[i] as f32 * l.intensity;
-                inten += k;
+            let mut k = 0.0f32;
+            for l in &self.scratch[blend.lead as usize] {
+                k += l.intensity;
                 for c in 0..6 {
-                    col[c] += l.color[c] * k;
-                }
-                cw += k;
-            }
-            if cw > 0.0 {
-                for c in col.iter_mut() {
-                    *c /= cw;
+                    col[c] += l.color[c] * l.intensity;
                 }
             }
-            self.looks[f] = Look { color: col, intensity: inten.min(1.0) };
+            if k > 0.0 {
+                blend.tint = col.map(|c| c / k);
+            }
+        }
+        let share = if blend.auto { self.mix.share } else { 0.0 };
+        for f in 0..self.looks.len() {
+            let scratch = &self.scratch;
+            self.looks[f] = blend.mix(self.shares.own(f, share), |i| scratch[i][f]);
         }
         // [pixels] decks' cells mixed like the looks; remember the looks before the live layer
-        self.px.mix(&w, &self.scratch);
+        self.px.mix(&blend, &self.shares, share, &self.scratch);
         self.px.before_live(&self.looks);
         // movement (Build cues of the leading deck's show)
         if self.motion_dirty {
@@ -467,7 +570,7 @@ impl Renderer {
         }
         if !self.live.idle() {
             let drop = if self.live.wants_drops() { self.next_drop(input, lead) } else { None };
-            let scene_beat = self.chase[2].map(self.clock.beat, factor);
+            let scene_beat = self.chase[DECKS].map(self.clock.beat, factor);
             let clock = self.clock;
             self.motion_dirty |= self.live.apply(&mut self.looks, now, clock, scene_beat, drop.as_ref(), &self.venue, &self.moves, &mut self.motion);
         }
@@ -481,7 +584,7 @@ impl Renderer {
         let build = self.live.build_level();
         self.px.finish(&mut self.looks, self.clock, now, master, build);
         // [blocks2] dither low levels while a show that asks for smooth fades contributes
-        self.tuning.smooth_show = (0..2).any(|i| w[i] > 0.0 && self.deck_light[i] == DeckLight::Show && self.decks[i].as_ref().is_some_and(|d| d.show.b2.smooth));
+        self.tuning.smooth_show = (0..DECKS).any(|i| w[i] > 0.0 && self.deck_light[i] == DeckLight::Show && self.decks[i].as_ref().is_some_and(|d| d.show.b2.smooth));
         self.tuning.next_frame();
         self.write_dmx();
         &self.universes

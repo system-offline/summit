@@ -89,6 +89,10 @@ impl EnergyLive {
     }
 
     fn step(slot: &mut Slot, want: f32, now: f64, bpm: f64) {
+        // a deck that was not evaluated for a while (silent in the mix) comes back at the level
+        if slot.last.is_none_or(|t| now - t > 0.25 || now < t) {
+            slot.mix = want;
+        }
         let dt = slot.last.map(|t| (now - t).clamp(0.0, 0.25)).unwrap_or(0.0);
         slot.last = Some(now);
         if slot.mix != want {

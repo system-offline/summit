@@ -234,23 +234,36 @@ uint8_t *pe_take_midi_out(const PEEngine *h, size_t *out_len);
 #define PE_LIGHT_DECK_SHOW 1
 #define PE_LIGHT_DECK_AUTOLOOP 2
 
+/* [mixlight] Decks the lights follow: all four. */
+#define PE_LIGHT_DECKS 4
+
 typedef struct PELightFrame {
     bool enabled;
     bool running;
     bool blackout;
-    bool follow_master;
+    bool follow_master;  /* legacy: follow_mode == 2 */
     bool output_ok;      /* an output is set and its last send succeeded */
-    uint8_t _pad[3];
+    uint8_t follow_mode; /* [mixlight] 0 auto (follows the mix), 1 faders, 2 loudest deck */
+    int8_t lead;         /* [mixlight] leading deck, -1 = none (auto only) */
+    int8_t second;       /* [mixlight] the other primary in the blend, -1 = none */
     uint32_t fixture_count;
     float fps;           /* measured render rate (target 44) */
     float render_us;     /* render + send per frame, µs */
     float master;        /* master dimmer 0..1 */
     uint64_t frames;
-    int32_t deck_light[2]; /* PE_LIGHT_DECK_* */
-    float weights[2];      /* per-deck mix weight (volume² × crossfader), 0 = not contributing */
-    double positions[2];  /* seconds each deck was rendered at */
+    int32_t deck_light[PE_LIGHT_DECKS]; /* PE_LIGHT_DECK_* */
+    float weights[PE_LIGHT_DECKS];      /* per-deck mix weight, 0 = not contributing */
+    double positions[PE_LIGHT_DECKS];   /* seconds each deck was rendered at */
     uint32_t jobs_running;
     uint32_t _pad2;
+    uint8_t roles[PE_LIGHT_DECKS];       /* [mixlight] now: 0 off, 1 lead, 2 second primary, 3 layer */
+    uint8_t layer[PE_LIGHT_DECKS];       /* [mixlight] kind: 1 = layer (inferred or chosen) */
+    uint8_t role_choice[PE_LIGHT_DECKS]; /* [mixlight] the user's choice: 0 auto, 1 primary, 2 layer, 3 off */
+    int8_t hold;         /* [mixlight] deck the lead is held on, -1 = not held */
+    int8_t pending;      /* [mixlight] deck a handover is waiting for its beat for, -1 = none */
+    uint8_t _pad3[2];
+    float share;         /* [mixlight] share of the fixtures the second primary is on, 0..0.5 */
+    uint32_t _pad4;
 } PELightFrame;
 
 /* One fixture's live output, in venue fixture order (pe_light_venue_json "fixtures"). */
@@ -270,7 +283,7 @@ typedef struct PELightJob {
     double elapsed_ms;
 } PELightJob;
 
-_Static_assert(sizeof(PELightFrame) == 72, "PELightFrame layout");
+_Static_assert(sizeof(PELightFrame) == 128, "PELightFrame layout");
 _Static_assert(sizeof(PELightFixture) == 24, "PELightFixture layout");
 _Static_assert(sizeof(PELightJob) == 16, "PELightJob layout");
 

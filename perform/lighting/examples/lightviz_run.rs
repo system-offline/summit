@@ -28,8 +28,8 @@ impl Playhead {
 impl DeckSource for Playhead {
     fn read(&mut self) -> MixInput {
         let (pos, rate, playing) = self.state();
-        let d = DeckInput { loaded: true, load_gen: 1, playing, position: pos, rate, volume: 1.0, bpm: 126.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN };
-        MixInput { decks: [d, DeckInput::default()], crossfader: 0.5, published_at: 0.0 }
+        let d = DeckInput { loaded: true, load_gen: 1, playing, position: pos, rate, volume: 1.0, bpm: 126.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+        MixInput { decks: perform_lighting::render::pad2([d, DeckInput::default()]), crossfader: 0.5, published_at: 0.0 }
     }
     fn now(&mut self) -> f64 {
         self.t0.elapsed().as_secs_f64()

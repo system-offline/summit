@@ -172,7 +172,7 @@ fn sysex_builders_match_the_decoded_protocol() {
 struct Fake(Instant);
 impl DeckSource for Fake {
     fn read(&mut self) -> MixInput {
-        MixInput { decks: [DeckInput::default(), DeckInput::default()], crossfader: 0.5, published_at: 0.0 }
+        MixInput { decks: perform_lighting::render::pad2([DeckInput::default(), DeckInput::default()]), crossfader: 0.5, published_at: 0.0 }
     }
     fn now(&mut self) -> f64 {
         self.0.elapsed().as_secs_f64()

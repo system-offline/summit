@@ -1,0 +1,7 @@
+{ "name": "samples_deck4", "bpm": 128, "bars": 24,
+  "about": "A fourth deck fires short one-shots (a beat or two each, fader up) over a track. Each is an accent at most; the track keeps the lead and the look does not jump.",
+  "decks": [
+    { "deck": 0, "track": { "sections": [["drop", 0], ["break", 64]] }, "from": 32 },
+    { "deck": 3, "role": "layer", "track": { "kind": "oneshot" },
+      "hits": [[4, 1], [7.75, 1], [8, 2], [11.5, 0.5], [11.75, 1], [12, 1], [15.5, 2], [19.75, 1], [20, 4]] }
+  ] }

@@ -1,0 +1,7 @@
+{ "name": "goofy_loop_roll_build", "bpm": 128, "bars": 32,
+  "about": "A home-made build: A is caught in a loop that is halved every bar (4, 2, 1, ½, ¼ beats) with the high-pass creeping up, then cut to B's drop on the one.",
+  "decks": [
+    { "deck": 0, "track": { "sections": [["drop", 0], ["break", 64]] }, "from": 36, "stop": 16,
+      "loop": [[12, 4], [13, 2], [14, 1], [15, 0.5], [15.5, 0.25]], "filter": [[0, 0.5], [12, 0.5], [16, 0.8]] },
+    { "deck": 1, "track": { "sections": [["build", 0], ["drop", 16], ["break", 48]] }, "at": 16, "from": 16 }
+  ] }

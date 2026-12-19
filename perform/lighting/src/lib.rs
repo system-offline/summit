@@ -61,7 +61,9 @@ pub mod dropsync; // [dropsync] show ↔ audio link: drop anchors, grid provenan
 pub mod energy; // [energy] energy levels: the Low variant of a show, the global level (LIGHTING_ENERGY.md)
 pub mod strip; // Lighting UI agent: rendered timeline strips (what the lanes draw)
 
-pub use render::{DeckInput, DeckLight, MixInput, Renderer, Settings};
+pub mod mix; // [mixlight] lights follow the mix: roles, bass-swap handover, blend, layers (LIGHTING.md › Mix)
+pub use mix::{FollowMode, Role, RoleChoice};
+pub use render::{DeckInput, DeckLight, DeckMix, MixInput, Renderer, Settings, XfSide, DECKS};
 pub use system::{DeckSource, LightingSystem, Status};
 pub use live::{FogSettings, LiveCmd, LiveMode, LiveStatus, Override, OverrideKind};
 pub use scene::{CueStack, Follow, Scene, SceneLayer, StackStep};

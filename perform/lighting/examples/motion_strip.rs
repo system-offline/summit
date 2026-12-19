@@ -68,8 +68,8 @@ fn sheet(show: &Show, v: &Venue, from: f64, beats: f64, step: f64, out: &std::pa
     let off = show.meta.beat_offset_ms / 1000.0;
     for k in 0..n {
         let pos = off + (from + k as f64 * step) * 60.0 / bpm;
-        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: pos, rate: 1.0, volume: 1.0, bpm, beat_offset: off, loop_start: f64::NAN, loop_end: f64::NAN };
-        r.render(&MixInput { decks: [d, DeckInput::default()], crossfader: 0.0, published_at: 0.0 }, 1000.0 + k as f64, &set);
+        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: pos, rate: 1.0, volume: 1.0, bpm, beat_offset: off, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+        r.render(&MixInput { decks: perform_lighting::render::pad2([d, DeckInput::default()]), crossfader: 0.0, published_at: 0.0 }, 1000.0 + k as f64, &set);
         frame(&r, v, &mut img, w, (k % per_row) * FW, (k / per_row) * FH);
     }
     let mut f = std::fs::File::create(out).unwrap();

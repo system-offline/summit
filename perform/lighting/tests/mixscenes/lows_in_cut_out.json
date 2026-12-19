@@ -1,0 +1,8 @@
+{ "name": "lows_in_cut_out", "bpm": 124, "bars": 44,
+  "about": "The other way round: B comes in with its lows on, and A's lows are cropped out as B's fader rises (two bars). A's mids and highs hang on for a phrase, then go.",
+  "decks": [
+    { "deck": 0, "track": { "sections": [["drop", 0], ["outro", 80]] }, "from": 48, "stop": 32,
+      "fader": [[0, 1], [26, 1], [32, 0]], "eq_low": [[0, 0.5], [16, 0.5], [18, 0]], "eq_mid": [[0, 0.5], [24, 0.5], [30, 0.2]] },
+    { "deck": 1, "track": { "sections": [["intro", 0], ["drop", 16], ["break", 48]] }, "at": 16,
+      "fader": [[16, 0], [20, 1]] }
+  ] }

@@ -18,7 +18,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use perform_lighting::show::Show;
-use perform_lighting::{DeckSource, MixInput};
+use perform_lighting::{DeckSource, MixInput, DECKS};
 use perform_prodjlink::{LinkDeckSource, Shared};
 use serde::Serialize;
 
@@ -50,7 +50,7 @@ pub struct FollowStatus {
     pub source: String,
     /// Pro DJ Link listener running (or simulated).
     pub link_running: bool,
-    pub decks: [LinkDeckStatus; 2],
+    pub decks: [LinkDeckStatus; DECKS],
 }
 
 /// Shared between the FFI (setting, status, saved engine loads) and the source in the render thread.
@@ -59,7 +59,7 @@ pub struct Follow {
     pub mode: Arc<AtomicU8>,
     pub status: Arc<Mutex<FollowStatus>>,
     /// Last `pe_light_load_track` per Summit deck: (track id, engine load generation).
-    pub engine_loads: [Option<(String, u64)>; 2],
+    pub engine_loads: [Option<(String, u64)>; DECKS],
 }
 
 impl Follow {
@@ -86,7 +86,7 @@ pub struct FollowSource<E: DeckSource> {
     link: Option<(Arc<Shared>, LinkDeckSource)>,
     next_try: f64,
     last_mode: u8,
-    keys: [Option<Key>; 2],
+    keys: [Option<Key>; DECKS],
     tx: Sender<(usize, Option<Show>, u64)>,
     rx: Receiver<(usize, Option<Show>, u64)>,
 }
@@ -94,7 +94,7 @@ pub struct FollowSource<E: DeckSource> {
 impl<E: DeckSource> FollowSource<E> {
     pub fn new(engine: E, f: &Follow) -> Self {
         let (tx, rx) = channel();
-        FollowSource { engine, mode: f.mode.clone(), status: f.status.clone(), fixed: None, link: None, next_try: f64::NEG_INFINITY, last_mode: SOURCE_ENGINE, keys: [None, None], tx, rx }
+        FollowSource { engine, mode: f.mode.clone(), status: f.status.clone(), fixed: None, link: None, next_try: f64::NEG_INFINITY, last_mode: SOURCE_ENGINE, keys: Default::default(), tx, rx }
     }
 
     /// Follow this listener state instead of the running listener (tests, simulation).
@@ -109,7 +109,7 @@ impl<E: DeckSource> FollowSource<E> {
                 return true;
             }
             self.link = None;
-            self.keys = [None, None];
+            self.keys = Default::default();
         }
         if now < self.next_try {
             return false;
@@ -130,11 +130,11 @@ impl<E: DeckSource> FollowSource<E> {
         let now = sh.now();
         let players = sh.deck_players();
         let assign = sh.decks.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let absolute: [bool; 2] = {
+        let absolute: [bool; DECKS] = {
             let link = sh.link.lock().unwrap_or_else(|e| e.into_inner());
             std::array::from_fn(|i| players[i].and_then(|n| link.players.get(&n)).map(|p| p.position_at_time(now).is_some()).unwrap_or(false))
         };
-        for i in 0..2 {
+        for i in 0..DECKS {
             let key: Key = (players[i], assign[i].track_id.clone(), input.decks[i].load_gen, absolute[i]);
             if self.keys[i].as_ref() == Some(&key) {
                 continue;
@@ -172,7 +172,7 @@ impl<E: DeckSource> DeckSource for FollowSource<E> {
         let mode = self.mode.load(Ordering::Relaxed);
         if mode != self.last_mode {
             self.last_mode = mode;
-            self.keys = [None, None];
+            self.keys = Default::default();
             while self.rx.try_recv().is_ok() {}
             let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner());
             s.decks = Default::default();
@@ -189,7 +189,7 @@ impl<E: DeckSource> DeckSource for FollowSource<E> {
                 s.decks = Default::default();
             }
             // decks unloaded: dark, nothing to follow
-            return MixInput { decks: [perform_lighting::DeckInput { loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() }; 2], crossfader: 0.5, published_at: 0.0 };
+            return MixInput { decks: [perform_lighting::DeckInput { loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() }; DECKS], crossfader: 0.5, published_at: 0.0 };
         }
         let input = self.link.as_mut().unwrap().1.read();
         self.follow_link(&input);

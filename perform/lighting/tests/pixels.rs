@@ -19,7 +19,7 @@ fn main_venue() -> Venue {
 }
 
 fn deck(pos: f64) -> DeckInput {
-    DeckInput { loaded: true, load_gen: 1, playing: true, position: pos, rate: 1.0, volume: 1.0, bpm: 120.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN }
+    DeckInput { loaded: true, load_gen: 1, playing: true, position: pos, rate: 1.0, volume: 1.0, bpm: 120.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() }
 }
 
 fn with_show(v: Venue, show: Option<Show>) -> Renderer {
@@ -32,7 +32,7 @@ fn with_show(v: Venue, show: Option<Show>) -> Renderer {
 }
 
 fn input(pos: f64) -> MixInput {
-    MixInput { decks: [deck(pos), DeckInput::default()], crossfader: 0.5, published_at: 0.0 }
+    MixInput { decks: perform_lighting::render::pad2([deck(pos), DeckInput::default()]), crossfader: 0.5, published_at: 0.0 }
 }
 
 fn beats_show(tracks: Vec<GroupTrack>) -> Show {

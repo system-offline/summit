@@ -92,7 +92,7 @@ impl ShowSampler {
         // pixel cells exactly as the live renderer mixes one deck at full weight
         self.px.eval_deck(0, &self.show, t_ms, beat, &mut self.looks[0]);
         self.px.deck_idle(1);
-        self.px.mix(&[1.0, 0.0], &self.looks);
+        self.px.mix_one(&self.looks[0]);
         self.px.before_live(&self.looks[0]);
         let bpm = if self.show.compiled.show.meta.bpm > 0.0 { self.show.compiled.show.meta.bpm } else { 120.0 };
         self.px.finish(&mut self.looks[0], Clock { beat, bpm, deck: 0 }, t_s, 1.0, None);

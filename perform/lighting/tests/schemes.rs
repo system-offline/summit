@@ -48,8 +48,8 @@ fn dmx(show: &Show, t: f64, ov: Option<Override>) -> (Renderer, Vec<(u16, [u8; 5
     let mut u = vec![];
     // a few frames so override envelopes settle
     for k in 0..60 {
-        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: t + k as f64 * 0.001, rate: 1.0, volume: 1.0, bpm: show.meta.bpm, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN };
-        let inp = MixInput { decks: [d, DeckInput::default()], crossfader: 0.5, published_at: 0.0 };
+        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: t + k as f64 * 0.001, rate: 1.0, volume: 1.0, bpm: show.meta.bpm, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+        let inp = MixInput { decks: perform_lighting::render::pad2([d, DeckInput::default()]), crossfader: 0.5, published_at: 0.0 };
         u = r.render(&inp, k as f64 * 0.05, &s).to_vec();
     }
     (r, u)

@@ -380,8 +380,8 @@ fn cascade_falls_on_dmx_and_flip_reverses_the_bar() {
         let ps = Arc::new(r.prepare(s));
         r.decks[0] = Some(DeckShow { show: ps, gen: Some(1) });
         let t = beat * 0.5; // seconds at 120 BPM
-        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: t, rate: 1.0, volume: 1.0, bpm: 120.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN };
-        r.render(&MixInput { decks: [d, DeckInput::default()], crossfader: 0.5, published_at: 0.0 }, t, &Settings { autoloop: None, ..Default::default() });
+        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: t, rate: 1.0, volume: 1.0, bpm: 120.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+        r.render(&MixInput { decks: perform_lighting::render::pad2([d, DeckInput::default()]), crossfader: 0.5, published_at: 0.0 }, t, &Settings { autoloop: None, ..Default::default() });
         let f = &r.venue.fixtures[bar];
         let u = &r.universes.iter().find(|(n, _)| *n == f.universe).unwrap().1;
         let a = f.address as usize - 1;
@@ -421,8 +421,8 @@ fn live_frame_source_carries_pixel_cells_to_the_stage() {
     impl DeckSource for Playing {
         fn read(&mut self) -> MixInput {
             let pos = 4.0 + self.0.elapsed().as_secs_f64();
-            let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: pos, rate: 1.0, volume: 1.0, bpm: 120.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN };
-            MixInput { decks: [d, DeckInput::default()], crossfader: 0.5, published_at: 0.0 }
+            let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: pos, rate: 1.0, volume: 1.0, bpm: 120.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+            MixInput { decks: perform_lighting::render::pad2([d, DeckInput::default()]), crossfader: 0.5, published_at: 0.0 }
         }
         fn now(&mut self) -> f64 {
             self.0.elapsed().as_secs_f64()
