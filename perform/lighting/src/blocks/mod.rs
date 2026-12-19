@@ -563,7 +563,7 @@ pub fn infer_layer(c: &crate::show::Cue) -> Layer {
         Some(Effect::Hits(_)) => Layer::Strobe,
         _ if c.strobe.is_some() => Layer::Strobe,
         Some(Effect::Pulse { .. }) | Some(Effect::Notes(_)) | Some(Effect::Sparkle { .. }) => Layer::Pulse,
-        Some(Effect::Chase { .. }) | Some(Effect::Run { .. }) | Some(Effect::Rainbow { .. }) | Some(Effect::Alternate { .. }) | Some(Effect::Wave(_)) | Some(Effect::Reveal(_)) | Some(Effect::Aperture(_)) | Some(Effect::Build(_)) => {
+        Some(Effect::Chase { .. }) | Some(Effect::Run { .. }) | Some(Effect::Rainbow { .. }) | Some(Effect::Alternate { .. }) | Some(Effect::Wave(_)) | Some(Effect::Reveal(_)) | Some(Effect::Aperture(_)) | Some(Effect::Build(_)) | Some(Effect::Motion(_)) => {
             Layer::Movement
         }
         Some(Effect::Motif(fx)) => {

@@ -618,7 +618,7 @@ struct LightTimeline: View {
                     .help(sec.why ?? "")
                 // [blocks] the blocks shaping this section (each name's tooltip = its reason)
                 ForEach(Array(LightBlockLane.within(doc.blocks ?? [], sec.start, sec.end).enumerated()), id: \.offset) { _, b in
-                    Text(LightBlockCatalog.shared.info(b.block).map(LightBlockCatalog.name) ?? LightAccentLook.name(b.block) ?? b.block.replacingOccurrences(of: "_", with: " "))
+                    Text(LightBlockCatalog.shared.info(b.block).map(LightBlockCatalog.name) ?? LightMotionMoves.name(b.block) ?? LightAccentLook.name(b.block) ?? b.block.replacingOccurrences(of: "_", with: " "))
                         .font(Typo.label(9)).foregroundStyle(LightBlockLook.color(b.block)).lineLimit(1).fixedSize()
                         .help(b.why)
                 }

@@ -1,0 +1,746 @@
+//! [motion] The generator's side: which move plays where, and why (LIGHTING_MOTION.md › Direction).
+//!
+//! One **kit** per track, picked from the motif's shape, the track's pulse and the seed: a move
+//! for the grooves, a bigger one for the drops, a second one for answers and later drops, a calm
+//! one for the quiet parts. The motif stays the track's home look; the kit plays around it:
+//!
+//! | section (the motif's variation) | what moves |
+//! |---|---|
+//! | intro / interlude / breakdown / outro (sparse, afterimage, resolve) | the calm move, slow: a wave drawn in heights on the bars, a fill & drain, a slow ping-pong |
+//! | verse / groove | the groove move a bar there and back, the bars lighting as it passes; other phrases: call & response (wedges call, bars answer), a colour sweep, or the motif |
+//! | build (develop) | the roll: sweeps closing in, 1 bar → ½ → ¼ → ⅛, the lit width opening with them |
+//! | first drop (statement) | the drop move twice as fast on the full rig, its mirror in the next phrase, then the second move |
+//! | later drops (escalated) | the second move first, faster, two head colours |
+//!
+//! Wedges and bars always get the same move from the same origin (one picture); the bars draw it
+//! their way (`BarMode`). Every phrase with a move is a lane in the show (`motion_<id>`), named in
+//! the section's why. `MotionParams.off` switches single moves off; `mode: "off"` gives the show
+//! exactly as it was before this module.
+
+use serde::{Deserialize, Serialize};
+
+use super::{BarMode, MotionFx, Shape, Slot};
+use crate::analysis::Analysis;
+use crate::generate::GenParams;
+use crate::motif::{Motif, Profile, Pulse, VarKind, Variation};
+use crate::show::{Color, Cue, Effect, SectionKind};
+
+/// `GenParams.motion` (the Generate sheet's Motion row).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct MotionParams {
+    /// "auto" (default): moves across wedges + bars, placed from the music; "off": none (the
+    /// show as generated before the motion vocabulary existed).
+    pub mode: String,
+    /// Move ids switched off (`Move::id`): the others cover for them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub off: Vec<String>,
+}
+
+impl Default for MotionParams {
+    fn default() -> Self {
+        MotionParams { mode: "auto".into(), off: vec![] }
+    }
+}
+
+impl MotionParams {
+    pub fn off() -> MotionParams {
+        MotionParams { mode: "off".into(), off: vec![] }
+    }
+    pub fn is_off(&self) -> bool {
+        self.mode == "off"
+    }
+}
+
+/// A move: what the user sees named in the timeline and can switch off.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum Move {
+    PingPong,
+    Bounce,
+    Comet,
+    CentreOut,
+    OutsideIn,
+    Wave,
+    Mirror,
+    Fill,
+    Answer,
+    Roll,
+    ColourSweep,
+}
+
+impl Move {
+    pub const ALL: [Move; 11] = [Move::PingPong, Move::Bounce, Move::Comet, Move::CentreOut, Move::OutsideIn, Move::Wave, Move::Mirror, Move::Fill, Move::Answer, Move::Roll, Move::ColourSweep];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Move::PingPong => "ping_pong",
+            Move::Bounce => "bounce",
+            Move::Comet => "comet",
+            Move::CentreOut => "centre_out",
+            Move::OutsideIn => "outside_in",
+            Move::Wave => "wave",
+            Move::Mirror => "mirror",
+            Move::Fill => "fill",
+            Move::Answer => "answer",
+            Move::Roll => "roll",
+            Move::ColourSweep => "colour_sweep",
+        }
+    }
+
+    pub fn from_id(s: &str) -> Option<Move> {
+        Move::ALL.iter().copied().find(|m| m.id() == s)
+    }
+
+    /// The lane id in `Show::blocks`.
+    pub fn lane(self) -> String {
+        format!("motion_{}", self.id())
+    }
+
+    /// (EN, JA).
+    pub fn name(self) -> (&'static str, &'static str) {
+        match self {
+            Move::PingPong => ("Ping-pong sweep", "往復スイープ"),
+            Move::Bounce => ("Bounce", "バウンド"),
+            Move::Comet => ("Comet", "コメット"),
+            Move::CentreOut => ("Centre out", "中央から外へ"),
+            Move::OutsideIn => ("Outside in", "外から中央へ"),
+            Move::Wave => ("Wave", "ウェーブ"),
+            Move::Mirror => ("Pincer sweep", "挟み込みスイープ"),
+            Move::Fill => ("Fill & drain", "満ち引き"),
+            Move::Answer => ("Call & response", "コール＆レスポンス"),
+            Move::Roll => ("Roll into the drop", "ドロップへのロール"),
+            Move::ColourSweep => ("Colour sweep", "カラースイープ"),
+        }
+    }
+
+    /// One-liner (EN, JA).
+    pub fn about(self) -> (&'static str, &'static str) {
+        match self {
+            Move::PingPong => ("A light sweeps across the wedges and back, easing into the turns; each bar lights as it passes, bottom to top", "光がウェッジを端から端へ往復し、折り返しで緩む。通過に合わせて各バーが下から上へ点く"),
+            Move::Bounce => ("A ball of light bounces along the wedges, landing on the beat, each rebound lower; the bars show its height", "光の玉がウェッジの上で弾み、拍に着地して次第に低くなる。バーはその高さを描く"),
+            Move::Comet => ("A light crosses the stage one way with a fading tail, wedges and bars together", "尾を引く光がステージを一方向に横切る。ウェッジとバーが一緒に"),
+            Move::CentreOut => ("Two lights burst from the centre wedges to the edges; every bar opens from its middle, the centre bar first", "中央のウェッジから両端へ光が弾け、各バーは中央から開く（中央のバーから順に）"),
+            Move::OutsideIn => ("Two lights close in from the outer wedges onto the centre; the bars close onto their middle", "外側のウェッジから中央へ光が閉じ、バーも中央へ閉じる"),
+            Move::Wave => ("A wave of brightness rolls across the wedges; the bars draw it as rising and falling levels", "明るさの波がウェッジを流れ、バーはそれを上下するレベルで描く"),
+            Move::Mirror => ("Two mirrored lights sweep from the edges to the centre and back out; the bars follow", "鏡像の 2 つの光が端から中央へ、また外へ。バーが追う"),
+            Move::Fill => ("The wedges fill up across the stage and drain again; the bars fill bottom to top with them", "ウェッジがステージを満たしては引き、バーも一緒に下から上へ満ちる"),
+            Move::Answer => ("The wedges sweep, then the bars answer with the same sweep", "ウェッジがスイープし、バーが同じ動きで応える"),
+            Move::Roll => ("Builds: sweeps close in faster and faster (1 bar → ⅛) while the lit width opens", "ビルド：スイープが次第に速く（1 小節 → ⅛）閉じ、点灯幅が広がる"),
+            Move::ColourSweep => ("The next colour wipes across the whole rig, then back", "次の色がリグ全体を拭うように広がり、また戻る"),
+        }
+    }
+}
+
+/// The moves for the UI: id, lane id, names, about.
+#[derive(Serialize, Clone, Debug)]
+pub struct MoveInfo {
+    pub id: &'static str,
+    pub lane: String,
+    pub name: &'static str,
+    pub name_ja: &'static str,
+    pub about: &'static str,
+    pub about_ja: &'static str,
+}
+
+pub fn catalog() -> Vec<MoveInfo> {
+    Move::ALL
+        .iter()
+        .map(|m| {
+            let ((name, name_ja), (about, about_ja)) = (m.name(), m.about());
+            MoveInfo { id: m.id(), lane: m.lane(), name, name_ja, about, about_ja }
+        })
+        .collect()
+}
+
+// ------------------------------------------------------------------ the kit
+
+/// One phrase of a section, as the generator sees it.
+pub struct PhraseIn<'a> {
+    pub si: usize,
+    /// Phrase index in the section, of `n`.
+    pub ci: usize,
+    pub n: usize,
+    pub kind: SectionKind,
+    pub var: &'a Variation,
+    /// Show beats (bar lines).
+    pub start: f64,
+    pub end: f64,
+    /// [main, contrast, accent]; black = that part stays dark.
+    pub pal: [Color; 3],
+    pub has_kick: bool,
+    /// 0..1 loudness of the phrase within the track.
+    pub energy: f32,
+}
+
+/// What a phrase gets: cues for the wedges and the bars (their `intensity` / `intensity_to` are
+/// base levels: the generator applies energy following and the master), and the lane.
+pub struct Phrase {
+    pub mv: Move,
+    pub wedges: Vec<Cue>,
+    pub bars: Vec<Cue>,
+    pub why: String,
+    /// The bars are offered to the pixel patterns first: `bars` go in only where none took the
+    /// phrase ([`finish`]). (A track whose own look alternates comes home this way: the wedges
+    /// keep moving, the bars get their pixel pattern.)
+    pub bars_free: bool,
+}
+
+/// The track's moves.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kit {
+    pub groove: Option<Move>,
+    pub drop: Option<Move>,
+    pub second: Option<Move>,
+    pub calm: Option<Move>,
+}
+
+pub struct Director {
+    pub kit: Kit,
+    seed: u64,
+    /// Share of the phrases that get a move (the rest keep the motif's own look).
+    share: f32,
+    /// Beats of one groove cycle (a bar; two for half-time and very fast tracks).
+    base: f32,
+    chase_speed: f32,
+    shape: crate::motif::Shape,
+    /// The motif's own look alternates two colours across neighbours.
+    alternating: bool,
+    on: Vec<Move>,
+    /// "motion kit: ping-pong sweep in the grooves, bounce on the drops, …" (show notes).
+    pub why: String,
+}
+
+fn h01(seed: u64, a: u64, b: u64) -> f32 {
+    (crate::seeds::mix(seed ^ a.wrapping_mul(0x9E37_79B9), b) >> 40) as f32 / (1u64 << 24) as f32
+}
+
+fn pick(pool: &[(Move, f32)], on: &[Move], not: &[Option<Move>], seed: u64, salt: u64) -> Option<Move> {
+    let usable = |strict: bool| -> Vec<(Move, f32)> { pool.iter().copied().filter(|(m, w)| *w > 0.0 && on.contains(m) && (!strict || !not.contains(&Some(*m)))).collect() };
+    let mut v = usable(true);
+    if v.is_empty() {
+        v = usable(false);
+    }
+    if v.is_empty() {
+        return None;
+    }
+    let tot: f32 = v.iter().map(|x| x.1).sum();
+    let mut r = h01(seed, salt, 1) * tot;
+    for (m, w) in &v {
+        if r < *w {
+            return Some(*m);
+        }
+        r -= w;
+    }
+    Some(v[v.len() - 1].0)
+}
+
+impl Director {
+    /// None = no moves (Motion off, Movement near 0, a wash motif, or every move switched off).
+    pub fn new(a: &Analysis, p: &GenParams, m: &Motif, prof: &Profile) -> Option<Director> {
+        if p.motion.is_off() || p.movement < 0.15 || m.family == crate::motif::Family::Wash {
+            return None;
+        }
+        let on: Vec<Move> = Move::ALL.iter().copied().filter(|mv| !p.motion.off.iter().any(|o| o == mv.id())).collect();
+        if on.is_empty() {
+            return None;
+        }
+        let seed = crate::seeds::stream(p, crate::seeds::MOTION) ^ a.track_id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+        use crate::motif::Shape as S;
+        let half = prof.pulse == Pulse::HalfTime;
+        let driving = prof.pulse == Pulse::Driving;
+        let swung = prof.pulse == Pulse::Swung;
+        // the travelling moves that agree with the motif's shape
+        let travel: Vec<(Move, f32)> = match m.shape {
+            S::Linear => vec![(Move::PingPong, 1.0 + 0.3 * half as u8 as f32), (Move::Comet, 0.7 + 0.5 * driving as u8 as f32), (Move::Bounce, 0.5 + 0.4 * (swung || half) as u8 as f32)],
+            S::CentreOut => vec![(Move::CentreOut, 1.0), (Move::Mirror, 0.8), (Move::Bounce, 0.5 + 0.4 * (swung || half) as u8 as f32)],
+            S::EdgesIn => vec![(Move::OutsideIn, 1.0), (Move::Mirror, 0.9), (Move::PingPong, 0.4)],
+        };
+        let big: Vec<(Move, f32)> = match m.shape {
+            S::Linear => vec![(Move::PingPong, 0.8), (Move::Bounce, 0.9), (Move::Comet, 0.6 + 0.4 * driving as u8 as f32), (Move::CentreOut, 0.5)],
+            S::CentreOut => vec![(Move::CentreOut, 1.0), (Move::Bounce, 0.8), (Move::Mirror, 0.6)],
+            S::EdgesIn => vec![(Move::OutsideIn, 0.9), (Move::Mirror, 0.8), (Move::Bounce, 0.7)],
+        };
+        let calm_pool = [(Move::Wave, 1.0), (Move::Fill, 0.8), (Move::PingPong, 0.5), (Move::Mirror, 0.4)];
+        let any: Vec<(Move, f32)> = [Move::PingPong, Move::Mirror, Move::Comet, Move::CentreOut, Move::OutsideIn, Move::Bounce].iter().map(|m| (*m, 1.0)).collect();
+        let groove = pick(&travel, &on, &[], seed, 1).or_else(|| pick(&any, &on, &[], seed, 1));
+        let drop = pick(&big, &on, &[groove], seed, 2).or_else(|| pick(&any, &on, &[groove], seed, 2));
+        let mut rest = travel.clone();
+        rest.extend(big.iter().copied());
+        let second = pick(&rest, &on, &[groove, drop], seed, 3).or_else(|| pick(&any, &on, &[drop], seed, 3));
+        let calm = pick(&calm_pool, &on, &[groove], seed, 4);
+        let kit = Kit { groove, drop, second, calm };
+        if kit.groove.is_none() && kit.drop.is_none() && kit.calm.is_none() && !on.contains(&Move::Roll) && !on.contains(&Move::Answer) && !on.contains(&Move::ColourSweep) {
+            return None;
+        }
+        let mv = p.movement.clamp(0.0, 1.0);
+        let alternating = matches!(m.family, crate::motif::Family::Chase | crate::motif::Family::Alternate);
+        let nm = |x: Option<Move>| x.map(|m| m.name().0.to_lowercase()).unwrap_or_else(|| "the motif".into());
+        let why = format!("motion kit: {} in the grooves, {} on the drops, {} as the answer, {} in the quiet parts", nm(kit.groove), nm(kit.drop), nm(kit.second), nm(kit.calm));
+        Some(Director {
+            kit,
+            seed,
+            share: (0.3 + 0.7 * mv + if alternating { 0.15 } else { 0.0 }).clamp(0.0, 0.95),
+            base: if half || a.bpm > 150.0 { 8.0 } else { 4.0 },
+            chase_speed: p.chase_speed.clamp(0.25, 4.0),
+            shape: m.shape,
+            alternating,
+            on,
+            why,
+        })
+    }
+
+    /// A director without a track (close-ups, the gallery): every move on, a bar per cycle.
+    pub fn demo(shape: crate::motif::Shape) -> Director {
+        Director { kit: Kit { groove: None, drop: None, second: None, calm: None }, seed: 1, share: 1.0, base: 4.0, chase_speed: 1.0, shape, alternating: false, on: Move::ALL.to_vec(), why: String::new() }
+    }
+
+    /// One move over [start, end) as (wedge cue, bar cue), the way a section of `kind` plays it.
+    pub fn demo_cues(&self, mv: Move, kind: VarKind, pal: [Color; 3], start: f64, end: f64, rev: bool) -> (Vec<Cue>, Vec<Cue>, String) {
+        let var = crate::motif::demo_variation(kind);
+        let x = PhraseIn { si: 0, ci: 0, n: 1, kind: SectionKind::Drop, var: &var, start, end, pal, has_kick: true, energy: 1.0 };
+        let ph = self.build(mv, kind == VarKind::Escalated, rev, &x);
+        (ph.wedges, ph.bars, ph.why)
+    }
+
+    fn has(&self, m: Move) -> bool {
+        self.on.contains(&m)
+    }
+
+    /// A period in beats under Chase speed, on musical values, not below `min`.
+    fn quant(&self, beats: f32, min: f32) -> f32 {
+        let x = beats / self.chase_speed;
+        let q = [0.5f32, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
+        q.iter().copied().filter(|v| *v >= min).min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs())).unwrap_or(min)
+    }
+
+    /// The move for a phrase (None = the motif's own look), with (faster, the other way, bars free).
+    fn choose(&self, x: &PhraseIn) -> Option<(Move, bool, bool, bool)> {
+        let v = x.var;
+        // repeated material gets its earlier section's choices again
+        let key = v.repeats.unwrap_or(x.si) as u64;
+        let r = h01(self.seed, 0x100 + key, x.ci as u64);
+        let odd = x.ci % 2 == 1;
+        // the motif's own look comes home in some phrases (rarely when it is an alternation); the
+        // generic pixel patterns play on the bars there
+        let home = |share: f32| !self.alternating && r < share;
+        // … an alternating motif comes home on the bars only: the wedges keep a move
+        let free = self.alternating;
+        let or = |a: Option<Move>, b: Option<Move>| a.or(b);
+        let two_colours = x.pal[1] != Color::BLACK && x.pal[1] != x.pal[0] || x.pal[2] != Color::BLACK && x.pal[2] != x.pal[0];
+        let k = &self.kit;
+        let pickd = match v.kind {
+            VarKind::Dark => None,
+            VarKind::Sparse | VarKind::Afterimage | VarKind::Resolve => {
+                if r > self.share + 0.1 {
+                    None
+                } else {
+                    or(k.calm, k.groove).map(|m| (m, false, odd, false))
+                }
+            }
+            VarKind::Groove => {
+                if !x.has_kick && x.energy < 0.45 {
+                    return if r > self.share { None } else { or(k.calm, k.groove).map(|m| (m, false, odd, false)) };
+                }
+                match x.ci % 4 {
+                    0 => or(k.groove, k.second).map(|m| (m, false, false, false)),
+                    1 => {
+                        if home(0.6) {
+                            None
+                        } else if self.has(Move::Answer) {
+                            Some((Move::Answer, false, false, false))
+                        } else {
+                            or(k.second, k.groove).map(|m| (m, false, true, free))
+                        }
+                    }
+                    2 => or(k.groove, k.second).map(|m| (m, false, true, false)),
+                    _ => {
+                        if home(0.4) {
+                            None
+                        } else if self.has(Move::ColourSweep) && two_colours {
+                            Some((Move::ColourSweep, false, false, false))
+                        } else {
+                            or(k.second, k.groove).map(|m| (m, false, false, false))
+                        }
+                    }
+                }
+            }
+            VarKind::Develop => {
+                if self.has(Move::Roll) {
+                    Some((Move::Roll, false, false, false))
+                } else {
+                    or(k.groove, k.second).map(|m| (m, false, false, false))
+                }
+            }
+            VarKind::Statement => match x.ci % 4 {
+                0 => or(k.drop, k.groove).map(|m| (m, false, false, false)),
+                1 => or(k.drop, k.groove).map(|m| (m, false, true, false)),
+                2 => {
+                    if home(1.0) {
+                        None
+                    } else {
+                        or(k.second, k.drop).map(|m| (m, false, false, free))
+                    }
+                }
+                _ => or(k.second, k.drop).map(|m| (m, false, true, false)),
+            },
+            VarKind::Escalated => match x.ci % 4 {
+                0 => or(k.second, k.drop).map(|m| (m, true, false, false)),
+                1 => or(k.drop, k.second).map(|m| (m, true, false, false)),
+                2 => {
+                    if home(1.0) {
+                        None
+                    } else {
+                        or(k.second, k.drop).map(|m| (m, true, true, free))
+                    }
+                }
+                _ => or(k.drop, k.second).map(|m| (m, true, true, false)),
+            },
+        };
+        // Movement: fewer phrases move at low settings (a section's first phrase always states its move)
+        let (m, fast, rev, free) = pickd?;
+        let first = x.ci == 0 && matches!(v.kind, VarKind::Statement | VarKind::Escalated | VarKind::Develop);
+        if !first && h01(self.seed, 0x200 + key, x.ci as u64) > self.share {
+            return None;
+        }
+        Some((m, fast, rev, free))
+    }
+
+    /// The cues of a phrase (None = keep the motif's own look).
+    pub fn phrase(&self, x: &PhraseIn) -> Option<Phrase> {
+        let (mv, fast, rev, free) = self.choose(x)?;
+        if x.end - x.start < 4.0 {
+            return None;
+        }
+        let mut ph = self.build(mv, fast, rev, x);
+        ph.bars_free = free;
+        Some(ph)
+    }
+
+    fn build(&self, mv: Move, fast: bool, rev: bool, x: &PhraseIn) -> Phrase {
+        let v = x.var;
+        let n = x.n.max(1) as f32;
+        let lerp = |q: (f32, f32), f: f32| q.0 + (q.1 - q.0) * f.clamp(0.0, 1.0);
+        // a build is cut in two (on a bar line) so the roll steps twice per phrase
+        let parts: Vec<(f64, f64)> = if mv == Move::Roll && x.end - x.start >= 16.0 {
+            let h = x.start + ((x.end - x.start) / 8.0).round() * 4.0;
+            vec![(x.start, h), (h, x.end)]
+        } else {
+            vec![(x.start, x.end)]
+        };
+        let np = parts.len() as f32;
+        let mut wedges = vec![];
+        let mut bars = vec![];
+        let mut why = String::new();
+        for (k, &(a0, a1)) in parts.iter().enumerate() {
+            let f0 = (x.ci as f32 + k as f32 / np) / n;
+            let f1 = (x.ci as f32 + (k as f32 + 1.0) / np) / n;
+            let fm = 0.5 * (f0 + f1);
+            let (wfx, bfx, text) = self.realise(mv, x, fast, rev, a0, a1, f0, f1);
+            if k == 0 {
+                why = text;
+            }
+            let ramps = matches!(v.kind, VarKind::Develop | VarKind::Resolve);
+            let wl = lerp(v.intensity, if ramps { f0 } else { fm });
+            let mut w = Cue { start: a0, end: a1, color: x.pal[0], intensity: wl, effect: Some(Effect::Motion(wfx)), ..Default::default() };
+            // the bars are half of the picture: never left behind
+            let bl = v.bars.max(0.75 * wl);
+            let bc = bfx.colors.first().copied().unwrap_or(x.pal[0]);
+            let mut b = Cue { start: a0, end: a1, color: bc, intensity: bl, effect: Some(Effect::Motion(bfx)), ..Default::default() };
+            if ramps {
+                w.intensity_to = Some(lerp(v.intensity, f1));
+                b.intensity_to = Some(v.bars.max(0.75 * lerp(v.intensity, f1)));
+            }
+            if matches!(v.kind, VarKind::Afterimage | VarKind::Sparse) && x.ci == 0 && k == 0 {
+                w.fade_in = ((a1 - a0) / 4.0).min(8.0);
+                b.fade_in = w.fade_in;
+            }
+            wedges.push(w);
+            bars.push(b);
+        }
+        Phrase { mv, wedges, bars, why, bars_free: false }
+    }
+
+    /// (wedge view, bar view, why) of a move over [a0, a1), `f0..f1` = where that sits in its section.
+    #[allow(clippy::too_many_arguments)]
+    fn realise(&self, mv: Move, x: &PhraseIn, fast: bool, rev: bool, a0: f64, a1: f64, f0: f32, f1: f32) -> (MotionFx, MotionFx, String) {
+        use crate::motif::Shape as S;
+        let v = x.var;
+        let [main, k, acc] = x.pal;
+        let peak = matches!(v.kind, VarKind::Statement | VarKind::Escalated);
+        let calm = matches!(v.kind, VarKind::Sparse | VarKind::Afterimage | VarKind::Resolve) || (v.kind == VarKind::Groove && !x.has_kick && x.energy < 0.45);
+        let slow = matches!(v.kind, VarKind::Afterimage | VarKind::Resolve);
+        let centred = self.shape != S::Linear;
+        let inward = self.shape == S::EdgesIn;
+        let p0 = self.base * if fast { 0.5 } else { 1.0 };
+        let mut f;
+        let (mode, lagk): (BarMode, f32);
+        let text: String;
+        let beats = |p: f32| -> String {
+            if p >= 8.0 {
+                format!("{} bars", (p / 4.0).round())
+            } else if p >= 4.0 {
+                "a bar".into()
+            } else if p >= 2.0 {
+                "two beats".into()
+            } else if p >= 1.0 {
+                "a beat".into()
+            } else {
+                "half a beat".into()
+            }
+        };
+        // "every bar", "every two beats", "every 2 bars"
+        let every = |p: f32| -> String { format!("every {}", beats(p).trim_start_matches("a ")) };
+        match mv {
+            Move::PingPong | Move::Mirror => {
+                f = MotionFx::preset(Shape::PingPong);
+                f.period = self.quant(if calm { p0 * if slow { 4.0 } else { 2.0 } } else if peak { p0 / 2.0 } else { p0 }, 2.0);
+                f.mirror = mv == Move::Mirror;
+                f.reverse = rev ^ (mv == Move::Mirror && self.shape != S::CentreOut); // a mirror sweep starts at the edges (at the centre for a centre-out motif)
+                f.tail = (0.18 * f.period).clamp(0.3, 1.5);
+                f.width = if calm { 0.2 } else { 0.14 };
+                (mode, lagk) = (BarMode::Across, 0.125);
+                text = if mv == Move::Mirror {
+                    format!("pincer sweep: two lights between the edges and the centre, there and back in {}; the bars light as they pass, bottom to top", beats(f.period))
+                } else {
+                    format!("ping-pong sweep: a light across the wedges and back in {}, easing into the turns; each bar lights as it passes, bottom to top", beats(f.period))
+                };
+            }
+            Move::Comet => {
+                f = MotionFx::preset(Shape::Comet);
+                f.period = self.quant(if calm { p0 } else if peak { p0 / 4.0 } else { p0 / 2.0 }, 1.0);
+                f.reverse = rev;
+                f.tail = (0.5 * f.period).clamp(0.3, 1.5);
+                (mode, lagk) = (BarMode::Across, 0.125);
+                text = format!("comet: a light with a fading tail crosses {} {}, wedges and bars together", if rev { "right to left" } else { "left to right" }, every(f.period));
+            }
+            Move::CentreOut | Move::OutsideIn => {
+                // the other way round in an answering phrase
+                let out = (mv == Move::CentreOut) != rev;
+                f = MotionFx::preset(if out { Shape::CentreOut } else { Shape::OutsideIn });
+                f.period = self.quant(if calm { p0 * 2.0 } else if peak { p0 / 2.0 } else { p0 }, 1.0);
+                f.tail = (0.25 * f.period).clamp(0.25, 1.0);
+                if peak {
+                    f.duty = 0.75; // less dead time between the hits of a drop
+                }
+                (mode, lagk) = (BarMode::Along, 0.06);
+                text = if out {
+                    format!("centre out: two lights burst from the centre wedges to the edges {}; the bars open from their middle, the centre bar first", every(f.period))
+                } else {
+                    format!("outside in: two lights close from the outer wedges onto the centre {}; the bars close onto their middle", every(f.period))
+                };
+            }
+            Move::Bounce => {
+                f = MotionFx::preset(Shape::Bounce);
+                f.period = self.quant(if calm { p0 * 2.0 } else { p0 }, 2.0);
+                f.mirror = centred;
+                f.reverse = rev ^ inward;
+                f.tail = 0.25;
+                (mode, lagk) = (BarMode::Along, 0.0);
+                text = format!(
+                    "bounce: {} along the wedges, landing on the beat and rebounding lower ({} per round); the bars show the height",
+                    if centred { "two balls of light bounce away from the centre" } else { "a ball of light bounces" },
+                    beats(f.period)
+                );
+            }
+            Move::Wave => {
+                f = MotionFx::preset(Shape::Wave);
+                f.period = self.quant(if calm { p0 * 2.0 } else { p0 }, 2.0);
+                f.mirror = centred;
+                f.reverse = rev ^ inward;
+                (mode, lagk) = (BarMode::Graph, 0.0);
+                text = format!("wave: brightness rolls across the wedges, a crest {}; the bars draw it as rising and falling levels", every(f.period));
+            }
+            Move::Fill => {
+                f = MotionFx::preset(Shape::Fill);
+                f.period = self.quant(if calm { p0 * 4.0 } else { p0 * 2.0 }, 4.0);
+                f.mirror = centred;
+                f.reverse = rev ^ inward;
+                (mode, lagk) = (BarMode::Along, 0.0);
+                text = format!("fill & drain: the wedges fill {} and drain again over {}; the bars fill bottom to top with them", if centred { "from the centre" } else { "across the stage" }, beats(f.period));
+            }
+            Move::Answer => {
+                f = MotionFx::preset(if !centred { Shape::Comet } else if inward { Shape::OutsideIn } else { Shape::CentreOut });
+                f.period = self.quant(p0 / 2.0, 1.0);
+                f.duty = if centred { 0.7 } else { 1.0 };
+                f.tail = (0.4 * f.period).clamp(0.25, 1.0);
+                f.reverse = rev && !centred;
+                f.slot = Slot::First;
+                (mode, lagk) = if centred { (BarMode::Along, 0.06) } else { (BarMode::Across, 0.125) };
+                text = format!("call & response: the wedges sweep for {}, the bars answer for {}", beats(f.period), beats(f.period));
+            }
+            Move::Roll => {
+                f = MotionFx::preset(if !centred { Shape::Comet } else if inward { Shape::CentreOut } else { Shape::OutsideIn });
+                // 1 bar → ½ → ¼ → ⅛ across the build, each part stepping once more inside itself
+                let step = |q: f32| if q < 0.25 { 4.0 } else if q < 0.5 { 2.0 } else if q < 0.75 { 1.0 } else { 0.5 };
+                f.period = self.quant(step(f0) * self.base / 4.0, 0.5);
+                let next = self.quant(step(0.5 * (f0 + f1)) * self.base / 4.0, 0.5);
+                if next < f.period && a1 - a0 >= 8.0 {
+                    f.accel = 1;
+                    f.span_beats = (a1 - a0) as f32;
+                }
+                f.duty = if centred { 0.8 } else { 1.0 };
+                f.tail = (0.3 * f.period).clamp(0.15, 0.75);
+                (mode, lagk) = (BarMode::Across, 0.1);
+                text = format!("roll: sweeps {} faster and faster (a bar → ½ → ¼ → ⅛), the lit width opening, wedges and bars together", if !centred { "crossing" } else if inward { "bursting out" } else { "closing in" });
+            }
+            Move::ColourSweep => {
+                f = MotionFx::preset(Shape::ColourSweep);
+                f.period = self.quant(p0 * 2.0, 4.0);
+                f.duty = 0.5;
+                f.mirror = centred;
+                f.reverse = inward;
+                (mode, lagk) = (BarMode::Across, 0.25);
+                text = format!("colour sweep: the next colour wipes across the whole rig {}, the bars a moment behind", every(f.period));
+            }
+        }
+        f.origin = a0;
+        // width follows the variation (sparse statements stay near the centre, builds open up)
+        let lerp = |q: (f32, f32), t: f32| q.0 + (q.1 - q.0) * t.clamp(0.0, 1.0);
+        f.spread = match v.kind {
+            VarKind::Develop => lerp(v.width, f1).max(0.45),
+            VarKind::Resolve => lerp(v.width, f0).max(0.5),
+            _ => 1.0, // a move needs the whole stage: both outer bars are part of the picture
+        };
+        // colours: heads in the main colour (and the second one in escalations), over a low wash
+        // of the contrast colour where the scheme has one; bars in the contrast colour
+        let second = [acc, k].into_iter().find(|c| *c != Color::BLACK && *c != main);
+        let two = v.colour || (fast && second.is_some());
+        let mut wfx = f.clone();
+        let mut bfx = f;
+        if mv == Move::ColourSweep {
+            let other = second.unwrap_or(main);
+            wfx.colors = vec![main, other];
+            bfx.colors = vec![other, main];
+        } else {
+            wfx.colors = match (two, second) {
+                (true, Some(s)) => vec![main, s],
+                _ => vec![main],
+            };
+            let bar = if k != Color::BLACK { k } else { main };
+            bfx.colors = match (two, second) {
+                (true, Some(s)) if s != bar => vec![bar, s],
+                (true, _) if main != bar => vec![bar, main],
+                _ => vec![bar],
+            };
+            let floor = if matches!(mv, Move::Wave | Move::Fill) {
+                0.06
+            } else if peak {
+                0.16
+            } else if calm {
+                0.1
+            } else {
+                0.08
+            };
+            wfx.floor = floor;
+            if k != Color::BLACK && k != main {
+                wfx.colors.push(k);
+                wfx.wash = true;
+            }
+        }
+        bfx.bars = mode;
+        bfx.lag = lagk * bfx.period.min(8.0);
+        if mv == Move::Answer {
+            bfx.slot = Slot::Second;
+            if !centred {
+                bfx.reverse = !wfx.reverse;
+            }
+        }
+        (wfx, bfx, text)
+    }
+
+    /// The last bar of a phrase: quick passes in the accent colour, against the phrase's direction.
+    pub fn fill(&self, pal: [Color; 3], a0: f64) -> MotionFx {
+        use crate::motif::Shape as S;
+        let c = if pal[2] != Color::BLACK { pal[2] } else { pal[0] };
+        let mut f = MotionFx::preset(match self.shape {
+            S::Linear => Shape::Comet,
+            S::CentreOut => Shape::OutsideIn,
+            S::EdgesIn => Shape::CentreOut,
+        });
+        f.period = self.quant(1.0, 0.5);
+        f.duty = 1.0;
+        f.tail = 0.3;
+        f.reverse = self.shape == S::Linear;
+        f.origin = a0;
+        f.colors = vec![c];
+        f
+    }
+}
+
+/// After every pass:
+/// - `pending` (the bar views of phrases whose bars were offered to the pixel patterns) go onto
+///   the bars where no pixel pattern took the phrase and the motif's own bar cue is still there;
+/// - lanes whose motion cues were replaced since (a block, an idea) are trimmed to where the
+///   wedges still move; the kit goes in the notes.
+pub fn finish(p: &GenParams, show: &mut crate::show::Show, d: Option<&Director>, pending: Vec<Cue>) {
+    let Some(d) = d else { return };
+    let bar_tracks: Vec<usize> = (0..show.tracks.len()).filter(|&i| show.tracks[i].group == p.secondary_group).collect();
+    if let Some(&base) = bar_tracks.first() {
+        for c in pending {
+            let (a, b) = (c.start, c.end);
+            let pixel: f64 = bar_tracks
+                .iter()
+                .flat_map(|&i| &show.tracks[i].cues)
+                .filter(|x| matches!(x.effect, Some(Effect::Pixel(_))) && x.start < b && a < x.end)
+                .map(|x| x.end.min(b) - x.start.max(a))
+                .sum();
+            let own = show.tracks[base].cues.iter().filter(|x| x.start < b - 1e-6 && a < x.end - 1e-6).all(|x| matches!(x.effect, Some(Effect::Motif(_))) || x.intensity <= 0.0);
+            if pixel > 0.25 * (b - a) || !own {
+                continue;
+            }
+            let tr = &mut show.tracks[base];
+            let mut out = Vec::with_capacity(tr.cues.len() + 1);
+            for x in &tr.cues {
+                if x.end <= a + 1e-6 || x.start >= b - 1e-6 {
+                    out.push(x.clone());
+                    continue;
+                }
+                // the phrase-end fill's black bar cue stays (the bars sit the fill out)
+                if x.intensity <= 0.0 {
+                    out.push(x.clone());
+                    continue;
+                }
+                if let Some(l) = crate::edit::slice_cue(x, f64::NEG_INFINITY, a) {
+                    out.push(l);
+                }
+                if let Some(r) = crate::edit::slice_cue(x, b, f64::INFINITY) {
+                    out.push(r);
+                }
+            }
+            out.push(c);
+            out.sort_by(|x, y| x.start.total_cmp(&y.start));
+            tr.cues = out;
+        }
+    }
+    let moving: Vec<(f64, f64)> = show
+        .tracks
+        .iter()
+        .filter(|t| t.group == p.primary_group)
+        .flat_map(|t| &t.cues)
+        .filter(|c| matches!(c.effect, Some(Effect::Motion(_))) && c.intensity.max(c.intensity_to.unwrap_or(0.0)) > 0.0)
+        .map(|c| (c.start, c.end))
+        .collect();
+    let mut kept = vec![];
+    for b in std::mem::take(&mut show.blocks) {
+        if !b.block.starts_with("motion_") {
+            kept.push(b);
+            continue;
+        }
+        // the stretch of the lane the wedges still move in
+        let (mut s, mut e) = (f64::MAX, f64::MIN);
+        for &(a0, a1) in &moving {
+            if a0 < b.end - 1e-6 && b.start < a1 - 1e-6 {
+                s = s.min(a0.max(b.start));
+                e = e.max(a1.min(b.end));
+            }
+        }
+        if e - s >= 4.0 {
+            kept.push(crate::blocks::BlockSpan { start: s, end: e, ..b });
+        }
+    }
+    show.blocks = kept;
+    if show.blocks.iter().any(|b| b.block.starts_with("motion_")) {
+        show.meta.notes.push(d.why.clone());
+    }
+}

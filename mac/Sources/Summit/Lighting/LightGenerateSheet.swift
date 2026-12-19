@@ -40,6 +40,7 @@ struct LightGenerateSheet: View {
                    L("light.sheet.strobe.h", en: "0 = never · ½ = drop hits and build ends · 1 = every impact", ja: "0＝なし・½＝ドロップとビルド終わり・1＝すべてのヒット"))
             slider(L("light.sheet.movement", en: "Movement", ja: "動き"), $p.movement, 0...1,
                    L("light.sheet.movement.h", en: "0 = calm washes · 1 = busy chases, runs and sparkle", ja: "0＝落ち着いたウォッシュ・1＝にぎやかなチェイス"))
+            LMotionRow(p: $p)   // [motion] moves across the rig: auto / off + one chip per move (LightMotion.swift)
             LSpatialPixelRow(p: $p)   // [spatial] Pixel effects: auto / on / off (LightSpatial.swift)
             // [ideas] everything per block (and the finer knobs) behind one disclosure, collapsed by default
             Button { advanced.toggle() } label: {

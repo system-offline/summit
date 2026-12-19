@@ -364,7 +364,7 @@ fn colours_in(show: &Show, ti: Option<usize>, a: f64, b: f64) -> Vec<Color> {
         if let Some(t) = c.color_to {
             push(t);
         }
-        if let Some(Effect::Chase { colors, .. }) | Some(Effect::Alternate { colors, .. }) | Some(Effect::Motif(crate::motif::MotifFx { colors, .. })) = &c.effect {
+        if let Some(Effect::Chase { colors, .. }) | Some(Effect::Alternate { colors, .. }) | Some(Effect::Motif(crate::motif::MotifFx { colors, .. })) | Some(Effect::Motion(crate::motion::MotionFx { colors, .. })) = &c.effect {
             for &x in colors {
                 push(x);
             }
@@ -379,7 +379,7 @@ fn map_cue_colours(c: &mut Cue, f: &dyn Fn(Color) -> Color) {
     if let Some(t) = c.color_to {
         c.color_to = Some(f(t));
     }
-    if let Some(Effect::Chase { colors, .. }) | Some(Effect::Alternate { colors, .. }) | Some(Effect::Motif(crate::motif::MotifFx { colors, .. })) = &mut c.effect {
+    if let Some(Effect::Chase { colors, .. }) | Some(Effect::Alternate { colors, .. }) | Some(Effect::Motif(crate::motif::MotifFx { colors, .. })) | Some(Effect::Motion(crate::motion::MotionFx { colors, .. })) = &mut c.effect {
         for x in colors.iter_mut() {
             *x = f(*x);
         }

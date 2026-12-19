@@ -509,6 +509,11 @@ pub(crate) fn raw<R>(f: impl FnOnce() -> R) -> R {
     out
 }
 
+/// Inside [`raw`]: effects the pixel pass draws itself give their base look.
+pub(crate) fn is_raw() -> bool {
+    RAW.with(|r| r.get())
+}
+
 /// A pixel cue at fixture level (`eval_cue`; scenes, thumbnails, `sample_rig`): the mean of the
 /// fixture's column of the pattern, fixture `idx` of `n` spread evenly across the canvas.
 pub fn fallback(fx: &PixelFx, b: f32, len: f32, beat: f64, idx: usize, n: usize, base: Look) -> Look {

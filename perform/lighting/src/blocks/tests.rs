@@ -98,7 +98,8 @@ fn parity_old_shows_render_identically() {
     let rig: Vec<Vec<usize>> = vec![(0..10).collect(), (10..15).collect(), (0..15).collect()];
     for style in ["club", "chill", "party", "big_room"] {
         let s = generate(&an, style);
-        assert!(s.blocks.is_empty() && !GenParams::preset(style).blocks.any(), "{style}: no blocks in the classic styles");
+        // [motion] the moves' lanes (`motion_*`) are not building blocks
+        assert!(s.blocks.iter().all(|b| b.block.starts_with("motion_")) && !GenParams::preset(style).blocks.any(), "{style}: no blocks in the classic styles");
         assert!(!s.tracks.iter().flat_map(|t| &t.cues).any(|c| c.layer.is_some() || matches!(c.effect, Some(Effect::Wave(_) | Effect::Reveal(_) | Effect::Aperture(_) | Effect::Hits(_) | Effect::Notes(_) | Effect::Freeze(_) | Effect::Whites(_)))));
         let groups: Vec<Vec<usize>> = s.tracks.iter().map(|t| match t.group.as_str() { "wedges" => rig[0].clone(), "bars" => rig[1].clone(), _ => rig[2].clone() }).collect();
         assert_parity(s, &groups, 15, style);
@@ -368,7 +369,7 @@ fn zoetrope_freeze_and_note_lights_on_the_events_track() {
     assert!((fz.start - (a.beat_at(g.start) - a.downbeat_phase as f64)).abs() < 0.01);
     // the classic styles don't use any of it
     let club = generate(&a, "club");
-    assert!(club.blocks.is_empty());
+    assert!(club.blocks.iter().all(|b| b.block.starts_with("motion_"))); // [motion] lanes of moves aside
     // note lights fire when there's a notes section the analysis sees as kick-free
     if used.contains(&"note_lights") {
         let nl = s.tracks.iter().flat_map(|t| &t.cues).find_map(|c| if let Some(Effect::Notes(n)) = &c.effect { Some(n) } else { None }).unwrap();

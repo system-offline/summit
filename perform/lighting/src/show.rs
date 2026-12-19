@@ -372,6 +372,8 @@ pub enum Effect {
     Motif(crate::motif::MotifFx),
     // [accents] a short overlay on an accent marker, mixed into the look underneath (`accents/`)
     Accent(crate::accents::AccentFx),
+    // [motion] one view of a motion on the rig's canvas (`motion/`): `{"type":"motion","shape":"ping_pong",…}`
+    Motion(crate::motion::MotionFx),
 }
 
 impl Effect {
@@ -821,6 +823,15 @@ pub(crate) fn eval_cue_masked(c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usi
             Effect::Envelope(_) => {}
             // [accents] evaluated per track in `blocks::eval` (it mixes into the look underneath)
             Effect::Accent(_) => {}
+            // [motion] by the fixture's place in its group (the renderer's pixel pass draws the cells
+            // of pixel bars, and uses the venue's plan positions: `pixels::RenderPx`)
+            Effect::Motion(m) => {
+                if !crate::pixels::is_raw() {
+                    let (col, l) = crate::motion::look(m, mv_beat, crate::motion::index_x(idx, n), None, color);
+                    color = col;
+                    intensity *= l;
+                }
+            }
             Effect::Motif(fx) => {
                 let (col, l) = if gated && !mask.allows(crate::blocks::Layer::Pulse) && fx.family == crate::motif::Family::Pulse {
                     let (c0, _) = crate::motif::motif_look(fx, mv_beat, idx, n, color);

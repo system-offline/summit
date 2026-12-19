@@ -778,6 +778,11 @@ fn var(kind: VarKind) -> Variation {
     v
 }
 
+/// [motion] The plain variation of a kind (close-ups of a move outside a track).
+pub fn demo_variation(kind: VarKind) -> Variation {
+    var(kind)
+}
+
 fn label(v: &mut Variation) {
     let (en, ja): (String, String) = match v.kind {
         VarKind::Dark => ("dark: the motif waits".into(), "暗転：モチーフは待機".into()),
