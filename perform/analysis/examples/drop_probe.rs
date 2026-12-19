@@ -1,15 +1,22 @@
-//! Debug: per-bar novelty / loudness / bass around the section boundaries of one file.
-//! cargo run --release -p summit_analysis --example drop_probe -- FILE BPM OFFSET_MS [bar0 bar1]
+//! One file's sections, boundaries (confidence, why) and Drop 1, and per-bar novelty / loudness /
+//! bass for a range of bars: to see why a section starts where it does. The file is only decoded.
+//! cargo run --release -p summit_analysis --example drop_probe -- FILE BPM FIRST_DOWNBEAT_MS [bar0 bar1]
 use std::path::Path;
 use summit_analysis::decode::decode_file;
-use summit_analysis::sections::analyse_channels;
+use summit_analysis::sections::{analyse_channels, analyse_on_grid};
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let pcm = decode_file(Path::new(&a[1]), None).expect("decode");
     let bpm: f64 = a[2].parse().unwrap();
     let off: f64 = a[3].parse::<f64>().unwrap() / 1000.0;
-    let an = analyse_channels(&pcm.samples, pcm.channels as usize, pcm.sample_rate, bpm, off);
+    // PROBE_FREE=1: OFFSET_MS is any beat and the analysis refines the grid and finds the bar line
+    // itself (what a caller without a grid gets); default: OFFSET_MS is the grid's first downbeat
+    let an = if std::env::var("PROBE_FREE").is_ok() {
+        analyse_channels(&pcm.samples, pcm.channels as usize, pcm.sample_rate, bpm, off)
+    } else {
+        analyse_on_grid(&pcm.samples, pcm.channels as usize, pcm.sample_rate, bpm, off)
+    };
     println!("bpm {:.3} offset {:.4} downbeat_phase {} phrase_phase {} bars {}", an.bpm, an.beat_offset, an.downbeat_phase, an.phrase_phase, an.bars.len());
     for s in &an.sections {
         println!("  {:>7.3}-{:>7.3}s bar {:>3} {:<6} {:>3} bars  {}", s.start, s.end, (s.start_beat.saturating_sub(an.downbeat_phase)) / 4, s.kind.as_str(), s.bars, s.reason);

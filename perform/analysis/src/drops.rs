@@ -134,7 +134,16 @@ pub fn candidates_from(beats: &[f64], low: &[f32], loud: &[f32], sections: &[Seg
 
 /// The "why" line for a picked drop: its strongest reasons and the runner-up.
 pub fn why(best: &DropCandidate, runner_up: Option<&DropCandidate>, origin: usize) -> String {
-    let pro: Vec<&str> = best.parts.iter().filter(|p| p.1 > 0.15).take(3).map(|p| p.0).collect();
+    // a reason for the bar: a positive feature that is present, or "early" (the absence of the other
+    // negative features is not a reason anyone would give)
+    let positive = |name: &str| MODEL.iter().any(|m| m.0 == name && m.1 > 0.0);
+    let pro: Vec<&str> = best
+        .parts
+        .iter()
+        .filter(|p| p.1 > 0.15)
+        .filter_map(|p| if positive(p.0) { Some(p.0) } else if p.0 == "late in the track" { Some("early in the track") } else { None })
+        .take(3)
+        .collect();
     let con: Vec<&str> = best.parts.iter().filter(|p| p.1 < -0.15).take(1).map(|p| p.0).collect();
     let mut s = format!("Drop 1 at bar {}: {}", best.bar.saturating_sub(origin) + 1, if pro.is_empty() { "best overall".into() } else { pro.join(", ") });
     if !con.is_empty() {
