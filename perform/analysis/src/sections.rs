@@ -502,7 +502,7 @@ fn analyse_impl(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_o
     // [fuse] "auto": v3 and dsp4 (and the structure model's frames when the caller has them), fused
     let mut fused: Option<fuse::Report> = None;
     let cand = match (seg_algo, &seg_engine) {
-        (segment::Algo::Auto, Some(eng)) => {
+        (algo, Some(eng)) if algo.fused() => {
             let (v3, dsp4) = (run_segmenter(None), run_segmenter(Some(eng)));
             let (c, rep) = fuse::fuse(&fuse::Input {
                 beats: &beats,
@@ -512,6 +512,8 @@ fn analyse_impl(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_o
                 low: &low_n,
                 high: &high_n,
                 loud: &loud_n,
+                loud_db: &curves_raw.loud_db,
+                low_db: &curves_raw.low_db,
                 v3: &v3,
                 dsp4: &dsp4,
                 model: seg_opts.model.filter(|_| seg_algo.wants_model()),

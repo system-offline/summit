@@ -101,7 +101,15 @@ fn run_algo(name: &str, x: &AlgoInput) -> Result<Vec<PredSection>, String> {
             let o = sections::segment::Options { algo: Some(algo), model: m.as_ref(), bars: Some(&bars), ..Default::default() };
             let a = sections::analyse_for_grid_with(x.samples, x.channels, x.sample_rate, x.grid, &o);
             if let Some(d) = DUMP.get() {
-                let _ = std::fs::write(d.join(format!("{}.json", x.truth.id)), serde_json::to_string_pretty(&json!({"id": x.truth.id, "title": x.truth.title, "group": x.truth.group, "fused": a.fused, "sections": a.sections.iter().map(|s| json!({"start": s.start, "kind": s.kind.as_str(), "bars": s.bars, "why": s.reason})).collect::<Vec<_>>()})).unwrap());
+                // per bar, one digit per stem: 9 = at its usual level, one step per 3 dB under it
+                let lanes = m.as_ref().map(|m| {
+                    let st = summit_analysis::sections_ml::stem_bars(m, &bars, &Default::default());
+                    let lane = |k: usize| st.levels.iter().map(|l| char::from(b'0' + (((l[k] - st.reference[k]) / 3.0 + 9.0).round().clamp(0.0, 9.0) as u8))).collect::<String>();
+                    let top = (0..st.levels.len()).map(|b| st.level(b, b + 1)).fold(f32::MIN, f32::max);
+                    let all: String = (0..st.levels.len()).map(|b| char::from(b'0' + (((st.level(b, b + 1) - top) / 2.0 + 9.0).round().clamp(0.0, 9.0) as u8))).collect();
+                    json!({"bass": lane(0), "drums": lane(1), "other": lane(2), "vocals": lane(3), "level": all})
+                });
+                let _ = std::fs::write(d.join(format!("{}.json", x.truth.id)), serde_json::to_string_pretty(&json!({"id": x.truth.id, "title": x.truth.title, "group": x.truth.group, "fused": a.fused, "lanes": lanes, "sections": a.sections.iter().map(|s| json!({"start": s.start, "kind": s.kind.as_str(), "bars": s.bars, "why": s.reason})).collect::<Vec<_>>()})).unwrap());
             }
             Ok(from_analysis(&a))
         }
@@ -266,6 +274,14 @@ fn main() {
                 "dsp" => p.dsp = [f[0], f[1]],
                 "join" => p.join_bars = f[0] as usize,
                 "nodrums" => p.no_drums = f[0],
+                "conf" => p.conf = f[0],
+                "quiet" => (p.quiet_db, p.quiet_span, p.quiet_min) = (f[0], f[1], f[2]),
+                "lead" => p.lead_db = f[0],
+                "strip" => (p.strip_db, p.strip_keep) = (f[0], f[1]),
+                "leadbass" => p.lead_bass_db = f[0],
+                "step" => p.step = f[0],
+                "stepclub" => p.step_club = f[0],
+                "mixstep" => p.mix_step_db = f[0],
                 _ => panic!("unknown parameter {k}"),
             }
         }

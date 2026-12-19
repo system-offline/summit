@@ -27,6 +27,9 @@ pub(super) struct Input<'a> {
     pub low: &'a [f32],
     pub high: &'a [f32],
     pub loud: &'a [f32],
+    /// Per beat, dB.
+    pub loud_db: &'a [f32],
+    pub low_db: &'a [f32],
     pub v3: &'a Candidate,
     pub dsp4: &'a Candidate,
     pub model: Option<&'a ModelFrames>,
@@ -165,12 +168,14 @@ fn on_bars(c: &Candidate, fb: &[f64], method: Method) -> Vec<Sec> {
             continue;
         }
         let bd = c.boundaries.iter().find(|x| x.beat == s.start_beat);
+        // dsp4: the section's self-check; v3: how clear its boundary is
+        let own = c.segmenter.as_ref().and_then(|r| r.sections.get(i)).map(|x| x.confidence);
         out.push(Sec {
             a,
             b,
             kind: s.kind,
             method,
-            confidence: bd.map_or(0.5, |x| x.confidence),
+            confidence: own.unwrap_or_else(|| bd.map_or(0.5, |x| x.confidence)),
             why: s.reason.clone(),
             bwhy: bd.map_or(String::new(), |x| x.why.clone()),
             bconf: bd.map_or(if i == 0 { 1.0 } else { 0.5 }, |x| x.confidence),
@@ -181,6 +186,15 @@ fn on_bars(c: &Candidate, fb: &[f64], method: Method) -> Vec<Sec> {
         f.a = 0;
     }
     out
+}
+
+fn beat_at(beats: &[f64], t: f64) -> usize {
+    let i = beats.partition_point(|&x| x < t);
+    if i > 0 && (i >= beats.len() || t - beats[i - 1] <= beats[i] - t) {
+        i - 1
+    } else {
+        i.min(beats.len())
+    }
 }
 
 fn kinds_per_bar(secs: &[Sec], n: usize) -> Vec<SectionKind> {
@@ -206,11 +220,31 @@ pub struct Params {
     pub join_bars: usize,
     /// A peak without drums (stems) keeps this share of its votes.
     pub no_drums: f32,
+    /// How much a method's own confidence in a section scales its vote (0 = not at all).
+    pub conf: f32,
+    /// Club form: a peak this many dB under the track's loud bars starts losing votes (0 = off), down to
+    /// `quiet_min` over the next `quiet_span` dB.
+    pub quiet_db: f32,
+    pub quiet_span: f32,
+    pub quiet_min: f32,
+    /// The bars at the start of a peak that are this many dB under the rest of it are its build (0 = off).
+    pub lead_db: f32,
+    /// (stems) … or still this many dB under the peak's bass (0 = off).
+    pub lead_bass_db: f32,
+    /// (club form, stems) a peak whose lead + vocals are this many dB under the track's fullest peak keeps
+    /// `strip_keep` of its votes (0 = off).
+    pub strip_db: f32,
+    pub strip_keep: f32,
+    /// What a stem (or bass-band) step on a bar line adds to that bar when methods' boundaries are joined.
+    pub step: f32,
+    pub step_club: f32,
+    /// Without stems: the bass band's step, dB, held two bars each side.
+    pub mix_step_db: f32,
 }
 
 impl Default for Params {
     fn default() -> Self {
-        Params { song: [2.5, 1.0, 0.6], club: [1.0, 1.0, 1.0], dsp: [1.0, 0.6], join_bars: 2, no_drums: 0.2 }
+        Params { song: [2.5, 1.0, 0.6], club: [1.0, 1.05, 0.95], dsp: [1.0, 0.6], join_bars: 2, no_drums: 0.2, conf: 0.0, quiet_db: 1.5, quiet_span: 4.0, quiet_min: 0.3, lead_db: 3.0, lead_bass_db: 10.0, strip_db: 6.0, strip_keep: 0.4, step: 0.5, step_club: 3.0, mix_step_db: 8.0 }
     }
 }
 
@@ -315,17 +349,42 @@ pub(super) fn fuse(inp: &Input<'_>) -> (Candidate, Report) {
             strength[s.a] += v.w * (0.5 + 0.5 * s.bconf);
         }
     }
-    if let Some(st) = &stems {
-        for (b, x) in st.steps.iter().enumerate() {
-            if x.is_some() && b > 0 && b < n {
-                strength[b] += 0.5;
+    // the bass or the drums coming in or going out on a bar line: from the stems, else the mix's bass band
+    let steps: Vec<Option<&'static str>> = match &stems {
+        Some(st) => st.steps.clone(),
+        None => {
+            let low: Vec<f32> = (0..n)
+                .map(|b| {
+                    let (x, y) = (beat_at(inp.beats, fb[b]).min(inp.low_db.len()), if b + 1 < n { beat_at(inp.beats, fb[b + 1]) } else { inp.beats.len() }.min(inp.low_db.len()));
+                    if y > x {
+                        10.0 * (inp.low_db[x..y].iter().map(|d| 10f32.powf(d / 10.0)).sum::<f32>() / (y - x) as f32).max(1e-9).log10()
+                    } else {
+                        -90.0
+                    }
+                })
+                .collect();
+            let usual = super::percentile(&low, 0.9);
+            let mut out = vec![None; n];
+            for b in 2..n.saturating_sub(1) {
+                let (p0, p1, n0, n1) = (low[b - 2], low[b - 1], low[b], low[b + 1]);
+                if n0.min(n1) - p0.max(p1) >= p.mix_step_db && n0.min(n1) > usual - 6.0 {
+                    out[b] = Some("bass in");
+                } else if p0.min(p1) - n0.max(n1) >= p.mix_step_db && p0.min(p1) > usual - 6.0 {
+                    out[b] = Some("bass out");
+                }
             }
+            out
+        }
+    };
+    for (b, x) in steps.iter().enumerate() {
+        if x.is_some() && b > 0 && b < n {
+            strength[b] += if song { p.step } else { p.step_club };
         }
     }
     let mut cuts: Vec<usize> = vec![0];
     let mut b = 1;
     while b < n {
-        if strength[b] <= 0.0 || (stems.as_ref().is_some_and(|st| st.steps[b].is_some()) && voters.iter().all(|v| v.secs.iter().all(|s| s.a.abs_diff(b) > p.join_bars))) {
+        if strength[b] <= 0.0 || (steps[b].is_some() && voters.iter().all(|v| v.secs.iter().all(|s| s.a.abs_diff(b) > p.join_bars))) {
             // (a stem step alone, with no method's boundary near it, is not a section start)
             b += 1;
             continue;
@@ -356,13 +415,44 @@ pub(super) fn fuse(inp: &Input<'_>) -> (Candidate, Report) {
         votes: [f32; 5],
     }
     let ci = |c: Class| CLASSES.iter().position(|x| *x == c).unwrap();
+    // level per bar, dB: the stems together when there are stems, else the mix
+    let bar_db: Vec<f32> = match &stems {
+        Some(st) => (0..n).map(|b| st.level(b, b + 1)).collect(),
+        None => (0..n)
+            .map(|b| {
+                let (x, y) = (beat_at(inp.beats, fb[b]), if b + 1 < n { beat_at(inp.beats, fb[b + 1]) } else { inp.beats.len() });
+                let v = &inp.loud_db[x.min(inp.loud_db.len())..y.min(inp.loud_db.len()).max(x.min(inp.loud_db.len()))];
+                if v.is_empty() {
+                    -90.0
+                } else {
+                    10.0 * (v.iter().map(|d| 10f32.powf(d / 10.0)).sum::<f32>() / v.len() as f32).max(1e-9).log10()
+                }
+            })
+            .collect(),
+    };
+    let level = |a: usize, b: usize| -> f32 {
+        let (a, b) = (a.min(n), b.min(n));
+        if b <= a {
+            return -90.0;
+        }
+        10.0 * (bar_db[a..b].iter().map(|d| 10f32.powf(d / 10.0)).sum::<f32>() / (b - a) as f32).max(1e-9).log10()
+    };
+    let top = super::percentile(&bar_db, 0.9);
     let mut pieces: Vec<Piece> = vec![];
     for w in cuts.windows(2) {
         let (a, b) = (w[0], w[1]);
         let mut votes = [0f32; 5];
         for v in &voters {
             for bar in a..b {
-                votes[ci(class_of(v.sec(bar).kind))] += v.w / (b - a) as f32;
+                let sc = v.sec(bar);
+                votes[ci(class_of(sc.kind))] += v.w * (1.0 + p.conf * (sc.confidence - 0.5)) / (b - a) as f32;
+            }
+        }
+        // club form: a drop is among the loudest bars of the track
+        if !song && p.quiet_db > 0.0 {
+            let under = top - level(a, b);
+            if under > p.quiet_db {
+                votes[ci(Class::Peak)] *= (1.0 - (under - p.quiet_db) / p.quiet_span * (1.0 - p.quiet_min)).clamp(p.quiet_min, 1.0);
             }
         }
         // a peak needs the drums (stems)
@@ -382,6 +472,28 @@ pub(super) fn fuse(inp: &Input<'_>) -> (Candidate, Report) {
         let class = CLASSES[best];
         let winners: Vec<usize> = (0..voters.len()).filter(|&i| (a..b).filter(|&bar| class_of(voters[i].sec(bar).kind) == class).count() * 2 > (b - a)).collect();
         pieces.push(Piece { a, b, class, share: votes[best] / total.max(1e-6), winners, votes });
+    }
+    // club form, stems: a peak with its lead and vocals stripped out (against the track's other peaks) and not
+    // at the top level is the groove under the drop: a DJ outro, a drums-and-bass passage
+    if let (false, Some(st), true) = (song, &stems, p.strip_db > 0.0) {
+        let melodic = |a: usize, b: usize| -> f32 {
+            let mut v: Vec<f32> = (a..b.min(st.levels.len())).map(|i| 10.0 * (10f32.powf(st.levels[i][sections_ml::OTHER] / 10.0) + 10f32.powf(st.levels[i][sections_ml::VOCALS] / 10.0)).max(1e-9).log10()).collect();
+            v.sort_by(|x, y| x.total_cmp(y));
+            v.get(v.len() / 2).copied().unwrap_or(-90.0)
+        };
+        let full = pieces.iter().filter(|x| x.class == Class::Peak && x.b - x.a >= 4).map(|x| melodic(x.a, x.b)).fold(f32::MIN, f32::max);
+        for pc in pieces.iter_mut() {
+            if pc.class == Class::Peak && melodic(pc.a, pc.b) < full - p.strip_db && level(pc.a, pc.b) < top - 1.0 {
+                pc.votes[ci(Class::Peak)] *= p.strip_keep;
+                let k = (0..5).max_by(|&x, &y| pc.votes[x].total_cmp(&pc.votes[y])).unwrap();
+                if CLASSES[k] != Class::Peak {
+                    pc.class = CLASSES[k];
+                    let (a, b, c) = (pc.a, pc.b, pc.class);
+                    pc.winners = (0..voters.len()).filter(|&j| (a..b).filter(|&bar| class_of(voters[j].sec(bar).kind) == c).count() * 2 > (b - a)).collect();
+                    pc.share = pc.votes[k] / pc.votes.iter().sum::<f32>().max(1e-6);
+                }
+            }
+        }
     }
     // an intro / outro only at the ends
     let np = pieces.len();
@@ -413,6 +525,17 @@ pub(super) fn fuse(inp: &Input<'_>) -> (Candidate, Report) {
             let c = pieces[i].class;
             let (a, b) = (pieces[i].a, pieces[i].b);
             pieces[i].winners = (0..voters.len()).filter(|&j| (a..b).filter(|&bar| class_of(voters[j].sec(bar).kind) == c).count() * 2 > (b - a)).collect();
+        }
+    }
+
+    // a short build between two peaks that is as loud as they are is part of the peak (a bass drop-out in a chorus)
+    for i in 1..np.saturating_sub(1) {
+        if pieces[i].class == Class::Build && pieces[i - 1].class == Class::Peak && pieces[i + 1].class == Class::Peak && pieces[i].b - pieces[i].a <= 4 {
+            let around = level(pieces[i - 1].a, pieces[i - 1].b).min(level(pieces[i + 1].a, pieces[i + 1].b));
+            if level(pieces[i].a, pieces[i].b) > around - p.lead_db {
+                pieces[i].class = Class::Peak;
+                pieces[i].winners.clear();
+            }
         }
     }
 
@@ -461,6 +584,10 @@ pub(super) fn fuse(inp: &Input<'_>) -> (Candidate, Report) {
             Some((j, s)) => format!("{}: {}{}", voters[*j].name, s.bwhy, if near.len() > 1 { format!(" ({} of {} methods on this bar, {} within {} bars)", exact, voters.len(), near.len(), p.join_bars) } else { String::new() }),
             None => String::new(),
         };
+        let bwhy = match steps.get(pc.a).copied().flatten() {
+            Some(x) if pc.a > 0 => format!("{bwhy}; {x} on this bar ({})", if stems.is_some() { "stems" } else { "bass band" }),
+            _ => bwhy,
+        };
         let bconf = if pc.a == 0 { 1.0 } else { (near.len() as f32 / voters.len() as f32) * 0.6 + 0.4 * near.iter().map(|(_, s)| s.bconf).fold(0.0, f32::max) };
         chosen.push(Sec { a: pc.a, b: pc.b, kind, method, confidence: (0.6 * pc.share + 0.4 * bconf).clamp(0.0, 1.0), why, bwhy, bconf, cuts: vec![] });
     }
@@ -482,6 +609,46 @@ pub(super) fn fuse(inp: &Input<'_>) -> (Candidate, Report) {
                 l.b = s.b;
             }
             _ => merged.push(s),
+        }
+    }
+    // the start of a peak is where the level steps up: bars before that are its build
+    if p.lead_db > 0.0 {
+        let mut k = 0;
+        while k < merged.len() {
+            let (a, b) = (merged[k].a, merged[k].b);
+            if class_of(merged[k].kind) == Class::Peak && b - a >= 6 && k > 0 {
+                let body = level(a + (b - a) / 2, b).max(level(a, b));
+                // (stems) the bass the peak has, and bars at its start still without it
+                let bass = stems.as_ref().map(|st| {
+                    let mut v: Vec<f32> = st.levels[a + (b - a) / 2..b.min(st.levels.len())].iter().map(|l| l[sections_ml::BASS]).collect();
+                    v.sort_by(|x, y| x.total_cmp(y));
+                    (st, v.get(v.len() / 2).copied().unwrap_or(-90.0))
+                });
+                let no_bass = |r: usize| bass.as_ref().is_some_and(|(st, body_bass)| p.lead_bass_db > 0.0 && *body_bass > st.reference[sections_ml::BASS] - 12.0 && st.levels[r][sections_ml::BASS] < body_bass - p.lead_bass_db);
+                let mut r = a;
+                while r < (a + (b - a) / 2).min(a + 8) && (bar_db[r] < body - p.lead_db || no_bass(r)) {
+                    r += 1;
+                }
+                // (held: the bar after is up, and where it was the bass that was missing, the bass then stays)
+                let by_bass = r > a && (a..r).any(|x| bar_db[x] >= body - p.lead_db);
+                let stays = !by_bass || (r..(r + 4).min(b)).all(|x| !no_bass(x));
+                if r > a && r < b && bar_db[r] >= body - p.lead_db / 2.0 && stays {
+                    let prev_build = class_of(merged[k - 1].kind) == Class::Build;
+                    if prev_build {
+                        merged[k - 1].b = r;
+                        merged[k].a = r;
+                    } else {
+                        let lead = Sec { a, b: r, kind: SectionKind::Build, method: if stems.is_some() { Method::Stems } else { Method::Analysis }, confidence: 0.5, why: format!("the level steps up {:.0} dB after these {} bars{}: the peak starts there", body - level(a, r), r - a, if (a..r).all(&no_bass) { ", and the bass comes in" } else { "" }), bwhy: merged[k].bwhy.clone(), bconf: merged[k].bconf, cuts: vec![] };
+                        merged[k].a = r;
+                        merged[k].bwhy = "the bar the level steps up".into();
+                        merged.insert(k, lead);
+                        k += 1;
+                    }
+                    let m = &mut merged[k];
+                    m.cuts.retain(|&c| c > r);
+                }
+            }
+            k += 1;
         }
     }
     // pull-backs: a method's 1–2 bar build that ends on a fused peak start
