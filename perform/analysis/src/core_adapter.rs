@@ -448,8 +448,13 @@ pub struct StructureAnalyzer {
 
 /// The `segments` rows and the auto cues for a track, from its decoded audio and grid.
 pub fn structure_outputs(p: PcmView<'_>, grid: &BeatGrid, existing: &[ExistingCue], opts: &CueOptions) -> (Vec<SegmentOut>, Vec<AutoCue>) {
+    structure_outputs_with(p, grid, existing, opts, &sections::segment::Options::default())
+}
+
+/// [segment] [`structure_outputs`] with an explicit section segmenter (`sections_algo`) and vocal spans.
+pub fn structure_outputs_with(p: PcmView<'_>, grid: &BeatGrid, existing: &[ExistingCue], opts: &CueOptions, seg: &sections::segment::Options<'_>) -> (Vec<SegmentOut>, Vec<AutoCue>) {
     let dur = p.duration();
-    let a = sections::analyse_for_grid(p.samples, p.channels.max(1) as usize, p.sample_rate, grid);
+    let a = sections::analyse_for_grid_with(p.samples, p.channels.max(1) as usize, p.sample_rate, grid, seg);
     let bars = cues::Bars::new(grid, dur, &a);
     let mut segs: Vec<SegmentOut> = vec![];
     let ph = bars.phrases();
@@ -467,10 +472,14 @@ pub fn structure_outputs(p: PcmView<'_>, grid: &BeatGrid, existing: &[ExistingCu
         }
         // why the section starts on this bar, and how sure (the Grid & Cue editor's "why")
         let b = a.boundaries.iter().find(|b| b.beat == s.start_beat);
-        let label = match b {
+        let mut label = match b {
             Some(b) => format!("{} · {} (boundary confidence {:.0}%)", s.reason, b.why, b.confidence * 100.0),
             None => s.reason.clone(),
         };
+        // [segment] dsp4: the section's self-check (how well the label fits what was measured)
+        if let Some(info) = a.segmenter.as_ref().and_then(|r| r.sections.get(i)) {
+            label += &format!(" · self-check {:.0}%: {}", info.confidence * 100.0, info.checks);
+        }
         segs.push(SegmentOut {
             level: "section".into(),
             start_ms: starts[i] * 1000.0,
@@ -534,21 +543,28 @@ impl Analyzer for StructureAnalyzer {
         "structure"
     }
     fn version(&self) -> u32 {
-        cues::CUES_VERSION
+        // [segment] sections made by dsp4 carry another version, so switching `sections_algo` re-queues them
+        cues::CUES_VERSION + if sections::segment::algo() == sections::segment::Algo::Dsp4 { sections::segment::VERSION_OFFSET } else { 0 }
     }
     fn run(&self, input: Input<'_>, cx: &Context<'_>) -> Result<Output, String> {
         if cx.cancelled() {
             return Err("cancelled".into());
         }
         let id = cx.track.id;
-        let (stored, locked, existing) = cx
+        let (stored, locked, existing, seg_algo, seg_vocals) = cx
             .db
             .read(|c| {
                 let grids = summit_core::library::grids(c, id)?;
                 let locked: bool = c.query_row("SELECT grid_locked FROM tracks WHERE id = ?", [id], |r| r.get(0)).unwrap_or(false);
-                Ok((grids, locked, summit_core::library::cues(c, id)?))
+                // [segment] the `sections_algo` setting ("v3" | "dsp4"; absent = the process-wide choice) and the
+                // track's stored vocal spans (the stem detector's when the app made them)
+                let algo: Option<String> = c.query_row("SELECT value FROM settings WHERE key = 'sections_algo'", [], |r| r.get(0)).ok();
+                let vocals: Option<Vec<u8>> = c.query_row("SELECT data FROM analysis_blobs WHERE track_id = ?1 AND kind = ?2", (id, crate::vocals::VOCALS_KIND), |r| r.get(0)).ok();
+                Ok((grids, locked, summit_core::library::cues(c, id)?, algo, vocals))
             })
             .map_err(|e| e.to_string())?;
+        let seg_vocals: Option<crate::vocals::Vocals> = seg_vocals.and_then(|d| serde_json::from_slice(&d).ok());
+        let seg = sections::segment::Options { algo: seg_algo.as_deref().and_then(sections::segment::Algo::parse), vocals: seg_vocals.as_ref().map(|v| v.spans.as_slice()) };
         let pick = stored
             .iter()
             .find(|g| g.is_active && g.source == "user")
@@ -561,7 +577,7 @@ impl Analyzer for StructureAnalyzer {
                 Some(g) => Some(from_core(g, locked)),
                 None => crate::analyze_grid(p, &grid_opts),
             };
-            grid.map(|g| structure_outputs(p, &g, &existing, &opts))
+            grid.map(|g| structure_outputs_with(p, &g, &existing, &opts, &seg))
         })?
         .ok_or_else(|| "no beatgrid".to_string())?;
         Ok(Output::Many(vec![Output::Segments(segs), Output::Cues(auto.iter().map(to_core_cue).collect())]))

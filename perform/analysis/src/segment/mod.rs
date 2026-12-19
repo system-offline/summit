@@ -194,10 +194,15 @@ pub struct Report {
     pub vocals_ms: f64,
 }
 
-thread_local! {
-    static NOV_PCT: std::cell::Cell<f32> = std::cell::Cell::new(std::env::var("SEG_NOV").ok().and_then(|s| s.parse().ok()).unwrap_or(0.90));
-    static STEP_LO: std::cell::Cell<f32> = std::cell::Cell::new(std::env::var("SEG_STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(0.25));
-}
+/// A boundary's novelty is measured against "a typical section change of this track" (this
+/// percentile of the per-bar novelty: about the 12th strongest bar line of a 4-minute track).
+const NOV_PCT: f32 = 0.90;
+/// The smallest level step (energy + bass, 0..2) that counts as a full step.
+const STEP_LO: f32 = 0.25;
+/// What a section start must be worth (evidence units) to be made.
+const PRICE: f32 = 0.45;
+/// Added to the "structure" analyzer's version when dsp4 makes the sections.
+pub const VERSION_OFFSET: u32 = 1000;
 
 // ------------------------------------------------------------------ engine
 
@@ -465,7 +470,7 @@ impl Engine {
             for (v, floor) in [(&mut c, 0.12f32), (&mut t, 0.30f32)] {
                 // "a typical section change of this track": about its 12th strongest bar line, not its
                 // strongest (an intro or a breakdown would dwarf every verse → chorus change)
-                let top = percentile(v, NOV_PCT.with(|p| p.get())).max(floor);
+                let top = percentile(v, NOV_PCT).max(floor);
                 v.iter_mut().for_each(|x| *x = (*x / top).min(1.0));
             }
             (0..n).map(|b| c[b].max(t[b]) * 0.8 + c[b].min(t[b]) * 0.2).collect()
@@ -508,7 +513,7 @@ impl Engine {
             mean(&v[b..a1]) - mean(&v[a0..b])
         };
         let twos: Vec<f32> = (1..n).map(|b| (side(&self.e, b, 2) + side(&self.l, b, 2)).abs()).collect();
-        let step_top = percentile(&twos, 0.95).clamp(STEP_LO.with(|p| p.get()), 0.5);
+        let step_top = percentile(&twos, 0.95).clamp(STEP_LO, 0.5);
         for b in 1..n {
             let x = &mut ev[b];
             x.n2 = n2[b];
@@ -520,8 +525,6 @@ impl Engine {
             x.rep = rep[b];
             // the level step, sharp: two bars each side, and this bar against the one before (when
             // they agree), so the evidence peaks on the bar of the change and not beside it
-            let lvl: Vec<f32> = Vec::new();
-            let _ = lvl;
             let two = side(&self.e, b, 2) + side(&self.l, b, 2);
             let one = self.e[b] + self.l[b] - self.e[b - 1] - self.l[b - 1];
             x.step = ((0.6 * two.abs() + if one * two > 0.0 { 0.4 * one.abs() } else { 0.0 }) / step_top).min(1.0);
@@ -538,8 +541,6 @@ impl Engine {
         if n < 8 {
             return vec![];
         }
-        #[allow(non_snake_case)]
-        let PRICE: f32 = std::env::var("SEG_PRICE").ok().and_then(|s| s.parse().ok()).unwrap_or(0.45);
         const MIN: usize = 4;
         const PHASE_SHARE: f32 = 0.5;
         const PHASE_BONUS: f32 = 0.12;
@@ -610,7 +611,9 @@ impl Engine {
         }
         let total: f32 = w.iter().sum();
         let phase = (0..4).max_by(|&a, &b| w[a].total_cmp(&w[b])).unwrap_or(0);
+        let mut on_phase: Option<usize> = None;
         if total > 0.0 && w[phase] >= PHASE_SHARE * total && out.len() >= 4 {
+            on_phase = Some(phase);
             let score2: Vec<f32> = (0..=n)
                 .map(|b| {
                     if b == 0 || b >= n {
@@ -630,6 +633,10 @@ impl Engine {
         // whichever of them the pass above picked.
         for b in 6..n.saturating_sub(1) {
             let Some(k) = self.pullback(b) else { continue };
+            // (with a 4-bar phase established, a lift one bar off it is left to the pass above)
+            if on_phase.is_some_and(|p| b % 4 != p && ((b + 1) % 4 == p || (b + 3) % 4 == p)) {
+                continue;
+            }
             if self.ev[b].total < PRICE && !out.iter().any(|&x| x + k + 1 >= b && x <= b + 1) {
                 continue;
             }
