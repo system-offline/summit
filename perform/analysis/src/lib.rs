@@ -28,6 +28,7 @@ pub mod loudness;
 pub mod sbt; // Summit Beat Tracker (port of beatlab/algo/sbt.py + coarse_fix.py); the beat-grid analyzer when the app supplies a coarse tracker
 pub mod section_eval; // [sectruth] scoring section lists against the labelled anchor set + label-free checks (perform/SECTIONS_EVAL.md); evaluation only
 pub mod sections;
+pub mod sections_ml; // [secml] sections from the music structure model, decoded on the bar lines (perform/ml/SECTIONS_MODELS.md)
 pub mod structure;
 pub mod waveform;
 pub mod vocals; // [vocals] vocal regions on the waveform (perform/VOCALS.md)

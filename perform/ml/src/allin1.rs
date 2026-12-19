@@ -160,6 +160,20 @@ pub fn stem_spectrograms(stems: [&[f32]; STEMS]) -> (Vec<f32>, usize) {
     (out, frames)
 }
 
+/// Per frame and stem, a level in dB: `20·log10` of the summed band magnitudes (`frames × 4`, row-major, in
+/// the order of [`STEM_NAMES`]). What the section decoder reads "drums in / bass out" from.
+pub fn stem_levels_db(spec: &[f32], frames: usize) -> Vec<f32> {
+    let mut out = vec![0f32; frames * STEMS];
+    for k in 0..STEMS {
+        for f in 0..frames {
+            let row = &spec[(k * frames + f) * BANDS..(k * frames + f + 1) * BANDS];
+            let lin: f32 = row.iter().map(|v| 10f32.powf(*v) - 1.0).sum();
+            out[f * STEMS + k] = 20.0 * (lin + 1e-3).log10();
+        }
+    }
+    out
+}
+
 /// What the model says per frame (100 per second).
 #[derive(Clone, Debug)]
 pub struct Activations {
