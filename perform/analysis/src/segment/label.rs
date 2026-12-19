@@ -12,6 +12,7 @@ pub(crate) struct Labelled {
     pub plausibility: f32,
     pub plausibility_why: String,
     pub vocal_coverage: f32,
+    pub form_features: [f32; 8],
 }
 
 #[derive(Clone, Debug)]
@@ -96,8 +97,8 @@ fn group(eng: &Engine, segs: &mut [Seg]) {
     }
 }
 
-/// Club form (> 0) or song form (< 0), and why.
-fn form(eng: &Engine) -> (Form, f32, String, f32) {
+/// What the form decision looks at (also the lab's `form_features`).
+pub(crate) fn form_features(eng: &Engine) -> [f32; 8] {
     let n = eng.n;
     let full: Vec<usize> = (0..n).filter(|&j| eng.e[j] >= 0.5).collect();
     let k: Vec<f32> = full.iter().map(|&j| eng.kick4[j]).collect();
@@ -109,9 +110,21 @@ fn form(eng: &Engine) -> (Form, f32, String, f32) {
     let minutes = (eng.duration / 60.0) as f32;
     // bars before the bass first comes in / after it last leaves: a DJ-friendly intro and outro
     let edges = (first.min(32) + (n.saturating_sub(1) - last).min(32)) as f32 / 32.0;
+    // the loudest bars without a voice: an instrumental drop
+    let top: Vec<usize> = (0..n).filter(|&j| eng.e[j] >= 0.8 && eng.l[j] >= 0.6).collect();
+    let instr = if top.is_empty() { 0.0 } else { top.iter().filter(|&&j| eng.voc[j] < 0.4).count() as f32 / top.len() as f32 };
+    let dip = if last > first { 1.0 - percentile(&eng.e[first..last], 0.1) } else { 0.0 };
+    let bpm = if eng.beats.len() > 1 { (60.0 * (eng.beats.len() - 1) as f64 / (eng.beats[eng.beats.len() - 1] - eng.beats[0]).max(1e-3)) as f32 } else { 0.0 };
+    [kick, breaks, cover, minutes, edges, instr, dip, bpm]
+}
+
+/// Club form (> 0) or song form (< 0), and why.
+fn form(eng: &Engine) -> (Form, f32, String, f32) {
+    let [kick, breaks, cover, minutes, edges, instr, dip, _bpm] = form_features(eng);
     let score = 2.5 * (kick - 0.40) + 0.8 * (breaks / 0.12).min(1.0) + 0.35 * ((minutes - 4.2) / 1.5).clamp(-1.0, 1.0) + 0.35 * (edges - 0.5).clamp(-0.5, 0.75)
         - 1.2 * (cover - 0.30)
         - 0.55;
+    let _ = (instr, dip);
     let why = format!(
         "kick on every beat {:.0}%, bass out for {:.0}% of the body, voice on {:.0}% of the bars, {:.1} min, {:.0} bars of bass-less intro/outro → {}{:.2}",
         kick * 100.0,
@@ -330,7 +343,7 @@ pub(crate) fn label(eng: &Engine, bounds: &[usize], keep: Option<usize>) -> Labe
     let n = eng.n;
     let (form, form_score, form_why, cover) = form(eng);
     if n == 0 {
-        return Labelled { sections: vec![], info: vec![], form, form_score, form_why, plausibility: 0.0, plausibility_why: "too short".into(), vocal_coverage: 0.0 };
+        return Labelled { sections: vec![], info: vec![], form, form_score, form_why, plausibility: 0.0, plausibility_why: "too short".into(), vocal_coverage: 0.0, form_features: [0.0; 8] };
     }
     let mut starts: Vec<usize> = std::iter::once(0).chain(bounds.iter().cloned().filter(|&b| b > 0 && b < n)).collect();
     starts.sort_unstable();
@@ -544,5 +557,6 @@ pub(crate) fn label(eng: &Engine, bounds: &[usize], keep: Option<usize>) -> Labe
         plausibility: p.clamp(0.0, 1.0),
         plausibility_why: if odd.is_empty() { "plausible".into() } else { odd.join("; ") },
         vocal_coverage: cover,
+        form_features: form_features(eng),
     }
 }

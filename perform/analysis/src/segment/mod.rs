@@ -175,6 +175,10 @@ pub struct Report {
     /// > 0 = club form; the further from 0 the surer.
     pub form_score: f32,
     pub form_why: String,
+    /// What the form decision measured: kick on every beat, bass-out share, voice share, minutes,
+    /// bass-less intro/outro (÷ 32 bars), top-energy bars without a voice, level dip, BPM.
+    #[serde(default)]
+    pub form_features: Vec<f32>,
     pub sections: Vec<SectionInfo>,
     /// 0..1: the track-level self-check (mean section confidence × form plausibility).
     pub self_check: f32,
@@ -219,6 +223,8 @@ pub(super) struct Evidence {
     pub dvoc: f32,
     /// Repeats that start or stop here.
     pub rep: f32,
+    /// The sharp level step (energy + bass), 0..1.
+    pub step: f32,
     pub total: f32,
 }
 
@@ -375,6 +381,7 @@ impl Engine {
                 evidence: eng.ev.iter().map(|x| [x.total, x.n2, x.n4, x.n8, x.dloud, x.dlow, x.dvoc, x.rep]).collect(),
                 sc: eng.sc.clone(),
                 st: eng.st.clone(),
+                chroma: chroma.iter().map(|c| c.to_vec()).collect(),
             };
             LAST.with(|l| *l.borrow_mut() = Some(d));
         }
@@ -489,8 +496,16 @@ impl Engine {
             x.dlow = side(&self.l, b, 4);
             x.dvoc = side(&self.voc, b, 2);
             x.rep = rep[b];
-            let step = ((x.dloud.abs() + x.dlow.abs()) / 0.5).min(1.0);
-            x.total = 0.30 * x.n2 + 0.30 * x.n4 + 0.15 * x.n8 + 0.35 * step + 0.25 * x.dvoc.abs().min(1.0) + 0.20 * x.rep;
+            // the level step, sharp: two bars each side, and this bar against the one before (when
+            // they agree), so the evidence peaks on the bar of the change and not beside it
+            let lvl: Vec<f32> = Vec::new();
+            let _ = lvl;
+            let two = side(&self.e, b, 2) + side(&self.l, b, 2);
+            let one = self.e[b] + self.l[b] - self.e[b - 1] - self.l[b - 1];
+            x.step = ((0.6 * two.abs() + if one * two > 0.0 { 0.4 * one.abs() } else { 0.0 }) / 0.5).min(1.0);
+            let v1 = self.voc[b] - self.voc[b - 1];
+            let voice = 0.5 * x.dvoc.abs() + if v1 * x.dvoc > 0.0 { 0.5 * v1.abs() } else { 0.0 };
+            x.total = 0.25 * x.n2 + 0.25 * x.n4 + 0.15 * x.n8 + 0.45 * x.step + 0.30 * voice.min(1.0) + 0.20 * x.rep;
         }
         ev
     }
@@ -505,13 +520,13 @@ impl Engine {
         const MIN: usize = 4;
         let prior = |len: usize| -> f32 {
             if len % 8 == 0 {
-                0.12
+                0.07
             } else if len % 4 == 0 {
-                0.06
+                0.04
             } else if len % 2 == 0 {
                 0.0
             } else {
-                -0.08
+                -0.05
             }
         };
         // a boundary must be the best bar of its neighbourhood: evidence minus what the bars beside it have
@@ -556,18 +571,18 @@ impl Engine {
             }
         }
         out.reverse();
-        // pull-backs: 1–2 bars before a lift where the bass or the level is taken out
-        let mut extra = vec![];
-        for &b in &out {
-            if let Some(k) = self.pullback(b) {
-                let s = b - k;
-                let prev = out.iter().rev().find(|&&x| x < b).copied().unwrap_or(0);
-                if s >= prev + 2 && !out.contains(&s) {
-                    extra.push(s);
-                }
+        // pull-backs: 1–2 bars where the bass or the level is taken out before a lift. Both ends are
+        // section starts (the pull-back is its own short section and ends on the bar of the lift),
+        // whichever of them the pass above picked.
+        for b in 6..n.saturating_sub(1) {
+            let Some(k) = self.pullback(b) else { continue };
+            if self.ev[b].total < PRICE && !out.iter().any(|&x| x + k + 1 >= b && x <= b + 1) {
+                continue;
             }
+            out.retain(|&x| x + k + 1 < b || x > b + 1 || x == b || x + k == b);
+            out.push(b);
+            out.push(b - k);
         }
-        out.extend(extra);
         out.sort_unstable();
         out.dedup();
         out
@@ -688,6 +703,8 @@ pub struct Debug {
     /// n × n similarity: harmony, timbre.
     pub sc: Vec<f32>,
     pub st: Vec<f32>,
+    /// Per bar: 4 beats × 12 pitch classes, minus the track's mean chroma (to compare two versions of a song).
+    pub chroma: Vec<Vec<f32>>,
 }
 
 static DEBUG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

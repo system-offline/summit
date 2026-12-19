@@ -467,6 +467,7 @@ fn analyse_impl(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_o
             form: l.form,
             form_score: l.form_score,
             form_why: l.form_why,
+            form_features: l.form_features.to_vec(),
             self_check: mean_conf * (0.5 + 0.5 * l.plausibility),
             plausibility: l.plausibility,
             plausibility_why: l.plausibility_why,

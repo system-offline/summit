@@ -16,13 +16,16 @@ use summit_analysis::sections::{analyse_with, Analysis, SectionKind};
 use summit_analysis::segment::{self, Algo, Options};
 use summit_analysis::Pcm;
 
-struct Row {
-    id: String,
-    genre: String,
-    path: String,
-    bpm: f64,
-    first: f64,
-    title: String,
+mod check;
+
+#[derive(Clone)]
+pub struct Row {
+    pub id: String,
+    pub genre: String,
+    pub path: String,
+    pub bpm: f64,
+    pub first: f64,
+    pub title: String,
 }
 
 fn rows(list: &str) -> Vec<Row> {
@@ -44,7 +47,7 @@ fn rows(list: &str) -> Vec<Row> {
         .collect()
 }
 
-fn run(pcm: &Pcm, r: &Row, algo: Algo) -> Analysis {
+pub fn run(pcm: &Pcm, r: &Row, algo: Algo) -> Analysis {
     analyse_with(&pcm.samples, pcm.channels as usize, pcm.sample_rate, r.bpm, r.first, r.bpm.is_finite(), &Options { algo: Some(algo), vocals: None })
 }
 
@@ -209,6 +212,7 @@ fn main() {
                 println!("{}", p.display());
             }
         }
+        "check" => check::run(&list, &args[3..]),
         _ => eprintln!("unknown command {cmd}"),
     }
     let _ = SectionKind::Intro;
