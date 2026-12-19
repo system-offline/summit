@@ -112,3 +112,112 @@ Nearest section start − the user's hot cue D (450 tracks), in beats of the rek
   that guess (only for a constant 4/4 grid with a real phase: never an imported one).
 - `Analysis.drop1.time` is the anchor the stored Drop 1 cue will also have once "structure" re-runs.
 - Existing shows keep their old sections until they are generated again.
+
+## Lighting side (branch `agent/dropsync-light`)
+
+### The timing chain for track 2035, with numbers (measured)
+
+| Step | What | Number |
+|---|---|---|
+| Deck grid | active `imported` (rekordbox) grid: 133.0 BPM, first beat **0.0 ms**, confidence 0 (every imported grid in the DB has first beat 0.0: 3941 rekordbox, 93 legacy, 6 file tags) | 0.0 ms |
+| Generation input | `generateAndWait(bpm: info.bpm, beatOffset: nil)` → `pe_light_generate(…, 133.0, 0.0, …)`: the BPM and phase 0 | — |
+| Show grid | the job re-analyses the PCM (`sections::analyse_pcm`) and keeps *its own* grid: `meta.bpm` 133.0, `meta.beat_offset_ms` **14.0** | 14.0 ms |
+| Section placement | beats from the show's beat 0: Drop 1 = beat **100**, Drop 2 = beat 256, Drop 3 = beat **516** | 45 126.8 / 115 502.7 / 232 796.0 ms |
+| Live clock | deck position (latency-compensated, extrapolated from the engine snapshot) × 1000 → ms → cue lookup in the compiled show (`CompiledShow`: every cue converted once to ms with the show's own constant `bpm` / `beat_offset_ms`). The deck's grid never enters, except [cuesgrid]'s re-time for a *user* grid. No light-latency setting exists. | identity |
+| Audio (per-beat RMS, decoded read-only) | bass returns at beats **96**, 256, **512** of the 17 ms grid | 43 325 / 115 506 / 230 994 ms |
+| Error | Drop 1 **+1801 ms = +4.0 beats**, Drop 2 0, Drop 3 **+1801 ms = +4.0 beats** | not constant |
+
+So: the three grids agree within 17 ms (0.04 beat); the show's beat 0 is the deck's beat 0; nothing drifts
+(same 133.0 BPM, 0.00 beats over the track). The 4 beats come in at **section placement**: the section
+list the generator got has Drop 1 and Drop 3 one bar late (the analysis side's finding above:
+`phrase_phase` = 1). It is not constant across the track (Drop 2 is right), which rules out any offset
+(grid, codec delay, latency).
+
+### What was fragile in the link anyway (found while tracing)
+
+1. **Nothing tied a show's drop to the analysis layer.** The generator runs a private re-analysis; the
+   library's stored drop sections and drop cues (hot cue D = "Drop 1" at 43 325 ms, *right* here) were never
+   consulted, and nothing compared them afterwards.
+2. **The user-grid re-time could move a drop by whole beats.** `followDeckGrid` moved the show's beat 0 onto
+   the grid's *nearest downbeat*: a user grid whose "1" is one or two beats from the show's shifted the
+   entire show, drops included, by that much.
+3. **A show on a constant grid played against a dynamic deck grid** drifts off the real beats on
+   tempo-varying tracks (the show clock assumed constant BPM; the deck does not).
+4. A show did not record what it was made against (grid, analyser version), so "the grid changed" could
+   not be told from "the drop is wrong".
+
+### The fix (`perform_lighting::dropsync`, `ffi/src/lighting_dropsync.rs`, `core/src/dropsync.rs`, `mac/…/LightSync.swift`)
+
+- **Drop anchors at generation.** `sync/<track>.json` (`dropsync.put`, as the accents sidecar): drops in
+  absolute audio ms. In the job, after the analysis and before the generator, `apply_anchors` moves the
+  nearest drop section (≤ 2 bars away) onto the analysis beat nearest each anchor. A section list with a
+  drop a bar late can no longer put the lights a bar late.
+- **Provenance.** `Show.sync` = `{grid: {source, bpm, first_beat_ms, dynamic, hash}, analysis_version,
+  anchors: [{ms, from, moved_beats, used}]}`.
+- **Playback warp.** `pe_light_follow_grid(h, deck, on)`: the engine hands the deck's grid beats to the
+  render thread; `build_warp` maps audio time → show time so that every section start keeps its audio time,
+  pulled to the grid's nearest beat (≤ ½ beat), and the beats between two section starts ride the grid's
+  beats (dynamic grids included). Which beat the grid calls "1" does not enter. The app turns it on for a
+  user grid and whenever the deck plays its dynamic grid (re-applied on load, grid edit, Static/Dynamic).
+  Not for the imported grids: their first beat is a 0.0 placeholder, worse than the show's own analysis.
+- **Sync check.** core `lighting.sync_refs {uids}` → active grid, stored drop sections, drop cues (cues
+  named "Drop…" + the user's hot cue D); engine `dropsync.check` / `check_many` → per show drop: offset in
+  beats / ms against the analysis and the cue, grid phase / bar line / drift, status `ok | drop_off |
+  cue_off | grid | none`. UI: a Drops lane on the show timeline (waveform, show drops, analysis drops, drop
+  cues), a header badge with the offset and **Realign**, the why popover, and **Realign shows** in the
+  shows panel. Realign = generate again with the show's own variation and settings and the anchors;
+  Undo restores the replaced shows.
+
+### For the analysis side
+
+- The sync check reads `segments` (level `section`, kind `drop`) as "the analysis". Today those rows have
+  the same late drops as the show (45 125.8), so track 2035 reports `cue_off` (+4.0 beats vs hot cue D).
+  Once re-analysis rewrites them, it reports `drop_off` and Realign anchors on them. Nothing else needed.
+- If `analyse_pcm` gains a "bar line from the deck" input, the app can pass it: `LightSyncBridge` already
+  fetches the active grid before each generation.
+- Imported grids all have `first_beat_ms = 0.0`, confidence 0. For 11 of 37 generated shows the show's
+  beat 0 is 1–3 beats from that grid's bar line, and for 4 the beats themselves are > ¼ beat apart. If the
+  deck is meant to play those grids, the phase is not coming from rekordbox.
+
+## Builds: the build's lighting must end where the next section starts (branch `agent/buildfix`)
+
+### Don't You Want Me (Purple Disco Machine Extended Mix), track 3219 — measured
+
+- Audio (`analysis/examples/build_probe`, RMS per 16th, lows < 150 Hz): the last full kick + bass is at
+  174.510 s; a 4-bar break follows (kick without bass, −15.6 dB lows against −7.3); the full kick + bass
+  is back at **182.940 s** and on every beat after it.
+- Saved show (analysis v2, generated 20:13): "Build 1" 174.509–186.410 s, "Drop 2" from **186.410 s**,
+  Build effect cue 178.476–186.410 s. The build's lighting ran **3.47 s = 7 beats** into the chorus (and
+  again at "Drop 4": 273.683 against 270.212). The stored `segments` and the auto "Drop 2" cue have the
+  same 186.41.
+- Cause: (a) the section start was late. The generator is not at fault: a build's cues end exactly at
+  the next section's start, and are already cut to the build's length (no template padding).
+- Analysis v3 puts that start at 182.444 s: one beat *early*. Every boundary of this track is one beat
+  before the level step (10 of 10): the analysis' bar line is a beat early here (the analysed grid's too:
+  first downbeat 1947.7 ms). The Edit (3220) has no saved show; its analysed grid is also a beat off the
+  bar line the free analysis finds.
+
+### The fix: `perform_lighting::buildsync`
+
+- `settle(analysis, keep_ms)` runs in the generation job after the anchors (`dropsync::before_generate`):
+  for every section start, the per-beat level (`low + loudness`) of the section before and after gives
+  the old and the new level; when they differ by ≥ 0.25 and exactly one beat within 8 beats before / 3
+  after the start is the first of 4 beats on the new level (within 0.15 of it) after 2 on the old one,
+  the start moves to that beat. A pickup or a few lighter kicks before a drop stay under the new level
+  and do not pull it early. No clear step, or two candidates = left alone. A start the user's own cue
+  anchored stays.
+- The show records it: `Show.sync.settled` (`{ms, from_ms, moved_beats, kind, before}`) and
+  `settle_version`.
+- Sync check: a settled start is not reported off a stored section start or an auto cue that still has
+  the old place (the user's own cue still counts), so Realign cannot drag it back; even when anchors do
+  move a start, the settle runs after them. A generated show without `settle_version` reports `old`
+  (when nothing else is off): the badge says "Build timing not checked against the audio" and Realign
+  generates it again (no anchors needed); "Realign shows" includes them.
+- `apply_anchors` also moves a section start that follows a build (not only drops).
+
+### Left for the analysis side
+
+- The bar line of 3219 / 3220 (and the stored section starts and cues, which are a beat early on 3219).
+  The lighting no longer depends on it for section starts; bars inside a section count from its start.
+- Tools: `analysis/examples/build_probe.rs`, `lighting/examples/buildsync_scan.rs` (library scan),
+  `lighting/examples/buildsync_figure.rs` (before / after picture).
