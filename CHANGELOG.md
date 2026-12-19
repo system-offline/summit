@@ -1,0 +1,76 @@
+# Summit changelog
+
+Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
+
+## Release 14 · 2026-12-18 · 52c4549
+- **Mixes well with:** mark that A blends into B, with a note and exit/entry cues, from the track menu, by ⌥-dragging one track onto another, or with the **Pair** button while two decks play.
+- **Pairs where you need them:** the deck header says "Pairs with A", the Perform browser has a **Pairs** filter, and paired tracks carry a link mark.
+- **Suggestions from your recorded sets:** transitions you actually played show up for you to Confirm or Dismiss; nothing is added on its own.
+- **Smart playlists:** nested AND / OR / NOT rules over tags, BPM, key, year, date added, play count, played tonight, liked, stems, light show, pairs, file type and lossless, readable as a sentence.
+- **Live rule editor:** the match count updates as you type, select a track to see ✓/✗ on each rule, and Convert to Playlist makes a static copy; exports to rekordbox XML and USB are snapshots.
+
+## Release 13 · 2026-12-18 · 09a9936
+- **What's New window:** Help › What's New in Summit… lists every release, newest first, with a filter; the release you're running is marked.
+- **Update notice:** the first launch after an update shows "Updated to Release N · See what's new", once per release.
+- **Settings › About** shows the running release, with a link to the notes.
+
+## Release 12 · 2026-12-18 · c37a9da
+- **Faster show videos:** the renderer is about 3–5× faster with no visible change (haze at quarter resolution, smarter sampling). A 3.5-minute film takes about 17 minutes on a quiet Mac.
+- **1080p60 is the default** for show videos; 120 fps is still an option ("Smoothest motion, takes twice as long").
+
+## Release 11 · 2026-12-18 · 925f359
+- **Accent markers:** Summit finds off-beat synth stabs, impacts, dead stops, bass drop-outs, sub drops, chord hits and more, and recognises a track's recurring signature sound.
+- **Accent lane in the Grid & Cue editor**, with hover details and click-to-jump; an optional accent overlay on the Perform waveforms.
+- **Accent punctuation in light shows:** a signature stab gets the same ping on its exact off-beat time, dead stops black out and impacts hit the full rig, while the track's motif keeps running.
+- **Photosensitive-safe mode** for accent flashes (Generate › Advanced).
+
+## Release 10 · 2026-12-18 · 5c1c584
+- **Tweak and regenerate:** Generate keeps a show's variation, so only the setting you change differs; **New variation** rolls a fresh one.
+- **Variation numbers:** shown in the sheet and the timeline; type one to get it back, or lock it.
+- **Motif and Scheme locks** keep those parts through a new variation.
+- **Undo (⌘Z)** restores the previous show after regenerating.
+
+## Release 9 · 2026-12-18 · f4d54c9
+- **Crash-proofing:** fixes for every crash found in the crash reports, plus about 35 more crash points guarded in Perform and Lighting.
+- **Mid-set freeze fixed:** a microscopic loop could lock the audio thread.
+- **The engine can't take the app down:** errors come back as messages, and a failing audio buffer plays silence instead of stopping the set.
+- **Better crash recovery:** the Resume playing button stays visible, and FLAC recordings are repaired as well as WAV.
+- **Background analysis pauses while a deck plays** and resumes 20 s after you stop.
+
+## Release 8 · 2026-12-18 · 915be0e
+- **Pixel bars on the 3D stage:** a hint explains when your bars are in 8-ch mode, with a one-click switch to pixel bars.
+- **The stage preview follows the pixel-bar setting** even with lighting off.
+
+## Release 7 · 2026-12-18 · 8652671
+- **Wedge sweeps:** 10 beat-locked movements, including outside → in, inside → out, in-out-in, centre burst and collapse, and mirrored chases.
+- **Pixel effects:** waterfall, rise, bar chase, mirrored pairs, centre-out, glitter, VU level and comet.
+- **Pixel effects switch** (Auto / On / Off) in Generate, and a per-bar ↕ flip for bars mounted upside down.
+
+## Release 6 · 2026-12-18 · 874e6e8
+- **Lighting motifs:** each track gets one core motif, and every section varies it, from sparse intros to an escalated drop 2.
+- **Show videos:** Lighting › Videos and "Make Show Video…" in the track menu, with a queue that pauses while you play.
+- **Neural beat tracker:** better beat grids, with exact tempos on steady tracks and Settings showing which tracker is active.
+- **STATIC warns in amber** when a single-tempo grid fits a track poorly.
+
+## Release 5 · 2026-12-18 · f28b6d1
+- **Rail deck controls:** grouped strips for sync, hot cues, loops and beat jump; CDJ-style blinking PLAY and CUE.
+- **STATIC / DYNAMIC grids per deck,** with a phase-locked sync that follows the track's real tempo.
+- **Multi-select stems:** "Prepare Stems for N Tracks", with progress and Cancel All.
+- **Auto cues:** hot cue D lands on the first real drop (60% match with your own picks, up from 36%).
+- **Grid edits refresh everywhere** instantly, with no reload.
+
+## Release 4 · 2026-12-18 · 975d2d5
+- **4-deck mode fixed:** every deck has hot cues, loops, beat jump, SYNC and the master crown.
+- **Master handover and CDJ-style sync:** a synced deck ignores its own fader; press SYNC again to leave sync.
+- **Waveform zoom:** trackpad pinch and ⌘= / ⌘−.
+- **Lighting:** colour schemes retuned to professional shows, and Auto Ideas with a single Boldness knob.
+
+## Release 3 · 2026-12-18 · 498a1a3
+- **Fixed a crash** when loading a third track after switching to 4-deck mode.
+
+## Release 2 · 2026-12-18 · a261047
+- **Pixel bars** support, ALAC/AAC codec timing fixes, shift match with tuning estimates.
+- **No more helper server:** everything runs inside the app; Loudness replaces the rekordbox view.
+
+## Release 1 · 2026-12-18 · 4063eb0
+- **Lighting:** auto-on, a clear Off state, real lanes in the show timeline, builds that actually lift, and better section detection.

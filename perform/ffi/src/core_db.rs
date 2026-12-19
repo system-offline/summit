@@ -182,6 +182,37 @@ impl summit_analysis::sbt::CoarseTracker for BeatThisCoarse {
     }
 }
 
+// --- [accents] A track's prepared stems (vocals / drums / bass FLACs in the stems cache), decoded for the
+// accents analyzer. None when the track has no stems: the analysis then works from the mix alone.
+#[cfg(feature = "stems")]
+fn accent_stems(path: &std::path::Path) -> Option<summit_analysis::core_adapter::AccentStems> {
+    // SUMMIT_ACCENTS_STEMS=0 turns this off (timing comparisons)
+    if std::env::var("SUMMIT_ACCENTS_STEMS").is_ok_and(|v| v == "0") {
+        return None;
+    }
+    // read the cache directly (no stems service needed: nothing is separated here)
+    let dir = perform_stems::Config::default().cache_dir.join(perform_stems::cache_key(path).ok()?);
+    let meta: perform_stems::Meta = serde_json::from_slice(&std::fs::read(dir.join("meta.json")).ok()?).ok()?;
+    if meta.version != perform_stems::META_VERSION {
+        return None;
+    }
+    // stored samples = stem × scale
+    let inv = (1.0 / meta.scale.max(1e-6)) as f32;
+    let load = |name: &str| -> Option<summit_analysis::Pcm> {
+        let mut p = summit_analysis::decode_file(&dir.join(format!("{name}.flac")), None).ok()?;
+        p.samples.iter_mut().for_each(|x| *x *= inv);
+        Some(p)
+    };
+    let (v, (d, b)) = std::thread::scope(|sc| {
+        let hv = sc.spawn(|| load("vocals"));
+        let hd = sc.spawn(|| load("drums"));
+        let b = load("bass");
+        (hv.join().ok().flatten(), (hd.join().ok().flatten(), b))
+    });
+    Some(summit_analysis::core_adapter::AccentStems { vocals: v?, drums: d?, bass: b? })
+}
+// --- end [accents]
+
 #[no_mangle]
 pub unsafe extern "C" fn sc_open(db_path: *const c_char) -> *mut SCCore {
     let path = match cstr(db_path, "db_path") {
@@ -211,6 +242,10 @@ pub unsafe extern "C" fn sc_open(db_path: *const c_char) -> *mut SCCore {
                 summit_analysis::core_adapter::register_all(&core.analysis, Default::default());
                 "dsp"
             };
+            // --- [accents] accent markers use a track's prepared stems when the stems cache has them.
+            #[cfg(feature = "stems")]
+            summit_analysis::core_adapter::register_accents(&core.analysis, Default::default(), Some(std::sync::Arc::new(accent_stems)));
+            // --- end [accents]
             // --- Native ML agent: the embedding analyzer ("embed": CLAP + EffNet, then map placement).
             #[cfg(feature = "ml")]
             let _ = summit_ml::register(&core.db, &core.analysis);
@@ -319,6 +354,23 @@ pub unsafe extern "C" fn sc_call(
         });
     }
     // --- end [fidelity]
+    // --- [accents] accents.get (lazy: analyses the track if it has none yet) / accents.kinds (perform/ACCENTS.md).
+    if method == "accents.get" || method == "accents.kinds" {
+        return guard_ptr(|| {
+            let r = if method == "accents.kinds" {
+                Ok(summit_analysis::core_adapter::accents_kinds())
+            } else {
+                serde_json::from_str::<serde_json::Value>(params)
+                    .map_err(|e| format!("params: {e}"))
+                    .and_then(|p| summit_analysis::core_adapter::accents_get(&core.db, &core.analysis, &p))
+            };
+            into_c_string(match r {
+                Ok(v) => serde_json::json!({ "ok": v }).to_string(),
+                Err(e) => serde_json::json!({ "error": e }).to_string(),
+            })
+        });
+    }
+    // --- end [accents]
     // --- Grid editor agent: grid.edit / grid.tap / cues.plan_info (pure grid math in summit_analysis).
     if summit_analysis::core_adapter::handles(method) {
         return guard_ptr(|| into_c_string(summit_analysis::core_adapter::call_json(method, params)));

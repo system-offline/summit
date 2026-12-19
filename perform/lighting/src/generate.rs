@@ -96,6 +96,8 @@ pub struct GenParams {
     /// [motif] ≥ 0.5: one motif per track, every section a variation of it (`motif/`); below:
     /// the classic per-phrase look pools (each phrase draws a new look).
     pub cohesion: f32,
+    /// [accents] accent punctuation: cues on the track's accent markers (`accents/`).
+    pub accents: crate::accents::AccentParams,
     /// [seeds] parts kept across a new variation (`seeds::Locks`).
     pub locks: crate::seeds::Locks,
 }
@@ -134,6 +136,7 @@ impl GenParams {
             genre: String::new(),
             ideas: Default::default(), // [ideas]
             cohesion: 1.0,             // [motif]
+            accents: Default::default(), // [accents]
             locks: Default::default(), // [seeds]
         };
         match style {
@@ -600,6 +603,8 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     let p_given = p;
     // [schemes] colour schemes chosen from the music with the effects (None = classic palettes)
     // [ideas] Auto: pick the building blocks from the music first (they shape the scheme choice)
+    let ax = crate::accents::prepare(a, p); // [accents] the track's accent markers, for Ideas and the accent pass
+    let p = ax.as_ref().unwrap_or(p);
     let sx = crate::spatial::ideas::prepare(a, p); // [spatial] the Pixel effects toggle (auto / on / off)
     let p = sx.as_ref().unwrap_or(p);
     let iplan = crate::ideas::choose(a, p);
@@ -1099,6 +1104,8 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     }
     // [pixels] pixel patterns on the bars, outside the blocks' spans (no-op at pixels.amount 0)
     crate::pixels::gen::apply(a, p, &mut show);
+    // [accents] punctuation on the accent markers, above everything, at their exact times (no-op unless on)
+    crate::accents::gen::apply(a, p, &mut show, motif.as_ref().map(|m| m.0.shape), &|si| splan.as_ref().and_then(|sp| sp.sections.get(si.min(sp.sections.len().max(1) - 1))).map(|c| [c.scheme.base.target, c.scheme.contrast.target, c.scheme.accent.target]).unwrap_or(family[base_pal]));
     // [schemes] realise swatches per fixture type, strobe colours, record schemes + why
     if let Some(sp) = &splan {
         sp.finish(p, &mut show);
@@ -1106,6 +1113,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     // [ideas] which picks fired, where, why (show.ideas: the Generate sheet's chips)
     if let Some(ip) = &iplan {
         ip.report(a, &mut show);
+        crate::accents::gen::finish_idea(&mut show); // [accents] the chip's why names the sound and its light
     }
     show
 }

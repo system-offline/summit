@@ -54,6 +54,9 @@ pub struct Show {
     /// [motif] The track's one idea and each section's variation of it; `motif/`. Not read by the renderer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motif: Option<crate::motif::MotifReport>,
+    /// [accents] The track's accent markers, which ones got light and why; `accents/`. Not read by the renderer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accents: Option<crate::accents::AccentReport>,
     /// [seeds] The generation parameters as given (`GenParams` JSON, seed and locks included), so
     /// the app can re-open Generate with them. None for imported / hand-made shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -364,6 +367,8 @@ pub enum Effect {
     Drift(crate::blocks2::DriftParams),
     // [motif] the track's one idea, in the variation a section plays (`motif/`)
     Motif(crate::motif::MotifFx),
+    // [accents] a short overlay on an accent marker, mixed into the look underneath (`accents/`)
+    Accent(crate::accents::AccentFx),
 }
 
 impl Effect {
@@ -377,7 +382,7 @@ impl Effect {
 
 impl Show {
     pub fn new(meta: ShowMeta) -> Show {
-        Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![], edit: None, blocks: vec![], marks: vec![], schemes: vec![], ideas: None, motif: None, params: None, timeline: None }
+        Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![], edit: None, blocks: vec![], marks: vec![], schemes: vec![], ideas: None, motif: None, accents: None, params: None, timeline: None }
     }
 
     pub fn from_json(s: &str) -> Result<Show, String> {
@@ -811,6 +816,8 @@ pub(crate) fn eval_cue_masked(c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usi
             Effect::Path(pp) => intensity *= crate::blocks2::path_level(pp, (t_ms - c.bo) / c.mpb.max(1e-9), idx, n),
             Effect::Drift(dp) => color = crate::blocks2::drift_color(dp, cue, x),
             Effect::Envelope(_) => {}
+            // [accents] evaluated per track in `blocks::eval` (it mixes into the look underneath)
+            Effect::Accent(_) => {}
             Effect::Motif(fx) => {
                 let (col, l) = if gated && !mask.allows(crate::blocks::Layer::Pulse) && fx.family == crate::motif::Family::Pulse {
                     let (c0, _) = crate::motif::motif_look(fx, mv_beat, idx, n, color);

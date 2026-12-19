@@ -28,12 +28,15 @@ pub struct RenderPx {
     pub live: PxLive,
     /// y of every cell (0..1 along its bar), same layout as `cells`.
     cell_y: Vec<f32>,
+    /// [accents] single-cell fixtures whose look a pixel cue rewrote this frame (the accent
+    /// overlay is mixed in again on top).
+    repx: Vec<bool>,
 }
 
 fn show_has_px(show: &PreparedShow, map: &PixelMap) -> bool {
     show.compiled.show.tracks.iter().flat_map(|t| &t.cues).any(|c| match &c.effect {
         Some(Effect::Pixel(_)) => true,
-        Some(Effect::Build(_)) => map.has_pixels(),
+        Some(Effect::Build(_)) | Some(Effect::Accent(_)) => map.has_pixels(), // [accents]
         _ => false,
     })
 }
@@ -61,6 +64,7 @@ impl RenderPx {
             cache: [(0, false); 2],
             live: PxLive::default(),
             cell_y,
+            repx: vec![false; n],
             map,
         }
     }
@@ -94,6 +98,20 @@ impl RenderPx {
         cells.fill(Look::DARK);
         self.claimed.fill(false);
         let ntr = show.groups.len().min(cs.tracks.len());
+        // [accents] active accent overlays (they sit above everything): they don't claim a
+        // fixture; the cells underneath are built from the look *below* them, then the overlay
+        // is mixed in per cell (a dash is a band of segments, a swell climbs the bar)
+        let mut ov = [usize::MAX; 6];
+        let mut nov = 0;
+        for ti in 0..ntr {
+            if nov < ov.len() && !show.groups[ti].is_empty() && cs.active(ti, t).is_some_and(|c| matches!(c.cue.effect, Some(Effect::Accent(_)))) {
+                ov[nov] = ti;
+                nov += 1;
+            }
+        }
+        if nov > 0 {
+            self.repx.fill(false);
+        }
         for ti in (0..ntr).rev() {
             let fixtures = &show.groups[ti];
             if fixtures.is_empty() {
@@ -102,6 +120,7 @@ impl RenderPx {
             let Some(c) = cs.active(ti, t) else { continue };
             let n = fixtures.len();
             match &c.cue.effect {
+                Some(Effect::Accent(_)) => continue, // [accents]
                 Some(Effect::Pixel(fx)) => {
                     let mpb = c.mpb.max(1e-6);
                     let ctx = Ctx { b: ((t - c.start) / mpb) as f32, len: ((c.end - c.start) / mpb) as f32, beat };
@@ -126,6 +145,9 @@ impl RenderPx {
                             looks[fi] = summarize(&cells[r]);
                         } else {
                             looks[fi] = emitted_to_look(column_mean(fx, &self.frame, x, j, n), &base);
+                            if nov > 0 {
+                                self.repx[fi] = true; // [accents]
+                            }
                         }
                     }
                 }
@@ -156,9 +178,34 @@ impl RenderPx {
                         self.claimed[fi] = true;
                         let r = self.map.range(fi);
                         if r.len() > 1 {
-                            cells[r].fill(looks[fi]);
+                            // [accents] under an overlay: the look below it (the overlay comes per cell)
+                            let under = if nov > 0 { crate::blocks::eval::eval_fixture(cs, &show.groups, &show.caps, ov[0], fi, t, beat, crate::blocks::LayerMask::ALL) } else { looks[fi] };
+                            cells[r].fill(under);
                         }
                     }
+                }
+            }
+        }
+        // [accents] the overlays, bottom to top, per cell
+        for &ti in &ov[..nov] {
+            let Some(c) = cs.active(ti, t) else { continue };
+            let Some(Effect::Accent(fx)) = &c.cue.effect else { continue };
+            let fixtures = &show.groups[ti];
+            let n = fixtures.len();
+            let x = ((t - c.start) / (c.end - c.start).max(1e-9)) as f32;
+            for (j, &fi) in fixtures.iter().enumerate() {
+                if fi >= looks.len() {
+                    continue;
+                }
+                let r = self.map.range(fi);
+                if r.len() > 1 {
+                    let nc = r.len();
+                    for (k, ci) in r.clone().enumerate() {
+                        cells[ci] = crate::accents::fx::apply(fx, &c.cue, cells[ci], x, beat, j, n, Some((k as f32 + 0.5) / nc as f32));
+                    }
+                    looks[fi] = summarize(&cells[r]);
+                } else if self.repx[fi] {
+                    looks[fi] = crate::accents::fx::apply(fx, &c.cue, looks[fi], x, beat, j, n, None);
                 }
             }
         }
