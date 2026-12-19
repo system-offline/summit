@@ -1,0 +1,154 @@
+{
+ "id": 3077,
+ "uid": "ae4d8b0efba84659",
+ "title": "Murder On The Dancefloor (David Guetta Remix) (Dirty Extended)",
+ "artist": "Sophie Ellis-Bextor",
+ "genre": "Electro House",
+ "group": "edm",
+ "path": "/Users/wlauer/Music/Music/Media.localized/Music/Sophie Ellis-Bextor/Unknown Album/Murder On The Dancefloor (David Guetta Remix) (Dirty Extended).mp3",
+ "duration_ms": 268346.5,
+ "grid": {
+  "source": "analyzed",
+  "bpm": 127.0,
+  "first_downbeat_ms": 2.47,
+  "markers": []
+ },
+ "bars_ms": [2.5, 1892.2, 3782.0, 5671.8, 7561.5, 9451.3, 11341.0, 13230.8, 15120.6, 17010.3, 18900.1, 20789.9, 22679.6, 24569.4, 26459.2, 28348.9, 30238.7, 32128.4, 34018.2, 35908.0, 37797.7, 39687.5, 41577.3, 43467.0, 45356.8, 47246.6, 49136.3, 51026.1, 52915.9, 54805.6, 56695.4, 58585.1, 60474.9, 62364.7, 64254.4, 66144.2, 68034.0, 69923.7, 71813.5, 73703.3, 75593.0, 77482.8, 79372.5, 81262.3, 83152.1, 85041.8, 86931.6, 88821.4, 90711.1, 92600.9, 94490.7, 96380.4, 98270.2, 100159.9, 102049.7, 103939.5, 105829.2, 107719.0, 109608.8, 111498.5, 113388.3, 115278.1, 117167.8, 119057.6, 120947.3, 122837.1, 124726.9, 126616.6, 128506.4, 130396.2, 132285.9, 134175.7, 136065.5, 137955.2, 139845.0, 141734.7, 143624.5, 145514.3, 147404.0, 149293.8, 151183.6, 153073.3, 154963.1, 156852.9, 158742.6, 160632.4, 162522.2, 164411.9, 166301.7, 168191.4, 170081.2, 171971.0, 173860.7, 175750.5, 177640.3, 179530.0, 181419.8, 183309.6, 185199.3, 187089.1, 188978.8, 190868.6, 192758.4, 194648.1, 196537.9, 198427.7, 200317.4, 202207.2, 204097.0, 205986.7, 207876.5, 209766.2, 211656.0, 213545.8, 215435.5, 217325.3, 219215.1, 221104.8, 222994.6, 224884.4, 226774.1, 228663.9, 230553.6, 232443.4, 234333.2, 236222.9, 238112.7, 240002.5, 241892.2, 243782.0, 245671.8, 247561.5, 249451.3, 251341.0, 253230.8, 255120.6, 257010.3, 258900.1, 260789.9, 262679.6, 264569.4, 266459.2],
+ "sections": [
+  {
+   "start_ms": 2.5,
+   "start_bar": 0,
+   "label": "intro",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 30238.7,
+   "start_bar": 16,
+   "label": "verse",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 45356.8,
+   "start_bar": 24,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": "build",
+   "uncertain": true,
+   "note": ""
+  },
+  {
+   "start_ms": 60474.9,
+   "start_bar": 32,
+   "label": "build",
+   "lclass": "build",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 75593.0,
+   "start_bar": 40,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 120947.3,
+   "start_bar": 64,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 139845.0,
+   "start_bar": 74,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 173860.7,
+   "start_bar": 92,
+   "label": "build",
+   "lclass": "build",
+   "alt": "low",
+   "uncertain": false,
+   "note": "after a 2-bar stop"
+  },
+  {
+   "start_ms": 204097.0,
+   "start_bar": 108,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  }
+ ],
+ "end_ms": 264569.4,
+ "events": [
+  {
+   "kind": "stop",
+   "start_ms": 170081.2,
+   "end_ms": 173860.7
+  }
+ ],
+ "vocal_spans_ms": [
+  [29766.2, 35908.0],
+  [37325.3, 57167.8],
+  [60002.5, 65199.3],
+  [66144.2, 69451.3],
+  [70396.2, 75593.0],
+  [88348.9, 92128.4],
+  [105829.2, 120474.9],
+  [124254.4, 130396.2],
+  [131813.5, 150711.1],
+  [154490.7, 159215.1],
+  [160632.4, 163939.5],
+  [164884.4, 170553.6],
+  [201734.7, 204097.0],
+  [216852.9, 219215.1]
+ ],
+ "confidence": "medium",
+ "evidence": "Stems: full bass + drum intro 0-16, beatless verse 16-24, drums under the verse 24-32, drums out 32-40, full 40-64, beatless 64-74, lighter drums 74-90, 2-bar stop 90-92, bass without drums 92-108 (drums rising at the end), full 108-140. User cues b15 C32 D40 E64.",
+ "version_group": "",
+ "labelled_by": "evidence",
+ "user_cue_hints": [
+  {
+   "slot": "A",
+   "ms": 47.0
+  },
+  {
+   "slot": "B",
+   "ms": 29806.0
+  },
+  {
+   "slot": "C",
+   "ms": 60296.0
+  },
+  {
+   "slot": "D",
+   "ms": 75644.0
+  },
+  {
+   "slot": "F",
+   "ms": 234365.0
+  },
+  {
+   "slot": "E",
+   "ms": 120996.0
+  }
+ ]
+}

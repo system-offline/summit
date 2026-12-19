@@ -1,0 +1,128 @@
+{
+ "id": 2034,
+ "uid": "5cc3824242dc4ff5",
+ "title": "Tunes Since '89",
+ "artist": "KING BOOO!",
+ "genre": "",
+ "group": "house",
+ "path": "/Users/wlauer/Music/Music/Media.localized/Music/KING BOOO!/Tunes Since '89/01 Tunes Since '89.m4a",
+ "duration_ms": 220164.5,
+ "grid": {
+  "source": "analyzed",
+  "bpm": 133.0,
+  "first_downbeat_ms": 16.73,
+  "markers": []
+ },
+ "bars_ms": [16.7, 1821.2, 3625.8, 5430.3, 7234.8, 9039.3, 10843.8, 12648.3, 14452.8, 16257.3, 18061.8, 19866.4, 21670.9, 23475.4, 25279.9, 27084.4, 28888.9, 30693.4, 32497.9, 34302.4, 36107.0, 37911.5, 39716.0, 41520.5, 43325.0, 45129.5, 46934.0, 48738.5, 50543.0, 52347.6, 54152.1, 55956.6, 57761.1, 59565.6, 61370.1, 63174.6, 64979.1, 66783.6, 68588.2, 70392.7, 72197.2, 74001.7, 75806.2, 77610.7, 79415.2, 81219.7, 83024.2, 84828.8, 86633.3, 88437.8, 90242.3, 92046.8, 93851.3, 95655.8, 97460.3, 99264.9, 101069.4, 102873.9, 104678.4, 106482.9, 108287.4, 110091.9, 111896.4, 113700.9, 115505.5, 117310.0, 119114.5, 120919.0, 122723.5, 124528.0, 126332.5, 128137.0, 129941.5, 131746.1, 133550.6, 135355.1, 137159.6, 138964.1, 140768.6, 142573.1, 144377.6, 146182.1, 147986.7, 149791.2, 151595.7, 153400.2, 155204.7, 157009.2, 158813.7, 160618.2, 162422.7, 164227.3, 166031.8, 167836.3, 169640.8, 171445.3, 173249.8, 175054.3, 176858.8, 178663.3, 180467.9, 182272.4, 184076.9, 185881.4, 187685.9, 189490.4, 191294.9, 193099.4, 194903.9, 196708.5, 198513.0, 200317.5, 202122.0, 203926.5, 205731.0, 207535.5, 209340.0, 211144.5, 212949.1, 214753.6, 216558.1, 218362.6],
+ "sections": [
+  {
+   "start_ms": 16.7,
+   "start_bar": 0,
+   "label": "intro",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 16257.3,
+   "start_bar": 9,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 45129.5,
+   "start_bar": 25,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 74001.7,
+   "start_bar": 41,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": true,
+   "note": ""
+  },
+  {
+   "start_ms": 102873.9,
+   "start_bar": 57,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 131746.1,
+   "start_bar": 73,
+   "label": "build",
+   "lclass": "build",
+   "alt": null,
+   "uncertain": true,
+   "note": "loudness and drums rise from ~73-77; start uncertain"
+  },
+  {
+   "start_ms": 146182.1,
+   "start_bar": 81,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 175054.3,
+   "start_bar": 97,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": true,
+   "note": ""
+  },
+  {
+   "start_ms": 203926.5,
+   "start_bar": 113,
+   "label": "outro",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  }
+ ],
+ "end_ms": 207535.5,
+ "events": [],
+ "vocal_spans_ms": [
+  [16.7, 2723.5],
+  [19415.2, 20768.6],
+  [21670.9, 35655.8],
+  [43325.0, 50091.9],
+  [57310.0, 64528.0],
+  [66783.6, 68137.0],
+  [74903.9, 78061.8],
+  [82122.0, 84377.6],
+  [88437.8, 92046.8],
+  [94302.4, 96107.0],
+  [102422.7, 107385.2],
+  [118212.2, 132197.2],
+  [145731.0, 146633.3],
+  [148437.8, 151144.5],
+  [161520.5, 165129.5],
+  [172798.7, 180467.9],
+  [182272.4, 183625.8],
+  [190392.7, 193099.4],
+  [202122.0, 204828.8]
+ ],
+ "confidence": "medium",
+ "evidence": "The short original: a one-bar vocal lead-in, so phrases start on bars = 1 mod 8. Drums 1-9 light, full kick 9, bass 25-57 (32 bars), beatless breakdown 57, drums creep back 76-80, bass 81-113.",
+ "version_group": "tunes_since_89",
+ "labelled_by": "evidence",
+ "user_cue_hints": []
+}
