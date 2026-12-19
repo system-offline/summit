@@ -1125,9 +1125,9 @@ fn degrade(c: &mut Cue, m: LayerMask) {
     }
     let mfam = if let Some(Effect::Motif(fx)) = &c.effect { Some(fx.family) } else { None };
     let pulse = matches!(c.effect, Some(Effect::Pulse { .. }) | Some(Effect::Sparkle { .. }) | Some(Effect::Notes(_))) || mfam == Some(crate::motif::Family::Pulse);
-    let movement = matches!(c.effect, Some(Effect::Chase { .. }) | Some(Effect::Run { .. }) | Some(Effect::Rainbow { .. }) | Some(Effect::Alternate { .. }) | Some(Effect::Wave(_))) || matches!(mfam, Some(crate::motif::Family::Chase | crate::motif::Family::Run | crate::motif::Family::Alternate));
+    let movement = matches!(c.effect, Some(Effect::Chase { .. }) | Some(Effect::Run { .. }) | Some(Effect::Rainbow { .. }) | Some(Effect::Alternate { .. }) | Some(Effect::Wave(_)) | Some(Effect::Motion(_))) || matches!(mfam, Some(crate::motif::Family::Chase | crate::motif::Family::Run | crate::motif::Family::Alternate));
     if (pulse && !m.allows(Layer::Pulse)) || (movement && !m.allows(Layer::Movement)) {
-        if let Some(Effect::Chase { colors, .. }) | Some(Effect::Alternate { colors, .. }) | Some(Effect::Motif(crate::motif::MotifFx { colors, .. })) = &c.effect {
+        if let Some(Effect::Chase { colors, .. }) | Some(Effect::Alternate { colors, .. }) | Some(Effect::Motif(crate::motif::MotifFx { colors, .. })) | Some(Effect::Motion(crate::motion::MotionFx { colors, .. })) = &c.effect {
             if let Some(&first) = colors.first() {
                 c.color = first;
             }

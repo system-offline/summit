@@ -224,7 +224,7 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
     // underneath: not spans to avoid. Leitmotif's returns get the track's sweep too (escalated on later drops), so the
     // one idea carries through the repeats instead of the repeat freezing the old look.
     let taken: Vec<(f64, f64)> =
-        show.blocks.iter().filter(|b| !matches!(b.block.as_str(), "pianissimo" | "earned_colour" | "emotional_temperature" | "leitmotif")).map(|b| (b.start, b.end)).collect();
+        show.blocks.iter().filter(|b| !matches!(b.block.as_str(), "pianissimo" | "earned_colour" | "emotional_temperature" | "leitmotif") && !b.block.starts_with("motion_")).map(|b| (b.start, b.end)).collect();
     let seed = p.seed;
     let inward = h(seed, 1) < 0.5;
     let master = p.intensity.clamp(0.05, 1.0);

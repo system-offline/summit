@@ -34,6 +34,9 @@ pub const SPATIAL: u64 = 0x59A7_1A10;
 /// [accentlight] accent markers → light (for the accents agent).
 pub const ACCENTS: u64 = 0xACCE_4700;
 
+/// [motion] the motion kit and which phrases move (`motion/gen.rs`).
+pub const MOTION: u64 = 0x3071_0200;
+
 /// The variation seed's stream for one subsystem.
 pub fn stream(p: &GenParams, salt: u64) -> u64 {
     mix(p.seed, salt)

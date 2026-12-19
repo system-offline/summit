@@ -100,6 +100,8 @@ pub struct GenParams {
     pub accents: crate::accents::AccentParams,
     /// [seeds] parts kept across a new variation (`seeds::Locks`).
     pub locks: crate::seeds::Locks,
+    /// [motion] moves across wedges + bars: "auto" / "off", and the moves switched off (`motion/gen.rs`).
+    pub motion: crate::motion::gen::MotionParams,
 }
 
 impl Default for GenParams {
@@ -138,6 +140,7 @@ impl GenParams {
             cohesion: 1.0,             // [motif]
             accents: Default::default(), // [accents]
             locks: Default::default(), // [seeds]
+            motion: Default::default(), // [motion]
         };
         match style {
             "chill" => GenParams {
@@ -631,6 +634,10 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     } else {
         None
     };
+    // [motion] the track's kit of moves across wedges + bars (None = Motion off: the motif alone)
+    let director = motif.as_ref().and_then(|(m, _, prof)| crate::motion::gen::Director::new(a, p, m, prof));
+    let mut motion_lanes: Vec<crate::blocks::BlockSpan> = vec![];
+    let mut motion_bars: Vec<Cue> = vec![];
     let strobe = p.strobe.clamp(0.0, 1.0);
     let master = p.intensity.clamp(0.05, 1.0);
     let nfam = family.len();
@@ -757,7 +764,37 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 };
                 let np = parts.len() as f32;
                 let odd = ci % 2 == 1;
-                for (k, &(a0, a1)) in parts.iter().enumerate() {
+                // [motion] a move across wedges + bars for this phrase (None = the motif's own look)
+                let moved = director.as_ref().and_then(|d| d.phrase(&crate::motion::gen::PhraseIn { si, ci, n: chunks.len(), kind: sec.kind, var: v, start: cs, end: cend, pal, has_kick, energy: en }));
+                let is_moved = moved.is_some();
+                let mut bars_free = false;
+                if let Some(ph) = moved {
+                    for mut w in ph.wedges {
+                        w.intensity = follow(w.intensity);
+                        w.intensity_to = w.intensity_to.map(follow);
+                        ctx.wedges.push(w);
+                    }
+                    bars_free = ph.bars_free;
+                    for mut b in ph.bars {
+                        b.intensity = follow(b.intensity);
+                        b.intensity_to = b.intensity_to.map(follow);
+                        if bars_free {
+                            motion_bars.push(b); // offered to the pixel patterns first (`motion::gen::finish`)
+                        } else {
+                            ctx.bars.push(b);
+                        }
+                    }
+                    let name = ph.mv.name().0;
+                    match motion_lanes.last_mut() {
+                        Some(l) if l.block == ph.mv.lane() && (l.end - cs).abs() < 1e-6 && l.why == ph.why => l.end = cend,
+                        _ => motion_lanes.push(crate::blocks::BlockSpan { block: ph.mv.lane(), start: cs, end: cend, why: ph.why.clone() }),
+                    }
+                    let tag = format!("motion: {name}");
+                    if !why.contains(&tag) {
+                        why.push(tag);
+                    }
+                }
+                for (k, &(a0, a1)) in parts.iter().enumerate().filter(|_| !is_moved || bars_free) {
                     let f = (ci as f32 + (k as f32 + 0.5) / np) / n;
                     let quant = |b: f32| ctx.speed(b);
                     let (pf, pl, bf, bl) = crate::motif::looks(mt, v, pal, f, odd, &quant);
@@ -766,7 +803,9 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                         w.fade_in = ((a1 - a0) / 4.0).min(8.0);
                     }
                     w.effect = Some(crate::motif::effect(mt, pf, false));
-                    ctx.wedges.push(w);
+                    if !is_moved {
+                        ctx.wedges.push(w);
+                    }
                     // inside the full statement the bars sit out every other phrase (density)
                     let bl = if matches!(v.kind, VarKind::Statement | VarKind::Escalated) && odd && v.level < 3 { bl * 0.3 } else { bl };
                     let bc = bf.colors.first().copied().unwrap_or(pal[0]);
@@ -791,7 +830,11 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     let quant = |b: f32| ctx.speed(b);
                     let fx = crate::motif::fill(mt, pal, &quant);
                     let mut w = cue(fs, cend, fx.colors[0], follow(if v.kind == VarKind::Groove { 0.8 } else { 1.0 }));
-                    w.effect = Some(crate::motif::effect(mt, fx, false));
+                    // [motion] a moving phrase ends on quick passes of the same kind of motion
+                    w.effect = Some(match director.as_ref().filter(|_| is_moved) {
+                        Some(d) => Effect::Motion(d.fill(pal, fs)),
+                        None => crate::motif::effect(mt, fx, false),
+                    });
                     ctx.wedges.push(w);
                     ctx.bars.push(cue(fs, cend, pal[0], 0.0));
                     if !looks_used.contains(&"fill: the motif doubled on the last bar of each phrase") {
@@ -1102,8 +1145,15 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
             show.meta.notes.push(format!("motif: {en}"));
         }
     }
+    // [motion] the moves' lanes (the generic pixel patterns below stay out of them: wedges and bars
+    // are one picture there); a lane whose cues a block or an idea replaced since is dropped
+    if !motion_lanes.is_empty() {
+        show.blocks.extend(motion_lanes);
+        show.blocks.sort_by(|x, y| x.start.total_cmp(&y.start));
+    }
     // [pixels] pixel patterns on the bars, outside the blocks' spans (no-op at pixels.amount 0)
     crate::pixels::gen::apply(a, p, &mut show);
+    crate::motion::gen::finish(p, &mut show, director.as_ref(), motion_bars);
     // [accents] punctuation on the accent markers, above everything, at their exact times (no-op unless on)
     crate::accents::gen::apply(a, p, &mut show, motif.as_ref().map(|m| m.0.shape), &|si| splan.as_ref().and_then(|sp| sp.sections.get(si.min(sp.sections.len().max(1) - 1))).map(|c| [c.scheme.base.target, c.scheme.contrast.target, c.scheme.accent.target]).unwrap_or(family[base_pal]));
     // [schemes] realise swatches per fixture type, strobe colours, record schemes + why

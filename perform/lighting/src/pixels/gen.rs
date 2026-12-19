@@ -76,7 +76,7 @@ fn colours_at(show: &Show, group: &str, b: f64) -> Option<(Color, Option<Color>)
     let t = show.tracks.iter().find(|t| t.group == group)?;
     let c = t.cues.iter().find(|c| c.start <= b && b < c.end && c.intensity > 0.0)?;
     let first = match &c.effect {
-        Some(Effect::Chase { colors, .. }) | Some(Effect::Alternate { colors, .. }) | Some(Effect::Motif(crate::motif::MotifFx { colors, .. })) if !colors.is_empty() => colors[0],
+        Some(Effect::Chase { colors, .. }) | Some(Effect::Alternate { colors, .. }) | Some(Effect::Motif(crate::motif::MotifFx { colors, .. })) | Some(Effect::Motion(crate::motion::MotionFx { colors, .. })) if !colors.is_empty() => colors[0],
         _ => c.color,
     };
     Some((first, c.color_to))
@@ -111,7 +111,9 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
     let mut prev: Option<Pattern> = None;
     // building blocks own their spans (they shape the bars themselves): pixel patterns stay out
     // (level-only marks such as pianissimo scale everything at render time: not a span to avoid)
-    let spans: Vec<(f64, f64)> = show.blocks.iter().filter(|b| !matches!(b.block.as_str(), "pianissimo")).map(|b| (b.start, b.end)).collect();
+    // [motion] a move's lane is no block: the patterns stay out only where the bars are part of the move
+    let mut spans: Vec<(f64, f64)> = show.blocks.iter().filter(|b| !matches!(b.block.as_str(), "pianissimo") && !b.block.starts_with("motion_")).map(|b| (b.start, b.end)).collect();
+    spans.extend(show.tracks.iter().filter(|t| t.group == p.secondary_group).flat_map(|t| &t.cues).filter(|c| matches!(c.effect, Some(Effect::Motion(_)))).map(|c| (c.start, c.end)));
     let mut count = 0usize;
     // [motif] the pixel bars play the motif's movement too: one peak and one calm pattern a track
     let motif: Option<(Pattern, Pattern, Vec<crate::motif::VarKind>)> =

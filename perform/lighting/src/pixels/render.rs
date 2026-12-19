@@ -35,7 +35,7 @@ pub struct RenderPx {
 
 fn show_has_px(show: &PreparedShow, map: &PixelMap) -> bool {
     show.compiled.show.tracks.iter().flat_map(|t| &t.cues).any(|c| match &c.effect {
-        Some(Effect::Pixel(_)) => true,
+        Some(Effect::Pixel(_)) | Some(Effect::Motion(_)) => true, // [motion]
         Some(Effect::Build(_)) | Some(Effect::Accent(_)) => map.has_pixels(), // [accents]
         _ => false,
     })
@@ -147,6 +147,38 @@ impl RenderPx {
                             looks[fi] = emitted_to_look(column_mean(fx, &self.frame, x, j, n), &base);
                             if nov > 0 {
                                 self.repx[fi] = true; // [accents]
+                            }
+                        }
+                    }
+                }
+                // [motion] the cells of a pixel bar draw the motion at their own height; every fixture
+                // sits at its plan position (single-cell ones are redrawn only when that differs
+                // from their place in the group)
+                Some(Effect::Motion(fx)) => {
+                    for (j, &fi) in fixtures.iter().enumerate() {
+                        if fi >= looks.len() || self.claimed[fi] {
+                            continue;
+                        }
+                        self.claimed[fi] = true;
+                        let x = col_x(&self.map, fi, j, n);
+                        let r = self.map.range(fi);
+                        if r.len() > 1 {
+                            let base = super::raw(|| crate::show::eval_cue(c, t, beat, j, n));
+                            // what sits on top of the cue at fixture level (section levels) carries over
+                            let own = crate::show::eval_cue(c, t, beat, j, n);
+                            let k = if nov == 0 && own.intensity > 1e-3 { (looks[fi].intensity / own.intensity).min(1.5) } else { 1.0 };
+                            let nc = r.len();
+                            for (row, ci) in r.clone().enumerate() {
+                                let (col, l) = crate::motion::look(fx, beat, x, Some((row as f32 + 0.5) / nc as f32), base.color);
+                                cells[ci] = Look { color: col, intensity: (base.intensity * l * k).clamp(0.0, 1.0) };
+                            }
+                            looks[fi] = summarize(&cells[r]);
+                        } else if (x - crate::motion::index_x(j, n)).abs() > 0.02 {
+                            let base = super::raw(|| crate::show::eval_cue(c, t, beat, j, n));
+                            let (col, l) = crate::motion::look(fx, beat, x, None, base.color);
+                            looks[fi] = Look { color: col, intensity: (base.intensity * l).clamp(0.0, 1.0) };
+                            if nov > 0 {
+                                self.repx[fi] = true;
                             }
                         }
                     }
