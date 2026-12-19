@@ -1075,6 +1075,11 @@ pub fn repair_dir(dir: &Path, skip: Option<&str>) -> Vec<String> {
                 if let Ok(n) = fix_wav(p) {
                     frames += n;
                 }
+            } else if p.extension().map(|e| e == "flac").unwrap_or(false) {
+                // [crashproof] the STREAMINFO total is 0 until a clean finish: set it to what decodes
+                if let Ok(n) = fix_flac(p) {
+                    frames += n;
+                }
             }
         }
         if let Some(c) = &info.cue_path {
@@ -1092,6 +1097,54 @@ pub fn repair_dir(dir: &Path, skip: Option<&str>) -> Vec<String> {
         }
     }
     out
+}
+
+/// [crashproof] A FLAC recording cut short by a crash: count the samples of every whole frame that decodes and
+/// write that total into STREAMINFO (players then show the right length and stop cleanly before a torn last
+/// frame). Only Summit's own recordings (STREAMINFO as the single, last metadata block). Returns the frames.
+pub fn fix_flac(path: &Path) -> io::Result<u64> {
+    use symphonia::core::codecs::audio::AudioDecoderOptions;
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::formats::{FormatOptions, TrackType};
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidData, m.to_string());
+    let mut head = [0u8; 26];
+    File::open(path)?.read_exact(&mut head)?;
+    if &head[0..4] != b"fLaC" || head[4] != 0x80 || head[7] != 34 {
+        return Err(bad("not a Summit FLAC"));
+    }
+    let frames = std::panic::catch_unwind(|| -> Result<u64, String> {
+        let mss = MediaSourceStream::new(Box::new(File::open(path).map_err(|e| e.to_string())?), Default::default());
+        let mut hint = Hint::new();
+        hint.with_extension("flac");
+        let mut fmt = symphonia::default::get_probe()
+            .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+            .map_err(|e| e.to_string())?;
+        let track = fmt.default_track(TrackType::Audio).ok_or("no audio track")?.clone();
+        let params = track.codec_params.as_ref().and_then(|c| c.audio()).ok_or("no audio params")?.clone();
+        let mut dec = symphonia::default::get_codecs()
+            .make_audio_decoder(&params, &AudioDecoderOptions::default())
+            .map_err(|e| e.to_string())?;
+        let mut n = 0u64;
+        while let Ok(Some(p)) = fmt.next_packet() {
+            match dec.decode(&p) {
+                Ok(buf) => n += buf.frames() as u64,
+                Err(_) => break,
+            }
+        }
+        Ok(n)
+    })
+    .map_err(|_| bad("decoder panicked"))?
+    .map_err(|e| bad(&e))?;
+    let old = u64::from_be_bytes(head[18..26].try_into().unwrap_or([0; 8]));
+    let mask = (1u64 << 36) - 1;
+    let new = (old & !mask) | (frames & mask);
+    let mut f = OpenOptions::new().write(true).open(path)?;
+    f.seek(SeekFrom::Start(18))?;
+    f.write_all(&new.to_be_bytes())?;
+    f.sync_all()?;
+    Ok(frames)
 }
 
 /// Set a WAV's RIFF/data sizes from its length (whole frames). Returns the frame count.
