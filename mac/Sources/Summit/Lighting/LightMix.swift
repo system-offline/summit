@@ -31,7 +31,7 @@ struct LightMixState: Equatable {
     }
 }
 
-enum LightMixText {
+@MainActor enum LightMixText {
     static var lead: String { L("light.mix.lead", en: "LEAD", ja: "リード") }
     static var blend: String { L("light.mix.blend", en: "BLEND", ja: "ブレンド") }
     static var layer: String { L("light.mix.layer", en: "LAYER", ja: "レイヤー") }
@@ -40,6 +40,8 @@ enum LightMixText {
     static var auto: String { L("light.mix.role.auto", en: "Auto (worked out from the mix)", ja: "自動（ミックスから判断）") }
     static var primary: String { L("light.mix.role.primary", en: "Primary: a full track", ja: "プライマリ：フルトラック") }
     static var layerChoice: String { L("light.mix.role.layer", en: "Layer: loop, drums, samples, acapella", ja: "レイヤー：ループ、ドラム、サンプル、アカペラ") }
+    static var offChoice: String { L("light.mix.role.off", en: "Off: keep this deck out of the lights", ja: "オフ：このデッキを照明に出さない") }
+    static var off: String { L("light.mix.off", en: "OFF", ja: "オフ") }
     static func holdOn(_ d: Int) -> String {
         L("light.mix.holdOn", en: "Hold the lights on deck {d}", ja: "照明をデッキ{d}に固定", ["d": performDeckLetter(d)])
     }
@@ -47,6 +49,7 @@ enum LightMixText {
     static func tag(_ s: LightMixState, _ d: Int) -> String? {
         guard s.mode == .auto, s.roles.indices.contains(d) else { return nil }
         if s.hold == d { return held }
+        if s.choices[d] == .off { return off }
         switch s.roles[d] {
         case .lead: return lead
         case .second: return blend
@@ -73,6 +76,7 @@ struct LightRoleTag: View {
                     pick(.auto, LightMixText.auto, s)
                     pick(.primary, LightMixText.primary, s)
                     pick(.layer, LightMixText.layerChoice, s)
+                    pick(.off, LightMixText.offChoice, s)
                 }
                 Divider()
                 if s.hold == deck {

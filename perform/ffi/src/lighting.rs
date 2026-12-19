@@ -71,7 +71,7 @@ pub struct PELightFrame {
     pub jobs_running: u32,
     pub _pad2: u32,
     /// [mixlight] Per deck: role now (0 off, 1 lead, 2 second primary, 3 layer), kind (1 = layer,
-    /// inferred or chosen, audible or not), the user's choice (0 auto, 1 primary, 2 layer).
+    /// inferred or chosen, audible or not), the user's choice (0 auto, 1 primary, 2 layer, 3 off).
     pub roles: [u8; PE_LIGHT_DECKS],
     pub layer: [u8; PE_LIGHT_DECKS],
     pub role_choice: [u8; PE_LIGHT_DECKS],
@@ -572,7 +572,7 @@ pub extern "C" fn pe_light_serial_ports_json() -> *mut c_char {
 
 /// Commands as JSON: {"type":"blackout","on":bool} | {"type":"master","value":0..1} |
 /// {"type":"follow","mode":"auto"|"faders"|"loudest"} | {"type":"hold","deck":0..3|null} |
-/// {"type":"role","deck":0..3,"role":"auto"|"primary"|"layer"} | {"type":"follow_master","on":bool} (legacy) | {"type":"autoloop","name":"dynamic"|"upbeat"|"smooth"|"random"|null} |
+/// {"type":"role","deck":0..3,"role":"auto"|"primary"|"layer"|"off"} | {"type":"follow_master","on":bool} (legacy) | {"type":"autoloop","name":"dynamic"|"upbeat"|"smooth"|"random"|null} |
 /// {"type":"source","name":"engine"|"prodjlink"} (which decks the lights follow; lighting_link.rs).
 #[no_mangle]
 pub unsafe extern "C" fn pe_light_command(h: *const PEEngine, json: *const c_char) -> i32 {
@@ -623,8 +623,9 @@ pub unsafe extern "C" fn pe_light_command(h: *const PEEngine, json: *const c_cha
                     "auto" => perform_lighting::RoleChoice::Auto,
                     "primary" => perform_lighting::RoleChoice::Primary,
                     "layer" => perform_lighting::RoleChoice::Layer,
+                    "off" => perform_lighting::RoleChoice::Off,
                     r => {
-                        set_error(format!("role: unknown role {r:?} (auto | primary | layer)"));
+                        set_error(format!("role: unknown role {r:?} (auto | primary | layer | off)"));
                         return PE_ERR_ARG;
                     }
                 };

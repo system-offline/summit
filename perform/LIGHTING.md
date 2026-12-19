@@ -205,7 +205,7 @@ generation: `pe_light_generate(h, track_id, path, bpm, beat_offset_s, duration_s
 `pe_light_set_output(h, kind, target, universe)` (0 none, 1 Art-Net "host[:port]", 2 Enttec "/dev/cu.…" + universe,
 3 Control One / Micro DMX, target = serial or NULL), `pe_light_serial_ports_json()`, `pe_light_usb_devices_json()`
 (read-only enumeration); `pe_light_command(h, json)` (`blackout`, `master`,
-`follow` (mode auto | faders | loudest), `hold` (deck 0..3 | null), `role` (deck, auto | primary | layer),
+`follow` (mode auto | faders | loudest), `hold` (deck 0..3 | null), `role` (deck, auto | primary | layer | off),
 `autoloop`; accepted while off); state: `pe_light_frame(h, PELightFrame*)` (128 B: enabled,
 running, fps, render µs, master, blackout, for each of the 4 decks light source / weight / position / role / kind /
 the user's role, follow mode, lead, second, share, hold, pending handover, jobs running),

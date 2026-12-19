@@ -166,6 +166,7 @@ final class LightModel {
     private(set) var venueSource: String?
     private(set) var blackout = false
     private(set) var master: Double = 1
+    @ObservationIgnored private var snapshotMix: LightMixState?
     /// [mixlight] How the lights follow the decks (default: by themselves).
     private(set) var followMode: Lighting.FollowMode = .auto
     private(set) var autoloop: String? = "dynamic"
@@ -264,7 +265,11 @@ final class LightModel {
         if self.app == nil {
             self.app = app
             TrackBadges.hasLights = { [weak self] id in self?.shows[id] != nil }
-            if Self.isSnapshot, let p = ProcessInfo.processInfo.environment["SUMMIT_LIGHT_SNAP"] { runSnapshotScript(p) }
+            if Self.isSnapshot, let p = ProcessInfo.processInfo.environment["SUMMIT_LIGHT_SNAP"] {
+                if p.contains("mix:") {   // [mixlight] deck loads need the library: wait for it
+                    Task { @MainActor [weak self] in try? await Task.sleep(nanoseconds: 3_000_000_000); self?.runSnapshotScript(p) }
+                } else { runSnapshotScript(p) }
+            }
         }
         refreshShows()
     }
@@ -310,6 +315,13 @@ final class LightModel {
                 PerformModel.shared.attach(api: app.api, library: app.library, playlists: app.playlists, player: app.player,
                                            toasts: app.toasts, undo: app.undoManager)
                 PerformModel.shared.load(id, deck: 0)
+            }
+            else if part == "mixstate" {
+                // [mixlight] snapshot QA: the indicator and the deck tags mid-blend (A leads, B 60 % in, C a layer)
+                var st = LightMixState()
+                st.lead = 0; st.second = 1; st.blend = 0.6
+                st.roles = [.lead, .second, .layer, .off]; st.layer = [false, false, true, false]
+                snapshotMix = st
             }
             else if part.hasPrefix("mix:") {
                 // [mixlight] snapshot QA: "mix:<idA>+<idB>+<idC>": A leads, B blending in without lows, C a looped
@@ -450,7 +462,7 @@ final class LightModel {
         if abs(us - renderMicros) > 0.5 { renderMicros = us }
         if f.outputOK != outputOK { outputOK = f.outputOK }
         let dl = (0..<Lighting.decks).map { f.deckLight($0) }
-        let mx = LightMixState(f)
+        let mx = snapshotMix ?? LightMixState(f)   // [mixlight] snapshot QA can pin a mix state ("mixstate")
         if mx != mix { mix = mx }
         if dl != deckLight { deckLight = dl }
         // A show bound right as a load finished can land on the previous load generation (the engine then drops it

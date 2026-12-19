@@ -258,7 +258,7 @@ typedef struct PELightFrame {
     uint32_t _pad2;
     uint8_t roles[PE_LIGHT_DECKS];       /* [mixlight] now: 0 off, 1 lead, 2 second primary, 3 layer */
     uint8_t layer[PE_LIGHT_DECKS];       /* [mixlight] kind: 1 = layer (inferred or chosen) */
-    uint8_t role_choice[PE_LIGHT_DECKS]; /* [mixlight] the user's choice: 0 auto, 1 primary, 2 layer */
+    uint8_t role_choice[PE_LIGHT_DECKS]; /* [mixlight] the user's choice: 0 auto, 1 primary, 2 layer, 3 off */
     int8_t hold;         /* [mixlight] deck the lead is held on, -1 = not held */
     int8_t pending;      /* [mixlight] deck a handover is waiting for its beat for, -1 = none */
     uint8_t _pad3[2];

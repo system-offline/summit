@@ -60,6 +60,8 @@ pub enum RoleChoice {
     Auto = 0,
     Primary = 1,
     Layer = 2,
+    /// Keep this deck out of the lights altogether.
+    Off = 3,
 }
 
 /// What a deck is doing in the light mix this frame.
@@ -356,8 +358,9 @@ impl MixBrain {
         let dt = if dt.is_finite() { dt.clamp(0.0, 0.25) } else { 0.0 };
         self.since += dt;
         let mut out = MixOut::default();
-        let pres: [f32; DECKS] = std::array::from_fn(|i| if f[i].active { f[i].presence() } else { 0.0 });
-        let dom: [f32; DECKS] = std::array::from_fn(|i| if f[i].active { f[i].dominance() } else { 0.0 });
+        let on = |i: usize| f[i].active && roles[i] != RoleChoice::Off;
+        let pres: [f32; DECKS] = std::array::from_fn(|i| if on(i) { f[i].presence() } else { 0.0 });
+        let dom: [f32; DECKS] = std::array::from_fn(|i| if on(i) { f[i].dominance() } else { 0.0 });
 
         // audibility (hysteresis) and layer evidence
         for i in 0..DECKS {
@@ -381,7 +384,7 @@ impl MixBrain {
         let evidence = |b: &MixBrain, i: usize| f[i].short || b.loop_entry[i] || f[i].stems_only || (!f[i].has_show && shows(i));
         let kinds = |b: &MixBrain, shield: i8| -> [bool; DECKS] {
             std::array::from_fn(|i| match roles[i] {
-                RoleChoice::Primary => false,
+                RoleChoice::Primary | RoleChoice::Off => false,
                 RoleChoice::Layer => true,
                 // the lead is not demoted by evidence that turns up while it leads (a loop set on
                 // it, its stems cut down): only a handover takes the look away
@@ -409,7 +412,7 @@ impl MixBrain {
             }
             self.pending = -1;
         } else {
-            let lead_ok = self.lead >= 0 && f[self.lead as usize].active;
+            let lead_ok = self.lead >= 0 && on(self.lead as usize);
             let lead_aud = lead_ok && aud[self.lead as usize];
             let challenger = best(&|i| aud[i] && !layer[i], &dom, self.lead);
             let first = self.lead < 0 || !lead_ok;
@@ -536,7 +539,7 @@ impl MixBrain {
         }
         for i in 0..DECKS {
             if i as i8 == lead {
-                if f[i].active {
+                if on(i) {
                     out.roles[i] = Role::Lead;
                     let e = f[i].energy.max(0.05);
                     out.w[i] = (room / e).clamp(pres[i], 1.0);

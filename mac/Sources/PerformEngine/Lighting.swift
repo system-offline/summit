@@ -200,8 +200,8 @@ public struct Lighting: @unchecked Sendable {
     public enum MixRole: UInt8, Sendable { case off = 0, lead = 1, second = 2, layer = 3 }
     /// The user's say on a deck's role (auto = inferred).
     public enum RoleChoice: UInt8, Sendable, CaseIterable {
-        case auto = 0, primary = 1, layer = 2
-        public var name: String { ["auto", "primary", "layer"][Int(rawValue)] }
+        case auto = 0, primary = 1, layer = 2, off = 3
+        public var name: String { ["auto", "primary", "layer", "off"][Int(rawValue)] }
     }
     public static let decks = Int(PE_LIGHT_DECKS)
     public func setFollow(_ mode: FollowMode) throws { try command(#"{"type":"follow","mode":"\#(mode.name)"}"#) }
