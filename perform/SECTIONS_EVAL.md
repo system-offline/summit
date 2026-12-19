@@ -207,3 +207,66 @@ truth strip, the analyses under it, mix and stem lanes, the user's cues as hints
 label-free checks flag. Click anywhere to play from there (the page plays the library file in place; nothing
 is copied; mp3, m4a and wav load in Chrome and Safari, AIFF only in Safari). Drag a boundary (snaps to bars, ⌥ for beats), double-click to split, change label / class, undo,
 and **Export** the corrected track into `sections_truth/overrides/`: from then on that is the truth.
+
+## dsp4 (`agent/secdsp`, `perform/analysis/src/segment/`) — 2026-12-18
+
+A second DSP segmenter behind a switch; v3 stays the default. Design in the module docs (`segment/mod.rs`): bar
+features (beat-ordered chroma, MFCC, levels, onsets, kick regularity, vocal spans), harmony and timbre
+self-similarity with checkerboard novelty at 2 / 4 / 8 bars, repetition stripes, boundaries by dynamic programming
+with a soft 4- / 8-bar length prior and a soft 4-bar phase pass, 1–2 bar pull-backs as their own short build, form
+(club / song) from a logistic fit on genre tags, then labels and a label-free self-check per section.
+
+- **Switch:** `segment::set_algo(Algo::Dsp4)`, the `SUMMIT_SECTIONS_ALGO=dsp4` environment variable, or the
+  `sections_algo` row in `settings` (`"dsp4"` / `"v3"`, read by the "structure" analyzer). Per call:
+  `sections::analyse_with` / `analyse_for_grid_with` / `core_adapter::structure_outputs_with`. Lighting
+  (`analyse_pcm`) follows the process-wide choice. Nothing in the app sets it yet.
+- **Output:** the same `Analysis.sections` / `boundaries` (every boundary has a confidence and a why) and the same
+  `segments` rows; `Analysis.segmenter` adds the form, each section's function (`pre_chorus`, `solo`, `interlude`
+  map onto `verse` / `build` / `bridge` kinds), its repetition group and its self-check confidence.
+- **Scorer names:** `--algo dsp4` (truth grid), `dsp4own`, `dsp4free`.
+- **Lab:** `cargo run --release -p summit_analysis --example segment_lab -- show|plot|check LIST.tsv …` (the label-free
+  checks below, on any track list; no truth needed).
+
+Anchor set (42 tracks, a sanity anchor, three settings were chosen with it in view: the novelty percentile, the
+level-step floor and the section price):
+
+| group | n | F on beat | F ± 1 bar | peak entry on beat | within a bar | offset (beats) | acc3 | cost / min | build in peak s | peak lit low s | peak missed s |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| ALL v3 | 42 | 62 | 72 | 76 | 85 | −0.14 | 77 | 7.72 | 27 | 21 | 805 |
+| ALL dsp4 | 42 | 55 | 64 | 86 | 95 | +0.02 | 86 | **5.77** | 53 | 45 | 558 |
+| song v3 → dsp4 | 9 | 50 → 65 | 65 → 74 | 58 → 81 | 77 → 90 | −0.48 → +0.01 | 67 → 86 | 10.38 → 6.02 | 8 → 0 | 2 → 0 | 250 → 224 |
+| house | 9 | 64 → 45 | 70 → 58 | 89 → 89 | 94 → 100 | +0.13 → +0.14 | 77 → 88 | 7.43 → 4.92 | 4 → 13 | 2 → 4 | 355 → 91 |
+| edm | 6 | 75 → 64 | 75 → 69 | 92 → 92 | 92 → 100 | | 81 → 85 | 6.85 → 5.92 | 0 → 17 | 2 → 28 | 38 → 23 |
+| disco | 6 | 65 → 63 | 68 → 68 | 75 → 92 | 83 → 100 | | 81 → 87 | 6.78 → 5.30 | 0 → 6 | 0 → 0 | 2 → 31 |
+| bass | 6 | 57 → 47 | 64 → 56 | 57 → 83 | 57 → 83 | | 81 → 85 | 5.78 → 6.17 | 0 → 2 | 15 → 14 | 4 → 45 |
+| hiphop | 3 | 68 → 33 | 68 → 49 | 75 → 67 | 75 → 92 | | 70 → 78 | 11.12 → 9.52 | 15 → 9 | 0 → 0 | 129 → 132 |
+| edit | 3 | 70 → 61 | 73 → 62 | 100 → 100 | 100 → 100 | | 84 → 88 | 4.65 → 3.67 | 0 → 6 | 0 → 0 | 28 → 13 |
+
+- Worse than v3: boundary F (dsp4 makes about 1.3 × the truth's section count: short pull-back builds and extra
+  verse / chorus splits count against precision), seconds of build inside a truth peak (53 vs 27) and of a peak lit
+  low (45 vs 21), and bass / hiphop are not better. `dsp4own` 6.09, `dsp4free` 5.70 cost / min (v3own 7.76, v3free 8.11).
+- Stability on the anchors (F ± 1 beat against the unperturbed run; v3 → dsp4): gain 99 → 99, EQ 94 → 88, trim 89 →
+  92, speed 96 → 87. Versions: boundary agreement is lower than v3's (55 / 50 / 81 / 44 % vs 78 / 86 / 100 / 100 %),
+  class agreement higher (84–100 % vs 56–96 %).
+
+Label-free checks on 575 library tracks (12 per genre tag with ≥ 9 tracks, 24 untagged, 40 version families;
+`segment_lab check`, v3 → dsp4). "Cost" here is a proxy (missed vocal entries and level steps, bars of build past a
+lift, peak looks on quiet bars), not the anchor cost; dsp4 uses vocal spans and level steps as evidence, so those two
+columns partly measure what it was built to do.
+
+| group | n | proxy cost / min | vocal entry on the bar / ± 1 | level step on the bar / ± 1 | level-step misses early : late | builds ending on a lift | starts kept under perturbation | same label |
+|---|---|---|---|---|---|---|---|---|
+| ALL | 575 | 1.68 → 1.46 | 45 / 68 → 58 / 87 % | 70 / 86 → 74 / 94 % | 280 : 700 → 472 : 568 | 93 → 92 % | 96 → 92 % | 96 → 93 % |
+| club genres | 263 | 2.00 → 1.71 | 45 / 69 → 57 / 87 % | 69 / 86 → 74 / 94 % | 133 : 372 → 221 : 311 | 96 → 92 % | 96 → 93 % | 96 → 94 % |
+| song genres | 160 | 1.33 → 1.21 | 46 / 70 → 60 / 88 % | 68 / 84 → 70 / 92 % | 90 : 148 → 136 : 117 | 84 → 94 % | 94 → 90 % | 94 → 91 % |
+| mixed / untagged | 152 | 1.49 → 1.28 | 45 / 66 → 61 / 86 % | 75 / 90 → 76 / 95 % | 57 : 180 → 115 : 140 | 95 → 91 % | 96 → 91 % | 97 → 93 % |
+
+- Form against the genre tag: 238 of 263 club-genre tracks called club form, 134 of 160 song-genre tracks song form.
+- Versions (186 ordered pairs): section starts found at the same music in the other version 47 → 55 %, with the
+  same look 33 → 34 %.
+- The self-check is weakly calibrated: by thirds of the track self-check (64 / 70 / 76 %), proxy cost 1.62 / 1.59 /
+  1.19 per min; on the anchors, cost 6.9 / 4.9 / 5.6 per min, r = −0.21 (n = 42). It flags implausible forms; it does
+  not yet tell a verse / chorus swap.
+- Time after decode, one core, mean of 575 tracks: v3 106 ms; dsp4 156 ms (segmenter 0.8 ms, mix vocal detector
+  50 ms, the rest is the shared STFT).
+- Plots: `~/Documents/Summit Sections/dsp/` (Heads Carolina 3874 and 1952, Don't You Want Me 3220, Tunes Since '89 2035).
