@@ -90,7 +90,7 @@ impl EnergyLive {
 
     fn step(slot: &mut Slot, want: f32, now: f64, bpm: f64) {
         // a deck that was not evaluated for a while (silent in the mix) comes back at the level
-        if slot.last.is_none_or(|t| now - t > 0.25 || now < t) {
+        if slot.last.is_some_and(|t| now - t > 0.25 || now < t) {
             slot.mix = want;
         }
         let dt = slot.last.map(|t| (now - t).clamp(0.0, 0.25)).unwrap_or(0.0);
@@ -108,9 +108,7 @@ impl EnergyLive {
     pub fn deck_show(&mut self, i: usize, show: &Arc<PreparedShow>, venue: &Venue, t_ms: f64, beat: f64, mask: crate::blocks::LayerMask, bpm: f64, now: f64, looks: &mut [Look], px: &mut RenderPx) {
         let want = if self.target.is_high() { 0.0 } else { 1.0 };
         let inline = self.inline;
-        if self.slots.len() <= i && want == 0.0 {
-            return;
-        }
+        // (the deck's show is tracked at High too: a change of level fades from what was playing)
         let slot = self.slot(i);
         if !slot.high.as_ref().is_some_and(|h| Arc::ptr_eq(h, show)) {
             let same_track = slot.low.is_some() && slot.high.as_ref().is_some_and(|h| h.compiled.show.meta.track_id == show.compiled.show.meta.track_id);
@@ -180,9 +178,6 @@ impl EnergyLive {
     #[allow(clippy::too_many_arguments)]
     pub fn deck_autoloop(&mut self, i: usize, name: &str, venue: &Venue, t_ms: f64, beat: f64, mask: crate::blocks::LayerMask, bpm: f64, now: f64, looks: &mut [Look], px: &mut RenderPx) {
         let want = if self.target.is_high() { 0.0 } else { 1.0 };
-        if self.slots.len() <= i && want == 0.0 {
-            return;
-        }
         let slot = self.slot(i);
         if slot.high.is_some() {
             // the deck's show went away

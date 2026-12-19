@@ -21,10 +21,13 @@ pub fn low_path(track_id: &str) -> PathBuf {
     low_dir().join(format!("{}.json", crate::show::sanitize(track_id)))
 }
 
-/// FNV-1a of the show's JSON: which exact High a Low belongs to.
+/// FNV-1a of the show's JSON as a reload writes it (a show fresh from the generator and the same
+/// show read back from its file have the same fingerprint): which exact High a Low belongs to.
 pub fn fingerprint(show: &Show) -> String {
+    let json = show.to_json();
+    let json = Show::from_json(&json).map(|s| s.to_json()).unwrap_or(json);
     let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for b in show.to_json().bytes() {
+    for b in json.bytes() {
         h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
     }
     format!("{h:016x}")
