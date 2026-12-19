@@ -39,7 +39,7 @@ enum SVPQuality: String, Codable, Sendable, CaseIterable {
     /// Render speed before anything was measured on this Mac (RENDER.md section 7, frames per second). A frame
     /// costs the same at 60 and at 120 (6 sub-frames each), so 120 takes twice as long per second of film.
     var defaultRenderFPS: Double {
-        switch self { case .p1080_120: 14; case .p1080_60: 14; case .p2160_60: 4 }
+        switch self { case .p1080_120: 13; case .p1080_60: 13; case .p2160_60: 3.5 }
     }
     var label: String {
         switch self { case .p1080_120: "1080p120"; case .p1080_60: "1080p60"; case .p2160_60: "4K60" }

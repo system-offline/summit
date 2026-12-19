@@ -124,6 +124,8 @@ What each step bought (1.5 s at the drop, 1080p60 with encode, three interleaved
 | rendering the next frame while the encoder works | under 2 % available | not built: the CPU side of a frame is 2 ms and encoding does not hold the renderer up |
 | reusing the haze or the whole frame from the previous frame | | not built: the haze drifts and the grain is new every frame, so nothing is exactly equal, and frames must not depend on render order |
 
+Full track through the Producer's pipeline (Fine Day Anthem showcase, 215.65 s, 12,939 frames, 1080p60 HEVC Main 10 with audio): 13 frames/s for the first 8,100 frames (load average 7 to 9), then other GPU jobs started on the machine (load average 22) and the rest ran at about 3 frames/s; 37 min 7 s in all, 420.7 MB. At the uncontended pace the whole film is about 17 minutes. The old renderer measured 3.1 to 6.3 frames/s on the same segments, about 50 minutes for the same film.
+
 Against the old renderer the picture differs by 41 to 55 dB PSNR on eight reference frames (the lowest is a 1/255 brightness shift from sampling a fading light at 6 instants instead of 10); frame-to-frame change on a static wide shot is the same (0.220 rms of 255 against 0.220 to 0.226), and 4 % higher on a close dolly shot, which is the sub-frame count 120 fps always had. Crops: `~/Documents/Summit Show Videos/render-speed/`.
 
 ## 8. Earlier measurements (M4 Pro, 24 GB, 2026-12-18, debug build, other teams' jobs running)
