@@ -168,3 +168,20 @@ private func waitFor(_ m: DLModel, _ seconds: Double = 30, _ ok: @MainActor () -
         #expect(m.findResult?.links.contains { $0.service == "beatport" } == true)
     }
 }
+
+/// The Apple-event plumbing of the Music script, with a script of the same shape that talks to no application:
+/// every (file, playlist) pair must arrive in the `run` handler as written.
+@Test func playlistPairsReachTheScriptAsWritten() {
+    let echo = """
+    on run argv
+        set problems to {}
+        repeat with pair in argv
+            set end of problems to ((item 1 of pair) & " -> " & (item 2 of pair))
+        end repeat
+        return {count of argv, problems}
+    end run
+    """
+    let r = DLAppleMusic.execute(source: echo, pairs: [("/tmp/a \"quoted\".m4a", "SC · Deep Cuts"), ("/tmp/b.m4a", "BC · Purchases")])
+    #expect(r.added == 2)
+    #expect(r.errors == ["/tmp/a \"quoted\".m4a -> SC · Deep Cuts", "/tmp/b.m4a -> BC · Purchases"])
+}

@@ -126,6 +126,14 @@ struct DLScreen: View {
             else { EmptyState(DLS.allHaveTitle, symbol: "checkmark.circle", message: DLS.allHaveMsg) }
         } else {
             DLList(m: m)
+                .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                    for p in providers {
+                        _ = p.loadObject(ofClass: URL.self) { url, _ in
+                            if let url { Task { @MainActor in m.dropped([url]) } }
+                        }
+                    }
+                    return true
+                }
         }
     }
 }

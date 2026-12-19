@@ -50,7 +50,7 @@ enum DLS {
         case .syncing: return ""
         case .handed: return L("dl.h.handed", en: "Apple Music is importing these. Summit adds them to playlists and analyses them when they arrive.", ja: "Apple Music が取り込み中です。届いたらプレイリストに追加して解析します。")
         case .ready: return L("dl.h.ready", en: "Bought on Bandcamp. Summit downloads these for you, in ALAC.", ja: "Bandcamp で購入済み。Summit が ALAC でダウンロードします。")
-        case .needsYou: return L("dl.h.needsYou", en: "Free downloads only you can click. Open one, save the file to Downloads: Summit picks it up.", ja: "あなたのクリックが必要な無料ダウンロード。開いて「ダウンロード」フォルダに保存すると、Summit が自動で取り込みます。")
+        case .needsYou: return L("dl.h.needsYou", en: "Free downloads only you can click. Open one, save the file to Downloads (or drop it here): Summit picks it up.", ja: "あなたのクリックが必要な無料ダウンロード。開いて「ダウンロード」フォルダに保存する（またはここにドロップする）と、Summit が取り込みます。")
         case .unavailable: return L("dl.h.unavailable", en: "Streaming only. Find them on Bandcamp or Beatport and save them to buy.", ja: "ストリーミングのみ。Bandcamp や Beatport で探して、購入用に保存できます。")
         case .toBuy: return L("dl.h.toBuy", en: "On your wishlist. Once bought, they show up under Ready.", ja: "ウィッシュリストにあります。購入すると「ダウンロード可能」に移ります。")
         case .have: return L("dl.h.have", en: "Matched to tracks in your library. Wrong match? Say it's a different version.", ja: "ライブラリの曲と一致しました。違う場合は「別バージョン」を押してください。")
@@ -115,6 +115,10 @@ enum DLS {
     // toasts
     static func ignoredToast(_ n: Int) -> String { L("dl.t.ignored", en: n == 1 ? "Ignored" : "Ignored {n} tracks", ja: "{n} 曲を無視しました", ["n": n]) }
     static func restoredToast(_ n: Int) -> String { L("dl.t.restored", en: n == 1 ? "Restored" : "Restored {n} tracks", ja: "{n} 曲を戻しました", ["n": n]) }
+    static func droppedToast(_ n: Int, _ matched: Int) -> String {
+        matched > 0 ? L("dl.t.dropped", en: "{m} matched to tracks waiting for a file", ja: "{m} 件を待機中の曲に割り当てました", ["m": matched])
+            : L("dl.t.droppedNone", en: "{n} added to the inbox; none matched a track that's waiting yet", ja: "{n} 件を受信フォルダに追加しました（待機中の曲には一致しませんでした）", ["n": n])
+    }
     static var differentToast: String { L("dl.t.different", en: "Marked as a different version. Summit will remember.", ja: "別バージョンとして記憶しました。") }
     static var sameToast: String { L("dl.t.same", en: "Marked as already in your library. Summit will remember.", ja: "所有済みとして記憶しました。") }
     static func discardedToast(_ n: Int) -> String { L("dl.t.discarded", en: n == 1 ? "Download discarded" : "{n} downloads discarded", ja: "{n} 件のダウンロードを破棄しました", ["n": n]) }

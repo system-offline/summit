@@ -464,6 +464,25 @@ final class DLModel {
         if let u = it.url.flatMap(URL.init(string:)) { openInBrowser(u) }
     }
 
+    /// Files dropped on the page (a free download saved somewhere else): copied into the inbox, where the service
+    /// layer matches them to the tracks waiting for a file. The originals stay where they are.
+    func dropped(_ urls: [URL]) {
+        let audio = urls.filter { ["m4a", "mp3", "wav", "aiff", "aif", "flac", "zip"].contains($0.pathExtension.lowercased()) }
+        guard !audio.isEmpty, !inboxDir.isEmpty else { return }
+        Task {
+            let inbox = URL(fileURLWithPath: inboxDir)
+            try? FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+            var copied = 0
+            for u in audio {
+                let dst = inbox.appendingPathComponent(u.lastPathComponent)
+                if !FileManager.default.fileExists(atPath: dst.path), (try? FileManager.default.copyItem(at: u, to: dst)) != nil { copied += 1 }
+            }
+            let claimed = (try? await service?.scanInbox()) ?? 0
+            await tick()
+            app?.toasts.show(DLS.droppedToast(copied, claimed))
+        }
+    }
+
     // MARK: - decisions (all undoable)
 
     func ignore(_ ids: [Int64], _ on: Bool = true) {

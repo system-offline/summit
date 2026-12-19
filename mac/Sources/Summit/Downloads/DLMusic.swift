@@ -80,13 +80,15 @@ final class DLAppleMusic: DLMusicApp, @unchecked Sendable {
     func addToPlaylists(_ adds: [DLPlaylistAdd]) async -> DLPlaylistResult {
         let pairs = adds.flatMap { a in a.playlists.map { (a.path, $0) } }
         guard !pairs.isEmpty else { return DLPlaylistResult() }
-        return await Task.detached(priority: .utility) { Self.run(pairs) }.value
+        return await Task.detached(priority: .utility) { Self.execute(source: Self.script, pairs: pairs) }.value
     }
 
-    /// Runs `script` with the pairs as its argv (an Apple event to the compiled script's `run` handler).
-    private static func run(_ pairs: [(String, String)]) -> DLPlaylistResult {
+    /// Runs a script shaped like `script` (returns `{added, problems}`) with the pairs as its argv: an Apple event
+    /// to the compiled script's `run` handler. Separate from `script` so a test can check the plumbing with a
+    /// script that talks to no application.
+    static func execute(source: String, pairs: [(String, String)]) -> DLPlaylistResult {
         var out = DLPlaylistResult()
-        guard let s = NSAppleScript(source: script) else { out.errors.append("couldn't build the Music script"); return out }
+        guard let s = NSAppleScript(source: source) else { out.errors.append("couldn't build the Music script"); return out }
         var err: NSDictionary?
         guard s.compileAndReturnError(&err) else { out.errors.append("Music script: \(err?[NSAppleScript.errorMessage] ?? "didn't compile")"); return out }
         let argv = NSAppleEventDescriptor.list()
@@ -96,12 +98,11 @@ final class DLAppleMusic: DLMusicApp, @unchecked Sendable {
             pair.insert(NSAppleEventDescriptor(string: p.1), at: 2)
             argv.insert(pair, at: i + 1)
         }
-        let params = NSAppleEventDescriptor.list()
-        params.insert(argv, at: 1)
-        // kASAppleScriptSuite / kASSubroutineEvent / keyASSubroutineName: call the handler named "run".
+        // 'aevt' / 'oapp': the event a script's `run` handler answers.
         let event = NSAppleEventDescriptor(eventClass: AEEventClass(0x61657674), eventID: AEEventID(0x6F617070), targetDescriptor: nil,
                                            returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
-        event.setParam(params, forKeyword: keyDirectObject)
+        // The direct object is argv itself (as `osascript` passes it).
+        event.setParam(argv, forKeyword: keyDirectObject)
         let r = s.executeAppleEvent(event, error: &err)
         if let err {
             let n = err[NSAppleScript.errorNumber] as? Int
