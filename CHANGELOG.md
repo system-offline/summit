@@ -2,6 +2,13 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 18 · 2026-12-18 · da8a098
+- **Better section breakdowns for every genre:** a new **Auto** mode combines Summit's analysis, a second audio segmenter and the All-In-One structure model, bar by bar. Songs now get intro / verse / chorus / bridge / outro instead of drops (Heads Carolina, Tails California), and club tracks keep their builds and drops. Lighting cost on the 42 checked tracks fell 7.7 → 3.2 per minute.
+- **Builds and drops land closer:** peak entries within a beat 76% → 91%; build lights inside a peak 27 s → 2 s (Don't You Want Me choruses 2 bars earlier; Tunes Since '89 drops back on the beat).
+- **Settings › Sections:** Auto, Analysis (no model) or Model. The model runs when a track is loaded on a deck or in a show, never during playback, and falls back to the analysis if it fails.
+- **Why each section looks the way it does:** the Grid editor and the lighting timeline show the method and confidence ("Analysis + model 78%").
+- Section analysis re-runs once across the library in the background (paused while you play), which also re-places auto cues.
+
 ## Release 17 · 2026-12-18 · 38fa69c
 - **Builds end where the music comes in:** light shows check every section start against the audio and move it to the beat where the level actually steps, so a build can no longer run into the chorus (Don't You Want Me: 3.5 s overrun → on the beat).
 - **Short builds get a short ramp,** and a black beat then a hit lands exactly on the entry.
