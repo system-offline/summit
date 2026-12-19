@@ -52,6 +52,9 @@ enum SVRCLI {
         if let p = value(a, "--size")?.lowercased().split(separator: "x").compactMap({ Int($0) }), p.count == 2 { (s.width, s.height) = (p[0], p[1]) }
         if let f = value(a, "--fps").flatMap(Int.init) { s.fps = f }
         if let n = value(a, "--vol").flatMap(Int.init) { s.volumeDownscale = n }
+        if let n = value(a, "--steps").flatMap(Int.init) { s.hazeSteps = n }
+        if let n = value(a, "--refl-vol").flatMap(Int.init) { s.reflectionHazeDownscale = n }
+        if let n = value(a, "--refl-steps").flatMap(Int.init) { s.reflectionHazeSteps = n }
         if let n = value(a, "--refl-stride").flatMap(Int.init) { s.reflectionStride = n }
         if let n = value(a, "--dof-taps").flatMap(Int.init) { s.dofTaps = n }
         if let f = value(a, "--format").flatMap(SVRSettings.PixelFormat.init(rawValue:)) { s.pixelFormat = f }
@@ -161,14 +164,15 @@ enum SVRCLI {
                 for k in 0..<3 { _ = try r.renderFrame(index: idx + k) }
                 let m = r.passSeconds.mapValues { $0 / 3 * 1000 }
                 for k in m.keys where !names.contains(k) { names.append(k) }
-                rows.append((t, edl.shots[edl.shotIndex(atMs: t * 1000)].name, m, wall))
+                if !names.contains("lights (count)") { names.append("lights (count)") }
+                rows.append((t, edl.shots[edl.shotIndex(atMs: t * 1000)].name, m.merging(["lights (count)": Double(r.lastLightCount)]) { a, _ in a }, wall))
             }
             let order = ["refl.geometry", "refl.volume", "refl.combine+mips", "geometry", "volume", "combine", "dof", "flares", "bloom", "composite", "output"]
             names.sort { (order.firstIndex(of: $0) ?? 99) < (order.firstIndex(of: $1) ?? 99) }
             print("pass".padding(toLength: 20, withPad: " ", startingAt: 0) + rows.map { String(format: "%9.1fs", $0.0) }.joined())
             print("".padding(toLength: 20, withPad: " ", startingAt: 0) + rows.map { String($0.1.prefix(9)).padding(toLength: 10, withPad: " ", startingAt: 0) }.joined())
             for n in names { print(n.padding(toLength: 20, withPad: " ", startingAt: 0) + rows.map { String(format: "%10.1f", $0.2[n] ?? 0) }.joined()) }
-            print("sum of passes".padding(toLength: 20, withPad: " ", startingAt: 0) + rows.map { String(format: "%10.1f", $0.2.values.reduce(0, +)) }.joined())
+            print("sum of passes".padding(toLength: 20, withPad: " ", startingAt: 0) + rows.map { String(format: "%10.1f", $0.2.filter { $0.key != "lights (count)" }.values.reduce(0, +)) }.joined())
             print("wall, unprofiled".padding(toLength: 20, withPad: " ", startingAt: 0) + rows.map { String(format: "%10.1f", $0.3) }.joined())
             return
         }

@@ -36,9 +36,10 @@ enum SVPQuality: String, Codable, Sendable, CaseIterable {
         switch self { case .p1080_120: 45_000_000; case .p1080_60: 30_000_000; case .p2160_60: 80_000_000 }
     }
     static let audioBitrate = 256_000
-    /// Render speed before anything was measured on this Mac (RENDER.md section 7, frames per second).
+    /// Render speed before anything was measured on this Mac (RENDER.md section 7, frames per second). A frame
+    /// costs the same at 60 and at 120 (6 sub-frames each), so 120 takes twice as long per second of film.
     var defaultRenderFPS: Double {
-        switch self { case .p1080_120: 12; case .p1080_60: 7.2; case .p2160_60: 1.7 }
+        switch self { case .p1080_120: 14; case .p1080_60: 14; case .p2160_60: 4 }
     }
     var label: String {
         switch self { case .p1080_120: "1080p120"; case .p1080_60: "1080p60"; case .p2160_60: "4K60" }

@@ -22,7 +22,7 @@ struct FUniforms {
     float4x4 invViewProj;
     float4 eye;        // xyz (this pass's eye: mirrored in the reflection pass), w time (s)
     float4 realEye;    // xyz the camera, w 1 in the reflection pass
-    float4 params;     // x haze density, y light count, z sub-frame seed, w depth-of-field taps
+    float4 params;     // x haze density, y light count, z sub-frame seed, w depth-of-field taps + 256 × haze steps per light
     float4 viewport;   // w, h, 1/w, 1/h of the full frame
     float4 lens;       // x focus distance, y coc scale (px), z max coc (px), w blades
     float4 lens2;      // x kernel rotation, y sub-sample offset 0..1, z dof on, w wet floor 0..1
@@ -264,7 +264,7 @@ fragment FVolOut filmVolFrag(FOut in [[stage_in]],
     float3 acc = 0;
     float wsum = 0, tsum = 0;
     int n = int(u.params.y);
-    const int S = 12;
+    const int S = int(u.params.w) / 256;
     for (int i = 0; i < n; i++) {
         VLight l = lights[i];
         float hw = l.dir.w;
@@ -400,7 +400,7 @@ fragment half4 filmDof(FOut in [[stage_in]],
     float R = tiles.sample(ps, uv).r;
     if (u.lens2.z < 0.5 || R < 0.75) return half4(half3(float3(c0.rgb) * weight), 1);
     float coc0 = float(c0.a), a0 = abs(coc0);
-    const int TAPS = int(u.params.w);
+    const int TAPS = int(u.params.w) % 256;
     float3 acc = float3(c0.rgb);
     float tot = 1.0;
     float blades = u.lens.w;

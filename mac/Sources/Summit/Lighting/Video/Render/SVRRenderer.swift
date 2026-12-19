@@ -35,6 +35,8 @@ final class SVRRenderer {
     /// waited for, so frames are slower; the picture is the same).
     var profiling = false
     private(set) var passSeconds: [String: Double] = [:]
+    /// Lights (beam sources) in the last sub-frame encoded.
+    private(set) var lastLightCount = 0
     private var stage = ""
     func resetProfile() { passSeconds = [:] }
 
@@ -250,13 +252,14 @@ final class SVRRenderer {
         let qw = (hw + 1) / 2, qh = (hh + 1) / 2
         let tw = (w + 15) / 16, th = (h + 15) / 16
         let vd = settings.volumeDownscale >= 4 ? 4 : 2
+        let rd = settings.reflectionHazeDownscale >= 8 ? 2 : 1
         let t = Targets(
             msaaColor: try tex(H, w, h, samples: 4, memoryless: true, usage: .renderTarget),
             msaaDepth: try tex(.depth32Float, w, h, samples: 4, memoryless: true, usage: .renderTarget),
             hdr: try tex(H, w, h), depth: try tex(.depth32Float, w, h),
             vol: try tex(H, max(1, (w + vd - 1) / vd), max(1, (h + vd - 1) / vd)), volT: try tex(.r32Float, max(1, (w + vd - 1) / vd), max(1, (h + vd - 1) / vd)),
             reflColor: try tex(H, hw, hh), reflDepth: try tex(.depth32Float, hw, hh),
-            reflVol: try tex(H, qw, qh), reflVolT: try tex(.r32Float, qw, qh),
+            reflVol: try tex(H, max(1, qw / rd), max(1, qh / rd)), reflVolT: try tex(.r32Float, max(1, qw / rd), max(1, qh / rd)),
             refl: try tex(H, hw, hh, mips: true),
             sceneTex: try tex(H, w, h), tiles: try tex(.r16Float, tw, th), tiles2: try tex(.r16Float, tw, th),
             accum: try tex(H, w, h),
@@ -572,6 +575,7 @@ final class SVRRenderer {
                 ns += 1
             }
         }
+        lastLightCount = nl
         let ep = slot.emissive.contents().bindMemory(to: SIMD4<Float>.self, capacity: max(scene.emitters.count, 1))
         for (k, e) in scene.emitters.enumerated() {
             let s = frame.states[e.fixture]
@@ -606,7 +610,7 @@ final class SVRRenderer {
             viewProj: vp, invViewProj: vp.inverse,
             eye: SIMD4(cam.pos, Float(tp.truncatingRemainder(dividingBy: 10000))),
             realEye: SIMD4(cam.pos, 0),
-            params: SIMD4(hazeDensity, Float(nl), Float(seed % 64), Float(min(max(settings.dofTaps, 8), 64))),
+            params: SIMD4(hazeDensity, Float(nl), Float(seed % 64), Float(min(max(settings.dofTaps, 8), 64) + 256 * min(max(settings.hazeSteps, 4), 32))),
             viewport: SIMD4(W, H, 1 / W, 1 / H),
             lens: SIMD4(cam.focusDistance, cam.cocScale(width: W), maxCoc, Float(settings.apertureBlades)),
             lens2: SIMD4(Float(sub) * 2.39996323 * 0.37 + 0.4, (Float(sub) + 0.5) / Float(N), settings.depthOfField ? 1 : 0,
@@ -627,6 +631,7 @@ final class SVRRenderer {
         ur.ambient.w = hazeDensity * 0.3
         ur.camRight.w = 0
         ur.camUp.w = 0
+        ur.params.w = Float(min(max(settings.dofTaps, 8), 64) + 256 * min(max(settings.reflectionHazeSteps, 4), 32))
         memcpy(slot.reflUniforms.contents(), &ur, MemoryLayout<Uniforms>.stride)
 
         func drawScene(_ e: MTLRenderCommandEncoder, uniforms: MTLBuffer, reflection: Bool) {
