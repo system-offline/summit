@@ -548,10 +548,11 @@ impl Source for Bandcamp {
         }
         let stat = format!("{}&.rand={}&.vrs=1", request.url.replacen("/download/", "/statdownload/", 1), crate::now_ms() % 1_000_000);
         let text = self.fetch_text(HttpRequest::get(stat))?;
-        let (Some(a), Some(b)) = (text.find('{'), text.rfind('}')) else {
-            return Ok(None);
-        };
-        let Ok(v) = serde_json::from_str::<Value>(&text[a..=b]) else {
+        // The answer is JavaScript around one JSON object: `var _statDL_result = {…};` or `Downloads.statResult ( {…} )`.
+        let opens: Vec<usize> = text.match_indices('{').map(|x| x.0).collect();
+        let closes: Vec<usize> = text.match_indices('}').map(|x| x.0).collect();
+        let found = opens.iter().find_map(|a| closes.iter().rev().filter(|b| *b > a).find_map(|b| serde_json::from_str::<Value>(&text[*a..=*b]).ok().filter(|v| v.get("result").is_some() || v.get("download_url").is_some())));
+        let Some(v) = found else {
             return Ok(None);
         };
         let next = s(&v, "download_url").or_else(|| s(&v, "retry_url"));
