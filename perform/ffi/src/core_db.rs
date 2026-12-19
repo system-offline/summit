@@ -299,6 +299,11 @@ pub unsafe extern "C" fn sc_call(
         cstr(params_json, "params_json").unwrap_or("{}")
     };
     let core = &(*h).core;
+    // --- [sources] "sources.*" goes to perform/sources (SoundCloud / Bandcamp / Beatport).
+    if summit_sources::api::handles(method) {
+        return guard_ptr(|| into_c_string(crate::sources::call(&core.data_dir, method, params)));
+    }
+    // --- end [sources]
     // --- Export agent: "export.*" goes to perform/export (rekordbox XML, CDJ/XDJ USB).
     if summit_export::api::handles(method) {
         return guard_ptr(|| into_c_string(summit_export::api::call_json(&core.db, method, params)));

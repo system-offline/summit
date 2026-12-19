@@ -260,6 +260,41 @@ what lets the phone API move from the Python server to the core incrementally.
 target and track: remote id/path and a hash of what was written — re-export only what changed),
 `export_runs` (history with stats and errors for the UI).
 
+### Downloads (migration 4, `src/downloads/`)
+
+The Downloads page: what is in the DJ's SoundCloud / Bandcamp lists that is not in the library, and the way in
+(download → staging → clean up → hand-off to Apple Music → imported). The services themselves are perform/sources;
+the app passes its `RemoteTrack`s to `downloads.ingest`.
+
+- `dl_sources`: a followed list (`service`, `kind`, `ext_id` = the service layer's collection id), `playlist_name`
+  (the Summit playlist new tracks from it go to; default "SC · <name>" / "BC · <name>"), `last_checked_at`,
+  `last_error` (a failed check keeps the last good content).
+- `dl_items`: one remote track (`UNIQUE(service, ext_id)`; an album is one item per track, `ext_id` =
+  `"<album id>#<n>"`). `availability` (ready / needs_you / unavailable / to_buy), the user's decisions (`ignored`,
+  `carted`), and the pipeline: `stage` (queued / downloading / staged / handed / imported / failed), `staged_path`
+  + `staged_hash` + `staged_size`, `edit` (clean-up JSON: title, artist, mix, album, playlists, art_path),
+  `handed_at` / `handed_path`, `imported_at`, `track_id`, `batch` (one hand-off).
+- `dl_item_sources`: which lists an item is in (with its position).
+- `dl_verdicts`: the DJ's corrections to matching: (item, library track uid) → `same` / `different`. They win over
+  the matcher for good.
+
+Why this shape: the delta is computed, never stored (`downloads.delta` matches every item against the library
+each time, about 0.02 ms per item), so a track added to the library by any route shows as "already have" at once.
+Only what cannot be recomputed is kept: decisions, corrections and where a download is in the pipeline.
+
+Rules the code holds (tests in `tests/downloads.rs`):
+
+- Tags and artwork are written only into files inside the staging folder (`guard_staged`: canonical path, regular
+  file). The staging folder may not overlap a watch folder.
+- Hand-off is one `rename` into the folder the caller names, never replacing a file. Nothing else is ever written
+  outside the data folder; nothing already in the library is opened for writing.
+- An imported file is recognised by content hash + size (the scanner's own), else by a strong metadata match among
+  files first seen after the hand-off. Then: Summit playlists, analysis queued at priority 50 (ahead of the backlog).
+- Music's "Not Added" folder is noticed and reported as a failure with the reason.
+
+Methods: `downloads.sources|source.put|source.remove|ingest|delta|decide|stage|edit|carted|folders|staged_file|
+discard|handoff|reconcile|batch|explain`.
+
 ## Rust API
 
 - `Core::open(db_path)` → `core.db` (`Db::read(|conn| …)`, `Db::write(|tx| …)`), `core.scanner`
