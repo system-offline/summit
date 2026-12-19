@@ -1,4 +1,4 @@
-//! [fx] Beat FX, stem FX and Colour FX (perform/FX.md).
+//! [fx] Beat FX, stem FX and Colour FX (perform/DESIGN.md "Beat FX, stem FX and colour FX").
 //!
 //! - **Beat FX units** (`FX_UNITS`: FX1, FX2 and the PAD FX unit) each run one effect, synced to
 //!   a beat clock taken from the sync engine's grids: the deck the unit is on, or the tempo master

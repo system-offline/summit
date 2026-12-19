@@ -19,3 +19,39 @@ Needs the user (ask before any of this):
 - OK to run a camera-measured flash calibration through the Control One (never without it).
 - Optional builds: ~$15 receive-only ESP32+nRF24 monitor dongle; custom transmitter on a new dev board speaking the
   Donner-style protocol (>100 Hz for the wedges' 4 packets, chosen channel). Never reflash existing devices.
+
+## DDJ-FLX10 (Beat FX, stem FX, colour FX; added 2026-12-18 by the FX agent, not yet tried on the unit)
+
+The map is rekordbox's own `DDJ-FLX10.midi.csv` run through Summit's importer (read-only from the rekordbox app bundle)
+plus the FX fill-in in `perform/engine/src/controller/rekordbox.rs`. It is tested only with simulated MIDI
+(`perform/engine/tests/fx_flx10.rs`). Nothing is ever sent to the unit except LED/indicator bytes from the map, and never
+firmware or settings messages. On the real controller, check:
+
+- **FX ON (94 47).** rekordbox's CSV has `#FX1-1On` commented out. Summit binds 94 47 as a toggle *and* 94 46
+  (`DDJFXOn`, the DDJ's own on/off state) as "on while value > 0". Check which one the button sends (Controllers screen ›
+  monitor). If both are sent, check they agree (the state message should win), and whether the LED needs 94 47 or 94 4D
+  (`DDJFX1-1State`).
+- **FX select (94 20–2D).** Is this a rotary that sends one note per position, or 14 buttons? Is the current position
+  sent on connect? Summit substitutes effects it doesn't have: LOW CUT ECHO = Echo, MT DELAY = Delay,
+  ENIGMA JET = Flanger, STRETCH = Vinyl Brake, SLIP ROLL = Roll, MOBIUS SAW/TRI = Helix. Ping Pong, Pitch, Noise and
+  Filter have no hardware position: they are on the UI and the pads.
+- **Beat ◀ ▶ (94 4A/4B), SHIFT + ◀ / ▶ (auto beat 94 66, tap 94 6B):** auto and tap are unmapped.
+- **LEVEL/DEPTH (B4 02 / B4 22, 14-bit):** direction, MSB/LSB order, and soft takeover after the UI moves it.
+- **Channel select (94 10–14 = CH1–4, MASTER; 94 15/16 = MIC/SAMPLER, unmapped).** Is the lever position sent on connect?
+- **FX PART SELECT (96 1B/1C/1D):** VOCAL, DRUMS, INST toggle stem parts (INST = bass + inst). Check that their LEDs
+  (same notes) follow Summit, and how they behave with MASTER selected (Summit ignores the part on the master bus).
+- **SOUND COLOR FX buttons (96 00–05: SPACE, D-ECHO, CRUSH, PITCH, NOISE, FILTER; +SHIFT 96 08–0D):** the type is global;
+  pressing the lit one turns colour FX off. Check the LEDs (96 00–05). The 96 10–15 "state" notes are commented out in
+  rekordbox's file and ignored.
+- **CFX knobs (B6 17–1A, 14-bit):** drive Summit's colour FX (not the deck filter) on this controller. Check the centre
+  detent lands inside Summit's ±2 % dead zone.
+- **Pads, PAD FX1 mode (9n 10–1F on channels 7/9/11/13) and PAD FX2 (9n 50–5F):** Summit banks (see `PAD_FX1`/`PAD_FX2`
+  in rekordbox.rs); the effect plays while the pad is held. Check note-off vs note-on-0 on release and the pad LEDs
+  (lit while the pad's effect plays). Pages 9–16 need the PAGE buttons, which rekordbox's map handles in the controller.
+- **Stems pads (KEYBOARD mode, 9n 40–4F):** pads 1–4 mute vocal/drums/bass/inst, 5–8 stem FX while held (echo vocal,
+  roll drums, reverb vocal, trans drums), 9–12 solo, 13 all back. Check this is acceptable in place of KEYBOARD.
+- **ACTIVE PART buttons (9n 0D/0E/0F per deck):** stem mute toggles (INST = bass + inst), LEDs lit while the part plays.
+  SHIFT + part (instant doubles, 96 24–2F) is unmapped. PART ISOLATOR (EQ knobs as part levels) is unmapped.
+- **Jog displays and jog ring LEDs:** HID only (perform/PIONEER.md); nothing about FX is shown there yet.
+- **Beat FX on the FLX10 itself:** does the DDJ run any FX in hardware when driven by Summit (it shouldn't: rekordbox does
+  them in software)? Listen for doubled effects.

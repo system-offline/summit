@@ -496,3 +496,36 @@ imported shows). Each figure is the tool minus Summit, in ms, median.
   source channels, sample rate, frames trimmed and the basis for the trim, from the headers only.
 - **The residual ~4 ms** between SoundSwitch cues and Summit's grid, the same on every format, is SoundSwitch's own
   placement (its cues lead the beat). It is not a decode offset and is left alone.
+
+## Beat FX, stem FX and colour FX (FX agent, 2026-12-18)
+
+Code: `engine/src/fx/` (`mod.rs` types, `unit.rs` one Beat FX unit, `colour.rs` colour FX, `kit.rs` DSP parts).
+Tests: `engine/tests/fx.rs`, `fx_rt.rs` (allocation-free, CPU), `fx_flx10.rs` (controllers).
+
+- **Units.** Three Beat FX units: FX1, FX2, PAD FX (momentary). Each runs one effect: echo, ping pong, delay, reverb,
+  spiral, flanger, phaser, filter (LFO sweep, resonant), roll, trans, pitch, vinyl brake, helix, noise. Beat time
+  1/16 … 16 (with 3/4) or free ms (1–4000). LEVEL/DEPTH 0..1 (per effect: wet + feedback, depth, gate depth, pitch ±12
+  st around 0.5).
+- **Clock.** The deck's selected grid (static or dynamic) at its audible position × the set tempo (so sync's
+  corrections and the master's fader move the FX with the music); MASTER follows the tempo master, else a playing deck
+  with a grid; 120 BPM without one. Stem lanes under keylock run before the stretcher on the track's own grid.
+- **Routing (channel select 0..3 = deck, 4 = master).** Whole channel: post fader and post crossfader gain (an echo keeps
+  ringing after the fader closes, as on a DJM), into the master bus. External
+  mixer (XDJ-AZ mixes): pre fader into the channel's output instead. Master: on the master bus before master volume.
+- **Stem FX (`fx_part`, bits 1 vocals, 2 drums, 4 bass, 8 inst).** The deck renders the part as a separate *lane*
+  (one sinc read for mix + three stems, split linearly, so lane + rest = the mix exactly), the unit processes it,
+  and it is summed back before EQ. No stems prepared: the unit does nothing and reports `needs_stems` — never the whole
+  mix.
+- **Colour FX.** One knob per channel (0.5 = off, ±2 % dead zone), global type: filter (LPF / HPF with resonance),
+  space (reverb), dub echo (3/4 beat, LP / HP feedback), sweep (notch / band-pass), noise, crush (bits / sample hold),
+  pitch (±12 st). Post EQ, pre fader. Space and dub echo tails ring out.
+- **Real time.** Preallocated in `Core::new` (≈4 MB ring per unit, 1 MB per channel); smoothed parameters; 10 ms on/off
+  and effect-switch fades; send-type tails decay after OFF and the unit goes idle (zero cost) once below −100 dB.
+  Capture effects (roll, vinyl brake, helix) keep recording the dry signal while armed, so a roll starts on the last
+  grid boundary (its first pass is the live signal, seamless).
+- **Commands:** `fx_select`, `fx_beats`, `fx_beat_step`, `fx_time`, `fx_depth`, `fx_on`, `fx_channel`, `fx_part`,
+  `fx_pad` {unit, deck, kind, beats, part, down}, `colour_select`, `colour` {deck, value}, `stem_part` {deck, part,
+  action}. State: `state().fx` and `pe_fx_json`.
+- **Controllers:** actions `fx.*`, `colour.*`, `deck.stem_*` (controller/map.rs); the rekordbox importer maps
+  FX1/FX2 Beat FX functions, CFX type buttons + knobs, FX PART SELECT, ACTIVE PART buttons and pad FX / stems pads.
+  DDJ-FLX10 specifics and what to check on the unit: `HARDWARE_TODO.md`.

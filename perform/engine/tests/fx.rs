@@ -1,4 +1,4 @@
-//! [fx] Beat FX, stem FX and colour FX (engine/src/fx, perform/FX.md): every effect renders clean
+//! [fx] Beat FX, stem FX and colour FX (engine/src/fx, perform/DESIGN.md "Beat FX, stem FX and colour FX"): every effect renders clean
 //! (finite, no denormals, bounded), switches on and off without clicks, tails ring out after OFF
 //! and then stop, echoes land on the grid (also under sync), stem FX touch only their stem, and
 //! the cost of everything on at once.
