@@ -1,0 +1,7 @@
+{ "name": "quick_cut_phrase", "bpm": 140, "bars": 32,
+  "about": "A hard cut on the phrase: B sits cued with its fader up, and on the one A's fader is slammed shut as B is started on its drop. The lights must change on that beat.",
+  "decks": [
+    { "deck": 0, "track": { "sections": [["drop", 0], ["break", 64]] }, "from": 48, "stop": 17,
+      "fader": [[0, 1], [16, 0, "cut"]] },
+    { "deck": 1, "track": { "sections": [["build", 0], ["drop", 16], ["break", 48]] }, "at": 16, "from": 16 }
+  ] }

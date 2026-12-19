@@ -1,0 +1,9 @@
+{ "name": "vocal_stem_swap", "bpm": 126, "bars": 40,
+  "about": "Stems transition: B comes in as vocals only (drums, bass and inst muted) over A. On B's drop its other stems are switched on and A's drums and bass are muted; A's music fades over the next phrase. The handover is the stem swap, not the fader.",
+  "decks": [
+    { "deck": 0, "track": { "sections": [["drop", 0], ["outro", 80]] }, "from": 48, "stop": 32,
+      "fader": [[0, 1], [26, 1], [32, 0]],
+      "stems": { "drums": [[0, 1], [24, 0, "cut"]], "bass": [[0, 1], [24, 0, "cut"]] } },
+    { "deck": 1, "track": { "sections": [["verse", 0], ["drop", 16], ["break", 48]] }, "at": 8,
+      "stems": { "drums": [[0, 0], [24, 1, "cut"]], "bass": [[0, 0], [24, 1, "cut"]], "inst": [[0, 0], [24, 1, "cut"]] } }
+  ] }

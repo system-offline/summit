@@ -1,0 +1,7 @@
+{ "name": "acapella_over", "bpm": 124, "bars": 32,
+  "about": "An acapella on deck 2 over an instrumental on deck 1 for 16 bars. The instrumental keeps the lead and the colour scheme; the vocal is a layer.",
+  "decks": [
+    { "deck": 0, "track": { "sections": [["drop", 0], ["break", 64]] }, "from": 16 },
+    { "deck": 1, "role": "layer", "track": { "kind": "acapella" }, "at": 8, "stop": 24,
+      "fader": [[8, 0], [9, 0.95], [23, 0.95], [24, 0]] }
+  ] }

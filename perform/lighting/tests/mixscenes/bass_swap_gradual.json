@@ -1,0 +1,8 @@
+{ "name": "bass_swap_gradual", "bpm": 128, "bars": 48,
+  "about": "Bass swap done by hand over two bars rather than on the one: A's low knob rolls off while B's rolls in, with a little high-pass on A afterwards. The handover may fall anywhere inside those two bars.",
+  "decks": [
+    { "deck": 0, "track": { "sections": [["drop", 0], ["outro", 88]] }, "from": 64, "stop": 40,
+      "fader": [[0, 1], [34, 1], [40, 0]], "eq_low": [[0, 0.5], [23, 0.5], [25, 0]], "filter": [[0, 0.5], [26, 0.5], [34, 0.68]] },
+    { "deck": 1, "track": { "sections": [["intro", 0], ["drop", 16], ["break", 48]] }, "at": 8,
+      "fader": [[8, 0], [14, 0.9], [24, 1]], "eq_low": [[0, 0], [23, 0], [25, 0.5]] }
+  ] }
