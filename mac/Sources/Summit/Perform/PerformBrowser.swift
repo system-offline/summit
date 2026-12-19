@@ -51,6 +51,14 @@ final class PerformBrowserState {
         didSet { if let d = try? JSONEncoder().encode(sorts) { UserDefaults.standard.set(d, forKey: "perform.sorts") } }
     }
     var selection: Set<String> = []
+    /// [library] Only tracks paired with a loaded track (PairsUI.swift).
+    var onlyPairs = UserDefaults.standard.bool(forKey: "perform.pairs") {
+        didSet { if !PerformModel.isSnapshot { UserDefaults.standard.set(onlyPairs, forKey: "perform.pairs") } }
+    }
+    /// [library] The partners of the loaded tracks and a key that changes with them.
+    @ObservationIgnored var pairPartners: () -> (key: AnyHashable, ids: Set<String>) = {
+        (AnyHashable([AnyHashable(PairsUI.shared.pairs?.revision ?? 0), AnyHashable(PerformModel.shared.trackIDs)]), PairsUI.shared.partnersOfLoaded())
+    }
     @ObservationIgnored var seenPin = 0   // [shift-match]
     var renaming: Int?
     var flash: Int?
@@ -113,7 +121,8 @@ final class PerformBrowserState {
         let key: [AnyHashable] = [source.key, srcVersion, appliedQuery, onlyMatches, sort.column ?? "", sort.ascending,
                                   lib.revision, genres.count, onlyMatches ? AnyHashable(match?.bpm) : 0,
                                   onlyMatches ? AnyHashable(match?.key) : 0,
-                                  onlyShift, onlyShift ? shift.table.version : 0]   // [shift-match]
+                                  onlyShift, onlyShift ? shift.table.version : 0,   // [shift-match]
+                                  onlyPairs, onlyPairs ? pairPartners().key : 0]   // [library]
         if key == memoKey { return memoRows }
         let r = computeRows(lib, pl, genres: genres, match: match, shift: shift)
         memoKey = key
@@ -131,6 +140,10 @@ final class PerformBrowserState {
         }
         if onlyMatches, let m = match {
             ts = ts.filter { performBPMMatches($0.bpm.map(Double.init), m.bpm) && PerformCamelot.compatible($0.key, m.key) }
+        }
+        if onlyPairs {   // [library]
+            let partners = pairPartners().ids
+            ts = ts.filter { partners.contains($0.id) }
         }
         if onlyShift {   // [shift-match]
             let rank = shift.rank
@@ -178,7 +191,7 @@ struct PerformBrowserPane: View {
     }
     private var shift: PerformShiftStore { .shared }   // [shift-match]
     private var editablePlaylist: Playlist? {
-        if case .playlist(let id) = state.source, let p = playlists.playlist(id), !p.isRekordboxMirror { return p }
+        if case .playlist(let id) = state.source, let p = playlists.playlist(id), !p.isRekordboxMirror, !p.isSmart { return p }   // [library] smart: rules decide
         return nil
     }
 
@@ -212,7 +225,8 @@ struct PerformBrowserPane: View {
                                  if let p = editable { playlists.remove(trackIDs: ids, from: p.id) }
                              },
                              menu: { ids in menuItems(ids, editable: editable) }, decks: model.deckCount,
-                             shift: shift.table, shiftColumn: state.onlyShift)
+                             shift: shift.table, shiftColumn: state.onlyShift,
+                             pairsRev: app.pairs.revision)   // [library]
                 if rows.isEmpty { emptyState(editable: editable) }
             }
             Hairline()
@@ -254,6 +268,8 @@ struct PerformBrowserPane: View {
                        reason: match == nil ? PerfS.matchesNoDeck : nil, help: PerfS.matchesHelp, height: 24,
                        onRefuse: { model.refuse(nil, $0) }) { state.onlyMatches.toggle() }
             PerformShiftControls(model: model, state: state, reference: shiftRef, compact: compact)   // [shift-match]
+            PerformPairsFilter(model: model, state: state, compact: compact)   // [library]
+            PerformPairButton(model: model, compact: compact)
             if compact {
             } else if state.onlyShift, let r = shift.ref {
                 Text(PerfShiftS.legend(r)).foregroundStyle(PerformShiftColor.color)
@@ -315,6 +331,9 @@ struct PerformBrowserPane: View {
                        actionTitle: state.source == .all ? nil : PerfS.searchAll) {
                 state.source = .all
             }
+        } else if state.onlyPairs {   // [library]
+            EmptyState(PairS.noPairsTitle, symbol: "link", message: model.trackIDs.contains { $0 != nil } ? PairS.noPairsLoaded : PairS.filterNoDeck,
+                       actionTitle: PairS.filterOff) { state.onlyPairs = false }
         } else if state.onlyShift {   // [shift-match]
             EmptyState(PerfShiftS.noFitsTitle, symbol: "arrow.up.and.down.text.horizontal", message: shift.ref == nil ? PerfShiftS.noDeck : PerfShiftS.noFits,
                        actionTitle: PerfShiftS.off) { state.onlyShift = false }

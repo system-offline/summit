@@ -30,6 +30,9 @@ extension AppModel {
             .action(L("tm.audition", en: "Audition", ja: "試聴"), symbol: "ear", enabled: n == 1) { [player] in player.audition(first) },
             .divider,
             addToPlaylistSubmenu(ids),
+        ]
+        items += PairsUI.shared.menuItems(ids)   // [library] Mixes Well With… / Pairs
+        items += [
             .action(t.liked ? L("tm.unlike", en: "Unlike", ja: "お気に入りから外す") : L("like"), symbol: t.liked ? "heart.slash" : "heart") { [library] in
                 for id in ids { library.setLiked(id, !t.liked) }
             },

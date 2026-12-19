@@ -175,6 +175,13 @@ public struct TrackTable: NSViewRepresentable {
 
     public func makeCoordinator() -> Coordinator { Coordinator(self) }
 
+    /// [library] ⌥-drop of one track onto another (any track table): the app remembers the pair (dragged → onto).
+    @MainActor public static var onPairDrop: ((_ dragged: String, _ onto: String) -> Void)?
+    /// Holding ⌥ with exactly one track on the pasteboard.
+    @MainActor public static func pairDropAllowed(_ info: NSDraggingInfo) -> Bool {
+        onPairDrop != nil && NSEvent.modifierFlags.contains(.option) && TrackDrag.ids(from: info.draggingPasteboard).count == 1
+    }
+
     public func makeNSView(context: Context) -> NSScrollView {
         let table = IceTableView()
         table.coordinator = context.coordinator
@@ -340,7 +347,7 @@ public struct TrackTable: NSViewRepresentable {
             let faintDash = c == .album && s == "–"
             cell.set(s, color: playing ? (c == .title ? NSTokens.hi : NSTokens.tube) : (c == .title ? NSTokens.text : faintDash ? NSTokens.faint : NSTokens.muted),
                      playingMark: playing && c == .title, lights: c == .title && TrackBadges.hasLights(t.id),
-                     stems: c == .title ? TrackBadges.stems(t.id) : nil)
+                     stems: c == .title ? TrackBadges.stems(t.id) : nil, pair: c == .title ? TrackBadges.pair(t.id) : nil)
             return cell
         }
 
@@ -397,6 +404,10 @@ public struct TrackTable: NSViewRepresentable {
         // drop target
         public func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
                               proposedDropOperation op: NSTableView.DropOperation) -> NSDragOperation {
+            // [library] ⌥-drag one track onto another: "these two mix well" (dragged → onto).
+            if op == .on, TrackTable.pairDropAllowed(info), row < rows.count {
+                return .copy
+            }
             let local = (info.draggingSource as? NSTableView) === tableView
             if local {
                 guard parent.onReorder != nil, parent.sort == nil else { return [] }
@@ -411,6 +422,10 @@ public struct TrackTable: NSViewRepresentable {
         public func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
                               dropOperation: NSTableView.DropOperation) -> Bool {
             let ids = TrackDrag.ids(from: info.draggingPasteboard)
+            if dropOperation == .on, TrackTable.pairDropAllowed(info), row < rows.count, let first = ids.first, first != rows[row].id {
+                TrackTable.onPairDrop?(first, rows[row].id)   // [library]
+                return true
+            }
             if (info.draggingSource as? NSTableView) === tableView, let reorder = parent.onReorder {
                 let from = IndexSet(tableView.selectedRowIndexes.filter { $0 < rows.count })
                 guard !from.isEmpty else { return false }
@@ -551,12 +566,13 @@ final class TextCell: NSTableCellView {
         ])
     }
     required init?(coder: NSCoder) { fatalError() }
-    func set(_ s: String, color: NSColor, playingMark: Bool, lights: Bool = false, stems: TrackStemsBadge? = nil) {
-        if playingMark || lights || stems != nil {
+    func set(_ s: String, color: NSColor, playingMark: Bool, lights: Bool = false, stems: TrackStemsBadge? = nil, pair: TrackPairBadge? = nil) {
+        if playingMark || lights || stems != nil || pair != nil {
             let a = NSMutableAttributedString(string: playingMark ? "▶ " : "", attributes: [.foregroundColor: NSTokens.sign, .font: Self.markFont])
             a.append(NSAttributedString(string: s, attributes: [.foregroundColor: color, .font: playingMark ? Self.playingFont : Self.bodyFont]))
             if lights { a.append(TrackBadges.lightsSuffix()) }   // Lighting: track has a light show
             if let stems { a.append(TrackBadges.stemsSuffix(stems)) }   // Stems: cached / preparing
+            if let pair { a.append(TrackBadges.pairSuffix(pair)) }   // [library] pairs
             label.attributedStringValue = a
             wasMarked = true
         } else {

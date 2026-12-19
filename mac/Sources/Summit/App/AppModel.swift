@@ -13,6 +13,8 @@ final class AppModel {
     let toasts = ToastCenter()
     let library: LibraryStore
     let playlists: PlaylistStore
+    /// [library] "Mixes well with" pairs.
+    let pairs: PairStore
     let player: PlayerStore
     let art: ArtCache
     let router: Router
@@ -50,12 +52,14 @@ final class AppModel {
         self.snapshot = snapshot
         library = LibraryStore(api: api, toasts: toasts)
         playlists = PlaylistStore(api: api, toasts: toasts)
+        pairs = PairStore(api: api, toasts: toasts)   // [library]
         player = PlayerStore(api: api, library: library, toasts: toasts)
         art = ArtCache(api: api)
         router = Router(initial: route, persist: !snapshot)
         core = CoreModel(paths: CorePaths.resolve(testMode: snapshot), testMode: snapshot)
         library.undoManager = undoManager
         playlists.undoManager = undoManager
+        pairs.undoManager = undoManager   // [library]
         if snapshot { player.publishesNowPlaying = false }
         library.onPayload.append { [weak playlists] p in playlists?.apply(p) }
     }
@@ -64,6 +68,7 @@ final class AppModel {
     func start() async {
         await startCore()
         if core.isOn { await loadLibrary() }
+        if core.isOn { PairsUI.shared.install(self) }   // [library] pairs: load, scan set history, badges, ⌥-drop
         guard !snapshot else { await pollPending(); await pollDevices(); return }
         startPolling()
     }
