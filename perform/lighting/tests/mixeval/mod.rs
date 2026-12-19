@@ -18,7 +18,7 @@
 //! # The interface (keep it small)
 //!
 //! * [`MixFrame`] / [`DeckFrame`]: what the mixer knows at one lighting frame (44 Hz), for up to
-//!   four decks. Every field is something Summit's engine snapshot has (or, for `section`,
+//!   four decks. Every field is something Summit's engine snapshot has (or, for `section`, `bands`,
 //!   `energy`, `next_section`, what the deck's show knows). No audio.
 //! * [`MixOut`]: what a policy answers: a weight per deck (how much of that deck's show is in
 //!   the base look), the lead deck (owns colour scheme, motion and the beat clock), and an
