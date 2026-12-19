@@ -22,8 +22,9 @@ struct PerformMixerPanel: View {
             if pair == 0 {
                 crossfader
                 outputRow
-                FidelityMasterLine(compact: compact)   // [fidelity] master true peak / LUFS-S, click for why
+                if model.deckCount < 4 { FidelityMasterLine(compact: compact) }   // [fidelity] master true peak / LUFS-S, click for why
             }
+            if pair == 1 { FidelityMasterLine(compact: true) }   // [fidelity] 4 decks: under C/D, where there is room
         }
         .padding(.horizontal, compact ? 4 : Tokens.s2)
         .padding(.vertical, compact ? 4 : Tokens.s2)

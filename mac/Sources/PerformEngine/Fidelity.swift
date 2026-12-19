@@ -48,6 +48,9 @@ public struct FidelityDeck: Decodable, Equatable, Sendable {
     public var fileRate: Int
     public var tp10s: Float
     public var tp60s: Float
+
+    // convertFromSnakeCase turns tp_10s into tp10S
+    enum CodingKeys: String, CodingKey { case deck, loaded, level, items, source, fileRate, tp10s = "tp10S", tp60s = "tp60S" }
 }
 
 public struct FidelityRec: Decodable, Equatable, Sendable {
@@ -72,6 +75,11 @@ public struct FidelityMaster: Decodable, Equatable, Sendable {
     public var deviceRate: Int?
     public var recording: FidelityRec?
     public var metersOn: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case level, items, tp10s = "tp10S", tp60s = "tp60S", overs60s = "overs60S", lufsM, lufsS
+        case limiterEvents60s = "limiterEvents60S", engineRate, deviceRate, recording, metersOn
+    }
 }
 
 public struct FidelityLedger: Decodable, Equatable, Sendable {

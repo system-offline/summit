@@ -152,7 +152,7 @@ struct FidelityMasterLine: View {
                 Circle().fill(FidColor.of(m?.level ?? "info").opacity((m?.level ?? "info") == "info" ? 0.45 : 1)).frame(width: 6, height: 6)
                 Text(FidS.masterWord.uppercased()).font(Typo.label(8)).tracking(1).foregroundStyle(Tokens.faint)
                 Text(m.map(FidS.masterLine) ?? "— dBTP · — LUFS-S").font(Typo.mono(compact ? 9 : 10)).foregroundStyle(Tokens.muted)
-                    .lineLimit(1).fixedSize()
+                    .lineLimit(1).truncationMode(.tail)
             }
             .contentShape(Rectangle())
         }
@@ -216,7 +216,7 @@ struct FidelityReportView: View {
                             Text(FidS.at(m.t) + (m.end - m.t >= 1 ? "–" + FidS.at(m.end) : "")).font(Typo.mono(10.5)).foregroundStyle(Tokens.cyan)
                                 .frame(width: 78, alignment: .leading)
                             Circle().fill(FidColor.of(m.level)).frame(width: 6, height: 6)
-                            Text((m.deck.map { performDeckLetter($0) + "  " } ?? "") + FidS.line(m.item).title)
+                            Text((m.deck.map { performDeckLetter($0) + "  " } ?? "") + FidS.line(m.item, report: true).title)
                                 .font(Typo.body(11)).foregroundStyle(Tokens.text).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 0)
                         }

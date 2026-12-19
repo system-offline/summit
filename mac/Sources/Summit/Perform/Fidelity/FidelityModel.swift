@@ -3,6 +3,8 @@ import Foundation
 import Observation
 import PerformEngine
 import SummitCoreKit
+import SummitUI
+import SwiftUI
 
 /// [fidelity] The fidelity ledger in the app: polls the engine's ranked ledger (2 Hz, off the main thread) and,
 /// when a track loads on a deck, fetches the track's source analysis (`fidelity.source`: measured on first ask,
@@ -34,6 +36,48 @@ final class FidelityModel {
             MainActor.assumeIsolated { self?.poll() }
         }
         poll()
+        snapshotDemo()
+    }
+
+    /// Snapshots only. SUMMIT_FIDELITY_DEMO=1: deck A keylock at +9.2 % with a −1.25 st key shift, deck B stems
+    /// off; SUMMIT_FIDELITY_OUT=<dir>: also render the popovers (they don't draw offscreen) to PNGs there.
+    @ObservationIgnored private var demoDone = false
+    private func snapshotDemo() {
+        let env = ProcessInfo.processInfo.environment
+        guard PerformModel.isSnapshot, !demoDone, env["SUMMIT_FIDELITY_DEMO"] != nil || env["SUMMIT_FIDELITY_OUT"] != nil else { return }
+        demoDone = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.5))
+            if env["SUMMIT_FIDELITY_DEMO"] != nil, let e = self.engine {
+                for j in [#"{"type":"pitch_range","deck":0,"percent":16}"#, #"{"type":"keylock","deck":0,"on":true}"#,
+                          #"{"type":"pitch","deck":0,"value":0.575}"#, #"{"type":"key_shift","deck":0,"semitones":-1.25}"#,
+                          #"{"type":"volume","deck":0,"value":1.0}"#, #"{"type":"volume","deck":1,"value":1.0}"#,
+                          #"{"type":"master_volume","value":1.0}"#, #"{"type":"play","deck":0}"#, #"{"type":"play","deck":1}"#] {
+                    try? e.send(json: j)
+                }
+            }
+            try? await Task.sleep(for: .seconds(3.5))
+            self.poll()
+            try? await Task.sleep(for: .seconds(0.6))
+            guard let dir = env["SUMMIT_FIDELITY_OUT"] else { return }
+            let lang = Locale.preferredLanguages.first ?? ""
+            let views: [(String, AnyView)] = [
+                ("fid-deck-a", AnyView(FidelityDeckPopover(d: 0).frame(width: 440))),
+                ("fid-deck-b", AnyView(FidelityDeckPopover(d: 1).frame(width: 440))),
+                ("fid-master", AnyView(FidelityMasterPopover().frame(width: 440))),
+            ]
+            for (name, v) in views {
+                let r = ImageRenderer(content: v.background(Tokens.menuBg).environment(\.colorScheme, .dark))
+                r.scale = 2
+                if let img = r.nsImage, let t = img.tiffRepresentation, let b = NSBitmapImageRep(data: t),
+                   let png = b.representation(using: .png, properties: [:]) {
+                    try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + (lang.hasPrefix("ja") ? "-ja" : "") + ".png"))
+                }
+            }
+            if let l = self.ledger, let d = try? JSONSerialization.data(withJSONObject: ["levels": l.decks.map(\.level) + [l.master.level]]) {
+                try? d.write(to: URL(fileURLWithPath: dir).appendingPathComponent("fid-levels.json"))
+            }
+        }
     }
 
     func poll() {
@@ -83,12 +127,13 @@ final class FidelityModel {
                 }
             } catch { err = "\(error)" }
             if let srcJSON { engine?.setSourceFidelity(deck: d, gen: gen, json: srcJSON) }
+            let (err2, ms2) = (err, ms)
             await MainActor.run { [weak self] in
                 guard let self, self.tokens[d] == token else { return }
                 slow.cancel()
                 self.analysing[d] = false
-                self.sourceError[d] = err
-                self.measuredMs[d] = ms
+                self.sourceError[d] = err2
+                self.measuredMs[d] = ms2
                 self.poll()
             }
         }

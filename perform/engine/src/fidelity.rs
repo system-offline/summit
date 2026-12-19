@@ -151,7 +151,7 @@ fn order(k: Kind) -> usize {
 }
 
 /// Names of what runs (shown verbatim in the "why" popover).
-pub const ALGO_STRETCH: &str = if cfg!(target_os = "android") { "Signalsmith Stretch, cheaper preset" } else { "Signalsmith Stretch, default preset (120 ms block, 30 ms hop)" };
+pub const ALGO_STRETCH: &str = if cfg!(target_os = "android") { "Signalsmith Stretch, cheaper preset" } else { "Signalsmith Stretch, default preset: 120 ms block, 30 ms hop" };
 pub const ALGO_VARISPEED: &str = "Kaiser-windowed sinc, 16 zero crossings";
 pub const ALGO_OUTPUT_SRC: &str = "4-point Hermite";
 pub const ALGO_FILE_SRC: &str = "rubato FFT resampler, offline at load";

@@ -15,7 +15,8 @@ enum FidS {
     static func f1(_ x: Double) -> String { String(format: "%.1f", x) }
     static func f2(_ x: Double) -> String { String(format: "%.2f", x) }
     static func signed1(_ x: Double) -> String { String(format: "%+.1f", x).replacingOccurrences(of: "-", with: "−") }
-    static func db1(_ x: Double) -> String { x <= -150 ? "−∞" : String(format: "%.1f", x).replacingOccurrences(of: "-", with: "−") }
+    /// dB with an explicit sign above zero (+0.4 dBTP is an over; −0.4 is not).
+    static func db1(_ x: Double) -> String { x <= -150 ? "−∞" : String(format: x > 0.05 ? "%+.1f" : "%.1f", x).replacingOccurrences(of: "-", with: "−") }
     static func khz(_ hz: Double) -> String {
         let k = hz / 1000
         return abs(k - k.rounded()) < 0.05 ? String(format: "%.0f", k) : String(format: "%.1f", k)
@@ -112,7 +113,7 @@ enum FidS {
 
     // MARK: one line per kind
 
-    static func line(_ it: FidelityItem, source: FidelitySource? = nil) -> Line {
+    static func line(_ it: FidelityItem, source: FidelitySource? = nil, report: Bool = false) -> Line {
         let v = it.value, a = it.a ?? 0, b = it.b ?? 0
         switch it.kind {
         case "stretch":
@@ -142,7 +143,7 @@ enum FidS {
             return Line(title: t("fx", "{name} in the path", "{name} が経路に入っています", ["name": it.text ?? "FX"]),
                         why: t("fxWhy", "Effect processing changes the signal by design.", "エフェクトは意図的に信号を変えます。"), fix: nil)
         case "source_cutoff":
-            let title = t("cutoff", "Source content stops at {k} kHz", "ソースは {k} kHz より上に成分なし", ["k": khz(v)])
+            let title = t("cutoff", "Source content stops at {k} kHz", "ソースは {k} kHz より上に成分なし", ["k": f1(v / 1000)])
             let note = source.flatMap(transcode)
             return Line(title: title + (note == nil && source?.codec == "mp3" ? " (MP3 \(source?.labelKbps ?? Int((source?.bitrateKbps ?? 0).rounded())) kbps)" : ""),
                         why: note ?? t("cutoffWhy", "A {drop} dB cliff: the top octave is missing; hats and air sound dull on a big system.", "{drop} dB の急峻な落ち込み：最上オクターブが欠け、大きなシステムではハットや空気感が鈍く聞こえます。", ["drop": Int(a.rounded())]),
@@ -175,8 +176,12 @@ enum FidS {
             return Line(title: t("outSrc", "{a} → {b} kHz SRC at the output ({algo})", "出力で {a} → {b} kHz 変換（{algo}）", ["a": khz(v), "b": khz(a), "algo": it.text ?? ""]),
                         why: t("outSrcWhy", "The device refused the engine rate; this converter adds images and aliasing near −45 dB on everything.", "デバイスがエンジンのレートを受け付けないため、全体に −45 dB 付近のイメージ／エイリアスが加わります。"),
                         fix: t("outSrcFix", "Set the device to {a} kHz in Audio MIDI Setup.", "Audio MIDI 設定でデバイスを {a} kHz に。", ["a": khz(v)]))
+        case "master_overs" where report:
+            return Line(title: t("oversR", "Master {tp} dBTP: {n} inter-sample overs", "マスター {tp} dBTP：インターサンプルオーバー {n} 回", ["tp": db1(v), "n": Int(a)]), why: "", fix: nil)
+        case "record_clip" where report:
+            return Line(title: t("recClipR", "{n} clips in the {b}-bit recording", "{b} bit 録音で {n} 回クリップ", ["n": Int(v), "b": Int(a)]), why: "", fix: nil)
         case "master_overs":
-            let when = it.b.map { t("ago", ", the last {s} s ago", "、最後は {s} 秒前", ["s": Int($0.rounded())]) } ?? ""
+            let when = it.b.map { $0 < 1 ? t("agoNow", ", still now", "、現在も発生中") : t("ago", ", the last {s} s ago", "、最後は {s} 秒前", ["s": Int($0.rounded())]) } ?? ""
             return Line(title: t("overs", "Master {tp} dBTP: {n} inter-sample overs in the last minute{when}", "マスター {tp} dBTP：直近1分でインターサンプルオーバー {n} 回{when}", ["tp": db1(v), "n": Int(a), "when": when]),
                         why: t("oversWhy", "Overs clip in every DAC, encoder and recording.", "オーバーはDAC・エンコーダー・録音すべてでクリップします。"),
                         fix: t("oversFix", "Pull the channel or master faders down 1–2 dB.", "チャンネルかマスターを 1–2 dB 下げる。"))
