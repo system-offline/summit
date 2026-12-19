@@ -18,7 +18,7 @@ public struct ToastOverlay: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if let a = t.actionTitle {
                         FlatButton(a, compact: true) { center.runAction() }
-                            .tip(a, key: "⌘Z")
+                            .tip(a, key: t.shortcut)
                     }
                     Button { center.dismiss() } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
                         .buttonStyle(.plain).foregroundStyle(Tokens.muted).tip("Dismiss", key: "Esc")

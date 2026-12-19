@@ -10,6 +10,9 @@ public final class ToastCenter {
         public var message: String
         public var actionTitle: String?
         public var isError: Bool
+        /// The action's shortcut for its tooltip (⌘Z for Undo; nil for custom actions).
+        public var shortcut: String? { actionTitle != nil && isUndo ? "⌘Z" : nil }
+        var isUndo = false
         let action: (@MainActor () -> Void)?
         public static func == (a: Toast, b: Toast) -> Bool { a.id == b.id }
     }
@@ -21,7 +24,7 @@ public final class ToastCenter {
 
     /// Show a message. `undo`: adds an "Undo" button that runs it.
     public func show(_ message: String, undo: (@MainActor () -> Void)? = nil, seconds: Double = 5) {
-        present(Toast(message: message, actionTitle: undo == nil ? nil : T("toast.undo", "Undo", "取り消す"), isError: false, action: undo), seconds)
+        present(Toast(message: message, actionTitle: undo == nil ? nil : T("toast.undo", "Undo", "取り消す"), isError: false, isUndo: true, action: undo), seconds)
     }
 
     /// Show a message with a custom action button.
