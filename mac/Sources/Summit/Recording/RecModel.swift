@@ -119,7 +119,7 @@ final class RecModel {
 
     func toggle() { isRecording ? stop() : start() }
 
-    func start() {
+    func start(announce: Bool = true) {
         guard !busy, !isRecording else { return }
         let perf = PerformModel.shared
         if perf.engine == nil { perf.startAudio() }
@@ -139,7 +139,7 @@ final class RecModel {
                 switch r {
                 case .success:
                     self.status = e.recStatus()
-                    self.toasts?.show(RecS.started(name))
+                    if announce { self.toasts?.show(RecS.started(name)) }   // [crashproof] a restore keeps its Resume toast
                     self.ensurePolling()
                     SessionGuard.shared.saveSoon()
                 case .failure(let err):

@@ -196,10 +196,11 @@ final class SessionGuard {
             FileHandle.standardError.write("timing: restored decks \(s.decks.map { $0?.trackID ?? "-" }) positions \(got) (saved+elapsed \(want)); lights \(LightModel.shared.isOn); live \(LiveMode.shared.isOn); recording restarts \(s.recording)\n".data(using: .utf8)!)
         }
         pending = nil
-        if s.recording { RecModel.shared.start() }
+        if s.recording { RecModel.shared.start(announce: false) }   // [crashproof] its toast hid "Resume playing"
         app?.toasts.show(RecS.restored, action: RecS.resume, seconds: 20) {
             for d in wasPlaying { e.trySend(.play(deck: d)) }
         }
+        RecoveryShot.captureIfRequested()   // [crashproof] verification screenshot (env-gated)
         save()
     }
 }
