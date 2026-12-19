@@ -1,88 +1,82 @@
 //! The shot vocabulary (DIRECTION.md "Shot vocabulary"): each shot is a camera path built from
-//! the stage's geometry and from where the light is during the shot.
+//! the stage's geometry. Revision 3: every shot stands in front of the rig, on or near the centre
+//! line, with a level horizon and a lens between 18 and 35 mm, so the rig (or a clean part of it)
+//! is framed whole and the beams and haze read. No close-ups, no top-down, no side or row shots.
 
 use crate::edl::{Key, PathKind, Rig, RigKind};
 use crate::stage::Stage;
-use crate::{r3, r3v, v, Rng, V3};
+use crate::{r3, r3v, v, V3};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShotKind {
-    WideEstablishing,
-    HeroWide,
-    CraneRise,
-    DollyPush,
-    OrbitArc,
-    LowBeam,
-    TopDown,
-    RackFocus,
-    MacroLens,
-    BeamRow,
-    FixturePush,
-    BarTrack,
-    SideProfile,
-    DroneFlyover,
+    /// The whole rig from eye height, dead centre: locked off, or the slowest creep.
+    WideHold,
+    /// The slow push-in down the centre line that runs through a build and ends on the drop.
+    PushIn,
+    /// The drop: back out and down, near the floor, looking up into the rig. Held, then a drift.
+    LowWide,
+    /// The biggest drop of the track: the lowest and widest frame of the film.
+    FloorWide,
+    /// A lateral truck across the front of the rig.
+    Truck,
+    /// A slow pull-back from the middle of the rig to the wide.
     PullBack,
+    /// A crane move on the centre line, timed to the phrase.
+    CraneDown,
+    CraneUp,
+    /// The middle of the rig, symmetric, one size tighter than the wide.
+    Centre,
+    /// The same, from near the floor, looking up.
+    LowCentre,
 }
 
 impl ShotKind {
-    pub const ALL: [ShotKind; 15] = [
-        ShotKind::WideEstablishing,
-        ShotKind::HeroWide,
-        ShotKind::CraneRise,
-        ShotKind::DollyPush,
-        ShotKind::OrbitArc,
-        ShotKind::LowBeam,
-        ShotKind::TopDown,
-        ShotKind::RackFocus,
-        ShotKind::MacroLens,
-        ShotKind::BeamRow,
-        ShotKind::FixturePush,
-        ShotKind::BarTrack,
-        ShotKind::SideProfile,
-        ShotKind::DroneFlyover,
+    pub const ALL: [ShotKind; 10] = [
+        ShotKind::WideHold,
+        ShotKind::PushIn,
+        ShotKind::LowWide,
+        ShotKind::FloorWide,
+        ShotKind::Truck,
         ShotKind::PullBack,
+        ShotKind::CraneDown,
+        ShotKind::CraneUp,
+        ShotKind::Centre,
+        ShotKind::LowCentre,
     ];
 
     pub fn name(self) -> &'static str {
         use ShotKind::*;
         match self {
-            WideEstablishing => "wide_establishing",
-            HeroWide => "hero_wide",
-            CraneRise => "crane_rise",
-            DollyPush => "dolly_push",
-            OrbitArc => "orbit_arc",
-            LowBeam => "low_beam",
-            TopDown => "top_down",
-            RackFocus => "rack_focus",
-            MacroLens => "macro_lens",
-            BeamRow => "beam_row",
-            FixturePush => "fixture_push",
-            BarTrack => "bar_track",
-            SideProfile => "side_profile",
-            DroneFlyover => "drone_flyover",
+            WideHold => "wide_hold",
+            PushIn => "push_in",
+            LowWide => "low_wide",
+            FloorWide => "floor_wide",
+            Truck => "truck",
             PullBack => "pull_back",
+            CraneDown => "crane_down",
+            CraneUp => "crane_up",
+            Centre => "centre",
+            LowCentre => "low_centre",
         }
     }
 
+    /// "wide": the whole rig is in frame; "medium": a part of it.
     pub fn size(self) -> &'static str {
         use ShotKind::*;
         match self {
-            WideEstablishing | HeroWide | CraneRise | TopDown | DroneFlyover | PullBack | DollyPush => "wide",
-            OrbitArc | LowBeam | SideProfile | BarTrack | BeamRow => "medium",
-            RackFocus | FixturePush => "close",
-            MacroLens => "macro",
+            Centre | LowCentre => "medium",
+            _ => "wide",
         }
     }
 
-    /// No screen direction (straight down, or so tight there is no left and right): a cut through
-    /// one of these may cross the 180° line.
-    pub fn neutral(self) -> bool {
-        matches!(self, ShotKind::TopDown | ShotKind::MacroLens)
+    /// The same frame from either side: only one mirror image is worth building.
+    pub fn symmetric(self) -> bool {
+        self != ShotKind::Truck
     }
 
-    /// About one fixture: the director picks a lit one.
-    pub fn targeted(self) -> bool {
-        matches!(self, ShotKind::MacroLens | ShotKind::FixturePush)
+    /// Shots the grammar places itself (the build's push, the drop's frame); never drawn by weight.
+    pub fn reserved(self) -> bool {
+        matches!(self, ShotKind::PushIn | ShotKind::FloorWide)
     }
 }
 
@@ -91,9 +85,11 @@ impl ShotKind {
 pub enum Ease {
     Linear,
     InOutSine,
-    /// Accelerating: push-ins that arrive on the drop.
-    InQuad,
     OutQuad,
+    /// Already moving at the first frame and a little faster at the last: the push through a build.
+    Ramp,
+    /// Locked off for the first half, then a sine drift: the drop's frame.
+    HoldDrift,
     /// No move.
     Hold,
 }
@@ -103,8 +99,9 @@ impl Ease {
         match self {
             Ease::Linear => "linear",
             Ease::InOutSine => "in_out_sine",
-            Ease::InQuad => "in_quad",
             Ease::OutQuad => "out_quad",
+            Ease::Ramp => "ramp",
+            Ease::HoldDrift => "hold_drift",
             Ease::Hold => "hold",
         }
     }
@@ -113,15 +110,22 @@ impl Ease {
         match self {
             Ease::Linear | Ease::Hold => 1.0,
             Ease::InOutSine => std::f64::consts::FRAC_PI_2 * (std::f64::consts::PI * x).sin(),
-            Ease::InQuad => 2.0 * x,
             Ease::OutQuad => 2.0 * (1.0 - x),
+            Ease::Ramp => 0.65 + 0.7 * x,
+            Ease::HoldDrift => {
+                if x < 0.5 {
+                    0.0
+                } else {
+                    std::f64::consts::PI * (std::f64::consts::PI * (x - 0.5) / 0.5).sin()
+                }
+            }
         }
     }
     pub fn rest_at_start(self) -> bool {
-        matches!(self, Ease::InOutSine | Ease::InQuad)
+        matches!(self, Ease::InOutSine | Ease::HoldDrift)
     }
     pub fn rest_at_end(self) -> bool {
-        matches!(self, Ease::InOutSine | Ease::OutQuad)
+        matches!(self, Ease::InOutSine | Ease::OutQuad | Ease::HoldDrift)
     }
 }
 
@@ -132,14 +136,8 @@ pub struct ShotCtx<'a> {
     pub energy: f64,
     /// Style's travel multiplier.
     pub motion: f64,
-    /// +1 = camera right of centre, −1 = left (mirrors the shot).
+    /// +1 = towards the right of the rig (seen from the audience), −1 = left (mirrors the shot).
     pub side: f64,
-    /// Mean brightness per fixture over the shot, and the x of the light's centre.
-    pub lit: &'a [f32],
-    pub centroid_x: f64,
-    /// Force the subject of a targeted shot.
-    pub fixture: Option<usize>,
-    pub rng: &'a mut Rng,
 }
 
 pub struct Proto {
@@ -149,194 +147,104 @@ pub struct Proto {
     pub ease: Ease,
 }
 
-fn key(stage: &Stage, u: f64, pos: V3, look: V3, focal: f64, aperture: f64, roll: f64) -> Key {
+fn key(stage: &Stage, u: f64, pos: V3, look: V3, focal: f64) -> Key {
     let pos = stage.clamp(pos);
-    Key { u: r3(u), pos: r3v(pos), look_at: r3v(look), focal_mm: r3(focal), aperture, focus_m: r3(v::len(v::sub(look, pos)).max(0.3)), roll_deg: r3(roll) }
+    // f/4 and a level horizon, always: the whole rig is the subject, and it stays sharp
+    Key { u: r3(u), pos: r3v(pos), look_at: r3v(look), focal_mm: r3(focal), aperture: 4.0, focus_m: r3(v::len(v::sub(look, pos)).max(0.3)), roll_deg: 0.0 }
 }
 
-fn rig(kind: RigKind) -> Rig {
-    Rig { kind, fixture: None }
+fn proto(kind: RigKind, keys: Vec<Key>, ease: Ease) -> Proto {
+    let still = keys.len() < 2;
+    Proto { rig: Rig { kind: if still { RigKind::Static } else { kind }, fixture: None }, path: PathKind::Linear, keys, ease: if still { Ease::Hold } else { ease } }
 }
 
-/// The brightest fixture with a lens (bars are lines of light, not a lens to ride).
-pub fn brightest(stage: &Stage, lit: &[f32]) -> Option<usize> {
-    let best = |bars: bool| {
-        stage
-            .fixtures
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| bars || f.kind != "bar")
-            .max_by(|a, b| lit.get(a.0).unwrap_or(&0.0).total_cmp(lit.get(b.0).unwrap_or(&0.0)).then(b.0.cmp(&a.0)))
-            .map(|x| x.0)
-    };
-    best(false).or_else(|| best(true))
-}
+/// The slowest a push or a pull may look: travel is capped at this speed times the shot's length.
+pub const CREEP_M_S: f64 = 0.4;
 
 /// Build the camera path for `kind`.
-pub fn build(kind: ShotKind, ctx: &mut ShotCtx) -> Proto {
+pub fn build(kind: ShotKind, ctx: &ShotCtx) -> Proto {
     use ShotKind::*;
     let st = ctx.stage;
     let c = st.center;
     let s = ctx.side;
     let hw = st.half_width;
-    let top = st.room.ceiling;
     // how far the camera travels: more with energy and with the style's appetite for motion
     let k = (0.35 + 0.9 * ctx.energy * ctx.motion).clamp(0.25, 1.4);
-    // distance at which the whole rig (plus a margin) fills the frame width at a focal length
+    let k1 = k.min(1.0);
+    // distance from the middle of the rig at which its whole width (plus a margin) fills the frame
     let fit = |f: f64| (hw + 1.2) * f / 18.0;
-    let heart = [c[0], 1.9, c[2]]; // the middle of the beams
-    let lx = ctx.centroid_x;
+    let at = |x: f64, y: f64, d: f64| [c[0] + x, y, c[2] + d];
+    let look = |x: f64, y: f64| [c[0] + x, y, c[2]];
+    let wide = fit(24.0) + 1.0;
+    // distance at which the middle three quarters of the rig fill the frame: six of ten wedges, cleanly
+    let part = |f: f64| 0.76 * hw * f / 18.0;
+    // where to look (height above the middle of the rig) from height h, distance d and lens f so
+    // that the floor under the front row sits `m` of the way from the frame's centre to its bottom
+    // edge: the fixtures stay in frame, and what is cropped on a tighter lens is the top of the beams
+    let aim = |h: f64, d: f64, f: f64, m: f64| {
+        let tv = 18.0 / f / (16.0 / 9.0);
+        let dw = (d - (st.front_z - c[2])).max(0.5);
+        h + d * ((m * tv).atan() - (h / dw).atan()).tan()
+    };
+    // travel of a slow push or pull: never faster than a creep
+    let slow = |full: f64| full.min(CREEP_M_S * ctx.dur) * (0.55 + 0.45 * ctx.motion.min(1.0));
     match kind {
-        WideEstablishing => {
-            let z = c[2] + fit(24.0) + 1.2;
-            let a = [c[0] + s * 0.7, 1.5, z];
+        WideHold => {
+            let a = key(st, 0.0, at(0.0, 1.5, wide), look(0.0, 1.9), 24.0);
             if ctx.energy * ctx.motion < 0.25 {
-                Proto { rig: rig(RigKind::Static), path: PathKind::Linear, keys: vec![key(st, 0.0, a, heart, 24.0, 4.0, 0.0)], ease: Ease::Hold }
+                proto(RigKind::Static, vec![a], Ease::Hold)
             } else {
-                let b = [c[0] - s * 0.5 * k, 1.6, z - 0.9 * k];
-                Proto { rig: rig(RigKind::Dolly), path: PathKind::Linear, keys: vec![key(st, 0.0, a, heart, 24.0, 4.0, 0.0), key(st, 1.0, b, heart, 24.0, 4.0, 0.0)], ease: Ease::InOutSine }
+                proto(RigKind::Dolly, vec![a, key(st, 1.0, at(0.0, 1.5, wide - slow(0.9) * k1), look(0.0, 1.9), 24.0)], Ease::InOutSine)
             }
         }
-        HeroWide => {
-            let z = c[2] + fit(18.0) + 0.6;
-            let a = [c[0], 1.0, z];
-            let b = [c[0], 1.05, z - 1.0 * k];
-            let look = [c[0], 2.1, c[2]];
-            Proto { rig: rig(RigKind::Dolly), path: PathKind::Linear, keys: vec![key(st, 0.0, a, look, 18.0, 4.0, 0.0), key(st, 1.0, b, look, 18.0, 4.0, 0.0)], ease: Ease::OutQuad }
+        PushIn => {
+            // dolly and zoom together, from the wide to the middle of the rig
+            let travel = slow(3.2);
+            let f = 24.0 + 6.0 * travel / 3.2;
+            proto(RigKind::Dolly, vec![key(st, 0.0, at(0.0, 1.5, wide), look(0.0, 1.9), 24.0), key(st, 1.0, at(0.0, 1.35, wide - travel), look(0.0, aim(1.35, wide - travel, f, 0.6 + 0.2 * travel / 3.2)), f)], Ease::Ramp)
         }
-        CraneRise => {
-            let a = [c[0] + s * 2.6, 0.45, c[2] + 7.2];
-            let b = [c[0] + s * 1.2, 0.45 + 3.5 * k.min(1.0), c[2] + 9.4];
-            Proto {
-                rig: rig(RigKind::Crane),
-                path: PathKind::Linear,
-                keys: vec![key(st, 0.0, a, [c[0], 1.9, c[2]], 24.0, 4.0, 0.0), key(st, 1.0, b, [c[0], 1.3, c[2]], 28.0, 4.0, 0.0)],
-                ease: Ease::InOutSine,
-            }
+        LowWide => {
+            // the drift ends where the whole rig still fits: the outer beams never leave the frame
+            let (d, drift) = (fit(20.0) + 0.6, slow(0.8) * k1);
+            proto(RigKind::Dolly, vec![key(st, 0.0, at(0.0, 0.45, d + drift), look(0.0, 2.3), 20.0), key(st, 1.0, at(0.0, 0.5, d), look(0.0, 2.3), 20.0)], Ease::HoldDrift)
         }
-        DollyPush => {
-            let z0 = c[2] + 11.0;
-            let a = [c[0], 1.4, z0];
-            let b = [c[0], 1.5, z0 - 6.5 * k.min(1.0)];
-            Proto { rig: rig(RigKind::Dolly), path: PathKind::Linear, keys: vec![key(st, 0.0, a, heart, 28.0, 2.8, 0.0), key(st, 1.0, b, heart, 35.0, 2.8, 0.0)], ease: Ease::InQuad }
+        FloorWide => {
+            let (d, drift) = (fit(18.0) + 0.4, slow(0.8) * k1);
+            proto(RigKind::Dolly, vec![key(st, 0.0, at(0.0, 0.22, d + drift), look(0.0, 2.5), 18.0), key(st, 1.0, at(0.0, 0.26, d), look(0.0, 2.5), 18.0)], Ease::HoldDrift)
         }
-        OrbitArc => {
-            let radius = 8.0;
-            let (y0, y1) = (s * 18f64.to_radians(), s * (18.0 + 25.0 + 38.0 * k.min(1.2)).to_radians());
-            let keys = (0..5)
-                .map(|i| {
-                    let u = i as f64 / 4.0;
-                    let yaw = y0 + (y1 - y0) * u;
-                    let p = [c[0] + radius * yaw.sin(), 1.2 + 1.2 * u, c[2] + radius * yaw.cos()];
-                    key(st, u, p, heart, 32.0, 2.8, 0.0)
-                })
-                .collect();
-            Proto { rig: rig(RigKind::Orbit), path: PathKind::Spline, keys, ease: Ease::InOutSine }
-        }
-        LowBeam => {
-            let z = st.front_z + 2.4;
-            let a = [lx - s * 1.7 * k, 0.22, z];
-            let b = [lx + s * 1.7 * k, 0.22, z - 0.1];
-            let look = [lx, 3.0, st.front_z - 0.7];
-            // the one tilted frame in the vocabulary, and rare: a loud moment, one time in four
-            let roll = if ctx.energy > 0.85 && ctx.rng.f() < 0.25 { s * 8.0 } else { 0.0 };
-            Proto { rig: rig(RigKind::Dolly), path: PathKind::Linear, keys: vec![key(st, 0.0, a, look, 18.0, 2.8, roll), key(st, 1.0, b, look, 18.0, 2.8, roll)], ease: Ease::InOutSine }
-        }
-        TopDown => {
-            // not exactly vertical (the view keeps a stable up); the roll is the slow plan rotation
-            let a = [c[0], top - 0.25, c[2] + 0.7];
-            let b = [c[0], top - 0.25 - 0.5 * k.min(1.0), c[2] + 0.7];
-            let look = [c[0], 0.0, c[2] + 0.2];
-            Proto {
-                rig: rig(RigKind::Drone),
-                path: PathKind::Linear,
-                keys: vec![key(st, 0.0, a, look, 14.0, 4.0, -s * 7.0 * k), key(st, 1.0, b, look, 14.0, 4.0, s * 7.0 * k)],
-                ease: Ease::InOutSine,
-            }
-        }
-        RackFocus => {
-            // down the front row, long lens, wide open: focus travels from the nearest lens to the farthest
-            let pos = [c[0] - s * (hw + 1.3), 0.45, st.front_z + 0.4];
-            let near = [c[0] - s * hw, 0.3, st.front_z];
-            let far = [c[0] + s * hw, 0.3, st.front_z];
-            let look = [c[0] + s * hw * 0.2, 0.45, st.front_z];
-            let mut a = key(st, 0.0, pos, look, 85.0, 1.8, 0.0);
-            let mut b = key(st, 1.0, v::add(pos, [0.0, 0.08, 0.1 * k]), look, 85.0, 1.8, 0.0);
-            a.focus_m = r3(v::len(v::sub(near, pos)));
-            b.focus_m = r3(v::len(v::sub(far, pos)));
-            let mut r = rig(RigKind::Static);
-            r.fixture = st.fixtures.iter().min_by(|x, y| v::len(v::sub(x.pos, near)).total_cmp(&v::len(v::sub(y.pos, near)))).map(|f| f.id);
-            b.pos = a.pos; // locked off: only the focus moves
-            Proto { rig: r, path: PathKind::Linear, keys: vec![a, b], ease: Ease::InOutSine }
-        }
-        MacroLens => {
-            let fi = ctx.fixture.or_else(|| brightest(st, ctx.lit)).unwrap_or(0);
-            let f = &st.fixtures[fi.min(st.fixtures.len().saturating_sub(1))];
-            let lens = v::add(f.pos, [0.0, 0.2, 0.0]);
-            let a = v::add(lens, [s * 0.55, 0.3, 0.95]);
-            let b = v::add(lens, [s * (0.55 - 0.3 * k.min(1.0)), 0.36, 0.9]);
-            let mut r = rig(RigKind::BeamFollow);
-            r.fixture = Some(f.id);
-            Proto { rig: r, path: PathKind::Linear, keys: vec![key(st, 0.0, a, lens, 100.0, 2.0, 0.0), key(st, 1.0, b, lens, 100.0, 2.0, 0.0)], ease: Ease::OutQuad }
-        }
-        BeamRow => {
-            // a low dolly parallel to the front row, just in front of it, looking along the row and up:
-            // the cones recede one behind the other, so the beams read as a sequence
-            // always from one end of the row, so the whole row is ahead of the lens
-            let z = st.front_z + 1.0;
-            let x0 = c[0] - s * (hw + 1.4);
-            let first = st.fixtures.iter().filter(|f| f.kind != "bar").min_by(|p, q| (p.pos[0] - x0).abs().total_cmp(&(q.pos[0] - x0).abs()));
-            let a = [x0, 0.8, z];
-            let b = [x0 + s * 2.6 * k.min(1.0), 0.8, z];
-            let look = |p: V3| [p[0] + s * 6.0, 2.3, st.front_z - 0.4];
-            let mut r = rig(RigKind::Dolly);
-            r.fixture = first.map(|f| f.id);
-            Proto { rig: r, path: PathKind::Linear, keys: vec![key(st, 0.0, a, look(a), 24.0, 2.8, 0.0), key(st, 1.0, b, look(b), 24.0, 2.8, 0.0)], ease: Ease::InOutSine }
-        }
-        FixturePush => {
-            // a slow push from across the floor into one working fixture
-            let fi = ctx.fixture.or_else(|| brightest(st, ctx.lit)).unwrap_or(0);
-            let f = &st.fixtures[fi.min(st.fixtures.len().saturating_sub(1))];
-            let lens = v::add(f.pos, [0.0, 0.35, 0.0]);
-            let a = v::add(lens, [s * 1.6, 0.9, 4.4]);
-            let b = v::add(lens, [s * 0.8, 0.5, 4.4 - 2.6 * k.min(1.0)]);
-            let mut r = rig(RigKind::Dolly);
-            r.fixture = Some(f.id);
-            Proto { rig: r, path: PathKind::Linear, keys: vec![key(st, 0.0, a, lens, 50.0, 2.0, 0.0), key(st, 1.0, b, lens, 50.0, 2.0, 0.0)], ease: Ease::InOutSine }
-        }
-        BarTrack => {
-            // along the back row (the bars), close and low, so a chase runs past the lens
-            let zs: Vec<f64> = st.fixtures.iter().filter(|f| f.kind == "bar").map(|f| f.pos[2]).collect();
-            let row_z = if zs.is_empty() { st.front_z } else { zs.iter().sum::<f64>() / zs.len() as f64 };
-            let z = row_z + 1.1;
-            let a = [c[0] - s * hw * 0.9, 0.5, z];
-            let b = [c[0] - s * hw * 0.9 + s * hw * 1.3 * k.min(1.0), 0.5, z];
-            let look = |p: V3| [p[0] + s * 2.6, 0.25, row_z];
-            Proto { rig: rig(RigKind::Dolly), path: PathKind::Linear, keys: vec![key(st, 0.0, a, look(a), 28.0, 2.8, 0.0), key(st, 1.0, b, look(b), 28.0, 2.8, 0.0)], ease: Ease::InOutSine }
-        }
-        SideProfile => {
-            let x = c[0] + s * (st.room.half_width - 1.4);
-            let a = [x, 1.3, c[2] + 3.8];
-            let b = [x, 1.4, c[2] + 3.8 - 2.6 * k];
-            let look = [c[0] - s * 1.0, 1.9, c[2]];
-            Proto { rig: rig(RigKind::Dolly), path: PathKind::Linear, keys: vec![key(st, 0.0, a, look, 35.0, 2.8, 0.0), key(st, 1.0, b, look, 35.0, 2.8, 0.0)], ease: Ease::InOutSine }
-        }
-        DroneFlyover => {
-            let a = [c[0] + s * 3.0 * k, top - 0.5, c[2] + 12.0];
-            let m = [c[0] + s * 1.2 * k, 3.6, c[2] + 8.8];
-            let b = [c[0], 2.6, c[2] + 5.8];
-            let look = [c[0], 1.3, c[2]];
-            Proto {
-                rig: rig(RigKind::Drone),
-                path: PathKind::Spline,
-                keys: vec![key(st, 0.0, a, look, 20.0, 4.0, s * 3.0), key(st, 0.5, m, look, 20.0, 4.0, 0.0), key(st, 1.0, b, look, 20.0, 4.0, 0.0)],
-                ease: Ease::InOutSine,
-            }
+        Truck => {
+            // constant speed, cut in and out on the move; the view follows half of the way, so the
+            // rig slides through the frame, its lines stay near level and the two rows shear
+            let d = (2.0 + 0.4 * k1).min(0.45 * ctx.dur);
+            let z = fit(24.0) + 0.6;
+            proto(RigKind::Dolly, vec![key(st, 0.0, at(-s * d, 1.3, z), look(-s * d * 0.5, 1.9), 24.0), key(st, 1.0, at(s * d, 1.3, z), look(s * d * 0.5, 1.9), 24.0)], Ease::Linear)
         }
         PullBack => {
-            let a = [c[0], 1.3, c[2] + 4.6];
-            let b = [c[0], 1.3 + 2.2 * k.min(1.0), c[2] + 4.6 + 8.5 * k.min(1.0)];
-            Proto { rig: rig(RigKind::Crane), path: PathKind::Linear, keys: vec![key(st, 0.0, a, heart, 28.0, 4.0, 0.0), key(st, 1.0, b, heart, 24.0, 4.0, 0.0)], ease: Ease::InOutSine }
+            let travel = slow(3.8);
+            let f = 30.0 - 6.0 * travel / 3.8;
+            let d0 = wide - 3.4;
+            proto(RigKind::Dolly, vec![key(st, 0.0, at(0.0, 1.4, d0), look(0.0, aim(1.4, d0, 30.0, 0.8)), 30.0), key(st, 1.0, at(0.0, 1.4 + 0.12 * travel, d0 + travel), look(0.0, 1.9), f)], Ease::InOutSine)
+        }
+        CraneDown => {
+            let z = fit(24.0) + 0.8;
+            proto(RigKind::Crane, vec![key(st, 0.0, at(0.0, 1.7 + 1.2 * k1, z), look(0.0, 1.8), 24.0), key(st, 1.0, at(0.0, 0.7, z - 0.4), look(0.0, 2.1), 24.0)], Ease::InOutSine)
+        }
+        CraneUp => {
+            let z = fit(24.0) + 0.4;
+            proto(RigKind::Crane, vec![key(st, 0.0, at(0.0, 0.6, z), look(0.0, 2.1), 24.0), key(st, 1.0, at(0.0, 1.7 + 1.2 * k1, z + 0.4), look(0.0, 1.7), 24.0)], Ease::InOutSine)
+        }
+        Centre => {
+            let d = part(35.0);
+            let a = key(st, 0.0, at(0.0, 1.1, d), look(0.0, aim(1.1, d, 35.0, 0.8)), 35.0);
+            if ctx.energy * ctx.motion < 0.25 {
+                proto(RigKind::Static, vec![a], Ease::Hold)
+            } else {
+                proto(RigKind::Dolly, vec![a, key(st, 1.0, at(0.0, 1.1, d - slow(0.7) * k1), look(0.0, aim(1.1, d - slow(0.7) * k1, 35.0, 0.8)), 35.0)], Ease::InOutSine)
+            }
+        }
+        LowCentre => {
+            let d = part(28.0);
+            proto(RigKind::Crane, vec![key(st, 0.0, at(0.0, 0.35, d), look(0.0, aim(0.35, d, 28.0, 0.82)), 28.0), key(st, 1.0, at(0.0, 0.35 + 0.5 * k1, d), look(0.0, aim(0.35 + 0.5 * k1, d, 28.0, 0.82)), 28.0)], Ease::InOutSine)
         }
     }
 }
