@@ -17,14 +17,14 @@ struct SecmlSectionsRow: View {
                 SyncOption(L("secml.title", en: "Sections", ja: "セクション"), subtitle: SecmlSectionsText.line(st)) {
                     HStack(spacing: Tokens.s2) {
                         SyncLED(on: st.usesModel)
-                        FlatButton(L("secml.dsp", en: "Summit analysis", ja: "Summit 解析"), active: !st.wantsModel, compact: true) { set(false) }
+                        FlatButton(L("secml.dsp", en: "Analysis", ja: "解析"), active: !st.wantsModel, compact: true) { set(false) }
                             .tip(L("secml.dspTip", en: "Sections from Summit's own signal analysis. Fast, no stems needed.", ja: "Summit 独自の信号解析によるセクション。高速で、ステム不要です。"))
-                        FlatButton(L("secml.ml", en: "Structure model", ja: "構造モデル"), active: st.wantsModel, compact: true) { set(true) }
+                        FlatButton(L("secml.ml", en: "Model", ja: "モデル"), active: st.wantsModel, compact: true) { set(true) }
                             .tip(L("secml.mlTip", en: "Sections from a music structure model that listens to the track's stems (verse, chorus, bridge…). About 10 s more per track.", ja: "曲のステムを聴く音楽構造モデルによるセクション（ヴァース、コーラス、ブリッジ…）。1曲あたり約10秒長くかかります。"))
-                        FlatButton(L("secml.reveal", en: "Show model folder", ja: "モデルのフォルダーを表示"), compact: true) {
+                        FlatButton(L("secml.reveal", en: "Folder", ja: "フォルダー"), compact: true) {
                             NSWorkspace.shared.open(BeatlabTrackerText.existingFolder(URL(fileURLWithPath: st.modelPath)))
                         }
-                        .tip(st.modelPath)
+                        .tip(L("secml.revealTip", en: "Show the model's folder: {p}", ja: "モデルのフォルダーを表示: {p}", ["p": st.modelPath]))
                     }
                 }
                 if let note = SecmlSectionsText.note(st) { SyncNote(text: note, kind: .warn).padding(.bottom, Tokens.s2) }

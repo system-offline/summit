@@ -10,7 +10,7 @@ finds side by side and averages their logits (all 8 = `allin1`'s `harmonix-all`)
   outputs beat, downbeat, section  float32 [1, T]  logits
           function  float32 [1, T, 10]      logits over start,end,intro,outro,break,bridge,inst,solo,verse,chorus
 
-T is dynamic. Never used at run time: the app runs the ONNX file in-process (summit_ml::sections).
+T is dynamic. Never used at run time: the app runs the ONNX file in-process (summit_ml::allin1).
 """
 
 import argparse
