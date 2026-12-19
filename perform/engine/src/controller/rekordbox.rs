@@ -123,6 +123,174 @@ fn expand(base: &str, cols: &[&str]) -> Vec<(Option<u8>, u8, u8)> {
     v
 }
 
+/// [fx] PAD FX1 bank (16 pads): echoes, rolls, then gates and sweeps.
+pub const PAD_FX1: [(&str, f64); 16] = [
+    ("echo", 0.25),
+    ("echo", 0.5),
+    ("echo", 0.75),
+    ("echo", 1.0),
+    ("roll", 0.125),
+    ("roll", 0.25),
+    ("roll", 0.5),
+    ("roll", 1.0),
+    ("trans", 0.125),
+    ("trans", 0.25),
+    ("flanger", 4.0),
+    ("phaser", 4.0),
+    ("spiral", 0.5),
+    ("reverb", 4.0),
+    ("vinyl_brake", 1.0),
+    ("helix", 0.5),
+];
+/// [fx] PAD FX2 bank: rolls 1/16 … 8, then trans 1/16 … 1, filter, noise, pitch.
+pub const PAD_FX2: [(&str, f64); 16] = [
+    ("roll", 0.0625),
+    ("roll", 0.125),
+    ("roll", 0.25),
+    ("roll", 0.5),
+    ("roll", 1.0),
+    ("roll", 2.0),
+    ("roll", 4.0),
+    ("roll", 8.0),
+    ("trans", 0.0625),
+    ("trans", 0.125),
+    ("trans", 0.25),
+    ("trans", 0.5),
+    ("trans", 1.0),
+    ("filter", 4.0),
+    ("noise", 4.0),
+    ("ping_pong", 0.5),
+];
+/// [fx] Stems pads (the FLX10's KEYBOARD pad mode; Summit has no keyboard mode): pads 1–4 mute
+/// vocal / drums / bass / inst, 5–8 stem FX while held (echo on the vocal, roll on the drums,
+/// reverb on the vocal, trans on the drums), 9–12 solo, 13 all stems back.
+fn stems_pad(i: usize) -> Option<(&'static str, Value)> {
+    const PARTS: [u8; 4] = [1, 2, 4, 8];
+    Some(match i {
+        0..=3 => ("deck.stem_toggle", json!({"part": PARTS[i]})),
+        4 => ("fx.pad", json!({"kind": "echo", "beats": 0.5, "part": 1})),
+        5 => ("fx.pad", json!({"kind": "roll", "beats": 0.25, "part": 2})),
+        6 => ("fx.pad", json!({"kind": "reverb", "beats": 4.0, "part": 1})),
+        7 => ("fx.pad", json!({"kind": "trans", "beats": 0.125, "part": 2})),
+        8..=11 => ("deck.stem_solo", json!({"part": PARTS[i - 8]})),
+        12 => ("deck.stem_reset", Value::Null),
+        _ => return None,
+    })
+}
+
+/// rekordbox Beat FX names (FX select) → Summit effects. Summit has no LOW CUT ECHO, MT DELAY,
+/// ENIGMA JET, STRETCH, SLIP ROLL or MOBIUS: the nearest Summit effect stands in.
+pub fn rekordbox_fx(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "ECHO" | "LOWCUTECHO" => "echo",
+        "MTDELAY" | "DELAY" => "delay",
+        "SPIRAL" => "spiral",
+        "REVERB" => "reverb",
+        "TRANS" => "trans",
+        "FLANGER" | "ENIGMAJET" => "flanger",
+        "PHASER" => "phaser",
+        "ROLL" | "SLIPROLL" => "roll",
+        "STRETCH" => "vinyl_brake",
+        "MOBIUSSAW" | "MOBIUSTRI" => "helix",
+        "PINGPONG" => "ping_pong",
+        "PITCH" => "pitch",
+        "FILTER" => "filter",
+        "NOISE" => "noise",
+        "HELIX" => "helix",
+        "VINYLBRAKE" => "vinyl_brake",
+        _ => return None,
+    })
+}
+
+/// [fx] Colour FX type from the CSV comment ("CFX SPACE On/Off").
+fn colour_from_comment(c: &str) -> Option<&'static str> {
+    let c = c.to_uppercase();
+    Some(if c.contains("SPACE") {
+        "space"
+    } else if c.contains("D-ECHO") || c.contains("DUB") {
+        "dub_echo"
+    } else if c.contains("CRUSH") {
+        "crush"
+    } else if c.contains("PITCH") {
+        "pitch"
+    } else if c.contains("NOISE") {
+        "noise"
+    } else if c.contains("FILTER") {
+        "filter"
+    } else if c.contains("SWEEP") {
+        "sweep"
+    } else {
+        return None;
+    })
+}
+
+/// [fx] Beat FX, stem FX, colour FX and stem buttons. `comment` is the CSV's last column.
+fn fx_action_for(n: &str, comment: &str) -> Option<(&'static str, Value)> {
+    // FX1 / FX2 sections.
+    for (pre, unit) in [("FX1", 0u8), ("FX2", 1u8)] {
+        let Some(rest) = n.strip_prefix(pre) else { continue };
+        let u = json!({"unit": unit});
+        return match rest {
+            "BeatDown" => Some(("fx.beat_down", u)),
+            "BeatUp" => Some(("fx.beat_up", u)),
+            "-1" => Some(("fx.depth", u)),
+            "-1On" => Some(("fx.on_toggle", u)),
+            _ => {
+                if let Some(name) = rest.strip_prefix("-1Select.") {
+                    rekordbox_fx(name).map(|k| ("fx.select", json!({"unit": unit, "kind": k})))
+                } else if let Some(ch) = rest.strip_prefix("Assign.") {
+                    let c = match ch {
+                        "CH1" => 0,
+                        "CH2" => 1,
+                        "CH3" => 2,
+                        "CH4" => 3,
+                        "MASTER" => crate::fx::MASTER,
+                        _ => return None, // MIC, SAMPLER: Summit has neither
+                    };
+                    Some(("fx.channel", json!({"unit": unit, "channel": c})))
+                } else {
+                    None
+                }
+            }
+        };
+    }
+    match n {
+        // The DDJ's own Beat FX on/off state (sent when its FX ON is toggled).
+        "DDJFXOn" => return Some(("fx.on_hold", json!({"unit": 0}))),
+        "FXPartSelectVocal" => return Some(("fx.part_toggle", json!({"unit": 0, "part": crate::fx::PART_VOCALS}))),
+        "FXPartSelectDrums" => return Some(("fx.part_toggle", json!({"unit": 0, "part": crate::fx::PART_DRUMS}))),
+        "FXPartSelectInst" => return Some(("fx.part_toggle", json!({"unit": 0, "part": crate::fx::PART_INST3}))),
+        "ActivePartButtonVocal" | "ActivePartVocal" => return Some(("deck.stem_toggle", json!({"part": crate::fx::PART_VOCALS}))),
+        "ActivePartButtonDrums" | "ActivePartDrums" => return Some(("deck.stem_toggle", json!({"part": crate::fx::PART_DRUMS}))),
+        "ActivePartButtonInst" | "ActivePartInst" => return Some(("deck.stem_toggle", json!({"part": crate::fx::PART_INST3}))),
+        _ => {}
+    }
+    if let Some(k) = n.strip_prefix("CFX").and_then(|r| r.strip_suffix("On")) {
+        if k.parse::<u8>().is_ok() {
+            return colour_from_comment(comment).map(|c| ("colour.select", json!({"kind": c})));
+        }
+    }
+    // Pad FX and stems pads: PAD5_PadMode2 (+Shift: same function).
+    if let Some(rest) = n.strip_prefix("PAD") {
+        let (num, what) = rest.split_once('_')?;
+        let i = num.parse::<usize>().ok()?.checked_sub(1)?;
+        let what = what.trim_end_matches("+Shift");
+        let bank = match what {
+            "PadMode2" => &PAD_FX1,
+            "PadMode6" => &PAD_FX2,
+            "PadMode5" => return stems_pad(i),
+            // Pioneer pad layout: 3 = beat jump, 7 = beat loop, 8 = key shift (pads 1–8).
+            "PadMode3" if i < 8 => return Some(("deck.beat_jump", json!({"beats": PAD_JUMP_BEATS[i]}))),
+            "PadMode7" if i < 8 => return Some(("deck.loop", json!({"beats": 2f64.powi(i as i32 - 2)}))),
+            "PadMode8" if i < 8 => return Some(("deck.key_shift", json!({"semitones": PAD_KEY_SHIFT[i]}))),
+            _ => return None,
+        };
+        let (kind, beats) = *bank.get(i)?;
+        return Some(("fx.pad", json!({"kind": kind, "beats": beats})));
+    }
+    None
+}
+
 /// rekordbox function name → (Summit action, params). None = not supported.
 fn action_for(name: &str) -> Option<(&'static str, Value)> {
     let n = name.trim();
@@ -233,6 +401,9 @@ fn led_for(name: &str, action: Option<&(&'static str, Value)>) -> Option<(&'stat
     if name == "LoadedIndicator" {
         return Some(("deck.loaded", Value::Null));
     }
+    if name == "DDJFX1-1State" {
+        return Some(("fx.on", json!({"unit": 0})));
+    }
     let (a, p) = action?;
     let s = match *a {
         "deck.play_toggle" => "deck.playing",
@@ -246,6 +417,13 @@ fn led_for(name: &str, action: Option<&(&'static str, Value)>) -> Option<(&'stat
         "vinyl_toggle" => "vinyl",
         "deck.reloop" | "deck.loop_in" | "deck.loop_out" => "deck.loop_active",
         "deck.hotcue" => return Some(("deck.hotcue", p.clone())),
+        "fx.on_toggle" | "fx.on_hold" => return Some(("fx.on", p.clone())),
+        "fx.channel" => return Some(("fx.channel", p.clone())),
+        "fx.part_toggle" => return Some(("fx.part", p.clone())),
+        "fx.select" => return Some(("fx.kind", p.clone())),
+        "fx.pad" => return Some(("fx.pad", p.clone())),
+        "colour.select" => return Some(("colour.kind", p.clone())),
+        "deck.stem_toggle" => return Some(("deck.stem_on", p.clone())),
         "deck.loop" => return Some(("deck.loop", p.clone())),
         _ => return None,
     };
@@ -290,7 +468,8 @@ pub fn import_csv(text: &str, file: &str) -> ImportResult {
         let in_cols = &f[4..8];
         let out_cols = &f[9..13];
         let output = f[8].trim();
-        let act = action_for(fname);
+        let comment = f.get(14).map(|c| c.trim()).unwrap_or("");
+        let act = fx_action_for(fname, comment).or_else(|| action_for(fname));
         // Inputs.
         let msgs = expand(input, in_cols);
         for (cd, _, _) in &msgs {
@@ -385,6 +564,39 @@ pub fn import_csv(text: &str, file: &str) -> ImportResult {
             }
         }
     }
+    let mut notes_fx = Vec::new();
+    // [fx] With colour FX type buttons, the per-channel CFX knobs are colour FX, not the filter.
+    if inputs.iter().any(|b| b.action == "colour.select") {
+        for b in inputs.iter_mut().filter(|b| b.action == "deck.filter" && b.label.starts_with("CFXParameterCH")) {
+            b.action = "colour.param".into();
+        }
+        notes_fx.push("CFX knobs drive Summit's colour FX (the type buttons choose it; pressing the lit one turns it off).".to_string());
+    }
+    // [fx] DDJ-FLX10: rekordbox's CSV has the Beat FX ON button commented out (`#FX1-1On`, 94 47);
+    // bind it as a toggle, next to the DDJ's own FX state message (94 46).
+    if name.to_uppercase().contains("FLX10") {
+        if seen.insert(msg_key(0x94, 0x47)) {
+            inputs.push(Binding {
+                midi: "94 47".into(),
+                lsb: None,
+                enc: Encoding::Button,
+                layer: Layer::Any,
+                deck: None,
+                action: "fx.on_toggle".into(),
+                params: json!({"unit": 0}),
+                label: "FX ON (assumed: commented out in rekordbox's CSV)".into(),
+                note: None,
+                invert: false,
+                takeover: None,
+                scale: None,
+                press_only: false,
+            });
+        }
+        if seen_led.insert(msg_key(0x94, 0x47)) {
+            outputs.push(Led { midi: "94 47".into(), deck: None, state: "fx.on".into(), params: json!({"unit": 0}), on: None, off: None });
+        }
+        notes_fx.push("DDJ-FLX10: Beat FX on FX1 (select, beat ◀▶, level/depth, ON, channel 1–4/MASTER, part select); PAD FX1/FX2 banks; KEYBOARD pad mode = stems pads; check on the unit (perform/HARDWARE_TODO.md).".to_string());
+    }
     let decks = decks.max(2);
     let routing: Vec<Option<u8>> = (0..decks).map(Some).collect();
     let mut notes = vec![
@@ -394,6 +606,7 @@ pub fn import_csv(text: &str, file: &str) -> ImportResult {
     if decks > 2 {
         notes.push(format!("{decks}-deck controller: decks 3 and 4 work when Summit runs 4 decks (change the routing to fold them onto A/B)."));
     }
+    notes.extend(notes_fx);
     if let Some(i) = midi_out_interval {
         notes.push(format!("rekordbox paces LED output at {i} ms."));
     }

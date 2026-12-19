@@ -322,4 +322,6 @@ pub struct State {
     pub master: Option<u8>,
     /// The XDJ-AZ controller: connection, session, audio routing, and the controller-check log.
     pub xdjaz: crate::xdjaz_map::AzState,
+    /// [fx] Beat FX units (FX1, FX2, PAD FX) and colour FX. Additive.
+    pub fx: crate::fx::FxState,
 }

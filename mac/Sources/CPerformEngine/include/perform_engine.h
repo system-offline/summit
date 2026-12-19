@@ -190,6 +190,13 @@ int32_t pe_frame(const PEEngine *h, PEFrame *out);
 /* Full state JSON (MIDI log, output device, errors, paths; see DESIGN.md). Free with
  * pe_string_free. ~2 µs + allocation: a few times a second is plenty. */
 char *pe_state_json(const PEEngine *h);
+
+/* [fx] Beat FX units (FX1, FX2, PAD FX) and colour FX as JSON (cheap). Free with pe_string_free.
+ * {"units":[{"kind","beats","ms","depth","on","channel" (0..3 deck, 4 master),"part" (bits 1 vocals,
+ * 2 drums, 4 bass, 8 inst),"active","needs_stems","bpm","time_ms","locked"}],"colour":{"kind",
+ * "value":[4],"active":[4]},"beats":[...]}. Commands: fx_select, fx_beats, fx_beat_step, fx_time,
+ * fx_depth, fx_on, fx_channel, fx_part, fx_pad, colour_select, colour, stem_part (pe_command_json). */
+char *pe_fx_json(const PEEngine *h);
 /* Waveform of deck: 3 bytes per bin (low, mid, high peak), *out_len = bins × 3,
  * *bins_per_second (150). NULL with *out_len = 0 when the deck has no track. Free with pe_bytes_free. */
 uint8_t *pe_waveform(const PEEngine *h, int32_t deck, uint32_t *bins_per_second, size_t *out_len);

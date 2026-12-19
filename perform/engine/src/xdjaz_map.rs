@@ -300,11 +300,22 @@ impl AzMapper {
             }
             (0x80 | 0x90, 5..=12) => {
                 let deck = (ch - 5) % 4;
+                let pad = (d1 / 0x13) as usize + if ch >= 9 { 4 } else { 0 };
+                let off = d1 % 0x13;
+                if (0x04..=0x07).contains(&off) && pad < 8 {
+                    // [fx] PAD FX1 / FX2 (slots 1–8, 9–16): the effect plays while the pad is held.
+                    let bank = if off <= 0x05 { &crate::controller::rekordbox::PAD_FX1 } else { &crate::controller::rekordbox::PAD_FX2 };
+                    let slot = pad + if off % 2 == 1 { 8 } else { 0 };
+                    let (name, beats) = bank[slot];
+                    let Ok(kind) = serde_json::from_value::<crate::fx::FxKind>(serde_json::Value::String(name.into())) else {
+                        return none("pad FX: unknown effect");
+                    };
+                    let c = Command::FxPad { unit: crate::fx::PAD_UNIT as u8, deck, kind, beats, part: 0, down: press };
+                    return (vec![c], Some(format!("pad FX {name} {beats} beat{}", if press { "" } else { " off" })));
+                }
                 if !press {
                     return (Vec::new(), None);
                 }
-                let pad = (d1 / 0x13) as usize + if ch >= 9 { 4 } else { 0 };
-                let off = d1 % 0x13;
                 if pad >= 8 {
                     return none("unmapped pad");
                 }
@@ -330,7 +341,7 @@ impl AzMapper {
                         let s = if (ds.key_shift - s).abs() < 1e-6 { 0.0 } else { s };
                         one(Command::KeyShift { deck, semitones: s })
                     }
-                    0x04..=0x08 => none("pad FX: not in the engine yet"),
+                    0x08 => none("pad FX: shift + pad (unmapped)"),
                     0x0B | 0x0C => none("keyboard: not in the engine yet"),
                     0x0D | 0x0E if pad == PAD_STEMS_MODE => {
                         let i = deck as usize;
