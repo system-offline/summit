@@ -22,6 +22,7 @@ struct PerformMixerPanel: View {
             if pair == 0 {
                 crossfader
                 outputRow
+                FidelityMasterLine(compact: compact)   // [fidelity] master true peak / LUFS-S, click for why
             }
         }
         .padding(.horizontal, compact ? 4 : Tokens.s2)
