@@ -232,3 +232,13 @@ fn bounce_is_symmetric_and_occasional() {
     eprintln!("bounce in {with} of {n} shows");
     assert!(with * 100 <= n as u32 * 25, "bounce in {with} of {n} shows");
 }
+
+#[test]
+fn waves_alone_still_move_the_grooves_and_drops() {
+    // the Generate sheet's family switches: Sweeps and Bounce off, Waves on
+    let off = ["ping_pong", "mirror", "comet", "centre_out", "outside_in", "answer", "roll", "colour_sweep", "bounce"];
+    let s = gen(|p| p.motion.off = off.iter().map(|x| x.to_string()).collect());
+    let used = moves(&s);
+    assert!(!used.is_empty() && used.iter().all(|m| m.starts_with("wave") || m.starts_with("fill")), "{used:?}");
+    assert!(s.blocks.iter().filter(|b| b.block.starts_with("motion_")).count() >= 4, "waves cover more than the quiet parts");
+}

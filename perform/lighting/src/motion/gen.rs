@@ -263,8 +263,10 @@ impl Director {
         };
         let calm_pool = [(Move::Wave, 1.0), (Move::Fill, 0.8), (Move::PingPong, 0.5), (Move::Mirror, 0.4)];
         let any: Vec<(Move, f32)> = [Move::PingPong, Move::Mirror, Move::Comet, Move::CentreOut, Move::OutsideIn, Move::Bounce].iter().map(|m| (*m, if *m == Move::Bounce { 0.3 } else { 1.0 })).collect();
-        let groove = pick(&travel, &on, &[], seed, 1).or_else(|| pick(&any, &on, &[], seed, 1));
-        let drop = pick(&big, &on, &[groove], seed, 2).or_else(|| pick(&any, &on, &[groove], seed, 2));
+        // with the sweeps (and bounce) switched off, the waves carry the grooves and drops
+        let soft = [(Move::Wave, 1.0), (Move::Fill, 0.8)];
+        let groove = pick(&travel, &on, &[], seed, 1).or_else(|| pick(&any, &on, &[], seed, 1)).or_else(|| pick(&soft, &on, &[], seed, 1));
+        let drop = pick(&big, &on, &[groove], seed, 2).or_else(|| pick(&any, &on, &[groove], seed, 2)).or_else(|| pick(&soft, &on, &[groove], seed, 2));
         let mut rest = travel.clone();
         rest.extend(big.iter().copied());
         // widen the answer pool, or a small kit leaves only the bounce for the answer
