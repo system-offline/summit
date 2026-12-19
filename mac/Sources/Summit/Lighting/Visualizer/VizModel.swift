@@ -84,13 +84,25 @@ extension VizVenue {
 
     /// Reads `venues/<name>.json` (read-only). nil when missing or unreadable.
     static func load(named name: String) -> VizVenue? {
-        let url = venuesDir.appendingPathComponent("\(name).json")
+        // [spatial] the engine's file name (show::sanitize): "MAIN (pixel bars)" → MAIN__pixel_bars_.json
+        let file = String(name.map { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") ? $0 : "_" })
+        let url = venuesDir.appendingPathComponent("\(file).json")
         guard let d = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(VizVenue.self, from: d)
     }
 
     /// The engine's MAIN venue if it exists, else the built-in copy.
     static var main: VizVenue { load(named: "MAIN") ?? builtinMain }
+
+    /// [spatial] The venue lighting turns on with: "MAIN (pixel bars)" (16 cells per bar) when the Pixel bars setting
+    /// is on, else MAIN. The demo stage uses it so lighting-off previews match the rig.
+    @MainActor static var active: VizVenue {
+        guard LightPixelPrefs.on else { return main }
+        if let v = load(named: LightPixelPrefs.venueName) { return v }
+        var v = main
+        for i in v.fixtures.indices where v.fixtures[i].kind == "bar" { v.fixtures[i].cells = 16 }
+        return v
+    }
 
     /// Fixture indices of a group ("all", a venue group, or "fixture:<id>"), in effect order.
     func indices(of group: String) -> [Int] {
