@@ -65,6 +65,20 @@ enum SnapshotRunner {
             window.contentView = host
             try? await Task.sleep(for: .seconds(o.wait))
         }
+        // [changelog] SUMMIT_SNAPSHOT_CHANGELOG=window: the What's New window as the content; =toast: the update toast
+        // over the screen (Release = the running one, SUMMIT_BUILD_COMMIT stands in for the bundle's commit).
+        switch ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_CHANGELOG"] {
+        case "window":
+            let host = NSHostingView(rootView: CLGView(model: CLGViewModel()))
+            host.sizingOptions = []
+            window.contentView = host
+            try? await Task.sleep(for: .seconds(0.4))
+        case "toast":
+            let n = CLGSource.load().flatMap { CLGBuild.current.running(in: $0.releases) ?? $0.releases.first }?.number ?? 0
+            CLGWindow.toast(model.toasts, release: n)
+            try? await Task.sleep(for: .seconds(0.6))
+        default: break
+        }
         let view = window.contentView!.superview ?? window.contentView!
         if o.bench == "scroll" { benchScroll(view, model: model); exit(0) }
         if SnapshotMenu.rows != nil { SnapshotMenu.select(view); try? await Task.sleep(for: .seconds(0.5)) }   // Stems menu agent

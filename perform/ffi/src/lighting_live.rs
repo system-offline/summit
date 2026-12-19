@@ -158,6 +158,27 @@ pub fn call(l: &mut LightState, m: &str, p: &Value) -> R {
             "schemes.catalog" => Ok(perform_lighting::schemes::catalog()),
             _ => Err(format!("unknown method {m:?}")),
         },
+        // [accents] a track's accent markers for the generator (the app stores the analysis layer's
+        // `accents.get` result here before it generates), and the legend for the timeline lane
+        "accents" => {
+            use perform_lighting::accents::data;
+            let id = || p.get("track_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).ok_or_else(|| "track_id required".to_string());
+            match m {
+                "accents.kinds" => Ok(data::legend()),
+                "accents.put" => {
+                    let mut set = data::adapt(p.get("accents").ok_or("accents required")?);
+                    if set.source.is_empty() {
+                        set.source = "analysis".into();
+                    }
+                    let n = set.accents.len();
+                    data::save_sidecar(id()?, &set)?;
+                    Ok(json!({"count": n, "groups": set.groups.len()}))
+                }
+                "accents.get" => Ok(data::load_sidecar(id()?).map(|s| serde_json::to_value(s).unwrap_or(Value::Null)).unwrap_or(Value::Null)),
+                "accents.remove" => Ok(json!(data::remove_sidecar(id()?))),
+                _ => Err(format!("unknown method {m:?}")),
+            }
+        }
         // [ideas] auto building blocks: the ideas and their compatibility table (Generate sheet)
         "ideas" => match m {
             "ideas.catalog" => Ok(perform_lighting::ideas::catalog()),

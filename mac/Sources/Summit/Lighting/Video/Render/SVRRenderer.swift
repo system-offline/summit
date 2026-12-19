@@ -25,10 +25,30 @@ final class SVRRenderer {
         /// Wall seconds inside `renderFrame`.
         var seconds = 0.0
         var gpuSeconds = 0.0
+        /// Wall seconds spent on the CPU preparing a frame's GPU work (the rest of `seconds` is waiting for the GPU).
+        var cpuSeconds = 0.0
         var peakGPUBytes = 0
         var framesPerSecond: Double { seconds > 0 ? Double(frames) / seconds : 0 }
     }
     private(set) var stats = Stats()
+    /// Per-pass GPU seconds, filled while `profiling` is on (each pass then runs in its own command buffer and is
+    /// waited for, so frames are slower; the picture is the same).
+    var profiling = false
+    private(set) var passSeconds: [String: Double] = [:]
+    /// Lights (beam sources) in the last sub-frame encoded.
+    private(set) var lastLightCount = 0
+    private var stage = ""
+    func resetProfile() { passSeconds = [:] }
+
+    /// Start pass `name`. When profiling, the previous pass is committed and timed on its own.
+    private func mark(_ name: String, _ cb: inout MTLCommandBuffer) {
+        guard profiling else { return }
+        cb.commit()
+        cb.waitUntilCompleted()
+        if !stage.isEmpty { passSeconds[stage, default: 0] += max(0, cb.gpuEndTime - cb.gpuStartTime) }
+        stage = name
+        if let n = queue.makeCommandBuffer() { cb = n }
+    }
     let strobeGuard: SVRStrobeGuard
 
     struct Frame {
@@ -231,13 +251,15 @@ final class SVRRenderer {
         let hw = (w + 1) / 2, hh = (h + 1) / 2
         let qw = (hw + 1) / 2, qh = (hh + 1) / 2
         let tw = (w + 15) / 16, th = (h + 15) / 16
+        let vd = settings.volumeDownscale >= 4 ? 4 : 2
+        let rd = settings.reflectionHazeDownscale >= 8 ? 2 : 1
         let t = Targets(
             msaaColor: try tex(H, w, h, samples: 4, memoryless: true, usage: .renderTarget),
             msaaDepth: try tex(.depth32Float, w, h, samples: 4, memoryless: true, usage: .renderTarget),
             hdr: try tex(H, w, h), depth: try tex(.depth32Float, w, h),
-            vol: try tex(H, hw, hh), volT: try tex(.r32Float, hw, hh),
+            vol: try tex(H, max(1, (w + vd - 1) / vd), max(1, (h + vd - 1) / vd)), volT: try tex(.r32Float, max(1, (w + vd - 1) / vd), max(1, (h + vd - 1) / vd)),
             reflColor: try tex(H, hw, hh), reflDepth: try tex(.depth32Float, hw, hh),
-            reflVol: try tex(H, qw, qh), reflVolT: try tex(.r32Float, qw, qh),
+            reflVol: try tex(H, max(1, qw / rd), max(1, qh / rd)), reflVolT: try tex(.r32Float, max(1, qw / rd), max(1, qh / rd)),
             refl: try tex(H, hw, hh, mips: true),
             sceneTex: try tex(H, w, h), tiles: try tex(.r16Float, tw, th), tiles2: try tex(.r16Float, tw, th),
             accum: try tex(H, w, h),
@@ -333,7 +355,7 @@ final class SVRRenderer {
         try ensureSlots(2 * N)
         let fps = Double(settings.fps)
         let t = Double(index) / fps
-        let plan = edl.plan(atMs: t * 1000)
+        let plan = edl.plan(atMs: t * 1000, frameMs: 1000 / fps)
         var layers: [(shot: Int, weight: Float)] = [(plan.shot, 1)]
         if let o = plan.over, o.mix > 0.002 {
             if o.mix > 0.998 { layers = [(o.shot, 1)] } else { layers = [(plan.shot, 1 - o.mix), (o.shot, o.mix)] }
@@ -352,8 +374,8 @@ final class SVRRenderer {
                 let ts = t + (Double(s) + 0.5) / Double(N) * shutter
                 let cam = edl.camera(shot: layer.shot, atMs: ts * 1000).state
                 let showT = edl.showMs(shot: layer.shot, atMs: ts * 1000) / 1000
-                guard let cb = queue.makeCommandBuffer() else { throw SVRError.buffer("command buffer") }
-                encodeSubframe(cb, T, slot: slots[li * N + s], cam: cam, look: look, time: ts, showTime: showT, sub: s, of: N,
+                guard var cb = queue.makeCommandBuffer() else { throw SVRError.buffer("command buffer") }
+                cb = encodeSubframe(cb, T, slot: slots[li * N + s], cam: cam, look: look, time: ts, showTime: showT, sub: s, of: N,
                                seed: index &* N &+ s, weight: layer.weight / Float(N), clear: first)
                 first = false
                 cb.commit()
@@ -375,7 +397,7 @@ final class SVRRenderer {
             guard let mt, let t = CVMetalTextureGetTexture(mt) else { throw SVRError.buffer("metal texture for plane \(i)") }
             return (mt, t)
         }
-        guard let cb = queue.makeCommandBuffer() else { throw SVRError.buffer("command buffer") }
+        guard var cb = queue.makeCommandBuffer() else { throw SVRError.buffer("command buffer") }
         var keep: [CVMetalTexture] = []
         let outTex: MTLTexture
         if settings.pixelFormat.isYUV {
@@ -384,7 +406,8 @@ final class SVRRenderer {
             let (mt, t) = try plane(0, settings.pixelFormat == .bgra8 ? .bgra8Unorm : .bgr10a2Unorm)
             keep.append(mt); outTex = t
         }
-        encodePost(cb, T, into: outTex, plan: plan, exposureEV: exposureEV, frameIndex: index)
+        encodePost(&cb, T, into: outTex, plan: plan, exposureEV: exposureEV, frameIndex: index)
+        mark("output", &cb)
         if settings.pixelFormat.isYUV {
             let (m0, y) = try plane(0, .r16Unorm), (m1, c) = try plane(1, .rg16Unorm)
             keep += [m0, m1]
@@ -399,7 +422,9 @@ final class SVRRenderer {
                 e.setFragmentBytes(&sub, length: 8, index: 0)
             }
         }
+        mark("", &cb)
         cb.commit()
+        stats.cpuSeconds += CACurrentMediaTime() - wall0
         cb.waitUntilCompleted()
         _ = last
         for b in buffers + [cb] {
@@ -503,8 +528,9 @@ final class SVRRenderer {
         e.endEncoding()
     }
 
-    private func encodeSubframe(_ cb: MTLCommandBuffer, _ T: Targets, slot: Slot, cam: SVRCameraState, look: SVREDL.Look,
-                                time tp: Double, showTime ts: Double, sub: Int, of N: Int, seed: Int, weight: Float, clear: Bool) {
+    private func encodeSubframe(_ cb0: MTLCommandBuffer, _ T: Targets, slot: Slot, cam: SVRCameraState, look: SVREDL.Look,
+                                time tp: Double, showTime ts: Double, sub: Int, of N: Int, seed: Int, weight: Float, clear: Bool) -> MTLCommandBuffer {
+        var cb = cb0
         // lights at this instant of the show
         frame.reset()
         source.sample(at: ts, into: frame)
@@ -549,6 +575,7 @@ final class SVRRenderer {
                 ns += 1
             }
         }
+        lastLightCount = nl
         let ep = slot.emissive.contents().bindMemory(to: SIMD4<Float>.self, capacity: max(scene.emitters.count, 1))
         for (k, e) in scene.emitters.enumerated() {
             let s = frame.states[e.fixture]
@@ -572,19 +599,25 @@ final class SVRRenderer {
         let hazeLevel = settings.haze * (look.haze ?? 1)
         let hazeDensity = hazeLevel * 0.06
         let maxCoc = W * 0.02
+        // quarter-resolution haze: shift its sampling grid by a fraction of a cell each sub-frame (the same shifts
+        // every frame), so the accumulated frame is sampled as densely as a finer grid
+        var volJitter = SIMD2<Float>(0, 0)
+        if settings.volumeDownscale >= 4, N > 1 {
+            volJitter = SIMD2((Self.halton(sub + 1, 2) - 0.5) * 4 / W, (Self.halton(sub + 1, 3) - 0.5) * 4 / H)
+        }
         let ambient = SIMD3<Float>(0.0008, 0.0009, 0.0014) + bounce * 0.00012
         var u = Uniforms(
             viewProj: vp, invViewProj: vp.inverse,
             eye: SIMD4(cam.pos, Float(tp.truncatingRemainder(dividingBy: 10000))),
             realEye: SIMD4(cam.pos, 0),
-            params: SIMD4(hazeDensity, Float(nl), Float(seed % 64), 0),
+            params: SIMD4(hazeDensity, Float(nl), Float(seed % 64), Float(min(max(settings.dofTaps, 8), 64) + 256 * min(max(settings.hazeSteps, 4), 32))),
             viewport: SIMD4(W, H, 1 / W, 1 / H),
             lens: SIMD4(cam.focusDistance, cam.cocScale(width: W), maxCoc, Float(settings.apertureBlades)),
             lens2: SIMD4(Float(sub) * 2.39996323 * 0.37 + 0.4, (Float(sub) + 0.5) / Float(N), settings.depthOfField ? 1 : 0,
                          look.wetFloor ?? settings.wetFloor),
             ambient: SIMD4(ambient, hazeDensity * 0.3),
-            camRight: SIMD4(b.r, Float(source.beat(at: ts).truncatingRemainder(dividingBy: 4096))),
-            camUp: SIMD4(b.u, source.energy(at: ts)),
+            camRight: SIMD4(b.r, volJitter.x),
+            camUp: SIMD4(b.u, volJitter.y),
             camFwd: SIMD4(b.f, settings.flares))
         memcpy(slot.uniforms.contents(), &u, MemoryLayout<Uniforms>.stride)
         // the same camera mirrored in the floor
@@ -596,6 +629,9 @@ final class SVRRenderer {
         ur.realEye.w = 1
         ur.lens2.z = 0
         ur.ambient.w = hazeDensity * 0.3
+        ur.camRight.w = 0
+        ur.camUp.w = 0
+        ur.params.w = Float(min(max(settings.dofTaps, 8), 64) + 256 * min(max(settings.reflectionHazeSteps, 4), 32))
         memcpy(slot.reflUniforms.contents(), &ur, MemoryLayout<Uniforms>.stride)
 
         func drawScene(_ e: MTLRenderCommandEncoder, uniforms: MTLBuffer, reflection: Bool) {
@@ -634,28 +670,35 @@ final class SVRRenderer {
         }
 
         // 1. reflection (half resolution)
-        let rp = MTLRenderPassDescriptor()
-        rp.colorAttachments[0].texture = T.reflColor
-        rp.colorAttachments[0].loadAction = .clear
-        rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        rp.colorAttachments[0].storeAction = .store
-        rp.depthAttachment.texture = T.reflDepth
-        rp.depthAttachment.loadAction = .clear
-        rp.depthAttachment.clearDepth = 1
-        rp.depthAttachment.storeAction = .store
-        if let e = cb.makeRenderCommandEncoder(descriptor: rp) {
-            e.label = "film.reflection"
-            drawScene(e, uniforms: slot.reflUniforms, reflection: true)
-            e.endEncoding()
-        }
-        volume(T.reflVol, T.reflVolT, depth: T.reflDepth, uniforms: slot.reflUniforms)
-        combine(T.refl, hdr: T.reflColor, depth: T.reflDepth, vol: T.reflVol, volT: T.reflVolT, uniforms: slot.reflUniforms)
-        if let bl = cb.makeBlitCommandEncoder() {
-            bl.generateMipmaps(for: T.refl)
-            bl.endEncoding()
+        // the floor blurs it, and one sub-frame to the next it barely changes: every sub-frame is not needed
+        if sub % max(1, settings.reflectionStride) == 0 {
+            mark("refl.geometry", &cb)
+            let rp = MTLRenderPassDescriptor()
+            rp.colorAttachments[0].texture = T.reflColor
+            rp.colorAttachments[0].loadAction = .clear
+            rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+            rp.colorAttachments[0].storeAction = .store
+            rp.depthAttachment.texture = T.reflDepth
+            rp.depthAttachment.loadAction = .clear
+            rp.depthAttachment.clearDepth = 1
+            rp.depthAttachment.storeAction = .store
+            if let e = cb.makeRenderCommandEncoder(descriptor: rp) {
+                e.label = "film.reflection"
+                drawScene(e, uniforms: slot.reflUniforms, reflection: true)
+                e.endEncoding()
+            }
+            mark("refl.volume", &cb)
+            volume(T.reflVol, T.reflVolT, depth: T.reflDepth, uniforms: slot.reflUniforms)
+            mark("refl.combine+mips", &cb)
+            combine(T.refl, hdr: T.reflColor, depth: T.reflDepth, vol: T.reflVol, volT: T.reflVolT, uniforms: slot.reflUniforms)
+            if let bl = cb.makeBlitCommandEncoder() {
+                bl.generateMipmaps(for: T.refl)
+                bl.endEncoding()
+            }
         }
 
         // 2. geometry
+        mark("geometry", &cb)
         let gp = MTLRenderPassDescriptor()
         gp.colorAttachments[0].texture = T.msaaColor
         gp.colorAttachments[0].resolveTexture = T.hdr
@@ -675,10 +718,13 @@ final class SVRRenderer {
         }
 
         // 3. volume, 4. combine
+        mark("volume", &cb)
         volume(T.vol, T.volT, depth: T.depth, uniforms: slot.uniforms)
+        mark("combine", &cb)
         combine(T.sceneTex, hdr: T.hdr, depth: T.depth, vol: T.vol, volT: T.volT, uniforms: slot.uniforms)
 
         // 5. depth of field → accumulation
+        mark("dof", &cb)
         if settings.depthOfField {
             full(cb, T.tiles) { e in
                 e.setRenderPipelineState(tilePipe)
@@ -700,6 +746,7 @@ final class SVRRenderer {
         }
 
         // 6. flares → accumulation
+        mark("flares", &cb)
         if ns > 0, settings.flares > 0 {
             let p = MTLRenderPassDescriptor()
             p.colorAttachments[0].texture = T.accum
@@ -717,11 +764,14 @@ final class SVRRenderer {
                 e.endEncoding()
             }
         }
+        mark("", &cb)
+        return cb
     }
 
     // MARK: - per-frame post
 
-    private func encodePost(_ cb: MTLCommandBuffer, _ T: Targets, into out: MTLTexture, plan: SVREDL.Plan, exposureEV: Float, frameIndex: Int) {
+    private func encodePost(_ cb: inout MTLCommandBuffer, _ T: Targets, into out: MTLTexture, plan: SVREDL.Plan, exposureEV: Float, frameIndex: Int) {
+        mark("bloom", &cb)
         full(cb, T.bloom[0]) { e in
             e.setRenderPipelineState(prefilterPipe)
             e.setFragmentTexture(T.accum, index: 0)
@@ -740,6 +790,7 @@ final class SVRRenderer {
                 e.setFragmentBytes(&w, length: 4, index: 0)
             }
         }
+        mark("composite", &cb)
         let aspect = Float(settings.width) / Float(settings.height)
         let step: Float = settings.pixelFormat == .bgra8 ? 1 / 255 : (settings.pixelFormat == .rgb10 ? 1 / 1023 : 0)
         // frame seed: the visible noise (grain, dither) is new every frame but fixed for a given frame

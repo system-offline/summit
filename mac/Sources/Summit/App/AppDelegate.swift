@@ -52,6 +52,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             SessionGuard.shared.launch(model) // [rec] crash recovery: restore decks/lights after an unexpected quit
             if !UITest.isRequested { SVPQueue.shared.attach(model) }   // [video] resume show-video jobs left by a quit or crash
             LiveSafety.runScripted(app: model) // [rec] SUMMIT_LIVE_TEST=1 measurement runs only
+            // [changelog] first launch on a newer release: "Updated to Release N · See what's new" (once per release)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [model] in CLGWindow.announceIfUpdated(model!.toasts) }
             Task {
                 await model.start()
                 if ProcessInfo.processInfo.environment["SUMMIT_TIMING"] != nil {

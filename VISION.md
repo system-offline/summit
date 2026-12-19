@@ -53,3 +53,6 @@ Conventional, chosen to build (design reviewed with the user first):
 (a requirement for the DDJ-FLX10). 8. Request / must-play / do-not-play lists. 9. Vocal regions on the waveform.
 10. Synced tempo ramp over N bars.
 Unconventional ideas 11–20 are under discussion with the user before anything is built.
+Final pick for the next version (2026-12-18): mixes-well-with pairs, smart playlists (multi-tag AND/OR/NOT), beat FX +
+stem FX (DDJ-FLX10), vocal regions on the waveform (toggle), fidelity ledger (#17, real dBTP/LUFS/Hz/% numbers).
+Parked: played-tonight history, gig lists, tempo ramps, and ideas 11–16, 18–20.

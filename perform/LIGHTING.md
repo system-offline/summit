@@ -272,6 +272,9 @@ max 420 ms, analysis median 130 ms / max 318 ms (≤ 0.4 s per 6 minutes); "Feel
 preset), so the UI's parameter sheet goes through the existing `pe_light_generate(…, style, …)` unchanged. Shows use
 `timebase: "beats"`; groups `wedges` (primary), `bars` (secondary), `all` (accent overlay, last = wins).
 
+Accent markers (off-grid stabs, shouts, hits, gaps) are a last pass over the finished show: see
+`LIGHTING_ACCENTS.md`.
+
 `GenParams` (all 0..1 unless noted; presets `STYLES` = club, chill, party, big_room):
 
 | field | meaning | club | chill | party | big_room |

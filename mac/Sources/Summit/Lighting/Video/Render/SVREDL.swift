@@ -173,8 +173,10 @@ struct SVREDL: Sendable {
         var fade: Float = 1
     }
 
-    func plan(atMs t: Double) -> Plan {
-        let i = shotIndex(atMs: t)
+    /// `frameMs` = the frame interval: a cut then shows on the frame nearest to it (at most half a frame early or
+    /// late) instead of the first frame after it, which keeps cuts on the beat at 60 frames a second.
+    func plan(atMs t: Double, frameMs: Double = 0) -> Plan {
+        let i = shotIndex(atMs: t + frameMs / 2)
         var p = Plan(shot: i)
         func sm(_ x: Double) -> Float { let c = Float(min(max(x, 0), 1)); return c * c * (3 - 2 * c) }
         // the cut into this shot (behind us) and the cut into the next (ahead)
