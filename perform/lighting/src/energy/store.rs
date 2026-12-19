@@ -57,6 +57,12 @@ fn stamp(high: &Show, low: &mut Show) {
     info.of = fingerprint(high);
 }
 
+/// The cue tracks as a reload writes them (a fresh show and the same show from its file agree).
+fn cues_json(show: &Show) -> String {
+    let once = serde_json::to_string(&show.tracks).unwrap_or_default();
+    serde_json::from_str::<Vec<crate::show::GroupTrack>>(&once).ok().and_then(|t| serde_json::to_string(&t).ok()).unwrap_or(once)
+}
+
 /// Same timeline: the sections of both shows start and end on the same beats, with the same kinds.
 pub fn lines_up(high: &Show, low: &Show) -> bool {
     high.timebase == low.timebase
@@ -73,7 +79,8 @@ pub enum LowSource {
     Itself,
     /// The stored Low, generated together with this High.
     Stored,
-    /// Generated now from the cached analysis and the High's own parameters (and stored).
+    /// Generated now from the cached analysis and the High's own parameters (and stored): only when
+    /// today's generator reproduces the High exactly from them.
     Generated,
     /// Softened from the High's cues (edited / imported / looped shows, or nothing to generate from).
     Derived,
@@ -99,9 +106,14 @@ pub fn low_for(high: &Show) -> (Show, LowSource) {
         let params = high.params.as_ref().and_then(|v| serde_json::from_value::<GenParams>(v.clone()).ok());
         if let (Some(mut p), Some(mut a)) = (params, crate::edit::load_analysis(id)) {
             let _ = crate::dropsync::before_generate(&mut a);
+            // only when this generator, from that analysis, makes this very High: a show from an
+            // older build (or another analysis) has another plan, and its Low is its own cues softened
+            p.energy = EnergyLevel::High;
+            let again = generate_with(&a, &p);
+            let same = lines_up(high, &again) && cues_json(&again) == cues_json(high);
             p.energy = EnergyLevel::Low;
-            let mut low = generate_with(&a, &p);
-            if lines_up(high, &low) && !low.tracks.is_empty() {
+            let mut low = if same { generate_with(&a, &p) } else { Show::new(Default::default()) };
+            if same && lines_up(high, &low) && !low.tracks.is_empty() {
                 let _ = save_low(high, &mut low);
                 return (low, LowSource::Generated);
             }

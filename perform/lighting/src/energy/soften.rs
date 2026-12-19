@@ -231,6 +231,11 @@ pub fn apply(show: &mut Show, en: &Energy, derive: bool) {
                     c.intensity = (c.intensity * en.level * en.white).min(en.ceiling);
                     c.intensity_to = c.intensity_to.map(|x| (x * en.level * en.white).min(en.ceiling));
                 }
+                Some(Effect::Scroll(sp)) => {
+                    sp.floor = (sp.floor + en.floor).min(0.6);
+                    sp.decay = sp.decay.max(0.8);
+                }
+                Some(Effect::Path(pp)) => pp.wave.floor = (pp.wave.floor + en.floor).min(0.6),
                 Some(Effect::Accent(fx)) => {
                     fx.peak *= en.accent_peak;
                     fx.attack = fx.attack.max(0.25);
@@ -248,7 +253,9 @@ pub fn apply(show: &mut Show, en: &Energy, derive: bool) {
                 let accent = matches!(c.effect, Some(Effect::Accent(_)));
                 // short white punctuation reads as a hit at any level: pulled down further
                 let k = if len <= 4.0 && whiteish(c.color) && c.color_to.is_none() && !accent { en.white } else { 1.0 };
-                let k = k * if derive && !accent { en.level } else { 1.0 };
+                // (the batch-2 blocks write their own levels, not the master's: scaled here either way)
+                let own_level = matches!(c.effect, Some(Effect::Scroll(_)) | Some(Effect::Path(_)) | Some(Effect::Drift(_)));
+                let k = k * if (derive || own_level) && !accent { en.level } else { 1.0 };
                 let f = |x: f32| if x <= 0.0 { x } else { (x * k).min(en.ceiling) };
                 c.intensity = f(c.intensity);
                 c.intensity_to = c.intensity_to.map(f);

@@ -149,15 +149,8 @@ struct LightControlBar: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: Tokens.s3) {
-                Toggle(isOn: Binding(get: { m.isOn || m.starting }, set: { $0 ? m.turnOn() : m.turnOff() })) {
-                    Text(L("nav.lighting", en: "Lighting", ja: "照明")).labelStyle(11, color: m.isOn ? Tokens.hi : Tokens.muted)
-                }
-                .toggleStyle(.switch).tint(Tokens.sign).controlSize(.small)
-                .fixedSize()
-                .help(L("light.power.help", en: "Turn lighting on or off. Off = nothing runs (no thread, no output). On starts Perform's engine: lights follow its decks.",
-                        ja: "照明のオン／オフ。オフの間は何も動きません。オンにするとパフォームのエンジンが起動し、照明がデッキに連動します。"))
-                Text(m.isOn ? L("light.on", en: "On · following the Perform decks", ja: "オン・パフォームのデッキに連動")
-                            : L("light.off", en: "Off · costs nothing", ja: "オフ・負荷なし"))
+                LightEnergyControl()   // [energy] Off / Low / High (was the on/off switch; LightEnergy.swift)
+                Text(LightEnergy.shared.statusText)
                     .font(Typo.small).foregroundStyle(m.isOn ? Tokens.green : Tokens.faint).lineLimit(1)
                     .layoutPriority(-1)
                 SVPViewSwitch()   // [video] Stage | Videos

@@ -805,7 +805,8 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 }
                 for (k, &(a0, a1)) in parts.iter().enumerate().filter(|_| !is_moved || bars_free) {
                     let f = (ci as f32 + (k as f32 + 0.5) / np) / n;
-                    let quant = |b: f32| ctx.speed(b);
+                    // [energy] Low: the motif never steps faster than the beat (no doubled drops)
+                    let quant = |b: f32| if enp.low { ctx.speed(b).max(1.0) } else { ctx.speed(b) };
                     let (pf, pl, bf, bl) = crate::motif::looks(mt, v, pal, f, odd, &quant);
                     let mut w = cue(a0, a1, pal[0], follow(pl));
                     if matches!(v.kind, VarKind::Afterimage | VarKind::Sparse) && ci == 0 && k == 0 {
