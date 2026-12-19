@@ -1,0 +1,537 @@
+//! [fidelity] Real-time meters for the fidelity ledger: BS.1770-4 true peak per channel (the four
+//! decks, after their EQ/filter and before the fader, like a DJM channel meter) and on the master bus,
+//! inter-sample overs, soft-clip ("limiter") engagement on the device output, samples over full
+//! scale on the master (they clip in an integer recording), and master LUFS momentary / short-term.
+//!
+//! Real-time safe: fixed arrays, no allocation, no locks. Cost: 48 multiply-adds per channel per
+//! sample (4 phases × 12 taps, vectorised across the phases), two biquads per master channel, and a
+//! per-block summary. Decks that are empty or silent are skipped. Measured in `tests/fidelity.rs`.
+//!
+//! History is kept in one-second buckets (a ring of [`BUCKETS`]), so the ledger can say "over the last
+//! 10 s / 60 s".
+
+/// ITU-R BS.1770-4 Annex 2 interpolation filter (4 phases × 12 taps; same table as
+/// `summit_analysis::fidelity::BS1770_TP`, checked by a test).
+pub const BS1770_TP: [[f32; 12]; 4] = [
+    [0.0017089843750, 0.0109863281250, -0.0196533203125, 0.0332031250000, -0.0594482421875, 0.1373291015625, 0.9721679687500, -0.1022949218750, 0.0476074218750, -0.0266113281250, 0.0148925781250, -0.0083007812500],
+    [-0.0291748046875, 0.0292968750000, -0.0517578125000, 0.0891113281250, -0.1665039062500, 0.4650878906250, 0.7797851562500, -0.2003173828125, 0.1015625000000, -0.0582275390625, 0.0330810546875, -0.0189208984375],
+    [-0.0189208984375, 0.0330810546875, -0.0582275390625, 0.1015625000000, -0.2003173828125, 0.7797851562500, 0.4650878906250, -0.1665039062500, 0.0891113281250, -0.0517578125000, 0.0292968750000, -0.0291748046875],
+    [-0.0083007812500, 0.0148925781250, -0.0266113281250, 0.0476074218750, -0.1022949218750, 0.9721679687500, 0.1373291015625, -0.0594482421875, 0.0332031250000, -0.0196533203125, 0.0109863281250, 0.0017089843750],
+];
+
+/// One-second buckets kept.
+pub const BUCKETS: usize = 60;
+/// Meter channels: decks 0..3, then the master bus.
+pub const METERS: usize = crate::command::DECKS + 1;
+pub const MASTER: usize = crate::command::DECKS;
+
+/// Coefficients laid out [tap][phase], reversed in time: y[p] = Σ_j K[j][p] · window[j] with the window
+/// oldest → newest. The inner loop over 4 phases is one SIMD multiply-add per tap.
+const fn kernel() -> [[f32; 4]; 12] {
+    let mut k = [[0f32; 4]; 12];
+    let mut j = 0;
+    while j < 12 {
+        let mut p = 0;
+        while p < 4 {
+            k[j][p] = BS1770_TP[p][11 - j];
+            p += 1;
+        }
+        j += 1;
+    }
+    k
+}
+const K: [[f32; 4]; 12] = kernel();
+
+/// Stereo BS.1770 true-peak interpolator.
+#[derive(Clone, Copy)]
+pub struct TruePeak {
+    /// Doubled ring per channel: sample i is written at `pos` and `pos + 12`, so the last 12 samples
+    /// are always the contiguous slice `[pos + 1, pos + 13)`.
+    hist: [[f32; 24]; 2],
+    pos: usize,
+}
+
+impl Default for TruePeak {
+    fn default() -> Self {
+        TruePeak { hist: [[0.0; 24]; 2], pos: 0 }
+    }
+}
+
+impl TruePeak {
+    /// Push one stereo frame; returns the largest |oversampled value| of the four phases, both channels.
+    #[inline(always)]
+    pub fn push(&mut self, l: f32, r: f32) -> f32 {
+        self.pos = if self.pos == 11 { 0 } else { self.pos + 1 };
+        let p = self.pos;
+        let mut m = 0f32;
+        for (c, x) in [l, r].into_iter().enumerate() {
+            let h = &mut self.hist[c];
+            h[p] = x;
+            h[p + 12] = x;
+            let w = &h[p + 1..p + 13];
+            let mut acc = [0f32; 4];
+            for j in 0..12 {
+                let s = w[j];
+                for q in 0..4 {
+                    acc[q] += K[j][q] * s;
+                }
+            }
+            for a in acc {
+                m = m.max(a.abs());
+            }
+        }
+        m
+    }
+
+    pub fn clear(&mut self) {
+        *self = TruePeak::default();
+    }
+}
+
+/// One second of one meter.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Bucket {
+    /// True peak, linear.
+    pub tp: f32,
+    /// Inter-sample overs (rising edges above 0 dBTP).
+    pub overs: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Chan {
+    /// The last 11 input samples per channel (the filter's history), oldest first.
+    hist: [[f32; 11]; 2],
+    over: bool,
+    cur: Bucket,
+    ring: [Bucket; BUCKETS],
+    /// Silent last block (history cleared): skip until sound comes back.
+    quiet: bool,
+}
+
+impl Default for Chan {
+    fn default() -> Self {
+        Chan { hist: [[0.0; 11]; 2], over: false, cur: Bucket::default(), ring: [Bucket::default(); BUCKETS], quiet: true }
+    }
+}
+
+/// Block scratch for the true-peak filter: one channel's history + block, and the per-frame peak.
+struct Scratch {
+    x: Box<[f32]>,
+    y: Box<[f32]>,
+    peak: Box<[f32]>,
+}
+
+impl Scratch {
+    fn new() -> Scratch {
+        let n = crate::core::MAX_BLOCK;
+        Scratch { x: vec![0.0; n + 11].into_boxed_slice(), y: vec![0.0; n].into_boxed_slice(), peak: vec![0.0; n].into_boxed_slice() }
+    }
+}
+
+/// |oversampled| maximum per frame of one channel into `peak[..n]` (max-ed with what is there).
+/// Tap-outer, sample-inner loops: each tap is a vectorised multiply-add over the block.
+#[inline]
+fn tp_block(s: &mut Scratch, n: usize) {
+    for p in 0..4 {
+        let y = &mut s.y[..n];
+        y.fill(0.0);
+        for j in 0..12 {
+            let k = K[j][p];
+            let x = &s.x[j..j + n];
+            for (yi, xi) in y.iter_mut().zip(x) {
+                *yi += k * *xi;
+            }
+        }
+        for (pk, yi) in s.peak[..n].iter_mut().zip(y.iter()) {
+            *pk = pk.max(yi.abs());
+        }
+    }
+}
+
+/// Master-only counters per second.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MasterBucket {
+    /// Output frames where the soft clip engaged (|x| > 0.9 into `soft_clip`) and how many times it started.
+    pub limited_frames: u32,
+    pub limiter_events: u32,
+    /// Master-bus samples above full scale (rising edges): clipped in a 16/24-bit recording.
+    pub clip_events: u32,
+}
+
+/// K-weighting biquad (direct form I, f32).
+#[derive(Clone, Copy, Default)]
+struct Bq {
+    b: [f32; 3],
+    a: [f32; 2],
+    x: [[f32; 2]; 2],
+    y: [[f32; 2]; 2],
+}
+
+impl Bq {
+    #[inline(always)]
+    fn tick(&mut self, c: usize, x: f32) -> f32 {
+        let y = self.b[0] * x + self.b[1] * self.x[c][0] + self.b[2] * self.x[c][1] - self.a[0] * self.y[c][0] - self.a[1] * self.y[c][1];
+        self.x[c] = [x, self.x[c][0]];
+        self.y[c] = [y, self.y[c][0]];
+        y
+    }
+}
+
+/// BS.1770 K-weighting for any rate (the analog prototypes, as libebur128 / summit_analysis::loudness).
+fn k_weighting(fs: f64) -> (Bq, Bq) {
+    let pi = std::f64::consts::PI;
+    let (f0, g, q) = (1681.974450955533, 3.999843853973347, 0.7071752369554196);
+    let k = (pi * f0 / fs).tan();
+    let vh = 10f64.powf(g / 20.0);
+    let vb = vh.powf(0.4996667741545416);
+    let a0 = 1.0 + k / q + k * k;
+    let shelf = Bq {
+        b: [((vh + vb * k / q + k * k) / a0) as f32, (2.0 * (k * k - vh) / a0) as f32, ((vh - vb * k / q + k * k) / a0) as f32],
+        a: [(2.0 * (k * k - 1.0) / a0) as f32, ((1.0 - k / q + k * k) / a0) as f32],
+        ..Default::default()
+    };
+    let (f0, q) = (38.13547087602444, 0.5003270373238773);
+    let k = (pi * f0 / fs).tan();
+    let a0 = 1.0 + k / q + k * k;
+    let hp = Bq { b: [1.0, -2.0, 1.0], a: [(2.0 * (k * k - 1.0) / a0) as f32, ((1.0 - k / q + k * k) / a0) as f32], ..Default::default() };
+    (shelf, hp)
+}
+
+/// What the UI and the ledger read (part of the `Snapshot`; plain data).
+#[derive(Clone, Copy, Debug)]
+pub struct MeterSnap {
+    /// True peak, dBTP, over the last 10 s and 60 s (−∞ shown as −200), decks 0..3 then master.
+    pub tp_10s: [f32; METERS],
+    pub tp_60s: [f32; METERS],
+    /// Inter-sample overs in the last 60 s.
+    pub overs_60s: [u32; METERS],
+    /// Seconds since the last master over (∞ = none in the last minute).
+    pub master_last_over_s: f32,
+    pub limiter_events_60s: u32,
+    pub limited_ms_60s: f32,
+    pub clip_events_60s: u32,
+    /// Master loudness: momentary (400 ms) and short-term (3 s), LUFS (−200 = silence).
+    pub lufs_m: f32,
+    pub lufs_s: f32,
+    /// The meters ran (false: turned off for a measurement).
+    pub on: bool,
+}
+
+impl Default for MeterSnap {
+    fn default() -> Self {
+        MeterSnap {
+            tp_10s: [-200.0; METERS],
+            tp_60s: [-200.0; METERS],
+            overs_60s: [0; METERS],
+            master_last_over_s: f32::INFINITY,
+            limiter_events_60s: 0,
+            limited_ms_60s: 0.0,
+            clip_events_60s: 0,
+            lufs_m: -200.0,
+            lufs_s: -200.0,
+            on: false,
+        }
+    }
+}
+
+fn dbf(x: f32) -> f32 {
+    if x <= 1e-10 {
+        -200.0
+    } else {
+        20.0 * x.log10()
+    }
+}
+
+/// All meters, owned by the `Core` (audio thread).
+pub struct Meters {
+    sr: f32,
+    pub on: bool,
+    ch: [Chan; METERS],
+    scratch: Scratch,
+    /// Ring index of the current bucket and frames into it.
+    idx: usize,
+    in_bucket: u32,
+    per_bucket: u32,
+    filled: usize,
+    m_cur: MasterBucket,
+    m_ring: [MasterBucket; BUCKETS],
+    limiting: bool,
+    clipping: bool,
+    frames_since_over: u64,
+    // LUFS: 100 ms sub-blocks of K-weighted energy
+    k1: Bq,
+    k2: Bq,
+    sub_acc: f64,
+    sub_n: u32,
+    sub_len: u32,
+    sub: [f64; 30],
+    sub_i: usize,
+    sub_filled: usize,
+}
+
+impl Meters {
+    pub fn new(sample_rate: u32) -> Meters {
+        let (k1, k2) = k_weighting(sample_rate as f64);
+        Meters {
+            sr: sample_rate as f32,
+            on: true,
+            ch: [Chan::default(); METERS],
+            scratch: Scratch::new(),
+            idx: 0,
+            in_bucket: 0,
+            per_bucket: sample_rate.max(1),
+            filled: 0,
+            m_cur: MasterBucket::default(),
+            m_ring: [MasterBucket::default(); BUCKETS],
+            limiting: false,
+            clipping: false,
+            frames_since_over: u64::MAX / 2,
+            k1,
+            k2,
+            sub_acc: 0.0,
+            sub_n: 0,
+            sub_len: (sample_rate / 10).max(1),
+            sub: [0.0; 30],
+            sub_i: 0,
+            sub_filled: 0,
+        }
+    }
+
+    /// One channel (deck `m` < 4, or [`MASTER`]) for a block of interleaved stereo. Blocks are the
+    /// same length for every meter; call [`Meters::master_extra`] and then [`Meters::advance`] after.
+    #[inline]
+    pub fn feed(&mut self, m: usize, x: &[f32]) {
+        if !self.on {
+            return;
+        }
+        let c = &mut self.ch[m];
+        let n = (x.len() / 2).min(crate::core::MAX_BLOCK);
+        let silent = x.iter().all(|v| *v == 0.0);
+        if silent {
+            if !c.quiet {
+                c.hist = [[0.0; 11]; 2];
+                c.over = false;
+                c.quiet = true;
+            }
+            return;
+        }
+        c.quiet = false;
+        let s = &mut self.scratch;
+        s.peak[..n].fill(0.0);
+        for ch in 0..2 {
+            s.x[..11].copy_from_slice(&c.hist[ch]);
+            for i in 0..n {
+                s.x[11 + i] = x[2 * i + ch];
+            }
+            c.hist[ch].copy_from_slice(&s.x[n..n + 11]);
+            tp_block(s, n);
+        }
+        let mut pk = c.cur.tp;
+        let mut over = c.over;
+        for &t in &s.peak[..n] {
+            let o = t > 1.0;
+            if o && !over {
+                c.cur.overs += 1;
+            }
+            over = o;
+            pk = pk.max(t);
+        }
+        // the samples themselves count too (the filter's phase 0 is not the identity)
+        let sp = x.iter().fold(0f32, |a, v| a.max(v.abs()));
+        c.over = over;
+        c.cur.tp = pk.max(sp);
+    }
+
+    /// Master-only, per frame: the master bus (pre soft clip) and the value going into `soft_clip`.
+    #[inline(always)]
+    pub fn master_frame(&mut self, master: [f32; 2], pre_clip: [f32; 2]) {
+        if !self.on {
+            return;
+        }
+        let over = master[0].abs() > 1.0 || master[1].abs() > 1.0;
+        if over && !self.clipping {
+            self.m_cur.clip_events += 1;
+        }
+        self.clipping = over;
+        let lim = pre_clip[0].abs() > 0.9 || pre_clip[1].abs() > 0.9;
+        if lim {
+            self.m_cur.limited_frames += 1;
+            if !self.limiting {
+                self.m_cur.limiter_events += 1;
+            }
+        }
+        self.limiting = lim;
+        let mut e = 0f32;
+        for (c, v) in master.into_iter().enumerate() {
+            let y = self.k2.tick(c, self.k1.tick(c, v));
+            e += y * y;
+        }
+        self.sub_acc += e as f64;
+        self.sub_n += 1;
+        if self.sub_n >= self.sub_len {
+            self.sub[self.sub_i] = self.sub_acc / self.sub_n as f64;
+            self.sub_i = (self.sub_i + 1) % 30;
+            self.sub_filled = (self.sub_filled + 1).min(30);
+            self.sub_acc = 0.0;
+            self.sub_n = 0;
+        }
+    }
+
+    /// End of a block of `n` frames: roll the second buckets.
+    #[inline]
+    pub fn advance(&mut self, n: usize) {
+        if !self.on {
+            return;
+        }
+        if self.ch[MASTER].cur.overs > 0 || self.ch[MASTER].over {
+            self.frames_since_over = 0;
+        } else {
+            self.frames_since_over = self.frames_since_over.saturating_add(n as u64);
+        }
+        self.in_bucket += n as u32;
+        if self.in_bucket >= self.per_bucket {
+            self.in_bucket -= self.per_bucket;
+            for c in self.ch.iter_mut() {
+                c.ring[self.idx] = c.cur;
+                c.cur = Bucket::default();
+            }
+            self.m_ring[self.idx] = self.m_cur;
+            self.m_cur = MasterBucket::default();
+            self.idx = (self.idx + 1) % BUCKETS;
+            self.filled = (self.filled + 1).min(BUCKETS);
+        }
+    }
+
+    /// Summaries (per published snapshot: ~300 reads).
+    pub fn snap(&self) -> MeterSnap {
+        let mut s = MeterSnap { on: self.on, ..Default::default() };
+        if !self.on {
+            return s;
+        }
+        let recent = |k: usize| (self.idx + BUCKETS - 1 - k) % BUCKETS; // k-th most recent finished bucket
+        for (m, c) in self.ch.iter().enumerate() {
+            let (mut t10, mut t60, mut o60) = (c.cur.tp, c.cur.tp, c.cur.overs);
+            for k in 0..self.filled.min(BUCKETS - 1) {
+                let b = c.ring[recent(k)];
+                if k < 9 {
+                    t10 = t10.max(b.tp);
+                }
+                t60 = t60.max(b.tp);
+                o60 += b.overs;
+            }
+            s.tp_10s[m] = dbf(t10);
+            s.tp_60s[m] = dbf(t60);
+            s.overs_60s[m] = o60;
+        }
+        let mut mb = self.m_cur;
+        for k in 0..self.filled.min(BUCKETS - 1) {
+            let b = self.m_ring[recent(k)];
+            mb.limited_frames += b.limited_frames;
+            mb.limiter_events += b.limiter_events;
+            mb.clip_events += b.clip_events;
+        }
+        s.limiter_events_60s = mb.limiter_events;
+        s.limited_ms_60s = mb.limited_frames as f32 * 1000.0 / self.sr;
+        s.clip_events_60s = mb.clip_events;
+        s.master_last_over_s = if self.frames_since_over > (self.sr as u64) * BUCKETS as u64 { f32::INFINITY } else { self.frames_since_over as f32 / self.sr };
+        let lufs = |n: usize| -> f32 {
+            if self.sub_filled < n {
+                return -200.0;
+            }
+            let mut p = 0f64;
+            for k in 0..n {
+                p += self.sub[(self.sub_i + 30 - 1 - k) % 30];
+            }
+            let p = p / n as f64;
+            if p <= 1e-20 {
+                -200.0
+            } else {
+                (-0.691 + 10.0 * p.log10()) as f32
+            }
+        };
+        s.lufs_m = lufs(4);
+        s.lufs_s = lufs(30);
+        s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sine(sr: f32, f: f32, ph: f32, amp: f32, n: usize) -> Vec<f32> {
+        (0..n).flat_map(|i| {
+            let v = amp * (2.0 * std::f32::consts::PI * f * i as f32 / sr + ph).sin();
+            [v, v]
+        }).collect()
+    }
+
+    #[test]
+    fn true_peak_inter_sample_test() {
+        // EBU Tech 3341-style: fs/4 at 45° has sample peaks 3.01 dB under its true peak.
+        let mut m = Meters::new(48_000);
+        let x = sine(48_000.0, 12_000.0, std::f32::consts::FRAC_PI_4, 0.5, 48_000);
+        for b in x.chunks(512) {
+            m.feed(MASTER, b);
+            m.advance(b.len() / 2);
+        }
+        let s = m.snap();
+        assert!((s.tp_10s[MASTER] - -6.02).abs() < 0.25, "{}", s.tp_10s[MASTER]);
+        // +1 dBTP: overs, though no sample is over 0 dBFS
+        let mut m = Meters::new(48_000);
+        let a = 10f32.powf(1.0 / 20.0);
+        let x = sine(48_000.0, 12_000.0, std::f32::consts::FRAC_PI_4, a, 4_800);
+        assert!(x.iter().all(|v| v.abs() < 0.8));
+        m.feed(MASTER, &x);
+        m.advance(4_800);
+        let s = m.snap();
+        assert!((s.tp_60s[MASTER] - 1.0).abs() < 0.25, "{}", s.tp_60s[MASTER]);
+        assert!(s.overs_60s[MASTER] >= 1);
+        assert!(s.master_last_over_s < 1.0);
+    }
+
+    #[test]
+    fn lufs_of_a_997hz_sine() {
+        // BS.1770: a 0 dBFS 997 Hz sine in both channels reads −0.691 + 10·log10(2 × 0.5) + K gain at
+        // 1 kHz (≈ +0.69 dB) ≈ 0.0 LUFS; at −20 dBFS: −20 LUFS (±0.1, EBU Tech 3341 case 1 tolerance).
+        let mut m = Meters::new(48_000);
+        let x = sine(48_000.0, 997.0, 0.0, 0.1, 48_000 * 4);
+        for f in x.chunks(2) {
+            m.master_frame([f[0], f[1]], [f[0], f[1]]);
+        }
+        let s = m.snap();
+        assert!((s.lufs_s - -20.0).abs() < 0.1, "{}", s.lufs_s);
+        assert!((s.lufs_m - -20.0).abs() < 0.1, "{}", s.lufs_m);
+    }
+
+    #[test]
+    fn limiter_and_clip_events() {
+        let mut m = Meters::new(48_000);
+        for i in 0..4800 {
+            let v = if (i / 480) % 2 == 1 { 1.2 } else { 0.1 };
+            m.master_frame([v, v], [v, v]);
+        }
+        m.advance(4800);
+        let s = m.snap();
+        assert_eq!(s.limiter_events_60s, 5);
+        assert_eq!(s.clip_events_60s, 5);
+        assert!((s.limited_ms_60s - 50.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn buckets_age_out() {
+        let mut m = Meters::new(1000);
+        let loud = sine(1000.0, 50.0, 0.0, 1.0, 1000);
+        m.feed(0, &loud);
+        m.advance(1000);
+        assert!(m.snap().tp_10s[0] > -0.5);
+        let quiet = sine(1000.0, 50.0, 0.0, 0.01, 1000);
+        for _ in 0..10 {
+            m.feed(0, &quiet);
+            m.advance(1000);
+        }
+        let s = m.snap();
+        assert!(s.tp_10s[0] < -30.0, "{}", s.tp_10s[0]);
+        assert!(s.tp_60s[0] > -0.5);
+    }
+}

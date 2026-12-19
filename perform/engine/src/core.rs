@@ -106,6 +106,9 @@ pub struct Core {
     lock: [SyncLock; DECKS],
     /// [rec] Recording tap: master + cue buses into a lock-free ring (crate::record).
     rec: crate::record::Tap,
+    /// [fidelity] True-peak / LUFS meters and the master block they read.
+    meters: crate::meter::Meters,
+    mbuf: Vec<f32>,
 }
 
 /// Non-real-time side of a core: send messages, read snapshots, collect old tracks.
@@ -173,6 +176,8 @@ impl Core {
             key_sync: [false; DECKS],
             lock: [SyncLock::default(); DECKS],
             rec: crate::record::Tap::new(sample_rate),
+            meters: crate::meter::Meters::new(sample_rate),
+            mbuf: vec![0.0; 2 * MAX_BLOCK],
         };
         core.publish();
         let rec = core.rec.shared();
@@ -189,6 +194,11 @@ impl Core {
         for d in self.decks.iter_mut() {
             d.legacy_interp = on;
         }
+    }
+
+    /// [fidelity] Turn the fidelity meters off / on (CPU measurements).
+    pub fn set_meters(&mut self, on: bool) {
+        self.meters.on = on;
     }
 
     /// Don't time renders (offline tests).
@@ -704,6 +714,7 @@ impl Core {
             live[d] = d < 2 || deck.loaded() || deck.is_running();
             if live[d] {
                 deck.render(&mut self.buf[d][..2 * n], n);
+                self.meters.feed(d, &self.buf[d][..2 * n]); // [fidelity] pre-fader channel meter
             }
         }
         let mut peaks = [[0f32; 2]; 2];
@@ -749,12 +760,20 @@ impl Core {
             self.rec.put(f, master, cue); // [rec]
             let blend = headphone_mix(false, cm, master, cue);
             let split = headphone_mix(true, cm, master, cue);
+            let mut pre = [0f32; 2];
             for c in 0..2 {
                 let y = (blend[c] * (1.0 - sp) + split[c] * sp) * hg;
+                pre[c] = y;
                 out[2 * f + c] = soft_clip(y);
             }
+            // [fidelity] master bus + what goes into the soft clip (the device output)
+            self.mbuf[2 * f] = master[0];
+            self.mbuf[2 * f + 1] = master[1];
+            self.meters.master_frame(master, pre);
         }
         self.rec.end(n); // [rec]
+        self.meters.feed(crate::meter::MASTER, &self.mbuf[..2 * n]); // [fidelity]
+        self.meters.advance(n);
         let decay = self.level_decay.powi(n as i32);
         for bus in 0..2 {
             for c in 0..2 {
@@ -796,6 +815,7 @@ impl Core {
             load: self.load,
             load_max: self.load_max,
             host_ticks: crate::state::host_ticks(),
+            meters: self.meters.snap(),
         };
         self.snap_in.write(snap);
     }
