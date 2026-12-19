@@ -15,7 +15,7 @@ then kept in Lighting › Videos to play, copy to Downloads, share, drag out, or
 |---|---|---|---|
 | Style | Showcase · Minimal | Showcase | the Director's style id (`pe_video_direct`, revision 2) |
 | Length | Full track · 60 s highlight · 30 s highlight | Full track | the Director's `cut` |
-| Quality | 1080p120 · 1080p60 · 4K60 | 1080p120 | renderer size and fps, encoder bit rate |
+| Quality | 1080p60 · 1080p120 · 4K60 | 1080p60 | renderer size and fps, encoder bit rate |
 | Titles | on / off | off | title card, lower thirds, end card (`overlays`) |
 
 The sheet shows the estimated time (frames ÷ this Mac's measured render speed at that quality, before the first job the
@@ -70,8 +70,8 @@ queued ─start─▶ directing ─directed─▶ rendering ─rendered─▶ fi
 
 1. **Direct.** `pe_video_direct(show, style, cut, overlays)`; the EDL goes to `edl.json`. The overlays are rewritten
    with the library's title and artist and the job's language (EN/JA, captured when it was queued).
-2. **Render.** One `SVRRenderer` per run, 1080p or 2160p, `x420` 10-bit. Frames go in chunks of 4 s of film (480
-   frames at 120 fps). Per frame: render, draw the overlays into the planes (`SVPOverlayDrawer`: Core Text once per
+2. **Render.** One `SVRRenderer` per run, 1080p or 2160p, `x420` 10-bit. Frames go in chunks of 4 s of film (240
+   frames at 60 fps). Per frame: render, draw the overlays into the planes (`SVPOverlayDrawer`: Core Text once per
    overlay, then BT.709 video-range blend with the fade), append to the chunk's writer. A finished chunk is renamed
    and recorded: that is the checkpoint.
 3. **Finish.** The chunks are muxed in passthrough, each re-timed to its place (PTS and DTS shifted by the chunk's

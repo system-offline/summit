@@ -69,9 +69,9 @@ Notes for the Director, from looking at frames:
 
 ## 5. Picture
 
-Per sub-frame: planar floor reflection (scene and haze from the mirrored camera, half resolution, blurred by wetness) → geometry at 4× MSAA in HDR → beams in haze at half resolution (12 jittered steps per light, three-octave drifting noise, forward-scattering phase, clipped to the room) → depth-aware upsample, aerial haze, circle of confusion → depth of field (56-tap gather in the aperture's shape, spiral turned per sub-frame) → lens flares (glow, diffraction spikes, anamorphic streak, ghosts; occluded by depth) → accumulation. Per frame: 7-level bloom and veiling glare, exposure, AgX (or ACES) tonemap, vignette, grain, dither, sRGB encode, then BGRA8 / 10-bit RGB directly into the pixel buffer or a BT.709 video-range conversion into the two planes of `x420` / `x422`.
+Per sub-frame: planar floor reflection (scene and haze from the mirrored camera, half resolution, blurred by wetness) → geometry at 4× MSAA in HDR → beams in haze at a quarter of the frame's size on a grid that shifts by a fraction of a cell each sub-frame (8 jittered steps per light, drifting noise, forward-scattering phase, clipped to the room) → depth-aware upsample, aerial haze, circle of confusion → depth of field (56-tap gather in the aperture's shape, spiral turned per sub-frame) → lens flares (glow, diffraction spikes, anamorphic streak, ghosts; occluded by depth) → accumulation. Per frame: 7-level bloom and veiling glare, exposure, AgX (or ACES) tonemap, vignette, grain, dither, sRGB encode, then BGRA8 / 10-bit RGB directly into the pixel buffer or a BT.709 video-range conversion into the two planes of `x420` / `x422`.
 
-- Motion blur: `temporalSamples` sub-frames across a 180° shutter (6 at 120 fps, 10 at 60 fps), each with its own camera, lights and sub-pixel jitter, so it is also the anti-aliasing and makes haze and bokeh converge.
+- Motion blur: `temporalSamples` sub-frames across a 180° shutter (6, at 60 and at 120 fps), each with its own camera, lights and sub-pixel jitter, so it is also the anti-aliasing and makes haze and bokeh converge.
 - Temporal stability: the sampling patterns that shape the image (pixel jitter, bokeh spiral) repeat every frame; only haze integration jitter, grain and dither change per frame, seeded by the frame index.
 - Pixel bars: per-cell colours come from the sampler (`PELightCellF`) and light the bar's own segments; the bar's wash light takes the average of its cells.
 - The room is a black box (drape walls, dark ceiling, polished black floor with a planar reflection); haze thins out under the ceiling. Emitting faces carry a hexagonal LED lattice (12.5 mm pitch on bars, 21 mm on wash lights) that resolves on close shots and filters to its mean at a distance.
@@ -85,7 +85,48 @@ Per sub-frame: planar floor reflection (scene and haze from the mirrored camera,
 
 - `Summit --video-check` measures flashes per second (WCAG 2.3.1 general flash) in rendered frames for both modes.
 
-## 7. Measured (M4 Pro, 24 GB, 2026-12-18, debug build, other teams' jobs running)
+## 7. Speed (2026-12-18, after the speed pass)
+
+`Summit --video-render <show> <dir> --edl <f> --profile t1,t2,…` prints GPU milliseconds per pass for chosen frames (each pass in its own command buffer; three timed repeats after a warm-up). 1080p60, M4 Pro, debug build, GPU otherwise idle, load average about 8:
+
+| pass, ms per output frame | wide, quiet (8 s) | wide, full rig (31 s) | drop (73 s) | low beam (80 s) | rack focus (100 s) | dissolve (104.4 s) | macro (130 s) | orbit (153.5 s) |
+|---|---|---|---|---|---|---|---|---|
+| **before** (10 sub-frames, haze at 1/2, 12 steps) | | | | | | | | |
+| floor reflection (geometry, haze, combine) | 21.5 | 10.6 | 8.5 | 1.7 | 17.6 | 29.2 | 17.5 | 7.7 |
+| geometry | 30.4 | 30.9 | 26.9 | 28.1 | 31.7 | 39.0 | 29.9 | 22.1 |
+| haze | 273.6 | 219.9 | 169.4 | 132.2 | 97.4 | 143.6 | 67.5 | 160.7 |
+| combine | 4.4 | 4.5 | 4.3 | 4.3 | 4.4 | 8.1 | 4.3 | 3.9 |
+| depth of field | 3.0 | 3.0 | 2.6 | 6.1 | 74.2 | 59.6 | 70.1 | 8.8 |
+| flares, bloom, composite, output | 0.7 | 0.7 | 0.7 | 0.7 | 0.9 | 0.8 | 0.7 | 0.6 |
+| whole frame | 333.5 | 269.6 | 212.3 | 173.0 | 226.1 | 280.3 | 190.0 | 204.0 |
+| **after** (6 sub-frames, haze at 1/4 on a shifting grid, 8 steps, floor haze at 1/8; depth of field at 40 taps in this run, 56 now) | | | | | | | | |
+| floor reflection | 7.8 | 4.7 | 3.8 | 0.9 | 7.4 | 12.1 | 7.2 | 3.6 |
+| geometry | 14.5 | 14.2 | 12.9 | 13.4 | 15.0 | 21.8 | 17.3 | 14.2 |
+| haze | 39.6 | 33.3 | 26.8 | 22.0 | 17.3 | 21.7 | 8.5 | 25.5 |
+| combine | 2.1 | 2.1 | 2.1 | 2.1 | 2.2 | 4.5 | 2.5 | 2.6 |
+| depth of field | 1.5 | 1.6 | 1.6 | 2.8 | 25.7 | 25.1 | 29.6 | 4.4 |
+| flares, bloom, composite, output | 0.6 | 0.6 | 0.5 | 0.6 | 0.6 | 0.6 | 0.7 | 0.7 |
+| whole frame | 66.1 | 56.3 | 47.7 | 41.6 | 68.4 | 86.0 | 65.7 | 50.9 |
+
+The CPU prepares a frame's GPU work in about 2 ms; everything else is the GPU, so the build configuration and the encoder do not matter.
+
+What each step bought (1.5 s at the drop, 1080p60 with encode, three interleaved rounds, the same to 0.1 frames/s each round):
+
+| step | frames/s | kept |
+|---|---|---|
+| before | 4.4 | |
+| 6 sub-frames at 60 fps (as at 120) instead of 10 | 7.3 | yes |
+| haze at a quarter of the frame's size, grid shifted per sub-frame | 15.9 | yes |
+| 8 haze steps per light instead of 12, floor haze at 1/8 with 8 steps | 17.7 | yes |
+| 6 haze steps | 19.7 | no: twice the integration noise in the haze for 11 % |
+| floor reflection every second sub-frame | +4 % | no: the mirror image of LED pixels changes 10 % more from frame to frame |
+| 40 depth-of-field taps instead of 56 | 0 in wide shots, up to 10 ms a frame in close ones | no: slightly coarser bokeh on defocused LED faces |
+| rendering the next frame while the encoder works | under 2 % available | not built: the CPU side of a frame is 2 ms and encoding does not hold the renderer up |
+| reusing the haze or the whole frame from the previous frame | | not built: the haze drifts and the grain is new every frame, so nothing is exactly equal, and frames must not depend on render order |
+
+Against the old renderer the picture differs by 41 to 55 dB PSNR on eight reference frames (the lowest is a 1/255 brightness shift from sampling a fading light at 6 instants instead of 10); frame-to-frame change on a static wide shot is the same (0.220 rms of 255 against 0.220 to 0.226), and 4 % higher on a close dolly shot, which is the sub-frame count 120 fps always had. Crops: `~/Documents/Summit Show Videos/render-speed/`.
+
+## 8. Earlier measurements (M4 Pro, 24 GB, 2026-12-18, debug build, other teams' jobs running)
 
 Release against debug, back to back, 240 frames 1080p120 on a heavily loaded machine (load average 25, other GPU work running): 3.4 against 3.2 frames/s. The renderer is GPU-bound; the build configuration hardly matters.
 
