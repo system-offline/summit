@@ -142,6 +142,7 @@ struct LightTimeline: View {
             }
         }
         .task(id: "\(m.selectedID ?? "")#\(m.showsRevision)") { await load() }
+        .overlay(alignment: .topTrailing) { if let id = m.selectedID { LightSyncWhySnapshot(id: id) } }   // [dropsync]
         .overlay(alignment: .topTrailing) {
             // Snapshots can't capture popovers: the build inspector is drawn above the timeline instead.
             if LightModel.isSnapshot, let id = m.selectedID, let doc, let seg = doc.builds.first(where: { $0.start == m.pickedBuild }) {
@@ -207,7 +208,7 @@ struct LightTimeline: View {
             }
             if let id = m.selectedID, doc != nil { LightSyncBadge(id: id) }   // [dropsync]
             Spacer()
-            if m.selectedID != nil {
+            if let id = m.selectedID, LightSyncModel.shared.reports[id]?.isOff != true {   // [dropsync] the offset line takes this room
                 Text(deck.map { L("light.tl.seek", en: "Click to jump deck {d}", ja: "クリックでデッキ {d} を移動", ["d": performDeckLetter($0)]) }
                      ?? L("light.tl.load", en: "Load it on a deck to click-seek", ja: "デッキにロードするとクリックで移動できます"))
                     .font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1)

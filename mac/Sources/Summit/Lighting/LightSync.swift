@@ -143,6 +143,9 @@ final class LightSyncModel {
             if let r = got[id] { refs[id] = LightSyncRef(r) }
         }
         for r in out where !r.drops.isEmpty || r.grid != nil { reports[r.track_id] = r }
+        if ProcessInfo.processInfo.environment["SUMMIT_SYNC_DEBUG"] != nil {   // snapshot QA
+            print("dropsync check: \(ids.count) ids, \(out.count) reports, off \(affected.map { "\($0.track_id) \($0.status) \(String(format: "%+.2f", $0.worst_beats))" })")
+        }
     }
 
     /// Check every generated show (cheap: a file read each). Runs once per change of the show list.
@@ -150,7 +153,7 @@ final class LightSyncModel {
         let m = LightModel.shared
         let ids = m.shows.compactMap { id, st -> String? in if case .generated = st { id } else { nil } }.sorted()
         let key = "\(m.showsRevision)#\(ids.count)"
-        guard key != scanKey, !scanning, core != nil else { return }
+        guard m.showsLoaded, key != scanKey, !scanning, core != nil else { return }
         scanKey = key
         scanning = true
         Task {
@@ -206,7 +209,7 @@ final class LightSyncModel {
 
 extension LightModel {
     /// The library core (lighting ids are library uids).
-    var syncCore: SummitCore? { SessionGuard.shared.coreModel?.core }
+    var syncCore: SummitCore? { app?.core.core }
 }
 
 enum LightSyncBridge {
@@ -258,10 +261,10 @@ enum LightSyncWords {
         let b = (onAnalysis ? d.analysis_off_beats : d.cue_off_beats) ?? 0
         let ms = (onAnalysis ? d.analysis_off_ms : d.cue_off_ms) ?? 0
         let what = onAnalysis ? L("lsync.theAnalysis", en: "the analysis", ja: "解析") : cueName(d)
-        let p: [String: Any] = ["d": d.label, "b": beats(b), "s": String(format: "%.2f", abs(ms) / 1000), "w": what]
+        let p: [String: CustomStringConvertible] = ["d": d.label, "b": beats(b), "s": String(format: "%.2f", abs(ms) / 1000), "w": what]
         return b > 0
-            ? L("lsync.late", en: "{d} is {b} ({s} s) after {w}", ja: "{d} は {w} より {b}（{s} 秒）遅れています", p)
-            : L("lsync.early", en: "{d} is {b} ({s} s) before {w}", ja: "{d} は {w} より {b}（{s} 秒）早いです", p)
+            ? L("lsync.late", en: "{d}: {b} ({s} s) after {w}", ja: "{d} は {w} より {b}（{s} 秒）遅れています", p)
+            : L("lsync.early", en: "{d}: {b} ({s} s) before {w}", ja: "{d} は {w} より {b}（{s} 秒）早いです", p)
     }
 }
 
@@ -300,7 +303,7 @@ enum LightSyncLane {
         if let report, report.isOff {
             let onAnalysis = report.status == "drop_off"
             for d in report.drops {
-                guard let to = onAnalysis ? d.analysis_ms : d.cue_ms, abs(((onAnalysis ? d.analysis_off_beats : d.cue_off_beats) ?? 0)) >= 0.25 else { continue }
+                guard let to = onAnalysis ? d.analysis_ms : d.cue_ms, abs(((onAnalysis ? d.analysis_off_beats : d.cue_off_beats) ?? 0)) >= 0.75 else { continue }
                 let a = min(x(d.ms), x(to)), b = max(x(d.ms), x(to))
                 ctx.fill(Path(CGRect(x: a, y: y + h / 2 - 2, width: max(3, b - a), height: 4)), with: .color(Tokens.danger))
             }
@@ -342,7 +345,7 @@ struct LightSyncBadge: View {
                         Image(systemName: r.isOff ? "exclamationmark.triangle.fill" : r.status == "grid" ? "metronome" : "checkmark")
                             .font(.system(size: 9, weight: .semibold))
                         Text(r.status == "grid" ? L("lsync.grid", en: "Grid differs from the show's", ja: "グリッドがショーと異なります") : LightSyncWords.headline(r))
-                            .font(Typo.small).lineLimit(1)
+                            .font(Typo.small).lineLimit(1).fixedSize()
                     }
                     .foregroundStyle(r.isOff ? Tokens.danger : r.status == "grid" ? Tokens.text : Tokens.muted)
                     .contentShape(Rectangle())
@@ -385,8 +388,8 @@ struct LightSyncWhy: View {
                 ForEach(Array(report.drops.enumerated()), id: \.offset) { _, d in
                     GridRow {
                         Text("\(d.label)  \(LightSyncWords.time(d.ms))").font(Typo.mono(11)).foregroundStyle(Tokens.text)
-                        cell(d.analysis_ms, d.analysis_off_beats, d.analysis_off_ms, name: nil)
-                        cell(d.cue_ms, d.cue_off_beats, d.cue_off_ms, name: d.cue_ms == nil ? nil : LightSyncWords.cueName(d))
+                        cell(d.analysis_ms, d.analysis_off_beats, d.analysis_off_ms, name: nil, judged: report.status == "drop_off")
+                        cell(d.cue_ms, d.cue_off_beats, d.cue_off_ms, name: d.cue_ms == nil ? nil : LightSyncWords.cueName(d), judged: report.status == "cue_off")
                     }
                 }
             }
@@ -430,14 +433,15 @@ struct LightSyncWhy: View {
         }
     }
 
-    @ViewBuilder private func cell(_ ms: Double?, _ offB: Double?, _ offMs: Double?, name: String?) -> some View {
+    /// `judged`: this column is what the show is off (red); a difference in the other one is just shown.
+    @ViewBuilder private func cell(_ ms: Double?, _ offB: Double?, _ offMs: Double?, name: String?, judged: Bool) -> some View {
         if let ms {
-            let off = abs(offB ?? 0) >= 0.25
+            let off = abs(offB ?? 0) >= 0.75
             let b = offB ?? 0
             HStack(spacing: 4) {
                 Text(LightSyncWords.time(ms)).font(Typo.mono(11)).foregroundStyle(Tokens.text)
                 if off {
-                    Text((b > 0 ? "+" : "−") + LightSyncWords.beats(b) + String(format: " · %+.0f ms", offMs ?? 0)).font(Typo.mono(10)).foregroundStyle(Tokens.danger)
+                    Text((b > 0 ? "+" : "−") + LightSyncWords.beats(b) + String(format: " · %+.0f ms", offMs ?? 0)).font(Typo.mono(10)).foregroundStyle(judged ? Tokens.danger : Tokens.muted)
                 } else {
                     Image(systemName: "checkmark").font(.system(size: 8, weight: .semibold)).foregroundStyle(Tokens.muted)
                 }
@@ -484,7 +488,7 @@ struct LightSyncBatchBar: View {
 
     var body: some View {
         let off = s.affected
-        Group {
+        VStack(spacing: 0) {   // (a container that exists while empty: the scan below starts from it)
             if !off.isEmpty {
                 HStack(spacing: Tokens.s2) {
                     Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10)).foregroundStyle(Tokens.danger)
@@ -504,5 +508,20 @@ struct LightSyncBatchBar: View {
             }
         }
         .task(id: "\(m.showsRevision)#\(m.showsLoaded)") { if m.showsLoaded { s.scanAll() } }
+    }
+}
+
+/// Snapshots can't capture popovers: with `SUMMIT_LIGHT_SYNCWHY` set, the why is drawn above the timeline.
+struct LightSyncWhySnapshot: View {
+    let id: String
+    var body: some View {
+        if LightModel.isSnapshot, ProcessInfo.processInfo.environment["SUMMIT_LIGHT_SYNCWHY"] != nil, let r = LightSyncModel.shared.reports[id] {
+            LightSyncWhy(report: r, ref: LightSyncModel.shared.refs[id]) {}
+                .fixedSize()
+                .background(Tokens.panel)
+                .overlay(Rectangle().strokeBorder(Tokens.line, lineWidth: 1))
+                .frame(height: 0, alignment: .bottom)
+                .padding(.trailing, Tokens.s4)
+        }
     }
 }

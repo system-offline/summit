@@ -261,6 +261,11 @@ fn sync_check_reports_the_four_beat_offset() {
     s.sections[4].end = 512.0;
     s.sections[5].start = 512.0;
     assert_eq!(dropsync::check(&s, &fixed).status, "ok");
+    // … and, anchored on the cues, stays in sync while the stored analysis still has the late drops
+    s.sync = Some(dropsync::ShowSync { grid: None, analysis_version: 2, anchors: vec![dropsync::AppliedAnchor { ms: 43325.285, from: "cue".into(), moved_beats: -4.0, used: true }] });
+    let rep = dropsync::check(&s, &r);
+    assert_eq!(rep.status, "ok", "{rep:?}");
+    assert!((rep.drops[0].analysis_off_beats.unwrap() + 4.0).abs() < 0.01, "the why still shows the analysis' disagreement");
 }
 
 /// Hints round-trip as the sidecar's JSON, and the show records them.

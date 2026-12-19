@@ -273,6 +273,19 @@ final class LightModel {
             }
             else if part.hasPrefix("sel:") { selectedID = String(part.dropFirst(4)) }
             else if part.hasPrefix("gen:") { generate([String(part.dropFirst(4))]) }
+            else if part.hasPrefix("realign:") {   // [dropsync] snapshot QA: the sync check's Realign ("all" = Realign shows)
+                let what = String(part.dropFirst(8))
+                Task { @MainActor in
+                    let s = LightSyncModel.shared
+                    if what == "all" {
+                        for _ in 0..<200 where !s.scanned { s.scanAll(); try? await Task.sleep(for: .milliseconds(100)) }
+                        s.realign(s.affected.map(\.track_id))
+                    } else {
+                        for _ in 0..<100 where s.reports[what] == nil { try? await Task.sleep(for: .milliseconds(100)) }
+                        s.realign([what])
+                    }
+                }
+            }
             else if part.hasPrefix("sheet:") { let ids = [String(part.dropFirst(6))]; prepareSheet(ids); sheetIDs = ids }
             else if part.hasPrefix("addbuild:") { snapshotAddBuild(String(part.dropFirst(9))) }
             else if part == "holdbuild" {
@@ -574,7 +587,7 @@ final class LightModel {
             let deck = snap.deck(d)
             let id = d < perf.trackIDs.count ? perf.trackIDs[d] : nil
             if userGridDecks[d] != nil, userGridDecks[d] != id { userGridDecks[d] = nil }
-            let want = deck.loaded && id != nil && (userGridDecks[d] != nil || deck.gridDynamic)
+            let want = deck.isLoaded && id != nil && (userGridDecks[d] != nil || deck.gridDynamic)
             let key = "\(deck.loadGen)#\(want)#\(deck.gridDynamic)#\(shows[id ?? ""] != nil)#\(showsRevision)"
             guard followKeys[d] != key else { continue }
             followKeys[d] = key

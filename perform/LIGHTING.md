@@ -513,3 +513,23 @@ and drop from the music, together with the effects that suit them (scheme × eff
 per fixture type: the wedges' amber, UV and white dies, and RGB on the bars. `GenParams.scheme`
 ("auto" | "off" | id) and `scheme_params`; `Show.schemes` (spans + why); a live `scheme` override;
 `schemes.catalog`. Design, research and evidence: `LIGHTING_SCHEMES.md`.
+
+## Drop sync: the show ↔ audio link ([dropsync], `dropsync.rs`, notes in DROPSYNC.md)
+
+- **Where a show's times come from.** A generated show is a beat timeline on the grid its own analysis found
+  (`meta.bpm`, `meta.beat_offset_ms`); compiled to ms once, played against the deck position. The deck's grid
+  does not enter unless the show follows it (below).
+- **Drop anchors.** Before a generation the app writes `sync/<track>.json` (`dropsync.put {track_id, grid?,
+  drops: [{ms, from}]}`): the deck grid (recorded only) and drops in absolute audio ms. The job moves the
+  analysis' nearest drop section (≤ 2 bars) onto each anchor before the generator runs. `Show.sync` records
+  `{grid, analysis_version, anchors}`.
+- **Following a deck grid.** `pe_light_follow_grid(h, deck, on)`: section starts keep their audio time, pulled
+  at most half a beat to the grid's nearest beat; beats in between ride the grid's (dynamic grids too). The
+  grid's bar line never moves a drop. The app follows a user grid and a deck in Dynamic mode.
+- **Sync check.** `dropsync.check {track_id, ref}` / `check_many {refs}` with `ref` from core
+  `lighting.sync_refs {uids}` (active grid, stored drop sections, drop cues). Status `ok | drop_off | cue_off |
+  grid | none`; a drop within ¾ beat of its reference is in sync; a show anchored on one reference is judged
+  against that one. UI: the Drops lane and the header badge on the show timeline (Realign), the why popover,
+  Realign shows in the shows panel. Realign = generate again with the same variation + anchors (Undo restores).
+- Dev: `cargo run --release -p perform_lighting --example dropsync_probe` (scratch `SUMMIT_LIGHTING_DIR`)
+  generates through the job path and steps the live renderer around given audio times.

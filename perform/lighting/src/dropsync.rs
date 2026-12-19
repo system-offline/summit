@@ -494,8 +494,12 @@ pub struct SyncReport {
 
 /// A drop within this many beats of a reference is "the same drop".
 const CHECK_REACH_BEATS: f64 = 16.0;
-/// Offsets below this are in sync (a quarter of a beat; grid phase differences live here).
-pub const IN_SYNC_BEATS: f64 = 0.25;
+/// Offsets below this are the same beat (in sync). Sub-beat differences are grid phase (the show's
+/// own grid against the one the reference was measured on), reported under `grid`, and not something
+/// moving a section by whole beats can fix.
+pub const IN_SYNC_BEATS: f64 = 0.75;
+/// Grid phase / drift from which the grid check speaks up.
+const GRID_OFF_BEATS: f64 = 0.25;
 
 pub fn check(show: &Show, r: &SyncRef) -> SyncReport {
     let mut rep = SyncReport {
@@ -549,10 +553,13 @@ pub fn check(show: &Show, r: &SyncRef) -> SyncReport {
     let worst = |f: &dyn Fn(&DropCheck) -> (Option<f64>, Option<f64>)| -> Option<(f64, f64)> {
         rep.drops.iter().filter_map(|d| { let (b, m) = f(d); off(b).zip(m) }).max_by(|a, b| a.0.abs().total_cmp(&b.0.abs()))
     };
-    let wa = worst(&|d| (d.analysis_off_beats, d.analysis_off_ms));
-    let wc = worst(&|d| (d.cue_off_beats, d.cue_off_ms));
+    // A show whose drops were anchored on one reference is judged against that one (the other may
+    // disagree with it: that is between the cues and the analysis, and a realign must not ping-pong).
+    let anchored = rep.anchors.iter().find(|a| a.used).map(|a| a.from != "analysis");
+    let wa = worst(&|d| (d.analysis_off_beats, d.analysis_off_ms)).filter(|_| anchored != Some(true));
+    let wc = worst(&|d| (d.cue_off_beats, d.cue_off_ms)).filter(|_| anchored != Some(false));
     let has_ref = rep.drops.iter().any(|d| d.analysis_ms.is_some() || d.cue_ms.is_some());
-    let grid_off = rep.grid.as_ref().is_some_and(|g| g.drift_beats >= IN_SYNC_BEATS || g.changed == Some(true) && g.phase_beats.abs() >= IN_SYNC_BEATS);
+    let grid_off = rep.grid.as_ref().is_some_and(|g| g.drift_beats >= GRID_OFF_BEATS || g.changed == Some(true) && g.phase_beats.abs() >= GRID_OFF_BEATS);
     if let Some((b, m)) = wa {
         rep.status = "drop_off".into();
         rep.worst_beats = b;
