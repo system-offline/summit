@@ -46,21 +46,28 @@ extern "C" {
 /// valid until it is removed; the callback is called from background threads and may block.
 #[no_mangle]
 pub unsafe extern "C" fn sc_sources_set_transport(f: Option<FetchFn>, ctx: *mut c_void) {
-    *TRANSPORT.lock().unwrap() = f.map(|f| Transport { f, ctx: ctx as usize });
+    let ctx = ctx as usize;
+    crate::guard_val((), || {
+        if let Ok(mut t) = TRANSPORT.lock() {
+            *t = f.map(|f| Transport { f, ctx });
+        }
+    })
 }
 
 /// For the transport callback: has the transfer with this request id been cancelled?
 #[no_mangle]
 pub extern "C" fn sc_sources_cancelled(id: u64) -> bool {
-    CANCELLED.lock().map(|c| c.contains(&id)).unwrap_or(false)
+    crate::guard_val(false, || CANCELLED.lock().map(|c| c.contains(&id)).unwrap_or(false))
 }
 
 /// Stop the sources worker and any transfer (app quit).
 #[no_mangle]
 pub extern "C" fn sc_sources_shutdown() {
-    if let Some(h) = HUB.get() {
-        h.shutdown();
-    }
+    crate::guard_val((), || {
+        if let Some(h) = HUB.get() {
+            h.shutdown();
+        }
+    })
 }
 
 /// The app's transport when one is registered, the built-in client otherwise.
@@ -130,7 +137,7 @@ fn headers_of(v: &Value) -> Vec<(String, String)> {
 
 impl Http for AppHttp {
     fn send(&self, req: &HttpRequest) -> Result<HttpResponse> {
-        let t = *TRANSPORT.lock().unwrap();
+        let t = TRANSPORT.lock().map(|t| *t).unwrap_or(None);
         let Some(t) = t else {
             return self.builtin.send(req);
         };
@@ -143,7 +150,7 @@ impl Http for AppHttp {
     }
 
     fn download(&self, req: &HttpRequest, dest: &Path, stop: &AtomicBool, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Fetched> {
-        let t = *TRANSPORT.lock().unwrap();
+        let t = TRANSPORT.lock().map(|t| *t).unwrap_or(None);
         let Some(t) = t else {
             return self.builtin.download(req, dest, stop, progress);
         };
@@ -188,6 +195,10 @@ mod tests {
     static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     unsafe extern "C" fn fake(_ctx: *mut c_void, request: *const c_char) -> *mut c_char {
+        std::panic::catch_unwind(|| unsafe { fake_reply(request) }).unwrap_or(std::ptr::null_mut())
+    }
+
+    unsafe fn fake_reply(request: *const c_char) -> *mut c_char {
         let req: Value = serde_json::from_str(CStr::from_ptr(request).to_str().unwrap()).unwrap();
         SEEN.lock().unwrap().push(req.to_string());
         let reply = if let Some(path) = req.get("save_to").and_then(Value::as_str) {
