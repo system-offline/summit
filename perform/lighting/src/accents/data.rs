@@ -35,13 +35,15 @@ pub enum Kind {
     TapeStop,
     /// Glitch / stutter edit.
     Glitch,
+    /// The bass drops out for a stretch (filter cut, bass mute).
+    BassOut,
     /// A recurring sound with no clearer kind.
     Signature,
     Other,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 13] = [Kind::Stab, Kind::Vocal, Kind::OrchHit, Kind::RollEnd, Kind::Swell, Kind::RiserPeak, Kind::Impact, Kind::SubDrop, Kind::Silence, Kind::TapeStop, Kind::Glitch, Kind::Signature, Kind::Other];
+    pub const ALL: [Kind; 14] = [Kind::Stab, Kind::Vocal, Kind::OrchHit, Kind::RollEnd, Kind::Swell, Kind::RiserPeak, Kind::Impact, Kind::SubDrop, Kind::Silence, Kind::TapeStop, Kind::Glitch, Kind::BassOut, Kind::Signature, Kind::Other];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -56,6 +58,7 @@ impl Kind {
             Kind::Silence => "silence",
             Kind::TapeStop => "tape_stop",
             Kind::Glitch => "glitch",
+            Kind::BassOut => "bass_out",
             Kind::Signature => "signature",
             Kind::Other => "other",
         }
@@ -75,6 +78,7 @@ impl Kind {
             Kind::Silence => ("silence gap", "無音のギャップ"),
             Kind::TapeStop => ("tape stop", "テープストップ"),
             Kind::Glitch => ("glitch stutter", "グリッチスタッター"),
+            Kind::BassOut => ("bass dropout", "ベース抜き"),
             Kind::Signature => ("signature sound", "シグネチャー音"),
             Kind::Other => ("accent", "アクセント"),
         }
@@ -86,7 +90,9 @@ impl Kind {
         let has = |w: &str| s.contains(w);
         if has("tape") {
             Kind::TapeStop
-        } else if has("silen") || has("gap") || has("cut_out") || has("dropout") || s == "stop" {
+        } else if has("bass_out") || has("bass_drop") || has("bass_cut") || has("bass_mute") {
+            Kind::BassOut
+        } else if has("silen") || has("gap") || has("cut_out") || has("dropout") || has("dead_stop") || s == "stop" {
             Kind::Silence
         } else if has("sub") {
             Kind::SubDrop
@@ -113,9 +119,9 @@ impl Kind {
         }
     }
 
-    /// The accent rises into its end (its moment is `t + dur`, not `t`).
-    pub fn peaks_at_end(self) -> bool {
-        matches!(self, Kind::Swell)
+    /// Landing kinds: the sound leads into `t_ms` (`Accent::lead_ms` long) instead of starting on it.
+    pub fn lands(self) -> bool {
+        matches!(self, Kind::Swell | Kind::RiserPeak | Kind::RollEnd)
     }
 }
 
@@ -147,9 +153,14 @@ impl Band {
 /// One accent marker, on the track's own timeline (deck position, ms).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Accent {
+    /// The attack; for landing kinds (riser peak, reverse swell, snare-roll end) the landing moment.
     pub t_ms: f64,
+    /// How long the sound lasts after `t_ms`.
     #[serde(default)]
     pub dur_ms: f64,
+    /// Landing kinds: how long the lead-in ran before `t_ms` (0 = unknown).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lead_ms: f64,
     pub kind: Kind,
     /// 0..1.
     #[serde(default = "one")]
@@ -177,6 +188,9 @@ pub struct Accent {
 fn one() -> f32 {
     1.0
 }
+fn is_zero(x: &f64) -> bool {
+    *x == 0.0
+}
 fn minus_one() -> i32 {
     -1
 }
@@ -184,11 +198,7 @@ fn minus_one() -> i32 {
 impl Accent {
     /// The accent's moment: where the light must land.
     pub fn moment_ms(&self) -> f64 {
-        if self.kind.peaks_at_end() {
-            self.t_ms + self.dur_ms.max(0.0)
-        } else {
-            self.t_ms
-        }
+        self.t_ms
     }
 }
 
@@ -237,6 +247,7 @@ impl AccentSet {
         self.accents.retain(|a| a.t_ms.is_finite() && a.dur_ms.is_finite() && a.t_ms >= 0.0);
         for a in &mut self.accents {
             a.dur_ms = a.dur_ms.max(0.0);
+            a.lead_ms = if a.lead_ms.is_finite() { a.lead_ms.max(0.0) } else { 0.0 };
             a.strength = if a.strength.is_finite() { a.strength.clamp(0.0, 1.0) } else { 0.0 };
             a.confidence = if a.confidence.is_finite() { a.confidence.clamp(0.0, 1.0) } else { 0.0 };
         }
@@ -282,6 +293,12 @@ fn group_id(v: Option<&Value>) -> i32 {
             if let Ok(x) = s.parse::<i64>() {
                 return if x < 0 { -1 } else { (x & 0x3fff_ffff) as i32 };
             }
+            // the analysis layer's ids: "A" (the most frequent), "B", …
+            if let [c] = s.as_bytes() {
+                if c.is_ascii_alphabetic() {
+                    return (c.to_ascii_uppercase() - b'A') as i32;
+                }
+            }
             let mut h: u32 = 2166136261;
             for b in s.bytes() {
                 h = (h ^ b as u32).wrapping_mul(16777619);
@@ -315,6 +332,7 @@ fn adapt_accent(v: &Value) -> Option<Accent> {
     Some(Accent {
         t_ms,
         dur_ms,
+        lead_ms: num(v, &["lead_ms", "lead_in_ms"]).or_else(|| num(v, &["lead", "lead_s"]).map(|s| s * 1000.0)).unwrap_or(0.0),
         kind,
         strength: num(v, &["strength", "salience", "level"]).unwrap_or(1.0) as f32,
         confidence: num(v, &["confidence", "conf", "prob"]).unwrap_or(1.0) as f32,
@@ -335,7 +353,7 @@ pub fn adapt(v: &Value) -> AccentSet {
         .get("groups")
         .or_else(|| v.get("signature_groups"))
         .or_else(|| v.get("signatures"))
-        .or_else(|| v.get("summary").and_then(|s| s.get("groups").or_else(|| s.get("signature_groups")).or_else(|| s.get("signatures"))))
+        .or_else(|| v.get("summary").and_then(|s| s.get("signature").or_else(|| s.get("groups")).or_else(|| s.get("signature_groups")).or_else(|| s.get("signatures"))))
         .and_then(|x| x.as_array());
     let groups: Vec<GroupInfo> = glist
         .map(|l| {
@@ -372,4 +390,52 @@ pub fn load_sidecar(track_id: &str) -> Option<AccentSet> {
         set.source = "analysis".into();
     }
     (!set.is_empty()).then_some(set)
+}
+
+/// Store a track's accents beside its analysis (what the app does with the analysis layer's
+/// `accents.get` result before it generates).
+pub fn save_sidecar(track_id: &str, set: &AccentSet) -> Result<std::path::PathBuf, String> {
+    if track_id.is_empty() {
+        return Err("no track id".into());
+    }
+    let p = sidecar_path(track_id);
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    crate::write_atomic(&p, serde_json::to_string(set).map_err(|e| e.to_string())?.as_bytes())?;
+    Ok(p)
+}
+
+pub fn remove_sidecar(track_id: &str) -> bool {
+    std::fs::remove_file(sidecar_path(track_id)).is_ok()
+}
+
+/// The legend for the timeline lane: every kind with its names and tick colour.
+pub fn legend() -> Value {
+    let colour = |k: Kind| match k {
+        Kind::Stab => "#00D8FF",
+        Kind::Vocal => "#FF7AB6",
+        Kind::OrchHit => "#FFC53D",
+        Kind::RollEnd => "#FF8A3D",
+        Kind::Swell => "#B58CFF",
+        Kind::RiserPeak => "#7FB2FF",
+        Kind::Impact => "#FF5A4F",
+        Kind::SubDrop => "#4F6BFF",
+        Kind::Silence => "#9AA0A6",
+        Kind::TapeStop => "#C49A6C",
+        Kind::Glitch => "#5BE38A",
+        Kind::BassOut => "#6E7BD9",
+        Kind::Signature => "#2FD3C0",
+        Kind::Other => "#8A8F98",
+    };
+    Value::Array(
+        Kind::ALL
+            .iter()
+            .map(|k| {
+                let (en, ja) = k.noun();
+                let (hen, hja) = super::select::Treatment::for_kind(*k).words();
+                serde_json::json!({"kind": k.id(), "name": en, "name_ja": ja, "color": colour(*k), "light": hen.replace("{c}", "the accent colour"), "light_ja": hja.replace("{c}", "アクセント色")})
+            })
+            .collect(),
+    )
 }

@@ -15,7 +15,9 @@ fn h01(a: u64, b: u64) -> f32 {
 
 fn accent(t_ms: f64, dur_ms: f64, kind: Kind, strength: f32, phase: f32, band: Band, pc: Option<u8>, group: i32, si: usize) -> Accent {
     let ph = phase.rem_euclid(1.0);
-    Accent { t_ms, dur_ms, kind, strength, confidence: 0.9, beat_phase: ph, offbeat: ph > 0.12 && ph < 0.88, band, pitch_class: pc, group, section_idx: si as i32 }
+    // landing kinds carry their length as the lead-in before `t_ms`
+    let (dur_ms, lead_ms) = if kind.lands() { (0.0, dur_ms) } else { (dur_ms, 0.0) };
+    Accent { t_ms, dur_ms, lead_ms, kind, strength, confidence: 0.9, beat_phase: ph, offbeat: ph > 0.12 && ph < 0.88, band, pitch_class: pc, group, section_idx: si as i32 }
 }
 
 /// "Off-beat stabs": the stand-in for a track like Nimino's "I Only Smoke When I Drink".
@@ -58,8 +60,8 @@ pub fn offbeat_stabs(a: &Analysis, seed: u64) -> AccentSet {
             }
             let d = bar_a as f64 * 4.0;
             v.push(accent(at(d - 1.0), mpb, Kind::Silence, 0.9, 0.0, Band::Full, None, -1, si));
-            v.push(accent(at(d - 1.25), 90.0, Kind::RollEnd, 0.85, 0.75, Band::Mid, None, -1, si));
-            v.push(accent(at(d), 0.0, Kind::RiserPeak, 0.8, 0.0, Band::High, None, -1, si));
+            v.push(accent(at(d - 1.25), 2.0 * mpb, Kind::RollEnd, 0.85, 0.75, Band::Mid, None, -1, si));
+            v.push(accent(at(d), 8.0 * mpb, Kind::RiserPeak, 0.8, 0.0, Band::High, None, -1, si));
             v.push(accent(at(d), 400.0, Kind::Impact, 0.95, 0.0, Band::Full, None, -1, si));
             if drops == 1 && bar_b - bar_a >= 6 {
                 v.push(accent(at(d + 4.0 * 4.0 + 1.5) + 9.0, 260.0, Kind::Vocal, 0.9, 0.5, Band::Mid, None, -1, si));
@@ -71,7 +73,8 @@ pub fn offbeat_stabs(a: &Analysis, seed: u64) -> AccentSet {
         }
         if s.kind == SectionKind::Break {
             let d = bar_a as f64 * 4.0;
-            v.push(accent(at(d - 2.0), 2.0 * mpb, Kind::Swell, 0.75, 0.0, Band::High, None, -1, si));
+            v.push(accent(at(d), 2.0 * mpb, Kind::Swell, 0.75, 0.0, Band::High, None, -1, si));
+            v.push(accent(at(d + 8.0), 4.0 * mpb, Kind::BassOut, 0.7, 0.0, Band::Low, None, -1, si));
             v.push(accent(at(d) + 15.0, 2.0 * mpb, Kind::SubDrop, 0.8, 0.0, Band::Low, None, -1, si));
         }
         if s.kind == SectionKind::Outro {

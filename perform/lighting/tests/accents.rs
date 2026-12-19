@@ -60,7 +60,7 @@ fn cues_land_on_the_accents_exact_time() {
     let cues = accent_cues(&show);
     let mut offbeat = 0;
     for m in rep.marks.iter().filter(|m| !m.how.is_empty()) {
-        // swells and riser blooms end on the moment; everything else starts on it
+        // swells and riser blooms end on the landing; everything else starts on the accent
         let ends = matches!(m.how.as_str(), "swell" | "riser_bloom");
         let hit = cues.iter().any(|(_, c)| (show.to_ms(if ends { c.end } else { c.start }) - m.ms).abs() < 1e-6);
         assert!(hit, "no cue at {:.3} ms ({} / {})", m.ms, m.kind, m.how);
@@ -481,24 +481,26 @@ fn the_adapter_takes_the_analysis_schema_and_its_variations() {
             {"t_ms":1500.5,"dur_ms":120,"kind":"synth_stab","strength":0.8,"confidence":0.9,"beat_phase":0.75,"offbeat":true,"band":"high","pitch_class":9,"group":3,"section_idx":1},
             {"t_ms":900,"dur_ms":80,"kind":"vocal_shout","strength":0.7,"confidence":0.8,"beat_phase":0.5,"offbeat":true,"band":"mid","group":null,"section_idx":0},
             {"t":4.0,"dur":0.5,"type":"silence_gap","salience":1.0,"conf":0.95,"phase":0.0,"band":3,"group_id":"-1"},
-            {"t_ms":2000,"kind":"reverse_cymbal_swell","dur_ms":1000},
+            {"t_ms":3000,"kind":"reverse_swell","dur_ms":0,"lead_ms":1000,"group":"B"},
+            {"t_ms":3500,"kind":"bass_dropout","dur_ms":900,"band":"sub"},
             {"kind":"no time"}
-        ],"summary":{"signature_groups":[{"id":3,"kind":"stab","label":"off-beat synth stab","count":48}]}}"#,
+        ],"summary":{"signature":[{"group":3,"kind":"synth_stab","label":"off-beat synth stab","count":48,"offbeat_share":0.92}]}}"#,
     )
     .unwrap();
-    assert_eq!(s.accents.len(), 4);
-    assert_eq!(s.accents.iter().map(|a| a.kind).collect::<Vec<_>>(), vec![Kind::Vocal, Kind::Stab, Kind::Swell, Kind::Silence]);
+    assert_eq!(s.accents.len(), 5);
+    assert_eq!(s.accents.iter().map(|a| a.kind).collect::<Vec<_>>(), vec![Kind::Vocal, Kind::Stab, Kind::Swell, Kind::BassOut, Kind::Silence]);
     assert_eq!(s.accents[1].t_ms, 1500.5);
     assert_eq!(s.accents[1].pitch_class, Some(9));
     assert_eq!(s.accents[1].group, 3);
     assert_eq!(s.accents[0].group, -1);
-    assert_eq!(s.accents[3].t_ms, 4000.0);
-    assert_eq!(s.accents[3].dur_ms, 500.0);
-    // a swell's moment is its end
-    assert_eq!(s.accents[2].moment_ms(), 3000.0);
+    assert_eq!(s.accents[4].t_ms, 4000.0);
+    assert_eq!(s.accents[4].dur_ms, 500.0);
+    // a landing kind: `t_ms` is the landing, the lead-in runs before it; letter ids: "B" = 1
+    assert_eq!((s.accents[2].moment_ms(), s.accents[2].lead_ms, s.accents[2].group), (3000.0, 1000.0, 1));
+    assert_eq!(s.accents[3].band, perform_lighting::accents::Band::Low);
     // the group table: the summary's label, our own count
-    assert_eq!(s.groups.len(), 1);
-    assert_eq!((s.groups[0].id, s.groups[0].kind, s.groups[0].label.as_str(), s.groups[0].count), (3, Kind::Stab, "off-beat synth stab", 1));
+    assert_eq!(s.groups.len(), 2);
+    assert_eq!((s.groups[1].id, s.groups[1].kind, s.groups[1].label.as_str(), s.groups[1].count), (3, Kind::Stab, "off-beat synth stab", 1));
     // a bare array works, and our own serialisation reads back the same
     let bare = AccentSet::from_json(r#"[{"t_ms":10,"kind":"impact"},{"t_ms":5,"kind":"tape_stop"}]"#).unwrap();
     assert_eq!(bare.accents.iter().map(|a| a.kind).collect::<Vec<_>>(), vec![Kind::TapeStop, Kind::Impact]);

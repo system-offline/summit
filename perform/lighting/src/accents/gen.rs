@@ -240,8 +240,8 @@ impl<'a> Build<'a> {
                 out.push((Target::Primary, self.cue(start, self.beats(len), colour, fx)));
             }
             Treatment::Swell => {
-                // the cue ends on the peak: it starts `len` before the moment
-                let len = ac.dur_ms.clamp(self.mpb, 4.0 * self.mpb);
+                // the cue ends on the landing: it starts the lead-in (1–4 beats of it) before
+                let len = (if ac.lead_ms > 0.0 { ac.lead_ms } else { 2.0 * self.mpb }).clamp(self.mpb, 4.0 * self.mpb);
                 let peak = (0.5 + 0.4 * ac.strength) * if self.safe { 0.7 } else { 1.0 };
                 let fx = AccentFx { shape: Shape::Swell, peak, duck: 0.4, kind: ac.kind.id().into(), group: ac.group, ..Default::default() };
                 out.push((Target::Secondary, self.cue(start - self.beats(len), self.beats(len), colour, fx)));
@@ -279,6 +279,11 @@ impl<'a> Build<'a> {
                 let len = ac.dur_ms.clamp(0.5 * self.mpb, 8.0 * self.mpb);
                 let fx = AccentFx { shape: Shape::Fade, kind: ac.kind.id().into(), group: ac.group, ..Default::default() };
                 out.push((Target::All, self.cue(start, self.beats(len), Color::BLACK, fx)));
+            }
+            Treatment::BarsOut => {
+                let len = ac.dur_ms.clamp(self.mpb, 8.0 * self.mpb);
+                let fx = AccentFx { shape: Shape::Black, kind: ac.kind.id().into(), group: ac.group, ..Default::default() };
+                out.push((Target::Secondary, self.cue(start, self.beats(len), Color::BLACK, fx)));
             }
             Treatment::Stutter => {
                 // the gate's period: the shortest of ½ / 1 beat that keeps on-edges ≥ the flash gap
@@ -434,17 +439,41 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show, shape: Option<crate::
         let k = set.accents[t.idx].kind;
         match singles.iter_mut().find(|x| x.0 == k) {
             Some(x) => x.2 += 1,
-            None => singles.push((k, t.treatment, 1, t.ms, if t.treatment == Treatment::OrchHit { contrast } else { accent })),
+            None => singles.push((k, t.treatment, 1usize, t.ms, if t.treatment == Treatment::OrchHit { contrast } else { accent })),
         }
     }
-    for (k, tr, n, first, c) in &singles {
-        let (ken, kja) = k.noun();
-        let (hen, hja) = phrase(*tr, *c);
+    // the track line stays short: every signature in full, the one-offs as a list (each section's
+    // line has their lights)
+    if !singles.is_empty() {
+        let total: usize = singles.iter().map(|x| x.2).sum();
+        let first = singles.iter().map(|x| x.3).fold(f64::MAX, f64::min);
         let at = clock(first / 1000.0);
-        if *n > 1 {
-            whys.push((format!("{ken} ×{n} from {at}: {hen}"), format!("{kja} ×{n}（{at}から）：{hja}")));
+        if singles.len() == 1 {
+            let (k, tr, n, _, c) = &singles[0];
+            let (ken, kja) = k.noun();
+            let (hen, hja) = phrase(*tr, *c);
+            if *n > 1 {
+                whys.push((format!("{ken} ×{n} from {at}: {hen}"), format!("{kja} ×{n}（{at}から）：{hja}")));
+            } else {
+                whys.push((format!("{ken} at {at}: {hen}"), format!("{kja}（{at}）：{hja}")));
+            }
         } else {
-            whys.push((format!("{ken} at {at}: {hen}"), format!("{kja}（{at}）：{hja}")));
+            let list = |ja: bool| {
+                singles
+                    .iter()
+                    .map(|(k, _, n, _, _)| {
+                        let (en, j) = k.noun();
+                        let name = if ja { j } else { en };
+                        if *n > 1 {
+                            format!("{name} ×{n}")
+                        } else {
+                            name.to_string()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(if ja { "・" } else { ", " })
+            };
+            whys.push((format!("{total} one-offs from {at}, each marked once ({})", list(false)), format!("単発 {total} 個（{at}から）をそれぞれ一度だけ（{}）", list(true))));
         }
     }
     rep.why = whys.iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join("; ");

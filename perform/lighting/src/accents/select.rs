@@ -8,8 +8,8 @@
 //! 2. **One-offs.** Everything else competes for a small budget (1 + 3 × Boldness a minute, and
 //!    1 + one per 8 bars a section): strength × confidence, more at a section edge.
 //! 3. **Silence gaps** always black out (they cost nothing and are never wrong), up to 8 a track.
-//! 4. **Collisions.** A flash never lands on a moment the show already marks (drop hits, build
-//!    strobes, holds, freezes).
+//! 4. **Collisions.** Nothing lands on a moment the show already marks (drop hits, build
+//!    strobes, holds, freezes); those accents are set aside first and use no budget.
 //! 5. **Flash rate.** Flash onsets anywhere on the rig keep ≥ 125 ms apart (8 Hz, the cap the
 //!    generator's strobes already keep); photosensitive-safe keeps ≥ 400 ms (2.5 a second).
 
@@ -19,7 +19,7 @@ use crate::analysis::Analysis;
 use crate::generate::GenParams;
 
 pub const MIN_GROUP: usize = 4;
-pub const MIN_CONFIDENCE: f32 = 0.35;
+pub const MIN_CONFIDENCE: f32 = 0.4;
 pub const MIN_STRENGTH: f32 = 0.15;
 pub const MAX_SILENCES: usize = 8;
 
@@ -50,6 +50,8 @@ pub enum Treatment {
     TapeFade,
     /// The look underneath gated.
     Stutter,
+    /// The bars go out while the bass is out; the wedges keep playing.
+    BarsOut,
 }
 
 impl Treatment {
@@ -67,6 +69,7 @@ impl Treatment {
             Treatment::Blackout => "blackout",
             Treatment::TapeFade => "tape_fade",
             Treatment::Stutter => "stutter",
+            Treatment::BarsOut => "bars_out",
         }
     }
 
@@ -85,6 +88,7 @@ impl Treatment {
             Treatment::Blackout => ("true blackout on the gap", "ギャップで完全暗転"),
             Treatment::TapeFade => ("the rig runs down to black", "リグが暗転へ落ちていく"),
             Treatment::Stutter => ("the look stutters", "ルックが刻まれる"),
+            Treatment::BarsOut => ("the bars go out with the bass", "ベースと共にバーが消える"),
         }
     }
 
@@ -107,6 +111,7 @@ impl Treatment {
             Kind::Silence => Treatment::Blackout,
             Kind::TapeStop => Treatment::TapeFade,
             Kind::Glitch => Treatment::Stutter,
+            Kind::BassOut => Treatment::BarsOut,
         }
     }
 }
@@ -122,7 +127,7 @@ fn kind_weight(k: Kind) -> f32 {
         Kind::Impact | Kind::TapeStop => 1.1,
         Kind::Vocal | Kind::OrchHit | Kind::RollEnd => 1.0,
         Kind::RiserPeak | Kind::Swell | Kind::SubDrop => 0.9,
-        Kind::Glitch => 0.8,
+        Kind::Glitch | Kind::BassOut => 0.8,
         Kind::Stab | Kind::Signature => 0.7,
         Kind::Silence => 1.0,
         Kind::Other => 0.5,
@@ -256,6 +261,10 @@ pub fn select(a: &Analysis, p: &GenParams, set: &AccentSet, marked: &[(f64, f64)
             plan.skipped[i] = Some(Skip::Weak);
         } else if ms > dur_ms + 1.0 || (ac.kind != Kind::Silence && silent(a, si)) {
             plan.skipped[i] = Some(Skip::Outside);
+        } else if !matches!(ac.kind, Kind::Silence | Kind::TapeStop) && marked.iter().any(|(s, e)| ms >= *s - 1.0 && ms < *e) {
+            // the show already marks this moment (drop hit, strobe, hold, build): no second gesture,
+            // and it takes nothing from the budgets
+            plan.skipped[i] = Some(Skip::Marked);
         } else {
             ok[i] = true;
         }
@@ -385,16 +394,6 @@ pub fn select(a: &Analysis, p: &GenParams, set: &AccentSet, marked: &[(f64, f64)
         cands.push(Treated { idx: i, ms, si, treatment: Treatment::for_kind(ac.kind), group: None, prio: 2.0 + score });
     }
 
-    // 4. moments the show already marks
-    let is_marked = |ms: f64| marked.iter().any(|(s, e)| ms >= *s - 1.0 && ms < *e);
-    cands.retain(|c| {
-        if c.treatment != Treatment::Blackout && c.treatment != Treatment::TapeFade && is_marked(c.ms) {
-            plan.skipped[c.idx] = Some(Skip::Marked);
-            false
-        } else {
-            true
-        }
-    });
     // 5. the flash-rate limit: highest priority first, a flash needs `gap` clear on both sides
     cands.sort_by(|x, y| y.prio.total_cmp(&x.prio).then(x.ms.total_cmp(&y.ms)).then(x.idx.cmp(&y.idx)));
     let mut flashes: Vec<f64> = vec![];
