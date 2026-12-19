@@ -2,6 +2,24 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 14 · 2026-12-18 · 52c4549
+- **Mixes well with:** mark that A blends into B, with a note and exit/entry cues, from the track menu, by ⌥-dragging one track onto another, or with the **Pair** button while two decks play.
+- **Pairs where you need them:** the deck header says "Pairs with A", the Perform browser has a **Pairs** filter, and paired tracks carry a link mark.
+- **Suggestions from your recorded sets:** transitions you actually played show up for you to Confirm or Dismiss; nothing is added on its own.
+- **Smart playlists:** nested AND / OR / NOT rules over tags, BPM, key, year, date added, play count, played tonight, liked, stems, light show, pairs, file type and lossless, readable as a sentence.
+- **Live rule editor:** the match count updates as you type, select a track to see ✓/✗ on each rule, and Convert to Playlist makes a static copy; exports to rekordbox XML and USB are snapshots.
+- **Beat FX:** two FX units plus PAD FX with 14 beat-synced effects (Echo, Ping Pong, Delay, Reverb, Spiral, Flanger, Phaser, Filter, Roll, Trans, Pitch, Vinyl Brake, Helix, Noise); echo and reverb tails ring out after OFF.
+- **Stem FX:** aim an effect at just the vocal, drums, bass or instruments; without stems it asks you to prepare them instead of hitting the whole mix.
+- **Colour FX** per channel: Filter, Sweep, Space, Dub Echo, Noise, Crush, Pitch.
+- **DDJ-FLX10 mapping** for the FX section, Colour FX, PAD FX and stems pads (tested with simulated MIDI; see HARDWARE_TODO.md for the on-device checks).
+- **Vocal regions on the waveforms:** coloured bands for lead, rap, spoken and backing vocals; solid from stems, dashed when guessed from the mix; toggle with the mic button or ⌥⌘V.
+- **Fidelity ledger:** a dot on each deck, with what costs audio quality right now in real numbers (stretch %, key shift, dBTP, LUFS, cutoff kHz, sample-rate chain), plus a master line and a fidelity report on every recording.
+
+## Release 13 · 2026-12-18 · 09a9936
+- **What's New window:** Help › What's New in Summit… lists every release, newest first, with a filter; the release you're running is marked.
+- **Update notice:** the first launch after an update shows "Updated to Release N · See what's new", once per release.
+- **Settings › About** shows the running release, with a link to the notes.
+
 ## Release 12 · 2026-12-18 · c37a9da
 - **Faster show videos:** the renderer is about 3–5× faster with no visible change (haze at quarter resolution, smarter sampling). A 3.5-minute film takes about 17 minutes on a quiet Mac.
 - **1080p60 is the default** for show videos; 120 fps is still an option ("Smoothest motion, takes twice as long").
