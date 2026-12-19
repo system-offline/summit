@@ -97,7 +97,8 @@ import Testing
         h.playbackChanged(anyPlaying: true)   // cueing again within the quiet time: stays held, no thrash
         #expect(sent == [true])
         h.playbackChanged(anyPlaying: false)
-        try await Task.sleep(for: .milliseconds(500))
+        // Poll: on a loaded machine the 0.2 s quiet timer can fire well after 0.5 s.
+        for _ in 0..<100 where sent != [true, false] { try await Task.sleep(for: .milliseconds(50)) }
         #expect(sent == [true, false] && !h.held)
     }
 }
