@@ -11,6 +11,7 @@ pub mod detect;
 pub mod feat;
 pub mod group;
 pub mod stab;
+pub mod synth; // a test track with known accents
 
 use std::collections::BTreeMap;
 
