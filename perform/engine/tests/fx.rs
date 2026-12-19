@@ -270,7 +270,6 @@ fn echo_stays_on_the_grid_under_sync() {
         let err = (o - (oc + 0.5 * (w[1] - w[0]))) / SR as f64 * 1000.0;
         worst = worst.max(err.abs());
         checked += 1;
-        eprintln!("t {:.3}s err {err:.3} ms beat {:.2} ms", w[0] / SR as f64, (w[1] - w[0]) / SR as f64 * 1000.0);
     }
     println!("echo under sync: {checked} repeats checked, worst {worst:.3} ms");
     assert!(checked > 12);
