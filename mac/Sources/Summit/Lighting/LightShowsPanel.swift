@@ -18,6 +18,7 @@ struct LightShowsPanel: View {
             header
             Hairline(color: Tokens.lineSoft)
             importBar
+            LightSyncBatchBar()   // [dropsync] shows with a drop off the music, Realign shows
             Segmented(selection: $filter, options: LightShowFilter.allCases.map { ($0, $0.title(counts)) }, compact: true)
                 .padding(.horizontal, Tokens.s3).padding(.top, Tokens.s2)
             FlatSearchField(L("light.search", en: "Filter tracks", ja: "曲を絞り込む"), text: $query)

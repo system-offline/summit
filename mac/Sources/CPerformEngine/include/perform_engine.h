@@ -332,6 +332,13 @@ char *pe_light_venues_json(void);               /* {"saved":[…],"soundswitch":
  * {"type":"source","name":"engine"|"prodjlink"}. */
 char *pe_light_call(const PEEngine *h, const char *method, const char *params_json);
 
+/* [dropsync] The show on deck 0/1 follows the deck's grid as the engine has it now (on), or its own clock
+ * (off): section starts keep their audio time (pulled at most half a beat to the grid's nearest beat), the
+ * beats in between ride the grid's. Call after pe_set_grids and whenever the grid or its mode changes.
+ * Returns JSON {"following","beats","shift_ms","track_id"}; NULL on error. Free with pe_string_free.
+ * pe_light_call methods (perform/ffi/src/lighting_dropsync.rs): dropsync.put|get|remove|check|check_many. */
+char *pe_light_follow_grid(const PEEngine *h, int32_t deck, bool on);
+
 #define PE_LIGHT_OV_STROBE 1u
 #define PE_LIGHT_OV_BLACKOUT 2u
 #define PE_LIGHT_OV_COLOR 4u

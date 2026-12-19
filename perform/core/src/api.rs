@@ -63,6 +63,7 @@ pub const METHODS: &[&str] = &[
     "cues.accept",
     "cues.clear_auto",
     "segments.list",
+    "lighting.sync_refs", // [dropsync]
     "analysis.run_now",
     "playlists.list",
     "playlists.create",
@@ -298,6 +299,11 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
             let id = track_id(core, p)?;
             let ids: Option<Vec<i64>> = opt(p, "ids")?;
             json!({"cleared": db.write(|c| library::clear_auto_cues(c, id, ids.as_deref()))?})
+        }
+        // [dropsync] {uids: [uid]} → {uid: {grid, analysis_drops, cues}} (dropsync.rs)
+        "lighting.sync_refs" => {
+            let uids: Vec<String> = arg(p, "uids")?;
+            db.read(|c| crate::dropsync::sync_refs(c, &uids))?
         }
         "segments.list" => {
             let id = track_id(core, p)?;
