@@ -425,8 +425,8 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show, shape: Option<crate::
     let mut whys: Vec<(String, String)> = vec![];
     for (gi, g) in plan.groups.iter().enumerate() {
         let (ken, kja) = g.kind.noun();
-        let (name_en, name_ja) = if g.label.is_empty() { (ken.to_string(), kja.to_string()) } else { (g.label.clone(), g.label.clone()) };
-        let off = if g.offbeat_share >= 0.6 && !name_en.contains("off-beat") { ("off-beat ", "裏拍の") } else { ("", "") };
+        let (name_en, name_ja) = if g.label.is_empty() { (ken.to_string(), kja.to_string()) } else { (g.label.clone(), kja.to_string()) }; // the analysis label is English: the Japanese line uses our noun
+        let off = (if g.offbeat_share >= 0.6 && !name_en.contains("off-beat") { "off-beat " } else { "" }, if g.offbeat_share >= 0.6 { "裏拍の" } else { "" });
         let (hen, hja) = phrase(g.treatment, group_colour[gi]);
         let at = clock(g.first_ms / 1000.0);
         let why = format!("{}{name_en} ×{} from {at}: {hen}", off.0, g.treated);
