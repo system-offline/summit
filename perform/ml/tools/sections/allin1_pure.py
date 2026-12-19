@@ -77,10 +77,11 @@ class NA1d(nn.Module):
         flat = idx.reshape(-1)
         kg = k.index_select(2, flat).view(b, HEADS, frames, KERNEL, dh)
         vg = v.index_select(2, flat).view(b, HEADS, frames, KERNEL, dh)
-        scores = torch.matmul(kg, q.unsqueeze(-1)).squeeze(-1)  # (B, H, T, K)
+        # products and sums, not matmul: ONNX Runtime's MatMul is slow on millions of 5×12 matrices
+        scores = (kg * q.unsqueeze(3)).sum(-1)  # (B, H, T, K)
         scores = scores + self.rpb.index_select(1, bias.reshape(-1)).view(HEADS, frames, KERNEL)
         a = torch.softmax(scores, dim=-1)
-        out = torch.matmul(a.unsqueeze(-2), vg).squeeze(-2)  # (B, H, T, dh)
+        out = (a.unsqueeze(-1) * vg).sum(3)  # (B, H, T, dh)
         return out.permute(0, 2, 1, 3).reshape(b, frames, c)
 
 
@@ -107,6 +108,7 @@ class NA2d(nn.Module):
         # (N, H, 5, T, K, dh) -> (N, H, T, 5*K, dh)
         kg = k.index_select(3, flat).view(n, HEADS, rows, frames, KERNEL, dh).permute(0, 1, 3, 2, 4, 5).reshape(n, HEADS, frames, rows * KERNEL, dh)
         vg = v.index_select(3, flat).view(n, HEADS, rows, frames, KERNEL, dh).permute(0, 1, 3, 2, 4, 5).reshape(n, HEADS, frames, rows * KERNEL, dh)
+        # here matmul is the fast form (one 4×12 · 12×25 product per frame; the broadcast product is 5× the memory)
         scores = torch.matmul(q, kg.transpose(-1, -2))  # (N, H, T, 4, 25)
         # bias[h, i, m, t, j] = rpb[h, m - i + 4, bias_t[t, j]]
         ri = (torch.arange(rows).unsqueeze(0) - torch.arange(STEMS).unsqueeze(1) + (KERNEL - 1)).reshape(-1)  # (4*5)

@@ -11,15 +11,15 @@
 //! parity test. The app decodes on the beat grid instead (`summit_analysis`' section fusion), because the
 //! reference keeps boundaries at least 12 s apart, which loses short builds.
 //!
-//! The model is `allin1_harmonix.onnx` in the models directory (made by
-//! `perform/ml/tools/sections/export_allin1.py`). When it is absent [`available`] is false and [`run`] returns
+//! The model is `allin1/harmonix-fold<N>.onnx` in the models directory, one graph per cross-validation fold
+//! (made by `perform/ml/tools/sections/export_allin1.py`); the folds found are averaged. When it is absent [`available`] is false and [`run`] returns
 //! an error; the caller keeps the DSP sections and says so.
 
 use std::time::Instant;
 
 use realfft::RealFftPlanner;
 
-use crate::models::{self, Ep};
+use crate::models;
 
 pub const SAMPLE_RATE: u32 = 44_100;
 pub const FRAME: usize = 2048;
@@ -35,15 +35,28 @@ const F_MIN: f64 = 30.0;
 const F_MAX: f64 = 17_000.0;
 const F_REF: f64 = 440.0;
 
-pub const DEFAULT_EP: Ep = Ep::Cpu;
-pub const DEFAULT_THREADS: usize = 4;
+/// Folds run side by side, one thread each (measured: 8 single-threaded sessions in parallel finish in about
+/// half the time of the 8 folds in one 4-thread session; SECTIONS_MODELS.md). `SUMMIT_ALLIN1_FOLDS=n` uses
+/// only the first n installed folds (faster, a little less steady), `SUMMIT_ALLIN1_PARALLEL=n` caps how many
+/// run at once.
+pub const DEFAULT_PARALLEL: usize = 8;
 
+/// The first fold's file (what "installed" means; the others sit next to it).
 pub fn model_path() -> std::path::PathBuf {
-    models::allin1_path()
+    models::allin1_fold_path(0)
 }
 
 pub fn available() -> bool {
-    model_path().exists()
+    !models::allin1_folds_present().is_empty()
+}
+
+/// The folds a run uses: the installed ones, cut to `SUMMIT_ALLIN1_FOLDS` when set.
+pub fn folds() -> Vec<usize> {
+    let mut f = models::allin1_folds_present();
+    if let Some(n) = std::env::var("SUMMIT_ALLIN1_FOLDS").ok().and_then(|s| s.parse::<usize>().ok()) {
+        f.truncate(n.max(1));
+    }
+    f
 }
 
 /// One triangular band: its first FFT bin and its weights.
@@ -158,8 +171,8 @@ pub struct Activations {
     pub section: Vec<f32>,
     /// `frames × 10` (softmax over [`LABELS`]), row-major.
     pub function: Vec<f32>,
-    pub ep: Ep,
-    pub threads: usize,
+    /// How many folds were averaged.
+    pub folds: usize,
     /// The spectrograms / the model, in milliseconds (the first model call also loads it).
     pub front_ms: f64,
     pub model_ms: f64,
@@ -191,18 +204,18 @@ fn sigmoid(v: &[f32]) -> Vec<f32> {
     v.iter().map(|x| 1.0 / (1.0 + (-x).exp())).collect()
 }
 
-/// The model on ready spectrograms (`4 × frames × 81`).
-pub fn run_spec(spec: Vec<f32>, frames: usize) -> Result<Activations, String> {
-    let (ep, threads) = models::resolve(DEFAULT_EP, DEFAULT_THREADS);
-    run_spec_with(spec, frames, ep, threads)
+/// The model on ready spectrograms (`4 × frames × 81`), with the installed folds.
+pub fn run_spec(spec: &[f32], frames: usize) -> Result<Activations, String> {
+    let parallel = std::env::var("SUMMIT_ALLIN1_PARALLEL").ok().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_PARALLEL);
+    run_spec_with(spec, frames, &folds(), parallel)
 }
 
-pub fn run_spec_with(spec: Vec<f32>, frames: usize, ep: Ep, threads: usize) -> Result<Activations, String> {
+pub fn run_spec_with(spec: &[f32], frames: usize, folds: &[usize], parallel: usize) -> Result<Activations, String> {
     if frames < 8 {
         return Err("allin1: too short".into());
     }
     let t = Instant::now();
-    let o = models::run_allin1(ep, threads, spec, frames)?;
+    let o = models::run_allin1(folds, parallel, 1, spec, frames)?;
     let mut function = o.function;
     for row in function.chunks_exact_mut(N_LABELS) {
         let mx = row.iter().cloned().fold(f32::MIN, f32::max);
@@ -219,8 +232,7 @@ pub fn run_spec_with(spec: Vec<f32>, frames: usize, ep: Ep, threads: usize) -> R
         downbeat: sigmoid(&o.downbeat),
         section: sigmoid(&o.section),
         function,
-        ep,
-        threads,
+        folds: folds.len(),
         front_ms: 0.0,
         model_ms: t.elapsed().as_secs_f64() * 1000.0,
     })
@@ -234,7 +246,7 @@ pub fn run(stems: [&[f32]; STEMS]) -> Result<Activations, String> {
     let t = Instant::now();
     let (spec, frames) = stem_spectrograms(stems);
     let front_ms = t.elapsed().as_secs_f64() * 1000.0;
-    let mut a = run_spec(spec, frames)?;
+    let mut a = run_spec(&spec, frames)?;
     a.front_ms = front_ms;
     Ok(a)
 }
