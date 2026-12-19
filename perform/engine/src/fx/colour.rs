@@ -1,0 +1,240 @@
+//! [fx] Colour FX (Pioneer SOUND COLOR FX): one knob per channel, centre = off, left and right
+//! give two flavours of the effect. Post EQ, pre fader. The type is global (`ColourKind`), the
+//! knob per deck. Space and Dub Echo tails ring out after the knob comes back to the centre.
+
+use super::kit::{smoothstep, OnePole, Ramp, Reverb, Ring, Rng, Shifter};
+use super::{Clock, ColourKind};
+use crate::dsp::{Smooth, Svf};
+
+/// Knob dead zone around the centre (0..0.5 scale).
+pub const DEAD: f64 = 0.02;
+
+pub struct ColourFx {
+    sr: f32,
+    kind: ColourKind,
+    next: Option<ColourKind>,
+    pub value: f64,
+    amt: Smooth,
+    kfade: Ramp,
+    lp: Svf,
+    hp: Svf,
+    bp: Svf,
+    rev: Reverb,
+    ring: Ring,
+    dub_lp: OnePole,
+    dub_hp: OnePole,
+    shifter: Shifter,
+    rng: Rng,
+    hold: [f32; 2],
+    hold_n: f32,
+    tail: bool,
+    quiet: f32,
+    delay_s: f64,
+}
+
+impl ColourFx {
+    pub fn new(sample_rate: u32, seed: u32) -> ColourFx {
+        let sr = sample_rate as f32;
+        let mut kfade = Ramp::new(sr, 10.0);
+        kfade.v = 1.0;
+        kfade.target = 1.0;
+        ColourFx {
+            sr,
+            kind: ColourKind::Filter,
+            next: None,
+            value: 0.5,
+            amt: Smooth::new(0.0, sr, 15.0),
+            kfade,
+            lp: Svf::new(18000.0, 0.8, sr),
+            hp: Svf::new(20.0, 0.8, sr),
+            bp: Svf::new(1000.0, 2.0, sr),
+            rev: Reverb::new(sr),
+            ring: Ring::new(1 << 17),
+            dub_lp: OnePole::new(1200.0, sr),
+            dub_hp: OnePole::new(900.0, sr),
+            shifter: Shifter::new(sr),
+            rng: Rng::new(seed),
+            hold: [0.0; 2],
+            hold_n: 0.0,
+            tail: false,
+            quiet: 0.0,
+            delay_s: 0.0,
+        }
+    }
+
+    pub fn kind(&self) -> ColourKind {
+        self.next.unwrap_or(self.kind)
+    }
+
+    pub fn set_kind(&mut self, k: ColourKind) {
+        if k == self.kind() {
+            return;
+        }
+        if self.amt.value == 0.0 && !self.tail {
+            self.switch(k);
+        } else {
+            self.next = Some(k);
+            self.kfade.target = 0.0;
+        }
+    }
+
+    fn switch(&mut self, k: ColourKind) {
+        self.kind = k;
+        self.next = None;
+        self.lp.reset();
+        self.hp.reset();
+        self.bp.reset();
+        self.rev.clear();
+        self.ring.reset_valid();
+        self.shifter.reset();
+        self.tail = false;
+        self.kfade.target = 1.0;
+    }
+
+    /// Signed amount −1 (full left) .. 1 (full right), 0 inside the dead zone.
+    pub fn signed(v: f64) -> f32 {
+        let d = v.clamp(0.0, 1.0) - 0.5;
+        if d.abs() <= DEAD {
+            0.0
+        } else {
+            ((d.abs() - DEAD) / (0.5 - DEAD)).copysign(d) as f32
+        }
+    }
+
+    pub fn set_value(&mut self, v: f64) {
+        self.value = v.clamp(0.0, 1.0);
+        self.amt.set(Self::signed(self.value));
+    }
+
+    /// Doing something (knob off centre, still gliding, a tail ringing or a type change).
+    pub fn active(&self) -> bool {
+        self.kind != ColourKind::Off && (self.amt.value != 0.0 || self.amt.target != 0.0 || self.tail) || self.next.is_some()
+    }
+
+    pub fn process(&mut self, buf: &mut [f32], n: usize, clock: Clock) {
+        if self.next.is_some() && self.kfade.v == 0.0 {
+            let k = self.next.unwrap();
+            self.switch(k);
+        }
+        if !self.active() {
+            return;
+        }
+        let sr = self.sr;
+        // Dub echo: 3/4 beat of this channel's tempo (BPM synced), smoothed.
+        let t = (0.75 / clock.bpf.max(1e-9)).clamp(64.0, (self.ring.len() / 2) as f64);
+        if self.delay_s == 0.0 {
+            self.delay_s = t;
+        }
+        let mut peak = 0f32;
+        let mut a = self.amt.value;
+        for f in 0..n {
+            if f % 16 == 0 {
+                a = self.amt.value;
+                let x = a.abs();
+                match self.kind {
+                    ColourKind::Filter | ColourKind::Noise => {
+                        let q = 0.75 + 1.4 * x;
+                        if a < 0.0 {
+                            self.lp.set(18000.0 * (70.0f32 / 18000.0).powf(x), q, sr);
+                        } else {
+                            self.hp.set(20.0 * (9000.0f32 / 20.0).powf(x), q, sr);
+                        }
+                    }
+                    ColourKind::Sweep => self.bp.set(250.0 * (7000.0f32 / 250.0).powf(x), 1.8 + 3.0 * x, sr),
+                    ColourKind::Space => self.rev.set(1.2 + 3.5 * x, if a < 0.0 { 0.75 } else { 0.1 }),
+                    _ => {}
+                }
+            }
+            let a_now = self.amt.next();
+            let x_amt = a_now.abs();
+            let kf = self.kfade.next();
+            // Fade in over the first few % of travel so leaving the centre is seamless.
+            let w = smoothstep(x_amt * 12.0) * kf;
+            let x = [buf[2 * f], buf[2 * f + 1]];
+            let mut y = x;
+            match self.kind {
+                ColourKind::Off => {}
+                ColourKind::Filter => {
+                    for c in 0..2 {
+                        let v = if a < 0.0 { self.lp.tick(c, x[c]).low } else { self.hp.tick(c, x[c]).high };
+                        y[c] = x[c] + (v - x[c]) * w;
+                    }
+                }
+                ColourKind::Sweep => {
+                    for c in 0..2 {
+                        let s = self.bp.tick(c, x[c]);
+                        // Left: notch sweep; right: band-pass sweep.
+                        let v = if a < 0.0 { x[c] - s.band } else { s.band * 1.6 };
+                        y[c] = x[c] + (v - x[c]) * w;
+                    }
+                }
+                ColourKind::Space => {
+                    let r = self.rev.tick(x[0] * x_amt * kf, x[1] * x_amt * kf);
+                    peak = peak.max(r[0].abs()).max(r[1].abs());
+                    y = [x[0] + r[0] * 1.2 * kf, x[1] + r[1] * 1.2 * kf];
+                }
+                ColourKind::DubEcho => {
+                    self.delay_s += (t - self.delay_s) * 0.0005;
+                    let tap = self.ring.tap(self.delay_s);
+                    let fb = 0.35 + 0.5 * x_amt;
+                    let mut wv = [0f32; 2];
+                    for c in 0..2 {
+                        let v = if a < 0.0 { self.dub_lp.lp(c, tap[c]) } else { self.dub_hp.hp(c, tap[c]) };
+                        wv[c] = x[c] * x_amt * kf + v * fb;
+                        peak = peak.max(tap[c].abs());
+                        y[c] = x[c] + tap[c] * kf;
+                    }
+                    self.ring.write(wv[0], wv[1]);
+                }
+                ColourKind::Noise => {
+                    for c in 0..2 {
+                        let nz = self.rng.next();
+                        let v = if a < 0.0 { self.lp.tick(c, nz).low } else { self.hp.tick(c, nz).high };
+                        y[c] = x[c] + v * 0.3 * w * x_amt.sqrt();
+                    }
+                }
+                ColourKind::Crush => {
+                    // Left: fewer bits; right: lower sample rate (hold), both with the amount.
+                    let bits = 16.0 - 12.0 * x_amt;
+                    let q = 2f32.powf(bits - 1.0);
+                    let hold = 1.0 + 15.0 * x_amt;
+                    self.hold_n += 1.0;
+                    if self.hold_n >= hold || a < 0.0 {
+                        self.hold_n = 0.0;
+                        self.hold = x;
+                    }
+                    for c in 0..2 {
+                        let v = (self.hold[c] * q).round() / q;
+                        y[c] = x[c] + (v - x[c]) * w;
+                    }
+                }
+                ColourKind::Pitch => {
+                    let ratio = 2f64.powf(a_now as f64);
+                    let s = self.shifter.tick(x[0], x[1], ratio);
+                    for c in 0..2 {
+                        y[c] = x[c] + (s[c] - x[c]) * w;
+                    }
+                }
+            }
+            buf[2 * f] = y[0];
+            buf[2 * f + 1] = y[1];
+        }
+        if matches!(self.kind, ColourKind::Space | ColourKind::DubEcho) {
+            if self.amt.value != 0.0 {
+                self.tail = true;
+                self.quiet = 0.0;
+            } else if peak < 1e-5 {
+                self.quiet += n as f32 / sr;
+                if self.quiet > 0.25 {
+                    self.tail = false;
+                    self.ring.reset_valid();
+                    self.delay_s = 0.0;
+                }
+            } else {
+                self.quiet = 0.0;
+            }
+        } else {
+            self.tail = false;
+        }
+    }
+}

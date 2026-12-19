@@ -84,6 +84,9 @@ pub struct Snapshot {
     /// Host clock when this snapshot was published (`host_ticks()`; mach_absolute_time on Apple),
     /// so a UI can extrapolate positions to its display time. Additive (FFI fast path).
     pub host_ticks: u64,
+    /// [fx] Beat FX units and colour FX. Additive.
+    pub fx: [crate::fx::FxSnap; crate::fx::FX_UNITS],
+    pub colour: crate::fx::ColourSnap,
 }
 
 // ------------------------------------------------------------------ host clock
