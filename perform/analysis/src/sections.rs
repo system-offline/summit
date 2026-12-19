@@ -24,6 +24,10 @@ use std::sync::Arc;
 use realfft::{RealFftPlanner, RealToComplex};
 use serde::{Deserialize, Serialize};
 
+// [segment] the dsp4 segmenter (a child module: it reads this module's frame and beat features)
+#[path = "segment/mod.rs"]
+pub mod segment;
+
 /// 3: the phrase grid from sharp per-bar changes, boundaries on the bar of the change, Drop 1.
 pub const ANALYSIS_VERSION: u32 = 3;
 
@@ -212,6 +216,9 @@ pub struct Analysis {
     /// *Drop 1* (`drops.rs`): the bar the auto cue D sits on. A section starts exactly there.
     #[serde(default)]
     pub drop1: Option<Drop1>,
+    /// [segment] Set when the dsp4 segmenter made `sections`: form, per-section function and self-check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segmenter: Option<segment::Report>,
     /// Wall time this analysis took (ms).
     pub elapsed_ms: f64,
 }
@@ -255,14 +262,26 @@ pub fn analyse_pcm(pcm: &[f32], sample_rate: u32, bpm: f64, beat_offset: f64) ->
 }
 
 pub fn analyse_channels(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_offset: f64) -> Analysis {
-    analyse_impl(pcm, channels, sample_rate, bpm, beat_offset, false)
+    analyse_impl(pcm, channels, sample_rate, bpm, beat_offset, false, &segment::Options::default())
+}
+
+/// [segment] [`analyse_channels`] / [`analyse_on_grid`] (`on_grid`) with an explicit segmenter and vocal spans.
+pub fn analyse_with(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_offset: f64, on_grid: bool, opts: &segment::Options<'_>) -> Analysis {
+    analyse_impl(pcm, channels, sample_rate, bpm, beat_offset, on_grid, opts)
+}
+
+/// [segment] [`analyse_for_grid`] with an explicit segmenter and vocal spans.
+pub fn analyse_for_grid_with(pcm: &[f32], channels: usize, sample_rate: u32, grid: &crate::grid::BeatGrid, opts: &segment::Options<'_>) -> Analysis {
+    let duration = (pcm.len() / channels.max(1)) as f64 / sample_rate.max(1) as f64;
+    let on_grid = grid.beats_per_bar == 4 && grid_is_constant(grid, duration);
+    analyse_impl(pcm, channels, sample_rate, grid.bpm, grid.first_downbeat, on_grid, opts)
 }
 
 /// Analyse on a grid the caller trusts (the grid the deck plays): `bpm` and `first_downbeat` are
 /// used as they are — no tempo / phase refinement, and bars are counted from `first_downbeat` — so
 /// every section starts on one of the deck's bar lines.
 pub fn analyse_on_grid(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, first_downbeat: f64) -> Analysis {
-    analyse_impl(pcm, channels, sample_rate, bpm, first_downbeat, true)
+    analyse_impl(pcm, channels, sample_rate, bpm, first_downbeat, true, &segment::Options::default())
 }
 
 /// True when every beat of `grid` is on one constant-tempo lattice from its first downbeat (within
@@ -292,7 +311,7 @@ pub fn analyse_for_grid(pcm: &[f32], channels: usize, sample_rate: u32, grid: &c
     }
 }
 
-fn analyse_impl(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_offset: f64, on_grid: bool) -> Analysis {
+fn analyse_impl(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_offset: f64, on_grid: bool, seg_opts: &segment::Options<'_>) -> Analysis {
     let t0 = std::time::Instant::now();
     let channels = channels.max(1);
     let frames_in = pcm.len() / channels;
@@ -378,8 +397,24 @@ fn analyse_impl(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_o
     let picked = refine_boundaries(picked, &edges, phrase_phase);
     let mut picked = picked;
     let phrases = make_phrases(&bars, phrase_phase, duration);
+    // [segment] dsp4: its own boundaries and labels (the Drop 1 step below is shared)
+    let seg_t0 = std::time::Instant::now();
+    let mut seg_vocals = (Vec::new(), "none", 0.0);
+    let seg_engine = if seg_opts.algo.unwrap_or_else(segment::algo) == segment::Algo::Dsp4 && bar_beats.len() >= 8 {
+        seg_vocals = segment::vocals_for(pcm, channels, sample_rate, seg_opts.vocals);
+        Some(segment::Engine::new(&segment::Input { sync: &sync, beats: &beats, bar_beats: &bar_beats, duration, low: &low_n, high: &high_n, loud: &loud_n, vocals: Some(&seg_vocals.0) }))
+    } else {
+        None
+    };
+    if let Some(eng) = &seg_engine {
+        picked = eng.boundaries().into_iter().map(|bar| Picked { bar, moved: 0, filled: false }).collect();
+    }
+    // [/segment]
     let label = |picked: &[Picked], keep: Option<usize>| {
         let bounds: Vec<usize> = picked.iter().map(|p| p.bar).collect();
+        if let Some(eng) = &seg_engine {
+            return segment::label(eng, &bounds, keep).sections; // [segment]
+        }
         label_sections(&bounds, &bar_beats, &beats, nb, duration, period, &loud_n, &low_n, &high_n, keep.map(|bar| bar_beats[bar]))
     };
     let mut sections = label(&picked, None);
@@ -420,6 +455,29 @@ fn analyse_impl(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_o
         }
     }
     let mut boundary_info = describe_boundaries(&picked, &edges, phrase_phase, &bar_beats, &beats, &sections);
+    // [segment] dsp4's own "why" per boundary, and its report
+    let mut segmenter = None;
+    if let Some(eng) = &seg_engine {
+        boundary_info = eng.boundary_info(&sections);
+        let bounds: Vec<usize> = picked.iter().map(|p| p.bar).collect();
+        let l = segment::label(eng, &bounds, drop1.as_ref().map(|d| d.bar));
+        let mean_conf = if l.info.is_empty() { 0.0 } else { l.info.iter().map(|i| i.confidence).sum::<f32>() / l.info.len() as f32 };
+        segmenter = Some(segment::Report {
+            algo: segment::Algo::Dsp4.as_str().into(),
+            form: l.form,
+            form_score: l.form_score,
+            form_why: l.form_why,
+            self_check: mean_conf * (0.5 + 0.5 * l.plausibility),
+            plausibility: l.plausibility,
+            plausibility_why: l.plausibility_why,
+            sections: l.info,
+            vocal_source: seg_vocals.1.into(),
+            vocal_coverage: l.vocal_coverage,
+            elapsed_ms: seg_t0.elapsed().as_secs_f64() * 1000.0 - seg_vocals.2,
+            vocals_ms: seg_vocals.2,
+        });
+    }
+    // [/segment]
     if let Some(d) = &drop1 {
         if let Some(b) = boundary_info.iter_mut().find(|b| b.bar == d.bar) {
             b.drop1 = true;
@@ -489,6 +547,7 @@ fn analyse_impl(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_o
         timbre,
         boundaries: boundary_info,
         drop1,
+        segmenter,
         elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
     }
 }

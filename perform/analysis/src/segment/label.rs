@@ -1,0 +1,548 @@
+//! dsp4 labels: which form a track has, what each section does, and the label-free self-check.
+
+use super::{mean, Engine, Form, Function, SectionInfo};
+use crate::sections::{percentile, Segment};
+
+pub(crate) struct Labelled {
+    pub sections: Vec<Segment>,
+    pub info: Vec<SectionInfo>,
+    pub form: Form,
+    pub form_score: f32,
+    pub form_why: String,
+    pub plausibility: f32,
+    pub plausibility_why: String,
+    pub vocal_coverage: f32,
+}
+
+#[derive(Clone, Debug)]
+struct Seg {
+    a: usize,
+    b: usize,
+    e: f32,
+    l: f32,
+    h: f32,
+    v: f32,
+    /// Late third minus early third: level, highs, onset density.
+    rise: f32,
+    hrise: f32,
+    frise: f32,
+    group: usize,
+    pull: bool,
+}
+
+impl Seg {
+    fn len(&self) -> usize {
+        self.b - self.a
+    }
+}
+
+/// Harmony and timbre similarity of two bar ranges, aligned at their starts or their ends
+/// (whichever fits better), over at most 16 bars. None when either is under 3 bars.
+fn span_sim(eng: &Engine, x: (usize, usize), y: (usize, usize)) -> Option<(f32, f32)> {
+    let m = (x.1 - x.0).min(y.1 - y.0).min(16);
+    if m < 3 || x.0 == y.0 {
+        return None;
+    }
+    let at = |xa: usize, ya: usize| -> (f32, f32) {
+        let (mut c, mut t) = (0f32, 0f32);
+        for k in 0..m {
+            c += eng.s_c(xa + k, ya + k);
+            t += eng.s_t(xa + k, ya + k);
+        }
+        (c / m as f32, t / m as f32)
+    };
+    let s = at(x.0, y.0);
+    let e = at(x.1 - m, y.1 - m);
+    Some(if s.0 + s.1 >= e.0 + e.1 { s } else { e })
+}
+
+/// Two sections repeat each other when their harmony matches bar for bar (`c`, noise is ≈ 0.2–0.4)
+/// and their sound isn't far apart (`t`; a verse comes back with other fills, a chorus nearly identical).
+const GROUP_C: f32 = 0.45;
+const GROUP_SCORE: f32 = 0.40;
+
+fn alike(c: f32, t: f32) -> Option<f32> {
+    let score = c + 0.35 * t;
+    (c >= GROUP_C && score >= GROUP_SCORE).then_some(score)
+}
+
+fn group(eng: &Engine, segs: &mut [Seg]) {
+    let mut members: Vec<Vec<usize>> = vec![];
+    for i in 0..segs.len() {
+        let mut best: Option<(usize, f32)> = None;
+        for (g, ms) in members.iter().enumerate() {
+            let sims: Vec<(f32, f32)> = ms.iter().filter_map(|&j| span_sim(eng, (segs[j].a, segs[j].b), (segs[i].a, segs[i].b))).collect();
+            if sims.is_empty() {
+                continue;
+            }
+            let c = sims.iter().map(|s| s.0).sum::<f32>() / sims.len() as f32;
+            let t = sims.iter().map(|s| s.1).sum::<f32>() / sims.len() as f32;
+            if let Some(sc) = alike(c, t) {
+                if best.is_none_or(|b| sc > b.1) {
+                    best = Some((g, sc));
+                }
+            }
+        }
+        match best {
+            Some((g, _)) => {
+                members[g].push(i);
+                segs[i].group = g;
+            }
+            None => {
+                segs[i].group = members.len();
+                members.push(vec![i]);
+            }
+        }
+    }
+}
+
+/// Club form (> 0) or song form (< 0), and why.
+fn form(eng: &Engine) -> (Form, f32, String, f32) {
+    let n = eng.n;
+    let full: Vec<usize> = (0..n).filter(|&j| eng.e[j] >= 0.5).collect();
+    let k: Vec<f32> = full.iter().map(|&j| eng.kick4[j]).collect();
+    let kick = if k.is_empty() { 0.0 } else { percentile(&k, 0.5) };
+    let first = (0..n).find(|&j| eng.l[j] >= 0.6).unwrap_or(0);
+    let last = (0..n).rfind(|&j| eng.l[j] >= 0.6).unwrap_or(n.saturating_sub(1));
+    let breaks = if last > first { (first..last).filter(|&j| eng.l[j] < 0.3).count() as f32 / (last - first) as f32 } else { 0.0 };
+    let cover = if n > 0 { eng.voc.iter().filter(|&&v| v > 0.5).count() as f32 / n as f32 } else { 0.0 };
+    let minutes = (eng.duration / 60.0) as f32;
+    // bars before the bass first comes in / after it last leaves: a DJ-friendly intro and outro
+    let edges = (first.min(32) + (n.saturating_sub(1) - last).min(32)) as f32 / 32.0;
+    let score = 2.5 * (kick - 0.40) + 0.8 * (breaks / 0.12).min(1.0) + 0.35 * ((minutes - 4.2) / 1.5).clamp(-1.0, 1.0) + 0.35 * (edges - 0.5).clamp(-0.5, 0.75)
+        - 1.2 * (cover - 0.30)
+        - 0.55;
+    let why = format!(
+        "kick on every beat {:.0}%, bass out for {:.0}% of the body, voice on {:.0}% of the bars, {:.1} min, {:.0} bars of bass-less intro/outro → {}{:.2}",
+        kick * 100.0,
+        breaks * 100.0,
+        cover * 100.0,
+        minutes,
+        edges * 32.0,
+        if score > 0.0 { "club form +" } else { "song form " },
+        score
+    );
+    (if score > 0.0 { Form::Club } else { Form::Song }, score, why, cover)
+}
+
+fn song_labels(eng: &Engine, segs: &[Seg], cover: f32) -> (Vec<Function>, Vec<String>) {
+    let n = segs.len();
+    let mut f = vec![Function::Verse; n];
+    let mut why = vec![String::new(); n];
+    let no_voice = !eng.has_vocals || cover < 0.05;
+    let vocal: Vec<bool> = segs.iter().map(|s| if no_voice { s.len() >= 3 } else { s.v >= 0.35 }).collect();
+    let vi: Vec<usize> = (0..n).filter(|&i| vocal[i] && !segs[i].pull).collect();
+    if vi.is_empty() {
+        return club_labels(eng, segs);
+    }
+    let (first_v, last_v) = (vi[0], *vi.last().unwrap());
+    let ve: Vec<f32> = vi.iter().map(|&i| segs[i].e).collect();
+    let vh = mean(&vi.iter().map(|&i| segs[i].h).collect::<Vec<_>>());
+    let med_e = percentile(&ve, 0.5);
+    let (max_e, min_e) = (ve.iter().cloned().fold(0f32, f32::max), ve.iter().cloned().fold(1f32, f32::min));
+    let total_bars = eng.n.max(1) as f32;
+    // the chorus: the repeated vocal group that is louder, brighter, comes back late and isn't how the singing starts
+    let ngroups = segs.iter().map(|s| s.group).max().unwrap_or(0) + 1;
+    let mut best: Option<(usize, f32, String)> = None;
+    for g in 0..ngroups {
+        let ms: Vec<usize> = vi.iter().cloned().filter(|&i| segs[i].group == g && segs[i].len() >= 4).collect();
+        if ms.len() < 2 {
+            continue;
+        }
+        let ge = mean(&ms.iter().map(|&i| segs[i].e).collect::<Vec<_>>());
+        let gh = mean(&ms.iter().map(|&i| segs[i].h).collect::<Vec<_>>());
+        let late = segs[*ms.last().unwrap()].a as f32 / total_bars > 0.55;
+        let opens = ms[0] == first_v;
+        // a chorus comes back sounding the same (the full arrangement, the same backing parts)
+        let mut ts: Vec<f32> = vec![];
+        for (x, &i) in ms.iter().enumerate() {
+            for &j in &ms[x + 1..] {
+                if let Some((_, t)) = span_sim(eng, (segs[i].a, segs[i].b), (segs[j].a, segs[j].b)) {
+                    ts.push(t);
+                }
+            }
+        }
+        let same_sound = mean(&ts).clamp(-0.5, 1.0);
+        let sc = ((ge - med_e) / 0.1).clamp(-1.5, 1.5) * 0.5 + 0.35 * (ms.len().min(4) as f32) + ((gh - vh) / 0.1).clamp(-1.0, 1.0) * 0.2 + 0.6 * same_sound + if late { 0.3 } else { 0.0 } - if opens { 0.6 } else { 0.0 };
+        if ge >= med_e - 0.05 && sc > 0.5 && best.as_ref().is_none_or(|b| sc > b.1) {
+            best = Some((g, sc, format!("the most repeated loud vocal passage ({} times, energy {:.0}% vs the vocal median {:.0}%)", ms.len(), ge * 100.0, med_e * 100.0)));
+        }
+    }
+    let mut chorus = vec![false; n];
+    let mut chorus_e = max_e;
+    if let Some((g, _, w)) = &best {
+        for &i in &vi {
+            if segs[i].group == *g {
+                chorus[i] = true;
+                why[i] = w.clone();
+            }
+        }
+        chorus_e = mean(&(0..n).filter(|&i| chorus[i]).map(|i| segs[i].e).collect::<Vec<_>>());
+        // a vocal passage as loud as the chorus and close to it in harmony is one more chorus
+        for &i in &vi {
+            if chorus[i] || segs[i].len() < 4 || segs[i].e < chorus_e - 0.04 {
+                continue;
+            }
+            let like = (0..n).filter(|&j| chorus[j] && !why[j].starts_with("as loud")).filter_map(|j| span_sim(eng, (segs[j].a, segs[j].b), (segs[i].a, segs[i].b))).filter(|s| s.1 >= 0.2).map(|s| s.0).fold(-1f32, f32::max);
+            if like >= 0.5 {
+                chorus[i] = true;
+                why[i] = format!("as loud as the chorus and close to it in harmony ({like:.2})");
+            }
+        }
+    } else if max_e - min_e > 0.12 {
+        for &i in &vi {
+            if i != first_v && segs[i].e >= max_e - 0.06 && segs[i].len() >= 4 {
+                chorus[i] = true;
+                why[i] = format!("no repeated passage found: the loudest vocal passages ({:.0}% energy)", segs[i].e * 100.0);
+            }
+        }
+    }
+    let last_chorus = (0..n).rfind(|&i| chorus[i]);
+    let mut choruses_seen = 0;
+    let group_count = |g: usize| segs.iter().filter(|s| s.group == g && s.len() >= 3).count();
+    for i in 0..n {
+        let s = &segs[i];
+        if s.pull {
+            f[i] = Function::Build;
+            why[i] = format!("{}-bar pull-back before the next section comes in", s.len());
+            continue;
+        }
+        if chorus[i] {
+            f[i] = Function::Chorus;
+            choruses_seen += 1;
+            continue;
+        }
+        if i < first_v {
+            f[i] = Function::Intro;
+            why[i] = format!("before the voice comes in (voice on {:.0}% of its bars)", s.v * 100.0);
+            continue;
+        }
+        if i > last_v {
+            f[i] = Function::Outro;
+            why[i] = format!("after the last sung passage (voice on {:.0}% of its bars)", s.v * 100.0);
+            continue;
+        }
+        if !vocal[i] {
+            if s.len() >= 4 && s.e >= chorus_e - 0.10 {
+                f[i] = Function::Solo;
+                why[i] = format!("instrumental at chorus energy ({:.0}%, voice on {:.0}% of its bars)", s.e * 100.0, s.v * 100.0);
+            } else if s.e < med_e - 0.2 {
+                f[i] = Function::Break;
+                why[i] = format!("instrumental and quiet ({:.0}% energy)", s.e * 100.0);
+            } else {
+                f[i] = Function::Interlude;
+                why[i] = format!("instrumental turnaround between sung passages ({} bars, {:.0}% energy)", s.len(), s.e * 100.0);
+            }
+            continue;
+        }
+        let next = (i + 1..n).find(|&j| !segs[j].pull);
+        let prev_verse = i > 0 && f[i - 1] == Function::Verse;
+        if next.is_some_and(|j| chorus[j]) && s.len() <= 8 && prev_verse && segs[i - 1].group != s.group {
+            f[i] = Function::PreChorus;
+            why[i] = format!("{} sung bars that lead from the verse into the chorus (energy {:+.0}% across them)", s.len(), s.rise * 100.0);
+        } else if choruses_seen >= 2 && group_count(s.group) == 1 && last_chorus.is_some_and(|c| c > i) {
+            f[i] = Function::Bridge;
+            why[i] = "sung, heard only once, between the later choruses".into();
+        } else {
+            f[i] = Function::Verse;
+            why[i] = format!("sung (voice on {:.0}% of its bars) at {:.0}% energy{}", s.v * 100.0, s.e * 100.0, if group_count(s.group) > 1 { ", comes back later" } else { "" });
+        }
+    }
+    // what follows the final chorus closes the song when it is short or quieter than the chorus
+    if let Some(c) = last_chorus.filter(|_| n > 2) {
+        for i in (c + 1..n).rev() {
+            let s = &segs[i];
+            let tail: usize = segs[i..].iter().map(|x| x.len()).sum();
+            if matches!(f[i], Function::Verse | Function::Interlude | Function::Bridge | Function::Break) && (tail <= 8 || s.e < chorus_e - 0.10) && f[i + 1..].iter().all(|k| *k == Function::Outro) {
+                f[i] = Function::Outro;
+                why[i] = format!("closes the song after the last chorus ({} bars, {:.0}% energy)", s.len(), s.e * 100.0);
+            } else {
+                break;
+            }
+        }
+    }
+    (f, why)
+}
+
+fn club_labels(_eng: &Engine, segs: &[Seg]) -> (Vec<Function>, Vec<String>) {
+    let n = segs.len();
+    let mut f = vec![Function::Verse; n];
+    let mut why = vec![String::new(); n];
+    let max_e = segs.iter().filter(|s| s.len() >= 4).map(|s| s.e).fold(0f32, f32::max);
+    let hi: Vec<bool> = segs.iter().map(|s| !s.pull && s.len() >= 4 && s.e >= max_e - 0.12 && s.l >= 0.55).collect();
+    let first_hi = hi.iter().position(|&x| x);
+    let last_hi = hi.iter().rposition(|&x| x);
+    for i in 0..n {
+        let s = &segs[i];
+        let before = first_hi.is_none_or(|d| i < d);
+        let after = last_hi.is_none_or(|d| i > d);
+        let next_hi = (i + 1..n).find(|&j| !segs[j].pull).is_some_and(|j| hi[j]);
+        let lifts = s.rise > 0.04 || s.hrise > 0.05 || s.frise > 0.08;
+        if s.pull {
+            f[i] = Function::Build;
+            why[i] = format!("{}-bar pull-back before the next section comes in", s.len());
+        } else if hi[i] {
+            f[i] = Function::Drop;
+            why[i] = format!("top energy ({:.0}%, the track's loudest {:.0}%) with full bass ({:.0}%)", s.e * 100.0, max_e * 100.0, s.l * 100.0);
+        } else if i == 0 || (before && f[..i].iter().all(|k| *k == Function::Intro) && !(next_hi && s.l < 0.45 && lifts)) && s.e < max_e - 0.1 {
+            f[i] = Function::Intro;
+            why[i] = format!("opens the track at {:.0}% energy, bass {:.0}%", s.e * 100.0, s.l * 100.0);
+        } else if next_hi && s.len() <= 16 && (lifts || s.l < 0.45) && s.rise > -0.05 {
+            f[i] = Function::Build;
+            why[i] = format!("leads into the drop (bass {:.0}%; energy {:+.0}%, highs {:+.0}%, onsets {:+.0}% across it)", s.l * 100.0, s.rise * 100.0, s.hrise * 100.0, s.frise * 100.0);
+        } else if after && i > 0 && (i + 1..n).all(|j| segs[j].e <= s.e + 0.08) && s.e < max_e - 0.08 {
+            f[i] = Function::Outro;
+            why[i] = format!("after the last drop, {:.0}% energy and not rising again", s.e * 100.0);
+        } else if s.l < 0.45 {
+            f[i] = Function::Break;
+            why[i] = format!("the bass is out ({:.0}%) at {:.0}% energy", s.l * 100.0, s.e * 100.0);
+        } else {
+            f[i] = Function::Verse;
+            why[i] = format!("groove at {:.0}% energy, bass {:.0}%{}", s.e * 100.0, s.l * 100.0, if s.v >= 0.35 { ", with the voice" } else { "" });
+        }
+    }
+    if n > 1 && after_all(&f) {
+        // no drop found: keep the ends as intro / outro at least
+        let last = n - 1;
+        if f[last] == Function::Verse && segs[last].e < max_e - 0.1 {
+            f[last] = Function::Outro;
+            why[last] = "closes the track".into();
+        }
+    }
+    (f, why)
+}
+
+fn after_all(f: &[Function]) -> bool {
+    !f.contains(&Function::Drop)
+}
+
+fn expects_voice(f: Function) -> Option<bool> {
+    match f {
+        Function::Verse | Function::Chorus | Function::PreChorus | Function::Bridge => Some(true),
+        Function::Intro | Function::Solo | Function::Interlude | Function::Outro => Some(false),
+        Function::Build | Function::Drop | Function::Break => None,
+    }
+}
+
+/// Label the sections that start on `bounds` (bars; bar 0 is implied). `keep`: a bar whose
+/// section start must survive the merge of same-label neighbours (Drop 1).
+pub(crate) fn label(eng: &Engine, bounds: &[usize], keep: Option<usize>) -> Labelled {
+    let n = eng.n;
+    let (form, form_score, form_why, cover) = form(eng);
+    if n == 0 {
+        return Labelled { sections: vec![], info: vec![], form, form_score, form_why, plausibility: 0.0, plausibility_why: "too short".into(), vocal_coverage: 0.0 };
+    }
+    let mut starts: Vec<usize> = std::iter::once(0).chain(bounds.iter().cloned().filter(|&b| b > 0 && b < n)).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let third = |v: &[f32], a: usize, b: usize| -> f32 {
+        let len = b - a;
+        if len < 3 {
+            return 0.0;
+        }
+        let k = (len / 3).max(1);
+        mean(&v[b - k..b]) - mean(&v[a..a + k])
+    };
+    let mut segs: Vec<Seg> = starts
+        .iter()
+        .enumerate()
+        .map(|(i, &a)| {
+            let b = starts.get(i + 1).copied().unwrap_or(n);
+            Seg {
+                a,
+                b,
+                e: mean(&eng.e[a..b]),
+                l: mean(&eng.l[a..b]),
+                h: mean(&eng.h[a..b]),
+                v: eng.voc[a..b].iter().filter(|&&v| v > 0.4).count() as f32 / (b - a) as f32,
+                rise: third(&eng.e, a, b),
+                hrise: third(&eng.h, a, b),
+                frise: third(&eng.flux, a, b),
+                group: 0,
+                pull: b < n && b - a <= 2 && a > 0 && eng.pullback(b) == Some(b - a),
+            }
+        })
+        .collect();
+    group(eng, &mut segs);
+    if std::env::var("SUMMIT_SEGMENT_TRACE").is_ok() {
+        for (i, s) in segs.iter().enumerate() {
+            let sims: Vec<String> = (0..segs.len()).map(|j| span_sim(eng, (segs[j].a, segs[j].b), (s.a, s.b)).map_or("  .  ".into(), |(c, t)| format!("{:>2.0}/{:<2.0}", c * 100.0, t * 100.0))).collect();
+            eprintln!("seg {i:>2} bars {:>3}-{:<3} g{} e{:.2} l{:.2} h{:.2} v{:.2} rise{:+.2} pull {} | {}", s.a, s.b, s.group, s.e, s.l, s.h, s.v, s.rise, s.pull as u8, sims.join(" "));
+        }
+    }
+    let (funcs, whys) = match form {
+        Form::Song => song_labels(eng, &segs, cover),
+        Form::Club => club_labels(eng, &segs),
+    };
+
+    // ---- merge same-label neighbours (the cut stays as a phrase marker) ----
+    struct M {
+        f: Function,
+        a: usize,
+        b: usize,
+        why: String,
+        cuts: Vec<usize>,
+        group: usize,
+        rise: f32,
+        hrise: f32,
+    }
+    let mut ms: Vec<M> = vec![];
+    for (i, s) in segs.iter().enumerate() {
+        if let Some(p) = ms.last_mut() {
+            if p.f == funcs[i] && keep != Some(s.a) && !s.pull {
+                p.cuts.push(eng.bar_beats[s.a]);
+                p.b = s.b;
+                continue;
+            }
+        }
+        ms.push(M { f: funcs[i], a: s.a, b: s.b, why: whys[i].clone(), cuts: vec![], group: s.group, rise: s.rise, hrise: s.hrise });
+    }
+
+    // ---- self-check ----
+    let nm = ms.len();
+    let sim = |i: usize, j: usize| span_sim(eng, (ms[i].a, ms[i].b), (ms[j].a, ms[j].b)).map(|(c, t)| 0.5 * (c + t));
+    let e_of = |m: &M| mean(&eng.e[m.a..m.b]);
+    let mean_e = |f: Function| -> Option<f32> {
+        let v: Vec<f32> = ms.iter().filter(|m| m.f == f).map(e_of).collect();
+        if v.is_empty() { None } else { Some(mean(&v)) }
+    };
+    let (verse_e, chorus_e) = (mean_e(Function::Verse), mean_e(Function::Chorus));
+    let mut sections = Vec::with_capacity(nm);
+    let mut info = Vec::with_capacity(nm);
+    for (i, m) in ms.iter().enumerate() {
+        let len = m.b - m.a;
+        let v = eng.voc[m.a..m.b].iter().filter(|&&v| v > 0.4).count() as f32 / len as f32;
+        let same: Vec<f32> = (0..nm).filter(|&j| j != i && ms[j].f == m.f).filter_map(|j| sim(i, j)).collect();
+        let other: Vec<f32> = (0..nm).filter(|&j| j != i && ms[j].f != m.f).filter_map(|j| sim(i, j)).collect();
+        let (like_same, like_other) = (mean(&same), mean(&other));
+        let mut checks: Vec<String> = vec![];
+        // boundaries at both ends
+        let b0 = if m.a == 0 { 1.0 } else { eng.describe(m.a).0 };
+        let b1 = if m.b >= n { 1.0 } else { eng.describe(m.b).0 };
+        let bound = 0.5 * (b0 + b1);
+        checks.push(format!("boundaries {:.0}% / {:.0}%", b0 * 100.0, b1 * 100.0));
+        // vocals where the label needs them
+        let voice = match (eng.has_vocals && cover >= 0.05, expects_voice(m.f)) {
+            (true, Some(true)) => {
+                checks.push(format!("voice on {:.0}% of the bars (label expects singing)", v * 100.0));
+                (v / 0.6).min(1.0)
+            }
+            (true, Some(false)) => {
+                checks.push(format!("voice on {:.0}% of the bars (label expects none)", v * 100.0));
+                (1.0 - v / 0.6).max(0.0)
+            }
+            _ => 0.6,
+        };
+        // same-label sections alike, and unlike the rest
+        let repeats = matches!(m.f, Function::Chorus | Function::Verse | Function::Drop | Function::PreChorus);
+        let rep = if !same.is_empty() && repeats {
+            checks.push(format!("like the other {} sections {:.2}, like the rest {:.2}", m.f.as_str(), like_same, like_other));
+            (0.5 + 1.2 * (like_same - like_other)).clamp(0.0, 1.0)
+        } else if m.f == Function::Chorus {
+            checks.push("the only chorus: nothing to compare it with".into());
+            0.3
+        } else {
+            0.6
+        };
+        // energy order
+        let e = e_of(m);
+        let energy = match m.f {
+            Function::Chorus => verse_e.map_or(0.6, |ve| (0.6 + 4.0 * (e - ve)).clamp(0.0, 1.0)),
+            Function::Verse => chorus_e.map_or(0.6, |ce| (0.6 + 4.0 * (ce - e)).clamp(0.0, 1.0)),
+            Function::Drop => 1.0,
+            Function::Build => {
+                if len <= 2 || m.rise > 0.0 { 0.9 } else { 0.5 }
+            }
+            _ => 0.6,
+        };
+        if matches!(m.f, Function::Chorus | Function::Verse) && verse_e.is_some() && chorus_e.is_some() {
+            checks.push(format!("energy {:.0}% (verses {:.0}%, choruses {:.0}%)", e * 100.0, verse_e.unwrap() * 100.0, chorus_e.unwrap() * 100.0));
+        }
+        let confidence = (0.35 * bound + 0.25 * voice + 0.25 * rep + 0.15 * energy).clamp(0.0, 1.0);
+        let sb = if i == 0 { 0 } else { eng.bar_beats[m.a] };
+        let eb = if m.b >= n { eng.nb } else { eng.bar_beats[m.b] };
+        let mut reason = format!("{}: {}", m.f.as_str().replace('_', "-"), m.why);
+        if !m.cuts.is_empty() {
+            reason += &format!(" ({} parts merged, {} bars)", m.cuts.len() + 1, len);
+        }
+        sections.push(Segment {
+            // a pre-chorus plays as a build only when it lifts; else it is lit as the verse it grows out of
+            kind: if m.f == Function::PreChorus && m.rise < 0.06 && m.hrise < 0.08 { crate::sections::SectionKind::Verse } else { m.f.kind() },
+            start: if i == 0 { 0.0 } else { eng.beats[sb] },
+            end: if m.b >= n { eng.duration } else { eng.beats[eb] },
+            start_beat: sb,
+            end_beat: eb,
+            bars: len,
+            energy: e,
+            low: mean(&eng.l[m.a..m.b]),
+            high: mean(&eng.h[m.a..m.b]),
+            trend: m.rise * 8.0 / (len.max(3) as f32 * 2.0 / 3.0),
+            reason,
+            cuts: m.cuts.clone(),
+        });
+        info.push(SectionInfo { function: m.f, confidence, checks: checks.join("; "), group: (b'A' + (m.group.min(25)) as u8) as char, vocal: v, like_same, like_other });
+    }
+
+    // ---- form plausibility ----
+    let count = |f: Function| ms.iter().filter(|m| m.f == f).count();
+    let mut p = 1.0f32;
+    let mut odd: Vec<&str> = vec![];
+    match form {
+        Form::Song => {
+            match count(Function::Chorus) {
+                0 => {
+                    p -= 0.45;
+                    odd.push("no chorus found");
+                }
+                1 => {
+                    p -= 0.2;
+                    odd.push("only one chorus");
+                }
+                _ => {}
+            }
+            if count(Function::Verse) == 0 {
+                p -= 0.25;
+                odd.push("no verse");
+            }
+            if let (Some(v), Some(c)) = (verse_e, chorus_e) {
+                if c < v - 0.02 {
+                    p -= 0.2;
+                    odd.push("the choruses are quieter than the verses");
+                }
+            }
+            if ms.iter().position(|m| m.f == Function::Chorus).is_some_and(|c| !ms[..c].iter().any(|m| m.f == Function::Verse)) && ms.first().is_some_and(|m| m.f != Function::Chorus) {
+                p -= 0.1;
+                odd.push("no verse before the first chorus");
+            }
+        }
+        Form::Club => {
+            if count(Function::Drop) == 0 {
+                p -= 0.5;
+                odd.push("no drop found");
+            }
+            if count(Function::Build) + count(Function::Break) == 0 {
+                p -= 0.2;
+                odd.push("no build or break");
+            }
+            let drop_bars: usize = ms.iter().filter(|m| m.f == Function::Drop).map(|m| m.b - m.a).sum();
+            if drop_bars as f32 > 0.7 * n as f32 {
+                p -= 0.2;
+                odd.push("over 70% of the track is drop");
+            }
+        }
+    }
+    if !(4..=24).contains(&nm) {
+        p -= 0.2;
+        odd.push(if nm < 4 { "under 4 sections" } else { "over 24 sections" });
+    }
+    Labelled {
+        sections,
+        info,
+        form,
+        form_score,
+        form_why,
+        plausibility: p.clamp(0.0, 1.0),
+        plausibility_why: if odd.is_empty() { "plausible".into() } else { odd.join("; ") },
+        vocal_coverage: cover,
+    }
+}
