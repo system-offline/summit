@@ -6,14 +6,16 @@
 //! the user's own rekordbox hot cues D (450 tracks, `examples/cue_eval.rs` + the research notes in
 //! perform/DESIGN.md › Auto cues). Positive: the next 8 bars are among the loudest of the track,
 //! full bass, the bass and the energy jump at the bar (over 4 bars and over 1 bar), the bass returns
-//! after a dip (a filter-out), right after a build or break, an 8-bar phrase start. Negative: late in
+//! after a dip (a filter-out), a section starting on the bar (cues v4: section starts now sit on the
+//! bar of the change, and the weights were refitted on them), right after a build or break, an 8-bar
+//! phrase start. Negative: late in
 //! the track (the user's D is the *first* big drop, not the biggest), the first 16 bars (a loud intro),
 //! bass-less bars right before (still inside the break), and a loudness recovery from a full stop
 //! (a short break inside a drop). Riser and snare-roll endings, kick re-entry and 16/32-bar phrases
 //! were tried and carried no weight on this data, so they are left out. Genre-specific weights
 //! didn't beat the shared ones on held-out tracks (too few tracks per genre).
 
-use crate::sections::{Analysis, SectionKind};
+use crate::sections::{Analysis, SectionKind, Segment};
 
 /// One scored candidate bar.
 #[derive(Clone, Debug, PartialEq)]
@@ -26,20 +28,21 @@ pub struct DropCandidate {
 }
 
 /// (feature, weight per unit, mean over all candidates in the fit): contribution = w · (x − mean).
-const MODEL: [(&str, f32, f32); 13] = [
-    ("late in the track", -8.147, 0.249),
-    ("in the first 16 bars", -2.167, 0.106),
-    ("loud next 8 bars", 7.051, 0.746),
-    ("full bass", 2.422, 0.751),
-    ("bass jumps in", 2.352, 0.010),
-    ("bass hits on the bar", 2.106, 0.002),
-    ("energy jumps in", 1.895, 0.013),
-    ("energy hits on the bar", 2.702, 0.003),
-    ("recovers from a stop", -2.087, 0.204),
-    ("bass returns after a filter-out", 1.186, 0.211),
-    ("no bass before", -1.902, 0.182),
-    ("8-bar phrase start", 0.541, 0.124),
-    ("right after a build / break", 1.261, 0.030),
+const MODEL: [(&str, f32, f32); 14] = [
+    ("late in the track", -7.713, 0.249),
+    ("in the first 16 bars", -2.287, 0.106),
+    ("loud next 8 bars", 6.758, 0.746),
+    ("full bass", 1.858, 0.752),
+    ("bass jumps in", 1.785, 0.010),
+    ("bass hits on the bar", 1.474, 0.003),
+    ("energy jumps in", 1.670, 0.014),
+    ("energy hits on the bar", 1.508, 0.003),
+    ("recovers from a stop", -2.372, 0.206),
+    ("bass returns after a filter-out", 1.354, 0.213),
+    ("no bass before", -1.295, 0.181),
+    ("8-bar phrase start", 0.573, 0.124),
+    ("right after a build / break", 0.447, 0.027),
+    ("a section starts here", 1.791, 0.067),
 ];
 
 fn mean(v: &[f32]) -> f32 {
@@ -52,10 +55,15 @@ fn mean(v: &[f32]) -> f32 {
 
 /// Score every candidate bar; `downbeats` / `origin` as in `cues::Bars`. Sorted best first.
 pub fn candidates(a: &Analysis, downbeats: &[f64], origin: usize, duration: f64) -> Vec<DropCandidate> {
-    let c = &a.curves;
+    candidates_from(&a.beats, &a.curves.low, &a.curves.loudness, &a.sections, downbeats, origin, duration)
+}
+
+/// [`candidates`] from the parts of an analysis it reads: beat times, the per-beat bass and loudness
+/// curves (0..1) and the sections (the section analysis scores Drop 1 itself, before it is complete).
+pub fn candidates_from(beats: &[f64], low: &[f32], loud: &[f32], sections: &[Segment], downbeats: &[f64], origin: usize, duration: f64) -> Vec<DropCandidate> {
     // the beat curves should have one value per beat; if a caller's are shorter, score what both cover
-    let nb = a.beats.len().min(c.low.len()).min(c.loudness.len());
-    let beats = &a.beats[..nb];
+    let nb = beats.len().min(low.len()).min(loud.len());
+    let beats = &beats[..nb];
     if nb < 64 || downbeats.len() < origin + 9 || !(duration > 0.0) {
         return vec![];
     }
@@ -68,7 +76,6 @@ pub fn candidates(a: &Analysis, downbeats: &[f64], origin: usize, duration: f64)
             0.0
         }
     };
-    let (low, loud) = (&c.low, &c.loudness);
     let last = downbeats.len() - 1;
     let lmax = (origin..downbeats.len().saturating_sub(8)).map(|b| win(loud, downbeats[b], downbeats[(b + 8).min(last)])).fold(0f32, f32::max);
     let lmax = if lmax > 1e-3 { lmax } else { 1.0 };
@@ -96,11 +103,11 @@ pub fn candidates(a: &Analysis, downbeats: &[f64], origin: usize, duration: f64)
             }
         };
         let tol = 0.75 * bar;
-        let at_start = a.sections.iter().any(|s| (s.start - t).abs() <= tol);
+        let at_start = sections.iter().any(|s| (s.start - t).abs() <= tol);
         let after_build = at_start
-            && a.sections.iter().filter(|s| s.start < t - tol).last().is_some_and(|s| matches!(s.kind, SectionKind::Build | SectionKind::Break));
+            && sections.iter().filter(|s| s.start < t - tol).last().is_some_and(|s| matches!(s.kind, SectionKind::Build | SectionKind::Break));
         let frac = (t / duration) as f32;
-        let x: [f32; 13] = [
+        let x: [f32; 14] = [
             frac * frac,
             (rel < 16) as u8 as f32,
             a8(loud) / lmax,
@@ -114,6 +121,7 @@ pub fn candidates(a: &Analysis, downbeats: &[f64], origin: usize, duration: f64)
             before,
             (rel % 8 == 0) as u8 as f32,
             after_build as u8 as f32,
+            at_start as u8 as f32,
         ];
         let mut parts: Vec<(&'static str, f32)> = MODEL.iter().zip(x.iter()).map(|(m, &v)| (m.0, m.1 * (v - m.2))).collect();
         let score = parts.iter().map(|p| p.1).sum();
@@ -126,7 +134,16 @@ pub fn candidates(a: &Analysis, downbeats: &[f64], origin: usize, duration: f64)
 
 /// The "why" line for a picked drop: its strongest reasons and the runner-up.
 pub fn why(best: &DropCandidate, runner_up: Option<&DropCandidate>, origin: usize) -> String {
-    let pro: Vec<&str> = best.parts.iter().filter(|p| p.1 > 0.15).take(3).map(|p| p.0).collect();
+    // a reason for the bar: a positive feature that is present, or "early" (the absence of the other
+    // negative features is not a reason anyone would give)
+    let positive = |name: &str| MODEL.iter().any(|m| m.0 == name && m.1 > 0.0);
+    let pro: Vec<&str> = best
+        .parts
+        .iter()
+        .filter(|p| p.1 > 0.15)
+        .filter_map(|p| if positive(p.0) { Some(p.0) } else if p.0 == "late in the track" { Some("early in the track") } else { None })
+        .take(3)
+        .collect();
     let con: Vec<&str> = best.parts.iter().filter(|p| p.1 < -0.15).take(1).map(|p| p.0).collect();
     let mut s = format!("Drop 1 at bar {}: {}", best.bar.saturating_sub(origin) + 1, if pro.is_empty() { "best overall".into() } else { pro.join(", ") });
     if !con.is_empty() {
@@ -141,7 +158,7 @@ pub fn why(best: &DropCandidate, runner_up: Option<&DropCandidate>, origin: usiz
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sections::{BeatCurves, Segment};
+    use crate::sections::BeatCurves;
 
     /// A 128 BPM track from per-bar (loudness, bass) levels, 4 beats a bar; sections as (kind, first bar).
     fn track(levels: &[(f32, f32)], secs: &[(SectionKind, usize)]) -> (Analysis, Vec<f64>, f64) {

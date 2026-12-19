@@ -234,7 +234,8 @@ fn main() {
                         Some(x) => x,
                         None => {
                             let p = pcm.as_ref().unwrap();
-                            let a = sections::analyse_channels(&p.samples, p.channels as usize, p.sample_rate, g.bpm, g.first_downbeat);
+                            // as the "structure" analyzer does: on the grid itself when it is one tempo
+                            let a = sections::analyse_for_grid(&p.samples, p.channels as usize, p.sample_rate, g);
                             let dur = p.duration();
                             if let Some(cp) = &cp {
                                 let _ = std::fs::write(cp, serde_json::to_vec(&(&a, dur)).unwrap());
@@ -257,7 +258,7 @@ fn main() {
                 if !rb_only {
                     let p = pcm.as_ref().unwrap();
                     if let Some(g) = analyze_grid(p.view(), &AnalysisOptions::default()) {
-                        let a = sections::analyse_channels(&p.samples, p.channels as usize, p.sample_rate, g.bpm, g.first_downbeat);
+                        let a = sections::analyse_for_grid(&p.samples, p.channels as usize, p.sample_rate, &g);
                         let c = cues::plan(&g, p.duration(), &a, &CueOptions::default());
                         score(&mut tb, &g, &c, &rbs);
                     }
