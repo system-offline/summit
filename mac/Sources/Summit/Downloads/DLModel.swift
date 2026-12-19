@@ -128,8 +128,12 @@ final class DLModel {
             service = DLMockService(staging: URL(fileURLWithPath: staging?.staging ?? dataDir.appendingPathComponent("downloads/staging").path),
                                     inbox: URL(fileURLWithPath: staging?.inbox ?? dataDir.appendingPathComponent("downloads/inbox").path),
                                     signedIn: mockMode != "empty", librarySample: sample)
-        } else if DLSourcesBridge.available(core) {
+        } else if DLSourcesBridge.available(core), !scratch || DLEnv.env["SUMMIT_SOURCES_MOCK"] == "1" {
             service = DLSourcesBridge(core: core)
+        } else if scratch {
+            // A scratch launch never talks to the real services (or the Keychain): pretend ones instead.
+            service = DLMockService(staging: URL(fileURLWithPath: staging?.staging ?? dataDir.appendingPathComponent("downloads/staging").path),
+                                    inbox: URL(fileURLWithPath: staging?.inbox ?? dataDir.appendingPathComponent("downloads/inbox").path), librarySample: await Self.librarySample(core))
         }
         if scratch {
             let fake = DLFakeMusic(handoff: dataDir.appendingPathComponent("downloads/scratch-auto-add"), library: dataDir.appendingPathComponent("downloads/scratch-music-library"),
@@ -704,13 +708,7 @@ final class DLModel {
         if handed {
             musicRunning = music?.isRunning ?? true
             if fakeMusicAuto { await fakeImport(3) }
-            if let r: DLReconcile = try? await core.dl("downloads.reconcile", ["scan": true]) {
-                batch = r.status
-                if !r.imported.isEmpty {
-                    changed = true
-                    await imported(r.imported)
-                }
-            }
+            if let r = await reconcile(scan: true), !r.imported.isEmpty { changed = true }
         } else if let b = batch, b.imported > b.analysed || b.waiting > 0 {
             batch = try? await core.dl("downloads.batch", as: DLBatch.self)
         }
@@ -720,11 +718,20 @@ final class DLModel {
     /// Scratch runs: the stand-in Music "imports" up to `limit` waiting files into its scratch library folder.
     func fakeImport(_ limit: Int) async {
         guard let core, let fake = music as? DLFakeMusic, fake.importPending(limit: limit) > 0 else { return }
-        _ = try? await core.dlRaw("downloads.reconcile", ["scan": true])
+        _ = await reconcile(scan: true)
         for _ in 0..<100 {
             try? await Task.sleep(for: .milliseconds(60))
-            if let r: DLReconcile = try? await core.dl("downloads.reconcile", ["scan": false]), !r.scanning { break }
+            if let r = await reconcile(scan: false), !r.scanning { break }
         }
+    }
+
+    /// Ask the core which handed-off files have arrived in the library, and finish those (playlists, queue).
+    @discardableResult
+    private func reconcile(scan: Bool) async -> DLReconcile? {
+        guard let core, let r: DLReconcile = try? await core.dl("downloads.reconcile", ["scan": scan]) else { return nil }
+        batch = r.status
+        if !r.imported.isEmpty { await imported(r.imported) }
+        return r
     }
 
     /// Tracks that just became library tracks: tell the download queue, Apple Music's playlists, and the app's library.

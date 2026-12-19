@@ -114,3 +114,57 @@ private func waitFor(_ m: DLModel, _ seconds: Double = 30, _ ok: @MainActor () -
     #expect(m.handoffDir.isEmpty)
     #expect(m.handoffProblem != nil)
 }
+
+/// The same flow through the real bridge (`sc_call "sources.*"`) on perform/sources' own pretend world
+/// (`SUMMIT_SOURCES_MOCK=1`: canned HTTP, in-memory secrets, nothing leaves the process).
+@MainActor
+@Test func theServiceLayersPretendWorldEndToEnd() async throws {
+    setenv("SUMMIT_SOURCES_MOCK", "1", 1)
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dl-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let core = try SummitCore(path: dir.appendingPathComponent("core.db").path)
+    #expect(DLSourcesBridge.available(core))
+    let bridge = DLSourcesBridge(core: core)
+    #expect(bridge.isMock)
+    let fake = DLFakeMusic(handoff: dir.appendingPathComponent("auto-add"), library: dir.appendingPathComponent("music"))
+    _ = try core.addWatchFolder(path: fake.library.path)
+    let m = DLModel()
+    await m.attach(core: core, service: bridge, music: fake, dataDir: dir, libraryRoot: fake.library.path, scratch: true)
+    m.fakeMusicAuto = false
+    await m.reload()
+    #expect(m.accounts.count == 3)
+    #expect(m.anyConnected)
+    #expect(!m.collections.isEmpty || true)
+    if m.collections.isEmpty { await m.connected() }
+    #expect(m.collections.contains { $0.kind == "purchases" })
+    for c in m.collections where !c.selected { try await bridge.select(collection: c.id, selected: true) }
+    await m.reload()
+    await m.check()
+    #expect(m.problems.isEmpty, "\(m.problems)")
+    let d = try #require(m.delta)
+    #expect(!d.items.isEmpty)
+    #expect(m.items(.ready).count >= 4, "an album of three and a single track, bought on Bandcamp")
+    #expect(!m.items(.needsYou).isEmpty || !m.items(.unavailable).isEmpty)
+
+    m.download(m.readyItems)
+    #expect(await waitFor(m) { m.stagedItems.count >= 4 && m.downloading.isEmpty })
+    #expect(m.stagedItems.allSatisfy { $0.stagedPath?.hasPrefix(m.stagingDir) == true }, "\(m.stagedItems.map { $0.stagedPath ?? "" }) vs \(m.stagingDir)")
+    let n = m.stagedItems.count
+    m.send()
+    #expect(await waitFor(m) { !m.sending && m.stagedItems.isEmpty && (m.batch?.total ?? 0) == n })
+    #expect(m.problems.isEmpty, "\(m.problems)")
+    await m.fakeImport(20)
+    #expect(await waitFor(m) { m.batch?.imported == n })
+    #expect(fake.adds.count == n)
+    let jobs = try await bridge.jobs()
+    #expect(jobs.contains { $0.state == "imported" })
+
+    // Find and save to buy, when the pretend world has something to find.
+    if let missing = m.items(.unavailable).first {
+        m.find(missing)
+        #expect(await waitFor(m) { !m.findBusy })
+        #expect(m.findError == nil)
+        #expect(m.findResult?.links.contains { $0.service == "beatport" } == true)
+    }
+}

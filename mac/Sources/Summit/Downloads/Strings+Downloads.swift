@@ -182,7 +182,7 @@ enum DLS {
     static var emptyBP: String { L("dl.e.bp", en: "For tracks with no download, Summit opens the right Beatport search, one click from your cart.", ja: "ダウンロードできない曲は、Beatport の検索結果を直接開けます。カートまであと 1 クリック。") }
     static var emptyHow: String { L("dl.e.how", en: "Then one Sync downloads everything new, you tidy the names here, and Summit hands the files to Apple Music, adds them to playlists and analyses them.", ja: "あとは「同期」ひとつで新しい曲をダウンロード。ここで名前を整えると、Summit が Apple Music に渡し、プレイリストに追加して解析します。") }
     static var pickTitle: String { L("dl.e.pick", en: "Tick the lists to follow", ja: "追跡するリストにチェックを入れてください") }
-    static var pickMsg: String { L("dl.e.pickMsg", en: "On the left: your likes, playlists, purchases, wishlist and cart. Summit compares each ticked list with your library and shows what's missing.", ja: "左側に「いいね」・プレイリスト・購入済み・ウィッシュリスト・カートがあります。チェックしたリストをライブラリと比較し、足りない曲を表示します。") }
+    static var pickMsg: String { L("dl.e.pickMsg", en: "On the left: your likes, playlists, purchases and wishlist. Summit compares each ticked list with your library and shows what's missing.", ja: "左側に「いいね」・プレイリスト・購入済み・ウィッシュリストがあります。チェックしたリストをライブラリと比較し、足りない曲を表示します。") }
     static var allHaveTitle: String { L("dl.e.allHave", en: "You're up to date", ja: "すべて揃っています") }
     static var allHaveMsg: String { L("dl.e.allHaveMsg", en: "Everything in the lists you follow is already in your library.", ja: "追跡中のリストの曲は、すべてライブラリにあります。") }
     static var noServiceTitle: String { L("dl.e.noService", en: "Downloads aren't part of this build yet", ja: "このビルドにはダウンロード機能がまだ含まれていません") }
@@ -219,7 +219,7 @@ enum DLS {
 
     // connect sheet
     static func connectTitle(_ s: String) -> String { L("dl.cn.title", en: "Connect {s}", ja: "{s} を接続", ["s": s]) }
-    static var scSetup: String { L("dl.cn.scSetup", en: "SoundCloud gives each app its own key. Register an app at soundcloud.com/you/apps (free, takes a minute), then paste its Client ID and Client Secret here. They are kept in your Mac's Keychain.", ja: "SoundCloud はアプリごとにキーを発行します。soundcloud.com/you/apps でアプリを登録し（無料・1分ほど）、Client ID と Client Secret をここに貼り付けてください。Mac のキーチェーンに保存されます。") }
+    static var scSetup: String { L("dl.cn.scSetup", en: "SoundCloud gives each app its own key. Register an app at soundcloud.com/you/apps (SoundCloud currently asks for an Artist Pro plan for this), then paste its Client ID and Client Secret here. They are kept in your Mac's Keychain. Summit only reads your likes and playlists: SoundCloud's terms don't let an app download, so free downloads open in your browser.", ja: "SoundCloud はアプリごとにキーを発行します。soundcloud.com/you/apps でアプリを登録し（現在は Artist Pro プランが必要です）、Client ID と Client Secret をここに貼り付けてください。Mac のキーチェーンに保存されます。Summit が行うのは「いいね」とプレイリストの読み取りだけです。SoundCloud の規約によりアプリからのダウンロードはできないため、無料ダウンロードはブラウザで開きます。") }
     static var scRedirect: String { L("dl.cn.scRedirect", en: "When SoundCloud asks for a redirect address, use:", ja: "リダイレクト先を聞かれたら、次を入力：") }
     static var clientID: String { L("dl.cn.clientID", en: "Client ID", ja: "Client ID") }
     static var clientSecret: String { L("dl.cn.clientSecret", en: "Client Secret", ja: "Client Secret") }

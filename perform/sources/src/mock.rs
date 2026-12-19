@@ -64,10 +64,18 @@ pub fn album_zip() -> Vec<u8> {
     buf.into_inner()
 }
 
-/// Bytes that look like an .m4a to a magic-number check.
+/// A real (silent, 62 s, ALAC) .m4a of exactly `12 + len` bytes; `fill` makes each one different.
+/// [downloads] Was magic-number-only bytes; the Downloads page tags, hands off and scans what the pretend
+/// services deliver, so it has to be audio. The fixture is followed by an MP4 `free` box holding the fill.
 pub fn fake_audio(fill: u8, len: usize) -> Vec<u8> {
-    let mut v = vec![0, 0, 0, 0x20, b'f', b't', b'y', b'p', b'M', b'4', b'A', b' '];
-    v.extend((0..len).map(|i| fill.wrapping_add((i % 251) as u8)));
+    const SILENCE: &[u8] = include_bytes!("mock_silence.m4a");
+    let total = 12 + len;
+    assert!(total >= SILENCE.len() + 8, "mock audio shorter than the fixture");
+    let pad = total - SILENCE.len();
+    let mut v = SILENCE.to_vec();
+    v.extend((pad as u32).to_be_bytes());
+    v.extend(b"free");
+    v.extend((0..pad - 8).map(|i| fill.wrapping_add((i % 251) as u8)));
     v
 }
 

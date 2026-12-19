@@ -13,6 +13,11 @@ enum DLShots {
             m.fakeMusicAuto = false
             await m.reload()
             let mock = m.service as? DLMockService
+            // perform/sources' own pretend world (SUMMIT_SOURCES_MOCK=1) starts with nothing followed.
+            if mock == nil, state != "connected", state != "empty" {
+                for c in m.collections where !c.selected { try? await m.service?.select(collection: c.id, selected: true) }
+                await m.reload()
+            }
             @MainActor func wait(_ seconds: Double = 20, until ok: @MainActor () -> Bool) async {
                 let end = Date().addingTimeInterval(seconds)
                 while !ok(), Date() < end { await m.tick(); try? await Task.sleep(for: .milliseconds(120)) }

@@ -1,11 +1,9 @@
 // [downloads] The two sheets: "Find on Bandcamp / Beatport" (pick a match, add to cart) and "Connect" (SoundCloud:
 // app key once, then sign in through the browser; Bandcamp: sign in on its own page in a web view). Both close on Esc.
 import AppKit
-import AuthenticationServices
 import SummitKit
 import SummitUI
 import SwiftUI
-import WebKit
 
 // MARK: - find and cart
 
@@ -130,19 +128,20 @@ struct DLConnectSheet: View {
     @State private var busy = false
     @State private var error: String?
     @State private var opened = false
-    @State private var web = DLWebAuth()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                DLServiceBadge(service: service, size: 20)
-                Text(DLS.connectTitle(DLS.serviceName(service))).labelStyle(12, color: Tokens.tube, tracking: 1.6)
-                Spacer()
-                if busy { ProgressView().controlSize(.small).scaleEffect(0.6) }
-                FlatButton(DLS.close, kind: .ghost, compact: true) { m.connectService = nil }.keyboardShortcut(.cancelAction)
+            if !(service == "bandcamp" && step?.loginURL != nil && !m.scratch) {
+                HStack {
+                    DLServiceBadge(service: service, size: 20)
+                    Text(DLS.connectTitle(DLS.serviceName(service))).labelStyle(12, color: Tokens.tube, tracking: 1.6)
+                    Spacer()
+                    if busy { ProgressView().controlSize(.small).scaleEffect(0.6) }
+                    FlatButton(DLS.close, kind: .ghost, compact: true) { m.connectService = nil }.keyboardShortcut(.cancelAction)
+                }
+                .padding(.horizontal, Tokens.s4).frame(height: 44)
+                Hairline()
             }
-            .padding(.horizontal, Tokens.s4).frame(height: 44)
-            Hairline()
             Group {
                 if service == "soundcloud" { soundcloud } else { bandcamp }
             }
@@ -153,7 +152,7 @@ struct DLConnectSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(minWidth: 620, idealWidth: service == "bandcamp" ? 760 : 620, minHeight: service == "bandcamp" ? 620 : 400)
+        .frame(minWidth: 520, idealWidth: service == "bandcamp" ? 520 : 620, minHeight: service == "bandcamp" ? 680 : 400)
         .background(Tokens.bg)
         .task { await begin() }
     }
@@ -179,10 +178,8 @@ struct DLConnectSheet: View {
         VStack(alignment: .leading, spacing: Tokens.s3) {
             if needsKey {
                 Text(DLS.scSetup).font(Typo.body(12.5)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
-                if let r = step?.redirectURI {
-                    Text(DLS.scRedirect).font(Typo.body(12)).foregroundStyle(Tokens.muted)
-                    Text(r).font(Typo.mono(11.5)).foregroundStyle(Tokens.text).textSelection(.enabled)
-                }
+                Text(DLS.scRedirect).font(Typo.body(12)).foregroundStyle(Tokens.muted)
+                Text(step?.redirectURI ?? "summit://soundcloud/callback").font(Typo.mono(11.5)).foregroundStyle(Tokens.text).textSelection(.enabled)
                 DLField(label: DLS.clientID, text: $clientID)
                 SecureField("", text: $clientSecret, prompt: Text(DLS.clientSecret).foregroundStyle(Tokens.faint))
                     .textFieldStyle(.plain).font(Typo.body(12.5)).padding(.horizontal, 6).frame(height: 22).background(Tokens.tint(0.03))
@@ -229,7 +226,12 @@ struct DLConnectSheet: View {
         // A private scheme comes back through the system's sign-in session; anything else through the paste field
         // (or the service layer's own listener).
         if let scheme = st.callbackScheme, !scheme.hasPrefix("http") {
-            web.start(url: u, scheme: scheme) { back in if let back { complete(back.absoluteString) } }
+            // perform/sources' sign-in helper: the system's browser sheet, which hands back the redirect.
+            Task {
+                do {
+                    if let back = try await SourcesSignIn.oauth(authorizeURL: u.absoluteString, callbackScheme: scheme) { complete(back) }
+                } catch { self.error = "\(error)" }
+            }
         } else {
             NSWorkspace.shared.open(u)
         }
@@ -248,83 +250,25 @@ struct DLConnectSheet: View {
         }
     }
 
-    // Bandcamp: its own login page; when the session cookie appears, the cookies go to the service layer.
+    // Bandcamp: its own login page (perform/sources' web sign-in view); the cookies it ends with go to the service layer.
     @ViewBuilder private var bandcamp: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(DLS.bcHelp).font(Typo.body(12.5)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, Tokens.s4).padding(.vertical, Tokens.s3)
-            Hairline(color: Tokens.lineSoft)
-            if let st = step, let u = st.loginURL.flatMap(URL.init(string:)), !m.scratch {
-                DLLoginWeb(url: u, domain: st.cookieDomain ?? "bandcamp.com", doneCookie: st.doneCookie ?? "identity") { cookies in
-                    guard let s = m.service else { return }
-                    Task {
-                        do {
-                            try await s.authSetCookies(service: service, cookies: cookies)
-                            await m.connected()
-                        } catch { self.error = DLModel.plain(error) }
-                    }
-                }
-            } else {
+        if let st = step, let u = st.loginURL, !m.scratch {
+            SourcesWebSignInSheet(title: DLS.connectTitle(DLS.serviceName(service)), loginURL: u, cookieDomain: st.cookieDomain ?? "bandcamp.com", doneCookie: st.doneCookie ?? "identity",
+                                  onDone: { cookies in
+                                      guard let s = m.service else { return }
+                                      Task {
+                                          do {
+                                              try await s.authSetCookies(service: service, cookies: cookies)
+                                              await m.connected()
+                                          } catch { self.error = DLModel.plain(error) }
+                                      }
+                                  }, onCancel: { m.connectService = nil })
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(DLS.bcHelp).font(Typo.body(12.5)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, Tokens.s4).padding(.vertical, Tokens.s3)
+                Hairline(color: Tokens.lineSoft)
                 LoadingView(text: DLS.waitingSignIn)
-            }
-        }
-    }
-}
-
-/// The system sign-in session (a browser sheet that hands back the app's private-scheme redirect).
-@MainActor final class DLWebAuth: NSObject, ASWebAuthenticationPresentationContextProviding {
-    private var session: ASWebAuthenticationSession?
-    func start(url: URL, scheme: String, done: @escaping @MainActor (URL?) -> Void) {
-        let s = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { back, _ in
-            Task { @MainActor in done(back) }
-        }
-        s.presentationContextProvider = self
-        session = s
-        s.start()
-    }
-    nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        MainActor.assumeIsolated { NSApp.keyWindow ?? NSApp.windows.first ?? ASPresentationAnchor() }
-    }
-}
-
-/// A web view on the service's login page with its own throw-away cookie store; reports the domain's cookies once
-/// the "signed in" cookie exists. The password never passes through Summit.
-struct DLLoginWeb: NSViewRepresentable {
-    let url: URL
-    let domain: String
-    let doneCookie: String
-    let done: ([[String: Any]]) -> Void
-
-    func makeCoordinator() -> Coord { Coord(self) }
-
-    func makeNSView(context: Context) -> WKWebView {
-        let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .nonPersistent()
-        let v = WKWebView(frame: .zero, configuration: cfg)
-        v.navigationDelegate = context.coordinator
-        v.load(URLRequest(url: url))
-        return v
-    }
-    func updateNSView(_ v: WKWebView, context: Context) {}
-
-    @MainActor final class Coord: NSObject, WKNavigationDelegate {
-        let p: DLLoginWeb
-        var sent = false
-        init(_ p: DLLoginWeb) { self.p = p }
-
-        func webView(_ v: WKWebView, didFinish navigation: WKNavigation!) {
-            v.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] all in
-                Task { @MainActor in
-                    guard let self, !self.sent else { return }
-                    let mine = all.filter { $0.domain.hasSuffix(self.p.domain) }
-                    guard mine.contains(where: { $0.name == self.p.doneCookie && !$0.value.isEmpty }) else { return }
-                    self.sent = true
-                    self.p.done(mine.map { c in
-                        var o: [String: Any] = ["name": c.name, "value": c.value, "domain": c.domain, "path": c.path, "secure": c.isSecure, "http_only": c.isHTTPOnly]
-                        if let e = c.expiresDate { o["expires"] = Int(e.timeIntervalSince1970) }
-                        return o
-                    })
-                }
             }
         }
     }
