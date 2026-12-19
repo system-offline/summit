@@ -81,10 +81,10 @@ public final class PlaylistStore {
     /// Create a playlist (undo deletes it). Returns its id.
     @discardableResult
     public func create(name: String, ids: [String] = [], folder: Int? = nil, data: JSONValue? = nil, announce: Bool = true,
-                       at position: Int? = nil, undoable: Bool = true) async -> Int? {
+                       at position: Int? = nil, undoable: Bool = true, kind: String = "playlist") async -> Int? {
         do {
-            let r = try await api.createPlaylist(name: name, ids: ids, data: data, folder: folder)
-            let p = Playlist(id: r.id, name: name, data: data, ids: ids, version: r.version ?? 1,
+            let r = try await api.createPlaylist(name: name, ids: kind == "smart" ? [] : ids, kind: kind, data: data, folder: folder)
+            let p = Playlist(id: r.id, name: name, kind: kind, data: data, ids: ids, version: r.version ?? 1,
                              updated: Date().timeIntervalSince1970, folder: folder)
             playlists.insert(p, at: min(max(position ?? playlists.count, 0), playlists.count))
             if undoable { registerUndo(Self.text(.newPlaylist)) { s in s.delete(r.id, announce: false) } }
@@ -127,7 +127,7 @@ public final class PlaylistStore {
         }
         let task = Task { @MainActor in
             await self.queues[p.id]?.value   // the delete must reach the server first
-            let id = await self.create(name: p.name, ids: p.ids, folder: p.folder, data: p.data, announce: false, at: at, undoable: false)
+            let id = await self.create(name: p.name, ids: p.ids, folder: p.folder, data: p.data, announce: false, at: at, undoable: false, kind: p.kind == "smart" ? "smart" : "playlist")
             box.id = id
             if let id, box.deleteWhenCreated { box.deleteWhenCreated = false; self.delete(id, announce: false) }
         }
@@ -202,6 +202,50 @@ public final class PlaylistStore {
         edit(id, action: Self.text(.move), toast: nil, mutate: { $0.folder = folder },
              send: { api, base in try await api.updatePlaylist(id, folder: folder ?? 0, base: base) },
              undo: { s in s.move(playlist: id, toFolder: old.folder) })
+    }
+
+    // MARK: smart playlists [library]
+
+    /// Create a smart playlist (rules → tracks, live). Undo deletes it. Returns its id.
+    @discardableResult
+    public func createSmart(name: String, rules: SmartNode, folder: Int? = nil) async -> Int? {
+        do {
+            let r = try await api.createPlaylist(name: name, ids: [], kind: "smart", data: ["rules": rules.stored], folder: folder)
+            if let p = try? await api.playlists() { playlists = p }
+            if playlist(r.id) == nil {
+                playlists.append(Playlist(id: r.id, name: name, kind: "smart", data: ["rules": rules.stored], version: r.version ?? 1, folder: folder))
+            }
+            registerUndo(Self.text(.newPlaylist)) { s in s.delete(r.id, announce: false) }
+            toasts?.show(T("pl.created", "Created “{name}”", "「{name}」を作成しました", ["name": name]), undo: { [weak self] in self?.undoManager?.undo() })
+            return r.id
+        } catch {
+            toasts?.error(error, prefix: T("pl.createFailed", "Couldn't create “{name}”", "「{name}」を作成できませんでした", ["name": name]))
+            return nil
+        }
+    }
+
+    /// Replace a smart playlist's rules; the server sends back what they match now. Undoable.
+    public func setRules(_ id: Int, _ rules: SmartNode) {
+        guard let old = playlist(id), old.isSmart, !old.smartRules.sameRules(rules) else { return }
+        let before = old.smartRules
+        edit(id, action: T("pl.u.rules", "Edit Rules", "ルールの編集"), toast: nil, mutate: { $0.data = ["rules": rules.stored] },
+             send: { api, base in try await api.updatePlaylist(id, data: ["rules": rules.stored], base: base) },
+             undo: { s in s.setRules(id, before) })
+    }
+
+    /// A static copy of what a smart playlist matches now ("Convert to Playlist"): a new playlist next to it,
+    /// the smart one stays. Undo deletes the copy.
+    @discardableResult
+    public func snapshot(_ id: Int, name: String? = nil) async -> Int? {
+        guard let p = playlist(id) else { return nil }
+        let n = name ?? T("pl.snapshotName", "{name} (snapshot)", "{name}（スナップショット）", ["name": p.name])
+        return await create(name: n, ids: p.ids, folder: p.folder)
+    }
+
+    /// Re-read playlists so smart ones show what their rules match now (after tags / plays / pairs change).
+    public func refreshSmart() async {
+        guard playlists.contains(where: \.isSmart) else { return }
+        await refreshIfChanged()
     }
 
     // MARK: folders

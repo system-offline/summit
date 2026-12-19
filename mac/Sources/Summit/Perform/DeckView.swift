@@ -109,7 +109,10 @@ struct PerformDeckPanel: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(titleText).font(Typo.body(13, .semibold)).foregroundStyle(deck.loaded ? Tokens.hi : Tokens.muted)
                     .lineLimit(1).truncationMode(.tail)
-                Text(subtitleText).font(Typo.body(11.5)).foregroundStyle(Tokens.muted).lineLimit(1).truncationMode(.tail)
+                HStack(spacing: 6) {   // [library] "Pairs with A"
+                    Text(subtitleText).font(Typo.body(11.5)).foregroundStyle(Tokens.muted).lineLimit(1).truncationMode(.tail)
+                    PairDeckBadge(d: d, model: model)
+                }
             }
             .frame(minWidth: level < 3 ? 110 : 60, idealWidth: level < 3 ? 110 : 60, maxWidth: .infinity, alignment: .leading)
             .layoutPriority(1)

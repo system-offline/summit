@@ -173,3 +173,20 @@ fn api_runs_in_background_and_records_the_run() {
     assert_eq!(n, 2);
     assert!(api::call(&db, "export.plan", &json!({"target": {"kind": "rekordbox_xml", "location": "/tmp/x.txt"}})).is_err());
 }
+
+/// [library] A smart playlist exports as a static snapshot of what its rules match at export time (XML and USB).
+#[test]
+fn smart_playlist_exports_as_a_snapshot() {
+    let fx = setup();
+    let rules = serde_json::json!({"v": 1, "root": {"op": "and", "rules": [{"field": "bpm", "min": 121}]}});
+    let smart = fx.core.db.write(|c| library::create_playlist(c, "Fast", "smart", None, Some(&rules))).unwrap();
+    let lib = fx.core.db.read(|c| model::load(c, &model::Selection { playlists: vec![smart], tracks: vec![] })).unwrap();
+    let node = lib.nodes.iter().find(|n| n.id == smart).unwrap();
+    assert_eq!(node.tracks.len(), 2, "BPM 121 and 122 match");
+    let xml = xml::write(&lib);
+    assert!(xml.contains("Name=\"Fast\""), "{xml}");
+    assert_eq!(xml.matches("<TRACK Key=").count(), 2, "{xml}");
+    let r = run(&fx, &[smart], opts()).unwrap();
+    assert_eq!(r.tracks, 2);
+    assert_ok(&r);
+}

@@ -170,6 +170,30 @@ public final class CoreBackend: LocalRoutes, @unchecked Sendable {
             }
             let basis: Any = d.basisKind.map { ["kind": $0, "tracks": indices(d.basisTracks), "plays": d.plays, "days": d.days] as [String: Any] } ?? NSNull()
             return try Self.encode(["far": indices(d.far), "near": indices(d.near), "basis": basis] as [String: Any])
+        // [library] smart playlist rules, "mixes well with" pairs
+        case ("GET", 2, "smart", "fields"):
+            return try ok("app.smart.fields")
+        case ("POST", 2, "smart", "preview"):
+            return try ok("app.smart.preview", b)
+        case ("POST", 2, "smart", "explain"):
+            return try ok("app.smart.explain", b)
+        case ("GET", 1, "pairs", _):
+            return try ok("app.pairs.all")
+        case ("POST", 1, "pairs", _):
+            return try ok("app.pairs.put", b)
+        case ("POST", 2, "pairs", "scan"):
+            return try ok("app.pairs.scan")
+        case ("PUT", 2, "pairs", let id):
+            guard let id = Int(id) else { return nil }
+            var p = b; p["pair"] = id
+            return try ok("app.pairs.update", p)
+        case ("DELETE", 2, "pairs", let id):
+            guard let id = Int(id) else { return nil }
+            return try ok("app.pairs.delete", ["pair": id])
+        case ("POST", 3, "pairs", let id) where s2 == "status":
+            guard let id = Int(id) else { return nil }
+            var p = b; p["pair"] = id
+            return try ok("app.pairs.status", p)
         default:
             return nil
         }
