@@ -573,6 +573,8 @@ final class TextCell: NSTableCellView {
             if lights { a.append(TrackBadges.lightsSuffix()) }   // Lighting: track has a light show
             if let stems { a.append(TrackBadges.stemsSuffix(stems)) }   // Stems: cached / preparing
             if let pair { a.append(TrackBadges.pairSuffix(pair)) }   // [library] pairs
+            let ps = NSMutableParagraphStyle(); ps.lineBreakMode = .byTruncatingTail   // one line, even with marks
+            a.addAttribute(.paragraphStyle, value: ps, range: NSRange(location: 0, length: a.length))
             label.attributedStringValue = a
             wasMarked = true
         } else {

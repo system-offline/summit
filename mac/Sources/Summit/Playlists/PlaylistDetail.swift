@@ -45,7 +45,7 @@ struct PlaylistDetail: View {
             header(tracks)
             if editingSmart {   // [library]
                 Hairline()
-                SmartRuleEditor(m: smart).frame(maxHeight: short ? 220 : 340).fixedSize(horizontal: false, vertical: true)
+                SmartRuleEditor(m: smart, short: short).fixedSize(horizontal: false, vertical: true)
             } else {
                 hints(offMap: offMap, short: short)
             }
@@ -72,7 +72,18 @@ struct PlaylistDetail: View {
             if smart.playlistID != nil && !editingSmart { smart.close() }   // [library]
         }
         .onChange(of: selection) { if editingSmart { smart.explain(selection.count == 1 ? selection.first : nil) } }
-        .task(id: shown.key) { if isSmart { await store.refreshSmart() } }
+        .task(id: shown.key) {
+            guard isSmart else { return }
+            await store.refreshSmart()
+            // Snapshots: SUMMIT_SNAPSHOT_SMART=edit opens the rule editor, =why also selects the first match.
+            if let mode = ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_SMART"], let p = shown.summit {
+                smart.open(p, app: model)
+                if mode == "why" {
+                    try? await Task.sleep(for: .milliseconds(400))
+                    if let first = smart.preview?.ids.dropFirst(2).first { selection = [first] }
+                }
+            }
+        }
         .onExitCommand { selection = [] }
     }
 

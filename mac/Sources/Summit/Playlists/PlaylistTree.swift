@@ -60,19 +60,18 @@ struct PlaylistTree: View {
 
     var header: some View {
         HStack(spacing: Tokens.s2) {
-            Text(L("playlists")).labelStyle(10.5, color: Tokens.muted, tracking: 1.8)
-            Spacer()
+            Text(L("playlists")).labelStyle(10.5, color: Tokens.muted, tracking: 1.8).lineLimit(1).fixedSize()
+            Spacer(minLength: 0)
             IconButton("plus", size: 13, help: PLS.newPlaylistTip) { Task { await PlaylistActions.newPlaylist(model) } }
-            Button { Task { await PlaylistActions.newSmart(model) } } label: {   // [library]
-                Label(SmartS.smartButton, systemImage: "line.3.horizontal.decrease.circle")
+            IconButton("line.3.horizontal.decrease.circle", size: 13, help: SmartS.smartTip) {   // [library] new smart playlist
+                Task { await PlaylistActions.newSmart(model) }
             }
-            .buttonStyle(FlatButtonStyle(.ghost, compact: true))
-            .tip(SmartS.smartTip)
             .uiAnchor("pl.newSmart")
             Button { Task { await PlaylistActions.newFolder(model) } } label: {
                 Label(PLS.folderButton, systemImage: "folder.badge.plus")
             }
             .buttonStyle(FlatButtonStyle(.ghost, compact: true))
+            .fixedSize()   // [library] never truncate next to the smart-playlist icon
             .tip(PLS.newFolderTip)
         }
         .padding(.horizontal, Tokens.s3).frame(height: 40)

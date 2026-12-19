@@ -118,6 +118,7 @@ final class SmartEditorModel {
     static var pickKeys: String { L("sm.pickKeys", en: "Pick keys", ja: "キーを選ぶ") }
     static var pickTypes: String { L("sm.pickTypes", en: "Pick types", ja: "形式を選ぶ") }
     static func count(_ n: Int, _ ms: Double) -> String { L("sm.count", en: "{n} tracks match · {ms} ms", ja: "{n} 曲が一致 · {ms} ms", ["n": n.formatted(), "ms": String(format: "%.1f", ms)]) }
+    static var help: String { L("sm.help", en: "All of = every line must fit (AND). Any of = at least one (OR). NOT turns a line around. Add a Group to put an OR inside an AND. Tags include the tags under them (House finds Deep House).", ja: "「すべて満たす」= 全行に当てはまる（AND）。「いずれかを満たす」= どれか 1 行（OR）。「以外」で行を反転。AND の中に OR を入れるにはグループを追加。タグは下位のタグも含みます（House で Deep House も）。") }
     static var whyHint: String { L("sm.whyHint", en: "Select a track below to see which lines it meets (✓ / ✗).", ja: "下の曲を選ぶと、どの行に当てはまるか（✓ / ✗）が見えます。") }
     static var keysHint: String { L("sm.keysHint", en: "⌘↩ saves · Esc closes · Tab moves between fields", ja: "⌘↩ で保存 · Esc で閉じる · Tab で項目を移動") }
     static var emptyTitle: String { L("sm.emptyTitle", en: "Nothing matches", ja: "一致する曲がありません") }
@@ -127,6 +128,8 @@ final class SmartEditorModel {
 
 struct SmartRuleEditor: View {
     @Bindable var m: SmartEditorModel
+    /// Short windows: fewer lines show before the list scrolls (the track table keeps its room).
+    var short = false
     @Environment(AppModel.self) private var app
     @Environment(LibraryStore.self) private var library
 
@@ -144,12 +147,18 @@ struct SmartRuleEditor: View {
                 }
             }
             .padding(.bottom, Tokens.s2)
+            HelpHint(SmartS.help).padding(.bottom, Tokens.s2)
             if let e = m.error { Text(e).font(Typo.small).foregroundStyle(Tokens.danger) }
             let lines = m.draft.lines()
-            ForEach(Array(lines.enumerated()), id: \.element.node.id) { i, l in
-                SmartLine(m: m, path: l.path, depth: l.depth, node: l.node, hit: m.hits.flatMap { $0.indices.contains(i) ? $0[i] : nil })
-                Hairline(color: Tokens.lineSoft)
+            ScrollView(.vertical) {
+                VStack(spacing: 0) {
+                    ForEach(Array(lines.enumerated()), id: \.element.node.id) { i, l in
+                        SmartLine(m: m, path: l.path, depth: l.depth, node: l.node, hit: m.hits.flatMap { $0.indices.contains(i) ? $0[i] : nil })
+                        Hairline(color: Tokens.lineSoft)
+                    }
+                }
             }
+            .frame(height: min(CGFloat(lines.count) * 31, short ? 124 : 250))
             HStack(spacing: Tokens.s2) {
                 Text(m.explainTrack == nil ? SmartS.whyHint : SmartS.keysHint).font(Typo.body(10.5)).foregroundStyle(Tokens.faint).lineLimit(1)
                 Spacer()
@@ -203,9 +212,15 @@ struct SmartLine: View {
     }
 
     var notToggle: some View {
-        Button(SmartS.notToggle) { m.edit(path) { $0.not.toggle() } }
-            .buttonStyle(FlatButtonStyle(.ghost, active: node.not, compact: true))
-            .tip(SmartS.notTip)
+        Button { m.edit(path) { $0.not.toggle() } } label: {
+            Text(SmartS.notToggle).font(Typo.label(10, node.not ? .bold : .medium)).tracking(1)
+                .foregroundStyle(node.not ? Tokens.danger : Tokens.faint.opacity(0.7))
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .overlay(RoundedRectangle(cornerRadius: Tokens.radius).strokeBorder(node.not ? Tokens.danger.opacity(0.6) : .clear, lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .tip(SmartS.notTip)
     }
 
     @ViewBuilder var groupControls: some View {
