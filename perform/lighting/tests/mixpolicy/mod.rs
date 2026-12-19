@@ -12,13 +12,19 @@ pub struct Brain {
     pub brain: MixBrain,
     /// Pin the lead (the Hold button).
     pub hold: Option<usize>,
+    /// Track content from the frame's analysis bands instead of the section kind (the app has
+    /// the section kind today; bands are what a show could carry).
+    pub bands: bool,
     /// The last decision and facts (for charts).
     pub last: Option<(mix::MixOut, [DeckFacts; mix::DECKS])>,
 }
 
 impl Brain {
     pub fn new() -> Brain {
-        Brain { brain: MixBrain::new(), hold: None, last: None }
+        Brain { brain: MixBrain::new(), hold: None, bands: false, last: None }
+    }
+    pub fn with_bands() -> Brain {
+        Brain { bands: true, ..Brain::new() }
     }
 }
 
@@ -78,7 +84,9 @@ impl MixPolicy for Brain {
             let active = d.loaded && (d.playing || !any_playing);
             facts[i] = DeckFacts::of(&inp, mix::xf_gain(fr.crossfader, inp.mix.xf_side, i), active, d.beat);
             facts[i].has_show = d.has_show;
-            if d.has_show {
+            if self.bands {
+                facts[i].content = d.bands.map(|b| b as f32);
+            } else if d.has_show {
                 facts[i].content = mix::section_content(Some(kind(d.section)));
             }
             facts[i].energy = d.energy as f32;

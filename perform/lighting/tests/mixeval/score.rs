@@ -14,6 +14,7 @@
 //! | `flicker`       | count          | 2      | a weight swings ≥ 0.25 down-up or up-down within 4 beats while no deck's presence moves |
 //! | `layer_ignored` | beats          | 0.25   | a layer deck clearly in the room with no weight and no accent         |
 
+#[allow(unused_imports)]
 use super::scene::*;
 use super::truth::*;
 use super::*;
