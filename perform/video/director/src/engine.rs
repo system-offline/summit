@@ -456,14 +456,14 @@ pub fn image_size(c: &Camera) -> f64 {
     c.focal_mm / v::len(v::sub(c.look_at, c.pos)).max(0.1)
 }
 
-/// A cut must change the frame: the image size by 1.3×, or the view direction by 11°. With every
+/// A cut must change the frame: the image size by 1.3×, or the view direction by 10°. With every
 /// camera in front of the rig the old 30° rule cannot hold; what matters is that two frames that
 /// are nearly the same never meet at a cut (that reads as a jump).
 pub fn cut_reads(a: &Camera, b: &Camera) -> bool {
     let (da, db) = (v::norm(v::sub(a.look_at, a.pos)), v::norm(v::sub(b.look_at, b.pos)));
     let angle = v::dot(da, db).clamp(-1.0, 1.0).acos().to_degrees();
     let ratio = image_size(a) / image_size(b);
-    angle >= 11.0 || ratio >= 1.3 || ratio <= 1.0 / 1.3
+    angle >= 10.0 || ratio >= 1.3 || ratio <= 1.0 / 1.3
 }
 
 fn kind_of(shot: &Shot) -> ShotKind {

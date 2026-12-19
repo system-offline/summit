@@ -62,7 +62,7 @@ and built from the stage geometry, so a wider or narrower rig is framed the same
 | `push_in` | 24 → 30 mm | 1.5 m, 8.6 → 5.4 m back | Dolly and zoom together down the centre line, already moving on its first frame and a little faster on its last | **The bars before every drop** |
 | `low_wide` | 20 mm | 0.45 m, 6.9 m back | Back out and down: the whole rig from near the floor, looking up 15°. Locked off for the first half, then a slow drift in | **Every drop** |
 | `floor_wide` | 18 mm | 0.22 m, 6.1 m back | The same, lower and wider: the lowest, widest frame of the film | **The biggest drop of the track** |
-| `truck` | 24 mm | 1.3 m, 8.2 m back | A lateral truck across the front at constant speed, ±2 to 2.4 m; the view follows a third of the way, so the rig slides through the frame and the two rows shear | Drops, choruses, verses: the loud parts |
+| `truck` | 24 mm | 1.3 m, 8.2 m back | A lateral truck across the front at constant speed, ±2 to 2.4 m; the view follows half of the way, so the rig slides through the frame and the two rows shear | Drops, choruses, verses: the loud parts |
 | `pull_back` | 30 → 24 mm | 1.4 m, 5.2 → 9 m back | Slowly back from the middle of the rig to the wide | **Breakdowns; the last shot of every film** |
 | `crane_down` | 24 mm | 2.9 → 0.7 m, 8.4 m back | Down the centre line to under the beams | Intros, breaks, the start of a build |
 | `crane_up` | 24 mm | 0.6 → 2.9 m, 8 m back | Up the centre line until the floor (and the light on it) opens out | Drops, choruses, outros |
@@ -139,7 +139,7 @@ per-shot constant; quiet parts dissolve, and the renderer blends the look across
 - **Never point the camera at nothing.** A candidate is rejected if, while lights are on, some of them are in frame in
   fewer than 60 % of the sampled moments (a centre shot while only the ends of the rig are lit, say).
 - **Every cut changes the frame.** With every camera in front of the rig the 30° rule of revision 2 cannot hold. What
-  replaces it: across a cut the image size changes by 1.3×, or the view direction by 11° (a low frame looking up
+  replaces it: across a cut the image size changes by 1.3×, or the view direction by 10° (a low frame looking up
   against an eye-level one). Two wides that differ only by a sideways shift never meet at a cut: seen in a rendered
   film, a truck's last frame against the push-in's first read as a jump. The same shot never follows itself. The shot
   before a push-in is also checked against the push's first frame. Where the music makes the cut a dissolve, two like

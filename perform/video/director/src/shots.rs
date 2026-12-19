@@ -213,12 +213,11 @@ pub fn build(kind: ShotKind, ctx: &ShotCtx) -> Proto {
             proto(RigKind::Dolly, vec![key(st, 0.0, at(0.0, 0.22, d + drift), look(0.0, 2.5), 18.0), key(st, 1.0, at(0.0, 0.26, d), look(0.0, 2.5), 18.0)], Ease::HoldDrift)
         }
         Truck => {
-            // constant speed, cut in and out on the move; the view follows part of the way, so the
-            // rig slides through the frame, its lines stay near level and the two rows shear. Always
-            // far enough off centre at both ends to cut against a centred frame
+            // constant speed, cut in and out on the move; the view follows half of the way, so the
+            // rig slides through the frame, its lines stay near level and the two rows shear
             let d = (2.0 + 0.4 * k1).min(0.45 * ctx.dur);
             let z = fit(24.0) + 0.6;
-            proto(RigKind::Dolly, vec![key(st, 0.0, at(-s * d, 1.3, z), look(-s * d * 0.35, 1.9), 24.0), key(st, 1.0, at(s * d, 1.3, z), look(s * d * 0.35, 1.9), 24.0)], Ease::Linear)
+            proto(RigKind::Dolly, vec![key(st, 0.0, at(-s * d, 1.3, z), look(-s * d * 0.5, 1.9), 24.0), key(st, 1.0, at(s * d, 1.3, z), look(s * d * 0.5, 1.9), 24.0)], Ease::Linear)
         }
         PullBack => {
             let travel = slow(3.8);
