@@ -79,7 +79,12 @@ impl Jobs {
                         show.meta.notes.push(rep.summary());
                     }
                     show.meta.created = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-                    crate::edit::save_generated(&show)
+                    // [energy] the Low variant: same analysis, same parameters, the Low profile; kept
+                    // beside the show (`shows-low/`), stamped with this show's fingerprint
+                    let mut low = crate::energy::store::generate_low(&a, &style);
+                    let saved = crate::edit::save_generated(&show)?;
+                    let _ = crate::energy::store::save_low(&show, &mut low);
+                    Ok(saved)
                 });
                 match r {
                     Ok(g) => set(&|s: &mut JobState| {

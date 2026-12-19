@@ -420,3 +420,72 @@ pub fn column_mean(fx: &super::PixelFx, frame: &Frame, x: f32, j: usize, n: usiz
     }
     e
 }
+
+// ---- [energy] the Low variant of a deck's show, blended into the deck's looks and cells (`energy/live.rs`)
+
+/// [energy] Scratch the energy layer keeps per deck for [`RenderPx::energy_blend`].
+#[derive(Default)]
+pub struct EnergyPx {
+    cells: Vec<Look>,
+    cache: (usize, bool),
+}
+
+fn energy_lerp(a: Look, b: Look, m: f32) -> Look {
+    let (ka, kb) = (a.intensity * (1.0 - m), b.intensity * m);
+    let k = ka + kb;
+    if k <= 1e-6 {
+        return Look { color: if m < 0.5 { a.color } else { b.color }, intensity: 0.0 };
+    }
+    let mut color = [0.0f32; 6];
+    for c in 0..6 {
+        color[c] = (a.color[c] * ka + b.color[c] * kb) / k;
+    }
+    Look { color, intensity: k }
+}
+
+impl RenderPx {
+    /// [energy] Deck `i` was just evaluated from its (High) show into `looks` and its cells. Evaluate
+    /// `low` at the same time and blend: `mix` 0 = the High as it is … 1 = the Low alone.
+    #[allow(clippy::too_many_arguments)]
+    pub fn energy_blend(&mut self, i: usize, low: &PreparedShow, t_ms: f64, beat: f64, mask: crate::blocks::LayerMask, looks: &mut [Look], low_looks: &mut [Look], mix: f32, sp: &mut EnergyPx) {
+        let hi_px = self.deck_px[i];
+        if hi_px {
+            sp.cells.clear();
+            sp.cells.extend_from_slice(&self.deck_cells[i]);
+        }
+        low.eval_masked(t_ms, beat, low_looks, mask);
+        std::mem::swap(&mut self.cache[i], &mut sp.cache);
+        self.eval_deck(i, low, t_ms, beat, low_looks);
+        std::mem::swap(&mut self.cache[i], &mut sp.cache);
+        let lo_px = self.deck_px[i];
+        if hi_px || lo_px {
+            for (fi, fc) in self.map.fx.iter().enumerate() {
+                if fc.cells <= 1 || fi >= looks.len() {
+                    continue;
+                }
+                for ci in fc.cell0 as usize..fc.cell0 as usize + fc.cells as usize {
+                    let h = if hi_px { sp.cells[ci] } else { looks[fi] };
+                    let l = if lo_px { self.deck_cells[i][ci] } else { low_looks[fi] };
+                    self.deck_cells[i][ci] = energy_lerp(h, l, mix);
+                }
+            }
+            self.deck_px[i] = true;
+        }
+        let n = looks.len().min(low_looks.len());
+        for f in 0..n {
+            looks[f] = energy_lerp(looks[f], low_looks[f], mix);
+        }
+    }
+
+    /// [energy] Scale deck `i`'s looks and cells (the moment before a deck's Low is ready).
+    pub fn energy_scale(&mut self, i: usize, looks: &mut [Look], k: f32) {
+        for l in looks.iter_mut() {
+            l.intensity *= k;
+        }
+        if self.deck_px[i] {
+            for c in self.deck_cells[i].iter_mut() {
+                c.intensity *= k;
+            }
+        }
+    }
+}

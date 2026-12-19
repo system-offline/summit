@@ -305,7 +305,9 @@ int32_t pe_light_job_cancel(const PEEngine *h, uint64_t job);
 int32_t pe_light_set_output(const PEEngine *h, int32_t kind, const char *target, int32_t universe);
 char *pe_light_serial_ports_json(void);
 /* {"type":"blackout","on":bool} | {"type":"master","value":0..1} | {"type":"follow_master","on":bool}
- * | {"type":"autoloop","name":"dynamic"|"upbeat"|"smooth"|"random"|null} (also accepted while off). */
+ * | {"type":"autoloop","name":"dynamic"|"upbeat"|"smooth"|"random"|null} (also accepted while off)
+ * | [energy] {"type":"energy","level":"high"|"low"}: the global energy level; every deck crossfades to that
+ *   variant of its show over two beats (perform/LIGHTING_ENERGY.md; pe_light_call energy.status|low|measure). */
 int32_t pe_light_command(const PEEngine *h, const char *json);
 
 /* State. pe_light_frame / pe_light_fixtures are per-display-frame (struct copies, no allocation). */
