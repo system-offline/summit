@@ -117,6 +117,9 @@ struct CoreSection: View {
                 ["d": t.done.formatted(), "a": t.all.formatted()])
         if t.failed > 0 { s += " · \(t.failed) failed" }
         if !core.analysisRunning && t.done < t.all { s += " · " + L("core.paused", en: "paused", ja: "一時停止中") }
+        else if core.status?.analysis.paused == true, t.done < t.all {   // [crashproof]
+            s += " · " + L("core.heldPlaying", en: "held while a deck plays (resumes 20 s after the music stops)", ja: "デッキ再生中は保留（停止の 20 秒後に再開）")
+        }
         s += ". " + L("core.anKeep", en: "rekordbox's BPM ({b}) and key ({k}) stay in use; Summit's own results are kept next to them ({ab} BPM, {ak} keys so far) for when you switch a track over.",
                       ja: "rekordbox の BPM ({b}) とキー ({k}) をそのまま使います。Summit の解析結果はその横に保存されます (BPM {ab}・キー {ak})。",
                       ["b": n(bpm["imported_rekordbox"]), "k": n(key["imported"]), "ab": n(bpm["analysis_stored"]), "ak": n(key["analysis_stored"])])

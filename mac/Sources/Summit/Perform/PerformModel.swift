@@ -132,7 +132,7 @@ final class PerformModel {
     // [decks] The engine has 4 decks; the screen shows 2 or 4 (`deckCount`). Arrays are always 4 long.
     static let maxDecks = 4
     /// [crashproof] A deck index every per-deck array can take (UI, controller maps, engine events, undo).
-    nonisolated static func isDeck(_ d: Int) -> Bool { (0..<maxDecks).contains(d) }
+    static func isDeck(_ d: Int) -> Bool { (0..<maxDecks).contains(d) }
     /// [crashproof] A hot-cue pad index (8 pads).
     nonisolated static func isPad(_ i: Int) -> Bool { (0..<8).contains(i) }
     private(set) var decks = Array(repeating: PerformDeckUI(), count: PerformModel.maxDecks)
@@ -457,6 +457,7 @@ final class PerformModel {
             waveGen[d] = new.loadGen
         }
         if new.playing && !old.playing { player?.pause() }
+        if new.playing != old.playing { PerformBackgroundHold.shared.playbackChanged(anyPlaying: decks.contains { $0.playing }) }   // [crashproof] no analysis mid-mix
         if new.status == .empty && old.status != .empty && loadingIDs[d] == nil {
             // Ejected (UI or controller): forget the track so no stale cue saves.
             trackIDs[d] = nil

@@ -64,6 +64,7 @@ final class SessionGuard {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { SessionGuard.shared.cleanExit() }
         }
+        PerformBackgroundHold.shared.installQuitGuard()   // [crashproof] after cleanExit: quit can't crash in ONNX teardown
         if let d = try? Data(contentsOf: Self.file), let s = try? JSONDecoder().decode(Session.self, from: d), s.running,
            Date().timeIntervalSince1970 - s.savedAt < 6 * 3600 {
             pending = s

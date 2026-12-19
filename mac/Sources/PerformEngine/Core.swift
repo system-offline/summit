@@ -240,6 +240,9 @@ public struct CoreAnalysisStatus: Codable, Sendable {
     /// kind → status → count
     public var counts: [String: [String: Int]]
     public var current: [String]
+    /// [crashproof] Held while a deck plays (`analysis.pause`); older cores leave it out.
+    public var paused: Bool?
+    public var pausedReason: String?
 }
 
 public struct CoreCounts: Codable, Sendable {

@@ -80,3 +80,24 @@ import Testing
         #expect([1, 2, 3][ifIn: 2] == 3)
     }
 }
+
+/// [crashproof] Background analysis is held from the first deck playing until a while after the last one stops.
+@MainActor
+@Suite struct BackgroundHoldTests {
+    @Test func holdsWhilePlayingAndResumesAfterQuiet() async throws {
+        let h = PerformBackgroundHold.shared
+        var sent: [Bool] = []
+        h.onSend = { sent.append($0) }
+        h.resumeAfter = 0.2
+        defer { h.onSend = nil; h.resumeAfter = 20 }
+        h.playbackChanged(anyPlaying: true)
+        #expect(sent == [true] && h.held)
+        h.playbackChanged(anyPlaying: true)   // a second deck starts: no repeat
+        h.playbackChanged(anyPlaying: false)
+        h.playbackChanged(anyPlaying: true)   // cueing again within the quiet time: stays held, no thrash
+        #expect(sent == [true])
+        h.playbackChanged(anyPlaying: false)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(sent == [true, false] && !h.held)
+    }
+}
