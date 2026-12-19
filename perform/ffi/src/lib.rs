@@ -59,6 +59,8 @@ pub mod lighting_pixels; // [pixels] pixel bars: pixel.* calls, pe_light_cells, 
 #[cfg(feature = "lighting")]
 pub mod lighting_blocks; // [blocks] building blocks 11–20: blocks.catalog, accretion.*
 #[cfg(feature = "lighting")]
+pub mod lighting_dropsync; // [dropsync] show ↔ audio link: dropsync.* calls, pe_light_follow_grid
+#[cfg(feature = "lighting")]
 pub mod lighting_video; // [video] offline show sampler for the show-video renderer (pe_light_sample_show)
 // Controllers agent: pe_controller_call (controller maps, MIDI learn, rekordbox import, Pro DJ Link).
 pub mod controllers;
