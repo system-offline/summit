@@ -2,6 +2,13 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 14 · 2026-12-18 · 52c4549
+- **Mixes well with:** mark that A blends into B, with a note and exit/entry cues, from the track menu, by ⌥-dragging one track onto another, or with the **Pair** button while two decks play.
+- **Pairs where you need them:** the deck header says "Pairs with A", the Perform browser has a **Pairs** filter, and paired tracks carry a link mark.
+- **Suggestions from your recorded sets:** transitions you actually played show up for you to Confirm or Dismiss; nothing is added on its own.
+- **Smart playlists:** nested AND / OR / NOT rules over tags, BPM, key, year, date added, play count, played tonight, liked, stems, light show, pairs, file type and lossless, readable as a sentence.
+- **Live rule editor:** the match count updates as you type, select a track to see ✓/✗ on each rule, and Convert to Playlist makes a static copy; exports to rekordbox XML and USB are snapshots.
+
 ## Release 13 · 2026-12-18 · 09a9936
 - **What's New window:** Help › What's New in Summit… lists every release, newest first, with a filter; the release you're running is marked.
 - **Update notice:** the first launch after an update shows "Updated to Release N · See what's new", once per release.
