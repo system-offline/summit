@@ -311,6 +311,23 @@ final class LightModel {
                                            toasts: app.toasts, undo: app.undoManager)
                 PerformModel.shared.load(id, deck: 0)
             }
+            else if part.hasPrefix("mix:") {
+                // [mixlight] snapshot QA: "mix:<idA>+<idB>+<idC>": A leads, B blending in without lows, C a looped
+                // layer (decks parked: the lights render paused decks at their playheads when nothing plays)
+                let ids = part.dropFirst(4).split(separator: "+").map(String.init)
+                let p = PerformModel.shared
+                p.attach(api: app.api, library: app.library, playlists: app.playlists, player: app.player, toasts: app.toasts, undo: app.undoManager)
+                if ids.count > 2 { p.deckCount = 4 }
+                for (d, id) in ids.prefix(Lighting.decks).enumerated() { p.load(id, deck: d, announce: false) }
+                Task { @MainActor in
+                    for _ in 0..<150 where !(0..<min(ids.count, Lighting.decks)).allSatisfy({ p.decks[$0].loaded }) { try? await Task.sleep(for: .milliseconds(100)) }
+                    try? await Task.sleep(for: .milliseconds(300))
+                    p.send(.seek(deck: 0, seconds: 95))
+                    if ids.count > 1 { p.send(.seek(deck: 1, seconds: 40)); p.setEQ(1, .low, 0); p.setVolume(1, 0.9) }
+                    if ids.count > 2 { p.send(.seek(deck: 2, seconds: 60)); p.setVolume(2, 0.8); LightModel.shared.setRole(2, .layer) }
+                    if ids.count > 3 { p.setVolume(3, 0) }
+                }
+            }
             else if part.hasPrefix("seek:"), let t = Double(part.dropFirst(5)) {
                 // after the load: park deck A at t (lighting renders the paused deck's position)
                 Task { @MainActor in

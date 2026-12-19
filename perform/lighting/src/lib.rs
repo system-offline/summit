@@ -60,7 +60,7 @@ pub mod buildsync; // [buildfix] section starts on the beat the level steps: bui
 pub mod dropsync; // [dropsync] show ↔ audio link: drop anchors, grid provenance, playback warp, sync check
 pub mod strip; // Lighting UI agent: rendered timeline strips (what the lanes draw)
 
-pub mod mix; // [mixlight] lights follow the mix: roles, bass-swap handover, blend, layers (LIGHTING_MIX.md)
+pub mod mix; // [mixlight] lights follow the mix: roles, bass-swap handover, blend, layers (LIGHTING.md › Mix)
 pub use mix::{FollowMode, Role, RoleChoice};
 pub use render::{DeckInput, DeckLight, DeckMix, MixInput, Renderer, Settings, XfSide, DECKS};
 pub use system::{DeckSource, LightingSystem, Status};

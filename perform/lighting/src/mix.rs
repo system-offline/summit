@@ -1,6 +1,6 @@
 //! [mixlight] Lights that follow the mix by themselves, on up to four decks, from what the mixer
 //! knows (faders, EQ, filter, stems, loops, crossfader where it really removes a deck). No
-//! crossfader babysitting, no hardware requirements: Summit is the mixer. See LIGHTING_MIX.md.
+//! crossfader babysitting, no hardware requirements: Summit is the mixer. See LIGHTING.md › Mix.
 //!
 //! Every frame [`MixBrain::step`] decides, purely from the per-deck [`DeckFacts`]:
 //! - **roles**: the *lead* (drives the look: colours, sections, builds, drops, movement), the
@@ -240,6 +240,10 @@ const DWELL_S: f64 = 2.0;
 /// A silent lead hands over after this many beats (fader chops don't flip the look; a cut
 /// still lands within the beat), or this long when no grid is known.
 const SILENT_BEATS: f64 = 0.7;
+/// …a little longer when what would take over has no low end of its own (a track riding
+/// underneath without its bass while the lead's fader is chopped).
+const SILENT_BEATS_THIN: f64 = 0.92;
+const THIN_LOW: f32 = 0.25;
 const SILENT_S: f64 = 0.35;
 /// A handover waits for the challenger's next beat, at most this long; one that becomes due
 /// within this much of a beat after it goes at once (a swap on the one).
@@ -252,6 +256,10 @@ pub const SHARE_TOP: f32 = 1.0;
 const SHARE_MORE: f32 = 0.3;
 /// Share slew, per second.
 const SHARE_RATE: f32 = 1.5;
+/// On its fixtures the second primary's colour takes over once its show is lit this bright there
+/// (below, it fades towards the lead's colour: a dim tail does not repaint a bright fixture).
+const LIT_FULL: f32 = 0.15;
+const LIT: f32 = 1.0;
 /// Peak level of a layer's pulses.
 pub const LAYER_GAIN: f32 = 0.5;
 
@@ -415,7 +423,8 @@ impl MixBrain {
                 let db = heir.map(|c| f[c].beat - self.last_beat[c]).filter(|d| d.is_finite() && *d > 0.0 && *d < 0.5);
                 self.silent_beats += db.unwrap_or(dt * SILENT_BEATS / SILENT_S);
             }
-            let gone = self.silent_beats >= SILENT_BEATS;
+            let thin = heir.map(|c| f[c].band[0] * f[c].content[0] < THIN_LOW).unwrap_or(false);
+            let gone = self.silent_beats >= if thin { SILENT_BEATS_THIN } else { SILENT_BEATS };
             if !lead_aud {
                 self.pending = -1;
                 // nothing was leading (start of the set): at once. A lead that fell silent: after a
@@ -626,21 +635,22 @@ impl Blend {
             o = look(self.lead as usize);
             o.intensity *= self.w[self.lead as usize];
         }
-        // the second primary, on its fixtures: brightest wins (never darker than the lead alone)
+        // the second primary, on its fixtures: its colours wherever its show is lit, at the
+        // brighter of the two levels (never darker than the lead alone; the lead shows through
+        // where the second is dark)
         if own > 0.0 && self.second >= 0 && self.w[self.second as usize] > 0.0 {
             let s = look(self.second as usize);
             let si = s.intensity * self.w[self.second as usize];
-            if si > o.intensity {
+            if si > 0.0 {
                 let k = own.min(1.0);
-                // colour follows the light: crossfade by how much brighter light there is
                 let a = o.intensity * (1.0 - k);
-                let b = si * k;
-                if a + b > 0.0 {
-                    for c in 0..6 {
-                        o.color[c] = (o.color[c] * a + s.color[c] * b) / (a + b);
-                    }
+                let b = si.max(o.intensity * LIT.min(si / LIT_FULL)) * k;
+                for c in 0..6 {
+                    o.color[c] = (o.color[c] * a + s.color[c] * b) / (a + b);
                 }
-                o.intensity += (si - o.intensity) * k;
+                if si > o.intensity {
+                    o.intensity += (si - o.intensity) * k;
+                }
             }
         }
         // layers: their light on top, in the lead's colours
