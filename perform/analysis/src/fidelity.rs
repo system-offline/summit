@@ -59,7 +59,7 @@ pub struct SourceFidelity {
     pub cutoff_hz: Option<f64>,
     /// The cliff's depth, dB.
     pub cutoff_drop_db: Option<f64>,
-    /// Highest frequency whose level is ≥ 10 dB above the spectrum's top-band floor, Hz.
+    /// Highest frequency within 70 dB of the spectrum's loudest band, Hz.
     pub bandwidth_hz: f64,
     /// Windows the spectrum was averaged over (quiet ones are skipped).
     pub windows: u32,
@@ -246,20 +246,11 @@ pub fn find_cutoff(spec_db: &[f64], sample_rate: u32) -> (Option<f64>, Option<f6
         let p = pw[ia..=iz].iter().sum::<f64>() / (iz - ia + 1) as f64;
         Some(10.0 * p.max(1e-30).log10())
     };
-    // floor: the quietest 1 kHz band in the top half
     let nyq = (top as f64) * hz;
-    let mut floor = f64::INFINITY;
-    let mut f = nyq / 2.0;
-    while f + 1000.0 <= nyq {
-        if let Some(b) = band(f, f + 1000.0) {
-            floor = floor.min(b);
-        }
-        f += 250.0;
-    }
-    if !floor.is_finite() {
-        floor = sm[top];
-    }
-    let bandwidth = (0..=top).rev().find(|&i| sm[i] >= floor + 10.0).map(|i| i as f64 * hz).unwrap_or(0.0);
+    // bandwidth: the highest frequency within 70 dB of the spectrum's loudest band (a lossy encode's
+    // stop band sits 80–120 dB down; music's natural top end stays well inside 70 dB)
+    let loudest = sm[..=top].iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let bandwidth = (0..=top).rev().find(|&i| sm[i] >= loudest - 70.0).map(|i| i as f64 * hz).unwrap_or(0.0);
     // cliff scan, high to low: the highest frequency where the level falls by ≥ CLIFF_DB and stays down
     let w = CLIFF_WINDOW_HZ;
     let guard = 150.0;
@@ -522,11 +513,19 @@ mod tests {
             let got = cutoff_of(&x, sr).unwrap_or_else(|| panic!("{sr} {cut}: no cutoff"));
             assert!((got - cut).abs() < 120.0, "{sr} Hz, cut {cut}: measured {got:.0}");
         }
-        // full band (to Nyquist): no cutoff reported
+        // full band (to Nyquist): no cutoff reported, bandwidth to the top
         for sr in [44_100, 48_000] {
             let x = band_noise(sr, 12.0, 1e9, 9);
             assert_eq!(cutoff_of(&x, sr), None, "{sr}: full band");
+            let (spec, _) = average_spectrum(&x, 2, MAX_WINDOWS);
+            let bw = find_cutoff(&spec, sr).2;
+            assert!(bw > 0.97 * sr as f64 / 2.0, "{sr}: bandwidth {bw}");
         }
+        // 16 kHz cut: the bandwidth ends there too
+        let x = band_noise(44_100, 12.0, 16_000.0, 7);
+        let (spec, _) = average_spectrum(&x, 2, MAX_WINDOWS);
+        let bw = find_cutoff(&spec, 44_100).2;
+        assert!((bw - 16_000.0).abs() < 200.0, "bandwidth {bw}");
         // 20.5 kHz (LAME 320's low-pass) at 44.1: measured, ≥ 20 kHz
         let x = band_noise(44_100, 12.0, 20_500.0, 3);
         let got = cutoff_of(&x, 44_100);
