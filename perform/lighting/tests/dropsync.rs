@@ -260,9 +260,13 @@ fn sync_check_reports_the_four_beat_offset() {
     s.sections[1].start = 96.0;
     s.sections[4].end = 512.0;
     s.sections[5].start = 512.0;
+    // [buildfix] a show from before the settle pass says so once nothing else is off …
+    assert_eq!(dropsync::check(&s, &fixed).status, "old");
+    // … and a show generated now (it records the pass) is in sync
+    s.sync = Some(dropsync::ShowSync { settle_version: perform_lighting::buildsync::SETTLE_VERSION, ..Default::default() });
     assert_eq!(dropsync::check(&s, &fixed).status, "ok");
     // … and, anchored on the cues, stays in sync while the stored analysis still has the late drops
-    s.sync = Some(dropsync::ShowSync { grid: None, analysis_version: 2, anchors: vec![dropsync::AppliedAnchor { ms: 43325.285, from: "cue".into(), moved_beats: -4.0, used: true }] });
+    s.sync = Some(dropsync::ShowSync { grid: None, analysis_version: 2, anchors: vec![dropsync::AppliedAnchor { ms: 43325.285, from: "cue".into(), moved_beats: -4.0, used: true }], settle_version: 1, ..Default::default() }); // [buildfix]
     let rep = dropsync::check(&s, &r);
     assert_eq!(rep.status, "ok", "{rep:?}");
     assert!((rep.drops[0].analysis_off_beats.unwrap() + 4.0).abs() < 0.01, "the why still shows the analysis' disagreement");
@@ -276,11 +280,43 @@ fn hints_sidecar_and_show_record() {
     let text = serde_json::to_string(&h).unwrap();
     assert_eq!(serde_json::from_str::<dropsync::SyncHints>(&text).unwrap(), h);
     let mut s = drop_show();
-    s.sync = Some(dropsync::ShowSync { grid: h.grid.clone(), analysis_version: 3, anchors: vec![] });
+    s.sync = Some(dropsync::ShowSync { grid: h.grid.clone(), analysis_version: 3, anchors: vec![], settle_version: 1, ..Default::default() }); // [buildfix]
     let back = Show::from_json(&s.to_json()).unwrap();
     assert_eq!(back.sync, s.sync);
     // shows saved before this field read as before
     let mut old = drop_show();
     old.sync = None;
     assert!(!old.to_json().contains("\"sync\""));
+}
+
+// [buildfix] A drop the generator settled on the audio is not reported off a stored section start
+// (or an auto cue) that still has the place the audio overruled: Realign must not drag it back.
+#[test]
+fn a_settled_drop_is_not_off_the_stale_analysis() {
+    use perform_lighting::buildsync::{Settled, SETTLE_VERSION};
+    use perform_lighting::show::{Section, SectionKind, Show, ShowMeta, Timebase};
+    // Don't You Want Me (PDM Extended), 121 BPM: the bass is back at 182 940 ms; the stored
+    // (v2) drop section and the auto "Drop 2" cue are at 186 410.6 ms
+    let mut s = Show::new(ShowMeta { track_id: "dywm".into(), bpm: 121.0, beat_offset_ms: 1947.47, beats_per_bar: 4, generator: "summit-autoscript".into(), duration_ms: 468_000.0, ..Default::default() });
+    s.timebase = Timebase::Beats;
+    let sec = |start: f64, end: f64, kind, label: &str| Section { start, end, kind, label: label.into(), energy: 0.9, why: String::new() };
+    s.sections = vec![sec(0.0, 349.0, SectionKind::Verse, "Verse 1"), sec(349.0, 365.0, SectionKind::Build, "Build 1"), sec(365.0, 396.0, SectionKind::Drop, "Drop 1")];
+    let drop_ms = s.to_ms(365.0);
+    assert!((drop_ms - 182_939.0).abs() < 3.0, "{drop_ms}");
+    let r = SyncRef { analysis_drops: vec![186_410.6], cues: vec![CueRef { ms: 186_410.6, name: "Drop 2".into(), slot: Some(6), source: "analyzed".into() }], ..Default::default() };
+    // without the record: 7 beats before the analysis
+    s.sync = Some(dropsync::ShowSync { settle_version: SETTLE_VERSION, ..Default::default() });
+    let rep = dropsync::check(&s, &r);
+    assert_eq!(rep.status, "drop_off");
+    assert!((rep.worst_beats + 7.0).abs() < 0.05, "{}", rep.worst_beats);
+    // with it: in sync
+    s.sync = Some(dropsync::ShowSync { settle_version: SETTLE_VERSION, settled: vec![Settled { ms: drop_ms, from_ms: 186_410.6, moved_beats: -7.0, kind: "drop".into(), before: "build".into() }], ..Default::default() });
+    assert_eq!(dropsync::check(&s, &r).status, "ok");
+    // the user's own cue still counts
+    let user = SyncRef { cues: vec![CueRef { ms: 186_410.6, name: String::new(), slot: Some(3), source: "user".into() }], ..Default::default() };
+    assert_eq!(dropsync::check(&s, &user).status, "cue_off");
+    // a saved show from before the pass: "old", and Realign needs no anchors
+    s.sync = None;
+    let rep = dropsync::check(&s, &SyncRef::default());
+    assert!(rep.old_analysis && rep.status == "old", "{rep:?}");
 }

@@ -51,9 +51,16 @@ struct LightSyncReport: Decodable, Sendable, Equatable {
     var edited: Bool
     var to_analysis: [Anchor]
     var to_cues: [Anchor]
+    // [buildfix] section starts the generator moved onto the beat the level steps at; a show from before that pass
+    struct Settled: Decodable, Sendable, Equatable { var ms: Double; var from_ms: Double; var moved_beats: Double; var kind: String; var before: String }
+    var settled: [Settled]?
+    var old_analysis: Bool?
 
     /// A drop is off its reference (the analysis, or a drop cue).
     var isOff: Bool { status == "drop_off" || status == "cue_off" }
+    /// [buildfix] Made before section starts were settled on the audio: a build may run into the next section.
+    var isOld: Bool { status == "old" }
+    var needsRealign: Bool { isOff || isOld }
     /// The anchors Realign uses: the analysis when the show is off it, else the drop cues.
     var realignAnchors: [Anchor] { status == "drop_off" ? to_analysis : status == "cue_off" ? to_cues : [] }
     /// The drop that is off the most.
@@ -112,7 +119,7 @@ final class LightSyncModel {
     private var core: SummitCore? { LightModel.shared.syncCore }
 
     /// Shows with a drop off the music, worst first.
-    var affected: [LightSyncReport] { reports.values.filter(\.isOff).sorted { abs($0.worst_beats) > abs($1.worst_beats) } }
+    var affected: [LightSyncReport] { reports.values.filter(\.needsRealign).sorted { abs($0.worst_beats) > abs($1.worst_beats) } }   // [buildfix] + old shows
 
     // MARK: checking
 
@@ -190,7 +197,7 @@ final class LightSyncModel {
             case .analysis: r.to_analysis
             case .cues: r.to_cues
             }
-            guard !a.isEmpty else { continue }
+            guard !a.isEmpty || r.isOld else { continue }   // [buildfix] an old show is generated again as it is: the generator settles its section starts
             pending[id] = a
             todo.append(id)
         }
@@ -254,6 +261,7 @@ enum LightSyncWords {
 
     /// "Drop 1 is 4 beats (1.80 s) after hot cue D".
     @MainActor static func headline(_ r: LightSyncReport) -> String {
+        if r.isOld { return L("lsync.old", en: "Build timing not checked against the audio", ja: "ビルドのタイミングが音声と未照合") }   // [buildfix]
         guard r.isOff, let d = r.worstDrop else {
             return L("lsync.ok", en: "Drops on the music", ja: "ドロップは音楽と一致")
         }
@@ -342,22 +350,25 @@ struct LightSyncBadge: View {
             HStack(spacing: 6) {
                 Button { open.toggle() } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: r.isOff ? "exclamationmark.triangle.fill" : r.status == "grid" ? "metronome" : "checkmark")
+                        Image(systemName: r.isOff ? "exclamationmark.triangle.fill" : r.isOld ? "arrow.triangle.2.circlepath" : r.status == "grid" ? "metronome" : "checkmark")
                             .font(.system(size: 9, weight: .semibold))
                         Text(r.status == "grid" ? L("lsync.grid", en: "Grid differs from the show's", ja: "グリッドがショーと異なります") : LightSyncWords.headline(r))
                             .font(Typo.small).lineLimit(1).fixedSize()
                     }
-                    .foregroundStyle(r.isOff ? Tokens.danger : r.status == "grid" ? Tokens.text : Tokens.muted)
+                    .foregroundStyle(r.isOff ? Tokens.danger : r.status == "grid" || r.isOld ? Tokens.text : Tokens.muted)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(L("lsync.badge.h", en: "Sync check: the show's drops against the analysis and your drop cues. Click for details.",
                         ja: "同期チェック：ショーのドロップを解析とドロップのキューに照らします。クリックで詳細。"))
                 .popover(isPresented: $open, arrowEdge: .bottom) { LightSyncWhy(report: r, ref: s.refs[id]) { open = false } }
-                if r.isOff, LightModel.shared.jobs[id] == nil {
+                if r.needsRealign, LightModel.shared.jobs[id] == nil {
                     Button { s.realign([id]) } label: { Text(L("lsync.realign", en: "Realign", ja: "合わせ直す")) }
                         .buttonStyle(FlatButtonStyle(.outline, compact: true)).fixedSize()
-                        .help(r.status == "drop_off"
+                        .help(r.isOld
+                              ? L("lsync.realign.hO", en: "Generate this show again (same variation): every section start is put on the beat the music changes at, so a build ends where the chorus or drop starts. Undo brings this one back.",
+                                  ja: "同じバリエーションのまま作り直します。各セクションの開始を音楽が変わる拍に合わせるので、ビルドはコーラスやドロップの頭で終わります。取り消すと元に戻ります。")
+                              : r.status == "drop_off"
                               ? L("lsync.realign.hA", en: "Generate this show again (same variation) with its drops on the analysis' drops. Undo brings this one back.",
                                   ja: "同じバリエーションのまま、ドロップを解析のドロップに合わせて作り直します。取り消すと元に戻ります。")
                               : L("lsync.realign.hC", en: "Generate this show again (same variation) with its drops on your drop cues. Undo brings this one back.",
@@ -404,6 +415,23 @@ struct LightSyncWhy: View {
                 Text(L("lsync.anchored", en: "Generated with its drops anchored on {w}.", ja: "{w}にドロップを固定して生成しました。",
                        ["w": report.anchors.first(where: \.used)?.from == "analysis" ? L("lsync.theAnalysis", en: "the analysis", ja: "解析") : L("lsync.cues", en: "the drop cues", ja: "ドロップのキュー")]))
                     .font(Typo.small).foregroundStyle(Tokens.muted)
+            }
+            // [buildfix] what the audio moved, and old shows
+            if let st = report.settled, !st.isEmpty {
+                let ex = st.prefix(3).map { "\(LightSyncWords.time($0.ms)) (\($0.moved_beats > 0 ? "+" : "−")\(LightSyncWords.beats($0.moved_beats)))" }.joined(separator: ", ")
+                Text(L("lsync.settled", en: "{n} section starts were moved onto the beat the music changes at: {x}{m}. Builds end there.",
+                       ja: "{n} 個のセクション開始を、音楽が変わる拍へ移動しました：{x}{m}。ビルドはそこで終わります。",
+                       ["n": st.count, "x": ex, "m": st.count > 3 ? "…" : ""]))
+                    .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            if report.old_analysis == true {
+                Text(L("lsync.old.why", en: "This show was made before section starts were checked against the audio: a build's lighting may run into the chorus or drop after it. Realign generates it again with the same variation.",
+                       ja: "このショーは、セクション開始を音声と照合する前に作られました。ビルドの照明が次のコーラスやドロップに食い込むことがあります。「合わせ直す」で同じバリエーションのまま作り直します。"))
+                    .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+                if report.isOld, LightModel.shared.jobs[report.track_id] == nil {
+                    Button { s.realign([report.track_id]); close() } label: { Text(L("lsync.realign", en: "Realign", ja: "合わせ直す")) }
+                        .buttonStyle(FlatButtonStyle(.primary, compact: true)).fixedSize()
+                }
             }
             if LightModel.shared.jobs[report.track_id] == nil, !report.to_analysis.isEmpty || !report.to_cues.isEmpty {
                 Hairline(color: Tokens.lineSoft)
@@ -492,7 +520,9 @@ struct LightSyncBatchBar: View {
             if !off.isEmpty {
                 HStack(spacing: Tokens.s2) {
                     Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10)).foregroundStyle(Tokens.danger)
-                    Text(off.count == 1
+                    Text(off.allSatisfy(\.isOld)   // [buildfix]
+                         ? L("lsync.batchOld", en: "{n} shows: build timing not checked against the audio", ja: "{n} 件のショー：ビルドのタイミングが音声と未照合", ["n": off.count])
+                         : off.count == 1
                          ? L("lsync.batch1", en: "1 show has a drop off the music", ja: "1 件のショーでドロップが音楽とずれています")
                          : L("lsync.batchN", en: "{n} shows have a drop off the music", ja: "{n} 件のショーでドロップが音楽とずれています", ["n": off.count]))
                         .font(Typo.small).foregroundStyle(Tokens.text).lineLimit(2)

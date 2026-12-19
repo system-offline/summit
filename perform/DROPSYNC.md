@@ -178,3 +178,46 @@ list the generator got has Drop 1 and Drop 3 one bar late (the analysis side's f
 - Imported grids all have `first_beat_ms = 0.0`, confidence 0. For 11 of 37 generated shows the show's
   beat 0 is 1–3 beats from that grid's bar line, and for 4 the beats themselves are > ¼ beat apart. If the
   deck is meant to play those grids, the phase is not coming from rekordbox.
+
+## Builds: the build's lighting must end where the next section starts (branch `agent/buildfix`)
+
+### Don't You Want Me (Purple Disco Machine Extended Mix), track 3219 — measured
+
+- Audio (`analysis/examples/build_probe`, RMS per 16th, lows < 150 Hz): the last full kick + bass is at
+  174.510 s; a 4-bar break follows (kick without bass, −15.6 dB lows against −7.3); the full kick + bass
+  is back at **182.940 s** and on every beat after it.
+- Saved show (analysis v2, generated 20:13): "Build 1" 174.509–186.410 s, "Drop 2" from **186.410 s**,
+  Build effect cue 178.476–186.410 s. The build's lighting ran **3.47 s = 7 beats** into the chorus (and
+  again at "Drop 4": 273.683 against 270.212). The stored `segments` and the auto "Drop 2" cue have the
+  same 186.41.
+- Cause: (a) the section start was late. The generator is not at fault: a build's cues end exactly at
+  the next section's start, and are already cut to the build's length (no template padding).
+- Analysis v3 puts that start at 182.444 s: one beat *early*. Every boundary of this track is one beat
+  before the level step (10 of 10): the analysis' bar line is a beat early here (the analysed grid's too:
+  first downbeat 1947.7 ms). The Edit (3220) has no saved show; its analysed grid is also a beat off the
+  bar line the free analysis finds.
+
+### The fix: `perform_lighting::buildsync`
+
+- `settle(analysis, keep_ms)` runs in the generation job after the anchors (`dropsync::before_generate`):
+  for every section start, the per-beat level (`low + loudness`) of the section before and after gives
+  the old and the new level; when they differ by ≥ 0.25 and exactly one beat within 8 beats before / 3
+  after the start is the first of 4 beats on the new level (within 0.15 of it) after 2 on the old one,
+  the start moves to that beat. A pickup or a few lighter kicks before a drop stay under the new level
+  and do not pull it early. No clear step, or two candidates = left alone. A start the user's own cue
+  anchored stays.
+- The show records it: `Show.sync.settled` (`{ms, from_ms, moved_beats, kind, before}`) and
+  `settle_version`.
+- Sync check: a settled start is not reported off a stored section start or an auto cue that still has
+  the old place (the user's own cue still counts), so Realign cannot drag it back; even when anchors do
+  move a start, the settle runs after them. A generated show without `settle_version` reports `old`
+  (when nothing else is off): the badge says "Build timing not checked against the audio" and Realign
+  generates it again (no anchors needed); "Realign shows" includes them.
+- `apply_anchors` also moves a section start that follows a build (not only drops).
+
+### Left for the analysis side
+
+- The bar line of 3219 / 3220 (and the stored section starts and cues, which are a beat early on 3219).
+  The lighting no longer depends on it for section starts; bars inside a section count from its start.
+- Tools: `analysis/examples/build_probe.rs`, `lighting/examples/buildsync_scan.rs` (library scan),
+  `lighting/examples/buildsync_figure.rs` (before / after picture).

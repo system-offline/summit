@@ -105,6 +105,13 @@ pub struct ShowSync {
     pub analysis_version: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub anchors: Vec<AppliedAnchor>,
+    /// [buildfix] Section starts moved onto the beat the level really steps at (`buildsync::settle`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settled: Vec<crate::buildsync::Settled>,
+    /// [buildfix] `buildsync::SETTLE_VERSION` of the settle pass the show went through (0 = none:
+    /// a show from before it, whose builds may run into the next section).
+    #[serde(default)]
+    pub settle_version: u32,
 }
 
 // ------------------------------------------------------------------ sidecar
@@ -161,7 +168,8 @@ pub fn apply_anchors(a: &mut Analysis, anchors: &[DropAnchor]) -> Vec<AppliedAnc
             .iter()
             .enumerate()
             .skip(1)
-            .filter(|(_, s)| s.kind == SectionKind::Drop)
+            // [buildfix] a drop, or whatever a build leads into (a chorus, a groove): its start ends the build
+            .filter(|(si, s)| s.kind == SectionKind::Drop || a.sections[*si - 1].kind == SectionKind::Build)
             .map(|(si, s)| (si, s.start_beat as f64 - k as f64))
             .filter(|(_, d)| d.abs() <= ANCHOR_REACH_BEATS)
             .min_by(|x, y| x.1.abs().total_cmp(&y.1.abs()));
@@ -216,12 +224,31 @@ pub fn apply_anchors(a: &mut Analysis, anchors: &[DropAnchor]) -> Vec<AppliedAnc
     out
 }
 
+/// [buildfix] Index of the beat nearest `t` (seconds).
+pub fn nearest_beat(beats: &[f64], t: f64) -> usize {
+    let n = beats.len();
+    let i = beats.partition_point(|b| *b < t);
+    if i == 0 {
+        0
+    } else if i >= n {
+        n - 1
+    } else if (beats[i] - t).abs() < (t - beats[i - 1]).abs() {
+        i
+    } else {
+        i - 1
+    }
+}
+
 /// The generation job's hook: apply the track's hints to the analysis; returns the record for
 /// `Show.sync` (always: a show without hints still records the analyser version).
 pub fn before_generate(a: &mut Analysis) -> ShowSync {
     let hints = load_hints(&a.track_id).unwrap_or_default();
     let anchors = apply_anchors(a, &hints.drops);
-    ShowSync { grid: hints.grid, analysis_version: a.version, anchors }
+    // [buildfix] then every section start onto the beat the music changes at (a start the user's
+    // own cue set stays where the user put it)
+    let keep: Vec<f64> = anchors.iter().filter(|x| x.used && x.from == "user").map(|x| a.beats[nearest_beat(&a.beats, x.ms / 1000.0)] * 1000.0).collect();
+    let settled = crate::buildsync::settle(a, &keep);
+    ShowSync { grid: hints.grid, analysis_version: a.version, anchors, settled, settle_version: crate::buildsync::SETTLE_VERSION }
 }
 
 // ------------------------------------------------------------------ 3. playback warp
@@ -490,6 +517,12 @@ pub struct SyncReport {
     /// that reference has nothing within reach of a show drop.
     pub to_analysis: Vec<DropAnchor>,
     pub to_cues: Vec<DropAnchor>,
+    /// [buildfix] Section starts the generator moved onto the beat the level steps at.
+    pub settled: Vec<crate::buildsync::Settled>,
+    /// [buildfix] Made before section starts were settled on the audio (an older analysis): its
+    /// builds may run into the next section. Status "old" when nothing else is off; Realign
+    /// generates it again.
+    pub old_analysis: bool,
 }
 
 /// A drop within this many beats of a reference is "the same drop".
@@ -509,8 +542,13 @@ pub fn check(show: &Show, r: &SyncRef) -> SyncReport {
         edited: show.is_user_edited(),
         anchors: show.sync.as_ref().map(|s| s.anchors.clone()).unwrap_or_default(),
         analysis_version: show.sync.as_ref().map(|s| s.analysis_version),
+        settled: show.sync.as_ref().map(|s| s.settled.clone()).unwrap_or_default(),
+        old_analysis: show.meta.generator == "summit-autoscript" && show.timebase == Timebase::Beats && !show.sections.is_empty() && show.sync.as_ref().map_or(true, |s| s.settle_version < crate::buildsync::SETTLE_VERSION),
         ..Default::default()
     };
+    // [buildfix] a start the generator settled on the audio is judged where the analysis had it:
+    // the audio moved it, and a reference that still has the old place must not flag (or undo) that
+    let settled_from = |ms: f64| -> f64 { rep.settled.iter().find(|x| (x.ms - ms).abs() < 2.0).map(|x| x.from_ms - x.ms).unwrap_or(0.0) };
     let mpb = show.ms_per_beat();
     let nearest = |list: &mut dyn Iterator<Item = (usize, f64)>, t: f64| -> Option<(usize, f64)> {
         list.map(|(i, x)| (i, t - x)).filter(|(_, d)| d.abs() <= CHECK_REACH_BEATS * mpb).min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
@@ -518,13 +556,18 @@ pub fn check(show: &Show, r: &SyncRef) -> SyncReport {
     for s in show.sections.iter().filter(|s| s.kind == SectionKind::Drop) {
         let ms = show.to_ms(s.start);
         let mut d = DropCheck { label: s.label.clone(), beat: show.from_ms(ms), ms, ..Default::default() };
+        let adj = settled_from(ms);
         if let Some((i, off)) = nearest(&mut r.analysis_drops.iter().copied().enumerate(), ms) {
+            // [buildfix] within the settle's own reach the audio outranks the stored section start
+            let off = if adj != 0.0 && off.abs() <= (crate::buildsync::SETTLE_BACK_BEATS as f64 + 0.5) * mpb { 0.0 } else { off };
             d.analysis_ms = Some(r.analysis_drops[i]);
             d.analysis_off_ms = Some(off);
             d.analysis_off_beats = Some(off / mpb);
         }
         if let Some((i, off)) = nearest(&mut r.cues.iter().map(|c| c.ms).enumerate(), ms) {
             let c = &r.cues[i];
+            // [buildfix] an auto cue is a hint like the stored section; the user's own cue still counts
+            let off = if adj != 0.0 && c.source != "user" && off.abs() <= (crate::buildsync::SETTLE_BACK_BEATS as f64 + 0.5) * mpb { 0.0 } else { off };
             d.cue_ms = Some(c.ms);
             d.cue_name = Some(c.name.clone());
             d.cue_slot = c.slot;
@@ -568,6 +611,8 @@ pub fn check(show: &Show, r: &SyncRef) -> SyncReport {
         rep.status = "cue_off".into();
         rep.worst_beats = b;
         rep.worst_ms = m;
+    } else if rep.old_analysis {
+        rep.status = "old".into(); // [buildfix]
     } else if grid_off {
         rep.status = "grid".into();
     } else if has_ref || rep.grid.is_some() {
