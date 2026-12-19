@@ -19,6 +19,7 @@ struct SettingsScreen: View {
                     section("database") { CoreSection() }
                     section("sound") { MLSoundSection() }   // Native ML agent
                     section("library") { DevicesSection(m: m) }
+                    section("downloads") { DLSettingsSection() }   // [downloads]
                     section("phone") { PhoneSyncSection() }   // Native services agent
                     section("wifi") { LanPairingSection(m: m) }
                     section("about", last: true) { AboutSection() }
@@ -42,7 +43,7 @@ struct SettingsScreen: View {
     }
 
     func scroll(_ proxy: ScrollViewProxy, _ p: String?) {
-        guard let p, ["look", "database", "sound", "library", "devices", "phone", "wifi", "about"].contains(p) else { return }
+        guard let p, ["look", "database", "sound", "library", "devices", "downloads", "phone", "wifi", "about"].contains(p) else { return }
         DispatchQueue.main.async { withAnimation(Tokens.smooth) { proxy.scrollTo(p, anchor: .top) } }
         // "devices" sits inside the form, which appears once the settings have loaded: scroll again then.
         if p == "devices" { DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { withAnimation(Tokens.smooth) { proxy.scrollTo(p, anchor: .top) } } }

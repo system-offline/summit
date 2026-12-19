@@ -31,7 +31,7 @@ struct Sidebar: View {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 1) {
                     section(L("nav.explore"), [.map, .tagging, .tree])
-                    section(L("nav.library"), [.search, .discover, .library, .playlists, .liked, .perform, .lighting, .controllers])
+                    section(L("nav.library"), [.search, .discover, .library, .playlists, .liked, .downloads, .perform, .lighting, .controllers])
                     if model.syncAvailable { section(L("nav.devices"), [.sync]) }
                 }
                 .padding(.bottom, Tokens.s4)
