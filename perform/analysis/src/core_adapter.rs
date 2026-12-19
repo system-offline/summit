@@ -446,36 +446,10 @@ pub struct StructureAnalyzer {
     pub cues: CueOptions,
 }
 
-/// True when every beat of `grid` is on one constant-tempo lattice from its first downbeat (within
-/// 15 ms over `duration` seconds): the section analysis can then run on the grid itself.
-pub fn grid_is_constant(grid: &BeatGrid, duration: f64) -> bool {
-    if grid.markers.len() <= 1 {
-        return true;
-    }
-    let period = 60.0 / grid.bpm.max(1.0);
-    grid.beats(duration).iter().all(|b| {
-        let k = ((b.time - grid.first_downbeat) / period).round();
-        (b.time - (grid.first_downbeat + k * period)).abs() < 0.015
-    })
-}
-
-/// The section analysis for a track on `grid`: on the grid itself (its tempo, beats and bar line,
-/// unrefined) when it is one constant tempo, so every section starts on a bar line the deck shows;
-/// a tempo-mapped grid gets the analysis' own constant grid from its BPM (section starts are then
-/// moved onto the grid's bars by [`structure_outputs`]).
-pub fn sections_for_grid(p: PcmView<'_>, grid: &BeatGrid) -> sections::Analysis {
-    let ch = p.channels.max(1) as usize;
-    if grid.beats_per_bar == 4 && grid_is_constant(grid, p.duration()) {
-        sections::analyse_on_grid(p.samples, ch, p.sample_rate, grid.bpm, grid.first_downbeat)
-    } else {
-        sections::analyse_channels(p.samples, ch, p.sample_rate, grid.bpm, grid.first_downbeat)
-    }
-}
-
 /// The `segments` rows and the auto cues for a track, from its decoded audio and grid.
 pub fn structure_outputs(p: PcmView<'_>, grid: &BeatGrid, existing: &[ExistingCue], opts: &CueOptions) -> (Vec<SegmentOut>, Vec<AutoCue>) {
     let dur = p.duration();
-    let a = sections_for_grid(p, grid);
+    let a = sections::analyse_for_grid(p.samples, p.channels.max(1) as usize, p.sample_rate, grid);
     let bars = cues::Bars::new(grid, dur, &a);
     let mut segs: Vec<SegmentOut> = vec![];
     let ph = bars.phrases();
