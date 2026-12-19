@@ -645,6 +645,9 @@ impl Deck {
     }
 
     fn jump(&mut self, frames: f64) {
+        if !frames.is_finite() {
+            return; // [crashproof] NaN.clamp() is NaN: the position would be lost for the rest of the track
+        }
         let p = frames.clamp(0.0, self.frames());
         self.pending_jump = Some(p);
         self.pending_shift = 0.0;
@@ -821,12 +824,10 @@ impl Deck {
         self.last_loop = Some((s, e, self.loop_beats));
         let p = self.target_pos();
         if p >= e || p < s {
-            self.jump(s + (p - s).rem_euclid(e - s));
+            self.jump(wrap_into(p, s, e));
         }
-        if self.using_stretch {
-            while self.read_head >= e {
-                self.read_head -= e - s;
-            }
+        if self.using_stretch && self.read_head >= e {
+            self.read_head = wrap_into(self.read_head, s, e);
         }
     }
 
@@ -1065,6 +1066,16 @@ impl Deck {
             let start = start.max(0.0);
             self.loop_ = Some((start, self.beats_from(start, beats)));
         }
+        // [crashproof] a loop must span at least a few frames: with e == s (a tiny `beats`, or a position so large
+        // that adding the loop length rounds away) the old `while read_head >= e { read_head -= e - s }` never ended,
+        // on the audio thread, holding the core lock (found by ffi/tests/crashproof.rs).
+        if let Some((s, e)) = self.loop_ {
+            if !(s.is_finite() && e.is_finite() && e - s >= MIN_LOOP_FRAMES) {
+                self.loop_ = None;
+                self.loop_beats = 0.0;
+                return;
+            }
+        }
         self.loop_beats = beats;
         if let Some((s, e)) = self.loop_ {
             self.last_loop = Some((s, e, beats));
@@ -1073,13 +1084,10 @@ impl Deck {
         if let Some((s, e)) = self.loop_ {
             let p = self.target_pos();
             if p >= e {
-                let l = e - s;
-                self.jump(s + (p - s).rem_euclid(l));
+                self.jump(wrap_into(p, s, e));
             }
-            if self.using_stretch {
-                while self.read_head >= e {
-                    self.read_head -= e - s;
-                }
+            if self.using_stretch && self.read_head >= e {
+                self.read_head = wrap_into(self.read_head, s, e);
             }
         }
     }
@@ -1648,4 +1656,17 @@ impl Deck {
             sync_error_ms: f64::NAN,
         }
     }
+}
+
+/// [crashproof] Shortest loop the deck plays (frames, ~1.5 ms at 44.1 kHz): anything shorter is refused.
+const MIN_LOOP_FRAMES: f64 = 64.0;
+
+/// `x` wrapped into the loop [s, e) in one step (no subtraction loop that a zero or denormal length can hang).
+fn wrap_into(x: f64, s: f64, e: f64) -> f64 {
+    let l = e - s;
+    if !(l > 0.0 && l.is_finite() && x.is_finite()) {
+        return s;
+    }
+    let w = s + (x - s).rem_euclid(l);
+    if w >= e || w < s { s } else { w }
 }

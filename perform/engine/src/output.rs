@@ -145,7 +145,7 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
             return;
         }
         while !shared.stop.load(Ordering::SeqCst) {
-            clock.tick(&core);
+            clock.tick(&core, &shared.health);
             std::thread::sleep(Duration::from_millis(2));
         }
         return;
@@ -222,7 +222,7 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
         }
         if current.is_none() {
             // No device: keep time moving silently so the decks stay live.
-            clock.tick(&core);
+            clock.tick(&core, &shared.health);
             std::thread::sleep(Duration::from_millis(2));
         } else {
             std::thread::sleep(Duration::from_millis(10));
@@ -246,15 +246,19 @@ impl SilentClock {
     fn reset(&mut self) {
         self.next = Instant::now();
     }
-    fn tick(&mut self, core: &SharedCore) {
+    fn tick(&mut self, core: &SharedCore, health: &crate::health::Health) {
         let period = Duration::from_secs_f64(self.block as f64 / self.sr as f64);
         let now = Instant::now();
         if now.saturating_duration_since(self.next) > Duration::from_millis(200) {
             self.next = now; // don't try to catch up after a long gap
         }
         while self.next <= now {
-            if let Ok(mut c) = core.lock().or_else(|e| Ok::<_, ()>(e.into_inner())) {
-                c.render(&mut self.buf);
+            // [crashproof] the silent clock keeps the decks moving while the device is gone: a panic here would
+            // end the output thread (and the watchdog with it), so catch it and count it like the callback does
+            let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
+            let buf = &mut self.buf;
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.render(buf))).is_err() {
+                health.render_panics.fetch_add(1, Ordering::Relaxed);
             }
             self.next += period;
         }
@@ -303,9 +307,7 @@ fn open(shared: &Arc<OutputShared>, core: &SharedCore, sr: u32, want_frames: Opt
         return Err("no output device (test)".into());
     }
     let route = shared.route();
-    if let Ok(mut c) = core.lock().or_else(|e| Ok::<_, ()>(e.into_inner())) {
-        c.set_bypass_fx(matches!(route, Route::External { .. }));
-    }
+    core.lock().unwrap_or_else(|e| e.into_inner()).set_bypass_fx(matches!(route, Route::External { .. }));
     let device = match &route {
         Route::Default => cpal::default_host().default_output_device().ok_or("no default output device")?,
         Route::External { device: want, .. } => {

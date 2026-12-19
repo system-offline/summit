@@ -76,6 +76,9 @@ pub enum XfSide {
 /// Number of decks the engine has (the Mac app shows 2 or 4; Android 2).
 pub const DECKS: usize = 4;
 
+/// [crashproof] Shortest loop a command may ask for (beats).
+pub const MIN_LOOP_BEATS: f64 = 1.0 / 64.0;
+
 /// Every command the engine accepts. JSON form: `{"type": "<snake_case variant>", ...fields}`.
 /// Plain-old-data only (no heap), so it can cross the lock-free queue into the audio thread.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -212,7 +215,8 @@ impl Command {
             Command::VinylTimes { touch, release, brake, start, .. } => {
                 [touch, release, brake, start].iter().all(|t| t.is_finite() && (0.0..=10.0).contains(t))
             }
-            Command::Loop { beats, .. } => beats.is_finite() && (0.0..=64.0).contains(&beats),
+            // [crashproof] 0 = off, else at least 1/64 beat: a 1e-300-beat loop has zero length and hung the render
+            Command::Loop { beats, .. } => beats.is_finite() && (beats == 0.0 || (MIN_LOOP_BEATS..=64.0).contains(&beats)),
             Command::Key { key, .. } => (-1..=23).contains(&key),
             Command::KeyShift { semitones, .. } => semitones.is_finite() && (-12.0..=12.0).contains(&semitones),
             Command::BeatJump { beats, .. } => beats.is_finite() && beats.abs() <= 512.0,
@@ -271,8 +275,8 @@ impl Command {
             }
             Command::Loop { beats, .. } => {
                 finite(beats, "beats")?;
-                if beats < 0.0 || beats > 64.0 {
-                    return Err(format!("loop beats must be 0..64, got {beats}"));
+                if beats < 0.0 || beats > 64.0 || (beats > 0.0 && beats < MIN_LOOP_BEATS) {
+                    return Err(format!("loop beats must be 0 (off) or 1/64..64, got {beats}"));
                 }
             }
             Command::Key { key, .. } => {
