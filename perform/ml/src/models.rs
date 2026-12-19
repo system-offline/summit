@@ -216,6 +216,93 @@ pub fn run_beat_this(m: &Model, spect: &[f32]) -> Result<(Vec<f32>, Vec<f32>), S
     Ok((b.to_vec(), d.to_vec()))
 }
 
+// ---------------------------------------------------------------------------------------------- All-In-One
+
+pub const ALLIN1_FOLDS: usize = 8;
+
+/// `<models>/allin1`: one graph per fold, `harmonix-fold<N>.onnx`.
+pub fn allin1_dir() -> PathBuf {
+    models_dir().join("allin1")
+}
+
+pub fn allin1_fold_path(fold: usize) -> PathBuf {
+    allin1_dir().join(format!("harmonix-fold{fold}.onnx"))
+}
+
+/// The folds whose files are installed.
+pub fn allin1_folds_present() -> Vec<usize> {
+    (0..ALLIN1_FOLDS).filter(|&i| allin1_fold_path(i).exists()).collect()
+}
+
+/// Raw logits of the structure model: beat, downbeat, section (`frames` each) and function (`frames × 10`).
+#[derive(Clone, Debug, Default)]
+pub struct Allin1Logits {
+    pub beat: Vec<f32>,
+    pub downbeat: Vec<f32>,
+    pub section: Vec<f32>,
+    pub function: Vec<f32>,
+}
+
+/// One fold's session (loaded once per fold and thread count).
+fn allin1_fold(fold: usize, threads: usize) -> Result<std::sync::Arc<Model>, String> {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    static M: OnceLock<Mutex<HashMap<(usize, usize), Result<Arc<Model>, String>>>> = OnceLock::new();
+    let mut map = M.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+    map.entry((fold, threads))
+        .or_insert_with(|| {
+            let s = session(&allin1_fold_path(fold), Ep::Cpu, threads)?;
+            Ok(Arc::new(Model { ep: Ep::Cpu, session: Mutex::new(s) }))
+        })
+        .clone()
+}
+
+fn run_allin1_fold(fold: usize, threads: usize, spec: &[f32], frames: usize) -> Result<Allin1Logits, String> {
+    let m = allin1_fold(fold, threads)?;
+    let t = Tensor::from_array(([1usize, 4, frames, 81], spec.to_vec())).map_err(|e| e.to_string())?;
+    let mut s = m.session.lock().unwrap();
+    let out = s.run(ort::inputs!["spec" => t]).map_err(|e| e.to_string())?;
+    let get = |name: &str| -> Result<Vec<f32>, String> { Ok(out[name].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1.to_vec()) };
+    Ok(Allin1Logits { beat: get("beat")?, downbeat: get("downbeat")?, section: get("section")?, function: get("function")? })
+}
+
+/// The structure model on `4 × frames × 81` log-filtered stem spectrograms (bass, drums, other, vocals): the
+/// mean logits of `folds`, run side by side (`parallel` at a time, each with `threads` intra-op threads).
+pub fn run_allin1(folds: &[usize], parallel: usize, threads: usize, spec: &[f32], frames: usize) -> Result<Allin1Logits, String> {
+    if spec.len() != 4 * frames * 81 {
+        return Err(format!("allin1: {} values for {frames} frames", spec.len()));
+    }
+    if folds.is_empty() {
+        return Err(format!("model missing: {} (export it once: perform/ml/tools/sections/export_allin1.py)", allin1_fold_path(0).display()));
+    }
+    let mut sum = Allin1Logits::default();
+    for group in folds.chunks(parallel.max(1)) {
+        let outs: Vec<Result<Allin1Logits, String>> = std::thread::scope(|sc| {
+            let hs: Vec<_> = group.iter().map(|&f| sc.spawn(move || run_allin1_fold(f, threads, spec, frames))).collect();
+            hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("allin1: fold panicked".into()))).collect()
+        });
+        for o in outs {
+            let o = o?;
+            let add = |a: &mut Vec<f32>, b: &[f32]| {
+                if a.is_empty() {
+                    a.extend_from_slice(b);
+                } else {
+                    a.iter_mut().zip(b).for_each(|(x, y)| *x += y);
+                }
+            };
+            add(&mut sum.beat, &o.beat);
+            add(&mut sum.downbeat, &o.downbeat);
+            add(&mut sum.section, &o.section);
+            add(&mut sum.function, &o.function);
+        }
+    }
+    let k = 1.0 / folds.len() as f32;
+    for v in [&mut sum.beat, &mut sum.downbeat, &mut sum.section, &mut sum.function] {
+        v.iter_mut().for_each(|x| *x *= k);
+    }
+    Ok(sum)
+}
+
 /// `SUMMIT_ML_EP` / `SUMMIT_ML_THREADS` applied to a model's defaults (for modules with their own session cache).
 pub fn resolve(default_ep: Ep, default_threads: usize) -> (Ep, usize) {
     (ep_for(default_ep), threads(default_threads))

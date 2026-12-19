@@ -3,7 +3,7 @@
 //! riser, drop B again), parity for shows that don't use them, renderer output tuning.
 use std::sync::{Arc, OnceLock};
 
-use perform_lighting::analysis::{analyse_pcm, Analysis};
+use perform_lighting::analysis::{analyse_pcm_v3 as analyse_pcm, Analysis}; // [fuse] generator fixtures: v3 sections
 use perform_lighting::blocks2::gen::{simulate_body, PhysicsBody};
 use perform_lighting::blocks2::output::{CalibrationFile, DitherMode, OutputTuning, ProfileCal};
 use perform_lighting::blocks2::{oklab, SectionMark};

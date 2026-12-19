@@ -121,6 +121,12 @@ struct LightGenParams: Codable, Equatable, Sendable {
         (try? String(decoding: JSONEncoder().encode(self), as: UTF8.self)) ?? style
     }
 
+    /// [fuse] The parameters JSON marked as part of a batch (the engine reads `"bulk"`; it is not a generator setting).
+    static func bulk(_ json: String) -> String {
+        guard json.hasPrefix("{"), json.count > 2 else { return json }
+        return "{\"bulk\":true," + json.dropFirst()
+    }
+
     /// Equal to its style's preset (seed aside)?
     var isPreset: Bool {
         var a = self, b = Self.preset(style)
@@ -758,6 +764,10 @@ final class LightModel {
     /// Undo restores the shows they replaced.
     /// [seeds] A track with a show keeps its variation (seed, locks, set memory) unless `newVariation`
     /// (then its seed is rolled, unless locked); without `params` it regenerates with its own stored settings.
+    /// [fuse] Generate for up to this many tracks at once lets the section model separate stems per track
+    /// (seconds of GPU each); a bigger batch uses only stems that are already prepared.
+    static let sectionsSeparateMax = 3
+
     func generate(_ ids: [String], params given: LightGenParams? = nil, newVariation: Bool = false) {
         guard let app else { return }
         let todo = ids.filter { jobs[$0] == nil }
@@ -819,8 +829,10 @@ final class LightModel {
                     let anchors = LightSyncModel.shared.takeAnchors(id)
                     await Task.detached(priority: .userInitiated) { LightSyncBridge.sync(id: id, core: core, lighting: wl, anchors: anchors) }.value
                     let started = Date()
+                    // [fuse] a batch never separates stems for the section model (prepared stems only): `"bulk": true`
+                    let style = todo.count > Self.sectionsSeparateMax ? LightGenParams.bulk(pj.json) : pj.json
                     _ = try await worker.lighting.generateAndWait(trackId: id, path: info.path, bpm: info.bpm, beatOffset: nil,
-                                                                   duration: dur, style: pj.json) { pr in
+                                                                   duration: dur, style: style) { pr in
                         Task { @MainActor in
                             let m = LightModel.shared
                             if m.jobs[id] != nil { m.jobs[id]?.progress = Double(max(0.02, pr)) }

@@ -592,6 +592,7 @@ final class PerformModel {
                 PerformStemsModel.shared.deckLoaded(d, path: info.path, gen: ready.loadGen)   // Stems: attach when ready
                 FidelityModel.shared.deckLoaded(d, id: id, gen: ready.loadGen)   // [fidelity] source analysis → the ledger
                 LightModel.shared.deckLoaded(d, trackID: id)   // Lighting: bind the track's show to the deck
+                SecfuseDeckLoad.loaded(id)   // [fuse] sections: the structure model listens to a loaded track (held while a deck plays)
                 if GridEditRefresh.gridsAreUsers(info.grids) { LightModel.shared.followDeckGrid(d, trackID: id) }   // [cuesgrid] show clock on the user's grid
                 // Restore saved cues (not while it's already playing, e.g. started from the controller).
                 let saved = PerformCues(cuePoint: info.cuePoint, hotcues: info.hotcues, memory: info.memory ?? [])

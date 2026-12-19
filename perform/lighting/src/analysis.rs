@@ -37,7 +37,24 @@ pub fn analyze(req: &AnalysisRequest, progress: &dyn Fn(f32), cancel: &AtomicBoo
     }
     progress(0.65);
     let offset = if req.beat_offset_ms.is_finite() { req.beat_offset_ms / 1000.0 } else { 0.0 };
-    let mut a = analyse_pcm(&pcm, sr, req.bpm, offset);
+    // [fuse] the section choice (Settings › Sections): under "auto" / "model" the structure model's frames are
+    // fused in when the track's stems are at hand (or, on a thread that may separate, made now: the show
+    // generator); any failure leaves the analysis' own sections, with the reason in `a.fused`
+    let algo = summit_analysis::sections::segment::algo();
+    let view = summit_analysis::PcmView { sample_rate: sr, channels: 2, samples: &pcm };
+    let fetched = if algo.fused() { Some(summit_analysis::sections_ml::fetch(algo, Some(Path::new(&req.path)), view)) } else { None };
+    progress(0.8);
+    let opts = summit_analysis::sections::segment::Options { algo: Some(algo), model: fetched.as_ref().and_then(|f| f.as_ref().ok()), ..Default::default() };
+    let mut a = analyse_with(&pcm, 2, sr, req.bpm, offset, false, &opts);
+    if let (Some(rep), Some(Err(u))) = (a.fused.as_mut(), &fetched) {
+        rep.without_model(u);
+    }
+    // the section's "why" says who decided it and how sure (the timeline shows it)
+    if let Some(rep) = a.fused.as_ref().filter(|r| r.sections.len() == a.sections.len()) {
+        for (s, w) in a.sections.iter_mut().zip(&rep.sections) {
+            s.reason = format!("{} · decided by {} ({:.0}%)", s.reason, w.method.label(), w.confidence * 100.0);
+        }
+    }
     drop(pcm);
     if cancelled() {
         return Err("cancelled".into());
@@ -56,6 +73,14 @@ pub fn decode_file(path: &Path, progress: &dyn Fn(f32), cancel: &AtomicBool) -> 
     Ok((pcm.samples, pcm.sample_rate))
 }
 
+
+#[doc(hidden)]
+/// The analysis with v3's own sections (no fusion): the fixed section list the generator's tests are written
+/// against (they test what the lights do with a section list, not how the list is made).
+pub fn analyse_pcm_v3(pcm: &[f32], sample_rate: u32, bpm: f64, beat_offset: f64) -> Analysis {
+    use summit_analysis::sections::segment::{Algo, Options};
+    analyse_with(pcm, 2, sample_rate, bpm, beat_offset, false, &Options { algo: Some(Algo::V3), ..Default::default() })
+}
 
 #[cfg(test)]
 pub(crate) mod tests {

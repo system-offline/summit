@@ -1,0 +1,159 @@
+{
+ "id": 2103,
+ "uid": "f3c0bc09de284db1",
+ "title": "tv off (Dirty)",
+ "artist": "Kendrick Lamar",
+ "genre": "Hip Hop",
+ "group": "hiphop",
+ "path": "/Users/wlauer/Music/Music/Media.localized/Music/Kendrick Lamar/Unknown Album/07 tv off (Dirty).mp3",
+ "duration_ms": 220760.8,
+ "grid": {
+  "source": "analyzed",
+  "bpm": 100.0,
+  "first_downbeat_ms": 279.81,
+  "markers": []
+ },
+ "bars_ms": [279.8, 2679.8, 5079.8, 7479.8, 9879.8, 12279.8, 14679.8, 17079.8, 19479.8, 21879.8, 24279.8, 26679.8, 29079.8, 31479.8, 33879.8, 36279.8, 38679.8, 41079.8, 43479.8, 45879.8, 48279.8, 50679.8, 53079.8, 55479.8, 57879.8, 60279.8, 62679.8, 65079.8, 67479.8, 69879.8, 72279.8, 74679.8, 77079.8, 79479.8, 81879.8, 84279.8, 86679.8, 89079.8, 91479.8, 93879.8, 96279.8, 98679.8, 101079.8, 103479.8, 105879.8, 108279.8, 110679.8, 113079.8, 115479.8, 117879.8, 120279.8, 122679.8, 125079.8, 127479.8, 129879.8, 132279.8, 134679.8, 137079.8, 139479.8, 141879.8, 144279.8, 146679.8, 149079.8, 151479.8, 153879.8, 156279.8, 158679.8, 161079.8, 163479.8, 165879.8, 168279.8, 170679.8, 173079.8, 175479.8, 177879.8, 180279.8, 182679.8, 185079.8, 187479.8, 189879.8, 192279.8, 194679.8, 197079.8, 199479.8, 201879.8, 204279.8, 206679.8, 209079.8, 211479.8, 213879.8, 216279.8, 218679.8],
+ "sections": [
+  {
+   "start_ms": 279.8,
+   "start_bar": 0,
+   "label": "intro",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 9879.8,
+   "start_bar": 4,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 29079.8,
+   "start_bar": 12,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 38679.8,
+   "start_bar": 16,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 96279.8,
+   "start_bar": 40,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 105879.8,
+   "start_bar": 44,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 113079.8,
+   "start_bar": 47,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": "near-silence before the beat switch"
+  },
+  {
+   "start_ms": 125079.8,
+   "start_bar": 52,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": false,
+   "note": "second beat (pickup on beat 4 of bar 51)"
+  },
+  {
+   "start_ms": 144279.8,
+   "start_bar": 60,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 153879.8,
+   "start_bar": 64,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 173079.8,
+   "start_bar": 72,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 182679.8,
+   "start_bar": 76,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 201879.8,
+   "start_bar": 84,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 209079.8,
+   "start_bar": 87,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": true,
+   "note": ""
+  }
+ ],
+ "end_ms": 220760.8,
+ "events": [],
+ "vocal_spans_ms": [
+  [5079.8, 9879.8],
+  [11079.8, 105879.8],
+  [107079.8, 115479.8],
+  [123279.8, 182679.8],
+  [184479.8, 219879.8]
+ ],
+ "confidence": "medium",
+ "evidence": "Rap: hook vs verse cannot be told from the stems, so every passage with the beat is \"verse\" with class groove-or-peak; what is certain is where the beat (bass + drum stems, per-beat check at 16 and 52) drops out and returns: out 12-16, 40-44, 47-52 (near-silence, then the second beat), 60-64, 72-76, 84-87.",
+ "version_group": "",
+ "labelled_by": "evidence",
+ "user_cue_hints": []
+}

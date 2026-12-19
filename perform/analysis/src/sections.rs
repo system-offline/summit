@@ -24,6 +24,13 @@ use std::sync::Arc;
 use realfft::{RealFftPlanner, RealToComplex};
 use serde::{Deserialize, Serialize};
 
+// [segment] the dsp4 segmenter (a child module: it reads this module's frame and beat features)
+#[path = "segment/mod.rs"]
+pub mod segment;
+// [fuse] "auto": the fusion of v3, dsp4 and the structure model (perform/SECTIONS_EVAL.md)
+#[path = "fuse.rs"]
+pub mod fuse;
+
 /// 3: the phrase grid from sharp per-bar changes, boundaries on the bar of the change, Drop 1.
 pub const ANALYSIS_VERSION: u32 = 3;
 
@@ -212,6 +219,12 @@ pub struct Analysis {
     /// *Drop 1* (`drops.rs`): the bar the auto cue D sits on. A section starts exactly there.
     #[serde(default)]
     pub drop1: Option<Drop1>,
+    /// [segment] Set when the dsp4 segmenter made `sections`: form, per-section function and self-check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segmenter: Option<segment::Report>,
+    /// [fuse] Set when "auto" made `sections`: which method decided each section, how sure, and what ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fused: Option<fuse::Report>,
     /// Wall time this analysis took (ms).
     pub elapsed_ms: f64,
 }
@@ -255,14 +268,26 @@ pub fn analyse_pcm(pcm: &[f32], sample_rate: u32, bpm: f64, beat_offset: f64) ->
 }
 
 pub fn analyse_channels(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_offset: f64) -> Analysis {
-    analyse_impl(pcm, channels, sample_rate, bpm, beat_offset, false)
+    analyse_impl(pcm, channels, sample_rate, bpm, beat_offset, false, &segment::Options::default())
+}
+
+/// [segment] [`analyse_channels`] / [`analyse_on_grid`] (`on_grid`) with an explicit segmenter and vocal spans.
+pub fn analyse_with(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_offset: f64, on_grid: bool, opts: &segment::Options<'_>) -> Analysis {
+    analyse_impl(pcm, channels, sample_rate, bpm, beat_offset, on_grid, opts)
+}
+
+/// [segment] [`analyse_for_grid`] with an explicit segmenter and vocal spans.
+pub fn analyse_for_grid_with(pcm: &[f32], channels: usize, sample_rate: u32, grid: &crate::grid::BeatGrid, opts: &segment::Options<'_>) -> Analysis {
+    let duration = (pcm.len() / channels.max(1)) as f64 / sample_rate.max(1) as f64;
+    let on_grid = grid.beats_per_bar == 4 && grid_is_constant(grid, duration);
+    analyse_impl(pcm, channels, sample_rate, grid.bpm, grid.first_downbeat, on_grid, opts)
 }
 
 /// Analyse on a grid the caller trusts (the grid the deck plays): `bpm` and `first_downbeat` are
 /// used as they are — no tempo / phase refinement, and bars are counted from `first_downbeat` — so
 /// every section starts on one of the deck's bar lines.
 pub fn analyse_on_grid(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, first_downbeat: f64) -> Analysis {
-    analyse_impl(pcm, channels, sample_rate, bpm, first_downbeat, true)
+    analyse_impl(pcm, channels, sample_rate, bpm, first_downbeat, true, &segment::Options::default())
 }
 
 /// True when every beat of `grid` is on one constant-tempo lattice from its first downbeat (within
@@ -292,7 +317,7 @@ pub fn analyse_for_grid(pcm: &[f32], channels: usize, sample_rate: u32, grid: &c
     }
 }
 
-fn analyse_impl(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_offset: f64, on_grid: bool) -> Analysis {
+fn analyse_impl(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_offset: f64, on_grid: bool, seg_opts: &segment::Options<'_>) -> Analysis {
     let t0 = std::time::Instant::now();
     let channels = channels.max(1);
     let frames_in = pcm.len() / channels;
@@ -376,60 +401,248 @@ fn analyse_impl(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_o
     let phrase_phase = phrase_phase(&bar_nov, &edges, start_bar);
     let picked = pick_boundaries(&bar_nov, phrase_phase, &sync, &bar_beats);
     let picked = refine_boundaries(picked, &edges, phrase_phase);
-    let mut picked = picked;
     let phrases = make_phrases(&bars, phrase_phase, duration);
-    let label = |picked: &[Picked], keep: Option<usize>| {
-        let bounds: Vec<usize> = picked.iter().map(|p| p.bar).collect();
-        label_sections(&bounds, &bar_beats, &beats, nb, duration, period, &loud_n, &low_n, &high_n, keep.map(|bar| bar_beats[bar]))
-    };
-    let mut sections = label(&picked, None);
-    // Drop 1 (the bar of the auto cue D) and the section list are one thing: a section starts on it.
     let origin = bar_beats.iter().position(|&b| b >= first_sound(&sync)).unwrap_or(0);
-    let mut drop1: Option<Drop1> = None;
-    {
-        let cands = crate::drops::candidates_from(&beats, &low_n, &loud_n, &sections, &bars, origin, duration);
-        if let Some(best) = cands.first() {
-            let d = best.bar;
-            let near = picked.iter().enumerate().filter(|(_, p)| p.bar > 0).min_by_key(|(_, p)| p.bar.abs_diff(d)).map(|(i, p)| (i, p.bar));
-            let mut how = "";
-            match near {
-                Some((_, b)) if b == d => {}
-                Some((i, b)) if b.abs_diff(d) <= 2 => {
-                    picked[i].moved += d as i32 - b as i32;
-                    picked[i].bar = d;
-                    picked[i].filled = false;
-                    how = "moved";
+    // [segment] dsp4: its own boundaries and labels (the Drop 1 step is shared)
+    let seg_algo = seg_opts.algo.unwrap_or_else(segment::algo);
+    let seg_t0 = std::time::Instant::now();
+    let mut seg_vocals = (Vec::new(), "none", 0.0);
+    let seg_engine = if seg_algo != segment::Algo::V3 && bar_beats.len() >= 8 {
+        seg_vocals = segment::vocals_for(pcm, channels, sample_rate, seg_opts.vocals);
+        Some(segment::Engine::new(&segment::Input { sync: &sync, beats: &beats, bar_beats: &bar_beats, duration, low: &low_n, high: &high_n, loud: &loud_n, vocals: Some(&seg_vocals.0) }))
+    } else {
+        None
+    };
+    // One segmenter's sections, boundaries and Drop 1: v3 (`eng` None) or dsp4.
+    let run_segmenter = |eng: Option<&segment::Engine>| -> fuse::Candidate {
+        let mut picked = match eng {
+            Some(eng) => eng.boundaries().into_iter().map(|bar| Picked { bar, moved: 0, filled: false }).collect(),
+            None => picked.clone(),
+        };
+        let label = |picked: &[Picked], keep: Option<usize>| {
+            let bounds: Vec<usize> = picked.iter().map(|p| p.bar).collect();
+            if let Some(eng) = eng {
+                return segment::label(eng, &bounds, keep).sections; // [segment]
+            }
+            label_sections(&bounds, &bar_beats, &beats, nb, duration, period, &loud_n, &low_n, &high_n, keep.map(|bar| bar_beats[bar]))
+        };
+        let mut sections = label(&picked, None);
+        // Drop 1 (the bar of the auto cue D) and the section list are one thing: a section starts on it.
+        let mut drop1: Option<Drop1> = None;
+        {
+            let cands = crate::drops::candidates_from(&beats, &low_n, &loud_n, &sections, &bars, origin, duration);
+            if let Some(best) = cands.first() {
+                let d = best.bar;
+                let near = picked.iter().enumerate().filter(|(_, p)| p.bar > 0).min_by_key(|(_, p)| p.bar.abs_diff(d)).map(|(i, p)| (i, p.bar));
+                let mut how = "";
+                match near {
+                    Some((_, b)) if b == d => {}
+                    Some((i, b)) if b.abs_diff(d) <= 2 => {
+                        picked[i].moved += d as i32 - b as i32;
+                        picked[i].bar = d;
+                        picked[i].filled = false;
+                        how = "moved";
+                    }
+                    _ => {
+                        picked.push(Picked { bar: d, moved: 0, filled: false });
+                        picked.sort_by_key(|p| p.bar);
+                        how = "added";
+                    }
                 }
-                _ => {
-                    picked.push(Picked { bar: d, moved: 0, filled: false });
-                    picked.sort_by_key(|p| p.bar);
-                    how = "added";
+                sections = label(&picked, Some(d));
+                let runner = cands.iter().find(|r| r.bar.abs_diff(best.bar) >= 4);
+                let margin = runner.map_or(3.0, |r| best.score - r.score);
+                drop1 = Some(Drop1 {
+                    time: bars[d],
+                    beat: bar_beats[d],
+                    bar: d,
+                    confidence: (1.0 - (-margin / 1.5).exp()).clamp(0.0, 1.0),
+                    section: how.into(),
+                    why: crate::drops::why(best, runner, origin),
+                });
+            }
+        }
+        let mut boundary_info = describe_boundaries(&picked, &edges, phrase_phase, &bar_beats, &beats, &sections);
+        // [segment] dsp4's own "why" per boundary, and its report
+        let mut segmenter = None;
+        if let Some(eng) = eng {
+            boundary_info = eng.boundary_info(&sections);
+            let bounds: Vec<usize> = picked.iter().map(|p| p.bar).collect();
+            let l = segment::label(eng, &bounds, drop1.as_ref().map(|d| d.bar));
+            let mean_conf = if l.info.is_empty() { 0.0 } else { l.info.iter().map(|i| i.confidence).sum::<f32>() / l.info.len() as f32 };
+            segmenter = Some(segment::Report {
+                algo: segment::Algo::Dsp4.as_str().into(),
+                form: l.form,
+                form_score: l.form_score,
+                form_why: l.form_why,
+                form_features: l.form_features.to_vec(),
+                self_check: mean_conf * (0.5 + 0.5 * l.plausibility),
+                plausibility: l.plausibility,
+                plausibility_why: l.plausibility_why,
+                sections: l.info,
+                vocal_source: seg_vocals.1.into(),
+                vocal_coverage: l.vocal_coverage,
+                elapsed_ms: seg_t0.elapsed().as_secs_f64() * 1000.0 - seg_vocals.2,
+                vocals_ms: seg_vocals.2,
+            });
+        }
+        // [/segment]
+        if let Some(d) = &drop1 {
+            if let Some(b) = boundary_info.iter_mut().find(|b| b.bar == d.bar) {
+                b.drop1 = true;
+                b.why = format!("{} · {}{}", d.why, b.why, match d.section.as_str() {
+                    "moved" => "; the section start was moved onto Drop 1",
+                    "added" => "; section start added at Drop 1",
+                    _ => "",
+                });
+            }
+        }
+        fuse::Candidate { sections, boundaries: boundary_info, drop1, segmenter }
+    };
+    // [fuse] "auto": v3 and dsp4 (and the structure model's frames when the caller has them), fused
+    let mut fused: Option<fuse::Report> = None;
+    let cand = match (seg_algo, &seg_engine) {
+        (algo, Some(eng)) if algo.fused() => {
+            let (v3, dsp4) = (run_segmenter(None), run_segmenter(Some(eng)));
+            let (c, rep) = fuse::fuse(&fuse::Input {
+                beats: &beats,
+                bar_beats: &bar_beats,
+                bars: &bars,
+                duration,
+                low: &low_n,
+                high: &high_n,
+                loud: &loud_n,
+                loud_db: &curves_raw.loud_db,
+                low_db: &curves_raw.low_db,
+                v3: &v3,
+                dsp4: &dsp4,
+                model: seg_opts.model.filter(|_| seg_algo.wants_model()),
+                model_bars: seg_opts.bars,
+                force_model: seg_algo == segment::Algo::Model,
+                vocals: &seg_vocals.0,
+            });
+            fused = Some(rep);
+            let mut c = c;
+            // Drop 1 and the fused section list are one thing, as in each method: the best-scoring bar; when
+            // the fused list starts a section a bar or two from it, that section start (the fusion placed it
+            // with more evidence than the score has); when it starts none there (a groove and the drop after
+            // it voted one peak), the section is split on Drop 1.
+            c.drop1 = None;
+            let on_phrase = |bar: usize| (bar + 8 - phrase_phase % 8) % 8 == 0;
+            for b in c.boundaries.iter_mut() {
+                b.on_phrase = on_phrase(b.bar);
+            }
+            // (a method's own Drop 1 note on a boundary it gave: the fused list has its own)
+            for b in c.boundaries.iter_mut() {
+                while let Some(x) = b.why.find("Drop 1 at bar") {
+                    let end = b.why[x..].find(" · ").map_or(b.why.len(), |e| x + e + " · ".len());
+                    b.why.replace_range(x..end, "");
                 }
             }
-            sections = label(&picked, Some(d));
-            let runner = cands.iter().find(|r| r.bar.abs_diff(best.bar) >= 4);
-            let margin = runner.map_or(3.0, |r| best.score - r.score);
-            drop1 = Some(Drop1 {
-                time: bars[d],
-                beat: bar_beats[d],
-                bar: d,
-                confidence: (1.0 - (-margin / 1.5).exp()).clamp(0.0, 1.0),
-                section: how.into(),
-                why: crate::drops::why(best, runner, origin),
-            });
+            let bar_of = |beat: usize| bar_beats.partition_point(|&b| b < beat);
+            let peak = |k: SectionKind| matches!(k, SectionKind::Drop | SectionKind::Chorus);
+            // split the fused section that runs across `bar` there (nothing when a section starts within 2 bars)
+            let split = |c: &mut fuse::Candidate, rep: &mut fuse::Report, bar: usize| -> bool {
+                let (beat, time) = (bar_beats[bar], bars[bar]);
+                if rep.sections.len() != c.sections.len() || c.sections.iter().skip(1).any(|x| bar_of(x.start_beat).abs_diff(bar) <= 2) {
+                    return false;
+                }
+                let Some(i) = c.sections.iter().position(|x| x.start_beat < beat && beat < x.end_beat) else { return false };
+                let whole = c.sections[i].clone();
+                let part = |kind: SectionKind, sb: usize, eb: usize, reason: String| {
+                    let m = |v: &[f32]| v[sb.min(v.len())..eb.min(v.len())].iter().sum::<f32>() / (eb - sb).max(1) as f32;
+                    Segment {
+                        kind,
+                        start: if sb == whole.start_beat { whole.start } else { time },
+                        end: if eb == whole.end_beat { whole.end } else { time },
+                        start_beat: sb,
+                        end_beat: eb,
+                        bars: ((eb - sb) as f32 / 4.0).round() as usize,
+                        energy: m(&loud_n),
+                        low: m(&low_n),
+                        high: m(&high_n),
+                        trend: whole.trend,
+                        reason,
+                        cuts: whole.cuts.iter().copied().filter(|&x| x > sb && x < eb).collect(),
+                    }
+                };
+                // the bars before Drop 1: what the analysis (v3) calls them when the fused label was the peak
+                // they lead to
+                let v3_kind = v3.sections.iter().filter(|x| x.start_beat < beat && x.end_beat > whole.start_beat).max_by_key(|x| x.end_beat.min(beat) - x.start_beat.max(whole.start_beat)).map(|x| x.kind);
+                let before_kind = match v3_kind {
+                    Some(k) if peak(whole.kind) && !peak(k) && (i == 0 || !matches!(k, SectionKind::Intro | SectionKind::Outro)) => k,
+                    _ => whole.kind,
+                };
+                let before = part(before_kind, whole.start_beat, beat, if before_kind == whole.kind { whole.reason.clone() } else { format!("{}: before Drop 1, where the track's first drop comes in (v3)", before_kind.as_str()) });
+                let after = part(whole.kind, beat, whole.end_beat, whole.reason.clone());
+                let v3b = v3.boundaries.iter().find(|b| b.bar == bar);
+                let why = v3b.map_or_else(|| "section start added at Drop 1".to_string(), |b| {
+                    let w = b.why.find("Drop 1 at bar").and_then(|x| b.why[x..].find(" · ").map(|e| &b.why[x + e + " · ".len()..])).unwrap_or(&b.why);
+                    format!("{w}; section start added at Drop 1")
+                });
+                c.boundaries.insert(i, Boundary { time, beat, bar, confidence: v3b.map_or(0.5, |b| b.confidence), moved_bars: 0, on_phrase: on_phrase(bar), drop1: false, why });
+                let mut w = rep.sections[i].clone();
+                if before_kind != whole.kind {
+                    rep.sections[i].kind = before_kind;
+                    rep.sections[i].why = before.reason.clone();
+                }
+                w.start_bar = bar;
+                w.why = format!("{} (starts on Drop 1)", w.why);
+                rep.sections.insert(i + 1, w);
+                c.sections[i] = before;
+                c.sections.insert(i + 1, after);
+                true
+            };
+            let mut added = false;
+            //             // where an analysis put its Drop 1 inside a fused peak (a groove and the drop after it voted one
+            // peak), the fused list starts a section there too
+            // (club form: in a song the model's and the analyses' choruses are not split by a drop score)
+            if let Some(rep) = fused.as_mut().filter(|r| r.form == segment::Form::Club) {
+                for d in [&v3.drop1, &dsp4.drop1].into_iter().flatten() {
+                    if c.sections.iter().any(|x| x.start_beat < d.beat && d.beat < x.end_beat && peak(x.kind)) {
+                        added |= split(&mut c, rep, d.bar);
+                    }
+                }
+            }
+            let cands = crate::drops::candidates_from(&beats, &low_n, &loud_n, &c.sections, &bars, origin, duration);
+            if let Some(first) = cands.first() {
+                let starts: Vec<usize> = c.sections.iter().skip(1).map(|s| bar_of(s.start_beat)).collect();
+                let near = starts.iter().copied().min_by_key(|b| b.abs_diff(first.bar)).filter(|b| b.abs_diff(first.bar) <= 2);
+                let mut best = near.and_then(|b| cands.iter().find(|x| x.bar == b)).unwrap_or(first).clone();
+                let mut cands = cands.clone();
+                if let Some(rep) = fused.as_mut() {
+                    if rep.form == segment::Form::Club && split(&mut c, rep, best.bar) {
+                        added = true;
+                        // scored again with the section start there
+                        cands = crate::drops::candidates_from(&beats, &low_n, &loud_n, &c.sections, &bars, origin, duration);
+                        if let Some(x) = cands.iter().find(|x| x.bar == best.bar) {
+                            best = x.clone();
+                        }
+                    }
+                }
+                let runner = cands.iter().find(|r| r.bar.abs_diff(best.bar) >= 4);
+                let margin = runner.map_or(3.0, |r| best.score - r.score);
+                let d = Drop1 {
+                    time: bars[best.bar],
+                    beat: bar_beats[best.bar],
+                    bar: best.bar,
+                    confidence: (1.0 - (-margin / 1.5).exp()).clamp(0.0, 1.0),
+                    section: if added && c.boundaries.iter().any(|b| b.bar == best.bar && b.why.ends_with("added at Drop 1")) { "added".into() } else { String::new() },
+                    why: crate::drops::why(&best, runner, origin),
+                };
+                for b in c.boundaries.iter_mut() {
+                    b.drop1 = b.bar == d.bar;
+                    if b.drop1 {
+                        b.why = format!("{} · {}", d.why, b.why);
+                    }
+                }
+                c.drop1 = Some(d);
+            }
+            c
         }
-    }
-    let mut boundary_info = describe_boundaries(&picked, &edges, phrase_phase, &bar_beats, &beats, &sections);
-    if let Some(d) = &drop1 {
-        if let Some(b) = boundary_info.iter_mut().find(|b| b.bar == d.bar) {
-            b.drop1 = true;
-            b.why = format!("{} · {}{}", d.why, b.why, match d.section.as_str() {
-                "moved" => "; the section start was moved onto Drop 1",
-                "added" => "; section start added at Drop 1",
-                _ => "",
-            });
-        }
-    }
+        (_, eng) => run_segmenter(eng.as_ref()),
+    };
+    let fuse::Candidate { sections, boundaries: boundary_info, drop1, segmenter } = cand;
 
     // ---- events ----
     let kicks = peak_times(&fr.low_flux, fr.rate, 0.12, 1.5);
@@ -489,6 +702,8 @@ fn analyse_impl(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_o
         timbre,
         boundaries: boundary_info,
         drop1,
+        segmenter,
+        fused,
         elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
     }
 }

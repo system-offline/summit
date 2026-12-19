@@ -43,3 +43,7 @@ summit_server = { path = "../server", optional = true }
 # Native ML agent (feature `ml`, part of `core`).
 summit_ml = { path = "../ml", optional = true }
 serde_json = "1"
+
+[[example]]
+name = "sections_ensure"
+required-features = ["core"]

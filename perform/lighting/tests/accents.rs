@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use perform_lighting::accents::select::{per_bar_cap, select, Treatment};
 use perform_lighting::accents::{fixture, AccentSet, Kind, Shape, IDEA_ID, MIN_FLASH_GAP_MS, SAFE_FLASH_GAP_MS};
-use perform_lighting::analysis::{analyse_pcm, Analysis};
+use perform_lighting::analysis::{analyse_pcm_v3 as analyse_pcm, Analysis}; // [fuse] generator fixtures: v3 sections
 use perform_lighting::generate::{generate, generate_with, sample_rig, GenParams, STYLES};
 use perform_lighting::ideas::IdeaParams;
 use perform_lighting::pixels::venue::pixel_bars_venue;

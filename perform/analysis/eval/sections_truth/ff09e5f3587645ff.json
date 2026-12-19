@@ -1,0 +1,221 @@
+{
+ "id": 1696,
+ "uid": "ff09e5f3587645ff",
+ "title": "Discoteca (Extended)",
+ "artist": "Goodboys, DEPARTAMENTO",
+ "genre": "Melodic House & Techno",
+ "group": "house",
+ "path": "/Users/wlauer/Music/Music/Media.localized/Music/Goodboys, DEPARTAMENTO/Discoteca (Extended)/01 Discoteca (Extended).mp3",
+ "duration_ms": 289068.2,
+ "grid": {
+  "source": "analyzed",
+  "bpm": 128.0,
+  "first_downbeat_ms": 0.49,
+  "markers": []
+ },
+ "bars_ms": [0.5, 1875.5, 3750.5, 5625.5, 7500.5, 9375.5, 11250.5, 13125.5, 15000.5, 16875.5, 18750.5, 20625.5, 22500.5, 24375.5, 26250.5, 28125.5, 30000.5, 31875.5, 33750.5, 35625.5, 37500.5, 39375.5, 41250.5, 43125.5, 45000.5, 46875.5, 48750.5, 50625.5, 52500.5, 54375.5, 56250.5, 58125.5, 60000.5, 61875.5, 63750.5, 65625.5, 67500.5, 69375.5, 71250.5, 73125.5, 75000.5, 76875.5, 78750.5, 80625.5, 82500.5, 84375.5, 86250.5, 88125.5, 90000.5, 91875.5, 93750.5, 95625.5, 97500.5, 99375.5, 101250.5, 103125.5, 105000.5, 106875.5, 108750.5, 110625.5, 112500.5, 114375.5, 116250.5, 118125.5, 120000.5, 121875.5, 123750.5, 125625.5, 127500.5, 129375.5, 131250.5, 133125.5, 135000.5, 136875.5, 138750.5, 140625.5, 142500.5, 144375.5, 146250.5, 148125.5, 150000.5, 151875.5, 153750.5, 155625.5, 157500.5, 159375.5, 161250.5, 163125.5, 165000.5, 166875.5, 168750.5, 170625.5, 172500.5, 174375.5, 176250.5, 178125.5, 180000.5, 181875.5, 183750.5, 185625.5, 187500.5, 189375.5, 191250.5, 193125.5, 195000.5, 196875.5, 198750.5, 200625.5, 202500.5, 204375.5, 206250.5, 208125.5, 210000.5, 211875.5, 213750.5, 215625.5, 217500.5, 219375.5, 221250.5, 223125.5, 225000.5, 226875.5, 228750.5, 230625.5, 232500.5, 234375.5, 236250.5, 238125.5, 240000.5, 241875.5, 243750.5, 245625.5, 247500.5, 249375.5, 251250.5, 253125.5, 255000.5, 256875.5, 258750.5, 260625.5, 262500.5, 264375.5, 266250.5, 268125.5, 270000.5, 271875.5, 273750.5, 275625.5, 277500.5, 279375.5, 281250.5, 283125.5, 285000.5, 286875.5, 288750.5],
+ "sections": [
+  {
+   "start_ms": 0.5,
+   "start_bar": 0,
+   "label": "intro",
+   "lclass": "low",
+   "alt": "groove",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 45000.5,
+   "start_bar": 24,
+   "label": "instrumental",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 75000.5,
+   "start_bar": 40,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 90000.5,
+   "start_bar": 48,
+   "label": "build",
+   "lclass": "build",
+   "alt": "low",
+   "uncertain": true,
+   "note": ""
+  },
+  {
+   "start_ms": 105000.5,
+   "start_bar": 56,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 135000.5,
+   "start_bar": 72,
+   "label": "build",
+   "lclass": "build",
+   "alt": "low",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 150000.5,
+   "start_bar": 80,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 165000.5,
+   "start_bar": 88,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 176250.5,
+   "start_bar": 94,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": true,
+   "note": ""
+  },
+  {
+   "start_ms": 198750.5,
+   "start_bar": 106,
+   "label": "build",
+   "lclass": "build",
+   "alt": "low",
+   "uncertain": true,
+   "note": "4 thin bars, a 2-bar drum fill and a one-bar stop"
+  },
+  {
+   "start_ms": 213750.5,
+   "start_bar": 114,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 251250.5,
+   "start_bar": 134,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": "groove",
+   "uncertain": true,
+   "note": ""
+  },
+  {
+   "start_ms": 258750.5,
+   "start_bar": 138,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 273750.5,
+   "start_bar": 146,
+   "label": "outro",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  }
+ ],
+ "end_ms": 288750.5,
+ "events": [
+  {
+   "kind": "stop",
+   "start_ms": 211875.5,
+   "end_ms": 213750.5
+  }
+ ],
+ "vocal_spans_ms": [
+  [32344.2, 34219.2],
+  [57188.0, 60000.5],
+  [60938.0, 61875.5],
+  [62813.0, 63750.5],
+  [64688.0, 65625.5],
+  [66563.0, 67500.5],
+  [68438.0, 69375.5],
+  [74531.7, 105000.5],
+  [107344.2, 108750.5],
+  [111094.2, 112500.5],
+  [114844.2, 116250.5],
+  [117656.7, 120000.5],
+  [120938.0, 123750.5],
+  [124688.0, 127500.5],
+  [128438.0, 131250.5],
+  [132188.0, 135000.5],
+  [135938.0, 138750.5],
+  [139688.0, 142500.5],
+  [144844.2, 146250.5],
+  [149531.7, 164531.7],
+  [165469.2, 198750.5],
+  [212344.2, 213750.5],
+  [219844.2, 221250.5],
+  [224063.0, 225469.2],
+  [227344.2, 228750.5],
+  [231563.0, 232500.5],
+  [234844.2, 236250.5],
+  [242344.2, 243750.5]
+ ],
+ "confidence": "medium",
+ "evidence": "Stems: light intro 0-24, bass + drums 24-40 (fading from 36), beatless vocal 40-56, full 56-72, thin 72-80, full 80-88, beatless 88-94, lighter groove under the vocal 94-106, thin 106-110, drum fill 110-112, stop 113, full 114-134, 4 thin bars, full 138-146, drums only after. User cues G24 B40 C48 D56 E122 F138.",
+ "version_group": "",
+ "labelled_by": "evidence",
+ "user_cue_hints": [
+  {
+   "slot": "C",
+   "ms": 90035.0
+  },
+  {
+   "slot": "B",
+   "ms": 75044.0
+  },
+  {
+   "slot": "D",
+   "ms": 105033.0
+  },
+  {
+   "slot": "F",
+   "ms": 258773.0
+  },
+  {
+   "slot": "E",
+   "ms": 228773.0
+  },
+  {
+   "slot": "A",
+   "ms": 15029.0
+  },
+  {
+   "slot": "G",
+   "ms": 45029.0
+  },
+  {
+   "slot": "l",
+   "ms": 0.0
+  }
+ ]
+}

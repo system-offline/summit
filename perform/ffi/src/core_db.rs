@@ -250,6 +250,10 @@ pub unsafe extern "C" fn sc_open(db_path: *const c_char) -> *mut SCCore {
             #[cfg(feature = "ml")]
             let _ = summit_ml::register(&core.db, &core.analysis);
             // --- end Native ML agent
+            // --- [secml] [fuse] the section choice (`sections_algo`: auto | analysis | model) and the model's provider.
+            #[cfg(all(feature = "ml", feature = "stems"))]
+            crate::sections_model::register(&core.db.read(|c| summit_core::compat::setting(c, crate::sections_model::SETTING)).unwrap_or(serde_json::Value::Null));
+            // --- end [secml]
             // --- [vocals] vocal regions: per track, lazily (vocals.get); from the vocal stem when prepared.
             summit_analysis::vocals_core::register_vocals(&core.analysis, vocal_stem_provider());
             // --- end [vocals]
@@ -347,6 +351,28 @@ pub unsafe extern "C" fn sc_call(
         });
     }
     // --- end [beatlab]
+    // --- [secml] sections.model (which segmenter, model status) / sections.set_algo / sections.why
+    #[cfg(all(feature = "ml", feature = "stems"))]
+    if method == "analysis.queue_missing" && wants_kind(params, "structure") {
+        // [fuse] … and the sections made under another section choice / an older version (no separation)
+        let _ = crate::sections_model::requeue_other(core);
+    }
+    #[cfg(all(feature = "ml", feature = "stems"))]
+    if method == "sections.model" || method == "sections.set_algo" || method == "sections.why" || method == "sections.ensure" {
+        return guard_ptr(|| {
+            let r = match method {
+                "sections.model" => Ok(crate::sections_model::status(Some(core))),
+                "sections.set_algo" => crate::sections_model::set_algo(core, params),
+                "sections.ensure" => crate::sections_model::ensure(core, params),
+                _ => crate::sections_model::why(core, params),
+            };
+            into_c_string(match r {
+                Ok(v) => serde_json::json!({ "ok": v }).to_string(),
+                Err(e) => serde_json::json!({ "error": e }).to_string(),
+            })
+        });
+    }
+    // --- end [secml]
     // --- [fidelity] fidelity.source (lazy source analysis, stored per track)
     if method == "fidelity.source" {
         return guard_ptr(|| {

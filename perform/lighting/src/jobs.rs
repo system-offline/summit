@@ -60,7 +60,12 @@ impl Jobs {
                     s.elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
                 };
                 let prog = |x: f32| set(&|s: &mut JobState| s.progress = x.clamp(0.0, 1.0) * 0.9);
-                let r = analyze(&req, &prog, &c).and_then(|mut a| {
+                // [fuse] making a show is the user asking for this track: the section model may separate its
+                // stems. Not in a batch (`"bulk": true` in the parameters): a library-wide Generate uses only
+                // stems that are already prepared.
+                let bulk = serde_json::from_str::<serde_json::Value>(&style).ok().is_some_and(|v| v.get("bulk").and_then(|b| b.as_bool()) == Some(true));
+                let allow = if bulk { summit_analysis::sections_ml::Stems::Cached } else { summit_analysis::sections_ml::Stems::Separate };
+                let r = summit_analysis::sections_ml::with_stems(allow, || analyze(&req, &prog, &c)).and_then(|mut a| {
                     if c.load(Ordering::Relaxed) {
                         return Err("cancelled".to_string());
                     }
@@ -69,6 +74,10 @@ impl Jobs {
                     let sync = crate::dropsync::before_generate(&mut a); // [dropsync] drops onto the analysis layer's
                     let mut show = generate(&a, &style);
                     show.sync = Some(sync); // [dropsync]
+                    // [fuse] what made the sections, for the timeline's "why"
+                    if let Some(rep) = &a.fused {
+                        show.meta.notes.push(rep.summary());
+                    }
                     show.meta.created = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                     crate::edit::save_generated(&show)
                 });

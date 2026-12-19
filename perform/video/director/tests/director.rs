@@ -2,7 +2,7 @@
 //! people, long takes cut on bar lines, drops found and framed, and the rules of DIRECTION.md
 //! (30°, 180°, speed limits, holds, never framing darkness).
 
-use perform_lighting::analysis::{analyse_pcm, synth_track, Analysis, SectionKind};
+use perform_lighting::analysis::{analyse_pcm_v3 as analyse_pcm, synth_track, Analysis, SectionKind}; // pinned to v3 sections: these tests check the camera, not segmentation
 use perform_lighting::{Show, Venue};
 use summit_director::edl::{timing_u, TransitionKind};
 use summit_director::engine::{line_side, thirty_ok};

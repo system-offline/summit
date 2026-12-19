@@ -76,6 +76,7 @@ struct CoreSection: View {
         progressBar(core)
         if showWhy { why(core) }
         BeatlabTrackerRow(core: core.core)   // [beatlab] which beat tracker makes the grids
+        SecfuseSectionsRow(core: core.core)    // [fuse] what makes the sections (auto / analysis / model)
 
         SyncOption(L("core.backups", en: "Backups", ja: "バックアップ"), subtitle: backupText(core)) {
             HStack(spacing: Tokens.s2) {

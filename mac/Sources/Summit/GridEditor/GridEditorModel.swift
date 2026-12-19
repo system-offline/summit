@@ -112,6 +112,7 @@ final class GridEditorModel {
         state = GEState(grid: active, gridLocked: t.gridLocked, key: t.key, keySource: t.keySource, keyLocked: t.keyLocked,
                         cues: t.cues.sorted(by: GridEditorModel.cueOrder))
         segments = (try? core.call("segments.list", ["id": CoreJSON.int(t.id)], as: [GESegment].self)) ?? []
+        sectionsWhy = core.sectionsWhy(uid: uid)   // [fuse]
         gridWhy = core.beatGridWhy(trackID: t.id)   // [beatlab]
         refreshBeats()
         if !loaded {
@@ -159,6 +160,8 @@ final class GridEditorModel {
     var bpm: Double? { state.grid?.bpm }
     var gridIsUser: Bool { state.grid?.source == "user" }
     var sections: [GESegment] { segments.filter { $0.level == "section" } }
+    /// [fuse] The track's fusion report (did the structure model listen, or why not yet), for the sections' tooltips.
+    var sectionsWhy: SectionWhyReport?
     var autoCues: [CoreCue] { state.cues.filter { $0.source == "analyzed" } }
     var userCues: [CoreCue] { state.cues.filter { $0.source != "analyzed" } }
 

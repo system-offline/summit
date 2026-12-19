@@ -1,7 +1,7 @@
 //! [seeds] Tweak keeps the variation: one seed, independent streams per subsystem, locks.
 use std::sync::OnceLock;
 
-use perform_lighting::analysis::{analyse_pcm, Analysis};
+use perform_lighting::analysis::{analyse_pcm_v3 as analyse_pcm, Analysis}; // [fuse] generator fixtures: v3 sections
 use perform_lighting::generate::{generate_with, GenParams};
 use perform_lighting::Show;
 

@@ -305,7 +305,8 @@ mod tests {
                 assert!(e <= entry_ms + FRAME_MS, "a cue from {s:.0} runs to {e:.0}, past the entry {entry_ms:.0} ({:?}): {tag}", c.effect);
             }
         }
-        if before.kind == SectionKind::Build {
+        // (a build the generator leaves dark: a two-bar pull-back with next to nothing playing)
+        if before.kind == SectionKind::Build && !before.why.contains("silent") {
             assert!(builds > 0, "a build section without its Build effect: {tag}");
             // compressed to the real build, not padded to a template
             let len = show.to_ms(before.end) - show.to_ms(before.start);
