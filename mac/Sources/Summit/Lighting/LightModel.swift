@@ -73,6 +73,8 @@ struct LightGenParams: Codable, Equatable, Sendable {
     var scheme = "auto"
     /// [ideas] Auto building blocks: picked per track from the music (LightIdeas.swift); "manual" = `blocks`/`blocks2`.
     var ideas = LightIdeas()
+    /// [seeds] parts kept across a new variation (LightVariation.swift).
+    var locks = LightLocks()
 
     static let styles = ["club", "chill", "party", "big_room", "restraint"]
     static let palettes = ["auto", "warm", "cool", "neon", "pastel", "rainbow"]
@@ -269,7 +271,7 @@ final class LightModel {
             }
             else if part.hasPrefix("sel:") { selectedID = String(part.dropFirst(4)) }
             else if part.hasPrefix("gen:") { generate([String(part.dropFirst(4))]) }
-            else if part.hasPrefix("sheet:") { sheetIDs = [String(part.dropFirst(6))] }
+            else if part.hasPrefix("sheet:") { let ids = [String(part.dropFirst(6))]; prepareSheet(ids); sheetIDs = ids }
             else if part.hasPrefix("addbuild:") { snapshotAddBuild(String(part.dropFirst(9))) }
             else if part == "holdbuild" {
                 Task { @MainActor in
@@ -728,9 +730,10 @@ final class LightModel {
 
     /// Generate (or regenerate) shows for these tracks with `params`, one after another, progress per track.
     /// Undo restores the shows they replaced.
-    func generate(_ ids: [String], params p: LightGenParams? = nil) {
+    /// [seeds] A track with a show keeps its variation (seed, locks, set memory) unless `newVariation`
+    /// (then its seed is rolled, unless locked); without `params` it regenerates with its own stored settings.
+    func generate(_ ids: [String], params given: LightGenParams? = nil, newVariation: Bool = false) {
         guard let app else { return }
-        let p = p ?? params
         let todo = ids.filter { jobs[$0] == nil }
         guard !todo.isEmpty else { return }
         var previous: [String: Data] = [:]
@@ -759,11 +762,29 @@ final class LightModel {
                     let info = try await app.api.performTrack(id)
                     guard info.exists else { throw LightError.missing(info.path) }
                     let dur = app.library.track(id: id).map { Double($0.dur) }
-                    var pj = p
-                    if previous[id] != nil { pj.seed = UInt64.random(in: 2...999_999) }   // Regenerate = a new variation
-                    if pj.ideas.isAuto { pj.ideas.recent = recent.suffix(3).flatMap { $0 } }
-                    pj.ideas.recent_schemes = recentSchemes.suffix(3).flatMap { $0 }
-                    pj.ideas.recent_motifs = Array(recentMotifs.suffix(3))
+                    // [seeds] tweak keeps the variation; New variation rolls it (locked tracks keep theirs)
+                    let st = previous[id].flatMap(LightStoredVariation.read)
+                    var pj = given ?? st?.params ?? self.params
+                    var keep = false
+                    if let st {
+                        if given == nil || todo.count > 1 { pj.locks = st.params.locks }   // each track's own locks
+                        keep = !newVariation || pj.locks.seed
+                        if given == nil || todo.count > 1 { pj.seed = keep ? st.seed : LightStoredVariation.roll() }
+                        else if !keep { pj.seed = LightStoredVariation.roll() }   // one track: the sheet's (typed) number
+                    } else {
+                        pj.locks.motif = nil; pj.locks.schemes = []   // a lock belongs to the show it came from
+                        if newVariation { pj.seed = LightStoredVariation.roll() }
+                    }
+                    if keep, let st {
+                        // the set memory it was made with: a locked / tweaked track isn't reshuffled by its neighbours
+                        pj.ideas.recent = st.params.ideas.recent
+                        pj.ideas.recent_schemes = st.params.ideas.recent_schemes
+                        pj.ideas.recent_motifs = st.params.ideas.recent_motifs
+                    } else {
+                        if pj.ideas.isAuto { pj.ideas.recent = recent.suffix(3).flatMap { $0 } }
+                        pj.ideas.recent_schemes = recentSchemes.suffix(3).flatMap { $0 }
+                        pj.ideas.recent_motifs = Array(recentMotifs.suffix(3))
+                    }
                     let started = Date()
                     _ = try await worker.lighting.generateAndWait(trackId: id, path: info.path, bpm: info.bpm, beatOffset: nil,
                                                                    duration: dur, style: pj.json) { pr in
@@ -811,8 +832,11 @@ final class LightModel {
             ? L("light.gen.done1", en: "Light show ready: {t}", ja: "ライトショー完成：{t}", ["t": title])
             : L("light.gen.doneN", en: "{n} light shows ready", ja: "{n} 曲のライトショー完成", ["n": ok])
         let replaced = previous.filter { $0.value != nil }
+        // [seeds] ⌘Z (Edit › Undo) brings the replaced shows back, like the toast's Undo
+        app.undoManager.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.restore(previous, ids: todo) } }
+        app.undoManager.setActionName(L("light.undo.gen", en: "Generate Light Show", ja: "ライトショーの生成"))
         if !replaced.isEmpty {
-            app.toasts.show(msg, undo: { [weak self] in self?.restore(previous, ids: todo) })
+            app.toasts.show(msg, undo: { app.undoManager.undo() })
         } else if app.router.screen != .lighting {
             app.toasts.show(msg, action: L("light.open", en: "Open", ja: "開く")) { [weak self] in
                 self?.selectedID = todo.first
@@ -853,11 +877,24 @@ final class LightModel {
     func askGenerate(_ ids: [String]) {
         guard let app else { return }
         if let id = ids.first { selectedID = id }
-        if case .generated(let s) = shows[ids.first ?? ""], s != params.style, LightGenParams.styles.contains(s) {
-            params = .preset(s)
-        }
+        prepareSheet(ids)
         sheetIDs = ids
         if app.router.screen != .lighting { app.router.go(.lighting) }
+    }
+
+    /// [seeds] Pre-fill the sheet from the first track's show: its settings and variation (tweak keeps it).
+    func prepareSheet(_ ids: [String]) {
+        if let id = ids.first, let st = LightStoredVariation.load(id) {
+            var p = st.params
+            p.seed = st.seed
+            p.ideas.with = []; p.ideas.without = []
+            params = p
+        } else {
+            if case .generated(let s) = shows[ids.first ?? ""], s != params.style, LightGenParams.styles.contains(s) {
+                params = .preset(s)
+            }
+            params.locks = LightLocks()
+        }
     }
 
     // MARK: SoundSwitch import
@@ -952,6 +989,9 @@ final class LightModel {
                                           : L("light.menu.regen", en: "Regenerate Light Show…", ja: "ライトショーを再生成…"),
                              symbol: "slider.horizontal.3", enabled: !busy) { [weak self] in self?.askGenerate(ids) })
         if !have.isEmpty {
+            items.append(.action(have.count == 1 ? L("light.menu.newVar", en: "New Variation", ja: "新しいバリエーション")
+                                                 : L("light.menu.newVarN", en: "New Variations for {n}", ja: "{n} 曲を新しいバリエーションに", ["n": have.count]),
+                                 symbol: "dice", enabled: !busy) { [weak self] in self?.generate(have, newVariation: true) })
             items.append(.action(L("light.menu.show", en: "Show Light Show", ja: "ライトショーを表示"), symbol: "eye", enabled: n == 1) { [weak self] in
                 self?.selectedID = ids[0]
                 self?.app?.router.go(.lighting)

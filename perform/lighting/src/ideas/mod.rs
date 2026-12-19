@@ -674,7 +674,7 @@ pub fn choose(a: &Analysis, p: &GenParams) -> Option<IdeaPlan> {
         if idea.signature {
             s -= 0.15 * repeats;
         }
-        s += 0.04 * (hash01(p.seed, idea.id) - 0.5);
+        s += 0.04 * (hash01(crate::seeds::stream(p, crate::seeds::IDEAS), idea.id) - 0.5);
         cands.push(Cand { idea, fit, score: s, forced });
     }
     // forced first, then greedily by score (+ a bonus for pairing with what's picked)
