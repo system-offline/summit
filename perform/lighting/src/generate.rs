@@ -690,7 +690,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
         // chunking on the bar grid
         let chunk_bars: usize = match sec.kind {
             SectionKind::Drop | SectionKind::Chorus => {
-                if p.movement > 0.8 && !enp.low {
+                if p.movement > 0.8 {
                     4
                 } else {
                     8

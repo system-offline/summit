@@ -63,13 +63,15 @@ analysis and parameter string). The Low costs about half a millisecond a track.
 | accents (`accents_kept`, `accent_peak`) | all, full | the strongest 40 %, peak × 0.55, photosensitive-safe shaping (soft attack, ≤ 2.5 a second, no stutter) | structural accents (silence gaps, tape stops, swells) are always kept: they are the music's |
 | blocks | as picked | zoetrope flashes and freeze frames off; a compression's brightening off; data scroll / physics body / drift at × 0.6 over a floor | hits by nature; the batch-2 blocks write their own levels |
 
+Phrases are cut at the same bars as High, so a colour change falls on the same beat in both and a switch mid-song never changes the colour on stage.
+
 Unchanged, always: the colour scheme and palette of every section, the motif (family, shape, colours), the
 section plan and its timing, the motion kit, the lanes, dropsync / buildsync alignment (the Low carries its
 High's sync record).
 
 Where it happens:
 
-- `generate.rs`: master level, strobe amount, build drama, the black hold, fills, 4-bar chunking and every
+- `generate.rs`: master level, strobe amount, build drama, the black hold, fills and every
   quantised period go through the profile (`× 1` at High). After the plan is emitted, the later passes
   (blocks, pixels, accents, scheme finish) get `Energy::late_params`: the same parameters turned down.
 - `motion/gen.rs` (`Director`): share of moving phrases, cycle length, which move of the kit a peak and a
