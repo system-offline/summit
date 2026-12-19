@@ -112,7 +112,7 @@ def main():
             cues.append(dict(slot=('ABCDEFGH'[sl] if sl is not None else k[0]), ms=ms_, name=nm or '', src=so))
         np.savez_compressed(os.path.join(out, f'{tid}.npz'), **feat)
         json.dump(dict(id=tid, uid=uid, title=title, artist=artist, genre=genre, path=path, duration_ms=dur * 1000,
-                       grid=dict(source=src, bpm=bpm, first_downbeat_ms=first, dynamic=bool(markers), imported_bpm=imp[0] if imp else None),
+                       grid=dict(source=src, bpm=bpm, first_downbeat_ms=first, dynamic=bool(markers), imported_bpm=imp[0] if imp else None, analysed_bpm=g[0], analysed_first_ms=g[1]),
                        stems=bool(sd), cues=cues), open(os.path.join(out, f'{tid}.json'), 'w'), indent=1)
         print(tid, title, round(dur, 1), len(beats), 'beats', 'stems' if sd else 'NO STEMS', flush=True)
 main()

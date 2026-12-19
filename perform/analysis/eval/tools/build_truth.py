@@ -24,12 +24,12 @@ def flush(cur):
     secs = [dict(start_ms=round(ms(t), 1), start_bar=int(t.split('.')[0]), label=l, lclass=c.split('|')[0], alt=(c.split('|')[1] if '|' in c else None), uncertain=u, note=n) for t, l, c, u, n in cur['secs']]
     spans = []
     if 'vocals' in F:
-        v = 10 * np.log10(np.maximum(F['vocals'], 1e-12)); act = v > np.percentile(v, 95) - 24
+        v = 10 * np.log10(np.maximum(F['vocals'], 1e-12)); act = v > np.percentile(v, 95) - 14
         i = 0; n = len(act); edges = np.concatenate([bt, [bt[-1] + per / 1000]])
         while i < n:
             if act[i]:
                 j = i
-                while j + 1 < n and (act[j + 1] or (j + 2 < n and act[j + 2]) or (j + 3 < n and act[j + 3])): j += 1
+                while j + 1 < n and (act[j + 1] or (j + 2 < n and act[j + 2])): j += 1
                 while not act[j]: j -= 1
                 if j - i >= 1: spans.append((round(float(edges[i]) * 1000, 1), round(float(edges[j + 1]) * 1000, 1)))
                 i = j + 1
@@ -47,7 +47,14 @@ def flush(cur):
              events=[dict(kind=k, start_ms=round(ms(a), 1), end_ms=round(ms(b), 1)) for k, a, b in cur['ev']],
              vocal_spans_ms=spans, confidence=cur['conf'], evidence=' '.join(cur['notes']), version_group=cur['vg'],
              labelled_by='evidence', user_cue_hints=[dict(slot=c['slot'], ms=round(c['ms'], 1)) for c in M['cues']])
-    json.dump(T, open(f"{out}/{M['uid']}.json", 'w'), indent=1, ensure_ascii=False)
+    if g['source'] == 'truth-override':
+        T['grid_analysed'] = dict(bpm=round(g['analysed_bpm'], 4), first_downbeat_ms=round(g['analysed_first_ms'], 2))
+    txt = json.dumps(T, indent=1, ensure_ascii=False)
+    import re
+    txt = re.sub(r'\[\s*([-\d.,\s]+?)\s*\]', lambda m: '[' + ', '.join(m.group(1).split(',')).replace('\n', '').replace('  ', ' ') + ']', txt)
+    txt = re.sub(r'\[([^\[\]{}]*)\]', lambda m: '[' + ' '.join(m.group(1).split()) + ']', txt)
+    json.loads(txt)
+    open(f"{out}/{M['uid']}.json", 'w').write(txt + '\n')
     return M['uid']
 
 cur = None; index = []
