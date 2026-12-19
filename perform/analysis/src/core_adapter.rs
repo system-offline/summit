@@ -570,7 +570,181 @@ fn register(q: &summit_core::jobs::Queue, opts: AnalysisOptions, coarse: Option<
     q.register(Arc::new(KeyAnalyzer));
     q.register(Arc::new(LoudnessAnalyzer));
     q.register(Arc::new(WaveformAnalyzer));
+    // [accents] accent markers: only ever run per track (accents.get / analysis.run_now), never queued in bulk
+    q.register(Arc::new(AccentsAnalyzer { opts, stems: None }));
 }
+
+// ------------------------------------------------------------------ [accents] accent markers (perform/ACCENTS.md)
+
+/// A track's prepared stems, decoded (any rate; on the track's timeline).
+pub struct AccentStems {
+    pub vocals: crate::Pcm,
+    pub drums: crate::Pcm,
+    pub bass: crate::Pcm,
+}
+
+/// Returns the prepared stems of the file at a path, or None when there are none (the analysis then
+/// works from the mix alone). Supplied by the app (`perform_ffi` reads the stems cache).
+pub type StemsProvider = Arc<dyn Fn(&std::path::Path) -> Option<AccentStems> + Send + Sync>;
+
+/// Accent markers, kind "accents": stored as the `accents` blob (JSON of `accents::Accents`).
+/// Never queued in bulk (`analysis.queue_missing` leaves it out): it runs when a track's accents
+/// are first asked for ([`accents_get`]) or with `analysis.run_now`.
+pub struct AccentsAnalyzer {
+    pub opts: AnalysisOptions,
+    pub stems: Option<StemsProvider>,
+}
+
+/// The grid the accents' beat phase refers to — the same pick as the structure analyzer: the
+/// user's grid if it is the active one, else Summit's analysed grid.
+fn accents_grid(stored: &[CoreGrid]) -> Option<&CoreGrid> {
+    stored.iter().find(|g| g.is_active && g.source == "user").or_else(|| stored.iter().find(|g| g.source == "analyzed"))
+}
+
+/// Beat times (s), the index of a downbeat, and the grid's description, for `duration` seconds.
+fn accents_beats(grid: Option<&BeatGrid>, duration: f64, source: &str) -> (Vec<f64>, usize, crate::accents::GridInfo) {
+    match grid {
+        Some(g) => {
+            let b = g.beats(duration);
+            let down = b.iter().position(|x| x.in_bar == 1).unwrap_or(0);
+            let info = crate::accents::GridInfo { bpm: g.bpm, first_beat_ms: g.first_downbeat * 1000.0, beats_per_bar: g.beats_per_bar, source: source.into() };
+            (b.iter().map(|x| x.time).collect(), down, info)
+        }
+        None => (vec![], 0, crate::accents::GridInfo { bpm: 0.0, first_beat_ms: 0.0, beats_per_bar: 4, source: "none".into() }),
+    }
+}
+
+fn section_spans(segs: &[summit_core::library::Segment]) -> Vec<(f64, f64)> {
+    let mut v: Vec<(f64, f64)> = segs.iter().filter(|s| s.level == "section").map(|s| (s.start_ms / 1000.0, s.end_ms / 1000.0)).collect();
+    v.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    v
+}
+
+impl Analyzer for AccentsAnalyzer {
+    fn kind(&self) -> &str {
+        crate::accents::ACCENTS_KIND
+    }
+    fn version(&self) -> u32 {
+        crate::accents::ACCENTS_VERSION
+    }
+    fn run(&self, input: Input<'_>, cx: &Context<'_>) -> Result<Output, String> {
+        if cx.cancelled() {
+            return Err("cancelled".into());
+        }
+        let id = cx.track.id;
+        let (stored, locked, segs) = cx
+            .db
+            .read(|c| {
+                let grids = summit_core::library::grids(c, id)?;
+                let locked: bool = c.query_row("SELECT grid_locked FROM tracks WHERE id = ?", [id], |r| r.get(0)).unwrap_or(false);
+                Ok((grids, locked, summit_core::library::segments(c, id)?))
+            })
+            .map_err(|e| e.to_string())?;
+        let pick = accents_grid(&stored).map(|g| from_core(g, locked));
+        let sections = section_spans(&segs);
+        let stems = self.stems.as_ref().and_then(|f| f(&cx.track.path));
+        let grid_opts = self.opts.clone();
+        let acc = with_pcm(input, |p| {
+            let (grid, source) = match pick {
+                Some(g) => (Some(g), "active"),
+                None => (crate::analyze_grid(p, &grid_opts), "estimated"),
+            };
+            let (beats, downbeat, info) = accents_beats(grid.as_ref(), p.duration(), source);
+            crate::accents::analyse(&crate::accents::Input {
+                pcm: p,
+                beats: &beats,
+                downbeat,
+                beats_per_bar: info.beats_per_bar,
+                sections: &sections,
+                stems: stems.as_ref().map(|s| crate::accents::Stems { vocals: s.vocals.view(), drums: s.drums.view(), bass: s.bass.view() }),
+                grid: info,
+            })
+        })?;
+        let data = serde_json::to_vec(&acc).map_err(|e| e.to_string())?;
+        Ok(Output::Blob { kind: crate::accents::ACCENTS_KIND.into(), format: "json".into(), data })
+    }
+}
+
+/// Register the accents analyzer with a stems provider (replaces the one `register_all` put there).
+pub fn register_accents(q: &summit_core::jobs::Queue, opts: AnalysisOptions, stems: Option<StemsProvider>) {
+    q.register(Arc::new(AccentsAnalyzer { opts, stems }));
+}
+
+/// `accents.kinds {}` → the taxonomy: `[{kind, label, label_ja, color, implemented, use}]`.
+pub fn accents_kinds() -> serde_json::Value {
+    serde_json::Value::Array(
+        crate::accents::taxonomy()
+            .iter()
+            .map(|k| serde_json::json!({"kind": k.kind, "label": k.label, "label_ja": k.label_ja, "color": k.color, "implemented": k.implemented, "use": k.light}))
+            .collect(),
+    )
+}
+
+/// `accents.get {id | uid, compute?: bool = true}` → `{"accents": Accents | null, "status": "done" | "computed" |
+/// "missing" | "failed", "analyzer_version", "updated_at", "error"?}`.
+///
+/// Lazy: with `compute` (the default) a track without accents, or with accents from an older analyzer, is
+/// analysed now on the calling thread and stored. The beat phase, off-beat flag, beat number and section index
+/// are re-derived on every call against the track's current grid and sections.
+pub fn accents_get(db: &summit_core::db::Db, queue: &summit_core::jobs::Queue, p: &serde_json::Value) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    let id = match p.get("id").and_then(serde_json::Value::as_i64).or_else(|| p.get("track_id").and_then(serde_json::Value::as_i64)) {
+        Some(id) => id,
+        None => {
+            let uid = p.get("uid").and_then(serde_json::Value::as_str).ok_or("id or uid: missing")?.to_string();
+            db.read(|c| summit_core::library::track_id_by_uid(c, &uid)).map_err(|e| e.to_string())?.ok_or_else(|| format!("no track {uid}"))?
+        }
+    };
+    let compute = p.get("compute").and_then(serde_json::Value::as_bool).unwrap_or(true);
+    type Row = (Vec<u8>, Option<i64>, Option<i64>);
+    let read = || -> Result<Option<Row>, String> {
+        db.read(|c| {
+            let mut st = c.prepare_cached("SELECT data, analyzer_version, updated_at FROM analysis_blobs WHERE track_id = ?1 AND kind = ?2")?;
+            let mut rows = st.query((id, crate::accents::ACCENTS_KIND))?;
+            Ok(match rows.next()? {
+                Some(r) => Some((r.get(0)?, r.get(1)?, r.get(2)?)),
+                None => None,
+            })
+        })
+        .map_err(|e| e.to_string())
+    };
+    let current = |r: &Option<Row>| r.as_ref().is_some_and(|r| r.1 == Some(crate::accents::ACCENTS_VERSION as i64));
+    let mut row = read()?;
+    let mut status = "done";
+    if !current(&row) {
+        if !compute {
+            return Ok(json!({"accents": null, "status": "missing", "analyzer_version": null, "updated_at": null}));
+        }
+        queue.run_now(id, &[crate::accents::ACCENTS_KIND.to_string()]).map_err(|e| e.to_string())?;
+        row = read()?;
+        status = "computed";
+        if !current(&row) {
+            let err: Option<String> = db
+                .read(|c| Ok(c.query_row("SELECT error FROM analysis_state WHERE track_id = ? AND kind = 'accents' AND status = 'failed'", [id], |r| r.get(0)).ok()))
+                .map_err(|e| e.to_string())?;
+            return Ok(json!({"accents": null, "status": "failed", "analyzer_version": null, "updated_at": null, "error": err.unwrap_or_else(|| "accents were not produced".into())}));
+        }
+    }
+    let (data, version, updated) = row.unwrap();
+    let mut acc: crate::accents::Accents = serde_json::from_slice(&data).map_err(|e| format!("accents blob: {e}"))?;
+    // re-derive the grid-dependent fields against the grid and sections as they are now
+    let (stored, locked, segs) = db
+        .read(|c| {
+            let grids = summit_core::library::grids(c, id)?;
+            let locked: bool = c.query_row("SELECT grid_locked FROM tracks WHERE id = ?", [id], |r| r.get(0)).unwrap_or(false);
+            Ok((grids, locked, summit_core::library::segments(c, id)?))
+        })
+        .map_err(|e| e.to_string())?;
+    if let Some(g) = accents_grid(&stored).map(|g| from_core(g, locked)) {
+        let (beats, downbeat, info) = accents_beats(Some(&g), acc.duration_ms / 1000.0 + 1.0, "active");
+        let b = crate::accents::Beats { t: &beats, downbeat, bpb: info.beats_per_bar.max(1) as usize };
+        crate::accents::derive(&mut acc.accents, &b, &section_spans(&segs));
+        acc.summary = crate::accents::summarise(&acc.accents, b.bpb);
+        acc.grid = info;
+    }
+    Ok(json!({"accents": acc, "status": status, "analyzer_version": version, "updated_at": updated}))
+}
+// ------------------------------------------------------------------ end [accents]
 
 /// Apply a hand edit to a stored grid: `edit` gets this crate's grid and returns the edited one,
 /// which comes back as a `user` row for `library::put_grid(track, "user", …)`.

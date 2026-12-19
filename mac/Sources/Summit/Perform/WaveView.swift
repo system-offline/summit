@@ -141,6 +141,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
             e.gridBeats(deck: deck, from: m.playhead[deck] - span, to: m.playhead[deck] + span, into: &beatBuf)
             inp.beats = beatBuf
         }
+        if kind == .zoom { inp.accents = PerformAccentStore.shared.ticks(uid: m.trackIDs[deck]) }   // [accents] nil unless toggled on
         return inp
     }
 
@@ -159,6 +160,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
                            m.waveforms[deck] == nil ? 0 : 1]
         for i in 0..<8 { s.append(d.hotcues[i] ?? -1) }
         if let l = m.frame?.deck(deck).loop { s.append(l.start); s.append(l.end) }
+        if kind == .zoom { s.append(Double(PerformAccentStore.shared.gen)) }   // [accents]
         return s
     }
 
@@ -245,6 +247,15 @@ final class PerformWaveView: NSView, PerformFrameSink {
                     }
                     n += 1
                 }
+            }
+        }
+
+        // [accents] Accent markers (only when toggled on in Perform): short ticks under the top beat ticks.
+        if kind == .zoom, d.loaded, let acc = inp.accents {
+            let tEnd = tStart + Double(W) * secPerPx
+            for a in acc where a.t >= tStart && a.t <= tEnd && rects.count < PerformWaveView.maxRects - 60 {
+                let ax = x(a.t)
+                add(ax - 1 * s, H * 0.15, ax + 1 * s, H * 0.30, SIMD4(a.rgb.x, a.rgb.y, a.rgb.z, a.alpha))
             }
         }
 
@@ -490,6 +501,8 @@ struct WaveInput: @unchecked Sendable {
     /// [sync] The selected grid's beats around the playhead (time, place in bar, unsure); nil =
     /// draw the even grid from bpm + beatOffset.
     var beats: [GridBeat]? = nil
+    /// [accents] Accent ticks of the deck's track (nil = off).
+    var accents: [PerformAccentTick]? = nil
     var loop: (start: Double, end: Double)?
     var gen: UInt64
     var wave: Waveform?

@@ -30,7 +30,7 @@ final class GridEditorWindows: NSObject, NSWindowDelegate {
         w.titlebarAppearsTransparent = true
         w.backgroundColor = NSColor(Tokens.bg)
         w.appearance = NSAppearance(named: .darkAqua)
-        w.minSize = NSSize(width: 860, height: 560)
+        w.minSize = NSSize(width: 860, height: 610)   // [accents] +50 for the accent lane and legend
         w.isReleasedWhenClosed = false
         let host = NSHostingView(rootView: GridEditorView(model: model).padding(.top, 22))
         host.sizingOptions = [.minSize]
@@ -51,6 +51,13 @@ final class GridEditorWindows: NSObject, NSWindowDelegate {
 
     /// Snapshot mode (`SUMMIT_SNAPSHOT_GRIDEDIT=<uid>`): the editor as the window's content.
     static func snapshotView(uid: String, core: SummitCore) -> some View {
-        GridEditorView(model: GridEditorModel(uid: uid, core: core))
+        let m = GridEditorModel(uid: uid, core: core)
+        // [accents] snapshot only: SUMMIT_SNAPSHOT_GE_SPAN=<seconds in view>, SUMMIT_SNAPSHOT_GE_AT=<view start, s>
+        let env = ProcessInfo.processInfo.environment
+        if let v = env["SUMMIT_SNAPSHOT_GE_SPAN"].flatMap(Double.init) { m.span = min(max(v, 1.5), 64) }
+        if let v = env["SUMMIT_SNAPSHOT_GE_AT"].flatMap(Double.init) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { m.viewStart = v }
+        }
+        return GridEditorView(model: m)
     }
 }

@@ -27,7 +27,13 @@ struct GridEditorView: View {
                     BeatlabGridWhyStrip(why: model.gridWhy, editingAnalysed: model.state.grid?.source == "analyzed")
                     Hairline()
                 }
-                GEZoomedWave(model: model).frame(minHeight: 150)
+                GEZoomedWave(model: model).frame(minHeight: 120)
+                    // [accents] faint ticks up into the waveform (under the ruler, over the sections strip)
+                    .overlay { if model.accents.show { AMWaveTicks(model: model, accents: model.accents).padding(.top, 24).padding(.bottom, 16) } }
+                if model.accents.show { AMLane(model: model, accents: model.accents) }
+                AMLegendBar(model: model, accents: model.accents)
+                Hairline()
+                // [/accents]
                 GEOverview(model: model).frame(height: 38)
                 Hairline()
                 HStack(alignment: .top, spacing: 0) {

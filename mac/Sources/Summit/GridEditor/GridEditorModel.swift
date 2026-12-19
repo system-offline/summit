@@ -61,6 +61,8 @@ final class GridEditorModel {
     private(set) var segments: [GESegment] = []
     /// [beatlab] Why the analysed grid is what it is (tracker, class, static fit); nil = nothing stored.
     private(set) var gridWhy: BeatGridWhy?
+    /// [accents] The track's accent markers (lane under the waveform, legend, signature line).
+    let accents = AccentMarkersModel()
     private(set) var detail: GEWave?
     private(set) var overview: GEWave?
     private(set) var busy: String?
@@ -118,6 +120,7 @@ final class GridEditorModel {
             // Nothing analysed yet: do it now (a few hundred ms), so the editor never opens on an empty screen.
             if active == nil || analyzedGrid == nil || detail == nil || segments.isEmpty { analyse() }
         }
+        if busy == nil { accents.load(core: core, trackID: trackID) }   // [accents] lazy: analyses the track if it has none yet
     }
 
     static func cueOrder(_ a: CoreCue, _ b: CoreCue) -> Bool {
