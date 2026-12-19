@@ -89,8 +89,8 @@ fn old_shows_render_byte_identically() {
     let mut checked = 0;
     let mut t = 0.0;
     while t < story().duration {
-        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: t, rate: 1.0, volume: 1.0, bpm: show.meta.bpm, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN };
-        let inp = MixInput { decks: [d, DeckInput::default()], crossfader: 0.5, published_at: 0.0 };
+        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: t, rate: 1.0, volume: 1.0, bpm: show.meta.bpm, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+        let inp = MixInput { decks: perform_lighting::render::pad2([d, DeckInput::default()]), crossfader: 0.5, published_at: 0.0 };
         let u = r.render(&inp, 0.0, &s).to_vec();
         for (fi, f) in v.fixtures.iter().enumerate() {
             let l = r.looks[fi];

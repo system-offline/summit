@@ -48,8 +48,8 @@ pub fn render_strip(show: &Show, venue: &Venue, fps: f64) -> Strip {
     for k in 0..samples {
         let pos = start_s + k as f64 / fps;
         now += 1.0 / fps;
-        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: pos, rate: 1.0, volume: 1.0, bpm, beat_offset: off, loop_start: f64::NAN, loop_end: f64::NAN };
-        r.render(&MixInput { decks: [d, DeckInput::default()], crossfader: 0.0, published_at: 0.0 }, now, &settings);
+        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: pos, rate: 1.0, volume: 1.0, bpm, beat_offset: off, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+        r.render(&MixInput { decks: crate::render::pad2([d, DeckInput::default()]), crossfader: 0.0, published_at: 0.0 }, now, &settings);
         for (f, l) in r.looks.iter().enumerate().take(n) {
             let i = l.intensity.clamp(0.0, 1.0);
             // white / amber emitters show as white / amber on screen

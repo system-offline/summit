@@ -19,8 +19,8 @@ fn main_venue() -> Venue {
 }
 
 fn input(t: f64) -> MixInput {
-    let d = |p: f64| DeckInput { loaded: true, load_gen: 1, playing: true, position: p, rate: 1.0, volume: 1.0, bpm: 126.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN };
-    MixInput { decks: [d(t), d(t + 30.0)], crossfader: 0.5, published_at: 0.0 }
+    let d = |p: f64| DeckInput { loaded: true, load_gen: 1, playing: true, position: p, rate: 1.0, volume: 1.0, bpm: 126.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+    MixInput { decks: perform_lighting::render::pad2([d(t), d(t + 30.0)]), crossfader: 0.5, published_at: 0.0 }
 }
 
 fn show(fx: Option<PixelFx>) -> Show {

@@ -2,7 +2,9 @@
 //! lights follow other DJs on CDJs/XDJs. Contract documented in perform/LIGHTING.md
 //! ("Pro DJ Link deck source").
 //!
-//! - Two Summit lighting decks ← two players ([`DeckAssign`], automatic = two lowest numbers).
+//! - Up to four Summit lighting decks ← players ([`DeckAssign`], automatic = lowest numbers in
+//!   order). No deck is reserved: the mix brain (`perform_lighting::mix`) works out who leads
+//!   from what the link reports (on air = audible).
 //! - With an absolute position (CDJ-3000) the deck position is the real playhead, so a show
 //!   generated for the matched Summit track lines up (bpm/beat offset from the matched track).
 //! - Without it (older players, passive), position is a **beat clock**: whole beats counted from
@@ -45,6 +47,8 @@ pub fn deck_input(p: &Player, a: &DeckAssign, now: f64) -> DeckInput {
             beat_offset: a.beat_offset.unwrap_or(0.0),
             loop_start: f64::NAN,
             loop_end: f64::NAN,
+            // every deck straight through (the DJM owns the crossfader; on-air already says who is heard)
+            mix: perform_lighting::DeckMix { xf_side: perform_lighting::XfSide::Thru, ..Default::default() },
         };
     }
     // Beat clock.
@@ -68,6 +72,8 @@ pub fn deck_input(p: &Player, a: &DeckAssign, now: f64) -> DeckInput {
         beat_offset: 0.0,
         loop_start: f64::NAN,
         loop_end: f64::NAN,
+        // every deck straight through (the DJM owns the crossfader; on-air already says who is heard)
+        mix: perform_lighting::DeckMix { xf_side: perform_lighting::XfSide::Thru, ..Default::default() },
     }
 }
 
@@ -77,13 +83,13 @@ impl DeckSource for LinkDeckSource {
         let players = self.shared.deck_players();
         let assign = self.shared.decks.lock().unwrap().clone();
         let link = self.shared.link.lock().unwrap();
-        let mut decks = [DeckInput { loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() }; 2];
-        for i in 0..2 {
+        let mut decks = [DeckInput { loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() }; perform_lighting::DECKS];
+        for i in 0..perform_lighting::DECKS {
             if let Some(p) = players[i].and_then(|n| link.players.get(&n)) {
                 decks[i] = deck_input(p, &assign[i], now);
             }
         }
-        // Both on air: crossfader centre (each deck weighted by its own volume).
+        // The link reports no faders or EQ: on air = audible. The crossfader is not known (centre).
         MixInput { decks, crossfader: 0.5, published_at: 0.0 }
     }
     fn now(&mut self) -> f64 {

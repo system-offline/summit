@@ -31,6 +31,9 @@ pub struct LightState {
     pub follow: crate::lighting_link::Follow,
 }
 
+/// Decks the lights follow (all of the engine's).
+pub const PE_LIGHT_DECKS: usize = perform_lighting::DECKS;
+
 pub const PE_LIGHT_OUTPUT_NONE: i32 = 0;
 pub const PE_LIGHT_OUTPUT_ARTNET: i32 = 1;
 pub const PE_LIGHT_OUTPUT_ENTTEC: i32 = 2;
@@ -42,10 +45,15 @@ pub struct PELightFrame {
     pub enabled: bool,
     pub running: bool,
     pub blackout: bool,
+    /// Legacy: follow mode is "loudest".
     pub follow_master: bool,
     /// An output is set and its last send succeeded.
     pub output_ok: bool,
-    pub _pad: [u8; 3],
+    /// [mixlight] 0 auto (follows the mix), 1 faders, 2 loudest deck.
+    pub follow_mode: u8,
+    /// [mixlight] Leading deck and the other primary in the blend (−1 = none; Auto only).
+    pub lead: i8,
+    pub second: i8,
     pub fixture_count: u32,
     /// Measured render rate (target 44).
     pub fps: f32,
@@ -55,13 +63,25 @@ pub struct PELightFrame {
     pub master: f32,
     pub frames: u64,
     /// Per deck: 0 none, 1 show, 2 autoloop.
-    pub deck_light: [i32; 2],
-    /// Per deck mix weight (volume² × crossfader; 0 = not contributing).
-    pub weights: [f32; 2],
+    pub deck_light: [i32; PE_LIGHT_DECKS],
+    /// Per deck mix weight (0 = not contributing).
+    pub weights: [f32; PE_LIGHT_DECKS],
     /// Per deck position (s) the lights were rendered at.
-    pub positions: [f64; 2],
+    pub positions: [f64; PE_LIGHT_DECKS],
     pub jobs_running: u32,
     pub _pad2: u32,
+    /// [mixlight] Per deck: role now (0 off, 1 lead, 2 second primary, 3 layer), kind (1 = layer,
+    /// inferred or chosen, audible or not), the user's choice (0 auto, 1 primary, 2 layer).
+    pub roles: [u8; PE_LIGHT_DECKS],
+    pub layer: [u8; PE_LIGHT_DECKS],
+    pub role_choice: [u8; PE_LIGHT_DECKS],
+    /// [mixlight] Deck the lead is held on (−1 = not held); deck a handover is waiting for a beat for.
+    pub hold: i8,
+    pub pending: i8,
+    pub _pad3: [u8; 2],
+    /// [mixlight] Share of the fixtures the second primary's show is on (0..0.5).
+    pub share: f32,
+    pub _pad4: u32,
 }
 
 /// One fixture's current output (venue fixture order), for previews / the visualizer.
@@ -102,8 +122,8 @@ impl DeckSource for EngineSource {
     fn read(&mut self) -> MixInput {
         let f = self.0.frame();
         let s = &f.snap;
-        let mut decks = [DeckInput::default(); 2];
-        for i in 0..2 {
+        let mut decks = [DeckInput::default(); PE_LIGHT_DECKS];
+        for i in 0..PE_LIGHT_DECKS {
             let d = &s.decks[i];
             decks[i] = DeckInput {
                 loaded: f.status[i] == DeckStatus::Ready,
@@ -116,12 +136,33 @@ impl DeckSource for EngineSource {
                 beat_offset: d.beat_offset,
                 loop_start: d.loop_start,
                 loop_end: d.loop_end,
+                mix: deck_mix(d),
             };
         }
         MixInput { decks, crossfader: s.crossfader, published_at: if s.host_ticks == 0 { 0.0 } else { host_seconds(s.host_ticks) } }
     }
     fn now(&mut self) -> f64 {
         host_seconds(host_ticks())
+    }
+}
+
+/// [mixlight] The deck's channel strip as the lights' mix brain reads it.
+fn deck_mix(d: &perform_engine::state::DeckSnap) -> perform_lighting::DeckMix {
+    use perform_engine::dsp::{eq_gain, FILTER_DEAD};
+    let f = d.filter.clamp(0.0, 1.0) - 0.5;
+    let filter = if f.abs() <= FILTER_DEAD { 0.0 } else { (f.signum() * (f.abs() - FILTER_DEAD) / (0.5 - FILTER_DEAD)) as f32 };
+    let st = &d.stems;
+    perform_lighting::DeckMix {
+        eq: [eq_gain(d.eq[0]), eq_gain(d.eq[1]), eq_gain(d.eq[2])],
+        filter,
+        stems: if st.ready { std::array::from_fn(|k| if st.on[k] { st.level[k] } else { 0.0 }) } else { [1.0; 4] },
+        xf_side: match d.xf_assign {
+            0 => perform_lighting::XfSide::A,
+            1 => perform_lighting::XfSide::Thru,
+            _ => perform_lighting::XfSide::B,
+        },
+        duration: d.duration,
+        speed: if d.playing && d.rate > 0.0 { (d.speed / d.rate) as f32 } else { 1.0 },
     }
 }
 
@@ -171,8 +212,8 @@ pub fn import_venue(name: &str) -> Result<Venue, String> {
 }
 
 fn bad_deck(deck: i32) -> bool {
-    if !(0..=1).contains(&deck) {
-        set_error(format!("deck must be 0 or 1, got {deck}"));
+    if !(0..PE_LIGHT_DECKS as i32).contains(&deck) {
+        set_error(format!("deck must be 0..3, got {deck}"));
         return true;
     }
     false
@@ -530,7 +571,8 @@ pub extern "C" fn pe_light_serial_ports_json() -> *mut c_char {
 }
 
 /// Commands as JSON: {"type":"blackout","on":bool} | {"type":"master","value":0..1} |
-/// {"type":"follow_master","on":bool} | {"type":"autoloop","name":"dynamic"|"upbeat"|"smooth"|"random"|null} |
+/// {"type":"follow","mode":"auto"|"faders"|"loudest"} | {"type":"hold","deck":0..3|null} |
+/// {"type":"role","deck":0..3,"role":"auto"|"primary"|"layer"} | {"type":"follow_master","on":bool} (legacy) | {"type":"autoloop","name":"dynamic"|"upbeat"|"smooth"|"random"|null} |
 /// {"type":"source","name":"engine"|"prodjlink"} (which decks the lights follow; lighting_link.rs).
 #[no_mangle]
 pub unsafe extern "C" fn pe_light_command(h: *const PEEngine, json: *const c_char) -> i32 {
@@ -561,7 +603,38 @@ pub unsafe extern "C" fn pe_light_command(h: *const PEEngine, json: *const c_cha
             },
             "follow_master" => {
                 let on = j["on"].as_bool().unwrap_or(true);
-                Box::new(move |s| s.follow_master = on)
+                // legacy switch: on = loudest deck only, off = blend by the faders
+                Box::new(move |s| s.follow = if on { perform_lighting::FollowMode::Loudest } else { perform_lighting::FollowMode::Faders })
+            }
+            // [mixlight]
+            "follow" => match j["mode"].as_str().and_then(perform_lighting::FollowMode::parse) {
+                Some(m) => Box::new(move |s| s.follow = m),
+                None => {
+                    set_error("follow: mode must be auto | faders | loudest");
+                    return PE_ERR_ARG;
+                }
+            },
+            "hold" => {
+                let deck = j["deck"].as_u64().map(|d| d as usize).filter(|d| *d < PE_LIGHT_DECKS);
+                Box::new(move |s| s.hold = deck)
+            }
+            "role" => {
+                let role = match j["role"].as_str().unwrap_or("auto") {
+                    "auto" => perform_lighting::RoleChoice::Auto,
+                    "primary" => perform_lighting::RoleChoice::Primary,
+                    "layer" => perform_lighting::RoleChoice::Layer,
+                    r => {
+                        set_error(format!("role: unknown role {r:?} (auto | primary | layer)"));
+                        return PE_ERR_ARG;
+                    }
+                };
+                match j["deck"].as_u64().map(|d| d as usize).filter(|d| *d < PE_LIGHT_DECKS) {
+                    Some(d) => Box::new(move |s| s.roles[d] = role),
+                    None => {
+                        set_error("role: deck must be 0..3");
+                        return PE_ERR_ARG;
+                    }
+                }
             }
             "autoloop" => {
                 let name = j["name"].as_str().map(str::to_string);
@@ -604,7 +677,7 @@ fn set_source(p: &PEEngine, name: &str) -> i32 {
     if let Some(s) = &l.system {
         if old != m {
             let gens = p.engine.frame().load_gen;
-            for d in 0..2 {
+            for d in 0..PE_LIGHT_DECKS {
                 let show = match (&l.follow.engine_loads[d], m) {
                     (Some((id, g)), SOURCE_ENGINE) if *g == gens[d] => Show::load(id).ok().map(|sh| (sh, *g)),
                     _ => None,
@@ -642,7 +715,13 @@ pub unsafe extern "C" fn pe_light_frame(h: *const PEEngine, out: *mut PELightFra
                 f.fps = st.fps;
                 f.render_us = st.render_us;
                 f.frames = st.frames;
-                f.deck_light = [st.deck_light[0] as i32, st.deck_light[1] as i32];
+                f.deck_light = st.deck_light.map(|d| d as i32);
+                f.lead = st.mix.lead;
+                f.second = st.mix.second;
+                f.pending = st.mix.pending;
+                f.share = st.mix.share;
+                f.roles = st.mix.roles.map(|r| r as u8);
+                f.layer = st.mix.layer.map(|l| l as u8);
                 f.weights = st.weights;
                 f.positions = st.positions;
                 s.settings()
@@ -650,7 +729,15 @@ pub unsafe extern "C" fn pe_light_frame(h: *const PEEngine, out: *mut PELightFra
             None => l.settings.clone().unwrap_or_default(),
         };
         f.blackout = settings.blackout;
-        f.follow_master = settings.follow_master;
+        f.follow_master = settings.follow == perform_lighting::FollowMode::Loudest;
+        f.follow_mode = settings.follow as u8;
+        f.hold = settings.hold.map(|d| d as i8).unwrap_or(-1);
+        f.role_choice = settings.roles.map(|r| r as u8);
+        if f.follow_mode != 0 || !f.enabled {
+            f.lead = -1;
+            f.second = -1;
+            f.pending = -1;
+        }
         f.master = settings.master;
         *out = f;
         PE_OK
@@ -788,7 +875,7 @@ pub unsafe extern "C" fn pe_light_status_json(h: *const PEEngine) -> *mut c_char
             "show_ids": st.as_ref().map(|s| s.show_ids.to_vec()).unwrap_or_default(),
             "fps": st.as_ref().map(|s| s.fps),
             "settings": {"master": settings.master, "blackout": settings.blackout,
-                         "follow_master": settings.follow_master, "autoloop": settings.autoloop},
+                         "follow_master": settings.follow == perform_lighting::FollowMode::Loudest, "follow": settings.follow.name(), "hold": settings.hold, "autoloop": settings.autoloop},
             "styles": perform_lighting::generate::STYLES,
             "autoloops": perform_lighting::autoloop::NAMES,
             "jobs_running": l.jobs.running(),

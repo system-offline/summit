@@ -9,6 +9,10 @@
 #[allow(dead_code)]
 mod mixeval;
 use mixeval::*;
+// [mixlight] the candidate: the mix brain (src/mix.rs) behind the yardstick's interface
+#[path = "../tests/mixpolicy/mod.rs"]
+#[allow(dead_code)]
+mod mixpolicy;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -40,6 +44,11 @@ fn main() {
     let opts = ScoreOpts::default();
     show("today (volume² × crossfader, decks 1–2)", &score(&scenes, &opts, || baseline::Today::new(false)));
     show("today, follow master", &score(&scenes, &opts, || baseline::Today::new(true)));
+    // [mixlight]
+    show("mix brain (src/mix.rs), no hints", &score(&scenes, &opts, mixpolicy::Brain::new));
+    show("mix brain, layer decks tagged by hand", &score(&scenes, &ScoreOpts { hints: true, ..opts }, mixpolicy::Brain::new));
+    let rep = score(&scenes, &ScoreOpts { jitter: 4, ..opts }, mixpolicy::Brain::new);
+    println!("mix brain, with 4 human-played variants per scenario: cost {:.1} over {} runs ({:.1} per run)", rep.cost, rep.scenes.len(), rep.cost / rep.scenes.len() as f64);
     let played = ScoreOpts { jitter: 4, ..opts };
     let rep = score(&scenes, &played, || baseline::Today::new(false));
     println!("today, with 4 human-played variants per scenario: cost {:.1} over {} runs ({:.1} per run)", rep.cost, rep.scenes.len(), rep.cost / rep.scenes.len() as f64);

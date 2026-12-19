@@ -5,7 +5,7 @@
 use super::effects::{self, Ctx, Frame, Px};
 use super::live::PxLive;
 use super::{emitted_to_look, summarize, PixelMap};
-use crate::render::PreparedShow;
+use crate::render::{PreparedShow, DECKS};
 use crate::show::{Effect, Look};
 use crate::venue::Venue;
 
@@ -14,8 +14,8 @@ const VROWS: usize = 16;
 
 pub struct RenderPx {
     pub map: PixelMap,
-    deck_cells: [Vec<Look>; 2],
-    deck_px: [bool; 2],
+    deck_cells: [Vec<Look>; DECKS],
+    deck_px: [bool; DECKS],
     /// Final per-cell looks (pixel fixtures, `map.range(fi)`), valid when `!uniform`.
     pub cells: Vec<Look>,
     /// True = no per-cell content this frame: every cell shows its fixture's look.
@@ -24,7 +24,7 @@ pub struct RenderPx {
     claimed: Vec<bool>,
     frame: Box<Frame>,
     /// Per deck: (PreparedShow address, has pixel content) so the check runs once per show.
-    cache: [(usize, bool); 2],
+    cache: [(usize, bool); DECKS],
     pub live: PxLive,
     /// y of every cell (0..1 along its bar), same layout as `cells`.
     cell_y: Vec<f32>,
@@ -54,14 +54,14 @@ impl RenderPx {
             }
         }
         RenderPx {
-            deck_cells: [vec![Look::DARK; map.ncells], vec![Look::DARK; map.ncells]],
-            deck_px: [false; 2],
+            deck_cells: std::array::from_fn(|_| vec![Look::DARK; map.ncells]),
+            deck_px: [false; DECKS],
             cells: vec![Look::DARK; map.ncells],
             uniform: true,
             pre: vec![Look::DARK; n],
             claimed: vec![false; n],
             frame: Box::new(Frame::blank()),
-            cache: [(0, false); 2],
+            cache: [(0, false); DECKS],
             live: PxLive::default(),
             cell_y,
             repx: vec![false; n],
@@ -245,8 +245,8 @@ impl RenderPx {
 
     /// Mix the decks' cells with the same rule as fixture looks (weights `w`); `scratch` are the
     /// decks' fixture looks (a deck without cell content shows its fixture look in every cell).
-    pub fn mix(&mut self, w: &[f64; 2], scratch: &[Vec<Look>; 2]) {
-        let any = (0..2).any(|i| self.deck_px[i] && w[i] > 0.0);
+    pub fn mix(&mut self, blend: &crate::mix::Blend, shares: &crate::mix::Shares, share: f32, scratch: &[Vec<Look>; DECKS]) {
+        let any = (0..DECKS).any(|i| self.deck_px[i] && blend.w[i] > 0.0);
         if !any || !self.map.has_pixels() {
             self.uniform = true;
             return;
@@ -256,28 +256,28 @@ impl RenderPx {
             if fc.cells <= 1 {
                 continue;
             }
+            let own = shares.own(fi, share);
             for ci in fc.cell0 as usize..fc.cell0 as usize + fc.cells as usize {
-                let mut inten = 0.0f32;
-                let mut col = [0.0f32; 6];
-                for i in 0..2 {
-                    if w[i] <= 0.0 {
-                        continue;
-                    }
-                    let l = if self.deck_px[i] { self.deck_cells[i][ci] } else { scratch[i][fi] };
-                    let k = w[i] as f32 * l.intensity;
-                    inten += k;
-                    for c in 0..6 {
-                        col[c] += l.color[c] * k;
-                    }
-                }
-                if inten > 0.0 {
-                    for c in col.iter_mut() {
-                        *c /= inten;
-                    }
-                }
-                self.cells[ci] = Look { color: col, intensity: inten.min(1.0) };
+                let (px, cells) = (&self.deck_px, &self.deck_cells);
+                self.cells[ci] = blend.mix(own, |i| if px[i] { cells[i][ci] } else { scratch[i][fi] });
             }
         }
+    }
+
+    /// [mixlight] `mix` for a single show on deck 0 at full (samplers, demos): `looks` are its fixture looks.
+    pub fn mix_one(&mut self, looks: &[Look]) {
+        if !self.deck_px[0] || !self.map.has_pixels() {
+            self.uniform = true;
+            return;
+        }
+        self.uniform = false;
+        for fc in self.map.fx.iter() {
+            if fc.cells > 1 {
+                let r = fc.cell0 as usize..fc.cell0 as usize + fc.cells as usize;
+                self.cells[r.clone()].copy_from_slice(&self.deck_cells[0][r]);
+            }
+        }
+        let _ = looks;
     }
 
     /// Fixture looks before the live layer and master (to carry their changes onto the cells).

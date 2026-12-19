@@ -30,13 +30,16 @@ pub struct DeckAssign {
     pub gen: u64,
 }
 
+/// Lighting decks a link can feed (one per player, up to four).
+pub const DECKS: usize = 4;
+
 pub struct Shared {
     pub link: Mutex<Link>,
     pub stop: AtomicBool,
     pub start: Instant,
     pub errors: Mutex<Vec<String>>,
     pub bound: Mutex<Vec<u16>>,
-    pub decks: Mutex<[DeckAssign; 2]>,
+    pub decks: Mutex<[DeckAssign; DECKS]>,
     /// Datagrams fed by hand (simulation), not from sockets.
     pub injected: std::sync::atomic::AtomicU64,
 }
@@ -57,13 +60,13 @@ impl Shared {
         self.start.elapsed().as_secs_f64()
     }
 
-    /// Players feeding Summit decks 0 and 1 now.
-    pub fn deck_players(&self) -> [Option<u8>; 2] {
+    /// Players feeding Summit's lighting decks now (chosen, else the lowest player numbers in order).
+    pub fn deck_players(&self) -> [Option<u8>; DECKS] {
         let decks = self.decks.lock().unwrap();
         let link = self.link.lock().unwrap();
         let mut auto = link.players.keys().copied().filter(|n| !decks.iter().any(|d| d.player == Some(*n)));
-        let mut out = [None, None];
-        for i in 0..2 {
+        let mut out = [None; DECKS];
+        for i in 0..DECKS {
             out[i] = decks[i].player.or_else(|| auto.next());
         }
         out
