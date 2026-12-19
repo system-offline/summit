@@ -170,6 +170,9 @@ impl Compiler<'_> {
         let field = n.get("field").and_then(Value::as_str).unwrap_or("");
         let day = 86_400_000f64;
         Ok(match field {
+            // An unfinished rule (no tag / key / type picked yet) doesn't narrow anything.
+            "tag" if n.get("value").and_then(Value::as_str).unwrap_or("").trim().is_empty() && n.get("tag_id").is_none() => "1".into(),
+            "key" | "file_type" if strs(n, "values").is_empty() => "1".into(),
             "tag" => {
                 let ids = self.tag_ids(n)?;
                 if ids.is_empty() {

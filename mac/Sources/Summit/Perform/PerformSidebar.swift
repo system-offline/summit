@@ -210,7 +210,8 @@ struct PerformPlaylistRow: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            Image(systemName: "music.note.list").font(.system(size: 10.5)).foregroundStyle(selected || targeted ? Tokens.hi : Tokens.muted)
+            Image(systemName: p.isSmart ? "line.3.horizontal.decrease.circle" : "music.note.list")   // [library] smart icon
+                .font(.system(size: 10.5)).foregroundStyle(selected || targeted ? Tokens.hi : p.isSmart ? Tokens.cyan : Tokens.muted)
                 .frame(width: 14)
             if state.renaming == p.id {
                 TextField("", text: $draft)
@@ -246,7 +247,7 @@ struct PerformPlaylistRow: View {
         .onHover { hover = $0 }
         .onTapGesture(count: 2) { if !readOnly { state.renaming = p.id } }
         .simultaneousGesture(TapGesture().onEnded { state.source = .playlist(p.id) })
-        .help(readOnly ? Strings.mirrorTip : PerfS.playlistRowHelp)
+        .help(readOnly ? Strings.mirrorTip : p.isSmart ? p.smartRules.sentence() : PerfS.playlistRowHelp)
         .contextMenu {
             Button(PerfS.open) { state.source = .playlist(p.id) }
             if !readOnly {
@@ -254,7 +255,7 @@ struct PerformPlaylistRow: View {
                 Button(PerfS.delete) { delete() }
             }
         }
-        .modifier(PerformDropIDs(targeted: $targeted, onDropIDs: readOnly ? nil : { ids in
+        .modifier(PerformDropIDs(targeted: $targeted, onDropIDs: readOnly || p.isSmart ? nil : { ids in   // [library] smart: rules decide
             playlists.add(ids, to: p.id)
             state.flash = p.id
             Task { try? await Task.sleep(for: .milliseconds(600)); if state.flash == p.id { state.flash = nil } }

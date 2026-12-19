@@ -105,6 +105,17 @@ enum PlaylistActions {
         return id
     }
 
+    /// [library] A new smart playlist (starts as "all tracks"): open it with the rule editor showing.
+    @discardableResult
+    static func newSmart(_ model: AppModel, folder: Int? = nil, rules: SmartNode = .group(any: false, [.rule(.tag)])) async -> Int? {
+        let store = model.playlists
+        let name = PlaylistLogic.uniqueName(SmartS.newSmart, taken: store.playlists.map(\.name))
+        guard let id = await store.createSmart(name: name, rules: rules, folder: folder) else { return nil }
+        if let p = store.playlist(id) { SmartEditorModel.shared.open(p, app: model) }
+        model.router.go(.playlists, String(id))
+        return id
+    }
+
     @discardableResult
     static func newFolder(_ model: AppModel, parent: Int? = nil) async -> Int? {
         let store = model.playlists

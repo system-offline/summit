@@ -105,6 +105,8 @@ fn rules_nest_and_negate() {
     assert_eq!(titles(&db, json!({"field": "bpm", "min": 120, "max": 130, "not": true})), vec!["No Bpm", "Pop Song", "Techno Tool"]);
     // Empty group = everything.
     assert_eq!(titles(&db, json!({"op": "and", "rules": []})).len(), 6);
+    // An unfinished rule (nothing picked yet) doesn't narrow.
+    assert_eq!(titles(&db, json!({"op": "and", "rules": [{"field": "tag", "value": ""}, {"field": "key", "values": []}]})).len(), 6);
     // A missing tag matches nothing (and its NOT matches everything).
     assert!(titles(&db, json!({"field": "tag", "value": "Genre:Polka"})).is_empty());
     assert_eq!(titles(&db, json!({"field": "tag", "value": "Genre:Polka", "not": true})).len(), 6);

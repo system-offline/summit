@@ -29,17 +29,31 @@ struct PlaylistDetail: View {
     @State private var selection = Set<String>()
     @State private var sort: TrackSort?
     @State private var emptyTargeted = false
+    @State private var smart = SmartEditorModel.shared   // [library]
+
+    /// [library] While its rules are being edited, a smart playlist shows what the draft matches.
+    var editingSmart: Bool { smart.isEditing(shown.summit?.id) }
+    var shownIDs: [String] { editingSmart ? (smart.preview?.ids ?? shown.ids) : shown.ids }
+    var isSmart: Bool { shown.summit?.isSmart == true }
 
     var body: some View {
-        let tracks = library.tracks(ids: shown.ids)
-        let offMap = shown.ids.count - tracks.count
+        let tracks = library.tracks(ids: shownIDs)
+        let offMap = shownIDs.count - tracks.count
         GeometryReader { geo in
         let short = geo.size.height < 620
         VStack(spacing: 0) {
             header(tracks)
-            hints(offMap: offMap, short: short)
+            if editingSmart {   // [library]
+                Hairline()
+                SmartRuleEditor(m: smart).frame(maxHeight: short ? 220 : 340).fixedSize(horizontal: false, vertical: true)
+            } else {
+                hints(offMap: offMap, short: short)
+            }
             Hairline()
-            if shown.ids.isEmpty || tracks.isEmpty && offMap == 0 {
+            if isSmart && tracks.isEmpty {
+                EmptyState(SmartS.emptyTitle, symbol: "line.3.horizontal.decrease.circle", message: SmartS.emptyHow,
+                           actionTitle: editingSmart ? nil : SmartS.editRules) { if let p = shown.summit { smart.open(p, app: model) } }
+            } else if shown.ids.isEmpty || tracks.isEmpty && offMap == 0 {
                 emptyDrop
             } else {
                 table(tracks)
@@ -53,7 +67,12 @@ struct PlaylistDetail: View {
             }
         }
         }
-        .onChange(of: shown.key) { selection = []; sort = nil }
+        .onChange(of: shown.key) {
+            selection = []; sort = nil
+            if smart.playlistID != nil && !editingSmart { smart.close() }   // [library]
+        }
+        .onChange(of: selection) { if editingSmart { smart.explain(selection.count == 1 ? selection.first : nil) } }
+        .task(id: shown.key) { if isSmart { await store.refreshSmart() } }
         .onExitCommand { selection = [] }
     }
 
@@ -102,6 +121,7 @@ struct PlaylistDetail: View {
             path[0] = Strings.mirrorFolderName
         }
         let k = path.isEmpty ? L("topLevelShort") : path.joined(separator: " › ")
+        if isSmart { return SmartS.kicker + " · " + k }   // [library]
         return shown.isFlow ? k + " · flow" : k
     }
 
@@ -144,6 +164,16 @@ struct PlaylistDetail: View {
                         router.go(.sync, "playlist:\(p.id)")
                     }
                 }
+                if p.isSmart {   // [library]
+                    act(SmartS.editRules, "line.3.horizontal.decrease.circle", .outline, active: editingSmart, labels: labels, tip: SmartS.editRulesTip) {
+                        if editingSmart { smart.close() } else { smart.open(p, app: model) }
+                    }
+                    .uiAnchor("smart.edit")
+                    act(SmartS.convert, "square.on.square", .ghost, labels: labels, tip: SmartS.convertTip) {
+                        Task { if let n = await store.snapshot(p.id) { router.go(.playlists, String(n)) } }
+                    }
+                    .disabled(p.ids.isEmpty)
+                }
                 if p.kind == "playlist" {
                     act(PLS.build, "sparkles", .ghost, active: ui.buildOpen, labels: labels, tip: ui.buildOpen ? PLS.buildHide : PLS.buildTip) {
                         withAnimation(Tokens.smooth) { ui.buildOpen.toggle() }
@@ -159,6 +189,10 @@ struct PlaylistDetail: View {
         IconButton("ellipsis", size: 13, help: PLS.moreTip) {
             PopupMenu.show([
                 .action(PLS.rename, symbol: "pencil") { ui.renaming = .playlist(p.id) },
+            ] + (p.isSmart ? [   // [library]
+                .action(SmartS.editRules, symbol: "line.3.horizontal.decrease.circle") { smart.open(p, app: model) },
+                .action(SmartS.convert, symbol: "square.on.square") { Task { if let n = await store.snapshot(p.id) { router.go(.playlists, String(n)) } } },
+            ] : []) + [
                 .divider,
                 .action(PLS.deletePlaylist, symbol: "trash") { store.delete(p.id) },
             ])
@@ -177,6 +211,10 @@ struct PlaylistDetail: View {
                 else { out.append(L("rbMirrorChanged", ["x": m.path.joined(separator: " › ")]) + (m.rbID == nil ? L("rbMirrorGone") : "")) }
             }
             if offMap > 0 { out.append(L("plOffMap", ["n": offMap.formatted()])) }
+            if let p = shown.summit, p.isSmart {   // [library] the rules as a sentence, and what smart means
+                out.insert(p.smartRules.sentence(title: { library.track(id: $0)?.title }), at: 0)
+                out.append(SmartS.hint)
+            }
             return out
         }()
         if !lines.isEmpty {
