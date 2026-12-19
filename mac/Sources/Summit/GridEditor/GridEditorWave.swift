@@ -189,7 +189,7 @@ struct GEZoomedWave: View {
                 }
                 .frame(height: sectionH)
                 .background(Tokens.panel)
-                .overlay(alignment: .trailing) { GEVocalLegend(uid: model.uid) }   // [vocals] toggle + why
+                .overlay(alignment: .trailing) { GEVocalLegend(uid: model.uid, core: model.core) }   // [vocals] toggle + why
             }
         }
     }

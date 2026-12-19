@@ -64,7 +64,10 @@ final class VocalRegionStore {
     static let shared = VocalRegionStore()
     static let key = "summit.vocals.show"
 
-    private(set) var enabled: Bool = UserDefaults.standard.object(forKey: VocalRegionStore.key) as? Bool ?? true
+    private(set) var enabled: Bool = {
+        let d = UserDefaults.standard
+        return d.object(forKey: VocalRegionStore.key) == nil ? true : d.bool(forKey: VocalRegionStore.key)   // default on
+    }()
     private(set) var byUID: [String: VRVocals] = [:]
     private(set) var failed: [String: String] = [:]
     private var bands: [String: [VRBand]] = [:]
@@ -72,6 +75,14 @@ final class VocalRegionStore {
     @ObservationIgnored private var queued: Set<String> = []
     /// uid → the deck whose stems were ready when we last asked (no repeated upgrade asks).
     private var askedWithStems: Set<String> = []
+    /// The library core (set by Perform's toggle and the editor; the app's otherwise).
+    @ObservationIgnored private var attached: SummitCore?
+    func attach(_ core: SummitCore?) {
+        guard let core, attached == nil else { return }
+        attached = core
+        DispatchQueue.main.async { self.gen += 1 }   // readers that found no core ask again
+    }
+
     /// Changes whenever what would be drawn changes (part of the lanes' redraw signature).
     private(set) var gen = 0
 
@@ -115,7 +126,11 @@ final class VocalRegionStore {
         queued.insert(uid)
         DispatchQueue.main.async { [self] in
             queued.remove(uid)
-            guard !loading.contains(uid), force || failed[uid] == nil, let core = GridEditorWindows.shared.core else { return }
+            guard !loading.contains(uid), force || failed[uid] == nil else { return }
+            guard let core = attached ?? GridEditorWindows.shared.core else {
+                if PerformModel.isSnapshot { FileHandle.standardError.write("vocals: no core yet for \(uid)\n".data(using: .utf8)!) }
+                return
+            }
             loading.insert(uid)
             gen += 1
             Task.detached {
@@ -143,7 +158,15 @@ final class VocalRegionStore {
         // keep a handful of tracks
         if byUID.count > 16, let drop = byUID.keys.first(where: { $0 != uid }) { byUID[drop] = nil; bands[drop] = nil }
         gen += 1
+        if PerformModel.isSnapshot {
+            if case .failure(let e) = r { FileHandle.standardError.write("vocals: \(uid): \(e)\n".data(using: .utf8)!) }
+            if let f = failed[uid] { FileHandle.standardError.write("vocals: \(uid): \(f)\n".data(using: .utf8)!) }
+            NotificationCenter.default.post(name: VocalRegionStore.changed, object: nil)   // offscreen lanes redraw
+        }
     }
+
+    /// Posted (snapshot mode only) when regions arrive: the offscreen lanes have no display link to notice.
+    static let changed = Notification.Name("summit.vocals.changed")
 }
 
 // MARK: - Metal lanes
@@ -182,6 +205,7 @@ enum VRLane {
 /// The toggle next to Perform's zoom buttons (⌥⌘V). Its help is the "why": where each deck's regions came from.
 struct PerformVocalToggle: View {
     let model: PerformModel
+    @Environment(AppModel.self) private var app
     @State private var store = VocalRegionStore.shared
 
     var body: some View {
@@ -189,6 +213,7 @@ struct PerformVocalToggle: View {
             .keyboardShortcut("v", modifiers: [.command, .option])
             .accessibilityLabel(VRS.title)
             .uiAnchor("perf.vocals")
+            .onAppear { store.attach(app.core.core) }
     }
 
     private var help: String {
@@ -235,6 +260,7 @@ enum VRDraw {
 /// The editor's small "Vocals" legend + toggle (same setting as Perform's), with the "why" in its help.
 struct GEVocalLegend: View {
     let uid: String
+    let core: SummitCore
     @State private var store = VocalRegionStore.shared
 
     var body: some View {
@@ -252,6 +278,7 @@ struct GEVocalLegend: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onAppear { store.attach(core) }
         .tip(store.enabled ? [VRS.hide, VRS.deckWhy(v, failed: store.failed[uid]), VRS.legend].joined(separator: "\n") : VRS.show)
     }
 }
