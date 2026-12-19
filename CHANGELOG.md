@@ -2,6 +2,12 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 20 · 2026-12-19 · 813ca47
+- **Switch motion families on and off:** the Generate sheet's Motion row has Sweeps, Waves and Bounce switches, remembered between shows, and the single moves grouped under each family. With only Waves on, waves carry the grooves and drops too.
+- **Bounce is symmetric:** two balls of light bounce from the centre out or from the edges in, so it reads right with the wedges in a U or V shape.
+- **Bounce is used sparingly:** only as an occasional answer move, in about 1 show in 5 instead of more than half.
+- **The Generate sheet scrolls as one:** Advanced is no longer squeezed into a small box; the sheet uses the window's height and the buttons stay on screen.
+
 ## Release 19 · 2026-12-19 · 2a06942
 - **Lights that move:** generated shows now use 11 motion moves across the rig instead of mostly alternating on/off: Ping-pong, Bounce, Comet, Centre out, Outside in, Wave, Pincer, Fill & drain, Call & response, Roll and Colour sweep. On/off alternation fell from about 1 bar in 4 to 1 in 15.
 - **Wedges and bars as one picture:** a sweep crosses the wedges and climbs the bars, the bars answer the wedges, and a bounce on the wedges is traced on the bars. They move together twice as often (30% → 61% of lit bars).

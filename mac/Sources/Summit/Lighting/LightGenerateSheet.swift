@@ -11,6 +11,9 @@ struct LightGenerateSheet: View {
     @AppStorage("light.sheet.advanced") private var advanced = false
     /// [seeds] the first track's show: its variation (nil = no show / made before params were stored)
     @State private var stored: LightStoredVariation?
+    /// Height of the settings between the title and the buttons: the sheet is as tall as they are, up to the
+    /// window, and they scroll as one (Advanced included) when they don't fit.
+    @State private var contentH: CGFloat = 480
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
@@ -20,6 +23,34 @@ struct LightGenerateSheet: View {
                    ja: "約 1 秒でショーを作ります。「生成」はバリエーションを保つので、変えた設定だけが変わります。取り消し（⌘Z）で元に戻せます。"))
                 .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             Hairline()
+            ScrollView {
+                settings
+                    .padding(.vertical, 2).padding(.trailing, 10)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentH = $0 }
+            }
+            .scrollIndicators(.automatic)
+            .frame(minHeight: 160, idealHeight: contentH + 4, maxHeight: contentH + 4)
+            Hairline()
+            footer
+        }
+        .padding(Tokens.s6)
+        .frame(width: 540)
+        .frame(maxHeight: maxSheetHeight)
+        // [ideas] setting a block by hand under Advanced = manual blocks (the Ideas row offers "Let Auto choose")
+        .onChange(of: p.blocks) { _, _ in if p.ideas.isAuto { p.ideas.mode = "manual" } }
+        .onChange(of: p.blocks2) { _, _ in if p.ideas.isAuto { p.ideas.mode = "manual" } }
+        .background(Tokens.panel)
+        .onAppear { if ids.count == 1 { stored = LightStoredVariation.load(ids[0]) } }
+    }
+
+    /// The sheet never grows past its window (or the screen), so the buttons stay on screen.
+    private var maxSheetHeight: CGFloat {
+        let win = NSApp.keyWindow?.frame.height ?? NSApp.mainWindow?.frame.height ?? NSScreen.main?.visibleFrame.height ?? 900
+        return max(420, win - 60)
+    }
+
+    @ViewBuilder private var settings: some View {
+        VStack(alignment: .leading, spacing: Tokens.s3) {
             row(L("light.sheet.style", en: "Style", ja: "スタイル")) {
                 Segmented(selection: Binding(get: { p.style }, set: { p = .preset($0) }),
                           options: LightGenParams.styles.map { ($0, LightNames.style($0)) }, compact: true)
@@ -53,12 +84,12 @@ struct LightGenerateSheet: View {
             }
             .buttonStyle(.plain)
             if advanced {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Tokens.s3) { advancedContent }.padding(.vertical, 2)
-                }
-                .frame(maxHeight: 380)
+                VStack(alignment: .leading, spacing: Tokens.s3) { advancedContent }.padding(.vertical, 2)
             }
-            Hairline()
+        }
+    }
+
+    @ViewBuilder private var footer: some View {
             HStack {
                 Button(L("light.sheet.reset", en: "Reset to {s}", ja: "{s} に戻す", ["s": LightNames.style(p.style)])) { p = .preset(p.style) }
                     .buttonStyle(FlatButtonStyle(.ghost, compact: true)).disabled(p.isPreset)
@@ -82,14 +113,6 @@ struct LightGenerateSheet: View {
                 .disabled(ids.isEmpty)
                 .help(hasShows ? L("lv.keep", en: "Keeps this variation: only what you changed differs", ja: "このバリエーションを保ち、変えた設定だけが変わります") : "")
             }
-        }
-        .padding(Tokens.s6)
-        .frame(width: 520)
-        // [ideas] setting a block by hand under Advanced = manual blocks (the Ideas row offers "Let Auto choose")
-        .onChange(of: p.blocks) { _, _ in if p.ideas.isAuto { p.ideas.mode = "manual" } }
-        .onChange(of: p.blocks2) { _, _ in if p.ideas.isAuto { p.ideas.mode = "manual" } }
-        .background(Tokens.panel)
-        .onAppear { if ids.count == 1 { stored = LightStoredVariation.load(ids[0]) } }
     }
 
     private var hasShows: Bool { ids.contains { m.shows[$0] != nil } }
