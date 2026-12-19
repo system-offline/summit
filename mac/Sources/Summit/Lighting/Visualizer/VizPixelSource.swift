@@ -111,13 +111,19 @@ enum VizPixelSnap {
             for c in v.subviews { if let s = find(c) { return s } }
             return nil
         }
+        // [spatial] `--beats a:b:step` for clips (frames named <pattern>-f000.png …); default: beats 2, 5, 9
+        let clip: [Double]? = value("--beats").flatMap { s in
+            let p = s.split(separator: ":").compactMap { Double($0) }
+            guard p.count == 3, p[2] > 0 else { return nil }
+            return Array(stride(from: p[0], to: p[1], by: p[2]))
+        }
         for n in names {
-            for beat in [2.0, 5.0, 9.0] {
+            for (k, beat) in (clip ?? [2.0, 5.0, 9.0]).enumerated() {
                 let src = VizPixelSource()
                 src.preview = Lighting.PixelPreview(fx: n)
                 src.frozenBeat = beat
                 let host = NSHostingView(rootView: VizStageScreen(source: src, offscreen: true, snapshotTime: 1, initialPreset: .foh, showStats: false))
-                shoot(host, "\(n)-b\(Int(beat))", size, true)
+                shoot(host, clip == nil ? "\(n)-b\(Int(beat))" : String(format: "%@-f%03d", n, k), size, true)
             }
         }
         if value("--only") == nil || value("--only") == "panel" {

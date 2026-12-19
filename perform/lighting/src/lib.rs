@@ -52,6 +52,7 @@ pub mod schemes; // [schemes] colour schemes + scheme × effect affinity (LIGHTI
 pub mod motif; // [motif] one idea per track, sections as its variations
 pub mod ideas; // [ideas] auto building blocks (LIGHTING_SCHEMES.md › Ideas)
 pub mod pixels; // [pixels] pixel-bar effects (LIGHTING_PIXELS.md)
+pub mod spatial; // [spatial] wedge sweeps + pixel families (LIGHTING_SCHEMES.md › Spatial families)
 pub mod strip; // Lighting UI agent: rendered timeline strips (what the lanes draw)
 
 pub use render::{DeckInput, DeckLight, MixInput, Renderer, Settings};

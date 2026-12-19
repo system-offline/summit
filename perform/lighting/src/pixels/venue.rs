@@ -107,7 +107,7 @@ pub fn pixel_bars_venue(main: &Venue) -> Result<Venue, String> {
     }
     v.notes.retain(|n| !n.starts_with("pixel bars:"));
     v.notes.push(format!(
-        "pixel bars: the {} OPPSK bars in 53-ch mode (dimmer + 16 RGB cells), addresses {}; cell 1 = the bottom of the bar (flip a bar with its menu's dir setting)",
+        "pixel bars: the {} OPPSK bars in 53-ch mode (dimmer + 16 RGB cells), addresses {}; cell 1 = the bottom of the bar (a bar hung upside down: its venue `flip`, the ↕ in Pixel bars)",
         plan.len(),
         plan.iter().map(|p| format!("{} → {}", p.2, p.3)).collect::<Vec<_>>().join(", ")
     ));

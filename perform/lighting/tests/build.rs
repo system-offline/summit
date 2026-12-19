@@ -84,6 +84,7 @@ fn venue_with_mover() -> perform_lighting::Venue {
         aim: None,
         mount: None,
         profile_id: None,
+        flip: false,
     });
     v
 }

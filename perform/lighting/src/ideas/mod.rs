@@ -125,8 +125,13 @@ pub const IDEAS: [Idea; 19] = [
     idea("pixel_patterns", "Pixel patterns", "ピクセルパターン", 3, false, 0.3, false, Some(EffectKind::PixelReactive)),
 ];
 
+/// Every idea: this catalog plus the registered spatial families (`spatial::ideas`). [spatial]
+pub fn all() -> impl Iterator<Item = &'static Idea> {
+    IDEAS.iter().chain(crate::spatial::ideas::IDEAS.iter())
+}
+
 pub fn by_id(id: &str) -> Option<&'static Idea> {
-    IDEAS.iter().find(|i| i.id == id)
+    all().find(|i| i.id == id)
 }
 
 /// Ideas a style leans towards (+) and away from (−).
@@ -530,7 +535,7 @@ fn fit_in(id: &str, a: &Analysis, p: &GenParams, secs: &[Sec]) -> Option<Fit> {
                 "{at} からピクセルバーにパターン、色はスキームから（キックで衝撃波、スネアで火花、ブレイクではゆっくり）".into(),
             )
         }
-        _ => None,
+        _ => crate::spatial::ideas::fit(id, a, p), // [spatial]
     }
 }
 
@@ -639,7 +644,7 @@ pub fn choose(a: &Analysis, p: &GenParams) -> Option<IdeaPlan> {
     let scheme = home_scheme(a, &base);
     let mut cands: Vec<Cand> = vec![];
     let mut notes = vec![];
-    for idea in IDEAS.iter() {
+    for idea in all() {
         if ip.without.iter().any(|w| w == idea.id) {
             continue;
         }
@@ -750,9 +755,13 @@ fn clear_blocks(q: &mut GenParams) {
         q.blocks2.set(x, false);
     }
     q.emotion = 0.0;
+    crate::spatial::ideas::clear(q); // [spatial]
 }
 
 fn set_on(q: &mut GenParams, id: &str, p: &GenParams) {
+    if crate::spatial::ideas::set_on(q, id) {
+        return; // [spatial]
+    }
     let b = &mut q.blocks;
     match id {
         "earned_colour" => b.earned_colour.on = true,
@@ -851,7 +860,7 @@ impl IdeaPlan {
 /// The catalog for the UI: ideas, their names, and the compatibility table.
 pub fn catalog() -> serde_json::Value {
     serde_json::json!({
-        "ideas": IDEAS.iter().map(|i| serde_json::json!({ "id": i.id, "name": i.name, "name_ja": i.name_ja, "batch": i.batch, "signature": i.signature, "intensity": i.intensity, "opt_in": i.opt_in })).collect::<Vec<_>>(),
+        "ideas": all().map(|i| serde_json::json!({ "id": i.id, "name": i.name, "name_ja": i.name_ja, "batch": i.batch, "signature": i.signature, "intensity": i.intensity, "opt_in": i.opt_in })).collect::<Vec<_>>(),
         "compat": compat::rows(),
     })
 }

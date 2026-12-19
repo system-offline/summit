@@ -347,6 +347,8 @@ pub enum Effect {
     Whites(crate::blocks::WhitesParams),
     // [pixels] per-cell pattern on pixel bars (`pixels/`): `{"type":"pixel","pattern":"waterfall",…}`
     Pixel(Box<crate::pixels::PixelFx>),
+    // [spatial] a spatial family across the group (`spatial/`): `{"type":"sweep","family":"pairs_in",…}`
+    Sweep(crate::spatial::SweepFx),
     // ---- [blocks2] batch 2 (`blocks2/`) ----
     /// Data Scroll: onsets as bits shifting across the group (`blocks2::ScrollParams`).
     Scroll(crate::blocks2::ScrollParams),
@@ -791,6 +793,14 @@ pub(crate) fn eval_cue_masked(c: &CCue, t_ms: f64, beat: f64, idx: usize, n: usi
                 let l = crate::pixels::fallback(px, ((t_ms - c.start) / c.mpb.max(1e-9)) as f32, ((c.end - c.start) / c.mpb.max(1e-9)) as f32, beat, idx, n, Look { color, intensity });
                 color = l.color;
                 intensity = l.intensity;
+            }
+            // [spatial] stepped on the cue's own beats (cues start on the grid), held when movement is masked
+            Effect::Sweep(sw) => {
+                let mpb = c.mpb.max(1e-9);
+                let cb = mv_beat - (c.start - c.bo) / mpb;
+                let (col, l) = crate::spatial::sweep_look(sw, cb, (c.end - c.start) / mpb, idx, n, color);
+                color = col;
+                intensity *= l;
             }
             // [blocks2] scroll / path run on the grid beat (events), drift recolours; envelope is a mask
             Effect::Scroll(sp) => intensity *= crate::blocks2::scroll_level(sp, (t_ms - c.bo) / c.mpb.max(1e-9), idx, n),

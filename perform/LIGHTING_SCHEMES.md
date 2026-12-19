@@ -497,6 +497,173 @@ music.
   - the catalog;
   - generation time.
 
+## 9. Spatial families (`src/spatial/`)
+
+Built 2026-12-18 from the user's feedback: "we're missing some interesting effects with the wedges, for example
+having pairs start at the outside and sweep in, or start at the inside and sweep out. Also I have not yet seen any
+waterfalls or other pixel effects - this should be toggleable on or off and should not always need to be used, but
+it can be one of our composable building blocks for the generation."
+
+Spatial families are movement families with parameters. The generator, Auto (Ideas) and the Motif all build from
+them. Code: `spatial/mod.rs` (wedge sweeps and the motif API), `spatial/pixel.rs` (pixel families),
+`spatial/ideas.rs` (ideas, toggle, compat rows) and `spatial/gen.rs` (placement). Tests: `tests/spatial.rs`. Tool:
+`examples/spatial_frames.rs`. UI: `mac/Sources/Summit/Lighting/LightSpatial.swift`.
+
+### Wedge sweeps: `Effect::Sweep` (`{"type":"sweep","family":"pairs_in",…}`)
+
+Mirror pairs on MAIN are 1 & 10, 2 & 9, … 5 & 6, by group order, which runs left to right.
+
+| family | what it does |
+|---|---|
+| `pairs_in` | Outside → in: one mirror pair per step, from the outer wedges to the centre pair |
+| `pairs_out` | Inside → out: from the centre pair to the edges |
+| `ping_pong` | In, out, in |
+| `burst` | A smooth ring from the centre to the edges, with a tail (one-shot each period by default: on the downbeat) |
+| `collapse` | A smooth ring from the edges onto the centre |
+| `chase` | One light along the row (`reverse` runs right → left) |
+| `bounce` | One light end to end and back |
+| `twin` | Both halves chase in parallel, the same way |
+| `sides` | Left half ↔ right half (two colours stay on their sides) |
+| `odd_even` | Odd ↔ even wedges |
+
+Parameters:
+
+- `step_beats`: one step per 1/8, 1/4, beat …
+- `sweep_beats`: the whole sweep over N beats, for example one bar.
+- `every_beats`: one-shot on each period's downbeat. 0 means it loops.
+- `reverse`: invert.
+- `tail`: in steps.
+- `span`: spread, the middle share of the row.
+- `density`: two heads at ≥ 0.5.
+- `floor`.
+- `accel`: build acceleration. The step halves for the last half, then the last quarter. Boundaries snap to whole steps.
+- `colors`: `[head, answer]`. The answer colours every other sweep, or the second group for sides and odd/even.
+  Without it, the cue's colour is used.
+
+Everything is a pure function of (cue beat, fixture), stepped on the cue's own beats. The tests prove that:
+
+- symmetric families light i and n−1−i identically, for every parameter combination and for n = 4, 5, 9, 10;
+- the look never changes inside a step;
+- a burst restarts on every downbeat;
+- builds accelerate on whole steps.
+
+Scheme colours are realised per fixture like chases (`realise_cue`).
+
+### Pixel families: `Pattern::{Cascade, Rise, BarChase, BarPairs, CentreOut, Glitter, Vu, Scan}`
+
+They are pixel patterns, so the renderer (CH2–49 per segment; CH50–53 stay 0), the gallery, live triggers and the
+8-ch fallback all handle them. They are quantised to whole segments, coloured from the scheme (base and accent, one
+hue when there's only one) and black everywhere else.
+
+- **Cascade (waterfall)**: one segment a step falls down each bar with a tail, with the 5 bars staggered as a wave.
+  With `mirror` the wave starts at the centre bar.
+- **Rise**: a fill, one step a beat, with the meniscus flashing on the beat. On the last beat it strobes on 16ths.
+- **Bar chase** and **Bar pairs**: whole bars step across the rig. Bar pairs travel outside → in or inside → out,
+  like the wedges. `gravity` sets the acceleration.
+- **Centre-out**: a ring opens from the middle of each bar.
+- **Glitter**: segments sparkle on each hi-hat.
+- **VU**: a bass level with the kick and a falling peak.
+- **Scan**: a raster comet, one row band lower each pass.
+
+`size` < 1 is spread: only the bars around the centre play.
+
+### Ideas and the toggle
+
+| idea | wedges / bars | intensity | fits when |
+|---|---|---|---|
+| Mirror sweeps `pair_sweeps` | wedges | 0.5 | a drop with a kick (more with a build into it, more drops, Movement) |
+| Waterfall & rise `pixel_waterfall` | bars | 0.35 | a quiet intro/break ≥ 8 bars or a build into a drop (less for relentless tracks) |
+| Bar sweeps `pixel_sweeps` | bars | 0.45 | a four-on-the-floor drop (≥ 3 kicks/bar) |
+| Glitter & level `pixel_glitter` | bars | 0.5 | busy hats (≥ 4.5 non-kick, non-snare onsets a bar) |
+
+All four ideas are **signatures**: they count against the dramatic budget, so a track gets them only when they
+out-score the other ideas.
+
+Compat rows:
+
+- Mirror sweeps **pairs** with Bar sweeps: one movement across the whole rig.
+- Mirror sweeps **conflicts** with Physics Body and Data Scroll: two motion languages on the wedges.
+- The three pixel languages are **redundant** with each other and with the generic Pixel patterns. A track gets
+  *one* pixel language.
+
+Over the user's 21 analysed tracks (`ideas_eval`, club and party, Boldness 0.5), each idea was used on this many
+tracks:
+
+| | club | party |
+|---|---|---|
+| Mirror sweeps | 4 | 6 |
+| Bar sweeps | 4 | 6 |
+| Waterfall & rise | 3 | 4 |
+| Glitter & level | 2 | 3 |
+| Pixel patterns (generic) | 8 | 7 |
+
+Generation stays fast. Generating with the ideas asked for over the same 21 analyses took a median of 0.27 ms and
+at most 0.61 ms in a release build.
+
+**Pixel effects** (`GenParams.spatial.pixel_fx`) is the Generate sheet's top-level switch next to Strobe and
+Movement. It is remembered in UserDefaults `light.pixelFx` and defaults to Auto.
+
+- **Auto**: Auto decides.
+- **Off**: no pixel ideas and no generic pixel patterns. `pixels.amount` is 0, so the bars only get whole-bar
+  looks.
+- **On**: the best-fitting pixel language is asked for.
+
+When the rig still drives the bars in 8-ch mode, the row explains that pixel effects collapse to one colour per bar.
+It offers a one-click **"Bars are pixel bars (53-ch, 16 segments)"**, which selects the existing "MAIN (pixel bars)"
+venue. MAIN itself is never changed.
+
+### Placement (`spatial/gen.rs`): one idea per track, sections as its variations
+
+Each track has one direction, in or out, shared by the wedges and the bars.
+
+| section | wedges | bars (waterfall / bar sweeps / glitter) |
+|---|---|---|
+| intro, break, outro (≥ 4 bars) | sparse statement: one stepped sweep over a bar, every 2 bars | slow cascade (1 fall a bar) / scan / sparse glitter |
+| build | pairs on the beat (½ beat under 4 bars), accelerating ×2, ×4 | rise / bar pairs accelerating / rise |
+| first drop | burst or collapse ring on every downbeat, floor 0.2, the answer colour every other bar | cascade on the beat, 2 drops / bar pairs on 8ths / VU |
+| later drops | escalated: every half bar, the other direction | mirrored cascade at 2× / centre-out rings staggered / mirrored VU |
+| grooves | sides or odd/even on the beat (Movement ≥ 0.55, kick, ≥ 8 bars) | cascade every 2 beats / centre-out / glitter |
+
+The pass runs at the top of `pixels::gen::apply`, after every block. It skips block spans, except the level and
+palette rules (Pianissimo, Earned Colour). It replaces the wedges' and bars' looks there and adds lanes (`show.blocks`
+with the idea id), so the generic pixel patterns stay out of those sections and Ideas' "fired" check and the
+timeline's Blocks lane show where each idea is used.
+
+### For the Motif (`motif/`)
+
+```rust
+use crate::spatial::{self, Family, Variation};
+let v = Variation { speed: 2.0, spread: 0.6, density: 0.5, invert: true, accel: 0, every_beats: 4.0, tail: 1.0, floor: 0.0 };
+let fx = spatial::sweep(Family::PairsIn, /*step_beats*/ 1.0, &v, vec![base, answer]);   // SweepFx
+let cue = spatial::sweep_cue(start, end, base, level, fx);                               // Effect::Sweep cue
+let px = spatial::pixel_fx(Pattern::Cascade, &v, vec![base, accent]);                    // PixelFx (any pixel pattern)
+spatial::families();   // every family: id, kind (wedges | pixels), EN/JA name and about, symmetric
+spatial::sweep_look(&fx, cue_beat, cue_len, idx, n, base_rgbwau);   // (colour, level), pure
+```
+
+The Variation axes map onto the motif grammar:
+
+| motif variation | Variation |
+|---|---|
+| speed ½× / 2× | `speed` |
+| spread narrow → full | `spread` |
+| density | `density` |
+| inversion | `invert` |
+| building | `accel` |
+| statement on the downbeat | `every_beats` |
+
+The motif agent's `Shape::CentreOut` / `EdgesIn` are `Family::PairsOut` / `PairsIn` here. A motif built on a
+spatial family should mark its sections in `show.blocks`, so the generic passes leave them alone.
+
+### Evidence
+
+- `spatial_frames <venue> <out.json> [family|all] [beats] [step] [analysis dir]` prints an ASCII strip of each
+  family (10 wedges, a row per ¼ beat) and writes `--viz-show` frames. With an analysis directory it also times
+  generation.
+- `Summit --viz-pixels <dir> --only <pattern> --beats 0:8:0.125` writes per-frame 3D-stage stills of a pixel
+  family for clips.
+- Stills and clips for the user are in `~/Documents/Summit Lighting Effects/`.
+
 ---
 
 ## 9. Motif: one idea per track (`src/motif/`)

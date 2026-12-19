@@ -385,6 +385,8 @@ char *pe_light_pixel_preview_layout_json(const PELightPixelPreview *p);
 /* Engine-free (lighting may be off): {"catalog":[…],"venue":{name,exists,mode,cells,plan:[…]}|{error}};
  * create = save "MAIN (pixel bars)" derived from MAIN. NULL on error; free with pe_string_free. */
 char *pe_light_pixel_info_json(bool create);
+/// [spatial] Mark pixel bar `id` upside down (segment 1 at the top) in "MAIN (pixel bars)". 0 = ok, < 0 = error.
+int32_t pe_light_pixel_flip(uint32_t id, bool flip);
 /* --- [video] offline show sampler (show-video renderer; perform/ffi/src/lighting_video.rs, perform/video/RENDER.md) ---
  * A show evaluated on a venue at any track time, in memory: no engine, no output, nothing sent or written.
  * show: path to a show JSON or the JSON; venue: saved name | JSON | NULL (the show's venue, else MAIN). */

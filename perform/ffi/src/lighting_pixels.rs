@@ -90,13 +90,27 @@ pub fn call(l: &mut LightState, m: &str, p: &Value) -> R {
                 pxvenue::ensure_pixel_venue()?;
             }
             let names: std::collections::HashMap<u32, String> = main.fixtures.iter().map(|f| (f.id, f.name.clone())).collect();
+            // [spatial] per-bar flip (segment 1 at the top) from the saved pixel venue
+            let flips: std::collections::HashMap<u32, bool> =
+                Venue::load(pxvenue::PIXEL_VENUE).map(|v| v.fixtures.iter().map(|f| (f.id, f.flip)).collect()).unwrap_or_default();
             Ok(json!({
                 "name": pxvenue::PIXEL_VENUE,
                 "exists": exists || p.get("create").and_then(|v| v.as_bool()).unwrap_or(false),
                 "mode": "53CH",
                 "cells": pxvenue::BAR_CELLS,
-                "plan": plan.iter().map(|(id, u, a, b)| json!({"id": id, "name": names.get(id), "universe": u, "dmx": u + 1, "from": a, "to": b, "changed": a != b})).collect::<Vec<_>>(),
+                "plan": plan.iter().map(|(id, u, a, b)| json!({"id": id, "name": names.get(id), "universe": u, "dmx": u + 1, "from": a, "to": b, "changed": a != b, "flip": flips.get(id).copied().unwrap_or(false)})).collect::<Vec<_>>(),
             }))
+        }
+        // [spatial] {"id": 12, "flip": true}: this bar is mounted with segment 1 at the top (saved in
+        // "MAIN (pixel bars)"; a running rig picks it up when lighting restarts).
+        "pixel.flip" => {
+            let id = p.get("id").and_then(|v| v.as_u64()).ok_or("id required")? as u32;
+            let on = p.get("flip").and_then(|v| v.as_bool()).ok_or("flip required")?;
+            let mut v = pxvenue::ensure_pixel_venue()?;
+            let f = v.fixtures.iter_mut().find(|f| f.id == id).ok_or_else(|| format!("no fixture {id}"))?;
+            f.flip = on;
+            v.save()?;
+            Ok(json!({"id": id, "flip": on}))
         }
         _ => Err(format!("unknown method {m:?}")),
     }
@@ -274,6 +288,20 @@ pub extern "C" fn pe_light_pixel_info_json(create: bool) -> *mut c_char {
         let venue = call(&mut l, "pixel.venue", &json!({"create": create})).unwrap_or_else(|e| json!({"error": e}));
         super::into_c_string(json!({"catalog": catalog(), "venue": venue}).to_string())
     })
+}
+
+/// [spatial] Engine-free: mark pixel bar `id` as upside down (segment 1 at the top) in "MAIN (pixel bars)".
+/// 0 on success, < 0 on error (pe_last_error).
+#[no_mangle]
+pub extern "C" fn pe_light_pixel_flip(id: u32, flip: bool) -> i32 {
+    let mut l = LightState::default();
+    match call(&mut l, "pixel.flip", &json!({"id": id, "flip": flip})) {
+        Ok(_) => 0,
+        Err(e) => {
+            super::set_error(e);
+            -1
+        }
+    }
 }
 
 /// The preview's layout: `[{"id","name","kind","x","cells","on"}]` in venue order (`on` = in the previewed group).

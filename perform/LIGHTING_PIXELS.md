@@ -28,7 +28,10 @@ built in. Summit keeps CH50–53 at 0, so the bar's own programs never take over
 
 Setup on the unit: four buttons (MENU / UP / DOWN / ENTER). **Addr** picks the mode (3CH … 53CH) and then the start
 address. **Set → dir** sets the pixel direction (left/right). Summit assumes cell 1 is at the bottom of a standing bar;
-if it's at the top, flip `dir`. No DIP switches.
+if it's at the top, flip `dir` on the bar, or click ↕ next to that bar in Pixel bars → "Set up the bars" (the venue
+fixture's `flip`, saved in "MAIN (pixel bars)": output writes logical cell k to segment 16 − k; effects, the 3D stage
+and previews stay bottom-up). The manual doesn't say which end segment 1 is, so check one bar with the Rise pad.
+No DIP switches.
 
 ## 2. Address plan
 
