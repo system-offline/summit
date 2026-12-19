@@ -6,6 +6,7 @@
 //! cargo run --release -p summit_analysis --example section_eval -- --algo v3
 //!   --algo NAME        v3 (sections v3 on the truth grid) | v3own (… on the stored analysed grid, wrong bar lines
 //!                      and all) | v3free (no grid: bar line guessed, what a lighting show without a grid gets)
+//!                      | dsp4 / dsp4own / dsp4free (the dsp4 segmenter, same three ways)
 //!                      | bars16 (a boundary every 16 bars: the floor) | truth | json:DIR (DIR/<uid>.json)
 //!   --truth DIR        default: <crate>/eval/sections_truth
 //!   --out FILE.json    everything (per-track scores, checks, the predicted sections) as JSON
@@ -45,6 +46,15 @@ fn run_algo(name: &str, x: &AlgoInput) -> Result<Vec<PredSection>, String> {
         // sections v3 the way the "structure" analyzer runs it (on the grid)
         "v3" | "v3own" => Ok(from_analysis(&sections::analyse_for_grid(x.samples, x.channels, x.sample_rate, x.grid))),
         // no grid: BPM only, the analysis refines the phase and guesses the bar line (lighting without a grid)
+        // [secdsp] the dsp4 segmenter (src/segment/): on the grid, on the stored analysed grid, without a grid
+        "dsp4" | "dsp4own" => {
+            let o = sections::segment::Options { algo: Some(sections::segment::Algo::Dsp4), vocals: None };
+            Ok(from_analysis(&sections::analyse_for_grid_with(x.samples, x.channels, x.sample_rate, x.grid, &o)))
+        }
+        "dsp4free" => {
+            let o = sections::segment::Options { algo: Some(sections::segment::Algo::Dsp4), vocals: None };
+            Ok(from_analysis(&sections::analyse_with(x.samples, x.channels, x.sample_rate, x.grid.bpm, 0.0, false, &o)))
+        }
         "v3free" => Ok(from_analysis(&sections::analyse_channels(x.samples, x.channels, x.sample_rate, x.grid.bpm, 0.0))),
         "truth" => Ok(truth_as_pred(x.truth)),
         "bars16" => {
@@ -237,7 +247,7 @@ fn main() {
                     }
                 };
                 let ch = pcm.channels.max(1) as usize;
-                let grid = truth_grid(t, algo == "v3own", &tracks[i].raw);
+                let grid = truth_grid(t, algo.ends_with("own"), &tracks[i].raw);
                 let input = AlgoInput { samples: &pcm.samples, channels: ch, sample_rate: pcm.sample_rate, grid: &grid, truth: t };
                 let pred = match run_algo(&algo, &input) {
                     Ok(p) => p,
