@@ -11,6 +11,7 @@
 //! Files are opened read-only and only decoded. One 6-minute track takes well under a second on
 //! one core (see `examples/eval.rs --bench`); `analyze_batch` runs a whole library on N threads.
 
+pub mod accents; // [accents] accent markers: off-beat stabs, impacts, gaps, … (perform/ACCENTS.md)
 pub mod beats;
 pub mod cues;
 #[cfg(feature = "core")]

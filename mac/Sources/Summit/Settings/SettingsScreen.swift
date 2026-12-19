@@ -279,12 +279,25 @@ private struct AboutSection: View {
         VStack(alignment: .leading, spacing: 0) {
             SyncHead(L("set.about"))
             SyncKV(key: L("set.app", en: "Summit for Mac", ja: "Summit for Mac"), value: appVersion).help(appVersionFull)
+            // [changelog] the running release + a link to What's New
+            HStack(alignment: .firstTextBaseline) {
+                Text(L("set.release", en: "Release", ja: "リリース")).font(Typo.body(12.5)).foregroundStyle(Tokens.muted)
+                Spacer(minLength: Tokens.s4)
+                Button { CLGWindow.shared.open() } label: {
+                    Text(runningRelease.map { "Release \($0) · " + CLGStrings.menu } ?? CLGStrings.menu)
+                        .font(Typo.body(12.5)).foregroundStyle(Tokens.sign)
+                }
+                .buttonStyle(.plain).tip(CLGStrings.menu)
+            }
+            .padding(.vertical, 5)
+            .overlay(alignment: .top) { Hairline(color: Tokens.lineSoft) }
             SyncKV(key: L("set.library", en: "Library", ja: "ライブラリ"),
                   value: L("set.libSize", ["n": SyncFmt.num(library.tracks.count), "p": playlists.playlists.count]))
             Text(L("set.shortcut")).font(Typo.small).foregroundStyle(Tokens.faint).padding(.top, Tokens.s3)
         }
     }
 
+    var runningRelease: Int? { CLGSource.load().flatMap { CLGBuild.current.running(in: $0.releases)?.number } }   // [changelog]
     var appVersion: String { (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "dev" }
     var appVersionFull: String {
         let i = Bundle.main.infoDictionary
