@@ -3713,11 +3713,14 @@ name = "summit_ml"
 version = "0.1.0"
 dependencies = [
  "ort",
+ "perform_engine",
+ "perform_stems",
  "realfft",
  "rubato",
  "rusqlite",
  "serde",
  "serde_json",
+ "summit_analysis",
  "summit_core",
  "tempfile",
  "tokenizers",

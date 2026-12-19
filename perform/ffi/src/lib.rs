@@ -66,6 +66,8 @@ pub mod lighting_video; // [video] offline show sampler for the show-video rende
 pub mod controllers;
 #[cfg(feature = "core")]
 pub mod core_db;
+#[cfg(all(feature = "core", feature = "stems"))]
+pub mod sections_model; // [secml] the section model for analysis: sections.model / sections.set_algo / sections.why
 pub mod record; // [rec] pe_rec_* / pe_health_*
 pub mod fidelity; // [fidelity] pe_fidelity_json / pe_fidelity_set_source (the fidelity ledger)
 #[cfg(feature = "stems")]

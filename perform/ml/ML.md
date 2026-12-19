@@ -18,6 +18,7 @@ export the models.
 | UI: Settings › Sound features (status, progress, triggers, "why") | `mac/Sources/Summit/Settings/MLSoundSection.swift` | Done |
 | Full re-layout (UMAP + HDBSCAN over the whole library) | – | Not ported (see "Left") |
 | Beat This! coarse beat tracker (resampler, log-mel, chunking, peak picking, model) | `src/beat_this.rs` | Done, parity measured; the beat-grid analyzer uses it when the model file is installed (see "Beat This") |
+| All-In-One structure model (stem spectrograms, 8 folds, sections on bar lines) | `src/allin1.rs`, `perform/analysis/src/sections_ml.rs` | Done, parity measured; opt-in (Settings › Sections), see `SECTIONS_MODELS.md` |
 
 ## Runtime per model
 

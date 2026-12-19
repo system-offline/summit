@@ -148,6 +148,10 @@ impl Model {
     /// Interleaved stereo at 44.1 kHz in; planar `[source][channel][frame]` out (SOURCES order).
     pub fn separate(&mut self, interleaved: &[f32], mut progress: impl FnMut(f64), cancel: &AtomicI32) -> Result<Vec<f32>, String> {
         let l = lib()?;
+        // [secml] one separation at a time in the process: the section model separates on its own thread
+        // (perform_ffi `sections_model`), and two forwards at once would fight over the GPU
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let frames = interleaved.len() / 2;
         if frames == 0 {
             return Err("no audio".into());

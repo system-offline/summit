@@ -38,6 +38,12 @@ pub fn analyze(req: &AnalysisRequest, progress: &dyn Fn(f32), cancel: &AtomicBoo
     progress(0.65);
     let offset = if req.beat_offset_ms.is_finite() { req.beat_offset_ms / 1000.0 } else { 0.0 };
     let mut a = analyse_pcm(&pcm, sr, req.bpm, offset);
+    // [secml] sections from the structure model when that is on (Settings › Sections); otherwise, and when
+    // the model cannot run, the DSP sections above stay
+    if summit_analysis::sections_ml::enabled() {
+        progress(0.8);
+        summit_analysis::sections_ml::refine(&mut a, Path::new(&req.path), summit_analysis::PcmView { sample_rate: sr, channels: 2, samples: &pcm });
+    }
     drop(pcm);
     if cancelled() {
         return Err("cancelled".into());

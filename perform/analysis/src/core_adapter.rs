@@ -453,8 +453,27 @@ pub fn structure_outputs(p: PcmView<'_>, grid: &BeatGrid, existing: &[ExistingCu
 
 /// [segment] [`structure_outputs`] with an explicit section segmenter (`sections_algo`) and vocal spans.
 pub fn structure_outputs_with(p: PcmView<'_>, grid: &BeatGrid, existing: &[ExistingCue], opts: &CueOptions, seg: &sections::segment::Options<'_>) -> (Vec<SegmentOut>, Vec<AutoCue>) {
+    let (segs, cues, _) = structure_outputs_for(None, p, grid, existing, opts, seg);
+    (segs, cues)
+}
+
+/// [secml] [`structure_outputs`] for a file: when the section model is on (`sections_ml::enabled`), its
+/// sections replace the DSP ones and the third value is its report (stored as the `sections_why` blob).
+pub fn structure_outputs_for(
+    file: Option<&std::path::Path>,
+    p: PcmView<'_>,
+    grid: &BeatGrid,
+    existing: &[ExistingCue],
+    opts: &CueOptions,
+    seg: &sections::segment::Options<'_>,
+) -> (Vec<SegmentOut>, Vec<AutoCue>, Option<crate::sections_ml::Report>) {
     let dur = p.duration();
-    let a = sections::analyse_for_grid_with(p.samples, p.channels.max(1) as usize, p.sample_rate, grid, seg);
+    let mut a = sections::analyse_for_grid_with(p.samples, p.channels.max(1) as usize, p.sample_rate, grid, seg);
+    // on the deck's bar lines (the analysis runs on a constant grid of its own for a tempo-mapped track)
+    let ml_report = file.filter(|_| crate::sections_ml::enabled()).and_then(|f| {
+        let downbeats: Vec<f64> = grid.beats(dur).iter().filter(|b| b.in_bar == 1).map(|b| b.time).collect();
+        crate::sections_ml::refine_on(&mut a, f, p, Some(&downbeats))
+    });
     let bars = cues::Bars::new(grid, dur, &a);
     let mut segs: Vec<SegmentOut> = vec![];
     let ph = bars.phrases();
@@ -506,7 +525,7 @@ pub fn structure_outputs_with(p: PcmView<'_>, grid: &BeatGrid, existing: &[Exist
             l.push_str(&c.why);
         }
     }
-    (segs, cues::merge(planned, existing))
+    (segs, cues::merge(planned, existing), ml_report)
 }
 
 pub fn to_core_cue(c: &AutoCue) -> CoreCue {
@@ -572,15 +591,21 @@ impl Analyzer for StructureAnalyzer {
         let existing = existing_from_core(&existing);
         let opts = self.cues.clone();
         let grid_opts = self.opts.clone();
-        let (segs, auto) = with_pcm(input, |p| {
+        let file = cx.track.path.clone();
+        let (segs, auto, ml_report) = with_pcm(input, |p| {
             let grid = match pick {
                 Some(g) => Some(from_core(g, locked)),
                 None => crate::analyze_grid(p, &grid_opts),
             };
-            grid.map(|g| structure_outputs_with(p, &g, &existing, &opts, &seg))
+            grid.map(|g| structure_outputs_for(Some(std::path::Path::new(&file)), p, &g, &existing, &opts, &seg))
         })?
         .ok_or_else(|| "no beatgrid".to_string())?;
-        Ok(Output::Many(vec![Output::Segments(segs), Output::Cues(auto.iter().map(to_core_cue).collect())]))
+        let mut out = vec![Output::Segments(segs), Output::Cues(auto.iter().map(to_core_cue).collect())];
+        // [secml] what made the sections (the model, or why it fell back to the DSP ones)
+        if let Some(r) = ml_report {
+            out.push(Output::Blob { kind: crate::sections_ml::WHY_BLOB.into(), format: "json".into(), data: serde_json::to_vec(&r).map_err(|e| e.to_string())? });
+        }
+        Ok(Output::Many(out))
     }
 }
 

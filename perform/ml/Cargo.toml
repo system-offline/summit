@@ -16,3 +16,7 @@ serde_json = "1"
 
 [dev-dependencies]
 tempfile = "3"
+# examples/allin1_tool.rs, sections_ml.rs: decode + Summit's own stems for the structure model
+perform_engine = { path = "../engine" }
+perform_stems = { path = "../stems" }
+summit_analysis = { path = "../analysis" }
