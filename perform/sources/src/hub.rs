@@ -76,12 +76,21 @@ pub struct RefreshStatus {
     pub total: u32,
     pub started_at_ms: Option<i64>,
     pub finished_at_ms: Option<i64>,
-    /// Per list that failed: (machine code, plain words).
-    pub errors: BTreeMap<String, RefreshError>,
+    /// One entry per list that could not be read.
+    pub errors: Vec<RefreshError>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RefreshError {
+    /// The list's id.
+    pub collection: String,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FindError {
+    pub service: Service,
     pub code: String,
     pub message: String,
 }
@@ -99,8 +108,8 @@ pub struct FindResult {
     /// Best first.
     pub matches: Vec<StoreMatch>,
     pub links: Vec<SearchLink>,
-    /// Stores that could not be searched: (service, plain words).
-    pub errors: Vec<(Service, String)>,
+    /// Stores that could not be searched.
+    pub errors: Vec<FindError>,
 }
 
 pub struct Config {
@@ -111,12 +120,14 @@ pub struct Config {
     /// Default extra folders to watch (the app: `~/Downloads`).
     pub also_watch: Vec<PathBuf>,
     pub pace: Pace,
+    /// Run the queue and the inbox watcher on a background thread. Off in tests, which step with `run_pending`.
+    pub background: bool,
 }
 
 impl Config {
     /// Everything under one folder: tests and the mock mode.
     pub fn in_dir(dir: &Path) -> Config {
-        Config { dir: dir.to_path_buf(), inbox: dir.join("inbox"), also_watch: Vec::new(), pace: Pace::none() }
+        Config { dir: dir.to_path_buf(), inbox: dir.join("inbox"), also_watch: Vec::new(), pace: Pace::none(), background: false }
     }
 
     /// The app's layout.
@@ -125,9 +136,9 @@ impl Config {
         match std::env::var("HOME").ok().filter(|h| !h.is_empty()) {
             Some(home) => {
                 let dl = PathBuf::from(home).join("Downloads");
-                Config { inbox: dl.join("Summit Inbox"), also_watch: vec![dl], dir, pace: Pace::default() }
+                Config { inbox: dl.join("Summit Inbox"), also_watch: vec![dl], dir, pace: Pace::default(), background: true }
             }
-            None => Config { inbox: dir.join("inbox"), also_watch: Vec::new(), dir, pace: Pace::default() },
+            None => Config { inbox: dir.join("inbox"), also_watch: Vec::new(), dir, pace: Pace::default(), background: true },
         }
     }
 }
@@ -445,7 +456,7 @@ impl Hub {
                     self.save(&st);
                 }
                 Err(e) => {
-                    self.inner.refresh.lock().unwrap().errors.insert(id.clone(), RefreshError { code: e.code().into(), message: e.to_string() });
+                    self.inner.refresh.lock().unwrap().errors.push(RefreshError { collection: id.clone(), code: e.code().into(), message: e.to_string() });
                 }
             }
             self.inner.refresh.lock().unwrap().done += 1;
@@ -554,7 +565,7 @@ impl Hub {
         let mut v: Vec<Job> = st.jobs.values().cloned().collect();
         for j in v.iter_mut().filter(|j| j.state == JobState::Running) {
             // The app's transport writes the file itself: read progress off the partial file.
-            if let Ok(m) = fs::metadata(self.part_path(&j.id)) {
+            if let Ok(m) = fs::metadata(self.part_path(&j.id, &j.format)) {
                 j.bytes_done = j.bytes_done.max(m.len());
             }
         }
@@ -643,8 +654,8 @@ impl Hub {
                     }
                 }
             }
-            let _ = fs::remove_file(self.part_path(id));
-            let _ = fs::remove_file(self.total_path(id));
+            let _ = fs::remove_file(self.part_path(id, &j.format));
+            let _ = fs::remove_file(self.total_path(id, &j.format));
             st.jobs.remove(id);
             removed += 1;
         }
@@ -652,12 +663,13 @@ impl Hub {
         Ok(removed)
     }
 
-    fn part_path(&self, id: &str) -> PathBuf {
-        self.inner.cfg.dir.join("partial").join(format!("{}.part", files::safe_name(id)))
+    /// The partial file of a job. The format is part of the name: a half-fetched ALAC is no start for a FLAC.
+    fn part_path(&self, id: &str, format: &str) -> PathBuf {
+        self.inner.cfg.dir.join("partial").join(format!("{}.{}.part", files::safe_name(id), files::safe_name(format)))
     }
 
-    fn total_path(&self, id: &str) -> PathBuf {
-        self.inner.cfg.dir.join("partial").join(format!("{}.total", files::safe_name(id)))
+    fn total_path(&self, id: &str, format: &str) -> PathBuf {
+        self.inner.cfg.dir.join("partial").join(format!("{}.{}.total", files::safe_name(id), files::safe_name(format)))
     }
 
     fn wake(&self) {
@@ -670,8 +682,8 @@ impl Hub {
     /// Start the background worker (downloads + inbox). The app calls this at launch when there is unfinished
     /// work; queueing starts it too. Tests use `run_pending` instead.
     pub fn ensure_worker(&self) {
-        if self.inner.cfg.pace.default_gap.is_zero() {
-            // Test / mock configuration: no thread, the caller steps the queue.
+        if !self.inner.cfg.background {
+            // Tests: no thread, the caller steps the queue.
             return;
         }
         if self.inner.worker_on.swap(true, Ordering::SeqCst) {
@@ -814,16 +826,17 @@ impl Hub {
         if let Some(a) = approx {
             self.set_progress(id, None, Some(a));
         }
-        let part = self.part_path(id);
-        let total_file = self.total_path(id);
+        let part = self.part_path(id, &format);
+        let total_file = self.total_path(id, &format);
         fs::create_dir_all(part.parent().unwrap())?;
         let mut restarts = 0;
         let mut page_retries = 0;
         let fetched = loop {
             let have = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
             let known_total: Option<u64> = fs::read_to_string(&total_file).ok().and_then(|t| t.trim().parse().ok());
-            // Resume only when we know how long the whole file is, so a different file is noticed.
-            let resume = have > 0 && known_total.map(|t| have < t).unwrap_or(false);
+            // Resume what is there. The whole length (when known) is checked against the answer below, so a
+            // different file is noticed; album zips are CRC-checked when unpacked as well.
+            let resume = have > 0 && known_total.map(|t| have < t).unwrap_or(true);
             if have > 0 && known_total == Some(have) {
                 break None; // complete from an earlier run
             }
@@ -854,11 +867,14 @@ impl Hub {
                     if resume && got.status == 206 {
                         // "bytes a-b/total": the total must be the one we started with.
                         let total = got.header("content-range").and_then(|r| r.rsplit('/').next()).and_then(|t| t.trim().parse::<u64>().ok());
-                        if total.is_some() && total != known_total && restarts < 2 {
+                        if total.is_some() && known_total.is_some() && total != known_total && restarts < 2 {
                             restarts += 1;
                             let _ = fs::remove_file(&part);
                             let _ = fs::remove_file(&total_file);
                             continue;
+                        }
+                        if let (Some(t), None) = (total, known_total) {
+                            let _ = fs::write(&total_file, t.to_string());
                         }
                     }
                     if got.status == 200 {
@@ -1087,7 +1103,7 @@ impl Hub {
             }
             match src.search(q) {
                 Ok(found) => matches.extend(found),
-                Err(e) => errors.push((*s, e.to_string())),
+                Err(e) => errors.push(FindError { service: *s, code: e.code().into(), message: e.to_string() }),
             }
         }
         FindResult { query: q.clone(), matches: matching::rank(q, matches), links, errors }

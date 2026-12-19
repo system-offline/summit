@@ -94,8 +94,8 @@ fn refresh_builds_one_list_with_memberships() {
     // One list failing does not spoil the others, and says why.
     w.fx.on_first("POST", "https://bandcamp.com/api/fancollection/1/wishlist_items", Canned::json(&json!({ "error": true })));
     let r = w.hub.refresh(None);
-    assert_eq!(r.errors.keys().collect::<Vec<_>>(), ["bandcamp:wishlist"]);
-    assert_eq!(r.errors["bandcamp:wishlist"].code, "auth_expired");
+    assert_eq!(r.errors.len(), 1);
+    assert_eq!((r.errors[0].collection.as_str(), r.errors[0].code.as_str()), ("bandcamp:wishlist", "auth_expired"));
     assert_eq!(w.hub.tracks(None, Some(Service::Bandcamp), false).len(), 4, "the cached wishlist is kept when a read fails");
 }
 
@@ -458,4 +458,30 @@ fn a_broken_state_file_is_set_aside_not_trusted() {
     let hub = Hub::new(Config::in_dir(dir.path()), mock::fixtures(), mock::signed_in());
     assert!(hub.jobs().is_empty());
     assert!(fs::read_dir(dir.path()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("state.broken-")));
+}
+
+#[test]
+fn resume_works_when_the_first_attempt_never_learned_the_length() {
+    // The app's transport reports headers only at the end, so an interrupted first attempt leaves no length.
+    let w = world();
+    w.follow_all();
+    let id = "bandcamp:track:4200".to_string();
+    w.fx.cut_once(mock::TRACK_URL, 50_000);
+    w.hub.enqueue(&[id.clone()], false).unwrap();
+    w.hub.run_pending();
+    for p in all_files(&w.dir.path().join("partial")) {
+        if p.extension().unwrap() == "total" {
+            fs::remove_file(p).unwrap();
+        }
+    }
+    let part = all_files(&w.dir.path().join("partial")).pop().unwrap();
+    assert!(part.to_string_lossy().ends_with(".alac.part"), "the format is part of the partial's name: {}", part.display());
+    w.hub.enqueue(&[id.clone()], true).unwrap();
+    w.fx.clear_log();
+    w.hub.run_pending();
+    let j = w.hub.job(&id).unwrap();
+    assert_eq!(j.state, JobState::Done, "{:?}", j.log);
+    assert_eq!(w.fx.requests().into_iter().find(|r| r.url == mock::TRACK_URL).unwrap().header_value("range"), Some("bytes=50000-"));
+    assert_eq!(fs::read(&j.files[0].path).unwrap(), mock::fake_audio(7, 90_000));
+    assert!(all_files(&w.dir.path().join("partial")).is_empty());
 }

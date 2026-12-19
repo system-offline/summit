@@ -14,7 +14,8 @@
 //! Reading
 //! - `sources.collections {service?, fetch?}` → `[Collection]` (`fetch: true` asks the services)
 //! - `sources.collections.select {id, selected}`
-//! - `sources.refresh {collections?, wait?}` → RefreshStatus (reads the followed lists; background unless `wait`)
+//! - `sources.refresh {collections?, wait?}` → RefreshStatus `{running, current, done, total, errors: [{collection,
+//!   code, message}]}` (reads the followed lists; background unless `wait`)
 //! - `sources.tracks {collection?, service?, include_hidden?}` → `[TrackRow]` (RemoteTrack + hidden, job_state,
 //!   match_key)
 //! - `sources.tracks.hide {ids, hidden}`
@@ -30,7 +31,8 @@
 //! - `sources.settings` → `{bandcamp_format, bandcamp_formats}`; `sources.settings.set {bandcamp_format}`
 //!
 //! Finding
-//! - `sources.find {track_id | query: FindQuery, stores?}` → `{query, matches, links, errors}`
+//! - `sources.find {track_id | query: FindQuery, stores?}` → `{query, matches, links: [{service, url}], errors:
+//!   [{service, code, message}]}`
 //! - `sources.save_for_purchase {match: StoreMatch}` → CartOutcome (only on the user's click)
 //! - `sources.match_key {artist, title, mix_name?}` → `{key}`; `sources.clean_title {title, uploader?}`
 //!
@@ -262,7 +264,8 @@ pub fn hub_for_app(data_dir: &std::path::Path, transport: Option<std::sync::Arc<
     use std::sync::Arc;
     if std::env::var("SUMMIT_SOURCES_MOCK").map(|v| v == "1").unwrap_or(false) {
         let dir = data_dir.join("sources-mock");
-        return Hub::new(crate::hub::Config::in_dir(&dir), crate::mock::fixtures(), crate::mock::signed_in());
+        let cfg = crate::hub::Config { background: true, ..crate::hub::Config::in_dir(&dir) };
+        return Hub::new(cfg, crate::mock::fixtures(), crate::mock::signed_in());
     }
     let http: Arc<dyn crate::http::Http> = transport.unwrap_or_else(|| Arc::new(crate::http::UreqHttp::new()));
     #[cfg(target_os = "macos")]
