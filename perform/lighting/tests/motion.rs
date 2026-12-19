@@ -179,3 +179,35 @@ fn moves_follow_the_music() {
         }
     }
 }
+
+/// A move costs little: 60 s of show at 60 frames a second renders far faster than real time
+/// (debug build, pixel bars: 10 wedges + 80 cells).
+#[test]
+fn moves_render_faster_than_real_time() {
+    use perform_lighting::{DeckInput, MixInput, Renderer, Settings};
+    let v = rig();
+    let s = gen(|p| p.seed = 3);
+    assert!(motion_cues(&s) > 0);
+    let mut r = Renderer::new(v);
+    r.decks[0] = Some(perform_lighting::render::DeckShow { show: std::sync::Arc::new(r.prepare(s)), gen: Some(1) });
+    let set = Settings { autoloop: None, ..Default::default() };
+    let t0 = std::time::Instant::now();
+    let frames = 3600;
+    let mut lit = 0usize;
+    let (mut changed, mut last) = (0, 0.0f32);
+    for i in 0..frames {
+        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: 20.0 + i as f64 / 60.0, rate: 1.0, volume: 1.0, bpm: 120.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN };
+        r.render(&MixInput { decks: [d, DeckInput::default()], crossfader: 0.0, published_at: 0.0 }, i as f64 * 1000.0 / 60.0, &set);
+        lit += r.px.cells.iter().filter(|l| l.intensity > 0.02).count();
+        let sum: f32 = r.px.cells.iter().map(|l| l.intensity).sum::<f32>() + r.looks.iter().map(|l| l.intensity).sum::<f32>();
+        if (sum - last).abs() > 1e-4 {
+            changed += 1;
+        }
+        last = sum;
+    }
+    assert!(changed > frames / 2, "the picture moves frame to frame: {changed} of {frames}");
+    let dt = t0.elapsed().as_secs_f64();
+    println!("{frames} frames in {dt:.2} s ({:.0} µs a frame), {lit} lit cells, {changed} frames changed", dt * 1e6 / frames as f64);
+    assert!(lit > 0);
+    assert!(dt < 5.0, "60 s of show took {dt:.1} s");
+}
