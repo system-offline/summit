@@ -1,0 +1,19 @@
+# Build-time only: exports the All-In-One music structure model (mir-aidj/all-in-one, MIT) to ONNX for
+# summit_ml::sections (see ../../SECTIONS_MODELS.md). Never used at run time.
+#   uv run --project perform/ml/tools/sections python perform/ml/tools/sections/export_allin1.py
+[project]
+name = "summit-export-sections"
+version = "0.1.0"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "torch>=2.4,<2.8",  # the TorchScript ONNX exporter (scripted index helpers, dynamic frames)
+    "numpy<2.3",
+    "onnx",
+    "onnxruntime",
+    "huggingface_hub",
+    "soundfile",
+    "scipy",
+]
+
+[tool.uv]
+package = false

@@ -216,6 +216,51 @@ pub fn run_beat_this(m: &Model, spect: &[f32]) -> Result<(Vec<f32>, Vec<f32>), S
     Ok((b.to_vec(), d.to_vec()))
 }
 
+// ---------------------------------------------------------------------------------------------- All-In-One
+
+pub const ALLIN1_MODEL: &str = "allin1_harmonix";
+
+pub fn allin1_path() -> PathBuf {
+    models_dir().join(format!("{ALLIN1_MODEL}.onnx"))
+}
+
+/// Raw logits of the structure model: beat, downbeat, section (`frames` each) and function (`frames × 10`).
+pub struct Allin1Logits {
+    pub beat: Vec<f32>,
+    pub downbeat: Vec<f32>,
+    pub section: Vec<f32>,
+    pub function: Vec<f32>,
+}
+
+/// The All-In-One session for a provider and thread count (loaded once per combination).
+pub fn allin1(ep: Ep, threads: usize) -> Result<std::sync::Arc<Model>, String> {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    static M: OnceLock<Mutex<HashMap<(bool, usize), Result<Arc<Model>, String>>>> = OnceLock::new();
+    let mut map = M.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+    map.entry((ep == Ep::CoreMl, threads))
+        .or_insert_with(|| {
+            let s = session(&allin1_path(), ep, threads)?;
+            Ok(Arc::new(Model { ep, session: Mutex::new(s) }))
+        })
+        .clone()
+}
+
+/// The structure model on `4 × frames × 81` log-filtered stem spectrograms (bass, drums, other, vocals).
+pub fn run_allin1(ep: Ep, threads: usize, spec: Vec<f32>, frames: usize) -> Result<Allin1Logits, String> {
+    const STEMS: usize = 4;
+    const BANDS: usize = 81;
+    if spec.len() != STEMS * frames * BANDS {
+        return Err(format!("allin1: {} values for {frames} frames", spec.len()));
+    }
+    let m = allin1(ep, threads)?;
+    let t = Tensor::from_array(([1, STEMS, frames, BANDS], spec)).map_err(|e| e.to_string())?;
+    let mut s = m.session.lock().unwrap();
+    let out = s.run(ort::inputs!["spec" => t]).map_err(|e| e.to_string())?;
+    let get = |name: &str| -> Result<Vec<f32>, String> { Ok(out[name].try_extract_tensor::<f32>().map_err(|e| e.to_string())?.1.to_vec()) };
+    Ok(Allin1Logits { beat: get("beat")?, downbeat: get("downbeat")?, section: get("section")?, function: get("function")? })
+}
+
 /// `SUMMIT_ML_EP` / `SUMMIT_ML_THREADS` applied to a model's defaults (for modules with their own session cache).
 pub fn resolve(default_ep: Ep, default_threads: usize) -> (Ep, usize) {
     (ep_for(default_ep), threads(default_threads))
