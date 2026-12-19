@@ -264,7 +264,7 @@ pub fn hub_for_app(data_dir: &std::path::Path, transport: Option<std::sync::Arc<
     use std::sync::Arc;
     if std::env::var("SUMMIT_SOURCES_MOCK").map(|v| v == "1").unwrap_or(false) {
         let dir = data_dir.join("sources-mock");
-        let cfg = crate::hub::Config { background: true, ..crate::hub::Config::in_dir(&dir) };
+        let cfg = crate::hub::Config { background: true, bandcamp_automatic: false, ..crate::hub::Config::in_dir(&dir) };
         return Hub::new(cfg, crate::mock::fixtures(), crate::mock::signed_in());
     }
     let http: Arc<dyn crate::http::Http> = transport.unwrap_or_else(|| Arc::new(crate::http::UreqHttp::new()));

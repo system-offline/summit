@@ -1,6 +1,8 @@
 // [downloads] A pretend SoundCloud / Bandcamp / Beatport for snapshots, tests and trying the page with no account
-// (`SUMMIT_DL_MOCK=1`, or `=empty` for signed-out). Every name is invented. Downloads write small real WAV files
-// into the staging folder, so the cleanup, the hand-off and the library scan run on real audio. No network.
+// (`SUMMIT_DL_MOCK=1`, or `=empty` for signed-out). Every name is invented. It behaves like the shipped service
+// layer: nothing is ever downloaded by the app. A Bandcamp purchase or a free SoundCloud download is a "needs you"
+// job; the file the DJ "saves" (`deliver`) arrives as small real WAV files in the staging folder, so the cleanup,
+// the hand-off and the library scan run on real audio. SoundCloud starts as "needs setup". No network.
 import AppKit
 import Foundation
 
@@ -31,26 +33,22 @@ final class DLMockService: DLService, @unchecked Sendable {
     private var jobOrder: [String] = []
     private var staging: URL
     private var inbox: URL
-    private var worker: Task<Void, Never>?
     private var cart: [String] = []
+    private var soundcloudSetUp = false
 
-    /// Seconds a pretend download takes; `stallAt` (0…1) freezes the running one there (the "in progress" snapshot).
-    var secondsPerDownload = 1.2
-    var stallAt: Double?
-    /// Finish this many downloads normally, then freeze the next one halfway.
-    var stallAfter: Int?
-    private var finished = 0
-    /// After "Open" on a gated download the file "arrives" by itself after this long (nil: never; tests call `deliver`).
+    /// After "Open" the saved file "arrives" by itself after this long (nil: never; tests and snapshots call `deliver`).
     var gatedArrivesAfter: Double? = 2.0
     /// Length of the generated audio. The library scan skips files under a minute.
     var audioSeconds = 62.0
 
     /// `librarySample`: a few (title, artist, ms) from the real library, so the pretend lists also hold tracks the
     /// DJ already has (and one in another version).
-    init(staging: URL, inbox: URL, signedIn: Bool = true, librarySample: [(title: String, artist: String, ms: Int64)] = []) {
+    /// `soundcloud`: pretend the DJ registered a SoundCloud app and signed in (off: "needs setup", as shipped).
+    init(staging: URL, inbox: URL, signedIn: Bool = true, soundcloud: Bool = false, librarySample: [(title: String, artist: String, ms: Int64)] = []) {
         self.staging = staging
         self.inbox = inbox
-        self.signedIn = signedIn ? ["soundcloud", "bandcamp"] : []
+        self.signedIn = signedIn ? (soundcloud ? ["soundcloud", "bandcamp"] : ["bandcamp"]) : []
+        soundcloudSetUp = soundcloud
         try? FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
         tracks = Self.world(librarySample)
@@ -84,7 +82,7 @@ final class DLMockService: DLService, @unchecked Sendable {
                   availability: ["how": "not_purchased", "url": "https://caldermoss.bandcamp.com/track/weathervane"], collections: ["bandcamp:wishlist"]),
         ]
         // Tracks the DJ already has, as a service would spell them; and one of them in a version they don't have.
-        let homes = ["soundcloud:likes", "soundcloud:likes", "soundcloud:playlist:801", "bandcamp:purchases", "soundcloud:likes", "soundcloud:playlist:801"]
+        let homes = ["bandcamp:purchases", "soundcloud:likes", "bandcamp:purchases", "bandcamp:purchases", "soundcloud:likes", "soundcloud:playlist:801"]
         for (i, l) in lib.prefix(6).enumerated() {
             let bc = homes[i].hasPrefix("bandcamp")
             t.append(Track(id: bc ? "bandcamp:track:\(5000 + i)" : "soundcloud:track:\(900 + i)", service: bc ? "bandcamp" : "soundcloud",
@@ -131,16 +129,17 @@ final class DLMockService: DLService, @unchecked Sendable {
         lock.withLock {
             ["soundcloud", "bandcamp", "beatport"].map { s in
                 let on = signedIn.contains(s)
-                return DLAccount(service: s, state: s == "beatport" ? "connected" : on ? "connected" : "signed_out",
+                let state = s == "beatport" ? "connected" : on ? "connected" : (s == "soundcloud" && !soundcloudSetUp) ? "needs_setup" : "signed_out"
+                return DLAccount(service: s, state: state,
                                  signIn: s == "soundcloud" ? "oauth" : s == "bandcamp" ? "web_session" : "none",
                                  username: s == "beatport" ? nil : on ? "nightbus" : nil, profileUrl: nil,
-                                 can: s == "beatport" ? ["search"] : on ? ["read", "download", "search", "cart"] : [], hint: nil)
+                                 can: s == "beatport" ? ["search"] : on ? ["read", "search"] : [], hint: nil)
             }
         }
     }
     func authBegin(service: String) async throws -> DLAuthStep {
         // The pretend world signs in at once.
-        lock.withLock { _ = signedIn.insert(service) }
+        lock.withLock { _ = signedIn.insert(service); if service == "soundcloud" { soundcloudSetUp = true } }
         return DLAuthStep()
     }
     func authConfigure(service: String, clientID: String, clientSecret: String) async throws {}
@@ -178,16 +177,23 @@ final class DLMockService: DLService, @unchecked Sendable {
             for id in ids where jobs[id] == nil || ["failed", "cancelled"].contains(jobs[id]!.state) {
                 guard let t = tracks.first(where: { $0.id == id }) else { continue }
                 let how = t.availability["how"] as? String
-                if how == "direct" {
-                    jobs[id] = DLJob(id: id, state: "queued", needsYou: nil, bytesDone: 0, bytesTotal: Int64(audioSeconds * 16000) * Int64(max(1, t.albumTracks.count)), files: [], error: nil, errorCode: nil)
-                } else if how == "on_site" || how == "gated", let url = t.availability["url"] as? String {
-                    let why = how == "gated" ? "A free download behind \((t.availability["gate"] as? String) ?? "a gate"): it needs your clicks." : "The artist offers the file on the track's page."
-                    jobs[id] = DLJob(id: id, state: "needs_you", needsYou: DLNeedsYou(url: url, reason: why, saveTo: inbox.path, openedAtMs: nil), bytesDone: 0, bytesTotal: nil, files: [], error: nil, errorCode: nil)
-                } else { continue }
+                let url: String, why: String
+                switch how {
+                case "direct":
+                    url = "https://bandcamp.example/\(t.id.replacingOccurrences(of: ":", with: "/"))"
+                    why = "You bought this on Bandcamp. On its page click “download”, choose the format, and save the file"
+                case "gated":
+                    url = t.availability["url"] as? String ?? ""
+                    why = "A free download behind \((t.availability["gate"] as? String) ?? "a gate"). Follow its steps, then save the file"
+                case "on_site":
+                    url = t.availability["url"] as? String ?? ""
+                    why = "The artist offers this file. Click Download under the track on SoundCloud"
+                default: continue
+                }
+                jobs[id] = DLJob(id: id, state: "needs_you", needsYou: DLNeedsYou(url: url, reason: why, saveTo: inbox.path, openedAtMs: nil), bytesDone: 0, bytesTotal: nil, files: [], error: nil, errorCode: nil)
                 if !jobOrder.contains(id) { jobOrder.append(id) }
             }
         }
-        ensureWorker()
     }
 
     func jobs() async throws -> [DLJob] { lock.withLock { jobOrder.compactMap { jobs[$0] } } }
@@ -210,14 +216,27 @@ final class DLMockService: DLService, @unchecked Sendable {
             }
         }
     }
-    /// The file the DJ saved "arrives" in the inbox and is claimed for its job.
+    /// The file (or album zip) the DJ saved "arrives" in the inbox and is claimed for its job: unpacked into staging.
     func deliver(_ id: String) {
         guard let t = lock.withLock({ tracks.first { $0.id == id } }), lock.withLock({ jobs[id]?.state == "needs_you" }) else { return }
-        let f = write(t, name: fileName(t.artist, t.mix.map { "\(t.title) (\($0))" } ?? t.title), seed: id)
+        var files: [DLJobFile] = []
+        if t.albumTracks.isEmpty {
+            files.append(DLJobFile(path: write(t, name: fileName(t.artist, t.mix.map { "\(t.title) (\($0))" } ?? t.title), seed: id).path, role: "audio", trackNumber: nil, title: nil))
+        } else {
+            for (i, a) in t.albumTracks.enumerated() {
+                let f = write(t, name: String(format: "%@ - %@ - %02d %@", t.artist, t.title, i + 1, a.0), seed: "\(id)#\(i)", sub: t.title)
+                files.append(DLJobFile(path: f.path, role: "audio", trackNumber: i + 1, title: a.0))
+            }
+        }
+        if t.service == "bandcamp", let png = Self.cover(seed: id) {
+            let cover = lock.withLock { staging }.appendingPathComponent(t.albumTracks.isEmpty ? "\(fileName(t.artist, t.title)).cover.png" : "\(t.title)/cover.png")
+            try? png.write(to: cover)
+            files.append(DLJobFile(path: cover.path, role: "artwork", trackNumber: nil, title: nil))
+        }
         lock.withLock {
             jobs[id]?.state = "done"
             jobs[id]?.needsYou = nil
-            jobs[id]?.files = [DLJobFile(path: f.path, role: "audio", trackNumber: nil, title: nil)]
+            jobs[id]?.files = files
         }
     }
     func markImported(ids: [String]) async throws { lock.withLock { for id in ids where jobs[id] != nil { jobs[id]!.state = "imported" } } }
@@ -238,58 +257,6 @@ final class DLMockService: DLService, @unchecked Sendable {
             if let i { inbox = URL(fileURLWithPath: i) }
         }
         return try await folders()
-    }
-
-    private func ensureWorker() {
-        lock.withLock {
-            guard worker == nil else { return }
-            worker = Task.detached { [weak self] in
-                while let self, let id = self.lock.withLock({ self.jobOrder.first { self.jobs[$0]?.state == "queued" } }) {
-                    await self.run(id)
-                }
-                self?.lock.withLock { self?.worker = nil }
-            }
-        }
-    }
-
-    private func run(_ id: String) async {
-        guard let t = lock.withLock({ tracks.first { $0.id == id } }) else { return }
-        lock.withLock { jobs[id]?.state = "running" }
-        let total = lock.withLock { jobs[id]?.bytesTotal ?? 1 }
-        let steps = 12
-        var k = 0
-        while k < steps {
-            if lock.withLock({ jobs[id]?.state != "running" }) { return }
-            let p = Double(k + 1) / Double(steps)
-            if let s = stallAt ?? (stallAfter.map { finished >= $0 } == true ? 0.5 : nil), p > s {
-                lock.withLock { jobs[id]?.bytesDone = Int64(Double(total) * s) }
-                try? await Task.sleep(for: .milliseconds(100))
-                continue
-            }
-            lock.withLock { jobs[id]?.bytesDone = Int64(Double(total) * p) }
-            try? await Task.sleep(for: .seconds(secondsPerDownload / Double(steps)))
-            k += 1
-        }
-        var files: [DLJobFile] = []
-        if t.albumTracks.isEmpty {
-            files.append(DLJobFile(path: write(t, name: fileName(t.artist, t.title), seed: id).path, role: "audio", trackNumber: nil, title: nil))
-        } else {
-            for (i, a) in t.albumTracks.enumerated() {
-                let f = write(t, name: String(format: "%@ - %@ - %02d %@", t.artist, t.title, i + 1, a.0), seed: "\(id)#\(i)", sub: t.title)
-                files.append(DLJobFile(path: f.path, role: "audio", trackNumber: i + 1, title: a.0))
-            }
-        }
-        let cover = staging.appendingPathComponent(t.albumTracks.isEmpty ? "\(fileName(t.artist, t.title)).cover.png" : "\(t.title)/cover.png")
-        if let png = Self.cover(seed: id) {
-            try? png.write(to: cover)
-            files.append(DLJobFile(path: cover.path, role: "artwork", trackNumber: nil, title: nil))
-        }
-        lock.withLock {
-            finished += 1
-            jobs[id]?.state = "done"
-            jobs[id]?.bytesDone = total
-            jobs[id]?.files = files
-        }
     }
 
     private func fileName(_ artist: String, _ title: String) -> String {
@@ -346,8 +313,14 @@ final class DLMockService: DLService, @unchecked Sendable {
     // MARK: stores
 
     func find(trackID: String) async throws -> DLFindResult {
-        try? await Task.sleep(for: .milliseconds(120))
         guard let t = lock.withLock({ tracks.first { $0.id == trackID } }) else { throw DLError.message("not_available: unknown track") }
+        return try await find(t)
+    }
+    func find(artist: String, title: String, durationMs: Int64?) async throws -> DLFindResult {
+        try await find(Track(id: "query", service: "soundcloud", title: title, artist: artist, secs: Int((durationMs ?? 372_000) / 1000), availability: [:], collections: []))
+    }
+    private func find(_ t: Track) async throws -> DLFindResult {
+        try? await Task.sleep(for: .milliseconds(120))
         func m(_ service: String, _ n: Int, title: String, mix: String?, secs: Int, price: Double, cur: String, score: Double, reasons: [String]) -> DLStoreMatch {
             let o: [String: Any] = ["service": service, "kind": "track", "remote_id": "\(n)", "title": title, "artist": t.artist, "mix_name": mix ?? NSNull(),
                                     "label": t.label ?? "Lantern Recordings", "duration_ms": secs * 1000, "url": "https://\(service).example/track/\(n)", "price": price, "currency": cur,

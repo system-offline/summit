@@ -24,8 +24,8 @@ private func waitFor(_ m: DLModel, _ seconds: Double = 30, _ ok: @MainActor () -
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let core = try SummitCore(path: dir.appendingPathComponent("core.db").path)
     let folders: DLFolders = try await core.dl("downloads.folders")
-    let mock = DLMockService(staging: URL(fileURLWithPath: folders.staging), inbox: URL(fileURLWithPath: folders.inbox))
-    mock.secondsPerDownload = 0.02
+    // SoundCloud "set up" here, so its lists are covered too (the shipped default is "needs setup").
+    let mock = DLMockService(staging: URL(fileURLWithPath: folders.staging), inbox: URL(fileURLWithPath: folders.inbox), soundcloud: true)
     mock.gatedArrivesAfter = nil
     let fake = DLFakeMusic(handoff: dir.appendingPathComponent("auto-add"), library: dir.appendingPathComponent("music"))
     _ = try core.addWatchFolder(path: fake.library.path)
@@ -39,7 +39,7 @@ private func waitFor(_ m: DLModel, _ seconds: Double = 30, _ ok: @MainActor () -
     #expect(m.anyConnected && m.anyFollowed)
     await m.check()
     #expect(m.problems.isEmpty)
-    // 3 album tracks + 2 singles bought on Bandcamp; SoundCloud is never fetched by Summit.
+    // 3 album tracks + 2 singles bought on Bandcamp.
     #expect(m.items(.ready).count == 5)
     #expect(m.items(.ready).allSatisfy { $0.service == "bandcamp" })
     #expect(m.items(.needsYou).count == 3)
@@ -47,9 +47,16 @@ private func waitFor(_ m: DLModel, _ seconds: Double = 30, _ ok: @MainActor () -
     #expect(m.items(.unavailable).count >= 3)
     #expect(m.items(.have).isEmpty)
 
-    // Sync: everything ready is downloaded into staging.
-    m.download(m.readyItems)
-    #expect(await waitFor(m) { m.stagedItems.count == 5 && m.downloading.isEmpty })
+    // Nothing is downloaded by Summit: each bought item's page is opened, and it waits for the saved file.
+    let ready = m.readyItems
+    m.fetch(ready)
+    #expect(await waitFor(m) { ready.allSatisfy { m.waiting($0) } })
+    #expect(m.stagedItems.isEmpty)
+    let jobs0 = try await mock.jobs()
+    #expect(jobs0.count == 3 && jobs0.allSatisfy { $0.state == "needs_you" && $0.files.isEmpty })
+    // The DJ saves the zips / files: picked up and staged.
+    for j in jobs0 { mock.deliver(j.id) }
+    #expect(await waitFor(m) { m.stagedItems.count == 5 })
     #expect(m.stagedItems.allSatisfy { $0.stagedPath?.hasPrefix(m.stagingDir) == true })
     #expect(m.stagedItems.allSatisfy { $0.playlists == ["BC · Purchases"] })
 
@@ -83,7 +90,21 @@ private func waitFor(_ m: DLModel, _ seconds: Double = 30, _ ok: @MainActor () -
     m.open(gated)
     #expect(await waitFor(m) { m.jobs[gated.job ?? ""]?.needsYou?.openedAtMs != nil })
     mock.deliver(try #require(gated.job))
-    #expect(await waitFor(m) { m.stagedItems.count == 1 })
+    #expect(await waitFor(m) { m.stagedItems.contains { $0.id == gated.id } })
+
+    // A pasted SoundCloud link (no account needed): opened, and the file saved to the inbox is picked up by name.
+    #expect(DLModel.parseLink("soundcloud.com/hanna-brandt/kiln-free-dl?si=abc")?.title == "Kiln Free Dl")
+    #expect(DLModel.parseLink("https://soundcloud.com/hanna-brandt/sets/some-set") == nil)
+    #expect(DLModel.parseLink("https://example.com/a/b") == nil)
+    #expect(await m.addLink("https://soundcloud.com/sable-fen/tomorrows-rooms"))
+    let pasted = try #require(m.items(.needsYou).first { $0.title == "Tomorrows Rooms" })
+    #expect(pasted.artist == "Sable Fen" && pasted.job == nil)
+    m.fetch([pasted])
+    #expect(await waitFor(m) { m.waiting(pasted) })
+    try DLMockService.wav(seconds: 62, seed: "pasted").write(to: URL(fileURLWithPath: m.inboxDir).appendingPathComponent("Sable Fen - Tomorrows Rooms (Free Download).wav"))
+    #expect(await waitFor(m) { m.item(pasted.id)?.groupKind == .staged })
+    #expect(m.item(pasted.id)?.stagedPath?.hasPrefix(m.stagingDir) == true)
+    #expect(!FileManager.default.fileExists(atPath: m.inboxDir + "/Sable Fen - Tomorrows Rooms (Free Download).wav"), "Summit's own inbox is emptied")
 
     // Not available anywhere: find it in a store and save it to buy.
     let missing = try #require(m.items(.unavailable).first)
@@ -147,8 +168,30 @@ private func waitFor(_ m: DLModel, _ seconds: Double = 30, _ ok: @MainActor () -
     #expect(m.items(.ready).count >= 4, "an album of three and a single track, bought on Bandcamp")
     #expect(!m.items(.needsYou).isEmpty || !m.items(.unavailable).isEmpty)
 
-    m.download(m.readyItems)
-    #expect(await waitFor(m) { m.stagedItems.count >= 4 && m.downloading.isEmpty })
+    // Manual zip: the app never fetches a purchase. Opening makes "needs you" jobs that point at the item's page.
+    let ready = m.readyItems
+    m.fetch(ready)
+    #expect(await waitFor(m) { ready.allSatisfy { m.waiting($0) } })
+    let waitingJobs = try await bridge.jobs()
+    #expect(waitingJobs.allSatisfy { $0.state == "needs_you" && $0.files.isEmpty })
+    #expect(waitingJobs.allSatisfy { !($0.needsYou?.url ?? "sig=").contains("sig=") })
+    // The DJ saves the album's zip and the single track into the inbox: unpacked, claimed and staged.
+    let inbox = URL(fileURLWithPath: m.inboxDir)
+    let album = dir.appendingPathComponent("Mira Halden - Night Works")
+    try FileManager.default.createDirectory(at: album, withIntermediateDirectories: true)
+    for (i, t) in ["Glass", "Copper (Extended Mix)", "Salt"].enumerated() {
+        try DLMockService.wav(seconds: 62, seed: t).write(to: album.appendingPathComponent(String(format: "Mira Halden - Night Works - %02d %@.wav", i + 1, t)))
+    }
+    let zip = Process()
+    zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+    zip.currentDirectoryURL = album
+    zip.arguments = ["-q", "-r", dir.appendingPathComponent("Mira Halden - Night Works.zip").path, "."]
+    try zip.run()
+    zip.waitUntilExit()
+    try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+    try FileManager.default.moveItem(at: dir.appendingPathComponent("Mira Halden - Night Works.zip"), to: inbox.appendingPathComponent("Mira Halden - Night Works.zip"))
+    try DLMockService.wav(seconds: 62, seed: "single").write(to: inbox.appendingPathComponent("Orrin Vale - Low Tide (Dub).wav"))
+    #expect(await waitFor(m) { m.stagedItems.count >= 4 })
     #expect(m.stagedItems.allSatisfy { $0.stagedPath?.hasPrefix(m.stagingDir) == true }, "\(m.stagedItems.map { $0.stagedPath ?? "" }) vs \(m.stagingDir)")
     let n = m.stagedItems.count
     m.send()

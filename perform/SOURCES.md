@@ -211,6 +211,12 @@ a textual match well below a confident one, and each score comes with its reason
 
 ## Downloads
 
+**In the app, Bandcamp purchases are "manual zip" (user decision, 2026-12-19).** `Config::bandcamp_automatic` is
+false for the app (`Config::for_app`, and the app's mock mode): queueing a purchase makes a "needs you" job that
+points at the item's own page, nothing is requested from Bandcamp, and the zip or file the user saves is picked up
+from the inbox, unpacked and staged (`tests/manual_zip.rs`). The automatic downloader described below still exists
+and is exercised by this crate's tests (`Config::in_dir`), but no app path reaches it and no method turns it on.
+
 State is one JSON file, `<data>/sources/state.json`, written atomically. A job's id is the item's id.
 
 - **Idempotent:** queueing twice is one job. A finished job is left alone; one the app marked imported stays as

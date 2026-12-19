@@ -61,17 +61,14 @@ struct DLScreen: View {
             if m.checking {
                 ProgressView().controlSize(.small).tint(Tokens.sign).scaleEffect(0.7).frame(width: 14, height: 14)
                 Text(m.checkStep ?? DLS.stepLists).font(Typo.body(12)).foregroundStyle(Tokens.muted).lineLimit(1)
-            } else if m.anyConnected {
+            } else if m.hasContent {
                 Text(statusLine).font(Typo.body(12)).foregroundStyle(Tokens.muted).lineLimit(1)
             }
             Spacer(minLength: Tokens.s3)
-            if m.anyConnected {
+            if m.hasContent {
                 FlatSearchField(DLS.searchPrompt, text: $m.search).frame(width: 170)
-                FlatButton(DLS.check, icon: "arrow.clockwise", kind: .ghost) { Task { await m.check() } }
-                    .disabled(m.checking || !m.anyFollowed).tip(DLS.checkTip).uiAnchor("dl.check")
-                let n = m.readyItems.count
-                FlatButton(n > 0 ? DLS.syncN(n) : DLS.sync, icon: "arrow.down.circle", kind: .primary) { m.sync() }
-                    .disabled(m.busy || !m.anyFollowed).tip(DLS.syncTip, key: "⌘R").uiAnchor("dl.sync")
+                FlatButton(DLS.sync, icon: "arrow.triangle.2.circlepath", kind: .primary) { m.sync() }
+                    .disabled(m.busy).tip(DLS.syncTip, key: "⌘R").uiAnchor("dl.sync")
                     .keyboardShortcut("r", modifiers: .command)
             }
             IconButton("folder.badge.gearshape", active: m.showOptions, help: DLS.options) { m.showOptions.toggle() }
@@ -100,7 +97,7 @@ struct DLScreen: View {
             EmptyState(DLS.noServiceTitle, symbol: "arrow.down.circle.dotted", message: DLS.noServiceMsg)
         } else if !m.loaded {
             LoadingView(text: L("loading") + "…")
-        } else if !m.anyConnected {
+        } else if !m.hasContent {
             DLWelcome(m: m)
         } else {
             HStack(spacing: 0) {
@@ -119,7 +116,7 @@ struct DLScreen: View {
             EmptyState(DLS.pickTitle, symbol: "checklist", message: DLS.pickMsg)
         } else if m.delta == nil || (m.lastCheckedAt == nil && m.delta?.items.isEmpty == true) {
             if m.checking { LoadingView(text: m.checkStep ?? DLS.stepLists) } else {
-                EmptyState(DLS.neverChecked, symbol: "arrow.clockwise", message: DLS.syncTip, actionTitle: DLS.check) { Task { await m.check() } }
+                EmptyState(DLS.neverChecked, symbol: "arrow.triangle.2.circlepath", message: DLS.syncTip, actionTitle: DLS.sync) { m.sync() }
             }
         } else if m.visibleGroups.isEmpty {
             if !m.search.isEmpty || m.filterSource != nil { EmptyState(DLS.nothingMatches, symbol: "line.3.horizontal.decrease") }
@@ -154,6 +151,7 @@ struct DLWelcome: View {
                 }
             }
             .frame(width: 620)
+            DLPasteLink(m: m).frame(width: 620)
             Text(DLS.emptyHow).font(Typo.body(12)).foregroundStyle(Tokens.faint).multilineTextAlignment(.center).frame(maxWidth: 560).fixedSize(horizontal: false, vertical: true)
         }
         .padding(Tokens.s8)
@@ -173,11 +171,37 @@ struct DLWelcome: View {
             if a?.signIn == "none" || (a == nil && s == "beatport") {
                 Text(DLS.searchOnly).font(Typo.small).foregroundStyle(Tokens.faint)
             } else {
-                FlatButton(a?.state == "expired" ? DLS.signInAgain : DLS.connect, kind: s == "soundcloud" ? .primary : .outline) { m.connect(s) }
+                FlatButton(a?.state == "expired" ? DLS.signInAgain : a?.state == "needs_setup" ? DLS.setUp : DLS.connect, kind: s == "bandcamp" ? .primary : .outline) { m.connect(s) }
                     .uiAnchor("dl.connect.\(s)")
             }
         }
         .padding(.vertical, Tokens.s3)
+    }
+}
+
+/// "Paste a SoundCloud track link": adds the track and opens its page; the file saved from there is picked up.
+struct DLPasteLink: View {
+    let m: DLModel
+    @State private var text = ""
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "link").font(.system(size: 10.5)).foregroundStyle(Tokens.faint)
+            TextField("", text: $text, prompt: Text(DLS.pastePrompt).foregroundStyle(Tokens.faint))
+                .textFieldStyle(.plain).font(Typo.body(12)).foregroundStyle(Tokens.text)
+                .onSubmit { go() }
+            if !text.isEmpty { FlatButton(DLS.openPage, compact: true) { go() } }
+        }
+        .padding(.horizontal, 6).frame(height: 26)
+        .background(Tokens.tint(0.03))
+        .overlay(alignment: .bottom) { Rectangle().fill(Tokens.line).frame(height: 1) }
+        .help(DLS.pasteTip)
+        .uiAnchor("dl.paste")
+    }
+    private func go() {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        m.pasteLink(t)
+        text = ""
     }
 }
 
@@ -255,15 +279,33 @@ struct DLSourcesColumn: View {
                     } label: { Image(systemName: "ellipsis").font(.system(size: 11)).foregroundStyle(Tokens.muted).frame(width: 22, height: 22).contentShape(Rectangle()) }
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 } else {
-                    FlatButton(a.state == "expired" ? DLS.signInAgain : DLS.connect, compact: true) { m.connect(s) }
+                    FlatButton(a.state == "expired" ? DLS.signInAgain : a.state == "needs_setup" ? DLS.setUp : DLS.connect, compact: true) { m.connect(s) }
                 }
             }
         }
         .padding(.horizontal, Tokens.s3).padding(.bottom, 4)
-        if let h = a?.hint, !(a?.connected ?? false) {
-            Text(h).font(Typo.body(10.5)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true).padding(.horizontal, Tokens.s3).padding(.bottom, 4)
+        if let a, !a.connected, a.signIn != "none" {
+            Text(a.state == "needs_setup" && s == "soundcloud" ? DLS.scNeedsSetup : (a.hint ?? "")).font(Typo.body(10.5)).foregroundStyle(Tokens.muted)
+                .fixedSize(horizontal: false, vertical: true).padding(.horizontal, Tokens.s3).padding(.bottom, 4)
         }
         ForEach(lists) { c in DLListRow(m: m, c: c) }
+        if s == "soundcloud" {
+            if let src = m.delta?.sources.first(where: { $0.extId == DLModel.linksSource }), src.total > 0 {
+                let on = m.filterSource == src.id
+                Button { m.filterSource = on ? nil : src.id } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "link").font(.system(size: 10.5)).foregroundStyle(Tokens.faint).frame(width: 18)
+                        Text(DLS.pastedLinks).font(Typo.body(12.5, on ? .medium : .regular)).foregroundStyle(on ? Tokens.hi : Tokens.text)
+                        Spacer(minLength: 2)
+                        if src.newCount > 0 { Text(DLS.newN(src.newCount)).font(Typo.mono(10.5)).foregroundStyle(Tokens.tube) }
+                        Text("\(src.total)").font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
+                    }
+                    .padding(.horizontal, Tokens.s3).frame(height: 26).background(on ? Tokens.sign.opacity(0.14) : .clear).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            DLPasteLink(m: m).padding(.horizontal, Tokens.s3).padding(.top, 4)
+        }
     }
 
     private func sub(_ a: DLAccount?) -> String {
@@ -394,6 +436,15 @@ struct DLPipelineStrip: View {
                 DLBar(value: (Double(m.stagedJobsThisRun) + frac) / Double(max(total, 1))).frame(width: 180)
                 Spacer()
                 FlatButton(DLS.stop, kind: .ghost, compact: true) { m.cancelDownloads() }
+            }))
+        }
+        let waiting = Set((m.delta?.items ?? []).filter { m.waiting($0) }.map { $0.job ?? "\($0.id)" }).count
+        if waiting > 0 {
+            out.append(AnyView(HStack(spacing: Tokens.s3) {
+                ProgressView().controlSize(.small).tint(Tokens.sign).scaleEffect(0.65).frame(width: 14, height: 14)
+                Text(DLS.waitingN(waiting)).font(Typo.body(12.5, .medium)).foregroundStyle(Tokens.text)
+                Text(DLS.waitingHow).font(Typo.body(12)).foregroundStyle(Tokens.muted).lineLimit(1)
+                Spacer()
             }))
         }
         let staged = m.stagedItems

@@ -113,7 +113,7 @@ struct DLGroupHeader: View {
     @ViewBuilder private func trailing(_ items: [DLItem]) -> some View {
         switch g {
         case .ready:
-            FlatButton(DLS.downloadAll(items.count), icon: "arrow.down", compact: true) { m.download(items) }.disabled(m.busy)
+            FlatButton(DLS.openAll(items.count), icon: "arrow.up.right", compact: true) { m.fetch(items) }.tip(DLS.openAllTip)
         case .staged:
             let sel = items.filter { m.selection.contains($0.id) }
             let target = sel.isEmpty ? items : sel
@@ -256,9 +256,15 @@ struct DLRow: View {
     }
 
     private var stateLine: String? {
+        if let c = it.carted, it.groupKind != .unavailable, DLGroup.new.contains(it.groupKind) {
+            return c.result == "wishlisted" ? DLS.wishlisted(DLS.serviceName(c.service)) : DLS.inCart(DLS.serviceName(c.service))
+        }
         switch it.groupKind {
+        case .ready:
+            return m.waiting(it) ? DLS.waitingFile : DLS.boughtLine
         case .needsYou:
-            if m.job(it)?.needsYou?.openedAtMs != nil { return DLS.waitingFile }
+            if m.waiting(it) { return DLS.waitingFile }
+            if it.job == nil { return DLS.pastedLinkLine }
             if let g = it.link?.gate { return DLS.freeVia(g) }
             return DLS.freeOnPage
         case .unavailable:
@@ -273,11 +279,10 @@ struct DLRow: View {
     @ViewBuilder private var actions: some View {
         HStack(spacing: 6) {
             switch it.groupKind {
-            case .ready:
-                FlatButton(DLS.download, icon: "arrow.down", compact: true) { m.download([it]) }
-            case .needsYou:
-                if m.job(it)?.needsYou?.openedAtMs != nil { ProgressView().controlSize(.small).scaleEffect(0.6).frame(width: 14, height: 14) }
-                FlatButton(DLS.openPage, icon: "arrow.up.right", compact: true) { m.open(it) }.tip(DLS.openPageTip)
+            case .ready, .needsYou:
+                if m.waiting(it) { ProgressView().controlSize(.small).scaleEffect(0.6).frame(width: 14, height: 14) }
+                if it.job == nil { FlatButton(DLS.find, kind: .ghost, compact: true) { m.find(it) }.tip(DLS.findTip) }
+                FlatButton(DLS.openPage, icon: "arrow.up.right", compact: true) { m.open(it) }.tip(it.groupKind == .ready ? DLS.openBoughtTip : DLS.openPageTip)
             case .unavailable:
                 if let c = it.carted {
                     Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Tokens.green)
@@ -293,7 +298,7 @@ struct DLRow: View {
             case .ignored:
                 FlatButton(DLS.restore, kind: .ghost, compact: true) { m.ignore([it.id], false) }
             case .syncing:
-                if it.stage == "failed" { FlatButton(DLS.retry, compact: true) { m.download([it]) } }
+                if it.stage == "failed" { FlatButton(DLS.retry, compact: true) { m.fetch([it]) } }
             case .staged, .handed: EmptyView()
             }
             if DLGroup.new.contains(it.groupKind) {
@@ -304,8 +309,8 @@ struct DLRow: View {
 
     @ViewBuilder private var menu: some View {
         let sel = m.selection.contains(it.id) ? m.selectedItems : [it]
-        if sel.contains(where: { $0.groupKind == .ready }) { Button(DLS.download) { m.download(sel) } }
-        if it.groupKind == .unavailable { Button(DLS.find) { m.find(it) } }
+        if sel.contains(where: { [.ready, .needsYou].contains($0.groupKind) }) { Button(DLS.openPage) { m.fetch(sel) } }
+        if it.groupKind == .unavailable || it.job == nil { Button(DLS.find) { m.find(it) } }
         if it.groupKind == .have, it.match != nil, !it.imported { Button(DLS.different) { m.different(it) } }
         if let h = it.match, it.groupKind != .have { Button(DLS.sameTrack + ": \(h.title)") { m.same(it, h) } }
         if sel.contains(where: { DLGroup.new.contains($0.groupKind) }) { Button(DLS.ignore) { m.ignore(sel.filter { DLGroup.new.contains($0.groupKind) }.map(\.id)) } }

@@ -109,6 +109,8 @@ final class DLModel {
     @ObservationIgnored private var editSaves: [Int64: Task<Void, Never>] = [:]
     @ObservationIgnored private var lastInboxScan = Date.distantPast
     @ObservationIgnored private var ticking = false
+    /// Pasted links the DJ opened (item id → when): files that appear after that are candidates.
+    private(set) var linkOpened: [Int64: Date] = [:]
     @ObservationIgnored private var reconciling = false
     /// Scratch runs: the fake Music imports by itself (off in tests that step it by hand).
     @ObservationIgnored var fakeMusicAuto = true
@@ -249,6 +251,8 @@ final class DLModel {
     func disappear() { visible = false }
 
     var anyConnected: Bool { accounts.contains { $0.connected && $0.signIn != "none" } }
+    /// Something to show: an account, or tracks from pasted links.
+    var hasContent: Bool { anyConnected || !(delta?.items.isEmpty ?? true) }
     var anyFollowed: Bool { collections.contains { $0.selected } }
 
     func reload() async {
@@ -414,26 +418,58 @@ final class DLModel {
         }
     }
 
-    /// The one button: check every followed list, then download everything that is ready.
+    /// The one button: read every followed list again, compare, and pick up any file saved since.
     func sync() {
         Task {
             await check()
-            download(readyItems)
+            _ = try? await service?.scanInbox()
+            await tick()
+            startLoop()
         }
     }
 
-    func download(_ items: [DLItem]) {
-        let jobIDs = Array(Set(items.filter { $0.groupKind == .ready || $0.stage == "failed" }.compactMap(\.job)))
-        guard !jobIDs.isEmpty, let service, let core else { return }
+    /// Get these tracks: nothing is downloaded by Summit itself. Each one's page opens in the browser (a Bandcamp
+    /// purchase's own page with its "download" link, a free download's page or gate, a pasted track link); the
+    /// file or zip the DJ saves is picked up from the inbox / Downloads and staged.
+    func fetch(_ items: [DLItem]) {
+        let wanted = items.filter { [.ready, .needsYou].contains($0.groupKind) || $0.stage == "failed" }
+        guard !wanted.isEmpty else { return }
         Task {
-            do {
-                for j in jobIDs { _ = try? await core.dlRaw("downloads.stage", ["job": j, "stage": "queued"]) }
-                for j in jobIDs { lastJobState[j] = "queued" }
-                try await service.retryOrDownload(jobIDs, known: jobs)
-                await loadDelta()
-                startLoop()
-            } catch { app?.toasts.error(Self.plain(error)) }
+            let jobIDs = Array(Set(wanted.compactMap(\.job)))
+            if let service, !jobIDs.isEmpty {
+                do {
+                    try await service.retryOrDownload(jobIDs, known: jobs)
+                    // The queue turns each into "needs you" (with the page to open) a moment later.
+                    for _ in 0..<40 {
+                        if let list = try? await service.jobs() { jobs = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }) }
+                        if jobIDs.allSatisfy({ !["queued", "running"].contains(jobs[$0]?.state ?? "queued") }) { break }
+                        try? await Task.sleep(for: .milliseconds(100))
+                    }
+                    for j in jobIDs where jobs[j]?.state == "needs_you" { try? await service.opened(id: j) }
+                    if let list = try? await service.jobs() { jobs = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }) }
+                } catch { app?.toasts.error(Self.plain(error)) }
+            }
+            var seen = Set<String>()
+            for it in wanted {
+                if let job = it.job {
+                    guard seen.insert(job).inserted else { continue }
+                    if let u = (jobs[job]?.needsYou?.url ?? it.link?.url ?? it.url).flatMap(URL.init(string:)) { openInBrowser(u) }
+                } else {
+                    // A pasted link: no job in the service layer; Summit watches for the file itself.
+                    linkOpened[it.id] = Date()
+                    if let u = it.url.flatMap(URL.init(string:)) { openInBrowser(u) }
+                }
+            }
+            startLoop()
         }
+    }
+
+    func open(_ it: DLItem) { fetch([it]) }
+
+    /// Is Summit waiting for a file the DJ is saving for this track?
+    func waiting(_ it: DLItem) -> Bool {
+        if let j = job(it) { return j.state == "needs_you" && j.needsYou?.openedAtMs != nil }
+        return linkOpened[it.id] != nil && [.ready, .needsYou].contains(it.groupKind)
     }
 
     func cancelDownloads() {
@@ -441,18 +477,6 @@ final class DLModel {
         Task {
             try? await service?.cancel(ids: ids)
             await tick()
-        }
-    }
-
-    /// A gated free download: open its page; the saved file is picked up from the inbox.
-    func open(_ it: DLItem) {
-        guard let job = it.job, let service else { return }
-        Task {
-            try? await service.download(ids: [job])
-            try? await service.opened(id: job)
-            if let j = try? await service.jobs() { jobs = Dictionary(uniqueKeysWithValues: j.map { ($0.id, $0) }) }
-            if let u = (jobs[job]?.needsYou?.url ?? it.link?.url ?? it.url).flatMap(URL.init(string:)) { openInBrowser(u) }
-            startLoop()
         }
     }
 
@@ -464,6 +488,109 @@ final class DLModel {
 
     func openPage(_ it: DLItem) {
         if let u = it.url.flatMap(URL.init(string:)) { openInBrowser(u) }
+    }
+
+    // MARK: - pasted track links
+
+    static let linksSource = "soundcloud:links"
+
+    /// "soundcloud.com/<artist>/<track-name>" → names to start from (the DJ tidies them at clean-up).
+    static func parseLink(_ text: String) -> (url: String, artist: String, title: String)? {
+        var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.contains("://") { t = "https://" + t }
+        guard let u = URLComponents(string: t), let host = u.host?.lowercased(), host == "soundcloud.com" || host.hasSuffix(".soundcloud.com") else { return nil }
+        let parts = u.path.split(separator: "/").map(String.init)
+        guard parts.count >= 2, !["sets", "you", "discover", "search"].contains(parts[0]), parts[1] != "sets" else { return nil }
+        func words(_ slug: String) -> String {
+            (slug.removingPercentEncoding ?? slug).split(whereSeparator: { $0 == "-" || $0 == "_" }).map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+        }
+        return ("https://soundcloud.com/\(parts[0])/\(parts[1])", words(parts[0]), words(parts[1]))
+    }
+
+    /// Add a track by its SoundCloud link (no account needed): it joins "Needs you" unless it is already in the
+    /// library. Returns false when the text is not a track link.
+    @discardableResult
+    func addLink(_ text: String) async -> Bool {
+        guard let core, let link = Self.parseLink(text) else { return false }
+        struct ID: Decodable, Sendable { var id: Int64 }
+        do {
+            let src: ID = try await core.dl("downloads.source.put", ["service": "soundcloud", "kind": "links", "ext_id": Self.linksSource, "name": DLS.pastedLinks, "enabled": true])
+            // A list's content is replaced as a whole: the links already there, plus this one.
+            var items: [[String: Any]] = (delta?.items ?? []).filter { $0.sources.contains(src.id) }.map { it in
+                var o: [String: Any] = ["service": it.service, "ext_id": it.extId, "title": it.title, "artist": it.artist, "availability": "needs_you"]
+                if let u = it.url { o["url"] = u }
+                return o
+            }
+            if !items.contains(where: { $0["ext_id"] as? String == link.url }) {
+                items.append(["service": "soundcloud", "ext_id": link.url, "title": link.title, "artist": link.artist, "url": link.url, "availability": "needs_you"])
+            }
+            _ = try await core.dlRaw("downloads.ingest", ["source": src.id, "items": items])
+            await loadDelta()
+            return true
+        } catch {
+            note(Self.plain(error))
+            return false
+        }
+    }
+
+    /// Paste field: add the link and open its page straight away.
+    func pasteLink(_ text: String) {
+        Task {
+            guard await addLink(text), let url = Self.parseLink(text)?.url else { app?.toasts.error(DLS.notATrackLink); return }
+            if let it = delta?.items.first(where: { $0.extId == url }) {
+                if it.groupKind == .have { app?.toasts.show(DLS.linkAlreadyHave(it.match?.title ?? it.title)) } else { fetch([it]) }
+            }
+        }
+    }
+
+    /// Opened pasted links: has a matching audio file appeared (inbox, or Downloads when that is watched) since?
+    /// It is copied into staging and the track moves on to clean-up. Returns true when something was picked up.
+    private func pickUpLinks() async -> Bool {
+        guard let core, !linkOpened.isEmpty, !stagingDir.isEmpty else { return false }
+        let fm = FileManager.default
+        var dirs = inboxDir.isEmpty ? [] : [URL(fileURLWithPath: inboxDir)]
+        if !scratch, DLEnv.watchDownloads { dirs.append(fm.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")) }
+        var files: [(url: URL, at: Date, inbox: Bool)] = []
+        for (k, d) in dirs.enumerated() {
+            for u in (try? fm.contentsOfDirectory(at: d, includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey], options: [.skipsHiddenFiles])) ?? [] {
+                guard ["m4a", "mp3", "wav", "aiff", "aif", "flac"].contains(u.pathExtension.lowercased()) else { continue }
+                let v = try? u.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey])
+                files.append((u, max(v?.creationDate ?? .distantPast, v?.contentModificationDate ?? .distantPast), k == 0 && !inboxDir.isEmpty))
+            }
+        }
+        var picked = false
+        for (id, since) in linkOpened {
+            guard let it = item(id), [.ready, .needsYou].contains(it.groupKind) else { linkOpened[id] = nil; continue }
+            let want = Set(Self.nameWords(it.title))
+            let new = files.filter { $0.at >= since.addingTimeInterval(-2) }
+            let scored = new.map { f -> (f: (url: URL, at: Date, inbox: Bool), hit: Double) in
+                let have = Set(Self.nameWords(f.url.deletingPathExtension().lastPathComponent))
+                return (f, want.isEmpty ? 0 : Double(want.intersection(have).count) / Double(want.count))
+            }.sorted { $0.hit > $1.hit }
+            // A file named like the track; or, when one link is waiting, the only new file in Summit's own inbox.
+            let onlyInbox = new.filter(\.inbox)
+            guard let f = scored.first.flatMap({ $0.hit >= 0.6 ? $0.f : nil }) ?? (linkOpened.count == 1 && onlyInbox.count == 1 ? onlyInbox[0] : nil) else { continue }
+            let dir = URL(fileURLWithPath: stagingDir).appendingPathComponent("links")
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            var dst = dir.appendingPathComponent(f.url.lastPathComponent)
+            if fm.fileExists(atPath: dst.path) { dst = dir.appendingPathComponent("\(id)-\(f.url.lastPathComponent)") }
+            // Copied, never moved: what the DJ saved stays where they saved it (only Summit's own inbox is emptied).
+            guard (try? fm.copyItem(at: f.url, to: dst)) != nil else { continue }
+            if (try? await core.dlRaw("downloads.stage", ["item": id, "stage": "staged", "path": dst.path])) != nil {
+                if f.inbox { try? fm.removeItem(at: f.url) }
+                files.removeAll { $0.url == f.url }
+                linkOpened[id] = nil
+                picked = true
+            } else {
+                try? fm.removeItem(at: dst)
+            }
+        }
+        return picked
+    }
+
+    static func nameWords(_ s: String) -> [String] {
+        s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).lowercased()
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init).filter { $0.count > 1 && !["free", "download", "dl", "mp3", "wav", "original", "mix"].contains($0) }
     }
 
     /// Files dropped on the page (a free download saved somewhere else): copied into the inbox, where the service
@@ -532,7 +659,10 @@ final class DLModel {
         Task {
             defer { findBusy = false }
             guard let service else { return }
-            do { findResult = try await service.find(trackID: it.job ?? it.extId) } catch { findError = Self.plain(error) }
+            do {
+                if let job = it.job { findResult = try await service.find(trackID: job) }
+                else { findResult = try await service.find(artist: it.artist, title: it.title, durationMs: it.durationMs) }
+            } catch { findError = Self.plain(error) }
         }
     }
 
@@ -635,7 +765,7 @@ final class DLModel {
             }
             app?.toasts.show(DLS.discardedToast(ids.count), undo: { [weak self] in
                 guard let self else { return }
-                self.download(ids.compactMap(self.item))
+                self.fetch(ids.compactMap(self.item))
             })
         }
     }
@@ -674,6 +804,7 @@ final class DLModel {
         guard let d = delta else { return false }
         if d.items.contains(where: { $0.groupKind == .syncing && $0.stage != "failed" || $0.groupKind == .handed }) { return true }
         if jobs.values.contains(where: { $0.state == "needs_you" && $0.needsYou?.openedAtMs != nil || $0.state == "queued" || $0.state == "running" }) { return true }
+        if !linkOpened.isEmpty { return true }
         if let b = batch, b.imported > b.analysed, b.batch != dismissedBatch { return true }
         return false
     }
@@ -703,9 +834,10 @@ final class DLModel {
                 let before = lastJobState[j.id]
                 guard before != j.state else { continue }
                 lastJobState[j.id] = j.state
-                // First pass after a launch: only finish what was in flight when the app quit.
+                // Only what is still on its way: a job whose tracks are already staged, sent or imported is history.
                 let inFlight = delta?.items.contains { $0.job == j.id && ($0.stage == "queued" || $0.stage == "downloading") } ?? false
-                if firstJobsPass && !inFlight { continue }
+                let pending = inFlight || (delta?.items.contains { $0.job == j.id && $0.stage == nil } ?? false)
+                if j.state == "done" ? !pending : (firstJobsPass && !inFlight) { continue }
                 switch j.state {
                 case "queued": _ = try? await core.dlRaw("downloads.stage", ["job": j.id, "stage": "queued"]); changed = true
                 case "running": _ = try? await core.dlRaw("downloads.stage", ["job": j.id, "stage": "downloading"]); changed = true
@@ -721,6 +853,7 @@ final class DLModel {
                 }
             }
             firstJobsPass = false
+            if await pickUpLinks() { changed = true }
             // Gated downloads the DJ opened: look in the inbox for what they saved.
             if list.contains(where: { $0.state == "needs_you" && $0.needsYou?.openedAtMs != nil }), Date().timeIntervalSince(lastInboxScan) > 2 {
                 lastInboxScan = Date()
@@ -809,12 +942,11 @@ final class DLModel {
         let sel = selectedItems
         guard let first = sel.first else { return }
         switch first.groupKind {
-        case .ready: download(sel.filter { $0.groupKind == .ready })
-        case .needsYou: open(first)
+        case .ready, .needsYou: fetch(sel)
         case .unavailable: find(first)
         case .toBuy: openPage(first)
         case .ignored: ignore(sel.filter { $0.groupKind == .ignored }.map(\.id), false)
-        case .syncing: download(sel.filter { $0.stage == "failed" })
+        case .syncing: fetch(sel.filter { $0.stage == "failed" })
         case .staged: send(sel.filter { $0.groupKind == .staged }.map(\.id))
         case .have, .handed: break
         }

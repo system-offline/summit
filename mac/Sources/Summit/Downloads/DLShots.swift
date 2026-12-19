@@ -1,6 +1,6 @@
 // [downloads] Snapshot scripts: `SUMMIT_DL_SHOT=<state>` (with `SUMMIT_DL_MOCK=1`, or `=empty` for nothing
 // connected) walks the page into a state on the pretend services, a scratch database and the stand-in for Music.
-//   empty | connected | delta | syncing | cleanup | sent | done | find | carted | options
+//   empty | connected | delta | waiting | cleanup | sent | done | find | carted | options
 import Foundation
 
 @MainActor
@@ -22,11 +22,16 @@ enum DLShots {
                 let end = Date().addingTimeInterval(seconds)
                 while !ok(), Date() < end { await m.tick(); try? await Task.sleep(for: .milliseconds(120)) }
             }
-            @MainActor func downloaded() async {
+            mock?.gatedArrivesAfter = nil
+            let links = ["https://soundcloud.com/okto-verde/low-tide", "https://soundcloud.com/tessel/night-bus-kaito-remix", "https://soundcloud.com/hanna-brandt/kiln"]
+            /// Check the lists, open every bought item's page, and (pretend) save `deliver` of them.
+            @MainActor func fetched(deliver: Int = .max) async {
                 await m.check()
-                mock?.secondsPerDownload = 0.05
-                m.download(m.readyItems)
-                await wait { !m.stagedItems.isEmpty && m.downloading.isEmpty && m.readyItems.isEmpty }
+                let ready = m.readyItems
+                m.fetch(ready)
+                await wait(8) { !ready.isEmpty && ready.allSatisfy { m.waiting($0) } }
+                for job in Array(Set(ready.compactMap(\.job))).sorted().reversed().prefix(deliver) { mock?.deliver(job) }
+                await wait { !m.stagedItems.isEmpty }
             }
             switch state {
             case "empty": break
@@ -35,10 +40,11 @@ enum DLShots {
                 await m.reload()
             case "delta", "find", "carted", "options":
                 await m.check()
-                if let it = m.items(.unavailable).last { await m.decide([it.id], "ignore") }
+                for l in links { await m.addLink(l) }
+                if let it = m.items(.toBuy).last { await m.decide([it.id], "ignore") }
                 m.collapsed = []
                 if state == "options" { m.showOptions = true }
-                if state != "delta", state != "options", let it = m.items(.unavailable).first {
+                if state != "delta", state != "options", let it = m.items(.needsYou).first(where: { $0.title == "Kiln" }) {
                     m.find(it)
                     await wait(5) { m.findResult != nil }
                     if state == "carted", let s = m.findResult?.matches.first {
@@ -47,25 +53,24 @@ enum DLShots {
                         m.closeFind()
                     }
                 }
-            case "syncing":
-                await m.check()
-                mock?.secondsPerDownload = 0.25
-                mock?.stallAfter = 1
-                m.download(m.readyItems)
-                await wait(30) { m.stagedItems.count >= 1 && m.jobs.values.contains { $0.state == "running" && ($0.progress ?? 0) > 0.3 } }
+            case "waiting":
+                for l in links.prefix(1) { await m.addLink(l) }
+                await fetched(deliver: 1)
+                if let it = m.items(.needsYou).first { m.fetch([it]) }
+                await wait(3) { !m.linkOpened.isEmpty }
             case "cleanup":
-                await downloaded()
+                await fetched()
                 let ids = m.stagedItems.prefix(2).map(\.id)
                 m.selection = Set(ids)
                 m.cursor = ids.first
             case "sent":
-                await downloaded()
+                await fetched()
                 m.send()
                 await wait(10) { !m.sending && m.stagedItems.isEmpty && m.batch != nil }
                 await m.fakeImport(2)
                 await m.tick()
             case "done":
-                await downloaded()
+                await fetched()
                 m.send()
                 await wait(10) { !m.sending && m.stagedItems.isEmpty && m.batch != nil }
                 m.fakeMusicAuto = true

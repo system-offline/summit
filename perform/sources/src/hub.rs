@@ -122,12 +122,16 @@ pub struct Config {
     pub pace: Pace,
     /// Run the queue and the inbox watcher on a background thread. Off in tests, which step with `run_pending`.
     pub background: bool,
+    /// [downloads] May the queue fetch Bandcamp purchases itself? The app says no (user decision 2026-12-19:
+    /// "manual zip"): a purchase then becomes a "needs you" job that opens the item's page, and the zip the user
+    /// saves is picked up from the inbox. The downloader stays for the crate's own tests.
+    pub bandcamp_automatic: bool,
 }
 
 impl Config {
     /// Everything under one folder: tests and the mock mode.
     pub fn in_dir(dir: &Path) -> Config {
-        Config { dir: dir.to_path_buf(), inbox: dir.join("inbox"), also_watch: Vec::new(), pace: Pace::none(), background: false }
+        Config { dir: dir.to_path_buf(), inbox: dir.join("inbox"), also_watch: Vec::new(), pace: Pace::none(), background: false, bandcamp_automatic: true }
     }
 
     /// The app's layout.
@@ -136,9 +140,9 @@ impl Config {
         match std::env::var("HOME").ok().filter(|h| !h.is_empty()) {
             Some(home) => {
                 let dl = PathBuf::from(home).join("Downloads");
-                Config { inbox: dl.join("Summit Inbox"), also_watch: vec![dl], dir, pace: Pace::default(), background: true }
+                Config { inbox: dl.join("Summit Inbox"), also_watch: vec![dl], dir, pace: Pace::default(), background: true, bandcamp_automatic: false }
             }
-            None => Config { inbox: dir.join("inbox"), also_watch: Vec::new(), dir, pace: Pace::default(), background: true },
+            None => Config { inbox: dir.join("inbox"), also_watch: Vec::new(), dir, pace: Pace::default(), background: true, bandcamp_automatic: false },
         }
     }
 }
@@ -818,6 +822,13 @@ impl Hub {
             (j.track.clone(), j.format.clone(), PathBuf::from(self.folders_of(&st).staging))
         };
         files::check_folder(&staging)?;
+        // [downloads] Manual zip: nothing is requested from Bandcamp; the user downloads on the item's own page.
+        if track.service == Service::Bandcamp && track.availability.is_direct() && !self.inner.cfg.bandcamp_automatic {
+            return Ok(Outcome::NeedsYou {
+                url: track.permalink_url.clone(),
+                reason: "You bought this on Bandcamp. On its page click “download”, choose the format, and save the file".into(),
+            });
+        }
         let src = self.source(track.service);
         let (mut request, archive, approx) = match src.resolve(&track, &format)? {
             Resolved::NeedsYou { url, reason } => return Ok(Outcome::NeedsYou { url, reason }),

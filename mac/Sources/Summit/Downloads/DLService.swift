@@ -35,6 +35,8 @@ protocol DLService: AnyObject, Sendable {
     func setFolders(staging: String?, inbox: String?, alsoWatch: [String]?) async throws -> DLFolders
 
     func find(trackID: String) async throws -> DLFindResult
+    /// The same for a track the service layer has not listed (a pasted link): by name.
+    func find(artist: String, title: String, durationMs: Int64?) async throws -> DLFindResult
     func saveForPurchase(_ match: DLStoreMatch) async throws -> DLCartOutcome
 }
 
@@ -124,6 +126,11 @@ final class DLSourcesBridge: DLService, @unchecked Sendable {
 
     func find(trackID: String) async throws -> DLFindResult {
         try DLStoreMatch.parseFind(try await raw("sources.find", ["track_id": trackID]))
+    }
+    func find(artist: String, title: String, durationMs: Int64?) async throws -> DLFindResult {
+        var q: [String: Any] = ["artist": artist, "title": title]
+        if let durationMs, durationMs > 0 { q["duration_ms"] = durationMs }
+        return try DLStoreMatch.parseFind(try await raw("sources.find", ["query": q]))
     }
     func saveForPurchase(_ match: DLStoreMatch) async throws -> DLCartOutcome {
         let m = (try? JSONSerialization.jsonObject(with: match.raw)) ?? [:]

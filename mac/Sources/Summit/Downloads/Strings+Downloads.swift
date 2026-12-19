@@ -17,8 +17,21 @@ enum DLS {
     static var check: String { L("dl.check", en: "Check", ja: "確認") }
     static var checkTip: String { L("dl.checkTip", en: "Look at your lists again and compare them with your library", ja: "リストを読み直してライブラリと比較します") }
     static var sync: String { L("dl.sync", en: "Sync", ja: "同期") }
-    static func syncN(_ n: Int) -> String { L("dl.syncN", en: "Sync · download {n}", ja: "同期 · {n} 曲をダウンロード", ["n": n]) }
-    static var syncTip: String { L("dl.syncTip", en: "Check your lists, then download everything that's ready", ja: "リストを確認し、ダウンロードできる曲をすべて取得します") }
+    static var syncTip: String { L("dl.syncTip", en: "Read your lists again, compare them with your library, and pick up any file you saved", ja: "リストを読み直してライブラリと比較し、保存済みのファイルを取り込みます") }
+    static func openAll(_ n: Int) -> String { L("dl.openAll", en: "Open all {n}", ja: "{n} 件すべて開く", ["n": n]) }
+    static var openAllTip: String { L("dl.openAllTip", en: "Open each one's page in your browser. Click “download” there and save the zip: Summit unpacks it.", ja: "それぞれのページをブラウザで開きます。そこで「download」を押して zip を保存すると、Summit が展開します。") }
+    static var openBoughtTip: String { L("dl.openBoughtTip", en: "Open its Bandcamp page. Click “download” there, choose ALAC and save the file to Downloads: Summit picks it up and unpacks it.", ja: "Bandcamp のページを開きます。「download」を押して ALAC を選び、「ダウンロード」フォルダに保存すると Summit が取り込んで展開します。") }
+    static var boughtLine: String { L("dl.bought", en: "Bought · download on its page", ja: "購入済み · ページでダウンロード") }
+    static var pastedLinks: String { L("dl.pastedLinks", en: "Pasted links", ja: "貼り付けたリンク") }
+    static var pastedLinkLine: String { L("dl.pastedLine", en: "Pasted link · save the file from its page", ja: "貼り付けたリンク · ページからファイルを保存") }
+    static var pastePrompt: String { L("dl.paste", en: "Paste a SoundCloud track link", ja: "SoundCloud の曲リンクを貼り付け") }
+    static var pasteTip: String { L("dl.pasteTip", en: "Opens the track's page. Download it there (or through its free-download link) and save the file to Downloads: Summit picks it up.", ja: "曲のページを開きます。そこで（または無料ダウンロードのリンクから）ダウンロードして「ダウンロード」フォルダに保存すると、Summit が取り込みます。") }
+    static var notATrackLink: String { L("dl.notLink", en: "That doesn't look like a SoundCloud track link (soundcloud.com/artist/track)", ja: "SoundCloud の曲リンクではないようです（soundcloud.com/アーティスト/曲）") }
+    static func linkAlreadyHave(_ t: String) -> String { L("dl.linkHave", en: "Already in your library: {t}", ja: "すでにライブラリにあります: {t}", ["t": t]) }
+    static var setUp: String { L("dl.setUp", en: "Set up", ja: "設定") }
+    static var scNeedsSetup: String { L("dl.scNeedsSetup", en: "Needs setup: reading your likes and playlists takes your own SoundCloud app key, which SoundCloud gives to Artist Pro accounts. Until then, paste track links below.", ja: "設定が必要です：「いいね」とプレイリストの読み取りには自分の SoundCloud アプリキーが必要で、SoundCloud は Artist Pro アカウントに発行しています。それまでは下に曲のリンクを貼り付けてください。") }
+    static func waitingN(_ n: Int) -> String { L("dl.waitingN", en: n == 1 ? "Waiting for 1 file you're saving" : "Waiting for {n} files you're saving", ja: "保存中のファイルを待っています（{n} 件）", ["n": n]) }
+    static var waitingHow: String { L("dl.waitingHow", en: "Save to Downloads, or drop the file here.", ja: "「ダウンロード」フォルダに保存するか、ここにドロップしてください。") }
     static var searchPrompt: String { L("dl.search", en: "Filter", ja: "絞り込み") }
     static var options: String { L("dl.options", en: "Folders and options", ja: "フォルダとオプション") }
     static var neverChecked: String { L("dl.never", en: "Not checked yet", ja: "未確認") }
@@ -36,7 +49,7 @@ enum DLS {
         case .staged: return L("dl.g.staged", en: "Downloaded · clean up", ja: "ダウンロード済み · 整理")
         case .syncing: return L("dl.g.syncing", en: "Downloading", ja: "ダウンロード中")
         case .handed: return L("dl.g.handed", en: "Sent to Apple Music", ja: "Apple Music に送信済み")
-        case .ready: return L("dl.g.ready", en: "Ready to download", ja: "ダウンロード可能")
+        case .ready: return L("dl.g.ready", en: "Bought · get the files", ja: "購入済み · ファイルを取得")
         case .needsYou: return L("dl.g.needsYou", en: "Needs you", ja: "あなたの操作が必要")
         case .unavailable: return L("dl.g.unavailable", en: "Not available", ja: "ダウンロード不可")
         case .toBuy: return L("dl.g.toBuy", en: "To buy", ja: "未購入")
@@ -49,10 +62,10 @@ enum DLS {
         case .staged: return L("dl.h.staged", en: "Fix names and playlists, then send. Only these new files are changed.", ja: "名前とプレイリストを整えて送信。変更されるのはこの新しいファイルだけです。")
         case .syncing: return ""
         case .handed: return L("dl.h.handed", en: "Apple Music is importing these. Summit adds them to playlists and analyses them when they arrive.", ja: "Apple Music が取り込み中です。届いたらプレイリストに追加して解析します。")
-        case .ready: return L("dl.h.ready", en: "Bought on Bandcamp. Summit downloads these for you, in ALAC.", ja: "Bandcamp で購入済み。Summit が ALAC でダウンロードします。")
+        case .ready: return L("dl.h.ready", en: "Bought on Bandcamp, not in your library. Open, click “download” there, save the zip: Summit unpacks it.", ja: "Bandcamp で購入済みでライブラリにない曲。開いて「download」を押し、zip を保存すると Summit が展開します。")
         case .needsYou: return L("dl.h.needsYou", en: "Free downloads only you can click. Open one, save the file to Downloads (or drop it here): Summit picks it up.", ja: "あなたのクリックが必要な無料ダウンロード。開いて「ダウンロード」フォルダに保存する（またはここにドロップする）と、Summit が取り込みます。")
-        case .unavailable: return L("dl.h.unavailable", en: "Streaming only. Find them on Bandcamp or Beatport and save them to buy.", ja: "ストリーミングのみ。Bandcamp や Beatport で探して、購入用に保存できます。")
-        case .toBuy: return L("dl.h.toBuy", en: "On your wishlist. Once bought, they show up under Ready.", ja: "ウィッシュリストにあります。購入すると「ダウンロード可能」に移ります。")
+        case .unavailable: return L("dl.h.unavailable", en: "Streaming only. Find them on Bandcamp (add to your wishlist) or search Beatport.", ja: "ストリーミングのみ。Bandcamp で探してウィッシュリストに追加するか、Beatport で検索できます。")
+        case .toBuy: return L("dl.h.toBuy", en: "On your wishlist. Once bought, they move up to Bought.", ja: "ウィッシュリストにあります。購入すると「購入済み」に移ります。")
         case .have: return L("dl.h.have", en: "Matched to tracks in your library. Wrong match? Say it's a different version.", ja: "ライブラリの曲と一致しました。違う場合は「別バージョン」を押してください。")
         case .ignored: return L("dl.h.ignored", en: "Hidden on your request. Restore brings them back.", ja: "非表示にした曲。「戻す」で元に戻ります。")
         }
@@ -68,7 +81,7 @@ enum DLS {
     static var freeOnPage: String { L("dl.freeOnPage", en: "Free on the track's page", ja: "曲のページで無料") }
     static var find: String { L("dl.find", en: "Find…", ja: "探す…") }
     static var findTip: String { L("dl.findTip", en: "Search Bandcamp and Beatport for this track", ja: "Bandcamp と Beatport でこの曲を探します") }
-    static func inCart(_ s: String) -> String { L("dl.inCart", en: "In your {s} cart", ja: "{s} のカートに追加済み", ["s": s]) }
+    static func inCart(_ s: String) -> String { L("dl.inCart", en: "Saved on {s}", ja: "{s} に保存済み", ["s": s]) }
     static func wishlisted(_ s: String) -> String { L("dl.wishlisted", en: "On your {s} wishlist", ja: "{s} のウィッシュリストに追加済み", ["s": s]) }
     static var openCart: String { L("dl.openCart", en: "Open it", ja: "開く") }
     static func artistLinks(_ s: String) -> String { L("dl.artistLinks", en: "The artist links {s}", ja: "アーティストが {s} へリンク", ["s": s]) }
@@ -124,8 +137,8 @@ enum DLS {
     static func discardedToast(_ n: Int) -> String { L("dl.t.discarded", en: n == 1 ? "Download discarded" : "{n} downloads discarded", ja: "{n} 件のダウンロードを破棄しました", ["n": n]) }
     static func cartToast(_ result: String, _ store: String) -> String {
         switch result {
-        case "added": return L("dl.t.cart", en: "Added to your {s} cart", ja: "{s} のカートに追加しました", ["s": store])
-        case "already_in_cart": return L("dl.t.cartAlready", en: "Already in your {s} cart", ja: "すでに {s} のカートにあります", ["s": store])
+        case "added": return L("dl.t.cart", en: "Saved on {s}", ja: "{s} に保存しました", ["s": store])
+        case "already_in_cart": return L("dl.t.cartAlready", en: "Already saved on {s}", ja: "すでに {s} に保存済みです", ["s": store])
         case "wishlisted": return L("dl.t.wishlisted", en: "Added to your {s} wishlist", ja: "{s} のウィッシュリストに追加しました", ["s": store])
         default: return L("dl.t.cartOpen", en: "Opened the {s} page: click Buy there", ja: "{s} のページを開きました。そこで購入してください", ["s": store])
         }
@@ -171,7 +184,7 @@ enum DLS {
         case "likes": return L("dl.k.likes", en: "Likes", ja: "いいね")
         case "purchases", "collection": return L("dl.k.purchases", en: "Purchases", ja: "購入済み")
         case "wishlist": return L("dl.k.wishlist", en: "Wishlist", ja: "ウィッシュリスト")
-        case "cart": return L("dl.k.cart", en: "Cart", ja: "カート")
+        case "links": return pastedLinks
         default: return k
         }
     }
@@ -181,10 +194,10 @@ enum DLS {
 
     // empty states
     static var emptyTitle: String { L("dl.e.title", en: "What have you liked or bought that you never downloaded?", ja: "「いいね」や購入をしたまま、ダウンロードしていない曲は？") }
-    static var emptySC: String { L("dl.e.sc", en: "Connect SoundCloud to see what you've liked that isn't in your library.", ja: "SoundCloud を接続すると、「いいね」した曲のうちライブラリにないものが分かります。") }
-    static var emptyBC: String { L("dl.e.bc", en: "Connect Bandcamp to download what you've bought, in ALAC, straight into your library.", ja: "Bandcamp を接続すると、購入した曲を ALAC でそのままライブラリに取り込めます。") }
-    static var emptyBP: String { L("dl.e.bp", en: "For tracks with no download, Summit opens the right Beatport search, one click from your cart.", ja: "ダウンロードできない曲は、Beatport の検索結果を直接開けます。カートまであと 1 クリック。") }
-    static var emptyHow: String { L("dl.e.how", en: "Then one Sync downloads everything new, you tidy the names here, and Summit hands the files to Apple Music, adds them to playlists and analyses them.", ja: "あとは「同期」ひとつで新しい曲をダウンロード。ここで名前を整えると、Summit が Apple Music に渡し、プレイリストに追加して解析します。") }
+    static var emptySC: String { L("dl.e.sc", en: "Likes and playlists need your own SoundCloud app key (Artist Pro accounts). Without one, paste track links below.", ja: "「いいね」とプレイリストには自分の SoundCloud アプリキー（Artist Pro アカウント）が必要です。なければ下に曲のリンクを貼り付けてください。") }
+    static var emptyBC: String { L("dl.e.bc", en: "Connect Bandcamp to see what you've bought that isn't in your library, and get it in with a couple of clicks.", ja: "Bandcamp を接続すると、購入済みでライブラリにない曲が分かり、数クリックで取り込めます。") }
+    static var emptyBP: String { L("dl.e.bp", en: "For tracks with no download, Summit opens the right Beatport search in your browser.", ja: "ダウンロードできない曲は、Beatport の検索結果をブラウザで直接開けます。") }
+    static var emptyHow: String { L("dl.e.how", en: "Sync shows what's missing. You save the files in your browser; Summit picks them up, you tidy the names here, and it hands them to Apple Music, adds them to playlists and analyses them.", ja: "「同期」で足りない曲が分かります。ブラウザでファイルを保存すると Summit が取り込み、ここで名前を整えたあと Apple Music に渡し、プレイリストに追加して解析します。") }
     static var pickTitle: String { L("dl.e.pick", en: "Tick the lists to follow", ja: "追跡するリストにチェックを入れてください") }
     static var pickMsg: String { L("dl.e.pickMsg", en: "On the left: your likes, playlists, purchases and wishlist. Summit compares each ticked list with your library and shows what's missing.", ja: "左側に「いいね」・プレイリスト・購入済み・ウィッシュリストがあります。チェックしたリストをライブラリと比較し、足りない曲を表示します。") }
     static var allHaveTitle: String { L("dl.e.allHave", en: "You're up to date", ja: "すべて揃っています") }
@@ -212,7 +225,7 @@ enum DLS {
     static var findSearching: String { L("dl.f.searching", en: "Searching Bandcamp…", ja: "Bandcamp を検索中…") }
     static var findNone: String { L("dl.f.none", en: "Bandcamp doesn't have it under this name. Try the stores' own search below.", ja: "Bandcamp にはこの名前で見つかりませんでした。下のストア検索も試せます。") }
     static func saveToBuy(_ service: String) -> String {
-        service == "bandcamp" ? L("dl.f.wish", en: "Add to wishlist", ja: "ウィッシュリストに追加") : L("dl.f.add", en: "Add to cart", ja: "カートに追加")
+        service == "bandcamp" ? L("dl.f.wish", en: "Add to wishlist", ja: "ウィッシュリストに追加") : L("dl.f.add", en: "Save to buy", ja: "購入用に保存")
     }
     static var inCartShort: String { L("dl.f.inCart", en: "Saved", ja: "追加済み") }
     static var bestMatch: String { L("dl.f.best", en: "best match", ja: "最有力") }
