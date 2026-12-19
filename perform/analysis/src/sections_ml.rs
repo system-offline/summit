@@ -86,6 +86,38 @@ pub fn enabled() -> bool {
     }
 }
 
+static PROVIDER: std::sync::RwLock<Option<SectionModel>> = std::sync::RwLock::new(None);
+
+/// The app's model runner (`perform_ffi` registers it when the model is installed). None = no model.
+pub fn set_provider(p: Option<SectionModel>) {
+    *PROVIDER.write().unwrap() = p;
+}
+
+pub fn provider() -> Option<SectionModel> {
+    PROVIDER.read().unwrap().clone()
+}
+
+/// The analysis blob (JSON of [`Report`]) the "structure" analyzer stores next to the segments when the
+/// model pass is on: what made the sections, per-section function / evidence / stems, or why it fell back.
+pub const WHY_BLOB: &str = "sections_why";
+
+/// The model pass for one track, when it is on ([`enabled`]): replaces `a`'s sections and returns the report.
+/// None = the pass is off. A missing model or a failure leaves `a` as the DSP analysis made it and says so in
+/// the report (`algo: "dsp"`, `fallback`): never a silent fallback.
+pub fn refine(a: &mut Analysis, path: &Path, pcm: crate::PcmView<'_>) -> Option<Report> {
+    if !enabled() {
+        return None;
+    }
+    let fallback = |why: String| Report { algo: "dsp".into(), fallback: why, ..Default::default() };
+    let Some(run) = provider() else {
+        return Some(fallback("the section model is not installed".into()));
+    };
+    Some(match run(path, pcm) {
+        Ok(m) => apply(a, &m, &Params::default()),
+        Err(e) => fallback(e),
+    })
+}
+
 // ------------------------------------------------------------------ decoding
 
 #[derive(Clone, Copy, Debug)]
