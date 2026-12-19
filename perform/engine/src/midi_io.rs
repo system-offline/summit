@@ -12,7 +12,7 @@ use crate::midi::{GOODBYE, HELLO};
 fn map_bytes(inner: &Weak<Inner>, hello: bool) -> Vec<u8> {
     match inner.upgrade() {
         Some(i) => {
-            let r = i.mapper.lock().unwrap();
+            let r = i.mapper.lock().unwrap_or_else(|e| e.into_inner());
             if hello { r.hello() } else { r.goodbye() }
         }
         None => if hello { HELLO.to_vec() } else { GOODBYE.to_vec() },

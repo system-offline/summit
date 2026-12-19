@@ -43,7 +43,7 @@ final class PerformStemsModel {
 
     /// "Prepare stems" for the track on a deck: separate now (front of the queue), attach when done.
     func prepareDeck(_ d: Int) {
-        guard let p = paths[d] else { return }
+        guard paths.indices.contains(d), let p = paths[d] else { return }
         Stems.prepare(p, front: true)
         engine?.stemsDeckLoaded(deck: d, path: p, gen: gens[d], autoPrepare: true)
         poll()
@@ -95,13 +95,13 @@ final class PerformStemsModel {
 
     /// The deck's attach state from the service ("waiting", "loading", "attached", "error").
     func attachState(_ d: Int) -> StemsStatus.DeckWant? {
-        guard let p = paths[d] else { return nil }
+        guard paths.indices.contains(d), let p = paths[d] else { return nil }
         return status?.decks.first { $0.deck == d && $0.path == p }
     }
 
     /// How many jobs are ahead of this deck's track.
     func ahead(_ d: Int) -> Int {
-        guard let p = paths[d], let st = status else { return 0 }
+        guard paths.indices.contains(d), let p = paths[d], let st = status else { return 0 }
         return (st.queue.firstIndex(of: p) ?? 0) + (st.running == nil ? 0 : 1)
     }
 }

@@ -135,7 +135,7 @@ impl VirtualAzPort {
 #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
 impl MidiPort for VirtualAzPort {
     fn send(&mut self, bytes: &[u8]) {
-        self.midi.lock().unwrap().push_back(bytes.to_vec());
+        self.midi.lock().unwrap_or_else(|e| e.into_inner()).push_back(bytes.to_vec());
     }
     fn take_output(&mut self) -> Vec<u8> {
         let l = self.sim.lock();

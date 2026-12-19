@@ -121,6 +121,10 @@ pub struct QueueStatus {
     /// kind -> status -> count
     pub counts: HashMap<String, HashMap<String, i64>>,
     pub current: Vec<String>,
+    /// [crashproof] Workers are held (a deck is playing): nothing new starts, the running track is put back.
+    pub paused: bool,
+    /// Why ("playing", ...), for the app's "why" view.
+    pub paused_reason: Option<String>,
 }
 
 pub struct Queue {
@@ -131,6 +135,8 @@ pub struct Queue {
     cancel_current: Arc<AtomicBool>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     current: Arc<Mutex<Vec<String>>>,
+    paused: Arc<AtomicBool>,
+    paused_reason: Mutex<Option<String>>,
 }
 
 impl Queue {
@@ -151,6 +157,8 @@ impl Queue {
             cancel_current: Arc::new(AtomicBool::new(false)),
             threads: Mutex::new(Vec::new()),
             current: Arc::new(Mutex::new(Vec::new())),
+            paused: Arc::new(AtomicBool::new(false)),
+            paused_reason: Mutex::new(None),
         }
     }
 
@@ -237,12 +245,13 @@ impl Queue {
             let stop = self.stop.clone();
             let cancel = self.cancel_current.clone();
             let current = self.current.clone();
+            let paused = self.paused.clone();
             threads.push(
                 std::thread::Builder::new()
                     .name(format!("summit-analysis-{i}"))
                     .spawn(move || {
                         background_priority();
-                        worker(db, analyzers, wake, stop, cancel, current)
+                        worker(db, analyzers, wake, stop, cancel, current, paused)
                     })
                     .expect("spawn analysis worker"),
             );
@@ -256,7 +265,26 @@ impl Queue {
         for t in self.threads.lock().unwrap().drain(..) {
             let _ = t.join();
         }
-        self.cancel_current.store(false, Ordering::Relaxed);
+        self.cancel_current.store(self.paused.load(Ordering::SeqCst), Ordering::Relaxed);
+    }
+
+    /// [crashproof] Hold the workers while a deck plays (the app calls this on every play / stop), so background
+    /// analysis (including the beat-grid re-analysis of the whole library) never competes with the audio thread.
+    /// The track being analysed is cancelled and put back in the queue (not marked failed); nothing new starts
+    /// until resumed. Independent of `start` / `stop`: whether analysis runs at all is still the user's setting.
+    pub fn set_paused(&self, on: bool, reason: Option<String>) {
+        let was = self.paused.swap(on, Ordering::SeqCst);
+        *self.paused_reason.lock().unwrap_or_else(|e| e.into_inner()) = if on { reason } else { None };
+        if on {
+            self.cancel_current.store(true, Ordering::SeqCst);
+        } else if was {
+            self.cancel_current.store(false, Ordering::SeqCst);
+            self.notify();
+        }
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
     }
 
     pub fn running(&self) -> bool {
@@ -300,6 +328,8 @@ impl Queue {
             kinds: self.kinds(),
             counts,
             current: self.current.lock().unwrap().clone(),
+            paused: self.paused.load(Ordering::SeqCst),
+            paused_reason: self.paused_reason.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         })
     }
 
@@ -346,21 +376,25 @@ fn worker(
     stop: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
     current: Arc<Mutex<Vec<String>>>,
+    paused: Arc<AtomicBool>,
 ) {
     while !stop.load(Ordering::Relaxed) {
-        match claim(&db, &analyzers) {
+        // [crashproof] held while a deck plays: claim nothing, sleep until resumed (or 1 s, to see `stop`)
+        let next = if paused.load(Ordering::SeqCst) { Ok(None) } else { claim(&db, &analyzers) };
+        match next {
             Ok(Some((t, kinds))) => {
-                current.lock().unwrap().push(t.uid.clone());
+                current.lock().unwrap_or_else(|e| e.into_inner()).push(t.uid.clone());
                 let _ = process(&db, &analyzers, &t, &kinds, &cancel);
-                current.lock().unwrap().retain(|u| u != &t.uid);
+                current.lock().unwrap_or_else(|e| e.into_inner()).retain(|u| u != &t.uid);
             }
             Ok(None) | Err(_) => {
                 let (m, cv) = &*wake;
-                let mut g = m.lock().unwrap();
+                let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
                 if !*g {
+                    let wait = if paused.load(Ordering::SeqCst) { 1 } else { 5 };
                     g = cv
-                        .wait_timeout(g, std::time::Duration::from_secs(5))
-                        .unwrap()
+                        .wait_timeout(g, std::time::Duration::from_secs(wait))
+                        .unwrap_or_else(|e| e.into_inner())
                         .0;
                 }
                 *g = false;
@@ -440,6 +474,14 @@ fn process(
     };
     let cx = Context { track: t, cancel, db };
     for a in chosen {
+        if cancel.load(Ordering::SeqCst) {
+            // [crashproof] paused / stopping: the kinds not run yet go back to the queue
+            db.write(|c| {
+                c.execute("UPDATE analysis_state SET status = 'queued' WHERE track_id = ?1 AND status = 'running'", [t.id])?;
+                Ok(())
+            })?;
+            break;
+        }
         let t0 = std::time::Instant::now();
         let res = if a.wants_pcm() {
             match pcm.as_ref().unwrap() {
@@ -466,6 +508,13 @@ fn process(
                         "UPDATE analysis_state SET status = 'done', version = ?3, error = NULL, finished_at = ?4, run_ms = ?5, input_hash = ?6
                          WHERE track_id = ?1 AND kind = ?2",
                         params![t.id, kind, version, now_ms(), ms, input_hash],
+                    )?;
+                }
+                // [crashproof] cancelled (paused for playback, Live mode, quit): back in the queue, not a failure
+                Err(_) if cancel.load(Ordering::SeqCst) => {
+                    c.execute(
+                        "UPDATE analysis_state SET status = 'queued' WHERE track_id = ?1 AND kind = ?2 AND status = 'running'",
+                        params![t.id, kind],
                     )?;
                 }
                 Err(e) => {

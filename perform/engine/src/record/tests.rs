@@ -264,7 +264,7 @@ fn tap_costs_nothing_when_idle_and_counts_overflow() {
         }
         tap.end(MAX_BLOCK);
     }
-    let mut cons = sh.consumer.lock().unwrap().take().unwrap();
+    let mut cons = sh.consumer.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap();
     assert_eq!(cons.slots(), 0, "nothing is queued while not armed");
     sh.armed.store(true, Ordering::SeqCst);
     // ring = 8 s at 8 kHz = 64000 frames: 70 blocks of 1024 overflow the last few
@@ -312,4 +312,47 @@ fn engine_hub_records_twice() {
     }
     assert_eq!(list_dir(&dir).len(), 2);
     assert!(hub.status().last.is_some());
+}
+
+/// [crashproof] A FLAC recording the process died in the middle of: STREAMINFO still says 0 samples and the last
+/// frame is torn. Recovery sets the total to every whole frame that decodes, and the file plays to there.
+#[test]
+fn crashed_flac_gets_its_length_on_recovery() {
+    let dir = scratch("crashflac");
+    let path = dir.join("crashed.flac");
+    let mut w = flac::FlacWriter::new(File::create(&path).unwrap(), 48000, 16).unwrap();
+    let blocks = 5usize;
+    let inter: Vec<i32> = (0..2 * flac::BLOCK * blocks).map(|i| (((i / 2) as f64 * 0.01).sin() * 8000.0) as i32).collect();
+    w.write(&inter).unwrap();
+    w.checkpoint().unwrap();
+    std::mem::forget(w);
+    // the torn start of a sixth frame
+    let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+    f.write_all(&[0xFF, 0xF8, 0x69, 0x08, 0x00, 0x12, 0x34]).unwrap();
+    drop(f);
+    let b = fs::read(&path).unwrap();
+    assert_eq!(u64::from_be_bytes(b[18..26].try_into().unwrap()) & ((1 << 36) - 1), 0, "unknown length before");
+    let info = RecordingInfo {
+        path: path.to_string_lossy().into_owned(),
+        format: Format::Flac16,
+        sample_rate: 48000,
+        seconds: 0.0,
+        started_at: 1,
+        complete: false,
+        ..Default::default()
+    };
+    write_sidecar(&path, &info).unwrap();
+    assert_eq!(repair_dir(&dir, None), vec![info.path.clone()]);
+    let b = fs::read(&path).unwrap();
+    let total = u64::from_be_bytes(b[18..26].try_into().unwrap()) & ((1 << 36) - 1);
+    // the decoder needs the next frame's sync to close a frame, so the whole frame right before a torn tail may be
+    // dropped too (≤ 85 ms): never more, never a sample that isn't in the file
+    assert!(total == (flac::BLOCK * blocks) as u64 || total == (flac::BLOCK * (blocks - 1)) as u64, "total {total}");
+    let after = read_info(&path).unwrap();
+    assert!(after.complete && after.recovered);
+    assert!((after.seconds - total as f64 / 48000.0).abs() < 1e-6, "seconds {}", after.seconds);
+    // a file that isn't Summit's is left alone
+    let other = dir.join("other.flac");
+    fs::write(&other, b"fLaC\x00\x00\x00\x22garbage").unwrap();
+    assert!(fix_flac(&other).is_err());
 }

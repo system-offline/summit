@@ -131,7 +131,7 @@ pub unsafe extern "C" fn pe_light_call(h: *const PEEngine, method: *const c_char
             }
         };
         let r = {
-            let mut l = p.light.lock().unwrap();
+            let mut l = p.light.lock().unwrap_or_else(|e| e.into_inner());
             call(&mut l, &m, &params)
         };
         into_c_string(match r {
@@ -687,7 +687,7 @@ pub unsafe extern "C" fn pe_light_live(h: *const PEEngine, out: *mut PELightLive
     }
     let p = &*h;
     super::guard(|| {
-        let l = p.light.lock().unwrap();
+        let l = p.light.lock().unwrap_or_else(|e| e.into_inner());
         let mut f = PELightLive { stack_index: -1, stack_follow_in_s: -1.0, clock_deck: -1, chase_factor: 1.0, build_progress: -1.0, build_beats_left: -1.0, ..Default::default() };
         f.source = l.follow.mode.load(std::sync::atomic::Ordering::Relaxed) as i32;
         if let Some(s) = &l.system {

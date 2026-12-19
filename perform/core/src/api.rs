@@ -84,6 +84,7 @@ pub const METHODS: &[&str] = &[
     "analysis.status",
     "analysis.start",
     "analysis.stop",
+    "analysis.pause",
     "shows.list",
     "shows.get",
     "shows.put",
@@ -416,6 +417,13 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
         }
         "analysis.stop" => {
             core.analysis.stop();
+            json!(true)
+        }
+        // [crashproof] {on, reason?}: hold the workers while a deck plays (the app sends it on play / stop)
+        "analysis.pause" => {
+            let on: bool = opt(p, "on")?.unwrap_or(true);
+            let reason: Option<String> = opt(p, "reason")?;
+            core.analysis.set_paused(on, reason);
             json!(true)
         }
 

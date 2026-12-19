@@ -1,6 +1,7 @@
 import AppKit
 import PerformEngine
 import QuartzCore
+import SummitKit
 import SummitUI
 import SwiftUI
 
@@ -166,11 +167,11 @@ enum PerformTimeText {
     static func precise(_ s: Double) -> String {
         guard s.isFinite else { return "–:––.–" }
         let t = max(s, 0)
-        let tenths = Int((t * 10).rounded(.down))
+        let tenths = (t * 10).rounded(.down).trapFreeInt()   // [crashproof] huge finite values trap Int()
         return String(format: "%d:%02d.%d", tenths / 600, tenths / 10 % 60, tenths % 10)
     }
     static func short(_ s: Double) -> String {
-        let t = Int(max(s, 0))
+        let t = max(s.isNaN ? 0 : s, 0).trapFreeInt()   // [crashproof] Int(max(NaN, 0)) is Int(NaN): a trap every frame
         return String(format: "%d:%02d", t / 60, t % 60)
     }
 }

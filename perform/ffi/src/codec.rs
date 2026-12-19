@@ -35,7 +35,7 @@ pub fn info_json(path: &str) -> String {
 #[no_mangle]
 pub unsafe extern "C" fn pe_codec_info(path: *const c_char) -> *mut c_char {
     let Ok(p) = crate::cstr(path, "path") else { return std::ptr::null_mut() };
-    crate::into_c_string(info_json(p))
+    crate::guard_ptr(|| crate::into_c_string(info_json(p)))   // [crashproof] decodes a file: never panic across FFI
 }
 
 #[cfg(test)]

@@ -130,7 +130,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                 if port_present(&src) {
                     match open(&src, &queue) {
                         Ok(s) => {
-                            inner.az.mapper.lock().unwrap().reset_connection();
+                            inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
                             sess = Some(s);
                             set_status(&inner, |st| {
                                 st.connected = true;
@@ -169,19 +169,19 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
         if live && !s.was_live {
             // (Re)started session: redraw everything.
             s.shown = [None; NDECK];
-            inner.az.mapper.lock().unwrap().reset_connection();
+            inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
         }
         s.was_live = live;
 
         // MIDI from the unit → commands.
         let mut bytes = Vec::new();
-        for m in queue.lock().unwrap().drain(..) {
+        for m in queue.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
             bytes.extend_from_slice(&m);
         }
         if !bytes.is_empty() {
             let snap = inner.snapshot();
             let (cmds, doubles) = {
-                let mut m = inner.az.mapper.lock().unwrap();
+                let mut m = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
                 let cmds = m.feed(&bytes, &snap);
                 let doubles: Vec<(u8, u8)> = m
                     .events
@@ -278,13 +278,13 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                 last_led = now;
                 let snap = inner.snapshot();
                 let blink = (t0.elapsed().as_millis() / 300) % 2 == 0;
-                let out = inner.az.mapper.lock().unwrap().led_updates(&snap, blink, false);
+                let out = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).led_updates(&snap, blink, false);
                 let _ = s.az.send_midi(&out);
             }
             if now - last_ring >= RING_EVERY {
                 last_ring = now;
                 let snap = inner.snapshot();
-                let out = inner.az.mapper.lock().unwrap().ring_updates(&snap, false);
+                let out = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).ring_updates(&snap, false);
                 let _ = s.az.send_midi(&out);
             }
         }
@@ -337,7 +337,7 @@ impl Timing {
 }
 
 fn close(inner: &Inner, mut s: Session) {
-    let off = inner.az.mapper.lock().unwrap().all_off();
+    let off = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).all_off();
     let _ = s.az.send_midi(&off);
     for d in 1..=NDECK as u8 {
         if s.az.is_loaded(d) {
@@ -348,7 +348,7 @@ fn close(inner: &Inner, mut s: Session) {
 }
 
 fn set_status(inner: &Inner, f: impl FnOnce(&mut crate::xdjaz_map::AzState)) {
-    let mut st = inner.az.status.lock().unwrap();
+    let mut st = inner.az.status.lock().unwrap_or_else(|e| e.into_inner());
     f(&mut st);
 }
 

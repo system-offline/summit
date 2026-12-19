@@ -195,7 +195,7 @@ pub unsafe extern "C" fn pe_light_enable(h: *const PEEngine, venue: *const c_cha
                 return PE_ERR_ARG;
             }
         };
-        let mut l = p.light.lock().unwrap();
+        let mut l = p.light.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = l.system.take() {
             l.settings = Some(old.settings());
             drop(old);
@@ -216,7 +216,7 @@ pub unsafe extern "C" fn pe_light_enable(h: *const PEEngine, venue: *const c_cha
 pub unsafe extern "C" fn pe_light_disable(h: *const PEEngine) -> i32 {
     let Some(p) = state(h) else { return PE_ERR_NULL };
     guard(|| {
-        let mut l = p.light.lock().unwrap();
+        let mut l = p.light.lock().unwrap_or_else(|e| e.into_inner());
         crate::lighting_control::on_disable(&mut l);
         if let Some(s) = l.system.take() {
             l.settings = Some(s.settings());
@@ -234,7 +234,7 @@ pub unsafe extern "C" fn pe_light_enabled(h: *const PEEngine) -> bool {
 // ------------------------------------------------------------------ shows
 
 fn with_system(p: &PEEngine, f: impl FnOnce(&LightingSystem) -> i32) -> i32 {
-    let l = p.light.lock().unwrap();
+    let l = p.light.lock().unwrap_or_else(|e| e.into_inner());
     match &l.system {
         Some(s) => f(s),
         None => {
@@ -300,7 +300,7 @@ pub unsafe extern "C" fn pe_light_load_track(h: *const PEEngine, deck: i32, trac
         let gen = p.engine.frame().load_gen[deck as usize];
         let loaded = show.is_some();
         {
-            let mut l = p.light.lock().unwrap();
+            let mut l = p.light.lock().unwrap_or_else(|e| e.into_inner());
             l.follow.engine_loads[deck as usize] = Some((id.clone(), gen));
             // following Pro DJ Link: remembered for when the lights follow Summit's decks again
             if l.follow.mode.load(std::sync::atomic::Ordering::Relaxed) == crate::lighting_link::SOURCE_PRODJLINK {
@@ -321,7 +321,7 @@ pub unsafe extern "C" fn pe_light_load_track(h: *const PEEngine, deck: i32, trac
 /// Does a saved show exist for this track?
 #[no_mangle]
 pub unsafe extern "C" fn pe_light_has_show(track_id: *const c_char) -> bool {
-    opt_str(track_id).map(|id| Show::path_for(id).exists()).unwrap_or(false)
+    super::guard_val(false, || opt_str(track_id).map(|id| Show::path_for(id).exists()).unwrap_or(false))
 }
 
 /// The saved show JSON for a track (timeline + sections for the UI), NULL if none. Free with pe_string_free.
@@ -343,6 +343,7 @@ pub unsafe extern "C" fn pe_light_show_json(track_id: *const c_char) -> *mut c_c
 /// Delete a track's saved show. PE_OK also when there was none.
 #[no_mangle]
 pub unsafe extern "C" fn pe_light_remove_show(track_id: *const c_char) -> i32 {
+    guard(|| {   // [crashproof] never panic across FFI
     let id = match cstr(track_id, "track_id") {
         Ok(s) => s,
         Err(e) => {
@@ -359,6 +360,7 @@ pub unsafe extern "C" fn pe_light_remove_show(track_id: *const c_char) -> i32 {
             PE_ERR_ENGINE
         }
     }
+    })
 }
 
 /// Import a track's SoundSwitch script (found through the active project's TrackMap by path) as
@@ -375,7 +377,7 @@ pub unsafe extern "C" fn pe_light_import_soundswitch_show(h: *const PEEngine, tr
     };
     guard(|| {
         let venue = {
-            let l = p.light.lock().unwrap();
+            let l = p.light.lock().unwrap_or_else(|e| e.into_inner());
             match &l.system {
                 Some(s) => s.venue().clone(),
                 None => {
@@ -429,7 +431,7 @@ pub unsafe extern "C" fn pe_light_generate(
             beat_offset_ms: if beat_offset.is_finite() { beat_offset * 1000.0 } else { 0.0 },
             duration_ms: if duration.is_finite() && duration > 0.0 { duration * 1000.0 } else { 0.0 },
         };
-        let job = p.light.lock().unwrap().jobs.start(req, style.clone());
+        let job = p.light.lock().unwrap_or_else(|e| e.into_inner()).jobs.start(req, style.clone());
         if !out_job.is_null() {
             *out_job = job;
         }
@@ -445,7 +447,7 @@ pub unsafe extern "C" fn pe_light_job(h: *const PEEngine, job: u64, out: *mut PE
         return PE_ERR_NULL;
     }
     guard(|| {
-        let mut l = p.light.lock().unwrap();
+        let mut l = p.light.lock().unwrap_or_else(|e| e.into_inner());
         l.jobs.reap();
         match l.jobs.state(job) {
             Some(s) => {
@@ -465,7 +467,7 @@ pub unsafe extern "C" fn pe_light_job(h: *const PEEngine, job: u64, out: *mut PE
 pub unsafe extern "C" fn pe_light_job_json(h: *const PEEngine, job: u64) -> *mut c_char {
     let Some(p) = state(h) else { return std::ptr::null_mut() };
     guard_ptr(|| {
-        let l = p.light.lock().unwrap();
+        let l = p.light.lock().unwrap_or_else(|e| e.into_inner());
         match l.jobs.state(job) {
             Some(s) => into_c_string(
                 serde_json::json!({"id": s.id, "track_id": s.track_id, "progress": s.progress, "done": s.done,
@@ -483,8 +485,10 @@ pub unsafe extern "C" fn pe_light_job_json(h: *const PEEngine, job: u64) -> *mut
 #[no_mangle]
 pub unsafe extern "C" fn pe_light_job_cancel(h: *const PEEngine, job: u64) -> i32 {
     let Some(p) = state(h) else { return PE_ERR_NULL };
-    p.light.lock().unwrap().jobs.cancel(job);
-    PE_OK
+    guard(|| {
+        p.light.lock().unwrap_or_else(|e| e.into_inner()).jobs.cancel(job);
+        PE_OK
+    })
 }
 
 // ------------------------------------------------------------------ output + commands
@@ -522,7 +526,7 @@ pub unsafe extern "C" fn pe_light_set_output(h: *const PEEngine, kind: i32, targ
 /// JSON array of serial devices that may be DMX interfaces (/dev/cu.usbserial*, /dev/cu.usbmodem*).
 #[no_mangle]
 pub extern "C" fn pe_light_serial_ports_json() -> *mut c_char {
-    into_c_string(serde_json::to_string(&perform_lighting::output::serial_ports()).unwrap())
+    guard_ptr(|| into_c_string(serde_json::to_string(&perform_lighting::output::serial_ports()).unwrap_or_else(|_| "[]".into())))
 }
 
 /// Commands as JSON: {"type":"blackout","on":bool} | {"type":"master","value":0..1} |
@@ -574,7 +578,7 @@ pub unsafe extern "C" fn pe_light_command(h: *const PEEngine, json: *const c_cha
                 return PE_ERR_ARG;
             }
         };
-        let mut l = p.light.lock().unwrap();
+        let mut l = p.light.lock().unwrap_or_else(|e| e.into_inner());
         match &l.system {
             Some(s) => s.update_settings(apply),
             None => apply(l.settings.get_or_insert_with(Settings::default)),
@@ -595,7 +599,7 @@ fn set_source(p: &PEEngine, name: &str) -> i32 {
             return PE_ERR_ARG;
         }
     };
-    let l = p.light.lock().unwrap();
+    let l = p.light.lock().unwrap_or_else(|e| e.into_inner());
     let old = l.follow.mode.swap(m, std::sync::atomic::Ordering::Relaxed);
     if let Some(s) = &l.system {
         if old != m {
@@ -626,7 +630,7 @@ pub unsafe extern "C" fn pe_light_frame(h: *const PEEngine, out: *mut PELightFra
         return PE_ERR_NULL;
     }
     guard(|| {
-        let l = p.light.lock().unwrap();
+        let l = p.light.lock().unwrap_or_else(|e| e.into_inner());
         let mut f = PELightFrame { jobs_running: l.jobs.running() as u32, ..Default::default() };
         let settings = match &l.system {
             Some(s) => {
@@ -659,7 +663,7 @@ pub unsafe extern "C" fn pe_light_frame(h: *const PEEngine, out: *mut PELightFra
 pub unsafe extern "C" fn pe_light_fixtures(h: *const PEEngine, out: *mut PELightFixture, cap: usize) -> i32 {
     let Some(p) = state(h) else { return PE_ERR_NULL };
     guard(|| {
-        let l = p.light.lock().unwrap();
+        let l = p.light.lock().unwrap_or_else(|e| e.into_inner());
         let Some(s) = &l.system else { return 0 };
         let v = s.venue();
         let n = v.fixtures.len();
@@ -754,7 +758,7 @@ pub unsafe extern "C" fn pe_light_dmx(h: *const PEEngine, universe: i32, out: *m
 pub unsafe extern "C" fn pe_light_venue_json(h: *const PEEngine) -> *mut c_char {
     let Some(p) = state(h) else { return std::ptr::null_mut() };
     guard_ptr(|| {
-        let l = p.light.lock().unwrap();
+        let l = p.light.lock().unwrap_or_else(|e| e.into_inner());
         match &l.system {
             Some(s) => into_c_string(serde_json::to_string(&*s.venue()).unwrap()),
             None => {
@@ -771,7 +775,7 @@ pub unsafe extern "C" fn pe_light_venue_json(h: *const PEEngine) -> *mut c_char 
 pub unsafe extern "C" fn pe_light_status_json(h: *const PEEngine) -> *mut c_char {
     let Some(p) = state(h) else { return std::ptr::null_mut() };
     guard_ptr(|| {
-        let l = p.light.lock().unwrap();
+        let l = p.light.lock().unwrap_or_else(|e| e.into_inner());
         let (st, venue, settings) = match &l.system {
             Some(s) => (Some(s.status()), Some(s.venue().name.clone()), s.settings()),
             None => (None, None, l.settings.clone().unwrap_or_default()),
@@ -797,6 +801,7 @@ pub unsafe extern "C" fn pe_light_status_json(h: *const PEEngine) -> *mut c_char
 /// active SoundSwitch project], "soundswitch_project": path|null}.
 #[no_mangle]
 pub extern "C" fn pe_light_venues_json() -> *mut c_char {
+    guard_ptr(|| {   // [crashproof] never panic across FFI
     let saved: Vec<String> = std::fs::read_dir(perform_lighting::data_dir().join("venues"))
         .map(|d| d.flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_string)).collect())
         .unwrap_or_default();
@@ -807,6 +812,7 @@ pub extern "C" fn pe_light_venues_json() -> *mut c_char {
         .and_then(|b| perform_lighting::soundswitch::venues::list(&b).ok())
         .unwrap_or_default();
     into_c_string(serde_json::json!({"saved": saved, "soundswitch": ss, "soundswitch_project": proj.map(|p| p.display().to_string())}).to_string())
+    })
 }
 
 /// Import (or re-import) a venue from the active SoundSwitch project, save it, return its JSON.
@@ -826,10 +832,12 @@ pub unsafe extern "C" fn pe_light_import_venue(name: *const c_char) -> *mut c_ch
 /// [{"model","vendor_id","product_id","serial","location_id","device_version"}].
 #[no_mangle]
 pub extern "C" fn pe_light_usb_devices_json() -> *mut c_char {
+    guard_ptr(|| {   // [crashproof] never panic across FFI
     let list: Vec<serde_json::Value> = perform_lighting::output::control_one::discover()
         .into_iter()
         .map(|d| serde_json::json!({"model": d.model.name(), "vendor_id": d.vendor_id, "product_id": d.product_id,
             "serial": d.serial, "location_id": d.location_id, "device_version": d.device_version}))
         .collect();
     into_c_string(serde_json::Value::Array(list).to_string())
+    })
 }

@@ -264,11 +264,11 @@ impl RecordHub {
 
     /// What the tracklist calls the file at `path` (the app sets it when it loads a deck).
     pub fn label(&self, path: &str, label: TrackLabel) {
-        self.labels.lock().unwrap().insert(path.to_string(), label);
+        self.labels.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_string(), label);
     }
 
     pub fn start(&self, opts: RecordOptions) -> Result<String, String> {
-        let mut cur = self.current.lock().unwrap();
+        let mut cur = self.current.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(r) = cur.as_ref() {
             if !r.finished() {
                 return Err("already recording".into());
@@ -276,31 +276,31 @@ impl RecordHub {
         }
         if let Some(old) = cur.take() {
             if let Ok(info) = old.join() {
-                *self.last.lock().unwrap() = Some(info);
+                *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(info);
             }
         }
         let rec = Recorder::start(self.tap.clone(), self.engine.clone(), self.labels.clone(), opts)?;
-        let path = rec.status.lock().unwrap().path.clone().unwrap_or_default();
+        let path = rec.status.lock().unwrap_or_else(|e| e.into_inner()).path.clone().unwrap_or_default();
         *cur = Some(rec);
         Ok(path)
     }
 
     /// Stop and wait for the files to be finished (≲ 0.3 s).
     pub fn stop(&self) -> Result<RecordingInfo, String> {
-        let rec = self.current.lock().unwrap().take().ok_or("not recording")?;
+        let rec = self.current.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or("not recording")?;
         let info = rec.stop()?;
-        *self.last.lock().unwrap() = Some(info.clone());
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(info.clone());
         Ok(info)
     }
 
     pub fn status(&self) -> RecordStatus {
-        let cur = self.current.lock().unwrap();
+        let cur = self.current.lock().unwrap_or_else(|e| e.into_inner());
         let mut s = match cur.as_ref() {
             Some(r) => r.status(),
             None => RecordStatus::default(),
         };
         if !s.recording {
-            s.last = self.last.lock().unwrap().clone().or(s.last);
+            s.last = self.last.lock().unwrap_or_else(|e| e.into_inner()).clone().or(s.last);
         }
         s
     }
@@ -308,7 +308,7 @@ impl RecordHub {
 
 impl Drop for RecordHub {
     fn drop(&mut self) {
-        if let Some(r) = self.current.lock().unwrap().take() {
+        if let Some(r) = self.current.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = r.stop();
         }
     }
@@ -376,7 +376,7 @@ impl Recorder {
             .map_err(|e| e.to_string())?;
         match ready_rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok((sr, dev))) => {
-                let mut s = status.lock().unwrap();
+                let mut s = status.lock().unwrap_or_else(|e| e.into_inner());
                 s.sample_rate = sr;
                 s.device = dev;
             }
@@ -394,7 +394,7 @@ impl Recorder {
     }
 
     pub fn status(&self) -> RecordStatus {
-        let mut s = self.status.lock().unwrap().clone();
+        let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
         s.peak = [
             f32::from_bits(self.shared.peak[0].load(Ordering::Relaxed)),
             f32::from_bits(self.shared.peak[1].load(Ordering::Relaxed)),
@@ -404,7 +404,7 @@ impl Recorder {
 
     pub fn stop(mut self) -> Result<RecordingInfo, String> {
         self.shared.stop.store(true, Ordering::SeqCst);
-        self.status.lock().unwrap().stopping = true;
+        self.status.lock().unwrap_or_else(|e| e.into_inner()).stopping = true;
         let t = self.thread.take().ok_or("recorder already stopped")?;
         let info = t.join().map_err(|_| "recorder thread panicked".to_string())?;
         match &info.error {
@@ -460,7 +460,7 @@ fn writer_thread(ctx: WriterCtx, ready: std::sync::mpsc::Sender<Result<(u32, Opt
     // open the source
     let (mut feed, sr, device) = match &ctx.opts.source {
         Source::Master => {
-            let cons = ctx.tap.consumer.lock().unwrap().take();
+            let cons = ctx.tap.consumer.lock().unwrap_or_else(|e| e.into_inner()).take();
             let Some(mut cons) = cons else {
                 let _ = ready.send(Err("the engine tap is busy (another recording?)".into()));
                 ctx.shared.done.store(true, Ordering::SeqCst);
@@ -489,7 +489,7 @@ fn writer_thread(ctx: WriterCtx, ready: std::sync::mpsc::Sender<Result<(u32, Opt
         Err(e) => {
             let _ = ready.send(Err(format!("can't write {}: {e}", ctx.path.display())));
             if let Feed::Tap { cons } = feed {
-                *ctx.tap.consumer.lock().unwrap() = Some(cons);
+                *ctx.tap.consumer.lock().unwrap_or_else(|e| e.into_inner()) = Some(cons);
             }
             ctx.shared.done.store(true, Ordering::SeqCst);
             return info;
@@ -570,7 +570,7 @@ fn writer_thread(ctx: WriterCtx, ready: std::sync::mpsc::Sender<Result<(u32, Opt
         }
         let seconds = frames as f64 / sr as f64;
         {
-            let mut st = ctx.status.lock().unwrap();
+            let mut st = ctx.status.lock().unwrap_or_else(|e| e.into_inner());
             st.seconds = seconds;
             st.max_peak = max_peak;
             st.bytes = sink.bytes();
@@ -624,7 +624,7 @@ fn writer_thread(ctx: WriterCtx, ready: std::sync::mpsc::Sender<Result<(u32, Opt
     info.overflow_frames = overflow_of(&feed, &ctx.tap);
     match feed {
         Feed::Tap { cons } => {
-            *ctx.tap.consumer.lock().unwrap() = Some(cons);
+            *ctx.tap.consumer.lock().unwrap_or_else(|e| e.into_inner()) = Some(cons);
         }
         Feed::Input { stream, .. } => drop(stream),
     }
@@ -644,7 +644,7 @@ fn writer_thread(ctx: WriterCtx, ready: std::sync::mpsc::Sender<Result<(u32, Opt
     let _ = write_sidecar(&ctx.path, &info);
     let _ = write_exports(&ctx.path, &info);
     {
-        let mut st = ctx.status.lock().unwrap();
+        let mut st = ctx.status.lock().unwrap_or_else(|e| e.into_inner());
         st.recording = false;
         st.stopping = false;
         st.tracks = info.tracks.clone();
@@ -955,7 +955,13 @@ where
         .build_input_stream(
             *config,
             move |data: &[T], _: &cpal::InputCallbackInfo| {
-                push_input(&mut prod, data, ch, left, right, &overflow, |s| f32::from_sample(s));
+                // [crashproof] never unwind into CoreAudio (a bad channel pick would index past the frame)
+                if left >= ch.max(1) || right >= ch.max(1) {
+                    return;
+                }
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    push_input(&mut prod, data, ch, left, right, &overflow, |s| f32::from_sample(s));
+                }));
             },
             |_e| {},
             None,
@@ -1069,6 +1075,11 @@ pub fn repair_dir(dir: &Path, skip: Option<&str>) -> Vec<String> {
                 if let Ok(n) = fix_wav(p) {
                     frames += n;
                 }
+            } else if p.extension().map(|e| e == "flac").unwrap_or(false) {
+                // [crashproof] the STREAMINFO total is 0 until a clean finish: set it to what decodes
+                if let Ok(n) = fix_flac(p) {
+                    frames += n;
+                }
             }
         }
         if let Some(c) = &info.cue_path {
@@ -1086,6 +1097,54 @@ pub fn repair_dir(dir: &Path, skip: Option<&str>) -> Vec<String> {
         }
     }
     out
+}
+
+/// [crashproof] A FLAC recording cut short by a crash: count the samples of every whole frame that decodes and
+/// write that total into STREAMINFO (players then show the right length and stop cleanly before a torn last
+/// frame). Only Summit's own recordings (STREAMINFO as the single, last metadata block). Returns the frames.
+pub fn fix_flac(path: &Path) -> io::Result<u64> {
+    use symphonia::core::codecs::audio::AudioDecoderOptions;
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::formats::{FormatOptions, TrackType};
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidData, m.to_string());
+    let mut head = [0u8; 26];
+    File::open(path)?.read_exact(&mut head)?;
+    if &head[0..4] != b"fLaC" || head[4] != 0x80 || head[7] != 34 {
+        return Err(bad("not a Summit FLAC"));
+    }
+    let frames = std::panic::catch_unwind(|| -> Result<u64, String> {
+        let mss = MediaSourceStream::new(Box::new(File::open(path).map_err(|e| e.to_string())?), Default::default());
+        let mut hint = Hint::new();
+        hint.with_extension("flac");
+        let mut fmt = symphonia::default::get_probe()
+            .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+            .map_err(|e| e.to_string())?;
+        let track = fmt.default_track(TrackType::Audio).ok_or("no audio track")?.clone();
+        let params = track.codec_params.as_ref().and_then(|c| c.audio()).ok_or("no audio params")?.clone();
+        let mut dec = symphonia::default::get_codecs()
+            .make_audio_decoder(&params, &AudioDecoderOptions::default())
+            .map_err(|e| e.to_string())?;
+        let mut n = 0u64;
+        while let Ok(Some(p)) = fmt.next_packet() {
+            match dec.decode(&p) {
+                Ok(buf) => n += buf.frames() as u64,
+                Err(_) => break,
+            }
+        }
+        Ok(n)
+    })
+    .map_err(|_| bad("decoder panicked"))?
+    .map_err(|e| bad(&e))?;
+    let old = u64::from_be_bytes(head[18..26].try_into().unwrap_or([0; 8]));
+    let mask = (1u64 << 36) - 1;
+    let new = (old & !mask) | (frames & mask);
+    let mut f = OpenOptions::new().write(true).open(path)?;
+    f.seek(SeekFrom::Start(18))?;
+    f.write_all(&new.to_be_bytes())?;
+    f.sync_all()?;
+    Ok(frames)
 }
 
 /// Set a WAV's RIFF/data sizes from its length (whole frames). Returns the frame count.

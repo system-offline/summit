@@ -24,7 +24,7 @@ extension PerformModel {
     /// Title, artist, album, key and 240 px artwork of the track just loaded on `d` (the AZ's
     /// jog screens and 10.1" display; the key also drives key sync).
     func sendTrackInfo(_ d: Int, id: String, key: String?) {
-        guard let engine else { return }
+        guard let engine, PerformModel.isDeck(d) else { return }
         let t = library?.track(id: id)
         let title = t?.title ?? "", artist = t?.artist ?? "", album = t?.album ?? ""
         let gen = engine.snapshot().deck(d).loadGen
@@ -47,7 +47,7 @@ extension PerformModel {
     private func handle(_ e: ControllerEvent) {
         switch e {
         case .load(let d):
-            guard d < PerformModel.maxDecks else { return }
+            guard PerformModel.isDeck(d) else { return }   // [crashproof] maps can name any deck number
             if d >= deckCount { deckCount = 4 }
             guard let id = browserSelectionFirst() else {
                 refuse(d, PerfS.selectToLoad)
@@ -55,6 +55,7 @@ extension PerformModel {
             }
             load(id, deck: d)
         case .nextTrack(let d):
+            guard PerformModel.isDeck(d) else { return }   // [crashproof]
             guard let hook = browserHook else { return }
             let rows = hook.rows()
             let cur = trackIDs[d].flatMap { rows.firstIndex(of: $0) }
@@ -86,6 +87,7 @@ extension PerformModel {
 
     /// Copy deck `from` onto `d` at once (same track, position, tempo, cues, loop).
     func instantDouble(_ d: Int, from: Int) {
+        guard PerformModel.isDeck(d), PerformModel.isDeck(from) else { return }   // [crashproof]
         guard let engine else { refuse(d, PerfS.audioOffHint); return }
         do {
             try engine.instantDouble(deck: d, from: from)
@@ -97,7 +99,7 @@ extension PerformModel {
 
     /// The engine doubled `from` onto `d`: the deck now holds `from`'s track.
     private func adoptDouble(_ d: Int, from: Int) {
-        guard d < PerformModel.maxDecks, from < PerformModel.maxDecks, let id = trackIDs[from] else { return }
+        guard PerformModel.isDeck(d), PerformModel.isDeck(from), let id = trackIDs[from] else { return }
         if d >= deckCount { deckCount = 4 }
         setDoubled(d, id: id)
         toasts?.show(PerfS.doubled(from, d))

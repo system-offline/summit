@@ -595,9 +595,9 @@ impl AzShared {
     }
 
     pub fn state(&self) -> AzState {
-        let mut s = self.status.lock().unwrap().clone();
+        let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
         s.enabled = self.enabled.load(std::sync::atomic::Ordering::SeqCst);
-        let m = self.mapper.lock().unwrap();
+        let m = self.mapper.lock().unwrap_or_else(|e| e.into_inner());
         s.shift = m.shift;
         s.vinyl = m.vinyl;
         s.pad_mode = m.pad_mode;
@@ -608,7 +608,7 @@ impl AzShared {
     pub fn take_events(&self) -> Vec<CtlEvent> {
         // The AZ thread acts on instant doubles under the same lock as `feed`, so every event
         // here has been seen.
-        let mut m = self.mapper.lock().unwrap();
+        let mut m = self.mapper.lock().unwrap_or_else(|e| e.into_inner());
         m.events_done = 0;
         std::mem::take(&mut m.events)
     }

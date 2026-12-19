@@ -424,3 +424,87 @@ fn api_round_trip() {
     let status = call("status", "{}");
     assert_eq!(status["counts"]["tracks"], 1);
 }
+
+/// [crashproof] A slow analyzer that honours cancel (like the neural beat tracker between windows).
+struct Slow {
+    runs: Arc<AtomicUsize>,
+    started: Arc<AtomicUsize>,
+}
+impl Analyzer for Slow {
+    fn kind(&self) -> &str {
+        "beatgrid"
+    }
+    fn version(&self) -> u32 {
+        9
+    }
+    fn wants_pcm(&self) -> bool {
+        false
+    }
+    fn run(&self, _input: Input<'_>, cx: &Context<'_>) -> Result<Output, String> {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        for _ in 0..20 {
+            if cx.cancelled() {
+                return Err("cancelled".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        Ok(Output::Nothing)
+    }
+}
+
+/// [crashproof] While a deck plays the app pauses the queue: the running track is cancelled and put back (not
+/// failed), nothing starts while paused, and it finishes once resumed. Stop while paused leaves it paused.
+#[test]
+fn pause_holds_workers_and_requeues_the_running_track() {
+    let (_d, core, _t) = setup();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let started = Arc::new(AtomicUsize::new(0));
+    core.analysis.register(Arc::new(Slow { runs: runs.clone(), started: started.clone() }));
+    assert_eq!(core.analysis.enqueue(&[], &[], 0, false).unwrap(), 1);
+    core.analysis.start(1);
+    let wait = |f: &dyn Fn() -> bool| {
+        let t0 = std::time::Instant::now();
+        while !f() && t0.elapsed().as_secs() < 30 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        f()
+    };
+    assert!(wait(&|| started.load(Ordering::SeqCst) == 1), "worker picked the track up");
+    core.analysis.set_paused(true, Some("playing".into()));
+    assert!(wait(&|| core.analysis.status().unwrap().current.is_empty()), "running track cancelled");
+    let st = core.analysis.status().unwrap();
+    assert!(st.paused);
+    assert_eq!(st.paused_reason.as_deref(), Some("playing"));
+    assert_eq!(st.counts["beatgrid"].get("queued"), Some(&1), "put back, not failed: {:?}", st.counts);
+    assert_eq!(st.counts["beatgrid"].get("failed"), None);
+    // held: nothing restarts
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    // stop + start while paused stays paused
+    core.analysis.stop();
+    core.analysis.start(1);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+    // resume: it runs to the end
+    core.analysis.set_paused(false, None);
+    assert!(wait(&|| runs.load(Ordering::SeqCst) == 1), "finished after resume: {:?} started {}", core.analysis.status().unwrap(), started.load(Ordering::SeqCst));
+    core.analysis.stop();
+    let st = core.analysis.status().unwrap();
+    assert!(!st.paused);
+    assert_eq!(st.counts["beatgrid"].get("done"), Some(&1));
+}
+
+/// [crashproof] The app's API: analysis.pause {on, reason} shows in analysis.status.
+#[test]
+fn pause_api_round_trip() {
+    let (_d, core, _t) = setup();
+    let call = |m: &str, p: serde_json::Value| summit_core::api::call(&core, m, &p).unwrap();
+    call("analysis.pause", serde_json::json!({"on": true, "reason": "playing"}));
+    let st = call("analysis.status", serde_json::json!({}));
+    assert_eq!(st["paused"], true);
+    assert_eq!(st["paused_reason"], "playing");
+    call("analysis.pause", serde_json::json!({"on": false}));
+    assert_eq!(call("analysis.status", serde_json::json!({}))["paused"], false);
+}

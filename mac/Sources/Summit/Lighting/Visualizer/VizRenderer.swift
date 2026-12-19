@@ -256,6 +256,19 @@ final class VizRenderer: @unchecked Sendable {
     /// Tileable 64³ fractal value noise for the haze (built once, ~15 ms).
     private func makeNoise() -> MTLTexture? {
         let n = 64
+        let bytes = Self.noiseVolume(n)
+        let d = MTLTextureDescriptor()
+        d.textureType = .type3D; d.pixelFormat = .r8Unorm; d.width = n; d.height = n; d.depth = n
+        d.usage = .shaderRead; d.storageMode = .shared
+        guard let t = device.makeTexture(descriptor: d) else { return nil }
+        t.replace(region: MTLRegionMake3D(0, 0, 0, n, n, n), mipmapLevel: 0, slice: 0, withBytes: bytes,
+                  bytesPerRow: n, bytesPerImage: n * n)
+        return t
+    }
+
+    /// The n³ noise bytes, built on all cores (tested: VizNoiseTests).
+    static func noiseVolume(_ n: Int) -> [UInt8] {
+        guard n > 0 else { return [] }
         func hash(_ x: Int, _ y: Int, _ z: Int, _ p: Int) -> Float {
             var h = UInt32(truncatingIfNeeded: ((x % p + p) % p) &* 73856093 ^ ((y % p + p) % p) &* 19349663 ^ ((z % p + p) % p) &* 83492791)
             h = (h ^ (h >> 13)) &* 1274126177
@@ -271,7 +284,13 @@ final class VizRenderer: @unchecked Sendable {
             let c001 = hash(xi, yi, zi + 1, p), c101 = hash(xi + 1, yi, zi + 1, p), c011 = hash(xi, yi + 1, zi + 1, p), c111 = hash(xi + 1, yi + 1, zi + 1, p)
             return l(l(l(c000, c100, fx), l(c010, c110, fx), fy), l(l(c001, c101, fx), l(c011, c111, fx), fy), fz)
         }
-        var bytes = [UInt8](repeating: 0, count: n * n * n)
+        // [crashproof] Workers write their z-slice into one raw buffer allocated up front. The old code called
+        // `bytes.withUnsafeMutableBufferPointer` from every concurrentPerform worker: a mutating access to one
+        // array from many threads (copy-on-write race) that corrupted the heap and aborted the app
+        // (crash reports Summit-2026-12-18-122448/122534/122647, VizRenderer.makeNoise).
+        let out = UnsafeMutablePointer<UInt8>.allocate(capacity: n * n * n)
+        out.initialize(repeating: 0, count: n * n * n)
+        defer { out.deallocate() }
         DispatchQueue.concurrentPerform(iterations: n) { z in
             var row = [UInt8](repeating: 0, count: n * n)
             for y in 0..<n {
@@ -285,18 +304,11 @@ final class VizRenderer: @unchecked Sendable {
                 }
             }
             row.withUnsafeBufferPointer { src in
-                _ = bytes.withUnsafeMutableBufferPointer { dst in
-                    memcpy(dst.baseAddress! + z * n * n, src.baseAddress!, n * n)
-                }
+                guard let s = src.baseAddress else { return }
+                (out + z * n * n).update(from: s, count: n * n)   // disjoint slice per z: no shared mutation
             }
         }
-        let d = MTLTextureDescriptor()
-        d.textureType = .type3D; d.pixelFormat = .r8Unorm; d.width = n; d.height = n; d.depth = n
-        d.usage = .shaderRead; d.storageMode = .shared
-        guard let t = device.makeTexture(descriptor: d) else { return nil }
-        t.replace(region: MTLRegionMake3D(0, 0, 0, n, n, n), mipmapLevel: 0, slice: 0, withBytes: bytes,
-                  bytesPerRow: n, bytesPerImage: n * n)
-        return t
+        return Array(UnsafeBufferPointer(start: out, count: n * n * n))
     }
 
     // MARK: - per-frame state → GPU

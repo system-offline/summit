@@ -188,7 +188,7 @@ pub unsafe extern "C" fn pe_light_show_sampler_beat(s: *const ShowSampler, t_sec
     if s.is_null() {
         return 0.0;
     }
-    (*s).show.compiled.beat_at(t_seconds * 1000.0)
+    super::guard_val(0.0, || (*s).show.compiled.beat_at(t_seconds * 1000.0))
 }
 
 /// `{"track_id","title","bpm","beat_offset_ms","beats_per_bar","duration_ms","style","fixtures","cells",
@@ -219,9 +219,11 @@ pub unsafe extern "C" fn pe_light_show_sampler_info_json(s: *const ShowSampler) 
 
 #[no_mangle]
 pub unsafe extern "C" fn pe_light_show_sampler_free(s: *mut ShowSampler) {
+    super::guard_val((), || {   // [crashproof] never panic across FFI
     if !s.is_null() {
         drop(Box::from_raw(s));
     }
+    })
 }
 
 /// [video] Direct a film: show + venue + music analysis -> the edit decision list (perform/video/EDL.md) as JSON.

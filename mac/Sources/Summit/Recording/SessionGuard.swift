@@ -64,6 +64,7 @@ final class SessionGuard {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { SessionGuard.shared.cleanExit() }
         }
+        PerformBackgroundHold.shared.installQuitGuard()   // [crashproof] after cleanExit: quit can't crash in ONNX teardown
         if let d = try? Data(contentsOf: Self.file), let s = try? JSONDecoder().decode(Session.self, from: d), s.running,
            Date().timeIntervalSince1970 - s.savedAt < 6 * 3600 {
             pending = s
@@ -195,10 +196,11 @@ final class SessionGuard {
             FileHandle.standardError.write("timing: restored decks \(s.decks.map { $0?.trackID ?? "-" }) positions \(got) (saved+elapsed \(want)); lights \(LightModel.shared.isOn); live \(LiveMode.shared.isOn); recording restarts \(s.recording)\n".data(using: .utf8)!)
         }
         pending = nil
-        if s.recording { RecModel.shared.start() }
+        if s.recording { RecModel.shared.start(announce: false) }   // [crashproof] its toast hid "Resume playing"
         app?.toasts.show(RecS.restored, action: RecS.resume, seconds: 20) {
             for d in wasPlaying { e.trySend(.play(deck: d)) }
         }
+        RecoveryShot.captureIfRequested()   // [crashproof] verification screenshot (env-gated)
         save()
     }
 }
