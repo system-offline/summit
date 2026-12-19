@@ -59,6 +59,7 @@ private func drawWave(_ ctx: inout GraphicsContext, _ w: GEWave, _ rect: CGRect,
 /// handle to move it), cue flags, sections and the playhead. Click to place the playhead, drag the waveform to scroll.
 struct GEZoomedWave: View {
     @Bindable var model: GridEditorModel
+    @State private var vocals = VocalRegionStore.shared   // [vocals]
     @State private var dragStartView: Double?
     @State private var markerDrag: (Int, Double)?
 
@@ -130,6 +131,7 @@ struct GEZoomedWave: View {
                 // waveform + lines + cues + playhead
                 Canvas { ctx, size in
                     let rect = CGRect(origin: .zero, size: size)
+                    VRDraw.band(&ctx, vocals.vocals(uid: model.uid), rect, t0, t1)   // [vocals] under the waveform
                     if let d = model.detail { drawWave(&ctx, d, rect.insetBy(dx: 0, dy: 14), t0, t1) }
                     let shift = model.dragShift
                     for b in model.beats {
@@ -187,6 +189,7 @@ struct GEZoomedWave: View {
                 }
                 .frame(height: sectionH)
                 .background(Tokens.panel)
+                .overlay(alignment: .trailing) { GEVocalLegend(uid: model.uid, core: model.core) }   // [vocals] toggle + why
             }
         }
     }
@@ -195,6 +198,7 @@ struct GEZoomedWave: View {
 /// The whole track: waveform, sections and cues, the zoomed window as a frame. Click or drag to move there.
 struct GEOverview: View {
     @Bindable var model: GridEditorModel
+    @State private var vocals = VocalRegionStore.shared   // [vocals]
 
     var body: some View {
         GeometryReader { geo in
@@ -202,6 +206,7 @@ struct GEOverview: View {
             let dur = max(model.duration, 1)
             let x: (Double) -> CGFloat = { CGFloat($0 / dur) * w }
             Canvas { ctx, size in
+                VRDraw.band(&ctx, vocals.vocals(uid: model.uid), CGRect(origin: .zero, size: size), 0, dur, overview: true)   // [vocals]
                 if let o = model.overview ?? model.detail { drawWave(&ctx, o, CGRect(x: 0, y: 4, width: size.width, height: size.height - 8), 0, dur, dim: true) }
                 for s in model.sections {
                     ctx.fill(Path(CGRect(x: x(s.startMs / 1000), y: size.height - 3, width: x(s.endMs / 1000) - x(s.startMs / 1000) - 1, height: 3)),
