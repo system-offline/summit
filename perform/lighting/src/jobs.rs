@@ -60,13 +60,15 @@ impl Jobs {
                     s.elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
                 };
                 let prog = |x: f32| set(&|s: &mut JobState| s.progress = x.clamp(0.0, 1.0) * 0.9);
-                let r = analyze(&req, &prog, &c).and_then(|a| {
+                let r = analyze(&req, &prog, &c).and_then(|mut a| {
                     if c.load(Ordering::Relaxed) {
                         return Err("cancelled".to_string());
                     }
                     // cached for "regenerate this section" (best effort)
                     let _ = crate::edit::save_analysis(&a);
+                    let sync = crate::dropsync::before_generate(&mut a); // [dropsync] drops onto the analysis layer's
                     let mut show = generate(&a, &style);
+                    show.sync = Some(sync); // [dropsync]
                     show.meta.created = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                     crate::edit::save_generated(&show)
                 });

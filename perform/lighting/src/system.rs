@@ -67,6 +67,8 @@ struct Published {
 struct Pending {
     settings: Settings,
     decks: [Option<Option<DeckShow>>; 2],
+    /// [dropsync] deck grid to follow: Some(None) = stop following.
+    grids: [Option<Option<(u64, Arc<Vec<f64>>)>>; 2],
     output: Option<Option<Box<dyn DmxOutput>>>,
     /// Live commands, drained every frame (in order).
     live: Vec<LiveCmd>,
@@ -186,6 +188,16 @@ impl LightingSystem {
         let v = self.venue();
         let ds = show.map(|s| DeckShow { show: Arc::new(PreparedShow::new(s, &v)), gen });
         self.pending.lock().unwrap().decks[deck] = Some(ds);
+    }
+
+    /// [dropsync] The beats (ms) of the grid deck `deck` plays for load generation `gen`: its show's
+    /// section starts stay on their audio time and its beats ride this grid (`dropsync::build_warp`).
+    /// None = the show's own clock.
+    pub fn set_deck_grid(&self, deck: usize, grid: Option<(u64, Vec<f64>)>) {
+        if deck > 1 {
+            return;
+        }
+        self.pending.lock().unwrap().grids[deck] = Some(grid.map(|(g, b)| (g, Arc::new(b))));
     }
 
     pub fn set_output(&self, spec: &OutputSpec) -> Result<(), String> {
@@ -342,6 +354,9 @@ fn run(
             for i in 0..2 {
                 if let Some(ds) = p.decks[i].take() {
                     r.decks[i] = ds;
+                }
+                if let Some(g) = p.grids[i].take() {
+                    r.warps[i].set_grid(g); // [dropsync]
                 }
             }
             if let Some(o) = p.output.take() {

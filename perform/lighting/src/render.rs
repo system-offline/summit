@@ -187,6 +187,8 @@ pub struct Renderer {
     pub venue: Venue,
     autoloop: Option<(String, PreparedShow)>,
     pub decks: [Option<DeckShow>; 2],
+    /// [dropsync] per deck: the deck grid a show follows, and the audio → show time warp on it.
+    pub warps: [crate::dropsync::DeckWarp; 2],
     scratch: [Vec<Look>; 2],
     /// Final per-fixture looks (colour = what the emitters show at full, intensity incl. master).
     pub looks: Vec<Look>,
@@ -197,6 +199,8 @@ pub struct Renderer {
     master_deck: usize,
     /// Positions (s) the decks were evaluated at, after extrapolation.
     pub positions: [f64; 2],
+    /// [dropsync] The show time (ms) each deck's show was evaluated at (= position unless warped).
+    pub show_ms: [f64; 2],
     /// Overrides, scenes / cue stacks, fog (live.rs).
     pub live: Live,
     /// Per deck + scenes: chase-speed beat mapping.
@@ -251,6 +255,7 @@ impl Renderer {
             venue,
             autoloop: None,
             decks: [None, None],
+            warps: Default::default(), // [dropsync]
             scratch: [vec![Look::DARK; n], vec![Look::DARK; n]],
             looks: vec![Look::DARK; n],
             universes,
@@ -258,6 +263,7 @@ impl Renderer {
             weights: [0.0; 2],
             master_deck: 0,
             positions: [0.0; 2],
+            show_ms: [0.0; 2], // [dropsync]
         }
     }
 
@@ -350,8 +356,12 @@ impl Renderer {
             }
             let pos = Renderer::deck_position(d, input.published_at, now);
             self.positions[i] = pos;
+            self.show_ms[i] = pos * 1000.0; // [dropsync]
             let t_ms = pos * 1000.0;
             if let Some(ds) = &self.decks[i] {
+                // [dropsync] audio time → show time on the deck's grid (identity without one)
+                let t_ms = self.warps[i].map(&ds.show.compiled.show, Arc::as_ptr(&ds.show) as usize, d.load_gen, t_ms);
+                self.show_ms[i] = t_ms;
                 let beat = ds.show.compiled.beat_at(t_ms);
                 beats[i] = beat;
                 bpms[i] = ds.show.compiled.show.meta.bpm;
@@ -442,7 +452,7 @@ impl Renderer {
         }
         if let Some(i) = lead {
             if let Some(ds) = &self.decks[i] {
-                let t_ms = self.positions[i] * 1000.0;
+                let t_ms = self.show_ms[i]; // [dropsync]
                 let b = self.chase[i].mapped_or(beats[i]);
                 self.motion_dirty |= ds.show.motion(t_ms, b, &self.moves, &mut self.motion);
             }
@@ -474,7 +484,7 @@ impl Renderer {
         let i = lead?;
         let ds = self.decks[i].as_ref()?;
         let show = &ds.show.compiled.show;
-        let pos_ms = self.positions[i] * 1000.0;
+        let pos_ms = self.show_ms[i]; // [dropsync] show time: the drop comes when the show reaches it
         let rate = if input.decks[i].rate > 0.0 { input.decks[i].rate } else { 1.0 };
         let (si, sec) = show.sections.iter().enumerate().find(|(_, s)| s.kind == SectionKind::Drop && show.to_ms(s.start) > pos_ms)?;
         let drop_ms = show.to_ms(sec.start);
