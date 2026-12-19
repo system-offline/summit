@@ -186,6 +186,8 @@ struct LightTimeline: View {
         pickedT = nil
         strip = nil
         guard d != nil else { return }
+        await LightSyncModel.shared.check([id])   // [dropsync]
+        await LightSyncModel.shared.loadWave(id)
         let st = await m.loadStrip(id)
         guard m.selectedID == id else { return }
         strip = st
@@ -203,6 +205,7 @@ struct LightTimeline: View {
                     Text(String(format: "%.1f BPM", bpm)).font(Typo.mono(10)).foregroundStyle(Tokens.faint)
                 }
             }
+            if let id = m.selectedID, doc != nil { LightSyncBadge(id: id) }   // [dropsync]
             Spacer()
             if m.selectedID != nil {
                 Text(deck.map { L("light.tl.seek", en: "Click to jump deck {d}", ja: "クリックでデッキ {d} を移動", ["d": performDeckLetter($0)]) }
@@ -218,7 +221,7 @@ struct LightTimeline: View {
         .frame(height: 30)
     }
 
-    private struct LaneSpec { var label: String; var group: String?; var builds = false; var blocks = false; var accents = false }
+    private struct LaneSpec { var label: String; var group: String?; var builds = false; var blocks = false; var accents = false; var sync = false }
 
     /// A drag on the Sections / Builds lanes: draw a new build, move one, or drag its edges.
     private enum DragMode { case create, move(LightBuildSeg), resizeStart(LightBuildSeg), resizeEnd(LightBuildSeg), tap }
@@ -231,7 +234,10 @@ struct LightTimeline: View {
         let blockLane: [LaneSpec] = (doc.blocks ?? []).isEmpty ? [] : [LaneSpec(label: L("light.tl.blocks", en: "Blocks", ja: "ブロック"), group: nil, blocks: true)]   // [blocks]
         let accentLane: [LaneSpec] = (doc.accents?.marks ?? []).isEmpty ? [] : [LaneSpec(label: L("light.tl.accents", en: "Accents", ja: "アクセント"), group: nil, accents: true)]   // [accents]
         let groupLanes: [LaneSpec] = laneSpecs(groups)
-        let specs: [LaneSpec] = lanesHead + blockLane + accentLane + groupLanes
+        // [dropsync] the waveform with the show's drops, the analysis' drops and the drop cues
+        let sync = LightSyncModel.shared
+        let syncLane: [LaneSpec] = (sync.reports[id]?.drops ?? []).isEmpty ? [] : [LaneSpec(label: L("light.tl.sync", en: "Drops", ja: "ドロップ"), group: nil, sync: true)]
+        let specs: [LaneSpec] = lanesHead + syncLane + blockLane + accentLane + groupLanes
         let dur = doc.duration
         let builds = doc.builds
         HStack(spacing: 0) {
@@ -251,7 +257,9 @@ struct LightTimeline: View {
                     Canvas { ctx, size in
                         for (i, s) in specs.enumerated() {
                             let y = CGFloat(i) * (laneH + 2)
-                            if s.blocks {   // [blocks]
+                            if s.sync {   // [dropsync]
+                                LightSyncLane.draw(ctx, wave: sync.waves[id], report: sync.reports[id], ref: sync.refs[id], y: y, h: laneH, w: w, dur: dur)
+                            } else if s.blocks {   // [blocks]
                                 LightBlockLane.draw(ctx, spans: doc.blocks ?? [], seconds: doc.seconds, y: y, h: laneH, w: w, dur: dur)
                             } else if s.accents, let rep = doc.accents {   // [accents]
                                 LightAccentLane.draw(ctx, report: rep, seconds: doc.seconds, y: y, h: laneH, w: w, dur: dur)

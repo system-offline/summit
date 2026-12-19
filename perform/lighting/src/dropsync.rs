@@ -280,8 +280,8 @@ pub const SNAP_REACH_BEATS: f64 = 0.5;
 ///
 /// Each section start keeps its audio time, pulled to the nearest grid beat (≤ half a beat: the
 /// grid says where the beats are, the show says which beat the drop is). Between two section
-/// starts the show's beats ride the grid's beats one for one (so a dynamic grid carries them);
-/// where the counts differ (the grid's tempo is not the show's) the span runs evenly instead.
+/// starts the show's beats ride the grid's beats (so a dynamic grid carries them): one for one
+/// when both count the same number of beats in the span, else spread evenly over the grid's.
 /// None = nothing to do (ms-timebase show, autoloop, no grid, or the show already sits on it).
 pub fn build_warp(show: &Show, grid_ms: &[f64]) -> Option<Warp> {
     if show.timebase != Timebase::Beats || show.meta.bpm <= 0.0 || show.loop_beats.is_some() || grid_ms.len() < 8 {
@@ -337,11 +337,11 @@ pub fn build_warp(show: &Show, grid_ms: &[f64]) -> Option<Warp> {
     for w in pins.windows(2) {
         let ((ba, ka), (bb, kb)) = (w[0], w[1]);
         knots.push((grid_ms[ka], show.to_ms(ba)));
-        let n_show = bb - ba;
-        if (n_show - (kb - ka) as f64).abs() < 1e-6 {
-            for i in 1..(kb - ka) {
-                knots.push((grid_ms[ka + i], show.to_ms(ba + i as f64)));
-            }
+        // the grid's beats carry the span: one show beat per grid beat when the counts agree (the
+        // usual case), else the show's beats spread evenly over the grid's (still on its tempo curve)
+        let per = (bb - ba) / (kb - ka) as f64;
+        for i in 1..(kb - ka) {
+            knots.push((grid_ms[ka + i], show.to_ms(ba + i as f64 * per)));
         }
     }
     let (bl, kl) = *pins.last().unwrap();

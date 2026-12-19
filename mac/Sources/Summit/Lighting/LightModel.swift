@@ -417,6 +417,7 @@ final class LightModel {
             let now = Date().timeIntervalSince1970
             if now - (rebindAt[d] ?? 0) > 1 { rebindAt[d] = now; _ = try? e.lighting.loadSavedShow(deck: d, trackId: id) }
         }
+        applyGridFollow()   // [dropsync]
         refreshLive(e.lighting)
         let w = [Double(f.weight(0)), Double(f.weight(1))].map { ($0 * 20).rounded() / 20 }
         if w != deckWeight { deckWeight = w }
@@ -549,33 +550,43 @@ final class LightModel {
         _ = try? e.lighting.loadSavedShow(deck: d, trackId: trackID)
     }
 
-    // [cuesgrid] The show clock follows the deck's grid (grid edits; GridEditor/GridEditRefresh.swift).
-    /// Re-time the show bound to deck `d` onto the deck's grid as the engine has it now: beat 0 moves to the
-    /// grid's downbeat nearest the show's own, the BPM to the grid's there (beat-timebase shows; the file stays).
+    // [dropsync] The show follows the deck's grid in the engine (perform/DROPSYNC.md): section starts stay on
+    // their audio time (pulled at most half a beat to the grid's nearest beat) and the beats in between ride the
+    // grid's. It replaces [cuesgrid]'s re-time of beat 0 onto the grid's nearest downbeat, which moved the whole
+    // show (and its drops) by up to two beats when the grid's bar line was not the show's.
+    /// The grid deck `d` plays for `trackID` is the user's (a grid edit, or a track loaded with the user's grid):
+    /// its show follows it from now on. Also called after every grid edit, to hand the engine the new beats.
     func followDeckGrid(_ d: Int, trackID: String) {
-        guard isOn, engine != nil, d < 2 else { return }
-        let url = Self.showsDir.appendingPathComponent(GridEditRefresh.showFileName(trackID))
-        Task.detached(priority: .userInitiated) {
-            guard let data = try? Data(contentsOf: url), let clock = GridEditRefresh.showClock(data) else { return }
-            await MainActor.run { LightModel.shared.retime(d, trackID: trackID, show: data, clock: clock) }
-        }
+        guard d < 2 else { return }
+        userGridDecks[d] = trackID
+        followKeys[d] = nil
+        applyGridFollow()
     }
 
-    private func retime(_ d: Int, trackID: String, show: Data, clock: (bpm: Double, offsetMs: Double)) {
-        guard isOn, let e = engine, PerformModel.shared.trackIDs[d] == trackID else { return }
-        var beats: [GridBeat] = []
-        let t0 = clock.offsetMs / 1000
-        e.gridBeats(deck: d, from: max(0, t0 - 8), to: t0 + 8, into: &beats)
-        guard let g = GridEditRefresh.nearestDownbeat(beats.map { ($0.time, $0.inBar) }, to: t0),
-              abs(g.time * 1000 - clock.offsetMs) > 0.5 || abs(g.bpm - clock.bpm) > 1e-3,
-              let out = GridEditRefresh.retimed(show, bpm: g.bpm, offsetMs: g.time * 1000),
-              let json = String(data: out, encoding: .utf8) else { return }
-        try? e.lighting.loadShow(deck: d, json: json)
-        retimedDecks[d] = (trackID, g.bpm, g.time * 1000)
+    /// Per deck: follow the deck's grid when it knows the beats better than the show's own analysis (the user's
+    /// grid, or the deck plays its dynamic grid), else the show's own clock. Re-applied when the load, the grid
+    /// mode or the grid changes (polled with the lighting state, 4×/s).
+    private func applyGridFollow() {
+        guard isOn, let e = engine else { return }
+        let perf = PerformModel.shared
+        let snap = e.snapshot()
+        for d in 0..<2 {
+            let deck = snap.deck(d)
+            let id = d < perf.trackIDs.count ? perf.trackIDs[d] : nil
+            if userGridDecks[d] != nil, userGridDecks[d] != id { userGridDecks[d] = nil }
+            let want = deck.loaded && id != nil && (userGridDecks[d] != nil || deck.gridDynamic)
+            let key = "\(deck.loadGen)#\(want)#\(deck.gridDynamic)#\(shows[id ?? ""] != nil)#\(showsRevision)"
+            guard followKeys[d] != key else { continue }
+            followKeys[d] = key
+            gridFollow[d] = e.lighting.followGrid(deck: d, on: want)
+        }
     }
-    /// Last re-time per deck (track, bpm, beat 0 ms) for the "why" / tests.
-    @ObservationIgnored private(set) var retimedDecks: [Int: (String, Double, Double)] = [:]
-    // [/cuesgrid]
+    /// Decks whose grid is the user's (deck → track).
+    @ObservationIgnored private var userGridDecks: [Int: String] = [:]
+    @ObservationIgnored private var followKeys: [Int: String] = [:]
+    /// The engine's last answer per deck (following, beats, how far the grid moves the show) for the "why" / tests.
+    @ObservationIgnored private(set) var gridFollow: [Int: Lighting.GridFollow] = [:]
+    // [/dropsync]
 
     /// A show file changed: rebind it on any deck holding that track.
     private func rebind(_ id: String) {
@@ -791,6 +802,9 @@ final class LightModel {
                     let core = app.core.core
                     let wl = worker.lighting
                     await Task.detached(priority: .userInitiated) { LightAccentBridge.sync(id: id, core: core, lighting: wl) }.value
+                    // [dropsync] the deck grid and the drops to anchor on (Realign, or the reference it was anchored on)
+                    let anchors = LightSyncModel.shared.takeAnchors(id)
+                    await Task.detached(priority: .userInitiated) { LightSyncBridge.sync(id: id, core: core, lighting: wl, anchors: anchors) }.value
                     let started = Date()
                     _ = try await worker.lighting.generateAndWait(trackId: id, path: info.path, bpm: info.bpm, beatOffset: nil,
                                                                    duration: dur, style: pj.json) { pr in
