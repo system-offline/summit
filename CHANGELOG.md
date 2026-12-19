@@ -2,6 +2,11 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 13 · 2026-12-18 · 09a9936
+- **What's New window:** Help › What's New in Summit… lists every release, newest first, with a filter; the release you're running is marked.
+- **Update notice:** the first launch after an update shows "Updated to Release N · See what's new", once per release.
+- **Settings › About** shows the running release, with a link to the notes.
+
 ## Release 12 · 2026-12-18 · c37a9da
 - **Faster show videos:** the renderer is about 3–5× faster with no visible change (haze at quarter resolution, smarter sampling). A 3.5-minute film takes about 17 minutes on a quiet Mac.
 - **1080p60 is the default** for show videos; 120 fps is still an option ("Smoothest motion, takes twice as long").
