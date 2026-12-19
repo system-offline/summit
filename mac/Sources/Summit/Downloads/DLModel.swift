@@ -829,7 +829,8 @@ final class DLModel {
         defer { ticking = false }
         var changed = false
         if let service, let list = try? await service.jobs() {
-            jobs = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let nj = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            if nj != jobs { jobs = nj }   // [uifix] change-only
             for j in list {
                 let before = lastJobState[j.id]
                 guard before != j.state else { continue }

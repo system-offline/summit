@@ -1,0 +1,163 @@
+import AppKit
+import QuartzCore
+import SwiftUI
+import Testing
+import SummitObjC
+import SummitUI
+@testable import Summit
+
+/// Every UI QA suite runs inside this one serialized suite: they share the app's singletons (PerformModel, the frame
+/// driver, UIAnchors), so they must never run in parallel with each other.
+@MainActor @Suite(.serialized) enum UIQA {}
+
+/// Reusable UI-QA harness (see mac/TESTING.md, "UI QA harness").
+///
+/// Hosts any SwiftUI view in a real NSWindow at an exact content size, independent of the machine's displays (a
+/// borderless window is never clamped to a screen's visible frame, so 2560×1440 really is 2560×1440 on a 14" laptop),
+/// lets a test change state and re-layout, and reads element frames by their `.uiAnchor("id")` names (window
+/// coordinates, top-left origin). It also counts hosting-view layout passes (SummitObjC's layout tracer) so a test can
+/// say "this screen, idle, lays out at most N times a second".
+///
+/// ```swift
+/// let h = UIHost(size: UIHost.fullScreen1512) { MyView() }
+/// h.pump(0.3)
+/// let before = h.frame("deck.0")
+/// state.width = 600; h.pump(0.2)
+/// #expect(h.frame("deck.0") == before)
+/// ```
+@MainActor
+final class UIHost {
+    /// Full-screen content sizes of the displays Summit is used on (points). The user's 14" MacBook Pro (3024×1964,
+    /// default "looks like" 1512×982) gives 1512×945 below the notch in full screen; the other scalings and two
+    /// external monitors follow.
+    static let fullScreen1512 = CGSize(width: 1512, height: 945)
+    static let fullScreenSizes: [CGSize] = [
+        CGSize(width: 1512, height: 945),    // 14" MBP default (notch area excluded)
+        CGSize(width: 1352, height: 841),    // 14" MBP "more space" off: 1352×878, minus the notch band
+        CGSize(width: 1800, height: 1132),   // 14" MBP "more space": 1800×1169, minus the notch band
+        CGSize(width: 1920, height: 1080),   // external 1080p (no notch)
+        CGSize(width: 2560, height: 1440),   // external 1440p (no notch)
+    ]
+
+    private static var launched = false
+    let window: NSWindow
+    let host: UICountingHost
+    let size: CGSize
+
+    init<V: View>(size: CGSize, @ViewBuilder _ content: () -> V) {
+        UIAnchors.enabled = true
+        UIAnchors.frames = [:]
+        SummitLayoutTraceInstall()
+        if !Self.launched {
+            Self.launched = true
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)   // no Dock icon, no menu bar takeover
+            app.finishLaunching()
+        }
+        self.size = size
+        let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
+                         backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        w.appearance = NSAppearance(named: .darkAqua)
+        w.backgroundColor = NSTokens.bg
+        w.alphaValue = 0                      // never visible, never takes the user's clicks
+        w.ignoresMouseEvents = true
+        let h = UICountingHost(rootView: AnyView(content()))
+        h.sizingOptions = []                  // the window decides the size, not the content
+        w.contentView = h
+        w.setFrame(NSRect(x: -30000, y: -30000, width: size.width, height: size.height), display: false)
+        w.orderFrontRegardless()
+        window = w
+        host = h
+        host.display()   // first render: realises the NSViewRepresentables (tables, waveforms, display-link hosts)
+        pump(0.05)
+    }
+
+    /// The size the content really got (a test asserts it equals the requested size).
+    var actualSize: CGSize { host.bounds.size }
+
+    /// Resize the window's content (exact; no screen clamping).
+    func resize(_ s: CGSize) {
+        window.setFrame(NSRect(x: -30000, y: -30000, width: s.width, height: s.height), display: false)
+        pump(0.05)
+    }
+
+    /// Run the main run loop (SwiftUI updates, timers, frame drivers) for `seconds`, then force a layout.
+    func pump(_ seconds: Double) {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            RunLoop.main.run(mode: .default, before: min(end, Date().addingTimeInterval(0.01)))
+            window.displayIfNeeded()   // an off-screen window gets no display cycle of its own
+        }
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        CATransaction.flush()
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.001))
+    }
+
+    /// Frame of the element tagged `.uiAnchor(id)` (window coordinates, top-left origin); nil = not on screen.
+    func frame(_ id: String) -> CGRect? { UIAnchors.frames[id] }
+
+    /// All anchors whose id starts with `prefix`.
+    func frames(prefix: String) -> [String: CGRect] { UIAnchors.frames.filter { $0.key.hasPrefix(prefix) } }
+
+    /// Layout passes of this window's hosting view while `body` runs (the AppKit requests that caused them are in
+    /// `layoutReport()`).
+    func layoutPasses(_ body: () -> Void) -> Int {
+        SummitLayoutTraceReset()
+        let n0 = UICountingHost.layouts
+        body()
+        return UICountingHost.layouts - n0
+    }
+
+    /// Layout passes per second over `seconds` of idling.
+    func layoutRate(over seconds: Double) -> Double {
+        Double(layoutPasses { pump(seconds) }) / seconds
+    }
+
+    /// Who asked for layout during the last measurement (for failure messages).
+    func layoutReport() -> String {
+        SummitLayoutTraceCounts().sorted { $0.value.intValue > $1.value.intValue }.prefix(10)
+            .map { "\($0.value) \($0.key)" }.joined(separator: "\n")
+    }
+
+    /// Tear the view graph down (so a closed window's views stop reporting anchors) and close the window.
+    func close() {
+        host.rootView = AnyView(EmptyView())
+        pump(0.05)
+        window.orderOut(nil)
+        window.contentView = nil
+        window.close()
+        UIAnchors.frames = [:]
+    }
+}
+
+/// The hosting view: counts its layout passes (a whole-window SwiftUI layout + render each).
+final class UICountingHost: NSHostingView<AnyView> {
+    nonisolated(unsafe) static var layouts = 0
+    override func layout() {
+        Self.layouts += 1
+        super.layout()
+    }
+}
+
+/// Geometry checks shared by layout tests.
+enum UIGeometry {
+    /// Pairs of frames that overlap by more than `tolerance` points in both directions.
+    static func overlaps(_ frames: [String: CGRect], tolerance: CGFloat = 0.5) -> [(String, String)] {
+        let items = frames.sorted { $0.key < $1.key }
+        var out: [(String, String)] = []
+        for i in items.indices {
+            for j in items.indices where j > i {
+                let r = items[i].value.intersection(items[j].value)
+                if !r.isNull, r.width > tolerance, r.height > tolerance { out.append((items[i].key, items[j].key)) }
+            }
+        }
+        return out
+    }
+
+    /// Frames not fully inside `bounds` (clipped / pushed off screen).
+    static func outside(_ frames: [String: CGRect], bounds: CGRect, tolerance: CGFloat = 0.5) -> [String] {
+        frames.filter { !bounds.insetBy(dx: -tolerance, dy: -tolerance).contains($0.value) }.map(\.key).sorted()
+    }
+}

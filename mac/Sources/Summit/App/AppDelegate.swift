@@ -1,4 +1,5 @@
 import AppKit
+import PerformEngine
 import SummitKit
 import SummitUI
 import SwiftUI
@@ -15,6 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
         let t0 = Date()
         SummitFonts.register()
+        LayoutTrace.startIfRequested()   // [uifix] SUMMIT_LAYOUT_TRACE=1: who asks for layout
+        if ProcessInfo.processInfo.environment["SUMMIT_FRAME_TIMER"] != nil { FrameDriver.useTimer = true }   // [uifix] perf runs with the window hidden
         KitText.localize = { key, en, ja, vars in L(key, en: en, ja: ja, vars) }
         snapshot = SnapshotOptions.parse(CommandLine.arguments)
         if UITest.isRequested {
@@ -46,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             Task { await SnapshotRunner.run(s, window: window, model: model) }
         } else {
             window.makeKeyAndOrderFront(nil)
+            Self.enterFullScreenAtLaunch(window)   // [uifix] Summit is used full screen: every launch starts there
             windows.restore()   // detached screen windows open at the last quit, where they were
             NSApp.activate(ignoringOtherApps: true)
             installKeyMonitor()
@@ -62,6 +66,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
             }
         }
+    }
+
+    /// [uifix] Every normal launch opens the main window in macOS full screen (its own Space, content below the notch).
+    /// Leaving full screen is fine; the next launch goes back. Snapshots and UI tests stay windowed at their size;
+    /// `SUMMIT_WINDOWED=1` keeps a launch windowed (agents measuring on a shared desktop).
+    static func enterFullScreenAtLaunch(_ w: NSWindow) {
+        w.collectionBehavior.insert(.fullScreenPrimary)
+        guard ProcessInfo.processInfo.environment["SUMMIT_WINDOWED"] == nil, !w.styleMask.contains(.fullScreen) else { return }
+        w.toggleFullScreen(nil)
     }
 
     func makeWindow() {

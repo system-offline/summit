@@ -53,22 +53,75 @@ struct PerformDeckGroup<Content: View>: View {
     }
 }
 
-/// Re-renders its content twice a second with a phase that every blinking control shares (wall clock), so all
-/// blinking keys blink in unison, like a CDJ. Costs nothing when `active` is false.
+/// The CDJ "waiting" blink: content gets `on` from one shared 2 Hz clock (wall-clock phase), so every blinking key
+/// blinks in unison. [uifix] Only the small blinking view reads the clock, so a blink re-renders that view alone; the
+/// clock's timer runs only while something blinks. (The old per-key `TimelineView(.periodic(from: .now, …))` made the
+/// whole window lay out every display frame while a loaded deck sat paused.)
 struct PerformBlink<Content: View>: View {
     let active: Bool
     @ViewBuilder let content: (Bool) -> Content
 
     var body: some View {
         if active && !PerformModel.isSnapshot {
-            TimelineView(.periodic(from: .now, by: 0.25)) { ctx in
-                content(Int(ctx.date.timeIntervalSinceReferenceDate * 2) % 2 == 0)
-            }
+            PerformBlinking(content: content)
         } else {
             // Snapshots: the "on" half of the blink, so a still shows the state.
             content(true)
         }
     }
+}
+
+private struct PerformBlinking<Content: View>: View {
+    let content: (Bool) -> Content
+    var body: some View {
+        content(PerformBlinkClock.shared.on)
+            .transaction { $0.animation = nil }   // a blink is a hard on/off, never an animation
+            .onAppear { PerformBlinkClock.shared.retain() }
+            .onDisappear { PerformBlinkClock.shared.release() }
+    }
+}
+
+/// [uifix] One 2 Hz clock for every blinking control. Ticks only while at least one blinker is on screen.
+@MainActor @Observable
+final class PerformBlinkClock {
+    static let shared = PerformBlinkClock()
+    private(set) var on = true
+    @ObservationIgnored private(set) var users = 0
+    @ObservationIgnored private var timer: Timer?
+    /// Ticks so far (tests: the clock stops when nothing blinks).
+    @ObservationIgnored private(set) var ticks = 0
+
+    var isRunning: Bool { timer != nil }
+
+    func retain() {
+        users += 1
+        guard timer == nil else { return }
+        on = Self.phase()
+        // Fire on the half-second boundaries of the wall clock, so separate windows blink together.
+        let now = Date().timeIntervalSinceReferenceDate
+        let next = Date(timeIntervalSinceReferenceDate: (now * 2).rounded(.down) / 2 + 0.5)
+        let t = Timer(fire: next, interval: 0.5, repeats: true) { _ in
+            MainActor.assumeIsolated { PerformBlinkClock.shared.tick() }
+        }
+        t.tolerance = 0.02
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    func release() {
+        users = max(0, users - 1)
+        guard users == 0 else { return }
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func tick() {
+        ticks += 1
+        let v = Self.phase()
+        if v != on { on = v }
+    }
+
+    private static func phase() -> Bool { Int(Date().timeIntervalSinceReferenceDate * 2 + 0.01) % 2 == 0 }
 }
 
 /// Press feedback: a quick squash with a spring back.

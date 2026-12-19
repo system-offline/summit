@@ -27,6 +27,12 @@ final class PerformLiveLabel: NSTextField, PerformFrameSink {
         if window != nil { model?.addSink(self); model.map(render) } else { model?.removeSink(self) }
     }
 
+    // [uifix] The SwiftUI side always gives this label a fixed frame. A text field's intrinsic size follows its string,
+    // so every new time ("3:24" → "3:23") invalidated it and SwiftUI re-laid out the whole window, many times a second
+    // while playing. No intrinsic size: a new string only redraws the label.
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+    override func invalidateIntrinsicContentSize() {}
+
     func render(_ m: PerformModel) {
         guard let (s, c) = provider?(m) else { return }
         if s != stringValue { stringValue = s }
@@ -173,5 +179,65 @@ enum PerformTimeText {
     static func short(_ s: Double) -> String {
         let t = max(s.isNaN ? 0 : s, 0).trapFreeInt()   // [crashproof] Int(max(NaN, 0)) is Int(NaN): a trap every frame
         return String(format: "%d:%02d", t / 60, t % 60)
+    }
+}
+
+/// [uifix] A deck's playhead as a thin glowing line over a timeline that spans the whole track, moved per display frame
+/// with a CALayer (a FrameSink), so a playing deck never re-lays out the SwiftUI window. Transparent to clicks.
+@MainActor
+final class PerformPlayheadView: NSView, PerformFrameSink {
+    weak var model: PerformModel?
+    var deck = 0
+    var duration: Double = 1
+    var color: NSColor = .white { didSet { line.backgroundColor = color.cgColor; line.shadowColor = color.cgColor } }
+    private let line = CALayer()
+    private var lastX: CGFloat = .nan
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer = CALayer()
+        line.shadowOpacity = 1
+        line.shadowRadius = 3
+        line.shadowOffset = .zero
+        layer?.addSublayer(line)
+        layerContentsRedrawPolicy = .never
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { model?.addSink(self); model.map(render) } else { model?.removeSink(self) }
+    }
+
+    override func layout() { super.layout(); lastX = .nan; model.map(render) }
+
+    func render(_ m: PerformModel) {
+        guard PerformModel.isDeck(deck), duration > 0 else { return }
+        let x = (CGFloat(m.playhead[deck] / duration) * bounds.width - 1).rounded(.toNearestOrEven)
+        guard x != lastX else { return }
+        lastX = x
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        line.frame = CGRect(x: x, y: 0, width: 2, height: bounds.height)
+        CATransaction.commit()
+    }
+}
+
+struct PerformPlayheadMarker: NSViewRepresentable {
+    let model: PerformModel
+    let deck: Int
+    let duration: Double
+    let color: Color
+    func makeNSView(context: Context) -> PerformPlayheadView {
+        let v = PerformPlayheadView(frame: .zero)
+        v.model = model; v.deck = deck; v.duration = duration; v.color = NSColor(color)
+        return v
+    }
+    func updateNSView(_ v: PerformPlayheadView, context: Context) {
+        v.model = model; v.deck = deck; v.duration = duration; v.color = NSColor(color)
+        v.render(model)
     }
 }

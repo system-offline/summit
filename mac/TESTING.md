@@ -1,0 +1,71 @@
+# Testing the Mac app
+
+```sh
+swift test --scratch-path .build-<you>                 # everything (needs Engine/lib: scripts/build-engine.sh)
+swift test --scratch-path .build-<you> --filter UIQATests   # the UI QA suites only (~3 min)
+mac/UITests/run.sh                                      # scripted-input flows in the real app (scratch DB copy)
+```
+
+## UI QA harness (`Tests/UIQATests`)
+
+Real screens, hosted in `swift test`: no app launch, no database, no audio device, no network.
+
+- **`UIHost(size:) { view }`** (`UIHarness.swift`) hosts any SwiftUI view in a borderless, invisible window at an
+  **exact** size. Borderless windows are never clamped to a display, so 2560×1440 really is 2560×1440 on a laptop
+  (`--snapshot` windows are clamped to the screen's visible frame: don't use them for big sizes). Assert
+  `h.actualSize == size`.
+- **`h.pump(seconds)`** runs the main run loop (SwiftUI updates, timers, the frame driver), then lays out and displays.
+- **`h.frame("id")`** reads the window-coordinate frame (top-left origin) of any element tagged
+  `.uiAnchor("id")` in the app's code (`Sources/Summit/UITest/UIAnchor.swift`; free when tests aren't running).
+  Tag what a test needs to find: deck headers, panels, splitters, columns.
+- **`UIGeometry.overlaps(frames)` / `.outside(frames, bounds:)`**: the "nothing overlaps, nothing off screen" checks.
+- **`h.layoutRate(over:)`** = whole-window SwiftUI layout passes per second (`UICountingHost` counts
+  `NSHostingView.layout`; each is a full layout + render of the window). `h.layoutReport()` lists which AppKit views
+  asked for layout (SummitObjC's tracer), for failure messages.
+- **`UIHost.fullScreenSizes`**: the sizes Summit runs at in full screen (14" MacBook Pro below the notch at its three
+  scalings, 1080p, 1440p). Layout tests loop over them.
+- **`UIQAEnv.setUp()`**: null audio output, volume 0, scratch lighting / controllers / session folders, timer-driven
+  frame driver (a hidden window gets no display link). **`UIQALibrary.payload()`**: a small fake library.
+  **`TestAudio.wav()`**: a synthetic 120 BPM track (never the user's music). `PerformModel.loadFileForTesting` puts it
+  on a deck.
+- Close each host with `h.close()` (tears the graph down so old windows stop reporting anchors).
+
+### Recipe: a splitter / resizable panel
+
+```swift
+let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+let before = h.frame("thing.that.must.not.move")
+for w in stride(from: minW - 100, through: maxW + 100, by: 40) {
+    UserDefaults.standard.set(w, forKey: "panel.width")   // the splitter's @AppStorage
+    h.pump(0.12)
+    #expect(h.frame("thing.that.must.not.move") == before)
+    #expect(UIGeometry.outside(frames, bounds: CGRect(origin: .zero, size: h.size)).isEmpty)
+}
+```
+`LightingLayoutTests` is the worked example (the Lighting panel divider used to shift the deck strip).
+
+### Suites
+
+| Suite | Guards |
+|---|---|
+| `IdleBudgetTests` | Idle ≤ 4 whole-window layouts/s on Perform (empty, 2 and 4 decks paused), Lighting, Library, Downloads, Settings; playing 2 decks ≤ 4 layouts/s with frame sinks fed ≥ 55 Hz; frame driver at its idle rate when nothing moves; blink clock stops when nothing blinks. |
+| `LightingLayoutTests` | Dragging the Lighting panel divider min → max never moves the deck strip; no overlap; nothing off screen; stage ≥ 300 pt. All full-screen sizes, 2 and 4 decks. |
+| `FullScreenLayoutTests` | Perform, Lighting, Library, Downloads, Settings at every full-screen size: window exactly that size, every anchor inside it, Perform deck controls don't overlap. |
+
+## Performance rules these tests enforce
+
+- Per-frame values (playheads, times, levels, light colours) never go through SwiftUI. They are drawn by
+  `PerformFrameSink`s (AppKit / CALayer / Metal views fed by the display link): `PerformWaveView`, `PerformLiveLabel`,
+  `PerformLevelMeterView`, `PerformPlayheadView`, `LightRigStripView`.
+- A sink must not change its intrinsic size per frame (`PerformLiveLabel` has none): an intrinsic-size change makes
+  SwiftUI re-lay out the whole window.
+- No `TimelineView(.animation)`, `TimelineView(.periodic(from: .now, …))` or `repeatForever` on screens that stay open.
+  Blinks use `PerformBlink` (one shared 2 Hz clock, running only while something blinks); indeterminate progress uses
+  Core Animation (`SyncSweep`).
+- Polls publish to observed state only when the value changed.
+- The frame driver drops to `FrameDriver.idleHz` when nothing moves and returns to the display rate on the next
+  frame something does (`PerformModel.wake()` on deck commands and waveform input).
+
+Diagnosis in the real app: `SUMMIT_LAYOUT_TRACE=1` (or `=stacks`) prints who asks for layout every 2 s;
+`SUMMIT_PERF=1` prints the frame loop's fps / hitches every second; `SUMMIT_FRAME_TIMER=1` drives frames from a timer
+(measurements when the window can't get a display link); `SUMMIT_WINDOWED=1` skips the full-screen launch.
