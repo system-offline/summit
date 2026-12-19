@@ -10,6 +10,7 @@
 pub mod api;
 pub mod compat;
 pub mod db;
+pub mod dropsync; // [dropsync] lighting.sync_refs: a track's drops + deck grid for the lighting sync check
 pub mod jobs;
 pub mod legacy;
 pub mod library;
