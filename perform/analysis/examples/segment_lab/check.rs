@@ -310,7 +310,7 @@ pub fn stability(pcm: &Pcm, r: &Row, algo: Algo, base: &Analysis) -> (f32, f32) 
     let (mut fb, mut lb) = (0f32, 0f32);
     for which in 0..3 {
         let (p, f) = perturbed(pcm, which);
-        let a = analyse_with(&p.samples, p.channels as usize, p.sample_rate, r.bpm / f, r.first * f, r.bpm.is_finite(), &Options { algo: Some(algo), vocals: None });
+        let a = analyse_with(&p.samples, p.channels as usize, p.sample_rate, r.bpm / f, r.first * f, r.bpm.is_finite(), &Options { algo: Some(algo), vocals: None, ..Default::default() });
         let (x, y) = agree(base, &a, f);
         fb += x / 3.0;
         lb += y / 3.0;

@@ -34,15 +34,22 @@ use crate::vocals::VocalSpan;
 
 // ------------------------------------------------------------------ the switch
 
-/// Which section segmenter `sections::analyse_*` runs.
+/// Which section segmenter `sections::analyse_*` runs (the `sections_algo` setting).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Algo {
-    /// `sections.rs` v3 (novelty peaks on the 8-bar grid, energy labels).
-    #[default]
+    /// `sections.rs` v3 (novelty peaks on the 8-bar grid, energy labels). Development only.
     V3,
-    /// This module.
+    /// This module alone. Development only.
     Dsp4,
+    /// [fuse] The default: v3 and dsp4 fused, with the structure model where the track's stems are at hand
+    /// (`sections::fuse`, perform/SECTIONS_EVAL.md "auto").
+    #[default]
+    Auto,
+    /// [fuse] "Analysis": the fusion of v3 and dsp4 only; the structure model is never asked.
+    Analysis,
+    /// [fuse] "Model": the structure model decides wherever it can run; the fusion of v3 and dsp4 elsewhere.
+    Model,
 }
 
 impl Algo {
@@ -50,32 +57,57 @@ impl Algo {
         match self {
             Algo::V3 => "v3",
             Algo::Dsp4 => "dsp4",
+            Algo::Auto => "auto",
+            Algo::Analysis => "analysis",
+            Algo::Model => "model",
         }
     }
-    /// From the `sections_algo` setting / `SUMMIT_SECTIONS_ALGO` ("v3" | "dsp4").
+    /// From the `sections_algo` setting / `SUMMIT_SECTIONS_ALGO` ("auto" | "analysis" | "model"; "v3" and
+    /// "dsp4" for development; "dsp" and "ml" are the names an earlier build stored).
     pub fn parse(s: &str) -> Option<Algo> {
         match s.trim().trim_matches('"').to_ascii_lowercase().as_str() {
+            "auto" | "fused" => Some(Algo::Auto),
+            "analysis" | "dsp" => Some(Algo::Analysis),
+            "model" | "ml" => Some(Algo::Model),
             "v3" | "sections" | "3" => Some(Algo::V3),
-            "dsp4" | "dsp" | "segment" | "4" => Some(Algo::Dsp4),
+            "dsp4" | "segment" | "4" => Some(Algo::Dsp4),
             _ => None,
         }
     }
+    /// The fused family (sections come from `sections::fuse`).
+    pub fn fused(self) -> bool {
+        matches!(self, Algo::Auto | Algo::Analysis | Algo::Model)
+    }
+    /// Whether the structure model's output is used when the caller can give it.
+    pub fn wants_model(self) -> bool {
+        matches!(self, Algo::Auto | Algo::Model)
+    }
+    /// Added to the "structure" analyzer's version, so tracks analysed under another choice are queued again.
+    pub fn version_offset(self) -> u32 {
+        match self {
+            Algo::V3 => 0,
+            Algo::Dsp4 => VERSION_OFFSET,
+            Algo::Auto => 2 * VERSION_OFFSET,
+            Algo::Analysis => 3 * VERSION_OFFSET,
+            Algo::Model => 4 * VERSION_OFFSET,
+        }
+    }
 }
 
-/// 0 = not set (then `SUMMIT_SECTIONS_ALGO`, then v3), 1 = v3, 2 = dsp4.
+/// 0 = not set (then `SUMMIT_SECTIONS_ALGO`, then auto); else 1 + the variant.
 static ALGO: AtomicU8 = AtomicU8::new(0);
+const ALGOS: [Algo; 5] = [Algo::V3, Algo::Dsp4, Algo::Auto, Algo::Analysis, Algo::Model];
 
 /// Pick the segmenter for the whole process (the app calls this from its `sections_algo` setting).
 pub fn set_algo(a: Algo) {
-    ALGO.store(if a == Algo::Dsp4 { 2 } else { 1 }, Ordering::Relaxed);
+    ALGO.store(1 + ALGOS.iter().position(|x| *x == a).unwrap_or(2) as u8, Ordering::Relaxed);
 }
 
-/// The segmenter in force: [`set_algo`], else the `SUMMIT_SECTIONS_ALGO` environment variable, else v3.
+/// The segmenter in force: [`set_algo`], else the `SUMMIT_SECTIONS_ALGO` environment variable, else auto.
 pub fn algo() -> Algo {
     match ALGO.load(Ordering::Relaxed) {
-        1 => Algo::V3,
-        2 => Algo::Dsp4,
-        _ => std::env::var("SUMMIT_SECTIONS_ALGO").ok().and_then(|s| Algo::parse(&s)).unwrap_or_default(),
+        0 => std::env::var("SUMMIT_SECTIONS_ALGO").ok().and_then(|s| Algo::parse(&s)).unwrap_or_default(),
+        k => ALGOS[(k - 1) as usize % ALGOS.len()],
     }
 }
 
@@ -87,6 +119,12 @@ pub struct Options<'a> {
     /// Vocal spans the caller already has (the stem detector's are best). None = dsp4 runs the mix
     /// detector on the audio itself.
     pub vocals: Option<&'a [VocalSpan]>,
+    /// [fuse] The structure model's frames for this track, when the caller has them (the fused family uses
+    /// them when the choice [`Algo::wants_model`]).
+    pub model: Option<&'a crate::sections_ml::ModelFrames>,
+    /// [fuse] The deck's bar lines (seconds) when they are not the analysis' own (a tempo-mapped grid): the
+    /// fused sections start on these.
+    pub bars: Option<&'a [f64]>,
 }
 
 // ------------------------------------------------------------------ output

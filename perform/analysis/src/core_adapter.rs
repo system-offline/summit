@@ -563,7 +563,7 @@ impl Analyzer for StructureAnalyzer {
     }
     fn version(&self) -> u32 {
         // [segment] sections made by dsp4 carry another version, so switching `sections_algo` re-queues them
-        cues::CUES_VERSION + if sections::segment::algo() == sections::segment::Algo::Dsp4 { sections::segment::VERSION_OFFSET } else { 0 }
+        cues::CUES_VERSION + sections::segment::algo().version_offset()
     }
     fn run(&self, input: Input<'_>, cx: &Context<'_>) -> Result<Output, String> {
         if cx.cancelled() {

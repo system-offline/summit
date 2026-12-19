@@ -27,6 +27,9 @@ use serde::{Deserialize, Serialize};
 // [segment] the dsp4 segmenter (a child module: it reads this module's frame and beat features)
 #[path = "segment/mod.rs"]
 pub mod segment;
+// [fuse] "auto": the fusion of v3, dsp4 and the structure model (perform/SECTIONS_EVAL.md)
+#[path = "fuse.rs"]
+pub mod fuse;
 
 /// 3: the phrase grid from sharp per-bar changes, boundaries on the bar of the change, Drop 1.
 pub const ANALYSIS_VERSION: u32 = 3;
@@ -219,6 +222,9 @@ pub struct Analysis {
     /// [segment] Set when the dsp4 segmenter made `sections`: form, per-section function and self-check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub segmenter: Option<segment::Report>,
+    /// [fuse] Set when "auto" made `sections`: which method decided each section, how sure, and what ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fused: Option<fuse::Report>,
     /// Wall time this analysis took (ms).
     pub elapsed_ms: f64,
 }
@@ -395,100 +401,130 @@ fn analyse_impl(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_o
     let phrase_phase = phrase_phase(&bar_nov, &edges, start_bar);
     let picked = pick_boundaries(&bar_nov, phrase_phase, &sync, &bar_beats);
     let picked = refine_boundaries(picked, &edges, phrase_phase);
-    let mut picked = picked;
     let phrases = make_phrases(&bars, phrase_phase, duration);
-    // [segment] dsp4: its own boundaries and labels (the Drop 1 step below is shared)
+    let origin = bar_beats.iter().position(|&b| b >= first_sound(&sync)).unwrap_or(0);
+    // [segment] dsp4: its own boundaries and labels (the Drop 1 step is shared)
+    let seg_algo = seg_opts.algo.unwrap_or_else(segment::algo);
     let seg_t0 = std::time::Instant::now();
     let mut seg_vocals = (Vec::new(), "none", 0.0);
-    let seg_engine = if seg_opts.algo.unwrap_or_else(segment::algo) == segment::Algo::Dsp4 && bar_beats.len() >= 8 {
+    let seg_engine = if seg_algo != segment::Algo::V3 && bar_beats.len() >= 8 {
         seg_vocals = segment::vocals_for(pcm, channels, sample_rate, seg_opts.vocals);
         Some(segment::Engine::new(&segment::Input { sync: &sync, beats: &beats, bar_beats: &bar_beats, duration, low: &low_n, high: &high_n, loud: &loud_n, vocals: Some(&seg_vocals.0) }))
     } else {
         None
     };
-    if let Some(eng) = &seg_engine {
-        picked = eng.boundaries().into_iter().map(|bar| Picked { bar, moved: 0, filled: false }).collect();
-    }
-    // [/segment]
-    let label = |picked: &[Picked], keep: Option<usize>| {
-        let bounds: Vec<usize> = picked.iter().map(|p| p.bar).collect();
-        if let Some(eng) = &seg_engine {
-            return segment::label(eng, &bounds, keep).sections; // [segment]
-        }
-        label_sections(&bounds, &bar_beats, &beats, nb, duration, period, &loud_n, &low_n, &high_n, keep.map(|bar| bar_beats[bar]))
-    };
-    let mut sections = label(&picked, None);
-    // Drop 1 (the bar of the auto cue D) and the section list are one thing: a section starts on it.
-    let origin = bar_beats.iter().position(|&b| b >= first_sound(&sync)).unwrap_or(0);
-    let mut drop1: Option<Drop1> = None;
-    {
-        let cands = crate::drops::candidates_from(&beats, &low_n, &loud_n, &sections, &bars, origin, duration);
-        if let Some(best) = cands.first() {
-            let d = best.bar;
-            let near = picked.iter().enumerate().filter(|(_, p)| p.bar > 0).min_by_key(|(_, p)| p.bar.abs_diff(d)).map(|(i, p)| (i, p.bar));
-            let mut how = "";
-            match near {
-                Some((_, b)) if b == d => {}
-                Some((i, b)) if b.abs_diff(d) <= 2 => {
-                    picked[i].moved += d as i32 - b as i32;
-                    picked[i].bar = d;
-                    picked[i].filled = false;
-                    how = "moved";
-                }
-                _ => {
-                    picked.push(Picked { bar: d, moved: 0, filled: false });
-                    picked.sort_by_key(|p| p.bar);
-                    how = "added";
-                }
+    // One segmenter's sections, boundaries and Drop 1: v3 (`eng` None) or dsp4.
+    let run_segmenter = |eng: Option<&segment::Engine>| -> fuse::Candidate {
+        let mut picked = match eng {
+            Some(eng) => eng.boundaries().into_iter().map(|bar| Picked { bar, moved: 0, filled: false }).collect(),
+            None => picked.clone(),
+        };
+        let label = |picked: &[Picked], keep: Option<usize>| {
+            let bounds: Vec<usize> = picked.iter().map(|p| p.bar).collect();
+            if let Some(eng) = eng {
+                return segment::label(eng, &bounds, keep).sections; // [segment]
             }
-            sections = label(&picked, Some(d));
-            let runner = cands.iter().find(|r| r.bar.abs_diff(best.bar) >= 4);
-            let margin = runner.map_or(3.0, |r| best.score - r.score);
-            drop1 = Some(Drop1 {
-                time: bars[d],
-                beat: bar_beats[d],
-                bar: d,
-                confidence: (1.0 - (-margin / 1.5).exp()).clamp(0.0, 1.0),
-                section: how.into(),
-                why: crate::drops::why(best, runner, origin),
+            label_sections(&bounds, &bar_beats, &beats, nb, duration, period, &loud_n, &low_n, &high_n, keep.map(|bar| bar_beats[bar]))
+        };
+        let mut sections = label(&picked, None);
+        // Drop 1 (the bar of the auto cue D) and the section list are one thing: a section starts on it.
+        let mut drop1: Option<Drop1> = None;
+        {
+            let cands = crate::drops::candidates_from(&beats, &low_n, &loud_n, &sections, &bars, origin, duration);
+            if let Some(best) = cands.first() {
+                let d = best.bar;
+                let near = picked.iter().enumerate().filter(|(_, p)| p.bar > 0).min_by_key(|(_, p)| p.bar.abs_diff(d)).map(|(i, p)| (i, p.bar));
+                let mut how = "";
+                match near {
+                    Some((_, b)) if b == d => {}
+                    Some((i, b)) if b.abs_diff(d) <= 2 => {
+                        picked[i].moved += d as i32 - b as i32;
+                        picked[i].bar = d;
+                        picked[i].filled = false;
+                        how = "moved";
+                    }
+                    _ => {
+                        picked.push(Picked { bar: d, moved: 0, filled: false });
+                        picked.sort_by_key(|p| p.bar);
+                        how = "added";
+                    }
+                }
+                sections = label(&picked, Some(d));
+                let runner = cands.iter().find(|r| r.bar.abs_diff(best.bar) >= 4);
+                let margin = runner.map_or(3.0, |r| best.score - r.score);
+                drop1 = Some(Drop1 {
+                    time: bars[d],
+                    beat: bar_beats[d],
+                    bar: d,
+                    confidence: (1.0 - (-margin / 1.5).exp()).clamp(0.0, 1.0),
+                    section: how.into(),
+                    why: crate::drops::why(best, runner, origin),
+                });
+            }
+        }
+        let mut boundary_info = describe_boundaries(&picked, &edges, phrase_phase, &bar_beats, &beats, &sections);
+        // [segment] dsp4's own "why" per boundary, and its report
+        let mut segmenter = None;
+        if let Some(eng) = eng {
+            boundary_info = eng.boundary_info(&sections);
+            let bounds: Vec<usize> = picked.iter().map(|p| p.bar).collect();
+            let l = segment::label(eng, &bounds, drop1.as_ref().map(|d| d.bar));
+            let mean_conf = if l.info.is_empty() { 0.0 } else { l.info.iter().map(|i| i.confidence).sum::<f32>() / l.info.len() as f32 };
+            segmenter = Some(segment::Report {
+                algo: segment::Algo::Dsp4.as_str().into(),
+                form: l.form,
+                form_score: l.form_score,
+                form_why: l.form_why,
+                form_features: l.form_features.to_vec(),
+                self_check: mean_conf * (0.5 + 0.5 * l.plausibility),
+                plausibility: l.plausibility,
+                plausibility_why: l.plausibility_why,
+                sections: l.info,
+                vocal_source: seg_vocals.1.into(),
+                vocal_coverage: l.vocal_coverage,
+                elapsed_ms: seg_t0.elapsed().as_secs_f64() * 1000.0 - seg_vocals.2,
+                vocals_ms: seg_vocals.2,
             });
         }
-    }
-    let mut boundary_info = describe_boundaries(&picked, &edges, phrase_phase, &bar_beats, &beats, &sections);
-    // [segment] dsp4's own "why" per boundary, and its report
-    let mut segmenter = None;
-    if let Some(eng) = &seg_engine {
-        boundary_info = eng.boundary_info(&sections);
-        let bounds: Vec<usize> = picked.iter().map(|p| p.bar).collect();
-        let l = segment::label(eng, &bounds, drop1.as_ref().map(|d| d.bar));
-        let mean_conf = if l.info.is_empty() { 0.0 } else { l.info.iter().map(|i| i.confidence).sum::<f32>() / l.info.len() as f32 };
-        segmenter = Some(segment::Report {
-            algo: segment::Algo::Dsp4.as_str().into(),
-            form: l.form,
-            form_score: l.form_score,
-            form_why: l.form_why,
-            form_features: l.form_features.to_vec(),
-            self_check: mean_conf * (0.5 + 0.5 * l.plausibility),
-            plausibility: l.plausibility,
-            plausibility_why: l.plausibility_why,
-            sections: l.info,
-            vocal_source: seg_vocals.1.into(),
-            vocal_coverage: l.vocal_coverage,
-            elapsed_ms: seg_t0.elapsed().as_secs_f64() * 1000.0 - seg_vocals.2,
-            vocals_ms: seg_vocals.2,
-        });
-    }
-    // [/segment]
-    if let Some(d) = &drop1 {
-        if let Some(b) = boundary_info.iter_mut().find(|b| b.bar == d.bar) {
-            b.drop1 = true;
-            b.why = format!("{} · {}{}", d.why, b.why, match d.section.as_str() {
-                "moved" => "; the section start was moved onto Drop 1",
-                "added" => "; section start added at Drop 1",
-                _ => "",
-            });
+        // [/segment]
+        if let Some(d) = &drop1 {
+            if let Some(b) = boundary_info.iter_mut().find(|b| b.bar == d.bar) {
+                b.drop1 = true;
+                b.why = format!("{} · {}{}", d.why, b.why, match d.section.as_str() {
+                    "moved" => "; the section start was moved onto Drop 1",
+                    "added" => "; section start added at Drop 1",
+                    _ => "",
+                });
+            }
         }
-    }
+        fuse::Candidate { sections, boundaries: boundary_info, drop1, segmenter }
+    };
+    // [fuse] "auto": v3 and dsp4 (and the structure model's frames when the caller has them), fused
+    let mut fused: Option<fuse::Report> = None;
+    let cand = match (seg_algo, &seg_engine) {
+        (segment::Algo::Auto, Some(eng)) => {
+            let (v3, dsp4) = (run_segmenter(None), run_segmenter(Some(eng)));
+            let (c, rep) = fuse::fuse(&fuse::Input {
+                beats: &beats,
+                bar_beats: &bar_beats,
+                bars: &bars,
+                duration,
+                low: &low_n,
+                high: &high_n,
+                loud: &loud_n,
+                v3: &v3,
+                dsp4: &dsp4,
+                model: seg_opts.model.filter(|_| seg_algo.wants_model()),
+                model_bars: seg_opts.bars,
+                force_model: seg_algo == segment::Algo::Model,
+                vocals: &seg_vocals.0,
+            });
+            fused = Some(rep);
+            c
+        }
+        (_, eng) => run_segmenter(eng.as_ref()),
+    };
+    let fuse::Candidate { sections, boundaries: boundary_info, drop1, segmenter } = cand;
 
     // ---- events ----
     let kicks = peak_times(&fr.low_flux, fr.rate, 0.12, 1.5);
@@ -549,6 +585,7 @@ fn analyse_impl(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_o
         boundaries: boundary_info,
         drop1,
         segmenter,
+        fused,
         elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
     }
 }

@@ -63,6 +63,47 @@ impl ModelFrames {
     }
 }
 
+impl ModelFrames {
+    /// A compact copy (about 20 bytes a frame: boundary u16, functions u8, stem levels in 0.01 dB): the lab's
+    /// cache of model output (`sections_cache`), so decoders can be compared without running the model again.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let n = self.frames();
+        let mut o = Vec::with_capacity(16 + n * (2 + NL + 8));
+        o.extend_from_slice(b"SMF1");
+        o.extend_from_slice(&(self.fps as f32).to_le_bytes());
+        o.extend_from_slice(&(n as u32).to_le_bytes());
+        for f in 0..n {
+            o.extend_from_slice(&((self.boundary[f].clamp(0.0, 1.0) * 65535.0).round() as u16).to_le_bytes());
+            o.extend(self.function[f * NL..(f + 1) * NL].iter().map(|&x| (x.clamp(0.0, 1.0) * 255.0).round() as u8));
+            for k in 0..4 {
+                o.extend_from_slice(&((self.stems_db[f * 4 + k] * 100.0).round().clamp(-32768.0, 32767.0) as i16).to_le_bytes());
+            }
+        }
+        o
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<ModelFrames> {
+        if b.len() < 12 || &b[..4] != b"SMF1" {
+            return None;
+        }
+        let fps = f32::from_le_bytes(b[4..8].try_into().ok()?) as f64;
+        let n = u32::from_le_bytes(b[8..12].try_into().ok()?) as usize;
+        let row = 2 + NL + 8;
+        if b.len() != 12 + n * row {
+            return None;
+        }
+        let mut m = ModelFrames { fps, model: "All-In-One (cached)".into(), stems_source: "cache".into(), ..Default::default() };
+        for r in b[12..].chunks_exact(row) {
+            m.boundary.push(u16::from_le_bytes([r[0], r[1]]) as f32 / 65535.0);
+            m.function.extend(r[2..2 + NL].iter().map(|&x| x as f32 / 255.0));
+            for k in 0..4 {
+                m.stems_db.push(i16::from_le_bytes([r[2 + NL + 2 * k], r[3 + NL + 2 * k]]) as f32 / 100.0);
+            }
+        }
+        Some(m)
+    }
+}
+
 /// Gives the model's output for a track: the file (to find cached stems) and its decoded audio.
 pub type SectionModel = Arc<dyn Fn(&Path, crate::PcmView<'_>) -> Result<ModelFrames, String> + Send + Sync>;
 
@@ -284,6 +325,40 @@ fn stem_steps(lv: &[[f32; 4]], reference: &[f32; 4], p: &Params) -> Vec<Option<&
         }
     }
     out
+}
+
+/// What the stems do per bar (for `sections::fuse`): levels in dB (bass, drums, other, vocals), each stem's
+/// usual level (90th percentile over the bars), and the bass / drums coming in or going out on a bar line.
+pub struct StemBars {
+    pub levels: Vec<[f32; 4]>,
+    pub reference: [f32; 4],
+    pub steps: Vec<Option<&'static str>>,
+}
+
+impl StemBars {
+    /// Whether stem `k` plays over bars `[a, b)`: its median level within `present_db` of its usual level.
+    pub fn present(&self, k: usize, a: usize, b: usize, present_db: f32) -> bool {
+        let (a, b) = (a.min(self.levels.len()), b.min(self.levels.len()));
+        b > a && median(&self.levels[a..b].iter().map(|l| l[k]).collect::<Vec<_>>()) > self.reference[k] - present_db
+    }
+    /// Level of all four stems together over bars `[a, b)`, dB.
+    pub fn level(&self, a: usize, b: usize) -> f32 {
+        let (a, b) = (a.min(self.levels.len()), b.min(self.levels.len()));
+        if b <= a {
+            return -90.0;
+        }
+        let p: f32 = (a..b).map(|i| (0..4).map(|k| 10f32.powf(self.levels[i][k] / 10.0)).sum::<f32>()).sum::<f32>() / (b - a) as f32;
+        10.0 * p.max(1e-9).log10()
+    }
+}
+
+pub fn stem_bars(m: &ModelFrames, bars: &[f64], p: &Params) -> StemBars {
+    let t = m.frames();
+    let bar_frames: Vec<usize> = bars.iter().map(|&b| ((b * m.fps).round().max(0.0) as usize).min(t)).collect();
+    let levels = bar_levels(m, &bar_frames);
+    let reference: [f32; 4] = std::array::from_fn(|k| percentile(&levels.iter().map(|l| l[k]).collect::<Vec<_>>(), 0.9));
+    let steps = stem_steps(&levels, &reference, p);
+    StemBars { levels, reference, steps }
 }
 
 /// The model's clear boundary peaks against the bar lines: `Some(k)` when at least 5 peaks, and 60 % of them,

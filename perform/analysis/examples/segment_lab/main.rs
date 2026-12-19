@@ -48,7 +48,7 @@ fn rows(list: &str) -> Vec<Row> {
 }
 
 pub fn run(pcm: &Pcm, r: &Row, algo: Algo) -> Analysis {
-    analyse_with(&pcm.samples, pcm.channels as usize, pcm.sample_rate, r.bpm, r.first, r.bpm.is_finite(), &Options { algo: Some(algo), vocals: None })
+    analyse_with(&pcm.samples, pcm.channels as usize, pcm.sample_rate, r.bpm, r.first, r.bpm.is_finite(), &Options { algo: Some(algo), vocals: None, ..Default::default() })
 }
 
 fn print(a: &Analysis) {

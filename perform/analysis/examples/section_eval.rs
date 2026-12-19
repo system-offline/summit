@@ -8,6 +8,10 @@
 //!                      and all) | v3free (no grid: bar line guessed, what a lighting show without a grid gets)
 //!                      | dsp4 / dsp4own / dsp4free (the dsp4 segmenter, same three ways)
 //!                      | bars16 (a boundary every 16 bars: the floor) | truth | json:DIR (DIR/<uid>.json)
+//!                      | ml / ml2 (the structure model alone, 8 / 2 folds) | auto / auto2 / analysis / model (the fused
+//!                      family: with the model's frames, with 2 folds, without, model-first) | autofree / analysisfree
+//!   --frames DIR       cached model frames (DIR/<id>.mf, from `summit_ml`'s `sections_cache` example)
+//!   --dump DIR         auto: write each track's fusion report to DIR/<id>.json
 //!   --truth DIR        default: <crate>/eval/sections_truth
 //!   --out FILE.json    everything (per-track scores, checks, the predicted sections) as JSON
 //!   --only A,B         uids or track ids
@@ -39,23 +43,68 @@ struct AlgoInput<'a> {
     truth: &'a TruthTrack,
 }
 
+use sections::segment::Algo;
+
+static FRAMES: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+static DUMP: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+static PARAMS: std::sync::OnceLock<sections::fuse::Params> = std::sync::OnceLock::new();
+
+fn opts(algo: Algo) -> sections::segment::Options<'static> {
+    sections::segment::Options { algo: Some(algo), ..Default::default() }
+}
+
+/// The cached structure-model frames of a track (`--frames DIR`: DIR/<id>.mf, DIR/<id>.f2.mf for two folds).
+fn frames(x: &AlgoInput, two: bool) -> Option<summit_analysis::sections_ml::ModelFrames> {
+    let p = FRAMES.get()?.join(format!("{}{}.mf", x.truth.id, if two { ".f2" } else { "" }));
+    summit_analysis::sections_ml::ModelFrames::from_bytes(&std::fs::read(p).ok()?)
+}
+
+/// The grid's bar lines (downbeats) up to `dur` seconds.
+fn grid_bars(g: &BeatGrid, dur: f64) -> Vec<f64> {
+    g.beats(dur).iter().filter(|b| b.in_bar == 1).map(|b| b.time).collect()
+}
+
 /// ─── ADD YOUR SEGMENTER HERE ───
 /// Return the sections of the track (any labels `LClass::of_label` knows, or set `lclass` yourself).
 fn run_algo(name: &str, x: &AlgoInput) -> Result<Vec<PredSection>, String> {
     match name {
-        // sections v3 the way the "structure" analyzer runs it (on the grid)
-        "v3" | "v3own" => Ok(from_analysis(&sections::analyse_for_grid(x.samples, x.channels, x.sample_rate, x.grid))),
+        // sections v3 the way the "structure" analyzer ran it before "auto" (on the grid)
+        "v3" | "v3own" => Ok(from_analysis(&sections::analyse_for_grid_with(x.samples, x.channels, x.sample_rate, x.grid, &opts(Algo::V3)))),
         // no grid: BPM only, the analysis refines the phase and guesses the bar line (lighting without a grid)
+        "v3free" => Ok(from_analysis(&sections::analyse_with(x.samples, x.channels, x.sample_rate, x.grid.bpm, 0.0, false, &opts(Algo::V3)))),
         // [secdsp] the dsp4 segmenter (src/segment/): on the grid, on the stored analysed grid, without a grid
-        "dsp4" | "dsp4own" => {
-            let o = sections::segment::Options { algo: Some(sections::segment::Algo::Dsp4), vocals: None };
-            Ok(from_analysis(&sections::analyse_for_grid_with(x.samples, x.channels, x.sample_rate, x.grid, &o)))
+        "dsp4" | "dsp4own" => Ok(from_analysis(&sections::analyse_for_grid_with(x.samples, x.channels, x.sample_rate, x.grid, &opts(Algo::Dsp4)))),
+        "dsp4free" => Ok(from_analysis(&sections::analyse_with(x.samples, x.channels, x.sample_rate, x.grid.bpm, 0.0, false, &opts(Algo::Dsp4)))),
+        // [secml] the structure model alone, decoded on the grid's bar lines (cached frames: `--frames DIR`, made
+        // by `summit_ml`'s `sections_cache`); "ml2" = two folds
+        "ml" | "ml2" => {
+            let m = frames(x, name == "ml2").ok_or("no cached model frames (--frames DIR)")?;
+            let mut a = sections::analyse_for_grid_with(x.samples, x.channels, x.sample_rate, x.grid, &opts(Algo::V3));
+            let bars = grid_bars(x.grid, a.duration);
+            summit_analysis::sections_ml::apply_on_bars(&mut a, &m, &Default::default(), &bars);
+            Ok(from_analysis(&a))
         }
-        "dsp4free" => {
-            let o = sections::segment::Options { algo: Some(sections::segment::Algo::Dsp4), vocals: None };
-            Ok(from_analysis(&sections::analyse_with(x.samples, x.channels, x.sample_rate, x.grid.bpm, 0.0, false, &o)))
+        // [fuse] "auto" (the default): with the model's frames, with two folds, without (= "analysis"), "model";
+        // and without a grid
+        "auto" | "auto2" | "analysis" | "model" | "autofree" | "analysisfree" => {
+            let m = if name.starts_with("analysis") { None } else { frames(x, name == "auto2") };
+            let algo = if name == "model" { Algo::Model } else if m.is_some() { Algo::Auto } else { Algo::Analysis };
+            if name.ends_with("free") {
+                let o = sections::segment::Options { algo: Some(algo), model: m.as_ref(), ..Default::default() };
+                return Ok(from_analysis(&sections::analyse_with(x.samples, x.channels, x.sample_rate, x.grid.bpm, 0.0, false, &o)));
+            }
+            if let Some(p) = PARAMS.get() {
+                sections::fuse::PARAMS.with(|c| c.set(Some(*p)));
+            }
+            let dur = x.samples.len() as f64 / x.channels as f64 / x.sample_rate as f64;
+            let bars = grid_bars(x.grid, dur);
+            let o = sections::segment::Options { algo: Some(algo), model: m.as_ref(), bars: Some(&bars), ..Default::default() };
+            let a = sections::analyse_for_grid_with(x.samples, x.channels, x.sample_rate, x.grid, &o);
+            if let Some(d) = DUMP.get() {
+                let _ = std::fs::write(d.join(format!("{}.json", x.truth.id)), serde_json::to_string_pretty(&json!({"id": x.truth.id, "title": x.truth.title, "group": x.truth.group, "fused": a.fused, "sections": a.sections.iter().map(|s| json!({"start": s.start, "kind": s.kind.as_str(), "bars": s.bars, "why": s.reason})).collect::<Vec<_>>()})).unwrap());
+            }
+            Ok(from_analysis(&a))
         }
-        "v3free" => Ok(from_analysis(&sections::analyse_channels(x.samples, x.channels, x.sample_rate, x.grid.bpm, 0.0))),
         "truth" => Ok(truth_as_pred(x.truth)),
         "bars16" => {
             let b = &x.truth.bars_ms;
@@ -202,6 +251,30 @@ fn main() {
     let only: Option<Vec<String>> = arg(&args, "--only").map(|s| s.split(',').map(|x| x.to_string()).collect());
     let (stab, vers, calibrate) = (args.iter().any(|a| a == "--stability"), args.iter().any(|a| a == "--versions"), args.iter().any(|a| a == "--calibrate"));
     let agree_with = arg(&args, "--agree");
+    if let Some(f) = arg(&args, "--frames") {
+        let _ = FRAMES.set(PathBuf::from(f));
+    }
+    if let Some(ps) = arg(&args, "--params") {
+        // lab: "song=2.5,1,0.6;club=1,1,1;dsp=1,0.6;join=2;nodrums=0.2"
+        let mut p = sections::fuse::Params::default();
+        for kv in ps.split(';') {
+            let (k, v) = kv.split_once('=').expect("key=value");
+            let f: Vec<f32> = v.split(',').map(|x| x.parse().expect("number")).collect();
+            match k {
+                "song" => p.song = [f[0], f[1], f[2]],
+                "club" => p.club = [f[0], f[1], f[2]],
+                "dsp" => p.dsp = [f[0], f[1]],
+                "join" => p.join_bars = f[0] as usize,
+                "nodrums" => p.no_drums = f[0],
+                _ => panic!("unknown parameter {k}"),
+            }
+        }
+        let _ = PARAMS.set(p);
+    }
+    if let Some(d) = arg(&args, "--dump") {
+        std::fs::create_dir_all(&d).expect("dump dir");
+        let _ = DUMP.set(PathBuf::from(d));
+    }
 
     // truth: every <uid>.json in the directory; a file in overrides/ (the review page's export) wins
     let mut tracks: Vec<Loaded> = Vec::new();

@@ -14,14 +14,14 @@ fn track() -> (Vec<f32>, f64, f64) {
 }
 
 fn dsp4(pcm: &[f32], bpm: f64, off: f64) -> summit_analysis::sections::Analysis {
-    analyse_with(pcm, 2, SR, bpm, off, true, &Options { algo: Some(Algo::Dsp4), vocals: Some(&[]) })
+    analyse_with(pcm, 2, SR, bpm, off, true, &Options { algo: Some(Algo::Dsp4), vocals: Some(&[]), ..Default::default() })
 }
 
 #[test]
 fn v3_stays_the_default_and_is_unchanged() {
     let (pcm, bpm, off) = track();
     let a = analyse_channels(&pcm, 2, SR, bpm, off);
-    let b = analyse_with(&pcm, 2, SR, bpm, off, false, &Options { algo: Some(Algo::V3), vocals: None });
+    let b = analyse_with(&pcm, 2, SR, bpm, off, false, &Options { algo: Some(Algo::V3), vocals: None, ..Default::default() });
     assert!(a.segmenter.is_none());
     assert_eq!(a.sections, b.sections);
     assert_eq!(a.boundaries, b.boundaries);
