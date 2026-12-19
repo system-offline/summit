@@ -221,8 +221,8 @@ a drumless vocal track), 40 kinds in the taxonomy, 10 kinds with detections.
 
 The 7 false stabs are sung syllables in two vocal-led tracks (no stems). Recall is only real where there was an
 independent reference: the dead-stop scan, the Nimino stab slots, and the synthetic track
-(`synth_accent_track()`, where every implemented kind except `vocal_chop` and `chord_hit` is planted and must be
-found: `perform/analysis/tests/accents.rs`).
+(`synth_accent_track()`, where a stab pattern, a dead stop, an impact, a riser, a snare roll, a sub drop, a stutter and a crash are
+planted and must be found: `perform/analysis/tests/accents.rs`).
 
 ### Nimino, "I Only Smoke When I Drink (Club Edit)" (127 BPM)
 
