@@ -107,8 +107,8 @@ fn plot(a3: &Analysis, a4: &Analysis, d: &segment::Debug, title: &str) -> String
     let (x0, w) = (60.0, 1500.0);
     let n = d.bars.len();
     let dur = a4.duration.max(1.0);
-    let ssm = 560.0;
-    let height = 560.0 + ssm;
+    let ssm = 1040.0;
+    let height = x0 + w + 30.0;
     let mut s = String::new();
     let _ = write!(s, r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {0} {height}" width="{0}" height="{height}" font-family="Helvetica, Arial, sans-serif"><rect width="100%" height="100%" fill="#fff"/>"##, x0 + w + 30.0);
     let _ = write!(s, r##"<text x="{x0}" y="24" font-size="17" fill="#111">{}</text>"##, title.replace('&', "&amp;").replace('<', "&lt;"));
@@ -131,7 +131,7 @@ fn plot(a3: &Analysis, a4: &Analysis, d: &segment::Debug, title: &str) -> String
         } else {
             let _ = write!(s, r##"<polyline points="{p}" fill="none" stroke="{col}" stroke-width="1.6"/>"##);
         }
-        let _ = write!(s, r##"<text x="4" y="{}" font-size="11" fill="{col}">{name}</text>"##, y + h * 0.6);
+        let _ = write!(s, r##"<text x="4" y="{}" font-size="11" fill="{col}">{name}</text>"##, y + h * 0.6 + if name == "bass" || name == "repeat" { 13.0 } else { 0.0 });
     };
     curve(&d.e, 185.0, 60.0, "#222222", "energy", false);
     curve(&d.l, 185.0, 60.0, "#d93025", "bass", false);
@@ -165,14 +165,14 @@ fn plot(a3: &Analysis, a4: &Analysis, d: &segment::Debug, title: &str) -> String
         let p = b.bar as f64 * c;
         let _ = write!(s, r##"<line x1="{:.1}" y1="{y0}" x2="{:.1}" y2="{}" stroke="#e0408a" stroke-width="0.7"/><line x1="{x0}" y1="{:.1}" x2="{}" y2="{:.1}" stroke="#e0408a" stroke-width="0.7"/>"##, x0 + p, x0 + p, y0 + ssm, y0 + p, x0 + ssm, y0 + p);
     }
-    let _ = write!(s, r##"<text x="{}" y="{}" font-size="12" fill="#444">bar × bar self-similarity: harmony above the diagonal, timbre + energy below; lines = dsp4 section starts</text>"##, x0 + ssm + 20.0, y0 + 14.0);
+    let _ = write!(s, r##"<text x="{}" y="{}" font-size="11" fill="#444">self-similarity (bar × bar): harmony above the diagonal,</text><text x="{0}" y="{2}" font-size="11" fill="#444">timbre + energy below; lines = dsp4 section starts</text>"##, x0 + ssm + 20.0, y0 + 14.0, y0 + 28.0);
     // the section list as text beside the matrix
-    let mut y = y0 + 40.0;
+    let mut y = y0 + 54.0;
     for (i, sec) in a4.sections.iter().enumerate() {
         let info = a4.segmenter.as_ref().and_then(|r| r.sections.get(i));
         let line = format!("{}:{:04.1}  {:<10} {:>3} bars  {}  {}", (sec.start / 60.0) as u32, sec.start % 60.0, info.map_or("", |x| x.function.as_str()), sec.bars, info.map_or(String::new(), |x| format!("group {} · {:.0}%", x.group, x.confidence * 100.0)), sec.reason);
-        let line: String = line.chars().take(150).collect();
-        let _ = write!(s, r##"<text x="{}" y="{y}" font-size="11" fill="#222" font-family="Menlo, monospace">{}</text>"##, x0 + ssm + 20.0, line.replace('&', "&amp;").replace('<', "&lt;"));
+        let line: String = line.chars().take(72).collect();
+        let _ = write!(s, r##"<text x="{}" y="{y}" font-size="10" fill="#222" font-family="Menlo, monospace">{}</text>"##, x0 + ssm + 20.0, line.replace('&', "&amp;").replace('<', "&lt;"));
         y += 15.0;
     }
     s.push_str("</svg>");
