@@ -9,6 +9,7 @@ import SummitUI
 // print the import report and exit. Refuses when the database already exists.
 if CommandLine.arguments.contains("--core-import") { CoreImportCommand.run() }
 SVRCLI.runIfRequested()   // --video-render / --video-info / --video-check (show-video renderer harness)
+CLGCheck.runIfRequested()   // [changelog] --changelog-check: bundle.sh verifies the bundled CHANGELOG.md
 SVPCLI.runIfRequested()   // [video] --video-make / --video-probe (show-video pipeline harness)
 let app = NSApplication.shared
 MainActor.assumeIsolated { VizDemo.runIfRequested(app) }   // --viz-demo / --viz-bench / --viz-live (Lighting visualizer)

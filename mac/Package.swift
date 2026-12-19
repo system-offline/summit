@@ -43,6 +43,8 @@ let package = Package(
         .testTarget(name: "StemsMenuTests", dependencies: ["Summit"], path: "Tests/StemsMenuTests", swiftSettings: v5),
         // [fourdeck] Perform model guards (per-deck arrays sized for 4 decks).
         .testTarget(name: "PerformTests", dependencies: ["Summit", "PerformEngine"], path: "Tests/PerformTests", swiftSettings: v5),
+        // [changelog] What's New: changelog parsing, order, the running-release match, the once-per-release toast.
+        .testTarget(name: "ChangelogTests", dependencies: ["Summit"], path: "Tests/ChangelogTests", swiftSettings: v5),
         .testTarget(name: "SummitCoreKitTests", dependencies: ["SummitCoreKit"], path: "Tests/SummitCoreKitTests",
                     swiftSettings: v5),
         .testTarget(name: "SummitKitTests", dependencies: ["SummitKit"], path: "Tests/SummitKitTests",

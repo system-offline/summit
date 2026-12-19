@@ -31,6 +31,14 @@ if [ -f "$ICON" ]; then
   rm -rf "$SET"
 fi
 VERSION=$(cd .. && git rev-list --count HEAD 2>/dev/null || echo 0)
+# [changelog] Release notes for Help › What's New, and which release this build is: the commit, and the newest
+# changelog release whose commit is HEAD or an ancestor of it (so a build made at the changelog commit counts).
+cp ../CHANGELOG.md "$APP/Contents/Resources/CHANGELOG.md"
+COMMIT=$(cd .. && git rev-parse --short HEAD 2>/dev/null || echo "")
+RELEASE=""
+for pair in $(sed -n 's/^## Release \([0-9][0-9]*\) · .* · `*\([0-9a-f]\{7,\}\)`*[[:space:]]*$/\1:\2/p' ../CHANGELOG.md | sort -t: -k1,1nr); do
+  if (cd .. && git merge-base --is-ancestor "${pair#*:}" HEAD 2>/dev/null); then RELEASE=${pair%%:*}; break; fi
+done
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -42,6 +50,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.2.$VERSION</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>SummitCommit</key><string>$COMMIT</string>
+  <key>SummitRelease</key><string>$RELEASE</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
@@ -61,4 +71,5 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 codesign --force --deep -s - "$APP"
+"$APP/Contents/MacOS/Summit" --changelog-check   # [changelog] fails the bundle if the notes are missing or don't parse
 echo "built $PWD/$APP"
