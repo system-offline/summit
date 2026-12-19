@@ -509,3 +509,29 @@ fn zero_length_loops_are_refused_and_never_hang_the_render() {
     unsafe { pe_destroy(h) };
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// [crashproof] Every `extern "C"` function must run its work inside `guard` / `guard_ptr` / `guard_val` /
+/// `catch_unwind` (a panic across the boundary aborts the app). Trivial field reads and frees are listed here;
+/// anything new that isn't wrapped fails this test.
+#[test]
+fn every_entry_point_is_panic_guarded() {
+    const TRIVIAL: &[&str] = &["sc_abi_version", "pe_abi_version", "pe_last_error", "pe_host_time", "pe_sample_rate",
+        "pe_bytes_free", "pe_string_free", "pe_light_enabled"];
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut bad = vec![];
+    for e in std::fs::read_dir(&dir).unwrap().flatten() {
+        let src = std::fs::read_to_string(e.path()).unwrap();
+        let lines: Vec<&str> = src.lines().collect();
+        for (i, l) in lines.iter().enumerate() {
+            let Some(k) = l.find("extern \"C\" fn ") else { continue };
+            let name: String = l[k + 14..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            // the body: up to the closing brace at column 0
+            let body: String = lines[i + 1..].iter().take_while(|b| !b.starts_with('}')).cloned().collect::<Vec<_>>().join("\n");
+            let guarded = ["guard(", "guard_ptr(", "guard_val(", "catch_unwind("].iter().any(|g| body.contains(g));
+            if !guarded && !TRIVIAL.contains(&name.as_str()) {
+                bad.push(format!("{}: {name}", e.path().file_name().unwrap().to_string_lossy()));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "unguarded FFI entry points (wrap the body in guard / guard_ptr / guard_val): {bad:?}");
+}

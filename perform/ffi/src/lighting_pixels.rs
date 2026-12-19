@@ -294,6 +294,7 @@ pub extern "C" fn pe_light_pixel_info_json(create: bool) -> *mut c_char {
 /// 0 on success, < 0 on error (pe_last_error).
 #[no_mangle]
 pub extern "C" fn pe_light_pixel_flip(id: u32, flip: bool) -> i32 {
+    super::guard(|| {   // [crashproof] never panic across FFI
     let mut l = LightState::default();
     match call(&mut l, "pixel.flip", &json!({"id": id, "flip": flip})) {
         Ok(_) => 0,
@@ -302,6 +303,7 @@ pub extern "C" fn pe_light_pixel_flip(id: u32, flip: bool) -> i32 {
             -1
         }
     }
+    })
 }
 
 /// The preview's layout: `[{"id","name","kind","x","cells","on"}]` in venue order (`on` = in the previewed group).
