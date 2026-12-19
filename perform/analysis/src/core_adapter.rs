@@ -463,7 +463,11 @@ pub fn structure_outputs_for(
 ) -> (Vec<SegmentOut>, Vec<AutoCue>, Option<crate::sections_ml::Report>) {
     let dur = p.duration();
     let mut a = sections::analyse_for_grid(p.samples, p.channels.max(1) as usize, p.sample_rate, grid);
-    let ml_report = file.and_then(|f| crate::sections_ml::refine(&mut a, f, p));
+    // on the deck's bar lines (the analysis runs on a constant grid of its own for a tempo-mapped track)
+    let ml_report = file.filter(|_| crate::sections_ml::enabled()).and_then(|f| {
+        let downbeats: Vec<f64> = grid.beats(dur).iter().filter(|b| b.in_bar == 1).map(|b| b.time).collect();
+        crate::sections_ml::refine_on(&mut a, f, p, Some(&downbeats))
+    });
     let bars = cues::Bars::new(grid, dur, &a);
     let mut segs: Vec<SegmentOut> = vec![];
     let ph = bars.phrases();

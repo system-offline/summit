@@ -84,7 +84,8 @@ fn predict(args: &[String]) {
         let mut a = sections::analyse_for_grid(&pcm.samples, pcm.channels as usize, pcm.sample_rate, &grid);
         let v3 = sections_json(&a);
         // decode on the truth's bar lines when the analysis ran on its own constant grid (tempo-mapped tracks)
-        let rep = sections_ml::apply(&mut a, &m, &Params::default());
+        let downbeats: Vec<f64> = grid.beats(a.duration).iter().filter(|b| b.in_bar == 1).map(|b| b.time).collect();
+        let rep = sections_ml::apply_on_bars(&mut a, &m, &Params::default(), &downbeats);
         let secs: Vec<Value> = a
             .sections
             .iter()
@@ -92,7 +93,7 @@ fn predict(args: &[String]) {
             .map(|(s, r)| json!({"start_ms": s.start * 1000.0, "end_ms": s.end * 1000.0, "label": s.kind.as_str(), "function": r.function, "function_p": r.function_p, "confidence": r.confidence, "evidence": r.evidence, "why": r.why}))
             .collect();
         println!("{} {} — {}: {} sections, confidence {:.2}{}", t.id, t.artist, t.title, secs.len(), rep.confidence, if rep.drop1_note.is_empty() { String::new() } else { format!(" · {}", rep.drop1_note) });
-        let doc = json!({"uid": uid, "id": t.id, "title": t.title, "sections": secs, "report": rep, "v3": v3, "bars": a.bars, "drop1": a.drop1});
+        let doc = json!({"uid": uid, "id": t.id, "title": t.title, "sections": secs, "report": rep, "v3": v3, "bars": downbeats, "drop1": a.drop1});
         std::fs::write(out.join(format!("{uid}.json")), serde_json::to_string_pretty(&doc).unwrap()).expect("write");
     }
 }

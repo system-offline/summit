@@ -105,6 +105,11 @@ pub const WHY_BLOB: &str = "sections_why";
 /// None = the pass is off. A missing model or a failure leaves `a` as the DSP analysis made it and says so in
 /// the report (`algo: "dsp"`, `fallback`): never a silent fallback.
 pub fn refine(a: &mut Analysis, path: &Path, pcm: crate::PcmView<'_>) -> Option<Report> {
+    refine_on(a, path, pcm, None)
+}
+
+/// [`refine`] on the given bar lines (None = the analysis' own).
+pub fn refine_on(a: &mut Analysis, path: &Path, pcm: crate::PcmView<'_>, bars: Option<&[f64]>) -> Option<Report> {
     if !enabled() {
         return None;
     }
@@ -113,7 +118,10 @@ pub fn refine(a: &mut Analysis, path: &Path, pcm: crate::PcmView<'_>) -> Option<
         return Some(fallback("the section model is not installed".into()));
     };
     Some(match run(path, pcm) {
-        Ok(m) => apply(a, &m, &Params::default()),
+        Ok(m) => match bars {
+            Some(b) if b.len() >= 2 => apply_on_bars(a, &m, &Params::default(), b),
+            _ => apply(a, &m, &Params::default()),
+        },
         Err(e) => fallback(e),
     })
 }
@@ -137,11 +145,18 @@ pub struct Params {
     pub build_drums_db: f32,
     /// A beatless build must climb this many dB.
     pub rise_db: f32,
+    /// The bass or the drums coming in or going out on a bar line (this many dB, held for two bars on both
+    /// sides) is boundary evidence of `stem_evidence` there, whatever the model says: the model was trained on
+    /// pop and misses many of a club track's entries and exits.
+    pub stem_step_db: f32,
+    pub stem_evidence: f32,
+    /// A build is at least this many dB under the first bars of its peak (all stems).
+    pub build_under_db: f32,
 }
 
 impl Default for Params {
     fn default() -> Self {
-        Params { price: 0.07, bonus8: 0.04, bonus4: 0.02, short: 0.08, present_db: 12.0, bass_out_db: 10.0, build_drums_db: 15.0, rise_db: 3.0 }
+        Params { price: 0.07, bonus8: 0.04, bonus4: 0.02, short: 0.08, present_db: 12.0, bass_out_db: 10.0, build_drums_db: 15.0, rise_db: 3.0, stem_step_db: 10.0, stem_evidence: 0.2, build_under_db: 2.0 }
     }
 }
 
@@ -168,6 +183,10 @@ pub struct MlSection {
     pub bass: bool,
     pub vocals: bool,
     pub why: String,
+    /// Bar lines inside the section where the model also saw a boundary (same lighting kind on both sides:
+    /// a second verse, a double chorus). The show moves its look on there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cuts: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -186,6 +205,12 @@ pub struct Report {
     pub stems_ms: f64,
     pub model_ms: f64,
     pub decode_ms: f64,
+    /// Set when the model's clear boundaries sit a whole number of beats off the bar lines, most of them by
+    /// the same amount: the grid's downbeat is probably that many beats off (+ = the bar lines are early).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bar_phase_beats: Option<i32>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bar_phase_note: String,
     /// Where the DSP analysis' Drop 1 sits against the model's sections ("" = on a boundary into a peak).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub drop1_note: String,
@@ -239,6 +264,56 @@ pub fn bar_evidence(m: &ModelFrames, bars: &[f64]) -> Vec<f32> {
             m.boundary[a..b.max(a)].iter().cloned().fold(0.0, f32::max)
         })
         .collect()
+}
+
+/// Per bar line: "bass in" / "bass out" / "drums in" / "drums out" when that stem's level steps by
+/// `stem_step_db` there and holds for two bars on both sides (the louder side within 20 dB of the stem's usual
+/// level, so silence against silence does not count).
+fn stem_steps(lv: &[[f32; 4]], reference: &[f32; 4], p: &Params) -> Vec<Option<&'static str>> {
+    let nb = lv.len();
+    let mut out = vec![None; nb];
+    for b in 2..nb.saturating_sub(1) {
+        for (k, on, off) in [(BASS, "bass in", "bass out"), (DRUMS, "drums in", "drums out")] {
+            let (p0, p1, n0, n1) = (lv[b - 2][k], lv[b - 1][k], lv[b][k], lv[b + 1][k]);
+            let loud = reference[k] - 20.0;
+            if n0.min(n1) - p0.max(p1) >= p.stem_step_db && n0.min(n1) > loud {
+                out[b] = Some(on);
+            } else if p0.min(p1) - n0.max(n1) >= p.stem_step_db && p0.min(p1) > loud {
+                out[b] = Some(off);
+            }
+        }
+    }
+    out
+}
+
+/// The model's clear boundary peaks against the bar lines: `Some(k)` when at least 5 peaks, and 60 % of them,
+/// sit `k` beats (1..3) after a bar line instead of on one.
+pub fn bar_phase(m: &ModelFrames, bars: &[f64]) -> Option<(i32, usize, usize)> {
+    let t = m.frames();
+    if bars.len() < 8 {
+        return None;
+    }
+    let w = (0.5 * m.fps) as usize;
+    let mut counts = [0usize; 4];
+    for f in w..t.saturating_sub(w) {
+        let v = m.boundary[f];
+        if v < 0.15 || m.boundary[f - w..=f + w].iter().any(|&x| x > v) {
+            continue;
+        }
+        let time = f as f64 / m.fps;
+        let i = bars.partition_point(|&b| b <= time);
+        if i == 0 || i >= bars.len() {
+            continue;
+        }
+        let beat = (bars[i] - bars[i - 1]) / 4.0;
+        let k = ((time - bars[i - 1]) / beat).round() as usize % 4;
+        if ((time - bars[i - 1]) / beat - ((time - bars[i - 1]) / beat).round()).abs() < 0.3 {
+            counts[k] += 1;
+        }
+    }
+    let n: usize = counts.iter().sum();
+    let k = (1..4).max_by_key(|&k| counts[k])?;
+    (n >= 5 && counts[k] * 10 >= n * 6).then_some((k as i32, counts[k], n))
 }
 
 /// The chosen boundary bars (ascending, never bar 0) for the evidence.
@@ -300,9 +375,16 @@ pub fn decode(m: &ModelFrames, bars: &[f64], duration: f64, p: &Params) -> (Vec<
     }
     let frame = |s: f64| ((s * m.fps).round().max(0.0) as usize).min(t);
     let bar_frames: Vec<usize> = bars.iter().map(|&b| frame(b)).collect();
-    let e = bar_evidence(m, bars);
+    let mut e = bar_evidence(m, bars);
     let lv = bar_levels(m, &bar_frames);
     let reference: [f32; 4] = std::array::from_fn(|k| percentile(&lv.iter().map(|l| l[k]).collect::<Vec<_>>(), 0.9));
+    // the bass or the drums coming in / going out on a bar line
+    let steps = stem_steps(&lv, &reference, p);
+    for (b, note) in steps.iter().enumerate() {
+        if note.is_some() {
+            e[b] = e[b].max(p.stem_evidence);
+        }
+    }
     let mut cuts = vec![0];
     cuts.extend(pick_boundaries(&e, p));
     cuts.push(nb);
@@ -331,8 +413,10 @@ pub fn decode(m: &ModelFrames, bars: &[f64], duration: f64, p: &Params) -> (Vec<
         let kind = match f {
             "start" | "intro" => SectionKind::Intro,
             "end" | "outro" => SectionKind::Outro,
+            // a chorus needs the drums, not the bass stem: a hip-hop hook's 808 or a lead bass line often
+            // lands in another stem. Without bass before a peak it becomes a build below.
             "chorus" => {
-                if full {
+                if drums {
                     SectionKind::Chorus
                 } else {
                     SectionKind::Break
@@ -352,14 +436,17 @@ pub fn decode(m: &ModelFrames, bars: &[f64], duration: f64, p: &Params) -> (Vec<
                 }
             }
             "verse" => {
-                if drums || bass {
+                if full && !vocals {
+                    // the full beat with nobody singing: in a club track the model calls the drop a verse
+                    SectionKind::Drop
+                } else if drums || bass {
                     SectionKind::Verse
                 } else {
                     SectionKind::Break
                 }
             }
             "bridge" => {
-                if full {
+                if drums {
                     SectionKind::Bridge
                 } else {
                     SectionKind::Break
@@ -391,7 +478,16 @@ pub fn decode(m: &ModelFrames, bars: &[f64], duration: f64, p: &Params) -> (Vec<
             bass,
             vocals,
             why: format!("model: {f} {:.0}% (then {} {:.0}%), {playing}", mean[top] * 100.0, LABELS[second], mean[second] * 100.0),
+            cuts: vec![],
         });
+    }
+
+    for sec in secs.iter_mut() {
+        if let Some(note) = steps.get(sec.start_bar).copied().flatten() {
+            if sec.start_bar > 0 {
+                sec.why = format!("{}; {note} on this bar", sec.why);
+            }
+        }
     }
 
     // builds: before each peak, the bars with the bass out
@@ -411,7 +507,11 @@ pub fn decode(m: &ModelFrames, bars: &[f64], duration: f64, p: &Params) -> (Vec<
             r -= 1;
         }
         let run = bar - r;
-        if run == 0 {
+        // a build is quieter than the peak it leads into: bars as loud as the peak with the bass stem empty
+        // are a peak whose bass line sits in another stem
+        let power = |b: usize| (0..4).map(|k| 10f32.powf(lv[b][k] / 10.0)).sum::<f32>();
+        let level = |a: usize, b: usize| 10.0 * ((a..b).map(power).sum::<f32>() / (b - a).max(1) as f32).max(1e-9).log10();
+        if run == 0 || level(r, bar) > level(bar, (bar + 4).min(nx.end_bar)) - p.build_under_db {
             out.push(s);
             continue;
         }
@@ -422,8 +522,12 @@ pub fn decode(m: &ModelFrames, bars: &[f64], duration: f64, p: &Params) -> (Vec<
         // the earliest bar from which the drums are there for 3 bars of 4 up to the peak
         let d = (0..run).find(|&k| drum_on[k] && drum_on[k..].iter().filter(|x| **x).count() * 4 >= (run - k) * 3).map(|k| r + k).unwrap_or(bar);
         let rise = tens[run - 1] - tens[q];
-        let (start, why) = if run <= 2 {
-            (Some(r), format!("the bass drops out {run} bar{} before the peak", if run == 1 { "" } else { "s" }))
+        let was_peak = matches!(s.kind, SectionKind::Chorus | SectionKind::Drop);
+        let (start, why) = if run == 1 || (run == 2 && was_peak) {
+            // a one-bar pull-back (or a short one inside a peak) is a fill, not a section
+            (None, String::new())
+        } else if run == 2 {
+            (Some(r), "the bass drops out 2 bars before the peak".to_string())
         } else if bar - d >= 2 {
             (Some(d), format!("drums without bass for {} bars into the peak", bar - d))
         } else if rise >= p.rise_db && run - q >= 2 {
@@ -460,7 +564,36 @@ pub fn decode(m: &ModelFrames, bars: &[f64], duration: f64, p: &Params) -> (Vec<
             out.push(b);
         }
     }
-    (out, e)
+    (merge_same_kind(out), e)
+}
+
+/// Neighbours of the same lighting kind become one section; the bar lines between them are kept as `cuts`.
+fn merge_same_kind(secs: Vec<MlSection>) -> Vec<MlSection> {
+    let mut out: Vec<MlSection> = Vec::with_capacity(secs.len());
+    for s in secs {
+        match out.last_mut() {
+            Some(l) if l.kind == s.kind => {
+                let (la, sa) = ((l.end_bar - l.start_bar) as f32, (s.end_bar - s.start_bar) as f32);
+                l.cuts.push(s.start_bar);
+                l.cuts.extend(s.cuts.iter().copied());
+                l.end_bar = s.end_bar;
+                // the longer part names the function; presence is the union
+                if sa > la {
+                    l.function = s.function;
+                    l.function_p = s.function_p;
+                    l.second = s.second;
+                    l.second_p = s.second_p;
+                    l.why = s.why;
+                }
+                l.confidence = (l.confidence * la + s.confidence * sa) / (la + sa);
+                l.drums |= s.drums;
+                l.bass |= s.bass;
+                l.vocals |= s.vocals;
+            }
+            _ => out.push(s),
+        }
+    }
+    out
 }
 
 // ------------------------------------------------------------------ onto an Analysis
@@ -468,18 +601,34 @@ pub fn decode(m: &ModelFrames, bars: &[f64], duration: f64, p: &Params) -> (Vec<
 /// Replace `a`'s sections and boundaries with the model's, decoded on `a`'s bars. Returns the report (also
 /// what the "why" view shows). When the frames are unusable the analysis is left alone and the report says so.
 pub fn apply(a: &mut Analysis, m: &ModelFrames, p: &Params) -> Report {
+    let bars = a.bars.clone();
+    apply_on_bars(a, m, p, &bars)
+}
+
+/// [`apply`] on the given bar lines (seconds): the deck's grid when the analysis ran on a constant grid of
+/// its own (a tempo-mapped track), so sections start on the bar lines the deck shows.
+pub fn apply_on_bars(a: &mut Analysis, m: &ModelFrames, p: &Params, bars: &[f64]) -> Report {
     let t0 = std::time::Instant::now();
     let mut rep = Report { algo: "ml".into(), model: m.model.clone(), stems_source: m.stems_source.clone(), stems_ms: m.stems_ms, model_ms: m.model_ms, ..Default::default() };
     let nbeats = a.beats.len();
-    let (secs, e) = decode(m, &a.bars, a.duration, p);
+    let (secs, e) = decode(m, bars, a.duration, p);
     if secs.is_empty() || nbeats == 0 {
         rep.algo = "dsp".into();
         rep.fallback = "the model's output does not fit this track (too short, or no bar lines)".into();
         return rep;
     }
-    let nbars = a.bars.len();
-    // bar index -> beat index (bars are every 4th beat from the downbeat phase)
-    let bar_beat = |bar: usize| -> usize { (a.downbeat_phase + 4 * bar).min(nbeats) };
+    let nbars = bars.len();
+    // bar index -> the analysis' beat nearest that bar line
+    let beats = a.beats.clone();
+    let bar_beat = |bar: usize| -> usize {
+        let t = bars[bar.min(nbars - 1)];
+        let i = beats.partition_point(|&x| x < t);
+        if i > 0 && (i >= nbeats || t - beats[i - 1] <= beats[i] - t) {
+            i - 1
+        } else {
+            i.min(nbeats)
+        }
+    };
     let c = &a.curves;
     let mean = |v: &[f32], sb: usize, eb: usize| -> f32 {
         let (sb, eb) = (sb.min(v.len()), eb.min(v.len()));
@@ -498,8 +647,8 @@ pub fn apply(a: &mut Analysis, m: &ModelFrames, p: &Params) -> Report {
         if eb <= sb {
             continue;
         }
-        let start = if s.start_bar == 0 { 0.0 } else { a.bars[s.start_bar] };
-        let end = if s.end_bar >= nbars { a.duration } else { a.bars[s.end_bar] };
+        let start = if s.start_bar == 0 { 0.0 } else { bars[s.start_bar] };
+        let end = if s.end_bar >= nbars { a.duration } else { bars[s.end_bar] };
         // trend: least-squares slope of loudness + highs, per 8 bars (as the DSP labeller)
         let n = (eb - sb) as f32;
         let val = |b: usize| 0.5 * c.loudness.get(b).copied().unwrap_or(0.0) + 0.5 * c.high.get(b).copied().unwrap_or(0.0);
@@ -522,7 +671,7 @@ pub fn apply(a: &mut Analysis, m: &ModelFrames, p: &Params) -> Report {
             high: mean(&c.high, sb, eb),
             trend: if den > 0.0 { num / den * 8.0 } else { 0.0 },
             reason: s.why.clone(),
-            cuts: vec![],
+            cuts: s.cuts.iter().map(|&b| bar_beat(b)).filter(|&b| b > sb && b < eb).collect(),
         });
         if s.start_bar > 0 {
             bounds.push(Boundary {
@@ -550,6 +699,10 @@ pub fn apply(a: &mut Analysis, m: &ModelFrames, p: &Params) -> Report {
                 }
             }
         };
+    }
+    if let Some((k, hits, n)) = bar_phase(m, bars) {
+        rep.bar_phase_beats = Some(k);
+        rep.bar_phase_note = format!("{hits} of the model's {n} clear boundaries sit {k} beat{} after a bar line: the grid's downbeat is probably off", if k == 1 { "" } else { "s" });
     }
     rep.confidence = secs.iter().map(|s| s.confidence).sum::<f32>() / secs.len() as f32;
     rep.sections = secs;
@@ -680,7 +833,7 @@ mod tests {
         assert_eq!(a.sections.len(), 2, "{:?} {:?}", rep.sections, rep.evidence);
         assert_eq!((a.sections[0].kind, a.sections[1].kind), (SectionKind::Verse, SectionKind::Chorus));
         assert!((a.sections[1].start - a.bars[16]).abs() < 1e-9);
-        assert_eq!(a.sections[1].start_beat, a.downbeat_phase + 64);
+        assert!((a.beats[a.sections[1].start_beat] - a.bars[16]).abs() < 1e-6);
         assert_eq!(a.boundaries.len(), 1);
         assert_eq!(a.boundaries[0].bar, 16);
         // contiguous, covering the track
