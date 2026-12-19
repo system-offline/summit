@@ -1,0 +1,24 @@
+[package]
+name = "summit_sources"
+version.workspace = true
+edition.workspace = true
+description = "Summit: music sources (SoundCloud, Bandcamp, Beatport): accounts, reading likes/playlists/purchases, an entitled-only download queue with a watched inbox, store search and cart"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# HTTPS with the system TLS (the same ureq + native-tls the workspace already builds for ort).
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+sha2 = "0.10"
+getrandom = "0.3"
+percent-encoding = "2"
+unicode-normalization = "0.1"
+# Bandcamp album downloads are .zip files.
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Tokens and cookies live only in the macOS Keychain (secrets.rs).
+security-framework = "3"
+
+[dev-dependencies]
+tempfile = "3"
