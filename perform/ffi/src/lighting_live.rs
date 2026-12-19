@@ -150,6 +150,7 @@ pub fn call(l: &mut LightState, m: &str, p: &Value) -> R {
         "show" => show_call(l, m, p),
         "venue" | "profile" | "profiles" => venue_call(l, m, p),
         "control" => crate::lighting_control::call(l, m, p),
+        "dropsync" => crate::lighting_dropsync::call(l, m, p), // [dropsync]
         "pixel" => crate::lighting_pixels::call(l, m, p), // [pixels]
         "blocks" | "accretion" => crate::lighting_blocks::call(l, m, p), // [blocks]
         "perception" | "blocks2" => scene_call(l, m, p), // [blocks2]
