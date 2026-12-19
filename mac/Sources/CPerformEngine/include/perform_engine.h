@@ -493,6 +493,12 @@ char *pe_health_json(const PEEngine *h);                 /* dropouts, overruns, 
 int32_t pe_health_reset(const PEEngine *h);
 int32_t pe_health_test(const PEEngine *h, int32_t kind);  /* 0 stream error, 1 no device, 2 device back */
 
+/* ---- [fidelity] Fidelity ledger (perform/engine/src/fidelity.rs, meter.rs; ffi/src/fidelity.rs) -------
+ * What costs audio quality right now, per deck and master, ranked: JSON perform_engine::fidelity::Ledger.
+ * pe_fidelity_set_source: the track's source analysis (sc_call "fidelity.source" → its "source") for a load gen. */
+char *pe_fidelity_json(const PEEngine *h);
+int32_t pe_fidelity_set_source(const PEEngine *h, int32_t deck, uint64_t gen, const char *json);
+
 /* ---- Controllers (perform/CONTROLLERS.md; perform/ffi/src/controllers.rs) ----------------------
  * One JSON entry point: controller maps (summit.controller-map/1), MIDI learn, the control monitor,
  * the rekordbox CSV importer, and the passive Pro DJ Link listener ("prodjlink.*"). Reply

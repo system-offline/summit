@@ -39,3 +39,89 @@ fn open_call_close() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// [fidelity] fidelity.source on a scratch WAV (44.1 kHz, content cut at 16 kHz): measured on the first call,
+/// then served from the library.
+#[test]
+fn fidelity_source_is_measured_once_then_stored() {
+    let dir = std::env::temp_dir().join(format!("sc-ffi-fid-{}", std::process::id()));
+    let music = dir.join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    // random-phase sines every 25 Hz up to 16 kHz (band-limited noise), 16-bit stereo WAV
+    let sr = 44_100u32;
+    let n = sr as usize * 6;
+    let mut seed = 12345u64;
+    let mut rnd = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let comps: Vec<(f64, f64)> = (4..640).map(|k| (k as f64 * 25.0, rnd() * std::f64::consts::TAU)).collect();
+    let mut x = vec![0f64; n];
+    for (f, ph) in &comps {
+        let w = std::f64::consts::TAU * f / sr as f64;
+        let (mut s, mut c) = (ph.sin(), ph.cos());
+        let (sw, cw) = (w.sin(), w.cos());
+        for v in x.iter_mut() {
+            *v += s;
+            let s2 = s * cw + c * sw;
+            c = c * cw - s * sw;
+            s = s2;
+        }
+    }
+    let peak = x.iter().fold(0f64, |m, v| m.max(v.abs()));
+    // the scanner skips tracks under 60 s: repeat the 6 s eleven times
+    let reps = 11;
+    let mut wav = Vec::new();
+    let data_len = (n * 4 * reps) as u32;
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&sr.to_le_bytes());
+    wav.extend_from_slice(&(sr * 4).to_le_bytes());
+    wav.extend_from_slice(&4u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    for v in x.iter().cycle().take(n * reps) {
+        let s = ((v / peak) * 0.5 * 32767.0).round() as i16;
+        wav.extend_from_slice(&s.to_le_bytes());
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+    std::fs::write(music.join("cut16k.wav"), wav).unwrap();
+    let path = CString::new(dir.join("core.db").to_str().unwrap()).unwrap();
+    unsafe {
+        let h = sc_open(path.as_ptr());
+        assert!(!h.is_null());
+        let folder = call(h, "folders.add", &serde_json::json!({"path": music.to_str().unwrap()}).to_string());
+        let fid = folder["ok"]["id"].as_i64().unwrap();
+        call(h, "scan.start", &format!(r#"{{"folder_id": {fid}}}"#));
+        let mut tracks = serde_json::Value::Null;
+        for _ in 0..200 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            tracks = call(h, "tracks.list", "{}");
+            if tracks["ok"]["items"].as_array().is_some_and(|a| !a.is_empty()) || tracks["ok"].as_array().is_some_and(|a| !a.is_empty()) {
+                break;
+            }
+        }
+        let list = tracks["ok"]["items"].as_array().or(tracks["ok"].as_array()).cloned().unwrap_or_default();
+        assert!(!list.is_empty(), "scan found nothing: {tracks} {} {folder}", call(h, "scan.progress", "{}"));
+        let uid = list[0]["uid"].as_str().unwrap().to_string();
+        let first = call(h, "fidelity.source", &format!(r#"{{"uid": "{uid}"}}"#));
+        let s = &first["ok"]["source"];
+        assert_eq!(first["ok"]["cached"], false, "{first}");
+        assert_eq!(s["codec"], "pcm");
+        assert_eq!(s["lossless"], true);
+        assert_eq!(s["bits"], 16);
+        let cut = s["cutoff_hz"].as_f64().unwrap_or(0.0);
+        assert!((cut - 16_000.0).abs() < 150.0, "{s}");
+        assert!(s["transcode"].as_str().unwrap_or("").contains("content stops at 16.0 kHz"), "{s}");
+        let again = call(h, "fidelity.source", &format!(r#"{{"uid": "{uid}"}}"#));
+        assert_eq!(again["ok"]["cached"], true);
+        assert_eq!(again["ok"]["source"], *s);
+        sc_close(h);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

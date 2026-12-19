@@ -154,6 +154,52 @@ colour of a cue it sends back unchanged. `segments.list {id}` returns phrases an
 - `sets`: a DJ set / practice session / listening session (venue, start, end, notes). `plays`: every play
   (`context` listen/deck/preview, client, seconds heard, `set_id`, deck) — a set's tracklist is its plays.
 
+### Smart playlists (migration 3, `src/smart.rs`)
+
+A playlist with `kind = 'smart'` keeps its rules in `playlists.smart` as `{"v": 1, "root": node}`; its tracks are
+whatever the rules match **now** (visible tracks whose file is present, newest first). A node is a group
+`{"op": "and"|"or", "not"?: true, "rules": [...]}` or a rule `{"field": ..., "not"?: true, ...}`; fields: `tag`
+("Category:Name", includes tags under it, confirmed only), `genre artist title album label comment` (contains / is),
+`bpm year plays` (min / max), `key` / `file_type` (values), `added` (days), `last_played` (days or never),
+`played_tonight` (hours, default 12; previews don't count), `liked`, `has_stems` (the stems cache: FNV key of
+path|size|mtime_ns with a meta.json), `has_show`, `lossless` (aif/aiff/wav/flac, or m4a/ALAC ≥ 500 kbit/s),
+`in_pair` (any pair, or with one track). There is no star rating: rekordbox's stars are off limits; `liked` is the
+closest. Unfinished rules (no tag / key / type picked) don't narrow; an empty group matches everything; unknown
+fields are refused at the write.
+
+- The whole tree compiles to one `SELECT ... WHERE` (`smart::compile`); NOT wraps `COALESCE(expr, 0)` so a NULL
+  (no BPM) is a definite "no". Indexes added for it: `tracks(bpm)`, `tracks(year)`, `tracks(key)`,
+  `plays(track_id, at)`, partial `track_tags(tag_id, track_id) WHERE status = 'confirmed'`.
+- Every reader sees the live result: `library::playlists` (count), `library::playlist_track_ids` (so the rekordbox
+  XML and CDJ USB exports write a static snapshot), `library::list_tracks {playlist_id}`, `compat::playlists`
+  (`kind: "smart"`, `data.rules`, `ids` = the matches; the phone gets them as a plain list to play). Sending `ids`
+  for a smart playlist is refused; `data.rules` replaces the rules.
+- "Why": `smart::explain` gives ✓/✗ per editor line for one track. API: `app.smart.preview {rules}` →
+  `{count, ids, ms}`, `app.smart.explain {rules, id}`, `app.smart.fields` (taxonomy, keys, types, year / BPM span).
+- Speed (release, `examples/smart_bench.rs` on a scratch copy of the real library, 4,046 tracks): nested
+  "House AND (vocal OR acapella OR female vocal) AND NOT played tonight" 1.25 ms; "BPM 120–128 AND lossless AND NOT
+  year ≤ 2000" 0.73 ms; a 3-way OR matching 4,044 rows 1.6 ms; "has stems OR light show OR pair" 3.1 ms (reads the
+  stems cache directory); `app.playlists` with 86 playlists 2.3 ms. `tests/smart_pairs.rs::rule_query_is_fast` asserts
+  < 20 ms on a synthetic 4,044-track library (3.2 ms there).
+
+### Pairs: "Mixes well with" (migration 3, `src/pairs.rs`)
+
+`pairs (from_track_id → to_track_id, status, source, note, exit_ms, entry_ms, exit_cue, entry_cue, evidence)`:
+two tracks the DJ says blend well, directional (A playing, B coming in), unique per direction, gone with either
+track. `source` = `user` (track menu, ⌥-drag one track onto another) | `perform` (one tap while two decks play:
+records A's position when B came in and B's start) | `history`. Cue references are text (`hot:C`, `load`,
+`memory:<name>`) because cue rows are rewritten on every save.
+
+- **Only the DJ makes pairs.** `pairs::suggest_from_history` looks at recorded sets' deck plays and adds
+  `suggested` rows for transitions where B started on another deck while A was still heard (evidence: set, times,
+  overlap). A suggestion is never a pair (not in `confirmed`, not matched by `in_pair`) until confirmed;
+  `dismissed` keeps it from coming back. No key or tempo guesses, ever.
+- API: `app.pairs.all` → `{pairs, suggestions}`, `app.pairs.track {id}`, `app.pairs.put {from, to, note?, ...,
+  created_at?}` (upsert; undo of a delete passes `created_at`), `app.pairs.update {pair, ...}` (null clears),
+  `app.pairs.delete {pair}` (returns the row for undo), `app.pairs.status {pair, status}`, `app.pairs.scan`.
+- Sync: `changes` gets `pair` entries (triggers), so a device can pull them; the phone is playback only and doesn't
+  ask for them today. Export: rekordbox XML and the CDJ USB have no pair concept, so pairs stay in Summit.
+
 ### Tags (Genre / Beat / Sound / Components)
 
 The taxonomy from the memory rules: rekordbox My Tag has 4 columns, and Summit's categories map onto them
@@ -250,7 +296,7 @@ target and track: remote id/path and a hash of what was written — re-export on
 `key.list|set|activate|reset|lock`; `cues.get|set`; `playlists.list|create|update|delete|tracks|set_tracks|add`;
 `plays.record`; `folders.list|add|remove`, `scan.start|progress`, `watch.start|stop`;
 `analysis.enqueue|status|start|stop`; `shows.list|get|put|activate`; `venues.get|put`; `changes.since`;
-`legacy.import`. Params are a JSON object (tracks by `id` or `uid`); replies are `{"ok": …}` or
+`legacy.import`; `app.smart.*`, `app.pairs.*` (above). Params are a JSON object (tracks by `id` or `uid`); replies are `{"ok": …}` or
 `{"error": "…"}`. Adding a method never changes the C ABI.
 
 ## C ABI and Swift

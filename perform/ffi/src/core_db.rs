@@ -106,6 +106,64 @@ fn requeue_older_grids(core: &Core) -> Result<usize, String> {
 }
 // --- end [beatlab]
 
+// --- [fidelity] fidelity.source: a track's source fidelity (codec, bitrate, cutoff, true peak), lazy: measured
+// on first ask (decoding the file read-only), stored in analysis_blobs, served from there afterwards.
+
+/// `fidelity.source {id | uid, force?}` → `{"source": SourceFidelity, "cached": bool, "ms": f64}`. The integrated
+/// loudness comes from the library's loudness analysis when it has one (`lufs_source: "library"`).
+fn fidelity_source(core: &Core, params: &str) -> Result<serde_json::Value, String> {
+    use summit_analysis::fidelity::{analyze_file, SourceFidelity, FIDELITY_BLOB, FIDELITY_VERSION};
+    let p: serde_json::Value = serde_json::from_str(params).map_err(|e| format!("params: {e}"))?;
+    let id = p.get("id").and_then(serde_json::Value::as_i64);
+    let uid = p.get("uid").and_then(serde_json::Value::as_str).map(String::from);
+    let force = p.get("force").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    if id.is_none() && uid.is_none() {
+        return Err("id or uid: missing".into());
+    }
+    let row = core
+        .db
+        .read(|c| {
+            let mut st = c.prepare_cached(
+                "SELECT t.id, f.path, l.integrated_lufs, l.true_peak_db,
+                        (SELECT b.data FROM analysis_blobs b WHERE b.track_id = t.id AND b.kind = ?3 AND b.analyzer_version = ?4)
+                 FROM tracks t JOIN files f ON f.id = t.file_id LEFT JOIN loudness l ON l.track_id = t.id
+                 WHERE t.id = ?1 OR t.uid = ?2",
+            )?;
+            let mut rows = st.query((id, uid, FIDELITY_BLOB, FIDELITY_VERSION as i64))?;
+            Ok(match rows.next()? {
+                Some(r) => Some((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<f64>>(2)?, r.get::<_, Option<f64>>(3)?, r.get::<_, Option<Vec<u8>>>(4)?)),
+                None => None,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let Some((tid, path, lufs, _tp, blob)) = row else { return Err("no such track".into()) };
+    if !force {
+        if let Some(s) = blob.and_then(|b| serde_json::from_slice::<SourceFidelity>(&b).ok()) {
+            return Ok(serde_json::json!({ "source": s, "cached": true, "ms": 0.0 }));
+        }
+    }
+    let t0 = std::time::Instant::now();
+    let mut s = analyze_file(std::path::Path::new(&path))?;
+    if let Some(l) = lufs {
+        s.integrated_lufs = Some(l);
+        s.lufs_source = Some("library".into());
+    }
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let data = serde_json::to_vec(&s).map_err(|e| e.to_string())?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    core.db
+        .write(|c| {
+            c.execute(
+                "INSERT OR REPLACE INTO analysis_blobs (track_id, kind, format, data, analyzer_version, updated_at) VALUES (?1, ?2, 'json', ?3, ?4, ?5)",
+                (tid, FIDELITY_BLOB, data, FIDELITY_VERSION as i64, now),
+            )?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({ "source": s, "cached": false, "ms": ms }))
+}
+// --- end [fidelity]
+
 #[no_mangle]
 pub extern "C" fn sc_abi_version() -> u32 {
     SC_ABI_VERSION
@@ -192,6 +250,9 @@ pub unsafe extern "C" fn sc_open(db_path: *const c_char) -> *mut SCCore {
             #[cfg(feature = "ml")]
             let _ = summit_ml::register(&core.db, &core.analysis);
             // --- end Native ML agent
+            // --- [vocals] vocal regions: per track, lazily (vocals.get); from the vocal stem when prepared.
+            summit_analysis::vocals_core::register_vocals(&core.analysis, vocal_stem_provider());
+            // --- end [vocals]
             Box::into_raw(Box::new(SCCore { core, services: Default::default(), beat_tracker }))
         }
         Err(e) => {
@@ -286,6 +347,16 @@ pub unsafe extern "C" fn sc_call(
         });
     }
     // --- end [beatlab]
+    // --- [fidelity] fidelity.source (lazy source analysis, stored per track)
+    if method == "fidelity.source" {
+        return guard_ptr(|| {
+            into_c_string(match fidelity_source(core, params) {
+                Ok(v) => serde_json::json!({ "ok": v }).to_string(),
+                Err(e) => serde_json::json!({ "error": e }).to_string(),
+            })
+        });
+    }
+    // --- end [fidelity]
     // --- [accents] accents.get (lazy: analyses the track if it has none yet) / accents.kinds (perform/ACCENTS.md).
     if method == "accents.get" || method == "accents.kinds" {
         return guard_ptr(|| {
@@ -308,6 +379,23 @@ pub unsafe extern "C" fn sc_call(
         return guard_ptr(|| into_c_string(summit_analysis::core_adapter::call_json(method, params)));
     }
     // --- end Grid editor agent
+    // --- [vocals] vocals.get (lazy; upgrades mix spans to the stem once stems are prepared) / vocals.collisions.
+    if summit_analysis::vocals_core::handles(method) {
+        return guard_ptr(|| {
+            let r = serde_json::from_str::<serde_json::Value>(params).map_err(|e| format!("params: {e}")).and_then(|p| {
+                if method == "vocals.get" {
+                    summit_analysis::vocals_core::vocals_get(&core.db, &core.analysis, vocal_stem_provider().as_ref(), &p)
+                } else {
+                    summit_analysis::vocals_core::vocals_collisions(&core.db, &p)
+                }
+            });
+            into_c_string(match r {
+                Ok(v) => serde_json::json!({ "ok": v }).to_string(),
+                Err(e) => serde_json::json!({ "error": e }).to_string(),
+            })
+        });
+    }
+    // --- end [vocals]
     guard_ptr(|| into_c_string(summit_core::api::call_json(core, method, params)))
 }
 
@@ -432,3 +520,23 @@ impl summit_server::vectors::TextEncoder for MlText {
     }
 }
 // --- end Native ML agent
+
+// --- [vocals] A track's prepared vocal stem in the stems cache (read only; nothing is separated here).
+#[cfg(feature = "stems")]
+fn vocal_stem(path: &std::path::Path) -> Option<summit_analysis::vocals_core::VocalStem> {
+    let dir = perform_stems::Config::default().cache_dir.join(perform_stems::cache_key(path).ok()?);
+    let meta: perform_stems::Meta = serde_json::from_slice(&std::fs::read(dir.join("meta.json")).ok()?).ok()?;
+    let flac = dir.join("vocals.flac");
+    if meta.version != perform_stems::META_VERSION || !flac.is_file() {
+        return None;
+    }
+    Some(summit_analysis::vocals_core::VocalStem { path: flac, scale: meta.scale as f32, rel_mix_db: meta.levels_db.get("vocals").map(|&v| v as f32) })
+}
+
+fn vocal_stem_provider() -> Option<summit_analysis::vocals_core::VocalStemProvider> {
+    #[cfg(feature = "stems")]
+    return Some(std::sync::Arc::new(vocal_stem));
+    #[cfg(not(feature = "stems"))]
+    None
+}
+// --- end [vocals]

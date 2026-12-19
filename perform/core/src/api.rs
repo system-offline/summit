@@ -121,6 +121,17 @@ pub const METHODS: &[&str] = &[
     "app.rename_region",
     "app.search",
     "shift.matches",
+    // [library]
+    "app.smart.preview",
+    "app.smart.explain",
+    "app.smart.fields",
+    "app.pairs.all",
+    "app.pairs.track",
+    "app.pairs.put",
+    "app.pairs.update",
+    "app.pairs.delete",
+    "app.pairs.status",
+    "app.pairs.scan",
 ];
 
 pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
@@ -578,6 +589,50 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
             let q: String = arg(p, "q")?;
             let n: i64 = opt(p, "n")?.unwrap_or(200);
             json!(db.read(|c| compat::search(c, &q, n))?)
+        }
+        // [library] smart playlist rules and "mixes well with" pairs ---------------------------------------
+        "app.smart.preview" => {
+            let rules = p.get("rules").cloned().unwrap_or(Value::Null);
+            let t = std::time::Instant::now();
+            let ids = db.read(|c| crate::smart::evaluate_uids(c, &rules, &crate::smart::Ctx::default()))?;
+            json!({"count": ids.len(), "ids": ids, "ms": (t.elapsed().as_secs_f64() * 1e5).round() / 100.0})
+        }
+        "app.smart.explain" => {
+            let rules = p.get("rules").cloned().unwrap_or(Value::Null);
+            let id = track_id(core, &json!({"uid": arg::<String>(p, "id")?}))?;
+            json!({"hits": db.read(|c| crate::smart::explain(c, &rules, id, &crate::smart::Ctx::default()))?})
+        }
+        "app.smart.fields" => db.read(crate::smart::fields)?,
+        "app.pairs.all" => {
+            let (pairs, sug) = db.read(|c| Ok((crate::pairs::confirmed(c)?, crate::pairs::suggestions(c)?)))?;
+            json!({"pairs": pairs, "suggestions": sug})
+        }
+        "app.pairs.track" => {
+            let id = track_id(core, &json!({"uid": arg::<String>(p, "id")?}))?;
+            json!(db.read(|c| crate::pairs::for_track(c, id))?)
+        }
+        "app.pairs.put" => {
+            let a = track_id(core, &json!({"uid": arg::<String>(p, "from")?}))?;
+            let b = track_id(core, &json!({"uid": arg::<String>(p, "to")?}))?;
+            let inp: crate::pairs::PairIn = serde_json::from_value(p.clone()).map_err(|e| Error::Msg(format!("400: {e}")))?;
+            json!(db.write(|c| crate::pairs::put(c, a, b, &inp))?)
+        }
+        "app.pairs.update" => {
+            let id: i64 = arg(p, "pair")?;
+            json!(db.write(|c| crate::pairs::update(c, id, p))?)
+        }
+        "app.pairs.delete" => {
+            let id: i64 = arg(p, "pair")?;
+            json!(db.write(|c| crate::pairs::delete(c, id))?)
+        }
+        "app.pairs.status" => {
+            let id: i64 = arg(p, "pair")?;
+            let st: String = arg(p, "status")?;
+            json!(db.write(|c| crate::pairs::set_status(c, id, &st))?)
+        }
+        "app.pairs.scan" => {
+            let added = db.write(|c| crate::pairs::suggest_from_history(c))?;
+            json!({"added": added, "suggestions": db.read(crate::pairs::suggestions)?})
         }
         other => return Err(Error::Msg(format!("unknown method {other}"))),
     })

@@ -197,8 +197,22 @@ pub fn playlists(c: &Connection) -> Result<Vec<Value>> {
         }
     }
     let mut out = vec![];
+    let ctx = crate::smart::Ctx::default();
     for n in crate::library::playlists(c)? {
         if n.kind == "folder" {
+            continue;
+        }
+        if n.kind == "smart" {
+            // [library] Smart: the rules travel in data.rules, ids are what they match now (the phone gets them
+            // as a plain list to play).
+            let (updated,): (i64,) = c.query_row("SELECT updated_at FROM playlists WHERE id = ?", [n.id], |r| Ok((r.get(0)?,)))?;
+            let rules = n.smart.clone().unwrap_or(Value::Null);
+            let ids = crate::smart::evaluate_uids(c, &rules, &ctx).unwrap_or_default();
+            out.push(json!({
+                "id": n.id, "name": n.name, "kind": "smart", "data": {"rules": rules},
+                "ids": ids, "version": n.version, "updated": updated as f64 / 1000.0,
+                "folder": n.parent_id, "legacy": Value::Null,
+            }));
             continue;
         }
         let (o, updated): (Option<String>, i64) =
@@ -317,6 +331,13 @@ pub fn create_playlist(c: &Connection, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).unwrap_or("New Playlist").trim().to_string();
     let parent = folder_id(c, p.get("folder"))?;
     let kind = p.get("kind").and_then(Value::as_str).unwrap_or("playlist");
+    if kind == "smart" {
+        // [library] {kind: "smart", data: {rules}}
+        let rules = p.get("data").and_then(|d| d.get("rules")).cloned().unwrap_or(json!({"v": 1, "root": {"op": "and", "rules": []}}));
+        let id = crate::library::create_playlist(c, &name, "smart", parent, Some(&rules))?;
+        c.execute("UPDATE playlists SET version = 1 WHERE id = ?", [id])?;
+        return Ok(json!({"id": id, "version": 1}));
+    }
     let id = crate::library::create_playlist(c, &name, "playlist", parent, None)?;
     if kind != "playlist" {
         set_origin_field(c, id, "kind", &json!(kind))?;
@@ -364,12 +385,23 @@ pub fn update_playlist(c: &Connection, id: i64, p: &Value) -> Result<Value> {
             c.execute("UPDATE playlists SET parent_id = ?, position = ? WHERE id = ?", params![parent, pos, id])?;
         }
     }
-    if let Some(d) = p.get("data").filter(|d| !d.is_null()) {
-        set_origin_field(c, id, "data", d)?;
-    }
-    if let Some(ids) = str_list(p, "ids") {
-        let ids = uids_to_ids(c, &ids)?;
-        write_items(c, id, &ids)?;
+    if cur["kind"] == "smart" {
+        // [library] Rules change; the tracks follow from them.
+        if let Some(r) = p.get("data").and_then(|d| d.get("rules")) {
+            crate::smart::validate(c, r)?;
+            c.execute("UPDATE playlists SET smart = ? WHERE id = ?", params![r.to_string(), id])?;
+        }
+        if p.get("ids").is_some() && p.get("ids") != Some(&cur["ids"]) {
+            return Err(Error::Msg("400: a smart playlist's tracks come from its rules".into()));
+        }
+    } else {
+        if let Some(d) = p.get("data").filter(|d| !d.is_null()) {
+            set_origin_field(c, id, "data", d)?;
+        }
+        if let Some(ids) = str_list(p, "ids") {
+            let ids = uids_to_ids(c, &ids)?;
+            write_items(c, id, &ids)?;
+        }
     }
     c.execute("UPDATE playlists SET version = version + 1, updated_at = ? WHERE id = ?", params![now_ms(), id])?;
     playlist(c, id)

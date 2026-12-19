@@ -15,6 +15,7 @@ pub const MIGRATIONS: &[(u32, &str, &str)] =
     &[
         (1, "init", include_str!("../migrations/0001_init.sql")),
         (2, "sync_grids", include_str!("../migrations/0002_sync_grids.sql")), // [sync]
+        (3, "pairs_smart", include_str!("../migrations/0003_pairs_smart.sql")), // [library]
     ];
 
 pub fn schema_version() -> u32 {

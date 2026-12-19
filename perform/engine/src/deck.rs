@@ -1628,6 +1628,8 @@ impl Deck {
             },
             scratch: self.scratch,
             speed: if self.using_stretch { self.tempo() } else { self.vel },
+            stretching: self.using_stretch, // [fidelity]
+            tempo: self.tempo(),
             reverse: self.reverse,
             vinyl: self.vinyl,
             master: false,
