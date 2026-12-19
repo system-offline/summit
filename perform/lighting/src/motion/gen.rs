@@ -106,7 +106,7 @@ impl Move {
             Move::CentreOut => ("Centre out", "中央から外へ"),
             Move::OutsideIn => ("Outside in", "外から中央へ"),
             Move::Wave => ("Wave", "ウェーブ"),
-            Move::Mirror => ("Mirror sweep", "ミラースイープ"),
+            Move::Mirror => ("Pincer sweep", "挟み込みスイープ"),
             Move::Fill => ("Fill & drain", "満ち引き"),
             Move::Answer => ("Call & response", "コール＆レスポンス"),
             Move::Roll => ("Roll into the drop", "ドロップへのロール"),
@@ -489,6 +489,8 @@ impl Director {
                 "half a beat".into()
             }
         };
+        // "every bar", "every two beats", "every 2 bars"
+        let every = |p: f32| -> String { format!("every {}", beats(p).trim_start_matches("a ")) };
         match mv {
             Move::PingPong | Move::Mirror => {
                 f = MotionFx::preset(Shape::PingPong);
@@ -499,7 +501,7 @@ impl Director {
                 f.width = if calm { 0.2 } else { 0.14 };
                 (mode, lagk) = (BarMode::Across, 0.125);
                 text = if mv == Move::Mirror {
-                    format!("mirror sweep: two lights between the edges and the centre, there and back in {}; the bars light as they pass, bottom to top", beats(f.period))
+                    format!("pincer sweep: two lights between the edges and the centre, there and back in {}; the bars light as they pass, bottom to top", beats(f.period))
                 } else {
                     format!("ping-pong sweep: a light across the wedges and back in {}, easing into the turns; each bar lights as it passes, bottom to top", beats(f.period))
                 };
@@ -510,7 +512,7 @@ impl Director {
                 f.reverse = rev;
                 f.tail = (0.5 * f.period).clamp(0.3, 1.5);
                 (mode, lagk) = (BarMode::Across, 0.125);
-                text = format!("comet: a light with a fading tail crosses {} every {}, wedges and bars together", if rev { "right to left" } else { "left to right" }, beats(f.period));
+                text = format!("comet: a light with a fading tail crosses {} {}, wedges and bars together", if rev { "right to left" } else { "left to right" }, every(f.period));
             }
             Move::CentreOut | Move::OutsideIn => {
                 // the other way round in an answering phrase
@@ -523,9 +525,9 @@ impl Director {
                 }
                 (mode, lagk) = (BarMode::Along, 0.06);
                 text = if out {
-                    format!("centre out: two lights burst from the centre wedges to the edges every {}; the bars open from their middle, the centre bar first", beats(f.period))
+                    format!("centre out: two lights burst from the centre wedges to the edges {}; the bars open from their middle, the centre bar first", every(f.period))
                 } else {
-                    format!("outside in: two lights close from the outer wedges onto the centre every {}; the bars close onto their middle", beats(f.period))
+                    format!("outside in: two lights close from the outer wedges onto the centre {}; the bars close onto their middle", every(f.period))
                 };
             }
             Move::Bounce => {
@@ -547,7 +549,7 @@ impl Director {
                 f.mirror = centred;
                 f.reverse = rev ^ inward;
                 (mode, lagk) = (BarMode::Graph, 0.0);
-                text = format!("wave: brightness rolls across the wedges, a crest every {}; the bars draw it as rising and falling levels", beats(f.period));
+                text = format!("wave: brightness rolls across the wedges, a crest {}; the bars draw it as rising and falling levels", every(f.period));
             }
             Move::Fill => {
                 f = MotionFx::preset(Shape::Fill);
@@ -589,7 +591,7 @@ impl Director {
                 f.mirror = centred;
                 f.reverse = inward;
                 (mode, lagk) = (BarMode::Across, 0.25);
-                text = format!("colour sweep: the next colour wipes across the whole rig every {}, the bars a moment behind", beats(f.period));
+                text = format!("colour sweep: the next colour wipes across the whole rig {}, the bars a moment behind", every(f.period));
             }
         }
         f.origin = a0;

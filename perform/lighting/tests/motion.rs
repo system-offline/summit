@@ -1,0 +1,181 @@
+//! [motion] Moves across the rig (LIGHTING_MOTION.md): the generator's shows move instead of
+//! alternating, wedges and bars together; the motion measure (`motion::audit`) kept as a test.
+use std::sync::OnceLock;
+
+use perform_lighting::analysis::{analyse_pcm_v3 as analyse_pcm, Analysis};
+use perform_lighting::generate::{generate_with, GenParams};
+use perform_lighting::motion::audit::{audit, Report};
+use perform_lighting::motion::gen::{catalog, MotionParams};
+use perform_lighting::pixels::venue::pixel_bars_venue;
+use perform_lighting::soundswitch::venues;
+use perform_lighting::{Effect, Show, Venue};
+
+fn story() -> &'static Analysis {
+    static A: OnceLock<Analysis> = OnceLock::new();
+    A.get_or_init(|| {
+        let sr = 22050;
+        let (pcm, bpm, off, _) = summit_analysis::dramaturgy::synth_story_track(sr);
+        analyse_pcm(&pcm, sr, bpm, off)
+    })
+}
+
+fn rig() -> Venue {
+    let b = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/SoundSwitchVenues.bin")).unwrap();
+    pixel_bars_venue(&venues::import(&b, "MAIN", "motion").unwrap()).unwrap()
+}
+
+fn gen(f: impl Fn(&mut GenParams)) -> Show {
+    let mut p = GenParams::preset("club");
+    f(&mut p);
+    generate_with(story(), &p)
+}
+
+fn moves(s: &Show) -> Vec<String> {
+    let mut v: Vec<String> = s.blocks.iter().filter(|b| b.block.starts_with("motion_")).map(|b| b.block[7..].to_string()).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+fn motion_cues(s: &Show) -> usize {
+    s.tracks.iter().flat_map(|t| &t.cues).filter(|c| matches!(c.effect, Some(Effect::Motion(_)))).count()
+}
+
+/// The measure over a few variations of the story track.
+fn measure(f: impl Fn(&mut GenParams)) -> (f32, f32, f32, f32, f32) {
+    let v = rig();
+    let (mut wa, mut wm, mut ba, mut bm, mut lk) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    let n = 6;
+    for seed in 1..=n {
+        let r: Report = audit(&gen(|p| { p.seed = seed; f(p) }), &v);
+        wa += r.wedge_alternation();
+        wm += r.wedge_motion();
+        ba += r.bar_alternation();
+        bm += r.bar_motion();
+        lk += r.locked();
+    }
+    let k = n as f32;
+    (wa / k, wm / k, ba / k, bm / k, lk / k)
+}
+
+#[test]
+fn shows_move_instead_of_alternating() {
+    let off = measure(|p| p.motion = MotionParams::off());
+    let on = measure(|_| {});
+    println!("off: wedges alt {:.2} motion {:.2} · bars alt {:.2} motion {:.2} · locked {:.2}", off.0, off.1, off.2, off.3, off.4);
+    println!("on:  wedges alt {:.2} motion {:.2} · bars alt {:.2} motion {:.2} · locked {:.2}", on.0, on.1, on.2, on.3, on.4);
+    // alternation (two groups of fixtures taking turns) is a small minority of the lit bars…
+    assert!(on.0 <= 0.12, "wedge alternation {:.2}", on.0);
+    assert!(on.2 <= 0.15, "bar alternation {:.2}", on.2);
+    assert!(on.0 <= off.0 + 0.01 && on.2 <= off.2 + 0.01, "never more than before");
+    // … most of them are motion (three or more distinct curves across the rig)…
+    assert!(on.1 >= 0.6 && on.3 >= 0.6, "motion {:.2} {:.2}", on.1, on.3);
+    // … and wedges and bars move together more than they did
+    assert!(on.4 >= 0.45 && on.4 >= off.4 + 0.1, "locked {:.2} vs {:.2}", on.4, off.4);
+}
+
+/// The shows that alternated most before (a chase motif on two colours) are the ones that change most.
+#[test]
+fn the_alternating_shows_change_most() {
+    let v = rig();
+    let sr = 22050;
+    let (pcm, bpm, off) = summit_analysis::sections::synth_track(sr);
+    let an = analyse_pcm(&pcm, sr, bpm, off);
+    let mk = |seed: u64, motion: bool| {
+        let mut p = GenParams::preset("club");
+        p.seed = seed;
+        if !motion {
+            p.motion = MotionParams::off();
+        }
+        audit(&generate_with(&an, &p), &v)
+    };
+    let mut worst: Vec<(f32, u64)> = (1..=24u64).map(|seed| (mk(seed, false).wedge_alternation(), seed)).collect();
+    worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut n = 0;
+    for &(before, seed) in worst.iter().take(4).filter(|x| x.0 >= 0.2) {
+        let after = mk(seed, true).wedge_alternation();
+        println!("seed {seed}: wedge alternation {before:.2} → {after:.2}");
+        assert!(after <= 0.5 * before && after <= 0.2, "seed {seed}: {before:.2} → {after:.2}");
+        n += 1;
+    }
+    assert!(n >= 1, "some variation alternates without motion: {worst:?}");
+}
+
+#[test]
+fn off_has_no_moves_and_auto_names_them() {
+    let s = gen(|p| p.motion = MotionParams::off());
+    assert_eq!(motion_cues(&s), 0);
+    assert!(moves(&s).is_empty());
+    assert!(!s.sections.iter().any(|x| x.why.contains("motion: ")));
+    let s = gen(|_| {});
+    assert!(motion_cues(&s) > 4);
+    let used = moves(&s);
+    assert!(used.len() >= 3, "a kit of moves per track: {used:?}");
+    let cat = catalog();
+    assert_eq!(cat.len(), 11);
+    for m in &used {
+        let info = cat.iter().find(|i| i.id == m.as_str()).unwrap_or_else(|| panic!("{m} is in the catalog"));
+        assert!(!info.name.is_empty() && !info.name_ja.is_empty() && !info.about.is_empty() && !info.about_ja.is_empty());
+        // the section it plays in says so by name
+        assert!(s.sections.iter().any(|x| x.why.contains(&format!("motion: {}", info.name))), "{m}");
+    }
+    // every lane has a reason, on the phrase grid
+    for b in s.blocks.iter().filter(|b| b.block.starts_with("motion_")) {
+        assert!(!b.why.is_empty() && b.end > b.start);
+    }
+    assert!(s.meta.notes.iter().any(|n| n.starts_with("motion kit: ")));
+}
+
+#[test]
+fn same_seed_same_show_and_seeds_differ() {
+    let a = gen(|p| p.seed = 7).to_json();
+    assert_eq!(a, gen(|p| p.seed = 7).to_json());
+    let kits: std::collections::BTreeSet<Vec<String>> = (1..=8).map(|s| moves(&gen(|p| p.seed = s))).collect();
+    assert!(kits.len() >= 3, "tracks get different kits: {kits:?}");
+}
+
+#[test]
+fn each_move_can_be_switched_off() {
+    let all: Vec<String> = catalog().iter().map(|i| i.id.to_string()).collect();
+    for seed in 1..=4 {
+        let used = moves(&gen(|p| p.seed = seed));
+        // without the moves this show used, others cover
+        let s = gen(|p| { p.seed = seed; p.motion.off = used.clone() });
+        let now = moves(&s);
+        assert!(now.iter().all(|m| !used.contains(m)), "seed {seed}: {now:?} vs off {used:?}");
+        assert!(!now.is_empty(), "seed {seed}: the others cover");
+    }
+    // every move off = no moves
+    let s = gen(|p| p.motion.off = all.clone());
+    assert_eq!(motion_cues(&s), 0);
+    // the setting round-trips through the parameters JSON
+    let (p, err) = GenParams::parse(r#"{"style":"club","motion":{"mode":"auto","off":["bounce","wave"]}}"#);
+    assert!(err.is_none());
+    assert_eq!(p.motion.off, vec!["bounce".to_string(), "wave".to_string()]);
+    let (p, _) = GenParams::parse(r#"{"style":"club","motion":{"mode":"off"}}"#);
+    assert!(p.motion.is_off());
+    // parameters saved before motion: auto
+    let (p, _) = GenParams::parse(r#"{"style":"club"}"#);
+    assert_eq!(p.motion, MotionParams::default());
+}
+
+#[test]
+fn moves_follow_the_music() {
+    use perform_lighting::SectionKind;
+    for seed in 1..=6 {
+        let s = gen(|p| p.seed = seed);
+        // builds roll (when the roll is on) or keep a move; drops always move
+        for sec in s.sections.iter().filter(|x| x.kind == SectionKind::Drop && x.end - x.start >= 16.0) {
+            let moving = s.blocks.iter().any(|b| b.block.starts_with("motion_") && b.start < sec.end && sec.start < b.end);
+            assert!(moving, "seed {seed}: the drop at {} has a move", sec.start);
+        }
+        // moves start on the bar grid of their phrase
+        for t in s.tracks.iter().filter(|t| t.group == "wedges") {
+            for c in t.cues.iter() {
+                if let Some(Effect::Motion(m)) = &c.effect {
+                    assert!(m.period > 0.0 && (m.origin * 4.0).fract().abs() < 1e-6, "period {} origin {}", m.period, m.origin);
+                }
+            }
+        }
+    }
+}

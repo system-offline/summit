@@ -1,7 +1,7 @@
 //! [motion] The motion measure over a folder of analyses (`*.json` as the app caches them, or
 //! `*.analysis.json`): what the wedges and the bars do bar by bar in the generated shows.
 //!
-//! `motion_audit <analysis dir> [--params '<GenParams JSON or style>'] [--genres map.tsv] [--csv out.csv] [--fx] [--shows outdir]`
+//! `motion_audit <analysis dir> [--params '<GenParams JSON or style>'] [--genres map.tsv] [--csv out.csv] [--fx] [--shows outdir] [--motion-off]`
 //!
 //! `map.tsv`: `track_id<TAB>group<TAB>title` (the group column makes the per-genre table).
 //! Nothing is written except `--csv` / `--shows`; the venue is the test rig (10 wedges, 5 pixel bars).
@@ -36,6 +36,9 @@ fn main() {
     }
     if opt("--params").is_none() {
         params.ideas = perform_lighting::ideas::IdeaParams::auto(); // the app's default
+    }
+    if args.iter().any(|a| a == "--motion-off") {
+        params.motion = perform_lighting::motion::gen::MotionParams::off(); // the shows before the motion vocabulary
     }
     let genres: BTreeMap<String, (String, String)> = opt("--genres")
         .and_then(|f| std::fs::read_to_string(f).ok())

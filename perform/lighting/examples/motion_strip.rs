@@ -110,6 +110,33 @@ fn main() {
                 println!("{}: {why}", mv.id());
             }
         }
+        // every move in turn in one show (close-up films): `demo <out.json> [beats each]`
+        Some("demo") => {
+            let each: f64 = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(16.0);
+            let pals = [
+                [Color::rgb(255, 40, 0), Color::rgb(0, 70, 255), Color::rgb(255, 200, 0)],
+                [Color::rgb(0, 200, 255), Color::rgb(255, 0, 140), Color::rgb(255, 255, 255)],
+                [Color::rgb(255, 150, 0), Color::rgb(120, 0, 255), Color::rgb(0, 255, 120)],
+            ];
+            let mut s = Show::new(ShowMeta { track_id: "motion-demo".into(), title: Some("Motion close-ups".into()), bpm: 120.0, generator: "motion_strip".into(), venue: Some("MAIN (pixel bars)".into()), duration_ms: Move::ALL.len() as f64 * each * 500.0, ..Default::default() });
+            s.timebase = Timebase::Beats;
+            let (mut wc, mut bc) = (vec![], vec![]);
+            for (i, mv) in Move::ALL.into_iter().enumerate() {
+                let kind = match mv {
+                    Move::Roll => VarKind::Develop,
+                    Move::Bounce | Move::CentreOut | Move::OutsideIn => VarKind::Statement,
+                    _ => VarKind::Groove,
+                };
+                let shape = if matches!(mv, Move::CentreOut | Move::Wave) { perform_lighting::motif::Shape::CentreOut } else { perform_lighting::motif::Shape::Linear };
+                let t0 = i as f64 * each;
+                let (w, b, why) = Director::demo(shape).demo_cues(mv, kind, pals[i % 3], t0, t0 + each, false);
+                println!("{:>5.1} s  {}: {why}", t0 * 0.5, mv.id());
+                wc.extend(w);
+                bc.extend(b);
+            }
+            s.tracks = vec![GroupTrack { group: "wedges".into(), cues: wc }, GroupTrack { group: "bars".into(), cues: bc }];
+            std::fs::write(&a[1], s.to_json()).unwrap();
+        }
         Some("show") => {
             let show = Show::from_json(&std::fs::read_to_string(&a[1]).expect("show")).expect("show json");
             let from: f64 = a[3].parse().unwrap();
@@ -117,6 +144,6 @@ fn main() {
             let step: f64 = a.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.25);
             sheet(&show, &v, from, beats, step, std::path::Path::new(&a[2]));
         }
-        _ => eprintln!("motion_strip moves <outdir> [shape] [kind] | show <show.json> <out.ppm> <from beat> [beats] [step]"),
+        _ => eprintln!("motion_strip moves <outdir> [shape] [kind] | demo <out.json> [beats each] | show <show.json> <out.ppm> <from beat> [beats] [step]"),
     }
 }
