@@ -226,6 +226,10 @@ pub fn light_weight(truth: LClass, lit: LClass) -> f64 {
 
 // ───────────────────────────── labelled score ─────────────────────────────
 
+/// The "± 1 beat" window, in beats: *less than* a beat away, i.e. on the right beat. A boundary on
+/// the neighbouring beat (a bar line one beat off) is a miss; it is a hit at ± ½ bar.
+pub const ON_BEAT: f64 = 0.95;
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct HitRate {
     /// truth boundaries (certain ones) with a predicted boundary inside the tolerance
@@ -327,13 +331,13 @@ pub fn score_track(t: &TruthTrack, pred: &[PredSection]) -> TrackScore {
     let t0 = t.sections.first().map(|s| s.start_ms).unwrap_or(0.0);
     let pb: Vec<f64> = boundaries(pred).into_iter().filter(|&x| x > t0 + beat(t0) && x < t.end_ms - beat(t.end_ms)).collect();
     let mut s = TrackScore { n_truth: all.len(), n_pred: pb.len(), peak_entries: peaks.len(), ..Default::default() };
-    s.hit_1beat = hit_rate(&certain, &all, &pb, &|x| beat(x));
-    s.hit_half_bar = hit_rate(&certain, &all, &pb, &|x| 2.0 * beat(x));
-    s.hit_1bar = hit_rate(&certain, &all, &pb, &|x| 4.0 * beat(x));
+    s.hit_1beat = hit_rate(&certain, &all, &pb, &|x| ON_BEAT * beat(x));
+    s.hit_half_bar = hit_rate(&certain, &all, &pb, &|x| 2.05 * beat(x));
+    s.hit_1bar = hit_rate(&certain, &all, &pb, &|x| 4.05 * beat(x));
     let near = |x: f64| pb.iter().map(|&p| p - x).min_by(|a, b| a.abs().total_cmp(&b.abs()));
     for &x in &certain {
         if let Some(d) = near(x) {
-            if d.abs() <= 8.0 * beat(x) + 1e-6 {
+            if d.abs() <= 8.05 * beat(x) {
                 s.offsets_beats.push(d / beat(x));
             }
         }
@@ -342,18 +346,18 @@ pub fn score_track(t: &TruthTrack, pred: &[PredSection]) -> TrackScore {
     for &x in &peaks {
         if let Some(d) = near(x) {
             let b = d / beat(x);
-            if b.abs() <= 8.0 + 1e-6 {
+            if b.abs() <= 8.05 {
                 s.peak_offsets_beats.push(b);
             }
-            p1 += (b.abs() <= 1.0 + 1e-6) as usize;
-            p4 += (b.abs() <= 4.0 + 1e-6) as usize;
+            p1 += (b.abs() <= ON_BEAT) as usize;
+            p4 += (b.abs() <= 4.05) as usize;
         }
     }
     s.peak_hit_1beat = if peaks.is_empty() { 1.0 } else { p1 as f64 / peaks.len() as f64 };
     s.peak_hit_1bar = if peaks.is_empty() { 1.0 } else { p4 as f64 / peaks.len() as f64 };
     s.mean_offset_beats = mean(&s.offsets_beats);
     s.peak_mean_offset_beats = mean(&s.peak_offsets_beats);
-    s.over_seg = if pb.is_empty() { 0.0 } else { 1.0 - match_count(&pb, &all, |x| 4.0 * beat(x)) as f64 / pb.len() as f64 };
+    s.over_seg = if pb.is_empty() { 0.0 } else { 1.0 - match_count(&pb, &all, |x| 4.05 * beat(x)) as f64 / pb.len() as f64 };
     s.under_seg = 1.0 - s.hit_1bar.recall;
     s.seg_ratio = (pb.len() + 1) as f64 / (all.len() + 1) as f64;
 
@@ -864,7 +868,7 @@ pub fn agreement(a: &[PredSection], b: &[PredSection], beat_ms: f64) -> Agreemen
             0.0
         }
     };
-    let far = |x: &[f64], y: &[f64]| x.iter().copied().filter(|&t| !y.iter().any(|&u| (u - t).abs() <= 4.0 * beat_ms + 1e-6)).collect::<Vec<_>>();
+    let far = |x: &[f64], y: &[f64]| x.iter().copied().filter(|&t| !y.iter().any(|&u| (u - t).abs() <= 4.05 * beat_ms)).collect::<Vec<_>>();
     let end = a.last().map(|s| s.end_ms).unwrap_or(0.0).min(b.last().map(|s| s.end_ms).unwrap_or(0.0));
     let start = a.first().map(|s| s.start_ms).unwrap_or(0.0).max(b.first().map(|s| s.start_ms).unwrap_or(0.0));
     let (mut n, mut same) = (0.0, 0.0);
@@ -876,7 +880,7 @@ pub fn agreement(a: &[PredSection], b: &[PredSection], beat_ms: f64) -> Agreemen
         }
         t += 50.0;
     }
-    Agreement { f1_1beat: f1(beat_ms), f1_1bar: f1(4.0 * beat_ms), same_class: if n > 0.0 { same / n } else { 1.0 }, only_a_ms: far(&ba, &bb), only_b_ms: far(&bb, &ba) }
+    Agreement { f1_1beat: f1(ON_BEAT * beat_ms), f1_1bar: f1(4.05 * beat_ms), same_class: if n > 0.0 { same / n } else { 1.0 }, only_a_ms: far(&ba, &bb), only_b_ms: far(&bb, &ba) }
 }
 
 /// Map a section list's times (`t → t * scale + shift_ms`): to bring the analysis of perturbed audio
