@@ -130,6 +130,26 @@ struct ShowVideoTests {
         #expect(b > 330_000_000 && b < 360_000_000)
     }
 
+    @Test func sixtyIsTheDefaultAndCutsStayOnTheBeat() {
+        #expect(spec().quality == .p1080_60)
+        #expect(SVPQuality.allCases.first == .p1080_60 && SVPQuality.allCases.contains(.p1080_120))
+        // 138 BPM: bars are not whole frames at 60 fps. A cut shows on the frame nearest to it, never more than
+        // half a frame (8.4 ms) away, at 60 and at 120.
+        let edl = SVREDL.testReel(duration: 30, bpm: 138)
+        for fps in [60.0, 120.0] {
+            let frame = 1000 / fps
+            for s in edl.shots.dropFirst() {
+                let cut = s.outStart
+                var first = -1
+                for i in Int(cut / frame) - 3...Int(cut / frame) + 3 where edl.plan(atMs: Double(i) * frame, frameMs: frame).shot == edl.shots.firstIndex(where: { $0.id == s.id }) {
+                    first = i; break
+                }
+                #expect(first >= 0)
+                #expect(abs(Double(first) * frame - cut) <= frame / 2 + 0.02)
+            }
+        }
+    }
+
     // MARK: end to end
 
     static let show = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("summit/data/lighting/shows/8b6ac8ed59da42b4.json").path

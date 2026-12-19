@@ -373,7 +373,7 @@ struct SVPMakeSheet: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("video.style") private var style = SVPStyle.showcase
     @AppStorage("video.length") private var length = SVPLength.full
-    @AppStorage("video.quality") private var quality = SVPQuality.p1080_120
+    @AppStorage("video.quality2") private var quality = SVPQuality.p1080_60   // "quality2": 60 became the default
     @AppStorage("video.titles") private var titles = false
     private var q: SVPQueue { SVPQueue.shared }
 

@@ -76,15 +76,16 @@ final class SVPQueue {
     // MARK: measured speed
 
     /// Frames per second this Mac has rendered at this quality (all finished jobs), nil before the first.
+    /// (`fps2`: speeds measured before the faster renderer no longer apply.)
     func measuredFPS(_ q: SVPQuality) -> Double? {
-        let v = UserDefaults.standard.double(forKey: "video.fps.\(q.rawValue)")
+        let v = UserDefaults.standard.double(forKey: "video.fps2.\(q.rawValue)")
         return v > 0 ? v : nil
     }
     private func recordSpeed(_ r: SVPJobRecord) {
         guard r.renderSeconds > 1, r.renderedFrames > 0 else { return }
         let fps = Double(r.renderedFrames) / r.renderSeconds
         let old = measuredFPS(r.spec.quality)
-        UserDefaults.standard.set(old.map { 0.5 * $0 + 0.5 * fps } ?? fps, forKey: "video.fps.\(r.spec.quality.rawValue)")
+        UserDefaults.standard.set(old.map { 0.5 * $0 + 0.5 * fps } ?? fps, forKey: "video.fps2.\(r.spec.quality.rawValue)")
     }
 
     // MARK: queueing
@@ -360,7 +361,7 @@ final class SVPQueue {
                 let d = UserDefaults.standard
                 let style = d.string(forKey: "video.style").flatMap(SVPStyle.init(rawValue:)) ?? .showcase
                 let length = d.string(forKey: "video.length").flatMap(SVPLength.init(rawValue:)) ?? .full
-                let quality = d.string(forKey: "video.quality").flatMap(SVPQuality.init(rawValue:)) ?? .p1080_120
+                let quality = d.string(forKey: "video.quality2").flatMap(SVPQuality.init(rawValue:)) ?? .p1080_60
                 enqueue(trackID: String(part.dropFirst(5)), style: style, length: length, quality: quality, titles: d.bool(forKey: "video.titles"))
                 log("make \(part.dropFirst(5)) \(style.rawValue) \(length.rawValue) \(quality.rawValue)")
             }
