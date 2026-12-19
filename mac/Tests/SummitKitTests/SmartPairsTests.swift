@@ -149,7 +149,7 @@ final class PairServer: @unchecked Sendable {
         // Forget, then undo: the same pair comes back (note, cue, creation time), then redo forgets it again.
         s.remove(p, announce: false)
         #expect(s.pairs(of: "a").isEmpty && s.revision > rev)
-        try await Task.sleep(for: .milliseconds(50))
+        for _ in 0..<100 where !server.rows.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
         #expect(server.rows.isEmpty)
         um.undo()
         await s.settle()
@@ -157,7 +157,7 @@ final class PairServer: @unchecked Sendable {
         #expect(back.note == p.note && back.exit_cue == "hot:C" && back.created_at == p.created_at)
         #expect(um.canRedo)
         um.redo()
-        try await Task.sleep(for: .milliseconds(50))
+        for _ in 0..<100 where !(s.pair(from: "a", to: "b") == nil && server.rows.isEmpty) { try await Task.sleep(for: .milliseconds(50)) }
         #expect(s.pair(from: "a", to: "b") == nil)
         #expect(server.rows.isEmpty)
     }
@@ -167,7 +167,8 @@ final class PairServer: @unchecked Sendable {
         _ = await s.add(from: "x", to: "y")
         #expect(s.pairs.count == 1)
         um.undo()
-        try await Task.sleep(for: .milliseconds(50))
+        // Poll: under a loaded train the server delete can land well after 50 ms.
+        for _ in 0..<100 where !(s.pairs.isEmpty && server.rows.isEmpty) { try await Task.sleep(for: .milliseconds(50)) }
         #expect(s.pairs.isEmpty && server.rows.isEmpty)
     }
 
