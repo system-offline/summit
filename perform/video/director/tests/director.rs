@@ -1,11 +1,12 @@
 //! The director's contract: valid EDLs, deterministic, real time (the show is never warped), no
-//! people, long takes cut on bar lines, drops found and framed, and the rules of DIRECTION.md
-//! (30°, 180°, speed limits, holds, never framing darkness).
+//! people, long takes cut on bar lines, every frame from in front of the rig and level, the push-in
+//! through each build and the hard cut back out, low and wide, on each drop, and the rules of
+//! DIRECTION.md (no jump cuts, speed limits, holds, never framing darkness).
 
 use perform_lighting::analysis::{analyse_pcm_v3 as analyse_pcm, synth_track, Analysis, SectionKind}; // pinned to v3 sections: these tests check the camera, not segmentation
 use perform_lighting::{Show, Venue};
 use summit_director::edl::{timing_u, TransitionKind};
-use summit_director::engine::{line_side, thirty_ok};
+use summit_director::engine::{cut_reads, image_size, in_front};
 use summit_director::highlight;
 use summit_director::{direct_show, Cut, Edl, LightField, Options, Stage, Style, Timeline, STYLES};
 
@@ -58,9 +59,6 @@ fn check(edl: &Edl, tl: &Timeline, style: &Style, stage: &Stage) {
     let problems = edl.validate();
     assert!(problems.is_empty(), "{tag}: {problems:?}");
     assert!(edl.notes.iter().all(|n| !n.contains("relaxed") && !n.contains("crossed")), "{tag}: {:?}", edl.notes);
-    let splices: Vec<f64> = edl.program.audio.iter().skip(1).map(|a| a.out_start_ms).collect();
-    let mut side: Option<bool> = None;
-    let mut prev_neutral = true;
     for (i, s) in edl.shots.iter().enumerate() {
         let t = s.src_start_ms / 1000.0;
         // real time: the show is sampled at the audio's time, everywhere in the shot
@@ -72,8 +70,9 @@ fn check(edl: &Edl, tl: &Timeline, style: &Style, stage: &Stage) {
         if i > 0 {
             assert!(tl.off_bar_beats(t) < 0.01, "{tag}: shot {} ({}) starts off the bar line", s.id, s.section);
         }
-        // holds scale with energy
-        assert!(s.duration_ms() / 1000.0 <= style.max_hold(s.energy) * 1.05 + tl.bar_len(), "{tag}: shot {} holds {} s at energy {}", s.id, s.duration_ms() / 1000.0, s.energy);
+        // holds scale with energy; the push-in is one move as long as its build, up to the style's limit
+        let hold = if s.name == "push_in" { style.push_max.max(style.max_hold(s.energy)) } else { style.max_hold(s.energy) };
+        assert!(s.duration_ms() / 1000.0 <= hold * 1.05 + tl.bar_len(), "{tag}: shot {} holds {} s at energy {}", s.id, s.duration_ms() / 1000.0, s.energy);
         // the timing curve never runs backwards
         let mut last = -1.0;
         for k in 0..=50 {
@@ -81,25 +80,48 @@ fn check(edl: &Edl, tl: &Timeline, style: &Style, stage: &Stage) {
             assert!(u >= last - 1e-9 && (0.0..=1.0).contains(&u), "{tag}: shot {} timing", s.id);
             last = u;
         }
-        // never pointing at nothing (forced shots are framed on the whole rig or on a chosen lens)
-        let forced = matches!(s.name.as_str(), "hero_wide" | "pull_back");
-        if !forced {
-            assert!(s.score.lit_seen >= 0.6, "{tag}: shot {} ({}) sees the light only {} of the time", s.id, s.name, s.score.lit_seen);
-        }
-        // 30° and 180° rules
+        // never pointing at nothing
+        assert!(s.score.lit_seen >= 0.6, "{tag}: shot {} ({}) sees the light only {} of the time", s.id, s.name, s.score.lit_seen);
+        // in front of the rig, level, on a sensible lens, the whole way through
+        framed(s, stage, &tag);
+        // no jump cuts: every cut changes the frame
         if i > 0 {
             let p = &edl.shots[i - 1];
-            let boundary = p.section != s.section || splices.iter().any(|x| (x - s.out_start_ms).abs() < 1.0);
-            if !forced {
-                assert!(thirty_ok(&p.camera_at(p.out_end_ms), &s.camera_at(s.out_start_ms)), "{tag}: jump cut {} ({}) → {} ({})", p.id, p.name, s.id, s.name);
-            }
-            if let (Some(a), Some(b)) = (side, line_side(s, stage.line_z)) {
-                assert!(a == b || boundary || prev_neutral || forced, "{tag}: shot {} crosses the line", s.id);
-            }
+            assert!(cut_reads(&p.camera_at(p.out_end_ms), &s.camera_at(s.out_start_ms)), "{tag}: jump cut {} ({}) → {} ({})", p.id, p.name, s.id, s.name);
+            assert!(p.name != s.name, "{tag}: {} twice in a row at shot {}", s.name, s.id);
         }
-        prev_neutral = line_side(s, stage.line_z).is_none();
-        if let Some(x) = line_side(s, stage.line_z) {
-            side = Some(x);
+    }
+}
+
+/// The framing every shot must keep (DIRECTION.md section 3): audience side, within 20° of the
+/// centre line, looking within 12° of straight upstage, horizon level, between the floor and 3 m,
+/// 18–35 mm, never a close-up; a wide shot holds every fixture, a medium one the middle of the rig
+/// with the camera on the centre line.
+fn framed(s: &summit_director::Shot, stage: &Stage, tag: &str) {
+    let c = stage.center;
+    assert!(in_front(s, stage.line_z), "{tag}: shot {} ({}) is behind the rig", s.id, s.name);
+    for k in 0..=8 {
+        let cam = s.camera_at(s.out_start_ms + s.duration_ms() * k as f64 / 8.0);
+        let at = format!("{tag}: shot {} ({}) at {k}/8", s.id, s.name);
+        let d = [cam.look_at[0] - cam.pos[0], cam.look_at[1] - cam.pos[1], cam.look_at[2] - cam.pos[2]];
+        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let (yaw, pitch) = (d[0].abs().atan2(-d[2]).to_degrees(), (d[1] / len).asin().to_degrees());
+        let az = (cam.pos[0] - c[0]).abs().atan2(cam.pos[2] - c[2]).to_degrees();
+        assert_eq!(cam.roll_deg, 0.0, "{at}: tilted horizon");
+        assert!(yaw <= 12.0 && az <= 20.0, "{at}: off axis (yaw {yaw:.1}°, {az:.1}° off the centre line)");
+        assert!((-12.0..=25.0).contains(&pitch), "{at}: pitch {pitch:.1}°");
+        assert!((0.15..=3.0).contains(&cam.pos[1]), "{at}: height {}", cam.pos[1]);
+        assert!((18.0..=35.0).contains(&cam.focal_mm), "{at}: {} mm", cam.focal_mm);
+        // how much of the rig's width the frame holds where the rig stands
+        let seen = 2.0 * (cam.pos[2] - c[2]) * 18.0 / cam.focal_mm / (2.0 * stage.half_width);
+        assert!(seen >= 0.6, "{at}: a close-up ({:.0} % of the rig)", seen * 100.0);
+        let inside = |f: &summit_director::stage::Fx| cam.project([f.pos[0], f.pos[1] + 0.2, f.pos[2]], 16.0 / 9.0).is_some_and(|(x, y, _)| x.abs() < 1.0 && y.abs() < 1.0);
+        let whole = s.size == "wide" && !(s.name == "push_in" && k > 0) && s.name != "pull_back";
+        if whole {
+            assert!(stage.fixtures.iter().all(inside), "{at}: a wide shot with part of the rig out of frame");
+        } else {
+            assert!((cam.pos[0] - c[0]).abs() < 1e-6, "{at}: a part of the rig, not on the centre line");
+            assert!(stage.fixtures.iter().filter(|f| (f.pos[0] - c[0]).abs() < 0.3 * stage.half_width * 2.0).all(inside), "{at}: the middle of the rig is not in frame");
         }
     }
 }
@@ -150,7 +172,7 @@ fn the_film_is_the_show_in_real_time_with_nobody_in_it() {
         let edl = direct_show(&show, &venue, Some(&a), &Options { style: id.to_string(), ..Options::default() });
         assert!(edl.overlays.is_empty());
         let json = edl.to_json();
-        for gone in ["crowd", "foreground", "shake", "handheld", "show_time", "whip", "flash", "silhouette", "hyperlapse", "dutch"] {
+        for gone in ["crowd", "foreground", "shake", "handheld", "show_time", "whip", "flash", "silhouette", "hyperlapse", "dutch", "macro", "top_down", "rack_focus", "side_profile", "orbit", "beam_follow", "drone"] {
             assert!(!json.contains(gone), "{id}: {gone:?} is still in the EDL");
         }
         // program time is track time
@@ -159,36 +181,67 @@ fn the_film_is_the_show_in_real_time_with_nobody_in_it() {
         let mut bars: Vec<f64> = edl.shots.iter().map(|s| s.duration_ms() / 1000.0 / tl.bar_len()).collect();
         bars.sort_by(|a, b| a.total_cmp(b));
         assert!(bars[bars.len() / 2] >= 3.99 && bars[0] >= 1.99 && *bars.last().unwrap() <= 32.01, "{id}: {bars:?}");
-        // varied angles: no shot type takes more than about a quarter of the film
+        // varied frames: no shot type takes more than about a third of the film
         for s in &edl.shots {
             let n = edl.shots.iter().filter(|x| x.name == s.name).count();
-            assert!(n as f64 <= (0.25 * edl.shots.len() as f64).max(2.0) + 1.0, "{id}: {} is {n} of {} shots", s.name, edl.shots.len());
+            assert!(n as f64 <= (edl.shots.len() as f64 / 3.0).max(2.0) + 1.0, "{id}: {} is {n} of {} shots", s.name, edl.shots.len());
         }
-        // the camera moves smoothly: no roll beyond a rare, slight tilt
-        let tilted = edl.shots.iter().filter(|s| s.name != "top_down" && s.keys.iter().any(|k| k.roll_deg.abs() > 0.01)).count();
-        assert!(tilted * 4 <= edl.shots.len() && edl.shots.iter().all(|s| s.keys.iter().all(|k| k.roll_deg.abs() <= 10.0)));
+        // the horizon is level in every frame, and nothing is a close-up
+        assert!(edl.shots.iter().all(|s| s.keys.iter().all(|k| k.roll_deg == 0.0) && matches!(s.size.as_str(), "wide" | "medium")));
     }
 }
 
+/// The move the films are built around: a slow push-in down the centre line through the build,
+/// released on the drop's downbeat by a hard cut back out to a wider frame near the floor, looking
+/// up into the whole rig, locked off and then drifting. The biggest drop gets the lowest, widest
+/// frame of the film.
 #[test]
-fn the_drop_is_a_hard_cut_to_the_widest_shot() {
+fn the_build_pushes_in_and_the_drop_cuts_back_out_low_and_wide() {
     let (a, show, venue) = fixture();
     let tl = timeline(&a, &show);
+    let stage = Stage::from_venue(&venue);
     let drops: Vec<f64> = tl.sections.iter().filter(|s| s.kind == SectionKind::Drop).map(|s| s.start).collect();
     assert!(!drops.is_empty(), "{:?}", tl.sections);
+    let dist = |c: &summit_director::Camera| c.pos[2] - stage.center[2];
     for (id, _) in STYLES {
         let edl = direct_show(&show, &venue, Some(&a), &opts(id, Cut::Full, 1));
+        let mut floor = 0;
         for d in &drops {
             let i = edl.shots.iter().position(|s| (s.src_start_ms / 1000.0 - d).abs() < 0.001).unwrap_or_else(|| panic!("no cut on the drop at {d}"));
-            let (hero, before) = (&edl.shots[i], &edl.shots[i - 1]);
-            assert_eq!(hero.name, "hero_wide");
-            assert_eq!(hero.transition_in.kind, TransitionKind::Cut, "drops are hard cuts");
+            let (hit, push) = (&edl.shots[i], &edl.shots[i - 1]);
             assert!(tl.off_bar_beats(*d) < 0.01);
-            let widest = edl.shots.iter().filter(|s| s.name != "top_down").map(|s| s.keys[0].focal_mm).fold(f64::INFINITY, f64::min);
-            assert!(hero.keys[0].focal_mm <= widest + 1e-9, "the drop opens on the widest lens of the film");
-            assert_eq!(before.section, "build");
-            assert!(hero.score.coverage >= 0.8, "the whole rig is in the drop's frame: {}", hero.score.coverage);
+            // the build: one push, dead centre, closing in and tightening all the way, never fast
+            assert_eq!((push.name.as_str(), push.section.as_str()), ("push_in", "build"));
+            assert!(push.duration_ms() >= 6000.0, "a push long enough to read: {} ms", push.duration_ms());
+            let (p0, p1) = (push.camera_at(push.out_start_ms), push.camera_at(push.out_end_ms));
+            assert!(image_size(&p1) >= 1.35 * image_size(&p0), "the push tightens: {} → {}", image_size(&p0), image_size(&p1));
+            let mut last = image_size(&p0);
+            for k in 1..=20 {
+                let c = push.camera_at(push.out_start_ms + push.duration_ms() * k as f64 / 20.0);
+                assert!(image_size(&c) > last && (c.pos[0] - stage.center[0]).abs() < 1e-6, "the push never stops or strays");
+                last = image_size(&c);
+            }
+            assert!(push.peak_speed().0 <= 0.75, "a slow push: {} m/s", push.peak_speed().0);
+            assert!(push.timing.last().is_some_and(|k| !k.rest), "still moving when the drop lands");
+            // the drop: a hard cut, wider than where the push ended and from further back, near the floor, looking up
+            assert!(matches!(hit.name.as_str(), "low_wide" | "floor_wide"), "{}", hit.name);
+            assert_eq!(hit.transition_in.kind, TransitionKind::Cut, "drops are hard cuts");
+            let h0 = hit.camera_at(hit.out_start_ms);
+            assert!(image_size(&p1) >= 1.5 * image_size(&h0) && dist(&h0) > dist(&p1) && h0.focal_mm < p1.focal_mm, "back out: wider and further than the push ended");
+            assert!(h0.pos[1] <= 0.5 && h0.pos[1] < p1.pos[1] - 0.5 && h0.look_at[1] > h0.pos[1] + 1.5, "near the floor, looking up: {:?}", h0);
+            assert!(hit.score.coverage >= 0.8, "the whole rig is in the drop's frame: {}", hit.score.coverage);
+            // locked off for the first half of the shot, then it drifts in
+            let half = hit.camera_at(hit.out_start_ms + hit.duration_ms() * 0.45);
+            assert_eq!(half.pos, h0.pos, "held on the drop");
+            assert!(dist(&hit.camera_at(hit.out_end_ms)) < dist(&h0) - 0.1, "then a drift in");
+            if hit.name == "floor_wide" {
+                floor += 1;
+                let lowest = edl.shots.iter().flat_map(|s| s.keys.iter()).map(|k| k.pos[1]).fold(f64::INFINITY, f64::min);
+                let widest = edl.shots.iter().flat_map(|s| s.keys.iter()).map(|k| k.focal_mm).fold(f64::INFINITY, f64::min);
+                assert!(h0.pos[1] <= lowest + 1e-9 && h0.focal_mm <= widest + 1e-9, "the biggest drop: the lowest, widest frame of the film");
+            }
         }
+        assert_eq!(floor, 1, "{id}: exactly one drop is the biggest");
         // quiet parts dissolve
         assert!(edl.shots.iter().any(|s| s.transition_in.kind == TransitionKind::Dissolve), "{id}");
     }
@@ -213,7 +266,8 @@ fn the_highlight_is_built_on_the_drop() {
         }
         let edl = direct_show(&show, &venue, Some(&a), &Options { overlays: true, ..opts("showcase", Cut::Highlight { seconds }, 1) });
         assert!((edl.program.duration_ms / 1000.0 - total).abs() < 0.01);
-        assert!(edl.shots.iter().any(|s| (s.src_start_ms / 1000.0 - best).abs() < 0.001 && s.name == "hero_wide"), "a cut lands on the drop");
+        let i = edl.shots.iter().position(|s| (s.src_start_ms / 1000.0 - best).abs() < 0.001).expect("a cut lands on the drop");
+        assert_eq!((edl.shots[i - 1].name.as_str(), edl.shots[i].name.as_str()), ("push_in", "floor_wide"), "the push-in and the cut back out are in the highlight");
         assert!(edl.overlays.iter().any(|o| o.kind == "title") && edl.overlays.iter().any(|o| o.kind == "end_card"));
     }
 }
@@ -271,12 +325,14 @@ fn real_tracks() {
                 let edl = direct_show(&show, &venue, Some(&a), &opts(style, cut, 1));
                 check(&edl, &tl, &Style::preset(style), &stage);
                 if cut == Cut::Full {
-                    for s in edl.shots.iter().filter(|s| s.name != "hero_wide") {
+                    for s in edl.shots.iter().filter(|s| !matches!(s.name.as_str(), "push_in" | "low_wide")) {
                         let n = edl.shots.iter().filter(|x| x.name == s.name).count();
-                        assert!(n as f64 <= (0.25 * edl.shots.len() as f64).max(2.0) + 1.0, "{id} {style}: {} is {n} of {} shots", s.name, edl.shots.len());
+                        assert!(n as f64 <= (edl.shots.len() as f64 / 3.0).max(2.0) + 1.0, "{id} {style}: {} is {n} of {} shots", s.name, edl.shots.len());
                     }
                     for d in tl.sections.iter().filter(|s| s.kind == SectionKind::Drop && s.start > 0.0) {
-                        assert!(edl.shots.iter().any(|s| (s.src_start_ms / 1000.0 - d.start).abs() < 0.001 && s.name == "hero_wide"), "{id}: drop at {} not cut on", d.start);
+                        let i = edl.shots.iter().position(|s| (s.src_start_ms / 1000.0 - d.start).abs() < 0.001).unwrap_or_else(|| panic!("{id}: drop at {} not cut on", d.start));
+                        assert!(matches!(edl.shots[i].name.as_str(), "low_wide" | "floor_wide") && edl.shots[i].transition_in.kind == TransitionKind::Cut, "{id}: drop at {}", d.start);
+                        assert_eq!(edl.shots[i - 1].name, "push_in", "{id}: no push-in into the drop at {}", d.start);
                     }
                 }
             }
@@ -325,39 +381,65 @@ fn dim_passages_are_lifted_and_black_stays_black() {
     }
 }
 
+/// Without drops the choruses are where the film hits: the same push-in and cut back out.
 #[test]
-fn the_beam_row_looks_along_the_cones_from_outside_them() {
-    use summit_director::edl::path_at;
+fn a_track_without_drops_hits_on_its_choruses() {
+    let (mut a, show, venue) = fixture();
+    for s in a.sections.iter_mut() {
+        s.kind = match s.kind {
+            SectionKind::Drop => SectionKind::Chorus,
+            SectionKind::Build => SectionKind::Verse,
+            k => k,
+        };
+    }
+    let tl = timeline(&a, &show);
+    let hits = tl.peaks();
+    assert!(!hits.is_empty() && tl.sections.iter().all(|s| s.kind != SectionKind::Drop));
+    let edl = direct_show(&show, &venue, Some(&a), &opts("showcase", Cut::Full, 1));
+    check(&edl, &tl, &Style::preset("showcase"), &Stage::from_venue(&venue));
+    for h in hits {
+        let i = edl.shots.iter().position(|s| (s.src_start_ms / 1000.0 - h).abs() < 0.001).expect("a cut on the chorus");
+        assert!(matches!(edl.shots[i].name.as_str(), "low_wide" | "floor_wide") && edl.shots[i].transition_in.kind == TransitionKind::Cut);
+        assert!(edl.shots[i - 1].name == "push_in" && edl.shots[i - 1].duration_ms() >= 6000.0, "the last phrase before it is the push");
+    }
+}
+
+/// Every shot in the vocabulary, at every energy: built whole, from the front (the same checks as
+/// on a film), and slow.
+#[test]
+fn the_vocabulary_is_all_front_of_rig() {
     use summit_director::shots::{build, ShotCtx, ShotKind};
     let stage = Stage::from_venue(&venue());
-    let lit = vec![1.0f32; stage.fixtures.len()];
-    let wedges: Vec<_> = stage.fixtures.iter().filter(|f| f.kind != "bar").collect();
-    for (fi, f) in stage.fixtures.iter().enumerate().filter(|(_, f)| f.kind != "bar") {
-        for (side, energy) in [(1.0, 0.2), (-1.0, 1.0)] {
-            let mut rng = summit_director::Rng::new(1);
-            let p = build(ShotKind::BeamRow, &mut ShotCtx { stage: &stage, dur: 8.0, energy, motion: 1.0, side, lit: &lit, centroid_x: 0.0, fixture: Some(fi), rng: &mut rng });
-            let (first, last) = (path_at(&p.keys, p.path, 0.0), path_at(&p.keys, p.path, 1.0));
-            // a dolly parallel to the row: only x changes
-            assert!((first.pos[1] - last.pos[1]).abs() < 1e-9 && (first.pos[2] - last.pos[2]).abs() < 1e-9 && (last.pos[0] - first.pos[0]) * side > 0.5);
-            for i in 0..=10 {
-                let c = path_at(&p.keys, p.path, i as f64 / 10.0);
-                // outside every cone
-                for w in &wedges {
-                    let lens = [w.pos[0], w.pos[1] + 0.2, w.pos[2]];
-                    let d = [c.pos[0] - lens[0], c.pos[1] - lens[1], c.pos[2] - lens[2]];
-                    let along = d[0] * w.aim[0] + d[1] * w.aim[1] + d[2] * w.aim[2];
-                    let off = ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) - along * along).max(0.0).sqrt();
-                    assert!(along < 0.0 || off > along * w.half_angle.tan() + 0.3, "fixture {}: camera inside the cone of {}", f.id, w.id);
-                }
-                // looking along the row
-                let v = [c.look_at[0] - c.pos[0], c.look_at[1] - c.pos[1], c.look_at[2] - c.pos[2]];
-                assert!(v[0] * side > 3.0 * v[2].abs() && v[0] * side > 2.0 * v[1].abs());
-                // with a sequence of beams in frame (2 m up each cone), unless it has reached the end of the row
-                let ahead = wedges.iter().filter(|w| (w.pos[0] - c.pos[0]) * side > 0.5).count();
-                let seen = wedges.iter().filter(|w| c.project([w.pos[0] + w.aim[0] * 2.0, 0.2 + w.aim[1] * 2.0, w.pos[2] + w.aim[2] * 2.0], 16.0 / 9.0).is_some_and(|(x, y, _)| x.abs() < 1.0 && y.abs() < 1.0)).count();
-                assert!(ahead >= 8, "the whole row is ahead of the lens");
-                assert!(seen >= 4, "fixture {} side {side}: {seen} beams in frame of {ahead} ahead", f.id);
-            }
+    assert_eq!(ShotKind::ALL.map(|k| k.name()), ["wide_hold", "push_in", "low_wide", "floor_wide", "truck", "pull_back", "crane_down", "crane_up", "centre", "low_centre"]);
+    for kind in ShotKind::ALL {
+        for (side, energy, dur, motion) in [(1.0, 0.1, 30.0, 1.0), (-1.0, 0.5, 7.5, 1.0), (1.0, 1.0, 3.5, 1.0), (-1.0, 1.0, 15.0, 0.45)] {
+            let p = build(kind, &ShotCtx { stage: &stage, dur, energy, motion, side });
+            let (t0, t1) = (1000.0, 1000.0 + dur * 1000.0);
+            let s = summit_director::Shot {
+                id: 1,
+                name: kind.name().into(),
+                size: kind.size().into(),
+                out_start_ms: t0,
+                out_end_ms: t1,
+                src_start_ms: t0,
+                src_end_ms: t1,
+                start_beat: 0.0,
+                end_beat: 1.0,
+                section: "drop".into(),
+                energy,
+                rig: p.rig,
+                path: p.path,
+                keys: p.keys,
+                ease: p.ease.name().into(),
+                timing: vec![summit_director::edl::TimingKey { t_ms: t0, u: 0.0, beat: 0.0, rest: false }, summit_director::edl::TimingKey { t_ms: t1, u: 1.0, beat: 1.0, rest: false }],
+                transition_in: summit_director::edl::Transition::cut(),
+                transition_out: summit_director::edl::Transition::cut(),
+                look: None,
+                why: "test".into(),
+                score: Default::default(),
+            };
+            framed(&s, &stage, &format!("{} energy {energy} {dur} s", kind.name()));
+            assert!(s.peak_speed().0 <= 1.0, "{}: {} m/s", kind.name(), s.peak_speed().0);
         }
     }
 }

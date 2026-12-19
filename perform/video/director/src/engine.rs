@@ -1,15 +1,17 @@
 //! The director: music + light + venue → EDL.
 //!
 //! The film is the light show in real time: the lights are always sampled at the audio's time, the
-//! room is empty, and the camera's only job is to show the rig and its light from the best angle.
+//! room is empty, and the camera stands in front of the rig and frames it well (revision 3).
 //!
-//! 1. Cut points: every section is tiled with long takes (4–16 bars) whose length follows its
-//!    kind and energy; all cuts sit on bar lines, and a drop always starts a shot.
-//! 2. For each slot, every shot in the vocabulary is built (both mirror images), framed on the
-//!    light that is on during the slot, and scored: grammar weight for the section × the style's
-//!    taste × light in frame × novelty. Candidates that would jump-cut (30° rule), cross the line
-//!    (180° rule) or look at darkness are out.
-//! 3. Transitions follow from the music: hard cuts at drops, dissolves in quiet parts.
+//! 1. Impact points: the drops (without any, the choruses). The bars before each one are a single
+//!    slow push-in down the centre line; the impact itself is a hard cut back out to a wider frame
+//!    near the floor, looking up into the rig, held and then drifting.
+//! 2. Cut points: everything else is tiled with long takes (4–16 bars) whose length follows the
+//!    section's kind and energy; all cuts sit on bar lines.
+//! 3. For each free slot, every shot in the vocabulary is built and scored: grammar weight for the
+//!    section × the style's taste × light in frame × novelty. A candidate whose first frame is too
+//!    like the last frame before it (or whose last is too like the push-in that follows) is out.
+//! 4. Transitions follow from the music: hard cuts at impacts, dissolves in quiet parts.
 
 use crate::edl::*;
 use crate::highlight::{self, clock, Seg};
@@ -22,7 +24,7 @@ use perform_lighting::analysis::Analysis;
 use perform_lighting::{SectionKind, Show, Venue};
 
 pub const GENERATOR: &str = "summit-director";
-pub const GENERATOR_VERSION: &str = "2.0";
+pub const GENERATOR_VERSION: &str = "3.0";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cut {
@@ -53,9 +55,12 @@ impl Default for Options {
 enum Role {
     Normal,
     Opening,
-    DropHero,
-    BuildFirst,
-    PreDrop,
+    /// The bars before an impact: one slow push-in.
+    PushIn,
+    /// A drop (or a chorus, in a track without drops) lands here.
+    Impact,
+    /// The biggest one of the track.
+    BigImpact,
     Final,
 }
 
@@ -67,12 +72,10 @@ struct Slot {
     kind: SectionKind,
     energy: f64,
     role: Role,
-    /// First shot of a section: the line may be crossed here.
+    /// First shot of a section.
     boundary: bool,
     /// First shot after an audio splice (highlight).
     splice: bool,
-    /// Position within its build, 0..1 (shots tighten as it rises).
-    build_pos: f64,
 }
 
 impl Slot {
@@ -105,8 +108,8 @@ fn base_bars(kind: SectionKind) -> f64 {
     }
 }
 
-/// Cut points for one section (or the part of it inside a segment): (start, end, role).
-fn plan_piece(tl: &Timeline, style: &Style, kind: SectionKind, a: f64, b: f64, energy: f64, next_is_drop: bool, whole_start: bool) -> Vec<(f64, f64, Role)> {
+/// Cut points for one section (or the part of it inside a segment): (start, end).
+fn plan_piece(tl: &Timeline, style: &Style, kind: SectionKind, a: f64, b: f64, energy: f64) -> Vec<(f64, f64)> {
     let bar = tl.bar_len();
     let max_hold = style.max_hold(energy);
     // long takes: a power-of-two number of bars, inside the style's shortest and longest hold
@@ -135,55 +138,84 @@ fn plan_piece(tl: &Timeline, style: &Style, kind: SectionKind, a: f64, b: f64, e
     if n > 2 && cuts[n - 1] - cuts[n - 2] < 0.5 * l * bar {
         cuts.remove(n - 2);
     }
-    let n = cuts.len() - 1;
-    (0..n)
-        .map(|j| {
-            let role = match kind {
-                SectionKind::Drop if j == 0 && whole_start => Role::DropHero,
-                SectionKind::Build if j == 0 && whole_start => Role::BuildFirst,
-                SectionKind::Build if j == n - 1 && next_is_drop => Role::PreDrop,
-                _ => Role::Normal,
-            };
-            (cuts[j], cuts[j + 1], role)
-        })
-        .collect()
+    cuts.windows(2).map(|w| (w[0], w[1])).collect()
 }
 
-fn plan_slots(tl: &Timeline, style: &Style, segs: &[Seg]) -> Vec<Slot> {
+/// The shortest push-in that reads as a move, seconds.
+const PUSH_MIN_S: f64 = 6.0;
+
+/// Where the push-in into the impact at `p` starts. Through a build it takes as much of the build
+/// as the style lets one shot hold (a power-of-two number of bars); into anything else, the last
+/// phrase. Never back across the impact before it.
+fn push_start(tl: &Timeline, style: &Style, p: f64, prev_impact: Option<f64>) -> f64 {
+    let bar = tl.bar_len();
+    let pre = tl.sections.iter().find(|s| (s.end - p).abs() < 1e-3);
+    let mut n = 1.0;
+    if let Some(s) = pre.filter(|s| s.kind == SectionKind::Build) {
+        while 2.0 * n * bar <= (p - s.start).min(style.push_max) + 1e-6 {
+            n *= 2.0;
+        }
+    }
+    // no build, or one too short to read as a move: the last phrase, whatever it is
+    while n * bar < PUSH_MIN_S && n < 16.0 {
+        n *= 2.0;
+    }
+    // the impact before keeps a shot of its own: at least two bars, and long enough to be seen
+    let floor = prev_impact.map(|q| tl.snap_bar(q + (2.0 * bar).max(4.0))).unwrap_or(0.0);
+    (p - n * bar).max(floor).max(0.0)
+}
+
+fn plan_slots(tl: &Timeline, style: &Style, segs: &[Seg], impacts: &[f64], big: Option<f64>) -> Vec<Slot> {
+    let is = |list: &[f64], t: f64| list.iter().any(|p| (p - t).abs() < 1e-3);
     let mut slots: Vec<Slot> = Vec::new();
     for (si, seg) in segs.iter().enumerate() {
+        // the push-in windows of this segment: (start, impact)
+        let windows: Vec<(f64, f64)> = impacts
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| **p > seg.src0 + 1e-3 && **p < seg.src1 - 1e-3)
+            .map(|(k, p)| (push_start(tl, style, *p, if k > 0 { Some(impacts[k - 1]) } else { None }).max(seg.src0), *p))
+            .filter(|w| w.1 - w.0 >= 3.0)
+            .collect();
         let mut first_in_seg = true;
-        for (i, sec) in tl.sections.iter().enumerate() {
+        for sec in tl.sections.iter() {
             let (a, b) = (sec.start.max(seg.src0), sec.end.min(seg.src1));
             if b - a < 1e-6 {
                 continue;
             }
-            let next_is_drop = tl.sections.get(i + 1).map(|n| n.kind == SectionKind::Drop).unwrap_or(false) && (sec.end - b).abs() < 1e-6;
-            let whole_start = (a - sec.start).abs() < 1e-6;
-            let pieces = plan_piece(tl, style, sec.kind, a, b, sec.energy as f64, next_is_drop, whole_start);
+            // the tail of this piece (or all of it) may belong to a push-in
+            let win = windows.iter().find(|w| w.0 < b - 1e-6 && w.1 >= b - 1e-6);
+            let b2 = win.map(|w| w.0.max(a)).unwrap_or(b);
+            let mut pieces: Vec<(f64, f64, Role)> = Vec::new();
+            if b2 - a > 1e-6 {
+                let lands = (a - sec.start).abs() < 1e-6 && is(impacts, a);
+                for (j, (p0, p1)) in plan_piece(tl, style, sec.kind, a, b2, sec.energy as f64).into_iter().enumerate() {
+                    let role = match (j, lands) {
+                        (0, true) if big.is_some_and(|g| (g - a).abs() < 1e-3) => Role::BigImpact,
+                        (0, true) => Role::Impact,
+                        _ => Role::Normal,
+                    };
+                    pieces.push((p0, p1, role));
+                }
+            }
+            if let Some(w) = win.filter(|w| w.0 >= a - 1e-6) {
+                pieces.push((w.0, w.1, Role::PushIn));
+            }
             for (j, (p0, p1, role)) in pieces.iter().enumerate() {
+                // a push that runs on into the next section is still the section's it ends in
+                let kind = if *role == Role::PushIn { tl.section_at(p1 - 1e-3).map(|s| s.kind).unwrap_or(sec.kind) } else { sec.kind };
                 let energy = (0.5 * sec.energy as f64 + 0.5 * tl.energy_between(*p0, *p1) as f64).clamp(0.0, 1.0);
-                slots.push(Slot {
-                    src0: *p0,
-                    src1: *p1,
-                    out0: seg.out0 + (p0 - seg.src0),
-                    kind: sec.kind,
-                    energy,
-                    role: *role,
-                    boundary: j == 0,
-                    splice: first_in_seg && si > 0,
-                    build_pos: if sec.kind == SectionKind::Build { ((p0 - sec.start) / (sec.end - sec.start)).clamp(0.0, 1.0) } else { 0.0 },
-                });
+                slots.push(Slot { src0: *p0, src1: *p1, out0: seg.out0 + (p0 - seg.src0), kind, energy, role: *role, boundary: j == 0, splice: first_in_seg && si > 0 });
                 first_in_seg = false;
             }
         }
     }
-    // no shot holds longer than its energy allows: split on a bar line
+    // no shot holds longer than its energy allows: split on a bar line (the push-in is one move, whole)
     let mut i = 0;
     while i < slots.len() {
         let s = slots[i].clone();
         let mid = tl.snap_bar((s.src0 + s.src1) / 2.0);
-        if s.len() > style.max_hold(s.energy) * 1.05 && mid - s.src0 >= 3.0 && s.src1 - mid >= 3.0 {
+        if s.role != Role::PushIn && s.len() > style.max_hold(s.energy) * 1.05 && mid - s.src0 >= 3.0 && s.src1 - mid >= 3.0 {
             slots[i].src1 = mid;
             let mut second = s.clone();
             second.src0 = mid;
@@ -200,11 +232,18 @@ fn plan_slots(tl: &Timeline, style: &Style, segs: &[Seg]) -> Vec<Slot> {
     let mut i = 0;
     while i < slots.len() && slots.len() > 1 {
         if slots[i].len() < 2.0 {
-            if i > 0 && (slots[i - 1].out0 + slots[i - 1].len() - slots[i].out0).abs() < 1e-6 && !slots[i].splice {
+            let hit = matches!(slots[i].role, Role::Impact | Role::BigImpact);
+            if hit && i + 1 < slots.len() && !slots[i + 1].splice && !matches!(slots[i + 1].role, Role::Impact | Role::BigImpact) {
+                // an impact is never swallowed: it takes the shot after it
+                slots[i].src1 = slots[i + 1].src1;
+                slots.remove(i + 1);
+                continue;
+            } else if hit {
+            } else if i > 0 && (slots[i - 1].out0 + slots[i - 1].len() - slots[i].out0).abs() < 1e-6 && !slots[i].splice {
                 slots[i - 1].src1 = slots[i].src1;
                 slots.remove(i);
                 continue;
-            } else if i + 1 < slots.len() && !slots[i + 1].splice {
+            } else if i + 1 < slots.len() && !slots[i + 1].splice && !matches!(slots[i + 1].role, Role::Impact | Role::BigImpact) {
                 slots[i + 1].src0 = slots[i].src0;
                 slots[i + 1].out0 = slots[i].out0;
                 slots[i + 1].boundary = true;
@@ -218,59 +257,56 @@ fn plan_slots(tl: &Timeline, style: &Style, segs: &[Seg]) -> Vec<Slot> {
     slots
 }
 
+/// What each section is filmed with, between the push-ins and the impacts.
 fn grammar(kind: SectionKind, k: ShotKind) -> f64 {
     use SectionKind as S;
     use ShotKind::*;
     match kind {
         S::Intro => match k {
-            WideEstablishing => 3.0,
-            CraneRise => 2.5,
-            DroneFlyover => 2.0,
-            TopDown => 1.5,
-            SideProfile | RackFocus | OrbitArc => 1.0,
+            WideHold => 3.0,
+            CraneDown => 2.5,
+            Centre | PullBack | Truck => 1.0,
             _ => 0.0,
         },
         S::Verse | S::Other => match k {
-            OrbitArc | SideProfile | LowBeam => 2.0,
-            RackFocus | BarTrack | FixturePush => 1.5,
-            WideEstablishing | TopDown | CraneRise => 1.2,
-            MacroLens | BeamRow => 1.0,
+            Truck => 2.5,
+            Centre => 2.0,
+            CraneUp | CraneDown | WideHold => 1.5,
+            LowCentre | LowWide => 1.0,
+            PullBack => 0.8,
             _ => 0.0,
         },
         S::Chorus => match k {
-            OrbitArc => 2.5,
-            WideEstablishing | LowBeam | TopDown => 2.0,
-            CraneRise | SideProfile | BarTrack => 1.5,
-            DroneFlyover | BeamRow => 1.0,
+            Truck => 2.5,
+            LowWide | CraneUp => 2.0,
+            Centre | WideHold => 1.5,
+            LowCentre | CraneDown => 1.0,
             _ => 0.0,
         },
+        // the bars of a build before its push-in: calm, so the push is the first thing that moves in
         S::Build => match k {
-            DollyPush => 3.0,
-            LowBeam | FixturePush | BeamRow => 2.0,
-            RackFocus | BarTrack | MacroLens => 1.5,
-            OrbitArc | SideProfile => 1.0,
-            CraneRise => 0.8,
+            WideHold | CraneDown => 2.0,
+            Centre | Truck => 1.5,
+            LowCentre => 1.0,
             _ => 0.0,
         },
         S::Drop => match k {
-            OrbitArc | LowBeam => 2.5,
-            TopDown | SideProfile | BarTrack => 2.0,
-            CraneRise | DroneFlyover => 1.5,
-            WideEstablishing | BeamRow => 1.0,
+            Truck => 3.0,
+            CraneUp | LowWide => 2.0,
+            Centre | LowCentre | WideHold | CraneDown => 1.5,
             _ => 0.0,
         },
         S::Break | S::Bridge => match k {
-            OrbitArc => 2.5,
-            CraneRise | TopDown | RackFocus | DroneFlyover | FixturePush => 2.0,
-            MacroLens | WideEstablishing | SideProfile => 1.5,
-            BeamRow => 1.0,
+            PullBack => 3.0,
+            CraneDown | WideHold => 2.0,
+            Centre => 1.5,
+            Truck | CraneUp => 1.0,
             _ => 0.0,
         },
         S::Outro => match k {
-            WideEstablishing | CraneRise => 2.5,
-            OrbitArc | TopDown => 2.0,
-            DroneFlyover | SideProfile => 1.5,
-            RackFocus => 1.0,
+            WideHold | PullBack => 2.5,
+            CraneUp => 1.5,
+            Centre => 1.0,
             _ => 0.0,
         },
     }
@@ -279,21 +315,16 @@ fn grammar(kind: SectionKind, k: ShotKind) -> f64 {
 fn reason(k: ShotKind) -> &'static str {
     use ShotKind::*;
     match k {
-        WideEstablishing => "the whole stage, wide",
-        HeroWide => "the widest frame, low and dead centre, easing in",
-        CraneRise => "crane rising from the floor to over the rig",
-        DollyPush => "slow push-in down the centre line",
-        OrbitArc => "slow arc around the rig, so the beams slide against each other",
-        LowBeam => "floor-level track looking up through the beams",
-        TopDown => "from the ceiling: the pattern of the rig and its light on the floor, slowly turning",
-        RackFocus => "long lens down the row of lenses, focus pulled from the nearest to the farthest",
-        MacroLens => "close on one lens",
-        BeamRow => "low dolly along the front row, the cones receding one behind the other",
-        FixturePush => "slow push across the floor into one fixture",
-        BarTrack => "tracking along the back row as the light runs past",
-        SideProfile => "from the side wall: the beams as a fan in profile",
-        DroneFlyover => "descending from high at the back of the room towards the rig",
-        PullBack => "pulling back and up to the wide",
+        WideHold => "the whole rig from eye height, dead centre",
+        PushIn => "slow push-in down the centre line",
+        LowWide => "back out and down to a wide frame near the floor, looking up into the rig; held, then a slow drift in",
+        FloorWide => "back out to the lowest, widest frame of the film, on the floor looking up into the whole rig; held, then a slow drift in",
+        Truck => "trucking across the front of the rig",
+        PullBack => "slow pull-back from the middle of the rig to the wide",
+        CraneDown => "craning down on the centre line to under the beams",
+        CraneUp => "craning up on the centre line until the floor opens out",
+        Centre => "the middle of the rig, symmetric, one size in",
+        LowCentre => "the middle of the rig from near the floor, looking up",
     }
 }
 
@@ -358,7 +389,6 @@ struct Ctx<'a> {
     stage: &'a Stage,
     style: &'a Style,
     aspect: f64,
-    seed: u64,
 }
 
 impl<'a> Ctx<'a> {
@@ -367,21 +397,9 @@ impl<'a> Ctx<'a> {
         Look { haze: r3(l[0] * haze), exposure: r3(l[1] + exposure), wet_floor: l[2] }
     }
 
-    fn make(&self, slot: &Slot, idx: usize, kind: ShotKind, side: f64, fixture: Option<usize>) -> Shot {
-        let lit = self.field.mean_window(slot.src0, slot.src1);
-        let mut rng = Rng::new(self.seed ^ (idx as u64).wrapping_mul(0x9E37_79B9) ^ hash_str(kind.name()));
-        let mut cx = ShotCtx {
-            stage: self.stage,
-            dur: slot.len(),
-            energy: slot.energy,
-            motion: self.style.motion,
-            side,
-            lit: &lit,
-            centroid_x: self.field.centroid_x(self.stage, &lit),
-            fixture,
-            rng: &mut rng,
-        };
-        let proto = shots::build(kind, &mut cx);
+    fn make(&self, slot: &Slot, idx: usize, kind: ShotKind, side: f64) -> Shot {
+        let cx = ShotCtx { stage: self.stage, dur: slot.len(), energy: slot.energy, motion: self.style.motion, side };
+        let proto = shots::build(kind, &cx);
         let mut shot = Shot {
             id: idx as u32 + 1,
             name: kind.name().into(),
@@ -402,11 +420,9 @@ impl<'a> Ctx<'a> {
             transition_in: Transition::cut(),
             transition_out: Transition::cut(),
             look: {
-                // thicker air for the shots that live among the beams
-                let haze = if matches!(kind, ShotKind::LowBeam | ShotKind::BeamRow) { 1.25 } else { 1.0 };
                 let lift = exposure_lift(self.field.total_window(slot.src0, slot.src1) as f64);
-                if haze != 1.0 || lift > 0.0 {
-                    Some(self.look(haze, lift))
+                if lift > 0.0 {
+                    Some(self.look(1.0, lift))
                 } else {
                     None
                 }
@@ -435,30 +451,28 @@ pub fn exposure_lift(level: f64) -> f64 {
 pub const MAX_EXPOSURE_LIFT: f64 = 1.2;
 
 /// How large the subject reads: focal length over distance.
-fn image_size(c: &Camera) -> f64 {
+pub fn image_size(c: &Camera) -> f64 {
     c.focal_mm / v::len(v::sub(c.look_at, c.pos)).max(0.1)
 }
 
-/// The 30° rule: a cut must change the angle by 30° or the image size by 1.6×.
-pub fn thirty_ok(a: &Camera, b: &Camera) -> bool {
+/// A cut must change the frame: the image size by 1.3×, or the view direction by 8°. With every
+/// camera in front of the rig the old 30° rule cannot hold; what matters is that two frames that
+/// are nearly the same never meet at a cut (that reads as a jump).
+pub fn cut_reads(a: &Camera, b: &Camera) -> bool {
     let (da, db) = (v::norm(v::sub(a.look_at, a.pos)), v::norm(v::sub(b.look_at, b.pos)));
     let angle = v::dot(da, db).clamp(-1.0, 1.0).acos().to_degrees();
     let ratio = image_size(a) / image_size(b);
-    angle >= 30.0 || ratio >= 1.6 || ratio <= 1.0 / 1.6
+    angle >= 8.0 || ratio >= 1.3 || ratio <= 1.0 / 1.3
 }
 
 fn kind_of(shot: &Shot) -> ShotKind {
-    ShotKind::ALL.into_iter().find(|k| k.name() == shot.name).unwrap_or(ShotKind::WideEstablishing)
+    ShotKind::ALL.into_iter().find(|k| k.name() == shot.name).unwrap_or(ShotKind::WideHold)
 }
 
-/// Which side of the 180° line a shot is on: Some(true) audience, Some(false) behind the rig,
-/// None for shots without screen direction.
-pub fn line_side(shot: &Shot, line_z: f64) -> Option<bool> {
-    if kind_of(shot).neutral() {
-        None
-    } else {
-        Some(shot.keys[0].pos[2] > line_z)
-    }
+/// True when the shot is on the audience side of the 180° line (the rig's axis) all the way
+/// through. Every shot in the vocabulary is; a test keeps it that way.
+pub fn in_front(shot: &Shot, line_z: f64) -> bool {
+    shot.keys.iter().all(|k| k.pos[2] > line_z)
 }
 
 /// Direct a film. See the module doc for how.
@@ -479,7 +493,11 @@ pub fn direct(tl: &Timeline, field: &LightField, stage: &Stage, opts: &Options) 
     };
     let program_s: f64 = segs.iter().map(|s| s.src1 - s.src0).sum();
     let highlight = matches!(opts.cut, Cut::Highlight { .. });
-    let mut slots = plan_slots(tl, &style, &segs);
+    // where the film hits: the drops (or what stands in for them), and the biggest of them
+    // (a peak that is only a jump in energy inside a section is not one: nothing starts there to cut to)
+    let impacts: Vec<f64> = tl.peaks().into_iter().map(|p| tl.snap_bar(p)).filter(|p| tl.sections.iter().any(|s| (s.start - p).abs() < 1e-3)).collect();
+    let big = highlight::rank_peaks(tl, field).first().map(|p| tl.snap_bar(p.0));
+    let mut slots = plan_slots(tl, &style, &segs, &impacts, big);
     let n = slots.len();
     if n > 0 {
         if !highlight && slots[0].role == Role::Normal {
@@ -489,63 +507,83 @@ pub fn direct(tl: &Timeline, field: &LightField, stage: &Stage, opts: &Options) 
             slots[n - 1].role = Role::Final;
         }
     }
-    let cx = Ctx { tl, field, stage, style: &style, aspect: opts.aspect, seed };
+    let cx = Ctx { tl, field, stage, style: &style, aspect: opts.aspect };
+    // the shots the grammar places itself
+    let mut forced: Vec<Option<Shot>> = slots
+        .iter()
+        .enumerate()
+        .map(|(i, slot)| {
+            let kind = match slot.role {
+                Role::Opening => ShotKind::WideHold,
+                Role::PushIn => ShotKind::PushIn,
+                Role::Impact => ShotKind::LowWide,
+                Role::BigImpact => ShotKind::FloorWide,
+                Role::Final => ShotKind::PullBack,
+                Role::Normal => return None,
+            };
+            Some(cx.make(slot, i, kind, 1.0))
+        })
+        .collect();
+    // an opening or a final shot that would meet its forced neighbour as a jump is chosen freely instead
+    for i in 0..n.saturating_sub(1) {
+        if let (Some(a), Some(b)) = (&forced[i], &forced[i + 1]) {
+            if !cut_reads(&a.camera_at(a.out_end_ms), &b.camera_at(b.out_start_ms)) {
+                if slots[i].role == Role::Opening {
+                    forced[i] = None;
+                } else if slots[i + 1].role == Role::Final {
+                    forced[i + 1] = None;
+                }
+            }
+        }
+    }
+    let free_kinds = ShotKind::ALL.iter().filter(|k| !k.reserved()).count() as f64;
     let mut out: Vec<Shot> = Vec::with_capacity(n);
     let mut recent: Vec<ShotKind> = Vec::new();
-    let mut side: Option<bool> = None; // side of the line of the last shot that has one
-    let mut prev_neutral = true;
-    let mut relaxed = (0usize, 0usize);
+    let mut relaxed: Vec<usize> = Vec::new();
     for (i, slot) in slots.iter().enumerate() {
         let mut rng = Rng::new(seed ^ (i as u64 + 1).wrapping_mul(0xD6E8_FEB8_6659_FD93));
-        let forced: Option<Shot> = match slot.role {
-            Role::DropHero => Some(cx.make(slot, i, ShotKind::HeroWide, 1.0, None)),
-            Role::Final => Some(cx.make(slot, i, ShotKind::PullBack, 1.0, None)),
-            _ => None,
-        };
-        let shot = match forced {
+        let shot = match forced[i].take() {
             Some(s) => s,
             None => {
                 struct Cand {
                     shot: Shot,
-                    kind: ShotKind,
                     w: f64,
                     frame: bool,
-                    thirty: bool,
-                    line: bool,
+                    cut: bool,
+                    next: bool,
                 }
                 let prev_end = out.last().map(|p: &Shot| p.camera_at(p.out_end_ms));
+                let next_start = forced.get(i + 1).and_then(|f| f.as_ref()).map(|s| s.camera_at(s.out_start_ms));
                 let mut cands: Vec<Cand> = Vec::new();
                 for kind in ShotKind::ALL {
-                    let mut w = grammar(slot.kind, kind) * style.taste(kind);
-                    match slot.role {
-                        Role::BuildFirst if kind == ShotKind::DollyPush => w *= 4.0,
-                        Role::PreDrop => w *= if matches!(kind.size(), "close" | "macro") { 3.0 } else { 0.1 },
-                        Role::Opening if matches!(kind.size(), "close" | "macro") => w = 0.0,
-                        _ => {}
+                    if kind.reserved() {
+                        continue;
                     }
-                    if kind == ShotKind::BarTrack {
-                        // a chase or a strobe running along the row is what this shot is for
-                        w *= 0.4 + (field.activity_window(slot.src0, slot.src1) as f64 * 12.0).min(2.0);
+                    // a shot the section's grammar leaves out stays a last resort, so a cut can always be made to read
+                    let mut w = grammar(slot.kind, kind).max(0.03) * style.taste(kind);
+                    // motion follows energy: trucks when it is loud, locked-off frames when it is not
+                    w *= match kind {
+                        ShotKind::Truck => 0.5 + slot.energy,
+                        ShotKind::WideHold => 1.4 - 0.8 * slot.energy,
+                        _ => 1.0,
+                    };
+                    // a breakdown opens by backing away from the rig
+                    if kind == ShotKind::PullBack && slot.boundary && matches!(slot.kind, SectionKind::Break | SectionKind::Bridge) {
+                        w *= 3.0;
                     }
-                    if slot.kind == SectionKind::Build {
-                        // tighter as the build rises
-                        let tight = match kind.size() {
-                            "wide" => 0.3,
-                            "medium" => 1.0,
-                            "close" => 1.8,
-                            _ => 2.0,
-                        };
-                        w *= 1.0 + (tight - 1.0) * slot.build_pos;
+                    // never the same move twice in a row, into a placed shot either
+                    if forced.get(i + 1).and_then(|f| f.as_ref()).is_some_and(|f| f.name == kind.name()) {
+                        w = 0.0;
                     }
                     if w <= 0.0 {
                         continue;
                     }
                     // even out the vocabulary: a shot used less than the others so far is favoured, and
-                    // none may take more than a quarter of the film
+                    // none may take more than a third of the film
                     let used = recent.iter().filter(|k| **k == kind).count() as f64;
-                    let mean = recent.len() as f64 / 13.0;
+                    let mean = recent.len() as f64 / free_kinds;
                     w *= ((1.0 + mean) / (1.0 + used)).powf(1.5);
-                    if used + 1.0 > (0.25 * n as f64).max(2.0) {
+                    if used + 1.0 > (n as f64 / 3.0).max(2.0) {
                         w *= 0.02;
                     }
                     w *= match recent.iter().rev().position(|k| *k == kind) {
@@ -553,64 +591,47 @@ pub fn direct(tl: &Timeline, field: &LightField, stage: &Stage, opts: &Options) 
                         Some(1) => 0.25,
                         Some(2) => 0.45,
                         Some(3..=4) => 0.7,
-                        Some(5..=7) => 0.85,
                         _ => 1.0,
                     };
                     for sd in [1.0, -1.0] {
-                        let shot = cx.make(slot, i, kind, sd, None);
-                        let start = shot.camera_at(shot.out_start_ms);
-                        let thirty = prev_end.as_ref().map(|p| thirty_ok(p, &start)).unwrap_or(true);
-                        let ls = line_side(&shot, stage.line_z);
-                        let line = match (side, ls) {
-                            (Some(a), Some(b)) => a == b || slot.boundary || slot.splice || prev_neutral,
-                            _ => true,
-                        };
+                        if sd < 0.0 && kind.symmetric() {
+                            continue;
+                        }
+                        let shot = cx.make(slot, i, kind, sd);
+                        let cut = prev_end.as_ref().map(|p| cut_reads(p, &shot.camera_at(shot.out_start_ms))).unwrap_or(true);
+                        let next = next_start.as_ref().map(|q| cut_reads(&shot.camera_at(shot.out_end_ms), q)).unwrap_or(true);
                         let frame = shot.score.lit_seen >= 0.6;
-                        cands.push(Cand { shot, kind, w: w * rng.range(0.85, 1.15), frame, thirty, line });
+                        cands.push(Cand { shot, w: w * rng.range(0.85, 1.15), frame, cut, next });
                     }
                 }
                 let top = cands.iter().map(|c| c.shot.score.interest).fold(1e-6, f64::max);
                 for c in cands.iter_mut() {
                     c.w *= 0.7 + c.shot.score.interest / top;
                 }
-                let tiers: [&dyn Fn(&Cand) -> bool; 4] = [&|c: &Cand| c.frame && c.thirty && c.line, &|c: &Cand| c.frame && c.line, &|c: &Cand| c.frame, &|_: &Cand| true];
+                let tiers: [&dyn Fn(&Cand) -> bool; 4] = [&|c: &Cand| c.frame && c.cut && c.next, &|c: &Cand| c.frame && c.cut, &|c: &Cand| c.frame, &|_: &Cand| true];
                 let mut chosen: Option<usize> = None;
                 for (t, ok) in tiers.iter().enumerate() {
                     let best = (0..cands.len()).filter(|&j| ok(&cands[j])).max_by(|a, b| cands[*a].w.total_cmp(&cands[*b].w).then(b.cmp(a)));
                     if let Some(b) = best {
-                        if t == 1 {
-                            relaxed.0 += 1;
-                        } else if t >= 2 {
-                            relaxed.1 += 1;
+                        if t > 0 {
+                            relaxed.push(i + 1);
                         }
                         chosen = Some(b);
                         break;
                     }
                 }
                 match chosen {
-                    Some(j) => {
-                        let c = cands.swap_remove(j);
-                        let _ = c.kind;
-                        c.shot
-                    }
+                    Some(j) => cands.swap_remove(j).shot,
                     // a section kind with an empty grammar row cannot happen; stay safe anyway
-                    None => cx.make(slot, i, ShotKind::WideEstablishing, 1.0, None),
+                    None => cx.make(slot, i, ShotKind::WideHold, 1.0),
                 }
             }
         };
-        let kind = kind_of(&shot);
-        recent.push(kind);
-        prev_neutral = kind.neutral();
-        if let Some(s) = line_side(&shot, stage.line_z) {
-            side = Some(s);
-        }
+        recent.push(kind_of(&shot));
         out.push(shot);
     }
-    if relaxed.0 > 0 {
-        notes.push(format!("30° rule relaxed on {} cut(s): no other framing held the light", relaxed.0));
-    }
-    if relaxed.1 > 0 {
-        notes.push(format!("180° line crossed on {} cut(s) without a neutral shot", relaxed.1));
+    if !relaxed.is_empty() {
+        notes.push(format!("cut rule relaxed at shot {}: no other framing was different enough", relaxed.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ")));
     }
 
     // transitions
@@ -624,8 +645,8 @@ pub fn direct(tl: &Timeline, field: &LightField, stage: &Stage, opts: &Options) 
             let shortest = out[i].duration_ms().min(out[i - 1].duration_ms());
             let calm = matches!(slot.kind, SectionKind::Break | SectionKind::Bridge | SectionKind::Outro);
             let quiet = slot.energy < 0.45 && slots[i - 1].energy < 0.45;
-            if slot.role == Role::DropHero {
-                Transition::cut() // the drop is a hard cut on the downbeat, always
+            if matches!(slot.role, Role::Impact | Role::BigImpact) {
+                Transition::cut() // the impact is a hard cut on the downbeat, always
             } else if slot.splice {
                 Transition { kind: TransitionKind::DipBlack, duration_ms: r3(beat_ms.min(400.0).min(shortest / 2.0)) }
             } else if (style.dissolves || quiet || (slot.boundary && calm)) && shortest >= 3000.0 {
@@ -651,15 +672,26 @@ pub fn direct(tl: &Timeline, field: &LightField, stage: &Stage, opts: &Options) 
         let bar_no = ((slot.src0 - tl.beat0) / tl.bar_len()).round() as i64 + 1;
         let bars = slot.len() / tl.bar_len();
         let length = if bars >= 0.99 { format!("{} bar{}", bars.round(), if bars.round() == 1.0 { "" } else { "s" }) } else { format!("{} beat{}", (slot.len() / tl.beat_len()).round(), if (slot.len() / tl.beat_len()).round() == 1.0 { "" } else { "s" }) };
-        let prev_size = if i > 0 { out[i - 1].size.clone() } else { String::new() };
-        let fixture = out[i].rig.fixture.map(|f| format!(" (fixture {f})")).unwrap_or_default();
+        let from = match out.get(i.wrapping_sub(1)) {
+            Some(p) if p.name == ShotKind::PushIn.name() => "the push-in".to_string(),
+            Some(p) => format!("the {} shot", p.size),
+            None => "black".to_string(),
+        };
+        let lands = |t: f64| tl.section_at(t + 1e-3).map(|s| s.kind.as_str()).unwrap_or("drop");
         let mut why = match slot.role {
-            Role::Opening => format!("Opening, {length}: {}. Slow, so the room reads before anything moves.", reason(kind)),
-            Role::DropHero => format!("Drop on the downbeat of bar {bar_no} ({}), {length}: hard cut from the {} shot to {}.", clock(slot.src0), if prev_size.is_empty() { "previous" } else { &prev_size }, reason(kind)),
-            Role::PreDrop => format!("Last shot before the drop, {length}: {}{fixture}. Tight, so the cut to the widest frame lands hardest.", reason(kind)),
-            Role::BuildFirst => format!("The build starts, {length}: {}.", reason(kind)),
-            Role::Final => format!("Last {length}: {}, and fade out.", reason(kind)),
-            Role::Normal => format!("{} (energy {:.2}), {length} from bar {bar_no}: {}{fixture}.", title_case(slot.kind.as_str()), slot.energy, reason(kind)),
+            // a role whose shot was chosen freely reads as any other
+            Role::Opening if kind == ShotKind::WideHold => format!("Opening, {length}: {}. Slow, so the room reads before anything moves.", reason(kind)),
+            Role::Impact | Role::BigImpact => format!("{} on the downbeat of bar {bar_no} ({}), {length}: hard cut from {from} {}.", title_case(lands(slot.src0)), clock(slot.src0), reason(kind)),
+            Role::PushIn => format!(
+                "{length} into the {} at {}: {}, {:.0} to {:.0} mm, so the cut back out lands hardest.",
+                lands(slot.src1),
+                clock(slot.src1),
+                reason(kind),
+                out[i].keys[0].focal_mm,
+                out[i].keys[out[i].keys.len() - 1].focal_mm
+            ),
+            Role::Final if kind == ShotKind::PullBack => format!("Last {length}: {}, and fade out.", reason(kind)),
+            _ => format!("{} (energy {:.2}), {length} from bar {bar_no}: {}.", title_case(slot.kind.as_str()), slot.energy, reason(kind)),
         };
         let lit = field.mean_window(slot.src0, slot.src1);
         let on = lit.iter().filter(|x| **x > 0.05).count();
@@ -748,7 +780,7 @@ fn make_overlays(tl: &Timeline, stage: &Stage, shots: &[Shot], slots: &[Slot], p
         shots
             .iter()
             .zip(slots)
-            .find(|(s, sl)| s.out_start_ms >= from * p && s.out_start_ms >= title_end + 500.0 && s.out_start_ms + 4500.0 <= p - 4500.0 && matches!(sl.role, Role::Normal | Role::BuildFirst | Role::Opening) && s.duration_ms() >= 1500.0)
+            .find(|(s, sl)| s.out_start_ms >= from * p && s.out_start_ms >= title_end + 500.0 && s.out_start_ms + 4500.0 <= p - 4500.0 && matches!(sl.role, Role::Normal | Role::Opening) && s.duration_ms() >= 1500.0)
             .map(|(s, _)| s.out_start_ms + 300.0)
     };
     let lower = |t: f64, text: String, sub: String| Overlay { kind: "lower_third".into(), start_ms: r3(t), end_ms: r3(t + 4000.0), text, subtext: sub, position: "lower_left".into(), fade_ms: 300.0 };
