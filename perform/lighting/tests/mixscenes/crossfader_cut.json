@@ -1,0 +1,7 @@
+{ "name": "crossfader_cut", "bpm": 132, "bars": 32,
+  "about": "The crossfader used for real: channels assigned A and B, crossfader hard on A. B plays with its fader up for 8 bars but is cut out by the crossfader (nobody hears it), then the crossfader is slammed to B on the one. Where the crossfader cuts the audio the lights respect it.",
+  "crossfader": [[0, 0], [16, 1, "cut"]],
+  "decks": [
+    { "deck": 0, "xf": "a", "track": { "sections": [["drop", 0], ["break", 64]] }, "from": 48, "stop": 18 },
+    { "deck": 1, "xf": "b", "track": { "sections": [["build", 0], ["drop", 8], ["break", 40]] }, "at": 8 }
+  ] }

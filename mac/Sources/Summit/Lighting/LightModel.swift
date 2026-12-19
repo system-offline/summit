@@ -157,14 +157,18 @@ final class LightModel {
     private(set) var outputOK = false
     private(set) var fps: Double = 0
     private(set) var renderMicros: Double = 0
-    private(set) var deckLight: [Lighting.DeckLight] = [.none, .none]
-    private(set) var deckWeight: [Double] = [0, 0]
+    private(set) var deckLight: [Lighting.DeckLight] = Array(repeating: .none, count: Lighting.decks)
+    private(set) var deckWeight: [Double] = Array(repeating: 0, count: Lighting.decks)
+    /// [mixlight] What the lights' mix brain decided (LightMix.swift draws it; polled with the frame).
+    private(set) var mix = LightMixState()
     /// The venue (from the engine when on, else from the saved file).
     private(set) var venue: Lighting.Venue?
     private(set) var venueSource: String?
     private(set) var blackout = false
     private(set) var master: Double = 1
-    private(set) var followMaster = false
+    @ObservationIgnored private var snapshotMix: LightMixState?
+    /// [mixlight] How the lights follow the decks (default: by themselves).
+    private(set) var followMode: Lighting.FollowMode = .auto
     private(set) var autoloop: String? = "dynamic"
     private(set) var autoloops: [String] = ["dynamic", "upbeat", "smooth", "random"]
     /// The live Build button needs the engine (lighting on); timeline builds and "build drama" work either way.
@@ -250,7 +254,7 @@ final class LightModel {
             params = .preset("club")
         }
         master = UserDefaults.standard.object(forKey: "light.master") as? Double ?? 1
-        followMaster = UserDefaults.standard.bool(forKey: "light.followMaster")
+        if let f = UserDefaults.standard.string(forKey: "light.follow"), let mode = Lighting.FollowMode.allCases.first(where: { $0.name == f }) { followMode = mode }
         if let a = UserDefaults.standard.string(forKey: "light.autoloop") { autoloop = a == "off" ? nil : a }
         // Only Art-Net to this Mac is restored; hardware is picked by hand each session.
         if let t = UserDefaults.standard.string(forKey: "light.artnet"), LightModel.isLocalTarget(t) { output = .artNet(t) }
@@ -261,7 +265,11 @@ final class LightModel {
         if self.app == nil {
             self.app = app
             TrackBadges.hasLights = { [weak self] id in self?.shows[id] != nil }
-            if Self.isSnapshot, let p = ProcessInfo.processInfo.environment["SUMMIT_LIGHT_SNAP"] { runSnapshotScript(p) }
+            if Self.isSnapshot, let p = ProcessInfo.processInfo.environment["SUMMIT_LIGHT_SNAP"] {
+                if p.contains("mix:") {   // [mixlight] deck loads need the library: wait for it
+                    Task { @MainActor [weak self] in try? await Task.sleep(nanoseconds: 3_000_000_000); self?.runSnapshotScript(p) }
+                } else { runSnapshotScript(p) }
+            }
         }
         refreshShows()
     }
@@ -308,6 +316,30 @@ final class LightModel {
                                            toasts: app.toasts, undo: app.undoManager)
                 PerformModel.shared.load(id, deck: 0)
             }
+            else if part == "mixstate" {
+                // [mixlight] snapshot QA: the indicator and the deck tags mid-blend (A leads, B 60 % in, C a layer)
+                var st = LightMixState()
+                st.lead = 0; st.second = 1; st.blend = 0.6
+                st.roles = [.lead, .second, .layer, .off]; st.layer = [false, false, true, false]
+                snapshotMix = st
+            }
+            else if part.hasPrefix("mix:") {
+                // [mixlight] snapshot QA: "mix:<idA>+<idB>+<idC>": A leads, B blending in without lows, C a looped
+                // layer (decks parked: the lights render paused decks at their playheads when nothing plays)
+                let ids = part.dropFirst(4).split(separator: "+").map(String.init)
+                let p = PerformModel.shared
+                p.attach(api: app.api, library: app.library, playlists: app.playlists, player: app.player, toasts: app.toasts, undo: app.undoManager)
+                if ids.count > 2 { p.deckCount = 4 }
+                for (d, id) in ids.prefix(Lighting.decks).enumerated() { p.load(id, deck: d, announce: false) }
+                Task { @MainActor in
+                    for _ in 0..<150 where !(0..<min(ids.count, Lighting.decks)).allSatisfy({ p.decks[$0].loaded }) { try? await Task.sleep(for: .milliseconds(100)) }
+                    try? await Task.sleep(for: .milliseconds(300))
+                    p.send(.seek(deck: 0, seconds: 95))
+                    if ids.count > 1 { p.send(.seek(deck: 1, seconds: 40)); p.setEQ(1, .low, 0); p.setVolume(1, 0.9) }
+                    if ids.count > 2 { p.send(.seek(deck: 2, seconds: 60)); p.setVolume(2, 0.8); LightModel.shared.setRole(2, .layer) }
+                    if ids.count > 3 { p.setVolume(3, 0) }
+                }
+            }
             else if part.hasPrefix("seek:"), let t = Double(part.dropFirst(5)) {
                 // after the load: park deck A at t (lighting renders the paused deck's position)
                 Task { @MainActor in
@@ -352,7 +384,7 @@ final class LightModel {
         engine = e
         let l = e.lighting
         try? l.setMaster(master)
-        try? l.setFollowMaster(followMaster)
+        try? l.setFollow(followMode)
         try? l.setAutoloop(autoloop)
         try? l.setBlackout(blackout)
         applyOutput(output, announce: false)
@@ -361,7 +393,7 @@ final class LightModel {
         liveSource = VizEngineSource(engine: e)
         isOn = true
         starting = false
-        for d in 0..<2 { if let id = perf.trackIDs[d] { _ = try? l.loadSavedShow(deck: d, trackId: id) } }
+        for d in 0..<min(Lighting.decks, perf.trackIDs.count) { if let id = perf.trackIDs[d] { _ = try? l.loadSavedShow(deck: d, trackId: id) } }
         startPolling()
         refresh()
     }
@@ -374,7 +406,8 @@ final class LightModel {
         liveSource = nil
         isOn = false
         fps = 0; renderMicros = 0; outputOK = false; outputError = nil; outputName = nil
-        deckLight = [.none, .none]; deckWeight = [0, 0]
+        deckLight = Array(repeating: .none, count: Lighting.decks); deckWeight = Array(repeating: 0, count: Lighting.decks)
+        mix = LightMixState()
         building = false; buildHeld = false; sourceStatus = nil
         stopPolling()
     }
@@ -428,19 +461,21 @@ final class LightModel {
         let us = (Double(f.renderMicros) * 10).rounded() / 10
         if abs(us - renderMicros) > 0.5 { renderMicros = us }
         if f.outputOK != outputOK { outputOK = f.outputOK }
-        let dl = [f.deckLight(0), f.deckLight(1)]
+        let dl = (0..<Lighting.decks).map { f.deckLight($0) }
+        let mx = snapshotMix ?? LightMixState(f)   // [mixlight] snapshot QA can pin a mix state ("mixstate")
+        if mx != mix { mix = mx }
         if dl != deckLight { deckLight = dl }
         // A show bound right as a load finished can land on the previous load generation (the engine then drops it
         // and plays the autoloop): rebind once per second while a deck with a saved show is on its autoloop.
         let perf = PerformModel.shared
-        for d in 0..<2 where dl[d] == .autoloop {
+        for d in 0..<Lighting.decks where dl[d] == .autoloop {
             guard d < perf.trackIDs.count, let id = perf.trackIDs[d], shows[id] != nil, perf.decks[d].loaded else { continue }
             let now = Date().timeIntervalSince1970
             if now - (rebindAt[d] ?? 0) > 1 { rebindAt[d] = now; _ = try? e.lighting.loadSavedShow(deck: d, trackId: id) }
         }
         applyGridFollow()   // [dropsync]
         refreshLive(e.lighting)
-        let w = [Double(f.weight(0)), Double(f.weight(1))].map { ($0 * 20).rounded() / 20 }
+        let w = (0..<Lighting.decks).map { (Double(f.weight($0)) * 20).rounded() / 20 }
         if w != deckWeight { deckWeight = w }
         if let s = e.lighting.status() {
             if s.output != outputName { outputName = s.output }
@@ -501,10 +536,23 @@ final class LightModel {
         try? engine?.lighting.setMaster(master)
     }
 
-    func setFollowMaster(_ on: Bool) {
-        followMaster = on
-        UserDefaults.standard.set(on, forKey: "light.followMaster")
-        try? engine?.lighting.setFollowMaster(on)
+    // [mixlight]
+    func setFollow(_ mode: Lighting.FollowMode) {
+        followMode = mode
+        UserDefaults.standard.set(mode.name, forKey: "light.follow")
+        try? engine?.lighting.setFollow(mode)
+    }
+
+    /// Pin the lead to a deck (nil = the mix decides again). Not remembered across launches.
+    func setHold(_ deck: Int?) {
+        try? engine?.lighting.setHold(deck: deck)
+        mix.hold = deck
+    }
+
+    /// The user's role for a deck (auto = inferred). Not remembered across launches.
+    func setRole(_ deck: Int, _ role: Lighting.RoleChoice) {
+        try? engine?.lighting.setRole(deck: deck, role)
+        if mix.choices.indices.contains(deck) { mix.choices[deck] = role }
     }
 
     func setAutoloop(_ name: String?) {
@@ -591,7 +639,7 @@ final class LightModel {
         guard isOn, let e = engine else { return }
         let perf = PerformModel.shared
         let snap = e.snapshot()
-        for d in 0..<2 {
+        for d in 0..<min(Lighting.decks, perf.trackIDs.count) {
             let deck = snap.deck(d)
             let id = d < perf.trackIDs.count ? perf.trackIDs[d] : nil
             if userGridDecks[d] != nil, userGridDecks[d] != id { userGridDecks[d] = nil }
@@ -612,7 +660,7 @@ final class LightModel {
     /// A show file changed: rebind it on any deck holding that track.
     private func rebind(_ id: String) {
         guard isOn, let e = engine else { return }
-        for d in 0..<2 where PerformModel.shared.trackIDs[d] == id {
+        for d in 0..<min(Lighting.decks, PerformModel.shared.trackIDs.count) where PerformModel.shared.trackIDs[d] == id {
             if (try? e.lighting.loadSavedShow(deck: d, trackId: id)) != true { try? e.lighting.loadShow(deck: d, json: nil) }
         }
     }

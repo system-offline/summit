@@ -29,7 +29,7 @@ fn green_show() -> Show {
 }
 
 fn deck(pos: f64, playing: bool) -> DeckInput {
-    DeckInput { loaded: true, load_gen: 1, playing, position: pos, rate: 1.0, volume: 1.0, bpm: 120.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN }
+    DeckInput { loaded: true, load_gen: 1, playing, position: pos, rate: 1.0, volume: 1.0, bpm: 120.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() }
 }
 
 fn renderer_with(a: Option<Show>, b: Option<Show>) -> Renderer {
@@ -44,12 +44,12 @@ fn renderer_with(a: Option<Show>, b: Option<Show>) -> Renderer {
 fn deck_show_at_positions_with_dmx_layout() {
     let mut r = renderer_with(Some(red_show()), None);
     let s = Settings { autoloop: None, ..Default::default() };
-    let mut inp = MixInput { decks: [deck(5.0, true), DeckInput::default()], crossfader: 0.5, published_at: 0.0 };
+    let mut inp = MixInput { decks: perform_lighting::render::pad2([deck(5.0, true), DeckInput::default()]), crossfader: 0.5, published_at: 0.0 };
     let u = r.render(&inp, 0.0, &s).to_vec();
     assert_eq!(u.len(), 1);
     assert_eq!(&u[0].1[0..4], &[255, 255, 0, 0]); // fixture 1 @1: dimmer, R, G, B
     assert_eq!(&u[0].1[10..14], &[255, 255, 0, 0]); // fixture 2 @11
-    assert_eq!(r.deck_light, [DeckLight::Show, DeckLight::None]);
+    assert_eq!(r.deck_light, [DeckLight::Show, DeckLight::None, DeckLight::None, DeckLight::None]);
     // 15 s: blue at intensity 0.5
     inp.decks[0].position = 15.0;
     let u = r.render(&inp, 0.0, &s).to_vec();
@@ -79,7 +79,7 @@ fn extrapolation_rate_and_loops() {
     // the renderer uses it: red inside the loop, not blue past it
     let mut r = renderer_with(Some(red_show()), None);
     d.playing = true;
-    let inp = MixInput { decks: [d, DeckInput::default()], crossfader: 0.5, published_at: 100.0 };
+    let inp = MixInput { decks: perform_lighting::render::pad2([d, DeckInput::default()]), crossfader: 0.5, published_at: 100.0 };
     let u = r.render(&inp, 100.1, &Settings { autoloop: None, ..Default::default() }).to_vec();
     assert_eq!(&u[0].1[0..4], &[255, 255, 0, 0]);
 }
@@ -96,7 +96,7 @@ fn beat_effects_follow_rate_changes() {
     let mut r = renderer_with(Some(s), None);
     let st = Settings { autoloop: None, ..Default::default() };
     let mut d = deck(0.25, true);
-    let at = |r: &mut Renderer, d: DeckInput| r.render(&MixInput { decks: [d, DeckInput::default()], crossfader: 0.5, published_at: 0.0 }, 0.0, &st)[0].1[1];
+    let at = |r: &mut Renderer, d: DeckInput| r.render(&MixInput { decks: perform_lighting::render::pad2([d, DeckInput::default()]), crossfader: 0.5, published_at: 0.0 }, 0.0, &st)[0].1[1];
     assert_eq!(at(&mut r, d), 10); // beat 0.5
     d.position = 0.75; // beat 1.5
     d.rate = 1.5;
@@ -105,13 +105,16 @@ fn beat_effects_follow_rate_changes() {
 
 #[test]
 fn crossfader_mixing_and_follow_master() {
+    // [mixlight] these are the optional modes now ("Faders" and "Loudest"); the default follows the
+    // mix by itself (tests/mix.rs)
+    use perform_lighting::FollowMode;
     let mut r = renderer_with(Some(red_show()), Some(green_show()));
-    let s = Settings { autoloop: None, ..Default::default() };
-    let mut inp = MixInput { decks: [deck(5.0, true), deck(5.0, true)], crossfader: 0.0, published_at: 0.0 };
+    let s = Settings { follow: FollowMode::Faders, autoloop: None, ..Default::default() };
+    let mut inp = MixInput { decks: perform_lighting::render::pad2([deck(5.0, true), deck(5.0, true)]), crossfader: 0.0, published_at: 0.0 };
     // hard left: only A (red)
     let u = r.render(&inp, 0.0, &s).to_vec();
     assert_eq!(&u[0].1[0..4], &[255, 255, 0, 0]);
-    assert_eq!(r.weights, [1.0, 0.0]);
+    assert_eq!(r.weights, [1.0, 0.0, 0.0, 0.0]);
     // hard right: only B (green)
     inp.crossfader = 1.0;
     let u = r.render(&inp, 0.0, &s).to_vec();
@@ -133,10 +136,10 @@ fn crossfader_mixing_and_follow_master() {
     assert_eq!(u[0].1[0], 64);
     // follow master: centre, A at 0.5 volume, B full → only B
     inp.crossfader = 0.5;
-    let fm = Settings { follow_master: true, autoloop: None, ..Default::default() };
+    let fm = Settings { follow: FollowMode::Loudest, autoloop: None, ..Default::default() };
     let u = r.render(&inp, 0.0, &fm).to_vec();
     assert_eq!(&u[0].1[0..4], &[255, 0, 255, 0]);
-    assert_eq!(r.weights, [0.0, 1.0]);
+    assert_eq!(r.weights, [0.0, 1.0, 0.0, 0.0]);
     // paused decks don't light while the other deck plays
     inp.decks[1].playing = false;
     inp.decks[0].volume = 1.0;
@@ -147,7 +150,7 @@ fn crossfader_mixing_and_follow_master() {
 #[test]
 fn autoloop_on_decks_without_show_and_rebinding_on_new_track() {
     let mut r = renderer_with(None, None);
-    let inp = MixInput { decks: [deck(3.0, true), DeckInput::default()], crossfader: 0.5, published_at: 0.0 };
+    let inp = MixInput { decks: perform_lighting::render::pad2([deck(3.0, true), DeckInput::default()]), crossfader: 0.5, published_at: 0.0 };
     r.render(&inp, 0.0, &Settings::default());
     assert_eq!(r.deck_light[0], DeckLight::Autoloop);
     assert!(r.looks.iter().any(|l| l.intensity > 0.0));

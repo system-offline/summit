@@ -1,0 +1,8 @@
+{ "name": "goofy_fader_chops", "bpm": 128, "bars": 32,
+  "about": "Transformer chops: B rides underneath without lows, and for the last two bars of the phrase A's fader is chopped shut on every off-beat, then A is cut and B's lows come in on the one. The lead must not flip on every chop.",
+  "decks": [
+    { "deck": 0, "track": { "sections": [["drop", 0], ["break", 64]] }, "from": 48, "stop": 16.5,
+      "fader": [[0, 1], [14.125, 0, "cut"], [14.250, 1, "cut"], [14.375, 0, "cut"], [14.500, 1, "cut"], [14.625, 0, "cut"], [14.750, 1, "cut"], [14.875, 0, "cut"], [15.000, 1, "cut"], [15.125, 0, "cut"], [15.250, 1, "cut"], [15.375, 0, "cut"], [15.500, 1, "cut"], [15.625, 0, "cut"], [15.750, 1, "cut"], [15.875, 0, "cut"], [16.000, 1, "cut"], [16, 0, "cut"]] },
+    { "deck": 1, "track": { "sections": [["build", 0], ["drop", 8], ["break", 40]] }, "at": 8,
+      "fader": [[8, 0], [10, 1]], "eq_low": [[0, 0], [16, 0.5, "cut"]] }
+  ] }

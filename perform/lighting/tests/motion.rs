@@ -196,8 +196,8 @@ fn moves_render_faster_than_real_time() {
     let mut lit = 0usize;
     let (mut changed, mut last) = (0, 0.0f32);
     for i in 0..frames {
-        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: 20.0 + i as f64 / 60.0, rate: 1.0, volume: 1.0, bpm: 120.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN };
-        r.render(&MixInput { decks: [d, DeckInput::default()], crossfader: 0.0, published_at: 0.0 }, i as f64 * 1000.0 / 60.0, &set);
+        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: 20.0 + i as f64 / 60.0, rate: 1.0, volume: 1.0, bpm: 120.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+        r.render(&MixInput { decks: perform_lighting::render::pad2([d, DeckInput::default()]), crossfader: 0.0, published_at: 0.0 }, i as f64 * 1000.0 / 60.0, &set);
         lit += r.px.cells.iter().filter(|l| l.intensity > 0.02).count();
         let sum: f32 = r.px.cells.iter().map(|l| l.intensity).sum::<f32>() + r.looks.iter().map(|l| l.intensity).sum::<f32>();
         if (sum - last).abs() > 1e-4 {

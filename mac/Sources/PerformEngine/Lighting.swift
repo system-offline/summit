@@ -191,7 +191,23 @@ public struct Lighting: @unchecked Sendable {
     public func setBlackout(_ on: Bool) throws { try command(#"{"type":"blackout","on":\#(on)}"#) }
     /// Master dimmer 0...1.
     public func setMaster(_ v: Double) throws { try command(#"{"type":"master","value":\#(max(0, min(1, v)))}"#) }
-    public func setFollowMaster(_ on: Bool) throws { try command(#"{"type":"follow_master","on":\#(on)}"#) }
+    // [mixlight] How the lights follow the decks: by themselves (auto), by the faders, or the loudest deck only.
+    public enum FollowMode: UInt8, Sendable, CaseIterable {
+        case auto = 0, faders = 1, loudest = 2
+        public var name: String { ["auto", "faders", "loudest"][Int(rawValue)] }
+    }
+    /// A deck's part in the light mix right now.
+    public enum MixRole: UInt8, Sendable { case off = 0, lead = 1, second = 2, layer = 3 }
+    /// The user's say on a deck's role (auto = inferred).
+    public enum RoleChoice: UInt8, Sendable, CaseIterable {
+        case auto = 0, primary = 1, layer = 2, off = 3
+        public var name: String { ["auto", "primary", "layer", "off"][Int(rawValue)] }
+    }
+    public static let decks = Int(PE_LIGHT_DECKS)
+    public func setFollow(_ mode: FollowMode) throws { try command(#"{"type":"follow","mode":"\#(mode.name)"}"#) }
+    /// Pin the lead to a deck (nil = let the mix decide).
+    public func setHold(deck: Int?) throws { try command(#"{"type":"hold","deck":\#(deck.map(String.init) ?? "null")}"#) }
+    public func setRole(deck: Int, _ role: RoleChoice) throws { try command(#"{"type":"role","deck":\#(deck),"role":"\#(role.name)"}"#) }
     /// Autoloop for decks without a show ("dynamic", "upbeat", "smooth", "random"); nil = dark.
     public func setAutoloop(_ name: String?) throws {
         try command(name.map { #"{"type":"autoloop","name":"\#($0)"}"# } ?? #"{"type":"autoloop","name":null}"#)
@@ -212,9 +228,26 @@ public struct Lighting: @unchecked Sendable {
         public var renderMicros: Float { raw.render_us }
         public var master: Float { raw.master }
         public var frames: UInt64 { raw.frames }
-        public func deckLight(_ d: Int) -> DeckLight { DeckLight(rawValue: d == 0 ? raw.deck_light.0 : raw.deck_light.1) ?? .none }
-        public func weight(_ d: Int) -> Float { d == 0 ? raw.weights.0 : raw.weights.1 }
-        public func position(_ d: Int) -> Double { d == 0 ? raw.positions.0 : raw.positions.1 }
+        private static func at<T, E>(_ tuple: T, _ d: Int, _ zero: E) -> E {
+            guard d >= 0, d < Lighting.decks else { return zero }
+            return withUnsafeBytes(of: tuple) { $0.load(fromByteOffset: d * MemoryLayout<E>.stride, as: E.self) }
+        }
+        public func deckLight(_ d: Int) -> DeckLight { DeckLight(rawValue: Self.at(raw.deck_light, d, Int32(0))) ?? .none }
+        public func weight(_ d: Int) -> Float { Self.at(raw.weights, d, Float(0)) }
+        public func position(_ d: Int) -> Double { Self.at(raw.positions, d, Double(0)) }
+        // [mixlight]
+        public var followMode: FollowMode { FollowMode(rawValue: raw.follow_mode) ?? .auto }
+        /// Leading deck / the other primary in the blend / the deck a handover waits for (nil = none).
+        public var lead: Int? { raw.lead >= 0 ? Int(raw.lead) : nil }
+        public var second: Int? { raw.second >= 0 ? Int(raw.second) : nil }
+        public var pending: Int? { raw.pending >= 0 ? Int(raw.pending) : nil }
+        public var hold: Int? { raw.hold >= 0 ? Int(raw.hold) : nil }
+        /// Share of the fixtures the second primary's show is on, 0...0.5.
+        public var share: Float { raw.share }
+        public func role(_ d: Int) -> MixRole { MixRole(rawValue: Self.at(raw.roles, d, UInt8(0))) ?? .off }
+        /// Inferred (or chosen) kind: a layer (loop, sample, acapella) rather than a full track.
+        public func isLayer(_ d: Int) -> Bool { Self.at(raw.layer, d, UInt8(0)) != 0 }
+        public func roleChoice(_ d: Int) -> RoleChoice { RoleChoice(rawValue: Self.at(raw.role_choice, d, UInt8(0))) ?? .auto }
         public var jobsRunning: Int { Int(raw.jobs_running) }
     }
 

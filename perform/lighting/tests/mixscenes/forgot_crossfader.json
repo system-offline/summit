@@ -1,0 +1,9 @@
+{ "name": "forgot_crossfader", "bpm": 126, "bars": 48,
+  "about": "The crossfader is parked hard on side A and forgotten: both channels are set to THRU, so it does nothing to the audio. The DJ does a normal bass swap on the faders and EQs. The lights must follow what is heard, not the crossfader.",
+  "crossfader": [[0, 0]],
+  "decks": [
+    { "deck": 0, "xf": "thru", "track": { "sections": [["drop", 0], ["outro", 88]] }, "from": 64, "stop": 40,
+      "fader": [[0, 1], [32, 1], [40, 0]], "eq_low": [[0, 0.5], [24, 0, "cut"]] },
+    { "deck": 1, "xf": "thru", "track": { "sections": [["intro", 0], ["drop", 16], ["break", 48]] }, "at": 8,
+      "fader": [[8, 0], [16, 1]], "eq_low": [[0, 0], [24, 0.5, "cut"]] }
+  ] }

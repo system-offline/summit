@@ -1,0 +1,10 @@
+{ "name": "goofy_layer_on_deck2", "bpm": 126, "bars": 40,
+  "about": "The drum loop lives on channel 2 and the two main tracks are on channels 1 and 3: the loop runs under a bass swap from deck 1 to deck 3 and is taken out afterwards. The loop is on a 'main' channel but is still only a layer.",
+  "decks": [
+    { "deck": 0, "track": { "sections": [["drop", 0], ["outro", 88]] }, "from": 64, "stop": 24,
+      "fader": [[0, 1], [20, 1], [24, 0]], "eq_low": [[0, 0.5], [16, 0, "cut"]] },
+    { "deck": 1, "role": "layer", "track": { "kind": "drumloop" }, "at": 4, "stop": 28, "loop": [[4, 4]],
+      "fader": [[4, 0], [6, 0.85], [26, 0.85], [28, 0]], "eq_low": [[0, 0.3]] },
+    { "deck": 2, "track": { "sections": [["intro", 0], ["drop", 8], ["break", 40]] }, "at": 8,
+      "fader": [[8, 0], [12, 1]], "eq_low": [[0, 0], [16, 0.5, "cut"]] }
+  ] }

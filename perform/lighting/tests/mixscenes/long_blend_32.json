@@ -1,0 +1,8 @@
+{ "name": "long_blend_32", "bpm": 122, "bars": 48,
+  "about": "A long house blend on the faders only, EQs flat: B rises over 16 bars, both ride together, A falls over 16 bars. No single handover moment: any time while both are comparably loud is fine, once.",
+  "decks": [
+    { "deck": 0, "track": { "sections": [["drop", 0], ["outro", 80]] }, "from": 56, "stop": 40,
+      "fader": [[0, 1], [24, 1], [40, 0]] },
+    { "deck": 1, "track": { "sections": [["intro", 0], ["verse", 16], ["drop", 32]] }, "at": 8,
+      "fader": [[8, 0], [24, 1]] }
+  ] }

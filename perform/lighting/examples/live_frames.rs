@@ -33,8 +33,8 @@ fn main() {
     let mut b = b0;
     while b <= b1 + 1e-9 {
         let t = show.to_ms(b) / 1000.0;
-        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: t, rate: 1.0, volume: 1.0, bpm, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN };
-        rd.render(&MixInput { decks: [d, DeckInput::default()], crossfader: 0.5, published_at: t }, t, &set);
+        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: t, rate: 1.0, volume: 1.0, bpm, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+        rd.render(&MixInput { decks: perform_lighting::render::pad2([d, DeckInput::default()]), crossfader: 0.5, published_at: t }, t, &set);
         rd.px.cells_into(&rd.venue, &rd.looks, &mut cells);
         let has_px = venue.fixtures.iter().any(|f| f.cells > 1);
         let looks: Vec<_> = rd.looks.iter().map(|l| json!([l.color[0], l.color[1], l.color[2], l.color[3], l.color[4], l.color[5], l.intensity])).collect();

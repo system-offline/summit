@@ -1,0 +1,7 @@
+{ "name": "brake_drop", "bpm": 174, "bars": 40,
+  "about": "Brake: A's platter is stopped over the last beat of the phrase (speed 1 → 0), a beat of near silence, and B drops on the one. Drum and bass tempo.",
+  "decks": [
+    { "deck": 0, "track": { "sections": [["drop", 0], ["break", 64]] }, "from": 40, "stop": 24,
+      "speed": [[0, 1], [23.75, 1], [24, 0]] },
+    { "deck": 1, "track": { "sections": [["build", 0], ["drop", 16], ["break", 48]] }, "at": 24, "from": 16 }
+  ] }

@@ -14,6 +14,8 @@ struct LightDeckStrip: View {
 
     var body: some View {
         if let id = trackID, m.isOn || m.shows[id] != nil {
+          HStack(alignment: .top, spacing: 4) {
+            LightRoleTag(deck: deck)   // [mixlight] LEAD / BLEND / LAYER, role override, hold
             Button {
                 m.selectedID = id
                 router.go(.lighting)
@@ -33,6 +35,7 @@ struct LightDeckStrip: View {
             }
             .buttonStyle(.plain)
             .help(help(id))
+          }
         }
     }
 

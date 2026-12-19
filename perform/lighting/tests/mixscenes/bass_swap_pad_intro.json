@@ -1,0 +1,8 @@
+{ "name": "bass_swap_pad_intro", "bpm": 124, "bars": 48,
+  "about": "A bass swap into a track whose intro is beatless pads (hardly any low end): B is at full fader with flat EQ for 16 bars and still A owns the room, because B has nothing down there. The handover is B's drop, when A's lows are cut.",
+  "decks": [
+    { "deck": 0, "track": { "sections": [["drop", 0], ["outro", 88]] }, "from": 64, "stop": 36,
+      "fader": [[0, 1], [28, 1], [36, 0]], "eq_low": [[0, 0.5], [24, 0, "cut"]] },
+    { "deck": 1, "track": { "sections": [["intro", 0, [0.05, 0.6, 0.4]], ["drop", 16], ["break", 48]] }, "at": 8,
+      "fader": [[8, 0], [12, 1]] }
+  ] }

@@ -58,8 +58,8 @@ fn main() {
     for p in probes {
         let mut t = p - 3000.0;
         while t <= p + 3000.0 {
-            let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: t / 1000.0, rate: 1.0, volume: 1.0, bpm, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN };
-            r.render(&MixInput { decks: [d, DeckInput::default()], crossfader: 0.0, published_at: 0.0 }, 0.0, &settings);
+            let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: t / 1000.0, rate: 1.0, volume: 1.0, bpm, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+            r.render(&MixInput { decks: perform_lighting::render::pad2([d, DeckInput::default()]), crossfader: 0.0, published_at: 0.0 }, 0.0, &settings);
             let n = r.looks.len().max(1) as f32;
             let lit = r.looks.iter().filter(|l| l.intensity > 0.05).count();
             let level = r.looks.iter().map(|l| l.intensity).sum::<f32>() / n;

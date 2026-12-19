@@ -1,0 +1,8 @@
+{ "name": "filter_out", "bpm": 126, "bars": 40,
+  "about": "Filter out: B comes in without lows, then on the phrase B's lows come in while A is swept out with the high-pass over 8 bars and stopped.",
+  "decks": [
+    { "deck": 0, "track": { "sections": [["drop", 0], ["outro", 88]] }, "from": 64, "stop": 24,
+      "filter": [[0, 0.5], [16, 0.5], [24, 1]] },
+    { "deck": 1, "track": { "sections": [["intro", 0], ["drop", 8], ["break", 40]] }, "at": 8,
+      "fader": [[8, 0], [12, 1]], "eq_low": [[0, 0], [16, 0.5, "cut"]] }
+  ] }

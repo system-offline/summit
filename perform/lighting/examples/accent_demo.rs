@@ -286,7 +286,7 @@ fn main() {
                 ps.eval(t, beat, &mut out);
                 px.eval_deck(0, &ps, t, beat, &mut out);
                 px.deck_idle(1);
-                px.mix(&[1.0, 0.0], &[out.clone(), out.clone()]);
+                px.mix_one(&out);
                 px.cells_into(&v, &out, &mut cells);
                 println!("{t:.1} ms (beat {beat:.3})  wedges {}", v.resolve_group("wedges").iter().map(|&i| glyph(&out[i])).collect::<String>());
                 let mut k = 0;

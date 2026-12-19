@@ -208,13 +208,14 @@ struct LightControlBar: View {
         .help(L("light.master.help", en: "Master dimmer for every fixture", ja: "全フィクスチャのマスター調光"))
         Hairline(.vertical).frame(height: 16)
         Text(L("light.follow", en: "Follow", ja: "連動")).labelStyle(10).fixedSize()
-        Segmented(selection: Binding(get: { m.followMaster }, set: { m.setFollowMaster($0) }),
-                  options: [(false, L("light.follow.mix", en: "Crossfader", ja: "クロスフェーダー")),
-                            (true, L("light.follow.master", en: "Master deck", ja: "マスターデッキ"))],
+        Segmented(selection: Binding(get: { m.followMode == .auto }, set: { m.setFollow($0 ? .auto : .faders) }),
+                  options: [(true, L("light.follow.auto", en: "The mix", ja: "ミックス")),
+                            (false, L("light.follow.faders", en: "Faders", ja: "フェーダー"))],
                   compact: true)
             .fixedSize()
-            .help(L("light.follow.help", en: "Crossfader: both decks' shows blend like the audio. Master deck: only the louder deck drives the lights.",
-                    ja: "クロスフェーダー：両デッキのショーを音と同じように混ぜます。マスターデッキ：大きい方のデッキだけが照明を動かします。"))
+            .help(L("light.follow.help2", en: "The mix: the lights work out who leads by themselves (the bass swap hands over; layers add on top; no crossfader needed). Faders: every deck's show weighted by its channel fader and the crossfader.",
+                    ja: "ミックス：どのデッキがリードかを照明が自動で判断します（低音の入れ替えで交代、レイヤーは上に重ねる、クロスフェーダー不要）。フェーダー：各デッキのショーをチャンネルフェーダーとクロスフェーダーで重み付けします。"))
+        if m.followMode == .auto { LightFollowIndicator() }   // [mixlight] who leads, the blend, Hold
         Hairline(.vertical).frame(height: 16)
         autoloopMenu
     }
