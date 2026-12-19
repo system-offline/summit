@@ -724,6 +724,7 @@ impl Engine {
             time: snap.time,
             master: if snap.master >= 0 { Some(snap.master as u8) } else { None },
             xdjaz: self.inner.az.state(),
+            fx: crate::fx::FxState::from_snap(&snap.fx, &snap.colour),
         }
     }
 
@@ -834,6 +835,12 @@ impl Engine {
     /// Stems state of a deck as of the last audio block.
     pub fn stems_snap(&self, deck: u8) -> crate::stems::StemsSnap {
         self.inner.snapshot().decks[(deck as usize).min(crate::command::DECKS - 1)].stems
+    }
+
+    /// [fx] Beat FX units and colour FX as the UI shows them (also in `state().fx`).
+    pub fn fx_state(&self) -> crate::fx::FxState {
+        let s = self.inner.snapshot();
+        crate::fx::FxState::from_snap(&s.fx, &s.colour)
     }
 }
 

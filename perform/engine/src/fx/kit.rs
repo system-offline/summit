@@ -1,0 +1,380 @@
+//! [fx] DSP parts for the effects: a stereo delay ring with cubic (Hermite) fractional reads,
+//! linear ramps, one-pole filters, a feedback-delay-network reverb, a two-grain pitch shifter and
+//! white noise. All preallocated; nothing here allocates after `new`.
+
+/// Snap tiny values to zero in feedback paths (no denormals).
+#[inline]
+pub fn flush(x: f32) -> f32 {
+    if x.abs() < 1e-20 {
+        0.0
+    } else {
+        x
+    }
+}
+
+/// 4-point, 3rd-order Hermite.
+#[inline]
+pub fn hermite(xm1: f32, x0: f32, x1: f32, x2: f32, t: f32) -> f32 {
+    let c = (x1 - xm1) * 0.5;
+    let v = x0 - x1;
+    let w = c + v;
+    let a = w + v + (x2 - x0) * 0.5;
+    let b = w + a;
+    ((a * t - b) * t + c) * t + x0
+}
+
+/// Stereo ring buffer, power-of-two length. `w` is the next write index (monotonic counter).
+pub struct Ring {
+    buf: Vec<f32>,
+    mask: usize,
+    pub w: u64,
+    /// Frames written since `reset_valid` (reads further back than this return silence).
+    pub valid: u64,
+}
+
+impl Ring {
+    pub fn new(frames_pow2: usize) -> Ring {
+        let n = frames_pow2.next_power_of_two();
+        Ring { buf: vec![0.0; 2 * n], mask: n - 1, w: 0, valid: 0 }
+    }
+    pub fn len(&self) -> usize {
+        self.mask + 1
+    }
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+    /// Forget the content (cheap: reads behind the new start are silent).
+    #[inline]
+    pub fn reset_valid(&mut self) {
+        self.valid = 0;
+    }
+    #[inline]
+    pub fn write(&mut self, l: f32, r: f32) {
+        let i = (self.w as usize) & self.mask;
+        self.buf[2 * i] = flush(l);
+        self.buf[2 * i + 1] = flush(r);
+        self.w += 1;
+        if self.valid < self.len() as u64 {
+            self.valid += 1;
+        }
+    }
+    /// Sample at absolute index `a` (0 if not valid).
+    #[inline]
+    fn at(&self, a: i64, c: usize) -> f32 {
+        let back = self.w as i64 - a;
+        if back <= 0 || back > self.valid as i64 {
+            return 0.0;
+        }
+        self.buf[2 * ((a as usize) & self.mask) + c]
+    }
+    /// Read `d` frames behind the write head (d ≥ 1; fractional, cubic).
+    #[inline]
+    pub fn tap(&self, d: f64) -> [f32; 2] {
+        self.read_abs(self.w as f64 - d)
+    }
+    /// Read at absolute (fractional) frame position `p`.
+    #[inline]
+    pub fn read_abs(&self, p: f64) -> [f32; 2] {
+        let i = p.floor();
+        let t = (p - i) as f32;
+        let i = i as i64;
+        let mut o = [0f32; 2];
+        for (c, oc) in o.iter_mut().enumerate() {
+            *oc = hermite(self.at(i - 1, c), self.at(i, c), self.at(i + 1, c), self.at(i + 2, c), t);
+        }
+        o
+    }
+    /// Integer read at absolute index (no interpolation).
+    #[inline]
+    pub fn get(&self, a: i64) -> [f32; 2] {
+        [self.at(a, 0), self.at(a, 1)]
+    }
+}
+
+/// Mono ring for the reverb lines.
+pub struct Line {
+    buf: Vec<f32>,
+    mask: usize,
+    w: usize,
+}
+
+impl Line {
+    pub fn new(n: usize) -> Line {
+        let n = n.next_power_of_two();
+        Line { buf: vec![0.0; n], mask: n - 1, w: 0 }
+    }
+    #[inline]
+    pub fn read(&self, d: usize) -> f32 {
+        self.buf[(self.w.wrapping_sub(d)) & self.mask]
+    }
+    #[inline]
+    pub fn push(&mut self, x: f32) {
+        self.buf[self.w & self.mask] = flush(x);
+        self.w = self.w.wrapping_add(1);
+    }
+    pub fn clear(&mut self) {
+        self.buf.fill(0.0);
+    }
+}
+
+/// Linear ramp 0..1 towards a target at a fixed rate (click-free on/off).
+#[derive(Clone, Copy, Debug)]
+pub struct Ramp {
+    pub v: f32,
+    pub target: f32,
+    step: f32,
+}
+
+impl Ramp {
+    pub fn new(sr: f32, ms: f32) -> Ramp {
+        Ramp { v: 0.0, target: 0.0, step: 1.0 / (ms * 0.001 * sr).max(1.0) }
+    }
+    #[inline]
+    pub fn next(&mut self) -> f32 {
+        if self.v < self.target {
+            self.v = (self.v + self.step).min(self.target);
+        } else if self.v > self.target {
+            self.v = (self.v - self.step).max(self.target);
+        }
+        self.v
+    }
+    #[inline]
+    pub fn settled(&self) -> bool {
+        self.v == self.target
+    }
+}
+
+/// One-pole low-pass / high-pass, stereo.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OnePole {
+    a: f32,
+    z: [f32; 2],
+}
+
+impl OnePole {
+    pub fn new(fc: f32, sr: f32) -> OnePole {
+        let mut o = OnePole::default();
+        o.set(fc, sr);
+        o
+    }
+    pub fn set(&mut self, fc: f32, sr: f32) {
+        self.a = 1.0 - (-2.0 * std::f32::consts::PI * fc.clamp(1.0, sr * 0.45) / sr).exp();
+    }
+    #[inline]
+    pub fn lp(&mut self, c: usize, x: f32) -> f32 {
+        self.z[c] = flush(self.z[c] + self.a * (x - self.z[c]));
+        self.z[c]
+    }
+    #[inline]
+    pub fn hp(&mut self, c: usize, x: f32) -> f32 {
+        x - self.lp(c, x)
+    }
+    pub fn reset(&mut self) {
+        self.z = [0.0; 2];
+    }
+}
+
+/// xorshift32 white noise in −1..1.
+#[derive(Clone, Copy, Debug)]
+pub struct Rng(u32);
+
+impl Rng {
+    pub fn new(seed: u32) -> Rng {
+        Rng(seed.max(1))
+    }
+    #[inline]
+    pub fn next(&mut self) -> f32 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.0 = x;
+        (x as f32 / u32::MAX as f32) * 2.0 - 1.0
+    }
+}
+
+const FDN_N: usize = 8;
+/// Line lengths at 48 kHz (mutually prime, 30–58 ms), scaled to the engine rate.
+const FDN_LEN: [usize; FDN_N] = [1433, 1601, 1867, 2053, 2251, 2399, 2617, 2797];
+const DIFF_LEN: [usize; 4] = [142, 107, 379, 277];
+
+/// 8-line feedback delay network with a Hadamard matrix, input diffusion and damping in the loop.
+pub struct Reverb {
+    lines: [Line; FDN_N],
+    len: [usize; FDN_N],
+    gain: [f32; FDN_N],
+    damp: [f32; FDN_N],
+    z: [f32; FDN_N],
+    diff: [Line; 4],
+    dlen: [usize; 4],
+    sr: f32,
+    rt60: f32,
+    hf: f32,
+}
+
+impl Reverb {
+    pub fn new(sr: f32) -> Reverb {
+        let k = sr / 48000.0;
+        let len: [usize; FDN_N] = std::array::from_fn(|i| ((FDN_LEN[i] as f32 * k) as usize).max(16));
+        let dlen: [usize; 4] = std::array::from_fn(|i| ((DIFF_LEN[i] as f32 * k) as usize).max(4));
+        let mut r = Reverb {
+            lines: std::array::from_fn(|i| Line::new(len[i] + 2)),
+            len,
+            gain: [0.0; FDN_N],
+            damp: [0.0; FDN_N],
+            z: [0.0; FDN_N],
+            diff: std::array::from_fn(|i| Line::new(dlen[i] + 2)),
+            dlen,
+            sr,
+            rt60: 0.0,
+            hf: 0.0,
+        };
+        r.set(2.0, 0.35);
+        r
+    }
+    /// Decay time (s, −60 dB) and high-frequency damping (0..1).
+    pub fn set(&mut self, rt60: f32, hf: f32) {
+        let rt60 = rt60.clamp(0.2, 20.0);
+        if (rt60 - self.rt60).abs() < 1e-3 && (hf - self.hf).abs() < 1e-3 {
+            return;
+        }
+        self.rt60 = rt60;
+        self.hf = hf;
+        for i in 0..FDN_N {
+            self.gain[i] = 10f32.powf(-3.0 * self.len[i] as f32 / (rt60 * self.sr));
+            self.damp[i] = hf.clamp(0.0, 0.95);
+        }
+    }
+    pub fn clear(&mut self) {
+        for l in self.lines.iter_mut().chain(self.diff.iter_mut()) {
+            l.clear();
+        }
+        self.z = [0.0; FDN_N];
+    }
+    /// One stereo frame in, wet stereo out.
+    #[inline]
+    pub fn tick(&mut self, l: f32, r: f32) -> [f32; 2] {
+        // Input diffusion (Schroeder all-passes, g = 0.6) on the mono sum and side.
+        let mut x = 0.5 * (l + r);
+        for i in 0..2 {
+            let d = self.diff[i].read(self.dlen[i]);
+            let v = x + 0.6 * d;
+            self.diff[i].push(v);
+            x = d - 0.6 * v;
+        }
+        let mut s = 0.5 * (l - r);
+        for i in 2..4 {
+            let d = self.diff[i].read(self.dlen[i]);
+            let v = s + 0.6 * d;
+            self.diff[i].push(v);
+            s = d - 0.6 * v;
+        }
+        let mut o = [0f32; FDN_N];
+        for i in 0..FDN_N {
+            o[i] = self.lines[i].read(self.len[i]);
+        }
+        // Fast Hadamard (8), normalised.
+        let mut h = o;
+        let mut step = 1;
+        while step < FDN_N {
+            let mut i = 0;
+            while i < FDN_N {
+                for j in i..i + step {
+                    let (a, b) = (h[j], h[j + step]);
+                    h[j] = a + b;
+                    h[j + step] = a - b;
+                }
+                i += 2 * step;
+            }
+            step *= 2;
+        }
+        let norm = 1.0 / (FDN_N as f32).sqrt();
+        for i in 0..FDN_N {
+            let inp = if i % 2 == 0 { x } else { s * if i % 4 == 1 { 1.0 } else { -1.0 } };
+            let fb = h[i] * norm * self.gain[i];
+            // Damping: one-pole low-pass in the loop.
+            let d = self.damp[i];
+            self.z[i] = flush(fb * (1.0 - d) + self.z[i] * d);
+            self.lines[i].push(self.z[i] + inp * 0.35);
+        }
+        let lo = 0.5 * (o[0] + o[2] + o[4] + o[6]) - 0.25 * (o[1] - o[5]);
+        let ro = 0.5 * (o[1] + o[3] + o[5] + o[7]) + 0.25 * (o[0] - o[4]);
+        [flush(lo * 0.6), flush(ro * 0.6)]
+    }
+}
+
+/// Two-grain (Hann cross-faded) delay-line pitch shifter on its own ring, stereo.
+pub struct Shifter {
+    ring: Ring,
+    phase: f64,
+    win: f64,
+}
+
+impl Shifter {
+    pub fn new(sr: f32) -> Shifter {
+        let win = (0.046 * sr as f64).round().max(64.0);
+        Shifter { ring: Ring::new((win as usize) * 2 + 16), phase: 0.0, win }
+    }
+    pub fn reset(&mut self) {
+        self.ring.reset_valid();
+        self.phase = 0.0;
+    }
+    /// Push one frame, return it shifted by `ratio` (2^(semitones/12)).
+    #[inline]
+    pub fn tick(&mut self, l: f32, r: f32, ratio: f64) -> [f32; 2] {
+        self.ring.write(l, r);
+        self.phase = (self.phase + (1.0 - ratio) / self.win).rem_euclid(1.0);
+        let p2 = (self.phase + 0.5).rem_euclid(1.0);
+        let a = self.ring.tap(2.0 + self.phase * self.win);
+        let b = self.ring.tap(2.0 + p2 * self.win);
+        let ga = (std::f64::consts::PI * self.phase).sin().powi(2) as f32;
+        let gb = 1.0 - ga;
+        [a[0] * ga + b[0] * gb, a[1] * ga + b[1] * gb]
+    }
+}
+
+/// Raised-cosine shaped value of a linear 0..1 position.
+#[inline]
+pub fn smoothstep(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    0.5 - 0.5 * (std::f32::consts::PI * x).cos()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ring_reads_back() {
+        let mut r = Ring::new(1024);
+        for i in 0..100 {
+            r.write(i as f32, -(i as f32));
+        }
+        assert_eq!(r.tap(1.0), [99.0, -99.0]);
+        assert_eq!(r.tap(10.0), [90.0, -90.0]);
+        assert!((r.tap(10.5)[0] - 89.5).abs() < 1e-4);
+        // Older than what was written: silence.
+        assert_eq!(r.tap(500.0), [0.0, 0.0]);
+        r.reset_valid();
+        assert_eq!(r.tap(1.0), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn reverb_decays() {
+        let mut v = Reverb::new(48000.0);
+        v.set(1.0, 0.3);
+        let mut e0 = 0f32;
+        for i in 0..48000 {
+            let x = if i == 0 { 1.0 } else { 0.0 };
+            let y = v.tick(x, x);
+            if i < 4800 {
+                e0 = e0.max(y[0].abs());
+            }
+        }
+        let mut late = 0f32;
+        for _ in 0..4800 {
+            late = late.max(v.tick(0.0, 0.0)[0].abs());
+        }
+        assert!(e0 > 0.01 && late < e0 * 0.01, "{e0} {late}");
+    }
+}

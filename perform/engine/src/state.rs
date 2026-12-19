@@ -41,6 +41,8 @@ pub struct DeckSnap {
     pub quantize: bool,
     /// Additive: stems on this deck (engine/src/stems.rs).
     pub stems: crate::stems::StemsSnap,
+    /// [fx] Effects in this deck's path, for the fidelity ledger (crate::fx::FxPath).
+    pub fx_path: crate::fx::FxPath,
     /// Additive (2026-12-18): slip mode, the shadow playhead while a slip action runs (NaN
     /// otherwise), memory cues (seconds, sorted, NaN-padded), crossfader side (0 A, 1 THRU, 2 B).
     pub slip: bool,
@@ -87,6 +89,9 @@ pub struct Snapshot {
     /// Host clock when this snapshot was published (`host_ticks()`; mach_absolute_time on Apple),
     /// so a UI can extrapolate positions to its display time. Additive (FFI fast path).
     pub host_ticks: u64,
+    /// [fx] Beat FX units and colour FX. Additive.
+    pub fx: [crate::fx::FxSnap; crate::fx::FX_UNITS],
+    pub colour: crate::fx::ColourSnap,
     /// [fidelity] True peak / overs / limiter / LUFS meters (crate::meter).
     pub meters: crate::meter::MeterSnap,
 }
@@ -324,4 +329,6 @@ pub struct State {
     pub master: Option<u8>,
     /// The XDJ-AZ controller: connection, session, audio routing, and the controller-check log.
     pub xdjaz: crate::xdjaz_map::AzState,
+    /// [fx] Beat FX units (FX1, FX2, PAD FX) and colour FX. Additive.
+    pub fx: crate::fx::FxState,
 }

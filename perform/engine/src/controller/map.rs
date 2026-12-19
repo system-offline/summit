@@ -193,7 +193,9 @@ pub struct Led {
     pub deck: Option<u8>,
     /// `vinyl`, `shift`, `deck.playing`, `deck.at_cue`, `deck.synced`, `deck.pfl`, `deck.keylock`,
     /// `deck.loaded`, `deck.hotcue` {index}, `deck.loop` {beats}, `deck.loop_active`, `deck.master`,
-    /// `deck.quantize`, `deck.key_sync`.
+    /// `deck.quantize`, `deck.key_sync`; [fx] `fx.on` {unit}, `fx.channel` {unit, channel},
+    /// `fx.part` {unit, part}, `fx.kind` {unit, kind}, `fx.pad` {unit, kind, beats}, `colour.kind`
+    /// {kind}, `deck.stem_on` {part}.
     pub state: String,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub params: Value,
@@ -327,6 +329,21 @@ pub const ACTIONS: &[ActionInfo] = &[
     a("headphone_volume", Ab, false, "", "mixer", "Headphone level", "ヘッドホンレベル"),
     a("cue_mix", Ab, false, "", "mixer", "Headphone mix", "ヘッドホンミックス"),
     a("headphone_mode_toggle", Bt, false, "", "mixer", "Headphone blend / split", "ヘッドホン ブレンド/スプリット"),
+    // [fx] Beat FX, stem FX, colour FX, stem buttons.
+    a("fx.on_toggle", Bt, false, "unit", "fx", "Beat FX on/off", "ビートFX オン/オフ"),
+    a("fx.on_hold", Bt, false, "unit", "fx", "Beat FX on while held", "ビートFX（押している間）"),
+    a("fx.select", Bt, false, "kind", "fx", "Beat FX type", "ビートFX 種類"),
+    a("fx.beat_down", Bt, false, "unit", "fx", "Beat FX beat ◀", "ビートFX ビート ◀"),
+    a("fx.beat_up", Bt, false, "unit", "fx", "Beat FX beat ▶", "ビートFX ビート ▶"),
+    a("fx.depth", Ab, false, "unit", "fx", "Beat FX level/depth", "ビートFX レベル/デプス"),
+    a("fx.channel", Bt, false, "channel", "fx", "Beat FX channel select", "ビートFX チャンネル選択"),
+    a("fx.part_toggle", Bt, false, "part", "fx", "Stem FX part (vocal / drums / inst)", "ステムFX パート"),
+    a("fx.pad", Bt, true, "kind", "fx", "Pad FX (while held)", "パッドFX（押している間）"),
+    a("colour.select", Bt, false, "kind", "fx", "Colour FX type", "カラーFX 種類"),
+    a("colour.param", Ab, true, "", "fx", "Colour FX knob", "カラーFX つまみ"),
+    a("deck.stem_toggle", Bt, true, "part", "stems", "Stem mute", "ステム ミュート"),
+    a("deck.stem_solo", Bt, true, "part", "stems", "Stem solo", "ステム ソロ"),
+    a("deck.stem_reset", Bt, true, "", "stems", "All stems back", "全ステムを戻す"),
     a("shift", Bt, false, "", "controller", "Shift", "シフト"),
     a("app.load", Bt, true, "", "browser", "Load selected track", "選択曲をロード"),
     a("app.browse", Rl, false, "", "browser", "Browse", "ブラウズ"),

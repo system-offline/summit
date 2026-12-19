@@ -117,6 +117,24 @@ impl DeckStems {
         }
     }
 
+    /// [fx] Mute / solo several stems as one (bits: vocals, drums, bass, inst), e.g. "INST" on
+    /// 3-part controllers = bass + inst.
+    pub fn command_part(&mut self, mask: u8, action: StemAction) {
+        let inm = |k: usize| mask & (1 << k) != 0;
+        let any = (0..4).any(|k| inm(k) && self.on[k]);
+        match action {
+            StemAction::Toggle => (0..4).filter(|&k| inm(k)).for_each(|k| self.on[k] = !any),
+            StemAction::On | StemAction::Off => (0..4).filter(|&k| inm(k)).for_each(|k| self.on[k] = action == StemAction::On),
+            StemAction::Solo => {
+                let soloed = (0..4).all(|k| self.on[k] == inm(k));
+                for k in 0..4 {
+                    self.on[k] = soloed || inm(k);
+                }
+            }
+            StemAction::Reset => self.command(0, StemAction::Reset, None),
+        }
+    }
+
     /// Stems change the sound: a set is attached and some gain isn't (or isn't heading to) 1.
     #[inline]
     pub fn active(&self) -> bool {
@@ -183,6 +201,12 @@ impl DeckStems {
             }
         }
         self.coefs()
+    }
+
+    /// [fx] Current (ramping) gains per stem: vocals, drums, bass, inst.
+    #[inline]
+    pub fn gains(&self) -> [f32; 4] {
+        self.cur
     }
 
     #[inline]
@@ -271,6 +295,83 @@ pub fn read(
         }
         [l, r]
     })
+}
+
+// ------------------------------------------------------------------ [fx] stem lanes
+
+/// The four raw sources at integer frame `i`: mix, vocals, drums, bass (stereo, float scale).
+#[inline]
+pub fn frame_raw(mix: &[f32], set: &StemSet, i: usize) -> [[f32; 2]; 4] {
+    let mut o = [[mix[2 * i], mix[2 * i + 1]], [0.0; 2], [0.0; 2], [0.0; 2]];
+    if i < set.frames {
+        for k in 0..3 {
+            let d = &set.data[k];
+            o[k + 1] = [d[2 * i] as f32 * set.unit, d[2 * i + 1] as f32 * set.unit];
+        }
+    }
+    o
+}
+
+/// Band-limited varispeed read of the four raw sources at `pos` (one kernel for all four).
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn read_raw(table: &SincTable, mix: &[f32], set: &StemSet, frames: usize, pos: f64, speed: f64, w: &mut [f32]) -> [[f32; 2]; 4] {
+    let mut o = [[0f32; 2]; 4];
+    let Some((lo, skip, n, norm)) = interp::kernel(table, frames, pos, speed, w) else { return o };
+    let wv = &w[skip..skip + n];
+    let src = &mix[2 * lo..2 * (lo + n)];
+    let (mut l, mut r) = (0f32, 0f32);
+    for (fr, &wj) in src.chunks_exact(2).zip(wv) {
+        l += fr[0] * wj;
+        r += fr[1] * wj;
+    }
+    o[0] = [l * norm, r * norm];
+    let ns = n.min(set.frames.saturating_sub(lo));
+    if ns > 0 {
+        for k in 0..3 {
+            let d = &set.data[k][2 * lo..2 * (lo + ns)];
+            let (mut sl, mut sr) = (0f32, 0f32);
+            for (fr, &wj) in d.chunks_exact(2).zip(&wv[..ns]) {
+                sl += fr[0] as f32 * wj;
+                sr += fr[1] as f32 * wj;
+            }
+            let k2 = set.unit * norm;
+            o[k + 1] = [sl * k2, sr * k2];
+        }
+    }
+    o
+}
+
+/// Mix the raw sources with coefficients `[c_mix, c_vocals, c_drums, c_bass]`.
+#[inline]
+pub fn combine(co: &[f32; 4], raw: &[[f32; 2]; 4]) -> [f32; 2] {
+    let mut y = [0f32; 2];
+    for k in 0..4 {
+        if co[k] != 0.0 {
+            y[0] += co[k] * raw[k][0];
+            y[1] += co[k] * raw[k][1];
+        }
+    }
+    y
+}
+
+/// Coefficients (on the raw sources) of the stems in `mask` (bits: vocals, drums, bass, inst) at
+/// gains `g`. Inst = mix − vocals − drums − bass.
+#[inline]
+pub fn target_coefs(mask: u8, g: &[f32; 4]) -> [f32; 4] {
+    let mut c = [0f32; 4];
+    for k in 0..3 {
+        if mask & (1 << k) != 0 {
+            c[k + 1] += g[k];
+        }
+    }
+    if mask & 8 != 0 {
+        c[0] += g[INST];
+        for ck in c.iter_mut().skip(1) {
+            *ck -= g[INST];
+        }
+    }
+    c
 }
 
 // ------------------------------------------------------------------ keeper (non-real-time)

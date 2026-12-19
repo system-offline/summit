@@ -616,6 +616,15 @@ pub unsafe extern "C" fn pe_state_json(h: *const PEEngine) -> *mut c_char {
     guard_ptr(|| into_c_string(e.state_json()))
 }
 
+/// [fx] Beat FX units and colour FX as JSON (cheap: from the snapshot). Free with `pe_string_free`.
+/// `{"units":[{"kind","beats","ms","depth","on","channel","part","active","needs_stems","bpm",
+/// "time_ms","locked"}×3],"colour":{"kind","value":[4],"active":[4]},"beats":[10]}`.
+#[no_mangle]
+pub unsafe extern "C" fn pe_fx_json(h: *const PEEngine) -> *mut c_char {
+    let Some(e) = engine(h) else { return ptr::null_mut() };
+    guard_ptr(|| into_c_string(serde_json::to_string(&e.fx_state()).unwrap_or_default()))
+}
+
 /// Waveform of `deck`: returns 3 bytes per bin (low, mid, high peak), `*out_len` = bins × 3, and
 /// `*bins_per_second`. NULL with length 0 when the deck has no track. Free with `pe_bytes_free`.
 #[no_mangle]
