@@ -211,3 +211,24 @@ fn moves_render_faster_than_real_time() {
     assert!(lit > 0);
     assert!(dt < 5.0, "60 s of show took {dt:.1} s");
 }
+
+#[test]
+fn bounce_is_symmetric_and_occasional() {
+    // a one-sided bounce looks wrong with the wedges in a U or a V, and it was picked too often
+    let (mut with, n) = (0, 60);
+    for seed in 1..=n {
+        let s = gen(|p| p.seed = seed);
+        let mut any = false;
+        for c in s.tracks.iter().flat_map(|t| &t.cues) {
+            if let Some(Effect::Motion(fx)) = &c.effect {
+                if fx.shape == perform_lighting::motion::Shape::Bounce {
+                    assert!(fx.mirror, "bounce must be symmetric (seed {seed})");
+                    any = true;
+                }
+            }
+        }
+        with += any as u32;
+    }
+    eprintln!("bounce in {with} of {n} shows");
+    assert!(with * 100 <= n as u32 * 25, "bounce in {with} of {n} shows");
+}

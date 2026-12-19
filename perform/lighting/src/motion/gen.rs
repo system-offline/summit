@@ -118,7 +118,7 @@ impl Move {
     pub fn about(self) -> (&'static str, &'static str) {
         match self {
             Move::PingPong => ("A light sweeps across the wedges and back, easing into the turns; each bar lights as it passes, bottom to top", "光がウェッジを端から端へ往復し、折り返しで緩む。通過に合わせて各バーが下から上へ点く"),
-            Move::Bounce => ("A ball of light bounces along the wedges, landing on the beat, each rebound lower; the bars show its height", "光の玉がウェッジの上で弾み、拍に着地して次第に低くなる。バーはその高さを描く"),
+            Move::Bounce => ("Two balls of light bounce symmetrically from the centre (or in from the edges), landing on the beat, each rebound lower; the bars show their height", "二つの光の玉が中央から左右対称に（または両端から内へ）弾み、拍に着地して次第に低くなる。バーはその高さを描く"),
             Move::Comet => ("A light crosses the stage one way with a fading tail, wedges and bars together", "尾を引く光がステージを一方向に横切る。ウェッジとバーが一緒に"),
             Move::CentreOut => ("Two lights burst from the centre wedges to the edges; every bar opens from its middle, the centre bar first", "中央のウェッジから両端へ光が弾け、各バーは中央から開く（中央のバーから順に）"),
             Move::OutsideIn => ("Two lights close in from the outer wedges onto the centre; the bars close onto their middle", "外側のウェッジから中央へ光が閉じ、バーも中央へ閉じる"),
@@ -252,21 +252,25 @@ impl Director {
         let swung = prof.pulse == Pulse::Swung;
         // the travelling moves that agree with the motif's shape
         let travel: Vec<(Move, f32)> = match m.shape {
-            S::Linear => vec![(Move::PingPong, 1.0 + 0.3 * half as u8 as f32), (Move::Comet, 0.7 + 0.5 * driving as u8 as f32), (Move::Bounce, 0.5 + 0.4 * (swung || half) as u8 as f32)],
-            S::CentreOut => vec![(Move::CentreOut, 1.0), (Move::Mirror, 0.8), (Move::Bounce, 0.5 + 0.4 * (swung || half) as u8 as f32)],
+            S::Linear => vec![(Move::PingPong, 1.0 + 0.3 * half as u8 as f32), (Move::Comet, 0.7 + 0.5 * driving as u8 as f32)],
+            S::CentreOut => vec![(Move::CentreOut, 1.0), (Move::Mirror, 0.8)],
             S::EdgesIn => vec![(Move::OutsideIn, 1.0), (Move::Mirror, 0.9), (Move::PingPong, 0.4)],
         };
         let big: Vec<(Move, f32)> = match m.shape {
-            S::Linear => vec![(Move::PingPong, 0.8), (Move::Bounce, 0.9), (Move::Comet, 0.6 + 0.4 * driving as u8 as f32), (Move::CentreOut, 0.5)],
-            S::CentreOut => vec![(Move::CentreOut, 1.0), (Move::Bounce, 0.8), (Move::Mirror, 0.6)],
-            S::EdgesIn => vec![(Move::OutsideIn, 0.9), (Move::Mirror, 0.8), (Move::Bounce, 0.7)],
+            S::Linear => vec![(Move::PingPong, 0.8), (Move::Comet, 0.6 + 0.4 * driving as u8 as f32), (Move::CentreOut, 0.5)],
+            S::CentreOut => vec![(Move::CentreOut, 1.0), (Move::Mirror, 0.6)],
+            S::EdgesIn => vec![(Move::OutsideIn, 0.9), (Move::Mirror, 0.8)],
         };
         let calm_pool = [(Move::Wave, 1.0), (Move::Fill, 0.8), (Move::PingPong, 0.5), (Move::Mirror, 0.4)];
-        let any: Vec<(Move, f32)> = [Move::PingPong, Move::Mirror, Move::Comet, Move::CentreOut, Move::OutsideIn, Move::Bounce].iter().map(|m| (*m, 1.0)).collect();
+        let any: Vec<(Move, f32)> = [Move::PingPong, Move::Mirror, Move::Comet, Move::CentreOut, Move::OutsideIn, Move::Bounce].iter().map(|m| (*m, if *m == Move::Bounce { 0.3 } else { 1.0 })).collect();
         let groove = pick(&travel, &on, &[], seed, 1).or_else(|| pick(&any, &on, &[], seed, 1));
         let drop = pick(&big, &on, &[groove], seed, 2).or_else(|| pick(&any, &on, &[groove], seed, 2));
         let mut rest = travel.clone();
         rest.extend(big.iter().copied());
+        // widen the answer pool, or a small kit leaves only the bounce for the answer
+        rest.extend(any.iter().map(|(m, w)| (*m, 0.5 * w)));
+        // the bounce is an accent, not a staple: only as the occasional answer
+        rest.push((Move::Bounce, 0.4));
         let second = pick(&rest, &on, &[groove, drop], seed, 3).or_else(|| pick(&any, &on, &[drop], seed, 3));
         let calm = pick(&calm_pool, &on, &[groove], seed, 4);
         let kit = Kit { groove, drop, second, calm };
@@ -533,13 +537,14 @@ impl Director {
             Move::Bounce => {
                 f = MotionFx::preset(Shape::Bounce);
                 f.period = self.quant(if calm { p0 * 2.0 } else { p0 }, 2.0);
-                f.mirror = centred;
+                // always symmetric: a one-sided bounce looks wrong when the wedges stand in a U or a V
+                f.mirror = true;
                 f.reverse = rev ^ inward;
                 f.tail = 0.25;
                 (mode, lagk) = (BarMode::Along, 0.0);
                 text = format!(
                     "bounce: {} along the wedges, landing on the beat and rebounding lower ({} per round); the bars show the height",
-                    if centred { "two balls of light bounce away from the centre" } else { "a ball of light bounces" },
+                    if f.reverse { "two balls of light bounce in from the edges" } else { "two balls of light bounce away from the centre" },
                     beats(f.period)
                 );
             }
