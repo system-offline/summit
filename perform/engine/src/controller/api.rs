@@ -67,7 +67,7 @@ impl Engine {
             "state" => {
                 let ports = self.midi_ports();
                 let (connected, port) = self.midi_connection();
-                let r = inner.mapper.lock().unwrap();
+                let r = inner.mapper.lock().unwrap_or_else(|e| e.into_inner());
                 let m = r.map();
                 Ok(json!({
                     "ports": ports,
@@ -81,41 +81,41 @@ impl Engine {
                     "learn": r.learn_state(),
                 }))
             }
-            "map.get" => Ok(serde_json::to_value(inner.mapper.lock().unwrap().map()).unwrap_or_default()),
+            "map.get" => Ok(serde_json::to_value(inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).map()).unwrap_or_default()),
             "map.set" => {
                 let m = map_param(p)?;
-                inner.mapper.lock().unwrap().set_map(m);
+                inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).set_map(m);
                 inner.force_leds.store(true, std::sync::atomic::Ordering::SeqCst);
                 Ok(json!(true))
             }
             "map.set_inputs" => {
                 let inputs = serde_json::from_value(param(p, "inputs")?.clone()).map_err(|e| format!("bad inputs: {e}"))?;
-                inner.mapper.lock().unwrap().set_inputs(inputs)?;
+                inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).set_inputs(inputs)?;
                 Ok(json!(true))
             }
             "monitor" => {
                 let since = p.get("since").and_then(|v| v.as_u64()).unwrap_or(0);
-                Ok(serde_json::to_value(inner.mapper.lock().unwrap().monitor_since(since)).unwrap_or_default())
+                Ok(serde_json::to_value(inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).monitor_since(since)).unwrap_or_default())
             }
             "learn.arm" => {
                 let t: LearnTarget = serde_json::from_value(p.clone()).map_err(|e| format!("bad learn target: {e}"))?;
-                inner.mapper.lock().unwrap().learn_arm(t)?;
+                inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).learn_arm(t)?;
                 Ok(json!(true))
             }
             "learn.cancel" => {
-                inner.mapper.lock().unwrap().learn_cancel();
+                inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).learn_cancel();
                 Ok(json!(true))
             }
             "connect" => {
                 if p.get("map").is_some_and(|m| !m.is_null()) {
                     let m = map_param(p)?;
-                    inner.mapper.lock().unwrap().set_map(m);
+                    inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).set_map(m);
                 }
                 let port = p.get("port").and_then(|v| v.as_str());
                 self.connect_midi(port)?;
                 Ok(json!(true))
             }
-            "events" => Ok(serde_json::to_value(inner.mapper.lock().unwrap().take_events()).unwrap_or_default()),
+            "events" => Ok(serde_json::to_value(inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).take_events()).unwrap_or_default()),
             _ => Err(format!("unknown controller method \"{method}\"")),
         }
     }

@@ -29,7 +29,7 @@ static LINK: Mutex<Option<Listener>> = Mutex::new(None);
 
 /// The running listener's shared state (for the lighting deck source), if on.
 pub fn prodjlink_shared() -> Option<Arc<Shared>> {
-    LINK.lock().unwrap().as_ref().map(|l| l.shared.clone())
+    LINK.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|l| l.shared.clone())
 }
 
 /// A lighting deck source over the Pro DJ Link players (None while the listener is off). For the
@@ -40,7 +40,7 @@ pub fn prodjlink_deck_source() -> Option<perform_prodjlink::LinkDeckSource> {
 }
 
 fn prodjlink(method: &str, p: &Value) -> Result<Value, String> {
-    let mut g = LINK.lock().unwrap();
+    let mut g = LINK.lock().unwrap_or_else(|e| e.into_inner());
     match method {
         "prodjlink.start" => {
             let simulate = p.get("simulate").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -67,7 +67,7 @@ fn prodjlink(method: &str, p: &Value) -> Result<Value, String> {
         "prodjlink.assign" | "prodjlink.set_match" => {
             let l = g.as_ref().ok_or("Pro DJ Link is off")?;
             let deck = p.get("deck").and_then(|v| v.as_u64()).filter(|d| *d < 2).ok_or("deck must be 0 or 1")? as usize;
-            let mut decks = l.shared.decks.lock().unwrap();
+            let mut decks = l.shared.decks.lock().unwrap_or_else(|e| e.into_inner());
             let a = &mut decks[deck];
             if method == "prodjlink.assign" {
                 a.player = p.get("player").and_then(|v| v.as_u64()).map(|n| n as u8);
@@ -87,7 +87,7 @@ fn prodjlink(method: &str, p: &Value) -> Result<Value, String> {
             let n = p.get("player").and_then(|v| v.as_u64()).ok_or("missing player")? as u8;
             let cands: Vec<Candidate> =
                 serde_json::from_value(p.get("candidates").cloned().unwrap_or(json!([]))).map_err(|e| format!("bad candidates: {e}"))?;
-            let link = l.shared.link.lock().unwrap();
+            let link = l.shared.link.lock().unwrap_or_else(|e| e.into_inner());
             let pl = link.players.get(&n).ok_or_else(|| format!("no player {n}"))?;
             let q = Query {
                 duration: pl.track_length,

@@ -225,7 +225,7 @@ fn clear_error() {
 }
 
 /// Run `f`, turning panics into PE_ERR_PANIC.
-fn guard(f: impl FnOnce() -> i32) -> i32 {
+pub(crate) fn guard(f: impl FnOnce() -> i32) -> i32 {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(c) => c,
         Err(p) => {
@@ -240,12 +240,25 @@ fn guard(f: impl FnOnce() -> i32) -> i32 {
     }
 }
 
-fn guard_ptr<T>(f: impl FnOnce() -> *mut T) -> *mut T {
+pub(crate) fn guard_ptr<T>(f: impl FnOnce() -> *mut T) -> *mut T {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(p) => p,
         Err(_) => {
             set_error("engine panic");
             ptr::null_mut()
+        }
+    }
+}
+
+/// [crashproof] Run `f`, returning `fallback` if it panics. A panic must never cross an `extern "C"` boundary:
+/// since Rust 1.81 that aborts the whole app (mid-set). Every entry point that does more than read a field
+/// goes through `guard`, `guard_ptr` or this.
+pub(crate) fn guard_val<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(v) => v,
+        Err(_) => {
+            set_error("engine panic");
+            fallback
         }
     }
 }

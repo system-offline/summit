@@ -109,7 +109,7 @@ pub struct Engine {
 
 impl Inner {
     pub(crate) fn snapshot(&self) -> crate::state::Snapshot {
-        self.core.lock().unwrap().snapshot()
+        self.core.lock().unwrap_or_else(|e| e.into_inner()).snapshot()
     }
 
     /// Commands from a controller (XDJ-AZ thread).
@@ -117,7 +117,7 @@ impl Inner {
         if cmds.is_empty() {
             return;
         }
-        let mut core = self.core.lock().unwrap();
+        let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
         for c in cmds {
             let _ = core.command(c);
         }
@@ -135,7 +135,7 @@ impl Inner {
         }
         let gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
         let track = {
-            let mut meta = self.meta.lock().unwrap();
+            let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
             let src = &meta[from as usize];
             let Some(t) = src.track.clone().filter(|_| src.status == "ready") else {
                 return Err(format!("deck {} has no track", from + 1));
@@ -153,7 +153,7 @@ impl Inner {
             meta[deck as usize] = copy;
             t
         };
-        self.core.lock().unwrap().send(Msg::Double { deck, from, track, gen })
+        self.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Double { deck, from, track, gen })
     }
 
     /// What a display needs for deck `d`: load generation, status, decoded track, app info.
@@ -161,24 +161,24 @@ impl Inner {
         &self,
         d: usize,
     ) -> (u64, &'static str, Option<Arc<Track>>, Option<Arc<crate::xdjaz_map::TrackInfo>>) {
-        let meta = self.meta.lock().unwrap();
+        let meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
         let m = &meta[d];
         (m.gen, m.status, m.track.clone(), m.info.clone())
     }
 
     /// [sync] The grids the app set for deck `d`'s current load (displays).
     pub(crate) fn deck_grids(&self, d: usize) -> Option<Arc<crate::grid::GridSet>> {
-        self.meta.lock().unwrap()[d].grids.clone()
+        self.meta.lock().unwrap_or_else(|e| e.into_inner())[d].grids.clone()
     }
 
     /// Raw MIDI from any source → mapped commands → audio thread.
     pub(crate) fn midi_in(&self, bytes: &[u8]) {
         let snap = self.snapshot();
-        let cmds = self.mapper.lock().unwrap().feed(bytes, &snap);
+        let cmds = self.mapper.lock().unwrap_or_else(|e| e.into_inner()).feed(bytes, &snap);
         if cmds.is_empty() {
             return;
         }
-        let mut core = self.core.lock().unwrap();
+        let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
         for c in cmds {
             let _ = core.command(c);
         }
@@ -186,10 +186,10 @@ impl Inner {
 
     fn command(&self, c: Command) -> Result<(), String> {
         c.validate()?;
-        self.mapper.lock().unwrap().note_external(&c);
-        let r = self.core.lock().unwrap().command(c);
+        self.mapper.lock().unwrap_or_else(|e| e.into_inner()).note_external(&c);
+        let r = self.core.lock().unwrap_or_else(|e| e.into_inner()).command(c);
         if let Command::Eject { deck } = c {
-            let mut meta = self.meta.lock().unwrap();
+            let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
             let m = &mut meta[deck as usize];
             *m = DeckMeta { status: "empty", gen: self.gen.fetch_add(1, Ordering::SeqCst) + 1, ..Default::default() };
         }
@@ -200,7 +200,7 @@ impl Inner {
     fn led_updates(&self) -> Vec<u8> {
         let snap = self.snapshot();
         let force = self.force_leds.swap(false, Ordering::SeqCst);
-        self.mapper.lock().unwrap().led_updates(&snap, force)
+        self.mapper.lock().unwrap_or_else(|e| e.into_inner()).led_updates(&snap, force)
     }
 }
 
@@ -284,7 +284,7 @@ impl Engine {
         }
         let gen = self.inner.gen.fetch_add(1, Ordering::SeqCst) + 1;
         {
-            let mut meta = self.inner.meta.lock().unwrap();
+            let mut meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
             meta[deck as usize] = DeckMeta {
                 path: Some(path.to_string()),
                 status: "loading",
@@ -304,7 +304,7 @@ impl Engine {
                 let t0 = Instant::now();
                 let res = load_track(&path, inner.sr, bpm);
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                let mut meta = inner.meta.lock().unwrap();
+                let mut meta = inner.meta.lock().unwrap_or_else(|e| e.into_inner());
                 let m = &mut meta[deck as usize];
                 if m.gen != gen {
                     return; // superseded by a newer load
@@ -319,7 +319,7 @@ impl Engine {
                         let grids = m.grids.clone();
                         // Send while holding `meta` so a concurrent `set_grids` can't overtake
                         // the load on the queue (lock order: meta, then core).
-                        let mut core = inner.core.lock().unwrap();
+                        let mut core = inner.core.lock().unwrap_or_else(|e| e.into_inner());
                         let _ = core.send(Msg::Load { deck, track: t, gen });
                         if let Some(grids) = grids {
                             let _ = core.send(Msg::Grids { deck, gen, grids });
@@ -348,7 +348,7 @@ impl Engine {
         let gen = self.inner.gen.fetch_add(1, Ordering::SeqCst) + 1;
         let t = Arc::new(track);
         {
-            let mut meta = self.inner.meta.lock().unwrap();
+            let mut meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
             meta[deck as usize] = DeckMeta {
                 path: Some(label.to_string()),
                 status: "ready",
@@ -360,7 +360,7 @@ impl Engine {
                 grids: None,
             };
         }
-        self.inner.core.lock().unwrap().send(Msg::Load { deck, track: t, gen })
+        self.inner.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Load { deck, track: t, gen })
     }
 
     pub fn command(&self, c: Command) -> Result<(), String> {
@@ -372,7 +372,7 @@ impl Engine {
     pub fn grid_beats(&self, deck: u8, from: f64, to: f64) -> Vec<(f64, u8, bool)> {
         let d = (deck as usize).min(crate::command::DECKS - 1);
         let ds = self.inner.snapshot().decks[d];
-        let meta = self.inner.meta.lock().unwrap();
+        let meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
         let m = &meta[d];
         if ds.gen != m.gen || !ds.loaded || !(to > from) || to - from > 3600.0 {
             return Vec::new();
@@ -391,14 +391,14 @@ impl Engine {
             return Err(format!("deck must be 0..3, got {deck}"));
         }
         let set = Arc::new(crate::grid::GridSet::from_json(json, self.inner.sr)?);
-        let mut meta = self.inner.meta.lock().unwrap();
+        let mut meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
         let m = &mut meta[deck as usize];
         if m.gen != gen {
             return Err("deck has another track now".into());
         }
         m.grids = Some(set.clone());
         if m.status == "ready" {
-            self.inner.core.lock().unwrap().send(Msg::Grids { deck, gen, grids: set })?;
+            self.inner.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Grids { deck, gen, grids: set })?;
         }
         Ok(())
     }
@@ -414,12 +414,12 @@ impl Engine {
         }
         let key = info.key;
         let ready = {
-            let mut meta = self.inner.meta.lock().unwrap();
+            let mut meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
             meta[deck as usize].info = Some(Arc::new(info));
             meta[deck as usize].status == "ready"
         };
         if ready {
-            self.inner.core.lock().unwrap().command(Command::Key { deck, key })?;
+            self.inner.core.lock().unwrap_or_else(|e| e.into_inner()).command(Command::Key { deck, key })?;
         }
         Ok(())
     }
@@ -428,7 +428,7 @@ impl Engine {
     /// the queue. Poll with the display frame.
     pub fn take_controller_events(&self) -> Vec<crate::xdjaz_map::CtlEvent> {
         let mut ev = self.inner.az.take_events();
-        ev.extend(self.inner.mapper.lock().unwrap().take_events()); // Controllers agent: generic maps' load/browse
+        ev.extend(self.inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).take_events()); // Controllers agent: generic maps' load/browse
         ev
     }
 
@@ -453,7 +453,7 @@ impl Engine {
     /// there. Only for engines created without MIDI autoconnect (no hardware AZ thread).
     #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
     pub fn start_virtual_xdjaz(&self, sim: perform_xdjaz::sim::SimHandle) -> Result<crate::xdjaz::MidiQueue, String> {
-        let mut extra = self.extra.lock().unwrap();
+        let mut extra = self.extra.lock().unwrap_or_else(|e| e.into_inner());
         if !extra.is_empty() || (cfg!(target_os = "macos") && self.threads.len() > 2) {
             return Err("an XDJ-AZ thread is already running".into());
         }
@@ -480,13 +480,13 @@ impl Engine {
     }
 
     pub fn output_route(&self) -> crate::output::Route {
-        self.inner.output.route.lock().unwrap().clone()
+        self.inner.output.route.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     // [rec] Recording & Reliability hooks (crate::record, crate::health) ------------------------
     /// The master/cue recording tap (see `record::RecordHub`).
     pub fn record_tap(&self) -> Arc<crate::record::TapShared> {
-        self.inner.core.lock().unwrap().rec.clone()
+        self.inner.core.lock().unwrap_or_else(|e| e.into_inner()).rec.clone()
     }
 
     /// Audio dropout counters and the output watchdog's loss/recovery events.
@@ -510,10 +510,10 @@ impl Engine {
     /// full LED refresh; on disconnect, `B0 7F 00`.
     pub fn midi_external_connected(&self, connected: bool) {
         self.inner.external_midi.store(connected, Ordering::SeqCst);
-        let mut q = self.inner.midi_out_queue.lock().unwrap();
+        let mut q = self.inner.midi_out_queue.lock().unwrap_or_else(|e| e.into_inner());
         if connected {
-            self.inner.mapper.lock().unwrap().reset_connection();
-            let hello = self.inner.mapper.lock().unwrap().hello(); // Controllers agent: the map's hello
+            self.inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
+            let hello = self.inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).hello(); // Controllers agent: the map's hello
             q.extend_from_slice(&hello);
             self.inner.force_leds.store(true, Ordering::SeqCst);
         } else {
@@ -525,11 +525,11 @@ impl Engine {
     pub fn take_midi_out(&self) -> Vec<u8> {
         if self.inner.external_midi.load(Ordering::SeqCst) {
             let leds = self.inner.led_updates();
-            let mut q = self.inner.midi_out_queue.lock().unwrap();
+            let mut q = self.inner.midi_out_queue.lock().unwrap_or_else(|e| e.into_inner());
             q.extend_from_slice(&leds);
             std::mem::take(&mut *q)
         } else {
-            std::mem::take(&mut *self.inner.midi_out_queue.lock().unwrap())
+            std::mem::take(&mut *self.inner.midi_out_queue.lock().unwrap_or_else(|e| e.into_inner()))
         }
     }
 
@@ -551,12 +551,12 @@ impl Engine {
         {
             let weak = Arc::downgrade(&self.inner);
             let r = {
-                let mut m = self.inner.midi.lock().unwrap();
+                let mut m = self.inner.midi.lock().unwrap_or_else(|e| e.into_inner());
                 m.set_target(name);
                 m.try_connect(weak)
             };
             if r.is_ok() {
-                self.inner.mapper.lock().unwrap().reset_connection();
+                self.inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
                 self.inner.force_leds.store(true, Ordering::SeqCst);
             }
             r
@@ -569,7 +569,7 @@ impl Engine {
     }
 
     pub fn waveform(&self, deck: u8) -> Waveform {
-        let meta = self.inner.meta.lock().unwrap();
+        let meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
         let data = meta
             .get(deck as usize)
             .and_then(|m| m.track.as_ref())
@@ -585,7 +585,7 @@ impl Engine {
         let mut snap = self.inner.snapshot();
         let mut f = Frame { sample_rate: self.inner.sr, ..Default::default() };
         {
-            let meta = self.inner.meta.lock().unwrap();
+            let meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
             for i in 0..crate::command::DECKS {
                 let m = &meta[i];
                 let s = &mut snap.decks[i];
@@ -622,7 +622,7 @@ impl Engine {
 
     pub fn state(&self) -> State {
         let snap = self.inner.snapshot();
-        let meta = self.inner.meta.lock().unwrap();
+        let meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
         let deck = |i: usize| -> DeckState {
             let s = &snap.decks[i];
             let m = &meta[i];
@@ -685,7 +685,7 @@ impl Engine {
         };
         let decks: Vec<DeckState> = (0..crate::command::DECKS).map(deck).collect();
         drop(meta);
-        let mapper = self.inner.mapper.lock().unwrap();
+        let mapper = self.inner.mapper.lock().unwrap_or_else(|e| e.into_inner());
         let (connected, port) = self.midi_connection();
         let midi = MidiState {
             connected,
@@ -695,7 +695,7 @@ impl Engine {
             recent: mapper.log.iter().cloned().collect(),
         };
         drop(mapper);
-        let o = self.inner.output.info.lock().unwrap().clone();
+        let o = self.inner.output.info.lock().unwrap_or_else(|e| e.into_inner()).clone();
         State {
             sample_rate: self.inner.sr,
             decks,
@@ -737,7 +737,7 @@ impl Engine {
     pub(crate) fn midi_connection(&self) -> (bool, Option<String>) {
         #[cfg(all(feature = "midi", not(target_os = "android")))]
         {
-            let m = self.inner.midi.lock().unwrap();
+            let m = self.inner.midi.lock().unwrap_or_else(|e| e.into_inner());
             if m.connected() {
                 return (true, m.port.clone());
             }
@@ -753,14 +753,14 @@ impl Drop for Engine {
     fn drop(&mut self) {
         #[cfg(all(feature = "midi", not(target_os = "android")))]
         {
-            let conns = self.inner.midi.lock().unwrap().shutdown();
+            let conns = self.inner.midi.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
             drop(conns);
         }
         self.inner.stop.store(true, Ordering::SeqCst);
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
-        for t in self.extra.lock().unwrap().drain(..) {
+        for t in self.extra.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
             let _ = t.join();
         }
     }
@@ -769,7 +769,7 @@ impl Drop for Engine {
 fn housekeeping(inner: Arc<Inner>) {
     let mut last_scan = Instant::now() - Duration::from_secs(10);
     while !inner.stop.load(Ordering::SeqCst) {
-        inner.core.lock().unwrap().collect_garbage();
+        inner.core.lock().unwrap_or_else(|e| e.into_inner()).collect_garbage();
         crate::stems::sweep_keep(); // stems: free sets no deck holds any more
         #[cfg(all(feature = "midi", not(target_os = "android")))]
         {
@@ -777,22 +777,22 @@ fn housekeeping(inner: Arc<Inner>) {
                 last_scan = Instant::now();
                 let weak = Arc::downgrade(&inner);
                 let (dropped, connected_now) = {
-                    let mut m = inner.midi.lock().unwrap();
+                    let mut m = inner.midi.lock().unwrap_or_else(|e| e.into_inner());
                     let dropped = m.check_alive();
                     let connected_now = if !m.connected() && m.auto() { m.try_connect(weak).is_ok() } else { false };
                     (dropped, connected_now)
                 };
                 drop(dropped); // close vanished connections outside the lock
                 if connected_now {
-                    inner.mapper.lock().unwrap().reset_connection();
+                    inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
                     inner.force_leds.store(true, Ordering::SeqCst);
                 }
             }
-            let has_out = inner.midi.lock().unwrap().has_output();
+            let has_out = inner.midi.lock().unwrap_or_else(|e| e.into_inner()).has_output();
             if has_out {
                 let bytes = inner.led_updates();
                 if !bytes.is_empty() {
-                    inner.midi.lock().unwrap().send(&bytes);
+                    inner.midi.lock().unwrap_or_else(|e| e.into_inner()).send(&bytes);
                 }
             }
         }
@@ -809,7 +809,7 @@ fn housekeeping(inner: Arc<Inner>) {
 impl Engine {
     /// The deck's load: (path, status "empty|loading|ready|error", load generation).
     pub fn deck_load_info(&self, deck: u8) -> (Option<String>, &'static str, u64) {
-        let meta = self.inner.meta.lock().unwrap();
+        let meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
         let m = &meta[(deck as usize).min(crate::command::DECKS - 1)];
         (m.path.clone(), m.status, m.gen)
     }
@@ -825,7 +825,7 @@ impl Engine {
             return Err("deck has another track now".into());
         }
         crate::stems::keep(&set);
-        self.inner.core.lock().unwrap().send(Msg::Stems { deck, gen, set })
+        self.inner.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Stems { deck, gen, set })
     }
 
     /// Stems state of a deck as of the last audio block.

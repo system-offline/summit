@@ -274,9 +274,9 @@ enum PerfShiftS {
     static func offer(_ d: Int, _ h: PerformShiftHit) -> String {
         h.tempoPct >= 0
             ? t("offerUp", "Deck {d} fits when sped up {p} ({k}, {c} c)", "デッキ{d}は{p}速めると合います（{k}、{c}セント）",
-                ["d": performDeckLetter(d), "p": h.pctText, "k": h.keyText, "c": Int(h.centsOff.rounded())])
+                ["d": performDeckLetter(d), "p": h.pctText, "k": h.keyText, "c": h.centsOff.rounded().trapFreeInt()])
             : t("offerDown", "Deck {d} fits when slowed {p} ({k}, {c} c)", "デッキ{d}は{p}遅くすると合います（{k}、{c}セント）",
-                ["d": performDeckLetter(d), "p": h.pctText, "k": h.keyText, "c": Int(h.centsOff.rounded())])
+                ["d": performDeckLetter(d), "p": h.pctText, "k": h.keyText, "c": h.centsOff.rounded().trapFreeInt()])
     }
     static func applied(_ d: Int) -> String { t("applied", "Deck {d}: tempo matched, keylock off", "デッキ{d}：テンポを合わせ、キーロックを解除", ["d": performDeckLetter(d)]) }
     static var dismiss: String { t("dismiss", "Dismiss", "閉じる") }
@@ -295,7 +295,7 @@ enum PerfShiftS {
     /// "Speed up 5.2% without keylock → key becomes 9A, 12 cents off; fits deck A's 9A (same key)."
     static func tooltip(_ h: PerformShiftHit, _ ref: PerformShiftRef) -> String {
         let pct = String(format: "%.1f%%", abs(h.tempoPct))
-        let c = Int(h.centsOff.rounded())
+        let c = h.centsOff.rounded().trapFreeInt()
         let cents = c < 5 ? t("inTune", "in tune", "ほぼぴったり")
             : (c > 30 ? t("centsBorder", "{c} cents off (borderline)", "{c}セントずれ（微妙）", ["c": c]) : t("cents", "{c} cents off", "{c}セントずれ", ["c": c]))
         let fits: String

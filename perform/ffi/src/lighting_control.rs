@@ -41,7 +41,7 @@ fn shared(l: &mut LightState) -> Arc<Mutex<Shared>> {
 pub fn refresh_refs(sh: &Arc<Mutex<Shared>>) {
     let scenes = scene::load_scenes().unwrap_or_default();
     let stacks = scene::load_stacks().unwrap_or_default();
-    let mut s = sh.lock().unwrap();
+    let mut s = sh.lock().unwrap_or_else(|e| e.into_inner());
     s.scenes = scenes.iter().map(|x| (x.id.clone(), x.clone())).collect();
     s.stacks = stacks.iter().map(|st| (st.id.clone(), (st.clone(), scene::resolve_stack(st).unwrap_or_default()))).collect();
     s.scene_slots = scenes;
@@ -91,7 +91,7 @@ fn connect(l: &mut LightState, port: Option<&str>) -> Result<String, String> {
     l.live.control.disabled = false;
     install(l);
     let sh = shared(l);
-    let mut g = sh.lock().unwrap();
+    let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
     g.connected = true;
     g.port = Some(name.clone());
     Ok(name)
@@ -113,13 +113,13 @@ pub fn on_enable(l: &mut LightState) {
 pub fn on_disable(l: &mut LightState) {
     l.live.control.input = None;
     if let Some(sh) = &l.live.control.shared {
-        let mut g = sh.lock().unwrap();
+        let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
         g.connected = false;
     }
 }
 
 fn save_learned(sh: &Arc<Mutex<Shared>>) -> Option<Binding> {
-    let mut g = sh.lock().unwrap();
+    let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
     let b = g.learned.take()?;
     let _ = control::save_map(MAP_KEY, &g.map);
     Some(b)
@@ -130,7 +130,7 @@ pub fn call(l: &mut LightState, m: &str, p: &Value) -> Result<Value, String> {
         "control.status" => {
             let sh = shared(l);
             let learned = save_learned(&sh);
-            let g = sh.lock().unwrap();
+            let g = sh.lock().unwrap_or_else(|e| e.into_inner());
             Ok(json!({
                 "connected": l.live.control.connected(),
                 "mock": l.live.control.mock,
@@ -180,7 +180,7 @@ pub fn call(l: &mut LightState, m: &str, p: &Value) -> Result<Value, String> {
                 s.set_surface(None);
             }
             if let Some(sh) = &l.live.control.shared {
-                let mut g = sh.lock().unwrap();
+                let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
                 g.connected = false;
                 g.port = None;
             }
@@ -195,14 +195,14 @@ pub fn call(l: &mut LightState, m: &str, p: &Value) -> Result<Value, String> {
         }
         "control.map" => {
             let sh = shared(l);
-            let g = sh.lock().unwrap();
+            let g = sh.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(&g.map).unwrap())
         }
         "control.map.set" => {
             let map: ControlMap = serde_json::from_value(p.get("map").cloned().unwrap_or(Value::Null)).map_err(|e| format!("bad map: {e}"))?;
             control::save_map(MAP_KEY, &map)?;
             let sh = shared(l);
-            sh.lock().unwrap().map = map;
+            sh.lock().unwrap_or_else(|e| e.into_inner()).map = map;
             refresh_refs(&sh);
             Ok(Value::Null)
         }
@@ -210,13 +210,13 @@ pub fn call(l: &mut LightState, m: &str, p: &Value) -> Result<Value, String> {
             let map = control::control_one_default_map();
             let _ = std::fs::remove_file(control::maps_dir().join(format!("{MAP_KEY}.json")));
             let sh = shared(l);
-            sh.lock().unwrap().map = map.clone();
+            sh.lock().unwrap_or_else(|e| e.into_inner()).map = map.clone();
             Ok(serde_json::to_value(&map).unwrap())
         }
         "control.binding.delete" => {
             let input = p.get("input").and_then(|v| v.as_str()).ok_or("missing \"input\"")?.to_string();
             let sh = shared(l);
-            let mut g = sh.lock().unwrap();
+            let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
             g.map.bindings.retain(|b| b.input != input);
             g.map.source = "user".into();
             control::save_map(MAP_KEY, &g.map)?;
@@ -225,7 +225,7 @@ pub fn call(l: &mut LightState, m: &str, p: &Value) -> Result<Value, String> {
         "control.learn" => {
             let action: Action = serde_json::from_value(p.get("action").cloned().unwrap_or(Value::Null)).map_err(|e| format!("bad action: {e}"))?;
             let sh = shared(l);
-            sh.lock().unwrap().learn = Some(action);
+            sh.lock().unwrap_or_else(|e| e.into_inner()).learn = Some(action);
             if l.system.is_some() {
                 // make sure a handler is there to catch the next control
                 if !l.live.control.connected() {
@@ -236,7 +236,7 @@ pub fn call(l: &mut LightState, m: &str, p: &Value) -> Result<Value, String> {
         }
         "control.learn.cancel" => {
             let sh = shared(l);
-            sh.lock().unwrap().learn = None;
+            sh.lock().unwrap_or_else(|e| e.into_inner()).learn = None;
             Ok(Value::Null)
         }
         "control.refresh" => {

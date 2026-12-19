@@ -527,7 +527,7 @@ final class LightModel {
             let pos = perf.playhead[d]
             if let start = firstLit(id), pos < start {
                 return L("light.dark.intro", en: "Dark intro: lights start at {t}", ja: "暗いイントロ：{t} から点灯します",
-                         ["t": String(format: "%d:%02d", Int(start) / 60, Int(start) % 60)])
+                         ["t": String(format: "%d:%02d", start.trapFreeInt() / 60, start.trapFreeInt() % 60)])
             }
             return L("light.dark.show", en: "The show is dark here", ja: "ショーのこの部分は消灯です")
         }

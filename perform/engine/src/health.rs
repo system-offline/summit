@@ -47,6 +47,9 @@ pub struct Health {
     pub starved: AtomicU64,
     pub overruns: AtomicU64,
     pub xruns: AtomicU64,
+    /// [crashproof] Buffers played as silence because rendering panicked (caught in the callback).
+    pub render_panics: AtomicU64,
+    reported_panics: AtomicU64,
     /// Host ticks of the last callback (0 = none yet on this stream).
     pub last_callback: AtomicU64,
     /// Worst render time / buffer duration since the last read, ×1000.
@@ -71,6 +74,8 @@ pub struct HealthState {
     pub starved: u64,
     pub overruns: u64,
     pub xruns: u64,
+    /// [crashproof] Buffers silenced because the render panicked (0 in a healthy set).
+    pub render_panics: u64,
     pub recoveries: u64,
     pub last_recovery_ms: Option<f64>,
     /// Seconds since the last audio callback (None before the first).
@@ -131,6 +136,17 @@ impl Health {
                 });
             }
         }
+        let p = self.render_panics.load(Ordering::Relaxed);
+        let seen_p = self.reported_panics.swap(p, Ordering::SeqCst);
+        if p > seen_p {
+            self.push(HealthEvent {
+                at: host_seconds(host_ticks()),
+                kind: "render_panic".into(),
+                message: format!("audio engine error: {} buffer{} played as silence (caught, the app kept running)", p - seen_p, if p - seen_p == 1 { "" } else { "s" }),
+                recovery_ms: None,
+                device: device.map(str::to_string),
+            });
+        }
         let d = self.dropouts.load(Ordering::Relaxed) + self.starved.load(Ordering::Relaxed);
         let seen = self.reported_dropouts.swap(d, Ordering::SeqCst);
         if d > seen {
@@ -166,6 +182,7 @@ impl Health {
             starved: self.starved.load(Ordering::Relaxed),
             overruns: self.overruns.load(Ordering::Relaxed),
             xruns: self.xruns.load(Ordering::Relaxed),
+            render_panics: self.render_panics.load(Ordering::Relaxed),
             recoveries: self.recoveries.load(Ordering::SeqCst),
             last_recovery_ms: if self.recoveries.load(Ordering::SeqCst) > 0 { Some(us as f64 / 1000.0) } else { None },
             since_callback: if cb == 0 { None } else { Some((host_seconds(host_ticks()) - host_seconds(cb)).max(0.0)) },

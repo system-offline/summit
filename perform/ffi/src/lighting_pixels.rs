@@ -112,7 +112,7 @@ pub unsafe extern "C" fn pe_light_cells(h: *const PEEngine, out: *mut PELightCel
     }
     let p = &*h;
     guard(|| {
-        let l = p.light.lock().unwrap();
+        let l = p.light.lock().unwrap_or_else(|e| e.into_inner());
         let Some(s) = &l.system else { return 0 };
         let mut buf = [Look::DARK; 256];
         let n = s.cells(&mut buf);
@@ -200,6 +200,7 @@ fn cstr<'a>(p: *const c_char) -> Option<&'a str> {
 /// fx: a `PixelFx` JSON or a pattern name; group: NULL = "bars". NULL on error (pe_last_error).
 #[no_mangle]
 pub unsafe extern "C" fn pe_light_pixel_preview_new(venue: *const c_char, fx: *const c_char, group: *const c_char) -> *mut PixelPreview {
+    super::guard_ptr(|| {   // [crashproof] never panic across FFI
     let v = match cstr(venue).map(str::trim).filter(|s| !s.is_empty()) {
         Some(s) if s.starts_with('{') => Venue::from_json(s),
         // the pixel venue previews even before it's saved (derived from MAIN, not written)
@@ -233,6 +234,7 @@ pub unsafe extern "C" fn pe_light_pixel_preview_new(venue: *const c_char, fx: *c
     };
     let g = cstr(group).unwrap_or("bars");
     Box::into_raw(Box::new(PixelPreview::new(v, fx, g, Color::rgb(255, 40, 120))))
+    })
 }
 
 /// Render a preview frame at beat `beat` of a `len_beats` cue into out[0..cap] (same layout as
@@ -258,7 +260,7 @@ pub unsafe extern "C" fn pe_light_pixel_preview_render(p: *mut PixelPreview, bea
 #[no_mangle]
 pub unsafe extern "C" fn pe_light_pixel_preview_free(p: *mut PixelPreview) {
     if !p.is_null() {
-        drop(Box::from_raw(p));
+        super::guard_val((), || drop(Box::from_raw(p)));
     }
 }
 

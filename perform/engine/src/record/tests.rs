@@ -264,7 +264,7 @@ fn tap_costs_nothing_when_idle_and_counts_overflow() {
         }
         tap.end(MAX_BLOCK);
     }
-    let mut cons = sh.consumer.lock().unwrap().take().unwrap();
+    let mut cons = sh.consumer.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap();
     assert_eq!(cons.slots(), 0, "nothing is queued while not armed");
     sh.armed.store(true, Ordering::SeqCst);
     // ring = 8 s at 8 kHz = 64000 frames: 70 blocks of 1024 overflow the last few

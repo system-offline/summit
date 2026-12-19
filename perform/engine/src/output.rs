@@ -79,7 +79,7 @@ impl OutputShared {
     /// Change the route; the stream is reopened (decks carry on).
     pub fn set_route(&self, r: Route) {
         let changed = {
-            let mut cur = self.route.lock().unwrap();
+            let mut cur = self.route.lock().unwrap_or_else(|e| e.into_inner());
             let c = *cur != r;
             *cur = r;
             c
@@ -89,7 +89,7 @@ impl OutputShared {
         }
     }
     fn route(&self) -> Route {
-        self.route.lock().unwrap().clone()
+        self.route.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
     pub fn request_reopen(&self, why: &str) {
         self.health.mark_lost(why); // [rec] watchdog bookkeeping
@@ -101,7 +101,7 @@ impl OutputShared {
     pub fn test_event(&self, e: OutputTestEvent) {
         match e {
             OutputTestEvent::StreamError => self.request_reopen("stream error: device not available (test)"),
-            OutputTestEvent::FakeDefault(id) => *self.test_default.lock().unwrap() = Some(id),
+            OutputTestEvent::FakeDefault(id) => *self.test_default.lock().unwrap_or_else(|e| e.into_inner()) = Some(id),
             OutputTestEvent::NoDevice(on) => {
                 self.test_no_device.store(on, Ordering::SeqCst);
                 if on {
@@ -135,7 +135,7 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
     let block = cfg.buffer_frames.unwrap_or(256).max(32) as usize;
     let mut clock = SilentClock::new(sr, block);
     if !follow {
-        *shared.info.lock().unwrap() = OutputInfo {
+        *shared.info.lock().unwrap_or_else(|e| e.into_inner()) = OutputInfo {
             device: Some("null".into()),
             buffer_frames: Some(block as u32),
             device_sample_rate: Some(sr),
@@ -191,7 +191,7 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
             match open(&shared, &core, sr, cfg.buffer_frames) {
                 Ok((live, info)) => {
                     let n = shared.opens.fetch_add(1, Ordering::SeqCst);
-                    let mut i = shared.info.lock().unwrap();
+                    let mut i = shared.info.lock().unwrap_or_else(|e| e.into_inner());
                     let switches = if n == 0 { 0 } else { i.switches + 1 };
                     *i = OutputInfo { switches, last_event: why.clone().or(i.last_event.clone()), ..info };
                     shared.health.stream_opened(); // [rec]
@@ -199,7 +199,7 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
                     clock.reset();
                 }
                 Err(e) => {
-                    let mut i = shared.info.lock().unwrap();
+                    let mut i = shared.info.lock().unwrap_or_else(|e| e.into_inner());
                     i.device = None;
                     i.buffer_frames = None;
                     i.device_sample_rate = None;
@@ -253,7 +253,7 @@ impl SilentClock {
             self.next = now; // don't try to catch up after a long gap
         }
         while self.next <= now {
-            if let Ok(mut c) = core.lock() {
+            if let Ok(mut c) = core.lock().or_else(|e| Ok::<_, ()>(e.into_inner())) {
                 c.render(&mut self.buf);
             }
             self.next += period;
@@ -285,7 +285,7 @@ fn default_id(shared: &OutputShared) -> Option<String> {
 }
 
 fn keyed(shared: &OutputShared, d: &cpal::Device) -> Option<String> {
-    if let Some(fake) = *shared.test_default.lock().unwrap() {
+    if let Some(fake) = *shared.test_default.lock().unwrap_or_else(|e| e.into_inner()) {
         return Some(fake.to_string());
     }
     device_key(d)
@@ -303,7 +303,7 @@ fn open(shared: &Arc<OutputShared>, core: &SharedCore, sr: u32, want_frames: Opt
         return Err("no output device (test)".into());
     }
     let route = shared.route();
-    if let Ok(mut c) = core.lock() {
+    if let Ok(mut c) = core.lock().or_else(|e| Ok::<_, ()>(e.into_inner())) {
         c.set_bypass_fx(matches!(route, Route::External { .. }));
     }
     let device = match &route {
@@ -400,10 +400,14 @@ where
                 clk.begin(&health, Some(info.timestamp().playback.as_nanos()), frames); // [rec]
                 // try_lock: uncontended except for an instant during a device switch, and never
                 // blocks the audio thread. On contention we output one buffer of silence.
-                let mut guard = core.try_lock().ok();
+                let mut guard = try_core(&core);
                 if guard.is_none() {
                     clk.starved(&health); // [rec]
                 }
+                // [crashproof] A panic here would unwind into CoreAudio's C render proc and abort the app.
+                // Catch it, play this buffer as silence and count it (the watchdog reports it). No
+                // allocation on the normal path: catch_unwind is free unless something panics.
+                let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut done = 0;
                 while done < frames {
                     let n = (frames - done).min(4096);
@@ -429,6 +433,14 @@ where
                         }
                     }
                     done += n;
+                }
+                }))
+                .is_ok();
+                if !ok {
+                    for s in data.iter_mut() {
+                        *s = T::EQUILIBRIUM;
+                    }
+                    health.render_panics.fetch_add(1, Ordering::Relaxed);
                 }
                 clk.end(&health); // [rec]
             },
@@ -486,10 +498,14 @@ where
             move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
                 let frames = data.len() / ch.max(1);
                 clk.begin(&health, Some(info.timestamp().playback.as_nanos()), frames); // [rec]
-                let mut guard = core.try_lock().ok();
+                let mut guard = try_core(&core);
                 if guard.is_none() {
                     clk.starved(&health); // [rec]
                 }
+                // [crashproof] A panic here would unwind into CoreAudio's C render proc and abort the app.
+                // Catch it, play this buffer as silence and count it (the watchdog reports it). No
+                // allocation on the normal path: catch_unwind is free unless something panics.
+                let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut done = 0;
                 while done < frames {
                     let n = (frames - done).min(MAXF);
@@ -529,6 +545,14 @@ where
                         }
                     }
                     done += n;
+                }
+                }))
+                .is_ok();
+                if !ok {
+                    for s in data.iter_mut() {
+                        *s = T::EQUILIBRIUM;
+                    }
+                    health.render_panics.fetch_add(1, Ordering::Relaxed);
                 }
                 clk.end(&health); // [rec]
             },
@@ -638,5 +662,17 @@ impl OutputResampler {
             }
             self.frac += self.step;
         }
+    }
+}
+
+/// [crashproof] The audio thread's lock on the core: never blocks; a poisoned core (some other thread panicked
+/// while holding it) is still rendered, because silence for the rest of the set is worse than whatever state the
+/// panic left behind.
+#[inline]
+fn try_core(core: &SharedCore) -> Option<std::sync::MutexGuard<'_, Core>> {
+    match core.try_lock() {
+        Ok(g) => Some(g),
+        Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
     }
 }

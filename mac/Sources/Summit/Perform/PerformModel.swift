@@ -131,6 +131,10 @@ final class PerformModel {
     private(set) var engineError: String?
     // [decks] The engine has 4 decks; the screen shows 2 or 4 (`deckCount`). Arrays are always 4 long.
     static let maxDecks = 4
+    /// [crashproof] A deck index every per-deck array can take (UI, controller maps, engine events, undo).
+    nonisolated static func isDeck(_ d: Int) -> Bool { (0..<maxDecks).contains(d) }
+    /// [crashproof] A hot-cue pad index (8 pads).
+    nonisolated static func isPad(_ i: Int) -> Bool { (0..<8).contains(i) }
     private(set) var decks = Array(repeating: PerformDeckUI(), count: PerformModel.maxDecks)
     private(set) var mixer = PerformMixerUI()
     private(set) var trackIDs: [String?] = Array(repeating: nil, count: PerformModel.maxDecks)
@@ -371,12 +375,12 @@ final class PerformModel {
         if let d = driver { lastInterval = d.frameInterval }
         if lastTarget > 0 {
             let gap = target - lastTarget
-            if gap > lastInterval * 1.5 { hitchCount += Int((gap / lastInterval).rounded()) - 1 }
+            if lastInterval > 0, gap.isFinite, gap > lastInterval * 1.5, gap / lastInterval < 1e6 { hitchCount += Int((gap / lastInterval).rounded()) - 1 }
         }
         lastTarget = target
         if now - statStart >= 1 {
             let p = PerformPerfStats(fps: Double(statFrames) / (now - statStart), avgMs: statSum / Double(max(statFrames, 1)),
-                              maxMs: statMax, hitches: hitchCount, frames: totalFrames, refreshHz: 1 / lastInterval)
+                              maxMs: statMax, hitches: hitchCount, frames: totalFrames, refreshHz: lastInterval > 0 ? 1 / lastInterval : 0)
             perf = p
             if perfLog {
                 FileHandle.standardError.write(String(format: "perf: %.1f fps (display %.0f Hz) frame cb avg %.3f ms max %.3f ms, hitches %d / %d frames, audio load %.1f%%\n",
@@ -553,6 +557,7 @@ final class PerformModel {
 
     /// Load a Summit track onto a deck. Refuses to replace a playing deck unless `force`.
     func load(_ id: String, deck d: Int, force: Bool = false, seekTo: Double? = nil, play: Bool = false, announce: Bool = true) {
+        guard Self.isDeck(d) else { return }   // [crashproof] deck index from UI, controller or engine
         guard let api else { return }
         if engine == nil { startAudio() }
         guard let engine else { return }
@@ -639,6 +644,7 @@ final class PerformModel {
 
     /// [xdjaz] Deck `d` was instant-doubled from another deck showing `id` (PerformModel+Controller).
     func setDoubled(_ d: Int, id: String) {
+        guard Self.isDeck(d) else { return }   // [crashproof] deck index from UI, controller or engine
         saveCuesNow(d)
         loadTokens[d] += 1
         poorStaticFit[d] = trackIDs.firstIndex(of: id).flatMap { $0 == d ? nil : poorStaticFit[$0] }   // [beatlab] the same track
@@ -651,6 +657,7 @@ final class PerformModel {
     }
 
     func eject(_ d: Int) {
+        guard Self.isDeck(d) else { return }   // [crashproof] deck index from UI, controller or engine
         guard let engine, let id = trackIDs[d] else { return }
         let pos = playhead[d], wasPlaying = decks[d].playing
         saveCuesNow(d)
@@ -666,7 +673,7 @@ final class PerformModel {
     }
 
     func refuse(_ d: Int?, _ message: String) {
-        if let d { shake[d] += 1 }
+        if let d, Self.isDeck(d) { shake[d] += 1 }
         NSSound.beep()
         toasts?.show(message)
     }
@@ -724,12 +731,13 @@ final class PerformModel {
         if !engine.trySend(c) { toasts?.error(PerfS.commandRefused) }
     }
 
-    func togglePlay(_ d: Int) { send(.togglePlay(deck: d)) }
-    func cue(_ d: Int, down: Bool) { send(.cue(deck: d, down: down)) }
-    func sync(_ d: Int) { send(.sync(deck: d)) }
+    func togglePlay(_ d: Int) { guard Self.isDeck(d) else { return }; send(.togglePlay(deck: d)) }
+    func cue(_ d: Int, down: Bool) { guard Self.isDeck(d) else { return }; send(.cue(deck: d, down: down)) }
+    func sync(_ d: Int) { guard Self.isDeck(d) else { return }; send(.sync(deck: d)) }
 
     /// [fourdeck] The deck a synced deck follows (nil when it isn't synced or is the master itself).
     func syncLeader(of d: Int) -> Int? {
+        guard Self.isDeck(d) else { return nil }   // [crashproof] deck index from UI, controller or engine
         guard decks[d].synced, !decks[d].master else { return nil }
         if let m = (0..<Self.maxDecks).first(where: { $0 != d && decks[$0].master }) { return m }
         return (0..<Self.maxDecks).first { $0 != d && decks[$0].loaded && decks[$0].bpm != nil }
@@ -737,6 +745,7 @@ final class PerformModel {
 
     /// [fourdeck] Beat jump by the deck's jump size (direction ±1). Whole beats, so the phase stays on the grid.
     func beatJump(_ d: Int, _ direction: Double) {
+        guard Self.isDeck(d) else { return }   // [crashproof] deck index from UI, controller or engine
         guard let engine else { refuse(d, PerfS.audioOffHint); return }
         let beats = direction * jumpBeats[d]
         do { try engine.send(json: #"{"type":"beat_jump","deck":\#(d),"beats":\#(beats)}"#) }
@@ -744,14 +753,16 @@ final class PerformModel {
     }
 
     func cycleJump(_ d: Int) {
+        guard Self.isDeck(d) else { return }   // [crashproof] deck index from UI, controller or engine
         let i = Self.jumpSizes.firstIndex(of: jumpBeats[d]) ?? 2
         jumpBeats[d] = Self.jumpSizes[(i + 1) % Self.jumpSizes.count]
     }
-    func setPFL(_ d: Int, _ on: Bool) { send(.pfl(deck: d, on: on)) }
-    func setKeylock(_ d: Int, _ on: Bool) { send(.keylock(deck: d, on: on)) }
+    func setPFL(_ d: Int, _ on: Bool) { guard Self.isDeck(d) else { return }; send(.pfl(deck: d, on: on)) }
+    func setKeylock(_ d: Int, _ on: Bool) { guard Self.isDeck(d) else { return }; send(.keylock(deck: d, on: on)) }
 
     // [sync] Static / Dynamic grid per deck: the engine switches now, the track remembers it.
     func setSyncGrid(_ d: Int, dynamic: Bool) {
+        guard Self.isDeck(d) else { return }   // [crashproof] deck index from UI, controller or engine
         guard let engine else { refuse(d, PerfS.audioOffHint); return }
         do { try engine.send(json: #"{"type":"sync_grid","deck":\#(d),"mode":"\#(dynamic ? "dynamic" : "static")"}"#) }
         catch { toasts?.error(PerfS.commandRefused); return }
@@ -765,14 +776,16 @@ final class PerformModel {
               let json = String(data: data, encoding: .utf8) else { return }
         try? engine.setGrids(deck: d, gen: gen, json: json)
     }
-    func setPitchRange(_ d: Int, _ p: Double) { send(.pitchRange(deck: d, percent: p)) }
+    func setPitchRange(_ d: Int, _ p: Double) { guard Self.isDeck(d) else { return }; send(.pitchRange(deck: d, percent: p)) }
 
     func loop(_ d: Int, beats: Double) {
+        guard Self.isDeck(d) else { return }   // [crashproof] deck index from UI, controller or engine
         let active = decks[d].loopBeats
         send(.loop(deck: d, beats: active == beats ? 0 : beats))
     }
 
     func hotcue(_ d: Int, _ i: Int) {
+        guard Self.isDeck(d), Self.isPad(i) else { return }   // [crashproof] deck index from UI, controller or engine
         let wasEmpty = decks[d].hotcues[i] == nil && decks[d].loaded
         send(.hotcue(deck: d, index: i, action: .trigger))
         if !wasEmpty { player?.pause() }
@@ -781,6 +794,7 @@ final class PerformModel {
     }
 
     func clearHotcue(_ d: Int, _ i: Int) {
+        guard Self.isDeck(d), Self.isPad(i) else { return }   // [crashproof] deck index from UI, controller or engine
         guard let at = decks[d].hotcues[i] else { return }
         send(.hotcue(deck: d, index: i, action: .clear))
         registerHotcueUndo(d, i, restore: at)
@@ -805,6 +819,7 @@ final class PerformModel {
 
     /// Jump to `t` (seconds). While playing with a beat grid it lands on the nearest beat, keeping the phase.
     func jump(_ d: Int, to t: Double, quantize: Bool = true) {
+        guard Self.isDeck(d), t.isFinite else { return }   // [crashproof] deck index from UI, controller or engine
         guard let engine, decks[d].loaded else { return }
         var target = t
         if quantize, decks[d].playing, let bpm = decks[d].bpm, let f = frame {
@@ -821,12 +836,14 @@ final class PerformModel {
     }
 
     func scrub(_ d: Int, to t: Double) {
+        guard Self.isDeck(d), t.isFinite else { return }   // [crashproof] deck index from UI, controller or engine
         guard let engine, decks[d].loaded else { return }
         engine.trySend(.seek(deck: d, seconds: min(max(t, 0), decks[d].duration)))
     }
 
     // Continuous controls: held locally for 450 ms so the engine's echo doesn't jitter them.
     func setPitch(_ d: Int, _ v: Double) {
+        guard Self.isDeck(d) else { return }   // [crashproof] deck index from UI, controller or engine
         // [fourdeck] CDJ: a synced follower's fader is ignored (the engine does too); say how to lead instead.
         if let m = syncLeader(of: d) {
             let now = CACurrentMediaTime()
@@ -837,8 +854,9 @@ final class PerformModel {
         decks[d].pitch = x; hold("pitch\(d)")
         engine?.trySend(.pitch(deck: d, value: x))
     }
-    func setVolume(_ d: Int, _ v: Double) { decks[d].volume = v; hold("vol\(d)"); engine?.trySend(.volume(deck: d, value: v)) }
+    func setVolume(_ d: Int, _ v: Double) { guard Self.isDeck(d) else { return }; decks[d].volume = v; hold("vol\(d)"); engine?.trySend(.volume(deck: d, value: v)) }
     func setEQ(_ d: Int, _ band: EQBand, _ v: Double) {
+        guard Self.isDeck(d) else { return }   // [crashproof] deck index from UI, controller or engine
         let x = abs(v - 0.5) < 0.012 ? 0.5 : v
         switch band {
         case .high: decks[d].eqHigh = x; hold("hi\(d)")
@@ -848,6 +866,7 @@ final class PerformModel {
         engine?.trySend(.eq(deck: d, band: band, value: x))
     }
     func setFilter(_ d: Int, _ v: Double) {
+        guard Self.isDeck(d) else { return }   // [crashproof] deck index from UI, controller or engine
         let x = abs(v - 0.5) < 0.012 ? 0.5 : v
         decks[d].filter = x; hold("flt\(d)"); engine?.trySend(.filter(deck: d, value: x))
     }
@@ -879,11 +898,12 @@ final class PerformModel {
 
     /// PerformCamelot key of a deck's track, shifted by the tempo when key lock is off.
     func key(of d: Int) -> (key: String?, shifted: String?, semitones: Double) {
+        guard Self.isDeck(d) else { return (nil, nil, 0) }   // [crashproof] deck index from UI, controller or engine
         let k = trackIDs[d].flatMap { library?.track(id: $0)?.key }
         let deck = decks[d]
         guard !deck.keylock, deck.rate > 0 else { return (k, nil, 0) }
         let semis = 12 * log2(deck.rate)
-        guard abs(semis) >= 0.5, let k else { return (k, nil, semis) }
+        guard semis.isFinite, abs(semis) >= 0.5, abs(semis) < 1000, let k else { return (k, nil, semis) }
         return (k, PerformCamelot.shift(k, semitones: Int(semis.rounded())), semis)
     }
 

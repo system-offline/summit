@@ -64,7 +64,7 @@ pub struct Follow {
 
 impl Follow {
     pub fn status_json(&self) -> serde_json::Value {
-        let mut s = self.status.lock().unwrap().clone();
+        let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let m = self.mode.load(Ordering::Relaxed);
         s.source = source_name(m).into();
         if m != SOURCE_PRODJLINK {
@@ -129,9 +129,9 @@ impl<E: DeckSource> FollowSource<E> {
         let Some((sh, _)) = &self.link else { return };
         let now = sh.now();
         let players = sh.deck_players();
-        let assign = sh.decks.lock().unwrap().clone();
+        let assign = sh.decks.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let absolute: [bool; 2] = {
-            let link = sh.link.lock().unwrap();
+            let link = sh.link.lock().unwrap_or_else(|e| e.into_inner());
             std::array::from_fn(|i| players[i].and_then(|n| link.players.get(&n)).map(|p| p.position_at_time(now).is_some()).unwrap_or(false))
         };
         for i in 0..2 {
@@ -160,7 +160,7 @@ impl<E: DeckSource> FollowSource<E> {
             } else {
                 let _ = self.tx.send((i, None, gen));
             }
-            let mut s = self.status.lock().unwrap();
+            let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner());
             s.link_running = true;
             s.decks[i] = st;
         }
@@ -174,7 +174,7 @@ impl<E: DeckSource> DeckSource for FollowSource<E> {
             self.last_mode = mode;
             self.keys = [None, None];
             while self.rx.try_recv().is_ok() {}
-            let mut s = self.status.lock().unwrap();
+            let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner());
             s.decks = Default::default();
             s.link_running = false;
         }
@@ -183,7 +183,7 @@ impl<E: DeckSource> DeckSource for FollowSource<E> {
         }
         let now = self.engine.now();
         if !self.ensure_link(now) {
-            let mut s = self.status.lock().unwrap();
+            let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner());
             if s.link_running {
                 s.link_running = false;
                 s.decks = Default::default();
