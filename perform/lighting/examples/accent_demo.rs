@@ -273,6 +273,34 @@ fn main() {
             let marks: Vec<(f64, String)> = show.accents.as_ref().map(|r| r.marks.iter().filter(|m| !m.how.is_empty()).map(|m| (m.ms, format!("{} → {}", m.kind, m.how))).collect()).unwrap_or_default();
             strip(&show, &v, a[4].parse().unwrap(), a[5].parse().unwrap(), a.get(6).and_then(|s| s.parse().ok()).unwrap_or(10.0), &marks);
         }
+        // `accent_demo cells <show.json> <venue> <ms>…`: every bar's segments (top first) at these times
+        Some("cells") if a.len() >= 5 => {
+            let show = Show::from_json(&std::fs::read_to_string(&a[2]).expect("show")).expect("show json");
+            let v = Venue::load(&a[3]).expect("venue");
+            let ps = PreparedShow::new(show.clone(), &v);
+            let mut px = perform_lighting::pixels::render::RenderPx::new(&v);
+            let mut out = vec![Look::DARK; v.fixtures.len()];
+            let mut cells = vec![];
+            for t in a[4..].iter().filter_map(|s| s.parse::<f64>().ok()) {
+                let beat = ps.compiled.beat_at(t);
+                ps.eval(t, beat, &mut out);
+                px.eval_deck(0, &ps, t, beat, &mut out);
+                px.deck_idle(1);
+                px.mix(&[1.0, 0.0], &[out.clone(), out.clone()]);
+                px.cells_into(&v, &out, &mut cells);
+                println!("{t:.1} ms (beat {beat:.3})  wedges {}", v.resolve_group("wedges").iter().map(|&i| glyph(&out[i])).collect::<String>());
+                let mut k = 0;
+                let mut cols: Vec<String> = vec![];
+                for (fi, f) in v.fixtures.iter().enumerate() {
+                    let n = f.cells.max(1) as usize;
+                    if v.resolve_group("bars").contains(&fi) {
+                        cols.push(cells[k..k + n].iter().rev().map(glyph).collect());
+                    }
+                    k += n;
+                }
+                println!("  bars (segments top → bottom): {}", cols.join("  "));
+            }
+        }
         // `accent_demo pixel-venue`: save "MAIN (pixel bars)" beside MAIN in the lighting data dir
         // (use a scratch SUMMIT_LIGHTING_DIR), for the strips and the stage renders
         Some("pixel-venue") => {
