@@ -157,6 +157,9 @@ pub unsafe extern "C" fn sc_open(db_path: *const c_char) -> *mut SCCore {
             #[cfg(feature = "ml")]
             let _ = summit_ml::register(&core.db, &core.analysis);
             // --- end Native ML agent
+            // --- [vocals] vocal regions: per track, lazily (vocals.get); from the vocal stem when prepared.
+            summit_analysis::vocals_core::register_vocals(&core.analysis, vocal_stem_provider());
+            // --- end [vocals]
             Box::into_raw(Box::new(SCCore { core, services: Default::default(), beat_tracker }))
         }
         Err(e) => {
@@ -256,6 +259,23 @@ pub unsafe extern "C" fn sc_call(
         return guard_ptr(|| into_c_string(summit_analysis::core_adapter::call_json(method, params)));
     }
     // --- end Grid editor agent
+    // --- [vocals] vocals.get (lazy; upgrades mix spans to the stem once stems are prepared) / vocals.collisions.
+    if summit_analysis::vocals_core::handles(method) {
+        return guard_ptr(|| {
+            let r = serde_json::from_str::<serde_json::Value>(params).map_err(|e| format!("params: {e}")).and_then(|p| {
+                if method == "vocals.get" {
+                    summit_analysis::vocals_core::vocals_get(&core.db, &core.analysis, vocal_stem_provider().as_ref(), &p)
+                } else {
+                    summit_analysis::vocals_core::vocals_collisions(&core.db, &p)
+                }
+            });
+            into_c_string(match r {
+                Ok(v) => serde_json::json!({ "ok": v }).to_string(),
+                Err(e) => serde_json::json!({ "error": e }).to_string(),
+            })
+        });
+    }
+    // --- end [vocals]
     guard_ptr(|| into_c_string(summit_core::api::call_json(core, method, params)))
 }
 
@@ -380,3 +400,23 @@ impl summit_server::vectors::TextEncoder for MlText {
     }
 }
 // --- end Native ML agent
+
+// --- [vocals] A track's prepared vocal stem in the stems cache (read only; nothing is separated here).
+#[cfg(feature = "stems")]
+fn vocal_stem(path: &std::path::Path) -> Option<summit_analysis::vocals_core::VocalStem> {
+    let dir = perform_stems::Config::default().cache_dir.join(perform_stems::cache_key(path).ok()?);
+    let meta: perform_stems::Meta = serde_json::from_slice(&std::fs::read(dir.join("meta.json")).ok()?).ok()?;
+    let flac = dir.join("vocals.flac");
+    if meta.version != perform_stems::META_VERSION || !flac.is_file() {
+        return None;
+    }
+    Some(summit_analysis::vocals_core::VocalStem { path: flac, scale: meta.scale as f32, rel_mix_db: meta.levels_db.get("vocals").map(|&v| v as f32) })
+}
+
+fn vocal_stem_provider() -> Option<summit_analysis::vocals_core::VocalStemProvider> {
+    #[cfg(feature = "stems")]
+    return Some(std::sync::Arc::new(vocal_stem));
+    #[cfg(not(feature = "stems"))]
+    None
+}
+// --- end [vocals]

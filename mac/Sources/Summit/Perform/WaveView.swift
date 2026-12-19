@@ -135,6 +135,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         var inp = WaveInput(kind: kind, deck: deck, d: m.decks[deck], ph: m.playhead[deck], zoom: PerformWaveZoom.seconds,
                          beatOffset: f?.beatOffset ?? 0, loop: f?.loop.map { ($0.start, $0.end) },
                          gen: m.waveGen[deck], wave: m.waveforms[deck], hover: hover, hoverX: hoverX, scale: scale)
+        inp.vocals = VocalRegionStore.shared.bands(uid: m.trackIDs[deck])   // [vocals] nil while toggled off
         // [sync] Dynamic grids: the real beats (and grey lines where the grid is unsure).
         if kind == .zoom, m.decks[deck].gridDynamic, let e = m.engineForGrid {
             let span = PerformWaveZoom.seconds
@@ -146,6 +147,10 @@ final class PerformWaveView: NSView, PerformFrameSink {
 
     /// Everything that changes the picture; equal → skip the frame.
     private func signature(_ m: PerformModel) -> [Double] {
+        // [vocals] the regions' generation (toggle, loads); a deck whose stems just got ready upgrades its guess
+        let vr = VocalRegionStore.shared
+        if deck < PerformStemsModel.decks { vr.checkUpgrade(uid: m.trackIDs[deck], stemsReady: PerformStemsModel.shared.deck[deck].ready) }
+        let vrGen = Double(vr.gen)
         let d = m.decks[deck]
         let px = Double(bounds.width * scale)
         let ph = m.playhead[deck]
@@ -156,7 +161,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         }
         var s: [Double] = [q, PerformWaveZoom.seconds, px, Double(bounds.height), Double(m.waveGen[deck]), d.duration, d.cuePoint,
                            Double(d.status.rawValue), d.playing ? 1 : 0, d.loopBeats ?? -1, d.bpm ?? 0, hover ? 1 : 0, d.slipPosition ?? -1,
-                           m.waveforms[deck] == nil ? 0 : 1]
+                           m.waveforms[deck] == nil ? 0 : 1, vrGen]
         for i in 0..<8 { s.append(d.hotcues[i] ?? -1) }
         if let l = m.frame?.deck(deck).loop { s.append(l.start); s.append(l.end) }
         return s
@@ -208,6 +213,14 @@ final class PerformWaveView: NSView, PerformFrameSink {
         }
         // Centre axis.
         add(0, laneTop + laneH / 2 - 0.5 * s, W, laneTop + laneH / 2 + 0.5 * s, SIMD4(1, 1, 1, 0.06))
+        // [vocals] Vocal regions: a translucent band under the waveform (so beat lines, cues and the playhead stay on
+        // top), a strip along the top edge, and edges; dashed strip and edges when guessed from the mix.
+        if d.loaded {
+            for r in VRLane.rects(inp.vocals, zoom: kind == .zoom, tStart: tStart, secPerPx: secPerPx, width: W, top: laneTop, height: laneH, scale: s)
+            where rects.count < PerformWaveView.maxRects - 200 {
+                rects.append(r)
+            }
+        }
         let underCount = rects.count
 
         // Beat grid (zoomed only; hidden above 200 beats in view).
@@ -496,6 +509,8 @@ struct WaveInput: @unchecked Sendable {
     var hover: Bool
     var hoverX: CGFloat?
     var scale: CGFloat
+    /// [vocals] Vocal regions of the deck's track (nil = toggled off / not loaded yet).
+    var vocals: [VRBand]? = nil
 }
 
 /// Per-view GPU scratch, touched only on the render queue (or synchronously in snapshot mode).
