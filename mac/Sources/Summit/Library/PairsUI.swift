@@ -47,6 +47,7 @@ import SwiftUI
     static var noPairsTitle: String { L("pr.noPairsTitle", en: "No pairs", ja: "ペアなし") }
     static var filterOff: String { L("pr.filterOff", en: "Show all", ja: "すべて表示") }
     static func suggestions(_ n: Int) -> String { L("pr.sugN", en: "{n} pair suggestions from your sets", ja: "セットからのペア提案 {n} 件", ["n": n]) }
+    static var help: String { L("pr.help", en: "Shortcuts: ⌥-drag a track onto another in any list to pair them; in Perform, tap Pair while both play. Summit never guesses pairs: only yours count.", ja: "近道：どのリストでも曲を別の曲に ⌥ ドラッグでペア。Perform では 2 曲が鳴っているときに「ペア」。Summit がペアを推測することはありません。") }
     static var self_: String { L("pr.self", en: "A track can’t pair with itself.", ja: "同じ曲どうしはペアにできません。") }
 
     static func why(_ p: TrackPair) -> String {
@@ -94,6 +95,19 @@ final class PairsUI {
             await m.pairs.load()
             if !m.snapshot { await m.pairs.scanHistory() }
             NotificationCenter.default.post(name: TrackBadges.changed, object: nil)
+        }
+        // Snapshots: SUMMIT_SNAPSHOT_PAIRS=perform pairs deck A → B once the Perform demo loaded them (scratch copy only).
+        if m.snapshot, ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_PAIRS"] == "perform" {
+            Task {
+                let pm = PerformModel.shared
+                for _ in 0..<200 where pm.trackIDs[0] == nil || pm.trackIDs[1] == nil { try? await Task.sleep(for: .milliseconds(25)) }
+                if let a = pm.trackIDs[0], let b = pm.trackIDs[1] {
+                    await m.pairs.add(from: a, to: b, note: "B's intro over A's outro", exitCue: "hot:D", source: "perform", announce: false, undoable: false)
+                    if let other = m.library.tracks.first(where: { $0.id != a && $0.id != b && $0.bpm == m.library.track(id: a)?.bpm }) {
+                        await m.pairs.add(from: a, to: other.id, announce: false, undoable: false)
+                    }
+                }
+            }
         }
     }
 
@@ -259,6 +273,7 @@ struct PairSheet: View {
     }
 
     @ViewBuilder var maker: some View {
+        HelpHint(PairS.help)
         HStack(spacing: Tokens.s2) {
             FlatButton(PairS.thisFirst, kind: .ghost, active: thisFirst, compact: true) { thisFirst = true }
             FlatButton(PairS.otherFirst, kind: .ghost, active: !thisFirst, compact: true) { thisFirst = false }

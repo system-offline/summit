@@ -57,6 +57,14 @@ enum SnapshotRunner {
             window.contentView = host
             try? await Task.sleep(for: .seconds(o.wait))
         }
+        // [library] SUMMIT_SNAPSHOT_PAIRS=sheet:<uid> renders the "Mixes well with" sheet as the window's content.
+        if let v = ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_PAIRS"], v.hasPrefix("sheet:") {
+            let host = NSHostingView(rootView: PairSheet(uid: String(v.dropFirst(6)), done: {})
+                .environment(model).environment(model.library).environment(model.toasts))
+            host.sizingOptions = []
+            window.contentView = host
+            try? await Task.sleep(for: .seconds(o.wait))
+        }
         let view = window.contentView!.superview ?? window.contentView!
         if o.bench == "scroll" { benchScroll(view, model: model); exit(0) }
         if SnapshotMenu.rows != nil { SnapshotMenu.select(view); try? await Task.sleep(for: .seconds(0.5)) }   // Stems menu agent
