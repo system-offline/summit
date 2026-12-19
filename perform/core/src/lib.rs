@@ -14,7 +14,9 @@ pub mod jobs;
 pub mod legacy;
 pub mod library;
 pub mod media;
+pub mod pairs; // [library] "Mixes well with"
 pub mod scan;
+pub mod smart; // [library] smart playlist rules
 pub mod shift; // [shift-match] pitch-shift key matches
 
 use std::path::{Path, PathBuf};
