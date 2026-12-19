@@ -1,0 +1,331 @@
+{
+ "id": 3603,
+ "uid": "f5644d8538aa4693",
+ "title": "Shut Up and Dance",
+ "artist": "WALK THE MOON",
+ "genre": "Alternative",
+ "group": "song",
+ "path": "/Users/wlauer/Music/Music/Media.localized/Music/WALK THE MOON/TALKING IS HARD (Expanded Edition)/03 Shut Up and Dance.m4a",
+ "duration_ms": 199080.0,
+ "grid": {
+  "source": "analyzed",
+  "bpm": 128.0,
+  "first_downbeat_ms": 150.07,
+  "markers": []
+ },
+ "bars_ms": [
+  150.1,
+  2025.1,
+  3900.1,
+  5775.1,
+  7650.1,
+  9525.1,
+  11400.1,
+  13275.1,
+  15150.1,
+  17025.1,
+  18900.1,
+  20775.1,
+  22650.1,
+  24525.1,
+  26400.1,
+  28275.1,
+  30150.1,
+  32025.1,
+  33900.1,
+  35775.1,
+  37650.1,
+  39525.1,
+  41400.1,
+  43275.1,
+  45150.1,
+  47025.1,
+  48900.1,
+  50775.1,
+  52650.1,
+  54525.1,
+  56400.1,
+  58275.1,
+  60150.1,
+  62025.1,
+  63900.1,
+  65775.1,
+  67650.1,
+  69525.1,
+  71400.1,
+  73275.1,
+  75150.1,
+  77025.1,
+  78900.1,
+  80775.1,
+  82650.1,
+  84525.1,
+  86400.1,
+  88275.1,
+  90150.1,
+  92025.1,
+  93900.1,
+  95775.1,
+  97650.1,
+  99525.1,
+  101400.1,
+  103275.1,
+  105150.1,
+  107025.1,
+  108900.1,
+  110775.1,
+  112650.1,
+  114525.1,
+  116400.1,
+  118275.1,
+  120150.1,
+  122025.1,
+  123900.1,
+  125775.1,
+  127650.1,
+  129525.1,
+  131400.1,
+  133275.1,
+  135150.1,
+  137025.1,
+  138900.1,
+  140775.1,
+  142650.1,
+  144525.1,
+  146400.1,
+  148275.1,
+  150150.1,
+  152025.1,
+  153900.1,
+  155775.1,
+  157650.1,
+  159525.1,
+  161400.1,
+  163275.1,
+  165150.1,
+  167025.1,
+  168900.1,
+  170775.1,
+  172650.1,
+  174525.1,
+  176400.1,
+  178275.1,
+  180150.1,
+  182025.1,
+  183900.1,
+  185775.1,
+  187650.1,
+  189525.1,
+  191400.1,
+  193275.1,
+  195150.1,
+  197025.1,
+  198900.1
+ ],
+ "sections": [
+  {
+   "start_ms": 150.1,
+   "start_bar": 0,
+   "label": "intro",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 3900.1,
+   "start_bar": 2,
+   "label": "chorus",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": "the hook over the intro"
+  },
+  {
+   "start_ms": 18900.1,
+   "start_bar": 10,
+   "label": "instrumental",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": true,
+   "note": ""
+  },
+  {
+   "start_ms": 26400.1,
+   "start_bar": 14,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": true,
+   "note": ""
+  },
+  {
+   "start_ms": 41400.1,
+   "start_bar": 22,
+   "label": "prechorus",
+   "lclass": "groove",
+   "alt": "build",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 48900.1,
+   "start_bar": 26,
+   "label": "chorus",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 63900.1,
+   "start_bar": 34,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": "2-bar riff, verse 2 vocal from 36"
+  },
+  {
+   "start_ms": 82650.1,
+   "start_bar": 44,
+   "label": "prechorus",
+   "lclass": "groove",
+   "alt": "build",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 90150.1,
+   "start_bar": 48,
+   "label": "chorus",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 105150.1,
+   "start_bar": 56,
+   "label": "instrumental",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": false,
+   "note": "riff / solo, no vocal 60-64"
+  },
+  {
+   "start_ms": 120150.1,
+   "start_bar": 64,
+   "label": "bridge",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": true,
+   "note": ""
+  },
+  {
+   "start_ms": 138900.1,
+   "start_bar": 74,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": "groove",
+   "uncertain": false,
+   "note": "bass out"
+  },
+  {
+   "start_ms": 146400.1,
+   "start_bar": 78,
+   "label": "chorus",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": false,
+   "note": "soft chorus, light bass"
+  },
+  {
+   "start_ms": 161400.1,
+   "start_bar": 86,
+   "label": "chorus",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 176400.1,
+   "start_bar": 94,
+   "label": "chorus",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": true,
+   "note": "tag"
+  },
+  {
+   "start_ms": 195150.1,
+   "start_bar": 104,
+   "label": "outro",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  }
+ ],
+ "end_ms": 197025.1,
+ "events": [
+  {
+   "kind": "stop",
+   "start_ms": 159525.1,
+   "end_ms": 161400.1
+  }
+ ],
+ "vocal_spans_ms": [
+  [
+   2962.6,
+   19368.8
+  ],
+  [
+   25462.6,
+   64368.8
+  ],
+  [
+   65775.1,
+   112650.1
+  ],
+  [
+   120150.1,
+   121087.6
+  ],
+  [
+   123431.3,
+   140306.3
+  ],
+  [
+   144993.8,
+   195618.8
+  ]
+ ],
+ "confidence": "medium",
+ "evidence": "Vocal stem: hook sung over the intro (1-10), verse from ~13-14, vocal gaps at 34 and 56-64; bass stem out 74-78 and a stop in bar 85; chorus = repeating block (lmlfnmef) ending at 34, 56, 94. User cues B2 C22 D26 agree with pre-chorus 22 / chorus 26.",
+ "version_group": "",
+ "labelled_by": "evidence",
+ "user_cue_hints": [
+  {
+   "slot": "A",
+   "ms": 206.0
+  },
+  {
+   "slot": "B",
+   "ms": 3950.0
+  },
+  {
+   "slot": "C",
+   "ms": 41442.0
+  },
+  {
+   "slot": "D",
+   "ms": 48946.0
+  },
+  {
+   "slot": "E",
+   "ms": 176431.0
+  }
+ ]
+}

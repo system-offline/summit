@@ -1,0 +1,393 @@
+{
+ "id": 3278,
+ "uid": "3a451be64a074ab7",
+ "title": "Waiting (Extended Mix)",
+ "artist": "Throttle, Oliver Heldens",
+ "genre": "Future House",
+ "group": "house",
+ "path": "/Users/wlauer/Music/Music/Media.localized/Music/Throttle, Oliver Heldens/Waiting/01 Waiting (Extended Mix).aiff",
+ "duration_ms": 287311.8,
+ "grid": {
+  "source": "truth-override",
+  "bpm": 125.0,
+  "first_downbeat_ms": 1.9,
+  "markers": []
+ },
+ "bars_ms": [
+  1.9,
+  1921.9,
+  3841.9,
+  5761.9,
+  7681.9,
+  9601.9,
+  11521.9,
+  13441.9,
+  15361.9,
+  17281.9,
+  19201.9,
+  21121.9,
+  23041.9,
+  24961.9,
+  26881.9,
+  28801.9,
+  30721.9,
+  32641.9,
+  34561.9,
+  36481.9,
+  38401.9,
+  40321.9,
+  42241.9,
+  44161.9,
+  46081.9,
+  48001.9,
+  49921.9,
+  51841.9,
+  53761.9,
+  55681.9,
+  57601.9,
+  59521.9,
+  61441.9,
+  63361.9,
+  65281.9,
+  67201.9,
+  69121.9,
+  71041.9,
+  72961.9,
+  74881.9,
+  76801.9,
+  78721.9,
+  80641.9,
+  82561.9,
+  84481.9,
+  86401.9,
+  88321.9,
+  90241.9,
+  92161.9,
+  94081.9,
+  96001.9,
+  97921.9,
+  99841.9,
+  101761.9,
+  103681.9,
+  105601.9,
+  107521.9,
+  109441.9,
+  111361.9,
+  113281.9,
+  115201.9,
+  117121.9,
+  119041.9,
+  120961.9,
+  122881.9,
+  124801.9,
+  126721.9,
+  128641.9,
+  130561.9,
+  132481.9,
+  134401.9,
+  136321.9,
+  138241.9,
+  140161.9,
+  142081.9,
+  144001.9,
+  145921.9,
+  147841.9,
+  149761.9,
+  151681.9,
+  153601.9,
+  155521.9,
+  157441.9,
+  159361.9,
+  161281.9,
+  163201.9,
+  165121.9,
+  167041.9,
+  168961.9,
+  170881.9,
+  172801.9,
+  174721.9,
+  176641.9,
+  178561.9,
+  180481.9,
+  182401.9,
+  184321.9,
+  186241.9,
+  188161.9,
+  190081.9,
+  192001.9,
+  193921.9,
+  195841.9,
+  197761.9,
+  199681.9,
+  201601.9,
+  203521.9,
+  205441.9,
+  207361.9,
+  209281.9,
+  211201.9,
+  213121.9,
+  215041.9,
+  216961.9,
+  218881.9,
+  220801.9,
+  222721.9,
+  224641.9,
+  226561.9,
+  228481.9,
+  230401.9,
+  232321.9,
+  234241.9,
+  236161.9,
+  238081.9,
+  240001.9,
+  241921.9,
+  243841.9,
+  245761.9,
+  247681.9,
+  249601.9,
+  251521.9,
+  253441.9,
+  255361.9,
+  257281.9,
+  259201.9,
+  261121.9,
+  263041.9,
+  264961.9,
+  266881.9,
+  268801.9,
+  270721.9,
+  272641.9,
+  274561.9,
+  276481.9,
+  278401.9,
+  280321.9,
+  282241.9,
+  284161.9,
+  286081.9
+ ],
+ "sections": [
+  {
+   "start_ms": 1.9,
+   "start_bar": 0,
+   "label": "intro",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 15361.9,
+   "start_bar": 8,
+   "label": "instrumental",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 46081.9,
+   "start_bar": 24,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": true,
+   "note": "2-bar hole, then the vocal breakdown from 26"
+  },
+  {
+   "start_ms": 65281.9,
+   "start_bar": 34,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 80641.9,
+   "start_bar": 42,
+   "label": "build",
+   "lclass": "build",
+   "alt": "low",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 96001.9,
+   "start_bar": 50,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 142081.9,
+   "start_bar": 74,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 161281.9,
+   "start_bar": 84,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 176641.9,
+   "start_bar": 92,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 192001.9,
+   "start_bar": 100,
+   "label": "build",
+   "lclass": "build",
+   "alt": "low",
+   "uncertain": true,
+   "note": ""
+  },
+  {
+   "start_ms": 207361.9,
+   "start_bar": 108,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 238081.9,
+   "start_bar": 124,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": true,
+   "note": ""
+  },
+  {
+   "start_ms": 272641.9,
+   "start_bar": 142,
+   "label": "outro",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": true,
+   "note": ""
+  }
+ ],
+ "end_ms": 284161.9,
+ "events": [],
+ "vocal_spans_ms": [
+  [
+   13921.9,
+   15361.9
+  ],
+  [
+   28801.9,
+   36001.9
+  ],
+  [
+   43201.9,
+   49441.9
+  ],
+  [
+   52321.9,
+   53761.9
+  ],
+  [
+   59521.9,
+   96481.9
+  ],
+  [
+   108481.9,
+   148801.9
+  ],
+  [
+   150241.9,
+   152161.9
+  ],
+  [
+   153601.9,
+   179041.9
+  ],
+  [
+   180961.9,
+   193441.9
+  ],
+  [
+   200641.9,
+   208321.9
+  ],
+  [
+   209761.9,
+   211201.9
+  ],
+  [
+   217441.9,
+   239521.9
+  ],
+  [
+   241921.9,
+   244321.9
+  ],
+  [
+   249601.9,
+   252481.9
+  ],
+  [
+   261121.9,
+   263521.9
+  ]
+ ],
+ "confidence": "medium",
+ "evidence": "GRID: analysed downbeat one beat late (drop at 96.002 s = beat 4 of the analysed bar 49; drum steps on analysed beat 4 at 12 of 14 entries); truth grid = 125.0 from 2 ms. The arrangement has 2-bar inserts (24-26, 74-76), so drops land on bars 50 and 108, where the user's cues are (B26 G84 D108 E124).",
+ "version_group": "",
+ "labelled_by": "evidence",
+ "user_cue_hints": [
+  {
+   "slot": "A",
+   "ms": 15359.0
+  },
+  {
+   "slot": "m",
+   "ms": 0.0
+  },
+  {
+   "slot": "D",
+   "ms": 207363.0
+  },
+  {
+   "slot": "E",
+   "ms": 238084.0
+  },
+  {
+   "slot": "C",
+   "ms": 192003.0
+  },
+  {
+   "slot": "m",
+   "ms": 192003.0
+  },
+  {
+   "slot": "B",
+   "ms": 49913.0
+  },
+  {
+   "slot": "F",
+   "ms": 251518.0
+  },
+  {
+   "slot": "G",
+   "ms": 161281.0
+  }
+ ]
+}

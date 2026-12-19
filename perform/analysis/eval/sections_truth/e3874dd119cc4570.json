@@ -1,0 +1,379 @@
+{
+ "id": 3303,
+ "uid": "e3874dd119cc4570",
+ "title": "The Only Way Is Up (Original Mix)",
+ "artist": "Tiesto, Martin Garrix",
+ "genre": "Mainstage",
+ "group": "edm",
+ "path": "/Users/wlauer/Music/Music/Media.localized/Music/Tiesto, Martin Garrix/The Only Way Is Up/01 The Only Way Is Up (Original Mix).mp3",
+ "duration_ms": 290629.9,
+ "grid": {
+  "source": "truth-override",
+  "bpm": 128.0,
+  "first_downbeat_ms": 0.0,
+  "markers": []
+ },
+ "bars_ms": [
+  0.0,
+  1875.0,
+  3750.0,
+  5625.0,
+  7500.0,
+  9375.0,
+  11250.0,
+  13125.0,
+  15000.0,
+  16875.0,
+  18750.0,
+  20625.0,
+  22500.0,
+  24375.0,
+  26250.0,
+  28125.0,
+  30000.0,
+  31875.0,
+  33750.0,
+  35625.0,
+  37500.0,
+  39375.0,
+  41250.0,
+  43125.0,
+  45000.0,
+  46875.0,
+  48750.0,
+  50625.0,
+  52500.0,
+  54375.0,
+  56250.0,
+  58125.0,
+  60000.0,
+  61875.0,
+  63750.0,
+  65625.0,
+  67500.0,
+  69375.0,
+  71250.0,
+  73125.0,
+  75000.0,
+  76875.0,
+  78750.0,
+  80625.0,
+  82500.0,
+  84375.0,
+  86250.0,
+  88125.0,
+  90000.0,
+  91875.0,
+  93750.0,
+  95625.0,
+  97500.0,
+  99375.0,
+  101250.0,
+  103125.0,
+  105000.0,
+  106875.0,
+  108750.0,
+  110625.0,
+  112500.0,
+  114375.0,
+  116250.0,
+  118125.0,
+  120000.0,
+  121875.0,
+  123750.0,
+  125625.0,
+  127500.0,
+  129375.0,
+  131250.0,
+  133125.0,
+  135000.0,
+  136875.0,
+  138750.0,
+  140625.0,
+  142500.0,
+  144375.0,
+  146250.0,
+  148125.0,
+  150000.0,
+  151875.0,
+  153750.0,
+  155625.0,
+  157500.0,
+  159375.0,
+  161250.0,
+  163125.0,
+  165000.0,
+  166875.0,
+  168750.0,
+  170625.0,
+  172500.0,
+  174375.0,
+  176250.0,
+  178125.0,
+  180000.0,
+  181875.0,
+  183750.0,
+  185625.0,
+  187500.0,
+  189375.0,
+  191250.0,
+  193125.0,
+  195000.0,
+  196875.0,
+  198750.0,
+  200625.0,
+  202500.0,
+  204375.0,
+  206250.0,
+  208125.0,
+  210000.0,
+  211875.0,
+  213750.0,
+  215625.0,
+  217500.0,
+  219375.0,
+  221250.0,
+  223125.0,
+  225000.0,
+  226875.0,
+  228750.0,
+  230625.0,
+  232500.0,
+  234375.0,
+  236250.0,
+  238125.0,
+  240000.0,
+  241875.0,
+  243750.0,
+  245625.0,
+  247500.0,
+  249375.0,
+  251250.0,
+  253125.0,
+  255000.0,
+  256875.0,
+  258750.0,
+  260625.0,
+  262500.0,
+  264375.0,
+  266250.0,
+  268125.0,
+  270000.0,
+  271875.0,
+  273750.0,
+  275625.0,
+  277500.0,
+  279375.0,
+  281250.0,
+  283125.0,
+  285000.0,
+  286875.0,
+  288750.0
+ ],
+ "sections": [
+  {
+   "start_ms": 0.0,
+   "start_bar": 0,
+   "label": "intro",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 15000.0,
+   "start_bar": 8,
+   "label": "instrumental",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 30000.0,
+   "start_bar": 16,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 60000.0,
+   "start_bar": 32,
+   "label": "build",
+   "lclass": "build",
+   "alt": "low",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 90000.0,
+   "start_bar": 48,
+   "label": "build",
+   "lclass": "build",
+   "alt": "groove",
+   "uncertain": true,
+   "note": "drums join"
+  },
+  {
+   "start_ms": 105000.0,
+   "start_bar": 56,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 135000.0,
+   "start_bar": 72,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 168750.0,
+   "start_bar": 90,
+   "label": "build",
+   "lclass": "build",
+   "alt": "low",
+   "uncertain": true,
+   "note": ""
+  },
+  {
+   "start_ms": 195000.0,
+   "start_bar": 104,
+   "label": "build",
+   "lclass": "build",
+   "alt": "groove",
+   "uncertain": true,
+   "note": ""
+  },
+  {
+   "start_ms": 210000.0,
+   "start_bar": 112,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 243750.0,
+   "start_bar": 130,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": true,
+   "note": "after a 2-bar fill; vocal + bass version of the drop"
+  },
+  {
+   "start_ms": 273750.0,
+   "start_bar": 146,
+   "label": "outro",
+   "lclass": "low",
+   "alt": "groove",
+   "uncertain": false,
+   "note": ""
+  }
+ ],
+ "end_ms": 288750.0,
+ "events": [
+  {
+   "kind": "stop",
+   "start_ms": 103125.0,
+   "end_ms": 105000.0
+  }
+ ],
+ "vocal_spans_ms": [
+  [
+   14062.5,
+   15937.5
+  ],
+  [
+   27656.2,
+   74531.2
+  ],
+  [
+   102656.2,
+   106875.0
+  ],
+  [
+   112500.0,
+   113437.5
+  ],
+  [
+   120000.0,
+   120937.5
+  ],
+  [
+   127500.0,
+   128437.5
+  ],
+  [
+   134531.2,
+   136406.2
+  ],
+  [
+   153750.0,
+   155156.2
+  ],
+  [
+   157031.2,
+   158906.2
+  ],
+  [
+   160781.2,
+   163125.0
+  ],
+  [
+   164531.2,
+   166406.2
+  ],
+  [
+   168281.2,
+   183281.2
+  ],
+  [
+   211406.2,
+   217500.0
+  ],
+  [
+   220781.2,
+   222187.5
+  ],
+  [
+   228750.0,
+   229687.5
+  ],
+  [
+   235781.2,
+   274687.5
+  ]
+ ],
+ "confidence": "medium",
+ "evidence": "GRID: analysed downbeat one beat late (per-beat check at the drop: full level from beat 4 of the analysed bar 55, 104.998 s; bass/drum steps fall on analysed beat 4 at 10 of 14 entries); truth grid = 128.0 from 0 ms, which is also where the user's cues sit. Stems: drums 0-8, bass 8-16, beatless 16-32, bass without drums 32-48, drums join 48-55, stop 55, full 56-72, beatless 72-90, bass 90-104, drums join 104-112, full 112-146 (2-bar fill at 128).",
+ "version_group": "",
+ "labelled_by": "evidence",
+ "user_cue_hints": [
+  {
+   "slot": "A",
+   "ms": 0.0
+  },
+  {
+   "slot": "B",
+   "ms": 30000.0
+  },
+  {
+   "slot": "C",
+   "ms": 60000.0
+  },
+  {
+   "slot": "D",
+   "ms": 105000.0
+  }
+ ]
+}

@@ -1,0 +1,301 @@
+{
+ "id": 3019,
+ "uid": "e55e2f6a25f8484a",
+ "title": "Rumble (Clean Extended)",
+ "artist": "Skrillex, Fred again... & Flowdan",
+ "genre": "Dubstep",
+ "group": "bass",
+ "path": "/Users/wlauer/Music/Music/Media.localized/Music/Skrillex, Fred again... & Flowdan/Unknown Album/Rumble (Clean Extended).mp3",
+ "duration_ms": 192000.0,
+ "grid": {
+  "source": "analyzed",
+  "bpm": 140.0,
+  "first_downbeat_ms": 1.87,
+  "markers": []
+ },
+ "bars_ms": [
+  1.9,
+  1716.2,
+  3430.4,
+  5144.7,
+  6859.0,
+  8573.3,
+  10287.6,
+  12001.9,
+  13716.2,
+  15430.4,
+  17144.7,
+  18859.0,
+  20573.3,
+  22287.6,
+  24001.9,
+  25716.2,
+  27430.4,
+  29144.7,
+  30859.0,
+  32573.3,
+  34287.6,
+  36001.9,
+  37716.2,
+  39430.4,
+  41144.7,
+  42859.0,
+  44573.3,
+  46287.6,
+  48001.9,
+  49716.2,
+  51430.4,
+  53144.7,
+  54859.0,
+  56573.3,
+  58287.6,
+  60001.9,
+  61716.2,
+  63430.4,
+  65144.7,
+  66859.0,
+  68573.3,
+  70287.6,
+  72001.9,
+  73716.2,
+  75430.4,
+  77144.7,
+  78859.0,
+  80573.3,
+  82287.6,
+  84001.9,
+  85716.2,
+  87430.4,
+  89144.7,
+  90859.0,
+  92573.3,
+  94287.6,
+  96001.9,
+  97716.2,
+  99430.4,
+  101144.7,
+  102859.0,
+  104573.3,
+  106287.6,
+  108001.9,
+  109716.2,
+  111430.4,
+  113144.7,
+  114859.0,
+  116573.3,
+  118287.6,
+  120001.9,
+  121716.2,
+  123430.4,
+  125144.7,
+  126859.0,
+  128573.3,
+  130287.6,
+  132001.9,
+  133716.2,
+  135430.4,
+  137144.7,
+  138859.0,
+  140573.3,
+  142287.6,
+  144001.9,
+  145716.2,
+  147430.4,
+  149144.7,
+  150859.0,
+  152573.3,
+  154287.6,
+  156001.9,
+  157716.2,
+  159430.4,
+  161144.7,
+  162859.0,
+  164573.3,
+  166287.6,
+  168001.9,
+  169716.2,
+  171430.4,
+  173144.7,
+  174859.0,
+  176573.3,
+  178287.6,
+  180001.9,
+  181716.2,
+  183430.4,
+  185144.7,
+  186859.0,
+  188573.3,
+  190287.6
+ ],
+ "sections": [
+  {
+   "start_ms": 1.9,
+   "start_bar": 0,
+   "label": "intro",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 27430.4,
+   "start_bar": 16,
+   "label": "build",
+   "lclass": "build",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 41144.7,
+   "start_bar": 24,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 54859.0,
+   "start_bar": 32,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 68573.3,
+   "start_bar": 40,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 82287.6,
+   "start_bar": 48,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 96001.9,
+   "start_bar": 56,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 109716.2,
+   "start_bar": 64,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 130287.6,
+   "start_bar": 76,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 150859.0,
+   "start_bar": 88,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 164573.3,
+   "start_bar": 96,
+   "label": "outro",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  }
+ ],
+ "end_ms": 192000.0,
+ "events": [
+  {
+   "kind": "stop",
+   "start_ms": 94287.6,
+   "end_ms": 96001.9
+  },
+  {
+   "kind": "stop",
+   "start_ms": 128573.3,
+   "end_ms": 130287.6
+  },
+  {
+   "kind": "stop",
+   "start_ms": 135430.4,
+   "end_ms": 137144.7
+  }
+ ],
+ "vocal_spans_ms": [
+  [
+   26573.3,
+   28287.6
+  ],
+  [
+   33001.9,
+   35573.3
+  ],
+  [
+   40287.6,
+   71144.7
+  ],
+  [
+   72859.0,
+   78001.9
+  ],
+  [
+   79716.2,
+   138430.4
+  ],
+  [
+   139716.2,
+   146573.3
+  ],
+  [
+   147859.0,
+   165430.4
+  ]
+ ],
+ "confidence": "medium",
+ "evidence": "Stems: drum intro 0-16, vocal stop-start 16-24, full 24-32, lighter 32-40, full 40-48, lighter 48-55 with a stop in bar 55, full 56-64, lighter 64-75, stop 75, a 3-bar burst 76-79, stop 79, full 80-88, beatless 88-96, drums 96-112. User cues b16 D24 E96.",
+ "version_group": "",
+ "labelled_by": "evidence",
+ "user_cue_hints": [
+  {
+   "slot": "A",
+   "ms": 21.0
+  },
+  {
+   "slot": "B",
+   "ms": 26617.0
+  },
+  {
+   "slot": "D",
+   "ms": 41193.0
+  },
+  {
+   "slot": "E",
+   "ms": 164635.0
+  }
+ ]
+}

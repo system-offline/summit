@@ -1,0 +1,262 @@
+{
+ "id": 1952,
+ "uid": "466d8492e47146a9",
+ "title": "Heads Carolina Tails California (Moonlght x Country Night x Clarke Burns Remix)",
+ "artist": "Jo Dee Messina",
+ "genre": "",
+ "group": "edit",
+ "path": "/Users/wlauer/Music/Music/Media.localized/Music/Jo Dee Messina/Unknown Album/Heads Carolina Tails California (Moonlght x Country Night x Clarke Burns Remix).wav",
+ "duration_ms": 197956.3,
+ "grid": {
+  "source": "analyzed",
+  "bpm": 137.0,
+  "first_downbeat_ms": 0.46,
+  "markers": []
+ },
+ "bars_ms": [
+  0.5,
+  1752.3,
+  3504.1,
+  5255.9,
+  7007.8,
+  8759.6,
+  10511.4,
+  12263.2,
+  14015.1,
+  15766.9,
+  17518.7,
+  19270.5,
+  21022.4,
+  22774.2,
+  24526.0,
+  26277.8,
+  28029.7,
+  29781.5,
+  31533.3,
+  33285.1,
+  35037.0,
+  36788.8,
+  38540.6,
+  40292.4,
+  42044.3,
+  43796.1,
+  45547.9,
+  47299.7,
+  49051.6,
+  50803.4,
+  52555.2,
+  54307.0,
+  56058.9,
+  57810.7,
+  59562.5,
+  61314.3,
+  63066.2,
+  64818.0,
+  66569.8,
+  68321.6,
+  70073.5,
+  71825.3,
+  73577.1,
+  75328.9,
+  77080.8,
+  78832.6,
+  80584.4,
+  82336.2,
+  84088.1,
+  85839.9,
+  87591.7,
+  89343.5,
+  91095.4,
+  92847.2,
+  94599.0,
+  96350.8,
+  98102.7,
+  99854.5,
+  101606.3,
+  103358.1,
+  105110.0,
+  106861.8,
+  108613.6,
+  110365.4,
+  112117.2,
+  113869.1,
+  115620.9,
+  117372.7,
+  119124.5,
+  120876.4,
+  122628.2,
+  124380.0,
+  126131.8,
+  127883.7,
+  129635.5,
+  131387.3,
+  133139.1,
+  134891.0,
+  136642.8,
+  138394.6,
+  140146.4,
+  141898.3,
+  143650.1,
+  145401.9,
+  147153.7,
+  148905.6,
+  150657.4,
+  152409.2,
+  154161.0,
+  155912.9,
+  157664.7,
+  159416.5,
+  161168.3,
+  162920.2,
+  164672.0,
+  166423.8,
+  168175.6,
+  169927.5,
+  171679.3,
+  173431.1,
+  175182.9,
+  176934.8,
+  178686.6,
+  180438.4,
+  182190.2,
+  183942.1,
+  185693.9,
+  187445.7,
+  189197.5,
+  190949.4,
+  192701.2,
+  194453.0,
+  196204.8
+ ],
+ "sections": [
+  {
+   "start_ms": 0.5,
+   "start_bar": 0,
+   "label": "intro",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 28029.7,
+   "start_bar": 16,
+   "label": "verse",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 49051.6,
+   "start_bar": 28,
+   "label": "build",
+   "lclass": "build",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 63066.2,
+   "start_bar": 36,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 91095.4,
+   "start_bar": 52,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": false,
+   "note": "verse 2 over the full bass groove"
+  },
+  {
+   "start_ms": 119124.5,
+   "start_bar": 68,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 133139.1,
+   "start_bar": 76,
+   "label": "build",
+   "lclass": "build",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 140146.4,
+   "start_bar": 80,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 168175.6,
+   "start_bar": 96,
+   "label": "outro",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  }
+ ],
+ "end_ms": 196204.8,
+ "events": [
+  {
+   "kind": "stop",
+   "start_ms": 138394.6,
+   "end_ms": 140146.4
+  }
+ ],
+ "vocal_spans_ms": [
+  [
+   27591.7,
+   50803.4
+  ],
+  [
+   52555.2,
+   87591.7
+  ],
+  [
+   88905.6,
+   169489.5
+  ]
+ ],
+ "confidence": "high",
+ "evidence": "Drum, bass and vocal stems are unambiguous: drums only 0-8, bass in 8, drums out 16 (verse over pads), drums return rising 28-36 with the bass out (build), full drop with the chorus vocal 36, different groove under verse 2 from 52, breakdown 68, 4-bar build 76 with a stop in bar 79, drop 80, DJ outro 96 (bass out 104). User cues A0 B16 C28 D36 E96 agree.",
+ "version_group": "heads_carolina",
+ "labelled_by": "evidence",
+ "user_cue_hints": [
+  {
+   "slot": "A",
+   "ms": 9.0
+  },
+  {
+   "slot": "B",
+   "ms": 28038.0
+  },
+  {
+   "slot": "D",
+   "ms": 63078.0
+  },
+  {
+   "slot": "C",
+   "ms": 49063.0
+  },
+  {
+   "slot": "E",
+   "ms": 168160.0
+  }
+ ]
+}
