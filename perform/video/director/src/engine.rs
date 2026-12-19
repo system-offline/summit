@@ -287,7 +287,7 @@ fn grammar(kind: SectionKind, k: ShotKind) -> f64 {
         S::Build => match k {
             WideHold | CraneDown => 2.0,
             Centre | Truck => 1.5,
-            LowCentre => 1.0,
+            LowCentre | LowWide => 1.0,
             _ => 0.0,
         },
         S::Drop => match k {
@@ -301,6 +301,7 @@ fn grammar(kind: SectionKind, k: ShotKind) -> f64 {
             CraneDown | WideHold => 2.0,
             Centre => 1.5,
             Truck | CraneUp => 1.0,
+            LowWide => 0.5,
             _ => 0.0,
         },
         S::Outro => match k {
@@ -455,14 +456,14 @@ pub fn image_size(c: &Camera) -> f64 {
     c.focal_mm / v::len(v::sub(c.look_at, c.pos)).max(0.1)
 }
 
-/// A cut must change the frame: the image size by 1.3×, or the view direction by 8°. With every
+/// A cut must change the frame: the image size by 1.3×, or the view direction by 11°. With every
 /// camera in front of the rig the old 30° rule cannot hold; what matters is that two frames that
 /// are nearly the same never meet at a cut (that reads as a jump).
 pub fn cut_reads(a: &Camera, b: &Camera) -> bool {
     let (da, db) = (v::norm(v::sub(a.look_at, a.pos)), v::norm(v::sub(b.look_at, b.pos)));
     let angle = v::dot(da, db).clamp(-1.0, 1.0).acos().to_degrees();
     let ratio = image_size(a) / image_size(b);
-    angle >= 8.0 || ratio >= 1.3 || ratio <= 1.0 / 1.3
+    angle >= 11.0 || ratio >= 1.3 || ratio <= 1.0 / 1.3
 }
 
 fn kind_of(shot: &Shot) -> ShotKind {
@@ -536,6 +537,17 @@ pub fn direct(tl: &Timeline, field: &LightField, stage: &Stage, opts: &Options) 
             }
         }
     }
+    // which cuts will be dissolves (known from the music alone): a dissolve between two like frames is
+    // soft, not a jump, so the cut rule only weighs there instead of ruling a shot out
+    let soft = |i: usize| -> bool {
+        if i == 0 || i >= n {
+            return false;
+        }
+        let (slot, prev) = (&slots[i], &slots[i - 1]);
+        let calm = matches!(slot.kind, SectionKind::Break | SectionKind::Bridge | SectionKind::Outro);
+        let quiet = slot.energy < 0.45 && prev.energy < 0.45;
+        !matches!(slot.role, Role::Impact | Role::BigImpact) && !slot.splice && (style.dissolves || quiet || (slot.boundary && calm)) && slot.len().min(prev.len()) >= 3.0
+    };
     let free_kinds = ShotKind::ALL.iter().filter(|k| !k.reserved()).count() as f64;
     let mut out: Vec<Shot> = Vec::with_capacity(n);
     let mut recent: Vec<ShotKind> = Vec::new();
@@ -598,10 +610,17 @@ pub fn direct(tl: &Timeline, field: &LightField, stage: &Stage, opts: &Options) 
                             continue;
                         }
                         let shot = cx.make(slot, i, kind, sd);
-                        let cut = prev_end.as_ref().map(|p| cut_reads(p, &shot.camera_at(shot.out_start_ms))).unwrap_or(true);
-                        let next = next_start.as_ref().map(|q| cut_reads(&shot.camera_at(shot.out_end_ms), q)).unwrap_or(true);
+                        let reads_in = prev_end.as_ref().map(|p| cut_reads(p, &shot.camera_at(shot.out_start_ms))).unwrap_or(true);
+                        let reads_out = next_start.as_ref().map(|q| cut_reads(&shot.camera_at(shot.out_end_ms), q)).unwrap_or(true);
                         let frame = shot.score.lit_seen >= 0.6;
-                        cands.push(Cand { shot, w: w * rng.range(0.85, 1.15), frame, cut, next });
+                        let mut w = w * rng.range(0.85, 1.15);
+                        if !reads_in && soft(i) {
+                            w *= 0.3;
+                        }
+                        if !reads_out && soft(i + 1) {
+                            w *= 0.3;
+                        }
+                        cands.push(Cand { shot, w, frame, cut: reads_in || soft(i), next: reads_out || soft(i + 1) });
                     }
                 }
                 let top = cands.iter().map(|c| c.shot.score.interest).fold(1e-6, f64::max);
@@ -643,13 +662,11 @@ pub fn direct(tl: &Timeline, field: &LightField, stage: &Stage, opts: &Options) 
             Transition { kind: TransitionKind::FadeIn, duration_ms: r3(bar_ms.min(1000.0).min(out[0].duration_ms())) }
         } else {
             let shortest = out[i].duration_ms().min(out[i - 1].duration_ms());
-            let calm = matches!(slot.kind, SectionKind::Break | SectionKind::Bridge | SectionKind::Outro);
-            let quiet = slot.energy < 0.45 && slots[i - 1].energy < 0.45;
             if matches!(slot.role, Role::Impact | Role::BigImpact) {
                 Transition::cut() // the impact is a hard cut on the downbeat, always
             } else if slot.splice {
                 Transition { kind: TransitionKind::DipBlack, duration_ms: r3(beat_ms.min(400.0).min(shortest / 2.0)) }
-            } else if (style.dissolves || quiet || (slot.boundary && calm)) && shortest >= 3000.0 {
+            } else if soft(i) {
                 Transition { kind: TransitionKind::Dissolve, duration_ms: r3(bar_ms.min(1500.0).min(shortest / 2.0)) }
             } else {
                 Transition::cut()

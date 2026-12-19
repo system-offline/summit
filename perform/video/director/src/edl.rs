@@ -227,9 +227,9 @@ pub struct Score {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Shot {
     pub id: u32,
-    /// Shot vocabulary name ("crane_rise", "low_beam", …; DIRECTION.md).
+    /// Shot vocabulary name ("push_in", "low_wide", …; DIRECTION.md).
     pub name: String,
-    /// "wide" | "medium" | "close" | "macro".
+    /// "wide" | "medium" (older films: also "close" | "macro").
     pub size: String,
     /// Program time, ms. Shots are back to back: `out_end_ms` of one is `out_start_ms` of the next.
     pub out_start_ms: f64,
@@ -246,8 +246,8 @@ pub struct Shot {
     pub rig: Rig,
     pub path: PathKind,
     pub keys: Vec<Key>,
-    /// The profile the timing curve was sampled from ("in_out_sine", "in_quad", "out_expo",
-    /// "linear", "hold"), for people; the renderer uses `timing`.
+    /// The profile the timing curve was sampled from ("in_out_sine", "out_quad", "linear", "ramp",
+    /// "hold_drift", "hold"), for people; the renderer uses `timing`.
     pub ease: String,
     pub timing: Vec<TimingKey>,
     pub transition_in: Transition,

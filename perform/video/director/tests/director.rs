@@ -87,7 +87,8 @@ fn check(edl: &Edl, tl: &Timeline, style: &Style, stage: &Stage) {
         // no jump cuts: every cut changes the frame
         if i > 0 {
             let p = &edl.shots[i - 1];
-            assert!(cut_reads(&p.camera_at(p.out_end_ms), &s.camera_at(s.out_start_ms)), "{tag}: jump cut {} ({}) → {} ({})", p.id, p.name, s.id, s.name);
+            // (a dissolve between two like frames is soft, not a jump: the director only avoids it)
+            assert!(s.transition_in.kind == TransitionKind::Dissolve || cut_reads(&p.camera_at(p.out_end_ms), &s.camera_at(s.out_start_ms)), "{tag}: jump cut {} ({}) → {} ({})", p.id, p.name, s.id, s.name);
             assert!(p.name != s.name, "{tag}: {} twice in a row at shot {}", s.name, s.id);
         }
     }

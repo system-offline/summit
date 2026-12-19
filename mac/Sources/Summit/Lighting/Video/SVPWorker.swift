@@ -71,7 +71,7 @@ enum SVPWorker {
 
     static func loadEDL(_ r: SVPJobRecord) throws -> (SVREDL, Data) {
         let d = try Data(contentsOf: SVPStorage.jobDir(r.id).appendingPathComponent("edl.json"))
-        // EDL v2 (Director revision 2): the show always runs in real time, in an empty room.
+        // EDL v1, format revision 2 (Director revision 2 and 3): the show always runs in real time, in an empty room.
         return (try SVREDL.decode(d), d)
     }
 
