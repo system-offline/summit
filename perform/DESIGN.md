@@ -282,12 +282,39 @@ read-only and only decoded (symphonia, same build as the engine).
 - **Sections** (`sections.rs`, moved from `perform_lighting::analysis`, which re-exports it: one source for lighting
   and cues): beat-synchronous novelty → phrases and sections intro / groove (verse) / build / drop / break / outro,
   kicks, onsets, risers, impacts.
+- **Where a section starts** (sections v3, 2026-12-18; `perform/DROPSYNC.md` has the diagnosis):
+  - The smoothed novelty (16/32-beat kernels) says *that* something changes; it is still 60 % of its peak a bar
+    later. The bar is chosen by a sharp per-bar **edge** (`bar_edges`): the two bars after a bar line against the
+    two bars before it (timbre/chroma vector + bass + loudness), minus how much those two bars after differ from
+    each other (a one-bar stop or fill before a drop is not the section start). `refine_boundaries` moves a picked
+    boundary to the strongest edge within ±2 bars when it is ≥ 1.5× the picked bar's own.
+  - The **8-bar phrase grid** is the phase the squared edges (+ the novelty) fall on, with a mild prior (0.03) for
+    the first bar with sound. Before, a prior of 0.1 on the bar where the loudness came within 15 dB of the median
+    always won (the eight phase scores sum to 1), so a quiet first bar put the whole phrase grid, and with it most
+    boundaries, one bar late.
+  - **On a grid** (`analyse_on_grid` / `analyse_for_grid`): the caller's tempo, beats and bar line as they are (no
+    refinement, no downbeat guess), for a constant 4/4 grid that has a real phase (the user's or an analysed one;
+    imported grids are a BPM with a placeholder phase 0). The "structure" analyzer uses it, so `segments` start
+    on the grid's own bar lines. `analyse_pcm` / `analyse_channels` (any beat; the grid is refined and the bar line
+    guessed) is what a caller without a grid gets.
+  - **Drop 1 is a section start.** The section analysis scores Drop 1 itself (`Analysis.drop1`); the nearest
+    boundary within 2 bars is moved onto it, else one is added, and it is never merged away. The cue planner takes
+    that bar, so hot cue D and the section start are the same millisecond.
+  - **Why and confidence** per boundary: `Analysis.boundaries` (`confidence` 0..1 = how clearly the change is on
+    this bar and not the ones beside it; `moved_bars`; `on_phrase`; `drop1`; `why`), stored in
+    `segments.confidence` and at the end of the section's `label` (the Grid & Cue editor's why line for Drop 1).
+  - Measured with `examples/drop_eval.rs` (600 tracks, the user's 450 hot cues D, rekordbox grid): nearest section
+    start vs D exact 59.1 → 76.7 %, exactly one bar off 7.8 → 1.1 %, 1–3 beats off 16.4 → 8.2 %, within 2 bars
+    87.1 → 88.4 %; D on an 8-bar phrase start of the analysis 70 → 83 %; section start = Drop 1 cue 64 → 100 %.
+    Without a grid (bar line guessed: wrong on 61 of 391 tracks, unchanged): exact 59.1 → 67.1 %, one bar off
+    7.8 → 1.5 %.
 - **Auto cues** (`cues.rs`, analyzer kind `structure`, runs after `beatgrid` on first analysis or `cues.auto`):
   load cue at the first downbeat where the music starts; hot cues A Mix in, B Lead-in (the section before the build),
   C Build (8 bars before drop 1), D Drop 1 (the best-scoring bar, `drops.rs`, below), E Mix out (outro start), F Break, G Drop 2 —
   the slot layout the user's own rekordbox hot cues follow; memory cues at section starts; 8/16-bar intro and outro
-  memory loops. Snapped to the grid's downbeats and to the 8-bar phrase grid (from Mix in) within one bar; placed on
-  the user's grid when they made one. Stored as `cues.source = 'analyzed'` (= auto) with names and colours; the
+  memory loops. On the grid's downbeats: section-based cues on the section's own bar (cues v4; before, pulled onto
+  the 8-bar phrase grid from Mix in within one bar, which hid late section starts); placed on the user's grid when
+  they made one. Stored as `cues.source = 'analyzed'` (= auto) with names and colours; the
   user's / imported cues are never replaced (`library::put_auto_cues`; a taken hot-cue slot moves the auto cue to a
   free one; an auto cue where the user already has one is skipped). Accept (`cues.accept` → `user`), clear
   (`cues.clear_auto`), regenerate (`cues.auto`). The deck's cue save (`app.cues.put`) keeps an unchanged cue's
@@ -295,7 +322,12 @@ read-only and only decoded (symphonia, same build as the engine).
   grid moved onto Summit's gapless timeline with `summit_codec::foreign`, −51 ms on these files): 54 % hit within
   ±½ beat, 76 % within 2 bars; same slot ±½ bar / ±2 bars: A 70 / 88 %, B 25 / 35 %, C 33 / 41 %, D 60 / 64 %,
   E 12 / 16 %, G 15 / 19 % (cues v3; v2 on the same timeline: D 36 / 55 %, A 59 / 88 %).
-- **Drop 1** (`drops.rs`, cues v3): every downbeat from 4 bars after Mix in to 85 % of the track is scored by a
+  Cues v4 (sections v3, on the grid): 62 % within ±½ beat, 76 % within 2 bars; A 78 / 88 %, B 29 / 37 %,
+  C 34 / 41 %, D 61 / 65 %, E 15 / 16 %, F 5 / 5 %, G 19 / 20 %. On Summit's own grid (v3 → v4): A 74 / 88 →
+  79 / 88, B 27 / 34 → 30 / 38, C 31 / 39 → 34 / 40, D 58 / 64 → 61 / 64, E 13 / 17 → 15 / 16, G 15 / 19 → 15 / 17
+  (G: 65 pairs, −2 cues within 2 bars).
+- **Drop 1** (`drops.rs`, cues v3; v4: refitted on the v3 sections with one more feature, "a section starts here"
+  (+1.79): all-data 61.3 % within ½ bar / 64.9 % within 2 bars, 2-fold CV 59.6 / 63.6 %): every downbeat from 4 bars after Mix in to 85 % of the track is scored by a
   linear model over beat-curve features — the next 8 bars' loudness (vs the track's loudest) and bass, the bass and
   energy jump over 4 bars and over the bar itself, the bass returning after a dip (filter-out), bass-less bars just
   before (still in the break: −), a loudness recovery from a full stop (−), right after a build / break, an 8-bar
@@ -496,3 +528,36 @@ imported shows). Each figure is the tool minus Summit, in ms, median.
   source channels, sample rate, frames trimmed and the basis for the trim, from the headers only.
 - **The residual ~4 ms** between SoundSwitch cues and Summit's grid, the same on every format, is SoundSwitch's own
   placement (its cues lead the beat). It is not a decode offset and is left alone.
+
+## Beat FX, stem FX and colour FX (FX agent, 2026-12-18)
+
+Code: `engine/src/fx/` (`mod.rs` types, `unit.rs` one Beat FX unit, `colour.rs` colour FX, `kit.rs` DSP parts).
+Tests: `engine/tests/fx.rs`, `fx_rt.rs` (allocation-free, CPU), `fx_flx10.rs` (controllers).
+
+- **Units.** Three Beat FX units: FX1, FX2, PAD FX (momentary). Each runs one effect: echo, ping pong, delay, reverb,
+  spiral, flanger, phaser, filter (LFO sweep, resonant), roll, trans, pitch, vinyl brake, helix, noise. Beat time
+  1/16 … 16 (with 3/4) or free ms (1–4000). LEVEL/DEPTH 0..1 (per effect: wet + feedback, depth, gate depth, pitch ±12
+  st around 0.5).
+- **Clock.** The deck's selected grid (static or dynamic) at its audible position × the set tempo (so sync's
+  corrections and the master's fader move the FX with the music); MASTER follows the tempo master, else a playing deck
+  with a grid; 120 BPM without one. Stem lanes under keylock run before the stretcher on the track's own grid.
+- **Routing (channel select 0..3 = deck, 4 = master).** Whole channel: post fader and post crossfader gain (an echo keeps
+  ringing after the fader closes, as on a DJM), into the master bus. External
+  mixer (XDJ-AZ mixes): pre fader into the channel's output instead. Master: on the master bus before master volume.
+- **Stem FX (`fx_part`, bits 1 vocals, 2 drums, 4 bass, 8 inst).** The deck renders the part as a separate *lane*
+  (one sinc read for mix + three stems, split linearly, so lane + rest = the mix exactly), the unit processes it,
+  and it is summed back before EQ. No stems prepared: the unit does nothing and reports `needs_stems` — never the whole
+  mix.
+- **Colour FX.** One knob per channel (0.5 = off, ±2 % dead zone), global type: filter (LPF / HPF with resonance),
+  space (reverb), dub echo (3/4 beat, LP / HP feedback), sweep (notch / band-pass), noise, crush (bits / sample hold),
+  pitch (±12 st). Post EQ, pre fader. Space and dub echo tails ring out.
+- **Real time.** Preallocated in `Core::new` (≈4 MB ring per unit, 1 MB per channel); smoothed parameters; 10 ms on/off
+  and effect-switch fades; send-type tails decay after OFF and the unit goes idle (zero cost) once below −100 dB.
+  Capture effects (roll, vinyl brake, helix) keep recording the dry signal while armed, so a roll starts on the last
+  grid boundary (its first pass is the live signal, seamless).
+- **Commands:** `fx_select`, `fx_beats`, `fx_beat_step`, `fx_time`, `fx_depth`, `fx_on`, `fx_channel`, `fx_part`,
+  `fx_pad` {unit, deck, kind, beats, part, down}, `colour_select`, `colour` {deck, value}, `stem_part` {deck, part,
+  action}. State: `state().fx` and `pe_fx_json`.
+- **Controllers:** actions `fx.*`, `colour.*`, `deck.stem_*` (controller/map.rs); the rekordbox importer maps
+  FX1/FX2 Beat FX functions, CFX type buttons + knobs, FX PART SELECT, ACTIVE PART buttons and pad FX / stems pads.
+  DDJ-FLX10 specifics and what to check on the unit: `HARDWARE_TODO.md`.

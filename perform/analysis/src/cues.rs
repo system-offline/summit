@@ -12,8 +12,9 @@
 //! - **memory cues** at every section start (*Build*, *Drop*, *Break*, *Outro* …);
 //! - **memory loops**: an 8- or 16-bar intro loop from *Mix in* and outro loop from *Mix out*.
 //!
-//! Every position is snapped to a downbeat of the track's grid, and to the 8-bar phrase grid
-//! (counted from *Mix in*) when that is within a bar. [`merge`] fits the plan around cues the user
+//! Every position is a downbeat of the track's grid: section-based cues on the section's own bar
+//! (the bar where the music changes), *Drop 1* on the bar the section analysis picked (a section
+//! always starts there). [`merge`] fits the plan around cues the user
 //! already has: it never replaces or moves one, skips an auto cue the user already placed (same
 //! spot), and moves an auto hot cue to a free slot when its slot is taken.
 
@@ -25,7 +26,10 @@ use crate::sections::{Analysis, SectionKind};
 /// Bump when placements change (re-queues the "structure" analyzer).
 /// 2: the gapless decode (summit_codec): AAC / some MP3 positions moved.
 /// 3: Drop 1 scored per bar (`drops`), a downbeat just before 0 kept as the first bar.
-pub const CUES_VERSION: u32 = 3;
+/// 4: sections run on the grid itself (its bar line, no refinement) and start on the bar where the
+///    music changes; Drop 1 is scored in the section analysis (weights refitted, + "a section starts
+///    here") and is always a section start; segments carry a boundary confidence and why.
+pub const CUES_VERSION: u32 = 4;
 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -251,11 +255,13 @@ pub fn plan(grid: &BeatGrid, duration: f64, a: &Analysis, opts: &CueOptions) -> 
         why: String::new(),
     };
 
-    // sections snapped to bars (the first section starts at Mix in)
+    // sections on their own bars (the first section starts at Mix in). No pull onto the phrase grid:
+    // a section start is already the bar where the music changes (cues v4), and a cue made from it is
+    // that same moment
     let secs: Vec<(SectionKind, usize, f32)> = a
         .sections
         .iter()
-        .map(|s| (s.kind, bars.snap_bar(s.start).max(mix_in), s.energy))
+        .map(|s| (s.kind, bars.bar_at(s.start).max(mix_in), s.energy))
         .collect();
     let first_of = |k: SectionKind, after: Option<usize>| -> Option<usize> {
         secs.iter().filter(|s| s.0 == k && after.map_or(true, |a| s.1 > a)).map(|s| s.1).next()
@@ -267,7 +273,16 @@ pub fn plan(grid: &BeatGrid, duration: f64, a: &Analysis, opts: &CueOptions) -> 
     // build, break or filter-out, early rather than biggest; fitted on the user's own hot cues D)
     let cands = crate::drops::candidates(a, &bars.downbeats, mix_in, duration);
     let mut drop1 = cands.first().map(|c| c.bar);
-    let drop1_why = cands.first().map(|c| crate::drops::why(c, cands.iter().find(|r| r.bar.abs_diff(c.bar) >= 4), mix_in)).unwrap_or_default();
+    let mut drop1_why = cands.first().map(|c| crate::drops::why(c, cands.iter().find(|r| r.bar.abs_diff(c.bar) >= 4), mix_in)).unwrap_or_default();
+    // The section analysis already picked Drop 1 and made a section start there: when that bar is a
+    // bar of this grid (it is, when the analysis ran on this grid), the cue is that same moment.
+    if let Some(d) = &a.drop1 {
+        let i = bars.bar_at(d.time);
+        if i > mix_in && (bars.time(i) - d.time).abs() < 0.25 * 60.0 / grid.bpm.max(1.0) {
+            drop1 = Some(i);
+            drop1_why = d.why.clone();
+        }
+    }
     let has_drop = secs.iter().any(|s| s.0 == SectionKind::Drop);
     let drop1_name = if has_drop { "Drop 1" } else { "Main" };
     if drop1.is_none() {

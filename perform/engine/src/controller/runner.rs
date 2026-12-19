@@ -220,6 +220,8 @@ impl Runner {
                 deck,
             ),
             Command::Filter { deck, .. } => deck_tkey("deck.filter", deck),
+            Command::Colour { deck, .. } => deck_tkey("colour.param", deck),
+            Command::FxDepth { unit, .. } => format!("fx.depth/{unit}"),
             Command::Crossfader { .. } => "crossfader".into(),
             Command::MasterVolume { .. } => "master_volume".into(),
             Command::HeadphoneVolume { .. } => "headphone_volume".into(),
@@ -563,7 +565,7 @@ impl Runner {
         let d = deck.unwrap_or(0);
         let ds = &snap.decks[d as usize];
         let param = |k: &str| b.params.get(k).and_then(|v| v.as_f64());
-        let both_edges = matches!(action, "shift" | "deck.cue" | "deck.jog_touch" | "none" | "ignore");
+        let both_edges = matches!(action, "shift" | "deck.cue" | "deck.jog_touch" | "none" | "ignore" | "fx.on_hold" | "fx.pad");
         if info.kind == ActionKind::Button && !both_edges && !press {
             return (None, None);
         }
@@ -585,6 +587,13 @@ impl Runner {
                 }
             }
             "ignore" => (None, Some(b.label.clone())),
+            "fx.on_toggle" | "fx.on_hold" | "fx.select" | "fx.beat_down" | "fx.beat_up" | "fx.channel" | "fx.part_toggle"
+            | "fx.pad" | "colour.select" | "deck.stem_toggle" | "deck.stem_solo" | "deck.stem_reset" => {
+                match fx_button(action, &b.params, d, press, snap) {
+                    Ok(c) => cmd(c),
+                    Err(n) => (None, Some(n)),
+                }
+            }
             "deck.play_toggle" => cmd(Command::TogglePlay { deck: d }),
             "deck.play" => cmd(Command::Play { deck: d }),
             "deck.pause" => cmd(Command::Pause { deck: d }),
@@ -756,6 +765,11 @@ impl Runner {
             "deck.eq_mid" => (Command::Eq { deck: d, band: EqBand::Mid, value: v }, ds.eq[1], deck_tkey(action, d)),
             "deck.eq_high" => (Command::Eq { deck: d, band: EqBand::High, value: v }, ds.eq[2], deck_tkey(action, d)),
             "deck.filter" => (Command::Filter { deck: d, value: v }, ds.filter, deck_tkey(action, d)),
+            "colour.param" => (Command::Colour { deck: d, value: v }, snap.colour.value[d as usize], deck_tkey(action, d)),
+            "fx.depth" => {
+                let u = fx_unit(&b.params);
+                (Command::FxDepth { unit: u, value: v }, snap.fx[u as usize].depth, format!("fx.depth/{u}"))
+            }
             "crossfader" => (Command::Crossfader { value: v }, snap.crossfader, action.into()),
             "master_volume" => (Command::MasterVolume { value: v }, snap.master_volume, action.into()),
             "headphone_volume" => (Command::HeadphoneVolume { value: v }, snap.headphone_volume, action.into()),
@@ -804,6 +818,9 @@ impl Runner {
                     i < 8 && !s.hotcues[i].is_nan()
                 }
                 "deck.loop" => s.loop_beats == p("beats").unwrap_or(-1.0),
+                "fx.on" | "fx.channel" | "fx.part" | "fx.kind" | "fx.pad" | "colour.kind" | "deck.stem_on" => {
+                    fx_led(&l.state, &l.params, deck.unwrap_or(0), snap)
+                }
                 _ => continue,
             };
             let val = if on { l.on.unwrap_or(o.led_on) } else { l.off.unwrap_or(o.led_off) };
@@ -823,5 +840,75 @@ impl Runner {
             }
         }
         out
+    }
+}
+
+// ------------------------------------------------------------------ [fx]
+
+fn fx_unit(p: &Value) -> u8 {
+    (p.get("unit").and_then(|v| v.as_u64()).unwrap_or(0) as usize).min(crate::fx::FX_UNITS - 1) as u8
+}
+
+fn fx_kind(p: &Value) -> Result<crate::fx::FxKind, String> {
+    serde_json::from_value(p.get("kind").cloned().unwrap_or(Value::Null)).map_err(|_| format!("bad fx kind {:?}", p.get("kind")))
+}
+
+/// Beat FX / colour FX / stem buttons → a command.
+fn fx_button(action: &str, p: &Value, d: u8, press: bool, snap: &Snapshot) -> Result<Command, String> {
+    use crate::stems::StemAction;
+    let u = fx_unit(p);
+    let fx = &snap.fx[u as usize];
+    let part = p.get("part").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
+    Ok(match action {
+        "fx.on_toggle" => Command::FxOn { unit: u, on: !fx.on },
+        "fx.on_hold" => Command::FxOn { unit: u, on: press },
+        "fx.select" => Command::FxSelect { unit: u, kind: fx_kind(p)? },
+        "fx.beat_down" => Command::FxBeatStep { unit: u, dir: -1 },
+        "fx.beat_up" => Command::FxBeatStep { unit: u, dir: 1 },
+        "fx.channel" => Command::FxChannel {
+            unit: u,
+            channel: (p.get("channel").and_then(|v| v.as_u64()).unwrap_or(crate::fx::MASTER as u64) as u8).min(crate::fx::MASTER),
+        },
+        "fx.part_toggle" => Command::FxPart { unit: u, part: (fx.part ^ part) & 15 },
+        "fx.pad" => Command::FxPad {
+            unit: p.get("unit").and_then(|v| v.as_u64()).map(|x| x.min(crate::fx::FX_UNITS as u64 - 1) as u8).unwrap_or(crate::fx::PAD_UNIT as u8),
+            deck: d,
+            kind: fx_kind(p)?,
+            beats: p.get("beats").and_then(|v| v.as_f64()).unwrap_or(0.5).clamp(1.0 / 64.0, 64.0),
+            part: part & 15,
+            down: press,
+        },
+        "colour.select" => {
+            let k: crate::fx::ColourKind =
+                serde_json::from_value(p.get("kind").cloned().unwrap_or(Value::Null)).map_err(|_| "bad colour kind".to_string())?;
+            // Pressing the lit type turns colour FX off (Pioneer).
+            Command::ColourSelect { kind: if snap.colour.kind == k { crate::fx::ColourKind::Off } else { k } }
+        }
+        "deck.stem_toggle" if part != 0 => Command::StemPart { deck: d, part, action: StemAction::Toggle },
+        "deck.stem_solo" if part != 0 => Command::StemPart { deck: d, part, action: StemAction::Solo },
+        "deck.stem_reset" => Command::StemPart { deck: d, part: 15, action: StemAction::Reset },
+        _ => return Err(format!("{action}: missing part")),
+    })
+}
+
+fn fx_led(state: &str, p: &Value, d: usize, snap: &Snapshot) -> bool {
+    let fx = &snap.fx[fx_unit(p) as usize];
+    let pf = |k: &str| p.get(k).and_then(|v| v.as_f64());
+    let part = pf("part").unwrap_or(0.0) as u8;
+    match state {
+        "fx.on" => fx.on,
+        "fx.channel" => fx.channel as f64 == pf("channel").unwrap_or(-1.0),
+        "fx.part" => part != 0 && fx.part & part == part,
+        "fx.kind" => fx_kind(p).is_ok_and(|k| k == fx.kind),
+        "fx.pad" => {
+            let u = &snap.fx[p.get("unit").and_then(|v| v.as_u64()).unwrap_or(crate::fx::PAD_UNIT as u64).min(2) as usize];
+            u.on && u.channel as usize == d && fx_kind(p).is_ok_and(|k| k == u.kind) && pf("beats").is_none_or(|b| (b - u.beats).abs() < 1e-9)
+        }
+        "colour.kind" => serde_json::from_value::<crate::fx::ColourKind>(p.get("kind").cloned().unwrap_or(Value::Null)).is_ok_and(|k| k == snap.colour.kind),
+        "deck.stem_on" => {
+            let s = &snap.decks[d].stems;
+            s.ready && part != 0 && (0..4).filter(|k| part & (1 << k) != 0).all(|k| s.on[k])
+        }
+        _ => false,
     }
 }

@@ -50,6 +50,8 @@ struct PerformScreen: View {
                     .frame(height: four ? (tight ? 170 : 184) : compact ? 178 : 262)   // the A/B mixer keeps its master section
                 }
                 Hairline()
+                PerformFXStrip(model: model, width: g.size.width)   // [fx] beat FX / stem FX / colour FX, collapsible
+                Hairline()
                 HStack(spacing: 0) {
                     if sideOpen && !(narrow && panelOpen) {
                         PerformSidebar(state: browser, model: model)
@@ -90,6 +92,11 @@ struct PerformScreen: View {
         if !model.audioOffPref || flags.contains("demo") { model.startAudio() }
         if flags.contains("demo") && model.trackIDs.allSatisfy({ $0 == nil }) { demo(play: !flags.contains("paused")) }
         if flags.contains("regrid") { GridEditRefresh.snapshotDemo(model, core: app.core.core) { browser.setQuery($0) } }   // [cuesgrid] grid edit → deck + row
+        if flags.contains("fx") {   // [fx] snapshots: units and colour FX set up
+            Task { try? await Task.sleep(for: .milliseconds(900)); PerformFXModel.shared.showcase(stemsReady: PerformStemsModel.shared.deck[0].ready) }
+        }
+        if flags.contains("fxclosed") { UserDefaults.standard.set(false, forKey: "perform.fx.open") }
+        if flags.contains("fxopen") { UserDefaults.standard.set(true, forKey: "perform.fx.open") }
         if flags.contains("sel") {
             browser.selection = Set(library.tracks.prefix(12).dropFirst(3).prefix(3).map(\.id))
         }
@@ -244,6 +251,7 @@ struct PerformScreen: View {
                     .keyboardShortcut("-", modifiers: .command)
                 IconButton("plus.magnifyingglass", size: 10, help: PerfS.zoomInHelp) { PerformWaveZoom.zoom(by: 1 / 1.5) }
                     .keyboardShortcut("=", modifiers: .command)
+                PerformVocalToggle(model: model)   // [vocals] vocal regions on the lanes (⌥⌘V), on by default
             }
             .background(Tokens.bg.opacity(0.85))
             .background {   // ⌘+ (⌘⇧=) as well

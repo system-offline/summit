@@ -114,6 +114,20 @@ pub fn read_with(
     w: &mut [f32],
     dot: impl FnOnce(usize, &[f32]) -> [f32; 2],
 ) -> [f32; 2] {
+    match kernel(table, frames, pos, speed, w) {
+        None => [0.0, 0.0],
+        Some((lo, skip, n, norm)) => {
+            let y = dot(lo, &w[skip..skip + n]);
+            [y[0] * norm, y[1] * norm]
+        }
+    }
+}
+
+/// The band-limited kernel for a read at `pos`: fills `w` and returns (first frame, weights to
+/// skip, frames, normalisation), or None when the window misses the track. `read_with` applies
+/// `norm` to the dot product; [fx] stem lanes use it for several sources at once.
+#[inline]
+pub fn kernel(table: &SincTable, frames: usize, pos: f64, speed: f64, w: &mut [f32]) -> Option<(usize, usize, usize, f32)> {
     let a = speed.abs().clamp(1.0, MAX_SPEED);
     let fc = CUTOFF / a; // cutoff, fraction of source Nyquist
     let half = ZEROS as f64 / fc; // kernel half-width in source frames
@@ -142,11 +156,9 @@ pub fn read_with(
     lo = lo.max(0);
     hi = hi.min(frames as i64 - 1);
     if hi < lo {
-        return [0.0, 0.0];
+        return None;
     }
-    let n = (hi - lo + 1) as usize;
-    let y = dot(lo as usize, &w[skip..skip + n]);
-    [y[0] * norm, y[1] * norm]
+    Some((lo as usize, skip, (hi - lo + 1) as usize, norm))
 }
 
 #[cfg(test)]

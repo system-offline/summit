@@ -168,7 +168,7 @@ final class PerformWaveRenderer: @unchecked Sendable {
 
     struct Rect { float4 r; float4 color; float4 uv; float4 k; };
     struct RU { float2 size; };
-    struct ROut { float4 pos [[position]]; float4 color; float2 uv; float2 local; float kind; };
+    struct ROut { float4 pos [[position]]; float4 color; float2 uv; float2 local; float kind; float4 dash; };
 
     vertex ROut rectVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                            constant RU& u [[buffer(0)]], const device Rect* rects [[buffer(1)]]) {
@@ -182,6 +182,7 @@ final class PerformWaveRenderer: @unchecked Sendable {
         o.uv = float2(mix(R.uv.x, R.uv.z, l.x), mix(R.uv.y, R.uv.w, l.y));
         o.local = l;
         o.kind = R.k.x;
+        o.dash = R.uv;
         return o;
     }
 
@@ -192,16 +193,21 @@ final class PerformWaveRenderer: @unchecked Sendable {
         } else if (in.kind > 1.5 && in.kind < 2.5) {   // triangle pointing down
             float w = 1.0 - in.local.y;
             if (abs(in.local.x - 0.5) * 2.0 > w) discard_fragment();
-        } else if (in.kind > 2.5) {                     // triangle pointing up
+        } else if (in.kind > 2.5 && in.kind < 3.5) {   // triangle pointing up
             float w = in.local.y;
             if (abs(in.local.x - 0.5) * 2.0 > w) discard_fragment();
+        } else if (in.kind > 3.5) {                     // [vocals] dashed along x (4) / y (5): period, x0, y0 in r.uv
+            float p = max(in.dash.x, 2.0);
+            float v = in.kind < 4.5 ? in.pos.x - in.dash.y : in.pos.y - in.dash.z;
+            if (fmod(v, p) > p * 0.5) discard_fragment();
         }
         return c;
     }
     """
 }
 
-/// Matches `Rect` in the shader (64 bytes). kind: 0 solid, 1 atlas glyph, 2 triangle down, 3 triangle up.
+/// Matches `Rect` in the shader (64 bytes). kind: 0 solid, 1 atlas glyph, 2 triangle down, 3 triangle up,
+/// 4 / 5 dashed along x / y: `uv` = (period px, phase x, phase y, 0) ([vocals]).
 struct PerformGPURect {
     var r: SIMD4<Float>
     var color: SIMD4<Float>

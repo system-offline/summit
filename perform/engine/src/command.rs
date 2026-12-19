@@ -171,6 +171,32 @@ pub enum Command {
     CallCue { deck: u8, direction: i8 },
     /// Crossfader assignment of a channel (default: decks 1 and 3 on A, 2 and 4 on B).
     CrossfaderAssign { deck: u8, side: XfSide },
+    /// [fx] Stems as a group: `part` bits 1 vocals, 2 drums, 4 bass, 8 inst (DDJ-FLX10 "INST" =
+    /// bass + inst = 12). Same actions as `stem`.
+    StemPart { deck: u8, part: u8, action: crate::stems::StemAction },
+    /// [fx] Beat FX unit `unit` (0 FX1, 1 FX2, 2 PAD FX): choose the effect.
+    FxSelect { unit: u8, kind: crate::fx::FxKind },
+    /// [fx] Beat time (1/64..64 beats; leaves the free ms mode).
+    FxBeats { unit: u8, beats: f64 },
+    /// [fx] Beat ◀ (−1) / ▶ (+1) through 1/16 … 16.
+    FxBeatStep { unit: u8, dir: i8 },
+    /// [fx] Free time in ms (1..4000); 0 = back to beats.
+    FxTime { unit: u8, ms: f64 },
+    /// [fx] LEVEL/DEPTH 0..1.
+    FxDepth { unit: u8, value: f64 },
+    FxOn { unit: u8, on: bool },
+    /// [fx] Channel select: 0..3 = deck 1..4, 4 = master.
+    FxChannel { unit: u8, channel: u8 },
+    /// [fx] Stem part (bits 1 vocals, 2 drums, 4 bass, 8 inst; 0 = the whole channel). Needs
+    /// prepared stems on the deck; the unit does nothing without them.
+    FxPart { unit: u8, part: u8 },
+    /// [fx] Momentary pad FX: `down` sets the unit to `kind`/`beats`/`part` on `deck` and turns it
+    /// on; `up` turns it off (if the unit still runs that pad's effect).
+    FxPad { unit: u8, deck: u8, kind: crate::fx::FxKind, beats: f64, part: u8, down: bool },
+    /// [fx] Colour FX type for all channels.
+    ColourSelect { kind: crate::fx::ColourKind },
+    /// [fx] Colour FX knob of a channel: 0..1, 0.5 = off.
+    Colour { deck: u8, value: f64 },
 }
 
 impl Command {
@@ -186,7 +212,7 @@ impl Command {
             | KeyShift { deck, .. } | BeatJump { deck, .. } | LoopIn { deck } | LoopOut { deck }
             | Reloop { deck } | Quantize { deck, .. } | Stem { deck, .. } | Slip { deck, .. }
             | MemoryCue { deck, .. } | CallCue { deck, .. } | CrossfaderAssign { deck, .. }
-            | SyncGrid { deck, .. } => Some(deck),
+            | SyncGrid { deck, .. } | Colour { deck, .. } | FxPad { deck, .. } | StemPart { deck, .. } => Some(deck),
             _ => None,
         }
     }
@@ -221,6 +247,19 @@ impl Command {
             Command::KeyShift { semitones, .. } => semitones.is_finite() && (-12.0..=12.0).contains(&semitones),
             Command::BeatJump { beats, .. } => beats.is_finite() && beats.abs() <= 512.0,
             Command::Stem { stem, level, .. } => stem <= 3 && level.is_none_or(|l| l.is_finite()),
+            Command::FxSelect { unit, .. } | Command::FxOn { unit, .. } | Command::FxBeatStep { unit, .. } => {
+                (unit as usize) < crate::fx::FX_UNITS
+            }
+            Command::FxBeats { unit, beats } => (unit as usize) < crate::fx::FX_UNITS && beats.is_finite() && (1.0 / 64.0..=64.0).contains(&beats),
+            Command::FxTime { unit, ms } => (unit as usize) < crate::fx::FX_UNITS && ms.is_finite() && (0.0..=crate::fx::MAX_MS).contains(&ms),
+            Command::FxDepth { unit, value } => (unit as usize) < crate::fx::FX_UNITS && value.is_finite(),
+            Command::FxChannel { unit, channel } => (unit as usize) < crate::fx::FX_UNITS && channel <= crate::fx::MASTER,
+            Command::FxPart { unit, part } => (unit as usize) < crate::fx::FX_UNITS && part <= 15,
+            Command::FxPad { unit, beats, part, .. } => {
+                (unit as usize) < crate::fx::FX_UNITS && part <= 15 && beats.is_finite() && (1.0 / 64.0..=64.0).contains(&beats)
+            }
+            Command::Colour { value, .. } => value.is_finite(),
+            Command::StemPart { part, .. } => (1..=15).contains(&part),
             Command::MemoryCue { seconds, .. } => seconds.is_none_or(|s| s.is_finite() && s >= 0.0),
             Command::Pitch { value, .. }
             | Command::Volume { value, .. }
@@ -302,6 +341,26 @@ impl Command {
             Command::Stem { stem, .. } => {
                 if !self.is_valid() {
                     return Err(format!("stem must be 0..3 (vocals, drums, bass, inst) with a finite level, got {stem}"));
+                }
+            }
+            Command::FxSelect { .. }
+            | Command::FxOn { .. }
+            | Command::FxBeatStep { .. }
+            | Command::FxBeats { .. }
+            | Command::FxTime { .. }
+            | Command::FxDepth { .. }
+            | Command::FxChannel { .. }
+            | Command::FxPart { .. }
+            | Command::FxPad { .. }
+            | Command::Colour { .. }
+            | Command::StemPart { .. } => {
+                if !self.is_valid() {
+                    return Err(format!(
+                        "bad fx command (unit 0..{}, beats 1/64..64, ms 0..{}, channel 0..4, part 0..15 (stem_part 1..15), finite values): {}",
+                        crate::fx::FX_UNITS - 1,
+                        crate::fx::MAX_MS,
+                        self.to_json()
+                    ));
                 }
             }
             Command::Pitch { value, .. }

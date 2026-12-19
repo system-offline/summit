@@ -67,6 +67,7 @@ pub mod controllers;
 #[cfg(feature = "core")]
 pub mod core_db;
 pub mod record; // [rec] pe_rec_* / pe_health_*
+pub mod fidelity; // [fidelity] pe_fidelity_json / pe_fidelity_set_source (the fidelity ledger)
 #[cfg(feature = "stems")]
 pub mod stems;
 pub mod codec; // [codec] pe_codec_info: decoder / gapless trim per file (why views)
@@ -615,6 +616,15 @@ pub fn to_frame(f: &Frame) -> PEFrame {
 pub unsafe extern "C" fn pe_state_json(h: *const PEEngine) -> *mut c_char {
     let Some(e) = engine(h) else { return ptr::null_mut() };
     guard_ptr(|| into_c_string(e.state_json()))
+}
+
+/// [fx] Beat FX units and colour FX as JSON (cheap: from the snapshot). Free with `pe_string_free`.
+/// `{"units":[{"kind","beats","ms","depth","on","channel","part","active","needs_stems","bpm",
+/// "time_ms","locked"}×3],"colour":{"kind","value":[4],"active":[4]},"beats":[10]}`.
+#[no_mangle]
+pub unsafe extern "C" fn pe_fx_json(h: *const PEEngine) -> *mut c_char {
+    let Some(e) = engine(h) else { return ptr::null_mut() };
+    guard_ptr(|| into_c_string(serde_json::to_string(&e.fx_state()).unwrap_or_default()))
 }
 
 /// Waveform of `deck`: returns 3 bytes per bin (low, mid, high peak), `*out_len` = bins × 3, and

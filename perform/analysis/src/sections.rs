@@ -24,7 +24,8 @@ use std::sync::Arc;
 use realfft::{RealFftPlanner, RealToComplex};
 use serde::{Deserialize, Serialize};
 
-pub const ANALYSIS_VERSION: u32 = 2;
+/// 3: the phrase grid from sharp per-bar changes, boundaries on the bar of the change, Drop 1.
+pub const ANALYSIS_VERSION: u32 = 3;
 
 const FFT: usize = 2048;
 const HOP: usize = 512;
@@ -88,6 +89,42 @@ pub struct Segment {
     /// this one): the generator moves the look on there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cuts: Vec<usize>,
+}
+
+/// Why a section starts where it does (the "why" view and the confidence of the boundary).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Boundary {
+    /// Seconds; equals the `start` of the section it opens.
+    pub time: f64,
+    /// Index into `Analysis::beats` / `Analysis::bars`.
+    pub beat: usize,
+    pub bar: usize,
+    /// 0..1: how clearly the music changes on exactly this bar line (vs the bars around it).
+    pub confidence: f32,
+    /// Bars the boundary was moved from the smoothed-novelty pick onto the bar where the change
+    /// really happens (+ = later).
+    pub moved_bars: i32,
+    /// On the 8-bar phrase grid.
+    pub on_phrase: bool,
+    /// This is the track's *Drop 1* (the bar the auto cue D sits on).
+    #[serde(default)]
+    pub drop1: bool,
+    pub why: String,
+}
+
+/// The track's first drop as the cue planner sees it (`drops::candidates`' best bar).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Drop1 {
+    /// Seconds: a bar line of the analysis' grid, and the start of a section.
+    pub time: f64,
+    pub beat: usize,
+    pub bar: usize,
+    /// 0..1 from the score's lead over the next best bar at least 4 bars away.
+    pub confidence: f32,
+    /// What happened to the section list to make it start here: "" (a boundary was already here),
+    /// "moved" (the nearest boundary, within 2 bars, was moved here) or "added".
+    pub section: String,
+    pub why: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -169,6 +206,12 @@ pub struct Analysis {
     #[serde(default)]
     pub timbre: crate::dramaturgy::TimbreCurves,
     // [/blocks2]
+    /// One per section start after the first: where it is, how sure, and why there (`Boundary`).
+    #[serde(default)]
+    pub boundaries: Vec<Boundary>,
+    /// *Drop 1* (`drops.rs`): the bar the auto cue D sits on. A section starts exactly there.
+    #[serde(default)]
+    pub drop1: Option<Drop1>,
     /// Wall time this analysis took (ms).
     pub elapsed_ms: f64,
 }
@@ -212,6 +255,44 @@ pub fn analyse_pcm(pcm: &[f32], sample_rate: u32, bpm: f64, beat_offset: f64) ->
 }
 
 pub fn analyse_channels(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_offset: f64) -> Analysis {
+    analyse_impl(pcm, channels, sample_rate, bpm, beat_offset, false)
+}
+
+/// Analyse on a grid the caller trusts (the grid the deck plays): `bpm` and `first_downbeat` are
+/// used as they are — no tempo / phase refinement, and bars are counted from `first_downbeat` — so
+/// every section starts on one of the deck's bar lines.
+pub fn analyse_on_grid(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, first_downbeat: f64) -> Analysis {
+    analyse_impl(pcm, channels, sample_rate, bpm, first_downbeat, true)
+}
+
+/// True when every beat of `grid` is on one constant-tempo lattice from its first downbeat (within
+/// 15 ms over `duration` seconds).
+pub fn grid_is_constant(grid: &crate::grid::BeatGrid, duration: f64) -> bool {
+    if grid.markers.len() <= 1 {
+        return true;
+    }
+    let period = 60.0 / grid.bpm.max(1.0);
+    grid.beats(duration).iter().all(|b| {
+        let k = ((b.time - grid.first_downbeat) / period).round();
+        (b.time - (grid.first_downbeat + k * period)).abs() < 0.015
+    })
+}
+
+/// The section analysis for a track on `grid` (a grid with a real phase: the user's or an analysed
+/// one): on the grid itself ([`analyse_on_grid`]) when it is one constant tempo in 4/4, so every
+/// section starts on a bar line the deck shows. A tempo-mapped or 3/4 grid gets the analysis' own
+/// constant grid from its BPM and first downbeat ([`analyse_channels`]); callers then move the
+/// section starts onto the grid's bars.
+pub fn analyse_for_grid(pcm: &[f32], channels: usize, sample_rate: u32, grid: &crate::grid::BeatGrid) -> Analysis {
+    let duration = (pcm.len() / channels.max(1)) as f64 / sample_rate.max(1) as f64;
+    if grid.beats_per_bar == 4 && grid_is_constant(grid, duration) {
+        analyse_on_grid(pcm, channels, sample_rate, grid.bpm, grid.first_downbeat)
+    } else {
+        analyse_channels(pcm, channels, sample_rate, grid.bpm, grid.first_downbeat)
+    }
+}
+
+fn analyse_impl(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_offset: f64, on_grid: bool) -> Analysis {
     let t0 = std::time::Instant::now();
     let channels = channels.max(1);
     let frames_in = pcm.len() / channels;
@@ -225,7 +306,16 @@ pub fn analyse_channels(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64
     let onset_env = onset_envelope(&fr);
     let bpm_given = bpm.is_finite() && bpm > 30.0 && bpm < 400.0;
     let bpm_in = bpm;
-    let (bpm, offset) = if bpm_given {
+    let mut grid_downbeat: Option<usize> = None;
+    let (bpm, offset) = if bpm_given && on_grid && beat_offset.is_finite() {
+        // the caller's grid as it is: the first beat at or after 0 on its lattice (a downbeat a few
+        // ms before 0 — a rekordbox grid moved onto the gapless timeline — stays the first beat)
+        let period = 60.0 / bpm;
+        let tol = 0.1f64.min(period / 8.0);
+        let k = ((beat_offset + tol) / period).floor();
+        grid_downbeat = Some((k as i64).rem_euclid(4) as usize);
+        (bpm, beat_offset - k * period)
+    } else if bpm_given {
         refine_grid(&grid_env.0, &grid_env.1, grid_rate, bpm, beat_offset)
     } else {
         let b = estimate_tempo(&onset_env, fr.rate);
@@ -237,7 +327,7 @@ pub fn analyse_channels(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64
     let mut beats = Vec::new();
     let mut t = offset;
     while t < duration {
-        beats.push(t);
+        beats.push(t.max(0.0));
         t += period;
     }
     let nb = beats.len();
@@ -256,7 +346,10 @@ pub fn analyse_channels(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64
     normalise_max(&mut novelty);
 
     // ---- bars ----
-    let downbeat_phase = downbeat_phase(&sync, &novelty);
+    let downbeat_phase = match grid_downbeat {
+        Some(p) if nb >= 8 => p,
+        _ => downbeat_phase(&sync, &novelty),
+    };
     let bar_beats: Vec<usize> = (downbeat_phase..nb).step_by(4).collect();
     let bars: Vec<f64> = bar_beats.iter().map(|&b| beats[b]).collect();
 
@@ -271,18 +364,72 @@ pub fn analyse_channels(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64
             0.7 * novelty[b] + 0.3 * m
         })
         .collect();
-    let start_bar = bar_beats.iter().position(|&b| b + 2 >= music_start(&sync)).unwrap_or(0);
-    let phrase_phase = phrase_phase(&bar_nov, start_bar);
-    let boundaries = pick_boundaries(&bar_nov, phrase_phase, &sync, &bar_beats);
-    let phrases = make_phrases(&bars, phrase_phase, duration);
-
     let (low_n, mid_n, high_n, loud_n) = (
         normalise_pct(&curves_raw.low_db),
         normalise_pct(&curves_raw.mid_db),
         normalise_pct(&curves_raw.high_db),
         normalise_pct(&curves_raw.loud_db),
     );
-    let sections = label_sections(&boundaries, &bar_beats, &beats, nb, duration, period, &loud_n, &low_n, &high_n);
+    // what changes on exactly each bar line (not smoothed): places the phrase grid and the boundaries
+    let edges = bar_edges(&feats, &low_n, &loud_n, &bar_beats);
+    let start_bar = bar_beats.iter().position(|&b| b + 2 >= first_sound(&sync)).unwrap_or(0);
+    let phrase_phase = phrase_phase(&bar_nov, &edges, start_bar);
+    let picked = pick_boundaries(&bar_nov, phrase_phase, &sync, &bar_beats);
+    let picked = refine_boundaries(picked, &edges, phrase_phase);
+    let mut picked = picked;
+    let phrases = make_phrases(&bars, phrase_phase, duration);
+    let label = |picked: &[Picked], keep: Option<usize>| {
+        let bounds: Vec<usize> = picked.iter().map(|p| p.bar).collect();
+        label_sections(&bounds, &bar_beats, &beats, nb, duration, period, &loud_n, &low_n, &high_n, keep.map(|bar| bar_beats[bar]))
+    };
+    let mut sections = label(&picked, None);
+    // Drop 1 (the bar of the auto cue D) and the section list are one thing: a section starts on it.
+    let origin = bar_beats.iter().position(|&b| b >= first_sound(&sync)).unwrap_or(0);
+    let mut drop1: Option<Drop1> = None;
+    {
+        let cands = crate::drops::candidates_from(&beats, &low_n, &loud_n, &sections, &bars, origin, duration);
+        if let Some(best) = cands.first() {
+            let d = best.bar;
+            let near = picked.iter().enumerate().filter(|(_, p)| p.bar > 0).min_by_key(|(_, p)| p.bar.abs_diff(d)).map(|(i, p)| (i, p.bar));
+            let mut how = "";
+            match near {
+                Some((_, b)) if b == d => {}
+                Some((i, b)) if b.abs_diff(d) <= 2 => {
+                    picked[i].moved += d as i32 - b as i32;
+                    picked[i].bar = d;
+                    picked[i].filled = false;
+                    how = "moved";
+                }
+                _ => {
+                    picked.push(Picked { bar: d, moved: 0, filled: false });
+                    picked.sort_by_key(|p| p.bar);
+                    how = "added";
+                }
+            }
+            sections = label(&picked, Some(d));
+            let runner = cands.iter().find(|r| r.bar.abs_diff(best.bar) >= 4);
+            let margin = runner.map_or(3.0, |r| best.score - r.score);
+            drop1 = Some(Drop1 {
+                time: bars[d],
+                beat: bar_beats[d],
+                bar: d,
+                confidence: (1.0 - (-margin / 1.5).exp()).clamp(0.0, 1.0),
+                section: how.into(),
+                why: crate::drops::why(best, runner, origin),
+            });
+        }
+    }
+    let mut boundary_info = describe_boundaries(&picked, &edges, phrase_phase, &bar_beats, &beats, &sections);
+    if let Some(d) = &drop1 {
+        if let Some(b) = boundary_info.iter_mut().find(|b| b.bar == d.bar) {
+            b.drop1 = true;
+            b.why = format!("{} · {}{}", d.why, b.why, match d.section.as_str() {
+                "moved" => "; the section start was moved onto Drop 1",
+                "added" => "; section start added at Drop 1",
+                _ => "",
+            });
+        }
+    }
 
     // ---- events ----
     let kicks = peak_times(&fr.low_flux, fr.rate, 0.12, 1.5);
@@ -340,6 +487,8 @@ pub fn analyse_channels(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64
         gaps: ev.gaps,
         traits,
         timbre,
+        boundaries: boundary_info,
+        drop1,
         elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
     }
 }
@@ -986,7 +1135,7 @@ fn music_start(s: &BeatSync) -> usize {
 /// Prior weights (tuned on the SoundSwitch/rekordbox evaluation set): DJ edits start on a bar and
 /// a phrase, so the beat where the music starts is likely a downbeat and a phrase start.
 const DOWNBEAT_PRIOR: f32 = 0.03;
-const PHRASE_PRIOR: f32 = 0.1;
+const PHRASE_PRIOR: f32 = 0.03;
 
 fn downbeat_phase(s: &BeatSync, novelty: &[f32]) -> usize {
     let nb = s.loud_db.len();
@@ -1021,19 +1170,88 @@ fn downbeat_phase(s: &BeatSync, novelty: &[f32]) -> usize {
     best
 }
 
-fn phrase_phase(bar_nov: &[f32], start_bar: usize) -> usize {
+/// First beat above silence (louder than −70 dBFS and than 50 dB under the track's loud level; an
+/// intro of hats alone counts): the same "where the music starts" as the cue planner's *Mix in*.
+fn first_sound(s: &BeatSync) -> usize {
+    let loud = percentile(&s.loud_db, 0.9);
+    s.loud_db.iter().position(|&v| v.is_finite() && v > loud - 50.0 && v > -70.0).unwrap_or(0)
+}
+
+/// What changes on one bar line: the two bars after it against the two bars before it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Edge {
+    /// Change strength, 0..1 within the track (1 = among its strongest bar-to-bar changes).
+    e: f32,
+    /// Signed change of the bass and the loudness (0..1 curves).
+    dlow: f32,
+    dloud: f32,
+}
+
+fn bar_edges(feats: &[Vec<f32>], low: &[f32], loud: &[f32], bar_beats: &[usize]) -> Vec<Edge> {
+    let nb = low.len().min(loud.len()).min(feats.len());
+    let mut out = vec![Edge::default(); bar_beats.len()];
+    let dims = feats.first().map_or(0, |f| f.len());
+    let mean_vec = |a: usize, b: usize| -> Vec<f32> {
+        let mut m = vec![0f32; dims];
+        for f in &feats[a..b] {
+            for (x, y) in m.iter_mut().zip(f.iter()) {
+                *x += y;
+            }
+        }
+        let n = (b - a).max(1) as f32;
+        m.iter_mut().for_each(|x| *x /= n);
+        m
+    };
+    let mean = |v: &[f32], a: usize, b: usize| v[a..b].iter().sum::<f32>() / (b - a).max(1) as f32;
+    for (j, &b) in bar_beats.iter().enumerate() {
+        if b < 4 || b + 4 > nb {
+            continue;
+        }
+        let (a0, a1) = (b.saturating_sub(8), (b + 8).min(nb));
+        let (m0, m1) = (mean_vec(a0, b), mean_vec(b, a1));
+        let d: f32 = m0.iter().zip(m1.iter()).map(|(x, y)| (x - y) * (x - y)).sum::<f32>().sqrt();
+        let dlow = mean(low, b, a1) - mean(low, a0, b);
+        let dloud = mean(loud, b, a1) - mean(loud, a0, b);
+        let mut e = d + 1.5 * dlow.abs() + 1.5 * dloud.abs();
+        // A section start is followed by more of the same. A one-bar stop or fill before a drop also
+        // differs from the bars before it, but its own two bars (the fill, then the drop) differ
+        // from each other: take that off, so the boundary goes to the bar after the fill.
+        let mid = (b + 4).min(a1);
+        if a1 > mid {
+            let (h0, h1) = (mean_vec(b, mid), mean_vec(mid, a1));
+            let dh: f32 = h0.iter().zip(h1.iter()).map(|(x, y)| (x - y) * (x - y)).sum::<f32>().sqrt();
+            let dl = (mean(low, mid, a1) - mean(low, b, mid)).abs() + (mean(loud, mid, a1) - mean(loud, b, mid)).abs();
+            e = (e - 0.5 * (dh + 1.5 * dl)).max(0.0);
+        }
+        out[j] = Edge { e, dlow, dloud };
+    }
+    let es: Vec<f32> = out.iter().map(|x| x.e).collect();
+    let top = percentile(&es, 0.97).max(1e-3);
+    for x in out.iter_mut() {
+        x.e = (x.e / top).min(1.0);
+    }
+    out
+}
+
+/// Where the 8-bar phrase grid starts (bar index mod 8): the phase on which the track's real
+/// changes fall (sharp per-bar edges, squared so the big ones decide; half credit to the 4-bar
+/// sub-grid), with a mild prior that the first bar with sound opens a phrase.
+fn phrase_phase(bar_nov: &[f32], edges: &[Edge], start_bar: usize) -> usize {
     let mut score = [0f32; 8];
-    for (j, v) in bar_nov.iter().enumerate() {
+    // the smoothed novelty keeps a say (it sees slow changes the two-bar edges miss)
+    let wn = 2.0;
+    for (j, x) in edges.iter().enumerate() {
+        let v = x.e * x.e + wn * bar_nov.get(j).copied().unwrap_or(0.0);
         score[j % 8] += v;
-        // half credit to the 4-bar sub-grid
         score[(j + 4) % 8] += 0.25 * v;
     }
     let tot: f32 = score.iter().sum::<f32>().max(1e-6);
     for x in score.iter_mut() {
         *x /= tot;
     }
-    score[start_bar % 8] += PHRASE_PRIOR;
-    score[(start_bar + 4) % 8] += 0.4 * PHRASE_PRIOR;
+    let prior = PHRASE_PRIOR;
+    score[start_bar % 8] += prior;
+    score[(start_bar + 4) % 8] += 0.4 * prior;
     let mut best = 0;
     for p in 1..8 {
         if score[p] > score[best] {
@@ -1041,6 +1259,89 @@ fn phrase_phase(bar_nov: &[f32], start_bar: usize) -> usize {
         }
     }
     best
+}
+
+/// A section boundary as picked (bar index), before labelling.
+#[derive(Clone, Copy, Debug, Default)]
+struct Picked {
+    bar: usize,
+    /// Bars moved by [`refine_boundaries`] (+ = later).
+    moved: i32,
+    /// Not a detected change: a long stretch split on the phrase grid.
+    filled: bool,
+}
+
+/// Move each boundary from the smoothed-novelty pick onto the bar where the music really changes:
+/// the strongest sharp edge within ±2 bars, when it clearly beats the picked bar's own.
+fn refine_boundaries(picked: Vec<Picked>, edges: &[Edge], phase: usize) -> Vec<Picked> {
+    // tuned on the user's hot cues (`examples/drop_eval`): ±2 bars, 1.5× the picked bar's own edge,
+    // and only onto a clear change
+    let (win, ratio, floor) = (2i64, 1.5f32, 0.4f32);
+    let nbar = edges.len();
+    let mut out: Vec<Picked> = Vec::with_capacity(picked.len());
+    for (k, p) in picked.iter().enumerate() {
+        let mut q = *p;
+        if p.bar > 0 && !p.filled && win > 0 {
+            let lo = out.last().map_or(0, |x| x.bar as i64 + 2);
+            let hi = picked.get(k + 1).map_or(nbar as i64 - 1, |x| x.bar as i64 - 2);
+            let mut best = p.bar;
+            for c in (p.bar as i64 - win).max(lo).max(1)..=(p.bar as i64 + win).min(hi) {
+                let c = c as usize;
+                // equal edges: the phrase grid, then the picked bar
+                let bonus = |b: usize| if (b + 8 - phase % 8) % 8 == 0 { 1.1 } else { 1.0 };
+                if edges[c].e * bonus(c) > edges[best].e * bonus(best) {
+                    best = c;
+                }
+            }
+            if best != p.bar && edges[best].e >= floor && edges[best].e > ratio * edges[p.bar].e {
+                q.moved = best as i32 - p.bar as i32;
+                q.bar = best;
+            }
+        }
+        if out.last().is_some_and(|x| x.bar >= q.bar) {
+            continue;
+        }
+        out.push(q);
+    }
+    out
+}
+
+/// The "why" and confidence of each section start (after the first).
+fn describe_boundaries(picked: &[Picked], edges: &[Edge], phase: usize, bar_beats: &[usize], beats: &[f64], sections: &[Segment]) -> Vec<Boundary> {
+    let mut out = vec![];
+    for s in sections.iter().skip(1) {
+        let Some(bar) = bar_beats.iter().position(|&b| b == s.start_beat) else { continue };
+        let p = picked.iter().find(|p| p.bar == bar).copied().unwrap_or(Picked { bar, moved: 0, filled: false });
+        let e = edges.get(bar).copied().unwrap_or_default();
+        let nb = |k: i64| edges.get((bar as i64 + k).max(0) as usize).map_or(0.0, |x| x.e);
+        let around = nb(-1).max(nb(1));
+        // an ideal step change reads 1 on its bar and ½ on the bars beside it
+        let sharp = if e.e > 1e-6 { (2.0 * (e.e - around) / e.e).clamp(0.0, 1.0) } else { 0.0 };
+        let on_phrase = (bar + 8 - phase % 8) % 8 == 0;
+        let confidence = if p.filled { 0.1 } else { (0.55 * sharp + 0.35 * e.e + if on_phrase { 0.1 } else { 0.0 }).clamp(0.0, 1.0) };
+        let pct = |v: f32| format!("{:+.0}%", v * 100.0);
+        let mut why = if p.filled {
+            "no clear change here: a long stretch split on the 8-bar phrase grid".to_string()
+        } else {
+            let what = match (e.dlow, e.dloud) {
+                (l, d) if l > 0.25 && d > 0.1 => "the bass and the energy come in on this bar",
+                (l, _) if l > 0.25 => "the bass comes in on this bar",
+                (l, d) if l < -0.25 && d < -0.1 => "the bass and the energy drop out on this bar",
+                (l, _) if l < -0.25 => "the bass drops out on this bar",
+                (_, d) if d > 0.15 => "the energy jumps on this bar",
+                (_, d) if d < -0.15 => "the energy falls on this bar",
+                _ => "the sound changes on this bar",
+            };
+            format!("{what} (bass {}, energy {} against the two bars before)", pct(e.dlow), pct(e.dloud))
+        };
+        if p.moved != 0 {
+            why += &format!("; moved {} bar{} {} from the smoothed estimate to the bar where the change happens", p.moved.abs(), if p.moved.abs() == 1 { "" } else { "s" }, if p.moved < 0 { "earlier" } else { "later" });
+        }
+        why += if on_phrase { "; on the 8-bar phrase grid" } else { "; off the 8-bar phrase grid" };
+        out.push(Boundary { time: s.start, beat: s.start_beat, bar, confidence, moved_bars: p.moved, on_phrase, drop1: false, why });
+        let _ = beats;
+    }
+    out
 }
 
 fn make_phrases(bars: &[f64], phase: usize, duration: f64) -> Vec<Phrase> {
@@ -1069,11 +1370,10 @@ const G2: f32 = 0.2;
 const G1: f32 = 0.1;
 
 /// Section boundaries as bar indices (always starting with 0).
-fn pick_boundaries(bar_nov: &[f32], phase: usize, s: &BeatSync, bar_beats: &[usize]) -> Vec<usize> {
+fn pick_boundaries(bar_nov: &[f32], phase: usize, s: &BeatSync, bar_beats: &[usize]) -> Vec<Picked> {
     let nbar = bar_nov.len();
-    let mut out = vec![0usize];
     if nbar < 4 {
-        return out;
+        return vec![Picked::default()];
     }
     // Weighted score: grid alignment matters a lot in dance music.
     let mut w = vec![0f32; nbar];
@@ -1130,7 +1430,7 @@ fn pick_boundaries(bar_nov: &[f32], phase: usize, s: &BeatSync, bar_beats: &[usi
     let mut all = vec![0usize];
     all.extend(chosen);
     all.push(nbar);
-    let mut filled = vec![0usize];
+    let mut filled = vec![Picked::default()];
     for k in 0..all.len() - 1 {
         let (a, b) = (all[k], all[k + 1]);
         let mut j = a;
@@ -1143,16 +1443,15 @@ fn pick_boundaries(bar_nov: &[f32], phase: usize, s: &BeatSync, bar_beats: &[usi
             if g >= b || b - g < 4 {
                 break;
             }
-            filled.push(g);
+            filled.push(Picked { bar: g, moved: 0, filled: true });
             j = g;
         }
         if b < nbar {
-            filled.push(b);
+            filled.push(Picked { bar: b, moved: 0, filled: false });
         }
     }
-    filled.dedup();
-    out = filled;
-    out
+    filled.dedup_by_key(|p| p.bar);
+    filled
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1166,6 +1465,7 @@ fn label_sections(
     loud: &[f32],
     low: &[f32],
     high: &[f32],
+    keep: Option<usize>,
 ) -> Vec<Segment> {
     let nbar = bar_beats.len();
     if nb == 0 {
@@ -1335,7 +1635,8 @@ fn label_sections(
         let _ = period;
         // merge consecutive sections of the same kind; the cut stays as a phrase marker
         if let Some(prev) = out.last_mut() {
-            if prev.kind == kinds[i] {
+            // (the boundary at `keep`, Drop 1, stays a section start)
+            if prev.kind == kinds[i] && keep != Some(r.sb) {
                 let (b0, b1) = (prev.bars as f32, r.bars as f32);
                 let w = |a: f32, b: f32| (a * b0 + b * b1) / (b0 + b1).max(1.0);
                 prev.energy = w(prev.energy, rel_e[i]);
@@ -1541,6 +1842,93 @@ pub fn synth_track(sr: u32) -> (Vec<f32>, f64, f64) {
     (out, bpm, offset)
 }
 
+/// One part of a [`synth_arrangement`].
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SynthPart {
+    /// Off-beat hats only, at this level (1 = as quiet as under the groove; 6 = a loud hat intro).
+    Hats(f32),
+    /// Kick + bass + a quiet chord.
+    Groove,
+    /// No kick: hats and a noise riser growing over the part.
+    Build,
+    /// A full stop.
+    Silence,
+    /// Kick + bass + loud chords.
+    Drop,
+}
+
+/// Test signal: a 128 BPM stereo track made of `parts` (each a number of **beats**, so a part can
+/// start off the bar line), first beat at 0.25 s. Returns (pcm, bpm, offset of the first beat).
+#[doc(hidden)]
+pub fn synth_arrangement(sr: u32, parts: &[(SynthPart, usize)]) -> (Vec<f32>, f64, f64) {
+    let bpm = 128.0;
+    let period = 60.0 / bpm;
+    let offset = 0.25;
+    let total_beats: usize = parts.iter().map(|p| p.1).sum();
+    let n = ((offset + total_beats as f64 * period + 1.0) * sr as f64) as usize;
+    let mut starts = vec![0usize];
+    for p in parts {
+        starts.push(starts.last().unwrap() + p.1);
+    }
+    let mut out = vec![0f32; n * 2];
+    let mut rng = 12345u32;
+    let mut noise = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        (rng as f32 / u32::MAX as f32) * 2.0 - 1.0
+    };
+    let tau = 2.0 * std::f64::consts::PI;
+    for i in 0..n {
+        let t = i as f64 / sr as f64;
+        let bt = (t - offset) / period;
+        if bt < 0.0 || bt >= total_beats as f64 {
+            continue;
+        }
+        let beat = bt.floor() as usize;
+        let k = starts.partition_point(|&s| s <= beat) - 1;
+        let (part, len) = parts[k];
+        let x = ((bt - starts[k] as f64) / len.max(1) as f64) as f32; // 0..1 through the part
+        let ph = (bt - beat as f64) * period;
+        let mut s = 0f32;
+        let hat = |lvl: f32, noise: &mut dyn FnMut() -> f32| {
+            let off = (bt + 0.5).fract() * period;
+            if off < 0.03 { lvl * 0.06 * noise() * (1.0 - off as f32 / 0.03) } else { 0.0 }
+        };
+        let kick_bass = || {
+            let mut v = 0f32;
+            if ph < 0.15 {
+                let f = 50.0 + 100.0 * (-ph * 30.0).exp();
+                v += 0.8 * ((tau * f * ph).sin() as f32) * (-ph as f32 * 15.0).exp();
+            }
+            let duck = 0.3 + 0.7 * (ph / 0.12).min(1.0) as f32;
+            v + 0.25 * duck * (tau * 55.0 * t).sin() as f32
+        };
+        match part {
+            SynthPart::Silence => {}
+            SynthPart::Hats(level) => s += hat(level, &mut noise),
+            SynthPart::Groove => {
+                s += hat(1.0, &mut noise) + kick_bass();
+                let root = if (beat / 4) % 2 == 0 { 220.0 } else { 196.0 };
+                s += 0.05 * (tau * root * t).sin() as f32;
+            }
+            SynthPart::Build => {
+                s += hat(1.0, &mut noise) + 0.05 * (1.0 + 8.0 * x) * noise();
+            }
+            SynthPart::Drop => {
+                s += hat(1.0, &mut noise) + kick_bass();
+                let root = if (beat / 4) % 2 == 0 { 220.0 } else { 174.6 };
+                for m in [1.0, 1.189, 1.498] {
+                    s += 0.12 * (tau * root * m * t).sin() as f32;
+                }
+            }
+        }
+        out[2 * i] = s;
+        out[2 * i + 1] = s;
+    }
+    (out, bpm, offset)
+}
 
 #[cfg(test)]
 mod tests {
@@ -1620,7 +2008,7 @@ mod tests {
         let nb = loud.len();
         let beats: Vec<f64> = (0..nb).map(|i| i as f64 * 0.5).collect();
         let bar_beats: Vec<usize> = (0..bar).map(|b| b * 4).collect();
-        label_sections(&bounds, &bar_beats, &beats, nb, nb as f64 * 0.5, 0.5, &loud, &low, &high)
+        label_sections(&bounds, &bar_beats, &beats, nb, nb as f64 * 0.5, 0.5, &loud, &low, &high, None)
     }
 
     /// Sabotage: a half-time bridge that stops dead, then sits at a steady level before the band

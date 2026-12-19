@@ -590,6 +590,7 @@ final class PerformModel {
                 self.lastLoaded = d
                 self.loadingIDs[d] = nil
                 PerformStemsModel.shared.deckLoaded(d, path: info.path, gen: ready.loadGen)   // Stems: attach when ready
+                FidelityModel.shared.deckLoaded(d, id: id, gen: ready.loadGen)   // [fidelity] source analysis → the ledger
                 LightModel.shared.deckLoaded(d, trackID: id)   // Lighting: bind the track's show to the deck
                 if GridEditRefresh.gridsAreUsers(info.grids) { LightModel.shared.followDeckGrid(d, trackID: id) }   // [cuesgrid] show clock on the user's grid
                 // Restore saved cues (not while it's already playing, e.g. started from the controller).

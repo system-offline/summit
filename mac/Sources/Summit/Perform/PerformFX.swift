@@ -1,0 +1,494 @@
+import AppKit
+import PerformEngine
+import SummitUI
+import SwiftUI
+
+// [fx] The FX strip under the decks: Beat FX units FX1 and FX2 (effect, beat ◀ ▶ / ms, LEVEL/DEPTH, ON, channel
+// select A–D / MASTER, stem part chips), colour FX (type + one knob per channel), and a "why" line for the effect
+// last touched. Flat Rail style, no cards; collapses to one line (remembered). Engine: perform/engine/src/fx.
+
+/// Beat FX / colour FX state, polled from the engine while the strip is on screen.
+@MainActor @Observable
+final class PerformFXModel {
+    static let shared = PerformFXModel()
+
+    private(set) var state = FXState.empty
+    /// The unit whose effect the "why" line explains (last touched); 2 = PAD FX.
+    var focus = 0
+    var focusColour = false
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var users = 0
+
+    private var engine: Engine? { PerformModel.shared.engine }
+
+    func appear() {
+        users += 1
+        guard timer == nil else { return }
+        poll()
+        let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.poll() } }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    func disappear() {
+        users = max(0, users - 1)
+        if users == 0 { timer?.invalidate(); timer = nil }
+    }
+
+    func poll() {
+        guard let e = engine else { return }
+        let s = e.fxState()
+        if s != state { state = s }
+    }
+
+    func unit(_ u: Int) -> FXUnitState { state.units.indices.contains(u) ? state.units[u] : .off }
+
+    private func send(_ type: String, _ f: [String: Any], unit u: Int? = nil) {
+        if let u { focus = u; focusColour = false }
+        engine?.fx(type, f)
+        poll()
+    }
+
+    func select(_ u: Int, _ kind: String) { send("fx_select", ["unit": u, "kind": kind], unit: u) }
+    func beatStep(_ u: Int, _ dir: Int) { send("fx_beat_step", ["unit": u, "dir": dir], unit: u) }
+    /// Free time mode: ms > 0; back to beats with 0 (keeps the beat).
+    func setMs(_ u: Int, _ ms: Double) { send("fx_time", ["unit": u, "ms": ms], unit: u) }
+    func setBeats(_ u: Int, _ b: Double) { send("fx_beats", ["unit": u, "beats": b], unit: u) }
+    func setDepth(_ u: Int, _ v: Double) {
+        if state.units.indices.contains(u) { state.units[u].depth = v }
+        focus = u; focusColour = false
+        engine?.fx("fx_depth", ["unit": u, "value": v])
+    }
+    func toggle(_ u: Int) { send("fx_on", ["unit": u, "on": !unit(u).on], unit: u) }
+    func channel(_ u: Int, _ c: Int) { send("fx_channel", ["unit": u, "channel": c], unit: u) }
+    func part(_ u: Int, _ p: Int) { send("fx_part", ["unit": u, "part": p], unit: u) }
+    func colourSelect(_ k: String) { focusColour = true; engine?.fx("colour_select", ["kind": k]); poll() }
+    func colour(_ d: Int, _ v: Double) {
+        if state.colour.value.indices.contains(d) { state.colour.value[d] = v }
+        focusColour = true
+        engine?.fx("colour", ["deck": d, "value": v])
+    }
+
+    /// Snapshot showcase (SUMMIT_PERFORM_DEMO=…,fx): echo on A's vocal, roll on the master, colour filter on B.
+    func showcase(stemsReady: Bool) {
+        guard engine != nil else { return }
+        select(0, "echo"); channel(0, 0); part(0, stemsReady ? 1 : 0); setDepth(0, 0.6)
+        if !unit(0).on { toggle(0) }
+        select(1, "roll"); channel(1, 1); part(1, 2); setDepth(1, 0.8)
+        colourSelect("filter"); colour(1, 0.32)
+        focus = 0; focusColour = false
+    }
+}
+
+/// Effect names, short labels and the "why" line (EN / JA).
+@MainActor
+enum PerformFXS {
+    private static func t(_ k: String, _ en: String, _ ja: String, _ v: [String: CustomStringConvertible] = [:]) -> String {
+        L("perform.fx." + k, en: en, ja: ja, v)
+    }
+    static let kinds = ["echo", "ping_pong", "delay", "reverb", "spiral", "flanger", "phaser", "filter", "roll", "trans",
+                        "pitch", "vinyl_brake", "helix", "noise"]
+    static let colours = ["filter", "sweep", "space", "dub_echo", "noise", "crush", "pitch"]
+
+    static func name(_ k: String) -> String {
+        switch k {
+        case "echo": return t("echo", "ECHO", "エコー")
+        case "ping_pong": return t("pingPong", "PING PONG", "ピンポン")
+        case "delay": return t("delay", "DELAY", "ディレイ")
+        case "reverb": return t("reverb", "REVERB", "リバーブ")
+        case "spiral": return t("spiral", "SPIRAL", "スパイラル")
+        case "flanger": return t("flanger", "FLANGER", "フランジャー")
+        case "phaser": return t("phaser", "PHASER", "フェイザー")
+        case "filter": return t("filter", "FILTER", "フィルター")
+        case "roll": return t("roll", "ROLL", "ロール")
+        case "trans": return t("trans", "TRANS", "トランス")
+        case "pitch": return t("pitch", "PITCH", "ピッチ")
+        case "vinyl_brake": return t("vinylBrake", "VINYL BRAKE", "ビニールブレーキ")
+        case "helix": return t("helix", "HELIX", "ヘリックス")
+        case "noise": return t("noise", "NOISE", "ノイズ")
+        default: return k.uppercased()
+        }
+    }
+
+    static func why(_ k: String) -> String {
+        switch k {
+        case "echo": return t("echoWhy", "Echo repeats the sound on the beat and fades; after OFF the repeats ring out. Use it to leave a track or to fill a gap.", "ビートに合わせて音を繰り返し減衰します。OFF後も残響が続くので、曲の抜けやつなぎに。")
+        case "ping_pong": return t("pingPongWhy", "Ping pong bounces the repeats left and right on the beat. Wide and busy: best on a vocal or a short phrase.", "繰り返しを左右に跳ね返します。広がりが大きいのでボーカルや短いフレーズに。")
+        case "delay": return t("delayWhy", "Delay plays one clean repeat on the beat (little feedback). Adds groove without washing the mix.", "ビートに合わせて一回だけ繰り返します。ミックスを濁さずにグルーヴを足します。")
+        case "reverb": return t("reverbWhy", "Reverb puts the sound in a room; the beat value sets the size. The tail rings after OFF: a smooth way out of a track.", "音に空間を加えます。ビート値で残響の長さ。OFF後も残るので曲の終わりに。")
+        case "spiral": return t("spiralWhy", "Spiral is an echo that smears into a rising wash while the knob is up. Build-ups and breakdowns.", "エコーが渦のように広がります。ビルドアップやブレイクダウンに。")
+        case "flanger": return t("flangerWhy", "Flanger sweeps a jet-like comb over the sound once per beat value. Classic on hats and full mixes.", "ジェット音のようなうねりをビート周期でかけます。ハイハットやミックス全体に。")
+        case "phaser": return t("phaserWhy", "Phaser swirls notches through the sound on the beat. Softer than the flanger; good on pads and vocals.", "ビート周期で音をうねらせます。フランジャーより柔らかく、パッドやボーカルに。")
+        case "filter": return t("filterWhy", "Filter sweeps a resonant low-pass up and down on the beat. LEVEL/DEPTH sets the resonance.", "レゾナンス付きのローパスをビート周期で上下させます。LEVEL/DEPTHでレゾナンス。")
+        case "roll": return t("rollWhy", "Roll loops the last beat value of audio on the grid while it is on; the track keeps playing underneath (slip). Drum fills.", "ONの間、直前のビート分をグリッド上でループします。曲は裏で進みます。ドラムフィルに。")
+        case "trans": return t("transWhy", "Trans chops the sound on and off in time with the beat. Stutters and gated breaks.", "ビートに合わせて音を切ります。スタッターやゲートに。")
+        case "pitch": return t("pitchWhy", "Pitch shifts the sound up or down (±12 semitones) without changing the tempo. Knob centre = no change.", "テンポを変えずに音程を上下（±12半音）。つまみ中央で変化なし。")
+        case "vinyl_brake": return t("vinylBrakeWhy", "Vinyl brake slows the sound to a stop over the beat value, like hitting stop on a turntable. A hard ending.", "ターンテーブルを止めたように、ビート値かけて音が止まります。")
+        case "helix": return t("helixWhy", "Helix catches the current beat value and holds it as a repeating loop that rises in pitch; let go to release it.", "今のビート分をつかまえてループし、音程が上がっていきます。")
+        case "noise": return t("noiseWhy", "Noise adds a filtered white-noise sweep on the beat. Builds tension before a drop.", "フィルターをかけたホワイトノイズを加えます。ドロップ前の盛り上げに。")
+        default: return ""
+        }
+    }
+
+    static func colourName(_ k: String) -> String {
+        switch k {
+        case "filter": return t("cFilter", "FILTER", "フィルター")
+        case "sweep": return t("cSweep", "SWEEP", "スウィープ")
+        case "space": return t("cSpace", "SPACE", "スペース")
+        case "dub_echo": return t("cDubEcho", "DUB ECHO", "ダブエコー")
+        case "noise": return t("cNoise", "NOISE", "ノイズ")
+        case "crush": return t("cCrush", "CRUSH", "クラッシュ")
+        case "pitch": return t("cPitch", "PITCH", "ピッチ")
+        case "off": return t("cOff", "OFF", "オフ")
+        default: return k.uppercased()
+        }
+    }
+
+    static func colourWhy(_ k: String) -> String {
+        switch k {
+        case "filter": return t("cFilterWhy", "Colour filter: turn a channel's knob left for low-pass, right for high-pass; centre is off.", "カラーフィルター：つまみ左でローパス、右でハイパス、中央でオフ。")
+        case "sweep": return t("cSweepWhy", "Sweep: left cuts a notch, right keeps a narrow band; centre is off.", "スウィープ：左でノッチ、右で帯域だけ残します。中央でオフ。")
+        case "space": return t("cSpaceWhy", "Space sends the channel into a reverb (left darker, right brighter); the tail rings when you turn back.", "スペース：チャンネルをリバーブに送ります。戻しても残響が残ります。")
+        case "dub_echo": return t("cDubEchoWhy", "Dub echo: a 3/4-beat echo, darker left, thinner right; repeats keep going when you turn back.", "ダブエコー：3/4拍のエコー。左は暗く、右は細く。戻しても残ります。")
+        case "noise": return t("cNoiseWhy", "Noise adds filtered noise: left low, right high.", "ノイズ：フィルターをかけたノイズを加えます。左は低く、右は高く。")
+        case "crush": return t("cCrushWhy", "Crush: left lowers the bit depth, right lowers the sample rate.", "クラッシュ：左でビット数、右でサンプルレートを下げます。")
+        case "pitch": return t("cPitchWhy", "Pitch: left lowers, right raises the pitch (up to an octave).", "ピッチ：左で下げ、右で上げます（最大1オクターブ）。")
+        default: return t("cOffWhy", "Colour FX are off. Pick a type: each channel then gets one knob for it.", "カラーFXはオフです。種類を選ぶと各チャンネルのつまみで操作できます。")
+        }
+    }
+
+    static var beatFX: String { t("title", "BEAT FX", "ビートFX") }
+    static var colourFX: String { t("colour", "COLOUR", "カラー") }
+    static var on: String { t("on", "ON", "ON") }
+    static var master: String { t("master", "M", "M") }
+    static var all: String { t("all", "ALL", "全体") }
+    static var depth: String { t("depth", "LEVEL", "レベル") }
+    static var ms: String { t("ms", "MS", "MS") }
+    static var collapse: String { t("collapse", "Hide the FX strip (the decks keep their size)", "FXストリップを隠す") }
+    static var expand: String { t("expand", "Show the FX strip: beat FX, stem FX and colour FX", "FXストリップを表示：ビートFX、ステムFX、カラーFX") }
+    static var prepare: String { t("prepare", "PREPARE STEMS", "ステム準備") }
+    static var preparing: String { t("preparing", "PREPARING…", "準備中…") }
+    static var pad: String { t("pad", "PAD", "PAD") }
+    static func unitName(_ u: Int) -> String { u == 2 ? t("padFx", "PAD FX", "パッドFX") : "FX\(u + 1)" }
+    static func tabHelp(_ u: Int) -> String { t("tabHelp", "Show {u} (a dot: it is on)", "{u} を表示（点：オン）", ["u": unitName(u)]) }
+    static func onHelp(_ u: Int) -> String { t("onHelp", "Turn {u} on or off (repeats and reverb ring out after off)", "{u} のオン/オフ（オフ後も残響が残ります）", ["u": unitName(u)]) }
+    static var beatDownHelp: String { t("beatDown", "Shorter beat (halves; Option: 10 ms shorter in MS mode)", "ビートを短く") }
+    static var beatUpHelp: String { t("beatUp", "Longer beat (doubles; Option: 10 ms longer in MS mode)", "ビートを長く") }
+    static var msHelp: String { t("msHelp", "Free time in milliseconds instead of beats (click again to go back to beats)", "ビートの代わりにミリ秒で設定（もう一度押すとビートに戻ります）") }
+    static var depthHelp: String { t("depthHelp", "LEVEL/DEPTH: how much of the effect (drag, scroll; double-click resets)", "LEVEL/DEPTH：効果の量（ドラッグ・スクロール、ダブルクリックでリセット）") }
+    static var pickHelp: String { t("pickHelp", "Choose the effect", "エフェクトを選ぶ") }
+    static func channelHelp(_ c: String) -> String { t("chHelp", "Apply to {c}", "{c} にかける", ["c": c]) }
+    static var masterHelp: String { t("masterHelp", "Apply to the master output (all decks)", "マスター出力（全デッキ）にかける") }
+    static func partHelp(_ p: String) -> String { t("partHelp", "Stem FX: apply only to the {p} of this deck (click again to drop it)", "ステムFX：このデッキの {p} だけにかける", ["p": p]) }
+    static var allHelp: String { t("allHelp", "Apply to the whole channel (all stems)", "チャンネル全体にかける") }
+    static var partMasterReason: String { t("partMaster", "Stem FX work on one deck: choose A–D first (the master has no stems)", "ステムFXはデッキ単位です。先にA〜Dを選んでください") }
+    static func needsStems(_ d: String) -> String { t("needsStems", "Stem FX need stems: deck {d} has none yet, so the effect is held (never put on the whole mix). Prepare stems first.", "ステムFXにはステムが必要です。デッキ {d} にはまだないため、効果は止めています（ミックス全体にはかけません）。先にステムを準備してください。", ["d": d]) }
+    static func noTrack(_ d: String) -> String { t("noTrack", "Deck {d} is empty: load a track to use stem FX", "デッキ {d} は空です。曲を読み込んでください", ["d": d]) }
+    static var colourPick: String { t("colourPick", "Colour FX type (one for all channels); pick the lit one again to turn colour FX off", "カラーFXの種類（全チャンネル共通）。点灯中を再度押すとオフ") }
+    static func colourKnob(_ d: String) -> String { t("colourKnob", "Colour FX on channel {d}: centre is off (double-click to centre)", "チャンネル {d} のカラーFX：中央でオフ（ダブルクリックで中央）", ["d": d]) }
+    static func clock(_ bpm: Double, _ ms: Double, _ locked: Bool) -> String {
+        locked ? t("clock", "{b} BPM · {ms} ms", "{b} BPM・{ms} ms", ["b": String(format: "%.1f", bpm), "ms": Int(ms.rounded())])
+               : t("clockFree", "free {ms} ms (no beat grid)", "フリー {ms} ms（グリッドなし）", ["ms": Int(ms.rounded())])
+    }
+    static func beatLabel(_ b: Double) -> String {
+        switch b {
+        case 0.0625: return "1/16"
+        case 0.125: return "1/8"
+        case 0.25: return "1/4"
+        case 0.5: return "1/2"
+        case 0.75: return "3/4"
+        default: return b >= 1 ? String(format: "%g", b) : String(format: "%.3g", b)
+        }
+    }
+}
+
+/// Stem part chips: bit, short label, long label (shared with the stem pads' colours).
+private let fxParts: [(Int, String, Color)] = [(1, "V", Color(hex: 0xFF6FB5)), (2, "D", Color(hex: 0xFFB13B)),
+                                              (4, "B", Color(hex: 0x6FFFE0)), (8, "I", Color(hex: 0x7CC8FF))]
+
+@MainActor private func fxPartName(_ bit: Int) -> String {
+    switch bit {
+    case 1: return L("perform.fx.pVocal", en: "vocals", ja: "ボーカル")
+    case 2: return L("perform.fx.pDrums", en: "drums", ja: "ドラム")
+    case 4: return L("perform.fx.pBass", en: "bass", ja: "ベース")
+    default: return L("perform.fx.pInst", en: "instruments", ja: "楽器")
+    }
+}
+
+/// The strip itself (between the decks and the browser).
+struct PerformFXStrip: View {
+    let model: PerformModel
+    let width: CGFloat
+    @AppStorage("perform.fx.open") private var open = true
+    /// Narrow windows show one Beat FX unit at a time (FX1 / FX2 tabs).
+    @AppStorage("perform.fx.tab") private var tab = 0
+    @State private var fx = PerformFXModel.shared
+    private var stems: PerformStemsModel { PerformStemsModel.shared }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if open {
+                ViewThatFits(in: .horizontal) {
+                    row(compact: false, units: [0, 1])
+                    row(compact: true, units: [0, 1])
+                    row(compact: true, units: [min(max(tab, 0), 1)])
+                }
+                .padding(.horizontal, Tokens.s3)
+                // Never wider than the window: whatever doesn't fit is cut, the decks keep their layout.
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .clipped()
+                .padding(.top, 7)
+                whyLine
+                    .padding(.horizontal, Tokens.s3)
+                    .padding(.vertical, 5)
+            } else {
+                collapsedRow.padding(.horizontal, Tokens.s3).frame(height: 24)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear { fx.appear() }
+        .onDisappear { fx.disappear() }
+    }
+
+    private var toggleButton: some View {
+        Button { withAnimation(Tokens.smooth) { open.toggle() } } label: {
+            HStack(spacing: 5) {
+                Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 8, weight: .bold))
+                Text(PerformFXS.beatFX).labelStyle(10, color: anyOn ? Tokens.hi : Tokens.muted, tracking: 1.6)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(open ? PerformFXS.collapse : PerformFXS.expand)
+    }
+
+    private var anyOn: Bool { fx.state.units.contains { $0.on } || fx.state.colour.kind != "off" && fx.state.colour.active.contains(true) }
+
+    private var collapsedRow: some View {
+        HStack(spacing: Tokens.s3) {
+            toggleButton
+            ForEach(0..<3, id: \.self) { u in
+                let s = fx.unit(u)
+                if s.on || u < 2 {
+                    HStack(spacing: 4) {
+                        Circle().fill(s.on ? Tokens.sign : Tokens.faint.opacity(0.5)).frame(width: 5, height: 5)
+                        Text("\(PerformFXS.unitName(u)) \(PerformFXS.name(s.kind))").labelStyle(9.5, color: s.on ? Tokens.text : Tokens.faint, tracking: 1)
+                        if s.on { Text("→ \(channelLabel(s.channel))\(s.part != 0 ? " · " + partsShort(s.part) : "")").font(Typo.mono(9.5)).foregroundStyle(Tokens.muted) }
+                    }
+                }
+            }
+            Spacer()
+        }
+    }
+
+    private func row(compact: Bool, units: [Int]) -> some View {
+        HStack(alignment: .center, spacing: compact ? 8 : 14) {
+            toggleButton.fixedSize()
+            if units.count == 1 {
+                PerformDeckGroup {
+                    ForEach(0..<2, id: \.self) { u in
+                        PerformDeckButton(title: PerformFXS.unitName(u), lit: units[0] == u, role: .toggle,
+                                          badge: fx.unit(u).on ? "circle.fill" : nil,
+                                          help: PerformFXS.tabHelp(u), height: 24) { tab = u }
+                    }
+                }
+                .fixedSize()
+            }
+            ForEach(units, id: \.self) { u in
+                if u != units[0] { Hairline(.vertical).frame(height: 36) }
+                unit(u, compact: compact, label: units.count > 1)
+            }
+            Hairline(.vertical).frame(height: 36)
+            colour(compact: compact)
+            if fx.unit(2).on {
+                Hairline(.vertical).frame(height: 36)
+                padBadge
+            }
+            Spacer(minLength: 0)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    // MARK: one Beat FX unit
+
+    private func unit(_ u: Int, compact: Bool, label: Bool = true) -> some View {
+        let s = fx.unit(u)
+        return HStack(spacing: 6) {
+            if label { Text(PerformFXS.unitName(u)).labelStyle(9.5, color: s.on ? Tokens.sign : Tokens.faint, tracking: 1) }
+            picker(u, s, compact: compact)
+            beat(u, s, compact: compact)
+            Knob("", value: Binding(get: { fx.unit(u).depth }, set: { fx.setDepth(u, $0) }), range: 0...1, defaultValue: 0.5,
+                 size: 22, color: s.on ? Tokens.sign : Tokens.faint, help: PerformFXS.depthHelp) { "\(Int(($0 * 100).rounded()))" }
+                .help(PerformFXS.depthHelp)
+            PerformDeckButton(title: PerformFXS.on, lit: s.on, role: .toggle, help: PerformFXS.onHelp(u), width: 34, height: 24) { fx.toggle(u) }
+            channels(u, s)
+            parts(u, s, compact: compact)
+        }
+    }
+
+    private func picker(_ u: Int, _ s: FXUnitState, compact: Bool) -> some View {
+        Menu {
+            ForEach(PerformFXS.kinds, id: \.self) { k in
+                Button { fx.select(u, k) } label: {
+                    if k == s.kind { Label(PerformFXS.name(k), systemImage: "checkmark") } else { Text(PerformFXS.name(k)) }
+                }
+            }
+        } label: {
+            Text(PerformFXS.name(s.kind)).font(Typo.label(10.5)).tracking(0.8).foregroundStyle(Tokens.text).lineLimit(1)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.visible)
+        .frame(width: compact ? 84 : 104, alignment: .leading)
+        .help(PerformFXS.pickHelp)
+    }
+
+    private func beat(_ u: Int, _ s: FXUnitState, compact: Bool) -> some View {
+        let msMode = s.ms > 0
+        let value = msMode ? "\(Int(s.ms.rounded()))" : PerformFXS.beatLabel(s.beats)
+        return PerformDeckGroup {
+            PerformDeckButton(icon: "chevron.left", help: PerformFXS.beatDownHelp, width: 20, height: 24) {
+                if msMode { fx.setMs(u, max(1, NSEvent.modifierFlags.contains(.option) ? s.ms - 10 : s.ms / 2)) } else { fx.beatStep(u, -1) }
+            }
+            // Click the value: beats ⇄ free ms.
+            Button {
+                if msMode { fx.setBeats(u, s.beats) } else { fx.setMs(u, max(1, s.time_ms.rounded())) }
+            } label: {
+                Text(value).font(Typo.mono(10.5)).foregroundStyle(msMode ? PerformDeckInk.caution : s.on ? Tokens.hi : Tokens.text)
+                    .frame(width: 38, height: 24).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(PerformFXS.clock(s.bpm, s.time_ms, s.locked) + "\n" + PerformFXS.msHelp)
+            PerformDeckButton(icon: "chevron.right", help: PerformFXS.beatUpHelp, width: 20, height: 24) {
+                if msMode { fx.setMs(u, min(4000, NSEvent.modifierFlags.contains(.option) ? s.ms + 10 : s.ms * 2)) } else { fx.beatStep(u, 1) }
+            }
+            if !compact {
+                PerformDeckButton(title: PerformFXS.ms, lit: msMode, role: .toggle, help: PerformFXS.msHelp, width: 28, height: 24) {
+                    if msMode { fx.setBeats(u, s.beats) } else { fx.setMs(u, max(1, s.time_ms.rounded())) }
+                }
+            }
+        }
+    }
+
+    private func channels(_ u: Int, _ s: FXUnitState) -> some View {
+        PerformDeckGroup {
+            ForEach(0..<model.deckCount, id: \.self) { d in
+                PerformDeckButton(title: performDeckLetter(d), lit: s.channel == d, role: .toggle,
+                                  help: PerformFXS.channelHelp(performDeckLetter(d)), width: 22, height: 24) { fx.channel(u, d) }
+            }
+            PerformDeckButton(title: PerformFXS.master, lit: s.channel == 4, role: .toggle, help: PerformFXS.masterHelp, width: 24, height: 24) {
+                fx.channel(u, 4)
+            }
+        }
+    }
+
+    /// Stem FX target: ALL or V / D / B / I; on a deck without stems, "Prepare stems" instead (the effect is held).
+    @ViewBuilder
+    private func parts(_ u: Int, _ s: FXUnitState, compact: Bool) -> some View {
+        let d = s.channel
+        let deckCh = d < 4
+        let ready = deckCh && stems.deck[d].ready
+        let refuse: String? = deckCh ? nil : PerformFXS.partMasterReason
+        if s.part != 0 && deckCh && !ready {
+            let busy = ["queued", "running"].contains(stems.track[d].state)
+            let empty = model.trackIDs.indices.contains(d) && model.trackIDs[d] == nil
+            HStack(spacing: 4) {
+                PerformDeckButton(title: busy ? PerformFXS.preparing : PerformFXS.prepare, color: PerformDeckInk.caution,
+                                  reason: empty ? PerformFXS.noTrack(performDeckLetter(d)) : nil,
+                                  help: PerformFXS.needsStems(performDeckLetter(d)), height: 24) { stems.prepareDeck(d) }
+                PerformDeckButton(icon: "xmark", help: PerformFXS.allHelp, width: 20, height: 24) { fx.part(u, 0) }
+            }
+            .fixedSize()
+        } else if compact {
+            Menu {
+                Button(PerformFXS.all) { fx.part(u, 0) }
+                ForEach(fxParts, id: \.0) { p in
+                    Button { fx.part(u, s.part ^ p.0) } label: {
+                        if s.part & p.0 != 0 { Label(fxPartName(p.0), systemImage: "checkmark") } else { Text(fxPartName(p.0)) }
+                    }
+                }
+            } label: {
+                Text(s.part == 0 ? PerformFXS.all : partsShort(s.part)).font(Typo.label(10)).foregroundStyle(s.part == 0 ? Tokens.muted : Tokens.hi)
+            }
+            .menuStyle(.borderlessButton)
+            .frame(width: 46)
+            .disabled(!deckCh)
+            .help(refuse ?? PerformFXS.allHelp)
+        } else {
+            PerformDeckGroup {
+                PerformDeckButton(title: PerformFXS.all, lit: s.part == 0, role: .toggle, help: PerformFXS.allHelp, width: 32, height: 24) { fx.part(u, 0) }
+                ForEach(fxParts, id: \.0) { p in
+                    PerformDeckButton(title: p.1, lit: s.part & p.0 != 0, role: .toggle, color: p.2, reason: refuse,
+                                      help: PerformFXS.partHelp(fxPartName(p.0)), width: 20, height: 24) { fx.part(u, s.part ^ p.0) }
+                }
+            }
+        }
+    }
+
+    // MARK: colour FX
+
+    private func colour(compact: Bool) -> some View {
+        let c = fx.state.colour
+        return HStack(spacing: 6) {
+            if !compact { Text(PerformFXS.colourFX).labelStyle(9.5, color: c.kind == "off" ? Tokens.faint : Tokens.cyan, tracking: 1) }
+            Menu {
+                ForEach(PerformFXS.colours, id: \.self) { k in
+                    Button { fx.colourSelect(k) } label: {
+                        if k == c.kind { Label(PerformFXS.colourName(k), systemImage: "checkmark") } else { Text(PerformFXS.colourName(k)) }
+                    }
+                }
+                Divider()
+                Button(PerformFXS.colourName("off")) { fx.colourSelect("off") }
+            } label: {
+                Text(PerformFXS.colourName(c.kind)).font(Typo.label(10.5)).foregroundStyle(c.kind == "off" ? Tokens.faint : Tokens.text).lineLimit(1)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.visible)
+            .frame(width: compact ? 76 : 96, alignment: .leading)
+            .help(PerformFXS.colourPick)
+            ForEach(0..<model.deckCount, id: \.self) { d in
+                VStack(spacing: 0) {
+                    Knob("", value: Binding(get: { fx.state.colour.value.indices.contains(d) ? fx.state.colour.value[d] : 0.5 },
+                                            set: { fx.colour(d, $0) }),
+                         range: 0...1, defaultValue: 0.5, size: 22,
+                         color: c.active.indices.contains(d) && c.active[d] ? Tokens.cyan : Tokens.faint,
+                         help: PerformFXS.colourKnob(performDeckLetter(d))) { _ in performDeckLetter(d) }
+                }
+                .help(PerformFXS.colourKnob(performDeckLetter(d)))
+                .disabled(c.kind == "off")
+                .opacity(c.kind == "off" ? 0.45 : 1)
+            }
+        }
+    }
+
+    private var padBadge: some View {
+        let s = fx.unit(2)
+        return HStack(spacing: 4) {
+            Circle().fill(Tokens.sign).frame(width: 5, height: 5)
+            Text("\(PerformFXS.pad) \(PerformFXS.name(s.kind)) \(PerformFXS.beatLabel(s.beats)) → \(channelLabel(s.channel))")
+                .labelStyle(9.5, color: Tokens.text, tracking: 0.8)
+        }
+        .fixedSize()
+    }
+
+    // MARK: why
+
+    private var whyLine: some View {
+        let s = fx.unit(fx.focus)
+        let text: String
+        if fx.focusColour {
+            text = "\(PerformFXS.colourFX) \(PerformFXS.colourName(fx.state.colour.kind)): \(PerformFXS.colourWhy(fx.state.colour.kind))"
+        } else if s.needs_stems && s.channel < 4 {
+            text = PerformFXS.needsStems(performDeckLetter(s.channel))
+        } else {
+            let target = s.part != 0 && s.channel < 4 ? "\(channelLabel(s.channel)) · \(partsLong(s.part))" : channelLabel(s.channel)
+            text = "\(PerformFXS.unitName(fx.focus)) \(PerformFXS.name(s.kind)) → \(target) · \(PerformFXS.clock(s.bpm, s.time_ms, s.locked)). \(PerformFXS.why(s.kind))"
+        }
+        return Text(text).font(Typo.label(10.5, .regular)).foregroundStyle(s.needs_stems && !fx.focusColour ? PerformDeckInk.caution : Tokens.muted)
+            .lineLimit(1).truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func channelLabel(_ c: Int) -> String { c >= 4 ? L("perform.fx.masterLong", en: "MASTER", ja: "マスター") : performDeckLetter(c) }
+    private func partsShort(_ p: Int) -> String { fxParts.filter { p & $0.0 != 0 }.map(\.1).joined(separator: "·") }
+    private func partsLong(_ p: Int) -> String { fxParts.filter { p & $0.0 != 0 }.map { fxPartName($0.0) }.joined(separator: " + ") }
+}

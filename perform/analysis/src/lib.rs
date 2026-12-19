@@ -20,6 +20,7 @@ pub mod decode;
 pub mod dsp;
 pub mod drops; // Drop 1 scoring for auto cues
 pub mod dramaturgy; // [blocks2] section traits + timbre curves for lighting blocks 11–15
+pub mod fidelity; // [fidelity] source fidelity: codec, cutoff, true peak (the fidelity ledger)
 pub mod events; // [blocks] onset classes, notes, gaps for lighting blocks
 pub mod grid;
 pub mod key;
@@ -28,6 +29,9 @@ pub mod sbt; // Summit Beat Tracker (port of beatlab/algo/sbt.py + coarse_fix.py
 pub mod sections;
 pub mod structure;
 pub mod waveform;
+pub mod vocals; // [vocals] vocal regions on the waveform (perform/VOCALS.md)
+#[cfg(feature = "core")]
+pub mod vocals_core; // [vocals] the vocals analyzer + vocals.get / vocals.collisions
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

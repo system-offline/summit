@@ -190,6 +190,13 @@ int32_t pe_frame(const PEEngine *h, PEFrame *out);
 /* Full state JSON (MIDI log, output device, errors, paths; see DESIGN.md). Free with
  * pe_string_free. ~2 µs + allocation: a few times a second is plenty. */
 char *pe_state_json(const PEEngine *h);
+
+/* [fx] Beat FX units (FX1, FX2, PAD FX) and colour FX as JSON (cheap). Free with pe_string_free.
+ * {"units":[{"kind","beats","ms","depth","on","channel" (0..3 deck, 4 master),"part" (bits 1 vocals,
+ * 2 drums, 4 bass, 8 inst),"active","needs_stems","bpm","time_ms","locked"}],"colour":{"kind",
+ * "value":[4],"active":[4]},"beats":[...]}. Commands: fx_select, fx_beats, fx_beat_step, fx_time,
+ * fx_depth, fx_on, fx_channel, fx_part, fx_pad, colour_select, colour, stem_part (pe_command_json). */
+char *pe_fx_json(const PEEngine *h);
 /* Waveform of deck: 3 bytes per bin (low, mid, high peak), *out_len = bins × 3,
  * *bins_per_second (150). NULL with *out_len = 0 when the deck has no track. Free with pe_bytes_free. */
 uint8_t *pe_waveform(const PEEngine *h, int32_t deck, uint32_t *bins_per_second, size_t *out_len);
@@ -499,6 +506,12 @@ char *pe_rec_input_devices_json(void);                   /* [{"name","channels",
 char *pe_health_json(const PEEngine *h);                 /* dropouts, overruns, recoveries, events[] */
 int32_t pe_health_reset(const PEEngine *h);
 int32_t pe_health_test(const PEEngine *h, int32_t kind);  /* 0 stream error, 1 no device, 2 device back */
+
+/* ---- [fidelity] Fidelity ledger (perform/engine/src/fidelity.rs, meter.rs; ffi/src/fidelity.rs) -------
+ * What costs audio quality right now, per deck and master, ranked: JSON perform_engine::fidelity::Ledger.
+ * pe_fidelity_set_source: the track's source analysis (sc_call "fidelity.source" → its "source") for a load gen. */
+char *pe_fidelity_json(const PEEngine *h);
+int32_t pe_fidelity_set_source(const PEEngine *h, int32_t deck, uint64_t gen, const char *json);
 
 /* ---- Controllers (perform/CONTROLLERS.md; perform/ffi/src/controllers.rs) ----------------------
  * One JSON entry point: controller maps (summit.controller-map/1), MIDI learn, the control monitor,

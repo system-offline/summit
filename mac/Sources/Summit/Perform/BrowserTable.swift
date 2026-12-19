@@ -71,6 +71,8 @@ struct PerformBrowserTable: NSViewRepresentable {
     /// [shift-match] Shift matches (lilac rows, tooltips) and whether the Shift column shows.
     var shift = PerformShiftTable()
     var shiftColumn = false
+    /// [library] Pair marks changed (redraw the visible rows).
+    var pairsRev = 0
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -175,7 +177,8 @@ struct PerformBrowserTable: NSViewRepresentable {
             if rowsChanged {
                 rows = np.rows
                 table.reloadData()
-            } else if np.match != lastMatch || np.onDeck != lastDeck || old.genres.count != np.genres.count || old.shift != np.shift {
+            } else if np.match != lastMatch || np.onDeck != lastDeck || old.genres.count != np.genres.count || old.shift != np.shift
+                        || old.pairsRev != np.pairsRev {
                 table.reloadData(forRowIndexes: IndexSet(integersIn: table.rows(in: table.visibleRect).lowerBound..<min(table.rows(in: table.visibleRect).upperBound + 1, rows.count)),
                                  columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
                 if np.match != lastMatch || old.shift != np.shift {
@@ -280,6 +283,7 @@ struct PerformBrowserTable: NSViewRepresentable {
             cell.toolTip = col == .key ? shiftTip(t) : nil   // [shift-match]
             if col == .title, TrackBadges.hasLights(t.id) { cell.appendLights() }   // Lighting: has a light show
             if col == .title, let b = TrackBadges.stems(t.id) { cell.appendStems(b) }   // Stems: cached / preparing
+            if col == .title, let b = TrackBadges.pair(t.id) { cell.appendPair(b) }   // [library] pairs with a loaded track
             return cell
         }
 
@@ -366,6 +370,7 @@ struct PerformBrowserTable: NSViewRepresentable {
 
         func tableView(_ tv: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
                        proposedDropOperation op: NSTableView.DropOperation) -> NSDragOperation {
+            if op == .on, TrackTable.pairDropAllowed(info), row < rows.count { return .copy }   // [library] ⌥-drop = pair
             guard p.acceptsDrops, !TrackDrag.ids(from: info.draggingPasteboard).isEmpty else { return [] }
             let fromSelf = (info.draggingSource as? NSTableView) === tv
             if fromSelf && !p.reorderable { return [] }
@@ -376,6 +381,10 @@ struct PerformBrowserTable: NSViewRepresentable {
         func tableView(_ tv: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
             let ids = TrackDrag.ids(from: info.draggingPasteboard)
             guard !ids.isEmpty else { return false }
+            if dropOperation == .on, TrackTable.pairDropAllowed(info), row < rows.count, ids[0] != rows[row].id {   // [library]
+                TrackTable.onPairDrop?(ids[0], rows[row].id)
+                return true
+            }
             if (info.draggingSource as? NSTableView) === tv, let from = dragRows {
                 p.onReorder(from, row)
             } else {
@@ -515,6 +524,13 @@ final class PerformBrowserTextCell: NSTableCellView {
     func appendStems(_ b: TrackStemsBadge) {
         let a = NSMutableAttributedString(attributedString: label.attributedStringValue)
         a.append(TrackBadges.stemsSuffix(b))
+        label.attributedStringValue = a
+    }
+
+    /// [library] The pair link after the title.
+    func appendPair(_ b: TrackPairBadge) {
+        let a = NSMutableAttributedString(attributedString: label.attributedStringValue)
+        a.append(TrackBadges.pairSuffix(b))
         label.attributedStringValue = a
     }
 

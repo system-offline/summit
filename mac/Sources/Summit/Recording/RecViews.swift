@@ -374,6 +374,10 @@ struct RecordingRow: View {
                 ForEach(Array(r.tracks.enumerated()), id: \.offset) { i, t in
                     RecEntryLine(i: i, e: t) { rec.seek(r, seconds: t.start) }
                 }
+                if let f = r.fidelity {   // [fidelity] the recording's fidelity report: worst moments, click to seek
+                    Hairline(color: Tokens.lineSoft)
+                    FidelityReportView(report: f) { t in rec.seek(r, seconds: t) }
+                }
                 if let e = r.error { Text(e).font(Typo.small).foregroundStyle(Tokens.danger) }
             }
         }
