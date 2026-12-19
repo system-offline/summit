@@ -306,6 +306,21 @@ fn tonal_events(f: &feat::Feat, cands: &[stab::Tonal], period: f64, stems: Optio
     }
 }
 
+/// A running melody is not a row of accents: where tonal hits come thicker than ~1.5 a beat over
+/// four beats, their confidence is scaled down (to 0.25× from 9 in four beats) and the weak ones go.
+fn thin_runs(evs: &mut Vec<Ev>, period: f64) {
+    let ts: Vec<f64> = evs.iter().map(|e| e.t).collect();
+    let w = 2.0 * period;
+    for e in evs.iter_mut() {
+        let d = ts.iter().filter(|&&t| (t - e.t).abs() <= w).count() as f32;
+        e.conf *= 1.0 - 0.75 * sm(d, 5.0, 9.0);
+        // a hit with air around it is more of an accent than one inside a phrase
+        let near = ts.iter().map(|&t| (t - e.t).abs()).filter(|&g| g > 1e-6).fold(f64::MAX, f64::min);
+        e.conf *= 0.8 + 0.2 * sm((near / period) as f32, 0.3, 1.0);
+    }
+    evs.retain(|e| e.conf >= 0.35);
+}
+
 pub fn analyse(inp: &Input<'_>) -> Accents {
     let t0 = std::time::Instant::now();
     let (mono, sr) = feat::downmix(inp.pcm.samples, inp.pcm.channels.max(1) as usize, inp.pcm.sample_rate);
@@ -321,10 +336,10 @@ pub fn analyse(inp: &Input<'_>) -> Accents {
     let rise = stab::rise(&f);
     let cands = stab::candidates(&f, &rise);
     tonal_events(&f, &cands, period, stems.as_ref(), &mut evs);
+    thin_runs(&mut evs, period);
     let s = detect::Series::new(&f, &beats);
     let gaps = detect::gaps(&f, &s, &beats, &mut evs);
     detect::bass_dropouts(&f, &s, &beats, &gaps, &mut evs);
-    detect::impacts(&f, &s, &beats, &gaps, &mut evs);
     detect::swells(&f, &s, &beats, &mut evs);
     detect::crashes(&f, &s, &beats, &mut evs);
     let mix_flux;
@@ -335,22 +350,28 @@ pub fn analyse(inp: &Input<'_>) -> Accents {
             &mix_flux
         }
     };
-    let roll_at = evs.len();
-    detect::rolls(&f, drum_flux, &beats, &mut evs);
-    let rolls: Vec<(f64, f64)> = evs[roll_at..].iter().map(|e| (e.t - e.lead.unwrap_or(0.0), e.t)).collect();
-    detect::sub_drops(&f, &beats, &mut evs);
+    // stutters first: a stuttered slice is also a run of even hits, but a roll has no low end
     let st_at = evs.len();
     detect::stutters(&f, &s, &beats, &mut evs);
-    // a roll is not a stutter
-    let mut k = st_at;
+    let stut: Vec<(f64, f64)> = evs[st_at..].iter().map(|e| (e.t, e.t + e.dur)).collect();
+    let roll_at = evs.len();
+    detect::rolls(&f, &s, drum_flux, &beats, &mut evs);
+    let mut k = roll_at;
     while k < evs.len() {
-        let (a, b) = (evs[k].t, evs[k].t + evs[k].dur);
-        if rolls.iter().any(|r| a < r.1 && r.0 < b) {
+        let (a, b) = (evs[k].t - evs[k].lead.unwrap_or(0.0), evs[k].t);
+        if stut.iter().any(|r| a < r.1 && r.0 < b) {
             evs.remove(k);
         } else {
             k += 1;
         }
     }
+    let sub_at = evs.len();
+    detect::sub_drops(&f, &beats, &mut evs);
+    // no impact inside a roll or a stutter, or where a sub drop starts (that is the same boom)
+    let mut not_in: Vec<(f64, f64)> = evs[roll_at..sub_at].iter().map(|e| (e.t - e.lead.unwrap_or(0.0), e.t - 0.03)).collect();
+    not_in.extend(stut.iter().map(|&(a, b)| (a + 0.05, b)));
+    not_in.extend(evs[sub_at..].iter().map(|e| (e.t - 0.12, e.t + 0.12)));
+    detect::impacts(&f, &s, &beats, &gaps, &not_in, &mut evs);
     evs.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap());
     finish(inp, &beats, evs, stems.is_some(), t0)
 }
@@ -473,7 +494,46 @@ pub fn taxonomy() -> &'static [KindInfo] {
         KindInfo { kind, label, label_ja, color, implemented, light }
     }
     static T: &[KindInfo] = &[
-        k("synth_stab", "synth stab", "シンセスタブ", "#00D8FF", true, "white/colour flash on the stab, one fixture per repeat; the pixel bar blinks the group's bar pattern"),
+        k("synth_stab", "synth stab", "シンセスタブ", "#00D8FF", true, "flash or colour pop on the hit; one fixture per repeat; the pixel bar blinks the group's bar pattern"),
+        k("chord_hit", "chord hit", "コードヒット", "#4D9BFF", true, "colour change that holds for the chord's length, fading with it"),
+        k("vocal_chop", "vocal chop", "ボーカルチョップ", "#FF7AC8", true, "single-fixture ping in the vocal colour; chase one step per chop"),
+        k("silence_gap", "dead stop", "無音ブレイク", "#FFFFFF", true, "blackout for exactly the gap, then everything back on the return"),
+        k("bass_dropout", "bass drop-out", "ベース抜き", "#C8A27A", true, "kill the low-end wash / floor pars for the cut, keep the tops moving"),
+        k("impact", "impact", "インパクト", "#FF3B30", true, "full-rig white hit with a fast decay over the accent's length; strobe burst when strength is high"),
+        k("riser_peak", "riser peak", "ライザー頂点", "#FFD60A", true, "ramp dimmer / tilt / strobe rate over the lead-in and release on the peak"),
+        k("reverse_swell", "reverse swell", "リバーススウェル", "#B48CFF", true, "fast fade-up into the landing, snap off on it (a reversed flash)"),
+        k("crash", "crash", "クラッシュ", "#FFB3A7", true, "white bloom on the bar that decays with the cymbal; pixel bar sparkle fading out"),
+        k("snare_roll_end", "snare roll end", "スネアロール終点", "#7CFF4F", true, "strobe accelerating through the roll (lead-in), hard cut or blinder on the last hit"),
+        k("sub_drop", "sub drop", "サブドロップ", "#FF8A00", true, "tilt or pixel sweep downward for the glide; deep colour fading to black"),
+        k("stutter", "stutter", "スタッター", "#1DE9B6", true, "freeze the look and strobe it at the slice rate for the stuttered stretch"),
+        k("piano_stab", "piano stab", "ピアノスタブ", "#6FB7FF", false, "warm-white pops on alternating fixtures, house style"),
+        k("guitar_stab", "guitar chord stab", "ギタースタブ", "#F5A25D", false, "amber hit on the front truss"),
+        k("brass_stab", "brass stab", "ブラススタブ", "#FFC83D", false, "gold flash from the sides, quick decay"),
+        k("orch_hit", "orchestral hit", "オーケストラヒット", "#E0483E", false, "full-rig colour slam, slower decay than an impact"),
+        k("bass_stab", "bass stab / 808 hit", "ベーススタブ", "#D96B00", false, "floor fixtures thump in a deep colour"),
+        k("bass_slide", "808 slide", "808スライド", "#FF6A3D", false, "colour glide or pan sweep following the pitch"),
+        k("vocal_shout", "vocal shout / ad-lib", "シャウト", "#FF5FA2", false, "audience blinder or a centre-fixture pop"),
+        k("vocal_entry", "vocal entry", "ボーカル入り", "#FF9BD6", false, "key light / front wash comes up for the phrase"),
+        k("call_response", "call and response", "コール＆レスポンス", "#C77DFF", false, "left rig answers right rig, phrase by phrase"),
+        k("drum_fill", "drum fill hit", "フィル", "#9BE564", false, "chase one step per fill hit across the rig"),
+        k("perc_motif", "percussion motif (cowbell, clap, pew)", "パーカッションモチーフ", "#B8E986", false, "one dedicated fixture pings on every repeat of the motif"),
+        k("downlifter", "downlifter", "ダウンリフター", "#8E7CFF", false, "dim and tilt down through the fall"),
+        k("laser_zap", "laser / zap FX", "レーザーFX", "#E040FB", false, "single moving-head flick or a one-shot pixel streak"),
+        k("tape_stop", "tape stop / pitch-down", "テープストップ", "#A0522D", false, "slow every movement and fade to black with the pitch"),
+        k("scratch", "scratch", "スクラッチ", "#F0E68C", false, "quick left-right wipe following the scratch"),
+        k("filter_open", "filter sweep opening", "フィルター開放", "#64B5F6", false, "saturation and brightness follow the cutoff as it opens"),
+        k("noise_burst", "white-noise burst", "ノイズバースト", "#DADADA", false, "short white strobe burst"),
+        k("drop_hit", "drop downbeat", "ドロップ頭", "#FF1744", false, "the whole show changes look on this beat"),
+        k("key_change", "key change", "転調", "#00BFA5", false, "shift the whole palette by the interval"),
+        k("lead_peak", "lead melody's highest note", "リード最高音", "#FFF176", false, "beam fan opens to its widest / brightest at the top note"),
+        k("hook_sample", "recurring hook sample", "フックサンプル", "#EEFF41", false, "give the hook its own look and recall it on every return"),
+        k("sidechain_pump", "sidechain pump", "サイドチェイン", "#80CBC4", false, "dimmer ducks on every beat with the pump's depth and release"),
+        k("kick_dropout", "kick drop-out", "キック抜き", "#B0906F", false, "hold the beat chase still while the kick is away"),
+        k("triplet_figure", "triplet figure", "三連フレーズ", "#9FA8DA", false, "switch the chase to triplet steps for the figure"),
+        k("delay_throw", "delay throw / echo tail", "ディレイスロー", "#CE93D8", false, "echo the last flash at falling brightness on each repeat"),
+        k("bell_ping", "bell / glass ping", "ベル", "#B2EBF2", false, "one narrow beam ping, pixel twinkle"),
+        k("pitch_riser", "pitch-bend riser", "ピッチライザー", "#FFE57F", false, "hue rotates upward with the pitch"),
+        k("tutti_hit", "tutti hit (everyone on one off-grid hit)", "トゥッティ", "#FF8A80", false, "full-rig bump exactly on the unison hit"),
     ];
     T
 }

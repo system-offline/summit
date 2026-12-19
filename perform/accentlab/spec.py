@@ -48,4 +48,5 @@ def main():
     ax[0].set_xlim(t0, t1)
     plt.tight_layout(); plt.savefig(out, dpi=70)
 
-main()
+if __name__ == "__main__":
+    main()

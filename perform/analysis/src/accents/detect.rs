@@ -5,6 +5,10 @@
 use super::feat::{percentile, to_db, Feat};
 use super::{Beats, Ev};
 
+/// A sharp onset shows in a frame as soon as the window's leading edge reaches it, ~21 ms before
+/// the frame's centre (measured on synthetic hits): added to energy-onset times.
+const ONSET_LAG: f64 = 0.021;
+
 /// Per-frame dB series the detectors share.
 pub struct Series {
     pub tot: Vec<f32>,
@@ -91,18 +95,21 @@ pub fn gaps(f: &Feat, s: &Series, beats: &Beats<'_>, out: &mut Vec<Ev>) -> Vec<G
     if nb < 40 {
         return vec![];
     }
-    // reference: median of the previous 32 quarter-beat block medians (2 bars), per block
+    // reference: upper quartile of the previous 32 quarter-beat block levels (2 bars), per block, so a
+    // passage that keeps stopping still has a level to fall from
     let bm = s.block_pct(&s.tot, 0.6);
     let mut refl = vec![-120f32; nb];
     for q in 0..nb {
         let a = q.saturating_sub(32);
-        if q - a >= 8 {
-            refl[q] = percentile(&bm[a..q], 0.5);
+        if q - a >= 4 {
+            refl[q] = percentile(&bm[a..q], 0.75);
         }
     }
     let min_len = f.frames((0.4 * period).max(0.12));
     let max_len = f.frames(8.5 * period);
     let mut found = vec![];
+    let mut runs: Vec<(usize, usize)> = vec![];
+    let two_bars = f.frames(16.0 * period);
     let mut i = 0;
     while i < n {
         let q = s.block_of(i);
@@ -121,13 +128,24 @@ pub fn gaps(f: &Feat, s: &Series, beats: &Beats<'_>, out: &mut Vec<Ev>) -> Vec<G
             b += 1;
         }
         let len = b - a;
-        if len >= min_len && len <= max_len && b < n {
+        // a sparse groove has its own silences between hits: a gap must clearly outlast the ones
+        // of the last four bars (when there were several)
+        let recent: Vec<usize> = runs.iter().filter(|r| r.0 + two_bars >= a).map(|r| r.1).collect();
+        runs.push((a, len));
+        let warm = s.block_of(a) >= 16;
+        let usual = if recent.len() >= 3 { let mut v = recent.clone(); v.sort_unstable(); v[v.len() / 2] } else { 0 };
+        // … and it must replace something: the same stretch one or two bars earlier was ≥ 15 dB louder
+        let bar = f.frames(beats.bpb as f64 * period);
+        let here = mean_pow_db(&s.tot, a, b);
+        let was = |k: usize| if a >= k * bar { mean_pow_db(&s.tot, a - k * bar, b - k * bar) } else { -200.0 };
+        let replaces = was(1).max(was(2)) - here >= 15.0;
+        if warm && replaces && len >= min_len && len <= max_len && b < n && len * 10 >= usual * 16 {
             // the music comes back: the next beat is within 12 dB of the reference
             let back = mean_pow_db(&s.tot, b, b + f.frames(period));
             if back >= r - 12.0 {
-                // start = where the level left the reference (walk back to −6 dB)
+                // start = where the level left the reference (walk back to −12 dB)
                 let mut st = a;
-                while st > 0 && s.tot[st - 1] < r - 6.0 && a - st < f.frames(0.15) {
+                while st > 0 && s.tot[st - 1] < r - 12.0 && a - st < f.frames(0.15) {
                     st -= 1;
                 }
                 let t = f.t(st);
@@ -223,8 +241,9 @@ fn peaks(v: &[f32], w: usize, floor: f32) -> Vec<usize> {
 }
 
 /// Impacts: a sharp broadband onset after which the track is ≥ 6 dB louder than in the two beats
-/// before it, in the low band too (the hit of a drop, a boom in a breakdown). `impact`.
-pub fn impacts(f: &Feat, s: &Series, beats: &Beats<'_>, gaps: &[Gap], out: &mut Vec<Ev>) {
+/// before it, in the low band too, or the low band alone comes in ≥ 10 dB up (the hit of a drop, a
+/// boom in a breakdown, the bass coming back). `impact`.
+pub fn impacts(f: &Feat, s: &Series, beats: &Beats<'_>, gaps: &[Gap], not_in: &[(f64, f64)], out: &mut Vec<Ev>) {
     let period = beats.period();
     let floor = percentile(&f.flux, 0.97).max(1.0);
     let w = f.frames(0.06);
@@ -232,7 +251,7 @@ pub fn impacts(f: &Feat, s: &Series, beats: &Beats<'_>, gaps: &[Gap], out: &mut 
     let guard = f.frames(0.07);
     let mut cand: Vec<(usize, f32, f32)> = vec![];
     for i in peaks(&f.flux, w, floor) {
-        if i < b2 + guard || i + b1 >= f.n {
+        if i < b2 + guard || i + b1 >= f.n || not_in.iter().any(|&(a, b)| f.t(i) + ONSET_LAG > a && f.t(i) + ONSET_LAG < b) {
             continue;
         }
         // after a gap the "before" is the gap itself: measure against it
@@ -243,10 +262,13 @@ pub fn impacts(f: &Feat, s: &Series, beats: &Beats<'_>, gaps: &[Gap], out: &mut 
         let jump = post - pre;
         let jump_low = post_low - pre_low;
         let after_gap = gaps.iter().any(|g| i + guard >= g.b && i <= g.b + f.frames(0.25 * period));
+        if std::env::var("ACC_DEBUG").is_ok() {
+            eprintln!("impact? {:.3}s flux {:.0}/{:.0} jump {:.1} low {:.1} post {:.1}/{:.1} postlow {:.1}/{:.1}", f.t(i), f.flux[i], floor, jump, jump_low, post, s.tot95, post_low, s.low95);
+        }
         if post < s.tot95 - 9.0 || post_low < s.low95 - 12.0 {
             continue;
         }
-        if (jump >= 6.0 && jump_low >= 6.0) || (after_gap && jump >= 4.0) {
+        if (jump >= 6.0 && jump_low >= 6.0) || (jump_low >= 10.0 && jump >= 1.5) || (after_gap && jump >= 4.0) {
             cand.push((i, jump, jump_low));
         }
     }
@@ -269,11 +291,11 @@ pub fn impacts(f: &Feat, s: &Series, beats: &Beats<'_>, gaps: &[Gap], out: &mut 
             e += 1;
         }
         out.push(Ev {
-            t: f.t(on) + 0.5 / f.rate,
+            t: f.t(on) + ONSET_LAG,
             dur: f.t(e.min(f.n - 1)) - f.t(on),
             kind: "impact",
-            strength: smooth01(jump, 4.0, 18.0).max(0.3),
-            conf: (0.45 + 0.35 * smooth01(jump, 6.0, 14.0) + 0.2 * smooth01(jump_low, 6.0, 16.0)).min(1.0),
+            strength: smooth01(jump.max(0.6 * jump_low), 4.0, 18.0).max(0.3),
+            conf: (0.45 + 0.35 * smooth01(jump.max(0.6 * jump_low), 6.0, 14.0) + 0.2 * smooth01(jump_low, 6.0, 16.0)).min(1.0),
             band: "low",
             pc: None,
             lead: None,
@@ -422,7 +444,7 @@ pub fn swells(f: &Feat, s: &Series, beats: &Beats<'_>, out: &mut Vec<Ev>) {
 }
 
 /// Crashes: a noise burst above 6 kHz that jumps ≥ 9 dB over the last beat's level and then rings
-/// out slowly (still within 10 dB half a beat later, lower again after two beats). `crash`.
+/// out slowly (its floor is still up a beat later, lower again after two beats). `crash`.
 pub fn crashes(f: &Feat, s: &Series, beats: &Beats<'_>, out: &mut Vec<Ev>) {
     let period = beats.period();
     let n = f.n;
@@ -440,14 +462,15 @@ pub fn crashes(f: &Feat, s: &Series, beats: &Beats<'_>, out: &mut Vec<Ev>) {
         let ring_half = percentile(&s.air[i + hb - hb / 4..i + hb + hb / 4], 0.2);
         let ring_two = percentile(&s.air[i + b2 - hb / 2..i + b2 + hb / 2], 0.2);
         let floor_pre = percentile(&s.air[i - b1..i - 1], 0.2);
-        if pk - pre >= 5.0 && ring_half >= pk - 12.0 && ring_half >= floor_pre + 10.0 && ring_two <= ring_half - 3.0 && i > last + b1 {
+        let ring_one = percentile(&s.air[i + b1 - hb / 4..i + b1 + hb / 4], 0.2);
+        if pk - pre >= 5.0 && ring_half >= pk - 12.0 && ring_half >= floor_pre + 10.0 && ring_one >= floor_pre + 6.0 && ring_one >= pk - 18.0 && ring_two <= ring_half - 3.0 && i > last + b1 {
             // decay time: until 15 dB under the peak
             let mut e = i;
             while e < n && e < i + 8 * b1 && percentile(&s.air[e..(e + hb / 2).min(n)], 0.2) > pk - 18.0 {
                 e += hb / 2;
             }
             out.push(Ev {
-                t: f.t(i.saturating_sub(1)),
+                t: f.t(i.saturating_sub(1)) + ONSET_LAG,
                 dur: f.t(e.min(n - 1)) - f.t(i),
                 kind: "crash",
                 strength: smooth01(pk - (percentile(&s.air, 0.95) - 6.0), 0.0, 12.0).max(0.3),
@@ -466,10 +489,11 @@ pub fn crashes(f: &Feat, s: &Series, beats: &Beats<'_>, out: &mut Vec<Ev>) {
 /// Snare rolls: a run of drum hits a 16th apart or closer (or accelerating to that), ≥ 8 hits,
 /// denser than the bars before it, that stops. `snare_roll_end` marks the last hit; `lead` = the
 /// roll's length. `drum_flux` = onset novelty of the drums (the drums stem's when prepared).
-pub fn rolls(f: &Feat, drum_flux: &[f32], beats: &Beats<'_>, out: &mut Vec<Ev>) {
+pub fn rolls(f: &Feat, s: &Series, drum_flux: &[f32], beats: &Beats<'_>, out: &mut Vec<Ev>) {
     let period = beats.period();
     let n = f.n;
-    let floor = percentile(drum_flux, 0.9).max(1e-3) * 0.5;
+    // a hit = the drum power rises ≥ 2.5 dB in a frame (and ≥ 0.3 × the track's big hits)
+    let floor = (0.3 * percentile(drum_flux, 0.99)).max(2.5);
     let on = peaks(drum_flux, f.frames(0.035).max(1), floor);
     if on.len() < 16 {
         return;
@@ -481,6 +505,18 @@ pub fn rolls(f: &Feat, drum_flux: &[f32], beats: &Beats<'_>, out: &mut Vec<Ev>) 
         let mut j = i;
         while j + 1 < on.len() && on[j + 1] - on[j] <= max_ioi {
             j += 1;
+        }
+        // a kick that lands right after the roll is not its last hit: drop trailing hits whose
+        // low-band rise is far above the roll's own
+        let low_rise = |o: usize| s.low[(o + 2).min(n - 1)] - s.low[o.saturating_sub(2)];
+        let run_end = j;
+        if j > i + 4 {
+            let mut lr: Vec<f32> = (i..j).map(|k| low_rise(on[k])).collect();
+            lr.sort_by(|x, y| x.partial_cmp(y).unwrap());
+            let med = lr[lr.len() / 2];
+            while j > i + 4 && low_rise(on[j]) > med + 10.0 {
+                j -= 1;
+            }
         }
         let count = j - i + 1;
         let (a, b) = (on[i], on[j]);
@@ -497,9 +533,12 @@ pub fn rolls(f: &Feat, drum_flux: &[f32], beats: &Beats<'_>, out: &mut Vec<Ev>) 
             let post = dens((b + max_ioi).min(n), (b + max_ioi + f.frames(2.0 * period)).min(n));
             // the hits are loud in the roll (not a ghost hat pattern)
             let lvl = on[i..=j].iter().map(|&o| drum_flux[o]).sum::<f32>() / count as f32;
-            if dev <= 0.45 && post <= 0.6 * d_run && pre <= 0.8 * d_run && lvl >= floor * 2.0 {
+            if std::env::var("ACC_DEBUG").is_ok() {
+                eprintln!("roll? {:.3}-{:.3} n {count} beats {len_beats:.1} dev {dev:.2} d {d_run:.1} pre {pre:.1} post {post:.1} lvl {lvl:.1} floor {floor:.1}", f.t(a), f.t(b));
+            }
+            if dev <= 0.45 && post <= 0.6 * d_run && pre <= 0.8 * d_run {
                 out.push(Ev {
-                    t: f.t(b),
+                    t: f.t(b) + ONSET_LAG,
                     dur: 0.0,
                     kind: "snare_roll_end",
                     strength: smooth01(len_beats as f32, 1.5, 8.0).max(0.4),
@@ -512,33 +551,31 @@ pub fn rolls(f: &Feat, drum_flux: &[f32], beats: &Beats<'_>, out: &mut Vec<Ev>) 
                 });
             }
         }
-        i = j + 1;
+        i = run_end + 1;
     }
 }
 
-/// Drum onset novelty from the mix: positive dB flux of the 200 Hz – 8 kHz third-octave bands.
+/// Drum onset novelty from the mix: the rise (dB) of the 200 Hz – 8 kHz power from one frame to
+/// the next. (Total power, not per-band flux: steady noise — a riser, a crash tail — must not look
+/// like a run of hits.)
 pub fn drum_flux_from_mix(f: &Feat) -> Vec<f32> {
-    let lmax = f.logb.iter().flat_map(|l| l.iter().cloned()).fold(1e-12f32, f32::max);
-    let fl = lmax * 1e-6;
-    let d = |p: f32| 10.0 * (p.max(fl) / fl).log10();
+    let p: Vec<f32> = f.logb.iter().map(|l| l[7..23].iter().sum::<f32>()).collect();
+    let peak = p.iter().cloned().fold(1e-12f32, f32::max);
+    let fl = peak * 1e-5;
     let mut out = vec![0f32; f.n];
     for i in 1..f.n {
-        let mut s = 0f32;
-        for j in 7..23 {
-            s += (d(f.logb[i][j]) - d(f.logb[i - 1][j])).max(0.0);
-        }
-        out[i] = s;
+        out[i] = (10.0 * (p[i].max(fl) / p[i - 1].max(fl)).log10()).max(0.0);
     }
     out
 }
 
-/// Sub drops: the strongest partial under 200 Hz glides down by ≥ a fourth over 0.3–4 s
+/// Sub drops: the strongest partial under 200 Hz glides down by ≥ a fifth over 0.5–4 s
 /// (a kick's own pitch sweep is over in < 0.1 s). `sub_drop` at the start of the glide.
 pub fn sub_drops(f: &Feat, beats: &Beats<'_>, out: &mut Vec<Ev>) {
     let n = f.n;
     let p95 = percentile(&f.sub_pow, 0.95).max(1e-12);
     let thr = p95 * 0.03;
-    let min_len = f.frames(0.30);
+    let min_len = f.frames(0.50);
     let max_len = f.frames(4.0);
     let mut i = 1;
     let mut last_end = 0usize;
@@ -574,14 +611,14 @@ pub fn sub_drops(f: &Feat, beats: &Beats<'_>, out: &mut Vec<Ev>) {
             let ratio = h0 / h1.max(1.0);
             // monotone enough: the track's mid-point sits between the ends
             let hm = f.sub_hz[(a + b) / 2];
-            if ratio >= 1.33 && hm < h0 * 0.97 && hm > h1 * 1.03 && h0 <= 190.0 {
+            if ratio >= 1.5 && hm < h0 * 0.97 && hm > h1 * 1.03 && h0 <= 190.0 {
                 let pw = mean(&f.sub_pow[a..=b]);
                 out.push(Ev {
                     t: f.t(a),
                     dur: f.t(b) - f.t(a),
                     kind: "sub_drop",
                     strength: (0.3 + 0.7 * smooth01(to_db(pw) - to_db(p95), -15.0, 0.0)).min(1.0),
-                    conf: (0.4 + 0.3 * smooth01(ratio, 1.33, 2.0) + 0.3 * smooth01(len as f32 / f.rate as f32, 0.3, 1.0)).min(1.0),
+                    conf: (0.4 + 0.3 * smooth01(ratio, 1.5, 2.2) + 0.3 * smooth01(len as f32 / f.rate as f32, 0.5, 1.2)).min(1.0),
                     band: "sub",
                     pc: None,
                     lead: None,
@@ -597,8 +634,8 @@ pub fn sub_drops(f: &Feat, beats: &Beats<'_>, out: &mut Vec<Ev>) {
 }
 
 /// Stutters (beat repeats): the same slice of the whole mix, a half / third / quarter / eighth of a
-/// beat long, repeated ≥ 4 times in a row where the bar before did not do that. `stutter` at the
-/// first slice, `dur` = the stuttered stretch.
+/// beat long and with its low end, repeated ≥ 4 times in a row where the bar before did not do
+/// that. `stutter` at the first slice, `dur` = the stuttered stretch.
 pub fn stutters(f: &Feat, s: &Series, beats: &Beats<'_>, out: &mut Vec<Ev>) {
     let n = f.n;
     let period = beats.period();
@@ -640,18 +677,24 @@ pub fn stutters(f: &Feat, s: &Series, beats: &Beats<'_>, out: &mut Vec<Ev>) {
             continue;
         }
         // self-distance at the lag, and at the beat (the groove's own period) for contrast
-        let mut i = lag;
+        let mut i = lag + 1;
         while i + lag < n {
             // a slice must repeat: mean distance to one lag back over a whole slice
-            let slice_d = |at: usize| -> f32 { (0..lag).map(|k| dist(at + k, at + k - lag)).sum::<f32>() / lag as f32 };
-            if i + lag >= n || slice_d(i) > 0.004 {
+            // (the lag is rarely a whole number of frames: take the nearest of lag−1, lag, lag+1 per frame)
+            let slice_d = |at: usize| -> f32 {
+                (0..lag).map(|k| dist(at + k, at + k - lag).min(dist(at + k, at + k + 1 - lag)).min(dist(at + k, at + k - lag - 1))).sum::<f32>() / lag as f32
+            };
+            if std::env::var("ACC_DEBUG").is_ok() && i % 5 == 0 {
+                eprintln!("stut lag {lag} t {:.3} d {:.4}", f.t(i), slice_d(i));
+            }
+            if i + lag >= n || slice_d(i) > 0.02 {
                 i += (lag / 4).max(1);
                 continue;
             }
             // extend slice by slice
             let a = i - lag;
             let mut b = i + lag;
-            while b + lag < n && slice_d(b) <= 0.006 {
+            while b + lag < n && slice_d(b) <= 0.03 {
                 b += lag;
             }
             let reps = (b - a) / lag;
@@ -664,11 +707,12 @@ pub fn stutters(f: &Feat, s: &Series, beats: &Beats<'_>, out: &mut Vec<Ev>) {
                 mx - mn >= 6.0
             });
             let body = mean_pow_db(&s.low, a, b).max(mean_pow_db(&s.mid, a, b)) >= mean_pow_db(&s.hi, a, b) - 3.0;
-            if reps >= 4 && modulated && body && lvl >= s.tot95 - 12.0 {
+            let low_on = mean_pow_db(&s.low, a, b) >= s.low95 - 10.0;
+            if reps >= 4 && modulated && body && low_on && lvl >= s.tot95 - 12.0 {
                 // new: the stretch before the stutter does not repeat at this lag
-                let pre_a = a.saturating_sub(4 * lag).max(lag);
+                let pre_a = a.saturating_sub(4 * lag).max(lag + 1);
                 let pre: f32 = if a > pre_a + lag { (pre_a..a).step_by(lag).map(slice_d).sum::<f32>() / ((a - pre_a) / lag).max(1) as f32 } else { 1.0 };
-                if pre > 0.012 && (b - a) as f64 / f.rate <= 8.5 * period {
+                if pre > 0.1 && (b - a) as f64 / f.rate <= 8.5 * period {
                     let score = reps as f32;
                     found.push((a, b, score, frac));
                 }
@@ -685,7 +729,7 @@ pub fn stutters(f: &Feat, s: &Series, beats: &Beats<'_>, out: &mut Vec<Ev>) {
     }
     for (a, b, score, frac) in kept {
         out.push(Ev {
-            t: f.t(a) - (super::feat::FFT / 4) as f64 / f.sr as f64,
+            t: f.t(a),
             dur: (b - a) as f64 / f.rate,
             kind: "stutter",
             strength: smooth01(score, 3.0, 12.0).max(0.4),
