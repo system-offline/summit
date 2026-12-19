@@ -99,3 +99,51 @@ struct LSpatialPixelRow: View {
         }
     }
 }
+
+// MARK: - stage hint (8-ch bars)
+
+/// [spatial] Which shows contain pixel cues (`"type":"pixel"`), cached per show revision.
+@MainActor enum LightPixelCues {
+    private static var cache: [String: Bool] = [:]
+    static func has(_ id: String) -> Bool {
+        let key = "\(id)#\(LightModel.shared.showsRevision)"
+        if let v = cache[key] { return v }
+        let v = Lighting.showJSON(trackId: id).map { $0.replacingOccurrences(of: " ", with: "").contains("\"type\":\"pixel\"") } ?? false
+        cache[key] = v
+        return v
+    }
+}
+
+/// [spatial] On the 3D stage: the shows in view have pixel effects but the bars run in 8-ch mode, so the stage
+/// (and the real bars) show one colour per bar. Says so, with the one-click switch. Hidden on pixel bars.
+struct LSpatialBarsHint: View {
+    private var m: LightModel { LightModel.shared }
+    @State private var px = LightPixelModel.shared
+
+    private var visible: Bool {
+        if px.pixelBars { return false }
+        if m.isOn, let v = m.venue, v.fixtures.contains(where: { $0.kind == "bar" && ($0.cells ?? 1) > 1 }) { return false }
+        let ids = ([m.selectedID] + PerformModel.shared.trackIDs).compactMap { $0 }
+        return ids.contains { LightPixelCues.has($0) }
+    }
+
+    var body: some View {
+        if visible {
+            HStack(spacing: Tokens.s2) {
+                Image(systemName: "rectangle.split.1x2").font(.system(size: 11)).foregroundStyle(Tokens.cyan)
+                Text(L("sp.hint.8ch", en: "Bars are in 8-ch mode: pixel effects show as one colour per bar",
+                       ja: "バーは 8ch モード：ピクセル効果はバーごとに一色で表示"))
+                    .font(Typo.small).foregroundStyle(Tokens.text).lineLimit(1)
+                Button(L("sp.hint.switch", en: "Switch to pixel bars…", ja: "ピクセルバーに切替…")) {
+                    px.load()
+                    px.setPixelBars(true)
+                }
+                .buttonStyle(FlatButtonStyle(.outline, compact: true)).fixedSize()
+                .help(L("sp.px.fix.h", en: "Uses the “MAIN (pixel bars)” venue (MAIN stays as it is). Set each bar to 53CH in its menu, at 101, 154, 207, 260 and 313. Switch back under Lighting › Pixel bars.",
+                        ja: "「MAIN (pixel bars)」会場を使います（MAIN はそのまま）。各バーをメニューで 53CH、アドレス 101・154・207・260・313 に設定してください。戻すには 照明 › ピクセルバー。"))
+            }
+            .padding(.horizontal, Tokens.s3).padding(.vertical, 6)
+            .background(Color.black.opacity(0.6))
+        }
+    }
+}
