@@ -40,9 +40,11 @@ enum SourcesSignIn {
     }
 }
 
-enum SourcesSignInError: Error, CustomStringConvertible {
+enum SourcesSignInError: Error {
     case badURL, failed
-    var description: String {
+
+    /// Plain words for the page.
+    @MainActor var words: String {
         switch self {
         case .badURL: L("src.signin.badURL", en: "The sign-in address is not usable.", ja: "サインイン用のアドレスが正しくありません。")
         case .failed: L("src.signin.failed", en: "The sign-in window could not be opened.", ja: "サインイン ウインドウを開けませんでした。")

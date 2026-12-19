@@ -193,7 +193,7 @@ mod tests {
         let reply = if let Some(path) = req.get("save_to").and_then(Value::as_str) {
             std::fs::write(path, b"file-bytes").unwrap();
             json!({ "status": 200, "headers": [["Content-Length", "10"], ["Content-Type", "audio/mp4"]], "bytes": 10 })
-        } else if req["url"].as_str().unwrap().ends_with("/down") {
+        } else if req["url"].as_str().unwrap().contains("/down") {
             json!({ "error": "connection lost" })
         } else {
             json!({ "status": 302, "headers": [["Location", "https://b.example/next"]], "body": "moved" })
@@ -212,7 +212,7 @@ mod tests {
         assert_eq!(r.text().unwrap(), "moved");
         let sent: Value = serde_json::from_str(&SEEN.lock().unwrap()[0]).unwrap();
         assert_eq!((sent["method"].as_str(), sent["body"].as_str()), (Some("POST"), Some("k=v")));
-        assert_eq!(sent["headers"][1], json!(["Cookie", "identity=abc"]));
+        assert_eq!(sent["headers"][0], json!(["Cookie", "identity=abc"]));
 
         let dest = std::env::temp_dir().join(format!("sc-sources-transport-{}.part", std::process::id()));
         let got = http.download(&HttpRequest::get("https://a.example/file"), &dest, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
