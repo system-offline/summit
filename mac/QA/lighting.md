@@ -7,7 +7,7 @@ Evidence: ~/Documents/Summit QA/lighting/*.png. The two known bugs (idle CPU, si
 
 ## Bugs
 
-1. **P1. 4-deck layout at 1100x700 clips deck controls.** `--size 1100x700 --param "on,mix:<id>+<id>+<id>+<id>"` (short-4deck-1100.png).
+1. **P2 (windowed only; see full-screen update). 4-deck layout at 1100x700 clips deck controls.** `--size 1100x700 --param "on,mix:<id>+<id>+<id>+<id>"` (short-4deck-1100.png).
    Expected: every deck's title and transport visible. Actual: toolbar wraps to 3 rows and the deck strip (fixed 150 pt when `short`) is
    squeezed: deck A/B title row touches the toolbar, deck C/D CUE/PLAY/SYNC buttons are cut off at the bottom edge, stage is ~350 px.
    Same wrap happens at 1440 with 4 decks (mix4-1440.png). Test: at each supported window size and deck count, every control's frame lies inside
@@ -70,6 +70,26 @@ Evidence: ~/Documents/Summit QA/lighting/*.png. The two known bugs (idle CPU, si
 19. **P2. Generate sheet, Esc/default buttons exist (`.cancelAction`/`.defaultAction`) but could not be exercised here; the sheet is ~1350 px
     tall at 1440x900 (fills the window) so footer relies on inner scroll** (sheet.png, sheet-1100.png where it works). NOT VERIFIED: Esc, click-outside.
 
+## Full-screen update (primary targets: 1512x945 / 1512x982 14" MBP, 1352x878, 1800x1169, 1920x1080, 2560x1440)
+
+IMPORTANT LIMIT: the snapshot window is clamped to the host display's visible area (here 1512x869 pt). Every "--size" larger than that
+rendered at 1512x869 (check the PNG pixel size: 3024x1738). So the earlier 1440x900, 1800x1169, 1920x1080 and 2560x1440 shots are NOT those sizes.
+Truly rendered full-screen-class sizes: 1512x869 (a worst case: 76-113 pt shorter than the real 945/982) and 1352x869. Larger external sizes
+are UNTESTED; remove "2560x1440 renders without overlap" from the list below. Evidence: ~/Documents/Summit QA/lighting/fs/.
+Bug 0 (test infra, P2): snapshot/UITest windows can't exceed the display; add an offscreen host that ignores `constrainFrameRect` so layout
+tests can run at 1920x1080 / 2560x1440 / 1512x982.
+
+Results at the clamped full-screen sizes:
+- 1512 (2 and 4 decks, on and off, en): toolbar fits in ONE row even with 4 deck chips; no clipping or overlap; deck strip, stage, timeline, panel and status line all fit. 4-deck stage is ~485 pt tall at 869 (fine at 982).
+- 1352 (the "more space"-less scaling): with 4 decks the toolbar wraps to 2 rows (en and ja), everything below moves ~32 pt; nothing clipped. So bug 2 is real at 1352 only; at 1512 the layout does not jump with deck count (toolbar row stays at one line), but the Master slider/Follow/chips positions shift horizontally between 2 and 4 decks and between Off and On (slider ends x=1545 vs 1475 at 1512).
+- Bug 1 (4-deck clipping) happens only at 1100x700 windowed: now SECONDARY (P2).
+- Bug 3 (crossfader column re-layout Off<->On, "B" 5 px from window edge): reproduced at 1512, still P1 for full screen since lighting Off<->On is the main toggle.
+- Bugs 4 and 5 (search placeholder "Search t", header "All tracks" ok but table cut off at "TIM"/"GEN...") are DEFAULT-STATE issues at 1512 full screen: with the stock 420 pt panel the TIME column is half visible in 2-deck view and GENRE in 4-deck view. Promote to P1 for full screen. Test: at 1512 default panel width, last column fully visible.
+- Bug 6, 7, 8, 12 reproduce unchanged at 1512 (see above); haze label collapse (7) does NOT occur at 1512 (full Off/Light/Medium/Thick control shown).
+- Japanese at 1352 4 decks: layout intact, but "SYNC" button label and "MAIN" stay Latin (bug 13).
+- Notch / menu bar: NOT VERIFIED (snapshots have no full-screen/safe-area). In full screen the top bar (back/forward, title, "1 to analyze", search, filter icon) sits at y=0..75 inside the title-bar band; if the window is full screen on a notched display and uses `fullSizeContentView`, check that the title row is below the notch/menu-bar safe area (the top 32 pt). Test: assert `window.contentLayoutRect.minY` is respected by the top bar in a full-screen UITest, and that the traffic-light region (top-left 80x30) is empty or hidden in full screen (in snapshots the left sidebar logo row sits right under the traffic lights).
+- Controllers at 1512 and 1352 (ctrl-1512.png, ctrl-midi-1352.png): same findings as 14-16.
+
 ## Works as expected (checked in snapshots)
 - Off/Low/High switch renders, status text ("Off - costs nothing", "High - the full show"), Stage/Videos switch.
 - Off state: demo preview with clear "Turn lighting on" call to action and empty-state teaching text; Scheme control visibly disabled.
@@ -80,7 +100,6 @@ Evidence: ~/Documents/Summit QA/lighting/*.png. The two known bugs (idle CPU, si
 - Generate sheet content, Motion row (Auto/Off, Sweeps/Waves/Bounce, single moves), Pixel effects, Reset/Cancel/New variation/Generate; ja translation complete in the sheet.
 - Show video sheet and Videos list (thumbnails, sizes, failed job with Try again).
 - Controllers: MIDI tab with learn table, Pro DJ Link simulated devices/players (passive text states it never sends); What's New window (Release 20 notes, filter, newest first).
-- 2560x1440 renders without overlap (big-2560.png, not examined in detail beyond overlap).
 
 ## Automated-test gaps (suggested invariants)
 Snapshot-based layout test over {1100x700, 1440x900, 2560x1440} x {2,4 decks} x {on,off} x {en,ja} x {panel 280, 420, 60 %}:
