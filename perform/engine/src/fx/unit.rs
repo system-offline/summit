@@ -299,6 +299,9 @@ impl FxUnit {
                 self.modulated(buf, n, t, bpf)
             }
         }
+        for v in buf[..2 * n].iter_mut() {
+            *v = flush(*v);
+        }
         self.phase += n as f64 * bpf;
         // Tails: done once quiet for a while after OFF.
         if self.kind.has_tail() {
@@ -378,13 +381,13 @@ impl FxUnit {
             let m = self.env.next();
             let kf = self.kfade.next();
             self.smooth_delay(t, 0.06);
-            let fb = 0.3 + 0.5 * d;
+            let fb = 0.4 + 0.45 * d;
             let tap = self.ring.tap(self.delay_s);
             let mono = 0.5 * (buf[2 * f] + buf[2 * f + 1]) * m * kf;
-            // Left line feeds the right one and back: L, R, L, R ...
+            // Left line feeds the right one and back: L, R, L, R ... (fb per bounce).
             let l = self.fb_lp.lp(0, tap[1]);
             let r = self.fb_lp.lp(1, tap[0]);
-            self.ring.write(mono + fb * l, r);
+            self.ring.write(mono + fb * l, fb * r);
             *peak = peak.max(tap[0].abs()).max(tap[1].abs());
             buf[2 * f] += tap[0] * d * kf;
             buf[2 * f + 1] += tap[1] * d * kf;

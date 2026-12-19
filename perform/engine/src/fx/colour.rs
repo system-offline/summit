@@ -2,7 +2,7 @@
 //! give two flavours of the effect. Post EQ, pre fader. The type is global (`ColourKind`), the
 //! knob per deck. Space and Dub Echo tails ring out after the knob comes back to the centre.
 
-use super::kit::{smoothstep, OnePole, Ramp, Reverb, Ring, Rng, Shifter};
+use super::kit::{flush, smoothstep, OnePole, Ramp, Reverb, Ring, Rng, Shifter};
 use super::{Clock, ColourKind};
 use crate::dsp::{Smooth, Svf};
 
@@ -216,8 +216,8 @@ impl ColourFx {
                     }
                 }
             }
-            buf[2 * f] = y[0];
-            buf[2 * f + 1] = y[1];
+            buf[2 * f] = flush(y[0]);
+            buf[2 * f + 1] = flush(y[1]);
         }
         if matches!(self.kind, ColourKind::Space | ColourKind::DubEcho) {
             if self.amt.value != 0.0 {
