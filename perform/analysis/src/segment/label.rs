@@ -143,23 +143,16 @@ fn form(eng: &Engine) -> (Form, f32, String, f32) {
     (if score > 0.0 { Form::Club } else { Form::Song }, score, why, cover)
 }
 
-fn song_labels(eng: &Engine, segs: &[Seg], cover: f32) -> (Vec<Function>, Vec<String>) {
+/// The chorus among the vocal sections `vi`: (is chorus, why, the choruses' energy, the vocal median energy).
+fn find_chorus(eng: &Engine, segs: &[Seg], vi: &[usize], fallback: bool) -> (Vec<bool>, Vec<String>, f32, f32) {
     let n = segs.len();
-    let mut f = vec![Function::Verse; n];
     let mut why = vec![String::new(); n];
-    let no_voice = !eng.has_vocals || cover < 0.05;
-    let vocal: Vec<bool> = segs.iter().map(|s| if no_voice { s.len() >= 3 } else { s.v >= 0.35 }).collect();
-    let vi: Vec<usize> = (0..n).filter(|&i| vocal[i] && !segs[i].pull).collect();
-    if vi.is_empty() {
-        return club_labels(eng, segs);
-    }
-    let (first_v, last_v) = (vi[0], *vi.last().unwrap());
+    let first_v = vi[0];
     let ve: Vec<f32> = vi.iter().map(|&i| segs[i].e).collect();
     let vh = mean(&vi.iter().map(|&i| segs[i].h).collect::<Vec<_>>());
     let med_e = percentile(&ve, 0.5);
     let (max_e, min_e) = (ve.iter().cloned().fold(0f32, f32::max), ve.iter().cloned().fold(1f32, f32::min));
     let total_bars = eng.n.max(1) as f32;
-    let max_all = segs.iter().filter(|s| s.len() >= 4).map(|s| s.e).fold(0f32, f32::max);
     // the chorus: the repeated vocal group that is louder, brighter, comes back late and isn't how the singing starts
     let ngroups = segs.iter().map(|s| s.group).max().unwrap_or(0) + 1;
     let mut best: Option<(usize, f32, String)> = None;
@@ -190,7 +183,7 @@ fn song_labels(eng: &Engine, segs: &[Seg], cover: f32) -> (Vec<Function>, Vec<St
     let mut chorus = vec![false; n];
     let mut chorus_e = max_e;
     if let Some((g, _, w)) = &best {
-        for &i in &vi {
+        for &i in vi {
             if segs[i].group == *g {
                 chorus[i] = true;
                 why[i] = w.clone();
@@ -198,7 +191,7 @@ fn song_labels(eng: &Engine, segs: &[Seg], cover: f32) -> (Vec<Function>, Vec<St
         }
         chorus_e = mean(&(0..n).filter(|&i| chorus[i]).map(|i| segs[i].e).collect::<Vec<_>>());
         // a vocal passage as loud as the chorus and close to it in harmony is one more chorus
-        for &i in &vi {
+        for &i in vi {
             // (only a passage heard once: a repeated group keeps one label for all its members)
             if chorus[i] || segs[i].len() < 4 || segs[i].e < chorus_e - 0.04 || segs.iter().filter(|x| x.group == segs[i].group).count() > 1 {
                 continue;
@@ -209,12 +202,33 @@ fn song_labels(eng: &Engine, segs: &[Seg], cover: f32) -> (Vec<Function>, Vec<St
                 why[i] = format!("as loud as the chorus and close to it in harmony ({like:.2})");
             }
         }
-    } else if max_e - min_e > 0.12 {
-        for &i in &vi {
+    } else if fallback && max_e - min_e > 0.12 {
+        for &i in vi {
             if i != first_v && segs[i].e >= max_e - 0.06 && segs[i].len() >= 4 {
                 chorus[i] = true;
                 why[i] = format!("no repeated passage found: the loudest vocal passages ({:.0}% energy)", segs[i].e * 100.0);
             }
+        }
+    }
+    (chorus, why, chorus_e, med_e)
+}
+
+fn song_labels(eng: &Engine, segs: &[Seg], cover: f32) -> (Vec<Function>, Vec<String>) {
+    let n = segs.len();
+    let mut f = vec![Function::Verse; n];
+    let mut why = vec![String::new(); n];
+    let no_voice = !eng.has_vocals || cover < 0.05;
+    let vocal: Vec<bool> = segs.iter().map(|s| if no_voice { s.len() >= 3 } else { s.v >= 0.35 }).collect();
+    let vi: Vec<usize> = (0..n).filter(|&i| vocal[i] && !segs[i].pull).collect();
+    if vi.is_empty() {
+        return club_labels(eng, segs, cover);
+    }
+    let (first_v, last_v) = (vi[0], *vi.last().unwrap());
+    let max_all = segs.iter().filter(|s| s.len() >= 4).map(|s| s.e).fold(0f32, f32::max);
+    let (chorus, chorus_why, chorus_e, med_e) = find_chorus(eng, segs, &vi, true);
+    for i in 0..n {
+        if chorus[i] {
+            why[i] = chorus_why[i].clone();
         }
     }
     let last_chorus = (0..n).rfind(|&i| chorus[i]);
@@ -299,7 +313,7 @@ fn song_labels(eng: &Engine, segs: &[Seg], cover: f32) -> (Vec<Function>, Vec<St
     (f, why)
 }
 
-fn club_labels(_eng: &Engine, segs: &[Seg]) -> (Vec<Function>, Vec<String>) {
+fn club_labels(eng: &Engine, segs: &[Seg], cover: f32) -> (Vec<Function>, Vec<String>) {
     let n = segs.len();
     let mut f = vec![Function::Verse; n];
     let mut why = vec![String::new(); n];
@@ -314,9 +328,19 @@ fn club_labels(_eng: &Engine, segs: &[Seg]) -> (Vec<Function>, Vec<String>) {
         let next_hi = (i + 1..n).find(|&j| !segs[j].pull).is_some_and(|j| hi[j]);
         // with the bass in, only a clear climb is a build (a sung turnaround before a chorus is not)
         let lifts = if s.l < 0.45 { s.rise > 0.04 || s.hrise > 0.05 || s.frise > 0.08 } else { s.rise > 0.08 || (s.hrise > 0.08 && s.frise > 0.08) };
+        // a drop needs something to drop from: full level before the first bass-less passage or
+        // pull-back is the track's opening groove
+        let armed = segs[..i].iter().any(|p| p.pull || (p.l < 0.45 && p.len() >= 2));
+        let led_in = i > 0 && (segs[i - 1].pull || f[i - 1] == Function::Build);
         if s.pull {
             f[i] = Function::Build;
             why[i] = format!("{}-bar pull-back before the next section comes in", s.len());
+        } else if hi[i] && !armed {
+            f[i] = if i == 0 { Function::Intro } else { Function::Verse };
+            why[i] = format!("full level ({:.0}%) before the first breakdown or pull-back: the opening groove", s.e * 100.0);
+        } else if !hi[i] && led_in && s.len() >= 4 && s.l >= 0.55 && s.e >= max_e - 0.25 {
+            f[i] = Function::Drop;
+            why[i] = format!("comes in with full bass ({:.0}%) at {:.0}% energy right after the build", s.l * 100.0, s.e * 100.0);
         } else if hi[i] {
             f[i] = Function::Drop;
             why[i] = format!("top energy ({:.0}%, the track's loudest {:.0}%) with full bass ({:.0}%)", s.e * 100.0, max_e * 100.0, s.l * 100.0);
@@ -337,6 +361,23 @@ fn club_labels(_eng: &Engine, segs: &[Seg]) -> (Vec<Function>, Vec<String>) {
             why[i] = format!("groove at {:.0}% energy, bass {:.0}%{}", s.e * 100.0, s.l * 100.0, if s.v >= 0.35 { ", with the voice" } else { "" });
         }
     }
+    // sung passages at full level: the chorus (the repeated loud one) is the peak, the other sung
+    // passages are verses (a groove) — a remix of a song keeps the song's form inside the club form
+    let vi: Vec<usize> = (0..n).filter(|&i| eng.has_vocals && segs[i].v >= 0.5 && !segs[i].pull && matches!(f[i], Function::Drop | Function::Verse)).collect();
+    if vi.len() >= 3 {
+        let (chorus, cwhy, _, _) = find_chorus(eng, segs, &vi, false);
+        if chorus.iter().any(|&c| c) {
+            for &i in &vi {
+                if chorus[i] {
+                    f[i] = Function::Chorus;
+                    why[i] = cwhy[i].clone();
+                } else if f[i] == Function::Drop && cover >= 0.45 && !(i > 0 && (segs[i - 1].pull || f[i - 1] == Function::Build)) {
+                    f[i] = Function::Verse;
+                    why[i] = format!("sung (voice on {:.0}% of its bars) at {:.0}% energy; the chorus is the peak", segs[i].v * 100.0, segs[i].e * 100.0);
+                }
+            }
+        }
+    }
     if n > 1 && after_all(&f) {
         // no drop found: keep the ends as intro / outro at least
         let last = n - 1;
@@ -349,7 +390,7 @@ fn club_labels(_eng: &Engine, segs: &[Seg]) -> (Vec<Function>, Vec<String>) {
 }
 
 fn after_all(f: &[Function]) -> bool {
-    !f.contains(&Function::Drop)
+    !f.contains(&Function::Drop) && !f.contains(&Function::Chorus)
 }
 
 fn expects_voice(f: Function) -> Option<bool> {
@@ -408,7 +449,7 @@ pub(crate) fn label(eng: &Engine, bounds: &[usize], keep: Option<usize>) -> Labe
     }
     let (funcs, whys) = match form {
         Form::Song => song_labels(eng, &segs, cover),
-        Form::Club => club_labels(eng, &segs),
+        Form::Club => club_labels(eng, &segs, cover),
     };
 
     // ---- merge same-label neighbours (the cut stays as a phrase marker) ----
@@ -503,7 +544,7 @@ pub(crate) fn label(eng: &Engine, bounds: &[usize], keep: Option<usize>) -> Labe
         }
         sections.push(Segment {
             // a pre-chorus plays as a build only when it lifts; else it is lit as the verse it grows out of
-            kind: if m.f == Function::PreChorus && m.rise < 0.06 && m.hrise < 0.08 { crate::sections::SectionKind::Verse } else { m.f.kind() },
+            kind: if m.f == Function::PreChorus && !(m.hrise > 0.08 && m.rise > 0.06 && len <= 8) { crate::sections::SectionKind::Verse } else { m.f.kind() },
             start: if i == 0 { 0.0 } else { eng.beats[sb] },
             end: if m.b >= n { eng.duration } else { eng.beats[eb] },
             start_beat: sb,

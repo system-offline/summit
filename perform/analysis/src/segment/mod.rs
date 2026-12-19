@@ -194,6 +194,11 @@ pub struct Report {
     pub vocals_ms: f64,
 }
 
+thread_local! {
+    static NOV_PCT: std::cell::Cell<f32> = std::cell::Cell::new(std::env::var("SEG_NOV").ok().and_then(|s| s.parse().ok()).unwrap_or(0.90));
+    static STEP_LO: std::cell::Cell<f32> = std::cell::Cell::new(std::env::var("SEG_STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(0.25));
+}
+
 // ------------------------------------------------------------------ engine
 
 pub(super) struct Input<'a> {
@@ -356,12 +361,25 @@ impl Engine {
         }
         let mut sc = vec![0f32; n * n];
         let mut st = vec![0f32; n * n];
+        // timbre distances, then a similarity whose scale follows the track: the closest quarter of
+        // all bar pairs count as "the same sound" (within limits, so a track that never changes
+        // doesn't get structure invented, and one with a silent half isn't all "different")
+        let mut d2s = vec![0f32; n * n];
+        let mut sample: Vec<f32> = Vec::with_capacity(n * n / 6 + 1);
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let d2: f32 = timb[i].iter().zip(timb[j].iter()).map(|(x, y)| (x - y) * (x - y)).sum();
+                d2s[i * n + j] = d2;
+                if (i + j) % 3 == 0 {
+                    sample.push(d2);
+                }
+            }
+        }
+        let scale = percentile(&sample, 0.25).clamp(6.0, 2.0 * TB as f32);
         for i in 0..n {
             for j in i..n {
                 let c = cosine(&chroma[i], &chroma[j]);
-                // timbre: a distance turned into −1..1 (cosine of z-scores over-rates quiet bars)
-                let d2: f32 = timb[i].iter().zip(timb[j].iter()).map(|(x, y)| (x - y) * (x - y)).sum();
-                let t = 2.0 * (-d2 / (2.0 * TB as f32)).exp() - 1.0;
+                let t = 2.0 * (-0.5 * d2s[i * n + j] / scale).exp() - 1.0;
                 sc[i * n + j] = c;
                 sc[j * n + i] = c;
                 st[i * n + j] = t;
@@ -445,7 +463,9 @@ impl Engine {
             let mut c: Vec<f32> = (0..n).map(|b| self.checker(&self.sc, b, w)).collect();
             let mut t: Vec<f32> = (0..n).map(|b| self.checker(&self.st, b, w)).collect();
             for (v, floor) in [(&mut c, 0.12f32), (&mut t, 0.30f32)] {
-                let top = percentile(v, 0.97).max(floor);
+                // "a typical section change of this track": about its 12th strongest bar line, not its
+                // strongest (an intro or a breakdown would dwarf every verse → chorus change)
+                let top = percentile(v, NOV_PCT.with(|p| p.get())).max(floor);
                 v.iter_mut().for_each(|x| *x = (*x / top).min(1.0));
             }
             (0..n).map(|b| c[b].max(t[b]) * 0.8 + c[b].min(t[b]) * 0.2).collect()
@@ -487,6 +507,8 @@ impl Engine {
             }
             mean(&v[b..a1]) - mean(&v[a0..b])
         };
+        let twos: Vec<f32> = (1..n).map(|b| (side(&self.e, b, 2) + side(&self.l, b, 2)).abs()).collect();
+        let step_top = percentile(&twos, 0.95).clamp(STEP_LO.with(|p| p.get()), 0.5);
         for b in 1..n {
             let x = &mut ev[b];
             x.n2 = n2[b];
@@ -502,7 +524,7 @@ impl Engine {
             let _ = lvl;
             let two = side(&self.e, b, 2) + side(&self.l, b, 2);
             let one = self.e[b] + self.l[b] - self.e[b - 1] - self.l[b - 1];
-            x.step = ((0.6 * two.abs() + if one * two > 0.0 { 0.4 * one.abs() } else { 0.0 }) / 0.5).min(1.0);
+            x.step = ((0.6 * two.abs() + if one * two > 0.0 { 0.4 * one.abs() } else { 0.0 }) / step_top).min(1.0);
             let v1 = self.voc[b] - self.voc[b - 1];
             let voice = 0.5 * x.dvoc.abs() + if v1 * x.dvoc > 0.0 { 0.5 * v1.abs() } else { 0.0 };
             x.total = 0.25 * x.n2 + 0.25 * x.n4 + 0.15 * x.n8 + 0.45 * x.step + 0.30 * voice.min(1.0) + 0.20 * x.rep;
@@ -516,8 +538,11 @@ impl Engine {
         if n < 8 {
             return vec![];
         }
-        const PRICE: f32 = 0.50;
+        #[allow(non_snake_case)]
+        let PRICE: f32 = std::env::var("SEG_PRICE").ok().and_then(|s| s.parse().ok()).unwrap_or(0.45);
         const MIN: usize = 4;
+        const PHASE_SHARE: f32 = 0.5;
+        const PHASE_BONUS: f32 = 0.12;
         let prior = |len: usize| -> f32 {
             if len % 8 == 0 {
                 0.07
@@ -539,38 +564,67 @@ impl Engine {
                 self.ev[b].total - 0.35 * (around - self.ev[b].total).max(0.0)
             })
             .collect();
+        let dp = |score: &[f32]| -> Vec<usize> {
         let mut best = vec![f32::MIN; n + 1];
-        let mut from = vec![0usize; n + 1];
-        best[0] = 0.0;
-        for b in 1..=n {
-            for a in 0..b {
-                let len = b - a;
-                // the first and the last section may be short (a pickup, a tail)
-                if len < MIN && a != 0 && b != n {
-                    continue;
-                }
-                if len < 2 && b != n {
-                    continue;
-                }
-                if best[a] == f32::MIN {
-                    continue;
-                }
-                let v = best[a] + if b < n { score[b] - PRICE } else { 0.0 } + if a == 0 || b == n { 0.0 } else { prior(len) };
-                if v > best[b] {
-                    best[b] = v;
-                    from[b] = a;
+            let mut from = vec![0usize; n + 1];
+            best[0] = 0.0;
+            for b in 1..=n {
+                for a in 0..b {
+                    let len = b - a;
+                    // the first and the last section may be short (a pickup, a tail)
+                    if len < MIN && a != 0 && b != n {
+                        continue;
+                    }
+                    if len < 2 && b != n {
+                        continue;
+                    }
+                    if best[a] == f32::MIN {
+                        continue;
+                    }
+                    let v = best[a] + if b < n { score[b] - PRICE } else { 0.0 } + if a == 0 || b == n { 0.0 } else { prior(len) };
+                    if v > best[b] {
+                        best[b] = v;
+                        from[b] = a;
+                    }
                 }
             }
-        }
-        let mut out = vec![];
-        let mut b = n;
-        while b > 0 {
-            b = from[b];
-            if b > 0 {
-                out.push(b);
+            let mut out = vec![];
+            let mut b = n;
+            while b > 0 {
+                b = from[b];
+                if b > 0 {
+                    out.push(b);
+                }
             }
+            out.reverse();
+            out
+        };
+        let mut out = dp(&score);
+        // The 4-bar phase most of the evidence sits on (sections of a song start every 4 or 8 bars
+        // from the same origin): a second pass prefers it, and a bar next to an on-phase bar with
+        // comparable evidence loses to it (the fill or pick-up bar before a chorus is not its start).
+        // Strong evidence off the phase still wins.
+        let mut w = [0f32; 4];
+        for &b in &out {
+            w[b % 4] += self.ev[b].total;
         }
-        out.reverse();
+        let total: f32 = w.iter().sum();
+        let phase = (0..4).max_by(|&a, &b| w[a].total_cmp(&w[b])).unwrap_or(0);
+        if total > 0.0 && w[phase] >= PHASE_SHARE * total && out.len() >= 4 {
+            let score2: Vec<f32> = (0..=n)
+                .map(|b| {
+                    if b == 0 || b >= n {
+                        0.0
+                    } else if b % 4 == phase {
+                        score[b] + PHASE_BONUS
+                    } else {
+                        let near = [b - 1, b + 1].into_iter().filter(|x| x % 4 == phase && *x < n).map(|x| self.ev[x].total).fold(0f32, f32::max);
+                        score[b] - if near >= 0.6 * self.ev[b].total { PHASE_BONUS } else { 0.0 }
+                    }
+                })
+                .collect();
+            out = dp(&score2);
+        }
         // pull-backs: 1–2 bars where the bass or the level is taken out before a lift. Both ends are
         // section starts (the pull-back is its own short section and ends on the bar of the lift),
         // whichever of them the pass above picked.
@@ -603,11 +657,36 @@ impl Engine {
             let level_out = gap.1 < before.1 - 0.22 && gap.1 < after.1 - 0.22;
             // every bar of the pull-back is pulled back (else it's the shorter one)
             let each = (s..b).all(|j| self.l[j] < before.0 - 0.2 || self.e[j] < before.1 - 0.15);
-            if (bass_out || level_out) && each && after.1 >= before.1 - 0.1 {
+            if (bass_out || level_out) && each && after.1 >= before.1 - 0.1 && self.changes_across(s, b) {
                 return Some(k);
             }
         }
         None
+    }
+
+    /// The 4 bars before `s` and the 4 bars from `b` are different music (level, bass, voice or
+    /// sound): a fill at the end of a phrase, with the same groove on both sides, is not a section.
+    fn changes_across(&self, s: usize, b: usize) -> bool {
+        let (a0, b1) = (s.saturating_sub(4), (b + 4).min(self.n));
+        if a0 == s || b == b1 {
+            return false;
+        }
+        let d = |v: &[f32]| (mean(&v[b..b1]) - mean(&v[a0..s])).abs();
+        if d(&self.e) > 0.12 || d(&self.l) > 0.15 || d(&self.voc) > 0.5 {
+            return true;
+        }
+        let (mut cross, mut nc, mut within, mut nw) = (0f32, 0f32, 0f32, 0f32);
+        for i in a0..s {
+            for j in b..b1 {
+                cross += self.s_t(i, j);
+                nc += 1.0;
+            }
+            for j in (i + 1)..s {
+                within += self.s_t(i, j);
+                nw += 1.0;
+            }
+        }
+        within / nw.max(1.0) - cross / nc.max(1.0) > 0.3
     }
 
     /// Why a section starts on bar `b`, and how sure (0..1).
