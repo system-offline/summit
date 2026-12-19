@@ -120,18 +120,23 @@ pub(crate) fn form_features(eng: &Engine) -> [f32; 8] {
 
 /// Club form (> 0) or song form (< 0), and why.
 fn form(eng: &Engine) -> (Form, f32, String, f32) {
-    let [kick, breaks, cover, minutes, edges, instr, dip, _bpm] = form_features(eng);
-    let score = 2.5 * (kick - 0.40) + 0.8 * (breaks / 0.12).min(1.0) + 0.35 * ((minutes - 4.2) / 1.5).clamp(-1.0, 1.0) + 0.35 * (edges - 0.5).clamp(-0.5, 0.75)
-        - 1.2 * (cover - 0.30)
-        - 0.55;
-    let _ = (instr, dip);
+    let [kick, breaks, cover, minutes, edges, instr, dip, bpm] = form_features(eng);
+    // A logistic fit on the genre tags of 423 library tracks (club genres vs song genres; no
+    // section labels involved): 5-fold 89 % of club-genre and 83 % of song-genre tracks. The
+    // loudest bars without a voice (an instrumental drop) and bass drop-outs say club; a voice
+    // through most of the track says song.
+    let dance_tempo = if (118.0..=152.0).contains(&bpm) { 1.0 } else { 0.0 };
+    let score = -3.4 + 2.2 * kick + 6.6 * breaks.min(0.3) - 1.9 * cover + 0.14 * minutes.min(8.0) + 0.4 * edges + 3.1 * instr + 2.5 * dip + 0.85 * dance_tempo;
     let why = format!(
-        "kick on every beat {:.0}%, bass out for {:.0}% of the body, voice on {:.0}% of the bars, {:.1} min, {:.0} bars of bass-less intro/outro → {}{:.2}",
-        kick * 100.0,
+        "loudest bars without a voice {:.0}%, bass out for {:.0}% of the body, level dips to {:.0}%, kick on every beat {:.0}%, voice on {:.0}% of the bars, {:.1} min, {:.0} bars of bass-less intro/outro, {:.0} BPM → {}{:.2}",
+        instr * 100.0,
         breaks * 100.0,
+        (1.0 - dip) * 100.0,
+        kick * 100.0,
         cover * 100.0,
         minutes,
         edges * 32.0,
+        bpm,
         if score > 0.0 { "club form +" } else { "song form " },
         score
     );
@@ -154,6 +159,7 @@ fn song_labels(eng: &Engine, segs: &[Seg], cover: f32) -> (Vec<Function>, Vec<St
     let med_e = percentile(&ve, 0.5);
     let (max_e, min_e) = (ve.iter().cloned().fold(0f32, f32::max), ve.iter().cloned().fold(1f32, f32::min));
     let total_bars = eng.n.max(1) as f32;
+    let max_all = segs.iter().filter(|s| s.len() >= 4).map(|s| s.e).fold(0f32, f32::max);
     // the chorus: the repeated vocal group that is louder, brighter, comes back late and isn't how the singing starts
     let ngroups = segs.iter().map(|s| s.group).max().unwrap_or(0) + 1;
     let mut best: Option<(usize, f32, String)> = None;
@@ -193,10 +199,11 @@ fn song_labels(eng: &Engine, segs: &[Seg], cover: f32) -> (Vec<Function>, Vec<St
         chorus_e = mean(&(0..n).filter(|&i| chorus[i]).map(|i| segs[i].e).collect::<Vec<_>>());
         // a vocal passage as loud as the chorus and close to it in harmony is one more chorus
         for &i in &vi {
-            if chorus[i] || segs[i].len() < 4 || segs[i].e < chorus_e - 0.04 {
+            // (only a passage heard once: a repeated group keeps one label for all its members)
+            if chorus[i] || segs[i].len() < 4 || segs[i].e < chorus_e - 0.04 || segs.iter().filter(|x| x.group == segs[i].group).count() > 1 {
                 continue;
             }
-            let like = (0..n).filter(|&j| chorus[j] && !why[j].starts_with("as loud")).filter_map(|j| span_sim(eng, (segs[j].a, segs[j].b), (segs[i].a, segs[i].b))).filter(|s| s.1 >= 0.2).map(|s| s.0).fold(-1f32, f32::max);
+            let like = (0..n).filter(|&j| chorus[j] && !why[j].starts_with("as loud")).filter_map(|j| span_sim(eng, (segs[j].a, segs[j].b), (segs[i].a, segs[i].b))).filter(|s| s.1 >= 0.4).map(|s| s.0).fold(-1f32, f32::max);
             if like >= 0.5 {
                 chorus[i] = true;
                 why[i] = format!("as loud as the chorus and close to it in harmony ({like:.2})");
@@ -225,18 +232,15 @@ fn song_labels(eng: &Engine, segs: &[Seg], cover: f32) -> (Vec<Function>, Vec<St
             choruses_seen += 1;
             continue;
         }
-        if i < first_v {
-            f[i] = Function::Intro;
-            why[i] = format!("before the voice comes in (voice on {:.0}% of its bars)", s.v * 100.0);
-            continue;
-        }
-        if i > last_v {
-            f[i] = Function::Outro;
-            why[i] = format!("after the last sung passage (voice on {:.0}% of its bars)", s.v * 100.0);
-            continue;
-        }
         if !vocal[i] {
-            if s.len() >= 4 && s.e >= chorus_e - 0.10 {
+            let led_in = i > 0 && (segs[i - 1].pull || matches!(f[i - 1], Function::Build | Function::Break | Function::PreChorus) || (f[i - 1] == Function::Intro && segs[i - 1].l < 0.45));
+            if s.len() >= 4 && s.e >= max_all - 0.10 && s.l >= 0.55 && led_in {
+                f[i] = Function::Drop;
+                why[i] = format!("instrumental at top energy ({:.0}%) with full bass, after a {}", s.e * 100.0, if segs[i - 1].pull { "pull-back" } else { f[i - 1].as_str() });
+            } else if i < first_v && f[..i].iter().all(|k| matches!(k, Function::Intro | Function::Build)) {
+                f[i] = Function::Intro;
+                why[i] = format!("before the voice comes in (voice on {:.0}% of its bars)", s.v * 100.0);
+            } else if s.len() >= 4 && s.e >= chorus_e - 0.10 && i > first_v && i < last_v {
                 f[i] = Function::Solo;
                 why[i] = format!("instrumental at chorus energy ({:.0}%, voice on {:.0}% of its bars)", s.e * 100.0, s.v * 100.0);
             } else if s.e < med_e - 0.2 {
@@ -259,6 +263,24 @@ fn song_labels(eng: &Engine, segs: &[Seg], cover: f32) -> (Vec<Function>, Vec<St
         } else {
             f[i] = Function::Verse;
             why[i] = format!("sung (voice on {:.0}% of its bars) at {:.0}% energy{}", s.v * 100.0, s.e * 100.0, if group_count(s.group) > 1 { ", comes back later" } else { "" });
+        }
+    }
+    // after the last sung passage: what trails the last high point is the outro
+    for i in (last_v + 1..n).rev() {
+        if matches!(f[i], Function::Break | Function::Interlude | Function::Solo) {
+            f[i] = Function::Outro;
+            why[i] = format!("after the last sung passage (voice on {:.0}% of its bars)", segs[i].v * 100.0);
+        } else if !segs[i].pull {
+            break;
+        }
+    }
+    // an instrumental passage that lifts into a drop is its build
+    for i in 1..n.saturating_sub(1) {
+        let s = &segs[i];
+        let next = (i + 1..n).find(|&j| !segs[j].pull);
+        if next.is_some_and(|j| f[j] == Function::Drop) && matches!(f[i], Function::Break | Function::Interlude | Function::Intro) && s.len() <= 16 && (s.rise > 0.04 || s.hrise > 0.05 || s.frise > 0.08) && s.rise > -0.05 {
+            f[i] = Function::Build;
+            why[i] = format!("leads into the drop (bass {:.0}%; energy {:+.0}%, highs {:+.0}%, onsets {:+.0}% across it)", s.l * 100.0, s.rise * 100.0, s.hrise * 100.0, s.frise * 100.0);
         }
     }
     // what follows the final chorus closes the song when it is short or quieter than the chorus
@@ -290,17 +312,18 @@ fn club_labels(_eng: &Engine, segs: &[Seg]) -> (Vec<Function>, Vec<String>) {
         let before = first_hi.is_none_or(|d| i < d);
         let after = last_hi.is_none_or(|d| i > d);
         let next_hi = (i + 1..n).find(|&j| !segs[j].pull).is_some_and(|j| hi[j]);
-        let lifts = s.rise > 0.04 || s.hrise > 0.05 || s.frise > 0.08;
+        // with the bass in, only a clear climb is a build (a sung turnaround before a chorus is not)
+        let lifts = if s.l < 0.45 { s.rise > 0.04 || s.hrise > 0.05 || s.frise > 0.08 } else { s.rise > 0.08 || (s.hrise > 0.08 && s.frise > 0.08) };
         if s.pull {
             f[i] = Function::Build;
             why[i] = format!("{}-bar pull-back before the next section comes in", s.len());
         } else if hi[i] {
             f[i] = Function::Drop;
             why[i] = format!("top energy ({:.0}%, the track's loudest {:.0}%) with full bass ({:.0}%)", s.e * 100.0, max_e * 100.0, s.l * 100.0);
-        } else if i == 0 || (before && f[..i].iter().all(|k| *k == Function::Intro) && !(next_hi && s.l < 0.45 && lifts)) && s.e < max_e - 0.1 {
+        } else if i == 0 || (before && f[..i].iter().all(|k| *k == Function::Intro) && !(next_hi && s.l < 0.45 && lifts) && !(s.l < 0.45 && segs[..i].iter().any(|p| p.l >= 0.6))) && s.e < max_e - 0.1 {
             f[i] = Function::Intro;
             why[i] = format!("opens the track at {:.0}% energy, bass {:.0}%", s.e * 100.0, s.l * 100.0);
-        } else if next_hi && s.len() <= 16 && (lifts || s.l < 0.45) && s.rise > -0.05 {
+        } else if next_hi && i > 0 && s.len() <= 16 && (lifts || s.l < 0.45) && s.rise > -0.05 {
             f[i] = Function::Build;
             why[i] = format!("leads into the drop (bass {:.0}%; energy {:+.0}%, highs {:+.0}%, onsets {:+.0}% across it)", s.l * 100.0, s.rise * 100.0, s.hrise * 100.0, s.frise * 100.0);
         } else if after && i > 0 && (i + 1..n).all(|j| segs[j].e <= s.e + 0.08) && s.e < max_e - 0.08 {

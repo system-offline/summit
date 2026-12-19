@@ -330,6 +330,16 @@ fn cos(a: &[f32], b: &[f32]) -> f32 {
     ab / (aa.sqrt() * bb.sqrt() + 1e-9)
 }
 
+/// What the lights do with a label: peak (chorus, drop), groove, low, build.
+fn look(k: SectionKind) -> u8 {
+    match k {
+        SectionKind::Chorus | SectionKind::Drop => 0,
+        SectionKind::Verse | SectionKind::Bridge | SectionKind::Other => 1,
+        SectionKind::Intro | SectionKind::Outro | SectionKind::Break => 2,
+        SectionKind::Build => 3,
+    }
+}
+
 /// Section starts of A carried to B through the harmony (8 bars around each start, aligned bar
 /// for bar wherever B plays the same 8 bars): the share that B also starts a section on (±1 bar),
 /// the share of those where the label that starts is the same, and how many were carried.
@@ -347,7 +357,7 @@ pub fn transfer(da: &Debug, a: &OnBars, db: &Debug, b: &OnBars) -> (f32, f32, f3
                 total += 1.0;
                 if let Some(&y) = b.bounds.iter().find(|&&y| y.abs_diff(j) <= 1) {
                     found += 1.0;
-                    if a.kind[x] == b.kind[y.min(nb - 1)] {
+                    if look(a.kind[x]) == look(b.kind[y.min(nb - 1)]) {
                         same += 1.0;
                     }
                 }
