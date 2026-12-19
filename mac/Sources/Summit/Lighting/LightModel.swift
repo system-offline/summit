@@ -73,6 +73,8 @@ struct LightGenParams: Codable, Equatable, Sendable {
     var scheme = "auto"
     /// [ideas] Auto building blocks: picked per track from the music (LightIdeas.swift); "manual" = `blocks`/`blocks2`.
     var ideas = LightIdeas()
+    /// [accents] accent punctuation: only the photosensitive-safe switch (the rest is an Idea chip; LightAccents.swift).
+    var accents = LightAccentParams()
 
     static let styles = ["club", "chill", "party", "big_room", "restraint"]
     static let palettes = ["auto", "warm", "cool", "neon", "pastel", "rainbow"]
@@ -764,6 +766,10 @@ final class LightModel {
                     if pj.ideas.isAuto { pj.ideas.recent = recent.suffix(3).flatMap { $0 } }
                     pj.ideas.recent_schemes = recentSchemes.suffix(3).flatMap { $0 }
                     pj.ideas.recent_motifs = Array(recentMotifs.suffix(3))
+                    // [accents] the track's accent markers, from the analysis layer to the generator
+                    let core = app.core.core
+                    let wl = worker.lighting
+                    await Task.detached(priority: .userInitiated) { LightAccentBridge.sync(id: id, core: core, lighting: wl) }.value
                     let started = Date()
                     _ = try await worker.lighting.generateAndWait(trackId: id, path: info.path, bpm: info.bpm, beatOffset: nil,
                                                                    duration: dur, style: pj.json) { pr in

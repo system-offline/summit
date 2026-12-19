@@ -340,7 +340,8 @@ fn colour_words(c: Color) -> (&'static str, &'static str) {
     (en, ja)
 }
 
-/// The accent pass. `palette(si)` = [main, contrast, accent] of analysis section `si`. No-op
+/// The accent pass. `palette(si)` = the [main, contrast, accent] colours of analysis section `si`
+/// (its scheme's roles, not a phrase's look: looks leave slots dark). No-op
 /// unless accents are on and the track has some.
 pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show, shape: Option<crate::motif::Shape>, palette: &dyn Fn(usize) -> [Color; 3]) {
     if !p.accents.active() || a.sections.is_empty() || show.sections.is_empty() {

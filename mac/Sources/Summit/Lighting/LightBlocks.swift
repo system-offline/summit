@@ -55,7 +55,7 @@ enum LightBlockLook {
         case "note_lights": Color(hex: 0xC59BFF)
         case "accretion": Color(hex: 0x6E8BFF)
         case "freeze": Color(hex: 0xFF8FA3)
-        default: LightSpatialNames.color(id) ?? Tokens.muted   // batch 2 / unknown ([spatial] its ideas)
+        default: LightSpatialNames.color(id) ?? LightAccentLook.laneColor(id) ?? Tokens.muted   // batch 2 / unknown ([spatial] [accents] their ideas)
         }
     }
 
@@ -394,7 +394,7 @@ enum LightBlockLane {
             ctx.fill(Path(rect), with: .color(c.opacity(0.22)))
             ctx.fill(Path(CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: 1.5)), with: .color(c.opacity(0.9)))
             if rect.width > 46, rh >= 10 {
-                let name = LightBlockCatalog.shared.info(s.block).map(LightBlockCatalog.name) ?? LightSpatialNames.name(s.block) ?? s.block.replacingOccurrences(of: "_", with: " ")
+                let name = LightBlockCatalog.shared.info(s.block).map(LightBlockCatalog.name) ?? LightSpatialNames.name(s.block) ?? LightAccentLook.name(s.block) ?? s.block.replacingOccurrences(of: "_", with: " ")
                 let t = ctx.resolve(Text(name).font(Typo.label(8.5)).foregroundColor(Tokens.hi))
                 var cx = ctx
                 cx.clip(to: Path(rect))

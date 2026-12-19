@@ -97,6 +97,7 @@ struct LightGenerateSheet: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Toggle(L("light.sheet.bbd", en: "Blackout on the beat before each drop", ja: "ドロップ直前の 1 拍を暗転"), isOn: $p.blackout_before_drop)
                     Toggle(L("light.sheet.dark", en: "Keep quiet intros dark", ja: "静かなイントロは暗く"), isOn: $p.dark_intro)
+                    LAccentSafeRow(p: $p)   // [accents]
                 }
                 .toggleStyle(.checkbox).font(Typo.small)
             }

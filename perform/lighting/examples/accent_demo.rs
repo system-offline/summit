@@ -178,7 +178,11 @@ fn main() {
             let (mut pcm, bpm, off, _) = summit_analysis::dramaturgy::synth_story_track(sr);
             let mut an = analyse_pcm(&pcm, sr, bpm, off);
             an.track_id = "accent-demo".into();
-            let set = fixture::offbeat_stabs(&an, 7);
+            let mut set = fixture::offbeat_stabs(&an, 7);
+            // STABS_BAND=low: the stab as a body sound → wedge-pair pings instead of bar dashes
+            if std::env::var("STABS_BAND").as_deref() == Ok("low") {
+                set.accents.iter_mut().filter(|x| x.group == 0).for_each(|x| x.band = perform_lighting::accents::Band::Low);
+            }
             for ac in &set.accents {
                 match ac.group {
                     0 => add_stab(&mut pcm, sr, ac.t_ms, ac.dur_ms, ac.pitch_class.unwrap_or(9), 0.22 * ac.strength),
@@ -196,6 +200,12 @@ fn main() {
             let mut p = GenParams::preset(style);
             p.ideas = IdeaParams::auto();
             p.accents.set = Some(set.clone());
+            if let Ok(s) = std::env::var("SEED") {
+                p.seed = s.parse().unwrap_or(1);
+            }
+            if let Ok(s) = std::env::var("SCHEME") {
+                p.scheme = s;
+            }
             if let Some(b) = std::env::var("BOLDNESS").ok().and_then(|s| s.parse().ok()) {
                 p.ideas.boldness = b;
             }
