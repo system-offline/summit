@@ -56,6 +56,15 @@ pub enum Method {
 }
 
 impl Method {
+    /// For the "why" line: "decided by …".
+    pub fn label(self) -> &'static str {
+        match self {
+            Method::Analysis => "the analysis",
+            Method::Model => "the model",
+            Method::Both => "the analysis and the model",
+            Method::Stems => "the stems",
+        }
+    }
     pub fn as_str(self) -> &'static str {
         match self {
             Method::Analysis => "analysis",
@@ -93,6 +102,9 @@ pub struct Report {
     pub model_used: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model_note: String,
+    /// The model has not run yet but will when the track is loaded on a deck or a show is made for it.
+    #[serde(default)]
+    pub model_pending: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -147,7 +159,7 @@ struct Sec {
 }
 
 /// A candidate's sections on the fusion's bar lines `fb`.
-fn on_bars(c: &Candidate, fb: &[f64], method: Method) -> Vec<Sec> {
+fn on_bars(c: &Candidate, fb: &[f64], c_beats: &[f64], method: Method) -> Vec<Sec> {
     let nearest = |t: f64| -> usize {
         let i = fb.partition_point(|&x| x < t);
         if i == 0 {
@@ -179,7 +191,8 @@ fn on_bars(c: &Candidate, fb: &[f64], method: Method) -> Vec<Sec> {
             why: s.reason.clone(),
             bwhy: bd.map_or(String::new(), |x| x.why.clone()),
             bconf: bd.map_or(if i == 0 { 1.0 } else { 0.5 }, |x| x.confidence),
-            cuts: vec![],
+            // the method's own phrase cuts inside the section (same-label neighbours it merged)
+            cuts: s.cuts.iter().filter_map(|&c| c_beats.get(c).map(|&t| nearest(t))).filter(|&c| c > a && c < b).collect(),
         });
     }
     if let Some(f) = out.first_mut() {
@@ -231,6 +244,8 @@ pub struct Params {
     pub lead_db: f32,
     /// (stems) … or still this many dB under the peak's bass (0 = off).
     pub lead_bass_db: f32,
+    /// … without stems: the mix's bass band this far under the peak's (the kick and the bass both out).
+    pub lead_low_db: f32,
     /// (club form, stems) a peak whose lead + vocals are this many dB under the track's fullest peak keeps
     /// `strip_keep` of its votes (0 = off).
     pub strip_db: f32,
@@ -238,13 +253,15 @@ pub struct Params {
     /// What a stem (or bass-band) step on a bar line adds to that bar when methods' boundaries are joined.
     pub step: f32,
     pub step_club: f32,
+    /// What a method's phrase cut inside one of its sections adds to that bar (against 0.5–1 for a boundary).
+    pub cut: f32,
     /// Without stems: the bass band's step, dB, held two bars each side.
     pub mix_step_db: f32,
 }
 
 impl Default for Params {
     fn default() -> Self {
-        Params { song: [2.5, 1.0, 0.6], club: [1.0, 1.05, 0.95], dsp: [1.0, 0.6], join_bars: 2, no_drums: 0.2, conf: 0.0, quiet_db: 1.5, quiet_span: 4.0, quiet_min: 0.3, lead_db: 3.0, lead_bass_db: 10.0, strip_db: 6.0, strip_keep: 0.4, step: 0.5, step_club: 3.0, mix_step_db: 8.0 }
+        Params { song: [2.5, 1.0, 0.6], club: [1.0, 1.05, 0.95], dsp: [1.0, 0.6], join_bars: 2, no_drums: 0.2, conf: 0.0, quiet_db: 1.5, quiet_span: 4.0, quiet_min: 0.3, lead_db: 3.0, lead_bass_db: 10.0, lead_low_db: 12.0, strip_db: 6.0, strip_keep: 0.4, step: 0.5, step_club: 3.0, cut: 0.3, mix_step_db: 8.0 }
     }
 }
 
@@ -290,8 +307,8 @@ pub(super) fn fuse(inp: &Input<'_>) -> (Candidate, Report) {
     let d4 = inp.dsp4.segmenter.clone().unwrap_or_default();
     let mut rep = Report { algo: if inp.force_model { "model" } else if inp.model.is_some() { "auto" } else { "analysis" }.into(), form: d4.form, form_score: d4.form_score, form_why: d4.form_why.clone(), ..Default::default() };
 
-    let v3 = on_bars(inp.v3, fb, Method::Analysis);
-    let dsp4 = on_bars(inp.dsp4, fb, Method::Analysis);
+    let v3 = on_bars(inp.v3, fb, inp.beats, Method::Analysis);
+    let dsp4 = on_bars(inp.dsp4, fb, inp.beats, Method::Analysis);
     // the model's sections, decoded on the same bar lines, and what the stems do per bar
     let mut ml: Vec<Sec> = vec![];
     let mut stems: Option<sections_ml::StemBars> = None;
@@ -348,21 +365,29 @@ pub(super) fn fuse(inp: &Input<'_>) -> (Candidate, Report) {
             // the section after a pull-back starts where the pull-back's peak does: that boundary counts
             strength[s.a] += v.w * (0.5 + 0.5 * s.bconf);
         }
+        // a method's phrase cuts are weak boundaries: they stay cuts unless the vote changes class there
+        for s in &v.secs {
+            for &c in &s.cuts {
+                if c > 0 && c < n {
+                    strength[c] += v.w * p.cut;
+                }
+            }
+        }
     }
     // the bass or the drums coming in or going out on a bar line: from the stems, else the mix's bass band
+    let low: Vec<f32> = (0..n)
+        .map(|b| {
+            let (x, y) = (beat_at(inp.beats, fb[b]).min(inp.low_db.len()), if b + 1 < n { beat_at(inp.beats, fb[b + 1]) } else { inp.beats.len() }.min(inp.low_db.len()));
+            if y > x {
+                10.0 * (inp.low_db[x..y].iter().map(|d| 10f32.powf(d / 10.0)).sum::<f32>() / (y - x) as f32).max(1e-9).log10()
+            } else {
+                -90.0
+            }
+        })
+        .collect();
     let steps: Vec<Option<&'static str>> = match &stems {
         Some(st) => st.steps.clone(),
         None => {
-            let low: Vec<f32> = (0..n)
-                .map(|b| {
-                    let (x, y) = (beat_at(inp.beats, fb[b]).min(inp.low_db.len()), if b + 1 < n { beat_at(inp.beats, fb[b + 1]) } else { inp.beats.len() }.min(inp.low_db.len()));
-                    if y > x {
-                        10.0 * (inp.low_db[x..y].iter().map(|d| 10f32.powf(d / 10.0)).sum::<f32>() / (y - x) as f32).max(1e-9).log10()
-                    } else {
-                        -90.0
-                    }
-                })
-                .collect();
             let usual = super::percentile(&low, 0.9);
             let mut out = vec![None; n];
             for b in 2..n.saturating_sub(1) {
@@ -384,7 +409,7 @@ pub(super) fn fuse(inp: &Input<'_>) -> (Candidate, Report) {
     let mut cuts: Vec<usize> = vec![0];
     let mut b = 1;
     while b < n {
-        if strength[b] <= 0.0 || (steps[b].is_some() && voters.iter().all(|v| v.secs.iter().all(|s| s.a.abs_diff(b) > p.join_bars))) {
+        if strength[b] <= 0.0 || (steps[b].is_some() && voters.iter().all(|v| v.secs.iter().all(|s| s.a.abs_diff(b) > p.join_bars && s.cuts.iter().all(|c| c.abs_diff(b) > p.join_bars)))) {
             // (a stem step alone, with no method's boundary near it, is not a section start)
             b += 1;
             continue;
@@ -618,13 +643,18 @@ pub(super) fn fuse(inp: &Input<'_>) -> (Candidate, Report) {
             let (a, b) = (merged[k].a, merged[k].b);
             if class_of(merged[k].kind) == Class::Peak && b - a >= 6 && k > 0 {
                 let body = level(a + (b - a) / 2, b).max(level(a, b));
-                // (stems) the bass the peak has, and bars at its start still without it
-                let bass = stems.as_ref().map(|st| {
-                    let mut v: Vec<f32> = st.levels[a + (b - a) / 2..b.min(st.levels.len())].iter().map(|l| l[sections_ml::BASS]).collect();
+                // the bass the peak has (the bass stem, else the mix's bass band: kick and bass), and bars at its
+                // start still without it
+                let med = |v: &mut Vec<f32>| {
                     v.sort_by(|x, y| x.total_cmp(y));
-                    (st, v.get(v.len() / 2).copied().unwrap_or(-90.0))
-                });
-                let no_bass = |r: usize| bass.as_ref().is_some_and(|(st, body_bass)| p.lead_bass_db > 0.0 && *body_bass > st.reference[sections_ml::BASS] - 12.0 && st.levels[r][sections_ml::BASS] < body_bass - p.lead_bass_db);
+                    v.get(v.len() / 2).copied().unwrap_or(-90.0)
+                };
+                let (body_bass, top_bass, need) = match &stems {
+                    Some(st) => (med(&mut st.levels[a + (b - a) / 2..b.min(st.levels.len())].iter().map(|l| l[sections_ml::BASS]).collect()), st.reference[sections_ml::BASS], p.lead_bass_db),
+                    None => (med(&mut low[a + (b - a) / 2..b].to_vec()), super::percentile(&low, 0.9), p.lead_low_db),
+                };
+                let bass_at = |r: usize| stems.as_ref().map_or(low[r], |st| st.levels[r][sections_ml::BASS]);
+                let no_bass = |r: usize| need > 0.0 && body_bass > top_bass - 12.0 && bass_at(r) < body_bass - need;
                 let mut r = a;
                 while r < (a + (b - a) / 2).min(a + 8) && (bar_db[r] < body - p.lead_db || no_bass(r)) {
                     r += 1;
@@ -759,7 +789,20 @@ fn finish(inp: &Input<'_>, fb: &[f64], secs: Vec<Sec>, kv: &[SectionKind], kd: &
         rep.sections.push(SectionWhy { start_bar: s.a, kind: s.kind, method: s.method, confidence: s.confidence, votes, why: s.why.clone() });
     }
     rep.confidence = conf_sum / rep.sections.len().max(1) as f32;
-    out.drop1 = inp.dsp4.drop1.clone().or_else(|| inp.v3.drop1.clone());
-    out.segmenter = inp.dsp4.segmenter.clone();
+    // (dsp4's form and track-level report; its per-section rows belong to its own section list)
+    out.segmenter = inp.dsp4.segmenter.clone().map(|mut r| {
+        r.sections.clear();
+        r
+    });
     out
+}
+
+impl Report {
+    /// Record why the model's frames were not there (after the analysis; the fusion itself only knows it had none).
+    pub fn without_model(&mut self, u: &sections_ml::Unavailable) {
+        if !self.model_used {
+            self.model_note = u.why.clone();
+            self.model_pending = u.later;
+        }
+    }
 }

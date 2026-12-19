@@ -457,8 +457,9 @@ pub fn structure_outputs_with(p: PcmView<'_>, grid: &BeatGrid, existing: &[Exist
     (segs, cues)
 }
 
-/// [secml] [`structure_outputs`] for a file: when the section model is on (`sections_ml::enabled`), its
-/// sections replace the DSP ones and the third value is its report (stored as the `sections_why` blob).
+/// [fuse] [`structure_outputs`] for a file: under "auto" / "model" the structure model's frames are fetched
+/// (`sections_ml::fetch`: prepared stems only, unless this thread may separate) and fused in. The third value
+/// is the fusion's report (stored as the `sections_why` blob); None for the development segmenters.
 pub fn structure_outputs_for(
     file: Option<&std::path::Path>,
     p: PcmView<'_>,
@@ -466,14 +467,19 @@ pub fn structure_outputs_for(
     existing: &[ExistingCue],
     opts: &CueOptions,
     seg: &sections::segment::Options<'_>,
-) -> (Vec<SegmentOut>, Vec<AutoCue>, Option<crate::sections_ml::Report>) {
+) -> (Vec<SegmentOut>, Vec<AutoCue>, Option<sections::fuse::Report>) {
     let dur = p.duration();
-    let mut a = sections::analyse_for_grid_with(p.samples, p.channels.max(1) as usize, p.sample_rate, grid, seg);
-    // on the deck's bar lines (the analysis runs on a constant grid of its own for a tempo-mapped track)
-    let ml_report = file.filter(|_| crate::sections_ml::enabled()).and_then(|f| {
-        let downbeats: Vec<f64> = grid.beats(dur).iter().filter(|b| b.in_bar == 1).map(|b| b.time).collect();
-        crate::sections_ml::refine_on(&mut a, f, p, Some(&downbeats))
-    });
+    let algo = seg.algo.unwrap_or_else(sections::segment::algo);
+    let fetched = if algo.fused() && seg.model.is_none() { Some(crate::sections_ml::fetch(algo, file, p)) } else { None };
+    // the deck's bar lines when the analysis runs on a constant grid of its own (a tempo-mapped or 3/4 grid)
+    let own_grid = !(grid.beats_per_bar == 4 && sections::grid_is_constant(grid, dur));
+    let downbeats: Vec<f64> = if own_grid && algo.fused() { grid.beats(dur).iter().filter(|b| b.in_bar == 1).map(|b| b.time).collect() } else { vec![] };
+    let seg = sections::segment::Options { model: seg.model.or(fetched.as_ref().and_then(|f| f.as_ref().ok())), bars: seg.bars.or((downbeats.len() >= 8).then_some(&downbeats[..])), ..*seg };
+    let mut a = sections::analyse_for_grid_with(p.samples, p.channels.max(1) as usize, p.sample_rate, grid, &seg);
+    if let (Some(rep), Some(Err(u))) = (a.fused.as_mut(), &fetched) {
+        rep.without_model(u);
+    }
+    let ml_report = a.fused.clone();
     let bars = cues::Bars::new(grid, dur, &a);
     let mut segs: Vec<SegmentOut> = vec![];
     let ph = bars.phrases();
@@ -499,6 +505,11 @@ pub fn structure_outputs_for(
         if let Some(info) = a.segmenter.as_ref().and_then(|r| r.sections.get(i)) {
             label += &format!(" · self-check {:.0}%: {}", info.confidence * 100.0, info.checks);
         }
+        // [fuse] who decided the section and how sure: "decided by the model (84%): v3 verse · dsp4 chorus · model chorus"
+        let fused = a.fused.as_ref().and_then(|r| r.sections.get(i));
+        if let Some(w) = fused {
+            label = format!("decided by {} ({:.0}%) · {} · {}", w.method.label(), w.confidence * 100.0, w.votes, label);
+        }
         segs.push(SegmentOut {
             level: "section".into(),
             start_ms: starts[i] * 1000.0,
@@ -506,7 +517,7 @@ pub fn structure_outputs_for(
             kind: Some(s.kind.as_str().into()),
             label: Some(label),
             energy: Some(s.energy as f64),
-            confidence: b.map(|b| b.confidence as f64),
+            confidence: fused.map(|w| w.confidence as f64).or(b.map(|b| b.confidence as f64)),
         });
     }
     let planned = cues::plan(grid, dur, &a, opts);
@@ -575,7 +586,7 @@ impl Analyzer for StructureAnalyzer {
             .read(|c| {
                 let grids = summit_core::library::grids(c, id)?;
                 let locked: bool = c.query_row("SELECT grid_locked FROM tracks WHERE id = ?", [id], |r| r.get(0)).unwrap_or(false);
-                // [segment] the `sections_algo` setting ("v3" | "dsp4"; absent = the process-wide choice) and the
+                // [segment] the `sections_algo` setting ("auto" | "analysis" | "model"; absent = the process-wide choice) and the
                 // track's stored vocal spans (the stem detector's when the app made them)
                 let algo: Option<String> = c.query_row("SELECT value FROM settings WHERE key = 'sections_algo'", [], |r| r.get(0)).ok();
                 let vocals: Option<Vec<u8>> = c.query_row("SELECT data FROM analysis_blobs WHERE track_id = ?1 AND kind = ?2", (id, crate::vocals::VOCALS_KIND), |r| r.get(0)).ok();
@@ -583,7 +594,7 @@ impl Analyzer for StructureAnalyzer {
             })
             .map_err(|e| e.to_string())?;
         let seg_vocals: Option<crate::vocals::Vocals> = seg_vocals.and_then(|d| serde_json::from_slice(&d).ok());
-        let seg = sections::segment::Options { algo: seg_algo.as_deref().and_then(sections::segment::Algo::parse), vocals: seg_vocals.as_ref().map(|v| v.spans.as_slice()) };
+        let seg = sections::segment::Options { algo: seg_algo.as_deref().and_then(sections::segment::Algo::parse), vocals: seg_vocals.as_ref().map(|v| v.spans.as_slice()), ..Default::default() };
         let pick = stored
             .iter()
             .find(|g| g.is_active && g.source == "user")
@@ -601,7 +612,7 @@ impl Analyzer for StructureAnalyzer {
         })?
         .ok_or_else(|| "no beatgrid".to_string())?;
         let mut out = vec![Output::Segments(segs), Output::Cues(auto.iter().map(to_core_cue).collect())];
-        // [secml] what made the sections (the model, or why it fell back to the DSP ones)
+        // [fuse] who decided each section, whether the model ran (or why not)
         if let Some(r) = ml_report {
             out.push(Output::Blob { kind: crate::sections_ml::WHY_BLOB.into(), format: "json".into(), data: serde_json::to_vec(&r).map_err(|e| e.to_string())? });
         }

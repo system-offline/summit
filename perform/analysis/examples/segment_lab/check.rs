@@ -395,7 +395,13 @@ fn base_title(t: &str) -> String {
 
 pub fn run(list: &[Row], args: &[String]) {
     let do_stab = args.iter().any(|a| a == "--stability");
-    let out_path = args.iter().find(|a| !a.starts_with("--")).cloned();
+    let opt = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1).cloned());
+    let frames_dir = opt("--frames").map(std::path::PathBuf::from);
+    let pair: Vec<Algo> = opt("--pair").unwrap_or_else(|| "v3,dsp4".into()).split(',').map(|a| Algo::parse(a).expect("--pair: v3 | dsp4 | analysis | auto | model")).collect();
+    assert!(pair.len() == 2, "--pair A,B");
+    let names = format!("{} → {}", pair[0].as_str(), pair[1].as_str());
+    let optvals: Vec<String> = ["--frames", "--pair"].iter().filter_map(|k| opt(k)).collect();
+    let out_path = args.iter().find(|a| !a.starts_with("--") && !optvals.contains(a)).cloned();
     segment::set_debug(true);
     let next = Mutex::new(0usize);
     let results: Mutex<Vec<TrackOut>> = Mutex::new(vec![]);
@@ -413,11 +419,24 @@ pub fn run(list: &[Row], args: &[String]) {
                 if pcm.duration() < 60.0 || pcm.duration() > 900.0 {
                     continue;
                 }
-                let a4 = super::run(&pcm, r, Algo::Dsp4);
-                let Some(d) = segment::take_debug() else { continue };
-                let a3 = super::run(&pcm, r, Algo::V3);
-                let Some(rep) = a4.segmenter.clone() else { continue };
-                let stab = do_stab.then(|| [stability(&pcm, r, Algo::V3, &a3), stability(&pcm, r, Algo::Dsp4, &a4)]);
+                // [fuse] `--pair A,B` (v3 | dsp4 | analysis | auto | model; default v3,dsp4); auto / model read the
+                // cached model frames (`--frames DIR`, DIR/<id>.mf) and skip tracks without them
+                let frames = frames_dir.as_ref().and_then(|d| std::fs::read(d.join(format!("{}.mf", r.id))).ok()).and_then(|b| summit_analysis::sections_ml::ModelFrames::from_bytes(&b));
+                if pair.iter().any(|a| a.wants_model()) && frames.is_none() {
+                    continue;
+                }
+                let run_as = |algo: Algo| analyse_with(&pcm.samples, pcm.channels as usize, pcm.sample_rate, r.bpm, r.first, r.bpm.is_finite(), &Options { algo: Some(algo), model: frames.as_ref(), ..Default::default() });
+                let a4 = run_as(pair[1]);
+                let Some(d) = segment::take_debug().or_else(|| {
+                    super::run(&pcm, r, Algo::Dsp4);
+                    segment::take_debug()
+                }) else {
+                    continue;
+                };
+                let a3 = run_as(pair[0]);
+                let _ = segment::take_debug();
+                let Some(rep) = a4.segmenter.clone().or_else(|| a3.segmenter.clone()).or_else(|| super::run(&pcm, r, Algo::Dsp4).segmenter) else { continue };
+                let stab = (do_stab && frames.is_none()).then(|| [stability(&pcm, r, pair[0], &a3), stability(&pcm, r, pair[1], &a4)]);
                 let t = TrackOut {
                     row: r.clone(),
                     m: [measure(&a3, &d), measure(&a4, &d)],
@@ -501,7 +520,7 @@ pub fn run(list: &[Row], args: &[String]) {
             println!("{} {} missed steps: {}", t.row.id, t.row.title, miss.join(" "));
         }
     }
-    println!("\n### Label-free checks, v3 → dsp4 ({} tracks)\n", res.len());
+    println!("\n### Label-free checks, {names} ({} tracks)\n", res.len());
     println!("| group | n | sections | cost/min | vocal entry on bar | ±1 bar | early:late | level step on bar | ±1 bar | early:late | builds ending on a lift | build bars past lift /track | coherence (n) |");
     println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     for (g, v) in &groups {
@@ -528,7 +547,7 @@ pub fn run(list: &[Row], args: &[String]) {
         );
     }
     if do_stab {
-        println!("\n### Stability under −6 dB, a +4 dB treble tilt and a 1.5 % stretch (mean of the three), v3 → dsp4\n");
+        println!("\n### Stability under −6 dB, a +4 dB treble tilt and a 1.5 % stretch (mean of the three), {names}\n");
         println!("| group | n | section starts kept (F) | time with the same label |");
         println!("|---|---|---|---|");
         for (g, v) in &groups {
@@ -566,7 +585,7 @@ pub fn run(list: &[Row], args: &[String]) {
         println!("| {name} | {} | {:.0}% | {:.0}% | {:.2} | {:.0}% | {:.0}% |", ch.len(), 100.0 * ch.iter().map(|t| t.self_check).sum::<f32>() / n, 100.0 * ch.iter().map(|t| t.plaus).sum::<f32>() / n, ch.iter().map(|t| t.m[1].cost).sum::<f32>() / n, 100.0 * st(0), 100.0 * st(1));
     }
     // versions of the same song
-    println!("\n### Versions of one song (section starts carried through the harmony), v3 → dsp4\n");
+    println!("\n### Versions of one song (section starts carried through the harmony), {names}\n");
     let mut fam: BTreeMap<String, Vec<&TrackOut>> = BTreeMap::new();
     for t in &res {
         let artist: String = t.row.title.split(" — ").nth(1).unwrap_or("").to_lowercase().chars().filter(|c| c.is_alphanumeric()).take(8).collect();

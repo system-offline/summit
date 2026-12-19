@@ -37,12 +37,17 @@ pub fn analyze(req: &AnalysisRequest, progress: &dyn Fn(f32), cancel: &AtomicBoo
     }
     progress(0.65);
     let offset = if req.beat_offset_ms.is_finite() { req.beat_offset_ms / 1000.0 } else { 0.0 };
-    let mut a = analyse_pcm(&pcm, sr, req.bpm, offset);
-    // [secml] sections from the structure model when that is on (Settings › Sections); otherwise, and when
-    // the model cannot run, the DSP sections above stay
-    if summit_analysis::sections_ml::enabled() {
-        progress(0.8);
-        summit_analysis::sections_ml::refine(&mut a, Path::new(&req.path), summit_analysis::PcmView { sample_rate: sr, channels: 2, samples: &pcm });
+    // [fuse] the section choice (Settings › Sections): under "auto" / "model" the structure model's frames are
+    // fused in when the track's stems are at hand (or, on a thread that may separate, made now: the show
+    // generator); any failure leaves the analysis' own sections, with the reason in `a.fused`
+    let algo = summit_analysis::sections::segment::algo();
+    let view = summit_analysis::PcmView { sample_rate: sr, channels: 2, samples: &pcm };
+    let fetched = if algo.fused() { Some(summit_analysis::sections_ml::fetch(algo, Some(Path::new(&req.path)), view)) } else { None };
+    progress(0.8);
+    let opts = summit_analysis::sections::segment::Options { algo: Some(algo), model: fetched.as_ref().and_then(|f| f.as_ref().ok()), ..Default::default() };
+    let mut a = analyse_with(&pcm, 2, sr, req.bpm, offset, false, &opts);
+    if let (Some(rep), Some(Err(u))) = (a.fused.as_mut(), &fetched) {
+        rep.without_model(u);
     }
     drop(pcm);
     if cancelled() {

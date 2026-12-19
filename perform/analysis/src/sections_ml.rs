@@ -104,32 +104,33 @@ impl ModelFrames {
     }
 }
 
-/// Gives the model's output for a track: the file (to find cached stems) and its decoded audio.
-pub type SectionModel = Arc<dyn Fn(&Path, crate::PcmView<'_>) -> Result<ModelFrames, String> + Send + Sync>;
-
-// ------------------------------------------------------------------ the switch
-
-/// 0 = not set (then `SUMMIT_SECTIONS_ALGO=ml`), 1 = off, 2 = on.
-static ENABLED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-/// Turn the model pass on or off for the whole process (the app calls this from its `sections_algo` setting:
-/// "ml" = on).
-pub fn set_enabled(on: bool) {
-    ENABLED.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+/// What a caller lets the provider do to get a track's stems.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stems {
+    /// Only the track's prepared stems (the stems cache): the library queue. Never separates.
+    Cached,
+    /// Prepared stems, else a separation now (seconds of GPU): a track loaded on a deck, a show being made.
+    Separate,
 }
 
-/// Whether sections come from the model: [`set_enabled`], else `SUMMIT_SECTIONS_ALGO=ml`.
-pub fn enabled() -> bool {
-    match ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
-        1 => false,
-        2 => true,
-        _ => std::env::var("SUMMIT_SECTIONS_ALGO").map(|s| s.trim().eq_ignore_ascii_case("ml")).unwrap_or(false),
-    }
+/// Why the model's output is not there for a track.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Unavailable {
+    pub why: String,
+    /// It would run with [`Stems::Separate`]: the track gets the model's sections when it is loaded on a deck
+    /// or a show is made for it.
+    pub later: bool,
 }
+
+/// Gives the model's output for a track: the file (to find cached stems), its decoded audio, and whether it
+/// may separate.
+pub type SectionModel = Arc<dyn Fn(&Path, crate::PcmView<'_>, Stems) -> Result<ModelFrames, Unavailable> + Send + Sync>;
+
+// ------------------------------------------------------------------ the provider
 
 static PROVIDER: std::sync::RwLock<Option<SectionModel>> = std::sync::RwLock::new(None);
 
-/// The app's model runner (`perform_ffi` registers it when the model is installed). None = no model.
+/// The app's model runner (`perform_ffi` registers it). None = no model.
 pub fn set_provider(p: Option<SectionModel>) {
     *PROVIDER.write().unwrap() = p;
 }
@@ -138,34 +139,41 @@ pub fn provider() -> Option<SectionModel> {
     PROVIDER.read().unwrap().clone()
 }
 
-/// The analysis blob (JSON of [`Report`]) the "structure" analyzer stores next to the segments when the
-/// model pass is on: what made the sections, per-section function / evidence / stems, or why it fell back.
-pub const WHY_BLOB: &str = "sections_why";
-
-/// The model pass for one track, when it is on ([`enabled`]): replaces `a`'s sections and returns the report.
-/// None = the pass is off. A missing model or a failure leaves `a` as the DSP analysis made it and says so in
-/// the report (`algo: "dsp"`, `fallback`): never a silent fallback.
-pub fn refine(a: &mut Analysis, path: &Path, pcm: crate::PcmView<'_>) -> Option<Report> {
-    refine_on(a, path, pcm, None)
+thread_local! {
+    static ALLOW: std::cell::Cell<Stems> = const { std::cell::Cell::new(Stems::Cached) };
 }
 
-/// [`refine`] on the given bar lines (None = the analysis' own).
-pub fn refine_on(a: &mut Analysis, path: &Path, pcm: crate::PcmView<'_>, bars: Option<&[f64]>) -> Option<Report> {
-    if !enabled() {
-        return None;
+/// Run `f` with this thread's analyses allowed to separate stems for the model (`Stems::Separate`): one track
+/// the user is about to play or make a show for. Everything else (the library queue) only uses prepared stems.
+pub fn with_stems<R>(allow: Stems, f: impl FnOnce() -> R) -> R {
+    let was = ALLOW.with(|c| c.replace(allow));
+    let r = f();
+    ALLOW.with(|c| c.set(was));
+    r
+}
+
+pub fn allowed() -> Stems {
+    ALLOW.with(|c| c.get())
+}
+
+/// The model's frames for a track when the section choice wants them (`segment::Algo::wants_model`) and the
+/// provider can give them under this thread's [`allowed`] policy; else why not.
+pub fn fetch(algo: crate::sections::segment::Algo, path: Option<&Path>, pcm: crate::PcmView<'_>) -> Result<ModelFrames, Unavailable> {
+    if !algo.wants_model() {
+        return Err(Unavailable { why: "Sections is set to Analysis".into(), later: false });
     }
-    let fallback = |why: String| Report { algo: "dsp".into(), fallback: why, ..Default::default() };
-    let Some(run) = provider() else {
-        return Some(fallback("the section model is not installed".into()));
+    let Some(path) = path else {
+        return Err(Unavailable { why: "no file to find stems for".into(), later: false });
     };
-    Some(match run(path, pcm) {
-        Ok(m) => match bars {
-            Some(b) if b.len() >= 2 => apply_on_bars(a, &m, &Params::default(), b),
-            _ => apply(a, &m, &Params::default()),
-        },
-        Err(e) => fallback(e),
-    })
+    let Some(run) = provider() else {
+        return Err(Unavailable { why: "the section model is not installed".into(), later: false });
+    };
+    run(path, pcm, allowed())
 }
+
+/// The analysis blob (JSON of `sections::fuse::Report`) the "structure" analyzer stores next to the segments:
+/// which method decided each section and how sure, whether the model ran, or why not.
+pub const WHY_BLOB: &str = "sections_why";
 
 // ------------------------------------------------------------------ decoding
 

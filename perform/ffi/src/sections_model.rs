@@ -1,20 +1,27 @@
-//! [secml] The section model for the analysis queue and the lighting analysis: `summit_ml::allin1` on a
-//! track's four stems, behind `summit_analysis::sections_ml`'s provider. See perform/ml/SECTIONS_MODELS.md.
+//! [secml] [fuse] The section model for the analysis queue and the lighting analysis: `summit_ml::allin1` on a
+//! track's four stems, behind `summit_analysis::sections_ml`'s provider. See perform/ml/SECTIONS_MODELS.md and
+//! perform/SECTIONS_EVAL.md ("auto").
 //!
 //! Stems: the track's prepared stems when the stems cache has them (vocals / drums / bass FLACs; "other" is
-//! the mix minus those, as on the deck), else a separation in memory on this module's own thread (the same
-//! htdemucs as Perform's stems; nothing is written to the stems cache).
+//! the mix minus those, as on the deck). Only a caller that may separate (`sections_ml::Stems::Separate`: a
+//! track loaded on a deck, a show being made) gets a separation in memory on this module's own thread (the
+//! same htdemucs as Perform's stems; nothing is written to the stems cache). The library queue never
+//! separates: a track without prepared stems keeps the fused analysis until it is loaded.
 //!
-//! `sections.model {}` → status for Settings; the `sections_algo` setting ("ml" | anything else) turns the
-//! model pass on (`sections.set_algo {algo}` stores it and applies it at once).
+//! `sections.model {}` → status for Settings; `sections.set_algo {algo}` stores the `sections_algo` setting
+//! ("auto" | "analysis" | "model") and applies it; `sections.ensure {id | uid}` asks for a track's model pass
+//! (deck load): queued here, run one at a time, held while the analysis queue is paused (a deck plays);
+//! `sections.why {id | uid}` → the track's fusion report.
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::AtomicI32;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use summit_analysis::sections_ml::{self, ModelFrames};
+use summit_analysis::sections::segment::{self, Algo};
+use summit_analysis::sections_ml::{self, ModelFrames, Stems, Unavailable};
 use summit_analysis::PcmView;
 use summit_ml::allin1;
 
@@ -67,7 +74,7 @@ fn mono_of(interleaved: &[f32]) -> Vec<f32> {
 
 /// Bass, drums, other, vocals (mono, 44.1 kHz) from the stems cache, when the track has prepared stems that
 /// line up with `mix` (interleaved stereo, 44.1 kHz).
-fn cached(path: &Path, mix: &[f32]) -> Option<[Vec<f32>; 4]> {
+pub fn cached(path: &Path, mix: &[f32]) -> Option<[Vec<f32>; 4]> {
     let dir = perform_stems::Config::default().cache_dir.join(perform_stems::cache_key(path).ok()?);
     let meta: perform_stems::Meta = serde_json::from_slice(&std::fs::read(dir.join("meta.json")).ok()?).ok()?;
     if meta.version != perform_stems::META_VERSION {
@@ -91,20 +98,55 @@ fn cached(path: &Path, mix: &[f32]) -> Option<[Vec<f32>; 4]> {
     Some([mono_of(&b[..n]), mono_of(&d[..n]), mono_of(&other), mono_of(&v[..n])])
 }
 
+/// What went wrong last (a GPU failure, a time-out), for Settings: (when, track file name, message).
+fn last_error() -> &'static Mutex<Option<(Instant, String, String)>> {
+    static E: OnceLock<Mutex<Option<(Instant, String, String)>>> = OnceLock::new();
+    E.get_or_init(|| Mutex::new(None))
+}
+
+fn weights() -> std::path::PathBuf {
+    perform_stems::Config::default().models_dir.join("htdemucs.safetensors")
+}
+
+/// How long a separation may take before the track falls back to the analysis (a stuck GPU job).
+const SEPARATE_TIMEOUT: Duration = Duration::from_secs(180);
+
 /// The model's frames for a track (the provider `summit_analysis::sections_ml` calls).
-pub fn frames(path: &Path, pcm: PcmView<'_>) -> Result<ModelFrames, String> {
+pub fn frames(path: &Path, pcm: PcmView<'_>, allow: Stems) -> Result<ModelFrames, Unavailable> {
+    let fail = |why: String, later: bool| Unavailable { why, later };
     if !allin1::available() {
-        return Err(format!("the section model is not installed ({})", allin1::model_path().display()));
+        return Err(fail(format!("the section model is not installed ({})", allin1::model_path().display()), false));
     }
     let t = Instant::now();
-    let mix = stereo_441(pcm)?;
+    let mix = stereo_441(pcm).map_err(|e| fail(e, false))?;
     let (stems, source) = match cached(path, &mix) {
         Some(s) => (s, "prepared stems"),
+        None if allow == Stems::Cached => {
+            return Err(fail("no prepared stems yet: the model listens when the track is loaded on a deck or a show is made for it".into(), true));
+        }
         None => {
+            if !weights().is_file() {
+                return Err(fail("the stem separator's model is not downloaded yet (prepare stems for one track in Perform)".into(), true));
+            }
             let n = mix.len() / 2;
             let (tx, rx) = mpsc::channel();
-            separator().lock().unwrap().send((mix, tx)).map_err(|_| "the separation thread stopped".to_string())?;
-            let out = rx.recv().map_err(|_| "the separation thread stopped".to_string())??;
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let gpu = |e: String| {
+                // any separation failure (Metal time-out under contention, out of memory): the analysis' sections
+                // stay, the reason is kept for the "why" and for Settings, and the next load tries again
+                *last_error().lock().unwrap_or_else(|x| x.into_inner()) = Some((Instant::now(), name.clone(), e.clone()));
+                fail(format!("stem separation failed ({e}); the analysis' sections are used"), true)
+            };
+            separator().lock().unwrap_or_else(|e| e.into_inner()).send((mix, tx)).map_err(|_| gpu("the separation thread stopped".into()))?;
+            let out = match rx.recv_timeout(SEPARATE_TIMEOUT) {
+                Ok(Ok(o)) => o,
+                Ok(Err(e)) => return Err(gpu(e)),
+                Err(mpsc::RecvTimeoutError::Timeout) => return Err(gpu(format!("no answer from the GPU in {} s", SEPARATE_TIMEOUT.as_secs()))),
+                Err(_) => return Err(gpu("the separation thread stopped".into())),
+            };
+            if out.len() < 8 * n {
+                return Err(gpu("the separator returned too little audio".into()));
+            }
             // htdemucs' sources are drums, bass, other, vocals (planar stereo); the model wants bass first
             let m = |k: usize| -> Vec<f32> { (0..n).map(|i| 0.5 * (out[k * 2 * n + i] + out[k * 2 * n + n + i])).collect() };
             ([m(1), m(0), m(2), m(3)], "separated for this analysis")
@@ -113,7 +155,7 @@ pub fn frames(path: &Path, pcm: PcmView<'_>) -> Result<ModelFrames, String> {
     let stems_ms = t.elapsed().as_secs_f64() * 1000.0;
     let (spec, n) = allin1::stem_spectrograms([&stems[0], &stems[1], &stems[2], &stems[3]]);
     let stems_db = allin1::stem_levels_db(&spec, n);
-    let a = allin1::run_spec(&spec, n)?;
+    let a = allin1::run_spec(&spec, n).map_err(|e| fail(format!("the section model failed ({e}); the analysis' sections are used"), false))?;
     Ok(ModelFrames {
         fps: allin1::FPS,
         boundary: a.section,
@@ -126,29 +168,151 @@ pub fn frames(path: &Path, pcm: PcmView<'_>) -> Result<ModelFrames, String> {
     })
 }
 
-/// Called once at `sc_open`: hand the provider to the analysis crate and apply the stored setting.
+/// Called once at `sc_open`: hand the provider to the analysis crate and apply the stored setting
+/// (absent = "auto").
 pub fn register(setting: &serde_json::Value) {
     sections_ml::set_provider(Some(Arc::new(frames)));
     // an explicit SUMMIT_SECTIONS_ALGO wins over the setting (development)
     if std::env::var_os("SUMMIT_SECTIONS_ALGO").is_none() {
-        sections_ml::set_enabled(setting.as_str() == Some("ml"));
+        segment::set_algo(setting.as_str().and_then(Algo::parse).unwrap_or_default());
     }
 }
 
-/// `sections.model {}` → `{"algo": "ml" | "dsp", "active": "ml" | "dsp", "model_present", "model_path",
-/// "folds", "stems_ready", "note"}`. `algo` is the setting; `active` is what a track analysed now gets (the
-/// model only when it is on, installed, and the separator's weights are there).
-pub fn status() -> serde_json::Value {
-    let on = sections_ml::enabled();
+// ------------------------------------------------------------------ the lazy model pass (deck load)
+
+struct Lazy {
+    queue: VecDeque<i64>,
+    running: Option<i64>,
+    worker: bool,
+    done: usize,
+}
+
+fn lazy() -> &'static Mutex<Lazy> {
+    static L: OnceLock<Mutex<Lazy>> = OnceLock::new();
+    L.get_or_init(|| Mutex::new(Lazy { queue: VecDeque::new(), running: None, worker: false, done: 0 }))
+}
+
+/// Whether the track's stored sections already had the model (`sections_why`), and the stored note.
+fn stored(core: &summit_core::Core, id: i64) -> Option<serde_json::Value> {
+    core.db
+        .read(|c| Ok(c.query_row("SELECT data FROM analysis_blobs WHERE track_id = ?1 AND kind = ?2", (id, sections_ml::WHY_BLOB), |r| r.get::<_, Vec<u8>>(0)).ok()))
+        .ok()
+        .flatten()
+        .and_then(|d| serde_json::from_slice(&d).ok())
+}
+
+/// `sections.ensure {id | uid}` → `{"state": "done" | "queued" | "held" | "off" | "unavailable", "note"?}`: ask
+/// for the model pass of one track (the app calls it when a track is loaded on a deck). Returns at once; the
+/// pass runs on this module's worker, one track at a time, and waits while the analysis queue is paused (a
+/// deck is playing, Live mode). Never library-wide: only tracks asked for by id.
+pub fn ensure(core: &summit_core::Core, params: &str) -> Result<serde_json::Value, String> {
+    let p: serde_json::Value = serde_json::from_str(params).map_err(|e| format!("params: {e}"))?;
+    let id = match (p.get("id").and_then(serde_json::Value::as_i64), p.get("uid").and_then(serde_json::Value::as_str)) {
+        (Some(id), _) => id,
+        (None, Some(uid)) => core.db.read(|c| Ok(c.query_row("SELECT id FROM tracks WHERE uid = ?", [uid], |r| r.get::<_, i64>(0)).ok())).map_err(|e| e.to_string())?.ok_or("no such track")?,
+        _ => return Err("id or uid: missing".into()),
+    };
+    if !segment::algo().wants_model() {
+        return Ok(serde_json::json!({"state": "off"}));
+    }
+    if !allin1::available() {
+        return Ok(serde_json::json!({"state": "unavailable", "note": "the section model is not installed"}));
+    }
+    let why = stored(core, id);
+    if why.as_ref().is_some_and(|w| w["model_used"] == true && w["algo"] == segment::algo().as_str()) {
+        return Ok(serde_json::json!({"state": "done"}));
+    }
+    let mut l = lazy().lock().unwrap_or_else(|e| e.into_inner());
+    if l.running != Some(id) && !l.queue.contains(&id) {
+        l.queue.push_back(id);
+    }
+    if !l.worker {
+        l.worker = true;
+        let (db_queue, db) = (core.analysis.clone(), core.db.clone());
+        std::thread::Builder::new()
+            .name("summit-sections-lazy".into())
+            .spawn(move || {
+                let _ = db;
+                loop {
+                    // held while a deck plays (PerformBackgroundHold pauses the queue) or in Live mode
+                    while db_queue.paused() {
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                    let next = {
+                        let mut l = lazy().lock().unwrap_or_else(|e| e.into_inner());
+                        l.running = l.queue.pop_front();
+                        if l.running.is_none() {
+                            l.worker = false;
+                        }
+                        l.running
+                    };
+                    let Some(id) = next else { break };
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let _ = sections_ml::with_stems(Stems::Separate, || db_queue.run_now(id, &["structure".to_string()]));
+                    }));
+                    let mut l = lazy().lock().unwrap_or_else(|e| e.into_inner());
+                    l.running = None;
+                    l.done += 1;
+                }
+            })
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(serde_json::json!({"state": if core.analysis.paused() { "held" } else { "queued" }, "waiting": l.queue.len()}))
+}
+
+/// Queue (lowest priority, as `analysis.queue_missing` does) the tracks whose sections were made under another
+/// section choice or an older version. The re-analysis is the fused analysis (plus the model where stems are
+/// already prepared): it never separates, and the queue holds it while a deck plays.
+pub fn requeue_other(core: &summit_core::Core) -> Result<usize, String> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    let version = (summit_analysis::cues::CUES_VERSION + segment::algo().version_offset()) as i64;
+    let n = core
+        .db
+        .write(|c| {
+            Ok(c.execute(
+                "UPDATE analysis_state SET status = 'queued', priority = -1, queued_at = ?1, error = NULL
+                 WHERE kind = 'structure' AND status = 'done' AND version <> ?2
+                   AND track_id IN (SELECT t.id FROM tracks t JOIN files f ON f.id = t.file_id WHERE f.status = 'ok' AND t.hidden = 0)",
+                (now, version),
+            )?)
+        })
+        .map_err(|e| e.to_string())?;
+    if n > 0 {
+        core.analysis.notify();
+    }
+    Ok(n)
+}
+
+/// `sections.model {}` → `{"algo": "auto" | "analysis" | "model", "model_present", "model_path", "folds",
+/// "stems_ready", "uses_model", "waiting", "running", "held", "upgraded", "last_error"?}`. `uses_model`: the
+/// choice wants the model and its files are there (it then runs wherever a track's stems are at hand).
+pub fn status(core: Option<&summit_core::Core>) -> serde_json::Value {
+    let algo = segment::algo();
     let present = allin1::available();
-    let weights = perform_stems::Config::default().models_dir.join("htdemucs.safetensors").is_file();
+    let l = lazy().lock().unwrap_or_else(|e| e.into_inner());
+    let err = last_error().lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|e| e.0.elapsed() < Duration::from_secs(600)).map(|e| format!("{}: {}", e.1, e.2));
+    // how many tracks' sections the model has decided / are waiting for a deck load
+    let counts = core.and_then(|c| {
+        c.db.read(|c| {
+            let q = |w: &str| c.query_row(&format!("SELECT COUNT(*) FROM analysis_blobs WHERE kind = ?1 AND CAST(data AS TEXT) LIKE '%\"model_used\":{w}%'"), [sections_ml::WHY_BLOB], |r| r.get::<_, i64>(0)).unwrap_or(0);
+            Ok((q("true"), q("false")))
+        })
+        .ok()
+    });
     serde_json::json!({
-        "algo": if on { "ml" } else { "dsp" },
-        "active": if on && present && weights { "ml" } else { "dsp" },
+        "algo": algo.as_str(),
+        "uses_model": algo.wants_model() && present,
         "model_present": present,
         "model_path": allin1::model_path().parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
         "folds": allin1::folds().len(),
-        "stems_ready": weights,
+        "stems_ready": weights().is_file(),
+        "waiting": l.queue.len(),
+        "running": l.running.is_some(),
+        "held": core.is_some_and(|c| c.analysis.paused()) && (!l.queue.is_empty() || l.running.is_some()),
+        "upgraded": l.done,
+        "with_model": counts.map(|c| c.0),
+        "without_model": counts.map(|c| c.1),
+        "last_error": err,
     })
 }
 
@@ -178,14 +342,16 @@ pub fn why(core: &summit_core::Core, params: &str) -> Result<serde_json::Value, 
         .map_err(|e| e.to_string())
 }
 
-/// `sections.set_algo {algo: "ml" | "dsp"}`: store the setting and apply it now (tracks analysed from here on).
+/// `sections.set_algo {algo: "auto" | "analysis" | "model"}`: store the setting, apply it now, and queue the
+/// tracks made under another choice for re-analysis (lowest priority, no separation). Returns the status.
 pub fn set_algo(core: &summit_core::Core, params: &str) -> Result<serde_json::Value, String> {
     let p: serde_json::Value = serde_json::from_str(params).map_err(|e| format!("params: {e}"))?;
-    let algo = p.get("algo").and_then(serde_json::Value::as_str).ok_or("algo: missing")?;
-    if algo != "ml" && algo != "dsp" {
-        return Err(format!("algo: {algo:?} (ml | dsp)"));
-    }
-    core.db.write(|c| summit_core::compat::set_setting(c, SETTING, &serde_json::json!(algo))).map_err(|e| e.to_string())?;
-    sections_ml::set_enabled(algo == "ml");
-    Ok(status())
+    let name = p.get("algo").and_then(serde_json::Value::as_str).ok_or("algo: missing")?;
+    let algo = Algo::parse(name).filter(|a| a.fused()).ok_or_else(|| format!("algo: {name:?} (auto | analysis | model)"))?;
+    core.db.write(|c| summit_core::compat::set_setting(c, SETTING, &serde_json::json!(algo.as_str()))).map_err(|e| e.to_string())?;
+    segment::set_algo(algo);
+    let requeued = requeue_other(core)?;
+    let mut st = status(Some(core));
+    st["requeued"] = serde_json::json!(requeued);
+    Ok(st)
 }

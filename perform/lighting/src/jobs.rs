@@ -60,7 +60,8 @@ impl Jobs {
                     s.elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
                 };
                 let prog = |x: f32| set(&|s: &mut JobState| s.progress = x.clamp(0.0, 1.0) * 0.9);
-                let r = analyze(&req, &prog, &c).and_then(|mut a| {
+                // [fuse] making a show is the user asking for this track: the section model may separate its stems
+                let r = summit_analysis::sections_ml::with_stems(summit_analysis::sections_ml::Stems::Separate, || analyze(&req, &prog, &c)).and_then(|mut a| {
                     if c.load(Ordering::Relaxed) {
                         return Err("cancelled".to_string());
                     }

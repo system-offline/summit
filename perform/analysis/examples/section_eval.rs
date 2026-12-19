@@ -280,6 +280,8 @@ fn main() {
                 "strip" => (p.strip_db, p.strip_keep) = (f[0], f[1]),
                 "leadbass" => p.lead_bass_db = f[0],
                 "step" => p.step = f[0],
+                "cut" => p.cut = f[0],
+                "leadlow" => p.lead_low_db = f[0],
                 "stepclub" => p.step_club = f[0],
                 "mixstep" => p.mix_step_db = f[0],
                 _ => panic!("unknown parameter {k}"),

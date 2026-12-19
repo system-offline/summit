@@ -522,6 +522,122 @@ fn analyse_impl(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_o
                 vocals: &seg_vocals.0,
             });
             fused = Some(rep);
+            let mut c = c;
+            // Drop 1 and the fused section list are one thing, as in each method: the best-scoring bar; when
+            // the fused list starts a section a bar or two from it, that section start (the fusion placed it
+            // with more evidence than the score has); when it starts none there (a groove and the drop after
+            // it voted one peak), the section is split on Drop 1.
+            c.drop1 = None;
+            let on_phrase = |bar: usize| (bar + 8 - phrase_phase % 8) % 8 == 0;
+            for b in c.boundaries.iter_mut() {
+                b.on_phrase = on_phrase(b.bar);
+            }
+            // (a method's own Drop 1 note on a boundary it gave: the fused list has its own)
+            for b in c.boundaries.iter_mut() {
+                while let Some(x) = b.why.find("Drop 1 at bar") {
+                    let end = b.why[x..].find(" · ").map_or(b.why.len(), |e| x + e + " · ".len());
+                    b.why.replace_range(x..end, "");
+                }
+            }
+            let bar_of = |beat: usize| bar_beats.partition_point(|&b| b < beat);
+            let peak = |k: SectionKind| matches!(k, SectionKind::Drop | SectionKind::Chorus);
+            // split the fused section that runs across `bar` there (nothing when a section starts within 2 bars)
+            let split = |c: &mut fuse::Candidate, rep: &mut fuse::Report, bar: usize| -> bool {
+                let (beat, time) = (bar_beats[bar], bars[bar]);
+                if rep.sections.len() != c.sections.len() || c.sections.iter().skip(1).any(|x| bar_of(x.start_beat).abs_diff(bar) <= 2) {
+                    return false;
+                }
+                let Some(i) = c.sections.iter().position(|x| x.start_beat < beat && beat < x.end_beat) else { return false };
+                let whole = c.sections[i].clone();
+                let part = |kind: SectionKind, sb: usize, eb: usize, reason: String| {
+                    let m = |v: &[f32]| v[sb.min(v.len())..eb.min(v.len())].iter().sum::<f32>() / (eb - sb).max(1) as f32;
+                    Segment {
+                        kind,
+                        start: if sb == whole.start_beat { whole.start } else { time },
+                        end: if eb == whole.end_beat { whole.end } else { time },
+                        start_beat: sb,
+                        end_beat: eb,
+                        bars: ((eb - sb) as f32 / 4.0).round() as usize,
+                        energy: m(&loud_n),
+                        low: m(&low_n),
+                        high: m(&high_n),
+                        trend: whole.trend,
+                        reason,
+                        cuts: whole.cuts.iter().copied().filter(|&x| x > sb && x < eb).collect(),
+                    }
+                };
+                // the bars before Drop 1: what the analysis (v3) calls them when the fused label was the peak
+                // they lead to
+                let v3_kind = v3.sections.iter().filter(|x| x.start_beat < beat && x.end_beat > whole.start_beat).max_by_key(|x| x.end_beat.min(beat) - x.start_beat.max(whole.start_beat)).map(|x| x.kind);
+                let before_kind = match v3_kind {
+                    Some(k) if peak(whole.kind) && !peak(k) && (i == 0 || !matches!(k, SectionKind::Intro | SectionKind::Outro)) => k,
+                    _ => whole.kind,
+                };
+                let before = part(before_kind, whole.start_beat, beat, if before_kind == whole.kind { whole.reason.clone() } else { format!("{}: before Drop 1, where the track's first drop comes in (v3)", before_kind.as_str()) });
+                let after = part(whole.kind, beat, whole.end_beat, whole.reason.clone());
+                let v3b = v3.boundaries.iter().find(|b| b.bar == bar);
+                let why = v3b.map_or_else(|| "section start added at Drop 1".to_string(), |b| {
+                    let w = b.why.find("Drop 1 at bar").and_then(|x| b.why[x..].find(" · ").map(|e| &b.why[x + e + " · ".len()..])).unwrap_or(&b.why);
+                    format!("{w}; section start added at Drop 1")
+                });
+                c.boundaries.insert(i, Boundary { time, beat, bar, confidence: v3b.map_or(0.5, |b| b.confidence), moved_bars: 0, on_phrase: on_phrase(bar), drop1: false, why });
+                let mut w = rep.sections[i].clone();
+                if before_kind != whole.kind {
+                    rep.sections[i].kind = before_kind;
+                    rep.sections[i].why = before.reason.clone();
+                }
+                w.start_bar = bar;
+                w.why = format!("{} (starts on Drop 1)", w.why);
+                rep.sections.insert(i + 1, w);
+                c.sections[i] = before;
+                c.sections.insert(i + 1, after);
+                true
+            };
+            let mut added = false;
+            //             // where an analysis put its Drop 1 inside a fused peak (a groove and the drop after it voted one
+            // peak), the fused list starts a section there too
+            // (club form: in a song the model's and the analyses' choruses are not split by a drop score)
+            if let Some(rep) = fused.as_mut().filter(|r| r.form == segment::Form::Club) {
+                for d in [&v3.drop1, &dsp4.drop1].into_iter().flatten() {
+                    if c.sections.iter().any(|x| x.start_beat < d.beat && d.beat < x.end_beat && peak(x.kind)) {
+                        added |= split(&mut c, rep, d.bar);
+                    }
+                }
+            }
+            let cands = crate::drops::candidates_from(&beats, &low_n, &loud_n, &c.sections, &bars, origin, duration);
+            if let Some(first) = cands.first() {
+                let starts: Vec<usize> = c.sections.iter().skip(1).map(|s| bar_of(s.start_beat)).collect();
+                let near = starts.iter().copied().min_by_key(|b| b.abs_diff(first.bar)).filter(|b| b.abs_diff(first.bar) <= 2);
+                let mut best = near.and_then(|b| cands.iter().find(|x| x.bar == b)).unwrap_or(first).clone();
+                let mut cands = cands.clone();
+                if let Some(rep) = fused.as_mut() {
+                    if rep.form == segment::Form::Club && split(&mut c, rep, best.bar) {
+                        added = true;
+                        // scored again with the section start there
+                        cands = crate::drops::candidates_from(&beats, &low_n, &loud_n, &c.sections, &bars, origin, duration);
+                        if let Some(x) = cands.iter().find(|x| x.bar == best.bar) {
+                            best = x.clone();
+                        }
+                    }
+                }
+                let runner = cands.iter().find(|r| r.bar.abs_diff(best.bar) >= 4);
+                let margin = runner.map_or(3.0, |r| best.score - r.score);
+                let d = Drop1 {
+                    time: bars[best.bar],
+                    beat: bar_beats[best.bar],
+                    bar: best.bar,
+                    confidence: (1.0 - (-margin / 1.5).exp()).clamp(0.0, 1.0),
+                    section: if added && c.boundaries.iter().any(|b| b.bar == best.bar && b.why.ends_with("added at Drop 1")) { "added".into() } else { String::new() },
+                    why: crate::drops::why(&best, runner, origin),
+                };
+                for b in c.boundaries.iter_mut() {
+                    b.drop1 = b.bar == d.bar;
+                    if b.drop1 {
+                        b.why = format!("{} · {}", d.why, b.why);
+                    }
+                }
+                c.drop1 = Some(d);
+            }
             c
         }
         (_, eng) => run_segmenter(eng.as_ref()),

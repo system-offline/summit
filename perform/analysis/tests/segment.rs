@@ -18,14 +18,21 @@ fn dsp4(pcm: &[f32], bpm: f64, off: f64) -> summit_analysis::sections::Analysis 
 }
 
 #[test]
-fn v3_stays_the_default_and_is_unchanged() {
+fn auto_is_the_default_and_v3_is_unchanged() {
     let (pcm, bpm, off) = track();
+    // "auto" (the two analyses fused, plus the model when its frames are given) is the default; v3 on request
+    // is the analysis as it was before the segmenters
     let a = analyse_channels(&pcm, 2, SR, bpm, off);
     let b = analyse_with(&pcm, 2, SR, bpm, off, false, &Options { algo: Some(Algo::V3), vocals: None, ..Default::default() });
-    assert!(a.segmenter.is_none());
-    assert_eq!(a.sections, b.sections);
-    assert_eq!(a.boundaries, b.boundaries);
-    assert_eq!(Algo::default(), Algo::V3);
+    assert!(b.segmenter.is_none() && b.fused.is_none());
+    let rep = a.fused.as_ref().expect("the default analysis is the fused one");
+    assert_eq!(rep.sections.len(), a.sections.len());
+    assert!(!rep.model_used && rep.algo == "analysis", "{rep:?}");
+    assert_eq!(a.boundaries.len(), a.sections.len() - 1);
+    assert_eq!(Algo::default(), Algo::Auto);
+    assert_eq!(Algo::parse("auto"), Some(Algo::Auto));
+    assert_eq!(Algo::parse("model"), Some(Algo::Model));
+    assert_eq!(Algo::parse("analysis"), Some(Algo::Analysis));
     assert_eq!(Algo::parse("\"dsp4\""), Some(Algo::Dsp4));
     assert_eq!(Algo::parse("v3"), Some(Algo::V3));
     assert_eq!(Algo::parse("nonsense"), None);
