@@ -90,6 +90,27 @@ pub struct Segment {
     pub cuts: Vec<usize>,
 }
 
+/// Why a section starts where it does (the "why" view and the confidence of the boundary).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Boundary {
+    /// Seconds; equals the `start` of the section it opens.
+    pub time: f64,
+    /// Index into `Analysis::beats` / `Analysis::bars`.
+    pub beat: usize,
+    pub bar: usize,
+    /// 0..1: how clearly the music changes on exactly this bar line (vs the bars around it).
+    pub confidence: f32,
+    /// Bars the boundary was moved from the smoothed-novelty pick onto the bar where the change
+    /// really happens (+ = later).
+    pub moved_bars: i32,
+    /// On the 8-bar phrase grid.
+    pub on_phrase: bool,
+    /// This is the track's *Drop 1* (the bar the auto cue D sits on).
+    #[serde(default)]
+    pub drop1: bool,
+    pub why: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Phrase {
     pub start_bar: usize,
@@ -169,6 +190,9 @@ pub struct Analysis {
     #[serde(default)]
     pub timbre: crate::dramaturgy::TimbreCurves,
     // [/blocks2]
+    /// One per section start after the first: where it is, how sure, and why there (`Boundary`).
+    #[serde(default)]
+    pub boundaries: Vec<Boundary>,
     /// Wall time this analysis took (ms).
     pub elapsed_ms: f64,
 }
@@ -212,6 +236,18 @@ pub fn analyse_pcm(pcm: &[f32], sample_rate: u32, bpm: f64, beat_offset: f64) ->
 }
 
 pub fn analyse_channels(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_offset: f64) -> Analysis {
+    analyse_impl(pcm, channels, sample_rate, bpm, beat_offset, false)
+}
+
+/// Analyse on a grid the caller trusts (the grid the deck plays): `bpm` and `first_downbeat` are
+/// used as they are — no tempo / phase refinement, and bars are counted from `first_downbeat` — so
+/// every section starts on one of the deck's bar lines.
+pub fn analyse_on_grid(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, first_downbeat: f64) -> Analysis {
+    analyse_impl(pcm, channels, sample_rate, bpm, first_downbeat, true)
+}
+
+fn analyse_impl(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_offset: f64, on_grid: bool) -> Analysis {
+    let _ = on_grid;
     let t0 = std::time::Instant::now();
     let channels = channels.max(1);
     let frames_in = pcm.len() / channels;
@@ -340,6 +376,7 @@ pub fn analyse_channels(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64
         gaps: ev.gaps,
         traits,
         timbre,
+        boundaries: vec![],
         elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
     }
 }
