@@ -401,13 +401,13 @@
             9.45
           ],
           "look_at": [
-            0.84,
+            1.2,
             1.9,
             1.25
           ],
           "focal_mm": 24.0,
           "aperture": 4.0,
-          "focus_m": 8.369,
+          "focus_m": 8.309,
           "roll_deg": 0.0
         },
         {
@@ -418,13 +418,13 @@
             9.45
           ],
           "look_at": [
-            -0.84,
+            -1.2,
             1.9,
             1.25
           ],
           "focal_mm": 24.0,
           "aperture": 4.0,
-          "focus_m": 8.369,
+          "focus_m": 8.309,
           "roll_deg": 0.0
         }
       ],
@@ -529,10 +529,10 @@
         "exposure": 0.15,
         "wet_floor": 0.6
       },
-      "why": "Drop (energy 0.93), 4 bars from bar 85: trucking across the front of the rig. 15 of 15 fixtures lit, moving; 100% of the light in frame.",
+      "why": "Drop (energy 0.93), 4 bars from bar 85: trucking across the front of the rig. 15 of 15 fixtures lit, moving; 99% of the light in frame.",
       "score": {
-        "interest": 0.329,
-        "coverage": 1.0,
+        "interest": 0.326,
+        "coverage": 0.988,
         "lit_seen": 1.0
       }
     },

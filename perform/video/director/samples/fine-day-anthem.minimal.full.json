@@ -61,8 +61,8 @@
   "shots": [
     {
       "id": 1,
-      "name": "centre",
-      "size": "medium",
+      "name": "wide_hold",
+      "size": "wide",
       "out_start_ms": 0.0,
       "out_end_ms": 13915.043,
       "src_start_ms": 0.0,
@@ -80,17 +80,17 @@
           "u": 0.0,
           "pos": [
             0.0,
-            1.1,
-            7.9
+            1.5,
+            9.85
           ],
           "look_at": [
             0.0,
-            1.387,
+            1.9,
             1.25
           ],
-          "focal_mm": 35.0,
+          "focal_mm": 24.0,
           "aperture": 4.0,
-          "focus_m": 6.656,
+          "focus_m": 8.609,
           "roll_deg": 0.0
         }
       ],
@@ -122,10 +122,10 @@
         "exposure": 1.1,
         "wet_floor": 0.85
       },
-      "why": "Intro (energy 0.15), 8 bars from bar 1: the middle of the rig, symmetric, one size in. 4 of 15 fixtures lit; 92% of the light in frame.",
+      "why": "Opening, 8 bars: the whole rig from eye height, dead centre. Slow, so the room reads before anything moves. 4 of 15 fixtures lit; 100% of the light in frame.",
       "score": {
-        "interest": 0.023,
-        "coverage": 0.921,
+        "interest": 0.013,
+        "coverage": 1.0,
         "lit_seen": 1.0
       }
     },
@@ -373,8 +373,8 @@
     },
     {
       "id": 4,
-      "name": "truck",
-      "size": "wide",
+      "name": "centre",
+      "size": "medium",
       "out_start_ms": 41741.13,
       "out_end_ms": 55654.174,
       "src_start_ms": 41741.13,
@@ -391,58 +391,59 @@
         {
           "u": 0.0,
           "pos": [
-            -2.291,
-            1.3,
-            9.45
+            0.0,
+            1.1,
+            7.9
           ],
           "look_at": [
-            -0.802,
-            1.9,
+            0.0,
+            1.387,
             1.25
           ],
-          "focal_mm": 24.0,
+          "focal_mm": 35.0,
           "aperture": 4.0,
-          "focus_m": 8.356,
+          "focus_m": 6.656,
           "roll_deg": 0.0
         },
         {
           "u": 1.0,
           "pos": [
-            2.291,
-            1.3,
-            9.45
+            0.0,
+            1.1,
+            7.517
           ],
           "look_at": [
-            0.802,
-            1.9,
+            0.0,
+            1.292,
             1.25
           ],
-          "focal_mm": 24.0,
+          "focal_mm": 35.0,
           "aperture": 4.0,
-          "focus_m": 8.356,
+          "focus_m": 6.269,
           "roll_deg": 0.0
         }
       ],
-      "ease": "linear",
+      "ease": "in_out_sine",
       "timing": [
         {
           "t_ms": 41741.13,
           "u": 0.0,
-          "beat": 96.0
+          "beat": 96.0,
+          "rest": true
         },
         {
           "t_ms": 43480.261,
-          "u": 0.125,
+          "u": 0.0381,
           "beat": 100.0
         },
         {
           "t_ms": 45219.391,
-          "u": 0.25,
+          "u": 0.1464,
           "beat": 104.0
         },
         {
           "t_ms": 46958.522,
-          "u": 0.375,
+          "u": 0.3087,
           "beat": 108.0
         },
         {
@@ -452,23 +453,24 @@
         },
         {
           "t_ms": 50436.783,
-          "u": 0.625,
+          "u": 0.6913,
           "beat": 116.0
         },
         {
           "t_ms": 52175.913,
-          "u": 0.75,
+          "u": 0.8536,
           "beat": 120.0
         },
         {
           "t_ms": 53915.043,
-          "u": 0.875,
+          "u": 0.9619,
           "beat": 124.0
         },
         {
           "t_ms": 55654.174,
           "u": 1.0,
-          "beat": 128.0
+          "beat": 128.0,
+          "rest": true
         }
       ],
       "transition_in": {
@@ -484,10 +486,10 @@
         "exposure": 1.1,
         "wet_floor": 0.85
       },
-      "why": "Drop (energy 0.93), 8 bars from bar 25: trucking across the front of the rig. The rig is dark here.",
+      "why": "Drop (energy 0.93), 8 bars from bar 25: the middle of the rig, symmetric, one size in. The rig is dark here.",
       "score": {
-        "interest": 0.027,
-        "coverage": 1.0,
+        "interest": 0.026,
+        "coverage": 0.512,
         "lit_seen": 1.0
       }
     },
@@ -999,7 +1001,7 @@
     },
     {
       "id": 9,
-      "name": "truck",
+      "name": "crane_up",
       "size": "wide",
       "out_start_ms": 102610.696,
       "out_end_ms": 132175.913,
@@ -1010,136 +1012,138 @@
       "section": "break",
       "energy": 0.28,
       "rig": {
-        "kind": "dolly"
+        "kind": "crane"
       },
       "path": "linear",
       "keys": [
         {
           "u": 0.0,
           "pos": [
-            2.185,
-            1.3,
-            9.45
+            0.0,
+            0.6,
+            9.25
           ],
           "look_at": [
-            0.765,
-            1.9,
+            0.0,
+            2.1,
             1.25
           ],
           "focal_mm": 24.0,
           "aperture": 4.0,
-          "focus_m": 8.344,
+          "focus_m": 8.139,
           "roll_deg": 0.0
         },
         {
           "u": 1.0,
           "pos": [
-            -2.185,
-            1.3,
-            9.45
+            0.0,
+            2.256,
+            9.65
           ],
           "look_at": [
-            -0.765,
-            1.9,
+            0.0,
+            1.7,
             1.25
           ],
           "focal_mm": 24.0,
           "aperture": 4.0,
-          "focus_m": 8.344,
+          "focus_m": 8.418,
           "roll_deg": 0.0
         }
       ],
-      "ease": "linear",
+      "ease": "in_out_sine",
       "timing": [
         {
           "t_ms": 102610.696,
           "u": 0.0,
-          "beat": 236.0
+          "beat": 236.0,
+          "rest": true
         },
         {
           "t_ms": 104349.826,
-          "u": 0.0588,
+          "u": 0.0085,
           "beat": 240.0
         },
         {
           "t_ms": 106088.957,
-          "u": 0.1176,
+          "u": 0.0338,
           "beat": 244.0
         },
         {
           "t_ms": 107828.087,
-          "u": 0.1765,
+          "u": 0.0749,
           "beat": 248.0
         },
         {
           "t_ms": 109567.217,
-          "u": 0.2353,
+          "u": 0.1305,
           "beat": 252.0
         },
         {
           "t_ms": 111306.348,
-          "u": 0.2941,
+          "u": 0.1987,
           "beat": 256.0
         },
         {
           "t_ms": 113045.478,
-          "u": 0.3529,
+          "u": 0.2771,
           "beat": 260.0
         },
         {
           "t_ms": 114784.609,
-          "u": 0.4118,
+          "u": 0.3632,
           "beat": 264.0
         },
         {
           "t_ms": 116523.739,
-          "u": 0.4706,
+          "u": 0.4539,
           "beat": 268.0
         },
         {
           "t_ms": 118262.87,
-          "u": 0.5294,
+          "u": 0.5461,
           "beat": 272.0
         },
         {
           "t_ms": 120002.0,
-          "u": 0.5882,
+          "u": 0.6368,
           "beat": 276.0
         },
         {
           "t_ms": 121741.13,
-          "u": 0.6471,
+          "u": 0.7229,
           "beat": 280.0
         },
         {
           "t_ms": 123480.261,
-          "u": 0.7059,
+          "u": 0.8013,
           "beat": 284.0
         },
         {
           "t_ms": 125219.391,
-          "u": 0.7647,
+          "u": 0.8695,
           "beat": 288.0
         },
         {
           "t_ms": 126958.522,
-          "u": 0.8235,
+          "u": 0.9251,
           "beat": 292.0
         },
         {
           "t_ms": 128697.652,
-          "u": 0.8824,
+          "u": 0.9662,
           "beat": 296.0
         },
         {
           "t_ms": 130436.783,
-          "u": 0.9412,
+          "u": 0.9915,
           "beat": 300.0
         },
         {
           "t_ms": 132175.913,
           "u": 1.0,
-          "beat": 304.0
+          "beat": 304.0,
+          "rest": true
         }
       ],
       "transition_in": {
@@ -1155,9 +1159,9 @@
         "exposure": 0.95,
         "wet_floor": 0.85
       },
-      "why": "Break (energy 0.28), 17 bars from bar 60: trucking across the front of the rig. 9 of 15 fixtures lit; 100% of the light in frame.",
+      "why": "Break (energy 0.28), 17 bars from bar 60: craning up on the centre line until the floor opens out. 9 of 15 fixtures lit; 100% of the light in frame.",
       "score": {
-        "interest": 0.044,
+        "interest": 0.045,
         "coverage": 1.0,
         "lit_seen": 1.0
       }
@@ -1446,7 +1450,7 @@
     },
     {
       "id": 12,
-      "name": "crane_up",
+      "name": "truck",
       "size": "wide",
       "out_start_ms": 153045.478,
       "out_end_ms": 166958.522,
@@ -1457,66 +1461,65 @@
       "section": "drop",
       "energy": 0.953,
       "rig": {
-        "kind": "crane"
+        "kind": "dolly"
       },
       "path": "linear",
       "keys": [
         {
           "u": 0.0,
           "pos": [
-            0.0,
-            0.6,
-            9.25
+            2.294,
+            1.3,
+            9.45
           ],
           "look_at": [
-            0.0,
-            2.1,
+            1.147,
+            1.9,
             1.25
           ],
           "focal_mm": 24.0,
           "aperture": 4.0,
-          "focus_m": 8.139,
+          "focus_m": 8.302,
           "roll_deg": 0.0
         },
         {
           "u": 1.0,
           "pos": [
-            0.0,
-            2.583,
-            9.65
+            -2.294,
+            1.3,
+            9.45
           ],
           "look_at": [
-            0.0,
-            1.7,
+            -1.147,
+            1.9,
             1.25
           ],
           "focal_mm": 24.0,
           "aperture": 4.0,
-          "focus_m": 8.446,
+          "focus_m": 8.302,
           "roll_deg": 0.0
         }
       ],
-      "ease": "in_out_sine",
+      "ease": "linear",
       "timing": [
         {
           "t_ms": 153045.478,
           "u": 0.0,
-          "beat": 352.0,
-          "rest": true
+          "beat": 352.0
         },
         {
           "t_ms": 154784.609,
-          "u": 0.0381,
+          "u": 0.125,
           "beat": 356.0
         },
         {
           "t_ms": 156523.739,
-          "u": 0.1464,
+          "u": 0.25,
           "beat": 360.0
         },
         {
           "t_ms": 158262.87,
-          "u": 0.3087,
+          "u": 0.375,
           "beat": 364.0
         },
         {
@@ -1526,24 +1529,23 @@
         },
         {
           "t_ms": 161741.13,
-          "u": 0.6913,
+          "u": 0.625,
           "beat": 372.0
         },
         {
           "t_ms": 163480.261,
-          "u": 0.8536,
+          "u": 0.75,
           "beat": 376.0
         },
         {
           "t_ms": 165219.391,
-          "u": 0.9619,
+          "u": 0.875,
           "beat": 380.0
         },
         {
           "t_ms": 166958.522,
           "u": 1.0,
-          "beat": 384.0,
-          "rest": true
+          "beat": 384.0
         }
       ],
       "transition_in": {
@@ -1554,10 +1556,10 @@
         "kind": "dissolve",
         "duration_ms": 1500.0
       },
-      "why": "Drop (energy 0.95), 8 bars from bar 89: craning up on the centre line until the floor opens out. 15 of 15 fixtures lit, moving; 100% of the light in frame.",
+      "why": "Drop (energy 0.95), 8 bars from bar 89: trucking across the front of the rig. 15 of 15 fixtures lit, moving; 99% of the light in frame.",
       "score": {
-        "interest": 0.339,
-        "coverage": 1.0,
+        "interest": 0.334,
+        "coverage": 0.99,
         "lit_seen": 1.0
       }
     },
