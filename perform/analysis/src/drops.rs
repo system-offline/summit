@@ -13,7 +13,7 @@
 //! were tried and carried no weight on this data, so they are left out. Genre-specific weights
 //! didn't beat the shared ones on held-out tracks (too few tracks per genre).
 
-use crate::sections::{Analysis, SectionKind};
+use crate::sections::{Analysis, SectionKind, Segment};
 
 /// One scored candidate bar.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,10 +52,15 @@ fn mean(v: &[f32]) -> f32 {
 
 /// Score every candidate bar; `downbeats` / `origin` as in `cues::Bars`. Sorted best first.
 pub fn candidates(a: &Analysis, downbeats: &[f64], origin: usize, duration: f64) -> Vec<DropCandidate> {
-    let c = &a.curves;
+    candidates_from(&a.beats, &a.curves.low, &a.curves.loudness, &a.sections, downbeats, origin, duration)
+}
+
+/// [`candidates`] from the parts of an analysis it reads: beat times, the per-beat bass and loudness
+/// curves (0..1) and the sections (the section analysis scores Drop 1 itself, before it is complete).
+pub fn candidates_from(beats: &[f64], low: &[f32], loud: &[f32], sections: &[Segment], downbeats: &[f64], origin: usize, duration: f64) -> Vec<DropCandidate> {
     // the beat curves should have one value per beat; if a caller's are shorter, score what both cover
-    let nb = a.beats.len().min(c.low.len()).min(c.loudness.len());
-    let beats = &a.beats[..nb];
+    let nb = beats.len().min(low.len()).min(loud.len());
+    let beats = &beats[..nb];
     if nb < 64 || downbeats.len() < origin + 9 || !(duration > 0.0) {
         return vec![];
     }
@@ -68,7 +73,6 @@ pub fn candidates(a: &Analysis, downbeats: &[f64], origin: usize, duration: f64)
             0.0
         }
     };
-    let (low, loud) = (&c.low, &c.loudness);
     let last = downbeats.len() - 1;
     let lmax = (origin..downbeats.len().saturating_sub(8)).map(|b| win(loud, downbeats[b], downbeats[(b + 8).min(last)])).fold(0f32, f32::max);
     let lmax = if lmax > 1e-3 { lmax } else { 1.0 };
@@ -96,9 +100,9 @@ pub fn candidates(a: &Analysis, downbeats: &[f64], origin: usize, duration: f64)
             }
         };
         let tol = 0.75 * bar;
-        let at_start = a.sections.iter().any(|s| (s.start - t).abs() <= tol);
+        let at_start = sections.iter().any(|s| (s.start - t).abs() <= tol);
         let after_build = at_start
-            && a.sections.iter().filter(|s| s.start < t - tol).last().is_some_and(|s| matches!(s.kind, SectionKind::Build | SectionKind::Break));
+            && sections.iter().filter(|s| s.start < t - tol).last().is_some_and(|s| matches!(s.kind, SectionKind::Build | SectionKind::Break));
         let frac = (t / duration) as f32;
         let x: [f32; 13] = [
             frac * frac,
@@ -141,7 +145,7 @@ pub fn why(best: &DropCandidate, runner_up: Option<&DropCandidate>, origin: usiz
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sections::{BeatCurves, Segment};
+    use crate::sections::BeatCurves;
 
     /// A 128 BPM track from per-bar (loudness, bass) levels, 4 beats a bar; sections as (kind, first bar).
     fn track(levels: &[(f32, f32)], secs: &[(SectionKind, usize)]) -> (Analysis, Vec<f64>, f64) {

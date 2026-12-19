@@ -446,10 +446,36 @@ pub struct StructureAnalyzer {
     pub cues: CueOptions,
 }
 
+/// True when every beat of `grid` is on one constant-tempo lattice from its first downbeat (within
+/// 15 ms over `duration` seconds): the section analysis can then run on the grid itself.
+pub fn grid_is_constant(grid: &BeatGrid, duration: f64) -> bool {
+    if grid.markers.len() <= 1 {
+        return true;
+    }
+    let period = 60.0 / grid.bpm.max(1.0);
+    grid.beats(duration).iter().all(|b| {
+        let k = ((b.time - grid.first_downbeat) / period).round();
+        (b.time - (grid.first_downbeat + k * period)).abs() < 0.015
+    })
+}
+
+/// The section analysis for a track on `grid`: on the grid itself (its tempo, beats and bar line,
+/// unrefined) when it is one constant tempo, so every section starts on a bar line the deck shows;
+/// a tempo-mapped grid gets the analysis' own constant grid from its BPM (section starts are then
+/// moved onto the grid's bars by [`structure_outputs`]).
+pub fn sections_for_grid(p: PcmView<'_>, grid: &BeatGrid) -> sections::Analysis {
+    let ch = p.channels.max(1) as usize;
+    if grid.beats_per_bar == 4 && grid_is_constant(grid, p.duration()) {
+        sections::analyse_on_grid(p.samples, ch, p.sample_rate, grid.bpm, grid.first_downbeat)
+    } else {
+        sections::analyse_channels(p.samples, ch, p.sample_rate, grid.bpm, grid.first_downbeat)
+    }
+}
+
 /// The `segments` rows and the auto cues for a track, from its decoded audio and grid.
 pub fn structure_outputs(p: PcmView<'_>, grid: &BeatGrid, existing: &[ExistingCue], opts: &CueOptions) -> (Vec<SegmentOut>, Vec<AutoCue>) {
     let dur = p.duration();
-    let a = sections::analyse_channels(p.samples, p.channels.max(1) as usize, p.sample_rate, grid.bpm, grid.first_downbeat);
+    let a = sections_for_grid(p, grid);
     let bars = cues::Bars::new(grid, dur, &a);
     let mut segs: Vec<SegmentOut> = vec![];
     let ph = bars.phrases();
@@ -457,24 +483,40 @@ pub fn structure_outputs(p: PcmView<'_>, grid: &BeatGrid, existing: &[ExistingCu
         let end = ph.get(i + 1).map(|&e| bars.time(e)).unwrap_or(dur);
         segs.push(SegmentOut { level: "phrase".into(), start_ms: bars.time(b) * 1000.0, end_ms: end * 1000.0, kind: None, label: None, energy: None, confidence: None });
     }
-    for s in &a.sections {
+    // section starts on the grid's bar lines (they already are when the analysis ran on the grid)
+    let on_bar = |t: f64| if t <= 0.0 || bars.downbeats.is_empty() { t.max(0.0) } else { bars.time(bars.bar_at(t)) };
+    let starts: Vec<f64> = a.sections.iter().enumerate().map(|(i, s)| if i == 0 { 0.0 } else { on_bar(s.start) }).collect();
+    for (i, s) in a.sections.iter().enumerate() {
+        let end = starts.get(i + 1).copied().unwrap_or(dur);
+        if end <= starts[i] {
+            continue;
+        }
+        // why the section starts on this bar, and how sure (the Grid & Cue editor's "why")
+        let b = a.boundaries.iter().find(|b| b.beat == s.start_beat);
+        let label = match b {
+            Some(b) => format!("{} · {} (boundary confidence {:.0}%)", s.reason, b.why, b.confidence * 100.0),
+            None => s.reason.clone(),
+        };
         segs.push(SegmentOut {
             level: "section".into(),
-            start_ms: s.start * 1000.0,
-            end_ms: s.end * 1000.0,
+            start_ms: starts[i] * 1000.0,
+            end_ms: end * 1000.0,
             kind: Some(s.kind.as_str().into()),
-            label: Some(s.reason.clone()),
+            label: Some(label),
             energy: Some(s.energy as f64),
-            confidence: None,
+            confidence: b.map(|b| b.confidence as f64),
         });
     }
     let planned = cues::plan(grid, dur, &a, opts);
-    // why Drop 1 sits where it is (the editor shows it on the cue and the section): appended to the
-    // label of the section it falls in
+    // why Drop 1 sits where it is (the editor shows it on the cue and the section): on the label of
+    // the section it falls in, unless that section's boundary already says it
     for c in planned.iter().filter(|c| !c.why.is_empty()) {
         let t = c.start * 1000.0;
         if let Some(sg) = segs.iter_mut().filter(|s| s.level == "section").find(|s| s.start_ms - 1.0 <= t && t < s.end_ms) {
             let l = sg.label.get_or_insert_with(String::new);
+            if l.contains(&c.why) {
+                continue;
+            }
             if !l.is_empty() {
                 l.push_str(" · ");
             }

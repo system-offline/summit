@@ -132,8 +132,27 @@ fn main() {
         /// (D's bar − the analysis' phrase start) mod 8
         phrase_phase: [usize; 8],
         outs: Vec<Value>,
+        nsec: usize,
+        ntr: usize,
+        pairs: [usize; 8],
+        hit: [usize; 8],
+        hit2: [usize; 8],
     }
-    let acc = Mutex::new(Acc::default());
+    // research: DROP_EVAL_VARIANTS="name:K=V,K=V;name2:…" analyses each track once per variant
+    let variants: Vec<(String, Vec<(String, f32)>)> = std::env::var("DROP_EVAL_VARIANTS")
+        .ok()
+        .map(|v| {
+            v.split(';')
+                .filter(|x| !x.is_empty())
+                .map(|x| {
+                    let (n, kv) = x.split_once(':').unwrap_or((x, ""));
+                    (n.to_string(), kv.split(',').filter_map(|p| p.split_once('=')).map(|(k, v)| (k.to_string(), v.parse().unwrap())).collect())
+                })
+                .collect()
+        })
+        .unwrap_or_else(|| vec![("".into(), vec![])]);
+    let nv = variants.len();
+    let acc = Mutex::new((0..nv).map(|_| Acc::default()).collect::<Vec<Acc>>());
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| loop {
@@ -146,12 +165,18 @@ fn main() {
                     .map(|v| v.iter().filter(|c| c["num"].as_i64().unwrap_or(-1) >= 0).map(|c| (c["num"].as_i64().unwrap(), c["start"].as_f64().unwrap() - shift)).collect())
                     .unwrap_or_default();
                 let Some(g) = rb_grid(tr["tempos"].as_array().map(|v| v.as_slice()).unwrap_or(&[]), shift) else { continue };
-                let cp = cache.as_ref().map(|d| cache_path(d, path, shift, &g, free));
+                let cp = if nv > 1 { None } else { cache.as_ref().map(|d| cache_path(d, path, shift, &g, free)) };
                 let cached: Option<(Analysis, f64)> = cp.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok());
-                let (a, dur) = match cached {
+                let pcm = if cached.is_none() { decode_file(Path::new(path), None).ok() } else { None };
+                if cached.is_none() && pcm.is_none() {
+                    continue;
+                }
+                for (vi, var) in variants.iter().enumerate() {
+                sections::set_tune(var.1.clone());
+                let (a, dur) = match cached.clone() {
                     Some(x) => x,
                     None => {
-                        let Ok(p) = decode_file(Path::new(path), None) else { continue };
+                        let p = pcm.as_ref().unwrap();
                         let a = if free {
                             sections::analyse_channels(&p.samples, p.channels as usize, p.sample_rate, g.bpm, g.first_downbeat)
                         } else {
@@ -175,7 +200,19 @@ fn main() {
                 let nearest = |t: f64, f: &dyn Fn(SectionKind) -> bool| -> Option<i64> {
                     starts.iter().filter(|s| f(s.0)).map(|s| beats_between(&gb, t, s.1)).min_by_key(|d| d.abs())
                 };
-                let mut g_ = acc.lock().unwrap();
+                let mut guard = acc.lock().unwrap();
+                let g_ = &mut guard[vi];
+                g_.nsec += a.sections.len();
+                g_.ntr += 1;
+                for c in planned.iter().filter(|c| c.kind == CueKind::Hot) {
+                    let sl = c.slot.unwrap_or(0) as usize;
+                    if let Some(&(_, s)) = hot.iter().find(|x| x.0 == sl as i64) {
+                        let bar = 240.0 / g.bpm;
+                        g_.pairs[sl] += 1;
+                        g_.hit[sl] += ((s - c.start).abs() <= bar * 0.5 + 1e-6) as usize;
+                        g_.hit2[sl] += ((s - c.start).abs() <= bar * 2.0 + 1e-6) as usize;
+                    }
+                }
                 for &(num, t) in &hot {
                     let d = nearest(t, &|_| true);
                     g_.all_slots.add(d);
@@ -209,12 +246,32 @@ fn main() {
                     }
                 }
                 g_.outs.push(json!({"title": tr["title"], "path": path, "bpm": g.bpm, "d": d, "auto_d": auto_d, "err_drop_section": e_drop, "err_any_section": e_any,
-                    "err_cue": e_cue, "cue_vs_section": e_cs, "bar_phase": bp, "phrase_phase": pp,
+                    "err_cue": e_cue, "cue_vs_section": e_cs, "d1_kind": auto_d.and_then(|c| a.sections.iter().find(|s| (s.start - c).abs() < 0.05).map(|s| s.kind)), "has_drop": a.sections.iter().any(|s| s.kind == SectionKind::Drop), "bar_phase": bp, "phrase_phase": pp,
                     "sections": a.sections.iter().map(|s| json!([s.kind, s.start, s.bars])).collect::<Vec<_>>(), "boundaries": a.boundaries}));
+                }
             });
         }
     });
-    let acc = acc.into_inner().unwrap();
+    let accs = acc.into_inner().unwrap();
+    if nv > 1 {
+        for (v, a) in variants.iter().zip(accs.iter()) {
+            let p = |h: &Hist, f: &dyn Fn(i64) -> bool| 100.0 * h.count(f) as f64 / h.n().max(1) as f64;
+            let sl = |k: usize| format!("{:.1}/{:.1}", 100.0 * a.hit[k] as f64 / a.pairs[k].max(1) as f64, 100.0 * a.hit2[k] as f64 / a.pairs[k].max(1) as f64);
+            println!(
+                "{:<14} secD ex {:.1} ±4 {:.1} ≤1b {:.1} ≤2b {:.1} | dropsec ex {:.1} | all ex {:.1} −4 {:.1} +4 {:.1} ≤2b {:.1} | cue=sec {:.1} | cues A {} B {} C {} D {} E {} G {} | sec/trk {:.1} | Dphr {}/{}",
+                v.0,
+                p(&a.any_sec, &|d| d == 0), p(&a.any_sec, &|d| d.abs() == 4), p(&a.any_sec, &|d| d.abs() <= 4), p(&a.any_sec, &|d| d.abs() <= 8),
+                p(&a.drop_sec, &|d| d == 0),
+                p(&a.all_slots, &|d| d == 0), p(&a.all_slots, &|d| d == -4), p(&a.all_slots, &|d| d == 4), p(&a.all_slots, &|d| d.abs() <= 8),
+                p(&a.cue_vs_sec, &|d| d == 0),
+                sl(0), sl(1), sl(2), sl(3), sl(4), sl(6),
+                a.nsec as f64 / a.ntr.max(1) as f64,
+                a.phrase_phase[0], a.phrase_phase.iter().sum::<usize>()
+            );
+        }
+        return;
+    }
+    let acc = accs.into_iter().next().unwrap();
     println!("bar line: {}", if free { "guessed by the analysis" } else { "from the grid" });
     acc.drop_sec.print("nearest `drop` section start − user's hot cue D, beats");
     acc.any_sec.print("nearest section start (any kind) − user's hot cue D, beats");

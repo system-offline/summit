@@ -14,6 +14,10 @@ fn main() {
     for s in &an.sections {
         println!("  {:>7.3}-{:>7.3}s bar {:>3} {:<6} {:>3} bars  {}", s.start, s.end, (s.start_beat.saturating_sub(an.downbeat_phase)) / 4, s.kind.as_str(), s.bars, s.reason);
     }
+    for b in &an.boundaries {
+        println!("  boundary bar {:>3} {:>8.3}s conf {:.2} moved {:+} {}", b.bar, b.time, b.confidence, b.moved_bars, b.why);
+    }
+    println!("  drop1 {:?}", an.drop1);
     let b0: usize = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(0);
     let b1: usize = a.get(5).and_then(|s| s.parse().ok()).unwrap_or(0);
     for j in b0..b1.min(an.bars.len()) {

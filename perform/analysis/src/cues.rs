@@ -267,7 +267,16 @@ pub fn plan(grid: &BeatGrid, duration: f64, a: &Analysis, opts: &CueOptions) -> 
     // build, break or filter-out, early rather than biggest; fitted on the user's own hot cues D)
     let cands = crate::drops::candidates(a, &bars.downbeats, mix_in, duration);
     let mut drop1 = cands.first().map(|c| c.bar);
-    let drop1_why = cands.first().map(|c| crate::drops::why(c, cands.iter().find(|r| r.bar.abs_diff(c.bar) >= 4), mix_in)).unwrap_or_default();
+    let mut drop1_why = cands.first().map(|c| crate::drops::why(c, cands.iter().find(|r| r.bar.abs_diff(c.bar) >= 4), mix_in)).unwrap_or_default();
+    // The section analysis already picked Drop 1 and made a section start there: when that bar is a
+    // bar of this grid (it is, when the analysis ran on this grid), the cue is that same moment.
+    if let Some(d) = &a.drop1 {
+        let i = bars.bar_at(d.time);
+        if i > mix_in && (bars.time(i) - d.time).abs() < 0.25 * 60.0 / grid.bpm.max(1.0) {
+            drop1 = Some(i);
+            drop1_why = d.why.clone();
+        }
+    }
     let has_drop = secs.iter().any(|s| s.0 == SectionKind::Drop);
     let drop1_name = if has_drop { "Drop 1" } else { "Main" };
     if drop1.is_none() {
