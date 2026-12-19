@@ -14,6 +14,7 @@
 //!   1.25 × (the highest `r` within ±1 beat) + 0.1.
 //! * **Presence** per deck (±1 beat windows) for the leak and layer rules.
 
+#[allow(unused_imports)]
 use super::scene::*;
 use super::*;
 

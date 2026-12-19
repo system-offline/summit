@@ -17,7 +17,7 @@
 //!
 //! Deck fields: `deck` 0..3; `role` main | layer (drums, loops, samples, acapellas: the DJ's
 //! intent, the one hand label); `track` {kind: track | drumloop | oneshot | acapella, sections:
-//! [[kind, track bar]…], show: bool}; `at` (mix bar the deck starts), `from` (track bar it
+//! [[kind, track bar]… or [kind, track bar, [low, mid, high]]…], show: bool}; `at` (mix bar the deck starts), `from` (track bar it
 //! starts from), `stop` (mix bar it is paused); `hits` [[bar, beats]…] (one-shots: re-cue to
 //! `from` and play that long; replaces at/stop); curves `fader`, `trim`, `eq_low`, `eq_mid`,
 //! `eq_high`, `filter`, `speed`, `stems.{vocals,drums,bass,inst}`; step curves `loop` (beats, 0
@@ -100,13 +100,33 @@ impl Curve {
     }
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum SectionSpec {
+    Plain(Sec, f64),
+    Bands(Sec, f64, [f64; 3]),
+}
+
+impl SectionSpec {
+    fn parts(&self) -> (Sec, f64, Option<[f64; 3]>) {
+        match *self {
+            SectionSpec::Plain(s, b) => (s, b, None),
+            SectionSpec::Bands(s, b, c) => (s, b, Some(c)),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Default)]
 pub struct TrackSpec {
     #[serde(default)]
     pub kind: TrackKind,
-    /// [[kind, track bar]…], sorted. Empty: one "other" section.
+    /// [[kind, track bar]…] or [[kind, track bar, [low, mid, high]]…] (content that differs from
+    /// the usual for that kind of section), sorted. Empty: one "other" section.
     #[serde(default)]
-    pub sections: Vec<(Sec, f64)>,
+    pub sections: Vec<SectionSpec>,
+    /// How far the real track is from what its analysis says, per band (× content; the policy
+    /// is not told). Set by [`jittered`]; none = the analysis is exact.
+    pub tilt: Option<[f64; 3]>,
     /// Has a generated show (default: only `track`).
     pub show: Option<bool>,
 }
@@ -272,6 +292,7 @@ impl Scene {
             echo: false,
             has_show: false,
             section: Sec::Other,
+            bands: [0.0; 3],
             energy: 0.0,
             next_section: None,
             hint: Hint::Auto,
@@ -337,13 +358,19 @@ impl Scene {
                 let tbar = s.beat / 4.0;
                 let mut section = Sec::Other;
                 let mut next = None;
-                for (j, &(sec, b)) in d.track.sections.iter().enumerate() {
+                let mut bands = None;
+                for (j, s) in d.track.sections.iter().enumerate() {
+                    let (sec, b, c) = s.parts();
                     if b <= tbar || j == 0 {
                         section = sec;
-                        next = d.track.sections.get(j + 1).map(|&(ns, nb)| (ns, (nb - tbar) * 4.0));
+                        bands = c;
+                        next = d.track.sections.get(j + 1).map(|n| (n.parts().0, (n.parts().1 - tbar) * 4.0));
                     }
                 }
-                let (content, energy) = section_content(kind, section);
+                let (table, energy) = section_content(kind, section);
+                let known = bands.unwrap_or(table);
+                let tilt = d.track.tilt.unwrap_or([1.0; 3]);
+                let content = [known[0] * tilt[0], known[1] * tilt[1], known[2] * tilt[2]];
                 // controls
                 let fader = q7(d.fader.at(bar, 1.0));
                 let trim = q7c(d.trim.at(bar, 0.5));
@@ -387,6 +414,7 @@ impl Scene {
                     echo,
                     has_show: d.track.show.unwrap_or(kind == TrackKind::Track),
                     section,
+                    bands: known,
                     energy,
                     next_section: next,
                     hint: if hints && d.role == Role::Layer { Hint::Layer } else { Hint::Auto },
@@ -431,6 +459,8 @@ pub const FILES: &[(&str, &str)] = scenes![
     "goofy_loop_bridge",
     "goofy_three_way",
     "goofy_layer_on_deck2",
+    "bass_swap_pad_intro",
+    "goofy_sub_break",
 ];
 
 /// Every scenario of the corpus.
@@ -446,7 +476,8 @@ pub fn corpus() -> Vec<Scene> {
 }
 
 /// A human-played variant: every curve key moves by up to ±¼ beat and every value that is not
-/// on a stop or detent (0, 0.5, 1) by up to ±0.03. Transport (at / stop / hits / loops) stays
+/// on a stop or detent (0, 0.5, 1) by up to ±0.03, and every track's real content is up to ±20 %
+/// per band off what its analysis says (`TrackSpec::tilt`). Transport (at / stop / hits / loops) stays
 /// quantized. Deterministic in `seed`.
 pub fn jittered(scene: &Scene, seed: u64) -> Scene {
     let mut s = scene.clone();
@@ -457,7 +488,7 @@ pub fn jittered(scene: &Scene, seed: u64) -> Scene {
         x ^= x << 17;
         (x >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
     };
-    let mut jit = |c: &mut Curve| {
+    let jit = |c: &mut Curve, rnd: &mut dyn FnMut() -> f64| {
         let mut last = f64::NEG_INFINITY;
         for k in c.0.iter_mut() {
             let (b, v, cut) = (k.bar(), k.val(), k.cut());
@@ -467,13 +498,14 @@ pub fn jittered(scene: &Scene, seed: u64) -> Scene {
             *k = if cut { Key::Mode(nb, nv, "cut".into()) } else { Key::Lin(nb, nv) };
         }
     };
-    jit(&mut s.crossfader);
+    jit(&mut s.crossfader, &mut rnd);
     for d in s.decks.iter_mut() {
         for c in [&mut d.fader, &mut d.trim, &mut d.eq_low, &mut d.eq_mid, &mut d.eq_high, &mut d.filter] {
-            jit(c);
+            jit(c, &mut rnd);
         }
+        d.track.tilt = Some([1.0 + 0.2 * rnd(), 1.0 + 0.2 * rnd(), 1.0 + 0.2 * rnd()]);
         for c in [&mut d.stems.vocals, &mut d.stems.drums, &mut d.stems.bass, &mut d.stems.inst] {
-            jit(c);
+            jit(c, &mut rnd);
         }
     }
     s.name = format!("{}~{}", scene.name, seed);

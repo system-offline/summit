@@ -119,6 +119,9 @@ pub struct DeckFrame {
     /// Section at the playhead, the show's intensity there (0..1), and the next section with
     /// the track beats until it (None at the end / unknown).
     pub section: Sec,
+    /// What the track's analysis says is in it at the playhead: level per band (low, mid, high,
+    /// 0..1, before any mixer gain). An estimate: the real content can be ±20 % off.
+    pub bands: [f64; 3],
     pub energy: f64,
     pub next_section: Option<(Sec, f64)>,
     pub hint: Hint,
