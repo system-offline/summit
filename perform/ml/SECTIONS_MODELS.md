@@ -246,3 +246,9 @@ per bar, for Heads Carolina (original and remix), Tunes Since '89 and Don't You 
   in `perform_stems::native` keeps it from running at the same time as the stems service. Checked by a test
   that runs the provider end to end, not by a long session in the app.
 - The weights' licence rests on a Hub tag (see above).
+
+## Fused with the analysis (2026-12-18)
+
+The model no longer replaces the analysis' sections: its frames are one voter in `sections_algo = "auto"`
+(perform/analysis/src/fuse.rs; results and the lazy-separation rules in perform/SECTIONS_EVAL.md, "auto"). The
+settings are `auto` | `analysis` | `model`; `sections.set_algo` no longer takes "ml" / "dsp".

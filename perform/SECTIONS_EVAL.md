@@ -270,3 +270,118 @@ columns partly measure what it was built to do.
 - Time after decode, one core, mean of 575 tracks: v3 106 ms; dsp4 156 ms (segmenter 0.8 ms, mix vocal detector
   50 ms, the rest is the shared STFT).
 - Plots: `~/Documents/Summit Sections/dsp/` (Heads Carolina 3874 and 1952, Don't You Want Me 3220, Tunes Since '89 2035).
+
+## auto: v3 + dsp4 + the structure model, fused (`agent/secfuse`, `perform/analysis/src/fuse.rs`) — 2026-12-18
+
+`sections_algo = "auto"` is the default. One analysis pass (one STFT) runs v3 and dsp4; when the caller has the
+structure model's frames (`sections_ml::fetch`) they are a third voter. Settings › Sections: **Auto** (this),
+**Analysis** (the same fusion without the model), **Model** (the model's vote outweighs the rest). `v3` and `dsp4`
+remain as development values of `SUMMIT_SECTIONS_ALGO`.
+
+### How it decides
+
+1. **Common bar lines.** Every method's sections are put on one set of bar lines (the deck's downbeats when the
+   analysis ran on a grid of its own, else the analysis bars).
+2. **Boundaries.** All methods' section starts (and, weakly, their phrase cuts) are clustered within 2 bars; the
+   bar with the most weight is kept. A bar where the bass or the drums step in or out (stems when there, else the
+   mix's bass band) gets a bonus, so a model boundary one bar off a stem entry lands on the entry.
+3. **Labels.** Each piece between two boundaries gets the class (edge / groove / build / peak / low) with the most
+   weighted votes over its bars. Weights by dsp4's form classifier (audio evidence, not the genre tag): song form
+   model 1.6, dsp4 1.0, v3 0.6; club form model 1.0, dsp4 1.05, v3 0.95; no model dsp4 1.0, v3 0.6.
+4. **Evidence rules** (each one measured against the level or the stems, each switchable in `fuse::Params`):
+   a peak without drums loses its votes; in club form a peak well under the track's loudest bars, or with its
+   lead and vocals stripped out, is the groove; in song form a "chorus" where the voice is out and the level is
+   under the top is the passage after it; a low part within 1 dB of the top level is not low; an intro / outro
+   only at the ends; a build must lead into a peak; the start of a peak is where the level (or, with stems, the
+   bass) steps up, bars before that are its build; with stems, the bars before a peak where the bass is pulled
+   out of a groove that had it are a build; a method's 1–2 bar pull-back before a fused peak is kept.
+5. **Drop 1.** Scored on the fused list; a section a bar or two away is Drop 1; in club form a fused peak that
+   runs across a method's Drop 1 (groove and drop voted one peak) is split there, so the Drop 1 cue and a section
+   start stay the same moment (tests/dropsync.rs).
+6. **Why.** `Analysis.fused` (`fuse::Report`, stored as the `sections_why` blob, `sections.why`): per section the
+   deciding method (analysis / model / both / stems), a confidence (vote share and boundary agreement) and each
+   method's vote; per track the form, whether the model ran, its stems' source and timings, or why it did not.
+   The segment label starts with "decided by the model (84%) · v3 verse · dsp4 chorus · model chorus".
+
+### Labelled anchor set (42 tracks; cost/min, lower is better)
+
+| group | n | v3 | dsp4 | model alone (secml) | **auto** | analysis (no model) | Model setting |
+|---|---|---|---|---|---|---|---|
+| ALL | 42 | 7.72 | 5.77 | 4.97 | **3.20** | 5.23 | 4.72 |
+| bass | 6 | 5.78 | 6.17 | 7.43 | **3.62** | 5.56 | 6.34 |
+| disco | 6 | 6.78 | 5.30 | 5.67 | **3.80** | 4.96 | 5.70 |
+| edit | 3 | 4.65 | 3.67 | 2.28 | **1.94** | 3.11 | 2.19 |
+| edm | 6 | 6.85 | 5.92 | 5.09 | **2.20** | 4.19 | 4.98 |
+| hiphop | 3 | 11.12 | 9.52 | 2.42 | **2.42** | 9.14 | 2.42 |
+| house | 9 | 7.43 | 4.92 | 5.13 | **3.50** | 4.79 | 5.09 |
+| song | 9 | 10.38 | 6.02 | 4.37 | **3.55** | 5.74 | 4.07 |
+
+| | v3 | dsp4 | model alone | **auto** | analysis |
+|---|---|---|---|---|---|
+| build look inside a peak, s (all 42) | 27.1 | 52.5 | 11.4 | **1.7** | 5.5 |
+| peak look on a low part or a build, s | 20.8 | 45.4 | 151.6 | **17.9** | 21.0 |
+| peak entries within ±1 beat / ±1 bar | 76 / 85 % | 86 / 95 % | 84 / 87 % | **91 / 96 %** | 79 / 88 % |
+| section starts F ±1 beat / ±1 bar | 62 / 72 % | 55 / 64 % | 67 / 74 % | **68 / 76 %** | 56 / 65 % |
+
+Auto is at or under the best single method in every group (hip-hop ties the model), and under v3 on both
+"wrong look" seconds. Analysis is at or under v3 and dsp4 in every group; its peak-on-low seconds are 0.2 s over
+v3's. Two folds instead of eight: auto 3.45, peak-on-low 42.4 s, so the eight stay.
+
+### Label-free checks on the wider sample (they do not agree with the labels about the model)
+
+`segment_lab check LIST OUT --pair A,B --frames DIR [--params …]` (the proxy cost of the dsp4 section, now with
+its parts). 575 tracks for the analyses; 297 of them have cached model frames (`sections_cache`).
+
+| proxy cost / min | v3 | dsp4 | analysis | auto (with the model) |
+|---|---|---|---|---|
+| 575 tracks | – | 1.46 | **1.34** | – |
+| 297 tracks with frames, ALL | 1.60 | 1.52 | **1.34** | 1.68 |
+| club genres (138) | 1.72 | 1.70 | **1.48** | 1.71 |
+| mixed / untagged (81) | 1.65 | 1.31 | **1.16** | 1.43 |
+| song genres (78) | 1.33 | 1.40 | **1.28** | 1.89 |
+
+- **Analysis (fusion without the model) is better than v3 and dsp4 on every label-free measure that matters**:
+  builds ending on a lift 92 → 98 %, build bars past the lift 0.11 → 0.06 per track, level steps on the bar
+  74 → 77 %, stability under gain / tilt / stretch unchanged (starts kept 92 → 91 %, same label 93 → 93 %).
+- **With the model the proxy gets worse (1.34 → 1.68)**, most in song genres. Its parts: "peak look on quiet
+  bars" 0.35 → 0.47 per min (songs 0.45 → 0.81: choruses the energy feature calls quiet), level steps one bar off
+  0.47 → 0.55, "break look at full level" 0 → 0.05. Versions of one song agree a little more with the model
+  (same label 36 → 41 %).
+- These two kinds of evidence pull apart and neither is truth: the proxy is built from dsp4's own features
+  (bar energy, the mix vocal detector), so it favours whatever follows them; the labels are hints from hand cues.
+  The default is Auto because the labelled gain is large in every group (5.23 → 3.20) and the proxy loss is
+  small; a user who finds choruses lit on quiet passages can pick Analysis. Weights and rules were chosen where
+  both agree or one is flat: the song-form model weight (2.5 → 1.6) and the loud-low rule came from the proxy
+  with the anchors flat; nothing was kept that helped the anchors and hurt the proxy.
+
+### Where the model runs (never library-wide)
+
+- **Library queue** (`structure` analyzer, version bump, Settings change): prepared stems only
+  (`sections_ml::Stems::Cached`); a track without them gets the fused analysis and a note "the model listens when
+  the track is loaded on a deck or a show is made for it". No separation, held while a deck plays like every
+  queue job.
+- **Deck load** (`sections.ensure`, called by PerformModel.load): one track at a time on its own thread, may
+  separate in memory (nothing written to the stems cache), waits while the analysis queue is paused
+  (PerformBackgroundHold, Live mode).
+- **Show generation**: up to 3 tracks at once may separate; a bigger batch sends `"bulk": true` and uses prepared
+  stems only. The last 6 tracks' frames stay in memory, so a show made right after a deck load reuses them.
+- **Failure**: a separation error or no answer from the GPU in 180 s leaves the fused analysis, with the reason
+  in the track's why and in Settings for ten minutes; the next load tries again.
+- **Time** (M4 Pro, other agents' jobs running): fused analysis about 0.25 s per track after decode; the model
+  pass 3.8–11.3 s separation + 6.4–13.2 s model per track under load (5–7 s + 3–6 s on a quiet machine); three
+  tracks through `sections.ensure` end to end in 58 s (`perform/ffi/examples/sections_ensure.rs`, scratch DB).
+- **Model files**: `~/summit/models/allin1/harmonix-fold{0..7}.onnx` (19 MB), made by
+  `perform/ml/tools/sections/export_allin1.py`. `mac/scripts/bundle.sh` ships no ML model (beat_this, CLAP and
+  EffNet are read from `~/summit/models` too), so there is nothing to add to the bundle.
+
+### Limits
+
+- The lighting analysis runs on its own bar phase (it is not told the deck's bar line; dropsync moves the drops
+  onto the grid afterwards). On its own phase the fusion finds the same peaks but fewer of the short stem-based
+  builds (anchors "autofree": peak entries within a beat 77 % against 91 % on the grid).
+- "both" in the why means the analysis and the model agree on the class; v3 alone may still disagree (the votes
+  are shown).
+- The generator's unit-test fixtures use v3's sections (`analysis::analyse_pcm_v3`): they test what the lights do
+  with a section list. buildsync, dropsync and the Drop 1 tests run on the fused default.
+- Stability of the model path under gain / stretch was not re-measured here (it needs separation per variant);
+  secml's numbers for the model alone are in perform/ml/SECTIONS_MODELS.md.

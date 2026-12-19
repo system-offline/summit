@@ -260,6 +260,8 @@ pub struct Params {
     pub step_club: f32,
     /// What a method's phrase cut inside one of its sections adds to that bar (against 0.5–1 for a boundary).
     pub cut: f32,
+    /// A low part (break, bridge) within this many dB of the track's top level keeps `quiet_min` of its votes.
+    pub loud_low_db: f32,
     /// Carve a build out of the groove before a peak where the bass is out (see `fuse`).
     pub pre_bass: bool,
     /// Without stems: the bass band's step, dB, held two bars each side.
@@ -268,7 +270,7 @@ pub struct Params {
 
 impl Default for Params {
     fn default() -> Self {
-        Params { song: [1.6, 1.0, 0.6], club: [1.0, 1.05, 0.95], dsp: [1.0, 0.6], join_bars: 2, no_drums: 0.2, conf: 0.0, quiet_db: 1.5, quiet_song_db: 0.0, quiet_span: 4.0, quiet_min: 0.3, lead_db: 3.0, lead_bass_db: 10.0, lead_low_db: 12.0, strip_db: 6.0, strip_keep: 0.4, strip_song_db: 6.0, step: 0.5, step_club: 3.0, cut: 0.3, pre_bass: true, mix_step_db: 8.0 }
+        Params { song: [1.6, 1.0, 0.6], club: [1.0, 1.05, 0.95], dsp: [1.0, 0.6], join_bars: 2, no_drums: 0.2, conf: 0.0, quiet_db: 1.5, quiet_song_db: 0.0, quiet_span: 4.0, quiet_min: 0.3, lead_db: 3.0, lead_bass_db: 10.0, lead_low_db: 12.0, strip_db: 6.0, strip_keep: 0.4, strip_song_db: 6.0, step: 0.5, step_club: 3.0, cut: 0.3, loud_low_db: 1.0, pre_bass: true, mix_step_db: 8.0 }
     }
 }
 
@@ -293,6 +295,7 @@ impl Params {
                 "leadbass" => p.lead_bass_db = f[0],
                 "step" => p.step = f[0],
                 "cut" => p.cut = f[0],
+                "loudlow" => p.loud_low_db = f[0],
                 "prebass" => p.pre_bass = f[0] > 0.0,
                 "stripsong" => p.strip_song_db = f[0],
                 "leadlow" => p.lead_low_db = f[0],
@@ -512,6 +515,10 @@ pub(super) fn fuse(inp: &Input<'_>) -> (Candidate, Report) {
                 let sc = v.sec(bar);
                 votes[ci(class_of(sc.kind))] += v.w * (1.0 + p.conf * (sc.confidence - 0.5)) / (b - a) as f32;
             }
+        }
+        // a break / bridge at the track's top level is not a low part (0 = off)
+        if p.loud_low_db > 0.0 && top - level(a, b) < p.loud_low_db {
+            votes[ci(Class::Low)] *= p.quiet_min;
         }
         // club form: a drop is among the loudest bars of the track
         // (song form: only well under the level, `quiet_song_db`; a chorus need not be the loudest part)
@@ -930,5 +937,51 @@ impl Report {
             self.model_note = u.why.clone();
             self.model_pending = u.later;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sections::segment::{Algo, Options};
+    use crate::sections::{analyse_with, synth_track};
+
+    #[test]
+    fn params_parse_and_defaults() {
+        let p = Params::parse("song=2,1,0.5;join=3;prebass=0");
+        assert_eq!((p.song, p.join_bars, p.pre_bass), ([2.0, 1.0, 0.5], 3, false));
+        assert_eq!(Params::parse("").club, Params::default().club);
+    }
+
+    /// Without the model's frames "auto" is the two analyses fused: one report row per section, each with a
+    /// method and a confidence, Drop 1 on a section start, and the build ending where the kick comes back.
+    #[test]
+    fn auto_without_frames_is_the_fused_analysis() {
+        let (pcm, bpm, off) = synth_track(22_050);
+        let a = analyse_with(&pcm, 2, 22_050, bpm, off, false, &Options { algo: Some(Algo::Auto), ..Default::default() });
+        let rep = a.fused.as_ref().expect("report");
+        assert!(!rep.model_used && rep.algo == "analysis");
+        assert_eq!(rep.sections.len(), a.sections.len());
+        assert!(rep.sections.iter().all(|s| s.method == Method::Analysis && (0.0..=1.0).contains(&s.confidence) && !s.votes.is_empty()));
+        let d = a.drop1.as_ref().expect("drop 1");
+        assert!(a.sections.iter().any(|s| s.start_beat == d.beat), "a section starts on Drop 1");
+        // 16-bar intro, 16-bar groove, 8-bar build, 16-bar drop: the build is bars 32–40
+        let bar = 4.0 * 60.0 / bpm;
+        let build = a.sections.iter().find(|s| s.kind == SectionKind::Build).expect("a build");
+        assert!(((build.end - off) / bar - 40.0).abs() < 0.01 && ((build.start - off) / bar - 32.0).abs() < 0.01, "{:?}", a.sections.iter().map(|s| (s.kind, (s.start - off) / bar)).collect::<Vec<_>>());
+        assert!(rep.summary().starts_with("Sections: the analysis, "));
+        // why not: recorded after the fact
+        let mut rep = rep.clone();
+        rep.without_model(&sections_ml::Unavailable { why: "no prepared stems yet".into(), later: true });
+        assert!(rep.model_pending && rep.summary().contains("no prepared stems yet"));
+    }
+
+    /// The model's frames survive the compact cache format.
+    #[test]
+    fn model_frames_round_trip() {
+        let m = ModelFrames { fps: 100.0, boundary: vec![0.1, 0.9, 0.2], function: vec![0.1; 30], stems_db: vec![-20.0; 12], ..Default::default() };
+        let b = ModelFrames::from_bytes(&m.to_bytes()).expect("parse");
+        assert_eq!(b.boundary.len(), 3);
+        assert!((b.boundary[1] - 0.9).abs() < 0.01);
     }
 }
