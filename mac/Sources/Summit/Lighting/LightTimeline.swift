@@ -609,6 +609,11 @@ struct LightTimeline: View {
                     Text(v).font(Typo.small.weight(.medium)).foregroundStyle(Tokens.tube).lineLimit(1).fixedSize()
                         .help(m.title + "\n" + m.explanation)
                 }
+                // [fuse] who decided this section and how sure ("Model 84%"; the track-level line in the tooltip)
+                if let t = SecfuseWhy.parse(sec.why) {
+                    Text(SecfuseWhy.short(t)).font(Typo.label(9)).foregroundStyle(Tokens.tube).lineLimit(1).fixedSize()
+                        .help(SecfuseWhy.sentence(t) + (doc.meta.notes?.first(where: { $0.hasPrefix("Sections: ") }).map { "\n" + $0 } ?? ""))
+                }
                 Text(sec.why.map { LightMotif.stripped(LSchemeTag.stripped(doc.accents?.stripped($0, picked) ?? $0), doc.motif, picked) } ?? "—").font(Typo.small).foregroundStyle(Tokens.text).lineLimit(compact ? 1 : 2)
                     .help(sec.why ?? "")
                 // [blocks] the blocks shaping this section (each name's tooltip = its reason)

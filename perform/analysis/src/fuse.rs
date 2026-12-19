@@ -238,6 +238,8 @@ pub struct Params {
     /// Club form: a peak this many dB under the track's loud bars starts losing votes (0 = off), down to
     /// `quiet_min` over the next `quiet_span` dB.
     pub quiet_db: f32,
+    /// The same in song form (0 = off).
+    pub quiet_song_db: f32,
     pub quiet_span: f32,
     pub quiet_min: f32,
     /// The bars at the start of a peak that are this many dB under the rest of it are its build (0 = off).
@@ -250,18 +252,56 @@ pub struct Params {
     /// `strip_keep` of its votes (0 = off).
     pub strip_db: f32,
     pub strip_keep: f32,
+    /// Song form: a peak whose vocal stem is this far under the track's sung peaks (and under the top level)
+    /// keeps `strip_keep` of its votes (0 = off).
+    pub strip_song_db: f32,
     /// What a stem (or bass-band) step on a bar line adds to that bar when methods' boundaries are joined.
     pub step: f32,
     pub step_club: f32,
     /// What a method's phrase cut inside one of its sections adds to that bar (against 0.5–1 for a boundary).
     pub cut: f32,
+    /// Carve a build out of the groove before a peak where the bass is out (see `fuse`).
+    pub pre_bass: bool,
     /// Without stems: the bass band's step, dB, held two bars each side.
     pub mix_step_db: f32,
 }
 
 impl Default for Params {
     fn default() -> Self {
-        Params { song: [2.5, 1.0, 0.6], club: [1.0, 1.05, 0.95], dsp: [1.0, 0.6], join_bars: 2, no_drums: 0.2, conf: 0.0, quiet_db: 1.5, quiet_span: 4.0, quiet_min: 0.3, lead_db: 3.0, lead_bass_db: 10.0, lead_low_db: 12.0, strip_db: 6.0, strip_keep: 0.4, step: 0.5, step_club: 3.0, cut: 0.3, mix_step_db: 8.0 }
+        Params { song: [1.6, 1.0, 0.6], club: [1.0, 1.05, 0.95], dsp: [1.0, 0.6], join_bars: 2, no_drums: 0.2, conf: 0.0, quiet_db: 1.5, quiet_song_db: 0.0, quiet_span: 4.0, quiet_min: 0.3, lead_db: 3.0, lead_bass_db: 10.0, lead_low_db: 12.0, strip_db: 6.0, strip_keep: 0.4, strip_song_db: 6.0, step: 0.5, step_club: 3.0, cut: 0.3, pre_bass: true, mix_step_db: 8.0 }
+    }
+}
+
+impl Params {
+    /// Lab: the defaults with "key=v[,v…];key=…" applied (`section_eval --params`, `segment_lab check --params`).
+    pub fn parse(ps: &str) -> Params {
+        let mut p = Params::default();
+        for kv in ps.split(';').filter(|x| !x.is_empty()) {
+            let (k, v) = kv.split_once('=').expect("key=value");
+            let f: Vec<f32> = v.split(',').map(|x| x.parse().expect("number")).collect();
+            match k {
+                "song" => p.song = [f[0], f[1], f[2]],
+                "club" => p.club = [f[0], f[1], f[2]],
+                "dsp" => p.dsp = [f[0], f[1]],
+                "join" => p.join_bars = f[0] as usize,
+                "nodrums" => p.no_drums = f[0],
+                "conf" => p.conf = f[0],
+                "quiet" => (p.quiet_db, p.quiet_span, p.quiet_min) = (f[0], f[1], f[2]),
+                "quietsong" => p.quiet_song_db = f[0],
+                "lead" => p.lead_db = f[0],
+                "strip" => (p.strip_db, p.strip_keep) = (f[0], f[1]),
+                "leadbass" => p.lead_bass_db = f[0],
+                "step" => p.step = f[0],
+                "cut" => p.cut = f[0],
+                "prebass" => p.pre_bass = f[0] > 0.0,
+                "stripsong" => p.strip_song_db = f[0],
+                "leadlow" => p.lead_low_db = f[0],
+                "stepclub" => p.step_club = f[0],
+                "mixstep" => p.mix_step_db = f[0],
+                _ => panic!("unknown parameter {k}"),
+            }
+        }
+        p
     }
 }
 
@@ -474,10 +514,12 @@ pub(super) fn fuse(inp: &Input<'_>) -> (Candidate, Report) {
             }
         }
         // club form: a drop is among the loudest bars of the track
-        if !song && p.quiet_db > 0.0 {
+        // (song form: only well under the level, `quiet_song_db`; a chorus need not be the loudest part)
+        let quiet_db = if song { p.quiet_song_db } else { p.quiet_db };
+        if quiet_db > 0.0 {
             let under = top - level(a, b);
-            if under > p.quiet_db {
-                votes[ci(Class::Peak)] *= (1.0 - (under - p.quiet_db) / p.quiet_span * (1.0 - p.quiet_min)).clamp(p.quiet_min, 1.0);
+            if under > quiet_db {
+                votes[ci(Class::Peak)] *= (1.0 - (under - quiet_db) / p.quiet_span * (1.0 - p.quiet_min)).clamp(p.quiet_min, 1.0);
             }
         }
         // a peak needs the drums (stems)
@@ -509,6 +551,28 @@ pub(super) fn fuse(inp: &Input<'_>) -> (Candidate, Report) {
         let full = pieces.iter().filter(|x| x.class == Class::Peak && x.b - x.a >= 4).map(|x| melodic(x.a, x.b)).fold(f32::MIN, f32::max);
         for pc in pieces.iter_mut() {
             if pc.class == Class::Peak && melodic(pc.a, pc.b) < full - p.strip_db && level(pc.a, pc.b) < top - 1.0 {
+                pc.votes[ci(Class::Peak)] *= p.strip_keep;
+                let k = (0..5).max_by(|&x, &y| pc.votes[x].total_cmp(&pc.votes[y])).unwrap();
+                if CLASSES[k] != Class::Peak {
+                    pc.class = CLASSES[k];
+                    let (a, b, c) = (pc.a, pc.b, pc.class);
+                    pc.winners = (0..voters.len()).filter(|&j| (a..b).filter(|&bar| class_of(voters[j].sec(bar).kind) == c).count() * 2 > (b - a)).collect();
+                    pc.share = pc.votes[k] / pc.votes.iter().sum::<f32>().max(1e-6);
+                }
+            }
+        }
+    }
+    // song form, stems: a chorus is sung. A peak piece where the voice is out (against the track's other peaks)
+    // and the level is under the top is the passage after the chorus, not more of it
+    if let (true, Some(st), true) = (song, &stems, p.strip_song_db > 0.0) {
+        let voice = |a: usize, b: usize| -> f32 {
+            let mut v: Vec<f32> = (a..b.min(st.levels.len())).map(|i| st.levels[i][sections_ml::VOCALS]).collect();
+            v.sort_by(|x, y| x.total_cmp(y));
+            v.get(v.len() / 2).copied().unwrap_or(-90.0)
+        };
+        let full = pieces.iter().filter(|x| x.class == Class::Peak && x.b - x.a >= 4).map(|x| voice(x.a, x.b)).fold(f32::MIN, f32::max);
+        for pc in pieces.iter_mut() {
+            if pc.class == Class::Peak && voice(pc.a, pc.b) < full - p.strip_song_db && level(pc.a, pc.b) < top - 1.0 {
                 pc.votes[ci(Class::Peak)] *= p.strip_keep;
                 let k = (0..5).max_by(|&x, &y| pc.votes[x].total_cmp(&pc.votes[y])).unwrap();
                 if CLASSES[k] != Class::Peak {
@@ -681,6 +745,53 @@ pub(super) fn fuse(inp: &Input<'_>) -> (Candidate, Report) {
             k += 1;
         }
     }
+    // the bars before a peak with the bass (and kick) pulled out, after a groove that had it: the build into the
+    // peak, whatever the methods called it (a breakdown bar, a riser over the last 4 bars)
+    // (stems only: the mix's bass band is too coarse for it — the anchor set gets worse)
+    if p.pre_bass && stems.is_some() {
+        let mut k = 1;
+        while k < merged.len() {
+            let (a, b) = (merged[k].a, merged[k].b);
+            let prev = (merged[k - 1].a, merged[k - 1].b);
+            if class_of(merged[k].kind) == Class::Peak && class_of(merged[k - 1].kind) == Class::Groove && b - a >= 4 && prev.1 - prev.0 >= 6 {
+                let med = |v: &mut Vec<f32>| {
+                    v.sort_by(|x, y| x.total_cmp(y));
+                    v.get(v.len() / 2).copied().unwrap_or(-90.0)
+                };
+                let bass_at = |r: usize| stems.as_ref().map_or(low[r], |st| st.levels[r][sections_ml::BASS]);
+                let (top_bass, need) = match &stems {
+                    Some(st) => (st.reference[sections_ml::BASS], p.lead_bass_db),
+                    None => (super::percentile(&low, 0.9), p.lead_low_db),
+                };
+                let body_bass = med(&mut (a..b.min(a + 8)).map(bass_at).collect());
+                let out = |r: usize| bass_at(r) < body_bass - need;
+                let mut r = a;
+                while r > prev.0 + 4 && a - r < 8 && out(r - 1) {
+                    r -= 1;
+                }
+                // (the groove before had the bass: at least 3 of the 4 bars before the cut)
+                let had = r >= prev.0 + 4 && (r - 4..r).filter(|&x| !out(x)).count() >= 3;
+                if need > 0.0 && body_bass > top_bass - 12.0 && r < a && had {
+                    merged[k - 1].b = r;
+                    merged[k - 1].cuts.retain(|&c| c < r);
+                    let sec = Sec {
+                        a: r,
+                        b: a,
+                        kind: SectionKind::Build,
+                        method: if stems.is_some() { Method::Stems } else { Method::Analysis },
+                        confidence: 0.6,
+                        why: format!("the bass is out for the {} bar{} before the peak ({})", a - r, if a - r == 1 { "" } else { "s" }, if stems.is_some() { "stems" } else { "bass band" }),
+                        bwhy: "the bass drops out on this bar".into(),
+                        bconf: 0.6,
+                        cuts: vec![],
+                    };
+                    merged.insert(k, sec);
+                    k += 1;
+                }
+            }
+            k += 1;
+        }
+    }
     // pull-backs: a method's 1–2 bar build that ends on a fused peak start
     for v in &voters {
         for (i, s) in v.secs.iter().enumerate() {
@@ -798,6 +909,21 @@ fn finish(inp: &Input<'_>, fb: &[f64], secs: Vec<Sec>, kv: &[SectionKind], kd: &
 }
 
 impl Report {
+    /// One line for a track: "Sections: the analysis and the structure model (prepared stems), club form, 82% sure".
+    pub fn summary(&self) -> String {
+        let form = match self.form {
+            Form::Club => "club form",
+            Form::Song => "song form",
+        };
+        if self.model_used {
+            format!("Sections: the analysis and the structure model ({}), {form}, {:.0}% sure", self.stems_source, self.confidence * 100.0)
+        } else if self.model_note.is_empty() {
+            format!("Sections: the analysis, {form}, {:.0}% sure", self.confidence * 100.0)
+        } else {
+            format!("Sections: the analysis, {form}, {:.0}% sure (structure model: {})", self.confidence * 100.0, self.model_note)
+        }
+    }
+
     /// Record why the model's frames were not there (after the analysis; the fusion itself only knows it had none).
     pub fn without_model(&mut self, u: &sections_ml::Unavailable) {
         if !self.model_used {

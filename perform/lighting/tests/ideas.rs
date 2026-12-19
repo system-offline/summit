@@ -3,7 +3,7 @@
 //! the user's drops / additions, set variety, generation time.
 use std::sync::OnceLock;
 
-use perform_lighting::analysis::{analyse_pcm, Analysis};
+use perform_lighting::analysis::{analyse_pcm_v3 as analyse_pcm, Analysis}; // [fuse] generator fixtures: v3 sections
 use perform_lighting::generate::{generate, generate_with, GenParams, STYLES};
 use perform_lighting::ideas::{self, compat, IdeaParams};
 use perform_lighting::show::Show;

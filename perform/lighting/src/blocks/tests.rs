@@ -3,7 +3,7 @@
 
 use super::eval::eval_tracks;
 use super::*;
-use crate::analysis::analyse_pcm;
+use crate::analysis::analyse_pcm_v3 as analyse_pcm;
 use crate::generate::{generate, generate_with, GenParams, STYLES};
 use crate::show::*;
 

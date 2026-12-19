@@ -117,6 +117,11 @@ pub fn frames(path: &Path, pcm: PcmView<'_>, allow: Stems) -> Result<ModelFrames
     if !allin1::available() {
         return Err(fail(format!("the section model is not installed ({})", allin1::model_path().display()), false));
     }
+    // the last few tracks' frames stay in memory: a deck load and the show made right after run the model once
+    let key = (path.to_path_buf(), pcm.samples.len());
+    if let Some(m) = recent().lock().unwrap_or_else(|e| e.into_inner()).iter().find(|x| x.0 == key).map(|x| x.1.clone()) {
+        return Ok(m);
+    }
     let t = Instant::now();
     let mix = stereo_441(pcm).map_err(|e| fail(e, false))?;
     let (stems, source) = match cached(path, &mix) {
@@ -156,7 +161,7 @@ pub fn frames(path: &Path, pcm: PcmView<'_>, allow: Stems) -> Result<ModelFrames
     let (spec, n) = allin1::stem_spectrograms([&stems[0], &stems[1], &stems[2], &stems[3]]);
     let stems_db = allin1::stem_levels_db(&spec, n);
     let a = allin1::run_spec(&spec, n).map_err(|e| fail(format!("the section model failed ({e}); the analysis' sections are used"), false))?;
-    Ok(ModelFrames {
+    let m = ModelFrames {
         fps: allin1::FPS,
         boundary: a.section,
         function: a.function,
@@ -165,7 +170,24 @@ pub fn frames(path: &Path, pcm: PcmView<'_>, allow: Stems) -> Result<ModelFrames
         stems_source: source.into(),
         stems_ms,
         model_ms: a.model_ms,
-    })
+    };
+    let mut r = recent().lock().unwrap_or_else(|e| e.into_inner());
+    r.retain(|x| x.0 != key);
+    r.push_back((key, m.clone()));
+    while r.len() > RECENT {
+        r.pop_front();
+    }
+    Ok(m)
+}
+
+/// How many tracks' frames are kept (about 0.6 MB each).
+const RECENT: usize = 6;
+
+type Recent = VecDeque<((std::path::PathBuf, usize), ModelFrames)>;
+
+fn recent() -> &'static Mutex<Recent> {
+    static R: OnceLock<Mutex<Recent>> = OnceLock::new();
+    R.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 
 /// Called once at `sc_open`: hand the provider to the analysis crate and apply the stored setting
@@ -219,7 +241,7 @@ pub fn ensure(core: &summit_core::Core, params: &str) -> Result<serde_json::Valu
         return Ok(serde_json::json!({"state": "unavailable", "note": "the section model is not installed"}));
     }
     let why = stored(core, id);
-    if why.as_ref().is_some_and(|w| w["model_used"] == true && w["algo"] == segment::algo().as_str()) {
+    if why.as_ref().is_some_and(|w| w["model_used"] == true) {
         return Ok(serde_json::json!({"state": "done"}));
     }
     let mut l = lazy().lock().unwrap_or_else(|e| e.into_inner());
@@ -248,7 +270,14 @@ pub fn ensure(core: &summit_core::Core, params: &str) -> Result<serde_json::Valu
                     };
                     let Some(id) = next else { break };
                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let _ = sections_ml::with_stems(Stems::Separate, || db_queue.run_now(id, &["structure".to_string()]));
+                        // (a queue worker can take the job first, with the queue's prepared-stems-only policy:
+                        // run_now then did nothing here, so once more)
+                        for _ in 0..2 {
+                            if matches!(sections_ml::with_stems(Stems::Separate, || db_queue.run_now(id, &["structure".to_string()])), Ok(true) | Err(_)) {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(300));
+                        }
                     }));
                     let mut l = lazy().lock().unwrap_or_else(|e| e.into_inner());
                     l.running = None;

@@ -264,29 +264,7 @@ fn main() {
     }
     if let Some(ps) = arg(&args, "--params") {
         // lab: "song=2.5,1,0.6;club=1,1,1;dsp=1,0.6;join=2;nodrums=0.2"
-        let mut p = sections::fuse::Params::default();
-        for kv in ps.split(';') {
-            let (k, v) = kv.split_once('=').expect("key=value");
-            let f: Vec<f32> = v.split(',').map(|x| x.parse().expect("number")).collect();
-            match k {
-                "song" => p.song = [f[0], f[1], f[2]],
-                "club" => p.club = [f[0], f[1], f[2]],
-                "dsp" => p.dsp = [f[0], f[1]],
-                "join" => p.join_bars = f[0] as usize,
-                "nodrums" => p.no_drums = f[0],
-                "conf" => p.conf = f[0],
-                "quiet" => (p.quiet_db, p.quiet_span, p.quiet_min) = (f[0], f[1], f[2]),
-                "lead" => p.lead_db = f[0],
-                "strip" => (p.strip_db, p.strip_keep) = (f[0], f[1]),
-                "leadbass" => p.lead_bass_db = f[0],
-                "step" => p.step = f[0],
-                "cut" => p.cut = f[0],
-                "leadlow" => p.lead_low_db = f[0],
-                "stepclub" => p.step_club = f[0],
-                "mixstep" => p.mix_step_db = f[0],
-                _ => panic!("unknown parameter {k}"),
-            }
-        }
+        let p = sections::fuse::Params::parse(&ps);
         let _ = PARAMS.set(p);
     }
     if let Some(d) = arg(&args, "--dump") {

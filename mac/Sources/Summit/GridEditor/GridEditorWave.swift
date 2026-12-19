@@ -184,11 +184,28 @@ struct GEZoomedWave: View {
                         guard b > t0, a < t1 else { continue }
                         let r = CGRect(x: max(0, x(a)), y: 2, width: min(size.width, x(b)) - max(0, x(a)) - 1, height: size.height - 4)
                         ctx.fill(Path(r), with: .color(GEColors.section(s.kind).opacity(0.28)))
-                        ctx.draw(Text(GES.section(s.kind)).font(Typo.label(9)).foregroundColor(Tokens.tube), at: CGPoint(x: r.minX + 4, y: size.height / 2), anchor: .leading)
+                        // [fuse] the section's name, and who decided it and how sure when there is room ("Chorus · Model 84%")
+                        let tag = SecfuseWhy.parse(s.label)
+                        let name = GES.section(s.kind)
+                        let long = tag.map { name + " · " + SecfuseWhy.short($0) } ?? name
+                        let fits = CGFloat(long.count) * 5.6 + 8 < r.width
+                        ctx.draw(Text(fits ? long : name).font(Typo.label(9)).foregroundColor(Tokens.tube), at: CGPoint(x: r.minX + 4, y: size.height / 2), anchor: .leading)
                     }
                 }
                 .frame(height: sectionH)
                 .background(Tokens.panel)
+                // [fuse] hover a section: who decided it, the votes, and what the analysis heard
+                .overlay(alignment: .topLeading) {
+                    ForEach(Array(model.sections.enumerated()), id: \.offset) { _, s in
+                        let a = max(t0, s.startMs / 1000), b = min(t1, s.endMs / 1000)
+                        if b > a {
+                            Color.clear.contentShape(Rectangle())
+                                .frame(width: max(1, x(b) - x(a) - 1), height: sectionH)
+                                .offset(x: x(a))
+                                .help(SecfuseSectionHelp.text(s, track: model.sectionsWhy))
+                        }
+                    }
+                }
                 .overlay(alignment: .trailing) { GEVocalLegend(uid: model.uid, core: model.core) }   // [vocals] toggle + why
             }
         }

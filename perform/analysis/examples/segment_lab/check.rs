@@ -400,7 +400,8 @@ pub fn run(list: &[Row], args: &[String]) {
     let pair: Vec<Algo> = opt("--pair").unwrap_or_else(|| "v3,dsp4".into()).split(',').map(|a| Algo::parse(a).expect("--pair: v3 | dsp4 | analysis | auto | model")).collect();
     assert!(pair.len() == 2, "--pair A,B");
     let names = format!("{} → {}", pair[0].as_str(), pair[1].as_str());
-    let optvals: Vec<String> = ["--frames", "--pair"].iter().filter_map(|k| opt(k)).collect();
+    let params = opt("--params").map(|p| summit_analysis::sections::fuse::Params::parse(&p));
+    let optvals: Vec<String> = ["--frames", "--pair", "--params"].iter().filter_map(|k| opt(k)).collect();
     let out_path = args.iter().find(|a| !a.starts_with("--") && !optvals.contains(a)).cloned();
     segment::set_debug(true);
     let next = Mutex::new(0usize);
@@ -425,8 +426,11 @@ pub fn run(list: &[Row], args: &[String]) {
                 if pair.iter().any(|a| a.wants_model()) && frames.is_none() {
                     continue;
                 }
+                // `--params "key=v;…"`: fusion parameters for the second of the pair (lab: A/B of one rule)
                 let run_as = |algo: Algo| analyse_with(&pcm.samples, pcm.channels as usize, pcm.sample_rate, r.bpm, r.first, r.bpm.is_finite(), &Options { algo: Some(algo), model: frames.as_ref(), ..Default::default() });
+                summit_analysis::sections::fuse::PARAMS.with(|c| c.set(params));
                 let a4 = run_as(pair[1]);
+                summit_analysis::sections::fuse::PARAMS.with(|c| c.set(None));
                 let Some(d) = segment::take_debug().or_else(|| {
                     super::run(&pcm, r, Algo::Dsp4);
                     segment::take_debug()
@@ -544,6 +548,23 @@ pub fn run(list: &[Row], args: &[String]) {
                 let w = sum(k, &|m| m.coherence_n);
                 format!("{:.2} ({:.0})", if w > 0.0 { sum(k, &|m| m.coherence * m.coherence_n) / w } else { 0.0 }, w)
             }),
+        );
+    }
+    // where the proxy cost comes from (bar-equivalents per minute, the weights of `cost`)
+    println!("\n### The proxy cost in parts (per minute), {names}\n");
+    println!("| group | missed entries / steps ×2 | one bar off | build past its lift ×2 | build short of it | peak look on quiet bars ×2 | break look at full level |");
+    println!("|---|---|---|---|---|---|---|");
+    for (g, v) in &groups {
+        let mins = |k: usize| v.iter().map(|t| t.m[k].minutes.max(0.5)).sum::<f32>();
+        let part = |f: &dyn Fn(&Metrics) -> f32| format!("{:.2} → {:.2}", v.iter().map(|t| f(&t.m[0])).sum::<f32>() / mins(0), v.iter().map(|t| f(&t.m[1])).sum::<f32>() / mins(1));
+        println!(
+            "| {g} | {} | {} | {} | {} | {} | {} |",
+            part(&|m| 2.0 * ((m.voc_events - m.voc_near) + (m.step_events - m.step_near))),
+            part(&|m| (m.voc_near - m.voc_exact) + (m.step_near - m.step_exact)),
+            part(&|m| 2.0 * m.build_over),
+            part(&|m| m.build_short),
+            part(&|m| 2.0 * m.wrong_hi),
+            part(&|m| m.wrong_lo),
         );
     }
     if do_stab {

@@ -1296,7 +1296,7 @@ pub fn sample_rig(show: &CompiledShow, params: &GenParams, n_primary: usize, n_s
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::analyse_pcm;
+    use crate::analysis::analyse_pcm_v3 as analyse_pcm;
 
     fn synth_analysis() -> Analysis {
         let sr = 22050;
