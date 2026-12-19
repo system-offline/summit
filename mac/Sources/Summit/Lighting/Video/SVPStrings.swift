@@ -100,8 +100,8 @@ enum SVPS {
     static func qualityDesc(_ q: SVPQuality) -> String {
         let mb = Int(SVPEstimate.mbPerMinute(q).rounded())
         switch q {
-        case .p1080_120: return L("video.q.1080_120", en: "Smoothest motion · {m} MB/min", ja: "最も滑らか・{m} MB/分", ["m": mb])
-        case .p1080_60: return L("video.q.1080_60", en: "Smaller, renders faster · {m} MB/min", ja: "小さく速い・{m} MB/分", ["m": mb])
+        case .p1080_120: return L("video.q.1080_120", en: "Smoothest motion, takes twice as long · {m} MB/min", ja: "最も滑らか・描画は 2 倍の時間・{m} MB/分", ["m": mb])
+        case .p1080_60: return L("video.q.1080_60", en: "Smooth, quickest to make · {m} MB/min", ja: "滑らか・最も速い・{m} MB/分", ["m": mb])
         case .p2160_60: return L("video.q.4k", en: "Sharpest, slow to render · {m} MB/min", ja: "最も精細・描画に時間・{m} MB/分", ["m": mb])
         }
     }

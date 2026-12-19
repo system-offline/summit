@@ -24,21 +24,22 @@ enum SVPLength: String, Codable, Sendable, CaseIterable {
 }
 
 enum SVPQuality: String, Codable, Sendable, CaseIterable {
-    case p1080_120, p1080_60, p2160_60
+    case p1080_60, p1080_120, p2160_60
 
     var width: Int { self == .p2160_60 ? 3840 : 1920 }
     var height: Int { self == .p2160_60 ? 2160 : 1080 }
     var fps: Int { self == .p1080_120 ? 120 : 60 }
-    /// HEVC Main10 average bit rate. 1080p120 10-bit: 45 Mbit/s (≈ 340 MB per minute) keeps haze gradients and
-    /// beam edges clean at 120 frames a second; 60 fps needs about two thirds of that; 4K four times the pixels of
+    /// HEVC Main10 average bit rate. 1080p60 10-bit (the default): 30 Mbit/s (≈ 227 MB per minute) keeps haze
+    /// gradients and beam edges clean; 120 frames a second needs about half as much again; 4K four times the pixels of
     /// 1080p60 at about 2.7× its rate (HEVC scales sub-linearly with area).
     var videoBitrate: Int {
         switch self { case .p1080_120: 45_000_000; case .p1080_60: 30_000_000; case .p2160_60: 80_000_000 }
     }
     static let audioBitrate = 256_000
-    /// Render speed before anything was measured on this Mac (RENDER.md section 7, frames per second).
+    /// Render speed before anything was measured on this Mac (RENDER.md section 7, frames per second). A frame
+    /// costs the same at 60 and at 120 (6 sub-frames each), so 120 takes twice as long per second of film.
     var defaultRenderFPS: Double {
-        switch self { case .p1080_120: 12; case .p1080_60: 7.2; case .p2160_60: 1.7 }
+        switch self { case .p1080_120: 13; case .p1080_60: 13; case .p2160_60: 3.5 }
     }
     var label: String {
         switch self { case .p1080_120: "1080p120"; case .p1080_60: "1080p60"; case .p2160_60: "4K60" }
@@ -56,7 +57,7 @@ struct SVPJobSpec: Codable, Sendable, Equatable {
     var audioPath: String?
     var style: SVPStyle = .showcase
     var length: SVPLength = .full
-    var quality: SVPQuality = .p1080_120
+    var quality: SVPQuality = .p1080_60
     var titles = false
     /// Overlay text in the UI language at the time the job was made.
     var strings = SVPOverlayStrings()

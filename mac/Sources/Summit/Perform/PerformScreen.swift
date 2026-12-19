@@ -246,6 +246,7 @@ struct PerformScreen: View {
         .overlay(alignment: .bottomTrailing) {
             // [fourdeck] Also ⌘= / ⌘− (and ⌘+), pinch and scroll on the lanes.
             HStack(spacing: 0) {
+                PerformAccentToggle()   // [accents] accent markers on the lanes, off by default
                 IconButton("minus.magnifyingglass", size: 10, help: PerfS.zoomOutHelp) { PerformWaveZoom.zoom(by: 1.5) }
                     .keyboardShortcut("-", modifiers: .command)
                 IconButton("plus.magnifyingglass", size: 10, help: PerfS.zoomInHelp) { PerformWaveZoom.zoom(by: 1 / 1.5) }

@@ -66,6 +66,8 @@ struct LightShowDoc: Decodable, Sendable {
     var ideas: LightIdeasReport?
     /// [motif] the track's motif and each section's variation (LightIdeas.swift)
     var motif: LightMotif?
+    /// [accents] the track's accent markers and which got light (LightAccents.swift)
+    var accents: LightAccentReport?
 
     /// Show time unit → track seconds.
     func seconds(_ x: Double) -> Double {
@@ -216,7 +218,7 @@ struct LightTimeline: View {
         .frame(height: 30)
     }
 
-    private struct LaneSpec { var label: String; var group: String?; var builds = false; var blocks = false }
+    private struct LaneSpec { var label: String; var group: String?; var builds = false; var blocks = false; var accents = false }
 
     /// A drag on the Sections / Builds lanes: draw a new build, move one, or drag its edges.
     private enum DragMode { case create, move(LightBuildSeg), resizeStart(LightBuildSeg), resizeEnd(LightBuildSeg), tap }
@@ -227,8 +229,9 @@ struct LightTimeline: View {
         let lanesHead: [LaneSpec] = [LaneSpec(label: L("light.tl.sections", en: "Sections", ja: "セクション"), group: nil),
                                      LaneSpec(label: L("light.tl.builds", en: "Builds", ja: "ビルド"), group: nil, builds: true)]
         let blockLane: [LaneSpec] = (doc.blocks ?? []).isEmpty ? [] : [LaneSpec(label: L("light.tl.blocks", en: "Blocks", ja: "ブロック"), group: nil, blocks: true)]   // [blocks]
+        let accentLane: [LaneSpec] = (doc.accents?.marks ?? []).isEmpty ? [] : [LaneSpec(label: L("light.tl.accents", en: "Accents", ja: "アクセント"), group: nil, accents: true)]   // [accents]
         let groupLanes: [LaneSpec] = laneSpecs(groups)
-        let specs: [LaneSpec] = lanesHead + blockLane + groupLanes
+        let specs: [LaneSpec] = lanesHead + blockLane + accentLane + groupLanes
         let dur = doc.duration
         let builds = doc.builds
         HStack(spacing: 0) {
@@ -250,6 +253,8 @@ struct LightTimeline: View {
                             let y = CGFloat(i) * (laneH + 2)
                             if s.blocks {   // [blocks]
                                 LightBlockLane.draw(ctx, spans: doc.blocks ?? [], seconds: doc.seconds, y: y, h: laneH, w: w, dur: dur)
+                            } else if s.accents, let rep = doc.accents {   // [accents]
+                                LightAccentLane.draw(ctx, report: rep, seconds: doc.seconds, y: y, h: laneH, w: w, dur: dur)
                             } else if s.builds {
                                 drawBuilds(ctx, doc: doc, builds: builds, y: y, h: laneH, w: w, dur: dur)
                             } else if let grp = s.group {
@@ -575,6 +580,14 @@ struct LightTimeline: View {
     @ViewBuilder private func whyLine(_ doc: LightShowDoc) -> some View {
         let w = doc.seconds(0) >= 0 ? doc : doc
         let sec: LightShowDoc.Section? = picked.flatMap { doc.sections?[safe: $0] }
+        // [accents] what the picked section's accent markers got, on its own line (tooltip: lit / left out and why)
+        if let rep = doc.accents, let i = picked, let sec, rep.line(i) != nil {
+            HStack(spacing: Tokens.s2) {
+                LAccentWhy(report: rep, index: i, start: sec.start, end: sec.end)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Tokens.s4).padding(.bottom, 2)
+        }
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s2) {
             Text(L("light.tl.why", en: "Why", ja: "理由")).labelStyle(9.5, color: Tokens.tube)
             if let sec {
@@ -587,11 +600,11 @@ struct LightTimeline: View {
                     Text(v).font(Typo.small.weight(.medium)).foregroundStyle(Tokens.tube).lineLimit(1).fixedSize()
                         .help(m.title + "\n" + m.explanation)
                 }
-                Text(sec.why.map { LightMotif.stripped(LSchemeTag.stripped($0), doc.motif, picked) } ?? "—").font(Typo.small).foregroundStyle(Tokens.text).lineLimit(compact ? 1 : 2)
+                Text(sec.why.map { LightMotif.stripped(LSchemeTag.stripped(doc.accents?.stripped($0, picked) ?? $0), doc.motif, picked) } ?? "—").font(Typo.small).foregroundStyle(Tokens.text).lineLimit(compact ? 1 : 2)
                     .help(sec.why ?? "")
                 // [blocks] the blocks shaping this section (each name's tooltip = its reason)
                 ForEach(Array(LightBlockLane.within(doc.blocks ?? [], sec.start, sec.end).enumerated()), id: \.offset) { _, b in
-                    Text(LightBlockCatalog.shared.info(b.block).map(LightBlockCatalog.name) ?? b.block.replacingOccurrences(of: "_", with: " "))
+                    Text(LightBlockCatalog.shared.info(b.block).map(LightBlockCatalog.name) ?? LightAccentLook.name(b.block) ?? b.block.replacingOccurrences(of: "_", with: " "))
                         .font(Typo.label(9)).foregroundStyle(LightBlockLook.color(b.block)).lineLimit(1).fixedSize()
                         .help(b.why)
                 }
