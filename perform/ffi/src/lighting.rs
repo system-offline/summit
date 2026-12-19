@@ -29,6 +29,8 @@ pub struct LightState {
     pub live: crate::lighting_live::LiveState,
     /// Deck source: Summit's decks or Pro DJ Link (lighting_link.rs).
     pub follow: crate::lighting_link::Follow,
+    /// [energy] the global energy level (High / Low), kept across disable / enable (lighting_energy.rs).
+    pub energy: perform_lighting::energy::EnergyLevel,
 }
 
 /// Decks the lights follow (all of the engine's).
@@ -246,6 +248,7 @@ pub unsafe extern "C" fn pe_light_enable(h: *const PEEngine, venue: *const c_cha
             l.system = Some(s);
         }));
         if r == PE_OK {
+            crate::lighting_energy::on_enable(&l); // [energy]
             crate::lighting_live::on_enable(&mut l);
         }
         r
@@ -393,6 +396,7 @@ pub unsafe extern "C" fn pe_light_remove_show(track_id: *const c_char) -> i32 {
         }
     };
     let p = Show::path_for(id);
+    perform_lighting::energy::store::remove_low(id); // [energy]
     match std::fs::remove_file(&p) {
         Ok(()) => PE_OK,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => PE_OK,
@@ -588,6 +592,9 @@ pub unsafe extern "C" fn pe_light_command(h: *const PEEngine, json: *const c_cha
         let ty = j["type"].as_str().unwrap_or("");
         if ty == "source" {
             return set_source(p, j["name"].as_str().unwrap_or(""));
+        }
+        if ty == "energy" {
+            return crate::lighting_energy::set_level(p, j["level"].as_str().unwrap_or("")); // [energy]
         }
         let apply: Box<dyn FnOnce(&mut Settings)> = match ty {
             "blackout" => {

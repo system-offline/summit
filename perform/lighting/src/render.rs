@@ -277,6 +277,8 @@ pub struct Renderer {
     pub px: crate::pixels::RenderPx,
     /// [blocks2] colour calibration per fixture type + low-level dithering (`blocks2/output.rs`).
     pub tuning: crate::blocks2::output::OutputTuning,
+    /// [energy] the global level (High / Low) and each deck's crossfade to its Low variant (`energy/live.rs`).
+    pub energy: crate::energy::live::EnergyLive,
 }
 
 fn moving(f: &crate::venue::Fixture) -> bool {
@@ -292,6 +294,7 @@ impl Renderer {
         let tuning = crate::blocks2::output::OutputTuning::new(&venue); // [blocks2]
         let shares = crate::mix::Shares::new(&venue);
         Renderer {
+            energy: Default::default(), // [energy]
             tuning,
             motion: vec![Motion::NONE; n],
             motion_dirty: false,
@@ -338,6 +341,7 @@ impl Renderer {
         self.universes = venue.universes().into_iter().map(|u| (u, [0u8; 512])).collect();
         self.live.rebind(&venue);
         self.px.rebind(&venue); // [pixels]
+        self.energy.reset(); // [energy]
         self.venue = venue;
     }
 
@@ -518,10 +522,14 @@ impl Renderer {
             if let Some(ds) = &self.decks[i] {
                 ds.show.eval_masked(t_show[i], mb, &mut self.scratch[i], layer_mask);
                 self.px.eval_deck(i, &ds.show, t_show[i], mb, &mut self.scratch[i]); // [pixels]
+                self.energy.deck_show(i, &ds.show, &self.venue, t_show[i], mb, layer_mask, bpms[i] * input.decks[i].rate, now, &mut self.scratch[i], &mut self.px); // [energy] towards the show's Low (nothing at High)
             } else if let Some((_, al)) = &self.autoloop {
                 let t_auto = al.compiled.show.to_ms(mb);
                 al.eval_masked(t_auto, mb, &mut self.scratch[i], layer_mask);
                 self.px.eval_deck(i, al, t_auto, mb, &mut self.scratch[i]); // [pixels]
+                if let Some(name) = &settings.autoloop {
+                    self.energy.deck_autoloop(i, name, &self.venue, t_auto, mb, layer_mask, bpms[i] * input.decks[i].rate, now, &mut self.scratch[i], &mut self.px); // [energy]
+                }
             }
         }
 

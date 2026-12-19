@@ -50,6 +50,8 @@ pub struct Status {
     pub settings: Settings,
     /// Overrides, scene / stack, fog, beat clock.
     pub live: LiveStatus,
+    /// [energy] the level playing and each deck's mix towards its Low variant.
+    pub energy: crate::energy::live::EnergyStatus,
 }
 
 #[derive(Default)]
@@ -82,6 +84,8 @@ struct Pending {
     midi: Vec<Vec<u8>>,
     /// Handler handed to the render thread at the next frame (Some(None) = remove).
     surface: Option<Option<Box<dyn SurfaceHandler>>>,
+    /// [energy] the global level, when it was changed.
+    energy: Option<crate::energy::EnergyLevel>,
 }
 
 /// Something that turns MIDI from a control surface into live commands and LED feedback; runs in
@@ -209,6 +213,12 @@ impl LightingSystem {
     /// Replace the output with an already-built one (custom drivers, tests).
     pub fn set_output_boxed(&self, out: Option<Box<dyn DmxOutput>>) {
         self.pending.lock().unwrap().output = Some(out);
+    }
+
+    /// [energy] The global energy level (High / Low): every deck crossfades to that variant of its
+    /// show over two beats.
+    pub fn set_energy(&self, level: crate::energy::EnergyLevel) {
+        self.pending.lock().unwrap().energy = Some(level);
     }
 
     pub fn settings(&self) -> Settings {
@@ -351,6 +361,9 @@ fn run(
             }
             midi.clear();
             settings = p.settings.clone();
+            if let Some(e) = p.energy.take() {
+                r.energy.target = e; // [energy]
+            }
             for i in 0..DECKS {
                 if let Some(ds) = p.decks[i].take() {
                     r.decks[i] = ds;
@@ -439,6 +452,7 @@ fn run(
             st.render_us = render_us;
             st.settings = settings.clone();
             r.live.status_into(&mut st.live, now);
+            r.energy.status_into(&mut st.energy); // [energy]
             if let Some(h) = surface.as_mut() {
                 h.feedback(st);
                 last_status.clone_from(st);

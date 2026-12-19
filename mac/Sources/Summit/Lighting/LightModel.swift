@@ -279,6 +279,7 @@ final class LightModel {
         guard let app else { return }
         for part in p.split(separator: ",").map(String.init) {
             if part == "on" { turnOn() }
+            else if part == "low" { LightEnergy.shared.set(.low) }   // [energy] snapshot QA: lighting on at Low
             else if part == "shows" { snapshotSide = "shows" }
             else if part == "pixels" { snapshotSide = "pixels" }   // [pixels]
             else if part == "import" {
@@ -387,6 +388,7 @@ final class LightModel {
         try? l.setFollow(followMode)
         try? l.setAutoloop(autoloop)
         try? l.setBlackout(blackout)
+        LightEnergy.shared.apply(to: l)   // [energy] the remembered level (Low / High)
         applyOutput(output, announce: false)
         if source != .engine { try? l.setSource(source) }
         if let v = l.venue() { venue = v }
