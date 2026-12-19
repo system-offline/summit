@@ -335,7 +335,8 @@ fn adapt_accent(v: &Value) -> Option<Accent> {
         lead_ms: num(v, &["lead_ms", "lead_in_ms"]).or_else(|| num(v, &["lead", "lead_s"]).map(|s| s * 1000.0)).unwrap_or(0.0),
         kind,
         strength: num(v, &["strength", "salience", "level"]).unwrap_or(1.0) as f32,
-        confidence: num(v, &["confidence", "conf", "prob"]).unwrap_or(1.0) as f32,
+        // a crash is lit like an impact but the analysis layer rates the kind weak: discounted here
+        confidence: num(v, &["confidence", "conf", "prob"]).unwrap_or(1.0) as f32 * if text(v, &["kind", "type", "class"]).is_some_and(|k| k.to_ascii_lowercase().contains("crash")) { 0.6 } else { 1.0 },
         beat_phase,
         offbeat,
         band,

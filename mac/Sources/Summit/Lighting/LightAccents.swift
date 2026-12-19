@@ -186,15 +186,25 @@ struct LAccentSafeRow: View {
 }
 
 enum LightAccentBridge {
-    /// Before generating: hand the track's accent markers (the analysis layer's `accents.get`, computed on demand)
-    /// to the lighting generator (`accents.put`). Quietly does nothing when the library has no accent analysis.
-    static func sync(id: String, core: SummitCore?, lighting: Lighting) {
-        guard let core else { return }
-        let key: String = Int(id).map { "\($0)" } ?? "\"\(id.replacingOccurrences(of: "\"", with: ""))\""
-        guard let d = try? core.callRaw("accents.get", "{\"id\":\(key)}"),
-              let j = try? JSONDecoder().decode(LightJSON.self, from: d) else { return }
-        let body = j["ok"] ?? j
-        guard let acc = body["accents"], case .object = acc else { return }
+    /// Before generating: hand the track's accent markers to the lighting generator. The library core's
+    /// `accents.get {uid}` is lazy (the first read analyses the track, about a quarter of a second, so this runs
+    /// off the main thread); the result goes to the generator's sidecar with `accents.put`. A track the core has
+    /// no markers for loses its sidecar, so a show never uses stale ones.
+    @discardableResult
+    static func sync(id: String, core: SummitCore?, lighting: Lighting) -> String {
+        guard let core else { return "no core" }
+        func get(_ params: String) -> LightJSON? {
+            guard let d = try? core.callRaw("accents.get", params), let j = try? JSONDecoder().decode(LightJSON.self, from: d) else { return nil }
+            return j["ok"] ?? j
+        }
+        let quoted = "\"\(id.replacingOccurrences(of: "\\", with: "").replacingOccurrences(of: "\"", with: ""))\""
+        // lighting ids are library uids; an old numeric id still works
+        guard let body = get("{\"uid\":\(quoted)}") ?? Int64(id).flatMap({ get("{\"id\":\($0)}") }) else { return "unavailable" }
+        guard let acc = body["accents"], case .object = acc else {
+            _ = try? lighting.call("accents.remove", ["track_id": .string(id)])
+            return "none"
+        }
         _ = try? lighting.call("accents.put", ["track_id": .string(id), "accents": acc])
+        return "ok"
     }
 }

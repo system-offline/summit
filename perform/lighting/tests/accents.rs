@@ -510,3 +510,44 @@ fn the_adapter_takes_the_analysis_schema_and_its_variations() {
         assert_eq!(Kind::parse(k.id()), k, "{}", k.id());
     }
 }
+
+/// The analysis layer's findings (ACCENTS.md): weak kinds need a confident marker, a crash is
+/// discounted, and an ungrouped mid-band stab over a sung lead is probably a syllable.
+#[test]
+fn weak_kinds_and_sung_syllables_are_held_back() {
+    use perform_lighting::accents::select::{Skip, WEAK_KIND_CONFIDENCE};
+    let a = story();
+    let mut set = fixture::offbeat_stabs(a, 7);
+    let weak: Vec<usize> = (0..set.accents.len()).filter(|&i| perform_lighting::accents::select::weak_kind(set.accents[i].kind)).collect();
+    assert!(!weak.is_empty());
+    for &i in &weak {
+        set.accents[i].confidence = WEAK_KIND_CONFIDENCE - 0.1;
+    }
+    let p = params("club", set.clone());
+    let plan = select(a, &p, &set, &[]);
+    for &i in &weak {
+        assert_eq!(plan.skipped[i], Some(Skip::Weak), "{:?}", set.accents[i].kind);
+        assert!(plan.treated.iter().all(|t| t.idx != i));
+    }
+    // a crash arrives with 0.6 of its confidence
+    let doc = serde_json::json!({"accents": [{"t_ms": 1000.0, "kind": "crash", "confidence": 0.6, "strength": 1.0}, {"t_ms": 2000.0, "kind": "impact", "confidence": 0.6, "strength": 1.0}]});
+    let s = AccentSet::from_json(&doc.to_string()).unwrap();
+    assert!((s.accents[0].confidence - 0.36).abs() < 1e-6 && (s.accents[1].confidence - 0.6).abs() < 1e-6);
+
+    // the same lone mid-band stab: lit in an instrumental section, held back under a solo lead
+    let mut an = a.clone();
+    let si = an.sections.iter().position(|s| s.energy >= 0.5).unwrap();
+    let t = (an.sections[si].start + an.sections[si].end) * 500.0 + 137.0;
+    let lone = serde_json::json!({"accents": [{"t_ms": t, "dur_ms": 150.0, "kind": "synth_stab", "confidence": 0.9, "strength": 0.5, "band": "mid"}]});
+    let lone = AccentSet::from_json(&lone.to_string()).unwrap();
+    while an.traits.len() <= si {
+        an.traits.push(Default::default());
+    }
+    an.traits[si].lead_alone = false;
+    an.traits[si].lead_score = 0.0;
+    let p = params("club", lone.clone());
+    assert_eq!(select(&an, &p, &lone, &[]).treated.len(), 1);
+    an.traits[si].lead_alone = true;
+    let plan = select(&an, &p, &lone, &[]);
+    assert!(plan.treated.is_empty() && plan.skipped[0] == Some(Skip::Weak), "{:?}", plan.skipped);
+}

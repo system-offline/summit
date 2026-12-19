@@ -41,12 +41,16 @@ treatment, one place and one colour for the whole track; a second group (Boldnes
 ## Selection
 
 1. Eligible: confidence ≥ 0.4 (group members ≥ 0.32), strength ≥ 0.15, inside a section that is not silent.
+   Kinds the analysis layer rates weak (snare-roll end, riser peak, reverse swell, stutter, vocal chop) need
+   confidence ≥ 0.7; a crash is lit like an impact with 0.6 of its confidence.
 2. Moments the show already marks (drop hits, build strobes, holds, freezes) are left alone and use no budget.
 3. Signature groups: ≥ 4 hits; score = √(count/48) · strength · confidence · (0.6 + 0.4 · off-beat share) · kind
-   weight. Top one, two at Boldness ≥ 0.6. A group with fewer than 3 hits left after the limits is dropped.
+   weight · 0.92^rank (the analysis layer ranks groups by summed confidence, "A" first). Top one, two at
+   Boldness ≥ 0.6. A group with fewer than 3 hits left after the limits is dropped.
 4. Density: per bar at most round((1.5 + 4.5·Boldness)·(0.4 + 0.6·section energy)), 1 to 8.
 5. One-offs: score = strength · confidence · kind weight, ×1.5 at a section edge, ≥ 0.3; per section 1 + bars/8,
-   two beats apart; per track round((1 + 3·Boldness)·minutes), 2 to 24. Silence gaps (≤ 8) always.
+   two beats apart; an ungrouped mid-band stab is scaled by 1 − 0.6 · the section's vocal presence (without stems
+   sung syllables pass as stabs); per track round((1 + 3·Boldness)·minutes), 2 to 24. Silence gaps (≤ 8) always.
 6. Flash rate: any two flashes ≥ 125 ms apart (8 Hz). Photosensitive-safe (Generate › Advanced): ≥ 400 ms,
    half peak, slower attack, no stutter. Strongest wins.
 
@@ -63,8 +67,10 @@ Kinds that land (swell, riser peak, roll end) end on `t_ms` and start `lead_ms` 
 
 `GenParams.accents { mode: auto|on|off, safe, lead_ms, set? }`. Markers come inline (`set`) or from the sidecar
 `<lighting dir>/accents/<track id>.json`. FFI (`pe_light_call`): `accents.put {track_id, accents}`, `accents.get`,
-`accents.remove`, `accents.kinds`. Before generating, the Mac app asks the library core for the track's markers
-(`accents.get`) and hands them over; without that method nothing happens and shows are as before. Without
+`accents.remove`, `accents.kinds`. Before generating, the Mac app (`LightAccentBridge.sync`, off the main thread)
+asks the library core for the track's markers (`accents.get {uid}`, lazy: the first read analyses the track) and
+stores them as the sidecar; a track without markers loses its sidecar. Drops come from the structure sections,
+not from a marker kind. Without
 markers the generator's output is unchanged.
 
 ## In the app

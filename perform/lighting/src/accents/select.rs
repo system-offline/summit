@@ -21,6 +21,21 @@ use crate::generate::GenParams;
 pub const MIN_GROUP: usize = 4;
 pub const MIN_CONFIDENCE: f32 = 0.4;
 pub const MIN_STRENGTH: f32 = 0.15;
+/// Kinds the analysis layer calls weak (judged precision 0.33–0.57 or unmeasured, ACCENTS.md):
+/// only a confident one gets a light.
+pub const WEAK_KIND_CONFIDENCE: f32 = 0.7;
+
+/// Snare-roll ends, riser peaks, reverse swells, stutters and vocal chops (crashes arrive already
+/// discounted by the adapter).
+pub fn weak_kind(k: Kind) -> bool {
+    matches!(k, Kind::RollEnd | Kind::RiserPeak | Kind::Swell | Kind::Glitch | Kind::Vocal)
+}
+
+/// 0..1: how much a sung or solo lead carries section `si`. Without stems the analysis layer
+/// hears sung syllables as mid-band stabs.
+fn vocal_presence(a: &Analysis, si: usize) -> f32 {
+    a.traits.get(si).map(|t| if t.lead_alone { 1.0 } else { t.lead_score }).unwrap_or(0.0).clamp(0.0, 1.0)
+}
 pub const MAX_SILENCES: usize = 8;
 
 /// What the light does (`gen.rs` turns each into cues).
@@ -256,7 +271,13 @@ pub fn select(a: &Analysis, p: &GenParams, set: &AccentSet, marked: &[(f64, f64)
         let Some(si) = section_at(a, ms / 1000.0) else { continue };
         si_of[i] = si;
         let member = ac.group >= 0;
-        let min_c = if member { MIN_CONFIDENCE * 0.8 } else { MIN_CONFIDENCE };
+        let min_c = if weak_kind(ac.kind) {
+            WEAK_KIND_CONFIDENCE
+        } else if member {
+            MIN_CONFIDENCE * 0.8
+        } else {
+            MIN_CONFIDENCE
+        };
         if ac.confidence < min_c || ac.strength < MIN_STRENGTH {
             plan.skipped[i] = Some(Skip::Weak);
         } else if ms > dur_ms + 1.0 || (ac.kind != Kind::Silence && silent(a, si)) {
@@ -280,7 +301,9 @@ pub fn select(a: &Analysis, p: &GenParams, set: &AccentSet, marked: &[(f64, f64)
         let strength = m.iter().map(|x| x.strength).sum::<f32>() / k;
         let conf = m.iter().map(|x| x.confidence).sum::<f32>() / k;
         let off = m.iter().filter(|x| x.offbeat).count() as f32 / k;
-        let score = (k.min(48.0) / 48.0).sqrt() * strength * conf * (0.6 + 0.4 * off) * (kind_weight(g.kind) / 0.7).min(1.3);
+        // the analysis layer ranks groups by summed confidence ("A" = the clearest): a mild prior
+        let prior = 0.92f32.powi(g.id.clamp(0, 8));
+        let score = (k.min(48.0) / 48.0).sqrt() * strength * conf * (0.6 + 0.4 * off) * (kind_weight(g.kind) / 0.7).min(1.3) * prior;
         let mut pitches: Vec<u8> = m.iter().filter_map(|x| x.pitch_class).collect();
         pitches.sort_unstable();
         pitches.dedup();
@@ -366,7 +389,9 @@ pub fn select(a: &Analysis, p: &GenParams, set: &AccentSet, marked: &[(f64, f64)
         let sec = &a.sections[si_of[i]];
         let s = ac.moment_ms() / 1000.0;
         let edge = (s - sec.start).abs().min((sec.end - s).abs()) <= bar_ms / 1000.0;
-        let score = ac.strength * ac.confidence * kind_weight(ac.kind) * if edge { 1.5 } else { 1.0 };
+        // an ungrouped mid-band stab over a strong vocal is probably a sung syllable
+        let sung = if ac.kind == Kind::Stab && ac.group < 0 && ac.band == Band::Mid { 1.0 - 0.6 * vocal_presence(a, si_of[i]) } else { 1.0 };
+        let score = ac.strength * ac.confidence * kind_weight(ac.kind) * if edge { 1.5 } else { 1.0 } * sung;
         if score < 0.3 {
             plan.skipped[i] = Some(Skip::Weak);
             continue;
