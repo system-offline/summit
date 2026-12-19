@@ -251,6 +251,7 @@ struct PerformScreen: View {
                     .keyboardShortcut("-", modifiers: .command)
                 IconButton("plus.magnifyingglass", size: 10, help: PerfS.zoomInHelp) { PerformWaveZoom.zoom(by: 1 / 1.5) }
                     .keyboardShortcut("=", modifiers: .command)
+                PerformVocalToggle(model: model)   // [vocals] vocal regions on the lanes (⌥⌘V), on by default
             }
             .background(Tokens.bg.opacity(0.85))
             .background {   // ⌘+ (⌘⇧=) as well

@@ -73,6 +73,8 @@ public struct RecordingInfo: Codable, Equatable, Hashable, Sendable, Identifiabl
     public var complete: Bool
     public var recovered: Bool?
     public var error: String?
+    /// [fidelity] Measured loudness / true peak / overs and the worst moments (perform/engine/src/record/fidelity_report.rs).
+    public var fidelity: FidelityReport?
     public var id: String { path }
     public var url: URL { URL(fileURLWithPath: path) }
     public var name: String { url.deletingPathExtension().lastPathComponent }
@@ -84,7 +86,7 @@ public struct RecordingInfo: Codable, Equatable, Hashable, Sendable, Identifiabl
     public func hash(into h: inout Hasher) { h.combine(path) }
 
     enum CodingKeys: String, CodingKey {
-        case path, parts, cuePath, format, sampleRate, seconds, startedAt, endedAt, tracks, overflowFrames, complete, recovered, error
+        case path, parts, cuePath, format, sampleRate, seconds, startedAt, endedAt, tracks, overflowFrames, complete, recovered, error, fidelity
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -101,6 +103,7 @@ public struct RecordingInfo: Codable, Equatable, Hashable, Sendable, Identifiabl
         complete = try c.decodeIfPresent(Bool.self, forKey: .complete) ?? false
         recovered = try c.decodeIfPresent(Bool.self, forKey: .recovered)
         error = try c.decodeIfPresent(String.self, forKey: .error)
+        fidelity = try? c.decodeIfPresent(FidelityReport.self, forKey: .fidelity)
     }
 }
 

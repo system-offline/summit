@@ -17,6 +17,7 @@
 //! Sidecars next to `<name>.<ext>`: `<name>.tracklist.json` ([`RecordingInfo`]), `<name>.cue`,
 //! `<name>.txt`, and `<name> (cue).<ext>` when the cue bus is recorded.
 
+pub mod fidelity_report; // [fidelity] worst moments + measured loudness / true peak of the recording
 pub mod flac;
 pub mod tracklist;
 
@@ -214,6 +215,9 @@ pub struct RecordingInfo {
     pub recovered: bool,
     #[serde(default)]
     pub error: Option<String>,
+    /// [fidelity] Fidelity report: measured loudness / true peak / overs and the worst moments.
+    #[serde(default)]
+    pub fidelity: Option<fidelity_report::FidelityReport>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -502,6 +506,10 @@ fn writer_thread(ctx: WriterCtx, ready: std::sync::mpsc::Sender<Result<(u32, Opt
     let _ = ready.send(Ok((sr, device)));
 
     let mut sampler = make_sampler(&ctx, sr);
+    // [fidelity] the report: the recorded audio, plus the live ledger once a second
+    let fmt_name = serde_json::to_value(ctx.opts.format).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+    let mut report = fidelity_report::ReportBuilder::new(sr, fmt_name, ctx.opts.format != Format::WavF32);
+    let mut last_ledger = Instant::now();
     let mut tl = Tracklist::new();
     let label_of = |labels: &Mutex<HashMap<String, TrackLabel>>, p: &str| labels.lock().ok().and_then(|m| m.get(p).cloned());
     let mut frames: u64 = 0;
@@ -541,6 +549,7 @@ fn writer_thread(ctx: WriterCtx, ready: std::sync::mpsc::Sender<Result<(u32, Opt
             scratch.extend_from_slice(b);
             chunk.commit_all();
             let nf = scratch.len() / TAP_CH;
+            report.audio(&scratch, TAP_CH, 0); // [fidelity]
             for f in 0..nf {
                 for c in 0..2 {
                     let v = scratch[TAP_CH * f + c].abs();
@@ -560,6 +569,20 @@ fn writer_thread(ctx: WriterCtx, ready: std::sync::mpsc::Sender<Result<(u32, Opt
         }
         for c in 0..2 {
             ctx.shared.peak[c].store(peak[c].to_bits(), Ordering::Relaxed);
+        }
+        // [fidelity] the live ledger, once a second
+        if last_ledger.elapsed() >= Duration::from_secs(1) {
+            let dt = last_ledger.elapsed().as_secs_f64().min(2.0);
+            last_ledger = Instant::now();
+            if let Some(e) = ctx.engine.upgrade() {
+                let rec = {
+                    let st = ctx.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let mut st = st;
+                    st.sample_rate = sr;
+                    crate::fidelity::RecFacts::from_status(&st)
+                };
+                report.ledger(frames as f64 / sr as f64, &e.fidelity(rec), dt);
+            }
         }
         // tracklist
         if last_sample.elapsed() >= Duration::from_millis(200) || stop {
@@ -641,6 +664,7 @@ fn writer_thread(ctx: WriterCtx, ready: std::sync::mpsc::Sender<Result<(u32, Opt
     info.ended_at = Some(now_ms());
     info.complete = true;
     info.error = error.clone();
+    info.fidelity = Some(report.finish()); // [fidelity]
     let _ = write_sidecar(&ctx.path, &info);
     let _ = write_exports(&ctx.path, &info);
     {

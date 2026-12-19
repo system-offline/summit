@@ -60,13 +60,18 @@ struct PlaylistTree: View {
 
     var header: some View {
         HStack(spacing: Tokens.s2) {
-            Text(L("playlists")).labelStyle(10.5, color: Tokens.muted, tracking: 1.8)
-            Spacer()
+            Text(L("playlists")).labelStyle(10.5, color: Tokens.muted, tracking: 1.8).lineLimit(1).fixedSize()
+            Spacer(minLength: 0)
             IconButton("plus", size: 13, help: PLS.newPlaylistTip) { Task { await PlaylistActions.newPlaylist(model) } }
+            IconButton("line.3.horizontal.decrease.circle", size: 13, help: SmartS.smartTip) {   // [library] new smart playlist
+                Task { await PlaylistActions.newSmart(model) }
+            }
+            .uiAnchor("pl.newSmart")
             Button { Task { await PlaylistActions.newFolder(model) } } label: {
                 Label(PLS.folderButton, systemImage: "folder.badge.plus")
             }
             .buttonStyle(FlatButtonStyle(.ghost, compact: true))
+            .fixedSize()   // [library] never truncate next to the smart-playlist icon
             .tip(PLS.newFolderTip)
         }
         .padding(.horizontal, Tokens.s3).frame(height: 40)
@@ -298,7 +303,12 @@ struct PLTreeRow: View {
             let short = mirror.map { $0.following && ($0.total ?? 0) > p.ids.count } ?? false
             HStack(spacing: 7) {
                 Color.clear.frame(width: 10)
-                Art(id: p.ids.first, size: 18)
+                if p.isSmart {   // [library] smart playlists: their own icon
+                    Image(systemName: "line.3.horizontal.decrease.circle").font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Tokens.cyan).frame(width: 18, height: 18)
+                } else {
+                    Art(id: p.ids.first, size: 18)
+                }
                 if ui.renaming == .playlist(id) {
                     PLInlineName(initial: p.name) { store.rename(id, to: $0) } done: { ui.renaming = nil }
                 } else {
@@ -329,6 +339,10 @@ struct PLTreeRow: View {
                 Button(PLS.shuffle) { model.player.play(ids: p.ids.shuffled(), startAt: 0, label: PLS.shuffled(p.name)) }
                 Divider()
                 Button(PLS.rename) { ui.renaming = .playlist(id) }
+                if p.isSmart {   // [library]
+                    Button(SmartS.editRules) { SmartEditorModel.shared.open(p, app: model); select(String(id)) }
+                    Button(SmartS.convert) { Task { if let n = await store.snapshot(id) { select(String(n)) } } }
+                }
                 Menu(PLS.moveTo) {
                     Button(L("topLevelShort")) { store.move(playlist: id, toFolder: nil) }.disabled(p.folder == nil)
                     FolderMenuLevel(parent: nil) { store.move(playlist: id, toFolder: $0) }

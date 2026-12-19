@@ -90,7 +90,18 @@ pub fn list_tracks(c: &Connection, q: &ListQuery) -> Result<Vec<TrackRow>> {
     let mut sql = format!("SELECT {ROW_COLS} FROM tracks t LEFT JOIN files f ON f.id = t.file_id LEFT JOIN likes l ON l.track_id = t.id");
     let mut args: Vec<rusqlite::types::Value> = Vec::new();
     let mut wh: Vec<String> = Vec::new();
-    if let Some(p) = q.playlist_id {
+    // [library] Smart playlists: their current matches, newest first (a JSON array of ids, joined in order).
+    let smart_ids = match q.playlist_id {
+        Some(p) => {
+            let kind: Option<String> = c.query_row("SELECT kind FROM playlists WHERE id = ?", [p], |r| r.get(0)).optional()?;
+            if kind.as_deref() == Some("smart") { Some(playlist_track_ids(c, p)?) } else { None }
+        }
+        None => None,
+    };
+    if let Some(ids) = &smart_ids {
+        sql.push_str(" JOIN (SELECT CAST(value AS INTEGER) AS track_id, key AS position FROM json_each(?)) pi ON pi.track_id = t.id");
+        args.push(serde_json::to_string(ids)?.into());
+    } else if let Some(p) = q.playlist_id {
         sql.push_str(" JOIN playlist_items pi ON pi.track_id = t.id AND pi.playlist_id = ?");
         args.push(p.into());
     }
@@ -989,6 +1000,12 @@ pub fn playlists(c: &Connection) -> Result<Vec<PlaylistNode>> {
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut v = v;
+    // [library] Smart playlists count what their rules match now.
+    let ctx = crate::smart::Ctx::default();
+    for n in v.iter_mut().filter(|n| n.kind == "smart") {
+        n.count = n.smart.as_ref().and_then(|s| crate::smart::evaluate(c, s, &ctx).ok()).map(|v| v.len() as i64).unwrap_or(0);
+    }
     Ok(v)
 }
 
@@ -1000,6 +1017,10 @@ pub fn create_playlist(
     smart: Option<&Value>,
 ) -> Result<i64> {
     let now = now_ms();
+    if kind == "smart" {
+        // [library] Refuse rules that don't compile, at the write.
+        crate::smart::validate(c, smart.unwrap_or(&Value::Null))?;
+    }
     let pos: f64 = c.query_row(
         "SELECT COALESCE(MAX(position), 0) + 1 FROM playlists WHERE parent_id IS ?",
         [parent],
@@ -1056,12 +1077,33 @@ pub fn update_playlist(
     Ok(v + 1)
 }
 
+/// [library] Replace a smart playlist's rules (validated first).
+pub fn set_smart_rules(c: &Connection, id: i64, rules: &Value) -> Result<()> {
+    let kind: String = c.query_row("SELECT kind FROM playlists WHERE id = ?", [id], |r| r.get(0))?;
+    if kind != "smart" {
+        return Err(Error::Msg("400: not a smart playlist".into()));
+    }
+    crate::smart::validate(c, rules)?;
+    c.execute(
+        "UPDATE playlists SET smart = ?, version = version + 1, updated_at = ? WHERE id = ?",
+        params![rules.to_string(), now_ms(), id],
+    )?;
+    Ok(())
+}
+
 pub fn delete_playlist(c: &Connection, id: i64) -> Result<()> {
     c.execute("DELETE FROM playlists WHERE id = ?", [id])?;
     Ok(())
 }
 
 pub fn playlist_track_ids(c: &Connection, id: i64) -> Result<Vec<i64>> {
+    // [library] A smart playlist's tracks are what its rules match now (exports take this as a snapshot).
+    let (kind, rules): (String, Option<String>) =
+        c.query_row("SELECT kind, smart FROM playlists WHERE id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.unwrap_or_default();
+    if kind == "smart" {
+        let rules: Value = rules.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
+        return crate::smart::evaluate(c, &rules, &crate::smart::Ctx::default());
+    }
     let mut st = c.prepare_cached(
         "SELECT track_id FROM playlist_items WHERE playlist_id = ? ORDER BY position",
     )?;

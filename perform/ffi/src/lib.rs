@@ -65,6 +65,7 @@ pub mod controllers;
 #[cfg(feature = "core")]
 pub mod core_db;
 pub mod record; // [rec] pe_rec_* / pe_health_*
+pub mod fidelity; // [fidelity] pe_fidelity_json / pe_fidelity_set_source (the fidelity ledger)
 #[cfg(feature = "stems")]
 pub mod stems;
 pub mod codec; // [codec] pe_codec_info: decoder / gapless trim per file (why views)

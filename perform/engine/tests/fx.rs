@@ -460,3 +460,34 @@ fn pad_fx_is_momentary() {
     render(&mut core, secs(0.1));
     assert!(!snap(&mut h).fx[2].on);
 }
+
+#[test]
+fn fidelity_ledger_lists_fx_in_the_deck_path() {
+    let (mut core, mut h) = core();
+    unity_mixer(&mut h);
+    load(&mut h, 0, clicks(128.0, 0.0, 4.0), Some(128.0));
+    render(&mut core, 256);
+    for c in [
+        Command::Play { deck: 0 },
+        Command::FxSelect { unit: 0, kind: FxKind::Echo },
+        Command::FxChannel { unit: 0, channel: 0 },
+        Command::FxOn { unit: 0, on: true },
+        Command::ColourSelect { kind: ColourKind::Crush },
+        Command::Colour { deck: 0, value: 0.9 },
+    ] {
+        h.command(c).unwrap();
+    }
+    render(&mut core, secs(0.2));
+    let s = h.snapshot();
+    let names: Vec<String> = perform_engine::fidelity::deck_items(&s.decks[0], 0, &s.meters)
+        .into_iter()
+        .filter(|i| i.kind == perform_engine::fidelity::Kind::Fx)
+        .filter_map(|i| i.text)
+        .collect();
+    assert_eq!(names, vec!["FX1 ECHO".to_string(), "Colour FX CRUSH".to_string()], "{names:?}");
+    let other: Vec<_> = perform_engine::fidelity::deck_items(&s.decks[1], 1, &s.meters)
+        .into_iter()
+        .filter(|i| i.kind == perform_engine::fidelity::Kind::Fx)
+        .collect();
+    assert!(other.is_empty());
+}

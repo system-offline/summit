@@ -8,6 +8,8 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Suggestions from your recorded sets:** transitions you actually played show up for you to Confirm or Dismiss; nothing is added on its own.
 - **Smart playlists:** nested AND / OR / NOT rules over tags, BPM, key, year, date added, play count, played tonight, liked, stems, light show, pairs, file type and lossless, readable as a sentence.
 - **Live rule editor:** the match count updates as you type, select a track to see ✓/✗ on each rule, and Convert to Playlist makes a static copy; exports to rekordbox XML and USB are snapshots.
+- **Vocal regions on the waveforms:** coloured bands for lead, rap, spoken and backing vocals; solid from stems, dashed when guessed from the mix; toggle with the mic button or ⌥⌘V.
+- **Fidelity ledger:** a dot on each deck, with what costs audio quality right now in real numbers (stretch %, key shift, dBTP, LUFS, cutoff kHz, sample-rate chain), plus a master line and a fidelity report on every recording.
 
 ## Release 13 · 2026-12-18 · 09a9936
 - **What's New window:** Help › What's New in Summit… lists every release, newest first, with a filter; the release you're running is marked.

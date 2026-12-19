@@ -50,7 +50,7 @@ fun PlaylistsScreen(bottomPad: Dp) {
         folders.filter { home(it.parent) == null }.forEach { f -> add(0 to f); if (f.id !in closed) walk(f.id, 1) }
     }
     val loose = pls.filter { home(it.folder) == null }
-    val mine = loose.filter { it.kind == "playlist" }.sortedByDescending { it.updated ?: 0.0 }
+    val mine = loose.filter { it.kind == "playlist" || it.kind == "smart" }.sortedByDescending { it.updated ?: 0.0 }
     val flows = loose.filter { it.kind == "flow" }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomPad + 16.dp)) {
         item {

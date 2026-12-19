@@ -1775,6 +1775,8 @@ impl Deck {
             },
             scratch: self.scratch,
             speed: if self.using_stretch { self.tempo() } else { self.vel },
+            stretching: self.using_stretch, // [fidelity]
+            tempo: self.tempo(),
             reverse: self.reverse,
             vinyl: self.vinyl,
             master: false,
@@ -1783,6 +1785,7 @@ impl Deck {
             key_shift: self.key_shift,
             quantize: self.quantize,
             stems: self.stems.snap(),
+            fx_path: Default::default(), // [fx] filled in by Core
             slip: self.slip,
             slip_position: self.slip_pos.map(|p| p / sr).unwrap_or(f64::NAN),
             memory: {

@@ -9,6 +9,8 @@ pub mod deck;
 pub mod dsp;
 pub mod engine;
 pub mod fx; // [fx] beat FX, stem FX, colour FX
+pub mod fidelity; // [fidelity] the fidelity ledger (what costs quality now)
+pub mod meter; // [fidelity] real-time true-peak / LUFS meters
 pub mod grid; // [sync] static/dynamic beat grids
 pub mod health; // [rec] Recording & Reliability
 pub mod record; // [rec]

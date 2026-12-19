@@ -364,3 +364,53 @@ mod tests {
         }
     }
 }
+
+// ------------------------------------------------------------------ [fx] fidelity ledger
+
+/// Effects in one deck's path (Copy, in `DeckSnap`): per unit (kind, stem part, on the master),
+/// and the colour FX type while its knob is off centre.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FxPath {
+    pub units: [Option<(FxKind, u8, bool)>; FX_UNITS],
+    pub colour: Option<ColourKind>,
+}
+
+/// Registered into `crate::fidelity::FX_HOOK`: the ledger lists each effect with a severity.
+/// Effects are the DJ's choice, so they are small, informational costs; ones that change the
+/// sound's quality itself (crush, pitch shifting, vinyl brake) rank higher.
+pub fn fidelity_items(d: &crate::state::DeckSnap, _deck: usize) -> Vec<(String, f64)> {
+    let mut v = Vec::new();
+    for (u, x) in d.fx_path.units.iter().enumerate() {
+        let Some((kind, part, master)) = *x else { continue };
+        let unit = match u {
+            0 => "FX1",
+            1 => "FX2",
+            _ => "PAD FX",
+        };
+        let sev = match kind {
+            FxKind::Pitch | FxKind::VinylBrake | FxKind::Helix => 0.3,
+            FxKind::Roll | FxKind::Trans | FxKind::Noise => 0.2,
+            _ => 0.1,
+        };
+        let mut name = format!("{unit} {}", kind.name().replace('_', " ").to_uppercase());
+        if master {
+            name.push_str(" (master)");
+        } else if part != 0 {
+            let parts: Vec<&str> = [(PART_VOCALS, "vocals"), (PART_DRUMS, "drums"), (PART_BASS, "bass"), (PART_INST, "inst")]
+                .iter()
+                .filter(|(b, _)| part & b != 0)
+                .map(|(_, n)| *n)
+                .collect();
+            name.push_str(&format!(" (stem FX: {})", parts.join("+")));
+        }
+        v.push((name, sev));
+    }
+    if let Some(c) = d.fx_path.colour {
+        let sev = match c {
+            ColourKind::Crush | ColourKind::Pitch => 0.3,
+            _ => 0.1,
+        };
+        v.push((format!("Colour FX {}", c.name().replace('_', " ").to_uppercase()), sev));
+    }
+    v
+}

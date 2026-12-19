@@ -117,6 +117,9 @@ pub struct Core {
     mixbus: Vec<f32>,
     cuebus: Vec<f32>,
     tmp: Vec<f32>,
+    /// [fidelity] True-peak / LUFS meters and the master block they read.
+    meters: crate::meter::Meters,
+    mbuf: Vec<f32>,
 }
 
 /// [fx] Stem lanes → units, with each unit's clock advanced per chunk.
@@ -212,6 +215,8 @@ impl Core {
             mixbus: vec![0.0; 2 * MAX_BLOCK],
             cuebus: vec![0.0; 2 * MAX_BLOCK],
             tmp: vec![0.0; 2 * MAX_BLOCK],
+            meters: { let _ = crate::fidelity::FX_HOOK.set(crate::fx::fidelity_items); crate::meter::Meters::new(sample_rate) },
+            mbuf: vec![0.0; 2 * MAX_BLOCK],
         };
         for (d, deck) in core.decks.iter_mut().enumerate() {
             deck.index = d;
@@ -231,6 +236,11 @@ impl Core {
         for d in self.decks.iter_mut() {
             d.legacy_interp = on;
         }
+    }
+
+    /// [fidelity] Turn the fidelity meters off / on (CPU measurements).
+    pub fn set_meters(&mut self, on: bool) {
+        self.meters.on = on;
     }
 
     /// Don't time renders (offline tests).
@@ -836,6 +846,9 @@ impl Core {
             if live[d] && !bypass {
                 self.colour[d].process(&mut self.buf[d][..2 * n], n, out_c[d]);
             }
+            if live[d] {
+                self.meters.feed(d, &self.buf[d][..2 * n]); // [fidelity] pre-fader channel meter (after colour FX)
+            }
         }
         // A unit on a whole channel: post fader (tails survive the fader), or pre fader into the
         // external mixer's channel when the hardware mixes (bypass).
@@ -955,12 +968,20 @@ impl Core {
             self.rec.put(f, master, cue); // [rec]
             let blend = headphone_mix(false, cm, master, cue);
             let split = headphone_mix(true, cm, master, cue);
+            let mut pre = [0f32; 2];
             for c in 0..2 {
                 let y = (blend[c] * (1.0 - sp) + split[c] * sp) * hg;
+                pre[c] = y;
                 out[2 * f + c] = soft_clip(y);
             }
+            // [fidelity] master bus + what goes into the soft clip (the device output)
+            self.mbuf[2 * f] = master[0];
+            self.mbuf[2 * f + 1] = master[1];
+            self.meters.master_frame(master, pre);
         }
         self.rec.end(n); // [rec]
+        self.meters.feed(crate::meter::MASTER, &self.mbuf[..2 * n]); // [fidelity]
+        self.meters.advance(n);
         let decay = self.level_decay.powi(n as i32);
         for bus in 0..2 {
             for c in 0..2 {
@@ -975,7 +996,24 @@ impl Core {
         s.key_sync = self.key_sync[d];
         s.xf_assign = self.xf_assign[d] as u8;
         s.sync_error_ms = if s.synced { self.lock[d].err * 1000.0 } else { f64::NAN };
+        s.fx_path = self.fx_path(d); // [fx]
         s
+    }
+
+    /// [fx] Which Beat FX units and colour FX are audible on deck `d` (for the fidelity ledger).
+    fn fx_path(&self, d: usize) -> crate::fx::FxPath {
+        let mut p = crate::fx::FxPath::default();
+        for (u, unit) in self.fx.iter().enumerate() {
+            let s = unit.snap();
+            let here = s.channel as usize == d || s.channel == crate::fx::MASTER;
+            if here && s.active && !s.needs_stems {
+                p.units[u] = Some((s.kind, s.part, s.channel == crate::fx::MASTER));
+            }
+        }
+        if self.colour[d].active() {
+            p.colour = Some(self.colour_kind);
+        }
+        p
     }
 
     /// External-mixer output: decks skip their EQ/filter (the hardware mixer does them).
@@ -1004,6 +1042,7 @@ impl Core {
             host_ticks: crate::state::host_ticks(),
             fx: std::array::from_fn(|u| self.fx[u].snap()),
             colour: self.colour_snap(),
+            meters: self.meters.snap(),
         };
         self.snap_in.write(snap);
     }
