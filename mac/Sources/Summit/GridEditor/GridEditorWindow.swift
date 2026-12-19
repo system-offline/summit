@@ -30,7 +30,7 @@ final class GridEditorWindows: NSObject, NSWindowDelegate {
         w.titlebarAppearsTransparent = true
         w.backgroundColor = NSColor(Tokens.bg)
         w.appearance = NSAppearance(named: .darkAqua)
-        w.minSize = NSSize(width: 860, height: 560)
+        w.minSize = NSSize(width: 860, height: 610)   // [accents] +50 for the accent lane and legend
         w.isReleasedWhenClosed = false
         let host = NSHostingView(rootView: GridEditorView(model: model).padding(.top, 22))
         host.sizingOptions = [.minSize]

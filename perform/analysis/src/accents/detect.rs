@@ -108,8 +108,6 @@ pub fn gaps(f: &Feat, s: &Series, beats: &Beats<'_>, out: &mut Vec<Ev>) -> Vec<G
     let min_len = f.frames((0.4 * period).max(0.12));
     let max_len = f.frames(8.5 * period);
     let mut found = vec![];
-    let mut runs: Vec<(usize, usize)> = vec![];
-    let two_bars = f.frames(16.0 * period);
     let mut i = 0;
     while i < n {
         let q = s.block_of(i);
@@ -128,18 +126,14 @@ pub fn gaps(f: &Feat, s: &Series, beats: &Beats<'_>, out: &mut Vec<Ev>) -> Vec<G
             b += 1;
         }
         let len = b - a;
-        // a sparse groove has its own silences between hits: a gap must clearly outlast the ones
-        // of the last four bars (when there were several)
-        let recent: Vec<usize> = runs.iter().filter(|r| r.0 + two_bars >= a).map(|r| r.1).collect();
-        runs.push((a, len));
         let warm = s.block_of(a) >= 16;
-        let usual = if recent.len() >= 3 { let mut v = recent.clone(); v.sort_unstable(); v[v.len() / 2] } else { 0 };
-        // … and it must replace something: the same stretch one or two bars earlier was ≥ 15 dB louder
+        // a sparse groove has its own silences between hits, so a gap must replace something: the same
+        // stretch one or two bars earlier was ≥ 15 dB louder
         let bar = f.frames(beats.bpb as f64 * period);
         let here = mean_pow_db(&s.tot, a, b);
         let was = |k: usize| if a >= k * bar { mean_pow_db(&s.tot, a - k * bar, b - k * bar) } else { -200.0 };
         let replaces = was(1).max(was(2)) - here >= 15.0;
-        if warm && replaces && len >= min_len && len <= max_len && b < n && len * 10 >= usual * 16 {
+        if warm && replaces && len >= min_len && len <= max_len && b < n {
             // the music comes back: the next beat is within 12 dB of the reference
             let back = mean_pow_db(&s.tot, b, b + f.frames(period));
             if back >= r - 12.0 {
@@ -458,12 +452,15 @@ pub fn crashes(f: &Feat, s: &Series, beats: &Beats<'_>, out: &mut Vec<Ev>) {
         }
         let pk = s.air[i..i + 4].iter().cloned().fold(-200f32, f32::max);
         let pre = percentile(&s.air[i - b1..i - 1], 0.8);
+        // a crash marks a beat (an off-beat burst of air that rings is an open hat)
+        let ph = beats.beat_phase(f.t(i) + ONSET_LAG).1;
+        let on_beat = ph <= 0.15 || ph >= 0.85;
         // ring: the *floor* of the air band (20th percentile, so later hats don't count) around +½ beat and +2 beats
         let ring_half = percentile(&s.air[i + hb - hb / 4..i + hb + hb / 4], 0.2);
         let ring_two = percentile(&s.air[i + b2 - hb / 2..i + b2 + hb / 2], 0.2);
         let floor_pre = percentile(&s.air[i - b1..i - 1], 0.2);
         let ring_one = percentile(&s.air[i + b1 - hb / 4..i + b1 + hb / 4], 0.2);
-        if pk - pre >= 5.0 && ring_half >= pk - 12.0 && ring_half >= floor_pre + 10.0 && ring_one >= floor_pre + 6.0 && ring_one >= pk - 18.0 && ring_two <= ring_half - 3.0 && i > last + b1 {
+        if pk - pre >= 5.0 && ring_half >= pk - 12.0 && ring_half >= floor_pre + 10.0 && ring_one >= floor_pre + 6.0 && ring_one >= pk - 18.0 && ring_two <= ring_half - 3.0 && i > last + b1 && on_beat {
             // decay time: until 15 dB under the peak
             let mut e = i;
             while e < n && e < i + 8 * b1 && percentile(&s.air[e..(e + hb / 2).min(n)], 0.2) > pk - 18.0 {
@@ -536,7 +533,20 @@ pub fn rolls(f: &Feat, s: &Series, drum_flux: &[f32], beats: &Beats<'_>, out: &m
             if std::env::var("ACC_DEBUG").is_ok() {
                 eprintln!("roll? {:.3}-{:.3} n {count} beats {len_beats:.1} dev {dev:.2} d {d_run:.1} pre {pre:.1} post {post:.1} lvl {lvl:.1} floor {floor:.1}", f.t(a), f.t(b));
             }
-            if dev <= 0.45 && post <= 0.6 * d_run && pre <= 0.8 * d_run {
+            // a roll runs into a beat: its last hit, or one more step after it, is on the grid (a busy
+            // hat pattern stops anywhere)
+            let land = beats.beat_phase(f.t(b) + ONSET_LAG + m as f64 / f.rate).1;
+            let last = beats.beat_phase(f.t(b) + ONSET_LAG).1;
+            let lands = land <= 0.2 || land >= 0.8 || last <= 0.12 || last >= 0.88;
+            // … and it is a build, not the groove with busy hats: the kick is out under its last two
+            // beats (low end ≥ 8 dB under the track's loud level), or the music stops dead after it
+            // (nothing as dense, and ≥ 6 dB quieter over the next beat)
+            let tail = b.saturating_sub(f.frames(2.0 * period)).max(a);
+            let kick_out = percentile(&s.low[tail..=b], 0.9) <= s.low95 - 8.0;
+            let after = (b + max_ioi).min(n - 1);
+            let after_end = (after + f.frames(period)).min(n);
+            let stops = post <= 0.25 * d_run && after < after_end && mean(&s.tot[after..after_end]) <= mean(&s.tot[tail..=b]) - 6.0;
+            if dev <= 0.45 && lands && post <= 0.6 * d_run && (kick_out || stops) {
                 out.push(Ev {
                     t: f.t(b) + ONSET_LAG,
                     dur: 0.0,

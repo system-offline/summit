@@ -277,7 +277,7 @@ fn tonal_events(f: &feat::Feat, cands: &[stab::Tonal], period: f64, stems: Optio
             _ => {
                 if !sharp {
                     // soft attacks are sung or bowed notes: only very clear, short ones stay
-                    if c.prominence < 24.0 || c.dur > 0.45 || c.attack_frames > 7.0 {
+                    if (c.prominence < 24.0 && !(c.prominence >= 20.0 && c.attack_frames <= 5.0)) || c.dur > 0.45 || c.attack_frames > 7.0 {
                         continue;
                     }
                     conf *= 0.6;
@@ -320,6 +320,42 @@ fn thin_runs(evs: &mut Vec<Ev>, period: f64) {
         e.conf *= 0.8 + 0.2 * sm((near / period) as f32, 0.3, 1.0);
     }
     evs.retain(|e| e.conf >= 0.35);
+}
+
+/// Part of the groove is not an accent: an impact, drop-out, dead stop, crash, swell or sub drop
+/// that comes round at the same place in the bar in at least four of the eight bars around it (every
+/// bar, or every other bar for a stretch) is the pattern itself, and goes. Stabs are exempt: their
+/// pattern is the point, and the motif groups describe it.
+fn drop_groove(evs: &mut Vec<Ev>, beats: &Beats<'_>) {
+    const KINDS: [&str; 7] = ["impact", "bass_dropout", "silence_gap", "crash", "reverse_swell", "sub_drop", "snare_roll_end"];
+    let bar = beats.bpb as f64;
+    let pos: Vec<f64> = evs.iter().map(|e| beats.pos(e.t)).collect();
+    let mut keep = vec![true; evs.len()];
+    for i in 0..evs.len() {
+        if !KINDS.contains(&evs[i].kind) {
+            continue;
+        }
+        let mut hits = 0;
+        for k in [-4i32, -3, -2, -1, 1, 2, 3, 4] {
+            let want = pos[i] + k as f64 * bar;
+            if (0..evs.len()).any(|j| evs[j].kind == evs[i].kind && (pos[j] - want).abs() <= 0.2) {
+                hits += 1;
+            }
+        }
+        // … and so is a rest that comes round every beat (the space between the hits of a sparse beat)
+        let mut each_beat = 0;
+        if evs[i].kind == "silence_gap" {
+            for k in [-3i32, -2, -1, 1, 2, 3] {
+                let want = pos[i] + k as f64;
+                if (0..evs.len()).any(|j| evs[j].kind == "silence_gap" && (pos[j] - want).abs() <= 0.2) {
+                    each_beat += 1;
+                }
+            }
+        }
+        keep[i] = hits < 4 && each_beat < 2;
+    }
+    let mut it = keep.into_iter();
+    evs.retain(|_| it.next().unwrap());
 }
 
 pub fn analyse(inp: &Input<'_>) -> Accents {
@@ -373,6 +409,7 @@ pub fn analyse(inp: &Input<'_>) -> Accents {
     not_in.extend(stut.iter().map(|&(a, b)| (a + 0.05, b)));
     not_in.extend(evs[sub_at..].iter().map(|e| (e.t - 0.12, e.t + 0.12)));
     detect::impacts(&f, &s, &beats, &gaps, &not_in, &mut evs);
+    drop_groove(&mut evs, &beats);
     evs.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap());
     finish(inp, &beats, evs, stems.is_some(), t0)
 }
@@ -425,7 +462,12 @@ fn finish(inp: &Input<'_>, beats: &Beats<'_>, mut evs: Vec<Ev>, stems_used: bool
             let t = evs[i].tmpl.as_ref().unwrap();
             let best = (0..ng)
                 .filter(|&g| hist[g][st] * 4 >= size[g])
-                .map(|g| (g, cent[g].iter().zip(t).map(|(a, b)| a * b).sum::<f32>()))
+                .map(|g| {
+                    let cos = cent[g].iter().zip(t).map(|(a, b)| a * b).sum::<f32>();
+                    // where the group lives on one slot (≥ 70 % of it), a hit on that slot under a
+                    // louder lead still counts: the bar is 0.35 instead of 0.6
+                    (g, if hist[g][st] * 10 >= size[g] * 7 && cos >= 0.35 { cos.max(0.6) } else { cos })
+                })
                 .fold((usize::MAX, 0.6f32), |a, b| if b.1 >= a.1 { b } else { a });
             if best.0 != usize::MAX {
                 evs[i].group = Some(best.0);
