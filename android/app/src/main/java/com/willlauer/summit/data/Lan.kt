@@ -64,6 +64,7 @@ data class LanState(
     val reachable: Boolean? = null, val syncing: Boolean = false, val note: String = "", val lastSync: Long = 0,
     val pending: Int = 0, val searching: Boolean = false, val found: List<Pair<String, String>> = emptyList(),
     val done: Int = 0, val total: Int = 0,
+    val card: String = "", val confirm: Int = 0,  // the card's last Wi-Fi sync (data/CardSync.kt); deletions waiting for an OK
 )
 
 /**
@@ -72,9 +73,10 @@ data class LanState(
  * token with every request to it.
  * - Phone: while the Mac is reachable on the Wi-Fi the app talks to it directly (faster than Tailscale).
  * - A synced card's player (the JM21, 100% local): playlist and like edits are kept on the player ([Pending]) and
- *   pushed when it syncs; it then pulls the Mac's library, playlists and rekordbox / Music app playlists, and
- *   downloads any playlist tracks the card doesn't have into the offline store. Syncs on Wi-Fi, after edits, and
- *   from Settings › Wi-Fi sync.
+ *   pushed when it syncs (Summit playlists are two-way); it then pulls the Mac's library, playlists and rekordbox /
+ *   Music app playlists (rekordbox's only ever come down, read-only), and brings the card in line with the Mac's
+ *   FiiO selection: the original files, lossless ([CardSync]). Syncs on Wi-Fi, after edits, and from
+ *   Settings › Wi-Fi sync.
  */
 @OptIn(UnstableApi::class)
 object Lan {
@@ -84,6 +86,7 @@ object Lan {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
     private var kickJob: Job? = null
+    @Volatile private var again = false  // an edit came in during a sync: sync once more when it ends
     private lateinit var prefs: android.content.SharedPreferences
     private lateinit var dir: File
     @Volatile private var host: HttpUrl? = null
@@ -101,7 +104,7 @@ object Lan {
         host = u.toHttpUrlOrNull()
         pending = runCatching { json.decodeFromString<Pending>(File(dir, "pending.json").readText()) }.getOrDefault(Pending())
         state.value = LanState(paired = token != null && u.isNotEmpty(), name = prefs.getString("lan_name", "") ?: "", url = u,
-            lastSync = prefs.getLong("lan_last", 0), pending = pending.count)
+            lastSync = prefs.getLong("lan_last", 0), pending = pending.count, card = prefs.getString("lan_card", "") ?: "")
     }
 
     /** The token for requests to the paired Mac (an OkHttp interceptor adds it). */
@@ -201,8 +204,12 @@ object Lan {
     /** Sync soon (after an edit): quietly, only if the Mac is in reach. */
     fun kick(app: SummitApp) {
         if (!paired) return
-        kickJob?.cancel()
-        kickJob = scope.launch { delay(3000); if (reachable(app)) sync(app) }
+        kickJob?.cancel()  // only the wait: a sync already under way (a long card copy) isn't cut short by another edit
+        kickJob = scope.launch {
+            delay(3000)
+            if (lock.isLocked) again = true  // one more sync when this one ends (not one per edit queued behind it)
+            else scope.launch { if (reachable(app)) sync(app) }
+        }
     }
 
     /** Sync whenever an unmetered network (Wi-Fi) comes up. */
@@ -217,32 +224,44 @@ object Lan {
 
     fun start(app: SummitApp) { scope.launch { sync(app) } }
 
-    /** Push edits made on the player, pull the Mac's library and playlists, fetch tracks the card lacks. */
-    suspend fun sync(app: SummitApp) = lock.withLock {
+    /** Push edits made on the player, pull the Mac's library and playlists, bring the card in line, fetch what's left.
+     *  setupCard: fill a removable card Summit hasn't synced yet. confirmDeletes: go ahead with a large deletion. */
+    suspend fun sync(app: SummitApp, setupCard: Boolean = false, confirmDeletes: Boolean = false) {
+        syncOnce(app, setupCard, confirmDeletes)
+        if (again) { again = false; if (reachable(app)) syncOnce(app, false, false) }
+    }
+
+    private suspend fun syncOnce(app: SummitApp, setupCard: Boolean, confirmDeletes: Boolean) = lock.withLock {
         if (!paired) return@withLock
         state.value = state.value.copy(syncing = true, note = "Syncing…", done = 0, total = 0)
         try {
             if (!reachable(app)) { state.value = state.value.copy(syncing = false, note = "Mac not found on this Wi-Fi"); return@withLock }
             val api = Api(app.http, url)
-            push(api)
+            push(app, api)
             val raw = api.libraryRaw()
             val ext = runCatching { api.extPlaylists() }.getOrNull()
             withContext(Dispatchers.IO) {
                 File(dir, "lan_library.json").writeText(raw)
                 if (ext != null) File(dir, "lan_ext.json").writeText(json.encodeToString(ExtPlaylists.serializer(), ext))
             }
+            val card = CardSync.run(app, api, setupCard, confirmDeletes) { n, d, t -> state.value = state.value.copy(note = n, done = d, total = t) }
+            // No Summit card in the player (taken out, or a new blank one): the last card's note no longer applies.
+            prefs.edit().putString("lan_card", card?.note ?: "").apply()
+            state.value = state.value.copy(card = card?.note ?: "", confirm = card?.confirm ?: 0, done = 0, total = 0)
             val now = System.currentTimeMillis()
             prefs.edit().putLong("lan_last", now).apply()
-            withContext(Dispatchers.Main) { app.repo.afterLanSync() }
+            withContext(Dispatchers.Main) { if (setupCard && card?.ok == true && !app.repo.local) app.repo.refresh() else app.repo.afterLanSync() }
             if (Updater.check(app) != null) app.repo.say("Summit update available: Settings › Updates")
-            if (app.repo.local) fetchMissing(app, api)
-            state.value = state.value.copy(syncing = false, lastSync = now, note = "Up to date", done = 0, total = 0)
+            // Not while the card waits for an OK: after it, much of what's missing comes onto the card itself.
+            if (app.repo.local && (card == null || card.confirm == 0)) fetchMissing(app, api)
+            state.value = state.value.copy(syncing = false, lastSync = now, done = 0, total = 0,
+                note = when { card == null || card.ok -> "Up to date"; card.confirm > 0 -> "Waiting for your OK"; else -> "Card not synced" })
         } catch (e: Exception) {
             state.value = state.value.copy(syncing = false, note = "Sync failed: ${e.message ?: e.javaClass.simpleName}")
         }
     }
 
-    private suspend fun push(api: Api) {
+    private suspend fun push(app: SummitApp, api: Api) {
         var p = pending
         if (p.count == 0) return
         val real = HashMap<Int, Int>()
@@ -257,7 +276,10 @@ object Lan {
             catch (c: ConflictException) {  // changed on the Mac too: this device's version, plus what the Mac added
                 val ids = e.ids?.let { mine -> mine + c.current.ids.filter { it !in mine } }
                 api.updatePlaylist(target, c.current.version, ids = ids, name = e.name, folder = e.folder)
-            } catch (h: HttpError) { if (h.code != 404) throw h }  // deleted on the Mac meanwhile
+            } catch (h: HttpError) {
+                if (h.code == 403) app.repo.say("Not sent: rekordbox playlists are read-only here")  // the Mac refuses any device change to them
+                else if (h.code != 404) throw h  // 404: deleted on the Mac meanwhile
+            }
             p = p.copy(edits = p.edits - id); savePending(p)
         }
         for (id in p.deleted) {

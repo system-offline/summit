@@ -29,6 +29,7 @@ class Api(val http: OkHttpClient, var base: String) {
     fun artUrl(id: String, size: Int = 256) = Card.art(id)?.let { "file://${it.absolutePath}" }
         ?: if (Card.state.value.info != null && !Lan.paired) "file:///none" else "$base/art/$id?s=$size"  // card mode: only the paired Mac on Wi-Fi
 
+    internal suspend fun callPublic(method: String, path: String, body: JsonElement? = null, timeoutS: Long = 30) = call(method, path, body, timeoutS)
     private suspend fun call(method: String, path: String, body: JsonElement? = null, timeoutS: Long = 30): String = withContext(Dispatchers.IO) {
         val req = Request.Builder().url(base + path)
             .method(method, body?.let { it.toString().toRequestBody(JSON) } ?: if (method == "GET" || method == "DELETE") null else "{}".toRequestBody(JSON))
@@ -44,8 +45,9 @@ class Api(val http: OkHttpClient, var base: String) {
     suspend fun version(): String = json.parseToJsonElement(call("GET", "/api/version")).jsonObject["version"]?.jsonPrimitive?.content ?: "?"
     suspend fun libraryRaw(): String = call("GET", "/api/library?lite=1", timeoutS = 60)
     fun parseLibrary(raw: String): LibraryPayload = json.decodeFromString(raw)
-    suspend fun playlists(): List<Playlist> = json.decodeFromString(call("GET", "/api/playlists"))
-    suspend fun folders(): List<Folder> = json.decodeFromString(call("GET", "/api/folders"))
+    // lite: what devices get (rekordbox's playlists come read-only through extPlaylists instead; see the server's rekordbox.for_devices)
+    suspend fun playlists(): List<Playlist> = json.decodeFromString(call("GET", "/api/playlists?lite=1"))
+    suspend fun folders(): List<Folder> = json.decodeFromString(call("GET", "/api/folders?lite=1"))
     /** [mode]: both | vibe (by sound only) | name. */
     suspend fun search(q: String, n: Int = 40, mode: String = "both"): List<SearchHit> =
         json.decodeFromString(call("GET", "/api/search?q=${URLEncoder.encode(q, "UTF-8")}&n=$n&mode=$mode"))
@@ -89,3 +91,20 @@ class Api(val http: OkHttpClient, var base: String) {
 }
 
 class ConflictException(val current: Playlist) : Exception("playlist changed elsewhere")
+
+// ---- the FiiO card over Wi-Fi (src/summit/sync/wifi.py; data/CardSync.kt) ----
+@kotlinx.serialization.Serializable
+data class CardFile(val card: String, val size: Long)
+@kotlinx.serialization.Serializable
+data class CardPlaylistFile(val file: String, val text: String)
+@kotlinx.serialization.Serializable
+data class CardManifest(val version: Int = 1, val files: List<CardFile> = emptyList(), val keep: List<String> = emptyList(),
+                        val playlists: List<CardPlaylistFile> = emptyList(), val art: List<String> = emptyList(), val bytes: Long = 0,
+                        val scope: String = "library")
+
+/** What the card should hold. Its .m3u8 files name tracks under the Mac's FiiO setting, as the cable sync writes them. */
+suspend fun Api.cardManifest(): CardManifest = json.decodeFromString(callPublic("GET", "/api/card/manifest", timeoutS = 180))
+/** Summit/library.json for the card, as the cable sync writes it. */
+suspend fun Api.cardLibraryRaw(): String = callPublic("GET", "/api/card/library", timeoutS = 180)
+fun Api.cardFileUrl(k: String) = "$base/api/card/file?k=" + URLEncoder.encode(k, "UTF-8")
+suspend fun Api.cardReport(r: JsonElement) { callPublic("POST", "/api/card/report", r) }

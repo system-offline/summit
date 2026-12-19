@@ -3,6 +3,7 @@ package com.willlauer.summit.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -30,9 +31,9 @@ fun SheetHost() {
     val app = LocalApp.current
     val sheet = app.sheet ?: return
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = sheet !is Sheet.Track)
-    ModalBottomSheet(onDismissRequest = { app.sheet = null }, sheetState = state, containerColor = C.Raised, scrimColor = Color(0x9902060C), shape = PxBig,
-        dragHandle = {  // a drift of snow along the top of the sheet, under the handle
-            Box(Modifier.fillMaxWidth().snowCap(3, inside = true), contentAlignment = Alignment.Center) { Box(Modifier.padding(vertical = 14.dp).size(40.dp, P * 2).background(C.Faint)) }
+    ModalBottomSheet(onDismissRequest = { app.sheet = null }, sheetState = state, containerColor = C.Panel, scrimColor = Color(0x9902060C), shape = androidx.compose.ui.graphics.RectangleShape,
+        dragHandle = {  // flat: a solid sheet with an accent hairline along its top edge, and the handle
+            Box(Modifier.fillMaxWidth().hairline(color = C.Tube.copy(alpha = .45f)), contentAlignment = Alignment.Center) { Box(Modifier.padding(vertical = 10.dp).size(32.dp, P * 2).background(C.Faint)) }
         }) {
         Column(Modifier.navigationBarsPadding().padding(bottom = 8.dp)) {
             when (sheet) {
@@ -49,9 +50,9 @@ fun SheetHost() {
 
 @Composable
 private fun SheetItem(icon: ImageVector?, text: String, tint: Color = C.Text, lead: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 24.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).defaultMinSize(minHeight = 44.dp).padding(horizontal = S.Lg, vertical = S.Sm), verticalAlignment = Alignment.CenterVertically) {
         if (lead != null) lead() else if (icon != null) Icon(icon, null, tint = if (tint == C.Text) C.Muted else tint)
-        Spacer(Modifier.width(18.dp))
+        Spacer(Modifier.width(S.Lg))
         Text(text, style = MaterialTheme.typography.bodyLarge, color = tint)
     }
 }
@@ -63,15 +64,15 @@ private fun TrackSheet(i: Int, playlistId: Int?) {
     val liked by app.repo.liked.collectAsStateWithLifecycle()
     val t = lib.tracks[i]
     val close = { app.sheet = null }
-    Row(Modifier.padding(horizontal = 24.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Art(i, 56.dp, corner = 10.dp)
-        Spacer(Modifier.width(14.dp))
+    Row(Modifier.padding(horizontal = S.Lg, vertical = S.Xs), verticalAlignment = Alignment.CenterVertically) {
+        Art(i, 48.dp, corner = 10.dp)
+        Spacer(Modifier.width(S.Md))
         Column(Modifier.weight(1f)) {
             Text(t.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(listOfNotNull(t.by, t.bpm?.let { "$it BPM" }, t.key).joinToString(" · "), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
-    HorizontalDivider(Modifier.padding(vertical = 6.dp), color = C.Line)
+    HorizontalDivider(Modifier.padding(top = S.Sm, bottom = S.Xs), color = C.Line)
     SheetItem(PI.PlayNext, "Play next") { app.player.playNext(i); close() }
     SheetItem(PI.Queue, "Add to queue") { app.player.addToQueue(i); close() }
     SheetItem(PI.PlaylistAdd, "Add to playlist…") { app.sheet = Sheet.AddTo(listOf(i)) }
@@ -95,7 +96,7 @@ private fun AddToSheet(idxs: List<Int>) {
     val active by app.repo.active.collectAsStateWithLifecycle()
     val ids = idxs.map { lib.tracks[it].id }
     val mine = pls.filter { it.kind == "playlist" }.sortedByDescending { if (it.id == active) Double.MAX_VALUE else it.updated ?: 0.0 }
-    Text(if (idxs.size == 1) "Add to playlist" else "Add ${idxs.size} songs to…", Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.titleMedium)
+    Text(if (idxs.size == 1) "Add to playlist" else "Add ${idxs.size} songs to…", Modifier.padding(horizontal = S.Lg, vertical = S.Sm), style = MaterialTheme.typography.titleMedium)
     SheetItem(PI.Add, "New playlist…", C.Cyan) { app.sheet = null; app.dialog = Dialog.NewPlaylist(add = idxs) }
     LazyColumn(Modifier.heightIn(max = 420.dp)) {
         items(mine, key = { it.id }) { p ->
@@ -106,9 +107,9 @@ private fun AddToSheet(idxs: List<Int>) {
                     else { val n = app.repo.add(p.id, idxs); app.repo.say(if (n > 0) "Added to ${p.name}" else "Already in ${p.name}") }
                 }
                 app.sheet = null
-            }.padding(horizontal = 24.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Mosaic(p, 44.dp, corner = 8.dp)
-                Spacer(Modifier.width(14.dp))
+            }.padding(horizontal = S.Lg, vertical = S.Xs), verticalAlignment = Alignment.CenterVertically) {
+                Mosaic(p, 40.dp, corner = 8.dp)
+                Spacer(Modifier.width(S.Md))
                 Column(Modifier.weight(1f)) {
                     Text(p.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(listOfNotNull("${p.ids.size} songs", app.repo.folderPath(p.folder).ifEmpty { null }, "building".takeIf { p.id == active }).joinToString(" · "),
@@ -134,7 +135,7 @@ private fun MoveToSheet(playlistId: Int?, folderId: Int?) {
         app.sheet = null
         if (to != here) app.scope.launch { if (p != null) app.repo.move(p.id, to) else app.repo.moveFolder(f!!.id, to); app.repo.say("Moved $name") }
     }
-    Text("Move $name to…", Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text("Move $name to…", Modifier.padding(horizontal = S.Lg, vertical = S.Sm), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     SheetItem(PI.Add, "New folder…", C.Cyan) { app.sheet = null; app.dialog = Dialog.NewFolder(movePlaylist = p?.id, moveFolder = f?.id) }
     SheetItem(PI.Queue, "Top level" + if (here == null) " ✓" else "") { move(null) }
     LazyColumn(Modifier.heightIn(max = 420.dp)) {
@@ -150,8 +151,8 @@ private fun FolderSheet(id: Int) {
     val folders by app.repo.folders.collectAsStateWithLifecycle()
     val f = folders.find { it.id == id } ?: return
     val path = app.repo.folderPath(f.parent)
-    Text(f.name, Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    if (path.isNotEmpty()) Text("In $path", Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.bodySmall, color = C.Muted)
+    Text(f.name, Modifier.padding(horizontal = S.Lg), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    if (path.isNotEmpty()) Text("In $path", Modifier.padding(horizontal = S.Lg), style = MaterialTheme.typography.bodySmall, color = C.Muted)
     Spacer(Modifier.height(6.dp))
     SheetItem(PI.PlaylistAdd, "New playlist here") { app.sheet = null; app.dialog = Dialog.NewPlaylist(makeActive = true, folder = f.id) }
     SheetItem(PI.Folder, "New folder inside") { app.sheet = null; app.dialog = Dialog.NewFolder(parent = f.id) }
@@ -165,15 +166,15 @@ private fun ActiveSheet() {
     val app = LocalApp.current
     val pls by app.repo.playlists.collectAsStateWithLifecycle()
     val active by app.repo.active.collectAsStateWithLifecycle()
-    Text("Build a playlist", Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.titleLarge)
-    Text("＋ on any song adds it to this playlist. Songs already in it are dimmed with a ✓.", Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
+    Text("Build a playlist", Modifier.padding(horizontal = S.Lg), style = MaterialTheme.typography.titleLarge)
+    Text("＋ on any song adds it to this playlist. Songs already in it are dimmed with a ✓.", Modifier.padding(horizontal = S.Lg, vertical = S.Xs),
         style = MaterialTheme.typography.bodyMedium, color = C.Muted)
     SheetItem(PI.Add, "New playlist…", C.Cyan) { app.sheet = null; app.dialog = Dialog.NewPlaylist(makeActive = true) }
     LazyColumn(Modifier.heightIn(max = 380.dp)) {
         items(pls.filter { it.kind == "playlist" }.sortedByDescending { it.updated ?: 0.0 }, key = { it.id }) { p ->
-            Row(Modifier.fillMaxWidth().clickable { app.repo.setActive(p.id); app.sheet = null }.padding(horizontal = 24.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Mosaic(p, 44.dp, corner = 8.dp)
-                Spacer(Modifier.width(14.dp))
+            Row(Modifier.fillMaxWidth().clickable { app.repo.setActive(p.id); app.sheet = null }.padding(start = S.Lg, end = S.Xs, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Mosaic(p, 40.dp, corner = 8.dp)
+                Spacer(Modifier.width(S.Md))
                 Column(Modifier.weight(1f)) {
                     Text(p.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${p.ids.size} songs", style = MaterialTheme.typography.bodySmall)
@@ -183,7 +184,7 @@ private fun ActiveSheet() {
         }
     }
     if (active != null) {
-        HorizontalDivider(Modifier.padding(vertical = 6.dp), color = C.Line)
+        HorizontalDivider(Modifier.padding(vertical = S.Xs), color = C.Line)
         SheetItem(PI.Queue, "Open ${app.repo.playlist(active)?.name ?: "playlist"}") { app.playlist(active!!) }
         SheetItem(PI.Close, "Stop building") { app.repo.setActive(null); app.sheet = null }
     }
@@ -195,27 +196,26 @@ private fun MapOptionsSheet() {
     val lib = app.repo.lib.collectAsStateWithLifecycle().value ?: return
     val space by app.repo.space.collectAsStateWithLifecycle()
     val ui = LocalMapUi.current
-    Column(Modifier.padding(horizontal = 24.dp)) {
-        StreamingPicker()
-        Spacer(Modifier.height(20.dp))
-        Text("Map", style = MaterialTheme.typography.titleLarge)
-        Spacer(Modifier.height(14.dp))
+    Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = S.Lg)) {  // taller than the JM21's screen
+        StreamingPicker(line = false)  // the sheet's top edge is its line
+        PanelTitle("Map")
+        Spacer(Modifier.height(S.Xs))
         Text("Arrange by", style = MaterialTheme.typography.labelLarge, color = C.Muted)
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { lib.spaces.values.forEach { s -> Chip(s.label, s.key == space) { app.repo.setSpace(s.key) } } }
+        Spacer(Modifier.height(S.Xs))
+        Row(horizontalArrangement = Arrangement.spacedBy(S.Sm)) { lib.spaces.values.forEach { s -> Chip(s.label, s.key == space) { app.repo.setSpace(s.key) } } }
         Text("CLAP hears the sound and vibe, EffNet the genre and production; Combined blends both.", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall)
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(S.Md))
         Text("Colour", style = MaterialTheme.typography.labelLarge, color = C.Muted)
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(S.Xs))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("cluster" to "Subgenre", "family" to "Genre", "bpm" to "BPM").forEach { (k, l) -> Chip(l, ui.color == k) { ui.color = k } }
         }
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(S.Sm))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Genre labels", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
             Switch(ui.labels, { ui.labels = it })
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(S.Sm))
         Text("Drag to move · pinch to zoom · tap a dot to see it · long-press a dot to add it to the playlist you're building. In 3D, twist with two fingers to turn and move them up / down to tilt.",
             style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(12.dp))
@@ -254,7 +254,7 @@ fun DialogHost() {
         }
         is Dialog.DeleteFolder -> {
             val f = app.repo.folders.value.find { it.id == d.id } ?: run { close(); return }
-            AlertDialog(onDismissRequest = close, containerColor = C.Raised2, shape = PxBig,
+            AlertDialog(onDismissRequest = close, modifier = Modifier.hairline(color = C.Tube.copy(alpha = .45f)), containerColor = C.Panel, shape = androidx.compose.ui.graphics.RectangleShape,
                 title = { Text("Delete folder “${f.name}”?") }, text = { Text("Only the folder goes: its playlists and folders move up a level.") },
                 confirmButton = { TextButton(onClick = { app.scope.launch { app.repo.deleteFolder(f.id) }; close() }) { Text("Delete", color = C.Magenta) } },
                 dismissButton = { TextButton(onClick = close) { Text("Cancel") } })
@@ -265,7 +265,7 @@ fun DialogHost() {
         }
         is Dialog.Delete -> {
             val p = app.repo.playlist(d.id) ?: run { close(); return }
-            AlertDialog(onDismissRequest = close, containerColor = C.Raised2, shape = PxBig,
+            AlertDialog(onDismissRequest = close, modifier = Modifier.hairline(color = C.Tube.copy(alpha = .45f)), containerColor = C.Panel, shape = androidx.compose.ui.graphics.RectangleShape,
                 title = { Text("Delete “${p.name}”?") }, text = { Text("This removes the playlist on the Mac too. The songs stay in your library.") },
                 confirmButton = { TextButton(onClick = { app.scope.launch { app.repo.delete(p.id) }; close(); app.nav.popBackStack() }) { Text("Delete", color = C.Magenta) } },
                 dismissButton = { TextButton(onClick = close) { Text("Cancel") } })
@@ -303,13 +303,12 @@ fun LookPicker() {
 
 /** Streaming quality (playback.Streaming): Auto (high on Wi-Fi, data saver on cellular), High, or Data saver. */
 @Composable
-fun StreamingPicker() {
+fun StreamingPicker(line: Boolean = true) {
     // On a synced card's player (the JM21) nothing streams: the card and Wi-Fi sync cover it.
     val status by (androidx.compose.ui.platform.LocalContext.current.applicationContext as com.willlauer.summit.SummitApp).repo.status.collectAsStateWithLifecycle()
     if (status == com.willlauer.summit.data.Status.Local) return
     val q by com.willlauer.summit.playback.Streaming.quality.collectAsStateWithLifecycle()
-    Text("Streaming", style = MaterialTheme.typography.titleLarge)
-    Spacer(Modifier.height(10.dp))
+    PanelTitle("Streaming", line)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         com.willlauer.summit.playback.Streaming.QUALITIES.forEach { (k, label) -> Chip(label, q == k) { com.willlauer.summit.playback.Streaming.setQuality(k) } }
     }
@@ -318,7 +317,6 @@ fun StreamingPicker() {
         "low" -> "128k AAC everywhere: a third of the data."
         else -> "High quality on Wi-Fi, data saver (128k) on cellular."
     } + " The next three tracks download ahead, so skips start instantly.", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall)
-    Spacer(Modifier.height(16.dp))
     OfflinePanel()
 }
 
@@ -328,8 +326,7 @@ fun OfflinePanel() {
     val summit = androidx.compose.ui.platform.LocalContext.current.applicationContext as com.willlauer.summit.SummitApp
     val st by com.willlauer.summit.playback.OfflineSync.state.collectAsStateWithLifecycle()
     val gb = { b: Long -> "%.1f".format(b / 1073741824.0) }
-    Text("Offline", style = MaterialTheme.typography.titleMedium)
-    Spacer(Modifier.height(6.dp))
+    PanelTitle("Offline")
     Text(if (st.total == 0) "The newest ${com.willlauer.summit.playback.OfflineSync.BUDGET_MB / 1024} GB of your library, kept on the phone in data-saver quality. Syncs on Wi-Fi."
         else "${st.done} of ${st.total} tracks · ${gb(st.bytesOnPhone)} of ${gb(st.bytesTotal)} GB on the phone", style = MaterialTheme.typography.bodyMedium)
     if (st.total > 0) LinearProgressIndicator(progress = { st.done.toFloat() / st.total }, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), color = C.Cyan, trackColor = C.Line)
@@ -348,8 +345,7 @@ fun CardPanel() {
     val summit = ctx.applicationContext as com.willlauer.summit.SummitApp
     val st by com.willlauer.summit.data.Card.state.collectAsStateWithLifecycle()
     if (st.root == null && st.info == null) return
-    Text("Card", style = MaterialTheme.typography.titleMedium)
-    Spacer(Modifier.height(6.dp))
+    PanelTitle("Card")
     val info = st.info
     if (info != null) {
         val other = info.playlists.size
@@ -368,7 +364,8 @@ fun CardPanel() {
     }
 }
 
-/** Settings › Wi-Fi sync (data/Lan.kt): find Summit on this Wi-Fi, pair with the Mac's code, sync now. */
+/** Settings › Wi-Fi sync (data/Lan.kt): find Summit on this Wi-Fi, pair with the Mac's code, sync now, the card's sync. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WifiPanel() {
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -377,28 +374,34 @@ fun WifiPanel() {
     val scope = rememberCoroutineScope()
     var pairing by remember { mutableStateOf<Pair<String, String>?>(null) }
     var code by remember { mutableStateOf("") }
-    Text("Wi-Fi sync", style = MaterialTheme.typography.titleMedium)
-    Spacer(Modifier.height(6.dp))
+    PanelTitle("Wi-Fi sync", line = false)
     if (st.paired) {
         Text("Paired with ${st.name}" + when (st.reachable) { true -> " · on this Wi-Fi"; false -> " · not on this Wi-Fi"; null -> "" },
             style = MaterialTheme.typography.bodyMedium)
         val last = if (st.lastSync > 0) java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(st.lastSync)) else "never"
         Text("Last synced $last" + if (st.pending > 0) " · ${st.pending} change${if (st.pending == 1) "" else "s"} waiting" else "",
             style = MaterialTheme.typography.bodySmall, color = C.Muted)
-    } else Text("Sync playlists and likes with Summit on the Mac over your Wi-Fi (no Tailscale). Turn on Wi-Fi sync in the Mac's Settings, then find it here.",
+    } else Text("Sync playlists and likes with Summit on the Mac over your Wi-Fi (no Tailscale), and on a player with a card, the card's music as the original lossless files. Turn on Wi-Fi sync in the Mac's Settings, then find it here.",
         style = MaterialTheme.typography.bodyMedium)
+    // The card (data/CardSync.kt): what its last Wi-Fi sync did; a card Summit hasn't filled yet can be filled from here.
+    val freshCard = remember(st.lastSync, st.syncing) { com.willlauer.summit.data.Card.libraryFile(ctx) == null && com.willlauer.summit.data.Card.removable(ctx) != null }
+    if (st.paired && st.card.isNotEmpty()) Text("Card: ${st.card}", style = MaterialTheme.typography.bodySmall, color = C.Muted)
+    if (st.paired && freshCard) Text("This card has no Summit music yet. Fill it with the selection from Sync › FiiO on the Mac (lossless; the first fill of a big library is faster by cable).",
+        style = MaterialTheme.typography.bodySmall, color = C.Muted)
     if (st.total > 0) LinearProgressIndicator(progress = { st.done.toFloat() / st.total }, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), color = C.Cyan, trackColor = C.Line)
     if (st.note.isNotEmpty()) Text(st.note + if (st.total > 0) " (${st.done} / ${st.total})" else "", style = MaterialTheme.typography.bodySmall, color = C.Muted)
     Spacer(Modifier.height(8.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {  // wraps on the JM21's narrow screen
         if (st.paired) {
             Chip(if (st.syncing) "Syncing…" else "Sync now", false) { if (!st.syncing) scope.launch { com.willlauer.summit.data.Lan.sync(summit) } }
+            if (st.confirm > 0 && !st.syncing) Chip("Remove ${st.confirm} and sync", true) { scope.launch { com.willlauer.summit.data.Lan.sync(summit, confirmDeletes = true) } }
+            if (freshCard && !st.syncing) Chip("Fill this card", true) { scope.launch { com.willlauer.summit.data.Lan.sync(summit, setupCard = true) } }
             Chip("Unpair", false) { com.willlauer.summit.data.Lan.unpair() }
         } else Chip(if (st.searching) "Looking…" else "Find my Mac", false) { if (!st.searching) scope.launch { com.willlauer.summit.data.Lan.discover(summit) } }
     }
     st.found.forEach { f ->
-        Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth().clip(Px).border(1.dp, C.Line, Px).clickable { pairing = f; code = "" }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.height(S.Sm))
+        Row(Modifier.fillMaxWidth().hairline().clickable { pairing = f; code = "" }.defaultMinSize(minHeight = 44.dp).padding(vertical = S.Sm), verticalAlignment = Alignment.CenterVertically) {
             Text(f.first, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             Text("Pair", style = MaterialTheme.typography.labelLarge, color = C.Cyan)
         }
@@ -433,8 +436,7 @@ fun UpdatePanel() {
     val scope = rememberCoroutineScope()
     if (!lan.paired) return
     LaunchedEffect(lan.url) { com.willlauer.summit.data.Updater.check(summit) }
-    Text("Updates", style = MaterialTheme.typography.titleMedium)
-    Spacer(Modifier.height(6.dp))
+    PanelTitle("Updates")
     val a = st.available
     Text(if (a != null) "New version on the Mac: ${a.versionName}" else "This is ${com.willlauer.summit.BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium)
     if (st.installing) LinearProgressIndicator(progress = { st.progress }, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), color = C.Cyan, trackColor = C.Line)
@@ -447,6 +449,7 @@ fun UpdatePanel() {
 }
 
 /** Settings › Home screen & apps: Summit can be the device's home screen (the JM21); the other apps open from here. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppsPanel() {
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -456,12 +459,11 @@ fun AppsPanel() {
             ?.activityInfo?.packageName == ctx.packageName
     }
     var open by remember { mutableStateOf(false) }
-    Text("Home screen & apps", style = MaterialTheme.typography.titleMedium)
-    Spacer(Modifier.height(6.dp))
+    PanelTitle("Home screen & apps")
     Text(if (isHome) "Summit is the home screen: the Home button comes back here." else "Make Summit the home screen so the player starts in it and Home comes back to it.",
         style = MaterialTheme.typography.bodyMedium)
     Spacer(Modifier.height(8.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {  // wraps on the JM21's narrow screen
         Chip(if (isHome) "Change home app" else "Make home screen", false) {
             ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_HOME_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
         }
@@ -482,7 +484,7 @@ fun AppsPanel() {
             Row(Modifier.fillMaxWidth().clip(Px).clickable {
                 ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LAUNCHER)
                     .setClassName(ri.activityInfo.packageName, ri.activityInfo.name).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-            }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            }.padding(vertical = S.Xs), verticalAlignment = Alignment.CenterVertically) {
                 if (icon != null) androidx.compose.foundation.Image(icon, null, Modifier.size(36.dp)) else Spacer(Modifier.size(36.dp))
                 Spacer(Modifier.width(12.dp))
                 Text(label, style = MaterialTheme.typography.bodyLarge)

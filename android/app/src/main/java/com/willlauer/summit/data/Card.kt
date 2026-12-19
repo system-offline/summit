@@ -42,6 +42,9 @@ object Card {
 
     fun libraryFile(ctx: Context): File? = volumes(ctx).map { File(it, "Summit/library.json") }.firstOrNull { it.canRead() }
 
+    /** The first removable card, whether or not Summit has synced it yet (for filling a new card over Wi-Fi). */
+    fun removable(ctx: Context): File? = if (hasAccess()) volumes(ctx).firstOrNull { it.isDirectory && it.canWrite() } else null
+
     /** Reads the card's library (or null) and remembers where its files are. Call off the main thread. */
     fun load(ctx: Context, api: Api): Pair<LibraryPayload, String>? {
         if (!hasAccess()) {
