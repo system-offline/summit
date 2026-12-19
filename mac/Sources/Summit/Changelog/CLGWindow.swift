@@ -110,6 +110,7 @@ final class CLGWindow: NSObject, NSWindowDelegate {
 struct CLGView: View {
     @Bindable var model: CLGViewModel
     @FocusState private var searchFocus: Bool
+    @State private var width: CGFloat = 900
     private var help: HelpLayer { HelpLayer.shared }
 
     var body: some View {
@@ -158,7 +159,7 @@ struct CLGView: View {
                         ForEach(Array(rows.enumerated()), id: \.element.0.id) { i, row in
                             if i > 0 { Hairline(color: Tokens.lineSoft) }
                             CLGReleaseRow(release: row.0, bullets: row.1, running: row.0.number == model.running?.number,
-                                          query: model.query)
+                                          query: model.query, wide: width >= 820)
                         }
                     }
                     .padding(.horizontal, Tokens.s8)
@@ -167,6 +168,7 @@ struct CLGView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .scrollIndicators(.automatic)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             }
         }
     }
@@ -177,14 +179,19 @@ struct CLGReleaseRow: View {
     let bullets: [CLGBullet]
     let running: Bool
     let query: String
+    /// Two columns (meta | notes) when the window is wide enough; stacked otherwise.
+    var wide = true
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: Tokens.s6) {
-                meta.frame(width: 150, alignment: .leading)
-                notes.frame(minWidth: 380, maxWidth: .infinity, alignment: .leading)
+        Group {
+            if wide {
+                HStack(alignment: .firstTextBaseline, spacing: Tokens.s6) {
+                    meta.frame(width: 150, alignment: .leading)
+                    notes.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: Tokens.s3) { meta; notes }
             }
-            VStack(alignment: .leading, spacing: Tokens.s3) { meta; notes }
         }
         .padding(.vertical, Tokens.s6)
     }
