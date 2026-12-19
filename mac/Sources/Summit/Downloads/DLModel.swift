@@ -108,6 +108,8 @@ final class DLModel {
     @ObservationIgnored private var firstJobsPass = true
     @ObservationIgnored private var editSaves: [Int64: Task<Void, Never>] = [:]
     @ObservationIgnored private var lastInboxScan = Date.distantPast
+    @ObservationIgnored private var ticking = false
+    @ObservationIgnored private var reconciling = false
     /// Scratch runs: the fake Music imports by itself (off in tests that step it by hand).
     @ObservationIgnored var fakeMusicAuto = true
 
@@ -691,7 +693,9 @@ final class DLModel {
 
     /// One pass: jobs → stages, the inbox, the hand-off. Public for tests (they step it instead of waiting).
     func tick() async {
-        guard let core, attached else { return }
+        guard let core, attached, !ticking else { return }
+        ticking = true
+        defer { ticking = false }
         var changed = false
         if let service, let list = try? await service.jobs() {
             jobs = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -747,7 +751,11 @@ final class DLModel {
     /// Ask the core which handed-off files have arrived in the library, and finish those (playlists, queue).
     @discardableResult
     private func reconcile(scan: Bool) async -> DLReconcile? {
-        guard let core, let r: DLReconcile = try? await core.dl("downloads.reconcile", ["scan": scan]) else { return nil }
+        // One at a time: two overlapping calls would both report the same arrivals (and add them to playlists twice).
+        guard let core, !reconciling else { return nil }
+        reconciling = true
+        defer { reconciling = false }
+        guard let r: DLReconcile = try? await core.dl("downloads.reconcile", ["scan": scan]) else { return nil }
         batch = r.status
         if !r.imported.isEmpty { await imported(r.imported) }
         return r
