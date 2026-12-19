@@ -22,7 +22,7 @@ enum DLS {
     static var searchPrompt: String { L("dl.search", en: "Filter", ja: "絞り込み") }
     static var options: String { L("dl.options", en: "Folders and options", ja: "フォルダとオプション") }
     static var neverChecked: String { L("dl.never", en: "Not checked yet", ja: "未確認") }
-    static func checkedAgo(_ s: String) -> String { L("dl.checkedAgo", en: "Checked {s}", ja: "{s}に確認", ["s": s]) }
+    static func checkedAgo(_ s: String) -> String { L("dl.checkedAgo", en: "Checked {s}", ja: "確認: {s}", ["s": s]) }
     static func libraryN(_ n: Int) -> String { L("dl.libraryN", en: "compared with {n} tracks in your library", ja: "ライブラリの {n} 曲と比較", ["n": n]) }
     static var mockBanner: String { L("dl.mock", en: "Demo lists (not your accounts). Nothing here touches SoundCloud, Bandcamp, Beatport or Apple Music.", ja: "デモ用のリストです（あなたのアカウントではありません）。SoundCloud・Bandcamp・Beatport・Apple Music には一切アクセスしません。") }
 

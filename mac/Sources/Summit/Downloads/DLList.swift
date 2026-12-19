@@ -122,9 +122,13 @@ struct DLGroupHeader: View {
                     Button(n) { m.togglePlaylist(n, for: target.map(\.id)) }
                 }
             } label: {
-                Label(DLS.addPlaylist, systemImage: "text.badge.plus").font(Typo.label(10)).textCase(.uppercase).tracking(1)
+                HStack(spacing: 5) {
+                    Image(systemName: "text.badge.plus").font(.system(size: 10))
+                    Text(DLS.addPlaylist).font(Typo.label(10)).textCase(.uppercase).tracking(1)
+                }
+                .foregroundStyle(Tokens.tube).padding(.horizontal, 8).frame(height: 22).contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton).fixedSize().foregroundStyle(Tokens.tube)
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             FlatButton(DLS.resetNames, kind: .ghost, compact: true) { m.resetEdit(target.map(\.id)) }
         default: EmptyView()
         }
@@ -180,10 +184,9 @@ struct DLRow: View {
                 Text(sub).font(Typo.body(11)).foregroundStyle(Tokens.muted).lineLimit(1)
             }
             .frame(minWidth: 180, maxWidth: .infinity, alignment: .leading)
-            .layoutPriority(1)
-            detail.frame(minWidth: 120, maxWidth: .infinity, alignment: .leading)
+            detail.frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
             Text(dlDuration(it.durationMs)).font(Typo.mono(11)).foregroundStyle(Tokens.faint).frame(width: 38, alignment: .trailing)
-            actions.frame(minWidth: 150, alignment: .trailing)
+            actions.fixedSize().frame(minWidth: 150, alignment: .trailing)
         }
         .padding(.horizontal, Tokens.s4).frame(height: 42)
         .background(selected ? Tokens.selection : hover ? Tokens.hover : .clear)

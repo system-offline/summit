@@ -45,9 +45,9 @@ enum DLShots {
             case "syncing":
                 await m.check()
                 mock?.secondsPerDownload = 0.25
-                mock?.stallAfter = 3
+                mock?.stallAfter = 1
                 m.download(m.readyItems)
-                await wait(30) { m.stagedItems.count >= 3 && m.jobs.values.contains { $0.state == "running" && ($0.progress ?? 0) > 0.3 } }
+                await wait(30) { m.stagedItems.count >= 1 && m.jobs.values.contains { $0.state == "running" && ($0.progress ?? 0) > 0.3 } }
             case "cleanup":
                 await downloaded()
                 let ids = m.stagedItems.prefix(2).map(\.id)
