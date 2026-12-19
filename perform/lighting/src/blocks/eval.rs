@@ -48,6 +48,15 @@ pub(crate) fn eval_tracks(cs: &CompiledShow, groups: &[Vec<usize>], caps: &[Caps
                     };
                 }
             }
+            // [accents] an overlay: mixed into the look underneath, never a replacement
+            Some(Effect::Accent(fx)) => {
+                let x = ((t - c.start) / (c.end - c.start).max(1e-9)) as f32;
+                for (j, &fi) in fixtures.iter().enumerate() {
+                    if fi < out.len() {
+                        out[fi] = crate::accents::fx::apply(fx, &c.cue, out[fi], x, beat, j, n, None);
+                    }
+                }
+            }
             Some(e) if e.is_mask() => {
                 for (j, &fi) in fixtures.iter().enumerate() {
                     if fi >= out.len() {
@@ -118,7 +127,7 @@ fn apply_mask(cs: &CompiledShow, c: &crate::show::CCue, e: &Effect, under: Look,
 
 /// One fixture through tracks `0..upto` (the frozen look under a `freeze` cue).
 #[allow(clippy::too_many_arguments)]
-fn eval_fixture(cs: &CompiledShow, groups: &[Vec<usize>], caps: &[Caps], upto: usize, fi: usize, t_ms: f64, beat: f64, mask: LayerMask) -> Look {
+pub(crate) fn eval_fixture(cs: &CompiledShow, groups: &[Vec<usize>], caps: &[Caps], upto: usize, fi: usize, t_ms: f64, beat: f64, mask: LayerMask) -> Look {
     let t = cs.local_ms(t_ms);
     let mut out = Look::DARK;
     for ti in 0..upto.min(groups.len()) {
@@ -127,6 +136,7 @@ fn eval_fixture(cs: &CompiledShow, groups: &[Vec<usize>], caps: &[Caps], upto: u
         let Some(c) = cs.active(ti, t) else { continue };
         match &c.cue.effect {
             Some(Effect::Freeze(_)) => {} // nested freezes: keep what's underneath
+            Some(Effect::Accent(fx)) => out = crate::accents::fx::apply(fx, &c.cue, out, ((t - c.start) / (c.end - c.start).max(1e-9)) as f32, beat, j, n, None), // [accents]
             Some(e) if e.is_mask() => out = apply_mask(cs, c, e, out, t, beat, j, n, caps.get(fi).copied().unwrap_or_default(), mask),
             _ => out = eval_cue_masked(c, t, beat, j, n, mask),
         }

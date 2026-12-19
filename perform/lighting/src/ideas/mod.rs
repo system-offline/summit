@@ -127,7 +127,7 @@ pub const IDEAS: [Idea; 19] = [
 
 /// Every idea: this catalog plus the registered spatial families (`spatial::ideas`). [spatial]
 pub fn all() -> impl Iterator<Item = &'static Idea> {
-    IDEAS.iter().chain(crate::spatial::ideas::IDEAS.iter())
+    IDEAS.iter().chain(crate::spatial::ideas::IDEAS.iter()).chain(crate::accents::IDEAS.iter()) // [accents]
 }
 
 pub fn by_id(id: &str) -> Option<&'static Idea> {
@@ -535,7 +535,7 @@ fn fit_in(id: &str, a: &Analysis, p: &GenParams, secs: &[Sec]) -> Option<Fit> {
                 "{at} からピクセルバーにパターン、色はスキームから（キックで衝撃波、スネアで火花、ブレイクではゆっくり）".into(),
             )
         }
-        _ => crate::spatial::ideas::fit(id, a, p), // [spatial]
+        _ => crate::spatial::ideas::fit(id, a, p).or_else(|| crate::accents::fit(id, a, p)), // [spatial] [accents]
     }
 }
 
@@ -756,11 +756,12 @@ fn clear_blocks(q: &mut GenParams) {
     }
     q.emotion = 0.0;
     crate::spatial::ideas::clear(q); // [spatial]
+    crate::accents::clear(q); // [accents]
 }
 
 fn set_on(q: &mut GenParams, id: &str, p: &GenParams) {
-    if crate::spatial::ideas::set_on(q, id) {
-        return; // [spatial]
+    if crate::spatial::ideas::set_on(q, id) || crate::accents::set_on(q, id) {
+        return; // [spatial] [accents]
     }
     let b = &mut q.blocks;
     match id {
