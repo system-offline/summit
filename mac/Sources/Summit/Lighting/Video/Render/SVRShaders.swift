@@ -22,13 +22,13 @@ struct FUniforms {
     float4x4 invViewProj;
     float4 eye;        // xyz (this pass's eye: mirrored in the reflection pass), w time (s)
     float4 realEye;    // xyz the camera, w 1 in the reflection pass
-    float4 params;     // x haze density, y light count, z sub-frame seed, w unused
+    float4 params;     // x haze density, y light count, z sub-frame seed, w depth-of-field taps
     float4 viewport;   // w, h, 1/w, 1/h of the full frame
     float4 lens;       // x focus distance, y coc scale (px), z max coc (px), w blades
     float4 lens2;      // x kernel rotation, y sub-sample offset 0..1, z dof on, w wet floor 0..1
     float4 ambient;    // rgb bounce light, w aerial haze
-    float4 camRight;   // xyz, w beat
-    float4 camUp;      // xyz, w energy
+    float4 camRight;   // xyz, w haze grid shift x (uv)
+    float4 camUp;      // xyz, w haze grid shift y (uv)
     float4 camFwd;     // xyz, w flare gain
 };
 
@@ -237,7 +237,7 @@ fragment FVolOut filmVolFrag(FOut in [[stage_in]],
     constexpr sampler ps(coord::normalized, filter::nearest, address::clamp_to_edge);
     constexpr sampler ns(coord::normalized, filter::linear, address::repeat);
     FVolOut o;
-    float2 uv = in.uv;
+    float2 uv = saturate(in.uv + float2(u.camRight.w, u.camUp.w));
     float4 g = depth.gather(ps, uv);
     float z = min(min(g.x, g.y), min(g.z, g.w));
     float3 eye = u.eye.xyz;
@@ -331,7 +331,7 @@ fragment half4 filmCombine(FOut in [[stage_in]],
     float tFull = z >= 1.0 ? 200.0 : distance(fUnproject(u, uv, z), eye);
     // depth-aware 2×2 upsample of the half-resolution volume
     float2 vs = float2(vol.get_width(), vol.get_height());
-    float2 st = uv * vs - 0.5;
+    float2 st = (uv - float2(u.camRight.w, u.camUp.w)) * vs - 0.5;
     float2 f = fract(st);
     float2 base = (floor(st) + 0.5) / vs;
     float3 vsum = 0; float msum = 0, wsum = 0;
@@ -400,7 +400,7 @@ fragment half4 filmDof(FOut in [[stage_in]],
     float R = tiles.sample(ps, uv).r;
     if (u.lens2.z < 0.5 || R < 0.75) return half4(half3(float3(c0.rgb) * weight), 1);
     float coc0 = float(c0.a), a0 = abs(coc0);
-    const int TAPS = 56;
+    const int TAPS = int(u.params.w);
     float3 acc = float3(c0.rgb);
     float tot = 1.0;
     float blades = u.lens.w;

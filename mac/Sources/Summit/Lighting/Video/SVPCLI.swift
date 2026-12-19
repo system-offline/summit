@@ -4,7 +4,7 @@ import SummitUI
 
 /// Command-line harness for the show-video pipeline (evidence and tests; the app's trigger is Lighting › Videos).
 ///
-///   Summit --video-make <show.json> <videos dir> --audio <file> [--quality p1080_120|p1080_60|p2160_60]
+///   Summit --video-make <show.json> <videos dir> --audio <file> [--quality p1080_60|p1080_120|p2160_60]
 ///          [--style showcase|minimal] [--length full|s60|s30] [--seconds 10] [--titles] [--title T] [--artist A]
 ///          [--stop-after 2]      stop (as a quit would) after this many chunks; run again to resume
 ///       runs one job through the same worker the app uses, in that folder (SUMMIT_VIDEOS_DIR), and prints the film

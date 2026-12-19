@@ -50,7 +50,10 @@ enum SVRCLI {
     private static func settings(_ a: [String], default d: SVRSettings) -> SVRSettings {
         var s = d
         if let p = value(a, "--size")?.lowercased().split(separator: "x").compactMap({ Int($0) }), p.count == 2 { (s.width, s.height) = (p[0], p[1]) }
-        if let f = value(a, "--fps").flatMap(Int.init) { s.fps = f; s.temporalSamples = f >= 100 ? 6 : 10 }
+        if let f = value(a, "--fps").flatMap(Int.init) { s.fps = f }
+        if let n = value(a, "--vol").flatMap(Int.init) { s.volumeDownscale = n }
+        if let n = value(a, "--refl-stride").flatMap(Int.init) { s.reflectionStride = n }
+        if let n = value(a, "--dof-taps").flatMap(Int.init) { s.dofTaps = n }
         if let f = value(a, "--format").flatMap(SVRSettings.PixelFormat.init(rawValue:)) { s.pixelFormat = f }
         if let n = value(a, "--samples").flatMap(Int.init) { s.temporalSamples = n }
         if a.contains("--safe") { s.photosensitiveSafe = true }
@@ -138,6 +141,37 @@ enum SVRCLI {
         let from = value(a, "--from").flatMap(Double.init) ?? 0
         print("\(src.title): \(String(format: "%.1f", src.duration)) s, \(String(format: "%.1f", src.bpm)) BPM, venue \(src.venue.name) (\(src.venue.fixtures.count) fixtures); EDL \(edl.shots.count) shots")
 
+        if let list = value(a, "--profile") {
+            // per-pass GPU time on chosen frames: each pass in its own command buffer, 3 timed repeats after a warm-up
+            var ps = s
+            ps.pixelFormat = .yuv420_10
+            let r = try SVRRenderer(source: src, edl: edl, settings: ps)
+            print("profile \(ps.width)x\(ps.height) @ \(ps.fps) fps, \(ps.temporalSamples) sub-frames; ms per output frame")
+            var names: [String] = []
+            var rows: [(Double, String, [String: Double], Double)] = []
+            for t in list.split(separator: ",").compactMap({ Double($0) }) {
+                let idx = Int((t * Double(ps.fps)).rounded())
+                r.profiling = false
+                _ = try r.renderFrame(index: idx)
+                let w0 = CACurrentMediaTime()
+                for k in 0..<3 { _ = try r.renderFrame(index: idx + k) }
+                let wall = (CACurrentMediaTime() - w0) / 3 * 1000
+                r.profiling = true
+                r.resetProfile()
+                for k in 0..<3 { _ = try r.renderFrame(index: idx + k) }
+                let m = r.passSeconds.mapValues { $0 / 3 * 1000 }
+                for k in m.keys where !names.contains(k) { names.append(k) }
+                rows.append((t, edl.shots[edl.shotIndex(atMs: t * 1000)].name, m, wall))
+            }
+            let order = ["refl.geometry", "refl.volume", "refl.combine+mips", "geometry", "volume", "combine", "dof", "flares", "bloom", "composite", "output"]
+            names.sort { (order.firstIndex(of: $0) ?? 99) < (order.firstIndex(of: $1) ?? 99) }
+            print("pass".padding(toLength: 20, withPad: " ", startingAt: 0) + rows.map { String(format: "%9.1fs", $0.0) }.joined())
+            print("".padding(toLength: 20, withPad: " ", startingAt: 0) + rows.map { String($0.1.prefix(9)).padding(toLength: 10, withPad: " ", startingAt: 0) }.joined())
+            for n in names { print(n.padding(toLength: 20, withPad: " ", startingAt: 0) + rows.map { String(format: "%10.1f", $0.2[n] ?? 0) }.joined()) }
+            print("sum of passes".padding(toLength: 20, withPad: " ", startingAt: 0) + rows.map { String(format: "%10.1f", $0.2.values.reduce(0, +)) }.joined())
+            print("wall, unprofiled".padding(toLength: 20, withPad: " ", startingAt: 0) + rows.map { String(format: "%10.1f", $0.3) }.joined())
+            return
+        }
         if let list = value(a, "--stills") {
             var ss = s
             ss.pixelFormat = .bgra8
@@ -195,8 +229,8 @@ enum SVRCLI {
             let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
             let st = r.stats
             print(String(format: "clip %@: %d frames %dx%d @ %d fps %@, %d sub-frames", url.path, n, s.width, s.height, s.fps, s.pixelFormat.rawValue, s.temporalSamples))
-            print(String(format: "  render %.1f frames/s (%.1f ms/frame; GPU busy %.1f ms/frame); with encode %.1f frames/s; %.2fx real time",
-                         st.framesPerSecond, 1000 / max(st.framesPerSecond, 0.001), st.gpuSeconds / Double(max(st.frames, 1)) * 1000, Double(n) / wall, Double(n) / wall / Double(s.fps)))
+            print(String(format: "  render %.1f frames/s (%.1f ms/frame, %.1f of it CPU; GPU busy %.1f ms/frame); with encode %.1f frames/s; %.2fx real time",
+                         st.framesPerSecond, 1000 / max(st.framesPerSecond, 0.001), st.cpuSeconds / Double(max(st.frames, 1)) * 1000, st.gpuSeconds / Double(max(st.frames, 1)) * 1000, Double(n) / wall, Double(n) / wall / Double(s.fps)))
             print(String(format: "  memory: process footprint peak %.0f MB, GPU allocations %.0f MB", peak, Double(max(st.peakGPUBytes, r.gpuBytes)) / 1_048_576))
             print(String(format: "  file %.1f MB (%.0f MB per minute)", Double(size) / 1_048_576, Double(size) / 1_048_576 * 60 / seconds))
             r.releaseResources()

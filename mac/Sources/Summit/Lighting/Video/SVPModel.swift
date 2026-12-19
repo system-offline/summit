@@ -24,13 +24,13 @@ enum SVPLength: String, Codable, Sendable, CaseIterable {
 }
 
 enum SVPQuality: String, Codable, Sendable, CaseIterable {
-    case p1080_120, p1080_60, p2160_60
+    case p1080_60, p1080_120, p2160_60
 
     var width: Int { self == .p2160_60 ? 3840 : 1920 }
     var height: Int { self == .p2160_60 ? 2160 : 1080 }
     var fps: Int { self == .p1080_120 ? 120 : 60 }
-    /// HEVC Main10 average bit rate. 1080p120 10-bit: 45 Mbit/s (≈ 340 MB per minute) keeps haze gradients and
-    /// beam edges clean at 120 frames a second; 60 fps needs about two thirds of that; 4K four times the pixels of
+    /// HEVC Main10 average bit rate. 1080p60 10-bit (the default): 30 Mbit/s (≈ 227 MB per minute) keeps haze
+    /// gradients and beam edges clean; 120 frames a second needs about half as much again; 4K four times the pixels of
     /// 1080p60 at about 2.7× its rate (HEVC scales sub-linearly with area).
     var videoBitrate: Int {
         switch self { case .p1080_120: 45_000_000; case .p1080_60: 30_000_000; case .p2160_60: 80_000_000 }
@@ -56,7 +56,7 @@ struct SVPJobSpec: Codable, Sendable, Equatable {
     var audioPath: String?
     var style: SVPStyle = .showcase
     var length: SVPLength = .full
-    var quality: SVPQuality = .p1080_120
+    var quality: SVPQuality = .p1080_60
     var titles = false
     /// Overlay text in the UI language at the time the job was made.
     var strings = SVPOverlayStrings()

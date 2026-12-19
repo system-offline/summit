@@ -40,6 +40,14 @@ struct SVRSettings: Codable, Sendable, Equatable {
     /// Sub-frames accumulated per output frame across the open shutter (motion blur, anti-aliasing, haze and
     /// bokeh noise all converge with it). 1 = no motion blur.
     var temporalSamples = 6
+    /// Beams in haze are marched at 1/this of the frame's width and height (2 or 4). At 4 the sampling grid shifts
+    /// by a fraction of a cell every sub-frame, so the accumulated frame resolves as finely as at 2.
+    var volumeDownscale = 4
+    /// The floor's reflection is re-rendered every this many sub-frames. 1 = every one (default): at 2 the mirror
+    /// image of LED pixels in a wet floor shimmers measurably more from frame to frame, for a gain under 10 %.
+    var reflectionStride = 1
+    /// Samples of the aperture per sub-frame in the depth-of-field gather.
+    var dofTaps = 40
     /// Degrees of the frame interval the shutter is open (180 = half the frame time, the film look).
     var shutterAngle: Double = 180
 
@@ -77,8 +85,7 @@ struct SVRSettings: Codable, Sendable, Equatable {
         case .p2160: (s.width, s.height) = (3840, 2160)
         }
         s.fps = fps
-        // The shutter is open half as long at 120 fps, so fewer sub-frames cover it equally well.
-        s.temporalSamples = fps >= 100 ? 6 : 10
+        s.temporalSamples = 6
         return s
     }
 
