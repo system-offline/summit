@@ -45,3 +45,11 @@ Docs: `mac/ARCHITECTURE.md` (app), `perform/DESIGN.md` (engine), `perform/LIGHTI
   - **Grid edits refresh everywhere at once** (loaded decks, library BPM column, waveforms, lighting).
   - **Stems stay lazy, with multi-select right-click "Prepare Stems for N Tracks"**.
   - **Pixel bars: 53-ch, 16 segments, simulator first** (spec: ~/Documents/lightviz/oppskbar.pdf).
+
+## 2026-12-18: picked from the feature brainstorm (~/Documents/Summit Feature Ideas/TOP10-UNCONVENTIONAL.md)
+
+Conventional, chosen to build (design reviewed with the user first):
+1. "Mixes well with" track pairs. 4. Played-tonight markers + exportable set history. 6. Beat FX and stem FX
+(a requirement for the DDJ-FLX10). 8. Request / must-play / do-not-play lists. 9. Vocal regions on the waveform.
+10. Synced tempo ramp over N bars.
+Unconventional ideas 11–20 are under discussion with the user before anything is built.
