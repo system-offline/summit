@@ -1,0 +1,682 @@
+@3874 medium song vg=heads_carolina
+# Mastered loud: loudness does not separate verse from chorus. Chorus = the 16-bar chroma/timbre block that repeats
+# at bars 24, 56 and 84 (repetition row), vocal stem: pickup in bar 7, verse from 8; no vocal 69-75 (turnaround / solo),
+# sung bridge 76-84 has its own harmony. Band enters with a fill in bar 3. User report: v3 "way off" here.
+0 intro low
+4 intro groove
+8 verse groove
+24 chorus peak
+40 verse groove
+56 chorus peak
+72 instrumental groove ? ; 4-bar turnaround / solo, vocal already out from bar 69
+76 bridge groove ? ; sung, different harmony; could also be read as a solo with ad-libs
+84 chorus peak
+100 chorus peak ? ; tag: chorus hook repeated to the end
+111 outro low
+end 115
+@1952 high edit vg=heads_carolina
+# Drum, bass and vocal stems are unambiguous: drums only 0-8, bass in 8, drums out 16 (verse over pads), drums return
+# rising 28-36 with the bass out (build), full drop with the chorus vocal 36, different groove under verse 2 from 52,
+# breakdown 68, 4-bar build 76 with a stop in bar 79, drop 80, DJ outro 96 (bass out 104). User cues A0 B16 C28 D36 E96 agree.
+0 intro groove
+16 verse low
+28 build build
+36 drop peak
+52 verse groove|peak ; verse 2 over the full bass groove
+68 breakdown low
+76 build build
+80 drop peak
+96 outro groove
+end 112
+ev stop 79 80
+@3219 medium disco vg=dont_you_want_me
+# Bass stem gives the skeleton: bass in 31, out 55-63, in 63-87, OUT 87-91 (the 4-bar build), chorus 91-99, out 99-107,
+# verse 2 107, out 131-135 (4-bar build), chorus 135, long bass-less breakdown 156-190, chorus 191. Vocal stem: lead
+# vocal 63-99 and 107-143, 179-199. (Bar numbers in these notes are on the analysed grid; the labels below are +1.)
+# GRID: the analysed grid's downbeat is one beat early: at every bass/drum entry (4 checked per beat) beat 1 is still
+# the old texture and beats 2-4 the new. Truth grid = analysed + 1 beat (first downbeat 460 ms), phrases on 8-bar lines.
+# User report: build lighting overshoots the chorus by 2 bars; the real build is only 4 bars (87-91, 131-135).
+0 intro low
+24 intro groove
+32 instrumental groove|peak ; full disco groove, no lead vocal
+56 breakdown low|groove
+64 verse groove
+80 prechorus groove|build ?
+88 build build
+92 chorus peak
+100 breakdown low|groove
+108 verse groove
+124 prechorus groove|build ?
+132 build build
+136 chorus peak
+144 instrumental groove|peak
+152 breakdown low
+184 build build ? ; loudness lifts 181-190 under the pre-chorus vocal; start uncertain
+192 chorus peak
+200 instrumental peak|groove ?
+216 outro groove
+224 outro low
+end 233
+@3220 medium disco vg=dont_you_want_me
+# Same skeleton as the extended mix (3219), shorter: bass in 15, out 39-43 (4-bar build), chorus 43-51, out 51-59,
+# verse 2 59, out 83-87 (build), chorus 87-95, instrumental 95-103 (analysed-grid bars; labels are +1).
+# GRID: analysed downbeat one beat early, as in 3219; truth grid first downbeat 0 ms.
+0 intro low
+8 intro low|groove
+16 verse groove
+32 prechorus groove|build ?
+40 build build
+44 chorus peak
+52 breakdown low|groove
+60 verse groove
+76 prechorus groove|build ?
+84 build build
+88 chorus peak
+96 instrumental groove|peak
+end 104
+@2035 high house vg=tunes_since_89
+# Per-beat audio measured by the dropsync agent too: bar 23 is a full stop, bar 24 (43.3 s) the drop. Bass/drum stems:
+# hats 0-8, kick 8, bass + drums 24-40, breakdown 40-48, groove with vocal 48-64 (bar 63 stop), drop 64-96,
+# beatless breakdown 96-120, bass returns under a build 120-128, drop 128-176. User cues A0 B8 C16 D24 E80 F160.
+0 intro low
+8 intro groove
+16 build build ; kick + half-time bass, thinning to the stop
+24 drop peak
+40 breakdown low
+48 verse groove
+64 drop peak
+80 drop peak ?
+96 breakdown low
+120 build build
+128 drop peak
+160 drop peak ?
+176 outro low
+end 178
+ev stop 23 24
+ev stop 63 64
+@2036 high house vg=tunes_since_89
+# Instrumental of 2035: identical loudness, bass and drum rows bar for bar (the "vocal" stem here is synth bleed).
+0 intro low
+8 intro groove
+16 build build
+24 drop peak
+40 breakdown low
+48 verse groove ; no vocal in this version
+64 drop peak
+80 drop peak ?
+96 breakdown low
+120 build build
+128 drop peak
+160 drop peak ?
+176 outro low
+end 178
+ev stop 23 24
+ev stop 63 64
+@2034 medium house vg=tunes_since_89
+# The short original: a one-bar vocal lead-in, so phrases start on bars = 1 mod 8. Drums 1-9 light, full kick 9, bass
+# 25-57 (32 bars), beatless breakdown 57, drums creep back 76-80, bass 81-113.
+0 intro low
+9 verse groove
+25 drop peak
+41 drop peak ?
+57 breakdown low
+73 build build ? ; loudness and drums rise from ~73-77; start uncertain
+81 drop peak
+97 drop peak ?
+113 outro low
+end 115
+@703 medium song
+# Tempo-mapped grid (live band). Vocal stem: verse pickups one bar early (bar 3, 13, 52). Drum stem enters bar 11-12.
+# Chorus = repeating chroma block at 22, 38, 61, 72. Bass drops out 30-32 and 54-57. Known song form (verse, verse,
+# chorus, verse, chorus, interlude, verse, chorus x2) agrees with the rows.
+0 intro low
+4 verse low|groove
+12 verse groove ? ; 2-bar turnaround, drums in; verse 2 vocal from 14
+22 chorus peak
+30 verse groove
+38 chorus peak
+46 instrumental groove ? ; turnaround + backing-vocal interlude
+53 verse groove ?
+61 chorus peak ; runs to the end with a 2-bar turnaround at 70
+86 outro low
+end 88
+@872 medium song
+# Vocal stem in at 22; chorus = repeating block (jjklmnmn) at 38, 66 (twice), 114 onwards; riff (bass stem) enters 14;
+# drums 4. No lead vocal 84-113: riff break, then the guitar solo.
+0 intro low
+4 intro groove
+14 intro groove ? ; riff enters
+22 verse groove
+38 chorus peak
+46 instrumental groove ; riff
+50 verse groove
+66 chorus peak
+82 instrumental groove ; riff break
+98 solo groove|peak ?
+114 chorus peak
+141 outro low ?
+end 145
+@201 medium song
+# Tempo-mapped grid. Bass + drum stems enter at bar 11-12 (second half of verse 1), drop out 53-59 (quiet chorus
+# before the key change), all in at 59-60. Chorus = repeating block (ghghgi) at 20, 36, 60. User cues C12 D20 F28 agree.
+0 intro low
+4 verse low
+12 verse groove
+20 chorus peak
+28 verse groove
+36 chorus peak
+44 bridge groove
+52 breakdown low ? ; drums and bass leave during bar 53
+60 chorus peak
+84 outro low
+end 87
+@3603 medium song
+# Vocal stem: hook sung over the intro (1-10), verse from ~13-14, vocal gaps at 34 and 56-64; bass stem out 74-78 and
+# a stop in bar 85; chorus = repeating block (lmlfnmef) ending at 34, 56, 94. User cues B2 C22 D26 agree with
+# pre-chorus 22 / chorus 26.
+0 intro groove
+2 chorus peak ; the hook over the intro
+10 instrumental groove ?
+14 verse groove ?
+22 prechorus groove|build
+26 chorus peak
+34 verse groove ; 2-bar riff, verse 2 vocal from 36
+44 prechorus groove|build
+48 chorus peak
+56 instrumental groove|peak ; riff / solo, no vocal 60-64
+64 bridge groove ?
+74 breakdown low|groove ; bass out
+78 chorus groove|peak ; soft chorus, light bass
+86 chorus peak
+94 chorus peak ? ; tag
+104 outro low
+end 105
+ev stop 85 86
+@3875 medium song
+# Mastered loud. Chorus = the 16-bar block (klmlnopq klmrstus) at 25 and 61; its second half returns at 93 after a
+# passage with the bass stem out (87-92). Vocal stem: verse from 9, gap 43-45 before verse 2.
+0 intro groove
+9 verse groove
+25 chorus peak
+45 verse groove ; after a 4-bar tag / turnaround (41-45)
+61 chorus peak
+77 bridge groove ?
+85 chorus low|groove ? ; first half of the last chorus, bass out 87-92
+93 chorus peak ? ; bass returns during bar 92
+109 outro low
+end 110
+@2098 high song
+# Bass stem in at 12, out at 44 and 76-80; drums from 3. Chorus = identical 16-bar block (efghijgk efgjilgk) at 28, 60,
+# 96. Rap verse 80-96 has its own block. User cues B4 C20 D28 E60 F112 agree.
+0 intro low
+4 verse groove
+20 prechorus groove|build
+28 chorus peak
+44 verse groove
+52 prechorus groove|build
+60 chorus peak
+76 breakdown low|groove
+80 verse groove ; rap
+96 chorus peak
+112 chorus peak ? ; tag over the chorus groove
+end 120
+@367 high song
+# Drum stem: none 0-32, light 32-48, full 48-80, none 80-119, full from 120. Bass stem out 16-32. The hook is sung
+# from 16 over pads only. User cues C32 D48 F136 G144.
+0 intro low
+16 chorus low ; hook over pads, no drums, no bass
+32 chorus groove|build ; light drums and bass
+48 chorus peak
+64 verse groove|peak ; full beat under the verse
+80 breakdown low
+96 build build|low ? ; chant rising for 24 bars with no drums
+120 drop peak
+136 chorus peak
+end 153
+@174 medium song
+# Tempo-mapped grid. Drum stem from 8-9; full stop in bars 41-42; chorus = identical 16-bar block (defgdefg hijgdefg)
+# at 25, 57, 85; vocal thins 73-77 (breakdown). User cues B9 C21 D25 G73 agree.
+0 chorus low|groove ; the hook sung over bass before the drums come in
+9 verse groove
+17 prechorus groove|build ?
+25 chorus peak
+41 verse groove ; opens with a 2-bar stop
+49 prechorus groove|build ?
+57 chorus peak
+73 breakdown low
+77 bridge groove|build
+85 chorus peak
+end 101
+ev stop 41 43
+@2103 medium hiphop
+# Rap: hook vs verse cannot be told from the stems, so every passage with the beat is "verse" with class groove-or-peak;
+# what is certain is where the beat (bass + drum stems, per-beat check at 16 and 52) drops out and returns:
+# out 12-16, 40-44, 47-52 (near-silence, then the second beat), 60-64, 72-76, 84-87.
+0 intro low
+4 verse groove|peak
+12 breakdown low
+16 verse groove|peak
+40 breakdown low
+44 verse groove|peak
+47 breakdown low ; near-silence before the beat switch
+52 verse groove|peak ; second beat (pickup on beat 4 of bar 51)
+60 breakdown low
+64 verse groove|peak
+72 breakdown low
+76 verse groove|peak
+84 breakdown low
+87 verse groove|peak ?
+end 92
+@2075 medium hiphop
+# Drum stem: in at 16, lighter 32-48 and 64-80 (rap verses), out 96-112 and 128-152. Hook = repeating block
+# (eeghexgh eyheeyee) at 16, 48, 80. Bass stem out 97-104 and 129-136.
+0 intro low
+16 chorus peak
+32 verse groove
+48 chorus peak
+64 verse groove
+80 chorus peak
+96 bridge low ; drums out
+112 verse peak|groove ?
+128 breakdown low
+152 chorus peak
+168 outro low ?
+end 176
+@1531 high hiphop
+# Hook = identical 16-bar block (bcdcefga bhdhefga) at 9, 41, 73, 105; drums in at 8-9; one-bar stops close most
+# 16-bar blocks (bars 40, 56, 81, 87). User cues c9 D41 E49 F57 G105 agree.
+0 intro low|groove
+9 chorus peak
+25 verse groove
+41 chorus peak
+57 verse groove
+73 chorus peak
+89 verse groove
+105 chorus peak
+end 121
+@3816 medium bass
+# Grid is double time (147; the DJ grid is 73.5), so 16 bars here = 8 half-time bars. Drum + bass stems: DJ drum intro
+# 0-16, drums out 16-24, beat 24-40, drums rise with the bass broken 40-48 (build), full 48-64, thin 64-80, beat 80-94,
+# thin 94-104, full 104-120. Hook block (tulvtumv) at 48 and 104. User cues B16 C40 D48 E136 agree.
+0 intro groove
+16 breakdown low
+24 verse groove|peak
+40 build build
+48 drop peak
+64 breakdown low
+72 build build|low ? ; drums creep back
+80 verse groove|peak
+96 build build ? ; the beat thins from 94
+104 drop peak
+120 breakdown low|groove
+128 chorus peak|groove
+136 outro groove
+end 152
+@784 low disco
+# Tempo-mapped grid, loudness flat throughout: labelled from the vocal stem (vocoder verse lines alternate with the
+# riff 5-27 and 72-93; the "Funkytown" hook is sung 34-42, 58-66, 100-110), a one-bar bass stop at 31 and 97, bass
+# out 50-57, and the fact that bars 66-101 repeat bars 0-35 (repetition row). Low confidence: anchors only.
+0 intro groove
+5 verse groove ?
+34 chorus peak|groove ? ; after a one-bar stop (31) and a 2-bar lead-in
+42 instrumental groove|peak
+50 breakdown groove|low ; bass out, drums stay
+58 chorus peak|groove
+66 instrumental groove ; the intro riff again
+72 verse groove ?
+100 chorus peak|groove ?
+110 instrumental groove|peak
+end 120
+@2152 medium disco
+# Drum + bass stems: light perc 0-8, drums 8, bass 24-32, both thin 32-40, full 40-72, bass out and drums thin 72-80,
+# full 80-96, bass fades 96-104, beatless 104-120, light drums 120-136, full 136-168, drums only 168-200.
+# User cues B16 C32 D40 E96 F168 agree.
+0 intro low|groove
+8 intro groove
+24 instrumental groove|peak ; bass in
+32 breakdown low|build
+40 drop peak
+72 breakdown low|build
+80 chorus peak
+96 instrumental groove|peak ; bass fades out
+104 breakdown low
+120 build build|low ? ; light drums return, no bass
+136 drop peak
+168 outro groove
+end 200
+@1090 medium disco
+# A loop track: what the stems make certain is the two breakdowns (92-108, 164-172, loudness -15 dB) and the lighter
+# re-entry 172-180. The other boundaries are layers coming and going (bass level at 60, repetition clusters) and are
+# marked uncertain. User cues B16 C92 D108 E132.
+0 intro groove|peak
+16 instrumental groove|peak ?
+60 drop peak|groove ? ; bass louder, new layer
+92 breakdown low
+108 drop peak|groove
+132 drop peak|groove ?
+148 drop peak|groove ?
+164 breakdown low
+172 build groove|build
+180 drop peak|groove
+202 outro groove|peak ?
+end 226
+@3836 high disco
+# Drum + bass stems step cleanly every 8/16 bars: drums 0-16, thin 16-24, bass + drums 24-40, thin 40-56 (drums
+# creeping up from 48), full 56-72, 72-88 lighter bass pattern, thin 88-104, full 104-120, thin 120-136, full 136-152,
+# drums only 152-168.
+0 intro groove
+16 breakdown low
+24 verse groove|peak
+40 breakdown low
+48 build build|low ?
+56 drop peak
+72 verse groove|peak
+88 breakdown low
+96 build build|low ?
+104 drop peak
+120 breakdown low
+136 drop peak
+152 outro groove
+end 168
+@1961 high house
+# Stems: drums 0-16, bass in 16-32, bass broken 32-40 and out 40-48, full 48-80, beatless 80-104 (light drums 88-96),
+# drums creep in 104-112, full 112-160, light drums 160-176. User cues B16 C32 D48 G104 H112 agree.
+0 intro groove
+16 instrumental groove|peak
+32 breakdown low|build
+48 drop peak
+80 breakdown low
+104 build build|low
+112 drop peak
+160 outro low|groove
+end 176
+@1306 medium house
+# Stems: drums in 8, lighter 16-32 with a stop in bar 31, bass + drums 32-48 (each 8-bar phrase ends with a bass
+# stop), bass out 48-64 (stop at 63), full 64-80, bass out 80-112, 2-bar hole 112-114, full 114-138, bass fades after.
+# User cues B16 C31 D32 E80.
+0 intro low|groove
+8 intro groove
+16 breakdown low|groove
+32 drop peak
+48 breakdown low
+56 build build|low ?
+64 drop peak
+80 breakdown low|groove
+96 build build|low ?
+114 drop peak
+138 outro groove ?
+end 163
+ev stop 31 32
+ev stop 63 64
+ev stop 112 114
+@2439 medium house
+# The grid's bar 0 (1.92 s) is the track's 2nd bar: phrases start on bars = 7 mod 8. Stems: bass in 15, out 24-31,
+# full 31-47, lighter 47-55, out 55-63, full 63-87, lighter 87-95, bass out from 106, near-silence 111-113, drums back
+# 115-118, full 119-151, drums only from 152. User cues B15 C23 D31 E63 F151 agree.
+0 intro groove
+15 instrumental groove|peak
+23 build build|low
+31 drop peak
+47 verse groove|peak ; lighter groove
+55 breakdown low|build
+63 drop peak
+87 verse groove|peak
+95 breakdown low
+111 build build|low ; 2 bars of near-silence, then the drums return
+119 drop peak
+151 outro groove
+end 166
+@1124 high edm
+# Stems: drums 0-8, bass 8-24, beatless verse 24-32, bass creeping + drum roll 32-40, full 40-64, beatless 64-80,
+# drums rising 80-88, full 88-112, thin 112-120, full 120-136, drums only 136-152. User cues C32 D40 H88 E120 agree.
+0 intro groove
+8 instrumental groove|peak
+24 breakdown low
+32 build build
+40 drop peak
+64 breakdown low
+80 build build
+88 drop peak
+112 breakdown low|build
+120 drop peak
+136 outro groove
+end 152
+@483 medium edm
+# Tempo-mapped grid; this arrangement is not on an 8-bar lattice (drop entries at 62, 96, 124). Stems: loud drum intro
+# 0-32, beatless verse 32-52, drums in 52-62 with a stop in bar 61, full instrumental 62-70, vocal over the groove
+# 70-86, bass thinning 86-96, full 96-104, beatless 104-120, drums 120-124, full 124-140, drums only after.
+# User cues B32 c52 D62 E96 F140 agree.
+0 intro groove
+32 verse low
+52 build build|groove ?
+62 drop peak
+70 chorus peak|groove ?
+86 build build|groove ?
+96 drop peak
+104 breakdown low
+120 build build|low ?
+124 drop peak
+140 outro groove
+end 172
+ev stop 61 62
+@3672 medium edm
+# Phrases start on bars = 2 mod 8 (a 2-bar hole 16-18). Stems: drums 0-8, bass 8-16, beatless 16-26, beat 26-34,
+# drums out then rising 34-50, full 50-66, 2-bar stop 66-68, vocal over a lighter groove 68-84, drums thin and rising
+# 84-100, full 100-132, bass out 132. User cues B18 C34 D50 E116 F124.
+0 intro groove
+8 instrumental groove|peak
+16 breakdown low
+26 verse groove
+34 build build
+50 drop peak
+68 chorus groove|peak ; after a 2-bar stop
+84 build build|groove ?
+100 drop peak
+132 outro groove
+end 142
+ev stop 66 68
+@187 high edm
+# Tempo-mapped grid; bar 0 (1.76 s) is the edit's 2nd bar: phrases on bars = 7 mod 8. Stems: DJ drum intro 0-15,
+# guitar + voice 15-31, beat + bass under the vocal 31-47, drums out 47-55, full instrumental 55-71, drums only 71-87.
+# User cues b15 C47 D55 E71 agree.
+0 intro groove
+15 verse low
+31 chorus groove|peak
+47 build build|low
+55 drop peak
+71 outro groove
+end 87
+@1696 medium house
+# Stems: light intro 0-24, bass + drums 24-40 (fading from 36), beatless vocal 40-56, full 56-72, thin 72-80, full
+# 80-88, beatless 88-94, lighter groove under the vocal 94-106, thin 106-110, drum fill 110-112, stop 113, full
+# 114-134, 4 thin bars, full 138-146, drums only after. User cues G24 B40 C48 D56 E122 F138.
+0 intro low|groove
+24 instrumental groove|peak
+40 breakdown low
+48 build build|low ?
+56 drop peak
+72 build build|low
+80 drop peak
+88 breakdown low
+94 verse groove ?
+106 build build|low ? ; 4 thin bars, a 2-bar drum fill and a one-bar stop
+114 drop peak
+134 breakdown low|groove ?
+138 drop peak
+146 outro groove
+end 154
+ev stop 113 114
+@3077 medium edm
+# Stems: full bass + drum intro 0-16, beatless verse 16-24, drums under the verse 24-32, drums out 32-40, full 40-64,
+# beatless 64-74, lighter drums 74-90, 2-bar stop 90-92, bass without drums 92-108 (drums rising at the end), full
+# 108-140. User cues b15 C32 D40 E64.
+0 intro groove|peak
+16 verse low
+24 verse groove|build ?
+32 build build
+40 drop peak
+64 breakdown low
+74 verse groove
+92 build build|low ; after a 2-bar stop
+108 drop peak
+end 140
+ev stop 90 92
+@3303 medium edm
+# GRID: analysed downbeat one beat late (per-beat check at the drop: full level from beat 4 of the analysed bar 55,
+# 104.998 s; bass/drum steps fall on analysed beat 4 at 10 of 14 entries); truth grid = 128.0 from 0 ms, which is
+# also where the user's cues sit. Stems: drums 0-8, bass 8-16, beatless 16-32, bass without drums 32-48, drums join
+# 48-55, stop 55, full 56-72, beatless 72-90, bass 90-104, drums join 104-112, full 112-146 (2-bar fill at 128).
+0 intro groove
+8 instrumental groove|peak
+16 breakdown low
+32 build build|low
+48 build build|groove ? ; drums join
+56 drop peak
+72 breakdown low
+90 build build|low ?
+104 build build|groove ?
+112 drop peak
+130 drop peak ? ; after a 2-bar fill; vocal + bass version of the drop
+146 outro low|groove
+end 154
+ev stop 55 56
+@3278 medium house
+# GRID: analysed downbeat one beat late (drop at 96.002 s = beat 4 of the analysed bar 49; drum steps on analysed
+# beat 4 at 12 of 14 entries); truth grid = 125.0 from 2 ms. The arrangement has 2-bar inserts (24-26, 74-76), so
+# drops land on bars 50 and 108, where the user's cues are (B26 G84 D108 E124).
+0 intro low
+8 instrumental groove|peak
+24 breakdown low ? ; 2-bar hole, then the vocal breakdown from 26
+34 verse groove
+42 build build|low
+50 drop peak
+74 breakdown low
+84 verse groove|peak
+92 breakdown low
+100 build build|low ?
+108 drop peak
+124 drop peak ?
+142 outro groove ?
+end 148
+@235 medium bass
+# Tempo-mapped grid, 175 BPM. Per-beat check: bars 47-49 are bass stabs + vocal with the drums out, the drums (the
+# drop) enter on bar 50 = the user's cue D; the same 3-bar figure at 79-82. Drums out from 96 (user cue E 95).
+0 intro low
+16 verse low|groove
+32 build build|groove
+50 drop peak ; after 3 bars of bass stabs with the drums out (47-50)
+72 build build|groove ?
+82 drop peak
+96 outro low
+end 112
+ev fill 47 50
+ev fill 79 82
+@2258 medium bass
+# GRID: the analysed grid is 116 BPM (2/3 of the tempo); truth grid = the DJ tempo 174.0 with first downbeat 24 ms
+# (per-beat check: the drop is full from beat 1 of bar 48). Drum stem: light 0-40, rising 40-48, full 48-72, lighter
+# 72-80, full 80-96, out 96-112, rising 112-128, full 128-152. User cues B16 C32 D48 E144.
+0 intro low|groove
+16 verse low|groove
+32 build build
+48 drop peak
+72 verse groove|peak
+80 drop peak
+96 breakdown low
+112 build build
+128 drop peak
+152 outro groove
+end 160
+@3019 medium bass
+# Stems: drum intro 0-16, vocal stop-start 16-24, full 24-32, lighter 32-40, full 40-48, lighter 48-55 with a stop in
+# bar 55, full 56-64, lighter 64-75, stop 75, a 3-bar burst 76-79, stop 79, full 80-88, beatless 88-96, drums 96-112.
+# User cues b16 D24 E96.
+0 intro groove
+16 build build
+24 drop peak
+32 verse groove
+40 drop peak
+48 verse groove
+56 drop peak
+64 verse groove
+76 drop peak
+88 breakdown low
+96 outro groove
+end 112
+ev stop 55 56
+ev stop 75 76
+ev stop 79 80
+@2365 high bass
+# Stems step every 8 bars: drums 0-16, vocal verse with almost no drums 16-32, bass + beat 32-40, drums drop and
+# climb 40-48, full 48-64, beatless 64-72, bass under the verse 72-80, bass + beat 80-88, climb 88-96, full 96-112,
+# beatless 112-120, drums only 120-136. User cues B16 C40 D48 E120 agree.
+0 intro groove|low
+16 verse low|groove
+32 chorus groove|peak
+40 build build
+48 drop peak
+64 verse low
+80 chorus groove|peak
+88 build build
+96 drop peak
+112 breakdown low
+120 outro groove|low
+end 136
+@3677 medium bass
+# Per-beat check: drops are full from beat 1 of bars 32 and 65, and the groove returns on bar 49 (a 9-bar verse 40-49).
+# Stems: beat intro 0-8, beatless verse 8-16, bass 16-24, bass fading 24-32, full 32-40, thin 40-49, bass + drums
+# 49-57, thin 57-65, full 65-73, 4 thin bars, full under the vocal 77-89. User cues B8 c24 D32 E89.
+0 intro groove
+8 verse low
+16 verse groove|low
+24 build build|low
+32 drop peak
+40 verse low
+49 prechorus groove
+57 build build|low
+65 drop peak
+73 breakdown low|groove ?
+77 chorus peak|groove
+89 outro groove
+end 97
+@1125 high edit
+# Tempo-mapped grid. Stems: drum intro 0-16, 4-bar hole, bass riff 20-28, vocal verse without drums 28-36, drums
+# climbing 36-44, full 44-52, drums only 52-68. An 8-bar build. User cues B20 c36 D44 E52 agree.
+0 intro groove
+16 breakdown low ?
+20 instrumental groove|peak
+28 verse low|groove
+36 build build
+44 drop peak
+52 outro groove
+end 68
+@3506 medium edit
+# Stems: light intro 0-8, drums 8-16, 4-bar hole, bass + filtered vocal 20-34, 2-bar fill, thin 36-52, full 52-74,
+# drums + vocal without bass 76-84, beatless vocal 84-99, drums creep in 99-112, full 112-151, drums only after.
+# The breakdown is 28 bars, so later phrases sit 4 bars off the first lattice. User cues A8 B36 C44 D52 E76 F136.
+0 intro low|groove
+8 intro groove
+16 breakdown low ?
+20 instrumental groove|peak
+36 breakdown low
+44 build low|build ?
+52 drop peak
+76 verse groove|peak ; drums + vocal, no bass
+84 breakdown low
+99 build build|low ?
+112 drop peak
+151 outro groove
+end 167
+@1250 medium house
+# Tempo-mapped grid. Bar 0 is a lead-in: phrases start on bars = 1 mod 8, and the last bar of most 8-bar phrases is a
+# one-bar hole (8, 16, 24, 32, 56, 64, 88, 96, 104, 112, 120). Stems: bass in strongly at 17, out 33-49, full 49-65,
+# out 65-81, full 81-121. User cues B33 C41 D49 E105 F113 agree.
+0 intro groove
+17 instrumental groove|peak
+33 breakdown low
+41 build build
+49 drop peak
+65 breakdown low
+73 build build|low ?
+81 drop peak
+121 outro low|groove
+end 128

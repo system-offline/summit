@@ -1,0 +1,160 @@
+{
+ "id": 2365,
+ "uid": "9db8b1554f2b4556",
+ "title": "Rooftops (Clean Extended)",
+ "artist": "Marshmello",
+ "genre": "Future Bass",
+ "group": "bass",
+ "path": "/Users/wlauer/Music/Music/Media.localized/Music/Marshmello/Unknown Album/Rooftops (Clean Extended).mp3",
+ "duration_ms": 229859.2,
+ "grid": {
+  "source": "analyzed",
+  "bpm": 142.0,
+  "first_downbeat_ms": 4.66,
+  "markers": []
+ },
+ "bars_ms": [4.7, 1694.8, 3384.9, 5075.1, 6765.2, 8455.4, 10145.5, 11835.6, 13525.8, 15215.9, 16906.1, 18596.2, 20286.4, 21976.5, 23666.6, 25356.8, 27046.9, 28737.1, 30427.2, 32117.3, 33807.5, 35497.6, 37187.8, 38877.9, 40568.0, 42258.2, 43948.3, 45638.5, 47328.6, 49018.7, 50708.9, 52399.0, 54089.2, 55779.3, 57469.5, 59159.6, 60849.7, 62539.9, 64230.0, 65920.2, 67610.3, 69300.4, 70990.6, 72680.7, 74370.9, 76061.0, 77751.1, 79441.3, 81131.4, 82821.6, 84511.7, 86201.8, 87892.0, 89582.1, 91272.3, 92962.4, 94652.5, 96342.7, 98032.8, 99723.0, 101413.1, 103103.3, 104793.4, 106483.5, 108173.7, 109863.8, 111554.0, 113244.1, 114934.2, 116624.4, 118314.5, 120004.7, 121694.8, 123384.9, 125075.1, 126765.2, 128455.4, 130145.5, 131835.6, 133525.8, 135215.9, 136906.1, 138596.2, 140286.4, 141976.5, 143666.6, 145356.8, 147046.9, 148737.1, 150427.2, 152117.3, 153807.5, 155497.6, 157187.8, 158877.9, 160568.0, 162258.2, 163948.3, 165638.5, 167328.6, 169018.7, 170708.9, 172399.0, 174089.2, 175779.3, 177469.5, 179159.6, 180849.7, 182539.9, 184230.0, 185920.2, 187610.3, 189300.4, 190990.6, 192680.7, 194370.9, 196061.0, 197751.1, 199441.3, 201131.4, 202821.6, 204511.7, 206201.8, 207892.0, 209582.1, 211272.3, 212962.4, 214652.5, 216342.7, 218032.8, 219723.0, 221413.1, 223103.3, 224793.4, 226483.5, 228173.7],
+ "sections": [
+  {
+   "start_ms": 4.7,
+   "start_bar": 0,
+   "label": "intro",
+   "lclass": "groove",
+   "alt": "low",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 27046.9,
+   "start_bar": 16,
+   "label": "verse",
+   "lclass": "low",
+   "alt": "groove",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 54089.2,
+   "start_bar": 32,
+   "label": "chorus",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 67610.3,
+   "start_bar": 40,
+   "label": "build",
+   "lclass": "build",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 81131.4,
+   "start_bar": 48,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 108173.7,
+   "start_bar": 64,
+   "label": "verse",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 135215.9,
+   "start_bar": 80,
+   "label": "chorus",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 148737.1,
+   "start_bar": 88,
+   "label": "build",
+   "lclass": "build",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 162258.2,
+   "start_bar": 96,
+   "label": "drop",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 189300.4,
+   "start_bar": 112,
+   "label": "breakdown",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 202821.6,
+   "start_bar": 120,
+   "label": "outro",
+   "lclass": "groove",
+   "alt": "low",
+   "uncertain": false,
+   "note": ""
+  }
+ ],
+ "end_ms": 229859.2,
+ "events": [],
+ "vocal_spans_ms": [
+  [27469.5, 32962.4],
+  [34230.0, 46061.0],
+  [47751.1, 73103.3],
+  [74793.4, 81131.4],
+  [95075.1, 100145.5],
+  [102258.2, 114089.2],
+  [115356.8, 127187.8],
+  [128877.9, 154230.0],
+  [155920.2, 162258.2],
+  [176201.8, 181272.3],
+  [182962.4, 195215.9],
+  [196483.5, 202821.6]
+ ],
+ "confidence": "high",
+ "evidence": "Stems step every 8 bars: drums 0-16, vocal verse with almost no drums 16-32, bass + beat 32-40, drums drop and climb 40-48, full 48-64, beatless 64-72, bass under the verse 72-80, bass + beat 80-88, climb 88-96, full 96-112, beatless 112-120, drums only 120-136. User cues B16 C40 D48 E120 agree.",
+ "version_group": "",
+ "labelled_by": "evidence",
+ "user_cue_hints": [
+  {
+   "slot": "A",
+   "ms": 31.0
+  },
+  {
+   "slot": "B",
+   "ms": 27103.0
+  },
+  {
+   "slot": "C",
+   "ms": 67672.0
+  },
+  {
+   "slot": "D",
+   "ms": 81162.0
+  },
+  {
+   "slot": "E",
+   "ms": 202872.0
+  }
+ ]
+}

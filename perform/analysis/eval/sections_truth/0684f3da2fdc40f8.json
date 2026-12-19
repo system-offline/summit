@@ -1,0 +1,121 @@
+{
+ "id": 3875,
+ "uid": "0684f3da2fdc40f8",
+ "title": "Bye Bye",
+ "artist": "Jo Dee Messina",
+ "genre": "Country & Folk",
+ "group": "song",
+ "path": "/Users/wlauer/Music/Music/Media.localized/Music/Compilations/Greatest Hits/04 Bye Bye.m4a",
+ "duration_ms": 200626.7,
+ "grid": {
+  "source": "analyzed",
+  "bpm": 134.3983,
+  "first_downbeat_ms": 11.49,
+  "markers": []
+ },
+ "bars_ms": [11.5, 1797.2, 3583.0, 5368.7, 7154.4, 8940.2, 10725.9, 12511.6, 14297.4, 16083.1, 17868.9, 19654.6, 21440.3, 23226.1, 25011.8, 26797.5, 28583.3, 30369.0, 32154.8, 33940.5, 35726.2, 37512.0, 39297.7, 41083.4, 42869.2, 44654.9, 46440.7, 48226.4, 50012.1, 51797.9, 53583.6, 55369.4, 57155.1, 58940.8, 60726.6, 62512.3, 64298.0, 66083.8, 67869.5, 69655.3, 71441.0, 73226.7, 75012.5, 76798.2, 78583.9, 80369.7, 82155.4, 83941.2, 85726.9, 87512.6, 89298.4, 91084.1, 92869.8, 94655.6, 96441.3, 98227.1, 100012.8, 101798.5, 103584.3, 105370.0, 107155.7, 108941.5, 110727.2, 112513.0, 114298.7, 116084.4, 117870.2, 119655.9, 121441.6, 123227.4, 125013.1, 126798.9, 128584.6, 130370.3, 132156.1, 133941.8, 135727.5, 137513.3, 139299.0, 141084.8, 142870.5, 144656.2, 146442.0, 148227.7, 150013.4, 151799.2, 153584.9, 155370.7, 157156.4, 158942.1, 160727.9, 162513.6, 164299.3, 166085.1, 167870.8, 169656.6, 171442.3, 173228.0, 175013.8, 176799.5, 178585.2, 180371.0, 182156.7, 183942.5, 185728.2, 187513.9, 189299.7, 191085.4, 192871.1, 194656.9, 196442.6, 198228.4, 200014.1],
+ "sections": [
+  {
+   "start_ms": 11.5,
+   "start_bar": 0,
+   "label": "intro",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 16083.1,
+   "start_bar": 9,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 44654.9,
+   "start_bar": 25,
+   "label": "chorus",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 80369.7,
+   "start_bar": 45,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": "after a 4-bar tag / turnaround (41-45)"
+  },
+  {
+   "start_ms": 108941.5,
+   "start_bar": 61,
+   "label": "chorus",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 137513.3,
+   "start_bar": 77,
+   "label": "bridge",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": true,
+   "note": ""
+  },
+  {
+   "start_ms": 151799.2,
+   "start_bar": 85,
+   "label": "chorus",
+   "lclass": "low",
+   "alt": "groove",
+   "uncertain": true,
+   "note": "first half of the last chorus, bass out 87-92"
+  },
+  {
+   "start_ms": 166085.1,
+   "start_bar": 93,
+   "label": "chorus",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": true,
+   "note": "bass returns during bar 92"
+  },
+  {
+   "start_ms": 194656.9,
+   "start_bar": 109,
+   "label": "outro",
+   "lclass": "low",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  }
+ ],
+ "end_ms": 196442.6,
+ "events": [],
+ "vocal_spans_ms": [
+  [7154.4, 8047.3],
+  [17422.4, 23672.5],
+  [24565.4, 30815.5],
+  [31708.3, 42869.2],
+  [43762.1, 58048.0],
+  [58940.8, 76798.2],
+  [81709.0, 87959.1],
+  [88851.9, 95102.0],
+  [95994.9, 122334.5],
+  [123227.4, 139299.0],
+  [140191.9, 165192.2],
+  [166531.5, 196442.6]
+ ],
+ "confidence": "medium",
+ "evidence": "Mastered loud. Chorus = the 16-bar block (klmlnopq klmrstus) at 25 and 61; its second half returns at 93 after a passage with the bass stem out (87-92). Vocal stem: verse from 9, gap 43-45 before verse 2.",
+ "version_group": "",
+ "labelled_by": "evidence",
+ "user_cue_hints": []
+}
