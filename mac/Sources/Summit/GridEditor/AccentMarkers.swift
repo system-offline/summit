@@ -245,7 +245,7 @@ struct AMLegendBar: View {
     var body: some View {
         HStack(spacing: Tokens.s2) {
             IconButton(accents.show ? "eye" : "eye.slash", size: 11, active: accents.show, help: accents.show ? AMS.hide : AMS.showHelp) { accents.show.toggle() }
-            Text(AMS.title).labelStyle()
+            Text(AMS.title).labelStyle().lineLimit(1).fixedSize()
             switch accents.phase {
             case .idle, .loading:
                 ProgressView().controlSize(.small)
@@ -257,7 +257,6 @@ struct AMLegendBar: View {
             case .ready:
                 Text(AMS.line(accents.data)).font(Typo.small).foregroundStyle(Tokens.text).lineLimit(1).truncationMode(.tail)
                     .help(AMS.lineHelp(accents.data))
-                    .layoutPriority(1)
                 Spacer(minLength: Tokens.s2)
                 if accents.show {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -280,7 +279,8 @@ struct AMLegendBar: View {
                             }
                         }
                     }
-                    .frame(maxWidth: 470)
+                    .frame(minWidth: 220, maxWidth: 470)
+                    .layoutPriority(1)
                     .fixedSize(horizontal: false, vertical: true)
                 }
             }

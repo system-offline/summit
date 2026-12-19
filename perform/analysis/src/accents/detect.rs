@@ -256,9 +256,6 @@ pub fn impacts(f: &Feat, s: &Series, beats: &Beats<'_>, gaps: &[Gap], not_in: &[
         let jump = post - pre;
         let jump_low = post_low - pre_low;
         let after_gap = gaps.iter().any(|g| i + guard >= g.b && i <= g.b + f.frames(0.25 * period));
-        if std::env::var("ACC_DEBUG").is_ok() {
-            eprintln!("impact? {:.3}s flux {:.0}/{:.0} jump {:.1} low {:.1} post {:.1}/{:.1} postlow {:.1}/{:.1}", f.t(i), f.flux[i], floor, jump, jump_low, post, s.tot95, post_low, s.low95);
-        }
         if post < s.tot95 - 9.0 || post_low < s.low95 - 12.0 {
             continue;
         }
@@ -530,9 +527,6 @@ pub fn rolls(f: &Feat, s: &Series, drum_flux: &[f32], beats: &Beats<'_>, out: &m
             let post = dens((b + max_ioi).min(n), (b + max_ioi + f.frames(2.0 * period)).min(n));
             // the hits are loud in the roll (not a ghost hat pattern)
             let lvl = on[i..=j].iter().map(|&o| drum_flux[o]).sum::<f32>() / count as f32;
-            if std::env::var("ACC_DEBUG").is_ok() {
-                eprintln!("roll? {:.3}-{:.3} n {count} beats {len_beats:.1} dev {dev:.2} d {d_run:.1} pre {pre:.1} post {post:.1} lvl {lvl:.1} floor {floor:.1}", f.t(a), f.t(b));
-            }
             // a roll runs into a beat: its last hit, or one more step after it, is on the grid (a busy
             // hat pattern stops anywhere)
             let land = beats.beat_phase(f.t(b) + ONSET_LAG + m as f64 / f.rate).1;
@@ -694,9 +688,6 @@ pub fn stutters(f: &Feat, s: &Series, beats: &Beats<'_>, out: &mut Vec<Ev>) {
             let slice_d = |at: usize| -> f32 {
                 (0..lag).map(|k| dist(at + k, at + k - lag).min(dist(at + k, at + k + 1 - lag)).min(dist(at + k, at + k - lag - 1))).sum::<f32>() / lag as f32
             };
-            if std::env::var("ACC_DEBUG").is_ok() && i % 5 == 0 {
-                eprintln!("stut lag {lag} t {:.3} d {:.4}", f.t(i), slice_d(i));
-            }
             if i + lag >= n || slice_d(i) > 0.02 {
                 i += (lag / 4).max(1);
                 continue;
