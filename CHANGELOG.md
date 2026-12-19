@@ -2,11 +2,15 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
-## Release 20 · 2026-12-19 · 813ca47
-- **Switch motion families on and off:** the Generate sheet's Motion row has Sweeps, Waves and Bounce switches, remembered between shows, and the single moves grouped under each family. With only Waves on, waves carry the grooves and drops too.
-- **Bounce is symmetric:** two balls of light bounce from the centre out or from the edges in, so it reads right with the wedges in a U or V shape.
-- **Bounce is used sparingly:** only as an occasional answer move, in about 1 show in 5 instead of more than half.
-- **The Generate sheet scrolls as one:** Advanced is no longer squeezed into a small box; the sheet uses the window's height and the buttons stay on screen.
+## Release 20 · 2026-12-19 · 9a99b48
+- **Lighting Off / Low / High:** one control on the Lighting page. Low is the same show turned down — same colours, motifs and sections, but softer level, no strobe or white flashes, calmer slower motion, swelling builds and drops that lift instead of hit. Both are made together, and switching mid-mix blends over two beats. High is today's show, unchanged.
+- **Lights follow the mix, no crossfader needed:** on up to 4 decks, Summit works out which track leads the look and hands over at the bass swap (snapped to the beat, no flicker). The incoming track takes over part of the rig during the blend without the room ever dropping, and loop, sample and acapella decks add pulses in the lead's colours. Works the same with any controller.
+- **Deck roles and Hold:** deck headers show LEAD / BLEND / LAYER / OFF (click to override); the Lighting page shows the lead and blend for decks A–D and a Hold button. Follow can still be set to Faders (the old crossfader behaviour). Pro DJ Link players light all 4 decks; none are reserved.
+- **Downloads page:** see what's in your Bandcamp purchases and wishlist (and pasted SoundCloud links) that isn't in your library. Open a purchase, save the zip, and Summit unpacks it; clean up names and playlists; then Send to Apple Music: it imports, adds the tracks to Apple Music playlists (e.g. "BC · Purchases") and analyses them. "Find" searches Bandcamp and adds a match to your wishlist; Beatport opens a search. Sign-ins live in the Keychain. SoundCloud likes and playlists need an Artist Pro app key (Set up explains).
+- **Show videos framed from the front:** close-ups and odd angles are gone; builds push in slowly and cut on the drop to a wide shot low near the floor; the biggest drop gets the lowest shot, breakdowns pull back, and tracks without drops hit on their choruses.
+- **Switch motion families on and off:** Sweeps, Waves and Bounce in the Generate sheet's Motion row (remembered), with single moves grouped under each. With only Waves on, waves carry the grooves and drops too.
+- **Bounce is symmetric and used sparingly:** two balls of light from the centre out or the edges in, so it reads right with wedges in a U or V; only as an occasional answer move.
+- **The Generate sheet scrolls as one:** Advanced is no longer squeezed into a small box; the buttons stay on screen.
 
 ## Release 19 · 2026-12-19 · 2a06942
 - **Lights that move:** generated shows now use 11 motion moves across the rig instead of mostly alternating on/off: Ping-pong, Bounce, Comet, Centre out, Outside in, Wave, Pincer, Fill & drain, Call & response, Roll and Colour sweep. On/off alternation fell from about 1 bar in 4 to 1 in 15.
