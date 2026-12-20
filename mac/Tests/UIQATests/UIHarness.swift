@@ -45,6 +45,14 @@ final class UIHost {
         CGSize(width: 2560, height: 1440),   // external 1440p (no notch)
     ]
 
+    /// [uifuzz] Put the (invisible, click-through) window at the top-left of the main display instead of far off screen:
+    /// AppKit keeps popovers and menus on a screen, so a popup test needs the window where a full-screen window is.
+    static var onScreen = false
+    static func origin(for s: CGSize) -> CGPoint {
+        guard onScreen, let d = NSScreen.screens.first?.frame else { return CGPoint(x: -30000, y: -30000) }
+        return CGPoint(x: d.minX, y: d.maxY - s.height)
+    }
+
     private static var launched = false
     let window: NSWindow
     let host: UICountingHost
@@ -53,6 +61,8 @@ final class UIHost {
     init<V: View>(size: CGSize, @ViewBuilder _ content: () -> V) {
         UIAnchors.enabled = true
         UIAnchors.frames = [:]
+        UIAnchors.live = [:]
+        UIAnchors.pending = [:]
         UIAnchors.ideals = [:]
         SummitLayoutTraceInstall()
         if !Self.launched {
@@ -72,7 +82,7 @@ final class UIHost {
         let h = UICountingHost(rootView: AnyView(content()))
         h.sizingOptions = []                  // the window decides the size, not the content
         w.contentView = h
-        w.setFrame(NSRect(x: -30000, y: -30000, width: size.width, height: size.height), display: false)
+        w.setFrame(NSRect(origin: Self.origin(for: size), size: size), display: false)
         w.orderFrontRegardless()
         window = w
         host = h
@@ -85,7 +95,7 @@ final class UIHost {
 
     /// Resize the window's content (exact; no screen clamping).
     func resize(_ s: CGSize) {
-        window.setFrame(NSRect(x: -30000, y: -30000, width: s.width, height: s.height), display: false)
+        window.setFrame(NSRect(origin: Self.origin(for: s), size: s), display: false)
         pump(0.05)
     }
 
@@ -166,6 +176,8 @@ final class UIHost {
         window.contentView = nil
         window.close()
         UIAnchors.frames = [:]
+        UIAnchors.live = [:]
+        UIAnchors.pending = [:]
         UIAnchors.ideals = [:]
     }
 }

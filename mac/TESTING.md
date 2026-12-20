@@ -2,7 +2,8 @@
 
 ```sh
 swift test --scratch-path .build-<you>                 # unit + integration suites (needs Engine/lib: scripts/build-engine.sh)
-scripts/uiqa.sh --scratch-path .build-<you>            # the UI QA suites (~3 min), in a process of their own
+scripts/uiqa.sh --scratch-path .build-<you>            # the UI QA suites (~7 min), in a process of their own
+scripts/uifuzz.sh --scratch-path .build-<you>          # opt-in: the full UI fuzz (every control, both full-screen sizes)
 mac/UITests/run.sh                                      # scripted-input flows in the real app (scratch DB copy)
 ```
 
@@ -58,6 +59,47 @@ for w in stride(from: minW - 100, through: maxW + 100, by: 40) {
 | `FullScreenLayoutTests` | Perform, Lighting, Library, Downloads, Settings at every full-screen size: window exactly that size, every anchor inside it, Perform deck controls don't overlap. |
 | `ScreenStressTests` | Monkey test (~45 s): every sidebar screen in order and seeded random order (Map <-> the others), resizes between the full-screen sizes, the hosting view taken out of its window and put back and moved to a second window, 2 <-> 4 decks, lighting Off / Low / High, the track-info sheet. Map uses its live CAMetalLayer + display link (`MapCanvasView.liveLayerInSnapshot`). A crash kills the run (release 20's Map crash did). |
 | `DownloadsLayoutTests` | Downloads in every mock state (`DLShots.script` on a temp core, mock services, stand-in Music) at all full-screen sizes: page parts don't overlap, list stays above the key hints, row buttons inside the list, opening Ignored brings its rows + Restore into view, Find sits under its row and is only as tall as its matches, rekordbox help is one line. `SUMMIT_FIXDL_SHOTS=<dir>` saves a PNG per state and size. |
+| `UIFuzzTests` | Every control on every screen, worked and checked (popups inside the window, steady size, Esc / click outside; no layout jumps; generic invariants), seeded random walks across components. See "UI fuzzer" below. |
+
+## UI fuzzer (`UIFuzz.swift`, `UIFuzzTests`, `UIFuzzGuards.swift`)
+
+Interaction tests that touch everything, for bugs that only appear after a click (a sheet that resizes while a slider
+moves, a menu pushed off the side, a panel drawn over the sidebar). The fuzzer turns SwiftUI's accessibility tree on
+(`AX.enable`) and collects every actionable element of the hosted `RootView`: buttons, menus / pickers (their items
+are walked without opening the menu), toggles, sliders, steppers, text fields, and the context menu of the first rows
+of every table. Then, per screen, it works each one: press; menu items one by one (pickers restored); toggles on and
+back; sliders min → mid → max → back; steppers up and down; a long string typed into fields and cleared.
+
+After every step:
+
+- **Popovers and sheets** open inside the window, their controls inside them, their **size steady** while their
+  sliders / steppers / toggles / fields change, **close on Esc** and (popovers) **on a click outside**, and focus is
+  back in the window. A control that opens a separate window is reported.
+- **Layout stability**: the shell's regions (`sidebar`, `shell.topbar`, `shell.main`, `shell.player`) don't move;
+  controls on the same row as a moving slider / stepper / toggle / field don't jump (fixed-width value labels).
+- **Generic invariants**: the regions tile the window; no visible control (or scroll area) is outside the window, or
+  straddles the sidebar edge, the top bar's bottom or the player bar's top; no two unrelated controls overlap.
+- No exception (AppKit's `reportException:` is recorded), and the main thread isn't left running hot (≤ 35 % of a core
+  after a screen's sweep).
+
+`seededRandomWalks` mixes screen switches, interactions, resizes between the full-screen sizes, the help layer, the
+sidebar, 2 / 4 decks, lighting Off / Low / High, the test track loaded on decks and the track-info sheet, with fixed
+seeds, and checks the invariants after every step. An issue prints the seed and every step since the start of that walk;
+`UIFUZZ_SEEDS=<hex>,… scripts/uifuzz.sh --filter seededRandomWalks` replays it.
+
+Safety: `UIFuzzDeny.words` (the denylist, in the file and in the suite's doc comment) keeps destructive and external
+actions untouched; `UIFuzzGuards` stops them anyway at run time: every window the process shows is invisible and
+click-through, no URL / file / app opens, no process, no AppleScript (Music.app), open / save panels and alerts answer
+Cancel, no app-modal sessions, no network (URLProtocol), lighting output locked to None (no DMX / Art-Net / Control One),
+menus never track. The library is the fake `UIQALibrary` on a snapshot copy of the database.
+
+| Run | What | Time |
+|---|---|---|
+| `scripts/uiqa.sh` (train) | an even spread of 14 controls per screen, 2 items per menu, at 1512×982; the Generate sheet; 3 walks × 45 steps | ~4 min |
+| `scripts/uifuzz.sh` | every control and menu item on every screen at 1512×982 and 1512×945; 8 walks × 120 steps | ~20 min |
+
+`UIFUZZ_SCREENS=lighting,perform` limits the screens, `UIFUZZ_VERBOSE=1` prints every step. Issues not fixed yet are
+listed with their reason in `UIFuzzTests.known` (printed, not failed); anything else fails the suite.
 
 ## Performance rules these tests enforce
 
