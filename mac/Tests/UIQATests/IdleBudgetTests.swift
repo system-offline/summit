@@ -56,7 +56,7 @@ extension UIQA {
     }
 
     @Test func performEmptyIsQuiet() async throws {
-        try await SharedStateGate.run {
+        try await SharedStateGate.run(keeping: Self.shared?.host) {
         let f = try Self.fixture()
         go(f, .perform)
         await Task.yield()
@@ -66,7 +66,7 @@ extension UIQA {
     }
 
     @Test func performTwoDecksPausedIsQuiet() async throws {
-        try await SharedStateGate.run {
+        try await SharedStateGate.run(keeping: Self.shared?.host) {
         let f = try Self.fixture()
         PerformModel.shared.deckCount = 2
         go(f, .perform)
@@ -85,7 +85,7 @@ extension UIQA {
     }
 
     @Test func performFourDecksPausedIsQuiet() async throws {
-        try await SharedStateGate.run {
+        try await SharedStateGate.run(keeping: Self.shared?.host) {
         let f = try Self.fixture()
         PerformModel.shared.deckCount = 4
         go(f, .perform)
@@ -102,7 +102,7 @@ extension UIQA {
     }
 
     @Test func performPlayingRelayoutsOnlyWhatMoves() async throws {
-        try await SharedStateGate.run {
+        try await SharedStateGate.run(keeping: Self.shared?.host) {
         let f = try Self.fixture()
         PerformModel.shared.deckCount = 2
         go(f, .perform)
@@ -128,7 +128,7 @@ extension UIQA {
 
     @Test(arguments: [Screen.lighting, .library, .downloads, .settings])
     func screenIdleIsQuiet(_ s: Screen) async throws {
-        try await SharedStateGate.run {
+        try await SharedStateGate.run(keeping: Self.shared?.host) {
         let f = try Self.fixture()
         try await load(2)   // decks loaded + paused, like the user's app
         go(f, s)

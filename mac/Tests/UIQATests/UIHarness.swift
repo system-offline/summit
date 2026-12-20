@@ -48,7 +48,7 @@ final class UIHost {
     private static var launched = false
     /// [uistable] Hosts not closed yet (`UIQAState.reset()` closes them: a window left open keeps reporting anchors).
     private static var open: [UIHost] = []
-    static func closeAll() { for h in open { h.close() } }
+    static func closeAll(except keep: UIHost? = nil) { for h in open where h !== keep { h.close() } }
     private var closed = false
     let window: NSWindow
     let host: UICountingHost

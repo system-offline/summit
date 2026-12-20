@@ -12,6 +12,7 @@ import SummitKit
 ///   is cleared back to "never touched";
 /// - the process-wide models tests drive (PerformModel, LightEnergy / LightModel, BrowseModel, the tag palette, Map's
 ///   live layer) are put back to their defaults.
+/// IdleBudgetTests keeps its one window (and loaded decks) across its own tests: `SharedStateGate.run(keeping:)`.
 /// A test that needs other state sets it after this, inside its gate body. See mac/TESTING.md ("Every UI QA test…").
 @MainActor
 enum UIQAState {
@@ -22,17 +23,17 @@ enum UIQAState {
     static let appPrefixes = ["sidebar.", "light.", "perform.", "library.", "summit.", "controllers.", "video.", "tagfilter.",
                               "downloads.", "tracks.", "NSTableView ", "help.", "grid.", "cues."]
 
-    static func reset() {
+    static func reset(keeping: UIHost? = nil) {
         UIQAEnv.setUp()
         // 1. Windows first: nothing may observe the state changes below.
-        if let f = UIQA.IdleBudgetTests.shared { UIQA.IdleBudgetTests.shared = nil; f.host.close() }
-        UIHost.closeAll()
+        if let f = UIQA.IdleBudgetTests.shared, f.host !== keeping { UIQA.IdleBudgetTests.shared = nil; f.host.close() }
+        UIHost.closeAll(except: keeping)
         // 2. Models (their didSets write defaults: clear the defaults after).
         let pm = PerformModel.shared
         for d in 0..<PerformModel.maxDecks where pm.decks[d].playing { pm.togglePlay(d) }
         pm.deckCount = 2
         // Empty decks (a test that wants a track loads it: `loadFileForTesting`).
-        if pm.decks.contains(where: \.loaded) {
+        if keeping == nil, pm.decks.contains(where: \.loaded) {
             for d in 0..<PerformModel.maxDecks { pm.eject(d) }
             let end = Date().addingTimeInterval(2)
             while pm.decks.contains(where: \.loaded), Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }

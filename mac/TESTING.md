@@ -136,7 +136,7 @@ branch is fixing: printed, not failed; remove an entry when its fix lands.
 - `SUMMIT_UILINT_REPORT=<file>` writes every violation to a file; `SUMMIT_UILINT_SHOTS=<dir>` saves a PNG of each
   state that has one.
 - It turns accessibility on for the whole test process, so it runs in a process of its own (`SUMMIT_UILINT=1`;
-  `scripts/uiqa.sh` runs it after the other UI QA suites). Call it from interaction tests in that process.
+  `scripts/uiqa.sh` runs it in a shard of its own). Call it from interaction tests in that process.
 
 ## Performance rules these tests enforce
 
