@@ -54,7 +54,7 @@ struct LSpatialPixelRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
-            Text(L("sp.sheet.px", en: "Pixel effects")).labelStyle(10).frame(width: 110, alignment: .leading)
+            HStack(spacing: 4) { Text(L("sp.sheet.px", en: "Pixel effects")).labelStyle(10); EGLink("pixels.setting.pixel_fx") }.frame(width: 110, alignment: .leading)   // [guide]
             VStack(alignment: .leading, spacing: 3) {
                 Segmented(selection: Binding(get: { p.spatial.pixel_fx }, set: { p.spatial.pixel_fx = $0 }),
                           options: [("auto", L("sp.px.auto", en: "Auto")),
@@ -72,7 +72,7 @@ struct LSpatialPixelRow: View {
     private var help: String {
         switch p.spatial.pixel_fx {
         case "on": L("sp.px.on.h", en: "Every track gets one pixel language on the bars (waterfall, bar sweeps or glitter)")
-        case "off": L("sp.px.off.h", en: "Bars show one colour each: no pixel patterns")
+        case "off": L("sp.px.off.h2", en: "No pixel patterns on the bars. Sweeps across the fixtures come from the Motif and Motion, not this switch")
         default: L("sp.px.auto.h", en: "Auto uses segment effects on the tracks that suit them")
         }
     }

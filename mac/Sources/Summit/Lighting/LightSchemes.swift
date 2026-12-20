@@ -73,7 +73,7 @@ struct LSchemePicker: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
-            Text(L("ls.title", en: "Scheme")).labelStyle(10).frame(width: 110, alignment: .leading)
+            HStack(spacing: 4) { Text(L("ls.title", en: "Scheme")).labelStyle(10); EGLink("colour.scheme.auto") }.frame(width: 110, alignment: .leading)   // [guide]
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: Tokens.s2) {
                     Menu {

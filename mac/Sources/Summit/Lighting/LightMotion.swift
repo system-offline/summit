@@ -111,7 +111,7 @@ struct LMotionRow: View {
 
     @ViewBuilder var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
-            Text(L("mo.sheet", en: "Motion")).labelStyle(10).frame(width: 110, alignment: .leading)
+            HStack(spacing: 4) { Text(L("mo.sheet", en: "Motion")).labelStyle(10); EGLink("settings.setting.motion") }.frame(width: 110, alignment: .leading)   // [guide]
             VStack(alignment: .leading, spacing: 6) {
                 Segmented(selection: Binding(get: { p.motion.mode == "off" ? "off" : "auto" },
                                              set: { p.motion.mode = $0 }),
