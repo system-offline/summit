@@ -16,6 +16,8 @@ summit_analysis = { path = "../analysis" }
 nusb = "0.2"
 # auto-scripter (analysis): FFT features; file decoding with the engine's decoder
 realfft = "3.5"
+# [colorsets] themed variants are kept gzip (a tenth of the JSON)
+flate2 = "1"
 summit_codec = { path = "../codec" }
 
 [dev-dependencies]

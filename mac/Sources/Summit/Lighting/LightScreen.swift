@@ -87,6 +87,15 @@ struct LightScreen: View {
             if !LightModel.isSnapshot, playing.contains(true) { m.autoOn() }
         }
         .overlay {
+            // [colorsets] the colour set editor: in place over the screen; Esc or a click outside closes it
+            if LColorSets.shared.editorOpen {
+                ZStack {
+                    Color.black.opacity(0.5).contentShape(Rectangle()).onTapGesture { LColorSets.shared.editorOpen = false }
+                    LColorSetEditor()
+                }
+            }
+        }
+        .overlay {
             // Snapshots can't capture sheet windows: draw the sheet in place.
             if LightModel.isSnapshot, let ids = m.sheetIDs {
                 ZStack { Color.black.opacity(0.5); LightGenerateSheet(ids: ids).overlay(Rectangle().stroke(Tokens.line)) }
@@ -181,12 +190,19 @@ struct LightControlBar: View {
         VStack(spacing: 0) {
             HStack(spacing: Tokens.s3) {
                 LightEnergyControl()   // [energy] Off / Low / High (was the on/off switch; LightEnergy.swift)
+                    .uiAnchor("light.top.energy")
                 Text(LightEnergy.shared.statusText)
                     .font(Typo.small).foregroundStyle(m.isOn ? Tokens.green : Tokens.faint).lineLimit(1)
-                    .layoutPriority(-1)
+                    .fixedSize()   // [colorsets] whole: the theme chips drop their names first
                 SVPViewSwitch()   // [video] Stage | Videos
+                    .uiAnchor("light.top.view")
                 Spacer(minLength: Tokens.s2)
+                // [colorsets] the night's colour set + one chip per theme (LightColorSets.swift); right-aligned, so the
+                // level's status line changing length never moves it
+                LColorSetControl()
+                Hairline(.vertical).frame(height: 16)
                 LightOutputMenu()
+                    .uiAnchor("light.top.output")
             }
             .frame(height: 40)
             if !videos {

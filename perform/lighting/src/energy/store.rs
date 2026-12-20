@@ -92,6 +92,12 @@ pub fn low_for(high: &Show) -> (Show, LowSource) {
     if high.energy.is_some() {
         return (high.clone(), LowSource::Itself);
     }
+    // [colorsets] a themed variant: its own Low (stored with it, else softened from it)
+    if high.theme.is_some() {
+        let low = crate::colorsets::store::low_of(high);
+        let src = if low.theme.is_some() && low.energy.as_ref().is_some_and(|e| !e.derived) { LowSource::Stored } else { LowSource::Derived };
+        return (low, src);
+    }
     let id = &high.meta.track_id;
     let machine = high.edit.is_none() && high.loop_beats.is_none() && high.meta.generator == GENERATOR && !id.is_empty();
     if machine {
