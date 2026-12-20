@@ -9,8 +9,8 @@ import SwiftUI
 
 /// `GenParams.spatial` (spatial/ideas.rs `SpatialParams`); the per-idea flags are set by Auto in the engine.
 struct LightSpatial: Codable, Equatable, Sendable {
-    /// "auto" | "on" | "off". Remembered in UserDefaults "light.pixelFx".
-    var pixel_fx = LightSpatial.remembered
+    /// "auto" | "on" | "off". [rows] Set by the Along the bars row now; "light.pixelFx" is only read by the migration.
+    var pixel_fx = "auto"
 
     static var remembered: String {
         get { UserDefaults.standard.string(forKey: "light.pixelFx") ?? "auto" }
@@ -20,7 +20,7 @@ struct LightSpatial: Codable, Equatable, Sendable {
     init() {}
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
-        pixel_fx = try c.decodeIfPresent(String.self, forKey: .pixel_fx) ?? LightSpatial.remembered
+        pixel_fx = try c.decodeIfPresent(String.self, forKey: .pixel_fx) ?? "auto"
     }
 }
 
@@ -56,7 +56,7 @@ struct LSpatialPixelRow: View {
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
             Text(L("sp.sheet.px", en: "Pixel effects")).labelStyle(10).frame(width: 110, alignment: .leading)
             VStack(alignment: .leading, spacing: 3) {
-                Segmented(selection: Binding(get: { p.spatial.pixel_fx }, set: { p.spatial.pixel_fx = $0; LightSpatial.remembered = $0 }),
+                Segmented(selection: Binding(get: { p.spatial.pixel_fx }, set: { p.spatial.pixel_fx = $0 }),
                           options: [("auto", L("sp.px.auto", en: "Auto")),
                                     ("on", L("sp.px.on", en: "On")),
                                     ("off", L("sp.px.off", en: "Off"))],

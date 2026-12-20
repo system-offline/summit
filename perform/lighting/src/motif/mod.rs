@@ -537,6 +537,19 @@ pub fn choose(a: &Analysis, p: &GenParams, prof: &Profile, weight: &dyn Fn(&str)
         if mv > 0.75 && matches!(f, Family::Run | Family::Chase) {
             sc += 0.08;
         }
+        // [rows] Chases / Pulses: Off never picks the family, On prefers it
+        let row = match f {
+            Family::Chase | Family::Run | Family::Alternate => Some(crate::rows::Row::Chases),
+            Family::Pulse => Some(crate::rows::Row::Pulses),
+            Family::Wash => None,
+        };
+        if let Some(r) = row {
+            if crate::rows::off(p, r) {
+                sc -= 100.0;
+            } else if crate::rows::on(p, r) {
+                sc += 0.3;
+            }
+        }
         // the scheme's effect affinity (1 = neutral)
         let w = weight(f.id());
         sc += 0.3 * (w - 1.0);

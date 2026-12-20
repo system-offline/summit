@@ -10,9 +10,9 @@ import SwiftUI
 /// `GenParams.motion` (motion/gen.rs `MotionParams`).
 struct LightMotionParams: Codable, Equatable, Sendable {
     /// "auto" | "off". Remembered in UserDefaults "light.motion.mode".
-    var mode = LightMotionParams.rememberedMode
+    var mode = "auto"
     /// Move ids switched off. Remembered in UserDefaults "light.motion.off".
-    var off: [String] = LightMotionParams.rememberedOff
+    var off: [String] = []
 
     static var rememberedMode: String {
         get { UserDefaults.standard.string(forKey: "light.motion.mode") ?? "auto" }
@@ -26,7 +26,7 @@ struct LightMotionParams: Codable, Equatable, Sendable {
     init() {}
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
-        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? LightMotionParams.rememberedMode
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "auto"
         off = try c.decodeIfPresent([String].self, forKey: .off) ?? []
     }
 }
@@ -114,7 +114,7 @@ struct LMotionRow: View {
             Text(L("mo.sheet", en: "Motion")).labelStyle(10).frame(width: 110, alignment: .leading)
             VStack(alignment: .leading, spacing: 6) {
                 Segmented(selection: Binding(get: { p.motion.mode == "off" ? "off" : "auto" },
-                                             set: { p.motion.mode = $0; LightMotionParams.rememberedMode = $0 }),
+                                             set: { p.motion.mode = $0 }),
                           options: [("auto", L("mo.auto", en: "Auto")), ("off", L("mo.off", en: "Off"))],
                           compact: true)
                     .fixedSize()
@@ -167,7 +167,6 @@ struct LMotionRow: View {
             set: { on in
                 p.motion.off.removeAll { f.ids.contains($0) }
                 if !on { p.motion.off.append(contentsOf: f.ids) }
-                LightMotionParams.rememberedOff = p.motion.off
             }))
         .help(f.about)
     }
@@ -188,7 +187,6 @@ struct LMotionRow: View {
         let out = p.motion.off.contains(m.id)
         return Button {
             if out { p.motion.off.removeAll { $0 == m.id } } else { p.motion.off.append(m.id) }
-            LightMotionParams.rememberedOff = p.motion.off
         } label: {
             HStack(spacing: 4) {
                 Circle().fill(out ? Tokens.line : m.color.opacity(0.85)).frame(width: 5, height: 5)

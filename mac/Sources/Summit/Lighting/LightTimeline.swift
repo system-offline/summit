@@ -29,11 +29,18 @@ struct LightShowDoc: Decodable, Sendable {
         var colors: [RGB]?
         /// `{"type":"build",…}`: the Build look (LightBuild.swift).
         var build: Lighting.BuildParams?
-        private enum K: String, CodingKey { case type, colors }
+        /// [rows] motif family ("chase", "pulse"…), motion shape ("comet"…) and how a move draws on the bars.
+        var family: String?
+        var shape: String?
+        var bars: String?
+        private enum K: String, CodingKey { case type, colors, family, shape, bars }
         init(from d: Decoder) throws {
             let c = try d.container(keyedBy: K.self)
             type = try c.decode(String.self, forKey: .type)
             colors = try? c.decodeIfPresent([RGB].self, forKey: .colors)
+            family = try? c.decodeIfPresent(String.self, forKey: .family)
+            shape = try? c.decodeIfPresent(String.self, forKey: .shape)
+            bars = try? c.decodeIfPresent(String.self, forKey: .bars)
             build = type == "build" ? (try? Lighting.BuildParams(from: d)) ?? Lighting.BuildParams() : nil
         }
     }
@@ -120,6 +127,11 @@ struct LightTimeline: View {
     @State private var strip: LightStrip?
     /// A clicked moment (track seconds): the why line lists what's active there.
     @State private var pickedT: Double?
+    /// [rows] "Why is this here?": the clicked spot's explanation (popover) and where it was asked.
+    @State private var why: LightWhyTarget?
+    @State private var hoverY: CGFloat?
+    @State private var whyX: CGFloat = 0
+    @State private var whyY: CGFloat = 0
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
@@ -219,7 +231,17 @@ struct LightTimeline: View {
         .frame(height: 30)
     }
 
-    private struct LaneSpec { var label: String; var group: String?; var builds = false; var blocks = false; var accents = false; var sync = false }
+    private struct LaneSpec {
+        var label: String; var group: String?; var builds = false; var blocks = false; var accents = false; var sync = false
+        /// [rows] the lane kind "Why is this here?" explains.
+        var whyLane: LightWhy.Lane {
+            if builds { return .builds }
+            if blocks { return .blocks }
+            if accents { return .accents }
+            if let g = group { return .group(g) }
+            return .sections
+        }
+    }
 
     /// A drag on the Sections / Builds lanes: draw a new build, move one, or drag its edges.
     private enum DragMode { case create, move(LightBuildSeg), resizeStart(LightBuildSeg), resizeEnd(LightBuildSeg), tap }
@@ -311,7 +333,25 @@ struct LightTimeline: View {
                 }
                 .contentShape(Rectangle())
                 .onContinuousHover { ph in
-                    if case .active(let p) = ph { hoverX = p.x } else { hoverX = nil }
+                    if case .active(let p) = ph { hoverX = p.x; hoverY = p.y } else { hoverX = nil; hoverY = nil }
+                }
+                .overlay(alignment: .topLeading) {
+                    // [rows] the "Why is this here?" popover, pointing at where you right-clicked
+                    if let t = why {
+                        if LightModel.isSnapshot {
+                            LightWhyCard(target: t).background(Tokens.panel).overlay(Rectangle().strokeBorder(Tokens.line, lineWidth: 1))
+                                .fixedSize().offset(x: min(max(0, whyX - 160), max(0, w - 320)), y: -330)
+                        } else {
+                            Color.clear.frame(width: 2, height: 2).offset(x: whyX, y: whyY)
+                                .allowsHitTesting(false)
+                                .popover(isPresented: Binding(get: { why != nil }, set: { if !$0 { why = nil } }), arrowEdge: .top) {
+                                    LightWhyCard(target: t, act: { change, everywhere in
+                                        why = nil
+                                        m.leaveOut(id, change, everywhere: everywhere)
+                                    }, close: { why = nil })
+                                }
+                        }
+                    }
                 }
                 .gesture(DragGesture(minimumDistance: 0)
                     .onChanged { e in
@@ -343,6 +383,15 @@ struct LightTimeline: View {
                     })
                 .contextMenu {
                     let u = hoverX.map { doc.units(Double($0 / max(1, w)) * dur) }
+                    // [rows] which lane was right-clicked, and what's there
+                    if let u, let y = hoverY, let spec = specs[safe: Int(y / (laneH + 2))], !spec.sync,
+                       let t = LightWhy.target(doc, lane: spec.whyLane, u: u) {
+                        Button(L("lw.menu", en: "Why is this here?")) {
+                            whyX = hoverX ?? 0; whyY = y
+                            why = t
+                        }
+                        Divider()
+                    }
                     if let u, let seg = builds.first(where: { $0.start <= u && u < $0.end }) {
                         Button(L("light.build.edit", en: "Edit Build…")) { m.pickedBuild = seg.start }
                         Button(L("light.build.del", en: "Delete Build")) { m.deleteBuild(id, seg) }

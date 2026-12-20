@@ -181,6 +181,19 @@ pub fn call(l: &mut LightState, m: &str, p: &Value) -> R {
                 _ => Err(format!("unknown method {m:?}")),
             }
         }
+        // [rows] the Generate sheet's preview: `{params, section, frames}` → frames of the rig (rows.rs `preview`)
+        "rows" => match m {
+            "rows.preview" => {
+                let gp: perform_lighting::generate::GenParams = match p.get("params") {
+                    Some(v) => perform_lighting::generate::GenParams::parse(&v.to_string()).0,
+                    None => Default::default(),
+                };
+                let kind = p.get("section").and_then(|v| v.as_str()).unwrap_or("drop");
+                let n = p.get("frames").and_then(|v| v.as_u64()).unwrap_or(16) as usize;
+                Ok(perform_lighting::rows::preview(&gp, kind, n))
+            }
+            _ => Err(format!("unknown method {m:?}")),
+        },
         // [ideas] auto building blocks: the ideas and their compatibility table (Generate sheet)
         "ideas" => match m {
             "ideas.catalog" => Ok(perform_lighting::ideas::catalog()),

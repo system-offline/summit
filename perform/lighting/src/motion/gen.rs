@@ -683,21 +683,26 @@ impl Director {
     }
 
     /// The last bar of a phrase: quick passes in the accent colour, against the phrase's direction.
-    pub fn fill(&self, pal: [Color; 3], a0: f64) -> MotionFx {
+    /// None: the fill's move (and every stand-in) is switched off: the motif's own fill plays instead.
+    pub fn fill(&self, pal: [Color; 3], a0: f64) -> Option<MotionFx> {
         use crate::motif::Shape as S;
         let c = if pal[2] != Color::BLACK { pal[2] } else { pal[0] };
-        let mut f = MotionFx::preset(match self.shape {
-            S::Linear => Shape::Comet,
-            S::CentreOut => Shape::OutsideIn,
-            S::EdgesIn => Shape::CentreOut,
-        });
+        // the user switched Comet off and still saw comets on the last bar of each phrase: the fill
+        // uses the motif's own move only when it is on, else the next one that is
+        let prefs: [(Move, Shape); 3] = match self.shape {
+            S::Linear => [(Move::Comet, Shape::Comet), (Move::PingPong, Shape::PingPong), (Move::CentreOut, Shape::CentreOut)],
+            S::CentreOut => [(Move::OutsideIn, Shape::OutsideIn), (Move::CentreOut, Shape::CentreOut), (Move::Comet, Shape::Comet)],
+            S::EdgesIn => [(Move::CentreOut, Shape::CentreOut), (Move::OutsideIn, Shape::OutsideIn), (Move::Comet, Shape::Comet)],
+        };
+        let shape = prefs.iter().find(|(m, _)| self.on.contains(m)).map(|x| x.1)?;
+        let mut f = MotionFx::preset(shape);
         f.period = self.quant(1.0, 0.5);
         f.duty = 1.0;
         f.tail = 0.3;
         f.reverse = self.shape == S::Linear;
         f.origin = a0;
         f.colors = vec![c];
-        f
+        Some(f)
     }
 }
 
@@ -775,5 +780,22 @@ pub fn finish(p: &GenParams, show: &mut crate::show::Show, d: Option<&Director>,
     show.blocks = kept;
     if show.blocks.iter().any(|b| b.block.starts_with("motion_")) {
         show.meta.notes.push(d.why.clone());
+    }
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::*;
+
+    #[test]
+    fn phrase_end_fills_use_only_moves_that_are_on() {
+        // the user switched Comet off and still saw a comet on the last bar of each phrase
+        let pal = [Color::rgb(255, 0, 0), Color::rgb(0, 0, 255), Color::WHITE];
+        let mut d = Director::demo(crate::motif::Shape::Linear);
+        assert_eq!(d.fill(pal, 0.0).unwrap().shape, Shape::Comet);
+        d.on.retain(|m| *m != Move::Comet);
+        assert_eq!(d.fill(pal, 0.0).unwrap().shape, Shape::PingPong);
+        d.on.retain(|m| !matches!(m, Move::PingPong | Move::CentreOut));
+        assert!(d.fill(pal, 0.0).is_none(), "no stand-in left: the motif's own fill plays");
     }
 }

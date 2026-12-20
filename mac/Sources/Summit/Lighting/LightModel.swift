@@ -79,6 +79,8 @@ struct LightGenParams: Codable, Equatable, Sendable {
     var accents = LightAccentParams()
     /// [seeds] parts kept across a new variation (LightVariation.swift).
     var locks = LightLocks()
+    /// [rows] the Effects rows (LightEffectRows.swift); nil only in params saved before them (`restore` maps those).
+    var rows: LightEffectRows?
 
     static let styles = ["club", "chill", "party", "big_room", "restraint"]
     static let palettes = ["auto", "warm", "cool", "neon", "pastel", "rainbow"]
@@ -115,8 +117,10 @@ struct LightGenParams: Codable, Equatable, Sendable {
         if saved["ideas"] == nil, !((saved["blocks"] as? [String: Any]) ?? [:]).isEmpty || !((saved["blocks2"] as? [String: Any]) ?? [:]).isEmpty {
             merged["ideas"] = ["mode": "manual", "boldness": 0.5, "without": [String](), "with": [String](), "recent": [String](), "recent_schemes": [String](), "recent_motifs": [String]()]
         }
-        guard let md = try? JSONSerialization.data(withJSONObject: merged) else { return nil }
-        return try? JSONDecoder().decode(LightGenParams.self, from: md)
+        guard let md = try? JSONSerialization.data(withJSONObject: merged),
+              var p = try? JSONDecoder().decode(LightGenParams.self, from: md) else { return nil }
+        if saved["rows"] == nil { p.adoptLegacy(saved) }   // [rows] old params onto the new controls
+        return p
     }
 
     var json: String {
@@ -269,10 +273,13 @@ final class LightModel {
     /// tracks it has not heard (stems separated in memory) and remaking the shows whose sections it changes.
     private(set) var listenProgress: LightListenProgress?
 
-    /// Last parameters used (the sheet starts from them).
+    /// [rows] The defaults for new shows. They change only through the sheet's "Use these for every new show"
+    /// tick (or "Never use it" on the timeline): opening the sheet or Cancel never writes them.
     var params: LightGenParams {
-        didSet { if let d = try? JSONEncoder().encode(params) { UserDefaults.standard.set(d, forKey: "light.params") } }
+        didSet { if !Self.isSnapshot { LightSettingsStore().save(params) } }
     }
+    /// [rows] Where the open sheet starts (the show's own settings, or the defaults); never the defaults themselves.
+    var sheetStart: LightGenParams?
     /// The Generate sheet: track ids it acts on (nil = closed). Any screen can open it via `askGenerate`.
     var sheetIDs: [String]?
     /// The Shows panel's selected track (the timeline shows its show).
@@ -300,11 +307,9 @@ final class LightModel {
     nonisolated static var showsDir: URL { dataDir.appendingPathComponent("shows") }
 
     private init() {
-        if let d = UserDefaults.standard.data(forKey: "light.params"), let p = LightGenParams.restore(d) {
-            params = p
-        } else {
-            params = .preset("club")
-        }
+        // [rows] once: the remembered settings back to Club with every row on Auto (old values kept for Undo)
+        if !Self.isSnapshot { LightSettingsMigration.run() }
+        params = Self.isSnapshot ? .fresh() : LightSettingsStore().load()
         master = UserDefaults.standard.object(forKey: "light.master") as? Double ?? 1
         if let f = UserDefaults.standard.string(forKey: "light.follow"), let mode = Lighting.FollowMode.allCases.first(where: { $0.name == f }) { followMode = mode }
         if let a = UserDefaults.standard.string(forKey: "light.autoloop") { autoloop = a == "off" ? nil : a }
@@ -316,6 +321,7 @@ final class LightModel {
     func attach(_ app: AppModel) {
         if self.app == nil {
             self.app = app
+            migrationToast()   // [rows]
             TrackBadges.hasLights = { [weak self] id in self?.shows[id] != nil }
             if Self.isSnapshot, let p = ProcessInfo.processInfo.environment["SUMMIT_LIGHT_SNAP"] {
                 if p.contains("mix:") {   // [mixlight] deck loads need the library: wait for it
@@ -1162,18 +1168,23 @@ final class LightModel {
     }
 
     /// [seeds] Pre-fill the sheet from the first track's show: its settings and variation (tweak keeps it).
+    /// [rows] Only the sheet's starting point: the defaults for new shows stay as they are.
     func prepareSheet(_ ids: [String]) {
-        if let id = ids.first, let st = LightStoredVariation.load(id) {
-            var p = st.params
-            p.seed = st.seed
-            p.ideas.with = []; p.ideas.without = []
-            params = p
-        } else {
-            if case .generated(let s) = shows[ids.first ?? ""], s != params.style, LightGenParams.styles.contains(s) {
-                params = .preset(s)
-            }
-            params.locks = LightLocks()
-        }
+        let st = ids.count == 1 ? ids.first.flatMap(LightStoredVariation.load) : nil
+        var gen: String?
+        if case .generated(let s) = shows[ids.first ?? ""] { gen = s }
+        sheetStart = LightSettingsStore().sheetStart(stored: st, defaults: params, generatedStyle: gen)
+    }
+
+    /// [rows] The migration's toast, once (after the reset of the remembered settings).
+    private func migrationToast() {
+        guard !Self.isSnapshot, let app, LightSettingsMigration.takeToast() else { return }
+        let what = LightSettingsMigration.summary().map { L("lmig.was", en: " (was: {w})", ["w": $0]) } ?? ""
+        app.toasts.show(L("lmig.toast", en: "Light show settings for new shows are back to Club, every effect on Auto{w}. Saved shows are unchanged.", ["w": what]),
+                        undo: { [weak self] in
+                            LightSettingsMigration.undo()
+                            self?.params = LightSettingsStore().load()
+                        })
     }
 
     // MARK: SoundSwitch import
