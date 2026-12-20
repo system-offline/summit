@@ -566,3 +566,28 @@ fn weak_kinds_and_sung_syllables_are_held_back() {
     let plan = select(&an, &p, &lone, &[]);
     assert!(plan.treated.is_empty() && plan.skipped[0] == Some(Skip::Weak), "{:?}", plan.skipped);
 }
+
+#[test]
+fn pixel_effects_off_keeps_every_bar_one_colour() {
+    // The user turned Pixel effects off and still saw moves drawn along the bars' pixels
+    // (motion centre-out / outside-in, BarMode::Along) and the motif's pixel patterns.
+    let a = story();
+    for st in STYLES {
+        let mut p = GenParams::preset(st);
+        p.ideas = IdeaParams::auto();
+        p.movement = 0.9;
+        p.spatial.pixel_fx = "off".into();
+        let show = generate_with(a, &p);
+        for t in &show.tracks {
+            for c in &t.cues {
+                match &c.effect {
+                    Some(perform_lighting::show::Effect::Motion(m)) => {
+                        assert_eq!(m.bars, perform_lighting::motion::BarMode::Across, "{st}: a move draws along the bar pixels with Pixel effects off")
+                    }
+                    Some(perform_lighting::show::Effect::Pixel(_)) => panic!("{st}: a pixel pattern with Pixel effects off"),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
