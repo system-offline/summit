@@ -219,7 +219,13 @@ private let fxParts: [(Int, String, Color)] = [(1, "V", Color(hex: 0xFF6FB5)), (
 struct PerformFXStrip: View {
     let model: PerformModel
     let width: CGFloat
-    @AppStorage("perform.fx.open") private var open = true
+    /// [fixperf] Snapshot params: open / closed in memory, not written to the user's setting.
+    @Binding var override: Bool?
+    /// [fixperf] false on short 4-deck screens: the explanation line becomes the strip's tooltip (browser keeps rows).
+    var whyLine = true
+    @AppStorage("perform.fx.open") private var savedOpen = true
+    private var open: Bool { override ?? savedOpen }
+    private func toggleOpen() { if override != nil { override = !open } else { savedOpen.toggle() } }
     /// Narrow windows show one Beat FX unit at a time (FX1 / FX2 tabs).
     @AppStorage("perform.fx.tab") private var tab = 0
     @State private var fx = PerformFXModel.shared
@@ -238,9 +244,13 @@ struct PerformFXStrip: View {
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .clipped()
                 .padding(.top, 7)
-                whyLine
-                    .padding(.horizontal, Tokens.s3)
-                    .padding(.vertical, 5)
+                if whyLine {
+                    whyText
+                        .padding(.horizontal, Tokens.s3)
+                        .padding(.vertical, 5)
+                } else {
+                    Color.clear.frame(height: 4)
+                }
             } else {
                 collapsedRow.padding(.horizontal, Tokens.s3).frame(height: 24)
             }
@@ -251,7 +261,7 @@ struct PerformFXStrip: View {
     }
 
     private var toggleButton: some View {
-        Button { withAnimation(Tokens.smooth) { open.toggle() } } label: {
+        Button { withAnimation(Tokens.smooth) { toggleOpen() } } label: {
             HStack(spacing: 5) {
                 Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 8, weight: .bold))
                 Text(PerformFXS.beatFX).labelStyle(10, color: anyOn ? Tokens.hi : Tokens.muted, tracking: 1.6)
@@ -472,7 +482,7 @@ struct PerformFXStrip: View {
 
     // MARK: why
 
-    private var whyLine: some View {
+    private var whyText: some View {
         let s = fx.unit(fx.focus)
         let text: String
         if fx.focusColour {

@@ -175,7 +175,13 @@ struct PerformStemPads: View {
                 PerformDeckButton(title: StemS.prepare, icon: "waveform.path", help: StemS.prepareHelp, height: 22) {
                     stems.prepareDeck(d)
                 }
-                Text(StemS.prepareHint).font(Typo.body(10.5)).foregroundStyle(Tokens.faint).lineLimit(1)
+                ViewThatFits(in: .horizontal) {   // [fixperf] never cut mid-word: the short hint, or none (the button's tooltip says it)
+                    Text(StemS.prepareHint).font(Typo.body(10.5)).foregroundStyle(Tokens.faint).lineLimit(1).fixedSize()
+                        .uiFitAnchor("perfrow.stemsHint.\(d)")
+                    Text(StemS.prepareHintShort).font(Typo.body(10.5)).foregroundStyle(Tokens.faint).lineLimit(1).fixedSize()
+                        .uiFitAnchor("perfrow.stemsHint.\(d)")
+                    Color.clear.frame(width: 0, height: 0)
+                }
             }
         }
     }
@@ -274,6 +280,7 @@ enum StemS {
     static var allHelp: String { t("allHelp", "All stems back on at full level (the original mix)", "すべてのステムを元に戻す（元のミックス）") }
     static var prepare: String { t("prepare", "Prepare stems", "ステムを準備") }
     static var prepareHelp: String { t("prepareHelp", "Separate this track into vocals, drums, bass and instruments (about 7 seconds for a 6-minute track; kept for next time)", "この曲をボーカル・ドラム・ベース・インストに分離します（6分の曲で約7秒。次回のために保存）") }
+    static var prepareHintShort: String { t("prepareHintShort", "4 stems", "4つに分離") }   // [fixperf]
     static var prepareHint: String { t("prepareHint", "Split into vocal / drum / bass / inst", "ボーカル／ドラム／ベース／インストに分離") }
     static func separating(_ p: Int, stage: String?) -> String {
         let s = stage == "decode" ? t("decoding", "reading", "読み込み中") : stage == "encode" ? t("writing", "saving", "保存中") : t("sep", "separating", "分離中")

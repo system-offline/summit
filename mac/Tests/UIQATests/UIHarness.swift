@@ -53,6 +53,7 @@ final class UIHost {
     init<V: View>(size: CGSize, @ViewBuilder _ content: () -> V) {
         UIAnchors.enabled = true
         UIAnchors.frames = [:]
+        UIAnchors.ideals = [:]
         SummitLayoutTraceInstall()
         if !Self.launched {
             Self.launched = true
@@ -104,6 +105,26 @@ final class UIHost {
     /// Frame of the element tagged `.uiAnchor(id)` (window coordinates, top-left origin); nil = not on screen.
     func frame(_ id: String) -> CGRect? { UIAnchors.frames[id] }
 
+    /// Writes what the window shows to a PNG (2x), for before/after screenshots at exact full-screen sizes
+    /// (`--snapshot` windows are clamped to the display). Layer-backed Metal views may come out blank.
+    func savePNG(_ path: String) {
+        let v: NSView = host
+        guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+        v.cacheDisplay(in: v.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    }
+
+    /// The ideal size of an element tagged `.uiFitAnchor(id)` (what it would take untruncated).
+    func ideal(_ id: String) -> CGSize? { UIAnchors.ideals[id] }
+
+    /// Elements tagged `.uiFitAnchor` (with `prefix`) that got less width than they want: truncated labels.
+    func truncated(prefix: String, tolerance: CGFloat = 0.5) -> [String] {
+        UIAnchors.ideals.compactMap { id, ideal in
+            guard id.hasPrefix(prefix), let f = UIAnchors.frames[id], f.width > 0 else { return nil }
+            return f.width + tolerance < ideal.width ? "\(id) \(Int(f.width))<\(Int(ideal.width.rounded(.up)))" : nil
+        }.sorted()
+    }
+
     /// All anchors whose id starts with `prefix`.
     func frames(prefix: String) -> [String: CGRect] { UIAnchors.frames.filter { $0.key.hasPrefix(prefix) } }
 
@@ -145,6 +166,7 @@ final class UIHost {
         window.contentView = nil
         window.close()
         UIAnchors.frames = [:]
+        UIAnchors.ideals = [:]
     }
 }
 

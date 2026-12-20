@@ -27,7 +27,7 @@ enum PerformBrowserColumn: String, CaseIterable {
         case .artist: return (150, 70, 1000)
         case .bpm: return (50, 42, 70)
         case .key: return (42, 36, 60)
-        case .genre: return (96, 50, 400)
+        case .genre: return (96, 62, 400)   // [fixperf] min fits the GENRE header
         case .time: return (54, 50, 70)
         case .load: return (58, 58, 58)
         case .shift: return (178, 92, 240)   // [shift-match]
@@ -122,6 +122,7 @@ struct PerformBrowserTable: NSViewRepresentable {
         let scroll = PerformFitScrollView()
         scroll.documentView = table
         scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true   // [fixperf] columns wider than a very narrow pane scroll, not vanish
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
         scroll.drawsBackground = true
@@ -150,6 +151,30 @@ struct PerformBrowserTable: NSViewRepresentable {
         /// sort; they must not overwrite the current source's (or Shift match's) own sort.
         private var ready = false
         private var autoTimer: Timer?
+        /// [fixperf] A narrow list (the Lighting panel, 4 decks' wider LOAD column) folds Artist into the Title
+        /// column ("Title · Artist") so BPM, KEY, GENRE and TIME stay fully visible.
+        private(set) var artistMerged = false
+        static let mergedTitleMin: CGFloat = 90
+
+        /// Called by the scroll view on every width change: fold Artist into Title when the columns' minimums don't
+        /// fit, unfold when they fit again (with room to spare, so it doesn't flip at the edge).
+        func fitColumns(width: CGFloat) {
+            guard let table else { return }
+            let visible = table.tableColumns.filter { !$0.isHidden && $0.identifier.rawValue != "artist" }
+            // What the columns can shrink to: Title to its folded minimum, Genre to its minimum, the rest (fixed
+            // widths: BPM, KEY, TIME, LOAD) stay as wide as they are.
+            let mins = visible.reduce(0) { sum, c in
+                if c.identifier.rawValue == "title" { return sum + Self.mergedTitleMin }
+                return sum + (c.resizingMask.contains(.autoresizingMask) ? c.minWidth : c.width)
+            }
+            let need = mins + (PerformBrowserColumn.title.width.1 - Self.mergedTitleMin) + PerformBrowserColumn.artist.width.1
+            let merge = artistMerged ? width < need + 32 : width < need + 8   // margin: never flush at the edge
+            guard merge != artistMerged else { return }
+            artistMerged = merge
+            table.tableColumn(withIdentifier: .init("artist"))?.isHidden = merge
+            if !p.shiftColumn { table.tableColumn(withIdentifier: .init("title"))?.minWidth = merge ? Self.mergedTitleMin : PerformBrowserColumn.title.width.1 }
+            table.reloadData()
+        }
 
         init(_ p: PerformBrowserTable) {
             self.p = p
@@ -179,12 +204,13 @@ struct PerformBrowserTable: NSViewRepresentable {
             table.tableColumn(withIdentifier: .init("genre"))?.isHidden = np.shiftColumn   // room for Shift
             table.tableColumn(withIdentifier: .init("time"))?.isHidden = np.shiftColumn
             (table.enclosingScrollView as? PerformFitScrollView)?.tagsWanted = np.showTags && !np.shiftColumn   // [tagui]
-            table.tableColumn(withIdentifier: .init("artist"))?.isHidden = false   // never hidden (old autosaves)
+            table.tableColumn(withIdentifier: .init("artist"))?.isHidden = artistMerged   // [fixperf] only when it's in Title
             if np.shiftColumn { DispatchQueue.main.async { [weak self] in self?.fitShiftColumn() } }
             else {
                 for col in [PerformBrowserColumn.title, .artist] {
-                    if let c = table.tableColumn(withIdentifier: .init(col.rawValue)), c.minWidth != col.width.1 {
-                        c.minWidth = col.width.1
+                    let m = col == .title && artistMerged ? Self.mergedTitleMin : col.width.1   // [fixperf]
+                    if let c = table.tableColumn(withIdentifier: .init(col.rawValue)), c.minWidth != m {
+                        c.minWidth = m
                         c.width = max(c.width, c.minWidth)
                     }
                 }
@@ -292,7 +318,7 @@ struct PerformBrowserTable: NSViewRepresentable {
             switch col {
             case .index: text = "\(row + 1)"; color = NSTokens.faint
             case .title:
-                text = t.title
+                text = artistMerged && !t.artist.isEmpty ? "\(t.title)  ·  \(t.artist)" : t.title
                 if let d = p.onDeck.firstIndex(of: t.id) { badge = (performDeckLetter(d), NSColor(performDeckColor(d))) }
             case .artist: text = t.artist; color = NSTokens.muted
             case .bpm: text = t.bpm.map(String.init) ?? "—"; color = bpmOK(t) ? NSColor(Tokens.green) : NSTokens.muted
@@ -653,7 +679,8 @@ final class PerformFitScrollView: NSScrollView {
         super.layout()
         guard let t = documentView as? NSTableView else { return }
         let w = contentView.bounds.width
-        t.tableColumn(withIdentifier: .init(PerformBrowserColumn.tags.rawValue))?.isHidden = !tagsWanted || w < 860
+        t.tableColumn(withIdentifier: .init(PerformBrowserColumn.tags.rawValue))?.isHidden = !tagsWanted || w < 860   // [tagui] Tags go first
+        MainActor.assumeIsolated { (t as? PerformBrowserNSTable)?.coordinator?.fitColumns(width: w) }   // [fixperf]
         let total = t.tableColumns.filter { !$0.isHidden }.reduce(0) { $0 + $1.width }
         if abs(w - lastWidth) > 0.5 || abs(total - w) > 1 {
             lastWidth = w

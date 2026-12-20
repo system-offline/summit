@@ -169,7 +169,7 @@ struct LightBrowser: View {
             .padding(.horizontal, Tokens.s3)
             .frame(height: 32)
             Hairline(color: Tokens.lineSoft)
-            PerformBrowserPane(model: model, state: state, playOnActivate: true)
+            PerformBrowserPane(model: model, state: state, playOnActivate: true, showTitle: false)   // [fixperf] the menu above names the list
         }
     }
 
