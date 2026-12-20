@@ -23,7 +23,7 @@ use crate::xdjaz_map::{TrackInfo, PORT_MATCH};
 /// The AZ has 10 outputs: pairs 1-2, 3-4, 5-6, 7-8 = mixer channels 1–4 (to be confirmed by ear,
 /// HARDWARE_TODO.md).
 pub const AZ_PAIRS: [usize; 4] = [0, 2, 4, 6];
-const NDECK: usize = crate::command::DECKS;
+const NDECK: usize = crate::xdjaz_map::DECKS; // the hardware's 4 decks
 pub const AZ_AUDIO_NAME: &str = "XDJ-AZ";
 
 const LED_EVERY: Duration = Duration::from_millis(20);

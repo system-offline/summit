@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define PE_ABI_VERSION 1
+#define PE_ABI_VERSION 2
 
 #define PE_OK 0
 #define PE_ERR_NULL (-1)   /* null handle */
@@ -87,7 +87,11 @@ typedef struct PEDeckFrame {
     double key_shift;        /* semitones */
 } PEDeckFrame;
 
-#define PE_DECKS 4
+/* Decks the engine has (the app shows 2 or 4; idle decks cost nothing). */
+#define PE_DECKS 8
+/* FX channel value of the master bus (fx_channel commands, pe_fx_json "channel"); decks are 0..PE_DECKS-1.
+   JSON commands still read the legacy 4 as the master while the app shows at most 4 decks. */
+#define PE_FX_MASTER 255
 
 typedef struct PEFrame {
     PEDeckFrame decks[PE_DECKS];
@@ -108,7 +112,7 @@ typedef struct PEFrame {
 
 #if defined(__STDC_VERSION__) || defined(__cplusplus)
 _Static_assert(sizeof(PEDeckFrame) == 248, "PEDeckFrame layout");
-_Static_assert(sizeof(PEFrame) == 1080, "PEFrame layout");
+_Static_assert(sizeof(PEFrame) == 2072, "PEFrame layout");
 #endif
 
 /* ------------------------------------------------------------------ typed commands */

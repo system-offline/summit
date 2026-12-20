@@ -9,7 +9,7 @@ public struct FXUnitState: Decodable, Equatable, Sendable {
     public var ms: Double
     public var depth: Double
     public var on: Bool
-    /// 0...3 = deck, 4 = master
+    /// 0..<EngineFrame.maxDecks = deck, `FXChannel.master` = master
     public var channel: Int
     /// bits: 1 vocals, 2 drums, 4 bass, 8 inst; 0 = whole channel
     public var part: Int
@@ -18,8 +18,15 @@ public struct FXUnitState: Decodable, Equatable, Sendable {
     public var bpm: Double
     public var time_ms: Double
     public var locked: Bool
-    public static let off = FXUnitState(kind: "echo", beats: 0.5, ms: 0, depth: 0.5, on: false, channel: 4, part: 0,
+    public static let off = FXUnitState(kind: "echo", beats: 0.5, ms: 0, depth: 0.5, on: false, channel: FXChannel.master, part: 0,
                                         active: false, needs_stems: false, bpm: 120, time_ms: 0, locked: false)
+}
+
+/// FX channel values (`fx_channel`, `FXUnitState.channel`).
+public enum FXChannel {
+    /// The master bus (`PE_FX_MASTER`). Decks are 0..<EngineFrame.maxDecks.
+    public static let master = Int(PE_FX_MASTER)
+    public static func isDeck(_ c: Int) -> Bool { c >= 0 && c < EngineFrame.maxDecks }
 }
 
 public struct FXColourState: Decodable, Equatable, Sendable {

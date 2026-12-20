@@ -121,7 +121,7 @@ fn engine_null_output_end_to_end() {
     assert_eq!(js["decks"][0]["status"], "ready");
     assert!(js["decks"][1]["hotcues"].as_array().unwrap().iter().all(|v| v.is_null()));
     // Bad commands are rejected with a message.
-    assert!(e.command_json(r#"{"type":"play","deck":4}"#).is_err());
+    assert!(e.command_json(&format!(r#"{{"type":"play","deck":{}}}"#, perform_engine::command::DECKS)).is_err());
     assert!(e.command_json(r#"{"type":"warp"}"#).is_err());
     // Load error is reported.
     e.load(1, "/nonexistent/file.mp3", None).unwrap();

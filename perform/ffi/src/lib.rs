@@ -17,7 +17,7 @@ use std::ptr;
 use perform_engine::state::{host_seconds, host_ticks, Frame};
 use perform_engine::{Command, Engine, EqBand, HeadphoneMode, HotcueAction, JogMode, OutputConfig};
 
-pub const PE_ABI_VERSION: u32 = 1;
+pub const PE_ABI_VERSION: u32 = 2; // [perf] 2: PE_DECKS 8, PE_FX_MASTER 255
 
 pub const PE_OK: i32 = 0;
 pub const PE_ERR_NULL: i32 = -1;
@@ -146,7 +146,9 @@ pub struct PEDeckFrame {
 }
 
 /// Decks in `PEFrame.decks` (the engine has 4; Android shows 2).
-pub const PE_DECKS: usize = 4;
+pub const PE_DECKS: usize = perform_engine::command::DECKS;
+/// [fx] Channel value of the master bus in FX commands and `pe_fx_json` (decks are 0..PE_DECKS-1).
+pub const PE_FX_MASTER: u8 = perform_engine::fx::MASTER;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -409,7 +411,7 @@ pub unsafe extern "C" fn pe_load(h: *const PEEngine, deck: i32, path: *const c_c
         }
     };
     if !(0..PE_DECKS as i32).contains(&deck) {
-        set_error(format!("deck must be 0..3, got {deck}"));
+        set_error(format!("deck must be 0..{}, got {deck}", PE_DECKS - 1));
         return PE_ERR_ARG;
     }
     let bpm = if bpm.is_finite() && bpm > 0.0 { Some(bpm) } else { None };
@@ -456,7 +458,7 @@ pub fn to_command(c: &PECommand) -> Result<Command, String> {
         if (0..PE_DECKS as i32).contains(&deck) {
             Ok(deck as u8)
         } else {
-            Err(format!("deck must be 0..3, got {deck}"))
+            Err(format!("deck must be 0..{}, got {deck}", PE_DECKS - 1))
         }
     };
     let on = c.arg != 0;
@@ -643,7 +645,7 @@ pub unsafe extern "C" fn pe_waveform(h: *const PEEngine, deck: i32, bins_per_sec
     }
     let Some(e) = engine(h) else { return ptr::null_mut() };
     if !(0..PE_DECKS as i32).contains(&deck) {
-        set_error(format!("deck must be 0..3, got {deck}"));
+        set_error(format!("deck must be 0..{}, got {deck}", PE_DECKS - 1));
         return ptr::null_mut();
     }
     guard_ptr(|| {
@@ -762,7 +764,7 @@ pub unsafe extern "C" fn pe_set_track_info(
 ) -> i32 {
     let Some(e) = engine(h) else { return PE_ERR_NULL };
     if !(0..PE_DECKS as i32).contains(&deck) {
-        set_error(format!("deck must be 0..3, got {deck}"));
+        set_error(format!("deck must be 0..{}, got {deck}", PE_DECKS - 1));
         return PE_ERR_ARG;
     }
     let art = if artwork_jpeg.is_null() || artwork_len == 0 {
@@ -788,7 +790,7 @@ pub unsafe extern "C" fn pe_set_track_info(
 pub unsafe extern "C" fn pe_set_grids(h: *const PEEngine, deck: i32, gen: u64, json: *const c_char) -> i32 {
     let Some(e) = engine(h) else { return PE_ERR_NULL };
     if !(0..PE_DECKS as i32).contains(&deck) || json.is_null() {
-        set_error(format!("deck must be 0..3 and json non-null, got {deck}"));
+        set_error(format!("deck must be 0..{} and json non-null, got {deck}", PE_DECKS - 1));
         return PE_ERR_ARG;
     }
     let j = CStr::from_ptr(json).to_string_lossy().into_owned();
@@ -884,7 +886,7 @@ pub unsafe extern "C" fn pe_set_output_route(h: *const PEEngine, device: *const 
 pub unsafe extern "C" fn pe_instant_double(h: *const PEEngine, deck: i32, from: i32) -> i32 {
     let Some(e) = engine(h) else { return PE_ERR_NULL };
     if !(0..PE_DECKS as i32).contains(&deck) || !(0..PE_DECKS as i32).contains(&from) {
-        set_error(format!("decks must be 0..3, got {deck} and {from}"));
+        set_error(format!("decks must be 0..{}, got {deck} and {from}", PE_DECKS - 1));
         return PE_ERR_ARG;
     }
     guard(|| result(e.instant_double(deck as u8, from as u8)))

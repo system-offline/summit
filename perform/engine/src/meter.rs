@@ -21,9 +21,9 @@ pub const BS1770_TP: [[f32; 12]; 4] = [
 
 /// One-second buckets kept.
 pub const BUCKETS: usize = 60;
-/// Meter channels: decks 0..3, then the master bus.
+/// Meter channels: decks 0..DECKS-1, then the master bus (slot `MASTER`, the last one).
 pub const METERS: usize = crate::command::DECKS + 1;
-pub const MASTER: usize = crate::command::DECKS;
+pub const MASTER: usize = METERS - 1;
 
 /// Coefficients laid out [tap][phase], reversed in time: y[p] = Σ_j K[j][p] · window[j] with the window
 /// oldest → newest. The inner loop over 4 phases is one SIMD multiply-add per tap.

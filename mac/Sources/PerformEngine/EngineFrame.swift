@@ -13,18 +13,18 @@ public struct EngineFrame: Sendable {
 
     @usableFromInline init(raw: PEFrame) { self.raw = raw }
 
-    /// Decks the engine has (the app shows 2 or 4).
+    /// Decks the engine has (`PE_DECKS`, 8). The app shows 2 or 4 (`PerformModel.maxDecks`).
     public static let deckCount = Int(PE_DECKS)
+    /// The most decks the engine can run (headroom over what the app shows; idle decks cost nothing).
+    public static let maxDecks = Int(PE_DECKS)
 
     public var a: DeckFrame { DeckFrame(raw: raw.decks.0, hostTime: raw.host_time) }
     public var b: DeckFrame { DeckFrame(raw: raw.decks.1, hostTime: raw.host_time) }
-    /// Deck 0...3 (1–4).
+    /// Deck 0..<maxDecks (out of range: deck 0). No allocation: reads the fixed C array in place.
     public func deck(_ i: Int) -> DeckFrame {
-        switch i {
-        case 1: return b
-        case 2: return DeckFrame(raw: raw.decks.2, hostTime: raw.host_time)
-        case 3: return DeckFrame(raw: raw.decks.3, hostTime: raw.host_time)
-        default: return a
+        guard i >= 0 && i < Self.maxDecks else { return a }
+        return withUnsafeBytes(of: raw.decks) { buf in
+            DeckFrame(raw: buf.load(fromByteOffset: i * MemoryLayout<PEDeckFrame>.stride, as: PEDeckFrame.self), hostTime: raw.host_time)
         }
     }
 
