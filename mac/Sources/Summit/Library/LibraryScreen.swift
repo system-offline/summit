@@ -33,27 +33,7 @@ struct LibraryView: View {
         VStack(spacing: 0) {
             header
             Hairline()
-            // [tagui] Active tag / BPM / group filters and "More like this", as removable chips.
-            if browse.trackFilter.isActive {
-                TrackFilterChips(filter: $browse.trackFilter)
-                Hairline(color: Tokens.lineSoft)
-            }
-            if let seed = browse.likeSeed, tab == .songs {
-                MoreLikeBar(seed: seed)
-                Hairline(color: Tokens.lineSoft)
-            }
-            ZStack {
-                if visited.contains(.artists) || tab == .artists {
-                    pane(ArtistsPane(selection: $selArtists), on: tab == .artists)
-                }
-                if visited.contains(.songs) || tab == .songs {
-                    pane(SongsPane(tab: .songs, selection: $selSongs, headerSort: $sortSongs), on: tab == .songs)
-                }
-                if visited.contains(.liked) || tab == .liked {
-                    pane(SongsPane(tab: .liked, selection: $selLiked, headerSort: $sortLiked), on: tab == .liked)
-                }
-            }
-            .clipped()
+            TagPanelSplit(ids: Array(currentSelection)) { listArea(tab) }   // [tagpanel]
         }
         .onAppear { applyRoute(router.route.param); visited.insert(tab) }
         .task { if LibraryBench.enabled { await LibraryBench.run(router: router) } }
@@ -62,6 +42,41 @@ struct LibraryView: View {
             visited.insert(t)
             // Keys (Delete, ⌘A) must never reach a hidden pane's table.
             NSApp.windows.first { $0.isKeyWindow }?.makeFirstResponder(nil)
+        }
+    }
+
+    /// [tagpanel] Filter chips, More like this and the panes (the tag panel sits on their right).
+    @ViewBuilder private func listArea(_ tab: BrowseModel.Tab) -> some View {
+        @Bindable var browse = browse
+        VStack(spacing: 0) {
+        if browse.trackFilter.isActive {
+            TrackFilterChips(filter: $browse.trackFilter)
+            Hairline(color: Tokens.lineSoft)
+        }
+        if let seed = browse.likeSeed, tab == .songs {
+            MoreLikeBar(seed: seed)
+            Hairline(color: Tokens.lineSoft)
+        }
+        ZStack {
+            if visited.contains(.artists) || tab == .artists {
+                pane(ArtistsPane(selection: $selArtists), on: tab == .artists)
+            }
+            if visited.contains(.songs) || tab == .songs {
+                pane(SongsPane(tab: .songs, selection: $selSongs, headerSort: $sortSongs), on: tab == .songs)
+            }
+            if visited.contains(.liked) || tab == .liked {
+                pane(SongsPane(tab: .liked, selection: $selLiked, headerSort: $sortLiked), on: tab == .liked)
+            }
+        }
+        .clipped()
+        }
+    }
+
+    private var currentSelection: Set<String> {
+        switch tab {
+        case .artists: return selArtists
+        case .songs: return selSongs
+        case .liked: return selLiked
         }
     }
 
@@ -131,6 +146,7 @@ struct LibraryView: View {
                 .uiAnchor("lib.tagFilter")
             IconButton("tag", size: 12, active: browse.showTags, help: TagS.columnHelp) { browse.showTags.toggle() }
                 .uiAnchor("lib.tagsColumn")
+            TagPanelButton()   // [tagpanel]
             HStack(spacing: Tokens.s2) {
                 FlatButton(L("playAllShort"), icon: "play.fill", kind: .primary) { actions.play(currentIDs(), label: queueLabel) }
                     .disabled(empty).tip(Strings.libPlayTip)
