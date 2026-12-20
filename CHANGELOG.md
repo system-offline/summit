@@ -2,6 +2,16 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 22 · 2026-12-20 · 6b5d4a8
+- **Tag anything, instantly:** select any number of tracks anywhere (Library, Search, Playlists, Perform and Lighting browsers, Map, Tree, Downloads, deck titles), right-click › Add Tag or Remove Tag. Changes apply at once, one ⌘Z undoes the whole batch, and a short toast confirms it. ⌘T opens a type-to-filter tag palette. Your rekordbox My Tags are in: your beat words under Groove, your sound words under Sound.
+- **Filter the Library by tags and BPM:** the TAGS menu next to Filter includes or excludes tags (any or all) and sets a BPM range, with ±4/±8 around a tempo and optional half/double-time; active filters show as chips. A Tags column shows each track's tags, and Grouped sorts the list by a category.
+- **Manage tags in Settings › Tags:** rename, recolour, move, merge and delete, all undoable.
+- **Choruses lit on the beat in rock and pop:** sections now find choruses by how full the band gets, not just by loudness, so loud flat masters (rock, pop-punk) stop calling choruses "verse". Bar lines follow the backbeat. On 45 test tracks, choruses lit on the right beat went from 43% to 54% without stems. Regenerate a track's show to get it (Paramore "Miracle" now hits all three choruses).
+- **Fewer crashes:** quitting while a model loads no longer crashes, a MIDI controller error can't stop the app mid-set, odd values in the library (huge numbers, broken BPM) are handled, and the grid editor's audition comes back after an audio device change. A new test switches screens hundreds of times to keep Map and friends crash-free.
+- **Show videos never hang in "finishing":** a failed export now stops with its reason, and Try again re-renders it.
+- **English only:** the Japanese interface is gone.
+- **Mixer labels:** MASTER no longer wraps in the 4-deck mixer.
+
 ## Release 21 · 2026-12-19 · 704a07c
 - **Map no longer crashes** when you switch to it a second time or after full screen.
 - **Show videos heal themselves:** each rendered piece is checked before it counts, and Try again re-renders only the damaged pieces (the "Mux: chunk 40 unreadable" failure). Failed videos explain what went wrong in plain words.
