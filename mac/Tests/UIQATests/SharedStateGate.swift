@@ -1,7 +1,7 @@
 import Foundation
 
 /// [uifix] UI QA tests drive the app's process-wide singletons (PerformModel.shared, its frame driver, UIAnchors):
-/// each runs its body through this gate, one at a time.
+/// each runs its body through this gate, one at a time. [uistable] Every body starts from `UIQAState.reset()`.
 @MainActor
 enum SharedStateGate {
     private static var busy = false
@@ -12,6 +12,7 @@ enum SharedStateGate {
         defer {
             if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() }
         }
+        UIQAState.reset()
         return try await body()
     }
 }

@@ -2,7 +2,7 @@
 
 ```sh
 swift test --scratch-path .build-<you>                 # unit + integration suites (needs Engine/lib: scripts/build-engine.sh)
-scripts/uiqa.sh --scratch-path .build-<you>            # the UI QA suites (~3 min), in a process of their own
+scripts/uiqa.sh --scratch-path .build-<you>            # the UI QA suites, sharded over test processes of their own
 mac/UITests/run.sh                                      # scripted-input flows in the real app (scratch DB copy)
 ```
 
@@ -46,6 +46,33 @@ for w in stride(from: minW - 100, through: maxW + 100, by: 40) {
 }
 ```
 `LightingLayoutTests` is the worked example (the Lighting panel divider used to shift the deck strip).
+
+### Every UI QA test must…
+
+The suites share one process per shard and the app's singletons, and several runs (agents, the release train) go at
+once. Tests that ignored this failed only in full runs (sidebar collapsed to 0 mid-test, deck strip "off screen" at
+1352 wide: anchors written by a window another test left open, at its own size).
+
+1. **Run its whole body inside `SharedStateGate.run { … }`.** The gate runs one test at a time and starts each from
+   `UIQAState.reset()` (`Tests/UIQATests/UIQAState.swift`): every `UIHost` still open closed, every remembered
+   preference cleared ("never touched"), PerformModel (2 decks, empty, stopped), LightEnergy (off), LightModel's
+   snapshot side, BrowseModel's tabs / filters / sort, the tag palette and Map's live layer back to defaults.
+   Don't rely on anything an earlier test did, and don't call `UIQAEnv.setUp()`-style setup outside the gate.
+2. **Set the state it needs after that, inside the gate** (`UserDefaults.standard.set(…)`, `deckCount`, loading a
+   track…). No need to restore it: the next test's reset does. If the test changes a process-wide model or static
+   that `reset()` doesn't know yet, **add it to `UIQAState.reset()`** in the same commit.
+3. **Close its hosts** (`defer { h.close() }`); never keep a window across tests (a fixture `static var` window is
+   closed by the reset anyway, and must be rebuilt per test).
+4. **Live in a `@Suite(.serialized)` inside `extension UIQA { … }`** (the `UIQA` suite gates the run on `SUMMIT_UIQA=1`).
+5. **Never read the user's real data through the home folder**: the prefs domain is per process; for read-only
+   inputs from `~/summit` use `SUMMIT_REAL_HOME` (as `UIQAEnv` does for the venues), never write there.
+6. **Pass alone and in the full run**: `scripts/uiqa.sh --filter YourSuite`, then the plain `scripts/uiqa.sh`.
+
+`scripts/uiqa.sh` builds once, then runs the suites in shards (test processes at once) and `IdleBudgetTests` alone at
+the end (it measures main-thread CPU). Each process gets a preferences domain of its own: UserDefaults ignore
+`CFFIXED_USER_HOME`, and every `swift test` on the machine otherwise shares the `swiftpm-testing-helper` domain. A new
+suite runs in the "rest" shard automatically; if it takes over a minute, give it a place in a balanced shard
+(`shardA/B/C` in the script). `--filter` / `--skip` run one process; `SUMMIT_UIQA_SHARDS=1` runs everything in one.
 
 ### Suites
 
