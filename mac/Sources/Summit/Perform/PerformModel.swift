@@ -421,7 +421,10 @@ final class PerformModel {
             let p = PerformPerfStats(fps: Double(statFrames) / (now - statStart), avgMs: statSum / Double(max(statFrames, 1)),
                               maxMs: statMax, hitches: hitchCount, frames: totalFrames, refreshHz: lastInterval > 0 ? 1 / lastInterval : 0)
             lastPerf = p
-            if controllerPanelVisible { perf = p }   // [uifix] only the controller panel shows it: no 1 Hz re-render otherwise
+            // [uifix] Only the controller panel shows it (no 1 Hz re-render otherwise), and at the idle rate it is
+            // shown once ("idle") rather than every second: each update re-lays out the window.
+            let idleNow = driver?.idle == true
+            if controllerPanelVisible, !idleNow || abs(perf.refreshHz - p.refreshHz) > 0.5 { perf = p }
             if perfLog {
                 FileHandle.standardError.write(String(format: "perf: %.1f fps (display %.0f Hz) frame cb avg %.3f ms max %.3f ms, hitches %d / %d frames, audio load %.1f%%\n",
                                                       p.fps, p.refreshHz, p.avgMs, p.maxMs, p.hitches, p.frames, Double(output.load) * 100).data(using: .utf8)!)

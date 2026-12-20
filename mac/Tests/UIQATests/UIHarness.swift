@@ -115,6 +115,16 @@ final class UIHost {
         Double(layoutPasses { pump(seconds) }) / seconds
     }
 
+    /// Main-thread CPU use (percent of one core) while pumping for `seconds`: everything the app does on the main
+    /// thread (SwiftUI updates, layout, timers, frame sinks), whatever caused it. Thread CPU time, so other threads
+    /// and other processes don't count.
+    func mainThreadCPU(over seconds: Double) -> Double {
+        func now() -> Double { var t = timespec(); clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return Double(t.tv_sec) + Double(t.tv_nsec) / 1e9 }
+        let c0 = now(), w0 = CACurrentMediaTime()
+        pump(seconds)
+        return 100 * (now() - c0) / (CACurrentMediaTime() - w0)
+    }
+
     /// Who asked for layout during the last measurement (for failure messages).
     func layoutReport() -> String {
         SummitLayoutTraceCounts().sorted { $0.value.intValue > $1.value.intValue }.prefix(10)

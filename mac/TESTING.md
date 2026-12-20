@@ -48,7 +48,7 @@ for w in stride(from: minW - 100, through: maxW + 100, by: 40) {
 
 | Suite | Guards |
 |---|---|
-| `IdleBudgetTests` | Idle ≤ 4 whole-window layouts/s on Perform (empty, 2 and 4 decks paused), Lighting, Library, Downloads, Settings; playing 2 decks ≤ 4 layouts/s with frame sinks fed ≥ 55 Hz; frame driver at its idle rate when nothing moves; blink clock stops when nothing blinks. |
+| `IdleBudgetTests` | Idle ≤ 0.5 whole-window layouts/s on Perform (empty, 2 and 4 decks paused), Lighting, Library, Downloads, Settings; playing 2 decks ≤ 1.5 layouts/s (the Controller panel's 1 Hz stats) with frame sinks fed ≥ 55 Hz; frame driver at its idle rate when nothing moves; no blinkers while every deck plays. |
 | `LightingLayoutTests` | Dragging the Lighting panel divider min → max never moves the deck strip; no overlap; nothing off screen; stage ≥ 300 pt. All full-screen sizes, 2 and 4 decks. |
 | `FullScreenLayoutTests` | Perform, Lighting, Library, Downloads, Settings at every full-screen size: window exactly that size, every anchor inside it, Perform deck controls don't overlap. |
 
@@ -60,9 +60,10 @@ for w in stride(from: minW - 100, through: maxW + 100, by: 40) {
 - A sink must not change its intrinsic size per frame (`PerformLiveLabel` has none): an intrinsic-size change makes
   SwiftUI re-lay out the whole window.
 - No `TimelineView(.animation)`, `TimelineView(.periodic(from: .now, …))` or `repeatForever` on screens that stay open.
-  Blinks use `PerformBlink` (one shared 2 Hz clock, running only while something blinks); indeterminate progress uses
-  Core Animation (`SyncSweep`).
-- Polls publish to observed state only when the value changed.
+  Blinks use `PerformBlink` (the lit half is a layer that Core Animation switches on and off: no SwiftUI update per
+  blink); indeterminate progress uses Core Animation (`SyncSweep`).
+- Polls publish to observed state only when the value changed. Diagnostic readouts (the Controller panel's frame
+  stats) update at most once a second, and not at all while idle.
 - The frame driver drops to `FrameDriver.idleHz` when nothing moves and returns to the display rate on the next
   frame something does (`PerformModel.wake()` on deck commands and waveform input).
 

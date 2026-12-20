@@ -239,7 +239,7 @@ final class StemsQueue {
             if f.ok { changed = readyPaths.insert(f.path).inserted || changed }
             else if batch?.paths.contains(f.path) == true { batch?.failed += 1 }
         }
-        workingPaths = working
+        if working != workingPaths { workingPaths = working }
         if st != status { status = st }
         if let b = batch, working.isEmpty, Date().timeIntervalSince(b.touched) > 1.5 {   // batch finished
             let failed = b.failed

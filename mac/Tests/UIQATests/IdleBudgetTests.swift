@@ -35,8 +35,11 @@ extension UIQA {
         return f
     }
 
-    static let idleBudget = 4.0
-    static let playingBudget = 4.0
+    static let idleBudget = 0.5   // nothing redraws through SwiftUI when nothing moves
+    /// Main-thread CPU (% of one core) when nothing moves: the "idle ≤ 3 %" target for the whole app, of which the
+    /// main thread is most. Measured on the test's main thread (thread CPU time), so a busy machine doesn't fail it.
+    static let idleCPUBudget = 3.0   // debug build, harness pump included (~0.6 %)
+    static let playingBudget = 1.5   // the Controller panel's 1 Hz frame-loop stats (a "why" view)
 
     private func go(_ f: Fixture, _ s: Screen) {
         f.app.router.go(s)
@@ -71,7 +74,10 @@ extension UIQA {
         let r = f.host.layoutRate(over: 3)
         #expect(r <= Self.idleBudget, "Perform, 2 decks loaded + paused: \(r) layouts/s (budget \(Self.idleBudget))\n\(f.host.layoutReport())")
         #expect(PerformModel.shared.isIdleRate, "nothing moves: the frame driver should be at its idle rate")
-        #expect(PerformBlinkClock.shared.isRunning, "paused decks blink their CUE / PLAY keys")
+        #expect(PerformBlinkView.live > 0, "paused decks blink their CUE / PLAY keys")
+        #expect(PerformBlinkView.blinking == PerformBlinkView.live, "every blinker has its Core Animation blink")
+        let cpu = f.host.mainThreadCPU(over: 3)
+        #expect(cpu <= Self.idleCPUBudget, "Perform, 2 decks loaded + paused: main thread \(cpu) % CPU (budget \(Self.idleCPUBudget))")
             }
     }
 
@@ -84,6 +90,8 @@ extension UIQA {
         f.host.pump(2.0)
         let r = f.host.layoutRate(over: 3)
         #expect(r <= Self.idleBudget, "Perform, 4 decks loaded + paused: \(r) layouts/s\n\(f.host.layoutReport())")
+        let cpu = f.host.mainThreadCPU(over: 3)
+        #expect(cpu <= Self.idleCPUBudget, "Perform, 4 decks loaded + paused: main thread \(cpu) % CPU (budget \(Self.idleCPUBudget))")
         PerformModel.shared.deckCount = 2
             }
     }
@@ -108,7 +116,7 @@ extension UIQA {
         #expect(r <= Self.playingBudget, "Perform, 2 decks playing: \(r) whole-window layouts/s (budget \(Self.playingBudget))\n\(f.host.layoutReport())")
         #expect(hz >= 55, "frame sinks (waveforms, times) fed at \(hz) Hz while playing; want ≥ 55")
         #expect(!m.isIdleRate)
-        #expect(!PerformBlinkClock.shared.isRunning, "nothing blinks while both decks play: the blink clock must stop")
+        #expect(PerformBlinkView.live == 0, "nothing blinks while both decks play")
             }
     }
 
@@ -121,6 +129,8 @@ extension UIQA {
         f.host.pump(1.0)
         let r = f.host.layoutRate(over: 2)
         #expect(r <= Self.idleBudget, "\(s.rawValue), idle: \(r) layouts/s\n\(f.host.layoutReport())")
+        let cpu = f.host.mainThreadCPU(over: 2)
+        #expect(cpu <= Self.idleCPUBudget, "\(s.rawValue), idle: main thread \(cpu) % CPU (budget \(Self.idleCPUBudget))")
         go(f, .perform)
             }
     }

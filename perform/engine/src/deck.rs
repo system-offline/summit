@@ -1709,6 +1709,20 @@ impl Deck {
             self.lp.set_g(self.lp_g[1]);
             self.hp.set_g(self.hp_g[1]);
         }
+        // [uifix] A silent block through filters at rest gives exactly silence: skip the work. (A loaded, paused deck
+        // otherwise ran its EQ / filter on zeros forever: ~3 % of a core per idle app.)
+        if !sweeping
+            && self.eq_s.iter().all(|s| s.settled())
+            && self.eq_mix.settled()
+            && self.lp_wet.settled()
+            && self.hp_wet.settled()
+            && chunk[..2 * m].iter().all(|&x| x == 0.0)
+            && self.iso.settle_quiet()
+            && self.lp.settle_quiet()
+            && self.hp.settle_quiet()
+        {
+            return;
+        }
         for f in 0..m {
             if sweeping {
                 let t = (f + 1) as f32 / m as f32;

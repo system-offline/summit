@@ -79,7 +79,7 @@ final class RecModel {
         tickN += 1
         guard let e = engine else {
             if status.recording { status = .idle }
-            health = nil
+            if health != nil { health = nil }
             if CACurrentMediaTime() > fastUntil && playingPath == nil { timer?.invalidate(); timer = nil }
             return
         }

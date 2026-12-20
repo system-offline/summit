@@ -1,3 +1,4 @@
+import AppKit
 import SummitUI
 import SwiftUI
 
@@ -53,10 +54,9 @@ struct PerformDeckGroup<Content: View>: View {
     }
 }
 
-/// The CDJ "waiting" blink: content gets `on` from one shared 2 Hz clock (wall-clock phase), so every blinking key
-/// blinks in unison. [uifix] Only the small blinking view reads the clock, so a blink re-renders that view alone; the
-/// clock's timer runs only while something blinks. (The old per-key `TimelineView(.periodic(from: .now, …))` made the
-/// whole window lay out every display frame while a loaded deck sat paused.)
+/// The CDJ "waiting" blink at 2 Hz on the wall-clock phase, so every blinking key blinks in unison. [uifix] Blinked by
+/// Core Animation (see `PerformBlinking`): the old per-key `TimelineView(.periodic(from: .now, …))` made the whole
+/// window lay out every display frame while a loaded deck sat paused.
 struct PerformBlink<Content: View>: View {
     let active: Bool
     @ViewBuilder let content: (Bool) -> Content
@@ -71,57 +71,67 @@ struct PerformBlink<Content: View>: View {
     }
 }
 
+/// [uifix] A blink costs the app nothing: the "off" half is the SwiftUI view, the "on" half is drawn once into a
+/// layer over it, and Core Animation (in the render server) switches that layer on and off at 2 Hz. No SwiftUI state
+/// changes, so no view update and no window layout per blink. (A SwiftUI clock or TimelineView re-laid out the whole
+/// window on every tick: 20-50 % of a core with two paused decks.)
 private struct PerformBlinking<Content: View>: View {
     let content: (Bool) -> Content
     var body: some View {
-        content(PerformBlinkClock.shared.on)
-            .transaction { $0.animation = nil }   // a blink is a hard on/off, never an animation
-            .onAppear { PerformBlinkClock.shared.retain() }
-            .onDisappear { PerformBlinkClock.shared.release() }
+        content(false)
+            .overlay { PerformBlinkLayer(on: AnyView(content(true))).allowsHitTesting(false) }
     }
 }
 
-/// [uifix] One 2 Hz clock for every blinking control. Ticks only while at least one blinker is on screen.
-@MainActor @Observable
-final class PerformBlinkClock {
-    static let shared = PerformBlinkClock()
-    private(set) var on = true
-    @ObservationIgnored private(set) var users = 0
-    @ObservationIgnored private var timer: Timer?
-    /// Ticks so far (tests: the clock stops when nothing blinks).
-    @ObservationIgnored private(set) var ticks = 0
-
-    var isRunning: Bool { timer != nil }
-
-    func retain() {
-        users += 1
-        guard timer == nil else { return }
-        on = Self.phase()
-        // Fire on the half-second boundaries of the wall clock, so separate windows blink together.
-        let now = Date().timeIntervalSinceReferenceDate
-        let next = Date(timeIntervalSinceReferenceDate: (now * 2).rounded(.down) / 2 + 0.5)
-        let t = Timer(fire: next, interval: 0.5, repeats: true) { _ in
-            MainActor.assumeIsolated { PerformBlinkClock.shared.tick() }
-        }
-        t.tolerance = 0.02
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+private struct PerformBlinkLayer: NSViewRepresentable {
+    let on: AnyView
+    func makeNSView(context: Context) -> PerformBlinkView {
+        let v = PerformBlinkView()
+        v.host.rootView = AnyView(on.environment(\.self, context.environment))
+        return v
     }
-
-    func release() {
-        users = max(0, users - 1)
-        guard users == 0 else { return }
-        timer?.invalidate()
-        timer = nil
+    func updateNSView(_ v: PerformBlinkView, context: Context) {
+        v.host.rootView = AnyView(on.environment(\.self, context.environment))
     }
+}
 
-    private func tick() {
-        ticks += 1
-        let v = Self.phase()
-        if v != on { on = v }
+/// The "on" half of a blinking control, blinked by a Core Animation keyframe animation on the wall-clock half
+/// second (so every blinker on screen, in any window, blinks together).
+final class PerformBlinkView: NSView {
+    /// Blinkers currently in a window (tests: nothing blinks while every deck plays).
+    @MainActor static var live: Int { all.allObjects.filter { $0.window != nil }.count }
+    /// Of those, how many have their blink animation attached (tests).
+    @MainActor static var blinking: Int {
+        all.allObjects.filter { $0.window != nil && $0.layer?.animation(forKey: "blink") != nil }.count
     }
+    @MainActor private static let all = NSHashTable<PerformBlinkView>.weakObjects()
+    let host = NSHostingView<AnyView>(rootView: AnyView(EmptyView()))
 
-    private static func phase() -> Bool { Int(Date().timeIntervalSinceReferenceDate * 2 + 0.01) % 2 == 0 }
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        host.sizingOptions = []
+        addSubview(host)
+        Self.all.add(self)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func layout() { super.layout(); host.frame = bounds }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let layer, window != nil else { return }
+        let a = CAKeyframeAnimation(keyPath: "opacity")
+        a.values = [1, 0]
+        a.keyTimes = [0, 0.5, 1]
+        a.calculationMode = .discrete
+        a.duration = 1
+        a.repeatCount = .infinity
+        a.isRemovedOnCompletion = false
+        a.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) - Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1)
+        layer.add(a, forKey: "blink")
+    }
 }
 
 /// Press feedback: a quick squash with a spring back.

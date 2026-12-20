@@ -109,7 +109,7 @@ struct PerformControllerPanel: View {
         let p = model.perf
         return VStack(alignment: .leading, spacing: 3) {
             Text(PerfS.displayTitle).labelStyle(9.5, tracking: 1.4)
-            row(PerfS.frameRate, String(format: "%.0f fps · %.0f Hz", p.fps, p.refreshHz))
+            row(PerfS.frameRate, String(format: "%.0f fps · %.0f Hz", p.fps, p.refreshHz) + (p.refreshHz > 0 && p.refreshHz <= Double(FrameDriver.idleHz) + 0.5 ? PerfS.idleNote : ""))
             row(PerfS.drawTime, String(format: "%.2f ms (max %.2f)", p.avgMs, p.maxMs))
             row(PerfS.hitches, "\(p.hitches) / \(p.frames)")
         }
