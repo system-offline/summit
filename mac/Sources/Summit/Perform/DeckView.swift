@@ -58,7 +58,9 @@ struct PerformDeckPanel: View {
                     if features && !compact { featureRow }   // [xdjaz] slip / Q / master / memory cues
                     if more && !compact {
                         pads
-                        ViewThatFits(in: .horizontal) { loops; loopJumpRow(full: false) }   // [deckstyle] narrow decks
+                        CachedFit(key: "loops|\(jumpKey)", count: 2) { i in   // [deckstyle] narrow decks
+                            if i == 0 { loops } else { loopJumpRow(full: false) }
+                        }
                             .uiAnchor("perfrow.loops.\(d)")
                         PerformStemPads(d: d, model: model, emptyReason: emptyReason)   // Stems (PerformStems.swift)
                     }
@@ -88,13 +90,30 @@ struct PerformDeckPanel: View {
 
     /// [fourdeck] The title keeps at least 110 pt: art, the light strip and the grid-editor icon go first, in that
     /// order, as the deck narrows (grid & cues stay in the title's right-click menu).
+    /// [perfui] CachedFit, not ViewThatFits: re-measured only when something that changes the header's ideal width
+    /// changes (`headerKey`), not on every layout pass (the deck switch re-measured 4 levels × every enclosing stack).
     private var header: some View {
-        ViewThatFits(in: .horizontal) {
-            header(level: 0)
-            header(level: 1)
-            header(level: 2)
-            header(level: 3)
-        }
+        CachedFit(key: headerKey, count: 4) { level in header(level: level) }
+    }
+
+    /// Everything the header's ideal width depends on. The title's ideal is fixed (110 / 60 pt), so its text isn't here.
+    private var headerKey: String {
+        let k = model.key(of: d)
+        let bpm = deck.effectiveBPM.map { String(format: "%.1f", $0) } ?? "—"
+        let sub = isMasterShown ? "M" : (deck.bpm.map { PerfS.orig(String(format: "%.1f", $0)) } ?? PerfS.noBPM)
+        let id = model.trackIDs[d]
+        return "header|\(d)|\(compact)|\(four)|\(id != nil)|\(bpm)|\(sub)|\(k.key ?? "—")|\(k.shifted ?? "")|\(Self.lightKey(d, id))"
+    }
+
+    /// What changes the Lighting deck strip's width (LightDeckStrip, LightRoleTag).
+    static func lightKey(_ d: Int, _ id: String?) -> String {
+        guard let id else { return "-" }
+        let m = LightModel.shared
+        guard m.isOn || m.shows[id] != nil else { return "-" }
+        let s = m.mix
+        let tag = m.isOn && s.mode == .auto && s.roles.indices.contains(d)
+            ? "\(LightMixText.tag(s, d) ?? "·")|\(s.hold == d)|\(s.choices.indices.contains(d) && s.choices[d] != .auto)" : ""
+        return "\(m.isOn)|\(String(describing: m.shows[id]))|\(m.deckLight.indices.contains(d) ? String(describing: m.deckLight[d]) : "")|\(tag)"
     }
 
     /// level 0 = everything, 1 = no art, 2 = also no light strip, 3 = also no grid-editor icon.
@@ -238,14 +257,20 @@ struct PerformDeckPanel: View {
     /// Wide: KEY LOCK as a word and the range picker. Narrow decks (small windows): lock icon, no picker
     /// (the ±8 under the tempo fader still cycles the range), so nothing spills onto the mixer.
     private var transport: some View {
-        ViewThatFits(in: .horizontal) {
-            transportRow(compact: compact)
-            if !compact {   // [fixperf] KEY LOCK and the range picker stay (Japanese, 1352 pt): the RANGE word goes first,
-                transportRow(compact: false, rangeLabel: false)   // then the KEY LOCK word (lock icon)
-                transportRow(compact: false, rangeLabel: false, keylockIcon: true)
-                transportRow(compact: false, rangeLabel: false, keylockIcon: true, smallKeys: true)
+        // [perfui] CachedFit, not ViewThatFits: the candidates' widths depend only on these inputs.
+        let key = "transport|\(compact)|\(four)|\(deck.synced && deck.master)|\(Int(deck.pitchRange))|\(more)|\(deck.keylock)"
+        return CachedFit(key: key, count: compact ? 2 : 5) { i in
+            if compact {
+                transportRow(compact: true)
+            } else {
+                switch i {   // [fixperf] KEY LOCK and the range picker stay (Japanese, 1352 pt): the RANGE word goes first,
+                case 0: transportRow(compact: false)
+                case 1: transportRow(compact: false, rangeLabel: false)   // then the KEY LOCK word (lock icon)
+                case 2: transportRow(compact: false, rangeLabel: false, keylockIcon: true)
+                case 3: transportRow(compact: false, rangeLabel: false, keylockIcon: true, smallKeys: true)
+                default: transportRow(compact: true)
+                }
             }
-            transportRow(compact: true)
         }
     }
 
@@ -332,7 +357,8 @@ struct PerformDeckPanel: View {
 
     // [xdjaz] slip, quantize, master, memory cues (the XDJ-AZ's buttons, also here)
     private var featureRow: some View {
-        ViewThatFits(in: .horizontal) { featureRow(short: false); featureRow(short: true) }
+        let dyn = deck.gridDynamic && deck.hasDynamicGrid
+        return CachedFit(key: "feature|\(dyn)|\(deck.memoryCues.count)", count: 2) { i in featureRow(short: i == 1) }
     }
 
     /// short: MASTER as a crown icon and no memory count, for narrow decks.
@@ -383,7 +409,7 @@ struct PerformDeckPanel: View {
     }
 
     private var loopJumpRow: some View {
-        ViewThatFits(in: .horizontal) { loopJumpRow(full: true); loopJumpRow(full: false) }
+        CachedFit(key: "loopjump|\(four)|\(jumpKey)", count: 2) { i in loopJumpRow(full: i == 0) }
     }
 
     /// full: a loop glyph and EXIT; otherwise a lit loop button exits (as it always does).
@@ -449,6 +475,9 @@ struct PerformDeckPanel: View {
             .environment(library)
         }
     }
+
+    /// The beat-jump size label (its digits change the jump control's width).
+    private var jumpKey: Int { PerformModel.jumpSizes.contains(model.jumpBeats[d]) ? Int(model.jumpBeats[d]) : 4 }
 
     private var loopReason: String? { emptyReason ?? (deck.bpm == nil ? PerfS.loopNoBPM : nil) }
 

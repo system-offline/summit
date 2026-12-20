@@ -11,6 +11,8 @@ import Testing
 extension UIQA {
 @MainActor @Suite(.serialized) struct DeckSwitchTests {
     static let budget = 0.5   // seconds; target < 150 ms, generous for a loaded machine
+    /// [perfui] Regression guard: ~430 ms measured after the deck rows' CachedFit, ~730 ms before.
+    static let medianGuard = 0.65
 
     /// Wall time of one switch: the model change, then run-loop turns + layout + display until nothing is pending.
     static func switchTime(_ h: UIHost, to n: Int) -> Double {
@@ -58,10 +60,15 @@ extension UIQA {
         }
         let report = times.map { "→\($0.0): \(Int($0.1 * 1000)) ms" }.joined(separator: ", ")
         print("[deckswitch] \(report)")
+        // [perfui] Hard guard on the gain so far (CachedFit in the deck rows / header: ~730 -> ~430 ms median): the
+        // median switch must stay under `medianGuard` while the 150 ms target is still open.
+        let median = times.map(\.1).sorted()[times.count / 2]
+        #expect(median < Self.medianGuard, "median switch \(Int(median * 1000)) ms (guard \(Int(Self.medianGuard * 1000)) ms): \(report)")
         // The first switch each way may build views for the first time; every one must stay inside the budget.
         // Known issue until the deck panels' nested ViewThatFits / stack probing is cut (~650-750 ms today):
         // the switch re-measures every deck panel (each ViewThatFits candidate, probed twice per enclosing stack).
-        withKnownIssue("2 ⇄ 4 deck switch ~700 ms: nested ViewThatFits in PerformDeckPanel", isIntermittent: true) {
+        // [perfui] Left: the browser header's and the FX row's ViewThatFits (~200 ms together, measured by removing them).
+        withKnownIssue("2 ⇄ 4 deck switch ~400-500 ms: ViewThatFits in the browser header and the FX row", isIntermittent: true) {
             for (n, t) in times {
                 #expect(t < Self.budget, "switch to \(n) decks took \(Int(t * 1000)) ms (budget \(Int(Self.budget * 1000)) ms): \(report)")
             }
