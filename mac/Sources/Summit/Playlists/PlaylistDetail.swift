@@ -252,8 +252,8 @@ struct PlaylistDetail: View {
         let editable = shown.editable
         let visible: (String) -> Bool = { library.index(of: $0) != nil }
         return TrackTable(
-            tracks: tracks, columns: BrowseModel.shared.showTags ? [.index, .liked, .title, .artist, .tags, .bpm, .key, .time] : [.index, .liked, .title, .artist, .bpm, .key, .time],   // [tagui]
-            selection: $selection, sort: $sort, playingID: player.currentID, autosaveName: BrowseModel.shared.showTags ? "playlist.tags" : "playlist",
+            tracks: tracks, columns: [.index, .liked, .title, .artist, .bpm, .key, .time],   // no Tags column in playlists (user: adds no information)
+            selection: $selection, sort: $sort, playingID: player.currentID, autosaveName: "playlist",
             onActivate: { t, list in
                 player.play(ids: list.map(\.id), startAt: list.firstIndex(where: { $0.id == t.id }) ?? 0, label: shown.name)
             },

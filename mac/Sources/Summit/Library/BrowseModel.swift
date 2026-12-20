@@ -78,8 +78,9 @@ final class BrowseModel {
     /// [tagui] "More like this": the Songs tab lists the tracks sharing the most tags with this one.
     var likeSeed: String?
     /// Show the Tags column in the track tables.
-    var showTags: Bool = UserDefaults.standard.object(forKey: "tracks.tagsColumn") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(showTags, forKey: "tracks.tagsColumn") }
+    /// Off unless turned on with the tag button in the Library (new key: the first default was on).
+    var showTags: Bool = UserDefaults.standard.object(forKey: "tracks.tagsColumn.v2") as? Bool ?? false {
+        didSet { UserDefaults.standard.set(showTags, forKey: "tracks.tagsColumn.v2") }
     }
 
     /// [tagui] The tag store's revision when it matters to a list (a filter or the Grouped order), else 0.

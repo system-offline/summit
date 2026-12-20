@@ -194,6 +194,7 @@ extension UIQA {
                     for sc in scrolls {
                         let t = sc.documentView as! NSTableView
                         let tags = t.tableColumn(withIdentifier: .init(TrackColumn.tags.rawValue))
+                        if route.screen == .playlists { #expect(tags == nil, "\(tag): playlists have no Tags column"); continue }
                         do {
                             #expect(tags?.isHidden == false, "\(tag): Tags column hidden at full screen")
                             // Chips draw in the visible rows.
