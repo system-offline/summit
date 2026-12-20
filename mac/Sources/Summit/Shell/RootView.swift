@@ -7,19 +7,29 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
     @AppStorage("sidebar.width") private var sidebarWidth: Double = Tokens.sidebarWidth
     @AppStorage("sidebar.collapsed") private var collapsed = false
+    /// [fixlib] Whether the window shows its traffic lights (windowed), or not (full screen, borderless).
+    @State private var chrome = WindowChrome.State()
+
+    /// [fixlib] The widest the sidebar may be in a window this wide: 360 pt, never over 30 % of the window, and the
+    /// screen keeps ≥ 880 pt. Dragging wider stops there (it used to flip to the 60 pt icon rail).
+    static func sidebarCap(_ windowWidth: CGFloat) -> CGFloat {
+        max(176, min(360, windowWidth * 0.3, windowWidth - 880))
+    }
 
     var body: some View {
         GeometryReader { g in
-        // Narrow windows get the icon-only sidebar, like the web app at ≤ 1180 px: below 1100 pt, or earlier when the
-        // sidebar is dragged wide enough to squeeze the screen under ~880 pt.
-        let compact = g.size.width < 1100 || g.size.width - sidebarWidth < 880
+        // Narrow windows get the icon-only sidebar, like the web app at ≤ 1180 px. Only the window's width decides:
+        // dragging the sidebar wider never turns it into the rail (QA: wider became narrower).
+        let compact = g.size.width < 1100
+        let cap = Self.sidebarCap(g.size.width)
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 if !collapsed {
                     Sidebar(compact: compact)
-                        .frame(width: compact ? 60 : max(176, sidebarWidth))
+                        .frame(width: compact ? 60 : min(max(176, sidebarWidth), cap))
+                        .uiAnchor("sidebar")
                         .transition(.move(edge: .leading))
-                    if compact { Hairline(.vertical) } else { SidebarDivider(width: $sidebarWidth) }
+                    if compact { Hairline(.vertical) } else { SidebarDivider(width: $sidebarWidth, maxWidth: cap).uiAnchor("sidebar.divider") }
                 }
                 VStack(spacing: 0) {
                     TopBar(sidebarCollapsed: collapsed)
@@ -34,7 +44,11 @@ struct RootView: View {
         }
         .overlay { if ShellWindows.shared?.activeID == nil { ToastOverlay(center: model.toasts).padding(.bottom, Tokens.playerBarHeight) } }   // toasts in the window in use (Windows agent)
         .background(Tokens.bg)
-        .ignoresSafeArea(.container, edges: .top)
+        // Windowed, the content runs under the hidden title bar (the traffic lights sit over the sidebar / top bar).
+        // Full screen it stays inside the safe area, so nothing sits under the notch or the menu bar.
+        .ignoresSafeArea(.container, edges: chrome.fullScreen ? [] : .top)
+        .background(WindowChrome(state: chrome))
+        .environment(\.trafficLights, chrome.trafficLights)
         .foregroundStyle(Tokens.text)
         .font(Typo.body())
         .preferredColorScheme(.dark)
@@ -68,7 +82,7 @@ struct ScreenHost: View {
                     router.go(.settings)
                 }
             } else if let err = model.library.state.errorMessage {
-                EmptyState("Library didn't load", symbol: "exclamationmark.triangle", message: err, actionTitle: "Try again") {
+                EmptyState(L("shell.libFailed", en: "Library didn't load", ja: "ライブラリを読み込めませんでした"), symbol: "exclamationmark.triangle", message: err, actionTitle: L("set.retry", en: "Try again", ja: "再試行")) {
                     Task { await model.reload() }
                 }
             } else {
@@ -113,9 +127,10 @@ struct LoadingView: View {
     }
 }
 
-/// Drag to resize the sidebar (176…360 pt); double-click resets.
+/// Drag to resize the sidebar (176 pt … `maxWidth`, at most 360); double-click resets.
 struct SidebarDivider: View {
     @Binding var width: Double
+    var maxWidth: CGFloat = 360
     @State private var start: Double?
     @State private var hover = false
     var body: some View {
@@ -125,11 +140,63 @@ struct SidebarDivider: View {
                 .onHover { h in hover = h; if h { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
                 .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { g in
-                        if start == nil { start = width }
-                        width = min(max((start ?? width) + g.translation.width, 176), 360)
+                        // Start from what is shown (a stored width over the cap is shown at the cap).
+                        if start == nil { start = min(width, Double(maxWidth)) }
+                        width = min(max((start ?? width) + g.translation.width, 176), Double(maxWidth))
                     }
                     .onEnded { _ in start = nil })
                 .onTapGesture(count: 2) { width = Tokens.sidebarWidth })
+    }
+}
+
+/// [fixlib] Reads the hosting window's chrome: full screen or not, traffic lights shown or not (a borderless or
+/// full-screen window has none). The top bar's traffic-light gap and the safe-area handling follow it.
+struct WindowChrome: NSViewRepresentable {
+    @Observable final class State {
+        var fullScreen = false
+        var trafficLights = false
+    }
+    let state: State
+
+    func makeNSView(context: Context) -> Reader { Reader(state: state) }
+    func updateNSView(_ v: Reader, context: Context) {}
+
+    final class Reader: NSView {
+        let state: State
+        private var observers: [NSObjectProtocol] = []
+        init(state: State) { self.state = state; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { fatalError() }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard let w = window else { return }
+            for n in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
+                      NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: n, object: w, queue: .main) { [weak self] note in
+                    MainActor.assumeIsolated { self?.read(entering: note.name == NSWindow.willEnterFullScreenNotification ? true
+                                                          : note.name == NSWindow.willExitFullScreenNotification ? false : nil) }
+                })
+            }
+            read(entering: nil)
+        }
+        private func read(entering: Bool?) {
+            guard let w = window else { return }
+            let full = entering ?? w.styleMask.contains(.fullScreen)
+            let lights = !full && w.styleMask.contains(.titled) && w.standardWindowButton(.closeButton).map { !$0.isHidden } == true
+            if state.fullScreen != full { state.fullScreen = full }
+            if state.trafficLights != lights { state.trafficLights = lights }
+        }
+        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+    }
+}
+
+private struct TrafficLightsKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    /// [fixlib] The window shows traffic lights at its top left (windowed); false in full screen.
+    var trafficLights: Bool {
+        get { self[TrafficLightsKey.self] }
+        set { self[TrafficLightsKey.self] = newValue }
     }
 }
 

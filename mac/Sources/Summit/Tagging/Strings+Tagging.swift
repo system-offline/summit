@@ -89,7 +89,7 @@ enum TG {
         if m > 0 { parts.append(L("tagging.fp.m", en: "{n} are joined with the other entry for the same file", ja: "{n} 件を同じファイルのもう一方の項目と統合します", ["n": m])) }
         if c > 0 { parts.append(L("tagging.fp.c", en: "{n} duplicate entries go into the playlist “Duplicates – remove” (their playlists move to the entry that stays)", ja: "重複 {n} 件をプレイリスト「Duplicates – remove」に入れます (プレイリストは残す項目に移ります)", ["n": c])) }
         let what = parts.isEmpty ? L("rh.nothing") : L("tagging.fp.what", en: "What happens: ", ja: "内容: ") + parts.joined(separator: L("tagging.fp.sep", en: "; ", ja: "、")) + L("tagging.fp.end", en: ".", ja: "。")
-        return what + " " + L("tagging.fp.safe", en: "Cues, playlists and play counts stay. Nothing is deleted, rating and colour are never touched, and rekordbox's whole library is backed up first (restore it from Lock & backups).",
+        return what + " " + L("tagging.fp.safe", en: "Cues, playlists and play counts stay. Nothing is deleted, rating and color are never touched, and rekordbox's whole library is backed up first (restore it from Lock & backups).",
                               ja: "キュー・プレイリスト・再生回数はそのまま。何も削除せず、レーティングとカラーには触れません。先に rekordbox ライブラリ全体をバックアップします (ロックとバックアップから復元できます)。")
     }
     static var fixTitle: String { L("tagging.fixTitle", en: "Fix rekordbox's library?", ja: "rekordbox ライブラリを修正しますか？") }

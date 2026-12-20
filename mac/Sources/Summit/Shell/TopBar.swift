@@ -6,13 +6,20 @@ import SwiftUI
 struct TopBar: View {
     let sidebarCollapsed: Bool
     @Environment(Router.self) private var router
+    @Environment(\.trafficLights) private var trafficLights
     @FocusState private var searchFocused: Bool
 
     var body: some View {
         @Bindable var router = router
         HStack(spacing: Tokens.s2) {
-            if sidebarCollapsed { Color.clear.frame(width: 64) } // traffic lights
-            IconButton("chevron.left", size: 12, help: L("backTip")) { router.back() }.disabled(!router.canGoBack)
+            if sidebarCollapsed && trafficLights { Color.clear.frame(width: 64) } // traffic lights (windowed only)
+            // [fixlib] Show / hide the sidebar from the screen itself (QA: once hidden, only a menu brought it back).
+            IconButton("sidebar.left", size: 12, help: sidebarCollapsed ? L("shell.showSidebar", en: "Show the sidebar (⌃⌘S)", ja: "サイドバーを表示 (⌃⌘S)")
+                                                                        : L("shell.hideSidebar", en: "Hide the sidebar (⌃⌘S)", ja: "サイドバーを隠す (⌃⌘S)")) {
+                UserDefaults.standard.set(!sidebarCollapsed, forKey: "sidebar.collapsed")
+            }
+            .uiAnchor("sidebar.toggle")
+            IconButton("chevron.left", size: 12, help: L("backTip")) { router.back() }.disabled(!router.canGoBack).uiAnchor("topbar.back")
             IconButton("chevron.right", size: 12, help: L("fwdTip")) { router.forward() }.disabled(!router.canGoForward)
             Text(router.screen.title).titleStyle(14).padding(.leading, Tokens.s2)
                 .lineLimit(1)

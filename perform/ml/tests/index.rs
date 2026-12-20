@@ -178,3 +178,24 @@ fn api_methods_answer_without_models() {
     let r: serde_json::Value = serde_json::from_str(&summit_ml::api::call_json(&db, None, "ml.nope", "{}")).unwrap();
     assert!(r["error"].is_string());
 }
+
+/// [fixlib] ml.status counts only library tracks (file present, not hidden): a missing file's old fingerprint
+/// without a map point used to make "unplaced" 1 (the top bar said "1 to analyze" while everything was done).
+#[test]
+fn status_counts_only_library_tracks() {
+    let (_d, db) = library();
+    // Place the 5 unplaced tracks, then lose one placed track's file and its map point.
+    summit_ml::api::call_json(&db, None, "ml.layout_new", "{}");
+    db.write(|c| {
+        c.execute("UPDATE files SET status = 'missing' WHERE id = (SELECT file_id FROM tracks WHERE uid = 'u050')", [])?;
+        c.execute("DELETE FROM map_points WHERE track_id = (SELECT id FROM tracks WHERE uid = 'u050')", [])?;
+        c.execute("UPDATE tracks SET hidden = 1 WHERE uid = 'u051'", [])?;
+        Ok(())
+    })
+    .unwrap();
+    let r: serde_json::Value = serde_json::from_str(&summit_ml::api::call_json(&db, None, "ml.status", "{}")).unwrap();
+    let c = &r["ok"]["counts"];
+    assert_eq!(c["library"], 118, "{c}");
+    assert_eq!(c["embedded"], 118, "{c}");
+    assert_eq!(c["unplaced"], 0, "{c}");
+}

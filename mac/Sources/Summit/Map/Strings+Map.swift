@@ -92,9 +92,9 @@ enum MapStr {
     }
     static var no3D: String { L("map.no3d", en: "No 3D layout for this space yet (run an update)", ja: "この空間の 3D 配置はまだありません（更新を実行してください）") }
     static var color: String { L("color") }
-    static var colorTip: String { L("map.colorTip", en: "What the star colours show", ja: "星の色が示すもの") }
+    static var colorTip: String { L("map.colorTip", en: "What the star colors show", ja: "星の色が示すもの") }
     /// The colour menu's button: "Colour by: Subgenre".
-    static func colorBy(_ m: MapColorMode) -> String { L("map.colorBy", en: "Colour by: {x}", ja: "色分け: {x}", ["x": colorMode(m)]) }
+    static func colorBy(_ m: MapColorMode) -> String { L("map.colorBy", en: "Color by: {x}", ja: "色分け: {x}", ["x": colorMode(m)]) }
     static func colorMode(_ m: MapColorMode) -> String {
         switch m {
         case .cluster: return L("map.color.cluster", en: "Subgenre", ja: "サブジャンル")
@@ -164,12 +164,12 @@ enum MapStr {
     // states
     static var noTracks: String { L("map.noTracks", en: "No tracks yet", ja: "まだ曲がありません") }
     static var noTracksMore: String {
-        L("map.noTracksMore", en: "Add music to your library folder and run an update; the map fills in as tracks are analysed.",
+        L("map.noTracksMore", en: "Add music to your library folder and run an update; the map fills in as tracks are analyzed.",
           ja: "ライブラリのフォルダに音楽を追加して更新を実行すると、解析が済んだ曲からマップに現れます。")
     }
     static var noLayout: String { L("map.noLayout", en: "The map isn't laid out yet", ja: "マップはまだ配置されていません") }
     static var noLayoutMore: String {
-        L("map.noLayoutMore", en: "Every track needs its sound analysed before the map can be drawn. Run an update (analyse + layout), then reload with ⌘R.",
+        L("map.noLayoutMore", en: "Every track needs its sound analyzed before the map can be drawn. Run an update (analyze + layout), then reload with ⌘R.",
           ja: "マップを描くにはすべての曲の音の解析が必要です。更新（解析 + 配置）を実行してから ⌘R で再読み込みしてください。")
     }
     static var noMetal: String { L("map.noMetal", en: "This Mac can't draw the map", ja: "この Mac ではマップを描画できません") }

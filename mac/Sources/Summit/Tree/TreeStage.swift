@@ -64,16 +64,15 @@ struct TreeStage: View {
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .clipped()
+            .uiAnchor("tree.canvas")
             .overlay { if nodes.isEmpty { emptyHint } }
             .onAppear {
                 tree.stage = geo.size
-                if let f = tree.state.focus { tree.reveal(f, animated: false) }
-                // Part of the tree out of view, or zoomed out too far to read: fit (readably).
-                let c = tree.state.cam, lay = tree.state.layout()
-                if !tree.state.isEmpty, lay.width > 0,
-                   c.s < 0.5 || c.x < 0 || c.y < 0 || c.x + lay.width * c.s > geo.size.width || c.y + lay.height * c.s > geo.size.height {
-                    tree.autoFit()
-                }
+                // [fixlib] Opening Tree always fits the tree to this canvas (QA: a camera saved in a smaller window
+                // left it in a corner of a full screen, cut off at the top). Too big to read when fitted: the focused
+                // song and its children, readably.
+                if !tree.state.isEmpty, geo.size.width > 0 { tree.autoFit(animated: false) }
+                else if let f = tree.state.focus { tree.reveal(f, animated: false) }
             }
             .onChange(of: geo.size) { _, s in
                 tree.stage = s

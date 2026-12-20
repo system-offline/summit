@@ -71,18 +71,15 @@ extension CoreBackend {
         ((try? json("ml.status")) as? [String: Any])?["counts"] as? [String: Int] ?? [:]
     }
 
+    /// The top bar's "N to analyze" (GET /api/pending): from AnalysisSummary, the same numbers Settings shows.
     func pending() throws -> [String: Any] {
         let st = try? core.status()
-        let counts = st?.analysis.counts ?? [:]
-        let queued = counts.values.map { $0["queued"] ?? 0 }.max() ?? 0
-        let failed = counts.values.map { $0["failed"] ?? 0 }.max() ?? 0
-        let ml = mlCounts()
+        let s = AnalysisSummary(analysis: st?.analysis.counts ?? [:], ml: mlCounts())
         var job = tools.snapshot()
-        if let s = st?.scan, s.running, !tools.running {
-            job = ["running": true, "stage": "scan", "progress": [s.done, s.total], "log": [] as [String]] as [String: Any]
+        if let p = st?.scan, p.running, !tools.running {
+            job = ["running": true, "stage": "scan", "progress": [p.done, p.total], "log": [] as [String]] as [String: Any]
         }
-        return ["new": 0, "unanalyzed": queued + (ml["queued"] ?? 0), "unplaced": ml["unplaced"] ?? 0,
-                "failed": failed + (ml["failed"] ?? 0), "job": job]
+        return ["new": 0, "unanalyzed": s.waiting, "unplaced": s.unplaced, "failed": s.failed, "job": job]
     }
 
     func startUpdate() {

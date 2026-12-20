@@ -231,6 +231,12 @@ public extension APIClient {
             }
         }
         // --- end Native services agent
+        // [fixlib] The app never goes to the network: without the in-process data source (the database isn't open
+        // yet) say so in plain words, never "Can't reach summit.invalid".
+        guard allowsNetwork else {
+            if local == nil { throw SummitError.notReady }
+            throw SummitError.notAvailable(path)
+        }
         var req = URLRequest(url: url(path))
         req.httpMethod = method
         if let timeout { req.timeoutInterval = timeout }
