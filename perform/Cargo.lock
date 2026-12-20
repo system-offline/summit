@@ -2752,6 +2752,7 @@ dependencies = [
 name = "perform_ffi"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "midir",
  "perform_engine",
  "perform_lighting",

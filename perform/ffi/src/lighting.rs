@@ -507,7 +507,10 @@ pub unsafe extern "C" fn pe_light_job(h: *const PEEngine, job: u64, out: *mut PE
     })
 }
 
-/// Job details as JSON: {"id","track_id","progress","done","error","show_path","elapsed_ms"}.
+/// Job details as JSON: {"id","track_id","progress","done","error","show_path","elapsed_ms","stage",
+/// "model_used","model_pending","model_note"} ([songform2] stage: "analyse" | "stems" | "model" | "show";
+/// model_used: null until the analysis is done; model_pending: the section model would listen on a pass that
+/// may separate stems).
 #[no_mangle]
 pub unsafe extern "C" fn pe_light_job_json(h: *const PEEngine, job: u64) -> *mut c_char {
     let Some(p) = state(h) else { return std::ptr::null_mut() };
@@ -516,7 +519,8 @@ pub unsafe extern "C" fn pe_light_job_json(h: *const PEEngine, job: u64) -> *mut
         match l.jobs.state(job) {
             Some(s) => into_c_string(
                 serde_json::json!({"id": s.id, "track_id": s.track_id, "progress": s.progress, "done": s.done,
-                    "error": s.error, "show_path": s.show_path, "elapsed_ms": s.elapsed_ms})
+                    "error": s.error, "show_path": s.show_path, "elapsed_ms": s.elapsed_ms,
+                    "stage": s.stage, "model_used": s.model_used, "model_pending": s.model_pending, "model_note": s.model_note})
                 .to_string(),
             ),
             None => {

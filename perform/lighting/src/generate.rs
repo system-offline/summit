@@ -597,7 +597,9 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
         notes: vec![],
     });
     show.timebase = Timebase::Beats;
-    if a.bpm_input > 0.0 && (a.bpm_input - a.bpm).abs() > 0.005 {
+    if !a.tempo_note.is_empty() {
+        show.meta.notes.push(a.tempo_note.clone()); // [songform2] analysed at twice the given tempo
+    } else if a.bpm_input > 0.0 && (a.bpm_input - a.bpm).abs() > 0.005 {
         show.meta.notes.push(format!("tempo refined {:.2} → {:.2} BPM (the beat grid drifted against the audio)", a.bpm_input, a.bpm));
     }
     if !a.bpm_given {

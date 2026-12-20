@@ -96,6 +96,14 @@ public struct Lighting: @unchecked Sendable {
         public var error: String?
         public var show_path: String?
         public var elapsed_ms: Double
+        /// [songform2] "analyse" | "stems" (the section model's stems are being separated) | "model" (it is
+        /// listening) | "show".
+        public var stage: String?
+        /// Whether the section model's view went into the show's sections (nil: not a fused Sections choice).
+        public var model_used: Bool?
+        /// The model did not listen in this job but would in one that may separate stems.
+        public var model_pending: Bool?
+        public var model_note: String?
     }
 
     /// Start generating a show (works with lighting on or off). Returns the job id.
@@ -140,6 +148,31 @@ public struct Lighting: @unchecked Sendable {
                     return d?.show_path ?? ""
                 }
             }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+    }
+
+    /// [songform2] Generate and wait, with the job's stage beside its progress; returns the finished job's
+    /// details (the show's path, whether the section model listened).
+    public func generateJob(trackId: String, path: String, bpm: Double?, beatOffset: Double?, duration: Double?,
+                            style: String? = nil, progress: (@Sendable (Float, String) -> Void)? = nil) async throws -> JobDetails {
+        let id = try generate(trackId: trackId, path: path, bpm: bpm, beatOffset: beatOffset, duration: duration, style: style)
+        var polls = 0
+        var stage = "analyse"
+        while true {
+            if Task.isCancelled { cancel(job: id); throw CancellationError() }
+            if let j = job(id) {
+                if polls % 5 == 0 || j.done, let d = jobDetails(id) {
+                    stage = d.stage ?? stage
+                    if j.done {
+                        if j.failed { throw EngineError.engine(d.error ?? "light show generation failed") }
+                        progress?(1, stage)
+                        return d
+                    }
+                }
+                progress?(j.progress, stage)
+            }
+            polls += 1
             try await Task.sleep(for: .milliseconds(30))
         }
     }

@@ -810,6 +810,21 @@ fn label(v: &mut Variation) {
     v.label_ja = ja;
 }
 
+/// [songform2] Song form: the level the choruses before the last one are held at (the last one is 1.0).
+pub const CHORUS_HOLD: f32 = 0.88;
+
+/// [songform2] The song's biggest peak in song form: the last chorus of at least 8 bars (the re-entry after the
+/// bridge; a short tag after it is not it), else the last chorus. None in club form (the peaks are drops: they
+/// escalate drop on drop as before) and with a single chorus.
+pub fn song_climax(a: &Analysis) -> Option<usize> {
+    let ch: Vec<usize> = a.sections.iter().enumerate().filter(|(_, s)| s.kind == SectionKind::Chorus).map(|(i, _)| i).collect();
+    let drops = a.sections.iter().filter(|s| s.kind == SectionKind::Drop).count();
+    if ch.len() < 2 || drops > ch.len() {
+        return None;
+    }
+    ch.iter().rev().find(|&&i| a.sections[i].bars >= 8).or(ch.last()).copied()
+}
+
 /// One variation per analysis section (the variation grammar).
 pub fn variations(a: &Analysis, p: &GenParams, prof: &Profile) -> Vec<Variation> {
     let ns = a.sections.len();
@@ -817,6 +832,7 @@ pub fn variations(a: &Analysis, p: &GenParams, prof: &Profile) -> Vec<Variation>
     let mut drops = 0u8;
     let n_drops = a.sections.iter().filter(|s| matches!(s.kind, SectionKind::Drop | SectionKind::Chorus)).count();
     let mut seen_drop = false;
+    let climax = song_climax(a);
     for (i, s) in a.sections.iter().enumerate() {
         let after_drop = i > 0 && matches!(a.sections[i - 1].kind, SectionKind::Drop | SectionKind::Chorus);
         let mut v = match s.kind {
@@ -871,10 +887,32 @@ pub fn variations(a: &Analysis, p: &GenParams, prof: &Profile) -> Vec<Variation>
                 }
             }
         }
+        // [songform2] song form: the last chorus is the song's biggest peak. The choruses before it (and a short
+        // tag after it) hold a little back and stop one escalation step under it; it gets the top step and the
+        // full level, however many peaks came before.
+        let is_climax = climax == Some(i);
+        if let Some(c) = climax.filter(|_| matches!(s.kind, SectionKind::Chorus | SectionKind::Drop)) {
+            if i == c {
+                if n_drops >= 3 && v.kind == VarKind::Escalated {
+                    v.level = 3;
+                    v.colour = true;
+                    v.bars = 0.85;
+                }
+            } else {
+                v.intensity = (v.intensity.0 * CHORUS_HOLD, v.intensity.1 * CHORUS_HOLD);
+                if v.level >= 3 {
+                    v.level = 2;
+                    v.bars = 0.7;
+                }
+            }
+        }
         if p.movement < 0.15 {
             v.answer = false;
         }
         label(&mut v);
+        if is_climax {
+            v.label = format!("{} (the last chorus: the song's biggest peak)", v.label);
+        }
         if let Some(j) = v.repeats {
             v.label = format!("{} (as {} {})", v.label, kind_word(a.sections[j].kind), occurrence(a, j));
             v.label_ja = format!("{}（{} {}と同じ）", v.label_ja, kind_word_ja(a.sections[j].kind), occurrence(a, j));

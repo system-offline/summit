@@ -23,6 +23,16 @@ pub struct JobState {
     /// The track's active show is user-edited, so the new show was kept aside
     /// (`shows/<id>.generated.json`) instead of replacing the edit (see `edit.rs`).
     pub kept_user_edit: bool,
+    /// [songform2] What the job is doing, for the progress line: "analyse" (decode + analysis), "stems" (the
+    /// section model is having the track's stems separated), "model" (the section model is listening),
+    /// "show" (generating + saving).
+    pub stage: String,
+    /// Whether the section model's view went into the show's sections (None until the analysis is done).
+    pub model_used: Option<bool>,
+    /// The model did not listen but would on a pass that may separate stems (a batch's first, fast pass).
+    pub model_pending: bool,
+    /// Why the model did not listen ("" when it did, or when Sections is not a fused choice).
+    pub model_note: String,
 }
 
 struct Job {
@@ -65,10 +75,21 @@ impl Jobs {
                 // stems that are already prepared.
                 let bulk = serde_json::from_str::<serde_json::Value>(&style).ok().is_some_and(|v| v.get("bulk").and_then(|b| b.as_bool()) == Some(true));
                 let allow = if bulk { summit_analysis::sections_ml::Stems::Cached } else { summit_analysis::sections_ml::Stems::Separate };
-                let r = summit_analysis::sections_ml::with_stems(allow, || analyze(&req, &prog, &c)).and_then(|mut a| {
+                set(&|s: &mut JobState| s.stage = "analyse".into());
+                let st2 = st.clone();
+                let staged = move |name: &str| st2.lock().unwrap().stage = name.to_string();
+                let r = summit_analysis::sections_ml::with_stage(staged, || summit_analysis::sections_ml::with_stems(allow, || analyze(&req, &prog, &c))).and_then(|mut a| {
                     if c.load(Ordering::Relaxed) {
                         return Err("cancelled".to_string());
                     }
+                    set(&|s: &mut JobState| {
+                        s.stage = "show".into();
+                        if let Some(rep) = &a.fused {
+                            s.model_used = Some(rep.model_used);
+                            s.model_pending = rep.model_pending;
+                            s.model_note = rep.model_note.clone();
+                        }
+                    });
                     // cached for "regenerate this section" (best effort)
                     let _ = crate::edit::save_analysis(&a);
                     let sync = crate::dropsync::before_generate(&mut a); // [dropsync] drops onto the analysis layer's
