@@ -37,15 +37,12 @@ struct LightIdeas: Codable, Equatable, Sendable {
 
 /// [motif] `show.motif` (motif/mod.rs `MotifReport`): the track's one idea and each section's variation.
 struct LightMotif: Decodable, Sendable, Equatable {
-    struct Variation: Decodable, Sendable, Equatable { var kind: String; var label: String; var label_ja: String }
+    struct Variation: Decodable, Sendable, Equatable { var kind: String; var label: String }
     var id: String = ""
     var name: String
-    var name_ja: String
     var why: String
-    var why_ja: String
     var sections: [Variation] = []
     var contrast: String?
-    var contrast_ja: String?
 
     @MainActor var title: String { L("light.motif.name", en: "Motif: {n}", ["n": L("light.motif.n", en: name)]) }
     @MainActor var explanation: String {
@@ -77,7 +74,7 @@ struct LightMotif: Decodable, Sendable, Equatable {
 /// `show.ideas` (ideas/mod.rs `IdeasReport`).
 struct LightIdeasReport: Decodable, Sendable, Equatable {
     struct Pick: Decodable, Sendable, Equatable, Identifiable {
-        var id: String; var name: String; var name_ja: String; var why: String; var why_ja: String
+        var id: String; var name: String; var why: String
         var at: Double = 0; var signature: Bool = true; var forced: Bool? = nil
     }
     var boldness: Double = 0.5
@@ -104,8 +101,8 @@ struct LightIdeasReport: Decodable, Sendable, Equatable {
 
 /// The engine's idea list (`ideas.catalog`), fetched once: names for "+" when there's no show yet.
 struct LIdeaCatalog: Decodable, Sendable {
-    struct Idea: Decodable, Sendable, Identifiable { var id: String; var name: String; var name_ja: String; var signature: Bool; var opt_in: Bool }
-    struct Rel: Decodable, Sendable { var a: String; var b: String; var rel: String; var why: String; var why_ja: String }
+    struct Idea: Decodable, Sendable, Identifiable { var id: String; var name: String; var signature: Bool; var opt_in: Bool }
+    struct Rel: Decodable, Sendable { var a: String; var b: String; var rel: String; var why: String }
     var ideas: [Idea]
     var compat: [Rel]
 

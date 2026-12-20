@@ -5,7 +5,6 @@ import Testing
 
 // Stems menu: the shared track menu's "Prepare Stems" entry for a selection.
 @MainActor @Suite struct StemsMenuLabelTests {
-    init() { Localizer.shared.setTemporarily(.en) }
 
     func label(_ total: Int, ready: Int = 0, queued: Int = 0, running: Int = 0) -> StemsMenuLabel.Label {
         StemsMenuLabel.make(StemsMenuCounts(total: total, ready: ready, queued: queued, running: running))
@@ -38,13 +37,6 @@ import Testing
         let w = label(4, ready: 1, queued: 3)
         #expect(w.title == "Preparing Stems… · 1 already ready · 3 in progress")
         #expect(!w.enabled)
-    }
-
-    @Test func japanese() {
-        Localizer.shared.setTemporarily(.ja)
-        defer { Localizer.shared.setTemporarily(.en) }
-        #expect(label(12, ready: 3).title == "12 曲のステムを準備 · 3 曲は準備済み")
-        #expect(label(5, ready: 5).title == "ステム準備済み")
     }
 
     @Test func cacheKeyMatchesService() {

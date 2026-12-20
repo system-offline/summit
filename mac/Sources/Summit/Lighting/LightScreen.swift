@@ -548,7 +548,7 @@ enum LightNames {
 
     /// The generator's label ("Drop 2") in English; the kind in the UI language plus the number otherwise.
     static func sectionTitle(_ kind: String, _ label: String?) -> String {
-        if Localizer.shared.lang == .en, let label { return label }
+        if let label { return label }
         let n = label?.split(separator: " ").last.flatMap { Int($0) }
         return sectionKind(kind) + (n.map { " \($0)" } ?? "")
     }

@@ -10,12 +10,12 @@ import SwiftUI
 /// The engine's batch-2 catalog (`blocks2.catalog`), fetched once.
 struct LB2Catalog: Decodable, Sendable {
     struct Param: Decodable, Sendable, Hashable {
-        var key: String; var label: String; var label_ja: String; var kind: String
+        var key: String; var label: String; var kind: String
         var min: Double?; var max: Double?
     }
     struct Block: Decodable, Sendable, Identifiable {
-        var id: String; var number: Int; var name: String; var name_ja: String
-        var summary: String; var summary_ja: String; var params: [Param]
+        var id: String; var number: Int; var name: String
+        var summary: String; var params: [Param]
     }
     struct Preset: Decodable, Sendable { var emotion: Double; var blocks2: [String: [String: LightJSON]] }
     var blocks: [Block]
@@ -31,8 +31,6 @@ struct LB2Catalog: Decodable, Sendable {
         return try? w.lighting.call("blocks2.catalog", as: LB2Catalog.self)
     }()
 }
-
-@MainActor private func lb2Ja() -> Bool { L("x", en: "en") == "ja" }
 
 private extension LightJSON {
     var double: Double? { if case .number(let n) = self { return n }; if case .bool(let b) = self { return b ? 1 : 0 }; return nil }
@@ -99,7 +97,7 @@ struct LB2GenerateSection: View {
                         Text("\(b.number) \(name(b))").font(Typo.small).lineLimit(1)
                     }
                     .toggleStyle(.checkbox)
-                    .help(lb2Ja() ? b.summary_ja : b.summary)
+                    .help(b.summary)
                     if !b.params.isEmpty {
                         Button { expanded = expanded == b.id ? nil : b.id } label: {
                             Image(systemName: expanded == b.id ? "slider.horizontal.below.square.filled.and.square" : "slider.horizontal.3")
@@ -113,7 +111,7 @@ struct LB2GenerateSection: View {
         }
         if let id = expanded, let b = cat.blocks.first(where: { $0.id == id }) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(lb2Ja() ? b.summary_ja : b.summary).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+                Text(b.summary).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
                 ForEach(b.params, id: \.self) { prm in paramRow(b.id, prm) }
             }
             .padding(.leading, 14)
@@ -126,7 +124,7 @@ struct LB2GenerateSection: View {
     }
 
     @ViewBuilder private func paramRow(_ id: String, _ prm: LB2Catalog.Param) -> some View {
-        let label = lb2Ja() ? prm.label_ja : prm.label
+        let label = prm.label
         if prm.kind == "toggle" {
             Toggle(label, isOn: Binding(get: { value(id, prm.key)?.bool ?? false }, set: { set(id, prm.key, .bool($0)) }))
                 .toggleStyle(.checkbox).font(Typo.small)
@@ -146,7 +144,7 @@ struct LB2GenerateSection: View {
         hi > 4 ? String(Int(v.rounded())) : (hi <= 1 ? "\(Int((v * 100).rounded()))%" : String(format: "%.2g", v))
     }
 
-    private func name(_ b: LB2Catalog.Block) -> String { lb2Ja() ? b.name_ja : b.name }
+    private func name(_ b: LB2Catalog.Block) -> String { b.name }
 
     // Values: the user's change, else the style preset's (what the engine will merge).
     private func preset(_ id: String, _ key: String) -> LightJSON? { cat?.presets[p.style]?.blocks2[id]?[key] }
@@ -180,7 +178,7 @@ struct LB2PerceptionTest: View {
     @AppStorage("light.perception.open") private var open = false
     private var m: LightModel { LightModel.shared }
 
-    private static let tests: [(String, String, String)] = [
+    private static let tests: [(String, String)] = [
         ("afterimage", "Afterimage"), ("contrast", "Contrast"), ("white", "White match"), ("all", "All"),
     ]
 
@@ -207,7 +205,7 @@ struct LB2PerceptionTest: View {
             if open || running != nil {
             HStack(spacing: 2) {
                 ForEach(Self.tests, id: \.0) { t in
-                    Button(lb2Ja() ? t.2 : t.1) { start(t.0) }
+                    Button(t.1) { start(t.0) }
                         .buttonStyle(FlatButtonStyle(running == t.0 ? .primary : .ghost, compact: true)).fixedSize()
                         .disabled(!m.isOn)
                 }

@@ -54,10 +54,10 @@ enum TG {
     static var justMade: String { L("tagging.justMade", en: "taken before the last change") }
     static var seeBackups: String { L("tagging.seeBackups", en: "Backups") }
     static func backupCounts(_ c: [String: Int]) -> String {
-        let order: [(String, String, String)] = [("relocated", "relocated"), ("merged", "merged"),
+        let order: [(String, String)] = [("relocated", "relocated"), ("merged", "merged"),
                                                  ("duplicates_collected", "duplicates collected"),
                                                  ("playlist_entries_moved", "playlist entries moved")]
-        return order.compactMap { k, en, ja in c[k].flatMap { $0 > 0 ? "\($0) " + L("tagging.bc.\(k)", en: en) : nil } }
+        return order.compactMap { k, en in c[k].flatMap { $0 > 0 ? "\($0) " + L("tagging.bc.\(k)", en: en) : nil } }
             .joined(separator: " · ")
     }
     static func stampLabel(_ stamp: String) -> String {

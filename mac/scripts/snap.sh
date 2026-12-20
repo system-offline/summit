@@ -1,5 +1,5 @@
 #!/bin/sh
-# Headless screenshot of one screen: scripts/snap.sh <screen> <out.png> [--size 1440x900] [--wait 0.8] [--param x] [--scale 2] [--lang ja]
+# Headless screenshot of one screen: scripts/snap.sh <screen> <out.png> [--size 1440x900] [--wait 0.8] [--param x] [--scale 2]
 # Screens: map tagging tree search discover library playlists liked perform sync settings
 # Data: a temp copy of ~/summit/data/summit-core.db (read only, made per launch), or SUMMIT_CORE_DB=<scratch copy>.
 # Build dir: SUMMIT_BUILD_DIR (default .build) so agents can build in parallel without waiting on each other's lock.

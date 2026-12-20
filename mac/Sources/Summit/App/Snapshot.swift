@@ -11,7 +11,6 @@ struct SnapshotOptions {
     var wait: Double = 0.8
     var param: String?
     var scale: CGFloat = 2
-    var lang: String?
     /// "scroll": scroll the first table top to bottom and report per-frame render times instead of a PNG.
     var bench: String?
 
@@ -31,7 +30,6 @@ struct SnapshotOptions {
         if let s = value("--wait").flatMap(Double.init) { o.wait = s }
         if let s = value("--scale").flatMap(Double.init) { o.scale = s }
         o.param = value("--param")
-        o.lang = value("--lang")
         o.bench = value("--bench")
         return o
     }

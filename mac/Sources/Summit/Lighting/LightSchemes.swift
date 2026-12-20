@@ -10,12 +10,12 @@ import SwiftUI
 /// The engine's scheme library (`schemes.catalog`), fetched once.
 struct LSchemeCatalog: Decodable, Sendable {
     struct Swatch: Decodable, Sendable, Hashable {
-        var id: String; var name: String; var name_ja: String; var rgb: [Int]
+        var id: String; var name: String; var rgb: [Int]
         var color: Color { Color(red: Double(rgb[0]) / 255, green: Double(rgb[1]) / 255, blue: Double(rgb[2]) / 255) }
     }
     struct Scheme: Decodable, Sendable, Identifiable, Hashable {
-        var id: String; var name: String; var name_ja: String
-        var summary: String; var summary_ja: String; var kind: String; var hues: Int
+        var id: String; var name: String
+        var summary: String; var kind: String; var hues: Int
         var base: Swatch; var contrast: Swatch; var accent: Swatch; var punct: Swatch
         var swatches: [Swatch] {
             var out: [Swatch] = []

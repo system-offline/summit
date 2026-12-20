@@ -60,7 +60,6 @@ final class FidelityModel {
             self.poll()
             try? await Task.sleep(for: .seconds(0.6))
             guard let dir = env["SUMMIT_FIDELITY_OUT"] else { return }
-            let lang = Locale.preferredLanguages.first ?? ""
             let views: [(String, AnyView)] = [
                 ("fid-deck-a", AnyView(FidelityDeckPopover(d: 0).frame(width: 440))),
                 ("fid-deck-b", AnyView(FidelityDeckPopover(d: 1).frame(width: 440))),
@@ -71,7 +70,7 @@ final class FidelityModel {
                 r.scale = 2
                 if let img = r.nsImage, let t = img.tiffRepresentation, let b = NSBitmapImageRep(data: t),
                    let png = b.representation(using: .png, properties: [:]) {
-                    try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + (lang.hasPrefix("ja") ? "-ja" : "") + ".png"))
+                    try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
                 }
             }
             if let l = self.ledger, let d = try? JSONSerialization.data(withJSONObject: ["levels": l.decks.map(\.level) + [l.master.level]]) {

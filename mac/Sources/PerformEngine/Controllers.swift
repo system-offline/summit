@@ -105,7 +105,6 @@ public struct ControllerAction: Codable, Hashable, Sendable, Identifiable {
     public let deck: Bool
     public let param: String
     public let en: String
-    public let ja: String
     public let group: String
 }
 

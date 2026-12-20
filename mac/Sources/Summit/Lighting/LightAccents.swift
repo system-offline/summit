@@ -47,7 +47,6 @@ struct LightAccentReport: Decodable, Sendable {
         var first_s: Double
         var how: String
         var why: String
-        var why_ja: String
     }
     var source: String?
     var total: Int?
@@ -55,16 +54,13 @@ struct LightAccentReport: Decodable, Sendable {
     var safe: Bool?
     var flash_gap_ms: Double?
     var why: String?
-    var why_ja: String?
     var groups: [Group]?
     var marks: [Mark]?
     var sections: [String]?
-    var sections_ja: [String]?
 
     /// What section `i` got ("synth stab ×12 → pixel-bar dashes in amber"), or nil.
     @MainActor func line(_ i: Int) -> String? {
         guard let en = sections, en.indices.contains(i), !en[i].isEmpty else { return nil }
-        let ja = (sections_ja ?? []).indices.contains(i) ? sections_ja![i] : en[i]
         return L("la.sec", en: en[i])
     }
 

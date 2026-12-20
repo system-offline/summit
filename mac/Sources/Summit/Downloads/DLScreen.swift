@@ -79,9 +79,9 @@ struct DLScreen: View {
     private var statusLine: String {
         guard let d = m.delta, let at = m.lastCheckedAt else { return m.anyFollowed ? DLS.neverChecked : "" }
         let f = RelativeDateTimeFormatter()
-        f.locale = Locale(identifier: Localizer.shared.lang == .ja ? "ja_JP" : "en_US")
+        f.locale = Locale(identifier: "en_US")
         f.unitsStyle = .full
-        let ago = Date().timeIntervalSince(at) < 60 ? (Localizer.shared.lang == .ja ? "たった今" : "just now") : f.localizedString(for: at, relativeTo: Date())
+        let ago = Date().timeIntervalSince(at) < 60 ? "just now" : f.localizedString(for: at, relativeTo: Date())
         let n = NumberFormatter.localizedString(from: NSNumber(value: d.libraryTracks), number: .decimal)
         return DLS.checkedAgo(ago) + " · " + DLS.libraryN(Int(d.libraryTracks)).replacingOccurrences(of: "\(d.libraryTracks)", with: n)
     }

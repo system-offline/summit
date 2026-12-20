@@ -249,7 +249,7 @@ struct CtlMonitorView: View {
     /// The user-facing name of a controller action id (nil if unknown: then nothing, not the raw id).
     static func actionName(_ id: String?, _ actions: [ControllerAction]) -> String? {
         guard let id, let a = actions.first(where: { $0.id == id }) else { return nil }
-        return Localizer.shared.lang == .ja ? a.ja : a.en
+        return a.en
     }
 
     private func describe(_ e: ControllerMonitorEntry) -> String {
@@ -274,10 +274,9 @@ struct CtlFunctionTable: View {
     }
 
     private var rows: [(String, [Row])] {
-        let ja = Localizer.shared.lang == .ja
         var groups: [(String, [Row])] = []
         for a in model.actions where a.id != "none" && a.id != "ignore" {
-            let name = ja ? a.ja : a.en
+            let name = a.en
             var rs: [Row] = []
             func p(_ k: String, _ v: Double) -> ControllerJSON { .object([k: .number(v)]) }
             switch a.param {

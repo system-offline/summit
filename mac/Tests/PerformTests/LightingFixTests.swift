@@ -38,7 +38,7 @@ extension LightingFixTests {
 extension LightingFixTests {
     /// QA 15: the monitor names the function ("Play / pause"), never its id ("toggle_play").
     @Test func monitorShowsFunctionNamesNotIds() throws {
-        let json = #"[{"id":"toggle_play","kind":"button","deck":true,"param":"","en":"Play / pause","ja":"再生／一時停止","group":"transport"}]"#
+        let json = #"[{"id":"toggle_play","kind":"button","deck":true,"param":"","en":"Play / pause","ja":"x","group":"transport"}]"#
         let actions = try JSONDecoder().decode([PerformEngine.ControllerAction].self, from: Data(json.utf8))
         #expect(CtlMonitorView.actionName("toggle_play", actions) == "Play / pause")
         #expect(CtlMonitorView.actionName("not_a_function", actions) == nil)

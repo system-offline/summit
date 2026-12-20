@@ -3,8 +3,8 @@ import SummitKit
 import SummitUI
 import SwiftUI
 
-/// Settings: Appearance (language), Library database, Sound features, Library & devices (sync config), Phone sync,
-/// Wi-Fi pairing, About. Route param = a section to scroll to: "look" | "database" | "sound" | "library" | "devices" |
+/// Settings: Library database, Tags, Sound features, Library & devices (sync config), Phone sync,
+/// Wi-Fi pairing, About. Route param = a section to scroll to: "database" | "tags" | "sound" | "library" | "devices" |
 /// "phone" | "wifi" | "about".
 struct SettingsScreen: View {
     @Environment(AppModel.self) private var app
@@ -16,7 +16,6 @@ struct SettingsScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     Color.clear.frame(maxWidth: .infinity).frame(height: 1).uiAnchor("settings.column")   // the column's width (tests)
-                    section("look") { AppearanceSection() }
                     section("database") { CoreSection() }
                     section("tags") { TagsSettingsSection() }   // [tagui] rename / recolor / move / merge / delete
                     section("sound") { MLSoundSection() }   // Native ML agent
@@ -47,7 +46,7 @@ struct SettingsScreen: View {
     }
 
     func scroll(_ proxy: ScrollViewProxy, _ p: String?) {
-        guard let p, ["look", "database", "tags", "sound", "library", "devices", "downloads", "phone", "wifi", "about"].contains(p) else { return }
+        guard let p, ["database", "tags", "sound", "library", "devices", "downloads", "phone", "wifi", "about"].contains(p) else { return }
         DispatchQueue.main.async { withAnimation(Tokens.smooth) { proxy.scrollTo(p, anchor: .top) } }
         // "devices" sits inside the form, which appears once the settings have loaded: scroll again then.
         if p == "devices" { DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { withAnimation(Tokens.smooth) { proxy.scrollTo(p, anchor: .top) } } }
@@ -56,21 +55,6 @@ struct SettingsScreen: View {
     @ViewBuilder func section<C: View>(_ id: String, last: Bool = false, @ViewBuilder _ c: () -> C) -> some View {
         c().id(id).padding(.bottom, Tokens.s6)
         if !last { Hairline().padding(.bottom, Tokens.s6) }
-    }
-}
-
-// MARK: Appearance
-
-private struct AppearanceSection: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SyncHead(L("set.appearance"))
-            SyncOption(L("set.lang"), subtitle: L("set.langSub")) {
-                Segmented(selection: Binding(get: { Localizer.shared.lang }, set: { Localizer.shared.lang = $0 }),
-                          options: Lang.allCases.map { ($0, $0.label) }, compact: true)
-                    .fixedSize()
-            }
-        }
     }
 }
 

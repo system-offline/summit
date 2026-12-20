@@ -180,25 +180,23 @@ Reload ⌘R; Edit: Undo/Redo; View: screens ⌘1…⌘9; Controls: Next ⌘→, 
 Space = play/pause unless a text field has focus, window frame / sidebar / last screen restored, "service offline"
 state with **Start Summit service**.
 
-## Localization (English / Japanese)
+## Strings (English only)
 
-- `L("key", ["n": 3])` → string from the web's i18n table (`Strings.web`, generated once from the retired web UI's i18n.js, now edited by hand;
-  `SummitUI/Strings/Strings+Web.swift`; 621 keys).
+Summit is English only: the user dropped Japanese on 2026-12-19 (`scripts/strip-japanese.py` did the removal;
+`JapaneseFreeTests` fails if Japanese text or a `ja:` argument comes back into code or string literals).
+
+- `L("key", ["n": 3])` → string from the web-era table (`Strings.web`, `SummitUI/Strings/Strings+Web.swift`).
   `{name}` placeholders are filled from the dictionary. Unknown keys show the key itself.
 - `Text(L: "key")` for SwiftUI text.
-- New strings the web never had: **don't edit a shared table.** Put them in your own file
-  `Sources/Summit/<Screen>/Strings+<Screen>.swift` (or inline) with both languages:
+- New strings: **don't edit a shared table.** Put them in your own file
+  `Sources/Summit/<Screen>/Strings+<Screen>.swift` (or inline):
   ```swift
   extension Strings {
-      @MainActor static var perfSync: String { L("perform.sync", en: "Sync", ja: "同期") }
+      @MainActor static var perfSync: String { L("perform.sync", en: "Sync") }
   }
   ```
-  `L(key, en:, ja:, vars)` uses English if `ja` is nil. Prefix your keys with the screen name.
-- Language: `Localizer.shared.lang` (`.en` / `.ja`, UserDefaults `summit.lang`, default English). Settings sets it;
-  everything that calls `L` in a view body re-renders live (Observation). `L` is `@MainActor`.
-- Library data (titles, artists, playlist names) is never translated. Japanese falls back to the system font
-  (Michroma / Exo 2 have no kana), which is expected.
-- Snapshot in Japanese: `scripts/snap.sh <screen> out.png --lang ja` (doesn't change the saved setting).
+  `L(key, en:, vars)`; the key names the string for grep and tests. Prefix your keys with the screen name. `L` is `@MainActor`.
+- Library data (titles, artists, playlist names) is shown as it is, in any script.
 
 
 ## Keep the shared build green (everyone)

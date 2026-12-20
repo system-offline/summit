@@ -369,14 +369,9 @@ enum GES {
         guard let bpm, bpm > 0 else { return "" }
         return L("ge.loopBars", en: "{n} bars", ["n": Int((secs * bpm / 240).rounded())])
     }
-    /// Auto cue names are stored in English (they travel to rekordbox / USB exports); shown translated.
+    /// Auto cue names are stored in English (they travel to rekordbox / USB exports) and shown as stored.
     static func autoName(_ n: String) -> String {
-        let ja: [String: String] = ["Mix in": "ミックスイン", "Lead-in": "リードイン", "Build": "ビルド", "Drop 1": "ドロップ 1", "Drop 2": "ドロップ 2",
-                                    "Main": "メイン", "Break": "ブレイク", "Mix out": "ミックスアウト", "Drop": "ドロップ", "Groove": "グルーヴ",
-                                    "Intro": "イントロ", "Outro": "アウトロ", "Chorus": "サビ", "Bridge": "ブリッジ", "Section": "セクション",
-                                    "Intro loop 16": "イントロループ 16", "Intro loop 8": "イントロループ 8",
-                                    "Outro loop 16": "アウトロループ 16", "Outro loop 8": "アウトロループ 8"]
-        return L("ge.autoName", en: n)
+        L("ge.autoName", en: n)
     }
     static var key: String { L("ge.key", en: "Key") }
     static var keyYours: String { L("ge.keyYours", en: "Your key (re-analysis keeps it)") }

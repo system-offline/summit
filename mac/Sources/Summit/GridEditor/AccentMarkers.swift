@@ -59,7 +59,6 @@ struct AMResult: Decodable {
 struct AMKind: Decodable, Hashable {
     var kind: String
     var label: String
-    var labelJa: String
     var color: String
     var implemented: Bool
     var use: String
@@ -80,7 +79,7 @@ enum AMKinds {
     }
     static func label(_ kind: String) -> String {
         guard let k = cache[kind] else { return kind.replacingOccurrences(of: "_", with: " ") }
-        return Localizer.shared.lang == .ja ? k.labelJa : k.label
+        return k.label
     }
     static func use(_ kind: String) -> String { cache[kind]?.use ?? "" }
 }

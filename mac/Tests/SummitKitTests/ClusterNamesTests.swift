@@ -51,11 +51,11 @@ import Testing
     }
 
     @Test func numberedWithoutGenres() {
-        let n = ClusterNames(clusters: clusters, families: families, region: "エリア")
-        #expect(n.familyName(1) == "エリア 2")
-        #expect(n.leafName(1) == "エリア 1.2")
-        #expect(n.name(cluster: 0) == "エリア 1.1")
-        #expect(n.name(cluster: 3) == "エリア 3")
+        let n = ClusterNames(clusters: clusters, families: families, region: "Zone")
+        #expect(n.familyName(1) == "Zone 2")
+        #expect(n.leafName(1) == "Zone 1.2")
+        #expect(n.name(cluster: 0) == "Zone 1.1")
+        #expect(n.name(cluster: 3) == "Zone 3")
     }
 
     @Test func tooFewTaggedTracksStayNumbered() {

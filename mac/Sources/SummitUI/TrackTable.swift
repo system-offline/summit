@@ -291,21 +291,9 @@ public struct TrackTable: NSViewRepresentable {
             table.reloadData(forRowIndexes: IndexSet(integersIn: vis.location..<min(vis.location + vis.length, rows.count)), columnIndexes: [col])
         }
 
-        var lastLang: Lang?
-
         func update(_ p: TrackTable, force: Bool) {
             parent = p
             guard let table else { return }
-            let lang = Localizer.shared.lang
-            if lang != lastLang {
-                lastLang = lang
-                for col in table.tableColumns {
-                    guard let c = TrackColumn(rawValue: col.identifier.rawValue) else { continue }
-                    col.title = c.title
-                    col.headerCell.stringValue = c.title
-                }
-                table.headerView?.needsDisplay = true
-            }
             if force || p.tracks != lastSource || p.sort != lastSort {
                 lastSource = p.tracks
                 lastSort = p.sort

@@ -31,7 +31,6 @@ struct LightStoredVariation: Sendable {
     var seed: UInt64
     var motifID: String?
     var motifName: String?
-    var motifNameJA: String?
     /// The scheme of each section (for the Schemes lock).
     var sectionSchemes: [String]
 
@@ -50,7 +49,7 @@ struct LightStoredVariation: Sendable {
             return spans.first { (($0["start"] as? NSNumber)?.doubleValue ?? 0) <= st + 1e-6 && st < (($0["end"] as? NSNumber)?.doubleValue ?? 0) }?["scheme"] as? String
         }
         return LightStoredVariation(params: params, seed: seed, motifID: motif?["id"] as? String,
-                                    motifName: motif?["name"] as? String, motifNameJA: motif?["name_ja"] as? String,
+                                    motifName: motif?["name"] as? String,
                                     sectionSchemes: per.count == secs.count ? per : [])
     }
 

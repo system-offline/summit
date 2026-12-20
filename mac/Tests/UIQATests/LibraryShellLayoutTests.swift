@@ -5,7 +5,7 @@ import SummitKit
 @testable import Summit
 @testable import SummitUI
 
-/// [fixlib] Library / Explore / Settings / shell layout at every full-screen size, English and Japanese
+/// [fixlib] Library / Explore / Settings / shell layout at every full-screen size, English
 /// (QA: mac/QA/library-explore-settings.md):
 /// - every track table's last column (TIME) lies inside its table with room to spare, its values and header untruncated;
 /// - the sidebar can always be brought back once collapsed, and its width stays within its cap whatever was dragged;
@@ -16,7 +16,6 @@ extension UIQA {
 @MainActor @Suite(.serialized) struct LibraryShellLayoutTests {
 
     static let sizes = UIHost.fullScreenSizes
-    static let langs: [Lang] = [.en]   // English only (the user dropped Japanese)
 
     /// Library with playlists and likes, so Library, Liked, Playlists and Search all show a track table.
     static func payload() throws -> LibraryPayload {
@@ -105,24 +104,20 @@ extension UIQA {
             UIQAEnv.setUp()
             try await Self.withDefaults(["sidebar.width", "sidebar.collapsed"]) {
                 UserDefaults.standard.removeObject(forKey: "sidebar.collapsed")
-                defer { Localizer.shared.lang = .en }
-                for lang in Self.langs {
-                    Localizer.shared.lang = lang
-                    for size in Self.sizes {
-                        let app = try Self.app(route)
-                        let h = UIHost(size: size) { RootView().environment(app) }
-                        await Task.yield()
-                        h.pump(0.7)
-                        let tag = "\(route.screen.rawValue) \(lang.rawValue) \(Int(size.width))×\(Int(size.height))"
-                        Self.shot(h, "\(route.screen.rawValue)-\(lang.rawValue)-\(Int(size.width))x\(Int(size.height))")
-                        let tables = Self.tables(in: h.host)
-                        #expect(!tables.isEmpty, "\(tag): no track table on screen")
-                        for s in tables {
-                            let p = Self.lastColumnProblems(s, h)
-                            #expect(p.isEmpty, "\(tag): \(p)")
-                        }
-                        h.close()
+                for size in Self.sizes {
+                    let app = try Self.app(route)
+                    let h = UIHost(size: size) { RootView().environment(app) }
+                    await Task.yield()
+                    h.pump(0.7)
+                    let tag = "\(route.screen.rawValue) \(Int(size.width))×\(Int(size.height))"
+                    Self.shot(h, "\(route.screen.rawValue)-\(Int(size.width))x\(Int(size.height))")
+                    let tables = Self.tables(in: h.host)
+                    #expect(!tables.isEmpty, "\(tag): no track table on screen")
+                    for s in tables {
+                        let p = Self.lastColumnProblems(s, h)
+                        #expect(p.isEmpty, "\(tag): \(p)")
                     }
+                    h.close()
                 }
             }
         }
@@ -130,21 +125,18 @@ extension UIQA {
 
     // MARK: sidebar
 
-    @Test(arguments: [Lang.en])
-    func collapsedSidebarCanBeRestoredAndTopBarHasNoGap(_ lang: Lang) async throws {
+    @Test func collapsedSidebarCanBeRestoredAndTopBarHasNoGap() async throws {
         try await SharedStateGate.run {
             UIQAEnv.setUp()
             try await Self.withDefaults(["sidebar.collapsed"]) {
-                Localizer.shared.lang = lang
-                defer { Localizer.shared.lang = .en }
                 UserDefaults.standard.set(true, forKey: "sidebar.collapsed")
                 for size in Self.sizes {
                     let app = try Self.app(Route(.library))
                     let h = UIHost(size: size) { RootView().environment(app) }
                     await Task.yield()
                     h.pump(0.6)
-                    let tag = "\(lang.rawValue) \(Int(size.width))×\(Int(size.height))"
-                    Self.shot(h, "collapsed-\(lang.rawValue)-\(Int(size.width))x\(Int(size.height))")
+                    let tag = "\(Int(size.width))×\(Int(size.height))"
+                    Self.shot(h, "collapsed-\(Int(size.width))x\(Int(size.height))")
                     // Gone, or (still sliding out) entirely left of the window.
                     #expect((h.frame("sidebar")?.maxX ?? 0) <= 0.5, "\(tag): sidebar still shown while collapsed: \(String(describing: h.frame("sidebar")))")
                     let bounds = CGRect(origin: .zero, size: size)
@@ -191,13 +183,10 @@ extension UIQA {
 
     // MARK: Tree
 
-    @Test(arguments: [Lang.en])
-    func treeFitsOnOpenAndAfterResize(_ lang: Lang) async throws {
+    @Test func treeFitsOnOpenAndAfterResize() async throws {
         try await SharedStateGate.run {
             UIQAEnv.setUp()
             try await Self.withDefaults(["summit.tree", "summit.tree.outline", "summit.tree.pl"]) {
-                Localizer.shared.lang = lang
-                defer { Localizer.shared.lang = .en }
                 let tree = TreeModel.shared
                 let saved = tree.state
                 defer { tree.state = saved }
@@ -215,7 +204,7 @@ extension UIQA {
                     let h = UIHost(size: size) { RootView().environment(app) }
                     await Task.yield()
                     h.pump(0.9)
-                    let tag = "\(lang.rawValue) \(Int(size.width))×\(Int(size.height)) \(big ? "3 levels" : "2 levels")"
+                    let tag = "\(Int(size.width))×\(Int(size.height)) \(big ? "3 levels" : "2 levels")"
                     @MainActor func check(_ when: String) {
                         guard let canvas = h.frame("tree.canvas") else { Issue.record("\(tag): no tree canvas"); return }
                         // Where each card is drawn: the stage's camera applied to the layout, in the canvas. (The
@@ -245,7 +234,7 @@ extension UIQA {
                             #expect((f?.width ?? 0) >= TreeState.cardW * 0.6, "\(tag) \(when): zoomed out to \(f?.width ?? 0) pt cards")
                         }
                     }
-                    Self.shot(h, "tree-\(big ? "3" : "2")levels-\(lang.rawValue)-\(Int(size.width))x\(Int(size.height))")
+                    Self.shot(h, "tree-\(big ? "3" : "2")levels-\(Int(size.width))x\(Int(size.height))")
                     check("after opening")
                     h.resize(CGSize(width: size.width * 0.8, height: size.height * 0.85))
                     h.pump(0.1)

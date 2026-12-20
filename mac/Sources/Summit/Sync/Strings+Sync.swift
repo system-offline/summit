@@ -82,10 +82,9 @@ enum SyncFmt {
     @MainActor static func ago(_ ts: Double?) -> String {
         guard let ts, ts > 0 else { return "—" }
         let m = Int(((Date().timeIntervalSince1970 - ts) / 60).rounded())
-        let ja = Localizer.shared.lang == .ja
-        if m < 60 { return ja ? "\(max(m, 0)) 分" : "\(max(m, 0)) min" }
-        if m < 2880 { return ja ? "\(m / 60) 時間" : "\(m / 60) h" }
-        return ja ? "\(m / 1440) 日" : "\(m / 1440) d"
+        if m < 60 { return "\(max(m, 0)) min" }
+        if m < 2880 { return "\(m / 60) h" }
+        return "\(m / 1440) d"
     }
     static func date(_ ts: Double?) -> String {
         guard let ts, ts > 0 else { return "—" }
