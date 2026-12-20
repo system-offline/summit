@@ -78,7 +78,7 @@ impl MixPolicy for Brain {
         let any_playing = fr.decks.iter().any(|d| d.loaded && d.playing);
         let mut facts = [DeckFacts::default(); mix::DECKS];
         let mut roles = [RoleChoice::Auto; mix::DECKS];
-        for i in 0..mix::DECKS {
+        for i in 0..fr.decks.len().min(mix::DECKS) {
             let d = &fr.decks[i];
             let inp = deck_input(d);
             let active = d.loaded && (d.playing || !any_playing);
@@ -97,6 +97,6 @@ impl MixPolicy for Brain {
         let out = self.brain.step(&facts, fr.dt, &roles, self.hold);
         let (weights, accents) = out.effective(&facts);
         self.last = Some((out, facts));
-        mixeval::MixOut { weights, lead: usize::try_from(out.lead).ok().filter(|&l| facts[l].active), accents }
+        mixeval::MixOut { weights: std::array::from_fn(|i| weights[i]), lead: usize::try_from(out.lead).ok().filter(|&l| facts[l].active), accents: std::array::from_fn(|i| accents[i]) }
     }
 }

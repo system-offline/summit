@@ -20,7 +20,7 @@ struct LightScreen: View {
             let narrow = geo.size.width < 1000
             let short = geo.size.height < 640
             VStack(spacing: 0) {
-                LightControlBar(narrow: narrow)
+                LightControlBar(narrow: narrow, width: geo.size.width)
                 Hairline()
                 if (SVPQueue.shared.snapshotView ?? lightView) == "videos" { SVPVideosView() } else {   // [video] Lighting › Videos
                 if let e = m.lastError {
@@ -184,11 +184,23 @@ struct LightScreen: View {
 /// ("House · drop in 4", "Set clock 12′") draw over the gap after them; the row's size comes from the idle labels.
 struct LightControlBar: View {
     var narrow: Bool
+    /// [perf] The screen's width: the row variant is chosen from it once (no ViewThatFits measuring every variant,
+    /// with all their menus, on each update). 0 = measure (ViewThatFits), for hosts that don't know their width.
+    var width: CGFloat = 0
     @AppStorage("light.view") private var lightView = "stage"
     private var m: LightModel { LightModel.shared }
 
     /// How much of the row is shown, widest first.
     enum Fit: Int, CaseIterable { case full, medium, compact, tight }
+
+    /// [perf] Ideal width of each row variant (pt), i.e. what ViewThatFits measured. Locked by
+    /// `LightingBudgetTests.controlBarVariantWidths` (it measures the real rows and fails if one no longer fits here).
+    static let needs: [Fit: CGFloat] = [.full: 1392, .medium: 1141, .compact: 904, .tight: 836]
+
+    /// [perf] The widest variant that fits a row `rowWidth` wide; nil = the two-row layout.
+    static func fit(rowWidth: CGFloat) -> Fit? {
+        Fit.allCases.first { (needs[$0] ?? .infinity) <= rowWidth }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -211,12 +223,12 @@ struct LightControlBar: View {
             .frame(height: 40)
             if !videos {
                 Hairline(color: Tokens.lineSoft)
-                ViewThatFits(in: .horizontal) {
-                    ForEach(Fit.allCases, id: \.self) { row($0) }
-                    // Windowed below full-screen sizes only: two rows rather than clipping.
-                    VStack(spacing: 0) {
-                        HStack(spacing: Tokens.s3) { pads(.tight); Spacer(minLength: 0) }.frame(height: 36)
-                        HStack(spacing: Tokens.s3) { Spacer(minLength: 0); mixControls(.tight) }.frame(height: 32)
+                if width > 0 {
+                    if let fit = Self.fit(rowWidth: width - 2 * Tokens.s4) { row(fit) } else { twoRows }
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        ForEach(Fit.allCases, id: \.self) { row($0) }
+                        twoRows
                     }
                 }
             }
@@ -225,10 +237,18 @@ struct LightControlBar: View {
         .uiAnchor("light.toolbar")
     }
 
+    /// Windowed below full-screen sizes only: two rows rather than clipping.
+    private var twoRows: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: Tokens.s3) { pads(.tight); Spacer(minLength: 0) }.frame(height: 36)
+            HStack(spacing: Tokens.s3) { Spacer(minLength: 0); mixControls(.tight) }.frame(height: 32)
+        }
+    }
+
     /// [fixlight] Lighting › Videos shows films, not the rig: no pads, decks or follow controls there (QA 10).
     private var videos: Bool { (SVPQueue.shared.snapshotView ?? lightView) == "videos" }
 
-    private func row(_ fit: Fit) -> some View {
+    func row(_ fit: Fit) -> some View {
         HStack(spacing: 0) {
             pads(fit)
             Spacer(minLength: 56)   // room for the pads' live labels

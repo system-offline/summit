@@ -123,9 +123,9 @@ impl MixInput {
     }
 }
 
-/// `[a, b]` → four decks (C and D empty).
+/// `[a, b]` → every deck (the rest empty).
 pub fn pad2(d: [DeckInput; 2]) -> [DeckInput; DECKS] {
-    [d[0], d[1], DeckInput::default(), DeckInput::default()]
+    std::array::from_fn(|i| if i < 2 { d[i] } else { DeckInput::default() })
 }
 
 /// A show resolved against a venue: fixture indices per group track.

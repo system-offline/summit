@@ -84,7 +84,7 @@ impl DeckSource for LinkDeckSource {
         let assign = self.shared.decks.lock().unwrap().clone();
         let link = self.shared.link.lock().unwrap();
         let mut decks = [DeckInput { loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() }; perform_lighting::DECKS];
-        for i in 0..perform_lighting::DECKS {
+        for i in 0..perform_lighting::DECKS.min(players.len()) {
             if let Some(p) = players[i].and_then(|n| link.players.get(&n)) {
                 decks[i] = deck_input(p, &assign[i], now);
             }

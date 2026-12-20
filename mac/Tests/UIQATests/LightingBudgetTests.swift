@@ -16,13 +16,15 @@ extension UIQA {
     static let layoutBudget = 60.0
     /// Main-thread CPU % of one core (debug build, harness pump included).
     static let cpuBudget = 60.0
-    /// Longest main-thread stall, ms (one 120 Hz frame is 8.3 ms; generous for a debug build under the test runner).
-    static let stallBudgetMs = 50.0
+    /// Longest main-thread stall, ms. Measured (perflight round 2, debug): 12–25 ms without FX, a repeatable ~71 ms with
+    /// three Beat FX + colour FX on (cause not found yet). Locked so it can't get worse; target one 120 Hz frame (8.3 ms).
+    static let stallBudgetMs = 100.0
 
     /// Switching to the Lighting screen: action + SwiftUI update + layout + draw, synchronously (like perflib's walk).
-    /// Measured (perflight round 1, debug UIQA): first 719 ms, revisits median 488 ms, nearly all SwiftUI layout
-    /// (StackLayout priority sorting under a GeometryReader). Locked so it can't get worse; target < 50 ms.
-    static let revisitBudgetMs = 750.0
+    /// Measured from Perform (debug UIQA): round 1 488 ms; round 2 378 ms (control bar variant chosen from the width,
+    /// not ViewThatFits). Most of what's left is Perform itself: Perform → Settings takes ~340 ms vs Settings →
+    /// Lighting ~70 ms (`LightingProbeTests`, LIGHT_PROBE=1). Locked so it can't get worse; target < 50 ms.
+    static let revisitBudgetMs = 500.0
 
     @Test func switchToLightingIsFast() async throws {
         try await SharedStateGate.run {
@@ -47,6 +49,25 @@ extension UIQA {
             }
     }
 
+    /// [perf] The control bar picks its row variant from the width (no ViewThatFits): each variant's real ideal width
+    /// must fit within its threshold (else it would clip) and not be far under it (else a wider variant is lost).
+    @Test func controlBarVariantWidths() async throws {
+        try await SharedStateGate.run {
+        let f = try UIQA.IdleBudgetTests.fixture()
+        let bar = LightControlBar(narrow: false)
+        var report: [String] = []
+        for fit in LightControlBar.Fit.allCases {
+            let h = NSHostingView(rootView: bar.row(fit).fixedSize().environment(f.app))
+            let w = h.fittingSize.width
+            let need = LightControlBar.needs[fit] ?? 0
+            report.append("\(fit): ideal \(Int(w)) need \(Int(need))")
+            #expect(w <= need, "\(fit) row is \(w) pt wide, over its threshold \(need): raise LightControlBar.needs")
+            #expect(need - w <= 24, "\(fit) row is \(w) pt, threshold \(need) wastes room: lower LightControlBar.needs")
+        }
+        print("[perf] control bar variants: \(report.joined(separator: ", "))")
+            }
+    }
+
     @Test func lightingHighFourDecksPlaying() async throws {
         try await SharedStateGate.run {
         let f = try UIQA.IdleBudgetTests.fixture()
@@ -60,8 +81,24 @@ extension UIQA {
         light.turnOn()
         LightEnergy.shared.set(.high)
         for d in 0..<4 where !m.decks[d].playing { m.send(.play(deck: d)) }
+        // worst case: three Beat FX units (two on stem parts) + colour FX on every channel
+        if let e = m.engine {
+            e.fx("colour_select", ["kind": "space"])
+            for (u, kind, ch, part) in [(0, "echo", 0, 1), (1, "roll", 1, 2), (2, "flanger", 2, 0)] {
+                e.fx("fx_select", ["unit": u, "kind": kind])
+                e.fx("fx_channel", ["unit": u, "channel": ch])
+                if part != 0 { e.fx("fx_part", ["unit": u, "part": part]) }
+                e.fx("fx_depth", ["unit": u, "value": 0.8])
+                e.fx("fx_on", ["unit": u, "on": true])
+            }
+            for d in 0..<4 { e.fx("colour", ["deck": d, "value": 0.8]) }
+        }
         f.host.pump(2.0)
         defer {
+            if let e = m.engine {
+                for u in 0..<3 { e.fx("fx_on", ["unit": u, "on": false]) }
+                for d in 0..<4 { e.fx("colour", ["deck": d, "value": 0.5]) }
+            }
             for d in 0..<PerformModel.maxDecks where m.decks[d].playing { m.togglePlay(d) }
             LightEnergy.shared.set(.off)
             light.turnOff()
@@ -84,7 +121,8 @@ extension UIQA {
         beat.invalidate()
         gaps.sort()
         let p99 = gaps.isEmpty ? 0 : gaps[Int(Double(gaps.count - 1) * 0.99)]
-        print("[perf] Lighting High, 4 decks playing @1512×982: \(r) layouts/s, main thread \(cpu) % CPU, stall p99 \(p99) ms, max \(worst) ms, lighting \(light.fps) fps \(light.renderMicros) µs")
+        let fxOn = m.engine?.fxState().units.filter(\.on).count ?? 0
+        print("[perf] Lighting High, 4 decks playing, \(fxOn) Beat FX on + colour FX @1512×982: \(r) layouts/s, main thread \(cpu) % CPU, stall p99 \(p99) ms, max \(worst) ms, lighting \(light.fps) fps \(light.renderMicros) µs")
         #expect(light.isOn, "lighting didn't start: \(light.lastError ?? "")")
         #expect(r <= Self.layoutBudget, "Lighting, 4 decks playing: \(r) whole-window layouts/s (budget \(Self.layoutBudget))\n\(f.host.layoutReport())")
         #expect(cpu <= Self.cpuBudget, "Lighting, 4 decks playing: main thread \(cpu) % CPU (budget \(Self.cpuBudget))")

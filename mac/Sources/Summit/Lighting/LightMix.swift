@@ -132,7 +132,7 @@ struct LightFollowIndicator: View {
             HStack(spacing: 5) {
                 ForEach(0..<max(2, min(perf.deckCount, Lighting.decks)), id: \.self) { d in chip(d, s) }
             }
-            .frame(width: CGFloat(Lighting.decks) * 25 - 5, alignment: .leading)
+            .frame(width: CGFloat(min(Lighting.decks, PerformModel.maxDecks)) * 25 - 5, alignment: .leading)   // [perf] the app shows up to maxDecks
             Button { m.setHold(s.hold == nil ? s.lead : nil) } label: {
                 if holdIconOnly { Image(systemName: s.hold == nil ? "pin" : "pin.fill") }
                 else { Label(LightMixText.hold, systemImage: s.hold == nil ? "pin" : "pin.fill") }

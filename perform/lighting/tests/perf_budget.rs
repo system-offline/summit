@@ -1,5 +1,5 @@
 //! [perf] Lighting render budgets (perf program, perflight): the live render thread at 44 and 120 fps
-//! with 2 and 4 decks followed (`render::DECKS` = 4 caps it; 8 is not reachable without the const),
+//! with 2, 4 and 8 decks followed (`render::DECKS` = 8),
 //! a theme active, a theme crossfade running, a live Scheme override and pixel bars.
 //! - µs per frame (p50 / p99 / max) stay far under one 120 Hz frame;
 //! - after warm-up the render thread never allocates (a counting allocator watches it, including
@@ -180,9 +180,9 @@ fn bench(n: usize, fps: f64, frames: usize) -> Frames {
 #[test]
 fn render_frame_budget_2_and_4_decks_at_44_and_120_fps() {
     let _ = shows();
-    println!("render::DECKS = {DECKS} (8 decks would need the const raised)");
+    println!("render::DECKS = {DECKS}");
     for fps in [44.0, 120.0] {
-        for n in [2usize, 4] {
+        for n in [2usize, 4, DECKS] {
             let f = bench(n, fps, 400);
             println!("{n} decks @ {fps} fps: p50 {:.1} µs  p99 {:.1} µs  max {:.1} µs  allocs {}", f.p50, f.p99, f.max, f.allocs);
             // one 120 Hz frame is 8333 µs; the render thread must stay a small slice of it
@@ -194,7 +194,7 @@ fn render_frame_budget_2_and_4_decks_at_44_and_120_fps() {
 #[test]
 fn render_never_allocates_in_steady_state() {
     let _ = shows();
-    for n in [1usize, 2, 4] {
+    for n in [1usize, 2, 4, DECKS] {
         let f = bench(n, 44.0, 600);
         assert_eq!(f.allocs, 0, "{n} decks: {} allocations / frees in 600 frames on the render path", f.allocs);
     }
@@ -251,14 +251,14 @@ fn render_thread_jitter_and_allocs_under_load() {
     let _ = shows();
     let venue = rig();
     let set = colorsets::example();
-    let n = 4;
+    let n = DECKS;
     let sys = LightingSystem::start(venue, Box::new(Src { t0: Instant::now(), bpm: shows()[0].meta.bpm, n, armed: false }), Settings::default()).unwrap();
     // themed variants are prepared on the system's worker threads; store them first so they load
     let mut ov = Override::new("perf-scheme", OverrideKind::Scheme { scheme: "congo".into(), params: None, realised: vec![] });
     ov.latched = true;
     sys.send(LiveCmd::Press(ov));
     for i in 0..n {
-        sys.load_show(i, Some(shows()[i].clone()), Some(1));
+        sys.load_show(i, Some(shows()[i % shows().len()].clone()), Some(1));
     }
     sys.set_theme(Some(Active::new(set.clone(), set.themes[0].clone())));
     let stamps = Stamps::default();
