@@ -103,7 +103,7 @@ pub fn prepare(a: &Analysis, p: &GenParams) -> Option<GenParams> {
 
 // ------------------------------------------------------------------ the Idea
 
-pub const IDEAS: [Idea; 1] = [Idea { id: IDEA_ID, name: "Accent punctuation", name_ja: "アクセントの句読点", batch: 5, signature: false, intensity: 0.3, opt_in: false, effect: None }];
+pub const IDEAS: [Idea; 1] = [Idea { id: IDEA_ID, name: "Accent punctuation", name_ja: "アクセントの句読点", batch: 5, signature: false, intensity: 0.3, opt_in: true, effect: None }];   // off unless asked for (the user: default off); "+" in Ideas adds it
 
 /// Compatibility rows (same shape as `ideas::compat::TABLE`).
 pub const TABLE: &[(&str, &str, Rel, &str, &str)] = &[

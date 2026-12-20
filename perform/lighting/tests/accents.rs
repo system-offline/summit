@@ -385,6 +385,11 @@ fn auto_picks_it_when_the_track_has_accents_and_explains() {
         let mut p = GenParams::preset(st);
         p.ideas = IdeaParams::auto();
         p.accents.set = Some(fixture::offbeat_stabs(a, 7));
+        // off by default (the user's choice): Auto never adds it on its own
+        let plain = generate_with(a, &p);
+        assert!(plain.accents.is_none() && accent_cues(&plain).is_empty(), "{st}: accent punctuation must be opt-in");
+        // asked for with "+": picked, with its why
+        p.ideas.with = vec![IDEA_ID.into()];
         let show = generate_with(a, &p);
         let ideas = show.ideas.as_ref().unwrap();
         let pick = ideas.picked.iter().find(|x| x.id == IDEA_ID).unwrap_or_else(|| panic!("{st}: not picked: {:?}", ideas.notes));
@@ -395,6 +400,7 @@ fn auto_picks_it_when_the_track_has_accents_and_explains() {
         // the section's why names what it got
         assert!(show.sections.iter().any(|s| s.why.contains("accents: ")), "{st}");
         // dropped by the user: gone, and offered under "+"
+        p.ideas.with = vec![];
         p.ideas.without = vec![IDEA_ID.into()];
         let without = generate_with(a, &p);
         assert!(without.accents.is_none() && accent_cues(&without).is_empty());
@@ -461,6 +467,7 @@ fn generation_stays_under_5_ms() {
         ("auto", {
             let mut p = GenParams::preset("party");
             p.ideas = IdeaParams::auto();
+            p.ideas.with = vec![IDEA_ID.into()];   // opt-in
             p.accents.set = Some(set.clone());
             p
         }),
