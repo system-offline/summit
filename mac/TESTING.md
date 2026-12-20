@@ -54,6 +54,7 @@ for w in stride(from: minW - 100, through: maxW + 100, by: 40) {
 | `IdleBudgetTests` | Idle ≤ 0.5 whole-window layouts/s on Perform (empty, 2 and 4 decks paused), Lighting, Library, Downloads, Settings; playing 2 decks ≤ 1.5 layouts/s (the Controller panel's 1 Hz stats) with frame sinks fed ≥ 55 Hz; frame driver at its idle rate when nothing moves; no blinkers while every deck plays. |
 | `LightingLayoutTests` | Dragging the Lighting panel divider min → max never moves the deck strip; no overlap; nothing off screen; stage ≥ 300 pt. All full-screen sizes, 2 and 4 decks. |
 | `FullScreenLayoutTests` | Perform, Lighting, Library, Downloads, Settings at every full-screen size: window exactly that size, every anchor inside it, Perform deck controls don't overlap. |
+| `DownloadsLayoutTests` | Downloads in every mock state (`DLShots.script` on a temp core, mock services, stand-in Music) at all full-screen sizes: page parts don't overlap, list stays above the key hints, row buttons inside the list, opening Ignored brings its rows + Restore into view, Find sits under its row and is only as tall as its matches, rekordbox help is one line. `SUMMIT_FIXDL_SHOTS=<dir>` saves a PNG per state and size. |
 
 ## Performance rules these tests enforce
 

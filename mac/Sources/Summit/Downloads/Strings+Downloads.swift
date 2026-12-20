@@ -89,6 +89,7 @@ enum DLS {
     static var ignore: String { L("dl.ignore", en: "Ignore", ja: "無視") }
     static var ignoreTip: String { L("dl.ignoreTip", en: "Hide this track from the list (you can bring it back)", ja: "この曲をリストから隠します（あとで戻せます）") }
     static var restore: String { L("dl.restore", en: "Restore", ja: "戻す") }
+    static func restoreAll(_ n: Int) -> String { L("dl.restoreAll", en: n == 1 ? "Restore" : "Restore all {n}", ja: n == 1 ? "戻す" : "{n} 曲すべて戻す", ["n": n]) }
     static var different: String { L("dl.different", en: "Different version", ja: "別バージョン") }
     static var differentTip: String { L("dl.differentTip", en: "That's not the same track: stop matching it to this one", ja: "同じ曲ではありません：この曲との一致を解除します") }
     static var sameTrack: String { L("dl.same", en: "Same track", ja: "同じ曲") }
@@ -164,9 +165,9 @@ enum DLS {
     static var rbQuestion: String { L("dl.rb.q", en: "And rekordbox?", ja: "rekordbox では？") }
     static var rbTitle: String { L("dl.rb.title", en: "How new tracks reach rekordbox", ja: "新しい曲が rekordbox に届くまで") }
     static var rbBody: String {
-        L("dl.rb.body",
-          en: "Summit never touches rekordbox's database. New tracks get there the same way your library always has:\n1. Apple Music imports the files, so they appear in rekordbox's iTunes view: press the refresh arrow at the top of that view (or restart rekordbox). With “Add to Apple Music playlists” on, they are in their playlists there too.\n2. Or export from Summit: playlists with grids and cues, to a USB stick for CDJ / XDJ or as a rekordbox XML.",
-          ja: "Summit は rekordbox のデータベースには一切触れません。新しい曲はこれまでと同じ経路で届きます：\n1. Apple Music がファイルを取り込むので、rekordbox の iTunes ビューに表示されます。ビュー上部の更新ボタンを押す（または rekordbox を再起動）。「Apple Music のプレイリストに追加」がオンなら、プレイリストにも入っています。\n2. または Summit から書き出し：グリッドとキュー付きのプレイリストを CDJ / XDJ 用 USB、または rekordbox XML として。")
+        L("dl.rb.body2",
+          en: "Summit never touches rekordbox's database. Apple Music imports the new files, so they show up in rekordbox's iTunes view after you press its refresh arrow (with “Add to Apple Music playlists” on, in their playlists too). Or export from Summit: playlists with grids and cues, to a USB stick or as rekordbox XML.",
+          ja: "Summit は rekordbox のデータベースには触れません。新しいファイルは Apple Music が取り込むので、rekordbox の iTunes ビューで更新ボタンを押すと表示されます（「Apple Music のプレイリストに追加」がオンならプレイリストにも入ります）。または Summit から、グリッドとキュー付きのプレイリストを USB や rekordbox XML に書き出せます。")
     }
 
     // sources column
@@ -217,8 +218,8 @@ enum DLS {
     static var resetNames: String { L("dl.c.reset", en: "Use the source's names", ja: "元の名前に戻す") }
     static var dropArt: String { L("dl.c.dropArt", en: "Drop an image here to change the cover", ja: "画像をドロップしてカバーを変更") }
     static func bulk(_ n: Int) -> String { L("dl.c.bulk", en: "{n} selected", ja: "{n} 曲を選択中", ["n": n]) }
-    static var keys: String { L("dl.c.keys", en: "↑↓ move · ⇧ select more · Return send · ⌫ discard · Tab next field", ja: "↑↓ 移動 · ⇧ 複数選択 · Return 送信 · ⌫ 破棄 · Tab 次の欄") }
-    static var listKeys: String { L("dl.keys", en: "↑↓ move · Return does the row's action · I ignore · ⌘A all", ja: "↑↓ 移動 · Return 行の操作 · I 無視 · ⌘A すべて") }
+    static var keys: String { L("dl.c.keys", en: "↑↓ move · ⇧ select more · Return send · ⌫ discard · Tab next field", ja: "↑↓ 移動 · ⇧ 複数選択 · ↩ 送信 · ⌫ 破棄 · ⇥ 次の欄") }
+    static var listKeys: String { L("dl.keys", en: "↑↓ move · Return does the row's action · I ignore · ⌘A all", ja: "↑↓ 移動 · ↩ 行の操作 · I 無視 · ⌘A すべて選択") }
 
     // find sheet
     static func findTitle(_ t: String) -> String { L("dl.f.title", en: "Find “{t}”", ja: "「{t}」を探す", ["t": t]) }

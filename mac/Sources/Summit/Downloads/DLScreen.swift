@@ -35,9 +35,6 @@ struct DLScreen: View {
             if app.snapshot, let s = Self.shot { DLShots.run(s, app: app) } else { m.appear(app) }
         }
         .onDisappear { m.disappear() }
-        .sheet(isPresented: Binding(get: { m.findItem != nil && !app.snapshot }, set: { if !$0 { m.closeFind() } })) {
-            DLFindSheet(m: m)
-        }
         .sheet(isPresented: Binding(get: { m.connectService != nil && !app.snapshot }, set: { if !$0 { m.connectService = nil } })) {
             if let s = m.connectService { DLConnectSheet(m: m, service: s) }
         }
@@ -48,8 +45,7 @@ struct DLScreen: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(.top, Tokens.topBarHeight).padding(.trailing, Tokens.s3)
             }
             if app.snapshot {
-                if m.findItem != nil { DLFindSheet(m: m).frame(width: 760, height: 520).background(Tokens.bg).border(Tokens.line) }
-                else if let s = m.connectService { DLConnectSheet(m: m, service: s).frame(width: 620, height: 470).background(Tokens.bg).border(Tokens.line) }
+                if let s = m.connectService { DLConnectSheet(m: m, service: s).frame(width: 620, height: 470).background(Tokens.bg).border(Tokens.line) }
             }
         }
     }
@@ -101,7 +97,7 @@ struct DLScreen: View {
             DLWelcome(m: m)
         } else {
             HStack(spacing: 0) {
-                DLSourcesColumn(m: m).frame(width: 272)
+                DLSourcesColumn(m: m).frame(width: 272).uiAnchor("dl.sources")
                 Hairline(.vertical)
                 VStack(spacing: 0) {
                     DLPipelineStrip(m: m)
@@ -223,6 +219,7 @@ struct DLServiceBadge: View {
 // MARK: - sources column
 
 struct DLSourcesColumn: View {
+    @Environment(AppModel.self) private var app
     @Bindable var m: DLModel
 
     var body: some View {
@@ -315,28 +312,35 @@ struct DLSourcesColumn: View {
         return a.state == "expired" ? DLS.signInAgain : DLS.notConnected
     }
 
+    /// "And rekordbox?": one line in the footer; the answer is a short popover (Esc or a click outside closes it).
     private var footer: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if m.rekordboxHelp {
-                HStack(alignment: .top) {
-                    Text(DLS.rbTitle).labelStyle(9.5, color: Tokens.tube)
-                    Spacer()
-                    IconButton("xmark", size: 8, help: DLS.dismiss) { m.rekordboxHelp = false }
+        HStack(spacing: 0) {
+            Button { m.rekordboxHelp.toggle() } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "questionmark.circle").font(.system(size: 10.5))
+                    Text(DLS.rbQuestion).font(Typo.body(11.5))
                 }
-                Text(DLS.rbBody).font(Typo.body(11)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
-                ExpOpenButton()
-            } else {
-                Button { m.rekordboxHelp = true } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "questionmark.circle").font(.system(size: 10.5))
-                        Text(DLS.rbQuestion).font(Typo.body(11.5))
-                    }
-                    .foregroundStyle(Tokens.muted).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).tip(DLS.rbTitle).uiAnchor("dl.rb")
+                .foregroundStyle(m.rekordboxHelp ? Tokens.hi : Tokens.muted).contentShape(Rectangle())
             }
+            .buttonStyle(.plain).tip(DLS.rbTitle).uiAnchor("dl.rb")
+            .popover(isPresented: Binding(get: { m.rekordboxHelp && !app.snapshot }, set: { m.rekordboxHelp = $0 }), arrowEdge: .top) {
+                DLRekordboxHelp().padding(Tokens.s3).frame(width: 360).background(Tokens.menuBg)
+            }
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
+        .padding(.horizontal, Tokens.s3).frame(height: 32)
+        .uiAnchor("dl.rbfooter")
+    }
+}
+
+/// How new tracks reach rekordbox, in one paragraph, plus the export button.
+struct DLRekordboxHelp: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(DLS.rbTitle).labelStyle(9.5, color: Tokens.tube)
+            Text(DLS.rbBody).font(Typo.body(11.5)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+            ExpOpenButton()
+        }
     }
 }
 
@@ -420,6 +424,7 @@ struct DLPipelineStrip: View {
                 Hairline()
             }
             .background(Tokens.sign.opacity(0.05))
+            .uiAnchor("dl.strip")
         }
     }
 
@@ -456,7 +461,7 @@ struct DLPipelineStrip: View {
                 if let p = m.handoffProblem { Text(p).font(Typo.body(11.5)).foregroundStyle(Tokens.danger).lineLimit(2) }
                 Spacer()
                 if !sel.isEmpty && sel.count < staged.count {
-                    FlatButton(DLS.sendSelected(sel.count), compact: true) { m.send(sel.map(\.id)) }.disabled(m.sending)
+                    FlatButton(DLS.sendSelected(sel.count), compact: true) { m.send(sel.map(\.id)) }.disabled(m.sending || m.handoffProblem != nil)
                 }
                 FlatButton(DLS.sendN(staged.count), icon: "music.note", kind: .primary, compact: true) { m.send() }
                     .disabled(m.sending || m.handoffProblem != nil).tip(DLS.sendTip, key: "⌘↩").uiAnchor("dl.send")
@@ -542,7 +547,7 @@ struct DLOptionsView: View {
                 VStack(alignment: .trailing, spacing: 4) {
                     HStack(spacing: 6) {
                         FlatButton(DLS.choose, compact: true) { choose() }.disabled(m.scratch)
-                        if UserDefaults.standard.string(forKey: DLEnv.handoffKey) != nil { FlatButton(DLS.reset, kind: .ghost, compact: true) { m.setHandoff(nil) } }
+                        if m.handoffIsCustom { FlatButton(DLS.reset, kind: .ghost, compact: true) { m.setHandoff(nil) } }
                     }
                 }
             }
