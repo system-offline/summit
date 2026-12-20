@@ -336,7 +336,10 @@ enum SVPWorker {
                     if let sb = out?.copyNextSampleBuffer() {
                         guard CMSampleBufferGetNumSamples(sb) > 0 else { continue }
                         let offset = CMTime(value: CMTimeValue(r.frames(ofChunk: ci).lowerBound) * 100, timescale: CMTimeScale(fps * 100))
-                        if let moved = retimed(sb, by: offset) { if !vIn.append(moved) { fail("video append: \(writer.error?.localizedDescription ?? "?")") } }
+                        if let moved = retimed(sb, by: offset), !vIn.append(moved) {
+                            // A failed append fails the writer: no more callbacks will come, so end this stream now.
+                            fail("video append: \(writer.error?.localizedDescription ?? "?")"); videoDone = true; group.leave(); return
+                        }
                     } else {
                         if reader?.status == .failed { fail("chunk \(ci): \(reader?.error?.localizedDescription ?? "?")") }
                         ci += 1
@@ -352,7 +355,7 @@ enum SVPWorker {
             aIn.requestMediaDataWhenReady(on: aq) {
                 while aIn.isReadyForMoreMediaData && !audioDone {
                     if let sb = audioOut.copyNextSampleBuffer() {
-                        if !aIn.append(sb) { fail("audio append: \(writer.error?.localizedDescription ?? "?")") }
+                        if !aIn.append(sb) { fail("audio append: \(writer.error?.localizedDescription ?? "?")"); audioDone = true; group.leave(); return }
                     } else {
                         if audioReader?.status == .failed { fail("audio: \(audioReader?.error?.localizedDescription ?? "?")") }
                         audioDone = true; aIn.markAsFinished(); group.leave(); return
@@ -360,8 +363,16 @@ enum SVPWorker {
                 }
             }
         }
-        group.wait()
-        if let f = failure { writer.cancelWriting(); try? FileManager.default.removeItem(at: url); throw SVPError.failed("Mux: \(f)") }
+        // Never wait forever: once a stream fails (or the writer does, or the job is cancelled), the other
+        // stream's callback may never run again, so stop waiting and fail the job instead of sitting in "finishing".
+        while group.wait(timeout: .now() + 0.5) == .timedOut {
+            failLock.lock(); let failed = failure != nil; failLock.unlock()
+            if failed { break }
+            if writer.status == .failed { fail("writer: \(writer.error?.localizedDescription ?? "?")"); break }
+            if control.stop == .cancel { fail("cancelled"); break }
+        }
+        failLock.lock(); let failedNow = failure; failLock.unlock()
+        if let f = failedNow { writer.cancelWriting(); try? FileManager.default.removeItem(at: url); throw SVPError.failed("Mux: \(f)") }
         let sem = DispatchSemaphore(value: 0)
         writer.finishWriting { sem.signal() }
         sem.wait()
