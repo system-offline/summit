@@ -5,7 +5,7 @@
 //!
 //! `song_show <audio> <bpm|0> <beat_offset_ms> [--frames FILE.mf] [--algo auto|analysis|model|v3|dsp4]
 //!            [--params FILE.json] [--venue FILE.json] [--at s,s,…] [--show OUT.json] [--analysis OUT.json]
-//!            [--curve OUT.tsv] [--id TRACK_ID]`
+//!            [--curve OUT.tsv] [--strip OUT.json] [--id TRACK_ID]`
 
 use std::sync::atomic::AtomicBool;
 
@@ -61,6 +61,24 @@ fn main() {
     let venue = Venue::from_json(&std::fs::read_to_string(vf).expect("venue")).expect("venue json");
     let ps = PreparedShow::new(show.clone(), &venue);
     let mut out = vec![Look::DARK; venue.fixtures.len()];
+    // per fixture, the six colour channels (R G B W A UV) and the intensity every 20 ms from 8 beats before to 16 beats after each moment
+    if let Some(o) = opt("--strip") {
+        let beat = 60.0 / a.bpm;
+        let mut out2 = out.clone();
+        let mut windows = vec![];
+        for t in opt("--at").unwrap_or_default().split(',').filter_map(|x| x.trim().parse::<f64>().ok()) {
+            let mut cols = vec![];
+            let mut x = t - 8.0 * beat;
+            while x < t + 16.0 * beat {
+                ps.eval(x * 1000.0, ps.compiled.beat_at(x * 1000.0), &mut out2);
+                cols.push(out2.iter().map(|l| [l.color[0], l.color[1], l.color[2], l.color[3], l.color[4], l.color[5], l.intensity]).collect::<Vec<_>>());
+                x += 0.02;
+            }
+            windows.push(serde_json::json!({"t": t, "from": t - 8.0 * beat, "step": 0.02, "beat": beat, "cols": cols}));
+        }
+        let secs: Vec<_> = a.sections.iter().map(|s| serde_json::json!({"start": s.start, "end": s.end, "kind": s.kind.as_str()})).collect();
+        std::fs::write(o, serde_json::to_string(&serde_json::json!({"windows": windows, "sections": secs, "fixtures": venue.fixtures.len()})).unwrap()).unwrap();
+    }
     let mut level = |t_ms: f64| -> (f32, f32) {
         ps.eval(t_ms, ps.compiled.beat_at(t_ms), &mut out);
         let v: Vec<f32> = out.iter().map(|l| l.intensity * l.color.iter().cloned().fold(0.0, f32::max)).collect();

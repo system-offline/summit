@@ -385,3 +385,112 @@ its parts). 575 tracks for the analyses; 297 of them have cached model frames (`
   with a section list. buildsync, dropsync and the Drop 1 tests run on the fused default.
 - Stability of the model path under gain / stretch was not re-measured here (it needs separation per variant);
   secml's numbers for the model alone are in perform/ml/SECTIONS_MODELS.md.
+
+## Song form: rock, pop, alternative (`agent/songalgo`) — 2026-12-19
+
+The report: "The lighting generation for Paramore Miracle did very poorly, it still missed the drops."
+
+### Miracle, end to end (track 2721, 163 BPM, Alternative)
+
+Truth, from the four separated stems per beat (`sections_truth/afffc786eeb04c6d.json`, bar = 1.472 s, bar 0 at
+378.75 ms): intro 0–13, verse 13–28 (pre-chorus from 21), **chorus 28–42 (41.61 s)**, verse 42–57,
+**chorus 57–72 (84.31 s)**, bridge at full band level 72–91, breakdown 91–95, verse 95–107, a 2-bar drum stop,
+**chorus 109–121 (160.87 s)**, tag at chorus level 121–137, outro. What marks a chorus: guitars above 2 kHz
++6 dB and cymbals +3 dB on beat 1. The mix level rises only 1–3 dB: the master is as loud in the verse.
+
+What went wrong, in the order it mattered:
+
+1. **No model, and the analysis alone called chorus 2, the bridge and the tag "verse".** The show came from a
+   bulk generation (no prepared stems, so `model_used: false`). dsp4 had the boundaries but ranked choruses by
+   loudness, and at equal loudness one 70-bar "verse" ran from 60 s to 163 s. One chorus of three was lit.
+2. **The bar line was a beat early.** The active grid is an imported one with its first beat at 0 ms; the song
+   opens with a one-beat pick-up. The lighting job takes only the tempo and any beat from the grid and finds the
+   bar line itself (`downbeat_phase`), which chose the pick-up. Every section start and hit was one beat early.
+3. **Chorus 3 came 7 beats late** (the analysis put it after the stop and the first bar), and with the model,
+   chorus 2 came two bars late (the model's boundary at bar 59 outweighed the analysis' at 57).
+4. After 1–3 were fixed, the settle pass (`buildsync`) pulled chorus 1 a beat early onto the snare fill.
+
+| Miracle | before | after |
+|---|---|---|
+| analysis only (what bulk generation runs), cost/min | 11.40 | 1.31 |
+| chorus entries lit as a peak within a beat | 1 of 3 on the grid, 0 of 3 in the lighting job | 3 of 3, both |
+| peak seconds not lit | 50 | 7 |
+| with the model (auto), cost/min | 0.75 (2 of 3 entries) | 0.00 (3 of 3) |
+| show: rig level on the first beat of chorus 1 / 2 / 3 against the beat before | hit a beat early / none / none | 92 vs 18 / 57 vs 15 / chorus look from the build's last flash |
+
+Pictures for the user: `~/Documents/Summit Song Drops/` (rig strips before/after at each chorus entry, whole song).
+
+### What changed
+
+- **Fullness** (`segment/mod.rs::fullness`): per bar, dB against the track's body: 0.3 level + 0.4 mids + 0.3 top.
+  It separates chorus from verse where loudness does not (anchor choruses: mids +3–5 dB, top +1–3.5 dB).
+- **Song-form chorus** (`segment/label.rs::find_chorus`): the repeated sung passage is still the seed, judged at
+  its full level; then every sung passage as full as it is lit like it (the second chorus over other chords, a
+  bridge at full band level, the tag). Kept under it: the passage right before a chorus that steps up into it
+  (the lift needs something to lift from), and a chorus sung over a stripped backing. A group needs two separate
+  occurrences, not two adjacent pieces. No arrangement contrast (< 1.2 dB): only the repeated passage, as before.
+- **Repetition with a bar of slack** (`span_sim`): a repeat that starts a bar or two off still matches.
+  Average-link grouping in song form; club form keeps the old grouping (its numbers are unchanged).
+- **Bar line from the backbeat** (`sections.rs::backbeat_parity`): kick on two beats and snare on the other two
+  in ≥ 40 % of the loud bars, four times as often as the reverse: a bar cannot start on the snare. A kick on
+  every beat says nothing. Bar line right on 25 of 30 constant-grid anchors (21 before, none lost).
+- **Fusion** (`fuse.rs`, `early_bars`, song form): one or two bars before a peak that a method already hears as
+  chorus, at the chorus' level and a step over the bars before, are the chorus' first bars.
+- **Settle** (`lighting/buildsync.rs`): one beat before the bar line with the bigger rise still on the bar line
+  is a pick-up, not the entry. Of 206 moves on 119 tracks, 4 are no longer made; the four club drops whose
+  bass is fully in a beat early still move.
+
+### Anchor set (cost/min; peak entries within a beat %; peak seconds not lit), before → after
+
+| group (n) | analysis, on the grid | analysis, own bar line | auto (with the model) | auto, own bar line |
+|---|---|---|---|---|
+| ALL (42) | 5.23 → 4.75; 79 → 80; 552 → 396 | 5.19 → 4.82; 69 → 77; 549 → 369 | 3.48 → 3.35; 89 → 89; 319 → 272 | 3.34 → 3.23; 77 → 84; 303 → 245 |
+| song (9) | 5.74 → 4.17; 73 → 85; 220 → 117 | 5.80 → 4.17; 62 → 85; 220 → 117 | 3.67 → 3.45; 84 → 84; 58 → 43 | 3.72 → 3.45; 73 → 84; 59 → 43 |
+| hiphop (3) | 9.14 → 7.66; 58 → 50; 139 → 100 | 7.83 → 8.09; 33 → 33; 106 → 42 | 5.95 → 4.80; 75 → 75; 64 → 32 | 5.34 → 4.35; 33 → 33; 47 → 5 |
+| disco (6) | 4.96 → 4.96 | 4.91 → 4.96; 75 → 92 | 3.80 → 3.80 | 2.71 → 2.98; 75 → 92 |
+| house (9) | 4.79 → 4.79 | 4.79 → 4.72; 69 → 80 | 3.50 → 3.54 | 3.59 → 3.52; 78 → 89 |
+| edm (6) | 4.19 → 4.19 | 4.43 → 4.43 | 2.20 → 2.20 | 2.22 → 2.22 |
+| bass (6) | 5.56 → 5.27; 65 → 57; 31 → 18 | 5.43 → 5.16; 65 → 57 | 3.62 → 3.62 | 3.61 → 3.59 |
+| edit (3) | 3.11 → 3.11 | 3.58 → 3.58 | 1.94 → 1.94 | 2.42 → 2.42 |
+
+Miracle is not in these 42 (it is the 43rd truth file and was tuned on). Per track, analysis on the grid:
+I Want It That Way 9.51 → 3.16, Beat It 8.50 → 4.06, Heads Carolina 6.30 → 2.14, California Gurls 2.00 → 0.00,
+All of the Lights 11.28 → 7.85. Worse: Free Fallin' 1.43 → 2.79, Bye Bye 9.70 → 10.69 (36 → 14 s not lit, more
+wrong elsewhere), Shut Up and Dance 5.27 → 5.73 (its quiet opening chorus is no longer a peak). Unchanged:
+I Gotta Feeling 8.98, Low 12.60 → 11.60 (neither has a fuller chorus; the model gets both).
+
+What got worse, plainly: hip-hop entries on the beat without the model stay poor (33–50 %); disco on its own
+bar line with the model 2.71 → 2.98 (one track); Waiting (house, sung) auto 2.76 → 3.08, an 8-bar verse now lit
+as a chorus; bass, analysis only: one peak entry fewer on the beat (65 → 57 %) at a lower cost.
+
+### Label-free checks (v3 → analysis; 49 song-genre tracks and 40 club-genre tracks, none from the held-out set)
+
+| | song genres, before | song genres, after | club genres, before | club genres, after |
+|---|---|---|---|---|
+| cost/min (analysis) | 1.43 | 1.39 | 1.31 | 1.29 |
+| level step on a section start, ±1 bar | 84 % | 83 % | 93 % | 93 % |
+| vocal entry on a section start, ±1 bar | 79 % | 80 % | 85 % | 85 % |
+| builds ending on a lift | 79 % of 28 | 90 % of 29 | 99 % of 74 | 99 % of 74 |
+| peak look on quiet bars (×2, /min) | 0.41 | 0.34 | 0.34 | 0.32 |
+| tracks with at most one peak section | 6 of 49 | 3 of 49 | | |
+| share of bars lit as a peak | 24 % | 34 % | | |
+| form matches the genre tag | 44 of 49 | 44 of 49 | 36 of 40 | 36 of 40 |
+
+Club genres barely move, as intended. On song genres more of the song is lit as a peak without more peak looks
+on quiet bars. These checks cannot say whether the extra peaks are choruses; the held-out set does that.
+
+### Limits
+
+- Bar line: 5 of 30 anchors still wrong (two hip-hop, three club); on the song sample the bar line agrees with
+  the analysed grid on 32 of 40 tracks whose grids share a beat lattice. Half-time and swung kits give no backbeat.
+- Many song-genre tracks are stored at half tempo (72–85 BPM); nothing here corrects the tempo octave.
+- No arrangement contrast (Low, I Gotta Feeling, Free Fallin'): the analysis alone still under-lights; the
+  model is the fix, and bulk generation runs without it until the stems are prepared.
+- The last chorus is not yet made the biggest peak of the song; all choruses get the same peak treatment.
+- `SETTLE_VERSION` was not raised for the pick-up rule (4 moves in 206), so saved shows are not flagged stale.
+
+### Lab tools
+
+`segment_lab bars LIST OUT` (per-bar features), `segment_lab phase LIST` (bar line against the list's downbeat),
+`lighting/examples/song_show` (the generation job offline: sections after settle, rig level around given times,
+`--strip` for per-fixture colours), `ml/examples/stems_dump`. Traces: `SUMMIT_SEGMENT_TRACE`, `SUMMIT_PHASE_TRACE`.

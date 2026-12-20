@@ -91,6 +91,12 @@ pub fn entry_beat(c: &BeatCurves, prev_start: usize, k: usize, next_end: usize) 
         }
     }
     let j = found?;
+    // one beat before the bar line the analysis chose, with the bigger rise still on the bar line, is a pick-up
+    // (a snare fill, the singer's upbeat into a chorus: Paramore, Miracle, +0.17 then +0.28), not the entry
+    // (a bass that comes in a beat early: +1.4 then +0.1): the look and its hit stay on the bar line
+    if j + 1 == k && j > 0 && (level(c, k) - level(c, j)) * step.signum() > (level(c, j) - level(c, j - 1)) * step.signum() {
+        return None;
+    }
     // everything between the step and a later boundary must already be the new level (else the
     // step is something inside the old section, not this boundary)
     if j < k && !(j..k).all(is_new) {
@@ -260,6 +266,29 @@ mod tests {
         }
         let c = BeatCurves { low, loudness: loud, ..Default::default() };
         assert_eq!(entry_beat(&c, 0, 16, 32).map(|e| e.0), Some(16));
+    }
+
+    /// A band: the level alternates with kick and snare, a fill on the beat before the chorus lifts it half
+    /// way, and the chorus comes in on the bar line (Paramore, Miracle: 1.49, 1.66 | 1.94). The start stays on
+    /// the bar line. A bass that is fully in a beat early still moves the start.
+    #[test]
+    fn a_one_beat_pick_up_into_a_chorus_is_not_the_entry() {
+        let mut low = vec![0.0f32; 96];
+        let mut loud = vec![0.0f32; 96];
+        for b in 0..96 {
+            let snare = b % 2 == 1;
+            (low[b], loud[b]) = if b < 48 { (if snare { 0.58 } else { 0.88 }, 0.6) } else { (if snare { 0.9 } else { 0.96 }, 0.85) };
+        }
+        loud[47] = 0.79; // the fill
+        low[47] = 0.87;
+        loud[48] = 0.97; // the crash on the chorus' first beat
+        let c = BeatCurves { low: low.clone(), loudness: loud.clone(), ..Default::default() };
+        assert_eq!(entry_beat(&c, 0, 48, 96), None, "levels {:?}", (44..50).map(|b| level(&c, b)).collect::<Vec<_>>());
+        // the same boundary with the full level already on beat 47
+        loud[47] = 0.85;
+        low[47] = 0.96;
+        let c = BeatCurves { low, loudness: loud, ..Default::default() };
+        assert_eq!(entry_beat(&c, 0, 48, 96).map(|e| e.0), Some(47));
     }
 
     #[test]

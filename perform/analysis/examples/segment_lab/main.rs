@@ -235,6 +235,16 @@ fn main() {
                 std::fs::write(Path::new(out).join(format!("{}.json", r.id)), serde_json::to_string(&doc).unwrap()).expect("write");
             }
         }
+        // the bar line the analysis picks when it is given the tempo and any beat, against the list's downbeat
+        "phase" => {
+            for r in &list {
+                let Ok(pcm) = decode_file(Path::new(&r.path), None) else { continue };
+                let a = analyse_with(&pcm.samples, pcm.channels as usize, pcm.sample_rate, r.bpm, r.first, false, &Options { algo: Some(Algo::V3), ..Default::default() });
+                let period = 60.0 / a.bpm;
+                let off = a.bars.first().map_or(f64::NAN, |b| ((b - r.first) / period).rem_euclid(4.0));
+                println!("{}\t{}\t{:.2}\t{}", r.id, r.genre, off, r.title);
+            }
+        }
         "check" => check::run(&list, &args[3..]),
         _ => eprintln!("unknown command {cmd}"),
     }

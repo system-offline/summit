@@ -887,3 +887,36 @@ pub fn set_debug(on: bool) {
 pub fn take_debug() -> Option<Debug> {
     LAST.with(|l| l.borrow_mut().take())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fullness: at the same overall level, bars with the mids and the top filled in (guitars, cymbals) are
+    /// fuller than bars that are all bass.
+    #[test]
+    fn fullness_tells_a_full_arrangement_at_equal_level() {
+        let nb = 64;
+        let mut bands = vec![[-40.0f32; NBANDS]; nb];
+        for (i, b) in bands.iter_mut().enumerate() {
+            let chorus = (i / 4) % 4 >= 2; // bars 2 and 3 of every four
+            for (k, x) in b.iter_mut().enumerate() {
+                *x = match (chorus, k) {
+                    (false, 0..=5) => -10.0,
+                    (false, _) => -34.0,
+                    // (a little less bass, so the total level is the same within half a dB)
+                    (true, 0..=5) => -10.4,
+                    (true, 8..=15) => -29.0,
+                    (true, _) => -31.0,
+                };
+            }
+        }
+        let total = |i: usize| 10.0 * bands[i].iter().map(|d| 10f32.powf(d / 10.0)).sum::<f32>().log10();
+        assert!((total(0) - total(8)).abs() < 0.5, "{} vs {}", total(0), total(8));
+        let bar_beats: Vec<usize> = (0..nb / 4).map(|j| j * 4).collect();
+        let f = fullness(&bands, &bar_beats, nb, &vec![0.8; nb / 4]);
+        assert!(f[2] - f[0] > 2.0 && f[3] - f[1] > 2.0, "{f:?}");
+        // too little music to say: zeros
+        assert!(fullness(&bands, &bar_beats[..2], nb, &[0.8, 0.8]).iter().all(|x| *x == 0.0));
+    }
+}
