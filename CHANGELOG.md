@@ -2,7 +2,11 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
-## Release 20 · 2026-12-19 · 9a99b48
+## Release 20 · 2026-12-19 · 5023b4f
+- **Opens in full screen:** Summit always launches full screen, and every main screen is checked at full-screen sizes from 1352 to 2560 wide.
+- **Smooth waveforms:** deck waveforms and times now update at the display's full frame rate instead of stuttering; the Lighting timeline playhead moves smoothly too.
+- **Much lower CPU when idle:** Perform with paused decks went from about 50–80% CPU to about 5%, Settings from 17% to under 4%, and every other screen sits near 1%. Playing two decks dropped from about 106% to about 33%.
+- **Lighting panel drag no longer shifts the decks:** widening the right-hand panel stops where the stage still fits, so the deck strip and crossfader stay put.
 - **Lighting Off / Low / High:** one control on the Lighting page. Low is the same show turned down — same colours, motifs and sections, but softer level, no strobe or white flashes, calmer slower motion, swelling builds and drops that lift instead of hit. Both are made together, and switching mid-mix blends over two beats. High is today's show, unchanged.
 - **Lights follow the mix, no crossfader needed:** on up to 4 decks, Summit works out which track leads the look and hands over at the bass swap (snapped to the beat, no flicker). The incoming track takes over part of the rig during the blend without the room ever dropping, and loop, sample and acapella decks add pulses in the lead's colours. Works the same with any controller.
 - **Deck roles and Hold:** deck headers show LEAD / BLEND / LAYER / OFF (click to override); the Lighting page shows the lead and blend for decks A–D and a Hold button. Follow can still be set to Faders (the old crossfader behaviour). Pro DJ Link players light all 4 decks; none are reserved.
