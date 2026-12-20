@@ -2,8 +2,7 @@
 
 ```sh
 swift test --scratch-path .build-<you>                 # unit + integration suites (needs Engine/lib: scripts/build-engine.sh)
-scripts/uiqa.sh --scratch-path .build-<you>            # the UI QA suites (~7 min), in a process of their own
-scripts/uifuzz.sh --scratch-path .build-<you>          # opt-in: the full UI fuzz (every control, both full-screen sizes)
+scripts/uiqa.sh --scratch-path .build-<you>            # the UI QA suites, sharded over test processes of their own
 mac/UITests/run.sh                                      # scripted-input flows in the real app (scratch DB copy)
 ```
 
@@ -48,61 +47,45 @@ for w in stride(from: minW - 100, through: maxW + 100, by: 40) {
 ```
 `LightingLayoutTests` is the worked example (the Lighting panel divider used to shift the deck strip).
 
+### Every UI QA test must…
+
+The suites share one process per shard and the app's singletons, and several runs (agents, the release train) go at
+once. Tests that ignored this failed only in full runs (sidebar collapsed to 0 mid-test, deck strip "off screen" at
+1352 wide: anchors written by a window another test left open, at its own size).
+
+1. **Run its whole body inside `SharedStateGate.run { … }`.** The gate runs one test at a time and starts each from
+   `UIQAState.reset()` (`Tests/UIQATests/UIQAState.swift`): every `UIHost` still open closed, every remembered
+   preference cleared ("never touched"), PerformModel (2 decks, empty, stopped), LightEnergy (off), LightModel's
+   snapshot side, BrowseModel's tabs / filters / sort, the tag palette and Map's live layer back to defaults.
+   Don't rely on anything an earlier test did, and don't call `UIQAEnv.setUp()`-style setup outside the gate.
+2. **Set the state it needs after that, inside the gate** (`UserDefaults.standard.set(…)`, `deckCount`, loading a
+   track…). No need to restore it: the next test's reset does. If the test changes a process-wide model or static
+   that `reset()` doesn't know yet, **add it to `UIQAState.reset()`** in the same commit.
+3. **Close its hosts** (`defer { h.close() }`); never keep a window across tests (a fixture `static var` window is
+   closed by the reset anyway, and must be rebuilt per test).
+4. **Live in a `@Suite(.serialized)` inside `extension UIQA { … }`** (the `UIQA` suite gates the run on `SUMMIT_UIQA=1`).
+5. **Never read the user's real data through the home folder**: the prefs domain is per process; for read-only
+   inputs from `~/summit` use `SUMMIT_REAL_HOME` (as `UIQAEnv` does for the venues), never write there.
+6. **Pass alone and in the full run**: `scripts/uiqa.sh --filter YourSuite`, then the plain `scripts/uiqa.sh`.
+
+`scripts/uiqa.sh` builds once, then runs the suites in shards (test processes at once) and `IdleBudgetTests` alone at
+the end (it measures main-thread CPU). Each process gets a preferences domain of its own: UserDefaults ignore
+`CFFIXED_USER_HOME`, and every `swift test` on the machine otherwise shares the `swiftpm-testing-helper` domain. A new
+suite runs in the "rest" shard automatically; if it takes over a minute, give it a place in a balanced shard
+(`shardA/B/C` in the script). `--filter` / `--skip` run one process; `SUMMIT_UIQA_SHARDS=1` runs everything in one.
+
 ### Suites
 
 | Suite | Guards |
 |---|---|
 | `IdleBudgetTests` | Idle ≤ 0.5 whole-window layouts/s on Perform (empty, 2 and 4 decks paused), Lighting, Library, Downloads, Settings; playing 2 decks ≤ 1.5 layouts/s (the Controller panel's 1 Hz stats) with frame sinks fed ≥ 55 Hz; frame driver at its idle rate when nothing moves; no blinkers while every deck plays. |
 | `LightingLayoutTests` | Dragging the Lighting panel divider min → max never moves the deck strip; no overlap; nothing off screen; stage ≥ 300 pt. All full-screen sizes, 2 and 4 decks. |
-| `LightingFitTests` | [lightfit] Lighting with a real generated show picked (a read-only copy of one of `~/summit/data/lighting/shows` as fake track `t0`, long section names, a section + moment "clicked" via `LightTimeline.testPick`), lighting on, at 1512×982 and every full-screen size, 2 and 4 decks, panel default / 650 / widest: the show timeline, its Why / At / Accents lines and the status strip stay inside the stage column (never left over the sidebar); fps / µs / output health never wrap. The Tracks # column fits "999" after a 28 pt saved width. The Generate sheet (Advanced, Building blocks and Dramaturgy open) keeps its frame and its settings height while every slider moves across its range. |
 | `PerformLayoutTests` | Perform at every full-screen size, 2 and 4 decks, default state: browser header never truncates (`uiFitAnchor` ideal vs actual width; search field ≥ its placeholder), Matches / Shift match / Pairs / Pair keep labels, ≥ 6 browser rows, BPM / KEY / GENRE / TIME fully visible, KEY LOCK / RANGE / pads / loops / stems present inside each deck, decks and mixer inside their rows. The Lighting browser at panel 280 / 420 / 60 %. `FIXPERF_SHOTS=<dir>` saves a PNG per layout (`h.savePNG`). |
 | `LibraryShellLayoutTests` | Every track table (Library, Liked, Playlists, Search) at every full-screen size: the last column (TIME) inside its table, ≥ 12 pt from its right edge, header and values untruncated. Collapsed sidebar: an on-screen toggle (`sidebar.toggle`), no traffic-light gap without traffic lights. Sidebar width monotonic in the dragged width, ≤ 360 pt and ≤ 35 % of the window, divider kept. Tree fits on open and after a resize (camera vs canvas). Settings column centred and ≥ 880 pt wide. |
 | `FullScreenLayoutTests` | Perform, Lighting, Library, Downloads, Settings at every full-screen size: window exactly that size, every anchor inside it, Perform deck controls don't overlap. |
 | `ScreenStressTests` | Monkey test (~45 s): every sidebar screen in order and seeded random order (Map <-> the others), resizes between the full-screen sizes, the hosting view taken out of its window and put back and moved to a second window, 2 <-> 4 decks, lighting Off / Low / High, the track-info sheet. Map uses its live CAMetalLayer + display link (`MapCanvasView.liveLayerInSnapshot`). A crash kills the run (release 20's Map crash did). |
 | `UILintSelfTests`, `UILintMatrixTests` | Generic invariants on every screen × state × size (see "UILint" below). Own process (`SUMMIT_UILINT=1`). |
 | `DownloadsLayoutTests` | Downloads in every mock state (`DLShots.script` on a temp core, mock services, stand-in Music) at all full-screen sizes: page parts don't overlap, list stays above the key hints, row buttons inside the list, opening Ignored brings its rows + Restore into view, Find sits under its row and is only as tall as its matches, rekordbox help is one line. `SUMMIT_FIXDL_SHOTS=<dir>` saves a PNG per state and size. |
-| `ResponsivenessTests` | [perflib] Main-thread hang detector armed (`MainHangWatchdog`, `HangWatchdog.swift`: a main run-loop heartbeat timer + a watchdog thread that suspends main mid-stall and walks its frame pointers for the stack). Walks every sidebar screen (first visit ≤ 250 ms, revisit ≤ 50 ms) and the Library interactions (filter typing, song / header sorts, tag + BPM filter, Tags column, tag panel with 1 / 500 selected, Liked filter, Search, Playlists) on synthetic 4,050- and 50,000-track libraries; any step or stall that burns > 50 ms of main-thread CPU fails with its stack (gates use the main thread's CPU time, not wall time, so a busy machine doesn't flake them; wall time is printed too). Current offenders are in `ResponsivenessTests.known` (printed, not failed; 50k is report-only). `SUMMIT_PERF_REPORT=1` prints every step's ms. Header sort: same order as the per-comparison sort, 50k rows ≤ 400 ms (debug). |
-| `UIFuzzTests` | Every control on every screen, worked and checked (popups inside the window, steady size, Esc / click outside; no layout jumps; generic invariants), seeded random walks across components. See "UI fuzzer" below. |
-
-## UI fuzzer (`UIFuzz.swift`, `UIFuzzTests`, `UIFuzzGuards.swift`)
-
-Interaction tests that touch everything, for bugs that only appear after a click (a sheet that resizes while a slider
-moves, a menu pushed off the side, a panel drawn over the sidebar). The fuzzer turns SwiftUI's accessibility tree on
-(`AX.enable`) and collects every actionable element of the hosted `RootView`: buttons, menus / pickers (their items
-are walked without opening the menu), toggles, sliders, steppers, text fields, and the context menu of the first rows
-of every table. Then, per screen, it works each one: press; menu items one by one (pickers restored); toggles on and
-back; sliders min → mid → max → back; steppers up and down; a long string typed into fields and cleared.
-
-After every step:
-
-- **Popovers and sheets** open inside the window, their controls inside them, their **size steady** while their
-  sliders / steppers / toggles / fields change, **close on Esc** and (popovers) **on a click outside**, and focus is
-  back in the window. A control that opens a separate window is reported.
-- **Layout stability**: the shell's regions (`sidebar`, `shell.topbar`, `shell.main`, `shell.player`) don't move;
-  controls on the same row as a moving slider / stepper / toggle / field don't jump (fixed-width value labels).
-- **Generic invariants**: the regions tile the window; no visible control (or scroll area) is outside the window, or
-  straddles the sidebar edge, the top bar's bottom or the player bar's top; no two unrelated controls overlap.
-- No exception (AppKit's `reportException:` is recorded), and the main thread isn't left running hot (≤ 35 % of a core
-  after a screen's sweep).
-
-`seededRandomWalks` mixes screen switches, interactions, resizes between the full-screen sizes, the help layer, the
-sidebar, 2 / 4 decks, lighting Off / Low / High, the test track loaded on decks and the track-info sheet, with fixed
-seeds, and checks the invariants after every step. An issue prints the seed and every step since the start of that walk;
-`UIFUZZ_SEEDS=<hex>,… scripts/uifuzz.sh --filter seededRandomWalks` replays it.
-
-Safety: `UIFuzzDeny.words` (the denylist, in the file and in the suite's doc comment) keeps destructive and external
-actions untouched; `UIFuzzGuards` stops them anyway at run time: every window the process shows is invisible and
-click-through, no URL / file / app opens, no process, no AppleScript (Music.app), open / save panels and alerts answer
-Cancel, no app-modal sessions, no network (URLProtocol), lighting output locked to None (no DMX / Art-Net / Control One),
-menus never track. The library is the fake `UIQALibrary` on a snapshot copy of the database.
-
-| Run | What | Time |
-|---|---|---|
-| `scripts/uiqa.sh` (train) | 9 controls per screen (value controls and menus first, then an even spread of buttons), 2 items per menu, at 1512×982; the Generate sheet; 2 walks × 40 steps | ~2.5 min |
-| `scripts/uifuzz.sh` | every control and menu item on every screen at 1512×982 and 1512×945; 8 walks × 120 steps | ~20 min |
-
-`UIFUZZ_SCREENS=lighting,perform` limits the screens, `UIFUZZ_VERBOSE=1` prints every step. Issues not fixed yet are
-listed with their reason in `UIFuzzTests.known` (printed, not failed); anything else fails the suite.
 
 ## UILint: generic UI invariants (`UILint.swift`, `UILintMatrixTests`)
 
@@ -153,7 +136,7 @@ branch is fixing: printed, not failed; remove an entry when its fix lands.
 - `SUMMIT_UILINT_REPORT=<file>` writes every violation to a file; `SUMMIT_UILINT_SHOTS=<dir>` saves a PNG of each
   state that has one.
 - It turns accessibility on for the whole test process, so it runs in a process of its own (`SUMMIT_UILINT=1`;
-  `scripts/uiqa.sh` runs it after the other UI QA suites). Call it from interaction tests in that process.
+  `scripts/uiqa.sh` runs it in a shard of its own). Call it from interaction tests in that process.
 
 ## Performance rules these tests enforce
 

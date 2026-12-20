@@ -15,6 +15,15 @@ struct LightScreen: View {
     private var m: LightModel { LightModel.shared }
     private var perf: PerformModel { PerformModel.shared }
 
+    /// Tracks / Light shows / Pixel bars.
+    private var sideTabs: some View {
+        Segmented(selection: Binding(get: { m.snapshotSide ?? side }, set: { m.snapshotSide = nil; side = $0 }), options: [("tracks", L("light.side.tracks", en: "Tracks")),
+                                              ("shows", L("light.side.shows", en: "Light shows")),
+                                              ("pixels", L("light.side.pixels", en: "Pixel bars"))],   // [pixels]
+                  compact: true)
+            .fixedSize()
+    }
+
     var body: some View {
         GeometryReader { geo in
             let narrow = geo.size.width < 1000
@@ -54,16 +63,16 @@ struct LightScreen: View {
                     .uiAnchor("light.stageColumn")   // [uifix] layout tests
                     LightPanelDivider(width: $panelWidth, shown: Self.panelShown(panelWidth, geo.size.width), maxWidth: Self.panelMax(geo.size.width))
                     VStack(spacing: 0) {
-                        HStack(spacing: 0) {
-                            Segmented(selection: Binding(get: { m.snapshotSide ?? side }, set: { m.snapshotSide = nil; side = $0 }), options: [("tracks", L("light.side.tracks", en: "Tracks")),
-                                                                  ("shows", L("light.side.shows", en: "Light shows")),
-                                                                  ("pixels", L("light.side.pixels", en: "Pixel bars"))],   // [pixels]
-                                      compact: true)
-                                .fixedSize()
-                                .layoutPriority(1)
-                            Spacer(minLength: Tokens.s2)
-                            LightJobsBadge { m.snapshotSide = nil; side = "shows" }   // generation / listening progress on every tab
+                        // The badge only when it fits beside the tabs: the row never asks the panel for more width.
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 0) {
+                                sideTabs
+                                Spacer(minLength: Tokens.s2)
+                                LightJobsBadge { m.snapshotSide = nil; side = "shows" }   // generation / listening progress on every tab
+                            }
+                            sideTabs
                         }
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, Tokens.s3).frame(height: 34)
                         Hairline(color: Tokens.lineSoft)
                         if (m.snapshotSide ?? side) == "shows" { LightShowsPanel(narrow: narrow) }
