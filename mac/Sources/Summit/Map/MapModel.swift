@@ -634,7 +634,7 @@ final class MapModel {
                 }
                 print("map live (\(MapFrameStats.maxFPSCache) Hz display): " + engine.stats.summary().text)
                 canvas?.refreshSnapshot()
-                if !app.snapshot { exit(0) }
+                if !app.snapshot { ProcessExit.leave(0) }
             }
         }
         canvas?.refreshSnapshot()

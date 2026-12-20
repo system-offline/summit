@@ -55,28 +55,32 @@ nonisolated(unsafe) private var quitGuardCore: SummitCore?
 extension PerformBackgroundHold {
     /// [crashproof] Crash report Summit-2026-12-18-025845: quitting while an analysis worker was building an
     /// ONNX Runtime session. `exit()` ran the C++ static destructors (onnx::TypeProto) under it and the worker
-    /// segfaulted. On quit the queue is cancelled (willTerminate, non-blocking); then an `atexit` handler, which
-    /// runs after every willTerminate observer (session file, recording, windows) and before the static
-    /// destructors registered at load, gives the worker up to 1.5 s to put its track back, and if it is still in
-    /// native code leaves with `_exit` so no destructor runs under it.
+    /// segfaulted. On quit the queue is cancelled (willTerminate, non-blocking) and an `atexit` handler is
+    /// registered; exit() runs it after every willTerminate observer (session file, recording, windows) and before
+    /// any static destructor registered earlier: it gives the worker up to 1.5 s to put its track back and leaves
+    /// with `_exit` (ProcessExit), so no destructor runs under any model thread.
     func installQuitGuard() {
         quitGuardCore = core
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated {
                 quitGuardCore = PerformBackgroundHold.shared.core
                 _ = try? quitGuardCore?.callRaw("analysis.pause", #"{"on": true, "reason": "quit"}"#)
-            }
-        }
-        atexit {
-            guard let c = quitGuardCore else { return }
-            let busy = { (try? c.status())?.analysis.current.isEmpty == false }
-            let t0 = Date()
-            while busy(), Date().timeIntervalSince(t0) < 1.5 { usleep(20_000) }
-            if busy() {
-                FileHandle.standardError.write("quit: analysis still in native code; leaving without static destructors\n".data(using: .utf8)!)
-                UserDefaults.standard.synchronize()
-                _exit(0)
+                // [crashaudit] Registered now, not at launch: exit() runs atexit / __cxa_atexit entries newest first,
+                // and ONNX Runtime / protobuf (and the dlopen'd stems libraries) register their static destructors
+                // on first use, after launch. A handler from launch ran after them, too late.
+                ProcessExit.wait = quitGuardWait
+                ProcessExit.leaveOnExit()
             }
         }
     }
+}
+
+/// [crashaudit] Gives the analysis queue up to 1.5 s to put its track back after `analysis.pause`. Model threads also
+/// run outside the queue (`ml.warm` / vibe search text embeddings, run-now analysis, the sections thread), so this
+/// can't prove no ONNX session is being built: the exit after it skips the static destructors either way.
+private func quitGuardWait() {
+    guard let c = quitGuardCore else { return }
+    let busy = { (try? c.status())?.analysis.current.isEmpty == false }
+    let t0 = Date()
+    while busy(), Date().timeIntervalSince(t0) < 1.5 { usleep(20_000) }
 }

@@ -111,7 +111,7 @@ public final class Engine: @unchecked Sendable {
                 switch d.status {
                 case .ready: return d
                 case .error:
-                    let msg = (try? state().decks[deck].error) ?? nil
+                    let msg = (try? state().decks).flatMap { $0.indices.contains(deck) ? $0[deck].error : nil }   // [crashaudit] no trap on a short deck list
                     throw EngineError.loadFailed(msg ?? "could not load \(path)")
                 case .empty: throw EngineError.superseded
                 case .loading: break

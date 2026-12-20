@@ -385,7 +385,7 @@ public struct TrackTable: NSViewRepresentable {
         }
 
         public func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
-            tableColumn?.identifier.rawValue == TrackColumn.title.rawValue ? rows[row].title : nil
+            tableColumn?.identifier.rawValue == TrackColumn.title.rawValue && rows.indices.contains(row) ? rows[row].title : nil
         }
 
         public func tableViewSelectionDidChange(_ n: Notification) {
@@ -424,7 +424,7 @@ public struct TrackTable: NSViewRepresentable {
             let sel = tableView.selectedRowIndexes.contains(row) ? Array(tableView.selectedRowIndexes) : [row]
             let ts = sel.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
             // One pasteboard item per dragged row would duplicate ids; put the whole selection on the clicked row's item.
-            guard row == sel.first else { return NSPasteboardItem() }
+            guard row == sel.first else { return nil }   // [crashaudit] no empty, typeless item per extra row
             return TrackDrag.pasteboardItem(ids: ts.map(\.id), titles: ts.map { "\($0.artist) – \($0.title)" }.joined(separator: "\n"))
         }
 

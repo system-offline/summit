@@ -266,11 +266,13 @@ pub struct Params {
     pub pre_bass: bool,
     /// Without stems: the bass band's step, dB, held two bars each side.
     pub mix_step_db: f32,
+    /// Song form: a peak may start up to this many bars earlier where a method hears it and the level is already up (0 = off).
+    pub early_bars: usize,
 }
 
 impl Default for Params {
     fn default() -> Self {
-        Params { song: [1.6, 1.0, 0.6], club: [1.0, 1.05, 0.95], dsp: [1.0, 0.6], join_bars: 2, no_drums: 0.2, conf: 0.0, quiet_db: 1.5, quiet_song_db: 0.0, quiet_span: 4.0, quiet_min: 0.3, lead_db: 3.0, lead_bass_db: 10.0, lead_low_db: 12.0, strip_db: 6.0, strip_keep: 0.4, strip_song_db: 6.0, step: 0.5, step_club: 3.0, cut: 0.3, loud_low_db: 1.0, pre_bass: true, mix_step_db: 8.0 }
+        Params { song: [1.6, 1.0, 0.6], club: [1.0, 1.05, 0.95], dsp: [1.0, 0.6], join_bars: 2, no_drums: 0.2, conf: 0.0, quiet_db: 1.5, quiet_song_db: 0.0, quiet_span: 4.0, quiet_min: 0.3, lead_db: 3.0, lead_bass_db: 10.0, lead_low_db: 12.0, strip_db: 6.0, strip_keep: 0.4, strip_song_db: 6.0, step: 0.5, step_club: 3.0, cut: 0.3, loud_low_db: 1.0, pre_bass: true, mix_step_db: 8.0, early_bars: 2 }
     }
 }
 
@@ -301,6 +303,7 @@ impl Params {
                 "leadlow" => p.lead_low_db = f[0],
                 "stepclub" => p.step_club = f[0],
                 "mixstep" => p.mix_step_db = f[0],
+                "early" => p.early_bars = f[0] as usize,
                 _ => panic!("unknown parameter {k}"),
             }
         }
@@ -635,6 +638,25 @@ pub(super) fn fuse(inp: &Input<'_>) -> (Candidate, Report) {
         }
     }
 
+    // song form: a bar or two before a peak that a method already hears as the chorus, at the chorus' level and
+    // a step over the bars before, are the chorus' first bars (two methods' boundaries two bars apart, the
+    // heavier one late: the lights would come in after the band)
+    if song && p.early_bars > 0 {
+        for i in 0..np.saturating_sub(1) {
+            let (a, b) = (pieces[i].a, pieces[i].b);
+            if pieces[i].class == Class::Peak || pieces[i + 1].class != Class::Peak || b - a > p.early_bars || a < 4 {
+                continue;
+            }
+            let heard = voters.iter().any(|v| (a..b).all(|bar| class_of(v.sec(bar).kind) == Class::Peak));
+            let next = level(b, (b + 4).min(pieces[i + 1].b));
+            if heard && level(a, b) >= next - 1.0 && level(a, b) >= level(a - 4, a) + 1.0 {
+                pieces[i].class = Class::Peak;
+                let (c, x, y) = (Class::Peak, a, b);
+                pieces[i].winners = (0..voters.len()).filter(|&j| (x..y).filter(|&bar| class_of(voters[j].sec(bar).kind) == c).count() * 2 > (y - x)).collect();
+            }
+        }
+    }
+
     // ---- sections: the kind, who decided, why ----
     let mut chosen: Vec<Sec> = vec![];
     for (i, pc) in pieces.iter().enumerate() {
@@ -948,8 +970,9 @@ mod tests {
 
     #[test]
     fn params_parse_and_defaults() {
-        let p = Params::parse("song=2,1,0.5;join=3;prebass=0");
-        assert_eq!((p.song, p.join_bars, p.pre_bass), ([2.0, 1.0, 0.5], 3, false));
+        let p = Params::parse("song=2,1,0.5;join=3;prebass=0;early=0");
+        assert_eq!((p.song, p.join_bars, p.pre_bass, p.early_bars), ([2.0, 1.0, 0.5], 3, false, 0));
+        assert_eq!(Params::default().early_bars, 2);
         assert_eq!(Params::parse("").club, Params::default().club);
     }
 

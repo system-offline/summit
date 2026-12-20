@@ -125,9 +125,11 @@ final class PerformWaveView: NSView, PerformFrameSink {
         let size = l.drawableSize
         let st = state
         nonisolated(unsafe) let layer = l
-        PerformWaveRenderer.queue.async { [weak self] in
-            guard let self, let drawable = layer.nextDrawable(), let cb = r.queue.makeCommandBuffer() else { st.inflightSignal(); return }
-            self.encode(r, inp, cb: cb, target: drawable.texture, size: size)
+        // [crashaudit] No `self` on the render queue: a strong `self` there could make it the last owner of this NSView
+        // when the deck leaves the window mid-frame, and NSView must not be deallocated off the main thread.
+        PerformWaveRenderer.queue.async {
+            guard let drawable = layer.nextDrawable(), let cb = r.queue.makeCommandBuffer() else { st.inflightSignal(); return }
+            Self.encode(r, inp, st, cb: cb, target: drawable.texture, size: size)
             cb.present(drawable)
             cb.addCompletedHandler { _ in st.inflightSignal() }
             cb.commit()
@@ -173,7 +175,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         return s
     }
 
-    nonisolated private func encode(_ r: PerformWaveRenderer, _ inp: WaveInput, cb: MTLCommandBuffer, target: MTLTexture, size: CGSize) {
+    nonisolated private static func encode(_ r: PerformWaveRenderer, _ inp: WaveInput, _ state: WaveRenderState, cb: MTLCommandBuffer, target: MTLTexture, size: CGSize) {
         let kind = inp.kind, deck = inp.deck
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
@@ -385,7 +387,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         td.usage = [.renderTarget, .shaderRead]
         td.storageMode = .shared
         guard let tex = r.device.makeTexture(descriptor: td), let cb = r.queue.makeCommandBuffer() else { return }
-        encode(r, input(m), cb: cb, target: tex, size: size)
+        Self.encode(r, input(m), state, cb: cb, target: tex, size: size)
         cb.commit()
         cb.waitUntilCompleted()
         let w = Int(size.width), h = Int(size.height)

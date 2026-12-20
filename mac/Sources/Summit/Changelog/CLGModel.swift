@@ -191,10 +191,10 @@ enum CLGCheck {
             found = CLGSource.load()
         }
         guard let f = found, let newest = f.releases.first, f.releases.allSatisfy({ !$0.bullets.isEmpty }) else {
-            print("changelog: missing, empty, or a release has no bullets (\(found?.url.path ?? "not found"))"); exit(1)
+            print("changelog: missing, empty, or a release has no bullets (\(found?.url.path ?? "not found"))"); ProcessExit.leave(1)
         }
         let run = CLGBuild.current.running(in: f.releases).map { "Release \($0.number)" } ?? "not listed"
         print("changelog: \(f.releases.count) releases, newest Release \(newest.number); running: \(run) (\(f.url.path))")
-        exit(0)
+        ProcessExit.leave(0)
     }
 }

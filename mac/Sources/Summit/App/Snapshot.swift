@@ -19,7 +19,7 @@ struct SnapshotOptions {
         guard let k = args.firstIndex(of: "--snapshot"), k + 1 < args.count else { return nil }
         guard let screen = Screen(rawValue: args[k + 1].lowercased()) else {
             FileHandle.standardError.write("unknown screen \(args[k + 1]); one of: \(Screen.allCases.map(\.rawValue).joined(separator: ", "))\n".data(using: .utf8)!)
-            exit(2)
+            ProcessExit.leave(2)
         }
         var o = SnapshotOptions(screen: screen)
         func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
@@ -80,7 +80,7 @@ enum SnapshotRunner {
         default: break
         }
         let view = window.contentView!.superview ?? window.contentView!
-        if o.bench == "scroll" { benchScroll(view, model: model); exit(0) }
+        if o.bench == "scroll" { benchScroll(view, model: model); ProcessExit.leave(0) }
         if SnapshotMenu.rows != nil { SnapshotMenu.select(view); try? await Task.sleep(for: .seconds(0.5)) }   // Stems menu agent
         let shotMenu = SnapshotMenu.menu(view)
         view.layoutSubtreeIfNeeded()
@@ -105,7 +105,7 @@ enum SnapshotRunner {
                      o.screen.rawValue, Int(o.size.width), Int(o.size.height), o.out,
                      "\(model.core.phase)", "\(lib.state)", lib.tracks.count,
                      loaded.timeIntervalSince(t0), Date().timeIntervalSince(t0)))
-        exit(0)
+        ProcessExit.leave(0)
     }
 
     /// Scrolls the first NSTableView in steps of 3 rows (a fast trackpad flick at 120 Hz), forcing a full layout +
@@ -141,7 +141,7 @@ enum SnapshotRunner {
 
     static func fail(_ msg: String) -> Never {
         FileHandle.standardError.write("snapshot failed: \(msg)\n".data(using: .utf8)!)
-        exit(1)
+        ProcessExit.leave(1)
     }
 }
 

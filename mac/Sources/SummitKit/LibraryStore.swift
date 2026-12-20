@@ -182,7 +182,7 @@ public final class LibraryStore {
     @discardableResult
     public func patchTrack(id: String, bpm: Double?, key: String?) -> Bool {
         guard let k = byID[id] else { return false }
-        let b = bpm.flatMap { $0 > 0 ? Int($0.rounded()) : nil }
+        let b = bpm.flatMap { $0 > 0 && $0.isFinite ? Int($0.rounded()) : nil }   // [crashaudit] inf from a degenerate grid
         guard tracks[k].bpm != b || tracks[k].key != key else { return false }
         tracks[k].bpm = b
         tracks[k].key = key

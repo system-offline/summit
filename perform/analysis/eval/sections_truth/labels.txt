@@ -680,3 +680,31 @@ end 167
 81 drop peak
 121 outro low|groove
 end 128
+@2721 high song
+# Paramore, Miracle (user report: "missed the drops"). Evidence from the four stems per beat (agent/songalgo, lab sheet):
+# the chorus is the passage where the guitars (other stem above 2 kHz) step up 6 dB on beat 1 and the cymbals 3 dB, over
+# the intro riff's chords (chroma "agacb" twice): bars 28, 57 and 109. The mix level steps only 1-3 dB there. Each chorus
+# ends on a one-bar drum stop (bars 41, 71); the last one is entered from a two-bar drum stop (107-108). Bars 72-91 are the
+# sung bridge at full level, 91-95 voice and guitar alone, drums back at 95 without the bass, bass from 99. From 121 the
+# tag at the top level (crash cymbals throughout) to the last hit in bar 137.
+# GRID: the active (imported) grid has its first beat at 0 ms; the analysed grid's 378.75 ms is the downbeat (kick on 1
+# and 3, snare on 2 and 4, every entry on its beat 1). Truth grid = the analysed one.
+0 intro groove
+13 verse groove|low ; no bass until 21
+21 prechorus groove
+28 chorus peak
+42 verse groove
+57 chorus peak
+72 bridge peak|groove ? ; sung, full band at chorus level
+91 breakdown low
+95 verse groove|low ? ; drums back, no bass
+99 prechorus groove|build ?
+107 build build ; two-bar drum stop
+109 chorus peak
+121 chorus peak ? ; tag at the top level
+137 outro low
+end 142
+ev stop 12 13
+ev stop 41 42
+ev stop 71 72
+ev stop 107 109

@@ -111,6 +111,8 @@ struct GEZoomedWave: View {
                         model.selectedMarker = i
                     }
                     if let md = markerDrag {
+                        // [crashaudit] the marker list can shrink mid-drag (⌘Z, a grid refresh): drop the drag
+                        guard model.markers.indices.contains(md.0) else { markerDrag = nil; return }
                         markerDrag = (md.0, model.markers[md.0].t + Double(g.translation.width) / pxPerSec)
                     } else {
                         dragStartView = 0
@@ -119,7 +121,7 @@ struct GEZoomedWave: View {
                 }.onEnded { _ in
                     if let md = markerDrag {
                         markerDrag = nil
-                        if abs(md.1 - model.markers[md.0].t) > 0.0005 { model.moveMarker(md.0, to: md.1) }
+                        if model.markers.indices.contains(md.0), abs(md.1 - model.markers[md.0].t) > 0.0005 { model.moveMarker(md.0, to: md.1) }
                     } else {
                         model.commitDrag()
                     }
