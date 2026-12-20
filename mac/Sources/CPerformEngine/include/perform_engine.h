@@ -239,7 +239,7 @@ uint8_t *pe_take_midi_out(const PEEngine *h, size_t *out_len);
 #define PE_LIGHT_DECK_AUTOLOOP 2
 
 /* [mixlight] Decks the lights follow: all four. */
-#define PE_LIGHT_DECKS 4
+#define PE_LIGHT_DECKS 8   /* [perf] the lighting follows up to 8 decks (the app shows 2 / 4) */
 
 typedef struct PELightFrame {
     bool enabled;
@@ -287,7 +287,7 @@ typedef struct PELightJob {
     double elapsed_ms;
 } PELightJob;
 
-_Static_assert(sizeof(PELightFrame) == 128, "PELightFrame layout");
+_Static_assert(sizeof(PELightFrame) == 208, "PELightFrame layout");   /* [perf] eight decks */
 _Static_assert(sizeof(PELightFixture) == 24, "PELightFixture layout");
 _Static_assert(sizeof(PELightJob) == 16, "PELightJob layout");
 
@@ -504,6 +504,9 @@ int32_t pe_stems_remove(const char *path);               /* delete a track's cac
 /* Live mode: paused = batch (background) jobs stay queued; on-demand jobs (prepare front, auto-prepare on
  * load) still run; a running job finishes. Shows as "paused" in pe_stems_status_json. */
 int32_t pe_stems_set_paused(bool paused);
+/* [perflib] Held while a deck plays (same signal as analysis): batch jobs wait, the running track finishes,
+ * on-demand jobs still run. Shows as "held" in pe_stems_status_json. */
+int32_t pe_stems_set_held(bool held);
 /* After pe_load (same path, its gen): attach the stems when load and stems are both ready;
  * auto_prepare separates them first (front of the queue) when not cached. */
 int32_t pe_stems_deck_loaded(const PEEngine *h, int32_t deck, const char *path, uint64_t gen, bool auto_prepare);

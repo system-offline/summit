@@ -38,7 +38,7 @@ private func libraryFile(_ ext: String) -> String? {
         #expect(s.decks[1].volume == 0.7)
         #expect(s.output.device == "null")
         // Errors carry the engine's message.
-        #expect(throws: EngineError.self) { try e.send(.play(deck: 4)) }
+        #expect(throws: EngineError.self) { try e.send(.play(deck: EngineFrame.maxDecks)) }   // one past the engine's last deck
         #expect(throws: EngineError.self) { try e.send(json: "{nope") }
         #expect(!e.trySend(.pitch(deck: 0, value: .nan)))
         // JSON form matches the engine's vocabulary.

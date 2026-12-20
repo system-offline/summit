@@ -61,6 +61,9 @@ struct LightMixState: Equatable {
 
 /// Deck header tag: this deck's part in the lights (LEAD / BLEND / LAYER), a menu with the role override and Hold.
 /// Nothing while Lighting is off or doesn't follow the mix; a quiet "·" menu for a deck that is out of the mix.
+/// [perf] Reads the 4 Hz mix state here, but hands the menu only what it shows (an Equatable face): the AppKit popup
+/// button under the Menu is re-measured (and the window re-laid out) only when the tag itself changes, not on every
+/// blend step.
 struct LightRoleTag: View {
     let deck: Int
     private var m: LightModel { LightModel.shared }
@@ -68,44 +71,64 @@ struct LightRoleTag: View {
     var body: some View {
         let s = m.mix
         if m.isOn, s.mode == .auto, s.roles.indices.contains(deck) {
-            let role = s.roles[deck]
-            let live = role != .off
-            let c = performDeckColor(deck)
-            Menu {
-                Section(L("light.mix.role", en: "This deck in the lights")) {
-                    pick(.auto, LightMixText.auto, s)
-                    pick(.primary, LightMixText.primary, s)
-                    pick(.layer, LightMixText.layerChoice, s)
-                    pick(.off, LightMixText.offChoice, s)
-                }
-                Divider()
-                if s.hold == deck {
-                    Button(LightMixText.release) { m.setHold(nil) }
-                } else {
-                    Button(LightMixText.holdOn(deck)) { m.setHold(deck) }
-                }
-            } label: {
-                HStack(spacing: 2) {
-                    if s.hold == deck { Image(systemName: "pin.fill").font(.system(size: 7)) }
-                    Text(LightMixText.tag(s, deck) ?? "·").font(Typo.label(8.5)).tracking(0.8).lineLimit(1)
-                    if s.choices[deck] != .auto { Text("*").font(Typo.label(8.5)) }
-                }
-                .foregroundStyle(role == .lead ? Tokens.ink : live ? c : Tokens.faint)
-                .padding(.horizontal, 4).frame(height: 13)
-                .background(role == .lead ? c : .clear, in: RoundedRectangle(cornerRadius: 2))
-                .overlay { if role != .lead && live { RoundedRectangle(cornerRadius: 2).strokeBorder(c.opacity(0.55), lineWidth: 1) } }
-                .contentShape(Rectangle())
-            }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .help(help(s, role))
+            LightRoleMenu(deck: deck, face: LightRoleFace(role: s.roles[deck], tag: LightMixText.tag(s, deck), held: s.hold == deck, choice: s.choices[deck])).equatable()
         }
     }
+}
 
-    private func pick(_ r: Lighting.RoleChoice, _ title: String, _ s: LightMixState) -> some View {
-        Button { m.setRole(deck, r) } label: { Text(title + (s.choices[deck] == r ? "  ✓" : "")) }
+/// [perf] What one deck's role tag shows.
+struct LightRoleFace: Equatable, Sendable {
+    var role: Lighting.MixRole
+    var tag: String?
+    var held: Bool
+    var choice: Lighting.RoleChoice
+}
+
+struct LightRoleMenu: View, Equatable {
+    let deck: Int
+    let face: LightRoleFace
+    private var m: LightModel { LightModel.shared }
+
+    nonisolated static func == (a: LightRoleMenu, b: LightRoleMenu) -> Bool { a.deck == b.deck && a.face == b.face }
+
+    var body: some View {
+        let role = face.role
+        let live = role != .off
+        let c = performDeckColor(deck)
+        Menu {
+            Section(L("light.mix.role", en: "This deck in the lights")) {
+                pick(.auto, LightMixText.auto)
+                pick(.primary, LightMixText.primary)
+                pick(.layer, LightMixText.layerChoice)
+                pick(.off, LightMixText.offChoice)
+            }
+            Divider()
+            if face.held {
+                Button(LightMixText.release) { m.setHold(nil) }
+            } else {
+                Button(LightMixText.holdOn(deck)) { m.setHold(deck) }
+            }
+        } label: {
+            HStack(spacing: 2) {
+                if face.held { Image(systemName: "pin.fill").font(.system(size: 7)) }
+                Text(face.tag ?? "·").font(Typo.label(8.5)).tracking(0.8).lineLimit(1)
+                if face.choice != .auto { Text("*").font(Typo.label(8.5)) }
+            }
+            .foregroundStyle(role == .lead ? Tokens.ink : live ? c : Tokens.faint)
+            .padding(.horizontal, 4).frame(height: 13)
+            .background(role == .lead ? c : .clear, in: RoundedRectangle(cornerRadius: 2))
+            .overlay { if role != .lead && live { RoundedRectangle(cornerRadius: 2).strokeBorder(c.opacity(0.55), lineWidth: 1) } }
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help(help(role))
     }
 
-    private func help(_ s: LightMixState, _ role: Lighting.MixRole) -> String {
+    private func pick(_ r: Lighting.RoleChoice, _ title: String) -> some View {
+        Button { m.setRole(deck, r) } label: { Text(title + (face.choice == r ? "  ✓" : "")) }
+    }
+
+    private func help(_ role: Lighting.MixRole) -> String {
         let what: String
         switch role {
         case .lead: what = L("light.mix.help.lead", en: "This deck leads the lights: its colours, sections, builds and drops.")
@@ -132,7 +155,7 @@ struct LightFollowIndicator: View {
             HStack(spacing: 5) {
                 ForEach(0..<max(2, min(perf.deckCount, Lighting.decks)), id: \.self) { d in chip(d, s) }
             }
-            .frame(width: CGFloat(Lighting.decks) * 25 - 5, alignment: .leading)
+            .frame(width: CGFloat(min(Lighting.decks, PerformModel.maxDecks)) * 25 - 5, alignment: .leading)   // [perf] the app shows up to maxDecks
             Button { m.setHold(s.hold == nil ? s.lead : nil) } label: {
                 if holdIconOnly { Image(systemName: s.hold == nil ? "pin" : "pin.fill") }
                 else { Label(LightMixText.hold, systemImage: s.hold == nil ? "pin" : "pin.fill") }

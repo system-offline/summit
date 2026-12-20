@@ -132,9 +132,10 @@ impl<E: DeckSource> FollowSource<E> {
         let assign = sh.decks.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let absolute: [bool; DECKS] = {
             let link = sh.link.lock().unwrap_or_else(|e| e.into_inner());
-            std::array::from_fn(|i| players[i].and_then(|n| link.players.get(&n)).map(|p| p.position_at_time(now).is_some()).unwrap_or(false))
+            std::array::from_fn(|i| players.get(i).copied().flatten().and_then(|n| link.players.get(&n)).map(|p| p.position_at_time(now).is_some()).unwrap_or(false))
         };
-        for i in 0..DECKS {
+        // the link's decks (players); lighting decks past them stay as they are
+        for i in 0..DECKS.min(players.len()).min(assign.len()) {
             let key: Key = (players[i], assign[i].track_id.clone(), input.decks[i].load_gen, absolute[i]);
             if self.keys[i].as_ref() == Some(&key) {
                 continue;

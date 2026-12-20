@@ -123,9 +123,9 @@ impl MixInput {
     }
 }
 
-/// `[a, b]` → four decks (C and D empty).
+/// `[a, b]` → every deck (the rest empty).
 pub fn pad2(d: [DeckInput; 2]) -> [DeckInput; DECKS] {
-    [d[0], d[1], DeckInput::default(), DeckInput::default()]
+    std::array::from_fn(|i| if i < 2 { d[i] } else { DeckInput::default() })
 }
 
 /// A show resolved against a venue: fixture indices per group track.
@@ -199,7 +199,7 @@ impl PreparedShow {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Settings {
     /// Master dimmer 0..1.
     pub master: f32,
@@ -212,6 +212,21 @@ pub struct Settings {
     pub roles: [crate::mix::RoleChoice; DECKS],
     /// Autoloop for decks without a show; None = such decks stay dark.
     pub autoloop: Option<String>,
+}
+
+impl Clone for Settings {
+    fn clone(&self) -> Self {
+        Settings { master: self.master, blackout: self.blackout, follow: self.follow, hold: self.hold, roles: self.roles, autoloop: self.autoloop.clone() }
+    }
+    /// [perf] the render thread copies the settings every frame: reuse the autoloop name's buffer.
+    fn clone_from(&mut self, src: &Self) {
+        self.master = src.master;
+        self.blackout = src.blackout;
+        self.follow = src.follow;
+        self.hold = src.hold;
+        self.roles = src.roles;
+        self.autoloop.clone_from(&src.autoloop);
+    }
 }
 
 impl Default for Settings {

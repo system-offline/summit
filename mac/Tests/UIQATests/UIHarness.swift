@@ -54,6 +54,10 @@ final class UIHost {
     }
 
     private static var launched = false
+    /// [uistable] Hosts not closed yet (`UIQAState.reset()` closes them: a window left open keeps reporting anchors).
+    private static var open: [UIHost] = []
+    static func closeAll(except keep: UIHost? = nil) { for h in open where h !== keep { h.close() } }
+    private var closed = false
     let window: NSWindow
     let host: UICountingHost
     let size: CGSize
@@ -85,6 +89,7 @@ final class UIHost {
         w.orderFrontRegardless()
         window = w
         host = h
+        Self.open.append(self)
         host.display()   // first render: realises the NSViewRepresentables (tables, waveforms, display-link hosts)
         pump(0.05)
     }
@@ -169,6 +174,9 @@ final class UIHost {
 
     /// Tear the view graph down (so a closed window's views stop reporting anchors) and close the window.
     func close() {
+        guard !closed else { return }
+        closed = true
+        Self.open.removeAll { $0 === self }
         host.rootView = AnyView(EmptyView())
         pump(0.05)
         window.orderOut(nil)

@@ -112,6 +112,17 @@ final class BrowseModel {
                           sort: tab == .liked ? .az : songSort, liked: library.liked,
                           tf: trackFilter, tagRev: tagKey(sorting: grouped) &+ (grouped ? (groupCategory ?? -1) &* 1_000_003 : 0), seed: seed)
         if let c = listCache[tab], c.0 == key { return (c.1, c.2) }
+        // [perflib] Typing on (the query only grew, nothing else changed): every match of the longer query is a match
+        // of the shorter one, so search only the last result (same order), not the whole library, per keystroke.
+        if let c = listCache[tab], !grouped, seed == nil, !c.0.filter.isEmpty, key.filter.hasPrefix(c.0.filter) {
+            var prev = c.0; prev.filter = key.filter
+            if prev == key {
+                let idx = library.filter(key.filter, in: c.1)
+                let tracks = library.tracks(indices: idx)
+                listCache[tab] = (key, idx, tracks)
+                return (idx, tracks)
+            }
+        }
         var idx: [Int]
         if tab == .liked {
             idx = library.filter(key.filter, in: library.liked.compactMap { library.index(of: $0) })
