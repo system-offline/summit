@@ -152,6 +152,10 @@ fn audio_budget_1_2_4_8_decks() {
             // Measured (M4 Pro, 2026-12-20): mean 7.9 %, p99 31.5 % (the key-lock stretchers' FFT
             // frames landing in the same callback). Budgets ~3× / ~2.4× that.
             assert!(s.mean < 0.25 * b, "8 decks: mean {:.1} µs = {:.1} % of the 128-frame budget", s.mean, 100.0 * s.mean / b);
+            // Key-lock stagger: bursts never pile up, so p99 stays near one burst over the mean
+            // (measured 492 µs at mean 213; unstaggered it was 840). Two cores pair their slots
+            // (deck 1 and 5 share one), so a real 8-deck core sits lower still.
+            assert!(s.p99 < 2.5 * s.mean + 150.0, "8 decks: p99 {:.1} µs vs mean {:.1}: key-lock bursts piling up?", s.p99, s.mean);
             assert!(s.p99 < 0.75 * b, "8 decks: p99 {:.1} µs = {:.1} % of the 128-frame budget", s.p99, 100.0 * s.p99 / b);
         }
     }
@@ -222,6 +226,8 @@ fn audio_cost_attribution() {
     }
 }
 
+/// Diagnostic (ignored): where each deck's key-lock burst lands in the 1440-frame interval
+/// (`CB=16` for finer resolution). Staggered decks show distinct slots 180 frames apart.
 #[test]
 #[ignore]
 fn debug_burst_phase() {
