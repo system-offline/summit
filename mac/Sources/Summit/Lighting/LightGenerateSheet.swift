@@ -16,12 +16,15 @@ struct LightGenerateSheet: View {
     @State private var p = LightModel.shared.sheetStart ?? LightModel.shared.params
     @State private var remember = false
     @State private var expert = false
-    @State private var guide = false
     @AppStorage("light.sheet.fine") private var fineOpen = false
     @AppStorage("light.sheet.variation") private var variationOpen = false
     @AppStorage("light.sheet.moves") private var movesOpen = false
     /// [seeds] the first track's show: its variation (nil = no show / made before params were stored)
     @State private var stored: LightStoredVariation?
+    /// [rows] this show's Big moments: picked, and left out with why (single track with a show)
+    @State private var ideasReport: LightIdeasReport?
+    @State private var momentsOpen = false
+    @State private var contentH: CGFloat = 560
     private var m: LightModel { LightModel.shared }
 
     static let width: CGFloat = 660
@@ -42,8 +45,12 @@ struct LightGenerateSheet: View {
                     folds.uiAnchor("lsheet.folds")
                 }
                 .padding(.trailing, 6)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentH = $0 }
             }
             .scrollIndicators(.automatic)
+            // as tall as the settings, up to the window: help lines have a fixed height, so dragging a slider never
+            // resizes the sheet (only opening Fine tune / Variation / the moves does, and then it scrolls if needed)
+            .frame(minHeight: 200, idealHeight: contentH, maxHeight: contentH)
             .uiAnchor("lsheet.scroll")
             Hairline()
             footer.uiAnchor("lsheet.footer")
@@ -55,7 +62,7 @@ struct LightGenerateSheet: View {
         .background(Tokens.panel)
         .uiAnchor("lsheet")
         .onAppear {
-            if ids.count == 1 { stored = LightStoredVariation.load(ids[0]) }
+            if ids.count == 1 { stored = LightStoredVariation.load(ids[0]); ideasReport = LightIdeasReport.load(ids[0]) }
             if p.rows == nil { p.rows = LightEffectRows() }
         }
         .sheet(isPresented: $expert) { LightExpertSheet(p: $p) }
@@ -92,7 +99,7 @@ struct LightGenerateSheet: View {
                 }
             }
             scale(L("lsheet.busy", en: "Busy"), $p.movement, lo: L("lsheet.calm", en: "Calm"), hi: L("lsheet.busyHi", en: "Busy"),
-                  help: busyHelp, changed: p.feelChanges.contains("busy"), anchor: "lsheet.busy")
+                  help: busyHelp, changed: p.feelChanges.contains("busy"), anchor: "lsheet.busy", tip: busyTip)
             scale(L("lsheet.flash", en: "Flash"), $p.strobe, lo: L("lsheet.none", en: "None"), hi: L("lsheet.every", en: "Every hit"),
                   help: flashHelp, changed: p.feelChanges.contains("flash"), anchor: "lsheet.flash")
             row(L("lsheet.colours", en: "Colours")) {
@@ -107,7 +114,9 @@ struct LightGenerateSheet: View {
                                             ("section", L("lsheet.perSection", en: "Per section")),
                                             ("phrase", L("lsheet.perPhrase", en: "Per phrase"))], compact: true)
                             .fixedSize()
-                            .help(L("lsheet.change.h", en: "How often the colours move on within a track"))
+                            .help(p.palette != "auto"
+                                  ? L("lsheet.change.hp", en: "How often the palette moves on: one for the track, per section, or per phrase")
+                                  : L("lsheet.change.hs", en: "With schemes: per track = one scheme; per section = a second scheme for the drops; per phrase = also one for the breakdowns"))
                         dot(p.feelChanges.contains("change"))
                     }
                     Text(LightColoursPicker.help(p)).font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1).truncationMode(.tail)
@@ -127,13 +136,19 @@ struct LightGenerateSheet: View {
         }
     }
 
+    /// Busy does more than "busy": the line says what this value does (the Effects Guide has every threshold).
     private var busyHelp: String {
         switch p.movement {
-        case ..<0.15: L("lsheet.busy.0", en: "Still washes: no chases and no moves")
-        case ..<0.35: L("lsheet.busy.1", en: "Mostly slow pulses and washes; moves now and then")
-        case ..<0.75: L("lsheet.busy.2", en: "Chases and moves most of the time; quiet parts stay calm")
-        default: L("lsheet.busy.3", en: "Runs and moves everywhere, faster steps, more on the bars")
+        case ..<0.15: L("lsheet.busy.0", en: "Still washes: no chases and no moves at all")
+        case ..<0.3: L("lsheet.busy.1", en: "Slow pulses and washes, a few moves, no fills at phrase ends")
+        case ..<0.55: L("lsheet.busy.2", en: "On the beat; a move in about half the phrases")
+        case ...0.8: L("lsheet.busy.3", en: "Chases and moves most of the time; quiet parts stay calm")
+        default: L("lsheet.busy.4", en: "Everything on 8ths, a move in nearly every phrase, short drop phrases")
         }
+    }
+
+    private var busyTip: String {
+        L("lsheet.busy.tip", en: "Busy steers the motif (wash below 15 %, steps on 8ths above 80 %), the phrase-end fills (from 30 %), how many phrases move, how bold the Big moments are and how much the bars run patterns.")
     }
 
     private var flashHelp: String {
@@ -166,12 +181,11 @@ struct LightGenerateSheet: View {
                 Text(L("lsheet.effects.h", en: "Every light on the rig comes from exactly one row"))
                     .font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1)
                 Spacer(minLength: 8)
-                Button { guide = true } label: {
+                Button { EGWindow.shared.open(entry: "settings.row.chases") } label: {
                     Text(L("lsheet.guide", en: "What each effect does ›")).font(Typo.small).foregroundStyle(Tokens.cyan)
                 }
                 .buttonStyle(.plain).fixedSize()
-                .popover(isPresented: $guide, arrowEdge: .bottom) { LightEffectsGuideCard() }
-                .help(L("lsheet.guide.h", en: "The effects guide: what each row lights, where, and the names it used to have"))
+                .help(L("lsheet.guide.h", en: "The Effects Guide: what each row lights, where, and the names it used to have"))
             }
             if p.usesHandPicked {
                 HStack(spacing: 8) {
@@ -206,6 +220,7 @@ struct LightGenerateSheet: View {
                 .opacity(v == "hand" ? 0.45 : 1)
             Text(r.whereShown).font(Typo.mono(9)).foregroundStyle(Tokens.muted).frame(width: 24, alignment: .leading)
                 .help(L("lsheet.wb", en: "Where it shows: W = wedges, B = bars"))
+            EGLink("settings.row.\(r.rawValue)")   // [guide] this row's entry in the Effects Guide
             if r == .moves && !off {
                 Button { movesOpen.toggle() } label: {
                     Text(L("lsheet.moves.n", en: "{n} of {t} moves {a}", ["n": LightMotionMoves.all.count - p.motion.off.count,
@@ -214,6 +229,15 @@ struct LightGenerateSheet: View {
                 }
                 .buttonStyle(.plain).fixedSize()
                 .help(L("lsheet.moves.h", en: "Show the single moves: click one to leave it out"))
+            }
+            if r == .moments && !off, let rep = ideasReport {
+                Button { momentsOpen.toggle() } label: {
+                    Text(L("lsheet.moments.n", en: "{p} picked · {n} left out ›", ["p": rep.picked.filter(\.signature).count, "n": rep.notes.count]))
+                        .font(Typo.small).foregroundStyle(Tokens.cyan)
+                }
+                .buttonStyle(.plain).fixedSize()
+                .popover(isPresented: $momentsOpen, arrowEdge: .bottom) { LightMomentsCard(report: rep) }
+                .help(L("lsheet.moments.h", en: "What Auto picked for this show, and what it left out and why"))
             }
             Text(r.about).font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 0)
@@ -264,7 +288,7 @@ struct LightGenerateSheet: View {
                            help: L("light.sheet.chase.h", en: "× the beat (snaps to musical steps)"),
                            changed: p.feelChanges.contains("chase"), format: { String(format: "×%.2g", $0) })
                     slider(L("lsheet.buildLen", en: "Build length"), $p.build_drama, 0...1,
-                           help: L("lsheet.buildLen.h", en: "Short: the last bars before a drop · long: 16-bar builds"),
+                           help: L("lsheet.buildLen.h2", en: "0 = no build effect · short: the last 4 bars · above 75 %: the last 8 bars"),
                            changed: p.feelChanges.contains("build"))
                     VStack(alignment: .leading, spacing: 4) {
                         Toggle(L("light.sheet.dark", en: "Keep quiet intros dark"), isOn: $p.dark_intro)
@@ -279,6 +303,7 @@ struct LightGenerateSheet: View {
             if variationOpen {
                 LVariationRow(p: $p, ids: ids, stored: stored)
             }
+            HelpHint(L("lsheet.hint", en: "Every light comes from one Effects row. On the show timeline, right-click a lane and choose Why is this here? to see which, and to leave it out."))
             Button { expert = true } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "slider.horizontal.below.square.filled.and.square").font(.system(size: 9))
@@ -362,7 +387,7 @@ struct LightGenerateSheet: View {
 
     /// A Calm ↔ Busy style slider: words at both ends, a fixed one-line help (the sheet never changes height while
     /// you drag).
-    private func scale(_ label: String, _ v: Binding<Double>, lo: String, hi: String, help: String, changed: Bool, anchor: String) -> some View {
+    private func scale(_ label: String, _ v: Binding<Double>, lo: String, hi: String, help: String, changed: Bool, anchor: String, tip: String = "") -> some View {
         row(label) {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 8) {
@@ -374,6 +399,7 @@ struct LightGenerateSheet: View {
                 Text(help).font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1).frame(height: 15, alignment: .leading)
                     .padding(.leading, 42)
             }
+            .help(tip.isEmpty ? help : tip)
             .uiAnchor(anchor)
         }
     }
@@ -437,35 +463,6 @@ struct LightColoursPicker: View {
         if c.hasPrefix("palette:") { return L("lc.pal.h", en: "The {p} palette on every track (the music doesn't choose)", ["p": LightNames.palette(p.palette)]) }
         if c.hasPrefix("scheme:"), let s = LSchemeCatalog.shared?.scheme(p.scheme) { return LSchemeCatalog.summary(s) }
         return L("lc.auto.h", en: "Per track and per drop from energy, key and mood; the timeline says why")
-    }
-}
-
-// MARK: - effects guide (in the sheet)
-
-/// What each row lights, where, and the names it used to have.
-struct LightEffectsGuideCard: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(L("lg.title", en: "What each effect does")).font(Typo.body(12, .semibold)).foregroundStyle(Tokens.hi)
-            Text(L("lg.sub", en: "Auto: the generator decides per track · On: used wherever it fits · Off: never. W = wedges, B = bars."))
-                .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
-            Hairline()
-            ForEach(LightRow.allCases) { r in
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 6) {
-                        Text(r.name).font(Typo.small.weight(.semibold)).foregroundStyle(Tokens.text)
-                        Text(r.whereShown).font(Typo.mono(9)).foregroundStyle(Tokens.muted)
-                    }
-                    Text(r.about).font(Typo.small).foregroundStyle(Tokens.text).fixedSize(horizontal: false, vertical: true)
-                    Text(r.oldNames).font(Typo.small).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Hairline()
-            Text(L("lg.flash", en: "Not a row: plain washes (Feel and Colours), and the white hits on drops and impacts (Flash)."))
-                .font(Typo.small).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(14)
-        .frame(width: 400)
     }
 }
 
@@ -538,6 +535,7 @@ struct LightRowsPreview: View {
     @State private var data: Preview?
     @State private var frame = 0
     @State private var busy = false
+    @State private var failed: String?
 
     struct Preview: Decodable, Equatable {
         struct Frame: Decodable, Equatable { var wedges: [[Double]]; var bars: [[Double]] }
@@ -557,7 +555,8 @@ struct LightRowsPreview: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(L("lp.title", en: "Preview · {s}", ["s": data?.section ?? sectionName(section)]))
                     .font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1)
-                Text(line).font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(2).frame(height: 30, alignment: .topLeading)
+                Text(line).font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(2).truncationMode(.tail)
+                    .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 30, alignment: .topLeading)
                 HStack(spacing: 6) {
                     ForEach(["intro", "groove", "build", "drop"], id: \.self) { s in
                         Button { section = s } label: {
@@ -584,7 +583,11 @@ struct LightRowsPreview: View {
         }
     }
 
-    private var key: String { section + "|" + p.json }
+    /// Sorted keys: the same settings must give the same key, or every redraw restarts the preview.
+    private var key: String {
+        let e = JSONEncoder(); e.outputFormatting = .sortedKeys
+        return section + "|" + ((try? String(decoding: e.encode(p), as: UTF8.self)) ?? p.style)
+    }
 
     private func sectionName(_ s: String) -> String {
         switch s {
@@ -596,6 +599,7 @@ struct LightRowsPreview: View {
     }
 
     private var line: String {
+        if data == nil, let failed { return L("lp.failed", en: "No preview: {e}", ["e": failed]) }
         guard let d = data else { return L("lp.wait", en: "Making a preview…") }
         var parts: [String] = []
         if let mo = d.motif, !mo.isEmpty { parts.append(L("lp.motif", en: "Motif: {m}", ["m": mo])) }
@@ -650,15 +654,49 @@ struct LightRowsPreview: View {
         try? await Task.sleep(for: .milliseconds(250))   // a moment after the last change
         guard !Task.isCancelled else { return }
         let m = LightModel.shared
-        guard let w = try? m.acquireWorker() else { return }
+        let w: Engine
+        do { w = try m.acquireWorker() } catch { failed = "\(error)"; return }
         defer { m.releaseWorker() }
         busy = true
         defer { busy = false }
         let lighting = w.lighting
         let params: LightJSON = .object(["params": .from(p), "section": .string(section), "frames": .number(16)])
-        let got = await Task.detached(priority: .userInitiated) { try? lighting.call("rows.preview", params, as: Preview.self) }.value
-        guard !Task.isCancelled, let got else { return }
-        data = got
+        let res: Result<Preview, Error> = await Task.detached(priority: .userInitiated) {
+            Result {
+                guard let v = try lighting.call("rows.preview", params, as: Preview.self) else { throw CocoaError(.coderValueNotFound) }
+                return v
+            }
+        }.value
+        guard !Task.isCancelled else { return }
+        switch res {
+        case .success(let got): data = got; failed = nil
+        case .failure(let e): failed = "\(e)"; return
+        }
         frame = 0
+    }
+}
+
+/// [rows] Big moments for this show: what Auto picked (and why), and what it left out (and why).
+struct LightMomentsCard: View {
+    let report: LightIdeasReport
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(L("lmc.title", en: "Big moments in this show")).font(Typo.body(12, .semibold)).foregroundStyle(Tokens.hi)
+            let sig = report.picked.filter(\.signature)
+            if sig.isEmpty { Text(L("lmc.none", en: "None picked: nothing in this track called for one.")).font(Typo.small).foregroundStyle(Tokens.muted) }
+            ForEach(sig) { pk in
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(LightMomentNames.name(pk.id, research: pk.name) + "  ·  " + pk.name).font(Typo.small.weight(.semibold)).foregroundStyle(Tokens.text)
+                    Text(pk.why).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if !report.notes.isEmpty {
+                Hairline()
+                Text(L("lmc.left", en: "Left out")).font(Typo.small).foregroundStyle(Tokens.faint)
+                ForEach(report.notes, id: \.self) { Text($0).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true) }
+            }
+        }
+        .padding(12)
+        .frame(width: 360, alignment: .leading)
     }
 }

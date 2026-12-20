@@ -157,17 +157,14 @@ fn old_params_without_rows_still_load_and_generate() {
 }
 
 #[test]
-#[ignore]
-fn debug_chases() {
-    let a = story();
-    for st in STYLES {
-        let mut p = GenParams::preset(st);
-        let mut r = EffectRows::default();
-        r.chases = "on".into();
-        p.rows = Some(r);
-        let s = generate_with(a, &p);
-        let mut kinds = std::collections::BTreeMap::new();
-        for t in &s.tracks { for c in &t.cues { let k = match &c.effect { Some(Effect::Motif(m)) => format!("{}:motif:{:?}", t.group, m.family), Some(e) => format!("{}:{}", t.group, serde_json::to_value(e).unwrap()["type"]), None => format!("{}:none", t.group) }; *kinds.entry(k).or_insert(0) += 1; } }
-        println!("{st}: motif {:?} {kinds:?}", s.motif.as_ref().map(|m| m.name.clone()));
-    }
+fn the_sheet_preview_draws_the_rig() {
+    let t = std::time::Instant::now();
+    let v = perform_lighting::rows::preview(&GenParams::preset("club"), "drop", 16);
+    let fr = v["frames"].as_array().expect("frames");
+    assert_eq!(fr.len(), 16, "{v}");
+    assert_eq!(fr[0]["wedges"].as_array().unwrap().len(), 10);
+    assert_eq!(fr[0]["bars"].as_array().unwrap().len(), 5);
+    let lit = fr.iter().any(|f| f["wedges"].as_array().unwrap().iter().any(|c| c.as_array().unwrap().iter().any(|x| x.as_f64().unwrap() > 0.05)));
+    assert!(lit, "the drop preview is all dark: {v}");
+    println!("preview in {:?}", t.elapsed());
 }

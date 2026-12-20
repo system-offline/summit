@@ -193,6 +193,21 @@ struct LightTimeline: View {
         }.value
         guard m.selectedID == id else { return }
         doc = d
+        // [rows] snapshot QA: SUMMIT_LIGHT_WHY=<wedges|bars|blocks|builds|accents|sections>:<0…1> opens "Why is this here?"
+        if LightModel.isSnapshot, let d, let v = ProcessInfo.processInfo.environment["SUMMIT_LIGHT_WHY"] {
+            let f = v.split(separator: ":").map(String.init)
+            let at = Double(f.dropFirst().first ?? "") ?? 0.5
+            let lane: LightWhy.Lane = switch f.first ?? "" {
+            case "blocks": .blocks
+            case "builds": .builds
+            case "accents": .accents
+            case "sections": .sections
+            case let g: .group(g)
+            }
+            let u = d.units(at * d.duration)
+            why = LightWhy.target(d, lane: lane, u: u)
+            whyX = CGFloat(at) * 600
+        }
         pickedT = nil
         strip = nil
         guard d != nil else { return }

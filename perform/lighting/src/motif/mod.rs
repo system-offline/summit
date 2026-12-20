@@ -547,7 +547,7 @@ pub fn choose(a: &Analysis, p: &GenParams, prof: &Profile, weight: &dyn Fn(&str)
             if crate::rows::off(p, r) {
                 sc -= 100.0;
             } else if crate::rows::on(p, r) {
-                sc += 0.3;
+                sc += 0.6; // the user asked for it: it beats the music's lean (half-time → pulse is +0.35)
             }
         }
         // the scheme's effect affinity (1 = neutral)
