@@ -1,14 +1,33 @@
+import AppKit
 import PerformEngine
 import SummitUI
 import SwiftUI
 
-/// "Edit grid & cues…": BPM, beatgrid, tempo markers, key and cues of one track, with audition + metronome.
+/// "Edit Grid & Cues…": one track's beat grid, hot cues, memory cues and key, with audition + metronome.
+///
+/// [gridcues] Layout, top to bottom, for checking a grid and setting cues fast (rekordbox-like):
+/// header (title, BPM · key · grid, undo) → transport (play, click, position, zoom, quantize, analysis marks) →
+/// whole-track overview → zoomed waveform at a fixed, normal height → 8 hot cue pads (1–8 = rekordbox A–H) →
+/// grid tools → memory cues | key. Opening it never writes; every change is one undo step.
+/// Keys: Space play · ←/→ beat (⇧ bar) · 1–8 pads · M memory cue · −/= zoom · ⌘Z / ⇧⌘Z.
 struct GridEditorView: View {
     @Bindable var model: GridEditorModel
     @State private var bpmText = ""
+    @State private var editingBPM = false
+    @FocusState private var bpmFocused: Bool
+    @FocusState private var keysFocused: Bool
     @State private var markerBPMText = ""
-    @State private var renaming: Int64?
+    @State private var renaming: CoreCue?
     @State private var renameText = ""
+    @State private var renamingPad: Int?
+    /// Sections, accents, vocals and the grid's "why" over / under the waveform (off by default, remembered).
+    @AppStorage("summit.ge.showAnalysis") private var showAnalysis = false
+    @State private var help = HelpLayer.shared
+
+    /// Zoomed waveform: ruler + waveform (+ sections strip when the analysis marks are on).
+    static let waveHeight: CGFloat = 176
+    static let rulerHeight: CGFloat = 24
+    static let sectionsHeight: CGFloat = 16
 
     var body: some View {
         VStack(spacing: 0) {
@@ -17,43 +36,93 @@ struct GridEditorView: View {
             if let e = model.error {
                 Text(e).font(Typo.small).foregroundStyle(Tokens.danger).lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Tokens.s4).padding(.vertical, 4)
+                    .uiAnchor("ge.error")
             }
-            if model.state.grid == nil && model.busy == nil {
+            if help.isOn {
+                HelpHint(GES.keysHelp).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Tokens.s4).padding(.vertical, 5)
+                Hairline()
+            }
+            if model.loaded && model.state.grid == nil && model.busy == nil {
                 EmptyState(GES.noGridTitle, symbol: "metronome", message: GES.noGridBody, actionTitle: GES.analyseNow) { model.analyse() }
             } else {
-                gridBar
+                transport
                 Hairline()
-                if model.analyzedGrid != nil {   // [beatlab] which tracker made the grid, what it found, static fit
-                    BeatlabGridWhyStrip(why: model.gridWhy, editingAnalysed: model.state.grid?.source == "analyzed")
-                    Hairline()
-                }
-                GEZoomedWave(model: model).frame(minHeight: 120)
+                GEOverview(model: model).frame(height: 38).uiAnchor("ge.overview")
+                Hairline()
+                GEZoomedWave(model: model, showAnalysis: showAnalysis)
+                    .frame(height: Self.rulerHeight + Self.waveHeight + (showAnalysis ? Self.sectionsHeight : 0))
                     // [accents] faint ticks up into the waveform (under the ruler, over the sections strip)
-                    .overlay { if model.accents.show { AMWaveTicks(model: model, accents: model.accents).padding(.top, 24).padding(.bottom, 16) } }
-                if model.accents.show { AMLane(model: model, accents: model.accents) }
-                AMLegendBar(model: model, accents: model.accents)
+                    .overlay {
+                        if showAnalysis && model.accents.show {
+                            AMWaveTicks(model: model, accents: model.accents).padding(.top, Self.rulerHeight).padding(.bottom, Self.sectionsHeight)
+                        }
+                    }
+                    .uiAnchor("ge.wave")
+                if showAnalysis {
+                    if model.accents.show { AMLane(model: model, accents: model.accents) }
+                    AMLegendBar(model: model, accents: model.accents).uiAnchor("ge.accents")
+                }
                 Hairline()
-                // [/accents]
-                GEOverview(model: model).frame(height: 38)
+                padRow
+                Hairline()
+                gridBar
+                if showAnalysis && model.analyzedGrid != nil {   // [beatlab] which tracker made the grid, what it found, static fit
+                    BeatlabGridWhyStrip(why: model.gridWhy, editingAnalysed: model.state.grid?.source == "analyzed")
+                }
                 Hairline()
                 HStack(alignment: .top, spacing: 0) {
-                    cuePanel.frame(maxWidth: .infinity)
+                    memoryPanel.frame(maxWidth: .infinity).uiAnchor("ge.memory")
                     Hairline(.vertical)
-                    keyPanel.frame(width: 250)
+                    keyPanel.frame(width: 250).uiAnchor("ge.key")
                 }
-                .frame(height: 230)
+                .frame(maxHeight: .infinity)
             }
         }
         .background(Tokens.bg)
         .foregroundStyle(Tokens.text)
-        .onAppear { model.load(); syncBPMText() }
-        .onChange(of: model.state.grid) { syncBPMText() }
+        // keyboard-first (rekordbox): the editor itself takes the keys; text fields take theirs while focused
+        .focusable()
+        .focusEffectDisabled()
+        .focused($keysFocused)
+        .onKeyPress(phases: .down) { press in handleKey(press) }
+        .onAppear {
+            model.accentsWanted = showAnalysis
+            model.load()
+            syncBPMText()
+            keysFocused = true
+        }
+        .onChange(of: showAnalysis) { model.accentsWanted = showAnalysis }
+        .onChange(of: model.state.grid) { if !editingBPM { syncBPMText() } }
         .onDisappear { model.close() }
+        .onReceive(NotificationCenter.default.publisher(for: .summitDeckCuesSaved)) { n in
+            if (n.userInfo?["uid"] as? String) == model.uid { model.refreshCues() }
+        }
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(33))
                 model.tick()
             }
+        }
+    }
+
+    private func handleKey(_ press: KeyPress) -> KeyPress.Result {
+        if bpmFocused || renaming != nil || renamingPad != nil { return .ignored }
+        if press.modifiers.contains(.command) || press.modifiers.contains(.control) { return .ignored }
+        switch press.key {
+        case .space: model.togglePlay(); return .handled
+        case .leftArrow: model.step(-1, bar: press.modifiers.contains(.shift)); return .handled
+        case .rightArrow: model.step(1, bar: press.modifiers.contains(.shift)); return .handled
+        default: break
+        }
+        switch press.characters.lowercased() {
+        case "1", "2", "3", "4", "5", "6", "7", "8":
+            if let n = Int(press.characters) { model.padPressed(n - 1) }
+            return .handled
+        case "m": model.addMemoryCue(); return .handled
+        case "-": model.zoom(2); return .handled
+        case "=", "+": model.zoom(0.5); return .handled
+        default: return .ignored
         }
     }
 
@@ -65,25 +134,25 @@ struct GridEditorView: View {
         HStack(spacing: Tokens.s3) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(model.title.isEmpty ? GES.untitled : model.title).font(Typo.body(14, .semibold)).foregroundStyle(Tokens.hi).lineLimit(1)
+                    .truncationMode(.middle).help(model.title)
                 Text(summary).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1)
             }
             Spacer(minLength: Tokens.s2)
             if let b = model.busy {
                 ProgressView().controlSize(.small)
-                Text(b).font(Typo.small).foregroundStyle(Tokens.muted)
+                Text(b).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize()
+            } else if model.needsAnalysis {
+                FlatButton(GES.analyseNow, icon: "waveform.badge.magnifyingglass", compact: true) { model.analyse() }
+                    .help(GES.analyseHelp).fixedSize()
             }
             IconButton("arrow.uturn.backward", help: GES.undo) { model.undo() }
                 .disabled(!model.canUndo).keyboardShortcut("z", modifiers: .command)
             IconButton("arrow.uturn.forward", help: GES.redo) { model.redo() }
                 .disabled(!model.canRedo).keyboardShortcut("z", modifiers: [.command, .shift])
-            Hairline(.vertical).frame(height: 22)
-            IconButton(model.audition.playing ? "pause.fill" : "play.fill", size: 14, help: GES.playHelp) { model.togglePlay() }
-                .keyboardShortcut(.space, modifiers: [])
-            FlatButton(GES.metronome, icon: "metronome", active: model.metronome, compact: true) { model.setMetronome(!model.metronome) }
-                .help(GES.metronomeHelp)
         }
         .padding(.horizontal, Tokens.s4)
         .frame(height: 48)
+        .uiAnchor("ge.header")
     }
 
     private var summary: String {
@@ -91,119 +160,288 @@ struct GridEditorView: View {
         if !model.artist.isEmpty { parts.append(model.artist) }
         if let b = model.bpm { parts.append(String(format: "%.2f BPM", b)) }
         if let k = model.state.key { parts.append(k) }
-        parts.append(model.gridIsUser ? GES.gridYours : (model.state.grid?.source == "imported" ? GES.gridImported : GES.gridAnalysed))
+        if model.state.grid != nil { parts.append(gridSourceText) }
         if model.state.gridLocked { parts.append(GES.locked) }
         return parts.joined(separator: " · ")
+    }
+
+    private var gridSourceText: String {
+        guard let g = model.state.grid else { return "" }
+        switch g.source {
+        case "user": return GES.gridYours
+        case "imported": return g.importedFrom == "rekordbox" ? GES.gridRekordbox : GES.gridImported
+        default: return GES.gridAnalysed
+        }
+    }
+
+    // MARK: transport
+
+    private var transport: some View {
+        HStack(spacing: 8) {
+            IconButton(model.audition.playing ? "pause.fill" : "play.fill", size: 14, help: GES.playHelp) { model.togglePlay() }
+                .frame(width: 26)
+            FlatButton(GES.metronome, icon: "metronome", active: model.metronome, compact: true) { model.setMetronome(!model.metronome) }
+                .help(GES.metronomeHelp).fixedSize()
+            Text(GES.time(model.playhead)).font(Typo.mono(12)).foregroundStyle(Tokens.hi).fixedSize()
+            Text(model.barBeat(model.playhead).map { GES.barBeat($0.bar, $0.beat) } ?? "").font(Typo.mono(11)).foregroundStyle(Tokens.muted)
+                .frame(width: 110, alignment: .leading)
+            Spacer(minLength: 4)
+            FlatButton(GES.quantize, icon: "squareshape.split.3x3", active: model.quantize, compact: true) { model.quantize.toggle() }
+                .help(GES.quantizeHelp).fixedSize()
+            FlatButton(GES.analysisMarks, icon: showAnalysis ? "eye" : "eye.slash", active: showAnalysis, compact: true) { showAnalysis.toggle() }
+                .help(GES.analysisMarksHelp).fixedSize().uiAnchor("ge.analysisToggle")
+            Hairline(.vertical).frame(height: 20)
+            IconButton("minus.magnifyingglass", size: 12, help: GES.zoomOut) { model.zoom(2) }
+            Text(GES.bars(Int(model.zoomBars))).font(Typo.mono(11)).foregroundStyle(Tokens.muted).frame(width: 52)
+            IconButton("plus.magnifyingglass", size: 12, help: GES.zoomIn) { model.zoom(0.5) }
+        }
+        .padding(.horizontal, Tokens.s4)
+        .frame(height: 38)
+        .uiAnchor("ge.transport")
+    }
+
+    // MARK: hot cue pads
+
+    private var padRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(GES.hotCues).labelStyle()
+                    Text(GES.hotCount(model.state.cues.filter { $0.kind == "hot" }.count)).font(Typo.small).foregroundStyle(Tokens.faint)
+                }
+                .frame(width: 84, alignment: .leading)
+                HStack(spacing: 4) {
+                    ForEach(0..<8, id: \.self) { i in pad(i) }
+                }
+                autoMenu
+            }
+            Text(model.state.cues.contains { $0.kind == "hot" } ? GES.padsHint : GES.padsEmptyHint)
+                .font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1)
+                .padding(.leading, 90)
+        }
+        .padding(.horizontal, Tokens.s4).padding(.vertical, 8)
+        .uiAnchor("ge.pads")
+    }
+
+    private func pad(_ i: Int) -> some View {
+        let c = model.hotCue(i)
+        let auto = c?.source == "analyzed"
+        let col = c.map(GEColors.cue) ?? GEColors.hex(GridEditorModel.slotColor(i))!
+        return Button {
+            let mods = NSEvent.modifierFlags
+            if let c, mods.contains(.shift) || mods.contains(.option) { model.deleteCue(c) } else { model.padPressed(i) }
+        } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Text("\(i + 1)").font(Typo.label(11)).foregroundStyle(c == nil ? col : auto ? Tokens.hi : Tokens.ink)
+                    Text(GES.rbSlot(i)).font(Typo.label(8.5)).foregroundStyle((c == nil || auto ? Tokens.faint : Tokens.ink.opacity(0.6)))
+                    Spacer(minLength: 0)
+                    if auto { Text(GES.auto).font(Typo.label(8)).foregroundStyle(Tokens.cyan) }
+                }
+                Text(c.map { $0.name.map(GES.autoName) ?? GES.time($0.startMs / 1000) } ?? GES.padEmpty)
+                    .font(Typo.small).lineLimit(1)
+                    .foregroundStyle(c == nil ? Tokens.faint : auto ? Tokens.text : Tokens.ink.opacity(0.85))
+            }
+            .padding(.horizontal, 7)
+            .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+            .background(c == nil ? Color.clear : col.opacity(auto ? 0.22 : 0.85))
+            .overlay(alignment: .top) { Rectangle().fill(col.opacity(c == nil ? 0.6 : 1)).frame(height: 2) }
+            .overlay {
+                if auto { Rectangle().strokeBorder(col.opacity(0.8), style: StrokeStyle(lineWidth: 1, dash: [3, 2])) }
+            }
+            .overlay {
+                if let c, abs(c.startMs / 1000 - model.playhead) < 0.01 { Rectangle().strokeBorder(Tokens.hi, lineWidth: 1) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(c.map { GES.padSetHelp(i, GES.time($0.startMs / 1000), auto: auto) } ?? GES.padEmptyHelp(i))
+        .contextMenu { padMenu(i, c) }
+        .popover(isPresented: Binding(get: { renamingPad == i }, set: { if !$0 { renamingPad = nil } }), arrowEdge: .bottom) {
+            renameField { if let c = model.hotCue(i) { model.renameCue(c, renameText) }; renamingPad = nil }
+        }
+        .uiAnchor("ge.pad.\(i)")
+    }
+
+    @ViewBuilder private func padMenu(_ i: Int, _ c: CoreCue?) -> some View {
+        if let c {
+            Button(GES.jumpHere) { model.jump(to: c) }
+            Button(GES.moveToPlayhead) { model.setHotCue(i) }
+            Button(GES.rename) { renameText = c.name ?? ""; renamingPad = i }
+            Menu(GES.colour) {
+                ForEach(GES.cueColours, id: \.hex) { col in Button(col.name) { model.recolorCue(c, col.hex) } }
+            }
+            if c.source == "analyzed" { Button(GES.acceptOne) { model.acceptCue(c) } }
+            Divider()
+            Button(GES.deletePad(i)) { model.deleteCue(c) }
+        } else {
+            Button(GES.setPadHere(i)) { model.setHotCue(i) }
+        }
+    }
+
+    private var autoMenu: some View {
+        let n = model.autoCues.count
+        return Menu {
+            Button(GES.acceptAll) { model.acceptAllAuto() }.disabled(n == 0)
+            Button(GES.clearAuto) { model.clearAuto() }.disabled(n == 0)
+            Divider()
+            Button(GES.regenerate) { model.regenerate() }.disabled(model.busy != nil || model.state.grid == nil)
+        } label: {
+            Label(GES.autoCuesMenu(n), systemImage: "sparkles").font(Typo.label(10)).textCase(.uppercase)
+        }
+        .menuStyle(.borderlessButton).fixedSize()
+        .help(GES.autoMenuHelp)
+        .uiAnchor("ge.autoMenu")
+    }
+
+    private func renameField(_ commit: @escaping () -> Void) -> some View {
+        TextField(GES.cueName, text: $renameText)
+            .textFieldStyle(.plain).font(Typo.body(12.5)).frame(width: 200)
+            .padding(8)
+            .onSubmit(commit)
     }
 
     // MARK: grid tools
 
     private var gridBar: some View {
         HStack(spacing: 6) {
-            Group {
-                FlatButton("−10", compact: true) { model.nudge(ms: -10) }.help(GES.nudgeHelp(-10))
-                FlatButton("−1", compact: true) { model.nudge(ms: -1) }.help(GES.nudgeHelp(-1))
-                Text("ms").labelStyle(9.5, color: Tokens.faint)
-                FlatButton("+1", compact: true) { model.nudge(ms: 1) }.help(GES.nudgeHelp(1))
-                FlatButton("+10", compact: true) { model.nudge(ms: 10) }.help(GES.nudgeHelp(10))
+            Text(GES.grid).labelStyle().frame(width: 84, alignment: .leading)
+            bpmControl
+            FlatButton("×½", compact: true) { model.halve() }.help(GES.halveHelp)
+            FlatButton("×2", compact: true) { model.double() }.help(GES.doubleHelp)
+            FlatButton(model.tapBPM.map { String(format: "%.1f", $0) } ?? (model.tapCount > 0 ? "\(GES.tap) \(model.tapCount)" : GES.tap),
+                       icon: "hand.tap", active: model.tapCount > 0, compact: true) { model.tap() }
+                .help(GES.tapHelp).fixedSize()
+            if model.tapBPM != nil {
+                FlatButton(GES.useTap, kind: .primary, compact: true) { model.applyTap() }.fixedSize()
             }
             Hairline(.vertical).frame(height: 20)
-            Group {
-                TextField("BPM", text: $bpmText)
-                    .textFieldStyle(.plain).font(Typo.mono(12.5)).frame(width: 58)
-                    .padding(.horizontal, 6).frame(height: 22)
-                    .overlay(RoundedRectangle(cornerRadius: Tokens.radius).strokeBorder(Tokens.line))
-                    .onSubmit { if let v = Double(bpmText.replacingOccurrences(of: ",", with: ".")) { model.setBPM(v) } else { syncBPMText() } }
-                    .help(GES.bpmHelp)
-                FlatButton("×½", compact: true) { model.halve() }.help(GES.halveHelp)
-                FlatButton("×2", compact: true) { model.double() }.help(GES.doubleHelp)
-                FlatButton(model.tapBPM.map { String(format: "%.1f", $0) } ?? (model.tapCount > 0 ? "\(GES.tap) \(model.tapCount)" : GES.tap),
-                           icon: "hand.tap", active: model.tapCount > 0, compact: true) { model.tap() }
-                    .help(GES.tapHelp)
-                if model.tapBPM != nil {
-                    FlatButton(GES.useTap, kind: .primary, compact: true) { model.applyTap() }
-                }
-            }
+            Text(GES.shiftGrid).font(Typo.small).foregroundStyle(Tokens.faint).fixedSize()
+            FlatButton("−10", compact: true) { model.nudge(ms: -10) }.help(GES.nudgeHelp(-10))
+            FlatButton("−1", compact: true) { model.nudge(ms: -1) }.help(GES.nudgeHelp(-1))
+            FlatButton("+1", compact: true) { model.nudge(ms: 1) }.help(GES.nudgeHelp(1))
+            FlatButton("+10", compact: true) { model.nudge(ms: 10) }.help(GES.nudgeHelp(10))
+            Text("ms").font(Typo.small).foregroundStyle(Tokens.faint)
             Hairline(.vertical).frame(height: 20)
-            FlatButton(GES.downbeatHere, icon: "1.circle", compact: true) { model.setDownbeatHere() }.help(GES.downbeatHelp)
-            FlatButton(GES.addMarker, icon: "plus", compact: true) { model.addMarkerHere() }.help(GES.addMarkerHelp)
+            FlatButton(GES.downbeatHere, icon: "1.circle", compact: true) { model.setDownbeatHere() }.help(GES.downbeatHelp).fixedSize()
+            FlatButton(GES.addMarker, icon: "plus", compact: true) { model.addMarkerHere() }.help(GES.addMarkerHelp).fixedSize()
             if let t = model.pendingMarker {
                 TextField("", text: $markerBPMText)
                     .textFieldStyle(.plain).font(Typo.mono(12)).frame(width: 52)
                     .padding(.horizontal, 5).frame(height: 22)
                     .overlay(RoundedRectangle(cornerRadius: Tokens.radius).strokeBorder(Tokens.green))
                     .onAppear { markerBPMText = String(format: "%.2f", model.bpmAt(t) ?? 120) }
-                    .onSubmit { if let v = Double(markerBPMText.replacingOccurrences(of: ",", with: ".")) { model.addMarker(at: t, bpm: v) } }
+                    .onSubmit { if let v = Double(markerBPMText.replacingOccurrences(of: ",", with: ".")) { model.addMarker(at: t, bpm: v) }; keysFocused = true }
+                    .onExitCommand { model.pendingMarker = nil; keysFocused = true }
                     .help(GES.pendingMarkerHelp)
                 IconButton("xmark", size: 10, help: GES.cancel) { model.pendingMarker = nil }
-            } else             if let i = model.selectedMarker, i < model.markers.count, model.markers.count > 1 {
+            } else if let i = model.selectedMarker, i < model.markers.count, model.markers.count > 1 {
                 TextField("", text: $markerBPMText)
                     .textFieldStyle(.plain).font(Typo.mono(12)).frame(width: 52)
                     .padding(.horizontal, 5).frame(height: 22)
                     .overlay(RoundedRectangle(cornerRadius: Tokens.radius).strokeBorder(Tokens.green.opacity(0.6)))
                     .onAppear { markerBPMText = String(format: "%.2f", model.markers[i].bpm) }
                     .onChange(of: model.selectedMarker) { if let j = model.selectedMarker, j < model.markers.count { markerBPMText = String(format: "%.2f", model.markers[j].bpm) } }
-                    .onSubmit { if let v = Double(markerBPMText) { model.setMarkerBPM(i, v) } }
+                    .onSubmit { if let v = Double(markerBPMText.replacingOccurrences(of: ",", with: ".")) { model.setMarkerBPM(i, v) }; keysFocused = true }
+                    .onExitCommand { model.selectedMarker = nil; keysFocused = true }
                     .help(GES.markerBPMHelp)
                 IconButton("trash", size: 11, help: GES.removeMarker) { model.removeMarker(i) }
             }
             Spacer(minLength: 4)
             FlatButton(model.state.gridLocked ? GES.locked : GES.lock, icon: model.state.gridLocked ? "lock.fill" : "lock.open",
                        active: model.state.gridLocked, compact: true) { model.setGridLocked(!model.state.gridLocked) }
-                .help(GES.lockHelp)
-            FlatButton(GES.reset, icon: "arrow.counterclockwise", compact: true) { model.resetGrid() }
-                .disabled(model.analyzedGrid == nil || model.state.grid?.source == "analyzed")
-                .help(GES.resetHelp)
-            IconButton("minus.magnifyingglass", size: 12, help: GES.zoomOut) { model.zoom(1.5) }
-            IconButton("plus.magnifyingglass", size: 12, help: GES.zoomIn) { model.zoom(1 / 1.5) }
+                .help(GES.lockHelp).fixedSize()
+            Menu {
+                Button(GES.revertAnalysed) { model.resetGrid() }
+                    .disabled(model.analyzedGrid == nil || model.state.grid?.source == "analyzed")
+                Button(GES.revertImported(model.importedGrid?.importedFrom)) { model.revertToImported() }
+                    .disabled(model.importedGrid == nil || model.state.grid?.source == "imported")
+            } label: {
+                Label(GES.revertGrid, systemImage: "arrow.counterclockwise").font(Typo.label(10)).textCase(.uppercase)
+            }
+            .menuStyle(.borderlessButton).fixedSize()
+            .disabled(model.analyzedGrid == nil && model.importedGrid == nil)
+            .help(GES.resetHelp)
+            .uiAnchor("ge.revert")
         }
         .padding(.horizontal, Tokens.s4)
         .frame(height: 38)
+        .uiAnchor("ge.grid")
     }
 
-    // MARK: cues
+    /// The BPM: a label until clicked (so nothing types into it by accident), then a field: Return applies (one
+    /// undo step), Esc or clicking away cancels.
+    @ViewBuilder private var bpmControl: some View {
+        if editingBPM {
+            TextField("BPM", text: $bpmText)
+                .textFieldStyle(.plain).font(Typo.mono(12.5)).frame(width: 62)
+                .padding(.horizontal, 6).frame(height: 22)
+                .overlay(RoundedRectangle(cornerRadius: Tokens.radius).strokeBorder(Tokens.sign))
+                .focused($bpmFocused)
+                .onAppear { bpmFocused = true }
+                .onSubmit {
+                    if let v = Double(bpmText.replacingOccurrences(of: ",", with: ".")) { model.setBPM(v) }
+                    endBPMEdit()
+                }
+                .onExitCommand { endBPMEdit() }
+                .onChange(of: bpmFocused) { if !bpmFocused, editingBPM { endBPMEdit() } }
+                .help(GES.bpmHelp)
+        } else {
+            Button {
+                syncBPMText()
+                editingBPM = true
+            } label: {
+                HStack(spacing: 4) {
+                    Text(bpmText.isEmpty ? "—" : bpmText).font(Typo.mono(12.5)).foregroundStyle(Tokens.hi)
+                    Text("BPM").font(Typo.label(9)).foregroundStyle(Tokens.faint)
+                    Image(systemName: "pencil").font(.system(size: 9)).foregroundStyle(Tokens.faint)
+                }
+                .padding(.horizontal, 6).frame(height: 22).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(GES.bpmEditHelp)
+            .uiAnchor("ge.bpm")
+        }
+    }
+
+    private func endBPMEdit() {
+        editingBPM = false
+        bpmFocused = false
+        syncBPMText()
+        keysFocused = true
+    }
+
+    // MARK: memory cues (and the load cue)
 
     static func cueTag(_ c: CoreCue) -> String {
         switch c.kind {
         case "load": return "CUE"
-        case "hot": return String(UnicodeScalar(UInt8(65 + max(0, min(c.slot ?? 0, 7)))))
+        case "hot": return "\(max(0, min(c.slot ?? 0, 7)) + 1)"
         default: return c.endMs != nil ? "LOOP" : "MEM"
         }
     }
 
-    private var cuePanel: some View {
+    private var memoryPanel: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                Text(GES.cues).labelStyle()
-                Text(GES.cueCounts(model.userCues.count, model.autoCues.count)).font(Typo.small).foregroundStyle(Tokens.faint)
+                Text(GES.memoryCues).labelStyle()
+                Text("\(model.listCues.count)").font(Typo.small).foregroundStyle(Tokens.faint)
                 Spacer(minLength: 4)
-                Menu {
-                    Button(GES.setLoad) { model.setLoadCue() }
-                    Button(GES.addMemory) { model.addMemoryCue() }
-                    Divider()
-                    ForEach(0..<8, id: \.self) { s in
-                        Button(GES.setHot(s)) { model.setHotCue(s) }
-                    }
-                } label: {
-                    Label(GES.addCue, systemImage: "plus").font(Typo.label(10)).textCase(.uppercase)
-                }
-                .menuStyle(.borderlessButton).fixedSize()
-                .help(GES.addCueHelp)
-                FlatButton(GES.acceptAll, icon: "checkmark", compact: true) { model.acceptAllAuto() }
-                    .disabled(model.autoCues.isEmpty).help(GES.acceptHelp)
-                FlatButton(GES.clearAuto, icon: "xmark", compact: true) { model.clearAuto() }
-                    .disabled(model.autoCues.isEmpty).help(GES.clearHelp)
-                FlatButton(GES.regenerate, icon: "sparkles", compact: true) { model.regenerate() }
-                    .disabled(model.busy != nil).help(GES.regenerateHelp)
+                FlatButton(GES.addMemoryShort, icon: "plus", compact: true) { model.addMemoryCue() }
+                    .help(GES.addMemoryHelp).fixedSize()
+                FlatButton(GES.setLoadShort, icon: "flag", compact: true) { model.setLoadCue() }
+                    .help(GES.setLoadHelp).fixedSize()
             }
-            .padding(.horizontal, Tokens.s4).frame(height: 36)
+            .padding(.horizontal, Tokens.s4).frame(height: 34)
             Hairline()
-            if model.state.cues.isEmpty {
-                EmptyState(GES.noCuesTitle, symbol: "flag", message: GES.noCuesBody, actionTitle: GES.regenerate) { model.regenerate() }
+            if model.listCues.isEmpty {
+                Text(GES.noMemoryBody).font(Typo.small).foregroundStyle(Tokens.faint)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(Tokens.s4)
+                Spacer(minLength: 0)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(model.state.cues, id: \.self) { c in cueRow(c) }
+                        ForEach(model.listCues, id: \.self) { c in cueRow(c) }
                     }
                 }
             }
@@ -213,41 +451,51 @@ struct GridEditorView: View {
     private func cueRow(_ c: CoreCue) -> some View {
         let auto = c.source == "analyzed"
         let s = c.startMs / 1000
+        let here = abs(s - model.playhead) < 0.01
         return HStack(spacing: 8) {
-            Text(Self.cueTag(c)).font(Typo.label(10)).foregroundStyle(auto ? Tokens.hi : Tokens.ink)
-                .frame(width: 34, height: 18)
-                .background(RoundedRectangle(cornerRadius: 2).fill(GEColors.cue(c).opacity(auto ? 0.35 : 1)))
-                .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(GEColors.cue(c), style: StrokeStyle(lineWidth: 1, dash: auto ? [2, 2] : [])))
-            if renaming == c.id && c.id != 0 {
-                TextField("", text: $renameText).textFieldStyle(.plain).font(Typo.body(12.5))
-                    .onSubmit { model.renameCue(c, renameText); renaming = nil }
-                    .onExitCommand { renaming = nil }
-            } else {
-                Text(c.name.map { c.source == "analyzed" ? GES.autoName($0) : $0 } ?? GES.unnamed).font(Typo.body(12.5)).foregroundStyle(c.name == nil ? Tokens.faint : Tokens.text).lineLimit(1)
-                    .onTapGesture(count: 2) { renaming = c.id; renameText = c.name ?? "" }
-                    .help(GES.renameHelp)
+            // the whole left part is one click target: jump there
+            Button { model.jump(to: c) } label: {
+                HStack(spacing: 8) {
+                    Text(Self.cueTag(c)).font(Typo.label(10)).foregroundStyle(auto ? Tokens.hi : Tokens.ink)
+                        .frame(width: 36, height: 18)
+                        .background(Rectangle().fill(GEColors.cue(c).opacity(auto ? 0.3 : 1)))
+                        .overlay(Rectangle().strokeBorder(GEColors.cue(c), style: StrokeStyle(lineWidth: 1, dash: auto ? [2, 2] : [])))
+                    if renaming == c {
+                        TextField(GES.cueName, text: $renameText).textFieldStyle(.plain).font(Typo.body(12.5))
+                            .onSubmit { model.renameCue(c, renameText); renaming = nil; keysFocused = true }
+                            .onExitCommand { renaming = nil; keysFocused = true }
+                    } else {
+                        Text(c.name.map(GES.autoName) ?? GES.unnamed).font(Typo.body(12.5))
+                            .foregroundStyle(c.name == nil ? Tokens.faint : Tokens.text).lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Text(GES.time(s)).font(Typo.mono(11)).foregroundStyle(Tokens.muted)
+                    Text(model.barNumber(s).map { GES.bar($0) } ?? "").font(Typo.mono(11)).foregroundStyle(Tokens.faint).frame(width: 58, alignment: .trailing)
+                    Text(c.endMs.map { GES.loopBars(($0 - c.startMs) / 1000, model.bpmAt(s)) } ?? "").font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
+                        .frame(width: 56, alignment: .trailing)
+                }
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 4)
-            Text(GES.time(s)).font(Typo.mono(11)).foregroundStyle(Tokens.muted)
-            Text(model.barNumber(s).map { GES.bar($0) } ?? "").font(Typo.mono(11)).foregroundStyle(Tokens.faint).frame(width: 58, alignment: .trailing)
-            Text(c.endMs.map { GES.loopBars(($0 - c.startMs) / 1000, model.bpmAt(s)) } ?? "").font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
-                .frame(width: 56, alignment: .trailing)
+            .buttonStyle(.plain)
+            .help(GES.jumpHelp)
             Chip(auto ? GES.auto : GES.yours, color: auto ? Tokens.cyan : Tokens.green, dashed: auto)
                 .help(auto ? model.autoWhy(c).map { GES.autoHelp + "\n\n" + $0 } ?? GES.autoHelp : GES.yoursHelp)
-            if auto {
-                IconButton("checkmark", size: 10, help: GES.acceptOne) { model.acceptCue(c) }
-            }
+            IconButton("pencil", size: 10, help: GES.rename) { renameText = c.name ?? ""; renaming = c }
             IconButton("arrow.right.to.line", size: 10, help: GES.moveHere) { model.moveCue(c, to: model.playhead) }
             IconButton("xmark", size: 10, help: GES.deleteCue) { model.deleteCue(c) }
         }
         .padding(.horizontal, Tokens.s4)
         .frame(height: 28)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            model.seek(s)
-            model.viewStart = max(0, s - model.span * 0.25)
-        }
+        .background(here ? Tokens.sign.opacity(0.12) : .clear)
         .overlay(alignment: .bottom) { Hairline() }
+        .contextMenu {
+            Button(GES.jumpHere) { model.jump(to: c) }
+            Button(GES.rename) { renameText = c.name ?? ""; renaming = c }
+            Button(GES.moveHere) { model.moveCue(c, to: model.playhead) }
+            if auto { Button(GES.acceptOne) { model.acceptCue(c) } }
+            Divider()
+            Button(GES.deleteCue) { model.deleteCue(c) }
+        }
     }
 
     // MARK: key
@@ -261,7 +509,7 @@ struct GridEditorView: View {
                 Spacer()
                 Text(model.state.key ?? "—").font(Typo.mono(15)).foregroundStyle(Tokens.hi)
             }
-            .frame(height: 36)
+            .frame(height: 34)
             Text(model.state.keySource == "user" ? GES.keyYours : model.state.keySource == "imported" ? GES.keyImported : GES.keyAnalysed(model.analyzedKey))
                 .font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(2)
             VStack(spacing: 3) {
@@ -271,9 +519,9 @@ struct GridEditorView: View {
                             Button { model.setKey(k) } label: {
                                 Text(k).font(Typo.mono(11)).frame(maxWidth: .infinity).frame(height: 20)
                                     .foregroundStyle(model.state.key == k ? Tokens.hi : Tokens.tube)
-                                    .background(RoundedRectangle(cornerRadius: 2).fill(model.state.key == k ? Tokens.sign.opacity(0.5) : .clear))
-                                    .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(model.analyzedKey == k ? Tokens.cyan.opacity(0.7) : Tokens.line,
-                                                                                            style: StrokeStyle(lineWidth: 1, dash: model.analyzedKey == k ? [2, 2] : [])))
+                                    .background(Rectangle().fill(model.state.key == k ? Tokens.sign.opacity(0.5) : .clear))
+                                    .overlay(Rectangle().strokeBorder(model.analyzedKey == k ? Tokens.cyan.opacity(0.7) : Tokens.line,
+                                                                      style: StrokeStyle(lineWidth: 1, dash: model.analyzedKey == k ? [2, 2] : [])))
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -296,7 +544,7 @@ struct GridEditorView: View {
     }
 }
 
-/// Strings (EN / JA).
+/// Strings (English).
 @MainActor
 enum GES {
     static var noTrack: String { L("ge.noTrack", en: "This track isn't in Summit's library database.") }
@@ -333,11 +581,17 @@ enum GES {
     static var removeMarker: String { L("ge.removeMarker", en: "Remove this tempo marker") }
     static var lockHelp: String { L("ge.lockHelp", en: "Locked grids are never replaced by re-analysis") }
     static var reset: String { L("ge.reset", en: "Reset") }
-    static var resetHelp: String { L("ge.resetHelp", en: "Back to Summit's analysed grid (undo brings yours back)") }
-    static var zoomIn: String { L("ge.zoomIn", en: "Zoom in") }
-    static var zoomOut: String { L("ge.zoomOut", en: "Zoom out") }
+    static var gridRekordbox: String { L("ge.gridRekordbox", en: "rekordbox grid") }
+    static var resetHelp: String { L("ge.resetHelp2", en: "Go back to Summit's analysed grid or the grid imported from rekordbox (⌘Z brings the current one back)") }
+    static var revertGrid: String { L("ge.revertGrid", en: "Revert grid") }
+    static var revertAnalysed: String { L("ge.revertAnalysed", en: "Summit's analysed grid") }
+    static func revertImported(_ from: String?) -> String {
+        from == "rekordbox" ? L("ge.revertRekordbox", en: "rekordbox grid (as imported)") : L("ge.revertImported", en: "Imported grid")
+    }
+    static var zoomIn: String { L("ge.zoomIn2", en: "Zoom in (=)") }
+    static var zoomOut: String { L("ge.zoomOut2", en: "Zoom out (−)") }
     static var rulerHelp: String { L("ge.rulerHelp", en: "Drag here to move the grid; drag a green tempo marker to move it") }
-    static var waveHelp: String { L("ge.waveHelp", en: "Click to place the playhead, drag to scroll") }
+    static var waveHelp: String { L("ge.waveHelp2", en: "Click to place the playhead (click a cue flag to jump to it), drag to scroll. Right-click to set a hot cue, memory cue or downbeat there.") }
     static var overviewHelp: String { L("ge.overviewHelp", en: "The whole track: click to jump there") }
     static var cues: String { L("ge.cues", en: "Cues") }
     static func cueCounts(_ u: Int, _ a: Int) -> String { L("ge.cueCounts", en: "{u} yours · {a} auto", ["u": u, "a": a]) }
@@ -346,11 +600,11 @@ enum GES {
     static var setLoad: String { L("ge.setLoad", en: "Load cue (CUE) here") }
     static var addMemory: String { L("ge.addMemory", en: "Memory cue here") }
     static func setHot(_ s: Int) -> String { L("ge.setHot", en: "Hot cue {s} here", ["s": String(UnicodeScalar(UInt8(65 + s)))]) }
-    static var acceptAll: String { L("ge.acceptAll", en: "Accept auto") }
+    static var acceptAll: String { L("ge.acceptAll2", en: "Keep all auto cues as mine") }
     static var acceptHelp: String { L("ge.acceptHelp", en: "Keep every auto cue as your own (re-analysis won't touch them)") }
-    static var clearAuto: String { L("ge.clearAuto", en: "Clear auto") }
+    static var clearAuto: String { L("ge.clearAuto2", en: "Remove auto cues (yours stay)") }
     static var clearHelp: String { L("ge.clearHelp", en: "Remove the auto cues; yours stay") }
-    static var regenerate: String { L("ge.regenerate", en: "Regenerate") }
+    static var regenerate: String { L("ge.regenerate2", en: "Place auto cues again") }
     static var regenerateHelp: String { L("ge.regenerateHelp", en: "Place auto cues again on the current grid: Mix in, the phrase before the build, Build, Drop, Mix out, Break, Drop 2, sections and intro/outro loops. Your cues are never moved.") }
     static var noCuesTitle: String { L("ge.noCuesTitle", en: "No cues yet") }
     static var noCuesBody: String { L("ge.noCuesBody", en: "Let Summit place them from the track's sections, or click the waveform and use Add.") }
@@ -402,4 +656,61 @@ enum GES {
     static var deckHelp: String { L("ge.deckHelp", en: "Edit this track's grid, key and cues") }
     static var windowTitle: String { L("ge.window", en: "Grid & Cues") }
     static var noCore: String { L("ge.noCore", en: "The library database isn't open yet.") }
+
+    // [gridcues]
+    static var keysHelp: String { L("ge.keysHelp", en: "Keys: Space play · ←/→ one beat (⇧ one bar) · 1–8 hot cue pads (set when empty, jump when set) · M memory cue · −/= zoom · ⌘Z undo. Opening this window never changes the track.") }
+    static var analyseHelp: String { L("ge.analyseHelp", en: "Some analysis is missing for this track (grid, waveform or sections). Analyse it now; your grid, key and cues stay (undo brings back anything that changed).") }
+    static func barBeat(_ bar: Int, _ beat: Int) -> String { L("ge.barBeat", en: "bar {b} · beat {n}", ["b": bar, "n": beat]) }
+    static var quantize: String { L("ge.quantize", en: "Quantize") }
+    static var quantizeHelp: String { L("ge.quantizeHelp", en: "On: new and moved cues land on the nearest beat of the grid. Off: exactly where the playhead is.") }
+    static var analysisMarks: String { L("ge.analysisMarks", en: "Analysis") }
+    static var analysisMarksHelp: String { L("ge.analysisMarksHelp", en: "Show what Summit's analysis found: sections, accents, vocal regions and why the grid is what it is. Hot cues and memory cues always show.") }
+    static func bars(_ n: Int) -> String { n == 1 ? L("ge.bar1", en: "1 bar") : L("ge.barsN", en: "{n} bars", ["n": n]) }
+    static var hotCues: String { L("ge.hotCues", en: "Hot cues") }
+    static func hotCount(_ n: Int) -> String { L("ge.hotCount", en: "{n} of 8", ["n": n]) }
+    static var padsEmptyHint: String { L("ge.padsEmpty", en: "No hot cues yet: click a pad (or press 1–8) to save the playhead there. Right-click the waveform to place one anywhere.") }
+    static var padsHint: String { L("ge.padsHint", en: "Click a set pad to jump there, an empty one to save the playhead · right-click to rename, recolour or delete · ⇧-click deletes") }
+    static func rbSlot(_ i: Int) -> String { String(UnicodeScalar(UInt8(65 + max(0, min(i, 7))))) }
+    static var padEmpty: String { L("ge.padEmpty", en: "empty") }
+    static func padSetHelp(_ i: Int, _ at: String, auto: Bool) -> String {
+        L("ge.padSetHelp", en: "Hot cue {n} (rekordbox {l}) at {at}{auto}: click or press {n} to jump there. ⇧-click deletes; right-click for more. Same pad {n} on the decks and the controller.",
+          ["n": i + 1, "l": rbSlot(i), "at": at, "auto": auto ? L("ge.padAutoNote", en: ", placed by Summit") : ""])
+    }
+    static func padEmptyHelp(_ i: Int) -> String {
+        L("ge.padEmptyHelp", en: "Hot cue {n} (rekordbox {l}) is empty: click or press {n} to save the playhead here. Same pad {n} on the decks and the controller.", ["n": i + 1, "l": rbSlot(i)])
+    }
+    static var jumpHere: String { L("ge.jumpHere", en: "Jump here") }
+    static var jumpHelp: String { L("ge.jumpHelp", en: "Click to jump here") }
+    static var moveToPlayhead: String { L("ge.moveToPlayhead", en: "Move to the playhead") }
+    static var rename: String { L("ge.rename", en: "Rename…") }
+    static var colour: String { L("ge.colour", en: "Colour") }
+    static func deletePad(_ i: Int) -> String { L("ge.deletePad", en: "Delete hot cue {n}", ["n": i + 1]) }
+    static func setPadHere(_ i: Int) -> String { L("ge.setPadHere", en: "Set hot cue {n} at the playhead", ["n": i + 1]) }
+    static func setPadAt(_ i: Int, _ old: String?) -> String {
+        old.map { L("ge.setPadAtReplace", en: "Hot cue {n} (replaces {o})", ["n": i + 1, "o": $0]) } ?? L("ge.setPadAt", en: "Hot cue {n}", ["n": i + 1])
+    }
+    static var setHotHere: String { L("ge.setHotHere", en: "Set hot cue here") }
+    static var memoryHere: String { L("ge.memoryHere", en: "Add memory cue here") }
+    static var loadHere: String { L("ge.loadHere", en: "Set load cue (CUE) here") }
+    static var downbeatAtPointer: String { L("ge.downbeatAtPointer", en: "Make this beat the downbeat") }
+    static func deleteNamed(_ tag: String) -> String { L("ge.deleteNamed", en: "Delete cue {t}", ["t": tag]) }
+    static func autoCuesMenu(_ n: Int) -> String { L("ge.autoCuesMenu", en: "Auto cues ({n})", ["n": n]) }
+    static var autoMenuHelp: String { L("ge.autoMenuHelp", en: "Cues Summit placed from the track's sections (dashed, marked Auto). They work like yours on the decks; keep them, remove them, or place them again. Your own cues are never touched.") }
+    static var cueName: String { L("ge.cueName", en: "Cue name") }
+    static var grid: String { L("ge.grid", en: "Grid") }
+    static var shiftGrid: String { L("ge.shiftGrid", en: "Shift") }
+    static var bpmEditHelp: String { L("ge.bpmEditHelp", en: "The grid's tempo. Click to type a new BPM (Return applies, Esc cancels); the beat at the playhead stays put. ⌘Z undoes it.") }
+    static var memoryCues: String { L("ge.memoryCues", en: "Memory cues") }
+    static var addMemoryShort: String { L("ge.addMemoryShort", en: "Memory cue") }
+    static var addMemoryHelp: String { L("ge.addMemoryHelp2", en: "Add a memory cue at the playhead (M). Memory cues are markers on the waveform, separate from the 8 hot cues.") }
+    static var setLoadShort: String { L("ge.setLoadShort", en: "Load cue") }
+    static var setLoadHelp: String { L("ge.setLoadHelp", en: "Where the deck parks when the track loads (CUE): set it to the playhead") }
+    static var noMemoryBody: String { L("ge.noMemory", en: "No memory cues. Press M or use Memory cue to mark the playhead; right-click the waveform to mark anywhere.") }
+    struct CueColour { var name: String; var hex: String }
+    static var cueColours: [CueColour] {
+        [CueColour(name: L("ge.c.green", en: "Green"), hex: "#28E214"), CueColour(name: L("ge.c.aqua", en: "Aqua"), hex: "#10B1B0"),
+         CueColour(name: L("ge.c.blue", en: "Blue"), hex: "#305AFF"), CueColour(name: L("ge.c.violet", en: "Violet"), hex: "#A48BFF"),
+         CueColour(name: L("ge.c.pink", en: "Pink"), hex: "#DE44CF"), CueColour(name: L("ge.c.red", en: "Red"), hex: "#E62828"),
+         CueColour(name: L("ge.c.orange", en: "Orange"), hex: "#FF8C00"), CueColour(name: L("ge.c.yellow", en: "Yellow"), hex: "#FFD200")]
+    }
 }
