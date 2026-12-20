@@ -9,26 +9,41 @@ struct LightGenerateSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var p = LightModel.shared.params
     @AppStorage("light.sheet.advanced") private var advanced = false
+    @AppStorage("light.blocks.open") private var blocksOpen = false     // [lightfit] disclosures re-measure the sheet
+    @AppStorage("light.blocks2.open") private var blocks2Open = false
     /// [seeds] the first track's show: its variation (nil = no show / made before params were stored)
     @State private var stored: LightStoredVariation?
     /// Height of the settings between the title and the buttons: the sheet is as tall as they are, up to the
     /// window, and they scroll as one (Advanced included) when they don't fit.
     @State private var contentH: CGFloat = 480
+    /// [lightfit] The height the settings area keeps while the sheet is open: measured as it opens (and when Advanced
+    /// opens or closes), so moving a slider never resizes the sheet; later changes scroll inside it.
+    @State private var shownH: CGFloat?
+    @State private var measureUntil = Date().addingTimeInterval(0.8)
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.s3) {
-            Text(title).font(Typo.body(14, .semibold)).foregroundStyle(Tokens.hi).lineLimit(2)
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).font(Typo.body(14, .semibold)).foregroundStyle(Tokens.hi).lineLimit(2)
+                Spacer(minLength: Tokens.s3)
+                EGLink(label: EGStrings.link)   // [guide] the Effects Guide
+            }
             Text(L("light.sheet.sub2", en: "A scripted show in about a second. Generate keeps a show's variation, so only what you change differs; Undo (⌘Z) brings the old one back."))
                 .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             Hairline()
             ScrollView {
                 settings
                     .padding(.vertical, 2).padding(.trailing, 10)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentH = $0 }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                        contentH = h
+                        if shownH == nil || Date() < measureUntil { shownH = h }
+                    }
+                    .uiAnchor("light.sheet.content")
             }
             .scrollIndicators(.automatic)
-            .frame(minHeight: 160, idealHeight: contentH + 4, maxHeight: contentH + 4)
+            .frame(minHeight: 160, idealHeight: (shownH ?? contentH) + 4, maxHeight: (shownH ?? contentH) + 4)
+            .onChange(of: [advanced, blocksOpen, blocks2Open]) { measureUntil = Date().addingTimeInterval(0.5); shownH = nil }
             Hairline()
             footer
         }
