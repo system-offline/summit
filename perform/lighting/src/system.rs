@@ -52,6 +52,8 @@ pub struct Status {
     pub live: LiveStatus,
     /// [energy] the level playing and each deck's mix towards its Low variant.
     pub energy: crate::energy::live::EnergyStatus,
+    /// [colorsets] the night's theme and each deck's variant in it.
+    pub theme: crate::colorsets::live::ThemeStatus,
 }
 
 #[derive(Default)]
@@ -86,6 +88,8 @@ struct Pending {
     surface: Option<Option<Box<dyn SurfaceHandler>>>,
     /// [energy] the global level, when it was changed.
     energy: Option<crate::energy::EnergyLevel>,
+    /// [colorsets] the night's theme, when it was changed (Some(None) = no colour set).
+    theme: Option<Option<Arc<crate::colorsets::live::Active>>>,
 }
 
 /// Something that turns MIDI from a control surface into live commands and LED feedback; runs in
@@ -219,6 +223,12 @@ impl LightingSystem {
     /// show over two beats.
     pub fn set_energy(&self, level: crate::energy::EnergyLevel) {
         self.pending.lock().unwrap().energy = Some(level);
+    }
+
+    /// [colorsets] The night's colour theme (None = no colour set: the shows' own colours). Every
+    /// deck crossfades to its variant in that theme over two bars.
+    pub fn set_theme(&self, theme: Option<crate::colorsets::live::Active>) {
+        self.pending.lock().unwrap().theme = Some(theme.map(Arc::new));
     }
 
     pub fn settings(&self) -> Settings {
@@ -364,6 +374,9 @@ fn run(
             if let Some(e) = p.energy.take() {
                 r.energy.target = e; // [energy]
             }
+            if let Some(t) = p.theme.take() {
+                r.theme.target = t; // [colorsets]
+            }
             for i in 0..DECKS {
                 if let Some(ds) = p.decks[i].take() {
                     r.decks[i] = ds;
@@ -453,6 +466,7 @@ fn run(
             st.settings = settings.clone();
             r.live.status_into(&mut st.live, now);
             r.energy.status_into(&mut st.energy); // [energy]
+            r.theme.status_into(&mut st.theme); // [colorsets]
             if let Some(h) = surface.as_mut() {
                 h.feedback(st);
                 last_status.clone_from(st);

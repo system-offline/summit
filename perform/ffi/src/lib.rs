@@ -59,6 +59,7 @@ pub mod lighting_pixels; // [pixels] pixel bars: pixel.* calls, pe_light_cells, 
 #[cfg(feature = "lighting")]
 pub mod lighting_blocks; // [blocks] building blocks 11–20: blocks.catalog, accretion.*
 #[cfg(feature = "lighting")]
+pub mod lighting_colorsets; // [colorsets] colour sets: {"type":"colorset"} command, colorsets.* calls
 pub mod lighting_energy; // [energy] energy levels: {"type":"energy"} command, energy.* calls
 #[cfg(feature = "lighting")]
 pub mod lighting_dropsync; // [dropsync] show ↔ audio link: dropsync.* calls, pe_light_follow_grid
