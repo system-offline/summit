@@ -867,7 +867,7 @@ fn fx_button(action: &str, p: &Value, d: u8, press: bool, snap: &Snapshot) -> Re
         "fx.beat_up" => Command::FxBeatStep { unit: u, dir: 1 },
         "fx.channel" => Command::FxChannel {
             unit: u,
-            channel: (p.get("channel").and_then(|v| v.as_u64()).unwrap_or(crate::fx::MASTER as u64) as u8).min(crate::fx::MASTER),
+            channel: crate::fx::channel_from_client(p.get("channel").and_then(|v| v.as_u64()).unwrap_or(crate::fx::MASTER as u64)),
         },
         "fx.part_toggle" => Command::FxPart { unit: u, part: (fx.part ^ part) & 15 },
         "fx.pad" => Command::FxPad {

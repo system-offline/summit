@@ -181,7 +181,7 @@ impl Core {
         let mut core = Core {
             sr: sample_rate,
             decks: std::array::from_fn(|_| Deck::new(sample_rate)),
-            xf_assign: [XfSide::A, XfSide::B, XfSide::A, XfSide::B],
+            xf_assign: std::array::from_fn(|d| if d % 2 == 0 { XfSide::A } else { XfSide::B }),
             crossfader: 0.5,
             master_volume: 0.8,
             headphone_volume: 0.8,

@@ -1,4 +1,4 @@
-//! [perf] The worst-case live rig, shared by the engine's budget tests (tests/perf_audio.rs) and
+//! [perf] The worst-case live rig (one engine core; DECKS = 8 since 2026-12-20), shared by the engine's budget tests (tests/perf_audio.rs) and
 //! the stems crate's separation-vs-audio test (`#[path]` include).
 //!
 //! Per deck: pseudo-music with 3 stems attached and per-stem mute / level moving, key lock on at
@@ -71,7 +71,7 @@ pub struct Load {
 }
 pub const FULL: Load = Load { keylock: true, fx: true, stems: true, sync: true, colour: true, meters: true, twiddle: true, stagger: true };
 
-/// One core with `decks` (1..=4) playing under `load`; the rest empty.
+/// One core with `decks` (1..=DECKS) playing under `load`; the rest empty.
 pub fn loaded_core(decks: usize, seed: u32, load_: Load) -> (Core, CoreHandle) {
     let (mut core, mut h) = core();
     unity_mixer(&mut h);
@@ -139,7 +139,8 @@ impl Rig {
         Rig::with(decks, FULL)
     }
     pub fn with(decks: usize, l: Load) -> Rig {
-        let cores = if decks <= 4 { vec![loaded_core(decks, 1, l)] } else { vec![loaded_core(4, 1, l), loaded_core(decks - 4, 101, l)] };
+        let max = perform_engine::command::DECKS;
+        let cores = if decks <= max { vec![loaded_core(decks, 1, l)] } else { vec![loaded_core(max, 1, l), loaded_core(decks - max, 101, l)] };
         Rig { cores, decks, tick: 0, twiddle: l.twiddle, fx: l.fx, stems: l.stems }
     }
     /// Moving controls (a DJ riding every channel at once), sent before the callback: every
@@ -152,7 +153,8 @@ impl Rig {
         }
         let t = self.tick as f64 * 0.01;
         for (ci, (_, h)) in self.cores.iter_mut().enumerate() {
-            let n = if ci == 0 { self.decks.min(4) } else { self.decks - 4 };
+            let max = perform_engine::command::DECKS;
+            let n = if ci == 0 { self.decks.min(max) } else { self.decks - max };
             for d in 0..n as u8 {
                 let band = [EqBand::Low, EqBand::Mid, EqBand::High][(self.tick as usize + d as usize) % 3];
                 let v = 0.5 + 0.4 * (t + d as f64).sin();
