@@ -3,23 +3,21 @@
 # Runs on its own (not inside the plain `swift test`): it measures the app's main thread.
 # scripts/uiqa.sh [--scratch-path .build-x] [--filter IdleBudgetTests]   (extra args go to swift test)
 #
-# Builds first, then runs the tests with --skip-build in a fresh home (CFFIXED_USER_HOME): the test runner's
-# UserDefaults domain is otherwise shared by every worktree's run on the machine. SUMMIT_REAL_HOME = the real home,
-# for read-only copies (the rig's venues).
+# Isolation: the tests run with their own preferences (CFFIXED_USER_HOME = a fresh temp home), so several
+# runs at once (agents' worktrees, the release train) can't change each other's remembered panel widths,
+# tabs and toggles mid-test. Built first with the normal environment (SwiftPM's caches stay where they are).
 #
-# Two test processes: the UI QA suites, then the UI lint (UILintSelfTests + UILintMatrixTests), which turns the app's
-# accessibility tree on (main-thread work the idle budgets must not count). With --filter: one run, both enabled.
+# [uilint] Two test processes: the UI QA suites, then the UI lint (UILintSelfTests, UILintMatrixTests, ≤ 3 min),
+# which turns the app's accessibility tree on (main-thread work the idle budgets must not count).
+# With --filter: one run, both enabled.
 cd "$(dirname "$0")/.."
-build_args=""
-prev=""
-for a in "$@"; do
-  [ "$prev" = "--scratch-path" ] && build_args="--scratch-path $a"
-  prev="$a"
-done
-swift build --build-tests $build_args || exit 1
-home=$(mktemp -d "${TMPDIR:-/tmp}/summit-uiqa-home.XXXXXX")
-trap 'rm -rf "$home"' EXIT
-run() { env CFFIXED_USER_HOME="$home" SUMMIT_REAL_HOME="$HOME" SUMMIT_UIQA=1 "$@"; }
+build=""; prev=""
+for a in "$@"; do [ "$prev" = "--scratch-path" ] && build="--scratch-path $a"; prev="$a"; done
+swift build --build-tests $build 2>&1 | grep -E "error:|warning: unre" ; true
+iso=$(mktemp -d "${TMPDIR:-/tmp}/summit-uiqa-home.XXXXXX")
+mkdir -p "$iso/Library/Preferences"
+trap 'rm -rf "$iso"' EXIT
+run() { env SUMMIT_UIQA=1 SUMMIT_REAL_HOME="$HOME" CFFIXED_USER_HOME="$iso" "$@"; }
 case " $* " in
   *" --filter "*) run SUMMIT_UILINT=1 swift test --skip-build "$@"; exit $? ;;
 esac

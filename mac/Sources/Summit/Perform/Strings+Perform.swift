@@ -212,6 +212,7 @@ enum PerfS {
     static var sortToReorder: String { t("sortToReorder", "sort by # to reorder") }
     static var readOnly: String { t("readOnly", "read-only") }
     static var footerHint: String { t("footerHint", "Click to pick · ⌘/Shift-click for several · double-click to load") }
+    static var footerHintShort: String { t("footerHintShort", "Double-click to load") }   // [uilint] narrow browsers
     static var noMatchTitle: String { t("noMatchTitle", "No match") }
     static func noMatch(_ q: String, _ src: String) -> String { t("noMatch", "No tracks match “{q}” in {s}.", ["q": q, "s": src]) }
     static var searchAll: String { t("searchAll", "Search all tracks") }
