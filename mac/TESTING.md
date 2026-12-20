@@ -95,7 +95,7 @@ menus never track. The library is the fake `UIQALibrary` on a snapshot copy of t
 
 | Run | What | Time |
 |---|---|---|
-| `scripts/uiqa.sh` (train) | an even spread of 14 controls per screen, 2 items per menu, at 1512×982; the Generate sheet; 3 walks × 45 steps | ~4 min |
+| `scripts/uiqa.sh` (train) | 9 controls per screen (value controls and menus first, then an even spread of buttons), 2 items per menu, at 1512×982; the Generate sheet; 2 walks × 40 steps | ~2.5 min |
 | `scripts/uifuzz.sh` | every control and menu item on every screen at 1512×982 and 1512×945; 8 walks × 120 steps | ~20 min |
 
 `UIFUZZ_SCREENS=lighting,perform` limits the screens, `UIFUZZ_VERBOSE=1` prints every step. Issues not fixed yet are

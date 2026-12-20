@@ -20,5 +20,5 @@ done
 swift build --build-tests $build_args || exit 1
 home=$(mktemp -d "${TMPDIR:-/tmp}/summit-uifuzz-home.XXXXXX")
 trap 'rm -rf "$home"' EXIT
-env SUMMIT_UIQA=1 UIFUZZ_FULL=1 SUMMIT_REAL_HOME="$HOME" CFFIXED_USER_HOME="$home" \
+env SUMMIT_UIQA=1 SUMMIT_UILINT=1 UIFUZZ_FULL=1 SUMMIT_REAL_HOME="$HOME" CFFIXED_USER_HOME="$home" \
   swift test --skip-build ${filter:+--filter $filter} "$@"

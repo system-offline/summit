@@ -7,7 +7,8 @@
 # UserDefaults domain is otherwise shared by every worktree's run on the machine. SUMMIT_REAL_HOME = the real home,
 # for read-only copies (the rig's venues).
 #
-# Two test processes: the UI QA suites, then the UI lint (UILintSelfTests + UILintMatrixTests), which turns the app's
+# Two test processes: the UI QA suites, then the UI lint (UILintSelfTests + UILintMatrixTests) and the UI fuzzer
+# (UIFuzzTests, fast subset; scripts/uifuzz.sh runs all of it), which turn the app's
 # accessibility tree on (main-thread work the idle budgets must not count). With --filter: one run, both enabled.
 cd "$(dirname "$0")/.."
 build_args=""
@@ -23,5 +24,5 @@ run() { env CFFIXED_USER_HOME="$home" SUMMIT_REAL_HOME="$HOME" SUMMIT_UIQA=1 "$@
 case " $* " in
   *" --filter "*) run SUMMIT_UILINT=1 swift test --skip-build "$@"; exit $? ;;
 esac
-run swift test --skip-build --filter UIQA --skip UILint "$@" || exit 1
-run SUMMIT_UILINT=1 swift test --skip-build --filter UILint "$@"
+run swift test --skip-build --filter UIQA --skip UILint --skip UIFuzz "$@" || exit 1
+run SUMMIT_UILINT=1 swift test --skip-build --filter UILint --filter UIFuzz "$@"

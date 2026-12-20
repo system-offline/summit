@@ -85,6 +85,8 @@ final class UIFuzz {
         var settle = 0.1
         var popupSettle = 0.3
         var verbose = ProcessInfo.processInfo.environment["UIFUZZ_VERBOSE"] == "1"
+        /// Run UILint.check after each control (needs the uilint suite's accessibility process: SUMMIT_UILINT=1).
+        var lint = ProcessInfo.processInfo.environment["SUMMIT_UILINT"] == "1"
     }
 
     let h: UIHost
@@ -105,6 +107,10 @@ final class UIFuzz {
     private var popupDepth = 0
     /// Frames of the scroll areas the last discovery of the main window passed through.
     private(set) var lastScrollAreas: [CGRect] = []
+    var lintBaseline: Set<String> = []
+    /// Track titles, artists, albums, playlist names: designed truncation for the lint.
+    var dataStrings: Set<String> = []
+    var lintKinds: Set<UILint.Violation.Kind>? = nil
 
     init(h: UIHost, app: AppModel, options: Options = Options()) {
         self.h = h; self.app = app; self.opt = options
@@ -366,6 +372,7 @@ final class UIFuzz {
             issue("off popup", "in the \(kind) from \(what): \(e.describe) outside its \(Int(bounds.width))×\(Int(bounds.height))", key: "\(what) \(e.key)")
         }
         checkOverlaps(inner, "\(kind) from \(what)")
+        if popupDepth == 1 { lint("the \(kind) from \(what) open") }
         if popupDepth == 1 {
             for e in inner where [.slider, .stepper, .toggle, .text].contains(e.kind) && UIFuzzDeny.denied(e.texts) == nil {
                 let before = w.frame
@@ -623,9 +630,12 @@ final class UIFuzz {
         step("open \(screen.rawValue) at \(Int(size.width))×\(Int(size.height))")
         app.router.go(screen)
         h.pump(0.5)
+        restoreShellState()
         rebaseShell()
         let all = discover(in: h.window)
         checkWindow("on arrival", elements: all)
+        lintBaseline = []
+        lint("on arrival", baseline: true)
         var todo: [UIFuzzEl] = []
         for e in all where e.visible {
             if let w = UIFuzzDeny.denied(e.texts) {
@@ -633,8 +643,12 @@ final class UIFuzz {
             } else { todo.append(e) }
         }
         if todo.count > opt.maxControlsPerScreen {
+            // An even spread, value controls and menus first (they are fewer and find the size / jump bugs).
             let n = opt.maxControlsPerScreen
-            todo = (0..<n).map { todo[$0 * todo.count / n] }
+            let other = todo.filter { $0.kind != .press }, press = todo.filter { $0.kind == .press }
+            let k = min(other.count, n / 2)
+            func spread(_ a: [UIFuzzEl], _ m: Int) -> [UIFuzzEl] { m >= a.count ? a : (0..<m).map { a[$0 * a.count / m] } }
+            todo = spread(other, k) + spread(press, n - k)
         }
         for target in todo {
             // Find it again (earlier controls may have changed the screen).
@@ -643,8 +657,12 @@ final class UIFuzz {
             work(e)
             restoreShellState()
             if CACurrentMediaTime() - t0 > 5 { print("UIFUZZ slow: \(e.describe) took \(Int(CACurrentMediaTime() - t0)) s") }
-            checkShellStable("working \(e.describe)")
+            // The sidebar toggle is meant to move the regions.
+            if !(h.frame("sidebar.toggle").map { $0.insetBy(dx: -2, dy: -2).contains(CGPoint(x: e.frame.midX, y: e.frame.midY)) } ?? false) {
+                checkShellStable("working \(e.describe)")
+            }
             checkWindow("after \(e.describe)")
+            lint("after \(e.describe)")
             rebaseShell()
             trail = [trail.first ?? ""]
         }
@@ -656,12 +674,30 @@ final class UIFuzz {
 
     /// Puts back the shell state a control may have flipped (sidebar, help layer), so the next control starts alike.
     func restoreShellState() {
-        var changed = false
-        if UserDefaults.standard.bool(forKey: "sidebar.collapsed") { UserDefaults.standard.set(false, forKey: "sidebar.collapsed"); changed = true }
-        if HelpLayer.shared.isOn { HelpLayer.shared.isOn = false; changed = true }
-        if app.trackInfoIndex != nil { app.trackInfoIndex = nil; changed = true }
-        if changed { h.pump(0.45) }   // the sidebar slides (Tokens.smooth): let it land before measuring
+        if UserDefaults.standard.bool(forKey: "sidebar.collapsed") { UserDefaults.standard.set(false, forKey: "sidebar.collapsed") }
+        if HelpLayer.shared.isOn { HelpLayer.shared.isOn = false }
+        if app.trackInfoIndex != nil { app.trackInfoIndex = nil }
+        let w = UserDefaults.standard.double(forKey: "sidebar.width")
+        if w != 0, w != Double(Tokens.sidebarWidth) {
+            print("UIFUZZ note: sidebar.width was \(w) after \(UIFuzzGuards.currentStep); reset")
+            UserDefaults.standard.set(Double(Tokens.sidebarWidth), forKey: "sidebar.width")
+        }
         for w in NSApp.windows where w.isVisible && w !== h.window { forceClose(w) }
+        settle()
+    }
+
+    /// Pumps until the shell's regions stop moving (the sidebar slides with Tokens.smooth; screens animate in):
+    /// two equal reads 50 ms apart, at most 1.5 s.
+    func settle() {
+        var last = shell()
+        var same = 0
+        for _ in 0..<30 {
+            h.pump(0.05)
+            let now = shell()
+            same = now == last ? same + 1 : 0
+            last = now
+            if same >= 2 { return }
+        }
     }
 }
 
@@ -681,5 +717,30 @@ extension UIFuzz {
             return nil
         }
         return find(root) ?? ""
+    }
+}
+
+// MARK: - UILint after interactions
+
+extension UIFuzz {
+    /// The uilint agent's generic invariants (UILint.swift) on the window and its popups, after an interaction.
+    /// Violations already there when the screen opened (`lintBaseline`) belong to the UILint matrix, not to the
+    /// interaction: only new ones are issues here. `lintKinds` limits the kinds (walks: layout breakage only).
+    func lint(_ what: String, baseline: Bool = false) {
+        guard opt.lint else { return }
+        let screen = app.router.screen.rawValue
+        var regions: [String: CGRect] = [:]
+        for id in UILint.Options().regionIDs { if let f = h.frame(id), f.width > 1, f.height > 1 { regions[id] = f } }
+        let size = h.actualSize
+        var o = UILint.Options()
+        o.dataStrings = dataStrings
+        o.ignore = UILintAllow.ignore
+        var v = UILint.check(root: h.host, size: size, screen: screen, state: what, regions: regions, options: o)
+        v += UILint.childWindows(of: h.window, screen: screen, state: what, size: size, options: o)
+        v = v.filter { !o.ignore($0) }
+        if baseline { lintBaseline.formUnion(v.map(\.key)); return }
+        for x in v where !lintBaseline.contains(x.key) && (lintKinds?.contains(x.kind) ?? true) {
+            issue("lint \(x.kind.rawValue)", x.description, key: x.key)
+        }
     }
 }

@@ -61,8 +61,7 @@ final class UIHost {
     init<V: View>(size: CGSize, @ViewBuilder _ content: () -> V) {
         UIAnchors.enabled = true
         UIAnchors.frames = [:]
-        UIAnchors.live = [:]
-        UIAnchors.pending = [:]
+        UIAnchors.owners = [:]
         UIAnchors.ideals = [:]
         SummitLayoutTraceInstall()
         if !Self.launched {
@@ -176,8 +175,7 @@ final class UIHost {
         window.contentView = nil
         window.close()
         UIAnchors.frames = [:]
-        UIAnchors.live = [:]
-        UIAnchors.pending = [:]
+        UIAnchors.owners = [:]
         UIAnchors.ideals = [:]
     }
 }

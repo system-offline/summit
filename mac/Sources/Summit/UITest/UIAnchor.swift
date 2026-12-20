@@ -34,32 +34,31 @@ enum UIAnchors {
     static var frames: [String: CGRect] = [:]
     /// [fixperf] Ideal sizes recorded by `uiFitAnchor`.
     static var ideals: [String: CGSize] = [:]
-    /// [uifuzz] How many copies of each anchored view are on screen (see UIAnchorModifier).
-    static var live: [String: Int] = [:]
-    /// [uifuzz] A frame measured before its view appeared (set on appear).
-    static var pending: [String: CGRect] = [:]
+    /// [uifuzz] Which copy of each anchored view wrote its frame (see UIAnchorProbe).
+    static var owners: [String: UUID] = [:]
 }
 
 private struct UIAnchorModifier: ViewModifier {
     let id: String
     func body(content: Content) -> some View {
-        // [uifuzz] The frame comes from the view itself (onGeometryChange), and leaves only when no copy of the view is
-        // on screen. It used to come from a GeometryReader's child, which SwiftUI rebuilds on a screen switch (the new
-        // child appears before the old one disappears, at the same frame): the old "remove if the frame is unchanged"
-        // dropped live anchors (`shell.main` vanished after every screen switch), and a late update from the old child
-        // could leave a stale frame.
-        content
-            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { f in
-                if UIAnchors.live[id, default: 0] > 0 { UIAnchors.frames[id] = f } else { UIAnchors.pending[id] = f }
+        content.background(GeometryReader { g in UIAnchorProbe(id: id, f: g.frame(in: .global)) })
+    }
+}
+
+/// [uifuzz] The reader's child, owning its anchor: when SwiftUI rebuilds it (a screen switch), the new copy appears
+/// before the old one disappears, often at the same frame. The old check (remove on disappear if the frame is
+/// unchanged) dropped the live copy's anchor (`shell.main` vanished after every screen switch); now only the copy that
+/// wrote the frame last may update or remove it.
+private struct UIAnchorProbe: View {
+    let id: String
+    let f: CGRect
+    @State private var token = UUID()
+    var body: some View {
+        Color.clear
+            .onAppear { UIAnchors.frames[id] = f; UIAnchors.owners[id] = token }
+            .onChange(of: f) { _, n in
+                if UIAnchors.owners[id] == nil || UIAnchors.owners[id] == token { UIAnchors.frames[id] = n; UIAnchors.owners[id] = token }
             }
-            .onAppear {
-                UIAnchors.live[id, default: 0] += 1
-                if let f = UIAnchors.pending.removeValue(forKey: id) { UIAnchors.frames[id] = f }
-            }
-            .onDisappear {
-                let n = (UIAnchors.live[id] ?? 1) - 1
-                UIAnchors.live[id] = n > 0 ? n : nil
-                if n <= 0 { UIAnchors.frames[id] = nil }
-            }
+            .onDisappear { if UIAnchors.owners[id] == token { UIAnchors.frames[id] = nil; UIAnchors.owners[id] = nil } }
     }
 }
