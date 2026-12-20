@@ -4,7 +4,7 @@ import SummitUI
 import SwiftUI
 
 enum PerformBrowserColumn: String, CaseIterable {
-    case index, load, title, artist, bpm, key, shift, genre, time
+    case index, load, title, artist, bpm, key, shift, genre, tags, time   // [tagui] tags: chips
 
     @MainActor var title: String {
         switch self {
@@ -17,6 +17,7 @@ enum PerformBrowserColumn: String, CaseIterable {
         case .time: return PerfS.colTime
         case .load: return PerfS.colLoad
         case .shift: return PerfShiftS.column   // [shift-match]
+        case .tags: return L("tt.tags", en: "Tags")
         }
     }
     var width: (CGFloat, CGFloat, CGFloat) {
@@ -30,6 +31,7 @@ enum PerformBrowserColumn: String, CaseIterable {
         case .time: return (54, 50, 70)
         case .load: return (58, 58, 58)
         case .shift: return (178, 92, 240)   // [shift-match]
+        case .tags: return (150, 60, 500)
         }
     }
     var numeric: Bool { [.index, .bpm, .time].contains(self) }
@@ -73,6 +75,8 @@ struct PerformBrowserTable: NSViewRepresentable {
     var shiftColumn = false
     /// [library] Pair marks changed (redraw the visible rows).
     var pairsRev = 0
+    /// [tagui] The Tags column (hidden in narrow panes and while Shift match shows).
+    var showTags = true
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -109,7 +113,7 @@ struct PerformBrowserTable: NSViewRepresentable {
             tc.headerCell = PerformHeaderCell(textCell: col.title)
             tc.headerCell.alignment = col.numeric ? .right : .left
             (tc.width, tc.minWidth, tc.maxWidth) = col.width
-            tc.resizingMask = [.title, .artist, .genre].contains(col) ? [.userResizingMask, .autoresizingMask] : [.userResizingMask]
+            tc.resizingMask = [.title, .artist, .genre, .tags].contains(col) ? [.userResizingMask, .autoresizingMask] : [.userResizingMask]
             if col != .load { tc.sortDescriptorPrototype = NSSortDescriptor(key: col.rawValue, ascending: true) }
             table.addTableColumn(tc)
         }
@@ -153,6 +157,17 @@ struct PerformBrowserTable: NSViewRepresentable {
             NotificationCenter.default.addObserver(forName: TrackBadges.changed, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.table?.reloadData() }   // Lighting: show badges changed
             }
+            NotificationCenter.default.addObserver(forName: TrackTagChips.changed, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.reloadTags() }   // [tagui]
+            }
+        }
+
+        /// [tagui] Tags changed: redraw the visible rows' Tags cells.
+        func reloadTags() {
+            guard let table, let col = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == PerformBrowserColumn.tags.rawValue }) else { return }
+            let vis = table.rows(in: table.visibleRect)
+            guard vis.length > 0 else { return }
+            table.reloadData(forRowIndexes: IndexSet(integersIn: vis.location..<min(vis.location + vis.length, rows.count)), columnIndexes: [col])
         }
 
         func update(_ np: PerformBrowserTable, force: Bool) {
@@ -163,6 +178,7 @@ struct PerformBrowserTable: NSViewRepresentable {
             table.tableColumn(withIdentifier: .init("shift"))?.isHidden = !np.shiftColumn   // [shift-match]
             table.tableColumn(withIdentifier: .init("genre"))?.isHidden = np.shiftColumn   // room for Shift
             table.tableColumn(withIdentifier: .init("time"))?.isHidden = np.shiftColumn
+            (table.enclosingScrollView as? PerformFitScrollView)?.tagsWanted = np.showTags && !np.shiftColumn   // [tagui]
             table.tableColumn(withIdentifier: .init("artist"))?.isHidden = false   // never hidden (old autosaves)
             if np.shiftColumn { DispatchQueue.main.async { [weak self] in self?.fitShiftColumn() } }
             else {
@@ -254,6 +270,12 @@ struct PerformBrowserTable: NSViewRepresentable {
                 v.set(shiftHit(t), tip: shiftTip(t))
                 return v
             }
+            if col == .tags {   // [tagui]
+                let id = NSUserInterfaceItemIdentifier("tags")
+                let v = (tv.makeView(withIdentifier: id, owner: nil) as? TagChipsCell) ?? TagChipsCell(identifier: id)
+                v.set(t.id)
+                return v
+            }
             if col == .load {
                 let id = NSUserInterfaceItemIdentifier("load")
                 let v = (tv.makeView(withIdentifier: id, owner: nil) as? PerformLoadButtonsCell) ?? PerformLoadButtonsCell()
@@ -277,7 +299,7 @@ struct PerformBrowserTable: NSViewRepresentable {
             case .key: text = t.key ?? "—"; color = keyOK(t) ? NSColor(Tokens.green) : shiftHit(t) != nil ? PerformShiftColor.ns : NSTokens.muted
             case .genre: text = p.genres[t.id] ?? ""; color = NSTokens.faint
             case .time: text = t.durationText; color = NSTokens.faint
-            case .load, .shift: break
+            case .load, .shift, .tags: break
             }
             cell.set(text, color: color, right: col.numeric, badge: badge, bold: col == .title)
             cell.toolTip = col == .key ? shiftTip(t) : nil   // [shift-match]
@@ -309,6 +331,7 @@ struct PerformBrowserTable: NSViewRepresentable {
             guard !applying, let table else { return }
             let ids = Set(table.selectedRowIndexes.compactMap { $0 < rows.count ? rows[$0].id : nil })
             if ids != p.selection { p.selection = ids }
+            TrackSelectionHub.note(table.selectedRowIndexes.compactMap { $0 < rows.count ? rows[$0].id : nil })   // [tagui] ⌘T
         }
 
         func tableView(_ tv: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) {
@@ -406,6 +429,8 @@ struct PerformBrowserTable: NSViewRepresentable {
                 } else {
                     ids = [rows[clicked].id]
                 }
+            } else if clicked < 0 {   // [tagui] menu without a clicked row (keyboard / ⌃-click on the selection): the selection
+                ids = table.selectedRowIndexes.compactMap { $0 < rows.count ? rows[$0].id : nil }
             }
             guard !ids.isEmpty else { return }
             for item in p.menu(ids) { menu.addItem(Self.nsItem(item)) }
@@ -622,10 +647,13 @@ enum PerformDragGhost {
 /// Keeps the columns fitting the visible width (no sideways scrolling).
 final class PerformFitScrollView: NSScrollView {
     private var lastWidth: CGFloat = -1
+    /// [tagui] Show the Tags column when there's room (it goes first when the pane narrows).
+    var tagsWanted = true { didSet { if tagsWanted != oldValue { needsLayout = true } } }
     override func layout() {
         super.layout()
         guard let t = documentView as? NSTableView else { return }
         let w = contentView.bounds.width
+        t.tableColumn(withIdentifier: .init(PerformBrowserColumn.tags.rawValue))?.isHidden = !tagsWanted || w < 860
         let total = t.tableColumns.filter { !$0.isHidden }.reduce(0) { $0 + $1.width }
         if abs(w - lastWidth) > 0.5 || abs(total - w) > 1 {
             lastWidth = w

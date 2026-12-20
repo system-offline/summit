@@ -135,6 +135,7 @@ pub const METHODS: &[&str] = &[
     "app.pairs.scan",
     // [downloads] see downloads::METHODS
     "downloads.delta",
+    // [tagui] see tags::METHODS (tags.*)
 ];
 
 pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
@@ -644,6 +645,8 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
         }
         // [downloads] the Downloads page: lists vs the library, staging, hand-off (downloads/mod.rs)
         m if m.starts_with("downloads.") => crate::downloads::call(core, m, p)?,
+        // [tagui] tags (tags.rs)
+        m if m.starts_with("tags.") => crate::tags::call(core, m, p)?,
         other => return Err(Error::Msg(format!("unknown method {other}"))),
     })
 }

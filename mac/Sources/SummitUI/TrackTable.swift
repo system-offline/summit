@@ -53,6 +53,8 @@ public enum TrackDrag {
 
 public enum TrackColumn: String, CaseIterable, Sendable {
     case index, liked, title, artist, album, bpm, key, time, added, format
+    /// [tagui] Tag chips.
+    case tags
 
     /// Header title in the interface language.
     @MainActor public var title: String {
@@ -67,6 +69,7 @@ public enum TrackColumn: String, CaseIterable, Sendable {
         case .time: return L("tt.time", en: "Time", ja: "時間")
         case .added: return L("added")
         case .format: return L("tt.format", en: "Format", ja: "形式")
+        case .tags: return L("tt.tags", en: "Tags")
         }
     }
     var width: (CGFloat, CGFloat, CGFloat) { // ideal, min, max
@@ -81,6 +84,7 @@ public enum TrackColumn: String, CaseIterable, Sendable {
         case .time: return (56, 44, 90)
         case .added: return (96, 90, 140)
         case .format: return (60, 44, 90)
+        case .tags: return (220, 90, 700)
         }
     }
     var numeric: Bool { [.index, .bpm, .time, .added].contains(self) }
@@ -93,7 +97,9 @@ public struct TrackSort: Equatable, Sendable {
     public var ascending: Bool
     public init(_ column: TrackColumn, ascending: Bool = true) { self.column = column; self.ascending = ascending }
 
-    public func apply(_ tracks: [Track]) -> [Track] {
+    @MainActor public func apply(_ tracks: [Track]) -> [Track] {
+        var firstTag: [String: String] = [:]
+        if column == .tags { for t in tracks { firstTag[t.id] = TrackTagChips.chips(t.id).first?.name ?? "~" } }
         func cmp(_ a: Track, _ b: Track) -> Bool {
             switch column {
             case .index: return a.index < b.index
@@ -110,6 +116,9 @@ public struct TrackSort: Equatable, Sendable {
             case .time: return (a.dur, a.index) < (b.dur, b.index)
             case .added: return (a.added, a.index) < (b.added, b.index)
             case .format: return (a.ext, a.index) < (b.ext, b.index)
+            case .tags:
+                let r = (firstTag[a.id] ?? "~").localizedStandardCompare(firstTag[b.id] ?? "~")
+                return r == .orderedSame ? a.index < b.index : r == .orderedAscending
             }
         }
         let s = tracks.sorted(by: cmp)
@@ -216,7 +225,7 @@ public struct TrackTable: NSViewRepresentable {
             col.headerCell = IceHeaderCell(textCell: c.title)
             col.headerCell.alignment = c.numeric ? .right : .left
             (col.width, col.minWidth, col.maxWidth) = c.width
-            col.resizingMask = c == .liked ? [] : [.title, .artist, .album].contains(c) ? [.userResizingMask, .autoresizingMask] : [.userResizingMask]
+            col.resizingMask = c == .liked ? [] : [.title, .artist, .album, .tags].contains(c) ? [.userResizingMask, .autoresizingMask] : [.userResizingMask]
             if c != .liked { col.sortDescriptorPrototype = NSSortDescriptor(key: c.rawValue, ascending: true) }
             table.addTableColumn(col)
         }
@@ -262,6 +271,17 @@ public struct TrackTable: NSViewRepresentable {
             super.init()
             // Lighting: a show was added / removed → redraw the visible titles' badges.
             NotificationCenter.default.addObserver(self, selector: #selector(badgesChanged), name: TrackBadges.changed, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(tagsChanged), name: TrackTagChips.changed, object: nil)   // [tagui]
+        }
+
+        /// [tagui] Tags changed: redraw the visible rows' Tags cells (and re-sort when sorted by them).
+        @objc func tagsChanged() {
+            guard let table else { return }
+            if parent.sort?.column == .tags { update(parent, force: true); return }
+            let cols = IndexSet(table.tableColumns.enumerated().filter { $0.element.identifier.rawValue == TrackColumn.tags.rawValue }.map(\.offset))
+            let vis = table.rows(in: table.visibleRect)
+            guard !cols.isEmpty, vis.length > 0 else { return }
+            table.reloadData(forRowIndexes: IndexSet(integersIn: vis.location..<min(vis.location + vis.length, rows.count)), columnIndexes: cols)
         }
 
         @objc func badgesChanged() {
@@ -329,6 +349,12 @@ public struct TrackTable: NSViewRepresentable {
                 }
                 return b
             }
+            if c == .tags {   // [tagui]
+                let id = NSUserInterfaceItemIdentifier("tags")
+                let v = (tableView.makeView(withIdentifier: id, owner: nil) as? TagChipsCell) ?? TagChipsCell(identifier: id)
+                v.set(t.id)
+                return v
+            }
             let id = NSUserInterfaceItemIdentifier(c.numeric || c == .key || c == .format ? "num" : "text")
             let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? TextCell) ?? TextCell(identifier: id, numeric: id.rawValue == "num")
             let s: String
@@ -342,7 +368,7 @@ public struct TrackTable: NSViewRepresentable {
             case .time: s = t.durationText
             case .added: s = t.added > 0 ? TextCell.date.string(from: Date(timeIntervalSince1970: Double(t.added))) : ""
             case .format: s = t.ext.uppercased()
-            case .liked: s = ""
+            case .liked, .tags: s = ""
             }
             let faintDash = c == .album && s == "–"
             cell.set(s, color: playing ? (c == .title ? NSTokens.hi : NSTokens.tube) : (c == .title ? NSTokens.text : faintDash ? NSTokens.faint : NSTokens.muted),
@@ -366,6 +392,7 @@ public struct TrackTable: NSViewRepresentable {
             guard !applyingSelection, let table else { return }
             let ids = Set(table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })
             if ids != parent.selection { parent.selection = ids }
+            TrackSelectionHub.note(table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })   // [tagui] ⌘T
         }
 
         public func tableView(_ tableView: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) {
@@ -506,11 +533,15 @@ final class FitScrollView: NSScrollView {
         guard let t = documentView as? NSTableView else { return }
         let w = contentView.bounds.width
         // Narrow: drop ALBUM (then ARTIST) before the fixed columns (TIME, KEY, BPM) get clipped.
-        let fixed = t.tableColumns.filter { ![TrackColumn.album.rawValue, TrackColumn.artist.rawValue, TrackColumn.title.rawValue].contains($0.identifier.rawValue) && !$0.isHidden }
+        let flexible = [TrackColumn.album.rawValue, TrackColumn.artist.rawValue, TrackColumn.title.rawValue, TrackColumn.tags.rawValue]
+        let fixed = t.tableColumns.filter { !flexible.contains($0.identifier.rawValue) && !$0.isHidden }
             .reduce(0) { $0 + $1.width }
         let album = t.tableColumn(withIdentifier: .init(TrackColumn.album.rawValue))
         let artist = t.tableColumn(withIdentifier: .init(TrackColumn.artist.rawValue))
+        // [tagui] Tags go first when the table narrows (before Album and Artist).
+        let tags = t.tableColumn(withIdentifier: .init(TrackColumn.tags.rawValue))
         let room = w - fixed
+        tags?.isHidden = room < (album != nil ? 760 : 560)
         album?.isHidden = room < 520
         artist?.isHidden = room < 300 && album != nil
         let total = t.tableColumns.filter { !$0.isHidden }.reduce(0) { $0 + $1.width }

@@ -180,11 +180,13 @@ struct SearchScreen: View {
                 Text(L("noNameMatches")).font(Typo.small).foregroundStyle(Tokens.muted)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                TrackTable(tracks: tracks, columns: [.liked, .title, .artist, .bpm, .time], selection: $songSel, sort: $songSort,
-                           playingID: player.currentID, autosaveName: "search.songs",
+                TrackTable(tracks: tracks, columns: BrowseModel.shared.showTags ? [.liked, .title, .artist, .tags, .bpm, .time] : [.liked, .title, .artist, .bpm, .time],   // [tagui]
+                           selection: $songSel, sort: $songSort,
+                           playingID: player.currentID, autosaveName: BrowseModel.shared.showTags ? "search.songs.tags" : "search.songs",
                            onActivate: { t, list in actions.play(t, in: list, label: L("search", ["x": query])) },
                            onToggleLike: { library.toggleLike($0.id) },
                            menu: { ids in actions.menu(ids) })
+                    .id(BrowseModel.shared.showTags)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -345,6 +347,7 @@ struct ArtistTile: View {
         .contextMenu {
             Button { LibraryActions(model: model).play(ids) } label: { Label(L("ctx.play"), systemImage: "play.fill") }
             Menu { LazyMenuItems { LibraryActions(model: model).addToPlaylistItems(ids) } } label: { Label(L("ctx.addpl"), systemImage: "text.badge.plus") }
+            MenuItemsView(items: TagsUI.shared.menuItems(ids, surface: "search.artist"))   // [tagui] tag all the artist's tracks
         }
         .tip(Strings.searchArtistTip)
     }

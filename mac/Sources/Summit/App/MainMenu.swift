@@ -57,6 +57,8 @@ enum MainMenu {
             std("Select All", #selector(NSText.selectAll(_:)), "a"),
             .separator(),
             item("Find…", "f") { r.focusSearch() },
+            .separator(),
+            item(TagS.tagSelection, "t") { TagsUI.shared.openPalette() },   // [tagui] ⌘T: tag the selected tracks
         ])
         var view: [NSMenuItem] = [
             item("Toggle Sidebar", "s", [.command, .control]) {

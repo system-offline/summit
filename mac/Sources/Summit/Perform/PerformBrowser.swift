@@ -59,6 +59,13 @@ final class PerformBrowserState {
     @ObservationIgnored var pairPartners: () -> (key: AnyHashable, ids: Set<String>) = {
         (AnyHashable([AnyHashable(PairsUI.shared.pairs?.revision ?? 0), AnyHashable(PerformModel.shared.trackIDs)]), PairsUI.shared.partnersOfLoaded())
     }
+    /// [tagui] Tag / BPM filter (the header's Tags ▾), kept across launches.
+    var tagFilter: TrackFilter = {
+        guard let d = UserDefaults.standard.data(forKey: "perform.tagFilter"), let f = try? JSONDecoder().decode(TrackFilter.self, from: d) else { return TrackFilter() }
+        return f
+    }() {
+        didSet { if !PerformModel.isSnapshot { UserDefaults.standard.set(try? JSONEncoder().encode(tagFilter), forKey: "perform.tagFilter") } }
+    }
     @ObservationIgnored var seenPin = 0   // [shift-match]
     var renaming: Int?
     var flash: Int?
@@ -122,7 +129,8 @@ final class PerformBrowserState {
                                   lib.revision, genres.count, onlyMatches ? AnyHashable(match?.bpm) : 0,
                                   onlyMatches ? AnyHashable(match?.key) : 0,
                                   onlyShift, onlyShift ? shift.table.version : 0,   // [shift-match]
-                                  onlyPairs, onlyPairs ? pairPartners().key : 0]   // [library]
+                                  onlyPairs, onlyPairs ? pairPartners().key : 0,   // [library]
+                                  tagFilter, tagFilter.isActive || sort.column == "tags" ? (TagsUI.shared.store?.revision ?? 0) : 0]   // [tagui]
         if key == memoKey { return memoRows }
         let r = computeRows(lib, pl, genres: genres, match: match, shift: shift)
         memoKey = key
@@ -140,6 +148,9 @@ final class PerformBrowserState {
         }
         if onlyMatches, let m = match {
             ts = ts.filter { performBPMMatches($0.bpm.map(Double.init), m.bpm) && PerformCamelot.compatible($0.key, m.key) }
+        }
+        if tagFilter.isActive, let store = TagsUI.shared.store {   // [tagui]
+            ts = store.filter(ts, tagFilter)
         }
         if onlyPairs {   // [library]
             let partners = pairPartners().ids
@@ -162,6 +173,10 @@ final class PerformBrowserState {
                 case "key": return (PerformCamelot.sortKey(a.key), a.index) < (PerformCamelot.sortKey(b.key), b.index)
                 case "genre": return (genres[a.id] ?? "~").localizedStandardCompare(genres[b.id] ?? "~") == .orderedAscending
                 case "time": return (a.dur, a.index) < (b.dur, b.index)
+                case "tags":   // [tagui] by the first tag's name, untagged last
+                    let x = TagsUI.shared.store?.display(a.id).first?.name ?? "~", y = TagsUI.shared.store?.display(b.id).first?.name ?? "~"
+                    let r = x.localizedStandardCompare(y)
+                    return r == .orderedSame ? a.index < b.index : r == .orderedAscending
                 default: return a.index < b.index
                 }
             }
@@ -204,6 +219,10 @@ struct PerformBrowserPane: View {
         VStack(spacing: 0) {
             header(shiftRef)
             PerformShiftBar(model: model, state: state)   // [shift-match] pinned track / "Match tempo, keylock off"
+            if state.tagFilter.isActive {   // [tagui] active tag / BPM filters
+                Hairline(color: Tokens.lineSoft)
+                TrackFilterChips(filter: $state.tagFilter)
+            }
             Hairline()
             ZStack {
                 PerformBrowserTable(rows: rows, showIndex: state.isPlaylist || state.onlyShift, reorderable: canReorder, acceptsDrops: editable != nil,
@@ -226,7 +245,8 @@ struct PerformBrowserPane: View {
                              },
                              menu: { ids in menuItems(ids, editable: editable) }, decks: model.deckCount,
                              shift: shift.table, shiftColumn: state.onlyShift,
-                             pairsRev: app.pairs.revision)   // [library]
+                             pairsRev: app.pairs.revision,   // [library]
+                             showTags: BrowseModel.shared.showTags)   // [tagui]
                 if rows.isEmpty { emptyState(editable: editable) }
             }
             Hairline()
@@ -269,6 +289,10 @@ struct PerformBrowserPane: View {
                        onRefuse: { model.refuse(nil, $0) }) { state.onlyMatches.toggle() }
             PerformShiftControls(model: model, state: state, reference: shiftRef, compact: compact)   // [shift-match]
             PerformPairsFilter(model: model, state: state, compact: compact)   // [library]
+            if !compact {   // [tagui] (the narrow Lighting browser has no room; active filters still show as chips)
+                TrackFilterButton(filter: $state.tagFilter, referenceBPM: model.matchReference?.bpm)
+                    .uiAnchor("perf.tagFilter")
+            }
             PerformPairButton(model: model, compact: compact)
             if compact {
             } else if state.onlyShift, let r = shift.ref {
@@ -292,6 +316,8 @@ struct PerformBrowserPane: View {
             if state.selection.count >= 2 {
                 Text(PerfS.nSelected(state.selection.count)).foregroundStyle(Tokens.tube)
                 FlatButton(PerfS.newFromThese, icon: "plus", compact: true) { newPlaylist(Array(orderedSelection())) }
+                FlatButton(L("tag.selTag", en: "Tag…"), icon: "tag", compact: true) { TagsUI.shared.openPalette(orderedSelection()) }   // [tagui]
+                    .tip(L("tag.selTagTip", en: "Add or remove tags on these tracks"), key: "⌘T")
                 FlatButton(PerfS.clear, kind: .ghost, compact: true) { state.selection = [] }
             } else {
                 Text(PerfS.nTracks(n)).foregroundStyle(Tokens.muted)
@@ -331,6 +357,10 @@ struct PerformBrowserPane: View {
                        actionTitle: state.source == .all ? nil : PerfS.searchAll) {
                 state.source = .all
             }
+        } else if state.tagFilter.isActive {   // [tagui]
+            EmptyState(L("tf.noMatchTitle", en: "No tracks with these tags"), symbol: "line.3.horizontal.decrease",
+                       message: L("tf.noMatchMsg", en: "Nothing in this list matches the tag / BPM filter."),
+                       actionTitle: TagFilterS.clear) { state.tagFilter = TrackFilter(mode: state.tagFilter.mode) }
         } else if state.onlyPairs {   // [library]
             EmptyState(PairS.noPairsTitle, symbol: "link", message: model.trackIDs.contains { $0 != nil } ? PairS.noPairsLoaded : PairS.filterNoDeck,
                        actionTitle: PairS.filterOff) { state.onlyPairs = false }

@@ -22,8 +22,13 @@ final class BrowseModel {
     /// Artists whose name contains every word of the filter (case/accent-insensitive), A–Z.
     func filterArtists(_ library: LibraryStore, _ q: String) -> [LibraryStore.Artist] {
         let w = Self.words(q)
-        guard !w.isEmpty else { return library.artists }
-        return library.artists.filter { a in w.allSatisfy { a.norm.contains($0) } }
+        var out = w.isEmpty ? library.artists : library.artists.filter { a in w.allSatisfy { a.norm.contains($0) } }
+        // [tagui] The tag / BPM filter: artists with at least one matching track.
+        if trackFilter.isActive, let store = TagsUI.shared.store {
+            let f = trackFilter
+            out = out.filter { a in library.tracks(indices: a.tracks).contains { store.matches($0, f) } }
+        }
+        return out
     }
 
     nonisolated static func words(_ q: String) -> [String] {
@@ -40,7 +45,7 @@ final class BrowseModel {
 
     // MARK: Library state (persisted like the web's summit.lib)
     enum Tab: String { case artists, songs, liked }
-    enum SongSort: String, CaseIterable { case az, added, bpm }
+    enum SongSort: String, CaseIterable { case az, added, bpm, grouped }   // [tagui] grouped: by the tags of one category
 
     var browseTab: Tab = Tab(rawValue: UserDefaults.standard.string(forKey: "library.browseTab") ?? "") ?? .artists {
         didSet { UserDefaults.standard.set(browseTab.rawValue, forKey: "library.browseTab") }
@@ -54,36 +59,85 @@ final class BrowseModel {
     /// Not persisted across launches (like the web); kept while the app runs.
     var filter = ""
     var likedFilter = ""
+    /// [tagui] The Library's tag / BPM / group filter (every tab), kept across launches.
+    var trackFilter: TrackFilter = {
+        guard let d = UserDefaults.standard.data(forKey: "library.trackFilter"), let f = try? JSONDecoder().decode(TrackFilter.self, from: d) else { return TrackFilter() }
+        return f
+    }() {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(trackFilter), forKey: "library.trackFilter") }
+    }
+    /// [tagui] The category the Grouped view groups by (e.g. Beat, Sound).
+    var groupCategory: Int? = UserDefaults.standard.object(forKey: "library.groupCategory") as? Int {
+        didSet { UserDefaults.standard.set(groupCategory, forKey: "library.groupCategory"); trackFilter.group = nil }
+    }
+    /// The category the Grouped view uses now: the chosen one, else Beat, else the first.
+    func groupCat(_ store: TagStore) -> Int? {
+        if let g = groupCategory, store.category(g) != nil { return g }
+        return store.category(named: "Beat")?.id ?? store.categories.first?.id
+    }
+    /// [tagui] "More like this": the Songs tab lists the tracks sharing the most tags with this one.
+    var likeSeed: String?
+    /// Show the Tags column in the track tables.
+    var showTags: Bool = UserDefaults.standard.object(forKey: "tracks.tagsColumn") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showTags, forKey: "tracks.tagsColumn") }
+    }
+
+    /// [tagui] The tag store's revision when it matters to a list (a filter or the Grouped order), else 0.
+    func tagKey(sorting grouped: Bool) -> Int {
+        guard trackFilter.isActive || grouped || likeSeed != nil else { return 0 }
+        return TagsUI.shared.store?.revision ?? 0
+    }
+
+    /// [tagui] Apply the Library's filter (and the Grouped order) to a list.
+    func filtered(_ tracks: [Track], grouped: Bool = false) -> [Track] {
+        guard let store = TagsUI.shared.store else { return tracks }
+        let t = store.filter(tracks, trackFilter)
+        if grouped, let c = groupCat(store) { return store.groupSort(t, in: c) }
+        return t
+    }
     /// Bumped to scroll the artist list to the open artist (centred).
     var revealArtistToken = 0
 
     // MARK: list cache
     /// The Songs / Liked lists, cached until the library, filter, sort or likes change. Returning the same [Track]
     /// buffer also makes TrackTable's "did the rows change?" check O(1), so re-renders cost nothing.
-    struct ListKey: Equatable { var rev: Int; var filter: String; var sort: SongSort; var liked: [String] }
+    struct ListKey: Equatable { var rev: Int; var filter: String; var sort: SongSort; var liked: [String]
+        var tf = TrackFilter(); var tagRev = 0; var seed: String? }
     @ObservationIgnored private var listCache: [Tab: (ListKey, [Int], [Track])] = [:]
     func list(_ tab: Tab, _ library: LibraryStore) -> (indices: [Int], tracks: [Track]) {
+        let grouped = tab != .liked && songSort == .grouped
+        let seed = tab == .songs ? likeSeed : nil
         let key = ListKey(rev: library.revision, filter: tab == .liked ? likedFilter : filter,
-                          sort: tab == .liked ? .az : songSort, liked: library.liked)
+                          sort: tab == .liked ? .az : songSort, liked: library.liked,
+                          tf: trackFilter, tagRev: tagKey(sorting: grouped) &+ (grouped ? (groupCategory ?? -1) &* 1_000_003 : 0), seed: seed)
         if let c = listCache[tab], c.0 == key { return (c.1, c.2) }
-        let idx: [Int]
+        var idx: [Int]
         if tab == .liked {
             idx = library.filter(key.filter, in: library.liked.compactMap { library.index(of: $0) })
         } else {
             let order = songSort == .added ? library.byAdded : songSort == .bpm ? library.byBPM : library.byTitle
             idx = library.filter(key.filter, in: order)
         }
-        let tracks = library.tracks(indices: idx)
+        var tracks = library.tracks(indices: idx)
+        if let seed, let store = TagsUI.shared.store {   // [tagui] More like this: most shared tags first
+            tracks = store.similar(to: seed, in: filtered(tracks), limit: 200)
+            if let t = library.track(id: seed) { tracks.insert(t, at: 0) }
+            idx = tracks.map(\.index)
+        } else if trackFilter.isActive || grouped {
+            tracks = filtered(tracks, grouped: grouped)
+            idx = tracks.map(\.index)
+        }
         listCache[tab] = (key, idx, tracks)
         return (idx, tracks)
     }
 
     /// An artist's tracks, cached the same way.
-    @ObservationIgnored private var artistCache: (String, Int, [String], [Track])?
+    @ObservationIgnored private var artistCache: (String, Int, [String], [Track], String)?
     func tracks(of a: LibraryStore.Artist, _ library: LibraryStore) -> [Track] {
-        if let c = artistCache, c.0 == a.id, c.1 == library.revision, c.2 == library.liked { return c.3 }
-        let t = library.tracks(indices: a.tracks)
-        artistCache = (a.id, library.revision, library.liked, t)
+        let fk = "\(trackFilter.hashValue):\(tagKey(sorting: false))"
+        if let c = artistCache, c.0 == a.id, c.1 == library.revision, c.2 == library.liked, c.4 == fk { return c.3 }
+        let t = filtered(library.tracks(indices: a.tracks))
+        artistCache = (a.id, library.revision, library.liked, t, fk)
         return t
     }
 
@@ -130,5 +184,12 @@ final class BrowseModel {
 }
 
 extension BrowseModel.SongSort {
-    @MainActor var title: String { self == .az ? Strings.libSortAZ : self == .added ? Strings.libSortAdded : Strings.libSortBPM }
+    @MainActor var title: String {
+        switch self {
+        case .az: return Strings.libSortAZ
+        case .added: return Strings.libSortAdded
+        case .bpm: return Strings.libSortBPM
+        case .grouped: return L("lib.sortGrouped", en: "Grouped")
+        }
+    }
 }

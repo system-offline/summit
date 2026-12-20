@@ -15,6 +15,8 @@ final class AppModel {
     let playlists: PlaylistStore
     /// [library] "Mixes well with" pairs.
     let pairs: PairStore
+    /// [tagui] Tags, sound axes, filters (TagsUI.swift).
+    let tags: TagStore
     let player: PlayerStore
     let art: ArtCache
     let router: Router
@@ -53,6 +55,7 @@ final class AppModel {
         library = LibraryStore(api: api, toasts: toasts)
         playlists = PlaylistStore(api: api, toasts: toasts)
         pairs = PairStore(api: api, toasts: toasts)   // [library]
+        tags = TagStore(api: api)   // [tagui]
         player = PlayerStore(api: api, library: library, toasts: toasts)
         art = ArtCache(api: api)
         router = Router(initial: route, persist: !snapshot)
@@ -68,6 +71,7 @@ final class AppModel {
     func start() async {
         await startCore()
         if core.isOn { await loadLibrary() }
+        if core.isOn { TagsUI.shared.install(self) }   // [tagui] tags: load, chips, menus
         if core.isOn { PairsUI.shared.install(self) }   // [library] pairs: load, scan set history, badges, ⌥-drop
         guard !snapshot else { await pollPending(); await pollDevices(); return }
         startPolling()

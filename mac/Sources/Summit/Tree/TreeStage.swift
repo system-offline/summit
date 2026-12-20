@@ -280,6 +280,8 @@ struct TreeCard: View {
             Button(L("showOnMap")) { router.go(.map, "track:\(node.i)") }
             Divider()
             Button(L("treeRemove")) { tree.remove(node.id, title: t?.title ?? "", toasts: toasts) }
+            Divider()
+            MenuItemsView(items: TagsUI.shared.menuItems([node.tid], surface: "tree.card"))   // [tagui]
         }
         .onChange(of: tree.flashToken) { if tree.flash == node.id { runFlash() } }
     }

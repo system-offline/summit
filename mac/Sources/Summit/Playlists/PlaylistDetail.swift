@@ -252,8 +252,8 @@ struct PlaylistDetail: View {
         let editable = shown.editable
         let visible: (String) -> Bool = { library.index(of: $0) != nil }
         return TrackTable(
-            tracks: tracks, columns: [.index, .liked, .title, .artist, .bpm, .key, .time],
-            selection: $selection, sort: $sort, playingID: player.currentID, autosaveName: "playlist",
+            tracks: tracks, columns: BrowseModel.shared.showTags ? [.index, .liked, .title, .artist, .tags, .bpm, .key, .time] : [.index, .liked, .title, .artist, .bpm, .key, .time],   // [tagui]
+            selection: $selection, sort: $sort, playingID: player.currentID, autosaveName: BrowseModel.shared.showTags ? "playlist.tags" : "playlist",
             onActivate: { t, list in
                 player.play(ids: list.map(\.id), startAt: list.firstIndex(where: { $0.id == t.id }) ?? 0, label: shown.name)
             },
@@ -286,6 +286,7 @@ struct PlaylistDetail: View {
                     toasts.show(L("alreadyIn", ["x": p.name]))
                 }
             } : nil)
+            .id(BrowseModel.shared.showTags)   // [tagui] the Tags column on / off
     }
 
     func selectionBar(_ tracks: [Track]) -> some View {

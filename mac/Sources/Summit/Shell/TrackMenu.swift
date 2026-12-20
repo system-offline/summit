@@ -31,6 +31,7 @@ extension AppModel {
             .divider,
             addToPlaylistSubmenu(ids),
         ]
+        items += TagsUI.shared.menuItems(ids)   // [tagui] Add Tag ▸ / Remove Tag ▸ / More Like This
         items += PairsUI.shared.menuItems(ids)   // [library] Mixes Well With… / Pairs
         items += [
             .action(t.liked ? L("tm.unlike", en: "Unlike", ja: "お気に入りから外す") : L("like"), symbol: t.liked ? "heart.slash" : "heart") { [library] in

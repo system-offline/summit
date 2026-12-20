@@ -337,6 +337,12 @@ struct DLRow: View {
         if sel.contains(where: { $0.groupKind == .ignored }) { Button(DLS.restore) { m.ignore(sel.filter { $0.groupKind == .ignored }.map(\.id), false) } }
         Divider()
         Button(DLS.openSourcePage) { m.openPage(it) }.disabled(it.url == nil)
+        // [tagui] Rows already in the library: tag those tracks right here.
+        let uids = sel.filter { $0.groupKind == .have }.compactMap { $0.match?.trackUid }
+        if !uids.isEmpty {
+            Divider()
+            MenuItemsView(items: TagsUI.shared.menuItems(uids, surface: "downloads"))
+        }
     }
 }
 

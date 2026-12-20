@@ -1,0 +1,493 @@
+import Foundation
+import Observation
+
+// [tagui] Tags in the app: the catalogue (categories, tags, counts), every track's tags, batch add / remove
+// (instant: the local state changes first, the core write follows; one undo step per batch), tag management with
+// undo, filters (tags any/all + exclude, BPM range, a tag group) and "More like this" (shared tags). Tagging is the
+// DJ's own: nothing is guessed. Answered by the core (perform/core/src/tags.rs) through CoreBackend's /api/tags/*.
+
+public struct TagCategory: Codable, Hashable, Sendable, Identifiable {
+    public var id: Int
+    public var name: String
+    public var column: String
+    public var position: Int
+    public var exclusive: Bool
+    public init(id: Int, name: String, column: String = "Sound", position: Int = 0, exclusive: Bool = false) {
+        self.id = id; self.name = name; self.column = column; self.position = position; self.exclusive = exclusive
+    }
+}
+
+public struct TagInfo: Codable, Hashable, Sendable, Identifiable {
+    public var id: Int
+    public var category: Int
+    public var name: String
+    public var parent: Int?
+    public var color: String?
+    public var position: Int
+    /// Tracks with it (from the catalogue load; the store keeps live counts in `count(of:)`).
+    public var count: Int
+    public init(id: Int, category: Int, name: String, parent: Int? = nil, color: String? = nil, position: Int = 0, count: Int = 0) {
+        self.id = id; self.category = category; self.name = name; self.parent = parent; self.color = color
+        self.position = position; self.count = count
+    }
+}
+
+/// A BPM range filter. `halfDouble`: a track also matches at half or double its tempo.
+public struct BPMRange: Hashable, Sendable, Codable {
+    public var min: Double
+    public var max: Double
+    public var halfDouble: Bool
+    public init(min: Double, max: Double, halfDouble: Bool = false) {
+        self.min = Swift.min(min, max); self.max = Swift.max(min, max); self.halfDouble = halfDouble
+    }
+    /// ±spread around a tempo.
+    public static func around(_ bpm: Double, _ spread: Double = 4, halfDouble: Bool = false) -> BPMRange {
+        BPMRange(min: bpm - spread, max: bpm + spread, halfDouble: halfDouble)
+    }
+    public func contains(_ bpm: Int?) -> Bool {
+        guard let b = bpm.map(Double.init), b > 0 else { return false }
+        if b >= min && b <= max { return true }
+        guard halfDouble else { return false }
+        return (b * 2 >= min && b * 2 <= max) || (b / 2 >= min && b / 2 <= max)
+    }
+    public var label: String {
+        func f(_ x: Double) -> String { x == x.rounded() ? String(Int(x)) : String(format: "%.1f", x) }
+        return "\(f(min))–\(f(max)) BPM" + (halfDouble ? " ½×2" : "")
+    }
+}
+
+/// What a list shows: tracks with any / all of `include`, none of `exclude`, in the BPM range, in a tag group.
+public struct TrackFilter: Hashable, Sendable, Codable {
+    public enum Mode: String, Codable, Sendable, CaseIterable { case any, all }
+    public var include: Set<Int> = []
+    public var exclude: Set<Int> = []
+    public var mode: Mode = .any
+    public var bpm: BPMRange?
+    /// A group from the Grouped view (`TagGroup.key` within `groupCategory`).
+    public var group: String?
+    public var groupCategory: Int?
+    public init(include: Set<Int> = [], exclude: Set<Int> = [], mode: Mode = .any, bpm: BPMRange? = nil, group: String? = nil, groupCategory: Int? = nil) {
+        self.include = include; self.exclude = exclude; self.mode = mode; self.bpm = bpm; self.group = group; self.groupCategory = groupCategory
+    }
+    public var isActive: Bool { !include.isEmpty || !exclude.isEmpty || bpm != nil || group != nil }
+    public var count: Int { include.count + exclude.count + (bpm == nil ? 0 : 1) + (group == nil ? 0 : 1) }
+}
+
+/// A track's group in one category: its tags there ("Driving + Tight"), or none ("—").
+public struct TagGroup: Hashable, Sendable, Comparable {
+    /// Tag names in catalogue order; empty = untagged in that category.
+    public var names: [String]
+    public var order: [Int]
+    public var key: String { names.isEmpty ? "—" : names.joined(separator: " + ") }
+    public var label: String { key }
+    public static func < (a: TagGroup, b: TagGroup) -> Bool {
+        if a.names.isEmpty != b.names.isEmpty { return !a.names.isEmpty }
+        return a.order.lexicographicallyPrecedes(b.order)
+    }
+}
+
+@MainActor @Observable
+public final class TagStore {
+    public private(set) var categories: [TagCategory] = []
+    public private(set) var tags: [TagInfo] = []
+    /// Bumped on every change (memo keys, table redraws).
+    public private(set) var revision = 0
+    public private(set) var loaded = false
+    /// Most recently used tag ids, newest first (the menus list them first).
+    public private(set) var recent: [Int] = (UserDefaults.standard.array(forKey: "tags.recent") as? [Int]) ?? []
+
+    @ObservationIgnored public private(set) var confirmed: [String: Set<Int>] = [:]
+    @ObservationIgnored private var byID: [Int: TagInfo] = [:]
+    @ObservationIgnored private var catByID: [Int: TagCategory] = [:]
+    @ObservationIgnored private var counts: [Int: Int] = [:]
+    /// Core writes in flight, in order (undo waits for the write it undoes).
+    @ObservationIgnored private var last: Task<Void, Never>?
+
+    @ObservationIgnored let api: APIClient
+    @ObservationIgnored public var undoManager: UndoManager?
+    /// Called after every local change (table cells redraw).
+    @ObservationIgnored public var onChange: [@MainActor () -> Void] = []
+    @ObservationIgnored public var onError: (@MainActor (Error) -> Void)?
+
+    public init(api: APIClient) { self.api = api }
+
+    // MARK: load
+
+    private struct Catalog: Decodable, Sendable { var categories: [TagCategory]; var tags: [TagInfo] }
+    private struct TrackMap: Decodable, Sendable { var confirmed: [String: [Int]] }
+
+    public func load() async {
+        do {
+            let c: Catalog = try await api.get("/api/tags/catalog")
+            let m: TrackMap = try await api.get("/api/tags/tracks")
+            setCatalog(c.categories, c.tags)
+            confirmed = m.confirmed.mapValues(Set.init)
+            loaded = true
+            recount()
+            changed()
+        } catch {
+            onError?(error)
+        }
+    }
+
+    /// Reload only the catalogue (after management edits).
+    public func reloadCatalog() async {
+        guard let c: Catalog = try? await api.get("/api/tags/catalog") else { return }
+        setCatalog(c.categories, c.tags)
+        recount()
+        changed()
+    }
+
+    /// For tests and previews: set everything directly.
+    public func setForTesting(categories: [TagCategory], tags: [TagInfo], confirmed: [String: Set<Int>] = [:]) {
+        setCatalog(categories, tags)
+        self.confirmed = confirmed
+        loaded = true
+        recount()
+        changed()
+    }
+
+    private func setCatalog(_ c: [TagCategory], _ t: [TagInfo]) {
+        categories = c.sorted { ($0.position, $0.id) < ($1.position, $1.id) }
+        tags = t
+        byID = Dictionary(t.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        catByID = Dictionary(c.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        recent = recent.filter { byID[$0] != nil }
+    }
+
+    private func recount() {
+        var n: [Int: Int] = [:]
+        for (_, s) in confirmed { for t in s { n[t, default: 0] += 1 } }
+        counts = n
+    }
+
+    private func changed() {
+        revision += 1
+        for f in onChange { f() }
+    }
+
+    // MARK: lookup
+
+    public func tag(_ id: Int) -> TagInfo? { byID[id] }
+    public func category(_ id: Int) -> TagCategory? { catByID[id] }
+    public func category(named n: String) -> TagCategory? { categories.first { $0.name.caseInsensitiveCompare(n) == .orderedSame } }
+    public func tags(in category: Int) -> [TagInfo] { tags.filter { $0.category == category }.sorted { ($0.position, $0.id) < ($1.position, $1.id) } }
+    /// Tracks with this tag confirmed (live).
+    public func count(of tag: Int) -> Int { counts[tag] ?? 0 }
+
+    public func has(_ id: String, _ tag: Int) -> Bool { confirmed[id]?.contains(tag) == true }
+
+    /// A track's tags for display, in category then catalogue order.
+    public func display(_ id: String) -> [TagInfo] {
+        (confirmed[id] ?? []).compactMap { byID[$0] }.sorted { a, b in
+            let ca = catByID[a.category]?.position ?? 99, cb = catByID[b.category]?.position ?? 99
+            return (ca, a.position, a.id) < (cb, b.position, b.id)
+        }
+    }
+
+    /// How many of `ids` have each tag: the menus' "(n of m)" and the palette's states.
+    public func coverage(_ ids: [String]) -> [Int: Int] {
+        var n: [Int: Int] = [:]
+        for id in Set(ids) { for t in confirmed[id] ?? [] { n[t, default: 0] += 1 } }
+        return n
+    }
+
+    // MARK: batch add / remove
+
+    private struct RowState: Codable, Sendable {
+        struct Row: Codable, Sendable { var status: String; var source: String; var weight: Double?; var updated_at: Int }
+        var uid: String
+        var tag: Int
+        var row: Row?
+    }
+    private struct Applied: Decodable, Sendable { var before: [RowState]; var after: [RowState]; var changed: Int }
+
+    /// Add a tag to tracks. Returns how many tracks gain it (0: nothing to do, no undo step).
+    @discardableResult
+    public func add(_ tag: Int, to ids: [String], actionName: String? = nil) -> Int {
+        batch(ids, add: [tag], remove: [], actionName: actionName)
+    }
+
+    /// Remove a tag from tracks (written as rejected, so an imported tag doesn't come back). Returns how many lose it.
+    @discardableResult
+    public func remove(_ tag: Int, from ids: [String], actionName: String? = nil) -> Int {
+        batch(ids, add: [], remove: [tag], actionName: actionName)
+    }
+
+    /// One batch = one undo step.
+    @discardableResult
+    public func batch(_ ids: [String], add: [Int], remove: [Int], actionName: String? = nil) -> Int {
+        let ids = Array(NSOrderedSet(array: ids)) as? [String] ?? ids
+        var n = 0
+        for id in ids {
+            var c = confirmed[id] ?? []
+            let old = c
+            for t in add {
+                if let cat = byID[t].flatMap({ catByID[$0.category] }), cat.exclusive {
+                    for o in c where o != t && byID[o]?.category == cat.id { c.remove(o) }
+                }
+                c.insert(t)
+            }
+            for t in remove { c.remove(t) }
+            if c != old {
+                n += 1
+                confirmed[id] = c.isEmpty ? nil : c
+            }
+        }
+        guard n > 0 else { return 0 }
+        for t in add { touchRecent(t) }
+        recount()
+        changed()
+        let body: JSONValue = ["uids": JSONValue(ids), "add": JSONValue(add), "remove": JSONValue(remove)]
+        let api = api
+        let prev = last
+        let write = Task { @MainActor [weak self] () -> Applied? in
+            await prev?.value
+            do { return try await api.post("/api/tags/apply", body) as Applied } catch { self?.onError?(error); return nil }
+        }
+        last = Task { _ = await write.value }
+        Task { @MainActor [weak self] in if let r = await write.value { self?.applyLocal(r.after) } }
+        register { s in s.undoBatch(write) }
+        if let actionName { undoManager?.setActionName(actionName) }
+        return n
+    }
+
+    private func undoBatch(_ write: Task<Applied?, Never>) {
+        later { [weak self] in
+            guard let self, let r = await write.value else { return }
+            self.applyLocal(r.before)
+            _ = try? await self.api.post("/api/tags/restore", ["rows": self.encode(r.before)]) as Int
+        }
+        register { s in s.redoBatch(write) }
+    }
+
+    private func redoBatch(_ write: Task<Applied?, Never>) {
+        later { [weak self] in
+            guard let self, let r = await write.value else { return }
+            self.applyLocal(r.after)
+            _ = try? await self.api.post("/api/tags/restore", ["rows": self.encode(r.after)]) as Int
+        }
+        register { s in s.undoBatch(write) }
+    }
+
+    private func encode(_ rows: [RowState]) -> JSONValue {
+        guard let d = try? JSONEncoder().encode(rows), let v = try? JSONDecoder().decode(JSONValue.self, from: d) else { return [] }
+        return v
+    }
+
+    /// Put rows in the local maps exactly as the core has them.
+    private func applyLocal(_ rows: [RowState]) {
+        guard !rows.isEmpty else { return }
+        for r in rows {
+            var c = confirmed[r.uid] ?? []
+            if r.row?.status == "confirmed" { c.insert(r.tag) } else { c.remove(r.tag) }
+            confirmed[r.uid] = c.isEmpty ? nil : c
+        }
+        recount()
+        changed()
+    }
+
+    /// Wait for every core write so far (tests, before reading the database).
+    public func settle() async { await last?.value }
+
+    private func touchRecent(_ t: Int) {
+        recent.removeAll { $0 == t }
+        recent.insert(t, at: 0)
+        if recent.count > 8 { recent.removeLast(recent.count - 8) }
+        UserDefaults.standard.set(recent, forKey: "tags.recent")
+    }
+
+    // MARK: management (each one undoable; the inverse is registered synchronously so redo works)
+
+    func later(_ f: @escaping @MainActor () async -> Void) { last = chain(f) }
+
+    /// Run after the writes before it (so undo / redo never overtake the change they reverse).
+    private func chain(_ f: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let prev = last
+        return Task { @MainActor in await prev?.value; await f() }
+    }
+
+    /// Register an undo step, opening a group when none is open (an undo manager that doesn't group by event).
+    private func register(_ f: @escaping @MainActor (TagStore) -> Void) {
+        guard let um = undoManager else { return }
+        let open = um.groupingLevel == 0 && !um.groupsByEvent
+        if open { um.beginUndoGrouping() }
+        um.registerUndo(withTarget: self) { s in MainActor.assumeIsolated { f(s) } }
+        if open { um.endUndoGrouping() }
+    }
+
+    /// Create a tag (or find the one with that name) in a category.
+    public func create(name: String, category: Int) async -> Int? {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !n.isEmpty else { return nil }
+        if let t = tags.first(where: { $0.category == category && $0.name.caseInsensitiveCompare(n) == .orderedSame }) { return t.id }
+        struct R: Decodable, Sendable { var id: Int; var created: Bool }
+        do {
+            let r: R = try await api.post("/api/tags/create", ["category": .number(Double(category)), "name": .string(n)])
+            await reloadCatalog()
+            return r.id
+        } catch { onError?(error); return nil }
+    }
+
+    private func snapshot(_ t: TagInfo) -> JSONValue {
+        ["id": .number(Double(t.id)), "name": .string(t.name), "color": .string(t.color ?? ""),
+         "category": .number(Double(t.category)), "position": .number(Double(t.position))]
+    }
+
+    /// Rename / recolor / move. Undo writes the old values back (redo the new ones).
+    @discardableResult
+    public func update(_ id: Int, name: String? = nil, color: String? = nil, category: Int? = nil) async -> Bool {
+        guard let before = tag(id) else { return false }
+        var body: [String: JSONValue] = ["id": .number(Double(id))]
+        if let name { body["name"] = .string(name) }
+        if let color { body["color"] = .string(color) }
+        if let category { body["category"] = .number(Double(category)) }
+        do {
+            let _: JSONValue = try await api.post("/api/tags/update", .object(body))
+            await reloadCatalog()
+            let old = snapshot(before)
+            register { s in s.revertTag(to: old) }
+            return true
+        } catch { onError?(error); return false }
+    }
+
+    private func revertTag(to v: JSONValue) {
+        guard let id = v["id"]?.int, let now = tag(id) else { return }
+        let cur = snapshot(now)
+        register { s in s.revertTag(to: cur) }
+        later { [weak self] in
+            guard let self else { return }
+            _ = try? await self.api.post("/api/tags/update", v) as JSONValue
+            await self.reloadCatalog()
+        }
+    }
+
+    /// Delete a tag (from every track). Undo puts it back with its tracks.
+    @discardableResult
+    public func delete(_ id: Int) async -> Bool {
+        do {
+            let snap: JSONValue = try await api.post("/api/tags/delete", ["id": .number(Double(id))])
+            await load()
+            register { s in s.undoDelete(snap) }
+            return true
+        } catch { onError?(error); return false }
+    }
+
+    private func undoDelete(_ snap: JSONValue) {
+        register { s in s.redoDelete(snap) }
+        later { [weak self] in
+            guard let self else { return }
+            _ = try? await self.api.post("/api/tags/undelete", snap) as Bool
+            await self.load()
+        }
+    }
+
+    private func redoDelete(_ snap: JSONValue) {
+        register { s in s.undoDelete(snap) }
+        later { [weak self] in
+            guard let self, let id = snap["id"]?.int else { return }
+            _ = try? await self.api.post("/api/tags/delete", ["id": .number(Double(id))]) as JSONValue
+            await self.load()
+        }
+    }
+
+    /// Merge `from` into `into` (every track with `from` gets `into`; `from` goes). Undo splits them again.
+    @discardableResult
+    public func merge(_ from: Int, into: Int) async -> Bool {
+        do {
+            let m: JSONValue = try await api.post("/api/tags/merge", ["from": .number(Double(from)), "into": .number(Double(into))])
+            await load()
+            register { s in s.undoMerge(m, from: from, into: into) }
+            return true
+        } catch { onError?(error); return false }
+    }
+
+    private func undoMerge(_ m: JSONValue, from: Int, into: Int) {
+        // Redo merges again and needs the fresh undo data the core returns then.
+        register { s in s.redoMerge(from: from, into: into) }
+        later { [weak self] in
+            guard let self else { return }
+            _ = try? await self.api.post("/api/tags/unmerge", m) as Bool
+            await self.load()
+        }
+    }
+
+    private func redoMerge(from: Int, into: Int) {
+        let box = MergeBox()
+        register { s in s.undoMergeLater(box, from: from, into: into) }
+        later { [weak self] in
+            guard let self else { return }
+            box.value = try? await self.api.post("/api/tags/merge", ["from": .number(Double(from)), "into": .number(Double(into))]) as JSONValue
+            await self.load()
+        }
+    }
+
+    private func undoMergeLater(_ box: MergeBox, from: Int, into: Int) {
+        register { s in s.redoMerge(from: from, into: into) }
+        later { [weak self] in
+            guard let self, let m = box.value else { return }
+            _ = try? await self.api.post("/api/tags/unmerge", m) as Bool
+            await self.load()
+        }
+    }
+
+    private final class MergeBox: @unchecked Sendable { var value: JSONValue? }
+
+    // MARK: filters, groups, similar
+
+    public func matches(_ t: Track, _ f: TrackFilter) -> Bool {
+        if let b = f.bpm, !b.contains(t.bpm) { return false }
+        if !f.include.isEmpty || !f.exclude.isEmpty {
+            let has = confirmed[t.id] ?? []
+            if !f.exclude.isDisjoint(with: has) { return false }
+            if !f.include.isEmpty {
+                if f.mode == .all ? !f.include.isSubset(of: has) : f.include.isDisjoint(with: has) { return false }
+            }
+        }
+        if let g = f.group, let cat = f.groupCategory, group(t.id, in: cat).key != g { return false }
+        return true
+    }
+
+    public func filter(_ tracks: [Track], _ f: TrackFilter) -> [Track] {
+        f.isActive ? tracks.filter { matches($0, f) } : tracks
+    }
+
+    /// A track's tags in one category, as a group.
+    public func group(_ id: String, in category: Int) -> TagGroup {
+        let ts = (confirmed[id] ?? []).compactMap { byID[$0] }.filter { $0.category == category }.sorted { ($0.position, $0.id) < ($1.position, $1.id) }
+        return TagGroup(names: ts.map(\.name), order: ts.map(\.position))
+    }
+
+    /// Groups of these tracks in a category, biggest first (untagged last).
+    public func groups(_ tracks: [Track], in category: Int) -> [(group: TagGroup, count: Int)] {
+        var n: [TagGroup: Int] = [:]
+        for t in tracks { n[group(t.id, in: category), default: 0] += 1 }
+        return n.map { ($0.key, $0.value) }.sorted { a, b in
+            if a.0.names.isEmpty != b.0.names.isEmpty { return !a.0.names.isEmpty }
+            return a.1 != b.1 ? a.1 > b.1 : a.0 < b.0
+        }
+    }
+
+    /// The Grouped view's order: by group (catalogue order, untagged last), then the list's own order.
+    public func groupSort(_ tracks: [Track], in category: Int) -> [Track] {
+        let keyed = tracks.enumerated().map { (group($0.element.id, in: category), $0.offset, $0.element) }
+        return keyed.sorted { a, b in a.0 != b.0 ? a.0 < b.0 : a.1 < b.1 }.map(\.2)
+    }
+
+    /// "More like this": tracks sharing the most tags with this one (Jaccard; Era / Edit say nothing about the
+    /// sound and don't count), best first. Nothing when the track has no tags.
+    public func similar(to id: String, in tracks: [Track], limit: Int = 100) -> [Track] {
+        let ignore = Set(categories.filter { ["era", "edit"].contains($0.name.lowercased()) }.map(\.id))
+        func tagset(_ x: String) -> Set<Int> { (confirmed[x] ?? []).filter { byID[$0].map { !ignore.contains($0.category) } ?? false } }
+        let mine = tagset(id)
+        guard !mine.isEmpty else { return [] }
+        var scored: [(Double, Track)] = []
+        for t in tracks where t.id != id {
+            let theirs = tagset(t.id)
+            let shared = mine.intersection(theirs).count
+            guard shared > 0 else { continue }
+            scored.append((Double(shared) / Double(mine.union(theirs).count), t))
+        }
+        return scored.sorted { $0.0 != $1.0 ? $0.0 > $1.0 : $0.1.index < $1.1.index }.prefix(limit).map(\.1)
+    }
+}

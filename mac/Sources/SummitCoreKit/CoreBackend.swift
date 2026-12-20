@@ -194,6 +194,12 @@ public final class CoreBackend: LocalRoutes, @unchecked Sendable {
             guard let id = Int(id) else { return nil }
             var p = b; p["pair"] = id
             return try ok("app.pairs.status", p)
+        // [tagui] tags (perform/core/src/tags.rs): /api/tags/<verb>
+        case ("GET", 2, "tags", "catalog"): return try ok("tags.catalog")
+        case ("GET", 2, "tags", "tracks"): return try ok("tags.tracks")
+        case ("POST", 2, "tags", let verb)
+            where ["apply", "restore", "create", "update", "delete", "undelete", "merge", "unmerge"].contains(verb):
+            return try ok("tags.\(verb)", b)
         default:
             return nil
         }

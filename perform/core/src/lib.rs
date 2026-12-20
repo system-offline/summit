@@ -20,6 +20,7 @@ pub mod pairs; // [library] "Mixes well with"
 pub mod scan;
 pub mod smart; // [library] smart playlist rules
 pub mod shift; // [shift-match] pitch-shift key matches
+pub mod tags; // [tagui] tags: catalogue, batch add/remove with undo, management
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

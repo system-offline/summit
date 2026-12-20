@@ -124,6 +124,10 @@ struct PerformDeckPanel: View {
                     Button(PerfS.doubleFrom(o)) { model.instantDouble(d, from: o) }
                 }
                 if let id = model.trackIDs[d] { Button(GES.deckHelp) { GridEditorWindows.shared.open(uid: id) } }
+                if let id = model.trackIDs[d] {   // [tagui] Add Tag ▸ / Remove Tag ▸ for the loaded track
+                    Divider()
+                    MenuItemsView(items: TagsUI.shared.menuItems([id], surface: "deck"))
+                }
             }
             VStack(alignment: .trailing, spacing: 1) {
                 Text(deck.effectiveBPM.map { String(format: "%.1f", $0) } ?? "—")

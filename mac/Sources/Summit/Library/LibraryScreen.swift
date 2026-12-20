@@ -29,9 +29,19 @@ struct LibraryView: View {
 
     var body: some View {
         let tab = tab
+        @Bindable var browse = browse
         VStack(spacing: 0) {
             header
             Hairline()
+            // [tagui] Active tag / BPM / group filters and "More like this", as removable chips.
+            if browse.trackFilter.isActive {
+                TrackFilterChips(filter: $browse.trackFilter)
+                Hairline(color: Tokens.lineSoft)
+            }
+            if let seed = browse.likeSeed, tab == .songs {
+                MoreLikeBar(seed: seed)
+                Hairline(color: Tokens.lineSoft)
+            }
             ZStack {
                 if visited.contains(.artists) || tab == .artists {
                     pane(ArtistsPane(selection: $selArtists), on: tab == .artists)
@@ -116,6 +126,11 @@ struct LibraryView: View {
                 .frame(minWidth: 100, idealWidth: 220, maxWidth: 240)
                 .onExitCommand { filterBinding.wrappedValue = ""; filterFocused = false }
                 .tip(tab == .artists ? Strings.libFilterArtistsTip : Strings.libFilterTip)
+            // [tagui] Tag / BPM filter (every tab) and the Tags column.
+            TrackFilterButton(filter: Binding(get: { browse.trackFilter }, set: { browse.trackFilter = $0 }), compact: iconsOnly)
+                .uiAnchor("lib.tagFilter")
+            IconButton("tag", size: 12, active: browse.showTags, help: TagS.columnHelp) { browse.showTags.toggle() }
+                .uiAnchor("lib.tagsColumn")
             HStack(spacing: Tokens.s2) {
                 FlatButton(L("playAllShort"), icon: "play.fill", kind: .primary) { actions.play(currentIDs(), label: queueLabel) }
                     .disabled(empty).tip(Strings.libPlayTip)
@@ -199,13 +214,17 @@ struct SongsPane: View {
                     .font(Typo.small).foregroundStyle(Tokens.muted).monospacedDigit()
                 Spacer()
                 if tab == .songs {
-                    Segmented(selection: Binding(get: { browse.songSort }, set: { browse.songSort = $0; headerSort = nil }),
+                    Segmented(selection: Binding(get: { browse.songSort }, set: { browse.songSort = $0; headerSort = nil; if $0 != .grouped { browse.trackFilter.group = nil } }),
                               options: BrowseModel.SongSort.allCases.map { ($0, $0.title) }, compact: true)
                         .tip(Strings.libSortTip)
                 }
             }
             .padding(.horizontal, Tokens.s4).frame(height: 34)
             Hairline(color: Tokens.lineSoft)
+            if tab == .songs && browse.songSort == .grouped {   // [tagui] the Grouped view's groups
+                TagGroupStrip(tracks: groupBase, filter: $browse.trackFilter)
+                Hairline(color: Tokens.lineSoft)
+            }
             if tracks.isEmpty {
                 if tab == .liked && !filtering {
                     EmptyState(L("noLiked"), symbol: "heart", message: Strings.libNoLikedMsg,
@@ -214,12 +233,13 @@ struct SongsPane: View {
                     EmptyState(L("noMatches"), symbol: "line.3.horizontal.decrease", message: Strings.libNoMatchMsg,
                                actionTitle: Strings.libClearFilter) {
                         if tab == .liked { browse.likedFilter = "" } else { browse.filter = "" }
+                        browse.trackFilter = TrackFilter(mode: browse.trackFilter.mode)   // [tagui]
                     }
                 }
             } else {
                 HStack(spacing: 0) {
                     table(tracks)
-                    if tab == .songs && browse.songSort == .az && !filtering && headerSort == nil {
+                    if tab == .songs && browse.songSort == .az && !filtering && headerSort == nil && !browse.trackFilter.isActive && browse.likeSeed == nil {
                         LetterStrip(indices: indices) { id in jump(to: id, in: tracks) }
                     }
                 }
@@ -230,9 +250,11 @@ struct SongsPane: View {
     }
 
     private func table(_ tracks: [Track]) -> some View {
-        var cols: [TrackColumn] = [.index, .liked, .title, .artist, .album, .bpm, .key, .time]
+        var cols: [TrackColumn] = [.index, .liked, .title, .artist, .album]
+        if browse.showTags { cols.append(.tags) }   // [tagui]
+        cols += [.bpm, .key, .time]
         if tab == .songs && browse.songSort == .added { cols.append(.added) }
-        let name = "library.\(tab.rawValue)" + (cols.contains(.added) ? ".added" : "")
+        let name = "library.\(tab.rawValue)" + (cols.contains(.added) ? ".added" : "") + (cols.contains(.tags) ? ".tags" : "") 
         let label = LibraryQueue.label(tab)
         return TrackTable(tracks: tracks, columns: cols, selection: $selection, sort: $headerSort, playingID: player.currentID,
                           revealID: reveal, autosaveName: name,
@@ -242,6 +264,13 @@ struct SongsPane: View {
                           menu: { ids in actions.menu(ids) })
             .id(name)
     }
+
+    /// [tagui] What the Grouped view groups: the Songs list without the group filter.
+    private var groupBase: [Track] {
+        var f = browse.trackFilter; f.group = nil
+        return app.tags.filter(library.tracks, f)
+    }
+    private var app: AppModel { model }
 
     /// Liked › Delete: unlike the selected songs, as one undo step, with a toast that undoes it.
     private func unlike(_ ids: Set<String>) {
@@ -346,6 +375,8 @@ struct SelectionBar: View {
                 Text(L("nSelected", ["n": ids.count.formatted()])).font(Typo.label(11)).textCase(.uppercase).tracking(1.2).foregroundStyle(Tokens.tube)
                 Spacer()
                 FlatButton(Strings.libSelPlay, icon: "play.fill", compact: true) { LibraryActions(model: model).play(ids) }
+                FlatButton(L("tag.selTag", en: "Tag…"), icon: "tag", compact: true) { TagsUI.shared.openPalette(ids) }   // [tagui]
+                    .tip(L("tag.selTagTip", en: "Add or remove tags on these tracks"), key: "⌘T")
                 Menu {
                     LazyMenuItems { LibraryActions(model: model).addToPlaylistItems(ids) }
                 } label: {
@@ -359,5 +390,24 @@ struct SelectionBar: View {
             .padding(.horizontal, Tokens.s4).frame(height: 38)
         }
         .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+}
+
+
+/// [tagui] "More like <track>": the Songs list is ranked by sound; × goes back to the whole list.
+struct MoreLikeBar: View {
+    let seed: String
+    @Environment(LibraryStore.self) private var library
+    var body: some View {
+        HStack(spacing: Tokens.s2) {
+            Image(systemName: "square.stack.3d.down.right").font(.system(size: 10)).foregroundStyle(Tokens.sign)
+            Text(L("tag.moreLikeBar", en: "More like “{t}”: the tracks sharing the most tags with it first",
+                   ["t": library.track(id: seed)?.title ?? ""]))
+                .font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 0)
+            FlatButton(L("tag.moreLikeClose", en: "Show All"), kind: .ghost, compact: true) { BrowseModel.shared.likeSeed = nil }
+                .uiAnchor("lib.moreLike.close")
+        }
+        .padding(.horizontal, Tokens.s4).frame(height: 30)
     }
 }

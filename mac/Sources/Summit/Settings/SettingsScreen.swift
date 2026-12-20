@@ -18,6 +18,7 @@ struct SettingsScreen: View {
                     Color.clear.frame(maxWidth: .infinity).frame(height: 1).uiAnchor("settings.column")   // the column's width (tests)
                     section("look") { AppearanceSection() }
                     section("database") { CoreSection() }
+                    section("tags") { TagsSettingsSection() }   // [tagui] rename / recolor / move / merge / delete
                     section("sound") { MLSoundSection() }   // Native ML agent
                     section("library") { DevicesSection(m: m) }
                     section("downloads") { DLSettingsSection() }   // [downloads]
@@ -46,7 +47,7 @@ struct SettingsScreen: View {
     }
 
     func scroll(_ proxy: ScrollViewProxy, _ p: String?) {
-        guard let p, ["look", "database", "sound", "library", "devices", "downloads", "phone", "wifi", "about"].contains(p) else { return }
+        guard let p, ["look", "database", "tags", "sound", "library", "devices", "downloads", "phone", "wifi", "about"].contains(p) else { return }
         DispatchQueue.main.async { withAnimation(Tokens.smooth) { proxy.scrollTo(p, anchor: .top) } }
         // "devices" sits inside the form, which appears once the settings have loaded: scroll again then.
         if p == "devices" { DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { withAnimation(Tokens.smooth) { proxy.scrollTo(p, anchor: .top) } } }
