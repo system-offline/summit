@@ -93,7 +93,7 @@ enum LightBlockLook {
 /// style resets them and "Reset to …" works.
 struct LightBlocksSection: View {
     @Binding var p: LightGenParams
-    @State private var open = false
+    @AppStorage("light.blocks.open") private var open = false   // [lightfit] remembered, like Dramaturgy & perception
     private var cat: LightBlockCatalog { LightBlockCatalog.shared }
 
     var body: some View {

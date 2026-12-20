@@ -13,6 +13,19 @@ extension Lighting {
         public var min: Double?
         public var max: Double?
         public var choices: [String]
+
+        // [lightfit] The engine leaves `choices` out when it is empty (sliders, toggles): decoding it as required
+        // failed the whole catalog ("Blocks unavailable: the data couldn't be read because it is missing").
+        private enum CodingKeys: String, CodingKey { case key, label, kind, min, max, choices }
+        public init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self)
+            key = try c.decode(String.self, forKey: .key)
+            label = try c.decode(String.self, forKey: .label)
+            kind = try c.decode(String.self, forKey: .kind)
+            min = try c.decodeIfPresent(Double.self, forKey: .min)
+            max = try c.decodeIfPresent(Double.self, forKey: .max)
+            choices = try c.decodeIfPresent([String].self, forKey: .choices) ?? []
+        }
     }
 
     public struct BlockInfo: Decodable, Sendable, Identifiable, Hashable {
