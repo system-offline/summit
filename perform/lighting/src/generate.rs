@@ -106,6 +106,10 @@ pub struct GenParams {
     /// (the same plan emitted with `energy::Energy::LOW`). LIGHTING_ENERGY.md.
     #[serde(skip_serializing_if = "crate::energy::EnergyLevel::is_high")]
     pub energy: crate::energy::EnergyLevel,
+    /// [rows] the Effects rows (Auto / On / Off per family; `rows.rs`). None = params saved before
+    /// them: generated exactly as before. With rows, `movement` is the sheet's Busy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows: Option<crate::rows::EffectRows>,
     /// [colorsets] The colour set to make themed variants for ("" = none: never stored, so shows
     /// without a set are byte-identical). Generation makes one variant per theme (`colorsets/`).
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -153,6 +157,7 @@ impl GenParams {
             locks: Default::default(), // [seeds]
             motion: Default::default(), // [motion]
             energy: Default::default(), // [energy]
+            rows: None,                 // [rows]
             colorset: String::new(),    // [colorsets]
             theme: None,                // [colorsets]
         };
@@ -622,6 +627,9 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     // [seeds] the settings as given (the app re-opens Generate with them: tweak keeps the variation)
     // (through JSON text: the stored numbers are what a reload reads back, so shows round-trip equal)
     show.params = serde_json::to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok());
+    // [rows] the Effects rows and Busy laid onto the parameters the passes read (no-op without rows)
+    let pr = crate::rows::resolve(p);
+    let p = &pr;
     let p_given = p;
     // [schemes] colour schemes chosen from the music with the effects (None = classic palettes)
     // [ideas] Auto: pick the building blocks from the music first (they shape the scheme choice)
@@ -818,7 +826,11 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     let f = (ci as f32 + (k as f32 + 0.5) / np) / n;
                     // [energy] Low: the motif never steps faster than the beat (no doubled drops)
                     let quant = |b: f32| if enp.low { ctx.speed(b).max(1.0) } else { ctx.speed(b) };
-                    let (pf, pl, bf, bl) = crate::motif::looks(mt, v, pal, f, odd, &quant);
+                    let (pf, pl, mut bf, bl) = crate::motif::looks(mt, v, pal, f, odd, &quant);
+                    // [rows] Pulses off: an alternate motif's bars alternate too (instead of pulsing)
+                    if bf.family == crate::motif::Family::Pulse && crate::rows::off(p, crate::rows::Row::Pulses) {
+                        bf.family = crate::motif::Family::Alternate;
+                    }
                     let mut w = cue(a0, a1, pal[0], follow(pl));
                     if matches!(v.kind, VarKind::Afterimage | VarKind::Sparse) && ci == 0 && k == 0 {
                         w.fade_in = ((a1 - a0) / 4.0).min(8.0);
@@ -841,6 +853,8 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 }
                 // phrase-end fill: the motif's own fragment, doubled and mirrored
                 let fills = matches!(v.kind, VarKind::Statement | VarKind::Escalated) || (v.kind == VarKind::Groove && has_kick);
+                // [rows] the fills are Sweeps & moves: Off means none (and a wash motif's pulse fill obeys Pulses)
+                let fills = fills && !crate::rows::off(p, crate::rows::Row::Moves) && !(mt.family == crate::motif::Family::Wash && crate::rows::off(p, crate::rows::Row::Pulses));
                 if fills && enp.fills && p.movement >= 0.3 && ce - cb >= 32 && cend - cs >= 32.0 {
                     let fs = cend - 4.0;
                     for c in [ctx.wedges.last_mut(), ctx.bars.last_mut()].into_iter().flatten() {
@@ -852,8 +866,8 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     let fx = crate::motif::fill(mt, pal, &quant);
                     let mut w = cue(fs, cend, fx.colors[0], follow(if v.kind == VarKind::Groove { 0.8 } else { 1.0 }));
                     // [motion] a moving phrase ends on quick passes of the same kind of motion
-                    w.effect = Some(match director.as_ref().filter(|_| is_moved) {
-                        Some(d) => Effect::Motion(d.fill(pal, fs)),
+                    w.effect = Some(match director.as_ref().filter(|_| is_moved).and_then(|d| d.fill(pal, fs)) {
+                        Some(m) => Effect::Motion(m),
                         None => crate::motif::effect(mt, fx, false),
                     });
                     ctx.wedges.push(w);
@@ -1046,7 +1060,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     if drama > 0.85 && sec.energy < 0.5 { "room dims, " } else { "swell, " },
                     if strobe > 0.0 { ", strobe ramping" } else { "" }
                 ));
-            } else if strobe >= 0.25 && sec.kind == SectionKind::Build {
+            } else if strobe >= 0.25 && sec.kind == SectionKind::Build && !crate::rows::off(p, crate::rows::Row::Builds) {
                 let hold = if p.blackout_before_drop && enp.hits { if p.style == "big_room" { 2.0 } else { 1.0 } } else { 0.0 };
                 let bars = if strobe > 0.75 { 2.0 } else { 1.0 };
                 let st = (drop_b - hold - 4.0 * bars).max(s_beat);

@@ -149,20 +149,20 @@ extension UIQA {
         }
     }
 
-    /// The Generate / Regenerate sheet keeps its size while any slider moves across its range (Advanced open).
+    /// The Generate / Regenerate sheet keeps its size while any slider moves across its range (Fine tune open).
     @Test func generateSheetKeepsItsSizeWhileSliding() async throws {
         try await SharedStateGate.run {
         UIQAEnv.setUp()
         _ = LightFit.installShow()
         let d = UserDefaults.standard
-        let keys = ["light.sheet.advanced", "light.blocks.open", "light.blocks2.open"]
+        let keys = ["light.sheet.fine", "light.blocks.open", "light.blocks2.open"]
         let keep = keys.map { ($0, d.object(forKey: $0)) }
         let params = LightModel.shared.params
         defer { for (k, v) in keep { if let v { d.set(v, forKey: k) } else { d.removeObject(forKey: k) } }; LightModel.shared.params = params }
         d.set(true, forKey: "light.blocks.open"); d.set(true, forKey: "light.blocks2.open")   // every slider on show
         LightModel.shared.params = LightGenParams.preset("club")
         for adv in [false, true] {
-            d.set(adv, forKey: "light.sheet.advanced")
+            d.set(adv, forKey: "light.sheet.fine")   // [rows] the redesigned sheet: Busy + Flash, Fine tune adds 3
             let app = AppModel(route: Route(.lighting), snapshot: true)
             app.library.apply(try UIQALibrary.payload())
             LightModel.shared.attach(app)
@@ -178,7 +178,7 @@ extension UIQA {
             for _ in 0..<15 { h.pump(0.04); try? await Task.sleep(for: .milliseconds(15)) }
             guard let base = h.frame("light.sheet"), let content = h.frame("light.sheet.content") else { Issue.record("no sheet"); return }
             let sliders = LightFit.find(NSSlider.self, in: h.host)
-            #expect(sliders.count >= (adv ? 12 : 4), "only \(sliders.count) sliders found (advanced \(adv)); blocks \(LightBlockCatalog.shared.catalog?.blocks.count ?? -1) \(LightBlockCatalog.shared.error ?? "")")
+            #expect(sliders.count >= (adv ? 5 : 2), "only \(sliders.count) sliders found (advanced \(adv)); blocks \(LightBlockCatalog.shared.catalog?.blocks.count ?? -1) \(LightBlockCatalog.shared.error ?? "")")
             var changes: [String] = []
             for (i, s) in sliders.enumerated() {
                 for f in [0.0, 0.07, 0.33, 0.5, 0.77, 1.0, 0.5] {

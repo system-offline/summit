@@ -184,6 +184,15 @@ impl<'a> Build<'a> {
         AccentFx { shape: Shape::Ping, lo: zone.0, hi: zone.1, peak, hold: (50.0 / len_ms.max(1.0)).clamp(0.05, 0.6) as f32, attack, duck, y0: band.0, y1: band.1, period: 0.5, kind: ac.kind.id().into(), group: ac.group }
     }
 
+    /// [rows] Along the bars Off (pixel effects off): a swell brightens each bar whole instead of climbing it.
+    fn swell_floor(&self) -> f32 {
+        if self.p.spatial.pixel_fx == "off" {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
     fn ping_len_ms(&self, dur_ms: f64, lo: f64, hi: f64) -> f64 {
         let d = if dur_ms > 0.0 { dur_ms } else { 160.0 };
         let d = d.clamp(lo, hi);
@@ -243,13 +252,13 @@ impl<'a> Build<'a> {
                 // the cue ends on the landing: it starts the lead-in (1–4 beats of it) before
                 let len = (if ac.lead_ms > 0.0 { ac.lead_ms } else { 2.0 * self.mpb }).clamp(self.mpb, 4.0 * self.mpb);
                 let peak = (0.5 + 0.4 * ac.strength) * if self.safe { 0.7 } else { 1.0 };
-                let fx = AccentFx { shape: Shape::Swell, peak, duck: 0.4, kind: ac.kind.id().into(), group: ac.group, ..Default::default() };
+                let fx = AccentFx { shape: Shape::Swell, peak, duck: 0.4, kind: ac.kind.id().into(), group: ac.group, y0: self.swell_floor(), ..Default::default() };
                 out.push((Target::Secondary, self.cue(start - self.beats(len), self.beats(len), colour, fx)));
             }
             Treatment::RiserBloom => {
                 let len = self.mpb;
                 let peak = (0.45 + 0.45 * ac.strength) * if self.safe { 0.7 } else { 1.0 };
-                let fx = AccentFx { shape: Shape::Swell, peak, duck: 0.0, kind: ac.kind.id().into(), group: ac.group, ..Default::default() };
+                let fx = AccentFx { shape: Shape::Swell, peak, duck: 0.0, kind: ac.kind.id().into(), group: ac.group, y0: self.swell_floor(), ..Default::default() };
                 out.push((Target::All, self.cue(start - self.beats(len), self.beats(len), mix(colour, Color::WHITE, 0.35), fx)));
             }
             Treatment::ImpactHit => {
