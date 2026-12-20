@@ -195,9 +195,16 @@ fn audio_cost_attribution() {
     if cfg!(debug_assertions) {
         return;
     }
+    let unstaggered8 = measure_with(8, 128, 6.0, Load { stagger: false, ..FULL });
+    let staggered8 = measure_with(8, 128, 6.0, FULL);
+    println!(
+        "[perf] key-lock stagger, 8 decks @128: off mean {:.1} p99 {:.1} max {:.1} → on mean {:.1} p99 {:.1} max {:.1}",
+        unstaggered8.mean, unstaggered8.p99, unstaggered8.max, staggered8.mean, staggered8.p99, staggered8.max
+    );
     let base = measure_with(4, 128, 6.0, FULL);
     println!("[perf] attribution, 4 decks @128: full: mean {:.1} p50 {:.1} p99 {:.1} max {:.1}", base.mean, base.p50, base.p99, base.max);
-    let parts: [(&str, Load); 7] = [
+    let parts: [(&str, Load); 8] = [
+        ("key-lock stagger", Load { stagger: false, ..FULL }),
         ("keylock", Load { keylock: false, ..FULL }),
         ("beat FX", Load { fx: false, ..FULL }),
         ("stems", Load { stems: false, ..FULL }),
@@ -212,5 +219,28 @@ fn audio_cost_attribution() {
             "[perf]   without {name:<16}: mean {:6.1} p50 {:6.1} p99 {:6.1} max {:6.1}  → {name} costs mean {:+6.1} µs, p99 {:+6.1} µs",
             s.mean, s.p50, s.p99, s.max, base.mean - s.mean, base.p99 - s.p99
         );
+    }
+}
+
+#[test]
+#[ignore]
+fn debug_burst_phase() {
+    for (deck, sync) in [(0u8, false), (1, false), (2, false), (1, true), (2, true)] {
+        let n = (deck + 1) as usize;
+        let mut rig = Rig::with(n, Load { sync, ..FULL });
+        let cb = std::env::var("CB").ok().and_then(|v| v.parse().ok()).unwrap_or(64usize);
+        let mut out = vec![0f32; 2 * cb];
+        let mut frame = rig.cores[0].0.frames_rendered();
+        let mut hits = Vec::new();
+        for _ in 0..2000 {
+            let c0 = cpu_us();
+            rig.callback(&mut out);
+            let dt = cpu_us() - c0;
+            if dt > 60.0 {
+                hits.push((frame % 1440, dt as u32));
+            }
+            frame += cb as u64;
+        }
+        println!("[perf] decks {n} sync {sync}: bursts at frame%1440 {:?}", &hits[..hits.len().min(24)]);
     }
 }

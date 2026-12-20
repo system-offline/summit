@@ -1,5 +1,5 @@
 //! [perf] A stem separation (HTDemucs on MLX / Metal, the stems-jobs path) running while 4 decks
-//! play the worst-case live rig (engine tests/perf_rig.rs) must not delay the audio callback.
+//! play the worst-case live rig (engine tests/perf_rig/mod.rs) must not delay the audio callback.
 //!
 //! A paced "device" thread (USER_INTERACTIVE QoS, like the engine's output thread; CoreAudio's
 //! own IO thread is real-time and only better off) renders 128-frame callbacks on schedule for
@@ -11,7 +11,7 @@
 //!   cargo test --profile fasttest -p perform_stems --test separation_vs_audio -- --ignored --nocapture
 #[path = "../../engine/tests/common/mod.rs"]
 mod common;
-#[path = "../../engine/tests/perf_rig.rs"]
+#[path = "../../engine/tests/perf_rig/mod.rs"]
 mod perf_rig;
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};

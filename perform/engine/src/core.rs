@@ -120,6 +120,8 @@ pub struct Core {
     /// [fidelity] True-peak / LUFS meters and the master block they read.
     meters: crate::meter::Meters,
     mbuf: Vec<f32>,
+    /// [perf] Engine output frame at the start of the block being rendered (decks' clock).
+    block_clock: u64,
 }
 
 /// [fx] Stem lanes → units, with each unit's clock advanced per chunk.
@@ -217,6 +219,7 @@ impl Core {
             tmp: vec![0.0; 2 * MAX_BLOCK],
             meters: { let _ = crate::fidelity::FX_HOOK.set(crate::fx::fidelity_items); crate::meter::Meters::new(sample_rate) },
             mbuf: vec![0.0; 2 * MAX_BLOCK],
+            block_clock: 0,
         };
         for (d, deck) in core.decks.iter_mut().enumerate() {
             deck.index = d;
@@ -235,6 +238,19 @@ impl Core {
     pub fn set_legacy_resampler(&mut self, on: bool) {
         for d in self.decks.iter_mut() {
             d.legacy_interp = on;
+        }
+    }
+
+    /// [perf] Output frames rendered since the core started (the decks' key-lock stagger clock).
+    pub fn frames_rendered(&self) -> u64 {
+        self.frames_total
+    }
+
+    /// [perf] A/B only: key-lock stagger off = every stretcher bursts where its priming put it
+    /// (before 2026-12-20). On by default.
+    pub fn set_keylock_stagger(&mut self, on: bool) {
+        for d in self.decks.iter_mut() {
+            d.stagger = on;
         }
     }
 
@@ -785,6 +801,7 @@ impl Core {
         let mut done = 0;
         while done < total {
             let n = MAX_BLOCK.min(total - done);
+            self.block_clock = self.frames_total + done as u64;
             self.render_block(&mut out[2 * done..2 * (done + n)], n);
             if let Some(st) = stems.as_mut() {
                 for (d, s) in st.iter_mut().enumerate().take(DECKS) {
@@ -809,6 +826,11 @@ impl Core {
 
     fn render_block(&mut self, out: &mut [f32], n: usize) {
         use crate::fx::{Clock, FX_UNITS, MASTER};
+        // [perf] Before sync runs: a sync jump re-primes a deck's stretcher at this block.
+        for deck in self.decks.iter_mut() {
+            deck.clock = self.block_clock;
+            deck.clock_sync();
+        }
         self.update_master();
         self.follow_master(n);
         // [fx] Clocks for this block, and which decks render stem lanes for which unit.

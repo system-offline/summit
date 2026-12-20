@@ -66,8 +66,10 @@ pub struct Load {
     pub colour: bool,
     pub meters: bool,
     pub twiddle: bool,
+    /// Key-lock stagger (engine default on; off = the A/B "before").
+    pub stagger: bool,
 }
-pub const FULL: Load = Load { keylock: true, fx: true, stems: true, sync: true, colour: true, meters: true, twiddle: true };
+pub const FULL: Load = Load { keylock: true, fx: true, stems: true, sync: true, colour: true, meters: true, twiddle: true, stagger: true };
 
 /// One core with `decks` (1..=4) playing under `load`; the rest empty.
 pub fn loaded_core(decks: usize, seed: u32, load_: Load) -> (Core, CoreHandle) {
@@ -81,6 +83,7 @@ pub fn loaded_core(decks: usize, seed: u32, load_: Load) -> (Core, CoreHandle) {
     }
     render(&mut core, 256);
     core.set_meters(load_.meters);
+    core.set_keylock_stagger(load_.stagger);
     for (d, s) in tracks.iter().enumerate().filter(|_| load_.stems) {
         let set = Arc::new(StemSet::from_f32([&s[0], &s[1], &s[2]], SR, "t"));
         h.send(Msg::Stems { deck: d as u8, gen: d as u64 + 1, set }).unwrap();
