@@ -4,7 +4,7 @@ use summit_analysis::section_eval::*;
 fn truth() -> TruthTrack {
     // 120 BPM: a beat is 500 ms, a bar 2 s. intro 0-8, build 8-16, drop 16-32, breakdown 32-40, drop 40-56
     let bars: Vec<f64> = (0..56).map(|b| b as f64 * 2000.0).collect();
-    let sec = |bar: i64, label: &str, c: LClass| TruthSection { start_ms: bar as f64 * 2000.0, start_bar: bar, label: label.into(), lclass: c, alt: None, uncertain: false, note: String::new() };
+    let sec = |bar: i64, label: &str, c: LClass| TruthSection { start_ms: bar as f64 * 2000.0, start_bar: bar, label: label.into(), lclass: c, alt: None, uncertain: false, note: String::new(), must_hit: false };
     TruthTrack {
         id: 1,
         uid: "t".into(),

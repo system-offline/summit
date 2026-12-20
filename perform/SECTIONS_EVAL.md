@@ -385,3 +385,36 @@ its parts). 575 tracks for the analyses; 297 of them have cached model frames (`
   with a section list. buildsync, dropsync and the Drop 1 tests run on the fused default.
 - Stability of the model path under gain / stretch was not re-measured here (it needs separation per variant);
   secml's numbers for the model alone are in perform/ml/SECTIONS_MODELS.md.
+
+## Held-out song set: `--set songheld` (`agent/songtruth`) — 2026-12-19
+
+A second labelled set, kept apart from the anchor set: 45 song-genre tracks (rock 9, pop 14, alternative / indie 8,
+punk / pop-punk 4, hip hop 5, R&B 3, country 2), none of them in the anchor set, no Paramore. It is the **judge**
+for work on chorus / drop detection in songs: nothing may be tuned on it. Its groups are subgenres.
+
+```sh
+cd perform
+cargo run --release -p summit_analysis --example section_eval -- --set songheld --algo auto --frames FRAMES_DIR
+```
+
+- Files: `analysis/eval/sections_truth/sets/songheld/` (`labels.txt` with the evidence per track, `<uid>.json`).
+  `--set NAME` reads `<truth>/sets/NAME`; without it the anchor set is scored exactly as before.
+- Made like the anchor set (evidence labelling, not listening; the current analysis is never on the sheet), with
+  `tools/song_sheet.py`: the sheet plus the vocal stem's repetition clusters, crash / hole marks, drum fills, the
+  beat on which the big steps fall, the self-similarity stripes ("bars a-b return at c-d") and vocal entries. Every
+  entry that rests on a step was checked per beat. `tools/song_strip.py` draws a strip (mix, vocal stem, labels).
+- `!` in `labels.txt` (`must_hit` in the JSON): a **drop-like entry the lights must hit**: a chorus entry, the
+  re-entry after a bridge or breakdown, the last chorus. 128 of them. Only entries pinned to one bar are flagged
+  (a band that comes back two bars before the phrase turns is labelled `?` instead).
+- Two numbers per group for them (the scorer prints them for any set; a set without `!` uses its certain peak entries):
+  **lit** = a predicted peak *starts* there, after a non-peak, on the right beat / within a bar: what "the lights hit
+  the drop" means. **bound** = any predicted boundary there (the older `peak±1bt`, as counts). Plus peak recall and
+  precision per frame.
+- 417 boundaries, 79 uncertain. Confidence: 13 high, 32 medium. 43 of the 45 stored grids are tempo-mapped (a marker
+  per beat), so `v3` alone runs on its own bar phase there, as in the app; the fused family is put on the grid's bars.
+- Limits: in loud, flat masters (most rock and pop-punk here) verse vs chorus rests on repetition, the vocal stem and
+  the known form; "peak" for a chorus that is not louder (Billie Jean, Crazy, It Wasn't Me, The Spins) is by form.
+  R&B (3) and country (2) are thin: candidates that could not be settled were left out (American Girl, When You Were
+  Young, I'm Still Standing, Uptown Girl, Whatcha Say, Hot In Herre, Ms. Jackson, Roxanne, Mountain Sound, Anna Sun,
+  American Love, Closer To Fine, Bring On The Rain, Stand Beside Me, Lesson In Leavin', P.Y.T., Baby Boy, Dead!, U Can't
+  Touch This, Human Nature). Breezeblocks' stored downbeat is two beats off: its labels sit on beat 3.

@@ -76,6 +76,10 @@ pub struct TruthSection {
     pub uncertain: bool,
     #[serde(default)]
     pub note: String,
+    /// `!` in labels.txt: a "drop-like" entry the lights must hit (a chorus entry, the re-entry after a bridge,
+    /// the last chorus). Tracks without any use every certain entry into a peak.
+    #[serde(default)]
+    pub must_hit: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -282,6 +286,31 @@ pub struct TrackScore {
     /// predicted ÷ truth section count
     pub seg_ratio: f64,
     pub labelled_s: f64,
+    /// the drop-like entries the lights must hit (`must_hit` sections; without any, the certain peak entries),
+    /// and how many of them the prediction *lights as an entry into a peak* (a predicted peak that starts there,
+    /// after a non-peak) on the right beat / within a bar. Stricter than `peak_hit_*`, which takes any boundary.
+    #[serde(default)]
+    pub must_entries: usize,
+    #[serde(default)]
+    pub must_lit_1beat: usize,
+    #[serde(default)]
+    pub must_lit_1bar: usize,
+    /// … and with any predicted boundary there (as `peak_hit_*`, but over the must-hit entries, as counts)
+    #[serde(default)]
+    pub must_bound_1beat: usize,
+    #[serde(default)]
+    pub must_bound_1bar: usize,
+    /// predicted peak entry − must-hit entry, beats, where one is within 2 bars
+    #[serde(default)]
+    pub must_offsets_beats: Vec<f64>,
+    /// of the time lit as a peak, the share where the truth (or its alternative) is a peak
+    #[serde(default)]
+    pub precision_peak: f64,
+    /// seconds lit as a peak / of truth peak (after the alternative class is applied)
+    #[serde(default)]
+    pub lit_peak_s: f64,
+    #[serde(default)]
+    pub truth_peak_s: f64,
 }
 
 fn match_count(a: &[f64], b: &[f64], tol: impl Fn(f64) -> f64) -> usize {
@@ -353,6 +382,26 @@ pub fn score_track(t: &TruthTrack, pred: &[PredSection]) -> TrackScore {
             p4 += (b.abs() <= 4.05) as usize;
         }
     }
+    // the must-hit entries, against the predicted entries into a peak
+    let flagged: Vec<f64> = t.sections.iter().skip(1).filter(|x| x.must_hit).map(|x| x.start_ms).collect();
+    let must = if flagged.is_empty() { peaks.clone() } else { flagged };
+    let entries: Vec<f64> = (0..pred.len()).filter(|&j| pred[j].lclass == LClass::Peak && (j == 0 || pred[j - 1].lclass != LClass::Peak)).map(|j| pred[j].start_ms).collect();
+    s.must_entries = must.len();
+    for &x in &must {
+        if let Some(d) = entries.iter().map(|&p| p - x).min_by(|a, b| a.abs().total_cmp(&b.abs())) {
+            let b = d / beat(x);
+            if b.abs() <= 8.05 {
+                s.must_offsets_beats.push(b);
+            }
+            s.must_lit_1beat += (b.abs() <= ON_BEAT) as usize;
+            s.must_lit_1bar += (b.abs() <= 4.05) as usize;
+        }
+        if let Some(d) = near(x) {
+            let b = d / beat(x);
+            s.must_bound_1beat += (b.abs() <= ON_BEAT) as usize;
+            s.must_bound_1bar += (b.abs() <= 4.05) as usize;
+        }
+    }
     s.peak_hit_1beat = if peaks.is_empty() { 1.0 } else { p1 as f64 / peaks.len() as f64 };
     s.peak_hit_1bar = if peaks.is_empty() { 1.0 } else { p4 as f64 / peaks.len() as f64 };
     s.mean_offset_beats = mean(&s.offsets_beats);
@@ -365,6 +414,7 @@ pub fn score_track(t: &TruthTrack, pred: &[PredSection]) -> TrackScore {
     let step = 50.0;
     let (mut n, mut ok4, mut ok3) = (0.0, 0.0, 0.0);
     let mut cls = [[0.0f64; 2]; 3]; // [peak, build, low-energy] × [n, right]
+    let mut lit_peak_ok = 0.0;
     let mut x = t0 + step / 2.0;
     while x < t.end_ms {
         let (main, alt) = truth_at(t, x);
@@ -387,6 +437,13 @@ pub fn score_track(t: &TruthTrack, pred: &[PredSection]) -> TrackScore {
         cls[three(tr)][0] += 1.0;
         cls[three(tr)][1] += r3 as u8 as f64;
         let sec = step / 1000.0;
+        if lit == LClass::Peak {
+            s.lit_peak_s += sec;
+            lit_peak_ok += (main == LClass::Peak || alt == Some(LClass::Peak)) as u8 as f64 * sec;
+        }
+        if tr == LClass::Peak {
+            s.truth_peak_s += sec;
+        }
         if w > 0.0 {
             s.wrong_s += sec;
             s.cost_s += w * sec;
@@ -406,6 +463,7 @@ pub fn score_track(t: &TruthTrack, pred: &[PredSection]) -> TrackScore {
     s.recall_peak = r(cls[0]);
     s.recall_build = r(cls[1]);
     s.recall_low = r(cls[2]);
+    s.precision_peak = if s.lit_peak_s > 0.0 { lit_peak_ok / s.lit_peak_s } else { 1.0 };
     s.labelled_s = n * step / 1000.0;
     s.cost_per_min = if s.labelled_s > 0.0 { s.cost_s / (s.labelled_s / 60.0) } else { 0.0 };
     s

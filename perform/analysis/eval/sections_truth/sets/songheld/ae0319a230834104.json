@@ -1,0 +1,114 @@
+{
+ "id": 639,
+ "uid": "ae0319a230834104",
+ "title": "Crazy In Love",
+ "artist": "Beyoncé Feat. Jay-Z",
+ "genre": "R&B",
+ "group": "rnb",
+ "path": "/Users/wlauer/Music/Music/Media.localized/Music/Compilations/Dangerously In Love/01 Crazy In Love.m4a",
+ "duration_ms": 236480.0,
+ "grid": {
+  "source": "analyzed",
+  "bpm": 99.2636,
+  "first_downbeat_ms": 1231.22,
+  "markers": []
+ },
+ "bars_ms": [1231.2, 3649.0, 6066.8, 8484.6, 10902.4, 13320.2, 15738.0, 18155.8, 20573.7, 22991.5, 25409.3, 27827.1, 30244.9, 32662.7, 35080.5, 37498.3, 39916.1, 42333.9, 44751.7, 47169.5, 49587.3, 52005.1, 54422.9, 56840.7, 59258.5, 61676.3, 64094.1, 66511.9, 68929.7, 71347.5, 73765.3, 76183.2, 78601.0, 81018.8, 83436.6, 85854.4, 88272.2, 90690.0, 93107.8, 95525.6, 97943.4, 100361.2, 102779.0, 105196.8, 107614.6, 110032.4, 112450.2, 114868.0, 117285.8, 119703.6, 122121.4, 124539.2, 126957.0, 129374.8, 131792.7, 134210.5, 136628.3, 139046.1, 141463.9, 143881.7, 146299.5, 148717.3, 151135.1, 153552.9, 155970.7, 158388.5, 160806.3, 163224.1, 165641.9, 168059.7, 170477.5, 172895.3, 175313.1, 177730.9, 180148.7, 182566.5, 184984.4, 187402.2, 189820.0, 192237.8, 194655.6, 197073.4, 199491.2, 201909.0, 204326.8, 206744.6, 209162.4, 211580.2, 213998.0, 216415.8, 218833.6, 221251.4, 223669.2, 226087.0, 228504.8, 230922.6, 233340.4, 235758.2],
+ "sections": [
+  {
+   "start_ms": 1231.2,
+   "start_bar": 0,
+   "label": "intro",
+   "lclass": "peak",
+   "alt": "groove",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 15738.0,
+   "start_bar": 6,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": true,
+   "note": ""
+  },
+  {
+   "start_ms": 49587.3,
+   "start_bar": 20,
+   "label": "chorus",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": "",
+   "must_hit": true
+  },
+  {
+   "start_ms": 68929.7,
+   "start_bar": 28,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 97943.4,
+   "start_bar": 40,
+   "label": "chorus",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": "",
+   "must_hit": true
+  },
+  {
+   "start_ms": 122121.4,
+   "start_bar": 50,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": false,
+   "note": "rap"
+  },
+  {
+   "start_ms": 165641.9,
+   "start_bar": 68,
+   "label": "instrumental",
+   "lclass": "peak",
+   "alt": "groove",
+   "uncertain": true,
+   "note": "chorus beat under the end of the rap"
+  },
+  {
+   "start_ms": 180148.7,
+   "start_bar": 74,
+   "label": "bridge",
+   "lclass": "groove",
+   "alt": "low",
+   "uncertain": false,
+   "note": ""
+  },
+  {
+   "start_ms": 189820.0,
+   "start_bar": 78,
+   "label": "chorus",
+   "lclass": "peak",
+   "alt": null,
+   "uncertain": false,
+   "note": "",
+   "must_hit": true
+  }
+ ],
+ "end_ms": 230922.6,
+ "events": [],
+ "vocal_spans_ms": [
+  [2440.1, 14529.1],
+  [16342.5, 228504.8]
+ ],
+ "confidence": "medium",
+ "evidence": "Beyonce feat. Jay-Z - Crazy In Love. Bass stem gives the skeleton: the horn-riff beat (full bass) is at 0-6 (intro), 20-28 (chorus 1), 40-50 (chorus 2), 68-74 (horns under the end of the rap), 78-94 (double last chorus); verses and the rap (50-68) run on a broken bass, with the 2-bar \"uh oh\" horn hook at 10, 31 and 58. Bridge 74-78 (thinner). Phase check: the big steps show on beat 4 because the horns/bass have a pickup; the full level is on beat 1 (zoomed at bars 20 and 40), so the stored bar line is kept.",
+ "version_group": "",
+ "labelled_by": "evidence",
+ "user_cue_hints": []
+}

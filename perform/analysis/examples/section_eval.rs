@@ -13,6 +13,8 @@
 //!   --frames DIR       cached model frames (DIR/<id>.mf, from `summit_ml`'s `sections_cache` example)
 //!   --dump DIR         auto: write each track's fusion report to DIR/<id>.json
 //!   --truth DIR        default: <crate>/eval/sections_truth
+//!   --set NAME         a separate labelled set: <truth>/sets/NAME (e.g. `songheld`, the held-out song-genre set;
+//!                      its groups are subgenres). The anchor set is never mixed with it.
 //!   --out FILE.json    everything (per-track scores, checks, the predicted sections) as JSON
 //!   --only A,B         uids or track ids
 //!   --stability        also run the algorithm on perturbed audio (gain, EQ, trim one bar, 2 % faster)
@@ -255,6 +257,12 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let algo = arg(&args, "--algo").unwrap_or_else(|| "v3".into());
     let dir = arg(&args, "--truth").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("eval/sections_truth"));
+    let set = arg(&args, "--set");
+    let dir = match &set {
+        Some(n) => dir.join("sets").join(n),
+        None => dir,
+    };
+    let set_name = set.map(|n| format!("set {n}")).unwrap_or_else(|| "labelled anchor set".into());
     let threads: usize = arg(&args, "--threads").and_then(|s| s.parse().ok()).unwrap_or(4);
     let only: Option<Vec<String>> = arg(&args, "--only").map(|s| s.split(',').map(|x| x.to_string()).collect());
     let (stab, vers, calibrate) = (args.iter().any(|a| a == "--stability"), args.iter().any(|a| a == "--versions"), args.iter().any(|a| a == "--calibrate"));
@@ -386,7 +394,7 @@ fn main() {
         groups.entry(tracks[d.idx].truth.group.clone()).or_default().push(k);
         groups.entry("ALL".into()).or_default().push(k);
     }
-    println!("\n# {algo}: labelled anchor set, per genre group (means over tracks; F1 / recall in %)");
+    println!("\n# {algo}: {set_name}, per genre group (means over tracks; F1 / recall in %)");
     println!("{:<8} {:>3} {:>6} {:>6} {:>6} {:>7} {:>7} {:>7} {:>6} {:>6} {:>6} {:>6} {:>6} {:>7} {:>7} {:>7} {:>6} {:>6} {:>5}", "group", "n", "F±1bt", "F±½b", "F±1b", "R±1bt", "P±1bt", "peak±1bt", "pk±1b", "off bt", "acc4", "acc3", "cost/m", "bld>pk s", "pk>low s", "pkmiss s", "over", "under", "ratio");
     let mut agg_json = serde_json::Map::new();
     for (g, ks) in &groups {
@@ -404,6 +412,26 @@ fn main() {
                 "peak_hit_1beat": m(&|s| s.peak_hit_1beat), "peak_hit_1bar": m(&|s| s.peak_hit_1bar), "mean_offset_beats": mean(&offs), "acc4": m(&|s| s.acc4), "acc3": m(&|s| s.acc3), "cost_per_min": m(&|s| s.cost_per_min),
                 "build_in_peak_s": sum(&|s| s.build_in_peak_s), "peak_in_low_or_build_s": sum(&|s| s.peak_in_low_s + s.peak_in_build_s), "peak_missed_s": sum(&|s| s.peak_missed_s), "over_seg": m(&|s| s.over_seg), "under_seg": m(&|s| s.under_seg), "seg_ratio": m(&|s| s.seg_ratio)}),
         );
+    }
+    // ── the drop-like entries the lights must hit ──
+    println!("\n# {algo}: {set_name}, the entries the lights must hit (chorus / drop entries; counts pooled over the group's tracks)");
+    println!("# 'lit' = a predicted peak STARTS there (after a non-peak); 'bound' = any predicted boundary there. Peak recall / precision per frame, pooled.");
+    println!("{:<8} {:>3} {:>7} {:>9} {:>8} {:>10} {:>9} {:>8} {:>8} {:>7}", "group", "n", "entries", "lit ±1bt", "lit ±1b", "bound ±1bt", "bound ±1b", "pk rec", "pk prec", "acc3");
+    for (g, ks) in &groups {
+        let cnt = |f: &dyn Fn(&TrackScore) -> usize| ks.iter().map(|&k| f(&done[k].score)).sum::<usize>();
+        let sum = |f: &dyn Fn(&TrackScore) -> f64| ks.iter().map(|&k| f(&done[k].score)).sum::<f64>();
+        let m = |f: &dyn Fn(&TrackScore) -> f64| mean(&ks.iter().map(|&k| f(&done[k].score)).collect::<Vec<_>>());
+        let n = cnt(&|s| s.must_entries).max(1) as f64;
+        let (tp, lp) = (sum(&|s| s.truth_peak_s), sum(&|s| s.lit_peak_s));
+        let rec = if tp > 0.0 { sum(&|s| s.recall_peak * s.truth_peak_s) / tp } else { 1.0 };
+        let prec = if lp > 0.0 { sum(&|s| s.precision_peak * s.lit_peak_s) / lp } else { 1.0 };
+        println!(
+            "{:<8} {:>3} {:>7} {:>9} {:>8} {:>10} {:>9} {:>8} {:>8} {:>7}",
+            g, ks.len(), cnt(&|s| s.must_entries), pct(cnt(&|s| s.must_lit_1beat) as f64 / n), pct(cnt(&|s| s.must_lit_1bar) as f64 / n), pct(cnt(&|s| s.must_bound_1beat) as f64 / n), pct(cnt(&|s| s.must_bound_1bar) as f64 / n), pct(rec), pct(prec), pct(m(&|s| s.acc3))
+        );
+        if let Some(Value::Object(o)) = agg_json.get_mut(g) {
+            o.insert("must".into(), json!({"entries": cnt(&|s| s.must_entries), "lit_1beat": cnt(&|s| s.must_lit_1beat), "lit_1bar": cnt(&|s| s.must_lit_1bar), "bound_1beat": cnt(&|s| s.must_bound_1beat), "bound_1bar": cnt(&|s| s.must_bound_1bar), "peak_recall": rec, "peak_precision": prec}));
+        }
     }
     // signed offsets: where the misses are
     let all_off: Vec<f64> = done.iter().flat_map(|d| d.score.offsets_beats.clone()).collect();

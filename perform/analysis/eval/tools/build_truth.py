@@ -2,9 +2,10 @@
   python build_truth.py FEAT_DIR labels.txt OUT_DIR
 labels.txt:
   @<track id> <confidence high|medium|low> <group> [vg=<version group>]
-  <bar>[.<beat 1-4>] <label> <lclass peak|build|groove|low>[|<second acceptable lclass>] [?] [; note]     (? = uncertain boundary)
+  <bar>[.<beat 1-4>] <label> <lclass peak|build|groove|low>[|<second acceptable lclass>] [?] [!] [; note]
+      ? = uncertain boundary   ! = a drop-like entry the lights must hit (chorus entry, re-entry after a bridge, last chorus)
   end <bar>
-  ev <riser|stop|fill|pickup> <bar>[.<beat>] <bar>[.<beat>]
+  ev <riser|stop|fill|pickup|crash> <bar>[.<beat>] <bar>[.<beat>]
   # evidence notes (free text, kept)
 """
 import sys, os, json, struct, sqlite3, numpy as np
@@ -21,7 +22,7 @@ def flush(cur):
         base = bars[b] if b < len(bars) else bars[-1] + (b - len(bars) + 1) * 4 * per
         nxt = bars[b + 1] if b + 1 < len(bars) else base + 4 * per
         return float(base + (nxt - base) * q / 4)
-    secs = [dict(start_ms=round(ms(t), 1), start_bar=int(t.split('.')[0]), label=l, lclass=c.split('|')[0], alt=(c.split('|')[1] if '|' in c else None), uncertain=u, note=n) for t, l, c, u, n in cur['secs']]
+    secs = [dict(start_ms=round(ms(t), 1), start_bar=int(t.split('.')[0]), label=l, lclass=c.split('|')[0], alt=(c.split('|')[1] if '|' in c else None), uncertain=u, note=n, **({'must_hit': True} if m else {})) for t, l, c, u, n, m in cur['secs']]
     spans = []
     if 'vocals' in F:
         v = 10 * np.log10(np.maximum(F['vocals'], 1e-12)); act = v > np.percentile(v, 95) - 14
@@ -70,7 +71,7 @@ for line in open(lab):
     else:
         body, _, note = line.partition(';'); p = body.split()
         assert all(x in ('peak', 'build', 'groove', 'low') for x in p[2].split('|')), line
-        cur['secs'].append((p[0], p[1], p[2], '?' in p[3:], note.strip()))
+        cur['secs'].append((p[0], p[1], p[2], '?' in p[3:], note.strip(), '!' in p[3:]))
 u = flush(cur); index += [u] if u else []
 json.dump(index, open(f'{out}/index.json', 'w'), indent=0)
 print(len(index), 'tracks')

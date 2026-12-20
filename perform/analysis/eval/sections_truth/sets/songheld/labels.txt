@@ -1,0 +1,783 @@
+@80 medium rock
+# Alanis Morissette - You Oughta Know. Dynamic 90s rock. Vocal-stem clusters repeat exactly 33 bars apart (pre 16/49,
+# lift 22/55, chorus 24/57, tail bar 32/65), third time pre 82, lift 88, chorus 90 and again 100. First verse 0-8 is
+# voice over a sparse guitar (no kit, no bass: bass in bar 7, kit bar 8). After chorus 2 the bass drops out 65-82:
+# vocalise 70-74, then a quiet third verse over drums only. The 2 bars before each chorus are already at chorus level
+# (band hits under "but you're still alive"): build or peak, boundary not required.
+0 verse low
+8 verse groove
+16 prechorus groove|build
+22 prechorus build|peak ?
+24 chorus peak !
+33 verse groove
+49 prechorus groove|build
+55 prechorus build|peak ?
+57 chorus peak !
+66 breakdown low
+74 verse low|groove ; drums only, bass still out
+82 prechorus groove|build
+88 prechorus build|peak ?
+90 chorus peak !
+100 chorus peak ?
+end 109
+ev crash 82 83
+ev stop 65.4 66
+@190 medium punk
+# Avril Lavigne - Sk8er Boi. Loud master (-7 LUFS): level is flat, so the form rests on repetition, the bass stem and
+# the voice. Riff intro 0-8, stop-start verse 8-24 (bass on bar 1 of every 4 only), chorus = the 8-bar chord cycle that
+# returns at 51, 59 (double), 102, 110 (double); chorus 1 at 24 is single + a 2-bar riff tail. Verse 2 is 16 bars + a
+# stop bar (50: fill, bass thins). Voice out 68-77 (riff break), sung bridge 78-94 (2 x 8), third verse 94-102 at a
+# lower level, bar 101 = stop (bass and kit out), last double chorus 102, riff outro 119.
+0 intro groove|peak
+8 verse groove
+24 chorus peak !
+32 instrumental groove|peak ?
+34 verse groove
+51 chorus peak !
+67 instrumental groove|peak ? ; riff break, voice out
+78 bridge groove|peak
+94 verse groove ; third verse, thinner
+102 chorus peak !
+119 outro groove ?
+end 126
+ev fill 49 51
+ev stop 101 102
+@520 medium pop
+# Chappell Roan - HOT TO GO!. Phrases are 8 bars from bar 2 (2-bar count-in chant): the drum stem has its fill bar at 9,
+# 17, 25, 33, 41, 57, 73, so sections start at 10, 18, 26, 34, 42 ... Bars 18-42 return bar for bar at 50-74 (0.87).
+# Chorus = 16 bars ("snap and clap" 26-34, the spelled hook 34-42): highs step up at 26 and 58. Bridge 74-82 over the
+# chorus chords (chant), last chorus 82-98 with the bass pulled for its first bars (82-85, 90-92) at full level.
+# Level is nearly flat (7-9): verse vs chorus rests on repetition and the song's known form.
+0 intro low
+2 intro groove
+10 verse groove
+18 prechorus groove
+26 chorus peak !
+42 verse groove
+50 prechorus groove
+58 chorus peak !
+74 bridge peak|groove ?
+82 chorus peak ?
+98 outro groove ?
+end 107
+@639 medium rnb
+# Beyonce feat. Jay-Z - Crazy In Love. Bass stem gives the skeleton: the horn-riff beat (full bass) is at 0-6 (intro),
+# 20-28 (chorus 1), 40-50 (chorus 2), 68-74 (horns under the end of the rap), 78-94 (double last chorus); verses and
+# the rap (50-68) run on a broken bass, with the 2-bar "uh oh" horn hook at 10, 31 and 58. Bridge 74-78 (thinner).
+# Phase check: the big steps show on beat 4 because the horns/bass have a pickup; the full level is on beat 1 (zoomed
+# at bars 20 and 40), so the stored bar line is kept.
+0 intro peak|groove
+6 verse groove ?
+20 chorus peak !
+28 verse groove
+40 chorus peak !
+50 verse groove ; rap
+68 instrumental peak|groove ? ; chorus beat under the end of the rap
+74 bridge groove|low
+78 chorus peak !
+end 95
+@452 medium pop
+# Bruno Mars - Locked Out Of Heaven. Bars 3-50 return at 51-98 (0.80): chant riff 0-10 / 50-58, verse 10-24 / 58-72
+# (drums out 58-61), pre-chorus 24-32 / 72-80 (drum pattern changes: no fills from 24), chorus 32-50 / 80-98 (bass and
+# drum stems step up at 32; the shout in 30-31 lifts the level). Bridge 98-112. Chorus 3 starts 112 with two full bars,
+# then the kit drops out 114-121 (the hook over bass and claps) and returns at 122 for the second half.
+0 intro groove
+10 verse groove ?
+24 prechorus groove|build
+32 chorus peak !
+50 instrumental groove
+58 verse groove
+72 prechorus groove|build
+80 chorus peak !
+98 bridge groove
+112 chorus peak !
+114 chorus low|peak ? ; kit out
+122 chorus peak !
+130 outro groove
+end 138
+@549 medium alt
+# Chumbawamba - Tubthumping. The 20-bar cycle (chorus 8, "pissing the night away" 4 + verse 8) repeats: bars 13-27
+# return at 33-47 (0.90), the chorus at 31-37, 51-57, 67-73 (0.91-0.98). Bass stem: out 8-11 (voices only before the
+# band slams in at 11: level, bass and drums all step there), thin 18-22 and 38-42 (the quiet female line), out 58-66
+# under the trumpet solo (drums stay), back at 66 for the chorus that repeats to the fade. Chorus 1's first sung bar
+# (10) is over nothing: the entry the lights hit is the band at 11. Labelled to the fade (93); the hidden coda after
+# it is not part of the form.
+0 intro low
+4 intro groove
+8 breakdown low
+11 chorus peak !
+18 verse groove
+30 chorus peak !
+38 verse groove
+50 chorus peak !
+58 solo groove|low ; trumpet, bass out, kit stays
+66 chorus peak !
+88 outro groove ? ; fade
+end 93
+@288 medium pop
+# Belinda Carlisle - Heaven Is a Place on Earth. Level flat (8-9) from bar 9 on. Vocal-stem clusters: the chorus lines
+# (a/b) are at 0-10 (the a cappella intro over drum hits), 32-46, 56-72 and 104-120 (after the key change). Band in at
+# 9 (bass + kit), voice out 11-18. Voice out 74-78 and 80-82 (guitar solo), pre-chorus lines again 88-96 over a
+# thinner kit, 96-104 breakdown (bass in and out, drum breaks), then the last chorus at 104 (the voice's "ooh" pickup
+# is in 103). Verse / pre-chorus split inside 18-32 and 46-56 is not certain; the chorus entries are.
+0 intro groove
+9 intro groove|peak
+18 verse groove
+26 prechorus groove ?
+32 chorus peak !
+46 verse groove ?
+56 chorus peak !
+72 solo groove|peak
+88 prechorus groove
+96 breakdown low|groove
+104 chorus peak !
+end 121
+@189 high pop
+# Avril Lavigne - Girlfriend (164 BPM). Bass stem is unambiguous: out under the chanted hook 0-16 (drums + claps), in
+# for the verse 18-32, out for the pre-chorus 33-39, full for the chorus 40-56; the same again 56-72 / 72-80 / 80-96
+# (bars 28-57 return at 68-97, 0.80); out for the chant bridge 96-112 and the hook 112-118; full last chorus 120-144.
+# Vocal-stem clusters: the chorus lyric of 40-56 is the intro's. Bar 16 is a drum stop.
+0 intro groove|peak
+16 verse groove
+32 prechorus groove|build
+40 chorus peak !
+56 verse groove
+72 prechorus groove|build
+80 chorus peak !
+96 bridge low|groove ; chant over the kit, bass out
+112 chorus groove|build ? ; the hook without bass, as in the intro
+120 chorus peak !
+end 145
+ev stop 16 17
+@369 medium punk
+# Blink-182 - All The Small Things. Loud master, flat level: chorus by repetition (bars 26-38 return at 54-66, 0.84,
+# and at 87-99) and the known form. Guitar alone 0-2 (band in with a fill on beats 3-4 of bar 1), riff 2-10, verse
+# 10-26, chorus + "na na" 26-38, riff with the voice out 38-46, verse 2 46-54, chorus 54-66, instrumental bridge 66-82
+# (voice out), last chorus 82-100.
+0 intro low
+2 intro groove|peak
+10 verse groove
+26 chorus peak !
+38 instrumental groove|peak
+46 verse groove
+54 chorus peak !
+66 bridge groove|build
+82 chorus peak !
+end 101
+@715 high pop
+# Britney Spears - ...Baby One More Time. Vocal-stem clusters and repetition agree: bars 5-30 return at 25-50 (0.79),
+# the chorus 16-24 at 36-44 (0.90) and 64-72 (0.92). Bass in at 4, out 24-26 under the start of verse 2. After chorus 2:
+# "oh baby baby" bridge 44-48 at a lower level, breakdown 48-56 (kit out 49-51, the soft chorus over piano 52-56, a
+# fill in 55), then the full chorus with the counter-melody at 56 and the plain chorus again at 64 and 72.
+0 intro groove
+4 verse groove
+12 prechorus groove|build ?
+16 chorus peak !
+24 verse groove
+32 prechorus groove|build ?
+36 chorus peak !
+44 bridge groove
+48 breakdown low
+56 chorus peak !
+end 80
+ev fill 55 56
+@709 high pop
+# Britney Spears - Toxic. Edges are explicit in every stem: thin string-riff intro 0-9 (the voice starts in bar 8, the
+# beat and bass slam in on bar 9), verse 9-24, pre-chorus 24-32, a 2-bar break (bar 32 silent, voice alone in 33),
+# chorus 34-50 (its last 4 bars are the riff without voice); the same 34 bars later (bars 19-50 return at 53-84, 0.87):
+# verse 50, pre 58, break 66-68, chorus 68-84. Bridge 84-95 with bass out and a thin kit, bass back in the pickup bar
+# 95, kit and full level at 96 for the last chorus.
+0 intro low|groove
+9 verse groove
+24 prechorus groove|build
+32 breakdown low|build
+34 chorus peak !
+50 verse groove
+58 prechorus groove|build
+66 breakdown low|build
+68 chorus peak !
+84 bridge low
+96 chorus peak !
+end 117
+ev stop 32 33
+ev stop 66 67
+@873 medium rnb
+# Michael Jackson - Billie Jean. One groove all the way (level 7-9, kit from bar 0, bass from 2): nothing steps, so the
+# form is the vocal stem's repetition and the known song. Voice in at 14. Bars 30-50 return at 70-90 (0.66): pre-chorus
+# 34-42 / 74-82 (the bass stem is strongest here), chorus line clusters start at 42 and 82 and again from 106 to the
+# fade (42-54 returns at 90-102, 0.68). Voice out 100-106 (guitar lick). A chorus here is "peak" by form, not by level.
+0 intro groove
+14 verse groove
+34 prechorus groove|build
+42 chorus peak !
+54 verse groove
+74 prechorus groove|build
+82 chorus peak !
+102 instrumental groove|peak ?
+106 chorus peak ?
+end 141
+@883 medium hiphop
+# K'naan - Wavin' Flag (152 on the grid, felt at 76). The chorus melody (vocal clusters "cdeeef") is at 8-13, 40-45,
+# 72-77, 80-85, 104-109 and 112-117; chorus phrases start 6, 38, 70, 78, 102, 110. The first one (6-14) is over the kit
+# with almost no bass; the bass stem is full only from 38. Kit breaks in 36-37 and 68-69 lead into the choruses at 38
+# and 70. Rap verses 14-38 and 46-70 (bars 31-46 return at 63-78, 0.85). "Ooh" bridge 86-102 at full level with the
+# bass in and out. Chorus 102 starts without the kit; the kit is back on bar 108 beat 1 (zoomed), two bars before the
+# phrase turns, so that entry is not pinned to one bar. Kit out from 118 (voices + guitar outro).
+0 intro low
+6 chorus groove|peak
+14 verse groove
+38 chorus peak !
+46 verse groove
+70 chorus peak !
+86 bridge groove|peak
+102 chorus low|groove
+108 chorus peak ?
+118 outro low
+end 136
+ev stop 36 38
+ev stop 68 70
+@891 high rock
+# U2 - Beautiful Day. Bass stem: out until 32, in 32-77, patchy 77-96, full 96-128. Verse 1 (7-32) is voice over a drum
+# machine and keys at level 5-6. Chorus 1 = 32-40 (bass and live kit enter, level +3 steps), verse 2 40-56 over the
+# band, chorus 2 56-72 (bars 57-71 return at 97-111, 0.73), bridge 72-96 (kit out 77-83, kit and bass out 92-96 before
+# the re-entry), chorus 3 at 96, and from 112 the last part a step louder. Outro 128.
+0 intro low
+8 verse low|groove
+32 chorus peak !
+40 verse groove
+56 chorus peak !
+72 bridge low|groove
+92 breakdown low ?
+96 chorus peak !
+112 chorus peak ?
+128 outro low
+end 139
+ev stop 92 96
+@907 medium rock
+# U2 & Green Day - The Saints Are Coming. Soft intro 0-22 (voice + organ, no kit, no bass), drum fill 22-24, band riff
+# 24-32 (voice out), verse 32-44, chorus 44-59: the chorus clusters (mix and vocal stem) start at 44 and 88, and bars
+# 42-58 return at 86-102 (0.89); level is one step over the verse. After chorus 1 a stop-start passage 59-76 (level
+# alternates 6 / 8 every 4 bars, cymbal hits), verse 2 76-88, chorus 2 88-106.
+0 intro low
+22 build build ?
+24 instrumental groove|peak
+32 verse groove
+44 chorus peak !
+59 bridge groove|low
+76 verse groove
+88 chorus peak !
+end 107
+ev fill 22 24
+@925 high pop
+# Taylor Swift feat. HAIM - no body, no crime (158 on the grid, felt at 79). Bass stem: out until 32, so verse 1 (16-32)
+# is voice over the kit; chorus 1 at 32 (bass in, level 7 -> 8-9). Chorus clusters "mnop mnop mnoq qqrs" at 32-48 and
+# 72-88 in both the mix and the vocal stem. Kit stop 46-48. Third chorus 112 is sung over guitar only (bass and kit out
+# 112-123); the band re-enters at 123 on the title line (bar 12 of the chorus), all stems step there.
+0 intro low
+8 intro groove
+16 verse groove|low
+32 chorus peak !
+48 instrumental groove|peak ?
+56 verse groove
+72 chorus peak !
+88 instrumental groove|peak ?
+96 verse groove
+112 chorus low
+123 chorus peak !
+end 136
+ev stop 46 48
+@959 medium rock
+# Counting Crows - Mr. Jones. Live band, tempo-mapped grid. Soft start: guitar and voice 0-24 (no bass, light kit),
+# band in at 24 (bass pickup 22-23). Chorus clusters start at 48, 80 and 120 in the mix and in the vocal stem ("ns.."),
+# level 9 against 8; bars 48-63 return at 80-95 (0.67) and 48-56 at 120-128. Bridge 96-120 thinner (bass in and out
+# 96-103). The last chorus runs on as the outro to 155.
+0 intro low
+8 verse low ?
+24 verse groove
+48 chorus peak !
+64 verse groove
+80 chorus peak !
+96 bridge groove|low
+120 chorus peak !
+end 156
+@1311 medium rock
+# Don Henley - The Boys Of Summer (88.7 on the grid: long bars). Drum machine from bar 3; the bass is a synth the bass
+# stem mostly misses. Chorus = the chord cycle "d e e f" that starts at 19, 43, 75 and 83 in the mix clusters (bars
+# 19-27 return at 75-83, 0.88, 43-51 at 83-91, 0.88, 19-28 at 43-52, 0.79); level 9 against 7-8 in the verses. Voice in
+# 11, out 28-30 and 33-35 (turnaround), breakdown 52-56 (level, kit and voice drop), guitar solo 56-67, third verse
+# 67-75, double chorus 75-92, guitar outro 92 at chorus level.
+0 intro low|groove
+11 verse groove
+19 chorus peak !
+28 instrumental groove
+35 verse groove
+43 chorus peak !
+52 breakdown low
+56 solo groove|low
+67 verse groove
+75 chorus peak !
+92 outro peak|groove
+end 102
+@1517 medium punk
+# Fall Out Boy - Thnks fr th Mmrs. Strings and voice 0-11, band in at 11 (bass + kit). Vocal-stem clusters give the
+# chorus exactly: "ijkl mdno ijkk mdnn" at 20-36 and 56-72, and three rounds from 97 (bars 21-38 return at 57-74,
+# 0.91). Break 36-40 (bass out, voice out). After chorus 2 the band rings out in bar 72 and drops from beat 3:
+# breakdown 73-80 (strings, no kit), band back 80, bass out 90-97 under the kit, and the bass re-enters on bar 97 beat 1
+# (zoomed) with the last chorus. Level: verse 7, chorus 8-9.
+0 intro low
+11 verse groove
+20 chorus peak !
+36 breakdown groove|low ?
+40 verse groove
+56 chorus peak !
+73 breakdown low
+80 bridge groove
+90 bridge groove|build ?
+97 chorus peak !
+122 outro low
+end 130
+@1547 medium rock
+# Foo Fighters - Best Of You. Voice and one guitar 0-24 (bass creeps in at 20), kit pickup on beat 4 of bar 24, the band
+# is in on bar 25 beat 1 (zoomed). Chorus = the mix cluster "eemn" with the vocal cluster "kppb" ("the best, the best"):
+# starts 48, 88 and 113 (zoomed: level and kit step on beat 1 of 48 and 88; bar 112 is a stop bar, bass and kit out,
+# then everything on 113). Level is flat (verse 7-8, chorus 8-9): the chorus rests on the clusters. Voice out 67-73.
+# Breakdown 96-104 (bass and kit out), kit returns 104 and the level climbs to the stop.
+0 verse low
+25 verse groove
+40 prechorus groove|build ?
+48 chorus peak !
+67 instrumental groove ?
+73 verse groove
+80 prechorus groove|build ?
+88 chorus peak !
+96 breakdown low
+104 build build
+113 chorus peak !
+end 137
+ev stop 112 113
+@1548 medium rock
+# Foo Fighters - Everlong (158 BPM). Guitar alone 0-11, kit in 11, bass and full level from 14. Loud and flat from there
+# (8-9), so verse / chorus is repetition: bars 36-78 return at 79-121 (0.79), the chorus clusters "llm" start at 56 and
+# 99 (the voice comes in two bars later, 58 and 101), and 102-120 returns at 136-154. Breakdown 121-132 (whisper, bass
+# and kit out), kit creeping back from 124, snare fill in 131, the band back on bar 132 beat 1 (zoomed).
+0 intro low
+11 intro groove
+21 verse groove
+36 instrumental groove ?
+41 verse groove ?
+56 chorus peak !
+78 instrumental groove
+85 verse groove
+99 chorus peak !
+121 breakdown low
+128 build build ?
+132 chorus peak !
+end 159
+ev fill 131 132
+@1549 medium rock
+# Foo Fighters - The Pretender (173 BPM). Quiet guitar and voice 0-24, kit fill in 23, band in 24 (bass 26). Verse and
+# pre-chorus 24-56 at level 5-7, chorus at 8-9: bars 56-75 return at 92-111 (0.91) and at 152-173. Chorus 2 ends in a
+# drop at 114 (level, kit, voice), the bridge rebuilds from 118 (5 -> 8), six bars shouted over the chorus riff 136-142,
+# quiet guitar again 142-150 with a kit fill in 149, and the last chorus from 150 to the end.
+0 intro low
+24 verse groove
+56 chorus peak !
+76 verse groove
+92 chorus peak !
+114 breakdown low
+118 bridge groove|low
+128 bridge groove|build ?
+136 chorus peak|groove ?
+142 breakdown low
+150 chorus peak !
+end 191
+ev fill 23 24
+ev fill 149 150
+@1678 medium rnb
+# Gnarls Barkley - Crazy. One level all the way (8) and a constant kit: the form is in the clusters. The chorus chord
+# cycle "klmlmlmn" and the chorus vocal cluster "fefefefi" are at 16-24, 40-48 and 64-72, identical each time (bars
+# 8-58 return at 32-82, 0.71). Verses 1-16, 24-40, 48-64; after the last chorus the verse chords again to the end.
+# Boundaries are firm; that the chorus is the "peak" is by form, the audio does not get louder.
+0 verse groove
+16 chorus peak !
+24 verse groove
+40 chorus peak !
+48 verse groove
+64 chorus peak !
+72 verse groove ?
+end 82
+@1803 high pop
+# Harry Styles - As It Was (174 BPM). Bass stem: in 4-10 (the synth riff intro), out under verse 1 (10-26), in on bar 26
+# beat 1 for the chorus (zoomed), thin 50-66 (verse 2), in on 66 beat 1 (chorus 2), out 90-100, in on 100 beat 1.
+# Bars 6-52 return at 46-92 (0.70). The chorus block is 24 bars: sung 26-42, the riff 42-50. Fast-sung bridge 90-98
+# without bass, bar 98 is a full stop (kit out too), fill in 99, and the riff comes back with the bass at 100.
+0 intro low
+4 intro peak|groove
+10 verse groove
+26 chorus peak !
+42 instrumental peak ?
+50 verse groove
+66 chorus peak !
+90 bridge groove
+100 instrumental peak !
+end 115
+ev stop 98 99
+ev fill 99 100
+@2096 high pop
+# Katy Perry - Teenage Dream. Edges are explicit: verse 1 over a light kit at level 3-5 (bass from 10), bass and kit
+# step in at 26 (chorus, level 8), bass out at 42 (verse 2, level 6-7), in at 58 (chorus 2, with its extension to 82),
+# everything out 82-86 (the hook over almost nothing), back at 86 for the last chorus at level 9. Bars 12-41 return at
+# 44-73 (0.81), 59-85 at 87-113 (0.89).
+0 intro low
+2 verse low|groove
+18 prechorus low|groove ?
+26 chorus peak !
+42 verse groove
+58 chorus peak !
+82 breakdown low
+86 chorus peak !
+end 111
+@2148 high pop
+# Lady Gaga - Bad Romance. Mix clusters give every block: hook intro "abcd abce" 0-8, "rah rah" 12-16 (and 52-56,
+# 92-99), verse 16-32 / 56-72, the 4-bar pre-chorus with the bass pulled 32-36 / 72-76, chorus part A "mnop mnop"
+# 36-44 / 76-84 / 124-132 (bass and voice step in on 36, 76; kit and bass on 124), chorus part B (the intro hook) 44-52
+# / 84-92 / 132-140. Bars 13-57 return at 53-97 (0.77), 36-55 at 124-143 (0.70). Bridge 100-108, then the kit and bass
+# are out 108-124 (spoken, then sung over chords at a rising level).
+0 intro groove|peak
+8 breakdown low|groove ?
+12 instrumental groove|peak ?
+16 verse groove
+32 prechorus low|build
+36 chorus peak !
+52 instrumental peak|groove ?
+56 verse groove
+72 prechorus low|build
+76 chorus peak !
+92 instrumental peak|groove ?
+100 bridge groove|low
+108 breakdown low
+116 breakdown low|build ?
+124 chorus peak !
+140 outro low ?
+end 143
+@2380 high country
+# Marshmello & Kane Brown - Miles On It. Country vocal on a dance beat; every stem steps together. Verses over a thin
+# kit at level 5-6 (0-16, 28-40), full bass and kit with the chorus at 16-28 and 40-56 (bars 15-28 return at 39-52,
+# 0.92; 40-59 at 72-91, 0.86), bridge 56-64, the chorus sung over the thin kit 64-72 (kit back in 63), full again 72-88.
+0 verse low|groove
+16 chorus peak !
+28 verse low|groove
+40 chorus peak !
+56 bridge low
+64 chorus build|low
+72 chorus peak !
+end 89
+@2275 medium hiphop
+# Macklemore & Ryan Lewis - Can't Hold Us (144 BPM). Vocal clusters "zzAB CDCE" = the sung chorus: 52-60 (over piano
+# and kit, no bass), 60-68 (full), 92-108 (twice), 140-156 (twice). Zoomed: bar 59, 91 and 139 are stop bars (bass out
+# all bar, kit out after beat 1), and bass + full level land on beat 1 of 60, 92, 140. Rap verse 1 12-49 with the bass
+# in for 20-29 and 36-49, verse 2 76-92 (bass from 84): those bassy halves are at chorus level. Chant bridge 108-123
+# without the kit, kit back 123, bass 132.
+0 intro low|groove
+12 verse groove
+20 verse groove|peak ?
+29 verse groove ?
+36 verse groove|peak ?
+49 breakdown low|groove ?
+52 chorus groove|build
+60 chorus peak !
+76 verse groove
+84 verse groove|peak ?
+92 chorus peak !
+108 bridge low
+123 bridge groove|build
+140 chorus peak !
+end 156
+ev stop 59 60
+ev stop 91 92
+ev stop 139 140
+@2272 medium hiphop
+# Mac Miller - The Spins. One level (8-9), the kit never stops: form from the clusters. The sampled sung hook is the
+# chord cycle "qrstqq.." at 32-48 and 72-88 (bars 32-40 return at 40-48 and 72-80, 0.65; 31-47 at 71-87). Rap verses
+# 8-32 and 48-72, a last verse 88-102. Boundaries firm; "peak" for the hook is by form.
+0 intro groove|peak ?
+8 verse groove
+32 chorus peak !
+48 verse groove
+72 chorus peak !
+88 verse groove ?
+end 102
+@2537 medium punk
+# My Chemical Romance - The Sharpest Lives (155 BPM). Loud master: from bar 12 the level is 8-9 throughout. Quiet intro
+# 0-12 (voice and bass, kit out 4-9). Chorus = the mix cluster "jj kk": starts 28, 62 and 93 (bars 12-45 return at
+# 46-79, 0.82; 28-44 and 62-78 at 93-109, 0.86). Zoomed: bars 27, 61 and 92 are stop bars (bass out from beat 2, kit
+# thins) and the full band is on beat 1 of 28, 62, 93. Verse 2 44-54 is thinner (bass out 49-54). Voice out 79-83.
+# From 109 the refrain repeats to the end.
+0 intro low
+12 verse groove
+20 prechorus groove|build ?
+28 chorus peak !
+44 verse groove|low
+54 prechorus groove|build ?
+62 chorus peak !
+79 bridge groove
+93 chorus peak !
+109 chorus peak ?
+end 126
+ev stop 27 28
+ev stop 61 62
+ev stop 92 93
+@2578 high hiphop
+# Nicki Minaj - Super Bass. Edges explicit in all stems: beat and bass in at 8 (rap verse at full level), a break in
+# 22-23 (zoomed: bass and kit out from beat 2 of 23), chorus 24-40 (bars 24-42 return at 88-106 and 56-74 at 88-106,
+# 0.88), the "boom badoom" chant 40-48 with the bass out and the level climbing 5 -> 8, verse 2 48-56, chorus 56-72,
+# bridge 72-80 with kit and bass out, kit back 80 (level 6-8), bar 87 thins to a pickup, bass + kit on 88 beat 1 for
+# the last chorus. The rap verses are as loud as the chorus: groove or peak.
+0 intro low
+4 intro low|groove ?
+8 verse groove|peak
+24 chorus peak !
+40 breakdown low|build
+48 verse groove|peak
+56 chorus peak !
+72 breakdown low
+80 build build|groove
+88 chorus peak !
+end 104
+ev stop 23 24
+@2649 medium alt
+# Of Monsters and Men - Dirty Paws. A folk song with one huge entry: voice and guitar 0-24 at level 3-6, bar 24 is
+# silence, and bass + kit + everything land on bar 25 beat 1 (zoomed) with the instrumental hook. No sung chorus: the
+# hook returns after two-bar stops at 59 and 101 (zoomed: kit and bass back on beat 1, a pickup in the bar before).
+# Between them sung verses over the full band at the same level (groove or peak), and gang "la la" 82-99.
+0 intro low
+8 verse low
+25 instrumental peak !
+32 verse groove|peak
+57 breakdown low ?
+59 instrumental peak !
+66 verse groove|peak
+82 chorus peak|groove
+99 breakdown low ?
+101 instrumental peak !
+118 outro low
+end 124
+ev stop 24 25
+ev stop 57 58.3
+ev stop 99 100.3
+@2749 medium alt
+# Phoenix - 1901. Level flat (8) from the kit entry at 8; bars 17-56 return at 57-96 (0.90). Verse 16-32 / 56-72 with
+# the bass, pre-chorus 32-48 / 72-88 with the bass stem nearly out, and the hook ("fallin'") 48-56 / 88-104 where the
+# bass comes back (zoomed: partly in bar 48 / 88, full from beat 2 of 49 / 89; the mix and vocal clusters change on 48
+# and 88, so the entry is labelled there).
+0 intro low|groove
+8 intro groove
+16 verse groove
+32 prechorus groove|build
+48 chorus peak !
+56 verse groove
+72 prechorus groove|build
+88 chorus peak !
+104 outro groove|peak ?
+end 113
+@2898 medium pop
+# Sabrina Carpenter - Espresso. Level flat (8-9) from bar 4. The song opens on the chorus: mix cluster "bcbc dcbc" and
+# the same vocal clusters at 4-12, 28-36 and twice from 54 (bars 4-14 return at 28-38, 0.70; 13-37 at 39-63, 0.67).
+# The bass stem drops out before each return: bar 27, and 50-54; it is back on 28 and 54. After chorus 2 a 2-bar tag
+# without bass (36-38), then verse 2.
+0 intro low
+4 chorus peak !
+12 verse groove
+20 prechorus groove|build ?
+28 chorus peak !
+36 verse groove
+46 prechorus groove|build
+54 chorus peak !
+70 outro groove|peak ?
+end 74
+@2933 medium hiphop
+# Shaggy feat. Rikrok - It Wasn't Me. Bass and kit never change from bar 8 (level 8): the form is the two voices.
+# The sung hook (vocal cluster "bcbdefef", mix cluster "bcbcdede") is at 8-16, 32-40, 56-64 and 72-80 (bars 8-16
+# return at 72-80, 0.77; 8-39 at 32-63, 0.66); Shaggy's verses between, a sung bridge 64-72. "Peak" for the hook is
+# by form only.
+0 intro low
+8 chorus peak !
+16 verse groove
+32 chorus peak !
+40 verse groove
+56 chorus peak !
+64 bridge groove
+72 chorus peak !
+80 outro groove
+end 88
+@3223 medium alt
+# The Killers - Mr. Brightside (148 BPM). Loud master. Bars 6-54 return at 62-110 (0.75): verse 4-20 / 60-76,
+# pre-chorus to 36 / 92, chorus 36-52 / 92-108. The chorus is where the level row goes from 8 to a steady 9, after a
+# vocal gap (voice out 34-36 and 90-92, in on 36 and 92). Riff with the voice out 52-58. From 108 the "I never" refrain
+# at full level to the end. Kit complete from 11, bass from 8.
+0 intro low
+4 verse groove
+20 prechorus groove ?
+28 prechorus groove|build ?
+36 chorus peak !
+52 instrumental groove|peak
+60 verse groove
+76 prechorus groove ?
+84 prechorus groove|build ?
+92 chorus peak !
+108 outro peak|groove
+end 133
+@3224 medium alt
+# The Killers - Smile Like You Mean It. Level flat (8-9) once the band is in (bar 6-7). Chorus = mix cluster "opdn" with
+# the vocal cluster "e-db": 32-40, 56-64 and 88-104 (bars 31-39 return at 87-95, 0.80; 28-40 at 52-64, 0.67).
+# Synth lead with the voice out 61-70, bridge 70-88 at full level. "Peak" rests on the clusters and the known form.
+0 intro low
+6 intro groove|peak
+16 verse groove
+32 chorus peak !
+40 verse groove
+56 chorus peak !
+64 instrumental groove|peak
+70 bridge groove|peak
+88 chorus peak !
+104 outro groove|peak ?
+end 119
+@3269 medium pop
+# The Weeknd - Blinding Lights (171 BPM). Level flat (8-9) from the kit entry at 8. The bass stem drops out for the two
+# bars before each chorus and before the outro riff (42-44, 82-84, 114-116) and is back on 44, 84, 116. Bars 25-63
+# return at 65-103 (0.78): verse 20-36 / 68-76, pre-chorus to 44 / 84, chorus 44-60 / 84-116 (the second runs on
+# through the bridge lines over the same chords). The synth riff with the voice out: 12-20, 60-68, 116-132.
+0 intro low
+8 intro groove
+12 instrumental groove|peak ?
+20 verse groove
+36 prechorus groove|build ?
+44 chorus peak !
+60 instrumental peak|groove
+68 verse groove
+76 prechorus groove|build ?
+84 chorus peak !
+116 instrumental peak|groove
+132 outro low
+end 140
+@3345 medium rock
+# Train - Hey, Soul Sister. Ukulele and kit at one level (8); the bass stem is empty until 47. Chorus = mix cluster
+# "jklm jkno" with the vocal cluster "mnop mnqr": 20-28, 48-56, 64-80 (bars 20-29 return at 48-57, 0.68). The "hey ay"
+# tag (vocal cluster "abba") is at 0-4, 28-32 and 80-84. Bridge 56-64. The third chorus starts stripped (kit and bass
+# out 64-67) and is full from 67, mid-phrase. "Peak" for the chorus is by form.
+0 intro low|groove
+4 verse groove
+20 chorus peak !
+28 verse groove
+48 chorus peak !
+56 bridge groove
+64 chorus low|groove
+67 chorus peak ?
+80 outro groove|peak ?
+end 85
+@3370 medium alt
+# Twenty One Pilots - Holding On To You. Rap-rock with an unusual form but explicit steps. Bass stem: in 8-17, 24-29,
+# 32-48, 63-73, 80-97. The sung hook (mix cluster "cece") is 24-28 and 88-96 (bars 24-31 return at 92-99, 0.83). A full
+# stop 28-30. Rap verse 32-40 and the sung pre-chorus 40-48 over the band; breakdown 48 (level 3, climbing with the
+# chant from 51); "lean with it" 64-72 at level 8-9 with bass; quiet sung 72-80 (bass out); the band slams back at 80
+# under the rap and stays for the hook at 88.
+0 intro low
+4 verse groove
+16 prechorus groove
+24 chorus peak !
+28 breakdown low
+32 verse groove
+40 prechorus groove|peak ?
+48 breakdown low
+56 build build|low ?
+64 chorus peak !
+72 bridge low|groove
+80 verse peak|groove
+88 chorus peak !
+end 97
+ev stop 28 30
+@3701 high alt
+# alt-J - Breezeblocks. GRID: the stored downbeat is two beats off. Every big step lands on beat 3 of a stored bar
+# (zoomed at 15, 47, 83: bass and level arrive on beat 3; at 31 and 71 the band stops after beat 1), and the blocks
+# are then 16 / 16 / 24 / 12 bars. Labels are written on those beats (bar.3), not moved to the stored bar line.
+# Quiet verses (voice, then a light kit from 7.3; again 31.3-47.3 without bass), the full band with bass at 15.3 and
+# 47.3, breakdown 71.3-83.3 (almost nothing), and the "please don't go" refrain with the full band from 83.3 to the end.
+0 intro low
+7.3 verse low|groove
+15.3 chorus peak !
+31.3 verse low|groove
+47.3 chorus peak !
+71.3 breakdown low
+83.3 chorus peak !
+end 139
+@3767 high pop
+# OneRepublic - Counting Stars. Edges explicit and zoomed. A cappella hook 0-10, band 10, verse 17-26 with the bass out,
+# pre-chorus 26-36 with it, a 2-bar stop 36-38, chorus on bar 38 beat 1. Bars 29-54 return at 65-90 (0.87): a short
+# quiet verse 56-62, the band back on 62 (pre-chorus at chorus level), stop 72-74, chorus on 74 beat 1. Bridge 90-103
+# (claps and voices, then a full stop 100-103); the band re-enters in the middle of bar 103 (beat 3), two beats before
+# the phrase turns at 104, so that entry is written on 103.3 and is not one of the must-hit entries.
+0 intro low
+10 intro groove
+17 verse groove
+26 prechorus groove|build
+36 breakdown low
+38 chorus peak !
+56 verse groove|low
+62 prechorus groove|peak
+72 breakdown low
+74 chorus peak !
+90 bridge low
+103.3 chorus peak ?
+end 127
+ev stop 36 38
+ev stop 72 74
+ev stop 100 103.3
+@3813 high alt
+# Bastille - Pompeii. Edges explicit and zoomed: chant intro 0-9, kit 9, verse with bass 17, bar 25 thins (bass out,
+# kit out after beat 2) and the chorus lands on 26 beat 1 (level 6 -> 9); the same at 54 -> 55 and 87 -> 88. Bars 25-38
+# return at 54-67 (0.95) and 87-99 (0.92). Chant break 38-42, bridge 71-88 (kit out to 78, bass 83-86), chant outro 104.
+0 intro low
+9 intro groove
+17 verse groove
+26 chorus peak !
+38 breakdown low|groove
+42 verse groove
+55 chorus peak !
+71 bridge low
+78 bridge groove|build
+88 chorus peak !
+104 outro low
+end 112
+ev stop 25.3 26
+ev stop 54.3 55
+ev stop 87.3 88
+@3859 high pop
+# Miley Cyrus - Party In The USA. Bass stem: out for the two bars before each chorus (16-18, 40-42, 58-60) and in on
+# beat 1 of 18, 42 and 60 (zoomed; the kit's pickup is in the bar before, which is why the steps show on beat 2-4).
+# Chorus = 10 bars, mix cluster "lmno lm popm": 18-28, 42-52, 60-70, 70-80 (bars 18-28 return at 60-70, 0.85; 5-29 at
+# 29-53, 0.78). A 2-bar turn 28-30 with bass and kit out. Bridge 52-58.
+0 intro low
+4 verse groove
+16 prechorus groove|build
+18 chorus peak !
+28 breakdown low|groove ?
+30 verse groove
+40 prechorus groove|build
+42 chorus peak !
+52 bridge groove
+58 prechorus groove|build ?
+60 chorus peak !
+end 80
+@3873 medium country
+# Jo Dee Messina - I'm Alright. Live country band, near-flat level (verse 7, chorus 8-9, the kit a step up). Chorus =
+# mix cluster "nopq" starting 16, 34 and 59 (bars 16-26 return at 34-44, 0.71, and 17-26 at 60-69, 0.69). Voice out
+# 44-50 (solo), bridge 50-59. The chorus bar rests on the clusters; a bar either way cannot be ruled out for 34 and 59.
+0 intro groove
+4 verse groove
+16 chorus peak !
+26 verse groove
+34 chorus peak !
+44 solo groove|peak
+50 bridge groove
+59 chorus peak !
+end 77
