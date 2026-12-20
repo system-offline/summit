@@ -2,6 +2,11 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 23 · 2026-12-20 · 700122f
+- **Bulk light shows listen to the music:** when you generate shows for more than a few tracks, Summit makes them straight away as before, then runs a "listening pass" in the background with the section model and remakes each show with its sections. A bar under Light shows says how far it has got and how long is left, with a stop button; it pauses while a deck plays and never touches a show you've edited. Each track is listened to once. On 45 rock, pop and hip-hop test tracks, choruses lit on the right beat go from 54% to 71%.
+- **The last chorus is the biggest:** in songs, the final chorus (or the return after the bridge) gets the full look; earlier choruses sit a step lower so the end lands harder.
+- **Half-tempo songs:** a slow-stored song with a clear backbeat at double speed is analysed at that speed for its show (your beat grid is untouched; the show note says so).
+
 ## Release 22 · 2026-12-20 · 6b5d4a8
 - **Tag anything, instantly:** select any number of tracks anywhere (Library, Search, Playlists, Perform and Lighting browsers, Map, Tree, Downloads, deck titles), right-click › Add Tag or Remove Tag. Changes apply at once, one ⌘Z undoes the whole batch, and a short toast confirms it. ⌘T opens a type-to-filter tag palette. Your rekordbox My Tags are in: your beat words under Groove, your sound words under Sound.
 - **Filter the Library by tags and BPM:** the TAGS menu next to Filter includes or excludes tags (any or all) and sets a BPM range, with ±4/±8 around a tempo and optional half/double-time; active filters show as chips. A Tags column shows each track's tags, and Grouped sorts the list by a category.
