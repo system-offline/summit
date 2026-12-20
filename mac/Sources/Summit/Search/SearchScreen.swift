@@ -307,7 +307,7 @@ struct SearchScreen: View {
                     VStack(spacing: Tokens.s2) {
                         Text(L("search.simWaitHead", en: "Summit is still listening to this track"))
                             .font(Typo.body(14, .semibold)).foregroundStyle(Tokens.text)
-                        Text(L("search.simWaitBody", en: "New tracks are analysed in the background, usually within a few minutes. Its similar songs appear here by themselves."))
+                        Text(L("search.simWaitBody", en: "New tracks are analyzed in the background, usually within a few minutes. Its similar songs appear here by themselves."))
                             .font(Typo.small).foregroundStyle(Tokens.muted).multilineTextAlignment(.center).frame(maxWidth: 420)
                     }
                     .padding(.top, Tokens.s6 * 2)

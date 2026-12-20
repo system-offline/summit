@@ -75,8 +75,15 @@ enum UILint {
     /// Lint the window of a `UIHost`. Pumps briefly first so the accessibility tree is current.
     static func check(host h: UIHost, screen: String, state: String, options: Options = Options()) -> [Violation] {
         enableAccessibility(h)
+        // Regions tile the window. The shell's own (top bar, main, player bar) first; a sidebar anchor that overlaps
+        // them is a stale one (left by a sidebar that slid away) and is dropped.
         var regions: [String: CGRect] = [:]
-        for id in options.regionIDs { if let f = h.frame(id), f.width > 1, f.height > 1 { regions[id] = f } }
+        let ordered = options.regionIDs.filter { $0.hasPrefix("shell.") } + options.regionIDs.filter { !$0.hasPrefix("shell.") }
+        for id in ordered {
+            guard let f = h.frame(id), f.width > 1, f.height > 1 else { continue }
+            if regions.values.contains(where: { let i = $0.intersection(f); return !i.isNull && i.width > 1 && i.height > 1 }) { continue }
+            regions[id] = f
+        }
         regions.merge(options.extraRegions) { $1 }
         var out = check(root: h.host, size: h.size, screen: screen, state: state, regions: regions, options: options)
         if options.checkChildWindows { out += childWindows(of: h.window, screen: screen, state: state, size: h.size, options: options) }
@@ -234,7 +241,7 @@ extension UILint {
                 guard let o = e as? NSObject, depth < 80 else { continue }
                 if (Self.kv(o, "isAccessibilityHidden") as? Bool) == true { continue }
                 let role = Self.kv(o, "accessibilityRole") as? String ?? ""
-                if role == "AXRow" || role == "AXColumn" || role == "AXScrollBar" { continue }   // table cells: AppKit labels, checked as views
+                if role == "AXColumn" || role == "AXScrollBar" { continue }   // a column repeats its rows' cells
                 var myIndex = parent
                 var myClip = clip
                 if o !== root, let fv = Self.kv(o, "accessibilityFrame") as? NSValue, let f = toRoot(fv.rectValue), f.width > 0, f.height > 0 {
@@ -338,7 +345,7 @@ extension UILint {
                         texts.append(TextBox(name: name, ink: seen, string: string))
                     }
                     if g.endsWithEllipsis, !endsWithEllipsis(string), !isData(string) {
-                        add(.truncated, name, p.frame, nil, nil, "drawn with a trailing \"…\"")
+                        add(.truncated, name, p.frame, nil, nil, "drawn with a trailing \"…\"" + (string.count > 60 ? " (full: \"\(string.prefix(200))\")" : ""))
                     }
                     if let st, g.lines >= 2, isShort(st.text) {
                         add(.wrapped, name, p.frame, nil, nil, "\(g.lines) lines")
