@@ -35,6 +35,7 @@ struct PerformScreen: View {
     }
 
     var body: some View {
+        let _ = { if PerfDebug.on { Self._printChanges() } }()
         GeometryReader { g in
             let compact = g.size.height < 640 || g.size.width < 900
             let narrow = g.size.width < 1000
@@ -53,13 +54,13 @@ struct PerformScreen: View {
                 ForEach(0..<(four ? 2 : 1), id: \.self) { pair in
                     if pair == 1 { Hairline() }
                     HStack(spacing: 0) {
-                        PerformDeckPanel(d: 2 * pair, model: model, compact: compact || four, features: !tight)
+                        PerformDeckPanel(d: 2 * pair, model: model, compact: compact || four, features: !tight).equatable()
                         Hairline(.vertical)
-                        PerformMixerPanel(model: model, compact: compact || four, pair: pair)
+                        PerformMixerPanel(model: model, compact: compact || four, pair: pair).equatable()
                             .fixedSize(horizontal: !four, vertical: false)
                             .frame(width: four ? 250 : nil)   // both rows' channel strips line up
                         Hairline(.vertical)
-                        PerformDeckPanel(d: 2 * pair + 1, model: model, compact: compact || four, features: !tight)
+                        PerformDeckPanel(d: 2 * pair + 1, model: model, compact: compact || four, features: !tight).equatable()
                     }
                     // [fourdeck] every deck keeps pads, loops and beat jump: 170 is the least that holds them
                     // [fixperf] 2 decks (full size): 290 holds every deck control (was 262: they spilled into the strip
@@ -88,9 +89,11 @@ struct PerformScreen: View {
                 .frame(maxHeight: .infinity)
             }
         }
-        .background(PerformDisplayLinkHost(model: model).frame(width: 1, height: 1), alignment: .topLeading)
+        .background(PerformActiveDisplayHost(model: model).frame(width: 1, height: 1), alignment: .topLeading)
         .background(Tokens.bg)
-        .onAppear(perform: appear)
+        // [perfui] appear() when shown, also when coming back from behind another screen (KeepAlive). A leaf reads
+        // screenActive so this body doesn't depend on it.
+        .background(ScreenActiveHook { on in if on { appear() } })
         // Space never starts the player here (AppDelegate), but a menu's Play or a media key could: the decks win.
         .onChange(of: player.isPlaying) { _, playing in if playing { model.pausePlayer() } }
         .onChange(of: library.revision) { _, _ in model.genres = model.genres }
@@ -276,6 +279,8 @@ struct PerformScreen: View {
         }
         .overlay(alignment: .bottomTrailing) {
             // [fourdeck] Also ⌘= / ⌘− (and ⌘+), pinch and scroll on the lanes.
+            // [perfui] Only while Perform shows: a kept-alive, hidden Perform must not take ⌘= / ⌘− / ⌥⌘V.
+            WhenScreenActive {
             HStack(spacing: 0) {
                 PerformAccentToggle()   // [accents] accent markers on the lanes, off by default
                 IconButton("minus.magnifyingglass", size: 10, help: PerfS.zoomOutHelp) { PerformWaveZoom.zoom(by: 1.5) }
@@ -288,6 +293,7 @@ struct PerformScreen: View {
             .background {   // ⌘+ (⌘⇧=) as well
                 Button("") { PerformWaveZoom.zoom(by: 1 / 1.5) }.keyboardShortcut("+", modifiers: .command)
                     .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+            }
             }
         }
     }

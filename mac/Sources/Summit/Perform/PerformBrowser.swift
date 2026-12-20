@@ -212,6 +212,7 @@ struct PerformBrowserPane: View {
     }
 
     var body: some View {
+        let _ = { if PerfDebug.on { Self._printChanges() } }()
         let rows = state.rows(library, playlists, genres: model.genres, match: match)
         let editable = editablePlaylist
         let canReorder = editable != nil && state.sort.column == nil && state.sort.ascending && state.appliedQuery.isEmpty && !state.onlyMatches

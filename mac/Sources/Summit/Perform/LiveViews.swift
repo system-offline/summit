@@ -55,6 +55,7 @@ struct PerformLiveText: NSViewRepresentable {
     func updateNSView(_ l: PerformLiveLabel, context: Context) {
         l.model = model
         l.provider = provider
+        model.setSink(l, suspended: !context.environment.screenActive)
         l.render(model)
     }
 }
@@ -148,20 +149,42 @@ struct PerformLevelMeter: NSViewRepresentable {
         v.cue = cue
         return v
     }
-    func updateNSView(_ v: PerformLevelMeterView, context: Context) { v.model = model; v.cue = cue }
+    func updateNSView(_ v: PerformLevelMeterView, context: Context) {
+        v.model = model; v.cue = cue
+        model.setSink(v, suspended: !context.environment.screenActive)
+    }
+}
+
+/// [perfui] The frame driver's host, off while Perform is hidden behind another screen (KeepAlive).
+struct PerformActiveDisplayHost: View {
+    let model: PerformModel
+    @Environment(\.screenActive) private var active
+    var body: some View { PerformDisplayLinkHost(model: model, active: active) }
 }
 
 /// Hosts the frame driver: the display link follows the screen this view is on.
 struct PerformDisplayLinkHost: NSViewRepresentable {
     let model: PerformModel
-    func makeNSView(context: Context) -> HostView { let v = HostView(); v.model = model; return v }
-    func updateNSView(_ v: HostView, context: Context) { v.model = model }
+    /// [perfui] false while Perform is kept alive behind another screen: no frame driver from here.
+    var active = true
+    func makeNSView(context: Context) -> HostView { let v = HostView(); v.model = model; v.active = active; return v }
+    func updateNSView(_ v: HostView, context: Context) {
+        v.model = model
+        if v.active != active { v.active = active; v.follow() }
+    }
     final class HostView: NSView {
         weak var model: PerformModel?
+        var active = true
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            MainActor.assumeIsolated {
-                if window != nil { model?.attachDisplay(self) } else { model?.detachDisplay() }
+            MainActor.assumeIsolated { follow() }
+        }
+        /// Drive frames while in a window and active; let go (only if we are the driver) otherwise.
+        func follow() {
+            if window != nil && active {
+                if model?.drivingView !== self { model?.attachDisplay(self) }
+            } else if model?.drivingView === self {
+                model?.detachDisplay()
             }
         }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -238,6 +261,7 @@ struct PerformPlayheadMarker: NSViewRepresentable {
     }
     func updateNSView(_ v: PerformPlayheadView, context: Context) {
         v.model = model; v.deck = deck; v.duration = duration; v.color = NSColor(color)
+        model.setSink(v, suspended: !context.environment.screenActive)
         v.render(model)
     }
 }

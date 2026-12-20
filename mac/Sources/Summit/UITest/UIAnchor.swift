@@ -42,7 +42,8 @@ private struct UIAnchorModifier: ViewModifier {
     let id: String
     @Environment(\.uiAnchorsOff) private var off
     func body(content: Content) -> some View {
-        if off { content } else { content.background(GeometryReader { g in UIAnchorProbe(id: id, f: g.frame(in: .global)) }) }
+        // Same structure either way (an if / else around `content` would rebuild the anchored subtree on a toggle).
+        content.background { if !off { GeometryReader { g in UIAnchorProbe(id: id, f: g.frame(in: .global)) } } }
     }
 }
 

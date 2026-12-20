@@ -18,7 +18,12 @@ struct PerformShake: GeometryEffect {
     }
 }
 
-struct PerformDeckPanel: View {
+/// [perfui] Equatable on its inputs: PerformScreen's body re-runs (an @AppStorage notification, a route switch) must not
+/// re-evaluate every deck panel; the panel's own state, environment and observed model reads still update it.
+struct PerformDeckPanel: View, Equatable {
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.d == b.d && a.model === b.model && a.compact == b.compact && a.features == b.features
+    }
     let d: Int
     let model: PerformModel
     let compact: Bool
@@ -43,6 +48,7 @@ struct PerformDeckPanel: View {
     }
 
     var body: some View {
+        let _ = { if PerfDebug.on { Self._printChanges() } }()
         HStack(spacing: Tokens.s3) {
             if d % 2 == 0 { pitchColumn }
             VStack(alignment: .leading, spacing: four ? 4 : 7) {

@@ -100,7 +100,12 @@ struct ScreenHost: View {
     @ViewBuilder var screen: some View {
         // Windows agent: the main window's route points at a screen that lives in its own window (e.g. after Back).
         if router === model.router, let e = ShellWindows.shared?.entry(slot: router.screen) { ShellElsewhere(entry: e) } else {
-        switch router.screen {
+        KeepAliveStack(current: router.screen) { s in screenView(s) }   // [perfui] Perform stays alive across switches
+        }
+    }
+
+    @ViewBuilder private func screenView(_ s: Screen) -> some View {
+        switch s {
         case .map: MapScreen()
         case .tagging: TaggingScreen()
         case .tree: TreeScreen()
@@ -114,7 +119,6 @@ struct ScreenHost: View {
         case .downloads: DLScreen()   // [downloads]
         case .sync: SyncScreen()
         case .settings: SettingsScreen()
-        }
         }
     }
 }

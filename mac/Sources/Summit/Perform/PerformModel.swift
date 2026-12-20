@@ -335,7 +335,26 @@ final class PerformModel {
         sinks.append(PerformWeakSink(value: s))
     }
 
-    func removeSink(_ s: PerformFrameSink) { sinks.removeAll { $0.value == nil || $0.value === s } }
+    /// [perfui] Sinks on a kept-alive screen that is hidden (KeepAlive) are skipped by the frame loop.
+    @ObservationIgnored private var suspendedSinks = Set<ObjectIdentifier>()
+
+    func setSink(_ s: PerformFrameSink, suspended: Bool) {
+        let id = ObjectIdentifier(s)
+        if suspended { suspendedSinks.insert(id) } else if !suspendedSinks.isEmpty { suspendedSinks.remove(id) }
+    }
+
+    @inline(__always) private func renderAll() {
+        if suspendedSinks.isEmpty {
+            for s in sinks { s.value?.render(self) }
+        } else {
+            for s in sinks { if let v = s.value, !suspendedSinks.contains(ObjectIdentifier(v)) { v.render(self) } }
+        }
+    }
+
+    func removeSink(_ s: PerformFrameSink) {
+        sinks.removeAll { $0.value == nil || $0.value === s }
+        suspendedSinks.remove(ObjectIdentifier(s))
+    }
 
     private func onFrame(_ f: EngineFrame, _ t: Double) {
         let t0 = CACurrentMediaTime()
@@ -346,7 +365,7 @@ final class PerformModel {
         // [xdjaz] Controller requests (LOAD, TRACK SEARCH, instant double): every 3rd frame (~50 ms).
         eventPoll += 1
         if eventPoll % 3 == 0 { pollControllerEvents() }
-        for s in sinks { s.value?.render(self) }
+        renderAll()
         updateIdle(f)
         record(t0: t0, target: t)
     }
@@ -395,7 +414,7 @@ final class PerformModel {
             for d in 0..<Self.maxDecks { playhead[d] = smoothers[d].position(f.deck(d), at: t) }
             sync(f)
         }
-        for s in sinks { s.value?.render(self) }
+        renderAll()
     }
 
     private func resetStats() {

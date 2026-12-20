@@ -229,6 +229,13 @@ struct PerformFXStrip: View {
     /// Narrow windows show one Beat FX unit at a time (FX1 / FX2 tabs).
     @AppStorage("perform.fx.tab") private var tab = 0
     @State private var fx = PerformFXModel.shared
+    @State private var polling = false
+    /// One appear / disappear per transition (the model counts users).
+    private func setPolling(_ on: Bool) {
+        guard on != polling else { return }
+        polling = on
+        if on { fx.appear() } else { fx.disappear() }
+    }
     private var stems: PerformStemsModel { PerformStemsModel.shared }
 
     var body: some View {
@@ -256,8 +263,7 @@ struct PerformFXStrip: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onAppear { fx.appear() }
-        .onDisappear { fx.disappear() }
+        .background(ScreenActiveHook { on in setPolling(on) })   // [perfui] KeepAlive: no FX polling while hidden
     }
 
     private var toggleButton: some View {

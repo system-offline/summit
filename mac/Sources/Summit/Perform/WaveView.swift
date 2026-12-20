@@ -509,6 +509,7 @@ struct PerformWaveLane: NSViewRepresentable {
 
     func updateNSView(_ v: PerformWaveView, context: Context) {
         v.model = model
+        model.setSink(v, suspended: !context.environment.screenActive)   // [perfui] hidden kept-alive screen
         if v.toolTip != help { v.toolTip = help }
     }
 }
