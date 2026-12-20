@@ -228,3 +228,87 @@ private func waitFor(_ m: DLModel, _ seconds: Double = 30, _ ok: @MainActor () -
     #expect(r.added == 2)
     #expect(r.errors == ["/tmp/a \"quoted\".m4a -> SC · Deep Cuts", "/tmp/b.m4a -> BC · Purchases"])
 }
+
+// MARK: - [fixdl] the Apple Music hand-off folder (QA library #17)
+
+/// A scratch "home" with Music's preferences pointing the media folder somewhere (or nowhere).
+private func scratchHome(mediaFolder: URL?) throws -> URL {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("dl-home-\(UUID().uuidString)")
+    let prefsDir = home.appendingPathComponent("Library/Preferences")
+    try FileManager.default.createDirectory(at: prefsDir, withIntermediateDirectories: true)
+    if let mediaFolder {
+        let plist: [String: Any] = ["media-folder-url": mediaFolder.absoluteString, "other": 1]
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
+        try data.write(to: prefsDir.appendingPathComponent("com.apple.Music.plist"))
+    }
+    return home
+}
+
+/// Never relative to the working directory: an unattached model (Settings opened first) used to resolve
+/// "Automatically Add to Music.localized" against the process's cwd.
+@MainActor
+@Test func handoffFolderIsAbsoluteAndIndependentOfTheWorkingDirectory() throws {
+    let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).resolvingSymlinksInPath().path
+    let m = DLModel()
+    m.resolveHandoff()
+    #expect(m.handoffDir.hasPrefix("/"), "\(m.handoffDir)")
+    #expect(!URL(fileURLWithPath: m.handoffDir).resolvingSymlinksInPath().path.hasPrefix(cwd + "/"), "\(m.handoffDir) is under the working directory \(cwd)")
+    #expect(m.handoffDir.hasSuffix("/Automatically Add to Music.localized"))
+    #expect(m.handoffDir.hasPrefix(FileManager.default.homeDirectoryForCurrentUser.path + "/") || m.handoffDir.hasPrefix("/Volumes/"))
+}
+
+/// Music's own media folder (from its preferences, read only), else the standard one; a missing folder is reported
+/// and Send refuses without creating anything.
+@MainActor
+@Test func handoffFolderComesFromMusicsPreferences() async throws {
+    // 1. Preferences name a media folder on another disk: its Auto-Add folder is used.
+    let media = FileManager.default.temporaryDirectory.appendingPathComponent("dl-media-\(UUID().uuidString)/Media.localized")
+    let auto = media.appendingPathComponent("Automatically Add to Music.localized")
+    try FileManager.default.createDirectory(at: auto, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: media.deletingLastPathComponent()) }
+    let home = try scratchHome(mediaFolder: media)
+    defer { try? FileManager.default.removeItem(at: home) }
+    #expect(DLEnv.defaultHandoff(home: home) == auto.path)
+    let defaults = try #require(UserDefaults(suiteName: "summit.fixdl.\(UUID().uuidString)"))
+    let m = DLModel()
+    m.home = home; m.defaults = defaults
+    m.resolveHandoff()
+    #expect(m.handoffDir == auto.path)
+    #expect(m.handoffProblem == nil)
+    #expect(!m.handoffIsCustom)
+
+    // 2. No preferences: the standard folder under that home; it doesn't exist, so it's a problem, not created.
+    let bare = try scratchHome(mediaFolder: nil)
+    defer { try? FileManager.default.removeItem(at: bare) }
+    let std = bare.appendingPathComponent("Music/Music/Media.localized/Automatically Add to Music.localized").path
+    #expect(DLEnv.defaultHandoff(home: bare) == std)
+    m.home = bare
+    m.resolveHandoff()
+    #expect(m.handoffDir == std)
+    #expect(m.handoffProblem != nil)
+    #expect(m.handoffProblem?.contains(std) == true)
+
+    // 3. A relative "custom" folder is ignored; an absolute one wins and shows Reset.
+    defaults.set("Automatically Add to Music.localized", forKey: DLEnv.handoffKey)
+    m.resolveHandoff()
+    #expect(m.handoffDir == std)
+    m.setHandoff(auto.path)
+    #expect(m.handoffDir == auto.path && m.handoffIsCustom && m.handoffProblem == nil)
+    m.setHandoff(nil)
+    #expect(m.handoffDir == std)
+
+    // 4. Attached (not a scratch run) with the folder missing: Send refuses, and nothing is created in the home.
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dl-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let core = try SummitCore(path: dir.appendingPathComponent("core.db").path)
+    let a = DLModel()
+    a.home = bare; a.defaults = defaults
+    await a.attach(core: core, service: nil, music: DLFakeMusic(handoff: dir.appendingPathComponent("never"), library: dir.appendingPathComponent("lib")),
+                   dataDir: dir, libraryRoot: "", scratch: false)
+    #expect(a.handoffDir == std && a.handoffProblem != nil)
+    a.send([1, 2])
+    #expect(!a.sending)
+    #expect(!FileManager.default.fileExists(atPath: bare.appendingPathComponent("Music").path))
+    a.detach()
+}

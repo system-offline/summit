@@ -123,15 +123,23 @@ struct LightRoleTag: View {
 
 /// Lighting toolbar: who leads, who is blending in and how far, the layers; Hold pins the lead where it is.
 struct LightFollowIndicator: View {
+    /// [fixlight] Narrow toolbars: Hold as a pin icon (its tooltip says what it does).
+    var holdIconOnly = false
     private var m: LightModel { LightModel.shared }
     private var perf: PerformModel { PerformModel.shared }
 
     var body: some View {
         let s = m.mix
         HStack(spacing: 5) {
-            ForEach(0..<max(2, min(perf.deckCount, Lighting.decks)), id: \.self) { d in chip(d, s) }
+            // [fixlight] Room for every deck's chip whatever the deck count, so Hold and what follows it stay put
+            // when you switch between 2 and 4 decks.
+            HStack(spacing: 5) {
+                ForEach(0..<max(2, min(perf.deckCount, Lighting.decks)), id: \.self) { d in chip(d, s) }
+            }
+            .frame(width: CGFloat(Lighting.decks) * 25 - 5, alignment: .leading)
             Button { m.setHold(s.hold == nil ? s.lead : nil) } label: {
-                Label(LightMixText.hold, systemImage: s.hold == nil ? "pin" : "pin.fill")
+                if holdIconOnly { Image(systemName: s.hold == nil ? "pin" : "pin.fill") }
+                else { Label(LightMixText.hold, systemImage: s.hold == nil ? "pin" : "pin.fill") }
             }
             .buttonStyle(FlatButtonStyle(.outline, active: s.hold != nil, compact: true))
             .fixedSize()

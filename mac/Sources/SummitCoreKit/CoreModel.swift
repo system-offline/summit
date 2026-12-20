@@ -241,11 +241,15 @@ public final class CoreModel {
     /// Re-read status (cheap) and, unless `light`, the report, folders, failures and backups.
     public func refresh(light: Bool = false) async {
         guard let backend else { return }
-        let r = await Task.detached(priority: .utility) { () -> (CoreStatus?, [CoreWatchFolder]) in
-            (try? backend.core.status(), (try? backend.core.watchFolders()) ?? [])
+        let r = await Task.detached(priority: .utility) { () -> (CoreStatus?, [CoreWatchFolder], [String: Int]?) in
+            (try? backend.core.status(), (try? backend.core.watchFolders()) ?? [],
+             ((try? backend.json("ml.status")) as? [String: Any])?["counts"] as? [String: Int])
         }.value
-        status = r.0
-        folders = r.1
+        // [fixlib] Publish only changes: every Settings section reads these, an unchanged poll must not re-render.
+        let enc = JSONEncoder(); enc.outputFormatting = .sortedKeys
+        if (try? enc.encode(r.0)) != (try? enc.encode(status)) { status = r.0 }
+        if r.1 != folders { folders = r.1 }
+        if let ml = r.2, ml != mlCounts { mlCounts = ml }
         // A scan changed the library: reload it (new files, moved, missing).
         let scanAt = r.1.compactMap(\.lastScanAt).max()
         let n = r.0?.counts.tracks
@@ -286,6 +290,10 @@ public final class CoreModel {
     }
 
     public var analysisRunning: Bool { status?.analysis.running ?? false }
+    /// [fixlib] Sound-fingerprint counts (ml.status), refreshed with `status`.
+    public private(set) var mlCounts: [String: Int] = [:]
+    /// [fixlib] The analysis numbers every screen shows (top bar, Settings › Analysis, Sound features): one source.
+    public var analysis: AnalysisSummary { AnalysisSummary(analysis: status?.analysis.counts ?? [:], ml: mlCounts) }
 
     public func setAnalysis(running: Bool) {
         guard let core else { return }

@@ -129,9 +129,17 @@ struct VizStageScreen: View {
                         Button { haze = h } label: { Text(h.title) + Text(h == haze ? "  ✓" : "") }
                     }
                 } label: {
-                    Text(L("viz.haze", en: "Haze", ja: "ヘイズ") + " · " + haze.title).labelStyle(10)
+                    // [fixlight] Looks like a control, not a caption (QA lighting.md 7): outline + chevron.
+                    HStack(spacing: 4) {
+                        Text(L("viz.haze", en: "Haze", ja: "ヘイズ") + " · " + haze.title).labelStyle(10)
+                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(Tokens.muted)
+                    }
+                    .padding(.horizontal, 8).frame(height: 22)
+                    .overlay(RoundedRectangle(cornerRadius: Tokens.radius).strokeBorder(Tokens.tube.opacity(0.32), lineWidth: 1))
+                    .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help(L("viz.haze.help", en: "Haze in the room (changes the preview only)", ja: "会場のヘイズ（プレビューのみ）"))
             } else {
                 Text(L("viz.haze", en: "Haze", ja: "ヘイズ")).labelStyle(10).fixedSize()
                 Segmented(selection: $haze, options: VizHaze.allCases.map { ($0, $0.title) }, compact: true).fixedSize()

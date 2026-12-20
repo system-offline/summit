@@ -247,7 +247,7 @@ final class SVPQueue {
             }
         case .failed:
             finishedRun()
-            app?.toasts.error(SVPS.failed(rec.spec.title, rec.error ?? ""))
+            app?.toasts.error(SVPS.failed(rec.spec.title, SVPS.humanError(rec.error ?? "")))
         default: break
         }
     }

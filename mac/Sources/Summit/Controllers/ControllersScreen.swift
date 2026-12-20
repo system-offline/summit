@@ -19,6 +19,7 @@ struct CtlScreen: View {
             Hairline()
             if tab == 0 { midi } else { CtlLinkView(model: model, library: library.tracks) }
         }
+        .uiAnchor("ctl.screen")
         .background(Tokens.bg)
         .onAppear { model.appear() }
         .onDisappear { model.disappear() }
@@ -38,7 +39,9 @@ struct CtlScreen: View {
 
     private var header: some View {
         HStack(spacing: Tokens.s3) {
-            Segmented(selection: $tab, options: [(0, CtlS.tabMidi), (1, CtlS.tabLink)], compact: true).frame(width: 300)
+            // [fixlight] At the content's left edge (a fixed 300 pt frame centred it ~85 pt in; QA lighting.md 14).
+            Segmented(selection: $tab, options: [(0, CtlS.tabMidi), (1, CtlS.tabLink)], compact: true).fixedSize()
+                .uiAnchor("ctl.tabs")
             Spacer()
             if let e = model.error {
                 Text(e).font(Typo.body(11)).foregroundStyle(Tokens.danger).lineLimit(2)
@@ -95,7 +98,8 @@ struct CtlScreen: View {
             Text(CtlS.devices).labelStyle(9.5)
             let ports = model.state?.ports ?? []
             if !model.audioOn {
-                Text(CtlS.needsAudio).font(Typo.body(11)).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
+                // [fixlight] The pane on the right explains it (with Start audio); here just the state (QA 16).
+                Text(CtlS.audioOffShort).font(Typo.body(11)).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
             } else if ports.isEmpty {
                 Text(CtlS.noPorts).font(Typo.body(11)).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
             }
@@ -129,12 +133,12 @@ struct CtlScreen: View {
                 FlatButton(CtlS.importFile, icon: "square.and.arrow.down", compact: true) { model.importFile() }
                 FlatButton(CtlS.export, icon: "square.and.arrow.up", compact: true) { model.exportMap() }.disabled(model.map == nil)
             }
-            Text(CtlS.savedMaps).font(Typo.body(10.5)).foregroundStyle(Tokens.faint).padding(.top, 4)
+            Text(CtlS.savedMaps).labelStyle(8.5, color: Tokens.muted).padding(.top, 4)   // [fixlight] a sub-heading, not body text
             if model.saved.isEmpty {
                 Text(CtlS.noSaved).font(Typo.body(10.5)).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(model.saved) { m in mapRow(m, deletable: true) }
-            Text(CtlS.builtinMaps).font(Typo.body(10.5)).foregroundStyle(Tokens.faint).padding(.top, 4)
+            Text(CtlS.builtinMaps).labelStyle(8.5, color: Tokens.muted).padding(.top, 4)
             ForEach(model.builtin) { m in mapRow(m, deletable: false) }
         }
     }
@@ -204,6 +208,10 @@ struct CtlScreen: View {
 /// The live monitor: the last control moved, large, and the recent ones below.
 struct CtlMonitorView: View {
     let model: CtlModel
+    static let history = 4
+    static let rowH: CGFloat = 15
+    /// Fixed, so the table below doesn't move when the first message arrives.
+    static let height: CGFloat = 15 + 4 + 22 + 4 + CGFloat(history) * rowH + 2 * Tokens.s2
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -216,30 +224,39 @@ struct CtlMonitorView: View {
                     Text(describe(e)).font(Typo.body(15, .medium)).foregroundStyle(e.command == nil ? Tokens.muted : Tokens.green)
                         .lineLimit(1)
                 }
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 1) {
-                        ForEach(model.monitor.suffix(12).reversed().dropFirst()) { e in
-                            HStack(spacing: 8) {
-                                Text(e.bytes).font(Typo.mono(10.5)).foregroundStyle(Tokens.tube).frame(width: 70, alignment: .leading)
-                                Text(describe(e)).font(Typo.body(10.5)).foregroundStyle(Tokens.muted).lineLimit(1)
-                            }
+                // [fixlight] The last few, whole rows only (a 64 pt scroller cut its last row in half; QA 15).
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(model.monitor.suffix(Self.history + 1).reversed().dropFirst()) { e in
+                        HStack(spacing: 8) {
+                            Text(e.bytes).font(Typo.mono(10.5)).foregroundStyle(Tokens.tube).frame(width: 70, alignment: .leading)
+                            Text(describe(e)).font(Typo.body(10.5)).foregroundStyle(Tokens.muted).lineLimit(1)
                         }
+                        .frame(height: Self.rowH)
+                        .uiAnchor("ctl.monitor.row")
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(height: 64)
+                .frame(maxWidth: .infinity, minHeight: CGFloat(Self.history) * Self.rowH, alignment: .topLeading)
             } else {
-                Text(CtlS.monitorEmpty).font(Typo.body(12)).foregroundStyle(Tokens.faint).frame(height: 88, alignment: .topLeading)
+                Text(CtlS.monitorEmpty).font(Typo.body(12)).foregroundStyle(Tokens.faint)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         }
+        .frame(height: Self.height, alignment: .top)
         .padding(.horizontal, Tokens.s4).padding(.vertical, Tokens.s2)
         .textSelection(.enabled)
+    }
+
+    /// The user-facing name of a controller action id (nil if unknown: then nothing, not the raw id).
+    static func actionName(_ id: String?, _ actions: [ControllerAction]) -> String? {
+        guard let id, let a = actions.first(where: { $0.id == id }) else { return nil }
+        return Localizer.shared.lang == .ja ? a.ja : a.en
     }
 
     private func describe(_ e: ControllerMonitorEntry) -> String {
         var parts: [String] = []
         if !e.label.isEmpty { parts.append(e.label) }
-        if let c = e.command { parts.append(c["type"]?.string ?? c.short) }
+        // [fixlight] The function's name, never its id ("Play A · toggle_play"; QA 15): only when there's no label.
+        if parts.isEmpty, let c = e.command, let name = Self.actionName(c["type"]?.string, model.actions) { parts.append(name) }
         if let n = e.note { parts.append(n) }
         return parts.isEmpty ? CtlS.noCommand : parts.joined(separator: " · ")
     }
@@ -284,14 +301,16 @@ struct CtlFunctionTable: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(CtlS.functions).labelStyle(9.5)
-                Text(CtlS.functionsHelp).font(Typo.body(10.5)).foregroundStyle(Tokens.faint).lineLimit(1)
-                Spacer()
+                // [fixlight] Wraps to a second line rather than cutting off what happens to your changes (QA 15).
+                Text(CtlS.functionsHelp).font(Typo.body(10.5)).foregroundStyle(Tokens.faint).lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true).uiAnchor("ctl.functionsHelp")
+                Spacer(minLength: 0)
                 if model.learning != nil {
                     Text(CtlS.learnArmed).font(Typo.body(11.5, .medium)).foregroundStyle(Tokens.sign)
                     FlatButton(CtlS.cancel, compact: true) { model.cancelLearn() }
                 }
             }
-            .padding(.horizontal, Tokens.s4).frame(height: 32)
+            .padding(.horizontal, Tokens.s4).frame(minHeight: 32).padding(.vertical, 2)
             Hairline(color: Tokens.lineSoft)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {

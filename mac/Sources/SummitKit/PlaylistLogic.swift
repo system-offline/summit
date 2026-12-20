@@ -256,6 +256,15 @@ public struct TreeState: Codable, Hashable, Sendable {
 
     /// Plant a new root under the existing trees; it becomes the focus.
     @discardableResult
+    /// A song's identity for de-duplication: title and artist, case- and accent-insensitive, spaces collapsed.
+    public static func songKey(title: String, artist: String) -> String {
+        func norm(_ s: String) -> String {
+            s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        return norm(title) + "\u{1F}" + norm(artist)
+    }
+
     public mutating func plant(index: Int, tid: String) -> Int {
         seq += 1
         nodes[seq] = TreeNode(id: seq, i: index, tid: tid, parent: nil, kids: [], open: false, depth: 0)
@@ -277,12 +286,19 @@ public struct TreeState: Codable, Hashable, Sendable {
     /// Add neighbours as children (skipping ancestors and children it already has), up to `limit`; opens the node.
     /// Returns the new node ids.
     @discardableResult
-    public mutating func addChildren(_ id: Int, _ candidates: [(index: Int, tid: String)], limit: Int) -> [Int] {
+    /// `song`: a track's song identity (e.g. normalised title + artist). Two files of one song (a duplicate in the
+    /// library) count as the same track, so the tree never shows the same song twice under one parent or as its own
+    /// neighbour ([fixlib] QA: "Walk On · U2" twice).
+    public mutating func addChildren(_ id: Int, _ candidates: [(index: Int, tid: String)], limit: Int,
+                                     song: ((String) -> String?)? = nil) -> [Int] {
         guard var n = nodes[id] else { return [] }
         var skip = Set(lineage(id))
         for k in n.kids { if let t = nodes[k]?.tid { skip.insert(t) } }
+        var songs = Set(skip.compactMap { song?($0) })
         var made: [Int] = []
-        for c in candidates where made.count < limit && skip.insert(c.tid).inserted {
+        for c in candidates where made.count < limit && !skip.contains(c.tid) {
+            if let key = song?(c.tid) { guard songs.insert(key).inserted else { continue } }
+            skip.insert(c.tid)
             seq += 1
             nodes[seq] = TreeNode(id: seq, i: c.index, tid: c.tid, parent: id, kids: [], open: false, depth: n.depth + 1)
             n.kids.append(seq)

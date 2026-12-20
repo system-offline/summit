@@ -53,13 +53,13 @@ enum BeatlabTrackerText {
         switch (st.isSBT, st.modelPresent) {
         case (true, true): return nil
         case (false, false):
-            return L("beatlab.missing", en: "Summit looks for the model at {p}. Put beat_this_small0.onnx there (perform/ml/tools/export_models.py beat_this makes it), then reopen Summit: tracks analysed by the basic tracker are analysed again.",
+            return L("beatlab.missing", en: "Summit looks for the model at {p}. Put beat_this_small0.onnx there (perform/ml/tools/export_models.py beat_this makes it), then reopen Summit: tracks analyzed by the basic tracker are analyzed again.",
                      ja: "モデルの場所：{p}。beat_this_small0.onnx をそこに置き（perform/ml/tools/export_models.py beat_this で作成）、Summit を開き直してください。基本トラッカーで解析した曲は再解析されます。", ["p": st.modelPath])
         case (false, true):
             return L("beatlab.restart", en: "The model is installed now ({p}). Reopen Summit to switch to the Summit Beat Tracker; until then new tracks get the basic tracker.",
                      ja: "モデルが入りました（{p}）。Summit を開き直すと Summit Beat Tracker に切り替わります。それまで新しい曲は基本トラッカーで解析されます。", ["p": st.modelPath])
         case (true, false):
-            return L("beatlab.gone", en: "The model file is no longer at {p}. Tracks analysed now fall back to the basic tracker (each grid says so in the grid editor). Put the file back to return to the Summit Beat Tracker.",
+            return L("beatlab.gone", en: "The model file is no longer at {p}. Tracks analyzed now fall back to the basic tracker (each grid says so in the grid editor). Put the file back to return to the Summit Beat Tracker.",
                      ja: "モデルファイルが {p} にありません。いま解析される曲は基本トラッカーになります（グリッドエディターに表示されます）。ファイルを戻すと Summit Beat Tracker に戻ります。", ["p": st.modelPath])
         }
     }
