@@ -2,6 +2,15 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 24 · 2026-12-20 · 78a6ade
+- **Colour sets for the night:** on the Lighting toolbar, Colours picks a set and each chip is a theme (⌥⌘1–6): say green for the first half hour, then blue, then red. A theme change fades over 2 bars and never goes dark; white is always allowed for strobes and hits. Each theme's version of a show is made ahead of time, so switching costs nothing while you play. "Edit colour sets…" builds your own; the Generate sheet can generate with a set. With no set chosen, the lights are exactly as before.
+- **Pixel effects Off means off:** the bars stay one colour per bar, with no per-pixel sweeps (regenerate a show to get it).
+- **Effects guide:** Help › Effects Guide explains what each effect does and which setting controls it; click a block or motif in the timeline's Why line to jump to its entry.
+- **Accent punctuation is off by default,** and the side tabs show light show progress again.
+- **Lighting layout:** the show timeline stays in its column, long block lists fold into "+N", the status line stays on one line, track numbers 10+ show in full, and the Regenerate sheet no longer changes size while you drag a slider. Building blocks load again.
+- **Grid & cues rebuilt:** opening a track never changes it. Eight hot cue pads (1–8, rekordbox A–H): click empty to set, click set to jump. Memory cues and loops have their own list, Summit's automatic cues are marked Auto, the waveform is a normal size, and you can revert to the rekordbox grid.
+- **Toasts** no longer sit over the deck strip, and long hints shorten instead of ending in "…".
+
 ## Release 23 · 2026-12-20 · 700122f
 - **Bulk light shows listen to the music:** when you generate shows for more than a few tracks, Summit makes them straight away as before, then runs a "listening pass" in the background with the section model and remakes each show with its sections. A bar under Light shows says how far it has got and how long is left, with a stop button; it pauses while a deck plays and never touches a show you've edited. Each track is listened to once. On 45 rock, pop and hip-hop test tracks, choruses lit on the right beat go from 54% to 71%.
 - **The last chorus is the biggest:** in songs, the final chorus (or the return after the bridge) gets the full look; earlier choruses sit a step lower so the end lands harder.
