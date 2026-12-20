@@ -15,9 +15,9 @@ enum UIQAEnv {
         setenv("SUMMIT_PERFORM_OUTPUT", "null", 1)
         setenv("SUMMIT_PERFORM_VOLUME", "0", 1)
         // A read-only copy of the rig (venues) so the stage and other suites that read the venue still find it.
-        // uiqa.sh gives the tests their own home (CFFIXED_USER_HOME): the real one is SUMMIT_REAL_HOME
-        let realHome = ProcessInfo.processInfo.environment["SUMMIT_REAL_HOME"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser
-        let realVenues = realHome.appendingPathComponent("summit/data/lighting/venues")
+        // The real home for read-only inputs (uiqa.sh sets SUMMIT_REAL_HOME; never write there).
+        let home = ProcessInfo.processInfo.environment["SUMMIT_REAL_HOME"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser
+        let realVenues = home.appendingPathComponent("summit/data/lighting/venues")
         if FileManager.default.fileExists(atPath: realVenues.path) {
             try? FileManager.default.copyItem(at: realVenues, to: dir.appendingPathComponent("lighting/venues"))
         }

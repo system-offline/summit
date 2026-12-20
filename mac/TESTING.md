@@ -84,7 +84,59 @@ suite runs in the "rest" shard automatically; if it takes over a minute, give it
 | `LibraryShellLayoutTests` | Every track table (Library, Liked, Playlists, Search) at every full-screen size: the last column (TIME) inside its table, ≥ 12 pt from its right edge, header and values untruncated. Collapsed sidebar: an on-screen toggle (`sidebar.toggle`), no traffic-light gap without traffic lights. Sidebar width monotonic in the dragged width, ≤ 360 pt and ≤ 35 % of the window, divider kept. Tree fits on open and after a resize (camera vs canvas). Settings column centred and ≥ 880 pt wide. |
 | `FullScreenLayoutTests` | Perform, Lighting, Library, Downloads, Settings at every full-screen size: window exactly that size, every anchor inside it, Perform deck controls don't overlap. |
 | `ScreenStressTests` | Monkey test (~45 s): every sidebar screen in order and seeded random order (Map <-> the others), resizes between the full-screen sizes, the hosting view taken out of its window and put back and moved to a second window, 2 <-> 4 decks, lighting Off / Low / High, the track-info sheet. Map uses its live CAMetalLayer + display link (`MapCanvasView.liveLayerInSnapshot`). A crash kills the run (release 20's Map crash did). |
+| `UILintSelfTests`, `UILintMatrixTests` | Generic invariants on every screen × state × size (see "UILint" below). Own process (`SUMMIT_UILINT=1`). |
 | `DownloadsLayoutTests` | Downloads in every mock state (`DLShots.script` on a temp core, mock services, stand-in Music) at all full-screen sizes: page parts don't overlap, list stays above the key hints, row buttons inside the list, opening Ignored brings its rows + Restore into view, Find sits under its row and is only as tall as its matches, rekordbox help is one line. `SUMMIT_FIXDL_SHOTS=<dir>` saves a PNG per state and size. |
+
+## UILint: generic UI invariants (`UILint.swift`, `UILintMatrixTests`)
+
+Layout tests above check named anchors in chosen states; **UILint** checks rules that hold for every screen in every
+state, over whatever is on screen, so conflicts between components are found without a test per bug.
+
+```swift
+let v = UILint.check(host: h, screen: "Library", state: "help on")   // after h.pump(…)
+#expect(v.isEmpty, "\(v.map(\.description).joined(separator: "\n"))")
+```
+
+What it reads: the hosting view's **CALayer tree** (every SwiftUI text, shape, image and colour is its own layer, AppKit
+views draw into theirs; frames after the `masksToBounds` clips above them), the **accessibility tree** (controls and the
+strings of texts; turned on in-process with `AXEnhancedUserInterface`, no permission needed) and each SwiftUI **text
+layer rendered alone** (2×) to count its lines and spot a trailing "…" in the glyphs.
+
+| Violation | Rule |
+|---|---|
+| `off-window` | Nothing drawn crosses the window's edge. |
+| `crosses-region` | Nothing drawn spans two shell regions (`sidebar`, `sidebar.divider`, `shell.topbar`, `shell.main`, `shell.player`) without covering both whole: e.g. the main column drawing over the sidebar. |
+| `controls-overlap` | Buttons, menus, sliders, fields, table headers… that aren't nested don't overlap. |
+| `text-overlap` | The glyphs of two texts don't overlap. |
+| `wrapped` | A short label (≤ 3 words / ≤ 24 characters, or a number like "44 fps") stays on one line. |
+| `truncated` | No text ends in a "…" it doesn't have, and no AppKit label is narrower than its string, except data whose truncation is designed (`Options.dataStrings`: titles, artists, albums, playlist names). Numbers, times, BPM, keys and counts never. |
+| `clipped` | No clip other than a scroll view's edge cuts through a text. |
+| `window-outside` | Popovers, sheets and child windows lie inside the window (and are linted too). |
+
+Each message names the screen, state, size, both components and their frames (window points, top-left origin), e.g.
+`[wrapped] Lighting · 4 decks · 1512×982: text "Not running" (671.5,918.5 37×24) — 2 lines`.
+
+**The matrix** (`UILintMatrixTests`, ≤ 3 min in the train): every sidebar screen, each Settings section and a long
+search query × the states that change layout (default, sidebar collapsed / at its widest, help layer, toast, Library
+"updated: reload" badge, 2 / 4 decks loaded and playing with a long title and a light show, 4 decks, Perform side panel
+/ FX / compact decks, Lighting side tabs, videos, wide panel) at 1512×982 (the user's full screen, menu bar hidden); the
+states that change what fits vertically at 1512×945; every screen's default state at the smallest and largest
+full-screen sizes (1352×841, 2560×1440); an empty library. One host per size, each state applied once (state-major),
+screens switched in it like the app, and before each check it waits until everything big that is drawn stops moving (no
+half-way animations: deterministic). `UILintSelfTests` proves every rule fires on a faulty view and stays quiet on its
+clean twin (if a macOS change blinds the lint, that fails). `UILintAllow.known` lists violations found here that another
+branch is fixing: printed, not failed; remove an entry when its fix lands.
+
+- **Add a state**: append a `LintState` to `UILintMatrixTests.states` (`apply` / `undo`, `applies:` for the screens
+  it concerns); remembered settings: `defaultsState("name", ["key": value], only: [.screen])`.
+- **Add a screen / route**: append a `Page` to `pages`.
+- **A designed exception**: `UILintAllow.ignore`, with the reason in a comment. Fix the layout instead when you can.
+- **New region** (e.g. a side panel that must contain its children): anchor it with `.uiAnchor("id")` and pass
+  `Options.regionIDs` / `extraRegions`.
+- `SUMMIT_UILINT_REPORT=<file>` writes every violation to a file; `SUMMIT_UILINT_SHOTS=<dir>` saves a PNG of each
+  state that has one.
+- It turns accessibility on for the whole test process, so it runs in a process of its own (`SUMMIT_UILINT=1`;
+  `scripts/uiqa.sh` runs it after the other UI QA suites). Call it from interaction tests in that process.
 
 ## Performance rules these tests enforce
 

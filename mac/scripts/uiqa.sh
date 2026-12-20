@@ -5,7 +5,9 @@
 #
 # Build once, then run the suites in several test processes at once (shards), and the CPU / frame-rate suite
 # (IdleBudgetTests) alone afterwards, so it measures an otherwise idle machine. With --filter / --skip: one process.
-# SUMMIT_UIQA_SHARDS=1 runs everything in one process (the old way).
+# SUMMIT_UIQA_SHARDS=1 runs everything in one process (the old way, lint included).
+# [uilint] The UI lint (UILintSelfTests, UILintMatrixTests) turns accessibility on process-wide: it always runs in a
+# shard of its own (SUMMIT_UILINT=1), never in the process that measures idle CPU.
 #
 # Isolation: each process gets a preferences domain of its own. UserDefaults ignore CFFIXED_USER_HOME (cfprefsd keeps
 # the real ~/Library/Preferences), and every `swift test` on the machine shares the `swiftpm-testing-helper` domain,
@@ -52,7 +54,7 @@ done
 run_shard() {
   local name="summit-uiqa-$$-$1"; shift
   ln -s "$helper" "$tmp/$name"
-  env SUMMIT_UIQA=1 SUMMIT_UIQA_PRIVATE_PREFS=1 SUMMIT_REAL_HOME="$HOME" \
+  env ${LINT:+SUMMIT_UILINT=1} SUMMIT_UIQA=1 SUMMIT_UIQA_PRIVATE_PREFS=1 SUMMIT_REAL_HOME="$HOME" \
     "$tmp/$name" --test-bundle-path "$bin" "$@" "${extra[@]}" "$bin" --testing-library swift-testing > "$tmp/${name#summit-uiqa-$$-}.log" 2>&1
 }
 
@@ -62,7 +64,7 @@ if [ ${#sel[@]} -gt 0 ] || [ "${SUMMIT_UIQA_SHARDS:-}" = 1 ]; then
   [ ${#sel[@]} -gt 0 ] || sel=(--filter UIQA)
   case " ${sel[*]} " in *" --filter "*) ;; *) sel=(--filter UIQA "${sel[@]}") ;; esac
   names+=("summit-uiqa-$$-all")
-  run_shard all "${sel[@]}" || status=1
+  LINT=1 run_shard all "${sel[@]}" || status=1
   cat "$tmp/all.log"
 else
   # Shards, balanced by measured suite time (single process, Dec 2026: Downloads 128 s, LibraryShell 109, Idle 107,
@@ -71,13 +73,15 @@ else
   shardB='LightingLayoutTests|LightingPanelTests|LightingListenBarTests|LightingShots|FullScreenLayoutTests'
   shardC='PerformLayoutTests|ScreenStressTests'
   alone='IdleBudgetTests'
-  pids=(); shards=(a b c rest)
+  lint='UILint'
+  pids=(); shards=(a b c rest lint)
   for s in "${shards[@]}"; do names+=("summit-uiqa-$$-$s"); done
   names+=("summit-uiqa-$$-idle")
   run_shard a --filter "($shardA)" & pids+=($!)
   run_shard b --filter "($shardB)" & pids+=($!)
   run_shard c --filter "($shardC)" & pids+=($!)
-  run_shard rest --filter UIQA --skip "($shardA|$shardB|$shardC|$alone)" & pids+=($!)
+  run_shard rest --filter UIQA --skip "($shardA|$shardB|$shardC|$alone|$lint)" & pids+=($!)
+  LINT=1 run_shard lint --filter "$lint" & pids+=($!)
   for i in "${!pids[@]}"; do wait "${pids[$i]}" || { status=1; failed+=" ${shards[$i]}"; }; done
   # The CPU / frame-rate budgets: alone, on a machine the other shards no longer load.
   run_shard idle --filter "($alone)" || { status=1; failed+=" idle"; }
