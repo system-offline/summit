@@ -2,6 +2,15 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 21 · 2026-12-19 · 704a07c
+- **Map no longer crashes** when you switch to it a second time or after full screen.
+- **Show videos heal themselves:** each rendered piece is checked before it counts, and Try again re-renders only the damaged pieces (the "Mux: chunk 40 unreadable" failure). Failed videos explain what went wrong in plain words.
+- **Downloads hands new tracks to the right Apple Music folder:** the "Automatically Add to Music" folder is read from Apple Music's own settings and shown in Options; Send is disabled with a clear message if the folder is missing. Find opens in place under its track, buttons look like buttons, and Ignored tracks are easy to restore.
+- **Lighting never jumps:** the toolbar stays on one row at every full-screen size, and switching 2/4 decks or Off/Low/High no longer moves the decks, crossfader or toolbar. The stage keeps the whole rig in view, the Videos tab drops controls that did nothing there, and the divider resets properly.
+- **Perform fits full screen:** the Controller panel stays closed until a controller is connected, the track list keeps at least six rows with its labels, search and GENRE/TIME columns visible (also in Lighting's track list), and KEY LOCK and RANGE are always on the decks.
+- **Library and Settings:** a button brings the sidebar back after you hide it, and its width is capped; track tables no longer clip the TIME column; Tree fits the screen when it opens; Settings uses the full width; the analysis counts agree everywhere; Settings no longer gets stuck on "Can't reach summit.invalid."
+- **Controllers:** tabs line up, the monitor shows function names instead of internal ids, and the hints are whole.
+
 ## Release 20 · 2026-12-19 · 5023b4f
 - **Opens in full screen:** Summit always launches full screen, and every main screen is checked at full-screen sizes from 1352 to 2560 wide.
 - **Smooth waveforms:** deck waveforms and times now update at the display's full frame rate instead of stuttering; the Lighting timeline playhead moves smoothly too.
