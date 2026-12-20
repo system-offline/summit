@@ -102,12 +102,16 @@ extension UIQA {
             for d in 0..<PerformModel.maxDecks where m.decks[d].playing { m.togglePlay(d) }
             LightEnergy.shared.set(.off)
             light.turnOff()
+            for d in 0..<4 where m.decks[d].loaded { m.eject(d) }   // leave the shared app as the next suite expects
             m.deckCount = 2
             f.app.router.go(.perform)
             f.host.pump(0.5)
         }
         await Task.yield()
         let r = f.host.layoutRate(over: 3)
+        let diag = ProcessInfo.processInfo.environment["LIGHT_DIAG"] != nil   // layout-trigger stacks, stall stacks
+        if diag { print("[perf] layout report:\n\(f.host.layoutReport())") }
+        for (k, v) in SummitLayoutTraceStacks() where diag && (k.contains("UICountingHost") || k.contains("RBDrawing") || k.contains("ShapeHit")) { print("[stack] \(k)\n\(v)") }
         await Task.yield()
         // stalls: a 1 ms main-run-loop heartbeat; the longest gap between beats is the longest the main thread was busy
         var last = CACurrentMediaTime(), worst = 0.0
@@ -117,8 +121,13 @@ extension UIQA {
             gaps.append(g); worst = max(worst, g)
         }
         RunLoop.main.add(beat, forMode: .common)
+        let dog = MainHangWatchdog(threshold: 0.025)
+        dog.label = "Lighting playing + FX"
+        dog.start()
         let cpu = f.host.mainThreadCPU(over: 3)
+        dog.stop()
         beat.invalidate()
+        if diag, let s = dog.stalls.first { print("[perf] \(dog.stalls.count) stalls ≥ 25 ms, first:\n" + s.stack.prefix(45).joined(separator: "\n")) }
         gaps.sort()
         let p99 = gaps.isEmpty ? 0 : gaps[Int(Double(gaps.count - 1) * 0.99)]
         let fxOn = m.engine?.fxState().units.filter(\.on).count ?? 0
