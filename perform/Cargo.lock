@@ -2735,6 +2735,7 @@ name = "perform_engine"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "libc",
  "midir",
  "perform_xdjaz",
  "rtrb",
@@ -2810,6 +2811,7 @@ name = "perform_stems"
 version = "0.1.0"
 dependencies = [
  "flacenc",
+ "libc",
  "libloading",
  "perform_engine",
  "serde",
