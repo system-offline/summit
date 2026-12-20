@@ -23,7 +23,6 @@ struct Sidebar: View {
                 Text("Summit").font(Typo.display(13)).textCase(.uppercase).tracking(2.4).foregroundStyle(Tokens.hi)
                     .lineLimit(1).fixedSize()
                     .shadow(color: Tokens.sign.opacity(0.9), radius: 8)
-                Text("氷").font(Typo.label(9)).foregroundStyle(Tokens.tube).tracking(3)
                 }
             }
             .frame(maxWidth: compact ? .infinity : nil, alignment: compact ? .center : .leading)
