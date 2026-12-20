@@ -32,14 +32,15 @@ struct RootView: View {
                     if compact { Hairline(.vertical) } else { SidebarDivider(width: $sidebarWidth, maxWidth: cap).uiAnchor("sidebar.divider") }
                 }
                 VStack(spacing: 0) {
-                    TopBar(sidebarCollapsed: collapsed)
+                    TopBar(sidebarCollapsed: collapsed).uiAnchor("shell.topbar")   // [uilint] screen regions
                     Hairline()
                     ScreenHost()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .uiAnchor("shell.main")
                 }
             }
             Hairline()
-            PlayerBar()
+            PlayerBar().uiAnchor("shell.player")
         }
         }
         .overlay { if ShellWindows.shared?.activeID == nil { ToastOverlay(center: model.toasts).padding(.bottom, Tokens.playerBarHeight) } }   // toasts in the window in use (Windows agent)

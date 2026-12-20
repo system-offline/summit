@@ -111,7 +111,16 @@ struct PerformDeckPanel: View {
                 Text(titleText).font(Typo.body(13, .semibold)).foregroundStyle(deck.loaded ? Tokens.hi : Tokens.muted)
                     .lineLimit(1).truncationMode(.tail)
                 HStack(spacing: 6) {   // [library] "Pairs with A"
-                    Text(subtitleText).font(Typo.body(11.5)).foregroundStyle(Tokens.muted).lineLimit(1).truncationMode(.tail)
+                    if subtitleText == PerfS.emptyDeckHint {
+                        // [uilint] Chrome, not data: a shorter hint where the long one would end in "…".
+                        ViewThatFits(in: .horizontal) {
+                            Text(PerfS.emptyDeckHint).lineLimit(1)
+                            Text(PerfS.emptyDeckHintShort).lineLimit(1)
+                        }
+                        .font(Typo.body(11.5)).foregroundStyle(Tokens.muted)
+                    } else {
+                        Text(subtitleText).font(Typo.body(11.5)).foregroundStyle(Tokens.muted).lineLimit(1).truncationMode(.tail)
+                    }
                     PairDeckBadge(d: d, model: model)
                 }
             }

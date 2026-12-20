@@ -592,8 +592,13 @@ final class LightModel {
         if isOn { applyOutput(o, announce: true) }
     }
 
+    /// [uifuzz] Set by the UI fuzzer (Tests/UIQATests): every output but None is refused, so pressing every control
+    /// never sends DMX / Art-Net or opens a Control One.
+    static var outputLockedForTests = false
+
     private func applyOutput(_ o: LightOutputChoice, announce: Bool) {
         guard let e = engine else { return }
+        if Self.outputLockedForTests, o != .none { return }
         do {
             try e.lighting.setOutput(o.engineOutput)
             outputError = nil
