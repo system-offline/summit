@@ -326,6 +326,9 @@ enum UILintAllow {
         // A toast floats over the screen by design (it goes away by itself and has a ×).
         if v.state == "toast", v.kind == .textOverlap || v.kind == .controlsOverlap,
            [v.a, v.b ?? ""].contains(where: { $0.contains(toastText) || $0.contains("\"OPEN\"") || $0.contains("\"Dismiss\"") }) { return true }
+        // Designed: the Tree is a pannable, zoomable canvas; nodes at its edge are cut by the canvas clip like rows in
+        // a scroll view.
+        if v.kind == .clipped, v.screen == "Tree", v.a.hasPrefix("text") { return true }
         // Designed: "HOT / CUES" is a two-line label beside the pads (DeckView.pads, lineLimit(2)).
         if v.kind == .wrapped, v.a == "text \"HOT CUES\"" { return true }
         return false
