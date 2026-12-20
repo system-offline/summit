@@ -1,5 +1,6 @@
-// [downloads] The two sheets: "Find on Bandcamp / Beatport" (pick a match, add to cart) and "Connect" (SoundCloud:
-// app key once, then sign in through the browser; Bandcamp: sign in on its own page in a web view). Both close on Esc.
+// [downloads] "Find on Bandcamp / Beatport" (pick a match, add to cart; opens in place under its row) and the
+// "Connect" sheet (SoundCloud: app key once, then sign in through the browser; Bandcamp: sign in on its own page in a
+// web view). Both close on Esc.
 import AppKit
 import SummitKit
 import SummitUI
@@ -7,79 +8,60 @@ import SwiftUI
 
 // MARK: - find and cart
 
-struct DLFindSheet: View {
-    @Environment(AppModel.self) private var app
+/// Find on the stores, opened in place under the row it is for (no sheet over the list): a one-line head with what
+/// is being looked for, the stores' own searches and Close (Esc), then one compact row per match. Hairlines only.
+struct DLFindPanel: View {
     @Bindable var m: DLModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(DLS.findTitle(m.findItem?.title ?? "")).labelStyle(12, color: Tokens.tube, tracking: 1.6).lineLimit(1)
-                Spacer()
-                FlatButton(DLS.close, kind: .ghost, compact: true) { m.closeFind() }.keyboardShortcut(.cancelAction)
-            }
-            .padding(.horizontal, Tokens.s4).frame(height: 44)
-            Hairline()
-            if let it = m.findItem {
-                HStack(spacing: 10) {
-                    Text(DLS.looking).labelStyle(9.5)
-                    DLServiceBadge(service: it.service, size: 16)
-                    Text("\(it.artist) – \(it.title)").font(Typo.body(12.5)).foregroundStyle(Tokens.text).lineLimit(1)
-                    Spacer()
-                    Text(dlDuration(it.durationMs)).font(Typo.mono(11)).foregroundStyle(Tokens.muted)
-                }
-                .padding(.horizontal, Tokens.s4).frame(height: 34)
-                Hairline(color: Tokens.lineSoft)
-            }
-            results
-            if let e = m.findError {
-                Hairline(color: Tokens.lineSoft)
-                Text(e).font(Typo.body(12)).foregroundStyle(Tokens.danger).padding(.horizontal, Tokens.s4).padding(.vertical, 8).textSelection(.enabled)
-            }
-            Hairline()
-            HStack(spacing: Tokens.s3) {
+            Hairline(color: Tokens.lineSoft)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").font(.system(size: 10)).foregroundStyle(Tokens.faint)
+                Text(DLS.findTitle(m.findItem?.title ?? "")).labelStyle(9.5, color: Tokens.tube, tracking: 1.4).lineLimit(1)
+                if m.findBusy { ProgressView().controlSize(.small).scaleEffect(0.5).frame(width: 12, height: 12) }
+                Spacer(minLength: Tokens.s3)
                 ForEach(m.findResult?.links ?? [], id: \.self) { l in
                     if let u = URL(string: l.url) { FlatButton(DLS.searchOn(DLS.serviceName(l.service)), icon: "arrow.up.right", kind: .ghost, compact: true) { m.openInBrowser(u) } }
                 }
-                Spacer()
+                FlatButton(DLS.close, kind: .outline, compact: true) { m.closeFind() }.keyboardShortcut(.cancelAction).uiAnchor("dl.find.close")
             }
-            .padding(.horizontal, Tokens.s4).frame(height: 40)
+            .padding(.leading, 44).padding(.trailing, Tokens.s4).frame(height: 30)
+            results
+            if let e = m.findError {
+                Text(e).font(Typo.body(11.5)).foregroundStyle(Tokens.danger).padding(.leading, 44).padding(.trailing, Tokens.s4).padding(.vertical, 4).textSelection(.enabled)
+            }
         }
-        .frame(minWidth: 720, idealWidth: 760, minHeight: 420, idealHeight: 520)
-        .background(Tokens.bg)
+        .padding(.bottom, 4)
+        .background(Tokens.tint(0.015))
+        .uiAnchor("dl.find")
     }
 
     @ViewBuilder private var results: some View {
         if m.findBusy {
-            LoadingView(text: DLS.findSearching)
+            Text(DLS.findSearching).font(Typo.body(11.5)).foregroundStyle(Tokens.muted).padding(.leading, 44).frame(height: 26)
         } else if let r = m.findResult, !r.matches.isEmpty {
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(Array(r.matches.enumerated()), id: \.element.id) { i, s in
-                        row(s, best: i == 0 && s.score >= 0.8)
-                        Hairline(color: Tokens.lineSoft)
-                    }
-                    ForEach(r.errors, id: \.self) { e in
-                        Text(e).font(Typo.body(11.5)).foregroundStyle(Tokens.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Tokens.s4).padding(.vertical, 6)
-                    }
+            VStack(spacing: 0) {
+                ForEach(Array(r.matches.enumerated()), id: \.element.id) { i, s in
+                    Hairline(color: Tokens.lineSoft).padding(.leading, 44)
+                    row(s, best: i == 0 && s.score >= 0.8)
+                }
+                ForEach(r.errors, id: \.self) { e in
+                    Text(e).font(Typo.body(11)).foregroundStyle(Tokens.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 44).padding(.vertical, 3)
                 }
             }
-        } else {
-            VStack(spacing: Tokens.s3) {
-                Image(systemName: "magnifyingglass").font(.system(size: 20, weight: .light)).foregroundStyle(Tokens.faint)
-                Text(DLS.findNone).font(Typo.body(12.5)).foregroundStyle(Tokens.muted)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if m.findResult != nil || m.findError == nil {
+            Text(DLS.findNone).font(Typo.body(11.5)).foregroundStyle(Tokens.muted).padding(.leading, 44).frame(height: 26)
         }
     }
 
     private func row(_ s: DLStoreMatch, best: Bool) -> some View {
         let carted = m.findItem?.carted.map { $0.service == s.service && $0.url != nil && $0.title.hasPrefix(s.title) } ?? false
         return HStack(spacing: 10) {
-            DLServiceBadge(service: s.service, size: 22)
+            DLServiceBadge(service: s.service, size: 18)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
-                    Text(s.mixName.map { "\(s.title) (\($0))" } ?? s.title).font(Typo.body(13)).foregroundStyle(Tokens.text).lineLimit(1)
+                    Text(s.mixName.map { "\(s.title) (\($0))" } ?? s.title).font(Typo.body(12.5)).foregroundStyle(Tokens.text).lineLimit(1)
                     if best { Text(DLS.bestMatch).labelStyle(9, color: Tokens.green, tracking: 1) }
                     if s.score < 0.7 { Text(DLS.likelyOther).labelStyle(9, color: Color(hex: 0xFFC46B), tracking: 1) }
                 }
@@ -101,7 +83,7 @@ struct DLFindSheet: View {
                     .frame(width: 170, alignment: .trailing).disabled(m.cartBusy != nil)
             }
         }
-        .padding(.horizontal, Tokens.s4).frame(height: 46)
+        .padding(.leading, 44).padding(.trailing, Tokens.s4).frame(height: 38)
         .opacity(s.score < 0.7 ? 0.75 : 1)
     }
 

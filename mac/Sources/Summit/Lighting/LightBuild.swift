@@ -235,12 +235,20 @@ extension LightModel {
 /// Tap = build to the next phrase line, then hit (tap again to drop early). Hold = build while held, release = hit.
 /// While a build runs the button fills up and counts the beats down.
 struct LightBuildButton: View {
+    /// [fixlight] Narrow toolbars: the icon only (the label comes back while a build runs).
+    var iconOnly = false
+    /// [fixlight] The toolbar's sizing template: the idle face, no gestures, no live updates.
+    var template = false
     private var m: LightModel { LightModel.shared }
     @State private var down = false
     @State private var heldTask: Task<Void, Never>?
     @State private var hover = false
 
     var body: some View {
+        if template { face(nil) } else { live }
+    }
+
+    private var live: some View {
         Group {
             if m.building {
                 TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in face(m.liveFrameNow()) }
@@ -281,10 +289,12 @@ struct LightBuildButton: View {
         let on = m.building
         return HStack(spacing: 5) {
             Image(systemName: "chart.line.uptrend.xyaxis")
+            if !iconOnly || (on && !template) {
             Text(on ? (m.buildHeld || progress == nil ? L("light.build.held", en: "Building", ja: "ビルド中")
                                                      : L("light.build.left", en: "Drop in {n}", ja: "あと{n}拍", ["n": left ?? 0]))
                     : L("light.build", en: "Build", ja: "ビルド"))
                 .monospacedDigit()
+            }
         }
         .font(Typo.label(10)).textCase(.uppercase).tracking(1.0).lineLimit(1)
         .padding(.horizontal, 8).frame(height: 22)

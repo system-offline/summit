@@ -190,14 +190,18 @@ impl Service {
             let size = std::fs::metadata(&p).map(|m| m.len()).ok();
             serde_json::json!({"path": p.to_string_lossy(), "present": size.is_some(), "mb": size.map(|s| (s as f64 / 1e6 * 10.0).round() / 10.0)})
         };
+        const LIB: &str = "t.hidden = 0 AND EXISTS (SELECT 1 FROM files f WHERE f.id = t.file_id AND f.status = 'ok')";
         let counts = self.db.read(|c| {
             let q = |sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
             Ok(serde_json::json!({
-                "library": q("SELECT COUNT(*) FROM tracks t JOIN files f ON f.id = t.file_id WHERE f.status = 'ok' AND t.hidden = 0"),
-                "embedded": q("SELECT COUNT(*) FROM embeddings WHERE kind = 'clap'"),
-                "queued": q("SELECT COUNT(*) FROM analysis_state WHERE kind = 'embed' AND status IN ('queued','running')"),
-                "failed": q("SELECT COUNT(*) FROM analysis_state WHERE kind = 'embed' AND status = 'failed'"),
-                "unplaced": q("SELECT COUNT(*) FROM embeddings e WHERE e.kind = 'clap' AND NOT EXISTS (SELECT 1 FROM map_points p WHERE p.track_id = e.track_id)"),
+                // Every count is over the library (tracks whose file is present and not hidden), so the numbers add
+                // up against "library": a missing file's old fingerprint is neither "embedded" nor "unplaced" (it
+                // showed as "1 to analyze" in the top bar while Settings said everything was done).
+                "library": q(&format!("SELECT COUNT(*) FROM tracks t WHERE {LIB}")),
+                "embedded": q(&format!("SELECT COUNT(*) FROM embeddings e JOIN tracks t ON t.id = e.track_id WHERE e.kind = 'clap' AND {LIB}")),
+                "queued": q(&format!("SELECT COUNT(*) FROM analysis_state a JOIN tracks t ON t.id = a.track_id WHERE a.kind = 'embed' AND a.status IN ('queued','running') AND {LIB}")),
+                "failed": q(&format!("SELECT COUNT(*) FROM analysis_state a JOIN tracks t ON t.id = a.track_id WHERE a.kind = 'embed' AND a.status = 'failed' AND {LIB}")),
+                "unplaced": q(&format!("SELECT COUNT(*) FROM embeddings e JOIN tracks t ON t.id = e.track_id WHERE e.kind = 'clap' AND {LIB} AND NOT EXISTS (SELECT 1 FROM map_points p WHERE p.track_id = e.track_id)")),
             }))
         })?;
         let ix = self.index.read().unwrap().clone();

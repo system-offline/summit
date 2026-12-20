@@ -38,37 +38,47 @@ struct MLSoundSection: View {
     }
 
     @ViewBuilder var content: some View {
-        let c = st["counts"] as? [String: Any] ?? [:]
-        let num = { (k: String) in (c[k] as? Int) ?? 0 }
-        Text(L("ml.sub", en: "Search a vibe, similar tracks, Discover and the map run inside Summit (CLAP and Discogs-EffNet in ONNX Runtime). New tracks are analysed in the background and placed on the map next to their closest matches; nothing already on the map moves.",
+                Text(L("ml.sub", en: "Search a vibe, similar tracks, Discover and the map run inside Summit (CLAP and Discogs-EffNet in ONNX Runtime). New tracks are analyzed in the background and placed on the map next to their closest matches; nothing already on the map moves.",
                ja: "雰囲気検索・似た曲・Discover・マップは Summit の中で動きます (CLAP と Discogs-EffNet)。新しい曲はバックグラウンドで解析され、近い曲の隣に配置されます。既存の位置は動きません。"))
             .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
         if let error { SyncNote(text: error, kind: .error) }
         if !modelsPresent {
-            SyncNote(text: L("ml.models", en: "Model files are missing in {dir}. Export them once with perform/ml/tools/export_models.py.", ja: nil,
+            SyncNote(text: L("ml.models", en: "Model files are missing in {dir}. Export them once with perform/ml/tools/export_models.py.", ja: "{dir} にモデル ファイルがありません。perform/ml/tools/export_models.py で一度書き出してください。",
                              ["dir": (st["models"] as? [String: Any])?["dir"] as? String ?? "~/summit/models"]), kind: .warn)
         }
-        SyncOption(L("ml.analysed", en: "Analysed", ja: "解析済み"),
-                   subtitle: L("ml.counts", en: "{e} of {l} tracks · {q} queued · {f} failed · {u} not on the map yet", ja: "{l} 曲中 {e} 曲 · 待機 {q} · 失敗 {f} · 未配置 {u}",
-                               ["e": "\(num("embedded"))", "l": "\(num("library"))", "q": "\(num("queued"))", "f": "\(num("failed"))", "u": "\(num("unplaced"))"])) {
+        // [fixlib] Counts from the same AnalysisSummary as the top bar and Settings › Analysis (library tracks only).
+        let a = app.core.analysis
+        let paused = st["paused"] as? Bool ?? false
+        SyncOption(L("ml.fingerprints", en: "Sound fingerprints", ja: "サウンド指紋"),
+                   subtitle: app.core.mlCounts.isEmpty ? L("ml.counting", en: "Counting…", ja: "集計中…")
+                   : L("ml.counts2", en: "{e} of {l} tracks · {q} waiting · {f} failed · {u} not on the map yet", ja: "{l} 曲中 {e} 曲 · 待機 {q} · 失敗 {f} · 未配置 {u}",
+                       ["e": a.fingerprinted.formatted(), "l": a.tracks.formatted(), "q": a.fingerprintWaiting.formatted(),
+                        "f": a.fingerprintFailed.formatted(), "u": a.unplaced.formatted()])) {
             HStack(spacing: Tokens.s2) {
-                SyncLED(on: !(st["paused"] as? Bool ?? false), busy: num("queued") > 0)
-                FlatButton(L("ml.queue", en: "Analyse missing", ja: "未解析を解析"), icon: "waveform", compact: true) { act { _ = try $0.queueMissing() } }
-                    .disabled(busy)
-                    .tip(L("ml.queueTip", en: "Queue every track without a sound fingerprint (runs with background analysis)", ja: nil))
+                SyncLED(on: !paused, busy: a.fingerprintWaiting > 0)
+                FlatButton(L("ml.queue2", en: "Analyze missing", ja: "未解析を解析"), icon: "waveform", compact: true) { act { _ = try $0.queueMissing() } }
+                    .fixedSize()
+                    .disabled(busy || (a.tracks > 0 && a.fingerprinted + a.fingerprintWaiting >= a.tracks))
+                    .tip(L("ml.queueTip", en: "Queue every track without a sound fingerprint (runs with background analysis)", ja: "サウンド指紋のない曲をすべて解析待ちに入れます (バックグラウンド解析で実行)"))
                 FlatButton(L("ml.place", en: "Place new tracks", ja: "新しい曲を配置"), icon: "map", compact: true) {
-                    Task { busy = true; _ = try? await svc?.layoutNewTracks(); busy = false; refresh() }
+                    Task { busy = true; _ = try? await svc?.layoutNewTracks(); busy = false; refresh(); await app.core.refresh(light: true) }
                 }
-                .disabled(busy || num("unplaced") == 0)
-                FlatButton((st["paused"] as? Bool ?? false) ? L("core.resume", en: "Resume", ja: "再開") : L("core.pause", en: "Pause", ja: "一時停止"),
-                           icon: (st["paused"] as? Bool ?? false) ? "play.fill" : "pause.fill", compact: true) {
-                    act { $0.setPaused(!(st["paused"] as? Bool ?? false)) }
+                .fixedSize()
+                .disabled(busy || a.unplaced == 0)
+                .tip(L("ml.placeTip", en: "Put fingerprinted tracks that aren't on the map yet next to their closest matches", ja: "マップにまだない曲を、近い曲の隣に配置します"))
+                // Pause / Resume only when there is fingerprint work (or it is paused).
+                if a.fingerprintWaiting > 0 || paused {
+                    FlatButton(paused ? L("core.resume", en: "Resume", ja: "再開") : L("core.pause", en: "Pause", ja: "一時停止"),
+                               icon: paused ? "play.fill" : "pause.fill", compact: true) {
+                        act { $0.setPaused(!paused) }
+                    }
+                    .fixedSize()
                 }
-                FlatButton(L("core.why", en: "Details", ja: "詳細"), active: showDetails, compact: true) { showDetails.toggle() }
+                FlatButton(L("core.why", en: "Details", ja: "詳細"), active: showDetails, compact: true) { showDetails.toggle() }.fixedSize()
             }
         }
-        if num("library") > 0 {
-            ProgressView(value: Double(min(num("embedded"), num("library"))), total: Double(max(num("library"), 1)))
+        if a.tracks > 0 && a.fingerprinted < a.tracks {
+            ProgressView(value: Double(a.fingerprinted), total: Double(max(a.tracks, 1)))
                 .progressViewStyle(.linear).tint(Tokens.accent).padding(.vertical, 4)
         }
         if showDetails { details }
@@ -88,16 +98,16 @@ struct MLSoundSection: View {
             }
             Text("\(st["runtime"] as? String ?? "") · \(m["clap"] as? String ?? "") + \(m["effnet_name"] as? String ?? "")")
             if let j = st["last_job"] as? [String: Any] {
-                Text(L("ml.last", en: "Last track: {s} s of audio in {t} ms (CLAP {c} ms, EffNet {e} ms){p}", ja: nil, [
+                Text(L("ml.last", en: "Last track: {s} s of audio in {t} ms (CLAP {c} ms, EffNet {e} ms){p}", ja: "最後の曲: 音声 {s} 秒を {t} ms で (CLAP {c} ms、EffNet {e} ms){p}", [
                     "s": String(format: "%.0f", j["audio_s"] as? Double ?? 0), "t": String(format: "%.0f", j["total_ms"] as? Double ?? 0),
                     "c": String(format: "%.0f", j["clap_model_ms"] as? Double ?? 0), "e": String(format: "%.0f", j["effnet_model_ms"] as? Double ?? 0),
                     "p": (j["placed"] as? Bool ?? false) ? L("ml.placed", en: ", placed on the map", ja: "、マップに配置") : ""]))
             }
             if let ms = st["last_search_ms"] as? Double {
-                Text(L("ml.searchMs", en: "Last vibe search: {ms} ms", ja: nil, ["ms": String(format: "%.0f", ms)]))
+                Text(L("ml.searchMs", en: "Last vibe search: {ms} ms", ja: "最後の雰囲気検索: {ms} ms", ["ms": String(format: "%.0f", ms)]))
             }
             HStack(spacing: Tokens.s2) {
-                TextField(L("ml.whyField", en: "Track id (why is this track where it is?)", ja: nil), text: $whyUID)
+                TextField(L("ml.whyField", en: "Track id (why is this track where it is?)", ja: "曲 ID (この曲がなぜここにあるか)"), text: $whyUID)
                     .textFieldStyle(.plain).frame(maxWidth: 260)
                 FlatButton(L("ml.whyGo", en: "Explain", ja: "説明"), compact: true) {
                     guard let s = svc else { return }
@@ -124,6 +134,13 @@ struct MLSoundSection: View {
 
     private func refresh() {
         guard let s = svc else { return }
-        do { st = try s.mlStatus(); error = nil } catch { self.error = "\(error)" }
+        do {
+            // [fixlib] Only publish a changed status (an idle Settings screen must not re-render every 2 s).
+            let n = try s.mlStatus()
+            let a = try? JSONSerialization.data(withJSONObject: n, options: [.sortedKeys])
+            let b = try? JSONSerialization.data(withJSONObject: st, options: [.sortedKeys])
+            if a == nil || a != b { st = n }
+            if error != nil { error = nil }
+        } catch { self.error = "\(error)" }
     }
 }

@@ -19,16 +19,23 @@ struct PerformMixerPanel: View {
                 fader(r)
                 knobs(r)
             }
+            .uiAnchor("perfmix.top.\(pair)")
             if pair == 0 {
                 crossfader
-                outputRow
-                if model.deckCount < 4 { FidelityMasterLine(compact: compact) }   // [fidelity] master true peak / LUFS-S, click for why
+                if model.deckCount < 4 {
+                    outputRow
+                    FidelityMasterLine(compact: compact)   // [fidelity] master true peak / LUFS-S, click for why
+                }
             }
-            if pair == 1 { FidelityMasterLine(compact: true) }   // [fidelity] 4 decks: under C/D, where there is room
+            if pair == 1 {   // [fixperf] 4 decks: master / phones / cue mix under C/D, so neither row is clipped
+                outputRow
+                FidelityMasterLine(compact: true)   // [fidelity] 4 decks: under C/D, where there is room
+            }
         }
         .padding(.horizontal, compact ? 4 : Tokens.s2)
         .padding(.vertical, compact ? 4 : Tokens.s2)
         .opacity(model.audioOn ? 1 : 0.45)
+        .uiAnchor("perfmix.panel.\(pair)")
     }
 
     private var size: CGFloat { compact ? 22 : 30 }
@@ -106,6 +113,7 @@ struct PerformMixerPanel: View {
                 Text(PerfS.phonesMode).labelStyle(9, tracking: 1)
                 Segmented(selection: Binding(get: { model.mixer.mode }, set: { model.setHeadphoneMode($0) }),
                           options: [(HeadphoneMode.blend, PerfS.blend), (.split, PerfS.split)], compact: true)
+                    .fixedSize()   // [fixperf] never wraps to "BLEN / D" in the 4-deck column
                     .help(PerfS.modeHelp)
             }
         }

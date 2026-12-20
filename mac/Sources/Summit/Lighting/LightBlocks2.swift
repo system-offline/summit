@@ -177,6 +177,9 @@ struct LB2PerceptionTest: View {
     @State private var started = Date()
     @State private var duration: Double = 1
     @State private var error: String?
+    /// [fixlight] Folded by default (a test tool, not part of playing): one line under the shows list, so the list
+    /// keeps its room (QA lighting.md 6). Remembered.
+    @AppStorage("light.perception.open") private var open = false
     private var m: LightModel { LightModel.shared }
 
     private static let tests: [(String, String, String)] = [
@@ -186,12 +189,24 @@ struct LB2PerceptionTest: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: Tokens.s2) {
-                Text(L("lb2.pt.title", en: "Perception test", ja: "知覚テスト")).labelStyle(10.5, color: Tokens.text)
+                Button { open.toggle() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                            .rotationEffect(.degrees(open || running != nil ? 90 : 0)).foregroundStyle(Tokens.muted)
+                        Text(L("lb2.pt.title", en: "Perception test", ja: "知覚テスト")).labelStyle(10.5, color: Tokens.text)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(open ? L("lb2.pt.fold", en: "Hide the perception test", ja: "知覚テストを隠す")
+                           : L("lb2.pt.unfold", en: "Show the perception test (blocks 19–20 on the rig)", ja: "知覚テストを表示（リグでブロック 19–20）"))
+                .uiAnchor("light.perception.header")
                 Spacer(minLength: 0)
                 if running != nil {
                     Button(L("lb2.pt.stop", en: "Stop", ja: "停止")) { stop() }.buttonStyle(FlatButtonStyle(.outline, compact: true)).fixedSize()
                 }
             }
+            if open || running != nil {
             HStack(spacing: 2) {
                 ForEach(Self.tests, id: \.0) { t in
                     Button(lb2Ja() ? t.2 : t.1) { start(t.0) }
@@ -221,6 +236,7 @@ struct LB2PerceptionTest: View {
                          ja: "リグで再生：色を見つめてから白を判断、色付きウェッジ横のグレーのバー。停止するまでショーより優先。")
                      : L("lb2.pt.off", en: "Turn lighting on to run the perception test.", ja: "知覚テストには照明をオンにしてください。"))
                     .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+            }
             }
             if let error { Text(error).font(Typo.small).foregroundStyle(Tokens.danger) }
         }

@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
         if let s = snapshot {
+            SnapshotDefaultsGuard.begin()   // [fixperf] a snapshot leaves the defaults as it found them
             NSApp.setActivationPolicy(.accessory)
             if let l = s.lang.flatMap(Lang.init(rawValue:)) { Localizer.shared.setTemporarily(l) }
             model = AppModel(route: Route(s.screen, s.param), snapshot: true)

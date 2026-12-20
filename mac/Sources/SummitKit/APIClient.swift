@@ -82,9 +82,7 @@ public final class APIClient: Sendable {
             }
             if !allowsNetwork { throw SummitError.notAvailable(path) }
         }
-        guard allowsNetwork else {
-            throw SummitError.other("Summit's library database isn't open yet, so nothing can be shown. See Settings › Library database.")
-        }
+        guard allowsNetwork else { throw SummitError.notReady }
         return try await network(method, url, body: body, timeout: timeout)
     }
 

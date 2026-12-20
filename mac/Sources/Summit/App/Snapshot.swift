@@ -144,3 +144,35 @@ enum SnapshotRunner {
         ProcessExit.leave(1)
     }
 }
+
+/// [fixperf] Snapshots must not change the user's settings (a `ctl` snapshot used to leave the Controller panel open for
+/// every later snapshot and launch). Snapshot params set state in memory; this guard is the backstop for anything
+/// else a screen writes while it renders (@AppStorage, column autosave, window frames): at exit, every key the
+/// snapshot changed goes back to its value at launch (keys it didn't touch are left alone, so concurrent runs don't
+/// clobber each other).
+enum SnapshotDefaultsGuard {
+    nonisolated(unsafe) private static var saved: [String: Any]?
+    nonisolated(unsafe) private static var defaults = UserDefaults.standard
+    nonisolated(unsafe) private static var domain = ""
+
+    static func begin(_ d: UserDefaults = .standard, domain name: String = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName) {
+        defaults = d
+        domain = name
+        saved = d.persistentDomain(forName: name) ?? [:]
+        atexit { SnapshotDefaultsGuard.restore() }
+    }
+
+    /// Puts back every key that changed since `begin` (removing keys that didn't exist then).
+    static func restore() {
+        guard let saved else { return }
+        let now = defaults.persistentDomain(forName: domain) ?? [:]
+        for k in Set(saved.keys).union(now.keys) {
+            let a = saved[k], b = now[k]
+            if let a, let b, (a as AnyObject).isEqual(b) { continue }
+            if a == nil && b == nil { continue }
+            if let a { defaults.set(a, forKey: k) } else { defaults.removeObject(forKey: k) }
+        }
+        defaults.synchronize()
+        self.saved = nil
+    }
+}

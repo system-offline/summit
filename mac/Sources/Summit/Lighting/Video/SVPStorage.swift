@@ -55,7 +55,10 @@ enum SVPStorage {
 
     /// The checkpoint is the files: a chunk counts only if its finished file is there.
     static func verifiedChunks(_ r: SVPJobRecord) -> [Int] {
-        r.doneChunks.filter { FileManager.default.fileExists(atPath: chunkURL(r.id, $0).path) }.sorted()
+        // [fixlight] …and isn't empty (a cheap check here; render() reads every chunk before it trusts it).
+        r.doneChunks.filter { k in
+            ((try? FileManager.default.attributesOfItem(atPath: chunkURL(r.id, k).path)[.size]) as? NSNumber)?.int64Value ?? 0 > 0
+        }.sorted()
     }
 
     static func removeJob(_ id: String) { try? FileManager.default.removeItem(at: jobDir(id)) }

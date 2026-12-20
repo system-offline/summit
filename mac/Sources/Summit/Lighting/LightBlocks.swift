@@ -239,6 +239,10 @@ struct LightBlocksSection: View {
 /// House Lights, Freeze Frame and the Slow Accretion set clock, next to Build in the control bar. Polls the live
 /// status twice a second only while shown and lighting is on.
 struct LightBlockPads: View {
+    /// [fixlight] Narrow toolbars: House / Freeze / set clock as icons (their live text still shows while active).
+    var iconOnly = false
+    /// [fixlight] The toolbar's sizing template: idle labels, no polling.
+    var template = false
     private var m: LightModel { LightModel.shared }
     @State private var house: Lighting.OverrideStatus?
     @State private var frozen = false
@@ -265,12 +269,12 @@ struct LightBlockPads: View {
                 .help(L("light.ff.help", en: "Freeze Frame: hold the look, cut to black or keep one light (right-click to choose). Click again to let go.",
                         ja: "フリーズフレーム：ルックを静止／暗転／1 灯だけ残す（右クリックで選択）。もう一度クリックで解除。"))
             clockMenu
-            LSchemeLive()   // [schemes] live scheme switch (LightSchemes.swift)
+            LSchemeLive(template: template)   // [schemes] live scheme switch (LightSchemes.swift)
         }
         .opacity(m.isOn ? 1 : 0.4)
         .allowsHitTesting(m.isOn)
         .task(id: m.isOn) {
-            guard m.isOn else { house = nil; frozen = false; clock = nil; return }
+            guard m.isOn, !template else { house = nil; frozen = false; clock = nil; return }
             while !Task.isCancelled {
                 refresh()
                 try? await Task.sleep(for: .milliseconds(500))
@@ -317,8 +321,12 @@ struct LightBlockPads: View {
                 Text(L("light.acc.step", en: "{l} from {m} min", ja: "{m} 分から{l}", ["l": layerName(s.layer), "m": Int(s.at_min)]))
             }
         } label: {
-            Text(clockText).font(Typo.small).monospacedDigit()
-                .foregroundStyle(clock?.armed == true ? LightBlockLook.color("accretion") : Tokens.muted)
+            if iconOnly && clock?.armed != true {
+                Image(systemName: "clock").font(Typo.small).foregroundStyle(Tokens.muted)
+            } else {
+                Text(clockText).font(Typo.small).monospacedDigit()
+                    .foregroundStyle(clock?.armed == true ? LightBlockLook.color("accretion") : Tokens.muted)
+            }
         }
         .menuStyle(.borderlessButton).fixedSize()
         .help(L("light.acc.help", en: "Slow Accretion: the night starts with washes only; pulses, movement, strobe and colour join at set times. Generated shows degrade to what's allowed so far.",
@@ -354,7 +362,7 @@ struct LightBlockPads: View {
         return Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: icon)
-                Text(text).monospacedDigit()
+                if !iconOnly || on { Text(text).monospacedDigit() }
             }
             .font(Typo.label(10)).textCase(.uppercase).tracking(1.0).lineLimit(1)
             .padding(.horizontal, 8).frame(height: 22)

@@ -15,6 +15,7 @@ struct SettingsScreen: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    Color.clear.frame(maxWidth: .infinity).frame(height: 1).uiAnchor("settings.column")   // the column's width (tests)
                     section("look") { AppearanceSection() }
                     section("database") { CoreSection() }
                     section("sound") { MLSoundSection() }   // Native ML agent
@@ -24,9 +25,11 @@ struct SettingsScreen: View {
                     section("wifi") { LanPairingSection(m: m) }
                     section("about", last: true) { AboutSection() }
                 }
-                .frame(maxWidth: 720, alignment: .leading)
+                // [fixlib] A centred column up to 960 pt (QA: a 720 pt strip on the left left most of a full screen
+                // empty); wider than that, lines get too long to read.
+                .frame(maxWidth: 960, alignment: .leading)
                 .padding(.horizontal, Tokens.s8).padding(.vertical, Tokens.s6)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
             .onAppear { scroll(proxy, router.route.param) }
             .onChange(of: router.route.param) { _, p in scroll(proxy, p) }
@@ -88,17 +91,46 @@ private struct DevicesSection: View {
                 SyncNote(text: app.api.isLocal ? L("sy.desktopOnly") : SyncText.localOnlyTitle + ".")
             } else if form != nil {
                 fields
-            } else if let error {
-                SyncNote(text: error, kind: .error)
+            } else if let error = error ?? dbClosedMessage {
+                // [fixlib] The library folder is known locally whatever happened to the device settings: show it,
+                // then what went wrong and a way to try again (QA: only "Can't reach summit.invalid.", no retry).
+                if let root = app.core.paths?.libraryRoot {
+                    Field(L("set.libroot")) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "lock").font(.system(size: 10)).foregroundStyle(Tokens.faint)
+                            Text(SyncFmt.home(root)).font(Typo.mono(12)).foregroundStyle(Tokens.text).lineLimit(1).truncationMode(.middle)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+                HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
+                    SyncNote(text: L("set.loadFailed", en: "The device settings didn't load: {e}", ja: "デバイスの設定を読み込めませんでした: {e}", ["e": error]), kind: .error)
+                    FlatButton(L("set.retry", en: "Try again", ja: "再試行"), icon: "arrow.clockwise", compact: true) { Task { await load() } }
+                        .fixedSize()
+                        .uiAnchor("settings.devices.retry")
+                }
             } else {
                 SyncProgress(fraction: nil, height: 2)
             }
         }
-        .task { await load() }
+        // Load when the library database is open (Settings can be the first screen at launch, before it is), and
+        // again whenever it re-opens.
+        .task(id: app.core.phase) { await load() }
+    }
+
+    /// The library database isn't open (and isn't opening): the device settings can't load. Derived, not stored, so
+    /// the section shows it from its first frame.
+    var dbClosedMessage: String? {
+        switch app.core.phase {
+        case .ready, .opening, .importing: return nil
+        case .off, .failed: return SummitError.notReady.message
+        }
     }
 
     func load() async {
         guard app.api.isLocal else { return }
+        // Only once the database is open (.task(id:) runs again when it opens); until then dbClosedMessage / spinner.
+        guard app.core.phase == .ready else { return }
         do { form = try await app.api.syncSettings(); error = nil } catch {
             if case .http(403, _)? = error as? SummitError { m.availability = .forbidden }
             self.error = error.summitMessage

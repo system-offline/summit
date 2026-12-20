@@ -85,7 +85,10 @@ final class TreeModel {
             }
             let cands = idx.compactMap { i in library.track(at: i).map { (index: i, tid: $0.id) } }
             var made: [Int] = []
-            withAnimation(.easeOut(duration: 0.28)) { made = state.addChildren(id, cands, limit: state.branch) }
+            let song: (String) -> String? = { tid in
+                library.index(of: tid).flatMap { library.track(at: $0) }.map { TreeState.songKey(title: $0.title, artist: $0.artist) }
+            }
+            withAnimation(.easeOut(duration: 0.28)) { made = state.addChildren(id, cands, limit: state.branch, song: song) }
             if made.isEmpty && more { toasts.show(PLS.treeNoNeighbours) }
             reveal(id)
         } catch {
@@ -126,29 +129,27 @@ final class TreeModel {
     func pan(dx: Double, dy: Double) { state.cam.x += dx; state.cam.y += dy }
 
     /// Fit every visible node (max 1.2×), animated.
-    func fit() {
+    func fit(animated: Bool = true) {
         let L = state.layout()
         guard L.width > 0, L.height > 0 else { return }
         let pad = 60.0
         let s = min(1.2, max(Self.minScale, min(sw / (L.width + pad * 2), sh / (L.height + pad * 2))))
-        withAnimation(.easeInOut(duration: 0.35)) {
-            state.cam = TreeCamera(x: (sw - L.width * s) / 2, y: (sh - L.height * s) / 2, s: s)
-        }
+        let cam = TreeCamera(x: (sw - L.width * s) / 2, y: (sh - L.height * s) / 2, s: s)
+        if animated { withAnimation(.easeInOut(duration: 0.35)) { state.cam = cam } } else { state.cam = cam }
     }
 
     /// After a resize: fit the whole tree if it stays readable (≥ `readable` zoom); otherwise zoom to that and keep the
     /// focused song and its children in view.
-    func autoFit(readable: Double = 0.65) {
+    func autoFit(readable: Double = 0.65, animated: Bool = true) {
         let L = state.layout()
         guard L.width > 0, L.height > 0 else { return }
         let pad = 60.0
         let s = min(sw / (L.width + pad * 2), sh / (L.height + pad * 2))
-        if s >= readable { fit(); return }
+        if s >= readable { fit(animated: animated); return }
         guard let f = state.focus ?? state.visible().first?.id, let p = L.pos[f] else { return }
         let cy = p.y + TreeState.cardH / 2
-        withAnimation(.easeInOut(duration: 0.3)) {
-            state.cam = TreeCamera(x: 24 - p.x * readable, y: sh / 2 - cy * readable, s: readable)
-        }
+        let cam = TreeCamera(x: 24 - p.x * readable, y: sh / 2 - cy * readable, s: readable)
+        if animated { withAnimation(.easeInOut(duration: 0.3)) { state.cam = cam } } else { state.cam = cam }
         reveal(f, animated: false)
     }
 

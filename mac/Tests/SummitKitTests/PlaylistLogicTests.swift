@@ -145,6 +145,20 @@ private let P = [Playlist(id: 10, name: "b-side", folder: 2), Playlist(id: 11, n
         #expect(s.visible().map(\.tid) == ["r", "a", "b", "c"])
     }
 
+    /// [fixlib] QA bug 12: two files of one song ("Walk On · U2" twice) never show as two sibling rows, nor as a
+    /// neighbour of itself.
+    @Test func growSkipsDuplicateSongs() {
+        let songs = ["r": TreeState.songKey(title: "Walk On", artist: "U2"), "a": TreeState.songKey(title: "walk  on", artist: "u2"),
+                     "b": TreeState.songKey(title: "Wild Honey", artist: "U2"), "c": TreeState.songKey(title: "Wild Honey", artist: "U2"),
+                     "d": TreeState.songKey(title: "One", artist: "U2")]
+        var s = TreeState()
+        let r = s.plant(index: 0, tid: "r")
+        s.addChildren(r, [(1, "a"), (2, "b"), (3, "c"), (4, "d")], limit: 8, song: { songs[$0] })
+        #expect(s.nodes[r]!.kids.compactMap { s.nodes[$0]?.tid } == ["b", "d"])
+        let ids = s.nodes[r]!.kids
+        #expect(Set(ids).count == ids.count)
+    }
+
     @Test func removeSubtreeMovesFocus() {
         var s = grown()
         let r = s.roots[0], a = s.nodes[r]!.kids[0]

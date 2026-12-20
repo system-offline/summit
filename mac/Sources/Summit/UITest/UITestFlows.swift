@@ -298,25 +298,32 @@ enum UITestFlows {
             let p = c.d.center(k)
             await c.d.path([p, CGPoint(x: p.x, y: p.y - 40)], steps: 8, hover: 0)
             await c.expect("dragging the HI knob up raises it", "\(m.decks[0].eqHigh)") { m.decks[0].eqHigh > 0.55 }
+            let k2 = await c.d.anchor("perf.hi.0")
             await c.d.doubleClick(p)
-            await c.expect("double-click resets it", "\(m.decks[0].eqHigh)") { abs(m.decks[0].eqHigh - 0.5) < 0.01 }
+            await c.expect("double-click resets it", "\(m.decks[0].eqHigh) knob \(k) → \(String(describing: k2)) hit \(c.d.hitChain(p).prefix(4))") { abs(m.decks[0].eqHigh - 0.5) < 0.01 }
         } else { c.check(false, "HI knob") }
 
         // Hot cue: click an empty pad sets it; ⌘Z clears; ⇧⌘Z sets again; clear + ⌘Z restores.
-        if let pad = await c.d.anchor("perf.pad.0.3") {
+        // [fixperf] The track comes from the user's library (a scratch copy), so it may already have cues saved: use
+        // its first empty pad (clicking a set pad jumps, which isn't undoable; that made "⌘Z clears it" fail).
+        if m.decks[0].hotcues.array.allSatisfy({ $0 != nil }) { m.send(.hotcue(deck: 0, index: 7, action: .clear)); await c.d.settle(0.3) }
+        let pi = m.decks[0].hotcues.array.firstIndex(where: { $0 == nil }) ?? 7
+        if let pad = await c.d.anchor("perf.pad.0.\(pi)") {
             await c.d.click(c.d.center(pad))
-            await c.expect("clicking an empty pad sets hot cue 4") { m.decks[0].hotcues[3] != nil }
-            let at = m.decks[0].hotcues[3]
+            await c.expect("clicking an empty pad sets that hot cue", "pad \(pi + 1)") { m.decks[0].hotcues[pi] != nil }
+            let at = m.decks[0].hotcues[pi]
+            let um = c.d.window.undoManager
+            let why = "undo \(um.map { "\($0.canUndo) '\($0.undoActionName)' same=\($0 === m.undoManager)" } ?? "none") fr \(c.d.window.firstResponder.map { "\(type(of: $0))" } ?? "nil")"
             await c.key(.z, .command)
-            await c.expect("⌘Z clears it") { m.decks[0].hotcues[3] == nil }
+            await c.expect("⌘Z clears it", why) { m.decks[0].hotcues[pi] == nil }
             await c.key(.z, [.command, .shift])
-            await c.expect("⇧⌘Z sets it again at the same time", "\(String(describing: m.decks[0].hotcues[3])) vs \(String(describing: at))") {
-                m.decks[0].hotcues[3].map { abs($0 - (at ?? -1)) < 0.01 } == true
+            await c.expect("⇧⌘Z sets it again at the same time", "\(String(describing: m.decks[0].hotcues[pi])) vs \(String(describing: at))") {
+                m.decks[0].hotcues[pi].map { abs($0 - (at ?? -1)) < 0.01 } == true
             }
-            m.clearHotcue(0, 3)
-            await c.expect("Clear removes it") { m.decks[0].hotcues[3] == nil }
+            m.clearHotcue(0, pi)
+            await c.expect("Clear removes it") { m.decks[0].hotcues[pi] == nil }
             await c.key(.z, .command)
-            await c.expect("⌘Z after Clear puts it back") { m.decks[0].hotcues[3] != nil }
+            await c.expect("⌘Z after Clear puts it back") { m.decks[0].hotcues[pi] != nil }
         } else { c.check(false, "hot cue pad") }
 
         // Sync: load B (drop from a hand-made drag), play it, press SYNC: tempo matches A.

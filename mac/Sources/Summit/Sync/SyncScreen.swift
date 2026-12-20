@@ -116,6 +116,11 @@ struct SyncBody: View {
                 Text(SyncText.syncable(l.tracks)).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1)
                 Image(systemName: problem ? "exclamationmark.triangle" : "info.circle").font(.system(size: 10))
                     .foregroundStyle(problem ? Color(syncHex: 0xFFC46B) : Tokens.faint)
+                // [fixlib] A warning says what it is about on screen, not only on hover (QA: an unexplained triangle).
+                if problem {
+                    Text(rb?.error != nil || rb?.path == nil ? rbText : (l.itunes?.error ?? ""))
+                        .font(Typo.small).foregroundStyle(Color(syncHex: 0xFFC46B)).lineLimit(1).truncationMode(.middle)
+                }
             }
             .contentShape(Rectangle())
             .help(details)

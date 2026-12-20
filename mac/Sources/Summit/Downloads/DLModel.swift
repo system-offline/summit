@@ -24,9 +24,32 @@ enum DLEnv {
         return r == m || r.hasPrefix(m + "/")
     }
 
-    /// Music's Auto-Add folder for a library root (`…/Media.localized`).
+    /// Music's Auto-Add folder for a media folder (`…/Media.localized`).
     static func autoAddFolder(libraryRoot: String) -> String {
         URL(fileURLWithPath: libraryRoot).appendingPathComponent("Automatically Add to Music.localized").path
+    }
+
+    /// Music's media folder: `media-folder-url` in Music's preferences (read only; the file is never written), else
+    /// the standard `~/Music/Music/Media.localized`. Always an absolute path under `home` or wherever Music points:
+    /// never relative to the working directory.
+    static func musicMediaFolder(home: URL, musicPrefs: URL? = nil) -> String {
+        let prefs = musicPrefs ?? home.appendingPathComponent("Library/Preferences/com.apple.Music.plist")
+        if let data = try? Data(contentsOf: prefs),
+           let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+           let s = plist["media-folder-url"] as? String, let u = URL(string: s), u.isFileURL, u.path.hasPrefix("/") {
+            return u.standardizedFileURL.path
+        }
+        return home.appendingPathComponent("Music/Music/Media.localized").path
+    }
+
+    /// The default hand-off folder: Music's own "Automatically Add to Music" folder inside its media folder.
+    static func defaultHandoff(home: URL, musicPrefs: URL? = nil) -> String {
+        autoAddFolder(libraryRoot: musicMediaFolder(home: home, musicPrefs: musicPrefs))
+    }
+
+    /// A chosen folder is used only when it is an absolute path.
+    static func customHandoff(_ defaults: UserDefaults) -> String? {
+        defaults.string(forKey: handoffKey).flatMap { $0.hasPrefix("/") ? $0 : nil }
     }
 
     static let handoffKey = "downloads.handoffDir"
@@ -55,6 +78,10 @@ final class DLModel {
     @ObservationIgnored private weak var app: AppModel?
     @ObservationIgnored private var dataDir: URL?
     @ObservationIgnored private var libraryRoot = ""
+    /// Where the hand-off folder is looked up (tests point these at scratch folders).
+    @ObservationIgnored var home = FileManager.default.homeDirectoryForCurrentUser
+    @ObservationIgnored var musicPrefs: URL?
+    @ObservationIgnored var defaults = UserDefaults.standard
     /// A scratch launch: fake Music, scratch hand-off folder, no browser, no ~/Downloads.
     private(set) var scratch = false
     private(set) var attached = false
@@ -175,7 +202,7 @@ final class DLModel {
     }
 
     /// A few library tracks with a plain artist and title, the same ones every launch (the mock's "already have").
-    private static func librarySample(_ core: SummitCore) async -> [(title: String, artist: String, ms: Int64)] {
+    static func librarySample(_ core: SummitCore) async -> [(title: String, artist: String, ms: Int64)] {
         struct Row: Decodable, Sendable { var title: String?; var artist: String?; var durationMs: Int64? }
         guard let rows: [Row] = try? await core.dl("tracks.list", ["sort": "title", "limit": 1200]) else { return [] }
         let ok = rows.filter { r in
@@ -221,17 +248,19 @@ final class DLModel {
             handoffDir = p
             return
         }
-        let custom = UserDefaults.standard.string(forKey: DLEnv.handoffKey).flatMap { $0.isEmpty ? nil : $0 }
-        handoffDir = custom ?? DLEnv.autoAddFolder(libraryRoot: libraryRoot)
+        handoffDir = DLEnv.customHandoff(defaults) ?? DLEnv.defaultHandoff(home: home, musicPrefs: musicPrefs)
         var isDir: ObjCBool = false
         if !FileManager.default.fileExists(atPath: handoffDir, isDirectory: &isDir) || !isDir.boolValue {
             handoffProblem = DLS.handoffMissing(handoffDir)
         }
     }
 
+    /// A chosen hand-off folder is in use (Options shows Reset).
+    var handoffIsCustom: Bool { !scratch && DLEnv.customHandoff(defaults) != nil }
+
     func setHandoff(_ path: String?) {
         guard !scratch else { return }
-        UserDefaults.standard.set(path, forKey: DLEnv.handoffKey)
+        defaults.set(path, forKey: DLEnv.handoffKey)
         resolveHandoff()
     }
 
@@ -264,6 +293,7 @@ final class DLModel {
         await loadDelta()
         batch = try? await core.dl("downloads.batch", as: DLBatch.self)
         musicRunning = music?.isRunning ?? true
+        resolveHandoff()
         loaded = true
     }
 

@@ -9,8 +9,8 @@ struct LightScreen: View {
     @Environment(AppModel.self) private var app
     @State private var demo = VizDemoSource(venue: .active)   // [spatial] the rig's venue (pixel bars when set)
     @AppStorage("light.side") private var side = "tracks"
-    /// Right panel width (drag its left edge; double-click resets).
-    @AppStorage("light.panelWidth") private var panelWidth = 420.0
+    /// Right panel width (drag its left edge; double-click resets). 0 = the default for the window's width.
+    @AppStorage("light.panelWidth") private var panelWidth = 0.0
     @AppStorage("light.view") private var lightView = "stage"   // [video] stage | videos
     private var m: LightModel { LightModel.shared }
     private var perf: PerformModel { PerformModel.shared }
@@ -33,7 +33,7 @@ struct LightScreen: View {
                     Hairline()
                 }
                 LightDeckRow(compact: short)
-                    .frame(height: perf.deckCount > 2 ? (short ? 150 : 176) : (short ? 78 : 100))
+                    .frame(height: perf.deckCount > 2 ? 176 : (short ? 86 : 100))   // [fixlight] short windows: room for whole decks (QA 1: C/D controls were cut off)
                     .uiAnchor("light.deckRow")   // [uifix] layout tests
                 Hairline()
                 HStack(spacing: 0) {
@@ -48,9 +48,9 @@ struct LightScreen: View {
                     }
                     .frame(minWidth: 0, maxWidth: .infinity)
                     .uiAnchor("light.stageColumn")   // [uifix] layout tests
-                    LightPanelDivider(width: $panelWidth, maxWidth: Self.panelMax(geo.size.width))
+                    LightPanelDivider(width: $panelWidth, shown: Self.panelShown(panelWidth, geo.size.width), maxWidth: Self.panelMax(geo.size.width))
                     VStack(spacing: 0) {
-                        Segmented(selection: $side, options: [("tracks", L("light.side.tracks", en: "Tracks", ja: "曲")),
+                        Segmented(selection: Binding(get: { m.snapshotSide ?? side }, set: { m.snapshotSide = nil; side = $0 }), options: [("tracks", L("light.side.tracks", en: "Tracks", ja: "曲")),
                                                               ("shows", L("light.side.shows", en: "Light shows", ja: "ライトショー")),
                                                               ("pixels", L("light.side.pixels", en: "Pixel bars", ja: "ピクセルバー"))],   // [pixels]
                                   compact: true)
@@ -62,7 +62,7 @@ struct LightScreen: View {
                         else if (m.snapshotSide ?? side) == "pixels" { LightPixelPanel() }   // [pixels]
                         else { LightBrowser() }
                     }
-                    .frame(width: min(max(narrow && panelWidth == 420 ? 300 : panelWidth, 280), Self.panelMax(geo.size.width)))   // default 300 when narrow
+                    .frame(width: Self.panelShown(panelWidth, geo.size.width))
                     .uiAnchor("light.panel")   // [uifix] layout tests
                 }
                 }   // [video]
@@ -110,6 +110,12 @@ struct LightScreen: View {
     /// window, the whole screen re-centred, and the deck strip above slid right as you dragged the divider.)
     static let stageMin: Double = 520
     static func panelMax(_ width: Double) -> Double { max(280, min(width * 0.6, width - stageMin - 1)) }
+    /// [fixlight] The panel's default: 420, or 300 in a narrow window. Double-click on the divider goes back to it
+    /// (stored as 0), so "reset" always shows the default and a chosen 420 stays 420 (QA lighting.md 18).
+    static func panelDefault(_ width: Double) -> Double { width < 1000 ? 300 : 420 }
+    static func panelShown(_ stored: Double, _ width: Double) -> Double {
+        min(max(stored > 0 ? stored : panelDefault(width), 280), panelMax(width))
+    }
 
     private func followDeck(_ r: Int?) {
         if let r, r < perf.trackIDs.count, let id = perf.trackIDs[r] { m.selectedID = id }
@@ -152,9 +158,20 @@ struct LightScreen: View {
 // MARK: - control bar
 
 /// On/off, output, blackout, master dimmer, follow mode, autoloop.
+///
+/// [fixlight] The second row is always ONE row of fixed height (QA lighting.md 2): at narrower widths it drops
+/// lower-priority things first (the "Without a show" menu and the Follow caption go into a ⋯ menu, then the pads
+/// become icons, then Hold), never wraps, so nothing below jumps. The mix half (Master · Follow · deck chips · Hold)
+/// sits at the right edge with fixed widths (the slider, a slot for all four deck chips, the widest autoloop label),
+/// so it doesn't slide when the deck count, the lighting level or a pad's live text changes. The pads' live labels
+/// ("House · drop in 4", "Set clock 12′") draw over the gap after them; the row's size comes from the idle labels.
 struct LightControlBar: View {
     var narrow: Bool
+    @AppStorage("light.view") private var lightView = "stage"
     private var m: LightModel { LightModel.shared }
+
+    /// How much of the row is shown, widest first.
+    enum Fit: Int, CaseIterable { case full, medium, compact, tight }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -168,76 +185,132 @@ struct LightControlBar: View {
                 LightOutputMenu()
             }
             .frame(height: 40)
-            Hairline(color: Tokens.lineSoft)
-            // One row when it fits; at narrow widths the master / follow half moves to its own row
-            // (never clipped off the right edge).
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Tokens.s3) {
-                    pads
-                    Hairline(.vertical).frame(height: 16)
-                    mixControls
-                    Spacer(minLength: 0)
-                }
-                .frame(height: 36)
-                VStack(spacing: 0) {
-                    HStack(spacing: Tokens.s3) { pads; Spacer(minLength: 0) }.frame(height: 36)
-                    HStack(spacing: Tokens.s3) { mixControls; Spacer(minLength: 0) }.frame(height: 32)
+            if !videos {
+                Hairline(color: Tokens.lineSoft)
+                ViewThatFits(in: .horizontal) {
+                    ForEach(Fit.allCases, id: \.self) { row($0) }
+                    // Windowed below full-screen sizes only: two rows rather than clipping.
+                    VStack(spacing: 0) {
+                        HStack(spacing: Tokens.s3) { pads(.tight); Spacer(minLength: 0) }.frame(height: 36)
+                        HStack(spacing: Tokens.s3) { Spacer(minLength: 0); mixControls(.tight) }.frame(height: 32)
+                    }
                 }
             }
         }
         .padding(.horizontal, Tokens.s4)
+        .uiAnchor("light.toolbar")
     }
 
-    @ViewBuilder private var pads: some View {
-        Button { m.setBlackout(!m.blackout) } label: {
-            Label(L("light.blackout", en: "Blackout", ja: "ブラックアウト"), systemImage: "moon.fill")
+    /// [fixlight] Lighting › Videos shows films, not the rig: no pads, decks or follow controls there (QA 10).
+    private var videos: Bool { (SVPQueue.shared.snapshotView ?? lightView) == "videos" }
+
+    private func row(_ fit: Fit) -> some View {
+        HStack(spacing: 0) {
+            pads(fit)
+            Spacer(minLength: 56)   // room for the pads' live labels
+            mixControls(fit)
         }
-        .buttonStyle(FlatButtonStyle(m.blackout ? .danger : .outline, active: m.blackout, compact: true))
-        .fixedSize()
-        .help(L("light.blackout.help", en: "All lights dark until you press it again", ja: "もう一度押すまで全灯を消します"))
-        LightBuildButton()
-        LightBlockPads()   // [blocks] House · Freeze · set clock (LightBlocks.swift)
+        .frame(height: 36)
     }
 
-    @ViewBuilder private var mixControls: some View {
-        HStack(spacing: Tokens.s2) {
-            Text(L("light.master", en: "Master", ja: "マスター")).labelStyle(10).fixedSize()
-            Slider(value: Binding(get: { m.master }, set: { m.setMaster($0) }), in: 0...1)
-                .controlSize(.small).tint(Tokens.sign)
-                .frame(minWidth: 70, maxWidth: 160)
-            Text("\(Int((m.master * 100).rounded()))%").font(Typo.mono(10.5)).foregroundStyle(Tokens.muted)
-                .frame(width: 34, alignment: .trailing)
-        }
-        .help(L("light.master.help", en: "Master dimmer for every fixture", ja: "全フィクスチャのマスター調光"))
-        Hairline(.vertical).frame(height: 16)
-        Text(L("light.follow", en: "Follow", ja: "連動")).labelStyle(10).fixedSize()
-        Segmented(selection: Binding(get: { m.followMode == .auto }, set: { m.setFollow($0 ? .auto : .faders) }),
-                  options: [(true, L("light.follow.auto", en: "The mix", ja: "ミックス")),
-                            (false, L("light.follow.faders", en: "Faders", ja: "フェーダー"))],
-                  compact: true)
+    /// The pads, laid out at their idle size (a template that never changes while you play), drawn live on top.
+    private func pads(_ fit: Fit) -> some View {
+        let icons = fit.rawValue >= Fit.compact.rawValue
+        return padRow(icons: icons, template: true).hidden()
+            .overlay(alignment: .leading) { padRow(icons: icons, template: false).fixedSize() }
+            .uiAnchor("light.tb.pads")
+    }
+
+    private func padRow(icons: Bool, template: Bool) -> some View {
+        HStack(spacing: Tokens.s3) {
+            Button { m.setBlackout(!m.blackout) } label: {
+                if icons { Image(systemName: "moon.fill").frame(height: 14) }
+                else { Label(L("light.blackout", en: "Blackout", ja: "ブラックアウト"), systemImage: "moon.fill") }
+            }
+            .buttonStyle(FlatButtonStyle(m.blackout ? .danger : .outline, active: m.blackout, compact: true))
             .fixedSize()
-            .help(L("light.follow.help2", en: "The mix: the lights work out who leads by themselves (the bass swap hands over; layers add on top; no crossfader needed). Faders: every deck's show weighted by its channel fader and the crossfader.",
-                    ja: "ミックス：どのデッキがリードかを照明が自動で判断します（低音の入れ替えで交代、レイヤーは上に重ねる、クロスフェーダー不要）。フェーダー：各デッキのショーをチャンネルフェーダーとクロスフェーダーで重み付けします。"))
-        if m.followMode == .auto { LightFollowIndicator() }   // [mixlight] who leads, the blend, Hold
-        Hairline(.vertical).frame(height: 16)
-        autoloopMenu
+            .help(L("light.blackout.help", en: "All lights dark until you press it again", ja: "もう一度押すまで全灯を消します"))
+            LightBuildButton(iconOnly: icons, template: template)
+            LightBlockPads(iconOnly: icons, template: template)   // [blocks] House · Freeze · set clock (LightBlocks.swift)
+        }
+        .fixedSize()
+    }
+
+    private func mixControls(_ fit: Fit) -> some View {
+        HStack(spacing: Tokens.s3) {
+            HStack(spacing: Tokens.s2) {
+                Text(L("light.master", en: "Master", ja: "マスター")).labelStyle(10).fixedSize()
+                Slider(value: Binding(get: { m.master }, set: { m.setMaster($0) }), in: 0...1)
+                    .controlSize(.small).tint(Tokens.sign)
+                    .frame(width: fit == .full ? 140 : fit == .tight ? 72 : 100)
+                Text("\(Int((m.master * 100).rounded()))%").font(Typo.mono(10.5)).foregroundStyle(Tokens.muted)
+                    .frame(width: 34, alignment: .trailing)
+            }
+            .help(L("light.master.help", en: "Master dimmer for every fixture", ja: "全フィクスチャのマスター調光"))
+            .uiAnchor("light.tb.master")
+            Hairline(.vertical).frame(height: 16)
+            HStack(spacing: Tokens.s2) {
+                if fit == .full { Text(L("light.follow", en: "Follow", ja: "連動")).labelStyle(10).fixedSize() }
+                Segmented(selection: Binding(get: { m.followMode == .auto }, set: { m.setFollow($0 ? .auto : .faders) }),
+                          options: [(true, L("light.follow.auto", en: "The mix", ja: "ミックス")),
+                                    (false, L("light.follow.faders", en: "Faders", ja: "フェーダー"))],
+                          compact: true)
+                    .fixedSize()
+                    .help(L("light.follow.help2", en: "The mix: the lights work out who leads by themselves (the bass swap hands over; layers add on top; no crossfader needed). Faders: every deck's show weighted by its channel fader and the crossfader.",
+                            ja: "ミックス：どのデッキがリードかを照明が自動で判断します（低音の入れ替えで交代、レイヤーは上に重ねる、クロスフェーダー不要）。フェーダー：各デッキのショーをチャンネルフェーダーとクロスフェーダーで重み付けします。"))
+            }
+            .uiAnchor("light.tb.follow")
+            // [mixlight] who leads, the blend, Hold. Its room is kept under Faders too (nothing slides).
+            LightFollowIndicator(holdIconOnly: fit == .tight)
+                .opacity(m.followMode == .auto ? 1 : 0)
+                .allowsHitTesting(m.followMode == .auto)
+                .accessibilityHidden(m.followMode != .auto)
+                .uiAnchor("light.tb.chips")
+            Hairline(.vertical).frame(height: 16)
+            if fit == .full { autoloopMenu } else { moreMenu }
+        }
+        .fixedSize()
+    }
+
+    private var autoloopTitle: String {
+        L("light.autoloop", en: "Without a show: {a}", ja: "ショーなしの曲：{a}",
+          ["a": m.autoloop.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark", ja: "消灯")])
+    }
+
+    @ViewBuilder private var autoloopItems: some View {
+        Button { m.setAutoloop(nil) } label: { Text(L("light.autoloop.off", en: "Dark", ja: "消灯") + (m.autoloop == nil ? "  ✓" : "")) }
+        Divider()
+        ForEach(m.autoloops, id: \.self) { a in
+            Button { m.setAutoloop(a) } label: { Text(LightNames.autoloop(a) + (m.autoloop == a ? "  ✓" : "")) }
+        }
     }
 
     private var autoloopMenu: some View {
-        Menu {
-            Button { m.setAutoloop(nil) } label: { Text(L("light.autoloop.off", en: "Dark", ja: "消灯") + (m.autoloop == nil ? "  ✓" : "")) }
-            Divider()
-            ForEach(m.autoloops, id: \.self) { a in
-                Button { m.setAutoloop(a) } label: { Text(LightNames.autoloop(a) + (m.autoloop == a ? "  ✓" : "")) }
+        Menu { autoloopItems } label: {
+            // Sized for the widest choice, so picking another one doesn't move the row.
+            ZStack(alignment: .leading) {
+                ForEach([nil] + m.autoloops.map(Optional.some), id: \.self) { a in
+                    Text(L("light.autoloop", en: "Without a show: {a}", ja: "ショーなしの曲：{a}",
+                           ["a": a.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark", ja: "消灯")])).hidden()
+                }
+                Text(autoloopTitle)
             }
-        } label: {
-            Text(L("light.autoloop", en: "Without a show: {a}", ja: "ショーなしの曲：{a}",
-                   ["a": m.autoloop.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark", ja: "消灯")]))
-                .font(Typo.small)
+            .font(Typo.small)
         }
         .menuStyle(.borderlessButton).fixedSize()
         .help(L("light.autoloop.help", en: "What tracks without a light show get: a beat-locked autoloop, or dark",
                 ja: "ライトショーのない曲：ビートに合わせた自動ループ、または消灯"))
+    }
+
+    /// Narrower rows: what didn't fit, in one menu.
+    private var moreMenu: some View {
+        Menu {
+            Section(L("light.autoloop.section", en: "Tracks without a show", ja: "ショーなしの曲")) { autoloopItems }
+        } label: {
+            Image(systemName: "ellipsis.circle").font(.system(size: 13)).foregroundStyle(Tokens.muted)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help(autoloopTitle)
     }
 }
 
@@ -312,7 +385,7 @@ struct LightOutputMenu: View {
             icon
             Text(found ? (inUse ? L("light.c1.inuse", en: "Control One in use", ja: "Control One 使用中")
                                 : L("light.c1.found", en: "Control One found · not used", ja: "Control One 検出・未使用"))
-                       : L("light.c1.missing", en: "No Control One", ja: "Control One なし"))
+                       : L("light.c1.missing", en: "No Control One", ja: "Control One 未接続"))
                 .font(Typo.small).foregroundStyle(found ? Tokens.muted : Tokens.faint).lineLimit(1)
         }
         .fixedSize()
@@ -335,8 +408,17 @@ struct LightStatusLine: View {
     var body: some View {
         HStack(spacing: Tokens.s3) {
             Image(systemName: "rectangle.3.group").font(.system(size: 10)).foregroundStyle(Tokens.faint)
-            Text(venueText).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1).truncationMode(.middle)
-                .help(m.venueSource ?? "")
+            // [fixlight] The venue goes first: whole if it fits, else its name and fixture count, never cut in the
+            // middle (it used to read "Venue…MX 1, 2" with a wide panel; QA lighting.md 8). The source status and
+            // the render time give way before it.
+            ViewThatFits(in: .horizontal) {
+                Text(venueText).fixedSize()
+                Text(venueShort).fixedSize()
+                Text(venueShort).lineLimit(1)
+            }
+            .font(Typo.small).foregroundStyle(Tokens.muted)
+            .layoutPriority(1)
+            .help([venueText, m.venueSource ?? ""].filter { !$0.isEmpty }.joined(separator: "\n"))
             Hairline(.vertical).frame(height: 14)
             LightSourceMenu()
             if !narrow { LightSourceStatusText().layoutPriority(-1) }
@@ -370,6 +452,11 @@ struct LightStatusLine: View {
                   systemImage: m.outputOK ? "checkmark.circle.fill" : "clock")
                 .font(Typo.small).foregroundStyle(m.outputOK ? Tokens.green : Tokens.tube).lineLimit(1)
         }
+    }
+
+    private var venueShort: String {
+        guard let v = m.venue else { return L("light.venue.none.short", en: "Venue MAIN: not imported yet", ja: "会場 MAIN：未読み込み") }
+        return L("light.venue.short", en: "{name} · {n} fixtures", ja: "{name}・{n} 台", ["name": v.name, "n": v.fixtures.count])
     }
 
     private var venueText: String {
@@ -486,24 +573,35 @@ enum LightNames {
     }
 }
 
-/// Drag to resize the Tracks / Light shows panel (280 pt … 60 % of the screen); double-click resets to 420.
+/// Drag to resize the Tracks / Light shows panel (280 pt … 60 % of the screen); double-click goes back to the default.
 struct LightPanelDivider: View {
     @Binding var width: Double
+    /// The width on screen (the stored value may be 0 = default).
+    var shown: Double
     var maxWidth: Double
     @State private var start: Double?
     @State private var hover = false
+    /// [fixlight] Whether this divider pushed the resize cursor: push and pop stay balanced even when the view
+    /// re-lays out or goes away mid-hover (the cursor used to stick).
+    @State private var pushed = false
     var body: some View {
         Rectangle().fill(hover || start != nil ? Tokens.sign.opacity(0.6) : Tokens.line)
             .frame(width: 1)
             .overlay(Color.clear.frame(width: 7).contentShape(Rectangle())
-                .onHover { h in hover = h; if h { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+                .onHover { h in hover = h; setCursor(h || start != nil) }
                 .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { g in
-                        if start == nil { start = width }
-                        width = min(max((start ?? width) - g.translation.width, 280), max(280, maxWidth))
+                        if start == nil { start = shown }
+                        width = min(max((start ?? shown) - g.translation.width, 280), max(280, maxWidth))
                     }
-                    .onEnded { _ in start = nil })
-                .onTapGesture(count: 2) { width = 420 })
+                    .onEnded { _ in start = nil; setCursor(hover) })
+                .onTapGesture(count: 2) { width = 0 })
+            .onDisappear { setCursor(false) }
             .help(L("light.panel.resize", en: "Drag to resize · double-click to reset", ja: "ドラッグで幅を変更・ダブルクリックで戻す"))
+    }
+
+    private func setCursor(_ on: Bool) {
+        if on && !pushed { NSCursor.resizeLeftRight.push(); pushed = true }
+        else if !on && pushed { NSCursor.pop(); pushed = false }
     }
 }

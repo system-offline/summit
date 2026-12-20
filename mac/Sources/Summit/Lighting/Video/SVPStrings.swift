@@ -25,6 +25,30 @@ enum SVPS {
     static var pause: String { L("video.pause", en: "Pause", ja: "一時停止") }
     static var resume: String { L("video.resume", en: "Resume", ja: "再開") }
     static var retry: String { L("video.retry", en: "Try again", ja: "再試行") }
+    // [fixlight] A failed job: what went wrong in words, and Remove instead of Cancel (QA lighting.md 10).
+    static var remove: String { L("video.remove", en: "Remove", ja: "削除") }
+    static var removeHelp: String { L("video.remove.help", en: "Remove this job and its unfinished pieces", ja: "このジョブと途中までの動画を削除します") }
+    static var retryHelp: String { L("video.retry.help", en: "Pick up where it stopped: damaged pieces are rendered again", ja: "止まったところから再開します。壊れた部分は作り直します") }
+    /// The worker's error ("Mux: chunk 40 unreadable", "Encoder: …") as a sentence for people; the raw text stays
+    /// in the tooltip.
+    static func humanError(_ raw: String) -> String {
+        let r = raw.lowercased()
+        if (r.hasPrefix("mux") && r.contains("chunk")) || r.contains("encoder: chunk") {
+            return L("video.err.chunk", en: "Part of the video was damaged while saving. Try again renders that part again.",
+                     ja: "保存中に動画の一部が壊れました。再試行するとその部分を作り直します。")
+        }
+        if r.hasPrefix("audio") { return L("video.err.audio", en: "Couldn't read the track's audio file.", ja: "曲の音声ファイルを読み込めません。") }
+        if r.hasPrefix("show") { return L("video.err.show", en: "Couldn't read this track's light show.", ja: "この曲のライトショーを読み込めません。") }
+        if r.hasPrefix("director") || r.hasPrefix("edl") {
+            return L("video.err.director", en: "Couldn't plan the camera shots for this show.", ja: "このショーのカメラ割りを作れませんでした。")
+        }
+        if r.hasPrefix("encoder") || r.hasPrefix("renderer") || r.hasPrefix("mux") {
+            return L("video.err.encode", en: "Rendering stopped with an error. Try again picks up where it left off.",
+                     ja: "レンダリング中にエラーが起きました。再試行すると続きから再開します。")
+        }
+        return L("video.err.other", en: "Something went wrong while making the video. Try again picks up where it left off.",
+                 ja: "動画の作成中に問題が起きました。再試行すると続きから再開します。")
+    }
     static var copyFailed: String { L("video.copyFailed", en: "Couldn't copy", ja: "コピーできません") }
 
     static func noShow(_ t: String) -> String { L("video.noShow", en: "“{t}” has no light show yet. Generate one first.", ja: "「{t}」にはまだライトショーがありません。先に生成してください。", ["t": t]) }

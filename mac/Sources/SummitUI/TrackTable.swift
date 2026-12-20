@@ -488,6 +488,19 @@ public final class ClosureMenuItem: NSMenuItem {
 /// Keeps the columns exactly as wide as the visible area (no horizontal scroll at small window sizes).
 final class FitScrollView: NSScrollView {
     private var lastWidth: CGFloat = -1
+    /// [fixlib] Empty space right of the last column, so TIME's values and header never sit on the window's (in full
+    /// screen: the display's) edge. The overlay scroller uses it.
+    static let rightGutter: CGFloat = 10
+
+    override func tile() {
+        super.tile()
+        let g = Self.rightGutter
+        guard contentView.frame.width > g * 4 else { return }
+        contentView.frame.size.width -= g
+        if let header = (documentView as? NSTableView)?.headerView, let clip = header.superview as? NSClipView, clip !== contentView {
+            clip.frame.size.width = contentView.frame.width
+        }
+    }
     override func layout() {
         super.layout()
         guard let t = documentView as? NSTableView else { return }
@@ -632,6 +645,11 @@ final class IceHeaderCell: NSTableHeaderCell {
         NSTokens.line.withAlphaComponent(0.5).setFill()
         NSRect(x: cellFrame.maxX - 1, y: cellFrame.minY + 6, width: 1, height: cellFrame.height - 12).fill()
         drawInterior(withFrame: cellFrame, in: controlView)
+    }
+
+    /// Width the header title needs as drawn (uppercase, 10 pt label font, 1.2 kern).
+    static func titleWidth(_ title: String) -> CGFloat {
+        NSAttributedString(string: title.uppercased(), attributes: [.font: Typo.nsLabel(10), .kern: 1.2]).size().width.rounded(.up)
     }
 
     override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
