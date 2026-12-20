@@ -11,7 +11,7 @@
 //!   cargo test --profile fasttest -p perform_stems --test separation_vs_audio -- --ignored --nocapture
 #[path = "../../engine/tests/common/mod.rs"]
 mod common;
-#[path = "../../engine/tests/perf_rig.rs"]
+#[path = "../../engine/tests/perf_rig/mod.rs"]
 mod perf_rig;
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
