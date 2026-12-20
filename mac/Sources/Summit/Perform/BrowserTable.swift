@@ -22,7 +22,7 @@ enum PerformBrowserColumn: String, CaseIterable {
     }
     var width: (CGFloat, CGFloat, CGFloat) {
         switch self {
-        case .index: return (34, 28, 50)
+        case .index: return (46, 46, 60)   // [lightfit] fits "999" (cell insets 8 + 8, text 2 + 2): rows ≥ 10 showed "…"
         case .title: return (220, 110, 2000)
         case .artist: return (150, 70, 1000)
         case .bpm: return (50, 42, 70)

@@ -43,8 +43,12 @@ struct LightScreen: View {
                         Hairline()
                         LightTimeline(compact: short)
                             .frame(height: short ? 118 : 176)
+                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)   // [lightfit] never centred over the sidebar (not clipped: snapshot inspectors draw above it)
+                            .uiAnchor("light.timeline")   // [lightfit] layout tests
                         Hairline()
                         LightStatusLine(narrow: narrow)
+                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped()   // [lightfit]
+                            .uiAnchor("light.status")   // [lightfit] layout tests
                     }
                     .frame(minWidth: 0, maxWidth: .infinity)
                     .uiAnchor("light.stageColumn")   // [uifix] layout tests
@@ -426,9 +430,13 @@ struct LightStatusLine: View {
             if m.isOn {
                 Text(String(format: "%.0f fps", m.fps)).font(Typo.mono(10.5))
                     .foregroundStyle(m.fps >= 40 ? Tokens.green : Tokens.tube)
+                    .fixedSize()   // [lightfit] one line: "44 fps" wrapped when the venue took the room
+                    .uiFitAnchor("light.status.fps")
                     .help(L("light.fps.help", en: "Lighting render rate (target 44 per second)"))
                 if !narrow {
                     Text(String(format: "%.0f µs", m.renderMicros)).font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
+                        .fixedSize()
+                        .uiFitAnchor("light.status.us")
                         .help(L("light.us.help", en: "Render + send time per frame"))
                 }
                 outputHealth
@@ -443,6 +451,8 @@ struct LightStatusLine: View {
     @ViewBuilder private var outputHealth: some View {
         if m.output == .none {
             Text(L("light.health.none", en: "No output")).font(Typo.small).foregroundStyle(Tokens.faint)
+                .fixedSize()
+                .uiFitAnchor("light.status.health")
         } else if let e = m.outputError {
             Label(e, systemImage: "exclamationmark.triangle.fill").font(Typo.small).foregroundStyle(Tokens.danger).lineLimit(1)
                 .help(e)
