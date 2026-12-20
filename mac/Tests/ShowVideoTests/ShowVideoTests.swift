@@ -242,4 +242,83 @@ struct ShowVideoTests {
         #expect(abs(p.videoDuration - 4.5) < 0.001)
         SVPStorage.removeJob(r.id)
     }
+
+    // MARK: [fixlight] damaged chunks (QA: "Mux: chunk 40 unreadable": a 0-byte chunk-0040.mov listed as done)
+
+    /// A tiny real chunk: `frames` frames of 64×64 H.264.
+    private static func writeChunk(_ url: URL, frames: Int) throws {
+        try? FileManager.default.removeItem(at: url)
+        let w = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 64, AVVideoHeightKey: 64])
+        let ad = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+        w.add(input)
+        #expect(w.startWriting())
+        w.startSession(atSourceTime: .zero)
+        for f in 0..<frames {
+            var pb: CVPixelBuffer?
+            CVPixelBufferCreate(nil, 64, 64, kCVPixelFormatType_32BGRA, nil, &pb)
+            while !input.isReadyForMoreMediaData { usleep(1000) }
+            ad.append(pb!, withPresentationTime: CMTime(value: CMTimeValue(f), timescale: 60))
+        }
+        input.markAsFinished()
+        let sem = DispatchSemaphore(value: 0)
+        w.finishWriting { sem.signal() }
+        sem.wait()
+        #expect(w.status == .completed)
+    }
+
+    @MainActor @Test func damagedChunksAreRenderedAgain() throws {
+        var r = SVPJobRecord(id: "damaged1", spec: spec(), created: Date())
+        r.totalFrames = 11
+        r.chunkFrames = 4            // chunks: 4, 4, 3 frames
+        r.state = .failed
+        r.error = "Mux: chunk 1 unreadable"
+        r.doneChunks = [0, 1, 2]
+        try SVPStorage.save(r)
+        try Self.writeChunk(SVPStorage.chunkURL(r.id, 0), frames: 4)
+        try Data().write(to: SVPStorage.chunkURL(r.id, 1))                    // 0 bytes, marked done
+        try Self.writeChunk(SVPStorage.chunkURL(r.id, 2), frames: 2)          // short: 2 of 3 frames
+        #expect(SVPWorker.chunkProblem(SVPStorage.chunkURL(r.id, 0), frames: 4) == nil)
+        #expect(SVPWorker.chunkProblem(SVPStorage.chunkURL(r.id, 1), frames: 4) != nil)
+        #expect(SVPWorker.chunkProblem(SVPStorage.chunkURL(r.id, 2), frames: 3) != nil)
+        // Relaunch: the empty file doesn't count as done.
+        let back = try #require(SVPStorage.loadJobs().first { $0.id == r.id })
+        #expect(back.doneChunks == [0, 2])
+        // Try again: render() re-checks every chunk and renders the bad ones again.
+        var again = back
+        #expect(SVPWorker.revalidate(&again) == [2])
+        #expect(again.doneChunks == [0] && again.nextChunk == 1)
+        #expect(!FileManager.default.fileExists(atPath: SVPStorage.chunkURL(r.id, 2).path))
+        // The failed row says it in words, not "Mux: chunk 1 unreadable".
+        #expect(!SVPS.humanError("Mux: chunk 40 unreadable").contains("chunk"))
+        SVPStorage.removeJob(r.id)
+    }
+
+    /// End to end: a finished chunk lost its data (0 bytes) after the checkpoint said done. Try again re-renders it and
+    /// the film comes out whole.
+    @Test(.enabled(if: FileManager.default.isReadableFile(atPath: show) && FileManager.default.isReadableFile(atPath: audio) && MTLCreateSystemDefaultDevice() != nil))
+    func emptyDoneChunkHealsOnRetry() throws {
+        var sp = SVPJobSpec(trackID: "8b6ac8ed59da42b4", title: "Fine Day Anthem", artist: "A", showPath: Self.show, audioPath: Self.audio)
+        sp.quality = .p1080_60
+        sp.limitSeconds = 4.5        // chunk 0: 240 frames, chunk 1: 30
+        var r = SVPJobRecord(id: SVPQueue.newID(), spec: sp, created: Date())
+        try SVPStorage.save(r)
+        r.apply(.start(hasEDL: false))
+        try SVPWorker.direct(&r)
+        r.apply(.directed)
+        try SVPWorker.render(&r, control: SVPControl(), checkpoint: { try? SVPStorage.save($0) }, progress: { _, _ in })
+        #expect(r.doneChunks == [0, 1])
+        r.apply(.rendered)
+        try Data().write(to: SVPStorage.chunkURL(r.id, 1))     // the damage
+        // The old behaviour: mux fails on it.
+        #expect(throws: (any Error).self) { try SVPWorker.finish(r, control: SVPControl()) }
+        #expect(ap(&r, .fail("Mux: chunk 1 unreadable")) && ap(&r, .resume) && ap(&r, .start(hasEDL: true)))
+        try SVPWorker.render(&r, control: SVPControl(), checkpoint: { try? SVPStorage.save($0) }, progress: { _, _ in })
+        #expect(r.doneChunks == [0, 1])
+        r.apply(.rendered)
+        let side = try SVPWorker.finish(r, control: SVPControl())
+        let p = try SVPCLI.measure(film: SVPStorage.root.appendingPathComponent(side.file), source: nil, edl: nil)
+        #expect(p.frames == 270)
+        SVPStorage.removeJob(r.id)
+    }
 }

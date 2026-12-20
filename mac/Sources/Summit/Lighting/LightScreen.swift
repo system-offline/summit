@@ -152,9 +152,20 @@ struct LightScreen: View {
 // MARK: - control bar
 
 /// On/off, output, blackout, master dimmer, follow mode, autoloop.
+///
+/// [fixlight] The second row is always ONE row of fixed height (QA lighting.md 2): at narrower widths it drops
+/// lower-priority things first (the "Without a show" menu and the Follow caption go into a ⋯ menu, then the pads
+/// become icons, then Hold), never wraps, so nothing below jumps. The mix half (Master · Follow · deck chips · Hold)
+/// sits at the right edge with fixed widths (the slider, a slot for all four deck chips, the widest autoloop label),
+/// so it doesn't slide when the deck count, the lighting level or a pad's live text changes. The pads' live labels
+/// ("House · drop in 4", "Set clock 12′") draw over the gap after them; the row's size comes from the idle labels.
 struct LightControlBar: View {
     var narrow: Bool
+    @AppStorage("light.view") private var lightView = "stage"
     private var m: LightModel { LightModel.shared }
+
+    /// How much of the row is shown, widest first.
+    enum Fit: Int, CaseIterable { case full, medium, compact, tight }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -168,76 +179,132 @@ struct LightControlBar: View {
                 LightOutputMenu()
             }
             .frame(height: 40)
-            Hairline(color: Tokens.lineSoft)
-            // One row when it fits; at narrow widths the master / follow half moves to its own row
-            // (never clipped off the right edge).
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Tokens.s3) {
-                    pads
-                    Hairline(.vertical).frame(height: 16)
-                    mixControls
-                    Spacer(minLength: 0)
-                }
-                .frame(height: 36)
-                VStack(spacing: 0) {
-                    HStack(spacing: Tokens.s3) { pads; Spacer(minLength: 0) }.frame(height: 36)
-                    HStack(spacing: Tokens.s3) { mixControls; Spacer(minLength: 0) }.frame(height: 32)
+            if !videos {
+                Hairline(color: Tokens.lineSoft)
+                ViewThatFits(in: .horizontal) {
+                    ForEach(Fit.allCases, id: \.self) { row($0) }
+                    // Windowed below full-screen sizes only: two rows rather than clipping.
+                    VStack(spacing: 0) {
+                        HStack(spacing: Tokens.s3) { pads(.tight); Spacer(minLength: 0) }.frame(height: 36)
+                        HStack(spacing: Tokens.s3) { Spacer(minLength: 0); mixControls(.tight) }.frame(height: 32)
+                    }
                 }
             }
         }
         .padding(.horizontal, Tokens.s4)
+        .uiAnchor("light.toolbar")
     }
 
-    @ViewBuilder private var pads: some View {
-        Button { m.setBlackout(!m.blackout) } label: {
-            Label(L("light.blackout", en: "Blackout", ja: "ブラックアウト"), systemImage: "moon.fill")
+    /// [fixlight] Lighting › Videos shows films, not the rig: no pads, decks or follow controls there (QA 10).
+    private var videos: Bool { (SVPQueue.shared.snapshotView ?? lightView) == "videos" }
+
+    private func row(_ fit: Fit) -> some View {
+        HStack(spacing: 0) {
+            pads(fit)
+            Spacer(minLength: 56)   // room for the pads' live labels
+            mixControls(fit)
         }
-        .buttonStyle(FlatButtonStyle(m.blackout ? .danger : .outline, active: m.blackout, compact: true))
-        .fixedSize()
-        .help(L("light.blackout.help", en: "All lights dark until you press it again", ja: "もう一度押すまで全灯を消します"))
-        LightBuildButton()
-        LightBlockPads()   // [blocks] House · Freeze · set clock (LightBlocks.swift)
+        .frame(height: 36)
     }
 
-    @ViewBuilder private var mixControls: some View {
-        HStack(spacing: Tokens.s2) {
-            Text(L("light.master", en: "Master", ja: "マスター")).labelStyle(10).fixedSize()
-            Slider(value: Binding(get: { m.master }, set: { m.setMaster($0) }), in: 0...1)
-                .controlSize(.small).tint(Tokens.sign)
-                .frame(minWidth: 70, maxWidth: 160)
-            Text("\(Int((m.master * 100).rounded()))%").font(Typo.mono(10.5)).foregroundStyle(Tokens.muted)
-                .frame(width: 34, alignment: .trailing)
-        }
-        .help(L("light.master.help", en: "Master dimmer for every fixture", ja: "全フィクスチャのマスター調光"))
-        Hairline(.vertical).frame(height: 16)
-        Text(L("light.follow", en: "Follow", ja: "連動")).labelStyle(10).fixedSize()
-        Segmented(selection: Binding(get: { m.followMode == .auto }, set: { m.setFollow($0 ? .auto : .faders) }),
-                  options: [(true, L("light.follow.auto", en: "The mix", ja: "ミックス")),
-                            (false, L("light.follow.faders", en: "Faders", ja: "フェーダー"))],
-                  compact: true)
+    /// The pads, laid out at their idle size (a template that never changes while you play), drawn live on top.
+    private func pads(_ fit: Fit) -> some View {
+        let icons = fit.rawValue >= Fit.compact.rawValue
+        return padRow(icons: icons, template: true).hidden()
+            .overlay(alignment: .leading) { padRow(icons: icons, template: false).fixedSize() }
+            .uiAnchor("light.tb.pads")
+    }
+
+    private func padRow(icons: Bool, template: Bool) -> some View {
+        HStack(spacing: Tokens.s3) {
+            Button { m.setBlackout(!m.blackout) } label: {
+                if icons { Image(systemName: "moon.fill").frame(height: 14) }
+                else { Label(L("light.blackout", en: "Blackout", ja: "ブラックアウト"), systemImage: "moon.fill") }
+            }
+            .buttonStyle(FlatButtonStyle(m.blackout ? .danger : .outline, active: m.blackout, compact: true))
             .fixedSize()
-            .help(L("light.follow.help2", en: "The mix: the lights work out who leads by themselves (the bass swap hands over; layers add on top; no crossfader needed). Faders: every deck's show weighted by its channel fader and the crossfader.",
-                    ja: "ミックス：どのデッキがリードかを照明が自動で判断します（低音の入れ替えで交代、レイヤーは上に重ねる、クロスフェーダー不要）。フェーダー：各デッキのショーをチャンネルフェーダーとクロスフェーダーで重み付けします。"))
-        if m.followMode == .auto { LightFollowIndicator() }   // [mixlight] who leads, the blend, Hold
-        Hairline(.vertical).frame(height: 16)
-        autoloopMenu
+            .help(L("light.blackout.help", en: "All lights dark until you press it again", ja: "もう一度押すまで全灯を消します"))
+            LightBuildButton(iconOnly: icons, template: template)
+            LightBlockPads(iconOnly: icons, template: template)   // [blocks] House · Freeze · set clock (LightBlocks.swift)
+        }
+        .fixedSize()
+    }
+
+    private func mixControls(_ fit: Fit) -> some View {
+        HStack(spacing: Tokens.s3) {
+            HStack(spacing: Tokens.s2) {
+                Text(L("light.master", en: "Master", ja: "マスター")).labelStyle(10).fixedSize()
+                Slider(value: Binding(get: { m.master }, set: { m.setMaster($0) }), in: 0...1)
+                    .controlSize(.small).tint(Tokens.sign)
+                    .frame(width: fit == .full ? 140 : fit == .tight ? 72 : 100)
+                Text("\(Int((m.master * 100).rounded()))%").font(Typo.mono(10.5)).foregroundStyle(Tokens.muted)
+                    .frame(width: 34, alignment: .trailing)
+            }
+            .help(L("light.master.help", en: "Master dimmer for every fixture", ja: "全フィクスチャのマスター調光"))
+            .uiAnchor("light.tb.master")
+            Hairline(.vertical).frame(height: 16)
+            HStack(spacing: Tokens.s2) {
+                if fit == .full { Text(L("light.follow", en: "Follow", ja: "連動")).labelStyle(10).fixedSize() }
+                Segmented(selection: Binding(get: { m.followMode == .auto }, set: { m.setFollow($0 ? .auto : .faders) }),
+                          options: [(true, L("light.follow.auto", en: "The mix", ja: "ミックス")),
+                                    (false, L("light.follow.faders", en: "Faders", ja: "フェーダー"))],
+                          compact: true)
+                    .fixedSize()
+                    .help(L("light.follow.help2", en: "The mix: the lights work out who leads by themselves (the bass swap hands over; layers add on top; no crossfader needed). Faders: every deck's show weighted by its channel fader and the crossfader.",
+                            ja: "ミックス：どのデッキがリードかを照明が自動で判断します（低音の入れ替えで交代、レイヤーは上に重ねる、クロスフェーダー不要）。フェーダー：各デッキのショーをチャンネルフェーダーとクロスフェーダーで重み付けします。"))
+            }
+            .uiAnchor("light.tb.follow")
+            // [mixlight] who leads, the blend, Hold. Its room is kept under Faders too (nothing slides).
+            LightFollowIndicator(holdIconOnly: fit == .tight)
+                .opacity(m.followMode == .auto ? 1 : 0)
+                .allowsHitTesting(m.followMode == .auto)
+                .accessibilityHidden(m.followMode != .auto)
+                .uiAnchor("light.tb.chips")
+            Hairline(.vertical).frame(height: 16)
+            if fit == .full { autoloopMenu } else { moreMenu }
+        }
+        .fixedSize()
+    }
+
+    private var autoloopTitle: String {
+        L("light.autoloop", en: "Without a show: {a}", ja: "ショーなしの曲：{a}",
+          ["a": m.autoloop.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark", ja: "消灯")])
+    }
+
+    @ViewBuilder private var autoloopItems: some View {
+        Button { m.setAutoloop(nil) } label: { Text(L("light.autoloop.off", en: "Dark", ja: "消灯") + (m.autoloop == nil ? "  ✓" : "")) }
+        Divider()
+        ForEach(m.autoloops, id: \.self) { a in
+            Button { m.setAutoloop(a) } label: { Text(LightNames.autoloop(a) + (m.autoloop == a ? "  ✓" : "")) }
+        }
     }
 
     private var autoloopMenu: some View {
-        Menu {
-            Button { m.setAutoloop(nil) } label: { Text(L("light.autoloop.off", en: "Dark", ja: "消灯") + (m.autoloop == nil ? "  ✓" : "")) }
-            Divider()
-            ForEach(m.autoloops, id: \.self) { a in
-                Button { m.setAutoloop(a) } label: { Text(LightNames.autoloop(a) + (m.autoloop == a ? "  ✓" : "")) }
+        Menu { autoloopItems } label: {
+            // Sized for the widest choice, so picking another one doesn't move the row.
+            ZStack(alignment: .leading) {
+                ForEach([nil] + m.autoloops.map(Optional.some), id: \.self) { a in
+                    Text(L("light.autoloop", en: "Without a show: {a}", ja: "ショーなしの曲：{a}",
+                           ["a": a.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark", ja: "消灯")])).hidden()
+                }
+                Text(autoloopTitle)
             }
-        } label: {
-            Text(L("light.autoloop", en: "Without a show: {a}", ja: "ショーなしの曲：{a}",
-                   ["a": m.autoloop.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark", ja: "消灯")]))
-                .font(Typo.small)
+            .font(Typo.small)
         }
         .menuStyle(.borderlessButton).fixedSize()
         .help(L("light.autoloop.help", en: "What tracks without a light show get: a beat-locked autoloop, or dark",
                 ja: "ライトショーのない曲：ビートに合わせた自動ループ、または消灯"))
+    }
+
+    /// Narrower rows: what didn't fit, in one menu.
+    private var moreMenu: some View {
+        Menu {
+            Section(L("light.autoloop.section", en: "Tracks without a show", ja: "ショーなしの曲")) { autoloopItems }
+        } label: {
+            Image(systemName: "ellipsis.circle").font(.system(size: 13)).foregroundStyle(Tokens.muted)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help(autoloopTitle)
     }
 }
 
@@ -312,7 +379,7 @@ struct LightOutputMenu: View {
             icon
             Text(found ? (inUse ? L("light.c1.inuse", en: "Control One in use", ja: "Control One 使用中")
                                 : L("light.c1.found", en: "Control One found · not used", ja: "Control One 検出・未使用"))
-                       : L("light.c1.missing", en: "No Control One", ja: "Control One なし"))
+                       : L("light.c1.missing", en: "No Control One", ja: "Control One 未接続"))
                 .font(Typo.small).foregroundStyle(found ? Tokens.muted : Tokens.faint).lineLimit(1)
         }
         .fixedSize()

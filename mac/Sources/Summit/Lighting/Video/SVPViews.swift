@@ -271,14 +271,18 @@ struct SVPJobRow: View {
             }
             Spacer(minLength: Tokens.s2)
             if job.state == .paused || job.state == .failed {
-                Button { q.resume(job.id) } label: { Label(job.state == .failed ? SVPS.retry : SVPS.resume, systemImage: "play.fill") }
+                Button { q.resume(job.id) } label: {
+                    Label(job.state == .failed ? SVPS.retry : SVPS.resume, systemImage: job.state == .failed ? "arrow.clockwise" : "play.fill")
+                }
                     .buttonStyle(FlatButtonStyle(.outline, compact: true)).fixedSize()
+                    .help(job.state == .failed ? SVPS.retryHelp : "")
             } else {
                 Button { q.pause(job.id) } label: { Label(SVPS.pause, systemImage: "pause.fill") }
                     .buttonStyle(FlatButtonStyle(.outline, compact: true)).fixedSize()
             }
-            Button { q.cancel(job.id) } label: { Text(SVPS.cancel) }
+            Button { q.cancel(job.id) } label: { Text(job.state == .failed ? SVPS.remove : SVPS.cancel) }   // [fixlight]
                 .buttonStyle(FlatButtonStyle(.ghost, compact: true)).fixedSize()
+                .help(job.state == .failed ? SVPS.removeHelp : "")
         }
         .padding(.horizontal, Tokens.s4).padding(.vertical, Tokens.s2)
         .overlay(alignment: .bottom) { Hairline(color: Tokens.lineSoft) }
@@ -290,7 +294,7 @@ struct SVPJobRow: View {
         case .directing: return SVPS.directing
         case .finishing: return SVPS.finishing
         case .paused: return SVPS.pausedSt + " · \(Int((p.fraction * 100).rounded()))%"
-        case .failed: return SVPS.failedSt + ": " + (job.error ?? "")
+        case .failed: return SVPS.failedSt + ": " + SVPS.humanError(job.error ?? "")   // [fixlight] raw text in the tooltip
         case .rendering:
             var parts = [SVPS.rendering + " \(Int((p.fraction * 100).rounded()))%"]
             if let e = q.eta(job) { parts.append(SVPS.etaLeft(SVPS.span(e))) }
