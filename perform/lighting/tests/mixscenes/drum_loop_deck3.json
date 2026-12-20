@@ -1,0 +1,7 @@
+{ "name": "drum_loop_deck3", "bpm": 126, "bars": 48,
+  "about": "A third deck adds a 4-beat drum loop under one track: faded in before A's breakdown, carrying the groove through it, cut when A's drop returns. The loop adds accents and keeps the floor moving; it never takes the lead or the colours from A.",
+  "decks": [
+    { "deck": 0, "track": { "sections": [["drop", 0], ["break", 16], ["build", 28], ["drop", 32]] } },
+    { "deck": 2, "role": "layer", "track": { "kind": "drumloop" }, "at": 12, "stop": 32, "loop": [[12, 4]],
+      "fader": [[12, 0], [16, 0.9], [32, 0.9]], "eq_low": [[0, 0.35]] }
+  ] }

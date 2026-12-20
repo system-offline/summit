@@ -209,6 +209,8 @@ pub struct Director {
     on: Vec<Move>,
     /// "motion kit: ping-pong sweep in the grooves, bounce on the drops, …" (show notes).
     pub why: String,
+    /// [energy] the profile the moves are emitted with (the kit above is the High show's either way).
+    en: crate::energy::Energy,
 }
 
 fn h01(seed: u64, a: u64, b: u64) -> f32 {
@@ -283,11 +285,13 @@ impl Director {
         let alternating = matches!(m.family, crate::motif::Family::Chase | crate::motif::Family::Alternate);
         let nm = |x: Option<Move>| x.map(|m| m.name().0.to_lowercase()).unwrap_or_else(|| "the motif".into());
         let why = format!("motion kit: {} in the grooves, {} on the drops, {} as the answer, {} in the quiet parts", nm(kit.groove), nm(kit.drop), nm(kit.second), nm(kit.calm));
+        let en = p.energy.profile(); // [energy] ×1 at High
         Some(Director {
+            en,
             kit,
             seed,
-            share: (0.3 + 0.7 * mv + if alternating { 0.15 } else { 0.0 }).clamp(0.0, 0.95),
-            base: if half || a.bpm > 150.0 { 8.0 } else { 4.0 },
+            share: (0.3 + 0.7 * mv + if alternating { 0.15 } else { 0.0 }).clamp(0.0, 0.95) * en.motion_share,
+            base: (if half || a.bpm > 150.0 { 8.0 } else { 4.0 }) * en.period,
             chase_speed: p.chase_speed.clamp(0.25, 4.0),
             shape: m.shape,
             alternating,
@@ -298,7 +302,7 @@ impl Director {
 
     /// A director without a track (close-ups, the gallery): every move on, a bar per cycle.
     pub fn demo(shape: crate::motif::Shape) -> Director {
-        Director { kit: Kit { groove: None, drop: None, second: None, calm: None }, seed: 1, share: 1.0, base: 4.0, chase_speed: 1.0, shape, alternating: false, on: Move::ALL.to_vec(), why: String::new() }
+        Director { kit: Kit { groove: None, drop: None, second: None, calm: None }, seed: 1, share: 1.0, base: 4.0, chase_speed: 1.0, shape, alternating: false, on: Move::ALL.to_vec(), why: String::new(), en: crate::energy::Energy::HIGH }
     }
 
     /// One move over [start, end) as (wedge cue, bar cue), the way a section of `kind` plays it.
@@ -403,6 +407,23 @@ impl Director {
                 _ => or(k.drop, k.second).map(|m| (m, true, true, false)),
             },
         };
+        // [energy] Low: a peak plays the groove move (not the drop move), never doubled; a build
+        // plays it too (no roll), and the swell is in its level
+        let pickd = if self.en.calm_peaks {
+            match v.kind {
+                VarKind::Statement | VarKind::Escalated => {
+                    if odd && home(1.0) {
+                        None
+                    } else {
+                        or(k.groove, k.calm).or(k.drop).map(|m| (m, false, x.ci % 4 >= 2, false))
+                    }
+                }
+                VarKind::Develop => or(k.calm, k.groove).map(|m| (m, false, false, false)),
+                _ => pickd,
+            }
+        } else {
+            pickd
+        };
         // Movement: fewer phrases move at low settings (a section's first phrase always states its move)
         let (m, fast, rev, free) = pickd?;
         let first = x.ci == 0 && matches!(v.kind, VarKind::Statement | VarKind::Escalated | VarKind::Develop);
@@ -473,7 +494,7 @@ impl Director {
         use crate::motif::Shape as S;
         let v = x.var;
         let [main, k, acc] = x.pal;
-        let peak = matches!(v.kind, VarKind::Statement | VarKind::Escalated);
+        let peak = matches!(v.kind, VarKind::Statement | VarKind::Escalated) && !self.en.calm_peaks; // [energy]
         let calm = matches!(v.kind, VarKind::Sparse | VarKind::Afterimage | VarKind::Resolve) || (v.kind == VarKind::Groove && !x.has_kick && x.energy < 0.45);
         let slow = matches!(v.kind, VarKind::Afterimage | VarKind::Resolve);
         let centred = self.shape != S::Linear;
@@ -608,7 +629,7 @@ impl Director {
             VarKind::Develop => lerp(v.width, f1).max(0.45),
             VarKind::Resolve => lerp(v.width, f0).max(0.5),
             _ => 1.0, // a move needs the whole stage: both outer bars are part of the picture
-        };
+        } * self.en.spread; // [energy] ×1 at High
         // colours: heads in the main colour (and the second one in escalations), over a low wash
         // of the contrast colour where the scheme has one; bars in the contrast colour
         let second = [acc, k].into_iter().find(|c| *c != Color::BLACK && *c != main);
@@ -639,7 +660,7 @@ impl Director {
             } else {
                 0.08
             };
-            wfx.floor = floor;
+            wfx.floor = floor + self.en.floor; // [energy] +0 at High
             if k != Color::BLACK && k != main {
                 wfx.colors.push(k);
                 wfx.wash = true;

@@ -20,8 +20,8 @@ const GAP: usize = 10;
 const PAD: usize = 4;
 
 fn input(t: f64) -> MixInput {
-    let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: t, rate: 1.0, volume: 1.0, bpm: 120.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN };
-    MixInput { decks: [d, DeckInput::default()], crossfader: 0.0, published_at: 0.0 }
+    let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: t, rate: 1.0, volume: 1.0, bpm: 120.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+    MixInput { decks: perform_lighting::render::pad2([d, DeckInput::default()]), crossfader: 0.0, published_at: 0.0 }
 }
 
 /// One frame as an RGB image: bars left → right by stage x, cell 0 at the bottom; wedges below.

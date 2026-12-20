@@ -61,8 +61,8 @@ pub unsafe extern "C" fn pe_light_follow_grid(h: *const PEEngine, deck: i32, on:
         set_error("null engine handle");
         return std::ptr::null_mut();
     }
-    if !(0..2).contains(&deck) {
-        set_error(format!("deck must be 0 or 1, got {deck}"));
+    if !(0..perform_lighting::DECKS as i32).contains(&deck) {
+        set_error(format!("deck must be 0..3, got {deck}"));
         return std::ptr::null_mut();
     }
     let p = &*h;

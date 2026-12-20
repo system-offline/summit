@@ -254,8 +254,8 @@ pub fn audit(show: &Show, venue: &Venue) -> Report {
             let beat = b0 + k as f64 / SPB as f64;
             let pos = off + beat * spb;
             now += spb / SPB as f64;
-            let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: pos, rate: 1.0, volume: 1.0, bpm, beat_offset: off, loop_start: f64::NAN, loop_end: f64::NAN };
-            r.render(&MixInput { decks: [d, DeckInput::default()], crossfader: 0.0, published_at: 0.0 }, now, &settings);
+            let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: pos, rate: 1.0, volume: 1.0, bpm, beat_offset: off, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+            r.render(&MixInput { decks: crate::render::pad2([d, DeckInput::default()]), crossfader: 0.0, published_at: 0.0 }, now, &settings);
             let (mut sw, mut sx, mut ss) = (0.0f32, 0.0f32, 0.0f32);
             for (j, &fi) in wedges.iter().enumerate() {
                 let e = emit(&r.looks[fi]);

@@ -1,0 +1,9 @@
+{ "name": "goofy_loop_bridge", "bpm": 126, "bars": 40,
+  "about": "A drum loop as a bridge: the loop on deck 3 comes in under A, A is cut, the loop plays alone for 8 bars, then B drops in over it and the loop goes. The room never goes quiet, so the lights must not either, even though only a layer deck is playing.",
+  "decks": [
+    { "deck": 0, "track": { "sections": [["drop", 0], ["break", 64]] }, "from": 48, "stop": 16.5,
+      "fader": [[0, 1], [16, 0, "cut"]] },
+    { "deck": 2, "role": "layer", "track": { "kind": "drumloop" }, "at": 12, "stop": 28, "loop": [[12, 4]],
+      "fader": [[12, 0], [14, 0.8], [16, 1], [26, 1], [28, 0]] },
+    { "deck": 1, "track": { "sections": [["build", 0], ["drop", 16], ["break", 48]] }, "at": 24, "from": 16 }
+  ] }

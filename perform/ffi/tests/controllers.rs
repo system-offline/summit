@@ -96,7 +96,7 @@ fn prodjlink_simulation() {
     call(n, "prodjlink.assign", json!({"deck": 1, "player": 2})).unwrap();
     call(n, "prodjlink.set_match", json!({"deck": 0, "track_id": "y", "bpm": 124.0})).unwrap();
     let st = call(n, "prodjlink.state", json!({})).unwrap();
-    assert_eq!(st["deck_players"], json!([1, 2]));
+    assert_eq!(st["deck_players"], json!([1, 2, null, null]));   // [mixlight] four decks, no reserved ones
     assert_eq!(st["decks"][0]["track_id"], "y");
     // The lighting deck source reads the same state.
     #[cfg(feature = "lighting")]

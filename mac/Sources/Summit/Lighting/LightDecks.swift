@@ -40,8 +40,8 @@ struct LightDeckRow: View {
                 Slider(value: Binding(get: { model.mixer.crossfader }, set: { model.setCrossfader($0) }), in: 0...1)
                     .controlSize(.mini).tint(Tokens.sign)
                     .frame(width: compact ? 70 : 96)
-                    .help(L("light.xf.help", en: "Crossfader (the lights follow it unless Follow is Master deck)",
-                            ja: "クロスフェーダー（連動が「マスターデッキ」以外なら照明も追従）"))
+                    .help(L("light.xf.help2", en: "Crossfader. The lights don't need it: a deck it takes out of the audio just leaves the lights too.",
+                            ja: "クロスフェーダー。照明には不要です：音から外れたデッキは照明からも外れます。"))
                 Text("B").font(Typo.label(9)).foregroundStyle(performDeckColor(1))
             }
             if !model.audioOn {

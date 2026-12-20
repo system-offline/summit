@@ -1,0 +1,7 @@
+{ "name": "echo_out", "bpm": 128, "bars": 32,
+  "about": "Echo out: an echo is switched on over A's last bar, A's fader is cut on the one and the tail rings over B's drop for a couple of bars. A's light should not outlive its tail, and the drive belongs to B from the one.",
+  "decks": [
+    { "deck": 0, "track": { "sections": [["drop", 0], ["break", 64]] }, "from": 48, "stop": 19,
+      "fader": [[0, 1], [16, 0, "cut"]], "echo": [[15, 1], [19, 0]] },
+    { "deck": 1, "track": { "sections": [["build", 0], ["drop", 16], ["break", 48]] }, "at": 16, "from": 16 }
+  ] }

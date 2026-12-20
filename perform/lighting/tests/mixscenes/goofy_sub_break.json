@@ -1,0 +1,9 @@
+{ "name": "goofy_sub_break", "bpm": 140, "bars": 40,
+  "about": "A's breakdown keeps a heavy sub under it (unusual content for a break) while B's build is teased in and out on the fader twice before the real mix. The teases are not handovers; B takes over on its drop when A is cut.",
+  "decks": [
+    { "deck": 0, "track": { "sections": [["drop", 0], ["break", 56, [0.7, 0.6, 0.3]], ["drop", 88]] }, "from": 48, "stop": 24.5,
+      "fader": [[0, 1], [24, 0, "cut"]] },
+    { "deck": 1, "track": { "sections": [["build", 0], ["drop", 16], ["break", 48]] }, "at": 8,
+      "fader": [[8, 0], [11, 0], [12, 0.8], [12.5, 0], [15, 0], [16, 0.8], [16.5, 0], [20, 0], [23, 0.9], [24, 1]],
+      "eq_low": [[0, 0], [24, 0.5, "cut"]] }
+  ] }

@@ -68,6 +68,9 @@ pub struct Show {
     // [dropsync] what the show was made against: deck grid, analyser version, drop anchors (`dropsync.rs`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<crate::dropsync::ShowSync>,
+    /// [energy] Set on a Low variant (which High show it is the Low of); absent on High shows (`energy/`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub energy: Option<crate::energy::EnergyInfo>,
 }
 
 /// [codec] How an imported show was moved onto Summit's timeline (`summit_codec::foreign`).
@@ -387,7 +390,7 @@ impl Effect {
 
 impl Show {
     pub fn new(meta: ShowMeta) -> Show {
-        Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![], edit: None, blocks: vec![], marks: vec![], schemes: vec![], ideas: None, motif: None, accents: None, params: None, timeline: None, sync: None }
+        Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![], edit: None, blocks: vec![], marks: vec![], schemes: vec![], ideas: None, motif: None, accents: None, params: None, timeline: None, sync: None, energy: None }
     }
 
     pub fn from_json(s: &str) -> Result<Show, String> {

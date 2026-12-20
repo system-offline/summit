@@ -211,7 +211,7 @@ fn in_a_lighting_system_errors_surface_in_status() {
     struct Idle;
     impl DeckSource for Idle {
         fn read(&mut self) -> MixInput {
-            MixInput { decks: [DeckInput::default(); 2], crossfader: 0.5, published_at: 0.0 }
+            MixInput { decks: perform_lighting::render::pad2([DeckInput::default(); 2]), crossfader: 0.5, published_at: 0.0 }
         }
         fn now(&mut self) -> f64 {
             0.0

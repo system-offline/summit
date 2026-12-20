@@ -50,8 +50,8 @@ impl Rig {
     fn step(&mut self, dt: f64) {
         self.t += dt;
         self.pos += dt;
-        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: self.pos, rate: 1.0, volume: 1.0, bpm: 120.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN };
-        let inp = MixInput { decks: [d, DeckInput::default()], crossfader: 0.5, published_at: 0.0 };
+        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: self.pos, rate: 1.0, volume: 1.0, bpm: 120.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+        let inp = MixInput { decks: perform_lighting::render::pad2([d, DeckInput::default()]), crossfader: 0.5, published_at: 0.0 };
         self.r.render(&inp, self.t, &Settings { autoloop: None, ..Default::default() });
     }
     fn cmd(&mut self, c: LiveCmd) {

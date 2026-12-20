@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::output::{DmxOutput, OutputSpec};
 use crate::live::{LiveCmd, LiveStatus};
-use crate::render::{DeckLight, DeckShow, MixInput, PreparedShow, Renderer, Settings};
+use crate::render::{DECKS, DeckLight, DeckShow, MixInput, PreparedShow, Renderer, Settings};
 use crate::show::{Look, Show};
 use crate::venue::Venue;
 
@@ -36,11 +36,13 @@ pub struct Status {
     /// Measured frames per second (last second).
     pub fps: f32,
     pub frames: u64,
-    pub deck_light: [DeckLight; 2],
-    pub weights: [f32; 2],
-    pub positions: [f64; 2],
+    pub deck_light: [DeckLight; DECKS],
+    pub weights: [f32; DECKS],
+    /// [mixlight] The mix brain's decision this frame (Auto): lead, roles, share.
+    pub mix: crate::mix::MixOut,
+    pub positions: [f64; DECKS],
     /// Track id of the show on each deck ("" = none).
-    pub show_ids: [String; 2],
+    pub show_ids: [String; DECKS],
     pub output: String,
     pub output_error: Option<String>,
     /// Render + send time per frame, µs (smoothed).
@@ -48,6 +50,8 @@ pub struct Status {
     pub settings: Settings,
     /// Overrides, scene / stack, fog, beat clock.
     pub live: LiveStatus,
+    /// [energy] the level playing and each deck's mix towards its Low variant.
+    pub energy: crate::energy::live::EnergyStatus,
 }
 
 #[derive(Default)]
@@ -66,9 +70,9 @@ struct Published {
 #[derive(Default)]
 struct Pending {
     settings: Settings,
-    decks: [Option<Option<DeckShow>>; 2],
+    decks: [Option<Option<DeckShow>>; DECKS],
     /// [dropsync] deck grid to follow: Some(None) = stop following.
-    grids: [Option<Option<(u64, Arc<Vec<f64>>)>>; 2],
+    grids: [Option<Option<(u64, Arc<Vec<f64>>)>>; DECKS],
     output: Option<Option<Box<dyn DmxOutput>>>,
     /// Live commands, drained every frame (in order).
     live: Vec<LiveCmd>,
@@ -80,6 +84,8 @@ struct Pending {
     midi: Vec<Vec<u8>>,
     /// Handler handed to the render thread at the next frame (Some(None) = remove).
     surface: Option<Option<Box<dyn SurfaceHandler>>>,
+    /// [energy] the global level, when it was changed.
+    energy: Option<crate::energy::EnergyLevel>,
 }
 
 /// Something that turns MIDI from a control surface into live commands and LED feedback; runs in
@@ -180,9 +186,7 @@ impl LightingSystem {
     /// Put a show on a deck (None = back to autoloop). `gen` = the deck's load generation the show
     /// belongs to (None = whatever track is on the deck at the next frame).
     pub fn load_show(&self, deck: usize, show: Option<Show>, gen: Option<u64>) {
-        // [fourdeck] The light show follows decks A and B only. Decks C/D used to land on B's slot
-        // (deck.min(1)), so loading deck C or D replaced deck B's show.
-        if deck > 1 {
+        if deck >= DECKS {
             return;
         }
         let v = self.venue();
@@ -194,7 +198,7 @@ impl LightingSystem {
     /// section starts stay on their audio time and its beats ride this grid (`dropsync::build_warp`).
     /// None = the show's own clock.
     pub fn set_deck_grid(&self, deck: usize, grid: Option<(u64, Vec<f64>)>) {
-        if deck > 1 {
+        if deck >= DECKS {
             return;
         }
         self.pending.lock().unwrap().grids[deck] = Some(grid.map(|(g, b)| (g, Arc::new(b))));
@@ -209,6 +213,12 @@ impl LightingSystem {
     /// Replace the output with an already-built one (custom drivers, tests).
     pub fn set_output_boxed(&self, out: Option<Box<dyn DmxOutput>>) {
         self.pending.lock().unwrap().output = Some(out);
+    }
+
+    /// [energy] The global energy level (High / Low): every deck crossfades to that variant of its
+    /// show over two beats.
+    pub fn set_energy(&self, level: crate::energy::EnergyLevel) {
+        self.pending.lock().unwrap().energy = Some(level);
     }
 
     pub fn settings(&self) -> Settings {
@@ -351,7 +361,10 @@ fn run(
             }
             midi.clear();
             settings = p.settings.clone();
-            for i in 0..2 {
+            if let Some(e) = p.energy.take() {
+                r.energy.target = e; // [energy]
+            }
+            for i in 0..DECKS {
                 if let Some(ds) = p.decks[i].take() {
                     r.decks[i] = ds;
                 }
@@ -382,7 +395,7 @@ fn run(
         }
         let input = source.read();
         while let Some((i, show, gen)) = source.take_show() {
-            if i < 2 {
+            if i < DECKS {
                 r.decks[i] = show.map(|s| DeckShow { show: Arc::new(PreparedShow::new(s, &r.venue)), gen: Some(gen) });
             }
         }
@@ -426,8 +439,9 @@ fn run(
             st.frames += 1;
             st.deck_light = r.deck_light;
             st.weights = r.weights;
+            st.mix = r.mix;
             st.positions = r.positions;
-            for i in 0..2 {
+            for i in 0..DECKS {
                 st.show_ids[i].clear();
                 if let Some(ds) = &r.decks[i] {
                     st.show_ids[i].push_str(&ds.show.compiled.show.meta.track_id);
@@ -438,6 +452,7 @@ fn run(
             st.render_us = render_us;
             st.settings = settings.clone();
             r.live.status_into(&mut st.live, now);
+            r.energy.status_into(&mut st.energy); // [energy]
             if let Some(h) = surface.as_mut() {
                 h.feedback(st);
                 last_status.clone_from(st);

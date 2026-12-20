@@ -26,7 +26,7 @@ fn red_show() -> Show {
 }
 
 fn deck(pos: f64) -> DeckInput {
-    DeckInput { loaded: true, load_gen: 1, playing: true, position: pos, rate: 1.0, volume: 1.0, bpm: 120.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN }
+    DeckInput { loaded: true, load_gen: 1, playing: true, position: pos, rate: 1.0, volume: 1.0, bpm: 120.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() }
 }
 
 /// 4 wedges (dimmer + RGB @ 1, 11, 21, 31) in groups "left" (0,1) / "right" (2,3), + a fog machine @ 100.
@@ -73,7 +73,7 @@ impl Rig {
     fn step(&mut self, dt: f64) -> [u8; 512] {
         self.t += dt;
         self.pos += dt;
-        let inp = MixInput { decks: [deck(self.pos), DeckInput::default()], crossfader: 0.5, published_at: 0.0 };
+        let inp = MixInput { decks: perform_lighting::render::pad2([deck(self.pos), DeckInput::default()]), crossfader: 0.5, published_at: 0.0 };
         self.r.render(&inp, self.t, &self.s)[0].1
     }
     fn cmd(&mut self, c: LiveCmd) {

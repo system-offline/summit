@@ -163,9 +163,34 @@ patch link (by order within a profile, consistent in MAIN and home), and mode ch
   position from the snapshot's host time (`pos + dt × rate`, wrapped inside an active loop), evaluate.
 - Per deck: the show bound to the deck's load generation (loading another track drops it), else the selected
   autoloop locked to the deck's grid (bpm, beat_offset; 120 BPM if unknown), else dark.
-- Mix: weight = volume² × crossfader curve (engine curve: full to the centre, cosine over the far half). Intensity =
-  min(1, Σ wᵢ·Iᵢ); colour = Σ wᵢ·Iᵢ·cᵢ / Σ wᵢ·Iᵢ (a dark deck doesn't wash the colour). Paused decks only show when
-  nothing plays (static preview at the playhead). `follow_master`: only the heavier deck (0.1 hysteresis).
+- **Mix: the lights follow the mix by themselves** (`lighting/src/mix.rs`, all four decks, `Settings.follow = Auto`,
+  the default). Nothing to operate: no crossfader, no deck reserved, the same with any controller because Summit is
+  the mixer. Every frame, from each deck's channel strip (`DeckInput.mix`: fader, EQ, filter, stems, crossfader side,
+  platter speed) and the show's section at the playhead:
+  - *presence* (how loud the deck is in the room: band gains × what the section has per band, ^0.6) and *dominance*
+    (the same weighted 0.7 / 0.2 / 0.1 low / mid / high: who owns the bass owns the mix). A deck under 3–6 %
+    presence is out: fader down, cut, killed, crossfaded out, stopped → no light, whatever its cue button says.
+  - **roles**: one *lead* (colours, sections, builds, drops, movement, the beat clock, fog before drop); one *second*
+    primary (the other track of the blend); the rest are *layers*. A deck is a layer when the user says so, or by
+    evidence: a file under 40 s, a loop ≤ 16 beats already running when it came into the mix, stems down to drums /
+    vocals, no generated show next to a deck that has one. Evidence never demotes the deck that leads.
+  - **handover**: the lead moves when another primary owns 1.25× more of the mix (the bass swap; lows in / lows cut;
+    a fader coming down in a long blend), on that deck's next beat (at once if the swap was on the beat, 0.6 s at
+    most), not again within 2 s. Both basses up = ratio 1 = the lead stays. A lead nobody hears for 0.7 beat gives
+    the look to the other track, else to a layer that is all there is to hear (which hands it on to the next track
+    in at once). `Settings.hold = Some(deck)` pins it.
+  - **blend**: the second primary's show enters on a share of the fixtures, outside in and symmetric per fixture
+    kind (`mix::Shares`): half the rig when fully in, more when its show carries more of the room than the lead's,
+    all of it while the lead is not heard. On its fixtures the brighter of the two wins, so the rig is never darker
+    than the lead alone.
+  - **drive**: the lead's show runs at the level of the most present show in the room (presence × section energy),
+    not at its own fader.
+  - **layers**: their show's intensity on top as pulses on their own beat (≤ 0.5), in the lead's colours.
+  - Paused decks only count when nothing plays (static preview at the playhead).
+  Optional modes: `Faders` (every deck's show weighted volume² × crossfader curve; intensity = min(1, Σ wᵢ·Iᵢ),
+  colour = Σ wᵢ·Iᵢ·cᵢ / Σ wᵢ·Iᵢ) and `Loudest` (only the heaviest deck, 0.1 hysteresis). Yardstick:
+  `lighting/tests/mixeval` (`cargo run --release -p perform_lighting --example mix_eval`); what each setup can tell
+  the lights: `MIX_INPUTS.md`.
 - Master dimmer, blackout → DMX universes (only the venue's universes) → output. Off: a blackout frame, then the
   output is closed.
 
@@ -180,8 +205,10 @@ generation: `pe_light_generate(h, track_id, path, bpm, beat_offset_s, duration_s
 `pe_light_set_output(h, kind, target, universe)` (0 none, 1 Art-Net "host[:port]", 2 Enttec "/dev/cu.…" + universe,
 3 Control One / Micro DMX, target = serial or NULL), `pe_light_serial_ports_json()`, `pe_light_usb_devices_json()`
 (read-only enumeration); `pe_light_command(h, json)` (`blackout`, `master`,
-`follow_master`, `autoloop`; accepted while off); state: `pe_light_frame(h, PELightFrame*)` (72 B: enabled,
-running, fps, render µs, master, blackout, per-deck light source / weight / position, jobs running),
+`follow` (mode auto | faders | loudest), `hold` (deck 0..3 | null), `role` (deck, auto | primary | layer | off),
+`autoloop`; accepted while off); state: `pe_light_frame(h, PELightFrame*)` (128 B: enabled,
+running, fps, render µs, master, blackout, for each of the 4 decks light source / weight / position / role / kind /
+the user's role, follow mode, lead, second, share, hold, pending handover, jobs running),
 `pe_light_fixtures(h, PELightFixture*, cap)` (24 B each: id, r g b w a uv, intensity, pan, tilt — the visualizer's
 per-frame input, venue order; positions/beam angles from `pe_light_venue_json`), `pe_light_dmx(h, universe, out512)`,
 `pe_light_venue_json`, `pe_light_status_json`, `pe_light_venues_json()`, `pe_light_import_venue(name)`.
@@ -345,10 +372,12 @@ changed; the source is a second `DeckSource` implementation in crate `perform_pr
 - `perform_ffi::controllers::prodjlink_deck_source() -> Option<LinkDeckSource>` (Some while the listener runs).
   Wiring it is the lighting owner's call, e.g. a setting `{"type":"source","name":"engine"|"prodjlink"}` in
   `pe_light_command` that restarts `LightingSystem` with this source instead of `EngineSource`.
-- Summit lighting deck 0/1 ← the players chosen in Controllers › Pro DJ Link (`prodjlink.assign`; automatic = the two
-  lowest-numbered players).
+- Summit lighting decks 0..3 ← the players chosen in Controllers › Pro DJ Link (`prodjlink.assign`; automatic = the
+  lowest-numbered players in order). No deck is reserved for lighting. The same mix brain runs on what the link
+  gives: on air = heard at full, off air = out (no faders or EQ on the link), so the lead stays where it is while
+  two players are on air and moves when the leading one goes off air.
 - `DeckInput` per deck: `loaded` = player heard; `playing`; `rate` = player pitch; `volume` = 0 when the mixer says
-  off air, else 1; `crossfader` 0.5; `published_at` 0 (position is computed at `read()` time); loops NaN.
+  off air, else 1; crossfader side THRU; `published_at` 0 (position is computed at `read()` time); loops NaN.
   - **CDJ-3000** (absolute position packets): `position` = real playhead (extrapolated), `bpm`/`beat_offset` from the
     matched Summit track (`prodjlink.set_match`) or the player's BPM and 0. A generated show for the matched track
     lines up; load it with the matched `track_id` (`pe_light_load_track`).

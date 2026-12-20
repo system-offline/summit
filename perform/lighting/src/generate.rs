@@ -102,6 +102,10 @@ pub struct GenParams {
     pub locks: crate::seeds::Locks,
     /// [motion] moves across wedges + bars: "auto" / "off", and the moves switched off (`motion/gen.rs`).
     pub motion: crate::motion::gen::MotionParams,
+    /// [energy] which variant this is: High (default, never stored: the show as always) or Low
+    /// (the same plan emitted with `energy::Energy::LOW`). LIGHTING_ENERGY.md.
+    #[serde(skip_serializing_if = "crate::energy::EnergyLevel::is_high")]
+    pub energy: crate::energy::EnergyLevel,
 }
 
 impl Default for GenParams {
@@ -141,6 +145,7 @@ impl GenParams {
             accents: Default::default(), // [accents]
             locks: Default::default(), // [seeds]
             motion: Default::default(), // [motion]
+            energy: Default::default(), // [energy]
         };
         match style {
             "chill" => GenParams {
@@ -358,6 +363,8 @@ struct Ctx<'a> {
     wedges: Vec<Cue>,
     bars: Vec<Cue>,
     accents: Vec<Cue>,
+    /// [energy] × every period (1 at High).
+    period: f32,
 }
 
 fn cue(start: f64, end: f64, color: Color, intensity: f32) -> Cue {
@@ -404,7 +411,7 @@ impl<'a> Ctx<'a> {
     fn speed(&self, beats: f32) -> f32 {
         let s = self.p.chase_speed.clamp(0.25, 4.0);
         // quantise to musical values
-        let x = beats / s;
+        let x = beats * self.period / s; // [energy] ×1 at High
         let q = [0.25f32, 0.5, 1.0, 2.0, 4.0, 8.0];
         *q.iter().min_by(|a, b| (*a - x).abs().total_cmp(&(*b - x).abs())).unwrap()
     }
@@ -495,7 +502,7 @@ impl<'a> Ctx<'a> {
     /// Phrase-end fill: the last bar of a full 8-bar phrase becomes a fast run in the accent colour
     /// (bars sit out), the classic "fill into the next phrase". Off at low movement.
     fn fill(&mut self, s: f64, e: f64, beats: usize, pal: [Color; 3], level: f32) -> bool {
-        if self.p.movement < 0.3 || beats < 32 || e - s < 32.0 {
+        if self.p.movement < 0.3 || beats < 32 || e - s < 32.0 || self.period > 1.0 {
             return false;
         }
         let fs = e - 4.0;
@@ -520,7 +527,8 @@ impl<'a> Ctx<'a> {
 /// "strobe":0.2,…}`; missing fields take the named style's preset values). This is the entry point
 /// the job runner / FFI use, so the UI's parameter sheet needs no new C call.
 pub fn generate(analysis: &Analysis, style_or_params: &str) -> Show {
-    let (params, err) = GenParams::parse(style_or_params);
+    let (mut params, err) = GenParams::parse(style_or_params);
+    params.energy = Default::default(); // [energy] this is the High show; its Low is `energy::store::generate_low`
     let mut show = generate_with(analysis, &params);
     if let Some(e) = err {
         show.meta.notes.insert(0, e);
@@ -614,7 +622,8 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     let pi = iplan.as_ref().map(|ip| ip.params(p));
     let p = pi.as_ref().unwrap_or(p);
     let splan = crate::schemes::plan::plan(a, p);
-    let mut ctx = Ctx { p, a, beat0: -(a.downbeat_phase as f64), wedges: vec![], bars: vec![], accents: vec![] };
+    let enp = p_given.energy.profile(); // [energy] the profile the plan is emitted with (the identity at High)
+    let mut ctx = Ctx { p, a, beat0: -(a.downbeat_phase as f64), wedges: vec![], bars: vec![], accents: vec![], period: enp.period };
     // [motif] one idea for the track, a variation of it per section (`motif/`)
     let motif = if crate::motif::active(p) && !a.sections.is_empty() {
         let prof = crate::motif::profile(a);
@@ -638,8 +647,8 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     let director = motif.as_ref().and_then(|(m, _, prof)| crate::motion::gen::Director::new(a, p, m, prof));
     let mut motion_lanes: Vec<crate::blocks::BlockSpan> = vec![];
     let mut motion_bars: Vec<Cue> = vec![];
-    let strobe = p.strobe.clamp(0.0, 1.0);
-    let master = p.intensity.clamp(0.05, 1.0);
+    let strobe = p.strobe.clamp(0.0, 1.0) * enp.strobe; // [energy] ×1 at High
+    let master = p.intensity.clamp(0.05, 1.0) * enp.level; // [energy]
     let nfam = family.len();
     let base_pal = (Rng::new(crate::seeds::stream(p, crate::seeds::PALETTE), 0).next() as usize) % nfam;
     // palette per section kind occurrence: drops share an order, verses another …
@@ -796,7 +805,8 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 }
                 for (k, &(a0, a1)) in parts.iter().enumerate().filter(|_| !is_moved || bars_free) {
                     let f = (ci as f32 + (k as f32 + 0.5) / np) / n;
-                    let quant = |b: f32| ctx.speed(b);
+                    // [energy] Low: the motif never steps faster than the beat (no doubled drops)
+                    let quant = |b: f32| if enp.low { ctx.speed(b).max(1.0) } else { ctx.speed(b) };
                     let (pf, pl, bf, bl) = crate::motif::looks(mt, v, pal, f, odd, &quant);
                     let mut w = cue(a0, a1, pal[0], follow(pl));
                     if matches!(v.kind, VarKind::Afterimage | VarKind::Sparse) && ci == 0 && k == 0 {
@@ -820,7 +830,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 }
                 // phrase-end fill: the motif's own fragment, doubled and mirrored
                 let fills = matches!(v.kind, VarKind::Statement | VarKind::Escalated) || (v.kind == VarKind::Groove && has_kick);
-                if fills && p.movement >= 0.3 && ce - cb >= 32 && cend - cs >= 32.0 {
+                if fills && enp.fills && p.movement >= 0.3 && ce - cb >= 32 && cend - cs >= 32.0 {
                     let fs = cend - 4.0;
                     for c in [ctx.wedges.last_mut(), ctx.bars.last_mut()].into_iter().flatten() {
                         if c.end > fs && c.start < fs {
@@ -988,12 +998,12 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
         let into_drop = next.is_some_and(|n| matches!(n.kind, SectionKind::Drop)) && !silent;
         if into_drop {
             let drop_b = ctx.sb(next.unwrap().start_beat);
-            if p.blackout_before_drop {
+            if p.blackout_before_drop && enp.hits {
                 let hold = if p.style == "big_room" { 2.0 } else { 1.0 };
                 ctx.accents.push(cue(drop_b - hold, drop_b, Color::BLACK, 0.0));
                 why.push(format!("{} beat{} of black before the drop", hold, if hold > 1.0 { "s" } else { "" }));
             }
-            let drama = p.build_drama.clamp(0.0, 1.0);
+            let drama = p.build_drama.clamp(0.0, 1.0) * enp.build; // [energy]
             if drama > 0.0 && sec.kind == SectionKind::Build {
                 // Live-lighting agent: the Build effect (build.rs) over the end of the build, on top
                 let max_beats = 4.0 * if drama > 0.75 { 16.0 } else if drama > 0.4 { 8.0 } else { 4.0 };
@@ -1026,7 +1036,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     if strobe > 0.0 { ", strobe ramping" } else { "" }
                 ));
             } else if strobe >= 0.25 && sec.kind == SectionKind::Build {
-                let hold = if p.blackout_before_drop { if p.style == "big_room" { 2.0 } else { 1.0 } } else { 0.0 };
+                let hold = if p.blackout_before_drop && enp.hits { if p.style == "big_room" { 2.0 } else { 1.0 } } else { 0.0 };
                 let bars = if strobe > 0.75 { 2.0 } else { 1.0 };
                 let st = (drop_b - hold - 4.0 * bars).max(s_beat);
                 let mut c = cue(st, drop_b - hold, WHITE, master * 0.9);
@@ -1039,7 +1049,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
         }
         // Lighting UI agent: a build section that doesn't lead straight into a drop (into a verse / chorus) still
         // builds: the Build effect over its last bars, straight into what follows (no hit, no black beat).
-        let drama = p.build_drama.clamp(0.0, 1.0);
+        let drama = p.build_drama.clamp(0.0, 1.0) * enp.build; // [energy]
         if !into_drop && !silent && drama > 0.0 && sec.kind == SectionKind::Build {
             let max_beats = 4.0 * if drama > 0.75 { 16.0 } else if drama > 0.4 { 8.0 } else { 4.0 };
             let st = (e_beat - max_beats).max(s_beat);
@@ -1130,6 +1140,12 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     // [schemes] later passes see the plan's params (Emotional Temperature feeds the choice instead)
     let pe = splan.as_ref().map(|sp| sp.effective(p));
     let p = pe.as_ref().unwrap_or(p);
+    // [energy] Low: the breath into each drop, and the later passes see the turned-down parameters
+    let pl = enp.low.then(|| {
+        crate::energy::soften::breath(&mut show, &enp);
+        enp.late_params(p)
+    });
+    let p = pl.as_ref().unwrap_or(p);
     // [blocks] compose the enabled building blocks (no-op for the classic styles)
     let before = if motif.is_some() && iplan.is_some() { show.tracks.clone() } else { vec![] };
     crate::blocks::compose::apply(a, p, &mut show);
@@ -1164,6 +1180,12 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     if let Some(ip) = &iplan {
         ip.report(a, &mut show);
         crate::accents::gen::finish_idea(&mut show); // [accents] the chip's why names the sound and its light
+    }
+    // [energy] Low: tame what the passes wrote (strobes, whites, hits, speeds, fades), mark the variant
+    if enp.low {
+        crate::energy::soften::apply(&mut show, &enp, false);
+        show.energy = Some(crate::energy::EnergyInfo { level: "low".into(), ..Default::default() });
+        show.meta.notes.push(crate::energy::soften::NOTE.into());
     }
     show
 }
@@ -1241,7 +1263,7 @@ pub fn autoloop(params: &GenParams, level: f32, variant: u64) -> Show {
     let pal2 = family[(pi + 1) % family.len()];
     let master = p.intensity.clamp(0.05, 1.0);
     let dummy = Analysis::default();
-    let mut ctx = Ctx { p, a: &dummy, beat0: 0.0, wedges: vec![], bars: vec![], accents: vec![] };
+    let mut ctx = Ctx { p, a: &dummy, beat0: 0.0, wedges: vec![], bars: vec![], accents: vec![], period: 1.0 };
     let (looks, lvl): (Vec<(LookKind, f32)>, f32) = if level < 0.34 {
         (vec![(LookKind::Wash, 1.0), (LookKind::PulseWave, 0.3)], 0.45)
     } else if level < 0.67 {

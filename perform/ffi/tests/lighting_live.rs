@@ -139,13 +139,13 @@ fn live_api_build_and_prodjlink_source() {
 
     // back to Summit's decks (nothing loaded there): the link show is gone
     assert_eq!(cmd(h, json!({"type": "source", "name": "engine"})), PE_OK);
-    wait_for("engine decks", 2.0, || frame(h).deck_light == [0, 0]);
+    wait_for("engine decks", 2.0, || frame(h).deck_light == [0; 4]);
     assert_eq!(call(h, "source.status", json!({})).unwrap()["source"], "engine");
     // the listener stopping while followed: back to dark, no panic
     assert_eq!(cmd(h, json!({"type": "source", "name": "prodjlink"})), PE_OK);
     wait_for("show again", 4.0, || frame(h).deck_light[0] == 1);
     ctl("prodjlink.stop", json!({}));
-    wait_for("dark after the listener stops", 3.0, || frame(h).deck_light == [0, 0]);
+    wait_for("dark after the listener stops", 3.0, || frame(h).deck_light == [0; 4]);
     assert_eq!(call(h, "source.status", json!({})).unwrap()["link_running"], json!(false));
 
     unsafe {

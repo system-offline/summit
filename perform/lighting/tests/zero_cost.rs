@@ -10,8 +10,8 @@ struct Fake(Instant);
 impl DeckSource for Fake {
     fn read(&mut self) -> MixInput {
         let t = self.0.elapsed().as_secs_f64();
-        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: t, rate: 1.0, volume: 1.0, bpm: 124.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN };
-        MixInput { decks: [d, DeckInput::default()], crossfader: 0.5, published_at: 0.0 }
+        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: t, rate: 1.0, volume: 1.0, bpm: 124.0, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+        MixInput { decks: perform_lighting::render::pad2([d, DeckInput::default()]), crossfader: 0.5, published_at: 0.0 }
     }
     fn now(&mut self) -> f64 {
         self.0.elapsed().as_secs_f64()
