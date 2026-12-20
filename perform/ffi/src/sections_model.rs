@@ -122,6 +122,12 @@ pub fn frames(path: &Path, pcm: PcmView<'_>, allow: Stems) -> Result<ModelFrames
     if let Some(m) = recent().lock().unwrap_or_else(|e| e.into_inner()).iter().find(|x| x.0 == key).map(|x| x.1.clone()) {
         return Ok(m);
     }
+    // [songform2] a track the model has listened to once keeps its frames on disk: every later show, deck load
+    // and library analysis reads them back (no stems, no GPU)
+    if let Some(m) = kept(path) {
+        remember(key, &m);
+        return Ok(m);
+    }
     let t = Instant::now();
     let mix = stereo_441(pcm).map_err(|e| fail(e, false))?;
     let (stems, source) = match cached(path, &mix) {
@@ -134,6 +140,7 @@ pub fn frames(path: &Path, pcm: PcmView<'_>, allow: Stems) -> Result<ModelFrames
                 return Err(fail("the stem separator's model is not downloaded yet (prepare stems for one track in Perform)".into(), true));
             }
             let n = mix.len() / 2;
+            sections_ml::stage("stems");
             let (tx, rx) = mpsc::channel();
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let gpu = |e: String| {
@@ -158,6 +165,7 @@ pub fn frames(path: &Path, pcm: PcmView<'_>, allow: Stems) -> Result<ModelFrames
         }
     };
     let stems_ms = t.elapsed().as_secs_f64() * 1000.0;
+    sections_ml::stage("model");
     let (spec, n) = allin1::stem_spectrograms([&stems[0], &stems[1], &stems[2], &stems[3]]);
     let stems_db = allin1::stem_levels_db(&spec, n);
     let a = allin1::run_spec(&spec, n).map_err(|e| fail(format!("the section model failed ({e}); the analysis' sections are used"), false))?;
@@ -171,13 +179,72 @@ pub fn frames(path: &Path, pcm: PcmView<'_>, allow: Stems) -> Result<ModelFrames
         stems_ms,
         model_ms: a.model_ms,
     };
+    // the frames as they are kept (rounded to the kept precision): the first show and every later one read
+    // from disk get the same sections
+    let bytes = m.to_bytes();
+    let m = ModelFrames::from_bytes(&bytes).map(|k| ModelFrames { model: m.model.clone(), stems_source: m.stems_source.clone(), stems_ms: m.stems_ms, model_ms: m.model_ms, ..k }).unwrap_or(m);
+    keep(path, &bytes);
+    remember(key, &m);
+    Ok(m)
+}
+
+fn remember(key: (std::path::PathBuf, usize), m: &ModelFrames) {
     let mut r = recent().lock().unwrap_or_else(|e| e.into_inner());
     r.retain(|x| x.0 != key);
     r.push_back((key, m.clone()));
     while r.len() > RECENT {
         r.pop_front();
     }
-    Ok(m)
+}
+
+// ------------------------------------------------------------------ [songform2] the model's frames, kept on disk
+
+/// Where the model's frames are kept: `$SUMMIT_SECTIONS_CACHE`, else `~/summit/data/cache/sections` (derived
+/// data, next to the stems cache; about 0.1 MB a track, deflated).
+pub fn frames_dir() -> std::path::PathBuf {
+    std::env::var_os("SUMMIT_SECTIONS_CACHE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default().join("summit/data/cache/sections"))
+}
+
+/// The kept file of a track: keyed like its stems (path, size, modification time: a changed file is listened
+/// to again), and by the model's fold count (other model files give other frames).
+fn kept_file(path: &Path) -> Option<std::path::PathBuf> {
+    Some(frames_dir().join(format!("{}-f{}.mf.z", perform_stems::cache_key(path).ok()?, allin1::folds().len())))
+}
+
+/// Whether the model has listened to this file before (its frames are on disk).
+pub fn is_kept(path: &Path) -> bool {
+    kept_file(path).is_some_and(|f| f.is_file())
+}
+
+/// The frames kept for a track, when the model has listened to it before.
+pub fn kept(path: &Path) -> Option<ModelFrames> {
+    use std::io::Read;
+    let z = std::fs::read(kept_file(path)?).ok()?;
+    let mut b = Vec::new();
+    flate2::read::DeflateDecoder::new(&z[..]).read_to_end(&mut b).ok()?;
+    let m = ModelFrames::from_bytes(&b)?;
+    Some(ModelFrames { model: format!("All-In-One ({} folds)", allin1::folds().len()), stems_source: "kept from an earlier listen".into(), ..m })
+}
+
+/// Keep a track's frames (`ModelFrames::to_bytes`). Best effort: a full disk only costs the next listen.
+fn keep(path: &Path, bytes: &[u8]) {
+    use std::io::Write;
+    let Some(f) = kept_file(path) else { return };
+    let Some(dir) = f.parent() else { return };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    if z.write_all(bytes).is_err() {
+        return;
+    }
+    let Ok(z) = z.finish() else { return };
+    let tmp = f.with_extension(format!("tmp{}", std::process::id()));
+    if std::fs::write(&tmp, z).is_ok() && std::fs::rename(&tmp, &f).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 /// How many tracks' frames are kept (about 0.6 MB each).
@@ -383,4 +450,44 @@ pub fn set_algo(core: &summit_core::Core, params: &str) -> Result<serde_json::Va
     let mut st = status(Some(core));
     st["requeued"] = serde_json::json!(requeued);
     Ok(st)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [songform2] A track the model has listened to keeps its frames on disk; they come back the same, and a
+    /// changed file (another size or modification time) is listened to again.
+    #[test]
+    fn frames_are_kept_per_file() {
+        let dir = std::env::temp_dir().join(format!("summit-sections-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("SUMMIT_SECTIONS_CACHE", dir.join("cache"));
+        let audio = dir.join("track.wav");
+        std::fs::write(&audio, b"not really audio").unwrap();
+        assert!(!is_kept(&audio) && kept(&audio).is_none());
+        let n = 500;
+        let m = ModelFrames {
+            fps: 100.0,
+            boundary: (0..n).map(|i| (i % 97) as f32 / 97.0).collect(),
+            function: (0..n * 10).map(|i| (i % 11) as f32 / 11.0).collect(),
+            stems_db: (0..n * 4).map(|i| -(i % 60) as f32).collect(),
+            ..Default::default()
+        };
+        let bytes = m.to_bytes();
+        keep(&audio, &bytes);
+        assert!(is_kept(&audio));
+        let k = kept(&audio).expect("kept frames");
+        assert_eq!(k.to_bytes(), bytes);
+        assert_eq!(k.stems_source, "kept from an earlier listen");
+        // deflated on disk, and nothing left half-written
+        let files: Vec<_> = std::fs::read_dir(dir.join("cache")).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert!(files[0].to_string_lossy().ends_with(".mf.z") && std::fs::metadata(&files[0]).unwrap().len() < bytes.len() as u64);
+        // the file changes: its frames are not the old ones
+        std::fs::write(&audio, b"another file under the same name").unwrap();
+        assert!(!is_kept(&audio) && kept(&audio).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -156,6 +156,28 @@ pub fn allowed() -> Stems {
     ALLOW.with(|c| c.get())
 }
 
+thread_local! {
+    static STAGE: std::cell::RefCell<Option<Box<dyn Fn(&str)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` with `cb` told what the provider is doing on this thread ("stems": separating the track's stems,
+/// "model": the structure model is listening), so a job can show it (the show generator's progress line).
+pub fn with_stage<R>(cb: impl Fn(&str) + 'static, f: impl FnOnce() -> R) -> R {
+    let was = STAGE.with(|c| c.replace(Some(Box::new(cb))));
+    let r = f();
+    STAGE.with(|c| *c.borrow_mut() = was);
+    r
+}
+
+/// The provider says what it is doing (no-op without a listener).
+pub fn stage(name: &str) {
+    STAGE.with(|c| {
+        if let Some(cb) = c.borrow().as_ref() {
+            cb(name)
+        }
+    });
+}
+
 /// The model's frames for a track when the section choice wants them (`segment::Algo::wants_model`) and the
 /// provider can give them under this thread's [`allowed`] policy; else why not.
 pub fn fetch(algo: crate::sections::segment::Algo, path: Option<&Path>, pcm: crate::PcmView<'_>) -> Result<ModelFrames, Unavailable> {

@@ -281,3 +281,60 @@ struct LightingShots {
     }
 }
 }
+
+/// [songform2] A batch's listening pass shows its own bar under "Light shows": the line, the progress and the stop
+/// button stay inside the panel at its narrowest and at its default width, nothing overlaps, the list below keeps
+/// its place under the bar, and the deck strip does not move when the bar comes and goes.
+extension UIQA {
+@MainActor @Suite(.serialized) struct LightingListenBarTests {
+    @Test(arguments: UIHost.fullScreenSizes)
+    func listeningBarFitsThePanel(_ size: CGSize) async throws {
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: "light.panelWidth")
+        let side = LightModel.shared.snapshotSide
+        defer {
+            if let saved { defaults.set(saved, forKey: "light.panelWidth") } else { defaults.removeObject(forKey: "light.panelWidth") }
+            LightModel.shared.runSnapshotScript("listen:off")
+            LightModel.shared.snapshotSide = side   // the other suites look at the Tracks side
+        }
+        let app = AppModel(route: Route(.lighting), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: size) { RootView().environment(app) }
+        defer { h.close() }
+        h.pump(0.8)
+        LightModel.shared.attach(app)
+        LightModel.shared.runSnapshotScript("shows")
+        h.pump(0.4)
+        let strip = ["light.deck.0", "light.deck.1", "light.xf", "light.deckRow"]
+        let base = Dictionary(uniqueKeysWithValues: strip.compactMap { id in h.frame(id).map { (id, $0) } })
+        for width in [200.0, 0.0] {   // the narrowest panel, then the default
+            defaults.set(width, forKey: "light.panelWidth")
+            for script in ["listen:100/300", "listen:2999/3000", "listen:12/300/held"] {
+                LightModel.shared.runSnapshotScript(script)
+                h.pump(0.3)
+                await Task.yield()
+                let at = "\(script), panel \(Int(width)), \(Int(size.width))×\(Int(size.height))"
+                guard let panel = h.frame("light.panel"), let bar = h.frame("light.listen.bar"),
+                      let line = h.frame("light.listen.line"), let stop = h.frame("light.listen.stop") else {
+                    Issue.record("listening bar anchors missing (\(at))"); continue
+                }
+                #expect(bar.minX >= panel.minX - 0.5 && bar.maxX <= panel.maxX + 0.5, "bar leaves the panel (\(at)): \(bar) / \(panel)")
+                #expect(line.minX >= bar.minX && line.maxX <= stop.minX + 0.5, "the line runs under the stop button (\(at)): \(line) / \(stop)")
+                #expect(stop.maxX <= panel.maxX + 0.5 && stop.width >= 10, "stop button cut off (\(at)): \(stop)")
+                #expect(line.width >= 150, "the line is squashed to \(line.width) pt (\(at))")
+                if let list = h.frame("light.shows.list") {
+                    #expect(list.minY >= bar.maxY - 0.5, "the list runs under the bar (\(at)): \(list) / \(bar)")
+                    #expect(list.height >= 120, "the list is squashed to \(list.height) pt (\(at))")
+                }
+                for id in strip {
+                    guard let f = h.frame(id), let b = base[id] else { continue }
+                    #expect(abs(f.minX - b.minX) < 0.5 && abs(f.minY - b.minY) < 0.5 && abs(f.width - b.width) < 0.5, "\(id) moved with the listening bar (\(at)): \(b) → \(f)")
+                }
+            }
+        }
+        }
+    }
+}
+}

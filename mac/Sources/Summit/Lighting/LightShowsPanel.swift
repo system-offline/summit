@@ -17,6 +17,7 @@ struct LightShowsPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Hairline(color: Tokens.lineSoft)
+            listenBar   // [songform2] a batch's listening pass: what it is doing, how long is left, a way out
             importBar
             LightSyncBatchBar()   // [dropsync] shows with a drop off the music, Realign shows
             Segmented(selection: $filter, options: LightShowFilter.allCases.map { ($0, $0.title(counts)) }, compact: true)
@@ -95,6 +96,27 @@ struct LightShowsPanel: View {
     }
 
     private var selectionIDs: [String] { m.selectedID.map { [$0] } ?? [] }
+
+    /// [songform2] The shows of a batch are made; the section model now listens to each track once and remakes
+    /// the shows whose sections it changes. Only there while it runs.
+    @ViewBuilder private var listenBar: some View {
+        if let l = m.listenProgress {
+            HStack(spacing: Tokens.s2) {
+                Image(systemName: "ear").font(.system(size: 11)).foregroundStyle(Tokens.violet)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(l.line).font(Typo.small).foregroundStyle(Tokens.text).lineLimit(1).minimumScaleFactor(0.85)
+                        .uiAnchor("light.listen.line")
+                    ProgressView(value: Double(l.done), total: Double(max(1, l.total))).controlSize(.small).tint(Tokens.violet)
+                }
+                IconButton("xmark", size: 10, help: L("light.listen.stop", en: "Stop listening (the shows stay as they are)")) { m.cancelGenerating() }
+                    .uiAnchor("light.listen.stop")
+            }
+            .padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
+            .help(L("light.listen.help", en: "The shows are made. The section model now listens to each track once (stems separated in memory, remembered for next time) and remakes the shows whose sections it changes. It waits while a deck plays."))
+            .uiAnchor("light.listen.bar")
+            Hairline(color: Tokens.lineSoft)
+        }
+    }
 
     /// SoundSwitch: how many scripts are waiting, one-click bulk import with progress.
     @ViewBuilder private var importBar: some View {
@@ -185,6 +207,7 @@ struct LightShowRow: View {
             }
             if let job {
                 Text("\(Int((job.progress * 100).rounded()))%").font(Typo.mono(10)).foregroundStyle(Tokens.violet)
+                    .help(job.label)   // [songform2] what the job is doing (separating stems, the section model listening)
             } else {
                 if state == nil, let e = m.importErrors[track.id] {
                     Text(L("light.st.failed", en: "Import failed")).font(Typo.small)

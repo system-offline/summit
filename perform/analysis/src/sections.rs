@@ -225,6 +225,14 @@ pub struct Analysis {
     /// [fuse] Set when "auto" made `sections`: which method decided each section, how sure, and what ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fused: Option<fuse::Report>,
+    /// [songform2] Set when the analysis ran at twice the BPM it was given (a song stored at half tempo, see
+    /// [`analyse_with`]): what was heard. `bpm` is then twice `bpm_input`; the caller's grid is not touched.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tempo_note: String,
+    /// The backbeat on this analysis' beats (`backbeat`): per beat-of-four, the share of bars with the kick
+    /// there and two beats later and the snare on the other two. Not stored.
+    #[serde(skip)]
+    pub backbeat: [f32; 4],
     /// Wall time this analysis took (ms).
     pub elapsed_ms: f64,
 }
@@ -272,8 +280,57 @@ pub fn analyse_channels(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64
 }
 
 /// [segment] [`analyse_channels`] / [`analyse_on_grid`] (`on_grid`) with an explicit segmenter and vocal spans.
+///
+/// [songform2] **Tempo octave.** A fast song stored at half its tempo (rock at 170 BPM kept as 85) has bars
+/// of eight real beats: a four-bar chorus is two bars long, too short for the form rules, and the whole song
+/// can come out as one verse. Off the caller's grid (`!on_grid`: the lighting job), when the given BPM is under
+/// [`HALF_TEMPO_BELOW`], the analysis found at most one peak section, its beats carry no backbeat, and the
+/// beats at twice the tempo do (kick, snare, kick, snare on them: the given beats are the kicks only), the
+/// analysis at twice the tempo is used when it finds at least two peaks. Only then: a slow song with a
+/// backbeat on its own beats, or with a form found, stays at its tempo. The caller's grid is never changed:
+/// `Analysis::bpm` is the tempo the lights run at, `bpm_input` the one given, `tempo_note` says why.
 pub fn analyse_with(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_offset: f64, on_grid: bool, opts: &segment::Options<'_>) -> Analysis {
-    analyse_impl(pcm, channels, sample_rate, bpm, beat_offset, on_grid, opts)
+    let a = analyse_impl(pcm, channels, sample_rate, bpm, beat_offset, on_grid, opts);
+    if on_grid || !half_tempo_suspect(&a) {
+        return a;
+    }
+    let mut b = analyse_impl(pcm, channels, sample_rate, 2.0 * bpm, beat_offset, false, opts);
+    if double_time_found(&b) {
+        b.tempo_note = format!(
+            "stored at half tempo: {:.1} BPM given, the kick and snare alternate at {:.1} BPM (backbeat in {:.0}% of the bars there, none on the given beats); the sections and the lights run at {:.1} BPM, the beat grid is not changed",
+            bpm,
+            b.bpm,
+            100.0 * b.backbeat.iter().cloned().fold(0f32, f32::max),
+            b.bpm
+        );
+        b.bpm_input = bpm;
+        b.elapsed_ms += a.elapsed_ms;
+        return b;
+    }
+    a
+}
+
+/// A given tempo under this may be a fast song's half tempo.
+pub const HALF_TEMPO_BELOW: f64 = 96.0;
+
+/// Whether an analysis looks like a song analysed at half its tempo: a slow given tempo, no form found (at
+/// most one peak section), and no backbeat on its beats.
+fn half_tempo_suspect(a: &Analysis) -> bool {
+    let peaks = a.sections.iter().filter(|s| matches!(s.kind, SectionKind::Chorus | SectionKind::Drop)).count();
+    a.bpm_given && a.bpm_input >= 55.0 && a.bpm_input < HALF_TEMPO_BELOW && a.duration >= 60.0 && peaks <= 1 && backbeat_parity(&a.backbeat).is_none()
+}
+
+/// Whether the analysis at twice the tempo is the one to use: the backbeat is there and it found a form.
+fn double_time_found(b: &Analysis) -> bool {
+    double_time_backbeat(&b.backbeat) && b.sections.iter().filter(|s| matches!(s.kind, SectionKind::Chorus | SectionKind::Drop)).count() >= 2
+}
+
+/// A backbeat clear enough to trust the doubled tempo: in at least half of the bars, and at most a quarter as
+/// often on the other two beats.
+fn double_time_backbeat(back: &[f32; 4]) -> bool {
+    let (even, odd) = (0.5 * (back[0] + back[2]), 0.5 * (back[1] + back[3]));
+    let (hi, lo) = (even.max(odd), even.min(odd));
+    hi >= 0.5 && lo <= hi / BACKBEAT_RATIO
 }
 
 /// [segment] [`analyse_for_grid`] with an explicit segmenter and vocal spans.
@@ -704,6 +761,8 @@ fn analyse_impl(pcm: &[f32], channels: usize, sample_rate: u32, bpm: f64, beat_o
         drop1,
         segmenter,
         fused,
+        tempo_note: String::new(),
+        backbeat: backbeat(&sync),
         elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
     }
 }
@@ -2204,6 +2263,37 @@ pub fn synth_arrangement(sr: u32, parts: &[(SynthPart, usize)]) -> (Vec<f32>, f6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [songform2] The tempo octave: only a slow given tempo with no form and no backbeat is tried at twice the
+    /// tempo, and that is only used with a clear backbeat and a form there.
+    #[test]
+    fn half_tempo_is_only_corrected_on_evidence() {
+        let sec = |kind: SectionKind| Segment { kind, start: 0.0, end: 1.0, start_beat: 0, end_beat: 4, bars: 8, energy: 0.5, low: 0.5, high: 0.5, trend: 0.0, reason: String::new(), cuts: vec![] };
+        let an = |bpm: f64, kinds: &[SectionKind], backbeat: [f32; 4]| Analysis { bpm, bpm_input: bpm, bpm_given: true, duration: 240.0, sections: kinds.iter().map(|&k| sec(k)).collect(), backbeat, ..Default::default() };
+        use SectionKind::{Chorus, Drop, Intro, Verse};
+        // Runnin' Down a Dream as stored (84.95): one long verse, the kick on every given beat
+        let stored = an(84.95, &[Intro, Verse, Drop, Verse], [0.19, 0.42, 0.20, 0.44]);
+        assert!(half_tempo_suspect(&stored));
+        // … at twice the tempo: kick, snare, kick, snare in 90 % of the bars and four choruses
+        assert!(double_time_found(&an(169.9, &[Intro, Verse, Chorus, Verse, Chorus, Verse, Chorus, Verse, Chorus], [0.0, 0.91, 0.0, 0.91])));
+        // a slow song whose form was found, or with its backbeat on the given beats, is not tried
+        assert!(!half_tempo_suspect(&an(84.4, &[Intro, Verse, Chorus, Verse, Chorus, Verse, Chorus], [0.52, 0.12, 0.54, 0.06])));
+        assert!(!half_tempo_suspect(&an(82.0, &[Intro, Verse], [0.77, 0.06, 0.80, 0.0])));
+        // nor a track at an ordinary tempo, or without a given tempo
+        assert!(!half_tempo_suspect(&an(128.0, &[Intro, Verse], [0.2, 0.2, 0.2, 0.2])));
+        assert!(!half_tempo_suspect(&Analysis { bpm_given: false, ..an(85.0, &[Intro, Verse], [0.2; 4]) }));
+        // twice the tempo without a clear backbeat (busy percussion: 22–28 %), or with one and still no form, is not used
+        assert!(!double_time_found(&an(177.2, &[Intro, Chorus, Verse, Chorus], [0.22, 0.24, 0.28, 0.21])));
+        assert!(!double_time_found(&an(178.9, &[Intro, Verse, Chorus], [0.01, 0.6, 0.01, 0.6])));
+        assert!(!double_time_backbeat(&[0.14, 0.50, 0.16, 0.58]) && double_time_backbeat(&[0.02, 0.73, 0.02, 0.72]));
+        // on the caller's grid nothing is ever doubled, and the synthetic track (128 BPM) is left alone off it
+        let sr = 22050;
+        let (pcm, bpm, offset) = synth_track(sr);
+        let a = analyse_with(&pcm, 2, sr, bpm, offset, false, &segment::Options::default());
+        assert!(a.tempo_note.is_empty() && (a.bpm - bpm).abs() < 0.5);
+        let h = analyse_with(&pcm, 2, sr, bpm / 2.0, offset, true, &segment::Options::default());
+        assert!(h.tempo_note.is_empty() && (h.bpm - bpm / 2.0).abs() < 0.01);
+    }
 
     #[test]
     fn synthetic_build_and_drop() {

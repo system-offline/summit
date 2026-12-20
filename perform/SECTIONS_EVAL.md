@@ -363,8 +363,9 @@ its parts). 575 tracks for the analyses; 297 of them have cached model frames (`
 - **Deck load** (`sections.ensure`, called by PerformModel.load): one track at a time on its own thread, may
   separate in memory (nothing written to the stems cache), waits while the analysis queue is paused
   (PerformBackgroundHold, Live mode).
-- **Show generation**: up to 3 tracks at once may separate; a bigger batch sends `"bulk": true` and uses prepared
-  stems only. The last 6 tracks' frames stay in memory, so a show made right after a deck load reuses them.
+- **Show generation**: up to 3 tracks at once may separate; a bigger batch makes every show first with
+  `"bulk": true` (prepared stems and kept frames only), then listens track by track (round 2, below). The last 6
+  tracks' frames stay in memory and every track's frames are kept on disk, so the model listens to a file once.
 - **Failure**: a separation error or no answer from the GPU in 180 s leaves the fused analysis, with the reason
   in the track's why and in Settings for ten minutes; the next load tries again.
 - **Time** (M4 Pro, other agents' jobs running): fused analysis about 0.25 s per track after decode; the model
@@ -494,3 +495,168 @@ on quiet bars. These checks cannot say whether the extra peaks are choruses; the
 `segment_lab bars LIST OUT` (per-bar features), `segment_lab phase LIST` (bar line against the list's downbeat),
 `lighting/examples/song_show` (the generation job offline: sections after settle, rig level around given times,
 `--strip` for per-fixture colours), `ml/examples/stems_dump`. Traces: `SUMMIT_SEGMENT_TRACE`, `SUMMIT_PHASE_TRACE`.
+
+## Song form, round 2: the model in every batch, the last chorus, half tempo (`agent/songform2`) — 2026-12-20
+
+Round 1 ended with "bulk generation runs without the model until the stems are prepared". That was the largest
+gap between what the lab measures and what the user gets: the sections of a batch were the *analysis* column,
+the lab's best was the *auto* column.
+
+### 1. A batch now gets the model's view (what changed for the user)
+
+- **Two passes** (`LightModel.generate` → `listenPass`, mac/Sources/Summit/Lighting/LightModel.swift). Pass 1 is
+  the old batch: every show from the fused analysis, 0.43 s a track, so the shows are there at once. Pass 2
+  listens: for each track the model has not heard, the job separates the stems in memory, runs the model, and the
+  show is made again with its own stored settings, seed, locks and set memory (only the sections may differ). Two
+  tracks at a time: one's stems are separated on the GPU while the model listens to the other on the CPU.
+- **Kept frames** (`perform/ffi/src/sections_model.rs`, `data/cache/sections/<file key>-f8.mf.z`, deflated
+  `ModelFrames::to_bytes`, 0.18–0.29 MB a track). Keyed like the stems cache (path, size, modification time) and
+  by the fold count. Read before anything else, also by the library queue and the deck load, so a track is
+  listened to once; the next show, regenerate, re-analysis or deck load costs nothing extra. The frames used
+  right after the listen are the kept ones (rounded the same way), so the first show and later ones agree; the
+  frames of the 24 timing tracks were byte-identical one, two and three tracks wide.
+- **Visible** (UI first): a bar under "Light shows" while pass 2 runs ("Section model listening: 100 of 300 ·
+  about 22 min left", a progress bar, × = stop: every show stays as it is); the toast after pass 1 says how many
+  tracks will be listened to and for how long; a toast at the end says how many shows got new sections. A track's
+  row shows the job's stage in its tooltip (`JobState.stage`: analyse / stems / model / show). No new track
+  starts while a deck plays ("waits while a deck plays"). A show the user edited, regenerated or removed since
+  pass 1 is left alone. After a listen the track's library sections and auto cues follow (`sections.ensure`,
+  no second listen). If the model cannot listen at all (three failures in a row from the start) the pass stops
+  and says why.
+- **Time** (M4 Pro, 24 song-genre tracks of 3–5 min, `perform/ffi/examples/bulk_show.rs`, scratch folders):
+
+  | | s a track | 300 tracks |
+  |---|---|---|
+  | pass 1 (as before: no model) | 0.43 | 2 min |
+  | pass 2, one at a time (separation 4.5 s + model 5.5 s) | 9.6–10.3 | 50 min |
+  | **pass 2, two at a time (shipped)** | **6.5** | **33 min** |
+  | pass 2, three at a time | 6.3 | 31 min |
+  | a track whose frames are kept (any later show) | 0.43 | 2 min |
+
+  End to end in a test app on scratch folders (6 tracks, `--param gen:a+b+…`): all six shows remade with the
+  model, six frame files kept.
+- Not done: a cheaper mix-only model path. The model is trained on four stems; a version on pseudo-stems would
+  need its own validation, and the wait is now behind shows that already exist.
+
+What the batch gets, on the anchor set (43 tracks, on the grid; all 43 have frames now — round 1's auto numbers
+ran two tracks, All of the Lights and California Gurls, without frames):
+
+| group (n) | before: analysis, cost/min | chorus/drop entries ±1 beat / ±1 bar | peak seconds not lit | after listening: auto, cost/min | entries | not lit |
+|---|---|---|---|---|---|---|
+| ALL (43) | 4.67 | 80 / 88 % | 403 s | 3.13 | 91 / 96 % | 242 s |
+| song (10) | 3.89 | 87 / 90 % | 125 s | 3.20 | 86 / 94 % | 43 s |
+| hiphop (3) | 7.66 | 50 / 75 % | 100 s | 2.42 | 92 / 100 % | 2 s |
+| disco (6) | 4.96 | 92 / 100 % | 31 s | 3.80 | 92 / 100 % | 31 s |
+| house (9) | 4.79 | 85 / 94 % | 93 s | 3.54 | 100 / 100 % | 112 s |
+| edm (6) | 4.19 | 86 / 94 % | 25 s | 2.20 | 92 / 100 % | 36 s |
+| bass (6) | 5.27 | 57 / 57 % | 18 s | 3.62 | 79 / 79 % | 5 s |
+| edit (3) | 3.11 | 83 / 100 % | 13 s | 1.94 | 100 / 100 % | 13 s |
+
+**The section algorithms themselves are unchanged in round 2**: both columns are byte-for-byte what main gives
+(checked: analysis, analysisfree, auto, autofree per-group tables identical before and after). So the club
+genres are exactly as good as before per column, and better for a batch because the batch moves to the right
+column. On the anchors the song group gains little on entries (87 → 86 % on the beat, 90 → 94 % within a bar)
+and much on what is lit (125 → 43 s of chorus not lit); on round 1's held-out set the same step was 54 → 71 %.
+Worse with the model on single anchors: Heads Carolina 2.14 → 4.53, Shut Up and Dance 5.73 → 8.06, Free Fallin'
+2.79 → 3.61, California Gurls 0.00 → 0.90, Sweet But Psycho 0.00 → 0.95, Funkytown 8.15 → 11.06, house "peak not lit" 93 → 112 s.
+
+Label-free, 49 song-genre tracks (analysis → auto, same code as main): cost/min 1.39 → 1.62 (the proxy favours
+its own features, as in "auto" above), vocal entry on a start ±1 bar 80 → 83 %, level step ±1 bar 83 → 86 %,
+missed entries/steps 0.59 → 0.48, peak look on quiet bars 0.34 → 0.60 per min. 40 club-genre tracks (v3 →
+analysis) unchanged from round 1: 1.72 → 1.29.
+
+### 2. Songs whose chorus is not fuller, without the model: not solved, and why
+
+Low (11.60), I Gotta Feeling (8.98), All of the Lights (7.85) stay as they were without the model; with it 2.38,
+3.02, 0.69. In Low the hook and the verses run over one unchanged loop: no level, fullness or harmony contrast
+for the analysis to hold on to. Telling a sung hook from a rapped verse needs a voice feature the analysis does not have.
+Two things were tried and dropped:
+
+- "The sung bars after the last chorus are its tag": on the four anchors where the analysis ends the last chorus
+  a few bars early (Miracle, Free Fallin', I Want It That Way, Heads Carolina) those bars are 1.1–9 dB less full
+  than the chorus (the song is winding down). A rule strict enough to be safe (≤ 1 dB) fires on none; loosened,
+  it lights Miracle's outro as a chorus.
+- Song-form fusion weights (model / dsp4 / v3): 1.6 / 1.0 / 0.6 is on a plateau; every other ordering tried
+  (1.3/1.0/0.6, 1.6/1.3/0.6, 1.0/1.0/0.6, 1.3/1.3/0.5, 1.6/1.6/0.6) is worse on the anchors (ALL 3.13 → 3.28–3.36,
+  hip hop 2.42 → 4.43–4.60); 2.0/1.0/0.6 and 1.6/1.0/0.3 change nothing.
+
+The answer to these songs is the listening pass.
+
+### 3. Tempo octave
+
+How it hurts, measured on 60 song-genre tracks stored under 96 BPM (none chosen by looking at results): the
+analysis at the stored tempo finds two or more peak sections on 56; four get at most one. Bars are eight real
+beats long at half tempo, so a four-bar chorus is two bars: under the form rules' minimum. Runnin' Down a Dream
+(stored 84.95, played at 170): one "drop" of 14 s in 4½ minutes; at 169.9 BPM four choruses and the solo.
+
+What does not work as a detector: the backbeat at twice the tempo alone. Slow songs with busy percussion show
+a "kick, snare" alternation on the half beats too (In Your Eyes, Forgiven, Latin Simone); of the stored-vs-
+analysed grid pairs in the library, 105 imported grids have an analysed grid at twice the tempo, and that is
+wrong as often as right on the ones I know (Stuck in a Moment, Have You Seen Her are slow songs).
+
+What ships (`sections::analyse_with`, off the caller's grid only: the lighting job): a given tempo under 96 BPM,
+**and** at most one peak section found, **and** no backbeat on the given beats → the analysis is run again at
+twice the tempo and used when the backbeat is clear there (≥ 50 % of the bars, at most a quarter as often the
+other way) **and** it finds two or more peaks. On the 60: exactly one track changes (Runnin' Down a Dream, 1 → 5
+peaks); none of the 30 control tracks at 96–135 BPM can (the rule needs < 96). The stored grid, the library's
+sections and cues are never touched; the show runs on the doubled beats (the warp onto the deck grid spreads
+them over the grid's beats between section starts), and its notes say "stored at half tempo: 85.0 BPM given, the
+kick and snare alternate at 169.9 BPM …". With the model the rule rarely fires: the model finds the choruses
+at the stored tempo (Runnin' Down a Dream after a listen: three choruses at 84.95).
+
+Limits: a half-tempo song without a plain kick/snare backbeat (Sabotage: no backbeat either way; Born For This:
+0.58 against 0.16, short of the ratio) stays at its stored tempo. Born For This gets three choruses there
+anyway. The lights of such a track pulse on every second real beat.
+
+### 4. The last chorus is the song's biggest peak (`lighting/src/motif/mod.rs::song_climax`)
+
+Before: escalation went up chorus by chorus and stopped at the top step, so from the third or fourth peak on
+every chorus had the same look, and all were at full level. Now, in song form (the peaks are choruses; club
+drops are untouched): the last chorus of at least 8 bars is the climax (a short tag after it is not), it gets the
+top escalation step and full level; the choruses before it are held at 88 % and stay one step under.
+
+| mean rig level per chorus | 1 | 2 | 3 (last) |
+|---|---|---|---|
+| Miracle, analysis only, before | 67.9 | 73.5 | 74.2 |
+| Miracle, analysis only, after | 60.2 | 66.3 | 74.2 |
+| Miracle, with the model, before | 68.0 | 68.5 | 84.9 |
+| Miracle, with the model, after | 60.3 | 61.9 | 84.9 |
+
+Tests: `lighting/tests/songform.rs` (five choruses and a tag: the last long chorus is the only top step and the
+brightest on the rig by ≥ 5 %; two choruses; one chorus and club drops unchanged).
+
+### 5. What got worse in round 1, looked at (analysis only)
+
+- **Free Fallin'** 1.43 → 2.79: two things. The last 4 bars of the final chorus (bars 82–86) are now "verse":
+  they are 2.8 dB less full than the chorus, and round 1's fullness rule ends the chorus there. And the
+  instrumental at 46–53 is "bridge" (low) where the labels say groove. Chorus 3 is still one bar late (62 for
+  61: it starts on an odd bar).
+- **Bye Bye** 9.70 → 10.69: chorus seconds not lit fell 36 → 14, but the 8 sung bars before chorus 1 and 2
+  (17–25, 50–58) are now a "build" (a pre-chorus lit as a build costs against the labels' "groove"), chorus 2
+  starts 3 bars early (58 for 61), and bars 79–86 of the bridge are "verse".
+- **Shut Up and Dance** 5.27 → 5.73: the quiet opening chorus (bars 2–10, voice over a stripped backing) is no
+  longer a peak, by round 1's own rule; the second chorus runs from the pre-chorus (43 for 48) through the
+  instrumental to 66.
+- With the model: Bye Bye 10.69 → 5.18; Free Fallin' 2.79 → 3.61 and Shut Up and Dance 5.73 → 8.06 get worse
+  again. These two are the anchor set's open cases in song form.
+
+### Pictures and tools
+
+`~/Documents/Summit Song Drops/round2/`: for Miracle, Runnin' Down a Dream and I Gotta Feeling, the rig level
+over the whole song with the sections, and the rig strip around each chorus entry; before = release 22's batch
+(no model), after = round 2 after the listening pass. Runnin' Down a Dream: one lit passage before, three
+choruses and the solo after. I Gotta Feeling: the drop entry at 3:43 on the model's bar.
+
+`perform/ffi/examples/bulk_show.rs` (a batch the way the app runs it, `--bulk`, `--wide N`, scratch folders
+only); snapshot hooks `--param shows,listen:100/300[/held]` and `gen:a+b+c` (a batch) on the Lighting screen.
+
+### Limits
+
+- The kept frames take about 0.25 MB a track (1 GB for 4 000 tracks); nothing prunes them yet.
+- Pass 2 uses the GPU for 4–5 s a track; it does not start a track while a deck plays but lets the two in flight
+  finish.
+- The listening pass belongs to the app session: quitting stops it (the shows stay; the tracks already heard
+  keep their frames, so the next batch only listens to the rest).
+- `SETTLE_VERSION` and the show version were not raised: shows made before are not flagged stale. Regenerate to
+  get the last-chorus look.
+

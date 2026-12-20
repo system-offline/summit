@@ -140,6 +140,55 @@ struct LightGenParams: Codable, Equatable, Sendable {
 struct LightJobUI: Equatable {
     var progress: Double = 0
     var label: String
+
+    /// [songform2] The line for a job's stage ("analyse" | "stems" | "model" | "show").
+    @MainActor static func label(stage: String) -> String {
+        switch stage {
+        case "stems": return L("light.job.stems", en: "Separating stems for the section model…")
+        case "model": return L("light.job.model", en: "Section model listening…")
+        case "show": return L("light.job.show", en: "Making the show…")
+        default: return L("light.job.analyse", en: "Analysing…")
+        }
+    }
+}
+
+/// [songform2] What the listening pass did with one track.
+enum LightListenResult: Sendable {
+    /// The model listened; `changed`: the show's sections differ from the first pass's.
+    case listened(changed: Bool)
+    /// The user's show since the first pass (edited, regenerated, removed): left alone.
+    case skipped
+    /// The model did not listen (why), or the show could not be made.
+    case failed(String?)
+}
+
+/// [songform2] Progress of a batch's listening pass (see `LightModel.listenProgress`).
+struct LightListenProgress: Equatable {
+    var done: Int
+    var total: Int
+    /// Shows whose sections changed with the model's view (remade).
+    var changed = 0
+    /// Seconds spent on the tracks done so far (the estimate for the rest comes from it).
+    var spent: Double = 0
+    /// Held while a deck plays (the separation would compete with the mix for the GPU).
+    var held = false
+
+    /// Seconds a track before any is done (two at a time: see `LightModel.listenWide`).
+    static let guess: Double = 7
+
+    /// Seconds left, from the tracks done so far.
+    var secondsLeft: Double { Double(total - done) * (done > 0 ? spent / Double(done) : Self.guess) }
+
+    @MainActor var line: String {
+        if held { return L("light.listen.held", en: "Section model: {d} of {n} · waits while a deck plays", ["d": done, "n": total]) }
+        return L("light.listen.line", en: "Section model listening: {d} of {n} · {t} left", ["d": done, "n": total, "t": Self.duration(secondsLeft)])
+    }
+
+    @MainActor static func duration(_ s: Double) -> String {
+        if s < 90 { return L("light.listen.sec", en: "about a minute") }
+        if s < 3600 { return L("light.listen.min", en: "about {m} min", ["m": Int((s / 60).rounded())]) }
+        return L("light.listen.hr", en: "about {h} h {m} min", ["h": Int(s / 3600), "m": Int((s.truncatingRemainder(dividingBy: 3600) / 60).rounded())])
+    }
 }
 
 @MainActor @Observable
@@ -216,6 +265,9 @@ final class LightModel {
     /// Bulk import progress (done, total), nil when not importing.
     private(set) var importProgress: (done: Int, total: Int, failed: Int)?
     private(set) var generateProgress: (done: Int, total: Int)?
+    /// [songform2] The second pass of a batch: the shows are made, the section model is now listening to the
+    /// tracks it has not heard (stems separated in memory) and remaking the shows whose sections it changes.
+    private(set) var listenProgress: LightListenProgress?
 
     /// Last parameters used (the sheet starts from them).
     var params: LightGenParams {
@@ -288,8 +340,16 @@ final class LightModel {
                     LightModel.shared.importSoundSwitch()
                 }
             }
+            else if part.hasPrefix("listen:") {   // [songform2] snapshot QA: the listening pass at "<done>/<total>" ("held" = waiting for the decks)
+                let f = part.dropFirst(7).split(separator: "/").map(String.init)
+                if f == ["off"] { listenProgress = nil; continue }
+                var l = LightListenProgress(done: Int(f.first ?? "") ?? 0, total: Int(f.dropFirst().first ?? "") ?? 300)
+                l.spent = Double(l.done) * 6.5
+                l.held = f.contains("held")
+                listenProgress = l
+            }
             else if part.hasPrefix("sel:") { selectedID = String(part.dropFirst(4)) }
-            else if part.hasPrefix("gen:") { generate([String(part.dropFirst(4))]) }
+            else if part.hasPrefix("gen:") { generate(part.dropFirst(4).split(separator: "+").map(String.init)) }   // several ids: "a+b+c" (a batch)
             else if part.hasPrefix("realign:") {   // [dropsync] snapshot QA: the sync check's Realign ("all" = Realign shows)
                 let what = String(part.dropFirst(8))
                 Task { @MainActor in
@@ -815,7 +875,12 @@ final class LightModel {
     /// [seeds] A track with a show keeps its variation (seed, locks, set memory) unless `newVariation`
     /// (then its seed is rolled, unless locked); without `params` it regenerates with its own stored settings.
     /// [fuse] Generate for up to this many tracks at once lets the section model separate stems per track
-    /// (seconds of GPU each); a bigger batch uses only stems that are already prepared.
+    /// (seconds of GPU each) while each show is made.
+    /// [songform2] A bigger batch makes every show first from the analysis (under a second a track: the shows
+    /// are there at once), then listens: the section model hears each track it has not heard before (its stems
+    /// separated in memory, about 10 s a track) and the shows whose sections it changes are remade with the same
+    /// variation. The listening pass shows its progress and time left, can be stopped (the shows stay), and
+    /// waits while a deck plays. A track is listened to once: its frames are kept (data/cache/sections).
     static let sectionsSeparateMax = 3
 
     func generate(_ ids: [String], params given: LightGenParams? = nil, newVariation: Bool = false) {
@@ -841,6 +906,8 @@ final class LightModel {
             var recent: [[String]] = []   // [ideas] the previous tracks' signature ideas: a set gets different ones
             var recentSchemes: [[String]] = []   // [schemes] … and their schemes
             var recentMotifs: [String] = []   // [motif] … and their motifs
+            var unheard: [String] = []   // [songform2] made without the section model, which would listen with stems
+            let batch = todo.count > Self.sectionsSeparateMax
             for (k, id) in todo.enumerated() {
                 if self.cancelGenerate { self.jobs[id] = nil; continue }
                 self.jobs[id] = LightJobUI(progress: 0.02, label: L("light.job.analyse", en: "Analysing…"))
@@ -880,14 +947,15 @@ final class LightModel {
                     await Task.detached(priority: .userInitiated) { LightSyncBridge.sync(id: id, core: core, lighting: wl, anchors: anchors) }.value
                     let started = Date()
                     // [fuse] a batch never separates stems for the section model (prepared stems only): `"bulk": true`
-                    let style = todo.count > Self.sectionsSeparateMax ? LightGenParams.bulk(pj.json) : pj.json
-                    _ = try await worker.lighting.generateAndWait(trackId: id, path: info.path, bpm: info.bpm, beatOffset: nil,
-                                                                   duration: dur, style: style) { pr in
+                    let style = batch ? LightGenParams.bulk(pj.json) : pj.json
+                    let job = try await worker.lighting.generateJob(trackId: id, path: info.path, bpm: info.bpm, beatOffset: nil,
+                                                                    duration: dur, style: style) { pr, stage in
                         Task { @MainActor in
                             let m = LightModel.shared
-                            if m.jobs[id] != nil { m.jobs[id]?.progress = Double(max(0.02, pr)) }
+                            if m.jobs[id] != nil { m.jobs[id] = LightJobUI(progress: Double(max(0.02, pr)), label: LightJobUI.label(stage: stage)) }
                         }
                     }
+                    if batch, job.model_pending == true { unheard.append(id) }
                     Self.adoptGenerated(id, since: started)
                     if let r = LightIdeasReport.load(id) { recent.append(r.picked.filter(\.signature).map(\.id)) }
                     recentSchemes.append(LightIdeasReport.schemes(id))
@@ -901,9 +969,122 @@ final class LightModel {
                 self.updateShow(id)
             }
             self.generateProgress = nil
+            let listen = self.cancelGenerate ? [] : unheard
+            self.finishGenerate(todo: todo, ok: ok, error: lastError, previous: previous, listening: listen.count)
+            if !listen.isEmpty { await self.listenPass(listen, worker: worker) }
             self.releaseWorker()
-            self.finishGenerate(todo: todo, ok: ok, error: lastError, previous: previous)
         }
+    }
+
+    /// [songform2] The second pass of a batch (see `sectionsSeparateMax`): the section model listens (the job
+    /// separates the stems in memory) and the show is made again with its own stored variation. Two tracks at a
+    /// time: one's stems are separated (GPU) while the model listens to the other (CPU), about 6 s a track
+    /// instead of 10. A show the user changed or removed since the first pass is left alone; Stop keeps every
+    /// show as it is; no new track starts while a deck plays.
+    static let listenWide = 2
+
+    private func listenPass(_ ids: [String], worker: Engine) async {
+        guard let app else { return }
+        let made = Dictionary(uniqueKeysWithValues: ids.map { ($0, Self.showStamp($0)) })
+        listenProgress = LightListenProgress(done: 0, total: ids.count)
+        var failed = 0
+        var note: String?
+        var gaveUp = false
+        var clock = Date()   // running time only: the wait while a deck plays is not counted
+        await withTaskGroup(of: LightListenResult.self) { group in
+            var queue = ids.makeIterator()
+            var running = 0
+            while true {
+                while running < Self.listenWide, !cancelGenerate, !gaveUp {
+                    // never mid-mix: the separation is seconds of GPU a track
+                    if PerformBackgroundHold.shared.held {
+                        if running > 0 { break }   // let the one in flight finish, then wait here
+                        listenProgress?.spent += Date().timeIntervalSince(clock)
+                        listenProgress?.held = true
+                        while PerformBackgroundHold.shared.held, !cancelGenerate { try? await Task.sleep(for: .seconds(1)) }
+                        listenProgress?.held = false
+                        clock = Date()
+                        continue
+                    }
+                    guard let id = queue.next() else { break }
+                    let was = made[id] ?? nil
+                    group.addTask { await self.listenOne(id, madeAt: was, worker: worker, app: app) }
+                    running += 1
+                }
+                guard running > 0, let r = await group.next() else { break }
+                running -= 1
+                listenProgress?.done += 1
+                listenProgress?.spent += Date().timeIntervalSince(clock)
+                clock = Date()
+                switch r {
+                case .listened(let changed): if changed { listenProgress?.changed += 1 }
+                case .skipped: break
+                case .failed(let why):
+                    failed += 1
+                    note = why ?? note
+                    // the model cannot listen at all (no separator weights, no GPU): say so instead of grinding on
+                    if failed >= 3, failed == listenProgress?.done { gaveUp = true }
+                }
+            }
+        }
+        guard let pr = listenProgress else { return }
+        listenProgress = nil
+        if gaveUp {
+            app.toasts.error(L("light.listen.failed", en: "The section model couldn't listen: {e}. The shows stay as they are.", ["e": note ?? "?"]))
+        } else if cancelGenerate, pr.done < pr.total {
+            app.toasts.show(L("light.listen.stopped", en: "Section model stopped after {d} of {n} tracks ({c} shows changed). The other shows stay as they are.", ["d": pr.done, "n": pr.total, "c": pr.changed]))
+        } else {
+            app.toasts.show(L("light.listen.done", en: "Section model listened to {n} tracks: {c} shows got new sections", ["n": pr.total - failed, "c": pr.changed]))
+        }
+    }
+
+    nonisolated static func showStamp(_ id: String) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: showsDir.appendingPathComponent("\(id).json").path))?[.modificationDate] as? Date
+    }
+
+    /// One track of the listening pass: its show again, with its own settings, seed, locks and set memory (only
+    /// the sections may differ), by a job that may separate stems.
+    private func listenOne(_ id: String, madeAt: Date?, worker: Engine, app: AppModel) async -> LightListenResult {
+        let url = Self.showsDir.appendingPathComponent("\(id).json")
+        // the user's since the first pass (edited, regenerated, removed): theirs
+        guard let madeAt, Self.showStamp(id) == madeAt, jobs[id] == nil, let before = try? Data(contentsOf: url),
+              let st = LightStoredVariation.read(before) else { return .skipped }
+        jobs[id] = LightJobUI(progress: 0.02, label: LightJobUI.label(stage: "analyse"))
+        defer { jobs[id] = nil; updateShow(id) }
+        do {
+            let info = try await app.api.performTrack(id)
+            guard info.exists else { throw LightError.missing(info.path) }
+            var pj = st.params
+            pj.seed = st.seed
+            let core = app.core.core
+            let wl = worker.lighting
+            await Task.detached(priority: .utility) { LightAccentBridge.sync(id: id, core: core, lighting: wl) }.value
+            let anchors = LightSyncModel.shared.takeAnchors(id)
+            await Task.detached(priority: .utility) { LightSyncBridge.sync(id: id, core: core, lighting: wl, anchors: anchors) }.value
+            let started = Date()
+            let job = try await worker.lighting.generateJob(trackId: id, path: info.path, bpm: info.bpm, beatOffset: nil,
+                                                            duration: app.library.track(id: id).map { Double($0.dur) }, style: pj.json) { p, stage in
+                Task { @MainActor in
+                    let m = LightModel.shared
+                    if m.jobs[id] != nil { m.jobs[id] = LightJobUI(progress: Double(max(0.02, p)), label: LightJobUI.label(stage: stage)) }
+                }
+            }
+            Self.adoptGenerated(id, since: started)
+            guard job.model_used == true else { return .failed(job.model_note) }
+            SecfuseDeckLoad.loaded(id)   // the library's sections and auto cues follow (the frames are kept: no second listen)
+            return .listened(changed: Self.sectionsDiffer(before, try? Data(contentsOf: url)))
+        } catch {
+            return .failed((error as? LightError)?.message ?? error.localizedDescription)
+        }
+    }
+
+    /// Whether two show files have different section lists (kind and start).
+    nonisolated static func sectionsDiffer(_ a: Data?, _ b: Data?) -> Bool {
+        func list(_ d: Data?) -> [String] {
+            guard let d, let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let secs = o["sections"] as? [[String: Any]] else { return [] }
+            return secs.map { "\($0["kind"] as? String ?? "")@\(Int(((($0["start"] as? Double) ?? 0) * 100).rounded()))" }
+        }
+        return list(a) != list(b)
     }
 
     /// A show with timeline edits (builds…) keeps the edit and the engine puts a new generation aside as
@@ -916,7 +1097,7 @@ final class LightModel {
         _ = try? fm.replaceItemAt(active, withItemAt: gen)
     }
 
-    private func finishGenerate(todo: [String], ok: Int, error: String?, previous: [String: Data]) {
+    private func finishGenerate(todo: [String], ok: Int, error: String?, previous: [String: Data], listening: Int = 0) {
         guard let app else { return }
         if ok == 0 {
             app.toasts.error(L("light.gen.failed", en: "Light show not generated: {e}", ["e": error ?? "?"]))
@@ -925,6 +1106,9 @@ final class LightModel {
         let title = todo.count == 1 ? (app.library.track(id: todo[0])?.title ?? "") : ""
         let msg = todo.count == 1
             ? L("light.gen.done1", en: "Light show ready: {t}", ["t": title])
+            : listening > 0
+            ? L("light.gen.doneListen", en: "{n} light shows ready. The section model now listens to {k} tracks ({t}) and refines their sections.",
+                ["n": ok, "k": listening, "t": LightListenProgress.duration(Double(listening) * LightListenProgress.guess)])
             : L("light.gen.doneN", en: "{n} light shows ready", ["n": ok])
         let replaced = previous.filter { $0.value != nil }
         // [seeds] ⌘Z (Edit › Undo) brings the replaced shows back, like the toast's Undo

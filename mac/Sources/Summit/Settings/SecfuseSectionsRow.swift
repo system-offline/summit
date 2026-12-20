@@ -19,7 +19,7 @@ struct SecfuseSectionsRow: View {
                     HStack(spacing: Tokens.s2) {
                         SyncLED(on: st.usesModel, busy: st.running)
                         FlatButton(L("secfuse.auto", en: "Auto"), active: st.algo == "auto", compact: true) { set("auto") }
-                            .tip(L("secfuse.autoTip", en: "Summit's analysis and the structure model decide together, section by section. The model listens when a track's stems are ready, when you load it on a deck or make a show for it — never for the whole library at once."))
+                            .tip(L("secfuse.autoTip", en: "Summit's analysis and the structure model decide together, section by section. The model listens to a track once and remembers: when its stems are ready, when you load it on a deck, or when you make a show for it (a big batch makes all the shows first, then listens track by track)."))
                         FlatButton(L("secfuse.analysis", en: "Analysis"), active: st.algo == "analysis", compact: true) { set("analysis") }
                             .tip(L("secfuse.analysisTip", en: "Summit's own signal analysis only. Fast, no stems or model needed."))
                         FlatButton(L("secfuse.model", en: "Model"), active: st.algo == "model", compact: true) { set("model") }
@@ -148,7 +148,9 @@ enum SecfuseWhy {
     }
 
     private static func stems(_ s: String?) -> String {
-        s == "prepared stems" ? L("secfuse.stems.prepared", en: "prepared stems") : L("secfuse.stems.separated", en: "stems separated for this analysis")
+        s == "prepared stems" ? L("secfuse.stems.prepared", en: "prepared stems")
+            : s == "kept from an earlier listen" ? L("secfuse.stems.kept", en: "remembered from an earlier listen")   // [songform2]
+            : L("secfuse.stems.separated", en: "stems separated for this analysis")
     }
 }
 
