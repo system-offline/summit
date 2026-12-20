@@ -385,8 +385,8 @@ struct PerformFXStrip: View {
                 PerformDeckButton(title: performDeckLetter(d), lit: s.channel == d, role: .toggle,
                                   help: PerformFXS.channelHelp(performDeckLetter(d)), width: 22, height: 24) { fx.channel(u, d) }
             }
-            PerformDeckButton(title: PerformFXS.master, lit: s.channel == 4, role: .toggle, help: PerformFXS.masterHelp, width: 24, height: 24) {
-                fx.channel(u, 4)
+            PerformDeckButton(title: PerformFXS.master, lit: s.channel == FXChannel.master, role: .toggle, help: PerformFXS.masterHelp, width: 24, height: 24) {
+                fx.channel(u, FXChannel.master)
             }
         }
     }
@@ -395,7 +395,7 @@ struct PerformFXStrip: View {
     @ViewBuilder
     private func parts(_ u: Int, _ s: FXUnitState, compact: Bool) -> some View {
         let d = s.channel
-        let deckCh = d < 4
+        let deckCh = d >= 0 && d < PerformModel.maxDecks
         let ready = deckCh && stems.deck[d].ready
         let refuse: String? = deckCh ? nil : PerformFXS.partMasterReason
         if s.part != 0 && deckCh && !ready {
@@ -487,10 +487,10 @@ struct PerformFXStrip: View {
         let text: String
         if fx.focusColour {
             text = "\(PerformFXS.colourFX) \(PerformFXS.colourName(fx.state.colour.kind)): \(PerformFXS.colourWhy(fx.state.colour.kind))"
-        } else if s.needs_stems && s.channel < 4 {
+        } else if s.needs_stems && s.channel >= 0 && s.channel < PerformModel.maxDecks {
             text = PerformFXS.needsStems(performDeckLetter(s.channel))
         } else {
-            let target = s.part != 0 && s.channel < 4 ? "\(channelLabel(s.channel)) · \(partsLong(s.part))" : channelLabel(s.channel)
+            let target = s.part != 0 && s.channel >= 0 && s.channel < PerformModel.maxDecks ? "\(channelLabel(s.channel)) · \(partsLong(s.part))" : channelLabel(s.channel)
             text = "\(PerformFXS.unitName(fx.focus)) \(PerformFXS.name(s.kind)) → \(target) · \(PerformFXS.clock(s.bpm, s.time_ms, s.locked)). \(PerformFXS.why(s.kind))"
         }
         return Text(text).font(Typo.label(10.5, .regular)).foregroundStyle(s.needs_stems && !fx.focusColour ? PerformDeckInk.caution : Tokens.muted)
@@ -498,7 +498,7 @@ struct PerformFXStrip: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func channelLabel(_ c: Int) -> String { c >= 4 ? L("perform.fx.masterLong", en: "MASTER") : performDeckLetter(c) }
+    private func channelLabel(_ c: Int) -> String { !FXChannel.isDeck(c) ? L("perform.fx.masterLong", en: "MASTER") : performDeckLetter(c) }
     private func partsShort(_ p: Int) -> String { fxParts.filter { p & $0.0 != 0 }.map(\.1).joined(separator: "·") }
     private func partsLong(_ p: Int) -> String { fxParts.filter { p & $0.0 != 0 }.map { fxPartName($0.0) }.joined(separator: " + ") }
 }
