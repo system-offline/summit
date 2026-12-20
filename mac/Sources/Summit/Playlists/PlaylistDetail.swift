@@ -39,6 +39,7 @@ struct PlaylistDetail: View {
     var body: some View {
         let tracks = library.tracks(ids: shownIDs)
         let offMap = shownIDs.count - tracks.count
+        TagPanelSplit(ids: Array(selection)) {   // [tagpanel]
         GeometryReader { geo in
         let short = geo.size.height < 620
         VStack(spacing: 0) {
@@ -65,6 +66,7 @@ struct PlaylistDetail: View {
                 // Short windows: the drawer gives the table room (it never takes more than a third).
                 PLBuildDrawer(playlist: p, compact: short).frame(height: short ? 150 : min(214, geo.size.height / 3))
             }
+        }
         }
         }
         .onChange(of: shown.key) {
@@ -118,6 +120,7 @@ struct PlaylistDetail: View {
                 actions(tracks).padding(.top, 2)
             }
             Spacer(minLength: Tokens.s6)
+            TagPanelButton()   // [tagpanel]
             if let p = shown.summit { moreMenu(p) }
         }
         .padding(.horizontal, Tokens.s4).padding(.vertical, Tokens.s3)
