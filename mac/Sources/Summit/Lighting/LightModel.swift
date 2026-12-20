@@ -79,6 +79,8 @@ struct LightGenParams: Codable, Equatable, Sendable {
     var accents = LightAccentParams()
     /// [seeds] parts kept across a new variation (LightVariation.swift).
     var locks = LightLocks()
+    /// [colorsets] "Generate with <colour set>": also make the show in each of the set's themes ("" = none).
+    var colorset = ""
 
     static let styles = ["club", "chill", "party", "big_room", "restraint"]
     static let palettes = ["auto", "warm", "cool", "neon", "pastel", "rainbow"]
@@ -147,6 +149,7 @@ struct LightJobUI: Equatable {
         case "stems": return L("light.job.stems", en: "Separating stems for the section model…")
         case "model": return L("light.job.model", en: "Section model listening…")
         case "show": return L("light.job.show", en: "Making the show…")
+        case "themes": return L("light.job.themes", en: "Making the colour set's themes…")
         default: return L("light.job.analyse", en: "Analysing…")
         }
     }
@@ -332,6 +335,15 @@ final class LightModel {
         for part in p.split(separator: ",").map(String.init) {
             if part == "on" { turnOn() }
             else if part == "low" { LightEnergy.shared.set(.low) }   // [energy] snapshot QA: lighting on at Low
+            else if part.hasPrefix("colorset:") {   // [colorsets] snapshot QA: "colorset:<set>/<theme>", "colorset:edit"
+                let cs = LColorSets.shared
+                cs.ensureLoaded()
+                let f = part.dropFirst(9).split(separator: "/").map(String.init)
+                if f.first == "edit" { cs.editorSelection = f.dropFirst().first; cs.editorOpen = true }
+                else if f.first == "none" { cs.choose(nil) }
+                else { cs.choose(f.first); if let t = f.dropFirst().first { cs.pick(t) } }
+            }
+            else if part.hasPrefix("sheetset:") { params.colorset = String(part.dropFirst(9)) }   // [colorsets] the Generate sheet with a set
             else if part == "shows" { snapshotSide = "shows" }
             else if part == "pixels" { snapshotSide = "pixels" }   // [pixels]
             else if part == "import" {
@@ -448,6 +460,7 @@ final class LightModel {
         try? l.setAutoloop(autoloop)
         try? l.setBlackout(blackout)
         LightEnergy.shared.apply(to: l)   // [energy] the remembered level (Low / High)
+        LColorSets.shared.apply(to: l)   // [colorsets] the remembered colour set and theme
         applyOutput(output, announce: false)
         if source != .engine { try? l.setSource(source) }
         if let v = l.venue() { venue = v }
