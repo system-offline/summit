@@ -171,7 +171,8 @@ struct LightWhyCard: View {
                 Hairline()
                 VStack(alignment: .leading, spacing: 4) {
                     action(L("lw.leave", en: "Leave out of this show (regenerates, undo ⌘Z)")) { act(c, false) }
-                    action(L("lw.never", en: "Never use {n} (for new shows too)", ["n": target.leaveOutName])) { act(c, true) }
+                    action(L("lw.never2", en: "Never use {n}: leave it out here and in every new show", ["n": target.leaveOutName])) { act(c, true) }
+                        .help(L("lw.never.h", en: "Also changes your settings for new shows (like ticking 'Use these for every new show'). Undo: switch it back on in the Generate sheet."))
                     if target.wedgesOnly {
                         action(L("lw.wedges", en: "Keep it on the wedges, not on the bars")) { act(.row(.bars), false) }
                     }

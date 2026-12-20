@@ -45,6 +45,7 @@ struct LightGenerateSheet: View {
                     folds.uiAnchor("lsheet.folds")
                 }
                 .padding(.trailing, 6)
+                .uiAnchor("light.sheet.content")   // [lightfit] the settings' own height (the sheet scrolls when capped)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentH = $0 }
             }
             .scrollIndicators(.automatic)
