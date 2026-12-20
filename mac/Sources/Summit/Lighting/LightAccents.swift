@@ -11,7 +11,7 @@ import SwiftUI
 /// `GenParams.accents` (accents/mod.rs `AccentParams`); `mode` stays the engine's "auto" (the Ideas decide).
 struct LightAccentParams: Codable, Equatable, Sendable {
     /// Photosensitive-safe accents: at most 2.5 flashes a second, softened, half depth. Remembered.
-    var safe = LightAccentParams.rememberedSafe
+    var safe = false
 
     static var rememberedSafe: Bool {
         get { UserDefaults.standard.bool(forKey: "light.accents.safe") }
@@ -21,7 +21,7 @@ struct LightAccentParams: Codable, Equatable, Sendable {
     init() {}
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
-        safe = try c.decodeIfPresent(Bool.self, forKey: .safe) ?? LightAccentParams.rememberedSafe
+        safe = try c.decodeIfPresent(Bool.self, forKey: .safe) ?? false
     }
 }
 
@@ -175,7 +175,7 @@ struct LAccentSafeRow: View {
 
     var body: some View {
         Toggle(L("la.safe", en: "Photosensitive-safe accents (at most 2.5 flashes a second, softened)"),
-               isOn: Binding(get: { p.accents.safe }, set: { p.accents.safe = $0; LightAccentParams.rememberedSafe = $0 }))
+               isOn: Binding(get: { p.accents.safe }, set: { p.accents.safe = $0 }))
             .help(L("la.safe.h", en: "Accent punctuation never flashes faster than 8 times a second. This lowers it to 2.5, halves the depth and softens the edges; glitch stutters are left out."))
     }
 }

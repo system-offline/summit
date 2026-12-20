@@ -169,11 +169,11 @@ Hold-back preset: intensity 80 %, strobe 60 %, movement 25 %, chase ×0.5, colou
 
 The sliders and switches in the Generate sheet, and everything each one changes. Movement in particular does much more than its label says.
 
-### Intensity
+### Brightness (was Intensity)
 
 Master level: every section's level, the Build effect, drop hits and impact flashes are multiplied by it (20–100 %).
 
-![Intensity](lighting/guide/strips/settings.setting.intensity.png)
+![Brightness (was Intensity)](lighting/guide/strips/settings.setting.intensity.png)
 
 **On the rig.** Whole rig, wedges and bars alike. It scales; it never adds or removes an effect.
 
@@ -183,7 +183,7 @@ Master level: every section's level, the Build effect, drop hits and impact flas
 
 **How you control it**
 
-- Generate sheet › Intensity (help: 'Overall level').
+- Generate sheet › Fine tune › Brightness: this show only. Low / High on the Lighting screen turn the whole night down.
 
 **Interactions**
 
@@ -194,11 +194,11 @@ Master level: every section's level, the Build effect, drop hits and impact flas
 
 <sub>`settings.setting.intensity` · setting `intensity`</sub>
 
-### Strobe
+### Flash (was Strobe)
 
 How much strobing and white punctuation the generator writes: thresholds at > 0, ≥ 25 %, ≥ 60 % and > 75 %.
 
-![Strobe](lighting/guide/strips/settings.setting.strobe.png)
+![Flash (was Strobe)](lighting/guide/strips/settings.setting.strobe.png)
 
 **On the rig.** Whole rig ('all' overlay): white (or the scheme's strobe colour) flashing over whatever plays.
 
@@ -211,7 +211,7 @@ How much strobing and white punctuation the generator writes: thresholds at > 0,
 
 **How you control it**
 
-- Generate sheet › Strobe. Help says '1 = every impact' but impacts start at 60 %.
+- Generate sheet › Flash (None ↔ Every hit). Help line follows the thresholds: drop hits and build ends below 60 %, every impact from 60 %, longer and faster above 75 %.
 
 **Interactions**
 
@@ -223,11 +223,11 @@ How much strobing and white punctuation the generator writes: thresholds at > 0,
 
 <sub>`settings.setting.strobe` · setting `strobe`</sub>
 
-### Movement
+### Busy (was Movement, Boldness and the pixel amount)
 
 Not just 'busy': it steers motif choice, step speed, fills, how often moves run, several ideas, sweeps, builds and even scheme choice.
 
-![Movement](lighting/guide/strips/settings.setting.movement.png)
+![Busy (was Movement, Boldness and the pixel amount)](lighting/guide/strips/settings.setting.movement.png)
 
 **On the rig.** Low = wedges pulse or wash with a glowing floor; high = chases/runs on 8ths, more moves across wedges + bars.
 
@@ -245,7 +245,8 @@ Not just 'busy': it steers motif choice, step speed, fills, how often moves run,
 
 **How you control it**
 
-- Generate sheet › Movement (help: '0 = calm washes · 1 = busy chases, runs and sparkle').
+- Generate sheet › Busy (Calm ↔ Busy). Its one-line help names what the value does at that point (washes < 15 %, no fills < 30 %, 8ths and 4-bar drop phrases > 80 %).
+- With the Effects rows, Busy also sets idea boldness and the bar pattern amount as the same step away from the feel's own values (a feel's preset plays exactly as before).
 
 **Interactions**
 
@@ -271,7 +272,7 @@ Multiplies the speed of every step: motif steps, chases, pulses and move cycles,
 
 **How you control it**
 
-- Generate sheet › Advanced › Chase speed.
+- Generate sheet › Fine tune › Chase speed.
 
 **Interactions**
 
@@ -282,11 +283,11 @@ Multiplies the speed of every step: motif steps, chases, pulses and move cycles,
 
 <sub>`settings.setting.chase_speed` · setting `chase_speed`</sub>
 
-### Colour variety
+### Colours › Change (was Colour variety)
 
 With Scheme Auto (default) it sets how many schemes a track may use; only with classic palettes does it mean per track / section / phrase.
 
-![Colour variety](lighting/guide/strips/settings.setting.colour_variety.png)
+![Colours › Change (was Colour variety)](lighting/guide/strips/settings.setting.colour_variety.png)
 
 **On the rig.** Whole rig colour. Schemes: one hue at a time, the other slot dark, alternating phrases.
 
@@ -297,7 +298,7 @@ With Scheme Auto (default) it sets how many schemes a track may use; only with c
 
 **How you control it**
 
-- Generate sheet › Advanced › Colour variety. Help ('per section · per phrase') describes only the classic palettes.
+- Generate sheet › Colours › Change: Per track / Per section / Per phrase (10 / 50 / 85 %). With Auto colours or a scheme the tooltip says what it means there: one scheme, a second for the drops, a third for the breakdowns.
 
 **Interactions**
 
@@ -308,11 +309,11 @@ With Scheme Auto (default) it sets how many schemes a track may use; only with c
 
 <sub>`settings.setting.colour_variety` · setting `colour_variety`</sub>
 
-### Build drama
+### Build length (was Build drama)
 
 How hard builds into drops wind up: 0 = no Build effect; above 0 the Build effect overlays the end of each build.
 
-![Build drama](lighting/guide/strips/settings.setting.build_drama.png)
+![Build length (was Build drama)](lighting/guide/strips/settings.setting.build_drama.png)
 
 **On the rig.** Whole rig: accelerating chase in the build colours, swelling level, washing towards white (or the scheme hue), strobe ramp.
 
@@ -324,7 +325,7 @@ How hard builds into drops wind up: 0 = no Build effect; above 0 the Build effec
 
 **How you control it**
 
-- Generate sheet › Advanced › Build drama. Help says '1 = 16-bar builds' but with the motif it is 8 bars max.
+- Generate sheet › Fine tune › Build length (short: the last 4 bars, long: 8 bars with the motif). Effects › Builds Off sets it to 0 and also stops Roll and the build strobe ramp.
 
 **Interactions**
 
@@ -337,11 +338,11 @@ How hard builds into drops wind up: 0 = no Build effect; above 0 the Build effec
 
 <sub>`settings.setting.build_drama` · setting `build_drama`</sub>
 
-### Blackout on the beat before each drop
+### Blackout before drop
 
 One beat of black (2 in Big room) right before each Drop section.
 
-![Blackout on the beat before each drop](lighting/guide/strips/settings.setting.blackout_before_drop.png)
+![Blackout before drop](lighting/guide/strips/settings.setting.blackout_before_drop.png)
 
 **On the rig.** Whole rig goes dark for the last beat of the build, then the drop hits.
 
@@ -351,7 +352,7 @@ One beat of black (2 in Big room) right before each Drop section.
 
 **How you control it**
 
-- Generate sheet › Advanced › 'Blackout on the beat before each drop'.
+- Generate sheet › Effects › Blackout before drop: Auto (the feel's), On, Off.
 
 **Interactions**
 
@@ -376,7 +377,7 @@ Quiet intros (energy < 0.6) stay black until their last phrase, where the motif 
 
 **How you control it**
 
-- Generate sheet › Advanced › 'Keep quiet intros dark'.
+- Generate sheet › Fine tune › 'Keep quiet intros dark'.
 
 **Interactions**
 
@@ -402,7 +403,7 @@ Dims everything except drops: drops × (1 − 0.15 r), builds × (1 − 0.3 r), 
 
 **How you control it**
 
-- Generate sheet › Advanced › Building blocks › Restraint (Restraint style = 70 %).
+- Generate sheet › Expert… › Building blocks › Restraint (Restraint feel = 70 %).
 
 **Interactions**
 
@@ -426,7 +427,7 @@ Strength of Emotional Temperature: key/mood shifts colour (minor cooler and grey
 
 **How you control it**
 
-- Generate sheet › Advanced › batch-2 blocks › Emotion; the ideas row chip 'emotional_temperature'.
+- Generate sheet › Expert… › batch-2 blocks › Emotion.
 
 **Interactions**
 
@@ -437,11 +438,11 @@ Strength of Emotional Temperature: key/mood shifts colour (minor cooler and grey
 
 <sub>`settings.setting.emotion` · setting `emotion`</sub>
 
-### Palette
+### Colours (Palette and Scheme in one picker)
 
 Classic palette family: Auto, Warm, Cool, Neon, Pastel, Rainbow. Choosing anything but Auto switches colour schemes off.
 
-![Palette](lighting/guide/strips/settings.setting.palette.png)
+![Colours (Palette and Scheme in one picker)](lighting/guide/strips/settings.setting.palette.png)
 
 **On the rig.** Three colours per section [main, contrast, accent]: wedges main/contrast, bars accent.
 
@@ -452,7 +453,7 @@ Classic palette family: Auto, Warm, Cool, Neon, Pastel, Rainbow. Choosing anythi
 
 **How you control it**
 
-- Generate sheet › Palette.
+- Generate sheet › Colours: Auto from the music, a colour scheme, or a classic palette. One list: a palette no longer silently overrides a scheme.
 
 **Interactions**
 
@@ -478,7 +479,7 @@ The variation number: same music + same settings + same number = the same show. 
 
 **How you control it**
 
-- Generate sheet › Variation: type a number, copy, Lock; footer › New variation.
+- Generate sheet › Variation (folded): type a number, copy, Lock; footer › Try another.
 
 **Interactions**
 
@@ -502,7 +503,7 @@ Keep parts across a new variation: the number itself, the motif, or each section
 
 **How you control it**
 
-- Generate sheet › Variation › Lock, 'Motif: …', 'Scheme: …' capsules (single track, existing show).
+- Generate sheet › Variation (folded) › Lock, 'Motif: …', 'Scheme: …' capsules (single track, existing show).
 
 **Interactions**
 
@@ -539,11 +540,11 @@ One motif per track, every section a variation of it, instead of a fresh look pe
 
 <sub>`settings.setting.cohesion` · setting `cohesion`</sub>
 
-### Motion
+### Sweeps & moves (was Motion)
 
 Per track, a kit of moves across wedges and bars as one picture: a groove move, a drop move, an answer move and a calm move.
 
-![Motion](lighting/guide/strips/settings.setting.motion.png)
+![Sweeps & moves (was Motion)](lighting/guide/strips/settings.setting.motion.png)
 
 **On the rig.** Wedges and bars carry the same move from the same bar line; bars draw it their own way (lit as it passes, along their length, or as a graph).
 
@@ -555,10 +556,8 @@ Per track, a kit of moves across wedges and bars as one picture: a groove move, 
 
 **How you control it**
 
-- Generate sheet › Motion: Auto / Off
-- Sweeps / Waves / Bounce checkboxes, and 'Single moves · n of 11 on' chips
-- Generate sheet › Movement: < 15 % → off; higher = more phrases move
-- Advanced › Chase speed scales every cycle
+- Generate sheet › Effects › Sweeps & moves: Auto / On / Off, and 'n of 11 moves ›' for the single moves.
+- Busy < 15 % still means no moves (a wash motif).
 
 **Interactions**
 
@@ -570,7 +569,7 @@ Per track, a kit of moves across wedges and bars as one picture: a groove move, 
 
 <sub>`settings.setting.motion` · setting `motion`</sub>
 
-### Ideas & Boldness
+### Big moments (was Ideas & Boldness)
 
 Auto chooses, per track, which building-block ideas to use from the music; Boldness sets how many and how loud.
 
@@ -587,10 +586,9 @@ Auto chooses, per track, which building-block ideas to use from the music; Boldn
 
 **How you control it**
 
-- Generate sheet › Ideas row: click a chip to drop it, “+” to add (forced even over a conflict or with no obvious place)
-- Generate sheet › Boldness slider (Auto only)
-- Any block change under Advanced switches to Manual (the blocks as set); “Let Auto choose” returns
-- Locked / tweaked tracks keep the set memory they were made with
+- Generate sheet › Effects › Big moments: Auto / On (bolder) / Off; the row shows this show's picks and what was left out and why.
+- Expert… › 'Use my hand-picked ideas instead of Auto': the only way to hand-pick (a banner shows it in the sheet). Touching a block never switches Auto off by itself.
+- Timeline › right-click › Why is this here? › Leave out / Never use it.
 
 **Interactions**
 
@@ -602,7 +600,7 @@ Auto chooses, per track, which building-block ideas to use from the music; Boldn
 
 <sub>`settings.setting.ideas` · setting `ideas`</sub>
 
-### Style
+### Feel (was Style)
 
 The preset the sheet starts from (Club, Chill, Party, Big room, Restraint): it sets every slider below and biases the motif and idea choices. See Styles.
 
@@ -612,13 +610,165 @@ The preset the sheet starts from (Club, Chill, Party, Big room, Restraint): it s
 
 **How you control it**
 
-- Generate sheet › Style. Changing it resets every slider to that style's preset; Reset to <style> brings them back.
+- Generate sheet › Feel. Changing it sets Busy, Flash, Change and Fine tune to that feel's values; the Effects rows, colours and variation stay. 'N changes from <feel> · Reset' and orange dots show what you moved.
 
 **Interactions**
 
 - Each style's biases are listed under Styles.
 
 <sub>`settings.setting.style` · setting `style`</sub>
+
+### Effects › Chases
+
+The motif's chase, run and alternate looks: lights stepping fixture to fixture on the beat.
+
+**What triggers it**
+
+- Off: the motif is never a chase, run or alternate (a pulse or a wash instead). On: those families get +0.6 in the motif choice (more than any lean from the music).
+
+**How you control it**
+
+- Generate sheet › Effects › Chases: Auto / On / Off.
+- Timeline › right-click › Why is this here? names this row for its lights.
+
+**Interactions**
+
+- Every light on the rig comes from exactly one row (plain washes: Feel and Colours; white drop / impact hits: Flash). Tested: perform/lighting/tests/rows.rs.
+
+<sub>`settings.row.chases` · setting `rows.chases`</sub>
+
+### Effects › Pulses
+
+The motif's pulse looks: the rig hitting with the kick.
+
+**What triggers it**
+
+- Off: the motif is never a pulse, an alternate motif's bars alternate instead of pulsing, a wash motif gets no pulse fill. On: pulse +0.6.
+
+**How you control it**
+
+- Generate sheet › Effects › Pulses: Auto / On / Off.
+- Timeline › right-click › Why is this here? names this row for its lights.
+
+**Interactions**
+
+- Every light on the rig comes from exactly one row (plain washes: Feel and Colours; white drop / impact hits: Flash). Tested: perform/lighting/tests/rows.rs.
+
+<sub>`settings.row.pulses` · setting `rows.pulses`</sub>
+
+### Effects › Sweeps & moves
+
+The 11 Motion moves, Mirror sweeps and the phrase-end fills.
+
+**What triggers it**
+
+- Off: Motion off, no Mirror sweeps, no phrase-end fills. A switched-off move is never used by a fill either (Comet off is really off).
+
+**How you control it**
+
+- Generate sheet › Effects › Sweeps & moves: Auto / On / Off.
+- Timeline › right-click › Why is this here? names this row for its lights.
+
+**Interactions**
+
+- Every light on the rig comes from exactly one row (plain washes: Feel and Colours; white drop / impact hits: Flash). Tested: perform/lighting/tests/rows.rs.
+
+<sub>`settings.row.moves` · setting `rows.moves`</sub>
+
+### Effects › Along the bars
+
+Anything that lights part of a bar: pixel patterns, Waterfall / Bar sweeps / Glitter, moves drawn along or graphed on the bars, accent swells climbing a bar.
+
+**What triggers it**
+
+- Off: every bar lights whole, one colour. On: Pixel effects on (one pixel language per track). Auto: as the generator picks.
+
+**How you control it**
+
+- Generate sheet › Effects › Along the bars: Auto / On / Off.
+- Timeline › right-click › Why is this here? names this row for its lights.
+
+**Interactions**
+
+- Every light on the rig comes from exactly one row (plain washes: Feel and Colours; white drop / impact hits: Flash). Tested: perform/lighting/tests/rows.rs.
+
+<sub>`settings.row.bars` · setting `rows.bars`</sub>
+
+### Effects › Builds
+
+Build drama, Roll into the drop, the build strobe ramp, the wash to white.
+
+**What triggers it**
+
+- Off: no Build effect, no Roll, no strobe ramp. On: Build length at least 60 %.
+
+**How you control it**
+
+- Generate sheet › Effects › Builds: Auto / On / Off.
+- Timeline › right-click › Why is this here? names this row for its lights.
+
+**Interactions**
+
+- Every light on the rig comes from exactly one row (plain washes: Feel and Colours; white drop / impact hits: Flash). Tested: perform/lighting/tests/rows.rs.
+
+<sub>`settings.row.builds` · setting `rows.builds`</sub>
+
+### Effects › Blackout before drop
+
+The beat (two in Big room) of black before each drop.
+
+**What triggers it**
+
+- Auto: the feel's choice (Chill: off). On / Off: always / never.
+
+**How you control it**
+
+- Generate sheet › Effects › Blackout before drop: Auto / On / Off.
+- Timeline › right-click › Why is this here? names this row for its lights.
+
+**Interactions**
+
+- Every light on the rig comes from exactly one row (plain washes: Feel and Colours; white drop / impact hits: Flash). Tested: perform/lighting/tests/rows.rs.
+
+<sub>`settings.row.blackout` · setting `rows.blackout`</sub>
+
+### Effects › Accents
+
+Accent punctuation: single hits on vocal chops, stabs, risers and impacts. *Opt-in: Auto never picks it; add it with + in the Ideas row.*
+
+**What triggers it**
+
+- Off by default (opt-in). On: every track with accent markers gets them.
+
+**How you control it**
+
+- Generate sheet › Effects › Accents: Auto / On / Off.
+- Timeline › right-click › Why is this here? names this row for its lights.
+
+**Interactions**
+
+- Every light on the rig comes from exactly one row (plain washes: Feel and Colours; white drop / impact hits: Flash). Tested: perform/lighting/tests/rows.rs.
+
+<sub>`settings.row.accents` · setting `rows.accents`</sub>
+
+### Effects › Big moments
+
+The signature ideas, with plain names: Drop to darkness (Listening Dark), Frozen flashes (Zoetrope Accents), Rhythm ticker (Data Scroll), Kicked ball of light (Physics Body), Slow colour drift (Ganzfeld Drift), …
+
+**What triggers it**
+
+- Auto: picked from the music per track. On: bolder (up to 4). Off: none. Hand-picked: Expert…
+
+**How you control it**
+
+- Generate sheet › Effects › Big moments: Auto / On / Off.
+- Timeline › right-click › Why is this here? names this row for its lights.
+
+**Interactions**
+
+- Every light on the rig comes from exactly one row (plain washes: Feel and Colours; white drop / impact hits: Flash). Tested: perform/lighting/tests/rows.rs.
+
+<sub>`settings.row.moments` · setting `rows.moments`</sub>
 
 ## Motif: the movement across the rig
 
@@ -1338,11 +1488,11 @@ Symmetric sweeps across the ten wedges: mirror pairs step in or out through buil
 
 <sub>`pixels.idea.pair_sweeps` · idea `pair_sweeps`</sub>
 
-### Pixel effects
+### Along the bars (was Pixel effects)
 
 Generate sheet switch Auto / On / Off (default Auto, remembered) deciding whether the bars may play segment patterns.
 
-![Pixel effects](lighting/guide/strips/pixels.setting.pixel_fx.png)
+![Along the bars (was Pixel effects)](lighting/guide/strips/pixels.setting.pixel_fx.png)
 
 **On the rig.** Off: no pixel cues at all, so the bars carry whole-bar looks from the motif. On: every track gets one of the three pixel languages. Auto: Ideas decides per track.
 
@@ -1356,9 +1506,8 @@ Generate sheet switch Auto / On / Off (default Auto, remembered) deciding whethe
 
 **How you control it**
 
-- Generate sheet › Pixel effects (Auto / On / Off)
+- Generate sheet › Effects › Along the bars: Off = every bar lights whole, one colour (no pixel patterns, moves pass across the bars, accent swells brighten the whole bar).
 - 8-ch rig hint: 'Bars are pixel bars (53-ch, 16 segments)' switches to the MAIN (pixel bars) venue
-- To stop per-bar travelling motion with Off: Generate sheet › Motion off, or drop Mirror sweeps / build drama
 
 **Interactions**
 

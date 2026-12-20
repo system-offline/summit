@@ -239,7 +239,7 @@
   {
    "id": "settings.setting.intensity",
    "section": "settings",
-   "name": "Intensity",
+   "name": "Brightness (was Intensity)",
    "code": {
     "kind": "setting",
     "key": "intensity"
@@ -250,7 +250,7 @@
     "Each phrase level = role level × (0.55 + 0.45 × the phrase's loudness) × Intensity."
    ],
    "controls": [
-    "Generate sheet › Intensity (help: 'Overall level')."
+    "Generate sheet › Fine tune › Brightness: this show only. Low / High on the Lighting screen turn the whole night down."
    ],
    "interactions": [
     "Energy Low multiplies it by 0.6 and caps every cue at 60 %.",
@@ -272,7 +272,7 @@
   {
    "id": "settings.setting.strobe",
    "section": "settings",
-   "name": "Strobe",
+   "name": "Flash (was Strobe)",
    "code": {
     "kind": "setting",
     "key": "strobe"
@@ -286,7 +286,7 @@
     "Build effect strobe ramp = Strobe × (0.5 + 0.5 × Build drama)."
    ],
    "controls": [
-    "Generate sheet › Strobe. Help says '1 = every impact' but impacts start at 60 %."
+    "Generate sheet › Flash (None ↔ Every hit). Help line follows the thresholds: drop hits and build ends below 60 %, every impact from 60 %, longer and faster above 75 %."
    ],
    "interactions": [
     "Energy Low removes every strobe and flash.",
@@ -310,7 +310,7 @@
   {
    "id": "settings.setting.movement",
    "section": "settings",
-   "name": "Movement",
+   "name": "Busy (was Movement, Boldness and the pixel amount)",
    "code": {
     "kind": "setting",
     "key": "movement"
@@ -329,7 +329,8 @@
     "Scheme fit: Run weight 0.3 + 0.9 × Movement, Wash 0.8 × (1 − Movement)."
    ],
    "controls": [
-    "Generate sheet › Movement (help: '0 = calm washes · 1 = busy chases, runs and sparkle')."
+    "Generate sheet › Busy (Calm ↔ Busy). Its one-line help names what the value does at that point (washes < 15 %, no fills < 30 %, 8ths and 4-bar drop phrases > 80 %).",
+    "With the Effects rows, Busy also sets idea boldness and the bar pattern amount as the same step away from the feel's own values (a feel's preset plays exactly as before)."
    ],
    "interactions": [
     "Pixel pattern amount is NOT set by Movement (style default / Advanced › Pixel patterns).",
@@ -363,7 +364,7 @@
     "Step = written beats ÷ Chase speed, snapped to the nearest musical value."
    ],
    "controls": [
-    "Generate sheet › Advanced › Chase speed."
+    "Generate sheet › Fine tune › Chase speed."
    ],
    "interactions": [
     "Energy Low halves it (min ×0.25) and the motif never steps faster than the beat.",
@@ -385,7 +386,7 @@
   {
    "id": "settings.setting.colour_variety",
    "section": "settings",
-   "name": "Colour variety",
+   "name": "Colours › Change (was Colour variety)",
    "code": {
     "kind": "setting",
     "key": "colour_variety"
@@ -397,7 +398,7 @@
     "Classic palettes: < 20 % one palette; ≥ 40 % next palette per repeat; ≥ 50 % sister palette on odd phrases; ≥ 75 % per phrase."
    ],
    "controls": [
-    "Generate sheet › Advanced › Colour variety. Help ('per section · per phrase') describes only the classic palettes."
+    "Generate sheet › Colours › Change: Per track / Per section / Per phrase (10 / 50 / 85 %). With Auto colours or a scheme the tooltip says what it means there: one scheme, a second for the drops, a third for the breakdowns."
    ],
    "interactions": [
     "A fixed scheme ignores it (one scheme throughout).",
@@ -419,7 +420,7 @@
   {
    "id": "settings.setting.build_drama",
    "section": "settings",
-   "name": "Build drama",
+   "name": "Build length (was Build drama)",
    "code": {
     "kind": "setting",
     "key": "build_drama"
@@ -432,7 +433,7 @@
     "Builds not into a drop also get it (16/8/4 bars), no hit."
    ],
    "controls": [
-    "Generate sheet › Advanced › Build drama. Help says '1 = 16-bar builds' but with the motif it is 8 bars max."
+    "Generate sheet › Fine tune › Build length (short: the last 4 bars, long: 8 bars with the motif). Effects › Builds Off sets it to 0 and also stops Roll and the build strobe ramp."
    ],
    "interactions": [
     "0 with Strobe ≥ 25 %: a plain white strobe over the last 1–2 bars instead.",
@@ -457,7 +458,7 @@
   {
    "id": "settings.setting.blackout_before_drop",
    "section": "settings",
-   "name": "Blackout on the beat before each drop",
+   "name": "Blackout before drop",
    "code": {
     "kind": "setting",
     "key": "blackout_before_drop"
@@ -468,7 +469,7 @@
     "Only before sections labelled Drop (not Chorus), and only if the section before isn't silent."
    ],
    "controls": [
-    "Generate sheet › Advanced › 'Blackout on the beat before each drop'."
+    "Generate sheet › Effects › Blackout before drop: Auto (the feel's), On, Off."
    ],
    "interactions": [
     "Shortens the drama-0 build-end strobe so it ends before the black.",
@@ -501,7 +502,7 @@
     "Intro energy < 0.6 and more than one phrase; a grooving intro (≥ 0.6) is always lit at 45 %."
    ],
    "controls": [
-    "Generate sheet › Advanced › 'Keep quiet intros dark'."
+    "Generate sheet › Fine tune › 'Keep quiet intros dark'."
    ],
    "interactions": [
     "Restraint ≥ 50 % darkens intros regardless (grooving ones too, until the last phrase).",
@@ -535,7 +536,7 @@
     "≥ 50 %: non-grooving intros stay fully dark; grooving intros ≥ 16 bars dark until their last phrase (Unfurl reveals it if on)."
    ],
    "controls": [
-    "Generate sheet › Advanced › Building blocks › Restraint (Restraint style = 70 %)."
+    "Generate sheet › Expert… › Building blocks › Restraint (Restraint feel = 70 %)."
    ],
    "interactions": [
     "Not cleared by Ideas Auto (unlike the Restraint style's blocks)."
@@ -567,7 +568,7 @@
     "With a scheme: per section temperature −0.7 × strength × valence, saturation down with tension and minor mood."
    ],
    "controls": [
-    "Generate sheet › Advanced › batch-2 blocks › Emotion; the ideas row chip 'emotional_temperature'."
+    "Generate sheet › Expert… › batch-2 blocks › Emotion."
    ],
    "interactions": [
     "Ideas Auto resets it to 0 unless Auto picks Emotional Temperature.",
@@ -590,7 +591,7 @@
   {
    "id": "settings.setting.palette",
    "section": "settings",
-   "name": "Palette",
+   "name": "Colours (Palette and Scheme in one picker)",
    "code": {
     "kind": "setting",
     "key": "palette"
@@ -602,7 +603,7 @@
     "Auto + Scheme Off → the style's family: club, chill→pastel, party→rainbow, big room→neon, restraint→club."
    ],
    "controls": [
-    "Generate sheet › Palette."
+    "Generate sheet › Colours: Auto from the music, a colour scheme, or a classic palette. One list: a palette no longer silently overrides a scheme."
    ],
    "interactions": [
     "Scheme picker help says so: 'Auto defers to the palette you picked above'.",
@@ -636,7 +637,7 @@
     "Changing one slider never reshuffles other subsystems' choices."
    ],
    "controls": [
-    "Generate sheet › Variation: type a number, copy, Lock; footer › New variation."
+    "Generate sheet › Variation (folded): type a number, copy, Lock; footer › Try another."
    ],
    "interactions": [
     "Motif choice gets up to +0.22 random, schemes +0.035: close runners-up swap."
@@ -670,7 +671,7 @@
     "Variation lock: batch regeneration and New variation keep the number."
    ],
    "controls": [
-    "Generate sheet › Variation › Lock, 'Motif: …', 'Scheme: …' capsules (single track, existing show)."
+    "Generate sheet › Variation (folded) › Lock, 'Motif: …', 'Scheme: …' capsules (single track, existing show)."
    ],
    "interactions": [
     "Locks belong to the show: they are not remembered for the next track."
@@ -2371,7 +2372,7 @@
   {
    "id": "settings.setting.motion",
    "section": "settings",
-   "name": "Motion",
+   "name": "Sweeps & moves (was Motion)",
    "code": {
     "kind": "setting",
     "key": "motion"
@@ -2384,10 +2385,8 @@
     "Repeated sections reuse their earlier section's choices"
    ],
    "controls": [
-    "Generate sheet › Motion: Auto / Off",
-    "Sweeps / Waves / Bounce checkboxes, and 'Single moves · n of 11 on' chips",
-    "Generate sheet › Movement: < 15 % → off; higher = more phrases move",
-    "Advanced › Chase speed scales every cycle"
+    "Generate sheet › Effects › Sweeps & moves: Auto / On / Off, and 'n of 11 moves ›' for the single moves.",
+    "Busy < 15 % still means no moves (a wash motif)."
    ],
    "interactions": [
     "Wash motif → no moves",
@@ -2585,7 +2584,7 @@
   {
    "id": "pixels.setting.pixel_fx",
    "section": "pixels",
-   "name": "Pixel effects",
+   "name": "Along the bars (was Pixel effects)",
    "code": {
     "kind": "setting",
     "key": "spatial.pixel_fx"
@@ -2600,9 +2599,8 @@
     "On: in Auto the best-fitting language (fallback Waterfall) is forced even with no obvious place, using a signature slot"
    ],
    "controls": [
-    "Generate sheet › Pixel effects (Auto / On / Off)",
-    "8-ch rig hint: 'Bars are pixel bars (53-ch, 16 segments)' switches to the MAIN (pixel bars) venue",
-    "To stop per-bar travelling motion with Off: Generate sheet › Motion off, or drop Mirror sweeps / build drama"
+    "Generate sheet › Effects › Along the bars: Off = every bar lights whole, one colour (no pixel patterns, moves pass across the bars, accent swells brighten the whole bar).",
+    "8-ch rig hint: 'Bars are pixel bars (53-ch, 16 segments)' switches to the MAIN (pixel bars) venue"
    ],
    "interactions": [
     "On makes Pixel patterns redundant (one language per track), so generic patterns disappear",
@@ -3649,7 +3647,7 @@
   {
    "id": "settings.setting.ideas",
    "section": "settings",
-   "name": "Ideas & Boldness",
+   "name": "Big moments (was Ideas & Boldness)",
    "code": {
     "kind": "setting",
     "key": "ideas"
@@ -3665,10 +3663,9 @@
     "Recent-in-set: −0.15 per time a signature idea was used by the previous 3 tracks of the same multi-track generation"
    ],
    "controls": [
-    "Generate sheet › Ideas row: click a chip to drop it, “+” to add (forced even over a conflict or with no obvious place)",
-    "Generate sheet › Boldness slider (Auto only)",
-    "Any block change under Advanced switches to Manual (the blocks as set); “Let Auto choose” returns",
-    "Locked / tweaked tracks keep the set memory they were made with"
+    "Generate sheet › Effects › Big moments: Auto / On (bolder) / Off; the row shows this show's picks and what was left out and why.",
+    "Expert… › 'Use my hand-picked ideas instead of Auto': the only way to hand-pick (a banner shows it in the sheet). Touching a block never switches Auto off by itself.",
+    "Timeline › right-click › Why is this here? › Leave out / Never use it."
    ],
    "interactions": [
     "Why an idea was left out (conflict, redundancy, budget, picked but no place) is in show.ideas.notes, not shown on the Ideas row",
@@ -3684,7 +3681,7 @@
   {
    "id": "settings.setting.style",
    "section": "settings",
-   "name": "Style",
+   "name": "Feel (was Style)",
    "code": {
     "kind": "setting",
     "key": "style"
@@ -3695,7 +3692,7 @@
     "Chosen by you; nothing in the music changes it."
    ],
    "controls": [
-    "Generate sheet › Style. Changing it resets every slider to that style's preset; Reset to <style> brings them back."
+    "Generate sheet › Feel. Changing it sets Busy, Flash, Change and Fine tune to that feel's values; the Effects rows, colours and variation stay. 'N changes from <feel> · Reset' and orange dots show what you moved."
    ],
    "interactions": [
     "Each style's biases are listed under Styles."
@@ -3703,6 +3700,211 @@
    "opt_in": false,
    "tally": [],
    "visual": null
+  },
+  {
+   "id": "settings.row.chases",
+   "section": "settings",
+   "name": "Effects › Chases",
+   "code": {
+    "kind": "setting",
+    "key": "rows.chases"
+   },
+   "summary": "The motif's chase, run and alternate looks: lights stepping fixture to fixture on the beat.",
+   "looks": "",
+   "triggers": [
+    "Off: the motif is never a chase, run or alternate (a pulse or a wash instead). On: those families get +0.6 in the motif choice (more than any lean from the music)."
+   ],
+   "controls": [
+    "Generate sheet › Effects › Chases: Auto / On / Off.",
+    "Timeline › right-click › Why is this here? names this row for its lights."
+   ],
+   "interactions": [
+    "Every light on the rig comes from exactly one row (plain washes: Feel and Colours; white drop / impact hits: Flash). Tested: perform/lighting/tests/rows.rs."
+   ],
+   "opt_in": false,
+   "tally": [
+    "motif_family:chase",
+    "motif_family:run",
+    "motif_family:alternate"
+   ]
+  },
+  {
+   "id": "settings.row.pulses",
+   "section": "settings",
+   "name": "Effects › Pulses",
+   "code": {
+    "kind": "setting",
+    "key": "rows.pulses"
+   },
+   "summary": "The motif's pulse looks: the rig hitting with the kick.",
+   "looks": "",
+   "triggers": [
+    "Off: the motif is never a pulse, an alternate motif's bars alternate instead of pulsing, a wash motif gets no pulse fill. On: pulse +0.6."
+   ],
+   "controls": [
+    "Generate sheet › Effects › Pulses: Auto / On / Off.",
+    "Timeline › right-click › Why is this here? names this row for its lights."
+   ],
+   "interactions": [
+    "Every light on the rig comes from exactly one row (plain washes: Feel and Colours; white drop / impact hits: Flash). Tested: perform/lighting/tests/rows.rs."
+   ],
+   "opt_in": false,
+   "tally": [
+    "motif_family:pulse"
+   ]
+  },
+  {
+   "id": "settings.row.moves",
+   "section": "settings",
+   "name": "Effects › Sweeps & moves",
+   "code": {
+    "kind": "setting",
+    "key": "rows.moves"
+   },
+   "summary": "The 11 Motion moves, Mirror sweeps and the phrase-end fills.",
+   "looks": "",
+   "triggers": [
+    "Off: Motion off, no Mirror sweeps, no phrase-end fills. A switched-off move is never used by a fill either (Comet off is really off)."
+   ],
+   "controls": [
+    "Generate sheet › Effects › Sweeps & moves: Auto / On / Off.",
+    "Timeline › right-click › Why is this here? names this row for its lights."
+   ],
+   "interactions": [
+    "Every light on the rig comes from exactly one row (plain washes: Feel and Colours; white drop / impact hits: Flash). Tested: perform/lighting/tests/rows.rs."
+   ],
+   "opt_in": false,
+   "tally": [
+    "effect:motion",
+    "block:pair_sweeps"
+   ]
+  },
+  {
+   "id": "settings.row.bars",
+   "section": "settings",
+   "name": "Effects › Along the bars",
+   "code": {
+    "kind": "setting",
+    "key": "rows.bars"
+   },
+   "summary": "Anything that lights part of a bar: pixel patterns, Waterfall / Bar sweeps / Glitter, moves drawn along or graphed on the bars, accent swells climbing a bar.",
+   "looks": "",
+   "triggers": [
+    "Off: every bar lights whole, one colour. On: Pixel effects on (one pixel language per track). Auto: as the generator picks."
+   ],
+   "controls": [
+    "Generate sheet › Effects › Along the bars: Auto / On / Off.",
+    "Timeline › right-click › Why is this here? names this row for its lights."
+   ],
+   "interactions": [
+    "Every light on the rig comes from exactly one row (plain washes: Feel and Colours; white drop / impact hits: Flash). Tested: perform/lighting/tests/rows.rs."
+   ],
+   "opt_in": false,
+   "tally": [
+    "effect:pixel"
+   ]
+  },
+  {
+   "id": "settings.row.builds",
+   "section": "settings",
+   "name": "Effects › Builds",
+   "code": {
+    "kind": "setting",
+    "key": "rows.builds"
+   },
+   "summary": "Build drama, Roll into the drop, the build strobe ramp, the wash to white.",
+   "looks": "",
+   "triggers": [
+    "Off: no Build effect, no Roll, no strobe ramp. On: Build length at least 60 %."
+   ],
+   "controls": [
+    "Generate sheet › Effects › Builds: Auto / On / Off.",
+    "Timeline › right-click › Why is this here? names this row for its lights."
+   ],
+   "interactions": [
+    "Every light on the rig comes from exactly one row (plain washes: Feel and Colours; white drop / impact hits: Flash). Tested: perform/lighting/tests/rows.rs."
+   ],
+   "opt_in": false,
+   "tally": [
+    "effect:build",
+    "motion:roll"
+   ]
+  },
+  {
+   "id": "settings.row.blackout",
+   "section": "settings",
+   "name": "Effects › Blackout before drop",
+   "code": {
+    "kind": "setting",
+    "key": "rows.blackout"
+   },
+   "summary": "The beat (two in Big room) of black before each drop.",
+   "looks": "",
+   "triggers": [
+    "Auto: the feel's choice (Chill: off). On / Off: always / never."
+   ],
+   "controls": [
+    "Generate sheet › Effects › Blackout before drop: Auto / On / Off.",
+    "Timeline › right-click › Why is this here? names this row for its lights."
+   ],
+   "interactions": [
+    "Every light on the rig comes from exactly one row (plain washes: Feel and Colours; white drop / impact hits: Flash). Tested: perform/lighting/tests/rows.rs."
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:blackout_before_drop"
+   ]
+  },
+  {
+   "id": "settings.row.accents",
+   "section": "settings",
+   "name": "Effects › Accents",
+   "code": {
+    "kind": "setting",
+    "key": "rows.accents"
+   },
+   "summary": "Accent punctuation: single hits on vocal chops, stabs, risers and impacts.",
+   "looks": "",
+   "triggers": [
+    "Off by default (opt-in). On: every track with accent markers gets them."
+   ],
+   "controls": [
+    "Generate sheet › Effects › Accents: Auto / On / Off.",
+    "Timeline › right-click › Why is this here? names this row for its lights."
+   ],
+   "interactions": [
+    "Every light on the rig comes from exactly one row (plain washes: Feel and Colours; white drop / impact hits: Flash). Tested: perform/lighting/tests/rows.rs."
+   ],
+   "opt_in": true,
+   "tally": [
+    "effect:accent"
+   ]
+  },
+  {
+   "id": "settings.row.moments",
+   "section": "settings",
+   "name": "Effects › Big moments",
+   "code": {
+    "kind": "setting",
+    "key": "rows.moments"
+   },
+   "summary": "The signature ideas, with plain names: Drop to darkness (Listening Dark), Frozen flashes (Zoetrope Accents), Rhythm ticker (Data Scroll), Kicked ball of light (Physics Body), Slow colour drift (Ganzfeld Drift), …",
+   "looks": "",
+   "triggers": [
+    "Auto: picked from the music per track. On: bolder (up to 4). Off: none. Hand-picked: Expert…"
+   ],
+   "controls": [
+    "Generate sheet › Effects › Big moments: Auto / On / Off.",
+    "Timeline › right-click › Why is this here? names this row for its lights."
+   ],
+   "interactions": [
+    "Every light on the rig comes from exactly one row (plain washes: Feel and Colours; white drop / impact hits: Flash). Tested: perform/lighting/tests/rows.rs."
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:zoetrope",
+    "block:listening_dark"
+   ]
   }
  ]
 }
