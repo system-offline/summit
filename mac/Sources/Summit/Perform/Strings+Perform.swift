@@ -71,6 +71,7 @@ enum PerfS {
     // MARK: deck
     static var emptyDeck: String { t("emptyDeck", "Empty deck") }
     static var emptyDeckHint: String { t("emptyDeckHint", "Drag a track here or double-click one") }
+    static var emptyDeckHintShort: String { t("emptyDeckHintShort", "Drag a track here") }   // [uilint] narrow decks
     static var untitled: String { t("untitled", "Untitled") }
     static var loading: String { t("loading", "Loading…") }
     static var dragDeckHelp: String { t("dragDeckHelp", "Drag this track onto a playlist, or onto the other deck") }
