@@ -23,6 +23,7 @@ struct DLList: View {
                                             if g == .staged { DLCleanupRow(m: m, it: it) } else { DLRow(m: m, it: it) }
                                         }
                                         .id(it.id)
+                                        if m.findItem?.id == it.id { DLFindPanel(m: m) }
                                         Hairline(color: Tokens.lineSoft)
                                     }
                                 }
@@ -31,8 +32,19 @@ struct DLList: View {
                             }
                         }
                     }
+                    // Room below the last section, so its last row never sits flush against the key hints.
+                    Color.clear.frame(height: Tokens.s8)
                 }
+                .uiAnchor("dl.list")
                 .onChange(of: m.cursor) { _, c in if let c { withAnimation(Tokens.quick) { proxy.scrollTo(c) } } }
+                // A section opened by hand scrolls its first rows into view (the last sections sit at the bottom edge).
+                .onChange(of: m.collapsed) { old, new in
+                    guard let g = m.visibleGroups.first(where: { old.contains($0.rawValue) && !new.contains($0.rawValue) }) else { return }
+                    let rows = m.items(g)
+                    guard let target = rows.prefix(4).last else { return }
+                    withAnimation(Tokens.quick) { proxy.scrollTo(target.id, anchor: .bottom) }
+                }
+                .onChange(of: m.findItem?.id) { _, id in if let id { withAnimation(Tokens.quick) { proxy.scrollTo(id, anchor: .top) } } }
             }
             Hairline(color: Tokens.lineSoft)
             HStack {
@@ -41,13 +53,14 @@ struct DLList: View {
                 if m.selection.count > 1 { Text(DLS.bulk(m.selection.count)).font(Typo.body(10.5)).foregroundStyle(Tokens.muted) }
             }
             .padding(.horizontal, Tokens.s4).frame(height: 22)
+            .uiAnchor("dl.keys")
         }
         .focusable()
         .focused($focus)
         .focusEffectDisabled()
         .onAppear { focus = true }
         .onKeyPress(phases: .down) { k in key(k) }
-        .onExitCommand { m.selection = []; m.cursor = nil }
+        .onExitCommand { if m.findItem != nil { m.closeFind() } else { m.selection = []; m.cursor = nil } }
     }
 
     private func key(_ k: KeyPress) -> KeyPress.Result {
@@ -130,6 +143,12 @@ struct DLGroupHeader: View {
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             FlatButton(DLS.resetNames, kind: .ghost, compact: true) { m.resetEdit(target.map(\.id)) }
+        case .ignored:
+            // In the (sticky) header, so Restore is in sight even while the rows are below the fold.
+            if !items.isEmpty {
+                FlatButton(DLS.restoreAll(items.count), icon: "arrow.uturn.backward", compact: true) { m.ignore(items.map(\.id), false) }
+                    .uiAnchor("dl.restoreAll")
+            }
         default: EmptyView()
         }
     }
@@ -281,7 +300,7 @@ struct DLRow: View {
             switch it.groupKind {
             case .ready, .needsYou:
                 if m.waiting(it) { ProgressView().controlSize(.small).scaleEffect(0.6).frame(width: 14, height: 14) }
-                if it.job == nil { FlatButton(DLS.find, kind: .ghost, compact: true) { m.find(it) }.tip(DLS.findTip) }
+                if it.job == nil { FlatButton(DLS.find, compact: true) { m.find(it) }.tip(DLS.findTip) }
                 FlatButton(DLS.openPage, icon: "arrow.up.right", compact: true) { m.open(it) }.tip(it.groupKind == .ready ? DLS.openBoughtTip : DLS.openPageTip)
             case .unavailable:
                 if let c = it.carted {
@@ -294,15 +313,16 @@ struct DLRow: View {
             case .toBuy:
                 FlatButton(DLS.openPage, icon: "arrow.up.right", kind: .ghost, compact: true) { m.openPage(it) }
             case .have:
-                if !it.imported, it.match != nil { FlatButton(DLS.different, kind: .ghost, compact: true) { m.different(it) }.tip(DLS.differentTip).opacity(hover || m.selection.contains(it.id) ? 1 : 0.55) }
+                if !it.imported, it.match != nil { FlatButton(DLS.different, compact: true) { m.different(it) }.tip(DLS.differentTip).uiAnchor("dl.different.\(it.id)") }
             case .ignored:
-                FlatButton(DLS.restore, kind: .ghost, compact: true) { m.ignore([it.id], false) }
+                FlatButton(DLS.restore, icon: "arrow.uturn.backward", compact: true) { m.ignore([it.id], false) }.uiAnchor("dl.restore.\(it.id)")
             case .syncing:
                 if it.stage == "failed" { FlatButton(DLS.retry, compact: true) { m.fetch([it]) } }
             case .staged, .handed: EmptyView()
             }
             if DLGroup.new.contains(it.groupKind) {
-                IconButton("eye.slash", size: 10, help: DLS.ignoreTip) { m.ignore([it.id]) }.opacity(hover ? 1 : 0.25)
+                FlatButton("", icon: "eye.slash", kind: .outline, compact: true) { m.ignore([it.id]) }.tip(DLS.ignoreTip, key: "I")
+                    .accessibilityLabel(DLS.ignore).opacity(hover || m.selection.contains(it.id) ? 1 : 0.7).uiAnchor("dl.hide.\(it.id)")
             }
         }
     }

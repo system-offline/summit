@@ -10,6 +10,14 @@ enum DLShots {
             let m = DLModel.shared
             await m.attach(app)
             guard m.scratch else { return }
+            await script(state, m: m)
+        }
+    }
+
+    /// Walk an attached scratch model into `state` (snapshots, and the UI QA layout tests with their own parts).
+    static func script(_ state: String, m: DLModel) async {
+        do {
+            guard m.scratch else { return }
             m.fakeMusicAuto = false
             await m.reload()
             let mock = m.service as? DLMockService
