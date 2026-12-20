@@ -8,9 +8,11 @@ import Testing
 /// build: every run must end with status 0, never a signal. With `--plain` (the old `exit()`) the probe crashes.
 /// Needs the models in ~/summit/models (read only); without them nothing loads and the test passes trivially.
 @Suite struct ProcessExitTests {
+    /// The app binary SwiftPM builds next to the test bundle (`<scratch>/debug/Summit`).
     static var app: URL? {
-        let dir = Bundle.allBundles.map(\.bundleURL).first { $0.pathExtension == "xctest" }?.deletingLastPathComponent()
-        return dir.map { $0.appendingPathComponent("Summit") }.flatMap { FileManager.default.isExecutableFile(atPath: $0.path) ? $0 : nil }
+        let bundle = Bundle(for: ProcessExitMarker.self).bundleURL   // …/debug/SummitPackageTests.xctest
+        let url = bundle.deletingLastPathComponent().appendingPathComponent("Summit")
+        return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
     }
 
     static func probe(delay: Double, plain: Bool = false) throws -> (Process.TerminationReason, Int32) {
@@ -36,3 +38,5 @@ import Testing
         }
     }
 }
+
+private final class ProcessExitMarker {}
