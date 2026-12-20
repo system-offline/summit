@@ -7,7 +7,7 @@ import SwiftUI
 /// shortcut still fires: build shortcut buttons only while active), appear-time setup (run it on becoming active too).
 enum KeepAlive {
     /// The screens ScreenHost keeps alive once visited. Add a screen here only after it honours `screenActive`.
-    nonisolated(unsafe) static var screens: Set<Screen> = [.perform]
+    nonisolated(unsafe) static var screens: Set<Screen> = ProcessInfo.processInfo.environment["SUMMIT_NO_KEEPALIVE"] != nil ? [] : [.perform]
 }
 
 extension EnvironmentValues {
@@ -34,7 +34,7 @@ struct KeepAliveStack<Content: View>: View {
                 KeptScreen(screen: s) { content(s) }.equatable()
                     .opacity(on ? 1 : 0)
                     .allowsHitTesting(on)
-                    .accessibilityHidden(!on)
+                    .accessibilityElement(children: on ? .contain : .ignore)   // hidden: one empty element, no controls (accessibilityHidden(false) re-exposed hidden children)
                     .environment(\.screenActive, on)
                     .environment(\.uiAnchorsOff, !on)
                     .zIndex(on ? 1 : 0)
@@ -98,7 +98,7 @@ struct ScreenStackLayout: Layout {
         if bounds.width >= 1, bounds.height >= 1 { cache.last = bounds.size }
         for v in subviews {
             if v[ScreenShownKey.self] {
-                v.place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center, proposal: proposal)
+                v.place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center, proposal: ProposedViewSize(bounds.size))
             } else {
                 v.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(cache.last ?? bounds.size))
             }

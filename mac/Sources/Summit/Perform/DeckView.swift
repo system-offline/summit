@@ -4,8 +4,9 @@ import SummitUI
 import SwiftUI
 
 /// Deck letter colour.
-func performDeckColor(_ d: Int) -> Color { Color(hex: PerformColors.deck[d]) }
-func performDeckLetter(_ d: Int) -> String { ["A", "B", "C", "D"][min(max(d, 0), 3)] }
+/// [perfui] Any deck index is safe (decks past the palette reuse it; letters run A, B, C, … for as many decks as exist).
+func performDeckColor(_ d: Int) -> Color { Color(hex: PerformColors.deck[max(d, 0) % PerformColors.deck.count]) }
+func performDeckLetter(_ d: Int) -> String { String(UnicodeScalar(UInt8(65 + min(max(d, 0), 25)))) }
 
 // PerformDeckButton, PerformHotCuePad, PerformCueKey, PerformRangePicker: DeckControls/ (Rail style).
 
