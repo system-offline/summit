@@ -420,6 +420,28 @@ struct LightOutputMenu: View {
 
 // MARK: - status line
 
+/// [perf] The render rate readout (its own observation scope).
+struct LightFpsLabel: View {
+    var body: some View {
+        let fps = LightModel.shared.fps
+        Text(String(format: "%.0f fps", fps)).font(Typo.mono(10.5))
+            .foregroundStyle(fps >= 40 ? Tokens.green : Tokens.tube)
+            .fixedSize()   // [lightfit] one line: "44 fps" wrapped when the venue took the room
+            .uiFitAnchor("light.status.fps")
+            .help(L("light.fps.help", en: "Lighting render rate (target 44 per second)"))
+    }
+}
+
+/// [perf] The render time readout (its own observation scope).
+struct LightRenderMicrosLabel: View {
+    var body: some View {
+        Text(String(format: "%.0f µs", LightModel.shared.renderMicros)).font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
+            .fixedSize()
+            .uiFitAnchor("light.status.us")
+            .help(L("light.us.help", en: "Render + send time per frame"))
+    }
+}
+
 /// Venue info, render rate, output health.
 struct LightStatusLine: View {
     var narrow: Bool
@@ -444,17 +466,9 @@ struct LightStatusLine: View {
             if !narrow { LightSourceStatusText().layoutPriority(-1) }
             Spacer(minLength: Tokens.s2)
             if m.isOn {
-                Text(String(format: "%.0f fps", m.fps)).font(Typo.mono(10.5))
-                    .foregroundStyle(m.fps >= 40 ? Tokens.green : Tokens.tube)
-                    .fixedSize()   // [lightfit] one line: "44 fps" wrapped when the venue took the room
-                    .uiFitAnchor("light.status.fps")
-                    .help(L("light.fps.help", en: "Lighting render rate (target 44 per second)"))
-                if !narrow {
-                    Text(String(format: "%.0f µs", m.renderMicros)).font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
-                        .fixedSize()
-                        .uiFitAnchor("light.status.us")
-                        .help(L("light.us.help", en: "Render + send time per frame"))
-                }
+                // [perf] own leaf views: the 4 Hz fps / µs readouts re-render only themselves, not the status line
+                LightFpsLabel()
+                if !narrow { LightRenderMicrosLabel() }
                 outputHealth
             } else {
                 Text(L("light.status.off", en: "Not running")).font(Typo.small).foregroundStyle(Tokens.faint)

@@ -67,6 +67,47 @@ struct Published {
     cells: Vec<Look>,
     /// [pixels] running live pixel triggers.
     px_status: Vec<crate::pixels::live::PxStatus>,
+    /// [perf] prepared shows the renderer let go (theme variants after a crossfade): freed by the
+    /// readers (`take_retired`), never on the render thread.
+    retired: Vec<Arc<PreparedShow>>,
+}
+
+/// [perf] Lock without waiting: None when another thread holds it right now (a poisoned lock is used).
+fn try_lock<T>(m: &Mutex<T>) -> Option<std::sync::MutexGuard<'_, T>> {
+    match m.try_lock() {
+        Ok(g) => Some(g),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+/// [perf] The render thread as a Mach time-constraint (real-time) thread, like an audio thread:
+/// woken on time for each 44 Hz frame even with every core busy. Falls back to the
+/// user-interactive QoS class.
+fn raise_render_thread() {
+    #[cfg(target_os = "macos")]
+    #[allow(deprecated)]
+    unsafe {
+        let mut tb = libc::mach_timebase_info { numer: 0, denom: 0 };
+        libc::mach_timebase_info(&mut tb);
+        let ns = |n: f64| (n * tb.denom as f64 / tb.numer.max(1) as f64) as u32;
+        let period = 1e9 / FPS;
+        let mut pol = libc::thread_time_constraint_policy_data_t {
+            period: ns(period),
+            computation: ns(2e6),
+            constraint: ns(8e6),
+            preemptible: 1,
+        };
+        let ok = libc::thread_policy_set(
+            libc::mach_thread_self(),
+            libc::THREAD_TIME_CONSTRAINT_POLICY as libc::thread_policy_flavor_t,
+            &mut pol as *mut _ as libc::thread_policy_t,
+            libc::THREAD_TIME_CONSTRAINT_POLICY_COUNT,
+        );
+        if ok != 0 {
+            libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -130,7 +171,7 @@ impl LightingSystem {
     pub fn start(venue: Venue, source: Box<dyn DeckSource>, settings: Settings) -> Result<LightingSystem, String> {
         let venue = Arc::new(venue);
         let pending = Arc::new(Mutex::new(Pending { settings, ..Default::default() }));
-        let published = Arc::new(Mutex::new(Published::default()));
+        let published = Arc::new(Mutex::new(Published { retired: Vec::with_capacity(64), ..Default::default() }));
         let (tx, rx) = mpsc::channel::<()>();
         let seq = Arc::new(AtomicU64::new(0));
         let (p2, pub2, v2, s2) = (pending.clone(), published.clone(), (*venue).clone(), seq.clone());
@@ -239,7 +280,21 @@ impl LightingSystem {
         f(&mut self.pending.lock().unwrap().settings);
     }
 
+    /// [perf] Free the prepared shows the render thread let go (call from any non-real-time thread,
+    /// e.g. with each UI status read; cheap when there is nothing).
+    pub fn take_retired(&self) {
+        let dead: Vec<Arc<PreparedShow>> = {
+            let mut p = self.published.lock().unwrap();
+            if p.retired.is_empty() {
+                return;
+            }
+            p.retired.drain(..).collect()
+        };
+        drop(dead);
+    }
+
     pub fn status(&self) -> Status {
+        self.take_retired();
         self.published.lock().unwrap().status.clone()
     }
 
@@ -250,6 +305,7 @@ impl LightingSystem {
 
     /// Copy the current per-fixture looks (venue fixture order) into `out`; returns how many.
     pub fn looks(&self, out: &mut [Look]) -> usize {
+        self.take_retired();
         let p = self.published.lock().unwrap();
         let n = p.looks.len().min(out.len());
         out[..n].copy_from_slice(&p.looks[..n]);
@@ -336,7 +392,10 @@ fn run(
     let mut fps_n = 0u32;
     let mut fps = 0f32;
     let mut render_us = 0f32;
-    let mut settings;
+    let mut settings = Settings::default();
+    let mut output_name = String::new();
+    // [perf] the render thread is a real-time thread: 44 Hz DMX holds its cadence under CPU load
+    raise_render_thread();
     loop {
         let now_i = Instant::now();
         let wait = next.saturating_duration_since(now_i);
@@ -351,8 +410,8 @@ fn run(
         }
         let t0 = Instant::now();
         let now = source.now();
-        {
-            let mut p = pending.lock().unwrap();
+        // [perf] never wait on a UI / worker thread: if one holds the queue right now, take it next frame
+        if let Some(mut p) = try_lock(&pending) {
             if let Some(v) = p.venue.take() {
                 universe_ids = v.universes();
                 r.set_venue(v);
@@ -370,7 +429,7 @@ fn run(
                 }
             }
             midi.clear();
-            settings = p.settings.clone();
+            settings.clone_from(&p.settings); // [perf] no allocation per frame (autoloop name kept)
             if let Some(e) = p.energy.take() {
                 r.energy.target = e; // [energy]
             }
@@ -379,7 +438,9 @@ fn run(
             }
             for i in 0..DECKS {
                 if let Some(ds) = p.decks[i].take() {
-                    r.decks[i] = ds;
+                    if let Some(old) = std::mem::replace(&mut r.decks[i], ds) {
+                        r.theme.retire(old.show); // [perf] freed off the render thread
+                    }
                 }
                 if let Some(g) = p.grids[i].take() {
                     r.warps[i].set_grid(g); // [dropsync]
@@ -391,6 +452,7 @@ fn run(
                 }
                 output = o;
                 output_error = None;
+                output_name = output.as_ref().map(|o| o.name()).unwrap_or_default();
             }
         }
         for c in cmds.drain(..) {
@@ -424,8 +486,12 @@ fn run(
             fps_n = 0;
             fps_t0 = Instant::now();
         }
-        {
-            let mut p = published.lock().unwrap();
+        // [perf] publish unless the UI is reading right now (then it gets the next frame)
+        if let Some(mut p) = try_lock(&published) {
+            if !r.theme.retired.is_empty() && p.retired.len() + r.theme.retired.len() <= p.retired.capacity() {
+                // [perf] shows the renderer let go are freed on the UI side (`take_retired`), not here
+                p.retired.append(&mut r.theme.retired);
+            }
             p.looks.clear();
             p.looks.extend_from_slice(&r.looks);
             p.motion.clear();
@@ -460,10 +526,14 @@ fn run(
                     st.show_ids[i].push_str(&ds.show.compiled.show.meta.track_id);
                 }
             }
-            st.output = output.as_ref().map(|o| o.name()).unwrap_or_default();
-            st.output_error = output_error.clone();
+            if st.output != output_name {
+                st.output.clone_from(&output_name);
+            }
+            if st.output_error != output_error {
+                st.output_error.clone_from(&output_error);
+            }
             st.render_us = render_us;
-            st.settings = settings.clone();
+            st.settings.clone_from(&settings);
             r.live.status_into(&mut st.live, now);
             r.energy.status_into(&mut st.energy); // [energy]
             r.theme.status_into(&mut st.theme); // [colorsets]
