@@ -2,7 +2,7 @@
 # Release build → mac/build/Summit.app (Info.plist, icon, fonts, ad-hoc signature). Never touches /Applications.
 set -e
 cd "$(dirname "$0")/.."
-scripts/build-engine.sh
+SUMMIT_ENGINE_PROFILE=release scripts/build-engine.sh
 swift build -c release
 BIN=$(swift build -c release --show-bin-path)/Summit
 APP=build/Summit.app

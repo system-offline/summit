@@ -9,9 +9,11 @@ export PATH="$HOME/.cargo/bin:$PATH"
 export MACOSX_DEPLOYMENT_TARGET=14.0
 cd "$perform"
 # --features core: Summit's own library database (perform/core) + analyzers, the app's source of truth.
-cargo build --release -p perform_ffi --features core --target aarch64-apple-darwin
+# SUMMIT_ENGINE_PROFILE: "fasttest" (default: dev/tests, no LTO, seconds) or "release" (bundle.sh: what ships).
+profile="${SUMMIT_ENGINE_PROFILE:-fasttest}"
+cargo build --profile "$profile" -p perform_ffi --features core --target aarch64-apple-darwin
 mkdir -p "$here/Engine/lib"
-src="$perform/target/aarch64-apple-darwin/release/libperform_ffi.a"
+src="$perform/target/aarch64-apple-darwin/$profile/libperform_ffi.a"
 dst="$here/Engine/lib/libperform_ffi.a"
 if ! cmp -s "$src" "$dst"; then
     cp "$src" "$dst"
@@ -21,7 +23,7 @@ echo "engine: $dst ($(du -h "$dst" | cut -f1))"
 # dlopen'd on first use) and the MLX runtime it links (perform/stems/tools/fetch-mlx.sh). bundle.sh
 # puts these three in Contents/Frameworks; `swift build` runs find them at their build paths.
 mlx="${SUMMIT_MLX_DIR:-$perform/target-mlx/mlx-0.32.5}/lib"
-for f in "$perform/target/aarch64-apple-darwin/release/libsummit_htdemucs.dylib" "$mlx/libmlx.dylib" "$mlx/mlx.metallib"; do
+for f in "$perform/target/aarch64-apple-darwin/$profile/libsummit_htdemucs.dylib" "$mlx/libmlx.dylib" "$mlx/mlx.metallib"; do
     if [ -f "$f" ]; then
         cmp -s "$f" "$here/Engine/lib/$(basename "$f")" || cp "$f" "$here/Engine/lib/"
     else
