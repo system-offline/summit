@@ -160,6 +160,8 @@ pub struct Status {
     pub worker: WorkerInfo,
     /// Live mode: background (batch) jobs wait; on-demand jobs still run.
     pub paused: bool,
+    /// [perflib] A deck is playing: background (batch) jobs wait like analysis does; on-demand jobs still run.
+    pub held: bool,
     pub running: Option<Running>,
     pub queue: Vec<String>,
     pub recent: Vec<Finished>,
@@ -233,6 +235,8 @@ struct State {
     /// Queued on demand (front): they run even while paused.
     on_demand: HashSet<PathBuf>,
     paused: bool,
+    /// [perflib] Held while a deck plays (PerformBackgroundHold, the same signal as analysis).
+    held: bool,
 }
 
 pub struct Service {
@@ -351,6 +355,17 @@ impl Service {
         self.cv.notify_all();
     }
 
+    /// [perflib] While any deck plays, background (batch) jobs wait, exactly like analysis: the track being separated
+    /// finishes (its work is kept), nothing new starts; on-demand jobs (a deck waiting for its stems) still run.
+    pub fn set_held(&self, held: bool) {
+        self.st.lock().unwrap().held = held;
+        self.cv.notify_all();
+    }
+
+    pub fn held(&self) -> bool {
+        self.st.lock().unwrap().held
+    }
+
     pub fn paused(&self) -> bool {
         self.st.lock().unwrap().paused
     }
@@ -399,6 +414,7 @@ impl Service {
         Status {
             worker: st.worker.clone(),
             paused: st.paused,
+            held: st.held,
             running: st.running.as_ref().map(|(p, stage, prog, t0)| Running {
                 path: p.display().to_string(),
                 stage: stage.clone(),
@@ -796,7 +812,7 @@ fn runner(weak: Weak<Service>) {
             let mut st = s.st.lock().unwrap();
             loop {
                 // While paused (live mode), only on-demand jobs start.
-                let pick = if st.paused {
+                let pick = if st.paused || st.held {
                     st.queue.iter().position(|p| st.on_demand.contains(p))
                 } else if st.queue.is_empty() {
                     None

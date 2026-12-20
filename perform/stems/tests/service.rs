@@ -236,6 +236,44 @@ fn pause_holds_batch_jobs_but_not_on_demand() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// [perflib] While a deck plays (held): batch jobs wait exactly like Live mode's pause, on-demand jobs still run,
+/// releasing the hold runs the rest; held and paused are independent (releasing one keeps the other).
+#[test]
+fn held_while_playing_waits_batch_but_not_on_demand() {
+    let d = scratch("held");
+    std::env::set_var("SUMMIT_STEMS_NO_DOWNLOAD", "1");
+    let cfg = Config { cache_dir: d.join("cache"), models_dir: d.join("models"), ..Config::default() };
+    let svc = Service::start(cfg);
+    svc.set_held(true);
+    assert!(svc.status().held && !svc.status().paused);
+    let files: Vec<PathBuf> = (0..2)
+        .map(|i| {
+            let f = d.join(format!("h{i}.wav"));
+            write_wav(&f, 44100, &song(44100, 0.3));
+            f
+        })
+        .collect();
+    assert_eq!(svc.prepare_batch(&files), 2);
+    std::thread::sleep(Duration::from_millis(700));
+    let st = svc.status();
+    assert!(st.running.is_none());
+    assert_eq!(st.queue.len(), 2, "batch jobs must wait while a deck plays");
+    let f = d.join("deck.wav");
+    write_wav(&f, 44100, &song(44100, 0.3));
+    svc.prepare(&f, true).unwrap();
+    assert_eq!(wait_done(&svc, &f, 60).state, "error"); // the deck's job ran (no weights here)
+    // Live mode on top, then the decks stop: still paused (Live mode), batch still waits.
+    svc.set_paused(true);
+    svc.set_held(false);
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(svc.status().queue.len(), 2, "Live mode still holds the batch");
+    svc.set_paused(false);
+    let st = wait_idle(&svc, 60);
+    assert!(!st.held && !st.paused);
+    assert_eq!(st.recent.len(), 3);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// A real separation with Python unavailable: PATH holds fake python / python3 / uv that would
 /// leave a marker. The native separator must do the whole job in process.
 #[test]

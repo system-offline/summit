@@ -105,6 +105,16 @@ pub extern "C" fn pe_stems_set_paused(paused: bool) -> i32 {
     })
 }
 
+/// [perflib] Held while a deck plays (the same signal as analysis): batch separation waits, the running track
+/// finishes, on-demand jobs still run. `"held"` in `pe_stems_status_json` reflects it.
+#[no_mangle]
+pub extern "C" fn pe_stems_set_held(held: bool) -> i32 {
+    guard(|| {
+        Service::global().set_held(held);
+        PE_OK
+    })
+}
+
 /// Delete a track's cached stems.
 #[no_mangle]
 pub unsafe extern "C" fn pe_stems_remove(path: *const c_char) -> i32 {
