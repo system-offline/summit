@@ -620,5 +620,14 @@ fn background_priority() {
         unsafe {
             setpriority(PRIO_DARWIN_THREAD, 0, PRIO_DARWIN_BG);
         }
+        // [perflib] And the background QoS class, so threads this worker starts (Beat This!, analyze_batch) can copy
+        // it: darwin-bg alone reads back as "unspecified", and new threads never inherit either on macOS.
+        extern "C" {
+            fn pthread_set_qos_class_self_np(qos: u32, rel: i32) -> i32;
+        }
+        // SAFETY: changes only the calling thread's scheduling class.
+        unsafe {
+            pthread_set_qos_class_self_np(0x09, 0); // QOS_CLASS_BACKGROUND
+        }
     }
 }

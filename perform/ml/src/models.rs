@@ -62,6 +62,34 @@ fn session(path: &Path, ep: Ep, threads: usize) -> Result<Session, String> {
     session_with(path, ep, threads, ort::ep::coreml::ComputeUnits::CPUAndGPU)
 }
 
+/// [perflib] ONNX Runtime's intra-op pool threads, created at a set QoS. Without this they are plain pthreads at
+/// QOS_CLASS_DEFAULT (QoS is not inherited on macOS), i.e. 4 threads per model competing with the UI.
+struct QosThreads(u32);
+
+impl ort::environment::ThreadManager for QosThreads {
+    type Thread = std::thread::JoinHandle<()>;
+    fn create(&self, work: impl FnOnce() + Send + 'static) -> ort::Result<Self::Thread> {
+        let q = self.0;
+        std::thread::Builder::new()
+            .name("summit-ml-ort".into())
+            .spawn(move || {
+                crate::qos::set(q);
+                work()
+            })
+            .map_err(|e| ort::Error::new(e.to_string()))
+    }
+    fn join(thread: Self::Thread) -> ort::Result<()> {
+        let _ = thread.join();
+        Ok(())
+    }
+}
+
+/// The QoS of a model's pool threads: the vibe-search text model answers a person (user-initiated); every analysis
+/// model runs at utility (below the UI; the audio threads are real-time and unaffected either way).
+fn qos_for(path: &Path) -> u32 {
+    if path == clap_text_path() { crate::qos::USER_INITIATED } else { crate::qos::UTILITY }
+}
+
 fn session_with(path: &Path, ep: Ep, threads: usize, units: ort::ep::coreml::ComputeUnits) -> Result<Session, String> {
     if !path.exists() {
         return Err(format!(
@@ -75,6 +103,8 @@ fn session_with(path: &Path, ep: Ep, threads: usize, units: ort::ep::coreml::Com
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(e)?
         .with_intra_threads(threads)
+        .map_err(e)?
+        .with_thread_manager(QosThreads(qos_for(path)))
         .map_err(e)?
         // no busy-waiting: CLAP and EffNet run side by side, and the app (playback, Perform) comes first
         .with_config_entry("session.intra_op.allow_spinning", "0")
@@ -306,4 +336,22 @@ pub fn run_allin1(folds: &[usize], parallel: usize, threads: usize, spec: &[f32]
 /// `SUMMIT_ML_EP` / `SUMMIT_ML_THREADS` applied to a model's defaults (for modules with their own session cache).
 pub fn resolve(default_ep: Ep, default_threads: usize) -> (Ep, usize) {
     (ep_for(default_ep), threads(default_threads))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod qos_tests {
+    use ort::environment::ThreadManager;
+
+    /// [perflib] ONNX Runtime pool threads come up at the QoS asked for, not at DEFAULT.
+    #[test]
+    fn ort_pool_threads_get_their_qos() {
+        for q in [crate::qos::UTILITY, crate::qos::USER_INITIATED] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let t = super::QosThreads(q).create(move || tx.send(crate::qos::current()).unwrap()).unwrap();
+            <super::QosThreads as ThreadManager>::join(t).unwrap();
+            assert_eq!(rx.recv().unwrap(), q);
+        }
+        assert_eq!(super::qos_for(&super::clap_text_path()), crate::qos::USER_INITIATED);
+        assert_eq!(super::qos_for(&super::effnet_path()), crate::qos::UTILITY);
+    }
 }

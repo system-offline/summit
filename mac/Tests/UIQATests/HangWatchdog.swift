@@ -24,6 +24,9 @@ import QuartzCore
 final class MainHangWatchdog: @unchecked Sendable {
     struct Stall: CustomStringConvertible {
         var ms: Double
+        /// CPU time the main thread itself burned during the stall (ms): wall time minus being preempted. On a
+        /// loaded machine (other builds, Spotlight) wall time inflates 2–3×; this doesn't, so gates use it.
+        var cpuMs: Double = 0
         var label: String
         var stack: [String]
         /// A frame in the app's own code (the test binary links everything statically, so go by Swift module, and
@@ -35,7 +38,7 @@ final class MainHangWatchdog: @unchecked Sendable {
         var description: String {
             // The top frames, then the app's own frames below them (where the fix goes).
             let own = stack.dropFirst(4).filter(Self.isApp).prefix(14)
-            return String(format: "%.0f ms stall in “%@”\n", ms, label)
+            return String(format: "%.0f ms stall (%.0f ms main-thread CPU) in “%@”\n", ms, cpuMs, label)
                 + (Array(stack.prefix(4)) + ["    …"] + own).map { "    " + $0 }.joined(separator: "\n")
         }
     }
@@ -112,6 +115,18 @@ final class MainHangWatchdog: @unchecked Sendable {
     }
 
     private var heartbeat: Timer?
+    private var cpuAtBeat = 0.0
+    /// The main thread's user + system CPU time (s).
+    private func mainCPU() -> Double {
+        var info = thread_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<thread_basic_info>.size / MemoryLayout<natural_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { thread_info(mainPort, thread_flavor_t(THREAD_BASIC_INFO), $0, &count) }
+        }
+        guard kr == KERN_SUCCESS else { return 0 }
+        func s(_ t: time_value_t) -> Double { Double(t.seconds) + Double(t.microseconds) / 1e6 }
+        return s(info.user_time) + s(info.system_time)
+    }
     private var lastBeat = 0.0
     private func beat() { let now = CACurrentMediaTime(); lock.withLock { lastBeat = now } }
 
@@ -125,6 +140,8 @@ final class MainHangWatchdog: @unchecked Sendable {
             let now = CACurrentMediaTime()
             let (last, isPaused) = lock.withLock { (lastBeat, _paused) }
             let gap = now - last
+            let cpu = mainCPU()
+            if gap <= period * 2 { cpuAtBeat = cpu }
             if gap > period + threshold {
                 if captured == nil {   // stalled: grab the main thread's stack once, mid-stall
                     gapStart = last
@@ -141,7 +158,7 @@ final class MainHangWatchdog: @unchecked Sendable {
                     if !pausedAtCapture, !_paused {
                         if ms > _longest.0 * 1000 { _longest = (ms / 1000, labelAtCapture) }
                         if ms > threshold * 1000 {
-                            _stalls.append(Stall(ms: ms, label: labelAtCapture, stack: stack.map(Self.symbol)))
+                            _stalls.append(Stall(ms: ms, cpuMs: (cpu - cpuAtBeat) * 1000, label: labelAtCapture, stack: stack.map(Self.symbol)))
                         }
                     }
                 }

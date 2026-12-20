@@ -101,6 +101,22 @@ public struct TrackSort: Equatable, Sendable {
     /// NSString once) instead of in every comparison. Same comparator, same input order, so the same result as
     /// sorting the tracks directly; 50,000 rows by Key went from ~780 ms to a fraction of that on the main thread.
     @MainActor public func apply(_ tracks: [Track]) -> [Track] {
+        var tagKeys: [String]? = nil
+        if column == .tags {
+            var first: [String: String] = [:]
+            tagKeys = tracks.map { t in
+                if let f = first[t.id] { return f }
+                let f = TrackTagChips.chips(t.id).first?.name ?? "~"
+                first[t.id] = f
+                return f
+            }
+        }
+        return sorted(tracks, tagKeys: tagKeys)
+    }
+
+    /// [perflib] The sort itself, callable off the main actor (big tables sort in the background); `tagKeys` = each
+    /// row's first tag name, needed only for the Tags column.
+    public func sorted(_ tracks: [Track], tagKeys: [String]? = nil) -> [Track] {
         var order = Array(tracks.indices)
         func strings(_ f: (Track) -> String) -> [NSString] { tracks.map { f($0) as NSString } }
         func std(_ a: NSString, _ b: NSString) -> ComparisonResult { a.localizedStandardCompare(b as String) }
@@ -141,13 +157,7 @@ public struct TrackSort: Equatable, Sendable {
             let k = tracks.map(\.ext)
             order.sort { (k[$0], index[$0]) < (k[$1], index[$1]) }
         case .tags:
-            var first: [String: NSString] = [:]
-            let k: [NSString] = tracks.map { t in
-                if let f = first[t.id] { return f }
-                let f = (TrackTagChips.chips(t.id).first?.name ?? "~") as NSString
-                first[t.id] = f
-                return f
-            }
+            let k: [NSString] = (tagKeys ?? Array(repeating: "~", count: tracks.count)).map { $0 as NSString }
             order.sort {
                 let r = std(k[$0], k[$1])
                 return r == .orderedSame ? index[$0] < index[$1] : r == .orderedAscending
@@ -215,6 +225,9 @@ public struct TrackTable: NSViewRepresentable {
     }
 
     public func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    /// [perflib] Tables with at least this many rows sort off the main thread.
+    @MainActor public static var backgroundSortRows = 8_000
 
     /// [library] ⌥-drop of one track onto another (any track table): the app remembers the pair (dragged → onto).
     @MainActor public static var onPairDrop: ((_ dragged: String, _ onto: String) -> Void)?
@@ -297,6 +310,7 @@ public struct TrackTable: NSViewRepresentable {
         var lastPlaying: String?
         var lastReveal: String?
         var applyingSelection = false
+        var sortGeneration = 0
 
         init(_ p: TrackTable) {
             parent = p
@@ -329,11 +343,22 @@ public struct TrackTable: NSViewRepresentable {
             if force || p.tracks != lastSource || p.sort != lastSort {
                 lastSource = p.tracks
                 lastSort = p.sort
-                rows = p.sort?.apply(p.tracks) ?? p.tracks
-                rowOf = Dictionary(rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
-                table.reloadData()
+                sortGeneration &+= 1
+                if let sort = p.sort, sort.column != .tags, p.tracks.count >= TrackTable.backgroundSortRows {
+                    // [perflib] A big table sorts in the background (title / artist sorts of 50,000 rows take
+                    // hundreds of ms of collation); the current rows stay up and interactive until it lands.
+                    let gen = sortGeneration, src = p.tracks
+                    table.sortDescriptors = [NSSortDescriptor(key: sort.column.rawValue, ascending: sort.ascending)]
+                    Task { @MainActor [weak self] in
+                        let sorted = await Task.detached(priority: .userInitiated) { sort.sorted(src) }.value
+                        guard let self, self.sortGeneration == gen else { return }
+                        self.install(sorted)
+                    }
+                    return
+                }
+                install(p.sort?.apply(p.tracks) ?? p.tracks)
                 table.sortDescriptors = p.sort.map { [NSSortDescriptor(key: $0.column.rawValue, ascending: $0.ascending)] } ?? []
-                lastPlaying = p.playingID
+                return
             } else if p.playingID != lastPlaying {
                 let changed = [lastPlaying, p.playingID].compactMap { $0.flatMap { rowOf[$0] } }
                 lastPlaying = p.playingID
@@ -341,6 +366,21 @@ public struct TrackTable: NSViewRepresentable {
                     table.reloadData(forRowIndexes: IndexSet(changed), columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
                 }
             }
+            syncSelectionAndReveal(p)
+        }
+
+        /// [perflib] Show these rows, then put the selection / reveal / playing state back on them.
+        func install(_ newRows: [Track]) {
+            guard let table else { return }
+            rows = newRows
+            rowOf = Dictionary(rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+            table.reloadData()
+            lastPlaying = parent.playingID
+            syncSelectionAndReveal(parent)
+        }
+
+        func syncSelectionAndReveal(_ p: TrackTable) {
+            guard let table else { return }
             let want = IndexSet(p.selection.compactMap { rowOf[$0] })
             if want != table.selectedRowIndexes {
                 applyingSelection = true

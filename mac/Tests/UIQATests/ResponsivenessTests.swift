@@ -66,7 +66,10 @@ extension UIQA {
         TagsUI.shared.install(app, load: false)
     }
 
-    struct Step { var name: String; var ms: Double; var first: Bool }
+    /// `ms` wall time, `cpu` the main thread's own CPU time over the step (what the gates use: wall time inflates
+    /// 2–3× when the machine is busy with other builds, CPU time doesn't).
+    struct Step { var name: String; var ms: Double; var cpu: Double; var first: Bool }
+    static func threadCPU() -> Double { var t = timespec(); clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return Double(t.tv_sec) + Double(t.tv_nsec) / 1e9 }
 
     final class Run {
         let h: UIHost
@@ -79,11 +82,11 @@ extension UIQA {
         @MainActor func step(_ name: String, first: Bool = false, settle: Double = 0.08, _ action: () -> Void) {
             dog.label = name
             dog.paused = first   // a first visit is timed against its own budget, not the stall budget
-            let t0 = CACurrentMediaTime()
+            let t0 = CACurrentMediaTime(), c0 = ResponsivenessTests.threadCPU()
             action()
             h.pump(0.0)   // one run-loop turn: SwiftUI's update + layout + display
-            let ms = (CACurrentMediaTime() - t0) * 1000
-            steps.append(Step(name: name, ms: ms, first: first))
+            let ms = (CACurrentMediaTime() - t0) * 1000, cpu = (ResponsivenessTests.threadCPU() - c0) * 1000
+            steps.append(Step(name: name, ms: ms, cpu: cpu, first: first))
             h.pump(first ? 0.25 : settle)
             dog.paused = false
         }
@@ -179,7 +182,7 @@ extension UIQA {
                 r.step("library again") { app.router.go(.library, "songs") }
 
                 dog.stop()
-                let report = r.steps.map { String(format: "  %7.1f ms  %@%@", $0.ms, $0.name, $0.first ? " [first visit]" : "") }.joined(separator: "\n")
+                let report = r.steps.map { String(format: "  %7.1f ms (cpu %6.1f)  %@%@", $0.ms, $0.cpu, $0.name, $0.first ? " [first visit]" : "") }.joined(separator: "\n")
                 if ProcessInfo.processInfo.environment["SUMMIT_PERF_REPORT"] != nil || !dog.stalls.isEmpty {
                     print("perflib n=\(n): host+first render \(Int(launchMs)) ms\n" + report)
                 }
@@ -187,15 +190,15 @@ extension UIQA {
                 print(String(format: "perflib n=%d: %d steps, worst interaction %.1f ms (%@), longest main-queue wait %.0f ms (%@), stalls %d",
                              n, r.steps.count, worst?.ms ?? 0, worst?.name ?? "", dog.longest.ms, dog.longest.label, dog.stalls.count))
                 var knownIssues: [String] = []
-                for s in r.steps where s.first && s.ms >= Self.firstVisitBudgetMs {
-                    let msg = "n=\(n): \(s.name) took \(Int(s.ms)) ms (budget \(Int(Self.firstVisitBudgetMs)))"
+                for s in r.steps where s.first && s.cpu >= Self.firstVisitBudgetMs {
+                    let msg = "n=\(n): \(s.name) took \(Int(s.cpu)) ms main-thread CPU (\(Int(s.ms)) ms wall) (budget \(Int(Self.firstVisitBudgetMs)))"
                     if Self.isKnown(s.name, n: n) { knownIssues.append(msg) } else { Issue.record(Comment(rawValue: msg)) }
                 }
-                for s in r.steps where !s.first && s.ms >= Self.stallMs {
-                    let msg = "n=\(n): \(s.name) took \(Int(s.ms)) ms (budget \(Int(Self.stallMs)))"
+                for s in r.steps where !s.first && s.cpu >= Self.stallMs {
+                    let msg = "n=\(n): \(s.name) took \(Int(s.cpu)) ms main-thread CPU (\(Int(s.ms)) ms wall) (budget \(Int(Self.stallMs)))"
                     if Self.isKnown(s.name, n: n) { knownIssues.append(msg) } else { Issue.record(Comment(rawValue: msg)) }
                 }
-                let stalls = dog.stalls.filter { !Self.isKnown($0.label, n: n) }
+                let stalls = dog.stalls.filter { !Self.isKnown($0.label, n: n) && $0.cpuMs >= Self.stallMs }
                 if !knownIssues.isEmpty || dog.stalls.count > stalls.count {
                     print("perflib n=\(n): known (not failed):\n  " + knownIssues.joined(separator: "\n  ")
                           + "\n" + dog.stalls.filter { Self.isKnown($0.label, n: n) }.map(\.description).joined(separator: "\n"))
@@ -240,9 +243,9 @@ extension UIQA {
         let big = try Self.payload(50_000).tracks
         var worst = (0.0, "")
         for c in [TrackColumn.title, .artist, .album, .bpm, .key, .time] {
-            let t0 = CACurrentMediaTime()
+            let t0 = Self.threadCPU()
             _ = TrackSort(c).apply(big)
-            let ms = (CACurrentMediaTime() - t0) * 1000
+            let ms = (Self.threadCPU() - t0) * 1000   // CPU time: stable on a busy machine
             print(String(format: "perflib sort 50k by %@: %.1f ms", c.rawValue, ms))
             if ms > worst.0 { worst = (ms, c.rawValue) }
         }
