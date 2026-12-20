@@ -34,17 +34,31 @@ enum UIAnchors {
     static var frames: [String: CGRect] = [:]
     /// [fixperf] Ideal sizes recorded by `uiFitAnchor`.
     static var ideals: [String: CGSize] = [:]
+    /// [uifuzz] Which copy of each anchored view wrote its frame (see UIAnchorProbe).
+    static var owners: [String: UUID] = [:]
 }
 
 private struct UIAnchorModifier: ViewModifier {
     let id: String
     func body(content: Content) -> some View {
-        content.background(GeometryReader { g in
-            let f = g.frame(in: .global)
-            Color.clear
-                .onAppear { UIAnchors.frames[id] = f }
-                .onChange(of: f) { _, n in UIAnchors.frames[id] = n }
-                .onDisappear { if UIAnchors.frames[id] == f { UIAnchors.frames[id] = nil } }
-        })
+        content.background(GeometryReader { g in UIAnchorProbe(id: id, f: g.frame(in: .global)) })
+    }
+}
+
+/// [uifuzz] The reader's child, owning its anchor: when SwiftUI rebuilds it (a screen switch), the new copy appears
+/// before the old one disappears, often at the same frame. The old check (remove on disappear if the frame is
+/// unchanged) dropped the live copy's anchor (`shell.main` vanished after every screen switch); now only the copy that
+/// wrote the frame last may update or remove it.
+private struct UIAnchorProbe: View {
+    let id: String
+    let f: CGRect
+    @State private var token = UUID()
+    var body: some View {
+        Color.clear
+            .onAppear { UIAnchors.frames[id] = f; UIAnchors.owners[id] = token }
+            .onChange(of: f) { _, n in
+                if UIAnchors.owners[id] == nil || UIAnchors.owners[id] == token { UIAnchors.frames[id] = n; UIAnchors.owners[id] = token }
+            }
+            .onDisappear { if UIAnchors.owners[id] == token { UIAnchors.frames[id] = nil; UIAnchors.owners[id] = nil } }
     }
 }

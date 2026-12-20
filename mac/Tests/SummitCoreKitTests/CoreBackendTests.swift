@@ -194,6 +194,17 @@ func makeLegacy(_ path: String) {
         core.analysisEnabled = false
         await core.start(api: api)
         let b = try #require(core.paths?.backups)
+        // The test library is imported in the background (at background QoS): wait for its 5 tracks before backing up.
+        func trackCount() -> Int32 {
+            var h: OpaquePointer?
+            guard sqlite3_open_v2(core.paths!.db.path, &h, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return 0 }
+            defer { sqlite3_close(h) }
+            var q: OpaquePointer?
+            guard sqlite3_prepare_v2(h, "SELECT COUNT(*) FROM tracks", -1, &q, nil) == SQLITE_OK else { return 0 }
+            defer { sqlite3_finalize(q) }
+            return sqlite3_step(q) == SQLITE_ROW ? sqlite3_column_int(q, 0) : 0
+        }
+        for _ in 0..<200 where trackCount() < 5 { try await Task.sleep(for: .milliseconds(25)) }
         try FileManager.default.createDirectory(at: b, withIntermediateDirectories: true)
         for d in 1...9 { FileManager.default.createFile(atPath: b.appendingPathComponent(String(format: "summit-core-2026-11-%02d.db", d)).path, contents: Data()) }
         #expect(CoreModel.backup(paths: core.paths!, backend: core.backend!, force: false) == nil)

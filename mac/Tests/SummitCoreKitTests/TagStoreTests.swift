@@ -86,6 +86,51 @@ private func dbStatus(_ dir: URL, uid: String, tag: Int) -> String? {
         #expect(s.confirmed == before)
     }
 
+    /// [tagpanel] The tag panel's checkboxes: all / some / none across a selection; a click on mixed or empty adds to
+    /// all, on checked removes from all; each click one undo step.
+    @Test func panelTriStateToggle() async throws {
+        #expect(TagCheck(0, of: 3) == .off && TagCheck(2, of: 3) == .mixed && TagCheck(3, of: 3) == .on && TagCheck(1, of: 1) == .on)
+        #expect(TagCheck(0, of: 0) == .off && TagCheck.mixed.clickAdds && TagCheck.off.clickAdds && !TagCheck.on.clickAdds)
+        let (dir, core, _, s, um) = try await started()
+        defer { core.stop(); try? FileManager.default.removeItem(at: dir) }
+        let feel = try #require(s.category(named: "Feel"))
+        let tag = try #require(await s.create(name: "Rolling", category: feel.id))
+        let sel = ["t0", "t1", "t2"]
+        um.beginUndoGrouping(); s.add(tag, to: ["t0"]); um.endUndoGrouping()
+        await s.settle()
+        um.removeAllActions()
+        #expect(s.checks(sel)[tag] == .mixed)
+        #expect(s.checks(["t0"])[tag] == .on)
+        #expect(s.checks(["t1"])[tag] == nil, "none: no entry (off)")
+        // Mixed → all.
+        um.beginUndoGrouping(); #expect(s.toggle(tag, for: sel) == 2); um.endUndoGrouping()
+        #expect(s.checks(sel)[tag] == .on, "instant, before the write")
+        await s.settle()
+        #expect(dbStatus(dir, uid: "t2", tag: tag) == "confirmed/user")
+        // Checked → none.
+        um.beginUndoGrouping(); #expect(s.toggle(tag, for: sel) == 3); um.endUndoGrouping()
+        #expect(s.checks(sel)[tag] == nil)
+        await s.settle()
+        // One undo each: back to all, then back to mixed.
+        um.undo(); await s.settle()
+        #expect(s.checks(sel)[tag] == .on)
+        um.undo(); await s.settle()
+        #expect(s.checks(sel)[tag] == .mixed)
+        #expect(dbStatus(dir, uid: "t1", tag: tag) == nil)
+        // A big selection is one batch: one undo step.
+        let many = (0..<100).map { "t\($0)" }
+        um.removeAllActions()
+        um.beginUndoGrouping(); s.toggle(tag, for: many); um.endUndoGrouping()
+        #expect(s.checks(many)[tag] == .on || s.checks(many)[tag] == .mixed)
+        await s.settle()
+        um.undo(); await s.settle()
+        #expect(s.checks(sel)[tag] == .mixed)
+        #expect(!um.canUndo)
+        // A tag in a new category (made by name).
+        let fresh = try #require(await s.create(name: "Glassy", categoryName: "Texture"))
+        #expect(s.category(named: "Texture") != nil && s.tag(fresh)?.name == "Glassy")
+    }
+
     @Test func rejectedStaysRejected() async throws {
         let (dir, core, api, s, um) = try await started()
         defer { core.stop(); try? FileManager.default.removeItem(at: dir) }

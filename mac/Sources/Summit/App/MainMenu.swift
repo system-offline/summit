@@ -59,6 +59,7 @@ enum MainMenu {
             item("Find…", "f") { r.focusSearch() },
             .separator(),
             item(TagS.tagSelection, "t") { TagsUI.shared.openPalette() },   // [tagui] ⌘T: tag the selected tracks
+            item(TagPanelS.menuItem, "t", [.command, .option]) { TagPanelPrefs.toggle() },   // [tagpanel] ⌥⌘T
         ])
         var view: [NSMenuItem] = [
             item("Toggle Sidebar", "s", [.command, .control]) {

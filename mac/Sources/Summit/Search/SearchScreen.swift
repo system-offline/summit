@@ -19,6 +19,8 @@ struct SearchScreen: View {
     @State private var seq = 0
     @State private var sim: [Int] = []
     @State private var simBusy = false
+    /// The seed has no sound fingerprint yet (a new track still being analysed): say so in place and retry by itself.
+    @State private var simWaiting = false
     @State private var songSel = Set<String>()
     @State private var rowSel = Set<String>()
     @State private var rowAnchor: String?
@@ -300,7 +302,17 @@ struct SearchScreen: View {
                     TrackRowList(indices: sim, showRegion: true, space: space, label: L("similarTo", ["x": seed.title]), selection: $rowSel, anchor: $rowAnchor)
                 }
                 .opacity(simBusy ? 0.45 : 1)
-                if simBusy { IndeterminateBar() }
+                if simBusy || simWaiting { IndeterminateBar() }
+                if simWaiting {
+                    VStack(spacing: Tokens.s2) {
+                        Text(L("search.simWaitHead", en: "Summit is still listening to this track"))
+                            .font(Typo.body(14, .semibold)).foregroundStyle(Tokens.text)
+                        Text(L("search.simWaitBody", en: "New tracks are analyzed in the background, usually within a few minutes. Its similar songs appear here by themselves."))
+                            .font(Typo.small).foregroundStyle(Tokens.muted).multilineTextAlignment(.center).frame(maxWidth: 420)
+                    }
+                    .padding(.top, Tokens.s6 * 2)
+                    .uiAnchor("search.simWaiting")
+                }
             }
         }
         .task(id: "\(seed.index):\(browse.similarN):\(space)") { await loadSimilar(seed.index) }
@@ -310,13 +322,28 @@ struct SearchScreen: View {
         seq += 1
         let my = seq
         simBusy = true
-        do {
-            let r = try await browse.neighbors(api: model.api, of: i, k: browse.similarN, space: space)
-            guard my == seq else { return }
-            sim = r
-        } catch {
-            guard my == seq else { return }
-            model.toasts.error(error, prefix: L("ctx.similar"))
+        simWaiting = false
+        // A new track has no sound fingerprint until background analysis reaches it: wait in place (retrying every
+        // few seconds while this view is open) instead of an error toast. Other errors still toast.
+        for _ in 0..<240 {
+            do {
+                let r = try await browse.neighbors(api: model.api, of: i, k: browse.similarN, space: space)
+                guard my == seq else { return }
+                sim = r
+                simWaiting = false
+                break
+            } catch {
+                guard my == seq else { return }
+                guard "\(error) \(error.localizedDescription)".contains("no sound fingerprint yet") else {
+                    model.toasts.error(error, prefix: L("ctx.similar"))
+                    break
+                }
+                sim = []
+                simWaiting = true
+                simBusy = false
+                try? await Task.sleep(for: .seconds(5))
+                if Task.isCancelled || my != seq { return }
+            }
         }
         if my == seq { simBusy = false }
     }

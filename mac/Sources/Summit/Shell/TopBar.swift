@@ -23,6 +23,7 @@ struct TopBar: View {
             IconButton("chevron.right", size: 12, help: L("fwdTip")) { router.forward() }.disabled(!router.canGoForward)
             Text(router.screen.title).titleStyle(14).padding(.leading, Tokens.s2)
                 .lineLimit(1)
+                .uiAnchor("topbar.title")
             Spacer(minLength: Tokens.s4)
             StemsActivityButton()   // Stems: "STEMS 3/12 · 1:10" while preparing (StemsQueue.swift)
             ToolsButton()
