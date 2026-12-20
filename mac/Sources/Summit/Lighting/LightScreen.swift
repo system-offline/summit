@@ -9,8 +9,8 @@ struct LightScreen: View {
     @Environment(AppModel.self) private var app
     @State private var demo = VizDemoSource(venue: .active)   // [spatial] the rig's venue (pixel bars when set)
     @AppStorage("light.side") private var side = "tracks"
-    /// Right panel width (drag its left edge; double-click resets).
-    @AppStorage("light.panelWidth") private var panelWidth = 420.0
+    /// Right panel width (drag its left edge; double-click resets). 0 = the default for the window's width.
+    @AppStorage("light.panelWidth") private var panelWidth = 0.0
     @AppStorage("light.view") private var lightView = "stage"   // [video] stage | videos
     private var m: LightModel { LightModel.shared }
     private var perf: PerformModel { PerformModel.shared }
@@ -48,7 +48,7 @@ struct LightScreen: View {
                     }
                     .frame(minWidth: 0, maxWidth: .infinity)
                     .uiAnchor("light.stageColumn")   // [uifix] layout tests
-                    LightPanelDivider(width: $panelWidth, maxWidth: Self.panelMax(geo.size.width))
+                    LightPanelDivider(width: $panelWidth, shown: Self.panelShown(panelWidth, geo.size.width), maxWidth: Self.panelMax(geo.size.width))
                     VStack(spacing: 0) {
                         Segmented(selection: $side, options: [("tracks", L("light.side.tracks", en: "Tracks", ja: "曲")),
                                                               ("shows", L("light.side.shows", en: "Light shows", ja: "ライトショー")),
@@ -62,7 +62,7 @@ struct LightScreen: View {
                         else if (m.snapshotSide ?? side) == "pixels" { LightPixelPanel() }   // [pixels]
                         else { LightBrowser() }
                     }
-                    .frame(width: min(max(narrow && panelWidth == 420 ? 300 : panelWidth, 280), Self.panelMax(geo.size.width)))   // default 300 when narrow
+                    .frame(width: Self.panelShown(panelWidth, geo.size.width))
                     .uiAnchor("light.panel")   // [uifix] layout tests
                 }
                 }   // [video]
@@ -110,6 +110,12 @@ struct LightScreen: View {
     /// window, the whole screen re-centred, and the deck strip above slid right as you dragged the divider.)
     static let stageMin: Double = 520
     static func panelMax(_ width: Double) -> Double { max(280, min(width * 0.6, width - stageMin - 1)) }
+    /// [fixlight] The panel's default: 420, or 300 in a narrow window. Double-click on the divider goes back to it
+    /// (stored as 0), so "reset" always shows the default and a chosen 420 stays 420 (QA lighting.md 18).
+    static func panelDefault(_ width: Double) -> Double { width < 1000 ? 300 : 420 }
+    static func panelShown(_ stored: Double, _ width: Double) -> Double {
+        min(max(stored > 0 ? stored : panelDefault(width), 280), panelMax(width))
+    }
 
     private func followDeck(_ r: Int?) {
         if let r, r < perf.trackIDs.count, let id = perf.trackIDs[r] { m.selectedID = id }
@@ -402,8 +408,17 @@ struct LightStatusLine: View {
     var body: some View {
         HStack(spacing: Tokens.s3) {
             Image(systemName: "rectangle.3.group").font(.system(size: 10)).foregroundStyle(Tokens.faint)
-            Text(venueText).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1).truncationMode(.middle)
-                .help(m.venueSource ?? "")
+            // [fixlight] The venue goes first: whole if it fits, else its name and fixture count, never cut in the
+            // middle (it used to read "Venue…MX 1, 2" with a wide panel; QA lighting.md 8). The source status and
+            // the render time give way before it.
+            ViewThatFits(in: .horizontal) {
+                Text(venueText).fixedSize()
+                Text(venueShort).fixedSize()
+                Text(venueShort).lineLimit(1)
+            }
+            .font(Typo.small).foregroundStyle(Tokens.muted)
+            .layoutPriority(1)
+            .help([venueText, m.venueSource ?? ""].filter { !$0.isEmpty }.joined(separator: "\n"))
             Hairline(.vertical).frame(height: 14)
             LightSourceMenu()
             if !narrow { LightSourceStatusText().layoutPriority(-1) }
@@ -437,6 +452,11 @@ struct LightStatusLine: View {
                   systemImage: m.outputOK ? "checkmark.circle.fill" : "clock")
                 .font(Typo.small).foregroundStyle(m.outputOK ? Tokens.green : Tokens.tube).lineLimit(1)
         }
+    }
+
+    private var venueShort: String {
+        guard let v = m.venue else { return L("light.venue.none.short", en: "Venue MAIN: not imported yet", ja: "会場 MAIN：未読み込み") }
+        return L("light.venue.short", en: "{name} · {n} fixtures", ja: "{name}・{n} 台", ["name": v.name, "n": v.fixtures.count])
     }
 
     private var venueText: String {
@@ -553,24 +573,35 @@ enum LightNames {
     }
 }
 
-/// Drag to resize the Tracks / Light shows panel (280 pt … 60 % of the screen); double-click resets to 420.
+/// Drag to resize the Tracks / Light shows panel (280 pt … 60 % of the screen); double-click goes back to the default.
 struct LightPanelDivider: View {
     @Binding var width: Double
+    /// The width on screen (the stored value may be 0 = default).
+    var shown: Double
     var maxWidth: Double
     @State private var start: Double?
     @State private var hover = false
+    /// [fixlight] Whether this divider pushed the resize cursor: push and pop stay balanced even when the view
+    /// re-lays out or goes away mid-hover (the cursor used to stick).
+    @State private var pushed = false
     var body: some View {
         Rectangle().fill(hover || start != nil ? Tokens.sign.opacity(0.6) : Tokens.line)
             .frame(width: 1)
             .overlay(Color.clear.frame(width: 7).contentShape(Rectangle())
-                .onHover { h in hover = h; if h { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+                .onHover { h in hover = h; setCursor(h || start != nil) }
                 .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { g in
-                        if start == nil { start = width }
-                        width = min(max((start ?? width) - g.translation.width, 280), max(280, maxWidth))
+                        if start == nil { start = shown }
+                        width = min(max((start ?? shown) - g.translation.width, 280), max(280, maxWidth))
                     }
-                    .onEnded { _ in start = nil })
-                .onTapGesture(count: 2) { width = 420 })
+                    .onEnded { _ in start = nil; setCursor(hover) })
+                .onTapGesture(count: 2) { width = 0 })
+            .onDisappear { setCursor(false) }
             .help(L("light.panel.resize", en: "Drag to resize · double-click to reset", ja: "ドラッグで幅を変更・ダブルクリックで戻す"))
+    }
+
+    private func setCursor(_ on: Bool) {
+        if on && !pushed { NSCursor.resizeLeftRight.push(); pushed = true }
+        else if !on && pushed { NSCursor.pop(); pushed = false }
     }
 }

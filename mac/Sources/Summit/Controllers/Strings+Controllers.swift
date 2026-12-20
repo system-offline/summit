@@ -11,6 +11,7 @@ enum CtlS {
     static var connect: String { L("ctl.connect", en: "Connect", ja: "接続") }
     static var connected: String { L("ctl.connected", en: "Connected", ja: "接続中") }
     static var azNote: String { L("ctl.az", en: "Handled by the XDJ-AZ integration (Perform)", ja: "XDJ-AZ 連携が担当（パフォーム）") }
+    static var audioOffShort: String { L("ctl.audiooff.short", en: "Audio is off: nothing connected.", ja: "オーディオ停止中：接続なし") }   // [fixlight]
     static var needsAudio: String { L("ctl.needsaudio", en: "Controllers run inside Perform's engine. Start audio to connect one, watch its messages and learn controls.", ja: "コントローラーはパフォームのエンジン内で動きます。接続・モニター・ラーンにはオーディオを開始してください。") }
     static var startAudio: String { L("ctl.startaudio", en: "Start audio", ja: "オーディオ開始") }
     static var maps: String { L("ctl.maps", en: "Mappings", ja: "マッピング") }

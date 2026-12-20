@@ -149,6 +149,78 @@ extension UIQA {
 }
 }
 
+/// [fixlight] The rest of the Lighting QA round (mac/QA/lighting.md) at every full-screen size.
+extension UIQA {
+@MainActor @Suite(.serialized) struct LightingPanelTests {
+    /// QA 6: the Perception test is folded to one line under the Light shows list (it used to take the bottom of
+    /// the panel and slice the list); the list keeps most of the panel, nothing overlaps.
+    @Test(arguments: UIHost.fullScreenSizes)
+    func perceptionTestDoesNotSqueezeTheShowsList(_ size: CGSize) async throws {
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        let d = UserDefaults.standard
+        let keep = ["light.filter", "light.perception.open", "light.panelWidth"].map { ($0, d.object(forKey: $0)) }
+        defer { for (k, v) in keep { if let v { d.set(v, forKey: k) } else { d.removeObject(forKey: k) } }; LightModel.shared.snapshotSide = nil }
+        d.set("all", forKey: "light.filter")
+        d.removeObject(forKey: "light.perception.open")
+        d.set(420.0, forKey: "light.panelWidth")
+        LightModel.shared.snapshotSide = "shows"
+        let app = AppModel(route: Route(.lighting), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: size) { RootView().environment(app) }
+        defer { h.close() }
+        h.pump(0.8)
+        let at = "\(Int(size.width))×\(Int(size.height))"
+        guard let list = h.frame("light.shows.list"), let pt = h.frame("light.perception"), let panel = h.frame("light.panel") else {
+            Issue.record("\(at): anchors missing \(UIAnchors.frames.keys.filter { $0.hasPrefix("light.") }.sorted())"); return
+        }
+        #expect(pt.height <= 40, "\(at): perception test takes \(pt.height) pt while folded")
+        #expect(list.maxY <= pt.minY + 0.5, "\(at): list \(list) runs under the perception test \(pt)")
+        #expect(list.height >= panel.height * 0.55, "\(at): the shows list gets \(list.height) of \(panel.height) pt")
+        #expect(UIGeometry.outside(["pt": pt, "list": list], bounds: panel).isEmpty, "\(at): outside the panel")
+            }
+    }
+
+    /// QA 10: Lighting › Videos has no pads, deck chips, Hold or "Without a show" (they act on nothing there).
+    @Test func videosViewHasNoLightingControls() async throws {
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        let d = UserDefaults.standard
+        let keep = d.object(forKey: "light.view")
+        defer { if let keep { d.set(keep, forKey: "light.view") } else { d.removeObject(forKey: "light.view") } }
+        d.set("videos", forKey: "light.view")
+        let app = AppModel(route: Route(.lighting), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close() }
+        h.pump(0.8)
+        #expect(h.frames(prefix: "light.tb.").isEmpty, "Videos shows lighting controls: \(h.frames(prefix: "light.tb.").keys.sorted())")
+        #expect((h.frame("light.toolbar")?.height ?? 999) < 50)
+            }
+    }
+
+    /// QA 14: the Controllers tabs start at the content's left padding, not ~85 pt in.
+    @Test(arguments: UIHost.fullScreenSizes)
+    func controllerTabsAlignLeft(_ size: CGSize) async throws {
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        let app = AppModel(route: Route(.controllers), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        for lang in [Lang.en, .ja] {
+            Localizer.shared.setTemporarily(lang)
+            let h = UIHost(size: size) { RootView().environment(app) }
+            h.pump(0.6)
+            if let tabs = h.frame("ctl.tabs"), let screen = h.frame("ctl.screen") {
+                #expect(abs(tabs.minX - screen.minX - Tokens.s4) < 1, "\(Int(size.width)) \(lang.rawValue): tabs at \(tabs.minX - screen.minX) pt from the edge")
+            } else { Issue.record("controllers anchors missing") }
+            h.close()
+        }
+        Localizer.shared.setTemporarily(.en)
+            }
+    }
+}
+}
+
 /// [fixlight] Screenshots at exact full-screen sizes (the snapshot tool's windows are clamped to the display):
 /// `SUMMIT_UIQA_SHOTS=<dir> scripts/uiqa.sh --filter LightingShots` writes one PNG per state. Off otherwise.
 extension UIHost {
