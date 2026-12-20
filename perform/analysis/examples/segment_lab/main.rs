@@ -212,6 +212,29 @@ fn main() {
                 println!("{}", p.display());
             }
         }
+        // per-bar internals and dsp4's sections as JSON (OUTDIR/<id>.json), for offline feature studies
+        "bars" => {
+            let out = args.get(3).expect("OUTDIR");
+            std::fs::create_dir_all(out).expect("outdir");
+            segment::set_debug(true);
+            for r in &list {
+                let Ok(pcm) = decode_file(Path::new(&r.path), None) else { continue };
+                let a4 = run(&pcm, r, Algo::Dsp4);
+                let Some(d) = segment::take_debug() else { continue };
+                let secs: Vec<serde_json::Value> = a4
+                    .sections
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| {
+                        let info = a4.segmenter.as_ref().and_then(|x| x.sections.get(i));
+                        serde_json::json!({"start": s.start, "end": s.end, "bars": s.bars, "kind": s.kind.as_str(), "function": info.map(|x| x.function.as_str()), "group": info.map(|x| x.group.clone()), "why": s.reason})
+                    })
+                    .collect();
+                let doc = serde_json::json!({"id": r.id, "title": r.title, "genre": r.genre, "bpm": a4.bpm, "bars": d.bars, "e": d.e, "l": d.l, "h": d.h, "voc": d.voc, "kick4": d.kick4, "flux": d.flux, "bands": d.bands, "sections": secs,
+                    "form": a4.segmenter.as_ref().map(|x| format!("{:?}", x.form)), "form_score": a4.segmenter.as_ref().map(|x| x.form_score)});
+                std::fs::write(Path::new(out).join(format!("{}.json", r.id)), serde_json::to_string(&doc).unwrap()).expect("write");
+            }
+        }
         "check" => check::run(&list, &args[3..]),
         _ => eprintln!("unknown command {cmd}"),
     }
