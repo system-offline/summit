@@ -25,8 +25,23 @@ pub use unit::FxUnit;
 pub const FX_UNITS: usize = 3;
 /// The PAD FX unit (`fx_pad` commands).
 pub const PAD_UNIT: usize = 2;
-/// Channel select value for the master bus (0..3 = decks 1..4).
-pub const MASTER: u8 = 4;
+/// Channel select value for the master bus (0..DECKS-1 = decks). Its own value, not "the deck
+/// after the last": the deck count may grow (FFI `PE_FX_MASTER`, Swift `FXChannel.master`).
+pub const MASTER: u8 = 255;
+/// The master's channel value before decks could exceed 4. Clients and saved controller maps
+/// still send it; boundaries (FFI JSON, controller maps) read it as `MASTER` while the app shows
+/// at most 4 decks. Remove the shim when a 5th deck becomes reachable.
+pub const LEGACY_MASTER: u8 = 4;
+
+/// A channel value from outside (FFI, controller map) → engine channel: legacy 4 and anything
+/// past the decks mean the master.
+pub fn channel_from_client(c: u64) -> u8 {
+    if c == LEGACY_MASTER as u64 || c as usize >= crate::command::DECKS {
+        MASTER
+    } else {
+        c as u8
+    }
+}
 /// Beat fractions the beat ◀ ▶ buttons step through (Pioneer: 1/16 … 16, with 3/4).
 pub const BEATS: [f64; 10] = [1.0 / 16.0, 1.0 / 8.0, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0, 8.0, 16.0];
 /// Longest free time (ms mode).

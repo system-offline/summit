@@ -294,7 +294,7 @@ fn malformed_input_to_every_entry_point_returns_an_error() {
 
         // a live engine, bad arguments
         assert_eq!(pe_load(h, 0, ptr::null(), 0.0, ptr::null_mut()), PE_ERR_ARG);
-        for d in [-1, 4, 99, i32::MAX, i32::MIN] {
+        for d in [-1, PE_DECKS as i32, 99, i32::MAX, i32::MIN] {
             assert_eq!(pe_load(h, d, empty.as_ptr(), 120.0, ptr::null_mut()), PE_ERR_ARG, "deck {d}");
             ok(pe_instant_double(h, d, 0), "instant_double");
             ok(pe_instant_double(h, 0, d), "instant_double from");

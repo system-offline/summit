@@ -237,7 +237,24 @@ pub struct Deck {
     lane_buf: [Vec<f32>; crate::fx::LANES],
     /// [fx] This deck's number (for the lane callback).
     pub index: usize,
+    /// [perf] Engine output frame at the start of the block being rendered (set by the core),
+    /// and at the start of the current control chunk.
+    pub clock: u64,
+    clock_now: u64,
+    /// [perf] Key-lock stagger: the stretcher's analysis interval (output frames; its FFT burst
+    /// comes once per interval), and whether priming moves this deck's bursts to its own slot
+    /// (`index` × interval / STRETCH_SLOTS) so decks never burst in the same callback.
+    stretch_iv: usize,
+    pub stagger: bool,
+    stagger_out: Vec<f32>,
+    /// [perf] Engine frame at which the stretcher's next call is due if it runs every chunk
+    /// since priming (its burst phase holds only then).
+    st_next: u64,
 }
+
+/// [perf] Key-lock burst slots per stretcher interval (30 ms at 48 kHz → 180 frames apart, more
+/// than a 128-frame callback, so at most one deck's FFT burst per callback).
+pub const STRETCH_SLOTS: usize = 8;
 
 const FILTER_Q: f32 = 0.9;
 
@@ -356,6 +373,16 @@ impl Deck {
             lane_mask: [0; crate::fx::LANES],
             lane_buf: std::array::from_fn(|_| vec![0f32; 2 * (CTRL * MAX_TEMPO as usize + 8)]),
             index: 0,
+            clock: 0,
+            clock_now: 0,
+            stretch_iv: {
+                // As the stretcher's presets compute it (C++: int(float sampleRate * double)).
+                let k = if cfg!(target_os = "android") { 0.04 } else { 0.03 };
+                if cfg!(feature = "keylock") { (sample_rate as f32 as f64 * k) as usize } else { 0 }
+            },
+            stagger: true,
+            stagger_out: vec![0f32; 2 * CTRL],
+            st_next: 0,
         }
     }
 
@@ -380,6 +407,7 @@ impl Deck {
         while i < n {
             let m = CTRL.min(n - i);
             let chunk = &mut out[2 * i..2 * (i + m)];
+            self.clock_now = self.clock + i as u64;
             self.control(m);
             let lanes = self.lanes_on();
             if self.running {
@@ -1578,6 +1606,11 @@ impl Deck {
         lat + need * tempo + self.stretch_bias * (t_now - 1.0).clamp(-0.05, 0.05)
     }
 
+    /// [perf] Outside `render_fx` (sync, commands) the chunk clock is the block's start.
+    pub(crate) fn clock_sync(&mut self) {
+        self.clock_now = self.clock;
+    }
+
     fn lat_push(&mut self, out: usize, inp: usize) {
         let n = self.lat_hist.len();
         self.lat_hist[self.lat_head] = (out as u32, inp as f32);
@@ -1594,9 +1627,24 @@ impl Deck {
         self.lat_n = 0;
         self.lat_tempo = tempo;
         let head = (self.pos + lat).round().max(0.0);
-        self.read_head = head;
+        // [perf] Stagger: run the stretcher `k` output frames "before now" (on the audio just
+        // before the head, output discarded), so its interval bursts land in this deck's slot
+        // of the engine clock. The audible position and the latency history are unchanged in
+        // meaning: it is as if the deck had been playing k frames longer.
+        let iv = self.stretch_iv as u64;
+        let k = if self.stagger && iv > 0 {
+            let slot = self.index as u64 % STRETCH_SLOTS as u64 * iv / STRETCH_SLOTS as u64;
+            ((self.clock_now % iv + iv - slot) % iv) as usize
+        } else {
+            0
+        };
+        self.st_next = self.clock_now;
+        let k_in = (k as f64 * tempo).round();
+        let k = if head - k_in >= 0.0 && k_in < head { k } else { 0 };
+        let pre_head = if k > 0 { head - (k as f64 * tempo).round() } else { head };
+        self.read_head = pre_head;
         self.stretch_frac = 0.0;
-        let h = (head as usize).min(track.frames);
+        let h = (pre_head as usize).min(track.frames);
         let prime = (3.0 * self.in_lat) as usize + 64;
         let start = h.saturating_sub(prime);
         if h > start {
@@ -1606,10 +1654,48 @@ impl Deck {
                 st.seek(&track.samples[2 * start..2 * h], tempo);
             }
         }
+        if k > 0 {
+            let co = self.stems.coefs();
+            let set = if self.stems.active() { self.stems.set.as_deref() } else { None };
+            let (mut done, mut used, mut frac, mut rh) = (0usize, 0usize, 0.0f64, pre_head);
+            while done < k {
+                let m = CTRL.min(k - done);
+                let inf = frac + m as f64 * tempo;
+                let in_n = (inf.floor() as usize).min(self.in_buf.len() / 2);
+                frac = inf - in_n as f64;
+                for f in 0..in_n {
+                    let i = rh as usize + f;
+                    let y = if i < track.frames {
+                        match set {
+                            Some(s) => crate::stems::frame(&track.samples, s, &co, i),
+                            None => [track.samples[2 * i], track.samples[2 * i + 1]],
+                        }
+                    } else {
+                        [0.0, 0.0]
+                    };
+                    self.in_buf[2 * f] = y[0];
+                    self.in_buf[2 * f + 1] = y[1];
+                }
+                rh += in_n as f64;
+                st.process(&self.in_buf[..2 * in_n], &mut self.stagger_out[..2 * m]);
+                done += m;
+                used += in_n;
+            }
+            self.read_head = rh;
+            self.stretch_frac = frac;
+            self.lat_push(k, used);
+        }
     }
 
     #[cfg(feature = "keylock")]
     fn render_stretch<L: crate::fx::LaneFx>(&mut self, chunk: &mut [f32], m: usize, lanes: bool, fx: &mut L) {
+        // [perf] The stretcher skipped chunks since it was primed (primed on a chunk the deck
+        // didn't play, or resumed from a pause): its bursts left this deck's slot. Prime again
+        // here (same position, as a seek does) to put them back.
+        if self.stagger && self.st_next != self.clock_now {
+            self.prime_stretch();
+        }
+        self.st_next = self.clock_now + m as u64;
         let tempo = self.tempo();
         let inf = self.stretch_frac + m as f64 * tempo;
         let in_n = (inf.floor() as usize).min(self.in_buf.len() / 2);
@@ -1625,8 +1711,11 @@ impl Deck {
             return;
         };
         let frames = track.frames as f64;
-        let stems = if self.stems.active() { self.stems.set.clone() } else { None };
-        let lset = if lanes { self.stems.set.clone() } else { None };
+        // [perf] Borrow the set for the gather (moved out and back: no refcount traffic).
+        let active = self.stems.active();
+        let set = self.stems.set.take();
+        let stems = if active { set.as_deref() } else { None };
+        let lset = if lanes { set.as_deref() } else { None };
         // Gather input frames from the read head, following the loop and padding past the end.
         let mut h = self.read_head;
         for f in 0..in_n {
@@ -1675,6 +1764,7 @@ impl Deck {
             }
             h += 1.0;
         }
+        self.stems.set = set;
         if lanes {
             let mut tmp = std::mem::take(&mut self.in_buf);
             self.run_lanes(&mut tmp, in_n, fx, true);

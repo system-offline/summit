@@ -19,7 +19,10 @@ use std::collections::VecDeque;
 
 use serde::Serialize;
 
-use crate::command::{Command, HotcueAction, JogMode, MemoryAction, DECKS};
+use crate::command::{Command, HotcueAction, JogMode, MemoryAction};
+
+/// The XDJ-AZ's decks (hardware: 4), whatever the engine's deck count.
+pub const DECKS: usize = 4;
 use crate::midi::LOG_LEN;
 use crate::state::{MidiLogEntry, Snapshot};
 
