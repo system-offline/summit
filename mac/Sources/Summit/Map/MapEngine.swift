@@ -528,7 +528,16 @@ final class MapEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable
 
     // MARK: - display link / render thread
 
+    /// Called each time the canvas enters a window (switching back to Map, entering full screen...).
+    /// A CAMetalLayer that already has a CAMetalDisplayLink throws (NSException) if its drawable
+    /// settings change, so the layer is configured and linked once; re-attaching just resumes frames.
     func attach(layer l: CAMetalLayer) {
+        if layer === l, link != nil { kick(); return }
+        if let old = link {                         // a new layer: the old link drives the old one
+            lock.lock(); old.isPaused = true; paused = true; lock.unlock()
+            old.invalidate()
+            link = nil
+        }
         layer = l
         l.device = device
         l.pixelFormat = MapEngine.pixelFormat
