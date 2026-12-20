@@ -11,6 +11,7 @@
 //! Files are opened read-only and only decoded. One 6-minute track takes well under a second on
 //! one core (see `examples/eval.rs --bench`); `analyze_batch` runs a whole library on N threads.
 
+mod qos; // [perflib]
 pub mod accents; // [accents] accent markers: off-beat stabs, impacts, gaps, … (perform/ACCENTS.md)
 pub mod beats;
 pub mod cues;
@@ -357,9 +358,11 @@ where
 {
     let threads = if threads == 0 { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) } else { threads };
     let next = AtomicUsize::new(0);
+    let q = qos::current(); // [perflib] workers at the caller's QoS (new threads don't inherit it on macOS)
     std::thread::scope(|s| {
         for _ in 0..threads.min(paths.len().max(1)) {
             s.spawn(|| loop {
+                qos::set(q);
                 if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                     break;
                 }
