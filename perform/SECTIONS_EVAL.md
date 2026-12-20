@@ -404,13 +404,13 @@ cargo run --release -p summit_analysis --example section_eval -- --set songheld 
   beat on which the big steps fall, the self-similarity stripes ("bars a-b return at c-d") and vocal entries. Every
   entry that rests on a step was checked per beat. `tools/song_strip.py` draws a strip (mix, vocal stem, labels).
 - `!` in `labels.txt` (`must_hit` in the JSON): a **drop-like entry the lights must hit**: a chorus entry, the
-  re-entry after a bridge or breakdown, the last chorus. 128 of them. Only entries pinned to one bar are flagged
+  re-entry after a bridge or breakdown, the last chorus. 123 of them. Only entries pinned to one bar are flagged
   (a band that comes back two bars before the phrase turns is labelled `?` instead).
 - Two numbers per group for them (the scorer prints them for any set; a set without `!` uses its certain peak entries):
   **lit** = a predicted peak *starts* there, after a non-peak, on the right beat / within a bar: what "the lights hit
   the drop" means. **bound** = any predicted boundary there (the older `peak±1bt`, as counts). Plus peak recall and
   precision per frame.
-- 417 boundaries, 79 uncertain. Confidence: 13 high, 32 medium. 43 of the 45 stored grids are tempo-mapped (a marker
+- 420 boundaries, 87 uncertain. Confidence: 14 high, 31 medium. 43 of the 45 stored grids are tempo-mapped (a marker
   per beat), so `v3` alone runs on its own bar phase there, as in the app; the fused family is put on the grid's bars.
 - Limits: in loud, flat masters (most rock and pop-punk here) verse vs chorus rests on repetition, the vocal stem and
   the known form; "peak" for a chorus that is not louder (Billie Jean, Crazy, It Wasn't Me, The Spins) is by form.
@@ -418,3 +418,29 @@ cargo run --release -p summit_analysis --example section_eval -- --set songheld 
   Young, I'm Still Standing, Uptown Girl, Whatcha Say, Hot In Herre, Ms. Jackson, Roxanne, Mountain Sound, Anna Sun,
   American Love, Closer To Fine, Bring On The Rain, Stand Beside Me, Lesson In Leavin', P.Y.T., Baby Boy, Dead!, U Can't
   Touch This, Human Nature). Breezeblocks' stored downbeat is two beats off: its labels sit on beat 3.
+
+Baseline, main at e749ce6 (frames from `sections_cache`; `lit` = must-hit entries lit on the beat / within a bar):
+
+| group (n, entries) | v3 lit | analysis lit | auto lit | model lit | auto peak rec / prec | auto acc3 | auto cost/min |
+|---|---|---|---|---|---|---|---|
+| ALL (45, 123) | 41 / 59 | 43 / 52 | **71 / 76** | 72 / 77 | 92 / 89 | 89 | 4.11 |
+| rock (9, 23) | 13 / 39 | 48 / 48 | 65 / 65 | 61 / 61 | 88 / 84 | 86 | 4.90 |
+| pop (14, 37) | 54 / 68 | 43 / 51 | 84 / 89 | 86 / 89 | 97 / 91 | 92 | 3.08 |
+| alt (8, 23) | 43 / 70 | 35 / 57 | 61 / 74 | 61 / 74 | 93 / 91 | 89 | 3.93 |
+| punk (4, 12) | 42 / 67 | 42 / 58 | 67 / 67 | 67 / 67 | 85 / 94 | 89 | 5.03 |
+| hiphop (5, 14) | 50 / 64 | 43 / 50 | 86 / 86 | 86 / 86 | 96 / 85 | 89 | 3.73 |
+| rnb (3, 8) | 38 / 38 | 62 / 62 | 62 / 62 | 62 / 75 | 92 / 84 | 84 | 5.44 |
+| country (2, 6) | 50 / 50 | 33 / 33 | 33 / 67 | 50 / 83 | 74 / 90 | 82 | 5.51 |
+
+Cost/min ALL: v3 8.33, analysis 7.13, auto 4.11, model 4.60. Where `auto` misses, it is mostly a chorus put on the
+wrong part of a flat master (You Oughta Know and Smile Like You Mean It: the pre-chorus / verse tail, 8-9 bars early;
+All The Small Things: the "na na" half, 4 bars late; Best Of You: 3 bars early) or two choruses merged into one long
+peak, so the later entry is never lit again (Best Of You, Smile Like You Mean It, Crazy, Billie Jean).
+
+One audit pass was made after the first baseline: every must-hit entry was compared with the level / kit / bass step
+in the neighbouring bars and with where the model put its chorus, and the sheet was read again where they disagreed.
+Changed on evidence: Locked Out Of Heaven (chorus two bars later: the 16-bar cluster run), 1901 (the hook is 32-48,
+not the tag after it), Holding On To You (the must-hit re-entry is 80, not 88), and must-hit dropped where the bar is
+not pinned (Heaven Is a Place on Earth 1-2, The Pretender 1-2). Kept against the model where the clusters are clear
+(Smile Like You Mean It, All The Small Things, The Saints Are Coming, I'm Alright). That pass moved `auto` from 65 / 70
+to 71 / 76: the set is the judge from here on and must not be edited against a candidate's output again.

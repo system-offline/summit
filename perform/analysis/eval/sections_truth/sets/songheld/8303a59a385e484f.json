@@ -187,6 +187,15 @@
   {
    "start_ms": 53399.0,
    "start_bar": 32,
+   "label": "prechorus",
+   "lclass": "build",
+   "alt": "peak",
+   "uncertain": true,
+   "note": ""
+  },
+  {
+   "start_ms": 56732.3,
+   "start_bar": 34,
    "label": "chorus",
    "lclass": "peak",
    "alt": null,
@@ -224,6 +233,15 @@
   {
    "start_ms": 133399.2,
    "start_bar": 80,
+   "label": "prechorus",
+   "lclass": "build",
+   "alt": "peak",
+   "uncertain": true,
+   "note": ""
+  },
+  {
+   "start_ms": 136732.6,
+   "start_bar": 82,
    "label": "chorus",
    "lclass": "peak",
    "alt": null,
@@ -243,12 +261,11 @@
   {
    "start_ms": 186732.7,
    "start_bar": 112,
-   "label": "chorus",
-   "lclass": "peak",
-   "alt": null,
-   "uncertain": false,
-   "note": "",
-   "must_hit": true
+   "label": "bridge",
+   "lclass": "build",
+   "alt": "peak",
+   "uncertain": true,
+   "note": ""
   },
   {
    "start_ms": 190066.1,
@@ -256,8 +273,8 @@
    "label": "chorus",
    "lclass": "low",
    "alt": "peak",
-   "uncertain": true,
-   "note": "kit out"
+   "uncertain": false,
+   "note": ""
   },
   {
    "start_ms": 203423.3,
@@ -296,7 +313,7 @@
   [224232.8, 229649.4]
  ],
  "confidence": "medium",
- "evidence": "Bruno Mars - Locked Out Of Heaven. Bars 3-50 return at 51-98 (0.80): chant riff 0-10 / 50-58, verse 10-24 / 58-72 (drums out 58-61), pre-chorus 24-32 / 72-80 (drum pattern changes: no fills from 24), chorus 32-50 / 80-98 (bass and drum stems step up at 32; the shout in 30-31 lifts the level). Bridge 98-112. Chorus 3 starts 112 with two full bars, then the kit drops out 114-121 (the hook over bass and claps) and returns at 122 for the second half.",
+ "evidence": "Bruno Mars - Locked Out Of Heaven. Bars 3-50 return at 51-98 (0.80): chant riff 0-10 / 50-58, verse 10-24 / 58-72 (drums out 58-61), pre-chorus 24-32 / 72-80 (drum pattern changes: no fills from 24), a 2-bar lift 32-34 / 80-82 (the pre-chorus cluster still, bass and level already up), chorus 34-50 / 82-98: exactly 16 bars of the mix cluster \"nopq pq pr\" twice, and the kit row goes 8 -> 9 on 34 and 82. Bridge 98-112, lift 112-114, and the last chorus starts at 114 with the kit OUT (114-122, the hook over bass and claps); the kit returns on 122 for its second half. First pass had the chorus on 32 / 80 / 112 (the lift); the 16-bar count and the kit put it two bars later.",
  "version_group": "",
  "labelled_by": "evidence",
  "user_cue_hints": []

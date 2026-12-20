@@ -233,9 +233,8 @@
    "label": "chorus",
    "lclass": "peak",
    "alt": null,
-   "uncertain": false,
-   "note": "",
-   "must_hit": true
+   "uncertain": true,
+   "note": ""
   },
   {
    "start_ms": 105472.0,
@@ -252,9 +251,8 @@
    "label": "chorus",
    "lclass": "peak",
    "alt": null,
-   "uncertain": false,
-   "note": "",
-   "must_hit": true
+   "uncertain": true,
+   "note": ""
   },
   {
    "start_ms": 158188.8,
@@ -342,7 +340,7 @@
   [208131.0, 263622.3]
  ],
  "confidence": "medium",
- "evidence": "Foo Fighters - The Pretender (173 BPM). Quiet guitar and voice 0-24, kit fill in 23, band in 24 (bass 26). Verse and pre-chorus 24-56 at level 5-7, chorus at 8-9: bars 56-75 return at 92-111 (0.91) and at 152-173. Chorus 2 ends in a drop at 114 (level, kit, voice), the bridge rebuilds from 118 (5 -> 8), six bars shouted over the chorus riff 136-142, quiet guitar again 142-150 with a kit fill in 149, and the last chorus from 150 to the end.",
+ "evidence": "Foo Fighters - The Pretender (173 BPM). Quiet guitar and voice 0-24, kit fill in 23, band in 24 (bass 26). Verse and pre-chorus 24-56 at level 5-7, chorus at 8-9: bars 56-75 return at 92-111 (0.91) and at 152-173. Chorus 2 ends in a drop at 114 (level, kit, voice), the bridge rebuilds from 118 (5 -> 8), six bars shouted over the chorus riff 136-142, quiet guitar again 142-150 with a kit fill in 149, and the last chorus from 150 to the end. The first two chorus entries are not pinned to a bar: the clusters change at 56 / 92, the repeated chorus line and level 9 start at 60 / 96; only 150 (everything steps) is must-hit.",
  "version_group": "",
  "labelled_by": "evidence",
  "user_cue_hints": []

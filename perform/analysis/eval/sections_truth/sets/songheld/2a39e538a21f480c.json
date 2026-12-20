@@ -180,18 +180,17 @@
    "note": ""
   },
   {
-   "start_ms": 63430.0,
-   "start_bar": 32,
+   "start_ms": 67336.1,
+   "start_bar": 34,
    "label": "chorus",
    "lclass": "peak",
    "alt": null,
-   "uncertain": false,
-   "note": "",
-   "must_hit": true
+   "uncertain": true,
+   "note": ""
   },
   {
-   "start_ms": 90773.2,
-   "start_bar": 46,
+   "start_ms": 86867.0,
+   "start_bar": 44,
    "label": "verse",
    "lclass": "groove",
    "alt": null,
@@ -201,16 +200,24 @@
   {
    "start_ms": 110304.1,
    "start_bar": 56,
+   "label": "prechorus",
+   "lclass": "groove",
+   "alt": null,
+   "uncertain": true,
+   "note": ""
+  },
+  {
+   "start_ms": 125928.8,
+   "start_bar": 64,
    "label": "chorus",
    "lclass": "peak",
    "alt": null,
-   "uncertain": false,
-   "note": "",
-   "must_hit": true
+   "uncertain": true,
+   "note": ""
   },
   {
-   "start_ms": 141553.5,
-   "start_bar": 72,
+   "start_ms": 145459.6,
+   "start_bar": 74,
    "label": "solo",
    "lclass": "groove",
    "alt": "peak",
@@ -261,7 +268,7 @@
   [203073.8, 235289.2]
  ],
  "confidence": "medium",
- "evidence": "Belinda Carlisle - Heaven Is a Place on Earth. Level flat (8-9) from bar 9 on. Vocal-stem clusters: the chorus lines (a/b) are at 0-10 (the a cappella intro over drum hits), 32-46, 56-72 and 104-120 (after the key change). Band in at 9 (bass + kit), voice out 11-18. Voice out 74-78 and 80-82 (guitar solo), pre-chorus lines again 88-96 over a thinner kit, 96-104 breakdown (bass in and out, drum breaks), then the last chorus at 104 (the voice's \"ooh\" pickup is in 103). Verse / pre-chorus split inside 18-32 and 46-56 is not certain; the chorus entries are.",
+ "evidence": "Belinda Carlisle - Heaven Is a Place on Earth. Level flat (8-9) from bar 9 on. The a cappella intro (0-10, over drum hits) is the 10-bar chorus; band in at 9 (bass + kit), voice out 11-18. Verse 18-26, pre-chorus 26-34, chorus 34-44, verse 2 44-56, pre-chorus 56-64, chorus 64-74 (the voice stops at 74), guitar solo 74-88 (voice out 74-78, 80-82), the pre-chorus lines 88-96 over a thinner kit, breakdown 96-104 (bass in and out, drum breaks), last chorus at 104 after the key change: the chorus mix cluster \"m\" starts on 104 (bass and the voice's pickup come back in 103). The first two chorus entries are NOT pinned: the chorus vocal cluster (the intro's \"a/b\") runs 32-45 and 57-72, the mix cluster \"m\" alternates 33-43 and 63-71, the level reaches 9 at 28 and 61; 34 / 64 is the count from the 10-bar chorus and the 8-bar pre-chorus. So only 104 is must-hit.",
  "version_group": "",
  "labelled_by": "evidence",
  "user_cue_hints": []

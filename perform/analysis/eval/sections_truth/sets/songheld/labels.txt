@@ -78,20 +78,24 @@ end 107
 end 95
 @452 medium pop
 # Bruno Mars - Locked Out Of Heaven. Bars 3-50 return at 51-98 (0.80): chant riff 0-10 / 50-58, verse 10-24 / 58-72
-# (drums out 58-61), pre-chorus 24-32 / 72-80 (drum pattern changes: no fills from 24), chorus 32-50 / 80-98 (bass and
-# drum stems step up at 32; the shout in 30-31 lifts the level). Bridge 98-112. Chorus 3 starts 112 with two full bars,
-# then the kit drops out 114-121 (the hook over bass and claps) and returns at 122 for the second half.
+# (drums out 58-61), pre-chorus 24-32 / 72-80 (drum pattern changes: no fills from 24), a 2-bar lift 32-34 / 80-82
+# (the pre-chorus cluster still, bass and level already up), chorus 34-50 / 82-98: exactly 16 bars of the mix cluster "nopq pq pr" twice, and the kit
+# row goes 8 -> 9 on 34 and 82. Bridge 98-112, lift 112-114, and the last chorus starts at 114 with the kit OUT
+# (114-122, the hook over bass and claps); the kit returns on 122 for its second half.
+# First pass had the chorus on 32 / 80 / 112 (the lift); the 16-bar count and the kit put it two bars later.
 0 intro groove
 10 verse groove ?
 24 prechorus groove|build
-32 chorus peak !
+32 prechorus build|peak ?
+34 chorus peak !
 50 instrumental groove
 58 verse groove
 72 prechorus groove|build
-80 chorus peak !
+80 prechorus build|peak ?
+82 chorus peak !
 98 bridge groove
-112 chorus peak !
-114 chorus low|peak ? ; kit out
+112 bridge build|peak ?
+114 chorus low|peak
 122 chorus peak !
 130 outro groove
 end 138
@@ -115,19 +119,23 @@ end 138
 88 outro groove ? ; fade
 end 93
 @288 medium pop
-# Belinda Carlisle - Heaven Is a Place on Earth. Level flat (8-9) from bar 9 on. Vocal-stem clusters: the chorus lines
-# (a/b) are at 0-10 (the a cappella intro over drum hits), 32-46, 56-72 and 104-120 (after the key change). Band in at
-# 9 (bass + kit), voice out 11-18. Voice out 74-78 and 80-82 (guitar solo), pre-chorus lines again 88-96 over a
-# thinner kit, 96-104 breakdown (bass in and out, drum breaks), then the last chorus at 104 (the voice's "ooh" pickup
-# is in 103). Verse / pre-chorus split inside 18-32 and 46-56 is not certain; the chorus entries are.
+# Belinda Carlisle - Heaven Is a Place on Earth. Level flat (8-9) from bar 9 on. The a cappella intro (0-10, over drum
+# hits) is the 10-bar chorus; band in at 9 (bass + kit), voice out 11-18. Verse 18-26, pre-chorus 26-34, chorus 34-44,
+# verse 2 44-56, pre-chorus 56-64, chorus 64-74 (the voice stops at 74), guitar solo 74-88 (voice out 74-78, 80-82),
+# the pre-chorus lines 88-96 over a thinner kit, breakdown 96-104 (bass in and out, drum breaks), last chorus at 104
+# after the key change: the chorus mix cluster "m" starts on 104 (bass and the voice's pickup come back in 103).
+# The first two chorus entries are NOT pinned: the chorus vocal cluster (the intro's "a/b") runs 32-45 and 57-72, the
+# mix cluster "m" alternates 33-43 and 63-71, the level reaches 9 at 28 and 61; 34 / 64 is the count from the 10-bar
+# chorus and the 8-bar pre-chorus. So only 104 is must-hit.
 0 intro groove
 9 intro groove|peak
 18 verse groove
 26 prechorus groove ?
-32 chorus peak !
-46 verse groove ?
-56 chorus peak !
-72 solo groove|peak
+34 chorus peak ?
+44 verse groove ?
+56 prechorus groove ?
+64 chorus peak ?
+74 solo groove|peak
 88 prechorus groove
 96 breakdown low|groove
 104 chorus peak !
@@ -153,7 +161,8 @@ ev stop 16 17
 # Blink-182 - All The Small Things. Loud master, flat level: chorus by repetition (bars 26-38 return at 54-66, 0.84,
 # and at 87-99) and the known form. Guitar alone 0-2 (band in with a fill on beats 3-4 of bar 1), riff 2-10, verse
 # 10-26, chorus + "na na" 26-38, riff with the voice out 38-46, verse 2 46-54, chorus 54-66, instrumental bridge 66-82
-# (voice out), last chorus 82-100.
+# (voice out), last chorus 82-100. The chorus cluster run "hijk" starts on 26, 54 and 82; its
+# "na na" half (vocal cluster "f", mix "l") starts four bars in (30 / 58 / 86).
 0 intro low
 2 intro groove|peak
 10 verse groove
@@ -257,7 +266,8 @@ ev stop 92 96
 # U2 & Green Day - The Saints Are Coming. Soft intro 0-22 (voice + organ, no kit, no bass), drum fill 22-24, band riff
 # 24-32 (voice out), verse 32-44, chorus 44-59: the chorus clusters (mix and vocal stem) start at 44 and 88, and bars
 # 42-58 return at 86-102 (0.89); level is one step over the verse. After chorus 1 a stop-start passage 59-76 (level
-# alternates 6 / 8 every 4 bars, cymbal hits), verse 2 76-88, chorus 2 88-106.
+# alternates 6 / 8 every 4 bars, cymbal hits), verse 2 76-88, chorus 2 88-106. The level digit reaches 9 only two to
+# three bars into each chorus (47 / 91).
 0 intro low
 22 build build ?
 24 instrumental groove|peak
@@ -343,7 +353,7 @@ end 130
 # then everything on 113). Level is flat (verse 7-8, chorus 8-9): the chorus rests on the clusters. Voice out 67-73.
 # Breakdown 96-104 (bass and kit out), kit returns 104 and the level climbs to the stop.
 0 verse low
-25 verse groove
+25 verse groove|peak ; the band entry
 40 prechorus groove|build ?
 48 chorus peak !
 67 instrumental groove ?
@@ -378,12 +388,14 @@ ev fill 131 132
 # Foo Fighters - The Pretender (173 BPM). Quiet guitar and voice 0-24, kit fill in 23, band in 24 (bass 26). Verse and
 # pre-chorus 24-56 at level 5-7, chorus at 8-9: bars 56-75 return at 92-111 (0.91) and at 152-173. Chorus 2 ends in a
 # drop at 114 (level, kit, voice), the bridge rebuilds from 118 (5 -> 8), six bars shouted over the chorus riff 136-142,
-# quiet guitar again 142-150 with a kit fill in 149, and the last chorus from 150 to the end.
+# quiet guitar again 142-150 with a kit fill in 149, and the last chorus from 150 to the end. The first two chorus
+# entries are not pinned to a bar: the clusters change at 56 / 92, the repeated chorus line and level 9 start at
+# 60 / 96; only 150 (everything steps) is must-hit.
 0 intro low
 24 verse groove
-56 chorus peak !
+56 chorus peak ?
 76 verse groove
-92 chorus peak !
+92 chorus peak ?
 114 breakdown low
 118 bridge groove|low
 128 bridge groove|build ?
@@ -567,17 +579,20 @@ ev stop 57 58.3
 ev stop 99 100.3
 @2749 medium alt
 # Phoenix - 1901. Level flat (8) from the kit entry at 8; bars 17-56 return at 57-96 (0.90). Verse 16-32 / 56-72 with
-# the bass, pre-chorus 32-48 / 72-88 with the bass stem nearly out, and the hook ("fallin'") 48-56 / 88-104 where the
-# bass comes back (zoomed: partly in bar 48 / 88, full from beat 2 of 49 / 89; the mix and vocal clusters change on 48
-# and 88, so the entry is labelled there).
+# the bass. The hook ("fallin', fallin'": the vocal stem alternates two clusters every bar, "fcfcfcfc") is 32-48 /
+# 72-88, carried by the synth with the bass stem nearly out; then an 8-bar tag (48-56, and 88-104 twice) where the
+# bass comes back under two sung lines with gaps. "Peak" for the hook is by form: nothing gets louder. Medium-low
+# confidence: if the hook were read as a pre-chorus, the entries would be 48 / 88.
+# First pass called 32-48 a pre-chorus and the tag the chorus (because the bass returns there); the vocal clusters
+# say the repeated hook is 32-48.
 0 intro low|groove
 8 intro groove
 16 verse groove
-32 prechorus groove|build
-48 chorus peak !
+32 chorus peak !
+48 verse groove|peak ?
 56 verse groove
-72 prechorus groove|build
-88 chorus peak !
+72 chorus peak !
+88 verse groove|peak ?
 104 outro groove|peak ?
 end 113
 @2898 medium pop
@@ -680,7 +695,8 @@ end 85
 # 32-48, 63-73, 80-97. The sung hook (mix cluster "cece") is 24-28 and 88-96 (bars 24-31 return at 92-99, 0.83). A full
 # stop 28-30. Rap verse 32-40 and the sung pre-chorus 40-48 over the band; breakdown 48 (level 3, climbing with the
 # chant from 51); "lean with it" 64-72 at level 8-9 with bass; quiet sung 72-80 (bass out); the band slams back at 80
-# under the rap and stays for the hook at 88.
+# under the rap and stays for the hook at 88: the re-entry the lights must hit is 80 (level 6 -> 8, kit 6 -> 9); 88 is
+# a change of part at the same level.
 0 intro low
 4 verse groove
 16 prechorus groove
@@ -692,8 +708,8 @@ end 85
 56 build build|low ?
 64 chorus peak !
 72 bridge low|groove
-80 verse peak|groove
-88 chorus peak !
+80 verse peak|groove ! ; the band slams back under the rap (level, bass and kit step)
+88 chorus peak
 end 97
 ev stop 28 30
 @3701 high alt
@@ -771,7 +787,9 @@ end 80
 @3873 medium country
 # Jo Dee Messina - I'm Alright. Live country band, near-flat level (verse 7, chorus 8-9, the kit a step up). Chorus =
 # mix cluster "nopq" starting 16, 34 and 59 (bars 16-26 return at 34-44, 0.71, and 17-26 at 60-69, 0.69). Voice out
-# 44-50 (solo), bridge 50-59. The chorus bar rests on the clusters; a bar either way cannot be ruled out for 34 and 59.
+# 44-50 (solo), bridge 50-59. Per beat the kit's step comes a bar after the cluster change each time (snare hit on
+# beat 4 of 16 / 34 / 59, kit up from 17 / 35 / 60), so a prediction one bar late is a fair reading (see lit +-1 bar).
+# The chorus bar rests on the clusters; a bar either way cannot be ruled out for 34 and 59.
 0 intro groove
 4 verse groove
 16 chorus peak !

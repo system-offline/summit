@@ -162,21 +162,21 @@
   {
    "start_ms": 53605.5,
    "start_bar": 32,
-   "label": "prechorus",
-   "lclass": "groove",
-   "alt": "build",
-   "uncertain": false,
-   "note": ""
-  },
-  {
-   "start_ms": 80264.9,
-   "start_bar": 48,
    "label": "chorus",
    "lclass": "peak",
    "alt": null,
    "uncertain": false,
    "note": "",
    "must_hit": true
+  },
+  {
+   "start_ms": 80264.9,
+   "start_bar": 48,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": true,
+   "note": ""
   },
   {
    "start_ms": 93593.8,
@@ -190,21 +190,21 @@
   {
    "start_ms": 120251.6,
    "start_bar": 72,
-   "label": "prechorus",
-   "lclass": "groove",
-   "alt": "build",
-   "uncertain": false,
-   "note": ""
-  },
-  {
-   "start_ms": 146909.5,
-   "start_bar": 88,
    "label": "chorus",
    "lclass": "peak",
    "alt": null,
    "uncertain": false,
    "note": "",
    "must_hit": true
+  },
+  {
+   "start_ms": 146909.5,
+   "start_bar": 88,
+   "label": "verse",
+   "lclass": "groove",
+   "alt": "peak",
+   "uncertain": true,
+   "note": ""
   },
   {
    "start_ms": 173564.9,
@@ -233,7 +233,7 @@
   [167319.0, 171067.1]
  ],
  "confidence": "medium",
- "evidence": "Phoenix - 1901. Level flat (8) from the kit entry at 8; bars 17-56 return at 57-96 (0.90). Verse 16-32 / 56-72 with the bass, pre-chorus 32-48 / 72-88 with the bass stem nearly out, and the hook (\"fallin'\") 48-56 / 88-104 where the bass comes back (zoomed: partly in bar 48 / 88, full from beat 2 of 49 / 89; the mix and vocal clusters change on 48 and 88, so the entry is labelled there).",
+ "evidence": "Phoenix - 1901. Level flat (8) from the kit entry at 8; bars 17-56 return at 57-96 (0.90). Verse 16-32 / 56-72 with the bass. The hook (\"fallin', fallin'\": the vocal stem alternates two clusters every bar, \"fcfcfcfc\") is 32-48 / 72-88, carried by the synth with the bass stem nearly out; then an 8-bar tag (48-56, and 88-104 twice) where the bass comes back under two sung lines with gaps. \"Peak\" for the hook is by form: nothing gets louder. Medium-low confidence: if the hook were read as a pre-chorus, the entries would be 48 / 88. First pass called 32-48 a pre-chorus and the tag the chorus (because the bass returns there); the vocal clusters say the repeated hook is 32-48.",
  "version_group": "",
  "labelled_by": "evidence",
  "user_cue_hints": []

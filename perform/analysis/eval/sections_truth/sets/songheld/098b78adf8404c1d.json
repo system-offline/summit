@@ -169,9 +169,9 @@
    "start_bar": 25,
    "label": "verse",
    "lclass": "groove",
-   "alt": null,
+   "alt": "peak",
    "uncertain": false,
-   "note": ""
+   "note": "the band entry"
   },
   {
    "start_ms": 75357.5,

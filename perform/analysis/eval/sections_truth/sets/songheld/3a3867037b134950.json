@@ -215,7 +215,7 @@
   [133422.2, 161189.3]
  ],
  "confidence": "medium",
- "evidence": "Blink-182 - All The Small Things. Loud master, flat level: chorus by repetition (bars 26-38 return at 54-66, 0.84, and at 87-99) and the known form. Guitar alone 0-2 (band in with a fill on beats 3-4 of bar 1), riff 2-10, verse 10-26, chorus + \"na na\" 26-38, riff with the voice out 38-46, verse 2 46-54, chorus 54-66, instrumental bridge 66-82 (voice out), last chorus 82-100.",
+ "evidence": "Blink-182 - All The Small Things. Loud master, flat level: chorus by repetition (bars 26-38 return at 54-66, 0.84, and at 87-99) and the known form. Guitar alone 0-2 (band in with a fill on beats 3-4 of bar 1), riff 2-10, verse 10-26, chorus + \"na na\" 26-38, riff with the voice out 38-46, verse 2 46-54, chorus 54-66, instrumental bridge 66-82 (voice out), last chorus 82-100. The chorus cluster run \"hijk\" starts on 26, 54 and 82; its \"na na\" half (vocal cluster \"f\", mix \"l\") starts four bars in (30 / 58 / 86).",
  "version_group": "",
  "labelled_by": "evidence",
  "user_cue_hints": []

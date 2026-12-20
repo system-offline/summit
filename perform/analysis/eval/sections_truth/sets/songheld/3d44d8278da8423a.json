@@ -223,7 +223,8 @@
    "lclass": "peak",
    "alt": "groove",
    "uncertain": false,
-   "note": ""
+   "note": "the band slams back under the rap (level, bass and kit step)",
+   "must_hit": true
   },
   {
    "start_ms": 234684.1,
@@ -232,8 +233,7 @@
    "lclass": "peak",
    "alt": null,
    "uncertain": false,
-   "note": "",
-   "must_hit": true
+   "note": ""
   }
  ],
  "end_ms": 258681.0,
@@ -250,7 +250,7 @@
   [138688.9, 256682.3]
  ],
  "confidence": "medium",
- "evidence": "Twenty One Pilots - Holding On To You. Rap-rock with an unusual form but explicit steps. Bass stem: in 8-17, 24-29, 32-48, 63-73, 80-97. The sung hook (mix cluster \"cece\") is 24-28 and 88-96 (bars 24-31 return at 92-99, 0.83). A full stop 28-30. Rap verse 32-40 and the sung pre-chorus 40-48 over the band; breakdown 48 (level 3, climbing with the chant from 51); \"lean with it\" 64-72 at level 8-9 with bass; quiet sung 72-80 (bass out); the band slams back at 80 under the rap and stays for the hook at 88.",
+ "evidence": "Twenty One Pilots - Holding On To You. Rap-rock with an unusual form but explicit steps. Bass stem: in 8-17, 24-29, 32-48, 63-73, 80-97. The sung hook (mix cluster \"cece\") is 24-28 and 88-96 (bars 24-31 return at 92-99, 0.83). A full stop 28-30. Rap verse 32-40 and the sung pre-chorus 40-48 over the band; breakdown 48 (level 3, climbing with the chant from 51); \"lean with it\" 64-72 at level 8-9 with bass; quiet sung 72-80 (bass out); the band slams back at 80 under the rap and stays for the hook at 88: the re-entry the lights must hit is 80 (level 6 -> 8, kit 6 -> 9); 88 is a change of part at the same level.",
  "version_group": "",
  "labelled_by": "evidence",
  "user_cue_hints": []

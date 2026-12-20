@@ -183,7 +183,7 @@
   [176882.5, 179934.1]
  ],
  "confidence": "medium",
- "evidence": "Jo Dee Messina - I'm Alright. Live country band, near-flat level (verse 7, chorus 8-9, the kit a step up). Chorus = mix cluster \"nopq\" starting 16, 34 and 59 (bars 16-26 return at 34-44, 0.71, and 17-26 at 60-69, 0.69). Voice out 44-50 (solo), bridge 50-59. The chorus bar rests on the clusters; a bar either way cannot be ruled out for 34 and 59.",
+ "evidence": "Jo Dee Messina - I'm Alright. Live country band, near-flat level (verse 7, chorus 8-9, the kit a step up). Chorus = mix cluster \"nopq\" starting 16, 34 and 59 (bars 16-26 return at 34-44, 0.71, and 17-26 at 60-69, 0.69). Voice out 44-50 (solo), bridge 50-59. Per beat the kit's step comes a bar after the cluster change each time (snare hit on beat 4 of 16 / 34 / 59, kit up from 17 / 35 / 60), so a prediction one bar late is a fair reading (see lit +-1 bar). The chorus bar rests on the clusters; a bar either way cannot be ruled out for 34 and 59.",
  "version_group": "",
  "labelled_by": "evidence",
  "user_cue_hints": []
