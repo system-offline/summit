@@ -92,7 +92,7 @@ extension UIQA {
         var items: [String: [String: CGFloat]] = [:]   // toolbar items' x, per language
         var stageY: CGFloat?
         let maxW = LightScreen.panelMax(Double(size.width) - 200)
-        for lang in [Lang.en, .ja] {
+        for lang in [Lang.en] {   // English only (the user dropped Japanese)
             Localizer.shared.setTemporarily(lang)
             toolbar = nil
             for decks in [2, 4] {
@@ -206,7 +206,7 @@ extension UIQA {
         UIQAEnv.setUp()
         let app = AppModel(route: Route(.controllers), snapshot: true)
         app.library.apply(try UIQALibrary.payload())
-        for lang in [Lang.en, .ja] {
+        for lang in [Lang.en] {   // English only (the user dropped Japanese)
             Localizer.shared.setTemporarily(lang)
             let h = UIHost(size: size) { RootView().environment(app) }
             h.pump(0.6)
@@ -216,6 +216,25 @@ extension UIQA {
             h.close()
         }
         Localizer.shared.setTemporarily(.en)
+            }
+    }
+
+    /// QA 1 (windowed, lower priority): in a short 1100×700 window every deck sits whole inside the deck strip.
+    @Test(arguments: [2, 4])
+    func shortWindowDecksAreWhole(_ decks: Int) async throws {
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        PerformModel.shared.deckCount = decks
+        defer { PerformModel.shared.deckCount = 2 }
+        let app = AppModel(route: Route(.lighting), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: CGSize(width: 1100, height: 700)) { RootView().environment(app) }
+        defer { h.close() }
+        h.pump(0.8)
+        guard let row = h.frame("light.deckRow") else { Issue.record("no deck strip"); return }
+        let deckFrames = h.frames(prefix: "light.deck.").filter { $0.key.count == 12 }
+        #expect(deckFrames.count == decks)
+        #expect(UIGeometry.outside(deckFrames, bounds: row).isEmpty, "\(decks) decks: outside the strip \(row): \(deckFrames)")
             }
     }
 }
@@ -244,7 +263,7 @@ struct LightingShots {
         defaults.set(Double(ProcessInfo.processInfo.environment["SUMMIT_UIQA_SHOTS_PANEL"] ?? "") ?? 420.0, forKey: "light.panelWidth")
         let sizes = ProcessInfo.processInfo.environment["SUMMIT_UIQA_SHOTS_SIZE"].map { s in
             UIHost.fullScreenSizes.filter { Int($0.width) == Int(s) } } ?? UIHost.fullScreenSizes
-        let langs: [Lang] = ProcessInfo.processInfo.environment["SUMMIT_UIQA_SHOTS_LANG"].map { [Lang(rawValue: $0)!] } ?? [.en, .ja]
+        let langs: [Lang] = ProcessInfo.processInfo.environment["SUMMIT_UIQA_SHOTS_LANG"].map { [Lang(rawValue: $0)!] } ?? [.en]
         defer { Localizer.shared.setTemporarily(.en); LightEnergy.shared.set(.off); PerformModel.shared.deckCount = 2 }
         let screens = (ProcessInfo.processInfo.environment["SUMMIT_UIQA_SHOTS_SCREENS"] ?? "lighting").split(separator: ",").map(String.init)
         for screen in screens {

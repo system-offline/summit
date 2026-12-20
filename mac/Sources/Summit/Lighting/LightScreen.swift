@@ -33,7 +33,7 @@ struct LightScreen: View {
                     Hairline()
                 }
                 LightDeckRow(compact: short)
-                    .frame(height: perf.deckCount > 2 ? (short ? 150 : 176) : (short ? 78 : 100))
+                    .frame(height: perf.deckCount > 2 ? 176 : (short ? 86 : 100))   // [fixlight] short windows: room for whole decks (QA 1: C/D controls were cut off)
                     .uiAnchor("light.deckRow")   // [uifix] layout tests
                 Hairline()
                 HStack(spacing: 0) {
@@ -50,7 +50,7 @@ struct LightScreen: View {
                     .uiAnchor("light.stageColumn")   // [uifix] layout tests
                     LightPanelDivider(width: $panelWidth, shown: Self.panelShown(panelWidth, geo.size.width), maxWidth: Self.panelMax(geo.size.width))
                     VStack(spacing: 0) {
-                        Segmented(selection: $side, options: [("tracks", L("light.side.tracks", en: "Tracks", ja: "曲")),
+                        Segmented(selection: Binding(get: { m.snapshotSide ?? side }, set: { m.snapshotSide = nil; side = $0 }), options: [("tracks", L("light.side.tracks", en: "Tracks", ja: "曲")),
                                                               ("shows", L("light.side.shows", en: "Light shows", ja: "ライトショー")),
                                                               ("pixels", L("light.side.pixels", en: "Pixel bars", ja: "ピクセルバー"))],   // [pixels]
                                   compact: true)
