@@ -31,7 +31,8 @@ extension UIQA {
         "search query",                                                    // 106 ms: CGRegion unions while drawing results
     ]
     static func isKnown(_ step: String, n: Int) -> Bool {
-        if n > 10_000 { return true }
+        // At 50k only the header sorts are gated (they sort off the main thread there: ~10–17 ms on main).
+        if n > 10_000 { return !step.hasPrefix("header sort") }
         return known.contains { step.hasPrefix($0) }
     }
 
