@@ -1,3 +1,4 @@
+import AppKit
 import PerformEngine
 import SummitKit
 import SummitUI
@@ -65,29 +66,81 @@ struct LightDeckStrip: View {
 }
 
 /// The rig's live colours, one cell per fixture (venue order), redrawn at 30 fps only while it's on screen.
-struct LightRigStrip: View {
+/// [uifix] CALayer cells driven by Perform's display link (a FrameSink), not a SwiftUI TimelineView: a 30 fps
+/// TimelineView re-laid out the whole window on every tick.
+struct LightRigStrip: NSViewRepresentable {
     var weight: Double
-    @State private var buf = LightRigBuffer()
 
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
-            Canvas { ctx, size in
-                let n = LightModel.shared.fixtures(into: &buf.fixtures)
-                guard n > 0 else { return }
-                let w = size.width / CGFloat(n)
-                for i in 0..<n {
-                    let f = buf.fixtures[i]
-                    let k = Double(f.intensity)
-                    let r = min(1, (Double(f.r) + Double(f.w) * 0.8 + Double(f.a)) / 255 * k)
-                    let g = min(1, (Double(f.g) + Double(f.w) * 0.8 + Double(f.a) * 0.5) / 255 * k)
-                    let b = min(1, (Double(f.b) + Double(f.w) * 0.8 + Double(f.uv) * 0.6) / 255 * k)
-                    ctx.fill(Path(CGRect(x: CGFloat(i) * w, y: 0, width: max(1, w - 1), height: size.height)),
-                             with: .color(Color(red: r, green: g, blue: b)))
-                }
-            }
+    func makeNSView(context: Context) -> LightRigStripView {
+        let v = LightRigStripView(frame: .zero)
+        v.alphaValue = 0.45 + 0.55 * weight
+        return v
+    }
+    func updateNSView(_ v: LightRigStripView, context: Context) {
+        let a = 0.45 + 0.55 * weight
+        if abs(v.alphaValue - a) > 0.005 { v.alphaValue = a }
+    }
+}
+
+@MainActor
+final class LightRigStripView: NSView, PerformFrameSink {
+    private var buf = LightRigBuffer()
+    private var cells: [CALayer] = []
+    private var lastDraw = 0.0
+    private var lastKey: [UInt32] = []
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer = CALayer()
+        layer?.backgroundColor = NSColor.black.cgColor
+        layerContentsRedrawPolicy = .never
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { PerformModel.shared.addSink(self); draw(force: true) } else { PerformModel.shared.removeSink(self) }
+    }
+
+    override func layout() { super.layout(); draw(force: true) }
+
+    func render(_ m: PerformModel) {
+        let now = CACurrentMediaTime()
+        guard now - lastDraw >= 1.0 / 30 else { return }
+        lastDraw = now
+        draw(force: false)
+    }
+
+    private func draw(force: Bool) {
+        let n = LightModel.shared.fixtures(into: &buf.fixtures)
+        var key: [UInt32] = []
+        key.reserveCapacity(n)
+        var colors: [CGColor] = []
+        for i in 0..<n {
+            let f = buf.fixtures[i]
+            let k = Double(f.intensity)
+            let r = min(1, (Double(f.r) + Double(f.w) * 0.8 + Double(f.a)) / 255 * k)
+            let g = min(1, (Double(f.g) + Double(f.w) * 0.8 + Double(f.a) * 0.5) / 255 * k)
+            let b = min(1, (Double(f.b) + Double(f.w) * 0.8 + Double(f.uv) * 0.6) / 255 * k)
+            key.append(UInt32(r * 255) << 16 | UInt32(g * 255) << 8 | UInt32(b * 255))
+            colors.append(CGColor(srgbRed: r, green: g, blue: b, alpha: 1))
         }
-        .background(Color.black)
-        .opacity(0.45 + 0.55 * weight)
+        guard force || key != lastKey else { return }
+        lastKey = key
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        while cells.count < n { let c = CALayer(); layer?.addSublayer(c); cells.append(c) }
+        let w = n > 0 ? bounds.width / CGFloat(n) : 0
+        for (i, c) in cells.enumerated() {
+            c.isHidden = i >= n
+            guard i < n else { continue }
+            c.frame = CGRect(x: CGFloat(i) * w, y: 0, width: max(1, w - 1), height: bounds.height)
+            c.backgroundColor = colors[i]
+        }
+        CATransaction.commit()
     }
 }
 

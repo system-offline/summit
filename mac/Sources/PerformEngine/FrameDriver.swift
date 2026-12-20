@@ -40,6 +40,33 @@ public final class FrameDriver: NSObject {
 
     public var isRunning: Bool { link != nil || timer != nil }
 
+    /// [uifix] Idle rate: with nothing moving (no deck playing, no scrub, meters at rest) the caller sets `idle`, and
+    /// frames come `idleHz` times a second instead of 60–120, so a paused Perform screen costs next to nothing.
+    /// Setting it back to false takes effect on the next display refresh.
+    public static let idleHz: Float = 8
+    public var idle = false {
+        didSet {
+            guard idle != oldValue else { return }
+            applyRate()
+            if Self.useTimer, timer != nil { restartTimer() }
+        }
+    }
+
+    private func applyRate() {
+        guard let link else { return }
+        link.preferredFrameRateRange = idle ? CAFrameRateRange(minimum: Self.idleHz, maximum: Self.idleHz, preferred: Self.idleHz)
+                                            : CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+    }
+
+    private func restartTimer() {
+        timer?.invalidate()
+        let t = Timer(timeInterval: idle ? 1.0 / Double(Self.idleHz) : 1.0 / 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.timerTick() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
     /// Drive frames from a 60 Hz timer instead of the display (UI tests: their window is hidden, and a hidden
     /// window's display link doesn't fire).
     public nonisolated(unsafe) static var useTimer = false
@@ -48,11 +75,7 @@ public final class FrameDriver: NSObject {
     public func start() {
         guard link == nil, timer == nil else { return }
         if Self.useTimer {
-            let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.timerTick() }
-            }
-            RunLoop.main.add(t, forMode: .common)
-            timer = t
+            restartTimer()
             frameCount = 0
             return
         }
@@ -63,9 +86,9 @@ public final class FrameDriver: NSObject {
             l = NSScreen.main?.displayLink(target: self, selector: #selector(tick(_:)))
         }
         guard let l else { return }
-        l.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         l.add(to: .main, forMode: .common)
         link = l
+        applyRate()
         frameCount = 0
     }
 
@@ -80,7 +103,7 @@ public final class FrameDriver: NSObject {
         let f = engine.snapshot()
         lastSeq = f.seq
         frameCount += 1
-        frameInterval = 1.0 / 60
+        frameInterval = idle ? 1.0 / Double(Self.idleHz) : 1.0 / 60
         onFrame(f, CACurrentMediaTime() + frameInterval)
     }
 

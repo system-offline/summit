@@ -313,6 +313,7 @@ enum PerfS {
     static var drawTime: String { t("drawTime", "Draw time", "描画時間") }
     static var hitches: String { t("hitches", "Dropped frames", "フレーム落ち") }
     static var perfHelp: String { t("perfHelp", "How smoothly the decks are drawn: frames per second, main-thread time per frame, and frames the display skipped since Perform opened", "デッキ描画の滑らかさ：毎秒フレーム数、1フレームあたりのメインスレッド時間、Perform表示以降のフレーム落ち") }
+    static var idleNote: String { t("perfIdle", " · idle: nothing moves, so the decks redraw slowly", " · 待機中：動きがないので描画を減らしています") }
 
     // Undo menu names for hot cues (integration).
     @MainActor static func undoSetPad(_ n: Int) -> String { L("perform.undoSetPad", en: "Set Hot Cue {n}", ja: "ホットキュー {n} の設定", ["n": n]) }

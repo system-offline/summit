@@ -52,6 +52,7 @@ struct LightDeckRow: View {
         }
         .padding(.horizontal, Tokens.s2)
         .frame(maxHeight: .infinity)
+        .uiAnchor("light.xf")   // [uifix] layout tests
     }
 }
 
@@ -124,6 +125,7 @@ struct LightMiniDeck: View {
         }
         .padding(.horizontal, Tokens.s3).padding(.vertical, 6)
         .frame(maxWidth: .infinity)
+        .uiAnchor("light.deck.\(d)")   // [uifix] layout tests
         .background(targeted ? performDeckColor(d).opacity(0.10) : .clear)
         .onDrop(of: [TrackDrag.utType], isTargeted: $targeted) { providers in
             TrackDrag.ids(from: providers) { ids in if let id = ids.first { model.load(id, deck: d) } }

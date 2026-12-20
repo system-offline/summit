@@ -1,22 +1,21 @@
+import AppKit
 import SummitKit
 import SummitUI
 import SwiftUI
 
-/// Status light: green = connected, ice = busy (pulses), dim = off.
+/// Status light: green = connected, ice = busy (blinks), dim = off.
+/// [uifix] The busy blink is a stepped 2 Hz blink on the shared clock: a repeatForever animation re-rendered the
+/// whole window every display frame.
 struct SyncLED: View {
     var on: Bool
     var busy = false
-    @State private var pulse = false
     var body: some View {
         let c = busy ? Tokens.tube : on ? Tokens.green : Tokens.faint.opacity(0.6)
-        Circle().fill(c).frame(width: 7, height: 7)
-            .shadow(color: on || busy ? c : .clear, radius: 3)
-            .opacity(busy && pulse ? 0.35 : 1)
-            .onAppear { if busy { withAnimation(.easeInOut(duration: 0.7).repeatForever()) { pulse = true } } }
-            .onChange(of: busy) { _, b in
-                if b { withAnimation(.easeInOut(duration: 0.7).repeatForever()) { pulse = true } }
-                else { withAnimation(.default) { pulse = false } }
-            }
+        PerformBlink(active: busy) { lit in
+            Circle().fill(c).frame(width: 7, height: 7)
+                .shadow(color: on || busy ? c : .clear, radius: 3)
+                .opacity(busy && !lit ? 0.35 : 1)
+        }
     }
 }
 
@@ -35,11 +34,9 @@ struct SyncProgress: View {
                         .shadow(color: color.opacity(0.7), radius: 3)
                         .animation(Tokens.smooth, value: f)
                 } else if running {
-                    TimelineView(.animation) { t in
-                        let p = t.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.4) / 1.4
-                        Rectangle().fill(color).frame(width: g.size.width * 0.3)
-                            .offset(x: (g.size.width * 1.3) * p - g.size.width * 0.3)
-                    }
+                    // [uifix] Core Animation runs the sweep (no SwiftUI update per frame: a TimelineView(.animation)
+                    // here re-laid out the whole window 120× a second while anything loaded)
+                    SyncSweep(color: NSColor(color))
                 } else {
                     Rectangle().fill(color)
                 }
@@ -183,5 +180,41 @@ struct SyncLog: View {
 extension Color {
     init(syncHex hex: UInt32) {
         self.init(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
+    }
+}
+
+/// The indeterminate sweep: a CALayer moved by a repeating CABasicAnimation (rendered by the window server).
+struct SyncSweep: NSViewRepresentable {
+    var color: NSColor
+    func makeNSView(context: Context) -> SyncSweepView { let v = SyncSweepView(); v.color = color; return v }
+    func updateNSView(_ v: SyncSweepView, context: Context) { v.color = color }
+}
+
+final class SyncSweepView: NSView {
+    private let bar = CALayer()
+    var color: NSColor = .white { didSet { bar.backgroundColor = color.cgColor } }
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer = CALayer()
+        layer?.masksToBounds = true
+        layer?.addSublayer(bar)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func layout() {
+        super.layout()
+        let w = bounds.width * 0.3
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        bar.anchorPoint = CGPoint(x: 0, y: 0)
+        bar.frame = CGRect(x: -w, y: 0, width: w, height: bounds.height)
+        CATransaction.commit()
+        bar.removeAnimation(forKey: "sweep")
+        let a = CABasicAnimation(keyPath: "position.x")
+        a.fromValue = -w
+        a.toValue = bounds.width
+        a.duration = 1.4
+        a.repeatCount = .infinity
+        bar.add(a, forKey: "sweep")
     }
 }

@@ -8,3 +8,14 @@ NS_ASSUME_NONNULL_BEGIN
 /// Logs every Objective-C exception when it's thrown (name, reason, a few frames) to stderr. UI tests only.
 void SummitLogObjCExceptions(void);
 NS_ASSUME_NONNULL_END
+NS_ASSUME_NONNULL_BEGIN
+/// [uifix] Layout tracer (UI performance tests, `SUMMIT_LAYOUT_TRACE=1`): counts, per view class, the AppKit layout
+/// work requests (`setNeedsLayout:YES`, `invalidateIntrinsicContentSize`). Installed once; counting is a dictionary
+/// bump on the main thread. Hosting-view layout passes are counted by the test harness's own NSHostingView subclass.
+void SummitLayoutTraceInstall(void);
+/// Counts since the last reset: keys "needsLayout:<Class>", "intrinsic:<Class>".
+NSDictionary<NSString *, NSNumber *> *SummitLayoutTraceCounts(void);
+void SummitLayoutTraceReset(void);
+/// One call stack per key (the first one seen since the last reset), for diagnosis.
+NSDictionary<NSString *, NSString *> *SummitLayoutTraceStacks(void);
+NS_ASSUME_NONNULL_END

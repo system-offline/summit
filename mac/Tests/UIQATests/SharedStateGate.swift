@@ -1,0 +1,17 @@
+import Foundation
+
+/// [uifix] UI QA tests drive the app's process-wide singletons (PerformModel.shared, its frame driver, UIAnchors):
+/// each runs its body through this gate, one at a time.
+@MainActor
+enum SharedStateGate {
+    private static var busy = false
+    private static var waiters: [CheckedContinuation<Void, Never>] = []
+
+    static func run<T>(_ body: @MainActor () async throws -> T) async rethrows -> T {
+        if busy { await withCheckedContinuation { waiters.append($0) } } else { busy = true }
+        defer {
+            if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() }
+        }
+        return try await body()
+    }
+}

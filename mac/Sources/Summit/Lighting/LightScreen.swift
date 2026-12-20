@@ -34,6 +34,7 @@ struct LightScreen: View {
                 }
                 LightDeckRow(compact: short)
                     .frame(height: perf.deckCount > 2 ? (short ? 150 : 176) : (short ? 78 : 100))
+                    .uiAnchor("light.deckRow")   // [uifix] layout tests
                 Hairline()
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
@@ -45,8 +46,9 @@ struct LightScreen: View {
                         Hairline()
                         LightStatusLine(narrow: narrow)
                     }
-                    .frame(maxWidth: .infinity)
-                    LightPanelDivider(width: $panelWidth, maxWidth: geo.size.width * 0.6)
+                    .frame(minWidth: 0, maxWidth: .infinity)
+                    .uiAnchor("light.stageColumn")   // [uifix] layout tests
+                    LightPanelDivider(width: $panelWidth, maxWidth: Self.panelMax(geo.size.width))
                     VStack(spacing: 0) {
                         Segmented(selection: $side, options: [("tracks", L("light.side.tracks", en: "Tracks", ja: "曲")),
                                                               ("shows", L("light.side.shows", en: "Light shows", ja: "ライトショー")),
@@ -60,7 +62,8 @@ struct LightScreen: View {
                         else if (m.snapshotSide ?? side) == "pixels" { LightPixelPanel() }   // [pixels]
                         else { LightBrowser() }
                     }
-                    .frame(width: min(max(narrow && panelWidth == 420 ? 300 : panelWidth, 280), max(280, geo.size.width * 0.6)))   // default 300 when narrow
+                    .frame(width: min(max(narrow && panelWidth == 420 ? 300 : panelWidth, 280), Self.panelMax(geo.size.width)))   // default 300 when narrow
+                    .uiAnchor("light.panel")   // [uifix] layout tests
                 }
                 }   // [video]
             }
@@ -102,6 +105,12 @@ struct LightScreen: View {
         .onDisappear { m.screenDisappeared() }
     }
 
+    /// [uifix] The widest the right panel may be: 60 % of the screen, and never so wide that the stage column gets
+    /// less than `stageMin`. (It used to allow 60 % whatever the stage needed: past that point the row overflowed the
+    /// window, the whole screen re-centred, and the deck strip above slid right as you dragged the divider.)
+    static let stageMin: Double = 520
+    static func panelMax(_ width: Double) -> Double { max(280, min(width * 0.6, width - stageMin - 1)) }
+
     private func followDeck(_ r: Int?) {
         if let r, r < perf.trackIDs.count, let id = perf.trackIDs[r] { m.selectedID = id }
     }
@@ -115,7 +124,8 @@ struct LightScreen: View {
             // Popped out (Windows agent): no second stage here.
             VizStageScreen(source: ShellWindows.shared?.isOpen(.visualizer) == true ? nil : (m.liveSource ?? (side == "pixels" ? LightPixelModel.shared.stage : demo)),   // [pixels] audition patterns
                            offscreen: LightModel.isSnapshot,
-                           snapshotTime: LightModel.isSnapshot ? 12 : nil, showStats: m.isOn)
+                           snapshotTime: LightModel.isSnapshot ? 12 : nil, showStats: m.isOn,
+                           maxFPS: m.isOn || side == "pixels" ? nil : 12)   // [uifix] lighting off: a slow demo, not 120 fps
                 .id(m.isOn ? "live" : side == "pixels" ? "pixels" : "demo\(LightPixelModel.shared.pixelBars)")   // a new canvas when switching demo ↔ live ↔ [pixels] gallery ([spatial] or 8-ch ↔ pixel bars)
                 .onChange(of: LightPixelModel.shared.pixelBars) { demo = VizDemoSource(venue: .active) }   // [spatial] demo on the rig's venue
             if m.isOn {

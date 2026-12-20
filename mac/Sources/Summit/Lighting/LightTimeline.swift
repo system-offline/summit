@@ -294,13 +294,10 @@ struct LightTimeline: View {
                         Rectangle().fill(Tokens.text.opacity(0.35)).frame(width: 1, height: h).offset(x: x)
                     }
                     if let d = deck {
-                        TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
-                            let pos = PerformModel.shared.playhead[d]
-                            Rectangle().fill(performDeckColor(d)).frame(width: 2, height: h)
-                                .shadow(color: performDeckColor(d), radius: 3)
-                                .offset(x: CGFloat(pos / dur) * w - 1)
-                        }
-                        .allowsHitTesting(false)
+                        // [uifix] moved by the display link (a CALayer), not a 30 fps TimelineView that re-laid out the window
+                        PerformPlayheadMarker(model: PerformModel.shared, deck: d, duration: dur, color: performDeckColor(d))
+                            .frame(width: w, height: h)
+                            .allowsHitTesting(false)
                     }
                     if let seg = picked, !LightModel.isSnapshot {
                         // Anchor for the inspector popover (layout position, so the popover points at the segment).

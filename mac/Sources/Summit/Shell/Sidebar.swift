@@ -80,7 +80,6 @@ struct NavItem: View {
     let count: Int?
     var led: LED? = nil
     var compact = false
-    @State private var blink = false
     @Environment(Router.self) private var router
     @State private var hover = false
     private var detached: Bool { ShellWindows.shared?.entry(slot: screen) != nil && screen != .liked }
@@ -100,11 +99,14 @@ struct NavItem: View {
                     .layoutPriority(1)
                 Spacer(minLength: 4)
                 if let led {
-                    Circle().fill(led.busy ? Tokens.tube : Tokens.green).frame(width: 6, height: 6)
-                        .shadow(color: led.busy ? Tokens.tube : Tokens.green, radius: 3)
-                        .opacity(led.busy && blink ? 0.3 : 1)
-                        .onAppear { withAnimation(.easeInOut(duration: 0.5).repeatForever()) { blink = true } }
-                        .help(led.help)
+                    // [uifix] a stepped blink on the shared clock while busy (a repeatForever animation re-rendered the
+                    // window every display frame, even when the LED wasn't blinking)
+                    PerformBlink(active: led.busy) { on in
+                        Circle().fill(led.busy ? Tokens.tube : Tokens.green).frame(width: 6, height: 6)
+                            .shadow(color: led.busy ? Tokens.tube : Tokens.green, radius: 3)
+                            .opacity(led.busy && !on ? 0.3 : 1)
+                    }
+                    .help(led.help)
                 }
                 if let count { Text("\(count)").font(Typo.mono(10)).foregroundStyle(on ? Tokens.tube : Tokens.faint).lineLimit(1).fixedSize() }
                 if detached { Image(systemName: "macwindow").font(.system(size: 9.5)).foregroundStyle(Tokens.faint).help(L("shell.win.inOwn", en: "Open in its own window", ja: "別ウィンドウで表示中")).uiAnchor("nav.win.\(screen.rawValue)") }

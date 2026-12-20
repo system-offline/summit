@@ -91,6 +91,18 @@ impl Svf {
         self.ic1 = [0.0; 2];
         self.ic2 = [0.0; 2];
     }
+    /// [uifix] At rest: its state has decayed below −300 dB (then cleared to exactly zero, so zero in gives exactly
+    /// zero out and a silent block can skip the filter).
+    #[inline]
+    pub fn settle_quiet(&mut self) -> bool {
+        const TINY: f32 = 1e-15;
+        if self.ic1.iter().chain(self.ic2.iter()).all(|v| v.abs() < TINY) {
+            self.reset();
+            true
+        } else {
+            false
+        }
+    }
     #[inline]
     pub fn tick(&mut self, ch: usize, v0: f32) -> SvfOut {
         let v3 = v0 - self.ic2[ch];
@@ -122,6 +134,12 @@ pub const EQ_HIGH_HZ: f32 = 2800.0;
 const BUTTERWORTH_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 impl Isolator {
+    /// [uifix] Every crossover at rest (see `Svf::settle_quiet`).
+    pub fn settle_quiet(&mut self) -> bool {
+        [&mut self.x1, &mut self.x1_lo, &mut self.x1_hi, &mut self.x2, &mut self.x2_lo, &mut self.x2_hi, &mut self.ap2]
+            .into_iter()
+            .all(|f| f.settle_quiet())
+    }
     pub fn new(sample_rate: f32) -> Self {
         let a = Svf::new(EQ_LOW_HZ, BUTTERWORTH_Q, sample_rate);
         let b = Svf::new(EQ_HIGH_HZ, BUTTERWORTH_Q, sample_rate);
@@ -234,4 +252,45 @@ pub fn hermite(xm1: f32, x0: f32, x1: f32, x2: f32, t: f32) -> f32 {
     let a = w + v + (x2 - x0) * 0.5;
     let b = w + a;
     ((a * t - b) * t + c) * t + x0
+}
+
+#[cfg(test)]
+mod quiet_tests {
+    use super::*;
+
+    /// [uifix] After a burst, a filter fed silence comes to rest (so a paused deck stops costing CPU), and once at
+    /// rest, zeros in give exactly zeros out (skipping it changes nothing).
+    #[test]
+    fn filters_come_to_rest_on_silence() {
+        let sr = 48_000.0;
+        let mut iso = Isolator::new(sr);
+        let mut lp = Svf::new(800.0, 0.9, sr);
+        for i in 0..4800 {
+            let x = ((i as f32) * 0.05).sin();
+            for c in 0..2 {
+                iso.split(c, x);
+                lp.tick(c, x);
+            }
+        }
+        assert!(!lp.settle_quiet(), "still ringing right after the burst");
+        let mut rest_at = None;
+        for i in 0..(sr as usize * 3) {
+            for c in 0..2 {
+                iso.split(c, 0.0);
+                lp.tick(c, 0.0);
+            }
+            if i % 256 == 0 && iso.settle_quiet() && lp.settle_quiet() {
+                rest_at = Some(i);
+                break;
+            }
+        }
+        let at = rest_at.expect("filters never came to rest within 3 s of silence");
+        assert!(at < sr as usize * 2, "took {at} samples to come to rest");
+        for c in 0..2 {
+            let (l, m, h) = iso.split(c, 0.0);
+            assert_eq!((l, m, h), (0.0, 0.0, 0.0));
+            let o = lp.tick(c, 0.0);
+            assert_eq!((o.low, o.band, o.high), (0.0, 0.0, 0.0));
+        }
+    }
 }

@@ -125,7 +125,7 @@ final class AppModel {
     }
 
     func pollDevices() async {
-        do { syncDevices = try await api.syncDeviceList() }
+        do { let d = try await api.syncDeviceList(); if d != syncDevices { syncDevices = d } }   // [uifix] change-only
         catch let e as SummitError { if case .http(403, _) = e { syncAvailable = false; syncDevices = [] } }
         catch {}
     }
@@ -133,7 +133,7 @@ final class AppModel {
     func pollPending() async {
         let wasRunning = pending?.job.running == true
         guard let p = try? await api.pending() else { return }
-        pending = p
+        if p != pending { pending = p }   // [uifix] change-only: an idle window doesn't re-render every poll
         if wasRunning && !p.job.running { updateFinished = true }
     }
 

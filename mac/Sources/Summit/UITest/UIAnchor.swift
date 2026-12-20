@@ -10,7 +10,8 @@ extension View {
 
 @MainActor
 enum UIAnchors {
-    static let enabled = ProcessInfo.processInfo.environment["SUMMIT_UITEST"] != nil
+    /// [uifix] Settable so `swift test` layout tests (Tests/UIQATests) can turn anchors on before hosting a view.
+    static var enabled = ProcessInfo.processInfo.environment["SUMMIT_UITEST"] != nil
     static var frames: [String: CGRect] = [:]
 }
 

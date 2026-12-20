@@ -347,7 +347,43 @@ final class PerformModel {
         eventPoll += 1
         if eventPoll % 3 == 0 { pollControllerEvents() }
         for s in sinks { s.value?.render(self) }
+        updateIdle(f)
         record(t0: t0, target: t)
+    }
+
+    // MARK: idle frame rate [uifix]
+
+    @ObservationIgnored private var activeUntil = 0.0
+    @ObservationIgnored private var lastPositions = Array(repeating: Double.nan, count: PerformModel.maxDecks)
+
+    /// Something moved or the user touched a moving part (waveform scrub / zoom, a deck command): full frame rate now,
+    /// for at least 1.5 s.
+    func wake() {
+        activeUntil = max(activeUntil, CACurrentMediaTime() + 1.5)
+        if driver?.idle == true { driver?.idle = false }
+    }
+
+    /// Is the frame driver in its idle rate (tests)?
+    var isIdleRate: Bool { driver?.idle == true }
+
+    /// Nothing moving (no deck playing, no playhead moving, meters at rest, lighting off): drop the display loop to
+    /// FrameDriver.idleHz. Anything moving brings it straight back.
+    private func updateIdle(_ f: EngineFrame) {
+        let now = CACurrentMediaTime()
+        var moving = false
+        for d in 0..<Self.maxDecks {
+            let x = f.deck(d)
+            if x.isPlaying { moving = true }
+            let p = x.position
+            if !(abs(p - lastPositions[d]) <= 1e-4) && !(p.isNaN && lastPositions[d].isNaN) { moving = true }
+            lastPositions[d] = p
+        }
+        let lv = f.masterLevel, cl = f.cueLevel
+        if max(lv.left, lv.right, cl.left, cl.right) > 0.0005 { moving = true }
+        if LightModel.shared.isOn { moving = true }   // the rig strips show live light
+        if moving { activeUntil = now + 1.5 }
+        let idle = now > activeUntil
+        if driver?.idle != idle { driver?.idle = idle }
     }
 
     /// One frame on demand (snapshots, or when the engine is stopped).
@@ -367,6 +403,9 @@ final class PerformModel {
         hitchCount = 0; totalFrames = 0
     }
 
+    /// [uifix] The latest one-second frame statistics, whether or not the controller panel shows them (tests, logs).
+    @ObservationIgnored private(set) var lastPerf = PerformPerfStats()
+
     private func record(t0: Double, target: Double) {
         let now = CACurrentMediaTime()
         let ms = (now - t0) * 1000
@@ -381,7 +420,11 @@ final class PerformModel {
         if now - statStart >= 1 {
             let p = PerformPerfStats(fps: Double(statFrames) / (now - statStart), avgMs: statSum / Double(max(statFrames, 1)),
                               maxMs: statMax, hitches: hitchCount, frames: totalFrames, refreshHz: lastInterval > 0 ? 1 / lastInterval : 0)
-            perf = p
+            lastPerf = p
+            // [uifix] Only the controller panel shows it (no 1 Hz re-render otherwise), and at the idle rate it is
+            // shown once ("idle") rather than every second: each update re-lays out the window.
+            let idleNow = driver?.idle == true
+            if controllerPanelVisible, !idleNow || abs(perf.refreshHz - p.refreshHz) > 0.5 { perf = p }
             if perfLog {
                 FileHandle.standardError.write(String(format: "perf: %.1f fps (display %.0f Hz) frame cb avg %.3f ms max %.3f ms, hitches %d / %d frames, audio load %.1f%%\n",
                                                       p.fps, p.refreshHz, p.avgMs, p.maxMs, p.hitches, p.frames, Double(output.load) * 100).data(using: .utf8)!)
@@ -527,8 +570,11 @@ final class PerformModel {
         let out = PerformOutputInfo(device: o.device, sampleRate: st.sampleRate, bufferFrames: o.bufferFrames,
                              deviceSampleRate: o.deviceSampleRate, resampling: o.resampling, switches: o.switches,
                              lastEvent: o.lastEvent, error: o.error,
-                             load: (o.load * 200).rounded() / 200, loadMax: (o.loadMax * 200).rounded() / 200)
-        if out != output { output = out }
+                             load: (o.load * 100).rounded() / 100, loadMax: (o.loadMax * 100).rounded() / 100)
+        // [uifix] Publish only a real change: the load jitters around a rounding step 4× a second, which re-rendered the
+        // header (and with it the window) for nothing. A load change counts from 2 points.
+        var same = out; same.load = output.load; same.loadMax = output.loadMax
+        if same != output || abs(out.load - output.load) >= 0.02 || abs(out.loadMax - output.loadMax) >= 0.02 { output = out }
         var m = midi
         m.connected = st.midi.connected
         m.port = st.midi.port
@@ -634,6 +680,18 @@ final class PerformModel {
 
     enum LoadError: Error { case missing(String) }
 
+    /// [uifix] UI tests: load an audio file straight onto a deck as track `id` (no library lookup, no cues).
+    func loadFileForTesting(_ path: String, deck d: Int, id: String, bpm: Double = 120) async throws {
+        guard Self.isDeck(d) else { return }
+        if engine == nil { startAudio() }
+        guard let engine else { return }
+        trackIDs[d] = id
+        _ = try await engine.load(deck: d, path: path, bpm: bpm)
+        lastLoaded = d
+        updateReference()
+    }
+
+
     /// Double-click / Return in the browser: load onto the deck that isn't playing (an empty one first).
     /// `play`: start it once loaded, but only if nothing else is playing (never interrupt a mix).
     func loadToFreeDeck(_ id: String, play: Bool = false) {
@@ -731,6 +789,7 @@ final class PerformModel {
 
     func send(_ c: EngineCommand) {
         guard let engine else { refuse(nil, PerfS.audioOffHint); return }
+        wake()   // [uifix] the screen answers at full frame rate
         if !engine.trySend(c) { toasts?.error(PerfS.commandRefused) }
     }
 

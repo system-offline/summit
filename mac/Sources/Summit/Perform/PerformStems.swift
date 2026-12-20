@@ -69,9 +69,12 @@ final class PerformStemsModel {
 
     func poll() {
         if Self.demo {
-            deck = [StemsDeckState(ready: true, active: true, on: [false, true, true, true], level: [1, 1, 1, 1]), .empty]
-            track = [StemsTrackStatus(state: "ready", progress: 1, stage: nil, error: nil, meta: nil),
+            // [uifix] assign only on a change: an @Observable set always re-renders its readers, equal or not
+            let d = [StemsDeckState(ready: true, active: true, on: [false, true, true, true], level: [1, 1, 1, 1]), .empty]
+            let t = [StemsTrackStatus(state: "ready", progress: 1, stage: nil, error: nil, meta: nil),
                      StemsTrackStatus(state: "running", progress: 0.42, stage: "separate", error: nil, meta: nil)]
+            if d != deck { deck = d }
+            if t != track { track = t }
             return
         }
         guard !busy else { return }

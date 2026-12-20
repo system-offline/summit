@@ -1,0 +1,43 @@
+import Foundation
+import PerformEngine
+
+/// Process-wide test environment: null audio output, scratch lighting / controllers / session folders, a timer-driven
+/// frame driver (the hidden test window has no display link). Never the user's data.
+enum UIQAEnv {
+    nonisolated(unsafe) private static var done = false
+    @MainActor static func setUp() {
+        guard !done else { return }
+        done = true
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("summit-uiqa-\(getpid())", isDirectory: true)
+        for sub in ["lighting", "controllers", "rec"] {
+            try? FileManager.default.createDirectory(at: dir.appendingPathComponent(sub), withIntermediateDirectories: true)
+        }
+        setenv("SUMMIT_PERFORM_OUTPUT", "null", 1)
+        setenv("SUMMIT_PERFORM_VOLUME", "0", 1)
+        // A read-only copy of the rig (venues) so the stage and other suites that read the venue still find it.
+        let realVenues = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("summit/data/lighting/venues")
+        if FileManager.default.fileExists(atPath: realVenues.path) {
+            try? FileManager.default.copyItem(at: realVenues, to: dir.appendingPathComponent("lighting/venues"))
+        }
+        if ProcessInfo.processInfo.environment["SUMMIT_LIGHTING_DIR"] == nil {
+            setenv("SUMMIT_LIGHTING_DIR", dir.appendingPathComponent("lighting").path, 1)
+        }
+        setenv("SUMMIT_CONTROLLERS_DIR", dir.appendingPathComponent("controllers").path, 1)
+        setenv("SUMMIT_SESSION_FILE", dir.appendingPathComponent("session.json").path, 1)
+        setenv("SUMMIT_CORE_ANALYSIS", "0", 1)
+        FrameDriver.useTimer = true
+    }
+}
+
+import SummitKit
+
+/// A small library (fake ids, no files) so screens render their loaded state without a database.
+enum UIQALibrary {
+    static func payload(count: Int = 40) throws -> LibraryPayload {
+        let tracks = (0..<count).map { i in
+            #"{"id":"t\#(i)","artist":"Artist \#(i % 7)","title":"Test track \#(i) with a fairly long title","album":"Album","dur":\#(180 + i),"ext":"wav","bpm":\#(120 + i % 10),"key":"\#(1 + i % 12)A","audition":60,"liked":\#(i % 5 == 0),"added":1792302055,"no":null}"#
+        }.joined(separator: ",")
+        let json = #"{"tracks":[\#(tracks)],"spaces":{},"clusters":{},"families":{},"spaceList":[],"defaultSpace":"","playlists":[],"folders":[],"liked":[],"rbPlaylists":[],"rekordbox":{}}"#
+        return try JSONDecoder().decode(LibraryPayload.self, from: Data(json.utf8))
+    }
+}

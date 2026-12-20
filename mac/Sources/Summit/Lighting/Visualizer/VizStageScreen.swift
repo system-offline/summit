@@ -61,6 +61,8 @@ struct VizStageScreen: View {
     var snapshotTime: CFTimeInterval? = nil
     var initialPreset: VizPreset = .foh
     var showStats = true
+    /// [uifix] Cap the stage's frame rate (nil = the display's). Lighting off: a slow demo preview.
+    var maxFPS: Float? = nil
 
     @State private var preset: VizPreset? = nil
     @State private var haze: VizHaze = .medium
@@ -74,7 +76,7 @@ struct VizStageScreen: View {
             Hairline()
             if let source {
                 VizStageCanvas(source: source, preset: current, haze: haze, offscreen: offscreen,
-                               snapshotTime: snapshotTime, handle: handle) { p in preset = p }
+                               snapshotTime: snapshotTime, handle: handle, maxFPS: maxFPS) { p in preset = p }
             } else {
                 EmptyState(L("viz.off.title", en: "Lighting is off", ja: "照明はオフです"), symbol: "light.beacon.max",
                            message: L("viz.off.msg", en: "Turn Lighting on to see the stage. Nothing runs while it's off.",
@@ -157,6 +159,7 @@ struct VizStageCanvas: NSViewRepresentable {
     var offscreen = false
     var snapshotTime: CFTimeInterval?
     var handle: VizStageHandle?
+    var maxFPS: Float? = nil
     var onPresetKey: ((VizPreset) -> Void)?
 
     func makeNSView(context: Context) -> VizStageView {
@@ -164,6 +167,7 @@ struct VizStageCanvas: NSViewRepresentable {
         v.snapshotTime = snapshotTime
         v.setHaze(haze.rawValue)
         v.setPreset(preset.pose, animated: false)
+        v.frameRateCap = maxFPS
         v.onPresetKey = { p in onPresetKey?(VizPreset(pose: p) ?? .foh) }
         handle?.view = v
         return v
@@ -173,6 +177,7 @@ struct VizStageCanvas: NSViewRepresentable {
         if v.source !== source { v.source = source }
         if v.preset != preset.pose { v.setPreset(preset.pose) }
         if v.hazeLevel != haze.rawValue { v.setHaze(haze.rawValue) }
+        if v.frameRateCap != maxFPS { v.frameRateCap = maxFPS }
         v.onPresetKey = { p in onPresetKey?(VizPreset(pose: p) ?? .foh) }
     }
 

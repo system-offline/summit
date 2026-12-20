@@ -41,6 +41,17 @@ final class VizStageView: NSView {
     private var labelLayers: [CATextLayer] = []
     private var lastLabelPose: VizCameraPose?
     private var labelTimer: Timer?
+    /// [uifix] Frames per second at most (nil = the display's rate). The Lighting screen's demo preview runs slowly
+    /// while lighting is off: it still moves, at a fraction of the cost.
+    var frameRateCap: Float? {
+        didSet { if oldValue != frameRateCap { applyFrameRate() } }
+    }
+
+    private func applyFrameRate() {
+        guard let link else { return }
+        if let c = frameRateCap { link.preferredFrameRateRange = CAFrameRateRange(minimum: c, maximum: c, preferred: c) }
+        else { link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120) }
+    }
 
     init(source: LightingFrameSource?, offscreen: Bool = false) {
         self.offscreen = offscreen
@@ -133,6 +144,7 @@ final class VizStageView: NSView {
                 dl.preferredFrameLatency = 2
                 dl.add(to: VizRenderThread.shared.runLoop, forMode: .default)
                 link = dl
+                applyFrameRate()
             }
             link?.isPaused = false
             startLabels()

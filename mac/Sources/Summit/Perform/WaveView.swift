@@ -12,7 +12,7 @@ enum PerformWaveZoom {
         let v = UserDefaults.standard.double(forKey: "perform.zoom")
         return v >= 2 && v <= 64 ? v : 8
     }() {
-        didSet { UserDefaults.standard.set(seconds, forKey: "perform.zoom") }
+        didSet { UserDefaults.standard.set(seconds, forKey: "perform.zoom"); PerformModel.shared.wake() }   // [uifix]
     }
     static func zoom(by factor: Double) { seconds = min(max(seconds * factor, 2), 64) }
 }
@@ -430,7 +430,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
 
     override func mouseEntered(with e: NSEvent) { hover = true }
     override func mouseExited(with e: NSEvent) { hover = false; hoverX = nil }
-    override func mouseMoved(with e: NSEvent) { hoverX = convert(e.locationInWindow, from: nil).x }
+    override func mouseMoved(with e: NSEvent) { hoverX = convert(e.locationInWindow, from: nil).x; model?.wake() }
 
     private func time(atX px: CGFloat) -> Double? {
         guard let m = model, m.decks[deck].loaded else { return nil }
@@ -444,6 +444,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
     }
 
     override func mouseDown(with e: NSEvent) {
+        model?.wake()   // [uifix] full frame rate while you touch it
         let p = convert(e.locationInWindow, from: nil)
         downX = p.x
         dragging = false
@@ -452,6 +453,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
     }
 
     override func mouseDragged(with e: NSEvent) {
+        model?.wake()   // [uifix] full frame rate while you touch it
         guard let m = model, let x0 = downX else { return }
         let p = convert(e.locationInWindow, from: nil)
         if !dragging && abs(p.x - x0) < 4 { return }
@@ -474,6 +476,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
     }
 
     override func scrollWheel(with e: NSEvent) {
+        model?.wake()   // [uifix] full frame rate while you touch it
         guard kind == .zoom else { super.scrollWheel(with: e); return }
         let dy = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY / 12 : e.scrollingDeltaY
         guard dy != 0 else { return }
@@ -482,6 +485,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
 
     /// [fourdeck] Trackpad pinch on the zoom lanes: pinch out = zoom in (same 2–64 s clamp).
     override func magnify(with e: NSEvent) {
+        model?.wake()   // [uifix] full frame rate while you touch it
         guard kind == .zoom else { super.magnify(with: e); return }
         PerformWaveZoom.zoom(by: 1 / max(1 + Double(e.magnification), 0.2))
     }
