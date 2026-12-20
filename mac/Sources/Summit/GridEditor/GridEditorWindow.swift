@@ -24,18 +24,20 @@ final class GridEditorWindows: NSObject, NSWindowDelegate {
             return
         }
         let model = GridEditorModel(uid: uid, core: core)
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 800),
                          styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
         w.title = GES.windowTitle
         w.titlebarAppearsTransparent = true
         w.backgroundColor = NSColor(Tokens.bg)
         w.appearance = NSAppearance(named: .darkAqua)
-        w.minSize = NSSize(width: 860, height: 610)   // [accents] +50 for the accent lane and legend
+        w.minSize = NSSize(width: 980, height: 660)   // [gridcues] waveform, pads, grid tools and a few memory cues
+        // [gridcues] Summit runs full screen: the editor opens over it (same Space) instead of switching Spaces.
+        w.collectionBehavior.insert(.fullScreenAuxiliary)
         w.isReleasedWhenClosed = false
         let host = NSHostingView(rootView: GridEditorView(model: model).padding(.top, 22))
         host.sizingOptions = [.minSize]
         w.contentView = host
-        w.setFrameAutosaveName("summit.gridEditor")
+        w.setFrameAutosaveName("summit.gridEditor2")   // [gridcues] new layout: don't reuse a frame saved for the old one
         w.center()
         w.delegate = self
         windows[uid] = w

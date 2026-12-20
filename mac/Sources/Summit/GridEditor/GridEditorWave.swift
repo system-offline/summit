@@ -59,9 +59,29 @@ private func drawWave(_ ctx: inout GraphicsContext, _ w: GEWave, _ rect: CGRect,
 /// handle to move it), cue flags, sections and the playhead. Click to place the playhead, drag the waveform to scroll.
 struct GEZoomedWave: View {
     @Bindable var model: GridEditorModel
+    /// [gridcues] Sections strip and vocal band (the analysis marks); cues always show.
+    var showAnalysis = false
     @State private var vocals = VocalRegionStore.shared   // [vocals]
     @State private var dragStartView: Double?
     @State private var markerDrag: (Int, Double)?
+    /// [gridcues] Where the pointer is over the waveform (track seconds): the right-click menu acts there.
+    @State private var pointerT: Double?
+
+    /// Cue flags in view, stacked where they meet (drawn and clicked with the same rects).
+    static func flags(_ model: GridEditorModel, t0: Double, t1: Double, x: (Double) -> CGFloat) -> [(CoreCue, CGRect)] {
+        var out: [(CoreCue, CGRect)] = []
+        // hot cues on top of the stack (drawn first = top row)
+        let order = model.state.cues.sorted { ($0.kind == "hot" ? 0 : 1, $0.startMs) < ($1.kind == "hot" ? 0 : 1, $1.startMs) }
+        for c in order {
+            let s = c.startMs / 1000
+            guard s >= t0 - 0.5, s <= t1 else { continue }
+            let label = GridEditorView.cueTag(c)
+            var flag = CGRect(x: x(s), y: 0, width: CGFloat(label.count) * 7 + 8, height: 14)
+            while out.contains(where: { $0.1.intersects(flag) }) { flag.origin.y += 15 }
+            out.append((c, flag))
+        }
+        return out
+    }
 
     private let rulerH: CGFloat = 24
     private let sectionH: CGFloat = 16
@@ -133,7 +153,7 @@ struct GEZoomedWave: View {
                 // waveform + lines + cues + playhead
                 Canvas { ctx, size in
                     let rect = CGRect(origin: .zero, size: size)
-                    VRDraw.band(&ctx, vocals.vocals(uid: model.uid), rect, t0, t1)   // [vocals] under the waveform
+                    if showAnalysis { VRDraw.band(&ctx, vocals.vocals(uid: model.uid), rect, t0, t1) }   // [vocals] under the waveform
                     if let d = model.detail { drawWave(&ctx, d, rect.insetBy(dx: 0, dy: 14), t0, t1) }
                     let shift = model.dragShift
                     for b in model.beats {
@@ -143,7 +163,6 @@ struct GEZoomedWave: View {
                         ctx.fill(Path(CGRect(x: x(t), y: 0, width: down ? 1.5 : 1, height: size.height)),
                                  with: .color(down ? GEColors.downbeat.opacity(0.9) : Color.white.opacity(0.28)))
                     }
-                    var flags: [CGRect] = []
                     for c in model.state.cues {
                         let s = c.startMs / 1000
                         let col = GEColors.cue(c)
@@ -153,13 +172,14 @@ struct GEZoomedWave: View {
                         guard s >= t0 - 0.5, s <= t1 else { continue }
                         let auto = c.source == "analyzed"
                         ctx.stroke(Path { p in p.move(to: CGPoint(x: x(s), y: 0)); p.addLine(to: CGPoint(x: x(s), y: size.height)) },
-                                   with: .color(col), style: StrokeStyle(lineWidth: 1.2, dash: auto ? [3, 3] : []))
-                        let label = GridEditorView.cueTag(c)
-                        var flag = CGRect(x: x(s), y: 0, width: CGFloat(label.count) * 7 + 8, height: 14)
-                        while flags.contains(where: { $0.intersects(flag) }) { flag.origin.y += 15 }   // stack flags at the same spot
-                        flags.append(flag)
+                                   with: .color(col), style: StrokeStyle(lineWidth: c.kind == "hot" ? 1.5 : 1, dash: auto ? [3, 3] : []))
+                    }
+                    for (c, flag) in Self.flags(model, t0: t0, t1: t1, x: x) {
+                        let col = GEColors.cue(c)
+                        let auto = c.source == "analyzed"
                         ctx.fill(Path(flag), with: .color(auto ? col.opacity(0.35) : col))
-                        ctx.draw(Text(label).font(Typo.label(9.5)).foregroundColor(auto ? Tokens.hi : Tokens.ink), at: CGPoint(x: flag.minX + 4, y: flag.midY), anchor: .leading)
+                        if auto { ctx.stroke(Path(flag.insetBy(dx: 0.5, dy: 0.5)), with: .color(col), style: StrokeStyle(lineWidth: 1, dash: [2, 2])) }
+                        ctx.draw(Text(GridEditorView.cueTag(c)).font(Typo.label(9.5)).foregroundColor(auto ? Tokens.hi : Tokens.ink), at: CGPoint(x: flag.minX + 4, y: flag.midY), anchor: .leading)
                     }
                     let px = x(model.playhead)
                     if px >= 0, px <= size.width {
@@ -174,12 +194,24 @@ struct GEZoomedWave: View {
                         model.viewStart = max(0, min(v0 - Double(g.translation.width) / pxPerSec, max(0, model.duration - model.span * 0.5)))
                     }
                 }.onEnded { g in
-                    if abs(g.translation.width) <= 3 { model.seek(t0 + Double(g.location.x) / pxPerSec) }
+                    if abs(g.translation.width) <= 3 {
+                        // a click on a cue's flag jumps to the cue; anywhere else places the playhead
+                        if let hit = Self.flags(model, t0: t0, t1: t1, x: x).first(where: { $0.1.insetBy(dx: -2, dy: -2).contains(g.location) }) {
+                            model.jump(to: hit.0)
+                        } else {
+                            model.seek(t0 + Double(g.location.x) / pxPerSec)
+                        }
+                    }
                     dragStartView = nil
                 })
+                .onContinuousHover { ph in
+                    if case .active(let p) = ph { pointerT = t0 + Double(p.x) / pxPerSec }
+                }
+                .contextMenu { waveMenu(pxPerSec: pxPerSec) }
                 .help(GES.waveHelp)
 
                 // sections (the "why": what the analysis heard)
+                if showAnalysis {
                 Canvas { ctx, size in
                     for s in model.sections {
                         let a = s.startMs / 1000, b = s.endMs / 1000
@@ -209,6 +241,28 @@ struct GEZoomedWave: View {
                     }
                 }
                 .overlay(alignment: .trailing) { GEVocalLegend(uid: model.uid, core: model.core) }   // [vocals] toggle + why
+                .uiAnchor("ge.sections")
+                }
+            }
+        }
+    }
+
+    /// Right-click on the waveform: place cues (or the downbeat) where the pointer is.
+    @ViewBuilder private func waveMenu(pxPerSec: Double) -> some View {
+        if let t = pointerT {
+            Menu(GES.setHotHere) {
+                ForEach(0..<8, id: \.self) { i in
+                    Button(GES.setPadAt(i, model.hotCue(i).map { $0.name ?? GES.time($0.startMs / 1000) })) { model.setHotCue(i, at: t) }
+                }
+            }
+            Button(GES.memoryHere) { model.addMemoryCue(at: t) }
+            Button(GES.loadHere) { model.setLoadCue(at: t) }
+            Divider()
+            Button(GES.downbeatAtPointer) { model.seek(model.nearestBeat(t)?.t ?? t); model.setDownbeatHere() }
+                .disabled(model.state.grid == nil)
+            if let c = model.cue(near: t, tolerance: 8 / max(pxPerSec, 1)) {
+                Divider()
+                Button(GES.deleteNamed(GridEditorView.cueTag(c) + (c.name.map { " · \($0)" } ?? ""))) { model.deleteCue(c) }
             }
         }
     }
