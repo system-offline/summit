@@ -133,6 +133,8 @@ pub const METHODS: &[&str] = &[
     "app.pairs.delete",
     "app.pairs.status",
     "app.pairs.scan",
+    // [downloads] see downloads::METHODS
+    "downloads.delta",
 ];
 
 pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
@@ -640,6 +642,8 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
             let added = db.write(|c| crate::pairs::suggest_from_history(c))?;
             json!({"added": added, "suggestions": db.read(crate::pairs::suggestions)?})
         }
+        // [downloads] the Downloads page: lists vs the library, staging, hand-off (downloads/mod.rs)
+        m if m.starts_with("downloads.") => crate::downloads::call(core, m, p)?,
         other => return Err(Error::Msg(format!("unknown method {other}"))),
     })
 }

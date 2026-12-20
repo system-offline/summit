@@ -63,6 +63,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSLocalNetworkUsageDescription</key><string>Summit lets your paired phone stream and sync your library over Wi-Fi.</string>
   <key>NSBonjourServices</key><array><string>_summit._tcp</string></array>
   <key>NSAppleMusicUsageDescription</key><string>Summit reads your Music app playlists (read only) so they can go to your phone and devices.</string>
+  <!-- [downloads] Downloads page: after Music imports new downloads, add them (only them) to playlists there. -->
+  <key>NSAppleEventsUsageDescription</key><string>Summit adds the tracks you just downloaded to playlists in Music. It never changes or removes anything else there.</string>
   <key>UTExportedTypeDeclarations</key><array><dict>
     <key>UTTypeIdentifier</key><string>com.willlauer.summit.track-ids</string>
     <key>UTTypeDescription</key><string>Summit tracks</string>

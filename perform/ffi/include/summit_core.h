@@ -6,6 +6,7 @@
 #ifndef SUMMIT_CORE_H
 #define SUMMIT_CORE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -35,6 +36,14 @@ uint8_t *sc_artwork(const SCCore *h, int64_t artwork_id, size_t *out_len);
 
 /* Stored waveform for a track: resolution "overview" | "detail" | "hires"; NULL if none. */
 uint8_t *sc_waveform(const SCCore *h, int64_t track_id, const char *resolution, double *out_bins_per_second, size_t *out_len);
+
+/* [sources] Music sources (perform/sources, sc_call "sources.*"): the app's HTTP transport. See
+ * perform/ffi/src/sources.rs for the request / response JSON and the rules. The callback returns a malloc'd
+ * (strdup) UTF-8 string that the library frees; it is called on background threads and may block. */
+typedef char *(*sc_sources_fetch_fn)(void *ctx, const char *request_json);
+void sc_sources_set_transport(sc_sources_fetch_fn f, void *ctx);
+bool sc_sources_cancelled(uint64_t id);
+void sc_sources_shutdown(void);
 
 /* From perform_engine.h (same library), repeated so this header stands alone. */
 const char *pe_last_error(void);

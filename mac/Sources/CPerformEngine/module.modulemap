@@ -18,5 +18,7 @@ module CPerformEngine [system] {
     // Native services agent - perform/server: power assertions, the computer name.
     link framework "IOKit"
     link framework "SystemConfiguration"
+    // [sources] perform/sources: the Keychain (tokens, cookies) and the system TLS.
+    link framework "Security"
     export *
 }

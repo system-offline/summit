@@ -16,7 +16,7 @@ stems = ["dep:perform_stems"]
 lighting = ["dep:perform_lighting", "perform_prodjlink/lighting", "dep:midir", "dep:serde", "dep:summit_director"]
 # Summit core (perform/core): the library database, scanner, analysis queue: sc_* functions (header
 # perform/ffi/include/summit_core.h). Off by default until the app switches over; perform_jni never links it.
-core = ["dep:summit_core", "dep:summit_analysis", "dep:summit_export", "dep:summit_server", "ml"]
+core = ["dep:summit_core", "dep:summit_analysis", "dep:summit_export", "dep:summit_server", "ml", "dep:summit_sources"]
 # Native ML agent: in-process embeddings, vibe search, similar/Discover, map placement (perform/ml), `sc_call "ml.*"`.
 ml = ["dep:summit_ml"]
 
@@ -42,8 +42,14 @@ summit_export = { path = "../export", optional = true }
 summit_server = { path = "../server", optional = true }
 # Native ML agent (feature `ml`, part of `core`).
 summit_ml = { path = "../ml", optional = true }
+# [sources] SoundCloud / Bandcamp / Beatport: accounts, reading, downloads, find (sc_call "sources.*", feature `core`).
+summit_sources = { path = "../sources", optional = true }
 serde_json = "1"
 
 [[example]]
 name = "sections_ensure"
+required-features = ["core"]
+
+[[test]]
+name = "sources"
 required-features = ["core"]

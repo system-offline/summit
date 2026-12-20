@@ -331,6 +331,7 @@ public final class SummitCore: @unchecked Sendable {
             throw CoreError.open(String(cString: pe_last_error()))
         }
         self.h = h
+        SourcesTransport.install()   // [sources] perform/sources talks to the network through URLSession
     }
 
     deinit { sc_close(h) }
