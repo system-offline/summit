@@ -32,6 +32,10 @@ struct LightDeckRow: View {
         .opacity(model.audioOn ? 1 : 0.85)
     }
 
+    /// [fixlight] The crossfader column's fixed width (it used to follow its contents, so the decks resized when the
+    /// "Audio off" line came and went).
+    static func xfWidth(_ compact: Bool) -> CGFloat { compact ? 120 : 140 }
+
     private var crossfader: some View {
         VStack(spacing: 4) {
             Text(L("light.xf", en: "Crossfader", ja: "クロスフェーダー")).labelStyle(8.5).lineLimit(1)
@@ -44,15 +48,18 @@ struct LightDeckRow: View {
                             ja: "クロスフェーダー。照明には不要です：音から外れたデッキは照明からも外れます。"))
                 Text("B").font(Typo.label(9)).foregroundStyle(performDeckColor(1))
             }
-            if !model.audioOn {
-                Text(L("light.audioOff", en: "Audio off: loading a track starts it", ja: "音声オフ：曲をロードすると起動"))
-                    .font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(2).multilineTextAlignment(.center)
-                    .frame(width: compact ? 110 : 140)
-            }
+            // [fixlight] Always laid out (hidden while audio runs), so turning lighting on doesn't re-lay out the
+            // strip (QA lighting.md 3).
+            Text(L("light.audioOff", en: "Audio off: loading a track starts it", ja: "音声オフ：曲をロードすると起動"))
+                .font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(2).multilineTextAlignment(.center)
+                .frame(width: Self.xfWidth(compact), height: 30, alignment: .top)
+                .opacity(model.audioOn ? 0 : 1)
+                .accessibilityHidden(model.audioOn)
         }
-        .padding(.horizontal, Tokens.s2)
+        .frame(width: Self.xfWidth(compact))
+        .uiAnchor("light.xf")   // [uifix] layout tests (the column without its margins)
+        .padding(.leading, Tokens.s2).padding(.trailing, Tokens.s4)   // [fixlight] a right margin, like the toolbar's
         .frame(maxHeight: .infinity)
-        .uiAnchor("light.xf")   // [uifix] layout tests
     }
 }
 
@@ -88,9 +95,10 @@ struct LightMiniDeck: View {
                     .font(Typo.mono(12)).foregroundStyle(deck.synced ? Tokens.green : Tokens.hi).fixedSize()
                 LightDeckStrip(deck: d, trackID: id, compact: true)
             }
+            .frame(height: compact ? 20 : 30)   // [fixlight] the same with lighting off and on (the rig strip comes and goes)
             PerformWaveLane(kind: .overview, deck: d, model: model,
                             help: L("light.deck.wave", en: "Click to jump there", ja: "クリックでその位置へ"))
-                .frame(height: compact ? 20 : 28)
+                .frame(height: compact ? 20 : 24)   // [fixlight] the 2-deck strip fits its 100 pt (was 4 pt over)
             HStack(spacing: 6) {
                 PerformCueKey(d: d, model: model, reason: ready ? nil : L("light.deck.loadFirst", en: "Load a track first", ja: "先に曲をロードしてください"),
                               help: L("light.deck.cue", en: "Cue: hold to preview, release to go back", ja: "キュー：押している間プレビュー、離すと戻る"),
@@ -99,7 +107,7 @@ struct LightMiniDeck: View {
                                   color: performDeckColor(d),
                                   reason: ready ? nil : L("light.deck.loadFirst", en: "Load a track first", ja: "先に曲をロードしてください"),
                                   help: L("light.deck.play", en: "Play / pause", ja: "再生／一時停止"), height: 22) { model.togglePlay(d) }
-                PerformDeckButton(title: "SYNC", lit: deck.synced, role: .toggle, color: Tokens.green,
+                PerformDeckButton(title: PerfS.syncTitle, lit: deck.synced, role: .toggle, color: Tokens.green,
                                   reason: ready ? nil : L("light.deck.loadFirst", en: "Load a track first", ja: "先に曲をロードしてください"),
                                   help: L("light.deck.sync", en: "Match this deck's tempo to the other deck", ja: "もう一方のデッキにテンポを合わせる"), height: 22) { model.sync(d) }
                 PerformGridToggle(model: model, d: d, height: 22)   // [sync] Static / Dynamic grid

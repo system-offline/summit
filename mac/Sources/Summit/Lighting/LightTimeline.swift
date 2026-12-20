@@ -265,7 +265,8 @@ struct LightTimeline: View {
                             } else if s.accents, let rep = doc.accents {   // [accents]
                                 LightAccentLane.draw(ctx, report: rep, seconds: doc.seconds, y: y, h: laneH, w: w, dur: dur)
                             } else if s.builds {
-                                drawBuilds(ctx, doc: doc, builds: builds, y: y, h: laneH, w: w, dur: dur)
+                                drawBuilds(ctx, doc: doc, builds: builds, y: y, h: laneH, w: w, dur: dur,
+                                           hint: deck == nil || hoverX != nil)   // [fixlight] no playhead, or you're pointing at it
                             } else if let grp = s.group {
                                 if let st = strip, let img = st.images[grp] {
                                     // what the renderer plays: one row per fixture
@@ -434,9 +435,13 @@ struct LightTimeline: View {
     }
 
     /// Builds: a rising ramp to the drop, then the hit (white). The selected one is outlined.
-    private func drawBuilds(_ ctx: GraphicsContext, doc: LightShowDoc, builds: [LightBuildSeg], y: CGFloat, h: CGFloat, w: CGFloat, dur: Double) {
+    /// [fixlight] The empty lane's hint shows while there's no playhead to run under it, or while you point at the
+    /// timeline (QA lighting.md 12: it sat under the moving playhead), and it never runs past the lane: a shorter
+    /// line when the full one doesn't fit.
+    private func drawBuilds(_ ctx: GraphicsContext, doc: LightShowDoc, builds: [LightBuildSeg], y: CGFloat, h: CGFloat, w: CGFloat, dur: Double,
+                            hint: Bool = true) {
         ctx.fill(Path(CGRect(x: 0, y: y, width: w, height: h)), with: .color(Color.black.opacity(0.35)))
-        if builds.isEmpty, w > 200 {
+        if builds.isEmpty, hint, w > 160 {
             let stale = doc.meta.generator?.hasPrefix("summit") == true && (doc.sections ?? []).contains { $0.kind == "build" }
             let t = ctx.resolve(Text(stale
                 ? L("light.tl.buildsStale", en: "This show has build sections but no builds (made before builds existed): Regenerate… adds them · or drag here",
@@ -444,7 +449,10 @@ struct LightTimeline: View {
                 : L("light.tl.buildsHint", en: "Drag here to add a build · right-click › Add Build Here",
                     ja: "ここをドラッグしてビルドを追加・右クリック › ここにビルドを追加"))
                 .font(Typo.label(9)).foregroundColor(Tokens.faint))
-            ctx.draw(t, at: CGPoint(x: 6, y: y + h / 2), anchor: .leading)
+            let fits = t.measure(in: CGSize(width: .greatestFiniteMagnitude, height: h)).width <= w - 12
+            let short = ctx.resolve(Text(L("light.tl.buildsHintShort", en: "Drag here to add a build", ja: "ドラッグでビルドを追加"))
+                .font(Typo.label(9)).foregroundColor(Tokens.faint))
+            ctx.draw(fits ? t : short, at: CGPoint(x: 6, y: y + h / 2), anchor: .leading)
         }
         for s in builds {
             let x0 = xOf(s.start, doc, w, dur), x1 = xOf(s.end, doc, w, dur), xd = xOf(s.end - s.hit(doc), doc, w, dur)

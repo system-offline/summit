@@ -21,10 +21,12 @@ final class SVPControl: @unchecked Sendable {
 enum SVPError: Error, CustomStringConvertible {
     case stopped(SVPStop)
     case failed(String)
+    case badChunk(String)   // [fixlight] an encoded chunk failed its check (encoded once more, then .failed)
     var description: String {
         switch self {
         case .stopped(let s): "stopped (\(s))"
         case .failed(let m): m
+        case .badChunk(let m): "chunk \(m)"
         }
     }
 }
@@ -94,14 +96,26 @@ enum SVPWorker {
         do { renderer = try SVRRenderer(source: show, edl: edl, settings: s) } catch { throw SVPError.failed("Renderer: \(error)") }
         defer { renderer.releaseResources() }
         let overlays = SVPOverlayDrawer(overlays: r.overlays, width: s.width, height: s.height)
+        // [fixlight] Trust the files, not the checkpoint: a chunk marked done whose file is empty, unreadable or short
+        // (a crash before the data reached the disk; QA: "Mux: chunk 40 unreadable") is rendered again, so Try again
+        // heals a failed job instead of failing the same way.
+        if !revalidate(&r).isEmpty { checkpoint(r) }
         let t0 = CACurrentMediaTime()
         var framesThisRun = 0
         while let k = r.nextChunk {
             if let stop = control.stop { throw SVPError.stopped(stop) }
             let range = r.frames(ofChunk: k)
             let c0 = CACurrentMediaTime()
-            try encodeChunk(r, k, range: range, renderer: renderer, overlays: overlays, settings: s, control: control) { n in
-                progress(r.framesDone + n, Double(framesThisRun + n) / max(CACurrentMediaTime() - t0, 0.001))
+            // A chunk that comes out unusable is encoded once more before the job fails.
+            for attempt in 0..<2 {
+                do {
+                    try encodeChunk(r, k, range: range, renderer: renderer, overlays: overlays, settings: s, control: control) { n in
+                        progress(r.framesDone + n, Double(framesThisRun + n) / max(CACurrentMediaTime() - t0, 0.001))
+                    }
+                    break
+                } catch SVPError.badChunk(let why) {
+                    if attempt == 1 { throw SVPError.failed("Encoder: chunk \(k) \(why) twice") }
+                }
             }
             framesThisRun += range.count
             r.doneChunks.append(k)
@@ -166,9 +180,53 @@ enum SVPWorker {
         writer.finishWriting { sem.signal() }
         sem.wait()
         guard writer.status == .completed else { abandon(); throw SVPError.failed("Encoder: \(writer.error?.localizedDescription ?? "didn't finish")") }
+        // [fixlight] On disk before it counts: flush the data (a rename alone can leave a 0-byte file after a crash or
+        // power loss while job.json already says done), then check the chunk really holds its frames.
+        flushToDisk(part)
+        if let why = chunkProblem(part, frames: range.count) {
+            try? FileManager.default.removeItem(at: part)
+            throw SVPError.badChunk(why)
+        }
         try? FileManager.default.removeItem(at: done)
         try FileManager.default.moveItem(at: part, to: done)
         progress(n)
+    }
+
+    // MARK: chunk checks
+
+    /// Why a finished chunk file can't be used (nil = fine): missing or empty, no video track, unreadable, or not
+    /// exactly `frames` frames. Reads the sample table only (no decoding).
+    static func chunkProblem(_ url: URL, frames: Int) -> String? {
+        let size = ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.int64Value ?? 0
+        guard size > 0 else { return "came out empty" }
+        let asset = AVURLAsset(url: url)
+        guard let t = asset.tracks(withMediaType: .video).first, let rd = try? AVAssetReader(asset: asset) else { return "has no readable video" }
+        let o = AVAssetReaderTrackOutput(track: t, outputSettings: nil)
+        o.alwaysCopiesSampleData = false
+        rd.add(o)
+        guard rd.startReading() else { return "has no readable video" }
+        var n = 0
+        while let sb = o.copyNextSampleBuffer() { n += CMSampleBufferGetNumSamples(sb) }
+        guard rd.status == .completed else { return "has no readable video" }
+        return n == frames ? nil : "has \(n) of \(frames) frames"
+    }
+
+    /// Drop chunks marked done whose files can't be used; returns them (they are rendered again).
+    @discardableResult
+    static func revalidate(_ r: inout SVPJobRecord) -> [Int] {
+        let bad = r.doneChunks.filter { chunkProblem(SVPStorage.chunkURL(r.id, $0), frames: r.frames(ofChunk: $0).count) != nil }
+        guard !bad.isEmpty else { return [] }
+        for k in bad { try? FileManager.default.removeItem(at: SVPStorage.chunkURL(r.id, k)) }
+        r.doneChunks.removeAll { bad.contains($0) }
+        return bad
+    }
+
+    /// Flush a file's data to the disk itself (F_FULLFSYNC), so a later rename never points at missing data.
+    static func flushToDisk(_ url: URL) {
+        let fd = open(url.path, O_RDONLY)
+        guard fd >= 0 else { return }
+        if fcntl(fd, F_FULLFSYNC) != 0 { fsync(fd) }
+        close(fd)
     }
 
     // MARK: 3. finish
@@ -185,6 +243,13 @@ enum SVPWorker {
         let tmp = SVPStorage.jobDir(r.id).appendingPathComponent("film.partial.mp4")
         try? FileManager.default.removeItem(at: tmp)
         let program = Double(r.totalFrames ?? 0) / Double(fps)
+        // [fixlight] Backstop: render() already re-checked every chunk; anything bad here fails with the chunk named,
+        // and the next Try again re-renders it (render() drops it from the checkpoint).
+        for k in 0..<r.chunkCount {
+            if let why = chunkProblem(SVPStorage.chunkURL(r.id, k), frames: r.frames(ofChunk: k).count) {
+                throw SVPError.failed("Mux: chunk \(k) \(why)")
+            }
+        }
         try mux(r, edl: edl, to: tmp, programSeconds: program, control: control)
         try FileManager.default.moveItem(at: tmp, to: final)
 

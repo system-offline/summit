@@ -121,6 +121,7 @@ struct LSchemePicker: View {
 
 /// Live: switch the whole rig's palette to a scheme mid-show; effects, levels and timing stay.
 struct LSchemeLive: View {
+    var template = false   // [fixlight] toolbar sizing template: no polling
     private var m: LightModel { LightModel.shared }
     private let cat = LSchemeCatalog.shared
     @State private var active: String?
@@ -153,7 +154,7 @@ struct LSchemeLive: View {
         .opacity(m.isOn ? 1 : 0.4)
         .allowsHitTesting(m.isOn)
         .task(id: m.isOn) {
-            guard m.isOn else { active = nil; return }
+            guard m.isOn, !template else { active = nil; return }
             while !Task.isCancelled {
                 if let st = try? m.liveLighting?.liveStatus() {
                     let on = st.overrides.contains { $0.id == "scheme" && !$0.releasing }

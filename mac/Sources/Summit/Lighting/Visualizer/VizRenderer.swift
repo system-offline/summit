@@ -7,6 +7,16 @@ import simd
 /// offscreen images). GPU memory is only held while attached: `releaseTargets()` drops every size-dependent texture
 /// and per-frame buffer; the static scene (~200 KB) and the 64³ noise volume (256 KB) go with `release()`.
 final class VizRenderer: @unchecked Sendable {
+    /// [fixlight] Narrow views keep the rig's width in frame: zoom out when the view is narrower than `fitAspect`.
+    /// The truss (x ±6.35 m) and the speaker stacks need ~1.8 : 1 at the presets' zoom; it used to be 1.45, so a
+    /// stage squeezed by a wide right panel cut the truss off at both edges (QA lighting.md 9).
+    static let fitAspect: Float = 1.8
+    static func shot(_ pose: VizCameraPose, aspect: Float) -> VizCameraPose {
+        var shot = pose
+        shot.span *= max(1, fitAspect / max(aspect, 0.2))
+        return shot
+    }
+
     static let outputFormat = MTLPixelFormat.bgra8Unorm
     static let hdrFormat = MTLPixelFormat.rgba16Float
     static let samples = 4
@@ -442,9 +452,7 @@ final class VizRenderer: @unchecked Sendable {
 
         // uniforms
         let aspect = Float(size.x) / Float(max(size.y, 1))
-        // Narrow views keep the rig's width in frame: zoom out when the view is taller than 1.45 : 1.
-        var shot = pose
-        shot.span *= max(1, 1.45 / max(aspect, 0.2))
+        let shot = Self.shot(pose, aspect: aspect)
         let vp = shot.viewProjection(aspect: aspect)
         let hazeDensity: Float = haze * 0.06
         var u = Uniforms(
