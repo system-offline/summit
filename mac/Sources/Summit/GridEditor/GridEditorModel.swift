@@ -55,6 +55,8 @@ final class GridEditorModel {
     private(set) var duration: Double = 0
     private(set) var state = GEState(grid: nil, gridLocked: false, key: nil, keySource: nil, keyLocked: false, cues: [])
     private(set) var analyzedGrid: CoreBeatgrid?
+    /// [gridcues] The grid imported from rekordbox (or another app), kept next to the others: "Revert" can go back to it.
+    private(set) var importedGrid: CoreBeatgrid?
     private(set) var analyzedKey: String?
     private(set) var beats: [GEBeat] = []
     private(set) var markers: [GEMarker] = []
@@ -72,8 +74,21 @@ final class GridEditorModel {
     // view state
     var playhead: Double = 0
     var viewStart: Double = 0
-    /// Seconds across the zoomed waveform.
+    /// Seconds across the zoomed waveform (follows `zoomBars` once the grid's tempo is known).
     var span: Double = 8
+    /// [gridcues] Bars across the zoomed waveform (1…32, remembered). Opens at 4 bars around the first downbeat.
+    var zoomBars: Double = GridEditorModel.savedZoomBars {
+        didSet { UserDefaults.standard.set(zoomBars, forKey: GridEditorModel.zoomKey) }
+    }
+    nonisolated static let zoomKey = "summit.ge.zoomBars"
+    static var savedZoomBars: Double {
+        let v = UserDefaults.standard.double(forKey: zoomKey)
+        return v >= 1 && v <= 32 ? v : 4
+    }
+    /// [gridcues] Quantize: new and moved cues land on the nearest beat (remembered; rekordbox's Quantize).
+    var quantize: Bool = UserDefaults.standard.object(forKey: "summit.ge.quantize") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(quantize, forKey: "summit.ge.quantize") }
+    }
     /// While dragging the grid: preview offset in seconds.
     var dragShift: Double = 0
     var selectedMarker: Int?
@@ -108,6 +123,7 @@ final class GridEditorModel {
         }
         let active = t.grids.first { $0.isActive }
         analyzedGrid = t.grids.first { $0.source == "analyzed" }
+        importedGrid = t.grids.first { $0.source == "imported" }
         analyzedKey = t.keys.first { $0.source == "analyzed" }?.key
         state = GEState(grid: active, gridLocked: t.gridLocked, key: t.key, keySource: t.keySource, keyLocked: t.keyLocked,
                         cues: t.cues.sorted(by: GridEditorModel.cueOrder))
@@ -117,11 +133,29 @@ final class GridEditorModel {
         refreshBeats()
         if !loaded {
             loaded = true
+            applyZoom(keepCentre: false)
             if let first = beats.first(where: { $0.b == 1 })?.t { playhead = first; viewStart = max(0, first - span * 0.25) }
-            // Nothing analysed yet: do it now (a few hundred ms), so the editor never opens on an empty screen.
-            if active == nil || analyzedGrid == nil || detail == nil || segments.isEmpty { analyse() }
+            // [gridcues] Opening the editor never writes: no analysis, no grid change. A track that's missing its
+            // grid, waveform or sections shows "Analyse" (needsAnalysis) and the user decides.
         }
-        if busy == nil { accents.load(core: core, trackID: trackID) }   // [accents] lazy: analyses the track if it has none yet
+        if busy == nil, accentsWanted { accents.load(core: core, trackID: trackID) }   // [accents] only when the analysis marks are shown
+    }
+
+    /// [gridcues] The analysis marks (sections, accents, vocals, the grid's "why") are shown: only then are the
+    /// accents read (their first read analyses the track).
+    var accentsWanted = false {
+        didSet { if accentsWanted, !oldValue, loaded, busy == nil { accents.load(core: core, trackID: trackID) } }
+    }
+
+    /// Something Summit's analysis would fill in is missing (grid, waveform, sections): the header offers "Analyse".
+    var needsAnalysis: Bool { loaded && (state.grid == nil || analyzedGrid == nil || detail == nil || segments.isEmpty) }
+
+    /// [gridcues] Cues as stored now (a deck may have saved its pads meanwhile): taken without an undo step, so an
+    /// edit made here never writes an older copy over the deck's.
+    func refreshCues() {
+        guard loaded, trackID != 0, let t = try? core.track(uid: uid) else { return }
+        let cues = t.cues.sorted(by: GridEditorModel.cueOrder)
+        if cues != state.cues { state.cues = cues }
     }
 
     static func cueOrder(_ a: CoreCue, _ b: CoreCue) -> Bool {
@@ -243,6 +277,7 @@ final class GridEditorModel {
         var info: [String: Any] = ["uid": uid]
         if let b = state.grid?.bpm { info["bpm"] = b }
         if let k = state.key { info["key"] = k }
+        info["cues"] = state.cues   // [gridcues] decks holding the track take the editor's pads and memory cues
         NotificationCenter.default.post(name: .summitGridEdited, object: nil, userInfo: info)
     }
 
@@ -299,6 +334,7 @@ final class GridEditorModel {
     }
     func setBPM(_ v: Double) {
         guard v > 20, v < 400 else { return }
+        if let b = bpm, markers.count <= 1, abs(b - v) < 0.005 { return }   // [gridcues] same tempo: nothing to change
         gridOp("set_bpm", ["bpm": .double(v), "anchor_s": .double(playhead)])
     }
     func halve() { gridOp("halve") }
@@ -336,6 +372,15 @@ final class GridEditorModel {
         guard let a = analyzedGrid else { return }
         var s = state
         s.grid = a
+        s.gridLocked = false
+        commit(s)
+    }
+
+    /// [gridcues] Back to the imported (rekordbox) grid; undo brings the current one back.
+    func revertToImported() {
+        guard let g = importedGrid else { return }
+        var s = state
+        s.grid = g
         s.gridLocked = false
         commit(s)
     }
@@ -385,48 +430,91 @@ final class GridEditorModel {
 
     // MARK: cues
 
-    private func snapped(_ t: Double) -> Double { nearestBeat(t)?.t ?? t }
+    private func snapped(_ t: Double) -> Double { quantize ? (nearestBeat(t)?.t ?? t) : t }
 
-    func addMemoryCue() {
-        var s = state
-        let t = snapped(playhead)
-        s.cues.append(CoreCue(kind: "memory", startMs: t * 1000, name: nil, color: nil))
+    /// Cue edits start from what's stored now (see refreshCues).
+    private var cueBase: GEState { refreshCues(); return state }
+
+    func addMemoryCue(at t: Double? = nil) {
+        var s = cueBase
+        let ms = snapped(t ?? playhead) * 1000
+        guard !s.cues.contains(where: { $0.kind == "memory" && $0.endMs == nil && abs($0.startMs - ms) < 20 }) else { return }
+        s.cues.append(CoreCue(kind: "memory", startMs: ms, name: nil, color: nil))
         s.cues.sort(by: GridEditorModel.cueOrder)
         commit(s)
     }
 
-    func setLoadCue() {
-        var s = state
+    func setLoadCue(at t: Double? = nil) {
+        var s = cueBase
         s.cues.removeAll { $0.kind == "load" }
-        s.cues.append(CoreCue(kind: "load", startMs: snapped(playhead) * 1000))
+        s.cues.append(CoreCue(kind: "load", startMs: snapped(t ?? playhead) * 1000))
         s.cues.sort(by: GridEditorModel.cueOrder)
         commit(s)
     }
 
-    func setHotCue(_ slot: Int) {
-        var s = state
+    /// Hot cue `slot` (0…7, pad 1…8 = rekordbox A…H) at `t` (default: the playhead). Replaces what the pad held;
+    /// a pad's name and colour stay when it is only moved.
+    func setHotCue(_ slot: Int, at t: Double? = nil) {
+        guard (0..<8).contains(slot) else { return }
+        var s = cueBase
+        let old = s.cues.first { $0.kind == "hot" && $0.slot == slot }
         s.cues.removeAll { $0.kind == "hot" && $0.slot == slot }
-        s.cues.append(CoreCue(kind: "hot", slot: slot, startMs: snapped(playhead) * 1000, color: GridEditorModel.slotColor(slot)))
+        var c = CoreCue(kind: "hot", slot: slot, startMs: snapped(t ?? playhead) * 1000, color: old?.color ?? GridEditorModel.slotColor(slot))
+        if old?.source != "analyzed" { c.name = old?.name }
+        s.cues.append(c)
         s.cues.sort(by: GridEditorModel.cueOrder)
         commit(s)
     }
+
+    /// The hot cue on pad `slot`, if set.
+    func hotCue(_ slot: Int) -> CoreCue? { state.cues.first { $0.kind == "hot" && $0.slot == slot } }
+
+    /// A pad press (click, key 1–8): an empty pad saves the playhead, a set pad jumps there (rekordbox).
+    func padPressed(_ slot: Int) {
+        if let c = hotCue(slot) { jump(to: c) } else { setHotCue(slot) }
+    }
+
+    /// Jump to a cue: playhead there (audition follows), the view brought to it.
+    func jump(to c: CoreCue) {
+        let t = c.startMs / 1000
+        seek(t)
+        if t < viewStart || t > viewStart + span * 0.9 { viewStart = max(0, t - span * 0.25) }
+    }
+
+    func recolorCue(_ c: CoreCue, _ hex: String) {
+        var s = cueBase
+        guard let i = s.cues.firstIndex(where: { $0.kind == c.kind && $0.slot == c.slot && abs($0.startMs - c.startMs) < 0.5 }) else { return }
+        s.cues[i].color = hex
+        commit(s)
+    }
+
+    /// The cue drawn at time `t` within `tolerance` seconds (hot cues first), for clicks and the context menu.
+    func cue(near t: Double, tolerance: Double) -> CoreCue? {
+        let near = state.cues.filter { abs($0.startMs / 1000 - t) <= tolerance }
+        return near.first { $0.kind == "hot" } ?? near.min { abs($0.startMs / 1000 - t) < abs($1.startMs / 1000 - t) }
+    }
+
+    /// Memory cues, memory loops and the load cue (the list under the pads).
+    var listCues: [CoreCue] { state.cues.filter { $0.kind != "hot" } }
 
     func deleteCue(_ c: CoreCue) {
-        var s = state
-        s.cues.removeAll { $0 == c }
+        var s = cueBase
+        s.cues.removeAll { $0.kind == c.kind && $0.slot == c.slot && abs($0.startMs - c.startMs) < 0.5 && $0.endMs == c.endMs }
         commit(s)
     }
 
     func renameCue(_ c: CoreCue, _ name: String) {
-        var s = state
-        guard let i = s.cues.firstIndex(of: c) else { return }
-        s.cues[i].name = name.isEmpty ? nil : name
+        var s = cueBase
+        guard let i = s.cues.firstIndex(where: { $0.kind == c.kind && $0.slot == c.slot && abs($0.startMs - c.startMs) < 0.5 }) else { return }
+        let n = name.trimmingCharacters(in: .whitespaces)
+        s.cues[i].name = n.isEmpty ? nil : n
+        s.cues[i].source = "user"
         commit(s)
     }
 
     /// Move a cue to `t` (snapped to the nearest beat): a moved auto cue becomes the user's.
     func moveCue(_ c: CoreCue, to t: Double) {
-        var s = state
+        var s = cueBase
         guard let i = s.cues.firstIndex(of: c) else { return }
         let st = snapped(t)
         let len = s.cues[i].endMs.map { $0 - s.cues[i].startMs }
@@ -438,20 +526,20 @@ final class GridEditorModel {
     }
 
     func acceptCue(_ c: CoreCue) {
-        var s = state
+        var s = cueBase
         guard let i = s.cues.firstIndex(of: c) else { return }
         s.cues[i].source = "user"
         commit(s)
     }
 
     func acceptAllAuto() {
-        var s = state
+        var s = cueBase
         for i in s.cues.indices where s.cues[i].source == "analyzed" { s.cues[i].source = "user" }
         commit(s)
     }
 
     func clearAuto() {
-        var s = state
+        var s = cueBase
         s.cues.removeAll { $0.source == "analyzed" }
         commit(s)
     }
@@ -520,10 +608,39 @@ final class GridEditorModel {
         if playhead > viewStart + span * 0.8 || playhead < viewStart { viewStart = max(0, playhead - span * 0.25) }
     }
 
+    /// Seconds per bar at the playhead (2 s when there's no grid yet).
+    var secondsPerBar: Double {
+        guard let b = bpmAt(playhead) ?? bpm, b > 0 else { return 2 }
+        return 60 / b * Double(state.grid?.beatsPerBar ?? 4)
+    }
+
+    /// Zoom in (factor < 1) or out by powers of two in bars: 1, 2, 4, 8, 16, 32 bars across.
     func zoom(_ factor: Double) {
-        let c = viewStart + span / 2
-        span = min(max(span * factor, 1.5), 64)
-        viewStart = max(0, c - span / 2)
+        zoomBars = min(max((zoomBars * (factor < 1 ? 0.5 : 2)).rounded(), 1), 32)
+        applyZoom(keepCentre: true)
+    }
+
+    func applyZoom(keepCentre: Bool) {
+        let c = keepCentre ? viewStart + span / 2 : playhead
+        span = min(max(zoomBars * secondsPerBar, 1), 120)
+        viewStart = max(0, c - span / (keepCentre ? 2 : 4))
+    }
+
+    /// Arrow keys: the playhead one beat (or one bar) back / forward, on the grid.
+    func step(_ dir: Int, bar: Bool) {
+        let tol = 0.002
+        let list = bar ? beats.filter { $0.b == 1 } : beats
+        let t: Double?
+        if dir > 0 { t = list.first { $0.t > playhead + tol }?.t } else { t = list.last { $0.t < playhead - tol }?.t }
+        guard let t else { return }
+        seek(t)
+        if t < viewStart || t > viewStart + span * 0.9 { viewStart = max(0, t - span * 0.25) }
+    }
+
+    /// "Bar 12 · beat 3" at the playhead.
+    func barBeat(_ t: Double) -> (bar: Int, beat: Int)? {
+        guard let i = beats.lastIndex(where: { $0.t <= t + 0.002 }), let bar = barNumber(t) else { return nil }
+        return (bar, beats[i].b)
     }
 
     func close() { audition.stop() }
@@ -533,4 +650,6 @@ extension Notification.Name {
     /// A grid / key / cue edit was saved for `userInfo["uid"]` (+ "bpm" Double, "key" String as saved): decks,
     /// the library and lighting follow it (GridEditRefresh).
     static let summitGridEdited = Notification.Name("summit.gridEdited")
+    /// [gridcues] A deck saved `userInfo["uid"]`'s pads / memory cues: an open editor re-reads them.
+    static let summitDeckCuesSaved = Notification.Name("summit.deckCuesSaved")
 }
