@@ -115,12 +115,16 @@ struct PerformRangePicker: View {
     let d: Int
     let model: PerformModel
     var onRefuse: (String) -> Void = { _ in }
+    /// [fixperf] false on narrower decks: the rail alone (the tooltip names it).
+    var label = true
+    /// [fixperf] Narrower options on the narrowest full-size decks (Japanese at 1352 pt).
+    var narrow = false
     private let opts: [Double] = [8, 16, 50]
 
     var body: some View {
         let range = model.decks[d].pitchRange
         HStack(spacing: 5) {
-            Text(PerfS.rangeTitle).font(Typo.label(9)).tracking(1.2).foregroundStyle(Tokens.faint).fixedSize()
+            if label { Text(PerfS.rangeTitle).font(Typo.label(9)).tracking(1.2).foregroundStyle(Tokens.faint).fixedSize() }
             HStack(spacing: 0) { ForEach(opts, id: \.self) { p in option(p, on: abs(range - p) < 0.5) } }
                 .clipShape(RoundedRectangle(cornerRadius: Tokens.radius))
                 .overlay(RoundedRectangle(cornerRadius: Tokens.radius).strokeBorder(PerformDeckInk.railBorder))
@@ -130,7 +134,7 @@ struct PerformRangePicker: View {
 
     private func option(_ p: Double, on: Bool) -> some View {
         Text("±\(Int(p))").font(Typo.mono(9.5)).foregroundStyle(on ? Tokens.hi : Tokens.muted)
-            .frame(width: 30, height: 20)
+            .frame(width: narrow ? 25 : 30, height: 20)
             .background(on ? Tokens.sign.opacity(0.2) : .clear)
             .overlay(alignment: .top) { if on { Rectangle().fill(Tokens.sign).frame(height: 2).shadow(color: Tokens.sign, radius: 3) } }
             .overlay(alignment: .leading) { if p != opts[0] { Rectangle().fill(PerformDeckInk.railDivider).frame(width: 1) } }

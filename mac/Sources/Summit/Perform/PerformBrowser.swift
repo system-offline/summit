@@ -180,11 +180,12 @@ struct PerformBrowserPane: View {
     @Bindable var state: PerformBrowserState
     /// Double-click also starts playback when no deck is playing (the Lighting screen; Perform only cues).
     var playOnActivate = false
+    /// [fixperf] false in the Lighting panel: its own source menu above names the list.
+    var showTitle = true
     @Environment(LibraryStore.self) private var library
     @Environment(PlaylistStore.self) private var playlists
     @Environment(AppModel.self) private var app
     @FocusState private var searchFocus: Bool
-    @State private var headerWidth: CGFloat = 1000   // [shift-match]
 
     private var match: PerformMatchRef? {
         model.matchReference.map { PerformMatchRef(bpm: $0.bpm.map { ($0 * 2).rounded() / 2 }, key: $0.key) }
@@ -229,6 +230,7 @@ struct PerformBrowserPane: View {
                              pairsRev: app.pairs.revision)   // [library]
                 if rows.isEmpty { emptyState(editable: editable) }
             }
+            .uiAnchor("br.table")
             Hairline()
             footer(rows.count, editable: editable, canReorder: canReorder)
         }
@@ -255,36 +257,103 @@ struct PerformBrowserPane: View {
         }
     }
 
+    /// [fixperf] The header never truncates its own labels: it picks the widest layout that fits, dropping in order
+    /// the legend, then the buttons' words (icons with tooltips), then the long search prompt, then going to two rows
+    /// (search above the buttons: the Lighting panel at its narrowest).
     private func header(_ shiftRef: PerformShiftRef?) -> some View {
-        HStack(spacing: Tokens.s3) {
-            Text(sourceName).font(Typo.body(13, .semibold)).foregroundStyle(Tokens.hi).lineLimit(1)
-                .frame(maxWidth: 220, alignment: .leading)
-            FlatSearchField(PerfS.searchPrompt, text: Binding(get: { state.query }, set: { state.setQuery($0) }), focus: $searchFocus)
-                .frame(maxWidth: 300)
-                .onExitCommand { state.setQuery("") }
-            // [shift-match] Narrow (the Lighting screen's browser): icon-only Matches / Shift match, no legend.
-            let compact = headerWidth < 720
-            PerformDeckButton(title: compact ? "" : PerfS.matchesTitle, icon: "checkmark.seal", lit: state.onlyMatches, color: Tokens.green,
-                       reason: match == nil ? PerfS.matchesNoDeck : nil, help: PerfS.matchesHelp, height: 24,
-                       onRefuse: { model.refuse(nil, $0) }) { state.onlyMatches.toggle() }
-            PerformShiftControls(model: model, state: state, reference: shiftRef, compact: compact)   // [shift-match]
-            PerformPairsFilter(model: model, state: state, compact: compact)   // [library]
-            PerformPairButton(model: model, compact: compact)
-            if compact {
-            } else if state.onlyShift, let r = shift.ref {
-                Text(PerfShiftS.legend(r)).foregroundStyle(PerformShiftColor.color)
-                    .font(Typo.body(11)).lineLimit(1).truncationMode(.tail)
-                    .help(PerfShiftS.legendHelp(r))
-            } else if let m = model.matchReference {
-                Text(PerfS.greenFits(m.deck)).foregroundStyle(Tokens.green)
-                    .font(Typo.body(11)).lineLimit(1).truncationMode(.tail)
-                    .help(PerfS.greenFits(m.deck) + " " + PerfS.refDetail(m.bpm, m.key) + ". " + PerfS.matchRowHelp)
-            }
-            Spacer(minLength: 0)
+        ViewThatFits(in: .horizontal) {
+            headerRow(shiftRef, labels: true, legend: true, shortPrompt: false)
+            headerRow(shiftRef, labels: true, legend: false, shortPrompt: false)
+            headerRow(shiftRef, labels: false, legend: false, shortPrompt: false)
+            headerRow(shiftRef, labels: false, legend: false, shortPrompt: true)
+            headerTwoRows(shiftRef, shortPrompt: false)
+            headerTwoRows(shiftRef, shortPrompt: true)
         }
         .padding(.horizontal, Tokens.s3)
-        .frame(height: 38)
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: { headerWidth = $0 })
+        .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+        .uiAnchor("br.header")
+    }
+
+    private func headerRow(_ shiftRef: PerformShiftRef?, labels: Bool, legend: Bool, shortPrompt: Bool) -> some View {
+        HStack(spacing: labels ? Tokens.s3 : Tokens.s2) {
+            if showTitle { titleLabel }
+            searchField(short: shortPrompt).layoutPriority(1)
+            headerButtons(shiftRef, labels: labels)
+            if legend { legendLabel }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func headerTwoRows(_ shiftRef: PerformShiftRef?, shortPrompt: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: Tokens.s2) {
+                if showTitle { titleLabel }
+                searchField(short: shortPrompt).layoutPriority(1)
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: Tokens.s2) {
+                headerButtons(shiftRef, labels: false)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    private var titleLabel: some View {
+        Text(sourceName).font(Typo.body(13, .semibold)).foregroundStyle(Tokens.hi).lineLimit(1)
+            .uiFitAnchor("br.title")
+            .frame(maxWidth: 220, alignment: .leading)
+            .layoutPriority(2)
+    }
+
+    /// Never narrower than its placeholder: a hidden copy of the prompt (plus the field's magnifier and padding)
+    /// sizes it; it grows to 300 pt when there's room.
+    private func searchField(short: Bool) -> some View {
+        let prompt = short ? PerfS.searchShort : PerfS.searchPrompt
+        return Text(prompt).font(Typo.body(12.5)).lineLimit(1).fixedSize().hidden()
+            .uiIdeal("br.search.prompt")
+            .padding(.leading, 30).padding(.trailing, 12)
+            .frame(maxWidth: 300, alignment: .leading)
+            .overlay {
+                FlatSearchField(prompt, text: Binding(get: { state.query }, set: { state.setQuery($0) }), focus: $searchFocus)
+                    .onExitCommand { state.setQuery("") }
+            }
+            .uiAnchor("br.search")
+    }
+
+    /// Matches / Shift match / Pairs / Pair: with their words, or icons only (`labels: false`; tooltips say what).
+    @ViewBuilder private func headerButtons(_ shiftRef: PerformShiftRef?, labels: Bool) -> some View {
+        let compact = !labels
+        PerformDeckButton(title: compact ? "" : PerfS.matchesTitle, icon: "checkmark.seal", lit: state.onlyMatches, color: Tokens.green,
+                   reason: match == nil ? PerfS.matchesNoDeck : nil, help: PerfS.matchesHelp, height: 24,
+                   onRefuse: { model.refuse(nil, $0) }) { state.onlyMatches.toggle() }
+            .fixedSize()
+            .uiAnchor("br.matches")
+        PerformShiftControls(model: model, state: state, reference: shiftRef, compact: compact)   // [shift-match]
+            .fixedSize()
+            .uiAnchor("br.shift")
+        PerformPairsFilter(model: model, state: state, compact: compact)   // [library]
+            .fixedSize()
+            .uiAnchor("br.pairs")
+        PerformPairButton(model: model, compact: compact)
+            .fixedSize()
+            .uiAnchor("br.pair")
+    }
+
+    /// "Green = fits deck A" / the Shift match legend; shown only where it fits whole (the rows' colours and the
+    /// buttons' tooltips say the same).
+    @ViewBuilder private var legendLabel: some View {
+        if state.onlyShift, let r = shift.ref {
+            Text(PerfShiftS.legend(r)).foregroundStyle(PerformShiftColor.color)
+                .font(Typo.body(11)).lineLimit(1).fixedSize()
+                .uiFitAnchor("br.legend")
+                .help(PerfShiftS.legendHelp(r))
+        } else if let m = model.matchReference {
+            Text(PerfS.greenFits(m.deck)).foregroundStyle(Tokens.green)
+                .font(Typo.body(11)).lineLimit(1).fixedSize()
+                .uiFitAnchor("br.legend")
+                .help(PerfS.greenFits(m.deck) + " " + PerfS.refDetail(m.bpm, m.key) + ". " + PerfS.matchRowHelp)
+        }
     }
 
     private func footer(_ n: Int, editable: Playlist?, canReorder: Bool) -> some View {

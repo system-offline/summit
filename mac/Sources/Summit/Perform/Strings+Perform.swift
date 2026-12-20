@@ -194,6 +194,7 @@ enum PerfS {
     static func dragGhost(_ n: Int, _ title: String) -> String { t("dragGhost", "{n} tracks · {t} and {m} more", "{n}曲・{t} ほか{m}曲", ["n": n, "t": title, "m": n - 1]) }
     static var allTracks: String { t("allTracks", "All tracks", "すべての曲") }
     static var liked: String { t("liked", "Liked", "お気に入り") }
+    static var searchShort: String { t("searchShort", "Search", "検索") }   // [fixperf] narrow browser
     static var searchPrompt: String { t("search", "Search title, artist, genre", "タイトル・アーティスト・ジャンルを検索") }
     static var matchesTitle: String { t("matches", "Matches", "相性") }
     static var matchesHelp: String { t("matchesHelp", "Show only tracks that fit the deck you're hearing (BPM within 6%, key the same or a neighbour)", "聴いているデッキに合う曲だけを表示（BPM±6%、同じキーか隣のキー）") }

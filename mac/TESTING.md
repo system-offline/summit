@@ -53,6 +53,7 @@ for w in stride(from: minW - 100, through: maxW + 100, by: 40) {
 |---|---|
 | `IdleBudgetTests` | Idle ≤ 0.5 whole-window layouts/s on Perform (empty, 2 and 4 decks paused), Lighting, Library, Downloads, Settings; playing 2 decks ≤ 1.5 layouts/s (the Controller panel's 1 Hz stats) with frame sinks fed ≥ 55 Hz; frame driver at its idle rate when nothing moves; no blinkers while every deck plays. |
 | `LightingLayoutTests` | Dragging the Lighting panel divider min → max never moves the deck strip; no overlap; nothing off screen; stage ≥ 300 pt. All full-screen sizes, 2 and 4 decks. |
+| `PerformLayoutTests` | Perform at every full-screen size, 2 and 4 decks, default state: browser header never truncates (`uiFitAnchor` ideal vs actual width; search field ≥ its placeholder), Matches / Shift match / Pairs / Pair keep labels, ≥ 6 browser rows, BPM / KEY / GENRE / TIME fully visible, KEY LOCK / RANGE / pads / loops / stems present inside each deck, decks and mixer inside their rows. The Lighting browser at panel 280 / 420 / 60 %. `FIXPERF_SHOTS=<dir>` saves a PNG per layout (`h.savePNG`). |
 | `FullScreenLayoutTests` | Perform, Lighting, Library, Downloads, Settings at every full-screen size: window exactly that size, every anchor inside it, Perform deck controls don't overlap. |
 
 ## Performance rules these tests enforce

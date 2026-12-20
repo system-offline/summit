@@ -53,12 +53,13 @@ struct PerformDeckPanel: View {
                 transport
                 if four {   // [fourdeck]
                     compactPads
-                    loopJumpRow
+                    loopJumpRow.uiAnchor("perfrow.loops.\(d)")
                 } else {
                     if features && !compact { featureRow }   // [xdjaz] slip / Q / master / memory cues
                     if more && !compact {
                         pads
                         ViewThatFits(in: .horizontal) { loops; loopJumpRow(full: false) }   // [deckstyle] narrow decks
+                            .uiAnchor("perfrow.loops.\(d)")
                         PerformStemPads(d: d, model: model, emptyReason: emptyReason)   // Stems (PerformStems.swift)
                     }
                 }
@@ -226,17 +227,22 @@ struct PerformDeckPanel: View {
     private var transport: some View {
         ViewThatFits(in: .horizontal) {
             transportRow(compact: compact)
+            if !compact {   // [fixperf] KEY LOCK and the range picker stay (Japanese, 1352 pt): the RANGE word goes first,
+                transportRow(compact: false, rangeLabel: false)   // then the KEY LOCK word (lock icon)
+                transportRow(compact: false, rangeLabel: false, keylockIcon: true)
+                transportRow(compact: false, rangeLabel: false, keylockIcon: true, smallKeys: true)
+            }
             transportRow(compact: true)
         }
     }
 
-    private func transportRow(compact: Bool) -> some View {
+    private func transportRow(compact: Bool, rangeLabel: Bool = true, keylockIcon: Bool = false, smallKeys: Bool = false) -> some View {
         HStack(spacing: 6) {
             PerformDeckGroup(hero: true) {   // [deckstyle] hero keys, then one rail: sync · master · phones · key lock
-                PerformCueKey(d: d, model: model, reason: emptyReason, width: compact ? 38 : 44, height: four ? 22 : 26, onRefuse: refuse)
+                PerformCueKey(d: d, model: model, reason: emptyReason, width: compact || smallKeys ? 38 : 44, height: four ? 22 : 26, onRefuse: refuse)
                 PerformDeckButton(icon: deck.playing ? "pause.fill" : "play.fill", lit: deck.playing, blink: deck.loaded && !deck.playing,
                                   role: .play, color: performDeckColor(d),
-                           reason: emptyReason, help: PerfS.playHelp, width: compact ? 38 : 44, height: four ? 22 : 26, onRefuse: refuse) { model.togglePlay(d) }
+                           reason: emptyReason, help: PerfS.playHelp, width: compact || smallKeys ? 38 : 44, height: four ? 22 : 26, onRefuse: refuse) { model.togglePlay(d) }
                     .uiAnchor("perf.play.\(d)")
             }
             PerformDeckGroup {
@@ -247,13 +253,15 @@ struct PerformDeckPanel: View {
             if four || self.compact { masterButton(short: true, height: four ? 22 : 26) }   // [fourdeck] MASTER stays reachable
             PerformDeckButton(icon: "headphones", lit: deck.pfl, role: .toggle, color: Tokens.cyan, reason: model.audioOn ? nil : PerfS.audioOffHint,
                        help: PerfS.pflHelp, height: four ? 22 : 26, onRefuse: refuse) { model.setPFL(d, !deck.pfl) }
-            if compact {
+            if compact || keylockIcon {
                 PerformDeckButton(icon: deck.keylock ? "lock.fill" : "lock.open", lit: deck.keylock, role: .toggle,
                                   reason: model.audioOn ? nil : PerfS.audioOffHint, help: PerfS.keylockHelp, height: four ? 22 : 26,
                                   onRefuse: refuse) { model.setKeylock(d, !deck.keylock) }
+                    .uiAnchor("perfctl.keylock.\(d)")
             } else {
                 PerformDeckButton(title: PerfS.keylockTitle, lit: deck.keylock, role: .toggle, reason: model.audioOn ? nil : PerfS.audioOffHint,
                            help: PerfS.keylockHelp, onRefuse: refuse) { model.setKeylock(d, !deck.keylock) }
+                    .uiAnchor("perfctl.keylock.\(d)")
             }
             }
             if four || self.compact {   // [fourdeck × sync] Static / Dynamic grid stays one click away on narrow decks
@@ -261,7 +269,7 @@ struct PerformDeckPanel: View {
             }
             Spacer(minLength: 0)
             if four { overflowButton }   // [fourdeck]
-            if !compact { PerformRangePicker(d: d, model: model, onRefuse: refuse) }
+            if !compact { PerformRangePicker(d: d, model: model, onRefuse: refuse, label: rangeLabel, narrow: smallKeys).uiAnchor("perfctl.range.\(d)") }
             if !self.compact {
                 IconButton(more ? "chevron.up" : "chevron.down", size: 10, help: more ? PerfS.lessHelp : PerfS.moreHelp) {
                     withAnimation(Tokens.smooth) { more.toggle() }

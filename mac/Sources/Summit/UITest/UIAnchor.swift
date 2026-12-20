@@ -6,6 +6,25 @@ extension View {
     @ViewBuilder func uiAnchor(_ id: String) -> some View {
         if UIAnchors.enabled { modifier(UIAnchorModifier(id: id)) } else { self }
     }
+
+    /// [fixperf] Like `uiAnchor`, and also records the size the element wants (`UIAnchors.ideals[id]`, its ideal size
+    /// measured on a hidden copy), so a layout test can tell a label was truncated (frame narrower than its ideal).
+    /// Use on leaf views (a `Text`): the hidden copy must not carry anchors of its own.
+    @ViewBuilder func uiFitAnchor(_ id: String) -> some View {
+        if UIAnchors.enabled {
+            modifier(UIAnchorModifier(id: id))
+                .background(alignment: .topLeading) {
+                    self.fixedSize().hidden().allowsHitTesting(false).accessibilityHidden(true)
+                        .onGeometryChange(for: CGSize.self, of: { $0.size }) { UIAnchors.ideals[id] = $0 }
+                }
+        } else { self }
+    }
+
+    /// [fixperf] Records only this view's size in `UIAnchors.ideals[id]` (e.g. a hidden, fixed-size copy of a
+    /// placeholder: the width it needs).
+    @ViewBuilder func uiIdeal(_ id: String) -> some View {
+        if UIAnchors.enabled { onGeometryChange(for: CGSize.self, of: { $0.size }) { UIAnchors.ideals[id] = $0 } } else { self }
+    }
 }
 
 @MainActor
@@ -13,6 +32,8 @@ enum UIAnchors {
     /// [uifix] Settable so `swift test` layout tests (Tests/UIQATests) can turn anchors on before hosting a view.
     static var enabled = ProcessInfo.processInfo.environment["SUMMIT_UITEST"] != nil
     static var frames: [String: CGRect] = [:]
+    /// [fixperf] Ideal sizes recorded by `uiFitAnchor`.
+    static var ideals: [String: CGSize] = [:]
 }
 
 private struct UIAnchorModifier: ViewModifier {

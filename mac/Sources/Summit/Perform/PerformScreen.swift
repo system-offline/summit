@@ -15,9 +15,24 @@ struct PerformScreen: View {
     @Environment(Router.self) private var router
     @State private var model = PerformModel.shared
     @State private var browser = PerformBrowserState()
-    @AppStorage("perform.ctl") private var panelOpen = true
+    /// [fixperf] The Controller panel: follows the controller (closed when none is connected, opens when one appears)
+    /// until the user opens or closes it; that choice is remembered (PerformControllerPanelPref).
+    @AppStorage(PerformControllerPanelPref.key) private var panelChoice = PerformControllerPanelPref.Choice.auto.rawValue
+    /// [fixperf] Snapshot params (`ctl`, `noctl`, `fxopen`, `fxclosed`) override in memory only: never written to defaults.
+    @State private var panelOverride: Bool?
+    @State private var fxOverride: Bool?
     @AppStorage("perform.side") private var sideOpen = true
     @State private var zoomTarget = Array(repeating: false, count: PerformModel.maxDecks)
+
+    private var controllerPresent: Bool { model.midi.connected || model.az?.live == true }
+    private var panelOpen: Bool {
+        panelOverride ?? PerformControllerPanelPref.isOpen(PerformControllerPanelPref.Choice(rawValue: panelChoice) ?? .auto, present: controllerPresent)
+    }
+    private func setPanel(_ open: Bool) {
+        withAnimation(Tokens.smooth) {
+            if panelOverride != nil { panelOverride = open } else { panelChoice = (open ? PerformControllerPanelPref.Choice.open : .closed).rawValue }
+        }
+    }
 
     var body: some View {
         GeometryReader { g in
@@ -30,7 +45,7 @@ struct PerformScreen: View {
                     alertBar(a)
                     Hairline()
                 }
-                zoomStrip(compact: compact || (model.deckCount == 4 && g.size.height < 860), tight: model.deckCount == 4 && g.size.height < 720)
+                zoomStrip(laneHeight: Self.zoomLaneHeight(decks: model.deckCount, height: g.size.height, compact: compact))
                 Hairline()
                 // [decks] 2 decks: A | mixer | B. 4 decks: C | C/D channels | D under it, all compact.
                 let four = model.deckCount == 4
@@ -47,10 +62,14 @@ struct PerformScreen: View {
                         PerformDeckPanel(d: 2 * pair + 1, model: model, compact: compact || four, features: !tight)
                     }
                     // [fourdeck] every deck keeps pads, loops and beat jump: 170 is the least that holds them
-                    .frame(height: four ? (tight ? 170 : 184) : compact ? 178 : 262)   // the A/B mixer keeps its master section
+                    // [fixperf] 2 decks (full size): 290 holds every deck control (was 262: they spilled into the strip
+                    // above). A fixed height, not fixedSize: measuring ideal heights cost frame rate while playing.
+                    .frame(height: four ? (tight ? 170 : 184) : compact ? 178 : 290)   // the A/B mixer keeps its master section
+                    .uiAnchor("perfrow.decks.\(pair)")
                 }
                 Hairline()
-                PerformFXStrip(model: model, width: g.size.width)   // [fx] beat FX / stem FX / colour FX, collapsible
+                PerformFXStrip(model: model, width: g.size.width, override: $fxOverride,
+                               whyLine: !(model.deckCount == 4 && g.size.height < 860))   // [fixperf] short 4-deck: the why is the tooltip   // [fx] beat FX / stem FX / colour FX, collapsible
                 Hairline()
                 HStack(spacing: 0) {
                     if sideOpen && !(narrow && panelOpen) {
@@ -62,7 +81,7 @@ struct PerformScreen: View {
                         .frame(maxWidth: .infinity)
                     if panelOpen {
                         Hairline(.vertical)
-                        PerformControllerPanel(model: model) { withAnimation(Tokens.smooth) { panelOpen = false } }
+                        PerformControllerPanel(model: model) { setPanel(false) }
                             .frame(width: narrow ? 230 : 270)
                     }
                 }
@@ -75,6 +94,11 @@ struct PerformScreen: View {
         // Space never starts the player here (AppDelegate), but a menu's Play or a media key could: the decks win.
         .onChange(of: player.isPlaying) { _, playing in if playing { model.pausePlayer() } }
         .onChange(of: library.revision) { _, _ in model.genres = model.genres }
+        // [fixperf] A controller appearing opens the panel (back to following the controller).
+        .onChange(of: controllerPresent) { was, now in
+            panelChoice = PerformControllerPanelPref.choiceAfterPresenceChange(PerformControllerPanelPref.Choice(rawValue: panelChoice) ?? .auto,
+                                                                                was: was, now: now).rawValue
+        }
     }
 
     // MARK: lifecycle
@@ -84,8 +108,9 @@ struct PerformScreen: View {
         model.pausePlayer()
         let flags = Set(((router.route.param ?? "") + "," + (ProcessInfo.processInfo.environment["SUMMIT_PERFORM_DEMO"] ?? ""))
             .split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) })
-        if flags.contains("ctl") { panelOpen = true }
-        if flags.contains("noctl") { panelOpen = false }
+        let snap = PerformSnapshotFlags(flags)   // [fixperf] in memory only
+        if let c = snap.controllerPanel { panelOverride = c }
+        if let f = snap.fxOpen { fxOverride = f }
         if flags.contains("drag") { model.demoDrag = true }
         if flags.contains("decks4") { model.deckCount = 4 }   // [decks] snapshots
         if flags.contains("decks2") { model.deckCount = 2 }
@@ -95,8 +120,6 @@ struct PerformScreen: View {
         if flags.contains("fx") {   // [fx] snapshots: units and colour FX set up
             Task { try? await Task.sleep(for: .milliseconds(900)); PerformFXModel.shared.showcase(stemsReady: PerformStemsModel.shared.deck[0].ready) }
         }
-        if flags.contains("fxclosed") { UserDefaults.standard.set(false, forKey: "perform.fx.open") }
-        if flags.contains("fxopen") { UserDefaults.standard.set(true, forKey: "perform.fx.open") }
         if flags.contains("sel") {
             browser.selection = Set(library.tracks.prefix(12).dropFirst(3).prefix(3).map(\.id))
         }
@@ -149,7 +172,7 @@ struct PerformScreen: View {
                       options: [(2, "2"), (4, "4")], compact: true)
                 .help(PerfS.decksHelp)
             engineStatus(narrow: narrow)
-            Button { withAnimation(Tokens.smooth) { panelOpen.toggle() } } label: {
+            Button { setPanel(!panelOpen) } label: {
                 HStack(spacing: 6) {
                     PerformLED(on: model.midi.connected || model.az?.live == true)
                     if narrow { Image(systemName: "dial.medium") } else {
@@ -188,7 +211,8 @@ struct PerformScreen: View {
         let dev = PerfS.deviceName(o.device) ?? PerfS.noSoundOutput
         let text = model.audioOn ? dev : PerfS.audioOffStatus
         return HStack(spacing: 6) {
-            PerformLED(on: model.audioOn && o.error == nil, busy: o.error != nil)
+            let led = PerformOutputLED.state(audioOn: model.audioOn, device: o.device, error: o.error)   // [fixperf]
+            PerformLED(on: led.on, busy: led.busy)
             if !narrow || !model.audioOn {
                 Text(text).font(Typo.body(11)).foregroundStyle(model.audioOn ? Tokens.muted : Tokens.faint).lineLimit(1)
             }
@@ -222,12 +246,19 @@ struct PerformScreen: View {
 
     // MARK: zoomed waveforms
 
-    private func zoomStrip(compact: Bool, tight: Bool = false) -> some View {
+    /// [fixperf] Zoomed lanes give way first on short full-screen sizes so the browser keeps ≥ 6 rows (UIQA
+    /// PerformLayoutTests): 2 decks 76 pt (52 below 900 pt), 4 decks 36 / 30 below 1000 / 18 below 860.
+    static func zoomLaneHeight(decks: Int, height: CGFloat, compact: Bool) -> CGFloat {
+        if decks == 4 { return height < 860 ? 18 : height < 1000 ? 30 : 36 }
+        return compact ? 44 : height < 900 ? 52 : 76
+    }
+
+    private func zoomStrip(laneHeight: CGFloat) -> some View {
         VStack(spacing: 0) {
             ForEach(0..<model.deckCount, id: \.self) { d in
                 if d > 0 { Hairline(color: Tokens.lineSoft) }
                 HStack(spacing: 0) {
-                    Text(performDeckLetter(d)).font(Typo.display(12)).foregroundStyle(performDeckColor(d))
+                    Text(performDeckLetter(d)).font(Typo.display(laneHeight < 24 ? 10 : 12)).foregroundStyle(performDeckColor(d))
                         .frame(width: 22)
                     PerformWaveLane(kind: .zoom, deck: d, model: model, help: PerfS.zoomHelp2)
                         .overlay { laneMessage(d).allowsHitTesting(false) }
@@ -240,7 +271,7 @@ struct PerformScreen: View {
                             TrackDrag.ids(from: p) { ids in if let id = ids.first { model.load(id, deck: d) } }
                         }
                 }
-                .frame(height: model.deckCount == 4 ? (tight ? 24 : compact ? 28 : 36) : compact ? 44 : 76)
+                .frame(height: laneHeight)
             }
         }
         .overlay(alignment: .bottomTrailing) {
@@ -276,5 +307,46 @@ struct PerformScreen: View {
         } else if deck.status == .empty {
             Text(PerfS.emptyDeckHint).font(Typo.body(12)).foregroundStyle(Tokens.muted)
         }
+    }
+}
+
+/// [fixperf] Whether the Controller panel shows. `auto` (never touched): open while a controller is connected. The
+/// user's open / close is remembered; a controller appearing goes back to `auto` (so it opens).
+enum PerformControllerPanelPref {
+    static let key = "perform.ctlPanel"   // replaces "perform.ctl" (default open; snapshots wrote it)
+    enum Choice: Int { case auto = 0, open = 1, closed = 2 }
+
+    static func isOpen(_ c: Choice, present: Bool) -> Bool {
+        switch c {
+        case .auto: return present
+        case .open: return true
+        case .closed: return false
+        }
+    }
+
+    static func choiceAfterPresenceChange(_ c: Choice, was: Bool, now: Bool) -> Choice {
+        now && !was ? .auto : c
+    }
+}
+
+/// [fixperf] Perform's snapshot params that set view state. They live in memory for the snapshot only: a snapshot never
+/// writes the user's defaults (the old `ctl` / `fxopen` wrote them and leaked into later snapshots and launches).
+struct PerformSnapshotFlags: Equatable {
+    var controllerPanel: Bool?
+    var fxOpen: Bool?
+
+    init(_ flags: Set<String>) {
+        if flags.contains("ctl") { controllerPanel = true }
+        if flags.contains("noctl") { controllerPanel = false }
+        if flags.contains("fxopen") { fxOpen = true }
+        if flags.contains("fxclosed") { fxOpen = false }
+    }
+}
+
+/// [fixperf] The header's sound-output light: green only while audio runs on a real device; red on an error; off
+/// (neutral) when audio is off or there is no device ("No sound output" next to a green light read as OK).
+enum PerformOutputLED {
+    @MainActor static func state(audioOn: Bool, device: String?, error: String?) -> (on: Bool, busy: Bool) {
+        (audioOn && error == nil && PerfS.deviceName(device) != nil, error != nil)
     }
 }
