@@ -61,7 +61,7 @@ public struct Knob: View {
 
     public var body: some View {
         VStack(spacing: 3) {
-            if !label.isEmpty { Text(label).labelStyle(9, tracking: 1) }
+            if !label.isEmpty { Text(label).labelStyle(9, tracking: 1).lineLimit(1).fixedSize(horizontal: true, vertical: false) }   // never wraps ("MASTE / R" in the 4-deck mixer)
             dial
             .frame(width: size, height: size)
             .contentShape(Circle())
@@ -111,7 +111,7 @@ public struct Fader: View {
     public var body: some View {
         let stack = vertical ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
         stack {
-            if !label.isEmpty { Text(label).labelStyle(9, tracking: 1) }
+            if !label.isEmpty { Text(label).labelStyle(9, tracking: 1).lineLimit(1).fixedSize(horizontal: true, vertical: false) }   // never wraps ("MASTE / R" in the 4-deck mixer)
             GeometryReader { g in
                 let len = vertical ? g.size.height : g.size.width
                 let pos = vertical ? (1 - frac) * len : frac * len
