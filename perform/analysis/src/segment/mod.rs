@@ -287,6 +287,10 @@ pub(super) struct Engine {
     pub l: Vec<f32>,
     pub h: Vec<f32>,
     pub flux: Vec<f32>,
+    /// How full the arrangement is, dB against the track's usual bar (level, mids, highs): a chorus is
+    /// fuller than its verse even where the master is as loud (guitars and backing voices fill the mids,
+    /// crashes and open hats the top).
+    pub full: Vec<f32>,
     pub voc: Vec<f32>,
     /// Kick on every beat: weakest / strongest low onset of the bar's beats, 0..1.
     pub kick4: Vec<f32>,
@@ -313,6 +317,35 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
         bb += y * y;
     }
     ab / (aa.sqrt() * bb.sqrt() + 1e-9)
+}
+
+/// Per bar: how full the arrangement is, in dB against the median of the track's body (bars above a
+/// quarter of its level range): 0.3 × the level of the whole band range, 0.4 × the mids (about 300 Hz–1.6 kHz:
+/// guitars, keys, stacked voices), 0.3 × the top (above about 2.5 kHz: cymbals, distortion). On the labelled
+/// songs a chorus sits 1–4 dB over its verse on this, where the loudness differs by a fraction of a dB.
+pub(super) fn fullness(bands_db: &[[f32; NBANDS]], bar_beats: &[usize], nb: usize, e: &[f32]) -> Vec<f32> {
+    let n = bar_beats.len();
+    let mut parts = vec![[0f32; 3]; n];
+    for j in 0..n {
+        let (a, b) = (bar_beats[j], (bar_beats[j] + 4).min(nb));
+        let mut bands = [0f32; NBANDS];
+        for i in a..b {
+            for k in 0..NBANDS {
+                bands[k] += bands_db[i][k].max(-80.0) / (b - a).max(1) as f32;
+            }
+        }
+        let total = 10.0 * bands.iter().map(|d| 10f32.powf(d / 10.0)).sum::<f32>().max(1e-9).log10();
+        let mid = bands[8..16].iter().sum::<f32>() / 8.0;
+        let top = bands[18..].iter().sum::<f32>() / (NBANDS - 18) as f32;
+        parts[j] = [total, mid, top];
+    }
+    let body: Vec<usize> = (0..n).filter(|&j| e[j] > 0.25).collect();
+    if body.len() < 4 {
+        return vec![0.0; n];
+    }
+    let med = |k: usize| percentile(&body.iter().map(|&j| parts[j][k]).collect::<Vec<_>>(), 0.5);
+    let m = [med(0), med(1), med(2)];
+    parts.iter().map(|p| (0.3 * (p[0] - m[0]) + 0.4 * (p[1] - m[1]) + 0.3 * (p[2] - m[2])).clamp(-30.0, 12.0)).collect()
 }
 
 impl Engine {
@@ -429,7 +462,8 @@ impl Engine {
                 st[j * n + i] = t;
             }
         }
-        let mut eng = Engine { n, nb, duration: inp.duration, beats: inp.beats.to_vec(), bar_beats, e, l, h, flux, voc, kick4, sc, st, ev: vec![], has_vocals: inp.vocals.is_some() };
+        let full = fullness(&inp.sync.bands_db, &bar_beats, nb, &e);
+        let mut eng = Engine { n, nb, duration: inp.duration, beats: inp.beats.to_vec(), bar_beats, e, l, h, flux, full, voc, kick4, sc, st, ev: vec![], has_vocals: inp.vocals.is_some() };
         eng.ev = eng.evidence();
         if DEBUG.load(Ordering::Relaxed) {
             let d = Debug {
@@ -443,6 +477,13 @@ impl Engine {
                 sc: eng.sc.clone(),
                 st: eng.st.clone(),
                 chroma: chroma.iter().map(|c| c.to_vec()).collect(),
+                flux: eng.flux.clone(),
+                bands: (0..n)
+                    .map(|j| {
+                        let (a, b) = (eng.bar_beats[j], (eng.bar_beats[j] + 4).min(nb));
+                        (0..NBANDS).map(|k| (a..b).map(|i| inp.sync.bands_db[i][k].max(-80.0)).sum::<f32>() / (b - a).max(1) as f32).collect()
+                    })
+                    .collect(),
             };
             LAST.with(|l| *l.borrow_mut() = Some(d));
         }
@@ -829,6 +870,9 @@ pub struct Debug {
     pub st: Vec<f32>,
     /// Per bar: 4 beats × 12 pitch classes, minus the track's mean chroma (to compare two versions of a song).
     pub chroma: Vec<Vec<f32>>,
+    /// Per bar: onset density (0..1.5) and the mean level of the 24 log bands, dB.
+    pub flux: Vec<f32>,
+    pub bands: Vec<Vec<f32>>,
 }
 
 static DEBUG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -842,4 +886,37 @@ pub fn set_debug(on: bool) {
 
 pub fn take_debug() -> Option<Debug> {
     LAST.with(|l| l.borrow_mut().take())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fullness: at the same overall level, bars with the mids and the top filled in (guitars, cymbals) are
+    /// fuller than bars that are all bass.
+    #[test]
+    fn fullness_tells_a_full_arrangement_at_equal_level() {
+        let nb = 64;
+        let mut bands = vec![[-40.0f32; NBANDS]; nb];
+        for (i, b) in bands.iter_mut().enumerate() {
+            let chorus = (i / 4) % 4 >= 2; // bars 2 and 3 of every four
+            for (k, x) in b.iter_mut().enumerate() {
+                *x = match (chorus, k) {
+                    (false, 0..=5) => -10.0,
+                    (false, _) => -34.0,
+                    // (a little less bass, so the total level is the same within half a dB)
+                    (true, 0..=5) => -10.4,
+                    (true, 8..=15) => -29.0,
+                    (true, _) => -31.0,
+                };
+            }
+        }
+        let total = |i: usize| 10.0 * bands[i].iter().map(|d| 10f32.powf(d / 10.0)).sum::<f32>().log10();
+        assert!((total(0) - total(8)).abs() < 0.5, "{} vs {}", total(0), total(8));
+        let bar_beats: Vec<usize> = (0..nb / 4).map(|j| j * 4).collect();
+        let f = fullness(&bands, &bar_beats, nb, &vec![0.8; nb / 4]);
+        assert!(f[2] - f[0] > 2.0 && f[3] - f[1] > 2.0, "{f:?}");
+        // too little music to say: zeros
+        assert!(fullness(&bands, &bar_beats[..2], nb, &[0.8, 0.8]).iter().all(|x| *x == 0.0));
+    }
 }
