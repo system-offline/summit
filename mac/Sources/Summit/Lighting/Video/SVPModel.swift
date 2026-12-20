@@ -3,15 +3,16 @@ import Foundation
 // Show videos, the Producer's half (perform/video/pipeline/PIPELINE.md): what a job is, its state machine, the
 // sidecar written next to every finished film. Pure value types: no UI, no Metal, testable.
 
-/// The film's look. The user's brief (2026-12-18): a real-time play-through of the song, the camera moving around
-/// the stage, no people. Two choices.
+/// The film's look. The user's brief (2026-12-18): a real-time play-through of the song, no people; and (2026-12-19)
+/// well-framed shots from in front of the rig, no close-ups or odd angles. Two choices; the ids are kept from
+/// revision 2 because finished films' sidecars carry them.
 enum SVPStyle: String, Codable, Sendable, CaseIterable {
-    /// Moving cameras from many vantage points, cut to the music.
+    /// The whole rig from the front, on the move: trucks, cranes, push-ins through the builds, cut on the phrase.
     case showcase
-    /// Few, long, slow shots; the rig as architecture.
+    /// The same framing, mostly locked off: fewer, longer shots, dissolves.
     case minimal
 
-    /// The Director's style id (`pe_video_direct`, revision 2).
+    /// The Director's style id (`pe_video_direct`, revision 3).
     var directorStyle: String { rawValue }
 }
 

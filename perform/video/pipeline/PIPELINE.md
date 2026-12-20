@@ -13,7 +13,7 @@ then kept in Lighting › Videos to play, copy to Downloads, share, drag out, or
 
 | setting | choices | default | what it changes |
 |---|---|---|---|
-| Style | Showcase · Minimal | Showcase | the Director's style id (`pe_video_direct`, revision 2) |
+| Style | Showcase · Minimal | Showcase | the Director's style id (`pe_video_direct`, revision 3: both film the rig from the front; Minimal is mostly locked off) |
 | Length | Full track · 60 s highlight · 30 s highlight | Full track | the Director's `cut` |
 | Quality | 1080p60 · 1080p120 · 4K60 | 1080p60 | renderer size and fps, encoder bit rate |
 | Titles | on / off | off | title card, lower thirds, end card (`overlays`) |

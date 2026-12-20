@@ -11,8 +11,8 @@ enum SVPS {
     static var makeMenu: String { L("video.menu.make", en: "Make Show Video…", ja: "ショー動画を作成…") }
     static var makeMenuNeedsShow: String { L("video.menu.needsShow", en: "Make Show Video… (generate a light show first)", ja: "ショー動画を作成…（先にライトショーを生成）") }
     static var makeButton: String { L("video.make", en: "Make show video…", ja: "ショー動画を作成…") }
-    static var makeHelp: String { L("video.make.help", en: "Film the selected track's light show from moving cameras around the stage, in sync with the song",
-                                    ja: "選んだ曲のライトショーを、ステージを巡るカメラで曲に合わせて撮影します") }
+    static var makeHelp: String { L("video.make.help", en: "Film the selected track's light show from in front of the rig, in sync with the song",
+                                    ja: "選んだ曲のライトショーを、機材の正面から曲に合わせて撮影します") }
     static var open: String { L("video.open", en: "Open", ja: "開く") }
     static var reveal: String { L("video.reveal", en: "Show in Finder", ja: "Finder で表示") }
     static var copyDownloads: String { L("video.copyDl", en: "Copy to Downloads", ja: "ダウンロードにコピー") }
@@ -43,8 +43,8 @@ enum SVPS {
 
     // the list
     static var emptyTitle: String { L("video.empty.title", en: "No show videos yet", ja: "ショー動画はまだありません") }
-    static var emptyMsg: String { L("video.empty.msg", en: "Right-click any track › Make Show Video… Summit films its light show in real time from cameras moving around the stage, cut to the music, at 120 frames a second. Send it to anyone planning an event.",
-                                    ja: "曲を右クリック ›「ショー動画を作成…」。ライトショーをステージを巡るカメラで実時間のまま撮影し、曲に合わせて編集します（毎秒 120 コマ）。イベントを検討中の方に送れます。") }
+    static var emptyMsg: String { L("video.empty.msg", en: "Right-click any track › Make Show Video… Summit films its light show in real time from in front of the rig, cut to the music, at 120 frames a second. Send it to anyone planning an event.",
+                                    ja: "曲を右クリック ›「ショー動画を作成…」。ライトショーを機材の正面から実時間のまま撮影し、曲に合わせて編集します（毎秒 120 コマ）。イベントを検討中の方に送れます。") }
     static var emptyAction: String { L("video.empty.action", en: "Make one for the selected track", ja: "選んだ曲で作成") }
     static func total(_ n: Int, _ size: String) -> String { n == 1 ? L("video.total1", en: "1 video · {s}", ja: "動画 1 本・{s}", ["s": size]) : L("video.total", en: "{n} videos · {s}", ja: "動画 {n} 本・{s}", ["n": n, "s": size]) }
     static var folderHelp: String { L("video.folder.help", en: "Open the folder (~/Documents/Summit Show Videos)", ja: "フォルダを開く（~/Documents/Summit Show Videos）") }
@@ -63,8 +63,8 @@ enum SVPS {
 
     // the sheet
     static var sheetTitle: String { L("video.sheet.title", en: "Make show video", ja: "ショー動画を作成") }
-    static var sheetIntro: String { L("video.sheet.intro", en: "The song plays through in real time with its light show; cameras move around the stage and cut to the music. No people, just the lighting.",
-                                      ja: "曲をそのままの速さで流し、ライトショーをステージを巡るカメラで撮り、曲に合わせてカットします。人は映さず、照明だけ。") }
+    static var sheetIntro: String { L("video.sheet.intro", en: "The song plays through in real time with its light show, filmed from in front of the rig: a slow push-in through each build, then a hard cut back out, low and wide, on the drop. No people, just the lighting.",
+                                      ja: "曲をそのままの速さで流し、ライトショーを機材の正面から撮ります。ビルドではゆっくり寄り、ドロップで低く広い画に切り替えます。人は映さず、照明だけ。") }
     static var style: String { L("video.sheet.style", en: "Style", ja: "スタイル") }
     static var length: String { L("video.sheet.length", en: "Length", ja: "長さ") }
     static var quality: String { L("video.sheet.quality", en: "Quality", ja: "画質") }
@@ -83,10 +83,10 @@ enum SVPS {
     }
     static func styleDesc(_ s: SVPStyle) -> String {
         switch s {
-        case .showcase: L("video.style.showcase.d", en: "Cameras on the move from many vantage points: cranes, orbits, low angles, cut to the beat.",
-                          ja: "クレーン・周回・ローアングルなど多くの視点からカメラが動き、ビートに合わせてカット。")
-        case .minimal: L("video.style.minimal.d", en: "Few, long, slow shots that show the rig as architecture.",
-                         ja: "少数の長くゆっくりしたショットで、照明をひとつの建築として見せます。")
+        case .showcase: L("video.style.showcase.d", en: "The whole rig, framed from the front: trucks, cranes and slow push-ins, cut on the phrase.",
+                          ja: "機材全体を正面から。横移動・クレーン・ゆっくりした寄りを、フレーズの頭でカット。")
+        case .minimal: L("video.style.minimal.d", en: "Mostly locked-off wide frames: fewer, longer shots joined by dissolves.",
+                         ja: "固定のワイドが中心。少なく長いショットをディゾルブでつなぎます。")
         }
     }
     static func lengthName(_ l: SVPLength) -> String {
