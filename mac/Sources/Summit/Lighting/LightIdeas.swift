@@ -132,7 +132,7 @@ struct LIdeasRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.s2) {
             HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
-                Text(L("li.title", en: "Ideas")).labelStyle(10).frame(width: 110, alignment: .leading)
+                HStack(spacing: 4) { Text(L("li.title", en: "Ideas")).labelStyle(10); EGLink("settings.setting.ideas") }.frame(width: 110, alignment: .leading)   // [guide]
                 if p.ideas.isAuto { autoContent } else { manualContent }
                 Spacer(minLength: 0)
             }
@@ -216,9 +216,11 @@ struct LIdeasRow: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .help(c.dropped ? L("li.undrop", en: "Dropped: click to keep it")
-                        : c.added ? "\(c.why)\n" + L("li.unadd", en: "Click to remove")
-                                  : "\(c.why)\n" + L("li.drop", en: "Click to drop this idea"))
+        .help((c.dropped ? L("li.undrop", en: "Dropped: click to keep it")
+                         : c.added ? "\(c.why)\n" + L("li.unadd", en: "Click to remove")
+                                   : "\(c.why)\n" + L("li.drop", en: "Click to drop this idea")) + "\n" + EGStrings.about)
+        // [guide] right-click: the idea's Effects Guide entry
+        .contextMenu { Button(EGStrings.open1) { EGWindow.shared.open(entry: EGSource.shared?.entry(block: c.id)?.id) } }
     }
 
     /// "+": ideas that fit and conflict with nothing picked (from the show), else the catalog minus conflicts.

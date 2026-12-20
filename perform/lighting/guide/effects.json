@@ -1,0 +1,3708 @@
+{
+ "sections": [
+  {
+   "id": "styles",
+   "title": "Styles",
+   "intro": "A style is a starting point: it sets the sliders and nudges which motif and ideas the generator prefers."
+  },
+  {
+   "id": "settings",
+   "title": "Generate sheet settings",
+   "intro": "The sliders and switches in the Generate sheet, and everything each one changes. Movement in particular does much more than its label says."
+  },
+  {
+   "id": "motif",
+   "title": "Motif: the movement across the rig",
+   "intro": "Every generated show has one motif: one movement idea (a family and a shape) that every section varies. Chases, runs and travelling pulses sweep across the fixtures; this is the motif, not the Pixel effects switch. Only a Wash holds still, and it only wins when Movement is under 15 %."
+  },
+  {
+   "id": "motion",
+   "title": "Motion kit moves",
+   "intro": "On top of the motif, the Motion kit puts moves across the wedges and the bars in some phrases (30 % + 70 % × Movement of them). Generate sheet › Motion turns the kit off or switches single moves off. On pixel bars these moves also travel along or climb each bar."
+  },
+  {
+   "id": "pixels",
+   "title": "Pixel effects",
+   "intro": "Patterns drawn on the 16 segments of each bar (only when the bars run in 53-ch mode; in 8-ch mode each bar shows one colour). The Pixel effects switch governs these patterns only: sweeps across fixtures come from the Motif and the Motion kit."
+  },
+  {
+   "id": "ideas",
+   "title": "Ideas (building blocks)",
+   "intro": "Signature gestures the generator places where the music offers the right passage. In Auto it picks 2–4 per track (Boldness), plus foundations that don't count. In the Ideas row, click a chip to drop it, + to add one."
+  },
+  {
+   "id": "accents",
+   "title": "Accent punctuation",
+   "intro": "Short hits on the track's accent markers (stabs, shouts, impacts)."
+  },
+  {
+   "id": "structure",
+   "title": "Sections: builds, drops and the variation grammar",
+   "intro": "How each kind of section plays the motif, and the structural moments: builds, drops, blackouts, strobes, fills."
+  },
+  {
+   "id": "colour",
+   "title": "Colour",
+   "intro": "Colour schemes (chosen per track and section from the music) and the classic palettes."
+  },
+  {
+   "id": "energy",
+   "title": "Energy: High and Low",
+   "intro": "Every show can be played at High (as generated) or Low (the same plan, calmer)."
+  }
+ ],
+ "entries": [
+  {
+   "id": "styles.style.club",
+   "section": "styles",
+   "name": "Club",
+   "code": {
+    "kind": "style",
+    "key": "club"
+   },
+   "summary": "The default preset: intensity 85 %, strobe 50 %, movement 60 %, chase ×1, colour variety 50 %, build drama 60 %, blackout and dark intro on.",
+   "looks": "Wedges carry the motif at tempo; bars pulse and sit out every other drop phrase. Pixel patterns default 65 % on 53-ch bars.",
+   "triggers": [
+    "Motif choice: no style bonus (music decides).",
+    "Ideas lean towards physics_body, data_scroll, timbre_light, pianissimo, compression, freeze, unfurl, leitmotif, emotional_temperature, pixel_patterns: +0.12 each; earned_colour −0.15.",
+    "Scheme prior 0.8: blood_red, fire, deep_cool, techno_rw; 0.7: uv_punch, red_blue; unlisted schemes 0.15 (weight 0.2 of the score).",
+    "Strobe 50 %: drop-downbeat strobe 1 beat; no impact flashes (need ≥ 60 %)."
+   ],
+   "controls": [
+    "Generate sheet › Style: picking a style resets every slider to its preset (your tweaks are lost); 'Reset to <style>' restores it."
+   ],
+   "interactions": [
+    "Palette Auto + Scheme Off gives the 'club' family (orange/green, magenta/cyan, red/blue …).",
+    "Ideas Auto (app default) replaces any preset blocks with its own picks."
+   ],
+   "opt_in": false,
+   "tally": [
+    "style:club"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "preset": "club"
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "styles.style.chill",
+   "section": "styles",
+   "name": "Chill",
+   "code": {
+    "kind": "style",
+    "key": "chill"
+   },
+   "summary": "Calm preset: intensity 60 %, strobe 0, movement 30 %, chase ×0.5, colour variety 35 %, build drama 20 %, no blackout, intros lit.",
+   "looks": "Dim, slow pulses and washes on the wedges; bars low; half-speed steps. No strobe or white flashes at all.",
+   "triggers": [
+    "Motif: Pulse or Wash +0.2, Run or Chase −0.15; movement < 35 % adds Pulse +0.15.",
+    "Ideas lean to listening_dark, ganzfeld, slow_sheet, single_source, note_lights, emotional_temperature, leitmotif, physics_body (+0.12); zoetrope, freeze, compression −0.25.",
+    "Schemes: deep_cool 0.8, congo 0.7, sunset 0.7; pastel_drift 0.8 but it is pick-only, never Auto.",
+    "Build drama 20 % → Build effect only over the last 4 bars."
+   ],
+   "controls": [
+    "Generate sheet › Style: picking a style resets every slider to its preset (your tweaks are lost); 'Reset to <style>' restores it."
+   ],
+   "interactions": [
+    "Strobe 0 also removes drop hits, build-end strobes and impact flashes.",
+    "Palette Auto + Scheme Off gives the pastel family.",
+    "Pixel patterns default 45 %."
+   ],
+   "opt_in": false,
+   "tally": [
+    "style:chill"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "preset": "chill"
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "styles.style.party",
+   "section": "styles",
+   "name": "Party",
+   "code": {
+    "kind": "style",
+    "key": "party"
+   },
+   "summary": "Busy preset: intensity 95 %, strobe 60 %, movement 85 %, colour variety 85 %, build drama 80 %.",
+   "looks": "Wedges step on 8ths, more colour changes (up to 3 schemes a track), bars busy; pixel patterns default 90 %.",
+   "triggers": [
+    "Motif: Chase or Alternate +0.1; movement > 75 % adds Run/Chase +0.08; > 80 % steps on 8ths.",
+    "Ideas lean to zoetrope, compression, freeze, timbre_light, leitmotif, pixel_patterns; listening_dark, ganzfeld, single_source, earned_colour, pianissimo −0.25.",
+    "Schemes: festival 0.9, fire / magenta_cyan / gold_white 0.7; 'Whites' schemes × 0.6.",
+    "Strobe 60 %: impact flashes on."
+   ],
+   "controls": [
+    "Generate sheet › Style: picking a style resets every slider to its preset (your tweaks are lost); 'Reset to <style>' restores it."
+   ],
+   "interactions": [
+    "Movement 85 % > 80 % cuts drops into 4-bar phrases, so drops get no phrase-end fills (fills need 8-bar phrases).",
+    "Palette Auto + Scheme Off gives the rainbow family."
+   ],
+   "opt_in": false,
+   "tally": [
+    "style:party"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "preset": "party"
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "styles.style.big_room",
+   "section": "styles",
+   "name": "Big room",
+   "code": {
+    "kind": "style",
+    "key": "big_room"
+   },
+   "summary": "Festival preset: intensity 100 %, strobe 90 %, movement 75 %, colour variety 50 %, build drama 100 %.",
+   "looks": "Centre-out bursts on the wedges, long 2-beat strobe on every drop, 2 beats of black before drops; pixel patterns default 80 %.",
+   "triggers": [
+    "Motif: Centre-out shapes +0.15, Pulse +0.08.",
+    "Ideas lean to zoetrope, compression, freeze, timbre_light, leitmotif, pianissimo, pixel_patterns; ganzfeld, single_source, note_lights −0.25.",
+    "Schemes: fire, ice_fire, festival 0.8; magenta_cyan 0.6.",
+    "Build drama 100 % + a quiet build (energy < 0.5): 'tension' builds, the room dims, only the chase pulses."
+   ],
+   "controls": [
+    "Generate sheet › Style: picking a style resets every slider to its preset (your tweaks are lost); 'Reset to <style>' restores it."
+   ],
+   "interactions": [
+    "Strobe > 75 %: drop strobe lasts 2 beats at ¼-beat rate; build-end strobe 2 bars.",
+    "Only style with a 2-beat blackout (others 1 beat).",
+    "Palette Auto + Scheme Off gives the neon family."
+   ],
+   "opt_in": false,
+   "tally": [
+    "style:big_room"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "preset": "big_room"
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "styles.style.restraint",
+   "section": "styles",
+   "name": "Restraint",
+   "code": {
+    "kind": "style",
+    "key": "restraint"
+   },
+   "summary": "Hold-back preset: intensity 80 %, strobe 60 %, movement 25 %, chase ×0.5, colour variety 10 %, build drama 50 %, Restraint 70 %, Emotion 50 %, blocks.",
+   "looks": "Dark intros, dimmer grooves and breaks (×0.65), one scheme per track, slow pulses; drops keep ~90 % level.",
+   "triggers": [
+    "Motif: Pulse or Wash +0.12, and movement < 35 % adds Pulse +0.15.",
+    "Ideas lean to earned_colour, slow_sheet, unfurl, compression, zoetrope, single_source, freeze, leitmotif, listening_dark, pianissimo, ganzfeld, emotional_temperature; data_scroll, pixel_patterns −0.25.",
+    "Schemes: earned 0.9 (pick-only), blood_red, congo, tungsten 0.8; sodium 0.75.",
+    "Preset blocks: earned colour, slow sheet, unfurl, compression, zoetrope, single source, freeze, accretion tags."
+   ],
+   "controls": [
+    "Generate sheet › Style: picking a style resets every slider to its preset (your tweaks are lost); 'Reset to <style>' restores it.",
+    "Advanced › Building blocks › Restraint slider keeps the level knob."
+   ],
+   "interactions": [
+    "With Ideas Auto (the app default) the preset block set and Emotion are cleared; Auto picks blocks instead, only biased by the likes above.",
+    "Movement 25 % < 30 %: no phrase-end fills.",
+    "Pixel patterns default 30 %."
+   ],
+   "opt_in": false,
+   "tally": [
+    "style:restraint"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "preset": "restraint"
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "settings.setting.intensity",
+   "section": "settings",
+   "name": "Intensity",
+   "code": {
+    "kind": "setting",
+    "key": "intensity"
+   },
+   "summary": "Master level: every section's level, the Build effect, drop hits and impact flashes are multiplied by it (20–100 %).",
+   "looks": "Whole rig, wedges and bars alike. It scales; it never adds or removes an effect.",
+   "triggers": [
+    "Each phrase level = role level × (0.55 + 0.45 × the phrase's loudness) × Intensity."
+   ],
+   "controls": [
+    "Generate sheet › Intensity (help: 'Overall level')."
+   ],
+   "interactions": [
+    "Energy Low multiplies it by 0.6 and caps every cue at 60 %.",
+    "Restraint lowers non-drop sections further."
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:intensity"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "intensity": 0.4
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "settings.setting.strobe",
+   "section": "settings",
+   "name": "Strobe",
+   "code": {
+    "kind": "setting",
+    "key": "strobe"
+   },
+   "summary": "How much strobing and white punctuation the generator writes: thresholds at > 0, ≥ 25 %, ≥ 60 % and > 75 %.",
+   "looks": "Whole rig ('all' overlay): white (or the scheme's strobe colour) flashing over whatever plays.",
+   "triggers": [
+    "> 0: strobe on each Drop downbeat (not choruses): 1 beat at ½-beat rate; > 75 %: 2 beats at ¼ beat.",
+    "≥ 25 % and Build drama 0: white strobe over the build's last bar (2 bars > 75 %).",
+    "≥ 60 %: white flash on every detected impact not within 2 beats of a drop.",
+    "Build effect strobe ramp = Strobe × (0.5 + 0.5 × Build drama)."
+   ],
+   "controls": [
+    "Generate sheet › Strobe. Help says '1 = every impact' but impacts start at 60 %."
+   ],
+   "interactions": [
+    "Energy Low removes every strobe and flash.",
+    "With a scheme, strobes take its strobe colour (base colour for ganzfeld, ember, pastel_drift, noir).",
+    "Blocks (zoetrope, accents) strobe on their own terms."
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:strobe",
+    "strobe"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "strobe": 1
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "settings.setting.movement",
+   "section": "settings",
+   "name": "Movement",
+   "code": {
+    "kind": "setting",
+    "key": "movement"
+   },
+   "summary": "Not just 'busy': it steers motif choice, step speed, fills, how often moves run, several ideas, sweeps, builds and even scheme choice.",
+   "looks": "Low = wedges pulse or wash with a glowing floor; high = chases/runs on 8ths, more moves across wedges + bars.",
+   "triggers": [
+    "< 15 %: motif becomes Wash (+1.0, others −1.0); no Motion moves; mirrored answers off.",
+    "< 30 %: no phrase-end fills. < 35 %: Pulse motif +0.15.",
+    "< 40 %: Slow Sheet may take verses; Compression alternates the other way.",
+    "≥ 55 %: groove mirror sweeps (1-beat steps ≥ 75 %).",
+    "> 75 %: Run/Chase motif +0.08. > 80 %: motif steps on 8ths; drops cut into 4-bar phrases (no drop fills); Build chase reaches 1/16 beat.",
+    "Moving phrases share = 30 % + 70 % × Movement (+15 % for chase/alternate motifs).",
+    "Pulse floor glow = 0.3 × (1 − Movement).",
+    "Ideas: physics_body +0.1 × Movement; pair/pixel sweeps ±(Movement − 50 %); physics body needs ≥ 30 %.",
+    "Scheme fit: Run weight 0.3 + 0.9 × Movement, Wash 0.8 × (1 − Movement)."
+   ],
+   "controls": [
+    "Generate sheet › Movement (help: '0 = calm washes · 1 = busy chases, runs and sparkle')."
+   ],
+   "interactions": [
+    "Pixel pattern amount is NOT set by Movement (style default / Advanced › Pixel patterns).",
+    "Energy Low: later passes see Movement × 0.55; moves × 0.55 share.",
+    "Sparkle and Rainbow looks exist only in the classic pools, which the app never uses (motif always on)."
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:movement"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "movement": 0.1
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "settings.setting.chase_speed",
+   "section": "settings",
+   "name": "Chase speed",
+   "code": {
+    "kind": "setting",
+    "key": "chase_speed"
+   },
+   "summary": "Multiplies the speed of every step: motif steps, chases, pulses and move cycles, snapped to ¼, ½, 1, 2, 4 or 8 beats.",
+   "looks": "Wedges and bars: same pattern, faster or slower. Range ×0.25–×4.",
+   "triggers": [
+    "Step = written beats ÷ Chase speed, snapped to the nearest musical value."
+   ],
+   "controls": [
+    "Generate sheet › Advanced › Chase speed."
+   ],
+   "interactions": [
+    "Energy Low halves it (min ×0.25) and the motif never steps faster than the beat.",
+    "Chill and Restraint presets use ×0.5."
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:chase_speed"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "chase_speed": 2
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "settings.setting.colour_variety",
+   "section": "settings",
+   "name": "Colour variety",
+   "code": {
+    "kind": "setting",
+    "key": "colour_variety"
+   },
+   "summary": "With Scheme Auto (default) it sets how many schemes a track may use; only with classic palettes does it mean per track / section / phrase.",
+   "looks": "Whole rig colour. Schemes: one hue at a time, the other slot dark, alternating phrases.",
+   "triggers": [
+    "Scheme Auto: < 30 % = 1 scheme; 30–70 % = home + a drop scheme from first to last drop; ≥ 70 % = also a breakdown scheme.",
+    "Classic palettes: < 20 % one palette; ≥ 40 % next palette per repeat; ≥ 50 % sister palette on odd phrases; ≥ 75 % per phrase."
+   ],
+   "controls": [
+    "Generate sheet › Advanced › Colour variety. Help ('per section · per phrase') describes only the classic palettes."
+   ],
+   "interactions": [
+    "A fixed scheme ignores it (one scheme throughout).",
+    "Max schemes (scheme_params, no UI) overrides it."
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:colour_variety"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "colour_variety": 1
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "settings.setting.build_drama",
+   "section": "settings",
+   "name": "Build drama",
+   "code": {
+    "kind": "setting",
+    "key": "build_drama"
+   },
+   "summary": "How hard builds into drops wind up: 0 = no Build effect; above 0 the Build effect overlays the end of each build.",
+   "looks": "Whole rig: accelerating chase in the build colours, swelling level, washing towards white (or the scheme hue), strobe ramp.",
+   "triggers": [
+    "Into a drop: 4 bars at > 0, 8 bars above 75 % (the 4/8/16 base is halved because the motif is always on).",
+    "> 85 % and the build's energy < 0.5: 'tension' (room dims, only the chase pulses).",
+    "Builds not into a drop also get it (16/8/4 bars), no hit."
+   ],
+   "controls": [
+    "Generate sheet › Advanced › Build drama. Help says '1 = 16-bar builds' but with the motif it is 8 bars max."
+   ],
+   "interactions": [
+    "0 with Strobe ≥ 25 %: a plain white strobe over the last 1–2 bars instead.",
+    "With a scheme the wash goes only 15–35 % to white.",
+    "Energy Low: no Build effect.",
+    "Compression block alternates with it."
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:build_drama",
+    "effect:build"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "build_drama": 1
+    },
+    "at": "build1",
+    "beats": 16
+   }
+  },
+  {
+   "id": "settings.setting.blackout_before_drop",
+   "section": "settings",
+   "name": "Blackout on the beat before each drop",
+   "code": {
+    "kind": "setting",
+    "key": "blackout_before_drop"
+   },
+   "summary": "One beat of black (2 in Big room) right before each Drop section.",
+   "looks": "Whole rig goes dark for the last beat of the build, then the drop hits.",
+   "triggers": [
+    "Only before sections labelled Drop (not Chorus), and only if the section before isn't silent."
+   ],
+   "controls": [
+    "Generate sheet › Advanced › 'Blackout on the beat before each drop'."
+   ],
+   "interactions": [
+    "Shortens the drama-0 build-end strobe so it ends before the black.",
+    "Energy Low drops it (a soft swell instead)."
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:blackout_before_drop"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "blackout_before_drop": true
+    },
+    "at": "before_drop1",
+    "beats": 4
+   }
+  },
+  {
+   "id": "settings.setting.dark_intro",
+   "section": "settings",
+   "name": "Keep quiet intros dark",
+   "code": {
+    "kind": "setting",
+    "key": "dark_intro"
+   },
+   "summary": "Quiet intros (energy < 0.6) stay black until their last phrase, where the motif comes in sparsely.",
+   "looks": "Whole rig dark, then the centre wedges at half speed for the last intro phrase.",
+   "triggers": [
+    "Intro energy < 0.6 and more than one phrase; a grooving intro (≥ 0.6) is always lit at 45 %."
+   ],
+   "controls": [
+    "Generate sheet › Advanced › 'Keep quiet intros dark'."
+   ],
+   "interactions": [
+    "Restraint ≥ 50 % darkens intros regardless (grooving ones too, until the last phrase).",
+    "Chill preset turns it off."
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:dark_intro"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "dark_intro": true
+    },
+    "at": "intro",
+    "beats": 16
+   }
+  },
+  {
+   "id": "settings.setting.restraint",
+   "section": "settings",
+   "name": "Restraint",
+   "code": {
+    "kind": "setting",
+    "key": "restraint"
+   },
+   "summary": "Dims everything except drops: drops × (1 − 0.15 r), builds × (1 − 0.3 r), all else × (1 − 0.5 r).",
+   "looks": "Wedges and bars outside drops get darker; drops stand out more.",
+   "triggers": [
+    "Any value > 0 scales levels (skips sections a block already lit).",
+    "≥ 50 %: non-grooving intros stay fully dark; grooving intros ≥ 16 bars dark until their last phrase (Unfurl reveals it if on)."
+   ],
+   "controls": [
+    "Generate sheet › Advanced › Building blocks › Restraint (Restraint style = 70 %)."
+   ],
+   "interactions": [
+    "Not cleared by Ideas Auto (unlike the Restraint style's blocks)."
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:restraint"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "restraint": 1
+    },
+    "at": "break1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "settings.setting.emotion",
+   "section": "settings",
+   "name": "Emotion",
+   "code": {
+    "kind": "setting",
+    "key": "emotion"
+   },
+   "summary": "Strength of Emotional Temperature: key/mood shifts colour (minor cooler and greyer, major warmer and richer).",
+   "looks": "Whole-rig colour temperature and saturation per section; hues stay.",
+   "triggers": [
+    "With a scheme: per section temperature −0.7 × strength × valence, saturation down with tension and minor mood."
+   ],
+   "controls": [
+    "Generate sheet › Advanced › batch-2 blocks › Emotion; the ideas row chip 'emotional_temperature'."
+   ],
+   "interactions": [
+    "Ideas Auto resets it to 0 unless Auto picks Emotional Temperature.",
+    "Details are in the Ideas guide."
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:emotion"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "emotion": 1,
+     "ideas.mode": "manual"
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "settings.setting.palette",
+   "section": "settings",
+   "name": "Palette",
+   "code": {
+    "kind": "setting",
+    "key": "palette"
+   },
+   "summary": "Classic palette family: Auto, Warm, Cool, Neon, Pastel, Rainbow. Choosing anything but Auto switches colour schemes off.",
+   "looks": "Three colours per section [main, contrast, accent]: wedges main/contrast, bars accent.",
+   "triggers": [
+    "Palette ≠ Auto with Scheme Auto → classic palettes from that family.",
+    "Auto + Scheme Off → the style's family: club, chill→pastel, party→rainbow, big room→neon, restraint→club."
+   ],
+   "controls": [
+    "Generate sheet › Palette."
+   ],
+   "interactions": [
+    "Scheme picker help says so: 'Auto defers to the palette you picked above'.",
+    "Colour variety then means per track / section / phrase."
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:palette"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "palette": "warm"
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "settings.setting.seed",
+   "section": "settings",
+   "name": "Variation",
+   "code": {
+    "kind": "setting",
+    "key": "seed"
+   },
+   "summary": "The variation number: same music + same settings + same number = the same show. Each subsystem draws its own stream.",
+   "looks": "None by itself; it picks among near-equal motifs, schemes, moves, ideas and looks.",
+   "triggers": [
+    "'Generate' keeps the stored number; 'New variation' rolls 2–99 999.",
+    "Changing one slider never reshuffles other subsystems' choices."
+   ],
+   "controls": [
+    "Generate sheet › Variation: type a number, copy, Lock; footer › New variation."
+   ],
+   "interactions": [
+    "Motif choice gets up to +0.22 random, schemes +0.035: close runners-up swap."
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:seed"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "seed": 7
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "settings.setting.locks",
+   "section": "settings",
+   "name": "Locks (Variation, Motif, Scheme)",
+   "code": {
+    "kind": "setting",
+    "key": "locks"
+   },
+   "summary": "Keep parts across a new variation: the number itself, the motif, or each section's scheme.",
+   "looks": "Locked motif or schemes stay identical; everything else re-rolls.",
+   "triggers": [
+    "Motif lock wins outright (score max).",
+    "Scheme lock applies only if the section count still matches.",
+    "Variation lock: batch regeneration and New variation keep the number."
+   ],
+   "controls": [
+    "Generate sheet › Variation › Lock, 'Motif: …', 'Scheme: …' capsules (single track, existing show)."
+   ],
+   "interactions": [
+    "Locks belong to the show: they are not remembered for the next track."
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:locks"
+   ],
+   "visual": null
+  },
+  {
+   "id": "settings.setting.cohesion",
+   "section": "settings",
+   "name": "Motif layer (Cohesion)",
+   "code": {
+    "kind": "setting",
+    "key": "cohesion"
+   },
+   "summary": "One motif per track, every section a variation of it, instead of a fresh look per phrase.",
+   "looks": "The whole track speaks one movement language (e.g. a centre-out pulse): intros small, builds widening, drops full, breakdowns dim echoes.",
+   "triggers": [
+    "On when cohesion ≥ 0.5 (default 1); below that the classic per-phrase look pools return"
+   ],
+   "controls": [
+    "Not in the app: no slider or toggle exists; only the params JSON can turn it off"
+   ],
+   "interactions": [
+    "Motion kit, mirrored answers, phrase fills and the motif's pixel patterns all need it",
+    "Motion ideas (slow sheet, zoetrope, note lights, physics body, data scroll) are confined to one structural peak",
+    "So classic looks (Sparkle, Rainbow, Run pools, 'chase speeding up' builds) never appear in app-generated shows.",
+    "Not in the app: no slider or toggle exists; only the params JSON can turn it off"
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:cohesion"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "cohesion": 1
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "structure.structure.build",
+   "section": "structure",
+   "name": "Build",
+   "code": {
+    "kind": "structure",
+    "key": "build"
+   },
+   "summary": "Build sections: the motif develops (widening, ½× → 2× speed, level 35 → 95 %), then the Build effect overlays the end.",
+   "looks": "Wedges widen and speed up; bars at 35 %; Build effect over whole rig: chase 1 → ⅛ beat, swell, wash to white, strobe ramp.",
+   "triggers": [
+    "Every section labelled Build gets the 'develop' variation.",
+    "Build effect needs Build drama > 0: 4 bars, 8 bars > 75 % (into a drop); 4/8/16 when not into a drop."
+   ],
+   "controls": [
+    "Advanced › Build drama, Strobe, Movement (chase reaches 1/16 beat > 80 %)."
+   ],
+   "interactions": [
+    "Energy Low: no Build effect, the motif's own swell only.",
+    "Compression block may close the aperture on alternate builds instead."
+   ],
+   "opt_in": false,
+   "tally": [
+    "effect:build",
+    "var:develop"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "build_drama": 0.6
+    },
+    "at": "build1",
+    "beats": 16
+   }
+  },
+  {
+   "id": "structure.structure.drop_hit",
+   "section": "structure",
+   "name": "Drop strobe hit",
+   "code": {
+    "kind": "structure",
+    "key": "drop_hit"
+   },
+   "summary": "White strobe on the first beat(s) of every Drop.",
+   "looks": "Whole rig strobes white (or the scheme's strobe colour) over the drop's first beat, 2 beats at Strobe > 75 %.",
+   "triggers": [
+    "Section labelled Drop (not Chorus), not silent, Strobe > 0."
+   ],
+   "controls": [
+    "Generate sheet › Strobe."
+   ],
+   "interactions": [
+    "Energy Low removes it: the drop's first cue swells from 55 % over 2 beats."
+   ],
+   "opt_in": false,
+   "tally": [
+    "strobe"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "strobe": 1
+    },
+    "at": "drop1",
+    "beats": 4
+   }
+  },
+  {
+   "id": "structure.structure.blackout",
+   "section": "structure",
+   "name": "Blackout before the drop",
+   "code": {
+    "kind": "structure",
+    "key": "blackout"
+   },
+   "summary": "A black beat (2 in Big room) right before each drop.",
+   "looks": "Whole rig dark, then the drop.",
+   "triggers": [
+    "Next section is a Drop; Blackout switch on; not Energy Low."
+   ],
+   "controls": [
+    "Advanced › 'Blackout on the beat before each drop'."
+   ],
+   "interactions": [
+    "Low: replaced by the build easing down and the drop blooming up."
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:blackout_before_drop"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {},
+    "at": "before_drop1",
+    "beats": 4
+   }
+  },
+  {
+   "id": "structure.structure.intro",
+   "section": "structure",
+   "name": "Intro",
+   "code": {
+    "kind": "structure",
+    "key": "intro"
+   },
+   "summary": "Quiet intros: dark (dark intro on) then the motif sparse — centre only, half speed, 30–40 %. Grooving intros: the groove at 45 %.",
+   "looks": "Centre wedges only, bars ~12 %; or most of the rig if the intro already grooves (energy ≥ 0.6).",
+   "triggers": [
+    "Intro energy < 0.6 → sparse; ≥ 0.6 → groove."
+   ],
+   "controls": [
+    "Advanced › 'Keep quiet intros dark'; Restraint ≥ 50 %."
+   ],
+   "interactions": [
+    "Unfurl / Single source blocks may light it instead."
+   ],
+   "opt_in": false,
+   "tally": [
+    "var:sparse",
+    "var:groove"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "dark_intro": false
+    },
+    "at": "intro",
+    "beats": 16
+   }
+  },
+  {
+   "id": "structure.structure.song_form",
+   "section": "structure",
+   "name": "Song form vs club form",
+   "code": {
+    "kind": "structure",
+    "key": "song_climax"
+   },
+   "summary": "With ≥ 2 choruses and no more drops than choruses, the last chorus (≥ 8 bars) is the peak; others hold back.",
+   "looks": "Earlier choruses at 88 % and one escalation step lower; the last gets full level and top step.",
+   "triggers": [
+    "Song form: chorus count ≥ 2 and drops ≤ choruses. Otherwise club form: drop on drop escalation."
+   ],
+   "controls": [
+    "None: from the section analysis."
+   ],
+   "interactions": [
+    "The section's 'why' line says '(the last chorus: the song's biggest peak)'."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": null
+  },
+  {
+   "id": "structure.structure.strobe",
+   "section": "structure",
+   "name": "When strobes fire",
+   "code": {
+    "kind": "structure",
+    "key": "strobe"
+   },
+   "summary": "Summary of every generator strobe/flash and its threshold.",
+   "looks": "Whole rig ('all' track) white or scheme strobe colour.",
+   "triggers": [
+    "Strobe > 0: drop downbeat (1 beat, ½-beat rate; > 75 %: 2 beats, ¼).",
+    "≥ 25 % with Build drama 0: last 1 bar of builds into drops (2 bars > 75 %).",
+    "Build drama > 0: ramp inside the Build effect over the last 60 % × amount of the build, ½ → 1/16 beat.",
+    "≥ 60 %: white flash (not a strobe) on impacts."
+   ],
+   "controls": [
+    "Generate sheet › Strobe; Advanced › Build drama."
+   ],
+   "interactions": [
+    "Energy Low: none.",
+    "Zoetrope / freeze / accent blocks add their own flashes."
+   ],
+   "opt_in": false,
+   "tally": [
+    "strobe"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "strobe": 0.9
+    },
+    "at": "build1",
+    "beats": 16
+   }
+  },
+  {
+   "id": "structure.structure.impacts",
+   "section": "structure",
+   "name": "Impact flashes",
+   "code": {
+    "kind": "structure",
+    "key": "impact"
+   },
+   "summary": "Short white flash decaying over one beat on detected impacts away from drops.",
+   "looks": "Whole rig flashes white (scheme strobe colour with a scheme).",
+   "triggers": [
+    "Strobe ≥ 60 %; impact not within 2 beats of a drop start."
+   ],
+   "controls": [
+    "Generate sheet › Strobe ≥ 60 %."
+   ],
+   "interactions": [
+    "Energy Low removes them."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "strobe": 0.7
+    },
+    "at": "break1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "structure.structure.dropsync",
+   "section": "structure",
+   "name": "Sync check",
+   "code": {
+    "kind": "structure",
+    "key": "dropsync"
+   },
+   "summary": "Before generating, drop sections are moved onto the library's known drops (drop cue, your cue); playback keeps drops on their audio time.",
+   "looks": "None visible on the rig; keeps drop hits on the actual drop.",
+   "triggers": [
+    "Every generation (both High and Low)."
+   ],
+   "controls": [
+    "Timeline › sync badge ('Sync check'), click for details."
+   ],
+   "interactions": [
+    "A changed beatgrid can't move a drop by whole beats."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": null
+  },
+  {
+   "id": "colour.scheme.auto",
+   "section": "colour",
+   "name": "Scheme: Auto",
+   "code": {
+    "kind": "setting",
+    "key": "scheme"
+   },
+   "summary": "Default: picks a home scheme per track from the music, plus up to a drop and a breakdown scheme, together with the effects.",
+   "looks": "One hue at a time with the other slot dark; a second hue mainly on drops; white is punctuation.",
+   "triggers": [
+    "Score = energy fit 0.2, mood (key/tempo) 0.18, tension 0.1, brightness→temperature 0.05, style prior 0.2, effect affinity 0.27.",
+    "Contrast pairs × 0.7 off peaks; full spectrum × 0.5 off peaks; pastel drops × 0.5.",
+    "Set memory: −0.05 per recent use; warm/cool balance over the last 3 tracks.",
+    "Drop scheme needs > 0.03 better on the drops; shares a hue with home where possible."
+   ],
+   "controls": [
+    "Generate sheet › Scheme › 'Auto: chosen from the music'."
+   ],
+   "interactions": [
+    "Only active with Palette Auto.",
+    "Never picks ganzfeld, pastel_drift, earned (pick-only); excludes Whites schemes when Earned Colour is on.",
+    "Affinity also reweights the motif choice (+0.3 × (weight − 1))."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "scheme": "auto"
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "colour.scheme.off",
+   "section": "colour",
+   "name": "Scheme: Off",
+   "code": {
+    "kind": "scheme",
+    "key": "off"
+   },
+   "summary": "Classic palette families (the style's, or the Palette menu's) instead of schemes.",
+   "looks": "Three colours at once: main and contrast on wedges, accent on bars; colour fades allowed.",
+   "triggers": [
+    "Scheme Off, or any Palette other than Auto."
+   ],
+   "controls": [
+    "Generate sheet › Scheme › 'Off: classic palettes'."
+   ],
+   "interactions": [
+    "Colour variety then means per track / section / phrase.",
+    "Builds wash further to white (40–100 %)."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "scheme": "off"
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "colour.scheme.fixed",
+   "section": "colour",
+   "name": "Scheme: a named scheme",
+   "code": {
+    "kind": "scheme",
+    "key": "fixed"
+   },
+   "summary": "Forces one library scheme for the whole track (28 schemes: monochrome, complementary, analogous, triad, whites, pastel).",
+   "looks": "Same one-hue-plus-dark discipline; complementary/triad show their pair every other drop phrase.",
+   "triggers": [
+    "Your pick; ignores Colour variety and set memory."
+   ],
+   "controls": [
+    "Generate sheet › Scheme menu › scheme name (chips show the swatches)."
+   ],
+   "interactions": [
+    "The only way to get ganzfeld, pastel_drift or earned."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "scheme": "blood_red"
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "colour.scheme.live_override",
+   "section": "colour",
+   "name": "Live Scheme switch",
+   "code": {
+    "kind": "scheme",
+    "key": "live_override"
+   },
+   "summary": "Mid-show: switch every fixture to a scheme; patterns, levels and strobes stay.",
+   "looks": "Whole rig recoloured with a 400 ms fade.",
+   "triggers": [
+    "Your press; choose again or 'Back to the show's colours' to release."
+   ],
+   "controls": [
+    "Lighting page › Scheme menu next to House / Freeze."
+   ],
+   "interactions": [
+    "Doesn't change saved shows."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": null
+  },
+  {
+   "id": "colour.scheme.monochrome_flood",
+   "section": "colour",
+   "name": "Monochrome flood",
+   "code": {
+    "kind": "scheme",
+    "key": "monochrome_flood"
+   },
+   "summary": "Scheme archetype: blood_red, congo, mono_teal, mono_magenta, sodium, ganzfeld.",
+   "looks": "Wedges get true amber / UV / white emitters; bars their nearest RGB.",
+   "triggers": [
+    "The default archetype: one saturated hue, room dark; full score.",
+    "Red and blue base hues +0.03."
+   ],
+   "controls": [
+    "Scheme Auto chooses; or pick one by name."
+   ],
+   "interactions": [
+    "Strobes flash in the base colour for ganzfeld, ember, pastel_drift, noir; otherwise in the punctuation swatch (mostly white)."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": null
+  },
+  {
+   "id": "colour.scheme.white_architecture",
+   "section": "colour",
+   "name": "White architecture",
+   "code": {
+    "kind": "scheme",
+    "key": "white_architecture"
+   },
+   "summary": "Scheme archetype: noir, daylight_steel, earned.",
+   "looks": "Wedges get true amber / UV / white emitters; bars their nearest RGB.",
+   "triggers": [
+    "Whites only, colour earned or absent; score × 0.95; Party × 0.6.",
+    "Red and blue base hues +0.03."
+   ],
+   "controls": [
+    "Scheme Auto chooses; or pick one by name."
+   ],
+   "interactions": [
+    "Strobes flash in the base colour for ganzfeld, ember, pastel_drift, noir; otherwise in the punctuation swatch (mostly white)."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": null
+  },
+  {
+   "id": "colour.scheme.hue_white_key",
+   "section": "colour",
+   "name": "Hue + white key",
+   "code": {
+    "kind": "scheme",
+    "key": "hue_white_key"
+   },
+   "summary": "Scheme archetype: techno_rw, uv_punch, gold_white.",
+   "looks": "Wedges get true amber / UV / white emitters; bars their nearest RGB.",
+   "triggers": [
+    "One hue plus white punctuation; full score.",
+    "Red and blue base hues +0.03."
+   ],
+   "controls": [
+    "Scheme Auto chooses; or pick one by name."
+   ],
+   "interactions": [
+    "Strobes flash in the base colour for ganzfeld, ember, pastel_drift, noir; otherwise in the punctuation swatch (mostly white)."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": null
+  },
+  {
+   "id": "colour.scheme.analogous_fire",
+   "section": "colour",
+   "name": "Analogous fire",
+   "code": {
+    "kind": "scheme",
+    "key": "analogous_fire"
+   },
+   "summary": "Scheme archetype: fire, crimson_gold, sunset.",
+   "looks": "Wedges get true amber / UV / white emitters; bars their nearest RGB.",
+   "triggers": [
+    "Warm reds/oranges/gold; full score.",
+    "Red and blue base hues +0.03."
+   ],
+   "controls": [
+    "Scheme Auto chooses; or pick one by name."
+   ],
+   "interactions": [
+    "Strobes flash in the base colour for ganzfeld, ember, pastel_drift, noir; otherwise in the punctuation swatch (mostly white)."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": null
+  },
+  {
+   "id": "colour.scheme.deep_cool",
+   "section": "colour",
+   "name": "Deep cool",
+   "code": {
+    "kind": "scheme",
+    "key": "deep_cool"
+   },
+   "summary": "Scheme archetype: deep_cool, deep_ocean, rose_violet.",
+   "looks": "Wedges get true amber / UV / white emitters; bars their nearest RGB.",
+   "triggers": [
+    "Blues, UV, teal; full score.",
+    "Red and blue base hues +0.03."
+   ],
+   "controls": [
+    "Scheme Auto chooses; or pick one by name."
+   ],
+   "interactions": [
+    "Strobes flash in the base colour for ganzfeld, ember, pastel_drift, noir; otherwise in the punctuation swatch (mostly white)."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": null
+  },
+  {
+   "id": "colour.scheme.signature_contrast",
+   "section": "colour",
+   "name": "Signature contrast",
+   "code": {
+    "kind": "scheme",
+    "key": "signature_contrast"
+   },
+   "summary": "Scheme archetype: ice_fire, red_blue, magenta_cyan, split_amber_teal, purple_amber.",
+   "looks": "Wedges get true amber / UV / white emitters; bars their nearest RGB.",
+   "triggers": [
+    "Opposite hues; × 0.9 on drops, × 0.7 elsewhere.",
+    "Red and blue base hues +0.03."
+   ],
+   "controls": [
+    "Scheme Auto chooses; or pick one by name."
+   ],
+   "interactions": [
+    "Strobes flash in the base colour for ganzfeld, ember, pastel_drift, noir; otherwise in the punctuation swatch (mostly white)."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": null
+  },
+  {
+   "id": "colour.scheme.single_source",
+   "section": "colour",
+   "name": "Single source",
+   "code": {
+    "kind": "scheme",
+    "key": "single_source"
+   },
+   "summary": "Scheme archetype: ember, tungsten, pastel_drift.",
+   "looks": "Wedges get true amber / UV / white emitters; bars their nearest RGB.",
+   "triggers": [
+    "Near dark, one warm point; × 0.85 above energy 0.4.",
+    "Red and blue base hues +0.03."
+   ],
+   "controls": [
+    "Scheme Auto chooses; or pick one by name."
+   ],
+   "interactions": [
+    "Strobes flash in the base colour for ganzfeld, ember, pastel_drift, noir; otherwise in the punctuation swatch (mostly white)."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": null
+  },
+  {
+   "id": "colour.scheme.full_spectrum",
+   "section": "colour",
+   "name": "Full spectrum",
+   "code": {
+    "kind": "scheme",
+    "key": "full_spectrum"
+   },
+   "summary": "Scheme archetype: festival, acid_uv.",
+   "looks": "Wedges get true amber / UV / white emitters; bars their nearest RGB.",
+   "triggers": [
+    "3+ hues, rare; × 0.8 on drops, × 0.5 elsewhere.",
+    "Red and blue base hues +0.03."
+   ],
+   "controls": [
+    "Scheme Auto chooses; or pick one by name."
+   ],
+   "interactions": [
+    "Strobes flash in the base colour for ganzfeld, ember, pastel_drift, noir; otherwise in the punctuation swatch (mostly white)."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": null
+  },
+  {
+   "id": "colour.setting.scheme_params",
+   "section": "colour",
+   "name": "Scheme adjustments",
+   "code": {
+    "kind": "setting",
+    "key": "scheme_params"
+   },
+   "summary": "Saturation (0–150 %), temperature (warm −1 … cool +1), max hues per section, max schemes per track.",
+   "looks": "Whole-rig colour shift; amber added for warm, blue for cool on the wedges.",
+   "triggers": [
+    "Defaults neutral; max schemes 0 = from Colour variety."
+   ],
+   "controls": [
+    "No UI: engine-only."
+   ],
+   "interactions": [
+    "Emotion shifts the same temperature/saturation per section."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": null
+  },
+  {
+   "id": "colour.setting.recent_schemes",
+   "section": "colour",
+   "name": "Set memory (schemes)",
+   "code": {
+    "kind": "setting",
+    "key": "recent_schemes"
+   },
+   "summary": "In a batch, the previous 3 tracks' schemes lower a scheme's score and balance warm vs cool.",
+   "looks": "Successive tracks drift through different hue families.",
+   "triggers": [
+    "−0.05 per recent use; −0.12 × (mean recent temperature × this one) when same side."
+   ],
+   "controls": [
+    "Automatic in multi-track Generate; Generate on one track keeps its stored memory."
+   ],
+   "interactions": [
+    "Locked or kept variations keep the memory they were made with."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": null
+  },
+  {
+   "id": "energy.energy.high",
+   "section": "energy",
+   "name": "High",
+   "code": {
+    "kind": "energy",
+    "key": "high"
+   },
+   "summary": "The full show as generated; every factor 1.",
+   "looks": "Everything as written: strobes, hits, builds, fills, moves.",
+   "triggers": [
+    "Lighting level High."
+   ],
+   "controls": [
+    "Lighting page top-left › Lighting Off / Low / High; switching crossfades over 2 beats."
+   ],
+   "interactions": [
+    "Every generation also writes the Low version."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": {
+    "kind": "show",
+    "set": {},
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "energy.energy.low",
+   "section": "energy",
+   "name": "Low",
+   "code": {
+    "kind": "energy",
+    "key": "low"
+   },
+   "summary": "The same show turned down for earlier in the night: same colours, motif, sections and timing.",
+   "looks": "Levels × 0.6, ceiling 60 %, half speed, narrower moves over a raised floor, softer pulses, cross-faded colour cuts.",
+   "triggers": [
+    "No strobes, impact flashes, black beats or drop hits; drops swell from 55 % over 2 beats.",
+    "No Build effect, no phrase-end fills; moving phrases × 0.55; peaks use the groove move, never doubled.",
+    "Pixels × 0.5 (density × 0.7); accents: strongest 40 %, peak × 0.55; zoetrope and freeze off; white punctuation × 0.45."
+   ],
+   "controls": [
+    "Lighting page top-left › Lighting › Low."
+   ],
+   "interactions": [
+    "The plan (scheme, motif, kit, ideas) comes from your settings as given, so it matches High exactly.",
+    "A Low is derived from the High's cues for edited or imported shows."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "energy": "low"
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "motif.motif_family.chase",
+   "section": "motif",
+   "name": "Chase",
+   "code": {
+    "kind": "motif_family",
+    "key": "chase"
+   },
+   "summary": "The track's motif as colour steps travelling across the rig (main ↔ contrast colour, plus a second colour in escalated drops).",
+   "looks": "Wedges step through colours position by position; bars run the same chase at half speed, mirrored, contrast colour against black. Hard cuts when gritty, crossfades when smooth.",
+   "triggers": [
+    "Straight four-on-the-floor: +0.2; driving 16ths: +0.18; half-time: −0.1",
+    "Busy drops (> ~10 onsets/bar): +0.1; gritty texture: +0.1",
+    "Style: party +0.1, chill −0.15; Movement > 75 %: +0.08; Movement < 15 %: −1.0",
+    "Colour scheme affinity at the first drop: +0.3 × (scheme weight − 1) for this family",
+    "Set memory: the last 3 tracks' motifs score lower (same family + shape −0.15, same family −0.06)",
+    "Regenerate / a new Variation number: each candidate gets a seed jitter of 0…+0.22, so a close runner-up can win",
+    "Step: half-time 2 beats; 8ths when driving and Movement > 50 %, or Movement > 80 %; else 1 beat. Crossfade 0 gritty / 0.4 smooth / 0.15 otherwise",
+    "Straight = none below; driving 16ths = onsets on 16th off-beats > 1.5× those on the 8th (≥ 40); swung = ≥ 20 triplet-8th onsets, ≥ 0.6× straight-8th count",
+    "Half-time = drops' kick density < 5 at ≥ 100 BPM; busy = drops > ~10 onsets/bar, sparse < ~7.7; gritty = spectral flatness > 0.36, smooth < 0.22"
+   ],
+   "controls": [
+    "Generate sheet › Movement: < 15 % → never (−1.0)",
+    "Advanced › Chase speed divides the step (snaps to musical values)",
+    "Variation row › lock motif: the locked motif is kept whatever the scores",
+    "Advanced › Cohesion is not in the app: the motif layer is always on (cohesion default 1)"
+   ],
+   "interactions": [
+    "Pixel bars: Wipe (Barcode when gritty) at peaks, Waterfall when calm; centre-out chase uses Shockwave / Kaleido",
+    "With Motion on, a chase motif never 'comes home' on the wedges: they always carry a move and the bars go to pixel patterns; move share +0.15",
+    "Afterimage / sparse / resolve sections soften the crossfade (+0.4, max 0.8)"
+   ],
+   "opt_in": false,
+   "tally": [
+    "motif_family:chase"
+   ],
+   "visual": {
+    "kind": "motif",
+    "family": "chase",
+    "shape": "linear",
+    "var": "statement"
+   }
+  },
+  {
+   "id": "motif.motif_family.pulse",
+   "section": "motif",
+   "name": "Pulse",
+   "code": {
+    "kind": "motif_family",
+    "key": "pulse"
+   },
+   "summary": "The motif as intensity pulses on the rhythm, staggered a little across positions so each hit ripples like a ring.",
+   "looks": "Each step the wedges flash and decay, offset 0.18 period per position (a ripple), over a glowing floor; bars pulse at half speed in the contrast colour.",
+   "triggers": [
+    "Half-time kick: +0.35; straight: +0.12",
+    "Sparse drops (< ~7.7 onsets/bar): +0.12; smooth texture: +0.1",
+    "Style: chill +0.2, restraint +0.12, big room +0.08; Movement < 35 %: +0.15; Movement < 15 %: −1.0",
+    "Colour scheme affinity at the first drop: +0.3 × (scheme weight − 1) for this family",
+    "Set memory: the last 3 tracks' motifs score lower (same family + shape −0.15, same family −0.06)",
+    "Regenerate / a new Variation number: each candidate gets a seed jitter of 0…+0.22, so a close runner-up can win",
+    "Decay share of the period: 0.35 gritty, 0.75 smooth, 0.55 otherwise; floor 0.08 (0.25 in calm sections) + 0.3 × (1 − Movement), max 0.6"
+   ],
+   "controls": [
+    "Generate sheet › Movement: low values favour it; < 15 % → never (wash instead)",
+    "Variation row › lock motif: the locked motif is kept whatever the scores"
+   ],
+   "interactions": [
+    "Pixel bars: Shockwave / Kaleido for centre-out pulses, Spectrum / Plasma otherwise",
+    "Low Movement raises the floor, so the rig glows between pulses rather than going dark"
+   ],
+   "opt_in": false,
+   "tally": [
+    "motif_family:pulse"
+   ],
+   "visual": {
+    "kind": "motif",
+    "family": "pulse",
+    "shape": "centre_out",
+    "var": "statement"
+   }
+  },
+  {
+   "id": "motif.motif_family.run",
+   "section": "motif",
+   "name": "Run",
+   "code": {
+    "kind": "motif_family",
+    "key": "run"
+   },
+   "summary": "One lit position running along the rig with a fading tail (a scanner).",
+   "looks": "A single wedge lit, running across (or from the centre out) with a 2.5-step tail over a low glow at peaks; bars run the same at half speed, mirrored.",
+   "triggers": [
+    "Driving 16ths: +0.3 (and steps on 8ths); swung: +0.1; half-time: −0.1",
+    "Busy drops: +0.1; Movement > 75 %: +0.08; Movement < 15 %: −1.0",
+    "Style: chill −0.15",
+    "Colour scheme affinity at the first drop: +0.3 × (scheme weight − 1) for this family",
+    "Set memory: the last 3 tracks' motifs score lower (same family + shape −0.15, same family −0.06)",
+    "Regenerate / a new Variation number: each candidate gets a seed jitter of 0…+0.22, so a close runner-up can win",
+    "Only linear or centre-out shapes"
+   ],
+   "controls": [
+    "Generate sheet › Movement",
+    "Variation row › lock motif: the locked motif is kept whatever the scores"
+   ],
+   "interactions": [
+    "Pixel bars: Comet at peaks, Scanner when calm",
+    "Floor 0.15 + 0.15 × (1 − Movement) at grooves/drops, 0.2 in afterimages so the rig never reads as mostly off"
+   ],
+   "opt_in": false,
+   "tally": [
+    "motif_family:run"
+   ],
+   "visual": {
+    "kind": "motif",
+    "family": "run",
+    "shape": "linear",
+    "var": "statement"
+   }
+  },
+  {
+   "id": "motif.motif_family.alternate",
+   "section": "motif",
+   "name": "Alternate",
+   "code": {
+    "kind": "motif_family",
+    "key": "alternate"
+   },
+   "summary": "Neighbouring wedges swap two colours on every step: every other light A / B.",
+   "looks": "Wedges alternate main/contrast colours, swapping each step; bars don't alternate, they pulse (contrast colour, soft, staggered).",
+   "triggers": [
+    "Swung groove: +0.35",
+    "Gritty texture: +0.1",
+    "Style: party +0.1; Movement < 15 %: −1.0",
+    "Colour scheme affinity at the first drop: +0.3 × (scheme weight − 1) for this family",
+    "Set memory: the last 3 tracks' motifs score lower (same family + shape −0.15, same family −0.06)",
+    "Regenerate / a new Variation number: each candidate gets a seed jitter of 0…+0.22, so a close runner-up can win",
+    "Linear shape only"
+   ],
+   "controls": [
+    "Generate sheet › Movement",
+    "Variation row › lock motif: the locked motif is kept whatever the scores"
+   ],
+   "interactions": [
+    "Pixel bars: Alternate at peaks, Helix when calm",
+    "With Motion on, wedges always carry a move (never home); move share +0.15"
+   ],
+   "opt_in": false,
+   "tally": [
+    "motif_family:alternate"
+   ],
+   "visual": {
+    "kind": "motif",
+    "family": "alternate",
+    "shape": "linear",
+    "var": "statement"
+   }
+  },
+  {
+   "id": "motif.motif_family.wash",
+   "section": "motif",
+   "name": "Wash",
+   "code": {
+    "kind": "motif_family",
+    "key": "wash"
+   },
+   "summary": "A still colour: only the section's width and level change. The calm motif.",
+   "looks": "Wedges hold a steady colour across the lit width; bars a steady contrast colour. Steps every 8 beats (colour only).",
+   "triggers": [
+    "Movement < 15 %: +1.0 (every other family −1.0), so it wins there",
+    "Movement ≥ 15 %: −0.3, so pulse (same bonuses) practically always beats it",
+    "Sparse +0.12, smooth +0.1, chill +0.2, restraint +0.12",
+    "Centre-out shape only"
+   ],
+   "controls": [
+    "Generate sheet › Movement: < 15 % → wash"
+   ],
+   "interactions": [
+    "No Motion kit with a wash motif (Director is off)",
+    "Phrase fills turn into pulses; Pixel bars: Shockwave / Kaleido"
+   ],
+   "opt_in": false,
+   "tally": [
+    "motif_family:wash"
+   ],
+   "visual": {
+    "kind": "motif",
+    "family": "wash",
+    "shape": "centre_out",
+    "var": "statement"
+   }
+  },
+  {
+   "id": "motif.motif_shape.linear",
+   "section": "motif",
+   "name": "Sweeping (linear)",
+   "code": {
+    "kind": "motif_shape",
+    "key": "linear"
+   },
+   "summary": "The motif travels left → right along each group (right → left when mirrored).",
+   "looks": "Positions are the fixtures in order: chases and runs sweep from one end of the wedges to the other; bars go the other way.",
+   "triggers": [
+    "Even groove (drop vs rest energy gap < 0.3): +0.12",
+    "The only shape for alternate; run may also be centre-out"
+   ],
+   "controls": [
+    "Generate sheet › Movement",
+    "Variation row › lock motif: the locked motif is kept whatever the scores"
+   ],
+   "interactions": [
+    "Motion kit pools: grooves ping-pong (1.0, +0.3 half-time) or comet (0.7, +0.5 driving); drops add centre out (0.5)",
+    "Fills and rolls become comets"
+   ],
+   "opt_in": false,
+   "tally": [
+    "motif_shape:linear"
+   ],
+   "visual": {
+    "kind": "motif",
+    "family": "chase",
+    "shape": "linear",
+    "var": "statement"
+   }
+  },
+  {
+   "id": "motif.motif_shape.centre_out",
+   "section": "motif",
+   "name": "Centre-out",
+   "code": {
+    "kind": "motif_shape",
+    "key": "centre_out"
+   },
+   "summary": "Both halves mirrored: the motif starts at the centre wedges and travels to the edges.",
+   "looks": "Symmetric: centre wedges first, outer wedges last (pulses ripple outward like a ring); bars mirrored the other way.",
+   "triggers": [
+    "Big drops out of quiet (drop vs rest energy > 0.45): +0.12",
+    "Exposed vocal / lead (> 0.3): +0.1",
+    "Style big room: +0.15",
+    "Wash is always centre-out"
+   ],
+   "controls": [
+    "Generate sheet › Movement",
+    "Variation row › lock motif: the locked motif is kept whatever the scores"
+   ],
+   "interactions": [
+    "Motion kit pools: centre out (1.0) and pincer (0.8)",
+    "Pixel bars: Shockwave / Kaleido for pulse and chase"
+   ],
+   "opt_in": false,
+   "tally": [
+    "motif_shape:centre_out"
+   ],
+   "visual": {
+    "kind": "motif",
+    "family": "pulse",
+    "shape": "centre_out",
+    "var": "statement"
+   }
+  },
+  {
+   "id": "motif.motif_shape.edges_in",
+   "section": "motif",
+   "name": "Edges-in",
+   "code": {
+    "kind": "motif_shape",
+    "key": "edges_in"
+   },
+   "summary": "Mirrored, closing in: the motif starts at the outer wedges and travels to the centre.",
+   "looks": "Symmetric, outer wedges first, centre last; bars mirrored the other way.",
+   "triggers": [
+    "Minor key (mean mode < −0.25): +0.12",
+    "Always −0.05 (the least common shape)",
+    "Only pulse and chase use it"
+   ],
+   "controls": [
+    "Generate sheet › Movement",
+    "Variation row › lock motif: the locked motif is kept whatever the scores"
+   ],
+   "interactions": [
+    "Motion kit pools: outside in (1.0), pincer (0.9), ping-pong (0.4)",
+    "Bounce, wave and fill run inward with it"
+   ],
+   "opt_in": false,
+   "tally": [
+    "motif_shape:edges_in"
+   ],
+   "visual": {
+    "kind": "motif",
+    "family": "chase",
+    "shape": "edges_in",
+    "var": "statement"
+   }
+  },
+  {
+   "id": "structure.variation.dark",
+   "section": "structure",
+   "name": "Dark",
+   "code": {
+    "kind": "variation",
+    "key": "dark"
+   },
+   "summary": "A silent variation (no width, no level).",
+   "looks": "Rig dark.",
+   "triggers": [
+    "Never assigned by the grammar: dark intros come from 'Keep quiet intros dark', silent sections (energy < 0.06) go dark separately"
+   ],
+   "controls": [
+    "Not switchable: the section kind decides"
+   ],
+   "interactions": [
+    "Exists for close-ups only"
+   ],
+   "opt_in": false,
+   "tally": [
+    "var:dark"
+   ],
+   "visual": {
+    "kind": "motif",
+    "family": "chase",
+    "shape": "linear",
+    "var": "dark"
+   }
+  },
+  {
+   "id": "structure.variation.sparse",
+   "section": "structure",
+   "name": "Sparse statement",
+   "code": {
+    "kind": "variation",
+    "key": "sparse"
+   },
+   "summary": "The motif stated small: centre only, half speed, low.",
+   "looks": "Half speed, lit width 40 → 55 % around the centre, level 30 → 40 %, bars 12 %; softer edges; fades in.",
+   "triggers": [
+    "Intros with energy < 0.6",
+    "Breaks not right after a drop (or two sections after)",
+    "Repeated material (same kind class, echo similarity ≥ 0.55, not drops/choruses) reuses the earlier section's variation"
+   ],
+   "controls": [
+    "Advanced › Keep quiet intros dark",
+    "Not switchable: the section kind decides"
+   ],
+   "interactions": [
+    "Motion: calm move (wave, fill, slow ping-pong) if the phrase draws under share + 0.1",
+    "Keep quiet intros dark: earlier intro phrases stay black, the motif comes in on the last"
+   ],
+   "opt_in": false,
+   "tally": [
+    "var:sparse"
+   ],
+   "visual": {
+    "kind": "motif",
+    "family": "chase",
+    "shape": "linear",
+    "var": "sparse"
+   }
+  },
+  {
+   "id": "structure.variation.groove",
+   "section": "structure",
+   "name": "Groove",
+   "code": {
+    "kind": "variation",
+    "key": "groove"
+   },
+   "summary": "The motif in the groove: most of the rig, at tempo, mid level.",
+   "looks": "1× speed, 80 % width, level 60 % (45 % in a full-energy intro), bars 30 %.",
+   "triggers": [
+    "Verses, bridges, other sections (unless just after a drop with energy < 0.55)",
+    "Intros with energy ≥ 0.6",
+    "Repeated material (same kind class, echo similarity ≥ 0.55, not drops/choruses) reuses the earlier section's variation"
+   ],
+   "controls": [
+    "Not switchable: the section kind decides"
+   ],
+   "interactions": [
+    "Motion phrases cycle: groove move, call & response / second move, groove move reversed, colour sweep / second move",
+    "Phrase fills when the kick is in"
+   ],
+   "opt_in": false,
+   "tally": [
+    "var:groove"
+   ],
+   "visual": {
+    "kind": "motif",
+    "family": "chase",
+    "shape": "linear",
+    "var": "groove"
+   }
+  },
+  {
+   "id": "structure.variation.develop",
+   "section": "structure",
+   "name": "Develop",
+   "code": {
+    "kind": "variation",
+    "key": "develop"
+   },
+   "summary": "Builds: the motif widens and accelerates.",
+   "looks": "Speed ½× → 1× → 2× in steps (at 40 % and 75 % of the build), width 30 → 100 %, level 35 → 95 %, bars 35 %.",
+   "triggers": [
+    "Every build section"
+   ],
+   "controls": [
+    "Not switchable: the section kind decides"
+   ],
+   "interactions": [
+    "Motion: the Roll whenever it's on (first phrase always moves)",
+    "Energy Low: calm/groove move instead of the roll, never faster than the beat"
+   ],
+   "opt_in": false,
+   "tally": [
+    "var:develop"
+   ],
+   "visual": {
+    "kind": "motif",
+    "family": "chase",
+    "shape": "linear",
+    "var": "develop"
+   }
+  },
+  {
+   "id": "structure.variation.statement",
+   "section": "structure",
+   "name": "Statement",
+   "code": {
+    "kind": "variation",
+    "key": "statement"
+   },
+   "summary": "The first drop / chorus: the motif in full.",
+   "looks": "1× speed, full rig, full level; odd phrases answer mirrored; bars 60 %, dropping to 30 % of that on odd phrases.",
+   "triggers": [
+    "The first drop or chorus"
+   ],
+   "controls": [
+    "Not switchable: the section kind decides"
+   ],
+   "interactions": [
+    "Motion: drop move, drop move reversed, motif home (non-alternating motifs), second move reversed",
+    "Phrase fills on"
+   ],
+   "opt_in": false,
+   "tally": [
+    "var:statement"
+   ],
+   "visual": {
+    "kind": "motif",
+    "family": "chase",
+    "shape": "linear",
+    "var": "statement"
+   }
+  },
+  {
+   "id": "structure.variation.escalated",
+   "section": "structure",
+   "name": "Escalated",
+   "code": {
+    "kind": "variation",
+    "key": "escalated"
+   },
+   "summary": "Later drops: the statement pushed further, step by step.",
+   "looks": "Level 1: 2× speed, bars 70 %. Level 2: + a second scheme colour. Level 3: bars 85 % stepping at wedge speed (not half).",
+   "triggers": [
+    "Drop/chorus n gets level n − 1; the last of ≥ 3 drops gets +1; max 3",
+    "Song form (≥ 2 choruses, drops ≤ choruses): the last chorus ≥ 8 bars is the climax (level 3 if ≥ 3 peaks); other choruses ×0.88 level, capped at 2"
+   ],
+   "controls": [
+    "Not switchable: the section kind decides"
+   ],
+   "interactions": [
+    "Motion: second move first, at half period, two head colours"
+   ],
+   "opt_in": false,
+   "tally": [
+    "var:escalated"
+   ],
+   "visual": {
+    "kind": "motif",
+    "family": "chase",
+    "shape": "linear",
+    "var": "escalated"
+   }
+  },
+  {
+   "id": "structure.variation.afterimage",
+   "section": "structure",
+   "name": "Afterimage",
+   "code": {
+    "kind": "variation",
+    "key": "afterimage"
+   },
+   "summary": "The breakdown after a drop: the motif's dim echo.",
+   "looks": "Half speed, width 60 → 50 %, level 40 → 30 %, bars 35 %; edges softened; fades in.",
+   "triggers": [
+    "Breaks right after a drop (or two sections after)",
+    "Verses/bridges right after a drop with energy < 0.55",
+    "Repeated material (same kind class, echo similarity ≥ 0.55, not drops/choruses) reuses the earlier section's variation"
+   ],
+   "controls": [
+    "Not switchable: the section kind decides"
+   ],
+   "interactions": [
+    "Motion: the calm move, at 4× the groove period for ping-pong"
+   ],
+   "opt_in": false,
+   "tally": [
+    "var:afterimage"
+   ],
+   "visual": {
+    "kind": "motif",
+    "family": "chase",
+    "shape": "linear",
+    "var": "afterimage"
+   }
+  },
+  {
+   "id": "structure.variation.resolve",
+   "section": "structure",
+   "name": "Resolve",
+   "code": {
+    "kind": "variation",
+    "key": "resolve"
+   },
+   "summary": "The outro: the motif narrows to the centre and fades.",
+   "looks": "Half speed, width 100 → 30 %, level 50 → 35 %, bars 15 %; the last phrase fades to black.",
+   "triggers": [
+    "Every outro"
+   ],
+   "controls": [
+    "Not switchable: the section kind decides"
+   ],
+   "interactions": [
+    "Motion: calm move, its spread narrowing with the width (min 50 %)"
+   ],
+   "opt_in": false,
+   "tally": [
+    "var:resolve"
+   ],
+   "visual": {
+    "kind": "motif",
+    "family": "chase",
+    "shape": "linear",
+    "var": "resolve"
+   }
+  },
+  {
+   "id": "structure.structure.answers",
+   "section": "structure",
+   "name": "Mirrored answers",
+   "code": {
+    "kind": "structure",
+    "key": "answer"
+   },
+   "summary": "In drops, every odd phrase plays the motif mirrored (the call, then the answer).",
+   "looks": "Phrase 1 chases left → right (or centre → out), phrase 2 the other way; the bars always run against the wedges.",
+   "triggers": [
+    "Statement and escalated variations, odd phrases (8 bars; 4 bars when Movement > 80 %)"
+   ],
+   "controls": [
+    "Generate sheet › Movement: < 15 % → off"
+   ],
+   "interactions": [
+    "Motion phrases mirror on their own pattern instead"
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": {
+    "kind": "motif",
+    "family": "chase",
+    "shape": "linear",
+    "var": "statement"
+   }
+  },
+  {
+   "id": "motif.structure.fill",
+   "section": "motif",
+   "name": "Phrase fill",
+   "code": {
+    "kind": "structure",
+    "key": "fill"
+   },
+   "summary": "The last bar of a phrase: the motif's fragment at 4× speed, mirrored, in the accent colour.",
+   "looks": "Wedges flick quick mirrored passes in the accent colour for one bar (comet / closing passes when the phrase was a move); bars sit that bar out.",
+   "triggers": [
+    "Drops/choruses, or grooves with the kick in",
+    "Phrase ≥ 8 bars (so drops at Movement > 80 %, cut into 4-bar phrases, get none)",
+    "Movement ≥ 30 %; Energy High only"
+   ],
+   "controls": [
+    "Generate sheet › Movement: < 30 % → none",
+    "Energy: Low → none"
+   ],
+   "interactions": [
+    "A wash motif fills with a pulse",
+    "Moving phrases end on motion passes against the phrase's direction"
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "movement": 0.6
+    },
+    "at": "drop1",
+    "beats": 32
+   }
+  },
+  {
+   "id": "motion.motion_move.ping_pong",
+   "section": "motion",
+   "name": "Ping-pong",
+   "code": {
+    "kind": "motion_move",
+    "key": "ping_pong"
+   },
+   "summary": "One light sweeps across the wedges and back, easing into the turns.",
+   "looks": "A head (≈ one wedge wide, short afterglow) crosses the wedges and returns once per cycle; each bar lights as it passes, climbing bottom to top.",
+   "triggers": [
+    "Linear motif: groove pool 1.0 (+0.3 half-time), drop pool 0.8",
+    "Edges-in motif: groove pool 0.4",
+    "Calm pool 0.5",
+    "Phrases moving = (0.3 + 0.7 × Movement, +0.15 for chase/alternate motifs, max 0.95) × energy (High 1, Low 0.55); first phrase of drops and builds always moves",
+    "Cycle: 1 bar (2 bars half-time or > 150 BPM); peaks half that; calm 2×, afterimage/outro 4×; min 2 beats"
+   ],
+   "controls": [
+    "Generate sheet › Motion: Off → never; Movement < 15 % or a wash motif → no moves",
+    "Generate sheet › Motion › Sweeps checkbox (whole family)",
+    "Generate sheet › Motion › Single moves › Ping-pong chip: click to leave it out (the others cover)"
+   ],
+   "interactions": [
+    "Advanced › Chase speed scales the cycle",
+    "Also feeds the second-move and fallback pools"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:motion_ping_pong",
+    "motion:ping_pong"
+   ],
+   "visual": {
+    "kind": "move",
+    "move": "ping_pong",
+    "shape": "linear",
+    "var": "groove"
+   }
+  },
+  {
+   "id": "motion.motion_move.mirror",
+   "section": "motion",
+   "name": "Pincer",
+   "code": {
+    "kind": "motion_move",
+    "key": "mirror"
+   },
+   "summary": "Two mirrored lights sweep between the edges and the centre and back (a mirrored ping-pong).",
+   "looks": "Two heads start at the outer wedges (centre for a centre-out motif), meet and part again; bars light as they pass.",
+   "triggers": [
+    "Centre-out motif: groove 0.8, drop 0.6",
+    "Edges-in motif: groove 0.9, drop 0.8",
+    "Calm pool 0.4",
+    "Phrases moving = (0.3 + 0.7 × Movement, +0.15 for chase/alternate motifs, max 0.95) × energy (High 1, Low 0.55); first phrase of drops and builds always moves"
+   ],
+   "controls": [
+    "Generate sheet › Motion: Off → never; Movement < 15 % or a wash motif → no moves",
+    "Generate sheet › Motion › Sweeps checkbox (whole family)",
+    "Generate sheet › Motion › Single moves › Pincer chip: click to leave it out (the others cover)"
+   ],
+   "interactions": [
+    "Drawn as a ping_pong shape with mirror on, so motion:ping_pong also counts it"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:motion_mirror"
+   ],
+   "visual": {
+    "kind": "move",
+    "move": "mirror",
+    "shape": "centre_out",
+    "var": "statement"
+   }
+  },
+  {
+   "id": "motion.motion_move.comet",
+   "section": "motion",
+   "name": "Comet",
+   "code": {
+    "kind": "motion_move",
+    "key": "comet"
+   },
+   "summary": "One light crosses the stage one way with a fading tail.",
+   "looks": "A head with a tail half a cycle long crosses wedges and bars together, then the next one; reversed phrases go right → left.",
+   "triggers": [
+    "Linear motif: groove 0.7 (+0.5 driving 16ths), drop 0.6 (+0.4 driving)",
+    "Phrases moving = (0.3 + 0.7 × Movement, +0.15 for chase/alternate motifs, max 0.95) × energy (High 1, Low 0.55); first phrase of drops and builds always moves",
+    "Cycle: half a bar; peaks a quarter; calm a full bar (min 1 beat)"
+   ],
+   "controls": [
+    "Generate sheet › Motion: Off → never; Movement < 15 % or a wash motif → no moves",
+    "Generate sheet › Motion › Sweeps checkbox (whole family)",
+    "Generate sheet › Motion › Single moves › Comet chip: click to leave it out (the others cover)"
+   ],
+   "interactions": [
+    "Linear motifs' phrase-end fills and rolls also draw comets"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:motion_comet",
+    "motion:comet"
+   ],
+   "visual": {
+    "kind": "move",
+    "move": "comet",
+    "shape": "linear",
+    "var": "statement"
+   }
+  },
+  {
+   "id": "motion.motion_move.centre_out",
+   "section": "motion",
+   "name": "Centre out",
+   "code": {
+    "kind": "motion_move",
+    "key": "centre_out"
+   },
+   "summary": "Two lights burst from the centre wedges to the edges.",
+   "looks": "Mirrored heads fly outward fast then slow; every bar opens from its middle, centre bar first. Answering phrases reverse it into outside-in.",
+   "triggers": [
+    "Centre-out motif: groove 1.0, drop 1.0",
+    "Linear motif: drop pool 0.5",
+    "Phrases moving = (0.3 + 0.7 × Movement, +0.15 for chase/alternate motifs, max 0.95) × energy (High 1, Low 0.55); first phrase of drops and builds always moves",
+    "Peaks: half period, less dead time (duty 0.75)"
+   ],
+   "controls": [
+    "Generate sheet › Motion: Off → never; Movement < 15 % or a wash motif → no moves",
+    "Generate sheet › Motion › Sweeps checkbox (whole family)",
+    "Generate sheet › Motion › Single moves › Centre out chip: click to leave it out (the others cover)"
+   ],
+   "interactions": [
+    "Its reversed phrases draw an outside_in shape under the motion_centre_out lane"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:motion_centre_out",
+    "motion:centre_out"
+   ],
+   "visual": {
+    "kind": "move",
+    "move": "centre_out",
+    "shape": "centre_out",
+    "var": "statement"
+   }
+  },
+  {
+   "id": "motion.motion_move.outside_in",
+   "section": "motion",
+   "name": "Outside in",
+   "code": {
+    "kind": "motion_move",
+    "key": "outside_in"
+   },
+   "summary": "Two lights close in from the outer wedges onto the centre.",
+   "looks": "Mirrored heads converge on the centre wedges; bars close onto their middle. Answering phrases reverse it into centre-out.",
+   "triggers": [
+    "Edges-in motif: groove 1.0, drop 0.9",
+    "Phrases moving = (0.3 + 0.7 × Movement, +0.15 for chase/alternate motifs, max 0.95) × energy (High 1, Low 0.55); first phrase of drops and builds always moves",
+    "Peaks: half period, duty 0.75"
+   ],
+   "controls": [
+    "Generate sheet › Motion: Off → never; Movement < 15 % or a wash motif → no moves",
+    "Generate sheet › Motion › Sweeps checkbox (whole family)",
+    "Generate sheet › Motion › Single moves › Outside in chip: click to leave it out (the others cover)"
+   ],
+   "interactions": [
+    "Centre-out motifs' fills also draw outside-in passes"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:motion_outside_in",
+    "motion:outside_in"
+   ],
+   "visual": {
+    "kind": "move",
+    "move": "outside_in",
+    "shape": "edges_in",
+    "var": "statement"
+   }
+  },
+  {
+   "id": "motion.motion_move.bounce",
+   "section": "motion",
+   "name": "Bounce",
+   "code": {
+    "kind": "motion_move",
+    "key": "bounce"
+   },
+   "summary": "Two balls of light bounce symmetrically, landing on the beat, each rebound lower.",
+   "looks": "Mirrored balls launch from the centre (in from the edges for edges-in), impacts at 0, ½, ¾, ⅞ of the cycle; bars show the height.",
+   "triggers": [
+    "Never in the groove/drop/calm pools: second-move pool 0.4 (+ 0.15 from the generic pool)",
+    "Groove/drop only if every matching sweep is off (generic pool 0.3)"
+   ],
+   "controls": [
+    "Generate sheet › Motion: Off → never; Movement < 15 % or a wash motif → no moves",
+    "Generate sheet › Motion › Bounce checkbox (whole family)",
+    "Generate sheet › Motion › Single moves › Bounce chip: click to leave it out (the others cover)"
+   ],
+   "interactions": [
+    "Plays as the occasional answer / later-drop move"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:motion_bounce",
+    "motion:bounce"
+   ],
+   "visual": {
+    "kind": "move",
+    "move": "bounce",
+    "shape": "centre_out",
+    "var": "escalated"
+   }
+  },
+  {
+   "id": "motion.motion_move.wave",
+   "section": "motion",
+   "name": "Wave",
+   "code": {
+    "kind": "motion_move",
+    "key": "wave"
+   },
+   "summary": "A wave of brightness rolls across the wedges.",
+   "looks": "A soft crest travels across (mirrored for centred motifs) over a low floor; bars draw the row as a graph of rising and falling heights.",
+   "triggers": [
+    "Calm pool 1.0: intros, breakdowns, outros, kickless quiet grooves",
+    "Grooves and drops if every sweep and bounce is off",
+    "Phrases moving = (0.3 + 0.7 × Movement, +0.15 for chase/alternate motifs, max 0.95) × energy (High 1, Low 0.55); first phrase of drops and builds always moves"
+   ],
+   "controls": [
+    "Generate sheet › Motion: Off → never; Movement < 15 % or a wash motif → no moves",
+    "Generate sheet › Motion › Waves checkbox (whole family)",
+    "Generate sheet › Motion › Single moves › Wave chip: click to leave it out (the others cover)"
+   ],
+   "interactions": [
+    "Calm phrases move only if their draw is under share + 0.1"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:motion_wave",
+    "motion:wave"
+   ],
+   "visual": {
+    "kind": "move",
+    "move": "wave",
+    "shape": "linear",
+    "var": "afterimage"
+   }
+  },
+  {
+   "id": "motion.motion_move.fill",
+   "section": "motion",
+   "name": "Fill & drain",
+   "code": {
+    "kind": "motion_move",
+    "key": "fill"
+   },
+   "summary": "The wedges fill up across the stage and drain again.",
+   "looks": "The lit stretch grows across (from the centre for centred motifs) and drains the same way over 2 bars (4 when calm); bars fill bottom to top.",
+   "triggers": [
+    "Calm pool 0.8",
+    "Grooves and drops if every sweep and bounce is off",
+    "Phrases moving = (0.3 + 0.7 × Movement, +0.15 for chase/alternate motifs, max 0.95) × energy (High 1, Low 0.55); first phrase of drops and builds always moves"
+   ],
+   "controls": [
+    "Generate sheet › Motion: Off → never; Movement < 15 % or a wash motif → no moves",
+    "Generate sheet › Motion › Waves checkbox (whole family)",
+    "Generate sheet › Motion › Single moves › Fill & drain chip: click to leave it out (the others cover)"
+   ],
+   "interactions": [
+    "Not the phrase fill (motif.structure.fill)"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:motion_fill",
+    "motion:fill"
+   ],
+   "visual": {
+    "kind": "move",
+    "move": "fill",
+    "shape": "linear",
+    "var": "afterimage"
+   }
+  },
+  {
+   "id": "motion.motion_move.answer",
+   "section": "motion",
+   "name": "Call & response",
+   "code": {
+    "kind": "motion_move",
+    "key": "answer"
+   },
+   "summary": "The wedges sweep, then the bars answer with the same sweep.",
+   "looks": "Wedges play a comet (or centre-out / outside-in for centred motifs) on even cycles, the bars the same on odd cycles, half a bar each.",
+   "triggers": [
+    "Groove sections only, the 2nd phrase of every 4 with the kick in",
+    "Non-chase motifs keep their own look there 60 % of the time",
+    "Phrases moving = (0.3 + 0.7 × Movement, +0.15 for chase/alternate motifs, max 0.95) × energy (High 1, Low 0.55); first phrase of drops and builds always moves"
+   ],
+   "controls": [
+    "Generate sheet › Motion: Off → never; Movement < 15 % or a wash motif → no moves",
+    "Generate sheet › Motion › Sweeps checkbox (whole family)",
+    "Generate sheet › Motion › Single moves › Call & response chip: click to leave it out (the others cover)"
+   ],
+   "interactions": [
+    "Off → that phrase takes the second move instead"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:motion_answer"
+   ],
+   "visual": {
+    "kind": "move",
+    "move": "answer",
+    "shape": "linear",
+    "var": "groove"
+   }
+  },
+  {
+   "id": "motion.motion_move.roll",
+   "section": "motion",
+   "name": "Roll",
+   "code": {
+    "kind": "motion_move",
+    "key": "roll"
+   },
+   "summary": "Builds: sweeps close in faster and faster while the lit width opens.",
+   "looks": "Comets (bursts or closing passes for centred motifs) at 1 bar → ½ → ¼ → ⅛ across the build, accelerating within each half-phrase; spread widens with the build.",
+   "triggers": [
+    "Every build (develop variation) while it's on; the build's first phrase always moves",
+    "Energy Low: never (calm or groove move instead)"
+   ],
+   "controls": [
+    "Generate sheet › Motion: Off → never; Movement < 15 % or a wash motif → no moves",
+    "Generate sheet › Motion › Sweeps checkbox (whole family)",
+    "Generate sheet › Motion › Single moves › Roll chip: click to leave it out (the others cover)"
+   ],
+   "interactions": [
+    "Off → builds use the groove move"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:motion_roll"
+   ],
+   "visual": {
+    "kind": "move",
+    "move": "roll",
+    "shape": "linear",
+    "var": "develop"
+   }
+  },
+  {
+   "id": "motion.motion_move.colour_sweep",
+   "section": "motion",
+   "name": "Colour sweep",
+   "code": {
+    "kind": "motion_move",
+    "key": "colour_sweep"
+   },
+   "summary": "The next colour wipes across the whole rig, then back.",
+   "looks": "Everything stays lit; a soft front wipes the next scheme colour across the wedges (bars a moment behind) over 2 bars, the next wipe the other way.",
+   "triggers": [
+    "Groove sections only: the 4th phrase of every 4, when the palette has two colours",
+    "Non-chase motifs keep their own look there 40 % of the time",
+    "Phrases moving = (0.3 + 0.7 × Movement, +0.15 for chase/alternate motifs, max 0.95) × energy (High 1, Low 0.55); first phrase of drops and builds always moves"
+   ],
+   "controls": [
+    "Generate sheet › Motion: Off → never; Movement < 15 % or a wash motif → no moves",
+    "Generate sheet › Motion › Sweeps checkbox (whole family)",
+    "Generate sheet › Motion › Single moves › Colour sweep chip: click to leave it out (the others cover)"
+   ],
+   "interactions": [
+    "Off → that phrase takes the second move"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:motion_colour_sweep",
+    "motion:colour_sweep"
+   ],
+   "visual": {
+    "kind": "move",
+    "move": "colour_sweep",
+    "shape": "linear",
+    "var": "groove"
+   }
+  },
+  {
+   "id": "settings.setting.motion",
+   "section": "settings",
+   "name": "Motion",
+   "code": {
+    "kind": "setting",
+    "key": "motion"
+   },
+   "summary": "Per track, a kit of moves across wedges and bars as one picture: a groove move, a drop move, an answer move and a calm move.",
+   "looks": "Wedges and bars carry the same move from the same bar line; bars draw it their own way (lit as it passes, along their length, or as a graph).",
+   "triggers": [
+    "Kit from the motif shape's pools, weighted by half-time / driving pulse, picked by the seed",
+    "Phrases moving = (0.3 + 0.7 × Movement, +0.15 for chase/alternate motifs, max 0.95) × energy (High 1, Low 0.55); first phrase of drops and builds always moves",
+    "Repeated sections reuse their earlier section's choices"
+   ],
+   "controls": [
+    "Generate sheet › Motion: Auto / Off",
+    "Sweeps / Waves / Bounce checkboxes, and 'Single moves · n of 11 on' chips",
+    "Generate sheet › Movement: < 15 % → off; higher = more phrases move",
+    "Advanced › Chase speed scales every cycle"
+   ],
+   "interactions": [
+    "Wash motif → no moves",
+    "Energy Low: 0.55× share, half-speed cycles, 80 % spread, peaks use the groove move, no roll",
+    "Chase/alternate motifs: bars are offered to pixel patterns first"
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:motion.mode"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "movement": 0.7
+    },
+    "at": "drop1",
+    "beats": 16
+   }
+  },
+  {
+   "id": "pixels.idea.pixel_waterfall",
+   "section": "pixels",
+   "name": "Waterfall & rise",
+   "code": {
+    "kind": "idea",
+    "key": "pixel_waterfall"
+   },
+   "summary": "A pixel-bar language for the whole track: segments cascade down the five bars as a wave, and the bars fill upward through builds.",
+   "looks": "Bars only; wedges untouched. 53-ch: falling segments with tails, staggered bar to bar; builds fill bottom to top. 8-ch: one colour per bar, a brightness wave across bars.",
+   "triggers": [
+    "Needs a quiet intro/break (≥ 8 bars, energy < 0.55) or a build (≥ 4 bars) straight into a drop; otherwise Auto never picks it",
+    "Score 0.38, +0.18 with the quiet passage, +0.12 with a build into a drop, −0.25 × (track mean energy − 0.6) when above 0.6",
+    "Signature idea: competes for the 2–4 signature slots (Boldness); −0.15 per recent track that used it; picked only at ≥ 0.45",
+    "Per section: intro/break/outro slow cascade (one fall a bar); build rise one step a beat; first drop cascade every beat; later drops twice as fast from the centre bar"
+   ],
+   "controls": [
+    "Generate sheet › Ideas row: × drops it, + adds it (one generation only)",
+    "Generate sheet › Pixel effects: Off removes it; On forces one pixel language (the best-fitting of the three)",
+    "Advanced › Chase speed divides its speeds; Intensity scales its level"
+   ],
+   "interactions": [
+    "Redundant with Bar sweeps, Glitter & level and Pixel patterns: one pixel language per track",
+    "Takes the bars in every section ≥ 8 beats not owned by another idea/block (skips a dark quiet intro); Motion moves on the bars are replaced there",
+    "Energy Low: speeds halved via Chase speed, level ×0.6, pixel density ×0.7"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:pixel_waterfall",
+    "effect:pixel"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "pixel_waterfall"
+     ],
+     "spatial.pixel_fx": "on"
+    },
+    "at": "block:pixel_waterfall",
+    "beats": 8
+   }
+  },
+  {
+   "id": "pixels.idea.pixel_sweeps",
+   "section": "pixels",
+   "name": "Bar sweeps",
+   "code": {
+    "kind": "idea",
+    "key": "pixel_sweeps"
+   },
+   "summary": "A pixel-bar language: mirror pairs of bars sweep in (or out) like the wedge sweeps, and rings open from the middle of each bar on later drops.",
+   "looks": "Bars only. 53-ch: whole bars lit in mirror pairs (outer→in or centre→out), comet scans in quiet parts, centre-out rings per bar later. 8-ch: the same pairs as whole-bar flashes.",
+   "triggers": [
+    "Needs a drop/chorus with ≥ 3 kicks per bar (four-on-the-floor); otherwise never picked",
+    "Score 0.4 + 0.15 × (kicks/bar − 3, capped at 1) + 0.1 × (Movement − 0.5)",
+    "Signature idea (2–4 per track by Boldness); boldness penalty 0.12 at Boldness 0; picked at ≥ 0.45",
+    "Per section: quiet parts a comet scan once a bar; builds bar pairs on the beat; first drop bar pairs on 8ths; later drops centre-out rings on the beat"
+   ],
+   "controls": [
+    "Generate sheet › Ideas row: × drops it, + adds it (one generation only)",
+    "Generate sheet › Pixel effects: Off removes it; On may force it if it fits best",
+    "Generate sheet › Movement raises its score; Advanced › Chase speed sets its speed"
+   ],
+   "interactions": [
+    "Pairs with Mirror sweeps (+0.08 when choosing): the bars answer the wedges with the same sweep, same direction",
+    "Redundant with Waterfall & rise, Glitter & level and Pixel patterns",
+    "Energy Low: slower via Chase speed, level ×0.6, density ×0.7"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:pixel_sweeps",
+    "effect:pixel"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "pixel_sweeps"
+     ],
+     "spatial.pixel_fx": "on"
+    },
+    "at": "block:pixel_sweeps",
+    "beats": 8
+   }
+  },
+  {
+   "id": "pixels.idea.pixel_glitter",
+   "section": "pixels",
+   "name": "Glitter & level",
+   "code": {
+    "kind": "idea",
+    "key": "pixel_glitter"
+   },
+   "summary": "A pixel-bar language driven by the drums: random segments sparkle on every hi-hat, and on drops each bar becomes a bass level meter.",
+   "looks": "Bars only. 53-ch: single segments flashing on hats; drops a VU meter per bar pumping with kick/bass, later drops opening from mid-bar. 8-ch: flicker and level per whole bar.",
+   "triggers": [
+    "Needs a section ≥ 4 bars with ≥ 4.5 hi-hats per bar (busiest such section); otherwise never picked",
+    "Score 0.4 + 0.3 × ((hats/bar − 4.5) / 5, capped) + 0.1 × the strongest drop's bass",
+    "Signature idea; boldness penalty 0.18 at Boldness 0; picked at ≥ 0.45",
+    "Per section: quiet parts sparse glitter; builds rise fill; first drop VU meters; later drops mirrored meters; grooves glitter on every hat"
+   ],
+   "controls": [
+    "Generate sheet › Ideas row: × drops it, + adds it (one generation only)",
+    "Generate sheet › Pixel effects: Off removes it; On may force it if it fits best"
+   ],
+   "interactions": [
+    "Redundant with Waterfall & rise, Bar sweeps and Pixel patterns",
+    "Reads kicks, hats and bass from the analysis per cue, so it follows the actual drums",
+    "Energy Low: level ×0.6, glitter density ×0.7"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:pixel_glitter",
+    "effect:pixel"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "pixel_glitter"
+     ],
+     "spatial.pixel_fx": "on"
+    },
+    "at": "block:pixel_glitter",
+    "beats": 8
+   }
+  },
+  {
+   "id": "pixels.idea.pair_sweeps",
+   "section": "pixels",
+   "name": "Mirror sweeps",
+   "code": {
+    "kind": "idea",
+    "key": "pair_sweeps"
+   },
+   "summary": "Symmetric sweeps across the ten wedges: mirror pairs step in or out through builds, a ring bursts or collapses on every drop downbeat.",
+   "looks": "Wedges only (pairs 1&10 … 5&6), never the bars unless Bar sweeps is also on. Same on 8-ch and 53-ch. Colours alternate per sweep between the wedges' two colours.",
+   "triggers": [
+    "Needs a drop/chorus with ≥ 2 kicks per bar",
+    "Score 0.42, +0.18 with a build (≥ 4 bars) into a drop, +0.06 per extra drop (up to 3), +0.12 × (Movement − 0.5)",
+    "Signature idea (budget 2–4); boldness penalty 0.18 at Boldness 0; picked at ≥ 0.45",
+    "Per section: builds step on the beat, 2× then 4× faster; drops a ring every downbeat (later drops every half bar, reversed); quiet parts ≥ 16 beats one sweep every 2 bars",
+    "Grooves only at Movement ≥ 0.55, ≥ 2 kicks/bar, ≥ 32 beats: left↔right or odd/even on the beat"
+   ],
+   "controls": [
+    "Generate sheet › Ideas row: × drops it, + adds it (one generation only)",
+    "Not affected by Generate sheet › Pixel effects (Off keeps it)",
+    "Generate sheet › Movement raises its score and unlocks groove sweeps"
+   ],
+   "interactions": [
+    "Pairs with Bar sweeps; conflicts with Physics body and Data scroll (two motion languages on the wedges)",
+    "Replaces the wedge cues (motif, Motion kit moves) in its sections; their Motion lanes are trimmed",
+    "Energy Low: level ×0.6; a derived Low also doubles its step lengths"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:pair_sweeps",
+    "effect:sweep"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "pair_sweeps"
+     ]
+    },
+    "at": "block:pair_sweeps",
+    "beats": 8
+   }
+  },
+  {
+   "id": "pixels.setting.pixel_fx",
+   "section": "pixels",
+   "name": "Pixel effects",
+   "code": {
+    "kind": "setting",
+    "key": "spatial.pixel_fx"
+   },
+   "summary": "Generate sheet switch Auto / On / Off (default Auto, remembered) deciding whether the bars may play segment patterns.",
+   "looks": "Off: no pixel cues at all, so the bars carry whole-bar looks from the motif. On: every track gets one of the three pixel languages. Auto: Ideas decides per track.",
+   "triggers": [
+    "Off removes: Waterfall & rise, Bar sweeps, Glitter & level, Pixel patterns (amount forced to 0), and accent bar-dashes (recurring high stabs become wedge pair pings)",
+    "Off does NOT remove: Mirror sweeps on the wedges, motif chases/sweeps across fixtures, Motion kit moves, build fill meters, accent swells/falls",
+    "On 53-ch bars those survivors still draw per segment: Motion moves climb or travel along each bar, Build cues fill the bar, accent swells climb it",
+    "With Off, Motion's bar views also take the phrases pixel patterns would have taken, so more per-bar motion appears",
+    "On: in Auto the best-fitting language (fallback Waterfall) is forced even with no obvious place, using a signature slot"
+   ],
+   "controls": [
+    "Generate sheet › Pixel effects (Auto / On / Off)",
+    "8-ch rig hint: 'Bars are pixel bars (53-ch, 16 segments)' switches to the MAIN (pixel bars) venue",
+    "To stop per-bar travelling motion with Off: Generate sheet › Motion off, or drop Mirror sweeps / build drama"
+   ],
+   "interactions": [
+    "On makes Pixel patterns redundant (one language per track), so generic patterns disappear",
+    "Energy Low halves pixel pattern amount and variety"
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:spatial.pixel_fx"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "spatial.pixel_fx": "off"
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "pixels.idea.pixel_patterns",
+   "section": "pixels",
+   "name": "Pixel patterns",
+   "code": {
+    "kind": "idea",
+    "key": "pixel_patterns"
+   },
+   "summary": "Generic pixel-bar patterns picked per 8-bar phrase from the section kind and drums (shockwaves, waterfalls, sparks, plasma …).",
+   "looks": "Bars only, a new pattern per phrase in the scheme's colours plus white. 53-ch: full 16-segment animations. 8-ch: one colour and level per bar (column average).",
+   "triggers": [
+    "Needs a pattern amount > 0 and a drop, chorus, build or break; score 0.35 + 0.5 × amount (+0.12 club/party/big room, −0.25 restraint)",
+    "Foundation idea: no signature budget, so Auto picks it on most tracks unless a pixel language is picked",
+    "Per phrase chance = amount (×1.25 builds/drops, ×0.6 intro/outro, 0 in a dark intro); skips block spans and bar Motion moves",
+    "Build: fill meter; drop first phrase: Shockwave if amount ≥ 0.6 and ≥ 2 kicks/bar; drops: Waterfall .8, Bounce .8 (kick), Spectrum .7, Sparks .9 (≥ 1.5 snares/bar) …",
+    "Break: Waterfall, Plasma, Matrix, Helix, Kaleido; intro/outro: Plasma, Scanner, Comet, Matrix; grooves with kick: Bounce, Alternate, Sequencer, Comet, Scanner, Helix"
+   ],
+   "controls": [
+    "Generate sheet › Ideas row: × drops it, + adds it (one generation only)",
+    "Advanced › Pixel patterns (amount; default by style: club 0.65, chill 0.45, party 0.9, big room 0.8, restraint 0.3)",
+    "Advanced › Pattern variety (< 0.35 one pick per section; > 0.75 wild ones, 4-bar phrases in drops)",
+    "Generate sheet › Pixel effects Off removes it"
+   ],
+   "interactions": [
+    "Redundant with the three pixel languages (one per track); in Auto amount × (0.7 + 0.6 × Boldness)",
+    "With a motif, non-build phrases play the motif's own peak/calm pixel pattern",
+    "Energy Low: amount and variety ×0.5, density ×0.7"
+   ],
+   "opt_in": false,
+   "tally": [
+    "effect:pixel"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "pixel_patterns"
+     ],
+     "spatial.pixel_fx": "auto"
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "pixels.structure.pixel_catalogue",
+   "section": "pixels",
+   "name": "Pixel pattern catalogue",
+   "code": {
+    "kind": "structure",
+    "key": "pixel_pattern"
+   },
+   "summary": "The 29 bar patterns (pixels::Pattern) the pixel ideas, motif and live pads draw from; 53-ch bars show 16 RGB segments each, 8-ch bars one colour each.",
+   "looks": "Within bar: Waterfall, Matrix, Fire, Plasma, Kaleido, Scanner, Wipe, Barcode, Text. Across: Helix, Comet, Bounce, Alternate. Audio: Shockwave, Spectrum, Sparks, Lightning, Sequencer. Section: Stack, Particles, Meter. Segment: Cascade, Rise, Bar chase, Bar pairs, Centre-out, Glitter, VU, Scan.",
+   "triggers": [
+    "Text is never picked by Auto (gallery and live pads only); Particles only at high Pattern variety; Lightning needs impacts or wild variety",
+    "Segment families (cascade … scan) are used by the three pixel languages, not by Pixel patterns"
+   ],
+   "controls": [
+    "Lighting › Pixel bars: One colour (8-ch) / Pixel bars (53-ch) venue switch",
+    "Pixel gallery for previews and live pads"
+   ],
+   "interactions": [
+    "On 8-ch bars every pattern collapses to the column average per bar, so fine motion reads as flicker or a level change"
+   ],
+   "opt_in": false,
+   "tally": [
+    "effect:pixel"
+   ],
+   "visual": null
+  },
+  {
+   "id": "accents.idea.accent_punct",
+   "section": "accents",
+   "name": "Accent punctuation",
+   "code": {
+    "kind": "idea",
+    "key": "accent_punct"
+   },
+   "summary": "Short overlay cues on the track's analysed accent markers (stabs, vocal shouts, impacts, silence gaps …), mixed over the running look, never replacing it.",
+   "looks": "Wedges: pair pings, white face pops, row snaps. Bars: dashes (53-ch a 4-segment band stepping with pitch; 8-ch whole-bar flash), fills and drains. Whole rig: impacts, blackouts, fades.",
+   "triggers": [
+    "Needs accent markers from the analysis; a recurring sound (≥ 4 lit hits) scores 0.55 + 0.35 × its group score",
+    "Without a recurring group: ≥ 2 strong one-offs, score 0.42 + 0.04 × count (max 6); picked at ≥ 0.45",
+    "Foundation idea: no signature budget, intensity 0.3, so in Auto it is on for almost every track with markers"
+   ],
+   "controls": [
+    "Generate sheet › Ideas row: × drops it, + adds it (one generation only) (no other on/off in Generate)",
+    "Generate sheet › Ideas › Boldness: 1 or 2 recurring signatures (2 at ≥ 0.6), per-bar cap, one-off budget",
+    "Advanced › Photosensitive-safe accents",
+    "Advanced › Strobe at 0 drops the black after impact hits"
+   ],
+   "interactions": [
+    "Conflicts with Zoetrope (strobe soup); redundant with Note lights; pairs with Listening dark",
+    "Skips moments the show already marks (drop hits, strobes, builds, freezes)",
+    "Pixel effects Off: recurring high stabs get wedge pair pings instead of bar dashes",
+    "Energy Low: keeps the strongest 40 % of pings/stutters/falls, peak ×0.55, stutter → ping, safe mode on"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:accent_punct",
+    "effect:accent"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "accent_punct"
+     ]
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "accents.structure.accent_treatments",
+   "section": "accents",
+   "name": "Accent kinds → light",
+   "code": {
+    "kind": "structure",
+    "key": "accent_treatments"
+   },
+   "summary": "Which light each analysed accent kind gets, and how accents are chosen.",
+   "looks": "Stab/signature → wedge pair ping (high recurring → bar dash); vocal → white face pop; orch hit → outer wedges + bars; roll end → wedge row snap; reverse swell → bars fill.",
+   "triggers": [
+    "Riser peak → rig lifts over its last beat; impact → full-rig hit then black; sub drop → bars drain, wedges duck; silence → blackout; tape stop → fade; glitch → stutter; bass out → bars dark",
+    "Recurring group rank: count, strength × confidence, off-beat share (+40 %), kind weight; ≥ 0.12 to qualify; per-bar cap (1.5 + 4.5 × Boldness) × (0.4 + 0.6 × energy)",
+    "One-offs: strength × confidence × kind weight (impact/tape stop 1.1 … stab 0.7, other 0.5), ×1.5 at a section edge, needs ≥ 0.3",
+    "One-off budget (1 + 3 × Boldness) per minute (2–24), 1 + bars/8 per section, ≥ 2 beats apart; silences up to 8 per track, free",
+    "Weak kinds (roll end, riser peak, swell, glitch, vocal) need confidence ≥ 0.7; flashes stay ≥ 125 ms apart"
+   ],
+   "controls": [
+    "Generate sheet › Ideas › Boldness",
+    "Timeline › Accents lane shows every marker, lit ones full height, with the skip reason"
+   ],
+   "interactions": [
+    "One accent colour per track (scheme accent, else contrast, else white); signature ping sits opposite the motif (centre-out motif → outer pair)"
+   ],
+   "opt_in": false,
+   "tally": [
+    "effect:accent"
+   ],
+   "visual": null
+  },
+  {
+   "id": "accents.structure.accent_shapes",
+   "section": "accents",
+   "name": "Accent shapes",
+   "code": {
+    "kind": "structure",
+    "key": "accent_shapes"
+   },
+   "summary": "The six overlay envelopes every accent cue uses: ping, swell, black, fade, stutter, fall.",
+   "looks": "Ping: instant flash, short hold, squared decay, rest of group ducks. Swell: rises into the landing, bars fill up. Black: gate off. Fade: run down. Stutter: gate ½/1 beat. Fall: bars drain.",
+   "triggers": [
+    "Ping: stabs, vocals, orch hits, roll ends, impacts; swell: reverse swells, riser peaks; fall: sub drops",
+    "Black: silence gaps, bass out (bars only), after impacts when Strobe > 0; fade: tape stops; stutter: glitch edits"
+   ],
+   "controls": [
+    "Advanced › Photosensitive-safe accents softens pings and drops stutters"
+   ],
+   "interactions": [
+    "On 53-ch bars ping bands, swells and falls are per segment; on 8-ch the whole bar",
+    "Energy Low: black/fade/swell always kept (the music's own); only pings, stutters, falls thinned"
+   ],
+   "opt_in": false,
+   "tally": [
+    "effect:accent"
+   ],
+   "visual": null
+  },
+  {
+   "id": "accents.setting.safe",
+   "section": "accents",
+   "name": "Photosensitive-safe accents",
+   "code": {
+    "kind": "setting",
+    "key": "accents.safe"
+   },
+   "summary": "Advanced checkbox limiting accent flashes to 2.5 per second, at half depth with soft edges; default off, remembered.",
+   "looks": "Pings at half peak with a 30 % attack ramp, at least 300 ms long; swells and riser blooms at 70 %; impact hits ≥ 300 ms; no glitch stutters.",
+   "triggers": [
+    "Flash onsets kept ≥ 400 ms apart instead of 125 ms; glitch accents skipped (reason: safe)",
+    "Forced on by Energy Low"
+   ],
+   "controls": [
+    "Generate sheet › Advanced › Photosensitive-safe accents (at most 2.5 flashes a second, softened)"
+   ],
+   "interactions": [
+    "Only affects Accent punctuation, not the generator's own strobes, drop hits or Zoetrope"
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:accents.safe"
+   ],
+   "visual": null
+  },
+  {
+   "id": "ideas.idea.earned_colour",
+   "section": "ideas",
+   "name": "Earned Colour",
+   "code": {
+    "kind": "idea",
+    "key": "earned_colour"
+   },
+   "summary": "Whites only, warm to cool by section, until the track's biggest drop; colour arrives there.",
+   "looks": "Every fixture turns to white: 2700 K intros/breaks/outros, 5000 K builds, 6500 K drops (real W/A on wedges, RGB approximation on bars). Full colour from the earn point.",
+   "triggers": [
+    "Needs a drop that is the most energetic one and starts ≥ 20 % into the track (a biggest drop at the very start: no fit)",
+    "Score 0.45 + up to 0.35 the later that drop sits (full at 50 % of the track) + 0.1 with two or more drops",
+    "Style: Restraint +0.12, Party −0.25, every other style −0.15 (too much white outside Restraint)",
+    "Intensity 0.6: score penalised below Boldness ≈ 38 % (−1.2 × the shortfall)",
+    "Signature idea: counts against the budget"
+   ],
+   "controls": [
+    "Ideas row (Auto): click the chip to drop it for this generation (struck through; click again to keep), “+” to add it",
+    "Advanced › Building blocks › Earned Colour: Colour arrives at (Biggest / First / Last drop / Never), Warm white (K), Cool white (K)",
+    "Changing any block setting under Advanced switches Ideas to Manual (“Let Auto choose” switches back)"
+   ],
+   "interactions": [
+    "Pairs with Unfurl, Single Source, Pianissimo Drop (+0.08 each when choosing)",
+    "Conflicts with Afterimage, Simultaneous Contrast, Ganzfeld Drift",
+    "Redundant with Emotional Temperature (nothing to tint before the earn point)",
+    "Block looks with their own whites (Single Source, Slow Sheet, House) keep their temperature"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:earned_colour"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "earned_colour"
+     ]
+    },
+    "at": "before_drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "ideas.idea.slow_sheet",
+   "section": "ideas",
+   "name": "Slow Sheet",
+   "code": {
+    "kind": "idea",
+    "key": "slow_sheet"
+   },
+   "summary": "A soft warm band drifts once across the rig over a whole quiet section, off the beat.",
+   "looks": "Wedges: one soft 2700 K band (~35 % wide) crosses left → right once per section. Bars: dim 8 % warm wash. Colours become warm white.",
+   "triggers": [
+    "Needs an intro or break ≥ 16 bars (Minimum section) with no kick or energy < 45 %",
+    "…or a verse / bridge ≥ 16 bars under 55 % energy while Movement < 40 %",
+    "Score 0.45 + up to 0.25 for length (full at 32 bars)",
+    "Style: Chill and Restraint +0.12",
+    "Intensity 0.3: never penalised by Boldness",
+    "Per section, Note Lights and Single Source claim a kick-less section first"
+   ],
+   "controls": [
+    "Ideas row (Auto): click the chip to drop it for this generation (struck through; click again to keep), “+” to add it",
+    "Advanced › Building blocks › Slow Sheet: Minimum section (bars), Band width, Softness, Level, Direction, White (K)",
+    "Changing any block setting under Advanced switches Ideas to Manual (“Let Auto choose” switches back)"
+   ],
+   "interactions": [
+    "Pairs with Unfurl",
+    "Redundant with Single Source, Ganzfeld Drift, Note Lights",
+    "Movement language (motif confinement): with the Motif on (Cohesion ≥ 50 %, default 100 %), Auto takes at most one of Slow Sheet / Zoetrope / Note Lights / Physics Body / Data Scroll, and keeps only its one span at the strongest drop or longest break; other spans revert to the motif"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:slow_sheet",
+    "effect:wave"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "blocks.slow_sheet.on": true,
+     "blocks.slow_sheet.min_bars": 4
+    },
+    "at": "block:slow_sheet",
+    "beats": 16
+   }
+  },
+  {
+   "id": "ideas.idea.unfurl",
+   "section": "ideas",
+   "name": "Unfurl",
+   "code": {
+    "kind": "idea",
+    "key": "unfurl"
+   },
+   "summary": "When the beat first enters, the wedges switch on pair by pair until the rig is revealed.",
+   "looks": "Wedges only: they come on pair by pair, ends to centre, over 8 bars (16 after a long intro), then hold. The outro's last 8 bars switch off in reverse.",
+   "triggers": [
+    "Needs the first non-drop section with a kick that follows a kick-less section or the intro",
+    "Score 0.5, +0.15 when the section before is ≥ 16 bars",
+    "Never on a drop (the drop keeps its impact); needs ≥ 2 bars of room",
+    "Style: Club and Restraint +0.12",
+    "Intensity 0.4: score penalised below Boldness ≈ 8 % (−1.2 × the shortfall)"
+   ],
+   "controls": [
+    "Ideas row (Auto): click the chip to drop it for this generation (struck through; click again to keep), “+” to add it",
+    "Advanced › Building blocks › Unfurl: Order (Ends → centre, Centre → ends, Left → right, Right → left, Random), Length (bars, 0 = auto), Furl over the outro",
+    "Changing any block setting under Advanced switches Ideas to Manual (“Let Auto choose” switches back)"
+   ],
+   "interactions": [
+    "Pairs with Earned Colour, Slow Sheet",
+    "House Lights → Drop claims the pre-drop sections, so Unfurl can't use them",
+    "Restraint ≥ 50 % also uses it to bring a dark grooving intro's last phrase in"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:unfurl",
+    "effect:reveal"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "unfurl"
+     ]
+    },
+    "at": "block:unfurl",
+    "beats": 8
+   }
+  },
+  {
+   "id": "ideas.idea.compression",
+   "section": "ideas",
+   "name": "Compression",
+   "code": {
+    "kind": "idea",
+    "key": "compression"
+   },
+   "summary": "On builds the lit width closes in to the centre, then snaps open at the drop.",
+   "looks": "Wedges and bars each narrow to their centre 20 %, brighter as they narrow, across the build (replacing the generator's Build effect there); full width on the drop.",
+   "triggers": [
+    "Needs a build directly followed by a drop",
+    "Score 0.4 + 0.12 per such build (max 3) + 0.1 × Build drama",
+    "Style: Club, Party, Big Room, Restraint +0.12; Chill −0.25",
+    "Intensity 0.5: score penalised below Boldness ≈ 23 % (−1.2 × the shortfall)",
+    "Only builds ≥ 4 bars; default “Every other build”: Movement ≥ 40 % skips the FIRST build (2nd, 4th… compress), under 40 % the 1st, 3rd…"
+   ],
+   "controls": [
+    "Ideas row (Auto): click the chip to drop it for this generation (struck through; click again to keep), “+” to add it",
+    "Advanced › Building blocks › Compression: Narrowest width, Edge softness, Which builds (Every other build / Every build)",
+    "Changing any block setting under Advanced switches Ideas to Manual (“Let Auto choose” switches back)"
+   ],
+   "interactions": [
+    "Pairs with Zoetrope Accents, Timbre Light",
+    "Conflicts with Afterimage",
+    "On a one-build track at Movement ≥ 40 % (Club default 60 %) Auto can pick it and it never fires"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:compression"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "compression"
+     ],
+     "blocks.compression.every": "all"
+    },
+    "at": "block:compression",
+    "beats": 8
+   }
+  },
+  {
+   "id": "ideas.idea.zoetrope",
+   "section": "ideas",
+   "name": "Zoetrope Accents",
+   "code": {
+    "kind": "idea",
+    "key": "zoetrope"
+   },
+   "summary": "In the hardest drop, black with one white flash per snare or stab: plays the drummer, not the grid.",
+   "looks": "Whole rig black, one white flash per snare/stab hit (≤ 8 Hz), from a bar after the drop hit, ≤ 8-bar runs then 8 bars rest. Rolls into drops stutter.",
+   "triggers": [
+    "Needs Strobe ≥ 60 % (with “Hard drops only”, the default) — Club's 50 % and Chill's 0 % never qualify",
+    "Needs a drop ≥ 75 % energy with ≥ 2 snare/stab hits per bar",
+    "Score 0.4 + up to 0.3 for energy 75 → 100 % + up to 0.1 for hits per bar (full at 4)",
+    "Style: Party, Big Room, Restraint +0.12; Chill −0.25",
+    "Intensity 0.9: score penalised below Boldness ≈ 85 % (−1.2 × the shortfall)",
+    "Placing: drop within 0.08 of the top drop's energy, ≥ 1.5 snares/bar, ≥ 4 hits per run"
+   ],
+   "controls": [
+    "Ideas row (Auto): click the chip to drop it for this generation (struck through; click again to keep), “+” to add it",
+    "Advanced › Building blocks › Zoetrope Accents: Run (bars), Rest (bars), Flash length (beats), Hard drops only",
+    "Generate sheet › Strobe ≥ 60 % (or Hard drops only off)",
+    "Changing any block setting under Advanced switches Ideas to Manual (“Let Auto choose” switches back)"
+   ],
+   "interactions": [
+    "Pairs with Compression, Freeze Frame",
+    "Conflicts with Pianissimo Drop, Accent punctuation",
+    "Energy Low removes it (the plan still lists it)",
+    "Movement language (motif confinement): with the Motif on (Cohesion ≥ 50 %, default 100 %), Auto takes at most one of Slow Sheet / Zoetrope / Note Lights / Physics Body / Data Scroll, and keeps only its one span at the strongest drop or longest break; other spans revert to the motif — so in Auto only one run survives"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:zoetrope",
+    "effect:hits"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "blocks.zoetrope.on": true,
+     "blocks.zoetrope.hard_only": false,
+     "strobe": 0.8
+    },
+    "at": "block:zoetrope",
+    "beats": 8,
+    "analysis": "~/summit/data/lighting/analysis/1745563d29784284.json"
+   }
+  },
+  {
+   "id": "ideas.idea.single_source",
+   "section": "ideas",
+   "name": "Single Source",
+   "code": {
+    "kind": "idea",
+    "key": "single_source"
+   },
+   "summary": "Near darkness: one warm centre glow that breathes, with a rare dim room reminder.",
+   "looks": "Wedges: only the centre glows 2700 K at 25 %, breathing ±10 % over 16 bars; every ~48 bars all wedges rise to 12 % for a bar. Bars black.",
+   "triggers": [
+    "Needs an intro or break with no kick under 35 % energy",
+    "Score 0.45, +0.15 when ≥ 16 bars",
+    "Style: Chill and Restraint +0.12; Party and Big Room −0.25",
+    "Intensity 0.4: score penalised below Boldness ≈ 8 % (−1.2 × the shortfall)",
+    "Per section, Note Lights claims a kick-less section first"
+   ],
+   "controls": [
+    "Ideas row (Auto): click the chip to drop it for this generation (struck through; click again to keep), “+” to add it",
+    "Advanced › Building blocks › Single Source: Width, Level, Breathing, Room reminder every (bars), White (K)",
+    "Changing any block setting under Advanced switches Ideas to Manual (“Let Auto choose” switches back)"
+   ],
+   "interactions": [
+    "Pairs with Earned Colour, Listening Dark",
+    "Redundant with Slow Sheet, Ganzfeld Drift, Note Lights"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:single_source"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "single_source"
+     ]
+    },
+    "at": "block:single_source",
+    "beats": 8
+   }
+  },
+  {
+   "id": "ideas.idea.note_lights",
+   "section": "ideas",
+   "name": "Note Lights",
+   "code": {
+    "kind": "idea",
+    "key": "note_lights"
+   },
+   "summary": "In sparse melodic passages each note lights one wedge by pitch: the rig plays the melody.",
+   "looks": "Wedges: each melodic note lights the wedge its pitch maps to (C left … B right) in 4000 K white, fading over ¾ beat. Bars black.",
+   "triggers": [
+    "Needs a non-drop section with no kick, ≥ 8 notes, 1.5–8 notes per bar (Min / Max notes per bar)",
+    "Score 0.55 + up to 0.15 for length (full at 16 bars)",
+    "Style: Chill +0.12; Big Room −0.25",
+    "Intensity 0.5: score penalised below Boldness ≈ 23 % (−1.2 × the shortfall)"
+   ],
+   "controls": [
+    "Ideas row (Auto): click the chip to drop it for this generation (struck through; click again to keep), “+” to add it",
+    "Advanced › Building blocks › Note Lights: Note length (beats), Colour by pitch, Min notes per bar, Max notes per bar",
+    "Changing any block setting under Advanced switches Ideas to Manual (“Let Auto choose” switches back)"
+   ],
+   "interactions": [
+    "Redundant with Single Source, Slow Sheet (Note Lights takes kick-less sections first), Accent punctuation",
+    "Movement language (motif confinement): with the Motif on (Cohesion ≥ 50 %, default 100 %), Auto takes at most one of Slow Sheet / Zoetrope / Note Lights / Physics Body / Data Scroll, and keeps only its one span at the strongest drop or longest break; other spans revert to the motif"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:note_lights",
+    "effect:notes"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "blocks.note_lights.on": true,
+     "blocks.note_lights.min_per_bar": 0,
+     "blocks.note_lights.max_per_bar": 64
+    },
+    "at": "block:note_lights",
+    "beats": 8,
+    "analysis": "~/summit/data/lighting/analysis/1745563d29784284.json"
+   }
+  },
+  {
+   "id": "ideas.idea.freeze",
+   "section": "ideas",
+   "name": "Freeze Frame",
+   "code": {
+    "kind": "idea",
+    "key": "freeze"
+   },
+   "summary": "When the music stops dead, the lights stop with it until it returns.",
+   "looks": "Whole rig holds its exact look during a stop; a stop right before a drop goes black; stops ≥ 1 bar leave one centre light. An impact return flashes white.",
+   "triggers": [
+    "Needs at least one stop in the music ≥ ¼ beat",
+    "Score 0.45 + 0.1 per stop (max 3)",
+    "Style: Club, Party, Big Room, Restraint +0.12; Chill −0.25",
+    "Intensity 0.6: score penalised below Boldness ≈ 38 % (−1.2 × the shortfall)"
+   ],
+   "controls": [
+    "Ideas row (Auto): click the chip to drop it for this generation (struck through; click again to keep), “+” to add it",
+    "Advanced › Building blocks › Freeze Frame: Mode (Auto / Freeze / Black / One light)",
+    "Live pad “Freeze” (right-click for mode) freezes anything on demand",
+    "Changing any block setting under Advanced switches Ideas to Manual (“Let Auto choose” switches back)"
+   ],
+   "interactions": [
+    "Pairs with Zoetrope Accents",
+    "Energy Low removes it (the plan still lists it)",
+    "The white return hit needs Strobe > 0"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:freeze",
+    "effect:freeze"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "freeze"
+     ]
+    },
+    "at": "block:freeze",
+    "beats": 8
+   }
+  },
+  {
+   "id": "ideas.idea.leitmotif",
+   "section": "ideas",
+   "name": "Leitmotif",
+   "code": {
+    "kind": "idea",
+    "key": "leitmotif"
+   },
+   "summary": "Music that returns gets the light it had before; new music gets new light.",
+   "looks": "Without the Motif: a returning section copies its first occurrence's cues (the last return lifted). With the Motif on (default) nothing changes: it only labels returns.",
+   "triggers": [
+    "Needs per-section analysis and at least one section whose music returns",
+    "No fit when one motif covers ≥ 70 % of ≥ 4 sections (a loop track)",
+    "Score 0.5 + 0.08 per return (max 4)",
+    "Style: every style +0.12",
+    "Foundation: doesn't count against the budget; chosen after the signature ideas when score ≥ 0.45"
+   ],
+   "controls": [
+    "Ideas row (Auto): click the chip to drop it for this generation (struck through; click again to keep), “+” to add it",
+    "Advanced › Dramaturgy & perception › Leitmotif: Variation on return, Match needed",
+    "Changing any block setting under Advanced switches Ideas to Manual (“Let Auto choose” switches back)"
+   ],
+   "interactions": [
+    "Pairs with Emotional Temperature, Physics Body",
+    "Returns in another role, loose matches (< 60 %) or a mostly dark first occurrence keep their own look"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:leitmotif"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "leitmotif"
+     ]
+    },
+    "at": "drop2",
+    "beats": 8
+   }
+  },
+  {
+   "id": "ideas.idea.emotional_temperature",
+   "section": "ideas",
+   "name": "Emotional Temperature",
+   "code": {
+    "kind": "idea",
+    "key": "emotional_temperature"
+   },
+   "summary": "Colour temperature and saturation follow the harmony.",
+   "looks": "Every wedge and bar colour shifts per section: major keys and faster tempos warmer and richer, minor cooler and greyer, tense sections greyer. Strength 50 % when Auto picks it.",
+   "triggers": [
+    "Needs a clear key (clarity ≥ 35 %) in ≥ 40 % of sections",
+    "Score 0.35 + up to 0.4 for how much the mood changes + 0.1 × share of clear sections",
+    "Style: Chill, Restraint, Club +0.12",
+    "Foundation: doesn't count against the budget"
+   ],
+   "controls": [
+    "Ideas row (Auto): click the chip to drop it for this generation (struck through; click again to keep), “+” to add it",
+    "Advanced › Dramaturgy & perception › Emotion slider (strength; used if Auto picks it), Key clarity needed",
+    "In Auto, Emotion is zero unless this idea is picked"
+   ],
+   "interactions": [
+    "Pairs with Leitmotif",
+    "Redundant with Earned Colour"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:emotional_temperature"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "emotional_temperature"
+     ]
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "ideas.idea.listening_dark",
+   "section": "ideas",
+   "name": "Listening Dark",
+   "code": {
+    "kind": "idea",
+    "key": "listening_dark"
+   },
+   "summary": "Once per track, an exposed vocal or lead after the peak plays in darkness.",
+   "looks": "Whole rig black but one 2 % amber ember on the centre bar; past 16 bars only the last 8 go dark. The next phrase fades back in.",
+   "triggers": [
+    "Needs, after the loudest drop, a non-intro section ≥ 4 bars where the lead plays alone for ≥ 4 bars",
+    "Score 0.5 + 0.35 × how exposed the lead is",
+    "Style: Chill and Restraint +0.12; Party −0.25",
+    "Intensity 0.8: score penalised below Boldness ≈ 69 % (−1.2 × the shortfall)"
+   ],
+   "controls": [
+    "Ideas row (Auto): click the chip to drop it for this generation (struck through; click again to keep), “+” to add it",
+    "Advanced › Dramaturgy & perception › Listening Dark: Longest dark (bars), Ember level",
+    "Changing any block setting under Advanced switches Ideas to Manual (“Let Auto choose” switches back)"
+   ],
+   "interactions": [
+    "Pairs with Pianissimo Drop, Single Source, Accent punctuation",
+    "Redundant with Ganzfeld Drift"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:listening_dark"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "listening_dark"
+     ]
+    },
+    "at": "block:listening_dark",
+    "beats": 8
+   }
+  },
+  {
+   "id": "ideas.idea.pianissimo",
+   "section": "ideas",
+   "name": "Pianissimo Drop",
+   "code": {
+    "kind": "idea",
+    "key": "pianissimo"
+   },
+   "summary": "The first of two drops plays all its motion at a whisper so the second lands big.",
+   "looks": "Everything in the first drop keeps moving but scaled to 12 % brightness; the second drop plays at full level.",
+   "triggers": [
+    "Needs two drops, the first no more than 5 % stronger than the second and within 20 % energy",
+    "Score 0.5 + up to 0.2 the closer the two are",
+    "Style: Club, Big Room, Restraint +0.12; Party −0.25",
+    "Intensity 0.7: score penalised below Boldness ≈ 54 % (−1.2 × the shortfall)",
+    "One-drop tracks: only by hand (Also hold back a single drop); Auto never fits them"
+   ],
+   "controls": [
+    "Ideas row (Auto): click the chip to drop it for this generation (struck through; click again to keep), “+” to add it",
+    "Advanced › Dramaturgy & perception › Pianissimo Drop: Held-back level, Also hold back a single drop, Single-drop level",
+    "Changing any block setting under Advanced switches Ideas to Manual (“Let Auto choose” switches back)"
+   ],
+   "interactions": [
+    "Pairs with Listening Dark, Earned Colour",
+    "Conflicts with Zoetrope Accents"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:pianissimo"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "pianissimo"
+     ]
+    },
+    "at": "drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "ideas.idea.timbre_light",
+   "section": "ideas",
+   "name": "Timbre Light",
+   "code": {
+    "kind": "idea",
+    "key": "timbre_light"
+   },
+   "summary": "The light takes the sound's surface: noise fizzes, filter sweeps slide amber to icy.",
+   "looks": "Over the whole rig: noisy risers make fixtures flicker (≤ 8 changes/s, up to 80 % deep); filter sweeps move colour 2400 K amber → 9000 K icy.",
+   "triggers": [
+    "Needs timbre analysis and sections with a riser, noisy sound design (not verses), a noisy build, or a wide filter sweep in a build/break/intro/outro",
+    "Score 0.4 + 0.08 per such section (max 4)",
+    "Style: Club, Party, Big Room +0.12",
+    "Intensity 0.4: score penalised below Boldness ≈ 8 % (−1.2 × the shortfall)"
+   ],
+   "controls": [
+    "Ideas row (Auto): click the chip to drop it for this generation (struck through; click again to keep), “+” to add it",
+    "Advanced › Dramaturgy & perception › Timbre Light: Grain depth, Sweeps move colour temperature",
+    "Changing any block setting under Advanced switches Ideas to Manual (“Let Auto choose” switches back)"
+   ],
+   "interactions": [
+    "Pairs with Compression",
+    "Conflicts with Afterimage"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:timbre_light",
+    "effect:envelope"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "timbre_light"
+     ]
+    },
+    "at": "build1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "ideas.idea.physics_body",
+   "section": "ideas",
+   "name": "Physics Body",
+   "code": {
+    "kind": "idea",
+    "key": "physics_body"
+   },
+   "summary": "A soft blob of light with mass: kicks throw it, it slides, slows and bounces off the ends.",
+   "looks": "Wedges: one soft blob (25 % wide) in the section's colour; each kick throws it along the line, friction slows it, it bounces off the ends.",
+   "triggers": [
+    "Needs grooves (verse/bridge/other/intro/outro ≥ 8 bars, energy ≥ 12 %, lead not alone) with a clear key (≥ 50 %; not intro/outro)",
+    "Score 0.4 + 0.08 per groove (max 4) + 0.1 × Movement",
+    "Style: Chill and Club +0.12",
+    "Intensity 0.5: score penalised below Boldness ≈ 23 % (−1.2 × the shortfall)",
+    "Placing also needs kick density ≥ 0.75, energy ≥ 20 %, Movement ≥ 30 %, not the outro (not checked when picking)"
+   ],
+   "controls": [
+    "Ideas row (Auto): click the chip to drop it for this generation (struck through; click again to keep), “+” to add it",
+    "Advanced › Dramaturgy & perception › Physics Body: Friction (per beat), Kick strength, Bounce, Body width",
+    "Changing any block setting under Advanced switches Ideas to Manual (“Let Auto choose” switches back)"
+   ],
+   "interactions": [
+    "Conflicts with Data Scroll, Mirror sweeps",
+    "Pairs with Leitmotif",
+    "Movement language (motif confinement): with the Motif on (Cohesion ≥ 50 %, default 100 %), Auto takes at most one of Slow Sheet / Zoetrope / Note Lights / Physics Body / Data Scroll, and keeps only its one span at the strongest drop or longest break; other spans revert to the motif"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:physics_body",
+    "effect:path"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "physics_body"
+     ]
+    },
+    "at": "block:physics_body",
+    "beats": 8
+   }
+  },
+  {
+   "id": "ideas.idea.data_scroll",
+   "section": "ideas",
+   "name": "Data Scroll",
+   "code": {
+    "kind": "idea",
+    "key": "data_scroll"
+   },
+   "summary": "The rhythm as a moving barcode: onsets become lit bits scrolling across the rig.",
+   "looks": "Kicks become white bits scrolling left → right along the wedges; hats/snares scroll along the bars (16th steps, 8ths when too fast for 8 Hz).",
+   "triggers": [
+    "Needs percussive grooves (key clarity < 50 %, or intro/outro; ≥ 8 bars) with onset density 3–12, energy < 80 %, kick density ≥ 0.5",
+    "Score 0.4 + 0.08 per groove (max 4)",
+    "Style: Club +0.12; Restraint −0.25",
+    "Intensity 0.6: score penalised below Boldness ≈ 38 % (−1.2 × the shortfall)"
+   ],
+   "controls": [
+    "Ideas row (Auto): click the chip to drop it for this generation (struck through; click again to keep), “+” to add it",
+    "Advanced › Dramaturgy & perception › Data Scroll: Bit fade, Colour by source (wedges main colour, bars contrast)",
+    "Changing any block setting under Advanced switches Ideas to Manual (“Let Auto choose” switches back)"
+   ],
+   "interactions": [
+    "Conflicts with Physics Body, Mirror sweeps",
+    "Movement language (motif confinement): with the Motif on (Cohesion ≥ 50 %, default 100 %), Auto takes at most one of Slow Sheet / Zoetrope / Note Lights / Physics Body / Data Scroll, and keeps only its one span at the strongest drop or longest break; other spans revert to the motif"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:data_scroll",
+    "effect:scroll"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "data_scroll"
+     ]
+    },
+    "at": "block:data_scroll",
+    "beats": 8
+   }
+  },
+  {
+   "id": "ideas.idea.ganzfeld",
+   "section": "ideas",
+   "name": "Ganzfeld Drift",
+   "code": {
+    "kind": "idea",
+    "key": "ganzfeld"
+   },
+   "summary": "The whole rig one colour, drifting too slowly to notice.",
+   "looks": "Wedges and bars one colour, fading in OKLab at ΔE 0.12 per minute: towards blue in minor, amber in major, else another palette colour. A dark intro stays dark.",
+   "triggers": [
+    "Needs a run of quiet sections (not drop/build/chorus, < 50 % energy, low bass or few kicks) ≥ 24 bars (Shortest passage)",
+    "Score 0.45 + up to 0.25 for length (full at 48 bars)",
+    "Style: Chill and Restraint +0.12; Party and Big Room −0.25",
+    "Intensity 0.5: score penalised below Boldness ≈ 23 % (−1.2 × the shortfall)"
+   ],
+   "controls": [
+    "Ideas row (Auto): click the chip to drop it for this generation (struck through; click again to keep), “+” to add it",
+    "Advanced › Dramaturgy & perception › Ganzfeld Drift: Shortest passage (bars), Drift per minute (ΔE)",
+    "Changing any block setting under Advanced switches Ideas to Manual (“Let Auto choose” switches back)"
+   ],
+   "interactions": [
+    "Conflicts with Simultaneous Contrast, Earned Colour",
+    "Redundant with Slow Sheet, Single Source, Listening Dark"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:ganzfeld",
+    "effect:drift"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "ganzfeld"
+     ]
+    },
+    "at": "break1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "ideas.idea.contrast",
+   "section": "ideas",
+   "name": "Simultaneous Contrast",
+   "code": {
+    "kind": "idea",
+    "key": "contrast"
+   },
+   "summary": "Grey bars inside a changing coloured surround seem to change colour.",
+   "looks": "Up to 2 calm verses: bars fixed grey at 40 %; wedges cycle orange / teal / magenta every 8 bars, so bars look blue / pink / green.",
+   "triggers": [
+    "Opt-in: Auto never picks it",
+    "“+” offers it when the track has a verse/bridge/other section ≥ 8 bars (score 0.5)",
+    "Intensity 0.6: score penalised below Boldness ≈ 38 % (−1.2 × the shortfall)"
+   ],
+   "controls": [
+    "Ideas row “+” only",
+    "Advanced › Dramaturgy & perception › tick Simultaneous Contrast; Bar level",
+    "Try it first: Advanced › Dramaturgy & perception › Perception test (plays on the rig)",
+    "Changing any block setting under Advanced switches Ideas to Manual (“Let Auto choose” switches back)"
+   ],
+   "interactions": [
+    "Conflicts with Ganzfeld Drift, Earned Colour (“+” hides it when one is picked)"
+   ],
+   "opt_in": true,
+   "tally": [
+    "block:contrast"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "contrast"
+     ]
+    },
+    "at": "block:contrast",
+    "beats": 8
+   }
+  },
+  {
+   "id": "ideas.idea.afterimage",
+   "section": "ideas",
+   "name": "Afterimage",
+   "code": {
+    "kind": "idea",
+    "key": "afterimage"
+   },
+   "summary": "Hold the room in one saturated colour, then snap to white: the crowd sees a colour that isn't there.",
+   "looks": "Every fixture holds the drop's most saturated colour at 85 % for ~32 s, then 55 % white for ~4 s on the drop: the room looks the complementary colour.",
+   "triggers": [
+    "Opt-in: Auto never picks it",
+    "“+” offers it when a build or break ≥ 8 bars and ≥ 20 s leads straight into a drop",
+    "Intensity 0.8: score penalised below Boldness ≈ 69 % (−1.2 × the shortfall)"
+   ],
+   "controls": [
+    "Ideas row “+” only",
+    "Advanced › Dramaturgy & perception › tick Afterimage; Adaptation (s), Release level, Release to dark grey",
+    "Try it first: Advanced › Dramaturgy & perception › Perception test",
+    "Changing any block setting under Advanced switches Ideas to Manual (“Let Auto choose” switches back)"
+   ],
+   "interactions": [
+    "Conflicts with Timbre Light, Compression, Earned Colour"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:afterimage"
+   ],
+   "visual": {
+    "kind": "show",
+    "set": {
+     "ideas.mode": "auto",
+     "ideas.with": [
+      "afterimage"
+     ]
+    },
+    "at": "before_drop1",
+    "beats": 8
+   }
+  },
+  {
+   "id": "ideas.block.house",
+   "section": "ideas",
+   "name": "House Lights → Drop",
+   "code": {
+    "kind": "block",
+    "key": "house"
+   },
+   "summary": "Flat warm room light until the first big drop, which goes black and starts the show; also a live pad.",
+   "looks": "Wedges and bars a flat 3000 K white at 60 % until the first drop, one black beat, then the show. Build strobes in that span are removed.",
+   "triggers": [
+    "Not an Auto idea: Auto never turns it on or off",
+    "On: always, if the track has a drop that isn't its first section",
+    "Suggest (Restraint's default): only a note in the show's notes when ≥ 16 bars precede the first drop, that drop is ≥ 0.3 energy above them and has an impact"
+   ],
+   "controls": [
+    "Advanced › Building blocks › House Lights → Drop: In generated shows (Off / Suggest / On), White (K), Level",
+    "Live pad “House”: flat warm room light now, releases itself at the leading deck's next drop or on a second click",
+    "Changing it under Advanced also switches Ideas to Manual"
+   ],
+   "interactions": [
+    "Claims every section before the first drop: Note Lights, Single Source, Slow Sheet, Unfurl can't use them"
+   ],
+   "opt_in": true,
+   "tally": [
+    "block:house"
+   ],
+   "visual": null
+  },
+  {
+   "id": "ideas.block.accretion",
+   "section": "ideas",
+   "name": "Slow Accretion",
+   "code": {
+    "kind": "block",
+    "key": "accretion"
+   },
+   "summary": "Across a set the rig gains one layer at a time: washes → pulses → movement → strobe → colour.",
+   "looks": "Armed: the night starts with washes only (chases become static colour, strobes dropped, hues become whites); pulses join at 20 min, movement 40, strobe 70, colour 90.",
+   "triggers": [
+    "Not an Auto idea: a set clock you arm live; disarmed = everything allowed, no cost",
+    "The clock starts at the first play after arming",
+    "“Within the track too”: each new section (energy > 5 %) may add one layer, pulse → movement → strobe → colour"
+   ],
+   "controls": [
+    "Live “Set clock” pad menu: Arm (start with washes only), Skip ahead 10 minutes, Disarm",
+    "Advanced › Building blocks › Slow Accretion: Tag layers in the show, Within the track too",
+    "Changing those under Advanced also switches Ideas to Manual"
+   ],
+   "interactions": [
+    "Degrades every look, including other ideas' cues, to the allowed layers at render time"
+   ],
+   "opt_in": true,
+   "tally": [
+    "block:accretion",
+    "param:blocks.accretion.in_track"
+   ],
+   "visual": null
+  },
+  {
+   "id": "settings.setting.ideas",
+   "section": "settings",
+   "name": "Ideas & Boldness",
+   "code": {
+    "kind": "setting",
+    "key": "ideas"
+   },
+   "summary": "Auto chooses, per track, which building-block ideas to use from the music; Boldness sets how many and how loud.",
+   "looks": "Not a look: decides which blocks a track gets. Picks appear as chips on the Generate sheet's Ideas row (hover for the why and where).",
+   "triggers": [
+    "Each idea needs its passage (its fit); score = fit + style prior (+0.12 / −0.25) ± scheme affinity (≤ 0.075) + tiny jitter",
+    "Boldness: −1.2 × (intensity − (0.35 + 0.65 × Boldness)) when above, +0.1 × (Boldness − 0.5) × intensity",
+    "Budget 2 + round(2 × Boldness) signature ideas: < 25 % → 2, 25–74 % → 3, ≥ 75 % → 4",
+    "Foundations don't count: Leitmotif, Emotional Temperature, Pixel patterns, Accent punctuation",
+    "Greedy by score, needs ≥ 0.45; +0.08 per pairing with an earlier pick; conflicts and redundancies are skipped",
+    "Recent-in-set: −0.15 per time a signature idea was used by the previous 3 tracks of the same multi-track generation"
+   ],
+   "controls": [
+    "Generate sheet › Ideas row: click a chip to drop it, “+” to add (forced even over a conflict or with no obvious place)",
+    "Generate sheet › Boldness slider (Auto only)",
+    "Any block change under Advanced switches to Manual (the blocks as set); “Let Auto choose” returns",
+    "Locked / tweaked tracks keep the set memory they were made with"
+   ],
+   "interactions": [
+    "Why an idea was left out (conflict, redundancy, budget, picked but no place) is in show.ideas.notes, not shown on the Ideas row",
+    "Energy Low uses the High plan, then removes Zoetrope Accents and Freeze Frame",
+    "With the Motif on, only one movement-language idea per track (one span)"
+   ],
+   "opt_in": false,
+   "tally": [
+    "param:ideas.mode"
+   ],
+   "visual": null
+  },
+  {
+   "id": "settings.setting.style",
+   "section": "settings",
+   "name": "Style",
+   "code": {
+    "kind": "setting",
+    "key": "style"
+   },
+   "summary": "The preset the sheet starts from (Club, Chill, Party, Big room, Restraint): it sets every slider below and biases the motif and idea choices. See Styles.",
+   "looks": "",
+   "triggers": [
+    "Chosen by you; nothing in the music changes it."
+   ],
+   "controls": [
+    "Generate sheet › Style. Changing it resets every slider to that style's preset; Reset to <style> brings them back."
+   ],
+   "interactions": [
+    "Each style's biases are listed under Styles."
+   ],
+   "opt_in": false,
+   "tally": [],
+   "visual": null
+  }
+ ]
+}

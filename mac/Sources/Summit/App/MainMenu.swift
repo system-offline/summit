@@ -103,6 +103,7 @@ enum MainMenu {
         NSApp.windowsMenu = windowMenu
         let helpMenu = NSMenu(title: "Help")
         helpMenu.addItem(item(CLGStrings.menu) { CLGWindow.shared.open() })   // [changelog]
+        helpMenu.addItem(item(EGStrings.menu) { EGWindow.shared.open() })   // [guide]
         let h = NSMenuItem(title: "Help", action: nil, keyEquivalent: ""); h.submenu = helpMenu
         main.addItem(h)
         NSApp.helpMenu = helpMenu

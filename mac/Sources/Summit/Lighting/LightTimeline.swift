@@ -607,7 +607,9 @@ struct LightTimeline: View {
                 // [motif] which variation of the track's motif this section plays
                 if let m = doc.motif, let i = picked, let v = m.variation(i) {
                     Text(v).font(Typo.small.weight(.medium)).foregroundStyle(Tokens.tube).lineLimit(1).fixedSize()
-                        .help(m.title + "\n" + m.explanation)
+                        .help(m.title + "\n" + m.explanation + "\n" + EGStrings.clickAbout)
+                        .onTapGesture { EGWindow.shared.open(entry: EGSource.shared?.entry(motif: m.id)?.id) }   // [guide]
+                        .onHover { $0 ? NSCursor.pointingHand.push() : NSCursor.pop() }
                 }
                 // [fuse] who decided this section and how sure ("Model 84%"; the track-level line in the tooltip)
                 if let t = SecfuseWhy.parse(sec.why) {
@@ -620,7 +622,9 @@ struct LightTimeline: View {
                 ForEach(Array(LightBlockLane.within(doc.blocks ?? [], sec.start, sec.end).enumerated()), id: \.offset) { _, b in
                     Text(LightBlockCatalog.shared.info(b.block).map(LightBlockCatalog.name) ?? LightMotionMoves.name(b.block) ?? LightAccentLook.name(b.block) ?? b.block.replacingOccurrences(of: "_", with: " "))
                         .font(Typo.label(9)).foregroundStyle(LightBlockLook.color(b.block)).lineLimit(1).fixedSize()
-                        .help(b.why)
+                        .help(b.why + "\n" + EGStrings.clickAbout)
+                        .onTapGesture { EGWindow.shared.open(entry: EGSource.shared?.entry(block: b.block)?.id) }   // [guide]
+                        .onHover { $0 ? NSCursor.pointingHand.push() : NSCursor.pop() }
                 }
             } else if doc.sections?.isEmpty ?? true {
                 Text(doc.meta.generator?.hasPrefix("soundswitch") == true
