@@ -18,7 +18,11 @@ struct LightGenerateSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.s3) {
-            Text(title).font(Typo.body(14, .semibold)).foregroundStyle(Tokens.hi).lineLimit(2)
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).font(Typo.body(14, .semibold)).foregroundStyle(Tokens.hi).lineLimit(2)
+                Spacer(minLength: Tokens.s3)
+                EGLink(label: EGStrings.link)   // [guide] the Effects Guide
+            }
             Text(L("light.sheet.sub2", en: "A scripted show in about a second. Generate keeps a show's variation, so only what you change differs; Undo (⌘Z) brings the old one back."))
                 .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             Hairline()
