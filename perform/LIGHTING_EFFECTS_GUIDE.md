@@ -1231,7 +1231,7 @@ A pixel-bar language for the whole track: segments cascade down the five bars as
 
 **How you control it**
 
-- Generate sheet › Ideas row: × drops it, + adds it (one generation only)
+- Generate sheet › Ideas row: click its chip to drop it, + adds it (one generation only)
 - Generate sheet › Pixel effects: Off removes it; On forces one pixel language (the best-fitting of the three)
 - Advanced › Chase speed divides its speeds; Intensity scales its level
 
@@ -1262,7 +1262,7 @@ A pixel-bar language: mirror pairs of bars sweep in (or out) like the wedge swee
 
 **How you control it**
 
-- Generate sheet › Ideas row: × drops it, + adds it (one generation only)
+- Generate sheet › Ideas row: click its chip to drop it, + adds it (one generation only)
 - Generate sheet › Pixel effects: Off removes it; On may force it if it fits best
 - Generate sheet › Movement raises its score; Advanced › Chase speed sets its speed
 
@@ -1293,7 +1293,7 @@ A pixel-bar language driven by the drums: random segments sparkle on every hi-ha
 
 **How you control it**
 
-- Generate sheet › Ideas row: × drops it, + adds it (one generation only)
+- Generate sheet › Ideas row: click its chip to drop it, + adds it (one generation only)
 - Generate sheet › Pixel effects: Off removes it; On may force it if it fits best
 
 **Interactions**
@@ -1324,7 +1324,7 @@ Symmetric sweeps across the ten wedges: mirror pairs step in or out through buil
 
 **How you control it**
 
-- Generate sheet › Ideas row: × drops it, + adds it (one generation only)
+- Generate sheet › Ideas row: click its chip to drop it, + adds it (one generation only)
 - Not affected by Generate sheet › Pixel effects (Off keeps it)
 - Generate sheet › Movement raises its score and unlocks groove sweeps
 
@@ -1387,7 +1387,7 @@ Generic pixel-bar patterns picked per 8-bar phrase from the section kind and dru
 
 **How you control it**
 
-- Generate sheet › Ideas row: × drops it, + adds it (one generation only)
+- Generate sheet › Ideas row: click its chip to drop it, + adds it (one generation only)
 - Advanced › Pixel patterns (amount; default by style: club 0.65, chill 0.45, party 0.9, big room 0.8, restraint 0.3)
 - Advanced › Pattern variety (< 0.35 one pick per section; > 0.75 wild ones, 4-bar phrases in drops)
 - Generate sheet › Pixel effects Off removes it
@@ -2048,7 +2048,7 @@ Short hits on the track's accent markers (stabs, shouts, impacts).
 
 ### Accent punctuation
 
-Short overlay cues on the track's analysed accent markers (stabs, vocal shouts, impacts, silence gaps …), mixed over the running look, never replacing it.
+Short overlay cues on the track's analysed accent markers (stabs, vocal shouts, impacts, silence gaps …), mixed over the running look, never replacing it. *Opt-in: Auto never picks it; add it with + in the Ideas row.*
 
 ![Accent punctuation](lighting/guide/strips/accents.idea.accent_punct.png)
 
@@ -2057,12 +2057,12 @@ Short overlay cues on the track's analysed accent markers (stabs, vocal shouts, 
 **What triggers it**
 
 - Needs accent markers from the analysis; a recurring sound (≥ 4 lit hits) scores 0.55 + 0.35 × its group score
-- Without a recurring group: ≥ 2 strong one-offs, score 0.42 + 0.04 × count (max 6); picked at ≥ 0.45
-- Foundation idea: no signature budget, intensity 0.3, so in Auto it is on for almost every track with markers
+- Without a recurring group: ≥ 2 strong one-offs, score 0.42 + 0.04 × count (max 6); needs ≥ 0.45 to place anything
+- Opt-in (default off): Auto never adds it; once you add it with +, it plays on every track that has markers (no signature budget, intensity 0.3)
 
 **How you control it**
 
-- Generate sheet › Ideas row: × drops it, + adds it (one generation only) (no other on/off in Generate)
+- Generate sheet › Ideas row: + adds it (it is off by default); click its chip to drop it again
 - Generate sheet › Ideas › Boldness: 1 or 2 recurring signatures (2 at ≥ 0.6), per-bar cap, one-off budget
 - Advanced › Photosensitive-safe accents
 - Advanced › Strobe at 0 drops the black after impact hits

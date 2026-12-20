@@ -2424,7 +2424,7 @@
     "Per section: intro/break/outro slow cascade (one fall a bar); build rise one step a beat; first drop cascade every beat; later drops twice as fast from the centre bar"
    ],
    "controls": [
-    "Generate sheet › Ideas row: × drops it, + adds it (one generation only)",
+    "Generate sheet › Ideas row: click its chip to drop it, + adds it (one generation only)",
     "Generate sheet › Pixel effects: Off removes it; On forces one pixel language (the best-fitting of the three)",
     "Advanced › Chase speed divides its speeds; Intensity scales its level"
    ],
@@ -2468,7 +2468,7 @@
     "Per section: quiet parts a comet scan once a bar; builds bar pairs on the beat; first drop bar pairs on 8ths; later drops centre-out rings on the beat"
    ],
    "controls": [
-    "Generate sheet › Ideas row: × drops it, + adds it (one generation only)",
+    "Generate sheet › Ideas row: click its chip to drop it, + adds it (one generation only)",
     "Generate sheet › Pixel effects: Off removes it; On may force it if it fits best",
     "Generate sheet › Movement raises its score; Advanced › Chase speed sets its speed"
    ],
@@ -2512,7 +2512,7 @@
     "Per section: quiet parts sparse glitter; builds rise fill; first drop VU meters; later drops mirrored meters; grooves glitter on every hat"
    ],
    "controls": [
-    "Generate sheet › Ideas row: × drops it, + adds it (one generation only)",
+    "Generate sheet › Ideas row: click its chip to drop it, + adds it (one generation only)",
     "Generate sheet › Pixel effects: Off removes it; On may force it if it fits best"
    ],
    "interactions": [
@@ -2556,7 +2556,7 @@
     "Grooves only at Movement ≥ 0.55, ≥ 2 kicks/bar, ≥ 32 beats: left↔right or odd/even on the beat"
    ],
    "controls": [
-    "Generate sheet › Ideas row: × drops it, + adds it (one generation only)",
+    "Generate sheet › Ideas row: click its chip to drop it, + adds it (one generation only)",
     "Not affected by Generate sheet › Pixel effects (Off keeps it)",
     "Generate sheet › Movement raises its score and unlocks groove sweeps"
    ],
@@ -2640,7 +2640,7 @@
     "Break: Waterfall, Plasma, Matrix, Helix, Kaleido; intro/outro: Plasma, Scanner, Comet, Matrix; grooves with kick: Bounce, Alternate, Sequencer, Comet, Scanner, Helix"
    ],
    "controls": [
-    "Generate sheet › Ideas row: × drops it, + adds it (one generation only)",
+    "Generate sheet › Ideas row: click its chip to drop it, + adds it (one generation only)",
     "Advanced › Pixel patterns (amount; default by style: club 0.65, chill 0.45, party 0.9, big room 0.8, restraint 0.3)",
     "Advanced › Pattern variety (< 0.35 one pick per section; > 0.75 wild ones, 4-bar phrases in drops)",
     "Generate sheet › Pixel effects Off removes it"
@@ -2706,11 +2706,11 @@
    "looks": "Wedges: pair pings, white face pops, row snaps. Bars: dashes (53-ch a 4-segment band stepping with pitch; 8-ch whole-bar flash), fills and drains. Whole rig: impacts, blackouts, fades.",
    "triggers": [
     "Needs accent markers from the analysis; a recurring sound (≥ 4 lit hits) scores 0.55 + 0.35 × its group score",
-    "Without a recurring group: ≥ 2 strong one-offs, score 0.42 + 0.04 × count (max 6); picked at ≥ 0.45",
-    "Foundation idea: no signature budget, intensity 0.3, so in Auto it is on for almost every track with markers"
+    "Without a recurring group: ≥ 2 strong one-offs, score 0.42 + 0.04 × count (max 6); needs ≥ 0.45 to place anything",
+    "Opt-in (default off): Auto never adds it; once you add it with +, it plays on every track that has markers (no signature budget, intensity 0.3)"
    ],
    "controls": [
-    "Generate sheet › Ideas row: × drops it, + adds it (one generation only) (no other on/off in Generate)",
+    "Generate sheet › Ideas row: + adds it (it is off by default); click its chip to drop it again",
     "Generate sheet › Ideas › Boldness: 1 or 2 recurring signatures (2 at ≥ 0.6), per-bar cap, one-off budget",
     "Advanced › Photosensitive-safe accents",
     "Advanced › Strobe at 0 drops the black after impact hits"
@@ -2721,7 +2721,7 @@
     "Pixel effects Off: recurring high stabs get wedge pair pings instead of bar dashes",
     "Energy Low: keeps the strongest 40 % of pings/stutters/falls, peak ×0.55, stutter → ping, safe mode on"
    ],
-   "opt_in": false,
+   "opt_in": true,
    "tally": [
     "block:accent_punct",
     "effect:accent"
