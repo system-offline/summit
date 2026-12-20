@@ -63,6 +63,17 @@ enum SnapshotRunner {
             window.contentView = host
             try? await Task.sleep(for: .seconds(o.wait))
         }
+        // [guide] SUMMIT_SNAPSHOT_EFFECTS=<entry id | "all">: the Effects Guide as the content (at that entry);
+        // =sheet:<track uid>: the Generate sheet with its guide links
+        if let v = ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_EFFECTS"] {
+            let root: AnyView = v.hasPrefix("sheet:")
+                ? AnyView(LightGenerateSheet(ids: [String(v.dropFirst(6))]).environment(model).environment(model.library).environment(model.toasts))
+                : AnyView(EGView(model: EGViewModel(focus: v == "all" ? nil : v)))
+            let host = NSHostingView(rootView: root)
+            host.sizingOptions = []
+            window.contentView = host
+            try? await Task.sleep(for: .seconds(0.8))
+        }
         // [changelog] SUMMIT_SNAPSHOT_CHANGELOG=window: the What's New window as the content; =toast: the update toast
         // over the screen (Release = the running one, SUMMIT_BUILD_COMMIT stands in for the bundle's commit).
         switch ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_CHANGELOG"] {

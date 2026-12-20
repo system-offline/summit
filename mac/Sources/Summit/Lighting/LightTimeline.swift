@@ -173,8 +173,11 @@ struct LightTimeline: View {
         return L("light.tl.noshowMsg", en: "Generate one, or tracks without a show get an autoloop that follows the beat.")
     }
 
+    /// [lightfit] UI QA: the section and moment a layout test "clicks" (a section's why line + the At line).
+    static var testPick: (section: Int, at: Double)?
+
     private func load() async {
-        picked = LightModel.isSnapshot ? ProcessInfo.processInfo.environment["SUMMIT_LIGHT_SECTION"].flatMap(Int.init) : nil   // [ideas] snapshot QA
+        picked = LightModel.isSnapshot ? ProcessInfo.processInfo.environment["SUMMIT_LIGHT_SECTION"].flatMap(Int.init) : Self.testPick?.section   // [ideas] snapshot QA
         guard let id = m.selectedID else { doc = nil; return }
         let d: LightShowDoc? = await Task.detached(priority: .userInitiated) {
             guard let s = Lighting.showJSON(trackId: id) else { return nil }
@@ -182,7 +185,7 @@ struct LightTimeline: View {
         }.value
         guard m.selectedID == id else { return }
         doc = d
-        pickedT = nil
+        pickedT = Self.testPick?.at
         strip = nil
         guard d != nil else { return }
         await LightSyncModel.shared.check([id])   // [dropsync]
@@ -218,6 +221,7 @@ struct LightTimeline: View {
         }
         .padding(.horizontal, Tokens.s4)
         .frame(height: 30)
+        .uiAnchor("light.tl.header")
     }
 
     private struct LaneSpec { var label: String; var group: String?; var builds = false; var blocks = false; var accents = false; var sync = false }
@@ -483,7 +487,9 @@ struct LightTimeline: View {
             ctx.fill(Path(CGRect(x: x0, y: y + h * (1 - e), width: max(1, x1 - x0 - 1), height: h * e)), with: .color(c.opacity(0.55)))
             if x1 - x0 > 34 {
                 let t = ctx.resolve(Text(LightNames.sectionTitle(s.kind, s.label)).font(Typo.label(9)).foregroundColor(Tokens.hi))
-                ctx.draw(t, at: CGPoint(x: x0 + 4, y: y + 2), anchor: .topLeading)
+                var c = ctx   // [lightfit] a long name stays inside its section (it ran over the next ones)
+                c.clip(to: Path(CGRect(x: x0, y: y, width: max(1, x1 - x0 - 3), height: h)))
+                c.draw(t, at: CGPoint(x: x0 + 4, y: y + 2), anchor: .topLeading)
             }
             // [blocks2] motif letter ("B·2" = second time motif B returns) and held-back level
             if let mk = doc.marks?.first(where: { abs($0.start - s.start) < 0.01 }), x1 - x0 > 24 {
@@ -561,11 +567,12 @@ struct LightTimeline: View {
             Text(text).font(Typo.mono(10)).foregroundStyle(Tokens.text).lineLimit(1).truncationMode(.tail).help(text + (out.isEmpty ? "" : "\n→ " + out))
             Spacer(minLength: 0)
             if !out.isEmpty {
-                Text("→ " + out).font(Typo.mono(10)).foregroundStyle(Tokens.muted).lineLimit(1).fixedSize()
+                Text("→ " + out).font(Typo.mono(10)).foregroundStyle(Tokens.muted).lineLimit(1).layoutPriority(1)   // [lightfit] was fixedSize: wider than a narrow column
                     .help(L("light.tl.outHelp", en: "What the lights actually output here (average per group)"))
             }
         }
         .padding(.horizontal, Tokens.s4).padding(.bottom, 4)
+        .uiAnchor("light.tl.moment")
     }
 
     private func hex(_ c: LightShowDoc.RGB) -> String { String(format: "#%02X%02X%02X", Int(c.r), Int(c.g), Int(c.b)) }
@@ -597,33 +604,37 @@ struct LightTimeline: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, Tokens.s4).padding(.bottom, 2)
+            .uiAnchor("light.tl.accents")
         }
+        // [lightfit] Nothing here is fixed-size: the line used to be wider than its column (title, motif, block chips
+        // all fixed) and pushed the whole timeline left over the sidebar. The section title keeps its room first,
+        // then the scheme and source, then the motif; the reason takes what is left; blocks fold into "+N".
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s2) {
-            Text(L("light.tl.why", en: "Why")).labelStyle(9.5, color: Tokens.tube)
-            if let id = doc.meta.track_id { LColorThemeTag(trackId: id) }   // [colorsets] the night's theme: generated or derived
+            Text(L("light.tl.why", en: "Why")).labelStyle(9.5, color: Tokens.tube).fixedSize().layoutPriority(4)
+            if let id = doc.meta.track_id { LColorThemeTag(trackId: id).layoutPriority(3) }   // [colorsets] the night's theme: generated or derived
             if let sec {
                 Text("\(LightNames.sectionTitle(sec.kind, sec.label)) · \(time(w.seconds(sec.start)))–\(time(w.seconds(sec.end)))")
-                    .font(Typo.body(11.5, .medium)).foregroundStyle(LightNames.sectionColor(sec.kind)).fixedSize()
+                    .font(Typo.body(11.5, .medium)).foregroundStyle(LightNames.sectionColor(sec.kind)).lineLimit(1).layoutPriority(4)
                 // [schemes] the section's scheme as chips + name (its why in the tooltip)
-                if let sp = doc.schemes?.first(where: { $0.start <= sec.start + 1e-6 && sec.start < $0.end }) { LSchemeTag(span: sp) }
-                // [motif] which variation of the track's motif this section plays
-                if let m = doc.motif, let i = picked, let v = m.variation(i) {
-                    Text(v).font(Typo.small.weight(.medium)).foregroundStyle(Tokens.tube).lineLimit(1).fixedSize()
-                        .help(m.title + "\n" + m.explanation)
-                }
+                if let sp = doc.schemes?.first(where: { $0.start <= sec.start + 1e-6 && sec.start < $0.end }) { LSchemeTag(span: sp).layoutPriority(3) }
                 // [fuse] who decided this section and how sure ("Model 84%"; the track-level line in the tooltip)
                 if let t = SecfuseWhy.parse(sec.why) {
-                    Text(SecfuseWhy.short(t)).font(Typo.label(9)).foregroundStyle(Tokens.tube).lineLimit(1).fixedSize()
+                    Text(SecfuseWhy.short(t)).font(Typo.label(9)).foregroundStyle(Tokens.tube).lineLimit(1).layoutPriority(3)
                         .help(SecfuseWhy.sentence(t) + (doc.meta.notes?.first(where: { $0.hasPrefix("Sections: ") }).map { "\n" + $0 } ?? ""))
                 }
-                Text(sec.why.map { LightMotif.stripped(LSchemeTag.stripped(doc.accents?.stripped($0, picked) ?? $0), doc.motif, picked) } ?? "—").font(Typo.small).foregroundStyle(Tokens.text).lineLimit(compact ? 1 : 2)
-                    .help(sec.why ?? "")
-                // [blocks] the blocks shaping this section (each name's tooltip = its reason)
-                ForEach(Array(LightBlockLane.within(doc.blocks ?? [], sec.start, sec.end).enumerated()), id: \.offset) { _, b in
-                    Text(LightBlockCatalog.shared.info(b.block).map(LightBlockCatalog.name) ?? LightMotionMoves.name(b.block) ?? LightAccentLook.name(b.block) ?? b.block.replacingOccurrences(of: "_", with: " "))
-                        .font(Typo.label(9)).foregroundStyle(LightBlockLook.color(b.block)).lineLimit(1).fixedSize()
-                        .help(b.why)
+                // [motif] which variation of the track's motif this section plays
+                if let m = doc.motif, let i = picked, let v = m.variation(i) {
+                    Text(v).font(Typo.small.weight(.medium)).foregroundStyle(Tokens.tube).lineLimit(1).layoutPriority(1)
+                        .help(m.title + "\n" + m.explanation + "\n" + EGStrings.clickAbout)
+                        .onTapGesture { EGWindow.shared.open(entry: EGSource.shared?.entry(motif: m.id)?.id) }   // [guide]
+                        .onHover { $0 ? NSCursor.pointingHand.push() : NSCursor.pop() }
                 }
+                Text(sec.why.map { LightMotif.stripped(LSchemeTag.stripped(doc.accents?.stripped($0, picked) ?? $0), doc.motif, picked) } ?? "—").font(Typo.small).foregroundStyle(Tokens.text).lineLimit(compact ? 1 : 2)
+                    .frame(maxWidth: 340, alignment: .leading).layoutPriority(2)   // [lightfit] never a sliver: the motif and blocks give way first
+                    .help(([picked.flatMap { doc.motif?.variation($0) }, sec.why].compactMap { $0 }).joined(separator: "\n"))   // the motif too, when it had no room
+                // [blocks] the blocks shaping this section (each name's tooltip = its reason); what doesn't fit → "+N"
+                let blocks = LightBlockLane.within(doc.blocks ?? [], sec.start, sec.end)
+                if !blocks.isEmpty { LBlockChips(blocks: blocks) }
             } else if doc.sections?.isEmpty ?? true {
                 Text(doc.meta.generator?.hasPrefix("soundswitch") == true
                      ? L("light.tl.ssWhy", en: "Imported from your SoundSwitch script as it was; it has no section analysis.")
@@ -638,9 +649,49 @@ struct LightTimeline: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, Tokens.s4).padding(.bottom, 6)
+        .uiAnchor("light.tl.why")
     }
 
     private func time(_ s: Double) -> String { String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) }
+}
+
+/// [lightfit] The blocks shaping a section, as many as fit in one line; the rest fold into a "+N" menu (name: why).
+private struct LBlockChips: View {
+    let blocks: [LightBlockSpan]
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            ForEach(Array((0...blocks.count).reversed()), id: \.self) { k in
+                HStack(spacing: Tokens.s2) {
+                    ForEach(0..<k, id: \.self) { i in
+                        Text(Self.name(blocks[i])).font(Typo.label(9)).foregroundStyle(LightBlockLook.color(blocks[i].block))
+                            .lineLimit(1).fixedSize().help(blocks[i].why + "\n" + EGStrings.clickAbout)
+                            .onTapGesture { EGWindow.shared.open(entry: EGSource.shared?.entry(block: blocks[i].block)?.id) }   // [guide]
+                            .onHover { $0 ? NSCursor.pointingHand.push() : NSCursor.pop() }
+                    }
+                    if k < blocks.count { more(Array(blocks[k...]), all: k == 0) }
+                }
+            }
+        }
+    }
+
+    private func more(_ rest: [LightBlockSpan], all: Bool) -> some View {
+        Menu {
+            ForEach(Array(rest.enumerated()), id: \.offset) { _, b in
+                Text("\(Self.name(b)): \(b.why)")
+            }
+        } label: {
+            Text(all ? L("light.tl.blocksN", en: "{n} blocks", ["n": rest.count]) : "+\(rest.count)")
+                .font(Typo.label(9)).foregroundStyle(Tokens.muted)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help(rest.map { Self.name($0) }.joined(separator: " · "))
+    }
+
+    @MainActor static func name(_ b: LightBlockSpan) -> String {
+        LightBlockCatalog.shared.info(b.block).map(LightBlockCatalog.name) ?? LightMotionMoves.name(b.block) ?? LightAccentLook.name(b.block)
+            ?? b.block.replacingOccurrences(of: "_", with: " ")
+    }
 }
 
 private extension Array {

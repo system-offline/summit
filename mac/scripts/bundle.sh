@@ -34,6 +34,10 @@ VERSION=$(cd .. && git rev-list --count HEAD 2>/dev/null || echo 0)
 # [changelog] Release notes for Help › What's New, and which release this build is: the commit, and the newest
 # changelog release whose commit is HEAD or an ancestor of it (so a build made at the changelog commit counts).
 cp ../CHANGELOG.md "$APP/Contents/Resources/CHANGELOG.md"
+# [guide] the Effects Guide (Help › Effects Guide…): data, saved-show counts, rendered strips
+rm -rf "$APP/Contents/Resources/EffectsGuide" && mkdir -p "$APP/Contents/Resources/EffectsGuide"
+cp ../perform/lighting/guide/effects.json ../perform/lighting/guide/tally.json "$APP/Contents/Resources/EffectsGuide/"
+cp -R ../perform/lighting/guide/strips "$APP/Contents/Resources/EffectsGuide/strips"
 COMMIT=$(cd .. && git rev-parse --short HEAD 2>/dev/null || echo "")
 RELEASE=""
 for pair in $(sed -n 's/^## Release \([0-9][0-9]*\) · .* · `*\([0-9a-f]\{7,\}\)`*[[:space:]]*$/\1:\2/p' ../CHANGELOG.md | sort -t: -k1,1nr); do

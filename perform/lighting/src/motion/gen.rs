@@ -211,6 +211,9 @@ pub struct Director {
     pub why: String,
     /// [energy] the profile the moves are emitted with (the kit above is the High show's either way).
     en: crate::energy::Energy,
+    /// Pixel effects Off: each bar lights as one colour (moves pass across the bars, never along or
+    /// graphed on their pixels). The user turned pixel effects off and still saw moves drawn per pixel.
+    whole_bars: bool,
 }
 
 fn h01(seed: u64, a: u64, b: u64) -> f32 {
@@ -287,6 +290,7 @@ impl Director {
         let why = format!("motion kit: {} in the grooves, {} on the drops, {} as the answer, {} in the quiet parts", nm(kit.groove), nm(kit.drop), nm(kit.second), nm(kit.calm));
         let en = p.energy.profile(); // [energy] ×1 at High
         Some(Director {
+            whole_bars: p.spatial.pixel_fx == "off",
             en,
             kit,
             seed,
@@ -302,7 +306,7 @@ impl Director {
 
     /// A director without a track (close-ups, the gallery): every move on, a bar per cycle.
     pub fn demo(shape: crate::motif::Shape) -> Director {
-        Director { kit: Kit { groove: None, drop: None, second: None, calm: None }, seed: 1, share: 1.0, base: 4.0, chase_speed: 1.0, shape, alternating: false, on: Move::ALL.to_vec(), why: String::new(), en: crate::energy::Energy::HIGH }
+        Director { kit: Kit { groove: None, drop: None, second: None, calm: None }, seed: 1, share: 1.0, base: 4.0, chase_speed: 1.0, shape, alternating: false, on: Move::ALL.to_vec(), why: String::new(), en: crate::energy::Energy::HIGH, whole_bars: false }
     }
 
     /// One move over [start, end) as (wedge cue, bar cue), the way a section of `kind` plays it.
@@ -666,6 +670,7 @@ impl Director {
                 wfx.wash = true;
             }
         }
+        let (mode, lagk) = if self.whole_bars && mode != BarMode::Across { (BarMode::Across, 0.0) } else { (mode, lagk) };
         bfx.bars = mode;
         bfx.lag = lagk * bfx.period.min(8.0);
         if mv == Move::Answer {
