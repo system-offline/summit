@@ -25,7 +25,7 @@ pub struct JobState {
     pub kept_user_edit: bool,
     /// [songform2] What the job is doing, for the progress line: "analyse" (decode + analysis), "stems" (the
     /// section model is having the track's stems separated), "model" (the section model is listening),
-    /// "show" (generating + saving).
+    /// "show" (generating + saving), "themes" (the colour set's variants).
     pub stage: String,
     /// Whether the section model's view went into the show's sections (None until the analysis is done).
     pub model_used: Option<bool>,
@@ -33,6 +33,8 @@ pub struct JobState {
     pub model_pending: bool,
     /// Why the model did not listen ("" when it did, or when Sections is not a fused choice).
     pub model_note: String,
+    /// [colorsets] Themed variants made with the show (the colour set's themes; 0 = none asked).
+    pub themes: usize,
 }
 
 struct Job {
@@ -105,6 +107,14 @@ impl Jobs {
                     let mut low = crate::energy::store::generate_low(&a, &style);
                     let saved = crate::edit::save_generated(&show)?;
                     let _ = crate::energy::store::save_low(&show, &mut low);
+                    // [colorsets] "Generate with <colour set>": the same plan in each of the set's
+                    // themes, High and Low, kept beside the show (`shows-themes/`)
+                    if !saved.kept_user_edit && style.contains("\"colorset\"") {
+                        set(&|s: &mut JobState| s.stage = "themes".into());
+                        let (n, ms) = crate::colorsets::store::generate_variants(&a, &style, &show);
+                        set(&|s: &mut JobState| s.themes = n);
+                        let _ = ms;
+                    }
                     Ok(saved)
                 });
                 match r {

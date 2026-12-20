@@ -7,6 +7,7 @@ import SwiftUI
 struct LightShowDoc: Decodable, Sendable {
     struct RGB: Decodable, Sendable { var r: Double = 0; var g: Double = 0; var b: Double = 0 }
     struct Meta: Decodable, Sendable {
+        var track_id: String?   // [colorsets]
         var title: String?
         var duration_ms: Double?
         var bpm: Double?
@@ -663,6 +664,7 @@ struct LightTimeline: View {
         }
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s2) {
             Text(L("light.tl.why", en: "Why")).labelStyle(9.5, color: Tokens.tube)
+            if let id = doc.meta.track_id { LColorThemeTag(trackId: id) }   // [colorsets] the night's theme: generated or derived
             if let sec {
                 Text("\(LightNames.sectionTitle(sec.kind, sec.label)) · \(time(w.seconds(sec.start)))–\(time(w.seconds(sec.end)))")
                     .font(Typo.body(11.5, .medium)).foregroundStyle(LightNames.sectionColor(sec.kind)).fixedSize()

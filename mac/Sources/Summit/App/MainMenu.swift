@@ -84,6 +84,14 @@ enum MainMenu {
             item("Volume Down", String(UnicodeScalar(NSDownArrowFunctionKey)!)) { p.volume = max(0, p.volume - 0.1) },
             .separator(),
             item("Like Current Track", "l") { if let id = p.currentID { model.library.toggleLike(id) } },
+            .separator(),
+            // [colorsets] the active colour set's themes by position (⌥⌘1 … ⌥⌘6; ⌘1 … ⌘9 are the screens)
+            item("Colour Theme 1", "1", [.command, .option]) { LColorSets.shared.pick(index: 0) },
+            item("Colour Theme 2", "2", [.command, .option]) { LColorSets.shared.pick(index: 1) },
+            item("Colour Theme 3", "3", [.command, .option]) { LColorSets.shared.pick(index: 2) },
+            item("Colour Theme 4", "4", [.command, .option]) { LColorSets.shared.pick(index: 3) },
+            item("Colour Theme 5", "5", [.command, .option]) { LColorSets.shared.pick(index: 4) },
+            item("Colour Theme 6", "6", [.command, .option]) { LColorSets.shared.pick(index: 5) },
         ])
         let windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(std("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"))

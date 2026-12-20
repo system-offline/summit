@@ -121,6 +121,7 @@ struct LightGenerateSheet: View {
                     }
                     Text(LightColoursPicker.help(p)).font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1).truncationMode(.tail)
                         .frame(height: 15, alignment: .leading)
+                    LColorSetPicker(p: $p, inline: true)   // [colorsets] "Generate with <colour set>" (LightColorSets.swift)
                 }
             }
         }
@@ -162,7 +163,7 @@ struct LightGenerateSheet: View {
 
     private func resetToFeel() -> LightGenParams {
         var q = LightGenParams.fresh(p.style)
-        q.palette = p.palette; q.scheme = p.scheme
+        q.palette = p.palette; q.scheme = p.scheme; q.colorset = p.colorset
         q.seed = p.seed; q.locks = p.locks
         q.accents.safe = p.accents.safe
         return q

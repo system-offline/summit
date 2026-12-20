@@ -173,10 +173,30 @@ impl EnergyLive {
         }
     }
 
-    /// After deck `i`'s autoloop `name` was evaluated (no show on the deck): blend towards the
-    /// softened loop by the deck's mix. Nothing at High.
+    /// [colorsets] Deck `i` plays `high`, a themed variant whose Low is `low` (made with it): use
+    /// that Low instead of looking for one. Pointer compares only once in place.
+    pub fn provide(&mut self, i: usize, high: &Arc<PreparedShow>, low: &Arc<PreparedShow>) {
+        let want = if self.target.is_high() { 0.0 } else { 1.0 };
+        let slot = self.slot(i);
+        if slot.high.as_ref().is_some_and(|h| Arc::ptr_eq(h, high)) && slot.low.as_ref().is_some_and(|l| Arc::ptr_eq(l, low)) {
+            return;
+        }
+        let same_track = slot.high.as_ref().is_some_and(|h| h.compiled.show.meta.track_id == high.compiled.show.meta.track_id);
+        slot.high = Some(high.clone());
+        slot.low = Some(low.clone());
+        slot.stale = false;
+        slot.pending = None;
+        slot.source = if low.compiled.show.energy.as_ref().is_some_and(|e| e.derived) { "derived" } else { "stored" };
+        slot.px = EnergyPx::default();
+        if !same_track {
+            slot.mix = want;
+        }
+    }
+
+    /// After deck `i`'s autoloop `key` (its name, and its theme) was evaluated from `src` (no show
+    /// on the deck): blend towards the softened loop by the deck's mix. Nothing at High.
     #[allow(clippy::too_many_arguments)]
-    pub fn deck_autoloop(&mut self, i: usize, name: &str, venue: &Venue, t_ms: f64, beat: f64, mask: crate::blocks::LayerMask, bpm: f64, now: f64, looks: &mut [Look], px: &mut RenderPx) {
+    pub fn deck_autoloop(&mut self, i: usize, name: &str, src: &crate::show::Show, venue: &Venue, t_ms: f64, beat: f64, mask: crate::blocks::LayerMask, bpm: f64, now: f64, looks: &mut [Look], px: &mut RenderPx) {
         let want = if self.target.is_high() { 0.0 } else { 1.0 };
         let slot = self.slot(i);
         if slot.high.is_some() {
@@ -194,7 +214,7 @@ impl EnergyLive {
             return;
         }
         if !self.autoloop.as_ref().is_some_and(|(n, _)| n == name) {
-            let low = super::soften::derive(&crate::autoloop::autoloop(name));
+            let low = super::soften::derive(src);
             self.autoloop = Some((name.to_string(), PreparedShow::new(low, venue)));
             for s in self.slots.iter_mut() {
                 s.px = EnergyPx::default();

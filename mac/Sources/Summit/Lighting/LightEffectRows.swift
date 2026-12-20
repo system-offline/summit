@@ -187,7 +187,7 @@ extension LightGenParams {
     func withFeel(_ s: String) -> LightGenParams {
         var q = Self.preset(s)
         q.rows = rows ?? LightEffectRows()
-        q.palette = palette; q.scheme = scheme
+        q.palette = palette; q.scheme = scheme; q.colorset = colorset
         q.seed = seed; q.locks = locks
         q.accents = accents
         q.motion.off = motion.off
