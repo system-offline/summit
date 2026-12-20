@@ -269,6 +269,7 @@ extension UIQA {
         #expect(s.count == 1, "\(dog.report())")
         #expect(s.first.map { $0.ms > 100 } == true)
         #expect(s.first?.label == "deliberate")
+        #expect(s.first.map { $0.cpuMs > 80 } == true, "main-thread CPU of the stall: \(s.first?.cpuMs ?? -1)")
         #expect(s.first?.stack.contains { $0.contains("blockMain") } == true, "\(dog.report())")
     }
 

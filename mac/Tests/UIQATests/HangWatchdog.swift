@@ -141,7 +141,8 @@ final class MainHangWatchdog: @unchecked Sendable {
             let (last, isPaused) = lock.withLock { (lastBeat, _paused) }
             let gap = now - last
             let cpu = mainCPU()
-            if gap <= period * 2 { cpuAtBeat = cpu }
+            // The CPU reading at the last on-time beat (not the one that ends a stall: that one is the stall's end).
+            if gap <= period * 2, captured == nil { cpuAtBeat = cpu }
             if gap > period + threshold {
                 if captured == nil {   // stalled: grab the main thread's stack once, mid-stall
                     gapStart = last
