@@ -54,6 +54,7 @@ for w in stride(from: minW - 100, through: maxW + 100, by: 40) {
 | `IdleBudgetTests` | Idle ≤ 0.5 whole-window layouts/s on Perform (empty, 2 and 4 decks paused), Lighting, Library, Downloads, Settings; playing 2 decks ≤ 1.5 layouts/s (the Controller panel's 1 Hz stats) with frame sinks fed ≥ 55 Hz; frame driver at its idle rate when nothing moves; no blinkers while every deck plays. |
 | `LightingLayoutTests` | Dragging the Lighting panel divider min → max never moves the deck strip; no overlap; nothing off screen; stage ≥ 300 pt. All full-screen sizes, 2 and 4 decks. |
 | `FullScreenLayoutTests` | Perform, Lighting, Library, Downloads, Settings at every full-screen size: window exactly that size, every anchor inside it, Perform deck controls don't overlap. |
+| `ScreenStressTests` | Monkey test (~45 s): every sidebar screen in order and seeded random order (Map <-> the others), resizes between the full-screen sizes, the hosting view taken out of its window and put back and moved to a second window, 2 <-> 4 decks, lighting Off / Low / High, the track-info sheet. Map uses its live CAMetalLayer + display link (`MapCanvasView.liveLayerInSnapshot`). A crash kills the run (release 20's Map crash did). |
 
 ## Performance rules these tests enforce
 

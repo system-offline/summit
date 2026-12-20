@@ -277,7 +277,7 @@ struct LightBuildButton: View {
 
     private func face(_ f: Lighting.LiveFrame?) -> some View {
         let progress = f?.buildProgress.map { Double($0) }
-        let left = f?.buildBeatsLeft.map { Int($0.rounded(.up)) }
+        let left = f?.buildBeatsLeft.map { $0.rounded(.up).trapFreeInt() }   // [crashaudit] inf from the engine
         let on = m.building
         return HStack(spacing: 5) {
             Image(systemName: "chart.line.uptrend.xyaxis")
@@ -317,7 +317,7 @@ struct LightBuildCountdown: View {
                 VStack(spacing: 6) {
                     Text(p == nil ? L("light.build.stageHeld", en: "BUILDING · release to drop", ja: "ビルド中・離すとドロップ")
                                   : L("light.build.stage", en: "BUILD · drop in {n}", ja: "ビルド・ドロップまで {n} 拍",
-                                      ["n": Int((f?.buildBeatsLeft ?? 0).rounded(.up))]))
+                                      ["n": (f?.buildBeatsLeft ?? 0).rounded(.up).trapFreeInt()]))
                         .labelStyle(12, color: Tokens.hi, tracking: 2)
                         .monospacedDigit()
                         .shadow(color: .black, radius: 4)

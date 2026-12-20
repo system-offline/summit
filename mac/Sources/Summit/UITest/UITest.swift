@@ -19,7 +19,7 @@ enum UITest {
         let real = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("summit/data/summit-core.db").standardizedFileURL.path
         guard !s.isEmpty, URL(fileURLWithPath: s).standardizedFileURL.path != real else {
             FileHandle.standardError.write("SUMMIT_UITEST needs SUMMIT_CORE_DB pointing at a scratch copy (never the real database); got '\(s)'\n".data(using: .utf8)!)
-            exit(3)
+            ProcessExit.leave(3)
         }
     }
 
@@ -45,7 +45,7 @@ enum UITest {
         let t0 = Date()
         await model.start()
         guard model.library.state.isLoaded else {
-            d.log("library didn't load from \(model.api.base)"); exit(2)
+            d.log("library didn't load from \(model.api.base)"); ProcessExit.leave(2)
         }
         await d.settle(0.5)
         let env = ProcessInfo.processInfo.environment["SUMMIT_UITEST"] ?? "all"
@@ -67,7 +67,7 @@ enum UITest {
         if let out = ProcessInfo.processInfo.environment["SUMMIT_UITEST_OUT"],
            let data = try? JSONEncoder().encode(results) { try? data.write(to: URL(fileURLWithPath: out)) }
         await model.playlists.settle()
-        exit(failed.isEmpty ? 0 : 1)
+        ProcessExit.leave(failed.isEmpty ? 0 : 1)
     }
 
     static func check(_ ok: Bool, _ name: String, _ detail: @autoclosure () -> String = "") {

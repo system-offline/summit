@@ -162,8 +162,8 @@ final class PairsUI {
 
     /// The pair sheet for a track (optionally with the partner already chosen).
     func open(_ uid: String, partner: String? = nil) {
-        guard let m = model, let window = m.window ?? NSApp.keyWindow else { return }
-        sheet?.close()
+        closeSheet()   // [crashaudit] end the open sheet properly (close() left it attached; keyWindow could be that sheet)
+        guard let m = model, let window = m.window ?? NSApp.keyWindow, window.attachedSheet == nil else { return }
         let root = PairSheet(uid: uid, initialPartner: partner) { [weak self] in self?.closeSheet() }
             .environment(m).environment(m.library).environment(m.toasts)
         let w = NSWindow(contentViewController: NSHostingController(rootView: root))

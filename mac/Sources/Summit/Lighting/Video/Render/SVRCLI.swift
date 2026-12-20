@@ -35,9 +35,9 @@ enum SVRCLI {
             else { try render(a) }
         } catch {
             FileHandle.standardError.write("video: \(error)\n".data(using: .utf8)!)
-            exit(1)
+            ProcessExit.leave(1)
         }
-        exit(0)
+        ProcessExit.leave(0)
     }
 
     private static func value(_ a: [String], _ f: String) -> String? { a.firstIndex(of: f).flatMap { $0 + 1 < a.count ? a[$0 + 1] : nil } }
@@ -82,7 +82,7 @@ enum SVRCLI {
     // MARK: info
 
     static func info(_ a: [String]) throws {
-        guard let i = a.firstIndex(of: "--video-info"), i + 1 < a.count else { print("--video-info <show.json>"); exit(2) }
+        guard let i = a.firstIndex(of: "--video-info"), i + 1 < a.count else { print("--video-info <show.json>"); ProcessExit.leave(2) }
         let src = try source(a, a[i + 1])
         let v = src.venue
         var fixtures: [[String: Any]] = []
@@ -125,7 +125,7 @@ enum SVRCLI {
     }
 
     static func render(_ a: [String]) throws {
-        guard let i = a.firstIndex(of: "--video-render"), i + 2 < a.count else { print("--video-render <show.json|demo> <outdir>"); exit(2) }
+        guard let i = a.firstIndex(of: "--video-render"), i + 2 < a.count else { print("--video-render <show.json|demo> <outdir>"); ProcessExit.leave(2) }
         let src = try source(a, a[i + 1])
         let dir = a[i + 2]
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
@@ -245,7 +245,7 @@ enum SVRCLI {
     // MARK: checks
 
     static func checkCamera(_ a: [String]) throws {
-        guard let i = a.firstIndex(of: "--video-check-camera"), i + 2 < a.count else { print("--video-check-camera <edl.json> <camera_vectors.json>"); exit(2) }
+        guard let i = a.firstIndex(of: "--video-check-camera"), i + 2 < a.count else { print("--video-check-camera <edl.json> <camera_vectors.json>"); ProcessExit.leave(2) }
         let edl = try SVREDL.load(path: a[i + 1])
         guard let rows = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: a[i + 2]))) as? [[String: Any]] else { throw SVRError.edl("vectors") }
         var worst = 0.0, n = 0
@@ -263,7 +263,7 @@ enum SVRCLI {
         }
         let ok = n > 0 && worst < 1e-6
         print(String(format: "camera port: %d reference rows, %d shots, worst error %.3g (limit 1e-6): %@", n, edl.shots.count, worst, ok ? "PASS" : "FAIL"))
-        if !ok { exit(1) }
+        if !ok { ProcessExit.leave(1) }
     }
 
     static func meanLuma(_ pb: CVPixelBuffer) -> Double {
@@ -306,7 +306,7 @@ enum SVRCLI {
     }
 
     static func check(_ a: [String]) throws {
-        guard let i = a.firstIndex(of: "--video-check"), i + 1 < a.count else { print("--video-check <show.json|demo>"); exit(2) }
+        guard let i = a.firstIndex(of: "--video-check"), i + 1 < a.count else { print("--video-check <show.json|demo>"); ProcessExit.leave(2) }
         let src = try source(a, a[i + 1])
         var s = settings(a, default: .preset(.p720, fps: 120))
         if value(a, "--size") == nil { (s.width, s.height) = (640, 360) }
@@ -349,6 +349,6 @@ enum SVRCLI {
                          safe ? "photosensitive-safe" : "normal", rate, limit, r.strobeGuard.peakRateHz, pass ? "PASS" : "FAIL"))
         }
         print(ok ? "ALL PASS" : "FAILED")
-        if !ok { exit(1) }
+        if !ok { ProcessExit.leave(1) }
     }
 }

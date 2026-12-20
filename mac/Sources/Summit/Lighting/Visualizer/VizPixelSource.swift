@@ -132,6 +132,6 @@ enum VizPixelSnap {
             let panel = NSHostingView(rootView: LightPixelPanel().frame(width: 420, height: 1100).background(Tokens.bg))
             shoot(panel, "panel", CGSize(width: 420, height: 1100), false)
         }
-        exit(0)
+        ProcessExit.leave(0)
     }
 }

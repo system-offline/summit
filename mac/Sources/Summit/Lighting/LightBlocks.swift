@@ -250,7 +250,7 @@ struct LightBlockPads: View {
         HStack(spacing: Tokens.s2) {
             pad("house", icon: "lamp.ceiling", on: house != nil,
                 text: house.map { h in
-                    h.beats_left.map { L("light.house.left", en: "House · drop in {n}", ja: "ハウス・あと{n}拍", ["n": Int($0.rounded(.up))]) }
+                    h.beats_left.map { L("light.house.left", en: "House · drop in {n}", ja: "ハウス・あと{n}拍", ["n": $0.rounded(.up).trapFreeInt()]) }
                         ?? L("light.house.on", en: "House · until released", ja: "ハウス・解除まで")
                 } ?? L("light.house", en: "House", ja: "ハウス")) { toggleHouse() }
                 .help(L("light.house.help", en: "Flat warm room light. Releases itself at the leading deck's next drop (show sections), or when you click again.",
@@ -333,7 +333,7 @@ struct LightBlockPads: View {
     private var clockText: String {
         guard let c = clock, c.armed else { return L("light.acc", en: "Set clock", ja: "セットクロック") }
         if c.waiting { return L("light.acc.waiting", en: "Set clock · waiting for play", ja: "セットクロック・再生待ち") }
-        let next = c.next.map { n in c.next_in_min.map { " · " + L("light.acc.next", en: "{l} in {m}′", ja: "{m} 分後に{l}", ["l": layerName(n), "m": Int($0.rounded(.up))]) } ?? "" } ?? ""
+        let next = c.next.map { n in c.next_in_min.map { " · " + L("light.acc.next", en: "{l} in {m}′", ja: "{m} 分後に{l}", ["l": layerName(n), "m": $0.rounded(.up).trapFreeInt()]) } ?? "" } ?? ""
         return L("light.acc.on", en: "Set clock {m}′", ja: "セットクロック {m} 分", ["m": Int(c.minutes)]) + next
     }
 

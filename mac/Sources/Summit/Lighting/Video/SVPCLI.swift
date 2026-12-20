@@ -17,18 +17,18 @@ enum SVPCLI {
         guard a.contains("--video-make") || a.contains("--video-probe") else { return }
         SummitFonts.register()
         do {
-            if a.contains("--video-make") { try make(a) } else { let ok = try probe(a); exit(ok ? 0 : 1) }
+            if a.contains("--video-make") { try make(a) } else { let ok = try probe(a); ProcessExit.leave(ok ? 0 : 1) }
         } catch {
             FileHandle.standardError.write("video: \(error)\n".data(using: .utf8)!)
-            exit(1)
+            ProcessExit.leave(1)
         }
-        exit(0)
+        ProcessExit.leave(0)
     }
 
     private static func value(_ a: [String], _ f: String) -> String? { a.firstIndex(of: f).flatMap { $0 + 1 < a.count ? a[$0 + 1] : nil } }
 
     static func make(_ a: [String]) throws {
-        guard let i = a.firstIndex(of: "--video-make"), i + 2 < a.count else { print("--video-make <show.json> <dir> --audio <file>"); exit(2) }
+        guard let i = a.firstIndex(of: "--video-make"), i + 2 < a.count else { print("--video-make <show.json> <dir> --audio <file>"); ProcessExit.leave(2) }
         setenv("SUMMIT_VIDEOS_DIR", a[i + 2], 1)
         try SVPStorage.ensure()
         var spec = SVPJobSpec(trackID: (a[i + 1] as NSString).lastPathComponent.replacingOccurrences(of: ".json", with: ""),
@@ -223,7 +223,7 @@ enum SVPCLI {
     }
 
     static func probe(_ a: [String]) throws -> Bool {
-        guard let i = a.firstIndex(of: "--video-probe"), i + 1 < a.count else { print("--video-probe <film.mp4>"); exit(2) }
+        guard let i = a.firstIndex(of: "--video-probe"), i + 1 < a.count else { print("--video-probe <film.mp4>"); ProcessExit.leave(2) }
         let url = URL(fileURLWithPath: a[i + 1])
         let sideURL = url.deletingPathExtension().appendingPathExtension("json")
         var edl: [String: Any]?

@@ -199,7 +199,7 @@ final class LiveSafety {
         Task { @MainActor in
             let perf = PerformModel.shared
             perf.startAudio()
-            guard let e = perf.engine else { FileHandle.standardError.write("live-safety: no engine\n".data(using: .utf8)!); exit(2) }
+            guard let e = perf.engine else { FileHandle.standardError.write("live-safety: no engine\n".data(using: .utf8)!); ProcessExit.leave(2) }
             e.trySend(.masterVolume(0)); e.trySend(.headphoneVolume(0))
             if let path = env["SUMMIT_LIVE_TEST_FILE"] {
                 _ = try? await e.load(deck: 0, path: path, bpm: nil)
@@ -228,7 +228,7 @@ final class LiveSafety {
             }
             perf.stopAudio()
             try? await Task.sleep(for: .milliseconds(200))
-            exit(0)
+            ProcessExit.leave(0)
         }
     }
 }

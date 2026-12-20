@@ -7,7 +7,9 @@ import Foundation
 /// Its own small AVAudioEngine, alive only while auditioning (nothing runs when the editor is closed).
 @MainActor
 final class GridEditorAudition {
-    private var engine: AVAudioEngine?
+    private(set) var engine: AVAudioEngine?
+    /// [crashaudit] Tests: render offline (no audio device) instead of to the default output.
+    nonisolated(unsafe) static var offlineForTests = false
     private var music: AVAudioPlayerNode?
     private var click: AVAudioPlayerNode?
     private var file: AVAudioFile?
@@ -37,6 +39,7 @@ final class GridEditorAudition {
             e.connect(m, to: e.mainMixerNode, format: f.processingFormat)
             let cf = AVAudioFormat(standardFormatWithSampleRate: f.processingFormat.sampleRate, channels: 2)!
             e.connect(c, to: e.mainMixerNode, format: cf)
+            if Self.offlineForTests { try e.enableManualRenderingMode(.offline, format: cf, maximumFrameCount: 4096) }
             try e.start()
             engine = e; music = m; click = c; file = f; self.path = path
             start(at: t)
@@ -47,7 +50,14 @@ final class GridEditorAudition {
 
     private func start(at t: Double) {
         guard let f = file, let m = music, let c = click, let e = engine else { return }
+        // [crashaudit] AVAudioEngine stops itself when the output device changes (headphones, a controller, AirPods
+        // plugged / unplugged); playing nodes on a stopped engine stays silent (older AVFoundation raised "player
+        // started when engine not running"). Restart it, or stop auditioning.
+        if !e.isRunning {
+            do { try e.start() } catch { stop(); return }
+        }
         let sr = f.processingFormat.sampleRate
+        guard t.isFinite, sr > 0 else { return }
         let startFrame = AVAudioFramePosition(max(0, t) * sr)
         guard startFrame < f.length else { return }
         m.stop(); c.stop()

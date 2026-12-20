@@ -70,6 +70,10 @@ pub struct Device {
 }
 
 extern "C" fn on_input(ctx: *mut c_void, _r: IOReturn, _s: *mut c_void, _t: u32, _id: u32, rep: *mut u8, len: CFIndex) {
+    // [crashaudit] IOKit can report an empty / null report; from_raw_parts needs a valid pointer and length.
+    if ctx.is_null() || rep.is_null() || len <= 0 {
+        return;
+    }
     let inbox = unsafe { &*(ctx as *const Mutex<Vec<Vec<u8>>>) };
     let data = unsafe { std::slice::from_raw_parts(rep, len as usize) }.to_vec();
     if let Ok(mut q) = inbox.lock() {

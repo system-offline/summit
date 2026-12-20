@@ -34,12 +34,16 @@ final class MapCanvasView: NSView, NSDraggingSource {
     private var metalLayer: CAMetalLayer? { layer as? CAMetalLayer }
     private let lassoLayer = CAShapeLayer()
 
+    /// [crashaudit] UI QA: a snapshot-mode app model still gets the live CAMetalLayer canvas (display link and all), so
+    /// the stress test drives the real attach / detach path that crashed on switching to Map (release 20).
+    nonisolated(unsafe) static var liveLayerInSnapshot = false
+
     init(engine: MapEngine, snapshot: Bool) {
         self.engine = engine
-        self.snapshotMode = snapshot
+        self.snapshotMode = snapshot && !Self.liveLayerInSnapshot
         super.init(frame: .zero)
         wantsLayer = true
-        layerContentsRedrawPolicy = snapshot ? .onSetNeedsDisplay : .never
+        layerContentsRedrawPolicy = snapshotMode ? .onSetNeedsDisplay : .never
         lassoLayer.fillColor = NSColor(srgbRed: 1, green: 0.847, blue: 0.302, alpha: 0.07).cgColor
         lassoLayer.strokeColor = NSColor(srgbRed: 1, green: 0.847, blue: 0.302, alpha: 0.95).cgColor
         lassoLayer.lineWidth = 1.5
@@ -50,7 +54,7 @@ final class MapCanvasView: NSView, NSDraggingSource {
         lassoLayer.add(ants, forKey: "ants")
         lassoLayer.isHidden = true
         engine.onViewChange = { [weak self] in self?.viewMoved() }
-        if snapshot {   // async state (neighbour rings, labels) lands after the first render
+        if snapshotMode {   // async state (neighbour rings, labels) lands after the first render
             Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refreshSnapshot() } }
         }
     }

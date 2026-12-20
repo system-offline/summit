@@ -23,7 +23,7 @@ enum VizDemo {
         app.delegate = d
         app.setActivationPolicy(a.contains("--viz-live") ? .regular : .accessory)
         app.run()
-        exit(0)
+        ProcessExit.leave(0)
     }
 }
 
@@ -49,17 +49,17 @@ private final class VizDemoDelegate: NSObject, NSApplicationDelegate {
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = .black
         window.isReleasedWhenClosed = false
-        if args.contains("--viz-bench") { bench(); exit(0) }
+        if args.contains("--viz-bench") { bench(); ProcessExit.leave(0) }
         if args.contains("--viz-live") { Task { await live() }; return }
-        if args.contains("--viz-show") { showShots(); exit(0) }   // [blocks]
+        if args.contains("--viz-show") { showShots(); ProcessExit.leave(0) }   // [blocks]
         shots()
-        exit(0)
+        ProcessExit.leave(0)
     }
 
     // MARK: screenshots
 
     func shots() {
-        guard let dir = value("--viz-demo") else { print("--viz-demo <outdir>"); exit(2) }
+        guard let dir = value("--viz-demo") else { print("--viz-demo <outdir>"); ProcessExit.leave(2) }
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let scale = CGFloat(value("--scale").flatMap(Double.init) ?? 2)
         window.alphaValue = 0
@@ -118,7 +118,7 @@ private final class VizDemoDelegate: NSObject, NSApplicationDelegate {
     // MARK: [blocks] a sampled show (VizShowSource)
 
     func showShots() {
-        guard let i = args.firstIndex(of: "--viz-show"), i + 2 < args.count else { print("--viz-show <frames.json> <outdir>"); exit(2) }
+        guard let i = args.firstIndex(of: "--viz-show"), i + 2 < args.count else { print("--viz-show <frames.json> <outdir>"); ProcessExit.leave(2) }
         let (file, dir) = (args[i + 1], args[i + 2])
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let scale = CGFloat(value("--scale").flatMap(Double.init) ?? 2)
@@ -127,7 +127,7 @@ private final class VizDemoDelegate: NSObject, NSApplicationDelegate {
         window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
         window.orderFrontRegardless()
         let src: VizShowSource
-        do { src = try VizShowSource.load(file) } catch { print("\(file): \(error)"); exit(1) }   // [spatial] the frames' venue
+        do { src = try VizShowSource.load(file) } catch { print("\(file): \(error)"); ProcessExit.leave(1) }   // [spatial] the frames' venue
         let venue = src.venue
         let views: [(String, VizPreset)] = (value("--views") ?? "foh").split(separator: ",").compactMap {
             switch $0 { case "foh": ("front", .foh); case "top": ("top", .top); case "dj": ("dj", .dj); case "side": ("side", .side); case "plan": ("plan", .plan); default: nil }
@@ -163,7 +163,7 @@ private final class VizDemoDelegate: NSObject, NSApplicationDelegate {
     // MARK: offscreen benchmark
 
     func bench() {
-        guard let r = VizRenderer() else { print("no Metal"); exit(1) }
+        guard let r = VizRenderer() else { print("no Metal"); ProcessExit.leave(1) }
         let src = VizDemoSource(venue: .main, look: nil)
         r.setSource(src)
         r.setCamera(.frontOfHouse, tau: 0)
@@ -205,7 +205,7 @@ private final class VizDemoDelegate: NSObject, NSApplicationDelegate {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         try? await Task.sleep(for: .seconds(1))
-        guard let view = handle.view, let r = view.renderer else { print("no stage view"); exit(1) }
+        guard let view = handle.view, let r = view.renderer else { print("no stage view"); ProcessExit.leave(1) }
         r.stats.reset()
         // orbit slowly while measuring so the camera path is exercised too
         let t0 = Date()
@@ -232,7 +232,7 @@ private final class VizDemoDelegate: NSObject, NSApplicationDelegate {
         window.contentView = nil
         try? await Task.sleep(for: .milliseconds(300))
         print("detached: renderer \(view.renderer == nil ? "released" : "still held")")
-        exit(0)
+        ProcessExit.leave(0)
     }
 }
 

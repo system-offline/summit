@@ -32,7 +32,7 @@ public enum JSONValue: Codable, Hashable, Sendable {
     }
     public var string: String? { if case .string(let s) = self { return s } else { return nil } }
     public var double: Double? { if case .number(let n) = self { return n } else { return nil } }
-    public var int: Int? { double.map { Int($0) } }
+    public var int: Int? { double.flatMap { $0.isFinite ? $0.trapFreeInt() : nil } }   // [crashaudit] no trap past Int's range
     public var bool: Bool? { if case .bool(let b) = self { return b } else { return nil } }
     public var array: [JSONValue]? { if case .array(let a) = self { return a } else { return nil } }
     public var object: [String: JSONValue]? { if case .object(let o) = self { return o } else { return nil } }
