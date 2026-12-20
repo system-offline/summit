@@ -23,11 +23,9 @@ extension Lighting {
     public struct PixelPattern: Decodable, Sendable, Identifiable, Hashable {
         public var pattern: String
         public var label: String
-        public var label_ja: String
         /// "within" | "across" | "audio" | "section"
         public var group: String
         public var about: String
-        public var about_ja: String
         public var reacts: String
         public var id: String { pattern }
         public static func == (a: PixelPattern, b: PixelPattern) -> Bool { a.pattern == b.pattern }

@@ -88,17 +88,17 @@ public final class PlaylistStore {
                              updated: Date().timeIntervalSince1970, folder: folder)
             playlists.insert(p, at: min(max(position ?? playlists.count, 0), playlists.count))
             if undoable { registerUndo(Self.text(.newPlaylist)) { s in s.delete(r.id, announce: false) } }
-            if announce { toasts?.show(T("pl.created", "Created “{name}”", "「{name}」を作成しました", ["name": name]), undo: { [weak self] in self?.undoManager?.undo() }) }
+            if announce { toasts?.show(T("pl.created", "Created “{name}”", ["name": name]), undo: { [weak self] in self?.undoManager?.undo() }) }
             return r.id
         } catch {
-            toasts?.error(error, prefix: T("pl.createFailed", "Couldn't create “{name}”", "「{name}」を作成できませんでした", ["name": name]))
+            toasts?.error(error, prefix: T("pl.createFailed", "Couldn't create “{name}”", ["name": name]))
             return nil
         }
     }
 
     public func rename(_ id: Int, to name: String) {
         guard let old = playlist(id), old.name != name, !name.isEmpty else { return }
-        edit(id, action: Self.text(.rename), toast: T("pl.renamed", "Renamed to “{name}”", "「{name}」に名前を変更しました", ["name": name]), mutate: { $0.name = name },
+        edit(id, action: Self.text(.rename), toast: T("pl.renamed", "Renamed to “{name}”", ["name": name]), mutate: { $0.name = name },
              send: { api, base in try await api.updatePlaylist(id, name: name, base: base) },
              undo: { s in s.rename(id, to: old.name) })
     }
@@ -108,11 +108,11 @@ public final class PlaylistStore {
         guard let p = playlist(id), let at = playlists.firstIndex(of: p) else { return }
         playlists.remove(at: at)
         registerUndo(Self.text(.delete)) { s in s.restore(p, at: at) }
-        if announce { toasts?.show(T("pl.deleted", "Deleted “{name}”", "「{name}」を削除しました", ["name": p.name]), undo: { [weak self] in self?.undoManager?.undo() }) }
+        if announce { toasts?.show(T("pl.deleted", "Deleted “{name}”", ["name": p.name]), undo: { [weak self] in self?.undoManager?.undo() }) }
         enqueue(id) { [api] in
             do { try await api.deletePlaylist(id) } catch {
                 self.playlists.insert(p, at: min(at, self.playlists.count))
-                self.toasts?.error(error, prefix: T("pl.deleteFailed", "Couldn't delete “{name}”", "「{name}」を削除できませんでした", ["name": p.name]))
+                self.toasts?.error(error, prefix: T("pl.deleteFailed", "Couldn't delete “{name}”", ["name": p.name]))
             }
         }
     }
@@ -156,12 +156,12 @@ public final class PlaylistStore {
         lastAddedTo = id
         let have = Set(p.ids)
         let new = allowDuplicates ? trackIDs : trackIDs.filter { !have.contains($0) }
-        guard !new.isEmpty else { toasts?.show(T("pl.already", "Already in “{name}”", "すでに「{name}」に入っています", ["name": p.name])); return }
+        guard !new.isEmpty else { toasts?.show(T("pl.already", "Already in “{name}”", ["name": p.name])); return }
         var ids = p.ids
         ids.insert(contentsOf: new, at: min(max(index ?? ids.count, 0), ids.count))
         setTracks(id, ids, action: Self.text(.add),
-                  toast: new.count == 1 ? T("pl.added1", "Added 1 track to “{name}”", "「{name}」に 1 曲追加しました", ["name": p.name])
-                                        : T("pl.addedN", "Added {n} tracks to “{name}”", "「{name}」に {n} 曲追加しました", ["name": p.name, "n": String(new.count)]))
+                  toast: new.count == 1 ? T("pl.added1", "Added 1 track to “{name}”", ["name": p.name])
+                                        : T("pl.addedN", "Added {n} tracks to “{name}”", ["name": p.name, "n": String(new.count)]))
     }
 
     /// Remove the tracks at these positions.
@@ -170,8 +170,8 @@ public final class PlaylistStore {
         let ids = p.ids.enumerated().filter { !positions.contains($0.offset) }.map(\.element)
         let n = p.ids.count - ids.count
         setTracks(id, ids, action: Self.text(.remove),
-                  toast: n == 1 ? T("pl.removed1", "Removed 1 track from “{name}”", "「{name}」から 1 曲外しました", ["name": p.name])
-                                : T("pl.removedN", "Removed {n} tracks from “{name}”", "「{name}」から {n} 曲外しました", ["name": p.name, "n": String(n)]))
+                  toast: n == 1 ? T("pl.removed1", "Removed 1 track from “{name}”", ["name": p.name])
+                                : T("pl.removedN", "Removed {n} tracks from “{name}”", ["name": p.name, "n": String(n)]))
     }
 
     /// Remove every occurrence of these track ids.
@@ -216,10 +216,10 @@ public final class PlaylistStore {
                 playlists.append(Playlist(id: r.id, name: name, kind: "smart", data: ["rules": rules.stored], version: r.version ?? 1, folder: folder))
             }
             registerUndo(Self.text(.newPlaylist)) { s in s.delete(r.id, announce: false) }
-            toasts?.show(T("pl.created", "Created “{name}”", "「{name}」を作成しました", ["name": name]), undo: { [weak self] in self?.undoManager?.undo() })
+            toasts?.show(T("pl.created", "Created “{name}”", ["name": name]), undo: { [weak self] in self?.undoManager?.undo() })
             return r.id
         } catch {
-            toasts?.error(error, prefix: T("pl.createFailed", "Couldn't create “{name}”", "「{name}」を作成できませんでした", ["name": name]))
+            toasts?.error(error, prefix: T("pl.createFailed", "Couldn't create “{name}”", ["name": name]))
             return nil
         }
     }
@@ -228,7 +228,7 @@ public final class PlaylistStore {
     public func setRules(_ id: Int, _ rules: SmartNode) {
         guard let old = playlist(id), old.isSmart, !old.smartRules.sameRules(rules) else { return }
         let before = old.smartRules
-        edit(id, action: T("pl.u.rules", "Edit Rules", "ルールの編集"), toast: nil, mutate: { $0.data = ["rules": rules.stored] },
+        edit(id, action: T("pl.u.rules", "Edit Rules"), toast: nil, mutate: { $0.data = ["rules": rules.stored] },
              send: { api, base in try await api.updatePlaylist(id, data: ["rules": rules.stored], base: base) },
              undo: { s in s.setRules(id, before) })
     }
@@ -238,7 +238,7 @@ public final class PlaylistStore {
     @discardableResult
     public func snapshot(_ id: Int, name: String? = nil) async -> Int? {
         guard let p = playlist(id) else { return nil }
-        let n = name ?? T("pl.snapshotName", "{name} (snapshot)", "{name}（スナップショット）", ["name": p.name])
+        let n = name ?? T("pl.snapshotName", "{name} (snapshot)", ["name": p.name])
         return await create(name: n, ids: p.ids, folder: p.folder)
     }
 
@@ -258,7 +258,7 @@ public final class PlaylistStore {
             if undoable { registerUndo(Self.text(.newFolder)) { s in s.deleteFolder(f.id, announce: false) } }
             return f.id
         } catch {
-            toasts?.error(error, prefix: T("pl.folderCreateFailed", "Couldn't create folder", "フォルダを作成できませんでした"))
+            toasts?.error(error, prefix: T("pl.folderCreateFailed", "Couldn't create folder"))
             return nil
         }
     }
@@ -289,11 +289,11 @@ public final class PlaylistStore {
         for k in playlists.indices where playlists[k].folder == id { playlists[k].folder = f.parent; playlists[k].version += 1 }
         for k in folders.indices where folders[k].parent == id { folders[k].parent = f.parent }
         registerUndo(Self.text(.deleteFolder)) { s in s.restoreFolder(f, kids: kids, subs: subs) }
-        if announce { toasts?.show(T("pl.folderDeleted", "Deleted folder “{name}”", "フォルダ「{name}」を削除しました", ["name": f.name]), undo: { [weak self] in self?.undoManager?.undo() }) }
+        if announce { toasts?.show(T("pl.folderDeleted", "Deleted folder “{name}”", ["name": f.name]), undo: { [weak self] in self?.undoManager?.undo() }) }
         enqueue(-id - 1) { [api] in
             do { try await api.deleteFolder(id) } catch {
                 (self.playlists, self.folders) = snapshot
-                self.toasts?.error(error, prefix: T("pl.folderDeleteFailed", "Couldn't delete folder", "フォルダを削除できませんでした"))
+                self.toasts?.error(error, prefix: T("pl.folderDeleteFailed", "Couldn't delete folder"))
             }
         }
     }
@@ -322,18 +322,18 @@ public final class PlaylistStore {
     /// Undo / Redo menu names ("Undo Delete Playlist").
     static func text(_ n: UndoName) -> String {
         switch n {
-        case .newPlaylist: return T("pl.u.new", "New Playlist", "新しいプレイリスト")
-        case .rename: return T("pl.u.rename", "Rename Playlist", "プレイリスト名の変更")
-        case .delete: return T("pl.u.delete", "Delete Playlist", "プレイリストの削除")
-        case .edit: return T("pl.u.edit", "Edit Playlist", "プレイリストの編集")
-        case .add: return T("pl.u.add", "Add to Playlist", "プレイリストに追加")
-        case .remove: return T("pl.u.remove", "Remove from Playlist", "プレイリストから外す")
-        case .reorder: return T("pl.u.reorder", "Reorder Playlist", "プレイリストの並べ替え")
-        case .move: return T("pl.u.move", "Move Playlist", "プレイリストの移動")
-        case .newFolder: return T("pl.u.newFolder", "New Folder", "新しいフォルダ")
-        case .renameFolder: return T("pl.u.renameFolder", "Rename Folder", "フォルダ名の変更")
-        case .moveFolder: return T("pl.u.moveFolder", "Move Folder", "フォルダの移動")
-        case .deleteFolder: return T("pl.u.deleteFolder", "Delete Folder", "フォルダの削除")
+        case .newPlaylist: return T("pl.u.new", "New Playlist")
+        case .rename: return T("pl.u.rename", "Rename Playlist")
+        case .delete: return T("pl.u.delete", "Delete Playlist")
+        case .edit: return T("pl.u.edit", "Edit Playlist")
+        case .add: return T("pl.u.add", "Add to Playlist")
+        case .remove: return T("pl.u.remove", "Remove from Playlist")
+        case .reorder: return T("pl.u.reorder", "Reorder Playlist")
+        case .move: return T("pl.u.move", "Move Playlist")
+        case .newFolder: return T("pl.u.newFolder", "New Folder")
+        case .renameFolder: return T("pl.u.renameFolder", "Rename Folder")
+        case .moveFolder: return T("pl.u.moveFolder", "Move Folder")
+        case .deleteFolder: return T("pl.u.deleteFolder", "Delete Folder")
         }
     }
 
@@ -393,7 +393,7 @@ public final class PlaylistStore {
                     await self.reload()
                     self.toasts?.error(SummitError.conflict)
                 } else {
-                    self.toasts?.error(error, prefix: T("pl.changeFailed", "Couldn't change “{name}”", "「{name}」を変更できませんでした", ["name": before.name]))
+                    self.toasts?.error(error, prefix: T("pl.changeFailed", "Couldn't change “{name}”", ["name": before.name]))
                 }
             }
         }
@@ -412,7 +412,7 @@ public final class PlaylistStore {
                 if let j = self.folders.firstIndex(where: { $0.id == id }) { self.folders[j] = f }
             } catch {
                 if let j = self.folders.firstIndex(where: { $0.id == id }) { self.folders[j] = before }
-                self.toasts?.error(error, prefix: T("pl.folderChangeFailed", "Couldn't change folder “{name}”", "フォルダ「{name}」を変更できませんでした", ["name": before.name]))
+                self.toasts?.error(error, prefix: T("pl.folderChangeFailed", "Couldn't change folder “{name}”", ["name": before.name]))
             }
         }
     }

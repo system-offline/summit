@@ -47,7 +47,6 @@ struct LightAccentReport: Decodable, Sendable {
         var first_s: Double
         var how: String
         var why: String
-        var why_ja: String
     }
     var source: String?
     var total: Int?
@@ -55,17 +54,14 @@ struct LightAccentReport: Decodable, Sendable {
     var safe: Bool?
     var flash_gap_ms: Double?
     var why: String?
-    var why_ja: String?
     var groups: [Group]?
     var marks: [Mark]?
     var sections: [String]?
-    var sections_ja: [String]?
 
     /// What section `i` got ("synth stab ×12 → pixel-bar dashes in amber"), or nil.
     @MainActor func line(_ i: Int) -> String? {
         guard let en = sections, en.indices.contains(i), !en[i].isEmpty else { return nil }
-        let ja = (sections_ja ?? []).indices.contains(i) ? sections_ja![i] : en[i]
-        return L("la.sec", en: en[i], ja: ja)
+        return L("la.sec", en: en[i])
     }
 
     /// The section's own why with the accents part taken out (it is shown on its own).
@@ -79,7 +75,7 @@ struct LightAccentReport: Decodable, Sendable {
         let ms = (marks ?? []).filter { $0.t >= a && $0.t < b }
         guard !ms.isEmpty else { return "" }
         let lit = ms.filter(\.lit).count
-        var parts = [L("la.tally.lit", en: "{n} of {m} accents lit", ja: "アクセント {m} 個中 {n} 個を点灯", ["n": lit, "m": ms.count])]
+        var parts = [L("la.tally.lit", en: "{n} of {m} accents lit", ["n": lit, "m": ms.count])]
         let reasons = Dictionary(grouping: ms.filter { !$0.lit }, by: { $0.skip ?? "" }).sorted { $0.value.count > $1.value.count }
         for (r, v) in reasons { parts.append("\(v.count) × " + LightAccentLook.skip(r)) }
         return parts.joined(separator: "\n")
@@ -110,7 +106,7 @@ enum LightAccentLook {
     }
 
     @MainActor static func name(_ id: String) -> String? {
-        id == idea ? L("la.idea", en: "Accent punctuation", ja: "アクセントの句読点") : nil
+        id == idea ? L("la.idea", en: "Accent punctuation") : nil
     }
 
     static func laneColor(_ id: String) -> Color? { id == idea ? Color(hex: 0x00D8FF) : nil }
@@ -118,15 +114,15 @@ enum LightAccentLook {
     /// Why an accent got no light (accents/select.rs `Skip`).
     @MainActor static func skip(_ id: String) -> String {
         switch id {
-        case "weak": L("la.skip.weak", en: "too weak or uncertain", ja: "弱い・不確か")
-        case "outside": L("la.skip.outside", en: "outside the music", ja: "音楽の外")
-        case "not_signature": L("la.skip.notsig", en: "a recurring sound that isn't this track's signature light", ja: "この曲のシグネチャーではない繰り返し音")
-        case "density": L("la.skip.density", en: "over the per-bar cap", ja: "1 小節あたりの上限超過")
-        case "budget": L("la.skip.budget", en: "over the one-off budget", ja: "単発の予算超過")
-        case "marked": L("la.skip.marked", en: "the show already marks this moment (drop hit, strobe, build)", ja: "ショーが既にこの瞬間を示している（ドロップヒット・ストロボ・ビルド）")
-        case "flash_rate": L("la.skip.flash", en: "too close to another flash (flash-rate limit)", ja: "他のフラッシュに近すぎる（フラッシュ頻度の上限）")
-        case "safe": L("la.skip.safe", en: "left out in photosensitive-safe mode", ja: "光過敏セーフモードでは省略")
-        default: L("la.skip.other", en: "not selected", ja: "未選択")
+        case "weak": L("la.skip.weak", en: "too weak or uncertain")
+        case "outside": L("la.skip.outside", en: "outside the music")
+        case "not_signature": L("la.skip.notsig", en: "a recurring sound that isn't this track's signature light")
+        case "density": L("la.skip.density", en: "over the per-bar cap")
+        case "budget": L("la.skip.budget", en: "over the one-off budget")
+        case "marked": L("la.skip.marked", en: "the show already marks this moment (drop hit, strobe, build)")
+        case "flash_rate": L("la.skip.flash", en: "too close to another flash (flash-rate limit)")
+        case "safe": L("la.skip.safe", en: "left out in photosensitive-safe mode")
+        default: L("la.skip.other", en: "not selected")
         }
     }
 }
@@ -166,7 +162,7 @@ struct LAccentWhy: View {
     var body: some View {
         if let line = report.line(index) {
             let kind = (report.marks ?? []).first { $0.lit && $0.t >= start && $0.t < end }?.kind ?? "stab"
-            Text(L("la.why", en: "Accents: {l}", ja: "アクセント：{l}", ["l": line]))
+            Text(L("la.why", en: "Accents: {l}", ["l": line]))
                 .font(Typo.small.weight(.medium)).foregroundStyle(LightAccentLook.color(kind)).lineLimit(1)
                 .help(report.tally(start, end))
         }
@@ -178,10 +174,9 @@ struct LAccentSafeRow: View {
     @Binding var p: LightGenParams
 
     var body: some View {
-        Toggle(L("la.safe", en: "Photosensitive-safe accents (at most 2.5 flashes a second, softened)", ja: "光過敏に配慮したアクセント（毎秒 2.5 回まで・やわらかく）"),
+        Toggle(L("la.safe", en: "Photosensitive-safe accents (at most 2.5 flashes a second, softened)"),
                isOn: Binding(get: { p.accents.safe }, set: { p.accents.safe = $0; LightAccentParams.rememberedSafe = $0 }))
-            .help(L("la.safe.h", en: "Accent punctuation never flashes faster than 8 times a second. This lowers it to 2.5, halves the depth and softens the edges; glitch stutters are left out.",
-                    ja: "アクセントの句読点は毎秒 8 回より速く光りません。これをオンにすると 2.5 回まで・深さ半分・立ち上がりをやわらかくし、グリッチのスタッターは省きます。"))
+            .help(L("la.safe.h", en: "Accent punctuation never flashes faster than 8 times a second. This lowers it to 2.5, halves the depth and softens the edges; glitch stutters are left out."))
     }
 }
 

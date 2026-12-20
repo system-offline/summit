@@ -18,7 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         SummitFonts.register()
         LayoutTrace.startIfRequested()   // [uifix] SUMMIT_LAYOUT_TRACE=1: who asks for layout
         if ProcessInfo.processInfo.environment["SUMMIT_FRAME_TIMER"] != nil { FrameDriver.useTimer = true }   // [uifix] perf runs with the window hidden
-        KitText.localize = { key, en, ja, vars in L(key, en: en, ja: ja, vars) }
+        KitText.localize = { key, en, vars in L(key, en: en, vars) }
         snapshot = SnapshotOptions.parse(CommandLine.arguments)
         if UITest.isRequested {
             // Scripted-input tests (mac/UITests): headless like a snapshot, but events are synthesized and sent
@@ -37,7 +37,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let s = snapshot {
             SnapshotDefaultsGuard.begin()   // [fixperf] a snapshot leaves the defaults as it found them
             NSApp.setActivationPolicy(.accessory)
-            if let l = s.lang.flatMap(Lang.init(rawValue:)) { Localizer.shared.setTemporarily(l) }
             model = AppModel(route: Route(s.screen, s.param), snapshot: true)
         } else {
             NSApp.setActivationPolicy(.regular)

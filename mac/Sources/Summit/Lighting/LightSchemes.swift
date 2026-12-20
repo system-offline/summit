@@ -10,12 +10,12 @@ import SwiftUI
 /// The engine's scheme library (`schemes.catalog`), fetched once.
 struct LSchemeCatalog: Decodable, Sendable {
     struct Swatch: Decodable, Sendable, Hashable {
-        var id: String; var name: String; var name_ja: String; var rgb: [Int]
+        var id: String; var name: String; var rgb: [Int]
         var color: Color { Color(red: Double(rgb[0]) / 255, green: Double(rgb[1]) / 255, blue: Double(rgb[2]) / 255) }
     }
     struct Scheme: Decodable, Sendable, Identifiable, Hashable {
-        var id: String; var name: String; var name_ja: String
-        var summary: String; var summary_ja: String; var kind: String; var hues: Int
+        var id: String; var name: String
+        var summary: String; var kind: String; var hues: Int
         var base: Swatch; var contrast: Swatch; var accent: Swatch; var punct: Swatch
         var swatches: [Swatch] {
             var out: [Swatch] = []
@@ -35,17 +35,17 @@ struct LSchemeCatalog: Decodable, Sendable {
     }()
 
     func scheme(_ id: String) -> Scheme? { schemes.first { $0.id == id } }
-    @MainActor static func name(_ s: Scheme) -> String { L("ls.name", en: s.name, ja: s.name_ja) }
-    @MainActor static func summary(_ s: Scheme) -> String { L("ls.sum", en: s.summary, ja: s.summary_ja) }
+    @MainActor static func name(_ s: Scheme) -> String { L("ls.name", en: s.name) }
+    @MainActor static func summary(_ s: Scheme) -> String { L("ls.sum", en: s.summary) }
     @MainActor static func kind(_ k: String) -> String {
         switch k {
-        case "monochrome": return L("ls.k.mono", en: "monochrome", ja: "単色")
-        case "complementary": return L("ls.k.comp", en: "complementary", ja: "補色")
-        case "split-complementary": return L("ls.k.split", en: "split-complementary", ja: "分裂補色")
-        case "analogous": return L("ls.k.ana", en: "analogous", ja: "類似色")
-        case "triad": return L("ls.k.triad", en: "triad", ja: "三原色")
-        case "whites": return L("ls.k.whites", en: "whites", ja: "白")
-        case "pastel": return L("ls.k.pastel", en: "pastel", ja: "パステル")
+        case "monochrome": return L("ls.k.mono", en: "monochrome")
+        case "complementary": return L("ls.k.comp", en: "complementary")
+        case "split-complementary": return L("ls.k.split", en: "split-complementary")
+        case "analogous": return L("ls.k.ana", en: "analogous")
+        case "triad": return L("ls.k.triad", en: "triad")
+        case "whites": return L("ls.k.whites", en: "whites")
+        case "pastel": return L("ls.k.pastel", en: "pastel")
         default: return k
         }
     }
@@ -60,7 +60,7 @@ struct LSchemeSwatches: View {
             ForEach(scheme.swatches, id: \.id) { s in
                 Rectangle().fill(s.color).frame(width: size, height: size)
                     .overlay(Rectangle().stroke(Tokens.line, lineWidth: 0.5))
-                    .help(L("ls.sw", en: s.name, ja: s.name_ja))
+                    .help(L("ls.sw", en: s.name))
             }
         }
     }
@@ -73,12 +73,12 @@ struct LSchemePicker: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
-            Text(L("ls.title", en: "Scheme", ja: "配色")).labelStyle(10).frame(width: 110, alignment: .leading)
+            Text(L("ls.title", en: "Scheme")).labelStyle(10).frame(width: 110, alignment: .leading)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: Tokens.s2) {
                     Menu {
-                        Button(L("ls.auto", en: "Auto: chosen from the music", ja: "自動：音楽から選ぶ")) { p.scheme = "auto" }
-                        Button(L("ls.off", en: "Off: classic palettes", ja: "オフ：従来のパレット")) { p.scheme = "off" }
+                        Button(L("ls.auto", en: "Auto: chosen from the music")) { p.scheme = "auto" }
+                        Button(L("ls.off", en: "Off: classic palettes")) { p.scheme = "off" }
                         if let cat {
                             Divider()
                             ForEach(cat.schemes) { s in
@@ -97,8 +97,8 @@ struct LSchemePicker: View {
 
     private var label: String {
         switch p.scheme {
-        case "auto", "": return L("ls.autoS", en: "Auto", ja: "自動")
-        case "off": return L("ls.offS", en: "Off", ja: "オフ")
+        case "auto", "": return L("ls.autoS", en: "Auto")
+        case "off": return L("ls.offS", en: "Off")
         default: return cat?.scheme(p.scheme).map(LSchemeCatalog.name) ?? p.scheme
         }
     }
@@ -106,13 +106,11 @@ struct LSchemePicker: View {
     private var help: String {
         if p.scheme == "auto" || p.scheme.isEmpty {
             return p.palette != "auto"
-                ? L("ls.h.pal", en: "Auto defers to the palette you picked above; set Palette to Auto to let the music choose.",
-                    ja: "上でパレットを選んでいるので自動はそれに従います。音楽に任せるならパレットを自動に。")
-                : L("ls.h.auto", en: "Per track (and per drop) from energy, key and mood, picked together with the effects that suit it. The timeline says why.",
-                    ja: "エネルギー、キー、ムードから曲ごと（ドロップごと）に選び、合うエフェクトと一緒に決めます。理由はタイムラインに。")
+                ? L("ls.h.pal", en: "Auto defers to the palette you picked above; set Palette to Auto to let the music choose.")
+                : L("ls.h.auto", en: "Per track (and per drop) from energy, key and mood, picked together with the effects that suit it. The timeline says why.")
         }
         if p.scheme == "off" {
-            return L("ls.h.off", en: "The style's classic palette families, as before schemes.", ja: "スタイル従来のパレット（配色導入前と同じ）。")
+            return L("ls.h.off", en: "The style's classic palette families, as before schemes.")
         }
         guard let s = cat?.scheme(p.scheme) else { return "" }
         return LSchemeCatalog.summary(s)
@@ -129,7 +127,7 @@ struct LSchemeLive: View {
     var body: some View {
         Menu {
             if active != nil {
-                Button(L("ls.live.off", en: "Back to the show's colours", ja: "ショーの色に戻す")) { set(nil) }
+                Button(L("ls.live.off", en: "Back to the show's colours")) { set(nil) }
                 Divider()
             }
             if let cat {
@@ -143,14 +141,13 @@ struct LSchemeLive: View {
                     LSchemeSwatches(scheme: s, size: 8)
                     Text(LSchemeCatalog.name(s)).lineLimit(1)
                 } else {
-                    Text(L("ls.live", en: "Scheme", ja: "配色"))
+                    Text(L("ls.live", en: "Scheme"))
                 }
             }
             .font(Typo.small)
         }
         .menuStyle(.borderlessButton).fixedSize()
-        .help(L("ls.live.help", en: "Switch every fixture to a colour scheme now: the show keeps its patterns, levels and strobes; only the colours change. Choose again to go back.",
-                ja: "今すぐ全灯を配色に切り替えます。パターン・明るさ・ストロボはそのまま、色だけが変わります。もう一度選ぶと戻ります。"))
+        .help(L("ls.live.help", en: "Switch every fixture to a colour scheme now: the show keeps its patterns, levels and strobes; only the colours change. Choose again to go back."))
         .opacity(m.isOn ? 1 : 0.4)
         .allowsHitTesting(m.isOn)
         .task(id: m.isOn) {

@@ -28,10 +28,10 @@ enum LightSpatialNames {
     /// Lane / chip names of the spatial ideas.
     @MainActor static func name(_ id: String) -> String? {
         switch id {
-        case "pair_sweeps": L("sp.idea.pairs", en: "Mirror sweeps", ja: "ミラースイープ")
-        case "pixel_waterfall": L("sp.idea.wf", en: "Waterfall & rise", ja: "滝と上昇")
-        case "pixel_sweeps": L("sp.idea.bs", en: "Bar sweeps", ja: "バースイープ")
-        case "pixel_glitter": L("sp.idea.gl", en: "Glitter & level", ja: "きらめきとレベル")
+        case "pair_sweeps": L("sp.idea.pairs", en: "Mirror sweeps")
+        case "pixel_waterfall": L("sp.idea.wf", en: "Waterfall & rise")
+        case "pixel_sweeps": L("sp.idea.bs", en: "Bar sweeps")
+        case "pixel_glitter": L("sp.idea.gl", en: "Glitter & level")
         default: nil
         }
     }
@@ -54,12 +54,12 @@ struct LSpatialPixelRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
-            Text(L("sp.sheet.px", en: "Pixel effects", ja: "ピクセル効果")).labelStyle(10).frame(width: 110, alignment: .leading)
+            Text(L("sp.sheet.px", en: "Pixel effects")).labelStyle(10).frame(width: 110, alignment: .leading)
             VStack(alignment: .leading, spacing: 3) {
                 Segmented(selection: Binding(get: { p.spatial.pixel_fx }, set: { p.spatial.pixel_fx = $0; LightSpatial.remembered = $0 }),
-                          options: [("auto", L("sp.px.auto", en: "Auto", ja: "自動")),
-                                    ("on", L("sp.px.on", en: "On", ja: "オン")),
-                                    ("off", L("sp.px.off", en: "Off", ja: "オフ"))],
+                          options: [("auto", L("sp.px.auto", en: "Auto")),
+                                    ("on", L("sp.px.on", en: "On")),
+                                    ("off", L("sp.px.off", en: "Off"))],
                           compact: true)
                     .fixedSize()
                 Text(help).font(Typo.small).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
@@ -71,10 +71,9 @@ struct LSpatialPixelRow: View {
 
     private var help: String {
         switch p.spatial.pixel_fx {
-        case "on": L("sp.px.on.h", en: "Every track gets one pixel language on the bars (waterfall, bar sweeps or glitter)",
-                     ja: "どの曲もバーに一つのピクセル言語（滝・バースイープ・きらめき）")
-        case "off": L("sp.px.off.h", en: "Bars show one colour each: no pixel patterns", ja: "バーは単色：ピクセルパターンなし")
-        default: L("sp.px.auto.h", en: "Auto uses segment effects on the tracks that suit them", ja: "合う曲だけ自動でセグメント効果を使う")
+        case "on": L("sp.px.on.h", en: "Every track gets one pixel language on the bars (waterfall, bar sweeps or glitter)")
+        case "off": L("sp.px.off.h", en: "Bars show one colour each: no pixel patterns")
+        default: L("sp.px.auto.h", en: "Auto uses segment effects on the tracks that suit them")
         }
     }
 
@@ -82,19 +81,16 @@ struct LSpatialPixelRow: View {
     /// "MAIN (pixel bars)" venue (MAIN itself is never changed); the bars themselves must be set to 53CH.
     private var eightChannel: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(L("sp.px.8ch", en: "Your bars run as one colour each (8-ch), so pixel effects show as a single colour per bar.",
-                   ja: "バーは単色（8ch）で動いているため、ピクセル効果はバーごとに一色で表示されます。"))
+            Text(L("sp.px.8ch", en: "Your bars run as one colour each (8-ch), so pixel effects show as a single colour per bar."))
                 .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
-            Text(L("sp.px.8ch.how", en: "If the bars are set to 53CH (addresses 101 · 154 · 207 · 260 · 313), switch the rig:",
-                   ja: "バーを 53CH（アドレス 101・154・207・260・313）に設定済みなら、リグを切り替え："))
+            Text(L("sp.px.8ch.how", en: "If the bars are set to 53CH (addresses 101 · 154 · 207 · 260 · 313), switch the rig:"))
                 .font(Typo.small).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
-            Button(L("sp.px.fix", en: "Bars are pixel bars (53-ch, 16 segments)", ja: "バーはピクセルバー（53ch・16セグメント）")) {
+            Button(L("sp.px.fix", en: "Bars are pixel bars (53-ch, 16 segments)")) {
                 px.load()
                 px.setPixelBars(true)
             }
             .buttonStyle(FlatButtonStyle(.outline, compact: true))
-            .help(L("sp.px.fix.h", en: "Uses the “MAIN (pixel bars)” venue (MAIN stays as it is). Set each bar to 53CH in its menu, at 101, 154, 207, 260 and 313. Switch back under Lighting › Pixel bars.",
-                    ja: "「MAIN (pixel bars)」会場を使います（MAIN はそのまま）。各バーをメニューで 53CH、アドレス 101・154・207・260・313 に設定してください。戻すには 照明 › ピクセルバー。"))
+            .help(L("sp.px.fix.h", en: "Uses the “MAIN (pixel bars)” venue (MAIN stays as it is). Set each bar to 53CH in its menu, at 101, 154, 207, 260 and 313. Switch back under Lighting › Pixel bars."))
             if let e = px.planError { Text(e).font(Typo.small).foregroundStyle(Tokens.danger) }
         }
     }
@@ -131,16 +127,14 @@ struct LSpatialBarsHint: View {
         if visible {
             HStack(spacing: Tokens.s2) {
                 Image(systemName: "rectangle.split.1x2").font(.system(size: 11)).foregroundStyle(Tokens.cyan)
-                Text(L("sp.hint.8ch", en: "Bars are in 8-ch mode: pixel effects show as one colour per bar",
-                       ja: "バーは 8ch モード：ピクセル効果はバーごとに一色で表示"))
+                Text(L("sp.hint.8ch", en: "Bars are in 8-ch mode: pixel effects show as one colour per bar"))
                     .font(Typo.small).foregroundStyle(Tokens.text).lineLimit(1)
-                Button(L("sp.hint.switch", en: "Switch to pixel bars…", ja: "ピクセルバーに切替…")) {
+                Button(L("sp.hint.switch", en: "Switch to pixel bars…")) {
                     px.load()
                     px.setPixelBars(true)
                 }
                 .buttonStyle(FlatButtonStyle(.outline, compact: true)).fixedSize()
-                .help(L("sp.px.fix.h", en: "Uses the “MAIN (pixel bars)” venue (MAIN stays as it is). Set each bar to 53CH in its menu, at 101, 154, 207, 260 and 313. Switch back under Lighting › Pixel bars.",
-                        ja: "「MAIN (pixel bars)」会場を使います（MAIN はそのまま）。各バーをメニューで 53CH、アドレス 101・154・207・260・313 に設定してください。戻すには 照明 › ピクセルバー。"))
+                .help(L("sp.px.fix.h", en: "Uses the “MAIN (pixel bars)” venue (MAIN stays as it is). Set each bar to 53CH in its menu, at 101, 154, 207, 260 and 313. Switch back under Lighting › Pixel bars."))
             }
             .padding(.horizontal, Tokens.s3).padding(.vertical, 6)
             .background(Color.black.opacity(0.6))

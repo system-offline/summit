@@ -249,30 +249,30 @@ enum LightSyncWords {
     @MainActor static func beats(_ b: Double) -> String {
         let a = abs(b)
         let n = abs(a - a.rounded()) < 0.06 ? String(format: "%.0f", a) : String(format: "%.1f", a)
-        return a.rounded() == 1 && abs(a - 1) < 0.06 ? L("lsync.beat1", en: "1 beat", ja: "1 拍") : L("lsync.beatN", en: "{n} beats", ja: "{n} 拍", ["n": n])
+        return a.rounded() == 1 && abs(a - 1) < 0.06 ? L("lsync.beat1", en: "1 beat") : L("lsync.beatN", en: "{n} beats", ["n": n])
     }
 
     @MainActor static func cueName(_ d: LightSyncReport.Drop) -> String {
         if let s = d.cue_slot, (0..<8).contains(s) {
-            return L("lsync.hot", en: "hot cue {l}", ja: "ホットキュー {l}", ["l": String(UnicodeScalar(UInt8(65 + s)))])
+            return L("lsync.hot", en: "hot cue {l}", ["l": String(UnicodeScalar(UInt8(65 + s)))])
         }
-        return L("lsync.cue", en: "the drop cue", ja: "ドロップのキュー")
+        return L("lsync.cue", en: "the drop cue")
     }
 
     /// "Drop 1 is 4 beats (1.80 s) after hot cue D".
     @MainActor static func headline(_ r: LightSyncReport) -> String {
-        if r.isOld { return L("lsync.old", en: "Build timing not checked against the audio", ja: "ビルドのタイミングが音声と未照合") }   // [buildfix]
+        if r.isOld { return L("lsync.old", en: "Build timing not checked against the audio") }   // [buildfix]
         guard r.isOff, let d = r.worstDrop else {
-            return L("lsync.ok", en: "Drops on the music", ja: "ドロップは音楽と一致")
+            return L("lsync.ok", en: "Drops on the music")
         }
         let onAnalysis = r.status == "drop_off"
         let b = (onAnalysis ? d.analysis_off_beats : d.cue_off_beats) ?? 0
         let ms = (onAnalysis ? d.analysis_off_ms : d.cue_off_ms) ?? 0
-        let what = onAnalysis ? L("lsync.theAnalysis", en: "the analysis", ja: "解析") : cueName(d)
+        let what = onAnalysis ? L("lsync.theAnalysis", en: "the analysis") : cueName(d)
         let p: [String: CustomStringConvertible] = ["d": d.label, "b": beats(b), "s": String(format: "%.2f", abs(ms) / 1000), "w": what]
         return b > 0
-            ? L("lsync.late", en: "{d}: {b} ({s} s) after {w}", ja: "{d} は {w} より {b}（{s} 秒）遅れています", p)
-            : L("lsync.early", en: "{d}: {b} ({s} s) before {w}", ja: "{d} は {w} より {b}（{s} 秒）早いです", p)
+            ? L("lsync.late", en: "{d}: {b} ({s} s) after {w}", p)
+            : L("lsync.early", en: "{d}: {b} ({s} s) before {w}", p)
     }
 }
 
@@ -352,27 +352,23 @@ struct LightSyncBadge: View {
                     HStack(spacing: 4) {
                         Image(systemName: r.isOff ? "exclamationmark.triangle.fill" : r.isOld ? "arrow.triangle.2.circlepath" : r.status == "grid" ? "metronome" : "checkmark")
                             .font(.system(size: 9, weight: .semibold))
-                        Text(r.status == "grid" ? L("lsync.grid", en: "Grid differs from the show's", ja: "グリッドがショーと異なります") : LightSyncWords.headline(r))
+                        Text(r.status == "grid" ? L("lsync.grid", en: "Grid differs from the show's") : LightSyncWords.headline(r))
                             .font(Typo.small).lineLimit(1).fixedSize()
                     }
                     .foregroundStyle(r.isOff ? Tokens.danger : r.status == "grid" || r.isOld ? Tokens.text : Tokens.muted)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(L("lsync.badge.h", en: "Sync check: the show's drops against the analysis and your drop cues. Click for details.",
-                        ja: "同期チェック：ショーのドロップを解析とドロップのキューに照らします。クリックで詳細。"))
+                .help(L("lsync.badge.h", en: "Sync check: the show's drops against the analysis and your drop cues. Click for details."))
                 .popover(isPresented: $open, arrowEdge: .bottom) { LightSyncWhy(report: r, ref: s.refs[id]) { open = false } }
                 if r.needsRealign, LightModel.shared.jobs[id] == nil {
-                    Button { s.realign([id]) } label: { Text(L("lsync.realign", en: "Realign", ja: "合わせ直す")) }
+                    Button { s.realign([id]) } label: { Text(L("lsync.realign", en: "Realign")) }
                         .buttonStyle(FlatButtonStyle(.outline, compact: true)).fixedSize()
                         .help(r.isOld
-                              ? L("lsync.realign.hO", en: "Generate this show again (same variation): every section start is put on the beat the music changes at, so a build ends where the chorus or drop starts. Undo brings this one back.",
-                                  ja: "同じバリエーションのまま作り直します。各セクションの開始を音楽が変わる拍に合わせるので、ビルドはコーラスやドロップの頭で終わります。取り消すと元に戻ります。")
+                              ? L("lsync.realign.hO", en: "Generate this show again (same variation): every section start is put on the beat the music changes at, so a build ends where the chorus or drop starts. Undo brings this one back.")
                               : r.status == "drop_off"
-                              ? L("lsync.realign.hA", en: "Generate this show again (same variation) with its drops on the analysis' drops. Undo brings this one back.",
-                                  ja: "同じバリエーションのまま、ドロップを解析のドロップに合わせて作り直します。取り消すと元に戻ります。")
-                              : L("lsync.realign.hC", en: "Generate this show again (same variation) with its drops on your drop cues. Undo brings this one back.",
-                                  ja: "同じバリエーションのまま、ドロップをドロップのキューに合わせて作り直します。取り消すと元に戻ります。"))
+                              ? L("lsync.realign.hA", en: "Generate this show again (same variation) with its drops on the analysis' drops. Undo brings this one back.")
+                              : L("lsync.realign.hC", en: "Generate this show again (same variation) with its drops on your drop cues. Undo brings this one back."))
                 }
             }
         }
@@ -388,13 +384,13 @@ struct LightSyncWhy: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.s2) {
-            Text(L("lsync.title", en: "Sync check", ja: "同期チェック")).labelStyle(10.5, color: Tokens.text)
+            Text(L("lsync.title", en: "Sync check")).labelStyle(10.5, color: Tokens.text)
             Text(LightSyncWords.headline(report)).font(Typo.body(12, .medium)).foregroundStyle(report.isOff ? Tokens.danger : Tokens.hi)
             Grid(alignment: .leading, horizontalSpacing: Tokens.s3, verticalSpacing: 3) {
                 GridRow {
-                    head(L("lsync.c.show", en: "Show", ja: "ショー"), LightSyncLane.showColor)
-                    head(L("lsync.c.analysis", en: "Analysis", ja: "解析"), LightSyncLane.analysisColor)
-                    head(L("lsync.c.cue", en: "Drop cue", ja: "ドロップのキュー"), LightSyncLane.cueColor)
+                    head(L("lsync.c.show", en: "Show"), LightSyncLane.showColor)
+                    head(L("lsync.c.analysis", en: "Analysis"), LightSyncLane.analysisColor)
+                    head(L("lsync.c.cue", en: "Drop cue"), LightSyncLane.cueColor)
                 }
                 ForEach(Array(report.drops.enumerated()), id: \.offset) { _, d in
                     GridRow {
@@ -405,31 +401,29 @@ struct LightSyncWhy: View {
                 }
             }
             if report.drops.isEmpty {
-                Text(L("lsync.nodrops", en: "This show has no drop sections.", ja: "このショーにドロップのセクションはありません。")).font(Typo.small).foregroundStyle(Tokens.muted)
+                Text(L("lsync.nodrops", en: "This show has no drop sections.")).font(Typo.small).foregroundStyle(Tokens.muted)
             }
             if let g = report.grid {
                 Hairline(color: Tokens.lineSoft)
                 Text(gridLine(g)).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             }
             if report.anchors.contains(where: \.used) {
-                Text(L("lsync.anchored", en: "Generated with its drops anchored on {w}.", ja: "{w}にドロップを固定して生成しました。",
-                       ["w": report.anchors.first(where: \.used)?.from == "analysis" ? L("lsync.theAnalysis", en: "the analysis", ja: "解析") : L("lsync.cues", en: "the drop cues", ja: "ドロップのキュー")]))
+                Text(L("lsync.anchored", en: "Generated with its drops anchored on {w}.",
+                       ["w": report.anchors.first(where: \.used)?.from == "analysis" ? L("lsync.theAnalysis", en: "the analysis") : L("lsync.cues", en: "the drop cues")]))
                     .font(Typo.small).foregroundStyle(Tokens.muted)
             }
             // [buildfix] what the audio moved, and old shows
             if let st = report.settled, !st.isEmpty {
                 let ex = st.prefix(3).map { "\(LightSyncWords.time($0.ms)) (\($0.moved_beats > 0 ? "+" : "−")\(LightSyncWords.beats($0.moved_beats)))" }.joined(separator: ", ")
                 Text(L("lsync.settled", en: "{n} section starts were moved onto the beat the music changes at: {x}{m}. Builds end there.",
-                       ja: "{n} 個のセクション開始を、音楽が変わる拍へ移動しました：{x}{m}。ビルドはそこで終わります。",
                        ["n": st.count, "x": ex, "m": st.count > 3 ? "…" : ""]))
                     .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             }
             if report.old_analysis == true {
-                Text(L("lsync.old.why", en: "This show was made before section starts were checked against the audio: a build's lighting may run into the chorus or drop after it. Realign generates it again with the same variation.",
-                       ja: "このショーは、セクション開始を音声と照合する前に作られました。ビルドの照明が次のコーラスやドロップに食い込むことがあります。「合わせ直す」で同じバリエーションのまま作り直します。"))
+                Text(L("lsync.old.why", en: "This show was made before section starts were checked against the audio: a build's lighting may run into the chorus or drop after it. Realign generates it again with the same variation."))
                     .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
                 if report.isOld, LightModel.shared.jobs[report.track_id] == nil {
-                    Button { s.realign([report.track_id]); close() } label: { Text(L("lsync.realign", en: "Realign", ja: "合わせ直す")) }
+                    Button { s.realign([report.track_id]); close() } label: { Text(L("lsync.realign", en: "Realign")) }
                         .buttonStyle(FlatButtonStyle(.primary, compact: true)).fixedSize()
                 }
             }
@@ -437,16 +431,15 @@ struct LightSyncWhy: View {
                 Hairline(color: Tokens.lineSoft)
                 HStack(spacing: Tokens.s2) {
                     if !report.to_analysis.isEmpty {
-                        Button { s.realign([report.track_id], to: .analysis); close() } label: { Text(L("lsync.toAnalysis", en: "Realign to the analysis", ja: "解析に合わせる")) }
+                        Button { s.realign([report.track_id], to: .analysis); close() } label: { Text(L("lsync.toAnalysis", en: "Realign to the analysis")) }
                             .buttonStyle(FlatButtonStyle(report.status == "drop_off" ? .primary : .ghost, compact: true)).fixedSize()
                     }
                     if !report.to_cues.isEmpty {
-                        Button { s.realign([report.track_id], to: .cues); close() } label: { Text(L("lsync.toCues", en: "Realign to the drop cues", ja: "ドロップのキューに合わせる")) }
+                        Button { s.realign([report.track_id], to: .cues); close() } label: { Text(L("lsync.toCues", en: "Realign to the drop cues")) }
                             .buttonStyle(FlatButtonStyle(report.status == "cue_off" ? .primary : .ghost, compact: true)).fixedSize()
                     }
                 }
-                Text(L("lsync.realign.note", en: "The show is generated again with the same variation and settings; Undo brings this one back.",
-                       ja: "同じバリエーションと設定で作り直します。取り消すと元に戻ります。"))
+                Text(L("lsync.realign.note", en: "The show is generated again with the same variation and settings; Undo brings this one back."))
                     .font(Typo.small).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -482,24 +475,21 @@ struct LightSyncWhy: View {
 
     private func gridLine(_ g: LightSyncReport.Grid) -> String {
         let src: String = switch g.grid.source {
-        case "user": L("lsync.g.user", en: "your grid", ja: "あなたのグリッド")
-        case "imported": L("lsync.g.imported", en: "the imported grid", ja: "取り込んだグリッド")
-        default: L("lsync.g.analysed", en: "the analysed grid", ja: "解析したグリッド")
+        case "user": L("lsync.g.user", en: "your grid")
+        case "imported": L("lsync.g.imported", en: "the imported grid")
+        default: L("lsync.g.analysed", en: "the analysed grid")
         }
         var parts = [L("lsync.g.line", en: "Show clock {a} BPM from {b} ms; the deck plays {s}: {c} BPM from {d} ms.",
-                       ja: "ショーの時計 {a} BPM・{b} ms から。デッキは{s}：{c} BPM・{d} ms から。",
                        ["a": String(format: "%.2f", g.show_bpm), "b": String(format: "%.0f", g.show_beat0_ms), "s": src,
                         "c": String(format: "%.2f", g.grid.bpm), "d": String(format: "%.0f", g.grid.first_beat_ms)])]
         if g.bar_beats != 0 {
-            parts.append(L("lsync.g.bar", en: "Their bar lines are {n} apart (the drop stays on the audio either way).",
-                           ja: "小節線が {n} ずれています（どちらでもドロップは音に固定）。", ["n": LightSyncWords.beats(Double(g.bar_beats))]))
+            parts.append(L("lsync.g.bar", en: "Their bar lines are {n} apart (the drop stays on the audio either way).", ["n": LightSyncWords.beats(Double(g.bar_beats))]))
         }
         if g.drift_beats >= 0.25 {
-            parts.append(L("lsync.g.drift", en: "The tempos drift {n} apart over the track: regenerate to put the show on this grid.",
-                           ja: "曲全体でテンポが {n} ずれます。再生成でこのグリッドに合わせられます。", ["n": LightSyncWords.beats(g.drift_beats)]))
+            parts.append(L("lsync.g.drift", en: "The tempos drift {n} apart over the track: regenerate to put the show on this grid.", ["n": LightSyncWords.beats(g.drift_beats)]))
         }
         if g.changed == true {
-            parts.append(L("lsync.g.changed", en: "The grid changed since the show was made.", ja: "ショーの生成後にグリッドが変わりました。"))
+            parts.append(L("lsync.g.changed", en: "The grid changed since the show was made."))
         }
         return parts.joined(separator: " ")
     }
@@ -521,18 +511,17 @@ struct LightSyncBatchBar: View {
                 HStack(spacing: Tokens.s2) {
                     Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10)).foregroundStyle(Tokens.danger)
                     Text(off.allSatisfy(\.isOld)   // [buildfix]
-                         ? L("lsync.batchOld", en: "{n} shows: build timing not checked against the audio", ja: "{n} 件のショー：ビルドのタイミングが音声と未照合", ["n": off.count])
+                         ? L("lsync.batchOld", en: "{n} shows: build timing not checked against the audio", ["n": off.count])
                          : off.count == 1
-                         ? L("lsync.batch1", en: "1 show has a drop off the music", ja: "1 件のショーでドロップが音楽とずれています")
-                         : L("lsync.batchN", en: "{n} shows have a drop off the music", ja: "{n} 件のショーでドロップが音楽とずれています", ["n": off.count]))
+                         ? L("lsync.batch1", en: "1 show has a drop off the music")
+                         : L("lsync.batchN", en: "{n} shows have a drop off the music", ["n": off.count]))
                         .font(Typo.small).foregroundStyle(Tokens.text).lineLimit(2)
                         .help(off.prefix(12).map { r in "\(library.track(id: r.track_id)?.title ?? r.track_id): \(LightSyncWords.headline(r))" }.joined(separator: "\n"))
                     Spacer(minLength: 4)
-                    Button { s.realign(off.map(\.track_id)) } label: { Text(L("lsync.batch.go", en: "Realign shows", ja: "まとめて合わせ直す")) }
+                    Button { s.realign(off.map(\.track_id)) } label: { Text(L("lsync.batch.go", en: "Realign shows")) }
                         .buttonStyle(FlatButtonStyle(.outline, compact: true)).fixedSize()
                         .disabled(m.generateProgress != nil)
-                        .help(L("lsync.batch.h", en: "Generate these shows again (same variations) with their drops on the analysis or your drop cues. Undo brings them all back.",
-                                ja: "同じバリエーションのまま、ドロップを解析またはドロップのキューに合わせて作り直します。取り消すとすべて元に戻ります。"))
+                        .help(L("lsync.batch.h", en: "Generate these shows again (same variations) with their drops on the analysis or your drop cues. Undo brings them all back."))
                 }
                 .padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
             }

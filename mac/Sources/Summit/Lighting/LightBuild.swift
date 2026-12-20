@@ -81,7 +81,7 @@ extension LightModel {
     }
 
     private func buildFailed(_ e: Error) {
-        app?.toasts.error(L("light.build.err", en: "The build didn't start: {e}", ja: "ビルドを開始できません：{e}", ["e": e.localizedDescription]))
+        app?.toasts.error(L("light.build.err", en: "The build didn't start: {e}", ["e": e.localizedDescription]))
     }
 
     // MARK: auto on
@@ -92,7 +92,7 @@ extension LightModel {
         guard !isOn, !starting else { return }
         turnOn()
         if isOn {
-            app?.toasts.show(L("light.autoOn", en: "Lighting on: following your decks", ja: "照明オン：デッキに連動しています"))
+            app?.toasts.show(L("light.autoOn", en: "Lighting on: following your decks"))
         }
     }
 
@@ -103,7 +103,7 @@ extension LightModel {
         UserDefaults.standard.set(s.rawValue, forKey: "light.source")
         guard let l = liveLighting else { return }
         do { try l.setSource(s) } catch {
-            app?.toasts.error(L("light.source.err", en: "Couldn't switch what the lights follow: {e}", ja: "照明の連動先を切り替えられません：{e}",
+            app?.toasts.error(L("light.source.err", en: "Couldn't switch what the lights follow: {e}",
                                 ["e": error.localizedDescription]))
         }
         sourceStatus = try? l.sourceStatus()
@@ -140,12 +140,12 @@ extension LightModel {
                 throw error
             }
         } catch {
-            app?.toasts.error(L("light.edit.err", en: "Couldn't change the show: {e}", ja: "ショーを変更できません：{e}", ["e": error.localizedDescription]))
+            app?.toasts.error(L("light.edit.err", en: "Couldn't change the show: {e}", ["e": error.localizedDescription]))
             return
         }
         updateShow(id)
         let after = try? Data(contentsOf: url)
-        registerShowUndo(id, before: before, after: after, name: done ?? L("light.edit.undo", en: "Light Show Edit", ja: "ライトショーの編集"))
+        registerShowUndo(id, before: before, after: after, name: done ?? L("light.edit.undo", en: "Light Show Edit"))
         if let done { app?.toasts.show(done, undo: { [weak self] in self?.app?.undoManager.undo() }) }
     }
 
@@ -186,7 +186,7 @@ extension LightModel {
         if let cols = doc.map({ Self.coloursAt($0, start) }), !cols.isEmpty { p.colors = cols }
         p.strobe = min(1, 0.3 + 0.7 * params.build_drama)
         p.movement = min(1, 0.3 + 0.6 * params.build_drama)
-        editShow(id, [.insertBuild(start: start, end: end, params: p)], done: L("light.build.added", en: "Build added", ja: "ビルドを追加しました"))
+        editShow(id, [.insertBuild(start: start, end: end, params: p)], done: L("light.build.added", en: "Build added"))
         pickedBuild = start
     }
 
@@ -226,7 +226,7 @@ extension LightModel {
 
     func deleteBuild(_ id: String, _ seg: LightBuildSeg) {
         pickedBuild = nil
-        editShow(id, [.deleteCues(seg.refs)], done: L("light.build.deleted", en: "Build deleted", ja: "ビルドを削除しました"))
+        editShow(id, [.deleteCues(seg.refs)], done: L("light.build.deleted", en: "Build deleted"))
     }
 }
 
@@ -277,9 +277,8 @@ struct LightBuildButton: View {
             })
         .allowsHitTesting(m.buildAvailable)
         .help(m.buildAvailable
-              ? L("light.build.help", en: "Build-up into a drop. Click: builds to the next 8-bar phrase, then hits. Hold: builds while held, hits on release. Click again during a build to drop now.",
-                  ja: "ドロップへのビルドアップ。クリック：次の8小節の区切りまで盛り上げてヒット。長押し：押している間盛り上げ、離すとヒット。ビルド中にもう一度クリックすると今すぐドロップ。")
-              : L("light.build.helpOff", en: "Build-up into a drop. Turn Lighting on to use it.", ja: "ドロップへのビルドアップ。照明をオンにすると使えます。"))
+              ? L("light.build.help", en: "Build-up into a drop. Click: builds to the next 8-bar phrase, then hits. Hold: builds while held, hits on release. Click again during a build to drop now.")
+              : L("light.build.helpOff", en: "Build-up into a drop. Turn Lighting on to use it."))
         .accessibilityAddTraits(.isButton)
     }
 
@@ -290,9 +289,9 @@ struct LightBuildButton: View {
         return HStack(spacing: 5) {
             Image(systemName: "chart.line.uptrend.xyaxis")
             if !iconOnly || (on && !template) {
-            Text(on ? (m.buildHeld || progress == nil ? L("light.build.held", en: "Building", ja: "ビルド中")
-                                                     : L("light.build.left", en: "Drop in {n}", ja: "あと{n}拍", ["n": left ?? 0]))
-                    : L("light.build", en: "Build", ja: "ビルド"))
+            Text(on ? (m.buildHeld || progress == nil ? L("light.build.held", en: "Building")
+                                                     : L("light.build.left", en: "Drop in {n}", ["n": left ?? 0]))
+                    : L("light.build", en: "Build"))
                 .monospacedDigit()
             }
         }
@@ -325,8 +324,8 @@ struct LightBuildCountdown: View {
                 let f = m.liveFrameNow()
                 let p = f?.buildProgress.map { Double($0) }
                 VStack(spacing: 6) {
-                    Text(p == nil ? L("light.build.stageHeld", en: "BUILDING · release to drop", ja: "ビルド中・離すとドロップ")
-                                  : L("light.build.stage", en: "BUILD · drop in {n}", ja: "ビルド・ドロップまで {n} 拍",
+                    Text(p == nil ? L("light.build.stageHeld", en: "BUILDING · release to drop")
+                                  : L("light.build.stage", en: "BUILD · drop in {n}",
                                       ["n": (f?.buildBeatsLeft ?? 0).rounded(.up).trapFreeInt()]))
                         .labelStyle(12, color: Tokens.hi, tracking: 2)
                         .monospacedDigit()
@@ -359,12 +358,11 @@ struct LightSourceMenu: View {
             } label: { EmptyView() }
             .pickerStyle(.inline)
         } label: {
-            Text(L("light.follow", en: "Follow: {s}", ja: "連動：{s}", ["s": LightNames.source(m.source)]))
+            Text(L("light.follow", en: "Follow: {s}", ["s": LightNames.source(m.source)]))
         }
         .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize()
         .font(Typo.small).foregroundStyle(Tokens.text)
-        .help(L("light.follow.help", en: "Which decks the lights follow. Summit decks: this app's players. Pro DJ Link: CDJ-3000s on the network (shows load for tracks matched to your library; others get the autoloop).",
-                ja: "照明が連動するデッキ。Summit のデッキ：このアプリのプレーヤー。Pro DJ Link：ネットワーク上の CDJ-3000（ライブラリと一致した曲はショー、その他は自動ループ）。"))
+        .help(L("light.follow.help", en: "Which decks the lights follow. Summit decks: this app's players. Pro DJ Link: CDJ-3000s on the network (shows load for tracks matched to your library; others get the autoloop)."))
     }
 }
 
@@ -377,7 +375,7 @@ struct LightSourceStatusText: View {
                 "\(d.player.map { "CDJ \($0)" } ?? performDeckLetter(i)) \(LightNames.sourceWhy(d.why))"
             }
             let link = s.source == .prodjlink && !s.link_running
-                ? L("light.src.noLink", en: "Pro DJ Link not running", ja: "Pro DJ Link 未接続") : nil
+                ? L("light.src.noLink", en: "Pro DJ Link not running") : nil
             Text(([link].compactMap { $0 } + decks).joined(separator: "  ·  "))
                 .font(Typo.small).foregroundStyle(link != nil ? Tokens.danger : Tokens.muted).lineLimit(1)
         }
@@ -387,17 +385,17 @@ struct LightSourceStatusText: View {
 extension LightNames {
     static func source(_ s: Lighting.Source) -> String {
         switch s {
-        case .engine: L("light.src.engine", en: "Summit decks", ja: "Summit のデッキ")
-        case .prodjlink: L("light.src.link", en: "Pro DJ Link", ja: "Pro DJ Link")
+        case .engine: L("light.src.engine", en: "Summit decks")
+        case .prodjlink: L("light.src.link", en: "Pro DJ Link")
         }
     }
     static func sourceWhy(_ w: String) -> String {
         switch w {
-        case "show": L("light.src.show", en: "show", ja: "ショー")
-        case "no match": L("light.src.nomatch", en: "no library match", ja: "ライブラリに一致なし")
-        case "no show for this track": L("light.src.noshow", en: "no show (autoloop)", ja: "ショーなし（自動ループ）")
-        case "beats only": L("light.src.beats", en: "beats only", ja: "ビートのみ")
-        case "no player": L("light.src.noplayer", en: "no player", ja: "プレーヤーなし")
+        case "show": L("light.src.show", en: "show")
+        case "no match": L("light.src.nomatch", en: "no library match")
+        case "no show for this track": L("light.src.noshow", en: "no show (autoloop)")
+        case "beats only": L("light.src.beats", en: "beats only")
+        case "no player": L("light.src.noplayer", en: "no player")
         default: w
         }
     }
@@ -416,24 +414,24 @@ struct LightBuildInspector: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.s2) {
             HStack {
-                Text(L("light.build.title", en: "Build", ja: "ビルド")).labelStyle(11, color: LightBuildLook.color, tracking: 1.5)
+                Text(L("light.build.title", en: "Build")).labelStyle(11, color: LightBuildLook.color, tracking: 1.5)
                 Text("\(time(doc.seconds(seg.start)))–\(time(doc.seconds(seg.end - seg.hit(doc))))")
                     .font(Typo.mono(10.5)).foregroundStyle(Tokens.muted)
                 if seg.params.user != true {
-                    Text(L("light.build.generated", en: "generated", ja: "自動生成")).font(Typo.small).foregroundStyle(Tokens.faint)
+                    Text(L("light.build.generated", en: "generated")).font(Typo.small).foregroundStyle(Tokens.faint)
                 }
                 Spacer()
             }
-            slider(L("light.build.intensity", en: "Intensity", ja: "明るさ"), \.intensity)
-            slider(L("light.build.strobe", en: "Strobe", ja: "ストロボ"), \.strobe)
-            slider(L("light.build.movement", en: "Movement", ja: "動き"), \.movement)
-            slider(L("light.build.desat", en: "Wash to white", ja: "白へのフェード"), \.desaturate)
-            Toggle(L("light.build.tension", en: "Tension: room dims, only the chase pulses", ja: "テンション：全体を落とし、チェイスだけ脈打つ"),
+            slider(L("light.build.intensity", en: "Intensity"), \.intensity)
+            slider(L("light.build.strobe", en: "Strobe"), \.strobe)
+            slider(L("light.build.movement", en: "Movement"), \.movement)
+            slider(L("light.build.desat", en: "Wash to white"), \.desaturate)
+            Toggle(L("light.build.tension", en: "Tension: room dims, only the chase pulses"),
                    isOn: Binding(get: { p.tension }, set: { p.tension = $0; commit() }))
-            Toggle(L("light.build.fog", en: "Fog burst near the end (if fog is armed)", ja: "終盤にフォグ（フォグ有効時）"),
+            Toggle(L("light.build.fog", en: "Fog burst near the end (if fog is armed)"),
                    isOn: Binding(get: { p.fog }, set: { p.fog = $0; commit() }))
             HStack {
-                Text(L("light.build.release", en: "At the drop", ja: "ドロップ時")).font(Typo.small).foregroundStyle(Tokens.muted)
+                Text(L("light.build.release", en: "At the drop")).font(Typo.small).foregroundStyle(Tokens.muted)
                 Picker("", selection: Binding(get: { p.release }, set: { p.release = $0; commit() })) {
                     ForEach(Lighting.BuildRelease.allCases, id: \.self) { Text(Self.releaseName($0)).tag($0) }
                 }
@@ -441,10 +439,10 @@ struct LightBuildInspector: View {
             }
             Hairline(color: Tokens.lineSoft)
             HStack {
-                Text(L("light.build.editHint", en: "Drag to move · drag the edges to resize", ja: "ドラッグで移動・端をドラッグで長さ変更"))
+                Text(L("light.build.editHint", en: "Drag to move · drag the edges to resize"))
                     .font(Typo.small).foregroundStyle(Tokens.faint)
                 Spacer()
-                Button(L("light.build.delete", en: "Delete", ja: "削除")) { m.deleteBuild(id, seg) }
+                Button(L("light.build.delete", en: "Delete")) { m.deleteBuild(id, seg) }
                     .buttonStyle(FlatButtonStyle(.danger, compact: true))
             }
         }
@@ -470,10 +468,10 @@ struct LightBuildInspector: View {
 
     static func releaseName(_ r: Lighting.BuildRelease) -> String {
         switch r {
-        case .hit: L("light.rel.hit", en: "Hit", ja: "ヒット")
-        case .blackout_hit: L("light.rel.blackout", en: "Black beat, then hit", ja: "1拍暗転してヒット")
-        case .hold_hit: L("light.rel.hold", en: "Hold, then hit", ja: "ホールドしてヒット")
-        case .straight: L("light.rel.straight", en: "Straight into the drop", ja: "そのままドロップへ")
+        case .hit: L("light.rel.hit", en: "Hit")
+        case .blackout_hit: L("light.rel.blackout", en: "Black beat, then hit")
+        case .hold_hit: L("light.rel.hold", en: "Hold, then hit")
+        case .straight: L("light.rel.straight", en: "Straight into the drop")
         }
     }
 
@@ -490,12 +488,11 @@ struct LightOffOverlay: View {
             Color.black.opacity(0.55)
             VStack(spacing: Tokens.s3) {
                 Image(systemName: "lightbulb.slash").font(.system(size: 26, weight: .light)).foregroundStyle(Tokens.muted)
-                Text(L("light.offOverlay", en: "Lighting is off · this is a demo preview", ja: "照明はオフです・これはデモ表示です"))
+                Text(L("light.offOverlay", en: "Lighting is off · this is a demo preview"))
                     .font(Typo.body(15, .medium)).foregroundStyle(Tokens.hi)
-                Text(L("light.offOverlay.sub", en: "Turn it on to see your tracks' shows, builds and colours follow the decks. Playing a track here turns it on too.",
-                       ja: "オンにすると、曲のショー・ビルド・色がデッキに合わせて表示されます。ここで曲を再生してもオンになります。"))
+                Text(L("light.offOverlay.sub", en: "Turn it on to see your tracks' shows, builds and colours follow the decks. Playing a track here turns it on too."))
                     .font(Typo.small).foregroundStyle(Tokens.text).multilineTextAlignment(.center).frame(maxWidth: 420)
-                Button { m.turnOn() } label: { Label(L("light.turnOn", en: "Turn Lighting On", ja: "照明をオンにする"), systemImage: "power") }
+                Button { m.turnOn() } label: { Label(L("light.turnOn", en: "Turn Lighting On"), systemImage: "power") }
                     .buttonStyle(FlatButtonStyle(.primary))
                     .fixedSize()
                     .disabled(m.starting)

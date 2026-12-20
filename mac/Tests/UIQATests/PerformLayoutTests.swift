@@ -5,7 +5,7 @@ import Testing
 @testable import Summit
 
 /// [fixperf] Perform and the shared track browser (Perform's lower half and the Lighting screen's right panel) at every
-/// full-screen size, 2 and 4 decks (English; Japanese was dropped), in the screen's default state (no controller connected, the
+/// full-screen size, 2 and 4 decks (English), in the screen's default state (no controller connected, the
 /// user never touched the Controller panel):
 /// - nothing in the browser header truncates (list title, search placeholder, legend) and Matches / Shift match /
 ///   Pairs / Pair keep their labels;
@@ -104,14 +104,12 @@ extension UIQA {
         #expect(rows >= CGFloat(minRows), "\(tag): browser shows \(String(format: "%.1f", rows)) rows (\(Int(t.height)) pt), want ≥ \(minRows)")
     }
 
-    @Test(arguments: [2, 4], [Lang.en])
-    func performKeepsEveryControlAndTheBrowser(_ decks: Int, _ lang: Lang) async throws {
+    @Test(arguments: [2, 4])
+    func performKeepsEveryControlAndTheBrowser(_ decks: Int) async throws {
         try await SharedStateGate.run {
         try await Self.withDefaults {
         UIQAEnv.setUp()
-        let was = Localizer.shared.lang
-        Localizer.shared.setTemporarily(lang)
-        defer { Localizer.shared.setTemporarily(was); PerformModel.shared.deckCount = 2 }
+        defer { PerformModel.shared.deckCount = 2 }
         PerformModel.shared.deckCount = decks
         try await Self.load(decks)
         for size in UIHost.fullScreenSizes {
@@ -120,9 +118,9 @@ extension UIQA {
             let h = UIHost(size: size) { RootView().environment(app) }
             await Task.yield()
             h.pump(0.8)
-            let tag = "Perform \(Int(size.width))×\(Int(size.height)) \(decks) decks \(lang.rawValue)"
+            let tag = "Perform \(Int(size.width))×\(Int(size.height)) \(decks) decks"
             #expect(h.actualSize == size)
-            Self.shot(h, "perform-\(Int(size.width))x\(Int(size.height))-\(decks)decks-\(lang.rawValue)")
+            Self.shot(h, "perform-\(Int(size.width))x\(Int(size.height))-\(decks)decks")
             Self.checkHeader(h, tag, labels: true)
             Self.checkRows(h, tag)
             let cols = Self.cutColumns(h, ["genre", "time", "bpm", "key"])
@@ -155,14 +153,12 @@ extension UIQA {
         }
     }
 
-    @Test(arguments: [2, 4], [Lang.en])
-    func lightingBrowserFitsItsPanel(_ decks: Int, _ lang: Lang) async throws {
+    @Test(arguments: [2, 4])
+    func lightingBrowserFitsItsPanel(_ decks: Int) async throws {
         try await SharedStateGate.run {
         try await Self.withDefaults {
         UIQAEnv.setUp()
-        let was = Localizer.shared.lang
-        Localizer.shared.setTemporarily(lang)
-        defer { Localizer.shared.setTemporarily(was); PerformModel.shared.deckCount = 2 }
+        defer { PerformModel.shared.deckCount = 2 }
         PerformModel.shared.deckCount = decks
         try await Self.load(decks)
         for size in UIHost.fullScreenSizes {
@@ -173,8 +169,8 @@ extension UIQA {
                 UserDefaults.standard.set(w, forKey: "light.panelWidth")
                 await Task.yield()
                 h.pump(0.6)
-                let tag = "Lighting \(Int(size.width))×\(Int(size.height)) \(decks) decks \(lang.rawValue) panel \(name)"
-                Self.shot(h, "lighting-\(Int(size.width))x\(Int(size.height))-\(decks)decks-\(lang.rawValue)-panel\(name.replacingOccurrences(of: "%", with: "pct"))")
+                let tag = "Lighting \(Int(size.width))×\(Int(size.height)) \(decks) decks panel \(name)"
+                Self.shot(h, "lighting-\(Int(size.width))x\(Int(size.height))-\(decks)decks-panel\(name.replacingOccurrences(of: "%", with: "pct"))")
                 Self.checkHeader(h, tag, labels: false)
                 Self.checkRows(h, tag)
                 if name != "280" {

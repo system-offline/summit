@@ -19,8 +19,7 @@ struct LightGenerateSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.s3) {
             Text(title).font(Typo.body(14, .semibold)).foregroundStyle(Tokens.hi).lineLimit(2)
-            Text(L("light.sheet.sub2", en: "A scripted show in about a second. Generate keeps a show's variation, so only what you change differs; Undo (⌘Z) brings the old one back.",
-                   ja: "約 1 秒でショーを作ります。「生成」はバリエーションを保つので、変えた設定だけが変わります。取り消し（⌘Z）で元に戻せます。"))
+            Text(L("light.sheet.sub2", en: "A scripted show in about a second. Generate keeps a show's variation, so only what you change differs; Undo (⌘Z) brings the old one back."))
                 .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             Hairline()
             ScrollView {
@@ -51,12 +50,12 @@ struct LightGenerateSheet: View {
 
     @ViewBuilder private var settings: some View {
         VStack(alignment: .leading, spacing: Tokens.s3) {
-            row(L("light.sheet.style", en: "Style", ja: "スタイル")) {
+            row(L("light.sheet.style", en: "Style")) {
                 Segmented(selection: Binding(get: { p.style }, set: { p = .preset($0) }),
                           options: LightGenParams.styles.map { ($0, LightNames.style($0)) }, compact: true)
                     .fixedSize()
             }
-            row(L("light.sheet.palette", en: "Palette", ja: "パレット")) {
+            row(L("light.sheet.palette", en: "Palette")) {
                 Picker("", selection: $p.palette) {
                     ForEach(LightGenParams.palettes, id: \.self) { Text(LightNames.palette($0)).tag($0) }
                 }
@@ -65,20 +64,20 @@ struct LightGenerateSheet: View {
             LVariationRow(p: $p, ids: ids, stored: stored)   // [seeds] variation number + locks (LightVariation.swift)
             LSchemePicker(p: $p)   // [schemes] colour scheme (LightSchemes.swift)
             LIdeasRow(p: $p, ids: ids)   // [ideas] what Auto picks per track + Boldness (LightIdeas.swift)
-            slider(L("light.sheet.intensity", en: "Intensity", ja: "明るさ"), $p.intensity, 0.2...1,
-                   L("light.sheet.intensity.h", en: "Overall level", ja: "全体の明るさ"))
-            slider(L("light.sheet.strobe", en: "Strobe", ja: "ストロボ"), $p.strobe, 0...1,
-                   L("light.sheet.strobe.h", en: "0 = never · ½ = drop hits and build ends · 1 = every impact", ja: "0＝なし・½＝ドロップとビルド終わり・1＝すべてのヒット"))
-            slider(L("light.sheet.movement", en: "Movement", ja: "動き"), $p.movement, 0...1,
-                   L("light.sheet.movement.h", en: "0 = calm washes · 1 = busy chases, runs and sparkle", ja: "0＝落ち着いたウォッシュ・1＝にぎやかなチェイス"))
+            slider(L("light.sheet.intensity", en: "Intensity"), $p.intensity, 0.2...1,
+                   L("light.sheet.intensity.h", en: "Overall level"))
+            slider(L("light.sheet.strobe", en: "Strobe"), $p.strobe, 0...1,
+                   L("light.sheet.strobe.h", en: "0 = never · ½ = drop hits and build ends · 1 = every impact"))
+            slider(L("light.sheet.movement", en: "Movement"), $p.movement, 0...1,
+                   L("light.sheet.movement.h", en: "0 = calm washes · 1 = busy chases, runs and sparkle"))
             LMotionRow(p: $p)   // [motion] moves across the rig: auto / off + one chip per move (LightMotion.swift)
             LSpatialPixelRow(p: $p)   // [spatial] Pixel effects: auto / on / off (LightSpatial.swift)
             // [ideas] everything per block (and the finer knobs) behind one disclosure, collapsed by default
             Button { advanced.toggle() } label: {
                 HStack(spacing: 4) {
                     Image(systemName: advanced ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold))
-                    Text(L("light.sheet.adv", en: "Advanced", ja: "詳細設定")).labelStyle(10)
-                    Text(L("light.sheet.adv.h", en: "colour variety, chase, builds, pixels, every block by hand", ja: "色の変化・チェイス・ビルド・ピクセル・ブロックの手動設定"))
+                    Text(L("light.sheet.adv", en: "Advanced")).labelStyle(10)
+                    Text(L("light.sheet.adv.h", en: "colour variety, chase, builds, pixels, every block by hand"))
                         .font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1)
                 }
             }
@@ -91,27 +90,27 @@ struct LightGenerateSheet: View {
 
     @ViewBuilder private var footer: some View {
             HStack {
-                Button(L("light.sheet.reset", en: "Reset to {s}", ja: "{s} に戻す", ["s": LightNames.style(p.style)])) { p = .preset(p.style) }
+                Button(L("light.sheet.reset", en: "Reset to {s}", ["s": LightNames.style(p.style)])) { p = .preset(p.style) }
                     .buttonStyle(FlatButtonStyle(.ghost, compact: true)).disabled(p.isPreset)
                 Spacer()
-                Button(L("cancel", en: "Cancel", ja: "キャンセル")) { dismiss() }
+                Button(L("cancel", en: "Cancel")) { dismiss() }
                     .buttonStyle(FlatButtonStyle(.outline)).keyboardShortcut(.cancelAction)
                 // [seeds] New variation: rolls the seed (locked parts stay)
                 if hasShows {
                     Button { go(newVariation: true) } label: {
-                        Label(L("lv.new", en: "New variation", ja: "新しいバリエーション"), systemImage: "dice")
+                        Label(L("lv.new", en: "New variation"), systemImage: "dice")
                     }
                     .buttonStyle(FlatButtonStyle(.outline))
                     .disabled(ids.isEmpty || (ids.count == 1 && p.locks.seed))
-                    .help(ids.count == 1 && p.locks.seed ? L("lv.locked", en: "The variation is locked", ja: "バリエーションは固定されています")
-                                                         : L("lv.new.h2", en: "Roll a new variation (locked Motif / Scheme stay)", ja: "新しいバリエーションを作ります（固定したモチーフ・配色は保持）"))
+                    .help(ids.count == 1 && p.locks.seed ? L("lv.locked", en: "The variation is locked")
+                                                         : L("lv.new.h2", en: "Roll a new variation (locked Motif / Scheme stay)"))
                 }
                 Button { go(newVariation: false) } label: {
-                    Text(ids.count == 1 ? L("light.sheet.go", en: "Generate", ja: "生成") : L("light.sheet.goN", en: "Generate {n}", ja: "{n} 曲を生成", ["n": ids.count]))
+                    Text(ids.count == 1 ? L("light.sheet.go", en: "Generate") : L("light.sheet.goN", en: "Generate {n}", ["n": ids.count]))
                 }
                 .buttonStyle(FlatButtonStyle(.primary)).keyboardShortcut(.defaultAction)
                 .disabled(ids.isEmpty)
-                .help(hasShows ? L("lv.keep", en: "Keeps this variation: only what you changed differs", ja: "このバリエーションを保ち、変えた設定だけが変わります") : "")
+                .help(hasShows ? L("lv.keep", en: "Keeps this variation: only what you changed differs") : "")
             }
     }
 
@@ -127,22 +126,21 @@ struct LightGenerateSheet: View {
     }
 
     @ViewBuilder private var advancedContent: some View {
-            slider(L("light.sheet.variety", en: "Colour variety", ja: "色の変化"), $p.colour_variety, 0...1,
-                   L("light.sheet.variety.h", en: "0 = one palette per track · ½ = per section · 1 = per phrase", ja: "0＝曲ごと・½＝セクションごと・1＝フレーズごと"))
-            slider(L("light.sheet.chase", en: "Chase speed", ja: "チェイス速度"), $p.chase_speed, 0.25...4,
-                   L("light.sheet.chase.h", en: "× the beat (snaps to musical steps)", ja: "ビートの倍率（音楽的な刻みに丸めます）"), format: { String(format: "×%.2g", $0) })
-            slider(L("light.sheet.build", en: "Build drama", ja: "ビルドの演出"), $p.build_drama, 0...1,
-                   L("light.sheet.build.h2", en: "0 = simple chase into drops · 1 = 16-bar builds: strobe ramp, wash to white",
-                     ja: "0＝シンプルなチェイス・1＝16小節のビルド（ストロボ加速・白へ）"))
+            slider(L("light.sheet.variety", en: "Colour variety"), $p.colour_variety, 0...1,
+                   L("light.sheet.variety.h", en: "0 = one palette per track · ½ = per section · 1 = per phrase"))
+            slider(L("light.sheet.chase", en: "Chase speed"), $p.chase_speed, 0.25...4,
+                   L("light.sheet.chase.h", en: "× the beat (snaps to musical steps)"), format: { String(format: "×%.2g", $0) })
+            slider(L("light.sheet.build", en: "Build drama"), $p.build_drama, 0...1,
+                   L("light.sheet.build.h2", en: "0 = simple chase into drops · 1 = 16-bar builds: strobe ramp, wash to white"))
             // [pixels] pixel-bar patterns (LightPixelGallery.swift)
-            slider(L("px.sheet.amount", en: "Pixel patterns", ja: "ピクセル"), LightPixelStyle.amount($p), 0...1,
-                   L("px.sheet.amount.h", en: "Bars: 0 = no patterns · 1 = waterfall, shockwave… every phrase", ja: "バー：0＝なし・1＝全フレーズで滝や衝撃波など"))
-            slider(L("px.sheet.variety", en: "Pattern variety", ja: "パターンの変化"), LightPixelStyle.variety($p), 0...1,
-                   L("px.sheet.variety.h", en: "0 = one per section kind · 1 = new every phrase, wild ones too", ja: "0＝セクションの種類ごと・1＝フレーズごと（派手なものも）"))
+            slider(L("px.sheet.amount", en: "Pixel patterns"), LightPixelStyle.amount($p), 0...1,
+                   L("px.sheet.amount.h", en: "Bars: 0 = no patterns · 1 = waterfall, shockwave… every phrase"))
+            slider(L("px.sheet.variety", en: "Pattern variety"), LightPixelStyle.variety($p), 0...1,
+                   L("px.sheet.variety.h", en: "0 = one per section kind · 1 = new every phrase, wild ones too"))
             row("") {
                 VStack(alignment: .leading, spacing: 6) {
-                    Toggle(L("light.sheet.bbd", en: "Blackout on the beat before each drop", ja: "ドロップ直前の 1 拍を暗転"), isOn: $p.blackout_before_drop)
-                    Toggle(L("light.sheet.dark", en: "Keep quiet intros dark", ja: "静かなイントロは暗く"), isOn: $p.dark_intro)
+                    Toggle(L("light.sheet.bbd", en: "Blackout on the beat before each drop"), isOn: $p.blackout_before_drop)
+                    Toggle(L("light.sheet.dark", en: "Keep quiet intros dark"), isOn: $p.dark_intro)
                     LAccentSafeRow(p: $p)   // [accents]
                 }
                 .toggleStyle(.checkbox).font(Typo.small)
@@ -153,10 +151,10 @@ struct LightGenerateSheet: View {
 
     private var title: String {
         if ids.count == 1, let t = app.library.track(id: ids[0]) {
-            return (m.shows[ids[0]] == nil ? L("light.sheet.t1", en: "Light show for “{t}”", ja: "「{t}」のライトショー", ["t": t.title])
-                                           : L("light.sheet.re1", en: "Regenerate “{t}”", ja: "「{t}」を再生成", ["t": t.title]))
+            return (m.shows[ids[0]] == nil ? L("light.sheet.t1", en: "Light show for “{t}”", ["t": t.title])
+                                           : L("light.sheet.re1", en: "Regenerate “{t}”", ["t": t.title]))
         }
-        return L("light.sheet.tN", en: "Light shows for {n} tracks", ja: "{n} 曲のライトショー", ["n": ids.count])
+        return L("light.sheet.tN", en: "Light shows for {n} tracks", ["n": ids.count])
     }
 
     private func row<C: View>(_ label: String, @ViewBuilder _ c: () -> C) -> some View {

@@ -8,7 +8,6 @@ extension Lighting {
     public struct BlockParamSpec: Decodable, Sendable, Hashable {
         public var key: String
         public var label: String
-        public var label_ja: String
         /// "toggle" | "slider" | "choice" | "kelvin" | "color"
         public var kind: String
         public var min: Double?
@@ -20,9 +19,7 @@ extension Lighting {
         public var id: String
         public var number: Int
         public var name: String
-        public var name_ja: String
         public var summary: String
-        public var summary_ja: String
         /// "show" (generated cues), "live" (a pad), "set" (the set clock).
         public var surfaces: [String]
         public var params: [BlockParamSpec]

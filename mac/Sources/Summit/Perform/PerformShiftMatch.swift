@@ -227,68 +227,64 @@ final class PerformShiftStore {
 
 @MainActor
 enum PerfShiftS {
-    private static func t(_ k: String, _ en: String, _ ja: String, _ v: [String: CustomStringConvertible] = [:]) -> String {
-        L("perform.shift." + k, en: en, ja: ja, v)
+    private static func t(_ k: String, _ en: String, _ v: [String: CustomStringConvertible] = [:]) -> String {
+        L("perform.shift." + k, en: en, v)
     }
-    static var title: String { t("title", "Shift match", "ピッチ相性") }
+    static var title: String { t("title", "Shift match") }
     static var help: String {
-        t("help", "Tracks that land in a fitting key when you play them at the deck's tempo with keylock off — no keylock, cleaner sound. Slower tracks sped up come first.",
-          "キーロックなしでデッキのテンポに合わせると、合うキーになる曲。キーロック不要で音がきれいです。遅い曲を速める組み合わせを優先します。")
+        t("help", "Tracks that land in a fitting key when you play them at the deck's tempo with keylock off — no keylock, cleaner sound. Slower tracks sped up come first.")
     }
-    static var noDeck: String { t("noDeck", "Load a track onto a deck first: Shift match compares with it", "先にデッキに曲を読み込んでください（ピッチ相性はその曲と比較します）") }
-    static var noCore: String { t("noCore", "Shift match needs Summit's library database", "ピッチ相性にはSummitのライブラリデータベースが必要です") }
-    static var column: String { t("column", "Shift", "シフト") }
+    static var noDeck: String { t("noDeck", "Load a track onto a deck first: Shift match compares with it") }
+    static var noCore: String { t("noCore", "Shift match needs Summit's library database") }
+    static var column: String { t("column", "Shift") }
     static func legend(_ ref: PerformShiftRef) -> String {
-        if let d = ref.deck { return t("legend", "Lilac = fits deck {d} when shifted", "薄紫＝シフトでデッキ{d}に合う", ["d": performDeckLetter(d)]) }
-        return t("legendPinned", "Lilac = fits “{t}” when shifted", "薄紫＝シフトで「{t}」に合う", ["t": ref.title])
+        if let d = ref.deck { return t("legend", "Lilac = fits deck {d} when shifted", ["d": performDeckLetter(d)]) }
+        return t("legendPinned", "Lilac = fits “{t}” when shifted", ["t": ref.title])
     }
     static func legendHelp(_ ref: PerformShiftRef) -> String {
         t("legendHelp", "Lilac rows fit {r} ({k}) once played at its tempo without keylock. The Shift column shows the tempo change, the key it becomes, and how far off pitch it lands (dot in the middle = in tune).",
-          "薄紫の行は、キーロックなしで{r}（{k}）のテンポに合わせると合う曲です。シフト列はテンポ変化、変化後のキー、ピッチのずれ（点が中央＝ぴったり）を示します。",
           ["r": refName(ref), "k": ref.heardKey ?? "—"])
     }
     static func refName(_ ref: PerformShiftRef) -> String {
-        if let d = ref.deck { return t("refDeck", "deck {d}", "デッキ{d}", ["d": performDeckLetter(d)]) }
+        if let d = ref.deck { return t("refDeck", "deck {d}", ["d": performDeckLetter(d)]) }
         return "“\(ref.title)”"
     }
-    static func pinned(_ title: String) -> String { t("pinned", "Shift matches for “{t}”", "「{t}」のピッチ相性", ["t": title]) }
-    static var unpin: String { t("unpin", "Back to the deck", "デッキに戻す") }
-    static var options: String { t("options", "Shift match options", "ピッチ相性の設定") }
-    static var upOnly: String { t("upOnly", "Speed-ups only", "速める曲だけ") }
-    static var upOnlyHelp: String { t("upOnlyHelp", "Only tracks that get faster (slower songs sped up)", "テンポが上がる曲だけ（遅い曲を速める）") }
-    static var maxUp: String { t("maxUp", "Speed up at most", "速める上限") }
-    static var maxDown: String { t("maxDown", "Slow down at most", "遅くする上限") }
-    static var extended: String { t("extended", "Also energy boost (+2) and diagonal moves", "エナジーブースト（+2）と斜め移動も含める") }
+    static func pinned(_ title: String) -> String { t("pinned", "Shift matches for “{t}”", ["t": title]) }
+    static var unpin: String { t("unpin", "Back to the deck") }
+    static var options: String { t("options", "Shift match options") }
+    static var upOnly: String { t("upOnly", "Speed-ups only") }
+    static var upOnlyHelp: String { t("upOnlyHelp", "Only tracks that get faster (slower songs sped up)") }
+    static var maxUp: String { t("maxUp", "Speed up at most") }
+    static var maxDown: String { t("maxDown", "Slow down at most") }
+    static var extended: String { t("extended", "Also energy boost (+2) and diagonal moves") }
     static var cleanerNote: String {
-        t("cleanerNote", "1% tempo ≈ 17 cents of pitch; a semitone is ±5.9%. Speed-ups are ranked first; under 30 cents is good, 30–50 is borderline (amber).",
-          "テンポ1% ≈ ピッチ17セント。半音は±5.9%。速める方を上位に。30セント以下は良好、30〜50は微妙（琥珀色）。")
+        t("cleanerNote", "1% tempo ≈ 17 cents of pitch; a semitone is ±5.9%. Speed-ups are ranked first; under 30 cents is good, 30–50 is borderline (amber).")
     }
-    static var noFitsTitle: String { t("noFitsTitle", "Nothing fits when shifted", "シフトで合う曲がありません") }
+    static var noFitsTitle: String { t("noFitsTitle", "Nothing fits when shifted") }
     static var noFits: String {
-        t("noFits", "No track here lands in a fitting key at this tempo. Allow a bigger tempo change in the options, or turn Shift match off.",
-          "このテンポで合うキーになる曲がありません。設定でテンポ変化の上限を広げるか、ピッチ相性をオフにしてください。")
+        t("noFits", "No track here lands in a fitting key at this tempo. Allow a bigger tempo change in the options, or turn Shift match off.")
     }
-    static var off: String { t("off", "Turn off Shift match", "ピッチ相性をオフ") }
-    static var find: String { t("find", "Find Shift Matches", "ピッチ相性の曲を探す") }
-    static var match: String { t("match", "Match tempo, keylock off", "テンポを合わせる（キーロック解除）") }
+    static var off: String { t("off", "Turn off Shift match") }
+    static var find: String { t("find", "Find Shift Matches") }
+    static var match: String { t("match", "Match tempo, keylock off") }
     static func offer(_ d: Int, _ h: PerformShiftHit) -> String {
         h.tempoPct >= 0
-            ? t("offerUp", "Deck {d} fits when sped up {p} ({k}, {c} c)", "デッキ{d}は{p}速めると合います（{k}、{c}セント）",
+            ? t("offerUp", "Deck {d} fits when sped up {p} ({k}, {c} c)",
                 ["d": performDeckLetter(d), "p": h.pctText, "k": h.keyText, "c": h.centsOff.rounded().trapFreeInt()])
-            : t("offerDown", "Deck {d} fits when slowed {p} ({k}, {c} c)", "デッキ{d}は{p}遅くすると合います（{k}、{c}セント）",
+            : t("offerDown", "Deck {d} fits when slowed {p} ({k}, {c} c)",
                 ["d": performDeckLetter(d), "p": h.pctText, "k": h.keyText, "c": h.centsOff.rounded().trapFreeInt()])
     }
-    static func applied(_ d: Int) -> String { t("applied", "Deck {d}: tempo matched, keylock off", "デッキ{d}：テンポを合わせ、キーロックを解除", ["d": performDeckLetter(d)]) }
-    static var dismiss: String { t("dismiss", "Dismiss", "閉じる") }
+    static func applied(_ d: Int) -> String { t("applied", "Deck {d}: tempo matched, keylock off", ["d": performDeckLetter(d)]) }
+    static var dismiss: String { t("dismiss", "Dismiss") }
 
     static func relation(_ r: String) -> String {
         switch r {
-        case "same": return t("rel.same", "same key", "同じキー")
-        case "relative": return t("rel.relative", "relative major/minor", "平行調")
-        case "up": return t("rel.up", "one step up the wheel", "ホイールで1つ上")
-        case "down": return t("rel.down", "one step down the wheel", "ホイールで1つ下")
-        case "boost": return t("rel.boost", "energy boost (+2)", "エナジーブースト（+2）")
-        default: return t("rel.diagonal", "diagonal move", "斜め移動")
+        case "same": return t("rel.same", "same key")
+        case "relative": return t("rel.relative", "relative major/minor")
+        case "up": return t("rel.up", "one step up the wheel")
+        case "down": return t("rel.down", "one step down the wheel")
+        case "boost": return t("rel.boost", "energy boost (+2)")
+        default: return t("rel.diagonal", "diagonal move")
         }
     }
 
@@ -296,21 +292,21 @@ enum PerfShiftS {
     static func tooltip(_ h: PerformShiftHit, _ ref: PerformShiftRef) -> String {
         let pct = String(format: "%.1f%%", abs(h.tempoPct))
         let c = h.centsOff.rounded().trapFreeInt()
-        let cents = c < 5 ? t("inTune", "in tune", "ほぼぴったり")
-            : (c > 30 ? t("centsBorder", "{c} cents off (borderline)", "{c}セントずれ（微妙）", ["c": c]) : t("cents", "{c} cents off", "{c}セントずれ", ["c": c]))
+        let cents = c < 5 ? t("inTune", "in tune")
+            : (c > 30 ? t("centsBorder", "{c} cents off (borderline)", ["c": c]) : t("cents", "{c} cents off", ["c": c]))
         let fits: String
         if let d = ref.deck {
-            fits = t("fitsDeck", "fits deck {d}'s {k}", "デッキ{d}の{k}に合う", ["d": performDeckLetter(d), "k": h.refKey])
+            fits = t("fitsDeck", "fits deck {d}'s {k}", ["d": performDeckLetter(d), "k": h.refKey])
         } else {
-            fits = t("fitsTrack", "fits “{t}” ({k})", "「{t}」（{k}）に合う", ["t": ref.title, "k": h.refKey])
+            fits = t("fitsTrack", "fits “{t}” ({k})", ["t": ref.title, "k": h.refKey])
         }
         var s = h.tempoPct >= 0
-            ? t("tipUp", "Speed up {p} without keylock → key becomes {k}, {c}; {f} ({r}).", "キーロックなしで{p}速める → キーは{k}、{c}。{f}（{r}）。",
+            ? t("tipUp", "Speed up {p} without keylock → key becomes {k}, {c}; {f} ({r}).",
                 ["p": pct, "k": h.effectiveKey, "c": cents, "f": fits, "r": relation(h.relation)])
-            : t("tipDown", "Slow down {p} without keylock → key becomes {k}, {c}; {f} ({r}).", "キーロックなしで{p}遅くする → キーは{k}、{c}。{f}（{r}）。",
+            : t("tipDown", "Slow down {p} without keylock → key becomes {k}, {c}; {f} ({r}).",
                 ["p": pct, "k": h.effectiveKey, "c": cents, "f": fits, "r": relation(h.relation)])
-        if h.timeMult == 2 { s += " " + t("double", "Counted at double time ({b} BPM → {x}).", "倍テンポで数えます（{b} BPM → {x}）。", ["b": fmt(h.bpm), "x": fmt(h.bpm * 2)]) }
-        if h.timeMult == 0.5 { s += " " + t("half", "Counted at half time ({b} BPM → {x}).", "半分のテンポで数えます（{b} BPM → {x}）。", ["b": fmt(h.bpm), "x": fmt(h.bpm / 2)]) }
+        if h.timeMult == 2 { s += " " + t("double", "Counted at double time ({b} BPM → {x}).", ["b": fmt(h.bpm), "x": fmt(h.bpm * 2)]) }
+        if h.timeMult == 0.5 { s += " " + t("half", "Counted at half time ({b} BPM → {x}).", ["b": fmt(h.bpm), "x": fmt(h.bpm / 2)]) }
         return s
     }
     private static func fmt(_ b: Double) -> String { b.rounded() == b ? String(Int(b)) : String(format: "%.1f", b) }

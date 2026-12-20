@@ -99,7 +99,7 @@ struct LibraryView: View {
                           tip: Strings.libArtistsCount(library.artists.count), on: tab == .artists) {
                     if tab != .artists { router.go(.library, BrowseModel.Tab.artists.rawValue) }
                 }
-                TabButton(title: L("lib.songsTab", en: "Songs", ja: "曲一覧"), count: library.tracks.count, showCount: !narrow,
+                TabButton(title: L("lib.songsTab", en: "Songs"), count: library.tracks.count, showCount: !narrow,
                           tip: L("nTracks", ["n": library.tracks.count.formatted()]), on: tab == .songs) {
                     if tab != .songs { router.go(.library, BrowseModel.Tab.songs.rawValue) }
                 }
@@ -182,7 +182,7 @@ enum LibraryQueue {
     static func label(_ tab: BrowseModel.Tab) -> String {
         switch tab {
         case .artists: return BrowseModel.shared.artist ?? L("artists")
-        case .songs: return L("lib.songsTab", en: "Songs", ja: "曲一覧")
+        case .songs: return L("lib.songsTab", en: "Songs")
         case .liked: return L("tab.liked")
         }
     }
@@ -228,7 +228,7 @@ struct SongsPane: View {
             if tracks.isEmpty {
                 if tab == .liked && !filtering {
                     EmptyState(L("noLiked"), symbol: "heart", message: Strings.libNoLikedMsg,
-                               actionTitle: L("lib.songsTab", en: "Songs", ja: "曲一覧")) { router.go(.library, BrowseModel.Tab.songs.rawValue) }
+                               actionTitle: L("lib.songsTab", en: "Songs")) { router.go(.library, BrowseModel.Tab.songs.rawValue) }
                 } else {
                     EmptyState(L("noMatches"), symbol: "line.3.horizontal.decrease", message: Strings.libNoMatchMsg,
                                actionTitle: Strings.libClearFilter) {

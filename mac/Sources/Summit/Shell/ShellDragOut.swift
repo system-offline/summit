@@ -62,8 +62,8 @@ final class ShellDragGhost {
     }
 
     func move(to p: NSPoint, outside: Bool) {
-        label.stringValue = outside ? L("shell.win.dropHere", en: "Release to open {name} here", ja: "ここで離すと {name} を開きます", ["name": name])
-                                    : L("shell.win.dragOut", en: "Drag out of the window for a new window", ja: "ウィンドウの外へドラッグで新しいウィンドウ")
+        label.stringValue = outside ? L("shell.win.dropHere", en: "Release to open {name} here", ["name": name])
+                                    : L("shell.win.dragOut", en: "Drag out of the window for a new window")
         label.sizeToFit()
         let w = label.frame.width + 20
         panel.setFrame(NSRect(x: p.x + 14, y: p.y - 40, width: w, height: 30), display: true)

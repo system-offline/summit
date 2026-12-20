@@ -287,44 +287,42 @@ struct GEVocalLegend: View {
 
 @MainActor
 enum VRS {
-    static var title: String { L("vr.title", en: "Vocals", ja: "ボーカル") }
-    static var show: String { L("vr.show", en: "Show vocal regions on the waveforms (⌥⌘V)", ja: "波形にボーカル区間を表示（⌥⌘V）") }
-    static var hide: String { L("vr.hide", en: "Hide vocal regions on the waveforms (⌥⌘V)", ja: "波形のボーカル区間を隠す（⌥⌘V）") }
+    static var title: String { L("vr.title", en: "Vocals") }
+    static var show: String { L("vr.show", en: "Show vocal regions on the waveforms (⌥⌘V)") }
+    static var hide: String { L("vr.hide", en: "Hide vocal regions on the waveforms (⌥⌘V)") }
     static var legend: String {
-        L("vr.legend", en: "Band colour: pink = lead · orange = rap · green = spoken · pale = backing / chops. Fainter = less sure. Dashed = guessed from the mix; prepare stems for exact regions.",
-          ja: "帯の色：ピンク＝リード・オレンジ＝ラップ・緑＝語り・淡色＝バッキング／チョップ。薄いほど不確か。破線＝ミックスからの推定（ステムを準備すると正確に）。")
+        L("vr.legend", en: "Band colour: pink = lead · orange = rap · green = spoken · pale = backing / chops. Fainter = less sure. Dashed = guessed from the mix; prepare stems for exact regions.")
     }
     static func kind(_ k: String) -> String {
         switch k {
-        case "rap": return L("vr.rap", en: "rap", ja: "ラップ")
-        case "spoken": return L("vr.spoken", en: "spoken", ja: "語り")
-        case "backing": return L("vr.backing", en: "backing", ja: "バッキング")
-        default: return L("vr.lead", en: "lead", ja: "リード")
+        case "rap": return L("vr.rap", en: "rap")
+        case "spoken": return L("vr.spoken", en: "spoken")
+        case "backing": return L("vr.backing", en: "backing")
+        default: return L("vr.lead", en: "lead")
         }
     }
     static func source(_ v: VRVocals) -> String {
-        v.source == "stem" ? L("vr.fromStem", en: "from the vocal stem", ja: "ボーカルステムから")
-            : L("vr.fromMix", en: "guessed from the mix", ja: "ミックスから推定")
+        v.source == "stem" ? L("vr.fromStem", en: "from the vocal stem")
+            : L("vr.fromMix", en: "guessed from the mix")
     }
     /// "Vocals 54% · stem"
     static func short(_ v: VRVocals?, loading: Bool) -> String {
-        guard let v else { return loading ? L("vr.finding", en: "Finding vocals…", ja: "ボーカルを検出中…") : title }
-        if v.spans.isEmpty { return L("vr.none", en: "No vocals", ja: "ボーカルなし") }
-        return "\(title) \(Int((v.coverage * 100).rounded()))% · " + (v.source == "stem" ? L("vr.stem", en: "stem", ja: "ステム") : L("vr.guess", en: "guess", ja: "推定"))
+        guard let v else { return loading ? L("vr.finding", en: "Finding vocals…") : title }
+        if v.spans.isEmpty { return L("vr.none", en: "No vocals") }
+        return "\(title) \(Int((v.coverage * 100).rounded()))% · " + (v.source == "stem" ? L("vr.stem", en: "stem") : L("vr.guess", en: "guess"))
     }
     /// The "why" for one track: regions, kinds, coverage, source, time.
     static func deckWhy(_ v: VRVocals?, failed: String?) -> String {
-        if let failed { return L("vr.failed", en: "Couldn't find vocals: {e}", ja: "ボーカルを検出できませんでした：{e}", ["e": failed]) }
-        guard let v else { return L("vr.finding", en: "Finding vocals…", ja: "ボーカルを検出中…") }
-        if v.spans.isEmpty { return L("vr.noneLong", en: "No vocals found ({src})", ja: "ボーカルは見つかりませんでした（{src}）", ["src": source(v)]) }
+        if let failed { return L("vr.failed", en: "Couldn't find vocals: {e}", ["e": failed]) }
+        guard let v else { return L("vr.finding", en: "Finding vocals…") }
+        if v.spans.isEmpty { return L("vr.noneLong", en: "No vocals found ({src})", ["src": source(v)]) }
         var counts: [String: Int] = [:]
         for s in v.spans { counts[s.kind, default: 0] += 1 }
         let kinds = VRKinds.order.compactMap { k in counts[k].map { "\(kind(k)) ×\($0)" } }.joined(separator: ", ")
         return L("vr.why", en: "{n} regions ({kinds}), {pct}% of the track, {src}, {ms} ms",
-                 ja: "{n} 区間（{kinds}）、曲の {pct}%、{src}、{ms} ms",
                  ["n": v.spans.count, "kinds": kinds, "pct": Int((v.coverage * 100).rounded()), "src": source(v), "ms": Int(v.elapsedMs.rounded())])
     }
     static func deckLine(_ d: Int, _ v: VRVocals?, loading: Bool, failed: String?) -> String {
-        L("vr.deck", en: "Deck {d}: ", ja: "デッキ {d}：", ["d": d + 1]) + (loading && v == nil ? L("vr.finding", en: "Finding vocals…", ja: "ボーカルを検出中…") : deckWhy(v, failed: failed))
+        L("vr.deck", en: "Deck {d}: ", ["d": d + 1]) + (loading && v == nil ? L("vr.finding", en: "Finding vocals…") : deckWhy(v, failed: failed))
     }
 }

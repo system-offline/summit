@@ -76,13 +76,13 @@ struct ScreenHost: View {
             if model.library.state.isLoaded || router.screen == .controllers || router.screen == .settings {
                 screen   // Controllers and Settings work without the library (Settings shows why it didn't open)
             } else if case .failed(let m) = model.core.phase {
-                EmptyState(L("core.failedTitle", en: "Summit's library database didn't open", ja: "ライブラリ データベースを開けませんでした"),
+                EmptyState(L("core.failedTitle", en: "Summit's library database didn't open"),
                            symbol: "exclamationmark.triangle", message: m,
-                           actionTitle: L("core.openSettings", en: "Library database settings", ja: "ライブラリ データベースの設定")) {
+                           actionTitle: L("core.openSettings", en: "Library database settings")) {
                     router.go(.settings)
                 }
             } else if let err = model.library.state.errorMessage {
-                EmptyState(L("shell.libFailed", en: "Library didn't load", ja: "ライブラリを読み込めませんでした"), symbol: "exclamationmark.triangle", message: err, actionTitle: L("set.retry", en: "Try again", ja: "再試行")) {
+                EmptyState(L("shell.libFailed", en: "Library didn't load"), symbol: "exclamationmark.triangle", message: err, actionTitle: L("set.retry", en: "Try again")) {
                     Task { await model.reload() }
                 }
             } else {

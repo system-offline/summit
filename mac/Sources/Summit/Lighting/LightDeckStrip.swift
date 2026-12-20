@@ -42,12 +42,12 @@ struct LightDeckStrip: View {
 
     private func label(_ id: String) -> String {
         if m.isOn, m.deckLight[safe: deck] == .autoloop {
-            return L("light.deck.auto", en: "AUTOLOOP", ja: "自動ループ")
+            return L("light.deck.auto", en: "AUTOLOOP")
         }
         switch m.shows[id] {
-        case .soundswitch: return L("light.deck.ss", en: "SCRIPT", ja: "スクリプト")
-        case .generated, .other: return L("light.deck.gen", en: "GENERATED", ja: "生成")
-        case nil: return L("light.deck.auto", en: "AUTOLOOP", ja: "自動ループ")
+        case .soundswitch: return L("light.deck.ss", en: "SCRIPT")
+        case .generated, .other: return L("light.deck.gen", en: "GENERATED")
+        case nil: return L("light.deck.auto", en: "AUTOLOOP")
         }
     }
 
@@ -61,7 +61,7 @@ struct LightDeckStrip: View {
 
     private func help(_ id: String) -> String {
         let s = LightNames.state(m.shows[id], available: m.ssAvailable.contains(id))
-        return L("light.deck.help", en: "Lights for this deck: {s}. Click to open its show.", ja: "このデッキの照明：{s}。クリックでショーを開きます。", ["s": s])
+        return L("light.deck.help", en: "Lights for this deck: {s}. Click to open its show.", ["s": s])
     }
 }
 

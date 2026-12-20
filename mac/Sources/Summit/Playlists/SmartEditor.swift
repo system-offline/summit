@@ -82,48 +82,48 @@ final class SmartEditorModel {
 }
 
 @MainActor enum SmartS {
-    static var newSmart: String { L("sm.new", en: "New Smart Playlist", ja: "新しいスマートプレイリスト") }
-    static var smartButton: String { L("sm.button", en: "Smart", ja: "スマート") }
-    static var smartTip: String { L("sm.buttonTip", en: "New smart playlist: tracks are chosen by rules (tags, BPM, key, plays, pairs…) and stay up to date", ja: "新しいスマートプレイリスト：ルール（タグ、BPM、キー、再生、ペアなど）で曲が選ばれ、常に最新です") }
-    static var kicker: String { L("sm.kicker", en: "Smart", ja: "スマート") }
-    static var editRules: String { L("sm.editRules", en: "Edit Rules", ja: "ルールを編集") }
-    static var editRulesTip: String { L("sm.editRulesTip", en: "Change what this smart playlist picks; the list updates as you type", ja: "このスマートプレイリストの条件を変えます。入力に合わせて一覧が変わります") }
-    static var convert: String { L("sm.convert", en: "Convert to Playlist", ja: "通常のプレイリストに変換") }
-    static var convertTip: String { L("sm.convertTip", en: "Make a normal playlist with the tracks it has now (the smart one stays). Exports to rekordbox and USB take this snapshot automatically.", ja: "今の曲で通常のプレイリストを作ります（スマートの方は残ります）。rekordbox / USB への書き出しは自動でこのスナップショットになります。") }
-    static var save: String { L("sm.save", en: "Save Rules", ja: "ルールを保存") }
-    static var revert: String { L("sm.revert", en: "Revert", ja: "元に戻す") }
-    static var done: String { L("sm.done", en: "Done", ja: "完了") }
-    static var all: String { L("sm.allOf", en: "All of", ja: "すべて満たす") }
-    static var any: String { L("sm.anyOf", en: "Any of", ja: "いずれかを満たす") }
-    static var notToggle: String { L("sm.notToggle", en: "NOT", ja: "以外") }
-    static var notTip: String { L("sm.notTip", en: "Invert this line: match tracks that don't fit it", ja: "この行を反転：当てはまらない曲を選びます") }
-    static var addRule: String { L("sm.addRule", en: "Rule", ja: "ルール") }
-    static var addGroup: String { L("sm.addGroup", en: "Group", ja: "グループ") }
-    static var addRuleTip: String { L("sm.addRuleTip", en: "Add a rule here", ja: "ここにルールを追加") }
-    static var addGroupTip: String { L("sm.addGroupTip", en: "Add a group (for OR inside AND, or the other way round)", ja: "グループを追加（AND の中に OR など）") }
-    static var removeTip: String { L("sm.removeTip", en: "Remove this line", ja: "この行を削除") }
-    static var ofThese: String { L("sm.ofThese", en: "of these", ja: "") }
-    static var contains: String { L("sm.op.contains", en: "contains", ja: "を含む") }
-    static var isOp: String { L("sm.op.is", en: "is", ja: "が一致") }
-    static var min: String { L("sm.min", en: "min", ja: "最小") }
-    static var max: String { L("sm.max", en: "max", ja: "最大") }
-    static var days: String { L("sm.daysUnit", en: "days", ja: "日") }
-    static var hours: String { L("sm.hoursUnit", en: "hours", ja: "時間") }
-    static var inLast: String { L("sm.inLast", en: "in the last", ja: "直近") }
-    static var never: String { L("sm.neverOpt", en: "never", ja: "一度もない") }
-    static var within: String { L("sm.withinOpt", en: "within", ja: "以内") }
-    static var anyPair: String { L("sm.anyPair", en: "any track", ja: "どの曲とでも") }
-    static var pairWith: String { L("sm.pairWith", en: "with", ja: "相手") }
-    static var pickTag: String { L("sm.pickTag2", en: "Pick a tag", ja: "タグを選ぶ") }
-    static var pickKeys: String { L("sm.pickKeys", en: "Pick keys", ja: "キーを選ぶ") }
-    static var pickTypes: String { L("sm.pickTypes", en: "Pick types", ja: "形式を選ぶ") }
-    static func count(_ n: Int, _ ms: Double) -> String { L("sm.count", en: "{n} tracks match · {ms} ms", ja: "{n} 曲が一致 · {ms} ms", ["n": n.formatted(), "ms": String(format: "%.1f", ms)]) }
-    static var help: String { L("sm.help", en: "All of = every line must fit (AND). Any of = at least one (OR). NOT turns a line around. Add a Group to put an OR inside an AND. Tags include the tags under them (House finds Deep House).", ja: "「すべて満たす」= 全行に当てはまる（AND）。「いずれかを満たす」= どれか 1 行（OR）。「以外」で行を反転。AND の中に OR を入れるにはグループを追加。タグは下位のタグも含みます（House で Deep House も）。") }
-    static var whyHint: String { L("sm.whyHint", en: "Select a track below to see which lines it meets (✓ / ✗).", ja: "下の曲を選ぶと、どの行に当てはまるか（✓ / ✗）が見えます。") }
-    static var keysHint: String { L("sm.keysHint", en: "⌘↩ saves · Esc closes · Tab moves between fields", ja: "⌘↩ で保存 · Esc で閉じる · Tab で項目を移動") }
-    static var emptyTitle: String { L("sm.emptyTitle", en: "Nothing matches", ja: "一致する曲がありません") }
-    static var emptyHow: String { L("sm.emptyHow", en: "No track meets these rules right now. Loosen a rule, or switch a group from All to Any.", ja: "今この条件に当てはまる曲はありません。条件をゆるめるか、グループを「すべて」から「いずれか」に変えてください。") }
-    static var hint: String { L("sm.hint", en: "Smart playlist: tracks follow the rules and stay up to date. Drag-in and reordering are off; Convert to Playlist makes an editable copy.", ja: "スマートプレイリスト：曲はルールで決まり、常に最新です。ドラッグでの追加や並べ替えはできません。「通常のプレイリストに変換」で編集できるコピーを作ります。") }
+    static var newSmart: String { L("sm.new", en: "New Smart Playlist") }
+    static var smartButton: String { L("sm.button", en: "Smart") }
+    static var smartTip: String { L("sm.buttonTip", en: "New smart playlist: tracks are chosen by rules (tags, BPM, key, plays, pairs…) and stay up to date") }
+    static var kicker: String { L("sm.kicker", en: "Smart") }
+    static var editRules: String { L("sm.editRules", en: "Edit Rules") }
+    static var editRulesTip: String { L("sm.editRulesTip", en: "Change what this smart playlist picks; the list updates as you type") }
+    static var convert: String { L("sm.convert", en: "Convert to Playlist") }
+    static var convertTip: String { L("sm.convertTip", en: "Make a normal playlist with the tracks it has now (the smart one stays). Exports to rekordbox and USB take this snapshot automatically.") }
+    static var save: String { L("sm.save", en: "Save Rules") }
+    static var revert: String { L("sm.revert", en: "Revert") }
+    static var done: String { L("sm.done", en: "Done") }
+    static var all: String { L("sm.allOf", en: "All of") }
+    static var any: String { L("sm.anyOf", en: "Any of") }
+    static var notToggle: String { L("sm.notToggle", en: "NOT") }
+    static var notTip: String { L("sm.notTip", en: "Invert this line: match tracks that don't fit it") }
+    static var addRule: String { L("sm.addRule", en: "Rule") }
+    static var addGroup: String { L("sm.addGroup", en: "Group") }
+    static var addRuleTip: String { L("sm.addRuleTip", en: "Add a rule here") }
+    static var addGroupTip: String { L("sm.addGroupTip", en: "Add a group (for OR inside AND, or the other way round)") }
+    static var removeTip: String { L("sm.removeTip", en: "Remove this line") }
+    static var ofThese: String { L("sm.ofThese", en: "of these") }
+    static var contains: String { L("sm.op.contains", en: "contains") }
+    static var isOp: String { L("sm.op.is", en: "is") }
+    static var min: String { L("sm.min", en: "min") }
+    static var max: String { L("sm.max", en: "max") }
+    static var days: String { L("sm.daysUnit", en: "days") }
+    static var hours: String { L("sm.hoursUnit", en: "hours") }
+    static var inLast: String { L("sm.inLast", en: "in the last") }
+    static var never: String { L("sm.neverOpt", en: "never") }
+    static var within: String { L("sm.withinOpt", en: "within") }
+    static var anyPair: String { L("sm.anyPair", en: "any track") }
+    static var pairWith: String { L("sm.pairWith", en: "with") }
+    static var pickTag: String { L("sm.pickTag2", en: "Pick a tag") }
+    static var pickKeys: String { L("sm.pickKeys", en: "Pick keys") }
+    static var pickTypes: String { L("sm.pickTypes", en: "Pick types") }
+    static func count(_ n: Int, _ ms: Double) -> String { L("sm.count", en: "{n} tracks match · {ms} ms", ["n": n.formatted(), "ms": String(format: "%.1f", ms)]) }
+    static var help: String { L("sm.help", en: "All of = every line must fit (AND). Any of = at least one (OR). NOT turns a line around. Add a Group to put an OR inside an AND. Tags include the tags under them (House finds Deep House).") }
+    static var whyHint: String { L("sm.whyHint", en: "Select a track below to see which lines it meets (✓ / ✗).") }
+    static var keysHint: String { L("sm.keysHint", en: "⌘↩ saves · Esc closes · Tab moves between fields") }
+    static var emptyTitle: String { L("sm.emptyTitle", en: "Nothing matches") }
+    static var emptyHow: String { L("sm.emptyHow", en: "No track meets these rules right now. Loosen a rule, or switch a group from All to Any.") }
+    static var hint: String { L("sm.hint", en: "Smart playlist: tracks follow the rules and stay up to date. Drag-in and reordering are off; Convert to Playlist makes an editable copy.") }
 }
 
 struct SmartRuleEditor: View {

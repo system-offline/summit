@@ -54,7 +54,6 @@ private struct MapScreenBody: View {
         .onChange(of: player.isPlaying) { m.updatePlaying() }
         .onChange(of: playlists.playlists) { m.refreshPlaylistSelection() }
         .onChange(of: TrackGenres.shared.revision) { m.namesChanged() }
-        .onChange(of: Localizer.shared.lang) { m.namesChanged() }
     }
 }
 

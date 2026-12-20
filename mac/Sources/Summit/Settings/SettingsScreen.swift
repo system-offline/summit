@@ -3,8 +3,8 @@ import SummitKit
 import SummitUI
 import SwiftUI
 
-/// Settings: Appearance (language), Library database, Sound features, Library & devices (sync config), Phone sync,
-/// Wi-Fi pairing, About. Route param = a section to scroll to: "look" | "database" | "sound" | "library" | "devices" |
+/// Settings: Library database, Tags, Sound features, Library & devices (sync config), Phone sync,
+/// Wi-Fi pairing, About. Route param = a section to scroll to: "database" | "tags" | "sound" | "library" | "devices" |
 /// "phone" | "wifi" | "about".
 struct SettingsScreen: View {
     @Environment(AppModel.self) private var app
@@ -16,7 +16,6 @@ struct SettingsScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     Color.clear.frame(maxWidth: .infinity).frame(height: 1).uiAnchor("settings.column")   // the column's width (tests)
-                    section("look") { AppearanceSection() }
                     section("database") { CoreSection() }
                     section("tags") { TagsSettingsSection() }   // [tagui] rename / recolor / move / merge / delete
                     section("sound") { MLSoundSection() }   // Native ML agent
@@ -47,7 +46,7 @@ struct SettingsScreen: View {
     }
 
     func scroll(_ proxy: ScrollViewProxy, _ p: String?) {
-        guard let p, ["look", "database", "tags", "sound", "library", "devices", "downloads", "phone", "wifi", "about"].contains(p) else { return }
+        guard let p, ["database", "tags", "sound", "library", "devices", "downloads", "phone", "wifi", "about"].contains(p) else { return }
         DispatchQueue.main.async { withAnimation(Tokens.smooth) { proxy.scrollTo(p, anchor: .top) } }
         // "devices" sits inside the form, which appears once the settings have loaded: scroll again then.
         if p == "devices" { DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { withAnimation(Tokens.smooth) { proxy.scrollTo(p, anchor: .top) } } }
@@ -56,21 +55,6 @@ struct SettingsScreen: View {
     @ViewBuilder func section<C: View>(_ id: String, last: Bool = false, @ViewBuilder _ c: () -> C) -> some View {
         c().id(id).padding(.bottom, Tokens.s6)
         if !last { Hairline().padding(.bottom, Tokens.s6) }
-    }
-}
-
-// MARK: Appearance
-
-private struct AppearanceSection: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SyncHead(L("set.appearance"))
-            SyncOption(L("set.lang"), subtitle: L("set.langSub")) {
-                Segmented(selection: Binding(get: { Localizer.shared.lang }, set: { Localizer.shared.lang = $0 }),
-                          options: Lang.allCases.map { ($0, $0.label) }, compact: true)
-                    .fixedSize()
-            }
-        }
     }
 }
 
@@ -87,7 +71,7 @@ private struct DevicesSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.s3) {
-            SyncHead(L("set.libraryTitle", en: "Library", ja: "ライブラリ"))
+            SyncHead(L("set.libraryTitle", en: "Library"))
             if !app.api.isLocal || m.availability == .forbidden {
                 SyncNote(text: app.api.isLocal ? L("sy.desktopOnly") : SyncText.localOnlyTitle + ".")
             } else if form != nil {
@@ -105,8 +89,8 @@ private struct DevicesSection: View {
                     }
                 }
                 HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
-                    SyncNote(text: L("set.loadFailed", en: "The device settings didn't load: {e}", ja: "デバイスの設定を読み込めませんでした: {e}", ["e": error]), kind: .error)
-                    FlatButton(L("set.retry", en: "Try again", ja: "再試行"), icon: "arrow.clockwise", compact: true) { Task { await load() } }
+                    SyncNote(text: L("set.loadFailed", en: "The device settings didn't load: {e}", ["e": error]), kind: .error)
+                    FlatButton(L("set.retry", en: "Try again"), icon: "arrow.clockwise", compact: true) { Task { await load() } }
                         .fixedSize()
                         .uiAnchor("settings.devices.retry")
                 }
@@ -147,8 +131,7 @@ private struct DevicesSection: View {
         // Library: where the music is read from, and rekordbox's export.
         // Music library folder: read-only for Summit; device sync copies from here.
         Field(L("set.libroot"),
-              hint: L("set.librootHint", en: "Summit only reads this folder (and the files in it): it never writes, moves or renames anything there.",
-                      ja: "Summit はこのフォルダ（とその中のファイル）を読むだけで、書き込み・移動・名前の変更は一切しません。")) {
+              hint: L("set.librootHint", en: "Summit only reads this folder (and the files in it): it never writes, moves or renames anything there.")) {
             HStack(spacing: Tokens.s2) {
                 HStack(spacing: 6) {
                     Image(systemName: "lock").font(.system(size: 10)).foregroundStyle(Tokens.faint)
@@ -156,8 +139,8 @@ private struct DevicesSection: View {
                         .textSelection(.enabled)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                FlatButton(L("set.choose", en: "Choose…", ja: "選択…"), compact: true) { chooseFolder() }
-                IconButton("folder", help: L("set.reveal", en: "Show in Finder", ja: "Finder で表示")) {
+                FlatButton(L("set.choose", en: "Choose…"), compact: true) { chooseFolder() }
+                IconButton("folder", help: L("set.reveal", en: "Show in Finder")) {
                     let p = (f.library_root as NSString).expandingTildeInPath
                     NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: p)
                 }
@@ -168,16 +151,16 @@ private struct DevicesSection: View {
         }
         // Devices: their own section (QA P2-23), the expert-only path prefix under Advanced.
         Hairline().padding(.vertical, Tokens.s3)
-        SyncHead(L("set.devicesOnly", en: "Devices", ja: "デバイス")).id("devices")
-        Text(L("set.devicesSub2", en: "The Garmin watch and the FiiO JM21's microSD card, for Sync.", ja: "同期で使う Garmin ウォッチと FiiO JM21 の microSD カード。"))
+        SyncHead(L("set.devicesOnly", en: "Devices")).id("devices")
+        Text(L("set.devicesSub2", en: "The Garmin watch and the FiiO JM21's microSD card, for Sync."))
             .font(Typo.small).foregroundStyle(Tokens.muted)
-        Field(L("set.fiioVol", en: "FiiO JM21 microSD card", ja: "FiiO JM21 の microSD カード"),
-              hint: L("set.fiioHint2", en: "Where the JM21's microSD card appears when it's in this Mac.", ja: "JM21 の microSD カードをこの Mac に挿したときの場所。")) {
+        Field(L("set.fiioVol", en: "FiiO JM21 microSD card"),
+              hint: L("set.fiioHint2", en: "Where the JM21's microSD card appears when it's in this Mac.")) {
             HStack(spacing: Tokens.s2) {
                 TextInput(placeholder: "/Volumes/Untitled", text: bind(\.fiio_mount, ""))
                 Menu {
                     if (f.volumes ?? []).isEmpty {
-                        Text(L("set.noVolumes", en: "No card or USB drive is mounted", ja: "カードや USB ドライブがマウントされていません"))
+                        Text(L("set.noVolumes", en: "No card or USB drive is mounted"))
                     }
                     ForEach(f.volumes ?? [], id: \.path) { v in
                         Button("\(v.name) — \(v.fs ?? "")") { form?.fiio_mount = v.path }
@@ -205,13 +188,13 @@ private struct DevicesSection: View {
         }
         DisclosureGroup(isExpanded: $advanced) {
             VStack(alignment: .leading, spacing: Tokens.s3) {
-                Field(L("set.android"), hint: L("set.androidHint", en: "The path the player uses for the card's Music folder inside playlists.", ja: "プレイリスト内でプレーヤーがカードの Music フォルダを指すパス。")) {
+                Field(L("set.android"), hint: L("set.androidHint", en: "The path the player uses for the card's Music folder inside playlists.")) {
                     TextInput(placeholder: "/storage/external_sd/Music", text: bind(\.fiio_android_root, ""))
                 }
             }
             .padding(.top, Tokens.s2)
         } label: {
-            Text(L("set.advanced", en: "Advanced", ja: "詳細設定")).font(Typo.body(12.5)).foregroundStyle(Tokens.muted)
+            Text(L("set.advanced", en: "Advanced")).font(Typo.body(12.5)).foregroundStyle(Tokens.muted)
         }
         .tint(Tokens.muted)
         VStack(alignment: .leading, spacing: 3) {
@@ -234,9 +217,8 @@ private struct DevicesSection: View {
     func chooseFolder() {
         let p = NSOpenPanel()
         p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = false
-        p.prompt = L("set.useFolder", en: "Use this folder", ja: "このフォルダを使う")
-        p.message = L("set.librootHint", en: "Summit only reads this folder (and the files in it): it never writes, moves or renames anything there.",
-                      ja: "Summit はこのフォルダ（とその中のファイル）を読むだけで、書き込み・移動・名前の変更は一切しません。")
+        p.prompt = L("set.useFolder", en: "Use this folder")
+        p.message = L("set.librootHint", en: "Summit only reads this folder (and the files in it): it never writes, moves or renames anything there.")
         if let r = form?.library_root { p.directoryURL = URL(fileURLWithPath: (r as NSString).expandingTildeInPath) }
         if p.runModal() == .OK, let u = p.url { form?.library_root = SyncFmt.home(u.path) }
     }
@@ -312,10 +294,10 @@ private struct AboutSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             SyncHead(L("set.about"))
-            SyncKV(key: L("set.app", en: "Summit for Mac", ja: "Summit for Mac"), value: appVersion).help(appVersionFull)
+            SyncKV(key: L("set.app", en: "Summit for Mac"), value: appVersion).help(appVersionFull)
             // [changelog] the running release + a link to What's New
             HStack(alignment: .firstTextBaseline) {
-                Text(L("set.release", en: "Release", ja: "リリース")).font(Typo.body(12.5)).foregroundStyle(Tokens.muted)
+                Text(L("set.release", en: "Release")).font(Typo.body(12.5)).foregroundStyle(Tokens.muted)
                 Spacer(minLength: Tokens.s4)
                 Button { CLGWindow.shared.open() } label: {
                     Text(runningRelease.map { "Release \($0) · " + CLGStrings.menu } ?? CLGStrings.menu)
@@ -325,7 +307,7 @@ private struct AboutSection: View {
             }
             .padding(.vertical, 5)
             .overlay(alignment: .top) { Hairline(color: Tokens.lineSoft) }
-            SyncKV(key: L("set.library", en: "Library", ja: "ライブラリ"),
+            SyncKV(key: L("set.library", en: "Library"),
                   value: L("set.libSize", ["n": SyncFmt.num(library.tracks.count), "p": playlists.playlists.count]))
             Text(L("set.shortcut")).font(Typo.small).foregroundStyle(Tokens.faint).padding(.top, Tokens.s3)
         }

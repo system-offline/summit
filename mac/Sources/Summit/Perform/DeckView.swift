@@ -486,7 +486,7 @@ struct PerformGridToggle: View {
         PerformDeckButton(title: short ? "" : (dynamic ? PerfS.gridDynamic : PerfS.gridStatic),
                           icon: short ? (dynamic ? "waveform.path" : "minus") : nil, lit: dynamic,
                           color: dynamic && deck.gridUnsure ? Tokens.violet : Tokens.cyan,
-                          reason: deck.loaded ? reason : L("light.deck.loadFirst", en: "Load a track first", ja: "先に曲をロードしてください"),
+                          reason: deck.loaded ? reason : L("light.deck.loadFirst", en: "Load a track first"),
                           help: (poor.map { PerfS.gridStaticPoor($0, showing: !dynamic) + "\n" } ?? "") + PerfS.gridHelp
                               + (dynamic && deck.gridUnsure ? "\n" + PerfS.gridUnsureHelp : ""),
                           height: height, onRefuse: onRefuse, dimmed: poor != nil && !dynamic) {

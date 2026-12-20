@@ -93,9 +93,9 @@ struct SyncBody: View {
                     Task { await m.loadLibrary(force: true) }
                 }
                 .disabled(m.libLoading)
-                .tip(L("sync.reloadTip", en: "Read the music folder, the rekordbox export and the Music app again", ja: "音楽フォルダ・rekordbox の書き出し・ミュージックを読み直す"))
+                .tip(L("sync.reloadTip", en: "Read the music folder, the rekordbox export and the Music app again"))
                 FlatButton(L("nav.settings"), icon: "gearshape", kind: .ghost, compact: true) { router.go(.settings, "devices") }
-                    .tip(L("sync.settingsTip", en: "Card volume, Garmin format and the library folder", ja: "カードのボリューム、Garmin の形式、ライブラリのフォルダ"))
+                    .tip(L("sync.settingsTip", en: "Card volume, Garmin format and the library folder"))
             }
         }
         .padding(.horizontal, Tokens.s4).frame(height: 40)
@@ -212,18 +212,18 @@ private struct DeviceTile: View {
     func stateText(connected: Bool, busy: Bool) -> String {
         if busy { return L("sy.busy") }
         if id != "phone", m.availability == .remote || m.availability == .forbidden {
-            return L("sync.remoteState", en: "On the Summit Mac", ja: "Summit の Mac で")
+            return L("sync.remoteState", en: "On the Summit Mac")
         }
         if id == "phone" {
-            return connected ? L("sync.phoneOnline", en: "Reachable", ja: "接続可能")
-                : L("sync.phoneIdle", en: "Not seen lately", ja: "最近の接続なし")
+            return connected ? L("sync.phoneOnline", en: "Reachable")
+                : L("sync.phoneIdle", en: "Not seen lately")
         }
         return L(connected ? "sy.online" : "sy.offline")
     }
 
     func detailLine(_ d: SyncDeviceStatus?) -> String? {
         if id == "phone" {
-            if let n = m.lan?.devices.count { return L("sync.pairedN", en: "{n} paired over Wi-Fi", ja: "Wi-Fi でペアリング済み {n} 台", ["n": n]) }
+            if let n = m.lan?.devices.count { return L("sync.pairedN", en: "{n} paired over Wi-Fi", ["n": n]) }
             return nil
         }
         // Not connected: the tile just says so; what to do is said once, in the device header (QA P2-19).
@@ -276,7 +276,7 @@ private struct DeviceDetail: View {
         } else if m.availability == .unknown {
             SyncProgress(fraction: nil).frame(width: 160).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            EmptyState(L("sy.pickDevice"), symbol: "cable.connector", message: L("sync.pickDeviceMsg", en: "Pick a device on the left to see what's on it and what to sync.", ja: "左のデバイスを選ぶと、中身と同期する内容が表示されます。"))
+            EmptyState(L("sy.pickDevice"), symbol: "cable.connector", message: L("sync.pickDeviceMsg", en: "Pick a device on the left to see what's on it and what to sync."))
         }
     }
 }
@@ -299,7 +299,7 @@ private struct DeviceHead: View {
             if d.id == "fiio", d.connected {
                 FlatButton(L("sy.eject"), icon: "eject", compact: true) { m.eject() }
                     .disabled(m.jobRunning)
-                    .tip(L("sync.ejectTip", en: "Eject the card so it's safe to pull out", ja: "安全に抜けるようにカードを取り出す"))
+                    .tip(L("sync.ejectTip", en: "Eject the card so it's safe to pull out"))
             }
         }
     }
@@ -347,7 +347,7 @@ private struct OnDevicePanel: View {
             }
             contentsView(c)
         } else if m.contentsMessage[d.id] == nil, let j = m.job, j.running, j.kind != "contents" {
-            SyncNote(text: L("sync.afterJob", en: "What's on it shows here once the current job finishes.", ja: "現在の処理が終わると、ここに中身が表示されます。"))
+            SyncNote(text: L("sync.afterJob", en: "What's on it shows here once the current job finishes."))
         } else {
             Text(m.contentsMessage[d.id] ?? L("sy.reading")).font(Typo.small).foregroundStyle(Tokens.muted)
             SyncProgress(fraction: nil, height: 2)
@@ -405,7 +405,7 @@ private struct WifiCardView: View {
             }
             if let p = m.wifi?.paired, p.isEmpty {
                 SyncNote(text: L("sy.wifiPair"), kind: .warn)
-                FlatButton(L("sync.openPairing", en: "Show the pairing code", ja: "ペアリングコードを表示"), compact: true) { m.openDevice("phone") }
+                FlatButton(L("sync.openPairing", en: "Show the pairing code"), compact: true) { m.openDevice("phone") }
             }
         }
     }
@@ -439,12 +439,12 @@ private struct PickPanel: View {
                         .disabled(!m.canPreview)
                         .help(m.canPreview ? "" : m.previewBlocker ?? "")
                         .keyboardShortcut(.return, modifiers: .command)
-                        .tip(L("sync.previewTip", en: "See exactly what will be copied and removed. Nothing changes until you press Sync now.", ja: "コピー・削除される内容を確認します。「今すぐ同期」を押すまで何も変わりません。"), key: "⌘↩")
+                        .tip(L("sync.previewTip", en: "See exactly what will be copied and removed. Nothing changes until you press Sync now."), key: "⌘↩")
                 }
                 .padding(.top, 2)
             } else if let e = m.libError {
                 SyncNote(text: e, kind: .error)
-                FlatButton(L("sync.retry", en: "Try again", ja: "再試行"), compact: true) { Task { await m.loadLibrary(force: true) } }
+                FlatButton(L("sync.retry", en: "Try again"), compact: true) { Task { await m.loadLibrary(force: true) } }
             } else {
                 Text(L("sy.loading")).font(Typo.small).foregroundStyle(Tokens.muted)
                 SyncProgress(fraction: nil, height: 2)
@@ -585,7 +585,7 @@ private struct PickRow: View {
         .buttonStyle(.plain)
         .onHover { hover = $0 }
         .help(enabled ? p.name + (onDevice ? " · " + L("sy.onWatch") : "")
-              : L("sync.nothingSyncable", en: "Nothing in this playlist can go to a device (streaming tracks or files outside the music folder).", ja: "このプレイリストにはデバイスに送れる曲がありません（ストリーミング曲または音楽フォルダ外のファイル）。"))
+              : L("sync.nothingSyncable", en: "Nothing in this playlist can go to a device (streaming tracks or files outside the music folder)."))
     }
 }
 
@@ -603,7 +603,7 @@ struct JobBox: View {
                 Spacer()
                 if job.running {
                     FlatButton(L("cancel"), kind: .outline, compact: true) { m.cancelJob() }
-                        .tip(L("sync.cancelTip", en: "Stop after the current file. What's already copied stays.", ja: "現在のファイルの後で止めます。コピー済みの分は残ります。"))
+                        .tip(L("sync.cancelTip", en: "Stop after the current file. What's already copied stays."))
                 } else {
                     FlatButton(L("dismiss"), kind: .ghost, compact: true) { m.jobBoxVisible = false }
                 }

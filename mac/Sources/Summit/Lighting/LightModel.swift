@@ -371,15 +371,14 @@ final class LightModel {
         if perf.engine == nil { perf.startAudio() }
         guard let e = perf.engine else {
             starting = false
-            lastError = perf.engineError ?? L("light.err.noEngine", en: "The Perform engine couldn't start, so lighting can't follow the decks.",
-                                                ja: "パフォームのエンジンが起動できないため、照明をデッキに連動できません。")
+            lastError = perf.engineError ?? L("light.err.noEngine", en: "The Perform engine couldn't start, so lighting can't follow the decks.")
             return
         }
         do {
             try e.lighting.enable(venue: LightPixelPrefs.venueArg)   // [pixels] nil = MAIN
         } catch {
             starting = false
-            lastError = L("light.err.enable", en: "Lighting didn't start: {e}", ja: "照明を開始できません：{e}", ["e": error.localizedDescription])
+            lastError = L("light.err.enable", en: "Lighting didn't start: {e}", ["e": error.localizedDescription])
             return
         }
         engine = e
@@ -452,8 +451,7 @@ final class LightModel {
             // Perform's audio was stopped: drop our reference so the engine (and lighting with it) goes away.
             engine?.lighting.disable()
             engine = nil; liveSource = nil; isOn = false; building = false; buildHeld = false; sourceStatus = nil
-            lastError = L("light.err.audioStopped", en: "Lighting turned off because Perform's audio was stopped.",
-                          ja: "パフォームの音声が停止したため、照明もオフになりました。")
+            lastError = L("light.err.audioStopped", en: "Lighting turned off because Perform's audio was stopped.")
             poll?.invalidate(); poll = nil
             return
         }
@@ -522,7 +520,7 @@ final class LightModel {
             outputError = nil
         } catch {
             outputError = error.localizedDescription
-            app?.toasts.error(L("light.err.output", en: "Output didn't open: {e}", ja: "出力を開けません：{e}", ["e": error.localizedDescription]))
+            app?.toasts.error(L("light.err.output", en: "Output didn't open: {e}", ["e": error.localizedDescription]))
         }
         refresh()
     }
@@ -594,22 +592,22 @@ final class LightModel {
         if darkBuffer.isEmpty { darkBuffer = Array(repeating: LightFixture(), count: 32) }
         let n = fixtures(into: &darkBuffer)
         if n > 0, darkBuffer.prefix(n).contains(where: { $0.intensity > 0.02 }) { return nil }
-        if blackout { return L("light.dark.blackout", en: "Blackout is on", ja: "ブラックアウト中です") }
-        if master < 0.02 { return L("light.dark.master", en: "Master dimmer is at 0", ja: "マスターが 0 です") }
+        if blackout { return L("light.dark.blackout", en: "Blackout is on") }
+        if master < 0.02 { return L("light.dark.master", en: "Master dimmer is at 0") }
         let perf = PerformModel.shared
         let loaded = (0..<min(perf.deckCount, perf.trackIDs.count)).filter { perf.trackIDs[$0] != nil && perf.decks[$0].loaded }
-        if loaded.isEmpty { return L("light.dark.empty", en: "Load a track: the lights follow the decks", ja: "曲をロードしてください：照明はデッキに連動します") }
+        if loaded.isEmpty { return L("light.dark.empty", en: "Load a track: the lights follow the decks") }
         let d = perf.reference.flatMap { loaded.contains($0) ? $0 : nil } ?? loaded[0]
         guard let id = perf.trackIDs[d] else { return nil }
         if shows[id] != nil {
             let pos = perf.playhead[d]
             if let start = firstLit(id), pos < start {
-                return L("light.dark.intro", en: "Dark intro: lights start at {t}", ja: "暗いイントロ：{t} から点灯します",
+                return L("light.dark.intro", en: "Dark intro: lights start at {t}",
                          ["t": String(format: "%d:%02d", start.trapFreeInt() / 60, start.trapFreeInt() % 60)])
             }
-            return L("light.dark.show", en: "The show is dark here", ja: "ショーのこの部分は消灯です")
+            return L("light.dark.show", en: "The show is dark here")
         }
-        if autoloop == nil { return L("light.dark.noAuto", en: "No show for this track, and tracks without one are set to Dark", ja: "この曲にはショーがなく、ショーなしの曲は消灯に設定されています") }
+        if autoloop == nil { return L("light.dark.noAuto", en: "No show for this track, and tracks without one are set to Dark") }
         return nil
     }
 
@@ -826,14 +824,14 @@ final class LightModel {
         guard !todo.isEmpty else { return }
         var previous: [String: Data] = [:]
         for id in todo { previous[id] = try? Data(contentsOf: Self.showsDir.appendingPathComponent("\(id).json")) }
-        for id in todo { jobs[id] = LightJobUI(progress: 0, label: L("light.job.queued", en: "Queued", ja: "待機中")) }
+        for id in todo { jobs[id] = LightJobUI(progress: 0, label: L("light.job.queued", en: "Queued")) }
         generateProgress = (0, todo.count)
         cancelGenerate = false
         let worker: Engine
         do { worker = try acquireWorker() } catch {
             for id in todo { jobs[id] = nil }
             generateProgress = nil
-            app.toasts.error(L("light.err.worker", en: "Couldn't start the show generator: {e}", ja: "ショー生成を開始できません：{e}", ["e": error.localizedDescription]))
+            app.toasts.error(L("light.err.worker", en: "Couldn't start the show generator: {e}", ["e": error.localizedDescription]))
             return
         }
         Task { [weak self] in
@@ -845,7 +843,7 @@ final class LightModel {
             var recentMotifs: [String] = []   // [motif] … and their motifs
             for (k, id) in todo.enumerated() {
                 if self.cancelGenerate { self.jobs[id] = nil; continue }
-                self.jobs[id] = LightJobUI(progress: 0.02, label: L("light.job.analyse", en: "Analysing…", ja: "解析中…"))
+                self.jobs[id] = LightJobUI(progress: 0.02, label: L("light.job.analyse", en: "Analysing…"))
                 do {
                     let info = try await app.api.performTrack(id)
                     guard info.exists else { throw LightError.missing(info.path) }
@@ -921,21 +919,21 @@ final class LightModel {
     private func finishGenerate(todo: [String], ok: Int, error: String?, previous: [String: Data]) {
         guard let app else { return }
         if ok == 0 {
-            app.toasts.error(L("light.gen.failed", en: "Light show not generated: {e}", ja: "ライトショーを生成できません：{e}", ["e": error ?? "?"]))
+            app.toasts.error(L("light.gen.failed", en: "Light show not generated: {e}", ["e": error ?? "?"]))
             return
         }
         let title = todo.count == 1 ? (app.library.track(id: todo[0])?.title ?? "") : ""
         let msg = todo.count == 1
-            ? L("light.gen.done1", en: "Light show ready: {t}", ja: "ライトショー完成：{t}", ["t": title])
-            : L("light.gen.doneN", en: "{n} light shows ready", ja: "{n} 曲のライトショー完成", ["n": ok])
+            ? L("light.gen.done1", en: "Light show ready: {t}", ["t": title])
+            : L("light.gen.doneN", en: "{n} light shows ready", ["n": ok])
         let replaced = previous.filter { $0.value != nil }
         // [seeds] ⌘Z (Edit › Undo) brings the replaced shows back, like the toast's Undo
         app.undoManager.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.restore(previous, ids: todo) } }
-        app.undoManager.setActionName(L("light.undo.gen", en: "Generate Light Show", ja: "ライトショーの生成"))
+        app.undoManager.setActionName(L("light.undo.gen", en: "Generate Light Show"))
         if !replaced.isEmpty {
             app.toasts.show(msg, undo: { app.undoManager.undo() })
         } else if app.router.screen != .lighting {
-            app.toasts.show(msg, action: L("light.open", en: "Open", ja: "開く")) { [weak self] in
+            app.toasts.show(msg, action: L("light.open", en: "Open")) { [weak self] in
                 self?.selectedID = todo.first
                 app.router.go(.lighting)
             }
@@ -965,8 +963,8 @@ final class LightModel {
             updateShow(id)
         }
         guard !previous.isEmpty else { return }
-        app?.toasts.show(previous.count == 1 ? L("light.removed1", en: "Light show removed", ja: "ライトショーを削除しました")
-                                             : L("light.removedN", en: "{n} light shows removed", ja: "{n} 件のライトショーを削除しました", ["n": previous.count]),
+        app?.toasts.show(previous.count == 1 ? L("light.removed1", en: "Light show removed")
+                                             : L("light.removedN", en: "{n} light shows removed", ["n": previous.count]),
                          undo: { [weak self] in self?.restore(previous, ids: Array(previous.keys)) })
     }
 
@@ -1003,7 +1001,7 @@ final class LightModel {
         let all = (ids ?? Array(ssAvailable)).filter { replace || shows[$0] == nil }
         let list = all.sorted { (app.library.track(id: $0)?.title ?? "") < (app.library.track(id: $1)?.title ?? "") }
         guard !list.isEmpty else {
-            app.toasts.show(L("light.ss.nothing", en: "Every SoundSwitch script is already imported.", ja: "SoundSwitch のスクリプトはすべて取り込み済みです。"))
+            app.toasts.show(L("light.ss.nothing", en: "Every SoundSwitch script is already imported."))
             return
         }
         let worker: Engine
@@ -1012,7 +1010,7 @@ final class LightModel {
             if !worker.lighting.isEnabled { try worker.lighting.enable(venue: nil) }   // the venue maps fixture ids; output none
         } catch {
             releaseWorker()
-            app.toasts.error(L("light.err.import", en: "SoundSwitch import didn't start: {e}", ja: "SoundSwitch の取り込みを開始できません：{e}", ["e": error.localizedDescription]))
+            app.toasts.error(L("light.err.import", en: "SoundSwitch import didn't start: {e}", ["e": error.localizedDescription]))
             return
         }
         importProgress = (0, list.count, 0)
@@ -1047,10 +1045,9 @@ final class LightModel {
             let ok = done - failed
             if failed > 0 {
                 app.toasts.show(L("light.ss.doneErr", en: "Imported {ok} SoundSwitch shows; {f} couldn't be read ({e})",
-                                  ja: "SoundSwitch のショーを {ok} 件取り込みました。{f} 件は読めませんでした（{e}）",
                                   ["ok": ok, "f": failed, "e": firstError ?? ""]))
             } else {
-                app.toasts.show(L("light.ss.done", en: "Imported {ok} SoundSwitch shows", ja: "SoundSwitch のショーを {ok} 件取り込みました", ["ok": ok]))
+                app.toasts.show(L("light.ss.done", en: "Imported {ok} SoundSwitch shows", ["ok": ok]))
             }
         }
     }
@@ -1068,33 +1065,33 @@ final class LightModel {
         var items: [TrackMenuItem] = []
         if busy {
             let pct = Int(((ids.compactMap { jobs[$0]?.progress }.first ?? 0) * 100).rounded())
-            items.append(.action(L("light.menu.busy", en: "Generating light show… {p}%", ja: "ライトショー生成中… {p}%", ["p": pct]),
+            items.append(.action(L("light.menu.busy", en: "Generating light show… {p}%", ["p": pct]),
                                  symbol: "light.beacon.max", enabled: false) {})
         } else if have.isEmpty {
-            items.append(.action(n == 1 ? L("light.menu.gen", en: "Generate Light Show", ja: "ライトショーを生成")
-                                        : L("light.menu.genN", en: "Generate {n} Light Shows", ja: "{n} 曲のライトショーを生成", ["n": n]),
+            items.append(.action(n == 1 ? L("light.menu.gen", en: "Generate Light Show")
+                                        : L("light.menu.genN", en: "Generate {n} Light Shows", ["n": n]),
                                  symbol: "light.beacon.max") { [weak self] in self?.generate(ids) })
         }
         if !busy, ids.contains(where: { ssAvailable.contains($0) && shows[$0] != .soundswitch }) {
-            items.append(.action(L("light.menu.ss", en: "Use SoundSwitch Script", ja: "SoundSwitch のスクリプトを使う"),
+            items.append(.action(L("light.menu.ss", en: "Use SoundSwitch Script"),
                                  symbol: "square.and.arrow.down") { [weak self] in
                 guard let self else { return }
                 self.importSoundSwitch(ids: ids.filter { self.ssAvailable.contains($0) }, replace: true)
             })
         }
-        items.append(.action(have.isEmpty ? L("light.menu.genOpts", en: "Generate Light Show with Options…", ja: "オプションを指定して生成…")
-                                          : L("light.menu.regen", en: "Regenerate Light Show…", ja: "ライトショーを再生成…"),
+        items.append(.action(have.isEmpty ? L("light.menu.genOpts", en: "Generate Light Show with Options…")
+                                          : L("light.menu.regen", en: "Regenerate Light Show…"),
                              symbol: "slider.horizontal.3", enabled: !busy) { [weak self] in self?.askGenerate(ids) })
         if !have.isEmpty {
-            items.append(.action(have.count == 1 ? L("light.menu.newVar", en: "New Variation", ja: "新しいバリエーション")
-                                                 : L("light.menu.newVarN", en: "New Variations for {n}", ja: "{n} 曲を新しいバリエーションに", ["n": have.count]),
+            items.append(.action(have.count == 1 ? L("light.menu.newVar", en: "New Variation")
+                                                 : L("light.menu.newVarN", en: "New Variations for {n}", ["n": have.count]),
                                  symbol: "dice", enabled: !busy) { [weak self] in self?.generate(have, newVariation: true) })
-            items.append(.action(L("light.menu.show", en: "Show Light Show", ja: "ライトショーを表示"), symbol: "eye", enabled: n == 1) { [weak self] in
+            items.append(.action(L("light.menu.show", en: "Show Light Show"), symbol: "eye", enabled: n == 1) { [weak self] in
                 self?.selectedID = ids[0]
                 self?.app?.router.go(.lighting)
             })
-            items.append(.action(have.count == 1 ? L("light.menu.remove", en: "Remove Light Show", ja: "ライトショーを削除")
-                                                 : L("light.menu.removeN", en: "Remove {n} Light Shows", ja: "{n} 件のライトショーを削除", ["n": have.count]),
+            items.append(.action(have.count == 1 ? L("light.menu.remove", en: "Remove Light Show")
+                                                 : L("light.menu.removeN", en: "Remove {n} Light Shows", ["n": have.count]),
                                  symbol: "trash") { [weak self] in self?.remove(have) })
         }
         return items
@@ -1105,7 +1102,7 @@ enum LightError: Error {
     case missing(String)
     @MainActor var message: String {
         switch self {
-        case .missing(let p): L("light.err.missing", en: "The file isn't there: {p}", ja: "ファイルがありません：{p}", ["p": p])
+        case .missing(let p): L("light.err.missing", en: "The file isn't there: {p}", ["p": p])
         }
     }
 }

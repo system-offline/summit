@@ -30,15 +30,15 @@ struct TrackInfoSheet: View {
                 VStack(alignment: .leading, spacing: Tokens.s2) {
                     if let t {
                         row("BPM", t.bpm.map(String.init) ?? "—")
-                        row(L("ti.key", en: "Key", ja: "キー"), t.key ?? "—")
-                        row(L("ti.time", en: "Time", ja: "長さ"), t.durationText)
-                        row(L("ti.added", en: "Added", ja: "追加日"), t.added > 0 ? Date(timeIntervalSince1970: Double(t.added)).formatted(date: .abbreviated, time: .omitted) : "—")
+                        row(L("ti.key", en: "Key"), t.key ?? "—")
+                        row(L("ti.time", en: "Time"), t.durationText)
+                        row(L("ti.added", en: "Added"), t.added > 0 ? Date(timeIntervalSince1970: Double(t.added)).formatted(date: .abbreviated, time: .omitted) : "—")
                     }
                     if let f = info?.track.file {
-                        row(L("ti.file", en: "File", ja: "ファイル"), f, mono: true)
+                        row(L("ti.file", en: "File"), f, mono: true)
                         HStack {
                             Spacer().frame(width: 104)
-                            FlatButton(L("ti.reveal", en: "Show in Finder", ja: "Finder で表示"), icon: "folder", compact: true) {
+                            FlatButton(L("ti.reveal", en: "Show in Finder"), icon: "folder", compact: true) {
                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: f)])
                             }
                         }
@@ -69,17 +69,17 @@ struct TrackInfoSheet: View {
         if let l = info?.loudness, let o = l.object, !l.isNull {
             if let err = o["error"]?.string { Text(err).font(Typo.small).foregroundStyle(Tokens.danger) }
             if let lufs = o["lufs"]?.double {
-                row(L("ti.lufs", en: "Integrated", ja: "統合ラウドネス"), String(format: "%.1f LUFS", lufs))
-                if let p = o["peak"]?.double { row(L("ti.peak", en: "True peak", ja: "トゥルーピーク"), String(format: "%.1f dBTP", p)) }
-                if let r = o["lra"]?.double { row(L("ti.lra", en: "Range", ja: "レンジ"), String(format: "%.1f LU", r)) }
+                row(L("ti.lufs", en: "Integrated"), String(format: "%.1f LUFS", lufs))
+                if let p = o["peak"]?.double { row(L("ti.peak", en: "True peak"), String(format: "%.1f dBTP", p)) }
+                if let r = o["lra"]?.double { row(L("ti.lra", en: "Range"), String(format: "%.1f LU", r)) }
                 if let trim = o["trim"]?.double {
                     let ref = o["median"]?.double
-                    Text(L("ti.trim", en: "Trim {t} dB to match your library's typical {m} LUFS", ja: "ライブラリの標準 {m} LUFS に合わせるには {t} dB",
+                    Text(L("ti.trim", en: "Trim {t} dB to match your library's typical {m} LUFS",
                            ["t": String(format: "%+.1f", trim), "m": ref.map { String(format: "%.1f", $0) } ?? "—"]))
                         .font(Typo.small).foregroundStyle(abs(trim) >= 3 ? Tokens.danger : Tokens.muted)
                 }
                 if let trim = o["trim"]?.double, let p = o["peak"]?.double, p + trim > 0 {
-                    Text(L("ti.clips", en: "Clips at that gain: a limiter would be needed.", ja: "そのゲインではクリップします。"))
+                    Text(L("ti.clips", en: "Clips at that gain: a limiter would be needed."))
                         .font(Typo.small).foregroundStyle(Tokens.danger)
                 }
             }

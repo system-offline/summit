@@ -27,7 +27,7 @@ enum ShellWindowKind: Hashable, Codable {
     @MainActor var title: String {
         switch self {
         case .screen(let s): return s.windowSlot == .library ? Screen.library.title : s.title
-        case .visualizer: return L("shell.win.visualizer", en: "Visualizer", ja: "ビジュアライザー")
+        case .visualizer: return L("shell.win.visualizer", en: "Visualizer")
         }
     }
 
@@ -497,11 +497,11 @@ final class ShellWindowMenu: NSObject, NSMenuDelegate {
         guard let w = ShellWindows.shared else { return }
         let active = w.activeEntry
         openItem?.title = active == nil
-            ? L("shell.win.openNamed", en: "Open {name} in New Window", ja: "{name} を新しいウィンドウで開く", ["name": w.model.router.screen.windowSlot.title])
-            : L("shell.win.open", en: "Open in New Window", ja: "新しいウィンドウで開く")
+            ? L("shell.win.openNamed", en: "Open {name} in New Window", ["name": w.model.router.screen.windowSlot.title])
+            : L("shell.win.open", en: "Open in New Window")
         openItem?.isEnabled = active == nil
-        backItem?.title = active.map { L("shell.win.backNamed", en: "Move {name} Back to Main Window", ja: "{name} をメインウィンドウに戻す", ["name": $0.kind.title]) }
-            ?? L("shell.win.back", en: "Back to main window", ja: "メインウィンドウに戻す")
+        backItem?.title = active.map { L("shell.win.backNamed", en: "Move {name} Back to Main Window", ["name": $0.kind.title]) }
+            ?? L("shell.win.back", en: "Back to main window")
         backItem?.isEnabled = active != nil
     }
 }

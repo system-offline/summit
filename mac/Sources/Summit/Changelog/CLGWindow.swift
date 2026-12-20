@@ -6,24 +6,23 @@ import SwiftUI
 // [changelog] The What's New window (Help › What's New in Summit…, Settings › About, the update toast).
 
 enum CLGStrings {
-    @MainActor static var menu: String { L("clg.menu", en: "What's New in Summit…", ja: "Summit の新機能…") }
-    @MainActor static var title: String { L("clg.title", en: "What's New", ja: "新機能") }
-    @MainActor static func count(_ n: Int) -> String { L("clg.count", en: "{n} releases · newest first", ja: "{n} リリース · 新しい順", ["n": n]) }
-    @MainActor static var search: String { L("clg.search", en: "Filter the notes", ja: "ノートを絞り込む") }
-    @MainActor static var running: String { L("clg.running", en: "You're running this", ja: "使用中のバージョン") }
+    @MainActor static var menu: String { L("clg.menu", en: "What's New in Summit…") }
+    @MainActor static var title: String { L("clg.title", en: "What's New") }
+    @MainActor static func count(_ n: Int) -> String { L("clg.count", en: "{n} releases · newest first", ["n": n]) }
+    @MainActor static var search: String { L("clg.search", en: "Filter the notes") }
+    @MainActor static var running: String { L("clg.running", en: "You're running this") }
     @MainActor static var help: String {
-        L("clg.help", en: "Type to filter the notes by any word · Esc clears the filter, then closes · the release you're running is marked",
-          ja: "入力してノートを絞り込み · Esc で絞り込みを消去、もう一度で閉じる · 使用中のリリースに印")
+        L("clg.help", en: "Type to filter the notes by any word · Esc clears the filter, then closes · the release you're running is marked")
     }
-    @MainActor static var noMatch: String { L("clg.noMatch", en: "No notes match", ja: "一致するノートはありません") }
-    @MainActor static var noMatchMsg: String { L("clg.noMatchMsg", en: "Try another word, or clear the filter.", ja: "別の言葉を試すか、絞り込みを消去してください。") }
-    @MainActor static var clear: String { L("clg.clear", en: "Clear Filter", ja: "絞り込みを消去") }
-    @MainActor static var missing: String { L("clg.missing", en: "No release notes in this build", ja: "このビルドにはリリースノートがありません") }
+    @MainActor static var noMatch: String { L("clg.noMatch", en: "No notes match") }
+    @MainActor static var noMatchMsg: String { L("clg.noMatchMsg", en: "Try another word, or clear the filter.") }
+    @MainActor static var clear: String { L("clg.clear", en: "Clear Filter") }
+    @MainActor static var missing: String { L("clg.missing", en: "No release notes in this build") }
     @MainActor static var missingMsg: String {
-        L("clg.missingMsg", en: "CHANGELOG.md wasn't found in the app or the source folder.", ja: "アプリにもソースフォルダにも CHANGELOG.md が見つかりません。")
+        L("clg.missingMsg", en: "CHANGELOG.md wasn't found in the app or the source folder.")
     }
-    @MainActor static func updated(_ n: Int) -> String { L("clg.updated", en: "Updated to Release {n}", ja: "Release {n} にアップデートしました", ["n": n]) }
-    @MainActor static var see: String { L("clg.see", en: "See what's new", ja: "新機能を見る") }
+    @MainActor static func updated(_ n: Int) -> String { L("clg.updated", en: "Updated to Release {n}", ["n": n]) }
+    @MainActor static var see: String { L("clg.see", en: "See what's new") }
 }
 
 @MainActor @Observable

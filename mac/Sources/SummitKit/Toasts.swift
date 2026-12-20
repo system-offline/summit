@@ -24,7 +24,7 @@ public final class ToastCenter {
 
     /// Show a message. `undo`: adds an "Undo" button that runs it.
     public func show(_ message: String, undo: (@MainActor () -> Void)? = nil, seconds: Double = 5) {
-        present(Toast(message: message, actionTitle: undo == nil ? nil : T("toast.undo", "Undo", "取り消す"), isError: false, isUndo: true, action: undo), seconds)
+        present(Toast(message: message, actionTitle: undo == nil ? nil : T("toast.undo", "Undo"), isError: false, isUndo: true, action: undo), seconds)
     }
 
     /// Show a message with a custom action button.

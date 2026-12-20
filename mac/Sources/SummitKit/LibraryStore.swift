@@ -73,7 +73,7 @@ public final class LibraryStore {
             apply(payload, idx)
             lastLoadSeconds = Date().timeIntervalSince(t0)
         } catch {
-            if state != .loaded { state = .failed(error.summitMessage) } else { toasts?.error(error, prefix: T("lib.reloadFailed", "Reload failed", "再読み込みできませんでした")) }
+            if state != .loaded { state = .failed(error.summitMessage) } else { toasts?.error(error, prefix: T("lib.reloadFailed", "Reload failed")) }
         }
     }
 
@@ -291,7 +291,7 @@ public final class LibraryStore {
             do { try await api.setLiked(id, value) } catch {
                 if let k = byID[id] { tracks[k].liked = !value }
                 if value { liked.removeAll { $0 == id } } else { liked.insert(id, at: 0) }
-                toasts?.error(error, prefix: value ? T("lib.likeFailed", "Couldn't like", "お気に入りにできませんでした") : T("lib.unlikeFailed", "Couldn't unlike", "お気に入りから外せませんでした"))
+                toasts?.error(error, prefix: value ? T("lib.likeFailed", "Couldn't like") : T("lib.unlikeFailed", "Couldn't unlike"))
             }
         }
     }

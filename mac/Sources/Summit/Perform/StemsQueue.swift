@@ -390,44 +390,44 @@ struct StemsActivityPopover: View {
 /// Strings (EN / JA). Keys are `stems.q.*`.
 @MainActor
 enum StemsQS {
-    private static func t(_ k: String, _ en: String, _ ja: String, _ v: [String: CustomStringConvertible] = [:]) -> String {
-        L("stems.q." + k, en: en, ja: ja, v)
+    private static func t(_ k: String, _ en: String, _ v: [String: CustomStringConvertible] = [:]) -> String {
+        L("stems.q." + k, en: en, v)
     }
-    static var prepare: String { t("prepare", "Prepare Stems", "ステムを準備") }
-    static var prepareNow: String { t("prepareNow", "Prepare Stems Now", "今すぐステムを準備") }
-    static func prepareMany(_ n: Int) -> String { t("prepareMany", "Prepare Stems for {n} Tracks", "{n} 曲のステムを準備", ["n": n]) }
-    static func alreadyReady(_ n: Int) -> String { t("alreadyReady", "{n} already ready", "{n} 曲は準備済み", ["n": n]) }
-    static func inProgress(_ n: Int) -> String { t("inProgress", "{n} in progress", "{n} 曲は処理中", ["n": n]) }
-    static var ready: String { t("ready", "Stems Ready", "ステム準備済み") }
-    static var preparing: String { t("preparing", "Preparing Stems…", "ステムを準備中…") }
-    static var allReadyOne: String { t("allReadyOne", "This track's stems are already ready", "この曲のステムは準備済みです") }
-    static func allReady(_ n: Int) -> String { t("allReady", "All {n} tracks already have stems", "{n} 曲すべてステム準備済みです", ["n": n]) }
-    static var nothingQueued: String { t("nothingQueued", "Nothing to prepare: the files are missing or already queued", "準備するものがありません（ファイルがないか、すでに待機中）") }
+    static var prepare: String { t("prepare", "Prepare Stems") }
+    static var prepareNow: String { t("prepareNow", "Prepare Stems Now") }
+    static func prepareMany(_ n: Int) -> String { t("prepareMany", "Prepare Stems for {n} Tracks", ["n": n]) }
+    static func alreadyReady(_ n: Int) -> String { t("alreadyReady", "{n} already ready", ["n": n]) }
+    static func inProgress(_ n: Int) -> String { t("inProgress", "{n} in progress", ["n": n]) }
+    static var ready: String { t("ready", "Stems Ready") }
+    static var preparing: String { t("preparing", "Preparing Stems…") }
+    static var allReadyOne: String { t("allReadyOne", "This track's stems are already ready") }
+    static func allReady(_ n: Int) -> String { t("allReady", "All {n} tracks already have stems", ["n": n]) }
+    static var nothingQueued: String { t("nothingQueued", "Nothing to prepare: the files are missing or already queued") }
     static func queuedMany(_ n: Int, skipped: Int) -> String {
-        skipped > 0 ? t("queuedSkip", "Preparing stems for {n} tracks ({s} skipped: ready, queued or missing)", "{n} 曲のステムを準備中（{s} 曲はスキップ：準備済み・待機中・ファイルなし）", ["n": n, "s": skipped])
-                    : t("queuedMany", "Preparing stems for {n} tracks", "{n} 曲のステムを準備中", ["n": n])
+        skipped > 0 ? t("queuedSkip", "Preparing stems for {n} tracks ({s} skipped: ready, queued or missing)", ["n": n, "s": skipped])
+                    : t("queuedMany", "Preparing stems for {n} tracks", ["n": n])
     }
     static func finished(_ n: Int, failed: Int) -> String {
-        failed > 0 ? t("finishedErr", "Stems ready for {n} tracks; {f} failed", "{n} 曲のステムが準備できました。{f} 曲は失敗", ["n": n, "f": failed])
-                   : t("finished", "Stems ready for {n} tracks", "{n} 曲のステムが準備できました", ["n": n])
+        failed > 0 ? t("finishedErr", "Stems ready for {n} tracks; {f} failed", ["n": n, "f": failed])
+                   : t("finished", "Stems ready for {n} tracks", ["n": n])
     }
-    static var title: String { t("title", "Stems", "ステム") }
+    static var title: String { t("title", "Stems") }
     static func badge(_ p: StemsQueue.Progress) -> String {
-        let base = t("badge", "Stems {i}/{n}", "ステム {i}/{n}", ["i": p.index, "n": p.total])
-        if p.paused { return base + " · " + t("pausedShort", "paused", "一時停止") }
+        let base = t("badge", "Stems {i}/{n}", ["i": p.index, "n": p.total])
+        if p.paused { return base + " · " + t("pausedShort", "paused") }
         return base + (p.eta.map { " · " + clock($0) } ?? "")
     }
-    static func badgeTip(_ p: StemsQueue.Progress) -> String { line(p) + " — " + t("tip", "click for details or Cancel All", "クリックで詳細・すべてキャンセル") }
+    static func badgeTip(_ p: StemsQueue.Progress) -> String { line(p) + " — " + t("tip", "click for details or Cancel All") }
     static func line(_ p: StemsQueue.Progress) -> String {
-        t("line", "Stems {i} of {n}", "ステム {i} / {n}", ["i": p.index, "n": p.total]) + (p.title.map { " · " + $0 } ?? "")
+        t("line", "Stems {i} of {n}", ["i": p.index, "n": p.total]) + (p.title.map { " · " + $0 } ?? "")
     }
-    static func left(_ s: Double) -> String { t("left", "about {t} left", "残り約 {t}", ["t": clock(s)]) }
-    static var estimating: String { t("estimating", "estimating time left…", "残り時間を計算中…") }
-    static var paused: String { t("paused", "Paused for Live mode: background stems wait until it ends (a deck's Prepare stems still runs)", "ライブモード中は一時停止：終了後に再開（デッキの「ステムを準備」は実行されます）") }
-    static func failedN(_ n: Int) -> String { t("failedN", "{n} failed", "{n} 曲失敗", ["n": n]) }
-    static var hint: String { t("hint", "One at a time on the GPU; a deck's Prepare stems goes first", "GPU で1曲ずつ。デッキの「ステムを準備」が優先") }
-    static var cancelAll: String { t("cancelAll", "Cancel All", "すべてキャンセル") }
-    static var idle: String { t("idle", "Nothing being prepared.", "準備中のものはありません。") }
+    static func left(_ s: Double) -> String { t("left", "about {t} left", ["t": clock(s)]) }
+    static var estimating: String { t("estimating", "estimating time left…") }
+    static var paused: String { t("paused", "Paused for Live mode: background stems wait until it ends (a deck's Prepare stems still runs)") }
+    static func failedN(_ n: Int) -> String { t("failedN", "{n} failed", ["n": n]) }
+    static var hint: String { t("hint", "One at a time on the GPU; a deck's Prepare stems goes first") }
+    static var cancelAll: String { t("cancelAll", "Cancel All") }
+    static var idle: String { t("idle", "Nothing being prepared.") }
     static func clock(_ s: Double) -> String {
         let n = Int(s.rounded())
         return n >= 3600 ? String(format: "%d:%02d:%02d", n / 3600, n / 60 % 60, n % 60) : String(format: "%d:%02d", n / 60, n % 60)

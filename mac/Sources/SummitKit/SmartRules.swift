@@ -38,26 +38,26 @@ public enum SmartField: String, CaseIterable, Sendable, Codable {
 
     @MainActor public var label: String {
         switch self {
-        case .tag: return T("sm.f.tag", "Tag", "タグ")
-        case .genre: return T("sm.f.genre", "Genre (file)", "ジャンル（ファイル）")
-        case .artist: return T("sm.f.artist", "Artist", "アーティスト")
-        case .title: return T("sm.f.title", "Title", "曲名")
-        case .album: return T("sm.f.album", "Album", "アルバム")
-        case .label: return T("sm.f.label", "Label", "レーベル")
-        case .comment: return T("sm.f.comment", "Comment", "コメント")
+        case .tag: return T("sm.f.tag", "Tag")
+        case .genre: return T("sm.f.genre", "Genre (file)")
+        case .artist: return T("sm.f.artist", "Artist")
+        case .title: return T("sm.f.title", "Title")
+        case .album: return T("sm.f.album", "Album")
+        case .label: return T("sm.f.label", "Label")
+        case .comment: return T("sm.f.comment", "Comment")
         case .bpm: return "BPM"
-        case .key: return T("sm.f.key", "Key", "キー")
-        case .year: return T("sm.f.year", "Year", "年")
-        case .added: return T("sm.f.added", "Date added", "追加日")
-        case .liked: return T("sm.f.liked", "Liked", "お気に入り")
-        case .plays: return T("sm.f.plays", "Play count", "再生回数")
-        case .lastPlayed: return T("sm.f.lastPlayed", "Last played", "最後に再生")
-        case .playedTonight: return T("sm.f.tonight", "Played tonight", "今夜かけた")
-        case .hasStems: return T("sm.f.stems", "Has stems", "ステムあり")
-        case .hasShow: return T("sm.f.show", "Has a light show", "ライトショーあり")
-        case .inPair: return T("sm.f.pair", "In a pair", "ペアあり")
-        case .fileType: return T("sm.f.type", "File type", "ファイル形式")
-        case .lossless: return T("sm.f.lossless", "Lossless", "ロスレス")
+        case .key: return T("sm.f.key", "Key")
+        case .year: return T("sm.f.year", "Year")
+        case .added: return T("sm.f.added", "Date added")
+        case .liked: return T("sm.f.liked", "Liked")
+        case .plays: return T("sm.f.plays", "Play count")
+        case .lastPlayed: return T("sm.f.lastPlayed", "Last played")
+        case .playedTonight: return T("sm.f.tonight", "Played tonight")
+        case .hasStems: return T("sm.f.stems", "Has stems")
+        case .hasShow: return T("sm.f.show", "Has a light show")
+        case .inPair: return T("sm.f.pair", "In a pair")
+        case .fileType: return T("sm.f.type", "File type")
+        case .lossless: return T("sm.f.lossless", "Lossless")
         }
     }
 }
@@ -206,7 +206,7 @@ public struct SmartNode: Hashable, Sendable, Identifiable {
     /// "House AND (vocal OR acapella) AND NOT played tonight". `title(uid)` names a paired track.
     @MainActor public func sentence(title: (String) -> String? = { _ in nil }) -> String {
         let s = phrase(top: true, title: title)
-        return s.isEmpty ? T("sm.all", "All tracks", "すべての曲") : s
+        return s.isEmpty ? T("sm.all", "All tracks") : s
     }
 
     @MainActor func phrase(top: Bool, title: (String) -> String?) -> String {
@@ -214,15 +214,15 @@ public struct SmartNode: Hashable, Sendable, Identifiable {
         if isGroup {
             let parts = children.map { $0.phrase(top: false, title: title) }.filter { !$0.isEmpty }
             if parts.isEmpty { s = "" } else {
-                let j = any ? T("sm.or", " OR ", " または ") : T("sm.and", " AND ", " かつ ")
+                let j = any ? T("sm.or", " OR ") : T("sm.and", " AND ")
                 s = parts.joined(separator: j)
                 if !top && parts.count > 1 || not && parts.count > 1 { s = "(\(s))" }
             }
-            if s.isEmpty { return not ? T("sm.nothing", "nothing", "なし") : "" }
+            if s.isEmpty { return not ? T("sm.nothing", "nothing") : "" }
         } else {
             s = rulePhrase(title: title)
         }
-        return not ? T("sm.not", "NOT {x}", "{x} 以外", ["x": s]) : s
+        return not ? T("sm.not", "NOT {x}", ["x": s]) : s
     }
 
     static func n(_ d: Double) -> String { d.rounded() == d ? String(Int(d)) : String(format: "%.1f", d) }
@@ -233,51 +233,51 @@ public struct SmartNode: Hashable, Sendable, Identifiable {
             case let (a?, b?): return a == b ? "\(unit) \(Self.n(a))" : "\(unit) \(Self.n(a))–\(Self.n(b))"
             case let (a?, nil): return "\(unit) ≥ \(Self.n(a))"
             case let (nil, b?): return "\(unit) ≤ \(Self.n(b))"
-            default: return T("sm.anyX", "any {x}", "{x} あり", ["x": unit])
+            default: return T("sm.anyX", "any {x}", ["x": unit])
             }
         }
         switch field.shape {
         case .tag:
             let name = value.split(separator: ":", maxSplits: 1).last.map(String.init) ?? value
-            return name.isEmpty ? T("sm.pickTag", "(pick a tag)", "（タグを選ぶ）") : name
+            return name.isEmpty ? T("sm.pickTag", "(pick a tag)") : name
         case .text:
             let f = field.label.lowercased()
-            if value.isEmpty { return T("sm.hasX", "has {f}", "{f} あり", ["f": f]) }
-            return op == "is" ? T("sm.is", "{f} is “{v}”", "{f} が「{v}」", ["f": f, "v": value])
-                              : T("sm.contains", "{f} contains “{v}”", "{f} に「{v}」を含む", ["f": f, "v": value])
+            if value.isEmpty { return T("sm.hasX", "has {f}", ["f": f]) }
+            return op == "is" ? T("sm.is", "{f} is “{v}”", ["f": f, "v": value])
+                              : T("sm.contains", "{f} contains “{v}”", ["f": f, "v": value])
         case .range:
             switch field {
             case .plays:
                 switch (min, max) {
-                case let (a?, b?) where a == b: return T("sm.playsEq", "played {n}×", "{n} 回再生", ["n": Self.n(a)])
-                case let (a?, nil): return T("sm.playsMin", "played ≥ {n}×", "{n} 回以上再生", ["n": Self.n(a)])
-                case let (nil, b?): return T("sm.playsMax", "played ≤ {n}×", "{n} 回以下再生", ["n": Self.n(b)])
-                default: return range(T("sm.playsWord", "plays", "再生回数"))
+                case let (a?, b?) where a == b: return T("sm.playsEq", "played {n}×", ["n": Self.n(a)])
+                case let (a?, nil): return T("sm.playsMin", "played ≥ {n}×", ["n": Self.n(a)])
+                case let (nil, b?): return T("sm.playsMax", "played ≤ {n}×", ["n": Self.n(b)])
+                default: return range(T("sm.playsWord", "plays"))
                 }
-            case .year: return range(T("sm.yearWord", "year", "年"))
+            case .year: return range(T("sm.yearWord", "year"))
             default: return range("BPM")
             }
         case .keys:
-            return values.isEmpty ? T("sm.pickKey", "(pick keys)", "（キーを選ぶ）") : T("sm.keyIs", "key {k}", "キー {k}", ["k": values.joined(separator: "/")])
+            return values.isEmpty ? T("sm.pickKey", "(pick keys)") : T("sm.keyIs", "key {k}", ["k": values.joined(separator: "/")])
         case .types:
-            return values.isEmpty ? T("sm.pickType", "(pick file types)", "（形式を選ぶ）")
-                                  : T("sm.typeIs", "{t} file", "{t} ファイル", ["t": values.map { $0.uppercased() }.joined(separator: "/")])
+            return values.isEmpty ? T("sm.pickType", "(pick file types)")
+                                  : T("sm.typeIs", "{t} file", ["t": values.map { $0.uppercased() }.joined(separator: "/")])
         case .days:
-            return T("sm.addedIn", "added in the last {n} days", "{n} 日以内に追加", ["n": Self.n(days ?? 30)])
+            return T("sm.addedIn", "added in the last {n} days", ["n": Self.n(days ?? 30)])
         case .lastPlayed:
-            return never ? T("sm.never", "never played", "未再生") : T("sm.playedIn", "played in the last {n} days", "{n} 日以内に再生", ["n": Self.n(days ?? 30)])
+            return never ? T("sm.never", "never played") : T("sm.playedIn", "played in the last {n} days", ["n": Self.n(days ?? 30)])
         case .hours:
             let h = days ?? 12
-            return h == 12 ? T("sm.tonight", "played tonight", "今夜かけた") : T("sm.playedHours", "played in the last {n} h", "{n} 時間以内に再生", ["n": Self.n(h)])
+            return h == 12 ? T("sm.tonight", "played tonight") : T("sm.playedHours", "played in the last {n} h", ["n": Self.n(h)])
         case .pair:
-            if value.isEmpty { return T("sm.inPair", "in a pair", "ペアあり") }
-            return T("sm.pairsWith", "pairs with “{t}”", "「{t}」とペア", ["t": title(value) ?? value])
+            if value.isEmpty { return T("sm.inPair", "in a pair") }
+            return T("sm.pairsWith", "pairs with “{t}”", ["t": title(value) ?? value])
         case .flag:
             switch field {
-            case .liked: return T("sm.liked", "liked", "お気に入り")
-            case .hasStems: return T("sm.stems", "has stems", "ステムあり")
-            case .hasShow: return T("sm.show", "has a light show", "ライトショーあり")
-            default: return T("sm.lossless", "lossless", "ロスレス")
+            case .liked: return T("sm.liked", "liked")
+            case .hasStems: return T("sm.stems", "has stems")
+            case .hasShow: return T("sm.show", "has a light show")
+            default: return T("sm.lossless", "lossless")
             }
         }
     }

@@ -46,8 +46,8 @@ enum SourcesSignInError: Error {
     /// Plain words for the page.
     @MainActor var words: String {
         switch self {
-        case .badURL: L("src.signin.badURL", en: "The sign-in address is not usable.", ja: "サインイン用のアドレスが正しくありません。")
-        case .failed: L("src.signin.failed", en: "The sign-in window could not be opened.", ja: "サインイン ウインドウを開けませんでした。")
+        case .badURL: L("src.signin.badURL", en: "The sign-in address is not usable.")
+        case .failed: L("src.signin.failed", en: "The sign-in window could not be opened.")
         }
     }
 }
@@ -81,15 +81,14 @@ struct SourcesWebSignInSheet: View {
                 Text(host).font(Typo.mono(11.5)).foregroundStyle(Tokens.muted).lineLimit(1)
                 if loading { ProgressView().controlSize(.small) }
                 Spacer(minLength: Tokens.s3)
-                FlatButton(L("cancel", en: "Cancel", ja: "キャンセル"), compact: true, action: onCancel)
+                FlatButton(L("cancel", en: "Cancel"), compact: true, action: onCancel)
                     .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, Tokens.s4).frame(height: 40)
             Hairline()
             SourcesWebView(loginURL: loginURL, cookieDomain: cookieDomain, doneCookie: doneCookie, loading: $loading, host: $host, onDone: onDone)
             Hairline()
-            Text(L("src.signin.note", en: "This is the site's own page. Summit keeps only the sign-in it ends with, in your Keychain; your password is never seen or stored.",
-                   ja: "これはサイト自身のページです。Summit はサインインの結果だけをキーチェーンに保存し、パスワードを見たり保存したりしません。"))
+            Text(L("src.signin.note", en: "This is the site's own page. Summit keeps only the sign-in it ends with, in your Keychain; your password is never seen or stored."))
                 .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Tokens.s4).padding(.vertical, 8)
         }
