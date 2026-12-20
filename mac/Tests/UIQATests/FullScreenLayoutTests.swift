@@ -18,6 +18,7 @@ extension UIQA {
                 let app = AppModel(route: Route(screen), snapshot: true)
                 app.library.apply(try UIQALibrary.payload())
                 let h = UIHost(size: size) { RootView().environment(app) }
+                await Task.yield()   // let other suites' main-actor work run between sizes (pump blocks the main queue)
                 h.pump(0.6)
                 let tag = "\(screen.rawValue) \(Int(size.width))×\(Int(size.height)) \(decks) decks"
                 #expect(h.actualSize == size, "\(tag): window is \(h.actualSize)")

@@ -59,6 +59,7 @@ extension UIQA {
         try await SharedStateGate.run {
         let f = try Self.fixture()
         go(f, .perform)
+        await Task.yield()
         let r = f.host.layoutRate(over: 2)
         #expect(r <= Self.idleBudget, "Perform, empty decks: \(r) layouts/s\n\(f.host.layoutReport())")
             }
@@ -71,11 +72,13 @@ extension UIQA {
         go(f, .perform)
         try await load(2)
         f.host.pump(2.0)
+        await Task.yield()
         let r = f.host.layoutRate(over: 3)
         #expect(r <= Self.idleBudget, "Perform, 2 decks loaded + paused: \(r) layouts/s (budget \(Self.idleBudget))\n\(f.host.layoutReport())")
         #expect(PerformModel.shared.isIdleRate, "nothing moves: the frame driver should be at its idle rate")
         #expect(PerformBlinkView.live > 0, "paused decks blink their CUE / PLAY keys")
         #expect(PerformBlinkView.blinking == PerformBlinkView.live, "every blinker has its Core Animation blink")
+        await Task.yield()
         let cpu = f.host.mainThreadCPU(over: 3)
         #expect(cpu <= Self.idleCPUBudget, "Perform, 2 decks loaded + paused: main thread \(cpu) % CPU (budget \(Self.idleCPUBudget))")
             }
@@ -88,8 +91,10 @@ extension UIQA {
         go(f, .perform)
         try await load(4)
         f.host.pump(2.0)
+        await Task.yield()
         let r = f.host.layoutRate(over: 3)
         #expect(r <= Self.idleBudget, "Perform, 4 decks loaded + paused: \(r) layouts/s\n\(f.host.layoutReport())")
+        await Task.yield()
         let cpu = f.host.mainThreadCPU(over: 3)
         #expect(cpu <= Self.idleCPUBudget, "Perform, 4 decks loaded + paused: main thread \(cpu) % CPU (budget \(Self.idleCPUBudget))")
         PerformModel.shared.deckCount = 2
@@ -109,6 +114,7 @@ extension UIQA {
         f.host.pump(1.5)
         sink.frames = 0
         let t0 = CACurrentMediaTime()
+        await Task.yield()
         let r = f.host.layoutRate(over: 3)
         let hz = Double(sink.frames) / (CACurrentMediaTime() - t0)
         m.removeSink(sink)
@@ -127,8 +133,10 @@ extension UIQA {
         try await load(2)   // decks loaded + paused, like the user's app
         go(f, s)
         f.host.pump(1.0)
+        await Task.yield()
         let r = f.host.layoutRate(over: 2)
         #expect(r <= Self.idleBudget, "\(s.rawValue), idle: \(r) layouts/s\n\(f.host.layoutReport())")
+        await Task.yield()
         let cpu = f.host.mainThreadCPU(over: 2)
         #expect(cpu <= Self.idleCPUBudget, "\(s.rawValue), idle: main thread \(cpu) % CPU (budget \(Self.idleCPUBudget))")
         go(f, .perform)

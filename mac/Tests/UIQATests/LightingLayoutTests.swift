@@ -32,6 +32,7 @@ extension UIQA {
         for w in stride(from: 200.0, through: maxW + 200, by: 60) {
             defaults.set(w, forKey: "light.panelWidth")
             h.pump(0.12)
+            await Task.yield()   // let other suites' main-actor work run between steps (pump blocks the main queue)
             for id in ids {
                 guard let f = h.frame(id), let b = base[id] else { continue }
                 #expect(abs(f.minX - b.minX) < 0.5 && abs(f.width - b.width) < 0.5 && abs(f.minY - b.minY) < 0.5,

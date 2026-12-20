@@ -134,8 +134,6 @@ func makeEditor() throws -> (GridEditorModel, SummitCore, URL) {
 // the library row's BPM / key update, and a bound lighting show's clock can follow. No reload.
 @MainActor
 @Test func gridEditsReachTheDeckAndTheLibraryRow() async throws {
-    // [uifix] PerformModel.shared is process-wide: one test at a time drives it (UI QA suites host the app too).
-    try await SharedStateGate.run {
     let (m, core, dir) = try makeEditor()
     defer { try? FileManager.default.removeItem(at: dir) }
     let path = try #require(m.path)
@@ -150,7 +148,7 @@ func makeEditor() throws -> (GridEditorModel, SummitCore, URL) {
     // the track on deck A, playing, with the library's grids (what PerformModel.load sends)
     let e = try Engine(.null)
     let ready = try await e.load(deck: 0, path: path, bpm: g0.bpm)
-    @MainActor func grids() throws -> JSONValue? {
+    func grids() throws -> JSONValue? {
         let info = try core.call("app.perform_track", ["id": CoreJSON.string(m.uid)], as: JSONValue.self)
         if case .object(let o) = info { return o["grids"] }
         return nil
@@ -189,7 +187,6 @@ func makeEditor() throws -> (GridEditorModel, SummitCore, URL) {
     #expect(abs(b.beatOffset - (g1.firstBeatMs / 1000).truncatingRemainder(dividingBy: 60 / 127)) < 0.002 || abs(b.beatOffset - g1.firstBeatMs / 1000) < 0.002,
             "deck on the edited grid: \(b.beatOffset) vs \(g1.firstBeatMs)")
     #expect(abs(b.beatOffset - a.beatOffset) > 0.005, "beat phase moved: \(a.beatOffset) → \(b.beatOffset)")
-    }
 }
 
 @Test func showClockFollowsTheGrid() throws {

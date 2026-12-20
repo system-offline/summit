@@ -8,7 +8,13 @@ import SummitUI
 
 /// Every UI QA suite runs inside this one serialized suite: they share the app's singletons (PerformModel, the frame
 /// driver, UIAnchors), so they must never run in parallel with each other.
-@MainActor @Suite(.serialized) enum UIQA {}
+///
+/// They run only with `SUMMIT_UIQA=1` (`scripts/uiqa.sh`), in a `swift test` of their own: they host the whole app on
+/// the main thread and measure its CPU, so they must not share the process with the other suites (they would hold the
+/// main queue for seconds at a time, set process-wide test env, and count the other suites' main-thread work).
+@MainActor @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["SUMMIT_UIQA"] == "1",
+                                        "UI QA runs on its own: scripts/uiqa.sh (SUMMIT_UIQA=1 swift test --filter UIQA)"))
+enum UIQA {}
 
 /// Reusable UI-QA harness (see mac/TESTING.md, "UI QA harness").
 ///

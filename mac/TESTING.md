@@ -1,14 +1,17 @@
 # Testing the Mac app
 
 ```sh
-swift test --scratch-path .build-<you>                 # everything (needs Engine/lib: scripts/build-engine.sh)
-swift test --scratch-path .build-<you> --filter UIQATests   # the UI QA suites only (~3 min)
+swift test --scratch-path .build-<you>                 # unit + integration suites (needs Engine/lib: scripts/build-engine.sh)
+scripts/uiqa.sh --scratch-path .build-<you>            # the UI QA suites (~3 min), in a process of their own
 mac/UITests/run.sh                                      # scripted-input flows in the real app (scratch DB copy)
 ```
 
 ## UI QA harness (`Tests/UIQATests`)
 
-Real screens, hosted in `swift test`: no app launch, no database, no audio device, no network.
+Real screens, hosted in `swift test`: no app launch, no database, no audio device, no network. The suites only run
+with `SUMMIT_UIQA=1` (`scripts/uiqa.sh` sets it): they hold the main thread for seconds, set process-wide test env and
+measure main-thread CPU, so they must not share a `swift test` process with the other suites. Run them as their own
+gate after `swift test`.
 
 - **`UIHost(size:) { view }`** (`UIHarness.swift`) hosts any SwiftUI view in a borderless, invisible window at an
   **exact** size. Borderless windows are never clamped to a display, so 2560×1440 really is 2560×1440 on a laptop

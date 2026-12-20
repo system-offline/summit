@@ -1,9 +1,7 @@
 import Foundation
 
-/// [uifix] Tests only. Test targets run in parallel in one `swift test` process, and some tests drive the app's
-/// process-wide singletons (PerformModel.shared, its frame driver, UIAnchors). Such tests run their body through this
-/// gate, one at a time, so they don't step on each other (e.g. a hosted Perform screen re-attaching PerformModel's
-/// library while a grid-editor test is asserting on it).
+/// [uifix] UI QA tests drive the app's process-wide singletons (PerformModel.shared, its frame driver, UIAnchors):
+/// each runs its body through this gate, one at a time.
 @MainActor
 enum SharedStateGate {
     private static var busy = false
