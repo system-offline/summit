@@ -31,6 +31,8 @@ pub struct LightState {
     pub follow: crate::lighting_link::Follow,
     /// [energy] the global energy level (High / Low), kept across disable / enable (lighting_energy.rs).
     pub energy: perform_lighting::energy::EnergyLevel,
+    /// [colorsets] the night's colour theme (None = no colour set), kept across disable / enable (lighting_colorsets.rs).
+    pub theme: Option<perform_lighting::colorsets::live::Active>,
 }
 
 /// Decks the lights follow (all of the engine's).
@@ -249,6 +251,7 @@ pub unsafe extern "C" fn pe_light_enable(h: *const PEEngine, venue: *const c_cha
         }));
         if r == PE_OK {
             crate::lighting_energy::on_enable(&l); // [energy]
+            crate::lighting_colorsets::on_enable(&l); // [colorsets]
             crate::lighting_live::on_enable(&mut l);
         }
         r
@@ -397,6 +400,7 @@ pub unsafe extern "C" fn pe_light_remove_show(track_id: *const c_char) -> i32 {
     };
     let p = Show::path_for(id);
     perform_lighting::energy::store::remove_low(id); // [energy]
+    perform_lighting::colorsets::store::remove_variants(id); // [colorsets]
     match std::fs::remove_file(&p) {
         Ok(()) => PE_OK,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => PE_OK,
@@ -520,7 +524,7 @@ pub unsafe extern "C" fn pe_light_job_json(h: *const PEEngine, job: u64) -> *mut
             Some(s) => into_c_string(
                 serde_json::json!({"id": s.id, "track_id": s.track_id, "progress": s.progress, "done": s.done,
                     "error": s.error, "show_path": s.show_path, "elapsed_ms": s.elapsed_ms,
-                    "stage": s.stage, "model_used": s.model_used, "model_pending": s.model_pending, "model_note": s.model_note})
+                    "stage": s.stage, "model_used": s.model_used, "model_pending": s.model_pending, "model_note": s.model_note, "themes": s.themes})
                 .to_string(),
             ),
             None => {
@@ -596,6 +600,9 @@ pub unsafe extern "C" fn pe_light_command(h: *const PEEngine, json: *const c_cha
         let ty = j["type"].as_str().unwrap_or("");
         if ty == "source" {
             return set_source(p, j["name"].as_str().unwrap_or(""));
+        }
+        if ty == "colorset" {
+            return crate::lighting_colorsets::set_active(p, j["set"].as_str().unwrap_or(""), j["theme"].as_str().unwrap_or("")); // [colorsets]
         }
         if ty == "energy" {
             return crate::lighting_energy::set_level(p, j["level"].as_str().unwrap_or("")); // [energy]

@@ -240,7 +240,7 @@ pub struct DeckShow {
 
 pub struct Renderer {
     pub venue: Venue,
-    autoloop: Option<(String, PreparedShow)>,
+    autoloop: Option<(String, Arc<PreparedShow>)>,
     pub decks: [Option<DeckShow>; DECKS],
     /// [dropsync] per deck: the deck grid a show follows, and the audio → show time warp on it.
     pub warps: [crate::dropsync::DeckWarp; DECKS],
@@ -279,6 +279,8 @@ pub struct Renderer {
     pub tuning: crate::blocks2::output::OutputTuning,
     /// [energy] the global level (High / Low) and each deck's crossfade to its Low variant (`energy/live.rs`).
     pub energy: crate::energy::live::EnergyLive,
+    /// [colorsets] the night's colour theme: which variant of its show each deck plays (`colorsets/live.rs`).
+    pub theme: crate::colorsets::live::ThemeLive,
 }
 
 fn moving(f: &crate::venue::Fixture) -> bool {
@@ -295,6 +297,7 @@ impl Renderer {
         let shares = crate::mix::Shares::new(&venue);
         Renderer {
             energy: Default::default(), // [energy]
+            theme: Default::default(),  // [colorsets]
             tuning,
             motion: vec![Motion::NONE; n],
             motion_dirty: false,
@@ -342,6 +345,7 @@ impl Renderer {
         self.live.rebind(&venue);
         self.px.rebind(&venue); // [pixels]
         self.energy.reset(); // [energy]
+        self.theme.reset(); // [colorsets]
         self.venue = venue;
     }
 
@@ -380,7 +384,7 @@ impl Renderer {
             (Some(name), Some((cur, _))) if name == cur => {}
             (Some(name), _) => {
                 let ps = PreparedShow::new(crate::autoloop::autoloop(name), &self.venue);
-                self.autoloop = Some((name.clone(), ps));
+                self.autoloop = Some((name.clone(), Arc::new(ps)));
             }
             (None, _) => self.autoloop = None,
         }
@@ -515,21 +519,41 @@ impl Renderer {
 
         // pass 2: evaluate the shows that contribute
         for i in 0..DECKS {
+            // [colorsets] the deck's variant in the night's theme (pointer compares; every loaded deck,
+            // so one about to come in has its variant ready)
+            let src = match &self.decks[i] {
+                Some(ds) => Some(&ds.show),
+                None if input.decks[i].loaded || w[i] > 0.0 => self.autoloop.as_ref().map(|(_, al)| al),
+                None => None,
+            };
+            let themed = src.and_then(|s| self.theme.pick(i, s, &self.venue));
             if w[i] <= 0.0 {
                 continue;
             }
             let mb = self.chase[i].map(beats[i], factor);
+            let bpm = bpms[i] * input.decks[i].rate;
             if let Some(ds) = &self.decks[i] {
-                ds.show.eval_masked(t_show[i], mb, &mut self.scratch[i], layer_mask);
-                self.px.eval_deck(i, &ds.show, t_show[i], mb, &mut self.scratch[i]); // [pixels]
-                self.energy.deck_show(i, &ds.show, &self.venue, t_show[i], mb, layer_mask, bpms[i] * input.decks[i].rate, now, &mut self.scratch[i], &mut self.px); // [energy] towards the show's Low (nothing at High)
+                let show = themed.as_ref().map(|t| &t.0).unwrap_or(&ds.show);
+                if let Some((h, l)) = &themed {
+                    self.energy.provide(i, h, l); // [colorsets] the variant's own Low
+                }
+                show.eval_masked(t_show[i], mb, &mut self.scratch[i], layer_mask);
+                self.px.eval_deck(i, show, t_show[i], mb, &mut self.scratch[i]); // [pixels]
+                self.energy.deck_show(i, show, &self.venue, t_show[i], mb, layer_mask, bpm, now, &mut self.scratch[i], &mut self.px); // [energy] towards the show's Low (nothing at High)
+                self.theme.fade(i, t_show[i], mb, layer_mask, bpm, now, self.energy.mix(i) >= 0.5, &mut self.scratch[i], &mut self.px); // [colorsets]
             } else if let Some((_, al)) = &self.autoloop {
+                let al = themed.as_ref().map(|t| &t.0).unwrap_or(al);
                 let t_auto = al.compiled.show.to_ms(mb);
                 al.eval_masked(t_auto, mb, &mut self.scratch[i], layer_mask);
                 self.px.eval_deck(i, al, t_auto, mb, &mut self.scratch[i]); // [pixels]
                 if let Some(name) = &settings.autoloop {
-                    self.energy.deck_autoloop(i, name, &self.venue, t_auto, mb, layer_mask, bpms[i] * input.decks[i].rate, now, &mut self.scratch[i], &mut self.px); // [energy]
+                    let key = match &al.compiled.show.theme {
+                        Some(t) => format!("{name}|{}", t.key),
+                        None => name.clone(),
+                    };
+                    self.energy.deck_autoloop(i, &key, &al.compiled.show, &self.venue, t_auto, mb, layer_mask, bpm, now, &mut self.scratch[i], &mut self.px); // [energy]
                 }
+                self.theme.fade(i, t_auto, mb, layer_mask, bpm, now, self.energy.mix(i) >= 0.5, &mut self.scratch[i], &mut self.px); // [colorsets]
             }
         }
 

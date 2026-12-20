@@ -67,6 +67,7 @@ struct LightGenerateSheet: View {
             }
             LVariationRow(p: $p, ids: ids, stored: stored)   // [seeds] variation number + locks (LightVariation.swift)
             LSchemePicker(p: $p)   // [schemes] colour scheme (LightSchemes.swift)
+            LColorSetPicker(p: $p)   // [colorsets] "Generate with <colour set>" (LightColorSets.swift)
             LIdeasRow(p: $p, ids: ids)   // [ideas] what Auto picks per track + Boldness (LightIdeas.swift)
             slider(L("light.sheet.intensity", en: "Intensity"), $p.intensity, 0.2...1,
                    L("light.sheet.intensity.h", en: "Overall level"))

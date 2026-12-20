@@ -152,6 +152,7 @@ pub fn call(l: &mut LightState, m: &str, p: &Value) -> R {
         "control" => crate::lighting_control::call(l, m, p),
         "dropsync" => crate::lighting_dropsync::call(l, m, p), // [dropsync]
         "energy" => crate::lighting_energy::call(l, m, p), // [energy]
+        "colorsets" => crate::lighting_colorsets::call(l, m, p), // [colorsets]
         "pixel" => crate::lighting_pixels::call(l, m, p), // [pixels]
         "blocks" | "accretion" => crate::lighting_blocks::call(l, m, p), // [blocks]
         "perception" | "blocks2" => scene_call(l, m, p), // [blocks2]
