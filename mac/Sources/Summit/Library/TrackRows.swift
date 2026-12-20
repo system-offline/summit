@@ -85,8 +85,17 @@ struct TrackRow: View {
                 .layoutPriority(1)
             Spacer(minLength: 0)
             if let region {
-                Text(region).font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1)
-                    .frame(minWidth: 56, maxWidth: 160, alignment: .trailing).help(region)
+                // [fixlib] The region name whole, or its first part ("Electronic" of "Electronic · Drum & Bass"),
+                // never a stub like "Electroni…" (QA bug 11): it is short, so it is laid out before the title.
+                ViewThatFits(in: .horizontal) {
+                    Text(region).fixedSize()
+                    Text(region.components(separatedBy: " · ").first ?? region).fixedSize()
+                    Text(region).lineLimit(1).truncationMode(.tail)
+                }
+                .font(Typo.small).foregroundStyle(Tokens.faint)
+                .frame(maxWidth: 170, alignment: .trailing)
+                .layoutPriority(2)
+                .help(region)
             }
             if let score {
                 ZStack(alignment: .leading) {

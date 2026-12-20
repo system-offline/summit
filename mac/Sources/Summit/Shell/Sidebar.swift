@@ -10,11 +10,12 @@ struct Sidebar: View {
     @Environment(LibraryStore.self) private var library
     @Environment(PlaylistStore.self) private var playlists
     @Environment(AppModel.self) private var model
+    @Environment(\.trafficLights) private var trafficLights
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Room for the traffic lights, then the brand.
-            Color.clear.frame(height: 40).contentShape(Rectangle())
+            // Room for the traffic lights (windowed), then the brand.
+            Color.clear.frame(height: trafficLights ? 40 : Tokens.s4).contentShape(Rectangle())
             HStack(spacing: 8) {
                 Image(systemName: "mountain.2.fill").font(.system(size: 13)).foregroundStyle(Tokens.sign)
                     .shadow(color: Tokens.sign, radius: 6)
@@ -158,7 +159,7 @@ struct ConnectionBadge: View {
         }
     }
     var help: String {
-        if case .failed(let m) = app.core.phase { return L("shell.db.failedTip", en: "Summit's library database didn't open: {m}. Details in Settings › Library database.", ja: nil, ["m": m]) }
+        if case .failed(let m) = app.core.phase { return L("shell.db.failedTip", en: "Summit's library database didn't open: {m}. Details in Settings › Library database.", ja: "ライブラリ データベースを開けませんでした: {m}。詳しくは 設定 › ライブラリ データベース。", ["m": m]) }
         return app.core.paths.map { L("shell.db.tip", en: "Summit's library database: {p}", ja: "ライブラリ データベース: {p}", ["p": $0.db.path]) } ?? ""
     }
 }

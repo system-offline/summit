@@ -161,7 +161,7 @@ extension Strings {
         "noTracks": ("No analyzed tracks yet: run summit analyze", "解析済みの曲がまだありません: summit analyze を実行してください"),
         "nothingAbove": ("Nothing above threshold", "しきい値を超える候補なし"),
         "panelTip": ("Show / hide this panel", "このパネルの表示 / 非表示"),
-        "part.lib": ("Analyse audio", "音声を解析"),
+        "part.lib": ("Analyze audio", "音声を解析"),
         "part.lib.sub": ("Finds new files and listens to them", "新しいファイルを見つけて解析"),
         "part.loud": ("Loudness", "ラウドネス"),
         "part.loud.sub": ("How loud each track is (EBU R128), so none lands quiet on the XDJ", "各曲の音量 (EBU R128)。XDJ で小さく鳴る曲を防ぐ"),

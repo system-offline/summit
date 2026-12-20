@@ -15,12 +15,16 @@ public enum SummitError: LocalizedError, Sendable, Equatable {
     case other(String)
     /// A path Summit doesn't serve any more (it was the retired Python helper's).
     case notAvailable(String)
+    /// [fixlib] Summit's library database isn't open yet (nothing in-process answers): try again in a moment.
+    case notReady
 
     public var errorDescription: String? { message }
 
     public var message: String {
         switch self {
         case .unreachable(let s):
+            // The in-process placeholder host is never a place a person can do anything about.
+            if s.hasPrefix("summit.invalid") { return SummitError.notReady.message }
             return "Can't reach \(s)."
         case .http(let status, let detail):
             let d = detail.map { $0.hasSuffix(".") ? $0 : $0 + "." }
@@ -37,6 +41,7 @@ public enum SummitError: LocalizedError, Sendable, Equatable {
         case .cancelled: return "Cancelled."
         case .other(let s): return s
         case .notAvailable(let p): return "This isn't part of Summit any more (\(p) belonged to the retired Python helper)."
+        case .notReady: return "Summit's library database isn't open yet. Try again in a moment (Settings › Library database shows its state)."
         }
     }
 
