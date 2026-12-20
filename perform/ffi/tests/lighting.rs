@@ -68,7 +68,7 @@ fn light_frame(h: *mut PEEngine) -> PELightFrame {
 #[test]
 fn layout_matches_header() {
     // perform_engine.h _Static_asserts the same sizes.
-    assert_eq!(std::mem::size_of::<PELightFrame>(), 128);   // [mixlight] four decks + the mix state
+    assert_eq!(std::mem::size_of::<PELightFrame>(), 208);   // [perf] eight decks + the mix state
     assert_eq!(std::mem::size_of::<PELightFixture>(), 24);
     assert_eq!(std::mem::size_of::<PELightJob>(), 16);
 }

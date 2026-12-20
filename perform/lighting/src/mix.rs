@@ -19,7 +19,7 @@
 use crate::render::{DeckInput, XfSide};
 use crate::show::Look;
 
-pub const DECKS: usize = 4;
+pub const DECKS: usize = 8;
 
 /// How the lights follow the decks.
 #[repr(u8)]

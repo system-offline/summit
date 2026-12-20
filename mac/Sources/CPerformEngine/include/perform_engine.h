@@ -239,7 +239,7 @@ uint8_t *pe_take_midi_out(const PEEngine *h, size_t *out_len);
 #define PE_LIGHT_DECK_AUTOLOOP 2
 
 /* [mixlight] Decks the lights follow: all four. */
-#define PE_LIGHT_DECKS 4
+#define PE_LIGHT_DECKS 8   /* [perf] the lighting follows up to 8 decks (the app shows 2 / 4) */
 
 typedef struct PELightFrame {
     bool enabled;
@@ -287,7 +287,7 @@ typedef struct PELightJob {
     double elapsed_ms;
 } PELightJob;
 
-_Static_assert(sizeof(PELightFrame) == 128, "PELightFrame layout");
+_Static_assert(sizeof(PELightFrame) == 208, "PELightFrame layout");   /* [perf] eight decks */
 _Static_assert(sizeof(PELightFixture) == 24, "PELightFixture layout");
 _Static_assert(sizeof(PELightJob) == 16, "PELightJob layout");
 

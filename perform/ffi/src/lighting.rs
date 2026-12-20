@@ -127,7 +127,8 @@ impl DeckSource for EngineSource {
         let f = self.0.frame();
         let s = &f.snap;
         let mut decks = [DeckInput::default(); PE_LIGHT_DECKS];
-        for i in 0..PE_LIGHT_DECKS {
+        // the engine's decks (the lighting follows up to PE_LIGHT_DECKS; the rest stay empty)
+        for i in 0..PE_LIGHT_DECKS.min(s.decks.len()).min(f.status.len()) {
             let d = &s.decks[i];
             decks[i] = DeckInput {
                 loaded: f.status[i] == DeckStatus::Ready,
@@ -698,7 +699,7 @@ fn set_source(p: &PEEngine, name: &str) -> i32 {
             let gens = p.engine.frame().load_gen;
             for d in 0..PE_LIGHT_DECKS {
                 let show = match (&l.follow.engine_loads[d], m) {
-                    (Some((id, g)), SOURCE_ENGINE) if *g == gens[d] => Show::load(id).ok().map(|sh| (sh, *g)),
+                    (Some((id, g)), SOURCE_ENGINE) if gens.get(d) == Some(g) => Show::load(id).ok().map(|sh| (sh, *g)),
                     _ => None,
                 };
                 match show {

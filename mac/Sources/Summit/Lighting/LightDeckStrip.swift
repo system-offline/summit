@@ -4,6 +4,12 @@ import SummitKit
 import SummitUI
 import SwiftUI
 
+/// [perf] The rig strip with its own observation scope: weight changes (4 Hz) update only it.
+struct LightRigStripLeaf: View {
+    let deck: Int
+    var body: some View { LightRigStrip(weight: LightModel.shared.deckWeight[safe: deck] ?? 0) }
+}
+
 /// Perform deck header: what the lights do for this deck (SoundSwitch script / generated show / autoloop) and, while
 /// Lighting is on, a compact live strip of the rig. Click opens the Lighting screen on this track.
 struct LightDeckStrip: View {
@@ -28,7 +34,7 @@ struct LightDeckStrip: View {
                     }
                     .foregroundStyle(color(id))
                     if m.isOn {
-                        LightRigStrip(weight: m.deckWeight[safe: deck] ?? 0)
+                        LightRigStripLeaf(deck: deck)   // [perf] the 4 Hz weight is read in the leaf only
                             .frame(width: compact ? 44 : 60, height: 6)
                     }
                 }

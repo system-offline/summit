@@ -64,7 +64,7 @@ fn main() {
         da.mix.eq[0] = if swapped { 0.0 } else { 1.0 };
         db.mix.eq[0] = if swapped { 1.0 } else { 0.0 };
         da.volume = 1.0 - ramp(b, 52.0, 60.0);
-        let inp = MixInput { decks: [da, db, dc, DeckInput::default()], crossfader: 0.5, published_at: 0.0 };
+        let inp = MixInput { decks: std::array::from_fn(|i| [da, db, dc].get(i).copied().unwrap_or_default()), crossfader: 0.5, published_at: 0.0 };
         r.render(&inp, t, &set);
         let m = r.mix;
         let light: f32 = r.looks.iter().map(|l| l.intensity).sum::<f32>() / r.looks.len().max(1) as f32;
