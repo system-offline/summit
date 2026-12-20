@@ -1,3 +1,4 @@
+import PerformEngine
 import Foundation
 import QuartzCore
 import SummitKit
@@ -100,5 +101,17 @@ import Testing
         // Poll: on a loaded machine the 0.2 s quiet timer can fire well after 0.5 s.
         for _ in 0..<100 where sent != [true, false] { try await Task.sleep(for: .milliseconds(50)) }
         #expect(sent == [true, false] && !h.held)
+    }
+
+    /// [perflib] The same hold holds background stem separation (batch waits; a deck's Prepare stems still runs).
+    @Test func holdsBatchStemsWhilePlaying() async throws {
+        let h = PerformBackgroundHold.shared
+        h.resumeAfter = 0.2
+        defer { h.resumeAfter = 20; Stems.setHeld(false) }
+        h.playbackChanged(anyPlaying: true)
+        #expect(Stems.status()?.held == true)
+        h.playbackChanged(anyPlaying: false)
+        for _ in 0..<100 where Stems.status()?.held != false { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(Stems.status()?.held == false)
     }
 }

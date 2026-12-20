@@ -12,6 +12,7 @@
 //! - **Decks:** `want_on_deck` attaches a track's stems to a deck as soon as both the deck's load and
 //!   the stems are ready (preparing them first if asked).
 
+mod qos; // [perflib]
 pub mod native;
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -159,6 +160,8 @@ pub struct Status {
     pub worker: WorkerInfo,
     /// Live mode: background (batch) jobs wait; on-demand jobs still run.
     pub paused: bool,
+    /// [perflib] A deck is playing: background (batch) jobs wait like analysis does; on-demand jobs still run.
+    pub held: bool,
     pub running: Option<Running>,
     pub queue: Vec<String>,
     pub recent: Vec<Finished>,
@@ -232,6 +235,8 @@ struct State {
     /// Queued on demand (front): they run even while paused.
     on_demand: HashSet<PathBuf>,
     paused: bool,
+    /// [perflib] Held while a deck plays (PerformBackgroundHold, the same signal as analysis).
+    held: bool,
 }
 
 pub struct Service {
@@ -350,6 +355,17 @@ impl Service {
         self.cv.notify_all();
     }
 
+    /// [perflib] While any deck plays, background (batch) jobs wait, exactly like analysis: the track being separated
+    /// finishes (its work is kept), nothing new starts; on-demand jobs (a deck waiting for its stems) still run.
+    pub fn set_held(&self, held: bool) {
+        self.st.lock().unwrap().held = held;
+        self.cv.notify_all();
+    }
+
+    pub fn held(&self) -> bool {
+        self.st.lock().unwrap().held
+    }
+
     pub fn paused(&self) -> bool {
         self.st.lock().unwrap().paused
     }
@@ -398,6 +414,7 @@ impl Service {
         Status {
             worker: st.worker.clone(),
             paused: st.paused,
+            held: st.held,
             running: st.running.as_ref().map(|(p, stage, prog, t0)| Running {
                 path: p.display().to_string(),
                 stage: stage.clone(),
@@ -692,12 +709,16 @@ impl Separator for NativeSeparator {
             .flat_map(|ch| ch.iter())
             .fold(0f32, |m, &x| m.max(x.abs())) as f64;
         let scale = if peak <= 0.999 { 1.0 } else { 0.999 / peak };
+        let q = qos::current(); // [perflib] helper threads at the job's QoS (not inherited on macOS)
         let written: Vec<Result<(), String>> = std::thread::scope(|sc| {
             let hs: Vec<_> = STORED
                 .iter()
                 .map(|k| {
                     let (l, r) = (stem(idx(k), 0), stem(idx(k), 1));
-                    sc.spawn(move || write_flac(&dir.join(format!("{k}.flac")), l, r, scale as f32))
+                    sc.spawn(move || {
+                        qos::set(q);
+                        write_flac(&dir.join(format!("{k}.flac")), l, r, scale as f32)
+                    })
                 })
                 .collect();
             hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("FLAC encoder panicked".into()))).collect()
@@ -791,7 +812,7 @@ fn runner(weak: Weak<Service>) {
             let mut st = s.st.lock().unwrap();
             loop {
                 // While paused (live mode), only on-demand jobs start.
-                let pick = if st.paused {
+                let pick = if st.paused || st.held {
                     st.queue.iter().position(|p| st.on_demand.contains(p))
                 } else if st.queue.is_empty() {
                     None
@@ -800,7 +821,8 @@ fn runner(weak: Weak<Service>) {
                 };
                 if let Some(i) = pick {
                     let p = st.queue.remove(i).unwrap();
-                    st.on_demand.remove(&p);
+                    // [perflib] A job a deck waits for runs at user-initiated, batch work at utility (both below the UI).
+                    qos::set(if st.on_demand.remove(&p) { qos::USER_INITIATED } else { qos::UTILITY });
                     st.running = Some((p.clone(), "decode".into(), 0.0, Instant::now()));
                     st.cancel_running = false;
                     s.cancel_flag.store(0, Ordering::SeqCst);
@@ -861,12 +883,14 @@ fn runner(weak: Weak<Service>) {
 /// Decode the three cached FLACs at `sample_rate` into a `StemSet`.
 pub fn load_set_from_dir(dir: &Path, meta: &Meta, sample_rate: u32) -> Result<StemSet, String> {
     let inv = (1.0 / meta.scale.max(1e-6)) as f32;
+    let q = qos::current(); // [perflib] decode at the caller's QoS (not inherited on macOS)
     let stems: Vec<Result<Vec<f32>, String>> = std::thread::scope(|sc| {
         let hs: Vec<_> = STORED
             .iter()
             .map(|k| {
                 let p = dir.join(format!("{k}.flac"));
                 sc.spawn(move || -> Result<Vec<f32>, String> {
+                    qos::set(q);
                     let d = decode_file(&p)?;
                     let mut s = if d.sample_rate == sample_rate {
                         d.samples
