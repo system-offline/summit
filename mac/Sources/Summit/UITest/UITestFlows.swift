@@ -418,7 +418,7 @@ enum UITestFlows {
         let seed = c.library.tracks.first { $0.title.count > 3 && ($0.bpm ?? 0) > 0 }!
         // "Explore in Tree" (track menu) plants a tree.
         let item = c.model.trackMenu([seed.id]).compactMap { item -> (@MainActor () -> Void)? in
-            if case let .action(t, _, _, _, run) = item, t == L("tm.tree", en: "Explore in Tree", ja: "ツリーでたどる") { return run }
+            if case let .action(t, _, _, _, run) = item, t == L("tm.tree", en: "Explore in Tree") { return run }
             return nil
         }.first
         item?()

@@ -14,8 +14,8 @@ struct TopBar: View {
         HStack(spacing: Tokens.s2) {
             if sidebarCollapsed && trafficLights { Color.clear.frame(width: 64) } // traffic lights (windowed only)
             // [fixlib] Show / hide the sidebar from the screen itself (QA: once hidden, only a menu brought it back).
-            IconButton("sidebar.left", size: 12, help: sidebarCollapsed ? L("shell.showSidebar", en: "Show the sidebar (⌃⌘S)", ja: "サイドバーを表示 (⌃⌘S)")
-                                                                        : L("shell.hideSidebar", en: "Hide the sidebar (⌃⌘S)", ja: "サイドバーを隠す (⌃⌘S)")) {
+            IconButton("sidebar.left", size: 12, help: sidebarCollapsed ? L("shell.showSidebar", en: "Show the sidebar (⌃⌘S)")
+                                                                        : L("shell.hideSidebar", en: "Hide the sidebar (⌃⌘S)")) {
                 UserDefaults.standard.set(!sidebarCollapsed, forKey: "sidebar.collapsed")
             }
             .uiAnchor("sidebar.toggle")
@@ -28,11 +28,11 @@ struct TopBar: View {
             ToolsButton()
             // The Search screen has its own big field: one search box per screen (QA P2-9).
             if router.screen != .search {
-                FlatSearchField(L("shell.searchPh", en: "Search a vibe or a name", ja: "雰囲気や名前で検索"), text: $router.searchQuery, focus: $searchFocused) {
+                FlatSearchField(L("shell.searchPh", en: "Search a vibe or a name"), text: $router.searchQuery, focus: $searchFocused) {
                     router.search(router.searchQuery)
                 }
                 .frame(minWidth: 160, idealWidth: 320, maxWidth: 360)
-                .tip(L("searchTip", en: "Search by title, artist, or describe a sound: “rainy late night”, “acid”, “Daphni”", ja: "曲名・アーティスト、または音の雰囲気で検索:「rainy late night」「acid」「Daphni」"), key: "⌘F")
+                .tip(L("searchTip", en: "Search by title, artist, or describe a sound: “rainy late night”, “acid”, “Daphni”"), key: "⌘F")
                 .onExitCommand { router.searchQuery = ""; searchFocused = false }
             }
             SearchOptionsButton()

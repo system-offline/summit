@@ -38,8 +38,7 @@ final class LightPixelModel {
         let info = Lighting.pixelInfo()
         catalog = info?.catalog ?? []
         plan = info?.venue
-        if plan == nil { planError = L("px.plan.err", en: "The MAIN venue isn't saved yet: turn Lighting on once to import it from SoundSwitch.",
-                                       ja: "MAIN 会場がまだありません。一度照明をオンにして SoundSwitch から取り込んでください。") }
+        if plan == nil { planError = L("px.plan.err", en: "The MAIN venue isn't saved yet: turn Lighting on once to import it from SoundSwitch.") }
         select(selected)
     }
 
@@ -53,7 +52,7 @@ final class LightPixelModel {
     func setPixelBars(_ on: Bool) {
         if on, plan?.exists != true {
             guard let info = Lighting.pixelInfo(create: true), info.venue?.exists == true else {
-                planError = L("px.create.err", en: "Couldn't make the pixel-bars venue from MAIN.", ja: "MAIN からピクセルバー会場を作れませんでした。")
+                planError = L("px.create.err", en: "Couldn't make the pixel-bars venue from MAIN.")
                 return
             }
             plan = info.venue
@@ -115,30 +114,28 @@ struct LightPixelPanel: View {
         .onAppear { model.load() }
     }
 
-    private func label(_ p: Lighting.PixelPattern) -> String { L("px.name", en: p.label, ja: p.label_ja) }
-    private func about(_ p: Lighting.PixelPattern) -> String { L("px.about", en: p.about, ja: p.about_ja) }
+    private func label(_ p: Lighting.PixelPattern) -> String { L("px.name", en: p.label) }
+    private func about(_ p: Lighting.PixelPattern) -> String { L("px.about", en: p.about) }
 
     // MARK: rig
 
     private var rig: some View {
         VStack(alignment: .leading, spacing: Tokens.s2) {
             HStack(spacing: Tokens.s2) {
-                Text(L("px.rig", en: "Bars", ja: "バー")).labelStyle(10)
+                Text(L("px.rig", en: "Bars")).labelStyle(10)
                 Segmented(selection: Binding(get: { model.pixelBars }, set: { model.setPixelBars($0) }),
-                          options: [(false, L("px.rig.one", en: "One colour (8-ch)", ja: "単色（8ch）")),
-                                    (true, L("px.rig.px", en: "Pixel bars (53-ch)", ja: "ピクセル（53ch）"))],
+                          options: [(false, L("px.rig.one", en: "One colour (8-ch)")),
+                                    (true, L("px.rig.px", en: "Pixel bars (53-ch)"))],
                           compact: true)
                     .fixedSize()
                 Spacer(minLength: 0)
             }
             Text(model.pixelBars
-                 ? L("px.rig.px.msg", en: "Each bar is 16 cells: patterns run along and across the bars. The bars must be set to 53CH at the addresses below.",
-                     ja: "各バーを16セルとして使い、バーの縦横にパターンを流します。バー本体を下のアドレスで 53CH に設定してください。")
-                 : L("px.rig.one.msg", en: "Each bar shows one colour, as with SoundSwitch. Pixel patterns are shown as the bar's average.",
-                     ja: "SoundSwitch と同じく各バーは単色です。ピクセルパターンはバーの平均色で表示されます。"))
+                 ? L("px.rig.px.msg", en: "Each bar is 16 cells: patterns run along and across the bars. The bars must be set to 53CH at the addresses below.")
+                 : L("px.rig.one.msg", en: "Each bar shows one colour, as with SoundSwitch. Pixel patterns are shown as the bar's average."))
                 .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             Button { withAnimation(.easeOut(duration: 0.15)) { showSetup.toggle() } } label: {
-                Label(L("px.setup", en: "Set up the bars", ja: "バーの設定方法"), systemImage: showSetup ? "chevron.down" : "chevron.right")
+                Label(L("px.setup", en: "Set up the bars"), systemImage: showSetup ? "chevron.down" : "chevron.right")
                     .font(Typo.small)
             }
             .buttonStyle(.plain).foregroundStyle(Tokens.cyan)
@@ -150,8 +147,7 @@ struct LightPixelPanel: View {
 
     private var setup: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(L("px.setup.steps", en: "On each bar: MENU → Addr → 53CH → set the address → ENTER. Keep \"dir\" the same on all five (cell 1 at the bottom). A bar hung the other way up: flip it here (↕). Wedges stay as they are.",
-                   ja: "各バーで MENU → Addr → 53CH → アドレス設定 → ENTER。5台とも「dir」を同じに（セル1が下）。逆さに付けたバーはここで反転（↕）。ウェッジはそのまま。"))
+            Text(L("px.setup.steps", en: "On each bar: MENU → Addr → 53CH → set the address → ENTER. Keep \"dir\" the same on all five (cell 1 at the bottom). A bar hung the other way up: flip it here (↕). Wedges stay as they are."))
                 .font(Typo.small).foregroundStyle(Tokens.text).fixedSize(horizontal: false, vertical: true)
             if let plan = model.plan {
                 ForEach(plan.plan) { r in
@@ -167,10 +163,8 @@ struct LightPixelPanel: View {
                         }
                         .buttonStyle(FlatButtonStyle(.outline, active: r.flip ?? false, compact: true)).fixedSize()
                         .help(r.flip ?? false
-                              ? L("px.flip.on", en: "Upside down: segment 1 is at the top. Click if this bar has segment 1 at the bottom.",
-                                  ja: "逆さ：セグメント1が上。セグメント1が下ならクリック。")
-                              : L("px.flip.off", en: "Segment 1 at the bottom. Click if this bar is hung the other way up (waterfalls would run upwards).",
-                                  ja: "セグメント1が下。逆さに付けている場合はクリック（滝が上向きに流れるため）。"))
+                              ? L("px.flip.on", en: "Upside down: segment 1 is at the top. Click if this bar has segment 1 at the bottom.")
+                              : L("px.flip.off", en: "Segment 1 at the bottom. Click if this bar is hung the other way up (waterfalls would run upwards)."))
                     }
                     Hairline(color: Tokens.lineSoft)
                 }
@@ -184,10 +178,10 @@ struct LightPixelPanel: View {
     private var live: some View {
         VStack(alignment: .leading, spacing: Tokens.s2) {
             HStack {
-                Text(L("px.live", en: "Fire on the rig", ja: "リグで発射")).labelStyle(10)
+                Text(L("px.live", en: "Fire on the rig")).labelStyle(10)
                 Spacer()
                 if model.lighting != nil {
-                    Button(L("px.stop", en: "Stop all", ja: "すべて停止")) { model.lighting?.pixelReleaseAll() }
+                    Button(L("px.stop", en: "Stop all")) { model.lighting?.pixelReleaseAll() }
                         .buttonStyle(FlatButtonStyle(.outline, compact: true)).fixedSize()
                 }
             }
@@ -215,25 +209,25 @@ struct LightPixelPanel: View {
 
     private var statusLine: String {
         guard m.isOn else {
-            return L("px.live.off", en: "Turn Lighting on to fire these over the show.", ja: "照明をオンにするとショーの上に重ねて発射できます。")
+            return L("px.live.off", en: "Turn Lighting on to fire these over the show.")
         }
         if let t = model.status?.triggers, !t.isEmpty {
             return t.map { "\($0.pattern) \(Int($0.progress * 100))%" }.joined(separator: " · ")
         }
         if (model.status?.pixel_fixtures ?? 0) == 0 {
-            return L("px.live.onecol", en: "Bars are one colour each: patterns show as their average.", ja: "バーは単色です：パターンは平均色で表示されます。")
+            return L("px.live.onecol", en: "Bars are one colour each: patterns show as their average.")
         }
-        return L("px.live.idle", en: "Click to layer a pattern over the show for a few beats.", ja: "クリックで数拍のあいだパターンをショーに重ねます。")
+        return L("px.live.idle", en: "Click to layer a pattern over the show for a few beats.")
     }
 
     // MARK: gallery
 
     private var gallery: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach([("within", L("px.g.within", en: "Within a bar", ja: "バーの中")),
-                     ("across", L("px.g.across", en: "Between bars", ja: "バー間")),
-                     ("audio", L("px.g.audio", en: "Follows the audio", ja: "音に反応")),
-                     ("section", L("px.g.section", en: "Sections and transitions", ja: "セクション・転換"))], id: \.0) { g in
+            ForEach([("within", L("px.g.within", en: "Within a bar")),
+                     ("across", L("px.g.across", en: "Between bars")),
+                     ("audio", L("px.g.audio", en: "Follows the audio")),
+                     ("section", L("px.g.section", en: "Sections and transitions"))], id: \.0) { g in
                 let items = model.catalog.filter { $0.group == g.0 }
                 if !items.isEmpty {
                     Text(g.1).labelStyle(9.5, color: Tokens.faint)
@@ -241,8 +235,7 @@ struct LightPixelPanel: View {
                     ForEach(items) { p in row(p) }
                 }
             }
-            Text(L("px.gallery.why", en: "Generated shows pick these per phrase; the timeline's \"why\" says which and why.",
-                   ja: "生成ショーはフレーズごとにこれらを選びます。理由はタイムラインの「なぜ」に表示されます。"))
+            Text(L("px.gallery.why", en: "Generated shows pick these per phrase; the timeline's \"why\" says which and why."))
                 .font(Typo.small).foregroundStyle(Tokens.faint)
                 .padding(Tokens.s3)
         }
@@ -263,7 +256,7 @@ struct LightPixelPanel: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button(L("px.fire", en: "Fire on the rig", ja: "リグで発射")) { model.fire(p.pattern) }.disabled(model.lighting == nil)
+            Button(L("px.fire", en: "Fire on the rig")) { model.fire(p.pattern) }.disabled(model.lighting == nil)
         }
     }
 }
@@ -288,7 +281,7 @@ struct LightPixelPreviewView: View {
         }
         .background(Color.black)
         .overlay(alignment: .topLeading) {
-            Text(L("px.preview", en: "Preview · not sent to the lights", ja: "プレビュー・照明には送信しません"))
+            Text(L("px.preview", en: "Preview · not sent to the lights"))
                 .font(Typo.small).foregroundStyle(Tokens.faint).padding(6)
         }
         .onChange(of: model.selected) { _, _ in t0 = Date() }

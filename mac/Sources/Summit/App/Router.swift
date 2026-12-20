@@ -10,17 +10,17 @@ enum Screen: String, CaseIterable, Identifiable, Codable {
     @MainActor var title: String {
         switch self {
         case .map: return L("mode.map")
-        case .tagging: return L("nav.loudness", en: "Loudness", ja: "ラウドネス")   // was the rekordbox screen (dropped 2026-12-18)
+        case .tagging: return L("nav.loudness", en: "Loudness")   // was the rekordbox screen (dropped 2026-12-18)
         case .tree: return L("mode.tree")
         case .search: return L("nav.search")
         case .discover: return L("nav.discover")
         case .library: return L("nav.browse")
         case .playlists: return L("tab.playlists")
         case .liked: return L("tab.liked")
-        case .perform: return L("nav.perform", en: "Perform", ja: "パフォーム")
-        case .lighting: return L("nav.lighting", en: "Lighting", ja: "照明")
-        case .controllers: return L("nav.controllers", en: "Controllers", ja: "コントローラー")   // Controllers agent
-        case .downloads: return L("nav.downloads", en: "Downloads", ja: "ダウンロード")   // [downloads]
+        case .perform: return L("nav.perform", en: "Perform")
+        case .lighting: return L("nav.lighting", en: "Lighting")
+        case .controllers: return L("nav.controllers", en: "Controllers")   // Controllers agent
+        case .downloads: return L("nav.downloads", en: "Downloads")   // [downloads]
         case .sync: return L("mode.sync")
         case .settings: return L("nav.settings")
         }

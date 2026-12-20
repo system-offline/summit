@@ -25,16 +25,16 @@ struct ShellPlayerBar: View {
             HStack(spacing: Tokens.s3) {
                 Art(id: t?.id, size: 44)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(t?.title ?? L("np.none", en: "Nothing playing", ja: "再生していません")).font(Typo.body(13, .medium)).foregroundStyle(t == nil ? Tokens.faint : Tokens.hi).lineLimit(1)
-                    Text(t?.artist ?? L("player.dblClickToPlay", en: "Double-click a track to play it", ja: "曲をダブルクリックして再生")).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1)
+                    Text(t?.title ?? L("np.none", en: "Nothing playing")).font(Typo.body(13, .medium)).foregroundStyle(t == nil ? Tokens.faint : Tokens.hi).lineLimit(1)
+                    Text(t?.artist ?? L("player.dblClickToPlay", en: "Double-click a track to play it")).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1)
                     if let t { facts(t) }
                 }
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) { if let t { router.go(.map, "track:\(t.index)") } }
-                .tip(t.map { _ in L("np.goTo", en: "Double-click: show on the map · right-click: more", ja: "ダブルクリック: マップで表示 · 右クリック: その他") })
+                .tip(t.map { _ in L("np.goTo", en: "Double-click: show on the map · right-click: more") })
                 .contextMenu { if let t { MenuItemsView(items: model.trackMenu([t.id])) } }
                 if let t {
-                    IconButton(t.liked ? "heart.fill" : "heart", size: 12, active: t.liked, help: (t.liked ? L("tm.unlike", en: "Unlike", ja: "お気に入りから外す") : L("like")) + "  (⌘L)") {
+                    IconButton(t.liked ? "heart.fill" : "heart", size: 12, active: t.liked, help: (t.liked ? L("tm.unlike", en: "Unlike") : L("like")) + "  (⌘L)") {
                         library.toggleLike(t.id)
                     }
                     Menu { MenuItemsView(items: [model.addToPlaylistSubmenu([t.id])]) } label: {

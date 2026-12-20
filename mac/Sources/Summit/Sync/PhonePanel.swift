@@ -12,8 +12,7 @@ struct PhonePanel: View {
         VStack(alignment: .leading, spacing: Tokens.s6) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(SyncText.deviceName("phone")).titleStyle(18)
-                Text(L("sync.phoneIntro", en: "The Summit app on Android plays from this Mac: over Tailscale anywhere, or over Wi-Fi at home. Pair it once with the code below.",
-                       ja: "Android の Summit アプリはこの Mac から再生します。外では Tailscale、家では Wi-Fi 経由。下のコードで一度ペアリングしてください。"))
+                Text(L("sync.phoneIntro", en: "The Summit app on Android plays from this Mac: over Tailscale anywhere, or over Wi-Fi at home. Pair it once with the code below."))
                     .font(Typo.body(12.5)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             }
             streaming
@@ -92,7 +91,7 @@ struct PhonePanel: View {
             let relayed = (s.tailscale?["peers"]?.array ?? []).contains { $0["online"]?.bool == true && $0["direct"]?.bool == false }
             let (t, c): (String, Color) = s.job.running ? ("…", Tokens.tube) : relayed ? ("!", Color(syncHex: 0xFFC46B)) : todo > 0 ? (SyncFmt.num(todo), Tokens.muted) : ("✓", Tokens.green)
             Text(t).font(Typo.mono(12)).foregroundStyle(c)
-                .help(todo > 0 ? L("sync.copiesToMake", en: "{n} copies still to make", ja: "残り {n} 件の変換", ["n": SyncFmt.num(todo)]) : "")
+                .help(todo > 0 ? L("sync.copiesToMake", en: "{n} copies still to make", ["n": SyncFmt.num(todo)]) : "")
         }
     }
 
@@ -165,7 +164,7 @@ struct LanPairingSection: View {
             if let w = m.lan {
                 SyncOption(L("set.wifiOn"),
                           subtitle: w.enabled ? L("set.wifiWhere", ["n": w.name ?? "", "a": ((w.addresses ?? []).isEmpty ? "?" : (w.addresses ?? []).joined(separator: ", ")) + ":\(w.port)"])
-                            : L("sync.wifiOffSub", en: "Off: the phone and the JM21 can't reach this Mac over Wi-Fi.", ja: "オフ: スマホと JM21 は Wi-Fi でこの Mac に接続できません。")) {
+                            : L("sync.wifiOffSub", en: "Off: the phone and the JM21 can't reach this Mac over Wi-Fi.")) {
                     Segmented(selection: Binding(get: { w.enabled }, set: { m.setLan(enabled: $0) }),
                               options: [(false, L("set.off")), (true, L("set.on"))], compact: true).fixedSize()
                 }
@@ -177,14 +176,14 @@ struct LanPairingSection: View {
                             .textSelection(.enabled)
                         FlatButton(L("set.wifiNew"), compact: true) { m.setLan(newCode: true) }
                             .disabled(!w.enabled)
-                            .tip(L("sync.newCodeTip", en: "Make a new code. Devices already paired stay paired.", ja: "新しいコードを作ります。ペアリング済みのデバイスはそのままです。"))
+                            .tip(L("sync.newCodeTip", en: "Make a new code. Devices already paired stay paired."))
                     }
                 }
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(L("sync.paired", en: "Paired devices", ja: "ペアリング済みのデバイス")).labelStyle(10, color: Tokens.faint)
+                    Text(L("sync.paired", en: "Paired devices")).labelStyle(10, color: Tokens.faint)
                         .padding(.top, Tokens.s3).padding(.bottom, 4)
                     if w.devices.isEmpty {
-                        SyncNote(text: L("set.wifiNone") + ". " + L("sync.pairHow", en: "On the phone or JM21: Summit › Settings › Wi-Fi sync › Pair, then type the code above.", ja: "スマホまたは JM21 で: Summit › 設定 › Wi-Fi 同期 › ペアリング を開き、上のコードを入力してください。"))
+                        SyncNote(text: L("set.wifiNone") + ". " + L("sync.pairHow", en: "On the phone or JM21: Summit › Settings › Wi-Fi sync › Pair, then type the code above."))
                     }
                     ForEach(Array(w.devices.enumerated()), id: \.offset) { _, d in
                         HStack(spacing: Tokens.s3) {
@@ -203,7 +202,7 @@ struct LanPairingSection: View {
                         SyncNote(text: L("set.wifiApk", ["v": SettingsVersion.short(a.versionName ?? "?"), "t": SyncFmt.date(a.built)]))
                             .help(a.versionName ?? "")
                     } else {
-                        SyncNote(text: L("sync.noApk", en: "No Android build on this Mac, so devices aren't offered an update.", ja: "この Mac に Android ビルドがないため、デバイスへの更新配信はありません。"))
+                        SyncNote(text: L("sync.noApk", en: "No Android build on this Mac, so devices aren't offered an update."))
                     }
                 }
                 .padding(.top, Tokens.s3)
@@ -213,12 +212,12 @@ struct LanPairingSection: View {
                 SyncProgress(fraction: nil, height: 2)
             }
         }
-        .confirmationDialog(L("sync.forgetQ", en: "Forget {x}?", ja: "{x} を解除しますか？", ["x": forgetting?.name ?? ""]),
+        .confirmationDialog(L("sync.forgetQ", en: "Forget {x}?", ["x": forgetting?.name ?? ""]),
                             isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } })) {
             Button(L("set.wifiForget"), role: .destructive) { if let d = forgetting { m.forget(d) }; forgetting = nil }
             Button(L("cancel"), role: .cancel) { forgetting = nil }
         } message: {
-            Text(L("sync.forgetMsg", en: "It stops syncing until it pairs again with the code.", ja: "コードで再度ペアリングするまで同期しなくなります。"))
+            Text(L("sync.forgetMsg", en: "It stops syncing until it pairs again with the code."))
         }
     }
 

@@ -50,9 +50,9 @@ struct LightScreen: View {
                     .uiAnchor("light.stageColumn")   // [uifix] layout tests
                     LightPanelDivider(width: $panelWidth, shown: Self.panelShown(panelWidth, geo.size.width), maxWidth: Self.panelMax(geo.size.width))
                     VStack(spacing: 0) {
-                        Segmented(selection: Binding(get: { m.snapshotSide ?? side }, set: { m.snapshotSide = nil; side = $0 }), options: [("tracks", L("light.side.tracks", en: "Tracks", ja: "曲")),
-                                                              ("shows", L("light.side.shows", en: "Light shows", ja: "ライトショー")),
-                                                              ("pixels", L("light.side.pixels", en: "Pixel bars", ja: "ピクセルバー"))],   // [pixels]
+                        Segmented(selection: Binding(get: { m.snapshotSide ?? side }, set: { m.snapshotSide = nil; side = $0 }), options: [("tracks", L("light.side.tracks", en: "Tracks")),
+                                                              ("shows", L("light.side.shows", en: "Light shows")),
+                                                              ("pixels", L("light.side.pixels", en: "Pixel bars"))],   // [pixels]
                                   compact: true)
                             .fixedSize()
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -225,11 +225,11 @@ struct LightControlBar: View {
         HStack(spacing: Tokens.s3) {
             Button { m.setBlackout(!m.blackout) } label: {
                 if icons { Image(systemName: "moon.fill").frame(height: 14) }
-                else { Label(L("light.blackout", en: "Blackout", ja: "ブラックアウト"), systemImage: "moon.fill") }
+                else { Label(L("light.blackout", en: "Blackout"), systemImage: "moon.fill") }
             }
             .buttonStyle(FlatButtonStyle(m.blackout ? .danger : .outline, active: m.blackout, compact: true))
             .fixedSize()
-            .help(L("light.blackout.help", en: "All lights dark until you press it again", ja: "もう一度押すまで全灯を消します"))
+            .help(L("light.blackout.help", en: "All lights dark until you press it again"))
             LightBuildButton(iconOnly: icons, template: template)
             LightBlockPads(iconOnly: icons, template: template)   // [blocks] House · Freeze · set clock (LightBlocks.swift)
         }
@@ -239,25 +239,24 @@ struct LightControlBar: View {
     private func mixControls(_ fit: Fit) -> some View {
         HStack(spacing: Tokens.s3) {
             HStack(spacing: Tokens.s2) {
-                Text(L("light.master", en: "Master", ja: "マスター")).labelStyle(10).fixedSize()
+                Text(L("light.master", en: "Master")).labelStyle(10).fixedSize()
                 Slider(value: Binding(get: { m.master }, set: { m.setMaster($0) }), in: 0...1)
                     .controlSize(.small).tint(Tokens.sign)
                     .frame(width: fit == .full ? 140 : fit == .tight ? 72 : 100)
                 Text("\(Int((m.master * 100).rounded()))%").font(Typo.mono(10.5)).foregroundStyle(Tokens.muted)
                     .frame(width: 34, alignment: .trailing)
             }
-            .help(L("light.master.help", en: "Master dimmer for every fixture", ja: "全フィクスチャのマスター調光"))
+            .help(L("light.master.help", en: "Master dimmer for every fixture"))
             .uiAnchor("light.tb.master")
             Hairline(.vertical).frame(height: 16)
             HStack(spacing: Tokens.s2) {
-                if fit == .full { Text(L("light.follow", en: "Follow", ja: "連動")).labelStyle(10).fixedSize() }
+                if fit == .full { Text(L("light.follow", en: "Follow")).labelStyle(10).fixedSize() }
                 Segmented(selection: Binding(get: { m.followMode == .auto }, set: { m.setFollow($0 ? .auto : .faders) }),
-                          options: [(true, L("light.follow.auto", en: "The mix", ja: "ミックス")),
-                                    (false, L("light.follow.faders", en: "Faders", ja: "フェーダー"))],
+                          options: [(true, L("light.follow.auto", en: "The mix")),
+                                    (false, L("light.follow.faders", en: "Faders"))],
                           compact: true)
                     .fixedSize()
-                    .help(L("light.follow.help2", en: "The mix: the lights work out who leads by themselves (the bass swap hands over; layers add on top; no crossfader needed). Faders: every deck's show weighted by its channel fader and the crossfader.",
-                            ja: "ミックス：どのデッキがリードかを照明が自動で判断します（低音の入れ替えで交代、レイヤーは上に重ねる、クロスフェーダー不要）。フェーダー：各デッキのショーをチャンネルフェーダーとクロスフェーダーで重み付けします。"))
+                    .help(L("light.follow.help2", en: "The mix: the lights work out who leads by themselves (the bass swap hands over; layers add on top; no crossfader needed). Faders: every deck's show weighted by its channel fader and the crossfader."))
             }
             .uiAnchor("light.tb.follow")
             // [mixlight] who leads, the blend, Hold. Its room is kept under Faders too (nothing slides).
@@ -273,12 +272,12 @@ struct LightControlBar: View {
     }
 
     private var autoloopTitle: String {
-        L("light.autoloop", en: "Without a show: {a}", ja: "ショーなしの曲：{a}",
-          ["a": m.autoloop.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark", ja: "消灯")])
+        L("light.autoloop", en: "Without a show: {a}",
+          ["a": m.autoloop.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark")])
     }
 
     @ViewBuilder private var autoloopItems: some View {
-        Button { m.setAutoloop(nil) } label: { Text(L("light.autoloop.off", en: "Dark", ja: "消灯") + (m.autoloop == nil ? "  ✓" : "")) }
+        Button { m.setAutoloop(nil) } label: { Text(L("light.autoloop.off", en: "Dark") + (m.autoloop == nil ? "  ✓" : "")) }
         Divider()
         ForEach(m.autoloops, id: \.self) { a in
             Button { m.setAutoloop(a) } label: { Text(LightNames.autoloop(a) + (m.autoloop == a ? "  ✓" : "")) }
@@ -290,22 +289,21 @@ struct LightControlBar: View {
             // Sized for the widest choice, so picking another one doesn't move the row.
             ZStack(alignment: .leading) {
                 ForEach([nil] + m.autoloops.map(Optional.some), id: \.self) { a in
-                    Text(L("light.autoloop", en: "Without a show: {a}", ja: "ショーなしの曲：{a}",
-                           ["a": a.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark", ja: "消灯")])).hidden()
+                    Text(L("light.autoloop", en: "Without a show: {a}",
+                           ["a": a.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark")])).hidden()
                 }
                 Text(autoloopTitle)
             }
             .font(Typo.small)
         }
         .menuStyle(.borderlessButton).fixedSize()
-        .help(L("light.autoloop.help", en: "What tracks without a light show get: a beat-locked autoloop, or dark",
-                ja: "ライトショーのない曲：ビートに合わせた自動ループ、または消灯"))
+        .help(L("light.autoloop.help", en: "What tracks without a light show get: a beat-locked autoloop, or dark"))
     }
 
     /// Narrower rows: what didn't fit, in one menu.
     private var moreMenu: some View {
         Menu {
-            Section(L("light.autoloop.section", en: "Tracks without a show", ja: "ショーなしの曲")) { autoloopItems }
+            Section(L("light.autoloop.section", en: "Tracks without a show")) { autoloopItems }
         } label: {
             Image(systemName: "ellipsis.circle").font(.system(size: 13)).foregroundStyle(Tokens.muted)
         }
@@ -321,16 +319,16 @@ struct LightOutputMenu: View {
 
     var body: some View {
         HStack(spacing: Tokens.s2) {
-            Text(L("light.output", en: "Output", ja: "出力")).labelStyle(10).fixedSize()
+            Text(L("light.output", en: "Output")).labelStyle(10).fixedSize()
             Menu {
-                Button { m.setOutput(.none) } label: { item(L("light.out.none", en: "None (preview only)", ja: "なし（プレビューのみ）"), m.output == .none) }
+                Button { m.setOutput(.none) } label: { item(L("light.out.none", en: "None (preview only)"), m.output == .none) }
                 Button { m.setOutput(.artNet("127.0.0.1")) } label: {
-                    item(L("light.out.artnet", en: "Art-Net → this Mac (LightViz)", ja: "Art-Net → この Mac（LightViz）"), m.output == .artNet("127.0.0.1"))
+                    item(L("light.out.artnet", en: "Art-Net → this Mac (LightViz)"), m.output == .artNet("127.0.0.1"))
                 }
                 Divider()
-                Section(L("light.out.controlOne", en: "SoundSwitch Control One", ja: "SoundSwitch Control One")) {
+                Section(L("light.out.controlOne", en: "SoundSwitch Control One")) {
                     if m.controlOnes.isEmpty {
-                        Text(L("light.out.c1.none", en: "Not connected: plug it in via USB and quit SoundSwitch", ja: "未接続：USB で接続し、SoundSwitch を終了してください"))
+                        Text(L("light.out.c1.none", en: "Not connected: plug it in via USB and quit SoundSwitch"))
                     }
                     ForEach(m.controlOnes, id: \.location_id) { d in
                         Button { m.setOutput(.controlOne(d.serial)) } label: {
@@ -338,9 +336,9 @@ struct LightOutputMenu: View {
                         }
                     }
                 }
-                Section(L("light.out.enttec", en: "Enttec DMX USB Pro", ja: "Enttec DMX USB Pro")) {
+                Section(L("light.out.enttec", en: "Enttec DMX USB Pro")) {
                     if m.serialPorts.isEmpty {
-                        Text(L("light.out.enttec.none", en: "No USB-DMX adapter found", ja: "USB-DMX アダプタが見つかりません"))
+                        Text(L("light.out.enttec.none", en: "No USB-DMX adapter found"))
                     }
                     ForEach(m.serialPorts, id: \.self) { p in
                         Button { m.setOutput(.enttec(p)) } label: { item(p, m.output == .enttec(p)) }
@@ -370,9 +368,9 @@ struct LightOutputMenu: View {
 
     private var outputHelp: String {
         if let e = m.outputError { return e }
-        if m.output == .none { return L("light.out.help.none", en: "No DMX is sent. Pick an output to drive real lights or LightViz.", ja: "DMX は送信されません。実機や LightViz を動かすには出力を選んでください。") }
-        if !m.isOn { return L("light.out.help.off", en: "Opens when Lighting is turned on.", ja: "照明をオンにすると開きます。") }
-        return m.outputOK ? L("light.out.help.ok", en: "Sending DMX", ja: "DMX 送信中") : L("light.out.help.wait", en: "Connecting…", ja: "接続中…")
+        if m.output == .none { return L("light.out.help.none", en: "No DMX is sent. Pick an output to drive real lights or LightViz.") }
+        if !m.isOn { return L("light.out.help.off", en: "Opens when Lighting is turned on.") }
+        return m.outputOK ? L("light.out.help.ok", en: "Sending DMX") : L("light.out.help.wait", en: "Connecting…")
     }
 
     /// Control One detection, always visible (never auto-selected).
@@ -383,18 +381,16 @@ struct LightOutputMenu: View {
         ViewThatFits(in: .horizontal) {   // narrow: just the icon (the tooltip still says it)
         HStack(spacing: 4) {
             icon
-            Text(found ? (inUse ? L("light.c1.inuse", en: "Control One in use", ja: "Control One 使用中")
-                                : L("light.c1.found", en: "Control One found · not used", ja: "Control One 検出・未使用"))
-                       : L("light.c1.missing", en: "No Control One", ja: "Control One 未接続"))
+            Text(found ? (inUse ? L("light.c1.inuse", en: "Control One in use")
+                                : L("light.c1.found", en: "Control One found · not used"))
+                       : L("light.c1.missing", en: "No Control One"))
                 .font(Typo.small).foregroundStyle(found ? Tokens.muted : Tokens.faint).lineLimit(1)
         }
         .fixedSize()
             icon
         }
-        .help(found ? L("light.c1.help.found", en: "Detected on USB. Summit only sends to it if you choose it in Output.",
-                        ja: "USB で検出しました。出力で選んだ時だけ送信します。")
-                    : L("light.c1.help.missing", en: "Plug the Control One in by USB (and quit SoundSwitch) to use it.",
-                        ja: "Control One を USB で接続（SoundSwitch は終了）すると使えます。"))
+        .help(found ? L("light.c1.help.found", en: "Detected on USB. Summit only sends to it if you choose it in Output.")
+                    : L("light.c1.help.missing", en: "Plug the Control One in by USB (and quit SoundSwitch) to use it."))
     }
 }
 
@@ -426,14 +422,14 @@ struct LightStatusLine: View {
             if m.isOn {
                 Text(String(format: "%.0f fps", m.fps)).font(Typo.mono(10.5))
                     .foregroundStyle(m.fps >= 40 ? Tokens.green : Tokens.tube)
-                    .help(L("light.fps.help", en: "Lighting render rate (target 44 per second)", ja: "照明の描画レート（目標 毎秒 44）"))
+                    .help(L("light.fps.help", en: "Lighting render rate (target 44 per second)"))
                 if !narrow {
                     Text(String(format: "%.0f µs", m.renderMicros)).font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
-                        .help(L("light.us.help", en: "Render + send time per frame", ja: "1 フレームの描画＋送信時間"))
+                        .help(L("light.us.help", en: "Render + send time per frame"))
                 }
                 outputHealth
             } else {
-                Text(L("light.status.off", en: "Not running", ja: "停止中")).font(Typo.small).foregroundStyle(Tokens.faint)
+                Text(L("light.status.off", en: "Not running")).font(Typo.small).foregroundStyle(Tokens.faint)
             }
         }
         .padding(.horizontal, Tokens.s4)
@@ -442,32 +438,31 @@ struct LightStatusLine: View {
 
     @ViewBuilder private var outputHealth: some View {
         if m.output == .none {
-            Text(L("light.health.none", en: "No output", ja: "出力なし")).font(Typo.small).foregroundStyle(Tokens.faint)
+            Text(L("light.health.none", en: "No output")).font(Typo.small).foregroundStyle(Tokens.faint)
         } else if let e = m.outputError {
             Label(e, systemImage: "exclamationmark.triangle.fill").font(Typo.small).foregroundStyle(Tokens.danger).lineLimit(1)
                 .help(e)
         } else {
-            Label(m.outputOK ? L("light.health.ok", en: "{o} OK", ja: "{o} 正常", ["o": m.outputName ?? LightNames.output(m.output)])
-                             : L("light.health.wait", en: "{o} connecting…", ja: "{o} 接続中…", ["o": LightNames.output(m.output)]),
+            Label(m.outputOK ? L("light.health.ok", en: "{o} OK", ["o": m.outputName ?? LightNames.output(m.output)])
+                             : L("light.health.wait", en: "{o} connecting…", ["o": LightNames.output(m.output)]),
                   systemImage: m.outputOK ? "checkmark.circle.fill" : "clock")
                 .font(Typo.small).foregroundStyle(m.outputOK ? Tokens.green : Tokens.tube).lineLimit(1)
         }
     }
 
     private var venueShort: String {
-        guard let v = m.venue else { return L("light.venue.none.short", en: "Venue MAIN: not imported yet", ja: "会場 MAIN：未読み込み") }
-        return L("light.venue.short", en: "{name} · {n} fixtures", ja: "{name}・{n} 台", ["name": v.name, "n": v.fixtures.count])
+        guard let v = m.venue else { return L("light.venue.none.short", en: "Venue MAIN: not imported yet") }
+        return L("light.venue.short", en: "{name} · {n} fixtures", ["name": v.name, "n": v.fixtures.count])
     }
 
     private var venueText: String {
         guard let v = m.venue else {
-            return L("light.venue.none", en: "Venue MAIN is imported from SoundSwitch when Lighting first turns on",
-                     ja: "会場 MAIN は照明を初めてオンにした時に SoundSwitch から読み込まれます")
+            return L("light.venue.none", en: "Venue MAIN is imported from SoundSwitch when Lighting first turns on")
         }
         let counts = Dictionary(grouping: v.fixtures, by: \.kind).map { (LightNames.kind($0.key, $0.value.count), $0.value.count) }
             .sorted { $0.1 > $1.1 }.map(\.0).joined(separator: ", ")
         let unis = Set(v.fixtures.map(\.universe)).sorted().map { String($0 + 1) }.joined(separator: ", ")
-        return L("light.venue", en: "Venue {name} · {counts} · DMX {u}", ja: "会場 {name}・{counts}・DMX {u}",
+        return L("light.venue", en: "Venue {name} · {counts} · DMX {u}",
                  ["name": v.name, "counts": counts, "u": unis])
     }
 }
@@ -478,41 +473,41 @@ struct LightStatusLine: View {
 enum LightNames {
     static func style(_ s: String) -> String {
         switch s {
-        case "club": L("light.style.club", en: "Club", ja: "クラブ")
-        case "chill": L("light.style.chill", en: "Chill", ja: "チル")
-        case "party": L("light.style.party", en: "Party", ja: "パーティー")
-        case "big_room": L("light.style.bigroom", en: "Big room", ja: "ビッグルーム")
-        case "restraint": L("light.style.restraint", en: "Restraint", ja: "抑制")   // [blocks]
+        case "club": L("light.style.club", en: "Club")
+        case "chill": L("light.style.chill", en: "Chill")
+        case "party": L("light.style.party", en: "Party")
+        case "big_room": L("light.style.bigroom", en: "Big room")
+        case "restraint": L("light.style.restraint", en: "Restraint")   // [blocks]
         default: s.capitalized
         }
     }
 
     static func autoloop(_ a: String) -> String {
         switch a {
-        case "dynamic": L("light.al.dynamic", en: "Dynamic", ja: "ダイナミック")
-        case "upbeat": L("light.al.upbeat", en: "Upbeat", ja: "アップビート")
-        case "smooth": L("light.al.smooth", en: "Smooth", ja: "スムーズ")
-        case "random": L("light.al.random", en: "Random", ja: "ランダム")
+        case "dynamic": L("light.al.dynamic", en: "Dynamic")
+        case "upbeat": L("light.al.upbeat", en: "Upbeat")
+        case "smooth": L("light.al.smooth", en: "Smooth")
+        case "random": L("light.al.random", en: "Random")
         default: a.capitalized
         }
     }
 
     static func palette(_ p: String) -> String {
         switch p {
-        case "auto": L("light.pal.auto", en: "Auto", ja: "自動")
-        case "warm": L("light.pal.warm", en: "Warm", ja: "暖色")
-        case "cool": L("light.pal.cool", en: "Cool", ja: "寒色")
-        case "neon": L("light.pal.neon", en: "Neon", ja: "ネオン")
-        case "pastel": L("light.pal.pastel", en: "Pastel", ja: "パステル")
-        case "rainbow": L("light.pal.rainbow", en: "Rainbow", ja: "レインボー")
+        case "auto": L("light.pal.auto", en: "Auto")
+        case "warm": L("light.pal.warm", en: "Warm")
+        case "cool": L("light.pal.cool", en: "Cool")
+        case "neon": L("light.pal.neon", en: "Neon")
+        case "pastel": L("light.pal.pastel", en: "Pastel")
+        case "rainbow": L("light.pal.rainbow", en: "Rainbow")
         default: p.capitalized
         }
     }
 
     static func output(_ o: LightOutputChoice) -> String {
         switch o {
-        case .none: L("light.out.none.short", en: "None", ja: "なし")
-        case .artNet(let t): LightModel.isLocalTarget(t) ? L("light.out.artnet.short", en: "Art-Net · this Mac", ja: "Art-Net・この Mac") : "Art-Net · \(t)"
+        case .none: L("light.out.none.short", en: "None")
+        case .artNet(let t): LightModel.isLocalTarget(t) ? L("light.out.artnet.short", en: "Art-Net · this Mac") : "Art-Net · \(t)"
         case .enttec(let p): "Enttec · " + (p as NSString).lastPathComponent
         case .controlOne: "Control One"
         }
@@ -520,33 +515,33 @@ enum LightNames {
 
     static func kind(_ k: String, _ n: Int) -> String {
         switch k {
-        case "wedge": L("light.kind.wedge", en: "{n} wedges", ja: "ウェッジ {n}", ["n": n])
-        case "bar": L("light.kind.bar", en: "{n} bars", ja: "バー {n}", ["n": n])
-        case "par": L("light.kind.par", en: "{n} pars", ja: "パー {n}", ["n": n])
-        case "mover": L("light.kind.mover", en: "{n} moving heads", ja: "ムービング {n}", ["n": n])
+        case "wedge": L("light.kind.wedge", en: "{n} wedges", ["n": n])
+        case "bar": L("light.kind.bar", en: "{n} bars", ["n": n])
+        case "par": L("light.kind.par", en: "{n} pars", ["n": n])
+        case "mover": L("light.kind.mover", en: "{n} moving heads", ["n": n])
         default: "\(n) \(k)"
         }
     }
 
     static func state(_ s: LightShowState?, available: Bool) -> String {
         switch s {
-        case .soundswitch: L("light.st.ss", en: "SoundSwitch script", ja: "SoundSwitch")
-        case .generated(let st): L("light.st.gen", en: "Generated · {s}", ja: "生成・{s}", ["s": style(st)])
-        case .other(let g): g.isEmpty ? L("light.st.other", en: "Show", ja: "ショー") : g
-        case nil: available ? L("light.st.avail", en: "Script in SoundSwitch", ja: "SoundSwitch にあり") : L("light.st.none", en: "No show", ja: "ショーなし")
+        case .soundswitch: L("light.st.ss", en: "SoundSwitch script")
+        case .generated(let st): L("light.st.gen", en: "Generated · {s}", ["s": style(st)])
+        case .other(let g): g.isEmpty ? L("light.st.other", en: "Show") : g
+        case nil: available ? L("light.st.avail", en: "Script in SoundSwitch") : L("light.st.none", en: "No show")
         }
     }
 
     static func sectionKind(_ k: String) -> String {
         switch k {
-        case "intro": L("light.sec.intro", en: "Intro", ja: "イントロ")
-        case "verse": L("light.sec.verse", en: "Groove", ja: "グルーヴ")
-        case "chorus": L("light.sec.chorus", en: "Chorus", ja: "サビ")
-        case "build": L("light.sec.build", en: "Build", ja: "ビルド")
-        case "drop": L("light.sec.drop", en: "Drop", ja: "ドロップ")
-        case "break": L("light.sec.break", en: "Break", ja: "ブレイク")
-        case "bridge": L("light.sec.bridge", en: "Bridge", ja: "ブリッジ")
-        case "outro": L("light.sec.outro", en: "Outro", ja: "アウトロ")
+        case "intro": L("light.sec.intro", en: "Intro")
+        case "verse": L("light.sec.verse", en: "Groove")
+        case "chorus": L("light.sec.chorus", en: "Chorus")
+        case "build": L("light.sec.build", en: "Build")
+        case "drop": L("light.sec.drop", en: "Drop")
+        case "break": L("light.sec.break", en: "Break")
+        case "bridge": L("light.sec.bridge", en: "Bridge")
+        case "outro": L("light.sec.outro", en: "Outro")
         default: k.capitalized
         }
     }
@@ -597,7 +592,7 @@ struct LightPanelDivider: View {
                     .onEnded { _ in start = nil; setCursor(hover) })
                 .onTapGesture(count: 2) { width = 0 })
             .onDisappear { setCursor(false) }
-            .help(L("light.panel.resize", en: "Drag to resize · double-click to reset", ja: "ドラッグで幅を変更・ダブルクリックで戻す"))
+            .help(L("light.panel.resize", en: "Drag to resize · double-click to reset"))
     }
 
     private func setCursor(_ on: Bool) {

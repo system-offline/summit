@@ -38,19 +38,18 @@ struct LightDeckRow: View {
 
     private var crossfader: some View {
         VStack(spacing: 4) {
-            Text(L("light.xf", en: "Crossfader", ja: "クロスフェーダー")).labelStyle(8.5).lineLimit(1)
+            Text(L("light.xf", en: "Crossfader")).labelStyle(8.5).lineLimit(1)
             HStack(spacing: 4) {
                 Text("A").font(Typo.label(9)).foregroundStyle(performDeckColor(0))
                 Slider(value: Binding(get: { model.mixer.crossfader }, set: { model.setCrossfader($0) }), in: 0...1)
                     .controlSize(.mini).tint(Tokens.sign)
                     .frame(width: compact ? 70 : 96)
-                    .help(L("light.xf.help2", en: "Crossfader. The lights don't need it: a deck it takes out of the audio just leaves the lights too.",
-                            ja: "クロスフェーダー。照明には不要です：音から外れたデッキは照明からも外れます。"))
+                    .help(L("light.xf.help2", en: "Crossfader. The lights don't need it: a deck it takes out of the audio just leaves the lights too."))
                 Text("B").font(Typo.label(9)).foregroundStyle(performDeckColor(1))
             }
             // [fixlight] Always laid out (hidden while audio runs), so turning lighting on doesn't re-lay out the
             // strip (QA lighting.md 3).
-            Text(L("light.audioOff", en: "Audio off: loading a track starts it", ja: "音声オフ：曲をロードすると起動"))
+            Text(L("light.audioOff", en: "Audio off: loading a track starts it"))
                 .font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(2).multilineTextAlignment(.center)
                 .frame(width: Self.xfWidth(compact), height: 30, alignment: .top)
                 .opacity(model.audioOn ? 0 : 1)
@@ -81,11 +80,11 @@ struct LightMiniDeck: View {
                 Text(performDeckLetter(d)).font(Typo.display(13)).foregroundStyle(performDeckColor(d))
                     .shadow(color: performDeckColor(d).opacity(0.7), radius: 5)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(track?.title ?? (model.loadingIDs[d] != nil ? L("light.deck.loading", en: "Loading…", ja: "ロード中…")
-                                                                     : L("light.deck.empty", en: "Empty deck", ja: "空のデッキ")))
+                    Text(track?.title ?? (model.loadingIDs[d] != nil ? L("light.deck.loading", en: "Loading…")
+                                                                     : L("light.deck.empty", en: "Empty deck")))
                         .font(Typo.body(12, .semibold)).foregroundStyle(ready ? Tokens.hi : Tokens.muted).lineLimit(1)
                     if !compact {
-                        Text(track?.artist ?? L("light.deck.drop", en: "Drag a track here or double-click one", ja: "曲をここへドラッグ、またはダブルクリック"))
+                        Text(track?.artist ?? L("light.deck.drop", en: "Drag a track here or double-click one"))
                             .font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1)
                     }
                 }
@@ -97,19 +96,19 @@ struct LightMiniDeck: View {
             }
             .frame(height: compact ? 20 : 30)   // [fixlight] the same with lighting off and on (the rig strip comes and goes)
             PerformWaveLane(kind: .overview, deck: d, model: model,
-                            help: L("light.deck.wave", en: "Click to jump there", ja: "クリックでその位置へ"))
+                            help: L("light.deck.wave", en: "Click to jump there"))
                 .frame(height: compact ? 20 : 24)   // [fixlight] the 2-deck strip fits its 100 pt (was 4 pt over)
             HStack(spacing: 6) {
-                PerformCueKey(d: d, model: model, reason: ready ? nil : L("light.deck.loadFirst", en: "Load a track first", ja: "先に曲をロードしてください"),
-                              help: L("light.deck.cue", en: "Cue: hold to preview, release to go back", ja: "キュー：押している間プレビュー、離すと戻る"),
+                PerformCueKey(d: d, model: model, reason: ready ? nil : L("light.deck.loadFirst", en: "Load a track first"),
+                              help: L("light.deck.cue", en: "Cue: hold to preview, release to go back"),
                               width: 36, height: 22)   // [deckstyle]
                 PerformDeckButton(icon: deck.playing ? "pause.fill" : "play.fill", lit: deck.playing, blink: ready && !deck.playing, role: .play,
                                   color: performDeckColor(d),
-                                  reason: ready ? nil : L("light.deck.loadFirst", en: "Load a track first", ja: "先に曲をロードしてください"),
-                                  help: L("light.deck.play", en: "Play / pause", ja: "再生／一時停止"), height: 22) { model.togglePlay(d) }
+                                  reason: ready ? nil : L("light.deck.loadFirst", en: "Load a track first"),
+                                  help: L("light.deck.play", en: "Play / pause"), height: 22) { model.togglePlay(d) }
                 PerformDeckButton(title: PerfS.syncTitle, lit: deck.synced, role: .toggle, color: Tokens.green,
-                                  reason: ready ? nil : L("light.deck.loadFirst", en: "Load a track first", ja: "先に曲をロードしてください"),
-                                  help: L("light.deck.sync", en: "Match this deck's tempo to the other deck", ja: "もう一方のデッキにテンポを合わせる"), height: 22) { model.sync(d) }
+                                  reason: ready ? nil : L("light.deck.loadFirst", en: "Load a track first"),
+                                  help: L("light.deck.sync", en: "Match this deck's tempo to the other deck"), height: 22) { model.sync(d) }
                 PerformGridToggle(model: model, d: d, height: 22)   // [sync] Static / Dynamic grid
                 PerformLiveText(model: model, size: 11) { m in
                     let dk = m.decks[d]
@@ -119,16 +118,16 @@ struct LightMiniDeck: View {
                 .frame(width: 40, height: 14)
                 Spacer(minLength: 2)
                 if !compact {
-                    Text(L("light.deck.tempo", en: "Tempo", ja: "テンポ")).labelStyle(8.5).fixedSize()
+                    Text(L("light.deck.tempo", en: "Tempo")).labelStyle(8.5).fixedSize()
                     Slider(value: Binding(get: { deck.pitch }, set: { model.setPitch(d, $0) }), in: -1...1)
                         .controlSize(.mini).frame(minWidth: 50, maxWidth: 90).tint(Tokens.tube)
-                        .help(L("light.deck.tempo.help", en: "Tempo ±{r}% (double-click the Perform fader to reset)", ja: "テンポ ±{r}%", ["r": Int(deck.pitchRange)]))
+                        .help(L("light.deck.tempo.help", en: "Tempo ±{r}% (double-click the Perform fader to reset)", ["r": Int(deck.pitchRange)]))
                         .onTapGesture(count: 2) { model.setPitch(d, 0) }
                 }
-                Text(L("light.deck.vol", en: "Vol", ja: "音量")).labelStyle(8.5).fixedSize()
+                Text(L("light.deck.vol", en: "Vol")).labelStyle(8.5).fixedSize()
                 Slider(value: Binding(get: { deck.volume }, set: { model.setVolume(d, $0) }), in: 0...1)
                     .controlSize(.mini).frame(minWidth: 44, maxWidth: 80).tint(performDeckColor(d))
-                    .help(L("light.deck.vol.help", en: "Channel volume (also weights this deck's lights)", ja: "チャンネル音量（このデッキの照明の比重にもなります）"))
+                    .help(L("light.deck.vol.help", en: "Channel volume (also weights this deck's lights)"))
             }
         }
         .padding(.horizontal, Tokens.s3).padding(.vertical, 6)
@@ -153,8 +152,8 @@ struct LightBrowser: View {
             HStack(spacing: Tokens.s2) {
                 Image(systemName: "music.note.list").font(.system(size: 11)).foregroundStyle(Tokens.muted)
                 Menu {
-                    Button(L("light.br.all", en: "All tracks", ja: "すべての曲")) { state.source = .all }
-                    Button(L("light.br.liked", en: "Liked", ja: "お気に入り")) { state.source = .liked }
+                    Button(L("light.br.all", en: "All tracks")) { state.source = .all }
+                    Button(L("light.br.liked", en: "Liked")) { state.source = .liked }
                     Divider()
                     ForEach(sortedPlaylists, id: \.0.id) { p, label in
                         Button(label) { state.source = .playlist(p.id) }
@@ -163,7 +162,7 @@ struct LightBrowser: View {
                     Text(sourceTitle).font(Typo.body(12, .medium))
                 }
                 .menuStyle(.borderlessButton).fixedSize()
-                .help(L("light.br.src.help", en: "Browse a playlist", ja: "プレイリストを選ぶ"))
+                .help(L("light.br.src.help", en: "Browse a playlist"))
                 Spacer()
             }
             .padding(.horizontal, Tokens.s3)
@@ -181,8 +180,8 @@ struct LightBrowser: View {
 
     private var sourceTitle: String {
         switch state.source {
-        case .all: L("light.br.all", en: "All tracks", ja: "すべての曲")
-        case .liked: L("light.br.liked", en: "Liked", ja: "お気に入り")
+        case .all: L("light.br.all", en: "All tracks")
+        case .liked: L("light.br.liked", en: "Liked")
         case .playlist(let id): playlists.playlist(id)?.name ?? "?"
         case .rekordbox(let k): k
         }

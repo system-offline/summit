@@ -336,7 +336,7 @@ final class ExpModel {
     func chooseFolder() {
         let p = NSOpenPanel()
         p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true
-        p.message = L("exp.pickFolder", en: "Pick the USB stick (or an empty folder to try it out)", ja: "USB メモリを選ぶ（試すなら空のフォルダ）")
+        p.message = L("exp.pickFolder", en: "Pick the USB stick (or an empty folder to try it out)")
         if p.runModal() == .OK, let u = p.url { usbPath = u.path; plan = nil }
     }
 
@@ -344,7 +344,7 @@ final class ExpModel {
         let p = NSSavePanel()
         p.nameFieldStringValue = "Summit.xml"
         p.allowedContentTypes = [.xml]
-        p.message = L("exp.pickXML", en: "Where to save the rekordbox XML (then import it in rekordbox › Preferences › Advanced)", ja: "rekordbox XML の保存先（rekordbox の 環境設定 › 詳細 で読み込み）")
+        p.message = L("exp.pickXML", en: "Where to save the rekordbox XML (then import it in rekordbox › Preferences › Advanced)")
         if p.runModal() == .OK, let u = p.url { xmlPath = u.path; plan = nil }
     }
 
@@ -363,50 +363,50 @@ final class ExpModel {
 enum ExpText {
     static func issue(_ code: String) -> String {
         switch code {
-        case "no_file": return L("exp.i.noFile", en: "No audio file", ja: "音声ファイルなし")
-        case "file_missing": return L("exp.i.fileMissing", en: "File missing: not exported", ja: "ファイルが見つからない：書き出さない")
-        case "no_grid": return L("exp.i.noGrid", en: "No beat grid: players will analyse BPM themselves", ja: "ビートグリッドなし：プレーヤー側で BPM を解析")
-        case "grid_unanalyzed": return L("exp.i.gridUnanalyzed", en: "Imported BPM without a first beat: analyse it for an in-phase grid", ja: "最初の拍がない取り込み BPM：解析するとグリッドが合う")
-        case "no_key": return L("exp.i.noKey", en: "No key", ja: "キーなし")
-        case "no_waveform": return L("exp.i.noWaveform", en: "No waveform yet: the player shows a blank waveform", ja: "波形なし：プレーヤーの波形が空になる")
-        case "mp3_offset_assumed": return L("exp.i.mp3Assumed", en: "MP3 timing assumed (+1 frame): no rekordbox reference grid to measure it", ja: "MP3 のずれを推定（+1 フレーム）：rekordbox の基準グリッドなし")
-        case "mp3_unreadable": return L("exp.i.mp3Unreadable", en: "MP3 header unreadable: no timing correction", ja: "MP3 ヘッダーが読めない：タイミング補正なし")
+        case "no_file": return L("exp.i.noFile", en: "No audio file")
+        case "file_missing": return L("exp.i.fileMissing", en: "File missing: not exported")
+        case "no_grid": return L("exp.i.noGrid", en: "No beat grid: players will analyse BPM themselves")
+        case "grid_unanalyzed": return L("exp.i.gridUnanalyzed", en: "Imported BPM without a first beat: analyse it for an in-phase grid")
+        case "no_key": return L("exp.i.noKey", en: "No key")
+        case "no_waveform": return L("exp.i.noWaveform", en: "No waveform yet: the player shows a blank waveform")
+        case "mp3_offset_assumed": return L("exp.i.mp3Assumed", en: "MP3 timing assumed (+1 frame): no rekordbox reference grid to measure it")
+        case "mp3_unreadable": return L("exp.i.mp3Unreadable", en: "MP3 header unreadable: no timing correction")
         default: return code
         }
     }
 
     static func what(_ w: String) -> String {
         switch w {
-        case "added": return L("exp.w.added", en: "New", ja: "新規")
-        case "updated": return L("exp.w.updated", en: "Updated", ja: "更新")
-        case "audio": return L("exp.w.audio", en: "File changed", ja: "ファイル変更")
-        case "removed": return L("exp.w.removed", en: "Removed", ja: "削除")
-        case "skipped": return L("exp.w.skipped", en: "Skipped", ja: "スキップ")
-        default: return L("exp.w.unchanged", en: "Unchanged", ja: "変更なし")
+        case "added": return L("exp.w.added", en: "New")
+        case "updated": return L("exp.w.updated", en: "Updated")
+        case "audio": return L("exp.w.audio", en: "File changed")
+        case "removed": return L("exp.w.removed", en: "Removed")
+        case "skipped": return L("exp.w.skipped", en: "Skipped")
+        default: return L("exp.w.unchanged", en: "Unchanged")
         }
     }
 
     static func phase(_ p: String) -> String {
         switch p {
-        case "reading": return L("exp.p.reading", en: "Reading the library", ja: "ライブラリを読み込み中")
-        case "removing": return L("exp.p.removing", en: "Removing what left", ja: "外したものを削除中")
-        case "tracks": return L("exp.p.tracks", en: "Copying tracks and writing analysis", ja: "曲をコピーして解析を書き込み中")
-        case "database": return L("exp.p.database", en: "Writing the player databases", ja: "プレーヤー用データベースを書き込み中")
-        case "verifying": return L("exp.p.verifying", en: "Reading it back to check", ja: "読み戻して確認中")
-        case "writing": return L("exp.p.writing", en: "Writing the XML", ja: "XML を書き込み中")
-        case "done": return L("exp.p.done", en: "Done", ja: "完了")
-        case "failed": return L("exp.p.failed", en: "Failed", ja: "失敗")
-        default: return L("exp.p.starting", en: "Starting", ja: "開始中")
+        case "reading": return L("exp.p.reading", en: "Reading the library")
+        case "removing": return L("exp.p.removing", en: "Removing what left")
+        case "tracks": return L("exp.p.tracks", en: "Copying tracks and writing analysis")
+        case "database": return L("exp.p.database", en: "Writing the player databases")
+        case "verifying": return L("exp.p.verifying", en: "Reading it back to check")
+        case "writing": return L("exp.p.writing", en: "Writing the XML")
+        case "done": return L("exp.p.done", en: "Done")
+        case "failed": return L("exp.p.failed", en: "Failed")
+        default: return L("exp.p.starting", en: "Starting")
         }
     }
 
     static func basis(_ b: String) -> String {
         switch b {
-        case "mp3_measured": return L("exp.b.measured", en: "measured against your rekordbox grid", ja: "rekordbox のグリッドで計測")
-        case "mp3_default": return L("exp.b.default", en: "assumed (most files)", ja: "推定（多くのファイル）")
-        case "mp3_no_tag": return L("exp.b.noTag", en: "no encoder delay tag", ja: "エンコーダー遅延タグなし")
-        case "mp3_unreadable": return L("exp.b.unreadable", en: "header unreadable", ja: "ヘッダーが読めない")
-        default: return L("exp.b.none", en: "not needed", ja: "不要")
+        case "mp3_measured": return L("exp.b.measured", en: "measured against your rekordbox grid")
+        case "mp3_default": return L("exp.b.default", en: "assumed (most files)")
+        case "mp3_no_tag": return L("exp.b.noTag", en: "no encoder delay tag")
+        case "mp3_unreadable": return L("exp.b.unreadable", en: "header unreadable")
+        default: return L("exp.b.none", en: "not needed")
         }
     }
 

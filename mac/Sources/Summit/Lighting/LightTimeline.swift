@@ -130,12 +130,12 @@ struct LightTimeline: View {
                 whyLine(doc)
                 if let t = pickedT { momentLine(doc, t: t) }
             } else {
-                EmptyState(m.selectedID == nil ? L("light.tl.pick", en: "Pick a track on the right to see its show", ja: "右の曲を選ぶとショーが表示されます")
-                                               : L("light.tl.noshow", en: "This track has no light show yet", ja: "この曲にはまだライトショーがありません"),
+                EmptyState(m.selectedID == nil ? L("light.tl.pick", en: "Pick a track on the right to see its show")
+                                               : L("light.tl.noshow", en: "This track has no light show yet"),
                            symbol: "timeline.selection",
-                           message: m.selectedID == nil ? L("light.tl.pickMsg", en: "Sections, looks and the reasons behind them appear here.", ja: "セクション・ルック・その理由がここに表示されます。")
+                           message: m.selectedID == nil ? L("light.tl.pickMsg", en: "Sections, looks and the reasons behind them appear here.")
                                                         : noShowWhy(m.selectedID!),
-                           actionTitle: m.selectedID == nil ? nil : L("light.generate", en: "Generate…", ja: "生成…")) {
+                           actionTitle: m.selectedID == nil ? nil : L("light.generate", en: "Generate…")) {
                     if let id = m.selectedID { m.askGenerate([id]) }
                 }
                 .frame(maxHeight: .infinity)
@@ -159,20 +159,17 @@ struct LightTimeline: View {
     /// Why the selected track has no show: its SoundSwitch import error, how its script was matched, or what to do.
     private func noShowWhy(_ id: String) -> String {
         if let e = m.importErrors[id] {
-            return L("light.tl.ssFailed", en: "SoundSwitch import failed: {e}. Generate one instead, or try Use SoundSwitch Script again.",
-                     ja: "SoundSwitch の取り込みに失敗しました：{e}。代わりに生成するか、もう一度お試しください。", ["e": e])
+            return L("light.tl.ssFailed", en: "SoundSwitch import failed: {e}. Generate one instead, or try Use SoundSwitch Script again.", ["e": e])
         }
         if let how = m.ssMatch[id] {
             let by: String = switch how {
-            case "path": L("light.match.path", en: "the same file path", ja: "同じファイルパス")
-            case "file": L("light.match.file", en: "the same file name", ja: "同じファイル名")
-            default: L("light.match.title", en: "artist and title (no path match)", ja: "アーティスト名と曲名（パス一致なし）")
+            case "path": L("light.match.path", en: "the same file path")
+            case "file": L("light.match.file", en: "the same file name")
+            default: L("light.match.title", en: "artist and title (no path match)")
             }
-            return L("light.tl.ssWaiting", en: "SoundSwitch has a script for this track (matched by {by}), not imported yet. Import it from the Light shows tab.",
-                     ja: "SoundSwitch にこの曲のスクリプトがあります（{by}で一致）。未取り込みです。ライトショーのタブから取り込めます。", ["by": by])
+            return L("light.tl.ssWaiting", en: "SoundSwitch has a script for this track (matched by {by}), not imported yet. Import it from the Light shows tab.", ["by": by])
         }
-        return L("light.tl.noshowMsg", en: "Generate one, or tracks without a show get an autoloop that follows the beat.",
-                 ja: "生成するか、ショーのない曲はビートに合わせた自動ループで照らされます。")
+        return L("light.tl.noshowMsg", en: "Generate one, or tracks without a show get an autoloop that follows the beat.")
     }
 
     private func load() async {
@@ -198,7 +195,7 @@ struct LightTimeline: View {
 
     private var header: some View {
         HStack(spacing: Tokens.s2) {
-            Text(L("light.tl.title", en: "Show", ja: "ショー")).labelStyle(10.5, color: Tokens.text)
+            Text(L("light.tl.title", en: "Show")).labelStyle(10.5, color: Tokens.text)
             if let id = m.selectedID, let t = library.track(id: id) {
                 Text(t.title).font(Typo.body(12, .medium)).foregroundStyle(Tokens.hi).lineLimit(1)
                 Text(LightNames.state(m.shows[id], available: m.ssAvailable.contains(id))).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1)
@@ -209,12 +206,12 @@ struct LightTimeline: View {
             if let id = m.selectedID, doc != nil { LightSyncBadge(id: id) }   // [dropsync]
             Spacer()
             if let id = m.selectedID, LightSyncModel.shared.reports[id]?.isOff != true {   // [dropsync] the offset line takes this room
-                Text(deck.map { L("light.tl.seek", en: "Click to jump deck {d}", ja: "クリックでデッキ {d} を移動", ["d": performDeckLetter($0)]) }
-                     ?? L("light.tl.load", en: "Load it on a deck to click-seek", ja: "デッキにロードするとクリックで移動できます"))
+                Text(deck.map { L("light.tl.seek", en: "Click to jump deck {d}", ["d": performDeckLetter($0)]) }
+                     ?? L("light.tl.load", en: "Load it on a deck to click-seek"))
                     .font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1)
             }
             if let id = m.selectedID, m.shows[id] != nil {
-                Button { m.askGenerate([id]) } label: { Text(L("light.regen", en: "Regenerate…", ja: "再生成…")) }
+                Button { m.askGenerate([id]) } label: { Text(L("light.regen", en: "Regenerate…")) }
                     .buttonStyle(FlatButtonStyle(.ghost, compact: true)).fixedSize()
             }
         }
@@ -230,14 +227,14 @@ struct LightTimeline: View {
 
     @ViewBuilder private func lanes(_ doc: LightShowDoc, id: String) -> some View {
         let groups = (doc.tracks ?? []).map(\.group)
-        let lanesHead: [LaneSpec] = [LaneSpec(label: L("light.tl.sections", en: "Sections", ja: "セクション"), group: nil),
-                                     LaneSpec(label: L("light.tl.builds", en: "Builds", ja: "ビルド"), group: nil, builds: true)]
-        let blockLane: [LaneSpec] = (doc.blocks ?? []).isEmpty ? [] : [LaneSpec(label: L("light.tl.blocks", en: "Blocks", ja: "ブロック"), group: nil, blocks: true)]   // [blocks]
-        let accentLane: [LaneSpec] = (doc.accents?.marks ?? []).isEmpty ? [] : [LaneSpec(label: L("light.tl.accents", en: "Accents", ja: "アクセント"), group: nil, accents: true)]   // [accents]
+        let lanesHead: [LaneSpec] = [LaneSpec(label: L("light.tl.sections", en: "Sections"), group: nil),
+                                     LaneSpec(label: L("light.tl.builds", en: "Builds"), group: nil, builds: true)]
+        let blockLane: [LaneSpec] = (doc.blocks ?? []).isEmpty ? [] : [LaneSpec(label: L("light.tl.blocks", en: "Blocks"), group: nil, blocks: true)]   // [blocks]
+        let accentLane: [LaneSpec] = (doc.accents?.marks ?? []).isEmpty ? [] : [LaneSpec(label: L("light.tl.accents", en: "Accents"), group: nil, accents: true)]   // [accents]
         let groupLanes: [LaneSpec] = laneSpecs(groups)
         // [dropsync] the waveform with the show's drops, the analysis' drops and the drop cues
         let sync = LightSyncModel.shared
-        let syncLane: [LaneSpec] = (sync.reports[id]?.drops ?? []).isEmpty ? [] : [LaneSpec(label: L("light.tl.sync", en: "Drops", ja: "ドロップ"), group: nil, sync: true)]
+        let syncLane: [LaneSpec] = (sync.reports[id]?.drops ?? []).isEmpty ? [] : [LaneSpec(label: L("light.tl.sync", en: "Drops"), group: nil, sync: true)]
         let specs: [LaneSpec] = lanesHead + syncLane + blockLane + accentLane + groupLanes
         let dur = doc.duration
         let builds = doc.builds
@@ -347,10 +344,10 @@ struct LightTimeline: View {
                 .contextMenu {
                     let u = hoverX.map { doc.units(Double($0 / max(1, w)) * dur) }
                     if let u, let seg = builds.first(where: { $0.start <= u && u < $0.end }) {
-                        Button(L("light.build.edit", en: "Edit Build…", ja: "ビルドを編集…")) { m.pickedBuild = seg.start }
-                        Button(L("light.build.del", en: "Delete Build", ja: "ビルドを削除")) { m.deleteBuild(id, seg) }
+                        Button(L("light.build.edit", en: "Edit Build…")) { m.pickedBuild = seg.start }
+                        Button(L("light.build.del", en: "Delete Build")) { m.deleteBuild(id, seg) }
                     } else if let u {
-                        Button(L("light.build.addHere", en: "Add Build Here", ja: "ここにビルドを追加")) {
+                        Button(L("light.build.addHere", en: "Add Build Here")) {
                             let r = buildHere(u, doc: doc)
                             m.addBuild(id, start: r.0, end: r.1, doc: doc)
                         }
@@ -444,13 +441,11 @@ struct LightTimeline: View {
         if builds.isEmpty, hint, w > 160 {
             let stale = doc.meta.generator?.hasPrefix("summit") == true && (doc.sections ?? []).contains { $0.kind == "build" }
             let t = ctx.resolve(Text(stale
-                ? L("light.tl.buildsStale", en: "This show has build sections but no builds (made before builds existed): Regenerate… adds them · or drag here",
-                    ja: "ビルド区間はありますがビルドがありません（ビルド対応前に生成）：再生成…で追加・またはここをドラッグ")
-                : L("light.tl.buildsHint", en: "Drag here to add a build · right-click › Add Build Here",
-                    ja: "ここをドラッグしてビルドを追加・右クリック › ここにビルドを追加"))
+                ? L("light.tl.buildsStale", en: "This show has build sections but no builds (made before builds existed): Regenerate… adds them · or drag here")
+                : L("light.tl.buildsHint", en: "Drag here to add a build · right-click › Add Build Here"))
                 .font(Typo.label(9)).foregroundColor(Tokens.faint))
             let fits = t.measure(in: CGSize(width: .greatestFiniteMagnitude, height: h)).width <= w - 12
-            let short = ctx.resolve(Text(L("light.tl.buildsHintShort", en: "Drag here to add a build", ja: "ドラッグでビルドを追加"))
+            let short = ctx.resolve(Text(L("light.tl.buildsHintShort", en: "Drag here to add a build"))
                 .font(Typo.label(9)).foregroundColor(Tokens.faint))
             ctx.draw(fits ? t : short, at: CGPoint(x: 6, y: y + h / 2), anchor: .leading)
         }
@@ -471,9 +466,9 @@ struct LightTimeline: View {
 
     private func laneName(_ g: String) -> String {
         switch g {
-        case "wedges": L("light.tl.wedges", en: "Wedges", ja: "ウェッジ")
-        case "bars": L("light.tl.bars", en: "Bars", ja: "バー")
-        case "all": L("light.tl.accents", en: "Accents", ja: "アクセント")
+        case "wedges": L("light.tl.wedges", en: "Wedges")
+        case "bars": L("light.tl.bars", en: "Bars")
+        case "all": L("light.tl.accents", en: "Accents")
         default: g
         }
     }
@@ -542,11 +537,11 @@ struct LightTimeline: View {
             let on = lane.cues.filter { $0.start <= u && u < $0.end }
             guard !on.isEmpty else { return nil }
             let d = on.map { c -> String in
-                var s = c.effect?.type ?? L("light.tl.solid", en: "solid", ja: "単色")
+                var s = c.effect?.type ?? L("light.tl.solid", en: "solid")
                 let cols = (c.effect?.colors?.isEmpty == false ? c.effect!.colors! : c.color.map { [$0] } ?? [])
                 if !cols.isEmpty { s += " " + cols.prefix(3).map(hex).joined(separator: "/") }
                 s += " \(Int(((c.intensity ?? 1) * 100).rounded()))%"
-                if c.strobe != nil { s += " " + L("light.tl.strobe", en: "STROBE", ja: "ストロボ") }
+                if c.strobe != nil { s += " " + L("light.tl.strobe", en: "STROBE") }
                 return s
             }.joined(separator: " + ")
             return "\(laneName(lane.group)): \(d)"
@@ -559,14 +554,14 @@ struct LightTimeline: View {
                 return "\(laneName(g.name)) " + String(format: "#%02X%02X%02X", Int(avg.0), Int(avg.1), Int(avg.2))
             }.joined(separator: " · ")
         } ?? ""
-        let text = (parts.isEmpty ? [L("light.tl.nothing", en: "no cues", ja: "キューなし")] : parts).joined(separator: "  ·  ")
+        let text = (parts.isEmpty ? [L("light.tl.nothing", en: "no cues")] : parts).joined(separator: "  ·  ")
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s2) {
-            Text(L("light.tl.at", en: "At {t}", ja: "{t} の時点", ["t": time(t)])).labelStyle(9.5, color: Tokens.tube).fixedSize()
+            Text(L("light.tl.at", en: "At {t}", ["t": time(t)])).labelStyle(9.5, color: Tokens.tube).fixedSize()
             Text(text).font(Typo.mono(10)).foregroundStyle(Tokens.text).lineLimit(1).truncationMode(.tail).help(text + (out.isEmpty ? "" : "\n→ " + out))
             Spacer(minLength: 0)
             if !out.isEmpty {
                 Text("→ " + out).font(Typo.mono(10)).foregroundStyle(Tokens.muted).lineLimit(1).fixedSize()
-                    .help(L("light.tl.outHelp", en: "What the lights actually output here (average per group)", ja: "この時点の実際の出力（グループ平均）"))
+                    .help(L("light.tl.outHelp", en: "What the lights actually output here (average per group)"))
             }
         }
         .padding(.horizontal, Tokens.s4).padding(.bottom, 4)
@@ -579,14 +574,14 @@ struct LightTimeline: View {
         let motif = doc.motif.map { "  ·  " + $0.title } ?? ""   // [motif]
         // [seeds] the variation number (Generate keeps it; type it in the sheet to get it back)
         let variation = doc.meta.generator == "summit-autoscript"
-            ? doc.meta.seed.map { "  ·  " + L("lv.n", en: "Variation {n}", ja: "バリエーション {n}", ["n": String($0)]) } ?? "" : ""
+            ? doc.meta.seed.map { "  ·  " + L("lv.n", en: "Variation {n}", ["n": String($0)]) } ?? "" : ""
         return variation + motif + ideasPart(doc)
     }
 
     private func ideasPart(_ doc: LightShowDoc) -> String {
         if let r = doc.ideas, !r.picked.isEmpty {
-            return "  ·  " + L("light.tl.ideas", en: "Ideas: {l}", ja: "アイデア：{l}",
-                               ["l": r.picked.map { L("li.name", en: $0.name, ja: $0.name_ja) }.joined(separator: " · ")])
+            return "  ·  " + L("light.tl.ideas", en: "Ideas: {l}",
+                               ["l": r.picked.map { L("li.name", en: $0.name) }.joined(separator: " · ")])
         }
         return doc.meta.notes?.first.map { "  ·  " + $0 } ?? ""
     }
@@ -603,7 +598,7 @@ struct LightTimeline: View {
             .padding(.horizontal, Tokens.s4).padding(.bottom, 2)
         }
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s2) {
-            Text(L("light.tl.why", en: "Why", ja: "理由")).labelStyle(9.5, color: Tokens.tube)
+            Text(L("light.tl.why", en: "Why")).labelStyle(9.5, color: Tokens.tube)
             if let sec {
                 Text("\(LightNames.sectionTitle(sec.kind, sec.label)) · \(time(w.seconds(sec.start)))–\(time(w.seconds(sec.end)))")
                     .font(Typo.body(11.5, .medium)).foregroundStyle(LightNames.sectionColor(sec.kind)).fixedSize()
@@ -629,15 +624,14 @@ struct LightTimeline: View {
                 }
             } else if doc.sections?.isEmpty ?? true {
                 Text(doc.meta.generator?.hasPrefix("soundswitch") == true
-                     ? L("light.tl.ssWhy", en: "Imported from your SoundSwitch script as it was; it has no section analysis.",
-                         ja: "SoundSwitch のスクリプトをそのまま取り込みました。セクション解析はありません。")
+                     ? L("light.tl.ssWhy", en: "Imported from your SoundSwitch script as it was; it has no section analysis.")
                      : (doc.meta.notes?.first ?? "—"))
                     .font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(2)
             } else {
-                Text(L("light.tl.whyHint", en: "Click a section to see why it looks the way it does.", ja: "セクションをクリックすると、そのルックの理由が表示されます。")
+                Text(L("light.tl.whyHint", en: "Click a section to see why it looks the way it does.")
                      + ideasLine(doc))
                     .font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(compact ? 1 : 2)
-                    .help(([doc.motif?.explanation].compactMap { $0 } + (doc.ideas?.picked ?? []).map { L("li.why", en: $0.why, ja: $0.why_ja) }).joined(separator: "\n"))
+                    .help(([doc.motif?.explanation].compactMap { $0 } + (doc.ideas?.picked ?? []).map { L("li.why", en: $0.why) }).joined(separator: "\n"))
             }
             Spacer(minLength: 0)
         }

@@ -69,8 +69,7 @@ struct LoudnessView: View {
                 Text("\(l.measured.grouped) / \(l.total.grouped)").font(Typo.mono(13)).foregroundStyle(Tokens.text)
                 if l.failed > 0 {
                     Text("· " + L("ld.failedN", ["n": l.failed.grouped])).font(Typo.mono(12)).foregroundStyle(Tokens.danger)
-                        .help(L("tagging.failedTip", en: "ffmpeg couldn't read these files; they're tried again after they change",
-                                ja: "ffmpeg が読めなかったファイル。変更されると再測定します"))
+                        .help(L("tagging.failedTip", en: "ffmpeg couldn't read these files; they're tried again after they change"))
                 }
             }
             FlatBar(value: frac(l.measured, l.total), color: Tokens.green, height: 3)
@@ -113,7 +112,7 @@ struct LoudnessView: View {
                             Task { await m.startLoudness(toasts: toasts) }
                         }
                         .disabled(m.loudBusy)
-                        .tip(L("tagging.measureTip", en: "Queues the unmeasured tracks for background analysis; files are only read", ja: "未測定の曲をバックグラウンド解析に追加します。ファイルは読むだけです"))
+                        .tip(L("tagging.measureTip", en: "Queues the unmeasured tracks for background analysis; files are only read"))
                     } else {
                         Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(Tokens.green)
                         Text(TG.allMeasured).font(Typo.body(12.5)).foregroundStyle(Tokens.green)
@@ -156,7 +155,7 @@ struct LoudnessView: View {
                     FlatButton(L("ld.makePl", ["n": n.grouped]), icon: "text.badge.plus", compact: true) {
                         Task {
                             if let id = await m.makeOutlierPlaylist(which, playlists: playlists, toasts: toasts) {
-                                toasts.show(m.loudMessage?.text ?? "", action: L("tagging.open", en: "Open", ja: "開く")) { router.go(.playlists, String(id)) }
+                                toasts.show(m.loudMessage?.text ?? "", action: L("tagging.open", en: "Open")) { router.go(.playlists, String(id)) }
                             }
                         }
                     }

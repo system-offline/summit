@@ -41,19 +41,16 @@ struct LightMotionParams: Codable, Equatable, Sendable {
         var id: String { rawValue }
         @MainActor var name: String {
             switch self {
-            case .sweeps: return L("mo.f.sw", en: "Sweeps", ja: "スイープ")
-            case .waves: return L("mo.f.wa", en: "Waves", ja: "ウェーブ")
-            case .bounce: return L("mo.f.bo", en: "Bounce", ja: "バウンド")
+            case .sweeps: return L("mo.f.sw", en: "Sweeps")
+            case .waves: return L("mo.f.wa", en: "Waves")
+            case .bounce: return L("mo.f.bo", en: "Bounce")
             }
         }
         @MainActor var about: String {
             switch self {
-            case .sweeps: return L("mo.f.sw.h", en: "Lights travelling across the rig: ping-pong, pincer, comet, centre out, outside in, call & response, the build roll, colour sweeps",
-                                   ja: "リグを横切る光：往復、挟み込み、コメット、中央から外へ、外から中央へ、コール＆レスポンス、ビルドのロール、カラースイープ")
-            case .waves: return L("mo.f.wa.h", en: "Brightness rolling across the rig, and fill & drain",
-                                  ja: "リグを流れる明るさの波と満ち引き")
-            case .bounce: return L("mo.f.bo.h", en: "Two balls of light bouncing symmetrically, used now and then as an answer",
-                                   ja: "左右対称に弾む 2 つの光の玉（ときどき応答として）")
+            case .sweeps: return L("mo.f.sw.h", en: "Lights travelling across the rig: ping-pong, pincer, comet, centre out, outside in, call & response, the build roll, colour sweeps")
+            case .waves: return L("mo.f.wa.h", en: "Brightness rolling across the rig, and fill & drain")
+            case .bounce: return L("mo.f.bo.h", en: "Two balls of light bouncing symmetrically, used now and then as an answer")
             }
         }
         var ids: [String] {
@@ -68,39 +65,28 @@ struct LightMotionParams: Codable, Equatable, Sendable {
 
     static var all: [Move] {
         [
-            Move(id: "ping_pong", name: L("mo.pp", en: "Ping-pong", ja: "往復"),
-                 about: L("mo.pp.h", en: "A light sweeps across the wedges and back, easing into the turns; each bar lights as it passes, bottom to top",
-                          ja: "光がウェッジを端から端へ往復し、折り返しで緩む。通過に合わせて各バーが下から上へ点く"), color: Color(hex: 0xFFB37A)),
-            Move(id: "bounce", name: L("mo.bo", en: "Bounce", ja: "バウンド"),
-                 about: L("mo.bo.h2", en: "Two balls of light bounce symmetrically from the centre (or in from the edges), landing on the beat, each rebound lower; the bars show their height",
-                          ja: "二つの光の玉が中央から左右対称に（または両端から内へ）弾み、拍に着地して次第に低くなる。バーはその高さを描く"), color: Color(hex: 0x9BE38C)),
-            Move(id: "comet", name: L("mo.co", en: "Comet", ja: "コメット"),
-                 about: L("mo.co.h", en: "A light crosses the stage one way with a fading tail, wedges and bars together",
-                          ja: "尾を引く光がステージを一方向に横切る。ウェッジとバーが一緒に"), color: Color(hex: 0x8FD0FF)),
-            Move(id: "centre_out", name: L("mo.cx", en: "Centre out", ja: "中央から外へ"),
-                 about: L("mo.cx.h", en: "Two lights burst from the centre wedges to the edges; every bar opens from its middle, the centre bar first",
-                          ja: "中央のウェッジから両端へ光が弾け、各バーは中央から開く（中央のバーから順に）"), color: Color(hex: 0xFFD66B)),
-            Move(id: "outside_in", name: L("mo.oi", en: "Outside in", ja: "外から中央へ"),
-                 about: L("mo.oi.h", en: "Two lights close in from the outer wedges onto the centre; the bars close onto their middle",
-                          ja: "外側のウェッジから中央へ光が閉じ、バーも中央へ閉じる"), color: Color(hex: 0xE2A8FF)),
-            Move(id: "wave", name: L("mo.wa", en: "Wave", ja: "ウェーブ"),
-                 about: L("mo.wa.h", en: "A wave of brightness rolls across the wedges; the bars draw it as rising and falling levels",
-                          ja: "明るさの波がウェッジを流れ、バーはそれを上下するレベルで描く"), color: Color(hex: 0x7FE3D4)),
-            Move(id: "mirror", name: L("mo.mi", en: "Pincer", ja: "挟み込み"),
-                 about: L("mo.mi.h", en: "Two mirrored lights sweep from the edges to the centre and back out; the bars follow",
-                          ja: "鏡像の 2 つの光が端から中央へ、また外へ。バーが追う"), color: Color(hex: 0xFF9E9E)),
-            Move(id: "fill", name: L("mo.fi", en: "Fill & drain", ja: "満ち引き"),
-                 about: L("mo.fi.h", en: "The wedges fill up across the stage and drain again; the bars fill bottom to top with them",
-                          ja: "ウェッジがステージを満たしては引き、バーも一緒に下から上へ満ちる"), color: Color(hex: 0xA9B8FF)),
-            Move(id: "answer", name: L("mo.an", en: "Call & response", ja: "コール＆レスポンス"),
-                 about: L("mo.an.h", en: "The wedges sweep, then the bars answer with the same sweep",
-                          ja: "ウェッジがスイープし、バーが同じ動きで応える"), color: Color(hex: 0xFFC1E3)),
-            Move(id: "roll", name: L("mo.ro", en: "Roll", ja: "ロール"),
-                 about: L("mo.ro.h", en: "Builds: sweeps close in faster and faster (1 bar → ⅛) while the lit width opens",
-                          ja: "ビルド：スイープが次第に速く（1 小節 → ⅛）閉じ、点灯幅が広がる"), color: Color(hex: 0xFFFFFF)),
-            Move(id: "colour_sweep", name: L("mo.cs", en: "Colour sweep", ja: "カラースイープ"),
-                 about: L("mo.cs.h", en: "The next colour wipes across the whole rig, then back",
-                          ja: "次の色がリグ全体を拭うように広がり、また戻る"), color: Color(hex: 0xC8F08A)),
+            Move(id: "ping_pong", name: L("mo.pp", en: "Ping-pong"),
+                 about: L("mo.pp.h", en: "A light sweeps across the wedges and back, easing into the turns; each bar lights as it passes, bottom to top"), color: Color(hex: 0xFFB37A)),
+            Move(id: "bounce", name: L("mo.bo", en: "Bounce"),
+                 about: L("mo.bo.h2", en: "Two balls of light bounce symmetrically from the centre (or in from the edges), landing on the beat, each rebound lower; the bars show their height"), color: Color(hex: 0x9BE38C)),
+            Move(id: "comet", name: L("mo.co", en: "Comet"),
+                 about: L("mo.co.h", en: "A light crosses the stage one way with a fading tail, wedges and bars together"), color: Color(hex: 0x8FD0FF)),
+            Move(id: "centre_out", name: L("mo.cx", en: "Centre out"),
+                 about: L("mo.cx.h", en: "Two lights burst from the centre wedges to the edges; every bar opens from its middle, the centre bar first"), color: Color(hex: 0xFFD66B)),
+            Move(id: "outside_in", name: L("mo.oi", en: "Outside in"),
+                 about: L("mo.oi.h", en: "Two lights close in from the outer wedges onto the centre; the bars close onto their middle"), color: Color(hex: 0xE2A8FF)),
+            Move(id: "wave", name: L("mo.wa", en: "Wave"),
+                 about: L("mo.wa.h", en: "A wave of brightness rolls across the wedges; the bars draw it as rising and falling levels"), color: Color(hex: 0x7FE3D4)),
+            Move(id: "mirror", name: L("mo.mi", en: "Pincer"),
+                 about: L("mo.mi.h", en: "Two mirrored lights sweep from the edges to the centre and back out; the bars follow"), color: Color(hex: 0xFF9E9E)),
+            Move(id: "fill", name: L("mo.fi", en: "Fill & drain"),
+                 about: L("mo.fi.h", en: "The wedges fill up across the stage and drain again; the bars fill bottom to top with them"), color: Color(hex: 0xA9B8FF)),
+            Move(id: "answer", name: L("mo.an", en: "Call & response"),
+                 about: L("mo.an.h", en: "The wedges sweep, then the bars answer with the same sweep"), color: Color(hex: 0xFFC1E3)),
+            Move(id: "roll", name: L("mo.ro", en: "Roll"),
+                 about: L("mo.ro.h", en: "Builds: sweeps close in faster and faster (1 bar → ⅛) while the lit width opens"), color: Color(hex: 0xFFFFFF)),
+            Move(id: "colour_sweep", name: L("mo.cs", en: "Colour sweep"),
+                 about: L("mo.cs.h", en: "The next colour wipes across the whole rig, then back"), color: Color(hex: 0xC8F08A)),
         ]
     }
 
@@ -125,11 +111,11 @@ struct LMotionRow: View {
 
     @ViewBuilder var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
-            Text(L("mo.sheet", en: "Motion", ja: "モーション")).labelStyle(10).frame(width: 110, alignment: .leading)
+            Text(L("mo.sheet", en: "Motion")).labelStyle(10).frame(width: 110, alignment: .leading)
             VStack(alignment: .leading, spacing: 6) {
                 Segmented(selection: Binding(get: { p.motion.mode == "off" ? "off" : "auto" },
                                              set: { p.motion.mode = $0; LightMotionParams.rememberedMode = $0 }),
-                          options: [("auto", L("mo.auto", en: "Auto", ja: "自動")), ("off", L("mo.off", en: "Off", ja: "オフ"))],
+                          options: [("auto", L("mo.auto", en: "Auto")), ("off", L("mo.off", en: "Off"))],
                           compact: true)
                     .fixedSize()
                 if p.motion.mode != "off" {
@@ -141,14 +127,14 @@ struct LMotionRow: View {
                     Button { open.toggle() } label: {
                         HStack(spacing: 4) {
                             Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 8, weight: .semibold))
-                            Text(L("mo.moves2", en: "Single moves · {n} of {t} on", ja: "個別の動き・{t} 中 {n} がオン",
+                            Text(L("mo.moves2", en: "Single moves · {n} of {t} on",
                                    ["n": LightMotionMoves.all.count - p.motion.off.count, "t": LightMotionMoves.all.count]))
                                 .font(Typo.small)
                         }
                         .foregroundStyle(Tokens.muted).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(L("mo.moves.h", en: "Show the moves: click one to leave it out", ja: "動きを表示：クリックで外す"))
+                    .help(L("mo.moves.h", en: "Show the moves: click one to leave it out"))
                 }
                 if !chipsShown {
                     Text(help).font(Typo.small).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
@@ -175,7 +161,7 @@ struct LMotionRow: View {
     private func family(_ f: LightMotionMoves.Family) -> some View {
         let onIDs = f.ids.filter { !p.motion.off.contains($0) }
         let label = onIDs.count == 0 || onIDs.count == f.ids.count ? f.name
-            : L("mo.f.part", en: "{f} ({n} of {t})", ja: "{f}（{t} 中 {n}）", ["f": f.name, "n": onIDs.count, "t": f.ids.count])
+            : L("mo.f.part", en: "{f} ({n} of {t})", ["f": f.name, "n": onIDs.count, "t": f.ids.count])
         return Toggle(label, isOn: Binding(
             get: { !onIDs.isEmpty },
             set: { on in
@@ -188,17 +174,14 @@ struct LMotionRow: View {
 
     private var help: String {
         if p.motion.mode == "off" {
-            return L("mo.off.h", en: "No moves across the rig: the looks before motion (chases, pulses, alternating wedges)",
-                     ja: "リグを横切る動きなし：以前のルック（チェイス、パルス、交互点灯）")
+            return L("mo.off.h", en: "No moves across the rig: the looks before motion (chases, pulses, alternating wedges)")
         }
         if LightMotionMoves.all.allSatisfy({ p.motion.off.contains($0.id) }) {
-            return L("mo.none.h", en: "Every move is off: the looks before motion", ja: "すべての動きがオフ：以前のルック")
+            return L("mo.none.h", en: "Every move is off: the looks before motion")
         }
         return p.motion.off.isEmpty
-            ? L("mo.auto.h", en: "Sweeps, bounces and waves across wedges and bars as one picture, placed from the music",
-                ja: "スイープ・バウンド・ウェーブをウェッジとバーで一つの絵に。音楽に合わせて配置")
-            : L("mo.some.h", en: "The moves left out are covered by the others",
-                ja: "外した動きは他の動きが補います")
+            ? L("mo.auto.h", en: "Sweeps, bounces and waves across wedges and bars as one picture, placed from the music")
+            : L("mo.some.h", en: "The moves left out are covered by the others")
     }
 
     private func chip(_ m: LightMotionMoves.Move) -> some View {
@@ -217,7 +200,7 @@ struct LMotionRow: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .help(m.about + "\n" + (out ? L("mo.chip.on", en: "Off: click to use it again", ja: "オフ：クリックで再び使う")
-                                    : L("mo.chip.off", en: "Click to leave this move out", ja: "クリックでこの動きを外す")))
+        .help(m.about + "\n" + (out ? L("mo.chip.on", en: "Off: click to use it again")
+                                    : L("mo.chip.off", en: "Click to leave this move out")))
     }
 }

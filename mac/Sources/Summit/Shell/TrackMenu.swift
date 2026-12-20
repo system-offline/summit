@@ -23,33 +23,33 @@ extension AppModel {
         guard let first = ids.first, let t = library.track(id: first) else { return [] }
         let n = ids.count
         var items: [TrackMenuItem] = [
-            .action(n == 1 ? L("tm.play", en: "Play", ja: "再生") : L("tm.playN", en: "Play {n} Tracks", ja: "{n} 曲を再生", ["n": n]),
+            .action(n == 1 ? L("tm.play", en: "Play") : L("tm.playN", en: "Play {n} Tracks", ["n": n]),
                     symbol: "play.fill") { [player] in player.play(ids: ids) },
-            .action(L("tm.playNext", en: "Play Next", ja: "次に再生"), symbol: "text.line.first.and.arrowtriangle.forward") { [player] in player.playNext(ids) },
-            .action(L("tm.addQueue", en: "Add to Queue", ja: "キューに追加"), symbol: "text.append") { [player] in player.addToQueue(ids) },
-            .action(L("tm.audition", en: "Audition", ja: "試聴"), symbol: "ear", enabled: n == 1) { [player] in player.audition(first) },
+            .action(L("tm.playNext", en: "Play Next"), symbol: "text.line.first.and.arrowtriangle.forward") { [player] in player.playNext(ids) },
+            .action(L("tm.addQueue", en: "Add to Queue"), symbol: "text.append") { [player] in player.addToQueue(ids) },
+            .action(L("tm.audition", en: "Audition"), symbol: "ear", enabled: n == 1) { [player] in player.audition(first) },
             .divider,
             addToPlaylistSubmenu(ids),
         ]
         items += TagsUI.shared.menuItems(ids)   // [tagui] Add Tag ▸ / Remove Tag ▸ / More Like This
         items += PairsUI.shared.menuItems(ids)   // [library] Mixes Well With… / Pairs
         items += [
-            .action(t.liked ? L("tm.unlike", en: "Unlike", ja: "お気に入りから外す") : L("like"), symbol: t.liked ? "heart.slash" : "heart") { [library] in
+            .action(t.liked ? L("tm.unlike", en: "Unlike") : L("like"), symbol: t.liked ? "heart.slash" : "heart") { [library] in
                 for id in ids { library.setLiked(id, !t.liked) }
             },
             .divider,
-            .action(L("tm.info", en: "Track Info", ja: "曲の情報"), symbol: "info.circle") { [weak self] in self?.showTrackInfo(t.index) },
+            .action(L("tm.info", en: "Track Info"), symbol: "info.circle") { [weak self] in self?.showTrackInfo(t.index) },
             .action(GES.menuItem, symbol: "metronome", enabled: n == 1) { GridEditorWindows.shared.open(uid: first) },   // Grid editor agent
-            .action(L("tm.finder", en: "Show in Finder", ja: "Finder で表示"), symbol: "folder") { [weak self] in self?.revealInFinder(ids) },
-            .action(L("tm.copy", en: "Copy", ja: "コピー"), symbol: "doc.on.doc") { [weak self] in self?.copyTracks(ids) },
-            .action(L("tm.similar", en: "Similar Songs", ja: "似ている曲"), symbol: "waveform.path.ecg") { [router] in router.go(.search, "similar:\(t.index)") },
+            .action(L("tm.finder", en: "Show in Finder"), symbol: "folder") { [weak self] in self?.revealInFinder(ids) },
+            .action(L("tm.copy", en: "Copy"), symbol: "doc.on.doc") { [weak self] in self?.copyTracks(ids) },
+            .action(L("tm.similar", en: "Similar Songs"), symbol: "waveform.path.ecg") { [router] in router.go(.search, "similar:\(t.index)") },
             // [shift-match] Tracks that fit this one when played at its tempo with keylock off (Perform browser).
             .action(PerfShiftS.find, symbol: "arrow.up.and.down.text.horizontal", enabled: n == 1 && t.key != nil) { [router] in
                 PerformShiftStore.shared.pin(first)
                 if router.route.screen != .perform && router.route.screen != .lighting { router.go(.perform) }
             },
             .action(L("showOnMap"), symbol: "circle.hexagongrid") { [router] in router.go(.map, "track:\(t.index)") },
-            .action(L("tm.tree", en: "Explore in Tree", ja: "ツリーでたどる"), symbol: "point.3.connected.trianglepath.dotted") { [router] in router.go(.tree, "track:\(t.index)") },
+            .action(L("tm.tree", en: "Explore in Tree"), symbol: "point.3.connected.trianglepath.dotted") { [router] in router.go(.tree, "track:\(t.index)") },
         ]
         items.append(.divider); items += LightModel.shared.menuItems(ids)   // Lighting: generate / regenerate / remove
         items += SVPQueue.shared.menuItems(ids)   // [video] Make Show Video…
@@ -69,7 +69,7 @@ extension AppModel {
         Task {
             var urls: [URL] = []
             for i in idx { if let f = try? await api.trackInfo(index: i).track.file { urls.append(URL(fileURLWithPath: f)) } }
-            if urls.isEmpty { toasts.error(L("tm.noFile", en: "Couldn't find the file for this track.", ja: "この曲のファイルが見つかりません。")) }
+            if urls.isEmpty { toasts.error(L("tm.noFile", en: "Couldn't find the file for this track.")) }
             else { NSWorkspace.shared.activateFileViewerSelecting(urls) }
         }
     }
@@ -80,7 +80,7 @@ extension AppModel {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.writeObjects([TrackDrag.pasteboardItem(ids: ts.map(\.id), titles: ts.map { "\($0.artist) – \($0.title)" }.joined(separator: "\n"))])
-        toasts.show(L("tm.copied", en: "Copied {n}", ja: "{n} 曲をコピー", ["n": ts.count]))
+        toasts.show(L("tm.copied", en: "Copied {n}", ["n": ts.count]))
     }
 
     /// "Add {n} to…": every playlist (with its folder path, ✓ when all already in it) and "New playlist…".
@@ -107,11 +107,11 @@ extension AppModel {
     func dropOnPlaylistsMenu(_ ids: [String]) -> [TrackMenuItem] {
         var items: [TrackMenuItem] = []
         if let last = playlists.lastAddedTo, let p = playlists.playlist(last) {
-            items.append(.action(L("shell.addToLast", en: "Add to “{name}”", ja: "「{name}」に追加", ["name": p.name]), symbol: "clock.arrow.circlepath") { [playlists] in
+            items.append(.action(L("shell.addToLast", en: "Add to “{name}”", ["name": p.name]), symbol: "clock.arrow.circlepath") { [playlists] in
                 playlists.add(ids, to: last)
             })
         }
-        items.append(.action(L("shell.newWithN", en: "New Playlist with {n} Songs", ja: "{n} 曲で新しいプレイリスト", ["n": ids.count]), symbol: "plus") { [weak self] in
+        items.append(.action(L("shell.newWithN", en: "New Playlist with {n} Songs", ["n": ids.count]), symbol: "plus") { [weak self] in
             Task { await self?.newPlaylist(ids: ids, name: L("newPlaylist")) }
         })
         items.append(.divider)

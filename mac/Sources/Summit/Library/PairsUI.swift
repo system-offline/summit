@@ -9,53 +9,53 @@ import SwiftUI
 // one-tap "Remember this pair" while two decks play. Only the DJ makes pairs: no key / tempo guesses.
 
 @MainActor enum PairS {
-    static var title: String { L("pr.title", en: "Mixes Well With", ja: "相性のいい曲") }
-    static var menu: String { L("pr.menu", en: "Mixes Well With…", ja: "相性のいい曲…") }
-    static func menuN(_ n: Int) -> String { L("pr.menuN", en: "Pairs ({n})", ja: "ペア（{n}）", ["n": n]) }
-    static var thisFirst: String { L("pr.thisFirst", en: "This → other", ja: "この曲 → 相手") }
-    static var otherFirst: String { L("pr.otherFirst", en: "Other → this", ja: "相手 → この曲") }
-    static var directionHelp: String { L("pr.dirHelp", en: "Pairs have a direction: the first track is playing, the second comes in over it.", ja: "ペアには向きがあります。先の曲が流れているところに、後の曲を重ねます。") }
-    static var search: String { L("pr.search", en: "Find the other track", ja: "相手の曲を探す") }
-    static var note: String { L("pr.note", en: "Note (e.g. B’s intro over A’s outro)", ja: "メモ（例：B のイントロを A のアウトロに重ねる）") }
-    static var exitAt: String { L("pr.exitAt", en: "Mix out of the first at", ja: "先の曲を抜く位置") }
-    static var entryAt: String { L("pr.entryAt", en: "Bring the second in at", ja: "後の曲を入れる位置") }
-    static var noCue: String { L("pr.noCue", en: "—", ja: "—") }
-    static var loadCue: String { L("pr.loadCue", en: "CUE point", ja: "CUE ポイント") }
-    static func hot(_ s: String) -> String { L("pr.hot", en: "Hot cue {s}", ja: "ホットキュー {s}", ["s": s]) }
-    static var remember: String { L("pr.remember", en: "Remember Pair", ja: "ペアを記憶") }
-    static var save: String { L("pr.save", en: "Save", ja: "保存") }
-    static var close: String { L("pr.close", en: "Done", ja: "完了") }
-    static var pairsHead: String { L("pr.pairsHead", en: "Pairs", ja: "ペア") }
-    static var noPairs: String { L("pr.noPairs", en: "No pairs yet. Pick a track above, or ⌥-drag one track onto another in any list, or tap Pair in Perform while two decks play.", ja: "まだペアはありません。上で曲を選ぶか、リストで曲を別の曲に ⌥ を押しながらドラッグするか、Perform で 2 台のデッキが鳴っているときに「ペア」を押します。") }
-    static var suggestedHead: String { L("pr.suggestedHead", en: "Suggested from your sets", ja: "セットの履歴からの提案") }
-    static var suggestedHelp: String { L("pr.suggestedHelp", en: "Transitions you played in recorded sets. They're only pairs once you confirm them.", ja: "録音したセットでかけたつなぎです。確定するまではペアになりません。") }
-    static var confirm: String { L("pr.confirm", en: "Confirm", ja: "確定") }
-    static var dismiss: String { L("pr.dismiss", en: "Dismiss", ja: "却下") }
-    static var forget: String { L("pr.forget", en: "Forget this pair", ja: "このペアを削除") }
-    static var editNote: String { L("pr.editNote", en: "Edit the note", ja: "メモを編集") }
-    static func withDeck(_ d: Int) -> String { L("pr.withDeck", en: "Pairs with {d}", ja: "{d} とペア", ["d": performDeckLetter(d)]) }
-    static var button: String { L("pr.button", en: "Pair", ja: "ペア") }
+    static var title: String { L("pr.title", en: "Mixes Well With") }
+    static var menu: String { L("pr.menu", en: "Mixes Well With…") }
+    static func menuN(_ n: Int) -> String { L("pr.menuN", en: "Pairs ({n})", ["n": n]) }
+    static var thisFirst: String { L("pr.thisFirst", en: "This → other") }
+    static var otherFirst: String { L("pr.otherFirst", en: "Other → this") }
+    static var directionHelp: String { L("pr.dirHelp", en: "Pairs have a direction: the first track is playing, the second comes in over it.") }
+    static var search: String { L("pr.search", en: "Find the other track") }
+    static var note: String { L("pr.note", en: "Note (e.g. B’s intro over A’s outro)") }
+    static var exitAt: String { L("pr.exitAt", en: "Mix out of the first at") }
+    static var entryAt: String { L("pr.entryAt", en: "Bring the second in at") }
+    static var noCue: String { L("pr.noCue", en: "—") }
+    static var loadCue: String { L("pr.loadCue", en: "CUE point") }
+    static func hot(_ s: String) -> String { L("pr.hot", en: "Hot cue {s}", ["s": s]) }
+    static var remember: String { L("pr.remember", en: "Remember Pair") }
+    static var save: String { L("pr.save", en: "Save") }
+    static var close: String { L("pr.close", en: "Done") }
+    static var pairsHead: String { L("pr.pairsHead", en: "Pairs") }
+    static var noPairs: String { L("pr.noPairs", en: "No pairs yet. Pick a track above, or ⌥-drag one track onto another in any list, or tap Pair in Perform while two decks play.") }
+    static var suggestedHead: String { L("pr.suggestedHead", en: "Suggested from your sets") }
+    static var suggestedHelp: String { L("pr.suggestedHelp", en: "Transitions you played in recorded sets. They're only pairs once you confirm them.") }
+    static var confirm: String { L("pr.confirm", en: "Confirm") }
+    static var dismiss: String { L("pr.dismiss", en: "Dismiss") }
+    static var forget: String { L("pr.forget", en: "Forget this pair") }
+    static var editNote: String { L("pr.editNote", en: "Edit the note") }
+    static func withDeck(_ d: Int) -> String { L("pr.withDeck", en: "Pairs with {d}", ["d": performDeckLetter(d)]) }
+    static var button: String { L("pr.button", en: "Pair") }
     static func rememberHelp(_ a: Int, _ b: Int) -> String {
-        L("pr.rememberHelp", en: "Remember that {a} → {b} mix well (one tap; undo with ⌘Z). Lit: they're already a pair.", ja: "{a} → {b} の相性がいいことを記憶します（ワンタップ、⌘Z で取り消し）。点灯：すでにペア。",
+        L("pr.rememberHelp", en: "Remember that {a} → {b} mix well (one tap; undo with ⌘Z). Lit: they're already a pair.",
           ["a": performDeckLetter(a), "b": performDeckLetter(b)])
     }
-    static var needTwo: String { L("pr.needTwo", en: "Play two decks together to remember them as a pair.", ja: "2 台のデッキを同時に鳴らすとペアとして記憶できます。") }
-    static var filter: String { L("pr.filter", en: "Pairs", ja: "ペア") }
-    static var filterHelp: String { L("pr.filterHelp", en: "Only tracks you paired with a loaded track (⌥-drag a track onto another to pair them). The link mark shows them in every list.", ja: "読み込んだ曲とペアにした曲だけを表示します（曲を別の曲に ⌥ ドラッグでペア）。リンクの印がどのリストでも目印です。") }
-    static var filterNoDeck: String { L("pr.filterNoDeck", en: "Load a track first: Pairs shows the tracks you paired with it.", ja: "先に曲を読み込んでください。その曲のペアを表示します。") }
-    static var noPairsLoaded: String { L("pr.noPairsLoaded", en: "No pairs with the loaded tracks yet. Right-click a track › Mixes Well With…, or tap Pair while two decks play.", ja: "読み込んだ曲のペアはまだありません。曲を右クリック › 相性のいい曲…、または 2 台が鳴っているときに「ペア」を押します。") }
-    static var noPairsTitle: String { L("pr.noPairsTitle", en: "No pairs", ja: "ペアなし") }
-    static var filterOff: String { L("pr.filterOff", en: "Show all", ja: "すべて表示") }
-    static func suggestions(_ n: Int) -> String { L("pr.sugN", en: "{n} pair suggestions from your sets", ja: "セットからのペア提案 {n} 件", ["n": n]) }
-    static var help: String { L("pr.help", en: "Shortcuts: ⌥-drag a track onto another in any list to pair them; in Perform, tap Pair while both play. Summit never guesses pairs: only yours count.", ja: "近道：どのリストでも曲を別の曲に ⌥ ドラッグでペア。Perform では 2 曲が鳴っているときに「ペア」。Summit がペアを推測することはありません。") }
-    static var self_: String { L("pr.self", en: "A track can’t pair with itself.", ja: "同じ曲どうしはペアにできません。") }
+    static var needTwo: String { L("pr.needTwo", en: "Play two decks together to remember them as a pair.") }
+    static var filter: String { L("pr.filter", en: "Pairs") }
+    static var filterHelp: String { L("pr.filterHelp", en: "Only tracks you paired with a loaded track (⌥-drag a track onto another to pair them). The link mark shows them in every list.") }
+    static var filterNoDeck: String { L("pr.filterNoDeck", en: "Load a track first: Pairs shows the tracks you paired with it.") }
+    static var noPairsLoaded: String { L("pr.noPairsLoaded", en: "No pairs with the loaded tracks yet. Right-click a track › Mixes Well With…, or tap Pair while two decks play.") }
+    static var noPairsTitle: String { L("pr.noPairsTitle", en: "No pairs") }
+    static var filterOff: String { L("pr.filterOff", en: "Show all") }
+    static func suggestions(_ n: Int) -> String { L("pr.sugN", en: "{n} pair suggestions from your sets", ["n": n]) }
+    static var help: String { L("pr.help", en: "Shortcuts: ⌥-drag a track onto another in any list to pair them; in Perform, tap Pair while both play. Summit never guesses pairs: only yours count.") }
+    static var self_: String { L("pr.self", en: "A track can’t pair with itself.") }
 
     static func why(_ p: TrackPair) -> String {
         let date = Date(timeIntervalSince1970: Double(p.created_at) / 1000).formatted(date: .abbreviated, time: .omitted)
         switch p.source {
-        case "perform": return L("pr.whyPerform", en: "Remembered in Perform, {d}", ja: "Perform で記憶（{d}）", ["d": date])
-        case "history": return L("pr.whyHistory", en: "Confirmed from a set you played, {d}", ja: "かけたセットから確定（{d}）", ["d": date])
-        default: return L("pr.whyUser", en: "You paired these, {d}", ja: "あなたがペアにしました（{d}）", ["d": date])
+        case "perform": return L("pr.whyPerform", en: "Remembered in Perform, {d}", ["d": date])
+        case "history": return L("pr.whyHistory", en: "Confirmed from a set you played, {d}", ["d": date])
+        default: return L("pr.whyUser", en: "You paired these, {d}", ["d": date])
         }
     }
 
@@ -64,9 +64,9 @@ import SwiftUI
         let at = (e?["b_at"]?.double).map { Date(timeIntervalSince1970: $0 / 1000).formatted(date: .abbreviated, time: .shortened) } ?? ""
         let set = e?["set_name"]?.string.flatMap { $0.isEmpty ? nil : $0 }
         let overlap = e?["overlap_s"]?.double.map { Int($0) }
-        var s = set.map { L("pr.evSet", en: "In “{s}”, {at}", ja: "「{s}」で（{at}）", ["s": $0, "at": at]) }
-            ?? L("pr.evAt", en: "Played {at}", ja: "{at} にかけました", ["at": at])
-        if let overlap, overlap > 0 { s += L("pr.evOverlap", en: ": the second came in with {n} s of overlap", ja: "：{n} 秒重ねて入れました", ["n": overlap]) }
+        var s = set.map { L("pr.evSet", en: "In “{s}”, {at}", ["s": $0, "at": at]) }
+            ?? L("pr.evAt", en: "Played {at}", ["at": at])
+        if let overlap, overlap > 0 { s += L("pr.evOverlap", en: ": the second came in with {n} s of overlap", ["n": overlap]) }
         return s
     }
 

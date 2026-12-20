@@ -291,7 +291,7 @@ final class SyncModel {
     var previewBlocker: String? {
         guard let d = device else { return nil }
         if !d.connected { return SyncText.notConnectedHelp(d.id, mount: d.mount) }
-        if jobRunning { return L("sync.why.busy", en: "Wait for the running job to finish.", ja: "実行中の処理が終わるまでお待ちください。") }
+        if jobRunning { return L("sync.why.busy", en: "Wait for the running job to finish.") }
         if library == nil { return libError ?? L("sy.loading") }
         if (d.id == "garmin" || scope == "playlists") && picks.isEmpty { return L("sy.pickOne") }
         return nil
@@ -423,7 +423,7 @@ final class SyncModel {
         Task {
             do {
                 lan = try await api.forgetLanDevice(d.id)
-                toasts.show(L("sync.forgot", en: "Forgot {x}. It has to pair again to sync.", ja: "{x} を解除しました。同期するには再度ペアリングが必要です。", ["x": d.name]))
+                toasts.show(L("sync.forgot", en: "Forgot {x}. It has to pair again to sync.", ["x": d.name]))
             } catch { toasts.error(error.summitMessage) }
         }
     }

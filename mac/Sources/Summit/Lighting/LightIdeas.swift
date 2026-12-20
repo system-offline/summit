@@ -47,15 +47,15 @@ struct LightMotif: Decodable, Sendable, Equatable {
     var contrast: String?
     var contrast_ja: String?
 
-    @MainActor var title: String { L("light.motif.name", en: "Motif: {n}", ja: "モチーフ：{n}", ["n": L("light.motif.n", en: name, ja: name_ja)]) }
+    @MainActor var title: String { L("light.motif.name", en: "Motif: {n}", ["n": L("light.motif.n", en: name)]) }
     @MainActor var explanation: String {
-        let w = L("light.motif.why", en: why, ja: why_ja)
+        let w = L("light.motif.why", en: why)
         guard let c = contrast else { return w }
-        return w + "\n" + L("light.motif.contrast", en: c, ja: contrast_ja ?? c)
+        return w + "\n" + L("light.motif.contrast", en: c)
     }
     @MainActor func variation(_ i: Int) -> String? {
         guard sections.indices.contains(i) else { return nil }
-        return L("light.motif.var", en: sections[i].label, ja: sections[i].label_ja)
+        return L("light.motif.var", en: sections[i].label)
     }
 
     /// The section's why without the variation label (shown on its own, localised).
@@ -123,7 +123,7 @@ struct LIdeaCatalog: Decodable, Sendable {
     }
 }
 
-@MainActor private func ideaName(_ id: String, _ en: String, _ ja: String) -> String { L("li.name", en: en, ja: ja) }
+@MainActor private func ideaName(_ id: String, _ en: String) -> String { L("li.name", en: en) }
 
 /// Generate sheet: Ideas (chips + "+") and Boldness.
 struct LIdeasRow: View {
@@ -135,20 +135,19 @@ struct LIdeasRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.s2) {
             HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
-                Text(L("li.title", en: "Ideas", ja: "アイデア")).labelStyle(10).frame(width: 110, alignment: .leading)
+                Text(L("li.title", en: "Ideas")).labelStyle(10).frame(width: 110, alignment: .leading)
                 if p.ideas.isAuto { autoContent } else { manualContent }
                 Spacer(minLength: 0)
             }
             if p.ideas.isAuto {
                 HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
-                    Text(L("li.bold", en: "Boldness", ja: "大胆さ")).labelStyle(10).frame(width: 110, alignment: .leading)
+                    Text(L("li.bold", en: "Boldness")).labelStyle(10).frame(width: 110, alignment: .leading)
                     VStack(alignment: .leading, spacing: 1) {
                         HStack {
                             Slider(value: $p.ideas.boldness, in: 0...1).controlSize(.small).tint(Tokens.sign).frame(width: 240)
                             Text(boldWord).font(Typo.mono(10.5)).foregroundStyle(Tokens.muted).frame(width: 64, alignment: .trailing)
                         }
                         Text(L("li.bold.h", en: "{n} signature ideas per track · subtle ones only at 0, the big gestures (Listening Dark, Zoetrope) towards 1",
-                               ja: "1 曲あたり {n} 個のシグネチャー・0 では控えめなものだけ、1 に近いほど大きな演出（聴くための暗闇、ゾートロープ）",
                                ["n": 2 + Int((2 * p.ideas.boldness).rounded())]))
                             .font(Typo.small).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
                     }
@@ -160,7 +159,7 @@ struct LIdeasRow: View {
 
     private var boldWord: String {
         let b = p.ideas.boldness
-        return b < 0.34 ? L("li.subtle", en: "subtle", ja: "控えめ") : b < 0.67 ? L("li.mid", en: "balanced", ja: "標準") : L("li.boldw", en: "bold", ja: "大胆")
+        return b < 0.34 ? L("li.subtle", en: "subtle") : b < 0.67 ? L("li.mid", en: "balanced") : L("li.boldw", en: "bold")
     }
 
     // MARK: auto
@@ -182,14 +181,14 @@ struct LIdeasRow: View {
     private var chips: [Chip] {
         var out: [Chip] = []
         for x in report?.picked ?? [] {
-            out.append(Chip(id: x.id, name: ideaName(x.id, x.name, x.name_ja), why: L("li.why", en: x.why, ja: x.why_ja),
+            out.append(Chip(id: x.id, name: ideaName(x.id, x.name), why: L("li.why", en: x.why),
                             dropped: p.ideas.without.contains(x.id), added: false, foundation: !x.signature))
         }
         for id in p.ideas.with where !out.contains(where: { $0.id == id }) {
             let o = report?.offer.first { $0.id == id }
             let i = cat?.ideas.first { $0.id == id }
-            out.append(Chip(id: id, name: ideaName(id, o?.name ?? i?.name ?? id, o?.name_ja ?? i?.name_ja ?? id),
-                            why: o.map { L("li.why", en: $0.why, ja: $0.why_ja) } ?? L("li.asked", en: "Asked for", ja: "指定"),
+            out.append(Chip(id: id, name: ideaName(id, o?.name ?? i?.name ?? id),
+                            why: o.map { L("li.why", en: $0.why) } ?? L("li.asked", en: "Asked for"),
                             dropped: false, added: true, foundation: !(i?.signature ?? true)))
         }
         return out
@@ -198,13 +197,10 @@ struct LIdeasRow: View {
     private var caption: String {
         if report == nil || ids.count != 1 {
             return ids.count == 1
-                ? L("li.cap.new", en: "Auto picks ideas from this track's music when it generates; regenerate to see and change them here.",
-                    ja: "生成時に曲の音楽からアイデアを自動で選びます。再生成のときにここで確認・変更できます。")
-                : L("li.cap.n", en: "Auto picks ideas per track from its music, different ones across the set. “+” adds one to every track.",
-                    ja: "曲ごとに音楽からアイデアを自動で選び、セットの中で変化させます。「+」はすべての曲に追加します。")
+                ? L("li.cap.new", en: "Auto picks ideas from this track's music when it generates; regenerate to see and change them here.")
+                : L("li.cap.n", en: "Auto picks ideas per track from its music, different ones across the set. “+” adds one to every track.")
         }
-        return L("li.cap", en: "What Auto picked last time: hover for why, click to drop, “+” to add one that works with these.",
-                 ja: "前回自動で選んだもの：ポイントで理由、クリックで外す、「+」で相性のよいものを追加。")
+        return L("li.cap", en: "What Auto picked last time: hover for why, click to drop, “+” to add one that works with these.")
     }
 
     private func chip(_ c: Chip) -> some View {
@@ -223,27 +219,27 @@ struct LIdeasRow: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .help(c.dropped ? L("li.undrop", en: "Dropped: click to keep it", ja: "外しました：クリックで戻す")
-                        : c.added ? "\(c.why)\n" + L("li.unadd", en: "Click to remove", ja: "クリックで外す")
-                                  : "\(c.why)\n" + L("li.drop", en: "Click to drop this idea", ja: "クリックでこのアイデアを外す"))
+        .help(c.dropped ? L("li.undrop", en: "Dropped: click to keep it")
+                        : c.added ? "\(c.why)\n" + L("li.unadd", en: "Click to remove")
+                                  : "\(c.why)\n" + L("li.drop", en: "Click to drop this idea"))
     }
 
     /// "+": ideas that fit and conflict with nothing picked (from the show), else the catalog minus conflicts.
     private var addable: [(id: String, name: String, why: String)] {
         let taken = Set(chips.filter { !$0.dropped }.map(\.id))
         if let r = report, ids.count == 1 {
-            return r.offer.filter { !taken.contains($0.id) }.map { ($0.id, ideaName($0.id, $0.name, $0.name_ja), L("li.why", en: $0.why, ja: $0.why_ja)) }
+            return r.offer.filter { !taken.contains($0.id) }.map { ($0.id, ideaName($0.id, $0.name), L("li.why", en: $0.why)) }
         }
         guard let cat else { return [] }
         return cat.ideas.filter { i in !taken.contains(i.id) && !taken.contains { cat.conflicts($0, i.id) } }
-            .map { ($0.id, ideaName($0.id, $0.name, $0.name_ja), "") }
+            .map { ($0.id, ideaName($0.id, $0.name), "") }
     }
 
     private var addMenu: some View {
         Menu {
             let list = addable
             if list.isEmpty {
-                Text(L("li.none", en: "Nothing else fits with these", ja: "これらと合うものは他にありません"))
+                Text(L("li.none", en: "Nothing else fits with these"))
             }
             ForEach(list, id: \.id) { x in
                 Button(x.name) { p.ideas.with.append(x.id); p.ideas.without.removeAll { $0 == x.id } }
@@ -255,16 +251,16 @@ struct LIdeasRow: View {
                 .overlay(Capsule().stroke(Tokens.line, lineWidth: 0.5))
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .help(L("li.add", en: "Add an idea that works with these", ja: "これらと相性のよいアイデアを追加"))
+        .help(L("li.add", en: "Add an idea that works with these"))
     }
 
     // MARK: manual
 
     private var manualContent: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(L("li.manual", en: "Manual: the blocks set under Advanced", ja: "手動：詳細設定のブロックを使用"))
+            Text(L("li.manual", en: "Manual: the blocks set under Advanced"))
                 .font(Typo.small).foregroundStyle(Tokens.muted)
-            Button(L("li.back", en: "Let Auto choose", ja: "自動に戻す")) { p.ideas.mode = "auto" }
+            Button(L("li.back", en: "Let Auto choose")) { p.ideas.mode = "auto" }
                 .buttonStyle(FlatButtonStyle(.ghost, compact: true)).fixedSize()
         }
     }

@@ -355,20 +355,20 @@ struct PerformAccentToggle: View {
 
 @MainActor
 enum AMS {
-    static var title: String { L("am.title", en: "Accents", ja: "アクセント") }
-    static var finding: String { L("am.finding", en: "Finding accents…", ja: "アクセントを検出中…") }
-    static var failed: String { L("am.failed", en: "Couldn't find accents for this track", ja: "この曲のアクセントを検出できませんでした") }
-    static var hide: String { L("am.hide", en: "Hide the accent lane", ja: "アクセントのレーンを隠す") }
-    static var showHelp: String { L("am.show", en: "Show the accent lane", ja: "アクセントのレーンを表示") }
-    static var again: String { L("am.again", en: "Find this track's accents again", ja: "この曲のアクセントを検出し直す") }
-    static var laneHelp: String { L("am.laneHelp", en: "Accent markers: moments off the beat worth a light cue. Taller = stronger, fainter = less sure, capped = off-beat. Hover for details, click to jump there.", ja: "アクセントマーカー：ビート以外の照明キュー向きの瞬間。高い＝強い、薄い＝不確か、上に帽子＝オフビート。ホバーで詳細、クリックで移動。") }
-    static var performShow: String { L("am.performShow", en: "Show accent markers on the waveforms", ja: "波形にアクセントマーカーを表示") }
-    static var performHide: String { L("am.performHide", en: "Hide accent markers on the waveforms", ja: "波形のアクセントマーカーを隠す") }
-    static var none: String { L("am.none", en: "No accents found in this track", ja: "この曲にアクセントは見つかりませんでした") }
-    static var offbeat: String { L("am.offbeat", en: "off-beat", ja: "オフビート") }
-    static var onbeat: String { L("am.onbeat", en: "on the beat", ja: "オンビート") }
-    static var signature: String { L("am.signature", en: "Signature", ja: "シグネチャ") }
-    static func group(_ g: String) -> String { L("am.group", en: "group {g}", ja: "グループ {g}", ["g": g]) }
+    static var title: String { L("am.title", en: "Accents") }
+    static var finding: String { L("am.finding", en: "Finding accents…") }
+    static var failed: String { L("am.failed", en: "Couldn't find accents for this track") }
+    static var hide: String { L("am.hide", en: "Hide the accent lane") }
+    static var showHelp: String { L("am.show", en: "Show the accent lane") }
+    static var again: String { L("am.again", en: "Find this track's accents again") }
+    static var laneHelp: String { L("am.laneHelp", en: "Accent markers: moments off the beat worth a light cue. Taller = stronger, fainter = less sure, capped = off-beat. Hover for details, click to jump there.") }
+    static var performShow: String { L("am.performShow", en: "Show accent markers on the waveforms") }
+    static var performHide: String { L("am.performHide", en: "Hide accent markers on the waveforms") }
+    static var none: String { L("am.none", en: "No accents found in this track") }
+    static var offbeat: String { L("am.offbeat", en: "off-beat") }
+    static var onbeat: String { L("am.onbeat", en: "on the beat") }
+    static var signature: String { L("am.signature", en: "Signature") }
+    static func group(_ g: String) -> String { L("am.group", en: "group {g}", ["g": g]) }
 
     static let notes = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
 
@@ -389,29 +389,29 @@ enum AMS {
     static func lineHelp(_ d: AMAccents?) -> String {
         guard let d else { return "" }
         var s = d.summary.signature.map { "\(group($0.group)): \(AMKinds.label($0.kind)) ×\($0.count)  \($0.barPattern)" }
-        s.append(L("am.meta", en: "{n} accents · analysed in {ms} ms · {stems}", ja: "アクセント {n} 個 · 解析 {ms} ms · {stems}",
+        s.append(L("am.meta", en: "{n} accents · analysed in {ms} ms · {stems}",
                    ["n": d.accents.count, "ms": Int(d.elapsedMs.rounded()),
-                    "stems": d.stemsUsed ? L("am.stemsYes", en: "with stems", ja: "ステム使用") : L("am.stemsNo", en: "from the mix (no stems prepared)", ja: "ミックスから（ステム未準備）")]))
+                    "stems": d.stemsUsed ? L("am.stemsYes", en: "with stems") : L("am.stemsNo", en: "from the mix (no stems prepared)")]))
         return s.joined(separator: "\n")
     }
 
     static func kindHelp(_ kind: String, off: Bool) -> String {
         let use = AMKinds.use(kind)
-        let act = off ? L("am.kindShow", en: "Click to show", ja: "クリックで表示") : L("am.kindHide", en: "Click to hide", ja: "クリックで隠す")
-        return use.isEmpty ? act : "\(L("am.lights", en: "Lights", ja: "照明")): \(use)\n\(act)"
+        let act = off ? L("am.kindShow", en: "Click to show") : L("am.kindHide", en: "Click to hide")
+        return use.isEmpty ? act : "\(L("am.lights", en: "Lights")): \(use)\n\(act)"
     }
 
     /// The hover read-out: kind, phase, strength, confidence, group, pitch, band, length.
     static func readout(_ a: AMAccent, groupCount: Int?) -> String {
         var p = [AMKinds.label(a.kind)]
         p.append(a.offbeat ? "\(offbeat) (\(String(format: "%.2f", a.beatPhase)))" : onbeat)
-        p.append(L("am.strength", en: "strength {v}%", ja: "強さ {v}%", ["v": Int((a.strength * 100).rounded())]))
-        p.append(L("am.confidence", en: "confidence {v}%", ja: "確度 {v}%", ["v": Int((a.confidence * 100).rounded())]))
+        p.append(L("am.strength", en: "strength {v}%", ["v": Int((a.strength * 100).rounded())]))
+        p.append(L("am.confidence", en: "confidence {v}%", ["v": Int((a.confidence * 100).rounded())]))
         if let g = a.group { p.append(group(g) + (groupCount.map { " ×\($0)" } ?? "")) }
         if let pc = a.pitchClass, pc >= 0, pc < 12 { p.append(notes[pc]) }
         p.append(a.band)
         if a.durMs > 0 { p.append("\(Int(a.durMs)) ms") }
-        if let l = a.leadMs, l > 0 { p.append(L("am.lead", en: "lead-in {s} s", ja: "助走 {s} 秒", ["s": String(format: "%.1f", l / 1000)])) }
+        if let l = a.leadMs, l > 0 { p.append(L("am.lead", en: "lead-in {s} s", ["s": String(format: "%.1f", l / 1000)])) }
         return p.joined(separator: " · ")
     }
 }

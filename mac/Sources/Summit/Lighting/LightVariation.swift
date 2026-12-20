@@ -71,7 +71,7 @@ struct LVariationRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
-            Text(L("lv.title", en: "Variation", ja: "バリエーション")).labelStyle(10).frame(width: 110, alignment: .leading)
+            Text(L("lv.title", en: "Variation")).labelStyle(10).frame(width: 110, alignment: .leading)
             VStack(alignment: .leading, spacing: 4) {
                 if ids.count == 1 { single } else { batch }
             }
@@ -89,44 +89,42 @@ struct LVariationRow: View {
                 .padding(.horizontal, 5).padding(.vertical, 2)
                 .overlay(RoundedRectangle(cornerRadius: 3).stroke(Tokens.line, lineWidth: 0.5))
                 .onSubmit(apply).onChange(of: text) { _, _ in apply() }
-                .help(L("lv.type", en: "Type a variation number to get that variation back", ja: "番号を入力するとそのバリエーションに戻せます"))
+                .help(L("lv.type", en: "Type a variation number to get that variation back"))
             Button { copy() } label: { Image(systemName: "doc.on.doc").font(.system(size: 10)) }
                 .buttonStyle(.plain).foregroundStyle(Tokens.muted)
-                .help(L("lv.copy", en: "Copy the variation number", ja: "番号をコピー"))
-            lock(on: p.locks.seed, L("lv.lockSeed", en: "Lock", ja: "固定"),
-                 help: L("lv.lockSeed.h", en: "Batch regeneration and New variation keep this variation", ja: "一括再生成や新しいバリエーションでもこのバリエーションを保持")) {
+                .help(L("lv.copy", en: "Copy the variation number"))
+            lock(on: p.locks.seed, L("lv.lockSeed", en: "Lock"),
+                 help: L("lv.lockSeed.h", en: "Batch regeneration and New variation keep this variation")) {
                 p.locks.seed.toggle()
             }
         }
         if stored?.motifID != nil || !(stored?.sectionSchemes.isEmpty ?? true) {
             VStack(alignment: .leading, spacing: 4) {
                 if let id = stored?.motifID {
-                    let name = L("lv.motifName", en: stored?.motifName ?? id, ja: stored?.motifNameJA ?? id)
-                    lock(on: p.locks.motif != nil, L("lv.motif", en: "Motif: {n}", ja: "モチーフ：{n}", ["n": name]),
-                         help: L("lv.motif.h", en: "Lock: a new variation keeps this motif and re-rolls the rest", ja: "固定：新しいバリエーションでもこのモチーフを保ち、他を変えます")) {
+                    let name = L("lv.motifName", en: stored?.motifName ?? id)
+                    lock(on: p.locks.motif != nil, L("lv.motif", en: "Motif: {n}", ["n": name]),
+                         help: L("lv.motif.h", en: "Lock: a new variation keeps this motif and re-rolls the rest")) {
                         p.locks.motif = p.locks.motif == nil ? id : nil
                     }
                 }
                 if let s = stored?.sectionSchemes, !s.isEmpty {
                     let names = Array(NSOrderedSet(array: s)).compactMap { $0 as? String }
                         .map { id in LSchemeCatalog.shared?.scheme(id).map(LSchemeCatalog.name) ?? id }
-                    lock(on: !p.locks.schemes.isEmpty, L("lv.scheme", en: "Scheme: {n}", ja: "配色：{n}", ["n": names.joined(separator: " / ")]),
-                         help: L("lv.scheme.h", en: "Lock: a new variation keeps these colour schemes", ja: "固定：新しいバリエーションでもこの配色を保ちます")) {
+                    lock(on: !p.locks.schemes.isEmpty, L("lv.scheme", en: "Scheme: {n}", ["n": names.joined(separator: " / ")]),
+                         help: L("lv.scheme.h", en: "Lock: a new variation keeps these colour schemes")) {
                         p.locks.schemes = p.locks.schemes.isEmpty ? s : []
                     }
                 }
             }
         }
         Text(stored == nil
-             ? L("lv.new.h", en: "Same number + same settings = the same show.", ja: "同じ番号と同じ設定なら同じショーになります。")
-             : L("lv.keep.h", en: "Generate keeps this variation: only what you change differs. New variation rolls a new one.",
-                 ja: "「生成」はこのバリエーションを保ち、変えた設定だけが変わります。「新しいバリエーション」で別のものに。"))
+             ? L("lv.new.h", en: "Same number + same settings = the same show.")
+             : L("lv.keep.h", en: "Generate keeps this variation: only what you change differs. New variation rolls a new one."))
             .font(Typo.small).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var batch: some View {
-        Text(L("lv.batch", en: "Each track keeps its own variation (locked ones also on New variation).",
-               ja: "各曲が自分のバリエーションを保ちます（固定した曲は新しいバリエーションでも保持）。"))
+        Text(L("lv.batch", en: "Each track keeps its own variation (locked ones also on New variation)."))
             .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
     }
 

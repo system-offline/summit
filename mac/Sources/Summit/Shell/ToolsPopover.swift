@@ -24,7 +24,7 @@ struct ToolsButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .tip(L("toolsTipWT", en: "Analysis tools: library update, phone copies, loudness", ja: "解析ツール: ライブラリ更新・スマホ用コピー・ラウドネス"))
+        .tip(L("toolsTipWT", en: "Analysis tools: library update, phone copies, loudness"))
         .popover(isPresented: $open, arrowEdge: .bottom) { ToolsPopover().environment(model) }
     }
 
@@ -37,7 +37,7 @@ struct ToolsButton: View {
             if let d = j.done, let t = j.total { return ("\(stage) \(d)/\(t)", true) }
             return (stage, true)
         }
-        if model.updateFinished { return (L("tools.updated", en: "Library updated: reload", ja: "ライブラリ更新済み: 再読み込み"), true) }
+        if model.updateFinished { return (L("tools.updated", en: "Library updated: reload"), true) }
         if (p.unanalyzed ?? 0) + (p.unplaced ?? 0) > 0 { return (L("libTodo", ["n": (p.unanalyzed ?? 0) + (p.unplaced ?? 0)]), true) }
         if (p.new ?? 0) > 0 { return (L("libNewFiles", ["n": p.new ?? 0]), true) }
         return (nil, false)
@@ -52,11 +52,11 @@ struct ToolsPopover: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Tokens.s4) {
-                Text(L("tools.title", en: "Tools", ja: "ツール")).titleStyle(13)
+                Text(L("tools.title", en: "Tools")).titleStyle(13)
                 librarySection
                 streamSection
                 loudnessSection
-                FlatButton(L("tools.loudScreen", en: "Loudness screen", ja: "ラウドネス画面"), icon: "arrow.right", compact: true) { model.router.go(.tagging) }
+                FlatButton(L("tools.loudScreen", en: "Loudness screen"), icon: "arrow.right", compact: true) { model.router.go(.tagging) }
             }
             .padding(Tokens.s4)
         }
@@ -90,24 +90,24 @@ struct ToolsPopover: View {
                 if p.job.running {
                     ToolsJobProgress(job: p.job) { Task { await model.stopUpdate() } }
                 } else {
-                    countRow(L("tools.new", en: "New or changed files", ja: "新規・変更ファイル"), p.new)
-                    countRow(L("tools.unanalyzed", en: "Scanned, not analyzed", ja: "スキャン済み・未解析"), p.unanalyzed)
-                    countRow(L("tools.unplaced", en: "Analyzed, not on the map yet", ja: "解析済み・マップ未配置"), p.unplaced)
-                    if (p.failed ?? 0) > 0 { countRow(L("tools.failed", en: "Couldn't be read", ja: "読めなかったファイル"), p.failed, danger: true) }
+                    countRow(L("tools.new", en: "New or changed files"), p.new)
+                    countRow(L("tools.unanalyzed", en: "Scanned, not analyzed"), p.unanalyzed)
+                    countRow(L("tools.unplaced", en: "Analyzed, not on the map yet"), p.unplaced)
+                    if (p.failed ?? 0) > 0 { countRow(L("tools.failed", en: "Couldn't be read"), p.failed, danger: true) }
                     HStack {
-                        FlatButton(L("tools.update", en: "Update library ({n})", ja: "ライブラリを更新 ({n})", ["n": p.todo]), kind: p.todo > 0 ? .primary : .outline, compact: true) {
+                        FlatButton(L("tools.update", en: "Update library ({n})", ["n": p.todo]), kind: p.todo > 0 ? .primary : .outline, compact: true) {
                             Task { await model.startUpdate() }
                         }
                         .disabled(p.todo == 0)
-                        FlatButton(L("tools.check", en: "Check again", ja: "再確認"), compact: true) { Task { await model.pollPending() } }
+                        FlatButton(L("tools.check", en: "Check again"), compact: true) { Task { await model.pollPending() } }
                         if model.updateFinished {
-                            FlatButton(L("tools.reload", en: "Reload", ja: "再読み込み"), icon: "arrow.clockwise", compact: true) {
+                            FlatButton(L("tools.reload", en: "Reload"), icon: "arrow.clockwise", compact: true) {
                                 Task { await model.reload(); model.updateFinished = false }
                             }
                         }
                     }
                     if let code = p.job.code, code != 0, model.updateFinished || p.job.stopped {
-                        Text(p.job.stopped ? L("tools.stopped", en: "Stopped.", ja: "停止しました。") : L("tools.failedRun", en: "The update failed (exit {c}).", ja: "更新に失敗しました ({c})。", ["c": code]))
+                        Text(p.job.stopped ? L("tools.stopped", en: "Stopped.") : L("tools.failedRun", en: "The update failed (exit {c}).", ["c": code]))
                             .font(Typo.small).foregroundStyle(Tokens.danger)
                         ToolsLogTail(lines: p.job.log)
                     }
@@ -122,12 +122,12 @@ struct ToolsPopover: View {
 
     @ViewBuilder var streamSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            SectionHeader(L("tools.stream", en: "Phone streaming", ja: "スマホ再生")) 
+            SectionHeader(L("tools.stream", en: "Phone streaming")) 
             if let s = stream {
                 ForEach(["high", "low"], id: \.self) { q in
                     if let c = s.coverage[q] {
                         HStack {
-                            Text(q == "high" ? L("tools.high", en: "High (256k)", ja: "高音質 (256k)") : L("tools.low", en: "Data saver (128k)", ja: "データ節約 (128k)"))
+                            Text(q == "high" ? L("tools.high", en: "High (256k)") : L("tools.low", en: "Data saver (128k)"))
                                 .font(Typo.small).foregroundStyle(Tokens.muted)
                             Spacer()
                             Text("\(c.ready) / \(c.total)  \(c.total > 0 ? c.ready * 100 / c.total : 0)%").font(Typo.mono(11))
@@ -138,18 +138,18 @@ struct ToolsPopover: View {
                     ToolsJobProgress(job: s.job) { Task { _ = try? await model.api.stopStreamCopies(); await refresh() } }
                 } else {
                     let missing = s.coverage.values.map { $0.total - $0.ready }.max() ?? 0
-                    FlatButton(L("tools.copies", en: "Make copies ({n})", ja: "コピーを作成 ({n})", ["n": missing]), compact: true) {
+                    FlatButton(L("tools.copies", en: "Make copies ({n})", ["n": missing]), compact: true) {
                         Task { _ = try? await model.api.startStreamCopies(); await refresh() }
                     }.disabled(missing == 0)
                 }
                 if let o = s.offline {
-                    Text(L("tools.offline", en: "Offline on the phone: {n} newest tracks, {gb} GB of {b} GB", ja: "スマホのオフライン: 新しい {n} 曲、{gb} / {b} GB",
+                    Text(L("tools.offline", en: "Offline on the phone: {n} newest tracks, {gb} GB of {b} GB",
                            ["n": o.tracks, "gb": String(format: "%.1f", Double(o.bytes) / 1e9), "b": String(format: "%.0f", Double(o.budget_mb) / 1024)]))
                         .font(Typo.small).foregroundStyle(Tokens.muted)
                 }
                 if let a = s.awake {
                     HStack {
-                        Text(L("tools.awake", en: "Keep the Mac awake while serving", ja: "配信中は Mac をスリープさせない")).font(Typo.small).foregroundStyle(Tokens.muted)
+                        Text(L("tools.awake", en: "Keep the Mac awake while serving")).font(Typo.small).foregroundStyle(Tokens.muted)
                         Spacer()
                         Segmented(selection: Binding(get: { a.keep_awake }, set: { v in Task { _ = try? await model.api.setKeepAwake(v); await refresh() } }),
                                   options: [(false, "Off"), (true, "On")], compact: true)
@@ -161,9 +161,9 @@ struct ToolsPopover: View {
                             Circle().fill(p["online"]?.bool == true ? Tokens.green : Tokens.faint).frame(width: 6, height: 6)
                             Text(p["name"]?.string ?? "?").font(Typo.small)
                             Spacer()
-                            Text(p["online"]?.bool != true ? L("tools.offlinePeer", en: "offline", ja: "オフライン")
-                                 : p["direct"]?.bool == true ? L("tools.direct", en: "direct", ja: "直接")
-                                 : L("tools.relay", en: "relay via {r}", ja: "{r} 経由", ["r": p["relay"]?.string ?? "?"]))
+                            Text(p["online"]?.bool != true ? L("tools.offlinePeer", en: "offline")
+                                 : p["direct"]?.bool == true ? L("tools.direct", en: "direct")
+                                 : L("tools.relay", en: "relay via {r}", ["r": p["relay"]?.string ?? "?"]))
                                 .font(Typo.small).foregroundStyle(Tokens.muted)
                         }
                     }
@@ -179,7 +179,7 @@ struct ToolsPopover: View {
             SectionHeader(L("ti.loud"))
             if let l = loud {
                 HStack {
-                    Text(L("tools.measured", en: "Measured {m} of {t}", ja: "{t} 曲中 {m} 曲を測定", ["m": l.measured, "t": l.total])).font(Typo.small)
+                    Text(L("tools.measured", en: "Measured {m} of {t}", ["m": l.measured, "t": l.total])).font(Typo.small)
                     Spacer()
                     if let m = l.median { Text(String(format: "median %.1f LUFS", m)).font(Typo.mono(11)).foregroundStyle(Tokens.muted) }
                 }
@@ -191,7 +191,7 @@ struct ToolsPopover: View {
                 if l.job.running {
                     ToolsJobProgress(job: l.job) { Task { _ = try? await model.api.stopLoudness(); await refresh() } }
                 } else if l.pending > 0 {
-                    FlatButton(L("tools.measure", en: "Measure ({n})", ja: "測定 ({n})", ["n": l.pending]), compact: true) {
+                    FlatButton(L("tools.measure", en: "Measure ({n})", ["n": l.pending]), compact: true) {
                         Task { _ = try? await model.api.startLoudness(); await refresh() }
                     }
                 }
@@ -200,8 +200,8 @@ struct ToolsPopover: View {
     }
 
     func outlierButton(_ which: String, _ n: Int) -> some View {
-        FlatButton(which == "quiet" ? L("tools.quietPl", en: "Playlist of {n} quiet", ja: "小さい {n} 曲のプレイリスト", ["n": n])
-                                    : L("tools.loudPl", en: "Playlist of {n} loud", ja: "大きい {n} 曲のプレイリスト", ["n": n]),
+        FlatButton(which == "quiet" ? L("tools.quietPl", en: "Playlist of {n} quiet", ["n": n])
+                                    : L("tools.loudPl", en: "Playlist of {n} loud", ["n": n]),
                    icon: "plus", compact: true) {
             Task {
                 do {
@@ -231,7 +231,7 @@ struct ToolsJobProgress: View {
                 Text(stageName(job.stage)).font(Typo.label(10.5)).textCase(.uppercase).tracking(1).foregroundStyle(Tokens.tube)
                 if let d = job.done, let t = job.total { Text("\(d) / \(t)").font(Typo.mono(11)).foregroundStyle(Tokens.muted) }
                 Spacer()
-                FlatButton(L("tools.stop", en: "Stop", ja: "停止"), kind: .danger, compact: true, action: stop)
+                FlatButton(L("tools.stop", en: "Stop"), kind: .danger, compact: true, action: stop)
             }
             GeometryReader { g in
                 ZStack(alignment: .leading) {

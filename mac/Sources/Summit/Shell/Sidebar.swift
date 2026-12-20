@@ -110,7 +110,7 @@ struct NavItem: View {
                     .help(led.help)
                 }
                 if let count { Text("\(count)").font(Typo.mono(10)).foregroundStyle(on ? Tokens.tube : Tokens.faint).lineLimit(1).fixedSize() }
-                if detached { Image(systemName: "macwindow").font(.system(size: 9.5)).foregroundStyle(Tokens.faint).help(L("shell.win.inOwn", en: "Open in its own window", ja: "別ウィンドウで表示中")).uiAnchor("nav.win.\(screen.rawValue)") }
+                if detached { Image(systemName: "macwindow").font(.system(size: 9.5)).foregroundStyle(Tokens.faint).help(L("shell.win.inOwn", en: "Open in its own window")).uiAnchor("nav.win.\(screen.rawValue)") }
                 }
             }
             .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
@@ -125,10 +125,10 @@ struct NavItem: View {
         .shellDragOut(screen)   // Windows agent: drag out of the window → its own window
         .contextMenu {
             if let e = ShellWindows.shared?.entry(slot: screen) {
-                Button(L("shell.win.show", en: "Show window", ja: "ウィンドウを表示")) { ShellWindows.shared?.focus(e) }
-                Button(L("shell.win.back", en: "Back to main window", ja: "メインウィンドウに戻す")) { ShellWindows.shared?.returnToMain(e) }
+                Button(L("shell.win.show", en: "Show window")) { ShellWindows.shared?.focus(e) }
+                Button(L("shell.win.back", en: "Back to main window")) { ShellWindows.shared?.returnToMain(e) }
             } else {
-                Button(L("shell.win.open", en: "Open in New Window", ja: "新しいウィンドウで開く")) { ShellWindows.shared?.open(.screen(screen)) }
+                Button(L("shell.win.open", en: "Open in New Window")) { ShellWindows.shared?.open(.screen(screen)) }
             }
         }
         .navTrackDrop(screen)
@@ -153,13 +153,13 @@ struct ConnectionBadge: View {
     }
     var text: String {
         switch app.core.phase {
-        case .ready: return L("shell.db.ready", en: "Library", ja: "ライブラリ")
-        case .failed: return L("shell.db.failed", en: "Database error", ja: "データベース エラー")
-        default: return L("shell.db.opening", en: "Opening…", ja: "開いています…")
+        case .ready: return L("shell.db.ready", en: "Library")
+        case .failed: return L("shell.db.failed", en: "Database error")
+        default: return L("shell.db.opening", en: "Opening…")
         }
     }
     var help: String {
-        if case .failed(let m) = app.core.phase { return L("shell.db.failedTip", en: "Summit's library database didn't open: {m}. Details in Settings › Library database.", ja: "ライブラリ データベースを開けませんでした: {m}。詳しくは 設定 › ライブラリ データベース。", ["m": m]) }
-        return app.core.paths.map { L("shell.db.tip", en: "Summit's library database: {p}", ja: "ライブラリ データベース: {p}", ["p": $0.db.path]) } ?? ""
+        if case .failed(let m) = app.core.phase { return L("shell.db.failedTip", en: "Summit's library database didn't open: {m}. Details in Settings › Library database.", ["m": m]) }
+        return app.core.paths.map { L("shell.db.tip", en: "Summit's library database: {p}", ["p": $0.db.path]) } ?? ""
     }
 }

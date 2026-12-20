@@ -259,58 +259,57 @@ struct PerformStemsInfo: View {
 /// Stems strings (EN / JA). Keys are `perform.stems.*`.
 @MainActor
 enum StemS {
-    private static func t(_ k: String, _ en: String, _ ja: String, _ v: [String: CustomStringConvertible] = [:]) -> String {
-        L("perform.stems." + k, en: en, ja: ja, v)
+    private static func t(_ k: String, _ en: String, _ v: [String: CustomStringConvertible] = [:]) -> String {
+        L("perform.stems." + k, en: en, v)
     }
-    static var title: String { t("title", "STEMS", "ステム") }
+    static var title: String { t("title", "STEMS") }
     static func name(_ k: StemKind) -> String {
         switch k {
-        case .vocals: return t("vocal", "VOCAL", "ボーカル")
-        case .drums: return t("drum", "DRUM", "ドラム")
-        case .bass: return t("bass", "BASS", "ベース")
-        case .inst: return t("inst", "INST", "インスト")
+        case .vocals: return t("vocal", "VOCAL")
+        case .drums: return t("drum", "DRUM")
+        case .bass: return t("bass", "BASS")
+        case .inst: return t("inst", "INST")
         }
     }
     static func padHelp(_ k: StemKind) -> String {
-        t("padHelp", "{s}: click to mute or unmute · Option-click to solo (again to bring all back) · right-click for more",
-          "{s}：クリックでミュート／解除・Option+クリックでソロ（もう一度で全部に戻す）・右クリックでその他", ["s": name(k)])
+        t("padHelp", "{s}: click to mute or unmute · Option-click to solo (again to bring all back) · right-click for more", ["s": name(k)])
     }
-    static func solo(_ k: StemKind) -> String { t("solo", "Solo {s}", "{s}をソロ", ["s": name(k)]) }
-    static var allTitle: String { t("all", "ALL", "全部") }
-    static var allHelp: String { t("allHelp", "All stems back on at full level (the original mix)", "すべてのステムを元に戻す（元のミックス）") }
-    static var prepare: String { t("prepare", "Prepare stems", "ステムを準備") }
-    static var prepareHelp: String { t("prepareHelp", "Separate this track into vocals, drums, bass and instruments (about 7 seconds for a 6-minute track; kept for next time)", "この曲をボーカル・ドラム・ベース・インストに分離します（6分の曲で約7秒。次回のために保存）") }
-    static var prepareHintShort: String { t("prepareHintShort", "4 stems", "4つに分離") }   // [fixperf]
-    static var prepareHint: String { t("prepareHint", "Split into vocal / drum / bass / inst", "ボーカル／ドラム／ベース／インストに分離") }
+    static func solo(_ k: StemKind) -> String { t("solo", "Solo {s}", ["s": name(k)]) }
+    static var allTitle: String { t("all", "ALL") }
+    static var allHelp: String { t("allHelp", "All stems back on at full level (the original mix)") }
+    static var prepare: String { t("prepare", "Prepare stems") }
+    static var prepareHelp: String { t("prepareHelp", "Separate this track into vocals, drums, bass and instruments (about 7 seconds for a 6-minute track; kept for next time)") }
+    static var prepareHintShort: String { t("prepareHintShort", "4 stems") }   // [fixperf]
+    static var prepareHint: String { t("prepareHint", "Split into vocal / drum / bass / inst") }
     static func separating(_ p: Int, stage: String?) -> String {
-        let s = stage == "decode" ? t("decoding", "reading", "読み込み中") : stage == "encode" ? t("writing", "saving", "保存中") : t("sep", "separating", "分離中")
+        let s = stage == "decode" ? t("decoding", "reading") : stage == "encode" ? t("writing", "saving") : t("sep", "separating")
         return "\(s) \(p)%"
     }
-    static func queued(_ n: Int) -> String { t("queued", "Queued ({n} ahead)", "待機中（前に{n}件）", ["n": n]) }
-    static var now: String { t("nowBtn", "NOW", "今すぐ") }
-    static var nowHelp: String { t("nowHelp", "Move this track to the front of the queue", "この曲を待ち行列の先頭へ") }
-    static var attaching: String { t("attaching", "Loading stems…", "ステムを読み込み中…") }
-    static func attachFailed(_ e: String) -> String { t("attachFailed", "Stems didn't load: {e}", "ステムを読み込めませんでした：{e}", ["e": e]) }
-    static func failed(_ e: String) -> String { t("failed", "Separation failed: {e}", "分離に失敗しました：{e}", ["e": e]) }
-    static var retry: String { t("retry", "RETRY", "再試行") }
-    static var infoHelp: String { t("infoHelp", "Stems: why and how (model, timings, sizes, queue, cache)", "ステムの詳細（モデル、時間、サイズ、待ち行列、キャッシュ）") }
-    static var infoTitle: String { t("infoTitle", "Stems", "ステム") }
-    static var auto: String { t("auto", "Prepare stems automatically when loading a deck", "デッキに読み込むとき自動でステムを準備") }
-    static var autoHelp: String { t("autoHelp", "Separate each track as it loads (uses the GPU for a few seconds; stems are cached)", "読み込み時に毎回分離します（GPUを数秒使用。ステムは保存されます）") }
-    static var model: String { t("model", "MODEL", "モデル") }
-    static var time: String { t("time", "TIME", "時間") }
-    static var size: String { t("size", "SIZE", "サイズ") }
-    static var levels: String { t("levels", "LEVELS", "レベル") }
-    static var residual: String { t("residual", "RESIDUAL", "残差") }
-    static var onDeck: String { t("onDeck", "ON DECK", "デッキ") }
-    static var noneYet: String { t("noneYet", "No stems for this track yet. Press Prepare stems on the deck, or right-click tracks in any list › Prepare Stems (Cmd-click several first).", "この曲のステムはまだありません。デッキの「ステムを準備」を押すか、リストで右クリック › 「ステムを準備」（⌘クリックで複数選択可）。") }
-    static var worker: String { t("worker", "WORKER", "ワーカー") }
-    static var paused: String { t("paused", "paused for live mode (only on-demand jobs run)", "ライブモード中は一時停止（手動の準備のみ実行）") }
-    static var queue: String { t("queue", "QUEUE", "待ち行列") }
-    static var cache: String { t("cache", "CACHE", "キャッシュ") }
-    static var weights: String { t("weights", "WEIGHTS", "重み") }
-    static var memory: String { t("memory", "MEMORY", "メモリ") }
-    static var last: String { t("last", "LAST", "直近") }
-    static var cancelAll: String { t("cancelAll", "Cancel all", "すべてキャンセル") }
-    static var remove: String { t("remove", "Delete this track's stems", "この曲のステムを削除") }
+    static func queued(_ n: Int) -> String { t("queued", "Queued ({n} ahead)", ["n": n]) }
+    static var now: String { t("nowBtn", "NOW") }
+    static var nowHelp: String { t("nowHelp", "Move this track to the front of the queue") }
+    static var attaching: String { t("attaching", "Loading stems…") }
+    static func attachFailed(_ e: String) -> String { t("attachFailed", "Stems didn't load: {e}", ["e": e]) }
+    static func failed(_ e: String) -> String { t("failed", "Separation failed: {e}", ["e": e]) }
+    static var retry: String { t("retry", "RETRY") }
+    static var infoHelp: String { t("infoHelp", "Stems: why and how (model, timings, sizes, queue, cache)") }
+    static var infoTitle: String { t("infoTitle", "Stems") }
+    static var auto: String { t("auto", "Prepare stems automatically when loading a deck") }
+    static var autoHelp: String { t("autoHelp", "Separate each track as it loads (uses the GPU for a few seconds; stems are cached)") }
+    static var model: String { t("model", "MODEL") }
+    static var time: String { t("time", "TIME") }
+    static var size: String { t("size", "SIZE") }
+    static var levels: String { t("levels", "LEVELS") }
+    static var residual: String { t("residual", "RESIDUAL") }
+    static var onDeck: String { t("onDeck", "ON DECK") }
+    static var noneYet: String { t("noneYet", "No stems for this track yet. Press Prepare stems on the deck, or right-click tracks in any list › Prepare Stems (Cmd-click several first).") }
+    static var worker: String { t("worker", "WORKER") }
+    static var paused: String { t("paused", "paused for live mode (only on-demand jobs run)") }
+    static var queue: String { t("queue", "QUEUE") }
+    static var cache: String { t("cache", "CACHE") }
+    static var weights: String { t("weights", "WEIGHTS") }
+    static var memory: String { t("memory", "MEMORY") }
+    static var last: String { t("last", "LAST") }
+    static var cancelAll: String { t("cancelAll", "Cancel all") }
+    static var remove: String { t("remove", "Delete this track's stems") }
 }

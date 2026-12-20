@@ -105,17 +105,17 @@ public final class PairStore {
             let p: TrackPair = try await api.post("/api/pairs", .object(body))
             set(pairs.filter { $0.id != p.id } + [p], suggestions.filter { !($0.from == a && $0.to == b) })
             if undoable {
-                register(T("pr.u.add", "Remember Pair", "ペアを記憶")) { s in
+                register(T("pr.u.add", "Remember Pair")) { s in
                     if let before { Task { await s.edit(p, note: before.note ?? "", exitCue: before.exit_cue ?? "", entryCue: before.entry_cue ?? "") } }
                     else { s.remove(p, announce: false) }
                 }
             }
             if announce, before == nil {
-                toasts?.show(T("pr.added", "Remembered: these two mix well", "ペアを記憶しました"), undo: { [weak self] in self?.undoManager?.undo() })
+                toasts?.show(T("pr.added", "Remembered: these two mix well"), undo: { [weak self] in self?.undoManager?.undo() })
             }
             return p
         } catch {
-            toasts?.error(error, prefix: T("pr.addFailed", "Couldn't remember the pair", "ペアを記憶できませんでした"))
+            toasts?.error(error, prefix: T("pr.addFailed", "Couldn't remember the pair"))
             return nil
         }
     }
@@ -129,23 +129,23 @@ public final class PairStore {
         do {
             let n: TrackPair = try await api.put("/api/pairs/\(p.id)", .object(body))
             set(pairs.map { $0.id == n.id ? n : $0 })
-            register(T("pr.u.edit", "Edit Pair", "ペアの編集")) { s in
+            register(T("pr.u.edit", "Edit Pair")) { s in
                 Task { await s.edit(n, note: p.note ?? "", exitCue: p.exit_cue ?? "", entryCue: p.entry_cue ?? "") }
             }
         } catch {
-            toasts?.error(error, prefix: T("pr.editFailed", "Couldn't change the pair", "ペアを変更できませんでした"))
+            toasts?.error(error, prefix: T("pr.editFailed", "Couldn't change the pair"))
         }
     }
 
     /// Forget a pair. Undo puts it back as it was (note, cues, when it was made).
     public func remove(_ p: TrackPair, announce: Bool = true) {
         set(pairs.filter { $0.id != p.id })
-        register(T("pr.u.remove", "Forget Pair", "ペアの削除")) { s in s.restoreNow(p) }
-        if announce { toasts?.show(T("pr.removed", "Forgot the pair", "ペアを削除しました"), undo: { [weak self] in self?.undoManager?.undo() }) }
+        register(T("pr.u.remove", "Forget Pair")) { s in s.restoreNow(p) }
+        if announce { toasts?.show(T("pr.removed", "Forgot the pair"), undo: { [weak self] in self?.undoManager?.undo() }) }
         Task {
             do { let _: JSONValue = try await api.delete("/api/pairs/\(p.id)") } catch {
                 await load()
-                toasts?.error(error, prefix: T("pr.removeFailed", "Couldn't forget the pair", "ペアを削除できませんでした"))
+                toasts?.error(error, prefix: T("pr.removeFailed", "Couldn't forget the pair"))
             }
         }
     }
@@ -157,7 +157,7 @@ public final class PairStore {
     /// back; the redo forgets whatever id the server gave it, even if it's still on its way.
     private func restoreNow(_ p: TrackPair) {
         let box = Box()
-        register(T("pr.u.remove", "Forget Pair", "ペアの削除")) { s in
+        register(T("pr.u.remove", "Forget Pair")) { s in
             if let n = box.pair { s.remove(n, announce: false) } else { box.removeWhenBack = true }
         }
         pending.append(Task {
@@ -181,7 +181,7 @@ public final class PairStore {
         if let m = p.entry_ms { body["entry_ms"] = .number(m) }
         guard let n: TrackPair = try? await api.post("/api/pairs", .object(body)) else { return nil }
         set(pairs.filter { $0.id != n.id } + [n])
-        if registering { register(T("pr.u.remove", "Forget Pair", "ペアの削除")) { s in s.remove(n, announce: false) } }
+        if registering { register(T("pr.u.remove", "Forget Pair")) { s in s.remove(n, announce: false) } }
         return n
     }
 
@@ -189,14 +189,14 @@ public final class PairStore {
     public func confirm(_ s: TrackPair) async {
         guard let n: TrackPair = try? await api.post("/api/pairs/\(s.id)/status", ["status": "confirmed"]) else { return }
         set(pairs.filter { $0.id != n.id } + [n], suggestions.filter { $0.id != s.id })
-        register(T("pr.u.confirm", "Confirm Pair", "ペアの確定")) { st in Task { await st.setStatus(s, "suggested") } }
-        toasts?.show(T("pr.confirmed", "Remembered: these two mix well", "ペアを記憶しました"), undo: { [weak self] in self?.undoManager?.undo() })
+        register(T("pr.u.confirm", "Confirm Pair")) { st in Task { await st.setStatus(s, "suggested") } }
+        toasts?.show(T("pr.confirmed", "Remembered: these two mix well"), undo: { [weak self] in self?.undoManager?.undo() })
     }
 
     /// Not a pair: it won't be suggested again. Undo brings it back.
     public func dismiss(_ s: TrackPair) async {
         await setStatus(s, "dismissed")
-        register(T("pr.u.dismiss", "Dismiss Suggestion", "提案を却下")) { st in Task { await st.setStatus(s, "suggested") } }
+        register(T("pr.u.dismiss", "Dismiss Suggestion")) { st in Task { await st.setStatus(s, "suggested") } }
     }
 
     private func setStatus(_ p: TrackPair, _ status: String) async {

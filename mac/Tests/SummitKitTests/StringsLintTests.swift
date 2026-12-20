@@ -23,8 +23,8 @@ private let lit = #""(?:[^"\\]|\\.)*""#
 /// L("key", en: "…" [+ "…"] [, ja: nil | "…"]
 private let call = try! NSRegularExpression(pattern: #"L\(\s*"# + lit + #"\s*,\s*en:\s*("# + lit + #"(?:\s*\+\s*"# + lit + #")*)(\s*,\s*ja:\s*(nil|"# + lit + "))?")
 
-private func calls() -> [(file: String, line: Int, en: String, ja: String?)] {
-    sources().flatMap { file, s -> [(file: String, line: Int, en: String, ja: String?)] in
+private func calls() -> [(file: String, line: Int, en: String)] {
+    sources().flatMap { file, s -> [(file: String, line: Int, en: String)] in
         let ns = s as NSString
         return call.matches(in: s, range: NSRange(location: 0, length: ns.length)).map { m in
             let line = ns.substring(to: m.range.location).filter { $0 == "\n" }.count + 1

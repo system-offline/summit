@@ -22,8 +22,7 @@ enum MirrorIcon {
 
 extension Strings {
     @MainActor static var mirrorTip: String {
-        L("shell.mirrorTip", en: "Mirrored from rekordbox: changes here are replaced by the next mirror",
-          ja: "rekordbox からのミラー：ここでの変更は次のミラーで置き換わります")
+        L("shell.mirrorTip", en: "Mirrored from rekordbox: changes here are replaced by the next mirror")
     }
-    @MainActor static var mirrorFolderName: String { L("shell.mirrorFolder", en: "rekordbox (mirror)", ja: "rekordbox（ミラー）") }
+    @MainActor static var mirrorFolderName: String { L("shell.mirrorFolder", en: "rekordbox (mirror)") }
 }

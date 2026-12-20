@@ -83,8 +83,8 @@ final class AppModel {
     var coreLoadingText: String? {
         switch core.phase {
         case .off: return nil
-        case .importing: return L("core.importing", en: "Importing your library into Summit's own database (first launch, a few seconds)…", ja: "ライブラリを読み込んでいます（初回のみ）…")
-        case .opening: return L("core.opening", en: "Opening your library…", ja: "ライブラリを開いています…")
+        case .importing: return L("core.importing", en: "Importing your library into Summit's own database (first launch, a few seconds)…")
+        case .opening: return L("core.opening", en: "Opening your library…")
         case .ready: return library.state.isLoaded ? nil : L("loading") + "…"
         case .failed: return nil
         }
@@ -95,13 +95,12 @@ final class AppModel {
     func startCore() async {
         await core.start(api: api)
         if case .failed(let m) = core.phase {
-            toasts.error(L("core.failed2", en: "Summit's library database didn't open ({m}). See Settings › Library database.", ja: nil, ["m": m]))
+            toasts.error(L("core.failed2", en: "Summit's library database didn't open ({m}). See Settings › Library database.", ["m": m]))
         }
         guard core.backend != nil else { return }
         core.onLibraryChanged = { [weak self] in Task { await self?.loadLibrary() } }
         if core.importedThisLaunch {
-            toasts.show(L("core.imported", en: "Summit now runs on its own library database. Your library was imported; details in Settings › Library database.",
-                          ja: "Summit は独自のライブラリ データベースで動くようになりました。詳細は 設定 › ライブラリ データベース。"))
+            toasts.show(L("core.imported", en: "Summit now runs on its own library database. Your library was imported; details in Settings › Library database."))
         }
     }
 

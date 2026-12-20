@@ -66,9 +66,9 @@ public enum TrackColumn: String, CaseIterable, Sendable {
         case .album: return L("album")
         case .bpm: return "BPM"
         case .key: return L("key")
-        case .time: return L("tt.time", en: "Time", ja: "時間")
+        case .time: return L("tt.time", en: "Time")
         case .added: return L("added")
-        case .format: return L("tt.format", en: "Format", ja: "形式")
+        case .format: return L("tt.format", en: "Format")
         case .tags: return L("tt.tags", en: "Tags")
         }
     }

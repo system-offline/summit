@@ -36,8 +36,8 @@ final class LightBlockCatalog {
     /// A style's default for `blocks[id][key]`.
     func preset(_ style: String, _ id: String, _ key: String) -> LightJSON? { catalog?.presets[style]?.blocks[id]?[key] }
 
-    static func name(_ b: Lighting.BlockInfo) -> String { L("light.block.name", en: b.name, ja: b.name_ja) }
-    static func summary(_ b: Lighting.BlockInfo) -> String { L("light.block.sum", en: b.summary, ja: b.summary_ja) }
+    static func name(_ b: Lighting.BlockInfo) -> String { L("light.block.name", en: b.name) }
+    static func summary(_ b: Lighting.BlockInfo) -> String { L("light.block.sum", en: b.summary) }
 }
 
 @MainActor
@@ -61,27 +61,27 @@ enum LightBlockLook {
 
     static func choice(_ c: String) -> String {
         switch c {
-        case "biggest_drop": L("light.blk.c.biggest", en: "Biggest drop", ja: "最大のドロップ")
-        case "first_drop": L("light.blk.c.first", en: "First drop", ja: "最初のドロップ")
-        case "last_drop": L("light.blk.c.last", en: "Last drop", ja: "最後のドロップ")
-        case "never": L("light.blk.c.never", en: "Never", ja: "なし")
-        case "off": L("light.blk.c.off", en: "Off", ja: "オフ")
-        case "suggest": L("light.blk.c.suggest", en: "Suggest", ja: "提案のみ")
-        case "on": L("light.blk.c.on", en: "On", ja: "オン")
-        case "auto": L("light.blk.c.auto", en: "Auto", ja: "自動")
-        case "freeze": L("light.blk.c.freeze", en: "Freeze", ja: "静止")
-        case "cut": L("light.blk.c.cut", en: "Black", ja: "暗転")
-        case "single": L("light.blk.c.single", en: "One light", ja: "1 灯")
-        case "alternate": L("light.blk.c.alt", en: "Every other build", ja: "ビルド 1 つおき")
-        case "all": L("light.blk.c.all", en: "Every build", ja: "すべてのビルド")
-        case "ends_in": L("light.blk.c.endsin", en: "Ends → centre", ja: "両端 → 中央")
-        case "centre_out": L("light.blk.c.centreout", en: "Centre → ends", ja: "中央 → 両端")
-        case "forward": L("light.blk.c.fwd", en: "Left → right", ja: "左 → 右")
-        case "backward": L("light.blk.c.back", en: "Right → left", ja: "右 → 左")
-        case "ping_pong": L("light.blk.c.pp", en: "Back and forth", ja: "往復")
-        case "random": L("light.blk.c.random", en: "Random", ja: "ランダム")
-        case "pitch": L("light.blk.c.pitch", en: "By pitch", ja: "音高")
-        case "cycle": L("light.blk.c.cycle", en: "In turn", ja: "順番")
+        case "biggest_drop": L("light.blk.c.biggest", en: "Biggest drop")
+        case "first_drop": L("light.blk.c.first", en: "First drop")
+        case "last_drop": L("light.blk.c.last", en: "Last drop")
+        case "never": L("light.blk.c.never", en: "Never")
+        case "off": L("light.blk.c.off", en: "Off")
+        case "suggest": L("light.blk.c.suggest", en: "Suggest")
+        case "on": L("light.blk.c.on", en: "On")
+        case "auto": L("light.blk.c.auto", en: "Auto")
+        case "freeze": L("light.blk.c.freeze", en: "Freeze")
+        case "cut": L("light.blk.c.cut", en: "Black")
+        case "single": L("light.blk.c.single", en: "One light")
+        case "alternate": L("light.blk.c.alt", en: "Every other build")
+        case "all": L("light.blk.c.all", en: "Every build")
+        case "ends_in": L("light.blk.c.endsin", en: "Ends → centre")
+        case "centre_out": L("light.blk.c.centreout", en: "Centre → ends")
+        case "forward": L("light.blk.c.fwd", en: "Left → right")
+        case "backward": L("light.blk.c.back", en: "Right → left")
+        case "ping_pong": L("light.blk.c.pp", en: "Back and forth")
+        case "random": L("light.blk.c.random", en: "Random")
+        case "pitch": L("light.blk.c.pitch", en: "By pitch")
+        case "cycle": L("light.blk.c.cycle", en: "In turn")
         default: c.replacingOccurrences(of: "_", with: " ").capitalized
         }
     }
@@ -102,7 +102,7 @@ struct LightBlocksSection: View {
                 Button { open.toggle() } label: {
                     HStack(spacing: 4) {
                         Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold))
-                        Text(L("light.blk.title", en: "Building blocks", ja: "ビルディングブロック")).labelStyle(10)
+                        Text(L("light.blk.title", en: "Building blocks")).labelStyle(10)
                     }
                 }
                 .buttonStyle(.plain)
@@ -120,8 +120,8 @@ struct LightBlocksSection: View {
                     }
                     .frame(maxHeight: 260)
                 } else {
-                    Text(cat.error.map { L("light.blk.err", en: "Blocks unavailable: {e}", ja: "ブロックを読み込めません：{e}", ["e": $0]) }
-                         ?? L("light.blk.loading", en: "Loading…", ja: "読み込み中…"))
+                    Text(cat.error.map { L("light.blk.err", en: "Blocks unavailable: {e}", ["e": $0]) }
+                         ?? L("light.blk.loading", en: "Loading…"))
                         .font(Typo.small).foregroundStyle(Tokens.faint)
                 }
             }
@@ -132,18 +132,17 @@ struct LightBlocksSection: View {
     private var summary: String {
         guard let c = cat.catalog else { return "" }
         let on = c.blocks.filter { isOn($0.id) }.map { LightBlockCatalog.name($0) }
-        return on.isEmpty ? L("light.blk.none", en: "none on", ja: "なし") : on.joined(separator: " · ")
+        return on.isEmpty ? L("light.blk.none", en: "none on") : on.joined(separator: " · ")
     }
 
     private var restraintRow: some View {
         HStack(spacing: Tokens.s2) {
-            Text(L("light.blk.restraint", en: "Restraint", ja: "抑制")).font(Typo.small).foregroundStyle(Tokens.muted)
+            Text(L("light.blk.restraint", en: "Restraint")).font(Typo.small).foregroundStyle(Tokens.muted)
                 .frame(width: 110, alignment: .leading)
             Slider(value: $p.restraint, in: 0...1).controlSize(.small).tint(Tokens.sign).frame(width: 200)
             Text("\(Int((p.restraint * 100).rounded()))%").font(Typo.mono(10.5)).foregroundStyle(Tokens.muted).frame(width: 36, alignment: .trailing)
         }
-        .help(L("light.blk.restraint.h", en: "How much the show holds back: drops keep most of their level, everything else dims. 0 = off.",
-                ja: "ショーをどれだけ抑えるか：ドロップはほぼそのまま、それ以外を暗く。0＝オフ"))
+        .help(L("light.blk.restraint.h", en: "How much the show holds back: drops keep most of their level, everything else dims. 0 = off."))
     }
 
     // MARK: values
@@ -185,7 +184,7 @@ struct LightBlocksSection: View {
                 }
                 Rectangle().fill(LightBlockLook.color(b.id).opacity(on ? 0.9 : 0.25)).frame(width: 10, height: 2)
                 if b.surfaces.contains("live") || b.surfaces.contains("set") {
-                    Text(b.surfaces.contains("set") ? L("light.blk.set", en: "set clock", ja: "セットクロック") : L("light.blk.live", en: "+ live pad", ja: "＋ライブパッド"))
+                    Text(b.surfaces.contains("set") ? L("light.blk.set", en: "set clock") : L("light.blk.live", en: "+ live pad"))
                         .font(Typo.label(8.5)).foregroundStyle(Tokens.faint)
                 }
             }
@@ -202,7 +201,7 @@ struct LightBlocksSection: View {
     }
 
     @ViewBuilder private func param(_ id: String, _ s: Lighting.BlockParamSpec) -> some View {
-        let label = L("light.blk.p", en: s.label, ja: s.label_ja)
+        let label = L("light.blk.p", en: s.label)
         HStack(spacing: Tokens.s2) {
             Text(label).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1).frame(width: 150, alignment: .leading)
             switch s.kind {
@@ -254,20 +253,18 @@ struct LightBlockPads: View {
         HStack(spacing: Tokens.s2) {
             pad("house", icon: "lamp.ceiling", on: house != nil,
                 text: house.map { h in
-                    h.beats_left.map { L("light.house.left", en: "House · drop in {n}", ja: "ハウス・あと{n}拍", ["n": $0.rounded(.up).trapFreeInt()]) }
-                        ?? L("light.house.on", en: "House · until released", ja: "ハウス・解除まで")
-                } ?? L("light.house", en: "House", ja: "ハウス")) { toggleHouse() }
-                .help(L("light.house.help", en: "Flat warm room light. Releases itself at the leading deck's next drop (show sections), or when you click again.",
-                        ja: "部屋を暖かく均一に照らします。リードデッキの次のドロップで自動解除（ショーのセクションから）、もう一度クリックでも解除。"))
+                    h.beats_left.map { L("light.house.left", en: "House · drop in {n}", ["n": $0.rounded(.up).trapFreeInt()]) }
+                        ?? L("light.house.on", en: "House · until released")
+                } ?? L("light.house", en: "House")) { toggleHouse() }
+                .help(L("light.house.help", en: "Flat warm room light. Releases itself at the leading deck's next drop (show sections), or when you click again."))
             pad("freeze", icon: "pause.rectangle", on: frozen,
-                text: frozen ? LightBlockLook.choice(freezeMode.rawValue) : L("light.ff", en: "Freeze", ja: "フリーズ")) { toggleFreeze() }
+                text: frozen ? LightBlockLook.choice(freezeMode.rawValue) : L("light.ff", en: "Freeze")) { toggleFreeze() }
                 .contextMenu {
                     ForEach(Lighting.FreezeFrameMode.allCases, id: \.self) { md in
                         Button(LightBlockLook.choice(md.rawValue) + (freezeMode == md ? "  ✓" : "")) { freezeMode = md }
                     }
                 }
-                .help(L("light.ff.help", en: "Freeze Frame: hold the look, cut to black or keep one light (right-click to choose). Click again to let go.",
-                        ja: "フリーズフレーム：ルックを静止／暗転／1 灯だけ残す（右クリックで選択）。もう一度クリックで解除。"))
+                .help(L("light.ff.help", en: "Freeze Frame: hold the look, cut to black or keep one light (right-click to choose). Click again to let go."))
             clockMenu
             LSchemeLive(template: template)   // [schemes] live scheme switch (LightSchemes.swift)
         }
@@ -309,16 +306,16 @@ struct LightBlockPads: View {
     private var clockMenu: some View {
         Menu {
             if clock?.armed == true {
-                Button(L("light.acc.disarm", en: "Disarm (everything allowed)", ja: "解除（すべて許可）")) { try? m.liveLighting?.disarmAccretion(); refresh() }
-                Button(L("light.acc.skip", en: "Skip ahead 10 minutes", ja: "10 分進める")) {
+                Button(L("light.acc.disarm", en: "Disarm (everything allowed)")) { try? m.liveLighting?.disarmAccretion(); refresh() }
+                Button(L("light.acc.skip", en: "Skip ahead 10 minutes")) {
                     try? m.liveLighting?.armAccretion(offsetMin: (clock?.minutes ?? 0) + 10); refresh()
                 }
             } else {
-                Button(L("light.acc.arm", en: "Arm: start with washes only", ja: "開始：ウォッシュのみから")) { try? m.liveLighting?.armAccretion(); refresh() }
+                Button(L("light.acc.arm", en: "Arm: start with washes only")) { try? m.liveLighting?.armAccretion(); refresh() }
             }
             Divider()
             ForEach(schedule, id: \.self) { s in
-                Text(L("light.acc.step", en: "{l} from {m} min", ja: "{m} 分から{l}", ["l": layerName(s.layer), "m": Int(s.at_min)]))
+                Text(L("light.acc.step", en: "{l} from {m} min", ["l": layerName(s.layer), "m": Int(s.at_min)]))
             }
         } label: {
             if iconOnly && clock?.armed != true {
@@ -329,8 +326,7 @@ struct LightBlockPads: View {
             }
         }
         .menuStyle(.borderlessButton).fixedSize()
-        .help(L("light.acc.help", en: "Slow Accretion: the night starts with washes only; pulses, movement, strobe and colour join at set times. Generated shows degrade to what's allowed so far.",
-                ja: "スロー・アクリーション：夜はウォッシュだけで始まり、パルス・動き・ストロボ・色が決まった時刻に加わります。ショーは今許可されている要素だけで表示されます。"))
+        .help(L("light.acc.help", en: "Slow Accretion: the night starts with washes only; pulses, movement, strobe and colour join at set times. Generated shows degrade to what's allowed so far."))
     }
 
     private var schedule: [Lighting.AccretionStep] {
@@ -339,20 +335,20 @@ struct LightBlockPads: View {
     }
 
     private var clockText: String {
-        guard let c = clock, c.armed else { return L("light.acc", en: "Set clock", ja: "セットクロック") }
-        if c.waiting { return L("light.acc.waiting", en: "Set clock · waiting for play", ja: "セットクロック・再生待ち") }
-        let next = c.next.map { n in c.next_in_min.map { " · " + L("light.acc.next", en: "{l} in {m}′", ja: "{m} 分後に{l}", ["l": layerName(n), "m": $0.rounded(.up).trapFreeInt()]) } ?? "" } ?? ""
-        return L("light.acc.on", en: "Set clock {m}′", ja: "セットクロック {m} 分", ["m": Int(c.minutes)]) + next
+        guard let c = clock, c.armed else { return L("light.acc", en: "Set clock") }
+        if c.waiting { return L("light.acc.waiting", en: "Set clock · waiting for play") }
+        let next = c.next.map { n in c.next_in_min.map { " · " + L("light.acc.next", en: "{l} in {m}′", ["l": layerName(n), "m": $0.rounded(.up).trapFreeInt()]) } ?? "" } ?? ""
+        return L("light.acc.on", en: "Set clock {m}′", ["m": Int(c.minutes)]) + next
     }
 
     private func layerName(_ l: String) -> String {
         switch l {
-        case "wash": L("light.layer.wash", en: "washes", ja: "ウォッシュ")
-        case "pulse": L("light.layer.pulse", en: "pulses", ja: "パルス")
-        case "movement": L("light.layer.movement", en: "movement", ja: "動き")
-        case "strobe": L("light.layer.strobe", en: "strobe", ja: "ストロボ")
-        case "colour": L("light.layer.colour", en: "colour", ja: "色")
-        case "accent": L("light.layer.accent", en: "accents", ja: "アクセント")
+        case "wash": L("light.layer.wash", en: "washes")
+        case "pulse": L("light.layer.pulse", en: "pulses")
+        case "movement": L("light.layer.movement", en: "movement")
+        case "strobe": L("light.layer.strobe", en: "strobe")
+        case "colour": L("light.layer.colour", en: "colour")
+        case "accent": L("light.layer.accent", en: "accents")
         default: l
         }
     }

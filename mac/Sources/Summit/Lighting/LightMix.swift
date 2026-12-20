@@ -32,20 +32,20 @@ struct LightMixState: Equatable {
 }
 
 @MainActor enum LightMixText {
-    static var lead: String { L("light.mix.lead", en: "LEAD", ja: "リード") }
-    static var blend: String { L("light.mix.blend", en: "BLEND", ja: "ブレンド") }
-    static var layer: String { L("light.mix.layer", en: "LAYER", ja: "レイヤー") }
-    static var hold: String { L("light.mix.hold", en: "Hold", ja: "ホールド") }
-    static var held: String { L("light.mix.held", en: "HELD", ja: "固定") }
-    static var auto: String { L("light.mix.role.auto", en: "Auto (worked out from the mix)", ja: "自動（ミックスから判断）") }
-    static var primary: String { L("light.mix.role.primary", en: "Primary: a full track", ja: "プライマリ：フルトラック") }
-    static var layerChoice: String { L("light.mix.role.layer", en: "Layer: loop, drums, samples, acapella", ja: "レイヤー：ループ、ドラム、サンプル、アカペラ") }
-    static var offChoice: String { L("light.mix.role.off", en: "Off: keep this deck out of the lights", ja: "オフ：このデッキを照明に出さない") }
-    static var off: String { L("light.mix.off", en: "OFF", ja: "オフ") }
+    static var lead: String { L("light.mix.lead", en: "LEAD") }
+    static var blend: String { L("light.mix.blend", en: "BLEND") }
+    static var layer: String { L("light.mix.layer", en: "LAYER") }
+    static var hold: String { L("light.mix.hold", en: "Hold") }
+    static var held: String { L("light.mix.held", en: "HELD") }
+    static var auto: String { L("light.mix.role.auto", en: "Auto (worked out from the mix)") }
+    static var primary: String { L("light.mix.role.primary", en: "Primary: a full track") }
+    static var layerChoice: String { L("light.mix.role.layer", en: "Layer: loop, drums, samples, acapella") }
+    static var offChoice: String { L("light.mix.role.off", en: "Off: keep this deck out of the lights") }
+    static var off: String { L("light.mix.off", en: "OFF") }
     static func holdOn(_ d: Int) -> String {
-        L("light.mix.holdOn", en: "Hold the lights on deck {d}", ja: "照明をデッキ{d}に固定", ["d": performDeckLetter(d)])
+        L("light.mix.holdOn", en: "Hold the lights on deck {d}", ["d": performDeckLetter(d)])
     }
-    static var release: String { L("light.mix.release", en: "Release the hold (follow the mix)", ja: "固定を解除（ミックスに追従）") }
+    static var release: String { L("light.mix.release", en: "Release the hold (follow the mix)") }
     static func tag(_ s: LightMixState, _ d: Int) -> String? {
         guard s.mode == .auto, s.roles.indices.contains(d) else { return nil }
         if s.hold == d { return held }
@@ -72,7 +72,7 @@ struct LightRoleTag: View {
             let live = role != .off
             let c = performDeckColor(deck)
             Menu {
-                Section(L("light.mix.role", en: "This deck in the lights", ja: "このデッキの照明での役割")) {
+                Section(L("light.mix.role", en: "This deck in the lights")) {
                     pick(.auto, LightMixText.auto, s)
                     pick(.primary, LightMixText.primary, s)
                     pick(.layer, LightMixText.layerChoice, s)
@@ -108,16 +108,12 @@ struct LightRoleTag: View {
     private func help(_ s: LightMixState, _ role: Lighting.MixRole) -> String {
         let what: String
         switch role {
-        case .lead: what = L("light.mix.help.lead", en: "This deck leads the lights: its colours, sections, builds and drops.",
-                             ja: "このデッキが照明をリード：色、セクション、ビルド、ドロップ。")
-        case .second: what = L("light.mix.help.second", en: "Blending in: its show is on part of the rig. It takes the lead when its bass takes over.",
-                               ja: "ブレンド中：このショーはリグの一部に出ています。低音が入れ替わるとリードになります。")
-        case .layer: what = L("light.mix.help.layer", en: "Layer: adds pulses on top in the lead's colours, never takes the lead.",
-                              ja: "レイヤー：リードの色でパルスを重ねます。リードは取りません。")
-        case .off: what = L("light.mix.help.off", en: "Not in the lights: you can't hear this deck (fader down, cut or stopped).",
-                            ja: "照明に出ていません：このデッキは聞こえていません（フェーダーが下がっている、カット、または停止）。")
+        case .lead: what = L("light.mix.help.lead", en: "This deck leads the lights: its colours, sections, builds and drops.")
+        case .second: what = L("light.mix.help.second", en: "Blending in: its show is on part of the rig. It takes the lead when its bass takes over.")
+        case .layer: what = L("light.mix.help.layer", en: "Layer: adds pulses on top in the lead's colours, never takes the lead.")
+        case .off: what = L("light.mix.help.off", en: "Not in the lights: you can't hear this deck (fader down, cut or stopped).")
         }
-        return what + " " + L("light.mix.help.click", en: "Click to choose its role or hold the lights on it.", ja: "クリックで役割の変更や固定ができます。")
+        return what + " " + L("light.mix.help.click", en: "Click to choose its role or hold the lights on it.")
     }
 }
 
@@ -144,11 +140,9 @@ struct LightFollowIndicator: View {
             .buttonStyle(FlatButtonStyle(.outline, active: s.hold != nil, compact: true))
             .fixedSize()
             .disabled(!m.isOn || (s.hold == nil && s.lead == nil))
-            .help(L("light.mix.hold.help", en: "Hold: keep the lights on the deck that leads now, whatever the mixer does. Press again to follow the mix.",
-                    ja: "ホールド：ミキサーの操作にかかわらず、今リードしているデッキに照明を固定。もう一度押すとミックスに追従します。"))
+            .help(L("light.mix.hold.help", en: "Hold: keep the lights on the deck that leads now, whatever the mixer does. Press again to follow the mix."))
         }
-        .help(L("light.mix.help", en: "The lights follow the mix by themselves. Filled = the deck leading the look; the bar = how far the next track's show is in; a dot = a layer on top. The lead moves when the bass does.",
-                ja: "照明は自動でミックスに追従します。塗り＝リード中のデッキ、バー＝次の曲のショーがどこまで入っているか、点＝上に重なるレイヤー。低音が入れ替わるとリードも移ります。"))
+        .help(L("light.mix.help", en: "The lights follow the mix by themselves. Filled = the deck leading the look; the bar = how far the next track's show is in; a dot = a layer on top. The lead moves when the bass does."))
     }
 
     @ViewBuilder private func chip(_ d: Int, _ s: LightMixState) -> some View {

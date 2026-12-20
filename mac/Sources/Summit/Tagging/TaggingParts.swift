@@ -91,7 +91,7 @@ struct InlineMessage: View {
             Spacer(minLength: 0)
             if let onClose {
                 Button(action: onClose) { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
-                    .buttonStyle(.plain).foregroundStyle(Tokens.faint).tip(L("tagging.close", en: "Close", ja: "閉じる"))
+                    .buttonStyle(.plain).foregroundStyle(Tokens.faint).tip(L("tagging.close", en: "Close"))
             }
         }
         .foregroundStyle(ok ? Tokens.green : Tokens.danger)

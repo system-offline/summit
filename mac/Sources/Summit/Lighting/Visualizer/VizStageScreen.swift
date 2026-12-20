@@ -24,11 +24,11 @@ enum VizPreset: String, CaseIterable, Sendable {
 
     @MainActor var title: String {
         switch self {
-        case .foh: L("viz.foh", en: "Front", ja: "正面")
-        case .top: L("viz.top", en: "Top", ja: "俯瞰")
-        case .dj: L("viz.dj", en: "DJ", ja: "DJ")
-        case .side: L("viz.side", en: "Side", ja: "横")
-        case .plan: L("viz.plan", en: "Plan", ja: "平面図")
+        case .foh: L("viz.foh", en: "Front")
+        case .top: L("viz.top", en: "Top")
+        case .dj: L("viz.dj", en: "DJ")
+        case .side: L("viz.side", en: "Side")
+        case .plan: L("viz.plan", en: "Plan")
         }
     }
 }
@@ -38,10 +38,10 @@ enum VizHaze: Float, CaseIterable, Sendable {
 
     @MainActor var title: String {
         switch self {
-        case .off: L("viz.haze.off", en: "Off", ja: "なし")
-        case .light: L("viz.haze.light", en: "Light", ja: "薄")
-        case .medium: L("viz.haze.medium", en: "Medium", ja: "中")
-        case .thick: L("viz.haze.thick", en: "Thick", ja: "濃")
+        case .off: L("viz.haze.off", en: "Off")
+        case .light: L("viz.haze.light", en: "Light")
+        case .medium: L("viz.haze.medium", en: "Medium")
+        case .thick: L("viz.haze.thick", en: "Thick")
         }
     }
 }
@@ -78,9 +78,8 @@ struct VizStageScreen: View {
                 VizStageCanvas(source: source, preset: current, haze: haze, offscreen: offscreen,
                                snapshotTime: snapshotTime, handle: handle, maxFPS: maxFPS) { p in preset = p }
             } else {
-                EmptyState(L("viz.off.title", en: "Lighting is off", ja: "照明はオフです"), symbol: "light.beacon.max",
-                           message: L("viz.off.msg", en: "Turn Lighting on to see the stage. Nothing runs while it's off.",
-                                      ja: "照明をオンにするとステージが表示されます。オフの間は何も動きません。"))
+                EmptyState(L("viz.off.title", en: "Lighting is off"), symbol: "light.beacon.max",
+                           message: L("viz.off.msg", en: "Turn Lighting on to see the stage. Nothing runs while it's off."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -104,7 +103,7 @@ struct VizStageScreen: View {
             if let v = source?.venue {
                 Text(v.name).labelStyle(11, color: Tokens.text).fixedSize()
                 if !compact {
-                    Text(L("viz.fixtures", en: "{n} fixtures", ja: "{n} 台", ["n": v.fixtures.count]))
+                    Text(L("viz.fixtures", en: "{n} fixtures", ["n": v.fixtures.count]))
                         .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize()
                 }
             }
@@ -114,14 +113,13 @@ struct VizStageScreen: View {
                       options: [VizPreset.foh, .top, .dj, .side].map { ($0, $0.title) }, compact: true)
                 .fixedSize()
                 .opacity(current == .plan ? 0.45 : 1)
-                .help(L("viz.cam.help", en: "Camera: drag to orbit, scroll to pan, pinch to zoom, double-click to reset (keys 1–4)",
-                        ja: "カメラ：ドラッグで回転、スクロールで移動、ピンチでズーム、ダブルクリックで戻す（1〜4キー）"))
+                .help(L("viz.cam.help", en: "Camera: drag to orbit, scroll to pan, pinch to zoom, double-click to reset (keys 1–4)"))
             Button { preset = current == .plan ? .foh : .plan } label: {
                 Label(VizPreset.plan.title, systemImage: "square.grid.3x3")
             }
             .buttonStyle(FlatButtonStyle(.outline, active: current == .plan, compact: true))
             .fixedSize()
-            .help(L("viz.plan.help", en: "Flat plan view for programming (P)", ja: "プログラミング用の平面図（P）"))
+            .help(L("viz.plan.help", en: "Flat plan view for programming (P)"))
             Hairline(.vertical).frame(height: 16)
             if compact {
                 Menu {
@@ -131,7 +129,7 @@ struct VizStageScreen: View {
                 } label: {
                     // [fixlight] Looks like a control, not a caption (QA lighting.md 7): outline + chevron.
                     HStack(spacing: 4) {
-                        Text(L("viz.haze", en: "Haze", ja: "ヘイズ") + " · " + haze.title).labelStyle(10)
+                        Text(L("viz.haze", en: "Haze") + " · " + haze.title).labelStyle(10)
                         Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(Tokens.muted)
                     }
                     .padding(.horizontal, 8).frame(height: 22)
@@ -139,9 +137,9 @@ struct VizStageScreen: View {
                     .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help(L("viz.haze.help", en: "Haze in the room (changes the preview only)", ja: "会場のヘイズ（プレビューのみ）"))
+                .help(L("viz.haze.help", en: "Haze in the room (changes the preview only)"))
             } else {
-                Text(L("viz.haze", en: "Haze", ja: "ヘイズ")).labelStyle(10).fixedSize()
+                Text(L("viz.haze", en: "Haze")).labelStyle(10).fixedSize()
                 Segmented(selection: $haze, options: VizHaze.allCases.map { ($0, $0.title) }, compact: true).fixedSize()
             }
             if showStats && !offscreen && !compact {

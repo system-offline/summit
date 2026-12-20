@@ -21,7 +21,7 @@ struct LightShowsPanel: View {
             LightSyncBatchBar()   // [dropsync] shows with a drop off the music, Realign shows
             Segmented(selection: $filter, options: LightShowFilter.allCases.map { ($0, $0.title(counts)) }, compact: true)
                 .padding(.horizontal, Tokens.s3).padding(.top, Tokens.s2)
-            FlatSearchField(L("light.search", en: "Filter tracks", ja: "曲を絞り込む"), text: $query)
+            FlatSearchField(L("light.search", en: "Filter tracks"), text: $query)
                 .padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
             Hairline()
             if rows.isEmpty {
@@ -71,22 +71,22 @@ struct LightShowsPanel: View {
 
     private var header: some View {
         HStack(spacing: Tokens.s2) {
-            Text(L("light.shows", en: "Light shows", ja: "ライトショー")).labelStyle(11, color: Tokens.text)
+            Text(L("light.shows", en: "Light shows")).labelStyle(11, color: Tokens.text)
             Text("\(m.shows.count)").font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
             Spacer()
             if let g = m.generateProgress {
                 ProgressView(value: Double(g.done), total: Double(max(1, g.total))).controlSize(.small).tint(Tokens.violet).frame(width: 60)
                 Text("\(g.done)/\(g.total)").font(Typo.mono(10)).foregroundStyle(Tokens.muted)
-                IconButton("xmark", size: 10, help: L("light.gen.stop", en: "Stop after this track", ja: "この曲の後で止める")) { m.cancelGenerating() }
+                IconButton("xmark", size: 10, help: L("light.gen.stop", en: "Stop after this track")) { m.cancelGenerating() }
             } else {
                 let sel = selectionIDs
                 Button { m.askGenerate(sel) } label: {
-                    Label(L("light.generate", en: "Generate…", ja: "生成…"), systemImage: "light.beacon.max")
+                    Label(L("light.generate", en: "Generate…"), systemImage: "light.beacon.max")
                 }
                 .buttonStyle(FlatButtonStyle(.primary, compact: true))
                 .disabled(sel.isEmpty)
                 .fixedSize()
-                .help(L("light.generate.help", en: "Make a light show for the selected track (style and options)", ja: "選んだ曲のライトショーを作ります（スタイルとオプション）"))
+                .help(L("light.generate.help", en: "Make a light show for the selected track (style and options)"))
                 SVPMakeButton(ids: sel)   // [video] Make show video…
             }
         }
@@ -103,27 +103,26 @@ struct LightShowsPanel: View {
             Image(systemName: "square.and.arrow.down").font(.system(size: 11)).foregroundStyle(Tokens.cyan)
             if let p = m.importProgress {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(L("light.ss.importing", en: "Importing from SoundSwitch… {d} of {n}", ja: "SoundSwitch から取り込み中… {d}/{n}", ["d": p.done, "n": p.total]))
+                    Text(L("light.ss.importing", en: "Importing from SoundSwitch… {d} of {n}", ["d": p.done, "n": p.total]))
                         .font(Typo.small).foregroundStyle(Tokens.text).lineLimit(1)
                     ProgressView(value: Double(p.done), total: Double(max(1, p.total))).controlSize(.small).tint(Tokens.cyan)
                 }
-                IconButton("xmark", size: 10, help: L("light.ss.stop", en: "Stop importing", ja: "取り込みを止める")) { m.cancelImport() }
+                IconButton("xmark", size: 10, help: L("light.ss.stop", en: "Stop importing")) { m.cancelImport() }
             } else if m.ssProject == nil && m.showsLoaded {
-                Text(L("light.ss.noProject", en: "No SoundSwitch project found on this Mac", ja: "この Mac に SoundSwitch のプロジェクトがありません"))
+                Text(L("light.ss.noProject", en: "No SoundSwitch project found on this Mac"))
                     .font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(2)
                 Spacer()
             } else {
                 Text(waiting > 0
-                     ? L("light.ss.waiting", en: "{n} SoundSwitch scripts not imported yet", ja: "未取り込みの SoundSwitch スクリプト {n} 件", ["n": waiting])
-                     : L("light.ss.all", en: "{n} SoundSwitch scripts, all imported", ja: "SoundSwitch スクリプト {n} 件、すべて取り込み済み", ["n": m.ssAvailable.count]))
+                     ? L("light.ss.waiting", en: "{n} SoundSwitch scripts not imported yet", ["n": waiting])
+                     : L("light.ss.all", en: "{n} SoundSwitch scripts, all imported", ["n": m.ssAvailable.count]))
                     .font(Typo.small).foregroundStyle(waiting > 0 ? Tokens.text : Tokens.muted).lineLimit(2)
                     .help(m.ssProject ?? "")
                 Spacer(minLength: 4)
                 if waiting > 0 {
-                    Button { m.importSoundSwitch() } label: { Text(L("light.ss.import", en: "Import", ja: "取り込む")) }
+                    Button { m.importSoundSwitch() } label: { Text(L("light.ss.import", en: "Import")) }
                         .buttonStyle(FlatButtonStyle(.outline, compact: true)).fixedSize()
-                        .help(L("light.ss.import.help", en: "Copy your SoundSwitch scripts into Summit as light shows (SoundSwitch's files are only read)",
-                                ja: "SoundSwitch のスクリプトを Summit のライトショーとして取り込みます（SoundSwitch のファイルは読むだけ）"))
+                        .help(L("light.ss.import.help", en: "Copy your SoundSwitch scripts into Summit as light shows (SoundSwitch's files are only read)"))
                 }
             }
         }
@@ -133,16 +132,14 @@ struct LightShowsPanel: View {
     @ViewBuilder private var empty: some View {
         switch filter {
         case .withLights:
-            EmptyState(L("light.empty.title", en: "No light shows yet", ja: "ライトショーはまだありません"), symbol: "light.beacon.max",
+            EmptyState(L("light.empty.title", en: "No light shows yet"), symbol: "light.beacon.max",
                        message: m.ssAvailable.isEmpty
-                        ? L("light.empty.msg", en: "Right-click any track (here, in Library or Perform) and choose Generate Light Show. It takes about a second.",
-                            ja: "曲を右クリック（ここ・ライブラリ・パフォーム）して「ライトショーを生成」を選んでください。約 1 秒で完成します。")
-                        : L("light.empty.msgSS", en: "Import your SoundSwitch scripts above, or right-click any track and choose Generate Light Show.",
-                            ja: "上で SoundSwitch のスクリプトを取り込むか、曲を右クリックして「ライトショーを生成」を選んでください。"),
-                       actionTitle: m.ssAvailable.isEmpty ? nil : L("light.ss.import", en: "Import", ja: "取り込む")) { m.importSoundSwitch() }
+                        ? L("light.empty.msg", en: "Right-click any track (here, in Library or Perform) and choose Generate Light Show. It takes about a second.")
+                        : L("light.empty.msgSS", en: "Import your SoundSwitch scripts above, or right-click any track and choose Generate Light Show."),
+                       actionTitle: m.ssAvailable.isEmpty ? nil : L("light.ss.import", en: "Import")) { m.importSoundSwitch() }
         default:
-            EmptyState(L("light.empty.none", en: "Nothing here", ja: "該当なし"), symbol: "line.3.horizontal.decrease",
-                       message: query.isEmpty ? "" : L("light.empty.query", en: "No track matches “{q}”.", ja: "「{q}」に一致する曲はありません。", ["q": query]))
+            EmptyState(L("light.empty.none", en: "Nothing here"), symbol: "line.3.horizontal.decrease",
+                       message: query.isEmpty ? "" : L("light.empty.query", en: "No track matches “{q}”.", ["q": query]))
         }
     }
 }
@@ -152,10 +149,10 @@ enum LightShowFilter: String, CaseIterable {
     @MainActor func title(_ c: [LightShowFilter: Int]) -> String {
         let n = c[self].map { " \($0)" } ?? ""
         switch self {
-        case .withLights: return L("light.f.with", en: "Shows", ja: "あり") + n
+        case .withLights: return L("light.f.with", en: "Shows") + n
         case .soundswitch: return "SoundSwitch" + n
-        case .none: return L("light.f.none", en: "None", ja: "なし")
-        case .all: return L("light.f.all", en: "All", ja: "すべて")
+        case .none: return L("light.f.none", en: "None")
+        case .all: return L("light.f.all", en: "All")
         }
     }
 }
@@ -184,13 +181,13 @@ struct LightShowRow: View {
             Spacer(minLength: Tokens.s1)
             if let d = PerformModel.shared.trackIDs.firstIndex(of: track.id) {
                 Text(performDeckLetter(d)).font(Typo.label(9)).foregroundStyle(performDeckColor(d))
-                    .help(L("light.onDeck", en: "On deck {d}", ja: "デッキ {d} にロード中", ["d": performDeckLetter(d)]))
+                    .help(L("light.onDeck", en: "On deck {d}", ["d": performDeckLetter(d)]))
             }
             if let job {
                 Text("\(Int((job.progress * 100).rounded()))%").font(Typo.mono(10)).foregroundStyle(Tokens.violet)
             } else {
                 if state == nil, let e = m.importErrors[track.id] {
-                    Text(L("light.st.failed", en: "Import failed", ja: "取り込み失敗")).font(Typo.small)
+                    Text(L("light.st.failed", en: "Import failed")).font(Typo.small)
                         .foregroundStyle(Tokens.danger).lineLimit(1).help(e)
                 } else {
                     Text(LightNames.state(state, available: avail)).font(Typo.small)
@@ -217,22 +214,21 @@ struct LightShowRow: View {
         .simultaneousGesture(TapGesture().onEnded { m.selectedID = track.id })
         .onDrag { TrackDrag.provider(ids: [track.id]) }
         .trackContextMenu([track.id])
-        .help(L("light.row.help", en: "Click to see its show · double-click to load it on a free deck · right-click to generate",
-                ja: "クリックでショー表示・ダブルクリックで空きデッキにロード・右クリックで生成"))
+        .help(L("light.row.help", en: "Click to see its show · double-click to load it on a free deck · right-click to generate"))
     }
 
     @ViewBuilder private func mark(_ s: LightShowState?, avail: Bool) -> some View {
         switch s {
         case .soundswitch:
             Image(systemName: "light.beacon.max.fill").font(.system(size: 11)).foregroundStyle(Tokens.cyan)
-                .help(L("light.st.ss", en: "SoundSwitch script", ja: "SoundSwitch スクリプト"))
+                .help(L("light.st.ss", en: "SoundSwitch script"))
         case .generated, .other:
             Image(systemName: "light.beacon.max.fill").font(.system(size: 11)).foregroundStyle(Tokens.violet)
-                .help(L("light.st.genHelp", en: "Generated by Summit", ja: "Summit が生成"))
+                .help(L("light.st.genHelp", en: "Generated by Summit"))
         case nil:
             if avail {
                 Image(systemName: "square.and.arrow.down").font(.system(size: 10)).foregroundStyle(Tokens.faint)
-                    .help(L("light.st.avail", en: "Script in SoundSwitch", ja: "SoundSwitch にあり"))
+                    .help(L("light.st.avail", en: "Script in SoundSwitch"))
             } else {
                 Circle().stroke(Tokens.faint, lineWidth: 1).frame(width: 6, height: 6)
             }

@@ -344,7 +344,7 @@ struct RecordingRow: View {
                 IconButton(playing ? "pause.fill" : "play.fill", size: 11, help: playing ? RecS.pause : RecS.play) { rec.togglePlay(r) }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(r.name).font(Typo.body(12, .medium)).foregroundStyle(Tokens.text).lineLimit(1)
-                    Text("\(r.started.formatted(date: .abbreviated, time: .shortened)) · \(RecModel.duration(r.seconds)) · \(L("rec.tracksCount", en: "{n} tracks", ja: "{n} 曲", ["n": r.tracks.count]))\(r.recovered == true ? " · " + RecS.recovered : "")")
+                    Text("\(r.started.formatted(date: .abbreviated, time: .shortened)) · \(RecModel.duration(r.seconds)) · \(L("rec.tracksCount", en: "{n} tracks", ["n": r.tracks.count]))\(r.recovered == true ? " · " + RecS.recovered : "")")
                         .font(Typo.body(10.5)).foregroundStyle(Tokens.muted).lineLimit(1)
                 }
                 .contentShape(Rectangle())

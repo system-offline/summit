@@ -56,17 +56,15 @@ struct ShellDetachedBar: View {
             Text(title).titleStyle(13).lineLimit(1)
             Spacer(minLength: Tokens.s4)
             IconButton("arrow.up.left.and.arrow.down.right", size: 11,
-                       help: L("shell.win.fullTip", en: "Full screen: drag the window to the display first (e.g. the projector)",
-                               ja: "フルスクリーン：先にウィンドウを表示先（プロジェクターなど）へ移動")) {
+                       help: L("shell.win.fullTip", en: "Full screen: drag the window to the display first (e.g. the projector)")) {
                 entry.window.toggleFullScreen(nil)
             }
-            .tip(L("shell.win.full", en: "Full screen", ja: "フルスクリーン"), key: "⌃⌘F")
-            FlatButton(L("shell.win.back", en: "Back to main window", ja: "メインウィンドウに戻す"), icon: "arrow.uturn.left", compact: true) {
+            .tip(L("shell.win.full", en: "Full screen"), key: "⌃⌘F")
+            FlatButton(L("shell.win.back", en: "Back to main window"), icon: "arrow.uturn.left", compact: true) {
                 ShellWindows.shared?.returnToMain(entry)
             }
             .uiAnchor("win.back.\(entry.kind.key)")
-            .tip(L("shell.win.backTip", en: "Close this window and show it in the main window again",
-                   ja: "このウィンドウを閉じて、メインウィンドウに表示します"))
+            .tip(L("shell.win.backTip", en: "Close this window and show it in the main window again"))
         }
         .padding(.horizontal, Tokens.s3)
         .frame(height: 38)
@@ -94,7 +92,7 @@ struct ShellVisualizer: View {
             VizStageScreen(source: m.liveSource ?? demo, showStats: m.isOn)
                 .id(m.isOn)
             if !m.isOn {
-                Text(L("light.preview", en: "Preview", ja: "プレビュー")).labelStyle(9.5, color: Tokens.ink, tracking: 1.5)
+                Text(L("light.preview", en: "Preview")).labelStyle(9.5, color: Tokens.ink, tracking: 1.5)
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(Tokens.tube)
                     .padding(.top, 38 + Tokens.s2).padding(.leading, Tokens.s3)
@@ -109,16 +107,15 @@ struct ShellVisualizer: View {
 struct ShellElsewhere: View {
     let entry: ShellWindowEntry
     var body: some View {
-        EmptyState(L("shell.win.elsewhere", en: "{name} is open in its own window", ja: "{name} は別ウィンドウで開いています",
+        EmptyState(L("shell.win.elsewhere", en: "{name} is open in its own window",
                      ["name": entry.kind.title]),
                    symbol: "macwindow.on.rectangle",
-                   message: L("shell.win.elsewhereMsg", en: "Show that window, or bring the screen back here.",
-                              ja: "そのウィンドウを表示するか、ここに戻せます。"),
-                   actionTitle: L("shell.win.show", en: "Show window", ja: "ウィンドウを表示")) {
+                   message: L("shell.win.elsewhereMsg", en: "Show that window, or bring the screen back here."),
+                   actionTitle: L("shell.win.show", en: "Show window")) {
             ShellWindows.shared?.focus(entry)
         }
         .overlay(alignment: .bottom) {
-            FlatButton(L("shell.win.back", en: "Back to main window", ja: "メインウィンドウに戻す"), icon: "arrow.uturn.left", kind: .ghost) {
+            FlatButton(L("shell.win.back", en: "Back to main window"), icon: "arrow.uturn.left", kind: .ghost) {
                 ShellWindows.shared?.returnToMain(entry)
             }
             .padding(.bottom, Tokens.s8)
@@ -133,9 +130,8 @@ struct ShellPopOutButton: View {
     var body: some View {
         let open = ShellWindows.shared?.isOpen(kind) == true
         IconButton(open ? "macwindow" : "rectangle.portrait.and.arrow.right", size: 12, active: open,
-                   help: open ? L("shell.win.showOut", en: "Show its window", ja: "そのウィンドウを表示")
-                              : L("shell.win.popTip", en: "Pop out into its own window (e.g. full screen on a projector)",
-                                  ja: "別ウィンドウに切り離す（プロジェクターで全画面表示など）")) {
+                   help: open ? L("shell.win.showOut", en: "Show its window")
+                              : L("shell.win.popTip", en: "Pop out into its own window (e.g. full screen on a projector)")) {
             ShellWindows.shared?.open(kind)
         }
         .uiAnchor("win.pop.\(kind.key)")
@@ -149,13 +145,13 @@ struct ShellPoppedOut: View {
         if let e = ShellWindows.shared?.entry(kind: kind) {
             VStack(spacing: Tokens.s3) {
                 Image(systemName: "macwindow.on.rectangle").font(.system(size: 22)).foregroundStyle(Tokens.faint)
-                Text(L("shell.win.elsewhere", en: "{name} is open in its own window", ja: "{name} は別ウィンドウで開いています",
+                Text(L("shell.win.elsewhere", en: "{name} is open in its own window",
                        ["name": kind.title])).foregroundStyle(Tokens.muted)
                 HStack(spacing: Tokens.s2) {
-                    FlatButton(L("shell.win.show", en: "Show window", ja: "ウィンドウを表示"), icon: "macwindow", compact: true) {
+                    FlatButton(L("shell.win.show", en: "Show window"), icon: "macwindow", compact: true) {
                         ShellWindows.shared?.focus(e)
                     }
-                    FlatButton(L("shell.win.bringBack", en: "Bring back here", ja: "ここに戻す"), icon: "arrow.uturn.left", compact: true) {
+                    FlatButton(L("shell.win.bringBack", en: "Bring back here"), icon: "arrow.uturn.left", compact: true) {
                         ShellWindows.shared?.close(e)
                     }
                 }

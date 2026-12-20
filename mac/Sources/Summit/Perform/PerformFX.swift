@@ -83,8 +83,8 @@ final class PerformFXModel {
 /// Effect names, short labels and the "why" line (EN / JA).
 @MainActor
 enum PerformFXS {
-    private static func t(_ k: String, _ en: String, _ ja: String, _ v: [String: CustomStringConvertible] = [:]) -> String {
-        L("perform.fx." + k, en: en, ja: ja, v)
+    private static func t(_ k: String, _ en: String, _ v: [String: CustomStringConvertible] = [:]) -> String {
+        L("perform.fx." + k, en: en, v)
     }
     static let kinds = ["echo", "ping_pong", "delay", "reverb", "spiral", "flanger", "phaser", "filter", "roll", "trans",
                         "pitch", "vinyl_brake", "helix", "noise"]
@@ -92,103 +92,103 @@ enum PerformFXS {
 
     static func name(_ k: String) -> String {
         switch k {
-        case "echo": return t("echo", "ECHO", "エコー")
-        case "ping_pong": return t("pingPong", "PING PONG", "ピンポン")
-        case "delay": return t("delay", "DELAY", "ディレイ")
-        case "reverb": return t("reverb", "REVERB", "リバーブ")
-        case "spiral": return t("spiral", "SPIRAL", "スパイラル")
-        case "flanger": return t("flanger", "FLANGER", "フランジャー")
-        case "phaser": return t("phaser", "PHASER", "フェイザー")
-        case "filter": return t("filter", "FILTER", "フィルター")
-        case "roll": return t("roll", "ROLL", "ロール")
-        case "trans": return t("trans", "TRANS", "トランス")
-        case "pitch": return t("pitch", "PITCH", "ピッチ")
-        case "vinyl_brake": return t("vinylBrake", "VINYL BRAKE", "ビニールブレーキ")
-        case "helix": return t("helix", "HELIX", "ヘリックス")
-        case "noise": return t("noise", "NOISE", "ノイズ")
+        case "echo": return t("echo", "ECHO")
+        case "ping_pong": return t("pingPong", "PING PONG")
+        case "delay": return t("delay", "DELAY")
+        case "reverb": return t("reverb", "REVERB")
+        case "spiral": return t("spiral", "SPIRAL")
+        case "flanger": return t("flanger", "FLANGER")
+        case "phaser": return t("phaser", "PHASER")
+        case "filter": return t("filter", "FILTER")
+        case "roll": return t("roll", "ROLL")
+        case "trans": return t("trans", "TRANS")
+        case "pitch": return t("pitch", "PITCH")
+        case "vinyl_brake": return t("vinylBrake", "VINYL BRAKE")
+        case "helix": return t("helix", "HELIX")
+        case "noise": return t("noise", "NOISE")
         default: return k.uppercased()
         }
     }
 
     static func why(_ k: String) -> String {
         switch k {
-        case "echo": return t("echoWhy", "Echo repeats the sound on the beat and fades; after OFF the repeats ring out. Use it to leave a track or to fill a gap.", "ビートに合わせて音を繰り返し減衰します。OFF後も残響が続くので、曲の抜けやつなぎに。")
-        case "ping_pong": return t("pingPongWhy", "Ping pong bounces the repeats left and right on the beat. Wide and busy: best on a vocal or a short phrase.", "繰り返しを左右に跳ね返します。広がりが大きいのでボーカルや短いフレーズに。")
-        case "delay": return t("delayWhy", "Delay plays one clean repeat on the beat (little feedback). Adds groove without washing the mix.", "ビートに合わせて一回だけ繰り返します。ミックスを濁さずにグルーヴを足します。")
-        case "reverb": return t("reverbWhy", "Reverb puts the sound in a room; the beat value sets the size. The tail rings after OFF: a smooth way out of a track.", "音に空間を加えます。ビート値で残響の長さ。OFF後も残るので曲の終わりに。")
-        case "spiral": return t("spiralWhy", "Spiral is an echo that smears into a rising wash while the knob is up. Build-ups and breakdowns.", "エコーが渦のように広がります。ビルドアップやブレイクダウンに。")
-        case "flanger": return t("flangerWhy", "Flanger sweeps a jet-like comb over the sound once per beat value. Classic on hats and full mixes.", "ジェット音のようなうねりをビート周期でかけます。ハイハットやミックス全体に。")
-        case "phaser": return t("phaserWhy", "Phaser swirls notches through the sound on the beat. Softer than the flanger; good on pads and vocals.", "ビート周期で音をうねらせます。フランジャーより柔らかく、パッドやボーカルに。")
-        case "filter": return t("filterWhy", "Filter sweeps a resonant low-pass up and down on the beat. LEVEL/DEPTH sets the resonance.", "レゾナンス付きのローパスをビート周期で上下させます。LEVEL/DEPTHでレゾナンス。")
-        case "roll": return t("rollWhy", "Roll loops the last beat value of audio on the grid while it is on; the track keeps playing underneath (slip). Drum fills.", "ONの間、直前のビート分をグリッド上でループします。曲は裏で進みます。ドラムフィルに。")
-        case "trans": return t("transWhy", "Trans chops the sound on and off in time with the beat. Stutters and gated breaks.", "ビートに合わせて音を切ります。スタッターやゲートに。")
-        case "pitch": return t("pitchWhy", "Pitch shifts the sound up or down (±12 semitones) without changing the tempo. Knob centre = no change.", "テンポを変えずに音程を上下（±12半音）。つまみ中央で変化なし。")
-        case "vinyl_brake": return t("vinylBrakeWhy", "Vinyl brake slows the sound to a stop over the beat value, like hitting stop on a turntable. A hard ending.", "ターンテーブルを止めたように、ビート値かけて音が止まります。")
-        case "helix": return t("helixWhy", "Helix catches the current beat value and holds it as a repeating loop that rises in pitch; let go to release it.", "今のビート分をつかまえてループし、音程が上がっていきます。")
-        case "noise": return t("noiseWhy", "Noise adds a filtered white-noise sweep on the beat. Builds tension before a drop.", "フィルターをかけたホワイトノイズを加えます。ドロップ前の盛り上げに。")
+        case "echo": return t("echoWhy", "Echo repeats the sound on the beat and fades; after OFF the repeats ring out. Use it to leave a track or to fill a gap.")
+        case "ping_pong": return t("pingPongWhy", "Ping pong bounces the repeats left and right on the beat. Wide and busy: best on a vocal or a short phrase.")
+        case "delay": return t("delayWhy", "Delay plays one clean repeat on the beat (little feedback). Adds groove without washing the mix.")
+        case "reverb": return t("reverbWhy", "Reverb puts the sound in a room; the beat value sets the size. The tail rings after OFF: a smooth way out of a track.")
+        case "spiral": return t("spiralWhy", "Spiral is an echo that smears into a rising wash while the knob is up. Build-ups and breakdowns.")
+        case "flanger": return t("flangerWhy", "Flanger sweeps a jet-like comb over the sound once per beat value. Classic on hats and full mixes.")
+        case "phaser": return t("phaserWhy", "Phaser swirls notches through the sound on the beat. Softer than the flanger; good on pads and vocals.")
+        case "filter": return t("filterWhy", "Filter sweeps a resonant low-pass up and down on the beat. LEVEL/DEPTH sets the resonance.")
+        case "roll": return t("rollWhy", "Roll loops the last beat value of audio on the grid while it is on; the track keeps playing underneath (slip). Drum fills.")
+        case "trans": return t("transWhy", "Trans chops the sound on and off in time with the beat. Stutters and gated breaks.")
+        case "pitch": return t("pitchWhy", "Pitch shifts the sound up or down (±12 semitones) without changing the tempo. Knob centre = no change.")
+        case "vinyl_brake": return t("vinylBrakeWhy", "Vinyl brake slows the sound to a stop over the beat value, like hitting stop on a turntable. A hard ending.")
+        case "helix": return t("helixWhy", "Helix catches the current beat value and holds it as a repeating loop that rises in pitch; let go to release it.")
+        case "noise": return t("noiseWhy", "Noise adds a filtered white-noise sweep on the beat. Builds tension before a drop.")
         default: return ""
         }
     }
 
     static func colourName(_ k: String) -> String {
         switch k {
-        case "filter": return t("cFilter", "FILTER", "フィルター")
-        case "sweep": return t("cSweep", "SWEEP", "スウィープ")
-        case "space": return t("cSpace", "SPACE", "スペース")
-        case "dub_echo": return t("cDubEcho", "DUB ECHO", "ダブエコー")
-        case "noise": return t("cNoise", "NOISE", "ノイズ")
-        case "crush": return t("cCrush", "CRUSH", "クラッシュ")
-        case "pitch": return t("cPitch", "PITCH", "ピッチ")
-        case "off": return t("cOff", "OFF", "オフ")
+        case "filter": return t("cFilter", "FILTER")
+        case "sweep": return t("cSweep", "SWEEP")
+        case "space": return t("cSpace", "SPACE")
+        case "dub_echo": return t("cDubEcho", "DUB ECHO")
+        case "noise": return t("cNoise", "NOISE")
+        case "crush": return t("cCrush", "CRUSH")
+        case "pitch": return t("cPitch", "PITCH")
+        case "off": return t("cOff", "OFF")
         default: return k.uppercased()
         }
     }
 
     static func colourWhy(_ k: String) -> String {
         switch k {
-        case "filter": return t("cFilterWhy", "Colour filter: turn a channel's knob left for low-pass, right for high-pass; centre is off.", "カラーフィルター：つまみ左でローパス、右でハイパス、中央でオフ。")
-        case "sweep": return t("cSweepWhy", "Sweep: left cuts a notch, right keeps a narrow band; centre is off.", "スウィープ：左でノッチ、右で帯域だけ残します。中央でオフ。")
-        case "space": return t("cSpaceWhy", "Space sends the channel into a reverb (left darker, right brighter); the tail rings when you turn back.", "スペース：チャンネルをリバーブに送ります。戻しても残響が残ります。")
-        case "dub_echo": return t("cDubEchoWhy", "Dub echo: a 3/4-beat echo, darker left, thinner right; repeats keep going when you turn back.", "ダブエコー：3/4拍のエコー。左は暗く、右は細く。戻しても残ります。")
-        case "noise": return t("cNoiseWhy", "Noise adds filtered noise: left low, right high.", "ノイズ：フィルターをかけたノイズを加えます。左は低く、右は高く。")
-        case "crush": return t("cCrushWhy", "Crush: left lowers the bit depth, right lowers the sample rate.", "クラッシュ：左でビット数、右でサンプルレートを下げます。")
-        case "pitch": return t("cPitchWhy", "Pitch: left lowers, right raises the pitch (up to an octave).", "ピッチ：左で下げ、右で上げます（最大1オクターブ）。")
-        default: return t("cOffWhy", "Colour FX are off. Pick a type: each channel then gets one knob for it.", "カラーFXはオフです。種類を選ぶと各チャンネルのつまみで操作できます。")
+        case "filter": return t("cFilterWhy", "Colour filter: turn a channel's knob left for low-pass, right for high-pass; centre is off.")
+        case "sweep": return t("cSweepWhy", "Sweep: left cuts a notch, right keeps a narrow band; centre is off.")
+        case "space": return t("cSpaceWhy", "Space sends the channel into a reverb (left darker, right brighter); the tail rings when you turn back.")
+        case "dub_echo": return t("cDubEchoWhy", "Dub echo: a 3/4-beat echo, darker left, thinner right; repeats keep going when you turn back.")
+        case "noise": return t("cNoiseWhy", "Noise adds filtered noise: left low, right high.")
+        case "crush": return t("cCrushWhy", "Crush: left lowers the bit depth, right lowers the sample rate.")
+        case "pitch": return t("cPitchWhy", "Pitch: left lowers, right raises the pitch (up to an octave).")
+        default: return t("cOffWhy", "Colour FX are off. Pick a type: each channel then gets one knob for it.")
         }
     }
 
-    static var beatFX: String { t("title", "BEAT FX", "ビートFX") }
-    static var colourFX: String { t("colour", "COLOUR", "カラー") }
-    static var on: String { t("on", "ON", "ON") }
-    static var master: String { t("master", "M", "M") }
-    static var all: String { t("all", "ALL", "全体") }
-    static var depth: String { t("depth", "LEVEL", "レベル") }
-    static var ms: String { t("ms", "MS", "MS") }
-    static var collapse: String { t("collapse", "Hide the FX strip (the decks keep their size)", "FXストリップを隠す") }
-    static var expand: String { t("expand", "Show the FX strip: beat FX, stem FX and colour FX", "FXストリップを表示：ビートFX、ステムFX、カラーFX") }
-    static var prepare: String { t("prepare", "PREPARE STEMS", "ステム準備") }
-    static var preparing: String { t("preparing", "PREPARING…", "準備中…") }
-    static var pad: String { t("pad", "PAD", "PAD") }
-    static func unitName(_ u: Int) -> String { u == 2 ? t("padFx", "PAD FX", "パッドFX") : "FX\(u + 1)" }
-    static func tabHelp(_ u: Int) -> String { t("tabHelp", "Show {u} (a dot: it is on)", "{u} を表示（点：オン）", ["u": unitName(u)]) }
-    static func onHelp(_ u: Int) -> String { t("onHelp", "Turn {u} on or off (repeats and reverb ring out after off)", "{u} のオン/オフ（オフ後も残響が残ります）", ["u": unitName(u)]) }
-    static var beatDownHelp: String { t("beatDown", "Shorter beat (halves; Option: 10 ms shorter in MS mode)", "ビートを短く") }
-    static var beatUpHelp: String { t("beatUp", "Longer beat (doubles; Option: 10 ms longer in MS mode)", "ビートを長く") }
-    static var msHelp: String { t("msHelp", "Free time in milliseconds instead of beats (click again to go back to beats)", "ビートの代わりにミリ秒で設定（もう一度押すとビートに戻ります）") }
-    static var depthHelp: String { t("depthHelp", "LEVEL/DEPTH: how much of the effect (drag, scroll; double-click resets)", "LEVEL/DEPTH：効果の量（ドラッグ・スクロール、ダブルクリックでリセット）") }
-    static var pickHelp: String { t("pickHelp", "Choose the effect", "エフェクトを選ぶ") }
-    static func channelHelp(_ c: String) -> String { t("chHelp", "Apply to {c}", "{c} にかける", ["c": c]) }
-    static var masterHelp: String { t("masterHelp", "Apply to the master output (all decks)", "マスター出力（全デッキ）にかける") }
-    static func partHelp(_ p: String) -> String { t("partHelp", "Stem FX: apply only to the {p} of this deck (click again to drop it)", "ステムFX：このデッキの {p} だけにかける", ["p": p]) }
-    static var allHelp: String { t("allHelp", "Apply to the whole channel (all stems)", "チャンネル全体にかける") }
-    static var partMasterReason: String { t("partMaster", "Stem FX work on one deck: choose A–D first (the master has no stems)", "ステムFXはデッキ単位です。先にA〜Dを選んでください") }
-    static func needsStems(_ d: String) -> String { t("needsStems", "Stem FX need stems: deck {d} has none yet, so the effect is held (never put on the whole mix). Prepare stems first.", "ステムFXにはステムが必要です。デッキ {d} にはまだないため、効果は止めています（ミックス全体にはかけません）。先にステムを準備してください。", ["d": d]) }
-    static func noTrack(_ d: String) -> String { t("noTrack", "Deck {d} is empty: load a track to use stem FX", "デッキ {d} は空です。曲を読み込んでください", ["d": d]) }
-    static var colourPick: String { t("colourPick", "Colour FX type (one for all channels); pick the lit one again to turn colour FX off", "カラーFXの種類（全チャンネル共通）。点灯中を再度押すとオフ") }
-    static func colourKnob(_ d: String) -> String { t("colourKnob", "Colour FX on channel {d}: centre is off (double-click to centre)", "チャンネル {d} のカラーFX：中央でオフ（ダブルクリックで中央）", ["d": d]) }
+    static var beatFX: String { t("title", "BEAT FX") }
+    static var colourFX: String { t("colour", "COLOUR") }
+    static var on: String { t("on", "ON") }
+    static var master: String { t("master", "M") }
+    static var all: String { t("all", "ALL") }
+    static var depth: String { t("depth", "LEVEL") }
+    static var ms: String { t("ms", "MS") }
+    static var collapse: String { t("collapse", "Hide the FX strip (the decks keep their size)") }
+    static var expand: String { t("expand", "Show the FX strip: beat FX, stem FX and colour FX") }
+    static var prepare: String { t("prepare", "PREPARE STEMS") }
+    static var preparing: String { t("preparing", "PREPARING…") }
+    static var pad: String { t("pad", "PAD") }
+    static func unitName(_ u: Int) -> String { u == 2 ? t("padFx", "PAD FX") : "FX\(u + 1)" }
+    static func tabHelp(_ u: Int) -> String { t("tabHelp", "Show {u} (a dot: it is on)", ["u": unitName(u)]) }
+    static func onHelp(_ u: Int) -> String { t("onHelp", "Turn {u} on or off (repeats and reverb ring out after off)", ["u": unitName(u)]) }
+    static var beatDownHelp: String { t("beatDown", "Shorter beat (halves; Option: 10 ms shorter in MS mode)") }
+    static var beatUpHelp: String { t("beatUp", "Longer beat (doubles; Option: 10 ms longer in MS mode)") }
+    static var msHelp: String { t("msHelp", "Free time in milliseconds instead of beats (click again to go back to beats)") }
+    static var depthHelp: String { t("depthHelp", "LEVEL/DEPTH: how much of the effect (drag, scroll; double-click resets)") }
+    static var pickHelp: String { t("pickHelp", "Choose the effect") }
+    static func channelHelp(_ c: String) -> String { t("chHelp", "Apply to {c}", ["c": c]) }
+    static var masterHelp: String { t("masterHelp", "Apply to the master output (all decks)") }
+    static func partHelp(_ p: String) -> String { t("partHelp", "Stem FX: apply only to the {p} of this deck (click again to drop it)", ["p": p]) }
+    static var allHelp: String { t("allHelp", "Apply to the whole channel (all stems)") }
+    static var partMasterReason: String { t("partMaster", "Stem FX work on one deck: choose A–D first (the master has no stems)") }
+    static func needsStems(_ d: String) -> String { t("needsStems", "Stem FX need stems: deck {d} has none yet, so the effect is held (never put on the whole mix). Prepare stems first.", ["d": d]) }
+    static func noTrack(_ d: String) -> String { t("noTrack", "Deck {d} is empty: load a track to use stem FX", ["d": d]) }
+    static var colourPick: String { t("colourPick", "Colour FX type (one for all channels); pick the lit one again to turn colour FX off") }
+    static func colourKnob(_ d: String) -> String { t("colourKnob", "Colour FX on channel {d}: centre is off (double-click to centre)", ["d": d]) }
     static func clock(_ bpm: Double, _ ms: Double, _ locked: Bool) -> String {
-        locked ? t("clock", "{b} BPM · {ms} ms", "{b} BPM・{ms} ms", ["b": String(format: "%.1f", bpm), "ms": Int(ms.rounded())])
-               : t("clockFree", "free {ms} ms (no beat grid)", "フリー {ms} ms（グリッドなし）", ["ms": Int(ms.rounded())])
+        locked ? t("clock", "{b} BPM · {ms} ms", ["b": String(format: "%.1f", bpm), "ms": Int(ms.rounded())])
+               : t("clockFree", "free {ms} ms (no beat grid)", ["ms": Int(ms.rounded())])
     }
     static func beatLabel(_ b: Double) -> String {
         switch b {
@@ -208,10 +208,10 @@ private let fxParts: [(Int, String, Color)] = [(1, "V", Color(hex: 0xFF6FB5)), (
 
 @MainActor private func fxPartName(_ bit: Int) -> String {
     switch bit {
-    case 1: return L("perform.fx.pVocal", en: "vocals", ja: "ボーカル")
-    case 2: return L("perform.fx.pDrums", en: "drums", ja: "ドラム")
-    case 4: return L("perform.fx.pBass", en: "bass", ja: "ベース")
-    default: return L("perform.fx.pInst", en: "instruments", ja: "楽器")
+    case 1: return L("perform.fx.pVocal", en: "vocals")
+    case 2: return L("perform.fx.pDrums", en: "drums")
+    case 4: return L("perform.fx.pBass", en: "bass")
+    default: return L("perform.fx.pInst", en: "instruments")
     }
 }
 
@@ -498,7 +498,7 @@ struct PerformFXStrip: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func channelLabel(_ c: Int) -> String { c >= 4 ? L("perform.fx.masterLong", en: "MASTER", ja: "マスター") : performDeckLetter(c) }
+    private func channelLabel(_ c: Int) -> String { c >= 4 ? L("perform.fx.masterLong", en: "MASTER") : performDeckLetter(c) }
     private func partsShort(_ p: Int) -> String { fxParts.filter { p & $0.0 != 0 }.map(\.1).joined(separator: "·") }
     private func partsLong(_ p: Int) -> String { fxParts.filter { p & $0.0 != 0 }.map { fxPartName($0.0) }.joined(separator: " + ") }
 }

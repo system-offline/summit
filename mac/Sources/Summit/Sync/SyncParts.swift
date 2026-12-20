@@ -168,7 +168,7 @@ struct SyncLog: View {
                 .onChange(of: lines.count) { _, n in if n > 0 { proxy.scrollTo(n - 1, anchor: .bottom) } }
                 .onAppear { if !lines.isEmpty { proxy.scrollTo(lines.count - 1, anchor: .bottom) } }
             }
-            FlatButton(L("sync.copyLog", en: "Copy log", ja: "ログをコピー"), icon: "doc.on.doc", kind: .ghost, compact: true) {
+            FlatButton(L("sync.copyLog", en: "Copy log"), icon: "doc.on.doc", kind: .ghost, compact: true) {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
             }
