@@ -70,8 +70,8 @@ final class ZLProbe: NSObject {
                 let c0 = ZLProbe.threadCPU()
                 defer { ZLDriver.ownCPU += ZLProbe.threadCPU() - c0 }
                 let now = CACurrentMediaTime()
-                if a == .afterWaiting { self.passStart = now } else {
-                    self.drainedAt = now
+                if a == .afterWaiting { self.passStart = now; self.wokeAt = now } else {
+                    self.drainedAt = now; self.sleptAt = now
                     if self.passStart > 0 { self.passes.append((self.passStart, (now - self.passStart) * 1000)); self.passStart = 0 }
                 }
             }
@@ -80,6 +80,7 @@ final class ZLProbe: NSObject {
         CFRunLoopAddObserver(CFRunLoopGetMain(), o, .commonModes)
         lastCPU = Self.threadCPU()
         if hidden {
+            startTrace()
             hiddenWindow = view.window
             let t = Timer(timeInterval: period, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.hiddenTick() } }
             t.tolerance = 0
@@ -93,8 +94,76 @@ final class ZLProbe: NSObject {
         link = l
     }
 
+    /// [aklower] SUMMIT_ZEROLAG_TRACE=1: every run-loop activity (any mode) and event dispatch, printed around each frame
+    /// gap over the gate, so a long frame shows whether main was busy, asleep or waiting in another mode.
+    static let traceOn = ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_TRACE"] != nil
+    nonisolated(unsafe) static var trace: [(t: Double, what: String, cpu: Double)] = []
+    private var traceObserver: CFRunLoopObserver?
+    private var monitor: Any?
+    private var lastTick = 0.0
+    static func note(_ s: String) { if traceOn { trace.append((CACurrentMediaTime(), s, threadCPU())) } }
+    private func startTrace() {
+        guard Self.traceOn else { return }
+        let o = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.allActivities.rawValue, true, -1_000_000) { _, a in
+            let m = CFRunLoopCopyCurrentMode(CFRunLoopGetMain()).map { $0.rawValue as String } ?? "?"
+            let n: String
+            switch a {
+            case .entry: n = "entry"; case .beforeTimers: n = "timers"; case .beforeSources: n = "sources"
+            case .beforeWaiting: n = "sleep"; case .afterWaiting: n = "wake"; case .exit: n = "exit"; default: n = "?"
+            }
+            ZLProbe.note("\(n) \(m == "kCFRunLoopDefaultMode" ? "default" : m == "NSEventTrackingRunLoopMode" ? "tracking" : m)")
+        }
+        traceObserver = o
+        // Every mode the main run loop runs in, not only the common ones: a private-mode wait shows up too.
+        CFRunLoopAddObserver(CFRunLoopGetMain(), o, .commonModes)
+        for m in ["kCFRunLoopDefaultMode", "NSEventTrackingRunLoopMode", "NSModalPanelRunLoopMode", "com.apple.TSMRunLoopMode",
+                  "NSTextInputContextRunLoopMode", "_kCFRunLoopRunModeNotFound"] where !["kCFRunLoopDefaultMode", "NSEventTrackingRunLoopMode", "NSModalPanelRunLoopMode"].contains(m) {
+            CFRunLoopAddObserver(CFRunLoopGetMain(), o, CFRunLoopMode(rawValue: m as CFString))
+        }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .leftMouseDown, .leftMouseUp]) { e in
+            ZLProbe.note("event \(e.type.rawValue)\(e.type == .keyDown || e.type == .keyUp ? " " + (e.characters ?? "") : "")"); return e
+        }
+    }
+    private func traceGap(_ now: Double) {
+        guard Self.traceOn, lastTick > 0, (now - lastTick) * 1000 > 12.3 else { return }
+        var out = String(format: "zerolag trace: frame gap %.1f ms\n", (now - lastTick) * 1000)
+        var prev = lastTick, pc = Self.trace.last { $0.t <= lastTick }?.cpu ?? 0
+        for e in Self.trace where e.t >= lastTick - 0.002 && e.t <= now {
+            out += String(format: "  +%6.2f ms (dt %5.2f, cpu %5.2f) %@\n", (e.t - lastTick) * 1000, (e.t - prev) * 1000, (e.cpu - pc) * 1000, e.what)
+            prev = e.t; pc = e.cpu
+        }
+        out += String(format: "  +%6.2f ms (dt %5.2f, cpu %5.2f) this tick\n", (now - lastTick) * 1000, (now - prev) * 1000, (Self.threadCPU() - pc) * 1000)
+        print(out)
+    }
+
+    /// [aklower] The main thread's last sleep (run loop waiting) and wake, for the idle-late tick rule below.
+    private var sleptAt = 0.0, wokeAt = 0.0
+    /// Ticks that fired late only because the OS woke the idle main thread late (not the app's time): counted.
+    private(set) var idleLate = 0
+    /// SUMMIT_ZEROLAG_STRICT=1: every late tick counts in full (the old rule), for A/B.
+    static let strictTicks = ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_STRICT"] != nil
+
     private func hiddenTick() {
         let now = CACurrentMediaTime()
+        traceGap(now)
+        // [aklower] The 120 Hz timer is the harness's stand-in for the display: when the main thread slept through the
+        // frame deadline (idle, nothing to do) and the OS woke it late for this tick, the app wasn't late: AppKit commits
+        // its frame when the run loop goes to sleep, and the render server's vsync doesn't wait on an idle app. The frame
+        // counts at the deadline (or when the main thread went idle, if later), plus this tick's own drawing. A tick
+        // late because the main thread was busy still counts in full.
+        let deadline = lastTick + period
+        var presentAt = now
+        if !Self.strictTicks, lastTick > 0, now - deadline > period * 0.25, wokeAt > sleptAt, sleptAt < now, now - wokeAt < 0.001, wokeAt > deadline {
+            presentAt = max(deadline, sleptAt)
+            idleLate += 1
+            if Self.traceOn { Self.note(String(format: "idle-late tick: slept %.2f ms before the deadline, woke %.2f ms after", (deadline - sleptAt) * 1000, (wokeAt - deadline) * 1000)) }
+        }
+        if Self.traceOn, lastTick > 0, now - deadline > period * 0.5 {
+            print(String(format: "zerolag late tick %.2f ms: slept %.2f woke %.2f (rel. deadline), now-woke %.3f, idleLate %@", (now - lastTick) * 1000,
+                         (sleptAt - deadline) * 1000, (wokeAt - deadline) * 1000, (now - wokeAt) * 1000, presentAt < now ? "yes" : "no"))
+        }
+        lastTick = now
+        if Self.traceOn, Self.trace.count > 20_000 { Self.trace.removeFirst(10_000) }
         let cpu = Self.threadCPU()
         ticks.append((now, (cpu - lastCPU) * 1000))
         let inputs = pending.filter { $0 < drainedAt }
@@ -103,10 +172,12 @@ final class ZLProbe: NSObject {
         ZLDriver.ownCPU += d0 - cpu
         hiddenWindow?.displayIfNeeded()   // the app's frame (what AppKit does for a visible window)
         CATransaction.flush()
+        if Self.traceOn { Self.note(String(format: "frame (display+flush %.2f ms)", (CACurrentMediaTime() - now) * 1000)) }
         let end = CACurrentMediaTime()
         lastCPU = Self.threadCPU()
-        for p in inputs { frameLatency.append((p, end)) }
-        lock.withLock { _presented.append(Sample(tick: now, at: now)) }
+        let at = presentAt + (end - now)   // the frame's own drawing (display + flush) on top
+        for p in inputs { frameLatency.append((p, min(end, at))) }
+        lock.withLock { _presented.append(Sample(tick: now, at: min(now, at))) }
     }
 
     func stop() {

@@ -208,6 +208,7 @@ import SwiftUI
         if pending != nil { commitNow() }
     }
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        if sel == #selector(NSResponder.insertTab(_:)) || sel == #selector(NSResponder.insertBacktab(_:)) { KeyLoop.willTab() }
         let key: FlatSearchKey? = sel == #selector(NSResponder.moveUp(_:)) ? .up : sel == #selector(NSResponder.moveDown(_:)) ? .down
             : sel == #selector(NSResponder.insertNewline(_:)) ? .return : sel == #selector(NSResponder.cancelOperation(_:)) ? .escape : nil
         if let key { commitNow(); if onKey(key) { return true } }
@@ -247,6 +248,34 @@ public enum FlatSearchKey: Sendable { case up, down, `return`, escape }
     }
     override public func textDidChange(_ n: Notification) { super.textDidChange(n); box?.textChanged() }
     override public func textDidEndEditing(_ n: Notification) { super.textDidEndEditing(n); box?.endedEditing() }
+    override public var nextValidKeyView: NSView? { KeyLoop.next(self) { super.nextValidKeyView } }
+    override public var previousValidKeyView: NSView? { KeyLoop.previous(self) { super.previousValidKeyView } }
+}
+
+/// [aklower] Focusing a text field runs AppKit's password-AutoFill heuristic (`NSAutoFillHeuristicController`): on the
+/// next run-loop turn it asks the field for its previous and next valid key views, and with no explicit key loop AppKit
+/// finds them by gathering and geometrically sorting every view in the window. In Perform's window that was about half
+/// of a click-to-focus (2-4 ms, more under load): the typing scenarios' one long frame. Search fields are never
+/// credentials, so outside a real Tab / Shift-Tab they answer from their explicit key loop only (`nextKeyView`), and the
+/// full search runs only when the user tabs (`KeyLoop.tabbing`, set by the field editor's insertTab / insertBacktab).
+@MainActor public enum KeyLoop {
+    /// True while a Tab / Shift-Tab moves the focus (the window asks for the real key-view neighbours then).
+    public static var tabbing = false
+    /// Off: always AppKit's full answer (tests compare).
+    public static var cheap = true
+    /// The field editor is about to move the focus (insertTab / insertBacktab): the real answer until the next turn.
+    public static func willTab() {
+        tabbing = true
+        RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { tabbing = false } }
+    }
+    public static func next(_ v: NSView, _ full: () -> NSView?) -> NSView? {
+        if !cheap || tabbing { return full() }
+        return v.nextKeyView.flatMap { $0.canBecomeKeyView ? $0 : nil }
+    }
+    public static func previous(_ v: NSView, _ full: () -> NSView?) -> NSView? {
+        if !cheap || tabbing { return full() }
+        return v.previousKeyView.flatMap { $0.canBecomeKeyView ? $0 : nil }
+    }
 }
 
 /// `@FocusState` for a `NativeSearchField` (an AppKit field SwiftUI's focus system doesn't see). Keep one in `@State`;
