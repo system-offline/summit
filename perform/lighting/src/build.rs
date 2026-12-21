@@ -175,10 +175,9 @@ pub fn build_frame(bp: &BuildParams, p: f32, beats_left: f64, beat: f64, idx: us
             let depth = (x * s / 0.8).min(1.0); // full gating over the last fifth at strobe 1
             let gated = if on { 1.0 } else { 0.0 };
             level = level * (1.0 - depth) + gated * depth;
-            if on {
-                for c in 0..6 {
-                    color[c] += (WHITE[c] - color[c]) * depth;
-                }
+            if on && depth > 0.0 {
+                // the flash is white, not a blend: a part-white red is pink (the level ramps with depth)
+                color = WHITE;
             }
         }
     }

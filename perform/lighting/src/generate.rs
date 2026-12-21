@@ -1042,8 +1042,9 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     movement: p.movement.clamp(0.0, 1.0),
                     tension: drama > 0.85 && sec.energy < 0.5,
                     // [schemes] with a scheme the build peaks in its own hue (white is punctuation,
-                    // ≈ 10 % of the light on the reference board), not a wash to white
-                    desaturate: if splan.is_some() { 0.15 + 0.2 * drama } else { 0.4 + 0.6 * drama },
+                    // ≈ 10 % of the light on the reference board: the strobe flashes and the hit), not a
+                    // wash to white. Any wash of a saturated scheme colour is a pastel (red → pink), so none.
+                    desaturate: if splan.is_some() { 0.0 } else { 0.4 + 0.6 * drama },
                     // the black hold and the drop hit are their own accent cues
                     release: crate::build::BuildRelease::Straight,
                     fog: false,
@@ -1055,9 +1056,10 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 c.effect = Some(Effect::Build(bp));
                 ctx.accents.push(c);
                 why.push(format!(
-                    "build over the last {} bars: chase 1 → ⅛ beat, {}wash to white{}",
+                    "build over the last {} bars: chase 1 → ⅛ beat, {}{}{}",
                     ((drop_b - st) / 4.0).round(),
                     if drama > 0.85 && sec.energy < 0.5 { "room dims, " } else { "swell, " },
+                    if splan.is_some() { "held in the scheme's hue" } else { "wash to white" },
                     if strobe > 0.0 { ", strobe ramping" } else { "" }
                 ));
             } else if strobe >= 0.25 && sec.kind == SectionKind::Build && !crate::rows::off(p, crate::rows::Row::Builds) {
@@ -1085,7 +1087,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     strobe: strobe * (0.3 + 0.4 * drama),
                     movement: p.movement.clamp(0.0, 1.0),
                     tension: false,
-                    desaturate: if splan.is_some() { 0.1 + 0.2 * drama } else { 0.3 + 0.5 * drama }, // [schemes]
+                    desaturate: if splan.is_some() { 0.0 } else { 0.3 + 0.5 * drama }, // [schemes] no pastel wash
                     release: crate::build::BuildRelease::Straight,
                     fog: false,
                     colors: vec![palc[0], palc[1]],

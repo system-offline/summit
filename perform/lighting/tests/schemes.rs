@@ -303,3 +303,83 @@ fn generation_stays_fast() {
     assert!(ms < 60.0, "{ms} ms (debug); release target < 5 ms");
     assert_eq!(LIBRARY.len(), 28);
 }
+
+// ------------------------------------------------------------------ [redfix] saturated stays saturated
+
+/// Every lit fixture over a whole rendered show: (wedge?, rgb, w, a) per frame (DMX values on MAIN).
+fn sweep(show: &Show, mut each: impl FnMut(bool, [u8; 3], u8, u8, f64)) {
+    let v = main_venue();
+    let mut r = Renderer::new(v.clone());
+    r.tuning = OutputTuning::with_calibration(&v, &CalibrationFile::default());
+    r.decks[0] = Some(DeckShow { show: Arc::new(r.prepare(show.clone())), gen: Some(1) });
+    let st = Settings { autoloop: None, ..Default::default() };
+    let end = show.to_ms(show.sections.last().unwrap().end) / 1000.0;
+    let (mut t, mut k) = (0.0, 0);
+    while t < end {
+        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: t, rate: 1.0, volume: 1.0, bpm: show.meta.bpm, beat_offset: 0.0, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+        let inp = MixInput { decks: perform_lighting::render::pad2([d, DeckInput::default()]), crossfader: 0.5, published_at: 0.0 };
+        let u = r.render(&inp, k as f64 / 15.0, &st).to_vec();
+        for fi in 0..v.fixtures.len() {
+            let ch = |kind| channel(&v, &u, fi, kind).unwrap_or(0);
+            if ch(ChannelKind::Intensity) < 8 {
+                continue;
+            }
+            each(v.fixtures[fi].has(ChannelKind::Uv), [ch(ChannelKind::Red), ch(ChannelKind::Green), ch(ChannelKind::Blue)], ch(ChannelKind::White), ch(ChannelKind::Amber), t);
+        }
+        t += 1.0 / 15.0;
+        k += 1;
+    }
+}
+
+/// User report: blood red looked pinkish. A build's wash to white turned the scheme's red into a pink over its
+/// last bars (255,90,90), and the build strobe's flashes were part-white blends. Now: red stays red, white only
+/// as white (strobe flashes, hits).
+#[test]
+fn blood_red_never_goes_pink() {
+    for style in ["club", "big_room"] {
+        let (_, s) = with(style, |p| p.scheme = "blood_red".into());
+        let (mut lit, mut white) = (0, 0);
+        sweep(&s, |wedge, [r, g, b], w, a, t| {
+            if r.max(g).max(b).max(w) < 8 {
+                return;
+            }
+            lit += 1;
+            let is_white = (g > 200 && b > 200) || w > 200;
+            if is_white {
+                white += 1;
+                return;
+            }
+            assert!(g <= 2 && w <= 2 && a <= 2 && b <= 40 && r >= 100, "{style} t={t:.2} wedge={wedge}: blood red sent {r} {g} {b} w{w} a{a}");
+        });
+        assert!(lit > 1000 && (white as f32) < 0.15 * lit as f32, "{style}: white is punctuation ({white} of {lit})");
+    }
+}
+
+/// The other one-hue schemes: no pastels (a saturated colour washed part-way to white) on any frame.
+#[test]
+fn monochrome_schemes_stay_saturated() {
+    for id in ["congo", "sodium", "mono_teal", "mono_magenta", "uv_punch"] {
+        let (_, s) = with("club", |p| p.scheme = id.into());
+        sweep(&s, |wedge, c, w, _a, t| {
+            let (hi, lo) = (*c.iter().max().unwrap() as f32, *c.iter().min().unwrap() as f32);
+            // (rose, the magenta scheme's accent, is 255,55,125 by design)
+            if hi < 8.0 || lo > 180.0 || w > 150 {
+                return; // dark, or a white / warm-white punctuation
+            }
+            assert!(lo <= 0.25 * hi, "{id} t={t:.2} wedge={wedge}: pastel {c:?} w{w}");
+        });
+    }
+}
+
+/// A colour-set theme over a show without a scheme: its generated builds keep the theme's colours.
+#[test]
+fn themed_builds_do_not_wash_to_white() {
+    use perform_lighting::colorsets::{derive, ColorSet, ColorTheme};
+    let (_, s) = with("club", |p| p.scheme = "off".into());
+    let builds = |s: &Show| s.tracks.iter().flat_map(|t| &t.cues).filter_map(|c| if let Some(Effect::Build(b)) = &c.effect { Some(b.desaturate) } else { None }).collect::<Vec<_>>();
+    assert!(builds(&s).iter().any(|d| *d > 0.1), "classic shows still wash");
+    let theme = ColorTheme { id: "red".into(), name: "Red".into(), colors: vec![[255, 0, 0], [170, 0, 10]] };
+    let set = ColorSet { id: "x".into(), name: "x".into(), themes: vec![theme.clone()] };
+    let d = derive(&s, &set, &theme, Some(&main_venue()));
+    assert!(builds(&d).iter().all(|d| *d == 0.0));
+}
