@@ -142,11 +142,18 @@ final class CtlModel {
     }
 
     /// Hook from PerformModel.startAudio: put the user's saved map on the auto-connected controller.
+    /// [warmups] Off the main thread on the poll queue (the saved maps' files + the engine's state and map.set: ~10 ms
+    /// in Perform's first show at launch); the list is published on main. Polls run after it on the same queue.
     func engineStarted(_ e: Engine) {
-        loadSaved()
-        guard let st = try? ControllerAPI.call(e, "state", as: ControllerEngineState.self) else { return }
-        if let user = saved.first(where: { $0.id == "user-" + st.map.id || ($0.ports ?? []) == st.map.ports }) {
-            _ = try? ControllerAPI.call(e, "map.set", key: "map", value: user, as: Bool.self)
+        let dir = Self.dir
+        pollQueue.async {
+            let list = Self.readSaved(dir)
+            if let st = try? ControllerAPI.call(e, "state", as: ControllerEngineState.self),
+               let user = list.first(where: { $0.id == "user-" + st.map.id || ($0.ports ?? []) == st.map.ports }) {
+                _ = try? ControllerAPI.call(e, "map.set", key: "map", value: user, as: Bool.self)
+            }
+            RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { CtlModel.shared.saved = list } }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
         }
     }
 

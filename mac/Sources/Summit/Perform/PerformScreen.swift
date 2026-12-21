@@ -76,7 +76,10 @@ struct PerformScreen: View {
         if flags.contains("drag") { model.demoDrag = true }
         if flags.contains("decks4") { model.deckCount = 4 }   // [decks] snapshots
         if flags.contains("decks2") { model.deckCount = 2 }
-        if !model.audioOffPref || flags.contains("demo") { model.startAudio() }
+        // [warmups] Off the main thread unless a demo below loads tracks now (load starts / waits for it anyway).
+        if flags.contains("demo") { model.startAudio() } else if !model.audioOffPref {
+            if Prewarm.enabled { model.startAudioInBackground() } else { model.startAudio() }   // UI QA: at once, as before
+        }
         if flags.contains("demo") && model.trackIDs.allSatisfy({ $0 == nil }) { demo(play: !flags.contains("paused")) }
         if flags.contains("regrid") { GridEditRefresh.snapshotDemo(model, core: app.core.core) { browser.setQuery($0) } }   // [cuesgrid] grid edit → deck + row
         if flags.contains("fx") {   // [fx] snapshots: units and colour FX set up

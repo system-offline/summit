@@ -53,19 +53,30 @@ import SwiftUI
         zoomButtons = PKZoomButtons(model: model, state: state)
         // Same subview order as the one-block build: header, alert, FX, lower, lanes, zoom buttons, decks; rows below all.
         for v in [header!, alert!, zoomButtons!] as [NSView] { addSubview(v) }
-        parts = [{ [unowned self] in self.makeFX() }, { [unowned self] in self.makeLower() }]
-        // Every deck the engine has, made once (hidden until shown): a 2 → 4 switch builds nothing.
-        for d in 0..<PerformModel.maxDecks { parts.append { [unowned self] in self.show(self.deck(d), false); self.show(self.lane(d), false) } }
+        parts = [{ [unowned self] in self.makeFX() }, { [unowned self] in self.makeLower(sliced: sliced) },
+                 { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.prepareTable() },
+                 { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.makeTable() },
+                 { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.warmTable() }]
+        // Every deck the engine has, made once (hidden until shown): a 2 → 4 switch builds nothing. One slice each
+        // for a deck and its lane (the first deck: 3 ms, its lane 2 ms, cold).
+        for d in 0..<PerformModel.maxDecks {
+            parts.append { [unowned self] in self.overviews[d] = PerformWaveView(kind: .overview, deck: d) }   // its overview first
+            parts.append { [unowned self] in self.premade[d] = PKDeckView(d: d, model: self.model, state: self.state, overview: self.overviews.removeValue(forKey: d)) }   // made, then put in
+            parts.append { [unowned self] in self.show(self.deck(d), false) }
+            parts.append { [unowned self] in self.show(self.lane(d), false) }
+        }
         // Mixers are made when their row shows (a hidden one's SwiftUI fidelity line would still report its anchor).
         parts.append { [unowned self] in for p in 0..<(PerformModel.maxDecks + 1) / 2 { _ = self.row(p) } }
         if !sliced { finishBuild() }
     }
     private var parts: [() -> Void] = []
-    /// The next part of a sliced build; false when every part is made.
+    private var premade: [Int: PKDeckView] = [:]
+    private var overviews: [Int: PerformWaveView] = [:]
+    /// The next part of a sliced build; false when there was none left.
     @discardableResult func buildNext() -> Bool {
         guard !parts.isEmpty else { return false }
         parts.removeFirst()()
-        return !parts.isEmpty
+        return true
     }
     var isBuilt: Bool { parts.isEmpty }
     func finishBuild() { while buildNext() {} }
@@ -91,7 +102,7 @@ import SwiftUI
         addSubview(fx, positioned: .below, relativeTo: zoomButtons)   // before the didSet: it then adds nothing
         fxSlot = fx
     }
-    private func makeLower() {
+    private func makeLower(sliced: Bool) {
         // [aklower] the browser area is AppKit (PerformBrowserPaneView: playlists · header · table · footer, and the
         // Controller panel, a SwiftUI island made only while it's open).
         let lower: NSView
@@ -100,7 +111,7 @@ import SwiftUI
             l.sizingOptions = []    // placed by frame: a 2 ⇄ 4 switch only resizes it
             lower = l
         } else {
-            let pane = PerformBrowserPaneView(model: model, state: browser)
+            let pane = PerformBrowserPaneView(model: model, state: browser, deferTable: sliced)
             pane.launchLabel = "perform pane"
             pane.ui = ui
             pane.app = state.app; pane.library = state.app?.library; pane.playlists = state.app?.playlists
@@ -232,7 +243,7 @@ import SwiftUI
 
     private func deck(_ d: Int) -> PKDeckView {
         while decks.count <= d {
-            let v = PKDeckView(d: decks.count, model: model, state: state)
+            let v = premade.removeValue(forKey: decks.count) ?? PKDeckView(d: decks.count, model: model, state: state)
             decks.append(v)
             addSubview(v)
             if !state.shown { suspendSinks(v, true) }

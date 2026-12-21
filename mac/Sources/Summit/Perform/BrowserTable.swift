@@ -84,6 +84,10 @@ struct PerformBrowserTable: NSViewRepresentable {
 
     /// [aklower] The scroll view + table for a coordinator (the AppKit browser pane builds it without SwiftUI).
     @MainActor static func makeScroll(_ c: Coordinator, _ p: PerformBrowserTable) -> NSScrollView {
+        wrap(makeTable(c), c, p)
+    }
+    /// [warmups] The two halves of `makeScroll` (a sliced build makes them in separate run-loop turns).
+    @MainActor static func makeTable(_ c: Coordinator) -> PerformBrowserNSTable {
         let table = PerformBrowserNSTable()
         table.coordinator = c
         table.style = .plain
@@ -121,6 +125,9 @@ struct PerformBrowserTable: NSViewRepresentable {
         }
         table.autosaveName = "Perform.Browser2"
         table.autosaveTableColumns = true
+        return table
+    }
+    @MainActor static func wrap(_ table: PerformBrowserNSTable, _ c: Coordinator, _ p: PerformBrowserTable, update: Bool = true) -> NSScrollView {
         let scroll = PerformFitScrollView()
         scroll.documentView = table
         scroll.hasVerticalScroller = true
@@ -132,7 +139,7 @@ struct PerformBrowserTable: NSViewRepresentable {
         scroll.contentView.backgroundColor = NSTokens.bg
         scroll.appearance = NSAppearance(named: .darkAqua)
         c.table = table
-        c.update(p, force: true)
+        if update { c.update(p, force: true) }   // [warmups] else the caller's next slice does it
         FastRowPrefetch.attach(table) { [weak c] row in c?.cells(row) ?? [] }   // [aklower] rows ahead, prepared while idle
         if ProcessInfo.processInfo.environment["SUMMIT_PERFORM_AUTOSCROLL"] != nil { c.startAutoScroll(scroll) }
         return scroll

@@ -163,15 +163,19 @@ final class AudioOutputModel {
         guard !listening else { return }
         listening = true
         if UITest.isRequested || ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil { return }
-        refresh(initial: true)
-        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
-                                              mElement: kAudioObjectPropertyElementMain)
-        let block: AudioObjectPropertyListenerBlock = { _, _ in
-            Task { @MainActor in AudioOutputModel.shared.refresh(initial: false) }
+        // [warmups] Registered on the device queue, not main (the first CoreAudio call loads the HAL: 17 ms on main in
+        // Perform's first show), then the first list: same serial queue, so no change between the two is missed.
+        Self.queue.async {
+            var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
+                                                  mElement: kAudioObjectPropertyElementMain)
+            let block: AudioObjectPropertyListenerBlock = { _, _ in
+                Task { @MainActor in AudioOutputModel.shared.refresh(initial: false) }
+            }
+            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, Self.queue, block)
+            addr.mSelector = kAudioHardwarePropertyDefaultOutputDevice
+            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, Self.queue, block)
         }
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, Self.queue, block)
-        addr.mSelector = kAudioHardwarePropertyDefaultOutputDevice
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, Self.queue, block)
+        refresh(initial: true)
     }
 
     /// Enumerate off the main thread, then publish.

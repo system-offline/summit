@@ -117,12 +117,12 @@ import SwiftUI
         var audioOn = false
     }
 
-    init(d: Int, model: PerformModel, state: PKScreenState) {
+    init(d: Int, model: PerformModel, state: PKScreenState, overview: PerformWaveView? = nil) {
         self.d = d; self.model = model; self.state = state
         letter = PKLabel(performDeckLetter(d), font: PKFont.display(15), color: PKColor.deck(d), align: .center)
         pair = PKPairBadge(d: d, model: model)
         fidelity = PKFidelityDot(d: d, state: state)
-        overview = PerformWaveView(kind: .overview, deck: d)
+        self.overview = overview ?? PerformWaveView(kind: .overview, deck: d)   // [warmups] made ahead by a sliced build
         stems = PKStemsRow(d: d, model: model, state: state)
         rangePicker = PKRangePicker(d: d, model: model)
         weak var me: PKDeckView?

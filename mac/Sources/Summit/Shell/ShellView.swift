@@ -453,10 +453,10 @@ final class SidebarDividerView: NSView {
         return true
     }
     private var slicingShown: Screen?
-    private func sliceThenShow(_ s: Screen) {
+    private func sliceThenShow(_ s: Screen, _ n: Int = 0) {
         ShellRunLoop.next { [weak self] in
             guard let self else { return }
-            if Prewarm.timedValue("screen \(s.rawValue) slice", { self.kept.buildSlice(s) }) { self.sliceThenShow(s) } else { self.slicingShown = nil; self.update() }
+            if Prewarm.timedValue("screen \(s.rawValue) slice \(n)", { self.kept.buildSlice(s) }) { self.sliceThenShow(s, n + 1) } else { self.slicingShown = nil; self.update() }
         }
     }
 

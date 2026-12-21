@@ -306,10 +306,40 @@ final class PerformBrowserPaneView: RailBox {
     private var extras: NSHostingView<AnyView>?   // shift bar + tag chips (only while they have something to show)
     private let line1 = RailHairline(), line2 = RailHairline()
     // table
-    private var coordinator: PerformBrowserTable.Coordinator!
+    // [warmups] Made at the end of init, or (`deferTable`) on first use / `makeTable()`: Perform's sliced build makes
+    // the table in a slice of its own (4.7 ms of a 6.5 ms pane build).
+    private var tableCoordinator: PerformBrowserTable.Coordinator?
+    private var tableScroll: NSScrollView?
+    private var tableDeferred = false
+    private var coordinator: PerformBrowserTable.Coordinator! { makeTable(); return tableCoordinator }
     /// Tests: the ids of the rows the table shows now.
     var shownRowIDs: [String] { coordinator.rows.map(\.id) }
-    private(set) var scroll: NSScrollView!
+    var scroll: NSScrollView! { makeTable(); return tableScroll }
+    private var pendingTable: PerformBrowserNSTable?
+    /// The table view and its columns, not yet in a scroll view (a slice of its own; `makeTable` finishes it).
+    func prepareTable() {
+        guard tableScroll == nil, pendingTable == nil else { return }
+        let c = PerformBrowserTable.Coordinator(tableConfig(rows: [], match: nil, editable: nil, canReorder: false))
+        tableCoordinator = c
+        pendingTable = PerformBrowserTable.makeTable(c)
+    }
+    func makeTable() {
+        guard tableScroll == nil else { return }
+        prepareTable()
+        let cfg = tableConfig(rows: [], match: nil, editable: nil, canReorder: false)
+        guard let c = tableCoordinator, let t = pendingTable else { return }
+        pendingTable = nil
+        let sv = PerformBrowserTable.wrap(t, c, cfg, update: !tableDeferred)   // deferred: `warmTable` updates it
+        tableScroll = sv
+        if footer.superview === self { addSubview(sv, positioned: .below, relativeTo: footer) } else { addSubview(sv) }
+        sv.uiAnchor("br.table")
+        needsLayout = true
+    }
+    /// [warmups] The table's first update (cold: 5.3 ms in the pane's first refresh), with the empty first config, in
+    /// a slice of its own; the refresh then only applies what changed.
+    func warmTable() {
+        coordinator.update(tableConfig(rows: [], match: nil, editable: nil, canReorder: false), force: true)
+    }
     private var empty: NSHostingView<AnyView>?
     // footer
     let footer = RailBox()
@@ -318,7 +348,7 @@ final class PerformBrowserPaneView: RailBox {
 
     /// Another screen's browser (Lighting's tab): `sidebarShown = false`, no `ui` (no Controller panel), and it
     /// doesn't take `current` (Perform's tests drive that one).
-    init(model: PerformModel, state: PerformBrowserState, registerAsCurrent: Bool = true) {
+    init(model: PerformModel, state: PerformBrowserState, registerAsCurrent: Bool = true, deferTable: Bool = false) {
         self.model = model
         self.state = state
         sidebar = PerformSidebarView(state: state, model: model)
@@ -345,10 +375,8 @@ final class PerformBrowserPaneView: RailBox {
         pair.onRefuse = { [weak self] in self?.refuse(self?.pair) }
         addSubview(line1); addSubview(line2)
         // Table.
-        let cfg = tableConfig(rows: [], match: nil, editable: nil, canReorder: false)
-        coordinator = PerformBrowserTable.Coordinator(cfg)
-        scroll = PerformBrowserTable.makeScroll(coordinator, cfg)
-        addSubview(scroll)
+        tableDeferred = deferTable
+        if !deferTable { makeTable() }
         // Footer.
         addSubview(footer)
         for v in [footLeft, footNote, footHint, newFrom, tagSel, clearSel] as [NSView] { footer.addSubview(v) }
@@ -363,7 +391,6 @@ final class PerformBrowserPaneView: RailBox {
         header.uiAnchor("br.header"); title.uiAnchor("br.title"); search.uiAnchor("br.search")
         matches.uiAnchor("br.matches"); shiftBox.uiAnchor("br.shift"); pairs.uiAnchor("br.pairs")
         tags.uiAnchor("perf.tagFilter"); pair.uiAnchor("br.pair"); legend.uiAnchor("br.legend")
-        scroll.uiAnchor("br.table")
         if registerAsCurrent { Self.current = self }
         recordsLaunch = registerAsCurrent
     }
@@ -392,7 +419,8 @@ final class PerformBrowserPaneView: RailBox {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard window != nil else { return }
-        refresh()
+        // [warmups] Put in hidden (a sliced / ahead build): the first refresh in a run-loop turn of its own.
+        if Prewarm.enabled, isHiddenOrVeiled { scheduleRefresh() } else { refresh() }
         installHook()
         prewarmSearch()
         if !started, let library {
@@ -467,6 +495,7 @@ final class PerformBrowserPaneView: RailBox {
     private var scheduled = false
     func scheduleRefresh() {
         guard !scheduled else { return }
+        if tableDeferred, tableScroll == nil, window == nil { return }   // [warmups] its window refreshes it (sliced build)
         scheduled = true
         onMainLoop { [weak self] in self?.refresh() }
     }
@@ -490,6 +519,7 @@ final class PerformBrowserPaneView: RailBox {
             onMainLoop { self?.scheduleRefresh() }
         }
     }
+
 
     // MARK: model → views
 

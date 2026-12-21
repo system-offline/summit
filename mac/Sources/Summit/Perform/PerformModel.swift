@@ -355,13 +355,54 @@ final class PerformModel {
     /// Start the engine if it isn't running (first visit; Start audio; loading a track).
     func startAudio() {
         guard engine == nil else { return }
+        if let p = pendingEngine {   // [warmups] a background start is under way: take its engine (one device open)
+            pendingEngine = nil
+            p.done.wait()
+            adopt(p.result)
+            return
+        }
+        adopt(Result { try Engine(engineConfig()) })
+    }
+
+    /// [warmups] Perform's first show: the engine is made off the main thread (`Engine` may be created on any thread;
+    /// 4 ms with the null output, more opening a device), then adopted on main. A `startAudio()` meanwhile waits
+    /// for it instead of opening a second one.
+    func startAudioInBackground() {
+        guard engine == nil, pendingEngine == nil else { return }
+        let cfg = engineConfig()
+        let p = PendingEngine()
+        pendingEngine = p
+        DispatchQueue.global(qos: .userInitiated).async {
+            p.result = Result { try Engine(cfg) }
+            p.done.signal()
+            onMainLoop { [weak self] in
+                guard let self, self.pendingEngine === p else { return }   // startAudio() took it already
+                self.pendingEngine = nil
+                self.adopt(p.result)
+            }
+        }
+    }
+    private final class PendingEngine: @unchecked Sendable {
+        var result: Result<Engine, Error> = .failure(CancellationError())
+        let done = DispatchSemaphore(value: 0)
+    }
+    @ObservationIgnored private var pendingEngine: PendingEngine?
+
+    /// The engine's config, with the picked output handed over before its first open.
+    private func engineConfig() -> Engine.Config {
         let env = ProcessInfo.processInfo.environment
         // UI tests never open the real output, however they were launched (uiqa.sh, a debugger, a bare test binary).
         let null = Self.isSnapshot || env["SUMMIT_PERFORM_OUTPUT"] == "null" || env["SUMMIT_UIQA"] != nil
+        let out = AudioOutputModel.shared   // [audioout] first open already on the picked device
+        if !null { Engine.setInitialOutputPick(device: out.choice.uid, pairs: out.choice.pairs) }
+        return null ? .null : Engine.Config()
+    }
+
+    private func adopt(_ r: Result<Engine, Error>) {
+        guard engine == nil else { return }
         do {
-            let out = AudioOutputModel.shared   // [audioout] first open already on the picked device
-            if !null { Engine.setInitialOutputPick(device: out.choice.uid, pairs: out.choice.pairs) }
-            let e = try Engine(null ? .null : Engine.Config())
+            let e = try r.get()
+            let out = AudioOutputModel.shared
             engine = e
             out.engine = e
             audioOn = true
@@ -392,6 +433,7 @@ final class PerformModel {
 
     /// Stop audio: drop the engine (frees the sound card, empties both decks). Undo starts it again and reloads.
     func stopAudio() {
+        pendingEngine = nil   // [warmups] a background start still under way is dropped when it lands
         guard let e = engine else { return }
         let restore = (0..<Self.maxDecks).compactMap { d -> (Int, String, Double)? in
             trackIDs[d].map { (d, $0, playhead[d]) }

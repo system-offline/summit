@@ -91,19 +91,16 @@ import QuartzCore
         return r
     }
 
-    /// [warmups] The shown screen's first content at launch (its first build when the library is in, the first rows
-    /// into Perform's pane): what the user waits for behind the loading gate, so it can't be spread over idle passes.
-    /// Logged as `[launch] first content` with its own launch-gate budget (`contentBudgetMs`), not the 4 ms step budget.
-    static let contentBudgetMs = 120.0
+    /// [warmups] The shown screen's first content at launch (its show once built, the first rows into Perform's pane):
+    /// recorded like any step (the 4 ms budget; Perform's first build is sliced, `ShellSlicedScreen`). Not counted
+    /// again by an enclosing `timed` block.
     private static var contentMs = 0.0
-    static private(set) var content: [(String, Double)] = []
     static func content(_ name: String, _ ms: Double) {
         guard enabled else { return }
         contentMs += ms
-        content.append((name, ms))
-        if logDrain { FileHandle.standardError.write(Data(String(format: "[launch] first content %@ %.1f ms\n", name, ms).utf8)) }
+        record(name, ms)
     }
-    /// Runs `body` (the shown screen's first build) and counts it as first content when it took over 1 ms at launch.
+    /// Runs `body` (the shown screen's show) and records it when it took over 1 ms at launch.
     static func content(_ name: @autoclosure () -> String, _ body: () -> Void) {
         guard traceLaunch, enabled, let f = traceFrom, CACurrentMediaTime() - f <= traceSeconds else { body(); return }
         let s = CACurrentMediaTime()
