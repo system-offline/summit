@@ -114,7 +114,7 @@ final class VizStageView: NSView {
     override func setFrameSize(_ s: NSSize) { super.setFrameSize(s); updateSize() }
 
     private var isVisibleOnScreen: Bool {
-        guard let w = window, !isHiddenOrHasHiddenAncestor, bounds.width > 1, bounds.height > 1 else { return false }
+        guard let w = window, !isHiddenOrVeiled, bounds.width > 1, bounds.height > 1 else { return false }
         return offscreen || w.occlusionState.contains(.visible)
     }
 

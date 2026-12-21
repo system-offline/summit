@@ -4,6 +4,7 @@ import QuartzCore
 import SwiftUI
 import Testing
 import SummitKit
+import SummitUI
 @testable import Summit
 
 /// [zerolag] The user's bar: "menus and everything scroll absolutely seamlessly, ZERO lag in ANY part of the UI.
@@ -302,7 +303,7 @@ final class ZLRun {
         }
         let dir = writeReport()
         let failed = rows.filter { !$0.pass }
-        print("zerolag: \(rows.count) scenarios, \(failed.count) failed; report: \(dir)")
+        print("zerolag: \(rows.count) scenarios, \(failed.count) failed; \(UIQAEnv.load), at start \(String(format: "%.1f", load0)); report: \(dir)")
         // [int] Ahead-of-time steps that ran while the scenarios were measured (should be none: the queue drains first).
         let during = Prewarm.log.dropFirst(prewarmLogAtWalk)
         print(String(format: "zerolag: Prewarm steps during the walk: %d (worst %.1f ms), deferred by input %d", during.count, during.map(\.1).max() ?? 0, Prewarm.deferredByInput) + (during.isEmpty ? "" : ": " + during.prefix(12).map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ")))
@@ -335,7 +336,7 @@ final class ZLRun {
         return CGRect(x: r.minX, y: H - r.maxY, width: r.width, height: r.height)
     }
     func shown(_ v: NSView) -> Bool {
-        guard v.window === h.window, !v.isHiddenOrHasHiddenAncestor else { return false }
+        guard v.window === h.window, !v.isHiddenOrVeiled else { return false }
         var a: NSView? = v
         while let x = a { if x.alphaValue < 0.05 || (x.layer?.opacity ?? 1) < 0.05 { return false }; a = x.superview }
         let vr = (v as? NSScrollView).map { $0.convert($0.bounds, to: nil) } ?? v.visibleRect   // [int] see visibleCenter
@@ -557,6 +558,7 @@ final class ZLRun {
                                 o.y = max(y0, min(o.y + dy, doc.frame.height - clip.bounds.height))
                                 clip.scroll(to: o); sv.reflectScrolledClipView(clip)
                                 far = max(far, abs(o.y - y0))
+                                if ProcessInfo.processInfo.environment["AKLIB_LAYERS"] != nil { LayerCensus.tick(sv) }   // [aklib] render-side census
                                 return nil
                             }))
                             t += 1.0 / 120; k += 1; if k > 72 { v *= 0.9 }
@@ -696,6 +698,9 @@ final class ZLRun {
         let branch = T.env["SUMMIT_ZEROLAG_LABEL"] ?? "local build"
         func f1(_ v: Double) -> String { String(format: "%.1f", v) }
         var md = "# Zero-lag proof — \(branch)\n\n"
+        // [aklib] The machine's load while measuring (other agents building / testing): runs on a loaded machine apart.
+        var load = [Double](repeating: 0, count: 3)
+        if getloadavg(&load, 3) == 3 { md += String(format: "Load average (1 / 5 / 15 min): %.2f / %.2f / %.2f on %d cores.\n\n", load[0], load[1], load[2], ProcessInfo.processInfo.activeProcessorCount) }
         md += "\(ISO8601DateFormatter().string(from: started)) · optimized build: \(Self.optimized ? "yes" : "NO (debug: numbers not valid)") · built-in display 120 Hz, visible window · "
         md += "load avg \(f1(load0)) → \(f1(l[0])) (\(ProcessInfo.processInfo.activeProcessorCount) cores)\n\n"
         md += "Scenario: 4 decks playing, key lock + sync, Beat FX (echo, reverb) + colour FX, FX panel open, lighting High, 100,000 tracks, 200 playlists, 300 tags, stem-separation stand-in load. Synthetic NSEvents through AppKit's event path.\n\n"
@@ -766,5 +771,36 @@ final class ZLRun {
         #else
         return true
         #endif
+    }
+}
+
+
+/// [aklib] AKLIB_LAYERS=1: per driven-scroll frame, what the scrolled list hands the render server: layers under the
+/// scroll view, which aren't opaque, which need offscreen passes (mask, cornerRadius + masksToBounds, shadow), and
+/// how many row views drew. Printed as a summary at each 60th frame.
+@MainActor enum LayerCensus {
+    static var frames = 0, lastDraws = 0
+    static var drawsPerFrame: [Int] = []
+    static func tick(_ sv: NSScrollView) {
+        frames += 1
+        let d = TrackRowStats.draws
+        drawsPerFrame.append(d - lastDraws); lastDraws = d
+        guard frames % 60 == 0, let root = sv.layer else { return }
+        var total = 0, nonOpaque = 0, masks = 0, clipsRound = 0, shadows = 0
+        var kinds: [String: Int] = [:]
+        func walk(_ l: CALayer) {
+            total += 1
+            if !l.isOpaque, l.contents != nil || l.delegate != nil { nonOpaque += 1 }
+            if l.mask != nil { masks += 1 }
+            if l.masksToBounds, l.cornerRadius > 0 { clipsRound += 1 }
+            if l.shadowOpacity > 0 { shadows += 1 }
+            let k = l.delegate.map { String(describing: type(of: $0)) } ?? String(describing: type(of: l))
+            kinds[k, default: 0] += 1
+            for s in l.sublayers ?? [] { walk(s) }
+        }
+        walk(root)
+        let top = kinds.sorted { $0.value > $1.value }.prefix(8).map { "\($0.key) \($0.value)" }.joined(separator: ", ")
+        let recent = drawsPerFrame.suffix(60)
+        print("layers: frame \(frames): \(total) layers, \(nonOpaque) not opaque, \(masks) masks, \(clipsRound) round clips, \(shadows) shadows; row draws/frame avg \(String(format: "%.2f", Double(recent.reduce(0, +)) / Double(max(1, recent.count)))) max \(recent.max() ?? 0); \(top)")
     }
 }

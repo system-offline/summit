@@ -260,7 +260,7 @@ extension UIQA {
                     h.resize(CGSize(width: 1512, height: 945)); h.pump(0.4); h.savePNG(dir + "/playlists-1512x945.png")
                     h.resize(CGSize(width: 1512, height: 982)); h.pump(0.4)
                 }
-                if let list = Self.scrollViews(h.host).first(where: { $0.documentView is PLTreeTable && !$0.isHiddenOrHasHiddenAncestor }) {
+                if let list = Self.scrollViews(h.host).first(where: { $0.documentView is PLTreeTable && !$0.isHiddenOrVeiled }) {
                     let r = Self.scrollAtSpeed("playlists list (300) scroll", list, h, step: 120)
                     gate(r.name.contains("timer-paced") || (r.dropped <= 1 && r.p99Work < Self.frame * Self.scale), r.description)   // paced (display asleep): reported only
                 } else { failures.append("no playlists list scroll view (pl.new at \(String(describing: h.frame("pl.new"))))") }
@@ -286,7 +286,7 @@ extension UIQA {
                 // Target 30 ms (reported); hard guard 100 ms. Dec 2026, optimized, loaded machine: 19-43 ms (was 27-102).
                 gate(worstRevisit < 100 * Self.scale, String(format: "screen revisit (target 30 ms) worst %.1f ms (%@)", worstRevisit, rv.joined(separator: ", ")))
 
-                print("zerolag lists:\n  " + lines.joined(separator: "\n  "))
+                print("zerolag lists (\(UIQAEnv.load)):\n  " + lines.joined(separator: "\n  "))
                 for f in failures { Issue.record(Comment(rawValue: f)) }
             }
         }
