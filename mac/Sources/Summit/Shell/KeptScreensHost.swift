@@ -262,10 +262,19 @@ extension NSView {
     /// hit testing (the container), out of accessibility.
     static func veiled(_ v: NSView, _ on: Bool) {
         if on { veils.insert(ObjectIdentifier(v)) } else { veils.remove(ObjectIdentifier(v)) }
-        v.alphaValue = on ? 0 : 1
+        if veilByAlpha { v.alphaValue = on ? 0 : 1 } else {
+            // [aklight] By the CALayer: the NSView stays unhidden (its table rows and backing stores stay), and Core
+            // Animation leaves the subtree out of rendering (alpha 0 was still committed and composited each frame).
+            v.wantsLayer = true
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            v.layer?.isHidden = on
+            CATransaction.commit()
+        }
         v.setAccessibilityElement(false)
         v.setAccessibilityHidden(on)
     }
+    /// SUMMIT_VEIL=alpha: the first form (alpha 0), for A/B.
+    static let veilByAlpha = ProcessInfo.processInfo.environment["SUMMIT_VEIL"] == "alpha"
     static func isVeiled(_ v: NSView) -> Bool { !veils.isEmpty && veils.contains(ObjectIdentifier(v)) }
     /// Hidden, or inside a veiled (kept, not shown) screen: use this where a hidden screen should do nothing (key
     /// monitors, display links, timers, Metal views).
