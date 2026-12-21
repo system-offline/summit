@@ -499,7 +499,7 @@ struct LightStatusLine: View {
                 if !narrow { LightRenderMicrosLabel() }
                 outputHealth
             } else {
-                Text(L("light.status.off", en: "Not running")).font(Typo.small).foregroundStyle(Tokens.faint)
+                Text(L("light.status.off", en: "Not running")).font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1).fixedSize()
             }
         }
         .padding(.horizontal, Tokens.s4)
