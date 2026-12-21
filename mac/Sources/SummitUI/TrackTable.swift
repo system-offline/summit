@@ -304,7 +304,21 @@ public struct TrackTable: NSViewRepresentable {
         var parent: TrackTable
         weak var table: NSTableView?
         var rows: [Track] = []
-        var rowOf: [String: Int] = [:]
+        /// [perf100k] Row of each id: built when first needed (selection / playing / reveal), not on every install;
+        /// big tables build it off the main thread right after an install.
+        var rowOf: [String: Int] {
+            if let m = rowOfCache { return m }
+            let m = Self.rowMap(rows)
+            rowOfCache = m
+            return m
+        }
+        var rowOfCache: [String: Int]?
+        var rowsGeneration = 0
+        nonisolated static func rowMap(_ rows: [Track]) -> [String: Int] {
+            var m = [String: Int](minimumCapacity: rows.count)
+            for (k, t) in rows.enumerated() where m[t.id] == nil { m[t.id] = k }
+            return m
+        }
         var lastSource: [Track] = []
         var lastSort: TrackSort?
         var lastPlaying: String?
@@ -360,7 +374,7 @@ public struct TrackTable: NSViewRepresentable {
                 table.sortDescriptors = p.sort.map { [NSSortDescriptor(key: $0.column.rawValue, ascending: $0.ascending)] } ?? []
                 return
             } else if p.playingID != lastPlaying {
-                let changed = [lastPlaying, p.playingID].compactMap { $0.flatMap { rowOf[$0] } }
+                let changed = [lastPlaying, p.playingID].compactMap { $0 }.isEmpty ? [] : [lastPlaying, p.playingID].compactMap { $0.flatMap { rowOf[$0] } }
                 lastPlaying = p.playingID
                 if !changed.isEmpty {
                     table.reloadData(forRowIndexes: IndexSet(changed), columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
@@ -373,7 +387,16 @@ public struct TrackTable: NSViewRepresentable {
         func install(_ newRows: [Track]) {
             guard let table else { return }
             rows = newRows
-            rowOf = Dictionary(rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+            rowOfCache = nil
+            rowsGeneration &+= 1
+            if rows.count >= TrackTable.backgroundSortRows {
+                let gen = rowsGeneration, src = rows
+                Task { @MainActor [weak self] in
+                    let m = await Task.detached(priority: .userInitiated) { Coordinator.rowMap(src) }.value
+                    guard let self, self.rowsGeneration == gen, self.rowOfCache == nil else { return }
+                    self.rowOfCache = m
+                }
+            }
             table.reloadData()
             lastPlaying = parent.playingID
             syncSelectionAndReveal(parent)
@@ -381,13 +404,13 @@ public struct TrackTable: NSViewRepresentable {
 
         func syncSelectionAndReveal(_ p: TrackTable) {
             guard let table else { return }
-            let want = IndexSet(p.selection.compactMap { rowOf[$0] })
+            let want = p.selection.isEmpty ? IndexSet() : IndexSet(p.selection.compactMap { rowOf[$0] })
             if want != table.selectedRowIndexes {
                 applyingSelection = true
                 table.selectRowIndexes(want, byExtendingSelection: false)
                 applyingSelection = false
             }
-            if let r = p.revealID, r != lastReveal, let row = rowOf[r] {
+            if let r = p.revealID, r != lastReveal, let row = rowOf[r] {   // (rowOf only built when there is a reveal)
                 table.scrollRowToVisible(row)
             }
             lastReveal = p.revealID

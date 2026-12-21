@@ -60,6 +60,7 @@ struct ArtistList: NSViewRepresentable {
         var rowOf: [String: Int] = [:]
         var lastIDs: [String] = []
         var lastBase: UnsafeRawPointer?
+        var lastCount = -1
         var lastOpen: String?
         var lastReveal = -1
         var settingSelection = false
@@ -69,20 +70,22 @@ struct ArtistList: NSViewRepresentable {
             guard let table else { return }
             // Same array buffer as last time (the unfiltered list, every tab switch): nothing to compare.
             let base = p.artists.withUnsafeBufferPointer { UnsafeRawPointer($0.baseAddress) }
-            let same = base != nil && base == lastBase && p.artists.count == lastIDs.count
-            lastBase = base
-            let ids = same ? lastIDs : p.artists.map(\.id)
-            if ids != lastIDs {
-                lastIDs = ids
-                rows = []; rows.reserveCapacity(ids.count + 30); rowOf = [:]
-                var letter = ""
-                for a in p.artists {
-                    if a.letter != letter { letter = a.letter; rows.append(.letter(letter)) }
-                    rowOf[a.id] = rows.count
-                    rows.append(.artist(a))
+            let same = base != nil && base == lastBase && p.artists.count == lastCount
+            lastBase = base; lastCount = p.artists.count
+            if !same && p.artists.count >= Self.backgroundRows {
+                // [perf100k] A big artist list (100k tracks ≈ 8,000 artists) is compared and indexed off the main
+                // thread; the current rows stay up until it lands (a newer list drops an older one).
+                generation &+= 1
+                let gen = generation, artists = p.artists, last = lastIDs
+                Task { @MainActor [weak self] in
+                    let built = await Task.detached(priority: .userInitiated) { Self.build(artists, unless: last) }.value
+                    guard let self, self.generation == gen, let built else { return }
+                    self.install(built)
+                    if let p = self.parent { self.update(p) }   // open / reveal against the new rows
                 }
-                table.reloadData()
-                lastOpen = nil
+            } else if !same, let built = Self.build(p.artists, unless: lastIDs) {
+                generation &+= 1
+                install(built)
             }
             if p.openID != lastOpen {
                 let old = lastOpen.flatMap { rowOf[$0] }, new = p.openID.flatMap { rowOf[$0] }
@@ -110,6 +113,30 @@ struct ArtistList: NSViewRepresentable {
                 clip.scroll(to: NSPoint(x: 0, y: y))
                 t.enclosingScrollView?.reflectScrolledClipView(clip)
             }
+        }
+
+        /// Lists this long are built off the main thread.
+        static let backgroundRows = 2_000
+        var generation = 0
+        struct Built: Sendable { var ids: [String]; var rows: [Row]; var rowOf: [String: Int] }
+        /// The rows for a list, nil when its ids are `unless` (nothing changed).
+        nonisolated static func build(_ artists: [LibraryStore.Artist], unless last: [String]) -> Built? {
+            let ids = artists.map(\.id)
+            if ids == last { return nil }
+            var rows: [Row] = [], rowOf: [String: Int] = [:]
+            rows.reserveCapacity(ids.count + 30); rowOf.reserveCapacity(ids.count)
+            var letter = ""
+            for a in artists {
+                if a.letter != letter { letter = a.letter; rows.append(.letter(letter)) }
+                rowOf[a.id] = rows.count
+                rows.append(.artist(a))
+            }
+            return Built(ids: ids, rows: rows, rowOf: rowOf)
+        }
+        func install(_ b: Built) {
+            lastIDs = b.ids; rows = b.rows; rowOf = b.rowOf
+            table?.reloadData()
+            lastOpen = nil
         }
 
         func artist(at row: Int) -> LibraryStore.Artist? {
