@@ -44,7 +44,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
     private let chipsLine = LKHairline(NSTokens.lineSoft)
     private let moreLike = LibMoreLikeBar()
     private let moreLikeLine = LKHairline(NSTokens.lineSoft)
-    private var artists: LKIsland?
+    private var artists: LibArtistsPane?
     private var songs: LibSongsPane?
     private var likedPane: LibSongsPane?
     // tag panel
@@ -83,6 +83,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
             if done { UserDefaults.standard.set(w, forKey: TagPanelPrefs.widthKey) }
             self.view.needsLayout = true
         }
+        tagDivider.current = { [weak self] in self?.tagPanelWidth ?? TagPanelPrefs.defaultWidth }
         tagDivider.uiAnchor("tagpanel.divider")
         readTagPanelPrefs()
         NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
@@ -144,7 +145,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
     /// Everything the screen shows from the models (read here so the watch re-arms on exactly these).
     private func readModel() {
         _ = browse.browseTab; _ = browse.filter; _ = browse.likedFilter; _ = browse.songSort; _ = browse.trackFilter
-        _ = browse.likeSeed; _ = browse.showTags; _ = browse.listToken
+        _ = browse.likeSeed; _ = browse.showTags; _ = browse.listToken; _ = browse.artist; _ = browse.revealArtistToken
         _ = library.revision; _ = library.liked; _ = library.artists.count; _ = library.tracks.count
         _ = app.player.currentID
         _ = TagsUI.shared.store?.revision
@@ -195,11 +196,8 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         // Panes.
         switch tab {
         case .artists:
-            if artists == nil {
-                let a = LKIsland(app, LibArtistsRoot(selection: { [weak self] ids in self?.setPanelIDs(ids) }), state: islands)
-                content.addSubview(a, positioned: .below, relativeTo: nil)
-                artists = a
-            }
+            if artists == nil { artists = LibArtistsPane(owner: self); content.addSubview(artists!, positioned: .below, relativeTo: nil) }
+            artists?.apply()
         case .songs:
             if songs == nil { songs = LibSongsPane(owner: self, tab: .songs); content.addSubview(songs!, positioned: .below, relativeTo: nil) }
             songs?.apply()
@@ -212,7 +210,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         songs?.isHidden = tab != .songs
         likedPane?.isHidden = tab != .liked
         syncTableVisibility()
-        if tab != .artists { setPanelIDs(Array(currentPane?.selection ?? [])) }
+        setPanelIDs(Array(tab == .artists ? artists?.selection ?? [] : currentPane?.selection ?? []))
         applyTagPanel()
         view.needsLayout = true
     }
@@ -337,8 +335,9 @@ final class LibraryViewController: NSViewController, ShellScreenController {
 
     // MARK: pane callbacks
 
-    func paneSelectionChanged(_ pane: LibSongsPane) {
-        if pane === currentPane { setPanelIDs(Array(pane.selection)) }
+    func paneSelectionChanged(_ pane: NSView) {
+        if pane === currentPane { setPanelIDs(Array(currentPane!.selection)) }
+        if pane === artists, tab == .artists { setPanelIDs(Array(artists!.selection)) }
         view.needsLayout = true
     }
     var playingID: String? { app.player.currentID }
@@ -574,13 +573,21 @@ final class LibMoreLikeBar: LKView {
 
 // MARK: - divider
 
-/// `PLPaneDivider` (leftPane: false): 1 px line, 7 pt grab area, drag resizes the pane on its right, double-click resets.
+/// `PLPaneDivider`: 1 px line, 7 pt grab area; drag resizes the pane on its left (`leftPane`) or right, double-click
+/// resets to `defaultWidth`.
 final class LibPaneDivider: LKView {
     var onWidth: (Double, Bool) -> Void = { _, _ in }
     private(set) var dragging = false
     private var start: (x: CGFloat, w: Double)?
     var current: () -> Double = { TagPanelPrefs.defaultWidth }
-    override init(frame: NSRect) { super.init(frame: frame); layer?.backgroundColor = NSTokens.line.cgColor }
+    var range: ClosedRange<Double> = TagPanelPrefs.widthRange
+    var defaultWidth: Double = TagPanelPrefs.defaultWidth
+    let leftPane: Bool
+    init(leftPane: Bool = false) {
+        self.leftPane = leftPane
+        super.init(frame: .zero)
+        layer?.backgroundColor = NSTokens.line.cgColor
+    }
     required init?(coder: NSCoder) { fatalError() }
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let s = superview else { return nil }
@@ -588,23 +595,21 @@ final class LibPaneDivider: LKView {
         return p.x >= -3 && p.x <= 4 && p.y >= 0 && p.y <= bounds.height ? self : nil
     }
     override func resetCursorRects() { addCursorRect(bounds.insetBy(dx: -3, dy: 0), cursor: .resizeLeftRight) }
+    private func width(_ e: NSEvent, _ s: (x: CGFloat, w: Double)) -> Double {
+        let dx = Double(e.locationInWindow.x - s.x)
+        return min(max(leftPane ? s.w + dx : s.w - dx, range.lowerBound), range.upperBound)
+    }
     override func mouseDown(with e: NSEvent) {
-        if e.clickCount == 2 { onWidth(TagPanelPrefs.defaultWidth, true); return }
-        let w = UserDefaults.standard.object(forKey: TagPanelPrefs.widthKey) as? Double ?? TagPanelPrefs.defaultWidth
-        start = (e.locationInWindow.x, w); dragging = true
+        if e.clickCount == 2 { onWidth(defaultWidth, true); return }
+        start = (e.locationInWindow.x, current()); dragging = true
         layer?.backgroundColor = NSTokens.sign.withAlphaComponent(0.6).cgColor
     }
-    override func mouseDragged(with e: NSEvent) {
-        guard let s = start else { return }
-        let w = min(max(s.w - Double(e.locationInWindow.x - s.x), TagPanelPrefs.widthRange.lowerBound), TagPanelPrefs.widthRange.upperBound)
-        onWidth(w, false)
-    }
+    override func mouseDragged(with e: NSEvent) { if let s = start { onWidth(width(e, s), false) } }
     override func mouseUp(with e: NSEvent) {
         guard let s = start else { return }
-        let w = min(max(s.w - Double(e.locationInWindow.x - s.x), TagPanelPrefs.widthRange.lowerBound), TagPanelPrefs.widthRange.upperBound)
         start = nil; dragging = false
         layer?.backgroundColor = NSTokens.line.cgColor
-        onWidth(w, true)
+        onWidth(width(e, s), true)
     }
 }
 
@@ -629,15 +634,5 @@ struct LibGroupsRoot: View {
     var body: some View {
         @Bindable var b = BrowseModel.shared
         TagGroupStrip(filter: $b.trackFilter).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-    }
-}
-
-struct LibArtistsRoot: View {
-    let selection: ([String]) -> Void
-    @State private var sel = Set<String>()
-    var body: some View {
-        ArtistsPane(selection: $sel)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onChange(of: sel) { _, s in selection(Array(s)) }
     }
 }

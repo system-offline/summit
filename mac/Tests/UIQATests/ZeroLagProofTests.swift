@@ -563,7 +563,7 @@ final class ZLRun {
     // MARK: evidence
 
     static let dayFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f }()
-    static let timeFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HHmm"; return f }()
+    static let timeFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HHmmss"; return f }()
 
     var outDir: URL {
         if let o = T.env["SUMMIT_ZEROLAG_OUT"] { return URL(fileURLWithPath: o) }
@@ -575,7 +575,9 @@ final class ZLRun {
         let G = visible ? T.frameGateMs : T.frameGateHiddenMs
         try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
         let stamp = Self.timeFmt.string(from: started)
-        let base = outDir.appendingPathComponent("zerolag-\(stamp)")
+        // Seconds + the run's label (agent / branch): parallel runs no longer overwrite each other's reports.
+        let label = (T.env["SUMMIT_ZEROLAG_LABEL"] ?? "").lowercased().map { $0.isLetter || $0.isNumber ? $0 : "-" }
+        let base = outDir.appendingPathComponent("zerolag-\(stamp)" + (label.isEmpty ? "" : "-" + String(label)))
         let sorted = rows.enumerated().sorted { $0.element.score > $1.element.score }
         let failed = rows.filter { !$0.pass }
         var l = [Double](repeating: 0, count: 3); getloadavg(&l, 3)
