@@ -199,10 +199,10 @@ extension UIQA {
                 h.pump(0.8)
                 lines.append(String(format: "playlists first visit %.1f ms", tFirst))
                 if let dir = ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_SHOTS"] { h.savePNG(dir + "/playlists-1512x982.png") }
-                if let list = Self.scrollView(containing: "pl.new", h) {
+                if let list = Self.scrollViews(h.host).first(where: { $0.documentView is PLTreeTable && !$0.isHiddenOrHasHiddenAncestor }) {
                     let r = Self.scrollAtSpeed("playlists list (300) scroll", list, h, step: 120)
                     gate(r.overBudget == 0 && r.dropped <= 1, r.description)
-                } else { failures.append("no playlists list scroll view") }
+                } else { failures.append("no playlists list scroll view (pl.new at \(String(describing: h.frame("pl.new"))))") }
                 let pl = TagsUITests.trackTables(in: h.host).filter { $0.numberOfRows == 5_000 && $0.visibleRect.width > 0 }.first
                 if let pl, let s = pl.enclosingScrollView {
                     let r = Self.scrollAtSpeed("playlist 5k scroll", s, h)

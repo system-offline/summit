@@ -72,6 +72,10 @@ struct PlaylistTreeList: NSViewRepresentable {
         return scroll
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 280, height: 300))
+    }
+
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.update(self, first: false)
     }
@@ -111,6 +115,10 @@ final class PLTreeTable: NSTableView {
         super.keyDown(with: e)
     }
     var clickedOrSelected: Int { clickedRow >= 0 ? clickedRow : selectedRow }
+    override func layout() {
+        super.layout()
+        if coordinator?.pendingCenter != nil { DispatchQueue.main.async { [weak self] in self?.coordinator?.centerPending() } }
+    }
 }
 
 @MainActor
@@ -125,6 +133,15 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
     var lastStamp = -1
     var lastRenaming: RenameTarget?
     var hintsHeight: CGFloat = 60
+    /// Row to centre once the list has its size (the selected playlist on first show).
+    var pendingCenter: Int?
+    func centerPending() {
+        guard let r = pendingCenter, let table, let clip = table.enclosingScrollView?.contentView, clip.bounds.height > 0, r < items.count else { return }
+        pendingCenter = nil
+        let rect = table.rect(ofRow: r)
+        let y = max(0, min(rect.midY - clip.bounds.height / 2, table.frame.height - clip.bounds.height))
+        clip.scroll(to: NSPoint(x: 0, y: y)); table.enclosingScrollView?.reflectScrolledClipView(clip)
+    }
     /// The row a drag is over (lit up by its row view).
     var dropRow = -1 { didSet { if oldValue != dropRow { refreshRowViews([oldValue, dropRow]) } } }
     var hoverRow = -1 { didSet { if oldValue != hoverRow { refreshRowViews([oldValue, hoverRow]) } } }
@@ -160,7 +177,7 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
             } else {
                 table.reloadData()
             }
-            if first, let s = p.selected, let r = row(forKey: s) { table.scrollRowToVisible(r) }
+            if first, let s = p.selected, let r = row(forKey: s) { pendingCenter = r; table.needsLayout = true }   // centred, as before
         } else if p.stamp != lastStamp || p.selected != lastSelected || p.renaming != lastRenaming {
             reloadVisible()
         }
@@ -417,72 +434,57 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         guard let table, items.indices.contains(table.clickedRow), case .row(let r) = items[table.clickedRow] else { return }
+        let entries: [TrackMenuItem]
         switch r {
-        case .playlist(let id, _): fillPlaylistMenu(menu, id)
-        case .folder(let id, _, _, _): fillFolderMenu(menu, id)
-        default: break
+        case .playlist(let id, _): entries = playlistMenu(id)
+        case .folder(let id, _, _, _): entries = folderMenu(id)
+        default: entries = []
         }
+        for e in entries { menu.addItem(TrackMenuItem.nsMenuItem(e)) }
     }
 
-    func menuForPlaylist(_ id: Int) -> NSMenu {
-        let m = NSMenu(); m.autoenablesItems = false
-        fillPlaylistMenu(m, id)
-        return m
-    }
+    func menuForPlaylist(_ id: Int) -> NSMenu { SummitMenu.make(playlistMenu(id)) }
 
-    func fillPlaylistMenu(_ menu: NSMenu, _ id: Int) {
-        guard let p = parent, let store, let pl = store.playlist(id) else { return }
+    /// [menus] Built when the menu opens; "Move to ▸" (every folder, nested) is a lazy submenu.
+    func playlistMenu(_ id: Int) -> [TrackMenuItem] {
+        guard let p = parent, let store, let pl = store.playlist(id) else { return [] }
         let model = p.model, select = p.select
-        func add(_ title: String, enabled: Bool = true, _ run: @escaping @MainActor () -> Void) {
-            let i = ClosureMenuItem(title: title, action: run); i.isEnabled = enabled; menu.addItem(i)
-        }
-        add(PLS.play) { model.player.play(ids: pl.ids, startAt: 0, label: pl.name) }
-        add(PLS.shuffle) { model.player.play(ids: pl.ids.shuffled(), startAt: 0, label: PLS.shuffled(pl.name)) }
-        menu.addItem(.separator())
-        add(PLS.rename) { PlaylistsUI.shared.renaming = .playlist(id) }
+        var out: [TrackMenuItem] = [
+            .action(PLS.play) { model.player.play(ids: pl.ids, startAt: 0, label: pl.name) },
+            .action(PLS.shuffle) { model.player.play(ids: pl.ids.shuffled(), startAt: 0, label: PLS.shuffled(pl.name)) },
+            .divider,
+            .action(PLS.rename) { PlaylistsUI.shared.renaming = .playlist(id) },
+        ]
         if pl.isSmart {
-            add(SmartS.editRules) { SmartEditorModel.shared.open(pl, app: model); select(String(id)) }
-            add(SmartS.convert) { Task { if let n = await store.snapshot(id) { select(String(n)) } } }
+            out.append(.action(SmartS.editRules) { SmartEditorModel.shared.open(pl, app: model); select(String(id)) })
+            out.append(.action(SmartS.convert) { Task { if let n = await store.snapshot(id) { select(String(n)) } } })
         }
-        let move = NSMenuItem(title: PLS.moveTo, action: nil, keyEquivalent: "")
-        move.submenu = LazyMenu { m in
-            let top = ClosureMenuItem(title: L("topLevelShort")) { store.move(playlist: id, toFolder: nil) }
-            top.isEnabled = pl.folder != nil
-            m.addItem(top)
-            PLTreeCoordinator.folderLevel(m, parent: nil, store: store) { store.move(playlist: id, toFolder: $0) }
-        }
-        menu.addItem(move)
-        menu.addItem(.separator())
-        add(PLS.delete) { store.delete(id) }
+        let move: [TrackMenuItem] = [.action(L("topLevelShort"), enabled: pl.folder != nil) { store.move(playlist: id, toFolder: nil) }]
+            + Self.folderLevel(parent: nil, store: store) { store.move(playlist: id, toFolder: $0) }
+        out += [.submenu(PLS.moveTo, move), .divider, .action(PLS.delete) { store.delete(id) }]
+        return out
     }
 
-    func fillFolderMenu(_ menu: NSMenu, _ id: Int) {
-        guard let p = parent, let store, let f = store.folder(id) else { return }
+    func folderMenu(_ id: Int) -> [TrackMenuItem] {
+        guard let p = parent, let store, let f = store.folder(id) else { return [] }
         let model = p.model
-        func add(_ title: String, _ run: @escaping @MainActor () -> Void) { menu.addItem(ClosureMenuItem(title: title, action: run)) }
-        add(PLS.newPlaylistInside) { Task { await PlaylistActions.newPlaylist(model, folder: id) } }
-        add(PLS.newSubfolder) { Task { await PlaylistActions.newFolder(model, parent: id) } }
-        menu.addItem(.separator())
-        add(PLS.renameFolder) { PlaylistsUI.shared.renaming = .folder(id) }
-        if f.parent != nil { add(PLS.moveToTop) { store.moveFolder(id, to: nil) } }
-        menu.addItem(.separator())
-        add(PLS.deleteFolderTip) { store.deleteFolder(id) }
+        var out: [TrackMenuItem] = [
+            .action(PLS.newPlaylistInside) { Task { await PlaylistActions.newPlaylist(model, folder: id) } },
+            .action(PLS.newSubfolder) { Task { await PlaylistActions.newFolder(model, parent: id) } },
+            .divider,
+            .action(PLS.renameFolder) { PlaylistsUI.shared.renaming = .folder(id) },
+        ]
+        if f.parent != nil { out.append(.action(PLS.moveToTop) { store.moveFolder(id, to: nil) }) }
+        out += [.divider, .action(PLS.deleteFolderTip) { store.deleteFolder(id) }]
+        return out
     }
 
-    /// "Move to": every folder, nested (each level filled when it opens).
-    static func folderLevel(_ m: NSMenu, parent: Int?, store: PlaylistStore, pick: @escaping @MainActor (Int) -> Void) {
-        for f in store.folders(in: parent) {
-            if store.folders(in: f.id).isEmpty {
-                m.addItem(ClosureMenuItem(title: f.name) { pick(f.id) })
-            } else {
-                let i = NSMenuItem(title: f.name, action: nil, keyEquivalent: "")
-                i.submenu = LazyMenu { sub in
-                    sub.addItem(ClosureMenuItem(title: f.name) { pick(f.id) })
-                    sub.addItem(.separator())
-                    folderLevel(sub, parent: f.id, store: store, pick: pick)
-                }
-                m.addItem(i)
-            }
+    /// "Move to": every folder, nested.
+    static func folderLevel(parent: Int?, store: PlaylistStore, pick: @escaping @MainActor (Int) -> Void) -> [TrackMenuItem] {
+        store.folders(in: parent).map { f in
+            let subs = store.folders(in: f.id)
+            if subs.isEmpty { return .action(f.name) { pick(f.id) } }
+            return .submenu(f.name, [.action(f.name) { pick(f.id) }, .divider] + folderLevel(parent: f.id, store: store, pick: pick))
         }
     }
 
@@ -586,24 +588,6 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
     func draggingExited() { dropRow = -1 }
 }
 
-/// [aklists] An NSMenu that fills itself the first time it opens (submenus of hundreds of items cost nothing until
-/// the user opens them).
-final class LazyMenu: NSMenu, NSMenuDelegate {
-    private var fill: (@MainActor (NSMenu) -> Void)?
-    init(_ fill: @escaping @MainActor (NSMenu) -> Void) {
-        self.fill = fill
-        super.init(title: "")
-        autoenablesItems = false
-        delegate = self
-    }
-    required init(coder: NSCoder) { fatalError() }
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        guard let f = fill else { return }
-        fill = nil
-        MainActor.assumeIsolated { f(self) }
-    }
-}
-
 // MARK: - Row views
 
 final class PLTreeRowView: NSTableRowView {
@@ -669,7 +653,7 @@ final class PLTreeCell: NSTableCellView {
 
     static let nameFont = Typo.nsBody(12.5)
     static let nameFontMedium = Typo.nsBody(12.5, weight: .medium)
-    static let nameFontBold = Typo.nsBody(12.5, weight: .semibold)
+    static let nameFontBold = Typo.nsBody(12.5, weight: .medium)
     static let monoFont = Typo.nsMono(10.5)
     static let smallFont = Typo.nsBody(11)
     static let chevronDown = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
@@ -828,22 +812,24 @@ final class PLTreeCell: NSTableCellView {
         artID = id
         artTask?.cancel()
         art.contents = nil
-        guard let id else { art.contents = Self.note.flatMap { tinted($0) }; return }
-        if let hit = cache.cached(id, pixels: px) { art.contents = hit; return }
-        art.contents = Self.note.flatMap { tinted($0) }
+        art.contentsScale = scale
+        guard let id else { placeholder(); return }
+        if let hit = cache.cached(id, pixels: px) { show(hit); return }
+        placeholder()
         artTask = Task { @MainActor [weak self] in
             let img = await cache.image(id, pixels: px)
             guard !Task.isCancelled, let self, self.artID == id, let img else { return }
-            self.art.contents = img
+            self.show(img)
         }
     }
-    private func tinted(_ i: NSImage) -> NSImage {
-        let out = NSImage(size: i.size, flipped: false) { r in
-            i.draw(in: r); NSTokens.faint.set(); r.fill(using: .sourceAtop); return true
-        }
-        return out
+    private func show(_ img: CGImage) { art.contentsGravity = .resizeAspectFill; art.contents = img }
+    private func placeholder() {
+        art.contentsGravity = .center
+        art.contents = Self.noteTinted
     }
-
+    static let noteTinted: NSImage? = note.map { i in
+        NSImage(size: i.size, flipped: false) { r in i.draw(in: r); NSTokens.faint.set(); r.fill(using: .sourceAtop); return true }
+    }
     func startEditing(_ initial: String) {
         name.isEditable = true
         name.isSelectable = true
@@ -907,25 +893,26 @@ final class PLTreeCell: NSTableCellView {
             name.frame = NSRect(x: x, y: (h - 20) / 2, width: max(40, rightEdge - x), height: 20)
             return
         }
-        let countW = count.isHidden ? 0 : ceil(count.intrinsicContentSize.width)
-        let markW = mark.isHidden ? 0 : ceil(mark.intrinsicContentSize.width) + 7
+        let countW = count.isHidden ? 0 : ceil((count.stringValue as NSString).size(withAttributes: [.font: count.font ?? Self.monoFont]).width) + 1
+        let markW = mark.isHidden ? 0 : ceil((mark.stringValue as NSString).size(withAttributes: [.font: Self.smallFont]).width) + 4 + 7
         let mirrorW: CGFloat = mirror.isHidden ? 0 : 12 + gap
-        let nameIdeal = ceil(name.intrinsicContentSize.width)
-        let nameH = ceil(name.intrinsicContentSize.height)
+        let font = name.font ?? Self.nameFont
+        let nameIdeal = ceil((name.stringValue as NSString).size(withAttributes: [.font: font]).width) + 1
+        let nameH = FastLabel.lineHeight(font)
         if kind == 0 || kind == 2 {
             // name, "· n", (mirror mark) left to right; the name gives way first.
             let avail = rightEdge - x - countW - mirrorW - (countW > 0 ? gap : 0)
             let nw = max(0, min(nameIdeal, avail))
-            name.frame = NSRect(x: x, y: (h - nameH) / 2, width: nw, height: nameH); x += nw + gap
-            if countW > 0 { count.frame = NSRect(x: x, y: (h - nameH) / 2, width: countW, height: nameH); x += countW + gap }
+            name.frame = name.frame(forAlignmentRect: NSRect(x: x, y: (h - nameH) / 2, width: nw, height: nameH)); x += nw + gap
+            if countW > 0 { count.frame = count.frame(forAlignmentRect: NSRect(x: x, y: (h - nameH) / 2, width: countW, height: nameH)); x += countW + gap }
             if !mirror.isHidden { mirror.frame = NSRect(x: x, y: (h - 12) / 2, width: 12, height: 12) }
         } else {
             // name (· flow) (mirror) … count at the right.
             let countX = rightEdge - countW
-            if countW > 0 { count.frame = NSRect(x: countX, y: (h - nameH) / 2, width: countW, height: nameH) }
+            if countW > 0 { count.frame = count.frame(forAlignmentRect: NSRect(x: countX, y: (h - nameH) / 2, width: countW, height: nameH)) }
             let avail = countX - 4 - x - markW - mirrorW
             let nw = max(0, min(nameIdeal, avail))
-            name.frame = NSRect(x: x, y: (h - nameH) / 2, width: nw, height: nameH); x += nw + 7
+            name.frame = name.frame(forAlignmentRect: NSRect(x: x, y: (h - nameH) / 2, width: nw, height: nameH)); x += nw + 7
             if !mark.isHidden { mark.frame = NSRect(x: x, y: (h - nameH) / 2, width: markW - 7, height: nameH); x += markW }
             if !mirror.isHidden { mirror.frame = NSRect(x: x, y: (h - 12) / 2, width: 12, height: 12) }
         }

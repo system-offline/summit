@@ -66,7 +66,7 @@ public final class TagChipsCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError() }
     public override func layout() {   // [aklists] frames, no constraints (see TextCell)
         super.layout()
-        label.frame = FastLabel.centered(in: bounds, inset: 8, font: TrackTagChips.font)
+        label.frame = label.frame(forAlignmentRect: FastLabel.centered(in: bounds, inset: 8, font: TrackTagChips.font))
     }
     @MainActor public func set(_ id: String) {
         let chips = TrackTagChips.chips(id)

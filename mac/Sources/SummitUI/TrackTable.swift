@@ -292,6 +292,12 @@ public struct TrackTable: NSViewRepresentable {
         return scroll
     }
 
+    /// [aklists] Takes whatever SwiftUI offers: without this SwiftUI asks Auto Layout for the scroll view's fitting
+    /// size, which loads the constraints of every visible cell into a temporary engine (most of a frame at speed).
+    public func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 400, height: 300))
+    }
+
     public func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.update(self, force: false)
     }
@@ -713,6 +719,10 @@ final class IceTableView: NSTableView {
 
 final class IceRowView: NSTableRowView {
     var playing = false { didSet { if playing != oldValue { needsDisplay = true } } }
+    /// [aklists] The row and its cells draw into ONE layer (one backing store per row instead of one per label):
+    /// scrolling at speed spent most of each frame preparing and syncing a text layer per cell.
+    override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; canDrawSubviewsIntoLayer = true }
+    required init?(coder: NSCoder) { fatalError() }
     override var isEmphasized: Bool { get { false } set {} }
     override func drawBackground(in dirtyRect: NSRect) {
         NSTokens.bg.setFill(); bounds.fill()
@@ -752,7 +762,7 @@ final class TextCell: NSTableCellView {
     /// intrinsic size) inside the window's constraint pass — ~40 % of each scroll frame at 100k rows.
     override func layout() {
         super.layout()
-        label.frame = FastLabel.centered(in: bounds, inset: 8, font: label.font)
+        label.frame = label.frame(forAlignmentRect: FastLabel.centered(in: bounds, inset: 8, font: label.font))
     }
     func set(_ s: String, color: NSColor, playingMark: Bool, lights: Bool = false, stems: TrackStemsBadge? = nil, pair: TrackPairBadge? = nil) {
         if playingMark || lights || stems != nil || pair != nil {
@@ -777,10 +787,11 @@ final class TextCell: NSTableCellView {
 public final class FastLabel: NSTextField {
     public override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
     public override var allowsVibrancy: Bool { false }
-    /// One text line, vertically centred, `inset` from the left and right.
+    /// One text line's alignment rect (what constraints placed), vertically centred, `inset` from the left and right:
+    /// convert with `frame(forAlignmentRect:)`.
     @MainActor public static func centered(in b: NSRect, inset: CGFloat, font: NSFont?) -> NSRect {
         let h = lineHeight(font ?? NSFont.systemFont(ofSize: 12.5))
-        return NSRect(x: b.minX + inset, y: (b.midY - h / 2).rounded(), width: max(0, b.width - 2 * inset), height: h)
+        return NSRect(x: b.minX + inset, y: b.midY - h / 2, width: max(0, b.width - 2 * inset), height: h)
     }
     /// The height a one-line label of this font takes (what its intrinsic size was).
     @MainActor static var heights: [String: CGFloat] = [:]
