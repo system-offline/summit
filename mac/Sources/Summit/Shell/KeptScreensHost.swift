@@ -48,6 +48,7 @@ struct KeptScreensHost: NSViewRepresentable {
             v.autoresizingMask = []
             addSubview(v, positioned: .below, relativeTo: nil)
             hosts[s] = (v, state, vc)
+        }
 
         /// [aksearch] Builds a registered AppKit screen ahead of its first visit (hidden, laid out), so the first visit is a
         /// show, not a build (first use of its classes cost 30-50 ms in ZeroLag "switch"). No-op if built or not AppKit.
