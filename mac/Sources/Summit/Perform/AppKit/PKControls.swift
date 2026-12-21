@@ -42,7 +42,7 @@ import SwiftUI
 /// A deck key. `role` .play (and CUE) = the hero key with an inset LED ring; others are rail segments (in a `PKRail`)
 /// or stand-alone outlined keys. A refused key (`reason`) stays hoverable and says why when clicked.
 @MainActor class PKKey: PKView {
-    struct Face: Equatable {
+    struct Face: Hashable {
         var title = ""
         var icon: String?
         var lit = false
@@ -224,17 +224,26 @@ import SwiftUI
     }
     private var snapshotBlink = false
 
+    private struct BlinkKey: Hashable { var face: Face; var w, h: CGFloat; var hover, pressed: Bool; var scale: CGFloat }
+    private static var blinkImages: [BlinkKey: CGImage?] = [:]
     private func updateBlinkImage() {
         guard let bl = blinkLayer, bounds.width > 0, bounds.height > 0 else { return }
         let key = (face, bounds.size, hover, pressed)
         if let k = blinkFor, k.0 == key.0, k.1 == key.1, k.2 == key.2, k.3 == key.3 { return }
         blinkFor = key
         let scale = window?.backingScaleFactor ?? 2
-        let img = NSImage(size: bounds.size, flipped: true) { [weak self] _ in
-            self?.drawKey(blinkOn: true); return true
+        // Same face at the same size (CUE / PLAY on every deck, back and forth between 2 and 4 decks): drawn once.
+        let ck = BlinkKey(face: face, w: bounds.width, h: bounds.height, hover: hover, pressed: pressed, scale: scale)
+        let rep: CGImage?
+        if let c = Self.blinkImages[ck] { rep = c } else {
+            let img = NSImage(size: bounds.size, flipped: true) { [weak self] _ in
+                self?.drawKey(blinkOn: true); return true
+            }
+            var r = CGRect(origin: .zero, size: bounds.size)
+            rep = img.cgImage(forProposedRect: &r, context: nil, hints: [.ctm: AffineTransform(scale: scale)])
+            if Self.blinkImages.count > 64 { Self.blinkImages.removeAll() }
+            Self.blinkImages[ck] = rep
         }
-        var r = CGRect(origin: .zero, size: bounds.size)
-        let rep = img.cgImage(forProposedRect: &r, context: nil, hints: [.ctm: AffineTransform(scale: scale)])
         CATransaction.begin(); CATransaction.setDisableActions(true)
         bl.frame = bounds
         bl.contentsScale = scale

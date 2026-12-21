@@ -46,16 +46,33 @@ import SwiftUI
         displayHost.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
         addSubview(displayHost)
         header = state.island(PerformHeaderBar(model: model, ui: ui))
+        header.sizingOptions = []   // placed by frame: never asked for its ideal size (a whole-tree measure)
         alert = state.island(PerformAlertBar(model: model))
         alert.onResize = { [weak self] in self?.needsLayout = true }
         zoomButtons = state.island(PerformZoomButtons(model: model))
         zoomButtons.onResize = { [weak self] in self?.needsLayout = true }
-        let fx = state.island(PerformFXSlot(model: model, ui: ui))
-        fx.onResize = { [weak self] in self?.needsLayout = true }
-        fxHeight = { [weak fx] in fx?.fit.height ?? 0 }
+        // [aklower] the FX strip is AppKit (PerformFXStripView); open / why line set from here.
+        let fx: NSView
+        if PerformFXStrip.legacy {
+            let i = state.island(PerformFXSlot(model: model, ui: ui))
+            i.onResize = { [weak self] in self?.needsLayout = true }
+            fxHeight = { [weak i] in i?.fit.height ?? 0 }
+            fx = i
+        } else {
+            let v = PerformFXStripView()
+            v.uiAnchor("perf.fx")
+            v.onToggleOpen = { [weak ui] in
+                if let o = ui?.fxOverride { ui?.fxOverride = !o } else { PKPrefs.shared.fxOpen.toggle() }
+            }
+            fxStrip = v
+            fxHeight = { [weak self] in self?.fxStripHeight ?? 0 }
+            fx = v
+        }
         for v in [header!, alert!] as [NSView] { addSubview(v) }
         fxSlot = fx
-        lowerSlot = state.island(PerformLowerArea(model: model, browser: browser, ui: ui))
+        let lower = state.island(PerformLowerArea(model: model, browser: browser, ui: ui))
+        lower.sizingOptions = []    // placed by frame: a 2 ⇄ 4 switch only resizes it
+        lowerSlot = lower
         addSubview(fx)          // (didSet doesn't run in init)
         addSubview(lowerSlot)
         addSubview(zoomButtons)
@@ -74,16 +91,48 @@ import SwiftUI
     /// Shown / hidden (KeepAlive): islands' `screenActive`, the frame driver, and every frame sink of this screen.
     func setActive(_ on: Bool) {
         if state.active != on { state.active = on }
+        fxStrip?.active = on
         if displayHost.active != on { displayHost.active = on; displayHost.follow() }
         suspendSinks(self, !on)
     }
-    private func suspendSinks(_ v: NSView, _ off: Bool) {
-        if let s = v as? PerformFrameSink { model.setSink(s, suspended: off) }
-        if v is PKIsland { return }   // islands suspend their own sinks (screenActive)
-        for c in v.subviews { suspendSinks(c, off) }
+    /// The frame sinks under this view, collected once after the views are built (a screen switch walked ~1,000 views
+    /// with a protocol cast each: 3-4 ms). Rebuilt when a deck, lane or mixer is made.
+    private var sinkCache: [PerformFrameSink]?
+    private static var sinkClasses: [ObjectIdentifier: Bool] = [:]
+    private func collectSinks(_ v: NSView, into out: inout [PerformFrameSink]) {
+        let c = ObjectIdentifier(type(of: v))
+        let isSink = Self.sinkClasses[c] ?? { let b = v is PerformFrameSink; Self.sinkClasses[c] = b; return b }()
+        if isSink, let s = v as? PerformFrameSink { out.append(s) }
+        if v is NSHostingView<AnyView> { return }   // islands suspend their own sinks (screenActive)
+        for c in v.subviews { collectSinks(c, into: &out) }
     }
+    private func suspendSinks(_ v: NSView, _ off: Bool) {
+        if v === self {
+            if sinkCache == nil { var out: [PerformFrameSink] = []; collectSinks(self, into: &out); sinkCache = out }
+            for s in sinkCache! { model.setSink(s, suspended: off) }
+            return
+        }
+        var out: [PerformFrameSink] = []
+        collectSinks(v, into: &out)
+        for s in out { model.setSink(s, suspended: off) }
+    }
+    override func didAddSubview(_ v: NSView) {
+        super.didAddSubview(v)
+        sinkCache = nil
+    }
+    func sinksChanged() { sinkCache = nil }
+
+    private(set) var fxStrip: PerformFXStripView?
+    private var fxStripHeight: CGFloat = 0
 
     private func refresh() {
+        if let v = fxStrip {
+            let open = ui.fxOverride ?? PKPrefs.shared.fxOpen
+            let why = !(model.deckCount == 4 && ui.height < 860)   // [fixperf] short 4-deck: the why is the tooltip
+            v.open = open; v.whyLine = why
+            let h = PerformFXStripView.height(open: open, whyLine: why)
+            if h != fxStripHeight { fxStripHeight = h; needsLayout = true }
+        }
         let n = max(model.deckCount, 1)
         if n != deckCount { deckCount = n; needsLayout = true }
         let a = PerformAlertBar.alert(model) != nil

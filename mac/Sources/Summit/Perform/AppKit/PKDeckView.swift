@@ -132,10 +132,7 @@ import SwiftUI
         eject = PKIconButton("eject", size: 11, help: PerfS.ejectHelp) { me?.model.eject(d) }
         overflow = PKIconButton("ellipsis", size: 11, help: PerfS.moreDeckHelp) { me?.toggleOverflow() }
         moreButton = PKIconButton("chevron.up", size: 10, help: PerfS.lessHelp) {
-            let k = "perform.more"
-            let now = UserDefaults.standard.object(forKey: k) as? Bool ?? true
-            UserDefaults.standard.set(!now, forKey: k)
-            me?.refreshSoon()
+            PKPrefs.shared.more.toggle()   // every deck follows (PKObservation)
         }
         super.init(frame: .zero)
         me = self
@@ -370,7 +367,7 @@ import SwiftUI
         let reason: String? = !audioOn ? PerfS.audioOffHint : loading ? PerfS.stillLoading : deck.status == .error ? PerfS.didntLoad
             : deck.loaded ? nil : PerfS.loadFirst
         emptyReason = reason
-        let more = UserDefaults.standard.object(forKey: "perform.more") as? Bool ?? true
+        let more = PKPrefs.shared.more
         let four = self.four, compact = self.compact
 
         var n = Snap()
@@ -597,7 +594,7 @@ import SwiftUI
         let len: CGFloat = compact ? 84 : 150
         let tt = tempoTitle.ideal
         let rh = LiveFont.textHeight(9)
-        let rw = LiveFont.width("+00.0", PKFont.mono(9))
+        let rw = PKFont.liveWidth("+00.0", PKFont.mono(9))
         let bh: CGFloat = compact ? PKFont.box(PKFont.mono(9)) : 0
         let total = tt.height + 4 + len + 4 + rh + (compact ? 4 + bh : 0)
         var y = (top + (bottom - top - total) / 2).rounded()
@@ -619,7 +616,7 @@ import SwiftUI
     private func layoutHeader(x: CGFloat, y: CGFloat, w: CGFloat) -> CGFloat {
         let compact = self.compact, four = self.four
         let bpmFont = PKFont.mono(compact ? 14 : 17)
-        let bpmW = LiveFont.width(bpmLiveSample, bpmFont)
+        let bpmW = PKFont.liveWidth(bpmLiveSample, bpmFont)
         let bpmH = LiveFont.textHeight(compact ? 14 : 17)
         let bs = bpmSub.ideal
         let bpmBlockW = max(bpmW, bs.width)
@@ -707,7 +704,7 @@ import SwiftUI
     private func layoutTime(x: CGFloat, y: CGFloat, w: CGFloat) -> CGFloat {
         let compact = self.compact
         let rh = LiveFont.textHeight(11)
-        let rw = LiveFont.width("+00.00%", PKFont.mono(11))
+        let rw = PKFont.liveWidth("+00.00%", PKFont.mono(11))
         let st = status.ideal
         let h = max(16, rh, st.height)
         func cy(_ hh: CGFloat) -> CGFloat { y + ((h - hh) / 2).rounded() }

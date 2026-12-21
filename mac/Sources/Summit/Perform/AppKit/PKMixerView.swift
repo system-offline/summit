@@ -201,7 +201,7 @@ import SwiftUI
             inner.place(xfader, CGRect(x: cx, y: y, width: len, height: 20)); cx += len + 6
             xB.place(in: CGRect(x: cx, y: y + ((20 - b.height) / 2).rounded(), width: b.width, height: b.height))
             // the readout overlays the row's top, 9 pt up
-            let rw = LiveFont.width("A 100%", PKFont.mono(8.5)), rh = LiveFont.textHeight(8.5)
+            let rw = PKFont.liveWidth("A 100%", PKFont.mono(8.5)), rh = LiveFont.textHeight(8.5)
             inner.place(xReadout, CGRect(x: ((W - rw) / 2).rounded() - 2, y: y - 9 - 2, width: rw + 4, height: rh))
             y += 20
         }
@@ -272,7 +272,14 @@ import SwiftUI
         knob.configure(label: labelText, get: get, set: set, defaultValue: def, size: size, color: color, format: format)
     }
 
-    private var knobW: CGFloat { PerformKnobView.width(size: size, format: format, defaultValue: def) }
+    /// Measured once per size (the readout's default text doesn't change).
+    private var knobWCache: (CGFloat, CGFloat)?
+    private var knobW: CGFloat {
+        if let c = knobWCache, c.0 == size { return c.1 }
+        let w = PerformKnobView.width(size: size, format: format, defaultValue: def)
+        knobWCache = (size, w)
+        return w
+    }
     private var knobH: CGFloat { size + 3 + (knobMetrics ? PerformKnobView.knobTextH : PerformKnobView.textH) }
     var idealWidth: CGFloat { max(labelText.isEmpty ? 0 : title.ideal.width, knobW) }
     var idealHeight: CGFloat { (labelText.isEmpty ? 0 : title.ideal.height + 3) + knobH }
@@ -313,7 +320,8 @@ import SwiftUI
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    private var rw: CGFloat { LiveFont.width("100", PKFont.mono(9)) }
+    private static var rwCache: CGFloat?
+    private var rw: CGFloat { if let w = Self.rwCache { return w }; let w = PKFont.liveWidth("100", PKFont.mono(9)); Self.rwCache = w; return w }
     var idealWidth: CGFloat { max(26, letter.ideal.width, rw) }
     var idealHeight: CGFloat { letter.ideal.height + 3 + length + 3 + LiveFont.textHeight(9) }
 

@@ -89,3 +89,89 @@ extension UIQA.PerformAppKitTests {
         }
     }
 }
+
+extension UIQA.PerformAppKitTests {
+    /// Diagnostic (PK_SWITCH_DIAG=1): what showing Perform (from Library) costs, and which SwiftUI bodies run.
+    @Test func screenSwitchDiag() async throws {
+        guard ProcessInfo.processInfo.environment["PK_SWITCH_DIAG"] != nil else { return }
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let a = AppModel(route: Route(.perform), snapshot: true)
+            a.library.apply(try UIQALibrary.payload())
+            let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(a) }
+            defer { h.close() }
+            h.pump(1.5)
+            if let out = ProcessInfo.processInfo.environment["PK_SWITCH_SAMPLE"] {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
+                p.arguments = ["\(getpid())", "6", "-f", out]
+                try p.run()
+                let end = Date().addingTimeInterval(7)
+                while Date() < end { a.router.go(.library); h.pump(0.05); a.router.go(.perform); h.pump(0.05) }
+            }
+            for _ in 0..<3 {
+                a.router.go(.library); h.pump(0.8)
+                BodyProbe.on = true; BodyProbe.reset()
+                let t0 = CACurrentMediaTime()
+                a.router.go(.perform)
+                var parts: [String] = []
+                var t = CACurrentMediaTime()
+                func lap(_ n: String) { let x = CACurrentMediaTime(); parts.append("\(n) \(String(format: "%.1f", (x - t) * 1000))"); t = x }
+                lap("go")
+                for _ in 0..<3 {
+                    RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.001)); lap("run")
+                    h.host.layoutSubtreeIfNeeded(); lap("layout")
+                    h.window.displayIfNeeded(); lap("display")
+                    CATransaction.flush(); lap("flush")
+                }
+                let ms = (CACurrentMediaTime() - t0) * 1000
+                print("[pkswitch] parts: \(parts.joined(separator: ", ")) | PKScreen layout \(PKScreenView.lastLayoutMs) ms")
+                BodyProbe.on = false
+                print("[pkswitch] \(Int(ms)) ms, \(BodyProbe.total) bodies\n\(BodyProbe.report(limit: 25))")
+                h.pump(0.8)
+            }
+        }
+    }
+}
+
+extension UIQA.PerformAppKitTests {
+    /// Diagnostic (PK_DS_DIAG=1, PK_DS_SAMPLE=<file>): 2 ⇄ 4 decks with ZeroLagProofTests' 100k-track library.
+    @Test func deckSwitchBigDiag() async throws {
+        guard ProcessInfo.processInfo.environment["PK_DS_DIAG"] != nil else { return }
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            PerformModel.shared.deckCount = 4
+            try await UIQA.PerformLayoutTests.load(4)
+            UserDefaults.standard.set(true, forKey: "perform.fx.open")
+            if ProcessInfo.processInfo.environment["PK_DS_LIGHTS"] != nil { LightEnergy.shared.set(.high) }
+            defer { LightEnergy.shared.set(.off) }
+            let a = AppModel(route: Route(.perform), snapshot: true)
+            await a.library.applyBuildingOffMain(try ZLRun.payload())
+            let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(a) }
+            defer { h.close(); PerformModel.shared.deckCount = 2 }
+            h.pump(2)
+            let m = PerformModel.shared
+            m.startAudio()
+            for d in 0..<4 where !m.decks[d].playing { m.send(.play(deck: d)) }
+            defer { for d in 0..<4 where m.decks[d].playing { m.togglePlay(d) } }
+            h.pump(1)
+            if let v = ProcessInfo.processInfo.environment["PK_DS_VISIT"] {   // screens kept alive behind Perform
+                for s in v.split(separator: ",") { if let sc = Screen(rawValue: String(s)) { a.router.go(sc); h.pump(1) } }
+                a.router.go(.perform); h.pump(1)
+            }
+            if let out = ProcessInfo.processInfo.environment["PK_DS_SAMPLE"] {
+                let pr = Process()
+                pr.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
+                pr.arguments = ["\(getpid())", "6", "-f", out]
+                try pr.run()
+                let end = Date().addingTimeInterval(7)
+                var n = 4
+                while Date() < end { _ = UIQA.DeckSwitchTests.switchTime(h, to: n); n = 6 - n; h.pump(0.02) }
+            }
+            var t: [Int] = []
+            for n in [4, 2, 4, 2] { t.append(Int(UIQA.DeckSwitchTests.switchTime(h, to: n) * 1000)); h.pump(0.4) }
+            print("[pkds] big library: \(t) ms")
+            _ = m
+        }
+    }
+}

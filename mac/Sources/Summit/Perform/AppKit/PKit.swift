@@ -99,6 +99,15 @@ import SwiftUI
 
     private static var widths: [String: CGFloat] = [:]
     /// Width of a string as SwiftUI's Text draws it (`tracking` after every glyph), cached.
+    /// `LiveFont.width` (the widest digit pattern: 11 string measures), memoized: layout asks every pass.
+    private static var liveWidths: [String: CGFloat] = [:]
+    static func liveWidth(_ sample: String, _ f: NSFont) -> CGFloat {
+        let k = "\(f.fontName)|\(f.pointSize)|\(sample)"
+        if let w = liveWidths[k] { return w }
+        let w = LiveFont.width(sample, f)
+        liveWidths[k] = w
+        return w
+    }
     static func width(_ s: String, _ f: NSFont, kern: CGFloat = 0) -> CGFloat {
         let k = "\(f.fontName)|\(f.pointSize)|\(kern)|\(s)"
         if let w = widths[k] { return w }
@@ -180,6 +189,12 @@ import SwiftUI
     override func invalidateIntrinsicContentSize() {}
     /// Anchored containers report their own size as the size they want (UIQA reads `fittingSize` as the ideal).
     override var fittingSize: NSSize { bounds.size }
+    /// A view added later (a deck row's new mode) may be a frame sink: the screen recollects its sinks.
+    override func didAddSubview(_ v: NSView) {
+        super.didAddSubview(v)
+        var p = superview
+        while let s = p { if let sv = s as? PKScreenView { sv.sinksChanged(); break }; p = s.superview }
+    }
     /// Sets the frame only when it changed (no needless layout passes).
     func place(_ v: NSView, _ r: CGRect) { if v.frame != r { v.frame = r } }
     func show(_ v: NSView, _ on: Bool) { if v.isHidden == on { v.isHidden = !on } }
@@ -232,7 +247,8 @@ import SwiftUI
         var changed = false
         if let font, font != self.font { self.font = font; changed = true }
         if let color, color != textColor { textColor = color }
-        if changed || s != stringValue {
+        if changed || s != text {
+            text = s
             if kern != 0 || truncates {
                 attributedStringValue = NSAttributedString(string: s, attributes: PKFont.attrs(self.font!, kern: kern, color: textColor, align: alignment, truncate: truncates))
             } else {
@@ -240,7 +256,10 @@ import SwiftUI
             }
         }
     }
-    func setKern(_ k: CGFloat) { if k != kern { kern = k; let s = stringValue; stringValue = ""; set(s) } }
+    func setKern(_ k: CGFloat) { if k != kern { kern = k; let s = text; text = "\u{0}"; set(s) } }
+    /// The text shown (kept here: NSTextField's `stringValue` copies through its cell).
+    private(set) var text = "\u{0}"
+
     override var textColor: NSColor? {
         didSet {
             if kern != 0 || truncates, let f = font, oldValue != textColor {
@@ -249,8 +268,17 @@ import SwiftUI
         }
     }
 
-    /// The text's own size (SwiftUI Text's box): string width, one line high.
-    var ideal: CGSize { CGSize(width: PKFont.width(stringValue, font!, kern: kern), height: PKFont.box(font!)) }
+    /// The text's own size (SwiftUI Text's box): string width, one line high. Cached per text / font / kern (layout
+    /// asks for it many times per pass).
+    var ideal: CGSize {
+        let f = font!
+        if let c = idealCache, c.font === f, c.kern == kern, c.text == text { return c.size }
+        let s = text
+        let size = CGSize(width: PKFont.width(s, f, kern: kern), height: PKFont.box(f))
+        idealCache = (s, f, kern, size)
+        return size
+    }
+    private var idealCache: (text: String, font: NSFont, kern: CGFloat, size: CGSize)?
 
     /// Puts the label so its text sits in `box` (SwiftUI's frame for the Text).
     /// The field is one line high (its own line box), centred on the box like SwiftUI centres its glyphs.
@@ -430,5 +458,40 @@ extension PKScreenState {
         let edge: NSRectEdge = below == view.isFlipped ? .maxY : .minY
         p.show(relativeTo: view.bounds, of: view, preferredEdge: edge)
         return p
+    }
+}
+
+// MARK: - prefs
+
+/// [akdecks] Perform's remembered layout toggles (deck rows "more", FX strip open). Written to `FastPrefs` (a write to
+/// `UserDefaults.standard` re-evaluates every `@AppStorage` view in the window); observable, so AppKit views follow
+/// with `PKObservation`. A change of the old standard key (an older build, a test's defaults) is adopted.
+@MainActor @Observable final class PKPrefs {
+    static let shared = PKPrefs()
+    static let moreKey = "perform.more", fxOpenKey = "perform.fx.open"
+
+    var more: Bool { didSet { if more != oldValue { FastPrefs.store.set(more, forKey: Self.moreKey) } } }
+    var fxOpen: Bool { didSet { if fxOpen != oldValue { FastPrefs.store.set(fxOpen, forKey: Self.fxOpenKey) } } }
+    @ObservationIgnored private var seen: [String: Bool?] = [:]
+
+    private init() {
+        func read(_ k: String) -> Bool { (FastPrefs.store.object(forKey: k) as? Bool) ?? (UserDefaults.standard.object(forKey: k) as? Bool) ?? true }
+        more = read(Self.moreKey)
+        fxOpen = read(Self.fxOpenKey)
+        for k in [Self.moreKey, Self.fxOpenKey] { seen[k] = UserDefaults.standard.object(forKey: k) as? Bool }
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: UserDefaults.standard, queue: nil) { _ in
+            if Thread.isMainThread { MainActor.assumeIsolated { PKPrefs.shared.adoptStandard() } }
+            else { DispatchQueue.main.async { MainActor.assumeIsolated { PKPrefs.shared.adoptStandard() } } }
+        }
+    }
+
+    private func adoptStandard() {
+        for k in [Self.moreKey, Self.fxOpenKey] {
+            let v = UserDefaults.standard.object(forKey: k) as? Bool
+            guard v != seen[k] ?? nil else { continue }
+            seen[k] = v
+            let b = v ?? true
+            if k == Self.moreKey { if more != b { more = b } } else if fxOpen != b { fxOpen = b }
+        }
     }
 }
