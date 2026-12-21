@@ -1,13 +1,37 @@
+import AppKit
 import Foundation
+import ObjectiveC
+import SummitUI
 import PerformEngine
+@testable import Summit
 
 /// Process-wide test environment: null audio output, scratch lighting / controllers / session folders, a timer-driven
 /// frame driver (the hidden test window has no display link). Never the user's data.
 enum UIQAEnv {
+    /// [int] Silent runs: `Beep.play` only counts here, and AppKit's own beep for an unhandled key
+    /// (`-[NSResponder noResponderFor:]` → NSBeep: Tab / Esc / typed keys nothing takes) is replaced, process-wide, by a
+    /// counted no-op. Tests report `Beep.count` (above 0 = an "invalid action" in a scenario).
+    @MainActor static func silenceBeeps() {
+        Beep.silent = true
+        let sel = NSSelectorFromString("noResponderFor:")
+        guard let m = class_getInstanceMethod(NSResponder.self, sel) else { return }
+        let block: @convention(block) (NSResponder, Selector) -> Void = { r, action in
+            Beep.record("no responder for \(NSStringFromSelector(action)) (\(type(of: r)))")
+        }
+        method_setImplementation(m, imp_implementationWithBlock(block))
+    }
+    /// [int] "load avg 1/5/15 min x / y / z (N cores)": printed in every UIQA log and ZeroLag summary / report header, so a
+    /// run on a loaded machine (other agents' builds) reads as such.
+    static var load: String {
+        var l = [Double](repeating: 0, count: 3); getloadavg(&l, 3)
+        return String(format: "load avg %.1f / %.1f / %.1f (%d cores)", l[0], l[1], l[2], ProcessInfo.processInfo.activeProcessorCount)
+    }
     nonisolated(unsafe) private static var done = false
     @MainActor static func setUp() {
         guard !done else { return }
         done = true
+        silenceBeeps()   // [int] hidden test windows must not play the "invalid" sound on the user's Mac
+        print("uiqa: start, \(load)")   // [int] noisy (loaded-machine) runs are visible in every log
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("summit-uiqa-\(getpid())", isDirectory: true)
         for sub in ["lighting", "controllers", "rec"] {
             try? FileManager.default.createDirectory(at: dir.appendingPathComponent(sub), withIntermediateDirectories: true)

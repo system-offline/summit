@@ -498,7 +498,7 @@ public struct TrackTable: NSViewRepresentable {
             // The rows highlighted on screen (the binding can trail a click made a moment ago).
             let shown = table.map { t in Set(t.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil }) } ?? []
             let ids = shown.isEmpty ? parent.selection : shown
-            guard let onDelete = parent.onDelete, !ids.isEmpty else { NSSound.beep(); return }
+            guard let onDelete = parent.onDelete, !ids.isEmpty else { Beep.play("delete with nothing to delete"); return }
             onDelete(ids)
         }
 

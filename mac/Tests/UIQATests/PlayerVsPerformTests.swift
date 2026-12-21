@@ -1,5 +1,4 @@
 import AppKit
-import ObjectiveC
 @testable import SummitKit
 import SwiftUI
 import Testing
@@ -13,16 +12,7 @@ extension UIQA {
 @MainActor @Suite(.serialized) struct PlayerVsPerformTests {
     struct Rig { let app: AppModel; let h: UIHost; let id: String }
 
-    /// Never beep on the user's Mac: AppKit's "invalid action" sound for an unhandled key becomes a no-op.
-    static func silence() {
-        let sel = NSSelectorFromString("noResponderFor:")
-        guard let m = class_getInstanceMethod(NSResponder.self, sel) else { return }
-        let block: @convention(block) (NSResponder, Selector) -> Void = { _, _ in }
-        method_setImplementation(m, imp_implementationWithBlock(block))
-    }
-
     static func rig() async throws -> Rig {
-        silence()
         UIQAEnv.setUp()
         let app = AppModel(route: Route(.perform), snapshot: true)
         app.library.apply(try UIQALibrary.payload())
