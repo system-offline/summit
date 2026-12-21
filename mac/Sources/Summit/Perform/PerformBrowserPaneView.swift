@@ -312,7 +312,9 @@ final class PerformBrowserPaneView: RailBox {
     let footLeft = RailLabel(), footNote = RailLabel(), footHint = RailLabel()
     private let newFrom = FlatKey(), tagSel = FlatKey(), clearSel = FlatKey()
 
-    init(model: PerformModel, state: PerformBrowserState) {
+    /// Another screen's browser (Lighting's tab): `sidebarShown = false`, no `ui` (no Controller panel), and it
+    /// doesn't take `current` (Perform's tests drive that one).
+    init(model: PerformModel, state: PerformBrowserState, registerAsCurrent: Bool = true) {
         self.model = model
         self.state = state
         sidebar = PerformSidebarView(state: state, model: model)
@@ -358,7 +360,7 @@ final class PerformBrowserPaneView: RailBox {
         matches.uiAnchor("br.matches"); shiftBox.uiAnchor("br.shift"); pairs.uiAnchor("br.pairs")
         tags.uiAnchor("perf.tagFilter"); pair.uiAnchor("br.pair"); legend.uiAnchor("br.legend")
         scroll.uiAnchor("br.table")
-        Self.current = self
+        if registerAsCurrent { Self.current = self }
     }
     required init?(coder: NSCoder) { fatalError() }
 

@@ -133,7 +133,9 @@ final class PerformBrowserState {
         case .rekordbox(let k): srcVersion = AnyHashable(pl.rbPlaylists.first { $0.key == k }?.ids ?? [])
         case .all: break
         }
-        let key: [AnyHashable] = [source.key, srcVersion, appliedQuery, onlyMatches, sort.column ?? "", sort.ascending,
+        // [aklower] The library itself is part of the key: `recent` is shared by every browser, and two libraries
+        // (tests, a reloaded store) can be at the same revision; their rows were served for each other.
+        let key: [AnyHashable] = [ObjectIdentifier(lib), source.key, srcVersion, appliedQuery, onlyMatches, sort.column ?? "", sort.ascending,
                                   lib.revision, genres.count, onlyMatches ? AnyHashable(match?.bpm) : 0,
                                   onlyMatches ? AnyHashable(match?.key) : 0,
                                   onlyShift, onlyShift ? shift.table.version : 0,   // [shift-match]

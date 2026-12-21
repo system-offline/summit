@@ -350,6 +350,7 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
         renamingRow = -1
         if !cancelled, !n.isEmpty, n != playlists?.playlist(id)?.name { playlists?.rename(id, to: n) }
         f.isEditable = false
+        f.isSelectable = false   // a label again (a selectable one answers a right-click with the text menu)
         refresh()
     }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {

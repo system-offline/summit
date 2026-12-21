@@ -402,28 +402,33 @@ func onMainLoop(_ block: @escaping @MainActor () -> Void) {
 /// [aklower] The right-clicked row's ring (what NSTableView draws for a contextual menu), drawn as a layer on that
 /// row view only: NSTableView's own `menu(for:)` re-displays the whole table for it. Gone when the menu closes.
 @MainActor enum ContextRing {
-    /// A border-only view over the row (on top of every row view; clicks go through).
-    final class RingView: NSView {
-        override init(frame: NSRect) {
-            super.init(frame: frame)
-            wantsLayer = true
-            layer?.borderWidth = 2
-            layer?.cornerRadius = 1
-        }
-        required init?(coder: NSCoder) { fatalError() }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        override var wantsUpdateLayer: Bool { true }
-        override func updateLayer() { layer?.borderColor = NSColor.selectedContentBackgroundColor.cgColor }
-    }
-    private static weak var shown: RingView?
+    private static weak var shown: CALayer?
     private static var token: NSObjectProtocol?
+    /// Tests / screenshots: a view instead of a bare layer (`cacheDisplay` draws views, not added layers).
+    nonisolated(unsafe) static var asView = false
     static func show(_ table: NSTableView, row: Int, menu: NSMenu?) {
         hide()
         guard row >= 0, row < table.numberOfRows else { return }
-        // AppKit's ring: 2 pt, 1 pt past the row's top and bottom, square, the selected-content blue.
-        let v = RingView(frame: table.rect(ofRow: row).insetBy(dx: 0, dy: -1))
-        table.addSubview(v)
-        shown = v
+        // AppKit's ring: 2 pt, 1 pt past the row's top and bottom, square, the selected-content blue (checked
+        // pixel for pixel against AppKit's in PerformLowerTests.contextRingShots). A layer over the scroll view: no
+        // view is added (a subview re-tiles a table, and under a SwiftUI host it lays the window out).
+        let host: NSView = table.enclosingScrollView ?? table
+        let r = host.convert(table.rect(ofRow: row).insetBy(dx: 0, dy: -1), from: table)
+        var c = NSColor.selectedContentBackgroundColor.cgColor
+        table.effectiveAppearance.performAsCurrentDrawingAppearance { c = NSColor.selectedContentBackgroundColor.cgColor }
+        if asView {
+            let v = NSView(frame: r); v.wantsLayer = true
+            v.layer?.borderWidth = 2; v.layer?.cornerRadius = 1; v.layer?.borderColor = c
+            host.addSubview(v); shown = v.layer
+        } else if let hl = host.layer {
+            let l = CALayer()
+            l.actions = ["bounds": NSNull(), "position": NSNull(), "hidden": NSNull(), "onOrderIn": NSNull(), "onOrderOut": NSNull()]
+            // Layer coordinates: a flipped host's layer is flipped too (geometryFlipped); otherwise convert.
+            l.frame = host.isFlipped ? r : CGRect(x: r.minX, y: host.bounds.height - r.maxY, width: r.width, height: r.height)
+            l.borderWidth = 2; l.cornerRadius = 1; l.borderColor = c
+            l.zPosition = 1000
+            hl.addSublayer(l); shown = l
+        }
         guard let menu else { return }
         token = NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: menu, queue: nil) { _ in
             onMainLoop { hide() }
@@ -431,6 +436,8 @@ func onMainLoop(_ block: @escaping @MainActor () -> Void) {
     }
     static func hide() {
         if let t = token { NotificationCenter.default.removeObserver(t); token = nil }
-        shown?.removeFromSuperview()
+        if let l = shown {
+            if let v = l.delegate as? NSView { v.removeFromSuperview() } else { l.removeFromSuperlayer() }
+        }
     }
 }

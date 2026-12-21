@@ -126,6 +126,19 @@ extension UIQA {
         // the 120 ms debounce, computed off the main thread).
         guard let pane = PerformBrowserPaneView.current, pane.window != nil else { Issue.record("no AppKit browser pane"); return }
         h.pump(0.3)
+        // LOAD column follows the deck count (4 → 2 → 4) with no full reload; the D button stays inside it.
+        if let t = pane.scroll.documentView as? NSTableView, let lc = t.tableColumn(withIdentifier: .init("load")) {
+            for n in [4, 2, 4] {
+                m.deckCount = n
+                h.pump(0.4)
+                let tc = t.tableColumn(withIdentifier: .init("title"))!
+                let loadX = t.rect(ofColumn: t.column(withIdentifier: lc.identifier))
+                let titleX = t.rect(ofColumn: t.column(withIdentifier: tc.identifier))
+                print("[aklower] \(n) decks: LOAD \(lc.width) (want \(PerformLoadButtonsCell.width(n))), title starts \(titleX.minX), load ends \(loadX.maxX)")
+                #expect(abs(lc.width - PerformLoadButtonsCell.width(n)) < 0.5, "\(n) decks: LOAD column \(lc.width)")
+                #expect(titleX.minX >= loadX.maxX - 0.5, "\(n) decks: Title overlaps LOAD")
+            }
+        }
         let hl0 = pane.headerLayouts, wl0 = UICountingHost.layouts
         BodyProbe.on = true; BodyProbe.reset()
         for i in 0..<120 {
@@ -183,7 +196,8 @@ extension UIQA {
         let app = AppModel(route: Route(.perform), snapshot: true)
         app.library.apply(try UIQALibrary.payload())
         let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
-        defer { h.close(); PerformBrowserNSTable.nativeRing = false; ContextRing.hide() }
+        ContextRing.asView = true
+        defer { h.close(); PerformBrowserNSTable.nativeRing = false; ContextRing.hide(); ContextRing.asView = false }
         h.pump(1.0)
         guard let pane = PerformBrowserPaneView.current, let t = pane.scroll.documentView as? PerformBrowserNSTable else { Issue.record("no pane"); return }
         let rr = t.convert(t.rect(ofRow: 2), to: nil)
@@ -197,6 +211,59 @@ extension UIQA {
             h.savePNG("\(dir)/ring-\(native ? "appkit" : "ours").png")
             ContextRing.hide()
             h.pump(0.1)
+        }
+        // The layer the app uses vs the view the shots use: same pixels (render the scroll view's layer tree).
+        PerformBrowserNSTable.nativeRing = false
+        @MainActor func render() -> NSBitmapImageRep? {
+            guard let l = pane.scroll.layer else { return nil }
+            let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(l.bounds.width * 2), pixelsHigh: Int(l.bounds.height * 2), bitsPerSample: 8,
+                                     samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            let ctx = NSGraphicsContext(bitmapImageRep: r)!.cgContext
+            ctx.scaleBy(x: 2, y: 2)
+            if !(pane.scroll.isFlipped) { } else { ctx.translateBy(x: 0, y: l.bounds.height); ctx.scaleBy(x: 1, y: -1) }
+            l.render(in: ctx)
+            return r
+        }
+        for v in [true, false] {
+            ContextRing.asView = v
+            for tv in [t as NSTableView, pane.sidebar.table as NSTableView] {
+                var ms: [Double] = []
+                for _ in 0..<5 {
+                    let l0 = UICountingHost.layouts
+                    let t0 = CACurrentMediaTime()
+                    ContextRing.show(tv, row: 1, menu: nil)
+                    h.window.displayIfNeeded()
+                    ms.append((CACurrentMediaTime() - t0) * 1000)
+                    ContextRing.hide(); h.window.displayIfNeeded(); h.pump(0.05)
+                    if UICountingHost.layouts > l0 { print("[aklower] ring window layouts \(UICountingHost.layouts - l0)") }
+                }
+                print("[aklower] ring \(v ? "view" : "layer") on \(type(of: tv)): \(Self.fmt(ms))")
+            }
+        }
+        do {
+            let st = pane.sidebar.table
+            let rr2 = st.convert(st.rect(ofRow: 1), to: nil)
+            let p2 = NSPoint(x: rr2.minX + 40, y: rr2.midY)
+            let e = NSEvent.mouseEvent(with: .rightMouseDown, location: p2, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: h.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            var v = h.window.contentView?.hitTest(p2)
+            while let x = v {
+                let t0 = CACurrentMediaTime()
+                let m = x.menu(for: e)
+                print(String(format: "[aklower] menu(for:) %@ %.2f ms → %@", "\(type(of: x))", (CACurrentMediaTime() - t0) * 1000, m.map { "\($0.items.count) items" } ?? "nil"))
+                if m != nil { m!.delegate?.menuNeedsUpdate?(m!); break }
+                v = x.superview
+            }
+            ContextRing.hide()
+        }
+        var reps: [NSBitmapImageRep] = []
+        for v in [true, false] {
+            ContextRing.asView = v
+            let e = NSEvent.mouseEvent(with: .rightMouseDown, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: h.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            _ = t.menu(for: e); h.pump(0.1)
+            if let r = render() { reps.append(r); try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/ring-layer-\(v ? "view" : "layer").png")) }
+            ContextRing.hide(); h.pump(0.1)
         }
         }
     }
