@@ -412,6 +412,7 @@ final class SidebarTable: NSTableView {
     var menuRow = -1
     override func menu(for event: NSEvent) -> NSMenu? {
         menuRow = row(at: convert(event.locationInWindow, from: nil))
+        ContextRing.show(self, row: menuRow, menu: menu)
         return menu
     }
     private var area: NSTrackingArea?

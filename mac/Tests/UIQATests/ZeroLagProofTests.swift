@@ -297,7 +297,13 @@ final class ZLRun {
         return out
     }
     func visibleCenter(_ v: NSView) -> CGPoint {
-        let r = v.convert(v.visibleRect, to: nil)
+        // [aklower] `visibleRect` isn't clipped to the view's own bounds when views don't clip (clipsToBounds false,
+        // the default since macOS 14): it came back as the whole window for most views, so every flick / click went
+        // to the window's centre. Intersect the bounds of the view and every ancestor instead.
+        var r = v.convert(v.bounds, to: nil)
+        var a = v.superview
+        while let x = a { r = r.intersection(x.convert(x.bounds, to: nil)); a = x.superview }
+        if r.isNull || r.isEmpty { r = v.convert(v.bounds, to: nil) }
         return CGPoint(x: r.midX, y: H - r.midY)
     }
     /// A readable name: the smallest anchor around the view, its class, a table's autosave name.
@@ -455,8 +461,15 @@ final class ZLRun {
             let p = visibleCenter(sv)
             let n = name(sv)
             let y0 = clip.minY
+            // [aklower] The farthest the list got from where it started (a probe at one instant read 0 when the
+            // scroll view's own momentum loop delayed it past the flick back up).
             var moved = 0.0
-            let probeMove: (Double, () -> NSEvent?) = (1.25, { moved = sv.contentView.bounds.minY - y0; return nil })
+            sv.contentView.postsBoundsChangedNotifications = true
+            let watch = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: sv.contentView, queue: nil) { _ in
+                MainActor.assumeIsolated { let d = sv.contentView.bounds.minY - y0; if abs(d) > abs(moved) { moved = d } }
+            }
+            defer { NotificationCenter.default.removeObserver(watch) }
+            let probeMove: (Double, () -> NSEvent?) = (1.25, { let d = sv.contentView.bounds.minY - y0; if abs(d) > abs(moved) { moved = d }; return nil })
             let ev = { [unowned self] in self.driver.flick(p, dir: 1) + [probeMove] + self.driver.flick(p, dir: -1).map { ($0.0 + 1.3, $0.1) } }
             measure(s, "scroll", n, replay: { [unowned self] in self.driver.schedule(ev()); self.spinWhileBusy() }) { driver.schedule(ev()) }
             if rows.last?.target == n { rows[rows.count - 1].target += String(format: " (%.0f pt)", moved) }

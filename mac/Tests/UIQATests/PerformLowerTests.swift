@@ -171,6 +171,36 @@ extension UIQA {
         }
     }
 
+    /// `AKLOWER_SHOTS`: the right-clicked row's ring, AppKit's own vs ours (row 2 of the browser).
+    @Test func contextRingShots() async throws {
+        guard let dir = ProcessInfo.processInfo.environment["AKLOWER_SHOTS"] else { return }
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        SummitFonts.register()
+        let m = PerformModel.shared
+        m.deckCount = 2
+        try await PerformLayoutTests.load(2)
+        let app = AppModel(route: Route(.perform), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close(); PerformBrowserNSTable.nativeRing = false; ContextRing.hide() }
+        h.pump(1.0)
+        guard let pane = PerformBrowserPaneView.current, let t = pane.scroll.documentView as? PerformBrowserNSTable else { Issue.record("no pane"); return }
+        let rr = t.convert(t.rect(ofRow: 2), to: nil)
+        let p = NSPoint(x: rr.minX + 300, y: rr.midY)
+        for native in [false, true] {
+            PerformBrowserNSTable.nativeRing = native
+            let e = NSEvent.mouseEvent(with: .rightMouseDown, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: h.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            _ = t.menu(for: e)
+            h.pump(0.1)
+            h.savePNG("\(dir)/ring-\(native ? "appkit" : "ours").png")
+            ContextRing.hide()
+            h.pump(0.1)
+        }
+        }
+    }
+
     static func menuKeys(_ v: NSView) -> [RailPullDownKey] {
         var out: [RailPullDownKey] = []
         if let k = v as? RailPullDownKey { out.append(k) }

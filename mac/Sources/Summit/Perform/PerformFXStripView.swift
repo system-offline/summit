@@ -516,6 +516,7 @@ final class PerformFXStripView: RailBox {
     static func reset() {
         for k in store.dictionaryRepresentation().keys where k.hasPrefix("perform.") { store.removeObject(forKey: k) }
         PerformFXTab.reload()
+        PKPrefs.shared.reload()
     }
 }
 

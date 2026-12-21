@@ -86,7 +86,7 @@ import SwiftUI
                     guard let ui else { return }
                     withAnimation(Tokens.smooth) {
                         if ui.panelOverride != nil { ui.panelOverride = false }
-                        else { UserDefaults.standard.set(PerformControllerPanelPref.Choice.closed.rawValue, forKey: PerformControllerPanelPref.key) }
+                        else { PKPrefs.shared.panel = PerformControllerPanelPref.Choice.closed.rawValue }
                     }
                 })
                 i.sizingOptions = []

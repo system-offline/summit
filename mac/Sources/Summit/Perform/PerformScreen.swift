@@ -17,7 +17,7 @@ struct PerformScreen: View {
     @State private var model = PerformModel.shared
     @State private var browser = PerformBrowserState()
     @State private var ui = PerformScreenUI()
-    @AppStorage(PerformControllerPanelPref.key) private var panelChoice = PerformControllerPanelPref.Choice.auto.rawValue
+    private var panelChoice: Int { get { PKPrefs.shared.panel } nonmutating set { PKPrefs.shared.panel = newValue } }   // [aklower] FastPrefs
 
     private var controllerPresent: Bool { model.midi.connected || model.az?.live == true }
 
@@ -138,7 +138,7 @@ struct PerformScreen: View {
 
     func panelOpen(_ model: PerformModel) -> Bool {
         let present = model.midi.connected || model.az?.live == true
-        let raw = UserDefaults.standard.object(forKey: PerformControllerPanelPref.key) as? Int ?? PerformControllerPanelPref.Choice.auto.rawValue
+        let raw = PKPrefs.shared.panel
         return panelOverride ?? PerformControllerPanelPref.isOpen(PerformControllerPanelPref.Choice(rawValue: raw) ?? .auto, present: present)
     }
 }
@@ -176,8 +176,8 @@ struct PerformScreenRep: NSViewRepresentable {
 struct PerformHeaderBar: View {
     let model: PerformModel
     let ui: PerformScreenUI
-    @AppStorage(PerformControllerPanelPref.key) private var panelChoice = PerformControllerPanelPref.Choice.auto.rawValue
-    @AppStorage("perform.side") private var sideOpen = true
+    private var panelChoice: Int { get { PKPrefs.shared.panel } nonmutating set { PKPrefs.shared.panel = newValue } }   // [aklower] FastPrefs
+    private var sideOpen: Bool { get { PKPrefs.shared.side } nonmutating set { PKPrefs.shared.side = newValue } }   // [aklower] FastPrefs
 
     private var narrow: Bool { ui.width < 1000 }
     private var controllerPresent: Bool { model.midi.connected || model.az?.live == true }
@@ -328,8 +328,8 @@ struct PerformLowerArea: View {
     let model: PerformModel
     let browser: PerformBrowserState
     let ui: PerformScreenUI
-    @AppStorage(PerformControllerPanelPref.key) private var panelChoice = PerformControllerPanelPref.Choice.auto.rawValue
-    @AppStorage("perform.side") private var sideOpen = true
+    private var panelChoice: Int { get { PKPrefs.shared.panel } nonmutating set { PKPrefs.shared.panel = newValue } }   // [aklower] FastPrefs
+    private var sideOpen: Bool { get { PKPrefs.shared.side } nonmutating set { PKPrefs.shared.side = newValue } }   // [aklower] FastPrefs
 
     private var controllerPresent: Bool { model.midi.connected || model.az?.live == true }
     private var panelOpen: Bool {

@@ -470,6 +470,9 @@ struct PerformBrowserTable: NSViewRepresentable {
             } else if clicked < 0 {   // [tagui] menu without a clicked row (keyboard / ⌃-click on the selection): the selection
                 ids = table.selectedRowIndexes.compactMap { $0 < rows.count ? rows[$0].id : nil }
             }
+            // The table's selection can lag the state's for a moment (rows landing from the background job re-apply
+            // it): the state's selection, in row order, is the same thing.
+            if ids.isEmpty, clicked < 0, !p.selection.isEmpty { ids = rows.lazy.map(\.id).filter { p.selection.contains($0) } }
             guard !ids.isEmpty else { return [] }
             return p.menu(ids)
         }
@@ -501,8 +504,12 @@ final class PerformBrowserNSTable: NSTableView {
     /// [aklower] The right-clicked row (-1: none / keyboard). NSTableView's own `menu(for:)` draws the contextual
     /// highlight ring, which re-displays the table (one dropped frame per right-click on a 100k list); skipped.
     var menuRow = -1
+    /// Screenshots only: AppKit's own right-click path (to compare the ring).
+    nonisolated(unsafe) static var nativeRing = false
     override func menu(for event: NSEvent) -> NSMenu? {
         menuRow = row(at: convert(event.locationInWindow, from: nil))
+        if Self.nativeRing { return super.menu(for: event) }
+        ContextRing.show(self, row: menuRow, menu: menu)
         return menu
     }
 

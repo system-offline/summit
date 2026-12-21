@@ -281,7 +281,6 @@ final class PerformBrowserPaneView: RailBox {
     private var panel: NSView?
     private let panelLine = RailHairline()
     private var panelWidth: CGFloat = 0
-    private var defaultsObserver: NSObjectProtocol?
 
     static weak var current: PerformBrowserPaneView?
     /// Tests: refreshes applied, and header re-layouts (a tempo sweep must cause none).
@@ -369,10 +368,6 @@ final class PerformBrowserPaneView: RailBox {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard window != nil else { return }
-        if defaultsObserver == nil {
-            defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: UserDefaults.standard,
-                                                                      queue: nil) { [weak self] _ in onMainLoop { self?.scheduleRefresh() } }
-        }
         refresh()
         installHook()
         prewarmSearch()
@@ -469,7 +464,7 @@ final class PerformBrowserPaneView: RailBox {
         if let ui {   // the browser area's own choices (PerformLowerArea's)
             let narrow = ui.width < 1000
             let panelOpen = ui.panelOpen(model)
-            let side = UserDefaults.standard.object(forKey: "perform.side") as? Bool ?? true
+            let side = PKPrefs.shared.side
             sidebarShown = side && !(narrow && panelOpen)
             sidebarWidth = narrow ? 170 : 200
             let pw: CGFloat = panelOpen ? (narrow ? 230 : 270) : 0
