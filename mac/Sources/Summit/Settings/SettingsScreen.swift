@@ -14,7 +14,8 @@ struct SettingsScreen: View {
         let m = SyncModel.shared(api: app.api, toasts: app.toasts)
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
+                // [aksearch] Lazy: a show (unhide) lays out only the sections on screen, not all eight.
+                LazyVStack(alignment: .leading, spacing: 0) {
                     Color.clear.frame(maxWidth: .infinity).frame(height: 1).uiAnchor("settings.column")   // the column's width (tests)
                     section("database") { CoreSection() }
                     section("tags") { TagsSettingsSection() }   // [tagui] rename / recolor / move / merge / delete
@@ -47,6 +48,7 @@ struct SettingsScreen: View {
 
     func scroll(_ proxy: ScrollViewProxy, _ p: String?) {
         guard let p, ["database", "tags", "sound", "library", "devices", "downloads", "phone", "wifi", "about"].contains(p) else { return }
+        if p == "devices" { DispatchQueue.main.async { proxy.scrollTo("library", anchor: .top) } }   // lazy: realise its section first
         DispatchQueue.main.async { withAnimation(Tokens.smooth) { proxy.scrollTo(p, anchor: .top) } }
         // "devices" sits inside the form, which appears once the settings have loaded: scroll again then.
         if p == "devices" { DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { withAnimation(Tokens.smooth) { proxy.scrollTo(p, anchor: .top) } } }
@@ -311,7 +313,9 @@ private struct AboutSection: View {
         }
     }
 
-    var runningRelease: Int? { CLGSource.load().flatMap { CLGBuild.current.running(in: $0.releases)?.number } }   // [changelog]
+    var runningRelease: Int? { Self.running }   // [changelog]
+    /// [aksearch] Parsed once (the changelog parse ran on every body: ~2 ms per Settings show).
+    @MainActor private static let running: Int? = CLGSource.load().flatMap { CLGBuild.current.running(in: $0.releases)?.number }
     var appVersion: String { (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "dev" }
     var appVersionFull: String {
         let i = Bundle.main.infoDictionary
