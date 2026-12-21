@@ -49,6 +49,7 @@ import SwiftUI
 @MainActor enum PKFont {
     /// `Typo.label(size)`: Exo 2 semibold. All PK fonts come from `Typo.nsFont` (whole points like SwiftUI's
     /// `.custom(_:size:)`, wght / opsz axes): one implementation for every AppKit port.
+    static func ui(_ s: CGFloat) -> CGFloat { Typo.swiftUISize(s) }
     static func label(_ s: CGFloat) -> NSFont { Typo.nsLabel(s) }
     /// `Typo.body(size, weight)`: Inter.
     static func body(_ s: CGFloat, _ w: NSFont.Weight = .regular) -> NSFont { Typo.nsBody(s, weight: w) }
