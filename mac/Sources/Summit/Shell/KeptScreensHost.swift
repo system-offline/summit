@@ -96,6 +96,13 @@ struct KeptScreensHost: NSViewRepresentable {
             build(s, under: true)
         }
 
+        /// [aksearch] Builds a registered AppKit screen ahead of its first visit (hidden, laid out), so the first visit is a
+        /// show, not a build (first use of its classes cost 30-50 ms in ZeroLag "switch"). No-op if built or not AppKit.
+        func prebuild(_ s: Screen) {
+            guard hosts[s] == nil, current != s, ShellScreens.has(s) else { return }
+            if build(s, under: true) { hosts[s]?.view.layoutSubtreeIfNeeded() }
+        }
+
         func show(_ s: Screen?) {
             if let s, hosts[s] == nil { build(s) }
             current = s
@@ -129,6 +136,29 @@ struct KeptScreensHost: NSViewRepresentable {
             }
             // [aklists] Hot tables detached from their screen's hosting view go back above it (DetachedHostView).
             NotificationCenter.default.post(name: DetachedHostView.containerReordered, object: self)
+            if !prebuildScheduled, makeAppKit != nil {
+                prebuildScheduled = true
+                ShellRunLoop.after(1.0) { [weak self] in self?.prebuildNextAppKit() }
+            }
+        }
+
+        /// [aklib] AppKit screens in `ShellScreens.prebuild` are made at idle (hidden, laid out at the container's
+        /// size), one per idle turn, so their first visit only shows them.
+        private var prebuildScheduled = false
+        private func prebuildNextAppKit() {
+            guard window != nil, let make = makeAppKit else { return }
+            guard let s = ShellScreens.prebuild.first(where: { hosts[$0] == nil && ShellScreens.has($0) }) else { return }
+            guard let vc = make(s) else { return }
+            let v = vc.view
+            v.frame = bounds
+            v.autoresizingMask = []
+            v.isHidden = true
+            addSubview(v, positioned: .below, relativeTo: nil)
+            v.layoutSubtreeIfNeeded()
+            let state = KeptScreenState()
+            state.active = false
+            hosts[s] = (v, state, vc)
+            ShellRunLoop.after(0.3) { [weak self] in self?.prebuildNextAppKit() }
         }
 
         private func root(_ s: Screen, _ content: AnyView, state: KeptScreenState) -> AnyView {
@@ -223,6 +253,8 @@ struct ScreenFillLayout: Layout {
         factories[KeepAlive.slot(screen)] = make
     }
     static func unregister(_ screen: Screen) { factories[KeepAlive.slot(screen)] = nil }
+    /// [aklib] Registered screens the shell makes at idle after launch (their first visit is then only a show).
+    static var prebuild: [Screen] = []
     static func has(_ screen: Screen) -> Bool { factories[KeepAlive.slot(screen)] != nil }
     /// [aklight] Screens built hidden once the app has been idle a moment after launch (no input for `prewarmIdle` s),
     /// one per idle moment, so their first visit costs a revisit. `SUMMIT_NO_PREWARM=1` turns it off.
@@ -242,5 +274,8 @@ struct ScreenFillLayout: Layout {
         if ProcessInfo.processInfo.environment["SUMMIT_PERFORM_SWIFTUI"] == nil {   // [akdecks] the SwiftUI shell for comparisons
             ShellScreens.register(.perform) { PerformViewController(app: $0, router: $1) }
         }
+        registerLibrary()   // [aklib] Library + Liked
+        registerSearch()   // [aksearch] Search
+        if has(.library), !prebuild.contains(.library) { prebuild.append(.library) }
     }
 }

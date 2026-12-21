@@ -27,12 +27,14 @@ extension UIQA {
             UIQAEnv.setUp()
             TagsUITests.reset()
             defer { TagsUITests.reset() }
-            try await LibraryShellLayoutTests.withDefaults([TagPanelPrefs.openKey, TagPanelPrefs.widthKey, "sidebar.width", "sidebar.collapsed"]) {
+            let tagPanelSaved = (TagPanelPrefs.state.open, TagPanelPrefs.state.width)
+            defer { TagPanelPrefs.state.open = tagPanelSaved.0; TagPanelPrefs.state.width = tagPanelSaved.1 }
+            try await LibraryShellLayoutTests.withDefaults(["sidebar.width", "sidebar.collapsed"]) {
                 let d = UserDefaults.standard
                 ShellPrefs.collapsed = false
-                d.set(true, forKey: TagPanelPrefs.openKey)
+                TagPanelPrefs.state.open = true
                 for width in [TagPanelPrefs.defaultWidth, TagPanelPrefs.widthRange.upperBound] {
-                    d.set(width, forKey: TagPanelPrefs.widthKey)
+                    TagPanelPrefs.state.width = width
                     for size in Self.sizes {
                         let app = try TagsUITests.app(route)
                         let h = UIHost(size: size) { RootView().environment(app) }
@@ -73,7 +75,7 @@ extension UIQA {
                     }
                 }
                 // Closed: no panel.
-                d.set(false, forKey: TagPanelPrefs.openKey)
+                TagPanelPrefs.state.open = false
                 let app = try TagsUITests.app(route)
                 let h = UIHost(size: Self.sizes[0]) { RootView().environment(app) }
                 await Task.yield(); h.pump(0.5)

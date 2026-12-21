@@ -16,6 +16,13 @@ struct ArtistList: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSScrollView {
+        context.coordinator.model = model
+        context.coordinator.parent = self
+        return Self.makeScroll(context.coordinator)
+    }
+
+    /// [aklib] The scroll view + table for a coordinator (SwiftUI wrapper and the AppKit Artists pane share it).
+    static func makeScroll(_ coordinator: Coordinator) -> NSScrollView {
         let t = ArtistTableView()
         t.headerView = nil
         t.style = .plain
@@ -30,11 +37,11 @@ struct ArtistList: NSViewRepresentable {
         col.resizingMask = .autoresizingMask
         t.addTableColumn(col)
         t.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        t.dataSource = context.coordinator
-        t.delegate = context.coordinator
+        t.dataSource = coordinator
+        t.delegate = coordinator
         t.setDraggingSourceOperationMask(.copy, forLocal: true)
         t.setDraggingSourceOperationMask(.copy, forLocal: false)
-        let m = NSMenu(); m.delegate = context.coordinator; t.menu = m
+        let m = NSMenu(); m.delegate = coordinator; t.menu = m
         t.toolTip = Strings.libArtistDragTip
         let scroll = NSScrollView()
         scroll.documentView = t
@@ -44,17 +51,24 @@ struct ArtistList: NSViewRepresentable {
         scroll.drawsBackground = true
         scroll.backgroundColor = NSTokens.bg
         scroll.appearance = NSAppearance(named: .darkAqua)
-        context.coordinator.table = t
-        context.coordinator.update(self)
+        coordinator.table = t
+        if let p = coordinator.parent { coordinator.update(p) }
         return scroll
     }
 
-    func updateNSView(_ v: NSScrollView, context: Context) { context.coordinator.update(self) }
+    func updateNSView(_ v: NSScrollView, context: Context) { context.coordinator.model = model; context.coordinator.update(self) }
+
+    /// [aklib] Built outside SwiftUI (no environment): the model comes from the coordinator.
+    init(artists: [LibraryStore.Artist], openID: String?, revealToken: Int, onOpen: @escaping (LibraryStore.Artist) -> Void) {
+        self.artists = artists; self.openID = openID; self.revealToken = revealToken; self.onOpen = onOpen
+    }
 
     enum Row { case letter(String); case artist(LibraryStore.Artist) }
 
     @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
         var parent: ArtistList?
+        /// [aklib] The app (the SwiftUI wrapper sets it from its environment; AppKit owners directly).
+        weak var model: AppModel?
         weak var table: NSTableView?
         var rows: [Row] = []
         var rowOf: [String: Int] = [:]
@@ -181,7 +195,7 @@ struct ArtistList: NSViewRepresentable {
 
         // drag: all the artist's songs
         func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-            guard let a = artist(at: row), let lib = parent?.model.library else { return nil }
+            guard let a = artist(at: row), let lib = model?.library else { return nil }
             let ts = lib.tracks(indices: a.tracks)
             return TrackDrag.pasteboardItem(ids: ts.map(\.id), titles: ts.map { "\($0.artist) – \($0.title)" }.joined(separator: "\n"))
         }
@@ -189,7 +203,7 @@ struct ArtistList: NSViewRepresentable {
         // right-click
         func menuNeedsUpdate(_ menu: NSMenu) {
             menu.removeAllItems()
-            guard let t = table, let a = artist(at: t.clickedRow), let model = parent?.model else { return }
+            guard let t = table, let a = artist(at: t.clickedRow), let model else { return }
             let ids = model.library.tracks(indices: a.tracks).map(\.id)
             let actions = LibraryActions(model: model)
             let items: [TrackMenuItem] = [

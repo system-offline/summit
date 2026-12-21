@@ -69,6 +69,7 @@ final class AppModel {
         library.onPayload.append { [weak library] _ in
             DispatchQueue.main.async { if let library { BrowseModel.shared.prewarm(library) } }
         }
+        TrackCellPool.prewarm()   // [aklib] track-list rows / cells made at idle, not on a first visit's frame
     }
 
     /// Open the library database, load the library, start the background polling.

@@ -84,6 +84,7 @@ import SwiftUI
     required init?(coder: NSCoder) { fatalError() }
     override public var isFlipped: Bool { true }
     override public var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 28) }
+    override public func invalidateIntrinsicContentSize() {}
 
     public func setPrompt(_ prompt: String) {
         // As SwiftUI's TextField drew FlatSearchField's prompt (placeholder colour, not the style's).
@@ -120,6 +121,9 @@ import SwiftUI
 
     override public func layout() {
         super.layout()
+        placeSubviews()
+    }
+    private func placeSubviews() {
         let h = bounds.height
         glass.frame = CGRect(x: 8, y: (h - 14) / 2, width: 13, height: 14)
         let clearW: CGFloat = clear.isHidden ? 0 : 17
@@ -151,7 +155,8 @@ import SwiftUI
         underline.backgroundColor = (isFocused ? NSTokens.sign : NSTokens.line).cgColor
         CATransaction.commit()
         let empty = field.stringValue.isEmpty
-        if clear.isHidden != empty { clear.isHidden = empty; needsLayout = true }
+        // Frames set directly, never needsLayout: inside a SwiftUI host that bubbles up to a whole-window layout pass.
+        if clear.isHidden != empty { clear.isHidden = empty; placeSubviews() }
     }
 
     /// Hands the current text to `onCommit` now (cancels the pending debounce).
@@ -215,6 +220,9 @@ import SwiftUI
 /// the bezel, the search and the cancel buttons off (the box draws the flat look).
 @MainActor public final class FlatSearchTextField: NSSearchField {
     weak var box: FlatSearchBox?
+    // The box places it; a keystroke must not invalidate sizes up into a SwiftUI host (a whole-window layout pass).
+    override public var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: FlatSearchBox.fieldHeight) }
+    override public func invalidateIntrinsicContentSize() {}
     override public func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
         if ok { box?.setFocused(true) }

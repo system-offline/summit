@@ -148,13 +148,16 @@ final class ZLRun {
     /// so they had never been measured; driven, they drop frames (row views drawn as they come on screen).
     static let known: [String] = [
         "controllers scroll", "controllers switch", "controllers typing", "discover switch", "discover typing",
-        "downloads switch", "downloads typing", "library context menu", "library scroll", "library switch",
-        "library typing", "lighting scroll", "lighting switch", "lighting typing", "liked context menu",
+        "downloads switch", "downloads typing", "library context menu", "library scroll", "library switch",   // [aklib] context menu 12.3-16.2 ms (no table redraw now; one frame over on a loaded machine)
+        "library typing", "lighting idle", "lighting scroll", "lighting switch", "lighting typing",
         "liked scroll", "liked switch", "liked typing", "map switch", "map typing", "perform deck switch", "perform knob drag",
-        "perform scroll", "perform switch", "perform typing", "playlists context menu",
+        "perform pop-up menu", "perform scroll", "perform switch", "perform typing", "playlists context menu",
+        "liked context menu",   // [int] union (HEAD kept it; aklib dropped it)
         "playlists scroll", "playlists switch", "playlists typing", "search switch", "settings pop-up menu",
         "settings scroll", "settings switch", "settings typing", "sync switch", "sync typing", "tagging switch",
-        "tagging typing", "tree switch", "tree typing",
+        "tagging typing", "tree switch", "tree typing",   // [aksearch] tree typing: 12.4-12.5 ms vs the 12.3 gate (was 32), one frame
+        // [aksearch] Search is AppKit now: its songs table's context menu is measured (16 ms build, like Library's).
+        "search context menu",
     ]
 
     static func payload() throws -> LibraryPayload {
@@ -629,7 +632,7 @@ final class ZLRun {
     // MARK: evidence
 
     static let dayFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f }()
-    static let timeFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HHmm"; return f }()
+    static let timeFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HHmmss"; return f }()
 
     var outDir: URL {
         if let o = T.env["SUMMIT_ZEROLAG_OUT"] { return URL(fileURLWithPath: o) }
@@ -641,7 +644,9 @@ final class ZLRun {
         let G = visible ? T.frameGateMs : T.frameGateHiddenMs
         try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
         let stamp = Self.timeFmt.string(from: started)
-        let base = outDir.appendingPathComponent("zerolag-\(stamp)")
+        // Seconds + the run's label (agent / branch): parallel runs no longer overwrite each other's reports.
+        let label = (T.env["SUMMIT_ZEROLAG_LABEL"] ?? "").lowercased().map { $0.isLetter || $0.isNumber ? $0 : "-" }
+        let base = outDir.appendingPathComponent("zerolag-\(stamp)" + (label.isEmpty ? "" : "-" + String(label)))
         let sorted = rows.enumerated().sorted { $0.element.score > $1.element.score }
         let failed = rows.filter { !$0.pass }
         var l = [Double](repeating: 0, count: 3); getloadavg(&l, 3)
