@@ -83,7 +83,7 @@ struct TreeOutline: View {
     @State private var tree = TreeModel.shared
     @State private var query = ""
     @State private var results: [Track] = []
-    @FocusState private var searchFocus: Bool
+    @State private var searchFocus = SearchFocus()   // [aksearch] NativeSearchField
 
     var body: some View {
         let inPl = Set(tree.state.plId.flatMap { store.playlist($0)?.ids } ?? [])
@@ -91,10 +91,9 @@ struct TreeOutline: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: Tokens.s2) {
                 Text(L("treeSeed")).labelStyle(10, color: Tokens.muted, tracking: 1.6)
-                FlatSearchField(L("treeSeedPh"), text: $query, focus: $searchFocus) {
+                NativeSearchField(L("treeSeedPh"), text: $query, focus: searchFocus, onSubmit: {
                     if let t = results.first { plant(t.id) }
-                }
-                .onExitCommand { query = ""; searchFocus = false }
+                }, onEscape: { query = "" })
                 if !query.isEmpty { resultsList }
                 // Same style for both, always one row: icons only (with tooltips) when the column is narrow.
                 ViewThatFits(in: .horizontal) {
@@ -175,7 +174,7 @@ struct TreeOutline: View {
     }
 
     func plant(_ id: String) {
-        query = ""; results = []; searchFocus = false
+        query = ""; results = []; searchFocus.resign()
         tree.plant(id, library: library, api: model.api, toasts: toasts)
     }
 

@@ -1137,7 +1137,7 @@ extension NSTokens {
     static func prewarm(_ n: Int = 48, after: TimeInterval = 2.0) {
         guard !warming else { return }
         warming = true
-        func step() {
+        func step() -> Bool {
             if made == 0 {
                 // Statics (symbols, fonts) and one cell drawn once: CoreText / symbol caches warm.
                 _ = PLTreeCell.chevronDown; _ = PLTreeCell.chevronRight; _ = PLTreeCell.folderOpen; _ = PLTreeCell.folderClosed
@@ -1150,14 +1150,16 @@ extension NSTokens {
                 c.layoutSubtreeIfNeeded()
                 if let rep = c.bitmapImageRepForCachingDisplay(in: c.bounds) { c.cacheDisplay(in: c.bounds, to: rep) }
                 cells.append(c); rows.append(PLTreeRowView()); made += 1
+                return true
             }
             for _ in 0..<2 {
-                guard made < n else { warming = false; return }
+                guard made < n else { warming = false; return false }
                 cells.append(PLTreeCell()); rows.append(PLTreeRowView()); made += 1
             }
-            ShellRunLoop.after(0.02) { step() }
+            return true
         }
-        ShellRunLoop.after(after) { step() }
+        // [int] Two rows per idle step of the one scheduler (`Prewarm`).
+        Prewarm.idle("playlists rows") { step() }
     }
 }
 

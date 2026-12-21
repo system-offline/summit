@@ -163,8 +163,10 @@ extension UIQA {
             UIQAEnv.setUp()
             TagsUITests.reset()
             defer { TagsUITests.reset(); BrowseModel.shared.filter = ""; UIHost.onScreen = false }
-            try await LibraryShellLayoutTests.withDefaults([TagPanelPrefs.openKey, "sidebar.collapsed"]) {
-                UserDefaults.standard.set(false, forKey: TagPanelPrefs.openKey)
+            let tagPanelSaved = (TagPanelPrefs.state.open, TagPanelPrefs.state.width)
+            defer { TagPanelPrefs.state.open = tagPanelSaved.0; TagPanelPrefs.state.width = tagPanelSaved.1 }
+            try await LibraryShellLayoutTests.withDefaults(["sidebar.collapsed"]) {
+                TagPanelPrefs.state.open = false
                 let m = PerformModel.shared
                 try await PerformLayoutTests.load(2)
                 let app = AppModel(route: Route(.library, "songs"), snapshot: true)
@@ -298,8 +300,10 @@ extension UIQA {
             UIQAEnv.setUp()
             TagsUITests.reset()
             defer { TagsUITests.reset() }
-            try await LibraryShellLayoutTests.withDefaults([TagPanelPrefs.openKey, "sidebar.collapsed"]) {
-                UserDefaults.standard.set(false, forKey: TagPanelPrefs.openKey)
+            let tagPanelSaved = (TagPanelPrefs.state.open, TagPanelPrefs.state.width)
+            defer { TagPanelPrefs.state.open = tagPanelSaved.0; TagPanelPrefs.state.width = tagPanelSaved.1 }
+            try await LibraryShellLayoutTests.withDefaults(["sidebar.collapsed"]) {
+                TagPanelPrefs.state.open = false
                 let m = PerformModel.shared
                 try await PerformLayoutTests.load(2)
                 let app = AppModel(route: Route(.perform), snapshot: true)

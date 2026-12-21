@@ -103,7 +103,7 @@ extension UIQA {
         try await SharedStateGate.run {
             UIQAEnv.setUp()
             try await Self.withDefaults(["sidebar.width", "sidebar.collapsed"]) {
-                UserDefaults.standard.removeObject(forKey: "sidebar.collapsed")
+                ShellPrefs.collapsed = false
                 for size in Self.sizes {
                     let app = try Self.app(route)
                     let h = UIHost(size: size) { RootView().environment(app) }
@@ -129,7 +129,7 @@ extension UIQA {
         try await SharedStateGate.run {
             UIQAEnv.setUp()
             try await Self.withDefaults(["sidebar.collapsed"]) {
-                UserDefaults.standard.set(true, forKey: "sidebar.collapsed")
+                ShellPrefs.collapsed = true
                 for size in Self.sizes {
                     let app = try Self.app(Route(.library))
                     let h = UIHost(size: size) { RootView().environment(app) }
@@ -160,14 +160,14 @@ extension UIQA {
         try await SharedStateGate.run {
             UIQAEnv.setUp()
             try await Self.withDefaults(["sidebar.width", "sidebar.collapsed"]) {
-                UserDefaults.standard.removeObject(forKey: "sidebar.collapsed")
+                ShellPrefs.collapsed = false
                 let app = try Self.app(Route(.playlists, "1"))
                 let h = UIHost(size: size) { RootView().environment(app) }
                 defer { h.close() }
                 h.pump(0.5)
                 var last: CGFloat = 0
                 for w in stride(from: 100.0, through: 900.0, by: 50.0) {
-                    UserDefaults.standard.set(w, forKey: "sidebar.width")
+                    ShellPrefs.setStoredWidth(w)
                     h.pump(0.12)
                     await Task.yield()
                     let tag = "\(Int(size.width))×\(Int(size.height)) dragged to \(Int(w))"
@@ -255,7 +255,7 @@ extension UIQA {
         try await SharedStateGate.run {
             UIQAEnv.setUp()
             try await Self.withDefaults(["sidebar.collapsed"]) {
-                UserDefaults.standard.removeObject(forKey: "sidebar.collapsed")
+                ShellPrefs.collapsed = false
                 for size in Self.sizes {
                     let app = try Self.app(Route(.settings))
                     let h = UIHost(size: size) { RootView().environment(app) }

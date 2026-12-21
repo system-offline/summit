@@ -61,14 +61,12 @@ import SwiftUI
         let gen = generation
         app = a
         PLGrower.steps = 0; PLGrower.worstStepMs = 0
-        ShellRunLoop.after(after) { [weak container] in
-            guard gen == generation, let container, container.window != nil else { return }
-            if ShellScreensBuilt.playlists(container) { return }   // already visited
-            // The screen needs its data (rows) and a quiet moment: retry until both.
-            guard a.library.state.isLoaded, !PLGrower.decksPlaying else {
-                ShellRunLoop.after(0.25) { if gen == generation { schedule(app: a, router: router, container: container, after: 0) } }
-                return
-            }
+        // [int] One scheduler (`Prewarm`): a step per run-loop turn when no frame is due within 4 ms. Not gated on decks
+        // playing (live use: they always play). The screen needs its data (rows): the step waits (re-runs) until then.
+        Prewarm.idle("playlists screen") { [weak container] in
+            guard gen == generation, let container, container.window != nil else { return false }
+            if ShellScreensBuilt.playlists(container) { return false }   // already visited
+            guard a.library.state.isLoaded else { return true }
             let size = container.bounds.size
             let v = PlaylistsViewController(app: a, router: router)
             let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
@@ -76,7 +74,7 @@ import SwiftUI
             w.alphaValue = 0
             w.ignoresMouseEvents = true
             w.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
-            guard let root = v.view as? PlaylistsRootView else { return }
+            guard let root = v.view as? PlaylistsRootView else { return false }
             root.frame = NSRect(origin: .zero, size: size)
             root.growLimit = PLGrower.step
             w.contentView = PLFlippedView(frame: NSRect(origin: .zero, size: size))
@@ -84,6 +82,7 @@ import SwiftUI
             vc = v; window = w
             root.setActive(true)
             root.startGrowing(clock: container, offscreen: true)
+            return false
         }
     }
 
@@ -122,10 +121,21 @@ import SwiftUI
     private var timer: Timer?
     private var last = 0.0
 
+    private var stopped = false
     init(root: PlaylistsRootView, clock: NSView, offscreen: Bool) {
         self.root = root
         self.offscreen = offscreen
         super.init()
+        // [int] The one scheduler paces the steps (one per run-loop turn, none when a frame is due within 4 ms). Where it's
+        // off (UI QA without prewarm), a visit that grows on screen still finishes: own display link + timer.
+        if Prewarm.enabled {
+            Prewarm.idle(offscreen ? "playlists grow (off screen)" : "playlists grow") { [weak self] in
+                guard let self, !self.stopped else { return false }
+                self.step()
+                return !self.stopped
+            }
+            return
+        }
         if clock.window != nil {
             let l = clock.displayLink(target: self, selector: #selector(tick(_:)))
             l.add(to: .main, forMode: .common)
@@ -135,7 +145,7 @@ import SwiftUI
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
-    func stop() { link?.invalidate(); link = nil; timer?.invalidate(); timer = nil }
+    func stop() { stopped = true; link?.invalidate(); link = nil; timer?.invalidate(); timer = nil }
 
     @objc private func tick(_ l: CADisplayLink) {
         guard l.targetTimestamp - CACurrentMediaTime() > 0.004 else { return }   // a frame is nearly due: yield
@@ -146,7 +156,6 @@ import SwiftUI
 
     private func step() {
         guard let root else { stop(); return }
-        if offscreen && Self.decksPlaying { last = CACurrentMediaTime(); return }   // off screen: wait for a quiet moment
         let t0 = CACurrentMediaTime()
         last = t0
         // Several steps while they're cheap (rows reused / already made), stopping at 3 ms.

@@ -167,7 +167,7 @@ struct CoreSection: View {
                 ForEach(core.failures.prefix(50)) { f in
                     VStack(alignment: .leading, spacing: 1) {
                         Text("\(f.title.isEmpty ? f.path : f.title) · \(f.kind)").font(Typo.body(12)).foregroundStyle(Tokens.text).lineLimit(1)
-                        Text(f.error).font(Typo.small).foregroundStyle(Tokens.danger).lineLimit(2).textSelection(.enabled)
+                        SelectableLabel(text: f.error, font: Typo.nsBody(11), color: NSColor(Tokens.danger), lines: 2)
                     }
                 }
             }

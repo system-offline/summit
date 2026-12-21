@@ -64,28 +64,28 @@ final class BrowseModel {
     enum Tab: String { case artists, songs, liked }
     enum SongSort: String, CaseIterable { case az, added, bpm, grouped }   // [tagui] grouped: by the tags of one category
 
-    var browseTab: Tab = Tab(rawValue: UserDefaults.standard.string(forKey: "library.browseTab") ?? "") ?? .artists {
-        didSet { UserDefaults.standard.set(browseTab.rawValue, forKey: "library.browseTab") }
+    var browseTab: Tab = Tab(rawValue: LibPrefs.string("library.browseTab") ?? "") ?? .artists {
+        didSet { LibPrefs.set(browseTab.rawValue, "library.browseTab") }
     }
-    var artist: String? = UserDefaults.standard.string(forKey: "library.artist") {
-        didSet { UserDefaults.standard.set(artist, forKey: "library.artist") }
+    var artist: String? = LibPrefs.string("library.artist") {
+        didSet { LibPrefs.set(artist, "library.artist") }
     }
-    var songSort: SongSort = SongSort(rawValue: UserDefaults.standard.string(forKey: "library.sort") ?? "") ?? .az {
-        didSet { UserDefaults.standard.set(songSort.rawValue, forKey: "library.sort") }
+    var songSort: SongSort = SongSort(rawValue: LibPrefs.string("library.sort") ?? "") ?? .az {
+        didSet { LibPrefs.set(songSort.rawValue, "library.sort") }
     }
     /// Not persisted across launches (like the web); kept while the app runs.
     var filter = ""
     var likedFilter = ""
     /// [tagui] The Library's tag / BPM / group filter (every tab), kept across launches.
     var trackFilter: TrackFilter = {
-        guard let d = UserDefaults.standard.data(forKey: "library.trackFilter"), let f = try? JSONDecoder().decode(TrackFilter.self, from: d) else { return TrackFilter() }
+        guard let d = LibPrefs.object("library.trackFilter") as? Data, let f = try? JSONDecoder().decode(TrackFilter.self, from: d) else { return TrackFilter() }
         return f
     }() {
-        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(trackFilter), forKey: "library.trackFilter") }
+        didSet { LibPrefs.set(try? JSONEncoder().encode(trackFilter), "library.trackFilter") }
     }
     /// [tagui] The category the Grouped view groups by (e.g. Beat, Sound).
-    var groupCategory: Int? = UserDefaults.standard.object(forKey: "library.groupCategory") as? Int {
-        didSet { UserDefaults.standard.set(groupCategory, forKey: "library.groupCategory"); trackFilter.group = nil }
+    var groupCategory: Int? = LibPrefs.object("library.groupCategory") as? Int {
+        didSet { LibPrefs.set(groupCategory, "library.groupCategory"); trackFilter.group = nil }
     }
     /// The category the Grouped view uses now: the chosen one, else Beat, else the first.
     func groupCat(_ store: TagStore) -> Int? {
@@ -96,8 +96,8 @@ final class BrowseModel {
     var likeSeed: String?
     /// Show the Tags column in the track tables.
     /// Off unless turned on with the tag button in the Library (new key: the first default was on).
-    var showTags: Bool = UserDefaults.standard.object(forKey: "tracks.tagsColumn.v2") as? Bool ?? false {
-        didSet { UserDefaults.standard.set(showTags, forKey: "tracks.tagsColumn.v2") }
+    var showTags: Bool = LibPrefs.object("tracks.tagsColumn.v2") as? Bool ?? false {
+        didSet { LibPrefs.set(showTags, "tracks.tagsColumn.v2") }
     }
 
     /// [tagui] The tag store's revision when it matters to a list (a filter or the Grouped order), else 0.
@@ -371,5 +371,18 @@ extension BrowseModel.SongSort {
         case .bpm: return Strings.libSortBPM
         case .grouped: return L("lib.sortGrouped", en: "Grouped")
         }
+    }
+}
+
+/// [aklib] The Library's remembered state (tab, artist, sort, tag filter, group, Tags column) lives in FastPrefs: a
+/// write to UserDefaults.standard re-evaluates every @AppStorage view in the window (each tab switch wrote one).
+/// Reads fall back to the old standard key once (migration).
+@MainActor enum LibPrefs {
+    static func object(_ k: String) -> Any? { FastPrefs.store.object(forKey: k) ?? UserDefaults.standard.object(forKey: k) }
+    static func string(_ k: String) -> String? { object(k) as? String }
+    static func set(_ v: Any?, _ k: String) {
+        if let v { FastPrefs.store.set(v, forKey: k) } else { FastPrefs.store.removeObject(forKey: k) }
+        // Migrated: the old key goes (one standard write per key, ever), so a cleared value doesn't fall back to it.
+        if UserDefaults.standard.object(forKey: k) != nil { UserDefaults.standard.removeObject(forKey: k) }
     }
 }

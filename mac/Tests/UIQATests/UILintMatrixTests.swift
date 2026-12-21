@@ -63,11 +63,11 @@ struct UILintMatrixTests {
     static let states: [LintState] = [
         LintState(name: "default"),
         LintState(name: "sidebar collapsed",
-                  apply: { _ in UserDefaults.standard.set(true, forKey: "sidebar.collapsed") },
-                  undo: { _ in UserDefaults.standard.removeObject(forKey: "sidebar.collapsed") }),
+                  apply: { _ in ShellPrefs.collapsed = true },
+                  undo: { _ in ShellPrefs.collapsed = false }),
         LintState(name: "sidebar wide",
-                  apply: { _ in UserDefaults.standard.set(360.0, forKey: "sidebar.width") },
-                  undo: { _ in UserDefaults.standard.removeObject(forKey: "sidebar.width") }),
+                  apply: { _ in ShellPrefs.setStoredWidth(360.0) },
+                  undo: { _ in ShellPrefs.setStoredWidth(nil) }),
         LintState(name: "help on",
                   apply: { _ in HelpLayer.shared.isOn = true },
                   undo: { _ in HelpLayer.shared.isOn = false }),
@@ -210,8 +210,8 @@ struct UILintMatrixTests {
     static func settle(_ h: UIHost, _ app: AppModel, _ state: LintState) async {
         let d = UserDefaults.standard
         let collapsed = state.name == "sidebar collapsed"
-        if d.bool(forKey: "sidebar.collapsed") != collapsed { d.set(collapsed, forKey: "sidebar.collapsed") }
-        if state.name != "sidebar wide", d.object(forKey: "sidebar.width") != nil { d.removeObject(forKey: "sidebar.width") }
+        if ShellPrefs.collapsed != collapsed { ShellPrefs.collapsed = collapsed }
+        if state.name != "sidebar wide", ShellPrefs.storedWidth != nil { ShellPrefs.setStoredWidth(nil) }
         // Everything big that is drawn (sidebar, panels, toasts, columns), to the point: animations move these.
         func signature() -> [CGRect] {
             guard let top = h.host.layer else { return [] }
@@ -248,7 +248,7 @@ struct UILintMatrixTests {
             UIQAEnv.setUp()
             let saved = (HelpLayer.shared.isOn, PerformModel.shared.deckCount)
             defer { HelpLayer.shared.isOn = saved.0; PerformModel.shared.deckCount = saved.1
-                    UserDefaults.standard.removeObject(forKey: "sidebar.collapsed"); UserDefaults.standard.removeObject(forKey: "sidebar.width") }
+                    ShellPrefs.collapsed = false; ShellPrefs.setStoredWidth(nil) }
             HelpLayer.shared.isOn = false
             let t0 = Date()
             var r = Result()
