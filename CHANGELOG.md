@@ -2,6 +2,11 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 28 · 2026-12-21 · a5315aa
+- **Choose where sound goes:** click the output name in Perform's top bar (or Settings › Audio output) to pick a device. "Headphone mix" plays master and cue together on one pair (headphones or speakers on the Mac); "Controller" puts master on one pair and your headphone cue on another, so headphones plugged into a controller work. The DDJ-FLX10 is recognized and set to master 1–2, phones 3–4; other 4+ channel devices get pair pickers.
+- **Plug in and play:** a known controller is picked automatically when you plug it in (with Undo; switch it off in Settings). If the chosen device is unplugged, the decks keep playing on the Mac and Summit says so, then returns to the device when it's back.
+- **Normal player output:** Library, Liked and Playlists can play on the system default, the same device as Perform, or one you pick (always that device's first two outputs; on the FLX10 that's master).
+
 ## Release 27 · 2026-12-21 · a0ae2d7
 - **The normal player plays again:** with Perform's audio off, pressing play anywhere (Library, Liked, Playlists, the player bar) no longer gets paused at once with "The decks are live, so the normal player was paused". Perform stays alive behind other screens, and its "decks win" rule fired even with its audio off. The normal player is now paused only while Perform's audio is actually on.
 - **A test for it:** the real app window, with Perform kept alive and its audio stopped, plays music on Library, Liked, Playlists, Perform, Lighting and Settings and checks it keeps playing with no "decks are live" message. It fails on release 26 and passes now; the opposite rule (live decks pause the normal player) is tested too.

@@ -24,7 +24,7 @@ enum PerfS {
     static var noSoundCard: String { t("noSoundCard", "No sound card (silent)") }
     static var loadShort: String { t("loadShort", "load") }
     static func outputHelp(_ dev: String, _ rate: Int, _ buf: Int?, _ load: Float, _ max: Float) -> String {
-        t("outputHelp2", "Output: {dev} · {rate} kHz · buffer {buf} frames · audio thread busy {load}% (worst lately {max}%). Follows the system output: plug in headphones or connect AirPods and it switches.",
+        t("outputHelp2", "Output: {dev} · {rate} kHz · buffer {buf} frames · audio thread busy {load}% (worst lately {max}%). Click to choose the output. On System default it follows the Mac: plug in headphones or connect AirPods and it switches.",
           ["dev": dev, "rate": rate > 0 ? String(format: "%.1f", Double(rate) / 1000) : "—", "buf": buf.map(String.init) ?? "—",
            "load": Int((load * 100).rounded()), "max": Int((max * 100).rounded())])
     }
