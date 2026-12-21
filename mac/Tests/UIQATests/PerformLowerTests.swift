@@ -146,13 +146,13 @@ extension UIQA {
         UIQAEnv.setUp()
         let m = PerformModel.shared
         try await PerformLayoutTests.load(4)
-        defer { PerformFXStrip.legacy = false; m.deckCount = 2 }
+        defer { PerformFXStrip.legacy = false; PerformSidebar.legacy = false; m.deckCount = 2 }
         for decks in [2, 4] {
             m.deckCount = decks
             Self.fxSetup()
             for size in [CGSize(width: 1512, height: 982), CGSize(width: 1512, height: 945)] {
                 for legacy in [true, false] {
-                    PerformFXStrip.legacy = legacy
+                    PerformFXStrip.legacy = legacy; PerformSidebar.legacy = legacy
                     let app = AppModel(route: Route(.perform), snapshot: true)
                     app.library.apply(try UIQALibrary.payload())
                     let h = UIHost(size: size) { RootView().environment(app) }

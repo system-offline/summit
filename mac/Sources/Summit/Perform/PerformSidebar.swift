@@ -4,7 +4,31 @@ import SwiftUI
 
 /// Playlists inside Perform: All tracks, Liked (drop to like), New playlist (click or drop), Summit's playlists in
 /// their folders (drop to add, double-click to rename, × to delete with undo), rekordbox's own (read-only).
+/// [aklower] AppKit: `PerformSidebarView` (an NSTableView); the SwiftUI list stays for before / after screenshots.
 struct PerformSidebar: View {
+    let state: PerformBrowserState
+    let model: PerformModel
+    nonisolated(unsafe) static var legacy = false
+
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        if Self.legacy { PerformSidebarLegacy(state: state, model: model) } else { PerformSidebarHost(state: state, model: model) }
+    }
+
+    /// New playlist (auto-named) with these tracks; starts the inline rename.
+    static func createPlaylist(ids: [String], playlists: PlaylistStore, state: PerformBrowserState, toasts: ToastCenter) async {
+        let base = PerfS.newPlaylistName
+        let names = Set(playlists.playlists.map(\.name))
+        var name = base, k = 2
+        while names.contains(name) { name = "\(base) \(k)"; k += 1 }
+        guard let id = await playlists.create(name: name, ids: ids, announce: false) else { return }
+        state.renaming = id
+        if ids.isEmpty { state.source = .playlist(id) }
+        toasts.show(PerfS.createdPlaylist(ids.count), undo: { [weak playlists] in playlists?.undoManager?.undo() })
+    }
+}
+
+struct PerformSidebarLegacy: View {
     @Bindable var state: PerformBrowserState
     let model: PerformModel
     @Environment(LibraryStore.self) private var library
@@ -119,19 +143,7 @@ struct PerformSidebar: View {
     }
 
     private func create(_ ids: [String]) {
-        Task { await Self.createPlaylist(ids: ids, playlists: playlists, state: state, toasts: app.toasts) }
-    }
-
-    /// New playlist (auto-named) with these tracks; starts the inline rename.
-    static func createPlaylist(ids: [String], playlists: PlaylistStore, state: PerformBrowserState, toasts: ToastCenter) async {
-        let base = PerfS.newPlaylistName
-        let names = Set(playlists.playlists.map(\.name))
-        var name = base, k = 2
-        while names.contains(name) { name = "\(base) \(k)"; k += 1 }
-        guard let id = await playlists.create(name: name, ids: ids, announce: false) else { return }
-        state.renaming = id
-        if ids.isEmpty { state.source = .playlist(id) }
-        toasts.show(PerfS.createdPlaylist(ids.count), undo: { [weak playlists] in playlists?.undoManager?.undo() })
+        Task { await PerformSidebar.createPlaylist(ids: ids, playlists: playlists, state: state, toasts: app.toasts) }
     }
 
     private func like(_ ids: [String]) {
