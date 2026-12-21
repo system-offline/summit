@@ -27,3 +27,8 @@ lto = false
 codegen-units = 16
 incremental = true
 debug = 0
+
+# [perf] The key-lock stretcher built with -fno-exceptions -fno-rtti (vendor/signalsmith-stretch/
+# build.rs; otherwise crates.io 0.1.3 unchanged): no exception paths in real-time C++.
+[patch.crates-io]
+signalsmith-stretch = { path = "vendor/signalsmith-stretch" }

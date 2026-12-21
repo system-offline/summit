@@ -691,6 +691,30 @@ pub unsafe extern "C" fn pe_midi_in(h: *const PEEngine, bytes: *const u8, len: u
     })
 }
 
+/// [perf] Raw MIDI with the event's host time in seconds (`CACurrentMediaTime()` base, e.g. a
+/// CoreMIDI packet's `MIDITimeStamp` converted with the mach timebase): its commands are applied at
+/// the matching sample, a constant one buffer later. Non-finite times are taken as "now".
+#[no_mangle]
+pub unsafe extern "C" fn pe_midi_in_at(h: *const PEEngine, bytes: *const u8, len: usize, host_seconds: f64) -> i32 {
+    let Some(e) = engine(h) else { return PE_ERR_NULL };
+    if len == 0 {
+        return PE_OK;
+    }
+    if bytes.is_null() {
+        set_error("bytes is null");
+        return PE_ERR_ARG;
+    }
+    let b = std::slice::from_raw_parts(bytes, len);
+    guard(|| {
+        if host_seconds.is_finite() {
+            e.midi_in_at(b, host_seconds);
+        } else {
+            e.midi_in(b);
+        }
+        PE_OK
+    })
+}
+
 /// MIDI input port names, as a JSON array of strings. Free with `pe_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn pe_midi_ports_json(h: *const PEEngine) -> *mut c_char {

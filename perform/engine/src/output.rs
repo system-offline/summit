@@ -490,7 +490,15 @@ where
                     match guard.as_deref_mut() {
                         Some(c) => match rs.as_mut() {
                             Some(r) => r.fill(out, |b| c.render(b)),
-                            None => c.render(out),
+                            None => {
+                                // [perf] Timed controller events map against the device's own
+                                // callback time (cpal's StreamInstant is host time on CoreAudio).
+                                #[cfg(target_vendor = "apple")]
+                                if done == 0 {
+                                    c.set_host_time(info.timestamp().callback.as_nanos() as f64 * 1e-9);
+                                }
+                                c.render(out)
+                            }
                         },
                         None => out.fill(0.0),
                     }

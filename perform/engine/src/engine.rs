@@ -245,6 +245,12 @@ impl Inner {
 
     /// Raw MIDI from any source → mapped commands → audio thread.
     pub(crate) fn midi_in(&self, bytes: &[u8]) {
+        self.midi_in_at(bytes, host_seconds(host_ticks()));
+    }
+
+    /// [perf] Raw MIDI that arrived at host time `t` (seconds): its commands are applied at the
+    /// matching sample of the audio block (constant one-buffer latency, no buffer-edge jitter).
+    pub(crate) fn midi_in_at(&self, bytes: &[u8], t: f64) {
         let snap = self.snapshot();
         let cmds = self.mapper.lock().unwrap_or_else(|e| e.into_inner()).feed(bytes, &snap);
         if cmds.is_empty() {
@@ -252,7 +258,7 @@ impl Inner {
         }
         let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
         for c in cmds {
-            let _ = core.command(c);
+            let _ = core.command_at(c, t);
         }
     }
 
@@ -585,6 +591,13 @@ impl Engine {
     pub fn midi_in(&self, bytes: &[u8]) {
         self.inner.external_midi.store(true, Ordering::SeqCst);
         self.inner.midi_in(bytes);
+    }
+
+    /// [perf] Like `midi_in`, with the event's host time in seconds (CoreMIDI's `MIDITimeStamp`
+    /// through `host_seconds`, or `CACurrentMediaTime()` at arrival).
+    pub fn midi_in_at(&self, bytes: &[u8], host_s: f64) {
+        self.inner.external_midi.store(true, Ordering::SeqCst);
+        self.inner.midi_in_at(bytes, host_s);
     }
 
     /// External controller connected/disconnected (Android). On connect, queues `B0 7F 7F` and a
