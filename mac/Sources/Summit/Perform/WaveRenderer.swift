@@ -8,8 +8,9 @@ import QuartzCore
 /// the GPU straight from the engine's bin bytes; instanced rectangles for grid / markers / playhead / digits) and a
 /// small digit atlas for hot-cue flags. Shaders are compiled once from source (no offline compiler without Xcode).
 final class PerformWaveRenderer: @unchecked Sendable {
-    /// All waveform drawing happens here, off the main thread (bins cache is only touched on this queue).
-    static let queue = DispatchQueue(label: "perform.waveforms", qos: .userInteractive)
+    /// Waveform drawing happens off the main thread on per-view serial queues (`WaveRenderState.queue`).
+    /// [perfwave] One shared serial queue made every view wait behind any other view's `nextDrawable` (render-queue
+    /// wait p50 13.6 / p99 24.9 ms with 8 lanes at 120 Hz); the bins cache is guarded by `binsLock`.
     static let shared: PerformWaveRenderer? = PerformWaveRenderer()
 
     let device: MTLDevice
@@ -19,7 +20,7 @@ final class PerformWaveRenderer: @unchecked Sendable {
     let atlas: MTLTexture
     let sampler: MTLSamplerState
     static let pixelFormat = MTLPixelFormat.bgra8Unorm
-    /// Bytes per uploaded waveform, keyed by (deck, load generation) so each track uploads once.
+    /// Bytes per uploaded waveform, keyed by (deck, load generation) so each track uploads once (`binsLock`).
     private var bins: [Int: (gen: UInt64, buffer: MTLBuffer, count: Int, bps: Double)] = [:]
 
     private init?() {
@@ -57,17 +58,45 @@ final class PerformWaveRenderer: @unchecked Sendable {
         sampler = s
     }
 
-    /// The GPU copy of a deck's waveform with its zoom levels (built and uploaded once per load, on the render queue:
-    /// off the main thread and the audio thread).
-    func binsBuffer(deck: Int, gen: UInt64, waveform: Waveform?) -> (buffer: MTLBuffer, count: Int, bps: Double)? {
+    /// The GPU copy of a deck's waveform with its zoom levels. [perfwave] Built once per load on a utility queue
+    /// (off the main thread, the audio thread and the render queues); until it's ready this returns nil (the lane
+    /// draws without its waveform for those few ms) and when it is, `tablesReady` changes (part of every waveform's
+    /// redraw signature) and the frame loop wakes, so a paused deck draws it too. Called from the render queues.
+    func binsBuffer(deck: Int, gen: UInt64, waveform: Waveform?, now: Bool = false) -> (buffer: MTLBuffer, count: Int, bps: Double)? {
+        binsLock.lock(); defer { binsLock.unlock() }
         guard let w = waveform, w.binCount > 0 else { bins[deck] = nil; return nil }
         if let b = bins[deck], b.gen == gen { return (b.buffer, b.count, b.bps) }
-        let table = w.withUnsafeBins { Self.maxTable($0) }
-        let buf = table.withUnsafeBytes { p in device.makeBuffer(bytes: p.baseAddress!, length: p.count, options: .storageModeShared) }
-        guard let buf else { return nil }
-        bins[deck] = (gen, buf, w.binCount, Double(w.binsPerSecond))
-        return (buf, w.binCount, Double(w.binsPerSecond))
+        if now {   // snapshots (offscreen, drawn once): build right here
+            let table = w.withUnsafeBins { Self.maxTable($0) }
+            guard let buf = table.withUnsafeBytes({ p in device.makeBuffer(bytes: p.baseAddress!, length: p.count, options: .storageModeShared) }) else { return nil }
+            bins[deck] = (gen, buf, w.binCount, Double(w.binsPerSecond))
+            return (buf, w.binCount, Double(w.binsPerSecond))
+        }
+        if building[deck] == gen { return nil }
+        building[deck] = gen
+        let dev = self.device
+        DispatchQueue.global(qos: .utility).async { [self] in
+            let table = w.withUnsafeBins { Self.maxTable($0) }
+            let buf = table.withUnsafeBytes { p in dev.makeBuffer(bytes: p.baseAddress!, length: p.count, options: .storageModeShared) }
+            binsLock.lock()
+            if building[deck] == gen {
+                building[deck] = nil
+                if let buf { bins[deck] = (gen, buf, w.binCount, Double(w.binsPerSecond)) }
+            }
+            binsLock.unlock()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    Self.tablesReady &+= 1
+                    PerformModel.shared.wake()
+                }
+            }
+        }
+        return nil
     }
+    private let binsLock = NSLock()
+    private var building: [Int: UInt64] = [:]
+    /// Bumped on the main thread each time a deck's zoom levels are ready (waveform redraw signature).
+    @MainActor static var tablesReady = 0
 
     // MARK: zoom levels ([perfwave] the waveform's "mipmaps")
 
