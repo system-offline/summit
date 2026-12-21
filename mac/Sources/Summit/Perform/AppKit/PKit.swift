@@ -53,10 +53,14 @@ import SwiftUI
         let f = make(); cache[k] = f; return f
     }
     /// `Typo.label(size)`: Exo 2 semibold.
-    static func label(_ s: CGFloat) -> NSFont { cached("l\(s)") { variable("Exo 2", s, 600) ?? Typo.nsLabel(s) } }
+    /// SwiftUI draws `.custom(name, size:)` at the size rounded to a whole point (9.5 → 10, 10.5 → 11, 11.5 → 12; the
+    /// PK_METRICS test measures it), so the kit does the same: `Typo.body(10.5)` and `PKFont.body(10.5)` match.
+    static func ui(_ s: CGFloat) -> CGFloat { s.rounded(.toNearestOrAwayFromZero) }
+    static func label(_ s: CGFloat) -> NSFont { let s = ui(s); return cached("l\(s)") { variable("Exo 2", s, 600) ?? Typo.nsLabel(s) } }
     /// `Typo.body(size, weight)`: Inter.
     static func body(_ s: CGFloat, _ w: NSFont.Weight = .regular) -> NSFont {
-        cached("b\(s)\(w.rawValue)") {
+        let s = ui(s)
+        return cached("b\(s)\(w.rawValue)") {
             let wght: CGFloat = w == .semibold ? 600 : w == .medium ? 500 : w == .bold ? 700 : 400
             return variable("Inter", s, wght) ?? Typo.nsBody(s, weight: w)
         }
@@ -76,7 +80,7 @@ import SwiftUI
         return NSFont(descriptor: d, size: size)
     }
     /// `Typo.mono(size)`: Inter with monospaced digits.
-    static func mono(_ s: CGFloat) -> NSFont { LiveFont.mono(s) }
+    static func mono(_ s: CGFloat) -> NSFont { LiveFont.mono(ui(s)) }
     /// `Typo.display(size)`: Michroma.
     static func display(_ s: CGFloat) -> NSFont { cached("d\(s)") { NSFont(name: "Michroma", size: s) ?? .systemFont(ofSize: s, weight: .medium) } }
     /// SF Symbols at a point size and weight (`.font(.system(size:weight:))`).

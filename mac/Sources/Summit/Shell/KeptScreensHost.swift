@@ -204,5 +204,6 @@ struct ScreenFillLayout: Layout {
         }
         registerLibrary()   // [aklib] Library + Liked
         registerSearch()   // [aksearch] Search
+        registerControllers()   // [akdecks] Controllers
     }
 }
