@@ -145,6 +145,87 @@ extension UIQA {
 
     /// [aklower] Lighting prebuilds the browser pane in idle passes (≤ 4 ms each): the cost of each step of a new
     /// pane over a 100k library, built the way it does (init, into the window, first layout, rows, first draw).
+    /// [aklower] Click-to-focus + first keys in a search field, timed per phase (AKLOWER_FOCUS=<screen> [AKLOWER_FOCUS_FIELD=
+    /// shell|browser], AKLOWER_FOCUS_N, AKLOWER_FOCUS_LOOP=secs to sample): the typing scenarios' one long frame.
+    @Test func searchFocusBench() async throws {
+        guard let scr = ProcessInfo.processInfo.environment["AKLOWER_FOCUS"], let screen = Screen(rawValue: scr) else { return }
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        let m = PerformModel.shared
+        m.deckCount = 4
+        try await PerformLayoutTests.load(4)
+        let app = AppModel(route: Route(screen), snapshot: true)
+        app.library.apply(try ZLRun.payload())
+        ZLRun.tag(app)
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close(); for d in 0..<4 where m.decks[d].playing { m.togglePlay(d) } }
+        m.wake()
+        h.pump(2.0)
+        for d in 0..<4 where !m.decks[d].playing { m.togglePlay(d) }
+        h.pump(1.0)
+        let which = ProcessInfo.processInfo.environment["AKLOWER_FOCUS_FIELD"] ?? "shell"
+        func fields(_ v: NSView) -> [NSTextField] { (v as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? v.subviews.flatMap(fields) }
+        let all = fields(h.window.contentView!)
+        let w = h.window
+        let f: NSTextField? = which == "shell" ? all.first { $0.convert($0.bounds, to: nil).minY > w.contentView!.bounds.height - 60 }
+            : all.first { $0.placeholderString?.lowercased().contains("search title") == true || $0.placeholderAttributedString?.string.lowercased().contains("search title") == true }
+        guard let f else { Issue.record("no field among \(all.map { String(describing: type(of: $0)) })"); return }
+        let c = f.convert(CGPoint(x: f.bounds.midX, y: f.bounds.midY), to: nil)
+        var n = 0
+        func mouse(_ t: NSEvent.EventType) -> NSEvent {
+            n += 1
+            return NSEvent.mouseEvent(with: t, location: c, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
+                                      context: nil, eventNumber: n, clickCount: 1, pressure: t == .leftMouseDown ? 1 : 0)!
+        }
+        func key(_ ch: String, _ code: UInt16, _ t: NSEvent.EventType) -> NSEvent {
+            NSEvent.keyEvent(with: t, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
+                             context: nil, characters: ch, charactersIgnoringModifiers: ch, isARepeat: false, keyCode: code)!
+        }
+        func cpu() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e6 }
+        func timed(_ b: () -> Void) -> (Double, Double) { let c0 = cpu(), t0 = CACurrentMediaTime(); b(); return ((CACurrentMediaTime() - t0) * 1000, cpu() - c0) }
+        var clicks: [(Double, Double)] = [], draws: [(Double, Double)] = [], keys: [(Double, Double)] = [], kdraws: [(Double, Double)] = []
+        let loop = Double(ProcessInfo.processInfo.environment["AKLOWER_FOCUS_LOOP"] ?? "0") ?? 0
+        let count = Int(ProcessInfo.processInfo.environment["AKLOWER_FOCUS_N"] ?? "30") ?? 30
+        print("[aklower] focus bench \(scr) \(which) \(type(of: f)) pid \(getpid())"); fflush(stdout)
+        if let pf = ProcessInfo.processInfo.environment["AKLOWER_PIDFILE"] { try? "\(getpid())".write(toFile: pf, atomically: true, encoding: .utf8) }
+        let end = CACurrentMediaTime() + loop
+        var i = 0
+        KeyLoop.cheap = ProcessInfo.processInfo.environment["AKLOWER_FOCUS_FULL"] == nil
+        defer { KeyLoop.cheap = true }
+        let fresh = ProcessInfo.processInfo.environment["AKLOWER_FOCUS_FRESH"] != nil
+        var box: FlatSearchBox?
+        while i < count || CACurrentMediaTime() < end {
+            i += 1
+            w.makeFirstResponder(nil)
+            if fresh {
+                // A new field every time: the first-focus cost of a field, again and again (to sample it).
+                box?.removeFromSuperview()
+                let b = FlatSearchBox(prompt: "Search")
+                let r = f.convert(f.bounds, to: nil)
+                b.frame = CGRect(x: r.minX - 25, y: r.midY - 14, width: r.width + 40, height: 28)
+                w.contentView!.addSubview(b)
+                box = b
+                w.displayIfNeeded()
+            }
+            h.pump(0.05)
+            NSApp.postEvent(mouse(.leftMouseUp), atStart: false)   // the field's tracking loop takes it
+            clicks.append(timed { NSApp.sendEvent(mouse(.leftMouseDown)); RunLoop.main.run(mode: .default, before: .distantPast) })
+            draws.append(timed { w.displayIfNeeded(); CATransaction.flush() })
+            keys.append(timed { NSApp.sendEvent(key("d", 2, .keyDown)); NSApp.sendEvent(key("d", 2, .keyUp)) })
+            kdraws.append(timed { w.displayIfNeeded(); CATransaction.flush() })
+            NSApp.sendEvent(key("\u{7f}", 51, .keyDown)); NSApp.sendEvent(key("\u{7f}", 51, .keyUp))
+            h.pump(0.2)
+        }
+        func line(_ name: String, _ a: [(Double, Double)]) {
+            let wv = a.map(\.0).sorted(), cv = a.map(\.1).sorted()
+            print(String(format: "[aklower] %@: wall med %.2f p90 %.2f max %.2f | cpu med %.2f max %.2f ms", name, wv[wv.count / 2], wv[wv.count * 9 / 10], wv.last!, cv[cv.count / 2], cv.last!))
+        }
+        line("click→focus", Array(clicks.dropFirst())); line("  its frame", Array(draws.dropFirst()))
+        line("key", Array(keys.dropFirst())); line("  its frame", Array(kdraws.dropFirst()))
+        line("first click (cold)", Array(clicks.prefix(1))); line("first key (cold)", Array(keys.prefix(1)))
+        }
+    }
+
     @Test func paneBuildSteps() async throws {
         guard ProcessInfo.processInfo.environment["AKLOWER_ROWBENCH"] != nil else { return }
         try await SharedStateGate.run {

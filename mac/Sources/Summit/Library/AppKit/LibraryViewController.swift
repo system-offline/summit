@@ -97,11 +97,29 @@ final class LibraryViewController: NSViewController, ShellScreenController {
             // Laid out in a step of its own (fill + layout in one was 5 ms, over the 4 ms step budget).
             Prewarm.next("library layout") { [weak self] in
             guard let self, !self.shown else { return }
+            // [aklight] Veiled (soft hide), a visible table would make every visible row in this layout (15–20 ms). Laid
+            // out hidden (no rows exist yet, so none are dropped), the tables shrunk to height 0, then unhidden: the
+            // "library rows" steps grow them back a few rows at a time, and the rows stay (veiled, not hidden).
+            let veiled = self.view.isHiddenOrVeiled && !self.view.isHidden
+            if veiled { self.view.isHidden = true }
             self.view.layoutSubtreeIfNeeded()
+            if veiled {
+                self.warmRows = ((self.artists?.warmScrolls ?? []) + (self.currentPane?.warmScrolls ?? [])).map { ($0, LKWarm.shrink($0)) }
+                self.view.isHidden = false
+            }
             // The open tab's tables: visible rows made and drawn now, so the first visit only shows them.
             Prewarm.next("library tables") { [weak self] in
                 guard let self, !self.shown else { return }
-                self.artists?.warm(); self.currentPane?.warm()
+                if self.warmRows.isEmpty { self.artists?.warm(); self.currentPane?.warm() } else {
+                    // [aklight] A few rows per step (all at once was 15–20 ms built ahead veiled).
+                    var row = 0
+                    Prewarm.idle("library rows") { [weak self] in
+                        guard let self else { return false }
+                        guard !self.shown, let (s, full) = self.warmRows.first else { self.endWarmRows(); return false }
+                        if let next = LKWarm.tableRows(s, full: full, from: row) { row = next } else { self.warmRows.removeFirst(); row = 0 }
+                        return !self.warmRows.isEmpty
+                    }
+                }
                 // Then Liked's (its own sidebar entry). (A prebuilt hidden pane used to add ~23 ms to every later
                 // switch: its table's fit wrote UserDefaults.standard; TrackColumnPrefs now.)
                 if ProcessInfo.processInfo.environment["AKLIB_NOLIKEDWARM"] == nil {
@@ -112,9 +130,20 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         }
     }
 
+    /// [aklight] Tables being grown a few rows per Prewarm step (scroll view, its full height).
+    private var warmRows: [(NSScrollView, CGFloat)] = []
+    /// Visited before they were all made: full height back (the rest are made in this layout).
+    private func endWarmRows() {
+        guard !warmRows.isEmpty else { return }
+        for (s, full) in warmRows { s.setFrameSize(NSSize(width: s.frame.width, height: full)) }
+        warmRows = []
+        view.needsLayout = true
+    }
+
     // MARK: show / hide
 
     func shellScreenDidShow() {
+        endWarmRows()
         shown = true
         islands.shown = true
         applyRoute(router.route)

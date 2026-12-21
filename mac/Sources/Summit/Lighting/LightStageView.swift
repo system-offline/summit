@@ -27,7 +27,7 @@ import SwiftUI
     private var dark: LLeafHost?
     private var countdown: LLeafHost?
     private let dim = LDimView()
-    private var offCard: LLeafHost?
+    private var offCard: LOffCardView?
     private var hint: LLeafHost?
     private var popOut: LLeafHost?
     private var poppedOut: KeptHostingView?
@@ -62,7 +62,7 @@ import SwiftUI
             ("stage dark", { s in s.dark = s.leaf(LStageDarkText(), in: s); s.dark?.passThrough = true }),
             ("stage countdown", { s in s.countdown = s.leaf(LightBuildCountdown(), in: s); s.countdown?.passThrough = true }),
             ("stage off card", { s in
-                s.offCard = s.leaf(LightOffCard().frame(width: 452), in: s)
+                let v = LOffCardView(); s.addSubview(v); s.offCard = v; s.needsLayout = true
                 s.offCard?.isHidden = s.m.isOn
                 s.dim.isHidden = s.m.isOn
             }),
@@ -435,5 +435,115 @@ struct LStageDarkText: View {
         let m = NSMenu(); m.autoenablesItems = false
         for i in items() { m.addItem(i) }
         m.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.height + 2), in: self)
+    }
+}
+
+// MARK: - the Off card in AppKit
+
+/// [aklight] `LightOffCard` in AppKit (one view, drawn): the slashed bulb, "Lighting is off · this is a demo preview",
+/// the two-line explanation (centred, up to 420 pt) and the primary "Turn Lighting On" button; 452 pt wide, 16 pt
+/// padding, 12 pt between the parts, as the SwiftUI card. Its first show costs no SwiftUI layout (5–9 ms before).
+@MainActor final class LOffCardView: PKView {
+    static let width: CGFloat = 452
+    private let titleText = L("light.offOverlay", en: "Lighting is off · this is a demo preview")
+    private let subText = L("light.offOverlay.sub", en: "Turn it on to see your tracks' shows, builds and colours follow the decks. Playing a track here turns it on too.")
+    private let buttonText = L("light.turnOn", en: "Turn Lighting On")
+    private let titleFont = PKFont.body(15, .medium), subFont = PKFont.body(11), buttonFont = PKFont.label(11)
+    private var hover = false { didSet { if hover != oldValue { needsDisplay = true } } }
+    private var pressed = false { didSet { if pressed != oldValue { needsDisplay = true } } }
+    private var obs: PKObservation?
+    private var starting = false { didSet { if starting != oldValue { needsDisplay = true } } }
+    /// Vertical nudges matched against the SwiftUI card (pixel diff).
+    static var tune = (icon: CGFloat(0), title: CGFloat(0), sub: CGFloat(0), button: CGFloat(0), gap: CGFloat(8))
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(false)
+        obs = PKObservation { [weak self] in self?.starting = LightModel.shared.starting }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var icon: NSImage? { PKFont.symbol("lightbulb.slash", 26, .light) }
+    private var subAttr: NSAttributedString {
+        let p = NSMutableParagraphStyle(); p.alignment = .center
+        return NSAttributedString(string: subText, attributes: [.font: subFont, .foregroundColor: PKColor.text, .paragraphStyle: p])
+    }
+    private var subSize: CGSize {
+        let r = subAttr.boundingRect(with: CGSize(width: 420, height: 1000), options: [.usesLineFragmentOrigin])
+        return CGSize(width: ceil(r.width), height: ceil(r.height))
+    }
+    private var buttonLabelWidth: CGFloat {
+        (PKFont.symbol("power", 11, .semibold)?.size.width ?? 11) + Self.tune.gap + PKFont.width(buttonText.uppercased(), buttonFont, kern: 1.6)
+    }
+    private var buttonSize: CGSize { CGSize(width: ceil(buttonLabelWidth) + 24 - 1, height: 28) }   // -1: measured against the SwiftUI card
+    private var parts: [CGFloat] {
+        [icon?.size.height ?? 26, PKFont.lineHeight(titleFont), subSize.height, buttonSize.height]
+    }
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: Self.width, height: ceil(parts.reduce(0, +) + 3 * Tokens.s3 + 2 * Tokens.s4))
+    }
+    private var buttonRect: CGRect {
+        let b = buttonSize
+        let y = Tokens.s4 + parts[0] + parts[1] + parts[2] + 3 * Tokens.s3 + Self.tune.button
+        return CGRect(x: ((bounds.width - b.width) / 2).rounded(), y: y, width: b.width, height: b.height)
+    }
+    override var isFlipped: Bool { true }
+
+    override func draw(_ r: NSRect) {
+        let W = bounds.width
+        var y = Tokens.s4
+        if let i = icon {
+            PKDraw.symbol("lightbulb.slash", 26, .light, color: PKColor.muted, center: CGPoint(x: W / 2, y: y + i.size.height / 2 + Self.tune.icon))
+            y += i.size.height + Tokens.s3
+        }
+        let tw = PKFont.width(titleText, titleFont), th = PKFont.lineHeight(titleFont)
+        PKDraw.text(titleText, titleFont, color: PKColor.hi, x: ((W - tw) / 2).rounded(), midY: y + th / 2 + Self.tune.title)
+        y += th + Tokens.s3
+        let ss = subSize
+        subAttr.draw(with: CGRect(x: ((W - 420) / 2).rounded(), y: y + Self.tune.sub, width: 420, height: ss.height), options: [.usesLineFragmentOrigin])
+        // The primary button.
+        let b = buttonRect
+        let fill = pressed ? PKColor.sign.withAlphaComponent(0.7) : hover ? PKColor.sign.withAlphaComponent(0.85) : PKColor.sign
+        NSGraphicsContext.saveGraphicsState()
+        if starting { NSGraphicsContext.current?.cgContext.setAlpha(0.4) }
+        fill.setFill(); NSBezierPath(roundedRect: b, xRadius: Tokens.radius, yRadius: Tokens.radius).fill()
+        var x = b.minX + 12
+        if let p = PKFont.symbol("power", 11, .semibold) {
+            PKDraw.symbol("power", 11, .semibold, color: .white, center: CGPoint(x: x + p.size.width / 2, y: b.midY))
+            x += p.size.width + Self.tune.gap
+        }
+        PKDraw.text(buttonText.uppercased(), buttonFont, color: .white, kern: 1.6, x: x, midY: b.midY)
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let p = convert(point, from: superview)
+        return buttonRect.contains(p) ? self : nil
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) { if !starting { pressed = true } }
+    override func mouseDragged(with e: NSEvent) { if !starting { pressed = buttonRect.contains(convert(e.locationInWindow, from: nil)) } }
+    override func mouseUp(with e: NSEvent) {
+        let inside = buttonRect.contains(convert(e.locationInWindow, from: nil))
+        pressed = false
+        if inside, !starting { LightModel.shared.turnOn() }
+    }
+    override func updateTrackingAreas() { super.updateTrackingAreas(); PKHover.track(self) }
+    override func mouseMoved(with e: NSEvent) { hover = buttonRect.contains(convert(e.locationInWindow, from: nil)) }
+    override func mouseEntered(with e: NSEvent) { hover = buttonRect.contains(convert(e.locationInWindow, from: nil)) }
+    override func mouseExited(with e: NSEvent) { hover = false }
+
+    // Accessibility: the button is the one element.
+    override func accessibilityChildren() -> [Any]? { [button] }
+    private lazy var button: NSAccessibilityElement = {
+        let e = NSAccessibilityElement()
+        e.setAccessibilityRole(.button)
+        e.setAccessibilityLabel(buttonText)
+        e.setAccessibilityParent(self)
+        return e
+    }()
+    override func layout() {
+        super.layout()
+        button.setAccessibilityFrameInParentSpace(buttonRect)
     }
 }

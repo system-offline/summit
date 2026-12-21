@@ -71,6 +71,7 @@ extension UIQA {
         let report = worst.map { "\($0.0.rawValue) \(String(format: "%.1f", $0.1 * 1000))" }.joined(separator: ", ")
         print("[shell] \(Int(size.width))x\(Int(size.height)) kept switch worst ms (\(Self.optimized ? "optimized" : "debug")): \(report); whole-window SwiftUI layouts: \(windowLayouts)")
         #expect(windowLayouts == 0, "screen switches laid out the window through SwiftUI \(windowLayouts)×")
+        #expect(NSView.veilLost == 0, "AppKit unhid a veiled screen's layer \(NSView.veilLost)×")
         for (s, t) in worst {
             let guardS = (Self.swiftUIScreens.contains(s) ? 0.6 : 0.1) * (Self.optimized ? 1 : 3)
             #expect(t < guardS, "\(s.rawValue) switch \(Int(t * 1000)) ms (guard \(Int(guardS * 1000)) ms): \(report)")
@@ -141,7 +142,7 @@ extension UIQA {
         app.router.go(.sync); h.pump(0.2)
         var v: NSView? = probe.view.superview
         while let x = v { #expect(!(x is NSHostingView<AnyView>), "an AppKit screen under a hosting view: \(type(of: x))"); v = x.superview }
-        #expect(h.frame("probe.screen") == h.frame("shell.main"))
+        #expect(h.frame("probe.screen") == h.frame("shell.main"))   // the screen's area (above the player bar)
         var times: [Double] = []
         for _ in 0..<5 {
             app.router.go(.settings); _ = ScreenRevisitTests.settle(h); h.pump(0.1)
@@ -243,6 +244,117 @@ extension UIQA {
     }
 
     /// Diagnostic (SHELL_SWITCH_DIAG=1): what runs during a kept-screen switch after every screen was built.
+    /// [akshell] Where a switch to Perform goes: router (show), layout, display, flush, then the follow-up passes;
+    /// decks paused and playing; what laid out and which bodies ran.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SHELL_SWITCH_DIAG"] != nil)) func performSwitchPhases() async throws {
+        try await SharedStateGate.run {
+        try await PerformLayoutTests.withDefaults {
+        UIQAEnv.setUp()
+        KeepAlive.screens = KeepAlive.defaultScreens
+        let m = PerformModel.shared
+        try await PerformLayoutTests.load(2)
+        let app = AppModel(route: Route(.perform), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close() }
+        UIAnchors.enabled = false
+        defer { UIAnchors.enabled = true }
+        h.pump(0.6)
+        defer { for d in 0..<PerformModel.maxDecks where m.decks[d].playing { m.togglePlay(d) } }
+        for s in Screen.allCases { app.router.go(s); _ = ScreenRevisitTests.settle(h); h.pump(0.3) }
+        if let secs = Double(ProcessInfo.processInfo.environment["PERF_LOOP"] ?? "") {   // for `sample` from outside
+            for d in 0..<2 where !m.decks[d].playing { m.togglePlay(d) }
+            print("[diag] PERF_LOOP start pid \(getpid())"); fflush(stdout)
+            FileManager.default.createFile(atPath: "/private/tmp/claude-501/s/597899920548/scratchpad/perfloop.pid", contents: Data("\(getpid())".utf8))
+            let end = CACurrentMediaTime() + secs
+            var n = 0
+            while CACurrentMediaTime() < end {
+                app.router.go(.settings); _ = ScreenRevisitTests.settle(h)
+                app.router.go(.perform); _ = ScreenRevisitTests.settle(h)
+                n += 1
+            }
+            print("[diag] PERF_LOOP \(n) round trips")
+            return
+        }
+        for playing in [false, true] {
+            for d in 0..<2 where m.decks[d].playing != playing { m.togglePlay(d) }
+            var rows: [String] = []
+            for i in 0..<6 {
+                let from: Screen = [.settings, .library, .playlists][i % 3]
+                app.router.go(from); _ = ScreenRevisitTests.settle(h); h.pump(0.4)
+                SummitLayoutTraceReset(); BodyProbe.reset(); BodyProbe.on = true
+                let t0 = CACurrentMediaTime()
+                app.router.go(.perform)
+                let t1 = CACurrentMediaTime()
+                h.host.layoutSubtreeIfNeeded()
+                let t2 = CACurrentMediaTime()
+                h.window.displayIfNeeded()
+                let t3 = CACurrentMediaTime()
+                CATransaction.flush()
+                let t4 = CACurrentMediaTime()
+                var passes: [String] = []
+                var rest = 0.0
+                for _ in 0..<3 {
+                    let a = CACurrentMediaTime()
+                    RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.001))
+                    let b = CACurrentMediaTime(); h.host.layoutSubtreeIfNeeded()
+                    let c = CACurrentMediaTime(); h.window.displayIfNeeded()
+                    let d = CACurrentMediaTime(); CATransaction.flush()
+                    let e = CACurrentMediaTime()
+                    rest += e - a
+                    passes.append(String(format: "[rl %.2f lay %.2f disp %.2f flush %.2f]", (b - a) * 1000, (c - b) * 1000, (d - c) * 1000, (e - d) * 1000))
+                }
+                BodyProbe.on = false
+                let ms = { (a: Double, b: Double) in String(format: "%.2f", (b - a) * 1000) }
+                rows.append("\(from.rawValue) → perform: go \(ms(t0, t1)), layout \(ms(t1, t2)), display \(ms(t2, t3)), flush \(ms(t3, t4)), then 3 passes \(String(format: "%.2f", rest * 1000)) ms " + passes.joined(separator: " "))
+                if i == 5 { rows.append(h.layoutReport() + "\nbodies:\n" + BodyProbe.report()) }
+                if i == 4 || i == 5 {   // one more switch, taken apart: islands' layouts, then who needs display
+                    app.router.go(from); _ = ScreenRevisitTests.settle(h); h.pump(0.4)
+                    app.router.go(.perform)
+                    RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.001))
+                    var hosts: [NSView] = []
+                    @MainActor func find(_ v: NSView) {
+                        if v.isHidden { return }
+                        if v is NSHostingView<AnyView> || String(describing: type(of: v)).contains("Hosting") { hosts.append(v) }
+                        v.subviews.forEach(find)
+                    }
+                    find(h.window.contentView!)
+                    var isl: [(String, Double)] = []
+                    for v in hosts.reversed() where v.needsLayout {
+                        let a = CACurrentMediaTime(); v.layoutSubtreeIfNeeded()
+                        isl.append(("\(type(of: v)) \(Int(v.frame.width))x\(Int(v.frame.height)) @\(Int(v.convert(v.bounds, to: nil).minX)),\(Int(v.convert(v.bounds, to: nil).minY))", (CACurrentMediaTime() - a) * 1000))
+                    }
+                    let a = CACurrentMediaTime(); h.host.layoutSubtreeIfNeeded(); let restLay = (CACurrentMediaTime() - a) * 1000
+                    var disp: [String: Int] = [:]
+                    @MainActor func nd(_ v: NSView) {
+                        if v.isHidden || NSView.isVeiled(v) { return }
+                        if v.needsDisplay || v.layer?.needsDisplay() == true { disp[String(describing: type(of: v)), default: 0] += 1 }
+                        v.subviews.forEach(nd)
+                    }
+                    nd(h.window.contentView!)
+                    let b = CACurrentMediaTime(); h.window.displayIfNeeded(); CATransaction.flush(); let fl = (CACurrentMediaTime() - b) * 1000
+                    rows.append("  islands: " + isl.sorted { $0.1 > $1.1 }.prefix(8).map { String(format: "%@ %.2f", $0.0, $0.1) }.joined(separator: "; ")
+                                + String(format: "\n  rest of layout %.2f ms; display+flush %.2f ms; needs display: ", restLay, fl)
+                                + disp.sorted { $0.value > $1.value }.prefix(14).map { "\($0.key) \($0.value)" }.joined(separator: ", "))
+                    _ = ScreenRevisitTests.settle(h); h.pump(0.3)
+                }
+                h.pump(0.3)
+            }
+            var idle: [String] = []
+            for _ in 0..<3 {
+                let a = CACurrentMediaTime()
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.001))
+                let b = CACurrentMediaTime(); h.host.layoutSubtreeIfNeeded(); h.window.displayIfNeeded(); CATransaction.flush()
+                let e = CACurrentMediaTime()
+                idle.append(String(format: "[rl %.2f rest %.2f]", (b - a) * 1000, (e - b) * 1000))
+            }
+            rows.append("idle on perform, 3 passes: " + idle.joined(separator: " "))
+            print("[diag] perform switch phases, decks \(playing ? "playing" : "paused"):\n" + rows.joined(separator: "\n"))
+        }
+        }
+        }
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["SHELL_SWITCH_DIAG"] != nil)) func switchDiagnostic() async throws {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {
