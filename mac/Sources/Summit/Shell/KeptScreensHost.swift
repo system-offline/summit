@@ -28,29 +28,73 @@ struct KeptScreensHost: NSViewRepresentable {
 
     @MainActor final class Container: NSView {
         var make: (@MainActor (Screen) -> AnyView)?
-        private var hosts: [Screen: (view: KeptHostingView, state: KeptScreenState)] = [:]
+        /// [akshell] Builds a registered AppKit screen (`ShellScreens`); nil for SwiftUI screens.
+        var makeAppKit: (@MainActor (Screen) -> NSViewController?)?
+        private var hosts: [Screen: (view: NSView, state: KeptScreenState, controller: NSViewController?)] = [:]
         private var current: Screen?
         override var isFlipped: Bool { true }
         override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
         override func invalidateIntrinsicContentSize() {}
 
         func show(_ s: Screen?) {
-            if let s, hosts[s] == nil, let make {
+            if let s, hosts[s] == nil {
                 let state = KeptScreenState()
-                let h = KeptHostingView(rootView: AnyView(KeptRoot(state: state, content: make(s))))
-                h.sizingOptions = []   // the container sizes it; it never asks the window for min / max sizes
-                h.frame = bounds
-                h.autoresizingMask = []
-                addSubview(h)
-                hosts[s] = (h, state)
+                if let vc = makeAppKit?(s) {
+                    // AppKit screen: its view straight in the container (no SwiftUI ancestor), shown / hidden by isHidden.
+                    let v = vc.view
+                    v.frame = bounds
+                    v.autoresizingMask = []
+                    addSubview(v)
+                    state.active = false   // the loop below shows it and announces the first show
+                    hosts[s] = (v, state, vc)
+                } else if let make {
+                    let h = KeptHostingView(rootView: root(s, make(s), state: state))
+                    h.sizingOptions = []   // the container sizes it; it never asks the window for min / max sizes
+                    h.frame = bounds
+                    h.autoresizingMask = []
+                    addSubview(h)
+                    hosts[s] = (h, state, nil)
+                }
             }
             current = s
             for (k, e) in hosts {
                 let on = k == s
-                if on, e.view.frame != bounds { e.view.frame = bounds }   // hidden ones keep their last size
-                if e.view.isHidden == on { e.view.isHidden = !on }
-                if e.state.active != on { e.state.active = on }
+                if let vc = e.controller {   // AppKit: synchronous, no SwiftUI round trip
+                    if on {
+                        if e.view.frame != bounds { e.view.frame = bounds }
+                        if subviews.last !== e.view { addSubview(e.view, positioned: .above, relativeTo: nil) }
+                        if e.view.isHidden { e.view.isHidden = false }
+                        if !e.state.active { e.state.active = true; (vc as? ShellScreenController)?.shellScreenDidShow() }
+                    } else if e.state.active {
+                        e.state.active = false
+                        e.view.isHidden = true
+                        (vc as? ShellScreenController)?.shellScreenDidHide()
+                    }
+                    continue
+                }
+                if on {
+                    if e.view.frame != bounds { e.view.frame = bounds }   // hidden ones keep their last size
+                    if e.view.isHidden { e.view.isHidden = false }
+                    if subviews.last !== e.view { addSubview(e.view, positioned: .above, relativeTo: nil) }   // over the one leaving
+                    if !e.state.active { e.state.active = true }
+                } else if e.state.active {
+                    // [akshell] Leaving: the screen sees `screenActive = false` first (its frame drivers, timers and
+                    // tasks stop), then it is hidden. A hidden top-level hosting view doesn't run SwiftUI updates, so
+                    // hiding it at once left it believing it was shown. Covered by the new screen meanwhile.
+                    e.state.active = false
+                    ShellRunLoop.after(0.3) { [weak self] in self?.wentInactive(k) }
+                }
             }
+        }
+
+        private func root(_ s: Screen, _ content: AnyView, state: KeptScreenState) -> AnyView {
+            AnyView(KeptRoot(state: state, content: content) { [weak self] in self?.wentInactive(s) })
+        }
+
+        /// The screen's SwiftUI saw `screenActive = false` (or the fallback fired): hide it unless it is shown again.
+        func wentInactive(_ k: Screen) {
+            guard k != current, let e = hosts[k], e.controller == nil, !e.state.active, !e.view.isHidden else { return }
+            e.view.isHidden = true
         }
 
         override func layout() {
@@ -67,7 +111,7 @@ struct KeptScreensHost: NSViewRepresentable {
 
 /// A kept screen's hosting view. Counts its own layout passes, i.e. those not inside a pass of the window's hosting
 /// view (UI QA adds them to the window's; `inWindowLayout` is set by the test host around its pass).
-final class KeptHostingView: NSHostingView<AnyView> {
+class KeptHostingView: NSHostingView<AnyView> {
     nonisolated(unsafe) static var layouts = 0
     nonisolated(unsafe) static var inWindowLayout = false
     override func layout() {
@@ -82,11 +126,13 @@ final class KeptHostingView: NSHostingView<AnyView> {
 private struct KeptRoot: View {
     let state: KeptScreenState
     let content: AnyView
+    var onInactive: () -> Void = {}
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         content
             .environment(\.screenActive, state.active)
             .environment(\.uiAnchorsOff, !state.active)
+            .onChange(of: state.active) { _, on in if !on { ShellRunLoop.next(onInactive) } }
     }
 }
 
@@ -104,4 +150,39 @@ struct ScreenFillLayout: Layout {
                            subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
     func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize,
                            subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
+}
+
+// MARK: - [akshell] AppKit screens
+
+/// Optional for a registered screen's controller: told when the shell shows / hides its view (an `isHidden` toggle:
+/// AppKit sends no viewWillAppear / viewDidDisappear for that). Stop frame sinks, timers and polling while hidden.
+/// The first show is announced too.
+@MainActor protocol ShellScreenController: AnyObject {
+    func shellScreenDidShow()
+    func shellScreenDidHide()
+}
+
+/// [akshell] Screens written in AppKit register here; the shell then hosts the controller's view directly in its main
+/// area (no NSHostingView anywhere above it: an AppKit table under a SwiftUI parent made every scroll step a SwiftUI
+/// transaction). Built on the first visit, kept alive, switched by `isHidden` (`ShellScreenController` gets the
+/// show / hide calls). Register before the window is made, e.g. from the screen's own file:
+///
+///     ShellScreens.register(.lighting) { app, router in LightViewController(app: app, router: router) }
+///
+/// `ShellScreens.registerDefaults()` (AppDelegate, UI QA) is the one place that calls every screen's registration.
+/// Library and Liked share a slot (`KeepAlive.slot`): register `.library`.
+@MainActor enum ShellScreens {
+    typealias Make = @MainActor (AppModel, Router) -> NSViewController
+    private(set) static var factories: [Screen: Make] = [:]
+
+    static func register(_ screen: Screen, _ make: @escaping Make) {
+        factories[KeepAlive.slot(screen)] = make
+    }
+    static func unregister(_ screen: Screen) { factories[KeepAlive.slot(screen)] = nil }
+    static func has(_ screen: Screen) -> Bool { factories[KeepAlive.slot(screen)] != nil }
+
+    /// Every AppKit screen's registration (the screen owners add their line here).
+    static func registerDefaults() {
+        // e.g. ShellScreens.register(.lighting) { LightViewController(app: $0, router: $1) }   // [aklight]
+    }
 }
