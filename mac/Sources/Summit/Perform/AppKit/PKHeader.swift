@@ -276,9 +276,12 @@ import SwiftUI
         audio.icon = audioOn ? "speaker.slash" : "speaker.wave.2"
         audio.kind = audioOn ? .outline : .primary
         audio.help = audioOn ? PerfS.stopAudioHelp : PerfS.startAudioHelp
-        if n != narrow || ss != showSide || st != showStatusText { narrow = n; showSide = ss; showStatusText = st }
-        needsLayout = true
+        narrow = n; showSide = ss; showStatusText = st
+        // re-laid out only when a width changed (the output state follows the engine; most changes are the load)
+        let sig = [n ? 1 : 0, ss ? 1 : 0, st ? 1 : 0, ctl.idealWidth, audio.idealWidth, statusText.ideal.width]
+        if sig != layoutSig { layoutSig = sig; needsLayout = true }
     }
+    private var layoutSig: [CGFloat] = []
 
     override func layout() {
         super.layout()
