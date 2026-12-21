@@ -44,6 +44,13 @@ fn main() {
             }
         }
     }
+    // AT_SECONDS="75.5,76.2": only those track times (e.g. the end of a build), for before / after comparisons
+    if let Ok(list) = std::env::var("AT_SECONDS") {
+        moments.clear();
+        for (k, sec) in list.split(',').filter_map(|x| x.trim().parse::<f64>().ok()).enumerate() {
+            moments.push((format!("t{k:02}-{sec:.1}s"), ps.compiled.beat_at(sec * 1000.0), String::new()));
+        }
+    }
     moments.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)));
     if moments.len() > max {
         let step = moments.len() as f64 / max as f64;
