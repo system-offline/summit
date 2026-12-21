@@ -161,6 +161,11 @@ final class PerformKnobView: NSView, PerformFrameSink {
 
     override func layout() { super.layout(); drawn = nil; untrackedRedraw() }
 
+    /// [aklower] New arc colour without re-configuring (FX strip: lit / unlit).
+    func setColor(_ c: NSColor) { if c != color { color = c; redraw() } }
+    /// [aklower] false: ignores input (the colour FX knobs while colour FX is off).
+    var knobEnabled = true
+
     /// Called from SwiftUI's update (updateNSView) and AppKit layout. A nested `withObservationTracking` does NOT hide
     /// the read from SwiftUI (Observation merges it into the outer scope), so `get` must be an untracked read
     /// (`PerformDecks.Box.peek`): this view polls it every frame anyway.
@@ -221,6 +226,7 @@ final class PerformKnobView: NSView, PerformFrameSink {
     private func setFrac(_ f: Double) { set(min(max(f, 0), 1)); redraw() }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
+        guard knobEnabled else { return nil }
         let p = convert(point, from: superview)
         let c = CGPoint(x: bounds.width / 2, y: size / 2)
         return hypot(p.x - c.x, p.y - c.y) <= size / 2 ? self : nil   // the dial only (contentShape(Circle()))
