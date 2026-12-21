@@ -110,6 +110,22 @@ import SwiftUI
         if title.frame != tr { title.frame = tr }
     }
 
+    /// The first keystroke in the search box must not pay for the window's field editor and the text system's
+    /// first use (measured: one 20–70 ms frame): build them once, soon after the bar lands in its window.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let w = window, !warmed else { return }
+        warmed = true
+        ShellRunLoop.after(0.5) { [weak self, weak w] in
+            guard let self, let w, let ed = w.fieldEditor(true, for: self.search.field) as? NSTextView,
+                  let lm = ed.layoutManager, let tc = ed.textContainer else { return }
+            ed.string = "warm"
+            lm.ensureLayout(for: tc)
+            ed.string = ""
+        }
+    }
+    private var warmed = false
+
     // Empty space drags the window (the title bar is hidden); a double-click zooms.
     override var mouseDownCanMoveWindow: Bool { true }
     override func mouseDown(with e: NSEvent) {
