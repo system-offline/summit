@@ -16,6 +16,64 @@ import SummitUI
                                         "UI QA runs on its own: scripts/uiqa.sh (SUMMIT_UIQA=1 swift test --filter UIQA)"))
 enum UIQA {}
 
+/// [fuzzexit] Posting a synthetic event from a test body without ending the test process.
+///
+/// `NSApp.postEvent` wakes the main run loop with `CFRunLoopStop` (`-[NSEvent _postAtStart:]`). CFRunLoopStop stops
+/// the innermost run of the main run loop. Under `swift test` that run is swift-testing's async main
+/// (`swift_task_asyncMainDrainQueue` → `CFRunLoopRun`) whenever the test body posts directly, outside a pump: the stop
+/// stays pending while the test keeps running in nested runs, and the next `await` that returns to the outer loop
+/// lets `CFRunLoopRun` return, and the runtime calls `exit(0)` mid-test (UIFuzz's click outside the What's New window,
+/// 2026-12-21). In the app the outer loop is `NSApp.run`, which keeps going, so this is harness-only.
+/// AppKit also posts events itself while `nextEvent` dequeues (tracking areas' entered / exited), so draining the
+/// queue from a test body has the same effect. `nested` runs a closure inside a nested run of the main run loop, so
+/// such a stop ends that nested run and nothing else; `post` is `postEvent` inside it.
+@MainActor
+enum UIQAEvents {
+    static func nested(_ body: @escaping () -> Void) {
+        var done = false
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) { body(); done = true }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+        while !done { _ = CFRunLoopRunInMode(.defaultMode, 0.01, true) }
+    }
+
+    static func post(_ e: NSEvent, atStart: Bool = false) {
+        nested { NSApp.postEvent(e, atStart: atStart) }
+    }
+
+    /// Runs of the main run loop entered since `installOuterLoopGuard` (0: only swift-testing's outer loop runs).
+    nonisolated(unsafe) static var depth = 0
+    private static var guarded = false
+
+    /// AppKit posts events on its own too: the tracking-area update (`-[_NSTrackingAreaAKManager
+    /// _activeTrackingAreasNeedUpdate]`, a run-loop block) posts entered / exited events, and when that block runs in
+    /// the outer loop (the test is awaiting) the stop ends `CFRunLoopRun` and the process. This routes every
+    /// `-[NSEvent _postAtStart:]` made while only the outer loop runs through a nested run (`nested`).
+    static func installOuterLoopGuard() {
+        guard !guarded else { return }
+        guarded = true
+        let obs = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity([.entry, .exit]).rawValue, true, 0) { _, a in
+            UIQAEvents.depth += a == .entry ? 1 : -1
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), obs, .commonModes)
+        let c: AnyClass = NSEvent.self
+        let a = Selector(("_postAtStart:")), b = #selector(NSEvent.uiqa_postAtStart(_:))
+        guard let m1 = class_getInstanceMethod(c, a), let m2 = class_getInstanceMethod(c, b) else {
+            print("uiqa: no -[NSEvent _postAtStart:]: the outer-loop guard is off"); return
+        }
+        method_exchangeImplementations(m1, m2)
+    }
+}
+
+extension NSEvent {
+    @objc func uiqa_postAtStart(_ atStart: Bool) {
+        if Thread.isMainThread, UIQAEvents.depth <= 0 {
+            MainActor.assumeIsolated { UIQAEvents.nested { self.uiqa_postAtStart(atStart) } }
+        } else {
+            uiqa_postAtStart(atStart)
+        }
+    }
+}
+
 /// Reusable UI-QA harness (see mac/TESTING.md, "UI QA harness").
 ///
 /// Hosts any SwiftUI view in a real NSWindow at an exact content size, independent of the machine's displays (a

@@ -39,6 +39,7 @@ extension UIQA {
     static let known: [String: String] = [
         "the sheet “Light show for": "LightGenerateSheet is being fixed by agent lightfit (its toggles Sweeps / Waves / Bounce change the sheet height 796 → 785 pt); not edited here",
         "the sheet “Regenerate": "LightGenerateSheet is being fixed by agent lightfit; not edited here",
+        "opened a separate NSWindow “What's New”": "What's New (CLGWindow, [changelog]) is its own window by design; first seen 2026-12-21 once the sweep stopped exiting at it (fuzzexit); whether it should be an in-window panel is a design call, not made here",
     ]
 
     nonisolated(unsafe) static var data: Set<String> = []
@@ -71,6 +72,61 @@ extension UIQA {
             UIFuzzGuards.blocked = []
         }
         #expect(unknown.isEmpty, Comment(rawValue: "\(what): \(unknown.count) UI issue(s):\n\n" + unknown.joined(separator: "\n\n")))
+    }
+
+    /// [fuzzexit] Regression: the sweep's Settings › What's New step ended the test process (exit 0 before the run's
+    /// summary). The fuzzer's force-close of a separate window clicks outside it with posted events, and a post from
+    /// the test body stopped swift-testing's own main run loop (see `UIQAEvents`); the next `await` let it return and
+    /// the process exited. This opens What's New, force-closes it the fuzzer's way, pops a menu (the guarded popUp),
+    /// then awaits on the outer run loop several times: the test must reach its end (uiqa.sh fails a run whose
+    /// process ends before every started test finished).
+    @Test func whatsNewForceCloseThenMenuKeepsTheProcess() async throws {
+        try await SharedStateGate.run {
+            let (app, h) = try Self.makeApp()
+            defer { h.close(); UIHost.onScreen = false }
+            let f = UIFuzz(h: h, app: app, options: UIFuzz.Options())
+            f.context = "what's new force-close"
+            app.router.go(.settings); h.pump(0.3)
+            let before = f.visibleWindows()
+            CLGWindow.shared.open()
+            h.pump(0.3)
+            let w = f.newWindows(since: before).first
+            #expect(w != nil, "What's New didn't open a window")
+            if let w {
+                #expect(w.isVisible)
+                f.forceClose(w)   // clickOutside (posted events) → performClose
+                #expect(!w.isVisible, "What's New is still open after the fuzzer's force-close")
+            }
+            await Task.yield()
+            let m = NSMenu()
+            m.addItem(NSMenuItem(title: "One", action: nil, keyEquivalent: ""))
+            let n0 = UIFuzzGuards.menus.count
+            m.popUp(positioning: nil, at: NSPoint(x: 319, y: 40), in: nil)
+            #expect(UIFuzzGuards.menus.count == n0 + 1 && UIFuzzGuards.menus.last?.menu === m, "the guarded popUp didn't record the menu")
+            // Back to the outer run loop a few times: a pending stop of swift-testing's main loop would exit here.
+            for _ in 0..<5 {
+                await Task.yield()
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            // What AppKit's tracking-area update does: a run-loop block that posts an event, run by the outer loop while
+            // the test awaits (without the guard in UIQAEvents this ends the process every time).
+            var ran = false
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) {
+                if let e = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
+                                              windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0) {
+                    NSApp.postEvent(e, atStart: false)
+                }
+                ran = true
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+            for _ in 0..<5 {
+                await Task.yield()
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(ran, "the outer-loop post block didn't run")
+            h.pump(0.1)
+            #expect(Bool(true), "the process survived What's New → force-close → menu")
+        }
     }
 
     @Test func everyControlOnEveryScreen() async throws {
