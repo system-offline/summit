@@ -33,6 +33,17 @@ extension UIQA {
         return (v, (CACurrentMediaTime() - t0) * 1000)
     }
 
+    /// [trims2] The main thread busy for ~30 ms on real work (throwaway layouts of the window) before a timed build, so
+    /// the core is at its active clock as during a gig: on a quiet machine a build after a 50 ms sleep otherwise ran at
+    /// a lower clock (every phase ~1.75x slower, plain view init included; 10.5-11.5 ms vs 6-7 ms on the same code).
+    static func activeClock(_ h: UIHost) {
+        let end = CACurrentMediaTime() + 0.03
+        while CACurrentMediaTime() < end {
+            h.window.contentView?.needsLayout = true
+            h.window.contentView?.layoutSubtreeIfNeeded()
+        }
+    }
+
     static func hostingViews(in v: NSView) -> [NSView] {
         (v is NSHostingView<AnyView> || String(describing: type(of: v)).contains("NSHostingView") ? [v] : []) + v.subviews.flatMap(hostingViews)
     }
@@ -236,6 +247,7 @@ extension UIQA {
                                      ("deck row", { (_: CGSize) -> NSView in LightDeckRowView(ctx: ctx) }, LightScreenLayout.deckRowHeight(decks: 4, short: false))] as [(String, (CGSize) -> NSView, CGFloat)] {
             var ms: [Double] = []
             for _ in 0..<4 {
+                Self.activeClock(h)
                 let (v, t) = Self.hosted(make, size: CGSize(width: w, height: height), in: h)
                 ms.append(t)
                 let hv = Self.hostingViews(in: v)
@@ -244,7 +256,8 @@ extension UIQA {
                 v.removeFromSuperview()
             }
             let warm = ms.dropFirst().sorted()[ms.count / 2 - 1]
-            report.append(String(format: "%@ build + layout + draw: first %.1f ms, then %.1f ms", name, ms[0], warm))
+            report.append(String(format: "%@ build + layout + draw (after a 30 ms busy main thread): cold %.1f ms, warm %.1f ms (median of 3: %@)", name, ms[0], warm,
+                                 ms.dropFirst().map { String(format: "%.1f", $0) }.joined(separator: " ")))
             if warm > Self.buildBudgetMs * Self.slack { fails.append(String(format: "%@ builds in %.1f ms (budget %.0f)", name, warm, Self.buildBudgetMs * Self.slack)) }
         }
         // the screen's own first-visit record (each region on its own pass)
