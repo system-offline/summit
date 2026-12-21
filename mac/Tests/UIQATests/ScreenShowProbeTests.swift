@@ -39,7 +39,7 @@ extension UIQA {
             for d in 0..<2 where !m.decks[d].playing { m.togglePlay(d) }
             defer { for d in 0..<PerformModel.maxDecks where m.decks[d].playing { m.togglePlay(d) } }
             let only = ProcessInfo.processInfo.environment["SUMMIT_SHOWPROBE_SCREENS"].map { Set($0.split(separator: ",").map(String.init)) }
-            let screens = Screen.allCases.filter { $0 != .perform && $0 != .lighting && $0 != .downloads && (only?.contains($0.rawValue) ?? true) }
+            let screens = Screen.allCases.filter { $0 != .perform && $0 != .lighting && (only?.contains($0.rawValue) ?? true) }
             var rows: [String] = []
             for s in screens {
                 let away: Screen = s == .search ? .tree : .search

@@ -8,7 +8,7 @@ import Testing
 /// overlap each other.
 extension UIQA {
 @MainActor @Suite(.serialized) struct FullScreenLayoutTests {
-    @Test(arguments: [Screen.perform, .lighting, .library, .downloads, .settings])
+    @Test(arguments: [Screen.perform, .lighting, .library, .settings])
     func screenFitsEveryFullScreenSize(_ screen: Screen) async throws {
         try await SharedStateGate.run {
         UIQAEnv.setUp()

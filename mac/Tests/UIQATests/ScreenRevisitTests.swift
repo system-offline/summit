@@ -149,7 +149,7 @@ extension UIQA {
             }
         }
         if ProcessInfo.processInfo.environment["REVISIT_BASE"] != nil {   // the shell's own cost: two light screens
-            for s2 in [Screen.settings, .controllers, .settings, .controllers, .downloads, .settings] {
+            for s2 in [Screen.settings, .controllers, .settings, .controllers, .sync, .settings] {
                 app.router.go(s2); let t = Self.settle(h); h.pump(0.2)
                 print("[revisit] base -> \(s2): \(Int(t * 1000)) ms")
             }

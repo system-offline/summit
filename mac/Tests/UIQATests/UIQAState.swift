@@ -21,7 +21,7 @@ enum UIQAState {
     /// `swiftpm-testing-helper` one, so only the app's own UI keys are cleared.
     static let privatePrefs = ProcessInfo.processInfo.environment["SUMMIT_UIQA_PRIVATE_PREFS"] == "1"
     static let appPrefixes = ["sidebar.", "light.", "perform.", "library.", "summit.", "controllers.", "video.", "tagfilter.",
-                              "downloads.", "tracks.", "NSTableView ", "help.", "grid.", "cues."]
+                              "tracks.", "NSTableView ", "help.", "grid.", "cues."]
 
     static func reset(keeping: UIHost? = nil) {
         UIQAEnv.setUp()

@@ -32,12 +32,12 @@ struct UILintMatrixTests {
             Page(name: "Search (long query)", route: Route(.search, "q:\(longTitle) \(longArtist)")),
             Page(name: "Discover", route: Route(.discover)),
             Page(name: "Library", route: Route(.library)), Page(name: "Playlists", route: Route(.playlists, "1")),
-            Page(name: "Liked", route: Route(.liked)), Page(name: "Downloads", route: Route(.downloads)),
+            Page(name: "Liked", route: Route(.liked)),
             Page(name: "Perform", route: Route(.perform)), Page(name: "Lighting", route: Route(.lighting)),
             Page(name: "Controllers", route: Route(.controllers)), Page(name: "Sync", route: Route(.sync)),
             Page(name: "Settings", route: Route(.settings)),
         ]
-        for s in ["database", "tags", "sound", "library", "downloads", "phone", "wifi", "about"] {
+        for s in ["database", "tags", "sound", "library", "phone", "wifi", "about"] {
             p.append(Page(name: "Settings › \(s)", route: Route(.settings, s)))
         }
         // SUMMIT_UILINT_PAGES=Perform,Lighting: only those pages (an agent's targeted run).

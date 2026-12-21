@@ -105,7 +105,7 @@ import SummitUI
     private func rebuild() {
         func sec(_ i: Int, _ s: [Screen]) -> Node { Node(.section(i), s.map { Node(.screen($0)) }) }
         nodes = [sec(0, [.map, .tagging, .tree]),
-                 sec(1, [.search, .discover, .library, .playlists, .liked, .downloads, .perform, .lighting, .controllers])]
+                 sec(1, [.search, .discover, .library, .playlists, .liked, .perform, .lighting, .controllers])]
         syncShown = model.syncAvailable
         if syncShown { nodes.append(sec(2, [.sync])) }
         outline.reloadData()
