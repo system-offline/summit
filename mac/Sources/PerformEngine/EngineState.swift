@@ -87,6 +87,8 @@ public struct EngineState: Decodable, Sendable {
         public var switches: Int
         public var lastEvent: String?
         public var error: String?
+        /// Set when the requested buffer was raised to the rate's minimum (plain English).
+        public var bufferNote: String?
         public var load: Float
         public var loadMax: Float
     }

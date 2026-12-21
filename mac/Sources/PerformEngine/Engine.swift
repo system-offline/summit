@@ -60,6 +60,8 @@ public final class Engine: @unchecked Sendable {
 
     /// Host time now, in the same base as `EngineFrame.hostTime` and `CADisplayLink` timestamps.
     public static func hostTime() -> Double { pe_host_time() }
+    /// Smallest device buffer the engine runs at `rate` Hz (128 frames at 88.2/96 kHz, 32 below).
+    public static func minBufferFrames(rate: Int) -> Int { Int(pe_min_buffer_frames(UInt32(max(rate, 0)))) }
 
     // MARK: commands
 
