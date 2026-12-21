@@ -638,7 +638,7 @@ public struct TrackTable: NSViewRepresentable {
         public func menuNeedsUpdate(_ menu: NSMenu) {
             menu.removeAllItems()
             guard let table, let build = parent.menu else { return }
-            let clicked = (table as? IceTableView).map { t in defer { t.menuRow = -1 }; return t.menuRow } ?? table.clickedRow
+            let clicked = (table as? IceTableView)?.menuOrClickedRow ?? table.clickedRow
             if clicked >= 0, !table.selectedRowIndexes.contains(clicked) {
                 table.selectRowIndexes(IndexSet(integer: clicked), byExtendingSelection: false)
             }
@@ -792,15 +792,15 @@ final class FitScrollView: NSScrollView {
 
 final class IceTableView: NSTableView {
     weak var coordinator: TrackTable.Coordinator?
-    /// [aklib] The right-clicked row (-1: none / keyboard). NSTableView's own `menu(for:)` draws its contextual ring by
-    /// re-displaying the table (a 20 ms software fill on a full-height list, every right-click); the ring is a small
-    /// overlay on that row instead (TrackMenuRing).
+    /// [akplaylists] The right-clicked row (-1: none / keyboard). NSTableView's own `menu(for:)` draws the contextual
+    /// highlight ring by re-displaying the whole table (a 20+ ms frame after a right-click); the ring is an overlay.
     var menuRow = -1
     override func menu(for event: NSEvent) -> NSMenu? {
         menuRow = row(at: convert(event.locationInWindow, from: nil))
-        TrackMenuRing.show(self, row: menuRow, menu: menu)
+        TableMenuRing.show(self, row: menuRow, menu: menu) { [weak self] in self?.menuRow = -1 }
         return menu
     }
+    var menuOrClickedRow: Int { menuRow >= 0 ? menuRow : clickedRow }
     override func keyDown(with e: NSEvent) {
         switch e.keyCode {
         case 36, 76: coordinator?.activateSelection()            // Return / Enter
@@ -1063,36 +1063,32 @@ struct SummitContextMenuCatcher: NSViewRepresentable {
     public static var last: Kind = .full
 }
 
-/// [aklib] The right-clicked row's ring (what NSTableView draws for a contextual menu) as a layer over that row only;
-/// gone when the menu closes. AppKit's ring: 2 pt, 1 pt past the row's top and bottom, the selected-content blue.
-@MainActor public enum TrackMenuRing {
-    final class RingView: NSView {
-        override init(frame: NSRect) {
-            super.init(frame: frame)
-            wantsLayer = true
-            layer?.borderWidth = 2
-            layer?.cornerRadius = 1
-        }
-        required init?(coder: NSCoder) { fatalError() }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        override var wantsUpdateLayer: Bool { true }
-        override func updateLayer() { layer?.borderColor = NSColor.selectedContentBackgroundColor.cgColor }
-    }
-    private static weak var shown: RingView?
+/// [akplaylists] A table's right-clicked-row ring (AppKit's contextual-menu highlight: 2 pt, the selected-content
+/// blue) as the border of that row view's own layer: no table redisplay, no view added to the table (inserting one
+/// re-tiles it). Removed when the menu stops tracking. (aklower's ContextRing does the same idea for Perform's browser.)
+@MainActor public enum TableMenuRing {
+    private static weak var row: NSTableRowView?
     private static var token: NSObjectProtocol?
-    public static func show(_ table: NSTableView, row: Int, menu: NSMenu?) {
+    private static var ended: (() -> Void)?
+    public static func show(_ table: NSTableView, row r: Int, menu: NSMenu?, ended e: @escaping () -> Void) {
         hide()
-        guard row >= 0, row < table.numberOfRows else { return }
-        let v = RingView(frame: table.rect(ofRow: row).insetBy(dx: 0, dy: -1))
-        table.addSubview(v)
-        shown = v
+        ended = e
         guard let menu else { return }
         token = NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: menu, queue: nil) { _ in
-            DispatchQueue.main.async { MainActor.assumeIsolated { hide() } }
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { MainActor.assumeIsolated { hide() } }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
         }
+        guard r >= 0, r < table.numberOfRows, let v = table.rowView(atRow: r, makeIfNecessary: false), let l = v.layer else { return }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        l.borderColor = NSColor.selectedContentBackgroundColor.cgColor
+        l.borderWidth = 2
+        CATransaction.commit()
+        row = v
     }
     public static func hide() {
         if let t = token { NotificationCenter.default.removeObserver(t); token = nil }
-        shown?.removeFromSuperview()
+        if let l = row?.layer { CATransaction.begin(); CATransaction.setDisableActions(true); l.borderWidth = 0; CATransaction.commit() }
+        row = nil
+        let e = ended; ended = nil; e?()
     }
 }

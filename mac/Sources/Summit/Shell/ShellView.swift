@@ -419,6 +419,7 @@ final class SidebarDividerView: NSView {
         if kept.make == nil {
             kept.make = { [model, router] s in AnyView(ScreenHost.screenView(s).modifier(ShellEnvironment(model: model, router: router))) }
             kept.makeAppKit = { [model, router] s in ShellScreens.factories[s].map { $0(model, router) } }
+            ShellScreens.runPrewarmers(model, router, container: kept)   // [akplaylists]
             // [aksearch] AppKit screens are built at idle after launch, one per run-loop turn, before their first visit.
             ShellRunLoop.after(2.0) { [weak self] in
                 var left = Array(ShellScreens.factories.keys).sorted { $0.rawValue < $1.rawValue }

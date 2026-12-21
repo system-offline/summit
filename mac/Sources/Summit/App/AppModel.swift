@@ -70,6 +70,8 @@ final class AppModel {
             DispatchQueue.main.async { if let library { BrowseModel.shared.prewarm(library) } }
         }
         TrackCellPool.prewarm()   // [aklib] track-list rows / cells made at idle, not on a first visit's frame
+        PLTreeCellPool.prewarm()   // [akplaylists] the Playlists list's rows, likewise
+        PLTextWarm.start()   // [akplaylists] its CoreText shaping, off the main thread
     }
 
     /// Open the library database, load the library, start the background polling.
