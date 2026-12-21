@@ -8,6 +8,8 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Faster screens:** coming back to Perform keeps it alive instead of rebuilding it (about half the time it used to take), and the 2↔4 deck switch is about twice as fast. Sorting and typing in very large libraries run in the background.
 - **Background work stays in the background:** analysis and stem separation run at background priority, and batch stem separation waits while a deck is playing ("waits for decks"); a deck's own Prepare stems still runs.
 - **Reliable tests, faster releases:** each UI test run gets its own private settings and the suite runs in parallel (about 5 minutes instead of 13); a freeze detector checks every screen.
+- **Light show sheet keeps its size:** clicking an option or dragging a slider no longer shrinks it a step at a time (it measured itself instead of the window behind it).
+- **Red is red:** builds before a drop no longer fade the theme's colour toward white (Blood red went salmon-pink), build strobes are pure white, and the stage preview keeps saturated colours (crimson showed magenta, Congo blue showed lavender). Regenerate older shows to pick up the lights part.
 
 ## Release 24 · 2026-12-20 · 78a6ade
 - **Colour sets for the night:** on the Lighting toolbar, Colours picks a set and each chip is a theme (⌥⌘1–6): say green for the first half hour, then blue, then red. A theme change fades over 2 bars and never goes dark; white is always allowed for strobes and hits. Each theme's version of a show is made ahead of time, so switching costs nothing while you play. "Edit colour sets…" builds your own; the Generate sheet can generate with a set. With no set chosen, the lights are exactly as before.
