@@ -192,32 +192,95 @@ struct TagChipGrid: NSViewRepresentable {
         if let c = cacheKey, c.k == key, c.w == bounds.width, c.s == s, c.edit == editing, layer.contents != nil { return }
         cacheKey = (key, bounds.width, s, editing)
         guard bounds.width > 0, bounds.height > 0 else { layer.contents = nil; return }
-        let img = NSImage(size: bounds.size, flipped: true) { [weak self] r in self?.drawChips(r); return true }
-        layer.contents = img.cgImage(forProposedRect: nil, context: nil, hints: [.ctm: AffineTransform(scale: s)])
         layer.contentsScale = s
         layer.contentsGravity = .topLeft
+        // [aksearch] Built ahead while the screen is away (hidden / veiled): the chips are rasterised off the main
+        // thread (a big tag list took 27 ms in one commit, landing in another screen's switch). Shown: at once.
+        if screenIsAway {
+            let paint = chipPaint(), size = bounds.size
+            renderToken += 1
+            let token = renderToken
+            nonisolated(unsafe) weak var me = self
+            DispatchQueue.global(qos: .userInitiated).async {
+                let img = Self.render(paint, size: size, scale: s)
+                RunLoop.main.perform(inModes: [.common]) {
+                    MainActor.assumeIsolated {
+                        guard let me, me.renderToken == token else { return }
+                        me.layer?.contents = img
+                    }
+                }
+            }
+        } else {
+            renderToken += 1
+            layer.contents = Self.render(chipPaint(), size: bounds.size, scale: s)
+        }
+    }
+    private var renderToken = 0
+
+    /// Everything a chip draws, resolved on the main thread (colours as CGColor, fonts as CTFont).
+    private struct ChipPaint: @unchecked Sendable {
+        var frames: [CGRect] = [], dots: [CGRect] = [], dotColors: [CGColor] = []
+        var names: [CTLine?] = [], nameRects: [CGRect] = [], counts: [CTLine] = [], countRects: [CGRect] = [], mores: [CGRect] = []
+        var hover: CGColor = .clear, ellipsis: CGImage?
+    }
+    private static var ellipsisImages: [CGFloat: CGImage] = [:]
+    private func chipPaint() -> ChipPaint {
+        layoutChips(bounds.width)
+        let s = window?.backingScaleFactor ?? 2
+        if Self.ellipsisImages[s] == nil,
+           let e = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 9, weight: .semibold)) {
+            Self.ellipsisImages[s] = tinted(e, NSTokens.faint).cgImage(forProposedRect: nil, context: nil, hints: [.ctm: AffineTransform(scale: s)])
+        }
+        func cg(_ c: NSColor) -> CGColor { (c.usingColorSpace(.sRGB) ?? c).cgColor }
+        let text = cg(NSTokens.text), faint = cg(NSTokens.faint)
+        func line(_ str: String, _ f: NSFont, _ c: CGColor) -> CTLine {
+            CTLineCreateWithAttributedString(NSAttributedString(string: str, attributes: [.font: f, .foregroundColor: c]))
+        }
+        var p = ChipPaint()
+        p.hover = cg(NSTokens.hover); p.ellipsis = Self.ellipsisImages[s]
+        for (k, c) in chips.enumerated() {
+            let t = tags[k]
+            p.frames.append(c.frame); p.dots.append(c.dot); p.dotColors.append(cg(TagsUI.color(t)))
+            if editing != k {
+                var l = line(t.name, Self.nameFont, text)
+                if CGFloat(CTLineGetTypographicBounds(l, nil, nil, nil)) > c.name.width + 0.5,
+                   let tl = CTLineCreateTruncatedLine(l, Double(c.name.width), .end, line("…", Self.nameFont, text)) { l = tl }
+                p.names.append(l)
+            } else { p.names.append(nil) }
+            p.nameRects.append(c.name)
+            p.counts.append(line(countText(t), Self.countFont, faint)); p.countRects.append(c.count)
+            p.mores.append(c.more)
+        }
+        return p
     }
 
-    private func drawChips(_ dirtyRect: NSRect) {
-        layoutChips(bounds.width)
-        let ell = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
-        for (k, c) in chips.enumerated() where c.frame.intersects(dirtyRect) {
-            let t = tags[k]
-            NSTokens.hover.setFill(); c.frame.fill()
-            TagsUI.color(t).setFill(); NSBezierPath(ovalIn: c.dot).fill()
-            if editing != k {
-                let a = NSAttributedString(string: t.name, attributes: [.font: Self.nameFont, .foregroundColor: NSTokens.text])
-                let s = a.size()
-                a.draw(with: NSRect(x: c.name.minX, y: (c.name.midY - s.height / 2).rounded(), width: c.name.width, height: s.height), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-            }
-            let n = NSAttributedString(string: countText(t), attributes: [.font: Self.countFont, .foregroundColor: NSTokens.faint])
-            let ns = n.size()
-            n.draw(at: NSPoint(x: c.count.minX, y: (c.count.midY - ns.height / 2).rounded()))
-            if let ell {
-                let s = ell.size
-                tinted(ell, NSTokens.faint).draw(in: NSRect(x: c.more.midX - s.width / 2, y: c.more.midY - s.height / 2, width: s.width, height: s.height))
+    /// Thread-safe: CoreGraphics + CoreText into a bitmap (flipped: y down, like the view).
+    private nonisolated static func render(_ p: ChipPaint, size: CGSize, scale s: CGFloat) -> CGImage? {
+        let w = Int((size.width * s).rounded(.up)), h = Int((size.height * s).rounded(.up))
+        guard w > 0, h > 0, let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.translateBy(x: 0, y: CGFloat(h)); ctx.scaleBy(x: s, y: -s)
+        ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        func draw(_ l: CTLine, x: CGFloat, midY: CGFloat) {
+            var a: CGFloat = 0, d: CGFloat = 0, lead: CGFloat = 0
+            _ = CTLineGetTypographicBounds(l, &a, &d, &lead)
+            ctx.textPosition = CGPoint(x: x, y: (midY - (a + d) / 2).rounded() + a)
+            CTLineDraw(l, ctx)
+        }
+        for i in p.frames.indices {
+            ctx.setFillColor(p.hover); ctx.fill(p.frames[i])
+            ctx.setFillColor(p.dotColors[i]); ctx.fillEllipse(in: p.dots[i])
+            if let n = p.names[i] { draw(n, x: p.nameRects[i].minX, midY: p.nameRects[i].midY) }
+            draw(p.counts[i], x: p.countRects[i].minX, midY: p.countRects[i].midY)
+            if let e = p.ellipsis {
+                let ew = CGFloat(e.width) / s, eh = CGFloat(e.height) / s, m = p.mores[i]
+                let r = CGRect(x: m.midX - ew / 2, y: m.midY - eh / 2, width: ew, height: eh)
+                ctx.saveGState(); ctx.translateBy(x: 0, y: r.maxY + r.minY); ctx.scaleBy(x: 1, y: -1)
+                ctx.draw(e, in: r); ctx.restoreGState()
             }
         }
+        return ctx.makeImage()
     }
 
     private func chip(at p: NSPoint) -> Int? { chips.firstIndex { $0.frame.contains(p) } }

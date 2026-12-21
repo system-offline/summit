@@ -38,6 +38,10 @@ struct KeptScreensHost: NSViewRepresentable {
         /// it shows (Lighting switch 29 → 10.5 ms). Code that pauses work for a hidden screen checks
         /// `isHiddenOrVeiled` / `screenIsAway`. Rollback: `SUMMIT_SOFT_HIDE=0`.
         static let softHide = ProcessInfo.processInfo.environment["SUMMIT_SOFT_HIDE"] != "0"
+        /// [aksearch] Kept SwiftUI hosts veil too (their SwiftUI already stops on `screenActive = false`): unveiling skips
+        /// the unhide-time tooltip / tracking-area recompute over the whole screen and the backing-store redraws.
+        /// Rollback: `SUMMIT_SOFT_HIDE_SWIFTUI=0` (or `SUMMIT_SOFT_HIDE=0` for both).
+        static let softHideSwiftUI = softHide && ProcessInfo.processInfo.environment["SUMMIT_SOFT_HIDE_SWIFTUI"] != "0"
         private func setVeiled(_ v: NSView, _ on: Bool) {
             NSView.veiled(v, on)
             if on, let w = window, let fr = w.firstResponder as? NSView, fr.isDescendant(of: v) { w.makeFirstResponder(nil) }
@@ -121,6 +125,7 @@ struct KeptScreensHost: NSViewRepresentable {
                 if on {
                     if e.view.frame != bounds { e.view.frame = bounds }   // hidden ones keep their last size
                     if e.view.isHidden { e.view.isHidden = false }
+                    if NSView.isVeiled(e.view) { setVeiled(e.view, false) }
                     if subviews.last !== e.view { addSubview(e.view, positioned: .above, relativeTo: nil) }   // over the one leaving
                     if !e.state.active { e.state.active = true }
                 } else if e.state.active {
@@ -141,8 +146,8 @@ struct KeptScreensHost: NSViewRepresentable {
 
         /// The screen's SwiftUI saw `screenActive = false` (or the fallback fired): hide it unless it is shown again.
         func wentInactive(_ k: Screen) {
-            guard k != current, let e = hosts[k], e.controller == nil, !e.state.active, !e.view.isHidden else { return }
-            e.view.isHidden = true
+            guard k != current, let e = hosts[k], e.controller == nil, !e.state.active, !e.view.isHidden, !NSView.isVeiled(e.view) else { return }
+            if Self.softHideSwiftUI { setVeiled(e.view, true) } else { e.view.isHidden = true }
         }
 
         override func layout() {
@@ -160,6 +165,10 @@ struct KeptScreensHost: NSViewRepresentable {
 /// A kept screen's hosting view. Counts its own layout passes, i.e. those not inside a pass of the window's hosting
 /// view (UI QA adds them to the window's; `inWindowLayout` is set by the test host around its pass).
 class KeptHostingView: NSHostingView<AnyView> {
+    /// [aksearch] Veiled (kept, not shown): AppKit still offers key equivalents to alpha-0 views; a veiled screen takes none.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        NSView.isVeiled(self) ? false : super.performKeyEquivalent(with: event)
+    }
     nonisolated(unsafe) static var layouts = 0
     nonisolated(unsafe) static var inWindowLayout = false
     override func layout() {
