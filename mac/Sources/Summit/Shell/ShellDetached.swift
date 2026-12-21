@@ -3,49 +3,7 @@ import SummitKit
 import SummitUI
 import SwiftUI
 
-/// A detached window: a slim title bar (screen name, full screen, back to the main window) over the screen.
-/// Same stores as the main window; only the Router is the window's own. In full screen the bar hides (content only,
-/// e.g. the visualizer on a projector); the system title bar still slides in at the top edge.
-struct ShellDetachedRoot: View {
-    let entry: ShellWindowEntry
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        VStack(spacing: 0) {
-            if !entry.isFullScreen {
-                ShellDetachedBar(entry: entry)
-                Hairline()
-            }
-            content.frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .overlay { if ShellWindows.shared?.activeID == entry.id { ToastOverlay(center: model.toasts) } }
-        .background(Tokens.bg)
-        .ignoresSafeArea(.container, edges: .top)
-        .foregroundStyle(Tokens.text)
-        .font(Typo.body())
-        .preferredColorScheme(.dark)
-        .tint(Tokens.sign)
-        .environment(model.library)
-        .environment(model.playlists)
-        .environment(model.player)
-        .environment(model.toasts)
-        .environment(entry.router)
-        .environment(\.artCache, model.art)
-        .sheet(isPresented: Binding(get: { model.trackInfoIndex != nil && ShellWindows.shared?.activeID == entry.id },
-                                    set: { if !$0 { model.trackInfoIndex = nil } })) {
-            if let i = model.trackInfoIndex { TrackInfoSheet(index: i).environment(model).environment(\.artCache, model.art) }
-        }
-    }
-
-    @ViewBuilder private var content: some View {
-        switch entry.kind {
-        case .screen: ScreenHost()
-        case .visualizer: ShellVisualizer()
-        }
-    }
-}
-
+/// A detached window's bar (screen name, full screen, back to the main window). The window itself: ShellDetachedView.
 struct ShellDetachedBar: View {
     let entry: ShellWindowEntry
     @Environment(AppModel.self) private var model

@@ -86,7 +86,6 @@ extension UIQA {
         }
 
         // Sidebar drag at speed: 120 steps of 2 pt, one per frame; the window never laid out through SwiftUI.
-        // Over Library (its AppKit table re-tiles; SwiftUI screens re-lay out at each width: reported per screen).
         let shell = try #require(h.host as? ShellView)
         var dragReport: [String] = []
         var drag: [Double] = []
@@ -100,17 +99,14 @@ extension UIQA {
             }
             shell.setSidebarWidth(200, live: false)
             dragReport.append("\(s.rawValue) median \(String(format: "%.2f", per.sorted()[60] * 1000)) worst \(String(format: "%.2f", (per.max() ?? 0) * 1000))")
-            if s == .library { drag = per }
+            if per.sorted()[60] > (drag.isEmpty ? 0 : drag.sorted()[60]) { drag = per }   // the slowest screen
         }
         print("[shell] sidebar drag per step ms: \(dragReport.joined(separator: "; "))")
         let dragMedian = drag.sorted()[drag.count / 2]
         #expect(UICountingHost.own - own1 == 0)
-        // Each step re-lays out the shown SwiftUI screen at its new width (Library ~45 ms optimized): known until the
-        // screens are AppKit. Regression guard meanwhile.
-        #expect(dragMedian < (Self.optimized ? 0.15 : 0.4), "sidebar drag over Library median \(dragMedian * 1000) ms")
-        withKnownIssue("sidebar drag re-lays out the SwiftUI screen per step", isIntermittent: true) {
-            #expect(!Self.optimized || dragMedian < 0.0167, "sidebar drag over Library median \(dragMedian * 1000) ms")
-        }
+        // A SwiftUI screen under a moving divider is a stretched picture of itself until release (ShellMainView.frozen):
+        // a step re-frames the shell's AppKit regions only. 120 Hz budget (8.3 ms) on the optimized build.
+        #expect(dragMedian < (Self.optimized ? 1.0 / 120 : 0.05), "sidebar drag median \(dragMedian * 1000) ms")
         app.router.go(.settings)
 
         // Idle after all that: nothing lays out.
@@ -160,6 +156,44 @@ extension UIQA {
     /// The AppKit sidebar does what the SwiftUI one did: a click goes there (the item is lit), tracks dropped on Liked
     /// are liked, a track drag held over Perform opens it (spring-loading), the "open in its own window" mark shows,
     /// and the compact rail keeps every item on screen.
+    /// The top bar's search box: focusing it (a click / ⌘F) and the first keystroke each present within a 60 Hz frame
+    /// from Library (aklib measured 80–90 ms in `becomeFirstResponder`).
+    @Test func searchFocusAndFirstKeyWithinAFrame() async throws {
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        let app = AppModel(route: Route(.library), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close() }
+        h.pump(1.0)
+        func find(_ v: NSView) -> ShellSearchTextField? {
+            if let f = v as? ShellSearchTextField { return f }
+            for s in v.subviews { if let f = find(s) { return f } }
+            return nil
+        }
+        let field = try #require(find(h.window.contentView!))
+        var focus: [Double] = [], key: [Double] = []
+        for i in 0..<6 {
+            h.window.makeFirstResponder(nil); h.pump(0.2)
+            let t0 = CACurrentMediaTime()
+            h.window.makeFirstResponder(field)
+            _ = ScreenRevisitTests.settle(h)
+            let t1 = CACurrentMediaTime()
+            (field.currentEditor() as? NSTextView)?.insertText(i % 2 == 0 ? "a" : "b", replacementRange: NSRange(location: NSNotFound, length: 0))
+            _ = ScreenRevisitTests.settle(h)
+            let t2 = CACurrentMediaTime()
+            focus.append(t1 - t0); key.append(t2 - t1)
+            field.stringValue = ""
+        }
+        h.window.makeFirstResponder(nil)
+        func ms(_ a: [Double]) -> String { a.map { String(format: "%.1f", $0 * 1000) }.joined(separator: " ") }
+        print("[shell] search focus ms (\(Self.optimized ? "optimized" : "debug")): \(ms(focus)); first key ms: \(ms(key))")
+        let budget = Self.optimized ? Self.frameBudget : 0.05
+        #expect((focus.max() ?? 1) < budget, "search focus \(ms(focus)) ms")
+        #expect((key.max() ?? 1) < budget, "search first key \(ms(key)) ms")
+        }
+    }
+
     @Test func sidebarClicksDropsAndSpringLoads() async throws {
         try await SharedStateGate.run {
         UIQAEnv.setUp()

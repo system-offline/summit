@@ -173,8 +173,7 @@ final class ShellWindows {
         let d = ShellWindowDelegate(manager: self, entry: e)
         e.delegate = d
         w.delegate = d
-        let host = NSHostingView(rootView: ShellDetachedRoot(entry: e).environment(model))
-        host.sizingOptions = []
+        let host = ShellDetachedView(entry: e, model: model)   // [akshell] AppKit host
         w.contentView = host
         e.window = w
         e.host = host

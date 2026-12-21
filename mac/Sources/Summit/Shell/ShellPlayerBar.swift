@@ -439,11 +439,12 @@ import SummitUI
     private var loop: ShellObservation?
     var active = false { didSet { if active != oldValue { for d in decks { d.active = active } } } }
     override var isFlipped: Bool { true }
+    static let height: CGFloat = 36
 
     init(model: AppModel) {
         self.model = model
         decks = [ShellStripDeck(deck: 0, model: model), ShellStripDeck(deck: 1, model: model)]
-        super.init(frame: NSRect(x: 0, y: 0, width: 1300, height: PerformPlayerStrip.height))
+        super.init(frame: NSRect(x: 0, y: 0, width: 1300, height: Self.height))
         line.wantsLayer = true
         line.layer?.backgroundColor = NSTokens.line.cgColor
         noteIcon.image = NSImage(systemSymbolName: "pause.circle", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 11, weight: .regular))

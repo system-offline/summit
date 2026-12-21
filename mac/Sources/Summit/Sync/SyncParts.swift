@@ -135,9 +135,10 @@ struct SyncNote: View {
     let text: String
     var kind: Kind = .info
     var body: some View {
-        Text(text).font(Typo.body(12)).foregroundStyle(color)
+        // [akshell] AppKit selectable text: SwiftUI's `.textSelection` field invalidates its own size now and then,
+        // which re-laid out an idle Settings screen about once a second.
+        SelectableLabel(text: text, font: Typo.nsBody(12), color: NSColor(color), lines: 0, truncation: .byWordWrapping)
             .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
     }
     var color: Color {
         switch kind { case .info: return Tokens.muted; case .error: return Tokens.danger; case .ok: return Tokens.green; case .warn: return Color(syncHex: 0xFFC46B) }

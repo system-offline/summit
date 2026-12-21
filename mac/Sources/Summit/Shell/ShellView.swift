@@ -38,6 +38,7 @@ import SwiftUI
     init(model: AppModel) {
         self.model = model
         ShellScreens.registerDefaults()
+        PopoverClamp.install()
         let st = state
         sidebarHost = ShellSidebar(model: model, state: st)   // [akshell] AppKit
         topBarHost = ShellTopBar(model: model, state: st)   // [akshell] AppKit
@@ -126,6 +127,7 @@ import SwiftUI
         }
         liveWidth = nil
         main.frozen = false
+        main.frame = frames(collapsed: collapsedShown).main
         ShellPrefs.width = w
         needsLayout = true
     }
@@ -203,7 +205,7 @@ import SwiftUI
         // Windowed: the content runs under the hidden title bar. Full screen: inside the safe area.
         let top = state.fullScreen ? safeAreaInsets.top : 0
         let perf = model.router.screen == .perform || model.router.screen == .lighting
-        let playerH = perf ? PerformPlayerStrip.height : Tokens.playerBarHeight
+        let playerH = perf ? ShellPerformStripView.height : Tokens.playerBarHeight
         f.player = CGRect(x: 0, y: H - playerH, width: W, height: playerH)
         f.bottomLine = CGRect(x: 0, y: f.player.minY - hair, width: W, height: hair)
         let rowH = max(0, f.bottomLine.minY - top)
@@ -234,7 +236,8 @@ import SwiftUI
             if v.frame != r { if animated { v.animator().frame = r } else { v.frame = r } }
         }
         set(sidebarHost, f.sidebar); set(sidebarLine, f.sidebarLine); set(topBarHost, f.topBar); set(topLine, f.topLine)
-        set(main, f.main); set(bottomLine, f.bottomLine); set(playerHost, f.player); set(toastHost, f.toasts)
+        if let snap = main.snapshot { set(snap, f.main) } else { set(main, f.main) }
+        set(bottomLine, f.bottomLine); set(playerHost, f.player); set(toastHost, f.toasts)
         set(divider, f.divider)
         divider.isHidden = collapsedShown || state.compact
         sidebarLine.isHidden = (collapsedShown && !animated) || !(divider.isHidden)   // the divider draws the line itself
@@ -273,7 +276,7 @@ import SwiftUI
 
 }
 
-/// What the SwiftUI regions read from the AppKit shell.
+/// The shell's window state, read by its AppKit regions.
 @MainActor @Observable final class ShellState {
     var fullScreen = false
     var trafficLights = false
@@ -281,17 +284,6 @@ import SwiftUI
     var collapsed = false
 }
 
-/// A region's SwiftUI root: the shell's traffic-light state in the environment, safe area ignored (the shell places it).
-private struct ShellRegion<Content: View>: View {
-    let state: ShellState
-    @ViewBuilder let content: () -> Content
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        content()
-            .environment(\.trafficLights, state.trafficLights)
-            .ignoresSafeArea()
-    }
-}
 
 /// The main window's track-info sheet.
 private struct ShellSheet: View {
@@ -396,6 +388,8 @@ final class SidebarDividerView: NSView {
 @MainActor final class ShellMainView: NSView {
     weak var model: AppModel?
     weak var router: Router?
+    /// In a detached window: its own screen is never "in its own window".
+    var detached = false
     private let kept = KeptScreensHost.Container()
     private let other = KeptHostingView(rootView: AnyView(EmptyView()))
     private enum Other: Equatable { case none, screen(Screen), gate, elsewhere(UUID) }
@@ -415,17 +409,40 @@ final class SidebarDividerView: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    /// [akshell] While the sidebar divider is dragged over a SwiftUI screen: its views keep their size (no layout).
-    var frozen = false { didSet { if frozen != oldValue { frozenSize = bounds.size; needsLayout = true } } }
-    private var frozenSize = CGSize.zero
+    /// [akshell] While the sidebar divider is dragged over a SwiftUI screen, the screen is replaced by a picture of
+    /// itself (stretched to the new width) and the live views neither move nor resize: a SwiftUI screen re-evaluates
+    /// on any move of its window position (and the kept ones with it), which can't fit in a frame per mouse event.
+    /// The shell frames the picture (`snapshot`, a sibling) instead of this view; on release the screen comes back
+    /// at its new size.
+    var frozen = false { didSet { if frozen != oldValue { frozen ? freeze() : thaw() } } }
+    private(set) var snapshot: NSImageView?
     /// The screen shown is a SwiftUI one (not a registered AppKit screen).
     var showsSwiftUI: Bool { router.map { !ShellScreens.has($0.screen) } ?? true }
 
+    private func freeze() {
+        guard let sv = superview, let rep = bitmapImageRepForCachingDisplay(in: bounds) else { return }
+        cacheDisplay(in: bounds, to: rep)
+        let img = NSImage(size: bounds.size)
+        img.addRepresentation(rep)
+        let v = NSImageView(frame: frame)
+        v.image = img
+        v.imageScaling = .scaleAxesIndependently
+        v.wantsLayer = true
+        sv.addSubview(v, positioned: .above, relativeTo: self)
+        snapshot = v
+        isHidden = true
+    }
+    private func thaw() {
+        snapshot?.removeFromSuperview()
+        snapshot = nil
+        isHidden = false
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
-        let r = frozen ? CGRect(origin: .zero, size: frozenSize) : bounds
-        if kept.frame != r { kept.frame = r }
-        if !other.isHidden, other.frame != r { other.frame = r }
+        if kept.frame != bounds { kept.frame = bounds }
+        if !other.isHidden, other.frame != bounds { other.frame = bounds }
     }
 
     func update() {
@@ -437,7 +454,7 @@ final class SidebarDividerView: NSView {
         let s = router.screen
         let next: Other
         var keptSlot: Screen?
-        if let e = ShellWindows.shared?.entry(slot: s) {
+        if !detached, let e = ShellWindows.shared?.entry(slot: s) {
             next = .elsewhere(e.id)
         } else if model.library.state.isLoaded || s == .controllers || s == .settings {
             let slot = KeepAlive.slot(s)
