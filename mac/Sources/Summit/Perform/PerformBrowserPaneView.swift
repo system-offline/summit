@@ -337,8 +337,8 @@ final class PerformBrowserPaneView: RailBox {
     }
     /// [warmups] The table's first update (cold: 5.3 ms in the pane's first refresh), with the empty first config, in
     /// a slice of its own; the refresh then only applies what changed.
-    func warmTable() {
-        coordinator.update(tableConfig(rows: [], match: nil, editable: nil, canReorder: false), force: true)
+    func warmTable(force: Bool = true) {   // force false: the columns only (rows unchanged); true: rows + LOAD column
+        coordinator.update(tableConfig(rows: [], match: nil, editable: nil, canReorder: false), force: force)
     }
     private var empty: NSHostingView<AnyView>?
     // footer

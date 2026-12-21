@@ -56,6 +56,7 @@ import SwiftUI
         parts = [{ [unowned self] in self.makeFX() }, { [unowned self] in self.makeLower(sliced: sliced) },
                  { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.prepareTable() },
                  { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.makeTable() },
+                 { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.warmTable(force: false) },
                  { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.warmTable() }]
         // Every deck the engine has, made once (hidden until shown): a 2 → 4 switch builds nothing. One slice each
         // for a deck and its lane (the first deck: 3 ms, its lane 2 ms, cold).
