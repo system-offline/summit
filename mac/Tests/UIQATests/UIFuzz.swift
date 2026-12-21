@@ -327,13 +327,17 @@ final class UIFuzz {
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             guard let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: t0, windowNumber: h.window.windowNumber,
                                              context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { continue }
-            NSApp.postEvent(e, atStart: false)
+            UIQAEvents.post(e)
         }
         drainEvents()
     }
 
     func drainEvents() {
-        while let e = NSApp.nextEvent(matching: .any, until: Date(), inMode: .default, dequeue: true) { NSApp.sendEvent(e) }
+        // Inside a nested run (UIQAEvents): dequeuing posts tracking-area events, and a post outside a run stops
+        // swift-testing's main run loop (the process exits at the next await).
+        UIQAEvents.nested {
+            while let e = NSApp.nextEvent(matching: .any, until: Date(), inMode: .default, dequeue: true) { NSApp.sendEvent(e) }
+        }
     }
 
     func forceClose(_ w: NSWindow) {

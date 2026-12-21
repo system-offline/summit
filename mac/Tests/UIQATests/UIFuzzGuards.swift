@@ -34,6 +34,7 @@ enum UIFuzzGuards {
         installed = true
         LightModel.outputLockedForTests = true
         URLProtocol.registerClass(UIFuzzNoNetwork.self)
+        UIQAEvents.installOuterLoopGuard()   // [fuzzexit] AppKit's own posts must not end swift-testing's main loop
         NSSetUncaughtExceptionHandler { e in
             FileHandle.standardError.write("UIFUZZ uncaught exception during: \(UIFuzzGuards.currentStep)\n\(e)\n".data(using: .utf8)!)
         }
