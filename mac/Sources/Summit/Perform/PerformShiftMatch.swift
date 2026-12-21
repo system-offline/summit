@@ -105,7 +105,7 @@ final class PerformShiftStore {
         guard let d = model.reference, let id = model.trackIDs[d], let t = lib.track(id: id), let k = t.key,
               let bpm = model.decks[d].bpm, bpm > 0 else { return nil }
         let deck = model.decks[d]
-        let rate = deck.rate > 0 ? deck.rate : 1
+        let rate = model.decks.knobs(d).rate > 0 ? model.decks.knobs(d).rate : 1
         let pitch = deck.keylock ? 0 : 12 * log2(rate)
         return PerformShiftRef(deck: d, uid: id, bpm: (bpm * rate * 100).rounded() / 100, key: k,
                                pitch: (pitch * 100).rounded() / 100, heardKey: model.key(of: d).shifted ?? k, title: t.title)
@@ -164,7 +164,7 @@ final class PerformShiftStore {
         guard let ref = table.ref, let rd = ref.deck else { return [] }
         return (0..<model.deckCount).compactMap { d in
             guard d != rd, let id = model.trackIDs[d], let h = table.hits[id], model.decks[d].loaded,
-                  !(Self.target(d, rd, model).map { abs($0.rate - model.decks[d].rate) < 0.0005 } == true && !model.decks[d].keylock),
+                  !(Self.target(d, rd, model).map { abs($0.rate - model.decks.knobs(d).rate) < 0.0005 } == true && !model.decks[d].keylock),
                   !dismissedOffers.contains("\(d):\(id)") else { return nil }
             return (d, h)
         }
@@ -200,7 +200,7 @@ final class PerformShiftStore {
     /// match was scored), and the narrowest pitch range (8 / 16 / 50 %) that reaches it.
     static func target(_ d: Int, _ rd: Int, _ model: PerformModel) -> (rate: Double, range: Double)? {
         guard let mine = model.decks[d].bpm, mine > 0, let theirs = model.decks[rd].bpm, theirs > 0 else { return nil }
-        let heard = theirs * (model.decks[rd].rate > 0 ? model.decks[rd].rate : 1)
+        let heard = theirs * (model.decks.knobs(rd).rate > 0 ? model.decks.knobs(rd).rate : 1)
         let rate = [1.0, 2.0, 0.5].map { heard / (mine * $0) }.min { abs(log($0)) < abs(log($1)) } ?? 1
         let range = [model.decks[d].pitchRange, 8, 16, 50].first { abs(rate - 1) * 100 <= $0 * 0.999 } ?? 50
         return (rate, range)
@@ -327,6 +327,7 @@ struct PerformShiftControls: View {
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
+        let _ = { if PerfDebug.on { Self._printChanges() } }()
         let reason: String? = app.core.core == nil ? PerfShiftS.noCore : reference == nil ? PerfShiftS.noDeck : nil
         HStack(spacing: 4) {
             PerformDeckButton(title: compact ? "" : PerfShiftS.title, icon: "arrow.up.and.down.text.horizontal", lit: state.onlyShift, color: PerformShiftColor.color,

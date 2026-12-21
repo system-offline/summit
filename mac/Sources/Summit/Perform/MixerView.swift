@@ -66,9 +66,11 @@ struct PerformMixerPanel: View, Equatable {
     private func fader(_ d: Int) -> some View {
         VStack(spacing: 3) {
             Text(performDeckLetter(d)).font(Typo.display(10)).foregroundStyle(performDeckColor(d))
-            Fader(value: Binding(get: { model.decks.knobs(d).volume }, set: { model.setVolume(d, $0) }), defaultValue: 0.8,
-                  length: compact ? 70 : 112, color: performDeckColor(d), help: PerfS.volumeHelp(d))
-            PerformVolumeText(box: model.decks.knobs(d))   // [perfwave] its own observation scope
+            PerformLiveFader(get: { model.decks.knobs(d).peek(.volume) }, set: { model.setVolume(d, $0) }, defaultValue: 0.8,
+                             length: compact ? 70 : 112, color: performDeckColor(d), help: PerfS.volumeHelp(d))   // [livelayer]
+            PerformLiveReadout(model: model, size: 9, sample: "100", align: .center) { m in   // [livelayer]
+                ("\(Int((m.decks.knobs(d).peek(.volume) * 100).rounded()))", NSTokens.muted)
+            }
         }
     }
 
@@ -94,23 +96,24 @@ struct PerformMixerPanel: View, Equatable {
     private var crossfader: some View {
         HStack(spacing: 6) {
             Text("A").font(Typo.display(9)).foregroundStyle(performDeckColor(0))
-            Fader(value: Binding(get: { model.mixer.crossfader }, set: { model.setCrossfader($0) }), defaultValue: 0.5,
-                  vertical: false, length: compact ? 130 : 190, color: Tokens.tube, help: PerfS.crossfaderHelp)
+            PerformLiveFader(get: { model.mixerNow.crossfader }, set: { model.setCrossfader($0) }, defaultValue: 0.5,
+                             vertical: false, length: compact ? 130 : 190, color: Tokens.tube, help: PerfS.crossfaderHelp)   // [livelayer]
             Text("B").font(Typo.display(9)).foregroundStyle(performDeckColor(1))
         }
         .overlay(alignment: .top) {
-            Text(PerfS.crossfaderText(model.mixer.crossfader)).font(Typo.mono(8.5)).foregroundStyle(Tokens.faint).offset(y: -9)
+            PerformLiveReadout(model: model, size: 8.5, sample: "A 100%", align: .center) { m in (PerfS.crossfaderText(m.mixerNow.crossfader), NSTokens.faint) }   // [livelayer]
+                .offset(y: -9)
         }
     }
 
     private var outputRow: some View {
         HStack(alignment: .top, spacing: 4) {
-            Knob(PerfS.master, value: Binding(get: { model.mixer.master }, set: { model.setMaster($0) }), defaultValue: 0.8,
-                 size: compact ? 20 : 24, color: Tokens.tube, help: PerfS.masterHelp, format: { "\(Int(($0 * 100).rounded()))" })
-            Knob(PerfS.phones, value: Binding(get: { model.mixer.phones }, set: { model.setPhones($0) }), defaultValue: 0.8,
-                 size: compact ? 20 : 24, color: Tokens.cyan, help: PerfS.phonesHelp, format: { "\(Int(($0 * 100).rounded()))" })
-            Knob(PerfS.cueMix, value: Binding(get: { model.mixer.cueMix }, set: { model.setCueMix($0) }), defaultValue: 0.5,
-                 size: compact ? 20 : 24, color: Tokens.cyan, help: PerfS.cueMixHelp, format: PerfS.cueMixText)
+            PerformKnob(label: PerfS.master, get: { model.mixerNow.master }, set: { model.setMaster($0) }, defaultValue: 0.8,
+                        size: compact ? 20 : 24, color: Tokens.tube, help: PerfS.masterHelp, format: { "\(Int(($0 * 100).rounded()))" })   // [livelayer]
+            PerformKnob(label: PerfS.phones, get: { model.mixerNow.phones }, set: { model.setPhones($0) }, defaultValue: 0.8,
+                        size: compact ? 20 : 24, color: Tokens.cyan, help: PerfS.phonesHelp, format: { "\(Int(($0 * 100).rounded()))" })
+            PerformKnob(label: PerfS.cueMix, get: { model.mixerNow.cueMix }, set: { model.setCueMix($0) }, defaultValue: 0.5,
+                        size: compact ? 20 : 24, color: Tokens.cyan, help: PerfS.cueMixHelp, format: PerfS.cueMixText)
             VStack(spacing: 3) {
                 Text(PerfS.phonesMode).labelStyle(9, tracking: 1)
                 Segmented(selection: Binding(get: { model.mixer.mode }, set: { model.setHeadphoneMode($0) }),
@@ -119,14 +122,6 @@ struct PerformMixerPanel: View, Equatable {
                     .help(PerfS.modeHelp)
             }
         }
-    }
-}
-
-/// [perfwave] A channel's volume readout, re-evaluated alone while the fader moves.
-struct PerformVolumeText: View {
-    let box: PerformDecks.Box
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        Text("\(Int((box.volume * 100).rounded()))").font(Typo.mono(9)).foregroundStyle(Tokens.muted)
+        .padding(.bottom, -2.5)   // [livelayer] the live knobs' readout boxes are taller than Knob's text (empty space under the digits; the next row is ≥ 4 pt away)
     }
 }

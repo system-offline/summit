@@ -455,10 +455,11 @@ struct LightOutputMenu: View {
 struct LightFpsLabel: View {
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
-        let fps = LightModel.shared.fps
-        Text(String(format: "%.0f fps", fps)).font(Typo.mono(10.5))
-            .foregroundStyle(fps >= 40 ? Tokens.green : Tokens.tube)
-            .fixedSize()   // [lightfit] one line: "44 fps" wrapped when the venue took the room
+        // [livelayer] a live label in a fixed frame (its 4 Hz value never goes through SwiftUI)
+        PerformLiveReadout(model: PerformModel.shared, size: 10.5, sample: "00 fps", align: .left) { _ in
+            let fps = LightModel.shared.fps
+            return (String(format: "%.0f fps", fps), fps >= 40 ? NSColor(Tokens.green) : NSTokens.tube)
+        }
             .uiFitAnchor("light.status.fps")
             .help(L("light.fps.help", en: "Lighting render rate (target 44 per second)"))
     }

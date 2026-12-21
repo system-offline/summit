@@ -211,3 +211,75 @@ struct PerformLiveFader: View {
         }
     }
 }
+
+/// [livelayer] A text readout that changes at frame rate (BPM, pitch %, a fader's value): `Text(…).font(Typo.mono(size))`
+/// as a live label in a fixed frame as wide as `sample` (the widest value it shows) and one line high.
+struct PerformLiveReadout: View {
+    let model: PerformModel
+    var size: CGFloat
+    var sample: String
+    var align: NSTextAlignment = .right
+    let provider: (PerformModel) -> (String, NSColor)
+
+    var body: some View {
+        let f = LiveFont.mono(size)
+        PerformLiveText(model: model, size: size, align: align, font: f, provider: provider)
+            // An NSTextField draws its line 2 pt lower than SwiftUI's Text: the same baseline as the Text it replaces
+            // (before / after crops at 100 %).
+            .offset(y: -2)
+            .frame(width: LiveFont.width(sample, f), height: ceil(f.ascender - f.descender + f.leading))
+    }
+}
+
+/// [livelayer] A native slider (the look of SwiftUI's `Slider` on the Mac: it is an NSSlider) whose value follows the
+/// model from the frame loop: `get` is read untracked every frame and the knob moves only when it changed, so a
+/// controller sweep never re-evaluates SwiftUI. Double-click resets when `defaultValue` is set.
+@MainActor
+final class PerformLiveSliderView: NSSlider, PerformFrameSink {
+    var get: () -> Double = { 0 }
+    var set: (Double) -> Void = { _ in }
+    var defaultValue: Double?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { PerformModel.shared.addSink(self); render(PerformModel.shared) } else { PerformModel.shared.removeSink(self) }
+    }
+    func render(_ m: PerformModel) {
+        let v = get()
+        if doubleValue != v, !isTracking { doubleValue = v }
+    }
+    private var isTracking = false
+    override func mouseDown(with e: NSEvent) {
+        if e.clickCount == 2, let d = defaultValue { set(d); doubleValue = d; return }
+        isTracking = true
+        super.mouseDown(with: e)   // tracks until mouse up
+        isTracking = false
+    }
+    @objc func changed(_ s: NSSlider) { set(s.doubleValue) }
+}
+
+struct PerformLiveSlider: NSViewRepresentable {
+    let get: () -> Double
+    let set: (Double) -> Void
+    var range: ClosedRange<Double> = 0...1
+    var defaultValue: Double? = nil
+    var tint: Color
+    func makeNSView(context: Context) -> PerformLiveSliderView {
+        let s = PerformLiveSliderView()
+        s.controlSize = .mini
+        s.isContinuous = true
+        s.target = s
+        s.action = #selector(PerformLiveSliderView.changed(_:))
+        s.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return s
+    }
+    func updateNSView(_ s: PerformLiveSliderView, context: Context) {
+        s.get = get; s.set = set; s.defaultValue = defaultValue
+        if s.minValue != range.lowerBound { s.minValue = range.lowerBound }
+        if s.maxValue != range.upperBound { s.maxValue = range.upperBound }
+        let c = NSColor(tint)
+        if s.trackFillColor != c { s.trackFillColor = c }
+        PerformModel.shared.setSink(s, suspended: !context.environment.screenActive)
+        s.render(PerformModel.shared)
+    }
+}
