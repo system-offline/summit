@@ -49,6 +49,22 @@ struct PerformDecks: RandomAccessCollection {
             return v
         }
 
+        enum Knob { case volume, eqHigh, eqMid, eqLow, filter, pitch }
+        /// [perfwave] A knob value read without observation, for frame sinks (PerformKnobView polls it every frame).
+        /// A tracked read from inside a representable's update made SwiftUI observe the knob even through a nested
+        /// `withObservationTracking` (Observation merges inner accesses into the outer scope): every sweep step was a
+        /// SwiftUI update and a whole-window layout (~26 / s extra while 4 decks swept).
+        func peek(_ k: Knob) -> Double {
+            switch k {
+            case .volume: return _volume
+            case .eqHigh: return _eqHigh
+            case .eqMid: return _eqMid
+            case .eqLow: return _eqLow
+            case .filter: return _filter
+            case .pitch: return _pitch
+            }
+        }
+
         func write(_ n: PerformDeckUI) {
             if n.volume != _volume { volume = n.volume }
             if n.eqHigh != _eqHigh { eqHigh = n.eqHigh }

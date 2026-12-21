@@ -150,9 +150,10 @@ final class PerformKnobView: NSView, PerformFrameSink {
 
     override func layout() { super.layout(); drawn = nil; untrackedRedraw() }
 
-    /// Called from SwiftUI's update (updateNSView) and AppKit layout: read the value in a scope of its own, so the
-    /// representable doesn't start observing the knob (that made every sweep step a SwiftUI update + window layout).
-    private func untrackedRedraw() { withObservationTracking { redraw() } onChange: {} }
+    /// Called from SwiftUI's update (updateNSView) and AppKit layout. A nested `withObservationTracking` does NOT hide
+    /// the read from SwiftUI (Observation merges it into the outer scope), so `get` must be an untracked read
+    /// (`PerformDecks.Box.peek`): this view polls it every frame anyway.
+    private func untrackedRedraw() { redraw() }
 
     func render(_ m: PerformModel) { redraw() }
 
