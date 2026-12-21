@@ -42,34 +42,33 @@ import SwiftUI
 
 // MARK: - prewarm
 
-/// The Playlists screen built at idle after launch, in an off-screen window, so its first visit doesn't build ~30 list
-/// rows, the header and the track table on one frame (it was 110-290 ms). The window starts one row tall and grows a
-/// row per run-loop turn (each turn a few ms), so no single turn is long; the first visit then moves the finished view
-/// into the shell (`take`). A visit before it's done takes what's built so far.
+/// The Playlists screen built before its first visit, at idle, in an off-screen window, so the visit doesn't build ~30
+/// list rows, the header and the track table on one frame (it was 110-290 ms). The lists grow a row at a time
+/// (`PlaylistsRootView.growLimit`, one step per display frame, each a few ms, started right after a vsync and skipped
+/// when the frame is nearly due); while off screen it pauses whenever a deck plays. The first visit moves the view in
+/// (`take`); if it isn't finished, it keeps growing on screen, a step per frame, so no visit frame is long.
 @MainActor enum PlaylistsPrewarm {
     private static var vc: PlaylistsViewController?
     private static weak var app: AppModel?
     private static var window: NSWindow?
     private static var generation = 0
-    /// UI QA: steps run and the slowest (ms).
-    static private(set) var steps = 0
-    static private(set) var worstStepMs = 0.0
     static var enabled = ProcessInfo.processInfo.environment["SUMMIT_PL_PREWARM"] != "0"
 
-    static func schedule(app a: AppModel, router: Router, container: NSView, after: TimeInterval = 0.8) {
+    static func schedule(app a: AppModel, router: Router, container: NSView, after: TimeInterval = 0.2) {
         guard enabled else { return }
         discard()
         generation += 1
         let gen = generation
         app = a
-        steps = 0; worstStepMs = 0
+        PLGrower.steps = 0; PLGrower.worstStepMs = 0
         ShellRunLoop.after(after) { [weak container] in
-            guard gen == generation, let container, container.window != nil, a.library.state.isLoaded else {
-                // Library not loaded yet: try again later (the screen needs its data to build its rows).
-                if gen == generation, let container, container.window != nil { schedule(app: a, router: router, container: container, after: 0.5) }
+            guard gen == generation, let container, container.window != nil else { return }
+            if ShellScreensBuilt.playlists(container) { return }   // already visited
+            // The screen needs its data (rows) and a quiet moment: retry until both.
+            guard a.library.state.isLoaded, !PLGrower.decksPlaying else {
+                ShellRunLoop.after(0.25) { if gen == generation { schedule(app: a, router: router, container: container, after: 0) } }
                 return
             }
-            if ShellScreensBuilt.playlists(container) { return }   // already visited
             let size = container.bounds.size
             let v = PlaylistsViewController(app: a, router: router)
             let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
@@ -77,29 +76,19 @@ import SwiftUI
             w.alphaValue = 0
             w.ignoresMouseEvents = true
             w.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
-            let root = v.view
-            root.frame = NSRect(x: 0, y: 0, width: size.width, height: 28)
+            guard let root = v.view as? PlaylistsRootView else { return }
+            root.frame = NSRect(origin: .zero, size: size)
+            root.growLimit = PLGrower.step
             w.contentView = PLFlippedView(frame: NSRect(origin: .zero, size: size))
             w.contentView?.addSubview(root)
             vc = v; window = w
-            (root as? PlaylistsRootView)?.setActive(true)
-            step(gen, height: 28, full: size.height)
+            root.setActive(true)
+            root.startGrowing(clock: container, offscreen: true)
         }
     }
 
-    private static func step(_ gen: Int, height: CGFloat, full: CGFloat) {
-        guard gen == generation, let vc, let w = window else { return }
-        let t0 = CFAbsoluteTimeGetCurrent()
-        vc.view.frame.size.height = min(height, full)
-        w.contentView?.layoutSubtreeIfNeeded()
-        let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
-        steps += 1; worstStepMs = max(worstStepMs, ms)
-        if PlaylistsRootView.trace { print(String(format: "[pl] prewarm step %d h %.0f %.1f ms", steps, height, ms)) }
-        guard height < full else { (vc.view as? PlaylistsRootView)?.setActive(false); return }
-        ShellRunLoop.after(0.016) { step(gen, height: height + 28, full: full) }
-    }
-
-    /// The prewarmed screen for this app (nil if none): out of its window, ready for the shell's container.
+    /// The prewarmed screen for this app (nil if none): out of its window, ready for the shell's container. Still
+    /// growing if it wasn't finished (it goes on, on screen, a step per frame).
     static func take(_ a: AppModel) -> PlaylistsViewController? {
         defer { discard() }
         guard let vc, app === a else { return nil }
@@ -113,6 +102,60 @@ import SwiftUI
         window?.contentView = nil
         window?.close()
         window = nil
+    }
+}
+
+/// Grows a `PlaylistsRootView`'s lists a step at a time: on the display link of a view on screen (right after a vsync,
+/// skipped when the frame is due within 4 ms), with a timer fallback for windows without a display link (UI QA).
+@MainActor final class PLGrower: NSObject {
+    static let step: CGFloat = 28
+    /// UI QA: steps run and the slowest (ms).
+    static var steps = 0
+    static var worstStepMs = 0.0
+    static var decksPlaying: Bool {
+        let m = PerformModel.shared
+        return (0..<PerformModel.maxDecks).contains { m.decks[$0].playing }
+    }
+    weak var root: PlaylistsRootView?
+    var offscreen: Bool
+    private var link: CADisplayLink?
+    private var timer: Timer?
+    private var last = 0.0
+
+    init(root: PlaylistsRootView, clock: NSView, offscreen: Bool) {
+        self.root = root
+        self.offscreen = offscreen
+        super.init()
+        if clock.window != nil {
+            let l = clock.displayLink(target: self, selector: #selector(tick(_:)))
+            l.add(to: .main, forMode: .common)
+            link = l
+        }
+        let t = Timer(timeInterval: 0.016, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.fallback() } }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+    func stop() { link?.invalidate(); link = nil; timer?.invalidate(); timer = nil }
+
+    @objc private func tick(_ l: CADisplayLink) {
+        guard l.targetTimestamp - CACurrentMediaTime() > 0.004 else { return }   // a frame is nearly due: yield
+        step()
+    }
+    /// No display link tick for a while (hidden / invisible windows): step on the timer.
+    private func fallback() { if CACurrentMediaTime() - last > 0.03 { step() } }
+
+    private func step() {
+        guard let root else { stop(); return }
+        if offscreen && Self.decksPlaying { last = CACurrentMediaTime(); return }   // off screen: wait for a quiet moment
+        let t0 = CACurrentMediaTime()
+        last = t0
+        // Several steps while they're cheap (rows reused / already made), stopping at 3 ms.
+        var done = root.growStep()
+        while !done && CACurrentMediaTime() - t0 < 0.003 { done = root.growStep() }
+        let ms = (CACurrentMediaTime() - t0) * 1000
+        Self.steps += 1; Self.worstStepMs = max(Self.worstStepMs, ms)
+        if PlaylistsRootView.trace { print(String(format: "[pl] grow step %d %.1f ms%@", Self.steps, ms, offscreen ? " (off screen)" : "")) }
+        if done { stop(); root.grower = nil }
     }
 }
 
@@ -153,6 +196,29 @@ import SwiftUI
     private var playingObservation: ShellObservation?
     private var defaultsToken: NSObjectProtocol?
     private(set) var active = false
+    /// While set, the lists (tree, track table) are shown down to this y only: they grow a step at a time (`PLGrower`)
+    /// instead of making every visible row on one frame. Nil = full.
+    var growLimit: CGFloat?
+    var grower: PLGrower?
+    func startGrowing(clock: NSView, offscreen: Bool) {
+        grower?.stop()
+        grower = PLGrower(root: self, clock: clock, offscreen: offscreen)
+    }
+    /// One step down; true when the lists are full height.
+    func growStep() -> Bool {
+        guard let g = growLimit else { return true }
+        let n = g + PLGrower.step
+        growLimit = n >= bounds.height ? nil : n
+        needsLayout = true
+        detail.needsLayout = true   // its frame doesn't change, so it wouldn't lay out (the table's height is capped)
+        layoutSubtreeIfNeeded()
+        return growLimit == nil
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // Moved on screen (taken from the prewarm, or built on a first visit) while still growing: grow per frame here.
+        if growLimit != nil, let w = window, !(w.contentView is PLFlippedView && w.alphaValue == 0) { startGrowing(clock: self, offscreen: false) }
+    }
     private var dirty = true
     private var lastParam: String??
     private var lastSel: String?
@@ -167,6 +233,7 @@ import SwiftUI
         wantsLayer = true
         layer?.backgroundColor = NSTokens.bg.cgColor
         detail.root = self
+        growLimit = PLGrower.step   // the lists grow in (see `growLimit`), on screen or in the prewarm
 
         treePane.wantsLayer = true
         treePane.layer?.backgroundColor = NSTokens.panel.cgColor
@@ -371,7 +438,9 @@ import SwiftUI
         exportButton.frame = NSRect(x: s3, y: h - footH + s2, width: eb.width, height: eb.height)
         treeBottomLine.frame = NSRect(x: 0, y: h - footH - line, width: w, height: line)
         let listTop = 40 + line
-        treeScroll.frame = NSRect(x: 0, y: listTop, width: w, height: max(0, h - footH - line - listTop))
+        var lh = max(0, h - footH - line - listTop)
+        if let g = growLimit { lh = min(lh, max(0, g - listTop)) }
+        treeScroll.frame = NSRect(x: 0, y: listTop, width: w, height: lh)
     }
 }
 
@@ -423,9 +492,8 @@ import SwiftUI
     let drop = PLDropZone()
     // Hosted SwiftUI (low frequency)
     var smartHost: PLHostingView?
-    var buildHost: PLHostingView?
+    var buildHost: PLBuildDrawerView?
     let buildLine = ShellLine()
-    private var buildKey: String?
     var tagHost: PLHostingView?
     let tagDivider = PLDividerView()
     private var tagOpen = UserDefaults.standard.bool(forKey: TagPanelPrefs.openKey)
@@ -835,14 +903,11 @@ import SwiftUI
 
     private func configureBuild() {
         guard let s = shown, s.editable, ui.buildOpen, let p = s.summit else {
-            buildHost?.isHidden = true; buildLine.isHidden = true; buildKey = nil; return
+            buildHost?.isHidden = true; buildLine.isHidden = true; return
         }
-        if buildHost == nil { let h = PLHostingView(); buildHost = h; addSubview(h) }
-        let key = "\(p.id):\(p.version):\(p.ids.count):\(short)"
-        if key != buildKey {
-            buildKey = key
-            buildHost?.rootView = AnyView(PLBuildDrawer(playlist: p, compact: short).modifier(env))
-        }
+        if buildHost == nil { let h = PLBuildDrawerView(app: app); buildHost = h; addSubview(h) }   // [akplaylists] AppKit drawer
+        buildHost?.compact = short
+        buildHost?.show(p)
         buildHost?.isHidden = false; buildLine.isHidden = false
     }
 
@@ -977,7 +1042,9 @@ import SwiftUI
                 selectionBar.frame = NSRect(x: 0, y: tb - 36 - line, width: w, height: 36 + line)
                 tb -= 36 + line
             }
-            s.frame = NSRect(x: 0, y: y, width: w, height: max(0, tb - y))
+            var th = max(0, tb - y)
+            if let g = root?.growLimit { th = min(th, max(0, g - y)) }
+            s.frame = NSRect(x: 0, y: y, width: w, height: th)
         }
     }
 
