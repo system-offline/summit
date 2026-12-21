@@ -144,7 +144,7 @@ final class ZLRun {
         "library typing", "lighting idle", "lighting switch", "lighting typing", "liked context menu",
         "liked switch", "liked typing", "map switch", "map typing", "perform deck switch", "perform knob drag",
         "perform switch", "perform typing", "playlists context menu",
-        "playlists scroll", "playlists switch", "playlists typing", "search switch", "settings pop-up menu",
+        "playlists switch", "playlists typing", "search switch", "settings pop-up menu",
         "settings scroll", "settings switch", "settings typing", "sync switch", "sync typing", "tagging switch",
         "tagging typing", "tree switch", "tree typing",
     ]

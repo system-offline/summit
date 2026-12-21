@@ -292,6 +292,12 @@ public struct TrackTable: NSViewRepresentable {
         return scroll
     }
 
+    /// [aklists] Takes whatever SwiftUI offers: without this SwiftUI asks Auto Layout for the scroll view's fitting
+    /// size, which loads the constraints of every visible cell into a temporary engine (most of a frame at speed).
+    public func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 400, height: 300))
+    }
+
     public func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.update(self, force: false)
     }
@@ -388,6 +394,7 @@ public struct TrackTable: NSViewRepresentable {
             guard let table else { return }
             rows = newRows
             rowOfCache = nil
+            typeIndexCache = nil
             rowsGeneration &+= 1
             if rows.count >= TrackTable.backgroundSortRows {
                 let gen = rowsGeneration, src = rows
@@ -395,6 +402,11 @@ public struct TrackTable: NSViewRepresentable {
                     let m = await Task.detached(priority: .userInitiated) { Coordinator.rowMap(src) }.value
                     guard let self, self.rowsGeneration == gen, self.rowOfCache == nil else { return }
                     self.rowOfCache = m
+                }
+                Task { @MainActor [weak self] in   // [aklists] type-select index, off the main thread
+                    let ix = await Task.detached(priority: .utility) { Coordinator.typeIndex(src) }.value
+                    guard let self, self.rowsGeneration == gen, self.typeIndexCache == nil else { return }
+                    self.typeIndexCache = ix
                 }
             }
             table.reloadData()
@@ -469,6 +481,37 @@ public struct TrackTable: NSViewRepresentable {
 
         public func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
             tableColumn?.identifier.rawValue == TrackColumn.title.rawValue && rows.indices.contains(row) ? rows[row].title : nil
+        }
+
+        /// [aklists] Type-select through a title prefix index (binary search) instead of AppKit asking every row for its
+        /// string: 108-122 ms per key over 100,000 rows before, microseconds now. Same match rule (case- and
+        /// diacritic-insensitive title prefix, next match from the start row, wrapping).
+        public func tableView(_ tableView: NSTableView, nextTypeSelectMatchFromRow startRow: Int, toRow endRow: Int, for searchString: String) -> Int {
+            let n = rows.count
+            guard n > 0, !searchString.isEmpty else { return -1 }
+            let index: [(String, Int)]
+            if let c = typeIndexCache { index = c } else { index = Self.typeIndex(rows); typeIndexCache = index }
+            let q = Self.fold(searchString)
+            var lo = 0, hi = index.count
+            while lo < hi { let mid = (lo + hi) / 2; if index[mid].0 < q { lo = mid + 1 } else { hi = mid } }
+            let s = max(0, min(startRow, n - 1))
+            let span = endRow > startRow ? endRow - startRow : n - startRow + endRow
+            var best = -1, bestD = Int.max
+            var k = lo
+            while k < index.count, index[k].0.hasPrefix(q) {
+                let r = index[k].1
+                let d = (r - s + n) % n
+                if d < span || span <= 0, d < bestD { bestD = d; best = r }
+                k += 1
+            }
+            return best
+        }
+        var typeIndexCache: [(String, Int)]?
+        nonisolated static func fold(_ s: String) -> String { s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
+        nonisolated static func typeIndex(_ rows: [Track]) -> [(String, Int)] {
+            var a = rows.enumerated().map { (fold($0.element.title), $0.offset) }
+            a.sort { $0.0 < $1.0 || ($0.0 == $1.0 && $0.1 < $1.1) }
+            return a
         }
 
         public func tableViewSelectionDidChange(_ n: Notification) {
@@ -713,6 +756,10 @@ final class IceTableView: NSTableView {
 
 final class IceRowView: NSTableRowView {
     var playing = false { didSet { if playing != oldValue { needsDisplay = true } } }
+    /// [aklists] The row and its cells draw into ONE layer (one backing store per row instead of one per label):
+    /// scrolling at speed spent most of each frame preparing and syncing a text layer per cell.
+    override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; canDrawSubviewsIntoLayer = true }
+    required init?(coder: NSCoder) { fatalError() }
     override var isEmphasized: Bool { get { false } set {} }
     override func drawBackground(in dirtyRect: NSRect) {
         NSTokens.bg.setFill(); bounds.fill()
@@ -733,7 +780,7 @@ final class TextCell: NSTableCellView {
     static let markFont = Typo.nsBody(9)
     static let playingFont = Typo.nsBody(12.5, weight: .medium)
     static let date: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f }()
-    let label = NSTextField(labelWithString: "")
+    let label = FastLabel(labelWithString: "")
     let numeric: Bool
     var wasMarked = false
     init(identifier: NSUserInterfaceItemIdentifier, numeric: Bool) {
@@ -744,16 +791,16 @@ final class TextCell: NSTableCellView {
         label.lineBreakMode = .byTruncatingTail
         label.cell?.truncatesLastVisibleLine = true
         label.alignment = numeric ? .right : .left
-        label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         textField = label
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
     }
     required init?(coder: NSCoder) { fatalError() }
+    /// [aklists] Frames, not constraints: a constraint per label made every new row measure its text (NSTextField
+    /// intrinsic size) inside the window's constraint pass — ~40 % of each scroll frame at 100k rows.
+    override func layout() {
+        super.layout()
+        label.frame = label.frame(forAlignmentRect: FastLabel.centered(in: bounds, inset: 8, font: label.font))
+    }
     func set(_ s: String, color: NSColor, playingMark: Bool, lights: Bool = false, stems: TrackStemsBadge? = nil, pair: TrackPairBadge? = nil) {
         if playingMark || lights || stems != nil || pair != nil {
             let a = NSMutableAttributedString(string: playingMark ? "▶ " : "", attributes: [.foregroundColor: NSTokens.sign, .font: Self.markFont])
@@ -773,6 +820,27 @@ final class TextCell: NSTableCellView {
     }
 }
 
+/// [aklists] A table label that never measures its text for Auto Layout: cells place it by frame, one line high.
+public final class FastLabel: NSTextField {
+    public override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+    public override var allowsVibrancy: Bool { false }
+    /// One text line's alignment rect (what constraints placed), vertically centred, `inset` from the left and right:
+    /// convert with `frame(forAlignmentRect:)`.
+    @MainActor public static func centered(in b: NSRect, inset: CGFloat, font: NSFont?) -> NSRect {
+        let h = lineHeight(font ?? NSFont.systemFont(ofSize: 12.5))
+        return NSRect(x: b.minX + inset, y: b.midY - h / 2, width: max(0, b.width - 2 * inset), height: h)
+    }
+    /// The height a one-line label of this font takes (what its intrinsic size was).
+    @MainActor static var heights: [String: CGFloat] = [:]
+    @MainActor public static func lineHeight(_ f: NSFont) -> CGFloat {
+        if let h = heights[f.fontName + "\(f.pointSize)"] { return h }
+        let probe = NSTextField(labelWithString: "Ag"); probe.font = f
+        let h = probe.intrinsicContentSize.height
+        heights[f.fontName + "\(f.pointSize)"] = h
+        return h
+    }
+}
+
 final class LikeCell: NSTableCellView {
     let button = NSButton()
     var onToggle: (() -> Void)?
@@ -784,12 +852,13 @@ final class LikeCell: NSTableCellView {
         button.imagePosition = .imageOnly
         button.target = self
         button.action = #selector(toggle)
-        button.translatesAutoresizingMaskIntoConstraints = false
         addSubview(button)
-        NSLayoutConstraint.activate([button.centerXAnchor.constraint(equalTo: centerXAnchor), button.centerYAnchor.constraint(equalTo: centerYAnchor),
-                                     button.widthAnchor.constraint(equalToConstant: 20), button.heightAnchor.constraint(equalToConstant: 20)])
     }
     required init?(coder: NSCoder) { fatalError() }
+    override func layout() {   // [aklists] frames, no constraints (see TextCell)
+        super.layout()
+        button.frame = NSRect(x: (bounds.width - 20) / 2, y: (bounds.height - 20) / 2, width: 20, height: 20)
+    }
     func configure(liked: Bool, onToggle: @escaping () -> Void) {
         self.onToggle = onToggle
         button.image = liked ? Self.on : Self.off

@@ -24,12 +24,40 @@ import SwiftUI
         widths[k] = w
         return w
     }
-    static func label(_ size: CGFloat) -> NSFont { Typo.nsLabel(size) }
-    static func labelRegular(_ size: CGFloat) -> NSFont { NSFont(name: "Exo 2", size: size) ?? .systemFont(ofSize: size) }
+    /// SwiftUI's `Font.custom(family).weight(w)` on the bundled variable fonts sets the `wght` axis; an NSFont
+    /// weight *trait* doesn't (it drew Exo 2 / Inter at another weight): set the axis the same way.
+    private static var fonts: [String: NSFont] = [:]
+    static func variable(_ family: String, _ size: CGFloat, wght: CGFloat) -> NSFont {
+        let k = "\(family)|\(size)|\(wght)"
+        if let f = fonts[k] { return f }
+        guard let base = NSFont(name: family, size: size) else { return .systemFont(ofSize: size) }
+        let d = base.fontDescriptor.addingAttributes([NSFontDescriptor.AttributeName(rawValue: kCTFontVariationAttribute as String): [0x7767_6874: wght]])
+        let f = NSFont(descriptor: d, size: size) ?? base
+        fonts[k] = f
+        return f
+    }
+    private static func wght(_ w: NSFont.Weight) -> CGFloat {
+        switch w {
+        case .semibold: return 600
+        case .bold: return 700
+        case .medium: return 500
+        case .light: return 300
+        default: return 400
+        }
+    }
+    /// `Typo.label(size)` (Exo 2 semibold).
+    static func label(_ size: CGFloat) -> NSFont { variable("Exo 2", size, wght: 600) }
+    /// `Typo.label(size, .regular)`.
+    static func labelRegular(_ size: CGFloat) -> NSFont { variable("Exo 2", size, wght: 400) }
+    /// `Typo.body(size, weight)` (Inter).
+    static func body(_ size: CGFloat, _ w: NSFont.Weight = .regular) -> NSFont { variable("Inter", size, wght: wght(w)) }
 }
 
+/// [aklower] Labels that take text attributes as given (a seam for later rendering tweaks).
+class SmoothTextField: NSTextField {}
+
 /// A one-line label with no intrinsic size (its text can change without laying out its superview).
-final class RailLabel: NSTextField {
+final class RailLabel: SmoothTextField {
     convenience init() {
         self.init(labelWithString: "")
         lineBreakMode = .byTruncatingTail

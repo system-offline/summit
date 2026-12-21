@@ -54,23 +54,20 @@ public enum TrackTagChips {
 
 /// The Tags cell: chips on one line (truncating).
 public final class TagChipsCell: NSTableCellView {
-    let label = NSTextField(labelWithString: "")
+    let label = FastLabel(labelWithString: "")
     public init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
         self.identifier = identifier
         label.lineBreakMode = .byTruncatingTail
         label.cell?.truncatesLastVisibleLine = true
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         addSubview(label)
         textField = label
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
     }
     required init?(coder: NSCoder) { fatalError() }
+    public override func layout() {   // [aklists] frames, no constraints (see TextCell)
+        super.layout()
+        label.frame = label.frame(forAlignmentRect: FastLabel.centered(in: bounds, inset: 8, font: TrackTagChips.font))
+    }
     @MainActor public func set(_ id: String) {
         let chips = TrackTagChips.chips(id)
         label.attributedStringValue = TrackTagChips.attributed(chips)
