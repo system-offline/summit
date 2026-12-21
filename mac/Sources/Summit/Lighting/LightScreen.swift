@@ -161,13 +161,12 @@ struct LightScreen: View {
                 .id(m.isOn ? "live" : side == "pixels" ? "pixels" : "demo\(LightPixelModel.shared.pixelBars)")   // a new canvas when switching demo ↔ live ↔ [pixels] gallery ([spatial] or 8-ch ↔ pixel bars)
                 .onChange(of: LightPixelModel.shared.pixelBars) { demo = VizDemoSource(venue: .active) }   // [spatial] demo on the rig's venue
             if m.isOn {
-                TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-                    if let why = m.darkReason() {
-                        Label(why, systemImage: "moon.zzz").font(Typo.small).foregroundStyle(Tokens.muted)
-                            .padding(.top, 38 + Tokens.s2).padding(.leading, Tokens.s3)
-                    }
+                // [perf] the 4 Hz poll keeps `darkText` (set only when it changes): no 2 Hz TimelineView re-rendering
+                if let why = m.darkText {
+                    Label(why, systemImage: "moon.zzz").font(Typo.small).foregroundStyle(Tokens.muted)
+                        .padding(.top, 38 + Tokens.s2).padding(.leading, Tokens.s3)
+                        .allowsHitTesting(false)
                 }
-                .allowsHitTesting(false)
             }
             LightBuildCountdown()
             if !m.isOn { LightOffOverlay() }

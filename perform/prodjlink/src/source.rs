@@ -18,23 +18,54 @@ use std::sync::Arc;
 use perform_lighting::{DeckInput, DeckSource, MixInput};
 
 use crate::link::Player;
-use crate::listener::{DeckAssign, Shared};
+use crate::listener::{DeckAssign, Shared, DECKS};
 
 pub struct LinkDeckSource {
     shared: Arc<Shared>,
+    /// [perf] What the render thread last read (it never waits on the listener / UI: when either lock is held
+    /// right now it plays on from the last-known state), and the deck assignment without its strings.
+    last: MixInput,
+    last_now: f64,
+    lite: [Lite; DECKS],
+}
+
+/// [perf] A deck assignment's numbers (copied without allocating; the track id isn't needed here).
+#[derive(Clone, Copy, Debug, Default)]
+struct Lite {
+    player: Option<u8>,
+    bpm: Option<f64>,
+    beat_offset: Option<f64>,
+    gen: u64,
 }
 
 impl LinkDeckSource {
     pub fn new(shared: Arc<Shared>) -> LinkDeckSource {
-        LinkDeckSource { shared }
+        let empty = DeckInput { loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+        LinkDeckSource { shared, last: MixInput { decks: [empty; perform_lighting::DECKS], crossfader: 0.5, published_at: 0.0 }, last_now: 0.0, lite: Default::default() }
+    }
+
+    /// The last-known input moved on to `now` (playing decks advance at their rate).
+    fn extrapolated(&self, now: f64) -> MixInput {
+        let mut m = self.last;
+        let dt = (now - self.last_now).max(0.0);
+        for d in m.decks.iter_mut() {
+            if d.loaded && d.playing {
+                d.position += dt * d.rate;
+            }
+        }
+        m
     }
 }
 
 /// Deck input for one player at `now` (pure; tested).
 pub fn deck_input(p: &Player, a: &DeckAssign, now: f64) -> DeckInput {
+    deck_input_with(p, a.bpm, a.beat_offset, a.gen, now)
+}
+
+fn deck_input_with(p: &Player, a_bpm: Option<f64>, a_offset: Option<f64>, a_gen: u64, now: f64) -> DeckInput {
     let rate = if p.pitch > 0.0 { p.pitch } else { 1.0 };
     let volume = if p.on_air == Some(false) { 0.0 } else { 1.0 };
-    let load_gen = ((p.number as u64) << 48) ^ (p.track_gen << 16) ^ a.gen;
+    let load_gen = ((p.number as u64) << 48) ^ (p.track_gen << 16) ^ a_gen;
     if let Some(pos) = p.position_at_time(now) {
         return DeckInput {
             loaded: true,
@@ -43,8 +74,8 @@ pub fn deck_input(p: &Player, a: &DeckAssign, now: f64) -> DeckInput {
             position: pos,
             rate,
             volume,
-            bpm: a.bpm.unwrap_or(p.bpm),
-            beat_offset: a.beat_offset.unwrap_or(0.0),
+            bpm: a_bpm.unwrap_or(p.bpm),
+            beat_offset: a_offset.unwrap_or(0.0),
             loop_start: f64::NAN,
             loop_end: f64::NAN,
             // every deck straight through (the DJM owns the crossfader; on-air already says who is heard)
@@ -78,19 +109,31 @@ pub fn deck_input(p: &Player, a: &DeckAssign, now: f64) -> DeckInput {
 }
 
 impl DeckSource for LinkDeckSource {
+    /// Runs on the lighting render thread: no allocation, no waiting ([perf]). The assignment is refreshed when its
+    /// lock is free; when the link's is held (a packet being applied) the last-known input plays on.
     fn read(&mut self) -> MixInput {
         let now = self.shared.now();
-        let players = self.shared.deck_players();
-        let assign = self.shared.decks.lock().unwrap().clone();
-        let link = self.shared.link.lock().unwrap();
-        let mut decks = [DeckInput { loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() }; perform_lighting::DECKS];
-        for i in 0..perform_lighting::DECKS.min(players.len()) {
-            if let Some(p) = players[i].and_then(|n| link.players.get(&n)) {
-                decks[i] = deck_input(p, &assign[i], now);
+        if let Ok(a) = self.shared.decks.try_lock() {
+            for (l, d) in self.lite.iter_mut().zip(a.iter()) {
+                *l = Lite { player: d.player, bpm: d.bpm, beat_offset: d.beat_offset, gen: d.gen };
             }
         }
+        let Ok(link) = self.shared.link.try_lock() else { return self.extrapolated(now) };
+        // players: chosen, else the lowest-numbered ones not chosen elsewhere (as `Shared::deck_players`)
+        let lite = &self.lite;
+        let mut auto = link.players.keys().copied().filter(|n| !lite.iter().any(|d| d.player == Some(*n)));
+        let mut decks = [DeckInput { loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() }; perform_lighting::DECKS];
+        for i in 0..perform_lighting::DECKS.min(DECKS) {
+            let a = lite[i];
+            if let Some(p) = a.player.or_else(|| auto.next()).and_then(|n| link.players.get(&n)) {
+                decks[i] = deck_input_with(p, a.bpm, a.beat_offset, a.gen, now);
+            }
+        }
+        drop(link);
         // The link reports no faders or EQ: on air = audible. The crossfader is not known (centre).
-        MixInput { decks, crossfader: 0.5, published_at: 0.0 }
+        self.last = MixInput { decks, crossfader: 0.5, published_at: 0.0 };
+        self.last_now = now;
+        self.last
     }
     fn now(&mut self) -> f64 {
         self.shared.now()

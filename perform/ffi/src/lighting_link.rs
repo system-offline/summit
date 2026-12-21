@@ -126,20 +126,27 @@ impl<E: DeckSource> FollowSource<E> {
     }
 
     fn follow_link(&mut self, input: &MixInput) {
+        // [perf] Runs on the render thread every frame: no waiting on the listener / UI (try_lock; nothing changes
+        // this frame if either lock is held) and no allocation unless a deck's key really changed.
         let Some((sh, _)) = &self.link else { return };
         let now = sh.now();
-        let players = sh.deck_players();
-        let assign = sh.decks.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let absolute: [bool; DECKS] = {
-            let link = sh.link.lock().unwrap_or_else(|e| e.into_inner());
-            std::array::from_fn(|i| players.get(i).copied().flatten().and_then(|n| link.players.get(&n)).map(|p| p.position_at_time(now).is_some()).unwrap_or(false))
-        };
-        // the link's decks (players); lighting decks past them stay as they are
-        for i in 0..DECKS.min(players.len()).min(assign.len()) {
-            let key: Key = (players[i], assign[i].track_id.clone(), input.decks[i].load_gen, absolute[i]);
-            if self.keys[i].as_ref() == Some(&key) {
-                continue;
+        let mut changed: [Option<Key>; DECKS] = Default::default();
+        {
+            let Ok(assign) = sh.decks.try_lock() else { return };
+            let Ok(link) = sh.link.try_lock() else { return };
+            let mut auto = link.players.keys().copied().filter(|n| !assign.iter().any(|d| d.player == Some(*n)));
+            for i in 0..DECKS.min(assign.len()) {
+                let player = assign[i].player.or_else(|| auto.next());
+                let abs = player.and_then(|n| link.players.get(&n)).map(|p| p.position_at_time(now).is_some()).unwrap_or(false);
+                let gen = input.decks[i].load_gen;
+                let same = self.keys[i].as_ref().is_some_and(|k| k.0 == player && k.1.as_deref() == assign[i].track_id.as_deref() && k.2 == gen && k.3 == abs);
+                if !same {
+                    changed[i] = Some((player, assign[i].track_id.clone(), gen, abs));
+                }
             }
+        }
+        for (i, key) in changed.into_iter().enumerate() {
+            let Some(key) = key else { continue };
             self.keys[i] = Some(key.clone());
             let (player, track, gen, abs) = key;
             let mut st = LinkDeckStatus { player, track_id: track.clone(), absolute: abs, ..Default::default() };

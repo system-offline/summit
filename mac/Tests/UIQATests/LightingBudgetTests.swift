@@ -16,9 +16,10 @@ extension UIQA {
     static let layoutBudget = 60.0
     /// Main-thread CPU % of one core (debug build, harness pump included).
     static let cpuBudget = 60.0
-    /// Longest main-thread stall, ms. Measured (perflight round 2, debug): 12–25 ms without FX, a repeatable ~71 ms with
-    /// three Beat FX + colour FX on (cause not found yet). Locked so it can't get worse; target one 120 Hz frame (8.3 ms).
-    static let stallBudgetMs = 100.0
+    /// Longest main-thread stall, ms. Round 2–3: ~71 ms, the main thread asleep in RenderBox's surface wait while three
+    /// 2 Hz TimelineViews re-rendered (dark-reason line, stage stats, cue-stack test). Round 4: the first two are a
+    /// model property and an AppKit text layer; measured 12.8 ms max (debug). Target one 120 Hz frame (8.3 ms).
+    static let stallBudgetMs = 25.0
 
     /// Switching to the Lighting screen: action + SwiftUI update + layout + draw, synchronously (like perflib's walk).
     /// Measured from Perform (debug UIQA): round 1 488 ms; round 2 378 ms (control bar variant chosen from the width,
@@ -28,7 +29,15 @@ extension UIQA {
 
     @Test func switchToLightingIsFast() async throws {
         try await SharedStateGate.run {
-        let f = try UIQA.IdleBudgetTests.fixture()
+        // its own app window (closed after), like LightingLayoutTests: the shared fixture is left as it was
+        UIQAEnv.setUp()
+        let app = AppModel(route: Route(.perform), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close() }
+        h.pump(1.0)
+        struct F { let app: AppModel; let host: UIHost }
+        let f = F(app: app, host: h)
         var ms: [Double] = []
         let n = Int(ProcessInfo.processInfo.environment["LIGHT_SWITCH_N"] ?? "") ?? 6
         for _ in 0..<n {

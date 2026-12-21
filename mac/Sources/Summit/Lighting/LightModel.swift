@@ -213,6 +213,8 @@ final class LightModel {
     private(set) var outputOK = false
     private(set) var fps: Double = 0
     private(set) var renderMicros: Double = 0
+    /// [perf] Why the rig is dark right now (nil = it isn't, or lighting is off); kept by `refresh`.
+    private(set) var darkText: String?
     private(set) var deckLight: [Lighting.DeckLight] = Array(repeating: .none, count: Lighting.decks)
     private(set) var deckWeight: [Double] = Array(repeating: 0, count: Lighting.decks)
     /// [mixlight] What the lights' mix brain decided (LightMix.swift draws it; polled with the frame).
@@ -552,6 +554,8 @@ final class LightModel {
             let now = Date().timeIntervalSince1970
             if now - (rebindAt[d] ?? 0) > 1 { rebindAt[d] = now; _ = try? e.lighting.loadSavedShow(deck: d, trackId: id) }
         }
+        let dark = darkReason()   // [perf] the stage's "why dark" line, updated here (4 Hz) only when it changes
+        if dark != darkText { darkText = dark }
         applyGridFollow()   // [dropsync]
         refreshLive(e.lighting)
         let w = (0..<Lighting.decks).map { (Double(f.weight($0)) * 20).rounded() / 20 }
