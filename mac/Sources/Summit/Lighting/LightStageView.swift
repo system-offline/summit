@@ -317,7 +317,7 @@ struct LStageDarkText: View {
             return VizHaze.allCases.map { h in LMenu.item(h.title, checked: h == c.haze) { c.haze = h } }
         }
         name.passThrough = true
-        camera.cellExtra = -0.25; haze.cellExtra = -0.25   // measured against the SwiftUI strip
+        camera.trailing = -0.25; haze.trailing = -0.25   // measured against the SwiftUI strip
         plan.widthAdjust = -1.5
         for v in [name, fixtures, camera, plan, rule, hazeLabel, haze, hazeMenu, stats] as [NSView] { addSubview(v) }
         refresh()

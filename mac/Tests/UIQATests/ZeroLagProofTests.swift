@@ -138,13 +138,16 @@ final class ZLRun {
 
     /// Invisible-harness baseline (agent/r27, 2026-12-20): "screen interaction" that lag today; printed, not failed.
     /// The AppKit rewrites remove their entries as they pass. Filled from the baseline run (mac/perf/zerolag/).
+    /// [aklower] The "… scroll" entries for NSTableView lists (library, liked, playlists, perform, lighting) are
+    /// the driven flick (see the scroll walk): synthetic wheel events never moved those lists in the hidden window,
+    /// so they had never been measured; driven, they drop frames (row views drawn as they come on screen).
     static let known: [String] = [
         "controllers scroll", "controllers switch", "controllers typing", "discover switch", "discover typing",
         "downloads switch", "downloads typing", "library context menu", "library scroll", "library switch",
-        "library typing", "lighting switch", "lighting typing", "liked context menu",
-        "liked switch", "liked typing", "map switch", "map typing", "perform deck switch", "perform knob drag",
-        "perform switch", "perform typing", "playlists context menu",
-        "playlists switch", "playlists typing", "search switch", "settings pop-up menu",
+        "library typing", "lighting scroll", "lighting switch", "lighting typing", "liked context menu",
+        "liked scroll", "liked switch", "liked typing", "map switch", "map typing", "perform deck switch", "perform knob drag",
+        "perform scroll", "perform switch", "perform typing", "playlists context menu",
+        "playlists scroll", "playlists switch", "playlists typing", "search switch", "settings pop-up menu",
         "settings scroll", "settings switch", "settings typing", "sync switch", "sync typing", "tagging switch",
         "tagging typing", "tree switch", "tree typing",
     ]
@@ -310,7 +313,13 @@ final class ZLRun {
         return out
     }
     func visibleCenter(_ v: NSView) -> CGPoint {
-        let r = v.convert(v.visibleRect, to: nil)
+        // [aklower] `visibleRect` isn't clipped to the view's own bounds when views don't clip (clipsToBounds false,
+        // the default since macOS 14): it came back as the whole window for most views, so every flick / click went
+        // to the window's centre. Intersect the bounds of the view and every ancestor instead.
+        var r = v.convert(v.bounds, to: nil)
+        var a = v.superview
+        while let x = a { r = r.intersection(x.convert(x.bounds, to: nil)); a = x.superview }
+        if r.isNull || r.isEmpty { r = v.convert(v.bounds, to: nil) }
         return CGPoint(x: r.midX, y: H - r.midY)
     }
     /// A readable name: the smallest anchor around the view, its class, a table's autosave name.
@@ -468,12 +477,51 @@ final class ZLRun {
             let p = visibleCenter(sv)
             let n = name(sv)
             let y0 = clip.minY
+            // [aklower] The farthest the list got from where it started (a probe at one instant read 0 when the
+            // scroll view's own momentum loop delayed it past the flick back up).
             var moved = 0.0
-            let probeMove: (Double, () -> NSEvent?) = (1.25, { moved = sv.contentView.bounds.minY - y0; return nil })
+            sv.contentView.postsBoundsChangedNotifications = true
+            let watch = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: sv.contentView, queue: nil) { _ in
+                MainActor.assumeIsolated { let d = sv.contentView.bounds.minY - y0; if abs(d) > abs(moved) { moved = d } }
+            }
+            defer { NotificationCenter.default.removeObserver(watch) }
+            let probeMove: (Double, () -> NSEvent?) = (1.25, { let d = sv.contentView.bounds.minY - y0; if abs(d) > abs(moved) { moved = d }; return nil })
             let ev = { [unowned self] in self.driver.flick(p, dir: 1) + [probeMove] + self.driver.flick(p, dir: -1).map { ($0.0 + 1.3, $0.1) } }
             measure(s, "scroll", n, replay: { [unowned self] in self.driver.schedule(ev()); self.spinWhileBusy() }) { driver.schedule(ev()) }
             if rows.last?.target == n { rows[rows.count - 1].target += String(format: " (%.0f pt)", moved) }
-            if abs(moved) < 1 { notes.append("\(sizeLabel) \(s.rawValue): \(n) didn't move when flicked") }
+            if abs(moved) < 1 {
+                // [aklower] A scroll view on AppKit's responsive-scrolling path (one that doesn't override
+                // `scrollWheel`: every NSTableView list here) ignores synthetic wheel events in the hidden harness
+                // window. Measure the same flick driven through the clip view instead (the work AppKit does per frame
+                // for a real one: move, tile, draw the new rows), so the row measures real movement.
+                rows.removeLast(); series[rows.count] = nil; replays[rows.count] = nil
+                notes.append("\(sizeLabel) \(s.rawValue): \(n) ignored synthetic wheel events (responsive scrolling); flick driven through the clip view")
+                var far = 0.0
+                let drive = { [unowned self] () -> [(Double, () -> NSEvent?)] in
+                    var ev: [(Double, () -> NSEvent?)] = []
+                    var t = 0.0
+                    for dir in [1.0, -1.0] {
+                        var v = 90.0
+                        while v > 1 {
+                            let dy = v * dir
+                            ev.append((t, {
+                                let clip = sv.contentView
+                                var o = clip.bounds.origin
+                                o.y = max(y0, min(o.y + dy, doc.frame.height - clip.bounds.height))
+                                clip.scroll(to: o); sv.reflectScrolledClipView(clip)
+                                far = max(far, abs(o.y - y0))
+                                return nil
+                            }))
+                            t += 1.0 / 120; v *= 0.95
+                        }
+                        t += 0.2
+                    }
+                    _ = self
+                    return ev
+                }
+                measure(s, "scroll", n + " (driven)", replay: { [unowned self] in self.driver.schedule(drive()); self.spinWhileBusy() }) { driver.schedule(drive()) }
+                if rows.last?.target == n + " (driven)" { rows[rows.count - 1].target += String(format: " (%.0f pt)", far) }
+            }
         }
         if seen.isEmpty { notes.append("\(sizeLabel) \(s.rawValue): nothing scrollable on screen") }
 

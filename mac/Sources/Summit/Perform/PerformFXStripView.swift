@@ -512,10 +512,16 @@ final class PerformFXStripView: RailBox {
 /// whole-window layouts per write, whatever the key), a suite write costs nothing.
 @MainActor enum FastPrefs {
     static let store = UserDefaults(suiteName: (Bundle.main.bundleIdentifier ?? "summit") + ".fastprefs") ?? .standard
+    /// A value from FastPrefs, else the old standard key (read once: where it lived before).
+    nonisolated static func read<T>(_ key: String) -> T? {
+        let s = UserDefaults(suiteName: (Bundle.main.bundleIdentifier ?? "summit") + ".fastprefs")
+        return (s?.object(forKey: key) as? T) ?? (UserDefaults.standard.object(forKey: key) as? T)
+    }
     /// Tests (UIQAState.reset): forget everything.
     static func reset() {
         for k in store.dictionaryRepresentation().keys where k.hasPrefix("perform.") { store.removeObject(forKey: k) }
         PerformFXTab.reload()
+        PKPrefs.shared.reload()
     }
 }
 

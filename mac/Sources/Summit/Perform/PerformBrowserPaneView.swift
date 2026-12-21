@@ -283,7 +283,6 @@ final class PerformBrowserPaneView: RailBox {
     private var panel: NSView?
     private let panelLine = RailHairline()
     private var panelWidth: CGFloat = 0
-    private var defaultsObserver: NSObjectProtocol?
 
     static weak var current: PerformBrowserPaneView?
     /// Tests: refreshes applied, and header re-layouts (a tempo sweep must cause none).
@@ -315,7 +314,9 @@ final class PerformBrowserPaneView: RailBox {
     let footLeft = RailLabel(), footNote = RailLabel(), footHint = RailLabel()
     private let newFrom = FlatKey(), tagSel = FlatKey(), clearSel = FlatKey()
 
-    init(model: PerformModel, state: PerformBrowserState) {
+    /// Another screen's browser (Lighting's tab): `sidebarShown = false`, no `ui` (no Controller panel), and it
+    /// doesn't take `current` (Perform's tests drive that one).
+    init(model: PerformModel, state: PerformBrowserState, registerAsCurrent: Bool = true) {
         self.model = model
         self.state = state
         sidebar = PerformSidebarView(state: state, model: model)
@@ -361,7 +362,7 @@ final class PerformBrowserPaneView: RailBox {
         matches.uiAnchor("br.matches"); shiftBox.uiAnchor("br.shift"); pairs.uiAnchor("br.pairs")
         tags.uiAnchor("perf.tagFilter"); pair.uiAnchor("br.pair"); legend.uiAnchor("br.legend")
         scroll.uiAnchor("br.table")
-        Self.current = self
+        if registerAsCurrent { Self.current = self }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -371,10 +372,6 @@ final class PerformBrowserPaneView: RailBox {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard window != nil else { return }
-        if defaultsObserver == nil {
-            defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: UserDefaults.standard,
-                                                                      queue: nil) { [weak self] _ in onMainLoop { self?.scheduleRefresh() } }
-        }
         refresh()
         installHook()
         prewarmSearch()
@@ -471,7 +468,7 @@ final class PerformBrowserPaneView: RailBox {
         if let ui {   // the browser area's own choices (PerformLowerArea's)
             let narrow = ui.width < 1000
             let panelOpen = ui.panelOpen(model)
-            let side = UserDefaults.standard.object(forKey: "perform.side") as? Bool ?? true
+            let side = PKPrefs.shared.side
             sidebarShown = side && !(narrow && panelOpen)
             sidebarWidth = narrow ? 170 : 200
             let pw: CGFloat = panelOpen ? (narrow ? 230 : 270) : 0

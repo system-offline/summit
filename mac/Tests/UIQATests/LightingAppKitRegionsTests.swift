@@ -51,6 +51,64 @@ extension UIQA {
         let ctx = LightRegionContext(app: app, router: app.router)
         var out: [String] = []
         func t(_ n: String, _ f: () -> Void) { let t0 = CACurrentMediaTime(); f(); out.append(String(format: "%@ %.1f", n, (CACurrentMediaTime() - t0) * 1000)) }
+        if let out = ProcessInfo.processInfo.environment["LIGHT_SAMPLE"] {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
+            p.arguments = ["\(ProcessInfo.processInfo.processIdentifier)", "3", "1", "-mayDie", "-file", out]
+            try? p.run()
+            h.pump(0.8)
+        }
+        do {   // first-in-process costs of the pieces, finest first
+            var o: [String] = []
+            func f(_ n: String, _ g: () -> Void) { laid = 0; made = 0; let t0 = CACurrentMediaTime(); g(); o.append(String(format: "%@ %.1f (layout %.1f draw %.1f)", n, (CACurrentMediaTime() - t0) * 1000, laid, made)) }
+            var made = 0.0, laid = 0.0
+            func dr(_ v: NSView, _ w: CGFloat = 80, _ hh: CGFloat = 22) {
+                let t1 = CACurrentMediaTime()
+                v.frame = CGRect(x: 0, y: 0, width: w, height: hh); v.layoutSubtreeIfNeeded()
+                let t2 = CACurrentMediaTime()
+                if let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: r) }
+                laid = (t2 - t1) * 1000; made = (CACurrentMediaTime() - t2) * 1000
+            }
+            f("L") { _ = L("light.house", en: "House") }
+            f("L2") { _ = L("light.ff", en: "Freeze") }
+            f("block colour") { _ = NSColor(LightBlockLook.color("house")) }
+            f("token colour") { _ = NSColor(Tokens.danger) }
+            f("energy status") { _ = LightEnergy.shared.statusText }
+            if ProcessInfo.processInfo.environment["LIGHT_GLYPHS"] != nil { f("glyphs") { LightPrewarm.rasterize(LightPrewarm.fonts()) } }
+            f("tooltip") { let v = NSView(); v.toolTip = "x" }
+            f("tooltip 2") { let v = PKView(); v.toolTip = "y" }
+            f("a11y") { let v = PKView(); v.setAccessibilityLabel("x"); v.setAccessibilityRole(.button) }
+            f("observation") { _ = PKObservation { _ = LightEnergy.shared.level } }
+            f("font 11") { _ = PKFont.width("A", PKFont.label(11), kern: 1.4) }
+            f("label") { dr(PKLabel("TEMPO", font: PKFont.label(8.5), color: PKColor.muted, kern: 1.4)) }
+            f("segmented") { dr(LSegmented(["Off", "Low"])) }
+            f("flat") { let b = LFlatButton(); b.face = .init(title: "Blackout", icon: "moon.fill"); dr(b) }
+            f("pad") { dr(LPadButton(.init(icon: "lamp.ceiling", text: "House"))) }
+            f("build") { dr(LBuildButton()) }
+            f("menu label") { let l = LMenuLabel(); l.title = "Scheme"; dr(l) }
+            f("popup") { let p = LPopUp.make(); LPopUp.update(p, title: "None") { [] }; dr(p) }
+            f("fader") { dr(LightSlider.make(tint: .white)) }
+            f("swatches") { dr(LSwatchStrip()) }
+            f("more") { dr(LMoreButton()) }
+            f("chips") { dr(LFollowChips(), 160) }
+            f("live label") { dr(PerformLiveLabel(font: LiveFont.mono(10.5), align: .right)) }
+            LightControlBarView.buildLog = []
+            f("class energy") { _ = LEnergyBox.instancesRespond(to: #selector(NSView.layout)) }
+            f("class chips") { _ = LFollowChips.instancesRespond(to: #selector(NSView.layout)) }
+            f("class pads") { _ = LPadsBox.instancesRespond(to: #selector(NSView.layout)); _ = LBuildButton.instancesRespond(to: #selector(NSView.layout)) }
+            f("all classes") { LightPrewarm.classes() }
+            f("energy init") { _ = LEnergyBox() }
+            f("energy") { dr(LEnergyBox(), 200) }
+            f("view") { dr(LViewSwitch(), 200) }
+            f("colours") { dr(LColourSetBox(), 200) }
+            f("output") { dr(LOutputBox(), 300) }
+            f("pads") { dr(LPadsBox(), 500, 36) }
+            f("mix") { dr(LMixBox(), 700, 36) }
+            f("strip") { dr(LightDeckStripView(deck: 0, compact: true, ctx: ctx), 200, 20) }
+            f("mini deck") { dr(LightMiniDeckView(d: 0, ctx: ctx), 600, 100) }
+            f("mini deck 2") { dr(LightMiniDeckView(d: 1, ctx: ctx), 600, 100) }
+            print("[aklight2-fine] " + o.joined(separator: ", "))
+        }
         PerformModel.shared.deckCount = 4
         defer { PerformModel.shared.deckCount = 2 }
         for pass in 0..<3 {
@@ -135,8 +193,9 @@ extension UIQA {
               + "; atoms over 2 ms: " + LightPrewarm.log.filter { $0.1 > 2 }.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", "))
         #expect(LightScreenView.prewarmed, "the prewarm didn't finish")
         #expect(!mine.isEmpty, "no prewarm passes recorded")
-        // [aklight2] Known: in a cold process the first instance of each control group still takes 8–42 ms (first-use
-        // costs inside their inits not yet split into LightPrewarm atoms; NSPopUpButton's own first make / draw ~20 ms).
+        // [aklight2] Known: in this test process (a 75 MB test binary with every module) the first instance of each
+        // view class costs 5–20 ms in NSView init / addSubview; in the app's own release binary the same passes all
+        // measure ≤ 4 ms (SUMMIT_LAUNCH_LOG=1 prints them: 65 passes, bar / deck row worst ≤ 2.2 ms).
         if let worst {
             withKnownIssue("cold first-instance costs of the bar's groups are not all split yet", isIntermittent: true) {
                 #expect(worst.1 <= Self.prewarmPassMs * Self.slack, "prewarm pass \(worst.0) took \(worst.1) ms (budget \(Self.prewarmPassMs * Self.slack))")

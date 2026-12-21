@@ -49,10 +49,9 @@ extension PKLabel {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    /// [aklight] Added to each cell's tracked text (1.2 matches the bar's SwiftUI; the stage strip's Segmented
-    /// measured 0: PKFont.width already counts the trailing tracking).
-    var cellExtra: CGFloat = 1.2 { didSet { if cellExtra != oldValue { needsDisplay = true } } }
-    private func w(_ k: Int) -> CGFloat { PKFont.width(options[k].uppercased(), font, kern: 1.2) + cellExtra + 16 }
+    /// Room after the last glyph (SwiftUI's trailing tracking; 0 matches the Follow switch in the SwiftUI shots).
+    var trailing: CGFloat = 1.2 { didSet { if trailing != oldValue { needsDisplay = true } } }
+    private func w(_ k: Int) -> CGFloat { PKFont.width(options[k].uppercased(), font, kern: 1.2) + trailing + 16 }
     private func line(after k: Int) -> Bool { k < options.count - 1 && k + 1 != selected && k != selected }
     /// Cells (x, width) in order.
     private var cells: [(CGFloat, CGFloat)] {
@@ -1289,6 +1288,7 @@ extension LPopUp {
         followBox.uiAnchor("light.tb.follow")
         follow.toolTip = L("light.follow.help2", en: "The mix: the lights work out who leads by themselves (the bass swap hands over; layers add on top; no crossfader needed). Faders: every deck's show weighted by its channel fader and the crossfader.")
         follow.setAccessibilityLabel(L("light.follow", en: "Follow"))
+        follow.trailing = 0
         follow.onPick = { LightModel.shared.setFollow($0 == 0 ? .auto : .faders) }
         chips.uiAnchor("light.tb.chips")
         chips.onResize = { [weak self] in self?.resized() }
@@ -1329,7 +1329,7 @@ extension LPopUp {
     }
 
     private var sliderW: CGFloat { fit == .full ? 140 : fit == .tight ? 72 : 100 }
-    private var masterW: CGFloat { masterLabel.trackedWidth + Tokens.s2 + sliderW + Tokens.s2 + 34 }
+    private var masterW: CGFloat { masterLabel.ideal.width + Tokens.s2 + sliderW + Tokens.s2 + 34 }
     private var followW: CGFloat { (fit == .full ? followLabel.trackedWidth + Tokens.s2 : 0) + follow.idealWidth }
     private var tailW: CGFloat { fit == .full ? LPopUp.size(autoloop).width : LMoreButton.size.width }
     /// UI QA: the pieces of `idealWidth`.
@@ -1350,7 +1350,7 @@ extension LPopUp {
         let mh = max(sh, masterLabel.ideal.height)
         place(masterBox, CGRect(x: x, y: cy(mh), width: masterW, height: mh))
         masterLabel.place(x: 0, midY: mh / 2)
-        placeAligned(master, CGRect(x: masterLabel.trackedWidth + Tokens.s2, y: ((mh - sh) / 2).rounded(), width: sliderW, height: sh))
+        placeAligned(master, CGRect(x: masterLabel.ideal.width + Tokens.s2, y: ((mh - sh) / 2).rounded(), width: sliderW, height: sh))
         let th = PKFont.lineHeight(LiveFont.mono(10.5))
         place(pct, CGRect(x: masterW - 34 - 2, y: ((mh - th) / 2).rounded(.toNearestOrEven) - 2, width: 34 + 4, height: th))
         x += masterW + Tokens.s3
@@ -1554,6 +1554,47 @@ extension LPopUp {
         v.layoutSubtreeIfNeeded()
         if let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: r) }
     }
+    /// Realizes (and +initializes) the bar's and the deck row's view classes without making any.
+    static func classes() {
+        let all: [NSView.Type] = [LEnergyBox.self, LViewSwitch.self, LColourSetBox.self, LOutputBox.self, LPadsBox.self, LMixBox.self,
+                                  LFollowChips.self, LFlatButton.self, LPadButton.self, LBuildButton.self, LMenuLabel.self, LSwatchStrip.self,
+                                  LThemeChip.self, LMoreButton.self, LSegmented.self, LightFaderView.self, LightMiniDeckView.self,
+                                  LightDeckStripView.self, LightRoleTagView.self, LightStripButton.self, LightTitleHit.self,
+                                  LightDeckRowView.self, LightControlBarView.self, LPopUpButton.self]
+        for c in all { _ = c.instancesRespond(to: #selector(NSView.layout)) }
+    }
+
+    /// The fonts (and sizes) the bar and the deck row draw with.
+    static func fonts() -> [NSFont] {
+        var f: [NSFont] = []
+        for sz: CGFloat in [8, 8.5, 9, 10, 10.5, 11] { f.append(PKFont.label(sz)) }
+        for sz: CGFloat in [11, 12] { f.append(PKFont.body(sz)); f.append(PKFont.body(sz, .semibold)) }
+        f.append(PKFont.display(13)); f.append(LiveFont.mono(10.5)); f.append(LiveFont.mono(12))
+        f.append(.systemFont(ofSize: NSFont.systemFontSize))
+        return f
+    }
+    /// Rasterizes every glyph the bar and deck row show, in each of their fonts, into a throwaway bitmap: CoreText's
+    /// glyph caches are process-wide, so the first draw on the main thread finds them warm. Thread-safe (CoreGraphics
+    /// only); the app runs it off the main thread at launch.
+    nonisolated static func rasterize(_ fonts: [NSFont]) {
+        let text = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,:;·%-+−±()'’/…⋯✓"
+        guard let ctx = CGContext(data: nil, width: 1600, height: 40, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        ctx.scaleBy(x: 2, y: 2)
+        for f in fonts {
+            for k: CGFloat in [0, 1, 1.2, 1.4] {
+                let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: f, .kern: k, .foregroundColor: NSColor.white]))
+                ctx.textPosition = CGPoint(x: 0, y: 4)
+                CTLineDraw(line, ctx)
+            }
+        }
+    }
+    /// At launch: the glyphs off the main thread (nothing on it but making the font objects, already cached).
+    static func atLaunch() {
+        nonisolated(unsafe) let f = fonts()
+        DispatchQueue.global(qos: .utility).async { rasterize(f) }
+    }
+
     /// Runs the next atom; false when all have run.
     static func step() -> Bool {
         guard next < atoms.count else { return false }
