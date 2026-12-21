@@ -46,23 +46,75 @@ public enum Typo {
     /// Display titles (screen titles): Michroma.
     public static func display(_ size: CGFloat = 18) -> Font { .custom("Michroma", size: size) }
 
-    public static func nsBody(_ size: CGFloat = 12.5, weight: NSFont.Weight = .regular) -> NSFont {
-        let base = NSFont(name: "Inter", size: size) ?? .systemFont(ofSize: size)
-        guard weight != .regular else { return base }
-        let d = base.fontDescriptor.addingAttributes([.traits: [NSFontDescriptor.TraitKey.weight: weight]])
-        return NSFont(descriptor: d, size: size) ?? base
+    // MARK: AppKit fonts that render like the SwiftUI styles above
+    //
+    // [akplaylists] Two things SwiftUI does that a plain NSFont doesn't:
+    //  - `.custom(name, size:)` scales with Dynamic Type and lands on whole points: a fractional size rounds UP
+    //    (10.5 -> 11, 12.5 -> 13, 13.5 -> 14). `NSFont(name:size:)` takes the size exactly (text ~4 % narrower).
+    //  - `.weight(_)` on the bundled variable fonts (Inter, Exo 2) sets the `wght` axis. An NSFont weight *trait*
+    //    doesn't move the axis (medium / semibold drew as regular). Optical size (`opsz`) follows the point size.
+    // Every AppKit port should take its fonts from here (`nsBody`, `nsMono`, `nsLabel`, `nsDisplay`, `nsFont`).
+
+    /// The point size SwiftUI's `.custom(_:size:)` renders `size` at.
+    public static func swiftUISize(_ size: CGFloat) -> CGFloat { size.rounded(.up) }
+
+    /// The `wght` axis value SwiftUI uses for a `Font.Weight` / `NSFont.Weight`.
+    public static func wght(_ w: NSFont.Weight) -> CGFloat {
+        switch w {
+        case .ultraLight: 200
+        case .thin: 100
+        case .light: 300
+        case .medium: 500
+        case .semibold: 600
+        case .bold: 700
+        case .heavy: 800
+        case .black: 900
+        default: 400
+        }
     }
-    public static func nsMono(_ size: CGFloat = 11.5) -> NSFont {
-        let f = nsBody(size)
-        let d = f.fontDescriptor.addingAttributes([.featureSettings: [[NSFontDescriptor.FeatureKey.typeIdentifier: kNumberSpacingType,
-                                                                       NSFontDescriptor.FeatureKey.selectorIdentifier: kMonospacedNumbersSelector]]])
-        return NSFont(descriptor: d, size: size) ?? f
+
+    nonisolated(unsafe) private static var nsCache: [String: NSFont] = [:]
+    private static let nsLock = NSLock()
+
+    /// `family` as SwiftUI's `.custom(family, size: size).weight(weight)` (+ `.monospacedDigit()` with `mono`) draws it.
+    public static func nsFont(_ family: String, _ size: CGFloat, weight: NSFont.Weight = .regular, mono: Bool = false) -> NSFont {
+        let sz = swiftUISize(size)
+        let key = "\(family)|\(sz)|\(weight.rawValue)|\(mono)"
+        if let f = nsLock.withLock({ nsCache[key] }) { return f }
+        // Not cached when the font isn't registered (yet): a later call finds it.
+        guard let base = NSFont(name: family, size: sz) else {
+            let f = NSFont.systemFont(ofSize: sz, weight: weight)
+            return mono ? NSFont.monospacedDigitSystemFont(ofSize: sz, weight: weight) : f
+        }
+        var attrs: [NSFontDescriptor.AttributeName: Any] = [:]
+        let axes = (CTFontCopyVariationAxes(base as CTFont) as? [[String: Any]]) ?? []
+        func has(_ tag: Int) -> Bool { axes.contains { ($0[kCTFontVariationAxisIdentifierKey as String] as? Int) == tag } }
+        let wghtTag = 0x7767_6874, opszTag = 0x6F70_737A
+        var v: [NSNumber: NSNumber] = [:]
+        if has(wghtTag) { v[NSNumber(value: wghtTag)] = NSNumber(value: Double(wght(weight))) }
+        if has(opszTag) { v[NSNumber(value: opszTag)] = NSNumber(value: Double(sz)) }
+        if !v.isEmpty { attrs[.variation] = v }
+        if mono {
+            attrs[.featureSettings] = [[NSFontDescriptor.FeatureKey.typeIdentifier: kNumberSpacingType,
+                                        NSFontDescriptor.FeatureKey.selectorIdentifier: kMonospacedNumbersSelector]]
+        }
+        var f = attrs.isEmpty ? base : (NSFont(descriptor: base.fontDescriptor.addingAttributes(attrs), size: sz) ?? base)
+        if !has(wghtTag), weight != .regular {   // a static font: the weight trait picks the instance
+            let d = f.fontDescriptor.addingAttributes([.traits: [NSFontDescriptor.TraitKey.weight: weight]])
+            f = NSFont(descriptor: d, size: sz) ?? f
+        }
+        nsLock.withLock { nsCache[key] = f }
+        return f
     }
-    public static func nsLabel(_ size: CGFloat = 11) -> NSFont {
-        let base = NSFont(name: "Exo 2", size: size) ?? .systemFont(ofSize: size, weight: .semibold)
-        let d = base.fontDescriptor.addingAttributes([.traits: [NSFontDescriptor.TraitKey.weight: NSFont.Weight.semibold]])
-        return NSFont(descriptor: d, size: size) ?? base
-    }
+
+    /// `Typo.body(size, weight)`.
+    public static func nsBody(_ size: CGFloat = 12.5, weight: NSFont.Weight = .regular) -> NSFont { nsFont("Inter", size, weight: weight) }
+    /// `Typo.mono(size)`.
+    public static func nsMono(_ size: CGFloat = 11.5, weight: NSFont.Weight = .regular) -> NSFont { nsFont("Inter", size, weight: weight, mono: true) }
+    /// `Typo.label(size, weight)`: Exo 2, semibold by default.
+    public static func nsLabel(_ size: CGFloat = 11, weight: NSFont.Weight = .semibold) -> NSFont { nsFont("Exo 2", size, weight: weight) }
+    /// `Typo.display(size)`: Michroma.
+    public static func nsDisplay(_ size: CGFloat = 18) -> NSFont { nsFont("Michroma", size) }
 }
 
 public extension View {

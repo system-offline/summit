@@ -1153,7 +1153,7 @@ final class PLFlippedView: NSView {
     }
     static func label(_ s: String, _ size: CGFloat, color: NSColor, tracking: CGFloat) -> NSTextField {
         let l = NSTextField(labelWithString: "")
-        l.font = PLFont.label(size)
+        l.font = Typo.nsLabel(size)
         l.textColor = color
         l.lineBreakMode = .byTruncatingTail
         l.maximumNumberOfLines = 1
@@ -1164,7 +1164,7 @@ final class PLFlippedView: NSView {
     }
     static func set(_ l: NSTextField, _ s: String, uppercase: Bool) {
         let t = (objc_getAssociatedObject(l, &trackingKey) as? NSNumber).map { CGFloat($0.doubleValue) } ?? 0
-        let a = NSMutableAttributedString(attributedString: attributed(s, font: l.font ?? PLFont.label(10), color: l.textColor ?? NSTokens.muted,
+        let a = NSMutableAttributedString(attributedString: attributed(s, font: l.font ?? Typo.nsLabel(10), color: l.textColor ?? NSTokens.muted,
                                                                          tracking: t, uppercase: uppercase))
         let p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingTail
         a.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: a.length))
@@ -1174,11 +1174,11 @@ final class PLFlippedView: NSView {
     /// A one-line label's size from its attributed string (kerning included), plus the field's 2 pt insets.
     static func fit(_ l: NSTextField) -> NSSize {
         let s = l.attributedStringValue.length > 0 ? l.attributedStringValue.size() : NSAttributedString(string: l.stringValue, attributes: [.font: l.font as Any]).size()
-        return NSSize(width: ceil(s.width) + 5, height: FastLabel.lineHeight(l.font ?? PLFont.body(12)))
+        return NSSize(width: ceil(s.width) + 5, height: FastLabel.lineHeight(l.font ?? Typo.nsBody(12)))
     }
     static func body(_ s: String, _ size: CGFloat, color: NSColor, weight: NSFont.Weight = .regular) -> NSTextField {
         let l = NSTextField(labelWithString: s)
-        l.font = PLFont.body(size, weight: weight)
+        l.font = Typo.nsBody(size, weight: weight)
         l.textColor = color
         l.lineBreakMode = .byTruncatingTail
         l.maximumNumberOfLines = 1
@@ -1186,7 +1186,7 @@ final class PLFlippedView: NSView {
     }
     static func mono() -> NSTextField {
         let l = NSTextField(labelWithString: "")
-        l.font = PLFont.mono(11)
+        l.font = Typo.nsMono(11)
         l.textColor = NSTokens.muted
         return l
     }
@@ -1198,7 +1198,7 @@ final class PLTitleLabel: NSTextField {
     private var raw = ""
     convenience init() {
         self.init(labelWithString: "")
-        font = PLFont.display(19)
+        font = Typo.nsDisplay(19)
         textColor = NSTokens.hi
         lineBreakMode = .byTruncatingTail
         maximumNumberOfLines = 1
@@ -1231,7 +1231,7 @@ final class PLRenameField: NSTextField {
         drawsBackground = true
         backgroundColor = NSColor(Tokens.ink)
         textColor = NSTokens.hi
-        font = PLFont.body(12.5, weight: .medium)
+        font = Typo.nsBody(12.5, weight: .medium)
         focusRingType = .none
         wantsLayer = true
         layer?.borderColor = NSTokens.sign.cgColor
@@ -1285,7 +1285,7 @@ final class PLRenameField: NSTextField {
     @objc private func fire() { handler?() }
     override var isEnabled: Bool { didSet { if isEnabled != oldValue { needsDisplay = true } } }
 
-    private var labelFont: NSFont { PLFont.label(10) }
+    private var labelFont: NSFont { Typo.nsLabel(10) }
     private var attributed: NSAttributedString {
         if let t = titleText, t.string == title.uppercased() { return t }
         let a = NSAttributedString(string: title.uppercased(), attributes: [.font: labelFont, .kern: 1.0])
@@ -1504,7 +1504,7 @@ final class PLRenameField: NSTextField {
         lines = l
         while labels.count < l.count {
             let t = NSTextField(wrappingLabelWithString: "")
-            t.font = PLFont.body(11); t.textColor = NSTokens.muted
+            t.font = Typo.nsBody(11); t.textColor = NSTokens.muted
             t.isSelectable = false
             t.lineBreakMode = .byWordWrapping
             t.cell?.truncatesLastVisibleLine = true
@@ -1593,7 +1593,7 @@ final class PLRenameField: NSTextField {
         icon.contentTintColor = NSTokens.sign
         icon.wantsLayer = true
         icon.shadow = { let s = NSShadow(); s.shadowColor = NSTokens.sign.withAlphaComponent(0.6); s.shadowBlurRadius = 10; s.shadowOffset = .zero; return s }()
-        message.font = PLFont.body(12.5); message.textColor = NSTokens.muted; message.alignment = .center
+        message.font = Typo.nsBody(12.5); message.textColor = NSTokens.muted; message.alignment = .center
         message.isSelectable = false
         for v in [icon, title, message, action] as [NSView] { addSubview(v) }
         action.handler = { [weak self] in self?.run?() }
@@ -1655,11 +1655,11 @@ final class PLRenameField: NSTextField {
         border.lineWidth = 1
         border.lineDashPattern = [5, 4]
         layer?.addSublayer(border)
-        title.font = PLFont.display(13)
+        title.font = Typo.nsDisplay(13)
         title.textColor = NSTokens.hi
         title.alignment = .center
         title.shadow = { let s = NSShadow(); s.shadowColor = NSTokens.sign.withAlphaComponent(0.55); s.shadowBlurRadius = 8; s.shadowOffset = .zero; return s }()
-        message.font = PLFont.body(12); message.textColor = NSTokens.muted; message.alignment = .center; message.isSelectable = false
+        message.font = Typo.nsBody(12); message.textColor = NSTokens.muted; message.alignment = .center; message.isSelectable = false
         icon.wantsLayer = true
         for v in [icon, title, message, libraryButton, treeButton] as [NSView] { addSubview(v) }
         registerForDraggedTypes([TrackDrag.pasteboardType])

@@ -312,12 +312,7 @@ struct LightFpsLabel: View {
 /// width, never a SwiftUI update: its 4 Hz changes ("10 µs" ↔ "11 µs") made SwiftUI lay out the whole Lighting
 /// window, 20-30 ms (debug) each with every pop-up button re-measuring (LightingBudgetTests' worst stalls).
 struct LightRenderMicrosLabel: View {
-    static let font: NSFont = {
-        guard let base = NSFont(name: "Inter", size: 10.5) else { return .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular) }
-        let d = base.fontDescriptor.addingAttributes([.featureSettings: [[NSFontDescriptor.FeatureKey.typeIdentifier: kNumberSpacingType,
-                                                                          NSFontDescriptor.FeatureKey.selectorIdentifier: kMonospacedNumbersSelector]]])
-        return NSFont(descriptor: d, size: 10.5) ?? base
-    }()
+    static let font: NSFont = Typo.nsMono(10.5)
     /// Room for three digits ("999 µs").
     static let width: CGFloat = ceil(("000 µs" as NSString).size(withAttributes: [.font: font]).width) + 2
 
