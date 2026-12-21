@@ -295,9 +295,9 @@ public struct Lighting: @unchecked Sendable {
         return Frame(raw: f)
     }
 
-    /// [zerocopy] Per-frame `frame()` / `fixtures(into:)` from the region: OFF until the IdleBudgetTests Downloads
-    /// regression it showed is understood (1.0 layouts/s idle with it on); `SUMMIT_LIGHT_REGION=1` turns it on.
-    static let regionReads = !JSONGate.bypass && ProcessInfo.processInfo.environment["SUMMIT_LIGHT_REGION"] == "1"
+    /// [zerocopy] Per-frame `frame()` / `fixtures(into:)` from the region (on; `SUMMIT_LIGHT_REGION=0` or
+    /// `SUMMIT_ZEROCOPY_OFF=1` turns it off, back to the locking calls).
+    static let regionReads = !JSONGate.bypass && ProcessInfo.processInfo.environment["SUMMIT_LIGHT_REGION"] != "0"
 
     /// [zerocopy] The lighting region (`pe_light_shared`), nil for a NULL engine.
     var shared: UnsafePointer<PELightShared>? { pe_light_shared(engine.h) }
