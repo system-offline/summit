@@ -58,21 +58,12 @@ final class LKLabel: NSTextField {
 
 @MainActor enum LKText {
     static func label(_ s: String, _ size: CGFloat, _ color: NSColor, tracking: CGFloat, upper: Bool = true) -> NSAttributedString {
-        RailText.attr(s, labelFont(size), color, tracking: tracking, upper: upper)
+        RailText.attr(s, RailText.label(size), color, tracking: tracking, upper: upper)
     }
     /// Width as SwiftUI lays out `Text(s).tracking(k)`: with the kern after the last glyph.
     static func width(_ s: String, _ size: CGFloat, tracking: CGFloat, upper: Bool = true) -> CGFloat {
-        RailText.width(s, labelFont(size), tracking: tracking, upper: upper) + (s.isEmpty ? 0 : tracking)
+        RailText.width(s, RailText.label(size), tracking: tracking, upper: upper) + (s.isEmpty ? 0 : tracking)
     }
-    /// [aklib] RailText.label per size, cached here: buttons draw it on every display (Typo.nsFont builds a string key
-    /// under a lock per call; a first Liked visit's chrome draw sampled there).
-    static func labelFont(_ size: CGFloat) -> NSFont {
-        if let f = labelFonts[size] { return f }
-        let f = RailText.label(size)
-        labelFonts[size] = f
-        return f
-    }
-    private static var labelFonts: [CGFloat: NSFont] = [:]
     /// Inter with tabular digits (`Typo.mono` = Inter `.monospacedDigit()`).
     static func tabular(_ size: CGFloat) -> NSFont {
         if let f = tabFonts[size] { return f }
