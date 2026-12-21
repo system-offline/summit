@@ -2,6 +2,10 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 30 · 2026-12-21 · d718871
+- **No hitch at launch:** Perform's track list used to sort the whole library on the main thread when it first appeared (11.6 ms, a dropped frame); its first rows are now worked out in the background (2.4–2.9 ms), and the launch check counts this step so it can't come back.
+- **Steadier timing checks:** the Lighting bar check measures with the processor at its working speed, as during a gig (it swung between 6 and 11 ms on the same code when the processor had slowed down between steps).
+
 ## Release 29 · 2026-12-21 · cec84d6
 - **Native, lag-free UI:** the screens you use most (Perform, Library, Liked, Playlists, Search, Map, Lighting, Controllers and the app shell) are now built on AppKit with native menus and native text fields; the look is unchanged. A proof suite measures 95 scenarios (switching screens, scrolling long lists and menus, typing in every search field, opening context menus) against the display's real refresh: 0 of 95 drop a frame.
 - **Instant screen switches:** screens stay ready behind the scenes instead of being rebuilt or resized, so switching between them takes about 6–10 ms instead of 15–30. Lists keep their rows while hidden, and the work to get each screen ready is done in small slices after launch (window up in about 145 ms).
