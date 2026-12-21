@@ -87,6 +87,13 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         // Reads inside the tracking scope only; the AppKit work (which may build hosting views) outside it.
         routeWatch = ShellObservation(read: { [weak self] in _ = self?.router.route }, apply: { [weak self] in self?.watchRoute() })
         modelWatch = ShellObservation(read: { [weak self] in self?.readModel() }, apply: { [weak self] in self?.modelChanged() })
+        // Made ahead of the first visit (ShellScreens.prebuild): fill it at idle, hidden, so the visit only shows it.
+        ShellRunLoop.after(0.3) { [weak self] in
+            guard let self, !self.shown else { return }
+            self.apply()
+            self.view.layoutSubtreeIfNeeded()
+            self.prebuildPanes()
+        }
     }
 
     // MARK: show / hide
@@ -95,7 +102,34 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         shown = true
         applyRoute(router.route)
         if dirty { apply() }
+        prebuildPanes()
     }
+
+    /// The Songs and Liked panes are made at idle once their lists are computed (off the main thread on big
+    /// libraries), hidden: the first switch to them only shows them.
+    private var prebuildTries = 0
+    private func prebuildPanes() {
+        guard songs == nil || likedPane == nil, prebuildTries < 40 else { return }
+        prebuildTries += 1
+        browse.prewarm(library)
+        ShellRunLoop.after(0.25) { [weak self] in
+            guard let self else { return }
+            for t in [BrowseModel.Tab.liked, .songs] where self.browse.isListReady(t, self.library) {
+                if t == .songs, self.songs == nil {
+                    let p = LibSongsPane(owner: self, tab: .songs); p.isHidden = self.tab != .songs
+                    self.content.addSubview(p, positioned: .below, relativeTo: nil); self.songs = p; p.frame = self.paneRect; p.apply()
+                    return self.prebuildPanes()   // one pane per idle turn
+                }
+                if t == .liked, self.likedPane == nil {
+                    let p = LibSongsPane(owner: self, tab: .liked); p.isHidden = self.tab != .liked
+                    self.content.addSubview(p, positioned: .below, relativeTo: nil); self.likedPane = p; p.frame = self.paneRect; p.apply()
+                    return self.prebuildPanes()
+                }
+            }
+            self.prebuildPanes()
+        }
+    }
+    private var paneRect: NSRect { songs.map(\.frame) ?? likedPane.map(\.frame) ?? content.bounds }
     func shellScreenDidHide() {
         shown = false
         // Keys (Delete, ⌘A) must never reach a hidden table.
@@ -254,7 +288,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
             moreLikeLine.frame = NSRect(x: 0, y: y, width: w, height: px); y += px
         }
         let r = NSRect(x: 0, y: y, width: w, height: max(0, content.bounds.height - y))
-        for p in [artists, songs, likedPane] as [NSView?] { if let p, !p.isHidden, p.frame != r { p.frame = r } }
+        for p in [artists, songs, likedPane] as [NSView?] { if let p, p.frame != r { p.frame = r } }
     }
 
     // MARK: header actions

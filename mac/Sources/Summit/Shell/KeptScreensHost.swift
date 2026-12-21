@@ -87,6 +87,29 @@ struct KeptScreensHost: NSViewRepresentable {
             }
             // [aklists] Hot tables detached from their screen's hosting view go back above it (DetachedHostView).
             NotificationCenter.default.post(name: DetachedHostView.containerReordered, object: self)
+            if !prebuildScheduled, makeAppKit != nil {
+                prebuildScheduled = true
+                ShellRunLoop.after(1.0) { [weak self] in self?.prebuildNext() }
+            }
+        }
+
+        /// [aklib] AppKit screens in `ShellScreens.prebuild` are made at idle (hidden, laid out at the container's
+        /// size), one per idle turn, so their first visit only shows them.
+        private var prebuildScheduled = false
+        private func prebuildNext() {
+            guard window != nil, let make = makeAppKit else { return }
+            guard let s = ShellScreens.prebuild.first(where: { hosts[$0] == nil && ShellScreens.has($0) }) else { return }
+            guard let vc = make(s) else { return }
+            let v = vc.view
+            v.frame = bounds
+            v.autoresizingMask = []
+            v.isHidden = true
+            addSubview(v, positioned: .below, relativeTo: nil)
+            v.layoutSubtreeIfNeeded()
+            let state = KeptScreenState()
+            state.active = false
+            hosts[s] = (v, state, vc)
+            ShellRunLoop.after(0.3) { [weak self] in self?.prebuildNext() }
         }
 
         private func root(_ s: Screen, _ content: AnyView, state: KeptScreenState) -> AnyView {
@@ -181,11 +204,14 @@ struct ScreenFillLayout: Layout {
         factories[KeepAlive.slot(screen)] = make
     }
     static func unregister(_ screen: Screen) { factories[KeepAlive.slot(screen)] = nil }
+    /// [aklib] Registered screens the shell makes at idle after launch (their first visit is then only a show).
+    static var prebuild: [Screen] = []
     static func has(_ screen: Screen) -> Bool { factories[KeepAlive.slot(screen)] != nil }
 
     /// Every AppKit screen's registration (the screen owners add their line here).
     static func registerDefaults() {
         // e.g. ShellScreens.register(.lighting) { LightViewController(app: $0, router: $1) }   // [aklight]
         registerLibrary()   // [aklib] Library + Liked
+        if has(.library), !prebuild.contains(.library) { prebuild.append(.library) }
     }
 }
