@@ -32,6 +32,101 @@ extension UIQA {
         for d in 0..<4 { fx.colour(d, 0.3) }
     }
 
+    /// [aklower] FastRowView: the browser scrolled at 4,800 pt/s (40 pt a frame), 4 decks playing, 100k tracks;
+    /// each frame's main-thread work (move + draw the new rows) timed. AKLOWER_ROWBENCH=1 (also runs in ZeroLag).
+    @Test func browserScrollFrames() async throws {
+        guard ProcessInfo.processInfo.environment["AKLOWER_ROWBENCH"] != nil else { return }
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        let m = PerformModel.shared
+        m.deckCount = 4
+        try await PerformLayoutTests.load(4)
+        let app = AppModel(route: Route(.perform), snapshot: true)
+        app.library.apply(try ZLRun.payload())
+        ZLRun.tag(app)   // tags on every 3rd track, as in ZeroLag
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close(); for d in 0..<4 where m.decks[d].playing { m.togglePlay(d) } }
+        m.wake()
+        h.pump(1.0)
+        for d in 0..<4 where !m.decks[d].playing { m.togglePlay(d) }
+        h.pump(1.5)
+        guard let pane = PerformBrowserPaneView.current, let sv = pane.scroll as NSScrollView?, let t = sv.documentView as? NSTableView else { Issue.record("no pane"); return }
+        print("[aklower] rows \(t.numberOfRows)")
+        let clip = sv.contentView
+        for variant in ["all", "no load", "no tags"] {
+            t.tableColumn(withIdentifier: .init("load"))?.isHidden = variant == "no load"
+            (sv as? PerformFitScrollView)?.tagsWanted = variant != "no tags"
+            h.pump(0.3)
+            clip.scroll(to: .zero); sv.reflectScrolledClipView(clip); h.pump(0.3)
+            var ms: [Double] = [], parts: [[Double]] = [[], [], [], []]
+            for dir in [1.0, -1.0] {
+                for _ in 0..<90 {
+                    let t0 = CACurrentMediaTime()
+                    var o = clip.bounds.origin
+                    o.y = max(0, o.y + 40 * dir)
+                    clip.scroll(to: o); sv.reflectScrolledClipView(clip)
+                    let t1 = CACurrentMediaTime()
+                    h.window.layoutIfNeeded()
+                    let t2 = CACurrentMediaTime()
+                    h.window.displayIfNeeded()
+                    let t3 = CACurrentMediaTime()
+                    CATransaction.flush()
+                    let t4 = CACurrentMediaTime()
+                    ms.append((t4 - t0) * 1000)
+                    for (k, d) in [t1 - t0, t2 - t1, t3 - t2, t4 - t3].enumerated() { parts[k].append(d * 1000) }
+                    h.pump(1.0 / 120)
+                }
+            }
+            for (k, n) in ["scroll+tile", "layout", "display", "commit"].enumerated() { print("[aklower]   \(n): \(Self.fmt(parts[k]))") }
+            let over = ms.filter { $0 > 8.3 }.count
+            print("[aklower] scroll 40 pt/frame (\(variant)): \(Self.fmt(ms)), p95 \(String(format: "%.2f", ms.sorted()[ms.count * 95 / 100])) ms, frames > 8.3 ms: \(over)")
+        }
+        t.tableColumn(withIdentifier: .init("load"))?.isHidden = false
+        }
+    }
+
+    /// [aklower] Lighting prebuilds the browser pane in idle passes (≤ 4 ms each): the cost of each step of a new
+    /// pane over a 100k library, built the way it does (init, into the window, first layout, rows, first draw).
+    @Test func paneBuildSteps() async throws {
+        guard ProcessInfo.processInfo.environment["AKLOWER_ROWBENCH"] != nil else { return }
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        let app = AppModel(route: Route(.library), snapshot: true)
+        app.library.apply(try ZLRun.payload())
+        let h = UIHost(size: UIHost.fullScreen1512) { Color.black }
+        defer { h.close() }
+        h.pump(0.5)
+        for round in 0..<3 {
+            let box = NSView(frame: NSRect(x: 900, y: 100, width: 560, height: 700))
+            h.host.addSubview(box)
+            var steps: [(String, Double)] = []
+            func time(_ n: String, _ f: () -> Void) { let t0 = CACurrentMediaTime(); f(); steps.append((n, (CACurrentMediaTime() - t0) * 1000)) }
+            var pane: PerformBrowserPaneView!
+            let state = PerformBrowserState()
+            time("init") { pane = PerformBrowserPaneView(model: PerformModel.shared, state: state, registerAsCurrent: false) }
+            time("props") { pane.sidebarShown = false; pane.showsTitle = false; pane.app = app; pane.library = app.library; pane.playlists = app.playlists }
+            time("add") { pane.frame = box.bounds; box.addSubview(pane) }
+            if round > 0 {   // round 0: the pane's own passes; then Lighting's way, one step a pass
+                for (k, st) in pane.buildSteps().enumerated() { time("step \(k)") { st() } }
+            }
+            time("layout") { box.layoutSubtreeIfNeeded() }
+            time("display") { h.window.displayIfNeeded() }
+            for k in 0..<6 {
+                // Main-thread CPU in the pass (the pane's own deferred work: rows, search warm-up, menus).
+                let c0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                h.pump(0.05)
+                steps.append(("pass \(k) cpu", Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - c0) / 1e6))
+                time("layout") { box.layoutSubtreeIfNeeded() }
+                time("display") { h.window.displayIfNeeded() }
+            }
+            print("[aklower] pane build round \(round): " + steps.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ")
+                  + " | rows \((pane.scroll.documentView as? NSTableView)?.numberOfRows ?? -1)")
+            pane.removeFromSuperview(); box.removeFromSuperview()
+            h.pump(0.2)
+        }
+        }
+    }
+
     @Test func fxStripBudgets() async throws {
         try await SharedStateGate.run {
         UIQAEnv.setUp()
@@ -255,6 +350,44 @@ extension UIQA {
                 v = x.superview
             }
             ContextRing.hide()
+        }
+        // The layer the app shows, composited onto the window image at its place, vs AppKit's own ring.
+        do {
+            ContextRing.asView = false
+            let e = NSEvent.mouseEvent(with: .rightMouseDown, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: h.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            _ = t.menu(for: e); h.pump(0.1)
+            let host = h.host as NSView
+            if let l = ContextRing.shownLayer, let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: rep)
+                let sv = pane.scroll as NSView
+                let inScroll = sv.isFlipped ? l.frame : CGRect(x: l.frame.minX, y: sv.bounds.height - l.frame.maxY, width: l.frame.width, height: l.frame.height)
+                let hr = host.convert(inScroll, from: sv)
+                let ctx = NSGraphicsContext(bitmapImageRep: rep)!
+                NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+                let cg = ctx.cgContext
+                let sx = CGFloat(rep.pixelsWide) / host.bounds.width
+                cg.saveGState()
+                // The bitmap context is unflipped, in pixels.
+                cg.scaleBy(x: sx, y: sx)
+                cg.translateBy(x: hr.minX, y: host.isFlipped ? host.bounds.height - hr.maxY : hr.minY)
+                l.render(in: cg)
+                cg.restoreGState()
+                NSGraphicsContext.restoreGraphicsState()
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/ring-layer.png"))
+                if let a = NSBitmapImageRep(data: (try? Data(contentsOf: URL(fileURLWithPath: "\(dir)/ring-appkit.png"))) ?? Data()),
+                   a.pixelsWide == rep.pixelsWide, a.pixelsHigh == rep.pixelsHigh {
+                    var n = 0
+                    let tr = host.convert(t.convert(t.rect(ofRow: 2).insetBy(dx: 0, dy: -6), to: nil), from: nil)
+                    let py0 = Int((host.isFlipped ? tr.minY : host.bounds.height - tr.maxY) * sx), py1 = py0 + Int(tr.height * sx)
+                    for y in max(0, py0)..<min(rep.pixelsHigh, py1) { for x in Int(tr.minX * sx)..<min(rep.pixelsWide, Int(tr.maxX * sx)) {
+                        let c1 = a.colorAt(x: x, y: y)!, c2 = rep.colorAt(x: x, y: y)!
+                        if abs(c1.redComponent - c2.redComponent) + abs(c1.greenComponent - c2.greenComponent) + abs(c1.blueComponent - c2.blueComponent) > 0.1 { n += 1 }
+                    } }
+                    print("[aklower] ring layer vs AppKit: \(n) differing pixels in the row ± 6 pt (\(Int(tr.width * sx))×\(py1 - py0) px)")
+                }
+            }
+            ContextRing.hide(); h.pump(0.1)
         }
         var reps: [NSBitmapImageRep] = []
         for v in [true, false] {
