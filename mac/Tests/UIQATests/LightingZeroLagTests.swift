@@ -31,7 +31,7 @@ extension UIQA {
     static let firstVisitBudgetMs = 100.0
     /// Lagging today, printed not failed until fixed (the Lighting screen's SwiftUI structure: deck row, control bar,
     /// browser; ~780 ms first layout, ~50 ms revisit, ~65 ms per divider step). Remove an entry when its fix lands.
-    static let known = ["first visit", "panel divider drag", "revisit"]
+    static let known = ["panel divider drag"]   // 7.8–8.2 ms per step against 8.0
 
     /// Ticks of the window's display link + main run-loop passes, for a phase.
     @MainActor final class Probe: NSObject {
@@ -120,6 +120,14 @@ extension UIQA {
         UIHost.onScreen = visible
         defer { UIHost.onScreen = false }
         UserDefaults.standard.set("all", forKey: "light.filter")
+        // The app builds Lighting hidden once it has been idle a second after launch (ShellScreens.prewarm): the first
+        // visit measured below is that one. LIGHT_NO_PREWARM=1 measures a cold first visit.
+        let prewarm = ProcessInfo.processInfo.environment["LIGHT_NO_PREWARM"] == nil
+        Prewarm.enabled = prewarm   // [int] the one ahead-of-time scheduler
+        if prewarm { LightLaunchWarm.run() }   // as the app does before its window shows
+        LightScreenView.prewarmed = false
+        LightScreenView.buildMs = []
+        defer { Prewarm.reset() }
         let app = AppModel(route: Route(.perform), snapshot: true)
         app.library.apply(try ZLRun.payload())   // 100,000 tracks, 200 playlists (ZeroLagProofTests' library)
         let size = CGSize(width: 1512, height: 982)
@@ -155,6 +163,9 @@ extension UIQA {
             m.deckCount = 2
         }
         h.pump(2.0)
+        if prewarm { for _ in 0..<150 where !LightScreenView.prewarmed || Prewarm.pending > 0 { h.pump(0.1) } }   // [int] every screen ahead, as the app
+        let warmMs = LightScreenView.buildMs
+        LightScreenView.buildMs = []
         // 0. first visit (Tracks tab, the default) with lighting High, 4 decks + FX already running: action → laid out and drawn
         let p0 = Probe(view: h.host)
         Self.run(0.3)
@@ -206,7 +217,8 @@ extension UIQA {
         defer { p.stop() }
         var report: [String] = [String(format: "first visit (Tracks tab): %.1f ms; Light shows tab opened: %.1f ms", firstMs, showsMs),
                                 "first visit, 1.5 s of frames: \(firstFrames)",
-                                "first visit, regions built on the next passes: " + LightScreenView.buildMs.map { String(format: "%@ %.1f ms", $0.0, $0.1) }.joined(separator: ", ")]
+                                "first visit, regions built on the next passes: " + LightScreenView.buildMs.map { String(format: "%@ %.1f ms", $0.0, $0.1) }.joined(separator: ", "),
+                                (prewarm ? "prewarm (built hidden after 1 s idle, one part per pass): " + (LightScreenView.prewarmed ? "" : "NOT DONE ") + warmMs.map { String(format: "%@ %.1f ms", $0.0, $0.1) }.joined(separator: ", ") : "prewarm off (LIGHT_NO_PREWARM)")]
         var fails: [String] = []
         if firstFrames.worstFrame > Self.firstVisitBudgetMs { fails.append(String(format: "first visit: a frame %.0f ms (budget %.0f)", firstFrames.worstFrame, Self.firstVisitBudgetMs)) }
         if firstMs > Self.firstVisitBudgetMs { fails.append(String(format: "first visit %.1f ms (budget %.0f)", firstMs, Self.firstVisitBudgetMs)) }

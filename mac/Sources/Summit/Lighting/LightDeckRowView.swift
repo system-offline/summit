@@ -53,7 +53,11 @@ import SwiftUI
     /// UI QA: refreshes of the row's own state.
     static var refreshes = 0
 
-    init(ctx: LightRegionContext) {
+    /// Every deck made (layout waits for it).
+    private(set) var complete = false
+
+    /// `staged`: the decks come one per `buildStep()` call (the screen's hidden prewarm: no pass over a few ms).
+    init(ctx: LightRegionContext, staged: Bool = false) {
         self.ctx = ctx
         super.init(frame: .zero)
         layerContentsRedrawPolicy = .never
@@ -72,9 +76,25 @@ import SwiftUI
         xfColumn.uiAnchor("light.xf")
         uiAnchor("light.deckRow")
         count = model.deckCount
+        if !staged { while buildStep() {} }
+    }
+
+    /// Makes the next deck; false when the row is complete.
+    @discardableResult func buildStep() -> Bool {
+        guard !complete else { return false }
+        let n = count > 2 ? 4 : 2
+        if decks.count < n {
+            let v = LightMiniDeckView(d: decks.count, ctx: ctx)
+            addSubview(v)
+            decks.append(v)
+            return true
+        }
+        complete = true
         ensureDecks()
         refresh()
         obs = PKObservation { [weak self] in self?.refresh() }
+        needsLayout = true
+        return false
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -111,6 +131,7 @@ import SwiftUI
 
     override func layout() {
         super.layout()
+        guard complete else { return }
         let b = bounds
         let px = PKHairline.px(self)
         let four = count > 2
@@ -184,9 +205,25 @@ import SwiftUI
     private let grid = PKKey()
     private let left = PerformLiveLabel(font: .monospacedDigitSystemFont(ofSize: 11, weight: .medium), align: .left)
     private let tempoLabel = PKLabel(L("light.deck.tempo", en: "Tempo").uppercased(), font: PKFont.label(8.5), color: PKColor.muted, kern: 1.4)
-    private let tempo = LightSlider.make(tint: PKColor.tube)
+    /// Made the first time the deck shows it (the 4-deck row never does: an NSSlider costs ~0.5 ms to make).
+    private var tempo: LightFaderView?
+    private var tempoHelp = ""
+    private func makeTempo() -> LightFaderView {
+        if let t = tempo { return t }
+        let d = self.d
+        let t = LightSlider.make(tint: PKColor.tube)
+        t.get = { PerformModel.shared.decks.knobs(d).peek(.pitch) }
+        t.set = { PerformModel.shared.setPitch(d, $0) }
+        t.minValue = -1; t.maxValue = 1
+        t.defaultValue = 0
+        t.setAccessibilityLabel(L("light.deck.tempo", en: "Tempo"))
+        t.toolTip = tempoHelp
+        addSubview(t)
+        tempo = t
+        return t
+    }
     private let volLabel = PKLabel(L("light.deck.vol", en: "Vol").uppercased(), font: PKFont.label(8.5), color: PKColor.muted, kern: 1.4)
-    private let vol: PerformLiveSliderView
+    private let vol: LightFaderView
     private let dropBG = CALayer()
     private var obs: PKObservation?
     private var bpmSample = "—"
@@ -243,16 +280,11 @@ import SwiftUI
             let left = (dk.duration - m.playhead[d]) / max(dk.rate, 0.01)
             return ("-" + PerformTimeText.short(dk.loaded ? left : 0), dk.playing && left < 30 ? NSColor(Tokens.danger) : NSTokens.muted)
         }
-        tempo.get = { PerformModel.shared.decks.knobs(d).peek(.pitch) }
-        tempo.set = { PerformModel.shared.setPitch(d, $0) }
-        tempo.minValue = -1; tempo.maxValue = 1
-        tempo.defaultValue = 0
-        tempo.setAccessibilityLabel(L("light.deck.tempo", en: "Tempo"))
         vol.get = { PerformModel.shared.decks.knobs(d).peek(.volume) }
         vol.set = { PerformModel.shared.setVolume(d, $0) }
         vol.toolTip = L("light.deck.vol.help", en: "Channel volume (also weights this deck's lights)")
         vol.setAccessibilityLabel(L("light.deck.vol", en: "Vol"))
-        for v in [letter, title, artist, titleHit, bpm, strip, overview, cue, play, sync, grid, left, tempoLabel, tempo, volLabel, vol] as [NSView] { addSubview(v) }
+        for v in [letter, title, artist, titleHit, bpm, strip, overview, cue, play, sync, grid, left, tempoLabel, volLabel, vol] as [NSView] { addSubview(v) }
         registerForDraggedTypes([TrackDrag.pasteboardType])
         uiAnchor("light.deck.\(d)")
     }
@@ -304,7 +336,8 @@ import SwiftUI
         grid.face = g
         grid.reason = gridReason
         grid.help = (poor.map { PerfS.gridStaticPoor($0, showing: !dynamic) + "\n" } ?? "") + PerfS.gridHelp + (dynamic && deck.gridUnsure ? "\n" + PerfS.gridUnsureHelp : "")
-        tempo.toolTip = L("light.deck.tempo.help", en: "Tempo ±{r}% (double-click the Perform fader to reset)", ["r": Int(deck.pitchRange)])
+        tempoHelp = L("light.deck.tempo.help", en: "Tempo ±{r}% (double-click the Perform fader to reset)", ["r": Int(deck.pitchRange)])
+        if let tempo, tempo.toolTip != tempoHelp { tempo.toolTip = tempoHelp }
         titleHit.toolTip = id == nil ? nil : titleText
     }
 
@@ -370,7 +403,8 @@ import SwiftUI
         let vl = CGSize(width: volLabel.trackedWidth, height: volLabel.ideal.height), tl = CGSize(width: tempoLabel.trackedWidth, height: tempoLabel.ideal.height)
         var avail = x0 + w - x - 2 - 6   // the spacer's minimum and its spacing
         avail -= vl.width + 6 + 6
-        show(tempoLabel, !compact); show(tempo, !compact)
+        show(tempoLabel, !compact)
+        if let tempo { show(tempo, !compact) }
         var tw2: CGFloat = 0, vw: CGFloat = 0
         if compact {
             vw = min(80, max(44, avail))
@@ -384,7 +418,7 @@ import SwiftUI
         volLabel.place(in: CGRect(x: rx, y: cy(vl.height), width: vl.width, height: vl.height))
         if !compact {
             rx -= 6 + tw2
-            placeAligned(tempo, CGRect(x: rx, y: cy(sh), width: tw2, height: sh))
+            placeAligned(makeTempo(), CGRect(x: rx, y: cy(sh), width: tw2, height: sh))
             rx -= 6 + tl.width
             tempoLabel.place(in: CGRect(x: rx, y: cy(tl.height), width: tl.width, height: tl.height))
         }
@@ -442,28 +476,97 @@ import SwiftUI
 
 // MARK: - sliders
 
-/// A mini native slider driven by the frame loop (`PerformLiveSliderView`: the look of SwiftUI's `Slider` with
-/// `.controlSize(.mini)`), the value fill in `tint`.
-@MainActor enum LightSlider {
-    static func make(tint: NSColor, size: NSControl.ControlSize = .mini) -> PerformLiveSliderView {
-        let s = PerformLiveSliderView()
-        s.controlSize = size
-        s.isContinuous = true
-        s.target = s
-        s.action = #selector(PerformLiveSliderView.changed(_:))
-        s.trackFillColor = tint
-        s.minValue = 0; s.maxValue = 1
-        return s
+/// The look of SwiftUI's `Slider` (`.controlSize(.mini)` / `.small`) on this dark UI, drawn with two layers and driven
+/// by the frame loop. [aklight2] Not an NSSlider: the first NSSlider in a process costs ~90 ms (its artwork), which
+/// no prewarm pass may take. Measured from the native one: track 3 pt (mini) / 4 pt (small) #43464C the full width,
+/// a white knob 13 / 16 pt across, its centre travelling between the ends less its radius; no value fill shows.
+@MainActor final class LightFaderView: PKView, PerformFrameSink {
+    var get: () -> Double = { 0 }
+    var set: (Double) -> Void = { _ in }
+    var defaultValue: Double?
+    var minValue = 0.0 { didSet { place() } }
+    var maxValue = 1.0 { didSet { place() } }
+    private(set) var doubleValue = 0.0
+    let small: Bool
+    private let track = CALayer()
+    private let knob = CALayer()
+    private var dragging = false
+    private var grab: CGFloat = 0
+    private var knobD: CGFloat { small ? 16 : 13 }
+    private var trackH: CGFloat { small ? 4 : 3 }
+
+    init(small: Bool) {
+        self.small = small
+        super.init(frame: .zero)
+        layerContentsRedrawPolicy = .never
+        track.backgroundColor = NSColor(srgbRed: 0x43 / 255, green: 0x46 / 255, blue: 0x4c / 255, alpha: 1).cgColor
+        knob.backgroundColor = NSColor.white.cgColor
+        knob.shadowColor = NSColor.black.cgColor
+        knob.shadowOpacity = 0.35
+        knob.shadowRadius = 1
+        knob.shadowOffset = CGSize(width: 0, height: 0.5)
+        for l in [track, knob] {
+            l.actions = ["position": NSNull(), "bounds": NSNull(), "frame": NSNull()]
+            layer?.addSublayer(l)
+        }
+        setAccessibilityElement(true)
+        setAccessibilityRole(.slider)
     }
-    /// The mini slider's height (its intrinsic height, measured once).
-    static let height: CGFloat = {
-        let s = NSSlider(); s.controlSize = .mini
-        return s.intrinsicContentSize.height
-    }()
-    static let smallHeight: CGFloat = {
-        let s = NSSlider(); s.controlSize = .small
-        return s.intrinsicContentSize.height
-    }()
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { PerformModel.shared.addSink(self); render(PerformModel.shared) } else { PerformModel.shared.removeSink(self) }
+    }
+    func render(_ m: PerformModel) {
+        guard !dragging else { return }
+        let v = get()
+        if v != doubleValue { doubleValue = v; place() }
+    }
+    override func layout() { super.layout(); place() }
+    private var span: CGFloat { max(0, bounds.width - knobD) }
+    private var fraction: CGFloat { maxValue > minValue ? CGFloat((min(max(doubleValue, minValue), maxValue) - minValue) / (maxValue - minValue)) : 0 }
+    private func place() {
+        let b = bounds
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        track.frame = CGRect(x: 0, y: (b.height - trackH) / 2, width: b.width, height: trackH)
+        track.cornerRadius = trackH / 2
+        knob.frame = CGRect(x: fraction * span, y: (b.height - knobD) / 2, width: knobD, height: knobD)
+        knob.cornerRadius = knobD / 2
+        CATransaction.commit()
+        setAccessibilityValue(doubleValue)
+    }
+    private func value(atKnobX x: CGFloat) -> Double {
+        let f = span > 0 ? Double(min(max(x / span, 0), 1)) : 0
+        return minValue + f * (maxValue - minValue)
+    }
+    private func setValue(_ v: Double) { doubleValue = v; place(); set(v) }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) {
+        if e.clickCount == 2, let d = defaultValue { setValue(d); return }
+        let p = convert(e.locationInWindow, from: nil)
+        let kx = fraction * span
+        // on the knob: drag from where it was taken; on the track: the knob jumps there (NSSlider)
+        if p.x >= kx, p.x <= kx + knobD { grab = p.x - kx } else { grab = knobD / 2; setValue(value(atKnobX: p.x - grab)) }
+        dragging = true
+    }
+    override func mouseDragged(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        setValue(value(atKnobX: p.x - grab))
+    }
+    override func mouseUp(with e: NSEvent) { dragging = false }
+    override func accessibilityPerformIncrement() -> Bool { setValue(min(maxValue, doubleValue + (maxValue - minValue) / 20)); return true }
+    override func accessibilityPerformDecrement() -> Bool { setValue(max(minValue, doubleValue - (maxValue - minValue) / 20)); return true }
+}
+
+@MainActor enum LightSlider {
+    static func make(tint: NSColor, size: NSControl.ControlSize = .mini) -> LightFaderView {
+        LightFaderView(small: size == .small)
+    }
+    /// The box SwiftUI gave the mini / small slider (the knob centred in it).
+    static let height: CGFloat = 15
+    static let smallHeight: CGFloat = 19
 }
 
 // MARK: - deck strip (role tag · show state · rig colours)

@@ -110,19 +110,22 @@ extension UIQA.PerformAppKitTests {
             let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(a) }
             defer { h.close() }
             h.pump(1.5)
+            // PK_SWITCH_TO=<screen> (default perform)
+            let to = ProcessInfo.processInfo.environment["PK_SWITCH_TO"].flatMap { Screen(rawValue: $0) } ?? .perform
+            a.router.go(to); h.pump(1.0)
             if let out = ProcessInfo.processInfo.environment["PK_SWITCH_SAMPLE"] {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
                 p.arguments = ["\(getpid())", "6", "-f", out]
                 try p.run()
                 let end = Date().addingTimeInterval(7)
-                while Date() < end { a.router.go(.settings); h.pump(0.05); a.router.go(.perform); h.pump(0.05) }
+                while Date() < end { a.router.go(.settings); h.pump(0.05); a.router.go(to); h.pump(0.05) }
             }
             for _ in 0..<3 {
                 a.router.go(.settings); h.pump(0.8)
                 BodyProbe.on = true; BodyProbe.reset()
                 let t0 = CACurrentMediaTime()
-                a.router.go(.perform)
+                a.router.go(to)
                 var parts: [String] = []
                 var t = CACurrentMediaTime()
                 func lap(_ n: String) { let x = CACurrentMediaTime(); parts.append("\(n) \(String(format: "%.1f", (x - t) * 1000))"); t = x }

@@ -60,33 +60,18 @@ struct KeptScreensHost: NSViewRepresentable {
             return false
         }
 
-        /// [akshell] Builds the kept screens not visited yet, one per quiet moment (no input for 0.4 s, no button
-        /// held), under the screen shown: a first visit then costs what a revisit does (a cold SwiftUI screen took
-        /// 50-500 ms to build on its first switch). A SwiftUI one renders once there (covered by the shown screen,
-        /// `screenActive` false), then hides. `prebuildOn`.
-        func prebuild(_ screens: [Screen]) {
-            guard Self.prebuildOn else { return }
-            // SwiftUI screens only: an AppKit screen's controller may start work when its view loads (it prewarms
-            // its own parts: Lighting's shaders, Perform's browser).
-            pendingBuilds = screens.filter { !ShellScreens.has($0) }
-            schedulePrebuild(after: 0.5)
-        }
-        private var pendingBuilds: [Screen] = []
-        /// Off: `SUMMIT_NO_PREBUILD=1`, and in UI QA but for the zero-lag proof (idle and first-visit measurements).
-        nonisolated(unsafe) static var prebuildOn = ProcessInfo.processInfo.environment["SUMMIT_NO_PREBUILD"] == nil
-        private func schedulePrebuild(after t: Double) {
-            ShellRunLoop.after(t) { [weak self] in self?.prebuildNext() }
-        }
-        private func prebuildNext() {
-            pendingBuilds.removeAll { hosts[$0] != nil }
-            guard let s = pendingBuilds.first, window != nil else { return }
-            let quietFor = ProcessInfo.processInfo.systemUptime - (NSApp.currentEvent?.timestamp ?? 0)
-            guard NSEvent.pressedMouseButtons == 0, quietFor > 0.4 else { schedulePrebuild(after: 0.25); return }
-            pendingBuilds.removeFirst()
-            if build(s, under: true), hosts[s]?.controller == nil {
+        /// [int] Builds a kept screen ahead of its first visit, hidden under the one shown (one `Prewarm` idle step per
+        /// screen; the shell queues them): the first visit then costs what a revisit does. An AppKit screen is laid
+        /// out at the container's size (its controller may queue its own `Prewarm` steps for its parts: Lighting);
+        /// a SwiftUI one renders once there (covered, `screenActive` false), then hides. False: already built / shown.
+        @discardableResult func buildAhead(_ s: Screen) -> Bool {
+            guard window != nil, hosts[s] == nil, s != current, build(s, under: true), let e = hosts[s] else { return false }
+            if e.controller != nil {
+                e.view.layoutSubtreeIfNeeded()
+            } else {
                 ShellRunLoop.after(0.3) { [weak self] in self?.wentInactive(s) }
             }
-            if !pendingBuilds.isEmpty { schedulePrebuild(after: 0.15) }
+            return true
         }
 
         func show(_ s: Screen?) {
@@ -217,6 +202,13 @@ struct ScreenFillLayout: Layout {
     }
     static func unregister(_ screen: Screen) { factories[KeepAlive.slot(screen)] = nil }
     static func has(_ screen: Screen) -> Bool { factories[KeepAlive.slot(screen)] != nil }
+    /// [int] AppKit screens built hidden ahead of their first visit, in this order (one `Prewarm` idle step each), before
+    /// the SwiftUI kept screens. Owners add theirs in `registerDefaults`. A screen that warms itself (Playlists) isn't
+    /// listed: it queues its own steps from `prewarmers`.
+    static var ahead: [Screen] = []
+    /// [akplaylists] Ahead-of-time work that needs the shell's app / router / container: the shell queues each as one
+    /// `Prewarm` idle step when it first shows a screen.
+    static var prewarmers: [@MainActor (AppModel, Router, NSView) -> Void] = []
 
     /// Every AppKit screen's registration (the screen owners add their line here).
     static func registerDefaults() {
@@ -224,5 +216,12 @@ struct ScreenFillLayout: Layout {
         if ProcessInfo.processInfo.environment["SUMMIT_PERFORM_SWIFTUI"] == nil {   // [akdecks] the SwiftUI shell for comparisons
             ShellScreens.register(.perform) { PerformViewController(app: $0, router: $1) }
         }
+        registerLibrary()   // [aklib] Library + Liked
+        registerSearch()   // [aksearch] Search
+        ShellScreens.register(.playlists) { app, router in PlaylistsPrewarm.take(app) ?? PlaylistsViewController(app: app, router: router) }   // [akplaylists]
+        prewarmers = [{ app, router, container in PlaylistsPrewarm.schedule(app: app, router: router, container: container, after: 0) }]   // [akplaylists]
+        // [int] Built ahead, in this order: Lighting (aklight: its parts then come one `Prewarm.next` pass each), Library
+        // (aklib), Search (aksearch), Perform (when launch shows another screen). Playlists warms itself (above).
+        ahead = [.lighting, .library, .search, .perform].filter { has($0) }
     }
 }

@@ -22,7 +22,11 @@ import SwiftUI
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
-    override func loadView() { view = LightScreenView(model: app, router: router) }
+    override func loadView() {
+        let t0 = CACurrentMediaTime()
+        view = LightScreenView(model: app, router: router)
+        LightScreenView.buildMs.append(("init", (CACurrentMediaTime() - t0) * 1000))
+    }
     private var screen: LightScreenView? { view as? LightScreenView }
     func shellScreenDidShow() { screen?.setScreenActive(true) }
     func shellScreenDidHide() { screen?.setScreenActive(false) }
@@ -51,7 +55,7 @@ import SwiftUI
     private let stageLine = ShellLine()
     private var timeline: KeptHostingView?
     private let timelineLine = ShellLine()
-    private var status: KeptHostingView?
+    private var status: LightStatusView?   // AppKit
     private var panel: LightPanelView?
     private let divider = LightPanelDividerView()
     private let logic = KeptHostingView(rootView: AnyView(EmptyView()))
@@ -82,6 +86,12 @@ import SwiftUI
     private var barBuilt = false
     /// UI QA: each region's build + first layout on the first visit (ms).
     static var buildMs: [(String, Double)] = []
+    /// The last screen built was built hidden ahead of its first visit (`ShellScreens.prewarm`).
+    static var prewarmed = false
+    /// LIGHT_DIAG: the build passes' parts in `buildMs` too.
+    static let diag = ProcessInfo.processInfo.environment["LIGHT_DIAG"] != nil
+    /// [aklight2] This build pass runs with the screen hidden (prewarm).
+    private var buildingHidden = false
     /// UI QA diagnostics: when set, each relayout lays the regions out at once and records the slowest (ms).
     static var trace = false
     static var regionMs: [String: Double] = [:]
@@ -99,7 +109,9 @@ import SwiftUI
         addSubview(error); addSubview(errorLine)
         addSubview(deckLine)
         addSubview(column)
+        let ts = CACurrentMediaTime()
         stage = LightStageView(wrap: { [weak self] v in self?.wrap(v) ?? v })
+        if Self.diag { Self.buildMs.append(("init: stage", (CACurrentMediaTime() - ts) * 1000)) }
         column.addSubview(stage); column.addSubview(stageLine); column.addSubview(timelineLine)
         column.uiAnchor("light.stageColumn")
         column.wantsLayer = true
@@ -121,10 +133,7 @@ import SwiftUI
             self?.relayout()
         }
 
-        // The stage and the screen's behaviour first; the other regions on the next passes (`buildRest`).
-        logic.rootView = wrap(Color.clear.frame(width: 1, height: 1)
-            .background(LightDisplayLinkHost().frame(width: 1, height: 1))
-            .modifier(LightScreenLogic()))
+        // Everything else is built one part per main-thread pass (`buildRest`).
 
         observation = ShellObservation(read: { [weak self] in
             guard let self else { return }
@@ -149,6 +158,7 @@ import SwiftUI
         screenActive = on
         state.active = on
         bar?.setActive(on)   // [aklight2] polls and frame sinks
+        status?.setActive(on)
         decks?.setActive(on)
         guard !on else { return }
         let was = isHidden
@@ -169,45 +179,112 @@ import SwiftUI
 
     /// Deck row, timeline, status line, side panel: one per main-thread pass after the first.
     private func buildRest() {
-        let steps: [(String, @MainActor (LightScreenView) -> NSView?)] = [
+        // [aklight2] A step returning `more` runs again on the next pass. Built hidden (prewarm), the bar and the deck
+        // row come in small pieces: LightPrewarm's first-touch atoms, then one control group / deck per pass.
+        let steps: [(String, @MainActor (LightScreenView) -> (NSView?, Bool))] = [
+            ("logic", { s in   // the screen's behaviour (sheets, shown / hidden) first
+                s.logic.rootView = s.wrap(Color.clear.frame(width: 1, height: 1)
+                    .background(LightDisplayLinkHost().frame(width: 1, height: 1))
+                    .modifier(LightScreenLogic()))
+                return (s.logic, false)
+            }),
             ("bar", { s in   // [aklight2] AppKit
-                let b = LightControlBarView(ctx: s.ctx)
+                if s.buildingHidden { LightPrewarm.running = true; if LightPrewarm.step() { return (nil, true) } }
+                if let b = s.bar {
+                    let more = b.buildStep()
+                    return (more ? nil : b, more)
+                }
+                let b = LightControlBarView(ctx: s.ctx, staged: s.buildingHidden)
                 s.addSubview(b, positioned: .below, relativeTo: s.barLine)
                 s.bar = b; s.barBuilt = true
                 if !s.screenActive { b.setActive(false) }
-                return b
+                return (b.complete ? b : nil, !b.complete)
             }),
             ("decks", { s in
-                let d = LightDeckRowView(ctx: s.ctx)
+                if let d = s.decks {
+                    let more = d.buildStep()
+                    return (more ? nil : d, more)
+                }
+                let d = LightDeckRowView(ctx: s.ctx, staged: s.buildingHidden)
                 s.addSubview(d, positioned: .below, relativeTo: s.deckLine)
                 s.decks = d
                 if !s.screenActive { d.setActive(false) }
-                return d
+                return (d.complete ? d : nil, !d.complete)
             }),
-            ("status", { s in s.status = s.region(in: s.column); s.setRoot(s.status); return s.status }),
-            ("timeline", { s in s.timeline = s.region(in: s.column); s.setRoot(s.timeline); return s.timeline }),
+            ("status", { s in
+                let v = LightStatusView()
+                s.column.addSubview(v)
+                s.status = v
+                if let c = s.sizeClass { v.narrow = c.narrow }
+                if !s.screenActive { v.setActive(false) }
+                return (v, false)
+            }),
+            ("timeline", { s in s.timeline = s.region(in: s.column); s.setRoot(s.timeline); return (s.timeline, false) }),
             ("panel", { s in
                 let p = LightPanelView(app: s.model, wrap: { [weak s] v in s?.wrap(v) ?? v })
                 s.addSubview(p, positioned: .below, relativeTo: s.divider)
                 s.panel = p
                 if let c = s.sizeClass { p.narrow = c.narrow }
-                return nil
+                return (nil, false)
             }),
         ]
-        func run(_ i: Int) {
-            guard i < steps.count else { return }
-            ShellRunLoop.next { [weak self] in
-                guard let self else { return }
-                let t0 = CACurrentMediaTime()
-                let h = steps[i].1(self)
-                self.key = nil   // place the new region
-                self.relayout()
-                h?.layoutSubtreeIfNeeded()   // its first layout in this pass (it would be at this pass' commit anyway)
-                Self.buildMs.append((steps[i].0, (CACurrentMediaTime() - t0) * 1000))
-                run(i + 1)
+        // The stage first (its parts one per pass), then the rest.
+        pending = stage.buildSteps.map { n, f in (n, { s in f(s.stage); return (s.stage, false) }) } + steps
+        runNextStep()
+    }
+
+    /// The build steps still to run (the panel adds its own after the "panel" step). [aklight2] A step returning
+    /// `more` runs again on the next pass.
+    private var pending: [(String, @MainActor (LightScreenView) -> (NSView?, Bool))] = []
+    private func runNextStep() {
+        guard !pending.isEmpty else { return }
+        // [int] Built hidden ahead of the first visit: each pass is a Prewarm step (frame-paced, one per run-loop turn).
+        // On a visit: the next run-loop turn, as before.
+        let schedule: (@escaping @MainActor () -> Void) -> Void = isHidden && Prewarm.enabled ? { Prewarm.next("lighting part", $0) } : { ShellRunLoop.next($0) }
+        schedule { [weak self] in
+            guard let self, !self.pending.isEmpty else { return }
+            let (name, step) = self.pending.removeFirst()
+            let t0 = CACurrentMediaTime()
+            // Built ahead of the first visit (prewarm), the screen is hidden: a hidden hosting view doesn't lay out,
+            // so each part gets its first layout here with the screen unhidden for the pass (it ends hidden: never
+            // drawn), and the first visit only shows it.
+            let hidden = self.isHidden
+            self.buildingHidden = hidden
+            if hidden { self.isHidden = false }
+            let (h, more) = step(self)
+            if more {   // a piece of a staged region: nothing to place yet
+                if hidden { self.isHidden = true }
+                Self.buildMs.append(((hidden ? "prewarm " : "") + name + " ·", (CACurrentMediaTime() - t0) * 1000))
+                self.pending.insert((name, step), at: 0)
+                self.runNextStep()
+                return
             }
+            let t1 = CACurrentMediaTime()
+            if name == "panel", let p = self.panel {
+                self.pending.insert(contentsOf: p.buildSteps.map { n, f in (n, { s in f(p); return (p, false) }) }, at: 0)
+            }
+            self.key = nil   // place the new region
+            self.relayout()
+            let t2 = CACurrentMediaTime()
+            h?.layoutSubtreeIfNeeded()   // its first layout in this pass (it would be at this pass' commit anyway)
+            if Self.diag {
+                Self.buildMs.append((name + ": make", (t1 - t0) * 1000))
+                Self.buildMs.append((name + ": relayout", (t2 - t1) * 1000))
+                Self.buildMs.append((name + ": layout", (CACurrentMediaTime() - t2) * 1000))
+            }
+            let last = self.pending.isEmpty
+            if hidden && last { self.layoutSubtreeIfNeeded() }   // the stage and the rest, once
+            if hidden { self.isHidden = true }
+            Self.buildMs.append(((hidden ? "prewarm " : "") + name, (CACurrentMediaTime() - t0) * 1000))
+            if last { Self.prewarmed = hidden; LightPrewarm.running = false }
+            if last, ProcessInfo.processInfo.environment["SUMMIT_LAUNCH_LOG"] != nil {   // [aklight2]
+                let long = Self.buildMs.filter { $0.1 > 4 }.map { String(format: "%@ %.1f", $0.0, $0.1) }
+                FileHandle.standardError.write(Data(String(format: "[launch] lighting built%@: %d passes, worst %.1f ms; over 4 ms: %@; atoms over 2 ms: %@\n",
+                    hidden ? " hidden" : "", Self.buildMs.count, Self.buildMs.map(\.1).max() ?? 0, long.joined(separator: ", "),
+                    LightPrewarm.log.filter { $0.1 > 2 }.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ")).utf8))
+            }
+            self.runNextStep()
         }
-        run(0)
     }
 
     private func region(below v: NSView) -> KeptHostingView {
@@ -249,10 +326,7 @@ import SwiftUI
             h.rootView = wrap(LightTimeline(compact: short)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .uiAnchor("light.timeline"))
-        } else if h === status {
-            h.rootView = wrap(LightStatusLine(narrow: narrow)
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped()
-                .uiAnchor("light.status"))
+
         }
     }
 
@@ -270,7 +344,8 @@ import SwiftUI
         let narrow = size.width < 1000, short = size.height < 640
         if sizeClass == nil || sizeClass! != (narrow, short, size.width) {
             sizeClass = (narrow, short, size.width)
-            for h in [timeline, status] { setRoot(h) }
+            setRoot(timeline)
+            status?.narrow = narrow
             panel?.narrow = narrow
         }
         if k.error != old?.error || k.size.width != old?.size.width {
@@ -347,7 +422,7 @@ import SwiftUI
         let tw = colApplied ?? colW
         set(timeline, CGRect(x: 0, y: hStage + 1, width: tw, height: ht))
         set(timelineLine, CGRect(x: 0, y: hStage + 1 + ht, width: colW, height: 1))
-        set(status, CGRect(x: 0, y: hStage + 2 + ht, width: tw, height: hs))
+        set(status, CGRect(x: 0, y: hStage + 2 + ht, width: colW, height: hs))   // AppKit: live width
         if Self.trace {
             for (n, v) in [("bar", bar), ("decks", decks), ("stage", stage), ("timeline", timeline), ("status", status), ("panel", panel)] as [(String, NSView?)] {
                 guard let v else { continue }
@@ -443,5 +518,41 @@ final class LightPanelDividerView: NSView {
     }
     private func tint() {
         line.layer?.backgroundColor = (hover || start != nil ? NSTokens.sign.withAlphaComponent(0.6) : NSTokens.line).cgColor
+    }
+}
+
+/// [aklight] First-instance costs of the Lighting screen's parts, paid at launch before the window shows (a few tens
+/// of ms once), so the screen's idle prebuild passes stay short: the first CAMetalLayer, the first SwiftUI hosting
+/// view, the AppKit status line, and a throwaway browser pane laid out once (its table, header and cells' classes).
+@MainActor enum LightLaunchWarm {
+    private(set) static var done = false
+    static var log: [(String, Double)] = []
+    static func run() {
+        guard !done else { return }
+        done = true
+        func t(_ n: String, _ f: () -> Void) { let t0 = CACurrentMediaTime(); f(); log.append((n, (CACurrentMediaTime() - t0) * 1000)) }
+        t("metal layer") { let v = VizStageView(source: nil); v.frame = CGRect(x: 0, y: 0, width: 64, height: 64); _ = v.layer }
+        t("hosting view") {
+            let h = NSHostingView(rootView: Text("Venue").font(Typo.small).padding(4))
+            h.frame = CGRect(x: 0, y: 0, width: 120, height: 30); h.layoutSubtreeIfNeeded(); _ = h.fittingSize
+        }
+        t("status") { let s = LightStatusView(); s.frame = CGRect(x: 0, y: 0, width: 900, height: 28); s.layoutSubtreeIfNeeded() }
+        t("browser pane") {
+            let p = PerformBrowserPaneView(model: PerformModel.shared, state: PerformBrowserState())
+            p.sidebarShown = false
+            p.frame = CGRect(x: 0, y: 0, width: 420, height: 700)
+            p.layoutSubtreeIfNeeded()
+        }
+        // The stage strip's SwiftUI types (their first instance is most of a strip leaf's cost).
+        let c = LightStageControls()
+        for (n, v) in [("strip", AnyView(LStageStripControls(controls: c, compact: false))), ("strip·", AnyView(LStageStripControls(controls: c, compact: true))),
+                       ("venue", AnyView(LStageVenue(controls: c, compact: false))), ("off card", AnyView(LightOffCard().frame(width: 452)))] {
+            t(n) {
+                let h = NSHostingView(rootView: v.environment(\.screenActive, false).environment(\.uiAnchorsOff, true))
+                h.frame = CGRect(x: 0, y: 0, width: 600, height: 40); h.layoutSubtreeIfNeeded(); _ = h.fittingSize
+            }
+        }
+        t("demo venue") { _ = VizDemoSource(venue: .active) }
+        t("header") { let h = LBrowserHeaderView(state: PerformBrowserState(), playlists: nil); h.frame = CGRect(x: 0, y: 0, width: 200, height: 32); h.layoutSubtreeIfNeeded() }
     }
 }

@@ -237,8 +237,13 @@ public struct TrackTable: NSViewRepresentable {
     }
 
     public func makeNSView(context: Context) -> DetachedHostView {
+        DetachedHostView(Self.makeScroll(context.coordinator, columns: columns, autosaveName: autosaveName))   // [aklists] outside SwiftUI's hierarchy
+    }
+
+    /// [aklib] The scroll view + table for a coordinator (SwiftUI wrapper and `TrackTableController` share it).
+    @MainActor static func makeScroll(_ coordinator: Coordinator, columns: [TrackColumn], autosaveName: String?) -> NSScrollView {
         let table = IceTableView()
-        table.coordinator = context.coordinator
+        table.coordinator = coordinator
         table.style = .plain
         table.headerView = IceHeaderView()
         table.rowHeight = Tokens.rowHeight
@@ -253,16 +258,16 @@ public struct TrackTable: NSViewRepresentable {
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         table.focusRingType = .none
         table.allowsTypeSelect = true
-        table.target = context.coordinator
+        table.target = coordinator
         table.doubleAction = #selector(Coordinator.doubleClicked(_:))
-        table.dataSource = context.coordinator
-        table.delegate = context.coordinator
+        table.dataSource = coordinator
+        table.delegate = coordinator
         table.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
         table.setDraggingSourceOperationMask(.copy, forLocal: false)
         table.registerForDraggedTypes([TrackDrag.pasteboardType])
         table.draggingDestinationFeedbackStyle = .gap
         table.appearance = NSAppearance(named: .darkAqua)
-        let m = NSMenu(); m.delegate = context.coordinator; table.menu = m
+        let m = NSMenu(); m.delegate = coordinator; table.menu = m
 
         for c in columns {
             let col = NSTableColumn(identifier: .init(c.rawValue))
@@ -287,9 +292,9 @@ public struct TrackTable: NSViewRepresentable {
         scroll.contentView.drawsBackground = true
         scroll.contentView.backgroundColor = NSTokens.bg
         scroll.appearance = NSAppearance(named: .darkAqua)
-        context.coordinator.table = table
-        context.coordinator.update(self, force: true)
-        return DetachedHostView(scroll)   // [aklists] the table lives outside SwiftUI's hierarchy (see DetachedHostView)
+        coordinator.table = table
+        coordinator.update(coordinator.parent, force: true)
+        return scroll
     }
 
     /// [aklists] Takes whatever SwiftUI offers: without this SwiftUI asks Auto Layout for the scroll view's fitting
@@ -332,6 +337,8 @@ public struct TrackTable: NSViewRepresentable {
         var lastReveal: String?
         var applyingSelection = false
         var sortGeneration = 0
+        /// [aklib] Driven by a `TrackTableController` (no SwiftUI view update follows a binding write).
+        var appKitHosted = false
 
         init(_ p: TrackTable) {
             parent = p
@@ -471,7 +478,7 @@ public struct TrackTable: NSViewRepresentable {
             let playing = t.id == parent.playingID
             if c == .liked {
                 let id = NSUserInterfaceItemIdentifier("like")
-                let b = (tableView.makeView(withIdentifier: id, owner: nil) as? LikeCell) ?? LikeCell(identifier: id)
+                let b = (tableView.makeView(withIdentifier: id, owner: nil) as? LikeCell) ?? TrackCellPool.like()
                 b.configure(liked: t.liked) { [weak self] in
                     guard let self, let t = self.rows.first(where: { $0.id == t.id }) else { return }
                     self.parent.onToggleLike?(t)
@@ -485,7 +492,7 @@ public struct TrackTable: NSViewRepresentable {
                 return v
             }
             let id = NSUserInterfaceItemIdentifier(c.numeric || c == .key || c == .format ? "num" : "text")
-            let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? TextCell) ?? TextCell(identifier: id, numeric: id.rawValue == "num")
+            let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? TextCell) ?? TrackCellPool.text(numeric: id.rawValue == "num")
             let s: String
             switch c {
             case .index: s = String(row + 1)
@@ -508,7 +515,7 @@ public struct TrackTable: NSViewRepresentable {
 
         public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
             let id = NSUserInterfaceItemIdentifier("row")
-            let v = (tableView.makeView(withIdentifier: id, owner: nil) as? IceRowView) ?? { let r = IceRowView(); r.identifier = id; return r }()
+            let v = (tableView.makeView(withIdentifier: id, owner: nil) as? IceRowView) ?? TrackCellPool.row()
             v.playing = rows.indices.contains(row) && rows[row].id == parent.playingID
             return v
         }
@@ -558,7 +565,10 @@ public struct TrackTable: NSViewRepresentable {
         public func tableView(_ tableView: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) {
             guard let d = tableView.sortDescriptors.first, let key = d.key, let c = TrackColumn(rawValue: key) else { return }
             let s = TrackSort(c, ascending: d.ascending)
-            if s != parent.sort { parent.sort = s }
+            if s != parent.sort {
+                parent.sort = s
+                if appKitHosted { update(parent, force: false) }   // [aklib] no SwiftUI update will come
+            }
         }
 
         @objc func doubleClicked(_ sender: Any?) {
@@ -628,7 +638,7 @@ public struct TrackTable: NSViewRepresentable {
         public func menuNeedsUpdate(_ menu: NSMenu) {
             menu.removeAllItems()
             guard let table, let build = parent.menu else { return }
-            let clicked = table.clickedRow
+            let clicked = (table as? IceTableView)?.menuOrClickedRow ?? table.clickedRow
             if clicked >= 0, !table.selectedRowIndexes.contains(clicked) {
                 table.selectRowIndexes(IndexSet(integer: clicked), byExtendingSelection: false)
             }
@@ -782,6 +792,15 @@ final class FitScrollView: NSScrollView {
 
 final class IceTableView: NSTableView {
     weak var coordinator: TrackTable.Coordinator?
+    /// [akplaylists] The right-clicked row (-1: none / keyboard). NSTableView's own `menu(for:)` draws the contextual
+    /// highlight ring by re-displaying the whole table (a 20+ ms frame after a right-click); the ring is an overlay.
+    var menuRow = -1
+    override func menu(for event: NSEvent) -> NSMenu? {
+        menuRow = row(at: convert(event.locationInWindow, from: nil))
+        TableMenuRing.show(self, row: menuRow, menu: menu) { [weak self] in self?.menuRow = -1 }
+        return menu
+    }
+    var menuOrClickedRow: Int { menuRow >= 0 ? menuRow : clickedRow }
     override func keyDown(with e: NSEvent) {
         switch e.keyCode {
         case 36, 76: coordinator?.activateSelection()            // Return / Enter
@@ -1042,4 +1061,34 @@ struct SummitContextMenuCatcher: NSViewRepresentable {
 @MainActor public enum DiffProbe {
     public enum Kind: Equatable { case none, full, rows(Int), moved(Int, Int) }
     public static var last: Kind = .full
+}
+
+/// [akplaylists] A table's right-clicked-row ring (AppKit's contextual-menu highlight: 2 pt, the selected-content
+/// blue) as the border of that row view's own layer: no table redisplay, no view added to the table (inserting one
+/// re-tiles it). Removed when the menu stops tracking. (aklower's ContextRing does the same idea for Perform's browser.)
+@MainActor public enum TableMenuRing {
+    private static weak var row: NSTableRowView?
+    private static var token: NSObjectProtocol?
+    private static var ended: (() -> Void)?
+    public static func show(_ table: NSTableView, row r: Int, menu: NSMenu?, ended e: @escaping () -> Void) {
+        hide()
+        ended = e
+        guard let menu else { return }
+        token = NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: menu, queue: nil) { _ in
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { MainActor.assumeIsolated { hide() } }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
+        guard r >= 0, r < table.numberOfRows, let v = table.rowView(atRow: r, makeIfNecessary: false), let l = v.layer else { return }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        l.borderColor = NSColor.selectedContentBackgroundColor.cgColor
+        l.borderWidth = 2
+        CATransaction.commit()
+        row = v
+    }
+    public static func hide() {
+        if let t = token { NotificationCenter.default.removeObserver(t); token = nil }
+        if let l = row?.layer { CATransaction.begin(); CATransaction.setDisableActions(true); l.borderWidth = 0; CATransaction.commit() }
+        row = nil
+        let e = ended; ended = nil; e?()
+    }
 }

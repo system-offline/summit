@@ -45,7 +45,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         model.launchedAt = t0
         NSApp.mainMenu = MainMenu.build(model: model, delegate: self)
+        // [int] Launch warm-ups before the first window (Prewarm: 250 ms cap, the rest at idle).
+        Prewarm.atLaunch("playlists table") { PLLaunchWarm.run() }   // [akplaylists] first-table cost paid before the window shows
+        Prewarm.atLaunch("lighting") { LightLaunchWarm.run() }   // [aklight] keeps the hidden Lighting build's passes short
+        if ProcessInfo.processInfo.environment["SUMMIT_NO_LAUNCH_WARM"] == nil {
+            Prewarm.atLaunch("lighting glyphs") { LightPrewarm.atLaunch() }   // [aklight2] glyphs, off the main thread
+        }
+        Prewarm.runLaunch()
         makeWindow()
+        if ProcessInfo.processInfo.environment["SUMMIT_TIMING"] != nil {   // [int] launch → first window (from process start)
+            var kp = kinfo_proc(); var size = MemoryLayout<kinfo_proc>.stride; var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+            sysctl(&mib, 4, &kp, &size, nil, 0)
+            let st = kp.kp_proc.p_starttime
+            let start = Double(st.tv_sec) + Double(st.tv_usec) / 1e6
+            FileHandle.standardError.write(String(format: "timing: launch→window %.1f ms (didFinishLaunching→window %.1f ms)\n", (Date().timeIntervalSince1970 - start) * 1000, Date().timeIntervalSince(t0) * 1000).data(using: .utf8)!)
+        }
+        if ProcessInfo.processInfo.environment["SUMMIT_LAUNCH_LOG"] != nil {   // [aklight2] launch → first frame on screen
+            FileHandle.standardError.write(Data(String(format: "[launch] warm-ups %.1f ms: %@\n", Prewarm.launchMs, Prewarm.log.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ")).utf8))
+            CATransaction.begin()
+            CATransaction.setCompletionBlock {
+                FileHandle.standardError.write(Data(String(format: "[launch] first frame %.1f ms after didFinishLaunching\n", Date().timeIntervalSince(t0) * 1000).utf8))
+            }
+            CATransaction.commit()
+        }
         if let s = snapshot {
             Task { await SnapshotRunner.run(s, window: window, model: model) }
         } else {

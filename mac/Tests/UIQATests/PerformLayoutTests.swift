@@ -31,7 +31,8 @@ extension UIQA {
         let d = UserDefaults.standard
         let saved = Dictionary(uniqueKeysWithValues: keys.compactMap { k in d.object(forKey: k).map { (k, $0) } })
         for k in keys { d.removeObject(forKey: k) }
-        defer { for k in keys { if let v = saved[k] { d.set(v, forKey: k) } else { d.removeObject(forKey: k) } } }
+        FastPrefs.reset()   // [aklower] Perform's prefs live in FastPrefs now (the standard keys are only read as a fallback)
+        defer { for k in keys { if let v = saved[k] { d.set(v, forKey: k) } else { d.removeObject(forKey: k) } }; FastPrefs.reset() }
         return try await body()
     }
 
