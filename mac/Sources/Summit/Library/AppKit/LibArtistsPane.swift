@@ -136,6 +136,13 @@ final class LibArtistsPane: LKView {
         needsLayout = true
     }
 
+    /// Made ahead (hidden): both tables' visible rows made and drawn.
+    func warm() {
+        layoutSubtreeIfNeeded()
+        LKWarm.table(list)
+        if showDetail { LKWarm.table(table.view) }
+    }
+
     static let displayFont: NSFont = NSFont(name: "Michroma", size: 20) ?? .systemFont(ofSize: 20)
 
     private func selectionFromTable(_ s: Set<String>) {
@@ -248,7 +255,9 @@ final class LibCoverView: LKView, NSDraggingSource {
 
 /// A borderless menu button drawn as tinted text (SwiftUI's `Menu` with `.borderlessButton`).
 final class LibLinkButton: LKControl {
-    init(_ title: String) {
+    let font: NSFont
+    init(_ title: String, font: NSFont = .systemFont(ofSize: NSFont.systemFontSize)) {
+        self.font = font
         super.init(frame: .zero)
         self.title = title
         setAccessibilityRole(.popUpButton)
@@ -256,7 +265,7 @@ final class LibLinkButton: LKControl {
     }
     required init?(coder: NSCoder) { fatalError() }
     private var text: NSAttributedString {
-        NSAttributedString(string: title, attributes: [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize),
+        NSAttributedString(string: title, attributes: [.font: font,
                                                        .foregroundColor: NSTokens.sign.withAlphaComponent(pressed ? 0.6 : 1)])
     }
     var width: CGFloat { text.size().width.rounded(.up) + 4 }

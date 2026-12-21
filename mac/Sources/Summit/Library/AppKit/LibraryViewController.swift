@@ -12,7 +12,7 @@ import SwiftUI
 // Model reads go through ShellObservation (reads tracked, AppKit work outside the scope; nothing applied while hidden).
 // Typing in the filter writes BrowseModel's filter and nothing else; the list comes from BrowseModel's list job
 // (off the main thread on big libraries, stale queries cancelled) and lands in the table as a diffed reload.
-// Not converted yet (SwiftUI islands without tables): the Artists tab, the tag chips / group strip, the tag panel.
+// Not converted yet (a SwiftUI island): the tag panel.
 
 extension ShellScreens {
     static func registerLibrary() {
@@ -40,7 +40,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
     // body
     /// Panes' area; the Artists island's track table detaches into it (plain AppKit, no SwiftUI ancestor).
     private let content = LibContentView()
-    private var chips: LKIsland?
+    private var chips: LibFilterChipsView?
     private let chipsLine = LKHairline(NSTokens.lineSoft)
     private let moreLike = LibMoreLikeBar()
     private let moreLikeLine = LKHairline(NSTokens.lineSoft)
@@ -80,13 +80,13 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         tagDivider.onWidth = { [weak self] w, done in
             guard let self else { return }
             self.tagPanelWidth = w
-            if done { UserDefaults.standard.set(w, forKey: TagPanelPrefs.widthKey) }
+            if done { TagPanelPrefs.state.width = w }
             self.view.needsLayout = true
         }
         tagDivider.current = { [weak self] in self?.tagPanelWidth ?? TagPanelPrefs.defaultWidth }
         tagDivider.uiAnchor("tagpanel.divider")
         readTagPanelPrefs()
-        NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+        prefsWatch = ShellObservation(read: { let p = TagPanelPrefs.state; _ = p.open; _ = p.width }, apply: { [weak self] in self?.tagPrefsChanged() })
         // Reads inside the tracking scope only; the AppKit work (which may build hosting views) outside it.
         routeWatch = ShellObservation(read: { [weak self] in _ = self?.router.route }, apply: { [weak self] in self?.watchRoute() })
         modelWatch = ShellObservation(read: { [weak self] in self?.readModel() }, apply: { [weak self] in self?.modelChanged() })
@@ -95,6 +95,10 @@ final class LibraryViewController: NSViewController, ShellScreenController {
             guard let self, !self.shown else { return }
             self.apply()
             self.view.layoutSubtreeIfNeeded()
+            // The open tab's tables: visible rows made and drawn now, so the first visit only shows them. (The
+            // other tabs' panes are not made ahead: a hidden prebuilt Liked pane added ~23 ms to every later
+            // Library / Liked switch, cause not found; measured Dec 2026.)
+            self.artists?.warm(); self.currentPane?.warm()
         }
     }
 
@@ -145,7 +149,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
     /// Everything the screen shows from the models (read here so the watch re-arms on exactly these).
     private func readModel() {
         _ = browse.browseTab; _ = browse.filter; _ = browse.likedFilter; _ = browse.songSort; _ = browse.trackFilter
-        _ = browse.likeSeed; _ = browse.showTags; _ = browse.listToken; _ = browse.artist; _ = browse.revealArtistToken
+        _ = browse.likeSeed; _ = browse.showTags; _ = browse.groupCategory; _ = browse.listToken; _ = browse.artist; _ = browse.revealArtistToken
         _ = library.revision; _ = library.liked; _ = library.artists.count; _ = library.tracks.count
         _ = app.player.currentID
         _ = TagsUI.shared.store?.revision
@@ -155,21 +159,17 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         if shown { apply() }
     }
 
-    @objc private func defaultsChanged() {
-        // Only the tag panel's keys (written by its × button, ⌥⌘T, tests): cheap compare.
-        let open = UserDefaults.standard.bool(forKey: TagPanelPrefs.openKey)
-        let w = UserDefaults.standard.object(forKey: TagPanelPrefs.widthKey) as? Double ?? TagPanelPrefs.defaultWidth
-        guard open != tagPanelOpen || (w != tagPanelWidth && !tagDivider.dragging) else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.readTagPanelPrefs()
-            self.applyTagPanel()
-            self.view.needsLayout = true
-        }
+    private var prefsWatch: ShellObservation?
+    private func tagPrefsChanged() {
+        let p = TagPanelPrefs.state
+        guard p.open != tagPanelOpen || (p.width != tagPanelWidth && !tagDivider.dragging) else { return }
+        readTagPanelPrefs()
+        applyTagPanel()
+        view.needsLayout = true
     }
     private func readTagPanelPrefs() {
-        tagPanelOpen = UserDefaults.standard.bool(forKey: TagPanelPrefs.openKey)
-        tagPanelWidth = UserDefaults.standard.object(forKey: TagPanelPrefs.widthKey) as? Double ?? TagPanelPrefs.defaultWidth
+        tagPanelOpen = TagPanelPrefs.state.open
+        tagPanelWidth = TagPanelPrefs.state.width
     }
 
     // MARK: apply
@@ -182,11 +182,12 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         // Chips (any active tag / BPM filter).
         let active = browse.trackFilter.isActive
         if active, chips == nil {
-            let c = LKIsland(app, LibChipsRoot(), state: islands)
+            let c = LibFilterChipsView()
             c.uiAnchor("tagfilter.chips")
             content.addSubview(c)
             chips = c
         }
+        if active, let s = TagsUI.shared.store { chips?.apply(browse.trackFilter, store: s) }
         chips?.isHidden = !active
         chipsLine.isHidden = !active
         // More like.
@@ -623,16 +624,3 @@ struct LibTagPanelRoot: View {
     var body: some View { TagPanel(ids: ids.ids).frame(maxWidth: .infinity, maxHeight: .infinity) }
 }
 
-struct LibChipsRoot: View {
-    var body: some View {
-        @Bindable var b = BrowseModel.shared
-        TrackFilterChips(filter: $b.trackFilter).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-    }
-}
-
-struct LibGroupsRoot: View {
-    var body: some View {
-        @Bindable var b = BrowseModel.shared
-        TagGroupStrip(filter: $b.trackFilter).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-    }
-}

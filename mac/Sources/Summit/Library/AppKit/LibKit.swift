@@ -481,3 +481,25 @@ private struct LKIslandRoot: View {
             .environment(\.uiAnchorsOff, !state.shown)
     }
 }
+
+/// [aklib] Make a hidden table ready to show: lay it out, make the visible rows' row and cell views and draw them into
+/// their layers, so its first show creates and draws nothing.
+@MainActor enum LKWarm {
+    static func table(_ scroll: NSScrollView) {
+        guard let tv = scroll.documentView as? NSTableView else { return }
+        let wasHidden = scroll.isHidden
+        if wasHidden { scroll.isHidden = false }   // a hidden scroll view reports no visible rows
+        defer { if wasHidden { scroll.isHidden = true } }
+        scroll.layoutSubtreeIfNeeded()
+        let vis = tv.rows(in: tv.visibleRect)
+        guard vis.length > 0 else { return }
+        for r in vis.location..<(vis.location + vis.length) {
+            let rv = tv.rowView(atRow: r, makeIfNecessary: true)
+            for c in 0..<tv.numberOfColumns { _ = tv.view(atColumn: c, row: r, makeIfNecessary: true) }
+            rv?.layoutSubtreeIfNeeded()
+            rv?.layer?.setNeedsDisplay()
+            rv?.layer?.displayIfNeeded()
+        }
+        tv.headerView?.layer?.displayIfNeeded()
+    }
+}

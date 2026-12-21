@@ -17,7 +17,7 @@ final class LibSongsPane: LKView {
     private let summary = LKLabel()
     private let sort = LKSegmented<BrowseModel.SongSort>()
     private let summaryLine = LKHairline(NSTokens.lineSoft)
-    private var groups: LKIsland?
+    private var groups: LibGroupStripView?
     private let groupsLine = LKHairline(NSTokens.lineSoft)
     private let letters = LibLetterStrip()
     private let empty = LKEmptyState()
@@ -91,7 +91,8 @@ final class LibSongsPane: LKView {
         if tab == .songs { sort.selection = browse.songSort }
         // Group strip.
         showGroups = tab == .songs && browse.songSort == .grouped
-        if showGroups, groups == nil { let g = LKIsland(app, LibGroupsRoot(), state: owner.islands); addSubview(g); groups = g }
+        if showGroups, groups == nil { let g = LibGroupStripView(); g.uiAnchor("lib.groups"); addSubview(g); groups = g }
+        if showGroups, let s = TagsUI.shared.store { groups?.apply(library: app.library, store: s) }
         groups?.isHidden = !showGroups
         groupsLine.isHidden = !showGroups
         // Columns.
@@ -161,6 +162,13 @@ final class LibSongsPane: LKView {
     }
 
     var displayed: TrackTableController? { tableNow }
+
+    /// [aklib] Made ahead (hidden): lay out, make the visible rows' row and cell views and draw them into their layers,
+    /// so the first show creates and draws nothing.
+    func warm() {
+        layoutSubtreeIfNeeded()
+        if let t = tableNow { LKWarm.table(t.view) }
+    }
 
     private func selectionFromTable(_ s: Set<String>) {
         let wasBar = selection.count > 1
