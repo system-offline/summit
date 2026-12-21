@@ -360,6 +360,48 @@ extension UIQA {
         }
     }
 
+    /// Auto Layout in the shell window, per screen shown: constraints installed anywhere in the window (translated
+    /// autoresizing ones separately) and the views that take part. The shell lays out by frame; a screen that needs
+    /// constraints keeps them inside its own boundary view.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SHELL_SWITCH_DIAG"] != nil)) func constraintsPerScreen() async throws {
+        try await SharedStateGate.run {
+        try await PerformLayoutTests.withDefaults {
+        UIQAEnv.setUp()
+        KeepAlive.screens = KeepAlive.defaultScreens
+        let app = AppModel(route: Route(.perform), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close() }
+        h.pump(0.6)
+        struct Count { var views = 0, constraints = 0, autoresizing = 0, translating = 0; var owners: [String: Int] = [:] }
+        @MainActor func count(_ v: NSView, _ c: inout Count, owner: String) {
+            c.views += 1
+            if v.translatesAutoresizingMaskIntoConstraints { c.translating += 1 }
+            for k in v.constraints {
+                if NSStringFromClass(type(of: k)).contains("Autoresizing") { c.autoresizing += 1 } else {
+                    c.constraints += 1
+                    c.owners[String(describing: type(of: v)), default: 0] += 1
+                }
+            }
+            for s in v.subviews { count(s, &c, owner: owner) }
+        }
+        var rows: [String] = []
+        for s in Screen.sidebarOrder {
+            app.router.go(s); _ = ScreenRevisitTests.settle(h); h.pump(0.4)
+            h.window.contentView!.layoutSubtreeIfNeeded()
+            var c = Count()
+            count(h.window.contentView!.superview ?? h.window.contentView!, &c, owner: "")
+            let top = c.owners.sorted { $0.value > $1.value }.prefix(6).map { "\($0.key) \($0.value)" }.joined(separator: ", ")
+            rows.append("\(s.rawValue): views \(c.views), constraints \(c.constraints) + autoresizing \(c.autoresizing) (translating views \(c.translating)); most in: \(top)")
+        }
+        print("[shell] constraints per screen (all kept screens built as visited):\n" + rows.joined(separator: "\n"))
+        // [akshell] Dec 2026 experiment (kept revisits, optimized): taking 1,658 frame-laid views out of the engine
+        // (translatesAutoresizingMaskIntoConstraints = false) left switches unchanged (playlists 7.3 → 7.5 ms, library
+        // 8.8 → 9.2, perform 14.8 → 16.8) and moved 58 frames (views that relied on their autoresizing masks): not done.
+        }
+        }
+    }
+
     @Test func sidebarClicksDropsAndSpringLoads() async throws {
         try await SharedStateGate.run {
         UIQAEnv.setUp()
