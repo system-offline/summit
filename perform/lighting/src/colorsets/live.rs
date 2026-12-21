@@ -78,6 +78,26 @@ pub struct ThemeLive {
     /// replaced deck show): the lighting system frees them on a reader thread. Bounded: when full
     /// (nobody reads), they are freed here.
     pub retired: Vec<Arc<PreparedShow>>,
+    /// [perf] One worker makes the variants for the whole night (started at the first theme, ends with this): no
+    /// thread start or venue copy on the render thread per click. Its venue is the one it was started with
+    /// (`reset` on a venue change drops it).
+    worker: Option<std::sync::mpsc::SyncSender<Job>>,
+}
+
+type Job = (Arc<PreparedShow>, Arc<Active>, Cell);
+
+fn start_worker(venue: Venue) -> Option<std::sync::mpsc::SyncSender<Job>> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Job>(32);
+    std::thread::Builder::new()
+        .name("summit-lighting-theme".into())
+        .spawn(move || {
+            for (show, a, cell) in rx {
+                let r = make(&show, &a, &venue);
+                *cell.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+            }
+        })
+        .ok()?;
+    Some(tx)
 }
 
 fn make(src: &Arc<PreparedShow>, a: &Active, venue: &Venue) -> (PreparedShow, PreparedShow, &'static str) {
@@ -122,6 +142,7 @@ impl ThemeLive {
             self.slots.resize_with(i + 1, Slot::default);
         }
         let mut dead = None;
+        let worker = &mut self.worker;
         let slot = &mut self.slots[i];
         if !slot.src.as_ref().is_some_and(|s| Arc::ptr_eq(s, show)) {
             let same_track = slot.src.as_ref().is_some_and(|s| s.compiled.show.meta.track_id == show.compiled.show.meta.track_id);
@@ -152,18 +173,22 @@ impl ThemeLive {
                 }
                 Some(a) => {
                     let cell: Cell = Arc::new(Mutex::new(None));
+                    let mut sent = true;
                     if inline {
                         *cell.lock().unwrap_or_else(|e| e.into_inner()) = Some(make(show, a, venue));
                     } else {
-                        let (c, s, a, v) = (cell.clone(), show.clone(), a.clone(), venue.clone());
-                        let _ = std::thread::Builder::new().name("summit-lighting-theme".into()).spawn(move || {
-                            let r = make(&s, &a, &v);
-                            *c.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
-                        });
+                        // [perf] the night's worker (started once); a full queue (32 waiting) tries again next frame
+                        if worker.is_none() {
+                            *worker = start_worker(venue.clone());
+                        }
+                        let job = (show.clone(), a.clone(), cell.clone());
+                        sent = worker.as_ref().is_some_and(|w| w.try_send(job).is_ok());
                     }
-                    slot.pending = Some((a.key.clone(), cell));
-                    if slot.cur.is_none() && slot.source.is_empty() {
-                        slot.source = "pending";
+                    if sent {
+                        slot.pending = Some((a.key.clone(), cell));
+                        if slot.cur.is_none() && slot.source.is_empty() {
+                            slot.source = "pending";
+                        }
                     }
                 }
             }
@@ -249,6 +274,7 @@ impl ThemeLive {
 
     /// The venue changed: everything prepared against the old one goes.
     pub fn reset(&mut self) {
+        self.worker = None; // [perf] made against the old venue: the next theme starts one on the new venue
         self.slots.clear();
         self.looks.clear();
     }

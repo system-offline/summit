@@ -341,3 +341,35 @@ fn generate_high_low_and_themes_per_track() {
     assert!(theme_ms < 3000.0, "theme variants {theme_ms:.0} ms");
     assert!(prep_ms < 50.0, "PreparedShow::new {prep_ms:.1} ms (runs where shows are swapped)");
 }
+
+fn thread_count() -> usize {
+    let out = std::process::Command::new("ps").args(["-M", "-p", &std::process::id().to_string()]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().count().saturating_sub(1)
+}
+
+/// [perf] Theme clicks reuse the night's one variant worker: no thread per click (the render thread used to start
+/// one, and copy the venue, for every deck on every switch).
+#[test]
+fn theme_switches_reuse_one_worker() {
+    let _ = shows();
+    let set = colorsets::example();
+    let sys = LightingSystem::start(rig(), Box::new(Src { t0: Instant::now(), bpm: shows()[0].meta.bpm, n: 4, armed: true }), Settings::default()).unwrap();
+    for i in 0..4 {
+        sys.load_show(i, Some(shows()[i].clone()), Some(1));
+    }
+    sys.set_theme(Some(Active::new(set.clone(), set.themes[0].clone())));
+    assert!(sys.wait_frames(20, Duration::from_secs(3)));
+    std::thread::sleep(Duration::from_millis(300));
+    let base = thread_count();
+    let mut peak = base;
+    for k in 1..8 {
+        sys.set_theme(Some(Active::new(set.clone(), set.themes[k % set.themes.len()].clone())));
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(15));
+            peak = peak.max(thread_count());
+        }
+    }
+    let theme = sys.status().theme;
+    println!("threads with a theme: {base}, peak over 7 switches: {peak}, sources {:?}", theme.source);
+    assert!(peak <= base, "theme switches started threads: {base} -> {peak}");
+}

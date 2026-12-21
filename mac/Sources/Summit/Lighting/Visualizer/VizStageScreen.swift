@@ -143,18 +143,12 @@ struct VizStageScreen: View {
                 Segmented(selection: $haze, options: VizHaze.allCases.map { ($0, $0.title) }, compact: true).fixedSize()
             }
             if showStats && !offscreen && !compact {
-                TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-                    Text(statsText).font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
-                        .frame(width: 92, alignment: .trailing)
-                }
+                // [perf] an AppKit text layer on its own 2 Hz timer: no SwiftUI update or layout per tick
+                VizStatsLabel(handle: handle).frame(width: 92, height: 14)
             }
         }
     }
 
-    @MainActor private var statsText: String {
-        guard let s = handle.view?.renderer?.stats.summary(), s.fps > 0 else { return "" }
-        return String(format: "%.0f fps · %.1f ms", s.fps, s.gpu)
-    }
 }
 
 /// SwiftUI host for `VizStageView`.
@@ -189,5 +183,48 @@ struct VizStageCanvas: NSViewRepresentable {
 
     static func dismantleNSView(_ v: VizStageView, coordinator: ()) {
         v.source = nil   // releases the renderer and stops the display link
+    }
+}
+
+/// [perf] The stage's "fps · ms" readout: a fixed-size layer-backed view whose text layer is updated by its own 2 Hz
+/// timer (only when the string changes). Nothing in SwiftUI re-renders or re-lays out for it.
+struct VizStatsLabel: NSViewRepresentable {
+    let handle: VizStageHandle
+    func makeNSView(context: Context) -> View { View(handle: handle) }
+    func updateNSView(_ v: View, context: Context) { v.handle = handle }
+
+    final class View: NSView {
+        var handle: VizStageHandle
+        private let text = CATextLayer()
+        private var timer: Timer?
+        init(handle: VizStageHandle) {
+            self.handle = handle
+            super.init(frame: .zero)
+            wantsLayer = true
+            text.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+            text.fontSize = 10.5
+            text.alignmentMode = .right
+            text.foregroundColor = NSColor(Tokens.faint).cgColor
+            text.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
+            layer?.addSublayer(text)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+        override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+        override func layout() { super.layout(); text.frame = bounds }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            text.contentsScale = window?.backingScaleFactor ?? 2
+            timer?.invalidate(); timer = nil
+            guard window != nil else { return }
+            tick()
+            let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
+        }
+        private func tick() {
+            var s = ""
+            if let st = handle.view?.renderer?.stats.summary(), st.fps > 0 { s = String(format: "%.0f fps · %.1f ms", st.fps, st.gpu) }
+            if (text.string as? String) != s { text.string = s }
+        }
     }
 }

@@ -122,7 +122,8 @@ struct Pending {
     /// Replace the venue (venue editor applied live).
     venue: Option<Venue>,
     /// Edited show: replace the show of any deck playing this track id (keeps its binding).
-    replace: Vec<Show>,
+    /// [perf] prepared on the caller's thread (like `load_show`), never on the render thread.
+    replace: Vec<Arc<PreparedShow>>,
     /// Raw MIDI messages from a control surface, handled in the render thread.
     midi: Vec<Vec<u8>>,
     /// Handler handed to the render thread at the next frame (Some(None) = remove).
@@ -207,7 +208,8 @@ impl LightingSystem {
 
     /// The timeline editor changed a show: decks currently playing that track id get it at once.
     pub fn replace_show(&self, show: Show) {
-        self.pending.lock().unwrap().replace.push(show);
+        let ps = Arc::new(PreparedShow::new(show, &self.venue())); // [perf] here, not on the render thread
+        self.pending.lock().unwrap().replace.push(ps);
     }
 
     /// Feed raw MIDI from a control surface (any thread; handled in the render thread).
@@ -382,7 +384,7 @@ fn run(
     let mut surface: Option<Box<dyn SurfaceHandler>> = None;
     let mut cmds: Vec<LiveCmd> = Vec::new();
     let mut midi: Vec<Vec<u8>> = Vec::new();
-    let mut replace: Vec<Show> = Vec::new();
+    let mut replace: Vec<Arc<PreparedShow>> = Vec::new();
     let mut last_status = Status::default();
     let mut output: Option<Box<dyn DmxOutput>> = None;
     let mut output_error: Option<String> = None;
@@ -458,15 +460,15 @@ fn run(
         for c in cmds.drain(..) {
             r.command(c, now);
         }
-        for show in replace.drain(..) {
-            let id = show.meta.track_id.clone();
-            let mut prepared: Option<Arc<PreparedShow>> = None;
-            for d in r.decks.iter_mut().flatten() {
-                if d.show.compiled.show.meta.track_id == id {
-                    let ps = prepared.get_or_insert_with(|| Arc::new(PreparedShow::new(show.clone(), &r.venue))).clone();
-                    d.show = ps;
+        for ps in replace.drain(..) {
+            for i in 0..DECKS {
+                let Some(d) = r.decks[i].as_mut() else { continue };
+                if d.show.compiled.show.meta.track_id == ps.compiled.show.meta.track_id {
+                    let old = std::mem::replace(&mut d.show, ps.clone());
+                    r.theme.retire(old); // [perf] freed off the render thread
                 }
             }
+            r.theme.retire(ps); // the queue's reference (kept by the decks it went to)
         }
         let input = source.read();
         while let Some((i, show, gen)) = source.take_show() {
