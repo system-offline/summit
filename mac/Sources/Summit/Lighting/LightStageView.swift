@@ -74,6 +74,13 @@ import SwiftUI
         return a
     }
 
+    /// [aklight] The screen left / came back: the 3D canvas stops (hidden) while the screen is away, also when the
+    /// screen is only veiled (SUMMIT_SOFT_HIDE: alpha 0, its Metal view would otherwise keep rendering).
+    func setActive(_ on: Bool) {
+        guard KeptScreensHost.Container.softHide, canvas.isHidden == on else { return }
+        canvas.isHidden = !on
+    }
+
     /// Builds everything at once (the SwiftUI-free callers and tests that need the stage now).
     func buildAll() { for (_, f) in buildSteps { f(self) } }
 
@@ -92,10 +99,7 @@ import SwiftUI
             if LightScreenView.diag { LightScreenView.buildMs.append(("stage canvas: update", (CACurrentMediaTime() - tu) * 1000)) }
         })
         if LightScreenView.diag { LightScreenView.buildMs.append(("stage canvas: observe", (CACurrentMediaTime() - t0) * 1000)) }
-        defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
-            // A defaults write off the main thread posts there (a store saving in a task): hop, don't trap.
-            if Thread.isMainThread { MainActor.assumeIsolated { self?.sideChanged() } } else { ShellRunLoop.next { self?.sideChanged() } }
-        }
+        defaultsToken = MainDefaults.observe { [weak self] in self?.sideChanged() }   // [int] any thread may write defaults
     }
     required init?(coder: NSCoder) { fatalError() }
     deinit { if let defaultsToken { NotificationCenter.default.removeObserver(defaultsToken) } }

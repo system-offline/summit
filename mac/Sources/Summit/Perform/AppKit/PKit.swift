@@ -55,7 +55,9 @@ import SwiftUI
     /// `Typo.label(size)`: Exo 2 semibold.
     /// SwiftUI draws `.custom(name, size:)` at the size rounded to a whole point (9.5 → 10, 10.5 → 11, 11.5 → 12; the
     /// PK_METRICS test measures it), so the kit does the same: `Typo.body(10.5)` and `PKFont.body(10.5)` match.
-    static func ui(_ s: CGFloat) -> CGFloat { s.rounded(.toNearestOrAwayFromZero) }
+    /// [int] One rule with `Typo.nsFont` (ready/typo): `Typo.swiftUISize` (idempotent, so the kit rounding first and
+    /// Typo again never shifts a size).
+    static func ui(_ s: CGFloat) -> CGFloat { Typo.swiftUISize(s) }
     static func label(_ s: CGFloat) -> NSFont { let s = ui(s); return cached("l\(s)") { variable("Exo 2", s, 600) ?? Typo.nsLabel(s) } }
     /// `Typo.body(size, weight)`: Inter.
     static func body(_ s: CGFloat, _ w: NSFont.Weight = .regular) -> NSFont {

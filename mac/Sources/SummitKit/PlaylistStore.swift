@@ -6,8 +6,11 @@ import Observation
 /// (the window's), and announced with a toast that has Undo. On a conflict (changed on the phone) it reloads.
 @MainActor @Observable
 public final class PlaylistStore {
-    public private(set) var playlists: [Playlist] = [] { didSet { lookup = nil } }
-    public private(set) var folders: [Folder] = [] { didSet { lookup = nil } }
+    public private(set) var playlists: [Playlist] = [] { didSet { lookup = nil; revision &+= 1 } }
+    public private(set) var folders: [Folder] = [] { didSet { lookup = nil; revision &+= 1 } }
+    /// [aklib] Bumped on every change to playlists / folders (caches derived from them, e.g. the track menu's
+    /// "Add to playlist" list, key on it). Not observed.
+    @ObservationIgnored public private(set) var revision = 0
 
     /// [menus] id → index and folder → children, rebuilt once after a change (menus, sidebars and rows look playlists
     /// up per row: a linear scan each was O(rows × playlists) per render with 200+ playlists).

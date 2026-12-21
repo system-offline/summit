@@ -64,7 +64,46 @@ public final class RowTextCache: @unchecked Sendable {
         }
     }
 
-    public func removeAll() { lock.withLock { lines.removeAll() } }
+    public func removeAll() { lock.withLock { lines.removeAll(); attributed.removeAll() } }
+
+    struct AKey: Hashable { let text: NSAttributedString; let width: Int }
+    private var attributed: [AKey: CTLine] = [:]
+    /// A line from an AppKit attributed string (font, foreground colour, baseline offset), cut with "…" (in the last
+    /// run's font and colour) to fit `width`.
+    public func line(_ a: NSAttributedString, width: CGFloat?) -> CTLine {
+        let w = width.map { max(1, Int(($0 * 2).rounded(.down))) } ?? 0
+        let key = AKey(text: a, width: w)
+        if let l = lock.withLock({ attributed[key] }) { return l }
+        let full: CTLine
+        if w == 0 {
+            full = CTLineCreateWithAttributedString(Self.coreText(a))
+        } else {
+            full = line(a, width: nil)
+        }
+        var l = full
+        if w > 0, CGFloat(CTLineGetTypographicBounds(full, nil, nil, nil)) > CGFloat(w) / 2 + 0.01, a.length > 0 {
+            let last = a.attributes(at: a.length - 1, effectiveRange: nil)
+            let token = CTLineCreateWithAttributedString(Self.coreText(NSAttributedString(string: "…", attributes: last)))
+            l = CTLineCreateTruncatedLine(full, Double(w) / 2, .end, token) ?? token
+        }
+        lock.withLock {
+            if attributed.count >= 5_000 { attributed.removeAll(keepingCapacity: true) }
+            attributed[key] = l
+        }
+        return l
+    }
+    /// AppKit attributes → Core Text's (colours as CGColor, baseline offset).
+    static func coreText(_ a: NSAttributedString) -> NSAttributedString {
+        let m = NSMutableAttributedString(string: a.string)
+        a.enumerateAttributes(in: NSRange(location: 0, length: a.length)) { attrs, r, _ in
+            var out: [NSAttributedString.Key: Any] = [:]
+            if let f = attrs[.font] { out[NSAttributedString.Key(kCTFontAttributeName as String)] = f }
+            if let c = attrs[.foregroundColor] as? NSColor { out[NSAttributedString.Key(kCTForegroundColorAttributeName as String)] = c.cgColor }
+            if let b = attrs[.baselineOffset] as? NSNumber { out[NSAttributedString.Key(kCTBaselineOffsetAttributeName as String)] = b }
+            m.setAttributes(out, range: r)
+        }
+        return m
+    }
 
     private static func make(_ s: String, _ font: NSFont, _ color: CGColor) -> CTLine {
         let a = NSAttributedString(string: s, attributes: [
@@ -91,6 +130,10 @@ open class FastRowView: NSTableRowView {
         /// Cell padding (each side) and the text's own inset inside it (NSTextField's 2 pt).
         public var pad: CGFloat
         public var textInset: CGFloat
+        /// Rich text instead of `text` / `font` / `color` (tag chips: coloured dots and names).
+        public var attributed: NSAttributedString?
+        /// A line box of this height centred in the row (FastLabel's), instead of the row's `lineBox` (NSTextField's).
+        public var centredBox: CGFloat?
 
         public struct Badge: Equatable {
             public var text: String
@@ -100,13 +143,33 @@ open class FastRowView: NSTableRowView {
         }
 
         public init(column: NSUserInterfaceItemIdentifier, text: String, font: NSFont, color: NSColor, right: Bool = false,
-                    badge: Badge? = nil, trailing: [NSImage] = [], tip: String? = nil, pad: CGFloat = 8, textInset: CGFloat = 2) {
+                    badge: Badge? = nil, trailing: [NSImage] = [], tip: String? = nil, pad: CGFloat = 8, textInset: CGFloat = 2,
+                    attributed: NSAttributedString? = nil, centredBox: CGFloat? = nil) {
             self.column = column; self.text = text; self.font = font; self.color = color; self.right = right
             self.badge = badge; self.trailing = trailing; self.tip = tip; self.pad = pad; self.textInset = textInset
+            self.attributed = attributed; self.centredBox = centredBox
         }
     }
 
-    public var cells: [Cell] = [] { didSet { if cells != oldValue { needsDisplay = true } } }
+    public var cells: [Cell] = [] { didSet { if cells != oldValue { needsDisplay = true; drawn = [:]; axTexts = nil } } }
+
+    // Accessibility: each drawn text is a static text element (VoiceOver reads the row; UI lint sees the text).
+    private var axTexts: [NSAccessibilityElement]?
+    open override func accessibilityChildren() -> [Any]? {
+        let views = super.accessibilityChildren() ?? []
+        if axTexts == nil {
+            axTexts = cells.enumerated().map { i, c in
+                let e = FastRowTextElement()
+                e.row = self; e.index = i
+                e.setAccessibilityRole(.staticText)
+                e.setAccessibilityValue(c.text)
+                e.setAccessibilityParent(self)
+                return e
+            }
+        }
+        return views + (axTexts ?? []).filter { drawn[($0 as! FastRowTextElement).index] != nil }
+    }
+    fileprivate func drawnRect(_ i: Int) -> NSRect { drawn[i] ?? .zero }
     /// The tooltip where no cell has one.
     public var rowTip: String?
     /// Text line box (NSTextField label height) the text sits in, centred in the row.
@@ -137,10 +200,12 @@ open class FastRowView: NSTableRowView {
         }
     }
 
+    /// Where each cell's text was last drawn (row coordinates): its accessibility element's frame.
+    private var drawn: [Int: NSRect] = [:]
     private func drawCells(_ table: NSTableView, _ ctx: CGContext, _ dirty: NSRect) {
         let h = bounds.height
         let flipped = isFlipped
-        for c in cells {
+        for (ci, c) in cells.enumerated() {
             let col = table.column(withIdentifier: c.column)
             guard col >= 0, !table.tableColumns[col].isHidden else { continue }
             let cr = table.rect(ofColumn: col)
@@ -169,11 +234,14 @@ open class FastRowView: NSTableRowView {
             let marksW = c.trailing.reduce(0) { $0 + gapW + $1.size.width }
             let avail = right - x - marksW
             guard avail > 4 else { continue }
-            let line = RowTextCache.shared.line(c.text, font: c.font, color: c.color.cgColor, width: avail)
+            let line = c.attributed.map { RowTextCache.shared.line($0, width: avail) }
+                ?? RowTextCache.shared.line(c.text, font: c.font, color: c.color.cgColor, width: avail)
             let lw = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
             let tx = c.right ? right - lw : x
-            let top = ((h - lineBox) / 2).rounded(.down)
-            drawLine(line, ctx, x: tx, top: top, box: lineBox, font: c.font, flipped: flipped)
+            let box = c.centredBox ?? lineBox
+            let top = c.centredBox != nil ? (h - box) / 2 : ((h - lineBox) / 2).rounded(.down)
+            drawLine(line, ctx, x: tx, top: top, box: box, font: c.font, flipped: flipped)
+            drawn[ci] = NSRect(x: x, y: flipped ? top : h - top - box, width: right - x, height: box)   // the text field's frame, as before
             var mx = tx + lw
             for img in c.trailing {
                 mx += gapW
@@ -290,6 +358,19 @@ extension FastRowView: NSViewToolTipOwner {
             guard v.height > 0 else { return }
             let want = v.insetBy(dx: 0, dy: -v.height).intersection(table.bounds)
             if !table.preparedContentRect.contains(want) { table.prepareContent(in: want) }
+        }
+    }
+}
+
+final class FastRowTextElement: NSAccessibilityElement {
+    weak var row: FastRowView?
+    var index = 0
+    override func accessibilityFrameInParentSpace() -> NSRect {
+        MainActor.assumeIsolated {
+            guard let row else { return .zero }
+            let r = row.drawnRect(index)
+            // Parent space is unflipped (origin bottom-left).
+            return row.isFlipped ? NSRect(x: r.minX, y: row.bounds.height - r.maxY, width: r.width, height: r.height) : r
         }
     }
 }

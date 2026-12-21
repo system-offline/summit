@@ -123,6 +123,30 @@ extension UIQA {
         }
     }
 
+    /// [aklib] The heart is drawn by the row: each row still exposes it as an accessibility button ("Like" /
+    /// "Unlike", pressable) at the heart's box, inside the Liked column.
+    @Test func drawnHeartIsAnAccessibilityButton() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let app = try Self.app(Route(.liked))
+            let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+            defer { h.close() }
+            await Task.yield()
+            h.pump(0.7)
+            let scroll = try #require(Self.tables(in: h.host).first)
+            let table = try #require(scroll.documentView as? NSTableView)
+            #expect(table.numberOfRows > 0)
+            let rv = try #require(table.rowView(atRow: 0, makeIfNecessary: true))
+            let kids = (rv.accessibilityChildren() ?? []).compactMap { $0 as? NSAccessibilityElement }
+            let heart = try #require(kids.first { $0.accessibilityRole() == .button })
+            #expect(heart.accessibilityLabel() == "Unlike" || heart.accessibilityLabel() == "Like")
+            let f = heart.accessibilityFrameInParentSpace()
+            #expect(f.width == 20 && f.height == 20, "heart box \(f)")
+            let col = table.column(withIdentifier: NSUserInterfaceItemIdentifier(TrackColumn.liked.rawValue))
+            if col >= 0 { #expect(table.rect(ofColumn: col).insetBy(dx: -0.5, dy: 0).contains(NSPoint(x: f.midX, y: table.rect(ofColumn: col).midY))) }
+        }
+    }
+
     // MARK: sidebar
 
     @Test func collapsedSidebarCanBeRestoredAndTopBarHasNoGap() async throws {

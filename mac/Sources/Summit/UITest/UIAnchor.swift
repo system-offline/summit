@@ -93,8 +93,19 @@ extension NSView {
     }
 }
 
+extension NSView {
+    /// [aklower] Names a part of an AppKit view that isn't a view of its own (a drawn button): `rect` in the view's
+    /// coordinates, read when a test asks.
+    func uiAnchor(_ id: String, rect: @escaping @MainActor () -> CGRect) {
+        guard UIAnchors.enabled else { return }
+        var list = (UIAnchors.appKit[id] ?? []).filter { $0.view != nil && $0.view !== self }   // [int] several per id (aklib)
+        list.append(UIAnchors.Weak(view: self, fit: false, rect: rect))
+        UIAnchors.appKit[id] = list
+    }
+}
+
 extension UIAnchors {
-    struct Weak { weak var view: NSView?; var fit = true }
+    struct Weak { weak var view: NSView?; var fit = true; var rect: (@MainActor () -> CGRect)? = nil }   // [int] aklib's list + aklower's rect
     static var appKit: [String: [Weak]] = [:]
 
     /// Copies every live, visible AppKit anchor's frame into `frames` (and its fitting size into `ideals`); drops dead
@@ -104,16 +115,16 @@ extension UIAnchors {
             let live = all.filter { $0.view != nil }
             if live.count != all.count { appKit[id] = live.isEmpty ? nil : live }
             // The shown one in the newest window (a closed test host's window can outlive it), latest registered first.
-            let shown = live.enumerated().filter { $0.element.view.map { $0.window != nil && !$0.isHiddenOrHasHiddenAncestor } ?? false }
+            let shown = live.enumerated().filter { $0.element.view.map { $0.window != nil && !$0.isHiddenOrVeiled } ?? false }
             let w = shown.max { a, b in
                 let wa = a.element.view?.window?.windowNumber ?? 0, wb = b.element.view?.window?.windowNumber ?? 0
                 return wa != wb ? wa < wb : a.offset < b.offset
             }?.element ?? live.last ?? Weak(view: nil)
-            guard let v = w.view, let win = v.window, !v.isHiddenOrHasHiddenAncestor else {
+            guard let v = w.view, let win = v.window, !v.isHiddenOrVeiled else {
                 if frames[id] != nil, owners[id] == nil { frames[id] = nil }
                 continue
             }
-            let r = v.convert(v.bounds, to: nil)   // window coordinates, bottom-left origin
+            let r = v.convert(w.rect?() ?? v.bounds, to: nil)   // window coordinates, bottom-left origin
             let h = win.contentView?.bounds.height ?? win.frame.height
             frames[id] = CGRect(x: r.minX, y: h - r.maxY, width: r.width, height: r.height)
             owners[id] = nil

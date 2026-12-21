@@ -20,6 +20,7 @@ public enum SummitFonts {
                 var err: Unmanaged<CFError>?
                 if CTFontManagerRegisterFontsForURL(f as CFURL, .process, &err) { registered.append(f.lastPathComponent) }
             }
+            Typo.dropFontCache()
             return
         }
     }
@@ -73,18 +74,32 @@ public enum Typo {
         }
     }
 
-    nonisolated(unsafe) private static var nsCache: [String: NSFont] = [:]
+    /// [aklib] Fonts by (family, size, weight, mono). Main thread: a plain dictionary, no lock (draw() calls this on
+    /// every display; the string key + lock cost 7.7 µs a call). Off main: its own locked dictionary.
+    /// Fonts were registered: lookups made before (system-font stand-ins) are made again.
+    static func dropFontCache() {
+        nsLock.withLock { nsCache.removeAll() }
+        if Thread.isMainThread { mainCache.removeAll() } else { DispatchQueue.main.async { mainCache.removeAll() } }
+    }
+    struct NSFontKey: Hashable { let family: String; let size: CGFloat; let weight: CGFloat; let mono: Bool }
+    nonisolated(unsafe) private static var mainCache: [NSFontKey: NSFont] = [:]
+    nonisolated(unsafe) private static var nsCache: [NSFontKey: NSFont] = [:]
     private static let nsLock = NSLock()
 
     /// `family` as SwiftUI's `.custom(family, size: size).weight(weight)` (+ `.monospacedDigit()` with `mono`) draws it.
     public static func nsFont(_ family: String, _ size: CGFloat, weight: NSFont.Weight = .regular, mono: Bool = false) -> NSFont {
         let sz = swiftUISize(size)
-        let key = "\(family)|\(sz)|\(weight.rawValue)|\(mono)"
-        if let f = nsLock.withLock({ nsCache[key] }) { return f }
-        // Not cached when the font isn't registered (yet): a later call finds it.
+        let key = NSFontKey(family: family, size: sz, weight: weight.rawValue, mono: mono)
+        let main = Thread.isMainThread
+        if main { if let f = mainCache[key] { return f } }
+        if let f = nsLock.withLock({ nsCache[key] }) { if main { mainCache[key] = f }; return f }
+        // Not registered (yet): the system font, cached until fonts are registered (`dropFontCache`), so a family that
+        // is missing doesn't make a new font on every draw.
         guard let base = NSFont(name: family, size: sz) else {
-            let f = NSFont.systemFont(ofSize: sz, weight: weight)
-            return mono ? NSFont.monospacedDigitSystemFont(ofSize: sz, weight: weight) : f
+            let f = mono ? NSFont.monospacedDigitSystemFont(ofSize: sz, weight: weight) : NSFont.systemFont(ofSize: sz, weight: weight)
+            nsLock.withLock { nsCache[key] = f }
+            if main { mainCache[key] = f }
+            return f
         }
         var attrs: [NSFontDescriptor.AttributeName: Any] = [:]
         let axes = (CTFontCopyVariationAxes(base as CTFont) as? [[String: Any]]) ?? []
@@ -104,6 +119,7 @@ public enum Typo {
             f = NSFont(descriptor: d, size: sz) ?? f
         }
         nsLock.withLock { nsCache[key] = f }
+        if main { mainCache[key] = f }
         return f
     }
 
