@@ -98,7 +98,7 @@ extension UIQA {
     @Test func swiftUISurfacesUseTheTagMenuBuilder() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/Summit").standardized
         let surfaces = ["Perform/AppKit/PKDeckView.swift", "Perform/PerformBrowserPaneView.swift", "Downloads/DLList.swift", "Tree/TreeStage.swift", "Search/SearchScreen.swift",
-                        "Library/TrackRows.swift", "Shell/PlayerBar.swift", "Lighting/LightShowsPanel.swift", "Tagging/LoudnessView.swift",
+                        "Library/TrackRows.swift", "Shell/ShellPlayerBar.swift", "Lighting/LightShowsPanel.swift", "Tagging/LoudnessView.swift",
                         "Map/MapModel.swift", "Map/MapPanel.swift", "Tree/TreeScreen.swift", "Playlists/PlaylistDetail.swift",
                         "Perform/PerformBrowser.swift", "Library/LibraryScreen.swift", "Library/ArtistsPane.swift"]
         let builders = ["TagsUI.shared.menuItems(", "trackMenu(", "trackContextMenu(", "actions.menu(", "LibraryActions(model: model).menu("]

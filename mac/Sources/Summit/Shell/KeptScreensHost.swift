@@ -218,10 +218,11 @@ struct ScreenFillLayout: Layout {
         }
         registerLibrary()   // [aklib] Library + Liked
         registerSearch()   // [aksearch] Search
+        registerControllers()   // [akdecks] Controllers
         ShellScreens.register(.playlists) { app, router in PlaylistsPrewarm.take(app) ?? PlaylistsViewController(app: app, router: router) }   // [akplaylists]
         prewarmers = [{ app, router, container in PlaylistsPrewarm.schedule(app: app, router: router, container: container, after: 0) }]   // [akplaylists]
         // [int] Built ahead, in this order: Lighting (aklight: its parts then come one `Prewarm.next` pass each), Library
         // (aklib), Search (aksearch), Perform (when launch shows another screen). Playlists warms itself (above).
-        ahead = [.lighting, .library, .search, .perform].filter { has($0) }
+        ahead = [.lighting, .library, .search, .perform, .controllers].filter { has($0) }   // [akdecks] + Controllers
     }
 }

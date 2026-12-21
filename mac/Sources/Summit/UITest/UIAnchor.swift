@@ -98,14 +98,14 @@ extension NSView {
     /// coordinates, read when a test asks.
     func uiAnchor(_ id: String, rect: @escaping @MainActor () -> CGRect) {
         guard UIAnchors.enabled else { return }
-        var list = (UIAnchors.appKit[id] ?? []).filter { $0.view != nil && $0.view !== self }
+        var list = (UIAnchors.appKit[id] ?? []).filter { $0.view != nil && $0.view !== self }   // [int] several per id (aklib)
         list.append(UIAnchors.Weak(view: self, fit: false, rect: rect))
         UIAnchors.appKit[id] = list
     }
 }
 
 extension UIAnchors {
-    struct Weak { weak var view: NSView?; var fit = true; var rect: (@MainActor () -> CGRect)? = nil }
+    struct Weak { weak var view: NSView?; var fit = true; var rect: (@MainActor () -> CGRect)? = nil }   // [int] aklib's list + aklower's rect
     static var appKit: [String: [Weak]] = [:]
 
     /// Copies every live, visible AppKit anchor's frame into `frames` (and its fitting size into `ideals`); drops dead
