@@ -123,7 +123,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
                 // Then Liked's (its own sidebar entry). (A prebuilt hidden pane used to add ~23 ms to every later
                 // switch: its table's fit wrote UserDefaults.standard; TrackColumnPrefs now.)
                 if ProcessInfo.processInfo.environment["AKLIB_NOLIKEDWARM"] == nil {
-                    Prewarm.idle("liked pane") { [weak self] in self?.warmLikedStep() ?? false }
+                    queueLikedStep()
                 }
             }
             }
@@ -282,6 +282,15 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         for (s, full) in likedRows { s.setFrameSize(NSSize(width: s.frame.width, height: full)) }
         if !likedRows.isEmpty { likedPane?.needsLayout = true }
         likedRows = []
+    }
+    /// [aklight] One named Prewarm step per stage (make, fill, layout, rows), each measured on its own.
+    private func queueLikedStep() {
+        let name = ["liked make", "liked fill", likedStaged ? "liked layout" : "liked rows"][min(likedWarmStage, 2)]
+        Prewarm.idle(name) { [weak self] in
+            guard let self else { return false }
+            if self.warmLikedStep() { self.queueLikedStep() }
+            return false
+        }
     }
     private func warmLikedStep() -> Bool {
         guard !shown else { return false }
