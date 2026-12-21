@@ -54,6 +54,7 @@ pub mod motif; // [motif] one idea per track, sections as its variations
 pub mod ideas; // [ideas] auto building blocks (LIGHTING_SCHEMES.md › Ideas)
 pub mod pixels; // [pixels] pixel-bar effects (LIGHTING_PIXELS.md)
 pub mod spatial; // [spatial] wedge sweeps + pixel families (LIGHTING_SCHEMES.md › Spatial families)
+pub mod rows; // [rows] the Generate sheet's Effects rows: one Auto / On / Off per family of light (rows.rs)
 pub mod motion; // [motion] motion vocabulary across wedges + bars, the motion measure (LIGHTING_MOTION.md)
 pub mod accents; // [accents] accent punctuation: cues on off-beat stabs, shouts, impacts… (LIGHTING_ACCENTS.md)
 pub mod buildsync; // [buildfix] section starts on the beat the level steps: builds never run into the next section

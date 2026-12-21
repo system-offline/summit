@@ -311,20 +311,47 @@ struct LColorSetControl: View {
 /// "Colour set: [None ▾]": Generate also makes the show in each of the set's themes (about a millisecond each).
 struct LColorSetPicker: View {
     @Binding var p: LightGenParams
+    /// [rows] one line inside the Generate sheet's Colours section: no label column, the help as a tooltip
+    var inline = false
     private var cs: LColorSets { LColorSets.shared }
 
     var body: some View {
+        if inline { line } else { full }
+    }
+
+    private var line: some View {
+        HStack(spacing: Tokens.s2) {
+            Text(L("cs.sheet.inline", en: "Colour set")).font(Typo.small).foregroundStyle(Tokens.muted)
+            menu
+            if let s = chosen {
+                ForEach(s.themes) { t in
+                    HStack(spacing: 3) { LColorStrip(colors: t.colors, size: 8); Text(t.name).font(Typo.small).foregroundStyle(Tokens.muted) }
+                        .fixedSize()
+                }
+            }
+        }
+        .lineLimit(1)
+        .frame(height: 18, alignment: .leading)
+        .help(help)
+        .onAppear { cs.ensureLoaded() }
+    }
+
+    private var menu: some View {
+        Menu {
+            Button(L("cs.none", en: "None: each show's own colours")) { p.colorset = "" }
+            if !cs.sets.isEmpty { Divider() }
+            ForEach(cs.sets) { s in Button(s.name) { p.colorset = s.id } }
+        } label: { Text(chosen?.name ?? L("cs.noneS", en: "None")) }
+        .menuStyle(.borderlessButton).fixedSize()
+        .uiAnchor("light.sheet.colorset")
+    }
+
+    private var full: some View {
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
             Text(L("cs.sheet.title", en: "Colour set")).labelStyle(10).frame(width: 110, alignment: .leading)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: Tokens.s2) {
-                    Menu {
-                        Button(L("cs.none", en: "None: each show's own colours")) { p.colorset = "" }
-                        if !cs.sets.isEmpty { Divider() }
-                        ForEach(cs.sets) { s in Button(s.name) { p.colorset = s.id } }
-                    } label: { Text(chosen?.name ?? L("cs.noneS", en: "None")) }
-                    .menuStyle(.borderlessButton).fixedSize()
-                    .uiAnchor("light.sheet.colorset")
+                    menu
                     if let s = chosen {
                         ForEach(s.themes) { t in
                             HStack(spacing: 3) { LColorStrip(colors: t.colors, size: 8); Text(t.name).font(Typo.small).foregroundStyle(Tokens.muted) }
