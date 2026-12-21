@@ -15,7 +15,11 @@ struct SelectableLabel: NSViewRepresentable {
     var truncation: NSLineBreakMode = .byTruncatingTail
 
     final class Field: NSTextField {
+        var applied = ""
         override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+        // A selectable NSTextField invalidates its (unused) intrinsic size on its own (cursor / selection updates):
+        // never pass that up, SwiftUI would lay out the screen.
+        override func invalidateIntrinsicContentSize() {}
     }
 
     func makeNSView(context: Context) -> Field {
@@ -29,11 +33,16 @@ struct SelectableLabel: NSViewRepresentable {
     }
     func updateNSView(_ f: Field, context: Context) { apply(f) }
     private func apply(_ f: Field) {
+        // Only on a real change (a poll re-evaluates the section with the same values: touch nothing then).
+        let key = "\(text)|\(font.fontName)|\(font.pointSize)|\(color.usingColorSpace(.sRGB)?.description ?? "")|\(lines)|\(truncation.rawValue)"
+        guard f.applied != key else { return }
+        f.applied = key
         if f.stringValue != text { f.stringValue = text }
-        if f.font != font { f.font = font }
-        if f.textColor != color { f.textColor = color }
-        if f.maximumNumberOfLines != lines { f.maximumNumberOfLines = lines; f.cell?.wraps = lines != 1 }
-        if f.lineBreakMode != truncation { f.lineBreakMode = truncation }
+        f.font = font
+        f.textColor = color
+        f.maximumNumberOfLines = lines
+        f.cell?.wraps = lines != 1
+        f.lineBreakMode = truncation
         f.cell?.truncatesLastVisibleLine = true
     }
     func sizeThatFits(_ p: ProposedViewSize, nsView f: Field, context: Context) -> CGSize? {

@@ -135,9 +135,9 @@ struct SyncNote: View {
     let text: String
     var kind: Kind = .info
     var body: some View {
-        // [akshell] AppKit selectable text: `.textSelection` re-laid out an idle Settings screen once a second.
-        SelectableLabel(text: text, font: Typo.nsBody(12), color: NSColor(color), lines: 0, truncation: .byWordWrapping)
+        Text(text).font(Typo.body(12)).foregroundStyle(color)
             .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
     }
     var color: Color {
         switch kind { case .info: return Tokens.muted; case .error: return Tokens.danger; case .ok: return Tokens.green; case .warn: return Color(syncHex: 0xFFC46B) }
