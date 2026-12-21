@@ -298,6 +298,12 @@ struct PerformBrowserTable: NSViewRepresentable {
 
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
+        /// [aklower] A column edge dragged by the user: its share is kept (PerformColumnWeights).
+        func tableViewColumnDidResize(_ n: Notification) {
+            guard let t = table, let hv = t.headerView, hv.resizedColumn >= 0 else { return }
+            PerformColumnWeights.noteUserResize(t)
+        }
+
         func bpmOK(_ t: Track) -> Bool { p.match.map { performBPMMatches(t.bpm.map(Double.init), $0.bpm) } ?? false }
         func keyOK(_ t: Track) -> Bool { p.match.map { PerformCamelot.compatible(t.key, $0.key) } ?? false }
         /// [shift-match]
@@ -572,10 +578,8 @@ final class PerformBrowserNSTable: NSTableView {
         if k != columnsKey { columnsKey = k; FastRowView.invalidate(self) }
     }
 
-    override func drawBackground(inClipRect clipRect: NSRect) {
-        NSTokens.bg.setFill()
-        clipRect.fill()
-    }
+    // [aklower] No drawBackground(inClipRect:) override: with one, AppKit CPU-paints every strip a scroll uncovers into
+    // the table's layer (CABackingStoreUpdate). `backgroundColor` (NSTokens.bg) gives the same look as a layer colour.
 }
 
 final class PerformBrowserRowView: FastRowView {
@@ -842,13 +846,64 @@ final class PerformFitScrollView: NSScrollView {
         guard let t = documentView as? NSTableView else { return }
         let w = contentView.bounds.width
         t.tableColumn(withIdentifier: .init(PerformBrowserColumn.tags.rawValue))?.isHidden = !tagsWanted || w < 860   // [tagui] Tags go first
-        MainActor.assumeIsolated { (t as? PerformBrowserNSTable)?.coordinator?.fitColumns(width: w) }   // [fixperf]
-        let total = t.tableColumns.filter { !$0.isHidden }.reduce(0) { $0 + $1.width }
-        if abs(w - lastWidth) > 0.5 || abs(total - w) > 1 {
-            lastWidth = w
-            t.sizeToFit()
+        let c = MainActor.assumeIsolated { (t as? PerformBrowserNSTable)?.coordinator }
+        MainActor.assumeIsolated { c?.fitColumns(width: w) }   // [fixperf]
+        let visible = t.tableColumns.filter { !$0.isHidden }
+        let total = visible.reduce(0) { $0 + $1.width }
+        let key = visible.map(\.identifier.rawValue).joined(separator: ",")
+        if abs(w - lastWidth) > 0.5 || abs(total - w) > 1 || key != lastColumns {
+            lastWidth = w; lastColumns = key
+            if MainActor.assumeIsolated({ c?.p.shiftColumn ?? false }) { t.sizeToFit() }   // Shift match fits its own way
+            else { Self.distribute(t, width: w) }
         }
     }
+    private var lastColumns = ""
+
+    /// [aklower] The flexible columns (Title, Artist, Genre, Tags) share the width left by the fixed ones in proportion
+    /// to their weights (the defaults 220 : 150 : 96 : 150, or the user's last drag), each at least its minimum; Title
+    /// takes the rounding. Never from saved widths: the browser's autosaved widths are shared with Lighting's narrow
+    /// browser (and a pane built narrow) and left Title at its minimum with Artist taking everything.
+    @MainActor static func distribute(_ t: NSTableView, width w: CGFloat) {
+        let flexIDs: [PerformBrowserColumn] = [.title, .artist, .genre, .tags]
+        let visible = t.tableColumns.filter { !$0.isHidden }
+        let flex = visible.filter { c in flexIDs.contains { $0.rawValue == c.identifier.rawValue } }
+        guard !flex.isEmpty else { return }
+        let fixed = visible.filter { !flex.contains($0) }.reduce(0) { $0 + $1.width }
+        let pool = max(0, w - fixed)
+        let weights = flex.map { PerformColumnWeights.weight($0.identifier.rawValue) }
+        let sum = max(1, weights.reduce(0, +))
+        var widths = zip(flex, weights).map { c, wt in max(c.minWidth, (pool * wt / sum).rounded(.down)) }
+        // Mins pushed the total over: take the excess back from the widest above their minimums.
+        var over = widths.reduce(0, +) - pool
+        while over > 0.5 {
+            guard let i = widths.indices.filter({ widths[$0] > flex[$0].minWidth + 0.5 }).max(by: { widths[$0] < widths[$1] }) else { break }
+            let take = min(over, widths[i] - flex[i].minWidth)
+            widths[i] -= take; over -= take
+        }
+        // Rounding: Title (else the first) takes what's left.
+        let rest = pool - widths.reduce(0, +)
+        if rest > 0, let ti = flex.firstIndex(where: { $0.identifier.rawValue == "title" }) ?? flex.indices.first { widths[ti] += rest }
+        for (c, wv) in zip(flex, widths) where abs(c.width - wv) > 0.25 { c.width = wv }
+    }
+}
+
+/// [aklower] Weights of the browser's flexible columns: the defaults, or the shares the user dragged them to.
+@MainActor enum PerformColumnWeights {
+    static let key = "perform.colWeights"
+    static let defaults: [String: CGFloat] = ["title": 220, "artist": 150, "genre": 96, "tags": 150]
+    private static var cache: [String: CGFloat]?
+    static func weight(_ id: String) -> CGFloat {
+        if cache == nil { cache = (FastPrefs.store.dictionary(forKey: key) as? [String: Double]).map { $0.mapValues { CGFloat($0) } } ?? [:] }
+        return cache?[id] ?? defaults[id] ?? 100
+    }
+    /// The user dragged a column edge: the flexible columns' widths become the weights.
+    static func noteUserResize(_ t: NSTableView) {
+        var w = cache ?? [:]
+        for c in t.tableColumns where !c.isHidden && defaults[c.identifier.rawValue] != nil { w[c.identifier.rawValue] = c.width }
+        cache = w
+        FastPrefs.store.set(w.mapValues { Double($0) }, forKey: key)
+    }
+    static func reset() { cache = nil }
 }
 
 // MARK: - header (same look as SummitUI's TrackTable header: uppercase tracked labels, hairlines, no filled bar)
