@@ -698,6 +698,9 @@ final class ZLRun {
         let branch = T.env["SUMMIT_ZEROLAG_LABEL"] ?? "local build"
         func f1(_ v: Double) -> String { String(format: "%.1f", v) }
         var md = "# Zero-lag proof — \(branch)\n\n"
+        // [aklib] The machine's load while measuring (other agents building / testing): runs on a loaded machine apart.
+        var load = [Double](repeating: 0, count: 3)
+        if getloadavg(&load, 3) == 3 { md += String(format: "Load average (1 / 5 / 15 min): %.2f / %.2f / %.2f on %d cores.\n\n", load[0], load[1], load[2], ProcessInfo.processInfo.activeProcessorCount) }
         md += "\(ISO8601DateFormatter().string(from: started)) · optimized build: \(Self.optimized ? "yes" : "NO (debug: numbers not valid)") · built-in display 120 Hz, visible window · "
         md += "load avg \(f1(load0)) → \(f1(l[0])) (\(ProcessInfo.processInfo.activeProcessorCount) cores)\n\n"
         md += "Scenario: 4 decks playing, key lock + sync, Beat FX (echo, reverb) + colour FX, FX panel open, lighting High, 100,000 tracks, 200 playlists, 300 tags, stem-separation stand-in load. Synthetic NSEvents through AppKit's event path.\n\n"
