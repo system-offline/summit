@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
         let t0 = Date()
         SummitFonts.register()
+        KeyLoop.install()   // [aklower] text fields skip AppKit's AutoFill key-view walk on focus (SummitUI/FlatSearchBox.swift)
         LayoutTrace.startIfRequested()   // [uifix] SUMMIT_LAYOUT_TRACE=1: who asks for layout
         VizRenderer.prewarmInBackground()   // [aklight] the lighting stage's shaders, off the main thread (first Lighting visit)
         if ProcessInfo.processInfo.environment["SUMMIT_FRAME_TIMER"] != nil { FrameDriver.useTimer = true }   // [uifix] perf runs with the window hidden

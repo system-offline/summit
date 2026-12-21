@@ -208,7 +208,6 @@ import SwiftUI
         if pending != nil { commitNow() }
     }
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
-        if sel == #selector(NSResponder.insertTab(_:)) || sel == #selector(NSResponder.insertBacktab(_:)) { KeyLoop.willTab() }
         let key: FlatSearchKey? = sel == #selector(NSResponder.moveUp(_:)) ? .up : sel == #selector(NSResponder.moveDown(_:)) ? .down
             : sel == #selector(NSResponder.insertNewline(_:)) ? .return : sel == #selector(NSResponder.cancelOperation(_:)) ? .escape : nil
         if let key { commitNow(); if onKey(key) { return true } }
@@ -248,33 +247,53 @@ public enum FlatSearchKey: Sendable { case up, down, `return`, escape }
     }
     override public func textDidChange(_ n: Notification) { super.textDidChange(n); box?.textChanged() }
     override public func textDidEndEditing(_ n: Notification) { super.textDidEndEditing(n); box?.endedEditing() }
-    override public var nextValidKeyView: NSView? { KeyLoop.next(self) { super.nextValidKeyView } }
-    override public var previousValidKeyView: NSView? { KeyLoop.previous(self) { super.previousValidKeyView } }
 }
 
 /// [aklower] Focusing a text field runs AppKit's password-AutoFill heuristic (`NSAutoFillHeuristicController`): on the
 /// next run-loop turn it asks the field for its previous and next valid key views, and with no explicit key loop AppKit
 /// finds them by gathering and geometrically sorting every view in the window. In Perform's window that was about half
-/// of a click-to-focus (2-4 ms, more under load): the typing scenarios' one long frame. Search fields are never
-/// credentials, so outside a real Tab / Shift-Tab they answer from their explicit key loop only (`nextKeyView`), and the
-/// full search runs only when the user tabs (`KeyLoop.tabbing`, set by the field editor's insertTab / insertBacktab).
+/// of a click-to-focus (2-4 ms, more under load): the typing scenarios' one long frame.
+///
+/// `KeyLoop.install()` (at launch) gives every NSTextField (AppKit subclasses, NSSearchField, the fields behind SwiftUI's
+/// TextField, alert accessory fields) a cheap answer: its explicit key loop (`nextKeyView` / `previousKeyView`) only.
+/// AppKit's full answer still runs when it matters: while a Tab / Shift-Tab key is being handled (the focus moves along
+/// the key-view loop then), and wherever `cheap` is off. Nothing to adopt per class.
 @MainActor public enum KeyLoop {
-    /// True while a Tab / Shift-Tab moves the focus (the window asks for the real key-view neighbours then).
-    public static var tabbing = false
-    /// Off: always AppKit's full answer (tests compare).
+    /// Off: always AppKit's full answer (A/B in tests).
     public static var cheap = true
-    /// The field editor is about to move the focus (insertTab / insertBacktab): the real answer until the next turn.
-    public static func willTab() {
-        tabbing = true
-        RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { tabbing = false } }
+    private static var installed = false
+
+    /// Tab / Shift-Tab being handled (the event AppKit is dispatching): the real key-view neighbours are wanted.
+    static var wantsFull: Bool {
+        guard cheap else { return true }
+        guard let e = NSApp.currentEvent, e.type == .keyDown else { return false }
+        return e.keyCode == 48 || e.charactersIgnoringModifiers == "\t" || e.charactersIgnoringModifiers == "\u{19}"
     }
-    public static func next(_ v: NSView, _ full: () -> NSView?) -> NSView? {
-        if !cheap || tabbing { return full() }
-        return v.nextKeyView.flatMap { $0.canBecomeKeyView ? $0 : nil }
-    }
-    public static func previous(_ v: NSView, _ full: () -> NSView?) -> NSView? {
-        if !cheap || tabbing { return full() }
-        return v.previousKeyView.flatMap { $0.canBecomeKeyView ? $0 : nil }
+
+    /// Once, on the main thread, before windows show (AppDelegate and AppModel call it; idempotent).
+    public static func install() {
+        guard !installed else { return }
+        installed = true
+        for (sel, next) in [(#selector(getter: NSView.nextValidKeyView), true), (#selector(getter: NSView.previousValidKeyView), false)] {
+            guard let viewMethod = class_getInstanceMethod(NSView.self, sel) else { continue }
+            // NSTextField's own implementation if it has one (as a method of that class), else NSView's.
+            var count: UInt32 = 0
+            let own = class_copyMethodList(NSTextField.self, &count).map { list -> Method? in
+                defer { free(list) }
+                return (0..<Int(count)).map { list[$0] }.first { method_getName($0) == sel }
+            } ?? nil
+            typealias Getter = @convention(c) (AnyObject, Selector) -> Unmanaged<NSView>?
+            let original = unsafeBitCast(method_getImplementation(own ?? viewMethod), to: Getter.self)
+            let block: @convention(block) (NSTextField) -> NSView? = { field in
+                MainActor.assumeIsolated {
+                    if wantsFull { return original(field, sel)?.takeUnretainedValue() }
+                    let k = next ? field.nextKeyView : field.previousKeyView
+                    return k.flatMap { $0.canBecomeKeyView ? $0 : nil }
+                }
+            }
+            let imp = imp_implementationWithBlock(block)
+            if let own { method_setImplementation(own, imp) } else { class_addMethod(NSTextField.self, sel, imp, method_getTypeEncoding(viewMethod)) }
+        }
     }
 }
 
