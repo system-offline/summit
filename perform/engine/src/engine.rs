@@ -83,10 +83,78 @@ struct DeckMeta {
 }
 
 
+/// [perf] What a frame read needs of a deck's load metadata (Copy, published lock-free).
+#[derive(Clone, Copy, Default)]
+struct MetaLite {
+    status: DeckStatus,
+    gen: u64,
+    load_ms: f64,
+    duration: f64,
+}
+
+type MetaArr = [DeckMeta; crate::command::DECKS];
+
+/// [perf] Deck metadata: writers serialise on the mutex as before; every guard publishes the
+/// frame-relevant part to a seqlock when it drops, so `Engine::frame` never takes the mutex.
+struct MetaCell {
+    m: Mutex<MetaArr>,
+    lite: crate::seqlock::SeqLock<[MetaLite; crate::command::DECKS]>,
+}
+
+struct MetaGuard<'a> {
+    g: std::sync::MutexGuard<'a, MetaArr>,
+    lite: &'a crate::seqlock::SeqLock<[MetaLite; crate::command::DECKS]>,
+}
+
+impl MetaCell {
+    fn new(v: MetaArr) -> MetaCell {
+        let c = MetaCell { m: Mutex::new(v), lite: crate::seqlock::SeqLock::new(Default::default()) };
+        drop(c.lock());
+        c
+    }
+    fn lock(&self) -> std::sync::LockResult<MetaGuard<'_>> {
+        match self.m.lock() {
+            Ok(g) => Ok(MetaGuard { g, lite: &self.lite }),
+            Err(p) => Err(std::sync::PoisonError::new(MetaGuard { g: p.into_inner(), lite: &self.lite })),
+        }
+    }
+    fn read_lite(&self) -> [MetaLite; crate::command::DECKS] {
+        self.lite.read()
+    }
+}
+
+impl std::ops::Deref for MetaGuard<'_> {
+    type Target = MetaArr;
+    fn deref(&self) -> &MetaArr {
+        &self.g
+    }
+}
+impl std::ops::DerefMut for MetaGuard<'_> {
+    fn deref_mut(&mut self) -> &mut MetaArr {
+        &mut self.g
+    }
+}
+impl Drop for MetaGuard<'_> {
+    fn drop(&mut self) {
+        // Single writer: we hold the mutex.
+        self.lite.write(std::array::from_fn(|i| {
+            let m = &self.g[i];
+            MetaLite {
+                status: DeckStatus::from_name(m.status),
+                gen: m.gen,
+                load_ms: m.load_ms.unwrap_or(f64::NAN),
+                duration: m.track.as_ref().map(|t| t.duration()).unwrap_or(0.0),
+            }
+        }));
+    }
+}
+
 pub(crate) struct Inner {
     sr: u32,
     core: Mutex<CoreHandle>,
-    meta: Mutex<[DeckMeta; crate::command::DECKS]>,
+    /// [perf] Lock-free copy of the audio thread's snapshot (frame reads, MIDI mapping).
+    snap: Arc<crate::seqlock::SeqLock<crate::state::Snapshot>>,
+    meta: MetaCell,
     pub(crate) mapper: Mutex<Mapper>,
     pub(crate) output: Arc<OutputShared>,
     pub(crate) stop: AtomicBool,
@@ -111,7 +179,7 @@ pub struct Engine {
 
 impl Inner {
     pub(crate) fn snapshot(&self) -> crate::state::Snapshot {
-        self.core.lock().unwrap_or_else(|e| e.into_inner()).snapshot()
+        self.snap.read() // [perf] no lock: never waits on loads, commands or garbage
     }
 
     /// Commands from a controller (XDJ-AZ thread).
@@ -224,10 +292,12 @@ impl Engine {
             .recv_timeout(Duration::from_secs(10))
             .map_err(|_| "audio output did not start".to_string())??;
 
+        let snap = handle.snap_shared.clone();
         let inner = Arc::new(Inner {
             sr,
             core: Mutex::new(handle),
-            meta: Mutex::new(std::array::from_fn(|_| DeckMeta { status: "empty", ..Default::default() })),
+            snap,
+            meta: MetaCell::new(std::array::from_fn(|_| DeckMeta { status: "empty", ..Default::default() })),
             mapper: Mutex::new(Mapper::new()),
             output: output.clone(),
             stop: AtomicBool::new(false),
@@ -596,17 +666,17 @@ impl Engine {
         let mut snap = self.inner.snapshot();
         let mut f = Frame { sample_rate: self.inner.sr, ..Default::default() };
         {
-            let meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
+            let meta = self.inner.meta.read_lite(); // [perf] lock-free
             for i in 0..crate::command::DECKS {
                 let m = &meta[i];
                 let s = &mut snap.decks[i];
-                let mut status = DeckStatus::from_name(m.status);
+                let mut status = m.status;
                 if status == DeckStatus::Ready && s.gen != m.gen {
                     status = DeckStatus::Loading;
                 }
                 let live = s.gen == m.gen && s.loaded;
                 if !live {
-                    s.duration = m.track.as_ref().map(|t| t.duration()).unwrap_or(0.0);
+                    s.duration = m.duration;
                     s.position = 0.0;
                     s.playing = false;
                     s.running = false;
@@ -624,7 +694,7 @@ impl Engine {
                 }
                 f.status[i] = status;
                 f.load_gen[i] = m.gen;
-                f.load_ms[i] = m.load_ms.unwrap_or(f64::NAN);
+                f.load_ms[i] = m.load_ms;
             }
         }
         f.snap = snap;

@@ -95,6 +95,7 @@ pub struct Core {
     rx: Consumer<Msg>,
     garbage: Producer<Garbage>,
     snap_in: triple_buffer::Input<Snapshot>,
+    snap_seq: Arc<crate::seqlock::SeqLock<Snapshot>>,
     buf: [Vec<f32>; DECKS],
     measure: bool,
     /// Tempo master deck (CDJ MASTER); picked automatically when none is set or it stops.
@@ -150,6 +151,8 @@ pub struct CoreHandle {
     pub tx: Producer<Msg>,
     pub garbage: Consumer<Garbage>,
     pub snap: triple_buffer::Output<Snapshot>,
+    /// [perf] The same snapshot through a seqlock: any thread reads it without a lock.
+    pub snap_shared: Arc<crate::seqlock::SeqLock<Snapshot>>,
     /// [rec] The recording tap's shared side.
     pub rec: Arc<crate::record::TapShared>,
 }
@@ -187,6 +190,7 @@ impl Core {
         let (tx, rx) = RingBuffer::new(1024);
         let (gtx, grx) = RingBuffer::new(64);
         let (snap_in, snap_out) = triple_buffer::triple_buffer(&Snapshot::default());
+        let snap_seq = Arc::new(crate::seqlock::SeqLock::new(Snapshot::default()));
         let sr = sample_rate as f32;
         let (xa, xb) = crossfader_gains(0.5);
         let mut core = Core {
@@ -212,6 +216,7 @@ impl Core {
             rx,
             garbage: gtx,
             snap_in,
+            snap_seq: snap_seq.clone(),
             buf: std::array::from_fn(|_| vec![0.0; 2 * MAX_BLOCK]),
             measure: true,
             master: None,
@@ -238,7 +243,7 @@ impl Core {
         }
         core.publish();
         let rec = core.rec.shared();
-        (core, CoreHandle { tx, garbage: grx, snap: snap_out, rec })
+        (core, CoreHandle { tx, garbage: grx, snap: snap_out, snap_shared: snap_seq, rec })
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -1093,6 +1098,7 @@ impl Core {
             colour: self.colour_snap(),
             meters: self.meters.snap(),
         };
+        self.snap_seq.write(snap);
         self.snap_in.write(snap);
     }
 }

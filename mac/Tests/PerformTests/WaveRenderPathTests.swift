@@ -120,13 +120,10 @@ import Testing
         stop.value = true
         print("[perfwave] snapshot + smoothed playhead, 8 decks playing + loads: avg \(String(format: "%.2f", sum / Double(n) * 1e6)) µs, worst \(String(format: "%.1f", worst * 1e6)) µs, \(over1ms) calls > 1 ms (\(sink > -1))")
         #expect(sum / Double(n) < 50e-6)
-        #expect(Double(over1ms) / Double(n) < 1e-4, "\(over1ms) of \(n) frame reads took > 1 ms")
-        // Known (engine side, reported): during loads a read can wait up to ~16 ms behind the engine's `meta` mutex
-        // (the decode thread / load_with_gen hold it while replacing a deck's DeckMeta) or be preempted by the decode
-        // threads. Never the audio thread's lock; ≥ 99.99 % of reads stay under 1 ms.
-        withKnownIssue("frame read can wait behind the engine's meta mutex during loads", isIntermittent: true) {
-            #expect(worst < 2e-3, "a frame read waited \(worst * 1000) ms")
-        }
+        #expect(over1ms == 0, "\(over1ms) of \(n) frame reads took > 1 ms")
+        // The engine publishes the snapshot and deck metadata through seqlocks (perfaudio): a frame read takes no lock,
+        // so a load (decode, track swap, freeing the old track) can't make it wait.
+        #expect(worst < 1e-3, "a frame read took \(worst * 1000) ms")
     }
 
     static func wav() -> String {
