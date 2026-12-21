@@ -59,7 +59,7 @@ extension UIQA {
         let own0 = UICountingHost.own
         for s in kept {
             var times: [Double] = []
-            for away in [Screen.settings, .downloads, .controllers] where away != s {
+            for away in [Screen.settings, .sync, .controllers] where away != s {
                 app.router.go(away); _ = ScreenRevisitTests.settle(h); h.pump(0.12)
                 app.router.go(s)
                 times.append(ScreenRevisitTests.settle(h))
@@ -439,7 +439,7 @@ extension UIQA {
         }
         var rows: [String] = []
         var worst = 0.0
-        for scr in [Screen.settings, .sync, .downloads, .library, .controllers] {
+        for scr in [Screen.settings, .sync, .library, .controllers] {
             app.router.go(scr); _ = ScreenRevisitTests.settle(h); h.pump(0.6)
             let field = try #require(find(h.window.contentView!))
             h.window.makeFirstResponder(field); _ = ScreenRevisitTests.settle(h); h.pump(0.2)

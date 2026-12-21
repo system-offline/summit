@@ -117,7 +117,7 @@ extension UIQA {
             defer { for d in 0..<PerformModel.maxDecks where m.decks[d].playing { m.togglePlay(d) } }
             var rows: [String] = []
             var worstKey = 0.0
-            let screens: [Screen] = [.map, .discover, .tree, .settings, .downloads, .controllers, .sync, .tagging]
+            let screens: [Screen] = [.map, .discover, .tree, .settings, .controllers, .sync, .tagging]
             for s in screens {
                 app.router.go(s); h.pump(0.5)
                 h.window.makeFirstResponder(nil); h.pump(0.1)

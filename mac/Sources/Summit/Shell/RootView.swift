@@ -34,7 +34,6 @@ enum ScreenHost {
         case .perform: PerformScreen()
         case .lighting: LightScreen()
         case .controllers: CtlScreen()   // Controllers agent
-        case .downloads: DLScreen()   // [downloads]
         case .sync: SyncScreen()
         case .settings: SettingsScreen()
         }

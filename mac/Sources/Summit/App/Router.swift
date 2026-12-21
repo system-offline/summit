@@ -4,7 +4,7 @@ import SummitUI
 
 /// Every screen in the sidebar. Each has a folder under Sources/Summit/<Folder>/ owned by one agent.
 enum Screen: String, CaseIterable, Identifiable, Codable {
-    case map, tagging, tree, search, discover, library, playlists, liked, perform, lighting, controllers, sync, settings, downloads   // [downloads]
+    case map, tagging, tree, search, discover, library, playlists, liked, perform, lighting, controllers, sync, settings
 
     var id: String { rawValue }
     @MainActor var title: String {
@@ -20,7 +20,6 @@ enum Screen: String, CaseIterable, Identifiable, Codable {
         case .perform: return L("nav.perform", en: "Perform")
         case .lighting: return L("nav.lighting", en: "Lighting")
         case .controllers: return L("nav.controllers", en: "Controllers")   // Controllers agent
-        case .downloads: return L("nav.downloads", en: "Downloads")   // [downloads]
         case .sync: return L("mode.sync")
         case .settings: return L("nav.settings")
         }
@@ -38,13 +37,12 @@ enum Screen: String, CaseIterable, Identifiable, Codable {
         case .perform: return "headphones"
         case .lighting: return "light.beacon.max"
         case .controllers: return "slider.vertical.3"
-        case .downloads: return "arrow.down.circle"   // [downloads]
         case .sync: return "arrow.triangle.2.circlepath"
         case .settings: return "gearshape"
         }
     }
     /// ⌘1… shortcuts in the View menu, in sidebar order.
-    static let sidebarOrder: [Screen] = [.map, .tagging, .tree, .search, .discover, .library, .playlists, .liked, .perform, .lighting, .controllers, .sync, .settings, .downloads]   // [downloads] appended: ⌘1–9 unchanged
+    static let sidebarOrder: [Screen] = [.map, .tagging, .tree, .search, .discover, .library, .playlists, .liked, .perform, .lighting, .controllers, .sync, .settings]
 }
 
 /// Where the window is: a screen plus an optional parameter (playlist id, artist name, search query …).

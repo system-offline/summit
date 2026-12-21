@@ -127,7 +127,7 @@ extension UIQA {
             }
     }
 
-    @Test(arguments: [Screen.lighting, .library, .downloads, .settings])
+    @Test(arguments: [Screen.lighting, .library, .settings])
     func screenIdleIsQuiet(_ s: Screen) async throws {
         try await SharedStateGate.run(keeping: Self.shared?.host) {
         let f = try Self.fixture()
