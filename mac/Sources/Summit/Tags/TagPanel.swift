@@ -31,7 +31,8 @@ import SwiftUI
     static var actionRemove: String { L("tag.remove", en: "Remove Tag") }
 }
 
-/// Remembered across launches (UserDefaults; the views read them with @AppStorage).
+/// Remembered across launches, in `FastPrefs` (a write to UserDefaults.standard re-evaluates every @AppStorage view in
+/// the window): `TagPanelPrefs.state` is observable; the old standard keys are read once and migrated.
 enum TagPanelPrefs {
     static let openKey = "tagPanel.open"
     static let widthKey = "tagPanel.width"
@@ -49,10 +50,28 @@ enum TagPanelPrefs {
         return max(CGFloat(widthRange.lowerBound) - 40, min(w, available - tableMin - 1))
     }
 
-    @MainActor static func toggle() {
-        let d = UserDefaults.standard
-        d.set(!d.bool(forKey: openKey), forKey: openKey)
+    @MainActor @Observable final class State {
+        var open: Bool { didSet { if open != oldValue { TagPanelPrefs.store(open, openKey) } } }
+        var width: Double { didSet { if width != oldValue { TagPanelPrefs.store(width, widthKey) } } }
+        init() {
+            open = TagPanelPrefs.read(openKey) as? Bool ?? false
+            width = TagPanelPrefs.read(widthKey) as? Double ?? TagPanelPrefs.defaultWidth
+        }
+        /// Tests (FastPrefs.reset): back to what's stored.
+        func reload() {
+            open = TagPanelPrefs.read(openKey) as? Bool ?? false
+            width = TagPanelPrefs.read(widthKey) as? Double ?? TagPanelPrefs.defaultWidth
+        }
     }
+    @MainActor static let state = State()
+
+    @MainActor static func read(_ k: String) -> Any? { FastPrefs.store.object(forKey: k) ?? UserDefaults.standard.object(forKey: k) }
+    @MainActor static func store(_ v: Any?, _ k: String) {
+        if let v { FastPrefs.store.set(v, forKey: k) } else { FastPrefs.store.removeObject(forKey: k) }
+        if UserDefaults.standard.object(forKey: k) != nil { UserDefaults.standard.removeObject(forKey: k) }
+    }
+
+    @MainActor static func toggle() { state.open.toggle() }
 }
 
 /// The panel's state (one panel is on screen at a time: Library or Playlists).
@@ -67,8 +86,8 @@ final class TagPanelModel {
     var pending: [String] = []
     var addingCategory = false
     var newCategory = ""
-    var createCategory: String = UserDefaults.standard.string(forKey: TagPanelPrefs.categoryKey) ?? "" {
-        didSet { UserDefaults.standard.set(createCategory, forKey: TagPanelPrefs.categoryKey) }
+    var createCategory: String = TagPanelPrefs.read(TagPanelPrefs.categoryKey) as? String ?? "" {
+        didSet { TagPanelPrefs.store(createCategory, TagPanelPrefs.categoryKey) }
     }
 
     struct Section: Identifiable {
@@ -203,18 +222,18 @@ final class TagPanelModel {
 struct TagPanelSplit<Content: View>: View {
     let ids: [String]
     @ViewBuilder let content: () -> Content
-    @AppStorage(TagPanelPrefs.openKey) private var open = false
-    @AppStorage(TagPanelPrefs.widthKey) private var width: Double = TagPanelPrefs.defaultWidth
+    @Bindable private var prefs = TagPanelPrefs.state
 
     var body: some View {
+        let open = prefs.open
         GeometryReader { g in
             HStack(spacing: 0) {
                 content().frame(maxWidth: .infinity, maxHeight: .infinity)
                 if open {
-                    PLPaneDivider(width: $width, range: TagPanelPrefs.widthRange, defaultWidth: TagPanelPrefs.defaultWidth, leftPane: false)
+                    PLPaneDivider(width: $prefs.width, range: TagPanelPrefs.widthRange, defaultWidth: TagPanelPrefs.defaultWidth, leftPane: false)
                         .uiAnchor("tagpanel.divider")
                     TagPanel(ids: ids)
-                        .frame(width: TagPanelPrefs.width(stored: width, available: g.size.width))
+                        .frame(width: TagPanelPrefs.width(stored: prefs.width, available: g.size.width))
                         .frame(maxHeight: .infinity)
                         .uiAnchor("tagpanel")
                 }
@@ -225,9 +244,9 @@ struct TagPanelSplit<Content: View>: View {
 
 /// The header button that opens / closes it.
 struct TagPanelButton: View {
-    @AppStorage(TagPanelPrefs.openKey) private var open = false
+    private var prefs = TagPanelPrefs.state
     var body: some View {
-        IconButton("tag.square", size: 12, active: open, help: TagPanelS.toggleHelp + "  (⌥⌘T)") { open.toggle() }
+        IconButton("tag.square", size: 12, active: prefs.open, help: TagPanelS.toggleHelp + "  (⌥⌘T)") { prefs.open.toggle() }
             .uiAnchor("tagpanel.toggle")
     }
 }
@@ -235,7 +254,6 @@ struct TagPanelButton: View {
 struct TagPanel: View {
     let ids: [String]
     @Environment(AppModel.self) private var app
-    @AppStorage(TagPanelPrefs.openKey) private var open = false
     @State private var m = TagPanelModel.shared
     @FocusState private var fieldFocus: Bool
     @FocusState private var listFocus: Bool
@@ -284,7 +302,7 @@ struct TagPanel: View {
                     .uiAnchor("tagpanel.count")
             }
             Spacer(minLength: 4)
-            IconButton("xmark", size: 10, help: TagPanelS.close + "  (⌥⌘T)") { open = false }
+            IconButton("xmark", size: 10, help: TagPanelS.close + "  (⌥⌘T)") { TagPanelPrefs.state.open = false }
                 .uiAnchor("tagpanel.close")
         }
         .padding(.leading, Tokens.s3).padding(.trailing, Tokens.s1).frame(height: 34)

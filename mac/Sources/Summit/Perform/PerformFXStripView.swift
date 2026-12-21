@@ -519,9 +519,10 @@ final class PerformFXStripView: RailBox {
     }
     /// Tests (UIQAState.reset): forget everything.
     static func reset() {
-        for k in store.dictionaryRepresentation().keys where k.hasPrefix("perform.") { store.removeObject(forKey: k) }
+        for k in store.dictionaryRepresentation().keys where k.hasPrefix("perform.") || k.hasPrefix("library.") || k.hasPrefix("tracks.") || k.hasPrefix("tagPanel.") || k.hasPrefix("summit.pl.") { store.removeObject(forKey: k) }
         PerformFXTab.reload()
         PKPrefs.shared.reload()
+        TagPanelPrefs.state.reload()
     }
 }
 

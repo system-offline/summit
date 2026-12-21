@@ -247,7 +247,7 @@ struct EGLink: View {
 
 struct EGView: View {
     @Bindable var model: EGViewModel
-    @FocusState private var searchFocus: Bool
+    @State private var searchFocus = SearchFocus()   // [aksearch] NativeSearchField
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
@@ -266,7 +266,7 @@ struct EGView: View {
             }
         }
         .background(Tokens.bg)
-        .onAppear { if model.focus == nil { DispatchQueue.main.async { searchFocus = true } } }
+        .onAppear { if model.focus == nil { DispatchQueue.main.async { searchFocus.focus() } } }
     }
 
     private var header: some View {
@@ -279,7 +279,7 @@ struct EGView: View {
                     }
                 }
                 Spacer(minLength: Tokens.s4)
-                FlatSearchField(EGStrings.search, text: $model.query, focus: $searchFocus).frame(maxWidth: 300)
+                NativeSearchField(EGStrings.search, text: $model.query, focus: searchFocus).frame(maxWidth: 300)
             }
             HelpHint(EGStrings.help)
         }

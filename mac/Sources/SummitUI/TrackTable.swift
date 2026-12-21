@@ -236,9 +236,14 @@ public struct TrackTable: NSViewRepresentable {
         onPairDrop != nil && NSEvent.modifierFlags.contains(.option) && TrackDrag.ids(from: info.draggingPasteboard).count == 1
     }
 
-    public func makeNSView(context: Context) -> NSScrollView {
+    public func makeNSView(context: Context) -> DetachedHostView {
+        DetachedHostView(Self.makeScroll(context.coordinator, columns: columns, autosaveName: autosaveName))   // [aklists] outside SwiftUI's hierarchy
+    }
+
+    /// [aklib] The scroll view + table for a coordinator (SwiftUI wrapper and `TrackTableController` share it).
+    @MainActor static func makeScroll(_ coordinator: Coordinator, columns: [TrackColumn], autosaveName: String?) -> NSScrollView {
         let table = IceTableView()
-        table.coordinator = context.coordinator
+        table.coordinator = coordinator
         table.style = .plain
         table.headerView = IceHeaderView()
         table.rowHeight = Tokens.rowHeight
@@ -253,16 +258,16 @@ public struct TrackTable: NSViewRepresentable {
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         table.focusRingType = .none
         table.allowsTypeSelect = true
-        table.target = context.coordinator
+        table.target = coordinator
         table.doubleAction = #selector(Coordinator.doubleClicked(_:))
-        table.dataSource = context.coordinator
-        table.delegate = context.coordinator
+        table.dataSource = coordinator
+        table.delegate = coordinator
         table.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
         table.setDraggingSourceOperationMask(.copy, forLocal: false)
         table.registerForDraggedTypes([TrackDrag.pasteboardType])
         table.draggingDestinationFeedbackStyle = .gap
         table.appearance = NSAppearance(named: .darkAqua)
-        let m = NSMenu(); m.delegate = context.coordinator; table.menu = m
+        let m = NSMenu(); m.delegate = coordinator; table.menu = m
 
         for c in columns {
             let col = NSTableColumn(identifier: .init(c.rawValue))
@@ -274,7 +279,7 @@ public struct TrackTable: NSViewRepresentable {
             if c != .liked { col.sortDescriptorPrototype = NSSortDescriptor(key: c.rawValue, ascending: true) }
             table.addTableColumn(col)
         }
-        if let autosaveName { table.autosaveName = "TrackTable.\(autosaveName)"; table.autosaveTableColumns = true }
+        if let autosaveName { TrackColumnPrefs.attach(table, name: autosaveName) }
 
         let scroll = FitScrollView()
         scroll.documentView = table
@@ -287,18 +292,19 @@ public struct TrackTable: NSViewRepresentable {
         scroll.contentView.drawsBackground = true
         scroll.contentView.backgroundColor = NSTokens.bg
         scroll.appearance = NSAppearance(named: .darkAqua)
-        context.coordinator.table = table
-        context.coordinator.update(self, force: true)
+        coordinator.table = table
+        coordinator.update(coordinator.parent, force: true)
         return scroll
     }
 
     /// [aklists] Takes whatever SwiftUI offers: without this SwiftUI asks Auto Layout for the scroll view's fitting
     /// size, which loads the constraints of every visible cell into a temporary engine (most of a frame at speed).
-    public func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+    public func sizeThatFits(_ proposal: ProposedViewSize, nsView: DetachedHostView, context: Context) -> CGSize? {
         proposal.replacingUnspecifiedDimensions(by: CGSize(width: 400, height: 300))
     }
 
-    public func updateNSView(_ scroll: NSScrollView, context: Context) {
+    public func updateNSView(_ scroll: DetachedHostView, context: Context) {
+        scroll.parked = context.environment.detachedParked
         context.coordinator.update(self, force: false)
     }
 
@@ -331,6 +337,8 @@ public struct TrackTable: NSViewRepresentable {
         var lastReveal: String?
         var applyingSelection = false
         var sortGeneration = 0
+        /// [aklib] Driven by a `TrackTableController` (no SwiftUI view update follows a binding write).
+        var appKitHosted = false
 
         init(_ p: TrackTable) {
             parent = p
@@ -392,6 +400,7 @@ public struct TrackTable: NSViewRepresentable {
         /// [perflib] Show these rows, then put the selection / reveal / playing state back on them.
         func install(_ newRows: [Track]) {
             guard let table else { return }
+            let previous = rows
             rows = newRows
             rowOfCache = nil
             typeIndexCache = nil
@@ -409,9 +418,41 @@ public struct TrackTable: NSViewRepresentable {
                     self.typeIndexCache = ix
                 }
             }
-            table.reloadData()
+            Self.reload(table, from: previous, to: rows)
             lastPlaying = parent.playingID
             syncSelectionAndReveal(parent)
+        }
+
+        /// [aklists] Reload only what changed: same ids in the same order (a like, an edit, a tag) reloads the changed
+        /// rows; a few rows in or out (an unlike in Liked, a track added to a playlist) are removed / inserted in place.
+        /// Anything else (a new filter, a sort) is a full reload. No animation: the list doesn't move under the mouse.
+        static func reload(_ table: NSTableView, from old: [Track], to new: [Track]) {
+            DiffProbe.last = .full
+            guard !old.isEmpty, !new.isEmpty, table.numberOfRows == old.count else { table.reloadData(); return }
+            let cols = IndexSet(integersIn: 0..<table.numberOfColumns)
+            if old.count == new.count {
+                var changed = IndexSet()
+                for i in 0..<old.count {
+                    if old[i].id != new[i].id { table.reloadData(); return }
+                    if old[i] != new[i] { changed.insert(i) }
+                }
+                DiffProbe.last = .rows(changed.count)
+                if !changed.isEmpty { table.reloadData(forRowIndexes: changed, columnIndexes: cols) }
+                return
+            }
+            guard abs(old.count - new.count) <= 40, max(old.count, new.count) <= 20_000 else { table.reloadData(); return }
+            let d = new.map(\.id).difference(from: old.map(\.id))
+            guard d.count <= 40 else { table.reloadData(); return }
+            var removed = IndexSet(), inserted = IndexSet()
+            for c in d { switch c { case .remove(let o, _, _): removed.insert(o); case .insert(let o, _, _): inserted.insert(o) } }
+            table.beginUpdates()
+            if !removed.isEmpty { table.removeRows(at: removed, withAnimation: []) }
+            if !inserted.isEmpty { table.insertRows(at: inserted, withAnimation: []) }
+            table.endUpdates()
+            DiffProbe.last = .moved(removed.count, inserted.count)
+            // Rows kept but changed (their index may have shifted): reload the visible ones.
+            let vis = table.rows(in: table.visibleRect)
+            if vis.length > 0 { table.reloadData(forRowIndexes: IndexSet(integersIn: vis.location..<min(new.count, vis.location + vis.length)), columnIndexes: cols) }
         }
 
         func syncSelectionAndReveal(_ p: TrackTable) {
@@ -437,7 +478,7 @@ public struct TrackTable: NSViewRepresentable {
             let playing = t.id == parent.playingID
             if c == .liked {
                 let id = NSUserInterfaceItemIdentifier("like")
-                let b = (tableView.makeView(withIdentifier: id, owner: nil) as? LikeCell) ?? LikeCell(identifier: id)
+                let b = (tableView.makeView(withIdentifier: id, owner: nil) as? LikeCell) ?? TrackCellPool.like()
                 b.configure(liked: t.liked) { [weak self] in
                     guard let self, let t = self.rows.first(where: { $0.id == t.id }) else { return }
                     self.parent.onToggleLike?(t)
@@ -451,7 +492,7 @@ public struct TrackTable: NSViewRepresentable {
                 return v
             }
             let id = NSUserInterfaceItemIdentifier(c.numeric || c == .key || c == .format ? "num" : "text")
-            let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? TextCell) ?? TextCell(identifier: id, numeric: id.rawValue == "num")
+            let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? TextCell) ?? TrackCellPool.text(numeric: id.rawValue == "num")
             let s: String
             switch c {
             case .index: s = String(row + 1)
@@ -474,7 +515,7 @@ public struct TrackTable: NSViewRepresentable {
 
         public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
             let id = NSUserInterfaceItemIdentifier("row")
-            let v = (tableView.makeView(withIdentifier: id, owner: nil) as? IceRowView) ?? { let r = IceRowView(); r.identifier = id; return r }()
+            let v = (tableView.makeView(withIdentifier: id, owner: nil) as? IceRowView) ?? TrackCellPool.row()
             v.playing = rows.indices.contains(row) && rows[row].id == parent.playingID
             return v
         }
@@ -524,7 +565,10 @@ public struct TrackTable: NSViewRepresentable {
         public func tableView(_ tableView: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) {
             guard let d = tableView.sortDescriptors.first, let key = d.key, let c = TrackColumn(rawValue: key) else { return }
             let s = TrackSort(c, ascending: d.ascending)
-            if s != parent.sort { parent.sort = s }
+            if s != parent.sort {
+                parent.sort = s
+                if appKitHosted { update(parent, force: false) }   // [aklib] no SwiftUI update will come
+            }
         }
 
         @objc func doubleClicked(_ sender: Any?) {
@@ -594,7 +638,7 @@ public struct TrackTable: NSViewRepresentable {
         public func menuNeedsUpdate(_ menu: NSMenu) {
             menu.removeAllItems()
             guard let table, let build = parent.menu else { return }
-            let clicked = table.clickedRow
+            let clicked = (table as? IceTableView)?.menuOrClickedRow ?? table.clickedRow
             if clicked >= 0, !table.selectedRowIndexes.contains(clicked) {
                 table.selectRowIndexes(IndexSet(integer: clicked), byExtendingSelection: false)
             }
@@ -674,7 +718,37 @@ public final class LazyItemsMenu: NSMenu, NSMenuDelegate {
         guard let p = pending else { return }
         pending = nil
         MenuProbe.filled += 1
-        for i in p { super.addItem(TrackMenuItem.nsMenuItem(i)) }
+        // [aklib] The same entries as the last open (Add to playlist ▸ every playlist, Add Tag ▸ every tag): the
+        // NSMenuItems made then are moved here with this open's actions; only a changed list is made again
+        // (hundreds of NSMenuItems per open cost ~18 ms on a right-click with every submenu filled).
+        let key = title + "\u{1}" + p.map(Self.signature).joined(separator: "\u{2}")
+        if let c = Self.cache[key], c.items.count == p.count {
+            c.owner?.removeAllItems()
+            for (m, i) in zip(c.items, p) {
+                switch i {
+                case let .action(_, _, _, _, run): (m as? ClosureMenuItem)?.run = run
+                case let .submenu(title, _, items): m.submenu = LazyItemsMenu(title: title, items: items)
+                case .divider: break
+                }
+            }
+            super.items = c.items
+            Self.cache[key] = (c.items, self)
+            return
+        }
+        let made = p.map { TrackMenuItem.nsMenuItem($0) }
+        super.items = made
+        if p.count >= 8 {
+            if Self.cache.count > 16 { Self.cache.removeAll() }
+            Self.cache[key] = (made, self)
+        }
+    }
+    @MainActor private static var cache: [String: (items: [NSMenuItem], owner: LazyItemsMenu?)] = [:]
+    private static func signature(_ i: TrackMenuItem) -> String {
+        switch i {
+        case .divider: return "-"
+        case let .action(title, symbol, key, enabled, _): return "a\(title)|\(symbol ?? "")|\(key ?? "")|\(enabled)"
+        case let .submenu(title, symbol, items): return "s\(title)|\(symbol ?? "")|\(items.count)"
+        }
     }
     public func menuNeedsUpdate(_ menu: NSMenu) { MainActor.assumeIsolated { fill() } }
     public override var numberOfItems: Int { MainActor.assumeIsolated { fill() }; return super.numberOfItems }
@@ -687,7 +761,7 @@ public final class LazyItemsMenu: NSMenu, NSMenuDelegate {
 
 /// An NSMenuItem that runs a closure.
 public final class ClosureMenuItem: NSMenuItem {
-    let run: @MainActor () -> Void
+    var run: @MainActor () -> Void
     public init(title: String, key: String = "", action: @escaping @MainActor () -> Void) {
         run = action
         super.init(title: title, action: #selector(fire), keyEquivalent: key)
@@ -706,9 +780,16 @@ final class FitScrollView: NSScrollView {
     /// screen: the display's) edge. The overlay scroller uses it.
     static let rightGutter: CGFloat = 10
 
+    private var tiled: (size: NSSize, docHeight: CGFloat, clipWidth: CGFloat)?
     override func tile() {
+        // [aklists] Showing a kept screen re-tiles every table: super.tile() widened the clip view to the full width
+        // and the gutter narrowed it again, so every row and cell was resized twice on every show (~1/3 of a revisit).
+        // Nothing changed → nothing to do.
+        let doc = documentView?.frame.height ?? 0
+        if let t = tiled, t.size == bounds.size, t.docHeight == doc, contentView.frame.width == t.clipWidth { return }
         super.tile()
         let g = Self.rightGutter
+        defer { tiled = (bounds.size, doc, contentView.frame.width) }
         guard contentView.frame.width > g * 4 else { return }
         contentView.frame.size.width -= g
         if let header = (documentView as? NSTableView)?.headerView, let clip = header.superview as? NSClipView, clip !== contentView {
@@ -734,13 +815,25 @@ final class FitScrollView: NSScrollView {
         let total = t.tableColumns.filter { !$0.isHidden }.reduce(0) { $0 + $1.width }
         if abs(w - lastWidth) > 0.5 || abs(total - w) > 1 {
             lastWidth = w
+            // [aklib] Fitting is layout, not a user change: not saved (TrackColumnPrefs).
+            TrackColumnPrefs.fitting = true
             t.sizeToFit()
+            TrackColumnPrefs.fitting = false
         }
     }
 }
 
 final class IceTableView: NSTableView {
     weak var coordinator: TrackTable.Coordinator?
+    /// [akplaylists] The right-clicked row (-1: none / keyboard). NSTableView's own `menu(for:)` draws the contextual
+    /// highlight ring by re-displaying the whole table (a 20+ ms frame after a right-click); the ring is an overlay.
+    var menuRow = -1
+    override func menu(for event: NSEvent) -> NSMenu? {
+        menuRow = row(at: convert(event.locationInWindow, from: nil))
+        TableMenuRing.show(self, row: menuRow, menu: menu) { [weak self] in self?.menuRow = -1 }
+        return menu
+    }
+    var menuOrClickedRow: Int { menuRow >= 0 ? menuRow : clickedRow }
     override func keyDown(with e: NSEvent) {
         switch e.keyCode {
         case 36, 76: coordinator?.activateSelection()            // Return / Enter
@@ -850,6 +943,7 @@ final class LikeCell: NSTableCellView {
         button.isBordered = false
         button.bezelStyle = .regularSquare
         button.imagePosition = .imageOnly
+        button.title = ""   // [aklib] NSButton() is titled "Button": every tooltip / alignment query measured that text
         button.target = self
         button.action = #selector(toggle)
         addSubview(button)
@@ -861,10 +955,14 @@ final class LikeCell: NSTableCellView {
     }
     func configure(liked: Bool, onToggle: @escaping () -> Void) {
         self.onToggle = onToggle
+        // [aklib] Only what changed: a tooltip set re-registers a tracking rect (alignment metrics of the button).
+        guard liked != state else { return }
+        state = liked
         button.image = liked ? Self.on : Self.off
         button.contentTintColor = liked ? NSTokens.sign : NSTokens.faint.withAlphaComponent(0.6)
         button.toolTip = liked ? "Unlike" : "Like"
     }
+    private var state: Bool?
     @objc func toggle() { onToggle?() }
     static let cfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
     static let on = NSImage(systemSymbolName: "heart.fill", accessibilityDescription: "Unlike")?.withSymbolConfiguration(cfg)
@@ -994,5 +1092,88 @@ struct SummitContextMenuCatcher: NSViewRepresentable {
             if e.modifierFlags.contains(.control), let m = menu(for: e) { NSMenu.popUpContextMenu(m, with: e, for: self) }
             else { super.mouseDown(with: e) }
         }
+    }
+}
+
+/// [aklists] What the last TrackTable reload did (tests).
+@MainActor public enum DiffProbe {
+    public enum Kind: Equatable { case none, full, rows(Int), moved(Int, Int) }
+    public static var last: Kind = .full
+}
+
+/// [akplaylists] A table's right-clicked-row ring (AppKit's contextual-menu highlight: 2 pt, the selected-content
+/// blue) as the border of that row view's own layer: no table redisplay, no view added to the table (inserting one
+/// re-tiles it). Removed when the menu stops tracking. (aklower's ContextRing does the same idea for Perform's browser.)
+@MainActor public enum TableMenuRing {
+    private static weak var row: NSTableRowView?
+    private static var token: NSObjectProtocol?
+    private static var ended: (() -> Void)?
+    public static func show(_ table: NSTableView, row r: Int, menu: NSMenu?, ended e: @escaping () -> Void) {
+        hide()
+        ended = e
+        guard let menu else { return }
+        token = NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: menu, queue: nil) { _ in
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { MainActor.assumeIsolated { hide() } }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
+        guard r >= 0, r < table.numberOfRows, let v = table.rowView(atRow: r, makeIfNecessary: false), let l = v.layer else { return }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        l.borderColor = NSColor.selectedContentBackgroundColor.cgColor
+        l.borderWidth = 2
+        CATransaction.commit()
+        row = v
+    }
+    public static func hide() {
+        if let t = token { NotificationCenter.default.removeObserver(t); token = nil }
+        if let l = row?.layer { CATransaction.begin(); CATransaction.setDisableActions(true); l.borderWidth = 0; CATransaction.commit() }
+        row = nil
+        let e = ended; ended = nil; e?()
+    }
+}
+
+/// [aklib] Column widths / order per table, saved in the fast-prefs suite when the user resizes or moves a column.
+/// AppKit's own autosave wrote UserDefaults.standard on every `sizeToFit` (each layout at a new width, rows appearing
+/// while scrolling, a first visit): every defaults observer in the app re-ran (~60 ms on a first Liked visit, frames
+/// dropped mid-scroll). AppKit's saved layout is read once, when a table has no saved layout of its own yet.
+@MainActor public enum TrackColumnPrefs {
+    static let store = UserDefaults(suiteName: (Bundle.main.bundleIdentifier ?? "summit") + ".fastprefs") ?? .standard
+    static var fitting = false
+    private static var observers: [ObjectIdentifier: [NSObjectProtocol]] = [:]
+    static func key(_ name: String) -> String { "tracks.columns.\(name)" }
+
+    static func attach(_ t: NSTableView, name: String) {
+        if store.dictionary(forKey: key(name)) == nil {
+            // Migration: AppKit's autosaved layout (standard defaults), read once, then never written again.
+            t.autosaveName = "TrackTable.\(name)"
+            t.autosaveTableColumns = true
+            t.autosaveTableColumns = false
+            t.autosaveName = nil
+        } else {
+            restore(t, name)
+        }
+        let nc = NotificationCenter.default
+        let save: @Sendable (Notification) -> Void = { [weak t] _ in
+            MainActor.assumeIsolated { if let t, !fitting, !restoring { TrackColumnPrefs.save(t, name) } }
+        }
+        observers[ObjectIdentifier(t)] = [
+            nc.addObserver(forName: NSTableView.columnDidResizeNotification, object: t, queue: nil, using: save),
+            nc.addObserver(forName: NSTableView.columnDidMoveNotification, object: t, queue: nil, using: save),
+        ]
+    }
+    private static var restoring = false
+    static func restore(_ t: NSTableView, _ name: String) {
+        guard let d = store.dictionary(forKey: key(name)) else { return }
+        restoring = true; defer { restoring = false }
+        let widths = d["widths"] as? [String: Double] ?? [:]
+        for (id, w) in widths { t.tableColumn(withIdentifier: .init(id))?.width = w }
+        for (i, id) in (d["order"] as? [String] ?? []).enumerated() where i < t.numberOfColumns {
+            let cur = t.column(withIdentifier: .init(id))
+            if cur >= 0, cur != i { t.moveColumn(cur, toColumn: i) }
+        }
+    }
+    static func save(_ t: NSTableView, _ name: String) {
+        let cols = t.tableColumns
+        store.set(["order": cols.map(\.identifier.rawValue),
+                   "widths": Dictionary(uniqueKeysWithValues: cols.map { ($0.identifier.rawValue, Double($0.width)) })], forKey: key(name))
     }
 }

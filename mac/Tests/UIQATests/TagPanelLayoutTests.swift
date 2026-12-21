@@ -27,12 +27,14 @@ extension UIQA {
             UIQAEnv.setUp()
             TagsUITests.reset()
             defer { TagsUITests.reset() }
-            try await LibraryShellLayoutTests.withDefaults([TagPanelPrefs.openKey, TagPanelPrefs.widthKey, "sidebar.width", "sidebar.collapsed"]) {
+            let tagPanelSaved = (TagPanelPrefs.state.open, TagPanelPrefs.state.width)
+            defer { TagPanelPrefs.state.open = tagPanelSaved.0; TagPanelPrefs.state.width = tagPanelSaved.1 }
+            try await LibraryShellLayoutTests.withDefaults(["sidebar.width", "sidebar.collapsed"]) {
                 let d = UserDefaults.standard
                 d.removeObject(forKey: "sidebar.collapsed")
-                d.set(true, forKey: TagPanelPrefs.openKey)
+                TagPanelPrefs.state.open = true
                 for width in [TagPanelPrefs.defaultWidth, TagPanelPrefs.widthRange.upperBound] {
-                    d.set(width, forKey: TagPanelPrefs.widthKey)
+                    TagPanelPrefs.state.width = width
                     for size in Self.sizes {
                         let app = try TagsUITests.app(route)
                         let h = UIHost(size: size) { RootView().environment(app) }
@@ -40,7 +42,7 @@ extension UIQA {
                         h.pump(0.7)
                         let tag = "\(route) \(Int(size.width))×\(Int(size.height)) w\(Int(width))"
                         #expect(h.actualSize == size, "\(tag)")
-                        let scroll = try #require(LibraryShellLayoutTests.tables(in: h.host).first { !$0.isHidden && $0.visibleRect.width > 0 && LibraryShellLayoutTests.windowFrame($0, in: h).minX < 20_000 }, "\(tag): no table")
+                        let scroll = try #require(LibraryShellLayoutTests.tables(in: h.host).first { !$0.isHiddenOrHasHiddenAncestor && $0.visibleRect.width > 0 && LibraryShellLayoutTests.windowFrame($0, in: h).minX < 20_000 }, "\(tag): no table")
                         let table = try #require(scroll.documentView as? NSTableView)
                         for sel in [0, 1] {
                             table.selectRowIndexes(sel == 0 ? IndexSet() : IndexSet([0]), byExtendingSelection: false)
@@ -73,7 +75,7 @@ extension UIQA {
                     }
                 }
                 // Closed: no panel.
-                d.set(false, forKey: TagPanelPrefs.openKey)
+                TagPanelPrefs.state.open = false
                 let app = try TagsUITests.app(route)
                 let h = UIHost(size: Self.sizes[0]) { RootView().environment(app) }
                 await Task.yield(); h.pump(0.5)
