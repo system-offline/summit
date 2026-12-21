@@ -419,7 +419,7 @@ final class LKEmptyState: LKView {
         titleLabel.set(LKText.label(title, 13, NSTokens.tube, tracking: 1.6))
         titleLabel.setAccessibilityLabel(title)
         let p = NSMutableParagraphStyle(); p.alignment = .center; p.maximumLineHeight = 13; p.minimumLineHeight = 13   // [aksearch] SwiftUI's line height for Inter 12.5
-        message.attributedStringValue = NSAttributedString(string: m, attributes: [.font: RailText.body(12.5), .foregroundColor: NSTokens.muted, .paragraphStyle: p])
+        message.attributedStringValue = NSAttributedString(string: m, attributes: [.font: Typo.nsBody(12.5), .foregroundColor: NSTokens.muted, .paragraphStyle: p])   // [aksearch] Typo.body's font (RailText.body is ~5 % wider)
         message.isHidden = m.isEmpty
         hasAction = actionTitle != nil && action != nil
         button.isHidden = !hasAction
@@ -443,8 +443,11 @@ final class LKEmptyState: LKView {
         let total = isz.height + titleH + msgH + btnH + gaps
         var y = ((bounds.height - total) / 2).rounded()
         icon.frame = NSRect(x: (w - isz.width) / 2, y: y, width: isz.width, height: isz.height); y += isz.height + 12
-        let tw = min(w - 32, titleLabel.attributedStringValue.size().width.rounded(.up) + 2)   // [aksearch] centred (the attributed title carries no alignment)
-        titleLabel.place(in: NSRect(x: ((w - tw) / 2).rounded(), y: y, width: tw, height: titleH), font: RailText.label(13)); y += titleH + 12
+        // [aksearch] Centred by the text's measured width (the label draws left-aligned); the frame gets spare room on
+        // the right so the label never truncates.
+        let tw = titleLabel.attributedStringValue.size().width.rounded(.up)
+        let tx = max(16, ((w - tw) / 2).rounded())
+        titleLabel.place(in: NSRect(x: tx, y: y, width: max(0, w - 16 - tx), height: titleH), font: RailText.label(13)); y += titleH + 12
         if !message.isHidden { message.frame = NSRect(x: (w - msgW) / 2, y: y, width: msgW, height: msgH); y += msgH + 12 }
         if hasAction {
             let bw = button.width

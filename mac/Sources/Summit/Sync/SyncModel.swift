@@ -167,9 +167,13 @@ final class SyncModel {
     }
 
     func loadPhone() async {
-        do { stream = try await api.streamInfo(); streamError = nil } catch { streamError = error.summitMessage }
+        // [aksearch] Assign only on change: Settings polls this every 10 s and on every show; an equal write still
+        // invalidates every view that reads it (a whole-Settings layout).
+        do { let s = try await api.streamInfo(); if stream != s { stream = s }; if streamError != nil { streamError = nil } }
+        catch { let e = error.summitMessage; if streamError != e { streamError = e } }
         guard api.isLocal else { return }
-        do { lan = try await api.lanStatus(); lanError = nil } catch { lanError = error.summitMessage }
+        do { let l = try await api.lanStatus(); if lan != l { lan = l }; if lanError != nil { lanError = nil } }
+        catch { let e = error.summitMessage; if lanError != e { lanError = e } }
     }
 
     private func isForbidden(_ e: Error) -> Bool {

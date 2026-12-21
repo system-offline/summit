@@ -26,6 +26,9 @@ import SwiftUI
     /// Esc (the field has already cleared itself and resigned).
     public var onEscape: () -> Void = {}
     public var onFocusChange: (Bool) -> Void = { _ in }
+    /// Arrow keys, Return and Esc before the field's own handling (list navigation from the field). Return true when
+    /// handled. The text is committed first, so the handler sees what is typed.
+    public var onKey: (FlatSearchKey) -> Bool = { _ in false }
     /// Seconds of typing pause before `onCommit` (0: every keystroke).
     public var debounce: Double = 0.15
     /// Esc clears the text (default); false: Esc only leaves the field.
@@ -104,7 +107,9 @@ import SwiftUI
 
     public func focus() {
         guard let w = window else { wantsFocus = true; return }
-        if field.currentEditor() == nil { w.makeFirstResponder(field) }
+        if field.currentEditor() == nil, w.makeFirstResponder(field), let ed = field.currentEditor() {
+            ed.selectedRange = NSRange(location: (field.stringValue as NSString).length, length: 0)   // type on, don't replace
+        }
     }
     public func resign() {
         wantsFocus = false
@@ -197,6 +202,9 @@ import SwiftUI
         if pending != nil { commitNow() }
     }
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        let key: FlatSearchKey? = sel == #selector(NSResponder.moveUp(_:)) ? .up : sel == #selector(NSResponder.moveDown(_:)) ? .down
+            : sel == #selector(NSResponder.insertNewline(_:)) ? .return : sel == #selector(NSResponder.cancelOperation(_:)) ? .escape : nil
+        if let key { commitNow(); if onKey(key) { return true } }
         if sel == #selector(NSResponder.insertNewline(_:)) {
             commitNow()
             onSubmit(field.stringValue)
@@ -215,6 +223,9 @@ import SwiftUI
         return false
     }
 }
+
+/// Keys `FlatSearchBox.onKey` sees.
+public enum FlatSearchKey: Sendable { case up, down, `return`, escape }
 
 /// The text field inside `FlatSearchBox`: a native NSSearchField (search-field accessibility role, native editing) with
 /// the bezel, the search and the cancel buttons off (the box draws the flat look).
@@ -260,11 +271,13 @@ public struct NativeSearchField: NSViewRepresentable {
     var onSubmit: () -> Void
     var onEscape: (() -> Void)?
     var anchor: ((NSView) -> Void)?
+    var onKey: ((FlatSearchKey) -> Bool)?
 
     public init(_ prompt: String, text: Binding<String>, focus: SearchFocus? = nil, debounce: Double = 0.15,
-                onSubmit: @escaping () -> Void = {}, onEscape: (() -> Void)? = nil, onMake: ((NSView) -> Void)? = nil) {
+                onSubmit: @escaping () -> Void = {}, onEscape: (() -> Void)? = nil, onKey: ((FlatSearchKey) -> Bool)? = nil,
+                onMake: ((NSView) -> Void)? = nil) {
         _text = text; self.prompt = prompt; self.focus = focus; self.debounce = debounce
-        self.onSubmit = onSubmit; self.onEscape = onEscape; self.anchor = onMake
+        self.onSubmit = onSubmit; self.onEscape = onEscape; self.onKey = onKey; self.anchor = onMake
     }
 
     public func makeNSView(context: Context) -> FlatSearchBox {
@@ -279,6 +292,7 @@ public struct NativeSearchField: NSViewRepresentable {
         b.onCommit = { s in if binding.wrappedValue != s { binding.wrappedValue = s } }
         b.onSubmit = { _ in onSubmit() }
         b.onEscape = { onEscape?() }
+        b.onKey = { k in onKey?(k) ?? false }
         if text != b.committed { b.setText(text) }   // set from elsewhere (a route, an example, a reset)
         if let focus, focus.box !== b { focus.attach(b) }
     }

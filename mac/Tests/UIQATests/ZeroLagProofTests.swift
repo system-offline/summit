@@ -100,6 +100,10 @@ extension UIQA {
             // Invisible, but on a screen (alpha 0, click-through): AppKit's momentum scrolling needs the window's screen.
             else { UIHost.onScreen = true }
             defer { UIHost.visible = false; UIHost.onScreen = false; FrameDriver.useTimer = true }
+            // [aksearch] The real Map path (CAMetalLayer + display link), as in the app. Snapshot mode re-renders the map to
+            // an image on main every 0.25 s, a test-only cost that showed up as "map top-bar typing" drops.
+            MapCanvasView.liveLayerInSnapshot = true
+            defer { MapCanvasView.liveLayerInSnapshot = false }
             let run = try await ZLRun.make()
             run.visible = visible
             defer { run.close() }

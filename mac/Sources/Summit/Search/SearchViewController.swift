@@ -370,6 +370,7 @@ extension ShellScreens {
     private let noNames = LKLabel()
     private(set) var songs: TrackTableController?
     private var songsTags: Bool?
+    private var pendingTracks: [Track]?
     private let vibeHead = SearchColumnHead()
     private let vibeHair = LKHairline(NSTokens.lineSoft)
     let vibeList = SoundRowsTable()
@@ -422,7 +423,7 @@ extension ShellScreens {
         }
         artists.vc = vc
         artists.uiAnchor("search.artists")
-        noNames.set(LKText.body(L("noNameMatches"), 11, NSTokens.muted))
+        noNames.set(SText.body(L("noNameMatches"), 11, NSTokens.muted))
         noNames.alignment = .center
         vibeEmpty.alignment = .center
         vibeEmpty.isSelectable = false
@@ -439,13 +440,13 @@ extension ShellScreens {
         simN.options = [10, 25, 50, 100, 250].map { ($0, "\($0)") }
         simN.onSelect = { [weak vc] in vc?.setSimilarN($0) }
         simN.toolTip = L("similarNTip")
-        simHint.set(LKText.body(Strings.searchSimilarHint, 11, NSTokens.faint))
-        simWaitHead.attributedStringValue = LKText.body(L("search.simWaitHead", en: "Summit is still listening to this track"), 14, NSTokens.text)
-        simWaitHead.font = RailText.body(14, .semibold)
+        simHint.set(SText.body(Strings.searchSimilarHint, 11, NSTokens.faint))
+        simWaitHead.attributedStringValue = SText.body(L("search.simWaitHead", en: "Summit is still listening to this track"), 14, NSTokens.text)
+        simWaitHead.font = Typo.nsBody(14, weight: .semibold)
         simWaitHead.alignment = .center
         let p = NSMutableParagraphStyle(); p.alignment = .center
         simWaitBody.attributedStringValue = NSAttributedString(string: L("search.simWaitBody", en: "New tracks are analyzed in the background, usually within a few minutes. Its similar songs appear here by themselves."),
-                                                               attributes: [.font: RailText.body(11), .foregroundColor: NSTokens.muted, .paragraphStyle: p])
+                                                               attributes: [.font: Typo.nsBody(11), .foregroundColor: NSTokens.muted, .paragraphStyle: p])
         simWaitBody.isSelectable = false
         simWaitHead.uiAnchor("search.simWaiting")
 
@@ -458,9 +459,12 @@ extension ShellScreens {
     }
 
     /// Columns depend on Tags (and so does the saved column layout): a new table when it flips.
+    /// Made at the first layout with a real width: a table made at zero width squeezes its columns to their minimums and
+    /// then grows them evenly (Title / Artist widths unlike the SwiftUI table's).
     func rebuildSongsTable(_ vc: SearchViewController) {
         let tags = BrowseModel.shared.showTags
         guard tags != songsTags else { return }
+        guard bounds.width > 0 else { needsLayout = true; return }
         songsTags = tags
         let old = songs?.view
         let spec = TrackTableSpec(columns: tags ? [.liked, .title, .artist, .tags, .bpm, .time] : [.liked, .title, .artist, .bpm, .time],
@@ -469,6 +473,7 @@ extension ShellScreens {
                                   onToggleLike: { [weak vc] in vc?.toggleLike($0.id) },
                                   menu: { [weak vc] ids in vc?.menu(ids) ?? [] })
         let c = TrackTableController(spec)
+        c.view.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(200, bounds.height - 200))
         if let old { c.update { $0.tracks = [] }; old.removeFromSuperview() }
         songs = c
         addSubview(c.view, positioned: .above, relativeTo: songsHair)
@@ -490,13 +495,14 @@ extension ShellScreens {
         let tracks = showSongs ? lib.tracks(indices: names.songs) : []
         songCount = tracks.count
         songsHead.set(L("songs"), count: tracks.count)
+        pendingTracks = tracks
         songs?.update { $0.tracks = tracks }
         vibeHead.set(L("soundsLikeQ", ["x": query]), count: vibeBusy ? nil : vibe.count)
         let scores = Dictionary(vibe.map { ($0.i, $0.score) }, uniquingKeysWith: { a, _ in a })
         vibeList.set(indices: vibe.map(\.i), scores: scores, space: space, label: L("search", ["x": query]), library: lib)
         vibeList.alphaValue = vibeBusy ? 0.45 : 1
         let p = NSMutableParagraphStyle(); p.alignment = .center
-        vibeEmpty.attributedStringValue = NSAttributedString(string: vibeEmptyText, attributes: [.font: RailText.body(11), .foregroundColor: NSTokens.muted, .paragraphStyle: p])
+        vibeEmpty.attributedStringValue = NSAttributedString(string: vibeEmptyText, attributes: [.font: Typo.nsBody(11), .foregroundColor: NSTokens.muted, .paragraphStyle: p])
         vibeEmpty.isHidden = !(vibe.isEmpty && !vibeBusy)
         vibeList.isHidden = !vibeEmpty.isHidden
         busy.isHidden = !vibeBusy
@@ -554,6 +560,7 @@ extension ShellScreens {
     override func layout() {
         super.layout()
         let w = bounds.width, h = bounds.height
+        if let vc, songsTags != BrowseModel.shared.showTags { rebuildSongsTable(vc); if let t = pendingTracks { songs?.update { $0.tracks = t } }; applyVisibility() }
         let px = 1 / max(1, window?.backingScaleFactor ?? 2)
         header.frame = NSRect(x: 0, y: 0, width: w, height: 52)
         headHair.frame = NSRect(x: 0, y: 52, width: w, height: px)
@@ -611,7 +618,7 @@ extension ShellScreens {
         }
         if !songsHead.isHidden { layoutColumn(songsR, head: songsHead, hair: songsHair, px: px) { r in
             self.songs?.view.frame = r
-            self.noNames.place(in: r, font: RailText.body(11))
+            self.noNames.place(in: r, font: Typo.nsBody(11))
         } }
         if !vibeHead.isHidden { layoutColumn(vibeR, head: vibeHead, hair: vibeHair, px: px) { r in
             self.vibeList.frame = r
@@ -636,8 +643,8 @@ extension ShellScreens {
         simRowLabel.place(in: NSRect(x: Tokens.s4, y: y, width: lw + 2, height: 36), font: RailText.label(10.5))
         simN.frame = NSRect(x: Tokens.s4 + lw + Tokens.s3, y: y + 7, width: simN.width, height: simN.height)
         let hx = simN.frame.maxX + Tokens.s3
-        let hintW = min(RailText.width(Strings.searchSimilarHint, RailText.body(11)) + 4, max(0, w - Tokens.s4 - hx))
-        simHint.place(in: NSRect(x: w - Tokens.s4 - hintW, y: y, width: hintW, height: 36), font: RailText.body(11))
+        let hintW = min(RailText.width(Strings.searchSimilarHint, Typo.nsBody(11)) + 4, max(0, w - Tokens.s4 - hx))
+        simHint.place(in: NSRect(x: w - Tokens.s4 - hintW, y: y, width: hintW, height: 36), font: Typo.nsBody(11))
         y += 36
         simRowHair.frame = NSRect(x: 0, y: y, width: w, height: px); y += px
         let r = NSRect(x: 0, y: y, width: w, height: max(0, h - y))
@@ -665,8 +672,8 @@ extension ShellScreens {
         super.layout()
         let cw = count.attributedStringValue.length == 0 ? 0 : count.attributedStringValue.size().width.rounded(.up) + 2
         let tw = max(0, min(titleW + 2, bounds.width - 2 * Tokens.s4 - (cw > 0 ? cw + Tokens.s2 : 0)))   // the title truncates, the count stays
-        title.place(in: NSRect(x: Tokens.s4, y: 0, width: tw, height: bounds.height), font: RailText.label(10.5))
-        count.place(in: NSRect(x: Tokens.s4 + tw + Tokens.s2, y: 0, width: cw, height: bounds.height), font: LKText.tabular(10.5))
+        title.place(in: NSRect(x: Tokens.s4, y: -1.5, width: tw, height: bounds.height), font: RailText.label(10.5))
+        count.place(in: NSRect(x: Tokens.s4 + tw + Tokens.s2, y: -2, width: cw, height: bounds.height), font: LKText.tabular(10.5))
     }
 }
 
@@ -680,9 +687,9 @@ extension ShellScreens {
         tip(L("searchPh"))
     }
     required init?(coder: NSCoder) { fatalError() }
-    var width: CGFloat { (RailText.width(text, RailText.body(12)) + 12).rounded(.up) }
+    var width: CGFloat { (RailText.width(text, Typo.nsBody(12)) + 12).rounded(.up) }
     override func draw(_ dirtyRect: NSRect) {
-        var attrs: [NSAttributedString.Key: Any] = [.font: RailText.body(12), .foregroundColor: hover ? NSTokens.hi : NSTokens.tube]
+        var attrs: [NSAttributedString.Key: Any] = [.font: Typo.nsBody(12), .foregroundColor: hover ? NSTokens.hi : NSTokens.tube]
         if hover { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue; attrs[.underlineColor] = NSTokens.tube.withAlphaComponent(0.6) }
         let a = NSAttributedString(string: text, attributes: attrs)
         let s = a.size()
@@ -783,6 +790,7 @@ extension ShellScreens {
 
 @MainActor final class ArtistTileView: LKControl, NSDraggingSource {
     private let art = CALayer()
+    private let note = CALayer()   // no cover: a music note, as Art draws
     private var name = ""
     private var count = ""
     private(set) var ids: [String] = []
@@ -798,6 +806,8 @@ extension ShellScreens {
         art.contentsGravity = .resizeAspectFill
         layer?.addSublayer(art)
         tip(Strings.searchArtistTip)
+        if let img = LKText.symbol("music.note", 13, .light) { note.contents = tinted(img, NSTokens.faint); note.contentsGravity = .center; note.contentsScale = 2 }
+        art.addSublayer(note)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -806,7 +816,7 @@ extension ShellScreens {
         count = L("nTracks", ["n": a.tracks.count.formatted()])
         self.ids = ids
         title = a.name
-        nameW = min(160, max(RailText.width(name, RailText.body(12.5, .semibold)), RailText.width(count, RailText.body(11))))
+        nameW = min(160, max(RailText.width(name, Typo.nsBody(12.5, weight: .semibold)), RailText.width(count, Typo.nsBody(11))))
         artTask?.cancel()
         art.contents = nil
         if let first = ids.first, let cache {
@@ -818,10 +828,12 @@ extension ShellScreens {
                     guard let self, !Task.isCancelled else { return }
                     CATransaction.begin(); CATransaction.setDisableActions(true)
                     self.art.contents = img
+                    self.note.isHidden = img != nil
                     CATransaction.commit()
                 }
             }
         }
+        note.isHidden = art.contents != nil
         needsDisplay = true
     }
     var width: CGFloat { 40 + Tokens.s2 + nameW.rounded(.up) }
@@ -830,11 +842,13 @@ extension ShellScreens {
         super.layout()
         CATransaction.begin(); CATransaction.setDisableActions(true)
         art.frame = CGRect(x: 0, y: 0, width: 40, height: 40)
+        note.frame = CGRect(x: 0, y: 0, width: 40, height: 40)
+        note.isHidden = art.contents != nil
         CATransaction.commit()
     }
     override func draw(_ dirtyRect: NSRect) {
-        let n = NSAttributedString(string: name, attributes: [.font: RailText.body(12.5, .semibold), .foregroundColor: hover ? NSTokens.hi : NSTokens.text])
-        let c = NSAttributedString(string: count, attributes: [.font: RailText.body(11), .foregroundColor: NSTokens.muted])
+        let n = NSAttributedString(string: name, attributes: [.font: Typo.nsBody(12.5, weight: .semibold), .foregroundColor: hover ? NSTokens.hi : NSTokens.text])
+        let c = NSAttributedString(string: count, attributes: [.font: Typo.nsBody(11), .foregroundColor: NSTokens.muted])
         let x: CGFloat = 40 + Tokens.s2
         let tw = bounds.width - x
         let nh = n.size().height, ch = c.size().height
@@ -894,8 +908,8 @@ extension ShellScreens {
     func set(_ t: Track, color: NSColor, art cache: ArtCache) {
         let changed = seed?.id != t.id
         seed = t
-        titleL.set(NSAttributedString(string: t.title, attributes: [.font: RailText.body(16, .semibold), .foregroundColor: NSTokens.hi]))
-        sub.set(LKText.body("\(t.artist) · \(t.bpm.map { "\($0) BPM" } ?? "— BPM") · \(t.key ?? "—")", 11, NSTokens.muted))
+        titleL.set(NSAttributedString(string: t.title, attributes: [.font: Typo.nsBody(16, weight: .semibold), .foregroundColor: NSTokens.hi]))
+        sub.set(SText.body("\(t.artist) · \(t.bpm.map { "\($0) BPM" } ?? "— BPM") · \(t.key ?? "—")", 11, NSTokens.muted))
         heart.set(t.liked ? "heart.fill" : "heart", size: 14, color: t.liked ? NSTokens.sign : NSTokens.muted)
         heart.tip(t.liked ? Strings.libUnlike : L("like"))
         CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -927,14 +941,14 @@ extension ShellScreens {
         colorBar.frame = CGRect(x: Tokens.s6, y: y0 + 61, width: 64, height: 3)
         CATransaction.commit()
         let x = Tokens.s6 + 64 + Tokens.s4
-        let tw = seed.map { RailText.width($0.title, RailText.body(16, .semibold)) } ?? 0
+        let tw = seed.map { RailText.width($0.title, Typo.nsBody(16, weight: .semibold)) } ?? 0
         let maxW = max(0, bounds.width - x - 60)
         let lineW = min(maxW, 600)
         head.place(in: NSRect(x: x, y: y0 + 8, width: lineW, height: 12), font: RailText.label(9.5))
         let titleW = min(tw + 2, maxW)
-        titleL.place(in: NSRect(x: x, y: y0 + 19, width: titleW, height: 22), font: RailText.body(16, .semibold))
-        sub.place(in: NSRect(x: x, y: y0 + 40, width: lineW, height: 16), font: RailText.body(11))
-        let subW = seed.map { RailText.width("\($0.artist) · \($0.bpm.map { "\($0) BPM" } ?? "— BPM") · \($0.key ?? "—")", RailText.body(11)) } ?? 0
+        titleL.place(in: NSRect(x: x, y: y0 + 19, width: titleW, height: 22), font: Typo.nsBody(16, weight: .semibold))
+        sub.place(in: NSRect(x: x, y: y0 + 40, width: lineW, height: 16), font: Typo.nsBody(11))
+        let subW = seed.map { RailText.width("\($0.artist) · \($0.bpm.map { "\($0) BPM" } ?? "— BPM") · \($0.key ?? "—")", Typo.nsBody(11)) } ?? 0
         heart.frame = NSRect(x: x + max(titleW, min(subW, lineW)) + Tokens.s4, y: y0 + 19, width: 22, height: 22)
     }
 
@@ -1173,10 +1187,10 @@ extension ShellScreens {
             NSTokens.sign.setFill(); NSRect(x: r - 56, y: midY - 1.5, width: 56 * max(0.04, min(score, 1)), height: 3).fill()
             r -= 56 + Tokens.s2
         }
-        let font = RailText.body(12.5)
+        let font = Typo.nsBody(12.5)
         if let region = o.region(row) {
             // The region whole, or its first part, never a stub (QA bug 11).
-            let small = RailText.body(11)
+            let small = Typo.nsBody(11)
             let avail = min(170, max(0, r - x - 80))
             var s = region
             if RailText.width(s, small) > avail { s = region.components(separatedBy: " · ").first ?? region }
@@ -1210,5 +1224,12 @@ extension ShellScreens {
         let s = img.size
         tinted(img, hover && color == NSTokens.muted ? NSTokens.hi : color)
             .draw(in: NSRect(x: (bounds.width - s.width) / 2, y: (bounds.height - s.height) / 2, width: s.width, height: s.height))
+    }
+}
+
+/// Body text as SwiftUI draws `Typo.body` (NSFont "Inter"; RailText's variable Inter sets ~5 % wider).
+@MainActor enum SText {
+    static func body(_ s: String, _ size: CGFloat, _ color: NSColor) -> NSAttributedString {
+        NSAttributedString(string: s, attributes: [.font: Typo.nsBody(size), .foregroundColor: color])
     }
 }

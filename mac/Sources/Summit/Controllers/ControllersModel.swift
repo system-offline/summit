@@ -46,12 +46,7 @@ final class CtlModel {
 
     func appear() {
         visible += 1
-        if actions.isEmpty {
-            actions = (try? ControllerAPI.call(nil, "actions", as: [ControllerAction].self)) ?? []
-            builtin = (try? ControllerAPI.call(nil, "builtin", as: [ControllerMapDoc].self)) ?? []
-        }
-        loadSaved()
-        loadRekordboxList()
+        loadFilesOffMain()   // [aksearch] disk + engine catalogue reads were 75-110 ms on main on every show
         demoIfRequested()
         poll()
         if timer == nil {
@@ -187,6 +182,36 @@ final class CtlModel {
             try ControllerAPI.encodeMap(m).write(to: Self.dir.appendingPathComponent(ctlSlug(m.id) + ".json"), options: .atomic)
             loadSaved()
         } catch { self.error = error.localizedDescription }
+    }
+
+    /// [aksearch] The action catalogue (first time), saved maps and the rekordbox mapping list, read on a background
+    /// queue; applied on the main run loop (common modes) when ready. Newer loads win.
+    private var loadGen = 0
+    func loadFilesOffMain() {
+        loadGen &+= 1
+        let gen = loadGen, needCatalogue = actions.isEmpty, dir = Self.dir
+        DispatchQueue.global(qos: .userInitiated).async {
+            let acts = needCatalogue ? ((try? ControllerAPI.call(nil, "actions", as: [ControllerAction].self)) ?? []) : nil
+            let bi = needCatalogue ? ((try? ControllerAPI.call(nil, "builtin", as: [ControllerMapDoc].self)) ?? []) : nil
+            let urls = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+            let saved = urls.filter { $0.pathExtension == "json" }
+                .compactMap { try? ControllerAPI.decodeMap(Data(contentsOf: $0)) }
+                .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            var rb: [RekordboxCSVFile] = [], rbErr: String?
+            do { rb = try ControllerAPI.call(nil, "rekordbox.list", as: [RekordboxCSVFile].self) } catch { rbErr = error.localizedDescription }
+            nonisolated(unsafe) let r = (acts, bi, saved, rb, rbErr)
+            RunLoop.main.perform(inModes: [.common]) {
+                MainActor.assumeIsolated {
+                    let m = CtlModel.shared
+                    guard m.loadGen == gen else { return }
+                    if let a = r.0 { m.actions = a }
+                    if let b = r.1 { m.builtin = b }
+                    if m.saved != r.2 { m.saved = r.2 }
+                    if m.rekordboxFiles != r.3 { m.rekordboxFiles = r.3 }
+                    if m.rekordboxError != r.4 { m.rekordboxError = r.4 }
+                }
+            }
+        }
     }
 
     func loadSaved() {

@@ -237,7 +237,7 @@ struct TagPanel: View {
     @Environment(AppModel.self) private var app
     @AppStorage(TagPanelPrefs.openKey) private var open = false
     @State private var m = TagPanelModel.shared
-    @FocusState private var fieldFocus: Bool
+    @State private var fieldFocus = SearchFocus()   // [aksearch] native field; arrows / Esc via onKey
     @FocusState private var listFocus: Bool
     @FocusState private var categoryFocus: Bool
 
@@ -249,9 +249,16 @@ struct TagPanel: View {
         VStack(spacing: 0) {
             header
             Hairline(color: Tokens.lineSoft)
-            FlatSearchField(TagPanelS.filterPh, text: Binding(get: { m.query }, set: { m.query = $0; m.cursor = nil }), focus: $fieldFocus) {
-                run(.submit)
-            }
+            NativeSearchField(TagPanelS.filterPh, text: Binding(get: { m.query }, set: { m.query = $0; m.cursor = nil }), focus: fieldFocus,
+                onSubmit: { run(.submit) },
+                onKey: { k in
+                    switch k {
+                    case .up: return run(.up) == .handled
+                    case .down: return run(.down) == .handled
+                    case .escape: return run(.escape) == .handled
+                    case .return: return false   // onSubmit
+                    }
+                })
             .padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
             .uiAnchor("tagpanel.filter")
             if let n = m.createName(s) { createRow(n, s: s, on: m.cursor.map { items.indices.contains($0) && items[$0] == .create(n) } ?? false) }
@@ -375,7 +382,7 @@ struct TagPanel: View {
             if m.addingCategory {
                 TextField("", text: $m.newCategory, prompt: Text(TagPanelS.newCategoryPh).foregroundStyle(Tokens.faint))
                     .textFieldStyle(.plain).font(Typo.body(12)).focused($categoryFocus)
-                    .onSubmit { m.addCategory(s); fieldFocus = true }
+                    .onSubmit { m.addCategory(s); fieldFocus.focus() }
                     .onExitCommand { m.addingCategory = false; m.newCategory = "" }
                     .onAppear { categoryFocus = true }
                 IconButton("xmark", size: 9, help: L("cancel")) { m.addingCategory = false; m.newCategory = "" }
@@ -407,7 +414,7 @@ struct TagPanel: View {
             if listFocus, k.modifiers.isDisjoint(with: [.command, .control, .option]), let c = k.characters.first, c.isLetter || c.isNumber {
                 m.query += k.characters
                 m.cursor = nil
-                fieldFocus = true
+                fieldFocus.focus()
                 return .handled
             }
             return .ignored
@@ -420,9 +427,9 @@ struct TagPanel: View {
         case .handled: return .handled
         case .ignored: return .ignored
         case .focusList: listFocus = true; return .handled
-        case .focusField: fieldFocus = true; return .handled
+        case .focusField: fieldFocus.focus(); return .handled
         case .focusTable:
-            fieldFocus = false; listFocus = false
+            fieldFocus.resign(); listFocus = false
             TagPanelModel.focusTable()
             return .handled
         }
