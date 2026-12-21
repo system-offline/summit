@@ -611,23 +611,22 @@ pub fn store(c: &rusqlite::Connection, track: i64, version: u32, out: &Output) -
 fn background_priority() {
     #[cfg(target_os = "macos")]
     {
+        // [perfwave] The QoS class FIRST: once darwin-bg is set (setpriority) the thread is opted out of QoS and
+        // pthread_set_qos_class_self_np fails with EPERM, so the class read back as 0 ("unspecified") and the threads
+        // a worker starts (Beat This!, analyze_batch copy it) ran at QOS_CLASS_DEFAULT beside the UI.
+        // Background QoS already brings darwin-bg's lowest CPU band and throttled disk reads.
         extern "C" {
+            fn pthread_set_qos_class_self_np(qos: u32, rel: i32) -> i32;
             fn setpriority(which: i32, who: u32, prio: i32) -> i32;
         }
         const PRIO_DARWIN_THREAD: i32 = 3;
         const PRIO_DARWIN_BG: i32 = 0x1000;
-        // SAFETY: plain libc call on the current thread.
+        // SAFETY: change only the calling thread's scheduling class.
         unsafe {
-            setpriority(PRIO_DARWIN_THREAD, 0, PRIO_DARWIN_BG);
-        }
-        // [perflib] And the background QoS class, so threads this worker starts (Beat This!, analyze_batch) can copy
-        // it: darwin-bg alone reads back as "unspecified", and new threads never inherit either on macOS.
-        extern "C" {
-            fn pthread_set_qos_class_self_np(qos: u32, rel: i32) -> i32;
-        }
-        // SAFETY: changes only the calling thread's scheduling class.
-        unsafe {
-            pthread_set_qos_class_self_np(0x09, 0); // QOS_CLASS_BACKGROUND
+            if pthread_set_qos_class_self_np(0x09, 0) != 0 {
+                // QOS_CLASS_BACKGROUND refused: at least the darwin background band
+                setpriority(PRIO_DARWIN_THREAD, 0, PRIO_DARWIN_BG);
+            }
         }
     }
 }
