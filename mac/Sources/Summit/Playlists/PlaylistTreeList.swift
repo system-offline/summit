@@ -616,14 +616,14 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
 
 // MARK: - Row views
 
-final class PLTreeRowView: NSTableRowView {
+final class PLTreeRowView: FastRowView {
     static let id = NSUserInterfaceItemIdentifier("pl.rowview")
     struct State: Equatable { var selected = false, hover = false, targeted = false, dimmed = false }
     weak var coordinator: PLTreeCoordinator?
     var state = State() { didSet { if state != oldValue { needsDisplay = true; alphaValue = state.dimmed ? 0.4 : 1 } } }
     private var tracking: NSTrackingArea?
 
-    init() { super.init(frame: .zero); identifier = Self.id; wantsLayer = true }
+    init() { super.init(frame: .zero); identifier = Self.id }
     required init?(coder: NSCoder) { fatalError() }
 
     override func updateTrackingAreas() {
@@ -727,15 +727,53 @@ final class PLTreeCell: NSTableCellView {
         buttons.orientation = .horizontal
         buttons.spacing = 2
         textField = name
+        // [akplaylists] The name, count and "· flow" are drawn by the cell from cached CTLines (aklower's RowTextCache,
+        // one pass, into the row's one layer); the fields only hold them (and the name field is shown to rename).
+        for f in [name, mark, count] { f.isHidden = true }
     }
+
+    private var texts: [(field: NSTextField, rect: NSRect)] = []
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            for (f, r) in texts where r.intersects(dirtyRect) {
+                let font = f.font ?? Self.nameFont
+                let avail = r.width - 4
+                guard avail > 1, !f.stringValue.isEmpty else { continue }
+                let line = RowTextCache.shared.line(f.stringValue, font: font, color: (f.textColor ?? NSTokens.text).cgColor, width: avail)
+                let lw = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+                let x = f.alignment == .right ? r.maxX - 2 - lw : r.minX + 2
+                let base = r.minY + font.ascender.rounded()
+                ctx.saveGState()
+                ctx.textMatrix = .identity
+                if isFlipped { ctx.translateBy(x: x, y: base); ctx.scaleBy(x: 1, y: -1) }
+                else { ctx.translateBy(x: x, y: bounds.height - base) }
+                ctx.textPosition = .zero
+                CTLineDraw(line, ctx)
+                ctx.restoreGState()
+            }
+        }
+    }
+    /// The drawn texts follow the fields' frames (set in `layout`), the fields stay hidden.
+    private func commitTexts() {
+        var t: [(NSTextField, NSRect)] = []
+        if !name.isEditable { t.append((name, name.frame)) }
+        if markShown { t.append((mark, mark.frame)) }
+        if countShown { t.append((count, count.frame)) }
+        texts = t
+        if let tipTag { removeToolTip(tipTag); self.tipTag = nil }
+        if countShown, let tip = count.toolTip { tipTag = addToolTip(count.frame, owner: tip as NSString, userData: nil) }
+        needsDisplay = true
+    }
+    private var markShown = false, countShown = true
+    private var tipTag: NSView.ToolTipTag?
     required init?(coder: NSCoder) { fatalError() }
 
-    func clear() { name.stringValue = ""; count.stringValue = ""; chevron.isHidden = true; icon.isHidden = true; artBox.isHidden = true }
+    func clear() { name.stringValue = ""; count.stringValue = ""; chevron.isHidden = true; icon.isHidden = true; artBox.isHidden = true; needsLayout = true }
 
     private func reset() {
         chevron.isHidden = true; icon.isHidden = true; artBox.isHidden = true; mark.isHidden = true; mirror.isHidden = true
-        lock.isHidden = true; buttons.isHidden = true; count.isHidden = false
-        if !name.isEditable { name.isHidden = false }
+        lock.isHidden = true; buttons.isHidden = true; countShown = true; markShown = false
     }
 
     func configureFolder(name n: String, depth: Int, count c: Int, open: Bool, mirrored: Bool, mirrorRoot: Bool, renaming: Bool,
@@ -753,7 +791,7 @@ final class PLTreeCell: NSTableCellView {
         count.textColor = NSTokens.faint
         count.alignment = .left
         count.toolTip = L("nPlaylists", ["n": c.formatted()])
-        count.isHidden = renaming
+        countShown = !renaming
         mirror.isHidden = !mirrorRoot || renaming
         setButtons(bs)
         setAccessibilityLabel(n)
@@ -772,7 +810,7 @@ final class PLTreeCell: NSTableCellView {
         name.font = on ? Self.nameFontMedium : Self.nameFont
         name.textColor = on ? NSTokens.hi : NSTokens.text
         if !name.isEditable { name.stringValue = n }
-        mark.isHidden = !flow || renaming
+        markShown = flow && !renaming
         mirror.isHidden = !following || renaming
         count.alignment = .right
         count.stringValue = c
@@ -870,7 +908,8 @@ final class PLTreeCell: NSTableCellView {
         name.layer?.borderWidth = 1
         name.layer?.cornerRadius = Tokens.radius
         name.stringValue = initial
-        count.isHidden = true; mark.isHidden = true; mirror.isHidden = true
+        name.isHidden = false
+        countShown = false; markShown = false; mirror.isHidden = true
         needsLayout = true
         layoutSubtreeIfNeeded()
         window?.makeFirstResponder(name)
@@ -882,7 +921,8 @@ final class PLTreeCell: NSTableCellView {
         name.isSelectable = false
         name.drawsBackground = false
         name.layer?.borderWidth = 0
-        count.isHidden = false
+        name.isHidden = true
+        countShown = true
         needsLayout = true
     }
 
@@ -917,10 +957,12 @@ final class PLTreeCell: NSTableCellView {
         if !lock.isHidden { lock.frame = NSRect(x: rightEdge - 10, y: (h - 12) / 2, width: 10, height: 12); rightEdge -= 16 }
         if name.isEditable {
             name.frame = NSRect(x: x, y: (h - 20) / 2, width: max(40, rightEdge - x), height: 20)
+            commitTexts()
             return
         }
-        let countW = count.isHidden ? 0 : ceil((count.stringValue as NSString).size(withAttributes: [.font: count.font ?? Self.monoFont]).width) + 1
-        let markW = mark.isHidden ? 0 : ceil((mark.stringValue as NSString).size(withAttributes: [.font: Self.smallFont]).width) + 4 + 7
+        defer { commitTexts() }
+        let countW = !countShown ? 0 : ceil((count.stringValue as NSString).size(withAttributes: [.font: count.font ?? Self.monoFont]).width) + 1
+        let markW = !markShown ? 0 : ceil((mark.stringValue as NSString).size(withAttributes: [.font: Self.smallFont]).width) + 4 + 7
         let mirrorW: CGFloat = mirror.isHidden ? 0 : 12 + gap
         let font = name.font ?? Self.nameFont
         let nameIdeal = ceil((name.stringValue as NSString).size(withAttributes: [.font: font]).width) + 1
@@ -939,7 +981,7 @@ final class PLTreeCell: NSTableCellView {
             let avail = countX - 4 - x - markW - mirrorW
             let nw = max(0, min(nameIdeal, avail))
             name.frame = name.frame(forAlignmentRect: NSRect(x: x, y: (h - nameH) / 2, width: nw, height: nameH)); x += nw + 7
-            if !mark.isHidden { mark.frame = NSRect(x: x, y: (h - nameH) / 2, width: markW - 7, height: nameH); x += markW }
+            if markShown { mark.frame = NSRect(x: x, y: (h - nameH) / 2, width: markW - 7, height: nameH); x += markW }
             if !mirror.isHidden { mirror.frame = NSRect(x: x, y: (h - 12) / 2, width: 12, height: 12) }
         }
     }

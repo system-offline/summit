@@ -279,7 +279,7 @@ public struct TrackTable: NSViewRepresentable {
             if c != .liked { col.sortDescriptorPrototype = NSSortDescriptor(key: c.rawValue, ascending: true) }
             table.addTableColumn(col)
         }
-        if let autosaveName { table.autosaveName = "TrackTable.\(autosaveName)"; table.autosaveTableColumns = true }
+        if let autosaveName { TrackColumnPrefs.attach(table, name: autosaveName) }
 
         let scroll = FitScrollView()
         scroll.documentView = table
@@ -718,7 +718,37 @@ public final class LazyItemsMenu: NSMenu, NSMenuDelegate {
         guard let p = pending else { return }
         pending = nil
         MenuProbe.filled += 1
-        for i in p { super.addItem(TrackMenuItem.nsMenuItem(i)) }
+        // [aklib] The same entries as the last open (Add to playlist ▸ every playlist, Add Tag ▸ every tag): the
+        // NSMenuItems made then are moved here with this open's actions; only a changed list is made again
+        // (hundreds of NSMenuItems per open cost ~18 ms on a right-click with every submenu filled).
+        let key = title + "\u{1}" + p.map(Self.signature).joined(separator: "\u{2}")
+        if let c = Self.cache[key], c.items.count == p.count {
+            c.owner?.removeAllItems()
+            for (m, i) in zip(c.items, p) {
+                switch i {
+                case let .action(_, _, _, _, run): (m as? ClosureMenuItem)?.run = run
+                case let .submenu(title, _, items): m.submenu = LazyItemsMenu(title: title, items: items)
+                case .divider: break
+                }
+            }
+            super.items = c.items
+            Self.cache[key] = (c.items, self)
+            return
+        }
+        let made = p.map { TrackMenuItem.nsMenuItem($0) }
+        super.items = made
+        if p.count >= 8 {
+            if Self.cache.count > 16 { Self.cache.removeAll() }
+            Self.cache[key] = (made, self)
+        }
+    }
+    @MainActor private static var cache: [String: (items: [NSMenuItem], owner: LazyItemsMenu?)] = [:]
+    private static func signature(_ i: TrackMenuItem) -> String {
+        switch i {
+        case .divider: return "-"
+        case let .action(title, symbol, key, enabled, _): return "a\(title)|\(symbol ?? "")|\(key ?? "")|\(enabled)"
+        case let .submenu(title, symbol, items): return "s\(title)|\(symbol ?? "")|\(items.count)"
+        }
     }
     public func menuNeedsUpdate(_ menu: NSMenu) { MainActor.assumeIsolated { fill() } }
     public override var numberOfItems: Int { MainActor.assumeIsolated { fill() }; return super.numberOfItems }
@@ -731,7 +761,7 @@ public final class LazyItemsMenu: NSMenu, NSMenuDelegate {
 
 /// An NSMenuItem that runs a closure.
 public final class ClosureMenuItem: NSMenuItem {
-    let run: @MainActor () -> Void
+    var run: @MainActor () -> Void
     public init(title: String, key: String = "", action: @escaping @MainActor () -> Void) {
         run = action
         super.init(title: title, action: #selector(fire), keyEquivalent: key)
@@ -785,7 +815,10 @@ final class FitScrollView: NSScrollView {
         let total = t.tableColumns.filter { !$0.isHidden }.reduce(0) { $0 + $1.width }
         if abs(w - lastWidth) > 0.5 || abs(total - w) > 1 {
             lastWidth = w
+            // [aklib] Fitting is layout, not a user change: not saved (TrackColumnPrefs).
+            TrackColumnPrefs.fitting = true
             t.sizeToFit()
+            TrackColumnPrefs.fitting = false
         }
     }
 }
@@ -910,6 +943,7 @@ final class LikeCell: NSTableCellView {
         button.isBordered = false
         button.bezelStyle = .regularSquare
         button.imagePosition = .imageOnly
+        button.title = ""   // [aklib] NSButton() is titled "Button": every tooltip / alignment query measured that text
         button.target = self
         button.action = #selector(toggle)
         addSubview(button)
@@ -921,10 +955,14 @@ final class LikeCell: NSTableCellView {
     }
     func configure(liked: Bool, onToggle: @escaping () -> Void) {
         self.onToggle = onToggle
+        // [aklib] Only what changed: a tooltip set re-registers a tracking rect (alignment metrics of the button).
+        guard liked != state else { return }
+        state = liked
         button.image = liked ? Self.on : Self.off
         button.contentTintColor = liked ? NSTokens.sign : NSTokens.faint.withAlphaComponent(0.6)
         button.toolTip = liked ? "Unlike" : "Like"
     }
+    private var state: Bool?
     @objc func toggle() { onToggle?() }
     static let cfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
     static let on = NSImage(systemSymbolName: "heart.fill", accessibilityDescription: "Unlike")?.withSymbolConfiguration(cfg)
@@ -1090,5 +1128,52 @@ struct SummitContextMenuCatcher: NSViewRepresentable {
         if let l = row?.layer { CATransaction.begin(); CATransaction.setDisableActions(true); l.borderWidth = 0; CATransaction.commit() }
         row = nil
         let e = ended; ended = nil; e?()
+    }
+}
+
+/// [aklib] Column widths / order per table, saved in the fast-prefs suite when the user resizes or moves a column.
+/// AppKit's own autosave wrote UserDefaults.standard on every `sizeToFit` (each layout at a new width, rows appearing
+/// while scrolling, a first visit): every defaults observer in the app re-ran (~60 ms on a first Liked visit, frames
+/// dropped mid-scroll). AppKit's saved layout is read once, when a table has no saved layout of its own yet.
+@MainActor public enum TrackColumnPrefs {
+    static let store = UserDefaults(suiteName: (Bundle.main.bundleIdentifier ?? "summit") + ".fastprefs") ?? .standard
+    static var fitting = false
+    private static var observers: [ObjectIdentifier: [NSObjectProtocol]] = [:]
+    static func key(_ name: String) -> String { "tracks.columns.\(name)" }
+
+    static func attach(_ t: NSTableView, name: String) {
+        if store.dictionary(forKey: key(name)) == nil {
+            // Migration: AppKit's autosaved layout (standard defaults), read once, then never written again.
+            t.autosaveName = "TrackTable.\(name)"
+            t.autosaveTableColumns = true
+            t.autosaveTableColumns = false
+            t.autosaveName = nil
+        } else {
+            restore(t, name)
+        }
+        let nc = NotificationCenter.default
+        let save: @Sendable (Notification) -> Void = { [weak t] _ in
+            MainActor.assumeIsolated { if let t, !fitting, !restoring { TrackColumnPrefs.save(t, name) } }
+        }
+        observers[ObjectIdentifier(t)] = [
+            nc.addObserver(forName: NSTableView.columnDidResizeNotification, object: t, queue: nil, using: save),
+            nc.addObserver(forName: NSTableView.columnDidMoveNotification, object: t, queue: nil, using: save),
+        ]
+    }
+    private static var restoring = false
+    static func restore(_ t: NSTableView, _ name: String) {
+        guard let d = store.dictionary(forKey: key(name)) else { return }
+        restoring = true; defer { restoring = false }
+        let widths = d["widths"] as? [String: Double] ?? [:]
+        for (id, w) in widths { t.tableColumn(withIdentifier: .init(id))?.width = w }
+        for (i, id) in (d["order"] as? [String] ?? []).enumerated() where i < t.numberOfColumns {
+            let cur = t.column(withIdentifier: .init(id))
+            if cur >= 0, cur != i { t.moveColumn(cur, toColumn: i) }
+        }
+    }
+    static func save(_ t: NSTableView, _ name: String) {
+        let cols = t.tableColumns
+        store.set(["order": cols.map(\.identifier.rawValue),
+                   "widths": Dictionary(uniqueKeysWithValues: cols.map { ($0.identifier.rawValue, Double($0.width)) })], forKey: key(name))
     }
 }

@@ -270,6 +270,8 @@ final class ZLRun {
         driver = ZLDriver(window: h.window, probe: p)
         dog = MainHangWatchdog(threshold: T.hangMs / 1000, period: 0.002)
         dog.start()
+        // [aklower] No menu can hang the run: the process-wide UIQAMenuWatchdog (UIQAEnv) cancels one idle for 2 s.
+        let menuDogFrom = UIQAMenuWatchdog.log.count
         var l = [Double](repeating: 0, count: 3); getloadavg(&l, 3); load0 = l[0]
         spin(1.5)   // warm-up
 
@@ -283,6 +285,11 @@ final class ZLRun {
         let playing = (0..<4).filter { m.decks[$0].playing }.count
         if playing != 4 { notes.append("only \(playing) of 4 decks were playing at the end") }
         dog.stop()
+        let menuCancelled = Array(UIQAMenuWatchdog.log.dropFirst(menuDogFrom))
+        for c in menuCancelled { notes.append(c) }
+        if T.env["SUMMIT_ZEROLAG_REPORT_ONLY"] == nil {
+            #expect(menuCancelled.isEmpty, Comment(rawValue: "menus left open (cancelled after 2 s):\n" + menuCancelled.joined(separator: "\n")))
+        }
         let dir = writeReport()
         let failed = rows.filter { !$0.pass }
         print("zerolag: \(rows.count) scenarios, \(failed.count) failed; report: \(dir)")
@@ -517,8 +524,9 @@ final class ZLRun {
                 let drive = { [unowned self] () -> [(Double, () -> NSEvent?)] in
                     var ev: [(Double, () -> NSEvent?)] = []
                     var t = 0.0
+                    // 4,800 pt/s (40 pt a frame at 120 Hz) for 0.6 s each way, then a short ease-out.
                     for dir in [1.0, -1.0] {
-                        var v = 90.0
+                        var v = 40.0, k = 0
                         while v > 1 {
                             let dy = v * dir
                             ev.append((t, {
@@ -529,7 +537,7 @@ final class ZLRun {
                                 far = max(far, abs(o.y - y0))
                                 return nil
                             }))
-                            t += 1.0 / 120; v *= 0.95
+                            t += 1.0 / 120; k += 1; if k > 72 { v *= 0.9 }
                         }
                         t += 0.2
                     }

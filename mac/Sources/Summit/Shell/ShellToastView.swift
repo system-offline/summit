@@ -28,6 +28,24 @@ import SwiftUI
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
 
+    /// The first toast must not pay for the text system's and the symbols' first use (measured: one 4.3 ms show):
+    /// lay out a throwaway panel once, soon after the window appears.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, !Self.warmed else { return }
+        Self.warmed = true
+        ShellRunLoop.after(0.8) { [weak self] in
+            guard let self, self.panel == nil else { return }
+            for t in [(L("toast.warm", en: "Liked “A track” and 3 more"), true), ("Couldn't reach it. Nothing was changed.", false)] {
+                let p = ToastPanel(message: t.0, isError: !t.1, action: t.1 ? "Undo" : nil, shortcut: "⌘Z", center: self.center)
+                p.frame.size = p.fit(maxWidth: 560)
+                p.layoutSubtreeIfNeeded()
+                _ = p.bitmapImageRepForCachingDisplay(in: p.bounds).map { p.cacheDisplay(in: p.bounds, to: $0) }
+            }
+        }
+    }
+    private static var warmed = false
+
     /// Only the panel takes clicks.
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let panel, !isHidden else { return nil }
@@ -106,27 +124,31 @@ import SwiftUI
     private let topLine = CALayer()
     private let padH = Tokens.s4, padV: CGFloat = 10, gap = Tokens.s3
 
-    init(toast t: ToastCenter.Toast, center: ToastCenter) {
-        action = t.actionTitle.map { ToastFlatButton(title: $0, tip: $0 + (t.shortcut.map { "  (\($0))" } ?? "")) { center.runAction() } }
+    convenience init(toast t: ToastCenter.Toast, center: ToastCenter) {
+        self.init(message: t.message, isError: t.isError, action: t.actionTitle, shortcut: t.shortcut, center: center)
+    }
+
+    init(message: String, isError: Bool, action title: String?, shortcut: String?, center: ToastCenter) {
+        action = title.map { ToastFlatButton(title: $0, tip: $0 + (shortcut.map { "  (\($0))" } ?? "")) { center.runAction() } }
         super.init(frame: .zero)
         wantsLayer = true
         let l = layer!
         l.backgroundColor = NSColor(Tokens.menuBg).cgColor
         l.borderWidth = 1
-        l.borderColor = (t.isError ? NSColor(Tokens.danger.opacity(0.5)) : NSTokens.line).cgColor
+        l.borderColor = (isError ? NSColor(Tokens.danger.opacity(0.5)) : NSTokens.line).cgColor
         l.shadowColor = NSColor.black.cgColor
         l.shadowOpacity = 0.5
         l.shadowRadius = 16 / 2   // SwiftUI's shadow radius is the blur's diameter-ish: half as a CALayer radius
         l.shadowOffset = CGSize(width: 0, height: -6)   // 6 pt down
         l.masksToBounds = false
-        topLine.backgroundColor = (t.isError ? NSColor(Tokens.danger) : NSTokens.sign).cgColor
+        topLine.backgroundColor = (isError ? NSColor(Tokens.danger) : NSTokens.sign).cgColor
         l.addSublayer(topLine)
 
-        icon.image = NSImage(systemSymbolName: t.isError ? "exclamationmark.triangle.fill" : "checkmark", accessibilityDescription: nil)?
+        icon.image = NSImage(systemSymbolName: isError ? "exclamationmark.triangle.fill" : "checkmark", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 11, weight: .bold))
-        icon.contentTintColor = t.isError ? NSColor(Tokens.danger) : NSColor(Tokens.green)
+        icon.contentTintColor = isError ? NSColor(Tokens.danger) : NSColor(Tokens.green)
         icon.imageScaling = .scaleNone
-        text.stringValue = t.message
+        text.stringValue = message
         text.font = Typo.nsBody(12.5)
         text.textColor = NSTokens.text
         text.maximumNumberOfLines = 3
@@ -140,7 +162,7 @@ import SwiftUI
         addSubview(close)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel(t.message)
+        setAccessibilityLabel(message)
     }
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }

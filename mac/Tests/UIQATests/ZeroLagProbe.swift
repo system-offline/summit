@@ -444,6 +444,7 @@ final class ZLMenuScript {
         guard let e = driver.key(.keyDown, k) else { return }
         pendingKey = (now, kind, menu, menu.highlightedItem)
         lastKey = now
+        UIQAMenuWatchdog.touch()   // the walk's keys count as activity
         keys += 1
         if Self.debug { print("[zerolag-menu] key \(kind) depth \(stack.count) items \(menu.items.count) hl \(menu.highlightedItem?.title ?? "-")") }
         NSApp.postEvent(e, atStart: false)
@@ -520,3 +521,4 @@ final class ZLMenuScript {
         }
     }
 }
+
