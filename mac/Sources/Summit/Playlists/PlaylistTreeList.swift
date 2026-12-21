@@ -812,13 +812,20 @@ final class PLTreeCell: NSTableCellView {
         if countShown { t.append((count, count.frame)) }
         texts = t
         // Tooltips where the views had them (count, mirror mark, lock).
-        removeAllToolTips()
-        if countShown, let tip = count.toolTip { addToolTip(count.frame, owner: tip as NSString, userData: nil) }
-        if showMirror { addToolTip(mirrorRect, owner: Strings.mirrorTip as NSString, userData: nil) }
-        if showLock { addToolTip(lockRect, owner: PLS.readOnly as NSString, userData: nil) }
+        var tips: [Tip] = []
+        if countShown, let tip = count.toolTip { tips.append(Tip(rect: count.frame, text: tip)) }
+        if showMirror { tips.append(Tip(rect: mirrorRect, text: Strings.mirrorTip)) }
+        if showLock { tips.append(Tip(rect: lockRect, text: PLS.readOnly)) }
+        if tips != lastTips {   // re-registered only when they change (a reused row re-laid out on scroll keeps them)
+            lastTips = tips
+            removeAllToolTips()
+            for t in tips { addToolTip(t.rect, owner: t.text as NSString, userData: nil) }
+        }
         needsDisplay = true
     }
     private var markShown = false, countShown = true
+    private struct Tip: Equatable { var rect: NSRect; var text: String }
+    private var lastTips: [Tip] = []
 
     // MARK: accessibility (the image views' elements, kept)
 
