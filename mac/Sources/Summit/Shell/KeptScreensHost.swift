@@ -183,13 +183,9 @@ struct ScreenFillLayout: Layout {
 
     /// Every AppKit screen's registration (the screen owners add their line here).
     static func registerDefaults() {
-<<<<<<< HEAD
         ShellScreens.register(.lighting) { LightViewController(app: $0, router: $1) }   // [aklight]
-=======
-        // e.g. ShellScreens.register(.lighting) { LightViewController(app: $0, router: $1) }   // [aklight]
         if ProcessInfo.processInfo.environment["SUMMIT_PERFORM_SWIFTUI"] == nil {   // [akdecks] the SwiftUI shell for comparisons
             ShellScreens.register(.perform) { PerformViewController(app: $0, router: $1) }
         }
->>>>>>> ready/akdecks
     }
 }
