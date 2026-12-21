@@ -133,6 +133,8 @@ struct KeptScreensHost: NSViewRepresentable {
                         e.state.active = false
                         if Self.softHide { setVeiled(e.view, true) } else { e.view.isHidden = true }
                         (vc as? ShellScreenController)?.shellScreenDidHide()
+                    } else if NSView.isVeiled(e.view), !NSView.veilByAlpha, e.view.layer?.isHidden == false {
+                        NSView.veilLost += 1; NSView.veiled(e.view, true)   // AppKit gave the layer back its isHidden: veil again
                     }
                     continue
                 }
@@ -295,6 +297,8 @@ extension NSView {
     }
     /// SUMMIT_VEIL=alpha: the first form (alpha 0), for A/B.
     static let veilByAlpha = ProcessInfo.processInfo.environment["SUMMIT_VEIL"] == "alpha"
+    /// Veiled screens whose layer AppKit had unhidden (UI QA: should stay 0).
+    static var veilLost = 0
     static func isVeiled(_ v: NSView) -> Bool { !veils.isEmpty && veils.contains(ObjectIdentifier(v)) }
     /// Hidden, or inside a veiled (kept, not shown) screen: use this where a hidden screen should do nothing (key
     /// monitors, display links, timers, Metal views).

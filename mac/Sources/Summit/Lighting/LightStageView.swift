@@ -475,7 +475,7 @@ struct LStageDarkText: View {
     private var buttonLabelWidth: CGFloat {
         (PKFont.symbol("power", 11, .semibold)?.size.width ?? 11) + Self.tune.gap + PKFont.width(buttonText.uppercased(), buttonFont, kern: 1.6)
     }
-    private var buttonSize: CGSize { CGSize(width: ceil(buttonLabelWidth) + 24, height: 28) }
+    private var buttonSize: CGSize { CGSize(width: ceil(buttonLabelWidth) + 24 - 1, height: 28) }   // -1: measured against the SwiftUI card
     private var parts: [CGFloat] {
         [icon?.size.height ?? 26, PKFont.lineHeight(titleFont), subSize.height, buttonSize.height]
     }

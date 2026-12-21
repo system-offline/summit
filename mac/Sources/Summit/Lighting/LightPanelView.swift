@@ -133,6 +133,7 @@ import SwiftUI
         let t = LSegmented([L("light.side.tracks", en: "Tracks"), L("light.side.shows", en: "Light shows"), L("light.side.pixels", en: "Pixel bars")])
         t.selected = Self.sides.firstIndex(of: side) ?? 0
         t.onPick = { k in LightModel.shared.snapshotSide = nil; UserDefaults.standard.set(Self.sides[k], forKey: "light.side") }
+        t.trailing = -0.25   // as the stage strip's (same compact Segmented)
         addSubview(t); tabs = t; needsLayout = true
     }
 
