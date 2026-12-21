@@ -169,6 +169,8 @@ final class LibSongsPane: LKView {
         layoutSubtreeIfNeeded()
         if let t = tableNow { LKWarm.table(t.view) }
     }
+    /// [aklight] The table `warm` fills, for a few rows per Prewarm step (LibraryViewController).
+    var warmScrolls: [NSScrollView] { tableNow.map { [$0.view] } ?? [] }
 
     private func selectionFromTable(_ s: Set<String>) {
         let wasBar = selection.count > 1

@@ -118,6 +118,8 @@ struct LightShowDoc: Decodable, Sendable {
 /// axis. Click jumps the deck holding the track there; otherwise click picks a section and shows why.
 struct LightTimeline: View {
     var compact: Bool
+    /// [aklight] Built ahead in two passes (each under the 4 ms prewarm step): the header first, then the rest.
+    var headerOnly = false
     @Environment(LibraryStore.self) private var library
     @State private var doc: LightShowDoc?
     @State private var loadedKey = ""
@@ -139,7 +141,8 @@ struct LightTimeline: View {
         let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 0) {
             header
-            if let id = m.selectedID, let doc {
+            if headerOnly {
+            } else if let id = m.selectedID, let doc {
                 lanes(doc, id: id)
                 whyLine(doc)
                 if let t = pickedT { momentLine(doc, t: t) }

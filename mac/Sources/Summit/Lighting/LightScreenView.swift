@@ -54,6 +54,7 @@ import SwiftUI
     private var stage: LightStageView!
     private let stageLine = ShellLine()
     private var timeline: KeptHostingView?
+    private var timelineStaged = false
     private let timelineLine = ShellLine()
     private var status: LightStatusView?   // AppKit
     private var panel: LightPanelView?
@@ -243,7 +244,9 @@ import SwiftUI
                 if !s.screenActive { v.setActive(false) }
                 return (v, false)
             }),
-            ("timeline", { s in s.timeline = s.region(in: s.column); s.setRoot(s.timeline); return (s.timeline, false) }),
+            // The timeline in two passes: its header, then the rest (one first layout was 5–7 ms).
+            ("timeline", { s in s.timelineStaged = true; s.timeline = s.region(in: s.column); s.setRoot(s.timeline); return (s.timeline, false) }),
+            ("timeline rest", { s in s.timelineStaged = false; s.setRoot(s.timeline); return (s.timeline, false) }),
             ("panel", { s in
                 let p = LightPanelView(app: s.model, wrap: { [weak s] v in s?.wrap(v) ?? v })
                 s.addSubview(p, positioned: .below, relativeTo: s.divider)
@@ -355,7 +358,7 @@ import SwiftUI
         guard let h, let c = sizeClass else { return }
         let narrow = c.narrow, short = c.short
         if h === timeline {
-            h.rootView = wrap(LightTimeline(compact: short)
+            h.rootView = wrap(LightTimeline(compact: short, headerOnly: timelineStaged)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .uiAnchor("light.timeline"))
 
@@ -575,16 +578,12 @@ final class LightPanelDividerView: NSView {
             p.frame = CGRect(x: 0, y: 0, width: 420, height: 700)
             p.layoutSubtreeIfNeeded()
         }
-        // The stage strip and the Off card's SwiftUI types (first instances).
+        // The stage strip and the Off card (first instances).
         let c = LightStageControls()
         t("strip") { let v = LStageStripView(controls: c); v.frame = CGRect(x: 0, y: 0, width: 900, height: 38); v.layoutSubtreeIfNeeded()
             if let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: r) } }
-        for (n, v) in [("off card", AnyView(LightOffCard().frame(width: 452)))] {
-            t(n) {
-                let h = NSHostingView(rootView: v.environment(\.screenActive, false).environment(\.uiAnchorsOff, true))
-                h.frame = CGRect(x: 0, y: 0, width: 600, height: 40); h.layoutSubtreeIfNeeded(); _ = h.fittingSize
-            }
-        }
+        t("off card") { let v = LOffCardView(); v.frame = CGRect(x: 0, y: 0, width: 452, height: v.intrinsicContentSize.height)
+            if let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: r) } }
         t("demo venue") { _ = VizDemoSource(venue: .active) }
         t("header") { let h = LBrowserHeaderView(state: PerformBrowserState(), playlists: nil); h.frame = CGRect(x: 0, y: 0, width: 200, height: 32); h.layoutSubtreeIfNeeded() }
     }

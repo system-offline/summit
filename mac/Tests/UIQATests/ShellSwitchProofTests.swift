@@ -71,6 +71,7 @@ extension UIQA {
         let report = worst.map { "\($0.0.rawValue) \(String(format: "%.1f", $0.1 * 1000))" }.joined(separator: ", ")
         print("[shell] \(Int(size.width))x\(Int(size.height)) kept switch worst ms (\(Self.optimized ? "optimized" : "debug")): \(report); whole-window SwiftUI layouts: \(windowLayouts)")
         #expect(windowLayouts == 0, "screen switches laid out the window through SwiftUI \(windowLayouts)×")
+        #expect(NSView.veilLost == 0, "AppKit unhid a veiled screen's layer \(NSView.veilLost)×")
         for (s, t) in worst {
             let guardS = (Self.swiftUIScreens.contains(s) ? 0.6 : 0.1) * (Self.optimized ? 1 : 3)
             #expect(t < guardS, "\(s.rawValue) switch \(Int(t * 1000)) ms (guard \(Int(guardS * 1000)) ms): \(report)")
