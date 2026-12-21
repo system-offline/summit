@@ -255,9 +255,10 @@ public enum FlatSearchKey: Sendable { case up, down, `return`, escape }
 /// of a click-to-focus (2-4 ms, more under load): the typing scenarios' one long frame.
 ///
 /// `KeyLoop.install()` (at launch) gives every NSTextField (AppKit subclasses, NSSearchField, the fields behind SwiftUI's
-/// TextField, alert accessory fields) a cheap answer: its explicit key loop (`nextKeyView` / `previousKeyView`) only.
-/// AppKit's full answer still runs when it matters: while a Tab / Shift-Tab key is being handled (the focus moves along
-/// the key-view loop then), and wherever `cheap` is off. Nothing to adopt per class.
+/// TextField, alert accessory fields) a cheap answer when it has no explicit key loop: none (no whole-window sort).
+/// AppKit's own answer runs whenever it's cheap or needed: a field with an explicit loop (`nextKeyView` /
+/// `previousKeyView` set: AppKit walks it), while a Tab / Shift-Tab key is being handled, and wherever `cheap` is off.
+/// Nothing to adopt per class.
 @MainActor public enum KeyLoop {
     /// Off: always AppKit's full answer (A/B in tests).
     public static var cheap = true
@@ -273,7 +274,7 @@ public enum FlatSearchKey: Sendable { case up, down, `return`, escape }
 
     /// Once, on the main thread, before windows show (AppDelegate and AppModel call it; idempotent).
     public static func install() {
-        guard !installed else { return }
+        guard !installed, ProcessInfo.processInfo.environment["SUMMIT_KEYLOOP_OFF"] == nil else { return }
         installed = true
         for (sel, next) in [(#selector(getter: NSView.nextValidKeyView), true), (#selector(getter: NSView.previousValidKeyView), false)] {
             guard let viewMethod = class_getInstanceMethod(NSView.self, sel) else { continue }
@@ -287,9 +288,10 @@ public enum FlatSearchKey: Sendable { case up, down, `return`, escape }
             let original = unsafeBitCast(method_getImplementation(own ?? viewMethod), to: Getter.self)
             let block: @convention(block) (NSTextField) -> NSView? = { field in
                 MainActor.assumeIsolated {
-                    if wantsFull { return original(field, sel)?.takeUnretainedValue() }
-                    let k = next ? field.nextKeyView : field.previousKeyView
-                    return k.flatMap { $0.canBecomeKeyView ? $0 : nil }
+                    // An explicit loop: AppKit's own walk along it (cheap, and it knows which views can take the focus).
+                    // No explicit loop: AppKit would sort the whole window by position; only for a real Tab.
+                    if wantsFull || (next ? field.nextKeyView : field.previousKeyView) != nil { return original(field, sel)?.takeUnretainedValue() }
+                    return nil
                 }
             }
             let imp = imp_implementationWithBlock(block)

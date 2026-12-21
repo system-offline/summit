@@ -249,9 +249,11 @@ extension UIQA {
         typealias G = @convention(c) (AnyObject, Selector) -> Unmanaged<NSView>?
         let sel = #selector(getter: NSView.nextValidKeyView)
         let appKit = unsafeBitCast(class_getMethodImplementation(NSView.self, sel), to: G.self)
-        // Outside a Tab: the explicit loop, as is (no walk; a view that can't take the focus ends it).
-        #expect(a.nextValidKeyView == nil)
+        // Outside a Tab: an explicit loop is AppKit's walk along it (skips the hidden field); none: no answer (no sort).
+        #expect(a.nextValidKeyView === b.field)
         #expect(b.field.nextValidKeyView === s)
+        let lone = NSTextField(frame: NSRect(x: 240, y: 190, width: 100, height: 22)); w.contentView!.addSubview(lone)
+        #expect(lone.nextValidKeyView == nil && lone.previousValidKeyView == nil)
         #expect(s.nextValidKeyView === a, "SwiftUI's field answers cheaply too")
         #expect(s.previousValidKeyView === b.field)
         // During a Tab key (KeyLoop.isTab: the event AppKit is handling), AppKit's own answer: cheap off is that path.
