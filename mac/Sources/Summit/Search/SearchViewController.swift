@@ -118,6 +118,8 @@ extension ShellScreens {
     private func observeRest() {
         guard observing, !observingRest else { return }
         observingRest = true
+        observingSetup = !active
+        defer { observingSetup = false }
         observers += [
             ShellObservation(read: { [app] in _ = app.library.revision; _ = BrowseModel.shared.showTags },
                              apply: { [weak self] in self?.libraryChanged() }),
@@ -125,7 +127,14 @@ extension ShellScreens {
             ShellObservation(read: { _ = BrowseModel.shared.similarN; _ = UserDefaults.standard.string(forKey: "summit.space") },
                              apply: { [weak self] in self?.similarInputsChanged() }),
         ]
-        if active { render() } else { Prewarm.next("search render") { [weak self] in self?.render() } }
+        if active { render() } else {
+            // The first render's cold parts (colour regions of the space, strings) as their own step.
+            Prewarm.next("search strings") { [weak self] in
+                guard let self else { return }
+                _ = (L("songs"), L("soundsLikeQ", ["x": ""]), L("search", ["x": ""]), Typo.nsBody(11))
+                Prewarm.next("search render") { [weak self] in self?.render() }
+            }
+        }
     }
 
     func shellScreenDidShow() {
@@ -234,7 +243,9 @@ extension ShellScreens {
         render()
     }
 
+    private var observingSetup = false
     private func libraryChanged() {
+        if observingSetup { return }   // first call from the observation's setup: the songs table and render are their own steps
         namesFor = "\u{0}"
         runNames()
         root.rebuildSongsTable(self)
@@ -1100,9 +1111,10 @@ extension ShellScreens {
         self.label = label
         guard k != key else { return }
         key = k
+        tracks = library.tracks(indices: indices)
+        guard !indices.isEmpty else { self.scores = scores; dots = []; regionNames = []; table.reloadData(); return }   // [aksearch] no colour regions to name for an empty list (4 ms cold)
         let regions = BrowseModel.shared.regions(library, space: space)
         let sp = library.spaces[space]
-        tracks = library.tracks(indices: indices)
         self.scores = scores
         dots = tracks.map { t in
             let c = sp.flatMap { $0.c.indices.contains(t.index) ? $0.c[t.index] : nil }
