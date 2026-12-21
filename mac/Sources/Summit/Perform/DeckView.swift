@@ -493,7 +493,7 @@ struct PerformDeckPanel: View, Equatable {
     private var pitchColumn: some View {
         VStack(spacing: 4) {
             Text(PerfS.tempoTitle).font(Typo.label(8)).tracking(0.4).foregroundStyle(Tokens.faint).fixedSize()
-            Fader(value: Binding(get: { -deck.pitch }, set: { model.setPitch(d, -$0) }), range: -1...1, defaultValue: 0,
+            Fader(value: Binding(get: { -model.decks.knobs(d).pitch }, set: { model.setPitch(d, -$0) }), range: -1...1, defaultValue: 0,
                   length: compact ? 84 : 150, color: performDeckColor(d), help: PerfS.tempoHelp(Int(deck.pitchRange)))
             Text(String(format: "%+.1f", (deck.rate - 1) * 100)).font(Typo.mono(9)).foregroundStyle(Tokens.muted)
             if compact {

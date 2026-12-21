@@ -27,6 +27,53 @@ struct PerformHotCues: Equatable {
     var array: [Double?] { (0..<8).map { self[$0] } }
 }
 
+/// [perfwave] `PerformModel.decks`: an array-like view over one observable box per deck, so a change on deck A
+/// re-evaluates only what reads deck A. The knobs a controller sweeps at frame rate (volume, EQ, filter, pitch) are
+/// observed apart: reading `decks[d]` doesn't track them (a deck panel isn't re-evaluated while a filter sweeps);
+/// a view that shows one reads it from `decks.knobs(d)` (in a Binding's get, only the knob itself re-evaluates).
+struct PerformDecks: RandomAccessCollection {
+    @Observable final class Box {
+        /// The deck without its knob values (those stay at their defaults here).
+        var value = PerformDeckUI()
+        var volume = 0.8
+        var eqHigh = 0.5
+        var eqMid = 0.5
+        var eqLow = 0.5
+        var filter = 0.5
+        var pitch = 0.0
+
+        /// The full deck (tracks `value` only), knobs read without tracking.
+        func read() -> PerformDeckUI {
+            var v = value
+            v.volume = _volume; v.eqHigh = _eqHigh; v.eqMid = _eqMid; v.eqLow = _eqLow; v.filter = _filter; v.pitch = _pitch
+            return v
+        }
+
+        func write(_ n: PerformDeckUI) {
+            if n.volume != _volume { volume = n.volume }
+            if n.eqHigh != _eqHigh { eqHigh = n.eqHigh }
+            if n.eqMid != _eqMid { eqMid = n.eqMid }
+            if n.eqLow != _eqLow { eqLow = n.eqLow }
+            if n.filter != _filter { filter = n.filter }
+            if n.pitch != _pitch { pitch = n.pitch }
+            var core = n
+            let d = PerformDeckUI()
+            core.volume = d.volume; core.eqHigh = d.eqHigh; core.eqMid = d.eqMid; core.eqLow = d.eqLow; core.filter = d.filter; core.pitch = d.pitch
+            if core != _value { value = core }
+        }
+    }
+    let boxes: [Box]
+    init(count: Int) { boxes = (0..<count).map { _ in Box() } }
+    var startIndex: Int { 0 }
+    var endIndex: Int { boxes.count }
+    subscript(i: Int) -> PerformDeckUI {
+        get { boxes[i].read() }
+        nonmutating set { boxes[i].write(newValue) }
+    }
+    /// The deck's knob values, tracked one by one.
+    func knobs(_ d: Int) -> Box { boxes[d] }
+}
+
 struct PerformDeckUI: Equatable {
     var status: DeckStatus = .empty
     var loadGen: UInt64 = 0
@@ -136,7 +183,9 @@ final class PerformModel {
     static func isDeck(_ d: Int) -> Bool { (0..<maxDecks).contains(d) }
     /// [crashproof] A hot-cue pad index (8 pads).
     nonisolated static func isPad(_ i: Int) -> Bool { (0..<8).contains(i) }
-    private(set) var decks = Array(repeating: PerformDeckUI(), count: PerformModel.maxDecks)
+    /// [perfwave] One observation scope per deck: a knob turned on deck A (EQ / filter sweeps from a controller, a
+    /// synced deck's pitch) re-evaluates only the views that read deck A, not every deck and the mixer.
+    let decks = PerformDecks(count: PerformModel.maxDecks)
     private(set) var mixer = PerformMixerUI()
     private(set) var trackIDs: [String?] = Array(repeating: nil, count: PerformModel.maxDecks)
     private(set) var loadingIDs: [String?] = Array(repeating: nil, count: PerformModel.maxDecks)
@@ -288,7 +337,7 @@ final class PerformModel {
         deckErrors = Array(repeating: nil, count: n)
         savedCues = Array(repeating: nil, count: n); waveforms = Array(repeating: nil, count: n)
         waveGen = Array(repeating: 0, count: n)
-        decks = Array(repeating: PerformDeckUI(), count: n)
+        for d in decks.indices { decks[d] = PerformDeckUI() }
         az = nil
         slowTimer?.invalidate(); slowTimer = nil
         renderSinks()
@@ -477,7 +526,9 @@ final class PerformModel {
             n.effectiveBPM = x.effectiveBPM.map { ($0 * 10).rounded() / 10 }
             n.rate = (x.rate * 10000).rounded() / 10000
             n.pitchRange = x.pitchRange
-            n.pitch = held("pitch\(d)") ? old.pitch : x.pitch
+            // [perfwave] quantised like rate: a synced deck's pitch jitters by ~1e-9 every frame (phase correction),
+            // which republished `decks` (and re-laid out the whole window) on every frame
+            n.pitch = held("pitch\(d)") ? old.pitch : (x.pitch * 1e6).rounded() / 1e6
             n.cuePoint = x.cuePoint
             n.atCue = !x.isPlaying && abs(x.position - x.cuePoint) < 0.02 && x.status == .ready
             for i in 0..<8 { n.hotcues[i] = x.hotcue(i) }

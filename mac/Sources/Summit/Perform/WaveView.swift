@@ -129,13 +129,18 @@ final class PerformWaveView: NSView, PerformFrameSink {
         nonisolated(unsafe) let layer = l
         // [crashaudit] No `self` on the render queue: a strong `self` there could make it the last owner of this NSView
         // when the deck leaves the window mid-frame, and NSView must not be deallocated off the main thread.
-        PerformWaveRenderer.queue.async {
+        st.queue.async {
+            let started = stats == nil ? 0 : CACurrentMediaTime()
             guard let drawable = layer.nextDrawable(), let cb = r.queue.makeCommandBuffer() else { st.inflightSignal(); return }
+            let got = stats == nil ? 0 : CACurrentMediaTime()
             Self.encode(r, inp, st, cb: cb, target: drawable.texture, size: size)
             cb.present(drawable)
             if let stats {
                 let encoded = CACurrentMediaTime()
-                cb.addCompletedHandler { _ in stats.add(queued: queued, encoded: encoded, done: CACurrentMediaTime()); st.inflightSignal() }
+                cb.addCompletedHandler { _ in
+                    stats.add(.init(queued: queued, started: started, drawable: got, encoded: encoded, done: CACurrentMediaTime()))
+                    st.inflightSignal()
+                }
             } else {
                 cb.addCompletedHandler { _ in st.inflightSignal() }
             }
@@ -148,6 +153,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         var inp = WaveInput(kind: kind, deck: deck, d: m.decks[deck], ph: m.playhead[deck], zoom: PerformWaveZoom.seconds,
                          beatOffset: f?.beatOffset ?? 0, loop: f?.loop.map { ($0.start, $0.end) },
                          gen: m.waveGen[deck], wave: m.waveforms[deck], hover: hover, hoverX: hoverX, scale: scale)
+        inp.offscreen = offscreen
         inp.vocals = VocalRegionStore.shared.bands(uid: m.trackIDs[deck])   // [vocals] nil while toggled off
         // [sync] Dynamic grids: the real beats (and grey lines where the grid is unsure).
         if kind == .zoom, m.decks[deck].gridDynamic, let e = m.engineForGrid {
@@ -175,7 +181,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         }
         var s: [Double] = [q, PerformWaveZoom.seconds, px, Double(bounds.height), Double(m.waveGen[deck]), d.duration, d.cuePoint,
                            Double(d.status.rawValue), d.playing ? 1 : 0, d.loopBeats ?? -1, d.bpm ?? 0, hover ? 1 : 0, d.slipPosition ?? -1,
-                           m.waveforms[deck] == nil ? 0 : 1, vrGen]
+                           m.waveforms[deck] == nil ? 0 : 1, vrGen, Double(PerformWaveRenderer.tablesReady)]
         for i in 0..<8 { s.append(d.hotcues[i] ?? -1) }
         if let l = m.frame?.deck(deck).loop { s.append(l.start); s.append(l.end) }
         if kind == .zoom { s.append(Double(PerformAccentStore.shared.gen)) }   // [accents]
@@ -358,7 +364,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         }
 
         // Waveform columns.
-        if let bins = r.binsBuffer(deck: deck, gen: inp.gen, waveform: inp.wave) {
+        if let bins = r.binsBuffer(deck: deck, gen: inp.gen, waveform: inp.wave, now: inp.offscreen) {
             let colDur = max(1, (secPerPx * bins.bps).rounded(.up)) / bins.bps
             let first = Int((tStart / colDur).rounded(.down)) - 1
             let cols = Int((Double(W) * secPerPx / colDur).rounded(.up)) + 3
@@ -540,6 +546,8 @@ struct WaveInput: @unchecked Sendable {
     var hover: Bool
     var hoverX: CGFloat?
     var scale: CGFloat
+    /// [perfwave] Snapshot rendering (drawn once, synchronously): zoom levels are built on the spot.
+    var offscreen = false
     /// [vocals] Vocal regions of the deck's track (nil = toggled off / not loaded yet).
     var vocals: [VRBand]? = nil
 }
@@ -550,6 +558,8 @@ final class WaveRenderState: @unchecked Sendable {
     var bufIndex = 0
     var rects: [PerformGPURect] = []
     let inflight = DispatchSemaphore(value: 2)
+    /// [perfwave] This view's render queue (a drawable wait here never holds up another lane).
+    let queue = DispatchQueue(label: "perform.waveform", qos: .userInteractive)
     func inflightSignal() { inflight.signal() }
 }
 
@@ -557,18 +567,26 @@ final class WaveRenderState: @unchecked Sendable {
 /// drawn frame of a waveform view: queued on the main thread → encoded on the render queue → done on the GPU.
 final class PerformWaveStats: @unchecked Sendable {
     nonisolated(unsafe) static var active: PerformWaveStats?
+    /// One drawn frame's timestamps (CACurrentMediaTime): queued on main, picked up on the render queue, drawable
+    /// obtained (`nextDrawable`), encoded, done on the GPU.
+    struct Frame: Sendable {
+        var queued, started, drawable, encoded, done: Double
+        var queueMs: Double { (started - queued) * 1000 }
+        var drawableMs: Double { (drawable - started) * 1000 }
+        var encodeMs: Double { (encoded - drawable) * 1000 }
+        var gpuMs: Double { (done - encoded) * 1000 }
+        var totalMs: Double { (done - queued) * 1000 }
+        /// What the app's own work costs: everything except waiting for a drawable.
+        var workMs: Double { totalMs - drawableMs }
+    }
     private let lock = NSLock()
-    private var total: [Double] = []
-    private var encode: [Double] = []
+    private var frames: [Frame] = []
     private var skipped = 0
 
-    func add(queued: Double, encoded: Double, done: Double) {
-        lock.lock(); total.append((done - queued) * 1000); encode.append((encoded - queued) * 1000); lock.unlock()
-    }
+    func add(_ f: Frame) { lock.lock(); frames.append(f); lock.unlock() }
     func skip() { lock.lock(); skipped += 1; lock.unlock() }
-    /// (queued → GPU done ms, queued → encoded ms, frames skipped because the view's previous frame was still in flight)
-    func read() -> (total: [Double], encode: [Double], skipped: Int) {
+    func read() -> (frames: [Frame], skipped: Int) {
         lock.lock(); defer { lock.unlock() }
-        return (total, encode, skipped)
+        return (frames, skipped)
     }
 }
