@@ -248,8 +248,10 @@ final class PerformModel {
     /// its tooltip); nil = fine, a constant track, or nothing loaded.
     var poorStaticFit: [Double?] = Array(repeating: nil, count: PerformModel.maxDecks)
     /// Decks on screen: 2 or 4 (remembered).
-    var deckCount: Int = UserDefaults.standard.integer(forKey: "perform.decks") == 4 ? 4 : 2 {
-        didSet { if !Self.isSnapshot { UserDefaults.standard.set(deckCount, forKey: "perform.decks") } }
+    /// [akdecks] Remembered in `FastPrefs` (a write to `UserDefaults.standard` re-renders every `@AppStorage` view in
+    /// the window: a 2 ⇄ 4 switch laid the whole window out twice); the old standard key is read once.
+    var deckCount: Int = ((FastPrefs.store.object(forKey: "perform.decks") as? Int) ?? UserDefaults.standard.integer(forKey: "perform.decks")) == 4 ? 4 : 2 {
+        didSet { if !Self.isSnapshot && deckCount != oldValue { FastPrefs.store.set(deckCount, forKey: "perform.decks") } }
     }
     /// [xdjaz] XDJ-AZ status and its controller-check log (refreshed while the controller panel shows).
     private(set) var az: XdjAzState?
