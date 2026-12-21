@@ -119,7 +119,7 @@ extension PKLabel {
     var help: String? { didSet { if help != oldValue { toolTip = help; setAccessibilityHelp(help) } } }
     private var hover = false { didSet { if hover != oldValue { needsDisplay = true } } }
     private var pressed = false { didSet { if pressed != oldValue { needsDisplay = true } } }
-    static let font = PKFont.label(10)
+    static var font: NSFont { PKFont.label(10) }   // [aklight3] not frozen at first use: a fallback taken before the fonts were registered stayed (UI QA widths 19 pt wide)
     /// SwiftUI `Label`'s icon-to-title gap at this size (measured against the SwiftUI button).
     static var labelGap: CGFloat = 7.5
 
@@ -192,7 +192,7 @@ extension PKLabel {
     var action: () -> Void = {}
     var contextMenu: (() -> NSMenu?)?
     private var hover = false { didSet { if hover != oldValue { needsDisplay = true } } }
-    static let font = PKFont.label(10)
+    static var font: NSFont { PKFont.label(10) }   // [aklight3] not frozen at first use: a fallback taken before the fonts were registered stayed (UI QA widths 19 pt wide)
     static let gap: CGFloat = 5
 
     init(_ f: Face) {
@@ -1091,7 +1091,15 @@ extension LPopUp {
         return [LFlatButton.width(.init(title: icons ? "" : L("light.blackout", en: "Blackout"), icon: "moon.fill")),
                 build.idleWidth, LPadButton.width(hf), LPadButton.width(ff), clockIdle, schemeIdle]
     }
-    private static let schemeIdle: CGFloat = { let s = LMenuLabel(); s.title = L("ls.live", en: "Scheme"); return s.idealWidth }()
+    /// [aklight3] Measured once per label font (a width taken on the fallback font before registration stayed).
+    private static var schemeIdleCache: (String, CGFloat)?
+    private static var schemeIdle: CGFloat {
+        let k = PKFont.label(10).fontName
+        if let c = schemeIdleCache, c.0 == k { return c.1 }
+        let s = LMenuLabel(); s.title = L("ls.live", en: "Scheme")
+        schemeIdleCache = (k, s.idealWidth)
+        return s.idealWidth
+    }
     /// The pads' width at their idle faces (what the row is sized by).
     var idleWidth: CGFloat {
         let w = idleWidths()
@@ -1147,7 +1155,7 @@ extension LPopUp {
     private var lastDraw = 0.0
     private var building = false
     private var available = false
-    static let font = PKFont.label(10)
+    static var font: NSFont { PKFont.label(10) }   // [aklight3] not frozen at first use: a fallback taken before the fonts were registered stayed (UI QA widths 19 pt wide)
 
     override init(frame: NSRect) {
         super.init(frame: frame)

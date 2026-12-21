@@ -144,7 +144,10 @@ import SwiftUI
         let fixed = iconW + sp + sp + 1 + sp + ss.width
         let avail = W - 2 * Tokens.s4 - fixed - (sp + Tokens.s2 + sp) - rightW
         let fullW = PKFont.width(venueFull, f), shortW = PKFont.width(venueShort, f)
-        let (vText, vW): (String, CGFloat) = fullW <= avail ? (venueFull, fullW) : (venueShort, min(shortW, max(0, avail)))
+        // [aklight3] The venue gives way to the source text ("Pro DJ Link not running" is a warning: never truncated while
+        // the short venue would make room for it).
+        let srcW = sourceText.isHidden ? 0 : sourceText.ideal.width + sp
+        let (vText, vW): (String, CGFloat) = fullW + srcW <= avail ? (venueFull, fullW) : (venueShort, min(shortW, max(0, avail)))
         venue.set(vText)
         var x = Tokens.s4
         place(icon, CGRect(x: x, y: (mid - (icon.image?.size.height ?? 10) / 2).rounded(), width: iconW, height: icon.image?.size.height ?? 10)); x += iconW + sp
