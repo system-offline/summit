@@ -144,13 +144,13 @@ final class ZLRun {
     /// The AppKit rewrites remove their entries as they pass. Filled from the baseline run (mac/perf/zerolag/).
     static let known: [String] = [
         "controllers scroll", "controllers switch", "controllers typing", "discover switch", "discover typing",
-        "downloads switch", "downloads typing", "library context menu", "library switch",
+        "downloads switch", "library context menu", "library switch",
         "library typing", "lighting idle", "lighting switch", "lighting typing", "liked context menu",
         "liked switch", "liked typing", "map switch", "map typing", "perform deck switch", "perform knob drag",
         "perform pop-up menu", "perform scroll", "perform switch", "perform typing", "playlists context menu",
         "playlists switch", "playlists typing", "search switch", "settings pop-up menu",
-        "settings scroll", "settings switch", "settings typing", "sync switch", "sync typing", "tagging switch",
-        "tagging typing", "tree switch", "tree typing",   // [aksearch] tree typing: 12.4-12.5 ms vs the 12.3 gate (was 32), one frame
+        "settings scroll", "settings switch", "sync switch", "tagging switch",
+        "tree switch",   // [aksearch] round 2: settings / downloads / sync / tagging / tree typing pass (8.5-11.9 ms)
         // [aksearch] Search is AppKit now: its songs table's context menu is measured (16 ms build, like Library's).
         "search context menu",
     ]
