@@ -94,6 +94,15 @@ import SwiftUI
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    /// The fidelity line (a SwiftUI island) is in the tree only while it shows: a hidden island would still report
+    /// its UI anchor.
+    private func attachFidelity(_ on: Bool) {
+        guard let f = fidelity else { return }
+        if on, f.superview !== inner { inner.addSubview(f) } else if !on, f.superview != nil { f.removeFromSuperview() }
+    }
+    override var isHidden: Bool { didSet { if isHidden != oldValue { attachFidelity(!isHidden && showOutputNow) } } }
+    private var showOutputNow: Bool { pair == 1 || deckCount < 4 }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil, obs == nil { obs = PKObservation { [weak self] in self?.refresh() } }
@@ -154,8 +163,15 @@ import SwiftUI
 
     override func layout() {
         super.layout()
-        let padH: CGFloat = compact ? 4 : Tokens.s2, padV: CGFloat = compact ? 4 : Tokens.s2
-        let gap: CGFloat = compact ? 4 : 8
+        // Squeeze the vertical gaps when the row is shorter than the content (4 decks on a short window), like the
+        // SwiftUI stack's spacing did before it overflowed.
+        let padV: CGFloat = compact ? 4 : Tokens.s2, gap: CGFloat = compact ? 4 : 8
+        for (p, g) in [(padV, gap), (2, 2), (0, 0)] as [(CGFloat, CGFloat)] {
+            if lay(padV: p, gap: g) <= bounds.height + 0.5 { break }
+        }
+    }
+
+    @discardableResult private func lay(padV: CGFloat, gap: CGFloat) -> CGFloat {
         let IW = max(bounds.width, idealWidth)
         let W = IW
         var y = padV
@@ -209,7 +225,7 @@ import SwiftUI
         // master / phones / cue mix / phones mode
         let out = showOutput
         for v in outKnobs as [NSView] + [modeTitle, mode] { show(v, out) }
-        if let f = fidelity { show(f, out) }
+        attachFidelity(out && !isHidden)
         if out {
             y += gap
             let ow = outputW
@@ -237,7 +253,7 @@ import SwiftUI
         let iy = max(((bounds.height - y) / 2).rounded(), 0)
         // content wider than the column (4 decks: 250 pt) overflows both sides, centred, like the SwiftUI frame did
         place(inner, CGRect(x: ((bounds.width - IW) / 2).rounded(), y: iy, width: IW, height: y))
-        _ = padH
+        return y
     }
 }
 

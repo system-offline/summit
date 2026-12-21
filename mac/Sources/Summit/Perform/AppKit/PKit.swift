@@ -66,7 +66,13 @@ import SwiftUI
     static func variable(_ family: String, _ size: CGFloat, _ wght: CGFloat) -> NSFont? {
         guard let base = NSFont(name: family, size: size) else { return nil }
         let tag = 0x7767_6874   // 'wght'
-        let d = base.fontDescriptor.addingAttributes([.variation: [NSNumber(value: tag): NSNumber(value: Double(wght))]])
+        // opsz = the point size, like SwiftUI (optical sizing on): Inter's default optical size sets wider.
+        let opsz = 0x6F70_737A
+        var axes: [NSNumber: NSNumber] = [NSNumber(value: tag): NSNumber(value: Double(wght))]
+        if (CTFontCopyVariationAxes(base as CTFont) as? [[String: Any]])?.contains(where: { ($0[kCTFontVariationAxisIdentifierKey as String] as? Int) == opsz }) == true {
+            axes[NSNumber(value: opsz)] = NSNumber(value: Double(size))
+        }
+        let d = base.fontDescriptor.addingAttributes([.variation: axes])
         return NSFont(descriptor: d, size: size)
     }
     /// `Typo.mono(size)`: Inter with monospaced digits.
@@ -93,9 +99,10 @@ import SwiftUI
         return h
     }
     private static var heights: [String: CGFloat] = [:]
-    /// The layout box SwiftUI gives one line of Text in these fonts (measured in Perform: Inter 13 → 13 pt high,
-    /// Exo 2 9 → 9, Michroma 10 → 10): the point size. Glyphs overhang it, centred.
-    static func box(_ f: NSFont) -> CGFloat { f.pointSize }
+    /// The layout box SwiftUI gives one line of Text: its line height (with the app's fonts registered).
+
+
+    static func box(_ f: NSFont) -> CGFloat { lineHeight(f) }
 
     private static var widths: [String: CGFloat] = [:]
     /// Width of a string as SwiftUI's Text draws it (`tracking` after every glyph), cached.
@@ -368,10 +375,6 @@ import SwiftUI
     static func text(_ s: String, _ f: NSFont, color: NSColor, kern: CGFloat = 0, x: CGFloat, midY: CGFloat) {
         let a = NSAttributedString(string: s, attributes: PKFont.attrs(f, kern: kern, color: color))
         let h = PKFont.lineHeight(f)
-        // SwiftUI draws text into its layers without LCD-style smoothing; with it the same glyphs read a weight heavier.
-        let ctx = NSGraphicsContext.current?.cgContext
-        ctx?.saveGState(); defer { ctx?.restoreGState() }
-        ctx?.setShouldSmoothFonts(false)
         a.draw(with: CGRect(x: x, y: (midY - h / 2).rounded(.toNearestOrEven), width: 10_000, height: h), options: [.usesLineFragmentOrigin])
     }
 }

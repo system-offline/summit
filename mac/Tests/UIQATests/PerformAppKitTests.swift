@@ -25,6 +25,7 @@ extension UIQA {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {
         UIQAEnv.setUp()
+            SummitFonts.register()   // the app's fonts (UIQA runs on fallbacks otherwise)
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let m = PerformModel.shared
         defer { m.deckCount = 2 }
@@ -107,10 +108,10 @@ extension UIQA.PerformAppKitTests {
                 p.arguments = ["\(getpid())", "6", "-f", out]
                 try p.run()
                 let end = Date().addingTimeInterval(7)
-                while Date() < end { a.router.go(.library); h.pump(0.05); a.router.go(.perform); h.pump(0.05) }
+                while Date() < end { a.router.go(.settings); h.pump(0.05); a.router.go(.perform); h.pump(0.05) }
             }
             for _ in 0..<3 {
-                a.router.go(.library); h.pump(0.8)
+                a.router.go(.settings); h.pump(0.8)
                 BodyProbe.on = true; BodyProbe.reset()
                 let t0 = CACurrentMediaTime()
                 a.router.go(.perform)

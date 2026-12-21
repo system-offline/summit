@@ -78,7 +78,8 @@ import SwiftUI
         addSubview(zoomButtons)
         // Every deck the engine has, made once (hidden until shown): a 2 → 4 switch builds nothing.
         for d in 0..<PerformModel.maxDecks { show(deck(d), false); show(lane(d), false) }
-        for p in 0..<(PerformModel.maxDecks + 1) / 2 { show(mixer(p), false); _ = row(p) }
+        // Mixers are made when their row shows (a hidden one's SwiftUI fidelity line would still report its anchor).
+        for p in 0..<(PerformModel.maxDecks + 1) / 2 { _ = row(p) }
     }
     required init?(coder: NSCoder) { fatalError() }
 

@@ -36,11 +36,15 @@ import SummitUI
     }
 
     func shellScreenDidShow() {
+        let t0 = CACurrentMediaTime()
         screen.setActive(true)
         ui.active = true
+        let t1 = CACurrentMediaTime()
         PerformLifecycle(app: app, router: router, model: model, browser: browser, ui: ui).appear()
         if obs == nil { obs = PKObservation { [weak self] in self?.react() } }
+        if Self.debug { print(String(format: "[pkshow] setActive %.1f ms, appear %.1f ms", (t1 - t0) * 1000, (CACurrentMediaTime() - t1) * 1000)) }
     }
+    static let debug = ProcessInfo.processInfo.environment["PK_SHOW_DEBUG"] != nil
 
     func shellScreenDidHide() {
         screen.setActive(false)
