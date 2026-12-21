@@ -18,7 +18,8 @@ enum UIQAEnv {
         let sel = NSSelectorFromString("noResponderFor:")
         guard let m = class_getInstanceMethod(NSResponder.self, sel) else { return }
         let block: @convention(block) (NSResponder, Selector) -> Void = { r, action in
-            Beep.record("no responder for \(NSStringFromSelector(action)) (\(type(of: r)))")
+            // AppKit beeps only for an unhandled keyDown: count that one (mouseMoved / keyUp reaching the window are silent).
+            if action == #selector(NSResponder.keyDown(with:)) { Beep.record("no responder for \(NSStringFromSelector(action)) (\(type(of: r)))") }
         }
         method_setImplementation(m, imp_implementationWithBlock(block))
         SummitSilenceSounds()   // -[NSSound play] → counted no-op

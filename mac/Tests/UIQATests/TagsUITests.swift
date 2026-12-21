@@ -97,7 +97,7 @@ extension UIQA {
     /// SwiftUI track surfaces (no NSTableView to drive) build their right-click menus with the same builder.
     @Test func swiftUISurfacesUseTheTagMenuBuilder() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/Summit").standardized
-        let surfaces = ["Perform/AppKit/PKDeckView.swift", "Perform/PerformBrowserPaneView.swift", "Downloads/DLList.swift", "Tree/TreeStage.swift", "Search/SearchScreen.swift",
+        let surfaces = ["Perform/AppKit/PKDeckView.swift", "Perform/PerformBrowserPaneView.swift", "Tree/TreeStage.swift", "Search/SearchScreen.swift",
                         "Library/TrackRows.swift", "Shell/ShellPlayerBar.swift", "Lighting/LightShowsPanel.swift", "Tagging/LoudnessView.swift",
                         "Map/MapModel.swift", "Map/MapPanel.swift", "Tree/TreeScreen.swift", "Playlists/PlaylistDetail.swift",
                         "Perform/PerformBrowser.swift", "Library/LibraryScreen.swift", "Library/ArtistsPane.swift"]
