@@ -315,7 +315,10 @@ final class MapModel {
         let fonts = MapLabelAtlas.Fonts.current()
         let scale = canvas?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         let tax = taxonomy, fam = showFamilies, sub = showSubs, mode = colorMode
-        if app.snapshot {   // deterministic for screenshots
+        // Deterministic (built here, at once) only for a screenshot of the map itself. [int] A snapshot of another screen
+        // (launch-gate's `--snapshot perform`) warms the map like the app does: off the main thread, or "map sync 2"
+        // costs its 18-23 ms of main thread there.
+        if app.snapshot && router.screen == .map {
             let specs = MapLabels.specs(space: sp, taxonomy: tax, families: fam, subs: sub, mode: mode)
             engine.setLabels(specs, atlas: MapLabelAtlas.build(specs, fonts: fonts, scale: 2))
             canvas?.refreshSnapshot()
