@@ -234,6 +234,12 @@ import SwiftUI
                 if hidden { self.isHidden = true }
                 Self.buildMs.append(((hidden ? "prewarm " : "") + steps[i].0, (CACurrentMediaTime() - t0) * 1000))
                 if i == steps.count - 1 { Self.prewarmed = hidden; LightPrewarm.running = false }
+                if i == steps.count - 1, ProcessInfo.processInfo.environment["SUMMIT_LAUNCH_LOG"] != nil {   // [aklight2]
+                    let long = Self.buildMs.filter { $0.1 > 4 }.map { String(format: "%@ %.1f", $0.0, $0.1) }
+                    FileHandle.standardError.write(Data(String(format: "[launch] lighting built%@: %d passes, worst %.1f ms; over 4 ms: %@; atoms over 2 ms: %@\n",
+                        hidden ? " hidden" : "", Self.buildMs.count, Self.buildMs.map(\.1).max() ?? 0, long.joined(separator: ", "),
+                        LightPrewarm.log.filter { $0.1 > 2 }.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ")).utf8))
+                }
                 run(i + 1)
             }
         }
