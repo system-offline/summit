@@ -237,8 +237,13 @@ public struct TrackTable: NSViewRepresentable {
     }
 
     public func makeNSView(context: Context) -> DetachedHostView {
+        DetachedHostView(Self.makeScroll(context.coordinator, columns: columns, autosaveName: autosaveName))   // [aklists] outside SwiftUI's hierarchy
+    }
+
+    /// [aklib] The scroll view + table for a coordinator (SwiftUI wrapper and `TrackTableController` share it).
+    @MainActor static func makeScroll(_ coordinator: Coordinator, columns: [TrackColumn], autosaveName: String?) -> NSScrollView {
         let table = IceTableView()
-        table.coordinator = context.coordinator
+        table.coordinator = coordinator
         table.style = .plain
         table.headerView = IceHeaderView()
         table.rowHeight = Tokens.rowHeight
@@ -253,16 +258,16 @@ public struct TrackTable: NSViewRepresentable {
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         table.focusRingType = .none
         table.allowsTypeSelect = true
-        table.target = context.coordinator
+        table.target = coordinator
         table.doubleAction = #selector(Coordinator.doubleClicked(_:))
-        table.dataSource = context.coordinator
-        table.delegate = context.coordinator
+        table.dataSource = coordinator
+        table.delegate = coordinator
         table.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
         table.setDraggingSourceOperationMask(.copy, forLocal: false)
         table.registerForDraggedTypes([TrackDrag.pasteboardType])
         table.draggingDestinationFeedbackStyle = .gap
         table.appearance = NSAppearance(named: .darkAqua)
-        let m = NSMenu(); m.delegate = context.coordinator; table.menu = m
+        let m = NSMenu(); m.delegate = coordinator; table.menu = m
 
         for c in columns {
             let col = NSTableColumn(identifier: .init(c.rawValue))
@@ -287,9 +292,9 @@ public struct TrackTable: NSViewRepresentable {
         scroll.contentView.drawsBackground = true
         scroll.contentView.backgroundColor = NSTokens.bg
         scroll.appearance = NSAppearance(named: .darkAqua)
-        context.coordinator.table = table
-        context.coordinator.update(self, force: true)
-        return DetachedHostView(scroll)   // [aklists] the table lives outside SwiftUI's hierarchy (see DetachedHostView)
+        coordinator.table = table
+        coordinator.update(coordinator.parent, force: true)
+        return scroll
     }
 
     /// [aklists] Takes whatever SwiftUI offers: without this SwiftUI asks Auto Layout for the scroll view's fitting
@@ -332,6 +337,8 @@ public struct TrackTable: NSViewRepresentable {
         var lastReveal: String?
         var applyingSelection = false
         var sortGeneration = 0
+        /// [aklib] Driven by a `TrackTableController` (no SwiftUI view update follows a binding write).
+        var appKitHosted = false
 
         init(_ p: TrackTable) {
             parent = p
@@ -558,7 +565,10 @@ public struct TrackTable: NSViewRepresentable {
         public func tableView(_ tableView: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) {
             guard let d = tableView.sortDescriptors.first, let key = d.key, let c = TrackColumn(rawValue: key) else { return }
             let s = TrackSort(c, ascending: d.ascending)
-            if s != parent.sort { parent.sort = s }
+            if s != parent.sort {
+                parent.sort = s
+                if appKitHosted { update(parent, force: false) }   // [aklib] no SwiftUI update will come
+            }
         }
 
         @objc func doubleClicked(_ sender: Any?) {
@@ -1042,4 +1052,18 @@ struct SummitContextMenuCatcher: NSViewRepresentable {
 @MainActor public enum DiffProbe {
     public enum Kind: Equatable { case none, full, rows(Int), moved(Int, Int) }
     public static var last: Kind = .full
+}
+
+/// [akplaylists] A TrackTable without SwiftUI: the same scroll view + table + coordinator, owned by an AppKit screen
+/// (the Playlists screen's detail). Call `update` with a fresh `TrackTable` value whenever its inputs change (cheap
+/// when nothing did: the coordinator diffs). Bindings are plain closures (`Binding(get:set:)`).
+@MainActor public final class TrackTableBox {
+    public let coordinator: TrackTable.Coordinator
+    public let scroll: NSScrollView
+    public init(_ t: TrackTable) {
+        coordinator = TrackTable.Coordinator(t)
+        scroll = TrackTable.makeScroll(coordinator, columns: t.columns, autosaveName: t.autosaveName)
+    }
+    public func update(_ t: TrackTable) { coordinator.update(t, force: false) }
+    public var table: NSTableView? { coordinator.table }
 }

@@ -26,7 +26,11 @@ struct PlaylistTreeList: NSViewRepresentable {
     func makeCoordinator() -> PLTreeCoordinator { PLTreeCoordinator() }
 
     func makeNSView(context: Context) -> DetachedHostView {
-        let c = context.coordinator
+        DetachedHostView(Self.makeScroll(context.coordinator, self))   // outside SwiftUI's hierarchy (see DetachedHostView)
+    }
+
+    /// [akplaylists] The list's scroll view + table for a coordinator (the AppKit Playlists screen builds it directly).
+    @MainActor static func makeScroll(_ c: PLTreeCoordinator, _ p: PlaylistTreeList) -> NSScrollView {
         let table = PLTreeTable()
         table.coordinator = c
         table.headerView = nil
@@ -67,9 +71,9 @@ struct PlaylistTreeList: NSViewRepresentable {
         scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: Tokens.s3, right: 0)
         scroll.appearance = NSAppearance(named: .darkAqua)
         c.table = table
-        c.update(self, first: true)
+        c.update(p, first: true)
         PlaylistRowMenuProbe.menu = { [weak c] id in c?.menuForPlaylist(id) }
-        return DetachedHostView(scroll)   // outside SwiftUI's hierarchy (see DetachedHostView)
+        return scroll
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: DetachedHostView, context: Context) -> CGSize? {
