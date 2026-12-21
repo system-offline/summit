@@ -54,6 +54,8 @@ final class LibraryViewController: NSViewController, ShellScreenController {
     private var tagPanelWidth = TagPanelPrefs.defaultWidth
     private var tagPanelIDs: [String] = []
     private let tagPanelIDsModel = LibTagPanelIDs()
+    /// Shown / hidden for the SwiftUI islands (anchors, screenActive).
+    let islands = LKIslandState()
     private var routeWatch: ShellObservation?
     private var modelWatch: ShellObservation?
 
@@ -100,8 +102,10 @@ final class LibraryViewController: NSViewController, ShellScreenController {
 
     func shellScreenDidShow() {
         shown = true
+        islands.shown = true
         applyRoute(router.route)
         if dirty { apply() }
+        syncTableVisibility()
         prebuildPanes()
     }
 
@@ -116,22 +120,24 @@ final class LibraryViewController: NSViewController, ShellScreenController {
             guard let self else { return }
             for t in [BrowseModel.Tab.liked, .songs] where self.browse.isListReady(t, self.library) {
                 if t == .songs, self.songs == nil {
-                    let p = LibSongsPane(owner: self, tab: .songs); p.isHidden = self.tab != .songs
-                    self.content.addSubview(p, positioned: .below, relativeTo: nil); self.songs = p; p.frame = self.paneRect; p.apply()
+                    let p = LibSongsPane(owner: self, tab: .songs); p.isHidden = self.tab != .songs; p.tablesHidden = !self.shown || p.isHidden
+                    self.content.addSubview(p, positioned: .below, relativeTo: nil); self.songs = p; p.frame = self.paneRect; p.apply(); self.view.needsLayout = true
                     return self.prebuildPanes()   // one pane per idle turn
                 }
                 if t == .liked, self.likedPane == nil {
-                    let p = LibSongsPane(owner: self, tab: .liked); p.isHidden = self.tab != .liked
-                    self.content.addSubview(p, positioned: .below, relativeTo: nil); self.likedPane = p; p.frame = self.paneRect; p.apply()
+                    let p = LibSongsPane(owner: self, tab: .liked); p.isHidden = self.tab != .liked; p.tablesHidden = !self.shown || p.isHidden
+                    self.content.addSubview(p, positioned: .below, relativeTo: nil); self.likedPane = p; p.frame = self.paneRect; p.apply(); self.view.needsLayout = true
                     return self.prebuildPanes()
                 }
             }
             self.prebuildPanes()
         }
     }
-    private var paneRect: NSRect { songs.map(\.frame) ?? likedPane.map(\.frame) ?? content.bounds }
+    private var paneRect: NSRect { content.bounds }
     func shellScreenDidHide() {
         shown = false
+        islands.shown = false
+        syncTableVisibility()
         // Keys (Delete, ⌘A) must never reach a hidden table.
         if let w = view.window, let r = w.firstResponder as? NSView, r.isDescendant(of: view) { w.makeFirstResponder(nil) }
     }
@@ -201,7 +207,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         // Chips (any active tag / BPM filter).
         let active = browse.trackFilter.isActive
         if active, chips == nil {
-            let c = LKIsland(app, LibChipsRoot())
+            let c = LKIsland(app, LibChipsRoot(), state: islands)
             c.uiAnchor("tagfilter.chips")
             content.addSubview(c)
             chips = c
@@ -216,7 +222,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         switch tab {
         case .artists:
             if artists == nil {
-                let a = LKIsland(app, LibArtistsRoot(selection: { [weak self] ids in self?.setPanelIDs(ids) }))
+                let a = LKIsland(app, LibArtistsRoot(selection: { [weak self] ids in self?.setPanelIDs(ids) }), state: islands)
                 content.addSubview(a, positioned: .below, relativeTo: nil)
                 artists = a
             }
@@ -231,9 +237,15 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         artists?.isHidden = tab != .artists
         songs?.isHidden = tab != .songs
         likedPane?.isHidden = tab != .liked
+        syncTableVisibility()
         if tab != .artists { setPanelIDs(Array(currentPane?.selection ?? [])) }
         applyTagPanel()
         view.needsLayout = true
+    }
+
+    /// Tables of panes not on screen are hidden themselves too (tools and tests look at a table's own isHidden).
+    private func syncTableVisibility() {
+        for p in [songs, likedPane] { p?.tablesHidden = !shown || p!.isHidden }
     }
 
     private var currentPane: LibSongsPane? { tab == .songs ? songs : tab == .liked ? likedPane : nil }
@@ -246,7 +258,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
 
     private func applyTagPanel() {
         if tagPanelOpen, tagPanel == nil {
-            let p = LKIsland(app, LibTagPanelRoot(ids: tagPanelIDsModel))
+            let p = LKIsland(app, LibTagPanelRoot(ids: tagPanelIDsModel), state: islands)
             p.uiAnchor("tagpanel")
             view.addSubview(p)
             tagPanel = p

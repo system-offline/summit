@@ -32,6 +32,8 @@ final class LibSongsPane: LKView {
     private var showEmpty = false
     private var showGroups = false
     private var lastFilter = ""
+    /// Set by the controller: off screen (screen hidden or another tab).
+    var tablesHidden = false { didSet { if tablesHidden != oldValue { tableNow?.view.isHidden = showEmpty || tablesHidden } } }
 
     init(owner: LibraryViewController, tab: BrowseModel.Tab) {
         self.owner = owner
@@ -89,7 +91,7 @@ final class LibSongsPane: LKView {
         if tab == .songs { sort.selection = browse.songSort }
         // Group strip.
         showGroups = tab == .songs && browse.songSort == .grouped
-        if showGroups, groups == nil { let g = LKIsland(app, LibGroupsRoot()); addSubview(g); groups = g }
+        if showGroups, groups == nil { let g = LKIsland(app, LibGroupsRoot(), state: owner.islands); addSubview(g); groups = g }
         groups?.isHidden = !showGroups
         groupsLine.isHidden = !showGroups
         // Columns.
@@ -102,6 +104,7 @@ final class LibSongsPane: LKView {
             tableNow?.view.removeFromSuperview()
             let t = makeTable(cols, name: name)
             addSubview(t.view, positioned: .below, relativeTo: letters)
+            t.view.isHidden = tablesHidden
             tableNow = t
             tableName = name
             headerSort = nil
@@ -130,7 +133,7 @@ final class LibSongsPane: LKView {
             }
         }
         empty.isHidden = !showEmpty
-        tableNow?.view.isHidden = showEmpty
+        tableNow?.view.isHidden = showEmpty || tablesHidden
         pushTable()
         updateLetters(listed.firsts)
         updateSelectionBar()
