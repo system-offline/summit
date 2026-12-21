@@ -351,7 +351,11 @@ final class ZLRun {
                          r.size, r.screen, r.kind, String(r.target.prefix(34)), r.max, r.p99, r.dropped + r.lost, r.inputP99,
                          r.menuOpen.map { String(format: "%.0f", $0) } ?? "-", r.hangs, r.fails.joined(separator: "; ")))
         }
-        if !visible {
+        if !Self.optimized {
+            // [int] A debug build's frames cost ~4× (release 29 train, debug UI QA pass: switches 20-55 ms of main thread
+            // vs 4-10 optimized): its numbers say nothing about the app. Report only; the train gates the optimized run.
+            print("zerolag: debug build: \(failed.count) of \(rows.count) scenarios over the gates; not gated (numbers not valid, run --optimized)")
+        } else if !visible {
             // The invisible harness gates the train: scenarios that lag today are known (printed, not failed) until the
             // AppKit rewrites land; anything else that lags fails. Remove an entry when its screen × interaction passes.
             let known = failed.filter { r in ZLRun.known.contains { "\(r.screen) \(r.kind)".hasPrefix($0) } }
