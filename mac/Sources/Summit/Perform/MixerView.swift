@@ -47,16 +47,16 @@ struct PerformMixerPanel: View, Equatable {
         let off = PerfS.filterOff
         return Grid(horizontalSpacing: 2, verticalSpacing: compact ? 0 : 2) {
             GridRow {
-                PerformKnob(label: PerfS.hi, get: { model.decks.knobs(d).eqHigh }, set: { model.setEQ(d, .high, $0) }, defaultValue: 0.5,
+                PerformKnob(label: PerfS.hi, get: { model.decks.knobs(d).peek(.eqHigh) }, set: { model.setEQ(d, .high, $0) }, defaultValue: 0.5,
                      size: size, color: performDeckColor(d), help: PerfS.eqHelp(.high, d), format: PerfS.eqDB)
                     .uiAnchor("perf.hi.\(d)")
-                PerformKnob(label: PerfS.mid, get: { model.decks.knobs(d).eqMid }, set: { model.setEQ(d, .mid, $0) }, defaultValue: 0.5,
+                PerformKnob(label: PerfS.mid, get: { model.decks.knobs(d).peek(.eqMid) }, set: { model.setEQ(d, .mid, $0) }, defaultValue: 0.5,
                      size: size, color: performDeckColor(d), help: PerfS.eqHelp(.mid, d), format: PerfS.eqDB)
             }
             GridRow {
-                PerformKnob(label: PerfS.low, get: { model.decks.knobs(d).eqLow }, set: { model.setEQ(d, .low, $0) }, defaultValue: 0.5,
+                PerformKnob(label: PerfS.low, get: { model.decks.knobs(d).peek(.eqLow) }, set: { model.setEQ(d, .low, $0) }, defaultValue: 0.5,
                      size: size, color: performDeckColor(d), help: PerfS.eqHelp(.low, d), format: PerfS.eqDB)
-                PerformKnob(label: PerfS.filter, get: { model.decks.knobs(d).filter }, set: { model.setFilter(d, $0) }, defaultValue: 0.5,
+                PerformKnob(label: PerfS.filter, get: { model.decks.knobs(d).peek(.filter) }, set: { model.setFilter(d, $0) }, defaultValue: 0.5,
                      size: size, color: Tokens.violet, help: PerfS.filterHelp(d), format: { PerfS.filterText($0, off: off) })
             }
         }

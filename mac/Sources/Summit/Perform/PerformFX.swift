@@ -215,6 +215,16 @@ private let fxParts: [(Int, String, Color)] = [(1, "V", Color(hex: 0xFF6FB5)), (
     }
 }
 
+/// [perfwave] Which FX row fits, per strip width + content key (see `PerformFXStrip.fittingRow`).
+@MainActor
+enum PerformFXRowCache {
+    static var mode: [String: Int] = [:]
+    static func record(_ key: String, _ m: Int) {
+        if mode.count > 64 { mode.removeAll() }
+        mode[key] = m
+    }
+}
+
 /// The strip itself (between the decks and the browser).
 struct PerformFXStrip: View {
     let model: PerformModel
@@ -241,11 +251,7 @@ struct PerformFXStrip: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if open {
-                ViewThatFits(in: .horizontal) {
-                    row(compact: false, units: [0, 1])
-                    row(compact: true, units: [0, 1])
-                    row(compact: true, units: [min(max(tab, 0), 1)])
-                }
+                fittingRow
                 .padding(.horizontal, Tokens.s3)
                 // Never wider than the window: whatever doesn't fit is cut, the decks keep their layout.
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -264,6 +270,37 @@ struct PerformFXStrip: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(ScreenActiveHook { on in setPolling(on) })   // [perfui] KeepAlive: no FX polling while hidden
+    }
+
+    /// [perfwave] The row that fits, chosen once per strip width + content (what changes the rows' widths) and cached:
+    /// a ViewThatFits re-measured all three candidate rows on every update, so an FX1 / FX2 tab switch took ~100 ms
+    /// (debug). On a miss the ViewThatFits picks as before and the chosen row records itself; the FX1 / FX2 tab
+    /// isn't part of the key (only the last, single-unit row shows it, and it never decides what fits).
+    private var rowKey: String {
+        var k = "\(Int(width.rounded()))|\(model.deckCount)|\(fx.unit(2).on)"
+        for u in 0..<2 {
+            let s = fx.unit(u), d = s.channel
+            let deckCh = d >= 0 && d < PerformModel.maxDecks
+            let prep = s.part != 0 && deckCh && !stems.deck[d].ready
+            k += "|\(prep)" + (prep ? "\(["queued", "running"].contains(stems.track[d].state))" : "")
+        }
+        return k
+    }
+
+    @ViewBuilder
+    private var fittingRow: some View {
+        let key = rowKey
+        switch PerformFXRowCache.mode[key] {
+        case 0?: row(compact: false, units: [0, 1])
+        case 1?: row(compact: true, units: [0, 1])
+        case 2?: row(compact: true, units: [min(max(tab, 0), 1)])
+        default:
+            ViewThatFits(in: .horizontal) {
+                row(compact: false, units: [0, 1]).onAppear { PerformFXRowCache.record(key, 0) }
+                row(compact: true, units: [0, 1]).onAppear { PerformFXRowCache.record(key, 1) }
+                row(compact: true, units: [min(max(tab, 0), 1)]).onAppear { PerformFXRowCache.record(key, 2) }
+            }
+        }
     }
 
     private var toggleButton: some View {

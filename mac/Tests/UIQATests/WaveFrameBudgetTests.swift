@@ -28,13 +28,13 @@ extension UIQA {
     static let servedGuard = 100.0      // hard (was ~12 before the per-deck observation scopes)
     static let gapP99 = 20.0            // frame-to-frame p99 (measured 14-24 ms)
     static let gapGuard = 400.0         // regression guard on the worst gap (measured 80-230 ms, debug)
-    static let tabP99 = 100.0           // FX tab switch, debug: the target (measured p50 ~100-115 ms, max 425-600 ms)
+    static let tabP99 = 100.0           // FX tab switch p99, debug: the target (measured 87-101 ms with the cached row; was 100-125)
     static let tabGuard = 700.0         // hard guard
     static let cpuMax = 60.0
     static let cpuPerFrameMax = 5.0     // ms of main-thread CPU per 120 Hz frame (whole app, debug)
     static let lateOwnMax = 6           // late frames (> 16.7 ms) spent mostly on our own main-thread work, per 5 s
     static let layoutsMax = 10.0        // whole-window layouts/s while 4 decks sweep EQ + filter: the target
-    static let layoutsGuard = 70.0      // hard (measured 32-45 / s; 15 / s without the sweeps)
+    static let layoutsGuard = 30.0      // hard (measured 13-15 / s, the same as without sweeps; was 32-45 / s)
 
     static func pct(_ v: [Double], _ p: Double) -> Double {
         guard !v.isEmpty else { return 0 }
@@ -202,6 +202,9 @@ extension UIQA {
         print("[perfwave]   frames driven \(frames.count) of \(Int(wall * 120)); frame-to-frame interval: \(Self.fmt(gaps))")
         print("[perfwave]   main run-loop passes: \(Self.fmt(busy.passes)); main CPU \(String(format: "%.1f", cpu)) %; layouts \(String(format: "%.2f", layouts))/s")
         print("[perfwave]   layout requests: \(h.layoutReport().replacingOccurrences(of: "\n", with: " | "))")
+        if env["PERFWAVE_LAYOUT_STACKS"] != nil {
+            for (k, st) in SummitLayoutTraceStacks() { print("[perfwave-stack] \(k)\n\(st)") }
+        }
         // 120 Hz slots that got their frame on time (a gap of n slots misses n - 1).
         let missed = gaps.reduce(0) { $0 + max(0, Int(($1 / (1000.0 / 120)).rounded()) - 1) }
         let slots = Int((wall * 120).rounded())
@@ -237,9 +240,10 @@ extension UIQA {
         #expect(Self.pct(work, 0.99) < Self.gpuP99, "waveform encode + GPU p99 \(Self.fmt(work))")
         #expect((work.max() ?? 0) < Self.gpuMax, "waveform encode + GPU max \(Self.fmt(work))")
         #expect(layouts <= Self.layoutsGuard, "\(layouts) whole-window layouts/s\n\(h.layoutReport())")
-        // Known: every knob update still makes SwiftUI lay out the hosting view (a fixed-size readout, drawn in a
-        // Canvas, didn't change the count: the request comes from the graph update itself, not the text's size).
-        withKnownIssue("whole-window layout per knob update during sweeps", isIntermittent: true) {
+        // Knob sweeps no longer add layouts (the knob reads were tracked by SwiftUI through a nested
+        // withObservationTracking; PerformDecks.Box.peek). Known: ~14 / s remain with or without sweeps (4 playing
+        // decks' other SwiftUI updates), above the 10 / s target.
+        withKnownIssue("~14 whole-window layouts/s with 4 decks playing", isIntermittent: true) {
             #expect(layouts <= Self.layoutsMax, "\(layouts) whole-window layouts/s")
         }
         // Known: a single main-thread pass still reaches 60-140 ms (debug) a few times per run (SwiftUI transaction
@@ -260,9 +264,9 @@ extension UIQA {
         }
         print("[perfwave]   FX tab switch: \(Self.fmt(tabs))")
         #expect((tabs.max() ?? 0) < Self.tabGuard, "FX tab switch \(Self.fmt(tabs))")
-        // Known: reading the tab in a child row (so only that row re-evaluates) didn't change it (~110 ms): the cost
-        // is the strip's ViewThatFits re-measuring its candidates.
-        withKnownIssue("FX tab switch ~110 ms (debug)", isIntermittent: true) {
+        // The strip's row is chosen once per width + content (PerformFXRowCache), not re-measured by a ViewThatFits.
+        // Known: p99 still sits right at the line (87-101 ms debug): the rest is the tab's AppStorage update itself.
+        withKnownIssue("FX tab switch p99 ~90-100 ms (debug)", isIntermittent: true) {
             #expect(Self.pct(tabs, 0.99) < Self.tabP99, "FX tab switch \(Self.fmt(tabs))")
         }
 
