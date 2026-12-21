@@ -62,6 +62,12 @@ final class MapEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable
     private var link: CAMetalDisplayLink?
     private weak var layer: CAMetalLayer?
     private var paused = true
+    /// [aksearch] Map kept alive behind another screen: no frames until shown again (a playing track pulses at 30 Hz).
+    private var suspended = false
+    func setSuspended(_ on: Bool) {
+        lock.lock(); suspended = on; lock.unlock()
+        if on { detach() } else { kick() }
+    }
     /// Called on the main thread after frames where the camera moved (overlays such as the lasso / tooltip follow).
     var onViewChange: (@MainActor () -> Void)?
 
@@ -565,7 +571,7 @@ final class MapEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable
     /// Something changed: make sure frames run.
     func kick() {
         lock.lock()
-        if paused, let link, layer != nil {
+        if paused, !suspended, let link, layer != nil {
             paused = false
             lastFrame = 0
             link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)

@@ -131,6 +131,8 @@ struct TagChipGrid: NSViewRepresentable {
 
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+    override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; layerContentsRedrawPolicy = .onSetNeedsDisplay }
+    required init?(coder: NSCoder) { fatalError() }
 
     func set(_ t: [TagInfo]) {
         guard let app else { return }
@@ -180,7 +182,23 @@ struct TagChipGrid: NSViewRepresentable {
         rebuildAX()
     }
 
-    override func draw(_ dirtyRect: NSRect) {
+    // [aksearch] Drawn once into an image the layer keeps (contents set by us are not purged while Settings is hidden):
+    // AppKit dropped a drawn view's backing store behind another screen and re-rasterised all chips on every revisit.
+    override var wantsUpdateLayer: Bool { true }
+    private var cacheKey: (k: [String], w: CGFloat, s: CGFloat, edit: Int?)?
+    override func updateLayer() {
+        guard let layer else { return }
+        let s = window?.backingScaleFactor ?? 2
+        if let c = cacheKey, c.k == key, c.w == bounds.width, c.s == s, c.edit == editing, layer.contents != nil { return }
+        cacheKey = (key, bounds.width, s, editing)
+        guard bounds.width > 0, bounds.height > 0 else { layer.contents = nil; return }
+        let img = NSImage(size: bounds.size, flipped: true) { [weak self] r in self?.drawChips(r); return true }
+        layer.contents = img.cgImage(forProposedRect: nil, context: nil, hints: [.ctm: AffineTransform(scale: s)])
+        layer.contentsScale = s
+        layer.contentsGravity = .topLeft
+    }
+
+    private func drawChips(_ dirtyRect: NSRect) {
         layoutChips(bounds.width)
         let ell = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
         for (k, c) in chips.enumerated() where c.frame.intersects(dirtyRect) {

@@ -19,12 +19,14 @@ extension UIQA {
     static let gated: Set<Screen> = [.settings, .controllers, .map, .tree, .discover, .sync, .search, .tagging]
     /// Over the revisit budget today (a SwiftUI screen re-laid out on unhide; see mac/perf). Reported, not failed;
     /// remove one when it passes. Measure floor: an AppKit screen settles in ~12 ms here (the next frame).
-    static let knownRevisit: Set<Screen> = [.settings, .map, .tree, .controllers]   // controllers: 16.7-26.5 ms run to run
+    static let knownRevisit: Set<Screen> = [.controllers]   // 16.7-26.5 ms run to run; akdecks is making it AppKit
 
     @Test func everyScreenShowsWithinBudget() async throws {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {
             UIQAEnv.setUp()
+            UIAnchors.enabled = false   // as in the app (anchors are test-only; toggling them on show re-lays out every anchored view)
+            defer { UIAnchors.enabled = true }
             KeepAlive.screens = KeepAlive.defaultScreens
             let m = PerformModel.shared
             try await PerformLayoutTests.load(2)
@@ -73,10 +75,29 @@ extension UIQA {
         guard let name = ProcessInfo.processInfo.environment["SUMMIT_SHOWPROBE_LOOP"], let s = Screen(rawValue: name) else { return }
         try await SharedStateGate.run {
             UIQAEnv.setUp()
+            UIAnchors.enabled = false   // as in the app (anchors are test-only; toggling them on show re-lays out every anchored view)
+            defer { UIAnchors.enabled = true }
             let app = AppModel(route: Route(.search), snapshot: true)
             await app.library.applyBuildingOffMain(try ZLRun.payload())
             ZLRun.tag(app)
             print("showprobe loop: pid \(ProcessInfo.processInfo.processIdentifier)")
+            if ProcessInfo.processInfo.environment["SUMMIT_SHOWPROBE_UNHIDE"] != nil {   // the bare unhide, no screenActive change
+                let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }
+                h.pump(0.5); app.router.go(s); h.pump(0.5)
+                func kept(_ v: NSView) -> [KeptHostingView] { (v as? KeptHostingView).map { [$0] } ?? v.subviews.flatMap(kept) }
+                guard let hv = kept(h.window.contentView!).first(where: { !$0.isHidden }) else { print("no kept view"); return }
+                app.router.go(.search); h.pump(0.6)
+                print("unhide: hidden=\(hv.isHidden)")
+                for _ in 0..<30 {
+                    let t0 = CACurrentMediaTime()
+                    hv.isHidden = false; _ = ScreenRevisitTests.settle(h)
+                    let a = CACurrentMediaTime() - t0
+                    hv.isHidden = true; _ = ScreenRevisitTests.settle(h); h.pump(0.05)
+                    let t1 = CACurrentMediaTime(); _ = ScreenRevisitTests.settle(h); let floor = CACurrentMediaTime() - t1
+                    print("showprobe unhide \(name): \(String(format: "%.1f", a * 1000)) ms (floor \(String(format: "%.1f", floor * 1000)))")
+                }
+                h.close(); return
+            }
             if ProcessInfo.processInfo.environment["SUMMIT_SHOWPROBE_REVISIT"] != nil {
                 let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }
                 h.pump(0.5); app.router.go(s); h.pump(0.5)
