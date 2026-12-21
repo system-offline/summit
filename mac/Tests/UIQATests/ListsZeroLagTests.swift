@@ -286,7 +286,7 @@ extension UIQA {
                 // Target 30 ms (reported); hard guard 100 ms. Dec 2026, optimized, loaded machine: 19-43 ms (was 27-102).
                 gate(worstRevisit < 100 * Self.scale, String(format: "screen revisit (target 30 ms) worst %.1f ms (%@)", worstRevisit, rv.joined(separator: ", ")))
 
-                print("zerolag lists:\n  " + lines.joined(separator: "\n  "))
+                print("zerolag lists (\(UIQAEnv.load)):\n  " + lines.joined(separator: "\n  "))
                 for f in failures { Issue.record(Comment(rawValue: f)) }
             }
         }
