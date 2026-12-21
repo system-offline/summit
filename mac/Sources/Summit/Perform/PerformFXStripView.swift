@@ -120,8 +120,12 @@ final class PerformFXStripView: RailBox {
     required init?(coder: NSCoder) { fatalError() }
 
     private var shownTab = -1
-    @objc private func defaultsChanged() {
-        MainActor.assumeIsolated { PerformFXTab.adoptStandard(); if tab != shownTab { refresh() } }
+    /// Posted on whatever thread wrote the defaults (some stores save off the main thread).
+    @objc nonisolated private func defaultsChanged() {
+        let apply: @Sendable () -> Void = { [weak self] in
+            MainActor.assumeIsolated { guard let self else { return }; PerformFXTab.adoptStandard(); if self.tab != self.shownTab { self.refresh() } }
+        }
+        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
     }
 
     override func viewDidMoveToWindow() {

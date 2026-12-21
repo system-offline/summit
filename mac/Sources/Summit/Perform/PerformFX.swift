@@ -247,7 +247,7 @@ struct PerformFXStrip: View {
     @AppStorage("perform.fx.open") private var savedOpen = true
     private var open: Bool { override ?? savedOpen }
     /// Before / after screenshots: the SwiftUI strip it replaced.
-    nonisolated(unsafe) static var legacy = false
+    nonisolated(unsafe) static var legacy = ProcessInfo.processInfo.environment["AKLOWER_LEGACY"] != nil
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)

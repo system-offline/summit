@@ -8,7 +8,7 @@ import SwiftUI
 struct PerformSidebar: View {
     let state: PerformBrowserState
     let model: PerformModel
-    nonisolated(unsafe) static var legacy = false
+    nonisolated(unsafe) static var legacy = ProcessInfo.processInfo.environment["AKLOWER_LEGACY"] != nil
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
