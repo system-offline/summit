@@ -1,0 +1,483 @@
+import AppKit
+import QuartzCore
+import SummitKit
+import SummitUI
+import SwiftUI
+
+// [akdecks] Perform's header, alert and zoom buttons in AppKit (were SwiftUI islands: a 2 ⇄ 4 switch re-ran ~25 bodies
+// in them). The record controls stay a SwiftUI island (Recording's area, popover-backed).
+
+// MARK: - lazy tooltips
+
+/// A tooltip computed when it shows (the output tooltip reads the engine load: refreshing it on every change would
+/// make the header follow a value that ticks).
+@MainActor final class PKTipOwner: NSObject, NSViewToolTipOwner {
+    let text: () -> String
+    init(_ t: @escaping () -> String) { text = t }
+    nonisolated func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+        MainActor.assumeIsolated { text() }
+    }
+}
+
+@MainActor class PKTipView: PKView {
+    var tip: (() -> String)? { didSet { retip() } }
+    private var owner: PKTipOwner?
+    override func setFrameSize(_ s: NSSize) {
+        let changed = s != frame.size
+        super.setFrameSize(s)
+        if changed, tip != nil { retip() }
+    }
+    private func retip() {
+        removeAllToolTips()
+        owner = tip.map(PKTipOwner.init)
+        if let o = owner { addToolTip(bounds, owner: o, userData: nil) }
+    }
+}
+
+// MARK: - LED
+
+@MainActor enum PKLED {
+    /// `PerformLED`: a 7 pt dot, green with a glow when on, red when busy, faint when off.
+    static func draw(center c: CGPoint, on: Bool, busy: Bool) {
+        let r = CGRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7)
+        NSGraphicsContext.saveGraphicsState()
+        if on { let s = NSShadow(); s.shadowColor = PKColor.green.withAlphaComponent(0.8); s.shadowBlurRadius = 4; s.shadowOffset = .zero; s.set() }
+        (busy ? PKColor.danger : on ? PKColor.green : PKColor.faint.withAlphaComponent(0.6)).setFill()
+        NSBezierPath(ovalIn: r).fill()
+        NSGraphicsContext.restoreGraphicsState()
+    }
+}
+
+// MARK: - flat button (SummitUI FlatButton / FlatButtonStyle)
+
+@MainActor final class PKFlatButton: PKView {
+    var kind: FlatKind { didSet { if kind != oldValue { restyle() } } }
+    var active = false { didSet { if active != oldValue { restyle() } } }
+    var title = "" { didSet { if title != oldValue { needsDisplay = true; setAccessibilityLabel(title.isEmpty ? help : title) } } }
+    var icon: String? { didSet { if icon != oldValue { needsDisplay = true } } }
+    /// A `PerformLED` before the title (the controller button).
+    var led: (on: Bool, busy: Bool)? { didSet { if led?.on != oldValue?.on || led?.busy != oldValue?.busy || (led == nil) != (oldValue == nil) { needsDisplay = true } } }
+    var help = "" { didSet { if help != oldValue { toolTip = help; setAccessibilityHelp(help); if title.isEmpty { setAccessibilityLabel(help) } } } }
+    var action: () -> Void
+    let compact: Bool
+    private var hover = false { didSet { if hover != oldValue { restyle(animated: true) } } }
+    private var pressed = false { didSet { if pressed != oldValue { restyle() } } }
+
+    init(_ title: String, icon: String? = nil, kind: FlatKind, compact: Bool = true, action: @escaping () -> Void) {
+        self.title = title; self.icon = icon; self.kind = kind; self.compact = compact; self.action = action
+        super.init(frame: .zero)
+        layer?.cornerRadius = Tokens.radius
+        layer?.borderWidth = 1
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(title)
+        restyle()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var font: NSFont { PKFont.label(compact ? 10 : 11) }
+    private var kern: CGFloat { compact ? 1.0 : 1.6 }
+    private var pad: CGFloat { compact ? 8 : 12 }
+    private var iconSize: CGFloat { compact ? 9 : 10.5 }
+    var idealHeight: CGFloat { compact ? 22 : 28 }
+    private var parts: [CGFloat] {
+        var p: [CGFloat] = []
+        if led != nil { p.append(7) }
+        if let i = icon, let img = PKFont.symbol(i, iconSize) { p.append(img.size.width) }
+        if !title.isEmpty { p.append(PKFont.width(title.uppercased(), font, kern: kern)) }
+        return p
+    }
+    var idealWidth: CGFloat { let p = parts; return p.reduce(0, +) + CGFloat(max(p.count - 1, 0)) * 6 + 2 * pad }
+
+    private var fg: NSColor {
+        switch kind {
+        case .primary: return .white
+        case .danger: return PKColor.danger
+        case .ghost: return active || hover ? PKColor.hi : PKColor.muted
+        case .outline: return active || hover ? PKColor.hi : PKColor.tube
+        }
+    }
+    private var fill: NSColor {
+        switch kind {
+        case .primary: return pressed ? PKColor.sign.withAlphaComponent(0.7) : hover ? PKColor.sign.withAlphaComponent(0.85) : PKColor.sign
+        case .danger: return hover || pressed ? PKColor.danger.withAlphaComponent(0.2) : .clear
+        case .ghost: return pressed ? PKColor.tint(0.1) : hover ? PKColor.tint(0.06) : .clear
+        case .outline:
+            if active { return PKColor.sign.withAlphaComponent(pressed ? 0.34 : 0.24) }
+            return pressed ? PKColor.tube.withAlphaComponent(0.16) : hover ? PKColor.tube.withAlphaComponent(0.1) : .clear
+        }
+    }
+    private var border: NSColor {
+        switch kind {
+        case .primary, .ghost: return .clear
+        case .danger: return PKColor.danger.withAlphaComponent(0.6)
+        case .outline: return active ? PKColor.sign : PKColor.tube.withAlphaComponent(hover ? 0.6 : 0.32)
+        }
+    }
+    /// Back and edge on the layer (`Tokens.quick` ease-out on hover, like the style's animation).
+    private func restyle(animated: Bool = false) {
+        guard let l = layer else { return }
+        let bg = fill.cgColor, bc = border.cgColor
+        if animated {
+            for (k, from, to) in [("backgroundColor", l.backgroundColor, bg), ("borderColor", l.borderColor, bc)] {
+                let a = CABasicAnimation(keyPath: k)
+                a.fromValue = from; a.toValue = to; a.duration = 0.12
+                a.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                l.add(a, forKey: k)
+            }
+        }
+        l.backgroundColor = bg
+        l.borderColor = bc
+        needsDisplay = true
+    }
+
+    override func draw(_ r: NSRect) {
+        let p = parts
+        let w = p.reduce(0, +) + CGFloat(max(p.count - 1, 0)) * 6
+        var x = ((bounds.width - w) / 2).rounded()
+        let mid = bounds.midY
+        if let l = led { PKLED.draw(center: CGPoint(x: x + 3.5, y: mid), on: l.on, busy: l.busy); x += 7 + 6 }
+        if let i = icon, let img = PKFont.symbol(i, iconSize) {
+            PKDraw.symbol(i, iconSize, .semibold, color: fg, center: CGPoint(x: x + img.size.width / 2, y: mid)); x += img.size.width + 6
+        }
+        if !title.isEmpty { PKDraw.text(title.uppercased(), font, color: fg, kern: kern, x: x, midY: mid) }
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) { pressed = true }
+    override func mouseDragged(with e: NSEvent) { pressed = bounds.contains(convert(e.locationInWindow, from: nil)) }
+    override func mouseUp(with e: NSEvent) {
+        let inside = bounds.contains(convert(e.locationInWindow, from: nil))
+        pressed = false
+        if inside { action() }
+    }
+    override func accessibilityPerformPress() -> Bool { action(); return true }
+    override func updateTrackingAreas() { super.updateTrackingAreas(); PKHover.track(self) }
+    override func mouseEntered(with e: NSEvent) { hover = true }
+    override func mouseExited(with e: NSEvent) { hover = false }
+}
+
+// MARK: - header
+
+/// The header: page hint, record controls (island), 2 | 4 decks, sound output, controller panel, playlists, audio.
+@MainActor final class PKHeaderView: PKView {
+    let model: PerformModel
+    let ui: PerformScreenUI
+    private let hint = PKLabel(PerfS.pageHint, font: PKFont.body(11.5), color: PKColor.muted)
+    private let rec: PKIsland
+    private let decks = PKSegmented(["2", "4"], compact: true)
+    private let status = PKTipView()
+    private let statusText = PKLabel("", font: PKFont.body(11), color: PKColor.muted)
+    private let statusLED = PKLEDView()
+    private let ctl: PKFlatButton
+    private let sideIcon: PKIconButton
+    private let sideFlat: PKFlatButton
+    private let audio: PKFlatButton
+    private var obs: PKObservation?
+    private var narrow = false
+    private var showSide = true
+    private var showStatusText = true
+
+    init(model: PerformModel, ui: PerformScreenUI, state: PKScreenState) {
+        self.model = model; self.ui = ui
+        rec = state.island(PKRecSlot(ui: ui))
+        ctl = PKFlatButton("", kind: .outline) { }
+        sideIcon = PKIconButton("sidebar.left", size: 11, help: PerfS.sidebarHelp) { }
+        sideFlat = PKFlatButton(PerfS.showPlaylists, icon: "sidebar.left", kind: .ghost) { }
+        audio = PKFlatButton("", kind: .primary) { }
+        super.init(frame: .zero)
+        layer?.backgroundColor = PKColor.bg.cgColor
+        layerContentsRedrawPolicy = .never
+        hint.truncates = true
+        hint.toolTip = PerfS.pageHintHelp
+        hint.passThrough = false
+        rec.onResize = { [weak self] in self?.needsLayout = true }
+        decks.toolTip = PerfS.decksHelp
+        decks.setAccessibilityLabel(PerfS.decksHelp)
+        decks.onPick = { [weak model] k in model?.setDeckCount(k == 1 ? 4 : 2) }
+        status.layerContentsRedrawPolicy = .never
+        status.setAccessibilityElement(true)
+        status.setAccessibilityRole(.staticText)
+        status.tip = { [weak model] in
+            guard let model else { return "" }
+            let o = model.output
+            return PerfS.outputHelp(PerfS.deviceName(o.device) ?? PerfS.noSoundOutput, o.sampleRate, o.bufferFrames, o.load, o.loadMax)
+        }
+        status.addSubview(statusLED)
+        status.addSubview(statusText)
+        ctl.help = PerfS.controllerButtonHelp
+        ctl.action = { [weak self] in self?.setPanel(!(self?.panelOpen ?? false)) }
+        let side = { withAnimation(Tokens.smooth) { UserDefaults.standard.set(!PKHeaderView.sideOpen, forKey: "perform.side") } }
+        sideIcon.action = side
+        sideFlat.action = side
+        sideFlat.help = PerfS.sidebarHelp
+        audio.action = { [weak model] in guard let model else { return }; if model.audioOn { model.stopAudio() } else { model.startAudio() } }
+        for v in [hint, rec, decks, status, ctl, sideIcon, sideFlat, audio] as [NSView] { addSubview(v) }
+        NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, obs == nil { obs = PKObservation { [weak self] in self?.refresh() } }
+    }
+
+    static var sideOpen: Bool { UserDefaults.standard.object(forKey: "perform.side") as? Bool ?? true }
+    private var panelChoice: PerformControllerPanelPref.Choice {
+        PerformControllerPanelPref.Choice(rawValue: UserDefaults.standard.object(forKey: PerformControllerPanelPref.key) as? Int ?? 0) ?? .auto
+    }
+    private var panelOpen: Bool {
+        ui.panelOverride ?? PerformControllerPanelPref.isOpen(panelChoice, present: model.midi.connected || model.az?.live == true)
+    }
+    private func setPanel(_ open: Bool) {
+        withAnimation(Tokens.smooth) {
+            if ui.panelOverride != nil { ui.panelOverride = open }
+            else { UserDefaults.standard.set((open ? PerformControllerPanelPref.Choice.open : .closed).rawValue, forKey: PerformControllerPanelPref.key) }
+        }
+    }
+    @objc private func defaultsChanged() {
+        if Thread.isMainThread { MainActor.assumeIsolated { refreshDefaults() } }
+        else { DispatchQueue.main.async { MainActor.assumeIsolated { self.refreshDefaults() } } }
+    }
+    private var lastDefaults: (Bool, PerformControllerPanelPref.Choice)?
+    private func refreshDefaults() {
+        let d = (Self.sideOpen, panelChoice)
+        if let l = lastDefaults, l == d { return }
+        lastDefaults = d
+        refresh()
+    }
+
+    private func refresh() {
+        let n = ui.width < 1000
+        let audioOn = model.audioOn
+        let live = model.az?.live == true, connected = model.midi.connected
+        let open = panelOpen
+        decks.selected = model.deckCount == 4 ? 1 : 0
+        // sound output
+        let o = model.output
+        let led = PerformOutputLED.state(audioOn: audioOn, device: o.device, error: o.error)
+        statusLED.set(on: led.on, busy: led.busy)
+        let dev = PerfS.deviceName(o.device) ?? PerfS.noSoundOutput
+        statusText.set(audioOn ? dev : PerfS.audioOffStatus, color: audioOn ? PKColor.muted : PKColor.faint)
+        status.setAccessibilityLabel(audioOn ? dev : PerfS.audioOffStatus)
+        let st = !n || !audioOn
+        // controller
+        ctl.led = (live || connected, false)
+        ctl.active = open
+        ctl.icon = n ? "dial.medium" : nil
+        ctl.title = n ? "" : live ? PerfS.azTitle : connected ? (model.midi.port ?? "DJControl") : PerfS.noController
+        if n { ctl.setAccessibilityLabel(PerfS.controllerButtonHelp) }
+        // playlists
+        let side = Self.sideOpen
+        sideIcon.active = side
+        sideFlat.active = side
+        let ss = !n || !open
+        // audio
+        audio.title = n ? "" : audioOn ? PerfS.stopAudio : PerfS.startAudio
+        audio.icon = audioOn ? "speaker.slash" : "speaker.wave.2"
+        audio.kind = audioOn ? .outline : .primary
+        audio.help = audioOn ? PerfS.stopAudioHelp : PerfS.startAudioHelp
+        narrow = n; showSide = ss; showStatusText = st
+        // re-laid out only when a width changed (the output state follows the engine; most changes are the load)
+        let sig = [n ? 1 : 0, ss ? 1 : 0, st ? 1 : 0, ctl.idealWidth, audio.idealWidth, statusText.ideal.width]
+        if sig != layoutSig { layoutSig = sig; needsLayout = true }
+    }
+    private var layoutSig: [CGFloat] = []
+
+    override func layout() {
+        super.layout()
+        let W = bounds.width, H = bounds.height
+        let sp = Tokens.s3
+        var x = W - Tokens.s3
+        func right(_ v: NSView, _ w: CGFloat, _ h: CGFloat) {
+            x -= w
+            place(v, CGRect(x: x, y: ((H - h) / 2).rounded(), width: w, height: h))
+            x -= sp
+        }
+        right(audio, audio.idealWidth, audio.idealHeight)
+        show(sideIcon, showSide && narrow)
+        show(sideFlat, showSide && !narrow)
+        if showSide {
+            if narrow { right(sideIcon, sideIcon.ideal.width, sideIcon.ideal.height) } else { right(sideFlat, sideFlat.idealWidth, sideFlat.idealHeight) }
+        }
+        right(ctl, ctl.idealWidth, ctl.idealHeight)
+        // status: LED · text (6 apart)
+        show(statusText, showStatusText)
+        let tw = showStatusText ? statusText.ideal : .zero
+        let sw = 7 + (showStatusText ? 6 + tw.width : 0)
+        let sh = max(7, tw.height)
+        right(status, sw, sh)
+        status.place(statusLED, CGRect(x: 0, y: ((sh - 7) / 2).rounded(), width: 7, height: 7))
+        if showStatusText { statusText.place(in: CGRect(x: 13, y: 0, width: tw.width, height: tw.height)) }
+        right(decks, decks.idealWidth, decks.idealHeight)
+        let rf = rec.fit
+        right(rec, rf.width, rf.height)
+        // the hint takes what is left (Spacer(minLength: s2) between it and the record controls)
+        let avail = max(x - Tokens.s2 - sp - Tokens.s3, 0)
+        let hi = hint.ideal
+        hint.place(in: CGRect(x: Tokens.s3, y: ((H - hi.height) / 2).rounded(), width: min(hi.width, avail), height: hi.height))
+    }
+}
+
+/// The LED as a view (the header's sound output).
+@MainActor final class PKLEDView: PKView {
+    private var on = false, busy = false
+    func set(on: Bool, busy: Bool) { if on != self.on || busy != self.busy { self.on = on; self.busy = busy; needsDisplay = true } }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ r: NSRect) { PKLED.draw(center: CGPoint(x: bounds.midX, y: bounds.midY), on: on, busy: busy) }
+}
+
+/// The record controls (Recording's area): an island, narrow below 1000 pt.
+struct PKRecSlot: View {
+    let ui: PerformScreenUI
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        RecHeaderControls(narrow: ui.width < 1000)
+    }
+}
+
+// MARK: - alert
+
+/// The alert under the header (engine / output / user errors); hidden when there is none.
+@MainActor final class PKAlertView: PKView {
+    let model: PerformModel
+    private let text = NSTextField(wrappingLabelWithString: "")
+    private let close: PKIconButton
+    private var current: String?
+    var onChange: () -> Void = {}
+
+    init(model: PerformModel) {
+        self.model = model
+        close = PKIconButton("xmark", size: 10, help: PerfS.dismiss) { }
+        super.init(frame: .zero)
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        text.font = PKFont.body(12)
+        text.textColor = PKColor.text
+        text.maximumNumberOfLines = 2
+        text.lineBreakMode = .byTruncatingTail
+        text.cell?.truncatesLastVisibleLine = true
+        text.isSelectable = false
+        close.action = { [weak self] in
+            guard let self, let a = self.current else { return }
+            if self.model.userError == a { self.model.userError = nil } else { self.model.dismissedEngineError = self.model.output.error }
+        }
+        addSubview(text)
+        addSubview(close)
+        setAccessibilityElement(false)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// Sets the message (nil hides); returns whether it changed.
+    @discardableResult func set(_ a: String?) -> Bool {
+        guard a != current else { return false }
+        current = a
+        text.stringValue = a ?? ""
+        needsLayout = true
+        return true
+    }
+    private static let iconSize: CGFloat = 13
+    private var textX: CGFloat { Tokens.s3 + (PKFont.symbol("exclamationmark.triangle.fill", Self.iconSize, .regular)?.size.width ?? 15) + Tokens.s2 }
+    private func textWidth(_ W: CGFloat) -> CGFloat { max(W - textX - Tokens.s2 - 8 - Tokens.s2 - close.ideal.width - Tokens.s3, 20) }
+    /// The height at a width: ≥ 32, the text's one or two lines.
+    func height(width W: CGFloat) -> CGFloat {
+        guard current != nil else { return 0 }
+        let th = text.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: textWidth(W), height: 1000)).height ?? 16
+        return max(32, ceil(th))
+    }
+    override func draw(_ r: NSRect) {
+        PKColor.bg.setFill(); bounds.fill()
+        PKColor.danger.withAlphaComponent(0.1).setFill(); bounds.fill(using: .sourceOver)
+        if let img = PKFont.symbol("exclamationmark.triangle.fill", Self.iconSize, .regular) {
+            PKDraw.symbol("exclamationmark.triangle.fill", Self.iconSize, .regular, color: PKColor.danger,
+                          center: CGPoint(x: Tokens.s3 + img.size.width / 2, y: bounds.midY))
+        }
+    }
+    override func layout() {
+        super.layout()
+        let W = bounds.width, H = bounds.height
+        let tw = textWidth(W)
+        let th = ceil(text.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: tw, height: 1000)).height ?? 16)
+        place(text, CGRect(x: textX, y: ((H - th) / 2).rounded(), width: tw, height: th))
+        let c = close.ideal
+        place(close, CGRect(x: W - Tokens.s3 - c.width, y: ((H - c.height) / 2).rounded(), width: c.width, height: c.height))
+    }
+}
+
+// MARK: - zoom buttons
+
+/// The zoom lanes' buttons (bottom right of the strip): accents, zoom out / in (⌘− / ⌘= / ⌘+), vocal regions (⌥⌘V).
+/// Keys only while Perform shows (a kept, hidden Perform must not take them).
+@MainActor final class PKZoomButtons: PKView {
+    let model: PerformModel
+    let state: PKScreenState
+    private let accents: PKIconButton
+    private let out: PKIconButton
+    private let zin: PKIconButton
+    private let vocals: PKIconButton
+    private var obs: PKObservation?
+
+    init(model: PerformModel, state: PKScreenState) {
+        self.model = model; self.state = state
+        let acc = PerformAccentStore.shared.enabled
+        accents = PKIconButton("burst.fill", size: 10, help: acc ? AMS.performHide : AMS.performShow) { }
+        out = PKIconButton("minus.magnifyingglass", size: 10, help: PerfS.zoomOutHelp) { PerformWaveZoom.zoom(by: 1.5) }
+        zin = PKIconButton("plus.magnifyingglass", size: 10, help: PerfS.zoomInHelp) { PerformWaveZoom.zoom(by: 1 / 1.5) }
+        vocals = PKIconButton("music.mic", size: 10, help: nil) { VocalRegionStore.shared.toggle() }
+        super.init(frame: .zero)
+        layer?.backgroundColor = PKColor.bg.withAlphaComponent(0.85).cgColor
+        layerContentsRedrawPolicy = .never
+        accents.active = acc
+        accents.action = { [weak self] in
+            let on = !PerformAccentStore.shared.enabled
+            PerformAccentStore.shared.setEnabled(on)
+            self?.accents.active = on
+            self?.accents.help = on ? AMS.performHide : AMS.performShow
+        }
+        vocals.setAccessibilityLabel(VRS.title)
+        vocals.uiAnchor("perf.vocals")
+        for v in [accents, out, zin, vocals] { addSubview(v) }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    var ideal: CGSize { CGSize(width: 4 * 26, height: 24) }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, obs == nil { obs = PKObservation { [weak self] in self?.refresh() } }
+    }
+    private func refresh() {
+        let s = VocalRegionStore.shared
+        vocals.active = s.enabled
+        if state.active, let core = state.app?.core.core { s.attach(core) }
+        if state.active { vocalHelp() } else { vocals.help = s.enabled ? VRS.hide : VRS.show }
+    }
+    /// The vocal button's tooltip lists each deck's vocal state (as PerformVocalToggle's did).
+    private func vocalHelp() {
+        let s = VocalRegionStore.shared
+        var lines = [s.enabled ? VRS.hide : VRS.show]
+        if s.enabled {
+            for d in 0..<model.deckCount {
+                guard let uid = model.trackIDs[d] else { continue }
+                lines.append(VRS.deckLine(d, s.vocals(uid: uid), loading: s.isLoading(uid), failed: s.failed[uid]))
+            }
+            lines.append(VRS.legend)
+        }
+        vocals.help = lines.joined(separator: "\n")
+    }
+
+    override func layout() {
+        super.layout()
+        for (k, b) in [accents, out, zin, vocals].enumerated() { place(b, CGRect(x: CGFloat(k) * 26, y: 0, width: 26, height: 24)) }
+    }
+
+    override func performKeyEquivalent(with e: NSEvent) -> Bool {
+        guard state.active, !isHiddenOrHasHiddenAncestor else { return false }
+        let f = e.modifierFlags.intersection(.deviceIndependentFlagsMask).intersection([.command, .option, .control, .shift])
+        let c = e.charactersIgnoringModifiers ?? ""
+        if f == [.command] && c == "-" { PerformWaveZoom.zoom(by: 1.5); return true }
+        if (f == [.command] && c == "=") || (f.contains(.command) && !f.contains(.option) && !f.contains(.control) && c == "+") {
+            PerformWaveZoom.zoom(by: 1 / 1.5); return true
+        }
+        if f == [.command, .option] && (c == "v" || c == "√" || e.keyCode == 9) { VocalRegionStore.shared.toggle(); return true }
+        return false
+    }
+}

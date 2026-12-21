@@ -377,7 +377,8 @@ struct CtlCell: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Text(title).font(Typo.label(9)).foregroundStyle(Tokens.faint).frame(width: 14)
+            Text(title).font(Typo.label(9)).foregroundStyle(Tokens.faint).lineLimit(1).fixedSize()   // "Global" wrapped in the decks' 14 pt
+                .frame(minWidth: 14)
             if armed {
                 Text(CtlS.learnArmed).font(Typo.body(10.5, .medium)).foregroundStyle(Tokens.sign).lineLimit(1)
             } else if bound.isEmpty {
