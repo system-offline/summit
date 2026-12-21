@@ -129,3 +129,21 @@ fn metric_detects_a_block_stepped_gain() {
     println!("[perf] zipper metric on a 64-frame-stepped gain: {db:.1} dB");
     assert!(db > LIMIT_DB + 10.0);
 }
+
+/// Echo at full depth on a steady tone: the repeats add up in phase (feedback 0.8 → up to ~5×
+/// the input), so with the master at unity the output soft clip saturates (−15 dB HF, sustained
+/// from ~10 ms after the change). The feedback loop itself is linear: with the master at 0.1 the
+/// same change has no HF (−138.6 dB measured). This pins that the loop never distorts.
+#[test]
+fn echo_feedback_loop_is_clean_at_full_depth() {
+    let setup = vec![
+        Command::FxSelect { unit: 0, kind: FxKind::Echo },
+        Command::FxChannel { unit: 0, channel: MASTER },
+        Command::FxDepth { unit: 0, value: 0.2 },
+        Command::FxOn { unit: 0, on: true },
+        Command::MasterVolume { value: 0.1 },
+    ];
+    let (_, step) = zipper(&setup, Command::FxDepth { unit: 0, value: 1.0 });
+    println!("[perf] echo depth 0.2 → 1, master 0.1: HF residual {step:.1} dB");
+    assert!(step < -100.0, "echo feedback loop distorts: {step:.1} dB");
+}

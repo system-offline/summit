@@ -267,7 +267,17 @@ fn idle_decks_cost_nothing() {
     if cfg!(debug_assertions) {
         return;
     }
-    let four = measure(4, 128, 6.0);
+    // Thread CPU time (not wall), and the best of 3 paired runs: other agents' load inflates
+    // single runs (one failed at 5.7 µs with load average 35, 1.3 µs alone).
+    let mut best = f64::MAX;
+    for _ in 0..3 {
+        best = best.min(idle_delta());
+    }
+    assert!(best < 5.0, "an idle loaded deck costs {best:.1} µs per callback (best of 3)");
+}
+
+fn idle_delta() -> f64 {
+    let four = measure(4, 128, 3.0);
     // 4 playing + 4 loaded and paused (a real 8-deck rig between tracks).
     let mut rig = Rig::new(4);
     {
@@ -283,7 +293,7 @@ fn idle_decks_cost_nothing() {
         rig.twiddle();
         rig.callback(&mut out);
     }
-    let n = (6.0 * SR as f64 / 128.0) as usize;
+    let n = (3.0 * SR as f64 / 128.0) as usize;
     let mut t = Vec::with_capacity(n);
     for _ in 0..n {
         rig.twiddle();
@@ -299,7 +309,7 @@ fn idle_decks_cost_nothing() {
         mean,
         (mean - four.mean) / 4.0
     );
-    assert!((mean - four.mean) / 4.0 < 5.0, "an idle loaded deck costs {:.1} µs per callback", (mean - four.mean) / 4.0);
+    (mean - four.mean) / 4.0
 }
 
 /// Denormals: a loud burst into silence through reverb (master) + echo (channel) + colour
