@@ -60,6 +60,8 @@ import SwiftUI
     var help = "" { didSet { if help != oldValue { toolTip = help; setAccessibilityHelp(help); if title.isEmpty { setAccessibilityLabel(help) } } } }
     var action: () -> Void
     let compact: Bool
+    /// `.disabled`: 40 %, no clicks.
+    var enabled = true { didSet { if enabled != oldValue { alphaValue = enabled ? 1 : 0.4; setAccessibilityEnabled(enabled); if !enabled { hover = false } } } }
     private var hover = false { didSet { if hover != oldValue { restyle(animated: true) } } }
     private var pressed = false { didSet { if pressed != oldValue { restyle() } } }
 
@@ -143,16 +145,16 @@ import SwiftUI
         if !title.isEmpty { PKDraw.text(title.uppercased(), font, color: fg, kern: kern, x: x, midY: mid) }
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with e: NSEvent) { pressed = true }
-    override func mouseDragged(with e: NSEvent) { pressed = bounds.contains(convert(e.locationInWindow, from: nil)) }
+    override func mouseDown(with e: NSEvent) { if enabled { pressed = true } }
+    override func mouseDragged(with e: NSEvent) { if enabled { pressed = bounds.contains(convert(e.locationInWindow, from: nil)) } }
     override func mouseUp(with e: NSEvent) {
         let inside = bounds.contains(convert(e.locationInWindow, from: nil))
         pressed = false
-        if inside { action() }
+        if inside && enabled { action() }
     }
-    override func accessibilityPerformPress() -> Bool { action(); return true }
+    override func accessibilityPerformPress() -> Bool { if enabled { action() }; return true }
     override func updateTrackingAreas() { super.updateTrackingAreas(); PKHover.track(self) }
-    override func mouseEntered(with e: NSEvent) { hover = true }
+    override func mouseEntered(with e: NSEvent) { if enabled { hover = true } }
     override func mouseExited(with e: NSEvent) { hover = false }
 }
 
@@ -234,8 +236,8 @@ import SwiftUI
             else { PKPrefs.shared.panel = (open ? PerformControllerPanelPref.Choice.open : .closed).rawValue }
         }
     }
-    @objc private func defaultsChanged() {
-        if Thread.isMainThread { MainActor.assumeIsolated { refreshDefaults() } }
+    @objc nonisolated private func defaultsChanged() {   // [int] posted on the writer's thread
+        if Thread.isMainThread { MainActor.assumeIsolated { self.refreshDefaults() } }
         else { DispatchQueue.main.async { MainActor.assumeIsolated { self.refreshDefaults() } } }
     }
     private var lastDefaults: (Bool, PerformControllerPanelPref.Choice)?

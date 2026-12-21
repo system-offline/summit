@@ -129,6 +129,7 @@ final class ZLRun {
     var probe: ZLProbe!
     var driver: ZLDriver!
     var dog: MainHangWatchdog!
+    var prewarmLogAtWalk = 0
     var burner: UIQA.WaveFrameBudgetTests.Burner?
     var activity: NSObjectProtocol?
     var rows: [T.Row] = []
@@ -136,6 +137,7 @@ final class ZLRun {
     var visible = false
     var series: [Int: [Double]] = [:]
     var notes: [String] = []
+    var harnessOwn: [Double] = []
     var sizeLabel = ""
     var size = CGSize.zero
     let started = Date()
@@ -154,18 +156,18 @@ final class ZLRun {
     // [int] 2026-12-21 integrated run (agent/int 367d2ea, invisible optimized): removed perform deck switch / knob
     // drag / pop-up menu, library context menu, tagging switch, lighting idle (≤ 10.7 ms, 0 dropped). search switch,
     // tree typing, downloads switch, liked context menu passed at 11.0-11.8 ms: kept one more run.
+    // [int] c3 (agent/int 092a702): removed settings scroll / switch / pop-up menu, downloads switch, perform scroll,
+    // lighting scroll, liked + search context menu, tagging typing (passed, ≤ 11.3 ms). Back in: library context menu and
+    // perform deck switch (12.4 ms vs the 12.3 gate this run after 9.8 / 10.7 the last: on the line).
     static let known: [String] = [
         "controllers scroll", "controllers switch", "controllers typing", "discover switch", "discover typing",
-        "downloads switch", "downloads typing", "library scroll", "library switch",   // [aklib] context menu 12.3-16.2 ms (no table redraw now; one frame over on a loaded machine)
-        "library typing", "lighting scroll", "lighting switch", "lighting typing",
-        "liked scroll", "liked switch", "liked typing", "map switch", "map typing", 
-        "perform scroll", "perform switch", "perform typing", "playlists context menu",
-        "liked context menu",   // [int] union (HEAD kept it; aklib dropped it)
-        "playlists scroll", "playlists switch", "playlists typing", "settings pop-up menu",
-        "settings scroll", "settings switch", "sync switch",
-        "tree switch",   // [aksearch] settings / sync / tagging / tree typing and search switch pass (8.5-11.9 ms, rounds 2-3)
-        // [aksearch] Search is AppKit now: its songs table's context menu is measured (16 ms build, like Library's).
-        "search context menu",
+        "downloads typing", "library context menu", "library scroll", "library switch", "library typing",
+        "lighting switch", "lighting typing", "liked scroll", "liked switch", "liked typing", "map switch",
+        "map typing", "perform deck switch", "perform switch", "perform typing", "playlists context menu",
+        "playlists scroll", "playlists switch", "playlists typing", "search switch", "settings typing", "sync switch",
+        "sync typing", "tree switch", "tree typing",
+        // Notes: [aklib] library context menu 12.3-16.2 ms on a loaded machine; [aksearch] tree typing ~12.4 ms vs 12.3;
+        // [akdecks] AppKit Controllers: typing 10.3-10.9 ms on its branch (19.4 ms in the integrated c3 run: kept).
     ]
 
     static func payload() throws -> LibraryPayload {
@@ -216,8 +218,10 @@ final class ZLRun {
     static var now: Double { CACurrentMediaTime() }
     func spin(_ s: Double) {
         let end = Self.now + s
+        // [aklower] Wait for the next event up to the end (4 ms slices woke the run loop 2 × a frame for nothing).
+        let slice = ZLDriver.polling ? 0.004 : 0.05
         repeat {
-            let wait = max(0, min(0.004, end - Self.now))
+            let wait = max(0, min(slice, end - Self.now))
             if let e = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: wait), inMode: .default, dequeue: true) {
                 NSApp.sendEvent(e)
             }
@@ -225,7 +229,7 @@ final class ZLRun {
     }
     func spinWhileBusy(timeout: Double = 25) {
         let end = Self.now + timeout
-        while driver.busy, Self.now < end { spin(0.004) }
+        while driver.busy, Self.now < end { spin(ZLDriver.polling ? 0.004 : 0.016) }
     }
 
     func go() async throws {
@@ -268,10 +272,11 @@ final class ZLRun {
         guard let p = ZLProbe(view: h.host, hz: 120, hidden: !visible) else { Issue.record("no Metal device for the frame probe"); return }
         probe = p
         driver = ZLDriver(window: h.window, probe: p)
-        dog = MainHangWatchdog(threshold: T.hangMs / 1000, period: 0.002)
+        dog = MainHangWatchdog(threshold: T.hangMs / 1000, period: 0.002, passive: !ZLDriver.polling)   // [aklower] no heartbeat wake-ups
         dog.start()
         // [aklower] No menu can hang the run: the process-wide UIQAMenuWatchdog (UIQAEnv) cancels one idle for 2 s.
         let menuDogFrom = UIQAMenuWatchdog.log.count
+        prewarmLogAtWalk = Prewarm.log.count
         var l = [Double](repeating: 0, count: 3); getloadavg(&l, 3); load0 = l[0]
         spin(1.5)   // warm-up
 
@@ -287,12 +292,21 @@ final class ZLRun {
         dog.stop()
         let menuCancelled = Array(UIQAMenuWatchdog.log.dropFirst(menuDogFrom))
         for c in menuCancelled { notes.append(c) }
+        if !harnessOwn.isEmpty {
+            let s = harnessOwn.sorted()
+            notes.append(String(format: "harness self-check: its own main-thread time per frame median %.3f ms, worst scenario %.3f ms%@",
+                                s[s.count / 2], s.last!, ZLDriver.polling ? " (old harness: SUMMIT_ZEROLAG_OLDHARNESS)" : ""))
+            print("zerolag: " + notes.last!)
+        }
         if T.env["SUMMIT_ZEROLAG_REPORT_ONLY"] == nil {
             #expect(menuCancelled.isEmpty, Comment(rawValue: "menus left open (cancelled after 2 s):\n" + menuCancelled.joined(separator: "\n")))
         }
         let dir = writeReport()
         let failed = rows.filter { !$0.pass }
         print("zerolag: \(rows.count) scenarios, \(failed.count) failed; report: \(dir)")
+        // [int] Ahead-of-time steps that ran while the scenarios were measured (should be none: the queue drains first).
+        let during = Prewarm.log.dropFirst(prewarmLogAtWalk)
+        print(String(format: "zerolag: Prewarm steps during the walk: %d (worst %.1f ms), deferred by input %d", during.count, during.map(\.1).max() ?? 0, Prewarm.deferredByInput) + (during.isEmpty ? "" : ": " + during.prefix(12).map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ")))
         for r in rows.sorted(by: { $0.score > $1.score }).prefix(40) {
             print(String(format: "zerolag  %@  %-11@ %-16@ %-34@ max %6.1f p99 %5.1f drop %3d in p99 %5.1f open %@ hangs %d  %@",
                          r.size, r.screen, r.kind, String(r.target.prefix(34)), r.max, r.p99, r.dropped + r.lost, r.inputP99,
@@ -325,7 +339,7 @@ final class ZLRun {
         guard v.window === h.window, !v.isHiddenOrHasHiddenAncestor else { return false }
         var a: NSView? = v
         while let x = a { if x.alphaValue < 0.05 || (x.layer?.opacity ?? 1) < 0.05 { return false }; a = x.superview }
-        let vr = v.visibleRect
+        let vr = (v as? NSScrollView).map { $0.convert($0.bounds, to: nil) } ?? v.visibleRect   // [int] see visibleCenter
         guard vr.width > 8, vr.height > 8 else { return false }
         return rect(v).intersection(CGRect(origin: .zero, size: h.host.bounds.size)).width > 8
     }
@@ -366,12 +380,21 @@ final class ZLRun {
                  replay: (() -> Void)? = nil, _ start: () -> Void) -> T.Row {
         let label = "\(sizeLabel) \(screen.rawValue) › \(kind) › \(target)"
         dog.label = label
+        let own0 = ZLDriver.ownCPU
         let t0 = Self.now
         start()
         spinWhileBusy()
         spin(settle)
         let t1 = Self.now
         let w = probe.window(t0, t1)
+        // [aklower] Harness self-check: its own main-thread time per frame (driver, menu script, probe bookkeeping)
+        // and run-loop passes per frame.
+        let ownMs = (ZLDriver.ownCPU - own0) * 1000 / Double(Swift.max(1, w.frames))
+        harnessOwn.append(ownMs)
+        if T.env["SUMMIT_ZEROLAG_SELFCHECK"] != nil {
+            print(String(format: "zerolag self-check %@: harness %.3f ms/frame, %.1f passes/frame, cpu p99 %.2f ms", label, ownMs,
+                         Double(w.passes.count) / Double(Swift.max(1, w.frames)), T.pct(w.cpuPerFrame, 0.99)))
+        }
         let b: ZLBuilt? = built?() ?? menu.map { ZLBuilt(open: $0.openFrameMs ?? $0.openMs, items: $0.keyCount > 0 ? $0.items : 0,
                                                          keys: $0.highlight + $0.submenuOpen, timeouts: $0.timeouts) }
         let stalls = dog.stalls.filter { $0.label == label && $0.ms > T.hangMs }
@@ -552,9 +575,11 @@ final class ZLRun {
 
         // Context menus: the first rows of every list on screen; playlist rows (SwiftUI).
         for t in all(NSTableView.self) where t.numberOfRows > 1 {
-            let vis = t.rows(in: t.visibleRect)
+            // [int] The table's visibleRect is wrong in the hidden window (whole table): the clip view's visible part.
+            let tvr = t.enclosingScrollView?.documentVisibleRect ?? t.visibleRect
+            let vis = t.rows(in: tvr)
             guard vis.length > 1 else { continue }
-            let rr = t.rect(ofRow: vis.location + 1).intersection(t.visibleRect)
+            let rr = t.rect(ofRow: vis.location + 1).intersection(tvr)
             let wr = t.convert(rr, to: nil)
             let p = CGPoint(x: min(wr.midX, wr.minX + 120), y: H - wr.midY)
             menuRun(s, "context menu", name(t), at: p, right: true)

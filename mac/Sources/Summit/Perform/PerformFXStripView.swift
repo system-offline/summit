@@ -522,6 +522,7 @@ final class PerformFXStripView: RailBox {
         for k in store.dictionaryRepresentation().keys where k.hasPrefix("perform.") || k.hasPrefix("library.") || k.hasPrefix("tracks.") || k.hasPrefix("tagPanel.") || k.hasPrefix("summit.pl.") { store.removeObject(forKey: k) }   // [akplaylists] the Playlists tree width
         PerformFXTab.reload()
         PKPrefs.shared.reload()
+        PerformColumnWeights.reset()   // [aklower]
         TagPanelPrefs.state.reload()
     }
 }

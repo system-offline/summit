@@ -26,26 +26,10 @@ import SwiftUI
     }
     /// SwiftUI's `Font.custom(family).weight(w)` on the bundled variable fonts sets the `wght` axis; an NSFont
     /// weight *trait* doesn't (it drew Exo 2 / Inter at another weight): set the axis the same way.
-    private static var fonts: [String: NSFont] = [:]
     static func variable(_ family: String, _ size: CGFloat, wght: CGFloat) -> NSFont {
-        let k = "\(family)|\(size)|\(wght)"
-        if let f = fonts[k] { return f }
-        // The bundled variable fonts' named instances ("Inter-Regular_SemiBold"): what SwiftUI's weight picks.
-        let ps = family == "Exo 2" ? "Exo2-Regular" : family.replacingOccurrences(of: " ", with: "") + "-Regular"
-        let suffix: String
-        switch wght {
-        case ..<350: suffix = "_Light"
-        case ..<450: suffix = ""
-        case ..<550: suffix = "_Medium"
-        case ..<650: suffix = "_SemiBold"
-        default: suffix = "_Bold"
-        }
-        // Not cached when the font isn't registered (yet): a later call finds it.
-        guard let f = NSFont(name: ps + suffix, size: size) ?? NSFont(name: family, size: size) else {
-            return .systemFont(ofSize: size, weight: wght >= 550 ? .semibold : wght >= 450 ? .medium : .regular)   // as SwiftUI falls back
-        }
-        fonts[k] = f
-        return f
+        // [akplaylists] The shared helper: the wght axis set and the size on whole points, as SwiftUI renders it.
+        let w: NSFont.Weight = wght < 350 ? .light : wght < 450 ? .regular : wght < 550 ? .medium : wght < 650 ? .semibold : .bold
+        return Typo.nsFont(family, size, weight: w)
     }
     private static func wght(_ w: NSFont.Weight) -> CGFloat {
         switch w {

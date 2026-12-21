@@ -65,8 +65,17 @@ extension UIQA.PerformAppKitTests {
             ("KEY LOCK", Typo.label(10), PKFont.label(10), 1), ("HOT CUES", Typo.label(9), PKFont.label(9), 1.2),
             ("Test track 0", Typo.body(13, .semibold), PKFont.body(13, .semibold), 0), ("Artist 0", Typo.body(11.5), PKFont.body(11.5), 0),
             ("1A", Typo.mono(13), PKFont.mono(13), 0), ("A", Typo.display(15), PKFont.display(15), 0), ("HI", Typo.label(9), PKFont.label(9), 1),
+            ("Maps you learn or import are saved here. Drop", Typo.body(10.5), PKFont.body(10.5), 0),
+            ("Hercules DJControl MIX", Typo.body(11.5, .medium), PKFont.body(11.5, .medium), 0),
+            ("No MIDI controller found. Plug one in over USB,", Typo.body(11), PKFont.body(11), 0),
             ("MASTER", Typo.label(9), PKFont.label(9), 1), ("PHONES", Typo.label(9), PKFont.label(9), 1), ("CUE MIX", Typo.label(9), PKFont.label(9), 1),
         ]
+        let probe = "Maps you learn or import are saved here. Drop"
+        for sz in [8.5, 9, 9.25, 9.5, 9.75, 10, 10.5, 11.5, 12.5, 13.5, 14.5] as [CGFloat] {
+            let sb = sw(Text(probe).font(Typo.body(sz))).width, sl = sw(Text(probe).font(Typo.label(sz))).width, sm = sw(Text(probe).font(Typo.mono(sz))).width
+            let kb = PKFont.width(probe, PKFont.body(sz)), kl = PKFont.width(probe, PKFont.label(sz)), km = PKFont.width(probe, PKFont.mono(sz))
+            print("[pkmetrics] size \(sz): body swiftui \(sb) kit \(kb) · label \(sl) kit \(kl) · mono \(sm) kit \(km)")
+        }
         for (s, f, nf, k) in cases {
             let a = sw(Text(s).font(f).tracking(k))
             for key in [NSAttributedString.Key.kern, .tracking] where k != 0 {

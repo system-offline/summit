@@ -1,0 +1,837 @@
+import AppKit
+import PerformEngine
+import SummitKit
+import SummitUI
+import SwiftUI
+
+extension ShellScreens {
+    /// [akdecks] Controllers in AppKit (AKCTL_LEGACY=1: the SwiftUI `CtlScreen`, for comparisons).
+    static func registerControllers() {
+        guard ProcessInfo.processInfo.environment["AKCTL_LEGACY"] == nil else { unregister(.controllers); return }
+        register(.controllers) { app, _ in CKViewController(app: app) }
+    }
+}
+
+/// [akdecks] The Controllers screen: tabs (MIDI controllers | Pro DJ Link), devices / maps / rekordbox import on the
+/// left, the active map's header, the live monitor and the function table (learn, remove, undo) on the right.
+/// Built in steps at idle (each well under 4 ms) once the shell has made it hidden, so the first visit is only a show.
+@MainActor final class CKViewController: NSViewController, ShellScreenController {
+    let app: AppModel
+    var model: CtlModel { CtlModel.shared }
+    let root = CKRootView()
+    private var obs: [PKObservation] = []
+    private var steps: [() -> Void] = []
+    private var shown = false
+    private var escMonitor: Any?
+    private var sheet: NSViewController?
+    /// Each idle build step's duration (ms), for the prebuild test.
+    static var stepMs: [Double] = []
+
+    init(app: AppModel) {
+        self.app = app
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        view = root
+        root.vc = self
+        steps = [
+            { [unowned self] in root.buildHeader() },
+            { [unowned self] in root.buildSide() },
+            { [unowned self] in root.buildMapHeader() },
+            { [unowned self] in root.buildMonitor() },
+            { [unowned self] in root.buildAudioOff() },
+            { [unowned self] in root.buildTable() },
+            { [unowned self] in root.buildLink() },
+            { [unowned self] in observe() },
+            { CtlModel.shared.preload() },
+            // First draws: SF Symbols and glyphs are looked up on a view's first draw (24 ms of CoreUI on the first
+            // visit); each part is drawn once offscreen here, while hidden.
+            { [unowned self] in root.layoutSubtreeIfNeeded() },
+            { [unowned self] in Self.warm(root.mapHeader) },
+            { [unowned self] in Self.warm(root.monitor) },
+            { [unowned self] in Self.warm(root.functions, from: 0, to: 150) },
+            { [unowned self] in Self.warm(root.functions, from: 150, to: 400) },
+            { [unowned self] in Self.warm(root.functions, from: 400, to: 900) },
+            { [unowned self] in Self.warm(root.side, from: 0, to: 100) },
+            { [unowned self] in Self.warm(root.side, from: 100, to: 250) },
+            { [unowned self] in Self.warm(root.side, from: 250, to: 350) },
+            { [unowned self] in Self.warm(root.side, from: 350, to: 450) },
+            { [unowned self] in Self.warm(root.side, from: 450, to: 900) },
+            { [unowned self] in Self.warm(root.emptyView) },
+            { [unowned self] in Self.warm(root.link) },
+            // The real layers' contents too (the first show drew every glyph into new backing stores: 18 ms of
+            // CoreGraphics). Each part is shown for one commit under the screen that covers this one, then hidden.
+            { [unowned self] in reveal([root.mapHeader, root.monitor, root.tabsView]) },
+            { [unowned self] in root.functions?.revealTable(false); reveal([root.functions]); root.functions?.revealTable(true) },
+            { [unowned self] in root.functions?.revealHead(false); revealRows(root.functions?.table, part: root.functions) { $0.frame.minY < 300 }; root.functions?.revealHead(true) },
+            { [unowned self] in root.functions?.revealHead(false); revealRows(root.functions?.table, part: root.functions) { $0.frame.minY >= 300 }; root.functions?.revealHead(true) },
+            { [unowned self] in revealSide { $0.frame.minY < 400 } },
+            { [unowned self] in revealSide { $0.frame.minY >= 400 } },
+            { [unowned self] in reveal([root.emptyView]) },
+        ]
+        // [int] One `Prewarm` idle step per piece (the shared scheduler: only when the next frame is > 4 ms away).
+        Prewarm.idle("controllers") { [weak self] in self?.idleStep() ?? false }
+    }
+
+    /// One build step while hidden; true while more remain.
+    private func idleStep() -> Bool {
+        guard !steps.isEmpty, !shown else { return false }
+        let t0 = CACurrentMediaTime()
+        steps.removeFirst()()
+        Self.stepMs.append((CACurrentMediaTime() - t0) * 1000)
+        if steps.isEmpty { root.needsLayout = true }
+        return !steps.isEmpty
+    }
+    /// Shows the hidden screen with only `parts` in it for one commit (drawn into their layers), while the screen
+    /// on top covers it entirely; hidden again at once. Skipped when nothing covers it.
+    private func reveal(_ parts: [NSView?]) {
+        let ps = parts.compactMap { $0 }
+        guard !shown, root.isHidden, let sup = root.superview, let top = sup.subviews.last, top !== root, !top.isHidden,
+              top.frame.contains(root.frame), sup.subviews.firstIndex(of: root)! < sup.subviews.firstIndex(of: top)! else { return }
+        let others = root.subviews.filter { v in !v.isHidden && !ps.contains { $0 === v } }
+        others.forEach { $0.isHidden = true }
+        root.isHidden = false
+        root.displayIfNeeded()
+        CATransaction.flush()
+        root.isHidden = true
+        others.forEach { $0.isHidden = false }
+    }
+
+    /// `reveal` for the left column, only the rows that `pick` chooses (two passes of about half the column each).
+    private func revealSide(_ pick: (NSView) -> Bool) { revealRows(root.side, part: root.side, pick) }
+    /// `reveal([part])` with only the subviews of `container` that `pick` chooses shown.
+    private func revealRows(_ container: NSView?, part: NSView?, _ pick: (NSView) -> Bool) {
+        guard let container else { return }
+        let parked = container.subviews.filter { !$0.isHidden && !pick($0) }
+        parked.forEach { $0.isHidden = true }
+        reveal([part])
+        parked.forEach { $0.isHidden = false }
+    }
+
+    /// Draws a part once into an offscreen bitmap (a band of it, at most its top 900 pt).
+    static func warm(_ v: NSView?, from y0: CGFloat = 0, to y1: CGFloat = 900) {
+        guard let v, v.bounds.width > 0, v.bounds.height > y0 else { return }
+        let r = CGRect(x: 0, y: y0, width: v.bounds.width, height: min(v.bounds.height, y1) - y0)
+        guard let rep = v.bitmapImageRepForCachingDisplay(in: r) else { return }
+        v.cacheDisplay(in: r, to: rep)
+    }
+
+    /// Shown before the idle build finished: the rest now.
+    private func finishBuild() {
+        while !steps.isEmpty { steps.removeFirst()() }
+    }
+
+    private func observe() {
+        guard obs.isEmpty else { return }
+        // While hidden (the idle build), each refresh is timed with the build steps.
+        func timed(_ f: @escaping @MainActor (CKViewController) -> Void) -> PKObservation {
+            PKObservation { [weak self] in
+                guard let self else { return }
+                let t0 = CACurrentMediaTime()
+                f(self)
+                if !self.shown { Self.stepMs.append((CACurrentMediaTime() - t0) * 1000) }
+            }
+        }
+        obs = [
+            timed { $0.root.refreshHeader() },
+            timed { $0.root.refreshSide() },
+            timed { $0.root.refreshRight() },
+            timed { $0.root.monitor?.refresh() },
+            timed { $0.root.functions?.refreshRows() },
+            timed { $0.root.functions?.refreshCells() },
+            timed { $0.root.link?.refresh() },
+            timed { $0.importReportChanged() },
+        ]
+    }
+
+    func shellScreenDidShow() {
+        shown = true
+        finishBuild()
+        model.appear()
+        root.syncTab()
+        root.active = true
+        escMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            // `.onExitCommand`: Esc cancels learning (unless a text field takes it).
+            guard e.keyCode == 53, let self, self.root.active, self.model.learning != nil,
+                  !(self.view.window?.firstResponder is NSText) else { return e }
+            self.model.cancelLearn()
+            return nil
+        }
+    }
+
+    func shellScreenDidHide() {
+        root.active = false
+        model.disappear()
+        if let m = escMonitor { NSEvent.removeMonitor(m); escMonitor = nil }
+    }
+
+    private func importReportChanged() {
+        let r = model.importReport
+        if let r, sheet == nil {
+            let h = NSHostingController(rootView: AnyView(CtlImportSheet(model: model, report: r).environment(app)))
+            sheet = h
+            presentAsSheet(h)
+        } else if r == nil, let s = sheet {
+            sheet = nil
+            dismiss(s)
+        }
+    }
+}
+
+/// The screen: header (tabs, message), then the MIDI pane or the Pro DJ Link pane.
+@MainActor final class CKRootView: PKView {
+    weak var vc: CKViewController?
+    var model: CtlModel { CtlModel.shared }
+    var active = false
+    private(set) var tab = 0
+    static let tabKey = "controllers.tab"
+
+    // header
+    private var tabs: PKSegmented?
+    private let message = CKWrap("", font: PKFont.body(11), color: PKColor.muted, lines: 2)
+    private var clearMsg: PKIconButton?
+    private let headLine = PKHairline(PKColor.line)
+    // MIDI pane
+    private(set) var side: CKSideView?
+    private var sideScroll: NSScrollView?
+    private let vline = PKHairline(PKColor.line)
+    private(set) var mapHeader: CKMapHeader?
+    private let line1 = PKHairline(PKColor.line)
+    private(set) var monitor: CKMonitorView?
+    private let line2 = PKHairline(PKColor.line)
+    private(set) var functions: CKFunctionsView?
+    private var empty: CKAudioOffView?
+    var emptyView: NSView? { empty }
+    var tabsView: NSView? { tabs }
+    // Pro DJ Link pane
+    private(set) var link: CKLinkView?
+    private var linkScroll: NSScrollView?
+    private var audioOn = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        layer?.backgroundColor = PKColor.bg.cgColor
+        layerContentsRedrawPolicy = .never
+        uiAnchor("ctl.screen", fit: false)
+        setAccessibilityElement(false)
+        registerForDraggedTypes([.fileURL])
+        tab = UserDefaults.standard.integer(forKey: Self.tabKey)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func syncTab() {
+        let t = UserDefaults.standard.integer(forKey: Self.tabKey)
+        if t != tab { tab = t; tabs?.selected = t; needsLayout = true }
+    }
+
+    // MARK: build steps
+
+    func buildHeader() {
+        guard tabs == nil else { return }
+        let t = PKSegmented([CtlS.tabMidi, CtlS.tabLink], compact: true)
+        t.selected = tab
+        t.onPick = { [weak self] k in
+            guard let self else { return }
+            self.tab = k
+            UserDefaults.standard.set(k, forKey: Self.tabKey)
+            self.needsLayout = true
+        }
+        t.uiAnchor("ctl.tabs")
+        tabs = t
+        let x = PKIconButton("xmark", size: 9, help: nil) { CtlModel.shared.clearMessage() }
+        x.setAccessibilityLabel("Clear")
+        clearMsg = x
+        [t, message, x, headLine].forEach(addSubview)
+    }
+    func buildSide() {
+        guard side == nil else { return }
+        let s = CKSideView()
+        side = s
+        let sc = CKScroll.make(s)
+        sideScroll = sc
+        addSubview(sc)
+        addSubview(vline)
+    }
+    func buildMapHeader() {
+        guard mapHeader == nil else { return }
+        mapHeader = CKMapHeader()
+        [mapHeader!, line1].forEach(addSubview)
+    }
+    func buildMonitor() {
+        guard monitor == nil else { return }
+        monitor = CKMonitorView()
+        [monitor!, line2].forEach(addSubview)
+    }
+    func buildAudioOff() {
+        guard empty == nil else { return }
+        empty = CKAudioOffView()
+        addSubview(empty!)
+    }
+    func buildTable() {
+        guard functions == nil else { return }
+        let f = CKFunctionsView()
+        functions = f
+        addSubview(f)
+    }
+    func buildLink() {
+        guard link == nil else { return }
+        let l = CKLinkView(app: vc?.app)
+        link = l
+        let sc = CKScroll.make(l)
+        linkScroll = sc
+        addSubview(sc)
+    }
+
+    // MARK: refresh (observation scopes)
+
+    func refreshHeader() {
+        let e = model.error, m = model.message
+        if let e { message.set(e, color: PKColor.danger) } else { message.set(m ?? "", color: PKColor.muted) }
+        needsLayout = true
+    }
+    func refreshSide() {
+        side?.refresh()
+        needsLayout = true
+    }
+    func refreshRight() {
+        let on = model.audioOn
+        if on != audioOn { audioOn = on; needsLayout = true }
+        mapHeader?.refresh()
+    }
+
+    // MARK: layout
+
+    override func layout() {
+        super.layout()
+        let w = bounds.width, h = bounds.height
+        let px = PKHairline.px(self)
+        let topH = Tokens.topBarHeight
+        if let tabs {
+            place(tabs, CGRect(x: Tokens.s4, y: ((topH - tabs.idealHeight) / 2).rounded(), width: tabs.idealWidth, height: tabs.idealHeight))
+            // [fixlight] message on the right: error (2 lines, danger) with ×, or a one-line note
+            let hasErr = model.error != nil, hasMsg = !message.stringValue.isEmpty
+            show(message, hasMsg)
+            show(clearMsg!, hasErr)
+            var right = w - Tokens.s4
+            if hasErr, let x = clearMsg {
+                place(x, CGRect(x: right - x.ideal.width, y: (topH - x.ideal.height) / 2, width: x.ideal.width, height: x.ideal.height))
+                right -= x.ideal.width + Tokens.s3
+            }
+            if hasMsg {
+                let maxW = max(0, right - (tabs.frame.maxX + Tokens.s3))
+                let natural = PKFont.width(message.stringValue, message.font!)
+                let mw = min(natural, maxW)
+                let mh = message.height(for: mw)
+                message.put(x: right - mw, y: ((topH - mh) / 2).rounded(), width: mw)
+            }
+        }
+        place(headLine, CGRect(x: 0, y: topH, width: w, height: px))
+        let y0 = topH + px
+        let midi = tab == 0
+        for v in [sideScroll, vline, mapHeader, line1, monitor, line2, functions, empty] as [NSView?] {
+            if let v { show(v, midi) }
+        }
+        if let ls = linkScroll { show(ls, !midi) }
+        if midi {
+            let sw: CGFloat = 280
+            if let sc = sideScroll, let side {
+                place(sc, CGRect(x: 0, y: y0, width: sw, height: h - y0))
+                side.fit(width: sw, minHeight: h - y0)
+            }
+            place(vline, CGRect(x: sw, y: y0, width: px, height: h - y0))
+            let x = sw + px, rw = max(0, w - x)
+            if let mapHeader, let monitor, let functions, let empty {
+                [mapHeader, line1, monitor, line2, functions].forEach { show($0, audioOn) }
+                show(empty, !audioOn)
+                if audioOn {
+                    place(mapHeader, CGRect(x: x, y: y0, width: rw, height: 48))
+                    place(line1, CGRect(x: x, y: y0 + 48, width: rw, height: px))
+                    let my = y0 + 48 + px
+                    place(monitor, CGRect(x: x, y: my, width: rw, height: CKMonitorView.outerHeight))
+                    place(line2, CGRect(x: x, y: my + CKMonitorView.outerHeight, width: rw, height: px))
+                    let fy = my + CKMonitorView.outerHeight + px
+                    place(functions, CGRect(x: x, y: fy, width: rw, height: max(0, h - fy)))
+                } else {
+                    place(empty, CGRect(x: x, y: y0, width: rw, height: h - y0))
+                }
+            }
+        } else if let ls = linkScroll, let link {
+            place(ls, CGRect(x: 0, y: y0, width: w, height: h - y0))
+            link.fit(width: w, minHeight: h - y0)
+        }
+    }
+
+    // MARK: drop a .json map anywhere on the screen
+
+    override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation { .copy }
+    override func performDragOperation(_ s: NSDraggingInfo) -> Bool {
+        let urls = s.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        for u in urls where u.pathExtension == "json" { CtlModel.shared.importFile(u) }
+        return true
+    }
+
+    // ⌘Z: undo the last learn / remove (only while shown, and not while a text field edits)
+    override func performKeyEquivalent(with e: NSEvent) -> Bool {
+        guard active, !isHiddenOrHasHiddenAncestor, e.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+              e.charactersIgnoringModifiers == "z", !(window?.firstResponder is NSText), !model.undoStack.isEmpty, tab == 0 else {
+            return super.performKeyEquivalent(with: e)
+        }
+        model.undo()
+        return true
+    }
+}
+
+// MARK: - left column
+
+/// Devices, maps (import / export, yours, built in) and rekordbox's own maps (filter, pick one to import).
+@MainActor final class CKSideView: CKDocView {
+    var model: CtlModel { CtlModel.shared }
+    private let devTitle = CK.caps(CtlS.devices, 9.5)
+    private let devNote = CKWrap("", font: PKFont.body(11), color: PKColor.faint)
+    private var ports: [CKPortRow] = []
+    private let hair1 = PKHairline(PKColor.lineSoft)
+    private let mapsTitle = CK.caps(CtlS.maps, 9.5)
+    private let importB = PKFlatButton(CtlS.importFile, icon: "square.and.arrow.down", kind: .outline) { CtlModel.shared.importFile() }
+    private let exportB = PKFlatButton(CtlS.export, icon: "square.and.arrow.up", kind: .outline) { CtlModel.shared.exportMap() }
+    private let yoursTitle = CK.caps(CtlS.savedMaps, 8.5)
+    private let noSaved = CKWrap(CtlS.noSaved, font: PKFont.body(10.5), color: PKColor.faint)
+    private var savedRows: [CKMapRow] = []
+    private let builtinTitle = CK.caps(CtlS.builtinMaps, 8.5)
+    private var builtinRows: [CKMapRow] = []
+    private let hair2 = PKHairline(PKColor.lineSoft)
+    private let rbTitle = CK.caps(CtlS.rekordbox, 9.5)
+    private let rbHelp = CKWrap(CtlS.rekordboxHelp, font: PKFont.body(10.5), color: PKColor.faint)
+    private let rbMissing = CKWrap(CtlS.rekordboxMissing, font: PKFont.body(10.5), color: PKColor.faint)
+    let filter = FlatSearchBox(prompt: CtlS.filter)
+    private var files: [CKFileRow] = []
+    private var rbFilter = ""
+    private var lastWidth: CGFloat = 0
+    private var minH: CGFloat = 0
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        layerContentsRedrawPolicy = .never
+        filter.debounce = 0
+        filter.escapePassesThrough = false
+        filter.onTextChange = { [weak self] s in self?.setFilter(s) }
+        filter.onCommit = { [weak self] s in self?.setFilter(s) }
+        filter.uiAnchor("ctl.rb.filter")
+        [devTitle, devNote, hair1, mapsTitle, importB, exportB, yoursTitle, noSaved, builtinTitle, hair2, rbTitle, rbHelp, rbMissing, filter]
+            .forEach(addSubview)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func setFilter(_ s: String) {
+        guard s != rbFilter else { return }
+        rbFilter = s
+        relayout()
+    }
+
+    /// Reads the model (in the root's observation scope) and updates the rows.
+    func refresh() {
+        let on = model.audioOn
+        let st = model.state
+        let plist = st?.ports ?? []
+        devNote.set(!on ? CtlS.audioOffShort : plist.isEmpty ? CtlS.noPorts : "")
+        while ports.count < plist.count { let r = CKPortRow(); ports.append(r); addSubview(r) }
+        for (i, r) in ports.enumerated() {
+            if i < plist.count {
+                let p = plist[i]
+                r.set(port: p, on: st?.connected == true && st?.port == p)
+            }
+        }
+        for (i, r) in ports.enumerated() { show(r, i < plist.count) }
+        exportB.enabled = model.map != nil
+        let activeID = model.map?.id
+        sync(&savedRows, model.saved, deletable: true, active: activeID, audio: on)
+        sync(&builtinRows, model.builtin, deletable: false, active: activeID, audio: on)
+        let rb = model.rekordboxFiles
+        // While hidden (built ahead), at most 20 new rows per pass; the rest in the next Prewarm passes.
+        let hidden = isHiddenOrHasHiddenAncestor
+        var made = 0
+        while files.count < rb.count, !hidden || made < 20 { let r = CKFileRow(); files.append(r); addSubview(r); made += 1 }
+        if files.count < rb.count { Prewarm.next("controllers rows") { [weak self] in self?.refresh() } }
+        for (i, r) in files.enumerated() { r.file = i < rb.count ? rb[i] : nil }
+        _ = model.rekordboxError
+        relayout()
+    }
+    private func sync(_ rows: inout [CKMapRow], _ maps: [ControllerMapDoc], deletable: Bool, active: String?, audio: Bool) {
+        while rows.count < maps.count { let r = CKMapRow(deletable: deletable); rows.append(r); addSubview(r) }
+        for (i, r) in rows.enumerated() {
+            if i < maps.count { r.set(maps[i], active: maps[i].id == active, audioOn: audio) }
+            show(r, i < maps.count)
+        }
+    }
+
+    func fit(width: CGFloat, minHeight: CGFloat) {
+        minH = minHeight
+        if width != lastWidth || frame.height < minHeight { lastWidth = width; relayout() }
+    }
+
+    /// Lays out the column (SwiftUI: VStack(spacing 12) of three VStack(spacing 6) sections, padding 12).
+    func relayout() {
+        let w = lastWidth
+        guard w > 0 else { return }
+        let px = PKHairline.px(self)
+        let pad = Tokens.s3, cw = w - 2 * pad
+        var outer = CKStack(y: pad, spacing: Tokens.s3)
+
+        // Devices
+        var s = CKStack(y: outer.next(0), spacing: 6)
+        devTitle.put(x: pad, y: s.next(devTitle.ideal.height))
+        show(devNote, !devNote.stringValue.isEmpty)
+        if !devNote.stringValue.isEmpty { devNote.put(x: pad, y: s.next(devNote.height(for: cw)), width: cw) }
+        for r in ports where !r.isHidden {
+            let h = r.height(width: cw)
+            place(r, CGRect(x: pad, y: s.next(h), width: cw, height: h))
+        }
+        outer.y = s.bottom
+        place(hair1, CGRect(x: pad, y: outer.next(px), width: cw, height: px))
+
+        // Maps
+        s = CKStack(y: outer.next(0), spacing: 6)
+        mapsTitle.put(x: pad, y: s.next(mapsTitle.ideal.height))
+        let by = s.next(importB.idealHeight)
+        place(importB, CGRect(x: pad, y: by, width: importB.idealWidth, height: importB.idealHeight))
+        place(exportB, CGRect(x: pad + importB.idealWidth + 8, y: by, width: exportB.idealWidth, height: exportB.idealHeight))
+        yoursTitle.put(x: pad, y: s.next(yoursTitle.ideal.height + 4) + 4)
+        show(noSaved, model.saved.isEmpty)
+        if model.saved.isEmpty { noSaved.put(x: pad, y: s.next(noSaved.height(for: cw)), width: cw) }
+        for r in savedRows where !r.isHidden { place(r, CGRect(x: pad, y: s.next(r.rowHeight), width: cw, height: r.rowHeight)) }
+        builtinTitle.put(x: pad, y: s.next(builtinTitle.ideal.height + 4) + 4)
+        for r in builtinRows where !r.isHidden { place(r, CGRect(x: pad, y: s.next(r.rowHeight), width: cw, height: r.rowHeight)) }
+        outer.y = s.bottom
+        place(hair2, CGRect(x: pad, y: outer.next(px), width: cw, height: px))
+
+        // rekordbox
+        s = CKStack(y: outer.next(0), spacing: 6)
+        rbTitle.put(x: pad, y: s.next(rbTitle.ideal.height))
+        rbHelp.put(x: pad, y: s.next(rbHelp.height(for: cw)), width: cw)
+        let missing = model.rekordboxError != nil
+        show(rbMissing, missing)
+        show(filter, !missing)
+        let count = min(model.rekordboxFiles.count, files.count)
+        if missing {
+            rbMissing.put(x: pad, y: s.next(rbMissing.height(for: cw)), width: cw)
+            for r in files { show(r, false) }
+        } else {
+            place(filter, CGRect(x: pad, y: s.next(24), width: cw, height: 24))
+            let q = rbFilter
+            for (i, r) in files.enumerated() {
+                let on = i < count && (q.isEmpty || (r.file?.name.localizedCaseInsensitiveContains(q) ?? false))
+                show(r, on)
+                if on { place(r, CGRect(x: pad, y: s.next(20), width: cw, height: 20)) }
+            }
+        }
+        outer.y = s.bottom
+        let h = max(minH, outer.bottom + pad)
+        if frame.size != CGSize(width: w, height: h) { setFrameSize(CGSize(width: w, height: h)) }
+    }
+}
+
+/// A MIDI port: LED, name, connected / Connect, the XDJ-AZ note.
+@MainActor final class CKPortRow: PKView {
+    private let led = PKLEDView()
+    private let name = CK.text("", PKFont.body(12), PKColor.text)
+    private let connected = PKLabel(CtlS.connected, font: PKFont.body(10.5), color: PKColor.green)
+    private let connect: PKFlatButton
+    private let az = CKWrap(CtlS.azNote, font: PKFont.body(10), color: PKColor.faint)
+    private var port = ""
+    private var on = false
+
+    override init(frame: NSRect) {
+        connect = PKFlatButton(CtlS.connect, kind: .outline) { }
+        super.init(frame: frame)
+        layerContentsRedrawPolicy = .never
+        connect.action = { [weak self] in if let p = self?.port { CtlModel.shared.connect(p) } }
+        [led, name, connected, connect, az].forEach(addSubview)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func set(port p: String, on o: Bool) {
+        guard p != port || o != on else { return }
+        port = p; on = o
+        name.set(p, color: o ? PKColor.hi : PKColor.text, font: PKFont.body(12, o ? .medium : .regular))
+        led.set(on: o, busy: false)
+        let isAz = CtlModel.isXdjAz(p)
+        show(az, isAz)
+        show(connected, !isAz && o)
+        show(connect, !isAz && !o)
+        setAccessibilityElement(false)
+        needsLayout = true
+    }
+    private var lineH: CGFloat {
+        let az = CtlModel.isXdjAz(port)
+        return max(name.ideal.height, az ? 0 : on ? connected.ideal.height : connect.idealHeight)
+    }
+    func height(width: CGFloat) -> CGFloat {
+        lineH + (CtlModel.isXdjAz(port) ? 2 + az.height(for: width - 14) : 0)
+    }
+    override func layout() {
+        super.layout()
+        let w = bounds.width, lh = lineH, mid = lh / 2
+        place(led, CGRect(x: 0, y: mid - 3.5, width: 7, height: 7))
+        var right = w
+        if !connect.isHidden {
+            place(connect, CGRect(x: w - connect.idealWidth, y: mid - connect.idealHeight / 2, width: connect.idealWidth, height: connect.idealHeight))
+            right = connect.frame.minX - 8
+        } else if !connected.isHidden {
+            let b = connected.put(x: w - connected.ideal.width, midY: mid)
+            right = b.minX - 8
+        }
+        name.put(x: 14, midY: mid, maxWidth: right - 14)
+        if !az.isHidden { az.put(x: 14, y: lh + 2, width: w - 14) }
+    }
+}
+
+/// A saved / built-in map: name, Use, delete.
+@MainActor final class CKMapRow: PKView {
+    private let name = CK.text("", PKFont.body(11.5), PKColor.text)
+    private let use: PKFlatButton
+    private let trash: PKIconButton?
+    private var map: ControllerMapDoc?
+    private var active = false, audio = false
+
+    init(deletable: Bool) {
+        use = PKFlatButton(CtlS.use, kind: .outline) { }
+        trash = deletable ? PKIconButton("trash", size: 9, help: nil) { } : nil
+        super.init(frame: .zero)
+        layerContentsRedrawPolicy = .never
+        use.action = { [weak self] in if let m = self?.map { CtlModel.shared.use(m) } }
+        trash?.action = { [weak self] in if let m = self?.map { CtlModel.shared.deleteSaved(m) } }
+        trash?.setAccessibilityLabel("Delete")
+        [name, use].forEach(addSubview)
+        if let trash { addSubview(trash) }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func set(_ m: ControllerMapDoc, active a: Bool, audioOn: Bool) {
+        guard m != map || a != active || audioOn != audio else { return }
+        map = m; active = a; audio = audioOn
+        name.set(m.name, color: a ? PKColor.hi : PKColor.text, font: PKFont.body(11.5, a ? .medium : .regular))
+        show(use, !a && audioOn)
+        needsLayout = true
+    }
+    var rowHeight: CGFloat {
+        max(name.ideal.height, use.isHidden ? 0 : use.idealHeight, trash?.ideal.height ?? 0)
+    }
+    override func layout() {
+        super.layout()
+        let mid = bounds.height / 2
+        var right = bounds.width
+        if let trash {
+            let s = trash.ideal
+            place(trash, CGRect(x: right - s.width, y: mid - s.height / 2, width: s.width, height: s.height))
+            right -= s.width + 6
+        }
+        if !use.isHidden {
+            place(use, CGRect(x: right - use.idealWidth, y: mid - use.idealHeight / 2, width: use.idealWidth, height: use.idealHeight))
+            right -= use.idealWidth + 6
+        }
+        name.put(x: 0, midY: mid, maxWidth: right)
+    }
+}
+
+/// One of rekordbox's map files: click to import (report sheet).
+@MainActor final class CKFileRow: PKView {
+    var file: RekordboxCSVFile? { didSet { if file != oldValue { needsDisplay = true; setAccessibilityLabel(file?.name) } } }
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func draw(_ r: NSRect) {
+        guard let f = file else { return }
+        let chev = PKFont.symbol("chevron.right", 8, .regular)?.size.width ?? 5
+        CK.draw(f.name, PKFont.body(11.5), PKColor.text, in: CGRect(x: 0, y: 0, width: bounds.width - chev - 8, height: bounds.height))
+        PKDraw.symbol("chevron.right", 8, .regular, color: PKColor.faint, center: CGPoint(x: bounds.width - chev / 2, y: bounds.midY))
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) {}
+    override func mouseUp(with e: NSEvent) {
+        if bounds.contains(convert(e.locationInWindow, from: nil)), let f = file { CtlModel.shared.importRekordbox(f) }
+    }
+    override func accessibilityPerformPress() -> Bool { if let f = file { CtlModel.shared.importRekordbox(f) }; return true }
+}
+
+// MARK: - right column
+
+/// The active map: name, source and counts; SHIFT / VINYL|CDJ; Undo.
+@MainActor final class CKMapHeader: PKView {
+    var model: CtlModel { CtlModel.shared }
+    private let name = CK.text("", PKFont.body(14, .semibold), PKColor.hi)
+    private let info = CK.text("", PKFont.body(10.5), PKColor.faint)
+    private let noMap = PKLabel(CtlS.noMap, font: PKFont.body(13), color: PKColor.muted)
+    private let shift = CK.caps("SHIFT", 9, PKColor.cyan)
+    private let mode = CK.caps("CDJ", 9, PKColor.faint)
+    private let undo = PKFlatButton(CtlS.undo, icon: "arrow.uturn.backward", kind: .outline) { CtlModel.shared.undo() }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        layerContentsRedrawPolicy = .never
+        undo.help = "⌘Z"
+        [name, info, noMap, shift, mode, undo].forEach(addSubview)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func refresh() {
+        if let m = model.map {
+            name.set(m.name)
+            info.set("\(m.source ?? "") · " + CtlS.mapInfo(m.inputs.count, m.outputs?.count ?? 0))
+        }
+        show(name, model.map != nil); show(info, model.map != nil); show(noMap, model.map == nil)
+        let st = model.state
+        show(shift, st?.shift == true)
+        show(mode, st != nil)
+        mode.set(st?.vinyl == true ? "VINYL" : "CDJ")
+        undo.enabled = !model.undoStack.isEmpty
+        needsLayout = true
+    }
+    override func layout() {
+        super.layout()
+        let w = bounds.width, mid = bounds.height / 2, pad = Tokens.s4
+        var right = w - pad
+        place(undo, CGRect(x: right - undo.idealWidth, y: mid - undo.idealHeight / 2, width: undo.idealWidth, height: undo.idealHeight))
+        right -= undo.idealWidth + Tokens.s3
+        if !mode.isHidden { right = mode.put(x: right - mode.ideal.width, midY: mid).minX - Tokens.s3 }
+        if !shift.isHidden { right = shift.put(x: right - shift.ideal.width, midY: mid).minX - Tokens.s3 }
+        if !noMap.isHidden { noMap.put(x: pad, midY: mid, maxWidth: right - pad) }
+        if !name.isHidden {
+            let h = name.ideal.height + 1 + info.ideal.height
+            let top = (mid - h / 2)
+            name.put(x: pad, y: top, maxWidth: right - pad)
+            info.put(x: pad, y: top + name.ideal.height + 1, maxWidth: right - pad)
+        }
+    }
+}
+
+/// The live monitor: the last control moved, large, and the four before it.
+@MainActor final class CKMonitorView: PKView {
+    var model: CtlModel { CtlModel.shared }
+    static let history = 4
+    static let rowH: CGFloat = 15
+    /// SwiftUI: a fixed frame (`CtlMonitorView.height`) plus 8 pt padding above and below.
+    static var outerHeight: CGFloat { CtlMonitorView.height + 2 * Tokens.s2 }
+    private let title = CK.caps(CtlS.monitor, 9.5)
+    private let control = PKLabel("", font: CK.mono(15), color: PKColor.tube)
+    private let value = PKLabel("", font: CK.mono(12), color: PKColor.faint)
+    private let arrow = NSImageView()
+    private let what = CK.text("", PKFont.body(15, .medium), PKColor.green)
+    private let emptyNote = PKLabel(CtlS.monitorEmpty, font: PKFont.body(12), color: PKColor.faint)
+    private var rows: [(bytes: PKLabel, what: PKLabel)] = []
+    private var lastSeq: UInt64 = .max
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        layerContentsRedrawPolicy = .never
+        arrow.image = PKFont.symbol("arrow.right", 10, .regular).map { PKDraw.tinted($0, PKColor.faint) }
+        arrow.setAccessibilityElement(false)
+        for _ in 0..<Self.history {
+            let b = PKLabel("", font: CK.mono(10.5), color: PKColor.tube)
+            let d = CK.text("", PKFont.body(10.5), PKColor.muted)
+            [b, d].forEach { $0.isSelectable = true; $0.passThrough = false; addSubview($0) }
+            rows.append((b, d))
+        }
+        [control, value, what].forEach { $0.isSelectable = true; $0.passThrough = false }
+        [title, control, value, arrow, what, emptyNote].forEach(addSubview)
+        rows.indices.forEach { rows[$0].bytes.uiAnchor("ctl.monitor.row.\($0)") }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func refresh() {
+        let mon = model.monitor
+        let actions = model.actions
+        guard let last = mon.last else {
+            lastSeq = .max
+            [control, value, arrow, what].forEach { show($0, false) }
+            rows.forEach { show($0.bytes, false); show($0.what, false) }
+            show(emptyNote, true)
+            needsLayout = true
+            return
+        }
+        show(emptyNote, false)
+        [control, value, arrow, what].forEach { show($0, true) }
+        control.set(last.control)
+        value.set("\(last.value)")
+        what.set(Self.describe(last, actions), color: last.command == nil ? PKColor.muted : PKColor.green)
+        let older = Array(mon.suffix(Self.history + 1).reversed().dropFirst())
+        for (i, r) in rows.enumerated() {
+            let on = i < older.count
+            show(r.bytes, on); show(r.what, on)
+            if on { r.bytes.set(older[i].bytes); r.what.set(Self.describe(older[i], actions)) }
+        }
+        lastSeq = last.seq
+        needsLayout = true
+    }
+
+    static func describe(_ e: ControllerMonitorEntry, _ actions: [ControllerAction]) -> String {
+        var parts: [String] = []
+        if !e.label.isEmpty { parts.append(e.label) }
+        if parts.isEmpty, let c = e.command, let name = CtlMonitorView.actionName(c["type"]?.string, actions) { parts.append(name) }
+        if let n = e.note { parts.append(n) }
+        return parts.isEmpty ? CtlS.noCommand : parts.joined(separator: " · ")
+    }
+
+    override func layout() {
+        super.layout()
+        let pad = Tokens.s4, w = bounds.width - 2 * pad
+        let tb = title.put(x: pad, y: Tokens.s2)
+        let y1 = tb.maxY + 4
+        if !emptyNote.isHidden { emptyNote.put(x: pad, y: y1, maxWidth: w); return }
+        // HStack(alignment: .firstTextBaseline, spacing: 10): control, value (28 wide), arrow, what
+        let fBig = PKFont.body(15, .medium)
+        let tops = [CK.mono(15), CK.mono(12), fBig].map { $0 }
+        let base = tops.map { CK.baseline($0, top: 0) }.max()!
+        let lineTop = y1, b = lineTop + base
+        var x = pad
+        let cb = control.put(x: x, y: CK.baselineTop(CK.mono(15), baseline: b))
+        x = cb.maxX + 10
+        value.put(x: x, y: CK.baselineTop(CK.mono(12), baseline: b), maxWidth: 28)
+        x += 28 + 10
+        let isz = arrow.image?.size ?? CGSize(width: 10, height: 9)
+        place(arrow, CGRect(x: x, y: (b - CK.mono(12).capHeight / 2 - isz.height / 2).rounded(), width: isz.width, height: isz.height))
+        x += isz.width + 10
+        what.put(x: x, y: CK.baselineTop(fBig, baseline: b), maxWidth: pad + w - x)
+        let lineH = tops.map { CK.baselineTop($0, baseline: b) + PKFont.lineHeight($0) }.max()! - lineTop
+        var y = (lineTop + lineH + 4).rounded()
+        for r in rows where !r.bytes.isHidden {
+            r.bytes.put(x: pad, midY: y + Self.rowH / 2, maxWidth: 70)
+            r.what.put(x: pad + 78, midY: y + Self.rowH / 2, maxWidth: w - 78)
+            y += Self.rowH
+        }
+    }
+}
+
+/// Audio off: what the pane needs, and Start audio.
+@MainActor final class CKAudioOffView: PKView {
+    private let icon = NSImageView()
+    private let text = CKWrap(CtlS.needsAudio, font: PKFont.body(12.5), color: PKColor.muted)
+    private let start = PKFlatButton(CtlS.startAudio, icon: "power", kind: .primary, compact: false) {
+        PerformModel.shared.startAudio()
+        CtlModel.shared.poll()
+    }
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        layerContentsRedrawPolicy = .never
+        icon.image = PKFont.symbol("slider.vertical.3", 28, .regular).map { PKDraw.tinted($0, PKColor.faint) }
+        text.alignment = .center
+        [icon, text, start].forEach(addSubview)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func layout() {
+        super.layout()
+        let isz = icon.image?.size ?? CGSize(width: 28, height: 28)
+        let tw = min(420, PKFont.width(CtlS.needsAudio, PKFont.body(12.5)), bounds.width - 32)
+        let th = text.height(for: tw)
+        let h = isz.height + 12 + th + 12 + start.idealHeight
+        var y = ((bounds.height - h) / 2).rounded()
+        place(icon, CGRect(x: ((bounds.width - isz.width) / 2).rounded(), y: y, width: isz.width, height: isz.height))
+        y += isz.height + 12
+        text.put(x: ((bounds.width - tw) / 2).rounded(), y: y, width: tw)
+        y += th + 12
+        place(start, CGRect(x: ((bounds.width - start.idealWidth) / 2).rounded(), y: y, width: start.idealWidth, height: start.idealHeight))
+    }
+}

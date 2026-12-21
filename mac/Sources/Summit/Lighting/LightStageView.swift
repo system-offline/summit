@@ -91,9 +91,7 @@ import SwiftUI
             _ = ShellWindows.shared?.entry(kind: .visualizer)
             _ = self.controls.preset; _ = self.controls.haze
         }, apply: { [weak self] in self?.update() })
-        defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
-            MainActor.assumeIsolated { self?.sideChanged() }
-        }
+        defaultsToken = MainDefaults.observe { [weak self] in self?.sideChanged() }   // [int] any thread may write defaults
     }
     required init?(coder: NSCoder) { fatalError() }
     deinit { if let defaultsToken { NotificationCenter.default.removeObserver(defaultsToken) } }

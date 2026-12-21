@@ -142,9 +142,7 @@ import SwiftUI
             _ = SVPQueue.shared.snapshotView
             _ = LightScreenOverlays.shown
         }, apply: { [weak self] in self?.relayout() })
-        defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
-            MainActor.assumeIsolated { self?.relayout() }
-        }
+        defaultsToken = MainDefaults.observe { [weak self] in self?.relayout() }   // [int] any thread may write defaults
     }
     required init?(coder: NSCoder) { fatalError() }
     deinit { if let defaultsToken { NotificationCenter.default.removeObserver(defaultsToken) } }

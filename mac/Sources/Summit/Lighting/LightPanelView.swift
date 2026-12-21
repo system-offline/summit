@@ -78,9 +78,7 @@ import SwiftUI
             _ = self?.m.snapshotSide
             _ = LightShowsListState.shared.sorting; _ = LightShowsListState.shared.isEmpty
         }, apply: { [weak self] in self?.shownSide = nil; self?.sideChanged() })
-        defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
-            MainActor.assumeIsolated { self?.sideChanged() }
-        }
+        defaultsToken = MainDefaults.observe { [weak self] in self?.sideChanged() }   // [int] any thread may write defaults
     }
     required init?(coder: NSCoder) { fatalError() }
     deinit { if let defaultsToken { NotificationCenter.default.removeObserver(defaultsToken) } }

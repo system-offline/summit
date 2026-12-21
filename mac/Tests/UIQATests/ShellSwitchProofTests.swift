@@ -309,6 +309,57 @@ extension UIQA {
         }
     }
 
+    /// Real key events (window.sendEvent: key equivalents, the field editor, every hosting view's shortcut check) into
+    /// the top bar's search field over the SwiftUI screens: each keystroke presents within a frame.
+    @Test func topBarKeyEventsOverSwiftUIScreens() async throws {
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        KeepAlive.screens = KeepAlive.defaultScreens
+        let app = AppModel(route: Route(.settings), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close() }
+        h.pump(0.8)
+        func find(_ v: NSView) -> FlatSearchTextField? {
+            if let f = v as? FlatSearchTextField, !f.isHiddenOrHasHiddenAncestor, f.convert(f.bounds, to: nil).maxY > 900 { return f }
+            for s in v.subviews { if let f = find(s) { return f } }
+            return nil
+        }
+        var rows: [String] = []
+        var worst = 0.0
+        for scr in [Screen.settings, .sync, .downloads, .library, .controllers] {
+            app.router.go(scr); _ = ScreenRevisitTests.settle(h); h.pump(0.6)
+            let field = try #require(find(h.window.contentView!))
+            h.window.makeFirstResponder(field); _ = ScreenRevisitTests.settle(h); h.pump(0.2)
+            var keys: [Double] = []
+            var report = ""
+            for (i, ch) in "deep house".enumerated() {
+                let code: UInt16 = ch == " " ? 49 : 0
+                SummitLayoutTraceReset(); BodyProbe.reset(); BodyProbe.on = true
+                let t0 = CACurrentMediaTime()
+                for type in [NSEvent.EventType.keyDown, .keyUp] {
+                    let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                             windowNumber: h.window.windowNumber, context: nil, characters: String(ch),
+                                             charactersIgnoringModifiers: String(ch), isARepeat: false, keyCode: code)!
+                    h.window.sendEvent(e)
+                }
+                _ = ScreenRevisitTests.settle(h)
+                let t = CACurrentMediaTime() - t0
+                BodyProbe.on = false
+                if t > (keys.max() ?? 0) { report = "key \(i): \(h.layoutReport().replacingOccurrences(of: "\n", with: "; ")) | bodies: \(BodyProbe.report(limit: 5).replacingOccurrences(of: "\n", with: "; "))" }
+                keys.append(t)
+                h.pump(0.05)
+            }
+            field.stringValue = ""
+            h.window.makeFirstResponder(nil); h.pump(0.1)
+            worst = max(worst, keys.max() ?? 0)
+            rows.append("\(scr.rawValue): keys ms \(keys.map { String(format: "%.1f", $0 * 1000) }.joined(separator: " ")) — worst \(report)")
+        }
+        print("[shell] top-bar key events (\(Self.optimized ? "optimized" : "debug")):\n" + rows.joined(separator: "\n"))
+        #expect(worst < (Self.optimized ? Self.frameBudget : 0.05), "a keystroke in the top-bar field took \(Int(worst * 1000)) ms")
+        }
+    }
+
     @Test func sidebarClicksDropsAndSpringLoads() async throws {
         try await SharedStateGate.run {
         UIQAEnv.setUp()
@@ -317,7 +368,10 @@ extension UIQA {
         let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
         defer { h.close() }
         h.pump(0.5)
-        @MainActor func view(_ id: String) -> NSView? { UIAnchors.appKit[id]?.last(where: { $0.view?.window != nil })?.view }   // [aksearch] int merge: anchors are lists now
+        // [int] Several views may carry an id (aklib): the shown one in this host's window.
+        @MainActor func view(_ id: String) -> NSView? {
+            (UIAnchors.appKit[id] ?? []).compactMap(\.view).last { $0.window === h.window && !$0.isHiddenOrHasHiddenAncestor }
+        }
         @MainActor func click(_ v: NSView) {
             let p = v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: nil)
             for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {

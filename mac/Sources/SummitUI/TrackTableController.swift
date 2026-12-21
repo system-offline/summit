@@ -134,27 +134,33 @@ public struct TrackTableSpec {
     }
 
     private static var warming = false
-    /// Fill the pool for `tables` lists of `rows` visible rows each, a few rows per run-loop turn (each turn well under
-    /// a millisecond), starting `after` seconds from now. Safe to call more than once.
+    private static var wantRows = 128
+    /// Fill the pool for `tables` lists of `rows` visible rows each. The app runs `prewarmStep` from its idle scheduler
+    /// ([int] Prewarm, Summit); this standalone form (a few rows per run-loop turn) is kept for hosts without it.
     public static func prewarm(rows: Int = 64, tables: Int = 2, after: TimeInterval = 1.5) {
         guard !warming else { return }
-        warming = true
-        _ = FastLabel.lineHeight(TextCell.bodyFont); _ = FastLabel.lineHeight(TextCell.monoFont)
-        _ = LikeCell.on; _ = LikeCell.off; _ = TextCell.date
-        let wantRows = rows * tables
-        func step() {
-            // Per row: 4 text cells (title, artist, album, tags spare), 3 numeric (BPM, key, time), 1 heart, 1 row view.
-            for _ in 0..<8 {
-                guard rowViews.count < wantRows else { warming = false; return }
-                let r = IceRowView(); r.identifier = .init("row"); rowViews.append(r)
-                for _ in 0..<3 { texts.append(TextCell(identifier: .init("text"), numeric: false)) }
-                for _ in 0..<3 { nums.append(TextCell(identifier: .init("num"), numeric: true)) }
-                likes.append(LikeCell(identifier: .init("like")))
-                made += 8
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { step() }
-        }
+        wantRows = rows * tables
+        func step() { if prewarmStep() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { step() } } }
         DispatchQueue.main.asyncAfter(deadline: .now() + after) { step() }
+    }
+    /// One idle step (8 rows, well under a millisecond): true while the pool wants more.
+    /// [aklib] Rows draw their own text (FastRowView): per row a row view and a heart; text cells only for the marked
+    /// titles (playing / lights / stems / pair), a few.
+    public static func prewarmStep(rows: Int? = nil) -> Bool {
+        if let rows { wantRows = rows }
+        if !warming {
+            warming = true
+            _ = FastLabel.lineHeight(TextCell.bodyFont); _ = FastLabel.lineHeight(TextCell.monoFont)
+            _ = LikeCell.on; _ = LikeCell.off; _ = TextCell.date
+        }
+        for _ in 0..<8 {
+            guard rowViews.count < wantRows else { warming = false; return false }
+            let r = IceRowView(); r.identifier = .init("row"); rowViews.append(r)
+            if texts.count < 24 { texts.append(TextCell(identifier: .init("text"), numeric: false)) }
+            likes.append(LikeCell(identifier: .init("like")))
+            made += 2
+        }
+        return true
     }
 
     /// Tests: empty the pool.

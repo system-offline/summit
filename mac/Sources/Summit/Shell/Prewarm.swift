@@ -12,6 +12,9 @@ import QuartzCore
 ///    display link, e.g. hidden UI QA windows). Default run-loop mode only: nothing runs while a menu, slider or drag
 ///    is tracking. Each step should take ≤ 4 ms; longer ones are recorded in `overruns` (owners: split them).
 ///
+/// No step runs within `inputQuiet` (0.5 s) of a user input event (keys, mouse buttons, drags, scroll and its momentum)
+/// or while a mouse button is held.
+///
 /// Owners: `Prewarm.idle("name") { …; return moreToDo }` from anywhere (a step returning true runs again later);
 /// `Prewarm.next { … }` for the next piece of a build already started (runs before other queued steps).
 /// Screens built hidden ahead of time: list them in `ShellScreens.ahead` (AppKit) or `KeepAlive` (SwiftUI); the shell
@@ -32,6 +35,23 @@ import QuartzCore
     private static let logDrain = ProcessInfo.processInfo.environment["SUMMIT_LAUNCH_LOG"] != nil
     /// Idle steps start this long after the shell's window first appears.
     static var startDelay: TimeInterval = 0.5
+    /// [int] No step within this long after a user input event (keys, clicks, drags, scroll incl. momentum): a step
+    /// must never land in the frame that answers an input.
+    static var inputQuiet: TimeInterval = 0.5
+    private static var lastInput = 0.0
+    private static var inputMonitor: Any?
+    private static func watchInput() {
+        guard inputMonitor == nil else { return }
+        let mask: NSEvent.EventTypeMask = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp, .leftMouseDragged,
+                                           .rightMouseDown, .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp,
+                                           .otherMouseDragged, .scrollWheel, .magnify, .swipe, .gesture]
+        inputMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { e in
+            MainActor.assumeIsolated { lastInput = CACurrentMediaTime() }   // scroll momentum events land here too
+            return e
+        }
+    }
+    /// Steps deferred by recent input (diagnostics).
+    static private(set) var deferredByInput = 0
 
     /// Diagnostics: (name, ms) of every launch warm-up and idle step run; `overruns` = idle steps over `stepBudgetMs`.
     static private(set) var log: [(String, Double)] = []
@@ -82,12 +102,13 @@ import QuartzCore
         guard view.window != nil else { return }
         if clock !== view { clock = view; link?.invalidate(); link = nil }
         if started == nil { started = CACurrentMediaTime() }
+        watchInput()
         kick()
     }
 
     /// Tests: forget everything queued and recorded, back to the default (off in UI QA).
     static func reset() {
-        queue = []; log = []; overruns = []
+        queue = []; log = []; overruns = []; lastInput = 0; deferredByInput = 0
         stop()
         clock = nil; started = nil
         enabled = false
@@ -146,6 +167,7 @@ import QuartzCore
         let now = CACurrentMediaTime()
         guard let started, now - started >= startDelay else { return }
         guard (deadline - now) * 1000 > frameMarginMs else { return }   // a frame is nearly due: yield
+        guard now - lastInput >= inputQuiet, NSEvent.pressedMouseButtons == 0 else { deferredByInput += 1; return }   // the user is acting
         let (name, step) = queue.removeFirst()
         let more = step()
         let ms = (CACurrentMediaTime() - now) * 1000
@@ -159,7 +181,7 @@ import QuartzCore
                 overruns.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ")).utf8))
         }
         // Room left before the frame: another step in the next run-loop turn (never two in one turn).
-        if !queue.isEmpty, !turnScheduled, (deadline - CACurrentMediaTime()) * 1000 > frameMarginMs + 1 {
+        if !queue.isEmpty, !turnScheduled, (deadline - CACurrentMediaTime()) * 1000 > frameMarginMs + 1 {   // runOne re-checks input
             turnScheduled = true
             RunLoop.main.perform(inModes: [.default]) { MainActor.assumeIsolated { turnScheduled = false; runOne() } }
         }
