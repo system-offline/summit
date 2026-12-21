@@ -50,4 +50,9 @@ fn eight_decks_of_six_minute_tracks_with_stems() {
         per_deck_track,
         per_deck_stems
     );
+    // Budget: whole tracks stay in RAM so cues, loops and jumps never wait on disk; 8 decks of 6-min tracks with
+    // stems must fit 3 GB, with no more than 10 % on top of the audio buffers themselves.
+    let buffers = expect as f64 / 1048576.0;
+    assert!(now - base <= 3072.0, "8 decks × 6 min + stems: RSS +{:.0} MB over the 3 GB budget", now - base);
+    assert!(now - base <= buffers * 1.10 + 64.0, "RSS +{:.0} MB vs {:.0} MB of buffers: waste on top", now - base, buffers);
 }
