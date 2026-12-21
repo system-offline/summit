@@ -74,14 +74,14 @@ final class PerformKnobView: NSView, PerformFrameSink {
         max(size, ceil((format(defaultValue) as NSString).size(withAttributes: [.font: font]).width) + 6)
     }
 
-    /// The readout may run this far past the dial's box on each side (into the gap between knobs), as the SwiftUI
-    /// readout did before it wrapped.
-    static let overhang: CGFloat = 7
+    /// The readout may run this far past the dial's box on each side: little enough that neighbouring readouts never
+    /// touch (7 pt let "+3.8 dB" and "−18 dB" run together; 4 pt leaves ≥ 6 pt between the compact mixer's readouts).
+    static let overhang: CGFloat = 4
     private static var fonts: [CGFloat: NSFont] = [:]
     static func font(fitting s: String, in width: CGFloat) -> NSFont {
         let w = (s as NSString).size(withAttributes: [.font: font]).width + 5
         guard w > width else { return font }
-        let pt = max(7, (10 * width / w * 2).rounded(.down) / 2)
+        let pt = max(8, (10 * width / w * 2).rounded(.down) / 2)
         if let f = fonts[pt] { return f }
         let f = NSFont(descriptor: font.fontDescriptor, size: pt) ?? font
         fonts[pt] = f
@@ -184,7 +184,13 @@ final class PerformKnobView: NSView, PerformFrameSink {
         t.addLine(to: CGPoint(x: c.x + cos(ang) * outer, y: c.y + sin(ang) * outer))
         tick.path = t
         tick.strokeColor = (lit ? NSTokens.hi : NSTokens.tube).cgColor
-        let s = format(v)
+        var s = format(v)
+        // Too wide even at the smallest size: drop the unit (the HI/MID/LOW label says it's dB) before shrinking more.
+        let room = bounds.width + 2 * Self.overhang
+        // (the knob's label says what the number is: dB on HI/MID/LOW, percent on FILTER).
+        if (s as NSString).size(withAttributes: [.font: Self.font]).width * 0.8 + 5 > room {
+            if s.hasSuffix(" dB") { s = String(s.dropLast(3)) } else if s.hasSuffix("%") { s = String(s.dropLast()) }
+        }
         if text.stringValue != s || text.frame.width != bounds.width {
             text.stringValue = s
             let f = Self.font(fitting: s, in: bounds.width + 2 * Self.overhang)
