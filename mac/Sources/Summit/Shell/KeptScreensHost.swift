@@ -58,6 +58,15 @@ struct KeptScreensHost: NSViewRepresentable {
         override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
         override func invalidateIntrinsicContentSize() {}
 
+        /// [akshell] Space at the bottom a screen leaves free (the main shell's taller player bar on all screens but
+        /// Perform / Lighting): the container keeps one size across switches, each screen keeps its own.
+        var bottomInset: ((Screen) -> CGFloat)?
+        func rect(_ s: Screen) -> CGRect {
+            var r = bounds
+            r.size.height = max(0, r.height - (bottomInset?(s) ?? 0))
+            return r
+        }
+
         /// Builds a kept screen's view (not shown yet: `active` false). `under`: below every other screen.
         @discardableResult private func build(_ s: Screen, under: Bool = false) -> Bool {
             let state = KeptScreenState()
@@ -65,7 +74,7 @@ struct KeptScreensHost: NSViewRepresentable {
             if let vc = makeAppKit?(s) {
                 // AppKit screen: its view straight in the container (no SwiftUI ancestor), shown / hidden by isHidden.
                 let v = vc.view
-                v.frame = bounds
+                v.frame = rect(s)
                 v.autoresizingMask = []
                 if under {
                     if Self.softHide { setVeiled(v, true) } else { v.isHidden = true }
@@ -76,7 +85,7 @@ struct KeptScreensHost: NSViewRepresentable {
             } else if let make {
                 let h = KeptHostingView(rootView: root(s, make(s), state: state))
                 h.sizingOptions = []   // the container sizes it; it never asks the window for min / max sizes
-                h.frame = bounds
+                h.frame = rect(s)
                 h.autoresizingMask = []
                 if under { addSubview(h, positioned: .below, relativeTo: nil) } else { addSubview(h) }
                 hosts[s] = (h, state, nil)
@@ -106,7 +115,7 @@ struct KeptScreensHost: NSViewRepresentable {
                 let on = k == s
                 if let vc = e.controller {   // AppKit: synchronous, no SwiftUI round trip
                     if on {
-                        if e.view.frame != bounds { e.view.frame = bounds }
+                        sizeInLayout(e.view, k)
                         // [aklight] Moved to the top only when a shown view is above it: re-adding a subview rebuilds
                         // its whole layer tree (Lighting: ~20 ms of _buildLayerTree in the switch's frame).
                         if let i = subviews.firstIndex(where: { $0 === e.view }), subviews[(i + 1)...].contains(where: { !$0.isHidden && !NSView.isVeiled($0) }) {
@@ -123,7 +132,7 @@ struct KeptScreensHost: NSViewRepresentable {
                     continue
                 }
                 if on {
-                    if e.view.frame != bounds { e.view.frame = bounds }   // hidden ones keep their last size
+                    sizeInLayout(e.view, k)   // hidden ones keep their last size
                     if e.view.isHidden { e.view.isHidden = false }
                     if NSView.isVeiled(e.view) { setVeiled(e.view, false) }
                     if subviews.last !== e.view { addSubview(e.view, positioned: .above, relativeTo: nil) }   // over the one leaving
@@ -140,6 +149,16 @@ struct KeptScreensHost: NSViewRepresentable {
             NotificationCenter.default.post(name: DetachedHostView.containerReordered, object: self)
         }
 
+        /// [akshell] The shown screen gets the container's size in the layout pass, not here: a switch to or from
+        /// Perform / Lighting changes the player strip, so the container's size changes in that same pass. Sizing the
+        /// screen now (to the size the container is leaving) resized it twice, there and back: a whole-screen relayout,
+        /// tracking areas and redraws for nothing (Perform: ~1.6 ms layout + ~3 ms commit per switch).
+        private func sizeInLayout(_ v: NSView, _ s: Screen) {
+            let r = rect(s)
+            guard v.frame != r else { return }
+            if v.frame == .zero || window == nil { v.frame = r } else { needsLayout = true }
+        }
+
         private func root(_ s: Screen, _ content: AnyView, state: KeptScreenState) -> AnyView {
             AnyView(KeptRoot(state: state, content: content) { [weak self] in self?.wentInactive(s) })
         }
@@ -152,7 +171,7 @@ struct KeptScreensHost: NSViewRepresentable {
 
         override func layout() {
             super.layout()
-            if let current, let h = hosts[current]?.view, h.frame != bounds { h.frame = bounds }
+            if let current, let h = hosts[current]?.view, h.frame != rect(current) { h.frame = rect(current) }
         }
     }
 }

@@ -36,6 +36,8 @@ import SwiftUI
     override var isFlipped: Bool { true }
 
     private let enginePin = NSView(frame: .zero)
+    /// [akshell] The screen's area (`shell.main` for UI QA): the main view minus the screen's bottom inset. Draws nothing.
+    private let mainArea = ShellPassThroughView()
     init(model: AppModel) {
         self.model = model
         ShellScreens.registerDefaults()
@@ -57,8 +59,10 @@ import SwiftUI
         }
         main.model = model
         main.router = model.router
+        main.bottomInset = { Self.playerHeight($0) - Self.minPlayerHeight }
         addSubview(sheetHost)
         sheetHost.frame = .zero
+        addSubview(mainArea)
         // [akshell] A permanent Auto Layout engine for the window. With every cell laid out by frames the window had no
         // constraint left, so no engine of its own, and each `layoutSubtreeIfNeeded` took AppKit's temporary-engine
         // path: `_findAnySubviewNeedingAutoLayoutEngine` walks the whole window (hidden kept screens too, ~2,200 views,
@@ -88,7 +92,7 @@ import SwiftUI
         sidebarHost.uiAnchor("sidebar", fit: false)
         divider.line.uiAnchor("sidebar.divider")
         topBarHost.uiAnchor("shell.topbar", fit: false)
-        main.uiAnchor("shell.main", fit: false)
+        mainArea.uiAnchor("shell.main", fit: false)   // the shown screen's area (the main view runs under the player bar)
         playerHost.uiAnchor("shell.player", fit: false)
         observe()
     }
@@ -195,9 +199,14 @@ import SwiftUI
 
     private struct Frames {
         var sidebar = CGRect.zero, sidebarLine = CGRect.zero, divider = CGRect.zero
-        var topBar = CGRect.zero, topLine = CGRect.zero, main = CGRect.zero
+        var topBar = CGRect.zero, topLine = CGRect.zero, main = CGRect.zero, mainArea = CGRect.zero
         var bottomLine = CGRect.zero, player = CGRect.zero, toasts = CGRect.zero
     }
+
+    static func playerHeight(_ s: Screen) -> CGFloat {
+        s == .perform || s == .lighting ? ShellPerformStripView.height : Tokens.playerBarHeight
+    }
+    static let minPlayerHeight = min(ShellPerformStripView.height, Tokens.playerBarHeight)
 
     private func frames(collapsed: Bool) -> Frames {
         var f = Frames()
@@ -205,11 +214,15 @@ import SwiftUI
         let hair = 1 / max(1, window?.backingScaleFactor ?? 2)
         // Windowed: the content runs under the hidden title bar. Full screen: inside the safe area.
         let top = state.fullScreen ? safeAreaInsets.top : 0
-        let perf = model.router.screen == .perform || model.router.screen == .lighting
-        let playerH = perf ? ShellPerformStripView.height : Tokens.playerBarHeight
+        let playerH = Self.playerHeight(model.router.screen)
         f.player = CGRect(x: 0, y: H - playerH, width: W, height: playerH)
         f.bottomLine = CGRect(x: 0, y: f.player.minY - hair, width: W, height: hair)
         let rowH = max(0, f.bottomLine.minY - top)
+        // [akshell] The main area always runs down to the shorter player (Perform's strip); the other screens leave
+        // the difference free at their bottom (`ShellMainView.bottomInset`), under the taller player bar. A switch to or
+        // from Perform then resizes no ancestor of the screens: resizing the main area walked all ~2,200 views of the
+        // kept screens (tracking areas, visible rects, focus), ~1 ms of every such switch.
+        let mainBottom = H - Self.minPlayerHeight - hair
         let compact = W < 1100
         if state.compact != compact { state.compact = compact }
         let stored = storedSidebarWidth
@@ -227,7 +240,8 @@ import SwiftUI
         }
         f.topBar = CGRect(x: x, y: top, width: W - x, height: Tokens.topBarHeight)
         f.topLine = CGRect(x: x, y: f.topBar.maxY, width: W - x, height: hair)
-        f.main = CGRect(x: x, y: f.topLine.maxY, width: W - x, height: max(0, f.bottomLine.minY - f.topLine.maxY))
+        f.main = CGRect(x: x, y: f.topLine.maxY, width: W - x, height: max(0, mainBottom - f.topLine.maxY))
+        f.mainArea = CGRect(x: x, y: f.topLine.maxY, width: W - x, height: max(0, f.bottomLine.minY - f.topLine.maxY))
         f.toasts = CGRect(x: 0, y: top, width: W, height: rowH)
         return f
     }
@@ -237,7 +251,7 @@ import SwiftUI
             if v.frame != r { if animated { v.animator().frame = r } else { v.frame = r } }
         }
         set(sidebarHost, f.sidebar); set(sidebarLine, f.sidebarLine); set(topBarHost, f.topBar); set(topLine, f.topLine)
-        if !main.frozen { set(main, f.main) }
+        if !main.frozen { set(main, f.main); set(mainArea, f.mainArea) }
         set(bottomLine, f.bottomLine); set(playerHost, f.player); set(toastHost, f.toasts)
         set(divider, f.divider)
         divider.isHidden = collapsedShown || state.compact
@@ -375,7 +389,7 @@ final class SidebarDividerView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.backgroundColor = NSTokens.bg.cgColor
+        // [akshell] No background of its own: it runs under the player bar (see `bottomInset`); the shell's is the same colour.
         other.sizingOptions = []
         other.safeAreaRegions = []
         other.isHidden = true
@@ -410,10 +424,18 @@ final class SidebarDividerView: NSView {
         if prebuilt { Prewarm.attach(self) } else if kept.make != nil { queueAhead() }
     }
 
+    /// [akshell] See `KeptScreensHost.Container.bottomInset`.
+    var bottomInset: ((Screen) -> CGFloat)? { get { kept.bottomInset } set { kept.bottomInset = newValue } }
+    private var otherRect: CGRect {
+        var r = bounds
+        if let s = router?.screen { r.size.height = max(0, r.height - (bottomInset?(s) ?? 0)) }
+        return r
+    }
+
     override func layout() {
         super.layout()
         if kept.frame != bounds { kept.frame = bounds }
-        if !other.isHidden, other.frame != bounds { other.frame = bounds }
+        if !other.isHidden, other.frame != otherRect { other.frame = otherRect }
     }
 
     func update() {
@@ -448,7 +470,7 @@ final class SidebarDividerView: NSView {
             if let e = ShellWindows.shared?.entry(slot: s) { other.rootView = AnyView(ShellElsewhere(entry: e).modifier(env)) }
         }
         if next == .none { other.isHidden = true } else {
-            other.frame = bounds
+            other.frame = otherRect
             other.isHidden = false
         }
     }
@@ -572,4 +594,10 @@ enum ShellRunLoop {
     /// Tests: set / clear a stored width (nil = never touched).
     static func setStoredWidth(_ w: Double?) { if let w { store.set(w, forKey: widthKey) } else { store.removeObject(forKey: widthKey) } }
     static var storedWidth: Double? { store.object(forKey: widthKey) as? Double }
+}
+
+/// A view that is only a rectangle: draws nothing, never takes a click.
+final class ShellPassThroughView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override var isOpaque: Bool { false }
 }
