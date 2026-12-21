@@ -113,6 +113,7 @@ struct LibraryView: View, Equatable {
     private func pane<V: View>(_ v: V, on: Bool) -> some View {
         v.frame(minHeight: 0, maxHeight: .infinity)
             .offset(x: on ? 0 : 20_000).allowsHitTesting(on).accessibilityHidden(!on)
+            .environment(\.detachedParked, !on)   // [aklists] its track table lives outside SwiftUI: hide it too
     }
 
     // MARK: header

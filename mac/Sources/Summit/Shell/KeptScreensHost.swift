@@ -85,6 +85,8 @@ struct KeptScreensHost: NSViewRepresentable {
                     ShellRunLoop.after(0.3) { [weak self] in self?.wentInactive(k) }
                 }
             }
+            // [aklists] Hot tables detached from their screen's hosting view go back above it (DetachedHostView).
+            NotificationCenter.default.post(name: DetachedHostView.containerReordered, object: self)
         }
 
         private func root(_ s: Screen, _ content: AnyView, state: KeptScreenState) -> AnyView {

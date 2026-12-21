@@ -299,6 +299,7 @@ public struct TrackTable: NSViewRepresentable {
     }
 
     public func updateNSView(_ scroll: DetachedHostView, context: Context) {
+        scroll.parked = context.environment.detachedParked
         context.coordinator.update(self, force: false)
     }
 
