@@ -1,0 +1,444 @@
+import AppKit
+import PerformEngine
+import QuartzCore
+import SummitKit
+import SummitUI
+import SwiftUI
+
+// [akdecks] Perform's screen in AppKit: header · alert · zoomed waveforms · deck rows (deck | mixer | deck per pair) ·
+// FX strip · browser area, laid out by hand once per size and deck count. A 2 ⇄ 4 deck switch shows / hides kept
+// views and moves frames: nothing is rebuilt or re-measured. Seams (SwiftUI islands, `PKIsland`): the header, the
+// alert, the zoom buttons, and the FX strip and the browser area (agent aklower replaces those two: `fxSlot`,
+// `lowerSlot`). Deck count isn't hard-coded: rows = ⌈deckCount / 2⌉, views made for whichever decks are shown.
+
+@MainActor final class PKScreenView: PKView {
+    let model: PerformModel
+    let state: PKScreenState
+    let ui: PerformScreenUI
+    let browser: PerformBrowserState
+
+    private var header: PKHeaderView!
+    private var alert: PKAlertView!
+    private var zoomButtons: PKZoomButtons!
+    /// [akdecks] Seams for agent aklower: the FX strip and the browser area (sidebar · browser · controller panel).
+    var fxSlot: NSView! { didSet { if let o = oldValue, o !== fxSlot { o.removeFromSuperview() }; if let f = fxSlot, f.superview !== self { addSubview(f) }; needsLayout = true } }
+    var lowerSlot: NSView! { didSet { if let o = oldValue, o !== lowerSlot { o.removeFromSuperview() }; if let f = lowerSlot, f.superview !== self { addSubview(f) }; needsLayout = true } }
+    /// The FX slot's height (an island reports its fitting height; an AppKit replacement sets this).
+    var fxHeight: (() -> CGFloat)?
+
+    private var lanes: [PKZoomLane] = []
+    private var decks: [PKDeckView] = []
+    private var mixers: [PKMixerView] = []
+    private var rows: [PKView] = []
+    private var lines: [PKHairline] = []
+    private var lineIndex = 0
+    private let displayHost = PerformDisplayLinkHost.HostView()
+    private var obs: PKObservation?
+    private var deckCount = 2
+    private var alertShown = false
+
+    init(model: PerformModel, browser: PerformBrowserState, ui: PerformScreenUI, state: PKScreenState) {
+        self.model = model; self.browser = browser; self.ui = ui; self.state = state
+        super.init(frame: .zero)
+        layer?.backgroundColor = PKColor.bg.cgColor
+        layerContentsRedrawPolicy = .never
+        displayHost.model = model
+        displayHost.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+        addSubview(displayHost)
+        header = PKHeaderView(model: model, ui: ui, state: state)
+        alert = PKAlertView(model: model)
+        zoomButtons = PKZoomButtons(model: model, state: state)
+        // [aklower] the FX strip is AppKit (PerformFXStripView); open / why line set from here.
+        let fx: NSView
+        if PerformFXStrip.legacy {
+            let i = state.island(PerformFXSlot(model: model, ui: ui))
+            i.onResize = { [weak self] in self?.needsLayout = true }
+            fxHeight = { [weak i] in i?.fit.height ?? 0 }
+            fx = i
+        } else {
+            let v = PerformFXStripView()
+            v.uiAnchor("perf.fx")
+            v.onToggleOpen = { [weak ui] in
+                if let o = ui?.fxOverride { ui?.fxOverride = !o } else { PKPrefs.shared.fxOpen.toggle() }
+            }
+            fxStrip = v
+            fxHeight = { [weak self] in self?.fxStripHeight ?? 0 }
+            fx = v
+        }
+        for v in [header!, alert!] as [NSView] { addSubview(v) }
+        fxSlot = fx
+        // [aklower] the browser area is AppKit (PerformBrowserPaneView: playlists · header · table · footer, and the
+        // Controller panel, a SwiftUI island made only while it's open).
+        if PerformSidebar.legacy {
+            let lower = state.island(PerformLowerArea(model: model, browser: browser, ui: ui))
+            lower.sizingOptions = []    // placed by frame: a 2 ⇄ 4 switch only resizes it
+            lowerSlot = lower
+        } else {
+            let pane = PerformBrowserPaneView(model: model, state: browser)
+            pane.ui = ui
+            pane.app = state.app; pane.library = state.app?.library; pane.playlists = state.app?.playlists
+            pane.makePanel = { [weak state, weak ui, model] in
+                guard let state else { return NSView() }
+                let i = state.island(PerformControllerPanel(model: model) {
+                    guard let ui else { return }
+                    withAnimation(Tokens.smooth) {
+                        if ui.panelOverride != nil { ui.panelOverride = false }
+                        else { UserDefaults.standard.set(PerformControllerPanelPref.Choice.closed.rawValue, forKey: PerformControllerPanelPref.key) }
+                    }
+                })
+                i.sizingOptions = []
+                return i
+            }
+            lowerSlot = pane
+        }
+        addSubview(fx)          // (didSet doesn't run in init)
+        addSubview(lowerSlot)
+        addSubview(zoomButtons)
+        // Every deck the engine has, made once (hidden until shown): a 2 → 4 switch builds nothing.
+        for d in 0..<PerformModel.maxDecks { show(deck(d), false); show(lane(d), false) }
+        // Mixers are made when their row shows (a hidden one's SwiftUI fidelity line would still report its anchor).
+        for p in 0..<(PerformModel.maxDecks + 1) / 2 { _ = row(p) }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, obs == nil { obs = PKObservation { [weak self] in self?.refresh() } }
+        displayHost.follow()
+    }
+
+    /// Shown / hidden (KeepAlive): islands' `screenActive`, the frame driver, and every frame sink of this screen.
+    func setActive(_ on: Bool) {
+        if state.active != on { state.active = on }
+        fxStrip?.active = on
+        if displayHost.active != on { displayHost.active = on; displayHost.follow() }
+        suspendSinks(self, !on)
+    }
+    /// The frame sinks under this view, collected once after the views are built (a screen switch walked ~1,000 views
+    /// with a protocol cast each: 3-4 ms). Rebuilt when a deck, lane or mixer is made.
+    private var sinkCache: [PerformFrameSink]?
+    private static var sinkClasses: [ObjectIdentifier: Bool] = [:]
+    private func collectSinks(_ v: NSView, into out: inout [PerformFrameSink]) {
+        let c = ObjectIdentifier(type(of: v))
+        let isSink = Self.sinkClasses[c] ?? { let b = v is PerformFrameSink; Self.sinkClasses[c] = b; return b }()
+        if isSink, let s = v as? PerformFrameSink { out.append(s) }
+        if v is NSHostingView<AnyView> { return }   // islands suspend their own sinks (screenActive)
+        for c in v.subviews { collectSinks(c, into: &out) }
+    }
+    private func suspendSinks(_ v: NSView, _ off: Bool) {
+        if v === self {
+            if sinkCache == nil { var out: [PerformFrameSink] = []; collectSinks(self, into: &out); sinkCache = out }
+            for s in sinkCache! { model.setSink(s, suspended: off) }
+            return
+        }
+        var out: [PerformFrameSink] = []
+        collectSinks(v, into: &out)
+        for s in out { model.setSink(s, suspended: off) }
+    }
+    override func didAddSubview(_ v: NSView) {
+        super.didAddSubview(v)
+        sinkCache = nil
+    }
+    func sinksChanged() { sinkCache = nil }
+
+    private(set) var fxStrip: PerformFXStripView?
+    private var fxStripHeight: CGFloat = 0
+    private var fxWasOpen: Bool?
+    private var animateFX = false
+
+    /// Slides `v` from where its layer was to where it is now (`Tokens.smooth`: spring, response 0.28, damping 0.9).
+    /// The top edge moves from `oldTop` (view coordinates) to where it is; the size is already the new one.
+    private func slide(_ v: NSView, fromTop oldTop: CGFloat?) {
+        guard let l = v.layer, let oldTop, oldTop != v.frame.minY else { return }
+        // layer y runs with the view's (flipped) y or against it
+        let sign: CGFloat = abs(l.frame.minY - v.frame.minY) < 0.5 ? 1 : -1
+        let old = CGPoint(x: l.position.x, y: l.position.y - sign * (v.frame.minY - oldTop))
+        let a = CASpringAnimation(keyPath: "position")
+        let stiffness = pow(2 * .pi / 0.28, 2)
+        a.mass = 1; a.stiffness = stiffness; a.damping = 2 * 0.9 * stiffness.squareRoot()
+        a.fromValue = NSValue(point: old); a.toValue = NSValue(point: l.position)
+        a.duration = a.settlingDuration
+        l.add(a, forKey: "pk.fxslide")
+    }
+
+    private func refresh() {
+        if let v = fxStrip {
+            let open = ui.fxOverride ?? PKPrefs.shared.fxOpen
+            let why = !(model.deckCount == 4 && ui.height < 860)   // [fixperf] short 4-deck: the why is the tooltip
+            v.open = open; v.whyLine = why
+            let h = PerformFXStripView.height(open: open, whyLine: why)
+            if h != fxStripHeight {
+                // opening / closing slides what is under the strip (Core Animation: runs in the render server)
+                if let o = fxWasOpen, o != open, window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { animateFX = true }
+                fxStripHeight = h; needsLayout = true
+            }
+            fxWasOpen = open
+        }
+        let n = max(model.deckCount, 1)
+        if n != deckCount { deckCount = n; needsLayout = true }
+        let a = PerformAlertBar.alert(model)
+        if alert.set(a?.0) || (a != nil) != alertShown { alertShown = a != nil; needsLayout = true }
+    }
+
+    private func deck(_ d: Int) -> PKDeckView {
+        while decks.count <= d {
+            let v = PKDeckView(d: decks.count, model: model, state: state)
+            decks.append(v)
+            addSubview(v)
+            if !state.active { suspendSinks(v, true) }
+        }
+        return decks[d]
+    }
+    private func lane(_ d: Int) -> PKZoomLane {
+        while lanes.count <= d {
+            let v = PKZoomLane(d: lanes.count, model: model, ui: ui)
+            lanes.append(v)
+            addSubview(v, positioned: .below, relativeTo: zoomButtons)
+            if !state.active { suspendSinks(v, true) }
+        }
+        return lanes[d]
+    }
+    private func mixer(_ p: Int) -> PKMixerView {
+        while mixers.count <= p {
+            let v = PKMixerView(model: model, pair: mixers.count, state: state)
+            mixers.append(v)
+            addSubview(v)
+            if !state.active { suspendSinks(v, true) }
+        }
+        return mixers[p]
+    }
+    private func row(_ p: Int) -> PKView {
+        while rows.count <= p {
+            let v = PKView()
+            v.uiAnchor("perfrow.decks.\(rows.count)")
+            rows.append(v)
+            addSubview(v, positioned: .below, relativeTo: nil)
+        }
+        return rows[p]
+    }
+    /// Hairlines are pooled: each layout takes them in order.
+    private func line(_ r: CGRect, soft: Bool = false) {
+        if lineIndex == lines.count { let l = PKHairline(); lines.append(l); addSubview(l) }
+        let l = lines[lineIndex]
+        lineIndex += 1
+        let c = soft ? PKColor.lineSoft : PKColor.line
+        if l.color != c { l.color = c }
+        show(l, true)
+        place(l, r)
+    }
+
+    /// Zoomed lanes give way first on short full-screen sizes so the browser keeps ≥ 6 rows (PerformScreen.zoomLaneHeight).
+    static func laneHeight(decks: Int, height: CGFloat, compact: Bool) -> CGFloat {
+        PerformScreen.zoomLaneHeight(decks: decks, height: height, compact: compact)
+    }
+
+    override func layout() {
+        super.layout()
+        let t0 = CACurrentMediaTime()
+        defer { PKScreenView.lastLayoutMs = (CACurrentMediaTime() - t0) * 1000 }
+        let W = bounds.width, H = bounds.height
+        guard W > 0, H > 0 else { return }
+        let px = PKHairline.px(self)
+        lineIndex = 0
+        let n = deckCount
+        let four = n >= 4
+        let compact = H < 640 || W < 900
+        if ui.width != W { ui.width = W }
+        if ui.height != H { ui.height = H }
+        var y: CGFloat = 0
+        place(header, CGRect(x: 0, y: 0, width: W, height: 38)); y = 38
+        line(CGRect(x: 0, y: y, width: W, height: px)); y += px
+        let ah = alertShown ? alert.height(width: W) : 0
+        show(alert, alertShown)
+        if alertShown {
+            place(alert, CGRect(x: 0, y: y, width: W, height: ah)); y += ah
+            line(CGRect(x: 0, y: y, width: W, height: px)); y += px
+        }
+        // zoom strip
+        let lh = Self.laneHeight(decks: n, height: H, compact: compact)
+        let z0 = y
+        for d in 0..<max(n, lanes.count) {
+            let on = d < n
+            if on {
+                if d > 0 { line(CGRect(x: 0, y: y, width: W, height: px), soft: true); y += px }
+                let l = lane(d)
+                show(l, true)
+                l.laneHeight = lh
+                place(l, CGRect(x: 0, y: y, width: W, height: lh))
+                y += lh
+            } else if d < lanes.count { show(lanes[d], false) }
+        }
+        let zb = zoomButtons.ideal
+        place(zoomButtons, CGRect(x: W - zb.width, y: y - zb.height, width: zb.width, height: zb.height))
+        _ = z0
+        line(CGRect(x: 0, y: y, width: W, height: px)); y += px
+        // deck rows
+        let pairs = (n + 1) / 2
+        let tight = four && H < 860
+        let rh: CGFloat = four ? (tight ? 170 : 184) : compact ? 178 : 290
+        for p in 0..<max(pairs, rows.count) {
+            let on = p < pairs
+            if !on {
+                if p < rows.count { show(rows[p], false) }
+                if p < mixers.count { show(mixers[p], false) }
+                for d in [2 * p, 2 * p + 1] where d < decks.count { show(decks[d], false) }
+                continue
+            }
+            if p > 0 { line(CGRect(x: 0, y: y, width: W, height: px)); y += px }
+            let r = row(p)
+            show(r, true)
+            place(r, CGRect(x: 0, y: y, width: W, height: rh))
+            let mx = mixer(p)
+            mx.compact = compact || four
+            mx.deckCount = n
+            show(mx, true)
+            let mw = four ? 250 : mx.idealWidth
+            let dw = ((W - mw - 2 * px) / 2).rounded(.down)
+            let a = deck(2 * p)
+            a.compact = compact || four; a.four = four; a.features = !tight
+            show(a, true)
+            place(a, CGRect(x: 0, y: y, width: dw, height: rh))
+            line(CGRect(x: dw, y: y, width: px, height: rh))
+            place(mx, CGRect(x: dw + px, y: y, width: mw, height: rh))
+            line(CGRect(x: dw + px + mw, y: y, width: px, height: rh))
+            let bx = dw + 2 * px + mw
+            if 2 * p + 1 < n {
+                let b = deck(2 * p + 1)
+                b.compact = compact || four; b.four = four; b.features = !tight
+                show(b, true)
+                place(b, CGRect(x: bx, y: y, width: W - bx, height: rh))
+            } else if 2 * p + 1 < decks.count { show(decks[2 * p + 1], false) }
+            y += rh
+        }
+        line(CGRect(x: 0, y: y, width: W, height: px)); y += px
+        // FX strip
+        let fh = fxHeight?() ?? 0
+        place(fxSlot, CGRect(x: 0, y: y, width: W, height: fh)); y += fh
+        let anim = animateFX
+        animateFX = false
+        let lineBelow = lineIndex < lines.count ? lines[lineIndex] : nil
+        let oldLine = anim ? lineBelow?.frame.minY : nil, oldLower = anim ? lowerSlot.frame.minY : nil
+        line(CGRect(x: 0, y: y, width: W, height: px)); y += px
+        // browser area
+        place(lowerSlot, CGRect(x: 0, y: y, width: W, height: max(H - y, 0)))
+        if anim {
+            if let l = lineBelow { slide(l, fromTop: oldLine) }
+            slide(lowerSlot, fromTop: oldLower)
+        }
+        for k in lineIndex..<lines.count { show(lines[k], false) }
+    }
+
+    /// The last layout's cost (tests).
+    static var lastLayoutMs = 0.0
+}
+
+/// A zoomed waveform lane: deck letter, the Metal lane, its message (audio off / loading / error / empty / drop) and
+/// the drop target.
+@MainActor final class PKZoomLane: PKView {
+    let d: Int
+    let model: PerformModel
+    let ui: PerformScreenUI
+    private let letter: PKLabel
+    let wave: PerformWaveView
+    private let message = PKLabel("", font: PKFont.body(12), color: PKColor.muted, align: .center)
+    private let spinner = NSProgressIndicator()
+    private let border = CALayer()
+    private let messageBack = CALayer()
+    private var obs: PKObservation?
+    var laneHeight: CGFloat = 76 { didSet { if laneHeight != oldValue { letter.set(letter.stringValue, font: PKFont.display(laneHeight < 24 ? 10 : 12)); needsLayout = true } } }
+    private var targeted = false { didSet { if targeted != oldValue { ui.zoomTarget[d] = targeted; refresh() } } }
+    private var msgKind = 0
+
+    init(d: Int, model: PerformModel, ui: PerformScreenUI) {
+        self.d = d; self.model = model; self.ui = ui
+        letter = PKLabel(performDeckLetter(d), font: PKFont.display(12), color: PKColor.deck(d), align: .center)
+        wave = PerformWaveView(kind: .zoom, deck: d)
+        super.init(frame: .zero)
+        layerContentsRedrawPolicy = .never
+        wave.model = model
+        wave.toolTip = PerfS.zoomHelp2
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        message.passThrough = true
+        for v in [letter, wave, message, spinner] as [NSView] { addSubview(v) }
+        border.borderColor = PKColor.deck(d).cgColor
+        border.borderWidth = 2
+        border.actions = ["bounds": NSNull(), "position": NSNull(), "hidden": NSNull()]
+        border.isHidden = true
+        border.zPosition = 10
+        messageBack.backgroundColor = PKColor.bg.withAlphaComponent(0.85).cgColor
+        messageBack.actions = border.actions
+        messageBack.isHidden = true
+        registerForDraggedTypes([TrackDrag.pasteboardType])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, obs == nil { obs = PKObservation { [weak self] in self?.refresh() } }
+    }
+
+    private func refresh() {
+        let m = model
+        let deck = m.decks[d]
+        let target = targeted || (m.demoDrag && d == 0)
+        if target {
+            msgKind = 1
+            message.set(PerfS.dropToLoad(d), color: PKColor.deck(d), font: PKFont.label(11))
+            message.setKern(1.4)
+        } else {
+            message.setKern(0)
+            if !m.audioOn { msgKind = 2; message.set(PerfS.audioOffLane, color: PKColor.muted, font: PKFont.body(12)) }
+            else if let e = m.deckErrors[d], deck.status == .error { msgKind = 2; message.set(PerfS.wouldntPlay(e), color: PKColor.danger, font: PKFont.body(12)) }
+            else if m.loadingIDs[d] != nil || deck.status == .loading { msgKind = 3; message.set(PerfS.loading, color: PKColor.muted, font: PKFont.body(12)) }
+            else if deck.status == .empty { msgKind = 2; message.set(PerfS.emptyDeckHint, color: PKColor.muted, font: PKFont.body(12)) }
+            else { msgKind = 0 }
+        }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        if border.superlayer == nil { layer?.addSublayer(border) }
+        border.isHidden = !target
+        CATransaction.commit()
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let H = bounds.height
+        let l = letter.ideal
+        letter.place(in: CGRect(x: ((22 - l.width) / 2).rounded(), y: ((H - l.height) / 2).rounded(), width: l.width, height: l.height))
+        let wr = CGRect(x: 22, y: 0, width: max(bounds.width - 22, 0), height: H)
+        place(wave, wr)
+        show(message, msgKind != 0)
+        if msgKind == 3 { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        let ms = message.ideal
+        var total = ms.width
+        if msgKind == 3 { total += 16 + 8 }
+        var x = (wr.midX - total / 2).rounded()
+        if msgKind == 3 { place(spinner, CGRect(x: x, y: ((H - 16) / 2).rounded(), width: 16, height: 16)); x += 24 }
+        let mb = CGRect(x: x, y: ((H - ms.height) / 2).rounded(), width: min(ms.width, wr.width), height: ms.height)
+        message.place(in: mb)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        border.frame = wr
+        if msgKind == 1 {
+            if messageBack.superlayer == nil { layer?.insertSublayer(messageBack, below: message.layer) }
+            messageBack.frame = mb.insetBy(dx: -10, dy: -4)
+            messageBack.isHidden = false
+        } else { messageBack.isHidden = true }
+        CATransaction.commit()
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard !TrackDrag.ids(from: sender.draggingPasteboard).isEmpty else { return [] }
+        targeted = true
+        return .copy
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) { targeted = false }
+    override func draggingEnded(_ sender: NSDraggingInfo) { targeted = false }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        targeted = false
+        guard let id = TrackDrag.ids(from: sender.draggingPasteboard).first else { return false }
+        model.load(id, deck: d)
+        return true
+    }
+}

@@ -211,11 +211,11 @@ struct LightBlocksSection: View {
                                          set: { set(id, s.key, .bool($0)) }))
                     .toggleStyle(.checkbox).labelsHidden()
             case "choice":
-                Picker("", selection: Binding(get: { if case .string(let v) = value(id, s.key) { return v }; return s.choices.first ?? "" },
-                                              set: { set(id, s.key, .string($0)) })) {
-                    ForEach(s.choices, id: \.self) { Text(LightBlockLook.choice($0)).tag($0) }
+                let cur: String = { if case .string(let v) = value(id, s.key) { return v }; return s.choices.first ?? "" }()
+                LNativePopUp(title: LightBlockLook.choice(cur), font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: NSTokens.text, bordered: true, controlSize: .small) {   // [aklight] native
+                    s.choices.map { c in LMenu.item(LightBlockLook.choice(c), checked: c == cur) { set(id, s.key, .string(c)) } }
                 }
-                .labelsHidden().controlSize(.small).frame(width: 160)
+                .frame(width: 160, alignment: .leading)
             default:
                 let lo = s.min ?? 0, hi = max(s.max ?? 1, lo + 0.001)
                 Slider(value: Binding(get: { min(hi, max(lo, num(id, s.key))) },
@@ -236,144 +236,7 @@ struct LightBlocksSection: View {
 
 // MARK: - live pads
 
-/// House Lights, Freeze Frame and the Slow Accretion set clock, next to Build in the control bar. Polls the live
-/// status twice a second only while shown and lighting is on.
-struct LightBlockPads: View {
-    /// [fixlight] Narrow toolbars: House / Freeze / set clock as icons (their live text still shows while active).
-    var iconOnly = false
-    /// [fixlight] The toolbar's sizing template: idle labels, no polling.
-    var template = false
-    private var m: LightModel { LightModel.shared }
-    @State private var house: Lighting.OverrideStatus?
-    @State private var frozen = false
-    @State private var freezeMode: Lighting.FreezeFrameMode = .freeze
-    @State private var clock: Lighting.AccretionStatus?
-    @State private var hover: String?
-
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        HStack(spacing: Tokens.s2) {
-            pad("house", icon: "lamp.ceiling", on: house != nil,
-                text: house.map { h in
-                    h.beats_left.map { L("light.house.left", en: "House · drop in {n}", ["n": $0.rounded(.up).trapFreeInt()]) }
-                        ?? L("light.house.on", en: "House · until released")
-                } ?? L("light.house", en: "House")) { toggleHouse() }
-                .help(L("light.house.help", en: "Flat warm room light. Releases itself at the leading deck's next drop (show sections), or when you click again."))
-            pad("freeze", icon: "pause.rectangle", on: frozen,
-                text: frozen ? LightBlockLook.choice(freezeMode.rawValue) : L("light.ff", en: "Freeze")) { toggleFreeze() }
-                .contextMenu {
-                    ForEach(Lighting.FreezeFrameMode.allCases, id: \.self) { md in
-                        Button(LightBlockLook.choice(md.rawValue) + (freezeMode == md ? "  ✓" : "")) { freezeMode = md }
-                    }
-                }
-                .help(L("light.ff.help", en: "Freeze Frame: hold the look, cut to black or keep one light (right-click to choose). Click again to let go."))
-            clockMenu
-            LSchemeLive(template: template)   // [schemes] live scheme switch (LightSchemes.swift)
-        }
-        .opacity(m.isOn ? 1 : 0.4)
-        .allowsHitTesting(m.isOn)
-        .task(id: m.isOn) {
-            guard m.isOn, !template else { house = nil; frozen = false; clock = nil; return }
-            while !Task.isCancelled {
-                refresh()
-                try? await Task.sleep(for: .milliseconds(500))
-            }
-        }
-    }
-
-    private func refresh() {
-        guard let l = m.liveLighting else { return }
-        if let st = try? l.liveStatus() {
-            let h = st.overrides.first { $0.kind == "house" && !$0.releasing }
-            if h?.beats_left != house?.beats_left || (h == nil) != (house == nil) { house = h }
-            let f = st.overrides.contains { $0.kind == "freeze_frame" && !$0.releasing }
-            if f != frozen { frozen = f }
-        }
-        let c = try? l.accretionStatus()
-        if c != clock { clock = c }
-    }
-
-    private func toggleHouse() {
-        guard let l = m.liveLighting else { return }
-        if house != nil { try? l.release(override: "house") } else { try? l.pressHouse() }
-        refresh()
-    }
-
-    private func toggleFreeze() {
-        guard let l = m.liveLighting else { return }
-        if frozen { try? l.release(override: "freeze_frame") } else { try? l.pressFreezeFrame(mode: freezeMode) }
-        refresh()
-    }
-
-    private var clockMenu: some View {
-        Menu {
-            if clock?.armed == true {
-                Button(L("light.acc.disarm", en: "Disarm (everything allowed)")) { try? m.liveLighting?.disarmAccretion(); refresh() }
-                Button(L("light.acc.skip", en: "Skip ahead 10 minutes")) {
-                    try? m.liveLighting?.armAccretion(offsetMin: (clock?.minutes ?? 0) + 10); refresh()
-                }
-            } else {
-                Button(L("light.acc.arm", en: "Arm: start with washes only")) { try? m.liveLighting?.armAccretion(); refresh() }
-            }
-            Divider()
-            ForEach(schedule, id: \.self) { s in
-                Text(L("light.acc.step", en: "{l} from {m} min", ["l": layerName(s.layer), "m": Int(s.at_min)]))
-            }
-        } label: {
-            if iconOnly && clock?.armed != true {
-                Image(systemName: "clock").font(Typo.small).foregroundStyle(Tokens.muted)
-            } else {
-                Text(clockText).font(Typo.small).monospacedDigit()
-                    .foregroundStyle(clock?.armed == true ? LightBlockLook.color("accretion") : Tokens.muted)
-            }
-        }
-        .menuStyle(.borderlessButton).fixedSize()
-        .help(L("light.acc.help", en: "Slow Accretion: the night starts with washes only; pulses, movement, strobe and colour join at set times. Generated shows degrade to what's allowed so far."))
-    }
-
-    private var schedule: [Lighting.AccretionStep] {
-        clock?.settings?.schedule ?? [.init(layer: "pulse", at_min: 20), .init(layer: "movement", at_min: 40),
-                                      .init(layer: "strobe", at_min: 70), .init(layer: "colour", at_min: 90)]
-    }
-
-    private var clockText: String {
-        guard let c = clock, c.armed else { return L("light.acc", en: "Set clock") }
-        if c.waiting { return L("light.acc.waiting", en: "Set clock · waiting for play") }
-        let next = c.next.map { n in c.next_in_min.map { " · " + L("light.acc.next", en: "{l} in {m}′", ["l": layerName(n), "m": $0.rounded(.up).trapFreeInt()]) } ?? "" } ?? ""
-        return L("light.acc.on", en: "Set clock {m}′", ["m": Int(c.minutes)]) + next
-    }
-
-    private func layerName(_ l: String) -> String {
-        switch l {
-        case "wash": L("light.layer.wash", en: "washes")
-        case "pulse": L("light.layer.pulse", en: "pulses")
-        case "movement": L("light.layer.movement", en: "movement")
-        case "strobe": L("light.layer.strobe", en: "strobe")
-        case "colour": L("light.layer.colour", en: "colour")
-        case "accent": L("light.layer.accent", en: "accents")
-        default: l
-        }
-    }
-
-    private func pad(_ id: String, icon: String, on: Bool, text: String, action: @escaping () -> Void) -> some View {
-        let c = LightBlockLook.color(id)
-        return Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                if !iconOnly || on { Text(text).monospacedDigit() }
-            }
-            .font(Typo.label(10)).textCase(.uppercase).tracking(1.0).lineLimit(1)
-            .padding(.horizontal, 8).frame(height: 22)
-            .foregroundStyle(on || hover == id ? Tokens.hi : Tokens.tube)
-            .background(RoundedRectangle(cornerRadius: Tokens.radius).fill(c.opacity(on ? 0.28 : 0)))
-            .overlay(RoundedRectangle(cornerRadius: Tokens.radius).strokeBorder(on ? c : Tokens.tube.opacity(hover == id ? 0.6 : 0.32), lineWidth: 1))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hover = $0 ? id : (hover == id ? nil : hover) }
-        .fixedSize()
-    }
-}
+// [aklight2] House · Freeze · set clock · live scheme in the control bar: `LPadsBox` (LightControlBarView.swift).
 
 // MARK: - timeline lane
 

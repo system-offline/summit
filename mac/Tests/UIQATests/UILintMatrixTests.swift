@@ -40,6 +40,11 @@ struct UILintMatrixTests {
         for s in ["database", "tags", "sound", "library", "downloads", "phone", "wifi", "about"] {
             p.append(Page(name: "Settings › \(s)", route: Route(.settings, s)))
         }
+        // SUMMIT_UILINT_PAGES=Perform,Lighting: only those pages (an agent's targeted run).
+        if let only = ProcessInfo.processInfo.environment["SUMMIT_UILINT_PAGES"] {
+            let names = Set(only.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+            p = p.filter { names.contains($0.name) }
+        }
         return p
     }()
 
@@ -334,6 +339,10 @@ enum UILintAllow {
         // Designed: track-browser rows (Perform and Lighting) cut a long "title  ·  artist" with "…" like any track
         // list; the full text is the row's tooltip (BrowserTable, title column).
         if v.kind == .truncated, v.screen == "Lighting" || v.screen == "Perform", v.a.hasPrefix("label \"Test track") { return true }
+        // [aklight] The same for Lighting's Tracks tab, now Perform's AppKit browser pane: any row label inside the
+        // browser table (its titles are the library's, not "Test track …").
+        if v.kind == .truncated, v.screen == "Lighting", v.a.hasPrefix("label"),
+           let t = UIAnchors.frames["br.table"], t.insetBy(dx: -1, dy: -1).contains(v.aFrame) { return true }
         return false
     }
 }
