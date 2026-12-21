@@ -124,6 +124,7 @@ extension UIQA {
         // visit measured below is that one. LIGHT_NO_PREWARM=1 measures a cold first visit.
         let prewarm = ProcessInfo.processInfo.environment["LIGHT_NO_PREWARM"] == nil
         ShellScreens.prewarmInTests = prewarm
+        if prewarm { LightLaunchWarm.run() }   // as the app does before its window shows
         LightScreenView.prewarmed = false
         LightScreenView.buildMs = []
         defer { ShellScreens.prewarmInTests = false }

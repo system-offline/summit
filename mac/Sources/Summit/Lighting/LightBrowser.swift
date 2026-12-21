@@ -61,11 +61,12 @@ struct LBrowserHeader: View {
     private static var builtKey: Int?
     private static var cache: [(Playlist, String)] = []
     /// What the sorted list depends on.
-    static func key(_ store: PlaylistStore) -> Int {
+    static func key(_ store: PlaylistStore) -> Int { key(store.playlists, store.folders) }
+    nonisolated static func key(_ playlists: [Playlist], _ folders: [Folder]) -> Int {
         var h = Hasher()
-        h.combine(store.playlists.count); h.combine(store.folders.count)
-        for p in store.playlists { h.combine(p.id); h.combine(p.name); h.combine(p.folder); h.combine(p.kind) }
-        for f in store.folders { h.combine(f.id); h.combine(f.name); h.combine(f.parent) }
+        h.combine(playlists.count); h.combine(folders.count)
+        for p in playlists { h.combine(p.id); h.combine(p.name); h.combine(p.folder); h.combine(p.kind) }
+        for f in folders { h.combine(f.id); h.combine(f.name); h.combine(f.parent) }
         return h.finalize()
     }
     static func sorted(_ store: PlaylistStore) -> [(Playlist, String)] {
@@ -112,9 +113,18 @@ struct LBrowserHeader: View {
         }
     }
 
+    /// The playlists' key, hashed off the main thread (300 playlists: ~10 ms) when they change.
+    private var key = 0
     private func refresh() {
         let t = title
-        let key = playlists.map { LightBrowserPlaylists.key($0) } ?? 0
+        if let store = playlists {
+            let ps = store.playlists, fs = store.folders   // read here: a change re-runs refresh
+            Task.detached(priority: .utility) { [weak self] in
+                let k = LightBrowserPlaylists.key(ps, fs)
+                await MainActor.run { guard let self, self.key != k else { return }; self.key = k; self.refresh() }
+            }
+        }
+        let key = self.key
         let old = size
         LPopUp.update(popup, title: t, help: L("light.br.src.help", en: "Browse a playlist"),
                       itemsKey: AnyHashable([key, t.hashValue])) { [state, weak playlists] in

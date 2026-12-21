@@ -219,6 +219,7 @@ final class ZLRun {
         // [aklight] As the app runs: screens in ShellScreens.prewarm are built hidden after 1 s with no input (each
         // part one main-thread pass); measured after it finished. SUMMIT_NO_PREWARM=1 measures cold first visits.
         ShellScreens.prewarmInTests = true
+        LightLaunchWarm.run()   // as the app does before its window shows
         LightScreenView.prewarmed = false
         LightScreenView.buildMs = []
         h = UIHost(size: size) { RootView().environment(app) }
@@ -229,6 +230,7 @@ final class ZLRun {
             for _ in 0..<100 where !LightScreenView.prewarmed { h.pump(0.05) }
             let worst = LightScreenView.buildMs.map(\.1).max() ?? 0
             ShellScreens.prewarmInTests = false
+            print("zerolag: launch warm-up " + LightLaunchWarm.log.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ") + " ms; bar atoms worst " + String(format: "%.1f", LightPrewarm.log.map(\.1).max() ?? 0))
             print("zerolag: prewarm \(LightScreenView.prewarmed ? "done" : "NOT DONE"), passes " + LightScreenView.buildMs.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ") + String(format: " ms (worst %.1f)", worst))
         }
         if visible { print("zerolag: app active \(NSApp.isActive), window key \(h.window.isKeyWindow), on \(h.window.screen?.localizedName ?? "-") at \(h.window.frame)") }

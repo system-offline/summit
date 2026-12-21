@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         model.launchedAt = t0
         NSApp.mainMenu = MainMenu.build(model: model, delegate: self)
+        if ShellScreens.prewarmWanted { LightLaunchWarm.run() }   // [aklight] before the window: keeps idle prebuild passes short
         makeWindow()
         if let s = snapshot {
             Task { await SnapshotRunner.run(s, window: window, model: model) }

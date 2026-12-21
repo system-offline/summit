@@ -133,10 +133,7 @@ import SwiftUI
             self?.relayout()
         }
 
-        // The stage and the screen's behaviour first; the other regions on the next passes (`buildRest`).
-        logic.rootView = wrap(Color.clear.frame(width: 1, height: 1)
-            .background(LightDisplayLinkHost().frame(width: 1, height: 1))
-            .modifier(LightScreenLogic()))
+        // Everything else is built one part per main-thread pass (`buildRest`).
 
         observation = ShellObservation(read: { [weak self] in
             guard let self else { return }
@@ -185,6 +182,12 @@ import SwiftUI
         // [aklight2] A step returning `more` runs again on the next pass. Built hidden (prewarm), the bar and the deck
         // row come in small pieces: LightPrewarm's first-touch atoms, then one control group / deck per pass.
         let steps: [(String, @MainActor (LightScreenView) -> (NSView?, Bool))] = [
+            ("logic", { s in   // the screen's behaviour (sheets, shown / hidden) first
+                s.logic.rootView = s.wrap(Color.clear.frame(width: 1, height: 1)
+                    .background(LightDisplayLinkHost().frame(width: 1, height: 1))
+                    .modifier(LightScreenLogic()))
+                return (s.logic, false)
+            }),
             ("bar", { s in   // [aklight2] AppKit
                 if s.buildingHidden { LightPrewarm.running = true; if LightPrewarm.step() { return (nil, true) } }
                 if let b = s.bar {
@@ -224,10 +227,9 @@ import SwiftUI
                 if let c = s.sizeClass { p.narrow = c.narrow }
                 return (nil, false)
             }),
-            ("stage", { s in (s.stage, false) }),   // the stage's first layout (hidden: prewarm) on a pass of its own
-            ("logic", { s in (s.logic, false) }),
         ]
-        pending = steps
+        // The stage first (its parts one per pass), then the rest.
+        pending = stage.buildSteps.map { n, f in (n, { s in f(s.stage); return (s.stage, false) }) } + steps
         runNextStep()
     }
 
@@ -507,5 +509,41 @@ final class LightPanelDividerView: NSView {
     }
     private func tint() {
         line.layer?.backgroundColor = (hover || start != nil ? NSTokens.sign.withAlphaComponent(0.6) : NSTokens.line).cgColor
+    }
+}
+
+/// [aklight] First-instance costs of the Lighting screen's parts, paid at launch before the window shows (a few tens
+/// of ms once), so the screen's idle prebuild passes stay short: the first CAMetalLayer, the first SwiftUI hosting
+/// view, the AppKit status line, and a throwaway browser pane laid out once (its table, header and cells' classes).
+@MainActor enum LightLaunchWarm {
+    private(set) static var done = false
+    static var log: [(String, Double)] = []
+    static func run() {
+        guard !done else { return }
+        done = true
+        func t(_ n: String, _ f: () -> Void) { let t0 = CACurrentMediaTime(); f(); log.append((n, (CACurrentMediaTime() - t0) * 1000)) }
+        t("metal layer") { let v = VizStageView(source: nil); v.frame = CGRect(x: 0, y: 0, width: 64, height: 64); _ = v.layer }
+        t("hosting view") {
+            let h = NSHostingView(rootView: Text("Venue").font(Typo.small).padding(4))
+            h.frame = CGRect(x: 0, y: 0, width: 120, height: 30); h.layoutSubtreeIfNeeded(); _ = h.fittingSize
+        }
+        t("status") { let s = LightStatusView(); s.frame = CGRect(x: 0, y: 0, width: 900, height: 28); s.layoutSubtreeIfNeeded() }
+        t("browser pane") {
+            let p = PerformBrowserPaneView(model: PerformModel.shared, state: PerformBrowserState())
+            p.sidebarShown = false
+            p.frame = CGRect(x: 0, y: 0, width: 420, height: 700)
+            p.layoutSubtreeIfNeeded()
+        }
+        // The stage strip's SwiftUI types (their first instance is most of a strip leaf's cost).
+        let c = LightStageControls()
+        for (n, v) in [("strip", AnyView(LStageStripControls(controls: c, compact: false))), ("strip·", AnyView(LStageStripControls(controls: c, compact: true))),
+                       ("venue", AnyView(LStageVenue(controls: c, compact: false))), ("off card", AnyView(LightOffCard().frame(width: 452)))] {
+            t(n) {
+                let h = NSHostingView(rootView: v.environment(\.screenActive, false).environment(\.uiAnchorsOff, true))
+                h.frame = CGRect(x: 0, y: 0, width: 600, height: 40); h.layoutSubtreeIfNeeded(); _ = h.fittingSize
+            }
+        }
+        t("demo venue") { _ = VizDemoSource(venue: .active) }
+        t("header") { let h = LBrowserHeaderView(state: PerformBrowserState(), playlists: nil); h.frame = CGRect(x: 0, y: 0, width: 200, height: 32); h.layoutSubtreeIfNeeded() }
     }
 }
