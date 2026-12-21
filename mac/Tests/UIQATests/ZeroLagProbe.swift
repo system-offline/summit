@@ -67,6 +67,8 @@ final class ZLProbe: NSObject {
         let o = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { [weak self] _, a in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                let c0 = ZLProbe.threadCPU()
+                defer { ZLDriver.ownCPU += ZLProbe.threadCPU() - c0 }
                 let now = CACurrentMediaTime()
                 if a == .afterWaiting { self.passStart = now } else {
                     self.drainedAt = now
@@ -97,7 +99,9 @@ final class ZLProbe: NSObject {
         ticks.append((now, (cpu - lastCPU) * 1000))
         let inputs = pending.filter { $0 < drainedAt }
         pending.removeAll { $0 < drainedAt }
-        hiddenWindow?.displayIfNeeded()
+        let d0 = Self.threadCPU()
+        ZLDriver.ownCPU += d0 - cpu
+        hiddenWindow?.displayIfNeeded()   // the app's frame (what AppKit does for a visible window)
         CATransaction.flush()
         let end = CACurrentMediaTime()
         lastCPU = Self.threadCPU()
@@ -209,23 +213,47 @@ final class ZLDriver {
     private var queue: [(at: Double, make: () -> NSEvent?)] = []
     private var timer: Timer?
     /// Called every timer tick (1 ms) while set: the menu script.
-    var onTick: (() -> Void)?
     var busy: Bool { !queue.isEmpty || onTick != nil }
     private var eventNumber = 1
 
+    /// [aklower] The harness's own main-thread time (driver posts, menu script ticks), for its self-check.
+    static var ownCPU = 0.0
+    /// Old behaviour (a 1 ms polling timer: 8 extra run-loop passes a frame): SUMMIT_ZEROLAG_OLDHARNESS=1.
+    static let polling = ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_OLDHARNESS"] != nil
+    var onTick: (() -> Void)? { didSet { reschedule() } }
+
     init(window: NSWindow, probe: ZLProbe) {
         self.window = window; self.probe = probe
-        let t = Timer(timeInterval: 0.001, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.fire() } }
+        if Self.polling {
+            let t = Timer(timeInterval: 0.001, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.fire() } }
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
+        }
+    }
+    func stop() { timer?.invalidate(); timer = nil; stopped = true }
+    private var stopped = false
+
+    /// [aklower] Wake the main run loop only when something is due: a one-shot timer at the next event's time (the
+    /// 1 ms poll while the menu script runs: it reacts to the menu between keys).
+    private func reschedule() {
+        guard !Self.polling, !stopped else { return }
+        timer?.invalidate(); timer = nil
+        let next: Double? = onTick != nil ? CACurrentMediaTime() + 0.001 : queue.first?.at
+        guard let next else { return }
+        let t = Timer(fire: Date(timeIntervalSinceNow: max(0, next - CACurrentMediaTime())), interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.fire() }
+        }
+        t.tolerance = 0
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
-    func stop() { timer?.invalidate(); timer = nil }
 
     /// `events`: (seconds from now, event maker). The maker runs at post time (fresh timestamp / location).
     func schedule(_ events: [(Double, () -> NSEvent?)]) {
         let now = CACurrentMediaTime()
         queue += events.map { (now + $0.0, $0.1) }
         queue.sort { $0.at < $1.at }
+        reschedule()
     }
 
     func post(_ e: NSEvent) {
@@ -234,12 +262,20 @@ final class ZLDriver {
     }
 
     private func fire() {
+        let c0 = ZLProbe.threadCPU()
         let now = CACurrentMediaTime()
+        // The event makers are the scenario's own actions (a click, a driven scroll step): not harness time.
+        var app = 0.0
         while let f = queue.first, f.at <= now {
             queue.removeFirst()
-            if let e = f.make() { post(e) }
+            let a0 = ZLProbe.threadCPU()
+            let e = f.make()
+            if let e { post(e) }
+            app += ZLProbe.threadCPU() - a0
         }
         onTick?()
+        Self.ownCPU += ZLProbe.threadCPU() - c0 - app
+        reschedule()
     }
 
     // MARK: event makers (window coordinates, top-left origin like the anchors)
