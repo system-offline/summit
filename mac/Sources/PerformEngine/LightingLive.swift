@@ -85,7 +85,8 @@ extension Lighting {
         let body = String(decoding: try JSONEncoder().encode(params), as: UTF8.self)
         guard let p = pe_light_call(engine.h, method, body) else { throw EngineError.last(PE_ERR_NULL) }
         defer { pe_string_free(p) }
-        let env = try JSONDecoder().decode(Envelope<T>.self, from: Data(String(cString: p).utf8))
+        // [zerocopy] decode on change (same bytes, same value): status polls that didn't change decode nothing
+        guard let env = JSONGate.decode("light." + method, p, as: Envelope<T>.self) else { throw CallError(message: "\(method): bad reply") }
         if !env.ok { throw CallError(message: env.error ?? "\(method) failed") }
         return env.result
     }
