@@ -137,6 +137,7 @@ final class ZLRun {
     var visible = false
     var series: [Int: [Double]] = [:]
     var notes: [String] = []
+    var harnessOwn: [Double] = []
     var sizeLabel = ""
     var size = CGSize.zero
     let started = Date()
@@ -217,8 +218,10 @@ final class ZLRun {
     static var now: Double { CACurrentMediaTime() }
     func spin(_ s: Double) {
         let end = Self.now + s
+        // [aklower] Wait for the next event up to the end (4 ms slices woke the run loop 2 × a frame for nothing).
+        let slice = ZLDriver.polling ? 0.004 : 0.05
         repeat {
-            let wait = max(0, min(0.004, end - Self.now))
+            let wait = max(0, min(slice, end - Self.now))
             if let e = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: wait), inMode: .default, dequeue: true) {
                 NSApp.sendEvent(e)
             }
@@ -226,7 +229,7 @@ final class ZLRun {
     }
     func spinWhileBusy(timeout: Double = 25) {
         let end = Self.now + timeout
-        while driver.busy, Self.now < end { spin(0.004) }
+        while driver.busy, Self.now < end { spin(ZLDriver.polling ? 0.004 : 0.016) }
     }
 
     func go() async throws {
@@ -269,7 +272,7 @@ final class ZLRun {
         guard let p = ZLProbe(view: h.host, hz: 120, hidden: !visible) else { Issue.record("no Metal device for the frame probe"); return }
         probe = p
         driver = ZLDriver(window: h.window, probe: p)
-        dog = MainHangWatchdog(threshold: T.hangMs / 1000, period: 0.002)
+        dog = MainHangWatchdog(threshold: T.hangMs / 1000, period: 0.002, passive: !ZLDriver.polling)   // [aklower] no heartbeat wake-ups
         dog.start()
         // [aklower] No menu can hang the run: the process-wide UIQAMenuWatchdog (UIQAEnv) cancels one idle for 2 s.
         let menuDogFrom = UIQAMenuWatchdog.log.count
@@ -289,6 +292,12 @@ final class ZLRun {
         dog.stop()
         let menuCancelled = Array(UIQAMenuWatchdog.log.dropFirst(menuDogFrom))
         for c in menuCancelled { notes.append(c) }
+        if !harnessOwn.isEmpty {
+            let s = harnessOwn.sorted()
+            notes.append(String(format: "harness self-check: its own main-thread time per frame median %.3f ms, worst scenario %.3f ms%@",
+                                s[s.count / 2], s.last!, ZLDriver.polling ? " (old harness: SUMMIT_ZEROLAG_OLDHARNESS)" : ""))
+            print("zerolag: " + notes.last!)
+        }
         if T.env["SUMMIT_ZEROLAG_REPORT_ONLY"] == nil {
             #expect(menuCancelled.isEmpty, Comment(rawValue: "menus left open (cancelled after 2 s):\n" + menuCancelled.joined(separator: "\n")))
         }
@@ -371,12 +380,21 @@ final class ZLRun {
                  replay: (() -> Void)? = nil, _ start: () -> Void) -> T.Row {
         let label = "\(sizeLabel) \(screen.rawValue) › \(kind) › \(target)"
         dog.label = label
+        let own0 = ZLDriver.ownCPU
         let t0 = Self.now
         start()
         spinWhileBusy()
         spin(settle)
         let t1 = Self.now
         let w = probe.window(t0, t1)
+        // [aklower] Harness self-check: its own main-thread time per frame (driver, menu script, probe bookkeeping)
+        // and run-loop passes per frame.
+        let ownMs = (ZLDriver.ownCPU - own0) * 1000 / Double(Swift.max(1, w.frames))
+        harnessOwn.append(ownMs)
+        if T.env["SUMMIT_ZEROLAG_SELFCHECK"] != nil {
+            print(String(format: "zerolag self-check %@: harness %.3f ms/frame, %.1f passes/frame, cpu p99 %.2f ms", label, ownMs,
+                         Double(w.passes.count) / Double(Swift.max(1, w.frames)), T.pct(w.cpuPerFrame, 0.99)))
+        }
         let b: ZLBuilt? = built?() ?? menu.map { ZLBuilt(open: $0.openFrameMs ?? $0.openMs, items: $0.keyCount > 0 ? $0.items : 0,
                                                          keys: $0.highlight + $0.submenuOpen, timeouts: $0.timeouts) }
         let stalls = dog.stalls.filter { $0.label == label && $0.ms > T.hangMs }

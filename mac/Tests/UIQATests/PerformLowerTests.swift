@@ -290,6 +290,13 @@ extension UIQA {
                 print("[aklower] \(n) decks: LOAD \(lc.width) (want \(PerformLoadButtonsCell.width(n))), title starts \(titleX.minX), load ends \(loadX.maxX)")
                 #expect(abs(lc.width - PerformLoadButtonsCell.width(n)) < 0.5, "\(n) decks: LOAD column \(lc.width)")
                 #expect(titleX.minX >= loadX.maxX - 0.5, "\(n) decks: Title overlaps LOAD")
+                // Title takes the flexible width (at least Artist's share), the columns fill the table exactly.
+                if let ac = t.tableColumn(withIdentifier: .init("artist")), !ac.isHidden {
+                    print("[aklower] \(n) decks: TITLE \(tc.width) ARTIST \(ac.width)")
+                    #expect(tc.width >= ac.width, "\(n) decks: TITLE \(tc.width) pt < ARTIST \(ac.width) pt")
+                }
+                let filled = t.tableColumns.filter { !$0.isHidden }.reduce(0) { $0 + $1.width }
+                #expect(abs(filled - pane.scroll.contentView.bounds.width) < 1.5, "columns \(filled) pt vs table \(pane.scroll.contentView.bounds.width) pt")
             }
         }
         let hl0 = pane.headerLayouts, wl0 = UICountingHost.layouts
