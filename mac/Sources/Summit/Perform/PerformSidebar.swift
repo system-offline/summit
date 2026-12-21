@@ -41,7 +41,11 @@ struct PerformSidebar: View {
                               accent: true, forceTarget: model.demoDrag, help: PerfS.newPlaylistDropHelp,
                               onDropIDs: { create($0) }) { create(state.selection.isEmpty ? [] : orderedSelection()) }
                     Hairline(color: Tokens.lineSoft).padding(.vertical, 4)
-                    tree(nil, depth: 0)
+                    // [menus] One flat, lazy row list (was a recursive AnyView tree: every row of every folder built at
+                    // once and rebuilt on any change, O(folders × playlists) filters per render).
+                    ForEach(PlaylistLogic.outline(playlists: playlists.playlists, folders: playlists.folders, closed: closed), id: \.self) { r in
+                        row(r)
+                    }
                     if showRekordbox && !playlists.rbPlaylists.isEmpty {
                         Hairline(color: Tokens.lineSoft).padding(.vertical, 4)
                         Button { rbOpen.toggle() } label: {
@@ -80,41 +84,38 @@ struct PerformSidebar: View {
         state.sourceTracks(library, playlists).map(\.id).filter { state.selection.contains($0) }
     }
 
-    private func tree(_ parent: Int?, depth: Int) -> AnyView {
-        let folders = playlists.folders(in: parent)
-        let lists = playlists.playlists(in: parent)
+    @ViewBuilder private func row(_ r: PlaylistLogic.Row) -> some View {
+        switch r {
+        case let .folder(id, depth, count, open):
+            if let f = playlists.folder(id) { folderRow(f, depth: depth, open: open, empty: count == 0 && playlists.folders(in: id).isEmpty) }
+        case let .playlist(id, depth):
+            if let p = playlists.playlist(id) { PerformPlaylistRow(p: p, depth: depth, state: state, model: model) }
+        case .rbFolder, .rbPlaylist:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder private func folderRow(_ f: Folder, depth: Int, open: Bool, empty: Bool) -> some View {
         let mirror = mirror
-        let mirrorFolders = Set(mirror?.folders ?? []).union(mirror?.root.map { [$0] } ?? [])
-        return AnyView(Group { ForEach(folders) { f in
-            let open = !closed.contains(f.id)
-            let mirrored = mirrorFolders.contains(f.id)
-            Button { toggle(f.id) } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(Tokens.faint).frame(width: 10)
-                    Image(systemName: mirrored ? MirrorIcon.folder : "folder").font(.system(size: 10.5)).foregroundStyle(Tokens.muted)
-                    Text(f.id == mirror?.root ? Strings.mirrorFolderName : f.name).font(Typo.body(12)).foregroundStyle(Tokens.muted).lineLimit(1)
-                    if mirrored { MirrorMark() }
-                    Spacer()
-                }
-                .padding(.leading, Tokens.s3 + CGFloat(depth) * 12).padding(.trailing, Tokens.s2)
-                .frame(height: 24).contentShape(Rectangle())
+        let mirrored = f.id == mirror?.root || (mirror?.folders ?? []).contains(f.id)
+        Button { toggle(f.id) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(Tokens.faint).frame(width: 10)
+                Image(systemName: mirrored ? MirrorIcon.folder : "folder").font(.system(size: 10.5)).foregroundStyle(Tokens.muted)
+                Text(f.id == mirror?.root ? Strings.mirrorFolderName : f.name).font(Typo.body(12)).foregroundStyle(Tokens.muted).lineLimit(1)
+                if mirrored { MirrorMark() }
+                Spacer()
             }
-            .buttonStyle(.plain)
-            .help(mirrored ? Strings.mirrorTip + " · " + PerfS.folderHelp : PerfS.folderHelp)
-            if open {
-                if playlists.folders(in: f.id).isEmpty && playlists.playlists(in: f.id).isEmpty {
-                    Text(PerfS.emptyFolder).font(Typo.body(11)).foregroundStyle(Tokens.faint)
-                        .padding(.leading, Tokens.s3 + CGFloat(depth + 1) * 12 + 16).frame(height: 20)
-                } else {
-                    tree(f.id, depth: depth + 1)
-                }
-            }
+            .padding(.leading, Tokens.s3 + CGFloat(depth) * 12).padding(.trailing, Tokens.s2)
+            .frame(height: 24).contentShape(Rectangle())
         }
-        ForEach(lists) { p in
-            PerformPlaylistRow(p: p, depth: depth, state: state, model: model)
+        .buttonStyle(.plain)
+        .help(mirrored ? Strings.mirrorTip + " · " + PerfS.folderHelp : PerfS.folderHelp)
+        if open && empty {
+            Text(PerfS.emptyFolder).font(Typo.body(11)).foregroundStyle(Tokens.faint)
+                .padding(.leading, Tokens.s3 + CGFloat(depth + 1) * 12 + 16).frame(height: 20)
         }
-        })
     }
 
     private func create(_ ids: [String]) {

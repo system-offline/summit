@@ -17,9 +17,13 @@ import SwiftUI
 //   .sync      "device:<id>" | "playlist:<id>"   (Send to device)
 //   .settings  "section:<name>"
 
+/// [menus] How often the track menu was built (MenuSmoothnessTests: never while nothing is opened).
+@MainActor enum TrackMenuProbe { static var builds = 0 }
+
 extension AppModel {
     /// Menu items for these track ids (in display order).
     func trackMenu(_ ids: [String], extra: [TrackMenuItem] = []) -> [TrackMenuItem] {
+        TrackMenuProbe.builds += 1
         guard let first = ids.first, let t = library.track(id: first) else { return [] }
         let n = ids.count
         var items: [TrackMenuItem] = [
@@ -94,7 +98,7 @@ extension AppModel {
             .map { p in (p, (playlists.path(of: p.folder) + [p.name]).joined(separator: " › ")) }
             .sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
         for (p, label) in sorted {
-            let all = set.isSubset(of: Set(p.ids))
+            let all = set.count <= 16 ? set.allSatisfy(p.ids.contains) : set.isSubset(of: Set(p.ids))   // [menus] no Set per playlist per open
             items.append(.action("\(all ? "✓ " : "")\(label)  (\(p.ids.count))") { [playlists] in playlists.add(ids, to: p.id) })
         }
         return .submenu(L("addToN", ["n": ids.count]).replacingOccurrences(of: "＋ ", with: ""), symbol: "text.badge.plus", items)
@@ -122,7 +126,7 @@ extension AppModel {
     /// Pops up a menu at the pointer (window coordinates, bottom-left origin). UI tests replace it to pick an item.
     static var presentMenu: @MainActor (_ items: [TrackMenuItem], _ at: NSPoint, _ window: NSWindow?) -> Void = { items, at, window in
         let m = NSMenu()
-        for i in items { m.addItem(TrackTable.Coordinator.nsItem(i)) }
+        for i in items { m.addItem(TrackMenuItem.nsMenuItem(i)) }
         m.popUp(positioning: nil, at: at, in: window?.contentView)
     }
 }

@@ -215,21 +215,5 @@ enum PopupMenu {
         m.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 
-    static func item(_ i: TrackMenuItem) -> NSMenuItem {
-        switch i {
-        case .divider: return .separator()
-        case let .action(title, symbol, key, enabled, run):
-            let m = ClosureMenuItem(title: title, key: key ?? "", action: run)
-            if let symbol { m.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
-            m.isEnabled = enabled
-            return m
-        case let .submenu(title, symbol, items):
-            let m = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            if let symbol { m.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
-            let sub = NSMenu(); sub.autoenablesItems = false
-            for x in items { sub.addItem(item(x)) }
-            m.submenu = sub
-            return m
-        }
-    }
+    static func item(_ i: TrackMenuItem) -> NSMenuItem { TrackMenuItem.nsMenuItem(i) }   // [menus] lazy submenus, cached symbols
 }

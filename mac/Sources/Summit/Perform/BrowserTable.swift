@@ -472,23 +472,7 @@ struct PerformBrowserTable: NSViewRepresentable {
             for item in p.menu(ids) { menu.addItem(Self.nsItem(item)) }
         }
 
-        static func nsItem(_ item: TrackMenuItem) -> NSMenuItem {
-            switch item {
-            case .divider: return .separator()
-            case .action(let title, let symbol, let key, let enabled, let run):
-                let m = ClosureMenuItem(title: title, key: key ?? "", action: run)
-                if let symbol { m.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
-                m.isEnabled = enabled
-                return m
-            case .submenu(let title, let symbol, let items):
-                let m = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                if let symbol { m.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
-                let sub = NSMenu()
-                for i in items { sub.addItem(nsItem(i)) }
-                m.submenu = sub
-                return m
-            }
-        }
+        static func nsItem(_ item: TrackMenuItem) -> NSMenuItem { TrackMenuItem.nsMenuItem(item) }   // [menus] lazy submenus, cached symbols
 
         // MARK: perf harness: continuous scrolling
 
