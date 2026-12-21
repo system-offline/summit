@@ -493,7 +493,7 @@ private struct PickPanel: View {
                   }, compact: true)
             .fixedSize()
     }
-    var filterField: some View { FlatSearchField(L("sy.filterPh"), text: $m.textFilter) }
+    var filterField: some View { NativeSearchField(L("sy.filterPh"), text: $m.textFilter) }
 
     @ViewBuilder func selButtons(_ shown: [SyncPlaylist]) -> some View {
         FlatButton(L(m.isFiltered ? "sy.selShown" : "sy.selAll"), kind: .ghost, compact: true) {

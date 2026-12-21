@@ -108,7 +108,7 @@ final class CLGWindow: NSObject, NSWindowDelegate {
 
 struct CLGView: View {
     @Bindable var model: CLGViewModel
-    @FocusState private var searchFocus: Bool
+    @State private var searchFocus = SearchFocus()   // [aksearch] NativeSearchField
     @State private var width: CGFloat = 900
     private var help: HelpLayer { HelpLayer.shared }
 
@@ -119,7 +119,7 @@ struct CLGView: View {
             content
         }
         .background(Tokens.bg)
-        .onAppear { DispatchQueue.main.async { searchFocus = true } }
+        .onAppear { DispatchQueue.main.async { searchFocus.focus() } }
     }
 
     private var header: some View {
@@ -132,7 +132,7 @@ struct CLGView: View {
                     }
                 }
                 Spacer(minLength: Tokens.s4)
-                FlatSearchField(CLGStrings.search, text: $model.query, focus: $searchFocus)
+                NativeSearchField(CLGStrings.search, text: $model.query, focus: searchFocus)
                     .frame(maxWidth: 280)
             }
             HelpHint(CLGStrings.help)
