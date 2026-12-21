@@ -135,6 +135,15 @@ extension UIQA {
         go(f, s)
         f.host.pump(1.0)
         await Task.yield()
+        // Settled = a quiet half second with no view bodies: a screen's first async load (Downloads reloads its
+        // accounts, jobs and batch on show) may land after the fixed pump; idle is what comes after that.
+        for _ in 0..<10 {
+            BodyProbe.reset(); BodyProbe.on = true
+            f.host.pump(0.5)
+            await Task.yield()
+            BodyProbe.on = false
+            if BodyProbe.total == 0 { break }
+        }
         BodyProbe.reset(); BodyProbe.on = true
         let r = f.host.layoutRate(over: 2)
         BodyProbe.on = false
