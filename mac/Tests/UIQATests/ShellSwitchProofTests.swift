@@ -39,6 +39,9 @@ extension UIQA {
         defer { h.close() }
         #expect(h.host is ShellView, "RootView isn't the AppKit shell")
         UIAnchors.enabled = false
+        // [int] Count this test's losses only: the counter is process-wide, and the train runs every suite in one process.
+        let lost0 = NSView.veilLost, lostLog0 = NSView.veilLostLog.count
+        if lost0 > 0 { print("[shell] veils lost before this test (other suites in this process): \(lost0)×: \(NSView.veilLostLog.joined(separator: ", "))") }
         defer { UIAnchors.enabled = true }
         h.pump(0.6)
         for d in 0..<2 where !m.decks[d].playing { m.togglePlay(d) }
@@ -71,7 +74,7 @@ extension UIQA {
         let report = worst.map { "\($0.0.rawValue) \(String(format: "%.1f", $0.1 * 1000))" }.joined(separator: ", ")
         print("[shell] \(Int(size.width))x\(Int(size.height)) kept switch worst ms (\(Self.optimized ? "optimized" : "debug")): \(report); whole-window SwiftUI layouts: \(windowLayouts)")
         #expect(windowLayouts == 0, "screen switches laid out the window through SwiftUI \(windowLayouts)×")
-        #expect(NSView.veilLost == 0, "AppKit unhid a veiled screen's layer \(NSView.veilLost)×")
+        #expect(NSView.veilLost - lost0 == 0, "AppKit unhid a veiled screen's layer \(NSView.veilLost - lost0)×: \(NSView.veilLostLog.dropFirst(lostLog0).joined(separator: ", "))")
         for (s, t) in worst {
             let guardS = (Self.swiftUIScreens.contains(s) ? 0.6 : 0.1) * (Self.optimized ? 1 : 3)
             #expect(t < guardS, "\(s.rawValue) switch \(Int(t * 1000)) ms (guard \(Int(guardS * 1000)) ms): \(report)")

@@ -124,6 +124,7 @@ extension UIQA {
         // display sleeping): then no frame reaches the glass for a while. That run is the environment's, not ours:
         // measure again (up to 3 times) and say so.
         var trace = PerformWaveTrace()
+        var notOnGlass = false   // [int] all 3 attempts hidden: the environment's (screen locked / display asleep / covered)
         for attempt in 1...3 {
             trace = PerformWaveTrace()
             var hidden = false
@@ -146,7 +147,8 @@ extension UIQA {
             h.pump(0.2)   // the last presented handlers
             var run = 0, longest = 0
             for f in trace.read().frames where f.deck == 0 { run = f.presented > 0 ? 0 : run + 1; longest = max(longest, run) }
-            if !hidden && longest < 30 { break }
+            if !hidden && longest < 30 { notOnGlass = false; break }
+            notOnGlass = true
             print("[wavesmooth] attempt \(attempt): the window wasn't shown for a while (occluded \(hidden), \(longest) frames in a row never presented): outside the test, measuring again")
         }
         let raw = trace.read()
@@ -163,12 +165,18 @@ extension UIQA {
             let lines = raw.frames.map { String(format: "%d %.6f %.6f %.6f %.6f %.4f", $0.deck, $0.target, $0.presented, $0.ph, $0.raw, $0.px) }
             try? (lines.joined(separator: "\n") + "\n").write(toFile: "\(dump)-\(decks).txt", atomically: true, encoding: .utf8)
         }
-        #expect(playing == decks)
+        withKnownIssue("the test window was never on the glass (occluded in all 3 attempts): screen locked, display asleep or covered", isIntermittent: true) {
+            #expect(playing == decks)
+        } when: { notOnGlass }
         for l in lanes {
             let expected = Int(secs * Double(screen.maximumFramesPerSecond) * 0.9)
-            #expect(l.frames >= expected, "deck \(l.deck): \(l.frames) frames in \(secs) s (expected ≥ \(expected))")
-            #expect(l.cv < Self.cvGuard, "deck \(l.deck): uneven scroll, px/refresh CV \(l.cv * 100) % — \(l)")
-            #expect(l.repeats + l.doubles + l.notShown <= Self.dropsGuard, "deck \(l.deck): repeated / dropped presents — \(l)")
+            // [int] A window the system never showed in any attempt measures nothing about our presents: say so (known
+            // issue), don't fail the build on it (release 29 train: occluded true, 1192 of 1192 frames never presented).
+            withKnownIssue("the test window was never on the glass (occluded in all 3 attempts): screen locked, display asleep or covered", isIntermittent: true) {
+                #expect(l.frames >= expected, "deck \(l.deck): \(l.frames) frames in \(secs) s (expected ≥ \(expected))")
+                #expect(l.cv < Self.cvGuard, "deck \(l.deck): uneven scroll, px/refresh CV \(l.cv * 100) % — \(l)")
+                #expect(l.repeats + l.doubles + l.notShown <= Self.dropsGuard, "deck \(l.deck): repeated / dropped presents — \(l)")
+            } when: { notOnGlass }
             // Known: on a loaded machine (other agents' test runs) a single frame is still held now and then.
             withKnownIssue("an occasional held frame under machine load", isIntermittent: true) {
                 #expect(l.cv < Self.cvMax, "deck \(l.deck): uneven scroll, px/refresh CV \(l.cv * 100) % — \(l)")
