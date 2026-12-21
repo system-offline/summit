@@ -143,7 +143,8 @@ final class ZLRun {
     /// Invisible-harness baseline (agent/r27, 2026-12-20): "screen interaction" that lag today; printed, not failed.
     /// The AppKit rewrites remove their entries as they pass. Filled from the baseline run (mac/perf/zerolag/).
     static let known: [String] = [
-        "controllers scroll", "controllers switch", "controllers typing", "discover switch",
+        "controllers scroll", "controllers switch", "controllers typing", "discover switch", "discover typing",   // [aksearch] discover typing 9.7-13.2 ms run to run
+       
         "downloads switch", "library context menu", "library switch",
         "library typing", "lighting idle", "lighting switch", "lighting typing", "liked context menu",
         "liked switch", "liked typing", "map switch", "map typing", "perform deck switch", "perform knob drag",
