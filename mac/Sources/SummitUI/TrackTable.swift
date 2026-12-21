@@ -560,25 +560,86 @@ public struct TrackTable: NSViewRepresentable {
             for item in build(ids) { menu.addItem(Self.nsItem(item)) }
         }
 
-        public static func nsItem(_ item: TrackMenuItem) -> NSMenuItem {
-            switch item {
-            case .divider: return .separator()
-            case let .action(title, symbol, key, enabled, run):
-                let m = ClosureMenuItem(title: title, action: run)
-                if let symbol { m.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
-                if let key { m.keyEquivalent = key; m.keyEquivalentModifierMask = [] }
-                m.isEnabled = enabled
-                return m
-            case let .submenu(title, symbol, items):
-                let m = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                if let symbol { m.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
-                let sub = NSMenu()
-                for i in items { sub.addItem(nsItem(i)) }
-                m.submenu = sub
-                return m
-            }
+        public static func nsItem(_ item: TrackMenuItem) -> NSMenuItem { TrackMenuItem.nsMenuItem(item, plainKeys: true) }
+    }
+}
+
+// MARK: - Menus built once per open, submenus filled lazily
+
+extension TrackMenuItem {
+    /// [menus] The NSMenuItem for an entry. Submenus are `LazyItemsMenu`s: their items (Add to playlist ▸ with every
+    /// playlist, Add Tag ▸ with every tag) become NSMenuItems only when AppKit is about to show that submenu, once.
+    /// SF Symbol images come from a cache (rendered once per symbol, not per item per open).
+    @MainActor public static func nsMenuItem(_ item: TrackMenuItem, plainKeys: Bool = false) -> NSMenuItem {
+        MenuProbe.items += 1
+        switch item {
+        case .divider: return .separator()
+        case let .action(title, symbol, key, enabled, run):
+            let m = ClosureMenuItem(title: title, key: key ?? "", action: run)
+            if key != nil, plainKeys { m.keyEquivalentModifierMask = [] }
+            if let symbol { m.image = MenuSymbols.image(symbol) }
+            m.isEnabled = enabled
+            return m
+        case let .submenu(title, symbol, items):
+            let m = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            if let symbol { m.image = MenuSymbols.image(symbol) }
+            m.submenu = LazyItemsMenu(title: title, items: items)
+            return m
         }
     }
+
+    /// An NSMenu for a list of entries (top level built now, submenus lazily).
+    @MainActor public static func nsMenu(_ items: [TrackMenuItem]) -> NSMenu {
+        let m = NSMenu()
+        m.autoenablesItems = false
+        for i in items { m.addItem(nsMenuItem(i)) }
+        return m
+    }
+}
+
+/// [menus] Counters for the smoothness tests: NSMenuItems made, lazy submenus filled.
+@MainActor public enum MenuProbe {
+    public static var items = 0
+    public static var filled = 0
+}
+
+/// [menus] SF Symbol images for menu items, made once per symbol name.
+@MainActor public enum MenuSymbols {
+    private static var cache: [String: NSImage] = [:]
+    public static func image(_ name: String) -> NSImage? {
+        if let i = cache[name] { return i }
+        guard let i = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return nil }
+        cache[name] = i
+        return i
+    }
+}
+
+/// [menus] A submenu whose items are made when it is first shown (or first read), then kept for this open.
+public final class LazyItemsMenu: NSMenu, NSMenuDelegate {
+    private var pending: [TrackMenuItem]?
+    public init(title: String, items: [TrackMenuItem]) {
+        pending = items
+        super.init(title: title)
+        autoenablesItems = false
+        delegate = self
+    }
+    required init(coder: NSCoder) { fatalError() }
+    /// Entries not made into NSMenuItems yet (nil once filled).
+    public var isFilled: Bool { pending == nil }
+
+    @MainActor public func fill() {
+        guard let p = pending else { return }
+        pending = nil
+        MenuProbe.filled += 1
+        for i in p { super.addItem(TrackMenuItem.nsMenuItem(i)) }
+    }
+    public func menuNeedsUpdate(_ menu: NSMenu) { MainActor.assumeIsolated { fill() } }
+    public override var numberOfItems: Int { MainActor.assumeIsolated { fill() }; return super.numberOfItems }
+    public override var items: [NSMenuItem] {
+        get { MainActor.assumeIsolated { fill() }; return super.items }
+        set { pending = nil; super.items = newValue }
+    }
+    public override func item(at index: Int) -> NSMenuItem? { MainActor.assumeIsolated { fill() }; return super.item(at: index) }
 }
 
 /// An NSMenuItem that runs a closure.
@@ -806,5 +867,84 @@ final class IceHeaderCell: NSTableHeaderCell {
         }
         let x = alignment == .right ? cellFrame.minX + 4 : cellFrame.maxX - img.size.width - 6
         tinted.draw(in: NSRect(x: x, y: cellFrame.midY - img.size.height / 2, width: img.size.width, height: img.size.height))
+    }
+}
+
+// MARK: - SummitMenu: the one way to make a menu (AppKit screens and the SwiftUI ones still left)
+
+/// [menus] Menus are built when they open, from a snapshot of the state at that moment, never by a view update:
+/// - AppKit views: return `SummitMenu.make(items())` from `menu(for:)`, or set `view.menu = SummitMenu.lazy { … }`
+///   (filled in `menuNeedsUpdate`, i.e. at each open);
+/// - buttons that pop a menu: `SummitMenu.popUp(items(), in: view)` / `SummitMenu.popUpAtMouse(items())`;
+/// - SwiftUI views: `.summitContextMenu { items }` (an AppKit right-click catcher: the closure runs only on right-click).
+/// Submenus (`.submenu`) are `LazyItemsMenu`s: made into NSMenuItems only when AppKit is about to show them.
+/// Item images are cached per SF Symbol name. Nothing here observes SwiftUI state, so an open menu never rebuilds.
+@MainActor public enum SummitMenu {
+    public static func make(_ items: [TrackMenuItem]) -> NSMenu { TrackMenuItem.nsMenu(items) }
+
+    /// A menu that rebuilds its items from `build` each time it opens (assign to `NSView.menu`, `NSPopUpButton.menu`…).
+    public static func lazy(_ build: @escaping @MainActor () -> [TrackMenuItem]) -> NSMenu { RebuildOnOpenMenu(build) }
+
+    public static func popUp(_ items: [TrackMenuItem], in view: NSView, at point: NSPoint? = nil) {
+        let m = make(items)
+        m.popUp(positioning: nil, at: point ?? NSPoint(x: 0, y: view.isFlipped ? view.bounds.maxY : 0), in: view)
+    }
+
+    public static func popUpAtMouse(_ items: [TrackMenuItem]) {
+        make(items).popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+}
+
+/// [menus] An NSMenu filled from a closure at every open (`menuNeedsUpdate`), and only then.
+public final class RebuildOnOpenMenu: NSMenu, NSMenuDelegate {
+    private let build: @MainActor () -> [TrackMenuItem]
+    public init(_ build: @escaping @MainActor () -> [TrackMenuItem]) {
+        self.build = build
+        super.init(title: "")
+        autoenablesItems = false
+        delegate = self
+    }
+    required init(coder: NSCoder) { fatalError() }
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        MainActor.assumeIsolated {
+            removeAllItems()
+            for i in build() { addItem(TrackMenuItem.nsMenuItem(i)) }
+        }
+    }
+}
+
+public extension View {
+    /// [menus] A right-click menu built only when the user right-clicks (AppKit), from `items` at that moment.
+    /// Unlike `.contextMenu { … }`, nothing is evaluated when the view updates, hovers or scrolls.
+    func summitContextMenu(_ items: @escaping @MainActor () -> [TrackMenuItem]) -> some View {
+        overlay(SummitContextMenuCatcher(build: items))
+    }
+}
+
+struct SummitContextMenuCatcher: NSViewRepresentable {
+    let build: @MainActor () -> [TrackMenuItem]
+    func makeNSView(context: Context) -> CatcherView { let v = CatcherView(); v.build = build; return v }
+    func updateNSView(_ v: CatcherView, context: Context) { v.build = build }
+
+    /// Takes only right-clicks (and ⌃-clicks); every other event passes through to the SwiftUI view under it.
+    final class CatcherView: NSView {
+        var build: (@MainActor () -> [TrackMenuItem])?
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let e = NSApp.currentEvent else { return nil }
+            switch e.type {
+            case .rightMouseDown, .rightMouseUp: return super.hitTest(point)
+            case .leftMouseDown where e.modifierFlags.contains(.control): return super.hitTest(point)
+            default: return nil
+            }
+        }
+        override func menu(for event: NSEvent) -> NSMenu? {
+            guard let build else { return nil }
+            let items = build()
+            return items.isEmpty ? nil : SummitMenu.make(items)
+        }
+        override func mouseDown(with e: NSEvent) {
+            if e.modifierFlags.contains(.control), let m = menu(for: e) { NSMenu.popUpContextMenu(m, with: e, for: self) }
+            else { super.mouseDown(with: e) }
+        }
     }
 }

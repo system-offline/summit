@@ -732,22 +732,6 @@ extension MapModel: MapCanvasDelegate {
 @MainActor
 enum MapMenu {
     static func append(_ items: [TrackMenuItem], to menu: NSMenu) {
-        for it in items {
-            switch it {
-            case .divider: menu.addItem(.separator())
-            case let .action(title, symbol, _, enabled, run):
-                let m = ClosureMenuItem(title: title, action: run)
-                if let symbol { m.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
-                m.isEnabled = enabled
-                menu.addItem(m)
-            case let .submenu(title, symbol, children):
-                let m = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                if let symbol { m.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
-                let sub = NSMenu(); sub.autoenablesItems = false
-                append(children, to: sub)
-                m.submenu = sub
-                menu.addItem(m)
-            }
-        }
+        for it in items { menu.addItem(TrackMenuItem.nsMenuItem(it)) }   // [menus] lazy submenus, cached symbols
     }
 }
