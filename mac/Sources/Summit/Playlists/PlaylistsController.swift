@@ -42,68 +42,6 @@ import SwiftUI
 
 // MARK: - prewarm
 
-/// The Playlists screen built before its first visit, at idle, in an off-screen window, so the visit doesn't build ~30
-/// list rows, the header and the track table on one frame (it was 110-290 ms). The lists grow a row at a time
-/// (`PlaylistsRootView.growLimit`, one step per display frame, each a few ms, started right after a vsync and skipped
-/// when the frame is nearly due); while off screen it pauses whenever a deck plays. The first visit moves the view in
-/// (`take`); if it isn't finished, it keeps growing on screen, a step per frame, so no visit frame is long.
-@MainActor enum PlaylistsPrewarm {
-    private static var vc: PlaylistsViewController?
-    private static weak var app: AppModel?
-    private static var window: NSWindow?
-    private static var generation = 0
-    static var enabled = ProcessInfo.processInfo.environment["SUMMIT_PL_PREWARM"] != "0"
-
-    static func schedule(app a: AppModel, router: Router, container: NSView, after: TimeInterval = 0.2) {
-        guard enabled else { return }
-        discard()
-        generation += 1
-        let gen = generation
-        app = a
-        PLGrower.steps = 0; PLGrower.worstStepMs = 0
-        // [int] One scheduler (`Prewarm`): a step per run-loop turn when no frame is due within 4 ms. Not gated on decks
-        // playing (live use: they always play). The screen needs its data (rows): the step waits (re-runs) until then.
-        Prewarm.idle("playlists screen") { [weak container] in
-            guard gen == generation, let container, container.window != nil else { return false }
-            if ShellScreensBuilt.playlists(container) { return false }   // already visited
-            guard a.library.state.isLoaded else { return true }
-            let size = container.bounds.size
-            let v = PlaylistsViewController(app: a, router: router)
-            let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
-            w.isReleasedWhenClosed = false
-            w.alphaValue = 0
-            w.ignoresMouseEvents = true
-            w.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
-            guard let root = v.view as? PlaylistsRootView else { return false }
-            root.frame = NSRect(origin: .zero, size: size)
-            root.growLimit = PLGrower.step
-            w.contentView = PLFlippedView(frame: NSRect(origin: .zero, size: size))
-            w.contentView?.addSubview(root)
-            vc = v; window = w
-            root.setActive(true)
-            root.startGrowing(clock: container, offscreen: true)
-            return false
-        }
-    }
-
-    /// The prewarmed screen for this app (nil if none): out of its window, ready for the shell's container. Still
-    /// growing if it wasn't finished (it goes on, on screen, a step per frame).
-    static func take(_ a: AppModel) -> PlaylistsViewController? {
-        defer { discard() }
-        guard let vc, app === a else { return nil }
-        vc.view.removeFromSuperview()
-        return vc
-    }
-
-    static func discard() {
-        generation += 1
-        vc = nil
-        window?.contentView = nil
-        window?.close()
-        window = nil
-    }
-}
-
 /// Grows a `PlaylistsRootView`'s lists a step at a time: on the display link of a view on screen (right after a vsync,
 /// skipped when the frame is due within 4 ms), with a timer fallback for windows without a display link (UI QA).
 @MainActor final class PLGrower: NSObject {
@@ -164,14 +102,12 @@ import SwiftUI
         let ms = (CACurrentMediaTime() - t0) * 1000
         Self.steps += 1; Self.worstStepMs = max(Self.worstStepMs, ms)
         if PlaylistsRootView.trace { print(String(format: "[pl] grow step %d %.1f ms%@", Self.steps, ms, offscreen ? " (off screen)" : "")) }
-        if done { stop(); root.grower = nil }
+        if done {
+            stop(); root.grower = nil
+        }
     }
 }
 
-/// Whether the shell already made a screen's controller (then nothing is prewarmed).
-@MainActor enum ShellScreensBuilt {
-    static func playlists(_ container: NSView) -> Bool { container.subviews.contains { $0 is PlaylistsRootView } }
-}
 
 // MARK: - root
 
@@ -224,10 +160,20 @@ import SwiftUI
         layoutSubtreeIfNeeded()
         return growLimit == nil
     }
+    private var moveT0 = 0.0
+    private var treeShownOnce = false
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if Self.trace { moveT0 = CACurrentMediaTime(); print("[pl] will move to window, scale \(window?.backingScaleFactor ?? 0) -> \(newWindow?.backingScaleFactor ?? 0), appearance \(window?.effectiveAppearance.name.rawValue ?? "-") -> \(newWindow?.effectiveAppearance.name.rawValue ?? "-")") }
+    }
     override func viewDidMoveToWindow() {
+        if Self.trace { print(String(format: "[pl] moved to window %.1f ms", (CACurrentMediaTime() - moveT0) * 1000)) }
         super.viewDidMoveToWindow()
         // Moved on screen (taken from the prewarm, or built on a first visit) while still growing: grow per frame here.
-        if growLimit != nil, let w = window, !(w.contentView is PLFlippedView && w.alphaValue == 0) { startGrowing(clock: self, offscreen: false) }
+        // Built ahead, hidden under the shown screen (`ShellScreens.ahead`): its content is filled now and the lists grow
+        // in idle steps, so the first visit only shows it.
+        if window != nil, treeShownOnce == false { treeShownOnce = true; refresh() }
+        if growLimit != nil, window != nil { startGrowing(clock: self, offscreen: isHiddenOrHasHiddenAncestor) }
     }
     private var dirty = true
     private var lastParam: String??

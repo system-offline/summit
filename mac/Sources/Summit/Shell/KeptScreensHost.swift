@@ -218,10 +218,11 @@ struct ScreenFillLayout: Layout {
         }
         registerLibrary()   // [aklib] Library + Liked
         registerSearch()   // [aksearch] Search
-        ShellScreens.register(.playlists) { app, router in PlaylistsPrewarm.take(app) ?? PlaylistsViewController(app: app, router: router) }   // [akplaylists]
-        prewarmers = [{ app, router, container in PlaylistsPrewarm.schedule(app: app, router: router, container: container, after: 0) }]   // [akplaylists]
+        // [akplaylists] Built ahead in the real window, hidden under the shown screen (`ahead`): the first visit is a
+        // visibility toggle. (An off-screen prewarm window cost more to move the screen out of than a cold build.)
+        ShellScreens.register(.playlists) { PlaylistsViewController(app: $0, router: $1) }
         // [int] Built ahead, in this order: Lighting (aklight: its parts then come one `Prewarm.next` pass each), Library
-        // (aklib), Search (aksearch), Perform (when launch shows another screen). Playlists warms itself (above).
-        ahead = [.lighting, .library, .search, .perform].filter { has($0) }
+        // (aklib), Search (aksearch), Playlists (akplaylists: its lists then grow in, `Prewarm` steps), Perform (when launch shows another screen).
+        ahead = [.lighting, .library, .search, .playlists, .perform].filter { has($0) }
     }
 }

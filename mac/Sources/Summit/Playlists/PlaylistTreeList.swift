@@ -113,7 +113,6 @@ enum PLTreeItem: Hashable {
 
 final class PLTreeTable: NSTableView {
     weak var coordinator: PLTreeCoordinator?
-    override func drawBackground(inClipRect clipRect: NSRect) { NSTokens.panel.setFill(); clipRect.fill() }
     override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool { true }
     override func keyDown(with e: NSEvent) {
         if e.keyCode == 36 || e.keyCode == 76, let c = coordinator, clickedOrSelected >= 0 {   // Return: rename
@@ -669,7 +668,8 @@ final class PLTreeCell: NSTableCellView {
     let mirror = NSImageView()
     let count = NSTextField(labelWithString: "")
     let lock = NSImageView()
-    let buttons = NSStackView()
+    /// Hover buttons, 20 × 20, 2 apart (frames set here: no stack view and its constraints).
+    let buttons = PLButtonRow()
     var countTip: String? { didSet { count.toolTip = countTip } }
     private var depth = 0
     private var kind = 0   // 0 folder, 1 playlist, 2 rb folder, 3 rb playlist
@@ -724,8 +724,6 @@ final class PLTreeCell: NSTableCellView {
         lock.image = Self.lockImg
         lock.contentTintColor = NSTokens.faint
         lock.toolTip = PLS.readOnly
-        buttons.orientation = .horizontal
-        buttons.spacing = 2
         textField = name
         // [akplaylists] The name, count and "· flow" are drawn by the cell from cached CTLines (aklower's RowTextCache,
         // one pass, into the row's one layer); the fields only hold them (and the name field is shown to rename).
@@ -854,9 +852,6 @@ final class PLTreeCell: NSTableCellView {
                 let b = NSButton(image: NSImage(), target: self, action: #selector(buttonTapped(_:)))
                 b.isBordered = false; b.tag = k
                 b.contentTintColor = NSTokens.muted
-                b.translatesAutoresizingMaskIntoConstraints = false
-                b.widthAnchor.constraint(equalToConstant: 20).isActive = true
-                b.heightAnchor.constraint(equalToConstant: 20).isActive = true
                 buttons.addArrangedSubview(b)
             }
         }
@@ -1185,6 +1180,20 @@ extension NSTokens {
                 let line = CTLineCreateWithAttributedString(a)
                 _ = CTLineGetTypographicBounds(line, nil, nil, nil)
             }
+        }
+    }
+}
+
+/// [akplaylists] A row of fixed-size buttons laid out by frame (`NSStackView`'s API, none of its constraints).
+final class PLButtonRow: NSView {
+    private(set) var arrangedSubviews: [NSView] = []
+    let side: CGFloat = 20, spacing: CGFloat = 2
+    func addArrangedSubview(_ v: NSView) { arrangedSubviews.append(v); addSubview(v); needsLayout = true }
+    override func willRemoveSubview(_ v: NSView) { super.willRemoveSubview(v); arrangedSubviews.removeAll { $0 === v } }
+    override func layout() {
+        super.layout()
+        for (k, v) in arrangedSubviews.enumerated() {
+            v.frame = NSRect(x: CGFloat(k) * (side + spacing), y: (bounds.height - side) / 2, width: side, height: side)
         }
     }
 }
