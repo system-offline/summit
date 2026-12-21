@@ -44,10 +44,12 @@ struct PerformLiveText: NSViewRepresentable {
     let model: PerformModel
     var size: CGFloat = 12
     var align: NSTextAlignment = .left
+    /// [livelayer] The font (default: the system's monospaced digits at `size`, medium).
+    var font: NSFont? = nil
     let provider: (PerformModel) -> (String, NSColor)
 
     func makeNSView(context: Context) -> PerformLiveLabel {
-        let l = PerformLiveLabel(font: .monospacedDigitSystemFont(ofSize: size, weight: .medium), align: align)
+        let l = PerformLiveLabel(font: font ?? .monospacedDigitSystemFont(ofSize: size, weight: .medium), align: align)
         l.model = model
         l.provider = provider
         return l

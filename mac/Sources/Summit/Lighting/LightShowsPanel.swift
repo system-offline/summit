@@ -13,6 +13,7 @@ struct LightShowsPanel: View {
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let rows = self.rows
         VStack(alignment: .leading, spacing: 0) {
             header
@@ -189,6 +190,7 @@ struct LightShowRow: View {
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let state = m.shows[track.id]
         let avail = m.ssAvailable.contains(track.id)
         let job = m.jobs[track.id]

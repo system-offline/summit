@@ -9,6 +9,7 @@ struct ToolsButton: View {
     @State private var open = false
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let (text, todo) = status
         let running = model.pending?.job.running == true
         Button { open.toggle() } label: {
@@ -50,6 +51,7 @@ struct ToolsPopover: View {
     @State private var loud: Loudness?
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         ScrollView {
             VStack(alignment: .leading, spacing: Tokens.s4) {
                 Text(L("tools.title", en: "Tools")).titleStyle(13)
@@ -226,6 +228,7 @@ struct ToolsJobProgress: View {
     let job: JobState
     let stop: () -> Void
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(stageName(job.stage)).font(Typo.label(10.5)).textCase(.uppercase).tracking(1).foregroundStyle(Tokens.tube)
@@ -248,6 +251,7 @@ struct ToolsJobProgress: View {
 struct ToolsLogTail: View {
     let lines: [String]
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if !lines.isEmpty {
             Text(lines.suffix(6).joined(separator: "\n")).font(.system(size: 10, design: .monospaced)).foregroundStyle(Tokens.faint)
                 .lineLimit(8).textSelection(.enabled)
@@ -260,6 +264,7 @@ struct ToolsHistogram: View {
     let hist: [[Double]]
     let median: Double?
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Canvas { ctx, sz in
             let maxN = hist.map { $0.count > 1 ? $0[1] : 0 }.max() ?? 1
             let w = sz.width / CGFloat(hist.count)

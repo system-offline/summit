@@ -17,6 +17,7 @@ struct RootView: View {
     }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         GeometryReader { g in
         // Narrow windows get the icon-only sidebar, like the web app at ≤ 1180 px. Only the window's width decides:
         // dragging the sidebar wider never turns it into the rail (QA: wider became narrower).
@@ -75,6 +76,7 @@ struct ScreenHost: View {
     @Environment(Router.self) private var router
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Group {
             if model.library.state.isLoaded || router.screen == .controllers || router.screen == .settings {
                 screen   // Controllers and Settings work without the library (Settings shows why it didn't open)
@@ -126,6 +128,7 @@ struct ScreenHost: View {
 struct LoadingView: View {
     let text: String
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(spacing: Tokens.s3) {
             ProgressView().controlSize(.small).tint(Tokens.sign)
             Text(text).labelStyle(10.5)
@@ -141,6 +144,7 @@ struct SidebarDivider: View {
     @State private var start: Double?
     @State private var hover = false
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Rectangle().fill(hover || start != nil ? Tokens.sign.opacity(0.6) : Tokens.line)
             .frame(width: 1)
             .overlay(Color.clear.frame(width: 7).contentShape(Rectangle())

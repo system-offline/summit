@@ -22,6 +22,7 @@ struct PerformKnob: View {
     nonisolated(unsafe) static var legacy = false
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if Self.legacy {
             Knob(label, value: Binding(get: get, set: set), defaultValue: defaultValue, size: size, color: color, help: help, format: format)
         } else {

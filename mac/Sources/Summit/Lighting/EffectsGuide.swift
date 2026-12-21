@@ -226,6 +226,7 @@ struct EGLink: View {
     var label: String?
     init(_ entry: String? = nil, label: String? = nil) { self.entry = entry; self.label = label }
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Button { EGWindow.shared.open(entry: entry) } label: {
             if let label {
                 HStack(spacing: 3) {
@@ -249,6 +250,7 @@ struct EGView: View {
     @FocusState private var searchFocus: Bool
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(spacing: 0) {
             header
             Hairline()
@@ -348,6 +350,7 @@ struct EGEntryView: View {
     var marked = false
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: Tokens.s2) {
             HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
                 Text(entry.name).font(Typo.body(14, .semibold)).foregroundStyle(marked ? Tokens.tube : Tokens.hi)

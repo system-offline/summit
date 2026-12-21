@@ -21,6 +21,7 @@ struct PerformSidebar: View {
     }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(spacing: 0) {
             HStack {
                 Text(PerfS.playlistsTitle).labelStyle(10, color: Tokens.sign, tracking: 2)
@@ -159,6 +160,7 @@ struct PerformSourceRow: View {
     @State private var targeted = false
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let lit = targeted || forceTarget
         HStack(spacing: 7) {
             Image(systemName: icon).font(.system(size: 10.5)).foregroundStyle(accent || lit ? Tokens.sign : selected ? Tokens.hi : Tokens.muted)
@@ -184,6 +186,7 @@ struct PerformDropIDs: ViewModifier {
     @Binding var targeted: Bool
     let onDropIDs: (([String]) -> Void)?
     func body(content: Content) -> some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if let onDropIDs {
             content.onDrop(of: [TrackDrag.utType], isTargeted: $targeted) { providers in
                 TrackDrag.ids(from: providers) { ids in if !ids.isEmpty { onDropIDs(ids) } }
@@ -209,6 +212,7 @@ struct PerformPlaylistRow: View {
     private var selected: Bool { state.source == .playlist(p.id) }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(spacing: 7) {
             Image(systemName: p.isSmart ? "line.3.horizontal.decrease.circle" : "music.note.list")   // [library] smart icon
                 .font(.system(size: 10.5)).foregroundStyle(selected || targeted ? Tokens.hi : p.isSmart ? Tokens.cyan : Tokens.muted)

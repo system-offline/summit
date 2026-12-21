@@ -338,6 +338,7 @@ struct StemsActivityButton: View {
     @State private var open = false
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if let p = q.progress {
             Button { open.toggle() } label: {
                 HStack(spacing: 6) {
@@ -362,6 +363,7 @@ struct StemsActivityPopover: View {
     @State private var q = StemsQueue.shared
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: Tokens.s2) {
             Text(StemsQS.title).font(Typo.body(13, .semibold)).foregroundStyle(Tokens.hi)
             if let p = q.progress {

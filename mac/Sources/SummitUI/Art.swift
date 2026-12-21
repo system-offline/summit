@@ -13,6 +13,7 @@ public struct ArtView: View {
     public init(id: String?, size: CGFloat, cache: ArtCache?) { self.id = id; self.size = size; self.cache = cache }
 
     public var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         ZStack {
             Rectangle().fill(Tokens.raised)
             if let image, loadedID == id {

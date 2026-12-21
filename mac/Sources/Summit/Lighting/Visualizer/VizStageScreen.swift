@@ -71,6 +71,7 @@ struct VizStageScreen: View {
     private var current: VizPreset { preset ?? initialPreset }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(spacing: 0) {
             strip
             Hairline()

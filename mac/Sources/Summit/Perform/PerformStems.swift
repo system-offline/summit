@@ -123,6 +123,7 @@ struct PerformStemPads: View {
     private var tr: StemsTrackStatus { stems.track[d] }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(spacing: 4) {
             Text(StemS.title).font(Typo.label(9)).tracking(1.2).foregroundStyle(Tokens.faint).frame(width: 38, alignment: .leading)
             if st.ready {
@@ -194,6 +195,7 @@ struct PerformStemsInfo: View {
     @State private var stems = PerformStemsModel.shared
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: Tokens.s2) {
             Text(StemS.infoTitle).font(Typo.body(13, .semibold)).foregroundStyle(Tokens.hi)
             Toggle(StemS.auto, isOn: Binding(get: { stems.autoPrepare }, set: { stems.autoPrepare = $0 }))

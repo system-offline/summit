@@ -246,6 +246,7 @@ struct LightBuildButton: View {
     @State private var hover = false
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if template { face(nil) } else { live }
     }
 
@@ -321,6 +322,7 @@ struct LightBuildCountdown: View {
     @Environment(\.screenActive) private var active   // [fixedlayout] no 30 Hz timeline behind another screen
     private var m: LightModel { LightModel.shared }
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if m.building {
             TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active)) { _ in
                 let f = m.liveFrameNow()
@@ -353,6 +355,7 @@ struct LightBuildCountdown: View {
 struct LightSourceMenu: View {
     private var m: LightModel { LightModel.shared }
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Menu {
             Picker(selection: Binding(get: { m.source }, set: { m.setSource($0) })) {
                 Text(LightNames.source(.engine)).tag(Lighting.Source.engine)
@@ -372,6 +375,7 @@ struct LightSourceMenu: View {
 struct LightSourceStatusText: View {
     private var m: LightModel { LightModel.shared }
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if m.isOn, let s = m.sourceStatus {
             let decks = s.decks.enumerated().filter { !$0.element.why.isEmpty }.map { i, d in
                 "\(d.player.map { "CDJ \($0)" } ?? performDeckLetter(i)) \(LightNames.sourceWhy(d.why))"
@@ -414,6 +418,7 @@ struct LightBuildInspector: View {
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: Tokens.s2) {
             HStack {
                 Text(L("light.build.title", en: "Build")).labelStyle(11, color: LightBuildLook.color, tracking: 1.5)
@@ -486,6 +491,7 @@ struct LightBuildInspector: View {
 struct LightOffOverlay: View {
     private var m: LightModel { LightModel.shared }
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         ZStack {
             Color.black.opacity(0.55)
             VStack(spacing: Tokens.s3) {
