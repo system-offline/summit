@@ -2,7 +2,8 @@
 
 ```sh
 swift test --scratch-path .build-<you>                 # unit + integration suites (needs Engine/lib: scripts/build-engine.sh)
-scripts/uiqa.sh --scratch-path .build-<you>            # the UI QA suites (~3 min), in a process of their own
+scripts/uiqa.sh --scratch-path .build-<you>            # the UI QA suites (~7 min), in a process of their own
+scripts/uifuzz.sh --scratch-path .build-<you>          # opt-in: the full UI fuzz (every control, both full-screen sizes)
 mac/UITests/run.sh                                      # scripted-input flows in the real app (scratch DB copy)
 ```
 
@@ -58,7 +59,100 @@ for w in stride(from: minW - 100, through: maxW + 100, by: 40) {
 | `LibraryShellLayoutTests` | Every track table (Library, Liked, Playlists, Search) at every full-screen size: the last column (TIME) inside its table, ≥ 12 pt from its right edge, header and values untruncated. Collapsed sidebar: an on-screen toggle (`sidebar.toggle`), no traffic-light gap without traffic lights. Sidebar width monotonic in the dragged width, ≤ 360 pt and ≤ 35 % of the window, divider kept. Tree fits on open and after a resize (camera vs canvas). Settings column centred and ≥ 880 pt wide. |
 | `FullScreenLayoutTests` | Perform, Lighting, Library, Downloads, Settings at every full-screen size: window exactly that size, every anchor inside it, Perform deck controls don't overlap. |
 | `ScreenStressTests` | Monkey test (~45 s): every sidebar screen in order and seeded random order (Map <-> the others), resizes between the full-screen sizes, the hosting view taken out of its window and put back and moved to a second window, 2 <-> 4 decks, lighting Off / Low / High, the track-info sheet. Map uses its live CAMetalLayer + display link (`MapCanvasView.liveLayerInSnapshot`). A crash kills the run (release 20's Map crash did). |
+| `UILintSelfTests`, `UILintMatrixTests` | Generic invariants on every screen × state × size (see "UILint" below). Own process (`SUMMIT_UILINT=1`). |
 | `DownloadsLayoutTests` | Downloads in every mock state (`DLShots.script` on a temp core, mock services, stand-in Music) at all full-screen sizes: page parts don't overlap, list stays above the key hints, row buttons inside the list, opening Ignored brings its rows + Restore into view, Find sits under its row and is only as tall as its matches, rekordbox help is one line. `SUMMIT_FIXDL_SHOTS=<dir>` saves a PNG per state and size. |
+| `UIFuzzTests` | Every control on every screen, worked and checked (popups inside the window, steady size, Esc / click outside; no layout jumps; generic invariants), seeded random walks across components. See "UI fuzzer" below. |
+
+## UI fuzzer (`UIFuzz.swift`, `UIFuzzTests`, `UIFuzzGuards.swift`)
+
+Interaction tests that touch everything, for bugs that only appear after a click (a sheet that resizes while a slider
+moves, a menu pushed off the side, a panel drawn over the sidebar). The fuzzer turns SwiftUI's accessibility tree on
+(`AX.enable`) and collects every actionable element of the hosted `RootView`: buttons, menus / pickers (their items
+are walked without opening the menu), toggles, sliders, steppers, text fields, and the context menu of the first rows
+of every table. Then, per screen, it works each one: press; menu items one by one (pickers restored); toggles on and
+back; sliders min → mid → max → back; steppers up and down; a long string typed into fields and cleared.
+
+After every step:
+
+- **Popovers and sheets** open inside the window, their controls inside them, their **size steady** while their
+  sliders / steppers / toggles / fields change, **close on Esc** and (popovers) **on a click outside**, and focus is
+  back in the window. A control that opens a separate window is reported.
+- **Layout stability**: the shell's regions (`sidebar`, `shell.topbar`, `shell.main`, `shell.player`) don't move;
+  controls on the same row as a moving slider / stepper / toggle / field don't jump (fixed-width value labels).
+- **Generic invariants**: the regions tile the window; no visible control (or scroll area) is outside the window, or
+  straddles the sidebar edge, the top bar's bottom or the player bar's top; no two unrelated controls overlap.
+- No exception (AppKit's `reportException:` is recorded), and the main thread isn't left running hot (≤ 35 % of a core
+  after a screen's sweep).
+
+`seededRandomWalks` mixes screen switches, interactions, resizes between the full-screen sizes, the help layer, the
+sidebar, 2 / 4 decks, lighting Off / Low / High, the test track loaded on decks and the track-info sheet, with fixed
+seeds, and checks the invariants after every step. An issue prints the seed and every step since the start of that walk;
+`UIFUZZ_SEEDS=<hex>,… scripts/uifuzz.sh --filter seededRandomWalks` replays it.
+
+Safety: `UIFuzzDeny.words` (the denylist, in the file and in the suite's doc comment) keeps destructive and external
+actions untouched; `UIFuzzGuards` stops them anyway at run time: every window the process shows is invisible and
+click-through, no URL / file / app opens, no process, no AppleScript (Music.app), open / save panels and alerts answer
+Cancel, no app-modal sessions, no network (URLProtocol), lighting output locked to None (no DMX / Art-Net / Control One),
+menus never track. The library is the fake `UIQALibrary` on a snapshot copy of the database.
+
+| Run | What | Time |
+|---|---|---|
+| `scripts/uiqa.sh` (train) | 9 controls per screen (value controls and menus first, then an even spread of buttons), 2 items per menu, at 1512×982; the Generate sheet; 2 walks × 40 steps | ~2.5 min |
+| `scripts/uifuzz.sh` | every control and menu item on every screen at 1512×982 and 1512×945; 8 walks × 120 steps | ~20 min |
+
+`UIFUZZ_SCREENS=lighting,perform` limits the screens, `UIFUZZ_VERBOSE=1` prints every step. Issues not fixed yet are
+listed with their reason in `UIFuzzTests.known` (printed, not failed); anything else fails the suite.
+
+## UILint: generic UI invariants (`UILint.swift`, `UILintMatrixTests`)
+
+Layout tests above check named anchors in chosen states; **UILint** checks rules that hold for every screen in every
+state, over whatever is on screen, so conflicts between components are found without a test per bug.
+
+```swift
+let v = UILint.check(host: h, screen: "Library", state: "help on")   // after h.pump(…)
+#expect(v.isEmpty, "\(v.map(\.description).joined(separator: "\n"))")
+```
+
+What it reads: the hosting view's **CALayer tree** (every SwiftUI text, shape, image and colour is its own layer, AppKit
+views draw into theirs; frames after the `masksToBounds` clips above them), the **accessibility tree** (controls and the
+strings of texts; turned on in-process with `AXEnhancedUserInterface`, no permission needed) and each SwiftUI **text
+layer rendered alone** (2×) to count its lines and spot a trailing "…" in the glyphs.
+
+| Violation | Rule |
+|---|---|
+| `off-window` | Nothing drawn crosses the window's edge. |
+| `crosses-region` | Nothing drawn spans two shell regions (`sidebar`, `sidebar.divider`, `shell.topbar`, `shell.main`, `shell.player`) without covering both whole: e.g. the main column drawing over the sidebar. |
+| `controls-overlap` | Buttons, menus, sliders, fields, table headers… that aren't nested don't overlap. |
+| `text-overlap` | The glyphs of two texts don't overlap. |
+| `wrapped` | A short label (≤ 3 words / ≤ 24 characters, or a number like "44 fps") stays on one line. |
+| `truncated` | No text ends in a "…" it doesn't have, and no AppKit label is narrower than its string, except data whose truncation is designed (`Options.dataStrings`: titles, artists, albums, playlist names). Numbers, times, BPM, keys and counts never. |
+| `clipped` | No clip other than a scroll view's edge cuts through a text. |
+| `window-outside` | Popovers, sheets and child windows lie inside the window (and are linted too). |
+
+Each message names the screen, state, size, both components and their frames (window points, top-left origin), e.g.
+`[wrapped] Lighting · 4 decks · 1512×982: text "Not running" (671.5,918.5 37×24) — 2 lines`.
+
+**The matrix** (`UILintMatrixTests`, ≤ 3 min in the train): every sidebar screen, each Settings section and a long
+search query × the states that change layout (default, sidebar collapsed / at its widest, help layer, toast, Library
+"updated: reload" badge, 2 / 4 decks loaded and playing with a long title and a light show, 4 decks, Perform side panel
+/ FX / compact decks, Lighting side tabs, videos, wide panel) at 1512×982 (the user's full screen, menu bar hidden); the
+states that change what fits vertically at 1512×945; every screen's default state at the smallest and largest
+full-screen sizes (1352×841, 2560×1440); an empty library. One host per size, each state applied once (state-major),
+screens switched in it like the app, and before each check it waits until everything big that is drawn stops moving (no
+half-way animations: deterministic). `UILintSelfTests` proves every rule fires on a faulty view and stays quiet on its
+clean twin (if a macOS change blinds the lint, that fails). `UILintAllow.known` lists violations found here that another
+branch is fixing: printed, not failed; remove an entry when its fix lands.
+
+- **Add a state**: append a `LintState` to `UILintMatrixTests.states` (`apply` / `undo`, `applies:` for the screens
+  it concerns); remembered settings: `defaultsState("name", ["key": value], only: [.screen])`.
+- **Add a screen / route**: append a `Page` to `pages`.
+- **A designed exception**: `UILintAllow.ignore`, with the reason in a comment. Fix the layout instead when you can.
+- **New region** (e.g. a side panel that must contain its children): anchor it with `.uiAnchor("id")` and pass
+  `Options.regionIDs` / `extraRegions`.
+- `SUMMIT_UILINT_REPORT=<file>` writes every violation to a file; `SUMMIT_UILINT_SHOTS=<dir>` saves a PNG of each
+  state that has one.
+- It turns accessibility on for the whole test process, so it runs in a process of its own (`SUMMIT_UILINT=1`;
+  `scripts/uiqa.sh` runs it after the other UI QA suites). Call it from interaction tests in that process.
 
 ## Performance rules these tests enforce
 

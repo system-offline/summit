@@ -398,7 +398,13 @@ struct PerformBrowserPane: View {
                 }
             }
             Spacer(minLength: 0)
-            Text(PerfS.footerHint).foregroundStyle(Tokens.faint).lineLimit(1)
+            // [uilint] A shorter hint, or none, where the full one would end in "…" (the Lighting browser is narrow).
+            ViewThatFits(in: .horizontal) {
+                Text(PerfS.footerHint).lineLimit(1)
+                Text(PerfS.footerHintShort).lineLimit(1)
+                Color.clear.frame(width: 0, height: 0)
+            }
+            .foregroundStyle(Tokens.faint)
         }
         .font(Typo.body(11))
         .padding(.horizontal, Tokens.s3)

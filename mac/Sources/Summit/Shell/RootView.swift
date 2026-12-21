@@ -32,17 +32,20 @@ struct RootView: View {
                     if compact { Hairline(.vertical) } else { SidebarDivider(width: $sidebarWidth, maxWidth: cap).uiAnchor("sidebar.divider") }
                 }
                 VStack(spacing: 0) {
-                    TopBar(sidebarCollapsed: collapsed)
+                    TopBar(sidebarCollapsed: collapsed).uiAnchor("shell.topbar")   // [uilint] screen regions
                     Hairline()
                     ScreenHost()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .uiAnchor("shell.main")
                 }
             }
+            // Toasts in the window in use (Windows agent), over the content area: above the player bar whatever its
+            // height ([uilint]: Perform's 36 pt deck strip had the toast over it when padded by the 64 pt shell bar).
+            .overlay { if ShellWindows.shared?.activeID == nil { ToastOverlay(center: model.toasts) } }
             Hairline()
-            PlayerBar()
+            PlayerBar().uiAnchor("shell.player")
         }
         }
-        .overlay { if ShellWindows.shared?.activeID == nil { ToastOverlay(center: model.toasts).padding(.bottom, Tokens.playerBarHeight) } }   // toasts in the window in use (Windows agent)
         .background(Tokens.bg)
         // Windowed, the content runs under the hidden title bar (the traffic lights sit over the sidebar / top bar).
         // Full screen it stays inside the safe area, so nothing sits under the notch or the menu bar.
