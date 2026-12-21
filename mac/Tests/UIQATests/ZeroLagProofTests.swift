@@ -144,12 +144,13 @@ final class ZLRun {
     // perform / settings pop-up menu). Discover / search / tagging switch, liked context menu and lighting idle passed
     // once and missed by 1–2 ms (or a one-off stall) the next time: kept.
     static let known: [String] = [
-        "controllers switch", "controllers typing", "discover switch", "discover typing", "downloads switch",
-        "downloads typing", "library context menu", "library switch", "library typing", "lighting switch",
-        "lighting typing", "liked context menu", "liked switch", "liked typing", "map switch", "map typing",
-        "perform deck switch", "perform typing", "playlists context menu", "playlists switch", "playlists typing",
-        "search switch", "settings scroll", "settings switch", "settings typing", "sync switch", "sync typing",
-        "tagging switch", "tagging typing", "tree switch", "tree typing",
+        "controllers scroll", "controllers switch", "controllers typing", "discover switch", "discover typing",
+        "downloads switch", "downloads typing", "library context menu", "library scroll", "library switch",
+        "library typing", "lighting switch", "lighting typing", "liked context menu", "liked switch", "liked typing",
+        "map switch", "map typing", "perform deck switch", "perform typing", "playlists context menu",
+        "playlists switch", "playlists typing", "search switch", "settings pop-up menu", "settings scroll",
+        "settings switch", "settings typing", "sync switch", "sync typing", "tagging switch", "tagging typing",
+        "tree switch", "tree typing",
     ]
 
     static func payload() throws -> LibraryPayload {

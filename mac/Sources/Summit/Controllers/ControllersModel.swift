@@ -46,14 +46,22 @@ final class CtlModel {
 
     func appear() {
         visible += 1
-        if actions.isEmpty {
-            actions = (try? ControllerAPI.call(nil, "actions", as: [ControllerAction].self)) ?? []
-            builtin = (try? ControllerAPI.call(nil, "builtin", as: [ControllerMapDoc].self)) ?? []
+        // [akdecks] Showing the screen reads nothing on main: the function list, built-in / saved maps, rekordbox's
+        // MIDI mapping list and the engine state are read on a background queue and applied when they differ (the
+        // switch to Controllers took 260 ms). Snapshots read at once (the demo needs them).
+        if PerformModel.isSnapshot {
+            if actions.isEmpty {
+                actions = (try? ControllerAPI.call(nil, "actions", as: [ControllerAction].self)) ?? []
+                builtin = (try? ControllerAPI.call(nil, "builtin", as: [ControllerMapDoc].self)) ?? []
+            }
+            loadSaved()
+            loadRekordboxList()
+            demoIfRequested()
+            poll()
+        } else {
+            loadInBackground()
+            pollInBackground()
         }
-        loadSaved()
-        loadRekordboxList()
-        demoIfRequested()
-        poll()
         if timer == nil {
             // [akdecks] The 10 Hz poll reads off the main thread (three engine JSON calls and a CoreMIDI port scan per
             // tick were ~14 ms frames on an idle Controllers screen); only the changes are applied on main.
@@ -78,6 +86,38 @@ final class CtlModel {
         // Hot cue pad, a jog turn, the B volume fader, shift + cue (DJControl MIX map).
         e.midiIn([0x96, 0x00, 0x7F, 0xB1, 0x0A, 0x01, 0xB2, 0x00, 0x50, 0x90, 0x03, 0x7F, 0x94, 0x06, 0x7F, 0x90, 0x03, 0x00, 0x91, 0x07, 0x7F])
         if let a = actions.first(where: { $0.id == "deck.loop" }) { learn(a, deck: 1, params: .object(["beats": .number(4)])) }
+    }
+
+    private struct ShowRead: Sendable {
+        var actions: [ControllerAction]?
+        var builtin: [ControllerMapDoc]?
+        var saved: [ControllerMapDoc] = []
+        var rekordbox: [RekordboxCSVFile] = []
+        var rekordboxError: String?
+    }
+    private func loadInBackground() {
+        let needActions = actions.isEmpty, dir = Self.dir
+        pollQueue.async {
+            var r = ShowRead()
+            if needActions {
+                r.actions = (try? ControllerAPI.call(nil, "actions", as: [ControllerAction].self)) ?? []
+                r.builtin = (try? ControllerAPI.call(nil, "builtin", as: [ControllerMapDoc].self)) ?? []
+            }
+            r.saved = Self.readSaved(dir)
+            do { r.rekordbox = try ControllerAPI.call(nil, "rekordbox.list", as: [RekordboxCSVFile].self) }
+            catch { r.rekordboxError = error.localizedDescription }
+            let read = r
+            RunLoop.main.perform(inModes: [.common]) {
+                MainActor.assumeIsolated {
+                    let m = CtlModel.shared
+                    if let a = read.actions, m.actions.isEmpty { m.actions = a; m.builtin = read.builtin ?? [] }
+                    if m.saved != read.saved { m.saved = read.saved }
+                    if m.rekordboxFiles != read.rekordbox { m.rekordboxFiles = read.rekordbox }
+                    if m.rekordboxError != read.rekordboxError { m.rekordboxError = read.rekordboxError }
+                }
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
     }
 
     func disappear() {
@@ -109,12 +149,23 @@ final class CtlModel {
     }
     @ObservationIgnored private let pollQueue = DispatchQueue(label: "summit.controllers.poll", qos: .userInitiated)
     @ObservationIgnored private var pollInFlight = false
+    @ObservationIgnored private var lastGen: UInt64 = 0
+    @ObservationIgnored private var lastFullRead = 0.0
 
     /// The timer's poll: the engine calls run on a background queue; at most one in flight.
     func pollInBackground() {
         guard !pollInFlight else { return }
-        pollInFlight = true
         let e = engine, since = lastSeq, rev = lastRevision, mapID = map?.id, wantLink = link?.running == true || link == nil
+        // [akdecks] The engine publishes a change counter in the shared region: no controller JSON while it stands
+        // still (a full read every 5 s as the fallback).
+        let now = CACurrentMediaTime()
+        if let e {
+            let g = e.controllerGen
+            if g == lastGen, state != nil, !wantLink, now - lastFullRead < 5 { return }
+            lastGen = g
+        }
+        lastFullRead = now
+        pollInFlight = true
         pollQueue.async {
             var r = PollRead()
             if let e {
@@ -253,9 +304,10 @@ final class CtlModel {
         } catch { self.error = error.localizedDescription }
     }
 
-    func loadSaved() {
-        let urls = (try? FileManager.default.contentsOfDirectory(at: Self.dir, includingPropertiesForKeys: nil)) ?? []
-        saved = urls.filter { $0.pathExtension == "json" }
+    func loadSaved() { saved = Self.readSaved(Self.dir) }
+    nonisolated private static func readSaved(_ dir: URL) -> [ControllerMapDoc] {
+        let urls = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        return urls.filter { $0.pathExtension == "json" }
             .compactMap { try? ControllerAPI.decodeMap(Data(contentsOf: $0)) }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }

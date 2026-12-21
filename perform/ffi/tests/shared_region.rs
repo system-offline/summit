@@ -33,8 +33,9 @@ fn layout_matches_the_header() {
     assert_eq!(size_of::<PEFxFrame>(), 224);
     assert_eq!(offset_of!(PEFxFrame, colour_value), 160);
     assert_eq!(size_of::<PEFrame>(), 2072);
-    assert_eq!(size_of::<PESharedData>(), 2072 + 224);
-    assert_eq!(size_of::<Region>(), 8 + 2072 + 224);
+    assert_eq!(size_of::<PESharedData>(), 2072 + 224 + 8);
+    assert_eq!(offset_of!(PESharedData, ctl_gen), 2072 + 224);
+    assert_eq!(size_of::<Region>(), 8 + 2072 + 224 + 8);
     let r = Region::new(PESharedData::default());
     assert_eq!(r.data_ptr() as usize - &r as *const _ as usize, 8, "seq first, data at 8");
 }
@@ -183,4 +184,38 @@ fn in_place_reads_never_torn() {
     println!("[zerocopy] torn-read stress: {writes} writes, {} clean reads, {} retries", total.0, total.1);
     assert!(writes > 1000 && total.0 > 1000);
     let _ = SeqLock::<u8>::new(0); // the region is the engine's SeqLock (repr(C))
+}
+
+/// [akdecks] The Controllers change counter moves after an edit through the controller API, read from the region
+/// with no call into the engine.
+#[test]
+fn controller_gen_moves_on_an_edit() {
+    let cfg = PEConfig { output: 1, sample_rate: 48000, buffer_frames: 256, midi_autoconnect: false };
+    let h = unsafe { pe_create(&cfg) };
+    assert!(!h.is_null());
+    let s = unsafe { pe_shared(h) };
+    let seqp = s as *const u64;
+    let data = unsafe { (*s).data_ptr() };
+    let read = || loop {
+        let v = seq_begin(seqp);
+        let x = unsafe { std::ptr::read_volatile(&(*data).ctl_gen) };
+        if seq_valid(seqp, v) {
+            return x;
+        }
+    };
+    std::thread::sleep(Duration::from_millis(30));
+    let a = read();
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(read(), a, "nothing changed: the counter stands still");
+    let m = std::ffi::CString::new("learn.cancel").unwrap();
+    let p = std::ffi::CString::new("{}").unwrap();
+    let r = unsafe { perform_ffi::controllers::pe_controller_call(h, m.as_ptr(), p.as_ptr()) };
+    assert!(!r.is_null());
+    unsafe { pe_string_free(r) };
+    let end = Instant::now() + Duration::from_secs(1);
+    while read() == a && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(read() > a, "ctl_gen did not move after an edit");
+    unsafe { pe_destroy(h) };
 }

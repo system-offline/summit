@@ -53,6 +53,9 @@ pub struct PEFxFrame {
 pub struct PESharedData {
     pub frame: PEFrame,
     pub fx: PEFxFrame,
+    /// [akdecks] The Controllers change counter: moves when the controller state, monitor, map or port list may
+    /// have changed (read it, and call `state` / `monitor` only when it moved).
+    pub ctl_gen: u64,
 }
 
 /// The region: `SeqLock` is `repr(C)` (`seq` then the value), mapped by `PEShared` in the header.
@@ -78,7 +81,7 @@ fn fx_unit(u: &FxSnap) -> PEFxUnit {
 
 /// Everything the region holds, from one resolved frame. Allocation-free (runs on the audio thread).
 #[inline]
-pub fn to_shared(f: &Frame) -> PESharedData {
+pub fn to_shared(f: &Frame, ctl_gen: u64) -> PESharedData {
     let s = &f.snap;
     PESharedData {
         frame: to_frame(f),
@@ -89,15 +92,17 @@ pub fn to_shared(f: &Frame) -> PESharedData {
             _pad: [0; 7],
             colour_value: s.colour.value,
         },
+        ctl_gen,
     }
 }
 
 /// A region seeded with the engine's current frame, and its audio-thread publisher installed.
 pub fn install(e: &perform_engine::Engine) -> Arc<Region> {
-    let r = Arc::new(Region::new(to_shared(&e.frame())));
+    let g = e.controller_gen();
+    let r = Arc::new(Region::new(to_shared(&e.frame(), g.load(std::sync::atomic::Ordering::Acquire))));
     let w = r.clone();
     // single writer: only the audio thread calls the hook
-    e.set_frame_hook(Box::new(move |f: &Frame| w.write(to_shared(f))));
+    e.set_frame_hook(Box::new(move |f: &Frame| w.write(to_shared(f, g.load(std::sync::atomic::Ordering::Acquire)))));
     r
 }
 
