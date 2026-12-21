@@ -327,9 +327,37 @@ impl Shifter {
         let p2 = (self.phase + 0.5).rem_euclid(1.0);
         let a = self.ring.tap(2.0 + self.phase * self.win);
         let b = self.ring.tap(2.0 + p2 * self.win);
-        let ga = (std::f64::consts::PI * self.phase).sin().powi(2) as f32;
+        let ga = sin_pi_sq(self.phase) as f32;
         let gb = 1.0 - ga;
         [a[0] * ga + b[0] * gb, a[1] * ga + b[1] * gb]
+    }
+}
+
+/// [perf] sin²(π·φ) for φ in [0, 1] without a libm call: sin(πφ) = cos(π·u), u = φ − ½ in
+/// [−½, ½], by its Taylor series in w = (πu)² through w⁶ (Horner). Max error of sin(πφ) is the
+/// first dropped term, (π/2)¹⁴/14! < 6.5e-9 (below f32 resolution of the gain it feeds); tested
+/// against libm in `sin_pi_sq_error_bound`.
+#[inline]
+pub fn sin_pi_sq(phi: f64) -> f64 {
+    let u = phi - 0.5;
+    let w = std::f64::consts::PI * std::f64::consts::PI * u * u;
+    let c = 1.0
+        + w * (-1.0 / 2.0
+            + w * (1.0 / 24.0 + w * (-1.0 / 720.0 + w * (1.0 / 40320.0 + w * (-1.0 / 3628800.0 + w * (1.0 / 479001600.0))))));
+    c * c
+}
+
+#[cfg(test)]
+mod approx_tests {
+    #[test]
+    fn sin_pi_sq_error_bound() {
+        let mut worst = 0f64;
+        for i in 0..=1_000_000 {
+            let p = i as f64 / 1e6;
+            let want = (std::f64::consts::PI * p).sin().powi(2);
+            worst = worst.max((super::sin_pi_sq(p) - want).abs());
+        }
+        assert!(worst < 1.3e-8, "sin²(πφ) max error {worst:e}");
     }
 }
 

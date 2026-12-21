@@ -62,7 +62,7 @@ pub unsafe extern "C" fn pe_light_follow_grid(h: *const PEEngine, deck: i32, on:
         return std::ptr::null_mut();
     }
     if !(0..perform_lighting::DECKS as i32).contains(&deck) {
-        set_error(format!("deck must be 0..3, got {deck}"));
+        set_error(format!("deck must be 0..{}, got {deck}", perform_lighting::DECKS - 1));
         return std::ptr::null_mut();
     }
     let p = &*h;

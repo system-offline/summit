@@ -49,6 +49,12 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static A: Counting = Counting;
 
+/// Timing, allocation and page-fault counters are process-wide: run these tests one at a time.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// [perf] C / C++ allocations too (the key-lock stretcher is C++: its `new` / `malloc` bypass
 /// Rust's global allocator). libmalloc calls `malloc_logger` (the MallocStackLogging hook) on
 /// every allocation and free in every zone; count those while `WATCH` is set on this thread.
@@ -117,6 +123,7 @@ fn budget_us(frames: usize) -> f64 {
 /// processes on a busy machine don't fail it).
 #[test]
 fn audio_budget_1_2_4_8_decks() {
+    let _serial = serial();
     let optimised = !cfg!(debug_assertions);
     let mut rows = Vec::new();
     for &frames in &[128usize, 512] {
@@ -162,6 +169,7 @@ fn audio_budget_1_2_4_8_decks() {
 /// controls moving, sync, keylock, stems and FX (including switching effect kinds and a load).
 #[test]
 fn audio_thread_never_allocates_1_2_4_8_decks() {
+    let _serial = serial();
     czone::install();
     for &decks in &[1usize, 2, 4, 8] {
         for &frames in &[128usize, 512, 64, 1500] {
@@ -193,6 +201,7 @@ fn audio_thread_never_allocates_1_2_4_8_decks() {
 /// Where the time goes (print only): 4 decks, 128 frames, full load with one part off at a time.
 #[test]
 fn audio_cost_attribution() {
+    let _serial = serial();
     if cfg!(debug_assertions) {
         return;
     }
@@ -228,6 +237,7 @@ fn audio_cost_attribution() {
 #[test]
 #[ignore]
 fn debug_burst_phase() {
+    let _serial = serial();
     for (deck, sync) in [(0u8, false), (1, false), (2, false), (1, true), (2, true)] {
         let n = (deck + 1) as usize;
         let mut rig = Rig::with(n, Load { sync, ..FULL });
@@ -253,6 +263,7 @@ fn debug_burst_phase() {
 /// one idle deck as the difference between 4 active and 4 active + 4 loaded-but-paused decks.
 #[test]
 fn idle_decks_cost_nothing() {
+    let _serial = serial();
     if cfg!(debug_assertions) {
         return;
     }
@@ -296,6 +307,7 @@ fn idle_decks_cost_nothing() {
 /// with flush-to-zero on (engine default) vs off.
 #[test]
 fn denormal_tail_with_and_without_flush_to_zero() {
+    let _serial = serial();
     if cfg!(debug_assertions) {
         return;
     }
@@ -357,6 +369,7 @@ fn denormal_tail_with_and_without_flush_to_zero() {
 /// Flush-to-zero is on inside the render and restored after it.
 #[test]
 fn flush_to_zero_scoped_to_the_render() {
+    let _serial = serial();
     let before = perform_engine::dsp::ftz::is_on();
     let (mut core, _h) = common::core();
     let mut out = vec![0f32; 128];
@@ -372,6 +385,7 @@ fn flush_to_zero_scoped_to_the_render() {
 /// decks, full worst-case load (thread CPU time). Budget at 64 frames / 48 kHz, 8 decks.
 #[test]
 fn audio_matrix_frames_rates_decks() {
+    let _serial = serial();
     if cfg!(debug_assertions) {
         return;
     }
@@ -418,6 +432,7 @@ fn rusage() -> libc::rusage {
 /// thread is a syscall-sized stall; after load there must be none beyond the first touches.
 #[test]
 fn memory_and_page_faults_after_load() {
+    let _serial = serial();
     if cfg!(debug_assertions) {
         return;
     }
