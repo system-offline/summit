@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define PE_ABI_VERSION 3 /* [zerocopy] 3: pe_shared (PEShared region) */
+#define PE_ABI_VERSION 4 /* [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen */
 
 #define PE_OK 0
 #define PE_ERR_NULL (-1)   /* null handle */
@@ -237,6 +237,7 @@ typedef struct {
 typedef struct {
     PEFrame frame;
     PEFxFrame fx;
+    uint64_t ctl_gen; /* [akdecks] Controllers change counter: read state / monitor only when it moves */
 } PESharedData;
 
 typedef struct {

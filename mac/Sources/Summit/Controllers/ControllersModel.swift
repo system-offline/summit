@@ -46,12 +46,27 @@ final class CtlModel {
 
     func appear() {
         visible += 1
-        loadFilesOffMain()   // [aksearch] disk + engine catalogue reads were 75-110 ms on main on every show
-        demoIfRequested()
-        poll()
+        // [akdecks] Showing the screen reads nothing on main: the function list, built-in / saved maps, rekordbox's
+        // MIDI mapping list and the engine state are read on a background queue and applied when they differ (the
+        // switch to Controllers took 260 ms). Snapshots read at once (the demo needs them).
+        if PerformModel.isSnapshot {
+            if actions.isEmpty {
+                actions = (try? ControllerAPI.call(nil, "actions", as: [ControllerAction].self)) ?? []
+                builtin = (try? ControllerAPI.call(nil, "builtin", as: [ControllerMapDoc].self)) ?? []
+            }
+            loadSaved()
+            loadRekordboxList()
+            demoIfRequested()
+            poll()
+        } else {
+            loadInBackground()
+            pollInBackground()
+        }
         if timer == nil {
+            // [akdecks] The 10 Hz poll reads off the main thread (three engine JSON calls and a CoreMIDI port scan per
+            // tick were ~14 ms frames on an idle Controllers screen); only the changes are applied on main.
             timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
-                MainActor.assumeIsolated { CtlModel.shared.poll() }
+                MainActor.assumeIsolated { CtlModel.shared.pollInBackground() }
             }
         }
     }
@@ -73,6 +88,38 @@ final class CtlModel {
         if let a = actions.first(where: { $0.id == "deck.loop" }) { learn(a, deck: 1, params: .object(["beats": .number(4)])) }
     }
 
+    private struct ShowRead: Sendable {
+        var actions: [ControllerAction]?
+        var builtin: [ControllerMapDoc]?
+        var saved: [ControllerMapDoc] = []
+        var rekordbox: [RekordboxCSVFile] = []
+        var rekordboxError: String?
+    }
+    private func loadInBackground() {
+        let needActions = actions.isEmpty, dir = Self.dir
+        pollQueue.async {
+            var r = ShowRead()
+            if needActions {
+                r.actions = (try? ControllerAPI.call(nil, "actions", as: [ControllerAction].self)) ?? []
+                r.builtin = (try? ControllerAPI.call(nil, "builtin", as: [ControllerMapDoc].self)) ?? []
+            }
+            r.saved = Self.readSaved(dir)
+            do { r.rekordbox = try ControllerAPI.call(nil, "rekordbox.list", as: [RekordboxCSVFile].self) }
+            catch { r.rekordboxError = error.localizedDescription }
+            let read = r
+            RunLoop.main.perform(inModes: [.common]) {
+                MainActor.assumeIsolated {
+                    let m = CtlModel.shared
+                    if let a = read.actions, m.actions.isEmpty { m.actions = a; m.builtin = read.builtin ?? [] }
+                    if m.saved != read.saved { m.saved = read.saved }
+                    if m.rekordboxFiles != read.rekordbox { m.rekordboxFiles = read.rekordbox }
+                    if m.rekordboxError != read.rekordboxError { m.rekordboxError = read.rekordboxError }
+                }
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
+    }
+
     func disappear() {
         visible -= 1
         guard visible <= 0 else { return }
@@ -91,6 +138,79 @@ final class CtlModel {
         }
     }
 
+    /// What one background poll read (applied on main by `apply`).
+    private struct PollRead: Sendable {
+        var hadEngine = false
+        var state: ControllerEngineState?
+        var map: ControllerMapDoc??
+        var monitor: [ControllerMonitorEntry] = []
+        var link: ProLinkState??
+        var error: String?
+    }
+    @ObservationIgnored private let pollQueue = DispatchQueue(label: "summit.controllers.poll", qos: .userInitiated)
+    @ObservationIgnored private var pollInFlight = false
+    @ObservationIgnored private var lastGen: UInt64 = 0
+    @ObservationIgnored private var lastFullRead = 0.0
+
+    /// The timer's poll: the engine calls run on a background queue; at most one in flight.
+    func pollInBackground() {
+        guard !pollInFlight else { return }
+        let e = engine, since = lastSeq, rev = lastRevision, mapID = map?.id, wantLink = link?.running == true || link == nil
+        // [akdecks] The engine publishes a change counter in the shared region: no controller JSON while it stands
+        // still (a full read every 5 s as the fallback).
+        let now = CACurrentMediaTime()
+        if let e {
+            let g = e.controllerGen
+            if g == lastGen, state != nil, !wantLink, now - lastFullRead < 5 { return }
+            lastGen = g
+        }
+        lastFullRead = now
+        pollInFlight = true
+        pollQueue.async {
+            var r = PollRead()
+            if let e {
+                r.hadEngine = true
+                do {
+                    let st = try ControllerAPI.call(e, "state", as: ControllerEngineState.self)
+                    r.state = st
+                    if st.revision != rev || mapID != st.map.id { r.map = .some(try? ControllerAPI.call(e, "map.get", as: ControllerMapDoc.self)) }
+                    r.monitor = try ControllerAPI.call(e, "monitor", ["since": since], as: [ControllerMonitorEntry].self)
+                } catch { r.error = error.localizedDescription }
+            }
+            if wantLink { r.link = .some(try? ControllerAPI.call(nil, "prodjlink.state", as: ProLinkState.self)) }
+            let read = r
+            RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { CtlModel.shared.apply(read) } }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
+    }
+
+    private func apply(_ r: PollRead) {
+        pollInFlight = false
+        guard timer != nil else { return }   // hidden meanwhile
+        if r.hadEngine, engine != nil {
+            if let e = r.error { error = e }
+            if let st = r.state {
+                if st != state { state = st }
+                if case .some(let m) = r.map, st.revision != lastRevision || map?.id != st.map.id {
+                    let changed = lastRevision != nil && st.revision != lastRevision
+                    lastRevision = st.revision
+                    map = m
+                    if changed { autosave() }
+                }
+            }
+            let new = r.monitor.filter { $0.seq > lastSeq }
+            if let last = new.last {
+                lastSeq = last.seq
+                monitor.append(contentsOf: new)
+                if monitor.count > 60 { monitor.removeFirst(monitor.count - 60) }
+            }
+        } else if engine == nil, state != nil {
+            state = nil; map = nil; lastRevision = nil
+        }
+        if case .some(let l) = r.link, l != link { link = l }
+    }
+
+    /// Reads now on main (after a user action, so the screen shows its result at once).
     func poll() {
         if let e = engine {
             do {
@@ -184,39 +304,10 @@ final class CtlModel {
         } catch { self.error = error.localizedDescription }
     }
 
-    /// [aksearch] The action catalogue (first time), saved maps and the rekordbox mapping list, read on a background
-    /// queue; applied on the main run loop (common modes) when ready. Newer loads win.
-    private var loadGen = 0
-    func loadFilesOffMain() {
-        loadGen &+= 1
-        let gen = loadGen, needCatalogue = actions.isEmpty, dir = Self.dir
-        DispatchQueue.global(qos: .userInitiated).async {
-            let acts = needCatalogue ? ((try? ControllerAPI.call(nil, "actions", as: [ControllerAction].self)) ?? []) : nil
-            let bi = needCatalogue ? ((try? ControllerAPI.call(nil, "builtin", as: [ControllerMapDoc].self)) ?? []) : nil
-            let urls = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-            let saved = urls.filter { $0.pathExtension == "json" }
-                .compactMap { try? ControllerAPI.decodeMap(Data(contentsOf: $0)) }
-                .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-            var rb: [RekordboxCSVFile] = [], rbErr: String?
-            do { rb = try ControllerAPI.call(nil, "rekordbox.list", as: [RekordboxCSVFile].self) } catch { rbErr = error.localizedDescription }
-            nonisolated(unsafe) let r = (acts, bi, saved, rb, rbErr)
-            RunLoop.main.perform(inModes: [.common]) {
-                MainActor.assumeIsolated {
-                    let m = CtlModel.shared
-                    guard m.loadGen == gen else { return }
-                    if let a = r.0 { m.actions = a }
-                    if let b = r.1 { m.builtin = b }
-                    if m.saved != r.2 { m.saved = r.2 }
-                    if m.rekordboxFiles != r.3 { m.rekordboxFiles = r.3 }
-                    if m.rekordboxError != r.4 { m.rekordboxError = r.4 }
-                }
-            }
-        }
-    }
-
-    func loadSaved() {
-        let urls = (try? FileManager.default.contentsOfDirectory(at: Self.dir, includingPropertiesForKeys: nil)) ?? []
-        saved = urls.filter { $0.pathExtension == "json" }
+    func loadSaved() { saved = Self.readSaved(Self.dir) }
+    nonisolated private static func readSaved(_ dir: URL) -> [ControllerMapDoc] {
+        let urls = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        return urls.filter { $0.pathExtension == "json" }
             .compactMap { try? ControllerAPI.decodeMap(Data(contentsOf: $0)) }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }

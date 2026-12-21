@@ -118,7 +118,7 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
     func scheduleRefresh() {
         guard !scheduled else { return }
         scheduled = true
-        DispatchQueue.main.async { [weak self] in self?.refresh() }
+        onMainLoop { [weak self] in self?.refresh() }
     }
 
     struct Shown: Equatable {
@@ -135,7 +135,7 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
     func refresh() {
         scheduled = false
         withObservationTracking { apply() } onChange: { [weak self] in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.scheduleRefresh() } }
+            onMainLoop { self?.scheduleRefresh() }
         }
     }
 
@@ -286,13 +286,15 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
     }
 
     @objc private func doubleClicked() {
-        let i = table.clickedRow
+        let i = table.menuRow
+        table.menuRow = -1
         guard i >= 0, i < rows.count, case let .playlist(id, _) = rows[i], let p = playlists?.playlist(id), !p.isRekordboxMirror else { return }
         state.renaming = id
     }
 
     private func menuItems() -> [TrackMenuItem] {
-        let i = table.clickedRow
+        let i = table.menuRow
+        table.menuRow = -1
         guard i >= 0, i < rows.count, case let .playlist(id, _) = rows[i], let p = playlists?.playlist(id) else { return [] }
         var items: [TrackMenuItem] = [.action(PerfS.open) { [weak self] in self?.state.source = .playlist(id) }]
         if !p.isRekordboxMirror {
@@ -348,6 +350,7 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
         renamingRow = -1
         if !cancelled, !n.isEmpty, n != playlists?.playlist(id)?.name { playlists?.rename(id, to: n) }
         f.isEditable = false
+        f.isSelectable = false   // a label again (a selectable one answers a right-click with the text menu)
         refresh()
     }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
@@ -406,6 +409,13 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
 @MainActor
 final class SidebarTable: NSTableView {
     weak var owner: PerformSidebarView?
+    /// [aklower] The right-clicked row; NSTableView's `menu(for:)` (its highlight ring re-displays the list) skipped.
+    var menuRow = -1
+    override func menu(for event: NSEvent) -> NSMenu? {
+        menuRow = row(at: convert(event.locationInWindow, from: nil))
+        ContextRing.show(self, row: menuRow, menu: menu)
+        return menu
+    }
     private var area: NSTrackingArea?
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

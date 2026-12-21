@@ -141,10 +141,10 @@ final class SyncModel {
     func loadDevices() async {
         guard availability != .remote else { return }
         do {
-            devices = try await api.syncDeviceList()
-            availability = .available
+            Self.set(&devices, try await api.syncDeviceList())
+            Self.set(&availability, .available)
         } catch {
-            if isForbidden(error) { availability = .forbidden }
+            if isForbidden(error) { Self.set(&availability, .forbidden) }
         }
     }
 
@@ -167,14 +167,15 @@ final class SyncModel {
     }
 
     func loadPhone() async {
-        // [aksearch] Assign only on change: Settings polls this every 10 s and on every show; an equal write still
-        // invalidates every view that reads it (a whole-Settings layout).
-        do { let s = try await api.streamInfo(); if stream != s { stream = s }; if streamError != nil { streamError = nil } }
-        catch { let e = error.summitMessage; if streamError != e { streamError = e } }
+        // [akshell] Polled every few seconds: assign only real changes, so an idle Settings / Sync screen doesn't
+        // re-evaluate (and re-lay out) its sections on every poll.
+        do { Self.set(&stream, try await api.streamInfo()); Self.set(&streamError, nil) } catch { Self.set(&streamError, error.summitMessage) }
         guard api.isLocal else { return }
-        do { let l = try await api.lanStatus(); if lan != l { lan = l }; if lanError != nil { lanError = nil } }
-        catch { let e = error.summitMessage; if lanError != e { lanError = e } }
+        do { Self.set(&lan, try await api.lanStatus()); Self.set(&lanError, nil) } catch { Self.set(&lanError, error.summitMessage) }
     }
+
+    /// Writes only when the value changed (an @Observable write always notifies, even with the same value).
+    private static func set<T: Equatable>(_ v: inout T, _ new: T) { if v != new { v = new } }
 
     private func isForbidden(_ e: Error) -> Bool {
         if case .http(403, _)? = e as? SummitError { return true }

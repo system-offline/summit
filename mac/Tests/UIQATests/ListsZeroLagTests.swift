@@ -163,8 +163,10 @@ extension UIQA {
             UIQAEnv.setUp()
             TagsUITests.reset()
             defer { TagsUITests.reset(); BrowseModel.shared.filter = ""; UIHost.onScreen = false }
-            try await LibraryShellLayoutTests.withDefaults([TagPanelPrefs.openKey, "sidebar.collapsed"]) {
-                UserDefaults.standard.set(false, forKey: TagPanelPrefs.openKey)
+            let tagPanelSaved = (TagPanelPrefs.state.open, TagPanelPrefs.state.width)
+            defer { TagPanelPrefs.state.open = tagPanelSaved.0; TagPanelPrefs.state.width = tagPanelSaved.1 }
+            try await LibraryShellLayoutTests.withDefaults(["sidebar.collapsed"]) {
+                TagPanelPrefs.state.open = false
                 let m = PerformModel.shared
                 try await PerformLayoutTests.load(2)
                 let app = AppModel(route: Route(.library, "songs"), snapshot: true)
@@ -298,8 +300,10 @@ extension UIQA {
             UIQAEnv.setUp()
             TagsUITests.reset()
             defer { TagsUITests.reset() }
-            try await LibraryShellLayoutTests.withDefaults([TagPanelPrefs.openKey, "sidebar.collapsed"]) {
-                UserDefaults.standard.set(false, forKey: TagPanelPrefs.openKey)
+            let tagPanelSaved = (TagPanelPrefs.state.open, TagPanelPrefs.state.width)
+            defer { TagPanelPrefs.state.open = tagPanelSaved.0; TagPanelPrefs.state.width = tagPanelSaved.1 }
+            try await LibraryShellLayoutTests.withDefaults(["sidebar.collapsed"]) {
+                TagPanelPrefs.state.open = false
                 let m = PerformModel.shared
                 try await PerformLayoutTests.load(2)
                 let app = AppModel(route: Route(.perform), snapshot: true)
@@ -329,6 +333,11 @@ extension UIQA {
                 for s in targets {
                     let t = go(s), after = stall(0.8)
                     first.append("\(s.rawValue) \(String(format: "%.1f + stall %.1f", t, after))"); _ = go(.perform); h.pump(0.4)
+                    // [akplaylists] Playlists is prewarmed off screen at idle (was 110-290 ms + 115-220 ms stall; Dec 2026
+                    // optimized ~50 + 47). Guard 150 ms (target 50).
+                    if s == .playlists, Self.scale == 1, t + after > 150 {
+                        Issue.record("playlists first visit \(t) + stall \(after) ms (guard 150, target 50); prewarm \(PLGrower.steps) steps, worst \(PLGrower.worstStepMs) ms")
+                    }
                 }
                 if let secs = ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_SWITCHLOOP"].flatMap(Double.init) {
                     let end = Date().addingTimeInterval(secs)
@@ -342,7 +351,8 @@ extension UIQA {
                     }
                 }
                 let rv = targets.map { "\($0.rawValue) \(String(format: "%.1f", worst[$0] ?? 0))" }.joined(separator: ", ")
-                print("zerolag switches: first visits " + first.joined(separator: ", ") + "\n  revisits worst " + rv)
+                print("zerolag switches: first visits " + first.joined(separator: ", ") + "\n  revisits worst " + rv
+                      + String(format: "\n  playlists prewarm: %d steps, worst step %.1f ms", PLGrower.steps, PLGrower.worstStepMs))
                 for s in targets where (worst[s] ?? 0) > 16.7 * Self.scale * 3 {   // hard guard 50 ms; target 16.7 (printed)
                     Issue.record("revisit \(s.rawValue) \(worst[s] ?? 0) ms (guard 50, target 16.7)")
                 }

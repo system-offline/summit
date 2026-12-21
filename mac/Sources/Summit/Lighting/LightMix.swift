@@ -97,32 +97,27 @@ struct LightRoleMenu: View, Equatable {
         let role = face.role
         let live = role != .off
         let c = performDeckColor(deck)
-        Menu {
-            Section(L("light.mix.role", en: "This deck in the lights")) {
-                pick(.auto, LightMixText.auto)
-                pick(.primary, LightMixText.primary)
-                pick(.layer, LightMixText.layerChoice)
-                pick(.off, LightMixText.offChoice)
+        // [aklight] the chip is SwiftUI; the menu is native, built when it opens
+        LMenuButton(items: {
+            var r = [LMenu.header(L("light.mix.role", en: "This deck in the lights"))]
+            for (c, t) in [(Lighting.RoleChoice.auto, LightMixText.auto), (.primary, LightMixText.primary), (.layer, LightMixText.layerChoice), (.off, LightMixText.offChoice)] {
+                r.append(LMenu.item(t + (face.choice == c ? "  ✓" : "")) { m.setRole(deck, c) })
             }
-            Divider()
-            if face.held {
-                Button(LightMixText.release) { m.setHold(nil) }
-            } else {
-                Button(LightMixText.holdOn(deck)) { m.setHold(deck) }
-            }
-        } label: {
+            r.append(LMenu.divider)
+            r.append(face.held ? LMenu.item(LightMixText.release) { m.setHold(nil) } : LMenu.item(LightMixText.holdOn(deck)) { m.setHold(deck) })
+            return r
+        }) {
             HStack(spacing: 2) {
                 if face.held { Image(systemName: "pin.fill").font(.system(size: 7)) }
                 Text(face.tag ?? "·").font(Typo.label(8.5)).tracking(0.8).lineLimit(1)
                 if face.choice != .auto { Text("*").font(Typo.label(8.5)) }
             }
-            .foregroundStyle(role == .lead ? Tokens.ink : live ? c : Tokens.faint)
+            // [aklight] drawn as the SwiftUI Menu drew it (its label flattened to tinted text: no fill, no outline)
+            .foregroundStyle(Tokens.sign)
             .padding(.horizontal, 4).frame(height: 13)
-            .background(role == .lead ? c : .clear, in: RoundedRectangle(cornerRadius: 2))
-            .overlay { if role != .lead && live { RoundedRectangle(cornerRadius: 2).strokeBorder(c.opacity(0.55), lineWidth: 1) } }
             .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .fixedSize()
         .help(help(role))
     }
 
@@ -142,52 +137,4 @@ struct LightRoleMenu: View, Equatable {
     }
 }
 
-/// Lighting toolbar: who leads, who is blending in and how far, the layers; Hold pins the lead where it is.
-struct LightFollowIndicator: View {
-    /// [fixlight] Narrow toolbars: Hold as a pin icon (its tooltip says what it does).
-    var holdIconOnly = false
-    private var m: LightModel { LightModel.shared }
-    private var perf: PerformModel { PerformModel.shared }
-
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        let s = m.mix
-        HStack(spacing: 5) {
-            // [fixlight] Room for every deck's chip whatever the deck count, so Hold and what follows it stay put
-            // when you switch between 2 and 4 decks.
-            HStack(spacing: 5) {
-                ForEach(0..<max(2, min(perf.deckCount, Lighting.decks)), id: \.self) { d in chip(d, s) }
-            }
-            .frame(width: CGFloat(min(Lighting.decks, PerformModel.maxDecks)) * 25 - 5, alignment: .leading)   // [perf] the app shows up to maxDecks
-            Button { m.setHold(s.hold == nil ? s.lead : nil) } label: {
-                if holdIconOnly { Image(systemName: s.hold == nil ? "pin" : "pin.fill") }
-                else { Label(LightMixText.hold, systemImage: s.hold == nil ? "pin" : "pin.fill") }
-            }
-            .buttonStyle(FlatButtonStyle(.outline, active: s.hold != nil, compact: true))
-            .fixedSize()
-            .disabled(!m.isOn || (s.hold == nil && s.lead == nil))
-            .help(L("light.mix.hold.help", en: "Hold: keep the lights on the deck that leads now, whatever the mixer does. Press again to follow the mix."))
-        }
-        .help(L("light.mix.help", en: "The lights follow the mix by themselves. Filled = the deck leading the look; the bar = how far the next track's show is in; a dot = a layer on top. The lead moves when the bass does."))
-    }
-
-    @ViewBuilder private func chip(_ d: Int, _ s: LightMixState) -> some View {
-        let role = m.isOn ? s.roles[d] : .off
-        let c = performDeckColor(d)
-        ZStack(alignment: .bottomLeading) {
-            RoundedRectangle(cornerRadius: 2).fill(role == .lead ? c : .clear)
-            RoundedRectangle(cornerRadius: 2).strokeBorder(role == .off ? Tokens.lineSoft : c.opacity(role == .lead ? 1 : 0.6), lineWidth: 1)
-            if role == .second {
-                // how far its show is in: fills up to half the rig, then the bass swap hands it the lead
-                Rectangle().fill(c.opacity(0.8)).frame(width: 20 * s.blend, height: 3)
-            }
-            Text(performDeckLetter(d)).font(Typo.label(10))
-                .foregroundStyle(role == .lead ? Tokens.ink : role == .off ? Tokens.faint : c)
-                .frame(width: 20, height: 18)
-            if role == .layer { Circle().fill(c).frame(width: 4, height: 4).offset(x: 14, y: -12) }
-            if s.pending == d { RoundedRectangle(cornerRadius: 2).strokeBorder(Tokens.hi.opacity(0.9), lineWidth: 1) }
-        }
-        .frame(width: 20, height: 18)
-        .accessibilityLabel(performDeckLetter(d) + " " + (LightMixText.tag(s, d) ?? ""))
-    }
-}
+// [aklight2] The Lighting toolbar's follow indicator is AppKit: `LFollowChips` (LightControlBarView.swift).

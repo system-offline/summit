@@ -85,8 +85,7 @@ private struct DevicesSection: View {
                     Field(L("set.libroot")) {
                         HStack(spacing: 6) {
                             Image(systemName: "lock").font(.system(size: 10)).foregroundStyle(Tokens.faint)
-                            Text(SyncFmt.home(root)).font(Typo.mono(12)).foregroundStyle(Tokens.text).lineLimit(1).truncationMode(.middle)
-                                .textSelection(.enabled)
+                            SelectableLabel(text: SyncFmt.home(root), truncation: .byTruncatingMiddle)
                         }
                     }
                 }
@@ -137,8 +136,7 @@ private struct DevicesSection: View {
             HStack(spacing: Tokens.s2) {
                 HStack(spacing: 6) {
                     Image(systemName: "lock").font(.system(size: 10)).foregroundStyle(Tokens.faint)
-                    Text(SyncFmt.home(f.library_root)).font(Typo.mono(12)).foregroundStyle(Tokens.text).lineLimit(1).truncationMode(.middle)
-                        .textSelection(.enabled)
+                    SelectableLabel(text: SyncFmt.home(f.library_root), truncation: .byTruncatingMiddle)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 FlatButton(L("set.choose", en: "Choose…"), compact: true) { chooseFolder() }
@@ -212,7 +210,7 @@ private struct DevicesSection: View {
     func dep(_ name: String, _ what: String, ok: Bool, fix: String) -> some View {
         HStack(spacing: 6) {
             Text("\(name) (\(what)):").font(Typo.small).foregroundStyle(Tokens.muted)
-            Text(ok ? "✓" : "✗ \(fix)").font(Typo.mono(11)).foregroundStyle(ok ? Tokens.green : Tokens.danger).textSelection(.enabled)
+            SelectableLabel(text: ok ? "✓" : "✗ \(fix)", font: Typo.nsMono(11), color: NSColor(ok ? Tokens.green : Tokens.danger))
         }
     }
 

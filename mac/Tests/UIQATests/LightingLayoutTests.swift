@@ -245,13 +245,14 @@ struct LightingShots {
     @Test func shots() async throws {
         try await SharedStateGate.run {
         UIQAEnv.setUp()
+        SummitFonts.register()   // [aklight2] the app's fonts (UIQA runs on fallbacks otherwise)
         let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SUMMIT_UIQA_SHOTS"]!)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let prefix = ProcessInfo.processInfo.environment["SUMMIT_UIQA_SHOTS_PREFIX"] ?? ""
         let defaults = UserDefaults.standard
         defaults.set(Double(ProcessInfo.processInfo.environment["SUMMIT_UIQA_SHOTS_PANEL"] ?? "") ?? 420.0, forKey: "light.panelWidth")
         let sizes = ProcessInfo.processInfo.environment["SUMMIT_UIQA_SHOTS_SIZE"].map { s in
-            UIHost.fullScreenSizes.filter { Int($0.width) == Int(s) } } ?? UIHost.fullScreenSizes
+            ([CGSize(width: 1512, height: 982)] + UIHost.fullScreenSizes).filter { Int($0.width) == Int(s) } } ?? UIHost.fullScreenSizes   // [aklight2] + the user's 1512×982
         defer { LightEnergy.shared.set(.off); PerformModel.shared.deckCount = 2 }
         let screens = (ProcessInfo.processInfo.environment["SUMMIT_UIQA_SHOTS_SCREENS"] ?? "lighting").split(separator: ",").map(String.init)
         for screen in screens {
@@ -264,6 +265,13 @@ struct LightingShots {
                         app.library.apply(try UIQALibrary.payload())
                         let h = UIHost(size: size) { RootView().environment(app) }
                         h.pump(1.0)
+                        // [aklight2] SUMMIT_UIQA_SHOTS_LOAD=1: the test track on every deck (titles, keys, rig strips)
+                        if ProcessInfo.processInfo.environment["SUMMIT_UIQA_SHOTS_LOAD"] != nil {
+                            let m = PerformModel.shared
+                            for d in 0..<decks where !m.decks[d].loaded { try await m.loadFileForTesting(TestAudio.wav(), deck: d, id: "t\(d)") }
+                            if level != .off { LightEnergy.shared.set(level) }
+                            h.pump(1.0)
+                        }
                         if let w2 = ProcessInfo.processInfo.environment["SUMMIT_UIQA_SHOTS_PANEL2"].flatMap(Double.init) {
                             let w1 = defaults.double(forKey: "light.panelWidth")
                             defaults.set(w2, forKey: "light.panelWidth"); h.pump(0.3)

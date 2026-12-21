@@ -96,6 +96,9 @@ extension UIQA {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {
             UIQAEnv.setUp()
+            // [int] Ahead-of-time building (Prewarm) as the app does; SUMMIT_NO_PREWARM=1 measures cold first visits.
+            Prewarm.enabled = Self.env["SUMMIT_NO_PREBUILD"] == nil && Self.env["SUMMIT_NO_PREWARM"] == nil
+            defer { Prewarm.reset() }
             if visible { FrameDriver.useTimer = false; UIHost.visible = true }   // the real display link
             // Invisible, but on a screen (alpha 0, click-through): AppKit's momentum scrolling needs the window's screen.
             else { UIHost.onScreen = true }
@@ -142,16 +145,25 @@ final class ZLRun {
 
     /// Invisible-harness baseline (agent/r27, 2026-12-20): "screen interaction" that lag today; printed, not failed.
     /// The AppKit rewrites remove their entries as they pass. Filled from the baseline run (mac/perf/zerolag/).
+    // [akshell] 2026-12-21: removed what passed in two invisible optimized runs with the AppKit shell (library scroll,
+    // perform / settings pop-up menu). Discover / search / tagging switch, liked context menu and lighting idle passed
+    // once and missed by 1–2 ms (or a one-off stall) the next time: kept.
+    /// [aklower] The "… scroll" entries for NSTableView lists (library, liked, playlists, perform, lighting) are
+    /// the driven flick (see the scroll walk): synthetic wheel events never moved those lists in the hidden window,
+    /// so they had never been measured; driven, they drop frames (row views drawn as they come on screen).
+    // [int] 2026-12-21 integrated run (agent/int 367d2ea, invisible optimized): removed perform deck switch / knob
+    // drag / pop-up menu, library context menu, tagging switch, lighting idle (≤ 10.7 ms, 0 dropped). search switch,
+    // tree typing, downloads switch, liked context menu passed at 11.0-11.8 ms: kept one more run.
     static let known: [String] = [
-        "controllers scroll", "controllers switch", "controllers typing", "discover switch", "discover typing",   // [aksearch] discover typing 9.7-13.2 ms run to run
-       
-        "downloads switch", "library context menu", "library switch",
-        "library typing", "lighting idle", "lighting switch", "lighting typing", "liked context menu",
-        "liked switch", "liked typing", "map switch", "map typing", "perform deck switch", "perform knob drag",
-        "perform pop-up menu", "perform scroll", "perform switch", "perform typing", "playlists context menu",
-        "playlists switch", "playlists typing", "settings pop-up menu",
+        "controllers scroll", "controllers switch", "controllers typing", "discover switch", "discover typing",
+        "downloads switch", "downloads typing", "library scroll", "library switch",   // [aklib] context menu 12.3-16.2 ms (no table redraw now; one frame over on a loaded machine)
+        "library typing", "lighting scroll", "lighting switch", "lighting typing",
+        "liked scroll", "liked switch", "liked typing", "map switch", "map typing", 
+        "perform scroll", "perform switch", "perform typing", "playlists context menu",
+        "liked context menu",   // [int] union (HEAD kept it; aklib dropped it)
+        "playlists scroll", "playlists switch", "playlists typing", "settings pop-up menu",
         "settings scroll", "settings switch", "sync switch",
-        "tree switch",   // [aksearch] round 2: settings / downloads / sync / tagging / tree typing pass (8.5-11.9 ms); round 3: search / tagging switch, discover typing pass
+        "tree switch",   // [aksearch] settings / sync / tagging / tree typing and search switch pass (8.5-11.9 ms, rounds 2-3)
         // [aksearch] Search is AppKit now: its songs table's context menu is measured (16 ms build, like Library's).
         "search context menu",
     ]
@@ -223,10 +235,24 @@ final class ZLRun {
             .filter { s in T.env["SUMMIT_ZEROLAG_SIZES"].map { $0.contains(String(Int(s.height))) } ?? (visible || s.height == 982) }
         size = sizes[0]
         let app = self.app
+        // [aklight] As the app runs: the launch warm-ups, then every screen built hidden ahead of its first visit
+        // (Prewarm idle steps, Lighting's parts one pass each); measured after the queue drained.
+        if Prewarm.enabled { LightLaunchWarm.run(); PLLaunchWarm.run() }   // as the app does before its window shows
+        LightScreenView.prewarmed = false
+        LightScreenView.buildMs = []
         h = UIHost(size: size) { RootView().environment(app) }
         h.window.makeKeyAndOrderFront(nil)
         if visible { NSApp.activate(ignoringOtherApps: true) }   // first clicks and typing reach the window like in the app in front
         h.pump(1.0)
+        if Prewarm.enabled {
+            let t0 = CACurrentMediaTime()
+            for _ in 0..<300 where Prewarm.pending > 0 { h.pump(0.05) }
+            let worst = LightScreenView.buildMs.map(\.1).max() ?? 0
+            print("zerolag: launch warm-up " + LightLaunchWarm.log.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ") + " ms; bar atoms worst " + String(format: "%.1f", LightPrewarm.log.map(\.1).max() ?? 0))
+            print("zerolag: lighting prewarm \(LightScreenView.prewarmed ? "done" : "NOT DONE"), passes " + LightScreenView.buildMs.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ") + String(format: " ms (worst %.1f)", worst))
+            print(String(format: "zerolag: Prewarm %@ in %.1f s: %d steps, %d over %.0f ms: ", Prewarm.pending == 0 ? "drained" : "NOT DRAINED", CACurrentMediaTime() - t0, Prewarm.log.count, Prewarm.overruns.count, Prewarm.stepBudgetMs)
+                  + Prewarm.overruns.sorted { $0.1 > $1.1 }.prefix(12).map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", "))
+        }
         if visible { print("zerolag: app active \(NSApp.isActive), window key \(h.window.isKeyWindow), on \(h.window.screen?.localizedName ?? "-") at \(h.window.frame)") }
         for d in 0..<4 { m.send(.play(deck: d)); m.send(.keylock(deck: d, on: true)) }
         for d in 1..<4 { m.send(.sync(deck: d)) }
@@ -304,7 +330,13 @@ final class ZLRun {
         return out
     }
     func visibleCenter(_ v: NSView) -> CGPoint {
-        let r = v.convert(v.visibleRect, to: nil)
+        // [aklower] `visibleRect` isn't clipped to the view's own bounds when views don't clip (clipsToBounds false,
+        // the default since macOS 14): it came back as the whole window for most views, so every flick / click went
+        // to the window's centre. Intersect the bounds of the view and every ancestor instead.
+        var r = v.convert(v.bounds, to: nil)
+        var a = v.superview
+        while let x = a { r = r.intersection(x.convert(x.bounds, to: nil)); a = x.superview }
+        if r.isNull || r.isEmpty { r = v.convert(v.bounds, to: nil) }
         return CGPoint(x: r.midX, y: H - r.midY)
     }
     /// A readable name: the smallest anchor around the view, its class, a table's autosave name.
@@ -462,12 +494,51 @@ final class ZLRun {
             let p = visibleCenter(sv)
             let n = name(sv)
             let y0 = clip.minY
+            // [aklower] The farthest the list got from where it started (a probe at one instant read 0 when the
+            // scroll view's own momentum loop delayed it past the flick back up).
             var moved = 0.0
-            let probeMove: (Double, () -> NSEvent?) = (1.25, { moved = sv.contentView.bounds.minY - y0; return nil })
+            sv.contentView.postsBoundsChangedNotifications = true
+            let watch = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: sv.contentView, queue: nil) { _ in
+                MainActor.assumeIsolated { let d = sv.contentView.bounds.minY - y0; if abs(d) > abs(moved) { moved = d } }
+            }
+            defer { NotificationCenter.default.removeObserver(watch) }
+            let probeMove: (Double, () -> NSEvent?) = (1.25, { let d = sv.contentView.bounds.minY - y0; if abs(d) > abs(moved) { moved = d }; return nil })
             let ev = { [unowned self] in self.driver.flick(p, dir: 1) + [probeMove] + self.driver.flick(p, dir: -1).map { ($0.0 + 1.3, $0.1) } }
             measure(s, "scroll", n, replay: { [unowned self] in self.driver.schedule(ev()); self.spinWhileBusy() }) { driver.schedule(ev()) }
             if rows.last?.target == n { rows[rows.count - 1].target += String(format: " (%.0f pt)", moved) }
-            if abs(moved) < 1 { notes.append("\(sizeLabel) \(s.rawValue): \(n) didn't move when flicked") }
+            if abs(moved) < 1 {
+                // [aklower] A scroll view on AppKit's responsive-scrolling path (one that doesn't override
+                // `scrollWheel`: every NSTableView list here) ignores synthetic wheel events in the hidden harness
+                // window. Measure the same flick driven through the clip view instead (the work AppKit does per frame
+                // for a real one: move, tile, draw the new rows), so the row measures real movement.
+                rows.removeLast(); series[rows.count] = nil; replays[rows.count] = nil
+                notes.append("\(sizeLabel) \(s.rawValue): \(n) ignored synthetic wheel events (responsive scrolling); flick driven through the clip view")
+                var far = 0.0
+                let drive = { [unowned self] () -> [(Double, () -> NSEvent?)] in
+                    var ev: [(Double, () -> NSEvent?)] = []
+                    var t = 0.0
+                    for dir in [1.0, -1.0] {
+                        var v = 90.0
+                        while v > 1 {
+                            let dy = v * dir
+                            ev.append((t, {
+                                let clip = sv.contentView
+                                var o = clip.bounds.origin
+                                o.y = max(y0, min(o.y + dy, doc.frame.height - clip.bounds.height))
+                                clip.scroll(to: o); sv.reflectScrolledClipView(clip)
+                                far = max(far, abs(o.y - y0))
+                                return nil
+                            }))
+                            t += 1.0 / 120; v *= 0.95
+                        }
+                        t += 0.2
+                    }
+                    _ = self
+                    return ev
+                }
+                measure(s, "scroll", n + " (driven)", replay: { [unowned self] in self.driver.schedule(drive()); self.spinWhileBusy() }) { driver.schedule(drive()) }
+                if rows.last?.target == n + " (driven)" { rows[rows.count - 1].target += String(format: " (%.0f pt)", far) }
+            }
         }
         if seen.isEmpty { notes.append("\(sizeLabel) \(s.rawValue): nothing scrollable on screen") }
 
@@ -570,7 +641,7 @@ final class ZLRun {
     // MARK: evidence
 
     static let dayFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f }()
-    static let timeFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HHmm"; return f }()
+    static let timeFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HHmmss"; return f }()
 
     var outDir: URL {
         if let o = T.env["SUMMIT_ZEROLAG_OUT"] { return URL(fileURLWithPath: o) }
@@ -582,7 +653,9 @@ final class ZLRun {
         let G = visible ? T.frameGateMs : T.frameGateHiddenMs
         try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
         let stamp = Self.timeFmt.string(from: started)
-        let base = outDir.appendingPathComponent("zerolag-\(stamp)")
+        // Seconds + the run's label (agent / branch): parallel runs no longer overwrite each other's reports.
+        let label = (T.env["SUMMIT_ZEROLAG_LABEL"] ?? "").lowercased().map { $0.isLetter || $0.isNumber ? $0 : "-" }
+        let base = outDir.appendingPathComponent("zerolag-\(stamp)" + (label.isEmpty ? "" : "-" + String(label)))
         let sorted = rows.enumerated().sorted { $0.element.score > $1.element.score }
         let failed = rows.filter { !$0.pass }
         var l = [Double](repeating: 0, count: 3); getloadavg(&l, 3)

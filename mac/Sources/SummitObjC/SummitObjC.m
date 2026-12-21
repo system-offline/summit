@@ -21,18 +21,16 @@ void SummitLogObjCExceptions(void) { previous = objc_setExceptionPreprocessor(su
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 static NSMutableDictionary<NSString *, NSNumber *> *traceCounts;
-static NSMutableDictionary<NSString *, NSString *> *traceStacks;
+static NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *traceStacks;
 static void traceBump(NSString *kind, id view) {
     if (![NSThread isMainThread]) return;
     NSString *k = [NSString stringWithFormat:@"%@:%@", kind, NSStringFromClass([view class])];
     traceCounts[k] = @(traceCounts[k].integerValue + 1);
-    // [aksearch] Stacks only when asked (UIQA_STACKS): callStackSymbols symbolicates on the main thread (20-60 ms the first
-    // time per class), which the zero-lag proof measured as app lag (e.g. "typing" hangs in becomeFirstResponder).
-    static int wantStacks = -1;
-    if (wantStacks < 0) { const char *lt = getenv("SUMMIT_LAYOUT_TRACE"); wantStacks = getenv("UIQA_STACKS") != NULL || (lt && strcmp(lt, "stacks") == 0); }
-    if (wantStacks && !traceStacks[k]) {
-        NSArray *s = [NSThread callStackSymbols];
-        traceStacks[k] = [[s subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)28, s.count))] componentsJoinedByString:@"\n"];
+    // [akshell] Raw return addresses only (microseconds); symbolicated when a report asks for them. Symbolicating
+    // here (20–150 ms of dladdr per new view class) showed up as hangs in the timing suites (top-bar search focus).
+    if (!traceStacks[k]) {
+        NSArray<NSNumber *> *s = [NSThread callStackReturnAddresses];
+        traceStacks[k] = [s subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)28, s.count))];
     }
 }
 static void (*origNeedsLayout)(id, SEL, BOOL);
@@ -51,5 +49,18 @@ void SummitLayoutTraceInstall(void) {
     });
 }
 NSDictionary<NSString *, NSNumber *> *SummitLayoutTraceCounts(void) { return traceCounts ? [traceCounts copy] : @{}; }
-NSDictionary<NSString *, NSString *> *SummitLayoutTraceStacks(void) { return traceStacks ? [traceStacks copy] : @{}; }
+#include <execinfo.h>
+NSDictionary<NSString *, NSString *> *SummitLayoutTraceStacks(void) {
+    NSMutableDictionary<NSString *, NSString *> *out = [NSMutableDictionary new];
+    [traceStacks enumerateKeysAndObjectsUsingBlock:^(NSString *k, NSArray<NSNumber *> *a, BOOL *stop) {
+        void *frames[28]; int n = (int)MIN(a.count, (NSUInteger)28);
+        for (int i = 0; i < n; i++) frames[i] = (void *)a[i].unsignedLongValue;
+        char **sym = backtrace_symbols(frames, n);
+        NSMutableArray *lines = [NSMutableArray new];
+        for (int i = 0; i < n; i++) [lines addObject:@(sym[i])];
+        free(sym);
+        out[k] = [lines componentsJoinedByString:@"\n"];
+    }];
+    return out;
+}
 void SummitLayoutTraceReset(void) { [traceCounts removeAllObjects]; [traceStacks removeAllObjects]; }
