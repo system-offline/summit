@@ -294,3 +294,71 @@ mod quiet_tests {
         }
     }
 }
+
+/// [perf] Flush-to-zero for the render: denormal floats (< 1.2e-38, −758 dBFS) become 0 in every
+/// float op on this thread while a render runs (arm64 FPCR.FZ; x86 MXCSR FTZ|DAZ), so a reverb or
+/// filter tail decaying into silence never hits slow subnormal paths (and the C++ stretcher
+/// running inside the render inherits it). Saved and restored around the render: the caller's
+/// thread is left as it was.
+pub mod ftz {
+    /// Set FZ; returns the previous control word for `leave`.
+    #[inline]
+    pub fn enter() -> u64 {
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            let v: u64;
+            std::arch::asm!("mrs {}, fpcr", out(reg) v, options(nomem, nostack, preserves_flags));
+            let n = v | (1 << 24);
+            if n != v {
+                std::arch::asm!("msr fpcr, {}", in(reg) n, options(nomem, nostack, preserves_flags));
+            }
+            v
+        }
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            let mut v: u32 = 0;
+            std::arch::asm!("stmxcsr [{}]", in(reg) &mut v, options(nostack, preserves_flags));
+            let n = v | 0x8040;
+            if n != v {
+                std::arch::asm!("ldmxcsr [{}]", in(reg) &n, options(nostack, preserves_flags));
+            }
+            v as u64
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        0
+    }
+
+    /// Restore the control word `enter` returned.
+    #[inline]
+    pub fn leave(prev: u64) {
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            std::arch::asm!("msr fpcr, {}", in(reg) prev, options(nomem, nostack, preserves_flags));
+        }
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            let v = prev as u32;
+            std::arch::asm!("ldmxcsr [{}]", in(reg) &v, options(nostack, preserves_flags));
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        let _ = prev;
+    }
+
+    /// Whether flush-to-zero is on for this thread now (tests).
+    pub fn is_on() -> bool {
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            let v: u64;
+            std::arch::asm!("mrs {}, fpcr", out(reg) v, options(nomem, nostack, preserves_flags));
+            v & (1 << 24) != 0
+        }
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            let mut v: u32 = 0;
+            std::arch::asm!("stmxcsr [{}]", in(reg) &mut v, options(nostack, preserves_flags));
+            v & 0x8040 == 0x8040
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        false
+    }
+}

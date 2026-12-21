@@ -11,7 +11,17 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::common::*;
+use super::common::{render, unity_mixer};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// [perf] The rig's engine rate (tracks are decoded at the engine rate, as in the app).
+pub static RIG_SR: AtomicU32 = AtomicU32::new(48000);
+pub fn rig_sr() -> u32 {
+    RIG_SR.load(Ordering::Relaxed)
+}
+fn secs(s: f64) -> usize {
+    (s * rig_sr() as f64) as usize
+}
 use perform_engine::command::EqBand;
 use perform_engine::core::{Core, CoreHandle, Msg};
 use perform_engine::fx::{ColourKind, FxKind, MASTER, PART_DRUMS, PART_VOCALS};
@@ -25,7 +35,7 @@ pub const LEN_S: f64 = 40.0;
 /// three stems (vocals = pad, drums = kick + hats, bass).
 pub fn music(seed: u32) -> (Vec<f32>, [Vec<f32>; 3]) {
     let n = secs(LEN_S);
-    let sr = SR as f64;
+    let sr = rig_sr() as f64;
     let beat = 60.0 / BPM;
     let mut x = 0x9E37_79B9u32 ^ seed.wrapping_mul(2654435761);
     let (mut voc, mut drm, mut bas) = (vec![0f32; 2 * n], vec![0f32; 2 * n], vec![0f32; 2 * n]);
@@ -73,19 +83,21 @@ pub const FULL: Load = Load { keylock: true, fx: true, stems: true, sync: true, 
 
 /// One core with `decks` (1..=DECKS) playing under `load`; the rest empty.
 pub fn loaded_core(decks: usize, seed: u32, load_: Load) -> (Core, CoreHandle) {
-    let (mut core, mut h) = core();
+    let (mut core, mut h) = Core::new(rig_sr());
+    core.set_measure(false);
     unity_mixer(&mut h);
     let mut tracks = Vec::new();
     for d in 0..decks {
         let (mix, stems) = music(seed + d as u32);
-        load(&mut h, d as u8, mix, Some(BPM + 2.0 * d as f64));
+        let t = Arc::new(perform_engine::Track::from_samples(mix, rig_sr(), Some(BPM + 2.0 * d as f64)));
+        h.send(Msg::Load { deck: d as u8, track: t, gen: d as u64 + 1 }).unwrap();
         tracks.push(stems);
     }
     render(&mut core, 256);
     core.set_meters(load_.meters);
     core.set_keylock_stagger(load_.stagger);
     for (d, s) in tracks.iter().enumerate().filter(|_| load_.stems) {
-        let set = Arc::new(StemSet::from_f32([&s[0], &s[1], &s[2]], SR, "t"));
+        let set = Arc::new(StemSet::from_f32([&s[0], &s[1], &s[2]], rig_sr(), "t"));
         h.send(Msg::Stems { deck: d as u8, gen: d as u64 + 1, set }).unwrap();
     }
     let mut cmds = vec![Command::ColourSelect { kind: ColourKind::Space }];
@@ -216,7 +228,7 @@ pub fn measure_with(decks: usize, frames: usize, secs_audio: f64, l: Load) -> St
         rig.twiddle();
         rig.callback(&mut out);
     }
-    let blocks = (secs_audio * SR as f64 / frames as f64) as usize;
+    let blocks = (secs_audio * rig_sr() as f64 / frames as f64) as usize;
     let mut t = Vec::with_capacity(blocks);
     let mut w = Vec::with_capacity(blocks);
     for _ in 0..blocks {

@@ -96,6 +96,10 @@ struct PerformControllerPanel: View {
             row(PerfS.device, model.audioOn ? PerfS.deviceName(o.device) ?? PerfS.noSoundOutput : "—")
             row(PerfS.sampleRate, o.sampleRate > 0 ? "\(o.sampleRate / 1000).\(o.sampleRate % 1000 / 100) kHz" : "—")
             row(PerfS.buffer, o.bufferFrames.map { "\($0) fr · \(String(format: "%.1f", Double($0) / Double(max(o.sampleRate, 1)) * 1000)) ms" } ?? "—")
+            // [perf] Why the buffer is larger than asked (96 kHz minimum): one plain line.
+            if let n = o.bufferNote {
+                Text(n).font(Typo.body(11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).help(n)
+            }
             row(PerfS.audioLoad, String(format: "%.0f%% (%@ %.0f%%)", o.load * 100, PerfS.worst, o.loadMax * 100))
             if o.resampling { row(PerfS.resampling, PerfS.yes) }
             row(PerfS.switches, "\(o.switches)")

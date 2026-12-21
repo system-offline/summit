@@ -16,8 +16,19 @@ use crate::grid::GridSet;
 /// Largest block rendered in one go; longer requests are split.
 pub const MAX_BLOCK: usize = 1024;
 
+/// [perf] Most sub-blocks one render is split into for timed controller events; events beyond
+/// that share the last split's offset (bounded cost: ≤ 8 block setups per callback).
+pub const MAX_SPLITS: usize = 8;
+/// [perf] Timed events held per render; a burst beyond this applies at the buffer start.
+const EV_CAP: usize = 64;
+
 pub enum Msg {
     Cmd(Command),
+    /// [perf] A controller command stamped with the host time (seconds, `state::host_seconds`)
+    /// its MIDI/HID event arrived. The render applies it at the matching sample of the block, so
+    /// input-to-audio latency is a constant one buffer instead of "whenever the next buffer
+    /// starts" (0..1 buffer of jitter).
+    At(Command, f64),
     Load { deck: u8, track: Arc<Track>, gen: u64 },
     /// Stems for the track loaded with `gen` (ignored if the deck has moved on). The sender keeps
     /// a reference (`stems::keep`), so the audio thread never frees a set.
@@ -95,6 +106,18 @@ pub struct Core {
     rx: Consumer<Msg>,
     garbage: Producer<Garbage>,
     snap_in: triple_buffer::Input<Snapshot>,
+    snap_seq: Arc<crate::seqlock::SeqLock<Snapshot>>,
+    /// [perf] Host time (s) of this callback's buffer, from the device (`set_host_time`), else
+    /// read at render start.
+    host_now: Option<f64>,
+    /// [perf] Timed commands for later in the current render: (frame offset, command), in
+    /// offset order, at most `MAX_SPLITS` distinct offsets.
+    ev: [Option<(u32, Command)>; EV_CAP],
+    n_ev: usize,
+    /// [perf] Events stamped after this render's start (they belong to the next buffer), with
+    /// any untimed commands queued behind them (time NaN), in order.
+    carry: [Option<(f64, Command)>; EV_CAP],
+    n_carry: usize,
     buf: [Vec<f32>; DECKS],
     measure: bool,
     /// Tempo master deck (CDJ MASTER); picked automatically when none is set or it stops.
@@ -122,6 +145,8 @@ pub struct Core {
     mbuf: Vec<f32>,
     /// [perf] Engine output frame at the start of the block being rendered (decks' clock).
     block_clock: u64,
+    /// [perf] Flush denormals to zero during the render (A/B switch; on by default).
+    ftz: bool,
 }
 
 /// [fx] Stem lanes → units, with each unit's clock advanced per chunk.
@@ -148,6 +173,8 @@ pub struct CoreHandle {
     pub tx: Producer<Msg>,
     pub garbage: Consumer<Garbage>,
     pub snap: triple_buffer::Output<Snapshot>,
+    /// [perf] The same snapshot through a seqlock: any thread reads it without a lock.
+    pub snap_shared: Arc<crate::seqlock::SeqLock<Snapshot>>,
     /// [rec] The recording tap's shared side.
     pub rec: Arc<crate::record::TapShared>,
 }
@@ -160,9 +187,24 @@ impl CoreHandle {
         c.validate()?;
         self.send(Msg::Cmd(c))
     }
+    /// [perf] A controller command stamped with its event's host time (`state::host_seconds`):
+    /// applied at the matching sample, one buffer after it happened.
+    pub fn command_at(&mut self, c: Command, host_s: f64) -> Result<(), String> {
+        c.validate()?;
+        self.send(Msg::At(c, host_s))
+    }
     pub fn snapshot(&mut self) -> Snapshot {
         *self.snap.read()
     }
+    /// [perf] Move out what the audio thread has finished with, to free after releasing any lock.
+    pub fn take_garbage(&mut self) -> Vec<Garbage> {
+        let mut v = Vec::new();
+        while let Ok(t) = self.garbage.pop() {
+            v.push(t);
+        }
+        v
+    }
+
     /// Drop tracks the audio thread has finished with (here, off the audio thread).
     pub fn collect_garbage(&mut self) {
         while let Ok(t) = self.garbage.pop() {
@@ -176,8 +218,10 @@ impl Core {
         let (tx, rx) = RingBuffer::new(1024);
         let (gtx, grx) = RingBuffer::new(64);
         let (snap_in, snap_out) = triple_buffer::triple_buffer(&Snapshot::default());
+        let snap_seq = Arc::new(crate::seqlock::SeqLock::new(Snapshot::default()));
         let sr = sample_rate as f32;
         let (xa, xb) = crossfader_gains(0.5);
+        let _ = crate::state::host_seconds(0); // [perf] timebase cached off the audio thread
         let mut core = Core {
             sr: sample_rate,
             decks: std::array::from_fn(|_| Deck::new(sample_rate)),
@@ -201,6 +245,12 @@ impl Core {
             rx,
             garbage: gtx,
             snap_in,
+            snap_seq: snap_seq.clone(),
+            host_now: None,
+            ev: [None; EV_CAP],
+            n_ev: 0,
+            carry: [None; EV_CAP],
+            n_carry: 0,
             buf: std::array::from_fn(|_| vec![0.0; 2 * MAX_BLOCK]),
             measure: true,
             master: None,
@@ -220,13 +270,14 @@ impl Core {
             meters: { let _ = crate::fidelity::FX_HOOK.set(crate::fx::fidelity_items); crate::meter::Meters::new(sample_rate) },
             mbuf: vec![0.0; 2 * MAX_BLOCK],
             block_clock: 0,
+            ftz: true,
         };
         for (d, deck) in core.decks.iter_mut().enumerate() {
             deck.index = d;
         }
         core.publish();
         let rec = core.rec.shared();
-        (core, CoreHandle { tx, garbage: grx, snap: snap_out, rec })
+        (core, CoreHandle { tx, garbage: grx, snap: snap_out, snap_shared: snap_seq, rec })
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -675,11 +726,82 @@ impl Core {
         }
     }
 
-    fn drain(&mut self) {
+    /// [perf] Frame offset in this render (of `total` frames, starting at host time `now`) for an
+    /// event at host time `t`: the same position it had in the previous buffer period, i.e. a
+    /// constant latency of one buffer. Late events (older than a period) apply at 0.
+    fn event_offset(&self, t: f64, now: f64, total: usize) -> usize {
+        let ago = ((now - t) * self.sr as f64).round();
+        if !(ago >= 0.0) {
+            return total.saturating_sub(1); // (future events are carried to the next render)
+        }
+        (total as f64 - ago).clamp(0.0, total.saturating_sub(1) as f64) as usize
+    }
+
+    /// [perf] Hold `c` until frame `off` of this render (order kept: offsets never go backwards).
+    fn defer(&mut self, c: Command, off: usize) {
+        let last = if self.n_ev > 0 { self.ev[self.n_ev - 1].map(|e| e.0 as usize).unwrap_or(0) } else { 0 };
+        let mut off = off.max(last);
+        if off == 0 {
+            return self.handle(c);
+        }
+        if self.n_ev == EV_CAP {
+            return self.handle(c); // a burst far beyond any controller's rate: apply now
+        }
+        let mut distinct = 0;
+        let mut prev = usize::MAX;
+        for e in self.ev[..self.n_ev].iter().flatten() {
+            if e.0 as usize != prev {
+                distinct += 1;
+                prev = e.0 as usize;
+            }
+        }
+        if distinct >= MAX_SPLITS && off != last {
+            off = last; // merge into the last split
+        }
+        self.ev[self.n_ev] = Some((off as u32, c));
+        self.n_ev += 1;
+    }
+
+    /// [perf] Route one command: `t` NaN = untimed (after whatever timed events precede it).
+    fn timed(&mut self, c: Command, t: f64, now: f64, total: usize) {
+        let future = t > now; // happened after this buffer started: next buffer's
+        if (future || (t.is_nan() && self.n_carry > 0)) && self.n_carry < EV_CAP {
+            self.carry[self.n_carry] = Some((t, c));
+            self.n_carry += 1;
+            return;
+        }
+        if t.is_nan() {
+            if self.n_ev > 0 {
+                let off = self.ev[self.n_ev - 1].map(|e| e.0 as usize).unwrap_or(0);
+                self.defer(c, off); // after the timed events queued before it
+            } else {
+                self.handle(c);
+            }
+        } else {
+            let off = self.event_offset(t, now, total);
+            self.defer(c, off);
+        }
+    }
+
+    /// [perf] The device's host time (seconds) for the buffer about to be rendered.
+    pub fn set_host_time(&mut self, host_s: f64) {
+        self.host_now = Some(host_s);
+    }
+
+    fn drain(&mut self, total: usize) {
+        let now = self.host_now.take().unwrap_or_else(|| crate::state::host_seconds(crate::state::host_ticks()));
+        // Events held over from the last render first (they happened after its start).
+        let held = self.n_carry;
+        self.n_carry = 0;
+        for i in 0..held {
+            if let Some((t, c)) = self.carry[i].take() {
+                self.timed(c, t, now, total);
+            }
+        }
         while let Ok(m) = self.rx.pop() {
             match m {
-                Msg::Cmd(c) => self.handle(c),
-                Msg::Load { deck, track, gen } => {
+                Msg::Cmd(c) => self.timed(c, f64::NAN, now, total),
+                Msg::At(c, t) => self.timed(c, t, now, total),                Msg::Load { deck, track, gen } => {
                     if (deck as usize) < DECKS {
                         self.decks[deck as usize].load(track, gen);
                         self.decks[deck as usize].key = -1; // a Key command follows when known
@@ -794,13 +916,37 @@ impl Core {
     /// channel fader and crossfader) into `stems` (each as long as `out`). This is the signal an
     /// external mixer (XDJ-AZ in PC mode) gets per channel; the fidelity harness records it.
     /// `stems[d]` gets deck d (fewer slices than decks: the rest are skipped).
-    pub fn render_with_stems(&mut self, out: &mut [f32], mut stems: Option<&mut [&mut [f32]]>) {
+    pub fn render_with_stems(&mut self, out: &mut [f32], stems: Option<&mut [&mut [f32]]>) {
+        if self.ftz {
+            let prev = crate::dsp::ftz::enter();
+            self.render_inner(out, stems);
+            crate::dsp::ftz::leave(prev);
+        } else {
+            self.render_inner(out, stems);
+        }
+    }
+
+    /// [perf] A/B only: render without flush-to-zero (denormals at full IEEE behaviour).
+    pub fn set_flush_to_zero(&mut self, on: bool) {
+        self.ftz = on;
+    }
+
+    fn render_inner(&mut self, out: &mut [f32], mut stems: Option<&mut [&mut [f32]]>) {
         let t0 = if self.measure { Some(Instant::now()) } else { None };
-        self.drain();
         let total = out.len() / 2;
+        self.drain(total);
         let mut done = 0;
+        let mut k = 0;
         while done < total {
-            let n = MAX_BLOCK.min(total - done);
+            // [perf] Timed controller events due at this frame, then render up to the next one.
+            while k < self.n_ev && self.ev[k].is_some_and(|e| e.0 as usize <= done) {
+                if let Some((_, c)) = self.ev[k].take() {
+                    self.handle(c);
+                }
+                k += 1;
+            }
+            let next = if k < self.n_ev { self.ev[k].map(|e| e.0 as usize).unwrap_or(total) } else { total };
+            let n = MAX_BLOCK.min(next.min(total) - done);
             self.block_clock = self.frames_total + done as u64;
             self.render_block(&mut out[2 * done..2 * (done + n)], n);
             if let Some(st) = stems.as_mut() {
@@ -810,6 +956,12 @@ impl Core {
             }
             done += n;
         }
+        for i in k..self.n_ev {
+            if let Some((_, c)) = self.ev[i].take() {
+                self.handle(c); // (only for an empty render)
+            }
+        }
+        self.n_ev = 0;
         self.take_garbage();
         self.frames_total += total as u64;
         if let Some(t0) = t0 {
@@ -1066,6 +1218,7 @@ impl Core {
             colour: self.colour_snap(),
             meters: self.meters.snap(),
         };
+        self.snap_seq.write(snap);
         self.snap_in.write(snap);
     }
 }

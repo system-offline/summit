@@ -2,3 +2,9 @@
 # The PyO3 crate builds against Summit's venv Python (3.11+, abi3) when run through plain cargo.
 # maturin and explicit PYO3_PYTHON settings take precedence.
 PYO3_PYTHON = { value = "../.venv/bin/python", relative = true }
+
+# [perf] Apple Silicon: tune codegen for the M-series cores (NEON is baseline on aarch64 already;
+# this adds the M1+ ISA extensions (fp16, dotprod, rdm, crc, ...) and M1 scheduling). Every Mac
+# Summit supports is M1 or newer. Only the aarch64-apple-darwin target: Android builds are unaffected.
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "target-cpu=apple-m1"]

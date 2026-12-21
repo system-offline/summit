@@ -508,3 +508,75 @@ fn pause_api_round_trip() {
     call("analysis.pause", serde_json::json!({"on": false}));
     assert_eq!(call("analysis.status", serde_json::json!({}))["paused"], false);
 }
+
+/// [perfwave] Records the worker's QoS class and how many tracks run at once.
+struct Probe {
+    qos: Arc<std::sync::Mutex<Vec<u32>>>,
+    live: Arc<AtomicUsize>,
+    peak: Arc<AtomicUsize>,
+    runs: Arc<AtomicUsize>,
+}
+impl Analyzer for Probe {
+    fn kind(&self) -> &str {
+        "beatgrid"
+    }
+    fn version(&self) -> u32 {
+        3
+    }
+    fn wants_pcm(&self) -> bool {
+        false
+    }
+    fn run(&self, _input: Input<'_>, _cx: &Context<'_>) -> Result<Output, String> {
+        #[cfg(target_os = "macos")]
+        {
+            extern "C" {
+                fn qos_class_self() -> u32;
+            }
+            // SAFETY: reads the calling thread's QoS class.
+            self.qos.lock().unwrap().push(unsafe { qos_class_self() });
+        }
+        let n = self.live.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(n, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        self.live.fetch_sub(1, Ordering::SeqCst);
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        Ok(Output::Nothing)
+    }
+}
+
+/// [perfwave] Analysis is offline, low priority, parallel across tracks and cached once: the workers run at
+/// QOS_CLASS_BACKGROUND (below the UI and the audio thread), 2 workers analyse 2 tracks at the same time, and a
+/// track done at the analyzer's version is not queued again.
+#[test]
+fn workers_are_background_parallel_and_cache_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = dir.path().join("m");
+    common::write_wav(&music.join("A/One.wav"), 3.0, 440.0);
+    common::write_wav(&music.join("A/Two.wav"), 3.0, 550.0);
+    let core = Core::open(dir.path().join("core.db")).unwrap();
+    core.scanner.options.lock().unwrap().min_duration_ms = 1000;
+    let f = core.db.write(|c| library::add_watch_folder(c, music.to_str().unwrap())).unwrap();
+    core.scanner.scan_folder(f).unwrap();
+    let p = Probe {
+        qos: Arc::new(std::sync::Mutex::new(Vec::new())),
+        live: Arc::new(AtomicUsize::new(0)),
+        peak: Arc::new(AtomicUsize::new(0)),
+        runs: Arc::new(AtomicUsize::new(0)),
+    };
+    let (qos, peak, runs) = (p.qos.clone(), p.peak.clone(), p.runs.clone());
+    core.analysis.register(Arc::new(p));
+    assert_eq!(core.analysis.enqueue(&[], &[], 0, false).unwrap(), 2);
+    core.analysis.start(2);
+    let t0 = std::time::Instant::now();
+    while runs.load(Ordering::SeqCst) < 2 && t0.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    core.analysis.stop();
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+    assert_eq!(peak.load(Ordering::SeqCst), 2, "two tracks analysed in parallel");
+    #[cfg(target_os = "macos")]
+    assert!(qos.lock().unwrap().iter().all(|&q| q == 0x09), "QOS_CLASS_BACKGROUND, got {:?}", qos.lock().unwrap());
+    let _ = &qos;
+    // cached once: nothing to queue at the same version
+    assert_eq!(core.analysis.enqueue(&[], &[], 0, false).unwrap(), 0, "done tracks are not queued again");
+}

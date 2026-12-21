@@ -18,6 +18,7 @@ pub mod interp;
 pub mod midi;
 pub mod output;
 pub mod script;
+pub mod seqlock; // [perf] lock-free state publication for UI reads
 #[cfg(all(feature = "midi", not(target_os = "android")))]
 pub(crate) mod midi_io;
 pub mod state;

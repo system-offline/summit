@@ -80,6 +80,7 @@ struct PerformOutputInfo: Equatable {
     var switches = 0
     var lastEvent: String?
     var error: String?
+    var bufferNote: String?
     var load: Float = 0
     var loadMax: Float = 0
 }
@@ -588,7 +589,7 @@ final class PerformModel {
         let o = st.output
         let out = PerformOutputInfo(device: o.device, sampleRate: st.sampleRate, bufferFrames: o.bufferFrames,
                              deviceSampleRate: o.deviceSampleRate, resampling: o.resampling, switches: o.switches,
-                             lastEvent: o.lastEvent, error: o.error,
+                             lastEvent: o.lastEvent, error: o.error, bufferNote: o.bufferNote,
                              load: (o.load * 100).rounded() / 100, loadMax: (o.loadMax * 100).rounded() / 100)
         // [uifix] Publish only a real change: the load jitters around a rounding step 4× a second, which re-rendered the
         // header (and with it the window) for nothing. A load change counts from 2 points.

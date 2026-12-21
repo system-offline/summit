@@ -89,11 +89,11 @@ impl MidiIo {
             .connect(
                 &port,
                 "summit-perform-in",
-                move |_ts, msg, _| {
+                move |ts_us, msg, _| {
                     // [crashaudit] CoreMIDI calls this from C: a panic in the mapping / command code must not
                     // unwind out of it (that aborts the app mid-set). Drop the message instead.
                     if let Some(inner) = inner.upgrade() {
-                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner.midi_in(msg)));
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner.midi_in_at(msg, crate::state::host_seconds_from_midir(ts_us))));
                     }
                 },
                 (),
@@ -155,3 +155,4 @@ impl MidiIo {
         Closing(self.input.take(), self.output.take())
     }
 }
+

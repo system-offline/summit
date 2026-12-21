@@ -211,7 +211,14 @@ void pe_string_free(char *s);
 
 /* The engine owns CoreMIDI and auto-connects to the DJControl by itself (midi_autoconnect).
  * These are for picking another port, tests, and other transports. */
+/// Smallest device buffer (frames) the engine runs at `rate` Hz: 128 at 88.2/96 kHz and up
+/// (smaller requests are raised; hint: "At 96 kHz Summit needs at least 128 frames (1.3 ms) so
+/// 8 key-locked decks never drop out."), 32 below.
+uint32_t pe_min_buffer_frames(uint32_t rate);
 int32_t pe_midi_in(const PEEngine *h, const uint8_t *bytes, size_t len);
+/// Raw MIDI with the event's host time in seconds (CACurrentMediaTime() base): applied at the
+/// matching sample, a constant one buffer later. Non-finite = now.
+int32_t pe_midi_in_at(const PEEngine *h, const uint8_t *bytes, size_t len, double host_seconds);
 /* JSON array of input port names. Free with pe_string_free. */
 char *pe_midi_ports_json(const PEEngine *h);
 /* name NULL = first port containing "DJControl". PE_OK if connected now; otherwise PE_ERR_ENGINE

@@ -119,11 +119,13 @@ final class PerformWaveView: NSView, PerformFrameSink {
         if sig == lastSig { return }
         // Never block the main thread: drawing (nextDrawable + encode) happens on the render queue; if it's still
         // busy with the previous frame of this view, skip this one.
-        if inflight.wait(timeout: .now()) == .timedOut { return }
+        let stats = PerformWaveStats.active   // [perfwave] nil in the app
+        if inflight.wait(timeout: .now()) == .timedOut { stats?.skip(); return }
         lastSig = sig
         let inp = input(m)
         let size = l.drawableSize
         let st = state
+        let queued = stats == nil ? 0 : CACurrentMediaTime()
         nonisolated(unsafe) let layer = l
         // [crashaudit] No `self` on the render queue: a strong `self` there could make it the last owner of this NSView
         // when the deck leaves the window mid-frame, and NSView must not be deallocated off the main thread.
@@ -131,7 +133,12 @@ final class PerformWaveView: NSView, PerformFrameSink {
             guard let drawable = layer.nextDrawable(), let cb = r.queue.makeCommandBuffer() else { st.inflightSignal(); return }
             Self.encode(r, inp, st, cb: cb, target: drawable.texture, size: size)
             cb.present(drawable)
-            cb.addCompletedHandler { _ in st.inflightSignal() }
+            if let stats {
+                let encoded = CACurrentMediaTime()
+                cb.addCompletedHandler { _ in stats.add(queued: queued, encoded: encoded, done: CACurrentMediaTime()); st.inflightSignal() }
+            } else {
+                cb.addCompletedHandler { _ in st.inflightSignal() }
+            }
             cb.commit()
         }
     }
@@ -544,4 +551,24 @@ final class WaveRenderState: @unchecked Sendable {
     var rects: [PerformGPURect] = []
     let inflight = DispatchSemaphore(value: 2)
     func inflightSignal() { inflight.signal() }
+}
+
+/// [perfwave] Waveform frame timing for the budget tests (`PerformWaveStats.active`; nil in the app: no cost). Per
+/// drawn frame of a waveform view: queued on the main thread → encoded on the render queue → done on the GPU.
+final class PerformWaveStats: @unchecked Sendable {
+    nonisolated(unsafe) static var active: PerformWaveStats?
+    private let lock = NSLock()
+    private var total: [Double] = []
+    private var encode: [Double] = []
+    private var skipped = 0
+
+    func add(queued: Double, encoded: Double, done: Double) {
+        lock.lock(); total.append((done - queued) * 1000); encode.append((encoded - queued) * 1000); lock.unlock()
+    }
+    func skip() { lock.lock(); skipped += 1; lock.unlock() }
+    /// (queued → GPU done ms, queued → encoded ms, frames skipped because the view's previous frame was still in flight)
+    func read() -> (total: [Double], encode: [Double], skipped: Int) {
+        lock.lock(); defer { lock.unlock() }
+        return (total, encode, skipped)
+    }
 }

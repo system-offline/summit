@@ -83,10 +83,78 @@ struct DeckMeta {
 }
 
 
+/// [perf] What a frame read needs of a deck's load metadata (Copy, published lock-free).
+#[derive(Clone, Copy, Default)]
+struct MetaLite {
+    status: DeckStatus,
+    gen: u64,
+    load_ms: f64,
+    duration: f64,
+}
+
+type MetaArr = [DeckMeta; crate::command::DECKS];
+
+/// [perf] Deck metadata: writers serialise on the mutex as before; every guard publishes the
+/// frame-relevant part to a seqlock when it drops, so `Engine::frame` never takes the mutex.
+struct MetaCell {
+    m: Mutex<MetaArr>,
+    lite: crate::seqlock::SeqLock<[MetaLite; crate::command::DECKS]>,
+}
+
+struct MetaGuard<'a> {
+    g: std::sync::MutexGuard<'a, MetaArr>,
+    lite: &'a crate::seqlock::SeqLock<[MetaLite; crate::command::DECKS]>,
+}
+
+impl MetaCell {
+    fn new(v: MetaArr) -> MetaCell {
+        let c = MetaCell { m: Mutex::new(v), lite: crate::seqlock::SeqLock::new(Default::default()) };
+        drop(c.lock());
+        c
+    }
+    fn lock(&self) -> std::sync::LockResult<MetaGuard<'_>> {
+        match self.m.lock() {
+            Ok(g) => Ok(MetaGuard { g, lite: &self.lite }),
+            Err(p) => Err(std::sync::PoisonError::new(MetaGuard { g: p.into_inner(), lite: &self.lite })),
+        }
+    }
+    fn read_lite(&self) -> [MetaLite; crate::command::DECKS] {
+        self.lite.read()
+    }
+}
+
+impl std::ops::Deref for MetaGuard<'_> {
+    type Target = MetaArr;
+    fn deref(&self) -> &MetaArr {
+        &self.g
+    }
+}
+impl std::ops::DerefMut for MetaGuard<'_> {
+    fn deref_mut(&mut self) -> &mut MetaArr {
+        &mut self.g
+    }
+}
+impl Drop for MetaGuard<'_> {
+    fn drop(&mut self) {
+        // Single writer: we hold the mutex.
+        self.lite.write(std::array::from_fn(|i| {
+            let m = &self.g[i];
+            MetaLite {
+                status: DeckStatus::from_name(m.status),
+                gen: m.gen,
+                load_ms: m.load_ms.unwrap_or(f64::NAN),
+                duration: m.track.as_ref().map(|t| t.duration()).unwrap_or(0.0),
+            }
+        }));
+    }
+}
+
 pub(crate) struct Inner {
     sr: u32,
     core: Mutex<CoreHandle>,
-    meta: Mutex<[DeckMeta; crate::command::DECKS]>,
+    /// [perf] Lock-free copy of the audio thread's snapshot (frame reads, MIDI mapping).
+    snap: Arc<crate::seqlock::SeqLock<crate::state::Snapshot>>,
+    meta: MetaCell,
     pub(crate) mapper: Mutex<Mapper>,
     pub(crate) output: Arc<OutputShared>,
     pub(crate) stop: AtomicBool,
@@ -111,10 +179,21 @@ pub struct Engine {
 
 impl Inner {
     pub(crate) fn snapshot(&self) -> crate::state::Snapshot {
-        self.core.lock().unwrap_or_else(|e| e.into_inner()).snapshot()
+        self.snap.read() // [perf] no lock: never waits on loads, commands or garbage
     }
 
     /// Commands from a controller (XDJ-AZ thread).
+    /// [perf] Controller commands from an event at host time `t` (seconds): applied at its sample.
+    pub(crate) fn controller_commands_at(&self, cmds: Vec<Command>, t: f64) {
+        if cmds.is_empty() {
+            return;
+        }
+        let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        for c in cmds {
+            let _ = core.command_at(c, t);
+        }
+    }
+
     pub(crate) fn controller_commands(&self, cmds: Vec<Command>) {
         if cmds.is_empty() {
             return;
@@ -152,7 +231,9 @@ impl Inner {
                 info: src.info.clone(),
                 grids: src.grids.clone(),
             };
-            meta[deck as usize] = copy;
+            let old = std::mem::replace(&mut meta[deck as usize], copy);
+            drop(meta);
+            drop(old); // [perf] a replaced track is freed outside the lock (frame reads never wait on it)
             t
         };
         self.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Double { deck, from, track, gen })
@@ -175,6 +256,12 @@ impl Inner {
 
     /// Raw MIDI from any source → mapped commands → audio thread.
     pub(crate) fn midi_in(&self, bytes: &[u8]) {
+        self.midi_in_at(bytes, host_seconds(host_ticks()));
+    }
+
+    /// [perf] Raw MIDI that arrived at host time `t` (seconds): its commands are applied at the
+    /// matching sample of the audio block (constant one-buffer latency, no buffer-edge jitter).
+    pub(crate) fn midi_in_at(&self, bytes: &[u8], t: f64) {
         let snap = self.snapshot();
         let cmds = self.mapper.lock().unwrap_or_else(|e| e.into_inner()).feed(bytes, &snap);
         if cmds.is_empty() {
@@ -182,7 +269,7 @@ impl Inner {
         }
         let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
         for c in cmds {
-            let _ = core.command(c);
+            let _ = core.command_at(c, t);
         }
     }
 
@@ -193,7 +280,9 @@ impl Inner {
         if let Command::Eject { deck } = c {
             let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
             let m = &mut meta[deck as usize];
-            *m = DeckMeta { status: "empty", gen: self.gen.fetch_add(1, Ordering::SeqCst) + 1, ..Default::default() };
+            let old = std::mem::replace(m, DeckMeta { status: "empty", gen: self.gen.fetch_add(1, Ordering::SeqCst) + 1, ..Default::default() });
+            drop(meta);
+            drop(old); // [perf] freed outside the lock
         }
         r
     }
@@ -220,10 +309,12 @@ impl Engine {
             .recv_timeout(Duration::from_secs(10))
             .map_err(|_| "audio output did not start".to_string())??;
 
+        let snap = handle.snap_shared.clone();
         let inner = Arc::new(Inner {
             sr,
             core: Mutex::new(handle),
-            meta: Mutex::new(std::array::from_fn(|_| DeckMeta { status: "empty", ..Default::default() })),
+            snap,
+            meta: MetaCell::new(std::array::from_fn(|_| DeckMeta { status: "empty", ..Default::default() })),
             mapper: Mutex::new(Mapper::new()),
             output: output.clone(),
             stop: AtomicBool::new(false),
@@ -288,7 +379,7 @@ impl Engine {
         let gen = self.inner.gen.fetch_add(1, Ordering::SeqCst) + 1;
         {
             let mut meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
-            meta[deck as usize] = DeckMeta {
+            let old = std::mem::replace(&mut meta[deck as usize], DeckMeta {
                 path: Some(path.to_string()),
                 status: "loading",
                 error: None,
@@ -297,7 +388,9 @@ impl Engine {
                 load_ms: None,
                 info: None,
                 grids: None,
-            };
+            });
+            drop(meta);
+            drop(old); // [perf] the previous track is freed outside the lock
         }
         let inner = self.inner.clone();
         let path = PathBuf::from(path);
@@ -352,7 +445,7 @@ impl Engine {
         let t = Arc::new(track);
         {
             let mut meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
-            meta[deck as usize] = DeckMeta {
+            let old = std::mem::replace(&mut meta[deck as usize], DeckMeta {
                 path: Some(label.to_string()),
                 status: "ready",
                 error: None,
@@ -361,7 +454,9 @@ impl Engine {
                 load_ms: Some(0.0),
                 info: None,
                 grids: None,
-            };
+            });
+            drop(meta);
+            drop(old); // [perf] freed outside the lock
         }
         self.inner.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Load { deck, track: t, gen })
     }
@@ -509,6 +604,13 @@ impl Engine {
         self.inner.midi_in(bytes);
     }
 
+    /// [perf] Like `midi_in`, with the event's host time in seconds (CoreMIDI's `MIDITimeStamp`
+    /// through `host_seconds`, or `CACurrentMediaTime()` at arrival).
+    pub fn midi_in_at(&self, bytes: &[u8], host_s: f64) {
+        self.inner.external_midi.store(true, Ordering::SeqCst);
+        self.inner.midi_in_at(bytes, host_s);
+    }
+
     /// External controller connected/disconnected (Android). On connect, queues `B0 7F 7F` and a
     /// full LED refresh; on disconnect, `B0 7F 00`.
     pub fn midi_external_connected(&self, connected: bool) {
@@ -588,17 +690,17 @@ impl Engine {
         let mut snap = self.inner.snapshot();
         let mut f = Frame { sample_rate: self.inner.sr, ..Default::default() };
         {
-            let meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
+            let meta = self.inner.meta.read_lite(); // [perf] lock-free
             for i in 0..crate::command::DECKS {
                 let m = &meta[i];
                 let s = &mut snap.decks[i];
-                let mut status = DeckStatus::from_name(m.status);
+                let mut status = m.status;
                 if status == DeckStatus::Ready && s.gen != m.gen {
                     status = DeckStatus::Loading;
                 }
                 let live = s.gen == m.gen && s.loaded;
                 if !live {
-                    s.duration = m.track.as_ref().map(|t| t.duration()).unwrap_or(0.0);
+                    s.duration = m.duration;
                     s.position = 0.0;
                     s.playing = false;
                     s.running = false;
@@ -616,7 +718,7 @@ impl Engine {
                 }
                 f.status[i] = status;
                 f.load_gen[i] = m.gen;
-                f.load_ms[i] = m.load_ms.unwrap_or(f64::NAN);
+                f.load_ms[i] = m.load_ms;
             }
         }
         f.snap = snap;
@@ -717,6 +819,7 @@ impl Engine {
                 switches: o.switches,
                 last_event: o.last_event,
                 error: o.error,
+                buffer_note: o.buffer_note,
                 load: snap.load,
                 load_max: snap.load_max,
             },
@@ -773,7 +876,10 @@ impl Drop for Engine {
 fn housekeeping(inner: Arc<Inner>) {
     let mut last_scan = Instant::now() - Duration::from_secs(10);
     while !inner.stop.load(Ordering::SeqCst) {
-        inner.core.lock().unwrap_or_else(|e| e.into_inner()).collect_garbage();
+        // [perf] Take the finished tracks under the lock, free them (possibly hundreds of MB)
+        // after it: frame reads lock the core handle too and must never wait on a free.
+        let g = inner.core.lock().unwrap_or_else(|e| e.into_inner()).take_garbage();
+        drop(g);
         crate::stems::sweep_keep(); // stems: free sets no deck holds any more
         #[cfg(all(feature = "midi", not(target_os = "android")))]
         {
