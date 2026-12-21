@@ -238,8 +238,33 @@ enum PerformFXRowCache {
     }
 }
 
-/// The strip itself (between the decks and the browser).
+/// The strip itself (between the decks and the browser). [aklower] AppKit (`PerformFXStripView`) in a fixed frame.
 struct PerformFXStrip: View {
+    let model: PerformModel
+    let width: CGFloat
+    @Binding var override: Bool?
+    var whyLine = true
+    @AppStorage("perform.fx.open") private var savedOpen = true
+    private var open: Bool { override ?? savedOpen }
+    /// Before / after screenshots: the SwiftUI strip it replaced.
+    nonisolated(unsafe) static var legacy = ProcessInfo.processInfo.environment["AKLOWER_LEGACY"] != nil
+
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        if Self.legacy {
+            PerformFXStripLegacy(model: model, width: width, override: $override, whyLine: whyLine)
+        } else {
+            PerformFXStripHost(open: open, whyLine: whyLine) {
+                withAnimation(Tokens.smooth) { if override != nil { override = !open } else { savedOpen.toggle() } }
+            }
+            .frame(height: PerformFXStripView.height(open: open, whyLine: whyLine))
+            .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+/// The SwiftUI strip (before the AppKit move; screenshots only).
+struct PerformFXStripLegacy: View {
     let model: PerformModel
     let width: CGFloat
     /// [fixperf] Snapshot params: open / closed in memory, not written to the user's setting.

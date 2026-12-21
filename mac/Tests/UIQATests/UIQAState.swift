@@ -57,6 +57,7 @@ enum UIQAState {
         for k in d.dictionaryRepresentation().keys where privatePrefs || appPrefixes.contains(where: { k.hasPrefix($0) }) {
             d.removeObject(forKey: k)
         }
+        FastPrefs.reset()   // [aklower]
         UIAnchors.frames = [:]
         UIAnchors.ideals = [:]
     }

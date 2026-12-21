@@ -25,7 +25,7 @@ extension UIQA {
     static let scrollP99BudgetMS = 10.0 * scale   // main thread per scroll step, 2 decks playing (frame loop included)
     /// SwiftUI lists not converted to AppKit yet (owners: aklower = Perform's playlists list, aklists = Playlists screen):
     /// measured and printed, not failed. Remove an entry when its AppKit list lands.
-    static let knownSlow: Set<String> = ["perform · DocumentView", "playlists · DocumentView"]
+    static let knownSlow: Set<String> = ["playlists · DocumentView"]
 
     static func fixtureApp(_ route: Route) throws -> AppModel {
         let app = AppModel(route: route, snapshot: true)
