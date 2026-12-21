@@ -6,8 +6,27 @@ import Observation
 /// (the window's), and announced with a toast that has Undo. On a conflict (changed on the phone) it reloads.
 @MainActor @Observable
 public final class PlaylistStore {
-    public private(set) var playlists: [Playlist] = []
-    public private(set) var folders: [Folder] = []
+    public private(set) var playlists: [Playlist] = [] { didSet { lookup = nil } }
+    public private(set) var folders: [Folder] = [] { didSet { lookup = nil } }
+
+    /// [menus] id → index and folder → children, rebuilt once after a change (menus, sidebars and rows look playlists
+    /// up per row: a linear scan each was O(rows × playlists) per render with 200+ playlists).
+    private struct Lookup {
+        var playlist: [Int: Int] = [:], folder: [Int: Int] = [:]
+        var playlistsIn: [Int?: [Playlist]] = [:], foldersIn: [Int?: [Folder]] = [:]
+    }
+    @ObservationIgnored private var lookup: Lookup?
+    private var index: Lookup {
+        _ = playlists; _ = folders   // observed like the arrays themselves
+        if let l = lookup { return l }
+        var l = Lookup()
+        for (i, p) in playlists.enumerated() { if l.playlist[p.id] == nil { l.playlist[p.id] = i }; l.playlistsIn[p.folder, default: []].append(p) }
+        for (i, f) in folders.enumerated() { if l.folder[f.id] == nil { l.folder[f.id] = i }; l.foldersIn[f.parent, default: []].append(f) }
+        for k in l.playlistsIn.keys { l.playlistsIn[k]!.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
+        for k in l.foldersIn.keys { l.foldersIn[k]!.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
+        lookup = l
+        return l
+    }
     public private(set) var rbPlaylists: [RBPlaylist] = []
     public private(set) var state: LoadState = .idle
 
@@ -59,16 +78,12 @@ public final class PlaylistStore {
 
     // MARK: lookup
 
-    public func playlist(_ id: Int) -> Playlist? { playlists.first { $0.id == id } }
-    public func folder(_ id: Int) -> Folder? { folders.first { $0.id == id } }
+    public func playlist(_ id: Int) -> Playlist? { index.playlist[id].map { playlists[$0] } }
+    public func folder(_ id: Int) -> Folder? { index.folder[id].map { folders[$0] } }
     /// Playlists directly in a folder (nil = top level), in name order.
-    public func playlists(in folder: Int?) -> [Playlist] {
-        playlists.filter { $0.folder == folder }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
+    public func playlists(in folder: Int?) -> [Playlist] { index.playlistsIn[folder] ?? [] }
     /// Subfolders of a folder (nil = top level), in name order.
-    public func folders(in parent: Int?) -> [Folder] {
-        folders.filter { $0.parent == parent }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
+    public func folders(in parent: Int?) -> [Folder] { index.foldersIn[parent] ?? [] }
     /// "rekordbox › Micros" for a folder id.
     public func path(of folder: Int?) -> [String] {
         var out: [String] = [], seen = Set<Int>(), f = folder
