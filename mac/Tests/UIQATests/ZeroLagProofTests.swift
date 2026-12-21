@@ -145,7 +145,9 @@ final class ZLRun {
         "liked switch", "liked typing", "map switch", "map typing", "perform deck switch", "perform typing", "playlists context menu",
         "playlists switch", "playlists typing", "search switch", "settings pop-up menu",
         "settings scroll", "settings switch", "settings typing", "sync switch", "sync typing", "tagging switch",
-        "tagging typing", "tree switch", "tree typing",
+        "tagging typing", "tree switch", "tree typing",   // [aksearch] tree typing: 12.4-12.5 ms vs the 12.3 gate (was 32), one frame
+        // [aksearch] Search is AppKit now: its songs table's context menu is measured (16 ms build, like Library's).
+        "search context menu",
     ]
 
     static func payload() throws -> LibraryPayload {
