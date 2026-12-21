@@ -31,7 +31,6 @@ struct LightScreen: View {
                 }
                 LightDeckRow(compact: short)
                     .frame(height: LightScreenLayout.deckRowHeight(decks: perf.deckCount, short: short))
-                    .uiAnchor("light.deckRow")   // [uifix] layout tests
                 Hairline()
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
@@ -253,25 +252,26 @@ struct LightStageArea: View {
 
 /// On/off, output, blackout, master dimmer, follow mode, autoloop.
 ///
+/// [aklight2] The bar is AppKit (`LightControlBarView`, LightControlBarView.swift); this is its SwiftUI face for the
+/// SwiftUI composition (`LightScreen`: UI QA probes, snapshots, a screen in its own window).
+///
 /// [fixlight] The second row is always ONE row of fixed height (QA lighting.md 2): at narrower widths it drops
 /// lower-priority things first (the "Without a show" menu and the Follow caption go into a ⋯ menu, then the pads
 /// become icons, then Hold), never wraps, so nothing below jumps. The mix half (Master · Follow · deck chips · Hold)
-/// sits at the right edge with fixed widths (the slider, a slot for all four deck chips, the widest autoloop label),
-/// so it doesn't slide when the deck count, the lighting level or a pad's live text changes. The pads' live labels
-/// ("House · drop in 4", "Set clock 12′") draw over the gap after them; the row's size comes from the idle labels.
-struct LightControlBar: View {
+/// sits at the right edge with fixed widths, so it doesn't slide when the deck count, the lighting level or a pad's
+/// live text changes. The pads' live labels draw over the gap after them; the row's size comes from the idle labels.
+struct LightControlBar: NSViewRepresentable {
     var narrow: Bool
-    /// [perf] The screen's width: the row variant is chosen from it once (no ViewThatFits measuring every variant,
-    /// with all their menus, on each update). 0 = measure (ViewThatFits), for hosts that don't know their width.
+    /// The screen's width (0 = the width SwiftUI proposes).
     var width: CGFloat = 0
-    @AppStorage("light.view") private var lightView = "stage"
-    private var m: LightModel { LightModel.shared }
+    @Environment(AppModel.self) private var app
+    @Environment(Router.self) private var router
 
     /// How much of the row is shown, widest first.
     enum Fit: Int, CaseIterable { case full, medium, compact, tight }
 
-    /// [perf] Ideal width of each row variant (pt), i.e. what ViewThatFits measured. Locked by
-    /// `LightingBudgetTests.controlBarVariantWidths` (it measures the real rows and fails if one no longer fits here).
+    /// [perf] Ideal width of each row variant (pt). Locked by `LightingBudgetTests.controlBarVariantWidths` (it
+    /// measures the AppKit rows and fails if one no longer fits here, or wastes room).
     static let needs: [Fit: CGFloat] = [.full: 1398, .medium: 1141, .compact: 904, .tight: 836]
 
     /// [perf] The widest variant that fits a row `rowWidth` wide; nil = the two-row layout.
@@ -279,224 +279,16 @@ struct LightControlBar: View {
         Fit.allCases.first { (needs[$0] ?? .infinity) <= rowWidth }
     }
 
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        VStack(spacing: 0) {
-            HStack(spacing: Tokens.s3) {
-                LightEnergyControl()   // [energy] Off / Low / High (was the on/off switch; LightEnergy.swift)
-                    .uiAnchor("light.top.energy")
-                Text(LightEnergy.shared.statusText)
-                    .font(Typo.small).foregroundStyle(m.isOn ? Tokens.green : Tokens.faint).lineLimit(1)
-                    .fixedSize()   // [colorsets] whole: the theme chips drop their names first
-                SVPViewSwitch()   // [video] Stage | Videos
-                    .uiAnchor("light.top.view")
-                Spacer(minLength: Tokens.s2)
-                // [colorsets] the night's colour set + one chip per theme (LightColorSets.swift); right-aligned, so the
-                // level's status line changing length never moves it
-                LColorSetControl()
-                Hairline(.vertical).frame(height: 16)
-                LightOutputMenu()
-                    .uiAnchor("light.top.output")
-            }
-            .frame(height: 40)
-            if !videos {
-                Hairline(color: Tokens.lineSoft)
-                if width > 0 {
-                    if let fit = Self.fit(rowWidth: width - 2 * Tokens.s4) { row(fit) } else { twoRows }
-                } else {
-                    ViewThatFits(in: .horizontal) {
-                        ForEach(Fit.allCases, id: \.self) { row($0) }
-                        twoRows
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, Tokens.s4)
-        .uiAnchor("light.toolbar")
+    private var videos: Bool { (SVPQueue.shared.snapshotView ?? UserDefaults.standard.string(forKey: "light.view") ?? "stage") == "videos" }
+
+    func makeNSView(context: Context) -> LightControlBarView { LightControlBarView(ctx: LightRegionContext(app: app, router: router)) }
+    func updateNSView(_ v: LightControlBarView, context: Context) {
+        v.videos = videos
+        v.setActive(context.environment.screenActive)
     }
-
-    /// Windowed below full-screen sizes only: two rows rather than clipping.
-    private var twoRows: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: Tokens.s3) { pads(.tight); Spacer(minLength: 0) }.frame(height: 36)
-            HStack(spacing: Tokens.s3) { Spacer(minLength: 0); mixControls(.tight) }.frame(height: 32)
-        }
-    }
-
-    /// [fixlight] Lighting › Videos shows films, not the rig: no pads, decks or follow controls there (QA 10).
-    private var videos: Bool { (SVPQueue.shared.snapshotView ?? lightView) == "videos" }
-
-    func row(_ fit: Fit) -> some View {
-        HStack(spacing: 0) {
-            pads(fit)
-            Spacer(minLength: 56)   // room for the pads' live labels
-            mixControls(fit)
-        }
-        .frame(height: 36)
-    }
-
-    /// The pads, laid out at their idle size (a template that never changes while you play), drawn live on top.
-    private func pads(_ fit: Fit) -> some View {
-        let icons = fit.rawValue >= Fit.compact.rawValue
-        return padRow(icons: icons, template: true).hidden()
-            .overlay(alignment: .leading) { padRow(icons: icons, template: false).fixedSize() }
-            .uiAnchor("light.tb.pads")
-    }
-
-    private func padRow(icons: Bool, template: Bool) -> some View {
-        HStack(spacing: Tokens.s3) {
-            Button { m.setBlackout(!m.blackout) } label: {
-                if icons { Image(systemName: "moon.fill").frame(height: 14) }
-                else { Label(L("light.blackout", en: "Blackout"), systemImage: "moon.fill") }
-            }
-            .buttonStyle(FlatButtonStyle(m.blackout ? .danger : .outline, active: m.blackout, compact: true))
-            .fixedSize()
-            .help(L("light.blackout.help", en: "All lights dark until you press it again"))
-            LightBuildButton(iconOnly: icons, template: template)
-            LightBlockPads(iconOnly: icons, template: template)   // [blocks] House · Freeze · set clock (LightBlocks.swift)
-        }
-        .fixedSize()
-    }
-
-    private func mixControls(_ fit: Fit) -> some View {
-        HStack(spacing: Tokens.s3) {
-            HStack(spacing: Tokens.s2) {
-                Text(L("light.master", en: "Master")).labelStyle(10).fixedSize()
-                Slider(value: Binding(get: { m.master }, set: { m.setMaster($0) }), in: 0...1)
-                    .controlSize(.small).tint(Tokens.sign)
-                    .frame(width: fit == .full ? 140 : fit == .tight ? 72 : 100)
-                Text("\(Int((m.master * 100).rounded()))%").font(Typo.mono(10.5)).foregroundStyle(Tokens.muted)
-                    .frame(width: 34, alignment: .trailing)
-            }
-            .help(L("light.master.help", en: "Master dimmer for every fixture"))
-            .uiAnchor("light.tb.master")
-            Hairline(.vertical).frame(height: 16)
-            HStack(spacing: Tokens.s2) {
-                if fit == .full { Text(L("light.follow", en: "Follow")).labelStyle(10).fixedSize() }
-                Segmented(selection: Binding(get: { m.followMode == .auto }, set: { m.setFollow($0 ? .auto : .faders) }),
-                          options: [(true, L("light.follow.auto", en: "The mix")),
-                                    (false, L("light.follow.faders", en: "Faders"))],
-                          compact: true)
-                    .fixedSize()
-                    .help(L("light.follow.help2", en: "The mix: the lights work out who leads by themselves (the bass swap hands over; layers add on top; no crossfader needed). Faders: every deck's show weighted by its channel fader and the crossfader."))
-            }
-            .uiAnchor("light.tb.follow")
-            // [mixlight] who leads, the blend, Hold. Its room is kept under Faders too (nothing slides).
-            LightFollowIndicator(holdIconOnly: fit == .tight)
-                .opacity(m.followMode == .auto ? 1 : 0)
-                .allowsHitTesting(m.followMode == .auto)
-                .accessibilityHidden(m.followMode != .auto)
-                .uiAnchor("light.tb.chips")
-            Hairline(.vertical).frame(height: 16)
-            if fit == .full { autoloopMenu } else { moreMenu }
-        }
-        .fixedSize()
-    }
-
-    private var autoloopTitle: String {
-        L("light.autoloop", en: "Without a show: {a}",
-          ["a": m.autoloop.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark")])
-    }
-
-    /// [aklight] native pull-down (LNativePopUp), sized for the widest choice so picking another one doesn't move the row
-    private var autoloopMenu: some View {
-        LNativePopUp(title: autoloopTitle, sizedFor: ([nil] + m.autoloops.map(Optional.some)).map { a in
-                         L("light.autoloop", en: "Without a show: {a}", ["a": a.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark")])
-                     },
-                     help: L("light.autoloop.help", en: "What tracks without a light show get: a beat-locked autoloop, or dark"),
-                     items: { autoloopNSItems })
-            .fixedSize()
-    }
-
-    /// [aklight] the autoloop choices as native menu items (built when the menu opens)
-    private var autoloopNSItems: [NSMenuItem] {
-        let m = LightModel.shared
-        return [LMenu.item(L("light.autoloop.off", en: "Dark") + (m.autoloop == nil ? "  ✓" : "")) { m.setAutoloop(nil) }, LMenu.divider]
-            + m.autoloops.map { a in LMenu.item(LightNames.autoloop(a) + (m.autoloop == a ? "  ✓" : "")) { m.setAutoloop(a) } }
-    }
-
-    /// Narrower rows: what didn't fit, in one menu.
-    private var moreMenu: some View {
-        LMenuButton(items: { [LMenu.header(L("light.autoloop.section", en: "Tracks without a show"))] + autoloopNSItems }) {
-            Image(systemName: "ellipsis.circle").font(.system(size: 13)).foregroundStyle(Tokens.sign)   // [aklight] tinted, as SwiftUI's Menu drew it
-        }
-        .fixedSize()
-        .help(autoloopTitle)
-        .accessibilityLabel(L("light.autoloop.section", en: "Tracks without a show"))
-    }
-}
-
-/// Output picker. Real hardware appears only as an explicit choice, with its detection status; nothing is opened
-/// until the user picks it (and Lighting is on).
-struct LightOutputMenu: View {
-    private var m: LightModel { LightModel.shared }
-
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        HStack(spacing: Tokens.s2) {
-            Text(L("light.output", en: "Output")).labelStyle(10).fixedSize()
-            // [aklight] native pull-down; items built when it opens
-            LNativePopUp(title: outputTitle, help: outputHelp, items: { outputItems })
-                .fixedSize()
-            Circle().fill(dotColor).frame(width: 7, height: 7).shadow(color: dotColor, radius: 3).help(outputHelp)
-            controlOneState
-        }
-        .onAppear { m.refreshDevices() }
-    }
-
-    private func item(_ t: String, _ on: Bool, _ run: @escaping @MainActor () -> Void) -> NSMenuItem { LMenu.item(t + (on ? "  ✓" : ""), run) }
-
-    private var outputItems: [NSMenuItem] {
-        var r: [NSMenuItem] = [
-            item(L("light.out.none", en: "None (preview only)"), m.output == .none) { m.setOutput(.none) },
-            item(L("light.out.artnet", en: "Art-Net → this Mac (LightViz)"), m.output == .artNet("127.0.0.1")) { m.setOutput(.artNet("127.0.0.1")) },
-            LMenu.divider,
-            LMenu.header(L("light.out.controlOne", en: "SoundSwitch Control One")),
-        ]
-        if m.controlOnes.isEmpty { r.append(LMenu.note(L("light.out.c1.none", en: "Not connected: plug it in via USB and quit SoundSwitch"))) }
-        for d in m.controlOnes {
-            r.append(item("\(d.model)\(d.serial.map { " · \($0)" } ?? "")", m.output == .controlOne(d.serial)) { m.setOutput(.controlOne(d.serial)) })
-        }
-        r.append(LMenu.header(L("light.out.enttec", en: "Enttec DMX USB Pro")))
-        if m.serialPorts.isEmpty { r.append(LMenu.note(L("light.out.enttec.none", en: "No USB-DMX adapter found"))) }
-        for p in m.serialPorts { r.append(item(p, m.output == .enttec(p)) { m.setOutput(.enttec(p)) }) }
-        return r
-    }
-
-    private var outputTitle: String { LightNames.output(m.output) }
-
-    private var dotColor: Color {
-        if m.output == .none { return Tokens.faint }
-        if !m.isOn { return Tokens.faint }
-        if m.outputError != nil { return Tokens.danger }
-        return m.outputOK ? Tokens.green : Tokens.tube
-    }
-
-    private var outputHelp: String {
-        if let e = m.outputError { return e }
-        if m.output == .none { return L("light.out.help.none", en: "No DMX is sent. Pick an output to drive real lights or LightViz.") }
-        if !m.isOn { return L("light.out.help.off", en: "Opens when Lighting is turned on.") }
-        return m.outputOK ? L("light.out.help.ok", en: "Sending DMX") : L("light.out.help.wait", en: "Connecting…")
-    }
-
-    /// Control One detection, always visible (never auto-selected).
-    @ViewBuilder private var controlOneState: some View {
-        let found = !m.controlOnes.isEmpty
-        let inUse: Bool = { if case .controlOne = m.output { return true }; return false }()
-        let icon = Image(systemName: "cable.connector").font(.system(size: 10)).foregroundStyle(found ? Tokens.green : Tokens.faint)
-        ViewThatFits(in: .horizontal) {   // narrow: just the icon (the tooltip still says it)
-        HStack(spacing: 4) {
-            icon
-            Text(found ? (inUse ? L("light.c1.inuse", en: "Control One in use")
-                                : L("light.c1.found", en: "Control One found · not used"))
-                       : L("light.c1.missing", en: "No Control One"))
-                .font(Typo.small).foregroundStyle(found ? Tokens.muted : Tokens.faint).lineLimit(1)
-        }
-        .fixedSize()
-            icon
-        }
-        .help(found ? L("light.c1.help.found", en: "Detected on USB. Summit only sends to it if you choose it in Output.")
-                    : L("light.c1.help.missing", en: "Plug the Control One in by USB (and quit SoundSwitch) to use it."))
+    func sizeThatFits(_ p: ProposedViewSize, nsView v: LightControlBarView, context: Context) -> CGSize? {
+        let w = p.width ?? (width > 0 ? width : 1512)
+        return CGSize(width: w, height: LightScreenLayout.controlBarHeight(width: w, videos: videos))
     }
 }
 

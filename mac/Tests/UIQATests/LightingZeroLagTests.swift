@@ -114,7 +114,10 @@ extension UIQA {
     @Test func lightingZeroLag() async throws {
         try await SharedStateGate.run {
         UIQAEnv.setUp()
-        UIHost.onScreen = true
+        // [aklight2] On the glass only when asked (SUMMIT_VISIBLE_UIQA=1, PERF-BRIEF: visible-window tests are run
+        // deliberately); otherwise the hidden window: main-thread passes measured, frames from the fallback timer.
+        let visible = ProcessInfo.processInfo.environment["SUMMIT_VISIBLE_UIQA"] == "1"
+        UIHost.onScreen = visible
         defer { UIHost.onScreen = false }
         UserDefaults.standard.set("all", forKey: "light.filter")
         let app = AppModel(route: Route(.perform), snapshot: true)
@@ -122,7 +125,7 @@ extension UIQA {
         let size = CGSize(width: 1512, height: 982)
         let h = UIHost(size: size) { RootView().environment(app) }
         defer { h.close() }
-        h.window.alphaValue = 1   // visible: a real display link and the window server's frame cycle
+        if visible { h.window.alphaValue = 1 }   // visible: a real display link and the window server's frame cycle
         h.pump(1.0)
         let m = PerformModel.shared
         m.deckCount = 4

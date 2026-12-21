@@ -121,63 +121,8 @@ struct LSchemePicker: View {
     }
 }
 
-/// Live: switch the whole rig's palette to a scheme mid-show; effects, levels and timing stay.
-struct LSchemeLive: View {
-    var template = false   // [fixlight] toolbar sizing template: no polling
-    private var m: LightModel { LightModel.shared }
-    private let cat = LSchemeCatalog.shared
-    @State private var active: String?
-
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        // [aklight] native menu, built when it opens (the label keeps its swatches)
-        LMenuButton(items: {
-            var r: [NSMenuItem] = []
-            if active != nil { r += [LMenu.item(L("ls.live.off", en: "Back to the show's colours")) { set(nil) }, LMenu.divider] }
-            for s in cat?.schemes ?? [] { r.append(LMenu.item(LSchemeCatalog.name(s) + (active == s.id ? "  ✓" : "")) { set(s.id) }) }
-            return r
-        }) {
-            HStack(spacing: 4) {
-                if let a = active, let s = cat?.scheme(a) {
-                    LSchemeSwatches(scheme: s, size: 8)
-                    Text(LSchemeCatalog.name(s)).lineLimit(1)
-                } else {
-                    Text(L("ls.live", en: "Scheme"))
-                }
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))   // the pop-up's indicator
-            }
-            // [aklight] as the SwiftUI Menu drew it: system font, the app's tint
-            .font(.system(size: NSFont.systemFontSize))
-            .foregroundStyle(Tokens.sign)
-        }
-        .fixedSize()
-        .help(L("ls.live.help", en: "Switch every fixture to a colour scheme now: the show keeps its patterns, levels and strobes; only the colours change. Choose again to go back."))
-        .opacity(m.isOn ? 1 : 0.4)
-        .allowsHitTesting(m.isOn)
-        .task(id: m.isOn) {
-            guard m.isOn, !template else { active = nil; return }
-            while !Task.isCancelled {
-                if let st = try? m.liveLighting?.liveStatus() {
-                    let on = st.overrides.contains { $0.id == "scheme" && !$0.releasing }
-                    if !on, active != nil { active = nil }
-                }
-                try? await Task.sleep(for: .milliseconds(700))
-            }
-        }
-    }
-
-    private func set(_ id: String?) {
-        guard let l = m.liveLighting else { return }
-        if let id, id != active {
-            _ = try? l.call("override.press", ["override": ["id": "scheme", "latched": true, "fade_in_ms": 400, "fade_out_ms": 400,
-                                                             "kind": ["type": "scheme", "scheme": .string(id)]]])
-            active = id
-        } else {
-            try? l.release(override: "scheme")
-            active = nil
-        }
-    }
-}
+// Live: switch the whole rig's palette to a scheme mid-show; effects, levels and timing stay.
+// [aklight2] The live scheme switch is AppKit: `LPadsBox` (LightControlBarView.swift).
 
 /// Timeline: the section's scheme (chips + name; tooltip = why it was chosen).
 struct LSchemeTag: View {

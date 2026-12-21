@@ -222,92 +222,10 @@ struct LColorStrip: View {
 
 // MARK: - Lighting toolbar
 
-/// Next to Energy: "Colours [Saturday club ▾]  [Green] [Blue] [Red]". One click plays a theme.
-struct LColorSetControl: View {
-    private var cs: LColorSets { LColorSets.shared }
-    private var m: LightModel { LightModel.shared }
-
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        // Widest first; a narrow window drops the theme names, then shortens the set's name and the swatches, then the
-        // label, so Output and the level's status never get pushed or cut.
-        ViewThatFits(in: .horizontal) {
-            row(label: true, nameChars: 24, names: true, swatches: 6)
-            row(label: true, nameChars: 24, names: false, swatches: 6)
-            row(label: true, nameChars: 14, names: false, swatches: 1)
-            row(label: false, nameChars: 10, names: false, swatches: 1)
-        }
-        .help(help)
-        .onAppear { cs.ensureLoaded() }
-        .task(id: m.isOn) {
-            guard m.isOn, !LightModel.isSnapshot else { return }
-            while !Task.isCancelled {
-                cs.refreshStatus()
-                try? await Task.sleep(for: .milliseconds(900))
-            }
-        }
-    }
-
+/// [aklight2] The toolbar control is AppKit (`LColourSetBox`, LightControlBarView.swift).
+@MainActor enum LColorSetControl {
     /// The set's name as the menu shows it: at most `n` characters.
     static func short(_ name: String, _ n: Int = 24) -> String { name.count <= n ? name : String(name.prefix(n - 1)).trimmingCharacters(in: .whitespaces) + "…" }
-
-    private func row(label: Bool, nameChars: Int, names: Bool, swatches: Int) -> some View {
-        HStack(spacing: Tokens.s2) {
-            if label {
-                Text(L("cs.colours", en: "Colours")).labelStyle(11, color: cs.activeSet.isEmpty ? Tokens.muted : Tokens.hi).fixedSize()
-            }
-            // [aklight] native pull-down; items built when it opens
-            LNativePopUp(title: Self.short(cs.currentSet?.name ?? L("cs.noneS", en: "None"), nameChars), accessibilityLabel: L("cs.colours", en: "Colours"),
-                         itemsKey: AnyHashable([cs.activeSet] + cs.sets.flatMap { [$0.id, $0.name] }),
-                         items: {
-                             let cs = LColorSets.shared
-                             var r = [LMenu.item((cs.activeSet.isEmpty ? "✓  " : "    ") + L("cs.none", en: "None: each show's own colours")) { cs.choose(nil) }]
-                             if !cs.sets.isEmpty { r.append(LMenu.divider) }
-                             for s in cs.sets { r.append(LMenu.item((s.id == cs.activeSet ? "✓  " : "    ") + s.name) { cs.choose(s.id) }) }
-                             r.append(LMenu.divider)
-                             r.append(LMenu.item(L("cs.edit", en: "Edit colour sets…")) { cs.editorSelection = cs.activeSet.isEmpty ? nil : cs.activeSet; cs.editorOpen = true })
-                             return r
-                         })
-            .fixedSize()
-            .accessibilityLabel(L("cs.colours", en: "Colours"))
-            .uiAnchor("light.top.colorset")
-            if let s = cs.currentSet {
-                chips(s, names: names, swatches: swatches)
-                    .uiAnchor("light.top.themes")
-            }
-        }
-        .fixedSize()
-    }
-
-    private func chips(_ s: Lighting.ColorSet, names: Bool, swatches: Int = 6) -> some View {
-        HStack(spacing: Tokens.s1) {
-            ForEach(Array(s.themes.enumerated()), id: \.element.id) { i, t in
-                let on = t.id == cs.activeTheme
-                Button { cs.pick(t.id) } label: {
-                    HStack(spacing: 5) {
-                        LColorStrip(colors: Array(t.colors.prefix(swatches)), size: 7)
-                        if names { Text(t.name).lineLimit(1) } else if swatches == 1 { Text("\(i + 1)") }
-                    }
-                }
-                .buttonStyle(FlatButtonStyle(on ? .primary : .outline, active: on, compact: true))
-                .fixedSize()
-                .help(L("cs.chip.h", en: "{t}: play every show in these colours (crossfades over two bars). ⌥⌘{n}", ["t": t.name, "n": i + 1]))
-                .accessibilityLabel(t.name)
-            }
-        }
-        .fixedSize()
-    }
-
-    private var help: String {
-        guard let s = cs.currentSet, let t = cs.currentTheme else {
-            return L("cs.help.none", en: "Colour set: a few themes for the night (e.g. green, then blue, then red). Choose a set, then click a theme: every show plays in its colours, and a change crossfades over two bars. None: each show's own colours.")
-        }
-        var lines = [L("cs.help.on", en: "{s} · theme {t}: every show plays in these colours.", ["s": s.name, "t": t.name])]
-        for (i, d) in cs.decks.enumerated() where !d.source.isEmpty {
-            lines.append(L("cs.help.deck", en: "Deck {n}: {why}", ["n": i + 1, "why": LColorSets.sourceText(d.source)]))
-        }
-        return lines.joined(separator: "\n")
-    }
 }
 
 // MARK: - Generate sheet
