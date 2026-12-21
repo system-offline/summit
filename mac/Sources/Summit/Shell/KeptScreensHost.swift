@@ -186,5 +186,6 @@ struct ScreenFillLayout: Layout {
     /// Every AppKit screen's registration (the screen owners add their line here).
     static func registerDefaults() {
         // e.g. ShellScreens.register(.lighting) { LightViewController(app: $0, router: $1) }   // [aklight]
+        registerLibrary()   // [aklib] Library + Liked
     }
 }
