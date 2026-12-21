@@ -17,20 +17,7 @@ import SwiftUI
 @MainActor enum LiveFont {
     private static var cache: [String: NSFont] = [:]
     /// `Typo.mono(size)`: Inter with monospaced digits (the system font's when Inter isn't installed).
-    static func mono(_ size: CGFloat) -> NSFont {
-        let k = "mono|\(size)"
-        if let f = cache[k] { return f }
-        let f: NSFont
-        if let base = NSFont(name: "Inter", size: size) {
-            let d = base.fontDescriptor.addingAttributes([.featureSettings: [[NSFontDescriptor.FeatureKey.typeIdentifier: kNumberSpacingType,
-                                                                              NSFontDescriptor.FeatureKey.selectorIdentifier: kMonospacedNumbersSelector]]])
-            f = NSFont(descriptor: d, size: size) ?? base
-        } else {
-            f = .monospacedDigitSystemFont(ofSize: size, weight: .regular)
-        }
-        cache[k] = f
-        return f
-    }
+    static func mono(_ size: CGFloat) -> NSFont { Typo.nsMono(size) }   // [akplaylists] whole points like SwiftUI
     private static var heights: [CGFloat: CGFloat] = [:]
     /// The height SwiftUI gives `Text(…).font(Typo.mono(size))` (measured once per size): a live readout takes the
     /// same box, so swapping one in moves nothing.
