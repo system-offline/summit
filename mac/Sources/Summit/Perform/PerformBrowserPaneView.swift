@@ -1,0 +1,863 @@
+import AppKit
+import SummitKit
+import SummitUI
+import SwiftUI
+
+// [aklower] Perform's browser pane in AppKit: the playlists list (PerformSidebarView), the header (title, search
+// field, Matches / Shift match + options / Pairs / TAGS / Pair, legend), the track table (PerformBrowserNSTable,
+// no SwiftUI around it), the footer, and the empty state. One NSView for PerformScreen's lower slot:
+// `PerformBrowserPaneView`. Same look and behaviour as the SwiftUI `PerformBrowserPane` (still used by Lighting).
+// Header layouts are picked arithmetically from fixed widths (cached text widths), like CachedFit did; a tempo or
+// knob sweep re-checks what the header shows and changes nothing (0 layouts outside the pane). Typing goes to an
+// NSTextField; the query reaches the rows through PerformBrowserState's 120 ms debounce, the rows' recompute is off
+// the main thread for big libraries (unchanged).
+
+/// FlatButtonStyle(.outline / .ghost, compact) in AppKit: label 10 pt uppercase, tracking 1, padding 8, height 22.
+@MainActor
+final class FlatKey: RailBox {
+    enum Kind { case outline, ghost }
+    var kind = Kind.outline { didSet { restyle() } }
+    var active = false { didSet { if active != oldValue { restyle() } } }
+    var icon: String? { didSet { if icon != oldValue { restyle() } } }
+    var title = "" { didSet { if title != oldValue { restyle() } } }
+    var count: String? { didSet { if count != oldValue { restyle() } } }
+    var chevron = false { didSet { if chevron != oldValue { restyle() } } }
+    var action: () -> Void = {}
+    var help = "" { didSet { toolTip = help; setAccessibilityHelp(help) } }
+    var iconPt: CGFloat = 9
+    var iconSpacing: CGFloat = 6
+
+    private let iconView = NSImageView(), chevronView = NSImageView()
+    private let label = RailLabel(), countLabel = RailLabel()
+    private var hover = false { didSet { if hover != oldValue { restyle() } } }
+    private var pressed = false { didSet { if pressed != oldValue { restyle() } } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        layer?.cornerRadius = Tokens.radius
+        layer?.borderWidth = 1
+        for v in [iconView, chevronView] { v.imageScaling = .scaleNone; addSubview(v) }
+        addSubview(label); addSubview(countLabel)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        restyle()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var font: NSFont { RailText.label(10) }
+    private var parts: [CGFloat] {
+        var p: [CGFloat] = []
+        if let i = icon { p.append(RailKey.symbolSize(i, iconPt, .semibold).width) }
+        if !title.isEmpty { p.append(RailText.width(title, font, tracking: 1, upper: true)) }
+        if let c = count { p.append(RailText.width(c, LiveFont.mono(10))) }
+        if chevron { p.append(RailKey.symbolSize("chevron.down", 7.5, .bold).width) }
+        return p
+    }
+    var width: CGFloat { parts.reduce(0, +) + CGFloat(max(parts.count - 1, 0)) * iconSpacing + 16 }
+
+    private func restyle() {
+        let fg: NSColor = kind == .ghost ? (active || hover ? NSTokens.hi : NSTokens.muted) : (active || hover ? NSTokens.hi : NSTokens.tube)
+        let fill: NSColor
+        let border: NSColor
+        switch kind {
+        case .ghost:
+            fill = pressed ? NSColor(Tokens.tint(0.1)) : hover ? NSColor(Tokens.tint(0.06)) : .clear
+            border = .clear
+        case .outline:
+            fill = active ? NSTokens.sign.withAlphaComponent(pressed ? 0.34 : 0.24) : pressed ? NSTokens.tube.withAlphaComponent(0.16) : hover ? NSTokens.tube.withAlphaComponent(0.1) : .clear
+            border = active ? NSTokens.sign : NSTokens.tube.withAlphaComponent(hover ? 0.6 : 0.32)
+        }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        layer?.backgroundColor = fill.cgColor
+        layer?.borderColor = border.cgColor
+        CATransaction.commit()
+        if let i = icon { iconView.image = RailKey.symbol(i, iconPt, .semibold) }
+        iconView.contentTintColor = fg; iconView.isHidden = icon == nil
+        label.set(RailText.attr(title, font, fg, tracking: 1, upper: true)); label.isHidden = title.isEmpty
+        if let c = count { countLabel.set(RailText.attr(c, LiveFont.mono(10), NSTokens.tube)) }
+        countLabel.isHidden = count == nil
+        chevronView.image = RailKey.symbol("chevron.down", 7.5, .bold)
+        chevronView.contentTintColor = fg.withAlphaComponent(0.7); chevronView.isHidden = !chevron
+        setAccessibilityLabel(title.isEmpty ? help : title)
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        var x: CGFloat = 8
+        let mid = bounds.height / 2
+        func img(_ v: NSImageView) {
+            let s = v.image?.size ?? .zero
+            v.frame = CGRect(x: x, y: (mid - s.height / 2).rounded(), width: s.width, height: s.height); x += s.width + iconSpacing
+        }
+        if icon != nil { img(iconView) }
+        if !title.isEmpty {
+            let w = RailText.width(title, font, tracking: 1, upper: true), h = ceil(font.ascender - font.descender + font.leading)
+            label.frame = CGRect(x: x - 2, y: (mid - h / 2).rounded(), width: w + 6, height: h); x += w + iconSpacing
+        }
+        if let c = count {
+            let f = LiveFont.mono(10), w = RailText.width(c, f), h = ceil(f.ascender - f.descender + f.leading)
+            countLabel.frame = CGRect(x: x - 2, y: (mid - h / 2).rounded(), width: w + 4, height: h); x += w + iconSpacing
+        }
+        if chevron { img(chevronView) }
+    }
+
+    override var acceptsFirstResponder: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) { pressed = true }
+    override func mouseUp(with e: NSEvent) {
+        pressed = false
+        if bounds.contains(convert(e.locationInWindow, from: nil)) { action() }
+    }
+    override func accessibilityPerformPress() -> Bool { action(); return true }
+    private var area: NSTrackingArea?
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let a = area { removeTrackingArea(a) }
+        let a = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
+        addTrackingArea(a); area = a
+    }
+    override func mouseEntered(with e: NSEvent) { hover = true }
+    override func mouseExited(with e: NSEvent) { hover = false }
+}
+
+/// A label that reports its text's natural size as `fittingSize` (layout tests read it as the ideal; nothing lays
+/// out from it).
+final class FitLabel: SmoothTextField {
+    convenience init() {
+        self.init(labelWithString: "")
+        lineBreakMode = .byTruncatingTail
+        maximumNumberOfLines = 1
+        cell?.truncatesLastVisibleLine = true
+    }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+    override func invalidateIntrinsicContentSize() {}
+    override var fittingSize: NSSize {
+        let s = attributedStringValue.size()
+        return NSSize(width: ceil(s.width) + 4, height: ceil(s.height))
+    }
+    func set(_ a: NSAttributedString) { if attributedStringValue != a { attributedStringValue = a } }
+}
+
+/// FlatSearchField in AppKit: magnifier, a plain NSTextField (native text entry), clear button; tinted background and
+/// a bottom line that turns sign-blue while focused. Esc clears.
+@MainActor
+final class FlatSearchView: RailBox, NSTextFieldDelegate {
+    /// The field's own field editor: a text change doesn't invalidate a size up the window (AppKit's shared editor
+    /// does, and the window lays out on every key).
+    final class Editor: NSTextView {
+        override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+        override func invalidateIntrinsicContentSize() {}
+    }
+    final class Cell: NSTextFieldCell {
+        private lazy var editor: Editor = {
+            let e = Editor(); e.isFieldEditor = true
+            return e
+        }()
+        override func fieldEditor(for controlView: NSView) -> NSTextView? { editor }
+    }
+    final class Field: NSTextField {
+        override class var cellClass: AnyClass? { get { Cell.self } set {} }
+        var onFocus: (Bool) -> Void = { _ in }
+        // Fixed frame: typing must not invalidate a size up the hierarchy (that lays out the whole window per key).
+        override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+        override func invalidateIntrinsicContentSize() {}
+        override func becomeFirstResponder() -> Bool { let ok = super.becomeFirstResponder(); if ok { onFocus(true) }; return ok }
+    }
+    let field = Field()
+    private let glass = NSImageView(), clear = NSImageView()
+    private let line = CALayer()
+    var onChange: (String) -> Void = { _ in }
+    private(set) var focused = false { didSet { if focused != oldValue { restyle() } } }
+    var prompt = "" {
+        didSet {
+            guard prompt != oldValue else { return }
+            field.placeholderAttributedString = NSAttributedString(string: prompt, attributes: [.font: RailText.body(12.5), .foregroundColor: NSTokens.faint])
+            field.setAccessibilityPlaceholderValue(prompt)
+        }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        line.actions = ["backgroundColor": NSNull(), "position": NSNull(), "bounds": NSNull()]
+        layer?.addSublayer(line)
+        glass.image = RailKey.symbol("magnifyingglass", 11, .semibold)
+        glass.imageScaling = .scaleNone
+        clear.image = RailKey.symbol("xmark.circle.fill", 11, .regular)
+        clear.imageScaling = .scaleNone
+        clear.contentTintColor = NSTokens.faint
+        clear.toolTip = "Clear"
+        addSubview(glass); addSubview(clear)
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = RailText.body(12.5)
+        field.textColor = NSTokens.text
+        field.lineBreakMode = .byTruncatingTail
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.delegate = self
+        field.onFocus = { [weak self] _ in self?.focused = true }
+        addSubview(field)
+        restyle()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    var text: String {
+        get { field.stringValue }
+        set { if field.stringValue != newValue, field.currentEditor() == nil { field.stringValue = newValue; restyle() } }
+    }
+
+    private func restyle() {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        layer?.backgroundColor = NSColor(Tokens.tint(focused ? 0.05 : 0.03)).cgColor
+        line.backgroundColor = (focused ? NSTokens.sign : NSTokens.line).cgColor
+        CATransaction.commit()
+        glass.contentTintColor = focused ? NSTokens.tube : NSTokens.faint
+        let empty = field.stringValue.isEmpty
+        if clear.isHidden != empty { clear.isHidden = empty; needsLayout = true }
+    }
+
+    override func layout() {
+        super.layout()
+        let b = bounds
+        line.frame = CGRect(x: 0, y: b.height - 1, width: b.width, height: 1)
+        let gs = glass.image?.size ?? .zero
+        glass.frame = CGRect(x: 8, y: ((b.height - gs.height) / 2).rounded(), width: gs.width, height: gs.height)
+        let cs = clear.image?.size ?? .zero
+        var right = b.width - 8
+        if !clear.isHidden { clear.frame = CGRect(x: right - cs.width, y: ((b.height - cs.height) / 2).rounded(), width: cs.width, height: cs.height); right -= cs.width + 6 }
+        let x = 8 + gs.width + 6
+        let f = field.font ?? RailText.body(12.5)
+        let h = ceil(f.ascender - f.descender + f.leading) + 2
+        field.frame = CGRect(x: x - 2, y: ((b.height - h) / 2).rounded() + 1, width: max(right - x + 2, 10), height: h)
+    }
+
+    override func mouseDown(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        if !clear.isHidden, clear.frame.insetBy(dx: -3, dy: -3).contains(p) { set(""); return }
+        window?.makeFirstResponder(field)
+    }
+
+    private func set(_ s: String) { field.stringValue = s; restyle(); onChange(s) }
+
+    /// Idle warm-up: the clear button's symbol rasterized once (its first draw lands on the first key otherwise).
+    func prewarm() {
+        guard let img = clear.image else { return }
+        let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32, bitsPerSample: 8, samplesPerPixel: 4,
+                                 hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+        if let r, let ctx = NSGraphicsContext(bitmapImageRep: r) {
+            NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+            img.draw(in: CGRect(x: 0, y: 0, width: 16, height: 16))
+            NSGraphicsContext.restoreGraphicsState()
+        }
+    }
+
+    func controlTextDidChange(_ obj: Notification) { restyle(); onChange(field.stringValue) }
+    func controlTextDidBeginEditing(_ obj: Notification) { focused = true }
+    func controlTextDidEndEditing(_ obj: Notification) { focused = false }
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        if sel == #selector(NSResponder.cancelOperation(_:)) { set(""); return true }
+        return false
+    }
+}
+
+/// The browser pane.
+@MainActor
+final class PerformBrowserPaneView: RailBox {
+    let model: PerformModel
+    let state: PerformBrowserState
+    var library: LibraryStore? { didSet { if library !== oldValue { sidebar.library = library; scheduleRefresh() } } }
+    var playlists: PlaylistStore? { didSet { if playlists !== oldValue { sidebar.playlists = playlists; scheduleRefresh() } } }
+    var app: AppModel? { didSet { if app !== oldValue { sidebar.toasts = app?.toasts; sidebar.undo = app?.undoManager; scheduleRefresh() } } }
+    /// The playlists list and its width (PerformScreen decides: hidden on narrow windows with the Controller panel).
+    var sidebarShown = true { didSet { if sidebarShown != oldValue { needsLayout = true } } }
+    var sidebarWidth: CGFloat = 200 { didSet { if sidebarWidth != oldValue { needsLayout = true } } }
+    var playOnActivate = false
+
+    static weak var current: PerformBrowserPaneView?
+    /// Tests: refreshes applied, and header re-layouts (a tempo sweep must cause none).
+    private(set) var refreshes = 0
+    private(set) var headerLayouts = 0
+
+    let sidebar: PerformSidebarView
+    private let sideLine = RailHairline()
+    // header
+    private let header = RailBox()
+    private let title = FitLabel()
+    let search = FlatSearchView()
+    private let matches = RailKey()
+    private let shiftKey = RailKey()
+    private let shiftOptions = SidebarIconButton(symbol: "slider.horizontal.3")
+    private let shiftBox = RailBox()
+    private let pairs = RailKey()
+    private let tags = FlatKey()
+    private let pair = RailKey()
+    private let legend = FitLabel()
+    private var extras: NSHostingView<AnyView>?   // shift bar + tag chips (only while they have something to show)
+    private let line1 = RailHairline(), line2 = RailHairline()
+    // table
+    private var coordinator: PerformBrowserTable.Coordinator!
+    private(set) var scroll: NSScrollView!
+    private var empty: NSHostingView<AnyView>?
+    // footer
+    let footer = RailBox()
+    let footLeft = RailLabel(), footNote = RailLabel(), footHint = RailLabel()
+    private let newFrom = FlatKey(), tagSel = FlatKey(), clearSel = FlatKey()
+
+    init(model: PerformModel, state: PerformBrowserState) {
+        self.model = model
+        self.state = state
+        sidebar = PerformSidebarView(state: state, model: model)
+        super.init(frame: .zero)
+        addSubview(sidebar); addSubview(sideLine)
+        // Header.
+        addSubview(header)
+        for v in [title, search, matches, shiftBox, pairs, tags, pair, legend] as [NSView] { header.addSubview(v) }
+        shiftBox.addSubview(shiftKey); shiftBox.addSubview(shiftOptions)
+        search.onChange = { [weak self] q in self?.state.setQuery(q) }
+        matches.action = { [weak self] in self?.state.onlyMatches.toggle() }
+        matches.onRefuse = { [weak self] in self?.refuse(self?.matches) }
+        shiftKey.action = { [weak self] in self?.state.onlyShift.toggle() }
+        shiftKey.onRefuse = { [weak self] in self?.refuse(self?.shiftKey) }
+        shiftOptions.toolTip = PerfShiftS.options
+        shiftOptions.setAccessibilityLabel(PerfShiftS.options)
+        shiftOptions.action = { [weak self] in self?.popover(PerformShiftOptions(), from: self?.shiftOptions) }
+        pairs.action = { [weak self] in self?.state.onlyPairs.toggle() }
+        pairs.onRefuse = { [weak self] in self?.refuse(self?.pairs) }
+        tags.icon = "line.3.horizontal.decrease"; tags.iconPt = 10; tags.iconSpacing = 5; tags.chevron = true
+        tags.help = TagFilterS.help
+        tags.action = { [weak self] in self?.openTagFilter() }
+        pair.action = { [weak self] in self?.pairAction() }
+        pair.onRefuse = { [weak self] in self?.refuse(self?.pair) }
+        addSubview(line1); addSubview(line2)
+        // Table.
+        let cfg = tableConfig(rows: [], match: nil, editable: nil, canReorder: false)
+        coordinator = PerformBrowserTable.Coordinator(cfg)
+        scroll = PerformBrowserTable.makeScroll(coordinator, cfg)
+        addSubview(scroll)
+        // Footer.
+        addSubview(footer)
+        for v in [footLeft, footNote, footHint, newFrom, tagSel, clearSel] as [NSView] { footer.addSubview(v) }
+        newFrom.title = PerfS.newFromThese; newFrom.icon = "plus"
+        newFrom.action = { [weak self] in guard let self else { return }; self.newPlaylist(self.orderedSelection()) }
+        tagSel.title = L("tag.selTag", en: "Tag…"); tagSel.icon = "tag"
+        tagSel.help = L("tag.selTagTip", en: "Add or remove tags on these tracks") + "  (⌘T)"
+        tagSel.action = { [weak self] in guard let self else { return }; TagsUI.shared.openPalette(self.orderedSelection()) }
+        clearSel.title = PerfS.clear; clearSel.kind = .ghost
+        clearSel.action = { [weak self] in self?.state.selection = [] }
+        // Anchors (UI tests).
+        header.uiAnchor("br.header"); title.uiAnchor("br.title"); search.uiAnchor("br.search")
+        matches.uiAnchor("br.matches"); shiftBox.uiAnchor("br.shift"); pairs.uiAnchor("br.pairs")
+        tags.uiAnchor("perf.tagFilter"); pair.uiAnchor("br.pair"); legend.uiAnchor("br.legend")
+        scroll.uiAnchor("br.table")
+        Self.current = self
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: lifecycle
+
+    private var started = false
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        refresh()
+        installHook()
+        prewarmSearch()
+        if !started, let library {
+            started = true
+            Task { await PerformShiftStore.shared.runDemo(model, library) }
+        }
+    }
+
+    /// The first focus of the search field builds the window's field editor, TextKit's caches for the font and the
+    /// layout engine's variables for the field's ancestors (25–40 ms on a busy main thread: a dropped frame on the
+    /// first click into Search). Done once per pane while idle instead: focus the field and give focus straight back
+    /// in one run-loop pass (nothing is drawn in between), only when nobody is editing text.
+    private var warmed = false
+    private func prewarmSearch() {
+        guard !warmed else { return }
+        warmed = true
+        onMainLoop { [weak self] in
+            guard let self, let w = self.window, !self.isHiddenOrHasHiddenAncestor else { return }
+            let prev = w.firstResponder
+            if prev is NSText { return }   // someone is typing: leave it
+            self.search.prewarm()
+            // The field's own editor typesets once with the field's font (the first key would otherwise pay it).
+            if let ed = self.search.field.cell?.fieldEditor(for: self.search.field) {
+                ed.font = self.search.field.font
+                if ed.delegate == nil {   // not editing: typing into it reaches nobody
+                    ed.insertText("deep house 12", replacementRange: NSRange(location: 0, length: 0))
+                    if let lm = ed.layoutManager, let tc = ed.textContainer { lm.ensureLayout(for: tc) }
+                    ed.string = ""
+                    ed.undoManager?.removeAllActions(withTarget: ed.textStorage as Any)
+                }
+            }
+            if w.makeFirstResponder(self.search.field) {
+                self.search.field.currentEditor()?.selectedRange = NSRange(location: 0, length: 0)
+                w.layoutIfNeeded()
+                w.makeFirstResponder(prev)
+            }
+        }
+    }
+
+    private var scheduled = false
+    func scheduleRefresh() {
+        guard !scheduled else { return }
+        scheduled = true
+        onMainLoop { [weak self] in self?.refresh() }
+    }
+
+    func refresh() {
+        scheduled = false
+        withObservationTracking { apply() } onChange: { [weak self] in
+            onMainLoop { self?.scheduleRefresh() }
+        }
+    }
+
+    // MARK: model → views
+
+    private var match: PerformMatchRef? {
+        model.matchReference.map { PerformMatchRef(bpm: $0.bpm.map { ($0 * 2).rounded() / 2 }, key: $0.key) }
+    }
+    private var editablePlaylist: Playlist? {
+        if case .playlist(let id) = state.source, let p = playlists?.playlist(id), !p.isRekordboxMirror, !p.isSmart { return p }
+        return nil
+    }
+    private var sourceName: String {
+        switch state.source {
+        case .all: return PerfS.allTracks
+        case .liked: return PerfS.liked
+        case .playlist(let id): return playlists?.playlist(id)?.name ?? PerfS.allTracks
+        case .rekordbox(let k): return playlists?.rbPlaylists.first { $0.key == k }?.name ?? "rekordbox"
+        }
+    }
+
+    /// What the header shows; equal → nothing to do (a tempo sweep lands here).
+    struct HeaderShown: Equatable {
+        var title = "", legend = "", legendShift = false, legendHelp = ""
+        var matchesLit = false, matchesReason: String?
+        var shiftLit = false, shiftReason: String?
+        var pairsLit = false, pairsReason: String?
+        var tagCount = 0
+        var pairLit = false, pairReason: String?, pairHelp = ""
+        var width: CGFloat = 0
+    }
+    private var headerShown: HeaderShown?
+    private var rowsShown: [Track]?
+    private var footerShown: String?
+    private var shiftTask: (AnyHashable, Task<Void, Never>)?
+    private var extrasKey: String?
+
+    private func apply() {
+        guard let library, let playlists, let app else { return }
+        refreshes += 1
+        let match = self.match
+        let shift = PerformShiftStore.shared
+        // Rows.
+        let rows = state.rows(library, playlists, genres: model.genres, match: match)
+        let editable = editablePlaylist
+        let canReorder = editable != nil && !state.isComputing && state.sort.column == nil && state.sort.ascending && state.appliedQuery.isEmpty
+            && !state.onlyMatches && !state.onlyShift
+        coordinator.update(tableConfig(rows: rows, match: match, editable: editable, canReorder: canReorder), force: false)
+        // Shift matches: recompute when the reference, the options or the library change.
+        let shiftRef = shift.reference(model, library)
+        let qkey: AnyHashable = shiftRef.map { AnyHashable(shift.query(for: $0, revision: library.revision)) } ?? AnyHashable(0)
+        if shiftTask?.0 != qkey {
+            shiftTask?.1.cancel()
+            let rev = library.revision, core = app.core.core
+            shiftTask = (qkey, Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(60))
+                guard !Task.isCancelled else { return }
+                await shift.refresh(shiftRef, revision: rev, core: core)
+            })
+        }
+        if shift.pinRequest != state.seenPin { let s = state; onMainLoop { s.seenPin = shift.pinRequest; s.onlyShift = true } }
+        // Header.
+        var hs = HeaderShown()
+        hs.title = sourceName
+        if state.onlyShift, let r = shift.ref {
+            hs.legend = PerfShiftS.legend(r); hs.legendShift = true; hs.legendHelp = PerfShiftS.legendHelp(r)
+        } else if let m = model.matchReference {
+            hs.legend = PerfS.greenFits(m.deck)
+            hs.legendHelp = PerfS.greenFits(m.deck) + " " + PerfS.refDetail(m.bpm, m.key) + ". " + PerfS.matchRowHelp
+        }
+        hs.matchesLit = state.onlyMatches; hs.matchesReason = match == nil ? PerfS.matchesNoDeck : nil
+        hs.shiftLit = state.onlyShift; hs.shiftReason = app.core.core == nil ? PerfShiftS.noCore : shiftRef == nil ? PerfShiftS.noDeck : nil
+        let anyDeck = model.trackIDs.contains { $0 != nil }
+        hs.pairsLit = state.onlyPairs; hs.pairsReason = anyDeck || state.onlyPairs ? nil : PairS.filterNoDeck
+        hs.tagCount = state.tagFilter.count
+        let two = PairsUI.shared.playingPair(model)
+        hs.pairLit = two.flatMap { t in model.trackIDs[t.a].flatMap { a in model.trackIDs[t.b].map { app.pairs.pair(from: a, to: $0) != nil } } } ?? false
+        hs.pairReason = two == nil ? PairS.needTwo : nil
+        hs.pairHelp = two.map { PairS.rememberHelp($0.a, $0.b) } ?? PairS.needTwo
+        hs.width = bounds.width
+        if state.query != search.text { search.text = state.query }
+        if hs != headerShown { headerShown = hs; applyHeader(hs) }
+        // Shift bar / tag chips (SwiftUI, only while they have something to say).
+        let offers = shift.offers(model)
+        let wantsExtras = shift.pinned != nil || !offers.isEmpty || state.tagFilter.isActive
+        let ek = wantsExtras ? "\(shift.pinned ?? "")|\(offers.map(\.deck))|\(state.tagFilter.count)" : ""
+        if ek != extrasKey { extrasKey = ek; setExtras(wantsExtras); needsLayout = true }
+        // Footer.
+        let sel = state.selection.count
+        let fk = "\(sel)|\(rows.count)|\(editable != nil)|\(canReorder)|\(state.isPlaylist)"
+        if fk != footerShown { footerShown = fk; applyFooter(n: rows.count, selected: sel, editable: editable != nil, canReorder: canReorder) }
+        // Empty state.
+        let showEmpty = rows.isEmpty && !state.isComputing
+        let emptyKey = showEmpty ? "\(state.appliedQuery)|\(state.tagFilter.isActive)|\(state.onlyPairs)|\(state.onlyShift)|\(state.onlyMatches)|\(editable != nil)|\(state.source.key)" : ""
+        if emptyKey != lastEmptyKey { lastEmptyKey = emptyKey; setEmpty(showEmpty ? emptyView(editable: editable) : nil) }
+    }
+    private var lastEmptyKey: String?
+
+    private func tableConfig(rows: [Track], match: PerformMatchRef?, editable: Playlist?, canReorder: Bool) -> PerformBrowserTable {
+        let state = self.state, model = self.model
+        let playlists = self.playlists
+        let shift = PerformShiftStore.shared
+        return PerformBrowserTable(
+            rows: rows, showIndex: state.isPlaylist || state.onlyShift, reorderable: canReorder, acceptsDrops: editable != nil,
+            selection: Binding(get: { state.selection }, set: { state.selection = $0 }),
+            sort: Binding(get: { state.sort }, set: { state.sort = $0 }),
+            match: match, onDeck: model.trackIDs, genres: model.genres,
+            onActivate: { [playOnActivate] in model.loadToFreeDeck($0.id, play: playOnActivate) },
+            onLoad: { t, d in model.load(t.id, deck: d) },
+            onReorder: { from, to in if let p = editable { playlists?.move(from, to: to, in: p.id) } },
+            onDropIDs: { ids, row in
+                guard let p = editable else { return }
+                let at = row < rows.count ? (p.ids.firstIndex(of: rows[row].id) ?? p.ids.count) : p.ids.count
+                playlists?.add(ids, to: p.id, at: at)
+            },
+            onDelete: { ids in if let p = editable { playlists?.remove(trackIDs: ids, from: p.id) } },
+            menu: { [weak self] ids in self?.menuItems(ids, editable: editable) ?? [] }, decks: model.deckCount,
+            shift: shift.table, shiftColumn: state.onlyShift,
+            pairsRev: app?.pairs.revision ?? 0,
+            showTags: BrowseModel.shared.showTags)
+    }
+
+    // MARK: header
+
+    private func applyHeader(_ hs: HeaderShown) {
+        title.set(RailText.attr(hs.title, RailText.body(13, .semibold), NSTokens.hi))
+        matches.face = RailKey.Face(title: PerfS.matchesTitle, icon: "checkmark.seal", lit: hs.matchesLit, color: NSColor(Tokens.green),
+                                    enabled: hs.matchesReason == nil, height: 24)
+        matches.help = hs.matchesReason.map { "\(PerfS.matchesHelp)\n\($0)" } ?? PerfS.matchesHelp
+        shiftKey.face = RailKey.Face(title: PerfShiftS.title, icon: "arrow.up.and.down.text.horizontal", lit: hs.shiftLit, color: PerformShiftColor.ns,
+                                     enabled: hs.shiftReason == nil, height: 24)
+        shiftKey.help = hs.shiftReason.map { "\(PerfShiftS.help)\n\($0)" } ?? PerfShiftS.help
+        pairs.face = RailKey.Face(title: PairS.filter, icon: "link.circle", lit: hs.pairsLit, color: NSColor(Tokens.cyan), enabled: hs.pairsReason == nil, height: 24)
+        pairs.help = hs.pairsReason.map { "\(PairS.filterHelp)\n\($0)" } ?? PairS.filterHelp
+        tags.active = hs.tagCount > 0
+        tags.count = hs.tagCount > 0 ? "\(hs.tagCount)" : nil
+        pair.face = RailKey.Face(title: PairS.button, icon: "link", lit: hs.pairLit, color: NSColor(Tokens.cyan), enabled: hs.pairReason == nil, height: 24)
+        pair.help = hs.pairReason.map { "\(hs.pairHelp)\n\($0)" } ?? hs.pairHelp
+        legend.set(RailText.attr(hs.legend, RailText.body(11), hs.legendShift ? PerformShiftColor.ns : NSColor(Tokens.green)))
+        legend.toolTip = hs.legendHelp.isEmpty ? nil : hs.legendHelp
+        layoutHeader()
+    }
+
+    private var labelsMode = true
+    private var headerHeight: CGFloat = 38
+
+    /// Which of CachedFit's six layouts fits (0: words + legend … 5: two rows, short prompt), then the frames.
+    private func layoutHeader() {
+        guard let hs = headerShown else { return }
+        headerLayouts += 1
+        let avail = header.bounds.width - 2 * Tokens.s3
+        let titleW = min(RailText.width(hs.title, RailText.body(13, .semibold)), 220)
+        let legendW = hs.legend.isEmpty ? 0 : RailText.width(hs.legend, RailText.body(11))
+        func keys(_ labels: Bool) -> (w: CGFloat, items: [(NSView, CGFloat, CGFloat)]) {
+            for k in [matches, shiftKey, pairs, pair] {
+                var f = k.face
+                f.title = labels ? (k === matches ? PerfS.matchesTitle : k === shiftKey ? PerfShiftS.title : k === pairs ? PairS.filter : PairS.button) : ""
+                k.face = f
+            }
+            tags.title = labels ? TagFilterS.button : ""
+            let shiftW = shiftKey.keyWidth + 4 + 27
+            let items: [(NSView, CGFloat, CGFloat)] = [(matches, matches.keyWidth, 24), (shiftBox, shiftW, 25), (pairs, pairs.keyWidth, 24),
+                                                       (tags, tags.width, 22), (pair, pair.keyWidth, 24)]
+            let sp = labels ? Tokens.s3 : Tokens.s2
+            return (items.reduce(0) { $0 + $1.1 } + CGFloat(items.count - 1) * sp, items)
+        }
+        func promptW(_ short: Bool) -> CGFloat { RailText.width(short ? PerfS.searchShort : PerfS.searchPrompt, RailText.body(12.5)) + 42 }
+        var mode = 5
+        for m in 0..<4 {
+            let labels = m < 2, legendOn = m == 0, short = m == 3
+            let sp = labels ? Tokens.s3 : Tokens.s2
+            let k = keys(labels)
+            var need = titleW + sp + promptW(short) + sp + k.w
+            if legendOn && legendW > 0 { need += sp + legendW }
+            if need <= avail { mode = m; break }
+        }
+        if mode == 5 && titleW + Tokens.s2 + promptW(false) <= avail { mode = 4 }
+        let labels = mode < 2, legendOn = mode == 0 && legendW > 0, short = mode == 3 || mode == 5
+        labelsMode = labels
+        let k = keys(labels)
+        let sp = labels ? Tokens.s3 : Tokens.s2
+        search.prompt = short ? PerfS.searchShort : PerfS.searchPrompt
+        if UIAnchors.enabled { UIAnchors.ideals["br.search.prompt"] = CGSize(width: promptW(short) - 42, height: 15) }
+        // Shift box: key + options button.
+        shiftKey.frame = CGRect(x: 0, y: 0.5, width: shiftKey.keyWidth, height: 24)
+        shiftOptions.frame = CGRect(x: shiftKey.keyWidth + 4, y: 0, width: 27, height: 25)
+        let tf = RailText.body(13, .semibold)
+        let titleH = ceil(tf.ascender - tf.descender + tf.leading)
+        var titleSlot = titleW
+        if mode < 4 {
+            let sp0 = labels ? Tokens.s3 : Tokens.s2
+            let used = titleW + sp0 + promptW(short) + sp0 + k.w + (legendOn ? sp0 + legendW : 0)
+            titleSlot = titleW + max(0, min(220 - titleW, avail - used))   // the title's frame grows to 220 first
+        }
+        var x = Tokens.s3
+        if mode < 4 {
+            headerHeight = 38
+            let mid: CGFloat = 19
+            title.frame = CGRect(x: x - 2, y: (mid - titleH / 2).rounded(), width: titleSlot + 4, height: titleH); x += titleSlot + sp
+            let fixed = k.w + (legendOn ? sp + legendW : 0)
+            _ = fixed
+            let sw = promptW(short)   // CachedFit keeps the field at its measured (ideal) width; the Spacer takes the rest
+            search.frame = CGRect(x: x, y: mid - 14, width: sw, height: 28); x += sw + sp
+            for (v, w, h) in k.items { v.frame = CGRect(x: x, y: (mid - h / 2).rounded(), width: w, height: h); x += w + sp }
+            legend.isHidden = !legendOn
+            if legendOn { legend.frame = CGRect(x: x - 2, y: (mid - 7).rounded(), width: legendW + 4, height: 14) }
+        } else {
+            headerHeight = 6 + 28 + 6 + 25 + 6
+            let mid1: CGFloat = 6 + 14
+            title.frame = CGRect(x: x - 2, y: (mid1 - titleH / 2).rounded(), width: titleW + 4, height: titleH); x += titleW + Tokens.s2
+            let sw = min(300, max(promptW(short), avail - (x - Tokens.s3)))
+            search.frame = CGRect(x: x, y: 6, width: sw, height: 28)
+            x = Tokens.s3
+            let mid2: CGFloat = 6 + 28 + 6 + 12.5
+            for (v, w, h) in k.items { v.frame = CGRect(x: x, y: (mid2 - h / 2).rounded(), width: w, height: h); x += w + Tokens.s2 }
+            legend.isHidden = true
+        }
+    }
+
+    // MARK: layout
+
+    override func layout() {
+        super.layout()
+        let b = bounds
+        let px = 1 / (window?.backingScaleFactor ?? 2)
+        var x: CGFloat = 0
+        sidebar.isHidden = !sidebarShown; sideLine.isHidden = !sidebarShown
+        if sidebarShown {
+            sidebar.frame = CGRect(x: 0, y: 0, width: sidebarWidth, height: b.height)
+            sideLine.frame = CGRect(x: sidebarWidth, y: 0, width: px, height: b.height)
+            x = sidebarWidth + px
+        }
+        let w = b.width - x
+        let oldW = header.frame.width
+        header.frame = CGRect(x: x, y: 0, width: w, height: headerHeight)
+        if oldW != w { layoutHeader(); header.frame.size.height = headerHeight }
+        var y = headerHeight
+        if let e = extras {
+            let h = extrasHeight
+            e.frame = CGRect(x: x, y: y, width: w, height: h); y += h
+        }
+        line1.frame = CGRect(x: x, y: y, width: w, height: px); y += px
+        let footH: CGFloat = 26
+        scroll.frame = CGRect(x: x, y: y, width: w, height: max(0, b.height - y - px - footH))
+        empty?.frame = scroll.frame
+        line2.frame = CGRect(x: x, y: scroll.frame.maxY, width: w, height: px)
+        footer.frame = CGRect(x: x, y: line2.frame.maxY, width: w, height: footH)
+        if footerW != w { footerW = w; positionHint() }
+    }
+    private var footerW: CGFloat = -1
+
+    // MARK: extras / empty (SwiftUI, shown rarely)
+
+    /// Created once and kept while wanted (its content observes the shift store / tag filter itself; tearing a
+    /// hosting view down costs a layout-engine teardown on the main thread). Height measured when what it shows
+    /// changes, not per layout.
+    private var extrasHeight: CGFloat = 0
+    private func setExtras(_ on: Bool) {
+        guard on else { extras?.removeFromSuperview(); extras = nil; extrasHeight = 0; return }
+        if let e = extras { e.frame.size.width = max(e.frame.width, 1); extrasHeight = e.fittingSize.height; return }
+        guard let app else { return }
+        let state = self.state, model = self.model
+        let v = VStack(spacing: 0) {
+            PerformShiftBar(model: model, state: state)
+            if state.tagFilter.isActive {
+                Hairline(color: Tokens.lineSoft)
+                TrackFilterChips(filter: Binding(get: { state.tagFilter }, set: { state.tagFilter = $0 }))
+            }
+        }
+        .environment(app).environment(app.library).environment(app.playlists)
+        let h = NSHostingView(rootView: AnyView(v))
+        h.sizingOptions = []
+        addSubview(h)
+        extras = h
+        extrasHeight = h.fittingSize.height
+    }
+
+    private func setEmpty(_ v: AnyView?) {
+        empty?.removeFromSuperview(); empty = nil
+        guard let v else { return }
+        let h = NSHostingView(rootView: v)
+        h.sizingOptions = []
+        addSubview(h, positioned: .above, relativeTo: scroll)
+        h.frame = scroll.frame
+        empty = h
+    }
+
+    private func emptyView(editable: Playlist?) -> AnyView {
+        let state = self.state, model = self.model
+        let source = sourceName
+        if !state.appliedQuery.isEmpty {
+            return AnyView(EmptyState(PerfS.noMatchTitle, symbol: "magnifyingglass", message: PerfS.noMatch(state.appliedQuery, source),
+                                      actionTitle: state.source == .all ? nil : PerfS.searchAll) { state.source = .all })
+        } else if state.tagFilter.isActive {
+            return AnyView(EmptyState(L("tf.noMatchTitle", en: "No tracks with these tags"), symbol: "line.3.horizontal.decrease",
+                                      message: L("tf.noMatchMsg", en: "Nothing in this list matches the tag / BPM filter."),
+                                      actionTitle: TagFilterS.clear) { state.tagFilter = TrackFilter(mode: state.tagFilter.mode) })
+        } else if state.onlyPairs {
+            return AnyView(EmptyState(PairS.noPairsTitle, symbol: "link", message: model.trackIDs.contains { $0 != nil } ? PairS.noPairsLoaded : PairS.filterNoDeck,
+                                      actionTitle: PairS.filterOff) { state.onlyPairs = false })
+        } else if state.onlyShift {
+            return AnyView(EmptyState(PerfShiftS.noFitsTitle, symbol: "arrow.up.and.down.text.horizontal",
+                                      message: PerformShiftStore.shared.ref == nil ? PerfShiftS.noDeck : PerfShiftS.noFits,
+                                      actionTitle: PerfShiftS.off) { state.onlyShift = false })
+        } else if state.onlyMatches {
+            return AnyView(EmptyState(PerfS.noFitsTitle, symbol: "checkmark.seal", message: PerfS.noFits, actionTitle: PerfS.matchesOff) { state.onlyMatches = false })
+        } else if editable != nil {
+            return AnyView(EmptyState(PerfS.emptyPlaylistTitle, symbol: "music.note.list", message: PerfS.emptyPlaylist))
+        } else if state.source == .liked {
+            return AnyView(EmptyState(PerfS.noLikedTitle, symbol: "heart", message: PerfS.noLiked))
+        }
+        return AnyView(EmptyState(PerfS.nothingHere, symbol: "tray"))
+    }
+
+    // MARK: footer
+
+    private func applyFooter(n: Int, selected: Int, editable: Bool, canReorder: Bool) {
+        let f = RailText.body(11)
+        var x = Tokens.s3
+        let mid: CGFloat = 13
+        func text(_ l: RailLabel, _ s: String, _ c: NSColor) {
+            let w = RailText.width(s, f)
+            l.set(RailText.attr(s, f, c)); l.isHidden = false
+            l.frame = CGRect(x: x - 2, y: (mid - 7).rounded(), width: w + 4, height: 14); x += w + Tokens.s3
+        }
+        for v in [footNote, newFrom, tagSel, clearSel] as [NSView] { v.isHidden = true }
+        if selected >= 2 {
+            text(footLeft, PerfS.nSelected(selected), NSTokens.tube)
+            for k in [newFrom, tagSel, clearSel] {
+                k.isHidden = false
+                k.frame = CGRect(x: x, y: 2, width: k.width, height: 22); x += k.width + Tokens.s3
+            }
+        } else {
+            text(footLeft, PerfS.nTracks(n), NSTokens.muted)
+            if editable { text(footNote, canReorder ? PerfS.dragReorder : PerfS.sortToReorder, NSTokens.faint) }
+            else if state.isPlaylist { text(footNote, PerfS.readOnly, NSTokens.faint) }
+        }
+        footLeftEnd = x
+        positionHint()
+    }
+
+    private var footLeftEnd: CGFloat = 0
+    /// The hint that fits whole, or none (re-checked whenever the footer's width changes).
+    private func positionHint() {
+        let f = RailText.body(11), mid: CGFloat = 13
+        let room = footer.bounds.width - Tokens.s3 - footLeftEnd
+        let hint = [PerfS.footerHint, PerfS.footerHintShort].first { RailText.width($0, f) <= room }
+        footHint.isHidden = hint == nil
+        if let hint {
+            let w = RailText.width(hint, f)
+            footHint.set(RailText.attr(hint, f, NSTokens.faint))
+            footHint.frame = CGRect(x: footer.bounds.width - Tokens.s3 - w - 2, y: (mid - 7).rounded(), width: w + 4, height: 14)
+        }
+    }
+
+    // MARK: actions
+
+    private func refuse(_ k: RailKey?) {
+        guard let k else { return }
+        let lines = k.help.split(separator: "\n")
+        model.refuse(nil, lines.count > 1 ? String(lines.last!) : k.help)
+    }
+
+    private func pairAction() {
+        guard let app else { return }
+        let two = PairsUI.shared.playingPair(model)
+        let lit = headerShown?.pairLit ?? false
+        _ = app
+        if !lit { PairsUI.shared.rememberPlaying(model) }
+        else if let t = two, let id = model.trackIDs[t.b] { PairsUI.shared.open(id) }
+    }
+
+    private var openPopover: NSPopover?
+    private func popover(_ content: some View, from v: NSView?) {
+        guard let v, let app else { return }
+        if let p = openPopover, p.isShown { p.close(); openPopover = nil; return }
+        let p = NSPopover()
+        p.behavior = .transient
+        p.contentViewController = NSHostingController(rootView: AnyView(content.environment(app).environment(app.library).environment(app.playlists)))
+        p.show(relativeTo: v.bounds, of: v, preferredEdge: .maxY)
+        openPopover = p
+    }
+
+    private func openTagFilter() {
+        let state = self.state
+        popover(TrackFilterPopover(filter: Binding(get: { state.tagFilter }, set: { state.tagFilter = $0 }),
+                                   referenceBPM: model.matchReference?.bpm), from: tags)
+    }
+
+    private func installHook() {
+        PerformBrowserState.current = state
+        let state = self.state, model = self.model
+        guard let library, let playlists else { return }
+        model.browserHook = PerformBrowserHook(
+            rows: { [state, library, playlists, model] in
+                let m = model.matchReference.map { PerformMatchRef(bpm: $0.bpm.map { ($0 * 2).rounded() / 2 }, key: $0.key) }
+                return state.rowIDs(state.rows(library, playlists, genres: model.genres, match: m))
+            },
+            selection: { [state] in state.selection },
+            select: { [state] id in state.selection = [id] })
+    }
+
+    private func orderedSelection() -> [String] {
+        guard let library, let playlists else { return [] }
+        return state.rows(library, playlists, genres: model.genres, match: match).map(\.id).filter { state.selection.contains($0) }
+    }
+
+    private func menuItems(_ ids: [String], editable: Playlist?) -> [TrackMenuItem] {
+        guard let app else { return [] }
+        var extra: [TrackMenuItem] = []
+        let model = self.model
+        if let first = ids.first {
+            extra.append(.action(PerfS.loadOn(0), symbol: "a.square") { model.load(first, deck: 0) })
+            extra.append(.action(PerfS.loadOn(1), symbol: "b.square") { model.load(first, deck: 1) })
+            if model.deckCount == 4 {
+                extra.append(.action(PerfS.loadOn(2), symbol: "c.square") { model.load(first, deck: 2) })
+                extra.append(.action(PerfS.loadOn(3), symbol: "d.square") { model.load(first, deck: 3) })
+            }
+            extra.append(.action(PerfS.newFromSelection(ids.count), symbol: "plus.rectangle.on.rectangle") { [weak self] in self?.newPlaylist(ids) })
+        }
+        if let p = editable {
+            let pl = playlists
+            extra.append(.action(PerfS.removeFrom(p.name), symbol: "minus.circle", key: "⌫") { pl?.remove(trackIDs: Set(ids), from: p.id) })
+        }
+        return app.trackMenu(ids, extra: extra)
+    }
+
+    private func newPlaylist(_ ids: [String]) {
+        guard let playlists, let app else { return }
+        let state = self.state
+        Task { await PerformSidebar.createPlaylist(ids: ids, playlists: playlists, state: state, toasts: app.toasts) }
+    }
+}
+
+/// SwiftUI host (until akdecks' AppKit PerformScreen takes `PerformBrowserPaneView` directly).
+struct PerformBrowserPaneHost: NSViewRepresentable {
+    let model: PerformModel
+    let state: PerformBrowserState
+    var sidebarShown: Bool
+    var sidebarWidth: CGFloat
+    @Environment(LibraryStore.self) private var library
+    @Environment(PlaylistStore.self) private var playlists
+    @Environment(AppModel.self) private var app
+    func makeNSView(context: Context) -> PerformBrowserPaneView { PerformBrowserPaneView(model: model, state: state) }
+    func updateNSView(_ v: PerformBrowserPaneView, context: Context) {
+        v.library = library; v.playlists = playlists; v.app = app
+        v.sidebarShown = sidebarShown; v.sidebarWidth = sidebarWidth
+    }
+}

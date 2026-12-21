@@ -74,13 +74,20 @@ struct PerformScreen: View {
                                whyLine: !(model.deckCount == 4 && g.size.height < 860))   // [fixperf] short 4-deck: the why is the tooltip   // [fx] beat FX / stem FX / colour FX, collapsible
                 Hairline()
                 HStack(spacing: 0) {
-                    if sideOpen && !(narrow && panelOpen) {
-                        PerformSidebar(state: browser, model: model)
-                            .frame(width: narrow ? 170 : 200)
-                        Hairline(.vertical)
+                    if PerformSidebar.legacy {   // before / after screenshots: the SwiftUI pane
+                        if sideOpen && !(narrow && panelOpen) {
+                            PerformSidebar(state: browser, model: model)
+                                .frame(width: narrow ? 170 : 200)
+                            Hairline(.vertical)
+                        }
+                        PerformBrowserPane(model: model, state: browser)
+                            .frame(maxWidth: .infinity)
+                    } else {
+                        // [aklower] playlists list + header + table + footer: one AppKit view (PerformBrowserPaneView)
+                        PerformBrowserPaneHost(model: model, state: browser, sidebarShown: sideOpen && !(narrow && panelOpen),
+                                               sidebarWidth: narrow ? 170 : 200)
+                            .frame(maxWidth: .infinity)
                     }
-                    PerformBrowserPane(model: model, state: browser)
-                        .frame(maxWidth: .infinity)
                     if panelOpen {
                         Hairline(.vertical)
                         PerformControllerPanel(model: model) { setPanel(false) }

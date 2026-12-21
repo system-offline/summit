@@ -118,7 +118,7 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
     func scheduleRefresh() {
         guard !scheduled else { return }
         scheduled = true
-        DispatchQueue.main.async { [weak self] in self?.refresh() }
+        onMainLoop { [weak self] in self?.refresh() }
     }
 
     struct Shown: Equatable {
@@ -135,7 +135,7 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
     func refresh() {
         scheduled = false
         withObservationTracking { apply() } onChange: { [weak self] in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.scheduleRefresh() } }
+            onMainLoop { self?.scheduleRefresh() }
         }
     }
 
