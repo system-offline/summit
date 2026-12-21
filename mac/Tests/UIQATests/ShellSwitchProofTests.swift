@@ -317,7 +317,7 @@ extension UIQA {
         let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
         defer { h.close() }
         h.pump(0.5)
-        @MainActor func view(_ id: String) -> NSView? { UIAnchors.appKit[id]?.view }
+        @MainActor func view(_ id: String) -> NSView? { (UIAnchors.appKit[id] ?? []).compactMap(\.view).last { $0.window === h.window && !$0.isHiddenOrHasHiddenAncestor } }
         @MainActor func click(_ v: NSView) {
             let p = v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: nil)
             for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
