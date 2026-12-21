@@ -46,6 +46,40 @@ struct KeptScreensHost: NSViewRepresentable {
             NSView.veiled(v, on)
             if on, let w = window, let fr = w.firstResponder as? NSView, fr.isDescendant(of: v) { w.makeFirstResponder(nil) }
         }
+
+        /// [int] Keyboard focus never rests in a veiled screen: views there are not hidden, so the key-view loop (Tab /
+        /// Shift-Tab) and `makeFirstResponder` would happily land in one. Watching the window's first responder, a landing
+        /// inside a veiled screen moves on along the loop (backwards for Shift-Tab) to the first view outside, or to none.
+        private var focusWatch: NSKeyValueObservation?
+        private var refocusing = false
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            focusWatch = nil
+            guard Self.softHide, let w = window else { return }
+            focusWatch = w.observe(\.firstResponder, options: [.new]) { [weak self] w, _ in
+                MainActor.assumeIsolated { self?.focusChanged(w) }
+            }
+        }
+        func inVeiledScreen(_ v: NSView) -> Bool {
+            subviews.contains { NSView.isVeiled($0) && v.isDescendant(of: $0) }
+        }
+        private func focusChanged(_ w: NSWindow) {
+            // A text field's focus is its field editor (an NSTextView inside it): walk the loop from the field itself.
+            let r = w.firstResponder
+            let field = (r as? NSText).flatMap { $0.isFieldEditor ? $0.delegate as? NSView : nil }
+            guard !refocusing, let fr = field ?? (r as? NSView), inVeiledScreen(fr) else { return }
+            let e = NSApp.currentEvent
+            let back = e?.type == .keyDown && e?.keyCode == 48 && e?.modifierFlags.contains(.shift) == true
+            var v: NSView? = fr
+            for _ in 0..<5_000 {
+                guard let x = v, inVeiledScreen(x) else { break }
+                let n = back ? x.previousValidKeyView : x.nextValidKeyView
+                v = (n === fr) ? nil : n
+            }
+            refocusing = true
+            defer { refocusing = false }
+            w.makeFirstResponder(v.flatMap { inVeiledScreen($0) ? nil : $0 })
+        }
         override func hitTest(_ point: NSPoint) -> NSView? {
             guard Self.softHide else { return super.hitTest(point) }
             guard !isHidden, frame.contains(point) else { return nil }
@@ -54,6 +88,24 @@ struct KeptScreensHost: NSViewRepresentable {
                 if let h = v.hitTest(convert(p, to: v.superview)) { return h }
             }
             return self
+        }
+        /// [int] A veiled screen's root is not an accessibility element (a plain NSView is ignored), so AppKit flattens its
+        /// descendants into ours and its `accessibilityHidden` never applies: VoiceOver and the UI lint saw every kept
+        /// screen's controls on top of the shown one. Drop anything inside a veiled screen here.
+        override func accessibilityChildren() -> [Any]? {
+            guard Self.softHide, let all = super.accessibilityChildren() else { return super.accessibilityChildren() }
+            let veiled = subviews.filter { NSView.isVeiled($0) }
+            guard !veiled.isEmpty else { return all }
+            func inside(_ e: Any) -> Bool {
+                var o: Any? = e
+                for _ in 0..<64 {
+                    if let v = o as? NSView { return veiled.contains { v.isDescendant(of: $0) } }
+                    guard let el = o as? NSAccessibilityElementProtocol else { return false }
+                    o = el.accessibilityParent()
+                }
+                return false
+            }
+            return all.filter { !inside($0) }
         }
         override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
         override func invalidateIntrinsicContentSize() {}
@@ -129,6 +181,8 @@ struct KeptScreensHost: NSViewRepresentable {
                         e.state.active = false
                         if Self.softHide { setVeiled(e.view, true) } else { e.view.isHidden = true }
                         (vc as? ShellScreenController)?.shellScreenDidHide()
+                    } else if NSView.isVeiled(e.view), !NSView.veilByAlpha, e.view.layer?.isHidden == false {
+                        NSView.veilLost += 1; NSView.veiled(e.view, true)   // AppKit gave the layer back its isHidden: veil again
                     }
                     continue
                 }
@@ -301,10 +355,21 @@ extension NSView {
     /// hit testing (the container), out of accessibility.
     static func veiled(_ v: NSView, _ on: Bool) {
         if on { veils.insert(ObjectIdentifier(v)) } else { veils.remove(ObjectIdentifier(v)) }
-        v.alphaValue = on ? 0 : 1
+        if veilByAlpha { v.alphaValue = on ? 0 : 1 } else {
+            // [aklight] By the CALayer: the NSView stays unhidden (its table rows and backing stores stay), and Core
+            // Animation leaves the subtree out of rendering (alpha 0 was still committed and composited each frame).
+            v.wantsLayer = true
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            v.layer?.isHidden = on
+            CATransaction.commit()
+        }
         v.setAccessibilityElement(false)
         v.setAccessibilityHidden(on)
     }
+    /// SUMMIT_VEIL=alpha: the first form (alpha 0), for A/B.
+    static let veilByAlpha = ProcessInfo.processInfo.environment["SUMMIT_VEIL"] == "alpha"
+    /// Veiled screens whose layer AppKit had unhidden (UI QA: should stay 0).
+    static var veilLost = 0
     static func isVeiled(_ v: NSView) -> Bool { !veils.isEmpty && veils.contains(ObjectIdentifier(v)) }
     /// Hidden, or inside a veiled (kept, not shown) screen: use this where a hidden screen should do nothing (key
     /// monitors, display links, timers, Metal views).
