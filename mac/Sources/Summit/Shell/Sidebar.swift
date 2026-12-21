@@ -124,13 +124,12 @@ struct NavItem: View {
         .buttonStyle(.plain)
         .onHover { hover = $0 }
         .shellDragOut(screen)   // Windows agent: drag out of the window → its own window
-        .contextMenu {
+        .summitContextMenu { [screen] in   // [akshell] native menu, built at the right-click
             if let e = ShellWindows.shared?.entry(slot: screen) {
-                Button(L("shell.win.show", en: "Show window")) { ShellWindows.shared?.focus(e) }
-                Button(L("shell.win.back", en: "Back to main window")) { ShellWindows.shared?.returnToMain(e) }
-            } else {
-                Button(L("shell.win.open", en: "Open in New Window")) { ShellWindows.shared?.open(.screen(screen)) }
+                return [.action(L("shell.win.show", en: "Show window")) { ShellWindows.shared?.focus(e) },
+                        .action(L("shell.win.back", en: "Back to main window")) { ShellWindows.shared?.returnToMain(e) }]
             }
+            return [.action(L("shell.win.open", en: "Open in New Window")) { ShellWindows.shared?.open(.screen(screen)) }]
         }
         .navTrackDrop(screen)
         .uiAnchor("nav.\(screen.rawValue)")   // Library agent: drop tracks on Liked; spring-load Playlists / Perform / Tree

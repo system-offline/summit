@@ -17,6 +17,8 @@ struct LightDeckStrip: View {
     let deck: Int
     let trackID: String?
     var compact = false
+    /// [akdecks] Perform's AppKit deck header passes its own role tag (it reads the 4 Hz mix outside SwiftUI).
+    var roleTag: AnyView? = nil
     @Environment(Router.self) private var router
     private var m: LightModel { LightModel.shared }
 
@@ -24,7 +26,7 @@ struct LightDeckStrip: View {
         let _ = BodyProbe.hit(#fileID, #line)
         if let id = trackID, m.isOn || m.shows[id] != nil {
           HStack(alignment: .top, spacing: 4) {
-            LightRoleTag(deck: deck)   // [mixlight] LEAD / BLEND / LAYER, role override, hold
+            if let roleTag { roleTag } else { LightRoleTag(deck: deck) }   // [mixlight] LEAD / BLEND / LAYER, role override, hold
             Button {
                 m.selectedID = id
                 router.go(.lighting)

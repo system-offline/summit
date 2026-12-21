@@ -29,16 +29,16 @@ extension UIQA {
         for (name, make) in parts {
             var ms: [Double] = []
             for _ in 0..<4 {
-                f.host.host.rootView = AnyView(Color.clear)
+                f.host.setRoot(AnyView(Color.clear))
                 f.host.pump(0.2)
                 let t0 = CACurrentMediaTime()
-                f.host.host.rootView = make()
+                f.host.setRoot(make())
                 f.host.pump(0.0)
                 ms.append((CACurrentMediaTime() - t0) * 1000)
             }
             print("[probe] \(name): \(ms.map { Int($0) }) ms")
         }
-        f.host.host.rootView = AnyView(RootView().environment(a))
+        f.host.setRoot(AnyView(RootView().environment(a)))
         f.host.pump(0.5)
         for (from, to) in [(Screen.settings, Screen.lighting), (.lighting, .settings), (.perform, .settings), (.settings, .perform), (.perform, .lighting), (.lighting, .perform)] {
             var ms: [Double] = []

@@ -7,11 +7,9 @@ struct TopBar: View {
     let sidebarCollapsed: Bool
     @Environment(Router.self) private var router
     @Environment(\.trafficLights) private var trafficLights
-    @FocusState private var searchFocused: Bool
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
-        @Bindable var router = router
         HStack(spacing: Tokens.s2) {
             if sidebarCollapsed && trafficLights { Color.clear.frame(width: 64) } // traffic lights (windowed only)
             // [fixlib] Show / hide the sidebar from the screen itself (QA: once hidden, only a menu brought it back).
@@ -30,19 +28,18 @@ struct TopBar: View {
             ToolsButton()
             // The Search screen has its own big field: one search box per screen (QA P2-9).
             if router.screen != .search {
-                FlatSearchField(L("shell.searchPh", en: "Search a vibe or a name"), text: $router.searchQuery, focus: $searchFocused) {
-                    router.search(router.searchQuery)
-                }
+                // [akshell] AppKit field: a keystroke changes no SwiftUI state (it re-rendered the bar, and the window).
+                ShellSearchField(prompt: L("shell.searchPh", en: "Search a vibe or a name"), query: router.searchQuery,
+                                 focusToken: router.focusSearchToken,
+                                 onSubmit: { router.search($0) }, onEscape: { router.searchQuery = "" })
                 .frame(minWidth: 160, idealWidth: 320, maxWidth: 360)
                 .tip(L("searchTip", en: "Search by title, artist, or describe a sound: “rainy late night”, “acid”, “Daphni”"), key: "⌘F")
-                .onExitCommand { router.searchQuery = ""; searchFocused = false }
             }
             SearchOptionsButton()
         }
         .padding(.horizontal, Tokens.s3)
         .frame(height: Tokens.topBarHeight)
         .background(WindowDragArea())
-        .onChange(of: router.focusSearchToken) { if router.screen != .search { searchFocused = true } }
     }
 }
 
@@ -94,4 +91,129 @@ struct SearchOptionsButton: View {
             }
     }
     func rerun() { if !model.router.searchQuery.isEmpty { model.router.search(model.router.searchQuery) } }
+}
+
+/// [akshell] The top bar's vibe / name search box in AppKit (native text entry; FlatSearchField's look). Typing touches
+/// no SwiftUI state: the text lives in the field and goes to the router on Return (the search runs then, as before);
+/// Esc clears it and leaves the field. ⌘F focuses it (`focusToken`).
+struct ShellSearchField: NSViewRepresentable {
+    let prompt: String
+    let query: String
+    let focusToken: Int
+    let onSubmit: (String) -> Void
+    let onEscape: () -> Void
+
+    func makeNSView(context: Context) -> ShellSearchBox {
+        let b = ShellSearchBox(prompt: prompt)
+        b.field.stringValue = query
+        b.lastQuery = query
+        b.lastToken = focusToken
+        b.refresh()
+        return b
+    }
+    func updateNSView(_ b: ShellSearchBox, context: Context) {
+        b.onSubmit = onSubmit
+        b.onEscape = onEscape
+        if query != b.lastQuery {   // set from elsewhere (a search, the Search screen)
+            b.lastQuery = query
+            if b.field.currentEditor() == nil { b.field.stringValue = query; b.refresh() }
+        }
+        if focusToken != b.lastToken {
+            b.lastToken = focusToken
+            b.window?.makeFirstResponder(b.field)
+        }
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ShellSearchBox, context: Context) -> CGSize? {
+        CGSize(width: min(max(proposal.width ?? 320, 160), 360), height: 28)
+    }
+}
+
+final class ShellSearchBox: NSView, NSTextFieldDelegate {
+    let field = ShellSearchTextField()
+    private let glass = NSImageView()
+    private let clear = NSButton()
+    private let underline = CALayer()
+    var onSubmit: (String) -> Void = { _ in }
+    var onEscape: () -> Void = {}
+    var lastQuery = ""
+    var lastToken = 0
+    private var focused = false
+
+    init(prompt: String) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 28))
+        wantsLayer = true
+        glass.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = Typo.nsBody(12.5)
+        field.textColor = NSTokens.text
+        field.placeholderAttributedString = NSAttributedString(string: prompt, attributes: [.foregroundColor: NSColor.placeholderTextColor, .font: Typo.nsBody(12.5)])   // as SwiftUI drew the prompt
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.lineBreakMode = .byClipping
+        field.delegate = self
+        field.setAccessibilityLabel(prompt)
+        field.box = self
+        clear.isBordered = false
+        clear.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Clear")?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
+        clear.contentTintColor = NSTokens.faint
+        clear.target = self
+        clear.action = #selector(clearText)
+        clear.toolTip = "Clear"
+        [glass, field, clear].forEach(addSubview)
+        layer?.addSublayer(underline)
+        refresh()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        let h = bounds.height
+        glass.frame = CGRect(x: 8, y: (h - 14) / 2, width: 13, height: 14)
+        let clearW: CGFloat = clear.isHidden ? 0 : 17
+        clear.frame = CGRect(x: bounds.width - 8 - 13, y: (h - 14) / 2, width: 13, height: 14)
+        let fh = ceil(field.intrinsicContentSize.height)
+        field.frame = CGRect(x: 27, y: (h - fh) / 2, width: max(0, bounds.width - 27 - 8 - clearW), height: fh)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        underline.frame = CGRect(x: 0, y: h - 1, width: bounds.width, height: 1)
+        CATransaction.commit()
+    }
+
+    func setFocused(_ f: Bool) { focused = f; refresh() }
+
+    func refresh() {
+        glass.contentTintColor = focused ? NSTokens.tube : NSTokens.faint
+        layer?.backgroundColor = NSColor(Tokens.tint(focused ? 0.05 : 0.03)).cgColor
+        underline.backgroundColor = (focused ? NSTokens.sign : NSTokens.line).cgColor
+        let empty = field.stringValue.isEmpty
+        if clear.isHidden != empty { clear.isHidden = empty; needsLayout = true }
+    }
+
+    @objc private func clearText() { field.stringValue = ""; refresh() }
+
+    func controlTextDidChange(_ n: Notification) { refresh() }
+    func controlTextDidEndEditing(_ n: Notification) { setFocused(false) }
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        if sel == #selector(NSResponder.insertNewline(_:)) { onSubmit(field.stringValue); return true }
+        if sel == #selector(NSResponder.cancelOperation(_:)) {
+            field.stringValue = ""; refresh()
+            window?.makeFirstResponder(nil)
+            onEscape()
+            return true
+        }
+        return false
+    }
+}
+
+final class ShellSearchTextField: NSTextField {
+    weak var box: ShellSearchBox?
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { box?.setFocused(true) }
+        return ok
+    }
 }

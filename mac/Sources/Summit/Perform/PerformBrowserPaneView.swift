@@ -274,6 +274,14 @@ final class PerformBrowserPaneView: RailBox {
     var sidebarShown = true { didSet { if sidebarShown != oldValue { needsLayout = true } } }
     var sidebarWidth: CGFloat = 200 { didSet { if sidebarWidth != oldValue { needsLayout = true } } }
     var playOnActivate = false
+    /// [aklower] In PKScreenView's lower slot the pane is the whole browser area: it follows the screen's width, the
+    /// "perform.side" pref and the Controller panel itself (`ui` set), the panel being `makePanel()` (made when shown).
+    var ui: PerformScreenUI? { didSet { if ui !== oldValue { scheduleRefresh() } } }
+    var makePanel: (() -> NSView)?
+    private var panel: NSView?
+    private let panelLine = RailHairline()
+    private var panelWidth: CGFloat = 0
+    private var defaultsObserver: NSObjectProtocol?
 
     static weak var current: PerformBrowserPaneView?
     /// Tests: refreshes applied, and header re-layouts (a tempo sweep must cause none).
@@ -361,6 +369,10 @@ final class PerformBrowserPaneView: RailBox {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard window != nil else { return }
+        if defaultsObserver == nil {
+            defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: UserDefaults.standard,
+                                                                      queue: nil) { [weak self] _ in onMainLoop { self?.scheduleRefresh() } }
+        }
         refresh()
         installHook()
         prewarmSearch()
@@ -452,6 +464,17 @@ final class PerformBrowserPaneView: RailBox {
     private func apply() {
         guard let library, let playlists, let app else { return }
         refreshes += 1
+        if let ui {   // the browser area's own choices (PerformLowerArea's)
+            let narrow = ui.width < 1000
+            let panelOpen = ui.panelOpen(model)
+            let side = UserDefaults.standard.object(forKey: "perform.side") as? Bool ?? true
+            sidebarShown = side && !(narrow && panelOpen)
+            sidebarWidth = narrow ? 170 : 200
+            let pw: CGFloat = panelOpen ? (narrow ? 230 : 270) : 0
+            if panelOpen, panel == nil, let p = makePanel?() { panel = p; addSubview(p); addSubview(panelLine) }
+            panel?.isHidden = !panelOpen; panelLine.isHidden = !panelOpen
+            if pw != panelWidth { panelWidth = pw; needsLayout = true }
+        }
         let match = self.match
         let shift = PerformShiftStore.shared
         // Rows.
@@ -644,7 +667,12 @@ final class PerformBrowserPaneView: RailBox {
             sideLine.frame = CGRect(x: sidebarWidth, y: 0, width: px, height: b.height)
             x = sidebarWidth + px
         }
-        let w = b.width - x
+        let right = panelWidth > 0 ? panelWidth + px : 0
+        if let p = panel, panelWidth > 0 {
+            panelLine.frame = CGRect(x: b.width - right, y: 0, width: px, height: b.height)
+            p.frame = CGRect(x: b.width - panelWidth, y: 0, width: panelWidth, height: b.height)
+        }
+        let w = b.width - x - right
         let oldW = header.frame.width
         header.frame = CGRect(x: x, y: 0, width: w, height: headerHeight)
         if oldW != w { layoutHeader(); header.frame.size.height = headerHeight }

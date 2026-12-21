@@ -34,16 +34,14 @@ struct ShellPlayerBar: View {
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) { if let t { router.go(.map, "track:\(t.index)") } }
                 .tip(t.map { _ in L("np.goTo", en: "Double-click: show on the map · right-click: more") })
-                .contextMenu { if let t { MenuItemsView(items: model.trackMenu([t.id])) } }
+                .summitContextMenu { [model] in t.map { model.trackMenu([$0.id]) } ?? [] }   // [akshell] native menu, built at open
                 if let t {
                     IconButton(t.liked ? "heart.fill" : "heart", size: 12, active: t.liked, help: (t.liked ? L("tm.unlike", en: "Unlike") : L("like")) + "  (⌘L)") {
                         library.toggleLike(t.id)
                     }
-                    Menu { MenuItemsView(items: [model.addToPlaylistSubmenu([t.id])]) } label: {
-                        Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).foregroundStyle(Tokens.muted)
-                    }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .tip(L("addToPl").replacingOccurrences(of: "＋ ", with: ""))
+                    // [akshell] native NSMenu built when clicked (a SwiftUI Menu evaluated its items with the bar)
+                    ShellAddToPlaylistButton { [model] in model.addToPlaylistSubmenu([t.id]) }
+                        .tip(L("addToPl").replacingOccurrences(of: "＋ ", with: ""))
                 }
             }
             .frame(minWidth: 180, maxWidth: 320, alignment: .leading)
@@ -132,5 +130,32 @@ struct VolumeSlider: View {
         let _ = BodyProbe.hit(#fileID, #line)
         @Bindable var player = player
         Fader(value: $player.volume, range: 0...1, defaultValue: 0.8, vertical: false, length: 96, help: "Volume  (⌘↑ / ⌘↓)")
+    }
+}
+
+/// [akshell] "+" next to the track: pops the Add to Playlist menu (native NSMenu, built at the click).
+struct ShellAddToPlaylistButton: NSViewRepresentable {
+    let item: @MainActor () -> TrackMenuItem
+    func makeNSView(context: Context) -> NSButton {
+        let b = PopButton()
+        b.isBordered = false
+        b.image = NSImage(systemSymbolName: "plus", accessibilityDescription: L("addToPl").replacingOccurrences(of: "＋ ", with: ""))?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+        b.contentTintColor = NSTokens.muted
+        b.item = item
+        return b
+    }
+    func updateNSView(_ b: NSButton, context: Context) { (b as? PopButton)?.item = item }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSButton, context: Context) -> CGSize? { CGSize(width: 16, height: 16) }
+
+    final class PopButton: NSButton {
+        var item: (@MainActor () -> TrackMenuItem)?
+        override func mouseDown(with e: NSEvent) {
+            guard let item else { return }
+            let i = item()
+            let items: [TrackMenuItem]
+            if case .submenu(_, _, let children) = i { items = children } else { items = [i] }
+            SummitMenu.popUp(items, in: self)
+        }
     }
 }
