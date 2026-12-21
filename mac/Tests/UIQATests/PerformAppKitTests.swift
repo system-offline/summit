@@ -202,3 +202,27 @@ extension UIQA.PerformAppKitTests {
         }
     }
 }
+
+extension UIQA.PerformAppKitTests {
+    /// [akdecks] `Typo.swiftUISize` is the size SwiftUI's `.custom(_:size:)` really draws at: measured here against
+    /// SwiftUI Text for x.25 / x.5 / x.75 sizes (a size that lands on a whole point draws exactly as that point size).
+    @Test func swiftUISizeMatchesSwiftUIText() async throws {
+        UIQAEnv.setUp()
+        SummitFonts.register()
+        let probe = "Maps you learn or import are saved here. Drop 0123456789"
+        func w(_ f: Font) -> CGFloat { NSHostingView(rootView: Text(probe).font(f).fixedSize()).fittingSize.width }
+        var rows: [String] = []
+        for base in 8...15 {
+            for frac in [0.25, 0.5, 0.75] as [CGFloat] {
+                let s = CGFloat(base) + frac
+                for (family, font) in [("Inter", { (x: CGFloat) in Font.custom("Inter", size: x) }), ("Exo 2", { (x: CGFloat) in Font.custom("Exo 2", size: x) })] {
+                    let ws = w(font(s)), lo = w(font(floor(s))), hi = w(font(ceil(s)))
+                    let snapped: CGFloat? = abs(ws - lo) < 0.01 ? floor(s) : abs(ws - hi) < 0.01 ? ceil(s) : nil
+                    rows.append("\(family) \(s) → \(snapped.map { "\($0)" } ?? "not snapped") (\(ws) vs \(lo) / \(hi))")
+                    if let snapped { #expect(Typo.swiftUISize(s) == snapped, "\(family) \(s): SwiftUI draws at \(snapped), Typo says \(Typo.swiftUISize(s))") }
+                }
+            }
+        }
+        print("[swiftuisize]\n" + rows.joined(separator: "\n"))
+    }
+}
