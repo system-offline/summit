@@ -677,7 +677,7 @@ pub unsafe extern "C" fn pe_string_free(s: *mut c_char) {
 /// up, 32 below). Smaller requests are raised to it; the device picker can hide them.
 #[no_mangle]
 pub extern "C" fn pe_min_buffer_frames(rate: u32) -> u32 {
-    perform_engine::output::min_buffer_frames(rate)
+    guard_val(128, || perform_engine::output::min_buffer_frames(rate))
 }
 
 /// Raw MIDI bytes as if from the controller (tests, other transports).
