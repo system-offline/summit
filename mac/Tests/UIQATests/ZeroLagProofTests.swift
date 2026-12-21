@@ -155,18 +155,21 @@ final class ZLRun {
     // [int] 2026-12-21 integrated run (agent/int 367d2ea, invisible optimized): removed perform deck switch / knob
     // drag / pop-up menu, library context menu, tagging switch, lighting idle (≤ 10.7 ms, 0 dropped). search switch,
     // tree typing, downloads switch, liked context menu passed at 11.0-11.8 ms: kept one more run.
+    // [int] c3 (agent/int 092a702): removed settings scroll / switch / pop-up menu, downloads switch, perform scroll,
+    // lighting scroll, liked + search context menu, tagging typing (passed, ≤ 11.3 ms). Back in: library context menu and
+    // perform deck switch (12.4 ms vs the 12.3 gate this run after 9.8 / 10.7 the last: on the line).
     static let known: [String] = [
+        "library context menu", "perform deck switch",
         "controllers scroll", "controllers switch", "controllers typing", "discover switch", "discover typing",
-        "downloads switch", "downloads typing", "library scroll", "library switch",   // [aklib] context menu 12.3-16.2 ms (no table redraw now; one frame over on a loaded machine)
-        "library typing", "lighting scroll", "lighting switch", "lighting typing",
+        "downloads typing", "library scroll", "library switch",   // [aklib] context menu 12.3-16.2 ms (no table redraw now; one frame over on a loaded machine)
+        "library typing", "lighting switch", "lighting typing",
         "liked scroll", "liked switch", "liked typing", "map switch", "map typing", 
-        "perform scroll", "perform switch", "perform typing", "playlists context menu",
-        "liked context menu",   // [int] union (HEAD kept it; aklib dropped it)
-        "playlists scroll", "playlists switch", "playlists typing", "search switch", "settings pop-up menu",
-        "settings scroll", "settings switch", "settings typing", "sync switch", "sync typing", 
-        "tagging typing", "tree switch", "tree typing",   // [aksearch] tree typing: 12.4-12.5 ms vs the 12.3 gate (was 32), one frame
+        "perform switch", "perform typing", "playlists context menu",
+          // [int] union (HEAD kept it; aklib dropped it)
+        "playlists scroll", "playlists switch", "playlists typing", "search switch",         "settings typing", "sync switch", "sync typing", 
+        "tree switch", "tree typing",   // [aksearch] tree typing: 12.4-12.5 ms vs the 12.3 gate (was 32), one frame
         // [aksearch] Search is AppKit now: its songs table's context menu is measured (16 ms build, like Library's).
-        "search context menu",
+        
     ]
 
     static func payload() throws -> LibraryPayload {
@@ -330,7 +333,7 @@ final class ZLRun {
         guard v.window === h.window, !v.isHiddenOrHasHiddenAncestor else { return false }
         var a: NSView? = v
         while let x = a { if x.alphaValue < 0.05 || (x.layer?.opacity ?? 1) < 0.05 { return false }; a = x.superview }
-        let vr = v.visibleRect
+        let vr = (v as? NSScrollView).map { $0.convert($0.bounds, to: nil) } ?? v.visibleRect   // [int] see visibleCenter
         guard vr.width > 8, vr.height > 8 else { return false }
         return rect(v).intersection(CGRect(origin: .zero, size: h.host.bounds.size)).width > 8
     }
@@ -557,9 +560,11 @@ final class ZLRun {
 
         // Context menus: the first rows of every list on screen; playlist rows (SwiftUI).
         for t in all(NSTableView.self) where t.numberOfRows > 1 {
-            let vis = t.rows(in: t.visibleRect)
+            // [int] The table's visibleRect is wrong in the hidden window (whole table): the clip view's visible part.
+            let tvr = t.enclosingScrollView?.documentVisibleRect ?? t.visibleRect
+            let vis = t.rows(in: tvr)
             guard vis.length > 1 else { continue }
-            let rr = t.rect(ofRow: vis.location + 1).intersection(t.visibleRect)
+            let rr = t.rect(ofRow: vis.location + 1).intersection(tvr)
             let wr = t.convert(rr, to: nil)
             let p = CGPoint(x: min(wr.midX, wr.minX + 120), y: H - wr.midY)
             menuRun(s, "context menu", name(t), at: p, right: true)
