@@ -124,7 +124,16 @@ enum SnapshotRunner {
         ctx.setFillColor(NSTokens.bg.cgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
         ctx.interpolationQuality = .high
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        if ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_LAYERS"] != nil, let layer = view.layer {
+            // [aklib] What the layers hold (contents set by updateLayer included), not a fresh draw of the views.
+            CATransaction.flush()
+            ctx.saveGState(); ctx.scaleBy(x: o.scale, y: o.scale)
+            if layer.isGeometryFlipped || view.isFlipped { ctx.translateBy(x: 0, y: bounds.height); ctx.scaleBy(x: 1, y: -1) }
+            layer.render(in: ctx)
+            ctx.restoreGState()
+        } else {
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
         if let (m, at) = shotMenu { SnapshotMenu.draw(m, at: at, in: ctx, size: bounds.size, scale: o.scale) }
         guard let out = ctx.makeImage(), let png = NSBitmapImageRep(cgImage: out).representation(using: .png, properties: [:]) else { fail("encode") }
         do { try png.write(to: URL(fileURLWithPath: o.out)) } catch { fail("write \(o.out): \(error)") }

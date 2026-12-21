@@ -921,9 +921,18 @@ final class IceTableView: NSTableView {
     override func mouseDown(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
         let r = row(at: p)
-        if r >= 0, !e.modifierFlags.contains(.control), e.clickCount == 1, let v = rowView(atRow: r, makeIfNecessary: false) as? IceRowView,
+        if r >= 0, !e.modifierFlags.contains(.control), let v = rowView(atRow: r, makeIfNecessary: false) as? IceRowView,
            v.heart != nil, let h = IceRowView.heartRect(self, row: v), h.contains(v.convert(p, from: self)) {
-            coordinator?.toggleLike(row: r)
+            // Tracked like a button: darkened while the mouse is down inside, toggled on mouse-up inside.
+            v.heartPressed = true
+            var inside = true
+            while let ev = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+                inside = h.contains(v.convert(ev.locationInWindow, from: nil))
+                v.heartPressed = inside
+                if ev.type == .leftMouseUp { break }
+            }
+            v.heartPressed = false
+            if inside { coordinator?.toggleLike(row: r) }
             return
         }
         super.mouseDown(with: e)
@@ -950,6 +959,7 @@ final class IceTableView: NSTableView {
             columnGeometry = g
             if order, let c = coordinator { c.cellsToken += 1; enumerateAvailableRowViews { v, r in if let v = v as? IceRowView { c.fillCells(v, row: r) } } }
             FastRowView.invalidate(self)
+            enumerateAvailableRowViews { v, _ in (v as? IceRowView)?.columnsChanged() }
         }
     }
     override func keyDown(with e: NSEvent) {
@@ -980,13 +990,16 @@ final class IceRowView: FastRowView {
         layer?.isOpaque = true   // [aklib] fills its bounds (background / selection): no blending in the commit
     }
     override var isOpaque: Bool { true }
+
     /// [aklib] Liked state of the row's heart (nil: no heart), drawn where LikeCell's 20×20 button was.
-    var heart: Bool? { didSet { if heart != oldValue { needsDisplay = true } } }
+    var heart: Bool? { didSet { if heart != oldValue { needsDisplay = true; heartAX?.update(); tipsDirty = true; needsLayout = true } } }
+    /// The mouse is down inside the heart's box (drawn darkened, as LikeCell's button did while pressed).
+    var heartPressed = false { didSet { if heartPressed != oldValue { needsDisplay = true } } }
     override func draw(_ dirtyRect: NSRect) {
         TrackRowStats.draws &+= 1
         super.draw(dirtyRect)
         guard let heart, let table = superview as? NSTableView, let r = Self.heartRect(table, row: self) else { return }
-        guard r.intersects(dirtyRect), let img = heart ? Self.heartOn : Self.heartOff else { return }
+        guard r.intersects(dirtyRect), let img = heartPressed ? (heart ? Self.heartOnPressed : Self.heartOffPressed) : heart ? Self.heartOn : Self.heartOff else { return }
         let s = img.size
         img.draw(in: NSRect(x: r.minX + ((r.width - s.width) / 2).rounded(), y: r.minY + ((r.height - s.height) / 2).rounded(), width: s.width, height: s.height),
                  from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
@@ -1005,6 +1018,70 @@ final class IceRowView: FastRowView {
     /// LikeCell's images in its tints (heart.fill in the sign colour, heart in faint 60 %).
     static let heartOn: NSImage? = tinted(LikeCell.on, NSTokens.sign)
     static let heartOff: NSImage? = tinted(LikeCell.off, NSTokens.faint.withAlphaComponent(0.6))
+    /// Pressed: NSButton's highlight darkens the image (about a third toward black).
+    static let heartOnPressed: NSImage? = tinted(LikeCell.on, NSTokens.sign.blended(withFraction: 0.33, of: .black) ?? NSTokens.sign)
+    static let heartOffPressed: NSImage? = tinted(LikeCell.off, (NSTokens.faint.blended(withFraction: 0.33, of: .black) ?? NSTokens.faint).withAlphaComponent(0.6))
+
+    // MARK: heart tooltip (its box only) and accessibility (a button per row)
+
+    private var tipsDirty = true
+    private var tipRect: NSRect = .null
+    override func layout() {
+        super.layout()   // FastRowView: a whole-row tooltip rect when the size changed
+        guard let table = superview as? NSTableView else { return }
+        let r = heart == nil ? .null : (Self.heartRect(table, row: self) ?? .null)
+        if tipsDirty || r != tipRect || toolTipsReset {
+            tipsDirty = false; tipRect = r; toolTipsReset = false
+            // The row's cells carry no tips except the Liked column's: the heart's box is the only tooltip rect.
+            removeAllToolTips()
+            if !r.isNull { addToolTip(r, owner: self, userData: nil) }
+        }
+    }
+    private var toolTipsReset = false
+    override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { toolTipsReset = true }
+        super.setFrameSize(newSize)
+    }
+    /// Columns moved / resized: the heart's box moved.
+    func columnsChanged() { tipsDirty = true; needsLayout = true }
+
+    private var heartAX: HeartAX?
+    override func accessibilityChildren() -> [Any]? {
+        var kids = super.accessibilityChildren() ?? []
+        if heart != nil {
+            if heartAX == nil { heartAX = HeartAX(row: self) }
+            heartAX?.update()
+            kids.insert(heartAX!, at: 0)
+        }
+        return kids
+    }
+    func pressHeart() {
+        guard let table = superview as? IceTableView else { return }
+        let r = table.row(for: self)
+        if r >= 0 { table.coordinator?.toggleLike(row: r) }
+    }
+    /// The drawn heart as an accessibility button ("Like" / "Unlike"; press toggles), as LikeCell's NSButton was.
+    final class HeartAX: NSAccessibilityElement {
+        weak var row: IceRowView?
+        @MainActor init(row: IceRowView) {
+            self.row = row
+            super.init()
+            setAccessibilityParent(row)
+            setAccessibilityRole(.button)
+        }
+        @MainActor func update() { setAccessibilityLabel(row?.heart == true ? "Unlike" : "Like") }
+        override func accessibilityFrameInParentSpace() -> NSRect {
+            MainActor.assumeIsolated {
+                guard let row, let t = row.superview as? NSTableView else { return .zero }
+                return IceRowView.heartRect(t, row: row) ?? .zero
+            }
+        }
+        override func accessibilityPerformPress() -> Bool {
+            MainActor.assumeIsolated { row?.pressHeart() }
+            return true
+        }
+        override func isAccessibilityEnabled() -> Bool { true }
+    }
     private static func tinted(_ img: NSImage?, _ c: NSColor) -> NSImage? {
         guard let img else { return nil }
         return NSImage(size: img.size, flipped: false) { r in
