@@ -459,7 +459,7 @@ struct PerformBrowserTable: NSViewRepresentable {
         /// The context menu's items for the clicked row (or the selection when it holds the clicked row / no row).
         func menuItems() -> [TrackMenuItem] {
             guard let table else { return [] }
-            let clicked = table.clickedRow
+            let clicked = (table as? PerformBrowserNSTable).map { t in defer { t.menuRow = -1 }; return t.menuRow } ?? table.clickedRow
             var ids: [String] = []
             if clicked >= 0 && clicked < rows.count {
                 if table.selectedRowIndexes.contains(clicked) {
@@ -498,6 +498,13 @@ struct PerformBrowserTable: NSViewRepresentable {
 
 final class PerformBrowserNSTable: NSTableView {
     weak var coordinator: PerformBrowserTable.Coordinator?
+    /// [aklower] The right-clicked row (-1: none / keyboard). NSTableView's own `menu(for:)` draws the contextual
+    /// highlight ring, which re-displays the table (one dropped frame per right-click on a 100k list); skipped.
+    var menuRow = -1
+    override func menu(for event: NSEvent) -> NSMenu? {
+        menuRow = row(at: convert(event.locationInWindow, from: nil))
+        return menu
+    }
 
     override func keyDown(with e: NSEvent) {
         switch e.keyCode {

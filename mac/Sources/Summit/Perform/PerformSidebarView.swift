@@ -286,13 +286,15 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
     }
 
     @objc private func doubleClicked() {
-        let i = table.clickedRow
+        let i = table.menuRow
+        table.menuRow = -1
         guard i >= 0, i < rows.count, case let .playlist(id, _) = rows[i], let p = playlists?.playlist(id), !p.isRekordboxMirror else { return }
         state.renaming = id
     }
 
     private func menuItems() -> [TrackMenuItem] {
-        let i = table.clickedRow
+        let i = table.menuRow
+        table.menuRow = -1
         guard i >= 0, i < rows.count, case let .playlist(id, _) = rows[i], let p = playlists?.playlist(id) else { return [] }
         var items: [TrackMenuItem] = [.action(PerfS.open) { [weak self] in self?.state.source = .playlist(id) }]
         if !p.isRekordboxMirror {
@@ -406,6 +408,12 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
 @MainActor
 final class SidebarTable: NSTableView {
     weak var owner: PerformSidebarView?
+    /// [aklower] The right-clicked row; NSTableView's `menu(for:)` (its highlight ring re-displays the list) skipped.
+    var menuRow = -1
+    override func menu(for event: NSEvent) -> NSMenu? {
+        menuRow = row(at: convert(event.locationInWindow, from: nil))
+        return menu
+    }
     private var area: NSTrackingArea?
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

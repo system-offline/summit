@@ -395,6 +395,8 @@ final class PerformBrowserPaneView: RailBox {
             let prev = w.firstResponder
             if prev is NSText { return }   // someone is typing: leave it
             self.search.prewarm()
+            // The track menu's first build (its item symbols, cached after) off the first right-click.
+            if let id = self.library?.tracks.first?.id { _ = SummitMenu.make(self.menuItems([id], editable: nil)) }
             // The field's own editor typesets once with the field's font (the first key would otherwise pay it).
             if let ed = self.search.field.cell?.fieldEditor(for: self.search.field) {
                 ed.font = self.search.field.font
