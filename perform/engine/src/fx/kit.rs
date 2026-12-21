@@ -251,6 +251,80 @@ impl Reverb {
         }
         self.z = [0.0; FDN_N];
     }
+    /// [perf] Hadamard mix, decay gain, in-loop damping and write-back of the 8 lines. NEON on
+    /// aarch64: the 8 lines as two float32x4 (the compiler left the scalar loops unvectorized);
+    /// the same operations in the same order (no FMA), so bit-identical to the scalar path.
+    #[inline]
+    fn feedback(&mut self, o: &[f32; FDN_N], x: f32, s: f32) {
+        let mut z = [0f32; FDN_N];
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            use std::arch::aarch64::*;
+            // SAFETY: fixed 8-float arrays; NEON is baseline on aarch64.
+            let mut a = vld1q_f32(o.as_ptr());
+            let mut b = vld1q_f32(o.as_ptr().add(4));
+            // step 1: [y0+y1, y0-y1, y2+y3, y2-y3]
+            #[inline(always)]
+            unsafe fn s1(v: float32x4_t) -> float32x4_t {
+                let e = vuzp1q_f32(v, v); // y0 y2 y0 y2
+                let o = vuzp2q_f32(v, v); // y1 y3 y1 y3
+                vzip1q_f32(vaddq_f32(e, o), vsubq_f32(e, o))
+            }
+            // step 2: [y0+y2, y1+y3, y0-y2, y1-y3]
+            #[inline(always)]
+            unsafe fn s2(v: float32x4_t) -> float32x4_t {
+                let (lo, hi) = (vget_low_f32(v), vget_high_f32(v));
+                vcombine_f32(vadd_f32(lo, hi), vsub_f32(lo, hi))
+            }
+            a = s2(s1(a));
+            b = s2(s1(b));
+            let (ha, hb) = (vaddq_f32(a, b), vsubq_f32(a, b)); // step 4
+            let norm = vdupq_n_f32(1.0 / (FDN_N as f32).sqrt());
+            let tiny = vdupq_n_f32(1e-20);
+            let mut out = [vdupq_n_f32(0.0); 2];
+            for (k, h) in [ha, hb].into_iter().enumerate() {
+                let g = vld1q_f32(self.gain.as_ptr().add(4 * k));
+                let d = vld1q_f32(self.damp.as_ptr().add(4 * k));
+                let zp = vld1q_f32(self.z.as_ptr().add(4 * k));
+                let fb = vmulq_f32(vmulq_f32(h, norm), g);
+                let one_d = vsubq_f32(vdupq_n_f32(1.0), d);
+                let v = vaddq_f32(vmulq_f32(fb, one_d), vmulq_f32(zp, d));
+                let keep = vcgeq_f32(vabsq_f32(v), tiny); // flush(): |v| < 1e-20 → 0
+                out[k] = vbslq_f32(keep, v, vdupq_n_f32(0.0));
+            }
+            vst1q_f32(z.as_mut_ptr(), out[0]);
+            vst1q_f32(z.as_mut_ptr().add(4), out[1]);
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let mut h = *o;
+            let mut step = 1;
+            while step < FDN_N {
+                let mut i = 0;
+                while i < FDN_N {
+                    for j in i..i + step {
+                        let (a, b) = (h[j], h[j + step]);
+                        h[j] = a + b;
+                        h[j + step] = a - b;
+                    }
+                    i += 2 * step;
+                }
+                step *= 2;
+            }
+            let norm = 1.0 / (FDN_N as f32).sqrt();
+            for i in 0..FDN_N {
+                let fb = h[i] * norm * self.gain[i];
+                let d = self.damp[i];
+                z[i] = flush(fb * (1.0 - d) + self.z[i] * d);
+            }
+        }
+        self.z = z;
+        for i in 0..FDN_N {
+            let inp = if i % 2 == 0 { x } else { s * if i % 4 == 1 { 1.0 } else { -1.0 } };
+            self.lines[i].push(z[i] + inp * 0.35);
+        }
+    }
+
     /// One stereo frame in, wet stereo out.
     #[inline]
     pub fn tick(&mut self, l: f32, r: f32) -> [f32; 2] {
@@ -273,30 +347,7 @@ impl Reverb {
         for i in 0..FDN_N {
             o[i] = self.lines[i].read(self.len[i]);
         }
-        // Fast Hadamard (8), normalised.
-        let mut h = o;
-        let mut step = 1;
-        while step < FDN_N {
-            let mut i = 0;
-            while i < FDN_N {
-                for j in i..i + step {
-                    let (a, b) = (h[j], h[j + step]);
-                    h[j] = a + b;
-                    h[j + step] = a - b;
-                }
-                i += 2 * step;
-            }
-            step *= 2;
-        }
-        let norm = 1.0 / (FDN_N as f32).sqrt();
-        for i in 0..FDN_N {
-            let inp = if i % 2 == 0 { x } else { s * if i % 4 == 1 { 1.0 } else { -1.0 } };
-            let fb = h[i] * norm * self.gain[i];
-            // Damping: one-pole low-pass in the loop.
-            let d = self.damp[i];
-            self.z[i] = flush(fb * (1.0 - d) + self.z[i] * d);
-            self.lines[i].push(self.z[i] + inp * 0.35);
-        }
+        self.feedback(&o, x, s);
         let lo = 0.5 * (o[0] + o[2] + o[4] + o[6]) - 0.25 * (o[1] - o[5]);
         let ro = 0.5 * (o[1] + o[3] + o[5] + o[7]) + 0.25 * (o[0] - o[4]);
         [flush(lo * 0.6), flush(ro * 0.6)]
