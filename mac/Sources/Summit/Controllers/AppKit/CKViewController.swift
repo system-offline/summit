@@ -65,8 +65,10 @@ extension ShellScreens {
             // CoreGraphics). Each part is shown for one commit under the screen that covers this one, then hidden.
             { [unowned self] in reveal([root.mapHeader, root.monitor, root.tabsView]) },
             { [unowned self] in root.functions?.revealTable(false); reveal([root.functions]); root.functions?.revealTable(true) },
-            { [unowned self] in root.functions?.revealHead(false); reveal([root.functions]); root.functions?.revealHead(true) },
-            { [unowned self] in reveal([root.side]) },
+            { [unowned self] in root.functions?.revealHead(false); revealRows(root.functions?.table, part: root.functions) { $0.frame.minY < 300 }; root.functions?.revealHead(true) },
+            { [unowned self] in root.functions?.revealHead(false); revealRows(root.functions?.table, part: root.functions) { $0.frame.minY >= 300 }; root.functions?.revealHead(true) },
+            { [unowned self] in revealSide { $0.frame.minY < 400 } },
+            { [unowned self] in revealSide { $0.frame.minY >= 400 } },
             { [unowned self] in reveal([root.emptyView]) },
         ]
         // [int] One `Prewarm` idle step per piece (the shared scheduler: only when the next frame is > 4 ms away).
@@ -95,6 +97,17 @@ extension ShellScreens {
         CATransaction.flush()
         root.isHidden = true
         others.forEach { $0.isHidden = false }
+    }
+
+    /// `reveal` for the left column, only the rows that `pick` chooses (two passes of about half the column each).
+    private func revealSide(_ pick: (NSView) -> Bool) { revealRows(root.side, part: root.side, pick) }
+    /// `reveal([part])` with only the subviews of `container` that `pick` chooses shown.
+    private func revealRows(_ container: NSView?, part: NSView?, _ pick: (NSView) -> Bool) {
+        guard let container else { return }
+        let parked = container.subviews.filter { !$0.isHidden && !pick($0) }
+        parked.forEach { $0.isHidden = true }
+        reveal([part])
+        parked.forEach { $0.isHidden = false }
     }
 
     /// Draws a part once into an offscreen bitmap (a band of it, at most its top 900 pt).
@@ -435,8 +448,12 @@ extension ShellScreens {
         sync(&savedRows, model.saved, deletable: true, active: activeID, audio: on)
         sync(&builtinRows, model.builtin, deletable: false, active: activeID, audio: on)
         let rb = model.rekordboxFiles
-        while files.count < rb.count { let r = CKFileRow(); files.append(r); addSubview(r) }
-        for (i, r) in files.enumerated() where i < rb.count { r.file = rb[i] }
+        // While hidden (built ahead), at most 20 new rows per pass; the rest in the next Prewarm passes.
+        let hidden = isHiddenOrHasHiddenAncestor
+        var made = 0
+        while files.count < rb.count, !hidden || made < 20 { let r = CKFileRow(); files.append(r); addSubview(r); made += 1 }
+        if files.count < rb.count { Prewarm.next("controllers rows") { [weak self] in self?.refresh() } }
+        for (i, r) in files.enumerated() { r.file = i < rb.count ? rb[i] : nil }
         _ = model.rekordboxError
         relayout()
     }
@@ -495,7 +512,7 @@ extension ShellScreens {
         let missing = model.rekordboxError != nil
         show(rbMissing, missing)
         show(filter, !missing)
-        let count = model.rekordboxFiles.count
+        let count = min(model.rekordboxFiles.count, files.count)
         if missing {
             rbMissing.put(x: pad, y: s.next(rbMissing.height(for: cw)), width: cw)
             for r in files { show(r, false) }
