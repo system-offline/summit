@@ -31,6 +31,8 @@ extension UIQA {
     static let tabP99 = 100.0           // FX tab switch, debug: the target (measured p50 ~100-115 ms, max 425-600 ms)
     static let tabGuard = 700.0         // hard guard
     static let cpuMax = 60.0
+    static let cpuPerFrameMax = 5.0     // ms of main-thread CPU per 120 Hz frame (whole app, debug)
+    static let lateOwnMax = 6           // late frames (> 16.7 ms) spent mostly on our own main-thread work, per 5 s
     static let layoutsMax = 10.0        // whole-window layouts/s while 4 decks sweep EQ + filter: the target
     static let layoutsGuard = 70.0      // hard (measured 32-45 / s; 15 / s without the sweeps)
 
@@ -112,6 +114,11 @@ extension UIQA {
         fx.select(1, "reverb"); fx.channel(1, 1); if !fx.unit(1).on { fx.toggle(1) }
         fx.colourSelect("dub_echo")
         for d in 0..<4 { fx.colour(d, 0.3) }
+        // The test process is in the background (no key window): without this, macOS App Nap / timer coalescing
+        // delays its run-loop wake-ups by tens of ms, which the full-screen app in front never gets.
+        let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical, .idleSystemSleepDisabled],
+                                                             reason: "frame-rate measurement")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
         let burner = Burner(threads: max(1, ProcessInfo.processInfo.activeProcessorCount - 2))
         defer { burner.stop() }
         h.pump(1.0)
@@ -134,7 +141,12 @@ extension UIQA {
         func cpuNow() -> Double { var t = timespec(); clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return Double(t.tv_sec) + Double(t.tv_nsec) / 1e9 }
         var frames: [Double] = []
         var gaps: [Double] = []   // frame-to-frame interval of the 120 Hz loop (long = main thread busy elsewhere)
-        var lastEnd = 0.0
+        var gapCPU: [Double] = []   // main-thread CPU spent inside each of those intervals (ms)
+        var lastEnd = 0.0, lastCPU = 0.0
+        var load0 = [Double](repeating: 0, count: 3); getloadavg(&load0, 3)
+        let dog = MainHangWatchdog(threshold: 0.050)
+        dog.label = "zoom \(Int(zoom)) s, everything on"
+        dog.start()
         let n0 = UICountingHost.layouts
         let c0 = cpuNow(), w0 = CACurrentMediaTime()
         let env = ProcessInfo.processInfo.environment   // PERFWAVE_NO*: profiling aids (leave one thing out)
@@ -150,7 +162,9 @@ extension UIQA {
         while CACurrentMediaTime() - w0 < seconds {
             next += 1.0 / 120
             let t0 = CACurrentMediaTime()
-            if lastEnd > 0 { gaps.append((t0 - lastEnd) * 1000) }
+            let cNow = cpuNow()
+            if lastEnd > 0 { gaps.append((t0 - lastEnd) * 1000); gapCPU.append((cNow - lastCPU) * 1000) }
+            lastCPU = cNow
             let before: [PerformDeckUI] = env["PERFWAVE_DIFF"] != nil ? Array(m.decks) : []
             m.renderSinks()
             if !before.isEmpty {
@@ -170,6 +184,7 @@ extension UIQA {
             lastEnd = t0
         }
         let wall = CACurrentMediaTime() - w0
+        dog.stop()
         let cpu = 100 * (cpuNow() - c0) / wall
         let layouts = Double(UICountingHost.layouts - n0) / wall
         busy.stop()
@@ -192,6 +207,15 @@ extension UIQA {
         let slots = Int((wall * 120).rounded())
         let served = Double(slots - missed) / Double(max(slots, 1)) * 120
         let work = w.frames.map { $0.encodeMs + $0.gpuMs }
+        // Load vs code: a late frame whose interval the main thread mostly spent off the CPU was waiting to be
+        // scheduled (other processes); one it spent on the CPU was our own work.
+        let late = zip(gaps, gapCPU).filter { $0.0 > 1000.0 / 60 }
+        let lateOwn = late.filter { $0.1 > 0.5 * $0.0 }.count
+        let cpuPerFrame = (cpuNow() - c0) * 1000 / Double(max(1, frames.count))
+        var load1 = [Double](repeating: 0, count: 3); getloadavg(&load1, 3)
+        print(String(format: "[perfwave]   load avg %.1f → %.1f (%d cores); main CPU %.2f ms per frame; late frames %d: %d mostly own work, %d mostly waiting to run",
+                     load0[0], load1[0], ProcessInfo.processInfo.activeProcessorCount, cpuPerFrame, late.count, lateOwn, late.count - lateOwn))
+        print("[perfwave]   stalls > 50 ms: \(dog.stalls.count)\n\(dog.report())")
         print("[perfwave]   on time: \(String(format: "%.1f", served)) of 120 slots/s (missed \(missed) of \(slots))")
         #expect(playing == 4, "decks playing: \(playing)")
         #expect(w.total.count > Int(seconds * 60), "waveforms drew \(w.total.count) frames")
@@ -201,6 +225,9 @@ extension UIQA {
             #expect(served >= Self.servedMin, "only \(served) of 120 frame slots a second on time")
         }
         #expect(cpu < Self.cpuMax, "main thread \(cpu) % of a core")
+        // Load-independent: main-thread CPU per frame (debug), and late frames caused by our own work.
+        #expect(cpuPerFrame < Self.cpuPerFrameMax, "main thread \(cpuPerFrame) ms CPU per frame")
+        #expect(lateOwn <= Self.lateOwnMax, "\(lateOwn) late frames were our own main-thread work\n\(dog.report())")
         #expect(Self.pct(frames, 0.99) < Self.frameP99, "frame p99 \(Self.fmt(frames))")
         #expect((frames.max() ?? 0) < Self.frameMax, "frame max \(Self.fmt(frames))")
         #expect(Self.pct(gaps, 0.99) < Self.gapP99, "frame-to-frame p99 \(Self.fmt(gaps))")
