@@ -286,7 +286,7 @@ public struct Lighting: @unchecked Sendable {
 
     /// [zerocopy] From the render thread's region (no lighting mutex); while off, the call (remembered settings).
     public func frame() -> Frame {
-        if !JSONGate.bypass, let s = shared {
+        if Self.regionReads, let s = shared {
             let f = Self.read(s) { $0.pointee.frame }
             if f.enabled { return Frame(raw: f) }
         }
@@ -294,6 +294,10 @@ public struct Lighting: @unchecked Sendable {
         _ = pe_light_frame(engine.h, &f)
         return Frame(raw: f)
     }
+
+    /// [zerocopy] Per-frame `frame()` / `fixtures(into:)` from the region: OFF until the IdleBudgetTests Downloads
+    /// regression it showed is understood (1.0 layouts/s idle with it on); `SUMMIT_LIGHT_REGION=1` turns it on.
+    static let regionReads = !JSONGate.bypass && ProcessInfo.processInfo.environment["SUMMIT_LIGHT_REGION"] == "1"
 
     /// [zerocopy] The lighting region (`pe_light_shared`), nil for a NULL engine.
     var shared: UnsafePointer<PELightShared>? { pe_light_shared(engine.h) }
@@ -333,7 +337,7 @@ public struct Lighting: @unchecked Sendable {
     @discardableResult
     public func fixtures(into buffer: inout [LightFixture]) -> Int {
         // [zerocopy] from the render thread's region (no lighting mutex) when the venue fits in it
-        if !JSONGate.bypass, let s = shared {
+        if Self.regionReads, let s = shared {
             let done: Int? = Self.read(s) { d -> Int? in
                 guard d.pointee.frame.enabled else { return nil }
                 let n = Int(d.pointee.fixture_count)

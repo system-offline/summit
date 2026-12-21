@@ -26,6 +26,10 @@ import Testing
         #expect(MemoryLayout<PEShared>.offset(of: \PEShared.d) == 8)
         #expect(MemoryLayout<PEShared>.size == 8 + 2072 + 224)
         #expect(pe_abi_version() == 3)
+        // the lighting region (Rust `PELightShared` inside a repr(C) SeqLock)
+        #expect(MemoryLayout<PELightShared>.offset(of: \PELightShared.d) == 8)
+        #expect(MemoryLayout<PELightSharedData>.offset(of: \PELightSharedData.fixtures) == 472)
+        #expect(MemoryLayout<PELightSharedData>.size == 472 + 512 * 24)
     }
 
     /// The region equals what the old call returns, and FX state equals the JSON path's.

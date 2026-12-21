@@ -135,3 +135,16 @@ fn region_follows_the_system_without_the_lock() {
     assert!(!read(r, |s| s.frame.enabled), "region still says on after disable");
     unsafe { pe_destroy(h) };
 }
+
+#[test]
+fn layout_matches_the_header() {
+    use std::mem::{offset_of, size_of};
+    assert_eq!(size_of::<PELightFrame>(), 208);
+    assert_eq!(offset_of!(PELightShared, fixture_count), 208);
+    assert_eq!(offset_of!(PELightShared, output), 216);
+    assert_eq!(offset_of!(PELightShared, output_error), 280);
+    assert_eq!(offset_of!(PELightShared, fixtures), 472);
+    assert_eq!(size_of::<PELightShared>(), 472 + 512 * 24);
+    let r = LightRegion::new(Default::default());
+    assert_eq!(r.data_ptr() as usize - &r as *const _ as usize, 8);
+}
