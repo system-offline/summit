@@ -25,7 +25,7 @@ import SwiftUI
     private let xfader = PerformLiveFaderView(frame: .zero)
     private let xA = PKLabel("A", font: PKFont.display(9), color: PKColor.deck(0))
     private let xB = PKLabel("B", font: PKFont.display(9), color: PKColor.deck(1))
-    private let xReadout = PerformLiveLabel(font: PKFont.mono(8.5), align: .center)
+    private let xReadout = PerformLiveLabel(font: LiveFont.mono(8.5), align: .center)
     private var outKnobs: [PKKnobCell] = []
     private let modeTitle = PKLabel(PerfS.phonesMode.uppercased(), font: PKFont.label(9), color: PKColor.muted, kern: 1)
     private let mode = PKSegmented([PerfS.blend, PerfS.split], compact: true)
@@ -220,7 +220,7 @@ import SwiftUI
             inner.place(xfader, CGRect(x: cx, y: y, width: len, height: 20)); cx += len + 6
             xB.place(in: CGRect(x: cx, y: y + ((20 - b.height) / 2).rounded(), width: b.width, height: b.height))
             // the readout overlays the row's top, 9 pt up
-            let rw = PKFont.liveWidth("A 100%", PKFont.mono(8.5)), rh = LiveFont.textHeight(8.5)
+            let rw = PKFont.liveWidth("A 100%", LiveFont.mono(8.5)), rh = LiveFont.textHeight(8.5)
             inner.place(xReadout, CGRect(x: ((W - rw) / 2).rounded() - 2, y: y - 9 - 2, width: rw + 4, height: rh))
             y += 20
         }
