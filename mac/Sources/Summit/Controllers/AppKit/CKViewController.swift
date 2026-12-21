@@ -708,7 +708,11 @@ extension ShellScreens {
     override func draw(_ r: NSRect) {
         guard let f = file else { return }
         let chev = PKFont.symbol("chevron.right", 8, .regular)?.size.width ?? 5
-        CK.draw(f.name, PKFont.body(11.5), PKColor.text, in: CGRect(x: 0, y: 0, width: bounds.width - chev - 8, height: bounds.height))
+        // As CK.draw, 0.5 pt lower: where SwiftUI's centred Text lands (measured against the SwiftUI screen at 2x).
+        let font = PKFont.body(11.5), h = PKFont.lineHeight(font)
+        NSAttributedString(string: f.name, attributes: PKFont.attrs(font, kern: 0, color: PKColor.text, truncate: true))
+            .draw(with: CGRect(x: 0, y: (bounds.midY - h / 2).rounded(.toNearestOrEven) + 0.5, width: max(0, bounds.width - chev - 8), height: h),
+                  options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         PKDraw.symbol("chevron.right", 8, .regular, color: PKColor.faint, center: CGPoint(x: bounds.width - chev / 2, y: bounds.midY))
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }

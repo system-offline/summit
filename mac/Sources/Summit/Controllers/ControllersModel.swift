@@ -76,6 +76,7 @@ final class CtlModel {
     func preload() {
         // [akdecks] Everything the screen shows is read and applied while it is still hidden (the idle build), so the
         // first show applies nothing: appear's own reads find the same data (or the engine's change counter unmoved).
+        guard !PerformModel.isSnapshot else { return }   // snapshots read on show (the demo starts things)
         if actions.isEmpty { loadInBackground() }
         preloading = true
         pollInBackground()
@@ -151,6 +152,7 @@ final class CtlModel {
 
     /// What one background poll read (applied on main by `apply`).
     private struct PollRead: Sendable {
+        var linkEpoch = 0
         var hadEngine = false
         var state: ControllerEngineState?
         var map: ControllerMapDoc??
@@ -166,6 +168,8 @@ final class CtlModel {
     /// When the stopped / failing Pro DJ Link state is read next, and the back-off after failures.
     @ObservationIgnored private(set) var linkNextProbe = 0.0
     @ObservationIgnored private(set) var linkBackoff = 0.0
+    /// Bumped by start / stop: a background read from before it can't put the old state back.
+    @ObservationIgnored private var linkEpoch = 0
 
     /// The timer's poll: the engine calls run on a background queue; at most one in flight.
     func pollInBackground() {
@@ -186,8 +190,10 @@ final class CtlModel {
         }
         lastFullRead = now
         pollInFlight = true
+        let epoch = linkEpoch
         pollQueue.async {
             var r = PollRead()
+            r.linkEpoch = epoch
             if let e {
                 r.hadEngine = true
                 do {
@@ -231,7 +237,7 @@ final class CtlModel {
         } else if engine == nil, state != nil {
             state = nil; map = nil; lastRevision = nil
         }
-        if case .some(let l) = r.link {
+        if case .some(let l) = r.link, r.linkEpoch == linkEpoch {
             if l != link { link = l }
             noteLinkRead(failed: r.linkFailed)
         }
@@ -472,6 +478,7 @@ final class CtlModel {
         } catch { self.error = error.localizedDescription }
         link = nil
         linkNextProbe = 0
+        linkEpoch += 1
         poll()
     }
 
@@ -480,6 +487,7 @@ final class CtlModel {
         link = nil
         linkMatch = [:]
         linkNextProbe = 0
+        linkEpoch += 1
         poll()
     }
 

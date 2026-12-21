@@ -203,7 +203,12 @@ import SwiftUI
         get { super.needsDisplay }
         set { if newValue, keepsContents { keptVersion += 1 }; super.needsDisplay = newValue }
     }
-    /// Its kept contents are out of date (`PKKept`).
+    override func setFrameSize(_ s: NSSize) {
+        let changed = s != frame.size
+        super.setFrameSize(s)
+        if changed, keepsContents { needsDisplay = true }
+    }
+    /// Its kept contents are out of date.
     var keptDirty: Bool { keepsContents && (keptKey != keptDrawn || layer?.contents == nil) }
     override func updateLayer() {
         guard keepsContents else { return }
