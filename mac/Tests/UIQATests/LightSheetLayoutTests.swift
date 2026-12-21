@@ -87,3 +87,27 @@ extension UIQA {
     }
 }
 }
+
+/// The sheet's height cap comes from the app window under it, never from the sheet's own window (it is the key window
+/// while open; measuring it shrank the sheet 40 pt on every click or slider move).
+@MainActor
+@Suite struct LightSheetHostWindowTests {
+    @Test func capUsesTheWindowUnderTheSheet() async throws {
+        let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1512, height: 945), styleMask: [.titled], backing: .buffered, defer: true)
+        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 500), styleMask: [.titled], backing: .buffered, defer: true)
+        parent.isReleasedWhenClosed = false
+        sheet.isReleasedWhenClosed = false
+        parent.alphaValue = 0
+        parent.orderBack(nil)
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            parent.beginSheet(sheet) { _ in }
+            c.resume()
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        let h = LightGenerateSheet.hostWindowHeight(main: nil, key: sheet)
+        #expect(h == parent.frame.height, "sheet resolved to \(String(describing: h)), parent \(parent.frame.height)")
+        #expect(LightGenerateSheet.hostWindowHeight(main: parent, key: sheet) == parent.frame.height)
+        parent.endSheet(sheet)
+        parent.close()
+    }
+}
