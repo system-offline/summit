@@ -18,6 +18,7 @@ public struct HelpHint: View {
     let onHide: (() -> Void)?
     public init(_ text: String, onHide: (() -> Void)? = nil) { self.text = text; self.onHide = onHide }
     public var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if HelpLayer.shared.isOn {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: "info.circle").font(.system(size: 10)).foregroundStyle(Tokens.sign)

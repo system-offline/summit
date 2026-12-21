@@ -136,6 +136,7 @@ struct LightTimeline: View {
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 0) {
             header
             if let id = m.selectedID, let doc {
@@ -724,6 +725,7 @@ private struct LBlockChips: View {
     let blocks: [LightBlockSpan]
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         ViewThatFits(in: .horizontal) {
             ForEach(Array((0...blocks.count).reversed()), id: \.self) { k in
                 HStack(spacing: Tokens.s2) {

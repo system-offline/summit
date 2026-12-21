@@ -7,6 +7,7 @@ public struct ToastOverlay: View {
     let center: ToastCenter
     public init(center: ToastCenter) { self.center = center }
     public var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack {
             Spacer()
             if let t = center.current {

@@ -184,6 +184,7 @@ struct LColorThemeTag: View {
     @State private var why: (key: String, text: String, source: String)?
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if let s = cs.currentSet, let t = cs.currentTheme {
             let key = "\(trackId)|\(s.id)|\(t.id)|\(t.colors)"
             HStack(spacing: 4) {
@@ -209,6 +210,7 @@ struct LColorStrip: View {
     let colors: [[Int]]
     var size: CGFloat = 9
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(spacing: 1) {
             ForEach(Array(colors.prefix(6).enumerated()), id: \.offset) { _, c in
                 Rectangle().fill(LColorSets.color(c)).frame(width: size, height: size)
@@ -226,6 +228,7 @@ struct LColorSetControl: View {
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         // Widest first; a narrow window drops the theme names, then shortens the set's name and the swatches, then the
         // label, so Output and the level's status never get pushed or cut.
         ViewThatFits(in: .horizontal) {
@@ -316,6 +319,7 @@ struct LColorSetPicker: View {
     private var cs: LColorSets { LColorSets.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if inline { line } else { full }
     }
 
@@ -391,6 +395,7 @@ struct LColorSetEditor: View {
     private var current: Lighting.ColorSet? { cs.sets.first { $0.id == (selection ?? cs.sets.first?.id) } }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: Tokens.s3) {
             HStack(alignment: .firstTextBaseline) {
                 Text(L("cs.ed.title", en: "Colour sets")).font(Typo.body(14, .semibold)).foregroundStyle(Tokens.hi)
@@ -608,6 +613,7 @@ struct LColorWell: View {
     @State private var pending: Color?
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         ColorPicker("", selection: Binding(get: { pending ?? LColorSets.color(rgb) }, set: { pending = $0 }), supportsOpacity: false)
             .labelsHidden()
             .frame(width: 34, height: 24)

@@ -326,6 +326,7 @@ struct PerformShiftControls: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let reason: String? = app.core.core == nil ? PerfShiftS.noCore : reference == nil ? PerfShiftS.noDeck : nil
         HStack(spacing: 4) {
             PerformDeckButton(title: compact ? "" : PerfShiftS.title, icon: "arrow.up.and.down.text.horizontal", lit: state.onlyShift, color: PerformShiftColor.color,
@@ -375,6 +376,7 @@ struct PerformShiftBar: View {
     @State private var width: CGFloat = 1000
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let offers = store.offers(model)
         let pinned = store.pinned.flatMap { app.library.track(id: $0) }
         if pinned != nil || !offers.isEmpty {

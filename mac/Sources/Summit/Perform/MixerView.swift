@@ -12,6 +12,7 @@ struct PerformMixerPanel: View, Equatable {
     var pair = 0
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let _ = { if PerfDebug.on { Self._printChanges() } }()
         let (l, r) = (2 * pair, 2 * pair + 1)
         VStack(spacing: compact ? 4 : 8) {
@@ -125,6 +126,7 @@ struct PerformMixerPanel: View, Equatable {
 struct PerformVolumeText: View {
     let box: PerformDecks.Box
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Text("\(Int((box.volume * 100).rounded()))").font(Typo.mono(9)).foregroundStyle(Tokens.muted)
     }
 }

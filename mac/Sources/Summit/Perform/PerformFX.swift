@@ -38,7 +38,20 @@ final class PerformFXModel {
     func poll() {
         guard let e = engine else { return }
         let s = e.fxState()
-        if s != state { state = s }
+        if Self.shown(s) != Self.shown(state) { state = s }
+    }
+
+    /// [livelayer] What the strip draws from the state: the clock (BPM and the beat's ms) drifts with a synced or
+    /// pitched deck on every 100 ms poll, which re-evaluated the whole strip (its knobs, keys and menus) ~10 times a
+    /// second while playing. They only feed help texts and the ms ⇄ beats toggle's start value, so they publish when
+    /// they move by a whole BPM / ms.
+    static func shown(_ s: FXState) -> FXState {
+        var q = s
+        for i in q.units.indices {
+            q.units[i].bpm = q.units[i].bpm.rounded()
+            q.units[i].time_ms = q.units[i].time_ms.rounded()
+        }
+        return q
     }
 
     func unit(_ u: Int) -> FXUnitState { state.units.indices.contains(u) ? state.units[u] : .off }
@@ -249,6 +262,7 @@ struct PerformFXStrip: View {
     private var stems: PerformStemsModel { PerformStemsModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 0) {
             if open {
                 fittingRow

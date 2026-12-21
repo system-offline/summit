@@ -10,6 +10,7 @@ struct TopBar: View {
     @FocusState private var searchFocused: Bool
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         @Bindable var router = router
         HStack(spacing: Tokens.s2) {
             if sidebarCollapsed && trafficLights { Color.clear.frame(width: 64) } // traffic lights (windowed only)
@@ -63,6 +64,7 @@ struct SearchOptionsButton: View {
     @State private var open = false
     @State private var countText = ""
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         @Bindable var model = model
         IconButton("slider.horizontal.3", size: 11, help: L("searchOptsTip")) { open.toggle() }
             .popover(isPresented: $open, arrowEdge: .bottom) {

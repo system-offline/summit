@@ -329,6 +329,7 @@ struct PerformBrowserPane: View {
     }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let _ = { if PerfDebug.on { Self._printChanges() } }()
         let rows = state.rows(library, playlists, genres: model.genres, match: match)
         let editable = editablePlaylist

@@ -7,6 +7,7 @@ import SwiftUI
 struct MirrorMark: View {
     var size: CGFloat = 9
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Image(systemName: "r.square")
             .font(.system(size: size, weight: .medium))
             .foregroundStyle(Tokens.tube.opacity(0.8))

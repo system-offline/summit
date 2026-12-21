@@ -13,6 +13,7 @@ struct LightDeckRow: View {
     private var model: PerformModel { PerformModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let n = model.deckCount
         HStack(spacing: 0) {
             if n > 2 {
@@ -71,6 +72,7 @@ struct LightMiniDeck: View {
     private var model: PerformModel { PerformModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let deck = model.decks[d]
         let id = model.trackIDs[d]
         let track = id.flatMap { library.track(id: $0) }
@@ -148,6 +150,7 @@ struct LightBrowser: View {
     private var model: PerformModel { PerformModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(spacing: 0) {
             HStack(spacing: Tokens.s2) {
                 Image(systemName: "music.note.list").font(.system(size: 11)).foregroundStyle(Tokens.muted)

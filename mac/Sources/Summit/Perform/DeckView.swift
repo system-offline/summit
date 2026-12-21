@@ -49,6 +49,7 @@ struct PerformDeckPanel: View, Equatable {
     }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let _ = { if PerfDebug.on { Self._printChanges() } }()
         HStack(spacing: Tokens.s3) {
             if d % 2 == 0 { pitchColumn }
@@ -523,6 +524,7 @@ struct PerformGridToggle: View {
     var onRefuse: (String) -> Void = { _ in }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let deck = model.decks[d]
         let dynamic = deck.gridDynamic && deck.hasDynamicGrid
         let reason: String? = !deck.loaded ? nil : (deck.hasDynamicGrid || deck.gridDynamic ? nil : PerfS.gridNoDynamic)

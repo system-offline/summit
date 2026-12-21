@@ -20,6 +20,7 @@ struct LightDeckStrip: View {
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if let id = trackID, m.isOn || m.shows[id] != nil {
           HStack(alignment: .top, spacing: 4) {
             LightRoleTag(deck: deck)   // [mixlight] LEAD / BLEND / LAYER, role override, hold

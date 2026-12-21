@@ -31,6 +31,7 @@ struct LightGenerateSheet: View {
     static let labelW: CGFloat = 84
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 10) {
             Text(title).font(Typo.body(14, .semibold)).foregroundStyle(Tokens.hi).lineLimit(1).truncationMode(.middle)
                 .help(title)
@@ -441,6 +442,7 @@ struct LightColoursPicker: View {
     private let cat = LSchemeCatalog.shared
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(spacing: 8) {
             Menu {
                 Button(L("lc.auto", en: "Auto: chosen from the music")) { p.colours = "auto" }
@@ -489,6 +491,7 @@ struct LightExpertSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 10) {
             Text(L("lx.title", en: "Expert: building blocks by hand")).font(Typo.body(14, .semibold)).foregroundStyle(Tokens.hi)
             Toggle(L("lx.use", en: "Use my hand-picked ideas instead of Auto (Big moments)"),
@@ -561,6 +564,7 @@ struct LightRowsPreview: View {
     }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(alignment: .center, spacing: 14) {
             rig.frame(width: 250, height: 74).background(Color.black)
                 .overlay(alignment: .bottomTrailing) {
@@ -694,6 +698,7 @@ struct LightRowsPreview: View {
 struct LightMomentsCard: View {
     let report: LightIdeasReport
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 6) {
             Text(L("lmc.title", en: "Big moments in this show")).font(Typo.body(12, .semibold)).foregroundStyle(Tokens.hi)
             let sig = report.picked.filter(\.signature)

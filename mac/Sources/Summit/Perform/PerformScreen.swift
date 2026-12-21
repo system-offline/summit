@@ -35,6 +35,7 @@ struct PerformScreen: View {
     }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let _ = { if PerfDebug.on { Self._printChanges() } }()
         GeometryReader { g in
             let compact = g.size.height < 640 || g.size.width < 900

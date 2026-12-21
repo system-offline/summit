@@ -42,6 +42,7 @@ struct PerformDeckGroup<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if hero {
             HStack(spacing: 6) { content }
         } else {
@@ -62,6 +63,7 @@ struct PerformBlink<Content: View>: View {
     @ViewBuilder let content: (Bool) -> Content
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if active && !PerformModel.isSnapshot {
             PerformBlinking(content: content)
         } else {
@@ -78,6 +80,7 @@ struct PerformBlink<Content: View>: View {
 private struct PerformBlinking<Content: View>: View {
     let content: (Bool) -> Content
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         content(false)
             .overlay { PerformBlinkLayer(on: AnyView(content(true))).allowsHitTesting(false) }
     }

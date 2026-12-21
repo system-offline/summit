@@ -98,6 +98,7 @@ struct LightPixelPanel: View {
     static let pads = ["shockwave", "waterfall", "bounce", "lightning", "sparks"]
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 rig
@@ -269,6 +270,7 @@ struct LightPixelPreviewView: View {
     @State private var t0 = Date()
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: LightModel.isSnapshot)) { ctx in
             Canvas { g, size in
                 guard let pv = model.preview else { return }

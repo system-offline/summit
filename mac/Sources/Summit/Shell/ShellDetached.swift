@@ -11,6 +11,7 @@ struct ShellDetachedRoot: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(spacing: 0) {
             if !entry.isFullScreen {
                 ShellDetachedBar(entry: entry)
@@ -50,6 +51,7 @@ struct ShellDetachedBar: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(spacing: Tokens.s2) {
             Color.clear.frame(width: 64)   // traffic lights
             Image(systemName: icon).font(.system(size: 12, weight: .medium)).foregroundStyle(Tokens.tube)
@@ -87,6 +89,7 @@ struct ShellVisualizer: View {
     @Environment(AppModel.self) private var model
     @State private var demo = VizDemoSource()
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let m = LightModel.shared
         ZStack(alignment: .topLeading) {
             VizStageScreen(source: m.liveSource ?? demo, showStats: m.isOn)
@@ -107,6 +110,7 @@ struct ShellVisualizer: View {
 struct ShellElsewhere: View {
     let entry: ShellWindowEntry
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         EmptyState(L("shell.win.elsewhere", en: "{name} is open in its own window",
                      ["name": entry.kind.title]),
                    symbol: "macwindow.on.rectangle",
@@ -128,6 +132,7 @@ struct ShellElsewhere: View {
 struct ShellPopOutButton: View {
     let kind: ShellWindowKind
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let open = ShellWindows.shared?.isOpen(kind) == true
         IconButton(open ? "macwindow" : "rectangle.portrait.and.arrow.right", size: 12, active: open,
                    help: open ? L("shell.win.showOut", en: "Show its window")
@@ -142,6 +147,7 @@ struct ShellPopOutButton: View {
 struct ShellPoppedOut: View {
     let kind: ShellWindowKind
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if let e = ShellWindows.shared?.entry(kind: kind) {
             VStack(spacing: Tokens.s3) {
                 Image(systemName: "macwindow.on.rectangle").font(.system(size: 22)).foregroundStyle(Tokens.faint)

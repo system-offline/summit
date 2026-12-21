@@ -21,6 +21,7 @@ struct FidelityDeckDot: View {
     @State private var open = false
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let deck = fid.deck(d)
         let level = deck?.loaded == true ? deck?.level ?? "info" : "info"
         let top = deck?.items.first.map { FidS.line($0, source: deck?.source).title }
@@ -50,6 +51,7 @@ struct FidelityLineView: View {
     var prefix: String?
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let l = FidS.line(item, source: source)
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Circle().fill(FidColor.of(item.level)).frame(width: 6, height: 6).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
@@ -76,6 +78,7 @@ struct FidelityDeckPopover: View {
     @State private var fid = FidelityModel.shared
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let deck = fid.deck(d)
         VStack(alignment: .leading, spacing: Tokens.s2) {
             Text(FidS.deckTitle(d)).font(Typo.body(13, .semibold)).foregroundStyle(Tokens.hi)
@@ -146,6 +149,7 @@ struct FidelityMasterLine: View {
     @State private var open = false
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Button { open.toggle() } label: {
             HStack(spacing: 6) {
                 let m = fid.ledger?.master
@@ -168,6 +172,7 @@ struct FidelityMasterPopover: View {
     @State private var fid = FidelityModel.shared
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: Tokens.s2) {
             Text(FidS.masterTitle).font(Typo.body(13, .semibold)).foregroundStyle(Tokens.hi)
             if let m = fid.ledger?.master {
@@ -203,6 +208,7 @@ struct FidelityReportView: View {
     var seek: ((Double) -> Void)?
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 4) {
             Text(FidS.reportTitle).labelStyle(8.5, tracking: 1)
             Text(FidS.reportSummary(report)).font(Typo.mono(10.5)).foregroundStyle(Tokens.text).fixedSize(horizontal: false, vertical: true)
