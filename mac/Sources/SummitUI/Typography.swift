@@ -50,14 +50,16 @@ public enum Typo {
     // MARK: AppKit fonts that render like the SwiftUI styles above
     //
     // [akplaylists] Two things SwiftUI does that a plain NSFont doesn't:
-    //  - `.custom(name, size:)` scales with Dynamic Type and lands on whole points: a fractional size rounds UP
-    //    (10.5 -> 11, 12.5 -> 13, 13.5 -> 14). `NSFont(name:size:)` takes the size exactly (text ~4 % narrower).
+    //  - `.custom(name, size:)` scales with Dynamic Type and lands on whole points: a fractional size rounds to the nearest
+    //    point, a half up (10.25 -> 10, 10.5 -> 11, 10.75 -> 11). `NSFont(name:size:)` takes the size exactly (text ~4 % narrower).
     //  - `.weight(_)` on the bundled variable fonts (Inter, Exo 2) sets the `wght` axis. An NSFont weight *trait*
     //    doesn't move the axis (medium / semibold drew as regular). Optical size (`opsz`) follows the point size.
     // Every AppKit port should take its fonts from here (`nsBody`, `nsMono`, `nsLabel`, `nsDisplay`, `nsFont`).
 
     /// The point size SwiftUI's `.custom(_:size:)` renders `size` at.
-    public static func swiftUISize(_ size: CGFloat) -> CGFloat { size.rounded(.up) }
+    /// [akdecks] Measured against SwiftUI Text (`swiftUISizeMatchesSwiftUIText`, Inter and Exo 2, 8.25-15.75): the
+    /// nearest whole point, a half going up (9.25 → 9, 9.5 → 10, 9.75 → 10).
+    public static func swiftUISize(_ size: CGFloat) -> CGFloat { size.rounded(.toNearestOrAwayFromZero) }
 
     /// The `wght` axis value SwiftUI uses for a `Font.Weight` / `NSFont.Weight`.
     public static func wght(_ w: NSFont.Weight) -> CGFloat {
