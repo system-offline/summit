@@ -201,7 +201,6 @@ final class VizStageView: NSView {
 
     func setPreset(_ p: VizCameraPose, animated: Bool = true) {
         preset = p
-        _ = ensureRendererIfOffscreen()
         renderer?.setCamera(p, tau: animated ? 0.28 : 0)
         lastLabelPose = nil
         if offscreen { refreshSnapshot() }
@@ -213,22 +212,33 @@ final class VizStageView: NSView {
         if offscreen { refreshSnapshot() }
     }
 
-    private func ensureRendererIfOffscreen() -> VizRenderer? { offscreen ? ensureRenderer() : renderer }
 
     // MARK: snapshot mode (cacheDisplay can't capture a CAMetalLayer: render offscreen and draw the image)
 
     var snapshotScale: CGFloat = 2
 
+    /// [aklight] Snapshot mode renders when drawn (the shot's cacheDisplay), not on every change: a stage built
+    /// ahead and never shown (Lighting made at idle while another screen is shot) costs no offscreen render (30+ ms),
+    /// and several changes in one pass render once.
+    private var snapshotStale = false
+
     func refreshSnapshot() {
-        guard offscreen, source != nil, bounds.width > 1, let r = ensureRenderer() else { return }
+        guard offscreen, source != nil, bounds.width > 1 else { return }
+        snapshotStale = true
+        needsDisplay = true
+    }
+
+    private func renderSnapshot() {
+        snapshotStale = false
+        guard let r = ensureRenderer() else { return }
         snapshotImage = r.renderImage(width: Int(bounds.width * snapshotScale), height: Int(bounds.height * snapshotScale),
                                       sourceTime: snapshotTime)
         layoutLabels(force: true)
-        needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard offscreen, let ctx = NSGraphicsContext.current?.cgContext else { return }
+        if snapshotStale || (snapshotImage == nil && source != nil && bounds.width > 1) { renderSnapshot() }
         if let img = snapshotImage {
             ctx.saveGState()
             ctx.translateBy(x: 0, y: bounds.height); ctx.scaleBy(x: 1, y: -1)

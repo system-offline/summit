@@ -145,7 +145,8 @@ import SwiftUI
             _ = LightScreenOverlays.shown
         }, apply: { [weak self] in self?.relayout() })
         defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
-            MainActor.assumeIsolated { self?.relayout() }
+            // A defaults write off the main thread posts there (a store saving in a task): hop, don't trap.
+            if Thread.isMainThread { MainActor.assumeIsolated { self?.relayout() } } else { ShellRunLoop.next { self?.relayout() } }
         }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -273,7 +274,7 @@ import SwiftUI
             }
             let t1 = CACurrentMediaTime()
             if name == "panel", let p = self.panel {
-                self.pending.insert(contentsOf: p.buildSteps.map { n, f in (n, { s in f(p); return (p, false) }) }, at: 0)
+                self.pending.insert(contentsOf: p.buildSteps.map { n, f in (n, { s in f(p); let skip = p.noLayoutOnce; p.noLayoutOnce = false; return (skip ? nil : p, false) }) }, at: 0)
             }
             self.key = nil   // place the new region
             self.relayout()

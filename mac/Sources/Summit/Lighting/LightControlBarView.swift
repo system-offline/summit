@@ -546,7 +546,8 @@ extension PKLabel {
         refresh()   // laid out at its real size from the first pass
         obs = PKObservation { [weak self] in self?.refresh() }
         defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: UserDefaults.standard, queue: nil) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
+            // [aklight] posted off main by a store saving in a task: hop, don't trap
+            if Thread.isMainThread { MainActor.assumeIsolated { self?.refresh() } } else { ShellRunLoop.next { self?.refresh() } }
         }
     }
     required init?(coder: NSCoder) { fatalError() }

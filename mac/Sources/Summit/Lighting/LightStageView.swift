@@ -93,7 +93,8 @@ import SwiftUI
         })
         if LightScreenView.diag { LightScreenView.buildMs.append(("stage canvas: observe", (CACurrentMediaTime() - t0) * 1000)) }
         defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
-            MainActor.assumeIsolated { self?.sideChanged() }
+            // A defaults write off the main thread posts there (a store saving in a task): hop, don't trap.
+            if Thread.isMainThread { MainActor.assumeIsolated { self?.sideChanged() } } else { ShellRunLoop.next { self?.sideChanged() } }
         }
     }
     required init?(coder: NSCoder) { fatalError() }
