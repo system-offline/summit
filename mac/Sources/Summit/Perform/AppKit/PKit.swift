@@ -68,21 +68,15 @@ import SwiftUI
     /// A variable font at a `wght` axis value (SwiftUI's `.weight(.semibold)` on a custom variable font is wght 600;
     /// NSFont's weight trait picks a heavier instance).
     static func variable(_ family: String, _ size: CGFloat, _ wght: CGFloat) -> NSFont? {
-        guard let base = NSFont(name: family, size: size) else { return nil }
-        let tag = 0x7767_6874   // 'wght'
-        // opsz = the point size, like SwiftUI (optical sizing on): Inter's default optical size sets wider.
-        let opsz = 0x6F70_737A
-        var axes: [NSNumber: NSNumber] = [NSNumber(value: tag): NSNumber(value: Double(wght))]
-        if (CTFontCopyVariationAxes(base as CTFont) as? [[String: Any]])?.contains(where: { ($0[kCTFontVariationAxisIdentifierKey as String] as? Int) == opsz }) == true {
-            axes[NSNumber(value: opsz)] = NSNumber(value: Double(size))
-        }
-        let d = base.fontDescriptor.addingAttributes([.variation: axes])
-        return NSFont(descriptor: d, size: size)
+        guard NSFont(name: family, size: size) != nil else { return nil }
+        // [akplaylists] The shared helper (wght + opsz axes, whole points like SwiftUI's `.custom(_:size:)`).
+        let w: NSFont.Weight = wght < 350 ? .light : wght < 450 ? .regular : wght < 550 ? .medium : wght < 650 ? .semibold : .bold
+        return Typo.nsFont(family, size, weight: w)
     }
     /// `Typo.mono(size)`: Inter with monospaced digits.
     static func mono(_ s: CGFloat) -> NSFont { LiveFont.mono(ui(s)) }
     /// `Typo.display(size)`: Michroma.
-    static func display(_ s: CGFloat) -> NSFont { cached("d\(s)") { NSFont(name: "Michroma", size: s) ?? .systemFont(ofSize: s, weight: .medium) } }
+    static func display(_ s: CGFloat) -> NSFont { cached("d\(s)") { Typo.nsDisplay(s) } }
     /// SF Symbols at a point size and weight (`.font(.system(size:weight:))`).
     static func symbol(_ name: String, _ size: CGFloat, _ w: NSFont.Weight = .semibold) -> NSImage? {
         let k = "sym|\(name)|\(size)|\(w.rawValue)"
