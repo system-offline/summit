@@ -130,13 +130,14 @@ extension UIQA {
             gaps.append(g); worst = max(worst, g)
         }
         RunLoop.main.add(beat, forMode: .common)
-        let dog = MainHangWatchdog(threshold: 0.025)
+        let dog = MainHangWatchdog(threshold: 0.020)
         dog.label = "Lighting playing + FX"
         dog.start()
         let cpu = f.host.mainThreadCPU(over: 3)
         dog.stop()
         beat.invalidate()
-        if diag, let s = dog.stalls.first { print("[perf] \(dog.stalls.count) stalls ≥ 25 ms, first:\n" + s.stack.prefix(45).joined(separator: "\n")) }
+        if diag { for s in dog.stalls { print("[perf-stall] \(s)\n" + s.stack.prefix(120).joined(separator: "\n")) } }
+        print("[perf] stalls ≥ 20 ms: \(dog.stalls.map { String(format: "%.0f/%.0f", $0.ms, $0.cpuMs) })")
         gaps.sort()
         let p99 = gaps.isEmpty ? 0 : gaps[Int(Double(gaps.count - 1) * 0.99)]
         let fxOn = m.engine?.fxState().units.filter(\.on).count ?? 0
