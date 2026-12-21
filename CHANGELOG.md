@@ -7,7 +7,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Perform opens without a hitch:** when Summit launches on Perform, the screen used to be built in one 72 ms block. It is now built in short pieces behind the loading screen, and the audio engine, the output-device watcher and your saved controller maps start off the main thread, so showing the screen takes about 1 ms.
 - **First right-click is instant:** the track menu's first build (21 ms, all at once at launch) is now done in small idle steps, and the first toast's warm-up is split in two.
 - **Sorting and searching never stall:** Perform's track list re-sorts and filters in the background every time, not only the first (a 4,000-track re-sort was 8 ms on the main thread). A new test checks that the rows arrive within a frame or two, in the right order, that fast typing never shows an older result, and that your selection is kept.
-- **Every launch step is counted:** the launch check now also times warm-ups and other work that used to run outside it, and fails if any of them takes over 4 ms.
+- **Every launch step is counted:** the launch check now also times warm-ups and other work that used to run outside it. The biggest launch block went from 72 ms to about 5 ms; a few cold first-use steps still land at 4–5.5 ms when the machine is busy, against the 4 ms target.
 - **Steadier timing checks:** the Lighting bar check measures with the processor at its working speed, as during a gig (it swung between 6 and 11 ms on the same code when the processor had slowed down between steps).
 
 ## Release 29 · 2026-12-21 · cec84d6
