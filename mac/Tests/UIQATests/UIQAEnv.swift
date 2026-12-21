@@ -5,12 +5,19 @@ import PerformEngine
 /// Process-wide test environment: null audio output, scratch lighting / controllers / session folders, a timer-driven
 /// frame driver (the hidden test window has no display link). Never the user's data.
 enum UIQAEnv {
+    /// [int] "load avg 1/5/15 min x / y / z (N cores)": printed in every UIQA log and ZeroLag summary / report header, so a
+    /// run on a loaded machine (other agents' builds) reads as such.
+    static var load: String {
+        var l = [Double](repeating: 0, count: 3); getloadavg(&l, 3)
+        return String(format: "load avg %.1f / %.1f / %.1f (%d cores)", l[0], l[1], l[2], ProcessInfo.processInfo.activeProcessorCount)
+    }
     nonisolated(unsafe) private static var done = false
     @MainActor static func setUp() {
         guard !done else { return }
         done = true
         Prewarm.enabled = false   // [int] on in the app; tests that measure as the app runs turn it on
         UIQAMenuWatchdog.install()   // [int] a menu that tracks with no change for 2 s is cancelled (no test hangs in a menu)
+        print("uiqa: start, \(load)")   // [int] noisy (loaded-machine) runs are visible in every log
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("summit-uiqa-\(getpid())", isDirectory: true)
         for sub in ["lighting", "controllers", "rec"] {
             try? FileManager.default.createDirectory(at: dir.appendingPathComponent(sub), withIntermediateDirectories: true)

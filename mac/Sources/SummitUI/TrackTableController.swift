@@ -144,7 +144,7 @@ public struct TrackTableSpec {
         DispatchQueue.main.asyncAfter(deadline: .now() + after) { step() }
     }
     /// One idle step (8 rows, well under a millisecond): true while the pool wants more.
-    /// [aklib] Rows draw their own text (FastRowView): per row a row view and a heart; text cells only for the marked
+    /// [aklib] Rows draw their own text and heart (FastRowView): per row a row view; text cells only for the marked
     /// titles (playing / lights / stems / pair), a few.
     public static func prewarmStep(rows: Int? = nil) -> Bool {
         if let rows { wantRows = rows }
@@ -157,8 +157,7 @@ public struct TrackTableSpec {
             guard rowViews.count < wantRows else { warming = false; return false }
             let r = IceRowView(); r.identifier = .init("row"); rowViews.append(r)
             if texts.count < 24 { texts.append(TextCell(identifier: .init("text"), numeric: false)) }
-            likes.append(LikeCell(identifier: .init("like")))
-            made += 2
+            made += 1   // [aklib] no LikeCell: the row draws its heart
         }
         return true
     }

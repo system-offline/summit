@@ -141,11 +141,17 @@ extension UIQA {
         h.pump(0.3)
         let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         let need = ("999" as NSString).size(withAttributes: [.font: font]).width
-        guard table.numberOfRows > 12, let cell = table.view(atColumn: table.column(withIdentifier: .init("index")), row: 11, makeIfNecessary: true) as? NSTableCellView,
-              let tf = cell.textField else { Issue.record("no index cell (\(table.numberOfRows) rows)"); return }
-        cell.layoutSubtreeIfNeeded()
-        // NSTextField draws its text 2 pt in from each side.
-        #expect(tf.frame.width - 4 >= need, "the # column's label is \(tf.frame.width) pt wide: \"999\" needs \(need + 4) (column \(col.width))")
+        guard table.numberOfRows > 12 else { Issue.record("only \(table.numberOfRows) rows"); return }
+        if let cell = table.view(atColumn: table.column(withIdentifier: .init("index")), row: 11, makeIfNecessary: true) as? NSTableCellView,
+           let tf = cell.textField {
+            cell.layoutSubtreeIfNeeded()
+            // NSTextField draws its text 2 pt in from each side.
+            #expect(tf.frame.width - 4 >= need, "the # column's label is \(tf.frame.width) pt wide: \"999\" needs \(need + 4) (column \(col.width))")
+        } else {
+            // [aklight] FastRow (ready/fastrow): the row view draws the number in the column, 8 pt cell padding and
+            // 2 pt text inset each side (FastRowView.Cell defaults): the column must leave "999" that much room.
+            #expect(col.width - 2 * (8 + 2) >= need, "the # column is \(col.width) pt: \"999\" needs \(need + 20)")
+        }
         }
     }
 
