@@ -128,17 +128,13 @@ struct LSchemeLive: View {
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
-        Menu {
-            if active != nil {
-                Button(L("ls.live.off", en: "Back to the show's colours")) { set(nil) }
-                Divider()
-            }
-            if let cat {
-                ForEach(cat.schemes) { s in
-                    Button(LSchemeCatalog.name(s) + (active == s.id ? "  ✓" : "")) { set(s.id) }
-                }
-            }
-        } label: {
+        // [aklight] native menu, built when it opens (the label keeps its swatches)
+        LMenuButton(items: {
+            var r: [NSMenuItem] = []
+            if active != nil { r += [LMenu.item(L("ls.live.off", en: "Back to the show's colours")) { set(nil) }, LMenu.divider] }
+            for s in cat?.schemes ?? [] { r.append(LMenu.item(LSchemeCatalog.name(s) + (active == s.id ? "  ✓" : "")) { set(s.id) }) }
+            return r
+        }) {
             HStack(spacing: 4) {
                 if let a = active, let s = cat?.scheme(a) {
                     LSchemeSwatches(scheme: s, size: 8)
@@ -146,10 +142,12 @@ struct LSchemeLive: View {
                 } else {
                     Text(L("ls.live", en: "Scheme"))
                 }
+                Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).foregroundStyle(.secondary)   // the pop-up's indicator
             }
             .font(Typo.small)
+            .foregroundStyle(Color(nsColor: .labelColor))
         }
-        .menuStyle(.borderlessButton).fixedSize()
+        .fixedSize()
         .help(L("ls.live.help", en: "Switch every fixture to a colour scheme now: the show keeps its patterns, levels and strobes; only the colours change. Choose again to go back."))
         .opacity(m.isOn ? 1 : 0.4)
         .allowsHitTesting(m.isOn)

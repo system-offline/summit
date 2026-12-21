@@ -305,29 +305,25 @@ struct LightBlockPads: View {
         refresh()
     }
 
+    /// [aklight] native pull-down (items built when it opens)
     private var clockMenu: some View {
-        Menu {
+        LNativePopUp(title: clockText, font: LMenu.monoDigits(Typo.nsBody(11)),
+                     color: NSColor(clock?.armed == true ? LightBlockLook.color("accretion") : Tokens.muted),
+                     symbol: iconOnly && clock?.armed != true ? "clock" : nil, items: {
+            var r: [NSMenuItem] = []
             if clock?.armed == true {
-                Button(L("light.acc.disarm", en: "Disarm (everything allowed)")) { try? m.liveLighting?.disarmAccretion(); refresh() }
-                Button(L("light.acc.skip", en: "Skip ahead 10 minutes")) {
+                r.append(LMenu.item(L("light.acc.disarm", en: "Disarm (everything allowed)")) { try? m.liveLighting?.disarmAccretion(); refresh() })
+                r.append(LMenu.item(L("light.acc.skip", en: "Skip ahead 10 minutes")) {
                     try? m.liveLighting?.armAccretion(offsetMin: (clock?.minutes ?? 0) + 10); refresh()
-                }
+                })
             } else {
-                Button(L("light.acc.arm", en: "Arm: start with washes only")) { try? m.liveLighting?.armAccretion(); refresh() }
+                r.append(LMenu.item(L("light.acc.arm", en: "Arm: start with washes only")) { try? m.liveLighting?.armAccretion(); refresh() })
             }
-            Divider()
-            ForEach(schedule, id: \.self) { s in
-                Text(L("light.acc.step", en: "{l} from {m} min", ["l": layerName(s.layer), "m": Int(s.at_min)]))
-            }
-        } label: {
-            if iconOnly && clock?.armed != true {
-                Image(systemName: "clock").font(Typo.small).foregroundStyle(Tokens.muted)
-            } else {
-                Text(clockText).font(Typo.small).monospacedDigit()
-                    .foregroundStyle(clock?.armed == true ? LightBlockLook.color("accretion") : Tokens.muted)
-            }
-        }
-        .menuStyle(.borderlessButton).fixedSize()
+            r.append(LMenu.divider)
+            for s in schedule { r.append(LMenu.note(L("light.acc.step", en: "{l} from {m} min", ["l": layerName(s.layer), "m": Int(s.at_min)]))) }
+            return r
+        })
+        .fixedSize()
         .help(L("light.acc.help", en: "Slow Accretion: the night starts with washes only; pulses, movement, strobe and colour join at set times. Generated shows degrade to what's allowed so far."))
     }
 

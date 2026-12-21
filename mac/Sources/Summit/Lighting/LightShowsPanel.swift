@@ -29,24 +29,23 @@ struct LightShowsPanel: View {
             if rows.isEmpty {
                 empty.frame(maxHeight: .infinity)
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            ForEach(rows, id: \.id) { t in
-                                LightShowRow(track: t, selected: m.selectedID == t.id)
-                                    .id(t.id)
-                            }
-                        }
-                    }
-                    .onAppear { if let s = m.selectedID { proxy.scrollTo(s, anchor: .center) } }
-                }
-                .uiAnchor("light.shows.list")
+                // [aklight] an NSTableView: scrolls at the display rate (no per-row SwiftUI views / hover state)
+                LightShowsTable(rows: rows, version: rowsVersion)
             }
             Hairline()   // [blocks2] blocks 19–20 in the room (LightBlocks2.swift)
             LB2PerceptionTest().padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
                 .uiAnchor("light.perception")
         }
         .background(Tokens.panel.opacity(0.35))
+    }
+
+    /// [aklight] What the visible rows show besides their track: selection, show states, jobs, decks, import errors.
+    private var rowsVersion: Int {
+        var h = Hasher()
+        h.combine(m.selectedID); h.combine(m.showsRevision); h.combine(m.shows.count); h.combine(m.ssAvailable.count)
+        h.combine(m.importErrors.count); h.combine(PerformModel.shared.trackIDs)
+        for (k, j) in m.jobs.sorted(by: { $0.key < $1.key }) { h.combine(k); h.combine(Int(j.progress * 1000)); h.combine(j.label) }
+        return h.finalize()
     }
 
     private var counts: [LightShowFilter: Int] {
@@ -58,17 +57,20 @@ struct LightShowsPanel: View {
 
     private var rows: [Track] {
         var base: [Track]
+        // [aklight] filter the title-sorted library (sorted once per library, not per update: the localized sort of
+        // every track ran on each job-progress tick)
+        let sorted = LightShowsSort.sorted(library.tracks)
         switch filter {
-        case .withLights: base = library.tracks.filter { m.shows[$0.id] != nil || m.jobs[$0.id] != nil }
-        case .soundswitch: base = library.tracks.filter { m.ssAvailable.contains($0.id) }
-        case .none: base = library.tracks.filter { m.shows[$0.id] == nil }
-        case .all: base = library.tracks
+        case .withLights: base = sorted.filter { m.shows[$0.id] != nil || m.jobs[$0.id] != nil }
+        case .soundswitch: base = sorted.filter { m.ssAvailable.contains($0.id) }
+        case .none: base = sorted.filter { m.shows[$0.id] == nil }
+        case .all: base = sorted
         }
         if !query.isEmpty {
             let hits = Set(library.filter(query))
             base = base.filter { hits.contains($0.index) }
         }
-        return base.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        return base
     }
 
     private var header: some View {
@@ -164,6 +166,19 @@ struct LightShowsPanel: View {
             EmptyState(L("light.empty.none", en: "Nothing here"), symbol: "line.3.horizontal.decrease",
                        message: query.isEmpty ? "" : L("light.empty.query", en: "No track matches “{q}”.", ["q": query]))
         }
+    }
+}
+
+/// [aklight] The library sorted by title, cached per library array (same buffer + count = same list).
+@MainActor enum LightShowsSort {
+    private static var key: (UnsafeRawPointer?, Int) = (nil, -1)
+    private static var cache: [Track] = []
+    static func sorted(_ tracks: [Track]) -> [Track] {
+        let base = tracks.withUnsafeBufferPointer { UnsafeRawPointer($0.baseAddress) }
+        if base != nil, base == key.0, tracks.count == key.1 { return cache }
+        cache = tracks.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        key = (base, tracks.count)
+        return cache
     }
 }
 

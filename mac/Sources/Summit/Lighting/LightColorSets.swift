@@ -256,18 +256,19 @@ struct LColorSetControl: View {
             if label {
                 Text(L("cs.colours", en: "Colours")).labelStyle(11, color: cs.activeSet.isEmpty ? Tokens.muted : Tokens.hi).fixedSize()
             }
-            Menu {
-                Button((cs.activeSet.isEmpty ? "✓  " : "    ") + L("cs.none", en: "None: each show's own colours")) { cs.choose(nil) }
-                if !cs.sets.isEmpty { Divider() }
-                ForEach(cs.sets) { s in
-                    Button((s.id == cs.activeSet ? "✓  " : "    ") + s.name) { cs.choose(s.id) }
-                }
-                Divider()
-                Button(L("cs.edit", en: "Edit colour sets…")) { cs.editorSelection = cs.activeSet.isEmpty ? nil : cs.activeSet; cs.editorOpen = true }
-            } label: {
-                Text(Self.short(cs.currentSet?.name ?? L("cs.noneS", en: "None"), nameChars)).lineLimit(1).font(Typo.small)
-            }
-            .menuStyle(.borderlessButton).fixedSize()
+            // [aklight] native pull-down; items built when it opens
+            LNativePopUp(title: Self.short(cs.currentSet?.name ?? L("cs.noneS", en: "None"), nameChars), color: .labelColor,
+                         accessibilityLabel: L("cs.colours", en: "Colours"),
+                         items: {
+                             let cs = LColorSets.shared
+                             var r = [LMenu.item((cs.activeSet.isEmpty ? "✓  " : "    ") + L("cs.none", en: "None: each show's own colours")) { cs.choose(nil) }]
+                             if !cs.sets.isEmpty { r.append(LMenu.divider) }
+                             for s in cs.sets { r.append(LMenu.item((s.id == cs.activeSet ? "✓  " : "    ") + s.name) { cs.choose(s.id) }) }
+                             r.append(LMenu.divider)
+                             r.append(LMenu.item(L("cs.edit", en: "Edit colour sets…")) { cs.editorSelection = cs.activeSet.isEmpty ? nil : cs.activeSet; cs.editorOpen = true })
+                             return r
+                         })
+            .fixedSize()
             .accessibilityLabel(L("cs.colours", en: "Colours"))
             .uiAnchor("light.top.colorset")
             if let s = cs.currentSet {

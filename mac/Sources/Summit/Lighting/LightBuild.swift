@@ -356,17 +356,12 @@ struct LightSourceMenu: View {
     private var m: LightModel { LightModel.shared }
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
-        Menu {
-            Picker(selection: Binding(get: { m.source }, set: { m.setSource($0) })) {
-                Text(LightNames.source(.engine)).tag(Lighting.Source.engine)
-                Text(LightNames.source(.prodjlink)).tag(Lighting.Source.prodjlink)
-            } label: { EmptyView() }
-            .pickerStyle(.inline)
-        } label: {
-            Text(L("light.follow", en: "Follow: {s}", ["s": LightNames.source(m.source)]))
-        }
-        .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize()
-        .font(Typo.small).foregroundStyle(Tokens.text)
+        // [aklight] native pull-down; the inline picker's choices are checkmarked items
+        LNativePopUp(title: L("light.follow", en: "Follow: {s}", ["s": LightNames.source(m.source)]), color: NSTokens.text,
+                     items: {
+                         [Lighting.Source.engine, .prodjlink].map { s in LMenu.item(LightNames.source(s), checked: m.source == s) { m.setSource(s) } }
+                     })
+        .fixedSize()
         .help(L("light.follow.help", en: "Which decks the lights follow. Summit decks: this app's players. Pro DJ Link: CDJ-3000s on the network (shows load for tracks matched to your library; others get the autoloop)."))
     }
 }

@@ -330,39 +330,32 @@ struct LightControlBar: View {
           ["a": m.autoloop.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark")])
     }
 
-    @ViewBuilder private var autoloopItems: some View {
-        Button { m.setAutoloop(nil) } label: { Text(L("light.autoloop.off", en: "Dark") + (m.autoloop == nil ? "  ✓" : "")) }
-        Divider()
-        ForEach(m.autoloops, id: \.self) { a in
-            Button { m.setAutoloop(a) } label: { Text(LightNames.autoloop(a) + (m.autoloop == a ? "  ✓" : "")) }
-        }
+    /// [aklight] native pull-down (LNativePopUp), sized for the widest choice so picking another one doesn't move the row
+    private var autoloopMenu: some View {
+        LNativePopUp(title: autoloopTitle, color: .labelColor,
+                     sizedFor: ([nil] + m.autoloops.map(Optional.some)).map { a in
+                         L("light.autoloop", en: "Without a show: {a}", ["a": a.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark")])
+                     },
+                     help: L("light.autoloop.help", en: "What tracks without a light show get: a beat-locked autoloop, or dark"),
+                     items: { autoloopNSItems })
+            .fixedSize()
     }
 
-    private var autoloopMenu: some View {
-        Menu { autoloopItems } label: {
-            // Sized for the widest choice, so picking another one doesn't move the row.
-            ZStack(alignment: .leading) {
-                ForEach([nil] + m.autoloops.map(Optional.some), id: \.self) { a in
-                    Text(L("light.autoloop", en: "Without a show: {a}",
-                           ["a": a.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark")])).hidden()
-                }
-                Text(autoloopTitle)
-            }
-            .font(Typo.small)
-        }
-        .menuStyle(.borderlessButton).fixedSize()
-        .help(L("light.autoloop.help", en: "What tracks without a light show get: a beat-locked autoloop, or dark"))
+    /// [aklight] the autoloop choices as native menu items (built when the menu opens)
+    private var autoloopNSItems: [NSMenuItem] {
+        let m = LightModel.shared
+        return [LMenu.item(L("light.autoloop.off", en: "Dark") + (m.autoloop == nil ? "  ✓" : "")) { m.setAutoloop(nil) }, LMenu.divider]
+            + m.autoloops.map { a in LMenu.item(LightNames.autoloop(a) + (m.autoloop == a ? "  ✓" : "")) { m.setAutoloop(a) } }
     }
 
     /// Narrower rows: what didn't fit, in one menu.
     private var moreMenu: some View {
-        Menu {
-            Section(L("light.autoloop.section", en: "Tracks without a show")) { autoloopItems }
-        } label: {
+        LMenuButton(items: { [LMenu.header(L("light.autoloop.section", en: "Tracks without a show"))] + autoloopNSItems }) {
             Image(systemName: "ellipsis.circle").font(.system(size: 13)).foregroundStyle(Tokens.muted)
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .fixedSize()
         .help(autoloopTitle)
+        .accessibilityLabel(L("light.autoloop.section", en: "Tracks without a show"))
     }
 }
 
@@ -375,42 +368,33 @@ struct LightOutputMenu: View {
         let _ = BodyProbe.hit(#fileID, #line)
         HStack(spacing: Tokens.s2) {
             Text(L("light.output", en: "Output")).labelStyle(10).fixedSize()
-            Menu {
-                Button { m.setOutput(.none) } label: { item(L("light.out.none", en: "None (preview only)"), m.output == .none) }
-                Button { m.setOutput(.artNet("127.0.0.1")) } label: {
-                    item(L("light.out.artnet", en: "Art-Net → this Mac (LightViz)"), m.output == .artNet("127.0.0.1"))
-                }
-                Divider()
-                Section(L("light.out.controlOne", en: "SoundSwitch Control One")) {
-                    if m.controlOnes.isEmpty {
-                        Text(L("light.out.c1.none", en: "Not connected: plug it in via USB and quit SoundSwitch"))
-                    }
-                    ForEach(m.controlOnes, id: \.location_id) { d in
-                        Button { m.setOutput(.controlOne(d.serial)) } label: {
-                            item("\(d.model)\(d.serial.map { " · \($0)" } ?? "")", m.output == .controlOne(d.serial))
-                        }
-                    }
-                }
-                Section(L("light.out.enttec", en: "Enttec DMX USB Pro")) {
-                    if m.serialPorts.isEmpty {
-                        Text(L("light.out.enttec.none", en: "No USB-DMX adapter found"))
-                    }
-                    ForEach(m.serialPorts, id: \.self) { p in
-                        Button { m.setOutput(.enttec(p)) } label: { item(p, m.output == .enttec(p)) }
-                    }
-                }
-            } label: {
-                Text(outputTitle).font(Typo.body(12, .medium))
-            }
-            .menuStyle(.borderlessButton).fixedSize()
-            .help(outputHelp)
+            // [aklight] native pull-down; items built when it opens
+            LNativePopUp(title: outputTitle, font: Typo.nsBody(12, weight: .medium), color: .labelColor, help: outputHelp, items: { outputItems })
+                .fixedSize()
             Circle().fill(dotColor).frame(width: 7, height: 7).shadow(color: dotColor, radius: 3).help(outputHelp)
             controlOneState
         }
         .onAppear { m.refreshDevices() }
     }
 
-    private func item(_ t: String, _ on: Bool) -> Text { Text(t + (on ? "  ✓" : "")) }
+    private func item(_ t: String, _ on: Bool, _ run: @escaping @MainActor () -> Void) -> NSMenuItem { LMenu.item(t + (on ? "  ✓" : ""), run) }
+
+    private var outputItems: [NSMenuItem] {
+        var r: [NSMenuItem] = [
+            item(L("light.out.none", en: "None (preview only)"), m.output == .none) { m.setOutput(.none) },
+            item(L("light.out.artnet", en: "Art-Net → this Mac (LightViz)"), m.output == .artNet("127.0.0.1")) { m.setOutput(.artNet("127.0.0.1")) },
+            LMenu.divider,
+            LMenu.header(L("light.out.controlOne", en: "SoundSwitch Control One")),
+        ]
+        if m.controlOnes.isEmpty { r.append(LMenu.note(L("light.out.c1.none", en: "Not connected: plug it in via USB and quit SoundSwitch"))) }
+        for d in m.controlOnes {
+            r.append(item("\(d.model)\(d.serial.map { " · \($0)" } ?? "")", m.output == .controlOne(d.serial)) { m.setOutput(.controlOne(d.serial)) })
+        }
+        r.append(LMenu.header(L("light.out.enttec", en: "Enttec DMX USB Pro")))
+        if m.serialPorts.isEmpty { r.append(LMenu.note(L("light.out.enttec.none", en: "No USB-DMX adapter found"))) }
+        for p in m.serialPorts { r.append(item(p, m.output == .enttec(p)) { m.setOutput(.enttec(p)) }) }
+        return r
+    }
 
     private var outputTitle: String { LightNames.output(m.output) }
 

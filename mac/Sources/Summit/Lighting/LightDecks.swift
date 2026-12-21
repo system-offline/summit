@@ -157,18 +157,15 @@ struct LightBrowser: View {
         VStack(spacing: 0) {
             HStack(spacing: Tokens.s2) {
                 Image(systemName: "music.note.list").font(.system(size: 11)).foregroundStyle(Tokens.muted)
-                Menu {
-                    Button(L("light.br.all", en: "All tracks")) { state.source = .all }
-                    Button(L("light.br.liked", en: "Liked")) { state.source = .liked }
-                    Divider()
-                    ForEach(sortedPlaylists, id: \.0.id) { p, label in
-                        Button(label) { state.source = .playlist(p.id) }
-                    }
-                } label: {
-                    Text(sourceTitle).font(Typo.body(12, .medium))
-                }
-                .menuStyle(.borderlessButton).fixedSize()
-                .help(L("light.br.src.help", en: "Browse a playlist"))
+                // [aklight] native pull-down; the playlists are listed (and sorted) only when it opens
+                LNativePopUp(title: sourceTitle, font: Typo.nsBody(12, weight: .medium), color: .labelColor,
+                             help: L("light.br.src.help", en: "Browse a playlist"), items: {
+                    let st = state
+                    return [LMenu.item(L("light.br.all", en: "All tracks")) { st.source = .all },
+                            LMenu.item(L("light.br.liked", en: "Liked")) { st.source = .liked }, LMenu.divider]
+                        + sortedPlaylists.map { p, label in LMenu.item(label) { st.source = .playlist(p.id) } }
+                })
+                .fixedSize()
                 Spacer()
             }
             .padding(.horizontal, Tokens.s3)

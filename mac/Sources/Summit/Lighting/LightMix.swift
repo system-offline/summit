@@ -97,20 +97,16 @@ struct LightRoleMenu: View, Equatable {
         let role = face.role
         let live = role != .off
         let c = performDeckColor(deck)
-        Menu {
-            Section(L("light.mix.role", en: "This deck in the lights")) {
-                pick(.auto, LightMixText.auto)
-                pick(.primary, LightMixText.primary)
-                pick(.layer, LightMixText.layerChoice)
-                pick(.off, LightMixText.offChoice)
+        // [aklight] the chip is SwiftUI; the menu is native, built when it opens
+        LMenuButton(items: {
+            var r = [LMenu.header(L("light.mix.role", en: "This deck in the lights"))]
+            for (c, t) in [(Lighting.RoleChoice.auto, LightMixText.auto), (.primary, LightMixText.primary), (.layer, LightMixText.layerChoice), (.off, LightMixText.offChoice)] {
+                r.append(LMenu.item(t + (face.choice == c ? "  ✓" : "")) { m.setRole(deck, c) })
             }
-            Divider()
-            if face.held {
-                Button(LightMixText.release) { m.setHold(nil) }
-            } else {
-                Button(LightMixText.holdOn(deck)) { m.setHold(deck) }
-            }
-        } label: {
+            r.append(LMenu.divider)
+            r.append(face.held ? LMenu.item(LightMixText.release) { m.setHold(nil) } : LMenu.item(LightMixText.holdOn(deck)) { m.setHold(deck) })
+            return r
+        }) {
             HStack(spacing: 2) {
                 if face.held { Image(systemName: "pin.fill").font(.system(size: 7)) }
                 Text(face.tag ?? "·").font(Typo.label(8.5)).tracking(0.8).lineLimit(1)
@@ -122,7 +118,7 @@ struct LightRoleMenu: View, Equatable {
             .overlay { if role != .lead && live { RoundedRectangle(cornerRadius: 2).strokeBorder(c.opacity(0.55), lineWidth: 1) } }
             .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .fixedSize()
         .help(help(role))
     }
 

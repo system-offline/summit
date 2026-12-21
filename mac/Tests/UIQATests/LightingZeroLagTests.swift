@@ -1,0 +1,264 @@
+import AppKit
+import PerformEngine
+import SummitUI
+import SwiftUI
+import SummitObjC
+import Testing
+@testable import Summit
+
+/// [aklight] Zero-lag proof for the Lighting screen: the whole app window, VISIBLE on the main display (a display link
+/// at the panel's rate, like the app in full screen), lighting On at High, 4 decks playing, three Beat FX + colour FX.
+/// Measured per display-link tick (a late frame = a tick interval over 1.5 periods, i.e. ≥ one 120 Hz frame missed)
+/// and per main run-loop pass (the longest is the worst stall):
+///   1. playing, no input;
+///   2. the Light shows list (4,050 tracks, filter All) scrolled at speed (40 pt per frame, both ways);
+///   3. pointing across the timeline (hover line) and dragging a build draft;
+///   4. dragging the panel divider (the timeline and list resize);
+///   5. revisiting Lighting from Perform.
+/// Timing gates hold on the optimized build (`scripts/uiqa.sh --optimized`); debug only prints.
+/// `LIGHT_ZL_SHOTS=<dir>` saves the screen (1512×982 and 1512×945) as PNGs.
+extension UIQA {
+@MainActor @Suite(.serialized) struct LightingZeroLagTests {
+    #if DEBUG
+    static let optimized = false
+    #else
+    static let optimized = true
+    #endif
+    /// Late frames allowed per phase (a busy machine: other agents build while this runs). Target 0.
+    static let lateBudget = 2
+    static let stallBudgetMs = 8.0
+    static let revisitBudgetMs = 30.0
+
+    /// Ticks of the window's display link + main run-loop passes, for a phase.
+    @MainActor final class Probe: NSObject {
+        var ticks: [Double] = []
+        var passes: [Double] = []
+        private var start = 0.0
+        private var link: CADisplayLink?
+        private var obs: CFRunLoopObserver?
+        var onTick: (() -> Void)?
+        init(view: NSView) {
+            super.init()
+            let l = view.displayLink(target: self, selector: #selector(tick(_:)))
+            l.add(to: .main, forMode: .common)
+            link = l
+            let o = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { [weak self] _, a in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let t = CACurrentMediaTime()
+                    if a == .afterWaiting { self.start = t } else if self.start > 0 { self.passes.append((t - self.start) * 1000); self.start = 0 }
+                }
+            }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), o, .commonModes)
+            obs = o
+        }
+        @objc func tick(_ l: CADisplayLink) { ticks.append(l.timestamp); onTick?() }
+        func stop() {
+            link?.invalidate(); link = nil
+            if let o = obs { CFRunLoopRemoveObserver(CFRunLoopGetMain(), o, .commonModes) }
+        }
+        func reset() { ticks = []; passes = [] }
+        struct Result: CustomStringConvertible {
+            var frames: Int; var late: Int; var worstFrame: Double; var stall: Double; var hz: Double
+            var description: String { String(format: "%d frames @%.0f Hz, %d late, worst frame %.1f ms, longest main-thread pass %.1f ms", frames, hz, late, worstFrame, stall) }
+        }
+        func result() -> Result {
+            var iv: [Double] = []
+            for i in ticks.indices.dropFirst() { iv.append((ticks[i] - ticks[i - 1]) * 1000) }
+            let period = iv.isEmpty ? 8.33 : iv.sorted()[iv.count / 2]
+            let late = iv.filter { $0 > period * 1.5 }.count
+            return Result(frames: ticks.count, late: late, worstFrame: iv.max() ?? 0, stall: passes.max() ?? 0, hz: 1000 / max(1, period))
+        }
+    }
+
+    static func laneRenders() -> Int { LightLanesView.renders }
+
+    /// Runs the main run loop for `seconds` without the harness' forced layout / display (the app's own cycle).
+    static func run(_ seconds: Double) {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end { RunLoop.main.run(mode: .default, before: min(end, Date().addingTimeInterval(0.005))) }
+    }
+
+    static func scrollView(in v: NSView, at r: CGRect, height winH: CGFloat) -> NSScrollView? {
+        var best: NSScrollView?
+        func walk(_ x: NSView) {
+            if let s = x as? NSScrollView, x.window != nil, !x.isHiddenOrHasHiddenAncestor {
+                let f = s.convert(s.bounds, to: nil)
+                let top = CGRect(x: f.minX, y: winH - f.maxY, width: f.width, height: f.height)
+                if top.intersects(r), (s.documentView?.frame.height ?? 0) > s.contentView.bounds.height,
+                   best == nil || top.width * top.height > 0 { best = s }
+            }
+            for c in x.subviews { walk(c) }
+        }
+        walk(v)
+        return best
+    }
+
+    @Test func lightingZeroLag() async throws {
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        UIHost.onScreen = true
+        defer { UIHost.onScreen = false }
+        UserDefaults.standard.set("shows", forKey: "light.side")
+        UserDefaults.standard.set("all", forKey: "light.filter")
+        let app = AppModel(route: Route(.perform), snapshot: true)
+        app.library.apply(try UIQA.ResponsivenessTests.payload(4050))
+        let size = CGSize(width: 1512, height: 982)
+        let h = UIHost(size: size) { RootView().environment(app) }
+        defer { h.close() }
+        h.window.alphaValue = 1   // visible: a real display link and the window server's frame cycle
+        h.pump(1.0)
+        let m = PerformModel.shared
+        m.deckCount = 4
+        let wav = TestAudio.wav()
+        for d in 0..<4 where !m.decks[d].loaded { try await m.loadFileForTesting(wav, deck: d, id: "t\(d)") }
+        app.router.go(.lighting)
+        h.pump(1.0)
+        let light = LightModel.shared
+        light.turnOn()
+        LightEnergy.shared.set(.high)
+        for d in 0..<4 where !m.decks[d].playing { m.send(.play(deck: d)) }
+        if let e = m.engine {
+            e.fx("colour_select", ["kind": "space"])
+            for (u, kind, ch, part) in [(0, "echo", 0, 1), (1, "roll", 1, 2), (2, "flanger", 2, 0)] {
+                e.fx("fx_select", ["unit": u, "kind": kind])
+                e.fx("fx_channel", ["unit": u, "channel": ch])
+                if part != 0 { e.fx("fx_part", ["unit": u, "part": part]) }
+                e.fx("fx_depth", ["unit": u, "value": 0.8])
+                e.fx("fx_on", ["unit": u, "on": true])
+            }
+            for d in 0..<4 { e.fx("colour", ["deck": d, "value": 0.8]) }
+        }
+        defer {
+            if let e = m.engine { for u in 0..<3 { e.fx("fx_on", ["unit": u, "on": false]) }; for d in 0..<4 { e.fx("colour", ["deck": d, "value": 0.5]) } }
+            for d in 0..<PerformModel.maxDecks where m.decks[d].playing { m.togglePlay(d) }
+            LightEnergy.shared.set(.off)
+            light.turnOff()
+            for d in 0..<4 where m.decks[d].loaded { m.eject(d) }
+            m.deckCount = 2
+        }
+        let hasShow = LightFit.installShow() != nil
+        light.attach(app)
+        light.refreshShows()
+        light.selectedID = nil; h.pump(0.1)
+        light.selectedID = "t0"
+        for _ in 0..<40 { h.pump(0.04); try? await Task.sleep(for: .milliseconds(15)) }
+        h.pump(1.0)
+        if !hasShow { print("[zerolag] no show to copy: the timeline phases run over an empty timeline") }
+        if let dir = ProcessInfo.processInfo.environment["LIGHT_ZL_SHOTS"] {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            h.savePNG("\(dir)/lighting-1512x982.png")
+        }
+        if ProcessInfo.processInfo.environment["LIGHT_DIAG"] != nil {
+            func walk(_ v: NSView) {
+                if let b = v as? NSPopUpButton, String(describing: type(of: v)).contains("SwiftUI") {
+                    print("[zerolag-diag] SwiftUI popup '\(b.titleOfSelectedItem ?? b.title)' hidden=\(v.isHiddenOrHasHiddenAncestor) at \(v.convert(v.bounds, to: nil))")
+                }
+                v.subviews.forEach(walk)
+            }
+            walk(h.host)
+        }
+        let p = Probe(view: h.host)
+        defer { p.stop() }
+        var report: [String] = []
+        var fails: [String] = []
+        let diag = ProcessInfo.processInfo.environment["LIGHT_DIAG"] != nil
+        @MainActor func phase(_ name: String, _ seconds: Double, _ body: (() -> Void)? = nil) {
+            if diag { SummitLayoutTraceReset(); BodyProbe.on = true; BodyProbe.reset() }
+            defer {
+                if diag {
+                    print("[zerolag-diag] \(name) layouts:\n\(h.layoutReport())\n bodies:\n\(BodyProbe.report(limit: 12))")
+                    for (k, v) in SummitLayoutTraceStacks() where k.contains("UICountingHost") || k.contains("KeptHosting") { print("[zerolag-stack] \(k)\n\(v)") }
+                }
+            }
+            p.reset()
+            p.onTick = body
+            Self.run(seconds)
+            p.onTick = nil
+            let r = p.result()
+            report.append("\(name): \(r)")
+            if r.late > Self.lateBudget { fails.append("\(name): \(r.late) late frames (budget \(Self.lateBudget))") }
+            if r.stall > Self.stallBudgetMs { fails.append("\(name): main thread busy \(String(format: "%.1f", r.stall)) ms in one pass (budget \(Self.stallBudgetMs))") }
+        }
+
+        // 1. playing, no input
+        phase("playing", 3)
+
+        // 2. the shows list at speed
+        if let list = h.frame("light.shows.list"), let sv = Self.scrollView(in: h.host, at: list, height: size.height) {
+            let maxY = (sv.documentView?.frame.height ?? 0) - sv.contentView.bounds.height
+            var dir: CGFloat = 1
+            phase("shows list scroll 4,800 pt/s (\(Int(maxY)) pt)", 3) {
+                var y = sv.contentView.bounds.origin.y + 40 * dir
+                if y >= maxY || y <= 0 { dir = -dir; y = min(max(0, y), maxY) }
+                sv.contentView.scroll(to: NSPoint(x: 0, y: y))
+                sv.reflectScrolledClipView(sv.contentView)
+            }
+        } else { fails.append("no shows list scroll view") }
+
+        // 3. pointing across the timeline and dragging a build draft (events through the window, like the user's)
+        if let tl = h.frame("light.timeline") {
+            let y0 = size.height - (tl.minY + 30 + 4 + 8)   // window coords (bottom-left): the Sections lane
+            var x = tl.minX + 90, step: CGFloat = 6
+            let w = h.window
+            let rendersBefore = Self.laneRenders()
+            @MainActor func send(_ type: NSEvent.EventType, _ pt: NSPoint) {
+                if let e = NSEvent.mouseEvent(with: type, location: pt, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .mouseMoved ? 0 : 1) {
+                    w.sendEvent(e)
+                }
+            }
+            w.acceptsMouseMovedEvents = true
+            phase("timeline hover sweep", 2) {
+                x += step
+                if x > tl.maxX - 20 || x < tl.minX + 80 { step = -step }
+                send(.mouseMoved, NSPoint(x: x, y: y0))
+            }
+            x = tl.minX + 200; step = 4
+            send(.leftMouseDown, NSPoint(x: x, y: y0))
+            phase("timeline build drag (draft)", 1.5) {
+                x += step
+                if x > tl.maxX - 20 || x < tl.minX + 210 { step = -step }
+                send(.leftMouseDragged, NSPoint(x: x, y: y0))
+            }
+            send(.leftMouseUp, NSPoint(x: tl.minX + 200, y: y0))   // back where it started: a click, no build
+            let n = Self.laneRenders() - rendersBefore
+            report.append("lane image redraws during hover + drag: \(n)")
+            if n != 0 { fails.append("hover / drag redrew the lane image \(n)×") }
+        }
+
+        // 4. the panel divider dragged 280 → 600 → 280 pt (one step per frame)
+        var pw = 280.0, pstep = 8.0
+        phase("panel divider drag", 2) {
+            pw += pstep
+            if pw > 600 || pw < 280 { pstep = -pstep }
+            UserDefaults.standard.set(pw, forKey: "light.panelWidth")
+        }
+        UserDefaults.standard.set(0.0, forKey: "light.panelWidth")
+        h.pump(0.5)
+
+        // 5. revisits
+        var ms: [Double] = []
+        for _ in 0..<5 {
+            app.router.go(.perform); h.pump(0.3)
+            let t0 = CACurrentMediaTime()
+            app.router.go(.lighting); h.pump(0.0)
+            ms.append((CACurrentMediaTime() - t0) * 1000)
+            h.pump(0.3)
+        }
+        let rv = ms.dropFirst().sorted()
+        let med = rv[rv.count / 2]
+        report.append(String(format: "revisit Lighting from Perform: median %.1f ms (%@)", med, rv.map { String(format: "%.0f", $0) }.joined(separator: ", ")))
+        if med > Self.revisitBudgetMs { fails.append("revisit \(med) ms (budget \(Self.revisitBudgetMs))") }
+
+        if let dir = ProcessInfo.processInfo.environment["LIGHT_ZL_SHOTS"] {
+            h.resize(CGSize(width: 1512, height: 945)); h.pump(1.0)
+            h.savePNG("\(dir)/lighting-1512x945.png")
+        }
+        print("[zerolag] Lighting High, 4 decks + Beat FX, visible 1512×982 (\(Self.optimized ? "optimized" : "debug")):\n  " + report.joined(separator: "\n  "))
+        if Self.optimized { #expect(fails.isEmpty, "\(fails.joined(separator: "\n"))\n\(report.joined(separator: "\n"))") }
+        else if !fails.isEmpty { print("[zerolag] (debug, not gated) \(fails.joined(separator: "; "))") }
+        }
+    }
+}
+}
