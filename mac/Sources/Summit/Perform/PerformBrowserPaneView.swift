@@ -375,11 +375,10 @@ final class PerformBrowserPaneView: RailBox {
             { [weak self] in self?.refreshIfInWindow() },   // model → views; starts the rows job (off main)
             { [weak self] in self?.warmMenu() },
             { [weak self] in self?.warmField() },
-            { [weak self] in   // the first rows: tile + row views, drawn
-                guard let self, let t = self.scroll.documentView as? NSTableView else { return }
-                self.layoutSubtreeIfNeeded()
-                t.displayIfNeeded()
-            },
+            // The first rows: tile + row views, then drawn in the next pass ([trims] together 4.1-4.7 ms once the rows
+            // are in by then).
+            { [weak self] in self?.layoutSubtreeIfNeeded() },
+            { [weak self] in (self?.scroll.documentView as? NSTableView)?.displayIfNeeded() },
         ]
     }
     private func refreshIfInWindow() { if window != nil { refresh() } }

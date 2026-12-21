@@ -117,9 +117,12 @@ import SwiftUI
             step("panel header", { p in if p.isTracks(p.side) { p.buildHeader() } }),
             // [aklower] the pane in parts (PerformBrowserPaneView.buildSteps): added unplaced, then its model, menus,
             // field, and last its frame and first rows
+            // [trims] made in one pass (its init: ~2 ms), added to the window (its first refresh) in the next: the two
+            // together were the worst lighting part (3.1-4.7 ms).
+            step("panel pane make", { p in if p.isTracks(p.side) { p.makePane(); p.noLayoutOnce = true } }),
             step("panel pane", { p in if p.isTracks(p.side) { p.buildPane(); p.noLayoutOnce = true } }),
         ]
-        for k in 0..<4 {
+        for k in 0..<5 {
             let f: @MainActor (LightPanelView) -> Void = { p in p.paneStep(k) }
             a.append(("panel pane \(k + 1)", f))
         }
@@ -139,7 +142,8 @@ import SwiftUI
 
     private func paneStep(_ k: Int) {
         guard browserPane != nil, let steps = paneSteps, k < steps.count else { return }
-        if k == steps.count - 1 { layoutSubtreeIfNeeded() } else { noLayoutOnce = true }
+        // The panel's layout (the pane's frame) with the pane's own (its rows), then the rows drawn alone.
+        if k == steps.count - 2 { layoutSubtreeIfNeeded() } else { noLayoutOnce = true }
         steps[k]()
     }
 
@@ -157,14 +161,23 @@ import SwiftUI
     fileprivate var paneSteps: [() -> Void]?
     var noLayoutOnce = false
 
-    private func buildPane() {
-        guard browserPane == nil else { return }
+    /// Made, not yet in the window (`buildPane` adds it).
+    private var madePane: PerformBrowserPaneView?
+    private func makePane() {
+        guard browserPane == nil, madePane == nil else { return }
         // [aklower] Perform's AppKit browser pane (no playlists list here: the menu above picks the list)
         let pane = PerformBrowserPaneView(model: PerformModel.shared, state: browserState)
         pane.sidebarShown = false
         pane.showsTitle = false   // as before (showTitle: false): the playlist menu above names the list
         pane.playOnActivate = true
         pane.app = app; pane.library = app?.library; pane.playlists = app?.playlists
+        madePane = pane
+    }
+    private func buildPane() {
+        guard browserPane == nil else { return }
+        makePane()
+        guard let pane = madePane else { return }
+        madePane = nil
         if staging { paneSteps = pane.buildSteps() }   // placed by its last build step (no full first layout in the add pass)
         content.addSubview(pane)
         browserPane = pane

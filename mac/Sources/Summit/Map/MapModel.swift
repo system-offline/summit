@@ -159,6 +159,10 @@ final class MapModel {
     @ObservationIgnored private var aheadColors: [SIMD3<Float>]?
     func syncAhead() {
         guard aheadStage == nil, library.state.isLoaded, revision < 0 else { return }
+        // [trims] Only with the names built off the main thread: something they depend on (genres, usually) changed
+        // between the build and this step, and rebuilding them here cost 5.5-6 ms of main thread ("map sync start").
+        // Build them again off main; that schedules this step again.
+        guard preparedNames?.key == taxonomyKey() else { prepareAhead(); return }
         syncStart(true)
         guard hasLayout, engine != nil else { syncEnd(true); return }
         aheadStage = 0
