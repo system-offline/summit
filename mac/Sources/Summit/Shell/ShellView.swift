@@ -420,6 +420,7 @@ final class SidebarDividerView: NSView {
                 }
                 step()
             }
+            ShellScreens.runPrewarmers(model, router, container: kept)   // [akplaylists]
         }
         let s = router.screen
         let next: Other

@@ -23,7 +23,7 @@ extension UIQA {
     #endif
     static let frameBudget = 1.0 / 60
     /// Heavier SwiftUI screens (other agents' AppKit ports pending): a looser regression guard.
-    static let swiftUIScreens: Set<Screen> = [.perform, .lighting, .library, .liked, .playlists]
+    static let swiftUIScreens: Set<Screen> = [.perform, .lighting, .library, .liked]   // [akplaylists] Playlists is AppKit
 
     @Test(arguments: [CGSize(width: 1512, height: 982), CGSize(width: 1512, height: 945)])
     func keptScreenSwitchesPresentWithinAFrame(_ size: CGSize) async throws {

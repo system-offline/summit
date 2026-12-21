@@ -277,5 +277,14 @@ struct ScreenFillLayout: Layout {
         registerLibrary()   // [aklib] Library + Liked
         registerSearch()   // [aksearch] Search
         if has(.library), !prebuild.contains(.library) { prebuild.append(.library) }
+        ShellScreens.register(.playlists) { app, router in PlaylistsPrewarm.take(app) ?? PlaylistsViewController(app: app, router: router) }   // [akplaylists]
+        prewarmers = [{ app, router, container in PlaylistsPrewarm.schedule(app: app, router: router, container: container) }]   // [akplaylists]
+    }
+
+    /// [akplaylists] Screens built at idle before their first visit (a few views per run-loop turn, off screen), so the
+    /// first visit only moves the finished view in. Run once, when the shell first shows a screen.
+    static var prewarmers: [@MainActor (AppModel, Router, NSView) -> Void] = []
+    static func runPrewarmers(_ app: AppModel, _ router: Router, container: NSView) {
+        for p in prewarmers { p(app, router, container) }
     }
 }
