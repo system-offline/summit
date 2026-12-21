@@ -96,6 +96,8 @@ extension UIQA {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {
             UIQAEnv.setUp()
+            KeptScreensHost.Container.prebuildOn = Self.env["SUMMIT_NO_PREBUILD"] == nil   // as the app does
+            defer { KeptScreensHost.Container.prebuildOn = false }
             if visible { FrameDriver.useTimer = false; UIHost.visible = true }   // the real display link
             // Invisible, but on a screen (alpha 0, click-through): AppKit's momentum scrolling needs the window's screen.
             else { UIHost.onScreen = true }

@@ -36,26 +36,61 @@ struct KeptScreensHost: NSViewRepresentable {
         override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
         override func invalidateIntrinsicContentSize() {}
 
-        func show(_ s: Screen?) {
-            if let s, hosts[s] == nil {
-                let state = KeptScreenState()
-                if let vc = makeAppKit?(s) {
-                    // AppKit screen: its view straight in the container (no SwiftUI ancestor), shown / hidden by isHidden.
-                    let v = vc.view
-                    v.frame = bounds
-                    v.autoresizingMask = []
-                    addSubview(v)
-                    state.active = false   // the loop below shows it and announces the first show
-                    hosts[s] = (v, state, vc)
-                } else if let make {
-                    let h = KeptHostingView(rootView: root(s, make(s), state: state))
-                    h.sizingOptions = []   // the container sizes it; it never asks the window for min / max sizes
-                    h.frame = bounds
-                    h.autoresizingMask = []
-                    addSubview(h)
-                    hosts[s] = (h, state, nil)
-                }
+        /// Builds a kept screen's view (not shown yet: `active` false). `under`: below every other screen.
+        @discardableResult private func build(_ s: Screen, under: Bool = false) -> Bool {
+            let state = KeptScreenState()
+            state.active = false
+            if let vc = makeAppKit?(s) {
+                // AppKit screen: its view straight in the container (no SwiftUI ancestor), shown / hidden by isHidden.
+                let v = vc.view
+                v.frame = bounds
+                v.autoresizingMask = []
+                if under { v.isHidden = true; addSubview(v, positioned: .below, relativeTo: nil) } else { addSubview(v) }
+                hosts[s] = (v, state, vc)   // the show loop announces the first show
+                return true
+            } else if let make {
+                let h = KeptHostingView(rootView: root(s, make(s), state: state))
+                h.sizingOptions = []   // the container sizes it; it never asks the window for min / max sizes
+                h.frame = bounds
+                h.autoresizingMask = []
+                if under { addSubview(h, positioned: .below, relativeTo: nil) } else { addSubview(h) }
+                hosts[s] = (h, state, nil)
+                return true
             }
+            return false
+        }
+
+        /// [akshell] Builds the kept screens not visited yet, one per quiet moment (no input for 0.4 s, no button
+        /// held), under the screen shown: a first visit then costs what a revisit does (a cold SwiftUI screen took
+        /// 50-500 ms to build on its first switch). A SwiftUI one renders once there (covered by the shown screen,
+        /// `screenActive` false), then hides. `prebuildOn`.
+        func prebuild(_ screens: [Screen]) {
+            guard Self.prebuildOn else { return }
+            // SwiftUI screens only: an AppKit screen's controller may start work when its view loads (it prewarms
+            // its own parts: Lighting's shaders, Perform's browser).
+            pendingBuilds = screens.filter { !ShellScreens.has($0) }
+            schedulePrebuild(after: 0.5)
+        }
+        private var pendingBuilds: [Screen] = []
+        /// Off: `SUMMIT_NO_PREBUILD=1`, and in UI QA but for the zero-lag proof (idle and first-visit measurements).
+        nonisolated(unsafe) static var prebuildOn = ProcessInfo.processInfo.environment["SUMMIT_NO_PREBUILD"] == nil
+        private func schedulePrebuild(after t: Double) {
+            ShellRunLoop.after(t) { [weak self] in self?.prebuildNext() }
+        }
+        private func prebuildNext() {
+            pendingBuilds.removeAll { hosts[$0] != nil }
+            guard let s = pendingBuilds.first, window != nil else { return }
+            let quietFor = ProcessInfo.processInfo.systemUptime - (NSApp.currentEvent?.timestamp ?? 0)
+            guard NSEvent.pressedMouseButtons == 0, quietFor > 0.4 else { schedulePrebuild(after: 0.25); return }
+            pendingBuilds.removeFirst()
+            if build(s, under: true), hosts[s]?.controller == nil {
+                ShellRunLoop.after(0.3) { [weak self] in self?.wentInactive(s) }
+            }
+            if !pendingBuilds.isEmpty { schedulePrebuild(after: 0.15) }
+        }
+
+        func show(_ s: Screen?) {
+            if let s, hosts[s] == nil { build(s) }
             current = s
             for (k, e) in hosts {
                 let on = k == s

@@ -3,6 +3,7 @@ import QuartzCore
 import SwiftUI
 import SummitUI
 import Testing
+import SummitObjC
 @testable import Summit
 
 /// [akshell] The AppKit shell's proof: a screen switch is a visibility change. With every kept screen alive (2 decks
@@ -191,6 +192,99 @@ extension UIQA {
         let budget = Self.optimized ? Self.frameBudget : 0.05
         #expect((focus.max() ?? 1) < budget, "search focus \(ms(focus)) ms")
         #expect((key.max() ?? 1) < budget, "search first key \(ms(key)) ms")
+        }
+    }
+
+    /// The toast is AppKit (ShellToastView): showing one costs ≤ 4 ms of main thread on the optimized build (SwiftUI's
+    /// overlay cost a Perform frame 36.7 ms), it sits bottom-centre inside the content, only it takes clicks, and it goes.
+    @Test func toastShowsWithinBudget() async throws {
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        let app = AppModel(route: Route(.library), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close() }
+        h.pump(0.8)
+        func toastView(_ v: NSView) -> ShellToastView? {
+            if let t = v as? ShellToastView { return t }
+            for s in v.subviews { if let t = toastView(s) { return t } }
+            return nil
+        }
+        let tv = try #require(toastView(h.window.contentView!))
+        // What a frame costs with nothing changed (the harness's display + flush of the whole window): subtracted.
+        let idle = (0..<5).map { _ in ScreenRevisitTests.settle(h) }.sorted()[2]
+        var times: [Double] = []
+        for i in 0..<5 {
+            let t0 = CACurrentMediaTime()
+            if i % 2 == 0 { app.toasts.show("Liked “Track \(i)” and 3 more", undo: {}) } else { app.toasts.error("Couldn't reach the phone: it is asleep or off the Wi-Fi (try again once it's awake). Nothing was changed.") }
+            _ = ScreenRevisitTests.settle(h)
+            times.append(max(0, CACurrentMediaTime() - t0 - idle))
+            h.pump(0.5)
+            let panel = try #require(tv.subviews.last)
+            let r = panel.convert(panel.bounds, to: nil)
+            let win = h.window.contentView!.bounds
+            #expect(win.contains(r), "toast \(r) outside the window \(win)")
+            #expect(abs(r.midX - (tv.convert(tv.bounds, to: nil).midX)) <= 1, "toast not centred: \(r)")
+            #expect(r.width <= 560 && r.height >= 34, "toast size \(r.size)")
+            #expect(tv.hitTest(tv.superview!.convert(NSPoint(x: tv.frame.midX, y: tv.frame.midY), from: tv.superview)) == nil || r.contains(tv.convert(NSPoint(x: tv.bounds.midX, y: tv.bounds.midY), to: nil)),
+                    "the toast layer takes clicks outside the toast")
+            if i < 2, let rep = h.window.contentView!.bitmapImageRepForCachingDisplay(in: h.window.contentView!.bounds) {
+                h.window.contentView!.cacheDisplay(in: h.window.contentView!.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: NSTemporaryDirectory() + "shell-toast\(i).png"))
+            }
+        }
+        app.toasts.dismiss()
+        h.pump(0.8)
+        #expect(tv.isHidden, "the toast layer stays up after the toast went")
+        func ms(_ a: [Double]) -> String { a.map { String(format: "%.1f", $0 * 1000) }.joined(separator: " ") }
+        print("[shell] toast show ms over an idle frame of \(String(format: "%.1f", idle * 1000)) (\(Self.optimized ? "optimized" : "debug")): \(ms(times)); png \(NSTemporaryDirectory())shell-toast{0,1}.png")
+        #expect((times.max() ?? 1) < (Self.optimized ? 0.004 : 0.02), "showing a toast took \(ms(times)) ms")
+        }
+    }
+
+    /// Diagnostic (SHELL_SWITCH_DIAG=1): what runs during a kept-screen switch after every screen was built.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SHELL_SWITCH_DIAG"] != nil)) func switchDiagnostic() async throws {
+        try await SharedStateGate.run {
+        try await PerformLayoutTests.withDefaults {
+        UIQAEnv.setUp()
+        KeepAlive.screens = KeepAlive.defaultScreens
+        let m = PerformModel.shared
+        try await PerformLayoutTests.load(2)
+        let app = AppModel(route: Route(.perform), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close() }
+        h.pump(0.6)
+        for d in 0..<2 where !m.decks[d].playing { m.togglePlay(d) }
+        defer { for d in 0..<PerformModel.maxDecks where m.decks[d].playing { m.togglePlay(d) } }
+        for s in Screen.allCases { app.router.go(s); _ = ScreenRevisitTests.settle(h); h.pump(0.4) }
+        for (from, to) in [(Screen.perform, Screen.playlists), (.liked, .playlists), (.perform, .settings), (.liked, .sync), (.playlists, .liked)] {
+            app.router.go(from); _ = ScreenRevisitTests.settle(h); h.pump(0.8)
+            SummitLayoutTraceReset(); BodyProbe.reset(); BodyProbe.on = true
+            let l0 = KeptHostingView.layouts
+            let t0 = CACurrentMediaTime()
+            app.router.go(to)
+            let t = ScreenRevisitTests.settle(h)
+            let t1 = CACurrentMediaTime() - t0
+            BodyProbe.on = false
+            print("[diag] \(from.rawValue) → \(to.rawValue): settle \(String(format: "%.1f", t * 1000)) total \(String(format: "%.1f", t1 * 1000)) ms, kept layouts \(KeptHostingView.layouts - l0)\n\(h.layoutReport())\nbodies:\n\(BodyProbe.report())")
+            h.pump(0.5)
+        }
+        app.router.go(.library); _ = ScreenRevisitTests.settle(h); h.pump(0.8)
+        if let id = app.library.tracks(indices: [0, 1, 2]).first?.id {
+            for k in 0..<2 {
+                SummitLayoutTraceReset(); BodyProbe.reset(); BodyProbe.on = true
+                let l0 = KeptHostingView.layouts
+                let t0 = CACurrentMediaTime()
+                let items = app.trackMenu([id])
+                let tb = CACurrentMediaTime() - t0
+                let t = ScreenRevisitTests.settle(h)
+                BodyProbe.on = false
+                print("[diag] track menu #\(k) (\(items.count) items): build \(String(format: "%.1f", tb * 1000)) ms, then frame \(String(format: "%.1f", t * 1000)) ms, kept layouts \(KeptHostingView.layouts - l0)\n\(h.layoutReport())\nbodies:\n\(BodyProbe.report())")
+                h.pump(0.5)
+            }
+        }
+        }
         }
     }
 

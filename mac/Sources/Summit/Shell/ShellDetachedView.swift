@@ -14,7 +14,7 @@ import SwiftUI
     private let line = NSView()
     private let main = ShellMainView()
     private var visual: KeptHostingView?
-    private let toastHost: ToastHostingView
+    private let toastHost: ShellToastView
     private let sheetHost: KeptHostingView
     private var loops: [ShellObservation] = []
     private var barShown = true
@@ -25,13 +25,12 @@ import SwiftUI
         self.model = model
         let env = ShellEnvironment(model: model, router: entry.router)
         bar = KeptHostingView(rootView: AnyView(ShellDetachedBar(entry: entry).modifier(env)))
-        toastHost = ToastHostingView(rootView: AnyView(EmptyView()))
+        toastHost = ShellToastView(center: model.toasts, active: { [id = entry.id] in ShellWindows.shared?.activeID == id })
         sheetHost = KeptHostingView(rootView: AnyView(ShellDetachedSheet(entry: entry, model: model)))
         super.init(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
         wantsLayer = true
         layer?.backgroundColor = NSTokens.bg.cgColor
-        toastHost.rootView = AnyView(ShellDetachedToasts(entry: entry, model: model, frameSink: { [weak toastHost] r in toastHost?.toastFrame = r }))
-        for h in [bar, toastHost, sheetHost] as [NSHostingView<AnyView>] { h.sizingOptions = []; h.safeAreaRegions = [] }
+        for h in [bar, sheetHost] as [NSHostingView<AnyView>] { h.sizingOptions = []; h.safeAreaRegions = [] }
         line.wantsLayer = true
         line.layer?.backgroundColor = NSTokens.line.cgColor
         addSubview(sheetHost)
@@ -75,17 +74,6 @@ import SwiftUI
         if main.superview != nil, main.frame != content { main.frame = content; main.update() }
         if let visual, visual.frame != content { visual.frame = content }
         toastHost.frame = bounds
-    }
-}
-
-private struct ShellDetachedToasts: View {
-    let entry: ShellWindowEntry
-    let model: AppModel
-    let frameSink: (CGRect) -> Void
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        Group { if ShellWindows.shared?.activeID == entry.id { ToastOverlay(center: model.toasts, onToastFrame: frameSink) } }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

@@ -25,7 +25,7 @@ import SwiftUI
     private let main = ShellMainView()
     private let bottomLine = ShellLine()
     private let playerHost: ShellPlayerArea
-    private let toastHost: ToastHostingView
+    private let toastHost: ShellToastView
     private var loops: [ShellObservation] = []
     private var defaultsObserver: NSObjectProtocol?
     private var chromeObservers: [NSObjectProtocol] = []
@@ -43,14 +43,13 @@ import SwiftUI
         sidebarHost = ShellSidebar(model: model, state: st)   // [akshell] AppKit
         topBarHost = ShellTopBar(model: model, state: st)   // [akshell] AppKit
         playerHost = ShellPlayerArea(model: model)   // [akshell] AppKit
-        toastHost = ToastHostingView(rootView: AnyView(EmptyView()))
+        toastHost = ShellToastView(center: model.toasts, active: { ShellWindows.shared?.activeID == nil })
         sheetHost = KeptHostingView(rootView: AnyView(ShellSheet(model: model)))
         collapsedShown = ShellPrefs.collapsed
         super.init(frame: NSRect(x: 0, y: 0, width: 1512, height: 982))
         wantsLayer = true
         layer?.backgroundColor = NSTokens.bg.cgColor
-        toastHost.rootView = AnyView(ShellToasts(model: model, frameSink: { [weak toastHost] r in toastHost?.toastFrame = r }))
-        for h in [toastHost, sheetHost] as [NSHostingView<AnyView>] {
+        for h in [sheetHost] as [NSHostingView<AnyView>] {
             h.sizingOptions = []
             h.autoresizingMask = []
             h.safeAreaRegions = []   // the shell places regions itself (full screen: below the safe area)
@@ -104,10 +103,6 @@ import SwiftUI
                 if model.library.state.isLoaded { StemsQueue.shared.attach(model) }
             }
         }))
-        // The toast layer is hidden (no compositing, no hit testing) while there is no toast.
-        loops.append(ShellObservation(read: { _ = model.toasts.current }, apply: { [weak self] in
-            self?.toastsChanged(model.toasts.current != nil)
-        }))
         // Only the shell's own prefs suite: a write to the standard defaults (any key, any screen) is not ours.
         defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: ShellPrefs.store, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.defaultsChanged() }
@@ -150,16 +145,6 @@ import SwiftUI
         main.update()
         let perf = model.router.screen == .perform || model.router.screen == .lighting
         if perf != playerPerform { playerPerform = perf; needsLayout = true }
-    }
-
-    private var toastHide: DispatchWorkItem?
-    private func toastsChanged(_ on: Bool) {
-        toastHide?.cancel()
-        if on { toastHost.isHidden = false; return }
-        // Let the leave transition finish, then take the layer away.
-        let w = DispatchWorkItem { [weak self] in self?.toastHost.isHidden = true }
-        toastHide = w
-        ShellRunLoop.after(0.5) { if !w.isCancelled { w.perform() } }
     }
 
     // MARK: window chrome (traffic lights, full screen)
@@ -297,32 +282,6 @@ private struct ShellSheet: View {
     }
 }
 
-/// The toasts over the content (in the window in use only), reporting the toast's frame so the layer passes every
-/// click outside it through to the content under it.
-private struct ShellToasts: View {
-    let model: AppModel
-    let frameSink: (CGRect) -> Void
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        Group { if ShellWindows.shared?.activeID == nil { ToastOverlay(center: model.toasts, onToastFrame: frameSink) } }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .foregroundStyle(Tokens.text).font(Typo.body()).environment(\.colorScheme, .dark).tint(Tokens.sign)
-            .ignoresSafeArea()
-    }
-}
-
-/// Hit-tests only inside the toast: the layer spans the content area but never takes a click meant for it.
-final class ToastHostingView: KeptHostingView {
-    /// The toast's frame in window coordinates (top-left origin); .zero when none.
-    var toastFrame: CGRect = .zero
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        guard toastFrame.width > 0, let win = window, let content = win.contentView else { return nil }
-        let p = superview?.convert(point, to: nil) ?? point   // window coordinates, bottom-left
-        let topLeft = CGPoint(x: p.x, y: content.bounds.height - p.y)
-        return toastFrame.contains(topLeft) ? super.hitTest(point) : nil
-    }
-}
-
 /// A hairline as a layer-backed view.
 final class ShellLine: NSView {
     init(color: NSColor = NSTokens.line) {
@@ -391,6 +350,7 @@ final class SidebarDividerView: NSView {
     /// In a detached window: its own screen is never "in its own window".
     var detached = false
     private let kept = KeptScreensHost.Container()
+    private var prebuilt = false
     private let other = KeptHostingView(rootView: AnyView(EmptyView()))
     private enum Other: Equatable { case none, screen(Screen), gate, elsewhere(UUID) }
     private var shown: Other = .none
@@ -442,6 +402,10 @@ final class SidebarDividerView: NSView {
         }
         if kept.frame != bounds { kept.frame = bounds }
         kept.show(keptSlot)
+        if keptSlot != nil, !prebuilt, !detached {
+            prebuilt = true
+            kept.prebuild(Screen.sidebarOrder.map(KeepAlive.slot).filter { KeepAlive.screens.contains($0) || ShellScreens.has($0) })
+        }
         guard next != shown else { return }
         shown = next
         let env = ShellEnvironment(model: model, router: router)
