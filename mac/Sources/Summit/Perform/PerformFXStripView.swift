@@ -1,0 +1,620 @@
+import AppKit
+import PerformEngine
+import QuartzCore
+import SummitUI
+import SwiftUI
+
+// [aklower] The FX strip in AppKit (was a SwiftUI body with a ViewThatFits over three candidate rows): Beat FX units
+// FX1 / FX2 (type pull-down = native NSMenu built at open, beat ◀ value ▶ MS, LEVEL knob, ON, A–D / M routing, stem
+// part chips), colour FX (type + one knob per channel), PAD FX badge and the "why" line. Same look and behaviour.
+// One fixed layout per width: which row fits is arithmetic over fixed widths (cached text widths), no measuring; a
+// value change (tab, ON, a pick) restyles the keys it touches and moves frames inside this view only, so it never
+// lays out the window. Model reads go through withObservationTracking (re-armed on change, applied next run loop
+// turn), never through SwiftUI.
+
+/// Stem part chips: bit, short label, colour (PerformFX's `fxParts`).
+private let fxPartsNS: [(Int, String, NSColor)] = [(1, "V", NSColor(Color(hex: 0xFF6FB5))), (2, "D", NSColor(Color(hex: 0xFFB13B))),
+                                                  (4, "B", NSColor(Color(hex: 0x6FFFE0))), (8, "I", NSColor(Color(hex: 0x7CC8FF)))]
+
+@MainActor
+final class PerformFXStripView: RailBox {
+    // MARK: inputs (set by the host)
+
+    var open = true { didSet { if open != oldValue { scheduleRefresh() } } }
+    var whyLine = true { didSet { if whyLine != oldValue { scheduleRefresh() } } }
+    var onToggleOpen: () -> Void = {}
+    /// Poll the engine while on screen (KeepAlive: not while the screen is hidden).
+    var active = false {
+        didSet {
+            guard active != oldValue else { return }
+            if active { fx.appear() } else { fx.disappear() }
+        }
+    }
+
+    /// Strip height for a state (the host gives the strip a fixed frame).
+    static func height(open: Bool, whyLine: Bool) -> CGFloat {
+        open ? 7 + rowHeight + (whyLine ? 5 + whyTextHeight + 5 : 4) : 24
+    }
+    static var rowHeight: CGFloat { max(36, knobHeight) }
+    static var knobHeight: CGFloat { 22 + 3 + LiveFont.textHeight(10) }
+    private static var whyH: CGFloat?
+    static var whyTextHeight: CGFloat {
+        if let h = whyH { return h }
+        let h = NSHostingView(rootView: Text("Ag").font(Typo.label(10.5, .regular))).fittingSize.height
+        whyH = h
+        return h
+    }
+
+    // MARK: tests
+
+    /// Refreshes applied (tests: a tab switch costs one).
+    private(set) var refreshes = 0
+    /// The row mode in use: 0 both units full, 1 both compact, 2 one unit with FX1 / FX2 tabs.
+    private(set) var mode = 0
+    static weak var current: PerformFXStripView?
+
+    // MARK: model
+
+    private let fx = PerformFXModel.shared
+    private var model: PerformModel { PerformModel.shared }
+    private var stems: PerformStemsModel { PerformStemsModel.shared }
+    private var tab: Int { PerformFXTab.value }
+
+    // MARK: views
+
+    private let toggle = FXToggle()
+    private let tabs = RailGroup()
+    private var units: [FXUnitViews] = []
+    private let colourLabel = RailLabel()
+    private let colourMenu = RailMenuKey()
+    private var colourKnobs: [PerformKnobView] = []
+    private let padDot = CALayer()
+    private let padLabel = RailLabel()
+    private var hairlines: [RailHairline] = []
+    private let why = RailLabel()
+    private var collapsed: [(dot: CALayer, label: RailLabel, target: RailLabel)] = []
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        layer?.masksToBounds = true
+        toggle.action = { [weak self] in self?.onToggleOpen() }
+        addSubview(toggle)
+        tabs.setCount(2)
+        for u in 0..<2 {
+            let k = tabs.keys[u]
+            k.action = { [weak self] in PerformFXTab.set(u); self?.refresh() }
+            k.help = PerformFXS.tabHelp(u)
+        }
+        addSubview(tabs)
+        for u in 0..<2 { let v = FXUnitViews(u, in: self); units.append(v) }
+        addSubview(colourLabel)
+        colourMenu.help = PerformFXS.colourPick
+        colourMenu.build = { [weak self] m in self?.buildColourMenu(m) }
+        addSubview(colourMenu)
+        for d in 0..<PerformModel.maxDecks {
+            let k = PerformKnobView()
+            let fx = self.fx
+            k.configure(label: "", get: { fx.state.colour.value.indices.contains(d) ? fx.state.colour.value[d] : 0.5 },
+                        set: { fx.colour(d, $0) }, defaultValue: 0.5, size: 22, color: NSTokens.faint, format: { _ in performDeckLetter(d) })
+            k.textDY = PerformKnobView.knobTextDY
+            k.toolTip = PerformFXS.colourKnob(performDeckLetter(d))
+            k.setAccessibilityLabel(PerformFXS.colourKnob(performDeckLetter(d)))
+            colourKnobs.append(k); addSubview(k)
+        }
+        padDot.cornerRadius = 2.5
+        padDot.backgroundColor = NSTokens.sign.cgColor
+        layer?.addSublayer(padDot)
+        addSubview(padLabel)
+        for _ in 0..<4 { let h = RailHairline(); hairlines.append(h); addSubview(h) }
+        addSubview(why)
+        for _ in 0..<3 {
+            let dot = CALayer(); dot.cornerRadius = 2.5; layer?.addSublayer(dot)
+            let l = RailLabel(), t = RailLabel()
+            addSubview(l); addSubview(t)
+            collapsed.append((dot, l, t))
+        }
+        setAccessibilityElement(false)
+        NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+        Self.current = self
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var shownTab = -1
+    /// Posted on whatever thread wrote the defaults (some stores save off the main thread).
+    @objc nonisolated private func defaultsChanged() {
+        let apply: @Sendable () -> Void = { [weak self] in
+            MainActor.assumeIsolated { guard let self else { return }; PerformFXTab.adoptStandard(); if self.tab != self.shownTab { self.refresh() } }
+        }
+        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { refresh() }
+    }
+
+    private var laidWidth: CGFloat = -1
+    override func layout() {
+        super.layout()
+        if bounds.width != laidWidth { refresh() }
+    }
+
+    private var scheduled = false
+    func scheduleRefresh() {
+        guard !scheduled else { return }
+        scheduled = true
+        DispatchQueue.main.async { [weak self] in self?.refresh() }
+    }
+
+    /// Applies the model to the views, tracking what it read: any change schedules the next refresh.
+    func refresh() {
+        scheduled = false
+        withObservationTracking { apply() } onChange: { [weak self] in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.scheduleRefresh() } }
+        }
+    }
+
+    // MARK: apply
+
+    fileprivate struct Item { let view: NSView?; let w: CGFloat; let h: CGFloat; var layerDot: CALayer? = nil; var gap: CGFloat? = nil }
+
+    private func apply() {
+        refreshes += 1
+        laidWidth = bounds.width
+        shownTab = tab
+        let st = fx.state
+        let anyOn = st.units.contains { $0.on } || st.colour.kind != "off" && st.colour.active.contains(true)
+        toggle.set(open: open, lit: anyOn)
+        let deckCount = model.deckCount
+        let trackIDs = model.trackIDs
+        let deckReady = (0..<PerformModel.maxDecks).map { stems.deck[$0].ready }
+        let deckBusy = (0..<PerformModel.maxDecks).map { ["queued", "running"].contains(stems.track[$0].state) }
+
+        var all = Set<ObjectIdentifier>()   // views placed this pass; the rest hide
+        var allLayers: [CALayer] = []
+        func show(_ v: NSView, _ r: CGRect) {
+            all.insert(ObjectIdentifier(v))
+            let rr = r.integral == r ? r : CGRect(x: r.minX.rounded(), y: r.minY.rounded(), width: r.width, height: r.height)
+            if v.frame != rr { v.frame = rr }
+            if v.isHidden { v.isHidden = false }
+        }
+
+        if !open {
+            layoutCollapsed(st, show: show, layers: &allLayers)
+        } else {
+            for (u, uv) in units.enumerated() {
+                uv.configure(fx.unit(u), deckCount: deckCount, trackIDs: trackIDs, ready: deckReady, busy: deckBusy)
+            }
+            configureColour(st.colour, deckCount: deckCount)
+            let avail = bounds.width - 2 * Tokens.s3
+            var chosen = 2
+            for m in 0..<2 where rowWidth(mode: m, deckCount: deckCount) <= avail { chosen = m; break }
+            mode = chosen
+            layoutRow(mode: chosen, deckCount: deckCount, show: show, layers: &allLayers)
+            if whyLine {
+                let (text, caution) = whyText()
+                why.set(RailText.attr(text, RailText.labelRegular(10.5), caution ? NSColor(PerformDeckInk.caution) : NSTokens.muted))
+                show(why, CGRect(x: Tokens.s3 - 2, y: 7 + Self.rowHeight + 5, width: bounds.width - 2 * Tokens.s3 + 4, height: Self.whyTextHeight))
+            }
+            toolTip = whyLine ? nil : whyText().0
+        }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        for sub in subviews where !all.contains(ObjectIdentifier(sub)) && !sub.isHidden { sub.isHidden = true }
+        for l in [padDot] + collapsed.map(\.dot) { l.isHidden = !allLayers.contains { $0 === l } }
+        CATransaction.commit()
+    }
+
+    // MARK: row (mode 0: both units full; 1: compact; 2: one unit + tabs)
+
+    private func unitIndices(_ mode: Int) -> [Int] { mode == 2 ? [tab] : [0, 1] }
+
+    private func groups(mode: Int, deckCount: Int) -> [[Item]] {
+        let compact = mode != 0
+        var g: [[Item]] = [[Item(view: toggle, w: toggle.width, h: 14)]]
+        if mode == 2 {
+            for (u, k) in tabs.keys.enumerated() {
+                k.face = RailKey.Face(title: PerformFXS.unitName(u), lit: tab == u, badge: fx.unit(u).on ? "circle.fill" : nil, height: 24)
+            }
+            tabs.needsLayout = true
+            g.append([Item(view: tabs, w: tabs.groupWidth, h: 24)])
+        }
+        let us = unitIndices(mode)
+        for (i, u) in us.enumerated() {
+            if i > 0 { g.append([Item(view: hairlines[0], w: 1, h: 36)]) }
+            g.append(units[u].items(compact: compact, label: us.count > 1))
+        }
+        g.append([Item(view: hairlines[1], w: 1, h: 36)])
+        g.append(colourItems(compact: compact, deckCount: deckCount))
+        if fx.unit(2).on {
+            g.append([Item(view: hairlines[2], w: 1, h: 36)])
+            let s = fx.unit(2)
+            let t = "\(PerformFXS.pad) \(PerformFXS.name(s.kind)) \(PerformFXS.beatLabel(s.beats)) → \(channelLabel(s.channel))"
+            let f = RailText.label(9.5)
+            padLabel.set(RailText.attr(t, f, NSTokens.text, tracking: 0.8, upper: true))
+            g.append([Item(view: nil, w: 5, h: 5, layerDot: padDot), Item(view: padLabel, w: RailText.width(t, f, tracking: 0.8, upper: true), h: 14)])
+        }
+        return g
+    }
+
+    private func rowWidth(mode: Int, deckCount: Int) -> CGFloat {
+        let g = groups(mode: mode, deckCount: deckCount)
+        let spacing: CGFloat = mode != 0 ? 8 : 14
+        return g.reduce(0) { acc, items in
+            let inner: CGFloat = items.first?.layerDot != nil ? 4 : 6
+            return acc + items.enumerated().reduce(0) { $0 + $1.element.w + ($1.offset > 0 ? $1.element.gap ?? inner : 0) }
+        } + CGFloat(max(g.count - 1, 0)) * spacing
+    }
+
+    private func layoutRow(mode: Int, deckCount: Int, show: (NSView, CGRect) -> Void, layers: inout [CALayer]) {
+        let g = groups(mode: mode, deckCount: deckCount)
+        let spacing: CGFloat = mode != 0 ? 8 : 14
+        let midY = 7 + Self.rowHeight / 2
+        var x = Tokens.s3
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        for (gi, items) in g.enumerated() {
+            if gi > 0 { x += spacing }
+            let inner: CGFloat = items.first?.layerDot != nil ? 4 : 6
+            for (i, it) in items.enumerated() {
+                if i > 0 { x += it.gap ?? inner }
+                let r = CGRect(x: x, y: (midY - it.h / 2).rounded(), width: it.w, height: it.h)
+                // A label's text sits 2 pt inside its field and keeps its trailing tracking: give it that room.
+                if let v = it.view { show(v, v is RailLabel ? CGRect(x: r.minX - 2, y: r.minY, width: r.width + 6, height: r.height) : r) }
+                if let l = it.layerDot { l.frame = r; layers.append(l) }
+                x += it.w
+            }
+        }
+        CATransaction.commit()
+    }
+
+    // MARK: colour FX
+
+    private func configureColour(_ c: FXColourState, deckCount: Int) {
+        colourMenu.title = RailText.attr(PerformFXS.colourName(c.kind), RailText.labelRegular(10.5), c.kind == "off" ? NSTokens.faint : NSTokens.text)
+        for (d, k) in colourKnobs.enumerated() {
+            let on = c.active.indices.contains(d) && c.active[d]
+            k.setColor(on ? NSColor(Tokens.cyan) : NSTokens.faint)
+            let off = c.kind == "off"
+            if k.knobEnabled == off { k.alphaValue = off ? 0.45 : 1; k.knobEnabled = !off }
+        }
+    }
+
+    private func colourItems(compact: Bool, deckCount: Int) -> [Item] {
+        let c = fx.state.colour
+        var items: [Item] = []
+        if !compact {
+            let f = RailText.label(9.5)
+            colourLabel.set(RailText.attr(PerformFXS.colourFX, f, c.kind == "off" ? NSTokens.faint : NSColor(Tokens.cyan), tracking: 1, upper: true))
+            items.append(Item(view: colourLabel, w: RailText.width(PerformFXS.colourFX, f, tracking: 1, upper: true), h: 14))
+        }
+        items.append(Item(view: colourMenu, w: compact ? 76 : 96, h: 20))
+        for d in 0..<deckCount { items.append(Item(view: colourKnobs[d], w: 22, h: Self.knobHeight)) }
+        return items
+    }
+
+    private func buildColourMenu(_ m: NSMenu) {
+        let kind = fx.state.colour.kind
+        for k in PerformFXS.colours {
+            m.addItem(RailMenuItem(PerformFXS.colourName(k), checked: k == kind) { [fx] in fx.colourSelect(k) })
+        }
+        m.addItem(.separator())
+        m.addItem(RailMenuItem(PerformFXS.colourName("off")) { [fx] in fx.colourSelect("off") })
+    }
+
+    // MARK: collapsed
+
+    private func layoutCollapsed(_ st: FXState, show: (NSView, CGRect) -> Void, layers: inout [CALayer]) {
+        var x = Tokens.s3
+        let midY: CGFloat = 12
+        show(toggle, CGRect(x: x, y: midY - 7, width: toggle.width, height: 14))
+        x += toggle.width
+        let f = RailText.label(9.5), mf = LiveFont.mono(9.5)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        for u in 0..<3 {
+            let s = fx.unit(u)
+            guard s.on || u < 2 else { continue }
+            let c = collapsed[u]
+            x += Tokens.s3
+            c.dot.backgroundColor = (s.on ? NSTokens.sign : NSTokens.faint.withAlphaComponent(0.5)).cgColor
+            c.dot.frame = CGRect(x: x, y: midY - 2.5, width: 5, height: 5); layers.append(c.dot)
+            x += 9
+            let t = "\(PerformFXS.unitName(u)) \(PerformFXS.name(s.kind))"
+            let w = RailText.width(t, f, tracking: 1, upper: true)
+            c.label.set(RailText.attr(t, f, s.on ? NSTokens.text : NSTokens.faint, tracking: 1, upper: true))
+            show(c.label, CGRect(x: x - 2, y: midY - 7, width: w + 6, height: 14))
+            x += w
+            if s.on {
+                let tt = "→ \(channelLabel(s.channel))\(s.part != 0 ? " · " + partsShort(s.part) : "")"
+                let tw = RailText.width(tt, mf)
+                x += 4
+                c.target.set(RailText.attr(tt, mf, NSTokens.muted))
+                show(c.target, CGRect(x: x - 2, y: midY - 7, width: tw + 6, height: 14))
+                x += tw
+            }
+        }
+        CATransaction.commit()
+    }
+
+    // MARK: why
+
+    private func whyText() -> (String, Bool) {
+        let s = fx.unit(fx.focus)
+        if fx.focusColour {
+            let k = fx.state.colour.kind
+            return ("\(PerformFXS.colourFX) \(PerformFXS.colourName(k)): \(PerformFXS.colourWhy(k))", false)
+        } else if s.needs_stems && s.channel >= 0 && s.channel < PerformModel.maxDecks {
+            return (PerformFXS.needsStems(performDeckLetter(s.channel)), true)
+        }
+        let target = s.part != 0 && s.channel >= 0 && s.channel < PerformModel.maxDecks ? "\(channelLabel(s.channel)) · \(partsLong(s.part))" : channelLabel(s.channel)
+        return ("\(PerformFXS.unitName(fx.focus)) \(PerformFXS.name(s.kind)) → \(target) · \(PerformFXS.clock(s.bpm, s.time_ms, s.locked)). \(PerformFXS.why(s.kind))", false)
+    }
+
+    func channelLabel(_ c: Int) -> String { !FXChannel.isDeck(c) ? L("perform.fx.masterLong", en: "MASTER") : performDeckLetter(c) }
+    func partsShort(_ p: Int) -> String { fxPartsNS.filter { p & $0.0 != 0 }.map(\.1).joined(separator: "·") }
+    func partsLong(_ p: Int) -> String { fxPartsNS.filter { p & $0.0 != 0 }.map { fxPartNameNS($0.0) }.joined(separator: " + ") }
+
+    // MARK: one Beat FX unit's views
+
+    @MainActor
+    fileprivate final class FXUnitViews {
+        let u: Int
+        let label = RailLabel()
+        let picker = RailMenuKey()
+        let beat = RailGroup()
+        let knob = PerformKnobView()
+        let on = RailKey()
+        let channels = RailGroup()
+        let parts = RailGroup()
+        let partsMenu = RailMenuKey()
+        let prep = RailKey()
+        let prepX = RailKey()
+        private var s = FXUnitState.off
+        private var deckCount = 4
+        private var prepping = false
+        private var fx: PerformFXModel { PerformFXModel.shared }
+
+        init(_ u: Int, in strip: PerformFXStripView) {
+            self.u = u
+            for v in [label, picker, beat, knob, on, channels, parts, partsMenu, prep, prepX] as [NSView] { strip.addSubview(v) }
+            picker.help = PerformFXS.pickHelp
+            picker.build = { [weak self] m in self?.buildPicker(m) }
+            beat.setCount(4)
+            beat.keys[0].face = RailKey.Face(icon: "chevron.left", width: 20, height: 24)
+            beat.keys[0].help = PerformFXS.beatDownHelp
+            beat.keys[0].action = { [weak self] in self?.step(-1) }
+            beat.keys[1].action = { [weak self] in self?.toggleMs() }
+            beat.keys[2].face = RailKey.Face(icon: "chevron.right", width: 20, height: 24)
+            beat.keys[2].help = PerformFXS.beatUpHelp
+            beat.keys[2].action = { [weak self] in self?.step(1) }
+            beat.keys[3].help = PerformFXS.msHelp
+            beat.keys[3].action = { [weak self] in self?.toggleMs() }
+            let fx = PerformFXModel.shared
+            knob.configure(label: "", get: { fx.unit(u).depth }, set: { fx.setDepth(u, $0) }, defaultValue: 0.5, size: 22,
+                           color: NSTokens.faint, format: { "\(Int(($0 * 100).rounded()))" })
+            knob.textDY = PerformKnobView.knobTextDY
+            knob.toolTip = PerformFXS.depthHelp
+            knob.setAccessibilityLabel(PerformFXS.depthHelp)
+            on.help = PerformFXS.onHelp(u)
+            on.action = { fx.toggle(u) }
+            partsMenu.help = PerformFXS.allHelp
+            partsMenu.indicator = false
+            partsMenu.build = { [weak self] m in self?.buildParts(m) }
+            prep.help = ""
+            prepX.face = RailKey.Face(icon: "xmark", width: 20, height: 24)
+            prepX.help = PerformFXS.allHelp
+            prepX.action = { fx.part(u, 0) }
+        }
+
+        private func step(_ dir: Int) {
+            let opt = NSEvent.modifierFlags.contains(.option)
+            if s.ms > 0 {
+                fx.setMs(u, dir < 0 ? max(1, opt ? s.ms - 10 : s.ms / 2) : min(4000, opt ? s.ms + 10 : s.ms * 2))
+            } else { fx.beatStep(u, dir) }
+        }
+        private func toggleMs() { if s.ms > 0 { fx.setBeats(u, s.beats) } else { fx.setMs(u, max(1, s.time_ms.rounded())) } }
+
+        private func buildPicker(_ m: NSMenu) {
+            let kind = fx.unit(u).kind
+            for k in PerformFXS.kinds { m.addItem(RailMenuItem(PerformFXS.name(k), checked: k == kind) { [u] in PerformFXModel.shared.select(u, k) }) }
+        }
+        private func buildParts(_ m: NSMenu) {
+            let part = fx.unit(u).part, u = self.u
+            m.addItem(RailMenuItem(PerformFXS.all) { PerformFXModel.shared.part(u, 0) })
+            for p in fxPartsNS {
+                m.addItem(RailMenuItem(fxPartNameNS(p.0), checked: part & p.0 != 0) { PerformFXModel.shared.part(u, part ^ p.0) })
+            }
+        }
+
+        func configure(_ s: FXUnitState, deckCount: Int, trackIDs: [String?], ready: [Bool], busy: [Bool]) {
+            self.s = s; self.deckCount = deckCount
+            let lab = RailText.label(9.5)
+            label.set(RailText.attr(PerformFXS.unitName(u), lab, s.on ? NSTokens.sign : NSTokens.faint, tracking: 1, upper: true))
+            picker.title = RailText.attr(PerformFXS.name(s.kind), RailText.labelRegular(10.5), NSTokens.text, tracking: 0.8)
+            let msMode = s.ms > 0
+            beat.keys[1].face = RailKey.Face(title: msMode ? "\(Int(s.ms.rounded()))" : PerformFXS.beatLabel(s.beats), width: 38, height: 24,
+                                             titleColor: msMode ? NSColor(PerformDeckInk.caution) : s.on ? NSTokens.hi : NSTokens.text, mono: 10.5)
+            beat.keys[1].help = PerformFXS.clock(s.bpm, s.time_ms, s.locked) + "\n" + PerformFXS.msHelp
+            beat.keys[3].face = RailKey.Face(title: PerformFXS.ms, lit: msMode, width: 28, height: 24)
+            knob.setColor(s.on ? NSTokens.sign : NSTokens.faint)
+            on.face = RailKey.Face(title: PerformFXS.on, lit: s.on, width: 34, height: 24)
+            channels.setCount(deckCount + 1)
+            for d in 0...deckCount {
+                let k = channels.keys[d], master = d == deckCount
+                let ch = master ? FXChannel.master : d
+                k.face = RailKey.Face(title: master ? PerformFXS.master : performDeckLetter(d), lit: s.channel == ch, width: master ? 24 : 22, height: 24)
+                k.help = master ? PerformFXS.masterHelp : PerformFXS.channelHelp(performDeckLetter(d))
+                let u = self.u
+                k.action = { PerformFXModel.shared.channel(u, ch) }
+            }
+            channels.needsLayout = true
+            // Stem FX target.
+            let d = s.channel
+            let deckCh = d >= 0 && d < PerformModel.maxDecks
+            let isReady = deckCh && ready[d]
+            let refuse: String? = deckCh ? nil : PerformFXS.partMasterReason
+            prepping = s.part != 0 && deckCh && !isReady
+            if prepping {
+                let empty = trackIDs.indices.contains(d) && trackIDs[d] == nil
+                let reason = empty ? PerformFXS.noTrack(performDeckLetter(d)) : nil
+                prep.face = RailKey.Face(title: busy[d] ? PerformFXS.preparing : PerformFXS.prepare, color: NSColor(PerformDeckInk.caution),
+                                         enabled: reason == nil, height: 24)
+                let h = PerformFXS.needsStems(performDeckLetter(d))
+                prep.help = reason.map { "\(h)\n\($0)" } ?? h
+                prep.action = { PerformStemsModel.shared.prepareDeck(d) }
+            }
+            parts.setCount(5)
+            parts.keys[0].face = RailKey.Face(title: PerformFXS.all, lit: s.part == 0, width: 32, height: 24)
+            parts.keys[0].help = PerformFXS.allHelp
+            let u = self.u
+            parts.keys[0].action = { PerformFXModel.shared.part(u, 0) }
+            for (i, p) in fxPartsNS.enumerated() {
+                let k = parts.keys[i + 1]
+                k.face = RailKey.Face(title: p.1, lit: s.part & p.0 != 0, color: p.2, enabled: refuse == nil, width: 20, height: 24)
+                let h = PerformFXS.partHelp(fxPartNameNS(p.0))
+                k.help = refuse.map { "\(h)\n\($0)" } ?? h
+                let part = s.part
+                k.action = { PerformFXModel.shared.part(u, part ^ p.0) }
+            }
+            parts.needsLayout = true
+            partsMenu.title = RailText.attr(s.part == 0 ? PerformFXS.all : partsShortNS(s.part), RailText.label(10), s.part == 0 ? NSTokens.muted : NSTokens.hi)
+            partsMenu.enabled = deckCh
+            partsMenu.help = refuse ?? PerformFXS.allHelp
+        }
+
+        func items(compact: Bool, label showLabel: Bool) -> [Item] {
+            var r: [Item] = []
+            if showLabel {
+                let f = RailText.label(9.5)
+                r.append(Item(view: label, w: RailText.width(PerformFXS.unitName(u), f, tracking: 1, upper: true), h: 14))
+            }
+            r.append(Item(view: picker, w: compact ? 84 : 104, h: 20))
+            if beat.keys[3].isHidden != compact { beat.keys[3].isHidden = compact }
+            beat.needsLayout = true
+            r.append(Item(view: beat, w: beat.groupWidth, h: 24))
+            r.append(Item(view: knob, w: 22, h: PerformFXStripView.knobHeight))
+            r.append(Item(view: on, w: on.keyWidth, h: 24))
+            r.append(Item(view: channels, w: channels.groupWidth, h: 24))
+            if prepping {
+                // HStack(spacing 4) of PREPARE and ×: one item whose width includes the gap; place both.
+                r.append(Item(view: prep, w: prep.keyWidth, h: 24))
+                r.append(Item(view: prepX, w: prepX.keyWidth, h: 24, gap: 4))
+            } else if compact {
+                r.append(Item(view: partsMenu, w: 46, h: 20))
+            } else {
+                r.append(Item(view: parts, w: parts.groupWidth, h: 24))
+            }
+            return r
+        }
+    }
+}
+
+/// [aklower] Remembered UI state written on a hot path goes to a defaults suite of its own: any write to
+/// `UserDefaults.standard` re-evaluates every `@AppStorage` view in the window (measured: 20 SwiftUI bodies + 2
+/// whole-window layouts per write, whatever the key), a suite write costs nothing.
+@MainActor enum FastPrefs {
+    static let store = UserDefaults(suiteName: (Bundle.main.bundleIdentifier ?? "summit") + ".fastprefs") ?? .standard
+    /// Tests (UIQAState.reset): forget everything.
+    static func reset() {
+        for k in store.dictionaryRepresentation().keys where k.hasPrefix("perform.") { store.removeObject(forKey: k) }
+        PerformFXTab.reload()
+    }
+}
+
+/// The FX strip's FX1 / FX2 tab (narrow rows). Clicks write `FastPrefs`; a write of the old key
+/// (`UserDefaults.standard` "perform.fx.tab": tests, UILint states) still switches it.
+@MainActor enum PerformFXTab {
+    private static let key = "perform.fx.tab"
+    private static var lastStandard = UserDefaults.standard.object(forKey: key) as? Int
+    private(set) static var value = initial()
+    private static func initial() -> Int {
+        let v = (FastPrefs.store.object(forKey: key) as? Int) ?? UserDefaults.standard.integer(forKey: key)
+        return min(max(v, 0), 1)
+    }
+    static func reload() { lastStandard = UserDefaults.standard.object(forKey: key) as? Int; value = initial() }
+    static func set(_ t: Int) { value = min(max(t, 0), 1); FastPrefs.store.set(value, forKey: key) }
+    /// The standard key changed (someone wrote it): it wins.
+    static func adoptStandard() {
+        let s = UserDefaults.standard.object(forKey: key) as? Int
+        guard s != lastStandard else { return }
+        lastStandard = s
+        set(s ?? 0)
+    }
+}
+
+/// The FX1 / FX2 strip's "BEAT FX" toggle: chevron + label.
+@MainActor
+final class FXToggle: RailBox {
+    var action: () -> Void = {}
+    private let chevron = NSImageView()
+    private let label = RailLabel()
+    private var isOpen = true
+    private(set) var width: CGFloat = 0
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addSubview(chevron); addSubview(label)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func set(open: Bool, lit: Bool) {
+        isOpen = open
+        let f = RailText.label(10)
+        let c = lit ? NSTokens.hi : NSTokens.muted
+        chevron.image = RailKey.symbol(open ? "chevron.down" : "chevron.right", 8, .bold)
+        chevron.contentTintColor = c
+        label.set(RailText.attr(PerformFXS.beatFX, f, c, tracking: 1.6, upper: true))
+        let cw = chevron.image?.size.width ?? 8
+        width = cw + 5 + RailText.width(PerformFXS.beatFX, f, tracking: 1.6, upper: true)
+        toolTip = open ? PerformFXS.collapse : PerformFXS.expand
+        setAccessibilityLabel(PerformFXS.beatFX)
+        setAccessibilityHelp(toolTip)
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let s = chevron.image?.size ?? .zero
+        chevron.frame = CGRect(x: 0, y: ((bounds.height - s.height) / 2).rounded(), width: s.width, height: s.height)
+        label.frame = CGRect(x: s.width + 5 - 2, y: 0, width: bounds.width - s.width + 4, height: bounds.height)
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseUp(with e: NSEvent) { if bounds.contains(convert(e.locationInWindow, from: nil)) { action() } }
+    override func mouseDown(with e: NSEvent) {}
+    override func accessibilityPerformPress() -> Bool { action(); return true }
+}
+
+@MainActor private func fxPartNameNS(_ bit: Int) -> String {
+    switch bit {
+    case 1: return L("perform.fx.pVocal", en: "vocals")
+    case 2: return L("perform.fx.pDrums", en: "drums")
+    case 4: return L("perform.fx.pBass", en: "bass")
+    default: return L("perform.fx.pInst", en: "instruments")
+    }
+}
+private func partsShortNS(_ p: Int) -> String { fxPartsNS.filter { p & $0.0 != 0 }.map(\.1).joined(separator: "·") }
+
+/// SwiftUI host of the AppKit strip (until PerformScreen's lower slots are AppKit): a fixed frame per state, so
+/// nothing inside it lays out the window.
+struct PerformFXStripHost: NSViewRepresentable {
+    let open: Bool
+    let whyLine: Bool
+    let toggle: () -> Void
+    func makeNSView(context: Context) -> PerformFXStripView {
+        let v = PerformFXStripView()
+        v.uiAnchor("perf.fx")
+        return v
+    }
+    func updateNSView(_ v: PerformFXStripView, context: Context) {
+        v.open = open
+        v.whyLine = whyLine
+        v.onToggleOpen = toggle
+        v.active = context.environment.screenActive
+    }
+    static func dismantleNSView(_ v: PerformFXStripView, coordinator: ()) { v.active = false }
+}
+
+extension PerformFXStripView {
+    /// Tests: what a click on the FX1 / FX2 key does.
+    func clickTab(_ u: Int) { PerformFXTab.set(u); refresh() }
+}
