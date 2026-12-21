@@ -31,6 +31,9 @@ pub struct PEEngine {
     /// Lighting subsystem (Mac only, feature `lighting`): empty until `pe_light_enable`.
     #[cfg(feature = "lighting")]
     light: std::sync::Mutex<lighting::LightState>,
+    /// [zerocopy] The lighting render thread's lock-free region (`pe_light_shared`).
+    #[cfg(feature = "lighting")]
+    light_shared: std::sync::Arc<lighting::LightRegion>,
     /// [rec] Mix recording + tracklist (pe_rec_*, record.rs).
     rec: perform_engine::record::RecordHub,
     /// [zerocopy] The shared frame region the audio thread publishes into (`pe_shared`).
@@ -377,6 +380,8 @@ pub unsafe extern "C" fn pe_create(cfg: *const PEConfig) -> *mut PEEngine {
                     engine,
                     #[cfg(feature = "lighting")]
                     light: Default::default(),
+                    #[cfg(feature = "lighting")]
+                    light_shared: std::sync::Arc::new(lighting::LightRegion::new(Default::default())),
                 }))
             }
             Err(e) => {

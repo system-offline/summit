@@ -248,6 +248,7 @@ pub unsafe extern "C" fn pe_light_enable(h: *const PEEngine, venue: *const c_cha
         }
         let settings = l.settings.clone().unwrap_or_default();
         let r = result(LightingSystem::start(v, Box::new(crate::lighting_link::FollowSource::new(EngineSource(p.engine.clone()), &l.follow)), settings).map(|s| {
+            s.set_publish_hook(light_hook(p.light_shared.clone())); // [zerocopy]
             l.system = Some(s);
         }));
         if r == PE_OK {
@@ -270,6 +271,8 @@ pub unsafe extern "C" fn pe_light_disable(h: *const PEEngine) -> i32 {
             l.settings = Some(s.settings());
             drop(s);
         }
+        // [zerocopy] the render thread has stopped (joined): this is the only writer now
+        p.light_shared.write(PELightShared::default());
         PE_OK
     })
 }
@@ -948,4 +951,124 @@ pub extern "C" fn pe_light_usb_devices_json() -> *mut c_char {
         .collect();
     into_c_string(serde_json::Value::Array(list).to_string())
     })
+}
+
+// ------------------------------------------------------------------ [zerocopy] the lighting region
+
+/// Fixtures the region carries (venue order); `pe_light_fixtures` still serves bigger venues.
+pub const PE_LIGHT_SHARED_FIXTURES: usize = 512;
+
+/// What the lighting render thread publishes after every frame (44 Hz) into its own seqlock region
+/// (`pe_light_shared`): the per-frame status, the per-fixture output and the output's name / error.
+/// Readers never take the lighting mutex (`p.light`) nor the render thread's publish lock.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PELightShared {
+    pub frame: PELightFrame,
+    /// Fixtures in the venue (may exceed PE_LIGHT_SHARED_FIXTURES; only that many are in `fixtures`).
+    pub fixture_count: u32,
+    /// Bumps when `output` / `output_error` change.
+    pub output_rev: u32,
+    /// NUL-terminated (cut to fit).
+    pub output: [u8; 64],
+    pub output_error: [u8; 192],
+    pub fixtures: [PELightFixture; PE_LIGHT_SHARED_FIXTURES],
+}
+
+impl Default for PELightShared {
+    fn default() -> Self {
+        PELightShared {
+            frame: PELightFrame { lead: -1, second: -1, pending: -1, hold: -1, ..Default::default() },
+            fixture_count: 0,
+            output_rev: 0,
+            output: [0; 64],
+            output_error: [0; 192],
+            fixtures: [PELightFixture::default(); PE_LIGHT_SHARED_FIXTURES],
+        }
+    }
+}
+
+pub type LightRegion = perform_engine::seqlock::SeqLock<PELightShared>;
+
+fn put_str(dst: &mut [u8], s: &str) {
+    let n = s.len().min(dst.len() - 1);
+    dst[..n].copy_from_slice(&s.as_bytes()[..n]);
+    dst[n..].fill(0);
+}
+
+/// PELightFrame from a render-thread status (`settings` = the render thread's copy). No allocation.
+fn frame_from(st: &perform_lighting::system::Status, fixtures: usize, jobs: u32) -> PELightFrame {
+    let settings = &st.settings;
+    let mut f = PELightFrame {
+        jobs_running: jobs,
+        enabled: true,
+        running: st.running,
+        output_ok: !st.output.is_empty() && st.output_error.is_none(),
+        fixture_count: fixtures as u32,
+        fps: st.fps,
+        render_us: st.render_us,
+        frames: st.frames,
+        deck_light: st.deck_light.map(|d| d as i32),
+        lead: st.mix.lead,
+        second: st.mix.second,
+        pending: st.mix.pending,
+        share: st.mix.share,
+        roles: st.mix.roles.map(|r| r as u8),
+        layer: st.mix.layer.map(|l| l as u8),
+        weights: st.weights,
+        positions: st.positions,
+        ..Default::default()
+    };
+    f.blackout = settings.blackout;
+    f.follow_master = settings.follow == perform_lighting::FollowMode::Loudest;
+    f.follow_mode = settings.follow as u8;
+    f.hold = settings.hold.map(|d| d as i8).unwrap_or(-1);
+    f.role_choice = settings.roles.map(|r| r as u8);
+    if f.follow_mode != 0 {
+        f.lead = -1;
+        f.second = -1;
+        f.pending = -1;
+    }
+    f.master = settings.master;
+    f
+}
+
+/// The render thread's publisher: one writer (the render thread), a boxed copy target kept across
+/// frames (no allocation per frame).
+pub fn light_hook(region: std::sync::Arc<LightRegion>) -> perform_lighting::system::PublishHook {
+    let scratch = std::sync::Mutex::new(Box::new(PELightShared::default()));
+    Box::new(move |st, venue, looks, motion| {
+        // only the render thread calls this: the mutex is never contended (it just makes the closure Sync)
+        let Ok(mut s) = scratch.try_lock() else { return };
+        let n = venue.fixtures.len().min(looks.len());
+        s.frame = frame_from(st, venue.fixtures.len(), perform_lighting::jobs::RUNNING.load(std::sync::atomic::Ordering::Relaxed));
+        s.fixture_count = venue.fixtures.len() as u32;
+        let out_now = (st.output.as_str(), st.output_error.as_deref().unwrap_or(""));
+        let cur_err_len = s.output_error.iter().position(|&b| b == 0).unwrap_or(0);
+        let cur_out_len = s.output.iter().position(|&b| b == 0).unwrap_or(0);
+        if &s.output[..cur_out_len] != out_now.0.as_bytes() || &s.output_error[..cur_err_len] != out_now.1.as_bytes() {
+            put_str(&mut s.output, out_now.0);
+            put_str(&mut s.output_error, out_now.1);
+            s.output_rev = s.output_rev.wrapping_add(1);
+        }
+        let m = n.min(PE_LIGHT_SHARED_FIXTURES);
+        unsafe { fill(s.fixtures.as_mut_ptr(), &looks[..m], &venue.fixtures[..m], 0) };
+        for i in 0..m {
+            if let Some(mv) = motion.get(i).filter(|mv| !mv.is_none()) {
+                s.fixtures[i].pan = mv.pan;
+                s.fixtures[i].tilt = mv.tilt;
+            }
+        }
+        region.write(**s);
+    })
+}
+
+/// [zerocopy] The lighting region (`PELightShared`), valid until `pe_destroy`. `frame.enabled` is false while
+/// lighting is off (then read `pe_light_frame` for the remembered settings). Read with `pe_seq_begin` / `pe_seq_valid`.
+#[no_mangle]
+pub unsafe extern "C" fn pe_light_shared(h: *const PEEngine) -> *const LightRegion {
+    match state(h) {
+        Some(p) => std::sync::Arc::as_ptr(&p.light_shared),
+        None => std::ptr::null(),
+    }
 }

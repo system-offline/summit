@@ -516,7 +516,7 @@ fn zero_length_loops_are_refused_and_never_hang_the_render() {
 #[test]
 fn every_entry_point_is_panic_guarded() {
     const TRIVIAL: &[&str] = &["sc_abi_version", "pe_abi_version", "pe_last_error", "pe_host_time", "pe_sample_rate",
-        "pe_bytes_free", "pe_string_free", "pe_light_enabled", "pe_shared" /* [zerocopy] a pointer read */];
+        "pe_bytes_free", "pe_string_free", "pe_light_enabled", "pe_shared", "pe_light_shared" /* [zerocopy] pointer reads */];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut bad = vec![];
     for e in std::fs::read_dir(&dir).unwrap().flatten() {

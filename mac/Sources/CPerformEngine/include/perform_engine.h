@@ -432,6 +432,23 @@ int32_t pe_light_command(const PEEngine *h, const char *json);
 int32_t pe_light_frame(const PEEngine *h, PELightFrame *out);
 /* Fills out[0..cap]; returns the fixture count (may exceed cap), 0 when off. */
 int32_t pe_light_fixtures(const PEEngine *h, PELightFixture *out, size_t cap);
+/* [zerocopy] The lighting render thread's region: published after every frame (44 Hz) with the seqlock
+ * protocol (pe_seq_begin / pe_seq_valid on `seq`). Readers never take the lighting mutex. `frame.enabled`
+ * is false while lighting is off (then pe_light_frame has the remembered settings). Valid until pe_destroy. */
+#define PE_LIGHT_SHARED_FIXTURES 512
+typedef struct {
+    PELightFrame frame;
+    uint32_t fixture_count; /* fixtures in the venue; only the first PE_LIGHT_SHARED_FIXTURES are in `fixtures` */
+    uint32_t output_rev;    /* bumps when output / output_error change */
+    char output[64];        /* NUL-terminated output name ("" = none) */
+    char output_error[192]; /* NUL-terminated ("" = none) */
+    PELightFixture fixtures[PE_LIGHT_SHARED_FIXTURES];
+} PELightSharedData;
+typedef struct {
+    uint64_t seq;
+    PELightSharedData d;
+} PELightShared;
+const PELightShared *pe_light_shared(const PEEngine *h);
 /* The 512 slots last rendered for a venue universe (0-based) into out[512]. */
 int32_t pe_light_dmx(const PEEngine *h, int32_t universe, uint8_t *out);
 char *pe_light_venue_json(const PEEngine *h);   /* running venue (fixtures, patch, positions, groups) */

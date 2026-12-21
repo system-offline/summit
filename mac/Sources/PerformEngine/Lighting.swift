@@ -284,10 +284,47 @@ public struct Lighting: @unchecked Sendable {
         public var jobsRunning: Int { Int(raw.jobs_running) }
     }
 
+    /// [zerocopy] From the render thread's region (no lighting mutex); while off, the call (remembered settings).
     public func frame() -> Frame {
+        if !JSONGate.bypass, let s = shared {
+            let f = Self.read(s) { $0.pointee.frame }
+            if f.enabled { return Frame(raw: f) }
+        }
         var f = PELightFrame()
         _ = pe_light_frame(engine.h, &f)
         return Frame(raw: f)
+    }
+
+    /// [zerocopy] The lighting region (`pe_light_shared`), nil for a NULL engine.
+    var shared: UnsafePointer<PELightShared>? { pe_light_shared(engine.h) }
+
+    /// Seqlock read in place: `body` only reads, retried if the render thread published meanwhile.
+    @inline(__always)
+    static func read<T>(_ s: UnsafePointer<PELightShared>, _ body: (UnsafePointer<PELightSharedData>) -> T) -> T {
+        let seq = UnsafeRawPointer(s).assumingMemoryBound(to: UInt64.self)
+        let d = (UnsafeRawPointer(s) + MemoryLayout<PELightShared>.offset(of: \PELightShared.d)!).assumingMemoryBound(to: PELightSharedData.self)
+        while true {
+            let v = pe_seq_begin(seq)
+            let r = body(d)
+            if pe_seq_valid(seq, v) { return r }
+        }
+    }
+
+    /// [zerocopy] The output's name and error from the region (no JSON, no lock); nil while lighting is off.
+    /// `rev` changes when either changes: compare it before building strings.
+    public func outputStatus() -> (output: String?, error: String?, rev: UInt32)? {
+        guard !JSONGate.bypass, let s = shared else { return nil }
+        let r: (Bool, UInt32, [CChar], [CChar]) = Self.read(s) { d in
+            let raw = UnsafeRawPointer(d)
+            let o = raw + MemoryLayout<PELightSharedData>.offset(of: \PELightSharedData.output)!
+            let e = raw + MemoryLayout<PELightSharedData>.offset(of: \PELightSharedData.output_error)!
+            return (d.pointee.frame.enabled, d.pointee.output_rev,
+                    Array(UnsafeBufferPointer(start: o.assumingMemoryBound(to: CChar.self), count: 64)),
+                    Array(UnsafeBufferPointer(start: e.assumingMemoryBound(to: CChar.self), count: 192)))
+        }
+        guard r.0 else { return nil }
+        func str(_ a: [CChar]) -> String? { let s = a.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }; return s.isEmpty ? nil : s }
+        return (str(r.2), str(r.3), r.1)
     }
 
     /// Live per-fixture output (venue order) into `buffer` (resized to the fixture count if needed;
@@ -295,6 +332,20 @@ public struct Lighting: @unchecked Sendable {
     /// Fields: id, r g b w a uv (emitter colour at full), intensity 0...1, pan/tilt (NaN = none).
     @discardableResult
     public func fixtures(into buffer: inout [LightFixture]) -> Int {
+        // [zerocopy] from the render thread's region (no lighting mutex) when the venue fits in it
+        if !JSONGate.bypass, let s = shared {
+            let done: Int? = Self.read(s) { d -> Int? in
+                guard d.pointee.frame.enabled else { return nil }
+                let n = Int(d.pointee.fixture_count)
+                guard n <= Int(PE_LIGHT_SHARED_FIXTURES) else { return nil }
+                if buffer.count < n { buffer = Array(repeating: LightFixture(), count: n) }
+                let src = (UnsafeRawPointer(d) + MemoryLayout<PELightSharedData>.offset(of: \PELightSharedData.fixtures)!)
+                    .assumingMemoryBound(to: PELightFixture.self)
+                buffer.withUnsafeMutableBufferPointer { $0.baseAddress!.update(from: src, count: n) }
+                return n
+            }
+            if let done { return done }
+        }
         let n = Int(buffer.withUnsafeMutableBufferPointer { pe_light_fixtures(engine.h, $0.baseAddress, $0.count) })
         if n > buffer.count {
             buffer = Array(repeating: LightFixture(), count: n)
