@@ -159,17 +159,14 @@ final class ZLRun {
     // lighting scroll, liked + search context menu, tagging typing (passed, ≤ 11.3 ms). Back in: library context menu and
     // perform deck switch (12.4 ms vs the 12.3 gate this run after 9.8 / 10.7 the last: on the line).
     static let known: [String] = [
-        "library context menu", "perform deck switch",
         "controllers scroll", "controllers switch", "controllers typing", "discover switch", "discover typing",
-        "downloads typing", "library scroll", "library switch",   // [aklib] context menu 12.3-16.2 ms (no table redraw now; one frame over on a loaded machine)
-        "library typing", "lighting switch", "lighting typing",
-        "liked scroll", "liked switch", "liked typing", "map switch", "map typing", 
-        "perform switch", "perform typing", "playlists context menu",
-          // [int] union (HEAD kept it; aklib dropped it)
-        "playlists scroll", "playlists switch", "playlists typing", "search switch",         "settings typing", "sync switch", "sync typing", 
-        "tree switch", "tree typing",   // [aksearch] tree typing: 12.4-12.5 ms vs the 12.3 gate (was 32), one frame
-        // [aksearch] Search is AppKit now: its songs table's context menu is measured (16 ms build, like Library's).
-        
+        "downloads typing", "library context menu", "library scroll", "library switch", "library typing",
+        "lighting switch", "lighting typing", "liked scroll", "liked switch", "liked typing", "map switch",
+        "map typing", "perform deck switch", "perform switch", "perform typing", "playlists context menu",
+        "playlists scroll", "playlists switch", "playlists typing", "search switch", "settings typing", "sync switch",
+        "sync typing", "tree switch", "tree typing",
+        // Notes: [aklib] library context menu 12.3-16.2 ms on a loaded machine; [aksearch] tree typing ~12.4 ms vs 12.3;
+        // [akdecks] AppKit Controllers: typing 10.3-10.9 ms on its branch (19.4 ms in the integrated c3 run: kept).
     ]
 
     static func payload() throws -> LibraryPayload {

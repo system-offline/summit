@@ -273,28 +273,7 @@ struct CtlFunctionTable: View {
         var id: String { action.id + (params?.short ?? "") }
     }
 
-    private var rows: [(String, [Row])] {
-        var groups: [(String, [Row])] = []
-        for a in model.actions where a.id != "none" && a.id != "ignore" {
-            let name = a.en
-            var rs: [Row] = []
-            func p(_ k: String, _ v: Double) -> ControllerJSON { .object([k: .number(v)]) }
-            switch a.param {
-            case "index": rs = (0..<8).map { Row(action: a, params: p("index", Double($0)), title: "\(name) \($0 + 1)") }
-            case "beats":
-                let vals: [Double] = a.id == "deck.beat_jump" ? [-4, -1, 1, 4] : [1, 2, 4, 8, 16]
-                rs = vals.map { Row(action: a, params: p("beats", $0), title: "\(name) \($0 == $0.rounded() ? String(Int($0)) : String($0))") }
-            case "semitones": rs = [-1.0, 1.0, 0.0].map { Row(action: a, params: p("semitones", $0), title: "\(name) \($0 > 0 ? "+" : "")\(Int($0))") }
-            case "mode":
-                rs = [("auto", "scratch / nudge"), ("nudge", "nudge"), ("seek", "seek")].map {
-                    Row(action: a, params: .object(["mode": .string($0.0)]), title: "\(name) (\($0.1))")
-                }
-            default: rs = [Row(action: a, params: nil, title: name)]
-            }
-            if let i = groups.firstIndex(where: { $0.0 == a.group }) { groups[i].1 += rs } else { groups.append((a.group, rs)) }
-        }
-        return groups
-    }
+    private var rows: [(String, [Row])] { CKFunctionsView.groups(model.actions) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
