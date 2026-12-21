@@ -178,7 +178,8 @@ final class MapEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable
         }
         if first || !animate { trans = 1; transStart = nil } else { trans = 0; transStart = CACurrentMediaTime() }
         lock.unlock()
-        if first { warmUp() }
+        // [aksearch] The first frame compiles / warms the GPU pipeline and waits for it: not on the main thread.
+        if first { DispatchQueue.global(qos: .userInitiated).async { [self] in warmUp() } }
         kick()
     }
 

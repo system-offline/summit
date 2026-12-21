@@ -126,23 +126,97 @@ final class MapModel {
 
     /// Called when the screen appears and whenever the library reloads.
     func sync() {
+        if aheadStage != nil { finishAhead(); return }   // [aksearch] a stepped first sync still running: finish it now
         guard library.state.isLoaded, revision != library.revision else { return }
         let first = revision < 0
-        revision = library.revision
-        if library.spaces[space] == nil { space = library.spaces[library.defaultSpace] != nil ? library.defaultSpace : library.spaceList.first?.key ?? space }
-        neighbourCache = [:]
-        rebuildTaxonomy()
+        syncStart(first)
         guard let sp = spaceData, hasLayout, let engine else { return }
         engine.setPositions(x: sp.x, y: sp.y, xyz: sp.xyz, animate: !first)
         if threeD && !engine.set3D(true, animate: false) { threeD = false }
         recolor(animate: !first)
         relabel()
-        if first { engine.fit(animate: false) }
+        syncEnd(first)
+    }
+    private func syncStart(_ first: Bool) {
+        revision = library.revision
+        if library.spaces[space] == nil { space = library.spaces[library.defaultSpace] != nil ? library.defaultSpace : library.spaceList.first?.key ?? space }
+        neighbourCache = [:]
+        rebuildTaxonomy()
+    }
+    private func syncEnd(_ first: Bool) {
+        if first { engine?.fit(animate: false) }
         if let c = current, c >= library.tracks.count { current = nil; neighbours = [] }
         updateRings()
         updatePlaying()
         if selKind == .playlist { refreshPlaylistSelection() }
         if first { applyDemo() }
+    }
+
+    // [aksearch] The first sync while the screen is still hidden, as Prewarm steps of <= 4 ms: positions, colours
+    // (worked out off the main thread), labels (atlas off the main thread), the rest. Shown meanwhile, or the library
+    // changed: `sync()` finishes what is left at once.
+    @ObservationIgnored private var aheadStage: Int?
+    @ObservationIgnored private var aheadColors: [SIMD3<Float>]?
+    func syncAhead() {
+        guard aheadStage == nil, library.state.isLoaded, revision < 0 else { return }
+        syncStart(true)
+        guard hasLayout, engine != nil else { syncEnd(true); return }
+        aheadStage = 0
+        aheadStep()
+    }
+    private func aheadStep() {
+        Prewarm.next("map sync \(aheadStage ?? -1)") { [weak self] in self?.runAheadStage() }
+    }
+    private func runAheadStage() {
+        guard let stage = aheadStage else { return }
+        guard revision == library.revision, let sp = spaceData, let engine else { finishAhead(); return }
+        switch stage {
+        case 0:
+            engine.setPositions(x: sp.x, y: sp.y, xyz: sp.xyz, animate: false)
+            if threeD && !engine.set3D(true, animate: false) { threeD = false }
+            // The colours over every track, off the main thread; the next stage waits for them.
+            let tax = taxonomy, mode = colorMode, tracks = library.tracks
+            nonisolated(unsafe) weak var me = self
+            DispatchQueue.global(qos: .userInitiated).async {
+                let cols = tax.colors(mode: mode, space: sp, tracks: tracks)
+                RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated {
+                    guard let me, me.aheadStage == 1 else { return }
+                    guard me.colorMode == mode, me.revision == me.library.revision else { me.finishAhead(); return }
+                    me.aheadColors = cols
+                    me.aheadStep()
+                } }
+            }
+            aheadStage = 1
+            return
+        case 1:
+            if let cols = aheadColors, selection.isEmpty {
+                engine.setStyle(colors: cols, alpha: nil, sizes: nil, animate: false)
+                engine.setSelectionMarks(selection)
+            } else { recolor(animate: false) }
+            aheadColors = nil
+            aheadStage = 2
+        case 2:
+            relabel()
+            aheadStage = 3
+        default:
+            aheadStage = nil
+            syncEnd(true)
+            return
+        }
+        aheadStep()
+    }
+    private func finishAhead() {
+        guard let stage = aheadStage else { return }
+        aheadStage = nil; aheadColors = nil
+        guard let sp = spaceData, let engine else { return }
+        if revision != library.revision { revision = -1; sync(); return }   // the library changed meanwhile: a full first sync
+        if stage <= 0 {
+            engine.setPositions(x: sp.x, y: sp.y, xyz: sp.xyz, animate: false)
+            if threeD && !engine.set3D(true, animate: false) { threeD = false }
+        }
+        if stage <= 1 { recolor(animate: false) }
+        if stage <= 2 { relabel() }
+        syncEnd(true)
     }
 
     private func rebuildTaxonomy() {
@@ -186,7 +260,7 @@ final class MapModel {
                 guard self.taxonomyKey() == key else { self.prepareAhead(); return }   // genres arrived meanwhile: again
                 self.preparedNames = (key, names)
                 // The rest of the first sync (positions, colours, labels) as an idle step, while still hidden.
-                Prewarm.next("map sync") { [weak self] in self?.sync() }
+                Prewarm.next("map sync start") { [weak self] in self?.syncAhead() }
             }
             }
         }
