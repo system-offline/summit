@@ -82,7 +82,11 @@ struct KeptScreensHost: NSViewRepresentable {
                 if let vc = e.controller {   // AppKit: synchronous, no SwiftUI round trip
                     if on {
                         if e.view.frame != bounds { e.view.frame = bounds }
-                        if subviews.last !== e.view { addSubview(e.view, positioned: .above, relativeTo: nil) }
+                        // [aklight] Moved to the top only when a shown view is above it: re-adding a subview rebuilds
+                        // its whole layer tree (Lighting: ~20 ms of _buildLayerTree in the switch's frame).
+                        if let i = subviews.firstIndex(where: { $0 === e.view }), subviews[(i + 1)...].contains(where: { !$0.isHidden }) {
+                            addSubview(e.view, positioned: .above, relativeTo: nil)
+                        }
                         if e.view.isHidden { e.view.isHidden = false }
                         if !e.state.active { e.state.active = true; (vc as? ShellScreenController)?.shellScreenDidShow() }
                     } else if e.state.active {
@@ -212,17 +216,20 @@ struct ScreenFillLayout: Layout {
 
     /// Every AppKit screen's registration (the screen owners add their line here).
     static func registerDefaults() {
-        ShellScreens.register(.lighting) { LightViewController(app: $0, router: $1) }   // [aklight]
+        if ProcessInfo.processInfo.environment["SUMMIT_LIGHTING_SWIFTUI"] == nil {   // [aklight] the SwiftUI screen for comparisons
+            ShellScreens.register(.lighting) { LightViewController(app: $0, router: $1) }
+        }
         if ProcessInfo.processInfo.environment["SUMMIT_PERFORM_SWIFTUI"] == nil {   // [akdecks] the SwiftUI shell for comparisons
             ShellScreens.register(.perform) { PerformViewController(app: $0, router: $1) }
         }
         registerLibrary()   // [aklib] Library + Liked
         registerSearch()   // [aksearch] Search
-        // [akplaylists] Built ahead in the real window, hidden under the shown screen (`ahead`): the first visit is a
-        // visibility toggle. (An off-screen prewarm window cost more to move the screen out of than a cold build.)
+        registerControllers()   // [akdecks] Controllers
+        // [akplaylists] Built ahead in the real window under the shown screen (`ahead`): the first visit is a visibility toggle.
         ShellScreens.register(.playlists) { PlaylistsViewController(app: $0, router: $1) }
         // [int] Built ahead, in this order: Lighting (aklight: its parts then come one `Prewarm.next` pass each), Library
-        // (aklib), Search (aksearch), Playlists (akplaylists: its lists then grow in, `Prewarm` steps), Perform (when launch shows another screen).
-        ahead = [.lighting, .library, .search, .playlists, .perform].filter { has($0) }
+        // (aklib), Search (aksearch), Playlists (akplaylists: its lists then grow in, `Prewarm` steps), Perform (when launch
+        // shows another screen), Controllers (akdecks).
+        ahead = [.lighting, .library, .search, .playlists, .perform, .controllers].filter { has($0) }
     }
 }

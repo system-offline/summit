@@ -137,7 +137,9 @@ extension PKLabel {
         if !f.title.isEmpty { w += (f.icon != nil ? labelGap : 0) + PKFont.width(f.title.uppercased(), font, kern: 1) + 1 }
         return ceil(w) + 16
     }
-    var idealWidth: CGFloat { Self.width(face) }
+    /// [aklight] Added to `idealWidth` (the stage strip's Plan button measured 1.5 pt narrower than the bar's).
+    var widthAdjust: CGFloat = 0
+    var idealWidth: CGFloat { Self.width(face) + widthAdjust }
 
     override func draw(_ r: NSRect) {
         let f = face
@@ -544,7 +546,8 @@ extension PKLabel {
         refresh()   // laid out at its real size from the first pass
         obs = PKObservation { [weak self] in self?.refresh() }
         defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: UserDefaults.standard, queue: nil) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
+            // [aklight] posted off main by a store saving in a task: hop, don't trap
+            if Thread.isMainThread { MainActor.assumeIsolated { self?.refresh() } } else { ShellRunLoop.next { self?.refresh() } }
         }
     }
     required init?(coder: NSCoder) { fatalError() }

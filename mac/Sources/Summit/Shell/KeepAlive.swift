@@ -12,7 +12,9 @@ enum KeepAlive {
     /// Discover, Search, Loudness: kept alive together behind Settings they cause 120 whole-window layouts/s (one of
     /// them animates while hidden; ScreenRevisitTests `REVISIT_KEEP=…` bisects). Converted, but off until found.
     nonisolated(unsafe) static var screens: Set<Screen> = ProcessInfo.processInfo.environment["SUMMIT_NO_KEEPALIVE"] != nil ? [] : defaultScreens
-    static let defaultScreens: Set<Screen> = [.perform, .lighting, .library, .liked, .playlists, .controllers, .sync, .downloads, .settings]
+    /// [aksearch] + Map and Tree: idle hidden (0 layouts/s behind Settings, Map's Metal link suspended), revisit 7-11 ms
+    /// instead of a 16-22 ms rebuild. Discover still animates while hidden (60 layouts/s): not yet.
+    static let defaultScreens: Set<Screen> = [.perform, .lighting, .library, .liked, .playlists, .controllers, .sync, .downloads, .settings, .map, .tree]
 
     /// The kept view a screen is shown in: Library and Liked are one view (LibraryScreen, its tab from the route).
     static func slot(_ s: Screen) -> Screen { s == .liked ? .library : s }

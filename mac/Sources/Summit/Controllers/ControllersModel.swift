@@ -71,6 +71,13 @@ final class CtlModel {
         }
     }
 
+    /// [akdecks] Reads the function list, maps and rekordbox's map list in the background before the first visit (the
+    /// AppKit screen's idle build), so the first show has its rows. No timer, no engine state.
+    func preload() {
+        guard actions.isEmpty else { return }
+        loadInBackground()
+    }
+
     /// Snapshots only (`SUMMIT_CONTROLLERS_DEMO=midi|link` with `--snapshot controllers`): a null engine with a few
     /// controller messages fed in, or the simulated Pro DJ Link rig, so the screen can be checked without hardware.
     func demoIfRequested() {
@@ -145,24 +152,33 @@ final class CtlModel {
         var map: ControllerMapDoc??
         var monitor: [ControllerMonitorEntry] = []
         var link: ProLinkState??
+        var linkFailed = false
         var error: String?
     }
     @ObservationIgnored private let pollQueue = DispatchQueue(label: "summit.controllers.poll", qos: .userInitiated)
     @ObservationIgnored private var pollInFlight = false
     @ObservationIgnored private var lastGen: UInt64 = 0
     @ObservationIgnored private var lastFullRead = 0.0
+    /// When the stopped / failing Pro DJ Link state is read next, and the back-off after failures.
+    @ObservationIgnored private(set) var linkNextProbe = 0.0
+    @ObservationIgnored private(set) var linkBackoff = 0.0
 
     /// The timer's poll: the engine calls run on a background queue; at most one in flight.
     func pollInBackground() {
         guard !pollInFlight else { return }
-        let e = engine, since = lastSeq, rev = lastRevision, mapID = map?.id, wantLink = link?.running == true || link == nil
+        let e = engine, since = lastSeq, rev = lastRevision, mapID = map?.id
+        let now = CACurrentMediaTime()
+        // [akdecks] Pro DJ Link: read every tick only while it runs; stopped or unknown, a probe now and then (2 s),
+        // and after a failed read a growing back-off (1, 2, 4 … 10 s). Starting / stopping reads at once (`poll`).
+        let wantLink = link?.running == true ? true : now >= linkNextProbe
         // [akdecks] The engine publishes a change counter in the shared region: no controller JSON while it stands
         // still (a full read every 5 s as the fallback).
-        let now = CACurrentMediaTime()
         if let e {
             let g = e.controllerGen
             if g == lastGen, state != nil, !wantLink, now - lastFullRead < 5 { return }
             lastGen = g
+        } else if !wantLink {
+            return
         }
         lastFullRead = now
         pollInFlight = true
@@ -177,7 +193,10 @@ final class CtlModel {
                     r.monitor = try ControllerAPI.call(e, "monitor", ["since": since], as: [ControllerMonitorEntry].self)
                 } catch { r.error = error.localizedDescription }
             }
-            if wantLink { r.link = .some(try? ControllerAPI.call(nil, "prodjlink.state", as: ProLinkState.self)) }
+            if wantLink {
+                do { r.link = .some(try ControllerAPI.call(nil, "prodjlink.state", as: ProLinkState.self)) }
+                catch { r.link = .some(nil); r.linkFailed = true }
+            }
             let read = r
             RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { CtlModel.shared.apply(read) } }
             CFRunLoopWakeUp(CFRunLoopGetMain())
@@ -207,7 +226,21 @@ final class CtlModel {
         } else if engine == nil, state != nil {
             state = nil; map = nil; lastRevision = nil
         }
-        if case .some(let l) = r.link, l != link { link = l }
+        if case .some(let l) = r.link {
+            if l != link { link = l }
+            noteLinkRead(failed: r.linkFailed)
+        }
+    }
+
+    /// After a Pro DJ Link read: back off after a failure, a slow probe while stopped.
+    func noteLinkRead(failed: Bool, now: Double = CACurrentMediaTime()) {
+        if failed {
+            linkBackoff = min(10, max(1, linkBackoff * 2))
+            linkNextProbe = now + linkBackoff
+        } else {
+            linkBackoff = 0
+            linkNextProbe = link?.running == true ? 0 : now + 2
+        }
     }
 
     /// Reads now on main (after a user action, so the screen shows its result at once).
@@ -234,9 +267,12 @@ final class CtlModel {
         } else if state != nil {
             state = nil; map = nil; lastRevision = nil
         }
-        if link?.running == true || link == nil {
-            let l = try? ControllerAPI.call(nil, "prodjlink.state", as: ProLinkState.self)
+        if link?.running == true || CACurrentMediaTime() >= linkNextProbe {
+            var failed = false
+            let l: ProLinkState?
+            do { l = try ControllerAPI.call(nil, "prodjlink.state", as: ProLinkState.self) } catch { l = nil; failed = true }
             if l != link { link = l }
+            noteLinkRead(failed: failed)
         }
     }
 
@@ -430,6 +466,7 @@ final class CtlModel {
             error = nil
         } catch { self.error = error.localizedDescription }
         link = nil
+        linkNextProbe = 0
         poll()
     }
 
@@ -437,6 +474,7 @@ final class CtlModel {
         _ = try? ControllerAPI.call(nil, "prodjlink.stop", as: Bool.self)
         link = nil
         linkMatch = [:]
+        linkNextProbe = 0
         poll()
     }
 

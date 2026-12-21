@@ -79,7 +79,8 @@ import SwiftUI
             _ = LightShowsListState.shared.sorting; _ = LightShowsListState.shared.isEmpty
         }, apply: { [weak self] in self?.shownSide = nil; self?.sideChanged() })
         defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
-            MainActor.assumeIsolated { self?.sideChanged() }
+            // A defaults write off the main thread posts there (a store saving in a task): hop, don't trap.
+            if Thread.isMainThread { MainActor.assumeIsolated { self?.sideChanged() } } else { ShellRunLoop.next { self?.sideChanged() } }
         }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -106,16 +107,33 @@ import SwiftUI
     private var side: String { m.snapshotSide ?? UserDefaults.standard.string(forKey: "light.side") ?? "tracks" }
 
     /// The panel's parts, one per main-thread pass (each a few ms: no pass the user can feel while decks play).
-    var buildSteps: [(String, @MainActor (LightPanelView) -> Void)] {
-        [("panel tabs", { p in p.tabs = p.leaf(LightSideTabs(), in: p); p.needsLayout = true }),
-         ("panel badge", { p in
-             p.badge = p.leaf(LightJobsBadge { LightModel.shared.snapshotSide = nil; UserDefaults.standard.set("shows", forKey: "light.side") }, in: p)
-             p.needsLayout = true
-         }),
-         ("panel state", { p in if p.isTracks(p.side) { _ = p.browserState } }),
-         ("panel header", { p in if p.isTracks(p.side) { p.buildHeader() } }),
-         ("panel pane", { p in if p.isTracks(p.side) { p.buildPane() } }),
-         ("panel tab", { p in p.staging = false; p.shownSide = nil; p.sideChanged() })]
+    typealias Step = (String, @MainActor (LightPanelView) -> Void)
+    private func step(_ n: String, _ f: @escaping @MainActor (LightPanelView) -> Void) -> Step { (n, f) }
+    var buildSteps: [Step] {
+        var a: [Step] = [
+            step("panel tabs", { p in p.tabs = p.leaf(LightSideTabs(), in: p); p.needsLayout = true }),
+            step("panel badge", { p in
+                p.badge = p.leaf(LightJobsBadge { LightModel.shared.snapshotSide = nil; UserDefaults.standard.set("shows", forKey: "light.side") }, in: p)
+                p.needsLayout = true
+            }),
+            step("panel state", { p in if p.isTracks(p.side) { _ = p.browserState } }),
+            step("panel header", { p in if p.isTracks(p.side) { p.buildHeader() } }),
+            // [aklower] the pane in parts (PerformBrowserPaneView.buildSteps): added unplaced, then its model, menus,
+            // field, and last its frame and first rows
+            step("panel pane", { p in if p.isTracks(p.side) { p.buildPane(); p.noLayoutOnce = true } }),
+        ]
+        for k in 0..<4 {
+            let f: @MainActor (LightPanelView) -> Void = { p in p.paneStep(k) }
+            a.append(("panel pane \(k + 1)", f))
+        }
+        a.append(("panel tab", { p in p.staging = false; p.shownSide = nil; p.sideChanged() }))
+        return a
+    }
+
+    private func paneStep(_ k: Int) {
+        guard browserPane != nil, let steps = paneSteps, k < steps.count else { return }
+        if k == steps.count - 1 { layoutSubtreeIfNeeded() } else { noLayoutOnce = true }
+        steps[k]()
     }
 
     private func isTracks(_ s: String) -> Bool { s != "shows" && s != "pixels" }
@@ -128,6 +146,10 @@ import SwiftUI
         content.addSubview(browserLine)
         needsLayout = true
     }
+    /// The pane's own build parts while staged; the build pass that ran one asks no panel layout (`noLayoutOnce`).
+    fileprivate var paneSteps: [() -> Void]?
+    var noLayoutOnce = false
+
     private func buildPane() {
         guard browserPane == nil else { return }
         // [aklower] Perform's AppKit browser pane (no playlists list here: the menu above picks the list)
@@ -136,6 +158,7 @@ import SwiftUI
         pane.showsTitle = false   // as before (showTitle: false): the playlist menu above names the list
         pane.playOnActivate = true
         pane.app = app; pane.library = app?.library; pane.playlists = app?.playlists
+        if staging { paneSteps = pane.buildSteps() }   // placed by its last build step (no full first layout in the add pass)
         content.addSubview(pane)
         browserPane = pane
         needsLayout = true

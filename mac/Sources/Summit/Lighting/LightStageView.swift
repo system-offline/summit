@@ -20,11 +20,8 @@ import SwiftUI
     private lazy var demo = VizDemoSource(venue: .active)   // made with the canvas (its own pass)
     private var demoBars = LightPixelModel.shared.pixelBars
 
-    // Strip leaves (both variants; the one that fits is placed, the other hidden).
-    private var venueFull: LLeafHost?
-    private var venueCompact: LLeafHost?
-    private var rightFull: LLeafHost?
-    private var rightCompact: LLeafHost?
+    // The strip's venue and controls (AppKit).
+    private var stripView: LStageStripView?
     // Overlays.
     private var empty: KeptHostingView?
     private var dark: LLeafHost?
@@ -61,10 +58,7 @@ import SwiftUI
     var buildSteps: [(String, @MainActor (LightStageView) -> Void)] {
         let c = controls
         var a: [(String, @MainActor (LightStageView) -> Void)] = [
-            ("stage venue", { s in s.venueFull = s.leaf(LStageVenue(controls: c, compact: false), in: s.strip) }),
-            ("stage venue·", { s in s.venueCompact = s.leaf(LStageVenue(controls: c, compact: true), in: s.strip); s.venueCompact?.isHidden = true }),
-            ("stage strip", { s in s.rightFull = s.leaf(LStageStripControls(controls: c, compact: false), in: s.strip) }),
-            ("stage strip·", { s in s.rightCompact = s.leaf(LStageStripControls(controls: c, compact: true), in: s.strip); s.rightCompact?.isHidden = true }),
+            ("stage strip", { s in let v = LStageStripView(controls: c); s.strip.addSubview(v); s.stripView = v; s.needsLayout = true }),
             ("stage dark", { s in s.dark = s.leaf(LStageDarkText(), in: s); s.dark?.passThrough = true }),
             ("stage countdown", { s in s.countdown = s.leaf(LightBuildCountdown(), in: s); s.countdown?.passThrough = true }),
             ("stage off card", { s in
@@ -75,6 +69,7 @@ import SwiftUI
             ("stage hint", { s in s.hint = s.leaf(LSpatialBarsHint(), in: s) }),
         ]
         if !LightModel.isSnapshot { a.append(("stage pop-out", { s in s.popOut = s.leaf(ShellPopOutButton(kind: .visualizer), in: s) })) }
+        a.append(("stage demo", { s in _ = s.demo }))   // the demo venue's scene (its own pass)
         a.append(("stage canvas", { s in s.startObserving() }))
         return a
     }
@@ -84,15 +79,22 @@ import SwiftUI
 
     private func startObserving() {
         guard observation == nil else { return }
+        let t0 = CACurrentMediaTime()
         observation = ShellObservation(read: { [weak self] in
             guard let self else { return }
             _ = self.m.isOn; _ = self.m.liveSource
             _ = LightPixelModel.shared.pixelBars
             _ = ShellWindows.shared?.entry(kind: .visualizer)
             _ = self.controls.preset; _ = self.controls.haze
-        }, apply: { [weak self] in self?.update() })
+        }, apply: { [weak self] in
+            let tu = CACurrentMediaTime()
+            self?.update()
+            if LightScreenView.diag { LightScreenView.buildMs.append(("stage canvas: update", (CACurrentMediaTime() - tu) * 1000)) }
+        })
+        if LightScreenView.diag { LightScreenView.buildMs.append(("stage canvas: observe", (CACurrentMediaTime() - t0) * 1000)) }
         defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
-            MainActor.assumeIsolated { self?.sideChanged() }
+            // A defaults write off the main thread posts there (a store saving in a task): hop, don't trap.
+            if Thread.isMainThread { MainActor.assumeIsolated { self?.sideChanged() } } else { ShellRunLoop.next { self?.sideChanged() } }
         }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -132,14 +134,18 @@ import SwiftUI
             if stage == nil || key != stageKey {
                 // a new canvas when switching demo ↔ live ↔ pixels (as the SwiftUI stage's `.id`)
                 if let old = stage { old.source = nil; old.removeFromSuperview() }
+                let tv = CACurrentMediaTime()
                 let v = VizStageView(source: source, offscreen: LightModel.isSnapshot)
+                if LightScreenView.diag { LightScreenView.buildMs.append(("stage canvas: view init", (CACurrentMediaTime() - tv) * 1000)) }
                 v.snapshotTime = LightModel.isSnapshot ? 12 : nil
                 v.setHaze(controls.haze.rawValue)
                 v.setPreset(controls.current.pose, animated: false)
                 v.frameRateCap = maxFPS
                 v.onPresetKey = { [weak self] p in self?.controls.preset = VizPreset(pose: p) ?? .foh }
                 v.frame = canvas.bounds
+                let ta = CACurrentMediaTime()
                 canvas.addSubview(v)
+                if LightScreenView.diag { LightScreenView.buildMs.append(("stage canvas: add", (CACurrentMediaTime() - ta) * 1000)) }
                 controls.handle.view = v
                 stage = v
                 stageKey = key
@@ -199,26 +205,7 @@ import SwiftUI
         set(stage, canvas.bounds)
         set(empty, canvas.bounds)
 
-        // The strip: venue on the left, controls on the right; the compact pair when the full one doesn't fit (what
-        // ViewThatFits chose: the row's ideal width ≤ the room inside the 16 pt margins).
-        guard let venueFull, let venueCompact, let rightFull, let rightCompact else { layoutOverlays(W, H); return }
-        let room = W - 2 * Tokens.s4
-        // The unused pair is hidden (no frames, controls or anchors off the window); the full pair, hidden, is brought
-        // up to date for this measurement (a hidden hosting view doesn't update) and hidden again.
-        if venueFull.isHidden {
-            venueFull.isHidden = false; rightFull.isHidden = false
-            venueFull.layoutSubtreeIfNeeded(); rightFull.layoutSubtreeIfNeeded()
-        }
-        let vf = venueFull.intrinsicContentSize, rf = rightFull.intrinsicContentSize
-        let gap = Tokens.s3 + Tokens.s2 + Tokens.s3   // spacing, the spacer's minimum, spacing
-        let full = vf.width + (vf.width > 0 ? gap : Tokens.s2) + rf.width <= room
-        let (vOn, vOff) = full ? (venueFull, venueCompact) : (venueCompact, venueFull)
-        let (rOn, rOff) = full ? (rightFull, rightCompact) : (rightCompact, rightFull)
-        let vs = vOn.intrinsicContentSize, rs = rOn.intrinsicContentSize
-        set(vOn, CGRect(x: Tokens.s4, y: ((sh - vs.height) / 2).rounded(), width: vs.width, height: vs.height))
-        set(rOn, CGRect(x: W - Tokens.s4 - rs.width, y: ((sh - rs.height) / 2).rounded(), width: rs.width, height: rs.height))
-        for v in [vOn, rOn] where v.isHidden { v.isHidden = false }
-        for v in [vOff, rOff] where !v.isHidden { v.isHidden = true }
+        set(stripView, strip.bounds)
         layoutOverlays(W, H)
     }
 
@@ -291,75 +278,6 @@ final class LDimView: NSView {
     var current: VizPreset { preset ?? .foh }
 }
 
-/// The venue's name (and fixture count unless compact).
-struct LStageVenue: View {
-    let controls: LightStageControls
-    let compact: Bool
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        HStack(spacing: Tokens.s3) {
-            if let n = controls.venueName {
-                Text(n).labelStyle(11, color: Tokens.text).fixedSize()
-                if !compact {
-                    Text(L("viz.fixtures", en: "{n} fixtures", ["n": controls.fixtures]))
-                        .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize()
-                }
-            }
-        }
-    }
-}
-
-/// Camera presets, plan view, haze, frame rate (the right half of `VizStageScreen`'s strip).
-struct LStageStripControls: View {
-    @Bindable var controls: LightStageControls
-    let compact: Bool
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        let current = controls.current
-        HStack(spacing: Tokens.s3) {
-            Segmented(selection: Binding(get: { current == .plan ? VizPreset.foh : current },
-                                         set: { controls.preset = $0 }),
-                      options: [VizPreset.foh, .top, .dj, .side].map { ($0, $0.title) }, compact: true)
-                .fixedSize()
-                .opacity(current == .plan ? 0.45 : 1)
-                .help(L("viz.cam.help", en: "Camera: drag to orbit, scroll to pan, pinch to zoom, double-click to reset (keys 1–4)"))
-            Button { controls.preset = current == .plan ? .foh : .plan } label: {
-                Label(VizPreset.plan.title, systemImage: "square.grid.3x3")
-            }
-            .buttonStyle(FlatButtonStyle(.outline, active: current == .plan, compact: true))
-            .fixedSize()
-            .help(L("viz.plan.help", en: "Flat plan view for programming (P)"))
-            Hairline(.vertical).frame(height: 16)
-            if compact {
-                // [aklight] the SwiftUI Menu's look (outline + chevron); the menu itself is native, built on click
-                LMenuButton(items: { [controls] in
-                    VizHaze.allCases.map { h in LMenu.item(h.title, checked: h == controls.haze) { controls.haze = h } }
-                }) {
-                    // [fixlight] Looks like a control, not a caption (QA lighting.md 7): outline + chevron.
-                    HStack(spacing: 4) {
-                        Text(L("viz.haze", en: "Haze") + " · " + controls.haze.title).labelStyle(10)
-                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(Tokens.muted)
-                    }
-                    .padding(.horizontal, 8).frame(height: 22)
-                    .overlay(RoundedRectangle(cornerRadius: Tokens.radius).strokeBorder(Tokens.tube.opacity(0.32), lineWidth: 1))
-                    .contentShape(Rectangle())
-                }
-                .fixedSize()
-                .help(L("viz.haze.help", en: "Haze in the room (changes the preview only)"))
-                .accessibilityLabel(L("viz.haze", en: "Haze"))
-            } else {
-                Text(L("viz.haze", en: "Haze")).labelStyle(10).fixedSize()
-                Segmented(selection: $controls.haze, options: VizHaze.allCases.map { ($0, $0.title) }, compact: true).fixedSize()
-            }
-            if controls.showStats && !controls.offscreen && !compact {
-                // [perf] an AppKit text layer on its own 2 Hz timer: no SwiftUI update or layout per tick
-                VizStatsLabel(handle: controls.handle).frame(width: 92, height: 14)
-            }
-        }
-        .fixedSize()
-    }
-}
-
 /// Why the rig is dark (lighting on): under the strip, top left.
 struct LStageDarkText: View {
     private var m: LightModel { LightModel.shared }
@@ -370,5 +288,148 @@ struct LStageDarkText: View {
                 .fixedSize()
                 .allowsHitTesting(false)
         }
+    }
+}
+
+// MARK: - the strip in AppKit
+
+/// [aklight] The stage strip (was `LStageVenue` + `LStageStripControls`, two SwiftUI pairs: full and compact): the
+/// venue's name and fixture count on the left; camera presets, Plan, haze and the frame stats on the right. The
+/// compact form (no fixture count, haze as a menu, no stats) when the full one doesn't fit inside the 16 pt margins,
+/// as ViewThatFits chose. Same fonts, colours, spacing and controls (aklight2's LSegmented / LFlatButton).
+@MainActor final class LStageStripView: PKView {
+    private let controls: LightStageControls
+    private let name = PKLabel("", font: PKFont.label(11), color: PKColor.text, kern: 1.4)
+    private let fixtures = PKLabel("", font: PKFont.body(11), color: PKColor.muted)
+    private let camera = LSegmented([VizPreset.foh, .top, .dj, .side].map(\.title))
+    private let plan = LFlatButton()
+    private let rule = PKHairline()
+    private let hazeLabel = PKLabel(L("viz.haze", en: "Haze").uppercased(), font: PKFont.label(10), color: PKColor.muted, kern: 1.4)
+    private let haze = LSegmented(VizHaze.allCases.map(\.title))
+    private let hazeMenu = LHazeMenuButton()
+    private let stats: VizStatsLabel.View
+    private var obs: PKObservation?
+    /// The compact form is shown (UI QA).
+    private(set) var compact = false
+
+    init(controls: LightStageControls) {
+        self.controls = controls
+        stats = VizStatsLabel.View(handle: controls.handle)
+        super.init(frame: .zero)
+        camera.toolTip = L("viz.cam.help", en: "Camera: drag to orbit, scroll to pan, pinch to zoom, double-click to reset (keys 1–4)")
+        camera.setAccessibilityLabel(L("viz.cam", en: "Camera"))
+        camera.onPick = { [weak self] k in self?.controls.preset = [VizPreset.foh, .top, .dj, .side][k] }
+        plan.help = L("viz.plan.help", en: "Flat plan view for programming (P)")
+        plan.action = { [weak self] in guard let c = self?.controls else { return }; c.preset = c.current == .plan ? .foh : .plan }
+        haze.setAccessibilityLabel(L("viz.haze", en: "Haze"))
+        haze.onPick = { [weak self] k in self?.controls.haze = VizHaze.allCases[k] }
+        hazeMenu.toolTip = L("viz.haze.help", en: "Haze in the room (changes the preview only)")
+        hazeMenu.items = { [weak self] in
+            guard let c = self?.controls else { return [] }
+            return VizHaze.allCases.map { h in LMenu.item(h.title, checked: h == c.haze) { c.haze = h } }
+        }
+        name.passThrough = true
+        camera.trailing = -0.25; haze.trailing = -0.25   // measured against the SwiftUI strip
+        plan.widthAdjust = -1.5
+        for v in [name, fixtures, camera, plan, rule, hazeLabel, haze, hazeMenu, stats] as [NSView] { addSubview(v) }
+        refresh()
+        obs = PKObservation { [weak self] in self?.refresh() }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func refresh() {
+        let c = controls
+        let cur = c.current
+        name.set((c.venueName ?? "").uppercased())
+        fixtures.set(L("viz.fixtures", en: "{n} fixtures", ["n": c.fixtures]))
+        camera.selected = [VizPreset.foh, .top, .dj, .side].firstIndex(of: cur == .plan ? .foh : cur) ?? 0
+        camera.alphaValue = cur == .plan ? 0.45 : 1
+        plan.face = LFlatButton.Face(title: VizPreset.plan.title, icon: "square.grid.3x3", kind: .outline, active: cur == .plan)
+        haze.selected = VizHaze.allCases.firstIndex(of: c.haze) ?? 0
+        hazeMenu.title = L("viz.haze", en: "Haze") + " · " + c.haze.title
+        hazeMenu.setAccessibilityLabel(L("viz.haze", en: "Haze"))
+        needsLayout = true
+    }
+
+    private var hasVenue: Bool { controls.venueName != nil }
+    private var statsOn: Bool { controls.showStats && !controls.offscreen }
+    private func tracked(_ l: PKLabel) -> CGFloat { l.ideal.width }
+    /// The venue's width (full: name and fixture count).
+    private func venueWidth(_ compact: Bool) -> CGFloat {
+        guard hasVenue else { return 0 }
+        return tracked(name) + (compact ? 0 : Tokens.s3 + fixtures.ideal.width)
+    }
+    /// The controls' width.
+    private func rightWidth(_ compact: Bool) -> CGFloat {
+        let sp = Tokens.s3
+        var w = camera.idealWidth + sp + plan.idealWidth + sp + 1 + sp
+        w += compact ? hazeMenu.idealWidth : tracked(hazeLabel) + sp + haze.idealWidth
+        if statsOn && !compact { w += sp + 92 }
+        return w
+    }
+
+    override func layout() {
+        super.layout()
+        let W = bounds.width, mid = bounds.height / 2
+        let room = W - 2 * Tokens.s4
+        let vf = venueWidth(false), rf = rightWidth(false)
+        compact = !(vf + (vf > 0 ? Tokens.s3 + Tokens.s2 + Tokens.s3 : Tokens.s2) + rf <= room)
+        let sp = Tokens.s3
+        // Venue.
+        show(name, hasVenue); show(fixtures, hasVenue && !compact)
+        var x = Tokens.s4
+        if hasVenue {
+            name.place(in: CGRect(x: x, y: 0, width: tracked(name), height: bounds.height)); x += tracked(name) + sp
+            if !compact { fixtures.place(in: CGRect(x: x, y: 0, width: fixtures.ideal.width, height: bounds.height)) }
+        }
+        // Controls, right-aligned.
+        x = W - Tokens.s4 - rightWidth(compact)
+        place(camera, CGRect(x: x, y: (mid - 11).rounded(), width: camera.idealWidth, height: 22)); x += camera.idealWidth + sp
+        place(plan, CGRect(x: x, y: (mid - 11).rounded(), width: plan.idealWidth, height: 22)); x += plan.idealWidth + sp
+        place(rule, CGRect(x: x, y: (mid - 8).rounded(), width: 1, height: 16)); x += 1 + sp
+        show(hazeMenu, compact); show(hazeLabel, !compact); show(haze, !compact)
+        if compact {
+            place(hazeMenu, CGRect(x: x, y: (mid - 11).rounded(), width: hazeMenu.idealWidth, height: 22)); x += hazeMenu.idealWidth
+        } else {
+            hazeLabel.place(in: CGRect(x: x, y: 0, width: tracked(hazeLabel), height: bounds.height)); x += tracked(hazeLabel) + sp
+            place(haze, CGRect(x: x, y: (mid - 11).rounded(), width: haze.idealWidth, height: 22)); x += haze.idealWidth
+        }
+        show(stats, statsOn && !compact)
+        if statsOn && !compact { place(stats, CGRect(x: x + sp, y: (mid - 7).rounded(), width: 92, height: 14)) }
+    }
+}
+
+/// The compact haze control: "HAZE · MEDIUM ⌄" in a 1 pt tube outline (the SwiftUI Menu label's look), a native
+/// menu under it on click.
+@MainActor final class LHazeMenuButton: PKView {
+    var title = "" { didSet { if title != oldValue { needsDisplay = true; setAccessibilityValue(title) } } }
+    var items: () -> [NSMenuItem] = { [] }
+    private let font = PKFont.label(10)
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.popUpButton)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var chevronW: CGFloat { PKFont.symbol("chevron.down", 8, .semibold)?.size.width ?? 8 }
+    var idealWidth: CGFloat { ceil(PKFont.width(title.uppercased(), font, kern: 1.4) + 1.4 + 4 + chevronW) + 16 }
+
+    override func draw(_ r: NSRect) {
+        let b = bounds
+        PKColor.tube.withAlphaComponent(0.32).setStroke()
+        let o = NSBezierPath(roundedRect: b.insetBy(dx: 0.5, dy: 0.5), xRadius: Tokens.radius - 0.5, yRadius: Tokens.radius - 0.5); o.lineWidth = 1; o.stroke()
+        let tw = PKFont.width(title.uppercased(), font, kern: 1.4) + 1.4
+        PKDraw.text(title.uppercased(), font, color: PKColor.muted, kern: 1.4, x: 8, midY: b.midY)
+        PKDraw.symbol("chevron.down", 8, .semibold, color: PKColor.muted, center: CGPoint(x: 8 + tw + 4 + chevronW / 2, y: b.midY))
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) { open() }
+    override func accessibilityPerformPress() -> Bool { open(); return true }
+    private func open() {
+        let m = NSMenu(); m.autoenablesItems = false
+        for i in items() { m.addItem(i) }
+        m.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.height + 2), in: self)
     }
 }

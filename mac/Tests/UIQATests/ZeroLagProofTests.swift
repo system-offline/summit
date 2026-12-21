@@ -50,7 +50,8 @@ extension UIQA {
     static let frameGateHiddenMs = 1000.0 / 120 + 4
     static let inputP99GateMs = 16.7
     static let menuOpenGateMs = 50.0
-    static let hangMs = 16.0
+    /// [aklight] `SUMMIT_ZEROLAG_HANG_MS=8`: catch (and print the stacks of) shorter stalls while profiling.
+    static let hangMs = Double(ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_HANG_MS"] ?? "") ?? 16.0
     static var env: [String: String] { ProcessInfo.processInfo.environment }
 
     /// The built-in display, awake, 120 Hz (nil: the suite can't prove anything here and says so).
@@ -129,7 +130,6 @@ final class ZLRun {
     var probe: ZLProbe!
     var driver: ZLDriver!
     var dog: MainHangWatchdog!
-    let menuDog = ZLMenuWatchdog(timeout: 2)
     var burner: UIQA.WaveFrameBudgetTests.Burner?
     var activity: NSObjectProtocol?
     var rows: [T.Row] = []
@@ -156,9 +156,10 @@ final class ZLRun {
     // drag / pop-up menu, library context menu, tagging switch, lighting idle (≤ 10.7 ms, 0 dropped). search switch,
     // tree typing, downloads switch, liked context menu passed at 11.0-11.8 ms: kept one more run.
     static let known: [String] = [
-        "controllers scroll", "controllers switch", "controllers typing", "discover switch", "discover typing",
+        "controllers scroll", "controllers switch",   // [akdecks] AppKit Controllers: typing passes (10.3-10.9 ms); switch 13-19 ms (was 258), table scroll 8.5-13.3 ms: one more run
+        "discover switch", "discover typing",
         "downloads switch", "downloads typing", "library scroll", "library switch",   // [aklib] context menu 12.3-16.2 ms (no table redraw now; one frame over on a loaded machine)
-        "library typing", "lighting scroll", "lighting switch", "lighting typing",
+        "library typing", "lighting switch", "lighting typing",   // [aklight] lighting scroll: driven flick 9.4-9.6 ms, 0 dropped (fastrow)
         "liked scroll", "liked switch", "liked typing", "map switch", "map typing", 
         "perform scroll", "perform switch", "perform typing", "playlists context menu",
         "liked context menu",   // [int] union (HEAD kept it; aklib dropped it)
@@ -271,8 +272,8 @@ final class ZLRun {
         driver = ZLDriver(window: h.window, probe: p)
         dog = MainHangWatchdog(threshold: T.hangMs / 1000, period: 0.002)
         dog.start()
-        menuDog.start()   // [aklower] no menu can hang the run
-        defer { menuDog.stop() }
+        // [aklower] No menu can hang the run: the process-wide UIQAMenuWatchdog (UIQAEnv) cancels one idle for 2 s.
+        let menuDogFrom = UIQAMenuWatchdog.log.count
         var l = [Double](repeating: 0, count: 3); getloadavg(&l, 3); load0 = l[0]
         spin(1.5)   // warm-up
 
@@ -286,9 +287,10 @@ final class ZLRun {
         let playing = (0..<4).filter { m.decks[$0].playing }.count
         if playing != 4 { notes.append("only \(playing) of 4 decks were playing at the end") }
         dog.stop()
-        for c in menuDog.cancelled { notes.append(c) }
+        let menuCancelled = Array(UIQAMenuWatchdog.log.dropFirst(menuDogFrom))
+        for c in menuCancelled { notes.append(c) }
         if T.env["SUMMIT_ZEROLAG_REPORT_ONLY"] == nil {
-            #expect(menuDog.cancelled.isEmpty, Comment(rawValue: "menus left open (cancelled after 2 s):\n" + menuDog.cancelled.joined(separator: "\n")))
+            #expect(menuCancelled.isEmpty, Comment(rawValue: "menus left open (cancelled after 2 s):\n" + menuCancelled.joined(separator: "\n")))
         }
         let dir = writeReport()
         let failed = rows.filter { !$0.pass }

@@ -59,6 +59,8 @@ import SwiftUI
     private var panel: LightPanelView?
     private let divider = LightPanelDividerView()
     private let logic = KeptHostingView(rootView: AnyView(EmptyView()))
+    private var behaviour: LightScreenBehaviour?
+    private var linkHost: LightDisplayLinkHost.HostView?
     private let overlay = KeptHostingView(rootView: AnyView(EmptyView()))
 
     private var observation: ShellObservation?
@@ -143,7 +145,8 @@ import SwiftUI
             _ = LightScreenOverlays.shown
         }, apply: { [weak self] in self?.relayout() })
         defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
-            MainActor.assumeIsolated { self?.relayout() }
+            // A defaults write off the main thread posts there (a store saving in a task): hop, don't trap.
+            if Thread.isMainThread { MainActor.assumeIsolated { self?.relayout() } } else { ShellRunLoop.next { self?.relayout() } }
         }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -155,11 +158,26 @@ import SwiftUI
     /// so the update is run here, in this pass, while the view is still in the hierarchy unhidden (not drawn: the
     /// pass ends hidden).
     func setScreenActive(_ on: Bool) {
+        var t = CACurrentMediaTime()
+        var parts: [String] = []
+        func mark(_ n: String) {
+            guard Self.diag else { return }
+            let now = CACurrentMediaTime(); parts.append(String(format: "%@ %.1f", n, (now - t) * 1000)); t = now
+        }
         screenActive = on
         state.active = on
+        mark("state")
+        behaviour?.setActive(on)
+        mark("behaviour")
+        linkHost?.setActive(on)
+        mark("link")
         bar?.setActive(on)   // [aklight2] polls and frame sinks
+        mark("bar")
         status?.setActive(on)
+        mark("status")
         decks?.setActive(on)
+        mark("decks")
+        if Self.diag { FileHandle.standardError.write(Data(("[light] active \(on): " + parts.joined(separator: ", ") + "\n").utf8)) }
         guard !on else { return }
         let was = isHidden
         isHidden = false
@@ -182,10 +200,18 @@ import SwiftUI
         // [aklight2] A step returning `more` runs again on the next pass. Built hidden (prewarm), the bar and the deck
         // row come in small pieces: LightPrewarm's first-touch atoms, then one control group / deck per pass.
         let steps: [(String, @MainActor (LightScreenView) -> (NSView?, Bool))] = [
-            ("logic", { s in   // the screen's behaviour (sheets, shown / hidden) first
-                s.logic.rootView = s.wrap(Color.clear.frame(width: 1, height: 1)
-                    .background(LightDisplayLinkHost().frame(width: 1, height: 1))
-                    .modifier(LightScreenLogic()))
+            ("logic", { s in   // the screen's behaviour (AppKit observations) and the display-link claim
+                let b = LightScreenBehaviour(app: s.model)
+                s.behaviour = b
+                let link = LightDisplayLinkHost.HostView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+                link.setActive(s.screenActive)   // before it reaches the window: no claim while built hidden
+                s.addSubview(link, positioned: .below, relativeTo: s.logic)
+                s.linkHost = link
+                b.setActive(s.screenActive)
+                return (nil, false)
+            }),
+            ("sheet", { s in   // the Generate sheet's 1 pt SwiftUI host
+                s.logic.rootView = s.wrap(LightGenerateSheetHost())
                 return (s.logic, false)
             }),
             ("bar", { s in   // [aklight2] AppKit
@@ -261,7 +287,7 @@ import SwiftUI
             }
             let t1 = CACurrentMediaTime()
             if name == "panel", let p = self.panel {
-                self.pending.insert(contentsOf: p.buildSteps.map { n, f in (n, { s in f(p); return (p, false) }) }, at: 0)
+                self.pending.insert(contentsOf: p.buildSteps.map { n, f in (n, { s in f(p); let skip = p.noLayoutOnce; p.noLayoutOnce = false; return (skip ? nil : p, false) }) }, at: 0)
             }
             self.key = nil   // place the new region
             self.relayout()
@@ -277,6 +303,12 @@ import SwiftUI
             if hidden { self.isHidden = true }
             Self.buildMs.append(((hidden ? "prewarm " : "") + name, (CACurrentMediaTime() - t0) * 1000))
             if last { Self.prewarmed = hidden; LightPrewarm.running = false }
+            if last, Self.diag {
+                func count(_ v: NSView) -> Int { 1 + v.subviews.reduce(0) { $0 + count($1) } }
+                let parts = [("bar", self.bar), ("decks", self.decks), ("stage", self.stage), ("timeline", self.timeline),
+                             ("status", self.status), ("panel", self.panel), ("videos", self.videos)] as [(String, NSView?)]
+                FileHandle.standardError.write(Data(("[light] views: total \(count(self)), " + parts.map { "\($0.0) \($0.1.map(count) ?? 0)" }.joined(separator: ", ") + "\n").utf8))
+            }
             if last, ProcessInfo.processInfo.environment["SUMMIT_LAUNCH_LOG"] != nil {   // [aklight2]
                 let long = Self.buildMs.filter { $0.1 > 4 }.map { String(format: "%@ %.1f", $0.0, $0.1) }
                 FileHandle.standardError.write(Data(String(format: "[launch] lighting built%@: %d passes, worst %.1f ms; over 4 ms: %@; atoms over 2 ms: %@\n",
@@ -543,10 +575,11 @@ final class LightPanelDividerView: NSView {
             p.frame = CGRect(x: 0, y: 0, width: 420, height: 700)
             p.layoutSubtreeIfNeeded()
         }
-        // The stage strip's SwiftUI types (their first instance is most of a strip leaf's cost).
+        // The stage strip and the Off card's SwiftUI types (first instances).
         let c = LightStageControls()
-        for (n, v) in [("strip", AnyView(LStageStripControls(controls: c, compact: false))), ("strip·", AnyView(LStageStripControls(controls: c, compact: true))),
-                       ("venue", AnyView(LStageVenue(controls: c, compact: false))), ("off card", AnyView(LightOffCard().frame(width: 452)))] {
+        t("strip") { let v = LStageStripView(controls: c); v.frame = CGRect(x: 0, y: 0, width: 900, height: 38); v.layoutSubtreeIfNeeded()
+            if let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: r) } }
+        for (n, v) in [("off card", AnyView(LightOffCard().frame(width: 452)))] {
             t(n) {
                 let h = NSHostingView(rootView: v.environment(\.screenActive, false).environment(\.uiAnchorsOff, true))
                 h.frame = CGRect(x: 0, y: 0, width: 600, height: 40); h.layoutSubtreeIfNeeded(); _ = h.fittingSize
