@@ -407,6 +407,16 @@ inline float3 aces(float3 x) {
     return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
 }
 
+// [redfix] Never less saturated than the light: per-channel ACES lets a clipping red stop while its small blue /
+// green keep climbing (a bright red or crimson rig turned pink / magenta); tone-mapping the brightest channel and
+// scaling the colour keeps the hue but lifts dim channels out of the toe (a red-lit truss read grey). Each channel
+// takes the lower of the two: the brightest channel is the same in both, the others never catch up with it.
+inline float3 tonemap(float3 x) {
+    float m = max(max(x.r, x.g), x.b);
+    if (m <= 1e-6) return float3(0.0);
+    return min(aces(x), x * (aces(float3(m)).x / m));
+}
+
 inline float3 toSRGB(float3 c) {
     return select(1.055 * pow(c, 1.0 / 2.4) - 0.055, c * 12.92, c <= 0.0031308);
 }
@@ -429,7 +439,7 @@ fragment half4 compositeFrag(FOut in [[stage_in]],
     // subtle vignette
     float2 q = uv - 0.5;
     c *= 1.0 - 0.32 * dot(q, q) * 2.0;
-    float3 m = aces(c);
+    float3 m = tonemap(max(c, 0.0));
     m = toSRGB(m);
     // dither (kills banding in dark haze gradients)
     float n = fract(52.9829189 * fract(dot(in.pos.xy, float2(0.06711056, 0.00583715))));

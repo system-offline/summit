@@ -426,7 +426,8 @@ fn map_value(v: &mut Value, f: &dyn Fn(Color, bool) -> Color, bar: bool) {
 
 /// Recolour every cue of `show` into the theme (`roles` per track): cue colours, fades, and every
 /// colour inside effects; a rainbow becomes a chase through the theme's hues, a pixel pattern
-/// without colours gets them. Levels, timing and effects stay. Idempotent.
+/// without colours gets them; a generated build keeps the theme's colours (no wash to white). Levels,
+/// timing and effects stay. Idempotent.
 pub fn lock(show: &mut Show, m: &Mapping, roles: &[Role]) {
     for (ti, tr) in show.tracks.iter_mut().enumerate() {
         let r = roles.get(ti).copied().unwrap_or(Role::Both);
@@ -454,6 +455,13 @@ pub fn lock(show: &mut Show, m: &Mapping, roles: &[Role]) {
                     if let Ok(n) = serde_json::from_value(v) {
                         *e = n;
                     }
+                }
+            }
+            // a generated build's wash to white would turn the theme's colour into a pastel (red →
+            // pink): a theme holds its colours, white stays punctuation (the strobe flashes, the hit)
+            if let Some(crate::show::Effect::Build(bp)) = &mut c.effect {
+                if !bp.user {
+                    bp.desaturate = 0.0;
                 }
             }
         }

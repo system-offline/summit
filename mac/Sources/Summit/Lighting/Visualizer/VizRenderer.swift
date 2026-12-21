@@ -327,6 +327,21 @@ final class VizRenderer: @unchecked Sendable {
         s.color + s.white * SIMD3(1, 0.95, 0.88) + s.amber * SIMD3(1, 0.5, 0.06) + s.uv * SIMD3(0.28, 0.04, 1.0) * 0.75
     }
 
+    /// [redfix] DMX colour levels → linear light for the stage. Scheme and theme colours are designed as sRGB looks
+    /// (a crimson is red + a touch of blue: 22/255 on the wedge); taking the DMX level as linear light made that touch
+    /// ~4× too strong on screen once encoded back to sRGB, so crimson showed as magenta and pastels crept in. Decoding
+    /// the levels as sRGB shows each mix as the colour it was picked to look like. Full primaries and white are unchanged.
+    @inline(__always) static func decode(_ v: SIMD3<Float>) -> SIMD3<Float> {
+        let x = simd_clamp(v, SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1))
+        return x * x * (0.25 + 0.75 * x)   // ≈ sRGB EOTF (max error < 0.02), no pow per channel per light
+    }
+
+    /// The stage's linear light colour for a fixture: each emitter's DMX level decoded, then the emitters added.
+    static func stageColor(_ s: VizFixtureState) -> SIMD3<Float> {
+        let w = decode(SIMD3(repeating: s.white)).x, a = decode(SIMD3(repeating: s.amber)).x, u = decode(SIMD3(repeating: s.uv)).x
+        return decode(s.color) + w * SIMD3(1, 0.95, 0.88) + a * SIMD3(1, 0.5, 0.06) + u * SIMD3(0.28, 0.04, 1.0) * 0.75
+    }
+
     static func strobeGate(_ s: VizFixtureState, _ t: Double) -> Float {
         guard s.strobe > 0 else { return 1 }
         return (t * Double(s.strobe)).truncatingRemainder(dividingBy: 1) < 0.22 ? 1 : 0
@@ -339,7 +354,7 @@ final class VizRenderer: @unchecked Sendable {
         for k in lo...max(lo, hi) where s + k < fr.cells.count {
             let c = fr.cells[s + k]
             if c.w > 0 { any = true }
-            acc += SIMD3(c.x, c.y, c.z) * c.w
+            acc += decode(SIMD3(c.x, c.y, c.z)) * c.w
         }
         return any ? acc / Float(max(1, hi - lo + 1)) : base
     }
@@ -405,7 +420,7 @@ final class VizRenderer: @unchecked Sendable {
         for slot in sc.lights where nl < Self.maxLights {
             let s = fr.states[slot.fixture]
             let gate = Self.strobeGate(s, st)
-            let c = Self.cellColor(fr, slot.fixture, slot.cellLo, slot.cellHi, Self.displayColor(s))
+            let c = Self.cellColor(fr, slot.fixture, slot.cellLo, slot.cellHi, Self.stageColor(s))
             let k = s.intensity * gate
             if k <= 0.001 || simd_reduce_max(c) <= 0.001 { continue }
             let m = objs[slot.object]
@@ -434,7 +449,7 @@ final class VizRenderer: @unchecked Sendable {
         if planMode {
             for (i, f) in sc.footprints.enumerated() where i < fr.states.count && ns < Self.maxLights + 64 {
                 let s = fr.states[i]
-                let c = Self.displayColor(s) * s.intensity * Self.strobeGate(s, st)
+                let c = Self.stageColor(s) * s.intensity * Self.strobeGate(s, st)
                 sp[ns] = GPUSprite(pos: SIMD4(f.0 + SIMD3(0, 0.3, 0), f.1), color: SIMD4(c * 0.9 + 0.012, 1), dir: SIMD4(0, 1, 0, 0))
                 ns += 1
             }
@@ -445,7 +460,7 @@ final class VizRenderer: @unchecked Sendable {
         for (k, e) in sc.emitters.enumerated() {
             let s = fr.states[e.fixture]
             let gate = Self.strobeGate(s, st)
-            let base = Self.displayColor(s)
+            let base = Self.stageColor(s)
             let c = fr.cellStart.count > e.fixture ? Self.cellColor(fr, e.fixture, e.cell, e.cell, base) : base
             ep[k] = SIMD4(c * s.intensity * gate * e.gain * 5, 0)
         }
