@@ -47,6 +47,14 @@ extension UIQA {
         // body; the BPM and tempo readouts are live labels (`peekBPM` / `peekRate`), tracked readers use `knobs(d).effectiveBPM`.
         final class Fired: @unchecked Sendable { var names = Set<String>() }
         let fired = Fired()
+        // The decks must have a BPM to start from (an earlier suite may have left them empty or still loading).
+        let ready = Date().addingTimeInterval(5)
+        while (0..<4).contains(where: { m.decks[$0].effectiveBPM == nil }) && Date() < ready {
+            for d in 0..<4 where !m.decks[d].loaded { try await m.loadFileForTesting(TestAudio.wav(), deck: d, id: "t\(d)") }
+            m.wake(); h.pump(0.1)
+        }
+        try #require((0..<4).allSatisfy { m.decks[$0].effectiveBPM != nil },
+                     "decks without a BPM before the test: \((0..<4).map { "\(m.decks[$0].loaded)/\(String(describing: m.decks[$0].effectiveBPM))" })")
         let bpm0 = (0..<4).map { m.decks[$0].effectiveBPM }
         for d in 0..<4 {
             let b = m.decks.knobs(d)
