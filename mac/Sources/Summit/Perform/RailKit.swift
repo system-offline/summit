@@ -393,8 +393,19 @@ final class RailMenuItem: NSMenuItem {
 /// [aklower] Runs `block` on the main run loop in every common mode (menu tracking, live resize, a nested run loop
 /// spun from inside a main-queue job), unlike `DispatchQueue.main.async`, which waits for the main queue to drain.
 /// Thread-safe; wakes the main run loop.
-func onMainLoop(_ block: @escaping @MainActor () -> Void) {
+nonisolated(unsafe) let onMainLoopDiag = ProcessInfo.processInfo.environment["AKLOWER_DIAG"] != nil
+func onMainLoop(_ file: StaticString = #fileID, _ line: UInt = #line, _ block: @escaping @MainActor () -> Void) {
     let main = CFRunLoopGetMain()
+    if onMainLoopDiag {   // AKLOWER_DIAG: blocks over 1 ms, with where they were queued
+        CFRunLoopPerformBlock(main, CFRunLoopMode.commonModes.rawValue) {
+            let t0 = CACurrentMediaTime()
+            MainActor.assumeIsolated(block)
+            let ms = (CACurrentMediaTime() - t0) * 1000
+            if ms > 1 { print(String(format: "[aklower] onMainLoop %@:%d %.2f ms", "\(file)", line, ms)) }
+        }
+        CFRunLoopWakeUp(main)
+        return
+    }
     CFRunLoopPerformBlock(main, CFRunLoopMode.commonModes.rawValue) { MainActor.assumeIsolated(block) }
     CFRunLoopWakeUp(main)
 }
@@ -403,6 +414,8 @@ func onMainLoop(_ block: @escaping @MainActor () -> Void) {
 /// row view only: NSTableView's own `menu(for:)` re-displays the whole table for it. Gone when the menu closes.
 @MainActor enum ContextRing {
     private static weak var shown: CALayer?
+    /// Tests: the ring on screen.
+    static var shownLayer: CALayer? { shown }
     private static var token: NSObjectProtocol?
     /// Tests / screenshots: a view instead of a bare layer (`cacheDisplay` draws views, not added layers).
     nonisolated(unsafe) static var asView = false

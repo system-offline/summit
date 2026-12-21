@@ -444,6 +444,7 @@ final class ZLMenuScript {
         guard let e = driver.key(.keyDown, k) else { return }
         pendingKey = (now, kind, menu, menu.highlightedItem)
         lastKey = now
+        ZLMenuWatchdog.touch()
         keys += 1
         if Self.debug { print("[zerolag-menu] key \(kind) depth \(stack.count) items \(menu.items.count) hl \(menu.highlightedItem?.title ?? "-")") }
         NSApp.postEvent(e, atStart: false)
@@ -518,5 +519,57 @@ final class ZLMenuScript {
         } else {
             press(ZLDriver.escape, kind: 3, menu: m)
         }
+    }
+}
+
+/// [aklower] No menu can hang the run: every menu that starts tracking (a pop-up, a pull-down's `popUp`, a context
+/// menu, opened by a scenario on purpose or by a stray click) is cancelled when nothing has happened in it for
+/// `timeout` seconds — the menu script's keys and every begin / end of tracking count as activity. A common-mode
+/// timer, so it fires inside the menu's own tracking loop. Each cancel is recorded (`cancelled`): the run fails.
+@MainActor
+final class ZLMenuWatchdog {
+    static var current: ZLMenuWatchdog?
+    let timeout: Double
+    private(set) var cancelled: [String] = []
+    private var tracking: [NSMenu] = []
+    private var last = CACurrentMediaTime()
+    private var timer: Timer?
+    private var tokens: [NSObjectProtocol] = []
+
+    init(timeout: Double = 2) { self.timeout = timeout }
+
+    func start() {
+        Self.current = self
+        let nc = NotificationCenter.default
+        tokens.append(nc.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { [weak self] n in
+            MainActor.assumeIsolated { if let m = n.object as? NSMenu { self?.tracking.append(m) }; self?.touch() }
+        })
+        tokens.append(nc.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil) { [weak self] n in
+            MainActor.assumeIsolated { if let m = n.object as? NSMenu { self?.tracking.removeAll { $0 === m } }; self?.touch() }
+        })
+        let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.check() } }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    func stop() {
+        timer?.invalidate(); timer = nil
+        for t in tokens { NotificationCenter.default.removeObserver(t) }
+        tokens = []
+        if Self.current === self { Self.current = nil }
+    }
+
+    /// Something happened in the open menu (a key, a submenu).
+    func touch() { last = CACurrentMediaTime() }
+    static func touch() { current?.touch() }
+
+    private func check() {
+        guard let root = tracking.first, CACurrentMediaTime() - last > timeout else { return }
+        let what = root.items.prefix(3).map(\.title).joined(separator: ", ")
+        cancelled.append(String(format: "menu [%@…] (%d items) still open with no activity for %.0f s: cancelled", what, root.items.count, timeout))
+        print("zerolag: \(cancelled.last!)")
+        for m in tracking.reversed() { m.cancelTrackingWithoutAnimation() }
+        tracking.removeAll()
+        touch()
     }
 }
