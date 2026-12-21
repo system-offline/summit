@@ -602,6 +602,7 @@ final class LightPanelDividerView: NSView {
         t("status") { let s = LightStatusView(); s.frame = CGRect(x: 0, y: 0, width: 900, height: 28); s.layoutSubtreeIfNeeded() }
         t("browser pane") {
             let p = PerformBrowserPaneView(model: PerformModel.shared, state: PerformBrowserState())
+            p.launchLabel = "lighting warm-up pane"
             p.sidebarShown = false
             p.frame = CGRect(x: 0, y: 0, width: 420, height: 700)
             p.layoutSubtreeIfNeeded()

@@ -167,6 +167,7 @@ import SwiftUI
         guard browserPane == nil, madePane == nil else { return }
         // [aklower] Perform's AppKit browser pane (no playlists list here: the menu above picks the list)
         let pane = PerformBrowserPaneView(model: PerformModel.shared, state: browserState)
+        pane.launchLabel = "lighting panel pane"
         pane.sidebarShown = false
         pane.showsTitle = false   // as before (showTitle: false): the playlist menu above names the list
         pane.playOnActivate = true

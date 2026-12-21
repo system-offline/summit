@@ -445,6 +445,8 @@ final class PerformBrowserPaneView: RailBox {
 
     private var recordsLaunch = false
     private var launchRecords = 0
+    /// [trims2] The name its first refreshes go into Prewarm's log under (launch-gate prints them).
+    var launchLabel = "browser pane"
 
     private var scheduled = false
     func scheduleRefresh() {
@@ -462,7 +464,7 @@ final class PerformBrowserPaneView: RailBox {
             if Self.diag { print(String(format: "[aklower] pane refresh %.2f ms", ms)) }
             // [trims2] Perform's pane: its first refreshes (into the window at launch, the first rows landing) are
             // launch work outside Prewarm's queue; launch-gate counts them through the log.
-            if recordsLaunch, launchRecords < 4 { launchRecords += 1; Prewarm.record("perform pane refresh \(launchRecords)", ms) }
+            if recordsLaunch, launchRecords < 4 { launchRecords += 1; Prewarm.record("\(launchLabel) refresh \(launchRecords)", ms) }
         }
         withObservationTracking { apply() } onChange: { [weak self] in
             onMainLoop { self?.scheduleRefresh() }

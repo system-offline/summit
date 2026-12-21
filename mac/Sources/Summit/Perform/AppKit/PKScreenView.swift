@@ -75,6 +75,7 @@ import SwiftUI
             lowerSlot = lower
         } else {
             let pane = PerformBrowserPaneView(model: model, state: browser)
+            pane.launchLabel = "perform pane"
             pane.ui = ui
             pane.app = state.app; pane.library = state.app?.library; pane.playlists = state.app?.playlists
             pane.makePanel = { [weak state, weak ui, model] in
