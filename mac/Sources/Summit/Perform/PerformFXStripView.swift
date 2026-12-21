@@ -511,10 +511,13 @@ final class PerformFXStripView: RailBox {
 /// `UserDefaults.standard` re-evaluates every `@AppStorage` view in the window (measured: 20 SwiftUI bodies + 2
 /// whole-window layouts per write, whatever the key), a suite write costs nothing.
 @MainActor enum FastPrefs {
-    static let store = UserDefaults(suiteName: (Bundle.main.bundleIdentifier ?? "summit") + ".fastprefs") ?? .standard
+    /// [aklight] The app's bundle id; a bare build (no bundle: snapshots, the launch gate) its process name, so a
+    /// binary run under its own name doesn't share "summit.fastprefs" with every other agent's bare run.
+    nonisolated static let suite = (Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName.lowercased()) + ".fastprefs"
+    static let store = UserDefaults(suiteName: FastPrefs.suite) ?? .standard
     /// A value from FastPrefs, else the old standard key (read once: where it lived before).
     nonisolated static func read<T>(_ key: String) -> T? {
-        let s = UserDefaults(suiteName: (Bundle.main.bundleIdentifier ?? "summit") + ".fastprefs")
+        let s = UserDefaults(suiteName: FastPrefs.suite)
         return (s?.object(forKey: key) as? T) ?? (UserDefaults.standard.object(forKey: key) as? T)
     }
     /// Tests (UIQAState.reset): forget everything.

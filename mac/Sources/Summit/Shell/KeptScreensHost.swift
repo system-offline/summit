@@ -94,7 +94,8 @@ struct KeptScreensHost: NSViewRepresentable {
         /// screen's controls on top of the shown one. Drop anything inside a veiled screen here.
         override func accessibilityChildren() -> [Any]? {
             guard Self.softHide, let all = super.accessibilityChildren() else { return super.accessibilityChildren() }
-            let veiled = subviews.filter { NSView.isVeiled($0) }
+            // Veiled screens, and veiled parts inside shown ones ([aklight] Library's kept panes).
+            let veiled = NSView.veiledViews.filter { $0.isDescendant(of: self) }
             guard !veiled.isEmpty else { return all }
             func inside(_ e: Any) -> Bool {
                 var o: Any? = e
@@ -356,6 +357,8 @@ extension NSView {
     /// [akshell] Weak: a set of ObjectIdentifiers outlived its views, and a new view at a freed one's address (a closed
     /// window's screen) read as veiled (UI QA "no nav.settings": the new sidebar's row inside a "veiled" view).
     private static let veils = NSHashTable<NSView>.weakObjects()
+    /// [aklight] The views veiled now (screens, and kept panes inside screens).
+    static var veiledViews: [NSView] { veils.allObjects }
     /// [aklight] A kept screen hidden by alpha (SUMMIT_SOFT_HIDE): not drawn by the render server (opacity 0), out of
     /// hit testing (the container), out of accessibility.
     static func veiled(_ v: NSView, _ on: Bool) {

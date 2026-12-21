@@ -333,8 +333,8 @@ struct LStageDarkText: View {
             return VizHaze.allCases.map { h in LMenu.item(h.title, checked: h == c.haze) { c.haze = h } }
         }
         name.passThrough = true
-        camera.trailing = -0.25; haze.trailing = -0.25   // measured against the SwiftUI strip
-        plan.widthAdjust = -1.5
+        camera.trailing = 0; haze.trailing = -0.5   // measured against the SwiftUI strip (built at its final size, 100 % crops)
+        plan.widthAdjust = -1.5; plan.gapAdjust = 1.5
         for v in [name, fixtures, camera, plan, rule, hazeLabel, haze, hazeMenu, stats] as [NSView] { addSubview(v) }
         refresh()
         obs = PKObservation { [weak self] in self?.refresh() }
@@ -358,6 +358,8 @@ struct LStageDarkText: View {
     private var hasVenue: Bool { controls.venueName != nil }
     private var statsOn: Bool { controls.showStats && !controls.offscreen }
     private func tracked(_ l: PKLabel) -> CGFloat { l.ideal.width }
+    /// "HAZE" and its gap, 0.5 pt less than its label's ideal (measured against the SwiftUI strip).
+    private var hazeLabelW: CGFloat { tracked(hazeLabel) - 0.5 }
     /// The venue's width (full: name and fixture count).
     private func venueWidth(_ compact: Bool) -> CGFloat {
         guard hasVenue else { return 0 }
@@ -367,7 +369,7 @@ struct LStageDarkText: View {
     private func rightWidth(_ compact: Bool) -> CGFloat {
         let sp = Tokens.s3
         var w = camera.idealWidth + sp + plan.idealWidth + sp + 1 + sp
-        w += compact ? hazeMenu.idealWidth : tracked(hazeLabel) + sp + haze.idealWidth
+        w += compact ? hazeMenu.idealWidth : hazeLabelW + sp + haze.idealWidth
         if statsOn && !compact { w += sp + 92 }
         return w
     }
@@ -376,6 +378,10 @@ struct LStageDarkText: View {
         super.layout()
         let W = bounds.width, mid = bounds.height / 2
         let room = W - 2 * Tokens.s4
+        // [aklight] Each x on the device-pixel grid from the width alone (as SwiftUI places views): the same at any
+        // size history (built at its final size, or resized into it).
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        func r(_ x: CGFloat) -> CGFloat { (x * scale).rounded() / scale }
         let vf = venueWidth(false), rf = rightWidth(false)
         compact = !(vf + (vf > 0 ? Tokens.s3 + Tokens.s2 + Tokens.s3 : Tokens.s2) + rf <= room)
         let sp = Tokens.s3
@@ -383,23 +389,23 @@ struct LStageDarkText: View {
         show(name, hasVenue); show(fixtures, hasVenue && !compact)
         var x = Tokens.s4
         if hasVenue {
-            name.place(in: CGRect(x: x, y: 0, width: tracked(name), height: bounds.height)); x += tracked(name) + sp
-            if !compact { fixtures.place(in: CGRect(x: x, y: 0, width: fixtures.ideal.width, height: bounds.height)) }
+            name.place(in: CGRect(x: r(x), y: 0, width: tracked(name), height: bounds.height)); x += tracked(name) + sp
+            if !compact { fixtures.place(in: CGRect(x: r(x - 0.5), y: 0, width: fixtures.ideal.width, height: bounds.height)) }
         }
         // Controls, right-aligned.
         x = W - Tokens.s4 - rightWidth(compact)
-        place(camera, CGRect(x: x, y: (mid - 11).rounded(), width: camera.idealWidth, height: 22)); x += camera.idealWidth + sp
-        place(plan, CGRect(x: x, y: (mid - 11).rounded(), width: plan.idealWidth, height: 22)); x += plan.idealWidth + sp
-        place(rule, CGRect(x: x, y: (mid - 8).rounded(), width: 1, height: 16)); x += 1 + sp
+        place(camera, CGRect(x: r(x), y: (mid - 11).rounded(), width: camera.idealWidth, height: 22)); x += camera.idealWidth + sp
+        place(plan, CGRect(x: r(x), y: (mid - 11).rounded(), width: plan.idealWidth, height: 22)); x += plan.idealWidth + sp
+        place(rule, CGRect(x: r(x), y: (mid - 8).rounded(), width: 1, height: 16)); x += 1 + sp
         show(hazeMenu, compact); show(hazeLabel, !compact); show(haze, !compact)
         if compact {
-            place(hazeMenu, CGRect(x: x, y: (mid - 11).rounded(), width: hazeMenu.idealWidth, height: 22)); x += hazeMenu.idealWidth
+            place(hazeMenu, CGRect(x: r(x), y: (mid - 11).rounded(), width: hazeMenu.idealWidth, height: 22)); x += hazeMenu.idealWidth
         } else {
-            hazeLabel.place(in: CGRect(x: x, y: 0, width: tracked(hazeLabel), height: bounds.height)); x += tracked(hazeLabel) + sp
-            place(haze, CGRect(x: x, y: (mid - 11).rounded(), width: haze.idealWidth, height: 22)); x += haze.idealWidth
+            hazeLabel.place(in: CGRect(x: r(x), y: 0, width: hazeLabelW, height: bounds.height)); x += hazeLabelW + sp
+            place(haze, CGRect(x: r(x), y: (mid - 11).rounded(), width: haze.idealWidth, height: 22)); x += haze.idealWidth
         }
         show(stats, statsOn && !compact)
-        if statsOn && !compact { place(stats, CGRect(x: x + sp, y: (mid - 7).rounded(), width: 92, height: 14)) }
+        if statsOn && !compact { place(stats, CGRect(x: r(x + sp), y: (mid - 7).rounded(), width: 92, height: 14)) }
     }
 }
 

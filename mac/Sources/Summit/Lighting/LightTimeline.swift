@@ -120,6 +120,9 @@ struct LightTimeline: View {
     var compact: Bool
     /// [aklight] Built ahead in two passes (each under the 4 ms prewarm step): the header first, then the rest.
     var headerOnly = false
+    /// [aklight] The empty state drawn by AppKit (LightScreenView's `LKEmptyState` over this space): what it should say,
+    /// nil when it isn't shown. Nil here: the SwiftUI EmptyState (the SwiftUI screen).
+    var appKitEmpty: ((LightTimelineEmpty?) -> Void)? = nil
     @Environment(LibraryStore.self) private var library
     @State private var doc: LightShowDoc?
     @State private var loadedKey = ""
@@ -146,6 +149,12 @@ struct LightTimeline: View {
                 lanes(doc, id: id)
                 whyLine(doc)
                 if let t = pickedT { momentLine(doc, t: t) }
+            } else if let report = appKitEmpty {
+                let e = LightTimelineEmpty(pick: m.selectedID == nil, message: m.selectedID.map { noShowWhy($0) })
+                Color.clear.frame(maxHeight: .infinity)
+                    .onAppear { report(e) }
+                    .onChange(of: e) { _, v in report(v) }
+                    .onDisappear { report(nil) }
             } else {
                 EmptyState(m.selectedID == nil ? L("light.tl.pick", en: "Pick a track on the right to see its show")
                                                : L("light.tl.noshow", en: "This track has no light show yet"),
@@ -764,4 +773,96 @@ private extension Array {
 
 private extension Sequence where Element: Hashable {
     func uniqued() -> [Element] { var seen = Set<Element>(); return filter { seen.insert($0).inserted } }
+}
+
+/// [aklight] The timeline's empty state, as the AppKit `LKEmptyState` shows it: pick a track, or this track has no show
+/// (why, and Generate…). Its first layout was most of the timeline's prebuild pass in SwiftUI.
+struct LightTimelineEmpty: Equatable {
+    var pick: Bool
+    /// The no-show reason (`noShowWhy`); nil when no track is picked.
+    var message: String?
+}
+
+/// [aklight] SummitUI `EmptyState` for the timeline in AppKit (drawn; the Generate… button an `LKButton`): the glowing
+/// symbol, the uppercase title, the message (centred, up to 380 pt) and the action, 12 pt apart, centred in the view.
+@MainActor final class LTimelineEmptyView: PKView {
+    private var e: LightTimelineEmpty?
+    private let button = LKButton(L("light.generate", en: "Generate…"), kind: .primary)
+    private let titleFont = PKFont.label(13), msgFont = PKFont.body(12.5)
+    /// Nudges measured against the SwiftUI EmptyState (100 % crops).
+    static var tune: (title: CGFloat, message: CGFloat, glowA: CGFloat, glowR: CGFloat) = {
+        let v = (ProcessInfo.processInfo.environment["LIGHT_TLE_TUNE"] ?? "").split(separator: ",").compactMap { Double($0) }.map { CGFloat($0) }
+        return v.count == 4 ? (v[0], v[1], v[2], v[3]) : (0.5, 0.5, 0.6, 15)
+    }()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        button.action = { let m = LightModel.shared; if let id = m.selectedID { m.askGenerate([id]) } }
+        button.isHidden = true
+        addSubview(button)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+
+    func set(_ v: LightTimelineEmpty) {
+        guard v != e else { return }
+        e = v
+        button.isHidden = v.pick
+        setAccessibilityLabel(title)
+        needsLayout = true; needsDisplay = true
+    }
+    private var title: String {
+        e?.pick != false ? L("light.tl.pick", en: "Pick a track on the right to see its show") : L("light.tl.noshow", en: "This track has no light show yet")
+    }
+    private var message: String {
+        e?.pick != false ? L("light.tl.pickMsg", en: "Sections, looks and the reasons behind them appear here.") : (e?.message ?? "")
+    }
+    private var msgAttr: NSAttributedString {
+        let p = NSMutableParagraphStyle(); p.alignment = .center
+        return NSAttributedString(string: message, attributes: [.font: msgFont, .foregroundColor: PKColor.muted, .paragraphStyle: p])
+    }
+    private var msgW: CGFloat { min(380, max(0, bounds.width - 64)) }
+    private var msgH: CGFloat { message.isEmpty ? 0 : ceil(msgAttr.boundingRect(with: CGSize(width: msgW, height: 1000), options: [.usesLineFragmentOrigin]).height) }
+    private var iconH: CGFloat { PKFont.symbol("timeline.selection", 26, .light)?.size.height ?? 26 }
+    /// The column's top (y of the icon).
+    private var top: CGFloat {
+        let hasMsg = !message.isEmpty, act = !button.isHidden
+        let total = iconH + 12 + PKFont.lineHeight(titleFont) + (hasMsg ? 12 + msgH : 0) + (act ? 12 + 4 + 28 : 0)
+        return ((bounds.height - total) / 2).rounded()
+    }
+
+    override func layout() {
+        super.layout()
+        guard !button.isHidden else { return }
+        let y = top + iconH + 12 + PKFont.lineHeight(titleFont) + (message.isEmpty ? 0 : 12 + msgH) + 12 + 4
+        let bw = button.width
+        button.frame = CGRect(x: ((bounds.width - bw) / 2).rounded(), y: y, width: bw, height: 28)
+    }
+
+    override func draw(_ r: NSRect) {
+        guard e != nil else { return }
+        let W = bounds.width
+        var y = top
+        NSGraphicsContext.saveGraphicsState()
+        let sh = NSShadow(); sh.shadowColor = PKColor.sign.withAlphaComponent(Self.tune.glowA); sh.shadowBlurRadius = Self.tune.glowR; sh.shadowOffset = .zero; sh.set()
+        // On the device-pixel grid (PKDraw rounds to whole points); measured: SwiftUI draws it 0.5 pt lower.
+        let sc = window?.backingScaleFactor ?? 2
+        func px(_ v: CGFloat) -> CGFloat { (v * sc).rounded() / sc }
+        if let img = PKFont.symbol("timeline.selection", 26, .light) {
+            let s = img.size
+            PKDraw.tinted(img, PKColor.sign).draw(in: CGRect(x: px((W - s.width) / 2), y: px(y + (iconH - s.height) / 2 + 0.5), width: s.width, height: s.height))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        y += iconH + 12
+        let t = title.uppercased(), th = PKFont.lineHeight(titleFont)
+        let tw = PKFont.width(t, titleFont, kern: 1.6)
+        NSAttributedString(string: t, attributes: PKFont.attrs(titleFont, kern: 1.6, color: PKColor.tube))
+            .draw(with: CGRect(x: ((W - tw) / 2).rounded(), y: px(y + Self.tune.title), width: 10_000, height: th), options: [.usesLineFragmentOrigin])
+        y += th + 12
+        if !message.isEmpty {
+            msgAttr.draw(with: CGRect(x: ((W - msgW) / 2).rounded(), y: y + Self.tune.message, width: msgW, height: msgH + 4), options: [.usesLineFragmentOrigin])
+        }
+    }
 }
