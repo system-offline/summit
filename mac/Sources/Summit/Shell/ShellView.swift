@@ -375,28 +375,23 @@ final class SidebarDividerView: NSView {
     /// mouse event doesn't fit a 120 Hz frame (SwiftUI screens 35-45 ms; AppKit Perform 24 ms optimized, Dec 2026).
     /// Live content (waveforms, meters) keeps running meanwhile.
     var frozen = false { didSet { if !frozen, oldValue { needsLayout = true } } }
-    /// [aklight] `ShellScreens.prewarm`: once the library is in, each listed screen is built hidden at the next moment
-    /// with no user input for `ShellScreens.prewarmIdle` s (checked every 0.5 s).
-    private var prewarmScheduled = false
-    private func schedulePrewarm() {
-        guard !prewarmScheduled, !ShellScreens.prewarm.isEmpty else { return }
-        prewarmScheduled = true
-        var lastInput = ProcessInfo.processInfo.systemUptime
-        let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .scrollWheel, .mouseMoved]) { e in
-            lastInput = ProcessInfo.processInfo.systemUptime; return e
-        }
-        var left = ShellScreens.prewarm
-        func tick() {
-            ShellRunLoop.after(0.5) { [weak self] in
-                guard let self, self.window != nil, !left.isEmpty else { if let monitor { NSEvent.removeMonitor(monitor) }; return }
-                if ProcessInfo.processInfo.systemUptime - lastInput >= ShellScreens.prewarmIdle {
-                    let s = left.removeFirst()
-                    self.kept.prewarm(s)
-                }
-                tick()
-            }
-        }
-        tick()
+    /// [int] Once, when the main shell first shows a screen: every screen not visited yet is built ahead, one
+    /// `Prewarm` idle step each (AppKit screens in `ShellScreens.ahead` order, then the kept SwiftUI ones in sidebar
+    /// order), plus the owners' `ShellScreens.prewarmers`.
+    private func queueAhead() {
+        guard !prebuilt, !detached, Prewarm.enabled, let model, let router, window != nil else { return }
+        prebuilt = true
+        Prewarm.attach(self)
+        for p in ShellScreens.prewarmers { Prewarm.idle("prewarmer") { [weak self] in if let self { p(model, router, self.kept) }; return false } }
+        var order = ShellScreens.ahead.map(KeepAlive.slot)
+        for s in Screen.sidebarOrder.map(KeepAlive.slot) where KeepAlive.screens.contains(s) && !ShellScreens.has(s) && !order.contains(s) { order.append(s) }
+        for s in order { Prewarm.idle("screen \(s.rawValue)") { [weak self] in self?.kept.buildAhead(s); return false } }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        if prebuilt { Prewarm.attach(self) } else if kept.make != nil { queueAhead() }
     }
 
     override func layout() {
@@ -410,17 +405,6 @@ final class SidebarDividerView: NSView {
         if kept.make == nil {
             kept.make = { [model, router] s in AnyView(ScreenHost.screenView(s).modifier(ShellEnvironment(model: model, router: router))) }
             kept.makeAppKit = { [model, router] s in ShellScreens.factories[s].map { $0(model, router) } }
-            // [aksearch] AppKit screens are built at idle after launch, one per run-loop turn, before their first visit.
-            ShellRunLoop.after(2.0) { [weak self] in
-                var left = Array(ShellScreens.factories.keys).sorted { $0.rawValue < $1.rawValue }
-                @MainActor func step() {
-                    guard let self, let s = left.popLast() else { return }
-                    self.kept.prebuild(s)
-                    ShellRunLoop.after(0.05) { step() }
-                }
-                step()
-            }
-            ShellScreens.runPrewarmers(model, router, container: kept)   // [akplaylists]
         }
         let s = router.screen
         let next: Other
@@ -436,11 +420,7 @@ final class SidebarDividerView: NSView {
         }
         if kept.frame != bounds { kept.frame = bounds }
         kept.show(keptSlot)
-        if keptSlot != nil, !prebuilt, !detached {
-            prebuilt = true
-            kept.prebuild(Screen.sidebarOrder.map(KeepAlive.slot).filter { KeepAlive.screens.contains($0) || ShellScreens.has($0) })
-        }
-        if keptSlot != nil || next == .screen(s) { schedulePrewarm() }
+        if keptSlot != nil || next == .screen(s) { queueAhead() }
         guard next != shown else { return }
         shown = next
         let env = ShellEnvironment(model: model, router: router)

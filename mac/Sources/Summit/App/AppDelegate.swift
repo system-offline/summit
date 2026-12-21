@@ -45,9 +45,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         model.launchedAt = t0
         NSApp.mainMenu = MainMenu.build(model: model, delegate: self)
-        if ShellScreens.prewarmWanted { LightLaunchWarm.run() }   // [aklight] before the window: keeps idle prebuild passes short
-        PLLaunchWarm.run()   // [akplaylists] first-table cost paid before the window shows
+        // [int] Launch warm-ups before the first window (Prewarm: 250 ms cap, the rest at idle).
+        Prewarm.atLaunch("playlists table") { PLLaunchWarm.run() }   // [akplaylists] first-table cost paid before the window shows
+        Prewarm.atLaunch("lighting") { LightLaunchWarm.run() }   // [aklight] keeps the hidden Lighting build's passes short
+        Prewarm.runLaunch()
         makeWindow()
+        if ProcessInfo.processInfo.environment["SUMMIT_TIMING"] != nil {   // [int] launch → first window (from process start)
+            var kp = kinfo_proc(); var size = MemoryLayout<kinfo_proc>.stride; var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+            sysctl(&mib, 4, &kp, &size, nil, 0)
+            let st = kp.kp_proc.p_starttime
+            let start = Double(st.tv_sec) + Double(st.tv_usec) / 1e6
+            FileHandle.standardError.write(String(format: "timing: launch→window %.1f ms (didFinishLaunching→window %.1f ms)\n", (Date().timeIntervalSince1970 - start) * 1000, Date().timeIntervalSince(t0) * 1000).data(using: .utf8)!)
+        }
         if let s = snapshot {
             Task { await SnapshotRunner.run(s, window: window, model: model) }
         } else {

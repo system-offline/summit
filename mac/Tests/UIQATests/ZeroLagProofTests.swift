@@ -96,8 +96,9 @@ extension UIQA {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {
             UIQAEnv.setUp()
-            KeptScreensHost.Container.prebuildOn = Self.env["SUMMIT_NO_PREBUILD"] == nil   // as the app does
-            defer { KeptScreensHost.Container.prebuildOn = false }
+            // [int] Ahead-of-time building (Prewarm) as the app does; SUMMIT_NO_PREWARM=1 measures cold first visits.
+            Prewarm.enabled = Self.env["SUMMIT_NO_PREBUILD"] == nil && Self.env["SUMMIT_NO_PREWARM"] == nil
+            defer { Prewarm.reset() }
             if visible { FrameDriver.useTimer = false; UIHost.visible = true }   // the real display link
             // Invisible, but on a screen (alpha 0, click-through): AppKit's momentum scrolling needs the window's screen.
             else { UIHost.onScreen = true }
@@ -231,22 +232,23 @@ final class ZLRun {
             .filter { s in T.env["SUMMIT_ZEROLAG_SIZES"].map { $0.contains(String(Int(s.height))) } ?? (visible || s.height == 982) }
         size = sizes[0]
         let app = self.app
-        // [aklight] As the app runs: screens in ShellScreens.prewarm are built hidden after 1 s with no input (each
-        // part one main-thread pass); measured after it finished. SUMMIT_NO_PREWARM=1 measures cold first visits.
-        ShellScreens.prewarmInTests = true
-        LightLaunchWarm.run()   // as the app does before its window shows
+        // [aklight] As the app runs: the launch warm-ups, then every screen built hidden ahead of its first visit
+        // (Prewarm idle steps, Lighting's parts one pass each); measured after the queue drained.
+        if Prewarm.enabled { LightLaunchWarm.run(); PLLaunchWarm.run() }   // as the app does before its window shows
         LightScreenView.prewarmed = false
         LightScreenView.buildMs = []
         h = UIHost(size: size) { RootView().environment(app) }
         h.window.makeKeyAndOrderFront(nil)
         if visible { NSApp.activate(ignoringOtherApps: true) }   // first clicks and typing reach the window like in the app in front
         h.pump(1.0)
-        if !ShellScreens.prewarm.isEmpty {
-            for _ in 0..<100 where !LightScreenView.prewarmed { h.pump(0.05) }
+        if Prewarm.enabled {
+            let t0 = CACurrentMediaTime()
+            for _ in 0..<300 where Prewarm.pending > 0 { h.pump(0.05) }
             let worst = LightScreenView.buildMs.map(\.1).max() ?? 0
-            ShellScreens.prewarmInTests = false
             print("zerolag: launch warm-up " + LightLaunchWarm.log.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ") + " ms; bar atoms worst " + String(format: "%.1f", LightPrewarm.log.map(\.1).max() ?? 0))
-            print("zerolag: prewarm \(LightScreenView.prewarmed ? "done" : "NOT DONE"), passes " + LightScreenView.buildMs.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ") + String(format: " ms (worst %.1f)", worst))
+            print("zerolag: lighting prewarm \(LightScreenView.prewarmed ? "done" : "NOT DONE"), passes " + LightScreenView.buildMs.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ") + String(format: " ms (worst %.1f)", worst))
+            print(String(format: "zerolag: Prewarm %@ in %.1f s: %d steps, %d over %.0f ms: ", Prewarm.pending == 0 ? "drained" : "NOT DRAINED", CACurrentMediaTime() - t0, Prewarm.log.count, Prewarm.overruns.count, Prewarm.stepBudgetMs)
+                  + Prewarm.overruns.sorted { $0.1 > $1.1 }.prefix(12).map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", "))
         }
         if visible { print("zerolag: app active \(NSApp.isActive), window key \(h.window.isKeyWindow), on \(h.window.screen?.localizedName ?? "-") at \(h.window.frame)") }
         for d in 0..<4 { m.send(.play(deck: d)); m.send(.keylock(deck: d, on: true)) }

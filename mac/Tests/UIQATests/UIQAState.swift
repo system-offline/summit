@@ -28,6 +28,7 @@ enum UIQAState {
         // 1. Windows first: nothing may observe the state changes below.
         if let f = UIQA.IdleBudgetTests.shared, f.host !== keeping { UIQA.IdleBudgetTests.shared = nil; f.host.close() }
         UIHost.closeAll(except: keeping)
+        Prewarm.reset()   // [int] nothing queued ahead of time carries over (off unless a test turns it on)
         // 2. Models (their didSets write defaults: clear the defaults after).
         let pm = PerformModel.shared
         for d in 0..<PerformModel.maxDecks where pm.decks[d].playing { pm.togglePlay(d) }

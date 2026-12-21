@@ -238,7 +238,10 @@ import SwiftUI
     private var pending: [(String, @MainActor (LightScreenView) -> (NSView?, Bool))] = []
     private func runNextStep() {
         guard !pending.isEmpty else { return }
-        ShellRunLoop.next { [weak self] in
+        // [int] Built hidden ahead of the first visit: each pass is a Prewarm step (frame-paced, one per run-loop turn).
+        // On a visit: the next run-loop turn, as before.
+        let schedule: (@escaping @MainActor () -> Void) -> Void = isHidden && Prewarm.enabled ? { Prewarm.next("lighting part", $0) } : { ShellRunLoop.next($0) }
+        schedule { [weak self] in
             guard let self, !self.pending.isEmpty else { return }
             let (name, step) = self.pending.removeFirst()
             let t0 = CACurrentMediaTime()
