@@ -55,8 +55,10 @@ final class CtlModel {
         demoIfRequested()
         poll()
         if timer == nil {
+            // [akdecks] The 10 Hz poll reads off the main thread (three engine JSON calls and a CoreMIDI port scan per
+            // tick were ~14 ms frames on an idle Controllers screen); only the changes are applied on main.
             timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
-                MainActor.assumeIsolated { CtlModel.shared.poll() }
+                MainActor.assumeIsolated { CtlModel.shared.pollInBackground() }
             }
         }
     }
@@ -96,6 +98,68 @@ final class CtlModel {
         }
     }
 
+    /// What one background poll read (applied on main by `apply`).
+    private struct PollRead: Sendable {
+        var hadEngine = false
+        var state: ControllerEngineState?
+        var map: ControllerMapDoc??
+        var monitor: [ControllerMonitorEntry] = []
+        var link: ProLinkState??
+        var error: String?
+    }
+    @ObservationIgnored private let pollQueue = DispatchQueue(label: "summit.controllers.poll", qos: .userInitiated)
+    @ObservationIgnored private var pollInFlight = false
+
+    /// The timer's poll: the engine calls run on a background queue; at most one in flight.
+    func pollInBackground() {
+        guard !pollInFlight else { return }
+        pollInFlight = true
+        let e = engine, since = lastSeq, rev = lastRevision, mapID = map?.id, wantLink = link?.running == true || link == nil
+        pollQueue.async {
+            var r = PollRead()
+            if let e {
+                r.hadEngine = true
+                do {
+                    let st = try ControllerAPI.call(e, "state", as: ControllerEngineState.self)
+                    r.state = st
+                    if st.revision != rev || mapID != st.map.id { r.map = .some(try? ControllerAPI.call(e, "map.get", as: ControllerMapDoc.self)) }
+                    r.monitor = try ControllerAPI.call(e, "monitor", ["since": since], as: [ControllerMonitorEntry].self)
+                } catch { r.error = error.localizedDescription }
+            }
+            if wantLink { r.link = .some(try? ControllerAPI.call(nil, "prodjlink.state", as: ProLinkState.self)) }
+            let read = r
+            RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { CtlModel.shared.apply(read) } }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
+    }
+
+    private func apply(_ r: PollRead) {
+        pollInFlight = false
+        guard timer != nil else { return }   // hidden meanwhile
+        if r.hadEngine, engine != nil {
+            if let e = r.error { error = e }
+            if let st = r.state {
+                if st != state { state = st }
+                if case .some(let m) = r.map, st.revision != lastRevision || map?.id != st.map.id {
+                    let changed = lastRevision != nil && st.revision != lastRevision
+                    lastRevision = st.revision
+                    map = m
+                    if changed { autosave() }
+                }
+            }
+            let new = r.monitor.filter { $0.seq > lastSeq }
+            if let last = new.last {
+                lastSeq = last.seq
+                monitor.append(contentsOf: new)
+                if monitor.count > 60 { monitor.removeFirst(monitor.count - 60) }
+            }
+        } else if engine == nil, state != nil {
+            state = nil; map = nil; lastRevision = nil
+        }
+        if case .some(let l) = r.link, l != link { link = l }
+    }
+
+    /// Reads now on main (after a user action, so the screen shows its result at once).
     func poll() {
         if let e = engine {
             do {
