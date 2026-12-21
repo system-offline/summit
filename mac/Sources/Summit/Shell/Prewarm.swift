@@ -29,6 +29,7 @@ import QuartzCore
     static let launchBudgetMs = 250.0
     static let frameMarginMs = 4.0
     static let stepBudgetMs = 4.0
+    private static let logDrain = ProcessInfo.processInfo.environment["SUMMIT_LAUNCH_LOG"] != nil
     /// Idle steps start this long after the shell's window first appears.
     static var startDelay: TimeInterval = 0.5
 
@@ -151,6 +152,12 @@ import QuartzCore
         log.append((name, ms))
         if ms > stepBudgetMs { overruns.append((name, ms)) }
         if more { queue.insert((name, step), at: 0) }
+        if queue.isEmpty, logDrain {   // SUMMIT_LAUNCH_LOG=1: every idle step once the queue drains (release app, snapshot mode)
+            let idle = log.filter { !$0.0.hasPrefix("launch ") }
+            FileHandle.standardError.write(Data(String(format: "[prewarm] drained %.0f ms after the shell's window: %d steps, worst %.1f ms, %d over %.0f ms: %@\n",
+                (CACurrentMediaTime() - started) * 1000, idle.count, idle.map(\.1).max() ?? 0, overruns.count, stepBudgetMs,
+                overruns.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ")).utf8))
+        }
         // Room left before the frame: another step in the next run-loop turn (never two in one turn).
         if !queue.isEmpty, !turnScheduled, (deadline - CACurrentMediaTime()) * 1000 > frameMarginMs + 1 {
             turnScheduled = true
