@@ -43,6 +43,9 @@ struct Job {
     thread: Option<JoinHandle<()>>,
 }
 
+/// [zerocopy] Generation jobs running now (process-wide), for the lighting region: no lock to read.
+pub static RUNNING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 #[derive(Default)]
 pub struct Jobs {
     next: u64,
@@ -62,6 +65,7 @@ impl Jobs {
         let state = Arc::new(Mutex::new(JobState { id, track_id: req.track_id.clone(), ..Default::default() }));
         let cancel = Arc::new(AtomicBool::new(false));
         let (st, c) = (state.clone(), cancel.clone());
+        RUNNING.fetch_add(1, Ordering::Relaxed); // [zerocopy]
         let thread = std::thread::Builder::new()
             .name("summit-lighting-gen".into())
             .spawn(move || {
@@ -120,12 +124,12 @@ impl Jobs {
                 match r {
                     Ok(g) => set(&|s: &mut JobState| {
                         s.progress = 1.0;
-                        s.done = true;
+                        s.done = true; RUNNING.fetch_sub(1, Ordering::Relaxed);
                         s.show_path = Some(g.path.clone());
                         s.kept_user_edit = g.kept_user_edit;
                     }),
                     Err(e) => set(&|s: &mut JobState| {
-                        s.done = true;
+                        s.done = true; RUNNING.fetch_sub(1, Ordering::Relaxed);
                         s.error = Some(e.clone());
                     }),
                 }

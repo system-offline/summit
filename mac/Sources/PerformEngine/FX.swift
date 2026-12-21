@@ -44,10 +44,43 @@ public struct FXState: Decodable, Equatable, Sendable {
                                       beats: [0.0625, 0.125, 0.25, 0.5, 0.75, 1, 2, 4, 8, 16])
 }
 
+extension FXState {
+    /// [zerocopy] Kind names by index, fetched once (static strings in the engine).
+    static let kindNames: [String] = (0..<64).map { i -> String? in pe_fx_kind_name(UInt32(i)).map { String(cString: $0) } }
+        .prefix { $0 != nil }.map { $0! }
+    static let colourNames: [String] = (0..<64).map { i -> String? in pe_fx_colour_name(UInt32(i)).map { String(cString: $0) } }
+        .prefix { $0 != nil }.map { $0! }
+
+    init(raw f: PEFxFrame) {
+        func unit(_ u: PEFxUnit) -> FXUnitState {
+            let k = Int(u.kind)
+            return FXUnitState(kind: k < Self.kindNames.count ? Self.kindNames[k] : "echo", beats: u.beats, ms: u.ms, depth: u.depth,
+                               on: u.on, channel: Int(u.channel), part: Int(u.part), active: u.active,
+                               needs_stems: u.needs_stems, bpm: u.bpm, time_ms: u.time_ms, locked: u.locked)
+        }
+        let c = Int(f.colour_kind)
+        let value = withUnsafeBytes(of: f.colour_value) { Array($0.bindMemory(to: Double.self)) }
+        let active = withUnsafeBytes(of: f.colour_active) { Array($0.bindMemory(to: Bool.self)) }
+        self.init(units: [unit(f.units.0), unit(f.units.1), unit(f.units.2)],
+                  colour: FXColourState(kind: c < Self.colourNames.count ? Self.colourNames[c] : "filter", value: value, active: active),
+                  beats: FXState.empty.beats)
+    }
+}
+
 extension Engine {
+    /// [zerocopy] From the shared region (fixed C struct the audio thread publishes): no JSON, no call.
     public func fxState() -> FXState {
+        if JSONGate.bypass { return fxStateJSON() }
+        var f = PEFxFrame()
+        _ = pe_shared_copy_fx(shared, &f)
+        return FXState(raw: f)
+    }
+
+    /// The old JSON path (`pe_fx_json`), for comparison tests only.
+    public func fxStateJSON() -> FXState {
         guard let p = pe_fx_json(h) else { return .empty }
         defer { pe_string_free(p) }
+        jsonDecodes &+= 1; JSONGate.countUngated(#function)
         return (try? JSONDecoder().decode(FXState.self, from: Data(String(cString: p).utf8))) ?? .empty
     }
 

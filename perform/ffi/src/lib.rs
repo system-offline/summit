@@ -17,7 +17,7 @@ use std::ptr;
 use perform_engine::state::{host_seconds, host_ticks, Frame};
 use perform_engine::{Command, Engine, EqBand, HeadphoneMode, HotcueAction, JogMode, OutputConfig};
 
-pub const PE_ABI_VERSION: u32 = 2; // [perf] 2: PE_DECKS 8, PE_FX_MASTER 255
+pub const PE_ABI_VERSION: u32 = 3; // [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region)
 
 pub const PE_OK: i32 = 0;
 pub const PE_ERR_NULL: i32 = -1;
@@ -31,8 +31,13 @@ pub struct PEEngine {
     /// Lighting subsystem (Mac only, feature `lighting`): empty until `pe_light_enable`.
     #[cfg(feature = "lighting")]
     light: std::sync::Mutex<lighting::LightState>,
+    /// [zerocopy] The lighting render thread's lock-free region (`pe_light_shared`).
+    #[cfg(feature = "lighting")]
+    light_shared: std::sync::Arc<lighting::LightRegion>,
     /// [rec] Mix recording + tracklist (pe_rec_*, record.rs).
     rec: perform_engine::record::RecordHub,
+    /// [zerocopy] The shared frame region the audio thread publishes into (`pe_shared`).
+    shared: std::sync::Arc<shared::Region>,
 }
 
 impl Drop for PEEngine {
@@ -78,6 +83,7 @@ pub mod fidelity; // [fidelity] pe_fidelity_json / pe_fidelity_set_source (the f
 #[cfg(feature = "stems")]
 pub mod stems;
 pub mod codec; // [codec] pe_codec_info: decoder / gapless trim per file (why views)
+pub mod shared; // [zerocopy] the shared frame region (pe_shared): in-place UI reads, no JSON
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -367,11 +373,15 @@ pub unsafe extern "C" fn pe_create(cfg: *const PEConfig) -> *mut PEEngine {
             Ok(engine) => {
                 clear_error();
                 let engine = std::sync::Arc::new(engine);
+                let shared = shared::install(&engine); // [zerocopy]
                 Box::into_raw(Box::new(PEEngine {
+                    shared,
                     rec: perform_engine::record::RecordHub::new(&engine), // [rec]
                     engine,
                     #[cfg(feature = "lighting")]
                     light: Default::default(),
+                    #[cfg(feature = "lighting")]
+                    light_shared: std::sync::Arc::new(lighting::LightRegion::new(Default::default())),
                 }))
             }
             Err(e) => {
@@ -617,6 +627,29 @@ pub fn to_frame(f: &Frame) -> PEFrame {
         host_time: if s.host_ticks == 0 { 0.0 } else { host_seconds(s.host_ticks) },
         seq: s.seq,
     }
+}
+
+/// [zerocopy] The shared frame region (`PEShared`): the audio thread publishes `PEFrame` + `PEFxFrame`
+/// into it after every buffer; read fields in place between `pe_seq_begin` / `pe_seq_valid` (header).
+/// Valid until `pe_destroy`. NULL for a NULL handle.
+#[no_mangle]
+pub unsafe extern "C" fn pe_shared(h: *const PEEngine) -> *const shared::Region {
+    if h.is_null() {
+        return ptr::null();
+    }
+    std::sync::Arc::as_ptr(&(*h).shared)
+}
+
+/// [zerocopy] Name of FX kind `i` (`PEFxUnit.kind`), static; NULL when out of range.
+#[no_mangle]
+pub extern "C" fn pe_fx_kind_name(i: u32) -> *const c_char {
+    guard_val(ptr::null(), || shared::fx_kind_name(i as usize).map(|c| c.as_ptr()).unwrap_or(ptr::null()))
+}
+
+/// [zerocopy] Name of colour FX kind `i` (`PEFxFrame.colour_kind`), static; NULL when out of range.
+#[no_mangle]
+pub extern "C" fn pe_fx_colour_name(i: u32) -> *const c_char {
+    guard_val(ptr::null(), || shared::colour_name(i as usize).map(|c| c.as_ptr()).unwrap_or(ptr::null()))
 }
 
 /// Full state JSON (DESIGN.md): MIDI log, output device, errors, paths. Free with `pe_string_free`.
@@ -921,4 +954,37 @@ pub unsafe extern "C" fn pe_instant_double(h: *const PEEngine, deck: i32, from: 
         return PE_ERR_ARG;
     }
     guard(|| result(e.instant_double(deck as u8, from as u8)))
+}
+
+// ------------------------------------------------------------------ [zerocopy] slim status for the 4 Hz poll
+
+/// What the app's 4 Hz status poll reads, and nothing that moves while decks play: output (device, rates, buffer,
+/// switches, errors; `load` / `load_max` are 0 here: read them from the frame), MIDI flags (+ the recent log when
+/// `recent`), per deck status / error / memory cues. Same keys as `pe_state_json`. Identical bytes while nothing
+/// changed, so the app decodes it only on a change. Free with `pe_string_free`.
+#[no_mangle]
+pub unsafe extern "C" fn pe_status_json(h: *const PEEngine, recent: bool) -> *mut c_char {
+    let Some(e) = engine(h) else { return ptr::null_mut() };
+    guard_ptr(|| {
+        let mut s = e.state();
+        s.output.load = 0.0;
+        s.output.load_max = 0.0;
+        if !recent {
+            s.midi.recent.clear();
+        }
+        let decks: Vec<_> = s
+            .decks
+            .iter()
+            .map(|d| serde_json::json!({"status": d.status, "error": d.error, "memory_cues": d.memory_cues}))
+            .collect();
+        into_c_string(serde_json::json!({"sample_rate": s.sample_rate, "output": s.output, "midi": s.midi, "decks": decks}).to_string())
+    })
+}
+
+/// [zerocopy] Whether `pe_controller_events_json` has anything to return (no allocation, no JSON): poll this at
+/// frame rate and drain only when it says so.
+#[no_mangle]
+pub unsafe extern "C" fn pe_controller_events_pending(h: *const PEEngine) -> bool {
+    let Some(e) = engine(h) else { return false };
+    guard_val(true, || e.controller_events_pending())
 }
