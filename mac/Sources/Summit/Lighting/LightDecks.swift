@@ -174,11 +174,8 @@ struct LightBrowser: View {
         }
     }
 
-    private var sortedPlaylists: [(Playlist, String)] {
-        playlists.playlists.filter { $0.kind == "playlist" }
-            .map { p in (p, (playlists.path(of: p.folder) + [p.name]).joined(separator: " › ")) }
-            .sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
-    }
+    /// [aklight] Sorted once per change of the playlists (the menu opens without sorting 200 names first).
+    private var sortedPlaylists: [(Playlist, String)] { LightBrowserPlaylists.sorted(playlists) }
 
     private var sourceTitle: String {
         switch state.source {
@@ -231,5 +228,24 @@ struct LightDisplayLinkHost: NSViewRepresentable {
             attached = true
         }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
+/// [aklight] The browser menu's playlists, sorted by path, cached until the playlists or folders change.
+@MainActor enum LightBrowserPlaylists {
+    private static var key: Int?
+    private static var cache: [(Playlist, String)] = []
+    static func sorted(_ store: PlaylistStore) -> [(Playlist, String)] {
+        var h = Hasher()
+        h.combine(store.playlists.count); h.combine(store.folders.count)
+        for p in store.playlists { h.combine(p.id); h.combine(p.name); h.combine(p.folder); h.combine(p.kind) }
+        for f in store.folders { h.combine(f.id); h.combine(f.name); h.combine(f.parent) }
+        let k = h.finalize()
+        if k == key { return cache }
+        cache = store.playlists.filter { $0.kind == "playlist" }
+            .map { p in (p, (store.path(of: p.folder) + [p.name]).joined(separator: " › ")) }
+            .sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
+        key = k
+        return cache
     }
 }

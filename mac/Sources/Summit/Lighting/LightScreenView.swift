@@ -74,6 +74,8 @@ import SwiftUI
     /// The panel width while the divider is dragged (nil = the stored one).
     private var livePanel: Double?
     private var overlayShown = false
+    /// The control bar gets its root on the pass after the stage's (first visit).
+    private var barBuilt = false
     /// UI QA: each region's build + first layout on the first visit (ms).
     static var buildMs: [(String, Double)] = []
     /// UI QA diagnostics: when set, each relayout lays the regions out at once and records the slowest (ms).
@@ -161,6 +163,7 @@ import SwiftUI
     /// Deck row, timeline, status line, side panel: one per main-thread pass after the first.
     private func buildRest() {
         let steps: [(String, @MainActor (LightScreenView) -> KeptHostingView?)] = [
+            ("bar", { s in s.barBuilt = true; s.setRoot(s.bar); return s.bar }),
             ("decks", { s in s.decks = s.region(below: s.deckLine); s.setRoot(s.decks); return s.decks }),
             ("status", { s in s.status = s.region(in: s.column); s.setRoot(s.status); return s.status }),
             ("timeline", { s in s.timeline = s.region(in: s.column); s.setRoot(s.timeline); return s.timeline }),
@@ -217,7 +220,7 @@ import SwiftUI
     private func setRoot(_ h: KeptHostingView?) {
         guard let h, let c = sizeClass else { return }
         let narrow = c.narrow, short = c.short
-        if h === bar { h.rootView = wrap(LightControlBar(narrow: narrow, width: c.width)) }
+        if h === bar { guard barBuilt else { return }; h.rootView = wrap(LightControlBar(narrow: narrow, width: c.width)) }
         else if h === decks { h.rootView = wrap(LightDeckRow(compact: short).uiAnchor("light.deckRow")) }
         else if h === timeline {
             h.rootView = wrap(LightTimeline(compact: short)

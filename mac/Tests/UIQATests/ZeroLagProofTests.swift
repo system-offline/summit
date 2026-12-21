@@ -141,7 +141,7 @@ final class ZLRun {
     static let known: [String] = [
         "controllers scroll", "controllers switch", "controllers typing", "discover switch", "discover typing",
         "downloads switch", "downloads typing", "library context menu", "library scroll", "library switch",
-        "library typing", "lighting idle", "lighting switch", "lighting typing", "liked context menu",
+        "library typing", "lighting switch", "lighting typing", "liked context menu",
         "liked switch", "liked typing", "map switch", "map typing", "perform deck switch", "perform knob drag",
         "perform pop-up menu", "perform scroll", "perform switch", "perform typing", "playlists context menu",
         "playlists switch", "playlists typing", "search switch", "settings pop-up menu",
