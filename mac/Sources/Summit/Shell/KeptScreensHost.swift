@@ -92,6 +92,11 @@ struct KeptScreensHost: NSViewRepresentable {
         /// [int] A veiled screen's root is not an accessibility element (a plain NSView is ignored), so AppKit flattens its
         /// descendants into ours and its `accessibilityHidden` never applies: VoiceOver and the UI lint saw every kept
         /// screen's controls on top of the shown one. Drop anything inside a veiled screen here.
+        /// [int] An element of its own (a group): a plain NSView is ignored, and AppKit then builds the window's tree by
+        /// flattening straight through it (ShellView's children included every veiled screen's field cells), never
+        /// asking `accessibilityChildren` below.
+        override func isAccessibilityElement() -> Bool { Self.softHide }
+        override func accessibilityRole() -> NSAccessibility.Role? { Self.softHide ? .group : super.accessibilityRole() }
         override func accessibilityChildren() -> [Any]? {
             guard Self.softHide, let all = super.accessibilityChildren() else { return super.accessibilityChildren() }
             // Veiled screens, and veiled parts inside shown ones ([aklight] Library's kept panes).
@@ -101,6 +106,7 @@ struct KeptScreensHost: NSViewRepresentable {
                 var o: Any? = e
                 for _ in 0..<64 {
                     if let v = o as? NSView { return veiled.contains { v.isDescendant(of: $0) } }
+                    if let cell = o as? NSCell { o = cell.controlView; continue }   // a field's cell (NSSearchFieldCell…)
                     // SwiftUI's accessibility nodes (a veiled KeptHostingView's) are private NSObjects, not
                     // NSAccessibilityElementProtocol: ask any object for its parent.
                     if let el = o as? NSAccessibilityElementProtocol { o = el.accessibilityParent(); continue }

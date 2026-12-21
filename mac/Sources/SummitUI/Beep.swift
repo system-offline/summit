@@ -17,5 +17,7 @@ public enum Beep {
     public static func record(_ s: String) {
         count += 1
         if log.count < 200 { log.append(s) }
+        // As it happens (a killed run never reaches the exit summary).
+        FileHandle.standardError.write(Data("uiqa: sound silenced (beep) \(s)\n".utf8))
     }
 }

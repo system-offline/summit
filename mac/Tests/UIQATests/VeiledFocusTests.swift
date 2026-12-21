@@ -50,7 +50,8 @@ extension UIQA {
                 var leaked = 0, sample = ""
                 while let (e, d) = stack.popLast() {
                     guard d < 60, let o = e as? NSObject else { continue }
-                    if let v = o as? NSView, veiled.contains(where: { v.isDescendant(of: $0) }) {
+                    // A field's cell stands for it in the tree (NSSearchFieldCell, NSTextFieldCell): check its control.
+                    if let v = (o as? NSView) ?? (o as? NSCell)?.controlView, veiled.contains(where: { v.isDescendant(of: $0) }) {
                         leaked += 1; if sample.isEmpty { sample = "\(type(of: v))" }
                         continue
                     }

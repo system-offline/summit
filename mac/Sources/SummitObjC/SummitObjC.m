@@ -72,6 +72,7 @@ static BOOL summitSilentPlay(id self, SEL _cmd) {
     silencedCount += 1;
     NSArray<NSString *> *frames = [NSThread callStackSymbols];
     NSString *site = frames.count > 2 ? frames[2] : @"?";
+    fprintf(stderr, "uiqa: sound silenced (NSSound play %s) at %s\n", ([(NSSound *)self name] ?: @"unnamed").UTF8String, site.UTF8String);
     if (!silencedSites[site] && silencedSites.count < 50) {
         NSRange r = NSMakeRange(1, MIN((NSUInteger)10, frames.count - 1));
         silencedSites[site] = [NSString stringWithFormat:@"NSSound play (%@)\n%@", [(NSSound *)self name] ?: @"unnamed",
