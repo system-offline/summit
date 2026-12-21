@@ -594,6 +594,23 @@ impl SchemePlan {
             spans.iter().position(|(s, e)| b >= *s - 1e-9 && b < *e).unwrap_or(if b < spans[0].0 { 0 } else { spans.len() - 1 })
         };
         let mut held = 0usize;
+        // [colorsets] a themed variant: the plan's roles in the theme's inks; a section with the
+        // track's second / third scheme leads with the theme's next colour
+        let theme = p.theme.as_ref().map(|t| {
+            let mut seen: Vec<&str> = vec![];
+            let ord: Vec<usize> = self
+                .sections
+                .iter()
+                .map(|c| match seen.iter().position(|x| *x == c.scheme.id) {
+                    Some(i) => i,
+                    None => {
+                        seen.push(c.scheme.id);
+                        seen.len() - 1
+                    }
+                })
+                .collect();
+            (crate::colorsets::Palette::of(t), ord)
+        });
         for tr in show.tracks.iter_mut() {
             let role = if tr.group == p.primary_group || tr.group.starts_with("fixture:") {
                 Role::Wedge
@@ -621,7 +638,10 @@ impl SchemePlan {
                 if c.color == Color::WHITE && (c.strobe.is_some() || role == Role::Both) {
                     c.color = s.strobe().target;
                 }
-                realise_cue(c, role, s, &sp);
+                match &theme {
+                    Some((pal, ord)) => theme_cue(c, role, s, ord[si], pal),
+                    None => realise_cue(c, role, s, &sp),
+                }
             }
         }
         // spans + why
@@ -701,6 +721,44 @@ fn realise_cue(c: &mut Cue, role: Role, s: &Scheme, p: &SchemeParams) {
             }
             for x in fx.colors.iter_mut() {
                 *x = realise(*x, Role::Bar, p);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// [colorsets] `realise_cue` for a themed variant: scheme roles → the theme's inks (anything else
+/// is left for `colorsets::lock`).
+fn theme_cue(c: &mut Cue, role: Role, s: &Scheme, ord: usize, pal: &crate::colorsets::Palette) {
+    use crate::colorsets::Role as R;
+    let r = match role {
+        Role::Wedge => R::Wedge,
+        Role::Bar => R::Bar,
+        Role::Both => R::Both,
+    };
+    let map = |x: Color, r: R| crate::colorsets::for_role(x, s, ord, pal).map(|k| k.on(r)).unwrap_or(x);
+    c.color = map(c.color, r);
+    if let Some(t) = c.color_to {
+        c.color_to = Some(map(t, r));
+    }
+    match &mut c.effect {
+        Some(Effect::Chase { colors, .. }) | Some(Effect::Alternate { colors, .. }) | Some(Effect::Motif(crate::motif::MotifFx { colors, .. })) | Some(Effect::Motion(crate::motion::MotionFx { colors, .. })) => {
+            colors.iter_mut().for_each(|x| *x = map(*x, r));
+        }
+        Some(Effect::Build(bp)) => bp.colors.iter_mut().for_each(|x| *x = map(*x, r)),
+        Some(Effect::Sweep(sw)) => sw.colors.iter_mut().for_each(|x| *x = map(*x, r)),
+        Some(Effect::Pixel(fx)) => {
+            if fx.colors.is_empty() {
+                fx.colors = vec![pal.hue(0).target, pal.hue(1 + ord).target, pal.hue(2 + ord).target];
+            }
+            for x in fx.colors.iter_mut() {
+                // white is punctuation, not a pixel colour
+                *x = if *x == Color::WHITE && pal.chroma.len() > 1 { pal.hue(1 + ord).bar } else { map(*x, R::Bar) };
+            }
+            for x in fx.colors.iter_mut() {
+                if let Some(k) = pal.chroma.iter().find(|k| k.target == *x) {
+                    *x = k.bar;
+                }
             }
         }
         _ => {}

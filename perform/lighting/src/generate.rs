@@ -106,6 +106,13 @@ pub struct GenParams {
     /// (the same plan emitted with `energy::Energy::LOW`). LIGHTING_ENERGY.md.
     #[serde(skip_serializing_if = "crate::energy::EnergyLevel::is_high")]
     pub energy: crate::energy::EnergyLevel,
+    /// [colorsets] The colour set to make themed variants for ("" = none: never stored, so shows
+    /// without a set are byte-identical). Generation makes one variant per theme (`colorsets/`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub colorset: String,
+    /// [colorsets] Set on a themed variant only: the theme whose colours the plan is emitted in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<crate::colorsets::ColorTheme>,
 }
 
 impl Default for GenParams {
@@ -146,6 +153,8 @@ impl GenParams {
             locks: Default::default(), // [seeds]
             motion: Default::default(), // [motion]
             energy: Default::default(), // [energy]
+            colorset: String::new(),    // [colorsets]
+            theme: None,                // [colorsets]
         };
         match style {
             "chill" => GenParams {
@@ -1177,6 +1186,13 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     // [schemes] realise swatches per fixture type, strobe colours, record schemes + why
     if let Some(sp) = &splan {
         sp.finish(p, &mut show);
+    }
+    // [colorsets] a themed variant: whatever is not yet in the theme's colours goes into them
+    if let Some(t) = &p_given.theme {
+        let m = crate::colorsets::Mapping::for_show(&show, crate::colorsets::Palette::of(t));
+        let roles: Vec<_> = show.tracks.iter().map(|tr| crate::colorsets::group_role(&tr.group, &p.primary_group, &p.secondary_group, None)).collect();
+        crate::colorsets::lock(&mut show, &m, &roles);
+        show.meta.notes.push(format!("colour theme {}: the plan's colours in the theme's", if t.name.is_empty() { &t.id } else { &t.name }));
     }
     // [ideas] which picks fired, where, why (show.ideas: the Generate sheet's chips)
     if let Some(ip) = &iplan {
