@@ -1053,17 +1053,3 @@ struct SummitContextMenuCatcher: NSViewRepresentable {
     public enum Kind: Equatable { case none, full, rows(Int), moved(Int, Int) }
     public static var last: Kind = .full
 }
-
-/// [akplaylists] A TrackTable without SwiftUI: the same scroll view + table + coordinator, owned by an AppKit screen
-/// (the Playlists screen's detail). Call `update` with a fresh `TrackTable` value whenever its inputs change (cheap
-/// when nothing did: the coordinator diffs). Bindings are plain closures (`Binding(get:set:)`).
-@MainActor public final class TrackTableBox {
-    public let coordinator: TrackTable.Coordinator
-    public let scroll: NSScrollView
-    public init(_ t: TrackTable) {
-        coordinator = TrackTable.Coordinator(t)
-        scroll = TrackTable.makeScroll(coordinator, columns: t.columns, autosaveName: t.autosaveName)
-    }
-    public func update(_ t: TrackTable) { coordinator.update(t, force: false) }
-    public var table: NSTableView? { coordinator.table }
-}

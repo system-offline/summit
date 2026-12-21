@@ -257,7 +257,7 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        let v = (tableView.makeView(withIdentifier: PLTreeRowView.id, owner: nil) as? PLTreeRowView) ?? PLTreeRowView()
+        let v = (tableView.makeView(withIdentifier: PLTreeRowView.id, owner: nil) as? PLTreeRowView) ?? PLTreeCellPool.row()
         v.coordinator = self
         configure(v, row)
         return v
@@ -272,7 +272,7 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
             v.uiAnchor("pl.new")
             return v
         case .row(let r):
-            let v = (tableView.makeView(withIdentifier: PLTreeCell.id, owner: nil) as? PLTreeCell) ?? PLTreeCell()
+            let v = (tableView.makeView(withIdentifier: PLTreeCell.id, owner: nil) as? PLTreeCell) ?? PLTreeCellPool.cell()
             configure(v, r, row: row)
             return v
         case .topStrip:
@@ -1063,4 +1063,40 @@ final class PLHintsCell: NSTableCellView {
 
 extension NSTokens {
     static let cyanNS = NSColor(Tokens.cyan)
+}
+
+/// [akplaylists] The Playlists list's row / cell views (and their symbols, fonts, text rendering) made at idle after
+/// launch, a few per run-loop turn, so the first visit doesn't build ~30 rows on its frame.
+@MainActor enum PLTreeCellPool {
+    private static var cells: [PLTreeCell] = []
+    private static var rows: [PLTreeRowView] = []
+    static private(set) var made = 0, missed = 0
+    static func cell() -> PLTreeCell { if let c = cells.popLast() { return c }; missed += 1; return PLTreeCell() }
+    static func row() -> PLTreeRowView { rows.popLast() ?? PLTreeRowView() }
+    private static var warming = false
+    static func prewarm(_ n: Int = 48, after: TimeInterval = 2.0) {
+        guard !warming else { return }
+        warming = true
+        func step() {
+            if made == 0 {
+                // Statics (symbols, fonts) and one cell drawn once: CoreText / symbol caches warm.
+                _ = PLTreeCell.chevronDown; _ = PLTreeCell.chevronRight; _ = PLTreeCell.folderOpen; _ = PLTreeCell.folderClosed
+                _ = PLTreeCell.folderMirror; _ = PLTreeCell.smart; _ = PLTreeCell.note; _ = PLTreeCell.noteTinted; _ = PLTreeCell.rMark
+                _ = PLTreeCell.disc; _ = PLTreeCell.lockImg
+                for f in [PLTreeCell.nameFont, PLTreeCell.nameFontMedium, PLTreeCell.monoFont, PLTreeCell.smallFont] { _ = FastLabel.lineHeight(f) }
+                let c = PLTreeCell()
+                c.frame = NSRect(x: 0, y: 0, width: 280, height: 28)
+                c.name.stringValue = "Warm-up 0123"; c.count.stringValue = "123"
+                c.layoutSubtreeIfNeeded()
+                if let rep = c.bitmapImageRepForCachingDisplay(in: c.bounds) { c.cacheDisplay(in: c.bounds, to: rep) }
+                cells.append(c); rows.append(PLTreeRowView()); made += 1
+            }
+            for _ in 0..<2 {
+                guard made < n else { warming = false; return }
+                cells.append(PLTreeCell()); rows.append(PLTreeRowView()); made += 1
+            }
+            ShellRunLoop.after(0.02) { step() }
+        }
+        ShellRunLoop.after(after) { step() }
+    }
 }

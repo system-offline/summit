@@ -419,6 +419,7 @@ final class SidebarDividerView: NSView {
         if kept.make == nil {
             kept.make = { [model, router] s in AnyView(ScreenHost.screenView(s).modifier(ShellEnvironment(model: model, router: router))) }
             kept.makeAppKit = { [model, router] s in ShellScreens.factories[s].map { $0(model, router) } }
+            ShellScreens.runPrewarmers(model, router, container: kept)   // [akplaylists]
         }
         let s = router.screen
         let next: Other

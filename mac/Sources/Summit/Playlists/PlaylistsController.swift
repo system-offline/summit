@@ -40,6 +40,87 @@ import SwiftUI
     static func shownTree(_ w: Double) -> CGFloat { CGFloat(min(max(w, 240), 560)) }
 }
 
+// MARK: - prewarm
+
+/// The Playlists screen built at idle after launch, in an off-screen window, so its first visit doesn't build ~30 list
+/// rows, the header and the track table on one frame (it was 110-290 ms). The window starts one row tall and grows a
+/// row per run-loop turn (each turn a few ms), so no single turn is long; the first visit then moves the finished view
+/// into the shell (`take`). A visit before it's done takes what's built so far.
+@MainActor enum PlaylistsPrewarm {
+    private static var vc: PlaylistsViewController?
+    private static weak var app: AppModel?
+    private static var window: NSWindow?
+    private static var generation = 0
+    /// UI QA: steps run and the slowest (ms).
+    static private(set) var steps = 0
+    static private(set) var worstStepMs = 0.0
+    static var enabled = ProcessInfo.processInfo.environment["SUMMIT_PL_PREWARM"] != "0"
+
+    static func schedule(app a: AppModel, router: Router, container: NSView, after: TimeInterval = 0.8) {
+        guard enabled else { return }
+        discard()
+        generation += 1
+        let gen = generation
+        app = a
+        steps = 0; worstStepMs = 0
+        ShellRunLoop.after(after) { [weak container] in
+            guard gen == generation, let container, container.window != nil, a.library.state.isLoaded else {
+                // Library not loaded yet: try again later (the screen needs its data to build its rows).
+                if gen == generation, let container, container.window != nil { schedule(app: a, router: router, container: container, after: 0.5) }
+                return
+            }
+            if ShellScreensBuilt.playlists(container) { return }   // already visited
+            let size = container.bounds.size
+            let v = PlaylistsViewController(app: a, router: router)
+            let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
+            w.isReleasedWhenClosed = false
+            w.alphaValue = 0
+            w.ignoresMouseEvents = true
+            w.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
+            let root = v.view
+            root.frame = NSRect(x: 0, y: 0, width: size.width, height: 28)
+            w.contentView = PLFlippedView(frame: NSRect(origin: .zero, size: size))
+            w.contentView?.addSubview(root)
+            vc = v; window = w
+            (root as? PlaylistsRootView)?.setActive(true)
+            step(gen, height: 28, full: size.height)
+        }
+    }
+
+    private static func step(_ gen: Int, height: CGFloat, full: CGFloat) {
+        guard gen == generation, let vc, let w = window else { return }
+        let t0 = CFAbsoluteTimeGetCurrent()
+        vc.view.frame.size.height = min(height, full)
+        w.contentView?.layoutSubtreeIfNeeded()
+        let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+        steps += 1; worstStepMs = max(worstStepMs, ms)
+        if PlaylistsRootView.trace { print(String(format: "[pl] prewarm step %d h %.0f %.1f ms", steps, height, ms)) }
+        guard height < full else { (vc.view as? PlaylistsRootView)?.setActive(false); return }
+        ShellRunLoop.after(0.016) { step(gen, height: height + 28, full: full) }
+    }
+
+    /// The prewarmed screen for this app (nil if none): out of its window, ready for the shell's container.
+    static func take(_ a: AppModel) -> PlaylistsViewController? {
+        defer { discard() }
+        guard let vc, app === a else { return nil }
+        vc.view.removeFromSuperview()
+        return vc
+    }
+
+    static func discard() {
+        generation += 1
+        vc = nil
+        window?.contentView = nil
+        window?.close()
+        window = nil
+    }
+}
+
+/// Whether the shell already made a screen's controller (then nothing is prewarmed).
+@MainActor enum ShellScreensBuilt {
+    static func playlists(_ container: NSView) -> Bool { container.subviews.contains { $0 is PlaylistsRootView } }
+}
+
 // MARK: - root
 
 @MainActor final class PlaylistsRootView: NSView {
@@ -103,7 +184,9 @@ import SwiftUI
         exportButton.toolTip = L("exp.openTip", en: "Put playlists on a USB stick for CDJ / XDJ players, or save a rekordbox XML")
         exportButton.handler = { [weak self] in self?.openExport() }
 
-        treeScroll = PlaylistTreeList.makeScroll(treeCoordinator, treeValue(selected: nil))
+        // Empty until the first refresh (which loads it once, centred on the selection).
+        treeScroll = PlaylistTreeList.makeScroll(treeCoordinator, PlaylistTreeList(rows: [], rbRows: [], selected: nil, select: { _ in }, model: app,
+                                                                                    renaming: nil, dragging: nil, stamp: 0, showFolderHint: false))
         treePane.addSubview(treeScroll)
 
         divider.width = { [weak self] in self?.liveTree ?? PLPrefs.treeWidth }
@@ -119,8 +202,10 @@ import SwiftUI
         playingObservation = ShellObservation(read: { [weak self] in _ = self?.app.player.currentID },
                                               apply: { [weak self] in self?.detail.playingChanged() })
         // The tag panel's open / width (@AppStorage elsewhere: ⌥⌘T, the Library) and the table's Tags column.
-        defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.detail.defaultsChanged() }
+        defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
+            // A store saving off the main thread posts there: hop (aklower's FX strip trapped on that).
+            if Thread.isMainThread { MainActor.assumeIsolated { self?.detail.defaultsChanged() } }
+            else { ShellRunLoop.next { self?.detail.defaultsChanged() } }
         }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -156,8 +241,14 @@ import SwiftUI
         return p
     }
 
+    /// UI QA / diagnostics (`SUMMIT_PL_TRACE=1`): ms per refresh step.
+    static let trace = ProcessInfo.processInfo.environment["SUMMIT_PL_TRACE"] != nil
+    static func ms(_ t0: CFAbsoluteTime) -> String { String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - t0) * 1000) }
+
     func refresh() {
         dirty = false
+        let t0 = CFAbsoluteTimeGetCurrent()
+        defer { if Self.trace { print("[pl] refresh \(Self.ms(t0)) ms") } }
         let p = param
         if lastParam == nil || lastParam! != p { lastParam = .some(p); consumeParam(p) }
         let sel = resolvedSelection(p)
@@ -165,7 +256,9 @@ import SwiftUI
         let firstTree = !treeShown
         treeShown = true
         treeCoordinator.update(treeValue(selected: sel), first: firstTree)
+        if Self.trace { print("[pl]  tree \(Self.ms(t0)) ms") }
         detail.show(sel.flatMap(shown), noPlaylists: store.playlists.isEmpty && store.rbPlaylists.isEmpty)
+        if Self.trace { print("[pl]  detail \(Self.ms(t0)) ms") }
         needsLayout = true
     }
 
@@ -249,6 +342,8 @@ import SwiftUI
     // MARK: layout
 
     override func layout() {
+        let t0 = CFAbsoluteTimeGetCurrent()
+        defer { if Self.trace { print("[pl] layout \(Self.ms(t0)) ms") } }
         super.layout()
         let b = bounds
         let tw = PLPrefs.shownTree(liveTree ?? PLPrefs.treeWidth)
@@ -320,7 +415,7 @@ import SwiftUI
     let hints = PLHintsView()
     // Table
     let line1 = ShellLine()
-    var tableBox: TrackTableBox?
+    var tableBox: TrackTableController?
     let selectionBar = PLSelectionBar()
     let footerLine = ShellLine(color: NSTokens.lineSoft)
     let footer = PLText.body("", 10.5, color: NSTokens.faint)
@@ -441,8 +536,11 @@ import SwiftUI
             else { m = .playlist }
         } else { m = noPlaylists ? .noPlaylists : .pick }
         mode = m
+        let t0 = CFAbsoluteTimeGetCurrent()
         configureHeader()
+        if PlaylistsRootView.trace { print("[pl]   header \(PlaylistsRootView.ms(t0)) ms (\(tracks.count) tracks)") }
         configureBody()
+        if PlaylistsRootView.trace { print("[pl]   body \(PlaylistsRootView.ms(t0)) ms") }
         needsLayout = true
     }
 
@@ -489,7 +587,7 @@ import SwiftUI
         }
         if BrowseModel.shared.showTags != showTags {   // [tagui] the Tags column on / off: a new table
             showTags = BrowseModel.shared.showTags
-            tableBox?.scroll.removeFromSuperview(); tableBox = nil
+            tableBox?.view.removeFromSuperview(); tableBox = nil
             if mode == .playlist { configureBody(); needsLayout = true }
         }
     }
@@ -656,12 +754,12 @@ import SwiftUI
         if sel == #selector(NSResponder.cancelOperation(_:)) {
             renameField.stringValue = renameField.initial
             endRename(save: false)
-            window?.makeFirstResponder(tableBox?.table)
+            window?.makeFirstResponder(tableBox?.tableView)
             return true
         }
         if sel == #selector(NSResponder.insertNewline(_:)) {
             endRename(save: true)
-            window?.makeFirstResponder(tableBox?.table)
+            window?.makeFirstResponder(tableBox?.tableView)
             return true
         }
         return false
@@ -685,13 +783,13 @@ import SwiftUI
         // Table
         if isList {
             if tableBox == nil {
-                let box = TrackTableBox(makeTable())
+                let box = TrackTableController(makeTable())
                 tableBox = box
-                addSubview(box.scroll, positioned: .below, relativeTo: selectionBar)
+                addSubview(box.view, positioned: .below, relativeTo: selectionBar)
             } else { updateTable() }
-            tableBox?.scroll.isHidden = false
+            tableBox?.view.isHidden = false
         } else {
-            tableBox?.scroll.isHidden = true
+            tableBox?.view.isHidden = true
         }
         configureSelectionBar()
         footer.isHidden = !isList; footerLine.isHidden = !isList
@@ -755,18 +853,17 @@ import SwiftUI
         selectionBar.configure(count: selection.count, editable: shown?.editable == true)
     }
 
-    func makeTable() -> TrackTable {
+    func makeTable() -> TrackTableSpec {
         let pid = shown?.summit?.id
         let editable = shown?.editable == true
         let library = self.library
         let visible: (String) -> Bool = { library.index(of: $0) != nil }
         let cols: [TrackColumn] = [.index, .liked, .title, .artist, .bpm, .key, .time]   // no Tags column in playlists (user: adds no information)
-        return TrackTable(
-            tracks: tracks, columns: cols,
-            selection: Binding(get: { [weak self] in self?.selection ?? [] },
-                               set: { [weak self] s in guard let self, s != self.selection else { return }; self.selection = s; self.selectionChanged() }),
-            sort: Binding(get: { [weak self] in self?.sort }, set: { [weak self] s in self?.sort = s; self?.updateTable() }),
+        return TrackTableSpec(
+            tracks: tracks, columns: cols, selection: selection, sort: sort,
             playingID: player.currentID, autosaveName: "playlist",
+            onSelect: { [weak self] s in guard let self, s != self.selection else { return }; self.selection = s; self.selectionChanged() },
+            onSort: { [weak self] s in self?.sort = s },
             onActivate: { [weak self] t, list in
                 guard let self else { return }
                 self.player.play(ids: list.map(\.id), startAt: list.firstIndex(where: { $0.id == t.id }) ?? 0, label: self.shown?.name ?? "")
@@ -817,6 +914,8 @@ import SwiftUI
     }
 
     override func layout() {
+        let t0 = CFAbsoluteTimeGetCurrent()
+        defer { if PlaylistsRootView.trace { print("[pl] detail layout \(PlaylistsRootView.ms(t0)) ms") } }
         super.layout()
         let b = bounds
         let line = 1 / (window?.backingScaleFactor ?? 2)
@@ -868,7 +967,7 @@ import SwiftUI
         let body = NSRect(x: 0, y: y, width: w, height: max(0, bottom - y))
         empty.frame = body
         drop.frame = body
-        if mode == .playlist, let s = tableBox?.scroll {
+        if mode == .playlist, let s = tableBox?.view {
             var tb = bottom
             tb -= 24
             footer.frame = FastLabel.centered(in: NSRect(x: 0, y: tb, width: w, height: 24), inset: Tokens.s4, font: footer.font)
