@@ -38,6 +38,14 @@ final class PerformBackgroundHold {
         }
     }
 
+    /// For tests: forget any hold left by an earlier test (no messages sent).
+    func resetForTests() {
+        resumeTask?.cancel()
+        resumeTask = nil
+        held = false
+        Stems.setHeld(false)
+    }
+
     private func send(_ on: Bool) {
         held = on
         onSend?(on)

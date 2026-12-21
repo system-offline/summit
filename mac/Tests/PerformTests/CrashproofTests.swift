@@ -87,6 +87,7 @@ import Testing
 @Suite struct BackgroundHoldTests {
     @Test func holdsWhilePlayingAndResumesAfterQuiet() async throws {
         let h = PerformBackgroundHold.shared
+        h.resetForTests()
         var sent: [Bool] = []
         h.onSend = { sent.append($0) }
         h.resumeAfter = 0.2
@@ -106,6 +107,7 @@ import Testing
     /// [perflib] The same hold holds background stem separation (batch waits; a deck's Prepare stems still runs).
     @Test func holdsBatchStemsWhilePlaying() async throws {
         let h = PerformBackgroundHold.shared
+        h.resetForTests()
         h.resumeAfter = 0.2
         defer { h.resumeAfter = 20; Stems.setHeld(false) }
         h.playbackChanged(anyPlaying: true)
