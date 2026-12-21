@@ -10,18 +10,33 @@ import SummitUI
     private let icon = NSImageView()
     private let title = PLText.label(PLS.build, 10.5, color: NSTokens.muted, tracking: 1.6)
     private let tip = PLText.body(PLS.buildTip, 10.5, color: NSTokens.faint)
-    private let spinner = NSProgressIndicator()
+    /// Made the first time a load shows it (an NSProgressIndicator is the costliest view here).
+    private var spinnerView: NSProgressIndicator?
+    private var spinnerRect = NSRect.zero
+    private var spinner: NSProgressIndicator {
+        if let v = spinnerView { return v }
+        let v = NSProgressIndicator()
+        v.style = .spinning
+        v.controlSize = .mini
+        v.isDisplayedWhenStopped = false
+        v.isHidden = true
+        v.frame = spinnerRect
+        spinnerView = v
+        addSubview(v, positioned: .below, relativeTo: more)
+        return v
+    }
     private let more = PLButton(icon: "arrow.clockwise", size: 11)
     private let close = PLButton(icon: "xmark", size: 11)
     private let note = PLText.body("", 11, color: NSTokens.faint)
-    private let scroll = NSScrollView()
-    private let strip = PLFlippedView()
+    /// The card row, made on the first show (the drawer is made ahead in an idle step; this halves that step).
+    private var scroll: NSScrollView?
+    private var strip: PLFlippedView?
     private var cards: [PLSuggestionCardView] = []
 
     private(set) var playlist: Playlist?
     var compact = false { didSet { if compact != oldValue { relayoutCards() } } }
     private var hits: [Track] = []
-    private var loading = false { didSet { spinner.isHidden = !loading; if loading { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) } } }
+    private var loading = false { didSet { guard loading || spinnerView != nil else { return }; spinner.isHidden = !loading; if loading { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) } } }
     private var failed: String?
     private var k = 24
     private var key = ""
@@ -32,15 +47,27 @@ import SummitUI
         super.init(frame: .zero)
         icon.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
         icon.contentTintColor = NSColor(Tokens.cyan)
-        spinner.style = .spinning
-        spinner.controlSize = .mini
-        spinner.isDisplayedWhenStopped = false
-        spinner.isHidden = true
         more.toolTip = PLS.buildMore; more.setAccessibilityLabel(PLS.buildMore)
         more.handler = { [weak self] in guard let self else { return }; self.k += 12; self.reload() }
         close.toolTip = PLS.buildHide; close.setAccessibilityLabel(PLS.buildHide)
         close.handler = { PlaylistsUI.shared.buildOpen = false }
         note.alignment = .center
+        for v in [icon, title, tip, more, close, note] as [NSView] { addSubview(v) }
+        setAccessibilityElement(false)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+
+    /// Show this playlist's suggestions (reloads when it, `k` or the library changed).
+    func show(_ p: Playlist) {
+        playlist = p
+        makeScroll()
+        reload()
+    }
+
+    private func makeScroll() {
+        guard scroll == nil else { return }
+        let scroll = NSScrollView(), strip = PLFlippedView()
         scroll.documentView = strip
         scroll.hasHorizontalScroller = true
         scroll.hasVerticalScroller = false
@@ -50,16 +77,9 @@ import SummitUI
         scroll.horizontalScrollElasticity = .allowed
         scroll.verticalScrollElasticity = .none
         scroll.appearance = NSAppearance(named: .darkAqua)
-        for v in [icon, title, tip, spinner, more, close, note, scroll] as [NSView] { addSubview(v) }
-        setAccessibilityElement(false)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
-
-    /// Show this playlist's suggestions (reloads when it, `k` or the library changed).
-    func show(_ p: Playlist) {
-        playlist = p
-        reload()
+        self.scroll = scroll; self.strip = strip
+        addSubview(scroll)
+        needsLayout = true
     }
 
     private func reload() {
@@ -97,8 +117,8 @@ import SummitUI
         else { text = nil }
         note.isHidden = text == nil
         note.stringValue = text ?? ""
-        scroll.isHidden = text != nil
-        guard text == nil, let p = playlist else { needsLayout = true; return }
+        scroll?.isHidden = text != nil
+        guard text == nil, let p = playlist, let strip else { needsLayout = true; return }
         while cards.count < hits.count { let c = PLSuggestionCardView(app: app); cards.append(c); strip.addSubview(c) }
         for (i, c) in cards.enumerated() {
             c.isHidden = i >= hits.count
@@ -108,6 +128,7 @@ import SummitUI
     }
 
     private func relayoutCards() {
+        guard let scroll, let strip else { return }
         let size: CGFloat = compact ? 64 : 104
         let n = min(cards.count, hits.count)
         var x = Tokens.s4
@@ -134,13 +155,16 @@ import SummitUI
         let cb = close.intrinsicContentSize, mb = more.intrinsicContentSize
         close.frame = NSRect(x: w - Tokens.s4 - cb.width, y: mid - cb.height / 2, width: cb.width, height: cb.height)
         more.frame = NSRect(x: close.frame.minX - Tokens.s2 - mb.width, y: mid - mb.height / 2, width: mb.width, height: mb.height)
-        spinner.frame = NSRect(x: more.frame.minX - Tokens.s2 - 12, y: mid - 6, width: 12, height: 12)
+        spinnerRect = NSRect(x: more.frame.minX - Tokens.s2 - 12, y: mid - 6, width: 12, height: 12)
+        spinnerView?.frame = spinnerRect
         let lh = FastLabel.lineHeight(tip.font!)
-        tip.frame = NSRect(x: title.frame.maxX + Tokens.s2 - 5.5, y: mid - lh / 2, width: max(0, spinner.frame.minX - Tokens.s2 - title.frame.maxX), height: lh)
+        tip.frame = NSRect(x: title.frame.maxX + Tokens.s2 - 5.5, y: mid - lh / 2, width: max(0, spinnerRect.minX - Tokens.s2 - title.frame.maxX), height: lh)
         let body = NSRect(x: 0, y: 30, width: w, height: max(0, bounds.height - 30))
         note.frame = FastLabel.centered(in: body, inset: Tokens.s4, font: note.font)
-        if scroll.frame != body { scroll.frame = body; relayoutCards() }
-        if strip.frame.width < w { strip.frame.size.width = w }
+        if let scroll, let strip {
+            if scroll.frame != body { scroll.frame = body; relayoutCards() }
+            if strip.frame.width < w { strip.frame.size.width = w }
+        }
     }
 }
 
