@@ -201,12 +201,7 @@ struct PerformBrowserTable: NSViewRepresentable {
         }
 
         /// [tagui] Tags changed: redraw the visible rows' Tags cells.
-        func reloadTags() {
-            guard let table, let col = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == PerformBrowserColumn.tags.rawValue }) else { return }
-            let vis = table.rows(in: table.visibleRect)
-            guard vis.length > 0 else { return }
-            table.reloadData(forRowIndexes: IndexSet(integersIn: vis.location..<min(vis.location + vis.length, rows.count)), columnIndexes: [col])
-        }
+        func reloadTags() { reconfigureRows() }   // [aklower] the chips are drawn by the rows
 
         func update(_ np: PerformBrowserTable, force: Bool) {
             let old = p
@@ -319,17 +314,13 @@ struct PerformBrowserTable: NSViewRepresentable {
                 v.set(shiftHit(t), tip: shiftTip(t))
                 return v
             }
-            if col == .tags {   // [tagui]
-                let id = NSUserInterfaceItemIdentifier("tags")
-                let v = (tv.makeView(withIdentifier: id, owner: nil) as? TagChipsCell) ?? TagChipsCell(identifier: id)
-                v.set(t.id)
-                return v
-            }
+            if col == .tags { return nil }   // [tagui] drawn by the row view (FastRowView) with the other text
             if col == .load {
                 let id = NSUserInterfaceItemIdentifier("load")
                 let v = (tv.makeView(withIdentifier: id, owner: nil) as? PerformLoadButtonsCell) ?? PerformLoadButtonsCell()
                 v.identifier = id
                 v.configure(decks: p.decks) { [weak self] d in self?.p.onLoad(t, d) }
+                if row == 0 { v.anchorButtons() }   // [aklower] UI tests: br.load.<deck>
                 return v
             }
             return nil   // [aklower] text columns: drawn by the row view (FastRowView), no cell view
@@ -364,6 +355,14 @@ struct PerformBrowserTable: NSViewRepresentable {
             if !p.shiftColumn {
                 add(.genre, p.genres[t.id] ?? "", NSTokens.faint)
                 add(.time, t.durationText, NSTokens.faint)
+            }
+            if p.showTags {   // [tagui] chips: coloured dots + names, as TagChipsCell drew them
+                let chips = TrackTagChips.chips(t.id)
+                if !chips.isEmpty {
+                    out.append(.init(column: .init(PerformBrowserColumn.tags.rawValue), text: "", font: TrackTagChips.font, color: NSTokens.muted,
+                                     tip: chips.map(\.name).joined(separator: ", "), textInset: 0,
+                                     attributed: TrackTagChips.attributed(chips), centredBox: FastLabel.lineHeight(TrackTagChips.font)))
+                }
             }
             return out
         }
@@ -595,6 +594,8 @@ final class PerformBrowserRowView: FastRowView {
         NSRect(x: 0, y: 0, width: 2, height: bounds.height).fill()
     }
     override var isEmphasized: Bool { get { false } set {} }
+    /// [aklower] Every pixel is painted (background or selection): an opaque layer the compositor doesn't blend.
+    override var isOpaque: Bool { true }
 }
 
 final class PerformBrowserTextCell: NSTableCellView {
@@ -681,8 +682,64 @@ final class PerformLoadButtonsCell: NSTableCellView {
 
     func configure(decks: Int, _ load: @escaping (Int) -> Void) {
         onLoad = load
-        if decks != self.decks { self.decks = decks; needsDisplay = true; tipsFor = .zero; needsLayout = true }
+        if decks != self.decks { self.decks = decks; needsDisplay = true; tipsFor = .zero; needsLayout = true; axButtons = nil }
     }
+
+    /// The first row's cell names its buttons for UI tests ("br.load.0" … "br.load.3": deck A … D).
+    func anchorButtons() {
+        for k in 0..<PerformModel.maxDecks {
+            uiAnchor("br.load.\(k)") { [weak self] in
+                guard let self, k < self.decks else { return .zero }
+                return self.buttonRect(k)
+            }
+        }
+    }
+
+    // Accessibility: each drawn letter is a button ("Load onto deck A"; press loads), its letter a static text.
+    private var axButtons: [LoadAXButton]?
+    override func accessibilityChildren() -> [Any]? {
+        if axButtons == nil { axButtons = (0..<decks).map { LoadAXButton(cell: self, deck: $0) } }
+        return axButtons
+    }
+    override func isAccessibilityElement() -> Bool { false }
+    fileprivate func press(_ k: Int) { onLoad?(k) }
+
+    final class LoadAXButton: NSAccessibilityElement {
+        weak var cell: PerformLoadButtonsCell?
+        let deck: Int
+        let text = NSAccessibilityElement()
+        @MainActor init(cell: PerformLoadButtonsCell, deck: Int) {
+            self.cell = cell; self.deck = deck
+            super.init()
+            setAccessibilityParent(cell)
+            setAccessibilityRole(.button)
+            setAccessibilityLabel(PerfS.loadOnHelp(deck))
+            setAccessibilityTitle(performDeckLetter(deck))
+            text.setAccessibilityRole(.staticText)
+            text.setAccessibilityValue(performDeckLetter(deck))
+            text.setAccessibilityParent(self)
+        }
+        override func accessibilityFrameInParentSpace() -> NSRect {
+            MainActor.assumeIsolated { cell?.buttonRect(deck) ?? .zero }
+        }
+        override func accessibilityChildren() -> [Any]? {
+            // The letter's box (for overlap checks), in this button's space.
+            MainActor.assumeIsolated {
+                guard let cell else { return [] }
+                let f = PerformLoadButtonsCell.font
+                let w = (performDeckLetter(deck) as NSString).size(withAttributes: [.font: f]).width
+                let r = cell.buttonRect(deck)
+                let h = (f.ascender - f.descender).rounded(.up)
+                text.setAccessibilityFrameInParentSpace(NSRect(x: (r.width - w) / 2, y: (r.height - h) / 2, width: w, height: h))
+                return [text]
+            }
+        }
+        override func accessibilityPerformPress() -> Bool {
+            MainActor.assumeIsolated { cell?.press(deck) }
+            return true
+        }
+    }
+
 
     static func width(_ decks: Int) -> CGFloat { 6 + CGFloat(decks) * 24 + 8 }
 
