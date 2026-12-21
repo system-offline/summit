@@ -235,6 +235,7 @@ extension LightModel {
 /// Tap = build to the next phrase line, then hit (tap again to drop early). Hold = build while held, release = hit.
 /// While a build runs the button fills up and counts the beats down.
 struct LightBuildButton: View {
+    @Environment(\.screenActive) private var active   // [fixedlayout] no 30 Hz timeline behind another screen
     /// [fixlight] Narrow toolbars: the icon only (the label comes back while a build runs).
     var iconOnly = false
     /// [fixlight] The toolbar's sizing template: the idle face, no gestures, no live updates.
@@ -252,7 +253,7 @@ struct LightBuildButton: View {
     private var live: some View {
         Group {
             if m.building {
-                TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in face(m.liveFrameNow()) }
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active)) { _ in face(m.liveFrameNow()) }
             } else {
                 face(nil)
             }
@@ -318,11 +319,12 @@ enum LightBuildLook {
 
 /// Over the stage while a build runs: progress and the beats to the drop.
 struct LightBuildCountdown: View {
+    @Environment(\.screenActive) private var active   // [fixedlayout] no 30 Hz timeline behind another screen
     private var m: LightModel { LightModel.shared }
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         if m.building {
-            TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
+            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active)) { _ in
                 let f = m.liveFrameNow()
                 let p = f?.buildProgress.map { Double($0) }
                 VStack(spacing: 6) {

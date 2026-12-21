@@ -42,7 +42,7 @@ private struct MapScreenBody: View {
             .onChange(of: g.frame(in: .global).maxX < 1100, initial: true) { _, small in m.compact = small }
         }
         .background(Tokens.bg)
-        .onAppear {
+        .onScreenShown {   // [fixedlayout] kept alive: every revisit
             m.sync()
             m.handleRoute(router.route.param)
             m.updatePlaying()

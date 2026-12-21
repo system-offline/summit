@@ -190,9 +190,13 @@ final class UIHost {
 
 /// The hosting view: counts its layout passes (a whole-window SwiftUI layout + render each).
 final class UICountingHost: NSHostingView<AnyView> {
-    nonisolated(unsafe) static var layouts = 0
+    nonisolated(unsafe) static var own = 0
+    /// The window's layout passes plus the kept screens' own hosting views' ([fixedlayout] KeptScreensHost).
+    static var layouts: Int { own + KeptHostingView.layouts }
     override func layout() {
-        Self.layouts += 1
+        Self.own += 1
+        KeptHostingView.inWindowLayout = true
+        defer { KeptHostingView.inWindowLayout = false }
         super.layout()
     }
 }

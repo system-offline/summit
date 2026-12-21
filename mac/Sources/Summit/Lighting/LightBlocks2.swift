@@ -170,6 +170,7 @@ struct LB2GenerateSection: View {
 /// Perception test (blocks 19 Simultaneous Contrast and 20 Afterimage, plus the bar-white match and
 /// low-level smoothness): runs a built-in timed cue stack on the rig and says what to look for.
 struct LB2PerceptionTest: View {
+    @Environment(\.screenActive) private var active   // [fixedlayout] timelines pause behind another screen
     @State private var running: String?
     @State private var started = Date()
     @State private var duration: Double = 1
@@ -213,7 +214,7 @@ struct LB2PerceptionTest: View {
                 }
             }
             if let running {
-                TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                TimelineView(.animation(minimumInterval: 0.5, paused: !active)) { _ in
                     let st = m.liveLighting.flatMap { try? $0.liveStatus() }?.stack
                     let el = Date().timeIntervalSince(started)
                     VStack(alignment: .leading, spacing: 3) {

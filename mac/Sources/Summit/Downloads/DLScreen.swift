@@ -32,10 +32,10 @@ struct DLScreen: View {
             content
         }
         .background(Tokens.bg)
-        .onAppear {
+        .onScreenShown {   // [fixedlayout] kept alive: shown / hidden
             if app.snapshot, let s = Self.shot { DLShots.run(s, app: app) } else { m.appear(app) }
         }
-        .onDisappear { m.disappear() }
+        .onScreenHidden { m.disappear() }
         .sheet(isPresented: Binding(get: { m.connectService != nil && !app.snapshot }, set: { if !$0 { m.connectService = nil } })) {
             if let s = m.connectService { DLConnectSheet(m: m, service: s) }
         }
@@ -66,7 +66,7 @@ struct DLScreen: View {
                 FlatSearchField(DLS.searchPrompt, text: $m.search).frame(width: 170)
                 FlatButton(DLS.sync, icon: "arrow.triangle.2.circlepath", kind: .primary) { m.sync() }
                     .disabled(m.busy).tip(DLS.syncTip, key: "⌘R").uiAnchor("dl.sync")
-                    .keyboardShortcut("r", modifiers: .command)
+                    .screenShortcut("r", modifiers: .command)   // [fixedlayout] not while hidden
             }
             IconButton("folder.badge.gearshape", active: m.showOptions, help: DLS.options) { m.showOptions.toggle() }
                 .popover(isPresented: Binding(get: { m.showOptions && !app.snapshot }, set: { m.showOptions = $0 }), arrowEdge: .bottom) {
@@ -473,7 +473,7 @@ struct DLPipelineStrip: View {
                 }
                 FlatButton(DLS.sendN(staged.count), icon: "music.note", kind: .primary, compact: true) { m.send() }
                     .disabled(m.sending || m.handoffProblem != nil).tip(DLS.sendTip, key: "⌘↩").uiAnchor("dl.send")
-                    .keyboardShortcut(.return, modifiers: .command)
+                    .screenShortcut(.return, modifiers: .command)   // [fixedlayout] not while hidden
             }))
         }
         if let b = m.showBatch {

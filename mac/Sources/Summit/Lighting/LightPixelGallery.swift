@@ -91,6 +91,7 @@ final class LightPixelModel {
 }
 
 struct LightPixelPanel: View {
+    @Environment(\.screenActive) private var active   // [fixedlayout] timelines pause behind another screen
     @State private var model = LightPixelModel.shared
     @State private var showSetup = false
     private var m: LightModel { LightModel.shared }
@@ -197,7 +198,7 @@ struct LightPixelPanel: View {
                 }
             }
             .disabled(model.lighting == nil)
-            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            TimelineView(.animation(minimumInterval: 0.25, paused: !active)) { _ in
                 Text(statusLine).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1)
                     .onAppear { model.poll() }
                     .task(id: Date().timeIntervalSince1970.rounded()) { model.poll() }
@@ -264,6 +265,7 @@ struct LightPixelPanel: View {
 
 /// A flat front view of the rig playing the selected pattern at 126 BPM (offline preview).
 struct LightPixelPreviewView: View {
+    @Environment(\.screenActive) private var active   // [fixedlayout] timelines pause behind another screen
     var model: LightPixelModel
     var bpm: Double = 126
     @State private var buf: [LightCell] = []
@@ -271,7 +273,7 @@ struct LightPixelPreviewView: View {
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: LightModel.isSnapshot)) { ctx in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: LightModel.isSnapshot || !active)) { ctx in
             Canvas { g, size in
                 guard let pv = model.preview else { return }
                 let beat = LightModel.isSnapshot ? 6.25 : ctx.date.timeIntervalSince(t0) * bpm / 60

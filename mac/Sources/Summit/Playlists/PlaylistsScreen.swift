@@ -20,7 +20,7 @@ struct PlaylistsScreen: View {
             detail(sel)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onAppear(perform: consumeParam)
+        .onScreenShown(consumeParam)   // [fixedlayout] kept alive: every revisit
         .onChange(of: router.route) { consumeParam() }
         .onChange(of: sel) { _, s in if let s { PlaylistsUI.savedSelection = s } }
     }

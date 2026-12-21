@@ -402,10 +402,10 @@ struct LColorSetEditor: View {
                 Spacer()
                 Button { cs.undo() } label: { Image(systemName: "arrow.uturn.backward") }
                     .buttonStyle(FlatButtonStyle(.ghost, compact: true)).disabled(!cs.canUndo)
-                    .keyboardShortcut("z", modifiers: .command).help(L("cs.ed.undo", en: "Undo (⌘Z)"))
+                    .screenShortcut("z", modifiers: .command).help(L("cs.ed.undo", en: "Undo (⌘Z)"))
                 Button { cs.redo() } label: { Image(systemName: "arrow.uturn.forward") }
                     .buttonStyle(FlatButtonStyle(.ghost, compact: true)).disabled(!cs.canRedo)
-                    .keyboardShortcut("z", modifiers: [.command, .shift]).help(L("cs.ed.redo", en: "Redo (⇧⌘Z)"))
+                    .screenShortcut("z", modifiers: [.command, .shift]).help(L("cs.ed.redo", en: "Redo (⇧⌘Z)"))
                 Button { close() } label: { Image(systemName: "xmark") }
                     .buttonStyle(FlatButtonStyle(.ghost, compact: true)).help(L("cs.ed.close", en: "Close (Esc)"))
             }

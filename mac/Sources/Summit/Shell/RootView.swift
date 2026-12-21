@@ -102,7 +102,15 @@ struct ScreenHost: View {
     @ViewBuilder var screen: some View {
         // Windows agent: the main window's route points at a screen that lives in its own window (e.g. after Back).
         if router === model.router, let e = ShellWindows.shared?.entry(slot: router.screen) { ShellElsewhere(entry: e) } else {
-        KeepAliveStack(current: router.screen) { s in screenView(s) }   // [perfui] Perform stays alive across switches
+        // [fixedlayout] Kept screens: one NSHostingView each, switched by isHidden (KeptScreensHost). Others: here.
+        let slot = KeepAlive.slot(router.screen)
+        let kept = KeepAlive.screens.contains(slot)
+        ScreenFillLayout {
+            KeptScreensHost(current: kept ? slot : nil) { [model, router] s in
+                AnyView(screenView(s).modifier(ShellEnvironment(model: model, router: router)))
+            }
+            if !kept { screenView(router.screen) }
+        }
         }
     }
 
@@ -228,4 +236,25 @@ struct Art: View {
     let size: CGFloat
     @Environment(\.artCache) private var cache
     var body: some View { ArtView(id: id, size: size, cache: cache) }
+}
+
+/// [fixedlayout] What RootView gives every screen, for screens hosted in their own NSHostingView (KeptScreensHost).
+struct ShellEnvironment: ViewModifier {
+    let model: AppModel
+    let router: Router
+    func body(content: Content) -> some View {
+        content
+            .background(Tokens.bg)
+            .foregroundStyle(Tokens.text)
+            .font(Typo.body())
+            .environment(\.colorScheme, .dark)
+            .tint(Tokens.sign)
+            .environment(model)
+            .environment(model.library)
+            .environment(model.playlists)
+            .environment(model.player)
+            .environment(model.toasts)
+            .environment(router)
+            .environment(\.artCache, model.art)
+    }
 }

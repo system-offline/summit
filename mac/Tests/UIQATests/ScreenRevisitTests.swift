@@ -10,9 +10,99 @@ import Testing
 /// its display-link sinks skipped, its anchors gone, its shortcuts not installed.
 extension UIQA {
 @MainActor @Suite(.serialized) struct ScreenRevisitTests {
-    static let budget = 0.05   // seconds per revisit: the target
+    static let budget = 0.05   // seconds per revisit: the target, hard on the optimized build (uiqa.sh --optimized)
     /// Regression guard: median ~200 ms kept alive, ~500 ms when Perform was rebuilt on every visit.
     static let medianGuard = 0.35
+    #if DEBUG
+    static let optimized = false
+    #else
+    static let optimized = true
+    #endif
+    /// [fixedlayout] Every screen revisit, per screen: the target (known issue until met).
+    static let everyBudget = 0.05
+    /// Regression guards. Optimized build, Dec 2026, loaded machine, each kept screen in its own NSHostingView
+    /// (KeptScreensHost): Playlists / Controllers / Sync / Downloads 42-54 ms, Liked ~80, Lighting 74-85, Perform 42-66
+    /// after its first revisit (first 225-325), Library first revisit ~220. SwiftUI-stacked before: 100-160 / 350 / 700.
+    static func everyGuard(_ s: Screen) -> Double {
+        let heavy = s == .perform || s == .lighting || s == .library
+        return (heavy ? 0.6 : 0.2) * (optimized ? 1 : 3)
+    }
+    /// Physical footprint (MB) with every screen alive: a guard (the 50k-track library isn't loaded here).
+    static let footprintGuardMB = 2500.0
+
+    static func footprintMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
+    }
+
+    /// [fixedlayout] Every screen kept alive: coming back to any of them is a visibility change (< 50 ms on the
+    /// optimized build), and with all of them alive behind a light screen nothing hidden does periodic work.
+    @Test func revisitingEveryScreenIsInstantAndHiddenScreensAreIdle() async throws {
+        try await SharedStateGate.run {
+        try await PerformLayoutTests.withDefaults {
+        UIQAEnv.setUp()
+        KeepAlive.screens = KeepAlive.defaultScreens
+        if let only = ProcessInfo.processInfo.environment["REVISIT_KEEP"] {   // bisecting: e.g. perform,lighting
+            KeepAlive.screens = Set(only.split(separator: ",").compactMap { Screen(rawValue: String($0)) })
+        }
+        defer { KeepAlive.screens = KeepAlive.defaultScreens }
+        let m = PerformModel.shared
+        defer { m.deckCount = 2 }
+        m.deckCount = 4
+        try await PerformLayoutTests.load(2)
+        let app = AppModel(route: Route(.perform), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }
+        defer { h.close() }
+        UIAnchors.enabled = false
+        defer { UIAnchors.enabled = true }
+        await Task.yield()
+        h.pump(0.8)
+        let mb0 = Self.footprintMB()
+        // Map: its own live Metal canvas; snapshot hosts use the static one. Every other sidebar screen.
+        let screens = Screen.allCases
+        for s in screens { app.router.go(s); _ = Self.settle(h); h.pump(0.4) }   // first visits: built once
+        app.router.go(.settings); _ = Self.settle(h); h.pump(0.5)
+        let mb1 = Self.footprintMB()
+        print("[revisit] footprint: \(Int(mb0)) MB Perform only -> \(Int(mb1)) MB with all \(screens.count) screens alive")
+        #expect(mb1 < Self.footprintGuardMB, "footprint with every screen alive \(Int(mb1)) MB")
+
+        // Hidden screens idle: Settings shown, every other screen alive behind it.
+        let rate = h.layoutRate(over: 2)
+        print("[revisit] layouts/s on Settings with every screen alive: \(rate)")
+        #expect(rate <= 0.5, "\(rate) whole-window layouts/s with every screen alive behind Settings\n\(h.layoutReport())")
+        #expect(m.drivingView == nil, "a hidden screen drives frames behind Settings: \(String(describing: m.drivingView))")
+
+        var worst: [(Screen, Double)] = []
+        for s in screens where s != .settings && KeepAlive.screens.contains(KeepAlive.slot(s)) {
+            var times: [Double] = []
+            for away in [Screen.settings, .library, .settings] where away != s {
+                app.router.go(away); _ = Self.settle(h); h.pump(0.15)
+                app.router.go(s)
+                times.append(Self.settle(h))
+                h.pump(0.15)
+            }
+            worst.append((s, times.max() ?? 0))
+        }
+        let report = worst.map { "\($0.0.rawValue) \(Int($0.1 * 1000))" }.joined(separator: ", ")
+        print("[revisit] every screen, worst revisit ms (\(Self.optimized ? "optimized" : "debug")): \(report)")
+        for (s, t) in worst {
+            #expect(t < Self.everyGuard(s), "\(s.rawValue) revisit took \(Int(t * 1000)) ms (guard \(Int(Self.everyGuard(s) * 1000)) ms): \(report)")
+        }
+        // Known: the first revisit of Perform / Library still re-lays out the shown screen (~220-320 ms); later ones
+        // are ~40-80 ms, of which the test's layout tracer is a good part.
+        withKnownIssue("screen revisit > 50 ms (optimized: first Perform / Library revisit ~220-320 ms, Lighting ~80)", isIntermittent: true) {
+            for (s, t) in worst {
+                #expect(t < Self.everyBudget, "\(s.rawValue) revisit took \(Int(t * 1000)) ms (budget \(Int(Self.everyBudget * 1000)) ms): \(report)")
+            }
+        }
+        }
+        }
+    }
 
     static func settle(_ h: UIHost) -> Double {
         let t0 = CACurrentMediaTime()
@@ -30,8 +120,7 @@ extension UIQA {
         try await PerformLayoutTests.withDefaults {
         UIQAEnv.setUp()
         if ProcessInfo.processInfo.environment["REVISIT_NOKEEP"] != nil { KeepAlive.screens = [] }   // before / after
-        defer { KeepAlive.screens = [.perform] }
-        if ProcessInfo.processInfo.environment["REVISIT_KEEPALL"] != nil { KeepAlive.screens = Set(Screen.allCases) }
+        defer { KeepAlive.screens = KeepAlive.defaultScreens }
         let m = PerformModel.shared
         defer { m.deckCount = 2 }
         m.deckCount = 4
