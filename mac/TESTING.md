@@ -93,7 +93,46 @@ suite runs in the "rest" shard automatically; if it takes over a minute, give it
 | `DeckSwitchTests` | Perform 2 ⇄ 4 decks at 1512×982 with decks loaded: every switch after the first (model change → laid out and drawn) < 50 ms in the optimized build (`uiqa.sh --optimized`), the first < 150 ms; debug 150 / 300 ms. Deck panels, lanes and mixers are AppKit views built once (`Perform/AppKit`). |
 | `LiveLayerGateTests` | 4 decks playing, Lighting at High, FX on: Perform and Lighting idle 0 SwiftUI bodies / 0 layouts; with knob, fader and tempo sweeps 0 SwiftUI bodies in Perform's deck panels and mixer (`deckMixerBodies`). |
 | `PerformAppKitTests` | `observationRefreshes`: AppKit views' `PKObservation` re-runs on a change, also inside nested run loops (test pumps, menus). `PERFORM_AK_SHOTS=<dir>` saves Perform at 1512×982 / 1512×945, 2 and 4 decks. |
+| `WaveSmoothTests` | [wavesmooth] Perform in a VISIBLE window on the built-in ProMotion display (real display link, real audio output, master 0), 2 and 4 decks playing 10 s with a 25 ms main-thread stall every second: per zoomed lane, `MTLDrawable.presentedTime` vs the scroll offset drawn. px/refresh CV < 2 %, 0 frames held 2+ refreshes / never shown. Skips without a ≥ 100 Hz built-in display. The window shows on screen for ~30 s (click-through). `SUMMIT_WAVECLOCK=0` measures the old main-thread path; `WAVESMOOTH_DUMP=<prefix>` writes every frame. |
 | `DownloadsLayoutTests` | Downloads in every mock state (`DLShots.script` on a temp core, mock services, stand-in Music) at all full-screen sizes: page parts don't overlap, list stays above the key hints, row buttons inside the list, opening Ignored brings its rows + Restore into view, Find sits under its row and is only as tall as its matches, rekordbox help is one line. `SUMMIT_FIXDL_SHOTS=<dir>` saves a PNG per state and size. |
+
+## Zero-lag proof (`ZeroLagProofTests`, `ZeroLagProbe.swift`)
+
+The user's bar: "ZERO lag in ANY part of the UI. Prove it." One test, every release, independent of how a screen is
+built. Two modes:
+
+```sh
+cd mac && scripts/uiqa.sh --optimized --scratch-path .build-<you> --filter ZeroLagProofTests                          # invisible (train)
+cd mac && SUMMIT_VISIBLE_UIQA=1 scripts/uiqa.sh --optimized --scratch-path .build-<you> --filter ZeroLagProofTests    # the proof, on the glass
+```
+
+Scenario: 4 decks playing, key lock + sync, Beat FX + colour FX, FX panel open, lighting High, 100,000 tracks, 200
+playlists, 300 tags, stem-separation stand-in load. Driven by synthetic NSEvents posted through `NSApp.postEvent` and
+the app's own `nextEvent → sendEvent` loop (and every tracking loop's): sidebar clicks to every screen; a trackpad flick
+with momentum down and back up on every scrollable surface on screen; the context menu of every list and every pop-up
+menu; typing + deleting in every search / filter field; knob and fader drags; 2 ↔ 4 decks; segmented tab switches.
+
+- **Visible** (`SUMMIT_VISIBLE_UIQA=1`; it puts a window over the user's screen for ~10 min): the built-in 120 Hz
+  display, 1512×982 and 1512×945. A 4×4 pt CAMetalLayer presents on every display-link tick (main run loop, common
+  modes: it also ticks inside menu / slider tracking); intervals between `presentedTime`s = what reached the glass.
+  Input → frame = post → the vsync (`targetTimestamp`) of the first frame after the run loop handled the event; "→ glass"
+  adds the compositor's pipeline (informational). Menus really open, are walked with the arrow keys into every submenu
+  (≤ 70 items deep: the 200-playlist and 250-tag submenus scroll) and closed with Esc (never Return). Menu open = click
+  → tracking began → first presented frame; menu key = arrow → `highlightedItem` changed. Hard gates, no exceptions.
+  Without the built-in 120 Hz display (headless, lid closed, asleep) it says so and runs the invisible mode.
+- **Invisible** (default, the release train; runs alone after the shards): the hidden harness window, 1512×982
+  (`SUMMIT_ZEROLAG_SIZES=982,945` for both). A 120 Hz timer plays the display cycle (`displayIfNeeded` +
+  `CATransaction.flush`); a frame interval is the main thread serving it, latency is input → that frame's commit. Menus
+  are built the way AppKit builds them at open (`menu(for:)`, `menuNeedsUpdate`, `update`, every submenu), timed, not
+  tracked (they would show on the user's screen). Scenarios that lag today are listed in `ZLRun.known` (printed, not
+  failed); anything else that lags fails. Remove an entry when its screen × interaction passes.
+
+**Gates**: every frame interval ≤ 8.3 + 2 ms (invisible: + 4 ms, its timer frame clock jitters), 0 dropped; input → frame p99 ≤ 16.7 ms; menu open < 50 ms; menu key /
+submenu p99 ≤ 16.7 ms; 0 main-thread hangs > 16 ms (`MainHangWatchdog`, 2 ms heartbeat, stack mid-hang). Report
+(markdown + HTML with a frame-interval graph per worst scenario + JSON, worst first, hang stacks) in
+`~/Documents/Summit Performance/<date>/`. Knobs: `SUMMIT_ZEROLAG_REPORT_ONLY=1`, `SUMMIT_ZEROLAG_SCREENS=library,perform`,
+`SUMMIT_ZEROLAG_NOLOAD=1` (no background load), `SUMMIT_ZEROLAG_OUT=<dir>`, `SUMMIT_ZEROLAG_LABEL=<branch>`,
+`SUMMIT_ZEROLAG_DEBUG=1` (menu walk). Baselines: `mac/perf/zerolag/`.
 
 ## UILint: generic UI invariants (`UILint.swift`, `UILintMatrixTests`)
 

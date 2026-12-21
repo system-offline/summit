@@ -142,7 +142,13 @@ pub trait SurfaceHandler: Send + 'static {
     fn feedback(&mut self, status: &Status);
 }
 
+/// [zerocopy] Called on the render thread after each published frame with the status, the venue, the
+/// per-fixture looks and motion: copies into a seqlock region readers use without any lock. Must not
+/// allocate or block.
+pub type PublishHook = Box<dyn Fn(&Status, &Venue, &[Look], &[crate::build::Motion]) + Send + Sync>;
+
 pub struct LightingSystem {
+    hook: Arc<std::sync::OnceLock<PublishHook>>,
     venue: Mutex<Arc<Venue>>,
     pending: Arc<Mutex<Pending>>,
     published: Arc<Mutex<Published>>,
@@ -176,18 +182,25 @@ impl LightingSystem {
         let (tx, rx) = mpsc::channel::<()>();
         let seq = Arc::new(AtomicU64::new(0));
         let (p2, pub2, v2, s2) = (pending.clone(), published.clone(), (*venue).clone(), seq.clone());
+        let hook: Arc<std::sync::OnceLock<PublishHook>> = Arc::default();
+        let h2 = hook.clone();
         RENDER_THREADS.fetch_add(1, Ordering::SeqCst);
         let thread = std::thread::Builder::new()
             .name("summit-lighting".into())
             .spawn(move || {
-                run(v2, source, p2, pub2, rx, s2);
+                run(v2, source, p2, pub2, rx, s2, h2);
                 RENDER_THREADS.fetch_sub(1, Ordering::SeqCst);
             })
             .map_err(|e| {
                 RENDER_THREADS.fetch_sub(1, Ordering::SeqCst);
                 format!("lighting thread: {e}")
             })?;
-        Ok(LightingSystem { venue: Mutex::new(venue), pending, published, stop: Some(tx), thread: Some(thread), seq })
+        Ok(LightingSystem { venue: Mutex::new(venue), pending, published, stop: Some(tx), thread: Some(thread), seq, hook })
+    }
+
+    /// [zerocopy] Install the render thread's publish hook (once per system; false if one is set).
+    pub fn set_publish_hook(&self, h: PublishHook) -> bool {
+        self.hook.set(h).is_ok()
     }
 
     pub fn venue(&self) -> Arc<Venue> {
@@ -378,6 +391,7 @@ fn run(
     published: Arc<Mutex<Published>>,
     stop: mpsc::Receiver<()>,
     seq: Arc<AtomicU64>,
+    hook: Arc<std::sync::OnceLock<PublishHook>>,
 ) {
     let mut universe_ids = venue.universes();
     let mut r = Renderer::new(venue);
@@ -542,6 +556,9 @@ fn run(
             if let Some(h) = surface.as_mut() {
                 h.feedback(st);
                 last_status.clone_from(st);
+            }
+            if let Some(h) = hook.get() {
+                h(st, &r.venue, &r.looks, &r.motion); // [zerocopy] the lock-free region
             }
         }
         seq.fetch_add(1, Ordering::Relaxed);
