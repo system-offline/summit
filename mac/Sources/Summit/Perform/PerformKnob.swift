@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SummitUI
 import SwiftUI
 
@@ -105,7 +106,7 @@ final class PerformKnobView: NSView, PerformFrameSink {
         self.label = label; self.getter = get; self.set = set; self.defaultValue = defaultValue; self.size = size
         self.color = color; self.format = format
         setAccessibilityLabel(label)
-        redraw()
+        untrackedRedraw()
     }
 
     override func viewDidMoveToWindow() {
@@ -114,13 +115,17 @@ final class PerformKnobView: NSView, PerformFrameSink {
             PerformModel.shared.addSink(self)
             text.contentsScale = window?.backingScaleFactor ?? 2
             drawn = nil
-            redraw()
+            untrackedRedraw()
         } else {
             PerformModel.shared.removeSink(self)
         }
     }
 
-    override func layout() { super.layout(); drawn = nil; redraw() }
+    override func layout() { super.layout(); drawn = nil; untrackedRedraw() }
+
+    /// Called from SwiftUI's update (updateNSView) and AppKit layout: read the value in a scope of its own, so the
+    /// representable doesn't start observing the knob (that made every sweep step a SwiftUI update + window layout).
+    private func untrackedRedraw() { withObservationTracking { redraw() } onChange: {} }
 
     func render(_ m: PerformModel) { redraw() }
 

@@ -165,12 +165,12 @@ extension UIQA {
             let cNow = cpuNow()
             if lastEnd > 0 { gaps.append((t0 - lastEnd) * 1000); gapCPU.append((cNow - lastCPU) * 1000) }
             lastCPU = cNow
-            let before: [PerformDeckUI] = env["PERFWAVE_DIFF"] != nil ? Array(m.decks) : []
+            let before: [PerformDeckUI] = env["PERFWAVE_DIFF"] != nil ? m.decks.boxes.map(\.value) : []
             m.renderSinks()
             if !before.isEmpty {
                 for d in 0..<4 {
                     let a = Mirror(reflecting: before[d]).children.map { "\($0.label ?? ""): \($0.value)" }
-                    let b = Mirror(reflecting: m.decks[d]).children.map { "\($0.label ?? ""): \($0.value)" }
+                    let b = Mirror(reflecting: m.decks.boxes[d].value).children.map { "\($0.label ?? ""): \($0.value)" }
                     for (x, y) in zip(a, b) where x != y { print("[perfwave-diff] deck \(d) \(x) -> \(y)") }
                 }
             }
