@@ -363,6 +363,7 @@ final class PerformBrowserPaneView: RailBox {
         tags.uiAnchor("perf.tagFilter"); pair.uiAnchor("br.pair"); legend.uiAnchor("br.legend")
         scroll.uiAnchor("br.table")
         if registerAsCurrent { Self.current = self }
+        recordsLaunch = registerAsCurrent
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -442,6 +443,9 @@ final class PerformBrowserPaneView: RailBox {
         }
     }
 
+    private var recordsLaunch = false
+    private var launchRecords = 0
+
     private var scheduled = false
     func scheduleRefresh() {
         guard !scheduled else { return }
@@ -453,7 +457,13 @@ final class PerformBrowserPaneView: RailBox {
     func refresh() {
         scheduled = false
         let t0 = CACurrentMediaTime()
-        defer { if Self.diag { print(String(format: "[aklower] pane refresh %.2f ms", (CACurrentMediaTime() - t0) * 1000)) } }
+        defer {
+            let ms = (CACurrentMediaTime() - t0) * 1000
+            if Self.diag { print(String(format: "[aklower] pane refresh %.2f ms", ms)) }
+            // [trims2] Perform's pane: its first refreshes (into the window at launch, the first rows landing) are
+            // launch work outside Prewarm's queue; launch-gate counts them through the log.
+            if recordsLaunch, launchRecords < 4 { launchRecords += 1; Prewarm.record("perform pane refresh \(launchRecords)", ms) }
+        }
         withObservationTracking { apply() } onChange: { [weak self] in
             onMainLoop { self?.scheduleRefresh() }
         }

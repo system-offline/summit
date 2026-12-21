@@ -58,6 +58,15 @@ import QuartzCore
     static private(set) var overruns: [(String, Double)] = []
     static private(set) var launchMs = 0.0
 
+    /// [trims2] Launch-time main-thread work that runs outside the queue (a view's own first refresh in its window):
+    /// recorded like an idle step, so launch-gate's worst-step / over-budget line counts it and a regression shows.
+    static func record(_ name: String, _ ms: Double) {
+        guard enabled else { return }
+        log.append((name, ms))
+        if ms > stepBudgetMs { overruns.append((name, ms)) }
+        if logDrain { FileHandle.standardError.write(Data(String(format: "[prewarm] recorded %@ %.1f ms\n", name, ms).utf8)) }
+    }
+
     // MARK: launch
 
     private static var launchSteps: [(String, @MainActor () -> Void)] = []

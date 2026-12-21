@@ -111,6 +111,7 @@ final class PerformBrowserState {
     /// [perf100k] Libraries with at least this many tracks compute the browser's rows off the main thread: the last
     /// list stays up until the new one lands; a newer input cancels an older job (its result is dropped).
     static var backgroundRows = 8_000
+    static let firstRowsSync = ProcessInfo.processInfo.environment["SUMMIT_PANE_ROWS_SYNC"] != nil
     /// The browser that appeared last (UI tests drive it).
     static weak var current: PerformBrowserState?
     /// Bumped when rows computed off the main thread land (the pane re-renders).
@@ -148,7 +149,12 @@ final class PerformBrowserState {
             return hit.1
         }
         let j = makeJob(lib, pl, genres: genres, match: match, shift: shift)
-        if lib.tracks.count >= Self.backgroundRows {
+        // [trims2] A browser's first rows in the app (Perform's pane at launch: sorting the whole library was most of
+        // an 11 ms first refresh on main) are computed off the main thread at any size; the table fills when they
+        // land a few ms later. UI QA (Prewarm off) keeps the synchronous first list its tests read at once.
+        // SUMMIT_PANE_ROWS_SYNC=1: the old synchronous first list (rollback / before-numbers).
+        let firstOffMain = memoKey.isEmpty && Prewarm.enabled && !lib.tracks.isEmpty && !Self.firstRowsSync
+        if lib.tracks.count >= Self.backgroundRows || firstOffMain {
             if job?.0 != key {
                 job?.1.cancel()
                 isComputing = true
