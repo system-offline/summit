@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import QuartzCore
 import SummitKit
 import SummitUI
@@ -13,6 +14,28 @@ extension ShellScreens {
     static func registerSearch() {
         guard ProcessInfo.processInfo.environment["AKSEARCH_LEGACY"] == nil, !SearchViewController.legacy else { unregister(.search); return }
         register(.search) { app, router in SearchViewController(app: app, router: router) }
+        warmUpSearch()
+    }
+
+    /// [aksearch] The first Search build pays one-time costs (fonts, symbol images, the search field's cell classes):
+    /// 10 ms cold vs 3 ms warm. Paid here in idle steps of their own, queued before the shell's "screen search" step.
+    static func warmUpSearch() {
+        Prewarm.idle("search fonts") {
+            for z: CGFloat in [10, 10.5, 11, 12, 12.5, 14] { _ = Typo.nsBody(z); _ = RailText.label(z); _ = LKText.tabular(z) }
+            _ = Typo.nsBody(14, weight: .semibold); _ = Typo.nsBody(12.5, weight: .semibold)
+            return false
+        }
+        Prewarm.idle("search symbols") {
+            for (n, z, w) in [("magnifyingglass", 26.0, NSFont.Weight.light), ("music.note", 13, .light), ("music.note", 20, .light),
+                              ("plus", 11, .semibold), ("heart", 10.5, .semibold), ("heart.fill", 10.5, .semibold),
+                              ("speaker.wave.2.fill", 9, .regular), ("xmark.circle.fill", 13, .regular)] { _ = LKText.symbol(n, CGFloat(z), w) }
+            return false
+        }
+        Prewarm.idle("search field") { _ = FlatSearchBox(prompt: ""); _ = LKEmptyState(); return false }
+        // The view classes' first instances (class realisation, table / scroll view setup), one kind per step.
+        Prewarm.idle("search sound table") { _ = SoundRowsTable(); return false }
+        Prewarm.idle("search strips") { _ = SearchArtistStrip(); _ = SeedCardView(); _ = SearchColumnHead(); return false }
+        Prewarm.idle("search controls") { _ = LKSegmented<Int>(); _ = IndeterminateLine(); _ = SearchExampleView("x"); _ = LKButton("x", icon: "play.fill", kind: .primary); return false }
     }
 }
 
@@ -27,7 +50,7 @@ extension ShellScreens {
 
     private let root = SearchRootView()
     private var observers: [ShellObservation] = []
-    private var active = false
+    private(set) var active = false
 
     // State
     private var query = ""
@@ -55,9 +78,29 @@ extension ShellScreens {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    // [aksearch] Built in pieces: the shell builds screens ahead in idle steps of <= 4 ms (Prewarm). loadView only hosts
+    // the root; its views and its observers follow as their own steps, or at once when the screen is shown first.
     override func loadView() {
         view = root
+        Prewarm.next("search views") { [weak self] in self?.buildViews() }
+    }
+    private var viewsBuilt = false, observing = false
+    private func buildViews() {
+        guard !viewsBuilt else { return }
+        viewsBuilt = true
         root.build(self)
+        root.needsLayout = true
+        if !active {
+            Prewarm.next("search observers") { [weak self] in
+                self?.startObserving()
+                Prewarm.next("search songs table") { [weak self] in self?.root.ensureSongs() }
+            }
+        }
+    }
+    private func startObserving() {
+        guard !observing else { return }
+        buildViews()
+        observing = true
         lastSubmitToken = router.searchSubmitToken
         lastFocusToken = router.focusSearchToken
         query = router.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -68,17 +111,37 @@ extension ShellScreens {
                              apply: { [weak self] in self?.tokensChanged() }),
             ShellObservation(read: { [router] in _ = router.searchQuery }, apply: { [weak self] in self?.externalQuery() }),
             ShellObservation(read: { [app] in _ = app.searchMode; _ = app.searchCount }, apply: { [weak self] in self?.optionsChanged() }),
+        ]
+        if active { observeRest() } else { Prewarm.next("search observers 2") { [weak self] in self?.observeRest() } }
+    }
+    private var observingRest = false
+    private func observeRest() {
+        guard observing, !observingRest else { return }
+        observingRest = true
+        observingSetup = !active
+        defer { observingSetup = false }
+        observers += [
             ShellObservation(read: { [app] in _ = app.library.revision; _ = BrowseModel.shared.showTags },
                              apply: { [weak self] in self?.libraryChanged() }),
             ShellObservation(read: { [app] in _ = app.player.currentID }, apply: { [weak self] in self?.playingChanged() }),
             ShellObservation(read: { _ = BrowseModel.shared.similarN; _ = UserDefaults.standard.string(forKey: "summit.space") },
                              apply: { [weak self] in self?.similarInputsChanged() }),
         ]
-        render()
+        if active { render() } else {
+            // The first render's cold parts (colour regions of the space, strings) as their own step.
+            Prewarm.next("search strings") { [weak self] in
+                guard let self else { return }
+                _ = (L("songs"), L("soundsLikeQ", ["x": ""]), L("search", ["x": ""]), Typo.nsBody(11))
+                Prewarm.next("search render") { [weak self] in self?.render() }
+            }
+        }
     }
 
     func shellScreenDidShow() {
         active = true
+        startObserving()
+        observeRest()
+        root.ensureSongs()
         root.busy.setActive(true)
         applyRoute(router.route.param)
         if router.route.param == nil, !query.isEmpty { router.replaceParam(SearchRoute.query(query)) }
@@ -180,7 +243,9 @@ extension ShellScreens {
         render()
     }
 
+    private var observingSetup = false
     private func libraryChanged() {
+        if observingSetup { return }   // first call from the observation's setup: the songs table and render are their own steps
         namesFor = "\u{0}"
         runNames()
         root.rebuildSongsTable(self)
@@ -371,6 +436,14 @@ extension ShellScreens {
     private(set) var songs: TrackTableController?
     private var songsTags: Bool?
     private var pendingTracks: [Track]?
+    private var songsQueued = false
+    /// The songs table for the current Tags setting, now (shown, or its idle step).
+    func ensureSongs() {
+        guard let vc, songsTags != BrowseModel.shared.showTags, bounds.width > 0 else { return }
+        rebuildSongsTable(vc)
+        if let t = pendingTracks { songs?.update { $0.tracks = t } }
+        applyVisibility()
+    }
     private let vibeHead = SearchColumnHead()
     private let vibeHair = LKHairline(NSTokens.lineSoft)
     let vibeList = SoundRowsTable()
@@ -560,7 +633,11 @@ extension ShellScreens {
     override func layout() {
         super.layout()
         let w = bounds.width, h = bounds.height
-        if let vc, songsTags != BrowseModel.shared.showTags { rebuildSongsTable(vc); if let t = pendingTracks { songs?.update { $0.tracks = t } }; applyVisibility() }
+        if songsTags != BrowseModel.shared.showTags {
+            // [aksearch] Built ahead (hidden, Prewarm): the songs table is its own idle step, so no step runs > 4 ms.
+            if vc?.active == true { ensureSongs() }
+            else if !songsQueued { songsQueued = true; Prewarm.next("search songs table") { [weak self] in self?.songsQueued = false; self?.ensureSongs() } }
+        }
         let px = 1 / max(1, window?.backingScaleFactor ?? 2)
         header.frame = NSRect(x: 0, y: 0, width: w, height: 52)
         headHair.frame = NSRect(x: 0, y: 52, width: w, height: px)
@@ -1000,7 +1077,7 @@ extension ShellScreens {
         table.style = .plain
         table.rowHeight = Tokens.rowHeight + 2
         table.intercellSpacing = .zero
-        table.backgroundColor = NSTokens.bg
+        table.backgroundColor = .clear   // [aksearch] the layer paints it (a drawn background CPU-paints every uncovered strip)
         table.selectionHighlightStyle = .none
         table.allowsMultipleSelection = true
         table.allowsEmptySelection = true
@@ -1020,9 +1097,12 @@ extension ShellScreens {
         hasVerticalScroller = true
         autohidesScrollers = true
         scrollerStyle = .overlay
-        drawsBackground = true
-        backgroundColor = NSTokens.bg
+        drawsBackground = false
+        contentView.drawsBackground = false
+        wantsLayer = true
+        layer?.backgroundColor = NSTokens.bg.cgColor
         appearance = NSAppearance(named: .darkAqua)
+        FastRowPrefetch.attach(table)   // rows a screen ahead prepared while the list is idle
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -1031,9 +1111,10 @@ extension ShellScreens {
         self.label = label
         guard k != key else { return }
         key = k
+        tracks = library.tracks(indices: indices)
+        guard !indices.isEmpty else { self.scores = scores; dots = []; regionNames = []; table.reloadData(); return }   // [aksearch] no colour regions to name for an empty list (4 ms cold)
         let regions = BrowseModel.shared.regions(library, space: space)
         let sp = library.spaces[space]
-        tracks = library.tracks(indices: indices)
         self.scores = scores
         dots = tracks.map { t in
             let c = sp.flatMap { $0.c.indices.contains(t.index) ? $0.c[t.index] : nil }
@@ -1144,13 +1225,17 @@ extension ShellScreens {
 
     override func drawBackground(in dirtyRect: NSRect) {}
     override func drawSelection(in dirtyRect: NSRect) {}
+    // [aksearch] Drawn from resolved colours, cached tinted symbols and cached CTLines (RowTextCache): the old draw
+    // resolved SwiftUI-bridged colours and SF Symbols per row per frame (cold NSAppearance / CoreUI lookups: a 20 ms
+    // hang in "search scroll") and typeset every string on every draw.
     override func draw(_ dirtyRect: NSRect) {
-        guard let o = owner, let t = o.track(row) else { return }
+        guard let o = owner, let t = o.track(row), let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let ink = SoundInk.self
         let sel = o.isSelected(row), playing = t.id == o.playingID
-        let bg: NSColor? = sel ? NSTokens.selection : playing ? NSTokens.sign.withAlphaComponent(0.1) : hover ? NSTokens.hover : nil
+        let bg: NSColor? = sel ? ink.selection : playing ? ink.playingBg : hover ? ink.hover : nil
         if let bg { bg.setFill(); bounds.fill() }
-        if sel || playing { NSTokens.sign.setFill(); NSRect(x: 0, y: 0, width: 2, height: bounds.height).fill() }
-        NSTokens.lineSoft.setFill(); NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill()
+        if sel || playing { ink.sign.setFill(); NSRect(x: 0, y: 0, width: 2, height: bounds.height).fill() }
+        ink.lineSoft.setFill(); NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill()
         let midY = bounds.height / 2
         var x = Tokens.s3
         // dot (with glow)
@@ -1160,52 +1245,51 @@ extension ShellScreens {
         dot.setFill(); NSBezierPath(ovalIn: NSRect(x: x, y: midY - 3.5, width: 7, height: 7)).fill()
         NSGraphicsContext.restoreGraphicsState()
         x += 7 + Tokens.s2
-        if playing, let img = LKText.symbol("speaker.wave.2.fill", 9, .regular) {
+        if playing, let img = ink.symbol("speaker.wave.2.fill", 9, .regular, ink.sign) {
             let s = img.size
-            tinted(img, NSTokens.sign).draw(in: NSRect(x: x, y: midY - s.height / 2, width: s.width, height: s.height))
+            img.draw(in: NSRect(x: x, y: midY - s.height / 2, width: s.width, height: s.height))
             x += s.width + Tokens.s2
         }
         // right side, from the right edge
         var r = heartRect.minX
-        let heartImg = LKText.symbol(t.liked ? "heart.fill" : "heart", 10.5, .semibold)
-        if let img = heartImg {
+        if let img = ink.symbol(t.liked ? "heart.fill" : "heart", 10.5, .semibold, t.liked ? ink.sign : hover ? ink.faint : ink.faintHalf) {
             let s = img.size
-            let c = t.liked ? NSTokens.sign : NSTokens.faint.withAlphaComponent(hover ? 1 : 0.5)
-            tinted(img, c).draw(in: NSRect(x: heartRect.midX - s.width / 2, y: midY - s.height / 2, width: s.width, height: s.height))
+            img.draw(in: NSRect(x: heartRect.midX - s.width / 2, y: midY - s.height / 2, width: s.width, height: s.height))
         }
-        if hover || sel, let img = LKText.symbol("plus", 11, .semibold) {
+        if hover || sel, let img = ink.symbol("plus", 11, .semibold, ink.muted) {
             let s = img.size
-            tinted(img, NSTokens.muted).draw(in: NSRect(x: plusRect.midX - s.width / 2, y: midY - s.height / 2, width: s.width, height: s.height))
+            img.draw(in: NSRect(x: plusRect.midX - s.width / 2, y: midY - s.height / 2, width: s.width, height: s.height))
         }
         r -= Tokens.s2
-        let bpm = NSAttributedString(string: t.bpm.map(String.init) ?? "", attributes: [.font: LKText.tabular(11), .foregroundColor: NSTokens.muted])
-        let bs = bpm.size()
-        bpm.draw(at: NSPoint(x: r - bs.width, y: (midY - bs.height / 2).rounded()))
+        if let b = t.bpm {
+            let l = RowTextCache.shared.line(String(b), font: ink.tabular, color: ink.mutedCG, width: nil)
+            let w = CGFloat(CTLineGetTypographicBounds(l, nil, nil, nil))
+            ink.draw(l, ctx, x: r - w, midY: midY, font: ink.tabular)
+        }
         r -= 30 + Tokens.s2
         if let score = o.score(row) {
-            NSColor(Tokens.tint(0.08)).setFill(); NSRect(x: r - 56, y: midY - 1.5, width: 56, height: 3).fill()
-            NSTokens.sign.setFill(); NSRect(x: r - 56, y: midY - 1.5, width: 56 * max(0.04, min(score, 1)), height: 3).fill()
+            ink.track.setFill(); NSRect(x: r - 56, y: midY - 1.5, width: 56, height: 3).fill()
+            ink.sign.setFill(); NSRect(x: r - 56, y: midY - 1.5, width: 56 * max(0.04, min(score, 1)), height: 3).fill()
             r -= 56 + Tokens.s2
         }
-        let font = Typo.nsBody(12.5)
         if let region = o.region(row) {
             // The region whole, or its first part, never a stub (QA bug 11).
-            let small = Typo.nsBody(11)
             let avail = min(170, max(0, r - x - 80))
             var s = region
-            if RailText.width(s, small) > avail { s = region.components(separatedBy: " · ").first ?? region }
-            let a = NSAttributedString(string: s, attributes: [.font: small, .foregroundColor: NSTokens.faint])
-            let w = min(a.size().width, avail)
-            a.draw(with: NSRect(x: r - w, y: (midY - a.size().height / 2).rounded(), width: w, height: a.size().height),
-                   options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            if RailText.width(s, ink.small) > avail { s = region.components(separatedBy: " · ").first ?? region }
+            let l = RowTextCache.shared.line(s, font: ink.small, color: ink.faintCG, width: avail)
+            let w = min(CGFloat(CTLineGetTypographicBounds(l, nil, nil, nil)), avail)
+            ink.draw(l, ctx, x: r - w, midY: midY, font: ink.small)
             r -= w + Tokens.s2
         }
-        let title = NSMutableAttributedString(string: t.displayTitle, attributes: [.font: font, .foregroundColor: playing ? NSTokens.hi : NSTokens.text])
-        title.append(NSAttributedString(string: "  ·  \(t.artist)", attributes: [.font: font, .foregroundColor: NSTokens.muted]))
-        let p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingTail
-        title.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: title.length))
-        let th = title.size().height
-        title.draw(with: NSRect(x: x, y: (midY - th / 2).rounded(), width: max(0, r - x), height: th), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        let avail = max(0, r - x)
+        let tl = RowTextCache.shared.line(t.displayTitle, font: ink.body, color: playing ? ink.hiCG : ink.textCG, width: avail)
+        ink.draw(tl, ctx, x: x, midY: midY, font: ink.body)
+        let tw = CGFloat(CTLineGetTypographicBounds(tl, nil, nil, nil))
+        if avail - tw > 12 {
+            let al = RowTextCache.shared.line("  ·  \(t.artist)", font: ink.body, color: ink.mutedCG, width: avail - tw)
+            ink.draw(al, ctx, x: x + tw, midY: midY, font: ink.body)
+        }
     }
 
     // Accessibility: a row reads as "title, artist".
@@ -1231,5 +1315,58 @@ extension ShellScreens {
 @MainActor enum SText {
     static func body(_ s: String, _ size: CGFloat, _ color: NSColor) -> NSAttributedString {
         NSAttributedString(string: s, attributes: [.font: Typo.nsBody(size), .foregroundColor: color])
+    }
+}
+
+/// [aksearch] Search rows' ink, resolved once (sRGB, no appearance lookups while drawing), and their symbols tinted once.
+@MainActor enum SoundInk {
+    private static func solid(_ c: NSColor) -> NSColor { c.usingColorSpace(.sRGB) ?? c }
+    static let sign = solid(NSTokens.sign)
+    static let selection = solid(NSTokens.selection)
+    static let hover = solid(NSTokens.hover)
+    static let lineSoft = solid(NSTokens.lineSoft)
+    static let muted = solid(NSTokens.muted)
+    static let faint = solid(NSTokens.faint)
+    static let faintHalf = faint.withAlphaComponent(faint.alphaComponent * 0.5)
+    static let playingBg = sign.withAlphaComponent(0.1)
+    static let track = solid(NSColor(Tokens.tint(0.08)))
+    static let mutedCG = muted.cgColor, faintCG = faint.cgColor
+    static let textCG = solid(NSTokens.text).cgColor, hiCG = solid(NSTokens.hi).cgColor
+    static let body = Typo.nsBody(12.5), small = Typo.nsBody(11), tabular = LKText.tabular(11)
+
+    private static var symbols: [String: NSImage] = [:]
+    static func symbol(_ name: String, _ size: CGFloat, _ weight: NSFont.Weight, _ color: NSColor) -> NSImage? {
+        let key = "\(name)|\(size)|\(weight.rawValue)|\(color.redComponent),\(color.greenComponent),\(color.blueComponent),\(color.alphaComponent)"
+        if let i = symbols[key] { return i }
+        guard let img = LKText.symbol(name, size, weight) else { return nil }
+        let t = tinted(img, color)
+        // Rasterised once (a tinted NSImage would re-run its drawing handler on every draw).
+        let px = NSSize(width: ceil(t.size.width * 2), height: ceil(t.size.height * 2))
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(px.width), pixelsHigh: Int(px.height), bitsPerSample: 8,
+                                   samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+        var out = t
+        if let rep {
+            rep.size = t.size
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            t.draw(in: NSRect(origin: .zero, size: t.size))
+            NSGraphicsContext.restoreGraphicsState()
+            let i = NSImage(size: t.size); i.addRepresentation(rep); out = i
+        }
+        symbols[key] = out
+        return out
+    }
+
+    /// A cached line, vertically centred on `midY` (flipped view), baseline as NSString drawing puts it.
+    static func draw(_ line: CTLine, _ ctx: CGContext, x: CGFloat, midY: CGFloat, font: NSFont) {
+        let h = font.ascender - font.descender + font.leading
+        let base = (midY - h / 2).rounded() + font.ascender
+        ctx.saveGState()
+        ctx.textMatrix = .identity
+        ctx.translateBy(x: x, y: base)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.textPosition = .zero
+        CTLineDraw(line, ctx)
+        ctx.restoreGState()
     }
 }
