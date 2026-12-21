@@ -90,6 +90,8 @@ import SwiftUI
     static var prewarmed = false
     /// LIGHT_DIAG: the build passes' parts in `buildMs` too.
     static let diag = ProcessInfo.processInfo.environment["LIGHT_DIAG"] != nil
+    /// [aklight2] This build pass runs with the screen hidden (prewarm).
+    private var buildingHidden = false
     /// UI QA diagnostics: when set, each relayout lays the regions out at once and records the slowest (ms).
     static var trace = false
     static var regionMs: [String: Double] = [:]
@@ -180,20 +182,31 @@ import SwiftUI
 
     /// Deck row, timeline, status line, side panel: one per main-thread pass after the first.
     private func buildRest() {
-        let steps: [(String, @MainActor (LightScreenView) -> NSView?)] = [
+        // [aklight2] A step returning `more` runs again on the next pass. Built hidden (prewarm), the bar and the deck
+        // row come in small pieces: LightPrewarm's first-touch atoms, then one control group / deck per pass.
+        let steps: [(String, @MainActor (LightScreenView) -> (NSView?, Bool))] = [
             ("bar", { s in   // [aklight2] AppKit
-                let b = LightControlBarView(ctx: s.ctx)
+                if s.buildingHidden { LightPrewarm.running = true; if LightPrewarm.step() { return (nil, true) } }
+                if let b = s.bar {
+                    let more = b.buildStep()
+                    return (more ? nil : b, more)
+                }
+                let b = LightControlBarView(ctx: s.ctx, staged: s.buildingHidden)
                 s.addSubview(b, positioned: .below, relativeTo: s.barLine)
                 s.bar = b; s.barBuilt = true
                 if !s.screenActive { b.setActive(false) }
-                return b
+                return (b.complete ? b : nil, !b.complete)
             }),
             ("decks", { s in
-                let d = LightDeckRowView(ctx: s.ctx)
+                if let d = s.decks {
+                    let more = d.buildStep()
+                    return (more ? nil : d, more)
+                }
+                let d = LightDeckRowView(ctx: s.ctx, staged: s.buildingHidden)
                 s.addSubview(d, positioned: .below, relativeTo: s.deckLine)
                 s.decks = d
                 if !s.screenActive { d.setActive(false) }
-                return d
+                return (d.complete ? d : nil, !d.complete)
             }),
             ("status", { s in
                 let v = LightStatusView()
@@ -201,25 +214,26 @@ import SwiftUI
                 s.status = v
                 if let c = s.sizeClass { v.narrow = c.narrow }
                 if !s.screenActive { v.setActive(false) }
-                return v
+                return (v, false)
             }),
-            ("timeline", { s in s.timeline = s.region(in: s.column); s.setRoot(s.timeline); return s.timeline }),
+            ("timeline", { s in s.timeline = s.region(in: s.column); s.setRoot(s.timeline); return (s.timeline, false) }),
             ("panel", { s in
                 let p = LightPanelView(app: s.model, wrap: { [weak s] v in s?.wrap(v) ?? v })
                 s.addSubview(p, positioned: .below, relativeTo: s.divider)
                 s.panel = p
                 if let c = s.sizeClass { p.narrow = c.narrow }
-                return nil
+                return (nil, false)
             }),
-            ("stage", { s in s.stage }),   // the stage's first layout (hidden: prewarm) on a pass of its own
-            ("logic", { s in s.logic }),
+            ("stage", { s in (s.stage, false) }),   // the stage's first layout (hidden: prewarm) on a pass of its own
+            ("logic", { s in (s.logic, false) }),
         ]
         pending = steps
         runNextStep()
     }
 
-    /// The build steps still to run (the panel adds its own after the "panel" step).
-    private var pending: [(String, @MainActor (LightScreenView) -> NSView?)] = []
+    /// The build steps still to run (the panel adds its own after the "panel" step). [aklight2] A step returning
+    /// `more` runs again on the next pass.
+    private var pending: [(String, @MainActor (LightScreenView) -> (NSView?, Bool))] = []
     private func runNextStep() {
         guard !pending.isEmpty else { return }
         ShellRunLoop.next { [weak self] in
@@ -230,11 +244,19 @@ import SwiftUI
             // so each part gets its first layout here with the screen unhidden for the pass (it ends hidden: never
             // drawn), and the first visit only shows it.
             let hidden = self.isHidden
+            self.buildingHidden = hidden
             if hidden { self.isHidden = false }
-            let h = step(self)
+            let (h, more) = step(self)
+            if more {   // a piece of a staged region: nothing to place yet
+                if hidden { self.isHidden = true }
+                Self.buildMs.append(((hidden ? "prewarm " : "") + name + " ·", (CACurrentMediaTime() - t0) * 1000))
+                self.pending.insert((name, step), at: 0)
+                self.runNextStep()
+                return
+            }
             let t1 = CACurrentMediaTime()
             if name == "panel", let p = self.panel {
-                self.pending.insert(contentsOf: p.buildSteps.map { n, f in (n, { s in f(p); return p }) }, at: 0)
+                self.pending.insert(contentsOf: p.buildSteps.map { n, f in (n, { s in f(p); return (p, false) }) }, at: 0)
             }
             self.key = nil   // place the new region
             self.relayout()
@@ -249,7 +271,7 @@ import SwiftUI
             if hidden && last { self.layoutSubtreeIfNeeded() }   // the stage and the rest, once
             if hidden { self.isHidden = true }
             Self.buildMs.append(((hidden ? "prewarm " : "") + name, (CACurrentMediaTime() - t0) * 1000))
-            if last { Self.prewarmed = hidden }
+            if last { Self.prewarmed = hidden; LightPrewarm.running = false }
             self.runNextStep()
         }
     }
