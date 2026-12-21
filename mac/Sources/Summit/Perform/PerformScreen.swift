@@ -40,9 +40,32 @@ struct PerformScreen: View {
             }
     }
 
-    // MARK: lifecycle
-
     private func appear() {
+        PerformLifecycle(app: app, router: router, model: model, browser: browser, ui: ui).appear()
+    }
+
+    /// [fixperf] Zoomed lanes give way first on short full-screen sizes so the browser keeps ≥ 6 rows (UIQA
+    /// PerformLayoutTests): 2 decks 76 pt (52 below 900 pt), 4 decks 36 / 30 below 1000 / 18 below 860.
+    static func zoomLaneHeight(decks: Int, height: CGFloat, compact: Bool) -> CGFloat {
+        if decks >= 4 { return height < 860 ? 18 : height < 1000 ? 30 : 36 }
+        return compact ? 44 : height < 900 ? 52 : 76
+    }
+}
+
+/// [akdecks] What showing Perform does (attach the model, snapshot flags, demo decks): shared by the SwiftUI shell
+/// (`PerformScreen`) and the AppKit controller (`PerformViewController`).
+@MainActor struct PerformLifecycle {
+    let app: AppModel
+    let router: Router
+    let model: PerformModel
+    let browser: PerformBrowserState
+    let ui: PerformScreenUI
+    private var library: LibraryStore { app.library }
+    private var playlists: PlaylistStore { app.playlists }
+    private var player: PlayerStore { app.player }
+    private var toasts: ToastCenter { app.toasts }
+
+    func appear() {
         model.attach(api: app.api, library: library, playlists: playlists, player: player, toasts: toasts, undo: app.undoManager)
         model.pausePlayer()
         let flags = Set(((router.route.param ?? "") + "," + (ProcessInfo.processInfo.environment["SUMMIT_PERFORM_DEMO"] ?? ""))
@@ -65,7 +88,7 @@ struct PerformScreen: View {
     }
 
     /// Snapshots / perf runs: two tracks near the same tempo, loaded and playing.
-    private func demo(play: Bool) {
+    func demo(play: Bool) {
         let ok = Set(["mp3", "aiff", "aif", "wav", "m4a", "flac"])
         let pool = library.tracks.filter { ($0.bpm ?? 0) >= 120 && ($0.bpm ?? 0) <= 130 && $0.key != nil && ok.contains($0.ext.lowercased()) && $0.dur > 150 }
         guard pool.count >= 2 else { return }
@@ -99,12 +122,6 @@ struct PerformScreen: View {
         }
     }
 
-    /// [fixperf] Zoomed lanes give way first on short full-screen sizes so the browser keeps ≥ 6 rows (UIQA
-    /// PerformLayoutTests): 2 decks 76 pt (52 below 900 pt), 4 decks 36 / 30 below 1000 / 18 below 860.
-    static func zoomLaneHeight(decks: Int, height: CGFloat, compact: Bool) -> CGFloat {
-        if decks >= 4 { return height < 860 ? 18 : height < 1000 ? 30 : 36 }
-        return compact ? 44 : height < 900 ? 52 : 76
-    }
 }
 
 /// [akdecks] Perform's view state shared by the AppKit screen and its SwiftUI islands.

@@ -1042,7 +1042,7 @@ struct PKRoleTag: NSViewRepresentable {
         guard f != face || (f == nil && size != .zero) else { return }
         face = f
         host.rootView = f.map { AnyView(LightRoleMenu(deck: deck, face: $0)) } ?? AnyView(EmptyView())
-        let fit = f == nil ? .zero : host.fittingSize
+        let fit: CGSize = f == nil ? .zero : { let z = NSHostingController(rootView: host.rootView).sizeThatFits(in: CGSize(width: 400, height: 100)); return CGSize(width: ceil(z.width), height: ceil(z.height)) }()
         host.frame = CGRect(origin: .zero, size: fit)
         if fit != size { size = fit; invalidateIntrinsicContentSize() }
     }
