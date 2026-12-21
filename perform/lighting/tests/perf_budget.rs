@@ -26,6 +26,11 @@ use perform_lighting::soundswitch::venues;
 use perform_lighting::{DeckInput, DeckSource, LightingSystem, MixInput, Renderer, Settings, Show, Venue};
 
 struct Counting;
+/// The allocation count is process-wide and the budgets are timing: tests in this file take turns.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static S: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    S.lock().unwrap_or_else(|e| e.into_inner())
+}
 thread_local! {
     static WATCH: Cell<bool> = const { Cell::new(false) };
 }
@@ -179,6 +184,7 @@ fn bench(n: usize, fps: f64, frames: usize) -> Frames {
 
 #[test]
 fn render_frame_budget_2_and_4_decks_at_44_and_120_fps() {
+    let _serial = serial();
     let _ = shows();
     println!("render::DECKS = {DECKS}");
     for fps in [44.0, 120.0] {
@@ -193,6 +199,7 @@ fn render_frame_budget_2_and_4_decks_at_44_and_120_fps() {
 
 #[test]
 fn render_never_allocates_in_steady_state() {
+    let _serial = serial();
     let _ = shows();
     for n in [1usize, 2, 4, DECKS] {
         let f = bench(n, 44.0, 600);
@@ -248,6 +255,7 @@ impl DmxOutput for StampOut {
 
 #[test]
 fn render_thread_jitter_and_allocs_under_load() {
+    let _serial = serial();
     let _ = shows();
     let venue = rig();
     let set = colorsets::example();
@@ -317,6 +325,7 @@ fn render_thread_jitter_and_allocs_under_load() {
 
 #[test]
 fn generate_high_low_and_themes_per_track() {
+    let _serial = serial();
     let a = story().clone();
     let set = colorsets::example();
     let venue = rig();
@@ -351,6 +360,7 @@ fn thread_count() -> usize {
 /// one, and copy the venue, for every deck on every switch).
 #[test]
 fn theme_switches_reuse_one_worker() {
+    let _serial = serial();
     let _ = shows();
     let set = colorsets::example();
     let sys = LightingSystem::start(rig(), Box::new(Src { t0: Instant::now(), bpm: shows()[0].meta.bpm, n: 4, armed: true }), Settings::default()).unwrap();
