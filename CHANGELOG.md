@@ -2,6 +2,9 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 27 · 2026-12-21
+- **The normal player plays again:** with Perform's audio off, pressing play anywhere (Library, Liked, Playlists, the player bar) no longer gets paused at once with "The decks are live, so the normal player was paused". Perform stays alive behind other screens, and its "decks win" rule fired even with its audio off. The normal player is now paused only while Perform's audio is actually on.
+
 ## Release 26 · 2026-12-20 · d562ddb
 - **Controller moves land on the exact sample:** every MIDI input (controllers, MIDI learn, the DDJ-FLX10 and XDJ-AZ maps) carries its arrival time, and the engine applies jog, fader and EQ moves at that sample inside the buffer instead of at the next buffer edge (timing jitter: up to 124 samples → 0).
 - **Screen never waits on the engine:** the engine state the screen reads is published lock-free, so loading a track can't stall drawing (worst read 16 ms → 0.17 ms).
