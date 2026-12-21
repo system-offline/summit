@@ -307,6 +307,8 @@ final class PerformBrowserPaneView: RailBox {
     private let line1 = RailHairline(), line2 = RailHairline()
     // table
     private var coordinator: PerformBrowserTable.Coordinator!
+    /// Tests: the ids of the rows the table shows now.
+    var shownRowIDs: [String] { coordinator.rows.map(\.id) }
     private(set) var scroll: NSScrollView!
     private var empty: NSHostingView<AnyView>?
     // footer
