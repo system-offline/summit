@@ -874,7 +874,7 @@ final class PerformModel {
 
     func refuse(_ d: Int?, _ message: String) {
         if let d, Self.isDeck(d) { shake[d] += 1 }
-        NSSound.beep()
+        Beep.play("4 → 2 decks refused")
         toasts?.show(message)
     }
 

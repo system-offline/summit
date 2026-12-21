@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import SummitUI
 @testable import Summit
 
 /// [int] Soft hide keeps screens in the window at alpha 0 ("veiled"). Nothing in a veiled screen may take keyboard focus
@@ -59,6 +60,7 @@ extension UIQA {
                 }
                 if leaked > 0 { problems.append("\(s.rawValue): \(leaked) accessibility elements inside veiled screens (first \(sample))") }
             }
+            print("veiled focus: beeps (silenced) \(Beep.count)" + Beep.log.prefix(8).map { "\n  " + $0 }.joined())
             print("veiled focus: \(screens.count) switches, \(problems.count) problems" + problems.map { "\n  " + $0 }.joined())
             #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
         }
