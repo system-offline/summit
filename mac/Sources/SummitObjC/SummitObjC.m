@@ -26,7 +26,11 @@ static void traceBump(NSString *kind, id view) {
     if (![NSThread isMainThread]) return;
     NSString *k = [NSString stringWithFormat:@"%@:%@", kind, NSStringFromClass([view class])];
     traceCounts[k] = @(traceCounts[k].integerValue + 1);
-    if (!traceStacks[k]) {
+    // [aksearch] Stacks only when asked (UIQA_STACKS): callStackSymbols symbolicates on the main thread (20-60 ms the first
+    // time per class), which the zero-lag proof measured as app lag (e.g. "typing" hangs in becomeFirstResponder).
+    static int wantStacks = -1;
+    if (wantStacks < 0) { const char *lt = getenv("SUMMIT_LAYOUT_TRACE"); wantStacks = getenv("UIQA_STACKS") != NULL || (lt && strcmp(lt, "stacks") == 0); }
+    if (wantStacks && !traceStacks[k]) {
         NSArray *s = [NSThread callStackSymbols];
         traceStacks[k] = [[s subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)28, s.count))] componentsJoinedByString:@"\n"];
     }

@@ -160,5 +160,33 @@ extension UIQA {
     static func findAll(_ v: NSView) -> [FlatSearchBox] {
         (v as? FlatSearchBox).map { [$0] } ?? v.subviews.flatMap { findAll($0) }
     }
+    /// Before (SwiftUI SearchScreen) / after (SearchViewController) screenshots at both 14" full-screen sizes:
+    /// empty, a name query, similar songs. `SUMMIT_SEARCH_SHOTS=<dir>`.
+    @Test func searchScreenBeforeAfter() async throws {
+        guard let dir = ProcessInfo.processInfo.environment["SUMMIT_SEARCH_SHOTS"] else { return }
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            defer { SearchViewController.legacy = false; ShellScreens.registerSearch() }
+            for legacy in [true, false] {
+                SearchViewController.legacy = legacy; ShellScreens.registerSearch()
+                for size in [CGSize(width: 1512, height: 982), CGSize(width: 1512, height: 945)] {
+                    for (name, route) in [("empty", Route(.search)), ("query", Route(.search, "q:Test track")), ("similar", Route(.search, "similar:3"))] {
+                        let app = try LibraryShellLayoutTests.app(route)
+                        if name != "empty" { app.router.searchQuery = name == "query" ? "Test track" : "" }
+                        let h = UIHost(size: size) { RootView().environment(app) }
+                        await Task.yield()
+                        h.pump(1.0)
+                        h.window.makeFirstResponder(nil); h.pump(0.1)
+                        func classes(_ v: NSView) -> [String] { [String(describing: type(of: v))] + v.subviews.flatMap(classes) }
+                        let cs = classes(h.window.contentView!)
+                        print("searchshot \(legacy) \(name): appkit=\(cs.contains("SearchRootView")) tables=\(cs.filter { $0.contains("Table") }) q=\(app.router.searchQuery) mode=\(app.searchMode) n=\(app.library.tracks.count) songs=\(app.library.snapshot.songs("Test track").count)")
+                        h.savePNG("\(dir)/\(legacy ? "before" : "after")-\(name)-\(Int(size.height)).png")
+                        h.close()
+                    }
+                }
+            }
+        }
+    }
 }
 }

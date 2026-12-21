@@ -187,5 +187,6 @@ struct ScreenFillLayout: Layout {
     static func registerDefaults() {
         // e.g. ShellScreens.register(.lighting) { LightViewController(app: $0, router: $1) }   // [aklight]
         registerLibrary()   // [aklib] Library + Liked
+        registerSearch()   // [aksearch] Search
     }
 }

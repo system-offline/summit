@@ -418,7 +418,7 @@ final class LKEmptyState: LKView {
         icon.image = LKText.symbol(symbol, 26, .light)
         titleLabel.set(LKText.label(title, 13, NSTokens.tube, tracking: 1.6))
         titleLabel.setAccessibilityLabel(title)
-        let p = NSMutableParagraphStyle(); p.alignment = .center
+        let p = NSMutableParagraphStyle(); p.alignment = .center; p.maximumLineHeight = 13; p.minimumLineHeight = 13   // [aksearch] SwiftUI's line height for Inter 12.5
         message.attributedStringValue = NSAttributedString(string: m, attributes: [.font: RailText.body(12.5), .foregroundColor: NSTokens.muted, .paragraphStyle: p])
         message.isHidden = m.isEmpty
         hasAction = actionTitle != nil && action != nil
@@ -443,7 +443,8 @@ final class LKEmptyState: LKView {
         let total = isz.height + titleH + msgH + btnH + gaps
         var y = ((bounds.height - total) / 2).rounded()
         icon.frame = NSRect(x: (w - isz.width) / 2, y: y, width: isz.width, height: isz.height); y += isz.height + 12
-        titleLabel.place(in: NSRect(x: 16, y: y, width: w - 32, height: titleH), font: RailText.label(13)); y += titleH + 12
+        let tw = min(w - 32, titleLabel.attributedStringValue.size().width.rounded(.up) + 2)   // [aksearch] centred (the attributed title carries no alignment)
+        titleLabel.place(in: NSRect(x: ((w - tw) / 2).rounded(), y: y, width: tw, height: titleH), font: RailText.label(13)); y += titleH + 12
         if !message.isHidden { message.frame = NSRect(x: (w - msgW) / 2, y: y, width: msgW, height: msgH); y += msgH + 12 }
         if hasAction {
             let bw = button.width
