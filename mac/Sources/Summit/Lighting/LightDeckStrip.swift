@@ -83,6 +83,8 @@ struct LightRigStrip: NSViewRepresentable {
         return v
     }
     func updateNSView(_ v: LightRigStripView, context: Context) {
+        // [perfwave] on the hidden kept-alive Perform screen the strip stops drawing (KeepAlive)
+        PerformModel.shared.setSink(v, suspended: !context.environment.screenActive)
         let a = 0.45 + 0.55 * weight
         if abs(v.alphaValue - a) > 0.005 { v.alphaValue = a }
     }
@@ -114,7 +116,11 @@ final class LightRigStripView: NSView, PerformFrameSink {
 
     override func layout() { super.layout(); draw(force: true) }
 
+    /// [perfwave] Frames this strip was handed (tests: a hidden Perform's strips get none).
+    private(set) var frames = 0
+
     func render(_ m: PerformModel) {
+        frames &+= 1
         let now = CACurrentMediaTime()
         guard now - lastDraw >= 1.0 / 30 else { return }
         lastDraw = now

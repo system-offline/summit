@@ -57,14 +57,65 @@ final class PerformWaveRenderer: @unchecked Sendable {
         sampler = s
     }
 
-    /// The GPU copy of a deck's waveform (uploaded once per load).
+    /// The GPU copy of a deck's waveform with its zoom levels (built and uploaded once per load, on the render queue:
+    /// off the main thread and the audio thread).
     func binsBuffer(deck: Int, gen: UInt64, waveform: Waveform?) -> (buffer: MTLBuffer, count: Int, bps: Double)? {
         guard let w = waveform, w.binCount > 0 else { bins[deck] = nil; return nil }
         if let b = bins[deck], b.gen == gen { return (b.buffer, b.count, b.bps) }
-        let buf = w.withUnsafeBins { p in device.makeBuffer(bytes: p.baseAddress!, length: p.count, options: .storageModeShared) }
+        let table = w.withUnsafeBins { Self.maxTable($0) }
+        let buf = table.withUnsafeBytes { p in device.makeBuffer(bytes: p.baseAddress!, length: p.count, options: .storageModeShared) }
         guard let buf else { return nil }
         bins[deck] = (gen, buf, w.binCount, Double(w.binsPerSecond))
         return (buf, w.binCount, Double(w.binsPerSecond))
+    }
+
+    // MARK: zoom levels ([perfwave] the waveform's "mipmaps")
+
+    /// Levels above the raw bins: level L holds, per bin i, the max of bins [i, i + 2^L) (a sparse table). Any column's
+    /// max is then two reads (one read loop of 64-bin steps past 2^maxLevel bins), so no zoom or overview ever scans
+    /// its bins per frame, and the result is the exact max of the column (the old per-draw scan sampled every n/192th
+    /// bin past 192 bins).
+    nonisolated static let maxLevel = 6
+
+    /// Level 0 (the bins as they are) then levels 1…maxLevel, each `bins.count` bytes (3 bands interleaved).
+    nonisolated static func maxTable(_ bins: UnsafeBufferPointer<UInt8>) -> [UInt8] {
+        let count = bins.count / 3
+        let n = count * 3   // whole triples only (the shader's level stride is binCount * 3)
+        var t = [UInt8](repeating: 0, count: n * (maxLevel + 1))
+        t.withUnsafeMutableBufferPointer { out in
+            _ = out.baseAddress!.update(from: bins.baseAddress!, count: n)
+            for L in 1...maxLevel {
+                let prev = out.baseAddress! + (L - 1) * n, cur = out.baseAddress! + L * n
+                let half = 1 << (L - 1)
+                let full = max(0, count - half)
+                // bins whose second half exists: max of the two halves (contiguous, vectorises)
+                let m = full * 3, off = half * 3
+                var j = 0
+                let src = UnsafeRawPointer(prev), dst = UnsafeMutableRawPointer(cur)
+                while j + 64 <= m {   // 64 bytes a step (debug builds don't vectorise the scalar loop)
+                    let a = src.loadUnaligned(fromByteOffset: j, as: SIMD64<UInt8>.self)
+                    let b = src.loadUnaligned(fromByteOffset: j + off, as: SIMD64<UInt8>.self)
+                    dst.storeBytes(of: pointwiseMax(a, b), toByteOffset: j, as: SIMD64<UInt8>.self)
+                    j += 64
+                }
+                while j < m { cur[j] = max(prev[j], prev[j + off]); j += 1 }
+                // tail: the window runs off the end, its first half already covers what's left
+                for j in (full * 3)..<n { cur[j] = prev[j] }
+            }
+        }
+        return t
+    }
+
+    /// The max of bins [b0, b1) of one band from `maxTable` (the shader's lookup, for tests).
+    nonisolated static func columnMax(_ t: [UInt8], count: Int, band: Int, b0: Int, b1: Int) -> UInt8 {
+        let n = b1 - b0
+        guard n > 0 else { return 0 }
+        let L = min(maxLevel, Int.bitWidth - 1 - n.leadingZeroBitCount)
+        let w = 1 << L, base = L * count * 3
+        var a = t[base + (b1 - w) * 3 + band]
+        var b = b0
+        while b + w < b1 { a = max(a, t[base + b * 3 + band]); b += w }
+        return a
     }
 
     // MARK: digit atlas ("1"…"8", "C" for the cue point)
@@ -129,6 +180,7 @@ final class PerformWaveRenderer: @unchecked Sendable {
     };
 
     struct WOut { float4 pos [[position]]; float4 color; };
+    constant int MAXLEVEL = \(maxLevel);
 
     constant float3 bandColor[3] = { float3(0.184, 0.482, 1.0), float3(0.486, 0.784, 1.0), float3(0.949, 0.984, 1.0) };
     constant float bandScale[3] = { 1.0, 0.78, 0.55 };
@@ -145,9 +197,15 @@ final class PerformWaveRenderer: @unchecked Sendable {
         b0 = clamp(b0, 0, u.binCount);
         b1 = clamp(b1, 0, u.binCount);
         int n = b1 - b0;
-        int step = max(1, n / 192);
         float a = 0.0;
-        for (int b = b0; b < b1; b += step) { a = max(a, float(bins[b * 3 + int(band)])); }
+        if (n > 0) {
+            // [perfwave] zoom levels precomputed at load (maxTable): exact column max in two reads
+            int L = min(MAXLEVEL, 31 - int(clz(uint(n))));
+            int w = 1 << L;
+            const device uchar* t = bins + L * u.binCount * 3 + int(band);
+            a = float(t[(b1 - w) * 3]);
+            for (int b = b0; b + w < b1; b += w) { a = max(a, float(t[b * 3])); }
+        }
         a = a / 255.0;
         a = pow(a, 0.85) * bandScale[band] * u.gain;
         float x0 = (t0 - u.tStart) / u.secPerPx;
