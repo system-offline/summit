@@ -71,7 +71,7 @@ extension UIQA {
         for fit in LightControlBar.Fit.allCases {
             let w = bar.rowWidth(fit)
             let need = LightControlBar.needs[fit] ?? 0
-            report.append("\(fit): ideal \(Int(w)) need \(Int(need))")
+            report.append("\(fit): ideal \(Int(w)) need \(Int(need)) [\(bar.rowReport(fit))]")
             #expect(w <= need, "\(fit) row is \(w) pt wide, over its threshold \(need): raise LightControlBar.needs")
             #expect(need - w <= 24, "\(fit) row is \(w) pt, threshold \(need) wastes room: lower LightControlBar.needs")
         }

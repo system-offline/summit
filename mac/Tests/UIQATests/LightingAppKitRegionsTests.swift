@@ -51,6 +51,40 @@ extension UIQA {
         let ctx = LightRegionContext(app: app, router: app.router)
         var out: [String] = []
         func t(_ n: String, _ f: () -> Void) { let t0 = CACurrentMediaTime(); f(); out.append(String(format: "%@ %.1f", n, (CACurrentMediaTime() - t0) * 1000)) }
+        for pass in 0..<3 {
+            var o: [String] = []
+            func w(_ n: String, _ f: () -> Void) { let t0 = CACurrentMediaTime(); for _ in 0..<10 { f() }; o.append(String(format: "%@ %.2f", n, (CACurrentMediaTime() - t0) * 100)) }
+            w("NSSlider") { _ = LightSlider.make(tint: .white) }
+            w("wave") { _ = PerformWaveView(kind: .overview, deck: 0) }
+            w("strip") { _ = LightDeckStripView(deck: 0, compact: true, ctx: ctx) }
+            w("rig strip") { _ = LightRigStripView(frame: .zero) }
+            w("key") { _ = PKKey() }
+            w("label") { _ = PKLabel() }
+            w("live label") { _ = PerformLiveLabel(font: LiveFont.mono(12), align: .left) }
+            w("mini deck") { _ = LightMiniDeckView(d: 1, ctx: ctx) }
+            w("row") { _ = LightDeckRowView(ctx: ctx) }
+            w("row+layout") { let r = LightDeckRowView(ctx: ctx); r.frame = CGRect(x: 0, y: 0, width: 1326, height: 176); r.layoutSubtreeIfNeeded() }
+            do {
+                let r = LightDeckRowView(ctx: ctx); r.frame = CGRect(x: 0, y: 0, width: 1326, height: 176)
+                h.window.contentView?.addSubview(r)
+                var t0 = CACurrentMediaTime()
+                func lap(_ n: String) { let t = CACurrentMediaTime(); o.append(String(format: "%@ %.2f", n, (t - t0) * 1000)); t0 = t }
+                r.layoutSubtreeIfNeeded(); lap("L")
+                r.displayIfNeeded(); lap("D")
+                CATransaction.flush(); lap("F")
+                // per class: draw time of each subview class
+                var per: [String: Double] = [:]
+                func walk(_ v: NSView) {
+                    let t = CACurrentMediaTime(); v.needsDisplay = true; v.displayIfNeeded()
+                    per[String(describing: type(of: v)), default: 0] += (CACurrentMediaTime() - t) * 1000
+                    v.subviews.forEach(walk)
+                }
+                r.subviews.forEach(walk)
+                o.append(per.sorted { $0.value > $1.value }.prefix(6).map { String(format: "%@ %.2f", $0.key, $0.value) }.joined(separator: " / "))
+                r.removeFromSuperview()
+            }
+            print("[aklight2-warm \(pass)] " + o.joined(separator: ", "))
+        }
         t("slider heights") { _ = LightSlider.height; _ = LightSlider.smallHeight }
         t("popup") { _ = LPopUp.make() }
         t("popup width") { _ = LPopUp.width(title: "None") }
