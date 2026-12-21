@@ -1,4 +1,5 @@
 import AppKit
+import CoreVideo
 import Metal
 import QuartzCore
 
@@ -81,6 +82,7 @@ final class ZLProbe: NSObject {
         lastCPU = Self.threadCPU()
         if hidden {
             startTrace()
+            startVsync(view.window)
             hiddenWindow = view.window
             let t = Timer(timeInterval: period, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.hiddenTick() } }
             t.tolerance = 0
@@ -138,29 +140,19 @@ final class ZLProbe: NSObject {
 
     /// [aklower] The main thread's last sleep (run loop waiting) and wake, for the idle-late tick rule below.
     private var sleptAt = 0.0, wokeAt = 0.0
-    /// Ticks that fired late only because the OS woke the idle main thread late (not the app's time): counted.
-    private(set) var idleLate = 0
-    /// SUMMIT_ZEROLAG_STRICT=1: every late tick counts in full (the old rule), for A/B.
-    static let strictTicks = ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_STRICT"] != nil
+    /// Ticks the idle-late rule would excuse (gap, from lastTick to the tick): checked against the display link's truth.
+    private(set) var excusable: [(from: Double, to: Double)] = []
 
     private func hiddenTick() {
         let now = CACurrentMediaTime()
         traceGap(now)
-        // [aklower] The 120 Hz timer is the harness's stand-in for the display: when the main thread slept through the
-        // frame deadline (idle, nothing to do) and the OS woke it late for this tick, the app wasn't late: AppKit commits
-        // its frame when the run loop goes to sleep, and the render server's vsync doesn't wait on an idle app. The frame
-        // counts at the deadline (or when the main thread went idle, if later), plus this tick's own drawing. A tick
-        // late because the main thread was busy still counts in full.
+        // [aklower] A tick late while the main thread slept through the deadline (the OS woke it late): recorded so the
+        // run can check it against the display link (ZLProbe.vsyncTruth). It still counts in full here: the check found
+        // one such tick on a real dropped vsync, so excusing them by rule isn't safe.
         let deadline = lastTick + period
-        var presentAt = now
-        if !Self.strictTicks, lastTick > 0, now - deadline > period * 0.25, wokeAt > sleptAt, sleptAt < now, now - wokeAt < 0.001, wokeAt > deadline {
-            presentAt = max(deadline, sleptAt)
-            idleLate += 1
-            if Self.traceOn { Self.note(String(format: "idle-late tick: slept %.2f ms before the deadline, woke %.2f ms after", (deadline - sleptAt) * 1000, (wokeAt - deadline) * 1000)) }
-        }
-        if Self.traceOn, lastTick > 0, now - deadline > period * 0.5 {
-            print(String(format: "zerolag late tick %.2f ms: slept %.2f woke %.2f (rel. deadline), now-woke %.3f, idleLate %@", (now - lastTick) * 1000,
-                         (sleptAt - deadline) * 1000, (wokeAt - deadline) * 1000, (now - wokeAt) * 1000, presentAt < now ? "yes" : "no"))
+        let presentAt = now
+        if lastTick > 0, now - deadline > period * 0.25, wokeAt > sleptAt, sleptAt < now, now - wokeAt < 0.001, wokeAt > deadline {
+            excusable.append((lastTick, now))
         }
         lastTick = now
         if Self.traceOn, Self.trace.count > 20_000 { Self.trace.removeFirst(10_000) }
@@ -180,7 +172,99 @@ final class ZLProbe: NSObject {
         lock.withLock { _presented.append(Sample(tick: now, at: min(now, at))) }
     }
 
+    // MARK: ground truth: the real display's vsyncs vs the main thread's commits
+
+    /// [aklower] The display the window is on, its real vsyncs (CVDisplayLink, on its own thread: nothing added to the
+    /// main thread), and when the main thread finished a commit (after Core Animation's commit observer, at
+    /// beforeWaiting / exit) or slept. A vsync is dropped when the main thread was busy for the whole refresh interval
+    /// before it: no commit finished and it never went to sleep in it (the frame that vsync shows had to be committed
+    /// in that interval). Idle (asleep) is never a drop, however late a timer fires.
+    private let vsyncLock = NSLock()
+    nonisolated(unsafe) private var _vsyncs: [Double] = []
+    nonisolated(unsafe) private(set) var vsyncPeriod = 1.0 / 120
+    private var cvLink: CVDisplayLink?
+    private var commitEnds: [Double] = []
+    private var sleeps: [(from: Double, to: Double)] = []
+    private var sleepFrom = 0.0
+    private var lateObserver: CFRunLoopObserver?, earlyObserver: CFRunLoopObserver?
+
+    private func startVsync(_ w: NSWindow?) {
+        guard let num = (w?.screen ?? NSScreen.main)?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return }
+        var link: CVDisplayLink?
+        guard CVDisplayLinkCreateWithCGDisplay(CGDirectDisplayID(num.uint32Value), &link) == kCVReturnSuccess, let link else { return }
+        let me = Unmanaged.passUnretained(self).toOpaque()
+        CVDisplayLinkSetOutputCallback(link, { _, now, _, _, _, ctx in
+            guard let ctx else { return kCVReturnSuccess }
+            let probe = Unmanaged<ZLProbe>.fromOpaque(ctx).takeUnretainedValue()
+            let t = ZLProbe.seconds(now.pointee.hostTime)
+            let period = now.pointee.videoRefreshPeriod > 0 && now.pointee.videoTimeScale > 0
+                ? Double(now.pointee.videoRefreshPeriod) / Double(now.pointee.videoTimeScale) : 0
+            probe.vsyncLock.lock()
+            probe._vsyncs.append(t)
+            if period > 0 { probe.vsyncPeriod = period }
+            probe.vsyncLock.unlock()
+            return kCVReturnSuccess
+        }, me)
+        CVDisplayLinkStart(link)
+        cvLink = link
+        // After Core Animation's commit (its observer is at order 2,000,000): the commit has finished.
+        let late = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.exit.rawValue, true, 2_100_000) { [weak self] _, a in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let t = CACurrentMediaTime()
+                self.commitEnds.append(t)
+                if a == .beforeWaiting { self.sleepFrom = t }
+            }
+        }
+        let early = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue, true, -2_100_000) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                guard let self, self.sleepFrom > 0 else { return }
+                self.sleeps.append((self.sleepFrom, CACurrentMediaTime())); self.sleepFrom = 0
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), late, .commonModes)
+        CFRunLoopAddObserver(CFRunLoopGetMain(), early, .commonModes)
+        lateObserver = late; earlyObserver = early
+    }
+
+    nonisolated static let timebase: mach_timebase_info_data_t = { var tb = mach_timebase_info_data_t(); mach_timebase_info(&tb); return tb }()
+    nonisolated static func seconds(_ host: UInt64) -> Double { Double(host) * Double(timebase.numer) / Double(timebase.denom) / 1e9 }
+
+    struct VsyncTruth {
+        var vsyncs = 0, dropped = 0
+        var maxMs = 0.0                  // longest time a vsync showed no new commit: (dropped run + 1) × period
+        var drops: [Double] = []         // the dropped vsyncs
+    }
+
+    /// The display-link rule over [t0, t1].
+    func vsyncTruth(_ t0: Double, _ t1: Double) -> VsyncTruth? {
+        guard cvLink != nil else { return nil }
+        let vs = vsyncLock.withLock { _vsyncs }.filter { $0 >= t0 - vsyncPeriod && $0 <= t1 }
+        guard vs.count > 2 else { return nil }
+        let commits = commitEnds.filter { $0 >= t0 - 1 && $0 <= t1 + 1 }
+        var sl = sleeps.filter { $0.to >= t0 - 1 && $0.from <= t1 + 1 }
+        if sleepFrom > 0 { sl.append((sleepFrom, .infinity)) }   // asleep right now
+        var r = VsyncTruth()
+        var run = 0, worst = 0
+        var ci = 0
+        for k in vs.indices.dropFirst() {
+            let a = vs[k - 1], b = vs[k]
+            r.vsyncs += 1
+            while ci < commits.count, commits[ci] <= a { ci += 1 }
+            let committed = ci < commits.count && commits[ci] <= b
+            let slept = sl.contains { $0.from < b && $0.to > a }
+            if !committed && !slept {
+                r.dropped += 1; r.drops.append(b); run += 1; worst = max(worst, run)
+            } else { run = 0 }
+        }
+        r.maxMs = Double(worst + 1) * vsyncPeriod * 1000
+        return r
+    }
+
     func stop() {
+        if let l = cvLink { CVDisplayLinkStop(l); cvLink = nil }
+        for o in [lateObserver, earlyObserver].compactMap({ $0 }) { CFRunLoopRemoveObserver(CFRunLoopGetMain(), o, .commonModes) }
+        lateObserver = nil; earlyObserver = nil
         hiddenTimer?.invalidate(); hiddenTimer = nil
         link?.invalidate(); link = nil
         if let o = observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), o, .commonModes) }
