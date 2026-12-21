@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         model.launchedAt = t0
         NSApp.mainMenu = MainMenu.build(model: model, delegate: self)
+        if ShellScreens.prewarmWanted { LightLaunchWarm.run() }   // [aklight] before the window: keeps idle prebuild passes short
         if ProcessInfo.processInfo.environment["SUMMIT_NO_LAUNCH_WARM"] == nil { LightPrewarm.atLaunch() }   // [aklight2] glyphs, off the main thread
         makeWindow()
         if ProcessInfo.processInfo.environment["SUMMIT_LAUNCH_LOG"] != nil {   // [aklight2] launch → first frame on screen
