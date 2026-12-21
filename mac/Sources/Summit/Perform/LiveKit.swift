@@ -31,9 +31,21 @@ import SwiftUI
         cache[k] = f
         return f
     }
+    private static var heights: [CGFloat: CGFloat] = [:]
+    /// The height SwiftUI gives `Text(…).font(Typo.mono(size))` (measured once per size): a live readout takes the
+    /// same box, so swapping one in moves nothing.
+    static func textHeight(_ size: CGFloat) -> CGFloat {
+        if let h = heights[size] { return h }
+        let h = NSHostingView(rootView: Text("0").font(Typo.mono(size))).fittingSize.height
+        heights[size] = h
+        return h
+    }
     /// Width of `sample` in `font`, rounded up (a fixed frame for a live readout).
     static func width(_ sample: String, _ font: NSFont) -> CGFloat {
-        ceil((sample as NSString).size(withAttributes: [.font: font]).width) + 1
+        // The widest of the sample's digit patterns ("000.0" … "999.9"): digits needn't all be one width.
+        let variants = [sample] + (0...9).map { d in String(sample.map { $0.isNumber ? Character("\(d)") : $0 }) }
+        let w = variants.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        return ((w + 2) * 2).rounded(.up) / 2   // + kerning between mixed digits ("120.0" is wider than "000.0" in Inter)
     }
 }
 
@@ -223,11 +235,15 @@ struct PerformLiveReadout: View {
 
     var body: some View {
         let f = LiveFont.mono(size)
+        // Same box and glyph position as the `Text(…).font(Typo.mono(size))` it replaces (before / after crops at
+        // 100 %): Text's box (measured); an NSTextField insets its text 2 pt
+        // left / right and draws it 2 pt lower, so the label is 4 pt wider than the box (overhanging 2 pt each side,
+        // which layout doesn't see) and drawn 2 pt higher.
         PerformLiveText(model: model, size: size, align: align, font: f, provider: provider)
-            // An NSTextField draws its line 2 pt lower than SwiftUI's Text: the same baseline as the Text it replaces
-            // (before / after crops at 100 %).
+            .frame(width: LiveFont.width(sample, f) + 4)
+            .padding(.horizontal, -2)
             .offset(y: -2)
-            .frame(width: LiveFont.width(sample, f), height: ceil(f.ascender - f.descender + f.leading))
+            .frame(width: LiveFont.width(sample, f), height: LiveFont.textHeight(size))
     }
 }
 

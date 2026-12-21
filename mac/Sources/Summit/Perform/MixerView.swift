@@ -109,11 +109,11 @@ struct PerformMixerPanel: View, Equatable {
     private var outputRow: some View {
         HStack(alignment: .top, spacing: 4) {
             PerformKnob(label: PerfS.master, get: { model.mixerNow.master }, set: { model.setMaster($0) }, defaultValue: 0.8,
-                        size: compact ? 20 : 24, color: Tokens.tube, help: PerfS.masterHelp, format: { "\(Int(($0 * 100).rounded()))" })   // [livelayer]
+                        size: compact ? 20 : 24, color: Tokens.tube, help: PerfS.masterHelp, format: { "\(Int(($0 * 100).rounded()))" }, knobMetrics: true)   // [livelayer]
             PerformKnob(label: PerfS.phones, get: { model.mixerNow.phones }, set: { model.setPhones($0) }, defaultValue: 0.8,
-                        size: compact ? 20 : 24, color: Tokens.cyan, help: PerfS.phonesHelp, format: { "\(Int(($0 * 100).rounded()))" })
+                        size: compact ? 20 : 24, color: Tokens.cyan, help: PerfS.phonesHelp, format: { "\(Int(($0 * 100).rounded()))" }, knobMetrics: true)
             PerformKnob(label: PerfS.cueMix, get: { model.mixerNow.cueMix }, set: { model.setCueMix($0) }, defaultValue: 0.5,
-                        size: compact ? 20 : 24, color: Tokens.cyan, help: PerfS.cueMixHelp, format: PerfS.cueMixText)
+                        size: compact ? 20 : 24, color: Tokens.cyan, help: PerfS.cueMixHelp, format: PerfS.cueMixText, knobMetrics: true)
             VStack(spacing: 3) {
                 Text(PerfS.phonesMode).labelStyle(9, tracking: 1)
                 Segmented(selection: Binding(get: { model.mixer.mode }, set: { model.setHeadphoneMode($0) }),
@@ -122,6 +122,5 @@ struct PerformMixerPanel: View, Equatable {
                     .help(PerfS.modeHelp)
             }
         }
-        .padding(.bottom, -2.5)   // [livelayer] the live knobs' readout boxes are taller than Knob's text (empty space under the digits; the next row is ≥ 4 pt away)
     }
 }

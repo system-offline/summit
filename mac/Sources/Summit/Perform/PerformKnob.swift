@@ -17,6 +17,9 @@ struct PerformKnob: View {
     var color: Color
     var help: String?
     var format: (Double) -> String
+    /// [livelayer] Exactly SummitUI `Knob`'s metrics (its value Text box and baseline) where a live knob replaces one
+    /// in a row laid out for it (the mixer's master / phones / cue mix).
+    var knobMetrics = false
 
     /// Before / after screenshots (KnobShots): draw the SwiftUI `Knob` instead.
     nonisolated(unsafe) static var legacy = false
@@ -35,8 +38,8 @@ struct PerformKnob: View {
             if !label.isEmpty { Text(label).labelStyle(9, tracking: 1).lineLimit(1).fixedSize(horizontal: true, vertical: false) }
             let w = PerformKnobView.width(size: size, format: format, defaultValue: defaultValue)
             PerformKnobRep(label: label, get: get, set: set, defaultValue: defaultValue, size: size,
-                           color: NSColor(color), format: format)
-                .frame(width: w, height: size + 3 + PerformKnobView.textH)
+                           color: NSColor(color), format: format, textDY: knobMetrics ? PerformKnobView.knobTextDY : 0)
+                .frame(width: w, height: size + 3 + (knobMetrics ? PerformKnobView.knobTextH : PerformKnobView.textH))
         }
         .tip(help ?? (label.isEmpty ? nil : "\(label): drag or scroll; double-click resets"))
     }
@@ -50,10 +53,12 @@ private struct PerformKnobRep: NSViewRepresentable {
     let size: CGFloat
     let color: NSColor
     let format: (Double) -> String
+    var textDY: CGFloat = 0
 
     func makeNSView(context: Context) -> PerformKnobView { PerformKnobView() }
     func updateNSView(_ v: PerformKnobView, context: Context) {
         v.configure(label: label, get: get, set: set, defaultValue: defaultValue, size: size, color: color, format: format)
+        v.textDY = textDY
         PerformModel.shared.setSink(v, suspended: !context.environment.screenActive)
     }
 }
@@ -61,6 +66,11 @@ private struct PerformKnobRep: NSViewRepresentable {
 @MainActor
 final class PerformKnobView: NSView, PerformFrameSink {
     static let textH: CGFloat = 13
+    /// SwiftUI `Text` in `Typo.mono(10)`: its box (measured) and how much higher it
+    /// draws its glyphs than an NSTextField in the same box.
+    static var knobTextH: CGFloat { LiveFont.textHeight(10) }
+    static let knobTextDY: CGFloat = -1.5
+    var textDY: CGFloat = 0 { didSet { if textDY != oldValue { drawn = nil; redraw() } } }
     /// `Typo.mono(10)`: Inter with monospaced digits, or (like SwiftUI) the system font when Inter isn't installed.
     static let font: NSFont = {
         guard let base = NSFont(name: "Inter", size: 10) else { return .monospacedDigitSystemFont(ofSize: 10, weight: .regular) }
@@ -200,7 +210,7 @@ final class PerformKnobView: NSView, PerformFrameSink {
         }
         let tc = lit ? NSTokens.hi : NSTokens.muted
         if text.textColor != tc { text.textColor = tc }
-        let tf = CGRect(x: -Self.overhang, y: size + 3, width: bounds.width + 2 * Self.overhang, height: Self.textH)
+        let tf = CGRect(x: -Self.overhang, y: size + 3 + textDY, width: bounds.width + 2 * Self.overhang, height: Self.textH)
         if text.frame != tf { text.frame = tf }
         CATransaction.commit()
         setAccessibilityValue(s)

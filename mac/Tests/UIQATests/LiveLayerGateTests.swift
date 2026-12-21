@@ -76,6 +76,8 @@ extension UIQA {
         let m = PerformModel.shared
         m.deckCount = 4
         try await PerformLayoutTests.load(4)
+        // After other suites in the same process a deck can still read "loaded" from a stale frame: load what isn't ready.
+        for d in 0..<4 where m.decks[d].status != .ready { try await m.loadFileForTesting(TestAudio.wav(), deck: d, id: "live\(d)") }
         UserDefaults.standard.set(true, forKey: "perform.fx.open")
         LightEnergy.shared.set(.high)
         let app = AppModel(route: Route(.perform), snapshot: true)
@@ -83,7 +85,10 @@ extension UIQA {
         let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }
         defer { h.close() }
         h.pump(0.8)
+        m.startAudio()
         for d in 0..<4 { m.send(.play(deck: d)); m.send(.keylock(deck: d, on: true)) }
+        h.pump(0.5)
+        for d in 0..<4 where !m.decks[d].playing { m.togglePlay(d) }   // after other suites in the process (shared engine)
         for d in 1..<4 { m.send(.sync(deck: d)) }
         let fx = PerformFXModel.shared
         fx.select(0, "echo"); fx.channel(0, 0); fx.part(0, 1); if !fx.unit(0).on { fx.toggle(0) }
@@ -119,7 +124,7 @@ extension UIQA {
             if ProcessInfo.processInfo.environment["LIVELAYER_VERBOSE"] != nil {
                 lines.append("  idle bodies:\n\(idle.report)\n  idle layouts:\n\(idle.layoutReport)\n  sweep bodies:\n\(sweep.report)\n  sweep layouts:\n\(sweep.layoutReport)")
             }
-            #expect(playing == 4)
+            #expect(playing == 4, "audio \(m.audioOn), decks \((0..<4).map { "\(m.decks[$0].status)" })")
             if idle.bodies > Self.bodiesMax { failures.append("\(screen), no input: \(idle.bodies) SwiftUI body evaluations in \(Self.seconds) s\n\(idle.report)") }
             if idle.layouts > Self.layoutsIdleMax { failures.append("\(screen), no input: \(idle.layouts) layouts/s\n\(idle.layoutReport)") }
             if tempo.layouts > Self.layoutsSweepMax { tempoFailures.append("\(screen), tempo sweeps: \(tempo.layouts) layouts/s\n\(tempo.layoutReport)\n\(tempo.report)") }

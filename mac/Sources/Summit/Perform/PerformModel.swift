@@ -46,6 +46,22 @@ struct PerformDecks: RandomAccessCollection {
         /// read them untracked (`peekRate` / `peekBPM`).
         var rate = 1.0
         var effectiveBPM: Double?
+        /// [livelayer] The tempo once it has settled (unchanged for `settleSeconds`): what Matches, Shift match and the
+        /// shifted key follow, so a tempo-fader move or sync's correction recomputes them once, not per step.
+        var settledRate = 1.0
+        var settledBPM: Double?
+        @ObservationIgnored var tempoMovedAt: Double?
+        static let settleSeconds = 0.15
+
+        /// Called every frame: publish the settled tempo once the live one has held still.
+        func settle(now: Double) {
+            if _rate == _settledRate && _effectiveBPM == _settledBPM { tempoMovedAt = nil; return }
+            guard let t = tempoMovedAt else { tempoMovedAt = now; return }
+            guard now - t >= Self.settleSeconds else { return }
+            if _rate != _settledRate { settledRate = _rate }
+            if _effectiveBPM != _settledBPM { settledBPM = _effectiveBPM }
+            tempoMovedAt = nil
+        }
 
         /// The full deck (tracks `value` only), knobs read without tracking.
         func read() -> PerformDeckUI {
@@ -80,8 +96,8 @@ struct PerformDecks: RandomAccessCollection {
             if n.eqLow != _eqLow { eqLow = n.eqLow }
             if n.filter != _filter { filter = n.filter }
             if n.pitch != _pitch { pitch = n.pitch }
-            if n.rate != _rate { rate = n.rate }
-            if n.effectiveBPM != _effectiveBPM { effectiveBPM = n.effectiveBPM }
+            if n.rate != _rate { rate = n.rate; tempoMovedAt = nil }
+            if n.effectiveBPM != _effectiveBPM { effectiveBPM = n.effectiveBPM; tempoMovedAt = nil }
             var core = n
             let d = PerformDeckUI()
             core.volume = d.volume; core.eqHigh = d.eqHigh; core.eqMid = d.eqMid; core.eqLow = d.eqLow; core.filter = d.filter; core.pitch = d.pitch
@@ -590,6 +606,8 @@ final class PerformModel {
                 deckChanged(d, old: old, new: n)
             }
         }
+        let now = CACurrentMediaTime()
+        for d in 0..<Self.maxDecks { decks.knobs(d).settle(now: now) }   // [livelayer]
         var m = PerformMixerUI()
         m.crossfader = held("xf") ? mixerNow.crossfader : f.crossfader
         m.master = held("master") ? mixerNow.master : f.masterVolume
@@ -1102,7 +1120,7 @@ final class PerformModel {
         let k = trackIDs[d].flatMap { library?.track(id: $0)?.key }
         let deck = decks[d]
         guard !deck.keylock else { return (k, nil, 0) }
-        let rate = decks.knobs(d).rate   // [livelayer] tracked: the shifted key follows the tempo (key lock off only)
+        let rate = decks.knobs(d).settledRate   // [livelayer] tracked, settled: the shifted key follows the tempo (key lock off only)
         guard rate > 0 else { return (k, nil, 0) }
         let semis = 12 * log2(rate)
         guard semis.isFinite, abs(semis) >= 0.5, abs(semis) < 1000, let k else { return (k, nil, semis) }
@@ -1113,7 +1131,7 @@ final class PerformModel {
     var matchReference: (deck: Int, bpm: Double?, key: String?)? {
         guard let d = reference else { return nil }
         let k = key(of: d)
-        return (d, decks.knobs(d).effectiveBPM ?? decks[d].bpm, k.shifted ?? k.key)
+        return (d, decks.knobs(d).settledBPM ?? decks[d].bpm, k.shifted ?? k.key)
     }
 }
 
