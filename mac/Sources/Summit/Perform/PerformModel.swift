@@ -669,9 +669,10 @@ final class PerformModel {
         slowBusy = true
         let wantPorts = controllerPanelVisible && !midi.connected && CACurrentMediaTime() - lastPortsCheck > 3
         if wantPorts { lastPortsCheck = CACurrentMediaTime() }
-        let wantAz = true   // [xdjaz] status for the header button; the log is small
+        let wantAz = true   // [xdjaz] status for the header button ([zerocopy] decoded only when it changed)
+        let recent = controllerPanelVisible
         Task.detached(priority: .utility) { [engine] in
-            let st = try? engine.state()
+            let st = engine.status(recent: recent)   // [zerocopy] slim status, decoded only on a change
             let ports = wantPorts ? engine.midiPorts() : nil
             let az = wantAz ? engine.xdjAzState() : nil
             await MainActor.run { [weak self] in
@@ -690,14 +691,14 @@ final class PerformModel {
         sync(f)
     }
 
-    private func applySlow(_ st: EngineState?, ports: [String]?) {
+    private func applySlow(_ st: EngineStatus?, ports: [String]?) {
         slowBusy = false
         guard let st, engine != nil else { return }
         let o = st.output
         let out = PerformOutputInfo(device: o.device, sampleRate: st.sampleRate, bufferFrames: o.bufferFrames,
                              deviceSampleRate: o.deviceSampleRate, resampling: o.resampling, switches: o.switches,
                              lastEvent: o.lastEvent, error: o.error, bufferNote: o.bufferNote,
-                             load: (o.load * 100).rounded() / 100, loadMax: (o.loadMax * 100).rounded() / 100)
+                             load: ((frame?.load ?? 0) * 100).rounded() / 100, loadMax: ((frame?.loadMax ?? 0) * 100).rounded() / 100)   // [zerocopy] from the frame
         // [uifix] Publish only a real change: the load jitters around a rounding step 4× a second, which re-rendered the
         // header (and with it the window) for nothing. A load change counts from 2 points.
         var same = out; same.load = output.load; same.loadMax = output.loadMax

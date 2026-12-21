@@ -57,6 +57,12 @@ final class PerformStemsModel {
     func solo(_ d: Int, _ k: StemKind) { engine?.stem(deck: d, k, action: "solo"); poll() }
     func reset(_ d: Int) { engine?.stem(deck: d, .vocals, action: "reset"); poll() }
 
+    /// [zerocopy] Deck stems rows currently on a shown screen.
+     private var shownRows = Set<Int>()
+    func setShown(_ d: Int, _ on: Bool) {
+        if on { shownRows.insert(d); poll() } else { shownRows.remove(d) }
+    }
+
     func start() {
         guard timer == nil else { return }
         let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.poll() } }
@@ -77,6 +83,9 @@ final class PerformStemsModel {
             if t != track { track = t }
             return
         }
+        // [zerocopy] poll only while a deck's stems row is on screen or a separation is under way (KeepAlive: a
+        // hidden Perform keeps its views, so this is driven by the rows' screen-active hooks, not appear/disappear)
+        guard !shownRows.isEmpty || track.contains(where: { $0.state == "running" || $0.state == "queued" }) else { return }
         guard !busy else { return }
         busy = true
         let engine = engine
@@ -139,6 +148,7 @@ struct PerformStemPads: View {
                 .popover(isPresented: $showInfo, arrowEdge: .bottom) { PerformStemsInfo(d: d).frame(width: 360) }
         }
         .onAppear { stems.start() }
+        .background(ScreenActiveHook { on in stems.setShown(d, on) })   // [zerocopy] no stems poll behind another screen
         .uiAnchor("perf.stems.\(d)")
     }
 

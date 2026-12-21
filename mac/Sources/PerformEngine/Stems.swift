@@ -104,16 +104,16 @@ public struct StemsStatus: Decodable, Equatable, Sendable {
 
 /// Process-wide separation service.
 public enum Stems {
-    private static func json<T: Decodable>(_ p: UnsafeMutablePointer<CChar>?, _ t: T.Type) -> T? {
+    private static func json<T: Decodable>(_ p: UnsafeMutablePointer<CChar>?, _ t: T.Type, key: String) -> T? {
         guard let p else { return nil }
         defer { pe_string_free(p) }
-        return try? JSONDecoder().decode(T.self, from: Data(String(cString: p).utf8))
+        return JSONGate.decode(key, p, as: T.self)   // [zerocopy] decode on change
     }
 
-    public static func status() -> StemsStatus? { json(pe_stems_status_json(), StemsStatus.self) }
+    public static func status() -> StemsStatus? { json(pe_stems_status_json(), StemsStatus.self, key: "stems.status") }
 
     public static func track(_ path: String) -> StemsTrackStatus {
-        json(pe_stems_track_json(path), StemsTrackStatus.self) ?? .none
+        json(pe_stems_track_json(path), StemsTrackStatus.self, key: "stems.track:" + path) ?? .none
     }
 
     /// Queue a track; `front` = on demand (next up).
@@ -149,7 +149,7 @@ extension Engine {
     public func stemsState(deck: Int) -> StemsDeckState {
         guard let p = pe_stems_deck_json(h, Int32(deck)) else { return .empty }
         defer { pe_string_free(p) }
-        return (try? JSONDecoder().decode(StemsDeckState.self, from: Data(String(cString: p).utf8))) ?? .empty
+        return JSONGate.decode("stems.deck\(deck)", p, as: StemsDeckState.self) ?? .empty
     }
 
     /// toggle | on | off | solo | reset
