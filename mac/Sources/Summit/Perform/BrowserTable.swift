@@ -253,12 +253,11 @@ struct PerformBrowserTable: NSViewRepresentable {
                     if w > tc.maxWidth { tc.maxWidth = w; tc.minWidth = w } else { tc.minWidth = w; tc.maxWidth = w }
                     tc.width = w
                     // Only the LOAD cells change: re-made for the visible rows, no full reload.
+                    // Every row view the table holds (visible or not: a hidden screen keeps them for its return).
                     if !rowsChanged, let col = table.tableColumns.firstIndex(of: tc) {
-                        let vis = table.rows(in: table.visibleRect)
-                        if vis.length > 0 {
-                            table.reloadData(forRowIndexes: IndexSet(integersIn: vis.location..<min(vis.location + vis.length, rows.count)),
-                                             columnIndexes: IndexSet(integer: col))
-                        }
+                        var held = IndexSet()
+                        table.enumerateAvailableRowViews { _, row in if row >= 0, row < rows.count { held.insert(row) } }
+                        if !held.isEmpty { table.reloadData(forRowIndexes: held, columnIndexes: IndexSet(integer: col)) }
                     }
                     (table.enclosingScrollView as? PerformFitScrollView)?.needsLayout = true   // re-fit the other columns
                 }
