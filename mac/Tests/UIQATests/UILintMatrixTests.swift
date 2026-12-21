@@ -331,6 +331,9 @@ enum UILintAllow {
         if v.kind == .clipped, v.screen == "Tree", v.a.hasPrefix("text") { return true }
         // Designed: "HOT / CUES" is a two-line label beside the pads (DeckView.pads, lineLimit(2)).
         if v.kind == .wrapped, v.a == "text \"HOT CUES\"" { return true }
+        // Designed: track-browser rows (Perform and Lighting) cut a long "title  ·  artist" with "…" like any track
+        // list; the full text is the row's tooltip (BrowserTable, title column).
+        if v.kind == .truncated, v.screen == "Lighting" || v.screen == "Perform", v.a.hasPrefix("label \"Test track") { return true }
         return false
     }
 }

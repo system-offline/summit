@@ -338,7 +338,7 @@ struct PerformBrowserTable: NSViewRepresentable {
             case .load, .shift, .tags: break
             }
             cell.set(text, color: color, right: col.numeric, badge: badge, bold: col == .title)
-            cell.toolTip = col == .key ? shiftTip(t) : nil   // [shift-match]
+            cell.toolTip = col == .key ? shiftTip(t) : col == .title ? text : nil   // [shift-match]; a cut-off title shows in full on hover
             if col == .title, TrackBadges.hasLights(t.id) { cell.appendLights() }   // Lighting: has a light show
             if col == .title, let b = TrackBadges.stems(t.id) { cell.appendStems(b) }   // Stems: cached / preparing
             if col == .title, let b = TrackBadges.pair(t.id) { cell.appendPair(b) }   // [library] pairs with a loaded track
