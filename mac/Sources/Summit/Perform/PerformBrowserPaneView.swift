@@ -410,9 +410,20 @@ final class PerformBrowserPaneView: RailBox {
     private func prewarmSearch() {
         guard !warmed else { return }
         warmed = true
-        onMainLoop { [weak self] in self?.warmMenu() }
-        onMainLoop { [weak self] in self?.warmField() }
+        // [warmups] Two Prewarm idle steps (paced by the frame, after "menu symbols" has looked the symbols up: the
+        // menu's first build alone was 21 ms in one block at launch), each in launch-gate's log. Without the scheduler
+        // (UI QA), two main-loop blocks as before.
+        guard Prewarm.enabled else {
+            onMainLoop { [weak self] in self?.warmMenu() }
+            onMainLoop { [weak self] in self?.warmField() }
+            return
+        }
+        MenuSymbols.names += Self.menuSymbols.filter { !MenuSymbols.names.contains($0) }
+        Prewarm.idle("\(launchLabel) warm menu") { [weak self] in self?.warmMenu(); return false }
+        Prewarm.idle("\(launchLabel) warm field") { [weak self] in self?.warmField(); return false }
     }
+    /// The pane's own track-menu items' symbols (MenuSymbols warms the shared track menu's).
+    private static let menuSymbols = ["a.square", "b.square", "c.square", "d.square", "plus.rectangle.on.rectangle"]
     private var menuWarm = false
     /// The track menu's first build (its item symbols, cached after) off the first right-click.
     func warmMenu() {
@@ -423,7 +434,10 @@ final class PerformBrowserPaneView: RailBox {
     func warmField() {
         guard let w = window, !isHiddenOrVeiled, !Self.warmWindows.contains(w) else { return }
         let prev = w.firstResponder
-        if prev is NSText { return }   // someone is typing: leave it
+        if prev is NSText {   // someone is typing: leave it
+            if Prewarm.traceLaunch { FileHandle.standardError.write(Data("[prewarm] \(launchLabel) warm field skipped (a text field is being edited)\n".utf8)) }
+            return
+        }
         Self.warmWindows.add(w)
         search.prewarm()
         // The field's own editor typesets once with the field's font (the first key would otherwise pay it).
@@ -464,7 +478,11 @@ final class PerformBrowserPaneView: RailBox {
             if Self.diag { print(String(format: "[aklower] pane refresh %.2f ms", ms)) }
             // [trims2] Perform's pane: its first refreshes (into the window at launch, the first rows landing) are
             // launch work outside Prewarm's queue; launch-gate counts them through the log.
-            if recordsLaunch, launchRecords < 4 { launchRecords += 1; Prewarm.record("\(launchLabel) refresh \(launchRecords)", ms) }
+            // [warmups] The refresh that puts the first rows into the shown pane is first content, not a warm-up
+            // (Prewarm.content: its own launch-gate budget).
+            if recordsLaunch, rowsLandedNow { Prewarm.content("\(launchLabel) first rows", ms) }
+            else if recordsLaunch, launchRecords < 4 { launchRecords += 1; Prewarm.record("\(launchLabel) refresh \(launchRecords)", ms) }
+            rowsLandedNow = false
         }
         withObservationTracking { apply() } onChange: { [weak self] in
             onMainLoop { self?.scheduleRefresh() }
@@ -501,6 +519,7 @@ final class PerformBrowserPaneView: RailBox {
     }
     private var headerShown: HeaderShown?
     private var rowsShown: [Track]?
+    private var rowsLanded = false, rowsLandedNow = false
     private var footerShown: String?
     private var shiftTask: (AnyHashable, Task<Void, Never>)?
     private var extrasKey: String?
@@ -523,6 +542,7 @@ final class PerformBrowserPaneView: RailBox {
         let shift = PerformShiftStore.shared
         // Rows.
         let rows = state.rows(library, playlists, genres: model.genres, match: match)
+        if !rowsLanded, !rows.isEmpty, !isHiddenOrVeiled { rowsLanded = true; rowsLandedNow = true }
         let editable = editablePlaylist
         let canReorder = editable != nil && !state.isComputing && state.sort.column == nil && state.sort.ascending && state.appliedQuery.isEmpty
             && !state.onlyMatches && !state.onlyShift

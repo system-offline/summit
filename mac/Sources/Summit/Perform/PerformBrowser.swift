@@ -153,8 +153,11 @@ final class PerformBrowserState {
         // an 11 ms first refresh on main) are computed off the main thread at any size; the table fills when they
         // land a few ms later. UI QA (Prewarm off) keeps the synchronous first list its tests read at once.
         // SUMMIT_PANE_ROWS_SYNC=1: the old synchronous first list (rollback / before-numbers).
-        let firstOffMain = memoKey.isEmpty && Prewarm.enabled && !lib.tracks.isEmpty && !Self.firstRowsSync
-        if lib.tracks.count >= Self.backgroundRows || firstOffMain {
+        // [warmups] In the app (Prewarm on) every recompute goes off main, not only the first: at launch the genres
+        // landing re-sorted the 4k-track library on main (8.1 ms, about 2 µs a track); the last list stays up until
+        // the new one lands (the 100k path). UI QA keeps the synchronous lists its tests read at once.
+        let offMain = Prewarm.enabled && !lib.tracks.isEmpty && !Self.firstRowsSync
+        if lib.tracks.count >= Self.backgroundRows || offMain {
             if job?.0 != key {
                 job?.1.cancel()
                 isComputing = true

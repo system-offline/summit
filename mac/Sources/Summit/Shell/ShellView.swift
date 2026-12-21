@@ -457,7 +457,7 @@ final class SidebarDividerView: NSView {
             next = .gate
         }
         if kept.frame != bounds { kept.frame = bounds }
-        kept.show(keptSlot)
+        Prewarm.content("screen \(keptSlot?.rawValue ?? "none") shown") { kept.show(keptSlot) }   // [warmups] timed under SUMMIT_LAUNCH_LOG
         if keptSlot != nil || next == .screen(s) { queueAhead() }
         guard next != shown else { return }
         shown = next
@@ -509,14 +509,17 @@ private struct ShellGate: View {
 @MainActor final class ShellObservation {
     private let read: @MainActor () -> Void
     private let apply: @MainActor () -> Void
-    init(read: @escaping @MainActor () -> Void, apply: @escaping @MainActor () -> Void) {
+    private let file: StaticString, line: UInt
+    init(read: @escaping @MainActor () -> Void, apply: @escaping @MainActor () -> Void,
+         file: StaticString = #fileID, line: UInt = #line) {
         self.read = read
         self.apply = apply
+        self.file = file; self.line = line   // [warmups] SUMMIT_LAUNCH_LOG names a slow re-run by where it was made
         run()
     }
     private func run() {
-        withObservationTracking { read() } onChange: { [weak self] in
-            ShellRunLoop.next { self?.run() }
+        withObservationTracking { read() } onChange: { [weak self, file, line] in
+            ShellRunLoop.next({ self?.run() }, file: file, line: line)
         }
         apply()
     }
@@ -549,12 +552,15 @@ struct ShellRepresentable: NSViewRepresentable {
 /// open menu doesn't hold it back). Unlike `DispatchQueue.main.async` it also runs in a run loop spun from inside a
 /// main-queue job (UI QA tests, modal loops).
 enum ShellRunLoop {
-    static func next(_ body: @escaping @MainActor () -> Void) {
-        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { MainActor.assumeIsolated { body() } }
+    static func next(_ body: @escaping @MainActor () -> Void, file: StaticString = #fileID, line: UInt = #line) {
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) {
+            MainActor.assumeIsolated { Prewarm.timed("shell next \(file):\(line)") { body() } }   // [warmups] timed only under SUMMIT_LAUNCH_LOG
+        }
         CFRunLoopWakeUp(CFRunLoopGetMain())
     }
-    @discardableResult static func after(_ seconds: Double, _ body: @escaping @MainActor () -> Void) -> Timer {
-        let t = Timer(timeInterval: seconds, repeats: false) { _ in MainActor.assumeIsolated { body() } }
+    @discardableResult static func after(_ seconds: Double, _ body: @escaping @MainActor () -> Void,
+                                         file: StaticString = #fileID, line: UInt = #line) -> Timer {
+        let t = Timer(timeInterval: seconds, repeats: false) { _ in MainActor.assumeIsolated { Prewarm.timed("shell after \(file):\(line)") { body() } } }
         RunLoop.main.add(t, forMode: .common)
         return t
     }

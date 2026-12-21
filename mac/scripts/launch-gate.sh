@@ -3,7 +3,8 @@
 #   scripts/launch-gate.sh [--scratch-path .build-x] [--runs 3]
 # Runs the optimized Summit binary in snapshot mode (invisible window) on a scratch copy of the library database with
 # SUMMIT_LAUNCH_LOG=1, and fails if: launch warm-ups > 250 ms, or any Prewarm idle step > 4 ms (the worst of the runs
-# after the first, cold-disk one). Prints launch → first window / first frame and every over-budget step.
+# after the first, cold-disk one), or any recorded launch block (Prewarm.record / .timed) > 4 ms, or the shown screen's
+# first content (Prewarm.content) > 120 ms. Prints launch → first window / first frame and every over-budget step.
 set -e
 cd "$(dirname "$0")/.."
 scratch=.build; runs=3
@@ -24,6 +25,12 @@ for i in $(seq 0 "$runs"); do
   [ -n "$w" ] && [ -n "$s" ] || { echo "launch-gate: run $i printed no launch / prewarm log"; fail=1; continue; }
   awk -v w="$w" 'BEGIN { exit !(w > 250) }' && { echo "launch-gate: FAIL launch warm-ups $w ms > 250"; fail=1; }
   awk -v s="$s" 'BEGIN { exit !(s > 4) }' && { echo "launch-gate: FAIL prewarm step $s ms > 4"; fail=1; }
+  # [warmups] Launch work outside the queue (Prewarm.record / Prewarm.timed), also what lands after the queue drained.
+  r=$(grep -aoE '\[prewarm\] recorded .* [0-9.]+ ms' "$tmp/run.log" | awk '{ v = $(NF-1) + 0; if (v > m) m = v } END { print m + 0 }')
+  awk -v r="$r" 'BEGIN { exit !(r > 4) }' && { echo "launch-gate: FAIL recorded launch step $r ms > 4"; fail=1; }
+  # [warmups] The shown screen's first content (Prewarm.content): its own budget.
+  c=$(grep -aoE '\[launch\] first content .* [0-9.]+ ms' "$tmp/run.log" | awk '{ v = $(NF-1) + 0; if (v > m) m = v } END { print m + 0 }')
+  awk -v c="$c" 'BEGIN { exit !(c > 120) }' && { echo "launch-gate: FAIL first content $c ms > 120"; fail=1; }
 done
 [ $fail = 0 ] && echo "launch-gate: passed" || echo "launch-gate: FAILED"
 exit $fail

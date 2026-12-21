@@ -38,17 +38,25 @@ import SwiftUI
         // [trims] Every toast host makes its spares; the text system's warm-up below is once per process.
         let warm = !Self.warmed
         Self.warmed = true
-        ShellRunLoop.after(0.8) { [weak self] in
-            guard let self else { return }
-            guard self.panel == nil else { self.topUpSpares(); return }
-            for t in warm ? [(L("toast.warm", en: "Liked “A track” and 3 more"), true), ("Couldn't reach it. Nothing was changed.", false)] : [] {
-                let p = ToastPanel(message: t.0, isError: !t.1, action: t.1 ? "Undo" : nil, shortcut: "⌘Z", center: self.center)
-                p.frame.size = p.fit(maxWidth: 560)
-                p.layoutSubtreeIfNeeded()
-                _ = p.bitmapImageRepForCachingDisplay(in: p.bounds).map { p.cacheDisplay(in: p.bounds, to: $0) }
+        let texts = warm ? [(L("toast.warm", en: "Liked “A track” and 3 more"), true), ("Couldn't reach it. Nothing was changed.", false)] : []
+        // [warmups] One Prewarm idle step per throwaway panel and one for the spares (together 6 ms in one block at
+        // launch before); without the scheduler (UI QA), one block 0.8 s after the window, as before.
+        guard Prewarm.enabled else {
+            ShellRunLoop.after(0.8) { [weak self] in
+                guard let self else { return }
+                if self.panel == nil { for t in texts { self.warmPanel(t.0, t.1) } }
+                self.topUpSpares()
             }
-            self.topUpSpares()
+            return
         }
+        for t in texts { Prewarm.idle("toast warm panel") { [weak self] in if let self, self.panel == nil { self.warmPanel(t.0, t.1) }; return false } }
+        Prewarm.idle("toast spares") { [weak self] in self?.topUpSpares(); return false }
+    }
+    private func warmPanel(_ message: String, _ undo: Bool) {
+        let p = ToastPanel(message: message, isError: !undo, action: undo ? "Undo" : nil, shortcut: "⌘Z", center: center)
+        p.frame.size = p.fit(maxWidth: 560)
+        p.layoutSubtreeIfNeeded()
+        _ = p.bitmapImageRepForCachingDisplay(in: p.bounds).map { p.cacheDisplay(in: p.bounds, to: $0) }
     }
     private static var warmed = false
 

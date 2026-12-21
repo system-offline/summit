@@ -67,6 +67,44 @@ import QuartzCore
         if logDrain { FileHandle.standardError.write(Data(String(format: "[prewarm] recorded %@ %.1f ms\n", name, ms).utf8)) }
     }
 
+    /// [warmups] SUMMIT_LAUNCH_LOG only: main-thread blocks queued outside the scheduler (`onMainLoop`,
+    /// `ShellRunLoop.next/after`, `Prewarm.timed`) in the first `traceSeconds` after the launch warm-ups are timed, and
+    /// those over `traceMinMs` go into the log like a recorded step (launch-gate counts them). Off otherwise (no cost).
+    nonisolated static let traceLaunch = ProcessInfo.processInfo.environment["SUMMIT_LAUNCH_LOG"] != nil
+    static let traceSeconds = 12.0, traceMinMs = 1.0
+    private static var traceFrom: Double?
+    /// Runs `body`, timed under SUMMIT_LAUNCH_LOG during launch (see `traceLaunch`).
+    static func timed(_ name: @autoclosure () -> String, _ body: () -> Void) {
+        guard traceLaunch, enabled else { body(); return }
+        let s = CACurrentMediaTime()
+        if let f = traceFrom, s - f > traceSeconds { body(); return }
+        let e0 = contentMs
+        body()
+        let ms = (CACurrentMediaTime() - s) * 1000 - (contentMs - e0)   // first content inside is counted on its own
+        if ms > traceMinMs { record(name(), ms) }
+    }
+
+    /// [warmups] The shown screen's first content at launch (its first build when the library is in, the first rows
+    /// into Perform's pane): what the user waits for behind the loading gate, so it can't be spread over idle passes.
+    /// Logged as `[launch] first content` with its own launch-gate budget (`contentBudgetMs`), not the 4 ms step budget.
+    static let contentBudgetMs = 120.0
+    private static var contentMs = 0.0
+    static private(set) var content: [(String, Double)] = []
+    static func content(_ name: String, _ ms: Double) {
+        guard enabled else { return }
+        contentMs += ms
+        content.append((name, ms))
+        if logDrain { FileHandle.standardError.write(Data(String(format: "[launch] first content %@ %.1f ms\n", name, ms).utf8)) }
+    }
+    /// Runs `body` (the shown screen's first build) and counts it as first content when it took over 1 ms at launch.
+    static func content(_ name: @autoclosure () -> String, _ body: () -> Void) {
+        guard traceLaunch, enabled, let f = traceFrom, CACurrentMediaTime() - f <= traceSeconds else { body(); return }
+        let s = CACurrentMediaTime()
+        body()
+        let ms = (CACurrentMediaTime() - s) * 1000
+        if ms > traceMinMs { content(name(), ms) }
+    }
+
     // MARK: launch
 
     private static var launchSteps: [(String, @MainActor () -> Void)] = []
@@ -78,6 +116,7 @@ import QuartzCore
         launchSteps = []
         guard enabled else { return }
         let t0 = CACurrentMediaTime()
+        traceFrom = t0
         for (name, body) in steps {
             if (CACurrentMediaTime() - t0) * 1000 >= launchBudgetMs {
                 idle(name) { body(); return false }
@@ -188,6 +227,9 @@ import QuartzCore
             FileHandle.standardError.write(Data(String(format: "[prewarm] drained %.0f ms after the shell's window: %d steps, worst %.1f ms, %d over %.0f ms: %@\n",
                 (CACurrentMediaTime() - started) * 1000, idle.count, idle.map(\.1).max() ?? 0, overruns.count, stepBudgetMs,
                 overruns.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ")).utf8))
+            // [warmups] The slowest steps and the named warm-ups, for the report.
+            let top = idle.sorted { $0.1 > $1.1 }.prefix(8) + idle.filter { $0.0.contains("warm") }
+            FileHandle.standardError.write(Data(("[prewarm] slowest: " + top.map { String(format: "%@ %.2f", $0.0, $0.1) }.joined(separator: ", ") + "\n").utf8))
         }
         // Room left before the frame: another step in the next run-loop turn (never two in one turn).
         if !queue.isEmpty, !turnScheduled, (deadline - CACurrentMediaTime()) * 1000 > frameMarginMs + 1 {   // runOne re-checks input

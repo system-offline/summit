@@ -390,6 +390,13 @@ func onMainLoop(_ file: StaticString = #fileID, _ line: UInt = #line, _ block: @
         CFRunLoopWakeUp(main)
         return
     }
+    if Prewarm.traceLaunch {   // [warmups] SUMMIT_LAUNCH_LOG: launch blocks over 1 ms go into Prewarm's log
+        CFRunLoopPerformBlock(main, CFRunLoopMode.commonModes.rawValue) {
+            MainActor.assumeIsolated { Prewarm.timed("main loop \(file):\(line)") { block() } }
+        }
+        CFRunLoopWakeUp(main)
+        return
+    }
     CFRunLoopPerformBlock(main, CFRunLoopMode.commonModes.rawValue) { MainActor.assumeIsolated(block) }
     CFRunLoopWakeUp(main)
 }
