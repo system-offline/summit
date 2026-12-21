@@ -4,10 +4,11 @@ import SummitKit
 import SummitUI
 import SwiftUI
 
-/// [perf] The rig strip with its own observation scope: weight changes (4 Hz) update only it.
+/// [perf] The rig strip. [perfwave] Its deck weight (4 Hz) is read by the view itself in the frame loop, not by
+/// SwiftUI: a SwiftUI update per weight change laid out the whole window (20-30 ms on the Lighting screen).
 struct LightRigStripLeaf: View {
     let deck: Int
-    var body: some View { LightRigStrip(weight: LightModel.shared.deckWeight[safe: deck] ?? 0) }
+    var body: some View { LightRigStrip(deck: deck) }
 }
 
 /// Perform deck header: what the lights do for this deck (SoundSwitch script / generated show / autoloop) and, while
@@ -75,16 +76,17 @@ struct LightDeckStrip: View {
 /// [uifix] CALayer cells driven by Perform's display link (a FrameSink), not a SwiftUI TimelineView: a 30 fps
 /// TimelineView re-laid out the whole window on every tick.
 struct LightRigStrip: NSViewRepresentable {
-    var weight: Double
+    var deck: Int
 
     func makeNSView(context: Context) -> LightRigStripView {
         let v = LightRigStripView(frame: .zero)
-        v.alphaValue = 0.45 + 0.55 * weight
+        v.deck = deck
         return v
     }
     func updateNSView(_ v: LightRigStripView, context: Context) {
-        let a = 0.45 + 0.55 * weight
-        if abs(v.alphaValue - a) > 0.005 { v.alphaValue = a }
+        v.deck = deck
+        // [perfwave] on the hidden kept-alive Perform screen the strip stops drawing (KeepAlive)
+        PerformModel.shared.setSink(v, suspended: !context.environment.screenActive)
     }
 }
 
@@ -94,6 +96,7 @@ final class LightRigStripView: NSView, PerformFrameSink {
     private var cells: [CALayer] = []
     private var lastDraw = 0.0
     private var lastKey: [UInt32] = []
+    var deck = 0
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -114,7 +117,11 @@ final class LightRigStripView: NSView, PerformFrameSink {
 
     override func layout() { super.layout(); draw(force: true) }
 
+    /// [perfwave] Frames this strip was handed (tests: a hidden Perform's strips get none).
+    private(set) var frames = 0
+
     func render(_ m: PerformModel) {
+        frames &+= 1
         let now = CACurrentMediaTime()
         guard now - lastDraw >= 1.0 / 30 else { return }
         lastDraw = now
@@ -122,6 +129,9 @@ final class LightRigStripView: NSView, PerformFrameSink {
     }
 
     private func draw(force: Bool) {
+        // Never called from SwiftUI's update (only the frame loop and AppKit layout), so this read isn't observed.
+        let a = 0.45 + 0.55 * (LightModel.shared.deckWeight[safe: deck] ?? 0)
+        if abs(alphaValue - a) > 0.005 { alphaValue = a }
         let n = LightModel.shared.fixtures(into: &buf.fixtures)
         var key: [UInt32] = []
         key.reserveCapacity(n)

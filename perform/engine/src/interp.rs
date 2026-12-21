@@ -93,13 +93,50 @@ impl SincTable {
 pub fn read(table: &SincTable, s: &[f32], frames: usize, pos: f64, speed: f64, w: &mut [f32]) -> [f32; 2] {
     read_with(table, frames, pos, speed, w, |lo, wv| {
         let src = &s[2 * lo..2 * (lo + wv.len())];
+        dot_stereo(src, wv)
+    })
+}
+
+/// [perf] Σ w[j]·(L, R)[j] over interleaved stereo `src` (2·w.len() long). NEON on aarch64:
+/// `vld2q` de-interleaves 4 frames per step into L and R lanes, 4 taps per multiply-add (the
+/// compiler did not vectorize the scalar loop: "loop not vectorized", interleaved reduction).
+/// Sums in a different order than the scalar loop: not bit-exact, within the regression's
+/// 0.01 dB (see sound_regression).
+#[inline]
+pub fn dot_stereo(src: &[f32], w: &[f32]) -> [f32; 2] {
+    debug_assert!(src.len() >= 2 * w.len());
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        use std::arch::aarch64::*;
+        let n = w.len();
+        let n4 = n & !3;
+        let (mut al, mut ar) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+        let mut j = 0;
+        while j < n4 {
+            // SAFETY: j + 4 ≤ n, src holds 2n floats, NEON is baseline on aarch64.
+            let fr = vld2q_f32(src.as_ptr().add(2 * j));
+            let wj = vld1q_f32(w.as_ptr().add(j));
+            al = vfmaq_f32(al, fr.0, wj);
+            ar = vfmaq_f32(ar, fr.1, wj);
+            j += 4;
+        }
+        let (mut l, mut r) = (vaddvq_f32(al), vaddvq_f32(ar));
+        while j < n {
+            l += src[2 * j] * w[j];
+            r += src[2 * j + 1] * w[j];
+            j += 1;
+        }
+        [l, r]
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
         let (mut l, mut r) = (0f32, 0f32);
-        for (fr, &wj) in src.chunks_exact(2).zip(wv) {
+        for (fr, &wj) in src.chunks_exact(2).zip(w) {
             l += fr[0] * wj;
             r += fr[1] * wj;
         }
         [l, r]
-    })
+    }
 }
 
 /// `read` with the source behind a closure: `dot(lo, weights)` returns Σ weights[j] · frame(lo + j)

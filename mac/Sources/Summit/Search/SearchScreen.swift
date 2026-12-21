@@ -75,7 +75,7 @@ struct SearchScreen: View {
 
     private var nameHits: (artists: [LibraryStore.Artist], songs: [Int]) {
         guard !query.isEmpty, wantNames else { return ([], []) }
-        return (library.searchArtists(query, limit: 8), library.songs(query, limit: 500))
+        return browse.nameHits(query, library)
     }
 
     private func everything(_ songs: [Int]) -> [String] {
@@ -227,7 +227,7 @@ struct SearchScreen: View {
         seq += 1
         let my = seq
         vibeBusy = true
-        let names = wantNames ? library.songs(q, limit: 500) : []
+        let names = wantNames ? await BrowseModel.songs(q, library.snapshot) : []   // [perf100k] off the main thread
         let have = Set(names)
         let n = model.searchCount
         do {

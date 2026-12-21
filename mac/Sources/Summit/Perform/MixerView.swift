@@ -44,32 +44,30 @@ struct PerformMixerPanel: View, Equatable {
     private var size: CGFloat { compact ? 22 : 30 }
 
     private func knobs(_ d: Int) -> some View {
-        let deck = model.decks[d]
         let off = PerfS.filterOff
         return Grid(horizontalSpacing: 2, verticalSpacing: compact ? 0 : 2) {
             GridRow {
-                Knob(PerfS.hi, value: Binding(get: { deck.eqHigh }, set: { model.setEQ(d, .high, $0) }), defaultValue: 0.5,
+                PerformKnob(label: PerfS.hi, get: { model.decks.knobs(d).peek(.eqHigh) }, set: { model.setEQ(d, .high, $0) }, defaultValue: 0.5,
                      size: size, color: performDeckColor(d), help: PerfS.eqHelp(.high, d), format: PerfS.eqDB)
                     .uiAnchor("perf.hi.\(d)")
-                Knob(PerfS.mid, value: Binding(get: { deck.eqMid }, set: { model.setEQ(d, .mid, $0) }), defaultValue: 0.5,
+                PerformKnob(label: PerfS.mid, get: { model.decks.knobs(d).peek(.eqMid) }, set: { model.setEQ(d, .mid, $0) }, defaultValue: 0.5,
                      size: size, color: performDeckColor(d), help: PerfS.eqHelp(.mid, d), format: PerfS.eqDB)
             }
             GridRow {
-                Knob(PerfS.low, value: Binding(get: { deck.eqLow }, set: { model.setEQ(d, .low, $0) }), defaultValue: 0.5,
+                PerformKnob(label: PerfS.low, get: { model.decks.knobs(d).peek(.eqLow) }, set: { model.setEQ(d, .low, $0) }, defaultValue: 0.5,
                      size: size, color: performDeckColor(d), help: PerfS.eqHelp(.low, d), format: PerfS.eqDB)
-                Knob(PerfS.filter, value: Binding(get: { deck.filter }, set: { model.setFilter(d, $0) }), defaultValue: 0.5,
+                PerformKnob(label: PerfS.filter, get: { model.decks.knobs(d).peek(.filter) }, set: { model.setFilter(d, $0) }, defaultValue: 0.5,
                      size: size, color: Tokens.violet, help: PerfS.filterHelp(d), format: { PerfS.filterText($0, off: off) })
             }
         }
     }
 
     private func fader(_ d: Int) -> some View {
-        let deck = model.decks[d]
-        return VStack(spacing: 3) {
+        VStack(spacing: 3) {
             Text(performDeckLetter(d)).font(Typo.display(10)).foregroundStyle(performDeckColor(d))
-            Fader(value: Binding(get: { deck.volume }, set: { model.setVolume(d, $0) }), defaultValue: 0.8,
+            Fader(value: Binding(get: { model.decks.knobs(d).volume }, set: { model.setVolume(d, $0) }), defaultValue: 0.8,
                   length: compact ? 70 : 112, color: performDeckColor(d), help: PerfS.volumeHelp(d))
-            Text("\(Int((deck.volume * 100).rounded()))").font(Typo.mono(9)).foregroundStyle(Tokens.muted)
+            PerformVolumeText(box: model.decks.knobs(d))   // [perfwave] its own observation scope
         }
     }
 
@@ -120,5 +118,13 @@ struct PerformMixerPanel: View, Equatable {
                     .help(PerfS.modeHelp)
             }
         }
+    }
+}
+
+/// [perfwave] A channel's volume readout, re-evaluated alone while the fader moves.
+struct PerformVolumeText: View {
+    let box: PerformDecks.Box
+    var body: some View {
+        Text("\(Int((box.volume * 100).rounded()))").font(Typo.mono(9)).foregroundStyle(Tokens.muted)
     }
 }

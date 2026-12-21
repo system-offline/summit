@@ -79,6 +79,14 @@ public final class LibraryStore {
 
     /// Install a payload directly (tests, previews, snapshot fixtures).
     public func apply(_ payload: LibraryPayload) { apply(payload, Self.buildIndex(payload.tracks)) }
+    /// [perf100k] Install a payload with the index built off the main thread (what `load()` does after the fetch).
+    public func applyBuildingOffMain(_ payload: LibraryPayload) async {
+        let tracks = payload.tracks
+        let idx = await Task.detached(priority: .userInitiated) { Self.buildIndex(tracks) }.value
+        apply(payload, idx)
+    }
+    /// [perf100k] Seconds the last install took on the main thread (the index itself is built off it).
+    @ObservationIgnored public private(set) var lastInstallSeconds: Double = 0
 
     struct Index: Sendable {
         var byID: [String: Int]
@@ -164,6 +172,8 @@ public final class LibraryStore {
     }
 
     private func apply(_ p: LibraryPayload, _ idx: Index) {
+        let t0 = CFAbsoluteTimeGetCurrent()
+        defer { lastInstallSeconds = CFAbsoluteTimeGetCurrent() - t0 }
         tracks = p.tracks
         spaces = p.spaces; clusters = p.clusters; families = p.families
         spaceList = p.spaceList; defaultSpace = p.defaultSpace; rekordbox = p.rekordbox
@@ -205,19 +215,62 @@ public final class LibraryStore {
     public func track(id: String) -> Track? { byID[id].map { tracks[$0] } }
     public func track(at index: Int) -> Track? { tracks.indices.contains(index) ? tracks[index] : nil }
     /// Tracks for ids, skipping unknown ones (keeps order).
-    public func tracks(ids: [String]) -> [Track] { ids.compactMap { byID[$0].map { tracks[$0] } } }
-    public func tracks(indices: [Int]) -> [Track] { indices.compactMap { tracks.indices.contains($0) ? tracks[$0] : nil } }
+    /// [perf100k] `tracks` is read once (each read of an observed property registers an access: per element that was
+    /// most of the cost of a 100k-row list).
+    public func tracks(ids: [String]) -> [Track] { let t = tracks, m = byID; return ids.compactMap { m[$0].map { t[$0] } } }
+    public func tracks(indices: [Int]) -> [Track] { Snapshot.tracks(tracks, indices) }
     public var likedTracks: [Track] { tracks(ids: liked) }
     public func isLiked(_ id: String) -> Bool { byID[id].map { tracks[$0].liked } ?? false }
+
+    // MARK: snapshot (off-main queries)
+
+    /// [perf100k] What the Library's lists read, as values (O(1) to take: copy-on-write arrays), so filtering,
+    /// sorting and grouping 100k-track lists runs off the main thread.
+    public struct Snapshot: Sendable {
+        public let revision: Int
+        public let tracks: [Track]
+        public let liked: [String]
+        public let byTitle: [Int], byAdded: [Int], byBPM: [Int]
+        let byID: [String: Int]
+        let haystack: [[UInt8]]
+        let titleN: [String], artistN: [String]
+        public let artists: [Artist]
+
+        public func index(of id: String) -> Int? { byID[id] }
+        public func track(id: String) -> Track? { byID[id].map { tracks[$0] } }
+        public func tracks(indices: [Int]) -> [Track] { Snapshot.tracks(tracks, indices) }
+        static func tracks(_ all: [Track], _ indices: [Int]) -> [Track] {
+            var out = [Track](); out.reserveCapacity(indices.count)
+            all.withUnsafeBufferPointer { t in for i in indices where i >= 0 && i < t.count { out.append(t[i]) } }
+            return out
+        }
+        /// Same as `LibraryStore.filter`.
+        public func filter(_ query: String, in scope: [Int]? = nil) -> [Int] {
+            LibraryStore.filter(haystack, count: tracks.count, query, in: scope)
+        }
+        /// Same as `LibraryStore.songs`.
+        public func songs(_ query: String, limit: Int = 200) -> [Int] {
+            LibraryStore.songs(query, limit: limit, hay: haystack, titleN: titleN, artistN: artistN)
+        }
+        /// Same as `LibraryStore.searchArtists`.
+        public func searchArtists(_ query: String, limit: Int = 8) -> [Artist] { LibraryStore.searchArtists(query, limit: limit, in: artists) }
+    }
+    public var snapshot: Snapshot {
+        Snapshot(revision: revision, tracks: tracks, liked: liked, byTitle: byTitle, byAdded: byAdded, byBPM: byBPM,
+                 byID: byID, haystack: haystack, titleN: titleN, artistN: artistN, artists: artists)
+    }
 
     // MARK: search
 
     /// Instant local filter over artist / title / album / key / bpm. Every word must match (accent- and case-insensitive).
     /// Returns track indices in library order (or within `scope` when given). ~1 ms for 4,000 tracks.
     public func filter(_ query: String, in scope: [Int]? = nil) -> [Int] {
+        Self.filter(haystack, count: tracks.count, query, in: scope)
+    }
+    nonisolated static func filter(_ hay: [[UInt8]], count: Int, _ query: String, in scope: [Int]?) -> [Int] {
         let words = Self.fold(query).split(whereSeparator: \.isWhitespace).map(String.init)
-        guard !words.isEmpty else { return scope ?? Array(tracks.indices) }
-        let hay = haystack, needles = words.map { Array($0.utf8) }
+        guard !words.isEmpty else { return scope ?? Array(0..<count) }
+        let needles = words.map { Array($0.utf8) }
         func hit(_ k: Int) -> Bool { Self.contains(hay[k], all: needles) }
         if let scope { return scope.filter { $0 < hay.count && hit($0) } }
         return hay.indices.filter(hit)
@@ -226,6 +279,9 @@ public final class LibraryStore {
     /// Song search as the web/phone rank it: every word in title/artist/album; title starts-with first, then title
     /// contains, artist starts-with, all words in title, artist contains, rest. Up to `limit` indices.
     public func songs(_ query: String, limit: Int = 200) -> [Int] {
+        Self.songs(query, limit: limit, hay: haystack, titleN: titleN, artistN: artistN)
+    }
+    nonisolated static func songs(_ query: String, limit: Int, hay: [[UInt8]], titleN: [String], artistN: [String]) -> [Int] {
         let w = Self.fold(query).split(whereSeparator: \.isWhitespace).map(String.init)
         guard !w.isEmpty else { return [] }
         let whole = w.joined(separator: " ")
@@ -238,13 +294,14 @@ public final class LibraryStore {
             if a.contains(whole) { return 4 }
             return 5
         }
-        let hay = haystack, needles = w.map { Array($0.utf8) }
+        let needles = w.map { Array($0.utf8) }
         let hits = hay.indices.filter { Self.contains(hay[$0], all: needles) }
         return hits.map { (rank($0), $0) }.sorted { $0 < $1 }.prefix(limit).map(\.1)
     }
 
     /// Artists whose name contains every word; names starting with the first word first, then by track count.
-    public func searchArtists(_ query: String, limit: Int = 8) -> [Artist] {
+    public func searchArtists(_ query: String, limit: Int = 8) -> [Artist] { Self.searchArtists(query, limit: limit, in: artists) }
+    nonisolated static func searchArtists(_ query: String, limit: Int, in artists: [Artist]) -> [Artist] {
         let w = Self.fold(query).split(whereSeparator: \.isWhitespace).map(String.init)
         guard let first = w.first else { return [] }
         return artists.filter { a in w.allSatisfy { a.norm.contains($0) } }

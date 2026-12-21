@@ -222,11 +222,12 @@ struct SongsPane: View {
 
     var body: some View {
         @Bindable var browse = browse
-        let (indices, tracks) = browse.list(tab, library)
+        let listed = browse.listResult(tab, library)
+        let tracks = listed.tracks
         let filtering = !(tab == .liked ? browse.likedFilter : browse.filter).isEmpty
         VStack(spacing: 0) {
             HStack(spacing: Tokens.s3) {
-                Text(L("nTracks", ["n": tracks.count.formatted()]) + " · " + Track.format(seconds: Double(tracks.reduce(0) { $0 + $1.dur })))
+                Text(L("nTracks", ["n": tracks.count.formatted()]) + " · " + Track.format(seconds: Double(listed.seconds)))
                     .font(Typo.small).foregroundStyle(Tokens.muted).monospacedDigit()
                 Spacer()
                 if tab == .songs {
@@ -238,7 +239,7 @@ struct SongsPane: View {
             .padding(.horizontal, Tokens.s4).frame(height: 34)
             Hairline(color: Tokens.lineSoft)
             if tab == .songs && browse.songSort == .grouped {   // [tagui] the Grouped view's groups
-                TagGroupStrip(tracks: groupBase, filter: $browse.trackFilter)
+                TagGroupStrip(filter: $browse.trackFilter)
                 Hairline(color: Tokens.lineSoft)
             }
             if tracks.isEmpty {
@@ -255,14 +256,19 @@ struct SongsPane: View {
             } else {
                 HStack(spacing: 0) {
                     table(tracks)
-                    if tab == .songs && browse.songSort == .az && !filtering && headerSort == nil && !browse.trackFilter.isActive && browse.likeSeed == nil {
-                        LetterStrip(indices: indices) { id in jump(to: id, in: tracks) }
+                    // [perf100k] The plain A–Z Songs list carries its strip (computed with the list, off the main thread).
+                    if headerSort == nil, let firsts = listed.firsts {
+                        LetterStrip(firsts: firsts) { id in jump(to: id, in: tracks) }
                     }
                 }
             }
-            if selection.count > 1 { SelectionBar(ids: tracks.map(\.id).filter(selection.contains), selection: $selection) }
+            if selection.count > 1 { SelectionBar(ids: selectedInOrder(tracks), selection: $selection) }
         }
-        .onChange(of: browse.filter) { selection = selection.filter { id in tracks.contains { $0.id == id } } }
+        .onChange(of: browse.filter) {
+            guard !selection.isEmpty else { return }
+            let rows = browse.rows(tab, tracks)
+            selection = selection.filter { rows[$0] != nil }
+        }
     }
 
     private func table(_ tracks: [Track]) -> some View {
@@ -281,12 +287,11 @@ struct SongsPane: View {
             .id(name)
     }
 
-    /// [tagui] What the Grouped view groups: the Songs list without the group filter.
-    private var groupBase: [Track] {
-        var f = browse.trackFilter; f.group = nil
-        return app.tags.filter(library.tracks, f)
+    /// [perf100k] The selected ids in the list's order, from the list's row map (not a scan of every row).
+    private func selectedInOrder(_ tracks: [Track]) -> [String] {
+        let rows = browse.rows(tab, tracks)
+        return selection.compactMap { id in rows[id].map { ($0, id) } }.sorted { $0.0 < $1.0 }.map(\.1)
     }
-    private var app: AppModel { model }
 
     /// Liked › Delete: unlike the selected songs, as one undo step, with a toast that undoes it.
     private func unlike(_ ids: Set<String>) {
@@ -346,16 +351,10 @@ struct TabButton: View {
 /// A–Z jump strip beside the A–Z song list (the web's letter separator rows, made clickable). Short windows show
 /// every other (or every third…) letter so the strip never pushes the pane taller than the window.
 struct LetterStrip: View {
-    let indices: [Int]
+    let firsts: [(String, Int)]
     let jump: (String) -> Void
     @Environment(LibraryStore.self) private var library
     var body: some View {
-        let letters = BrowseModel.shared.titleLetters(library)
-        var firsts: [(String, Int)] = []
-        var last = ""
-        for i in indices where i < letters.count && letters[i] != last && !firsts.contains(where: { $0.0 == letters[i] }) {
-            last = letters[i]; firsts.append((last, i))
-        }
         return GeometryReader { g in
             let fit = max(1, Int((g.size.height - 8) / 16))
             let step = max(1, Int((Double(firsts.count) / Double(fit)).rounded(.up)))

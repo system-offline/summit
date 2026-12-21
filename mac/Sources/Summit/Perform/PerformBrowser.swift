@@ -96,12 +96,6 @@ final class PerformBrowserState {
 
     static func fold(_ s: String) -> String { s.folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: nil) }
 
-    private func ensureHay(_ lib: LibraryStore, _ genres: [String: String]) {
-        guard hayRev != lib.revision || hayGenres != genres.count else { return }
-        hayRev = lib.revision; hayGenres = genres.count
-        hay = lib.tracks.map { t in Self.fold("\(t.title) \(t.artist) \(t.album) \(genres[t.id] ?? "")") }
-    }
-
     /// The source's tracks in their own order.
     func sourceTracks(_ lib: LibraryStore, _ pl: PlaylistStore) -> [Track] {
         switch source {
@@ -114,9 +108,23 @@ final class PerformBrowserState {
 
     @ObservationIgnored private var memoKey: [AnyHashable] = []
     @ObservationIgnored private var memoRows: [Track] = []
+    /// [perf100k] Libraries with at least this many tracks compute the browser's rows off the main thread: the last
+    /// list stays up until the new one lands; a newer input cancels an older job (its result is dropped).
+    static var backgroundRows = 8_000
+    /// The browser that appeared last (UI tests drive it).
+    static weak var current: PerformBrowserState?
+    /// Bumped when rows computed off the main thread land (the pane re-renders).
+    private(set) var rowsToken = 0
+    /// A row job is running (the pane doesn't call the stale / empty list "no tracks", nor reorders it).
+    @ObservationIgnored private(set) var isComputing = false
+    @ObservationIgnored private var job: ([AnyHashable], Task<Void, Never>)?
+    /// [perf100k] Recent results shared by every browser (Perform's, the Lighting screen's, which is rebuilt on each
+    /// visit): a browser that opens on the same inputs shows them at once.
+    private static var recent: [([AnyHashable], [Track])] = []
 
     func rows(_ lib: LibraryStore, _ pl: PlaylistStore, genres: [String: String], match: PerformMatchRef?,
               shift: PerformShiftStore? = nil) -> [Track] {
+        _ = rowsToken
         let shift = shift ?? .shared
         var srcVersion: AnyHashable = 0
         switch source {
@@ -132,60 +140,169 @@ final class PerformBrowserState {
                                   onlyPairs, onlyPairs ? pairPartners().key : 0,   // [library]
                                   tagFilter, tagFilter.isActive || sort.column == "tags" ? (TagsUI.shared.store?.revision ?? 0) : 0]   // [tagui]
         if key == memoKey { return memoRows }
-        let r = computeRows(lib, pl, genres: genres, match: match, shift: shift)
-        memoKey = key
-        memoRows = r
-        return r
+        if let hit = Self.recent.first(where: { $0.0 == key }) {
+            job?.1.cancel(); job = nil; isComputing = false
+            memoKey = key; memoRows = hit.1
+            return hit.1
+        }
+        let j = makeJob(lib, pl, genres: genres, match: match, shift: shift)
+        if lib.tracks.count >= Self.backgroundRows {
+            if job?.0 != key {
+                job?.1.cancel()
+                isComputing = true
+                let task = Task { @MainActor [weak self] in
+                    let r = await Task.detached(priority: .userInitiated) { j.run() }.value
+                    guard let self, !Task.isCancelled, let r, self.job?.0 == key else { return }
+                    self.install(key, r)
+                    self.job = nil; self.isComputing = false
+                    self.rowsToken &+= 1
+                }
+                job = (key, task)
+            }
+            return memoRows
+        }
+        let r = j.run()!
+        install(key, r)
+        return r.rows
     }
 
-    private func computeRows(_ lib: LibraryStore, _ pl: PlaylistStore, genres: [String: String], match: PerformMatchRef?,
-                             shift: PerformShiftStore) -> [Track] {
-        var ts = sourceTracks(lib, pl)
-        let words = Self.fold(appliedQuery).split(separator: " ").map(String.init)
-        if !words.isEmpty {
-            ensureHay(lib, genres)
-            ts = ts.filter { t in t.index < hay.count && words.allSatisfy { hay[t.index].contains($0) } }
+    /// [perf100k] The rows' ids (the controller's browse / LOAD asks per encoder tick), cached per row list.
+    @ObservationIgnored private var idsCache: ([Track], [String])?
+    func rowIDs(_ rows: [Track]) -> [String] {
+        if let c = idsCache, c.0.withUnsafeBufferPointer({ a in rows.withUnsafeBufferPointer { a.baseAddress == $0.baseAddress && a.count == $0.count } }) { return c.1 }
+        let ids = rows.map(\.id)
+        idsCache = (rows, ids)
+        return ids
+    }
+
+    private func install(_ key: [AnyHashable], _ r: PerformBrowserJob.Result) {
+        memoKey = key
+        memoRows = r.rows
+        if let h = r.hay { hay = h.hay; hayRev = h.rev; hayGenres = h.genres }
+        Self.recent.removeAll { $0.0 == key }
+        Self.recent.insert((key, r.rows), at: 0)
+        if Self.recent.count > 6 { Self.recent.removeLast() }
+    }
+
+    /// Everything a row computation reads, as values (copy-on-write: O(1) to take).
+    private func makeJob(_ lib: LibraryStore, _ pl: PlaylistStore, genres: [String: String], match: PerformMatchRef?,
+                         shift: PerformShiftStore) -> PerformBrowserJob {
+        var ids: [String]? = nil
+        switch source {
+        case .all: break
+        case .liked: ids = lib.liked
+        case .playlist(let id): ids = pl.playlist(id)?.ids ?? []
+        case .rekordbox(let k): ids = pl.rbPlaylists.first { $0.key == k }?.ids ?? []
         }
-        if onlyMatches, let m = match {
+        let tagsNeeded = tagFilter.isActive || sort.column == "tags"
+        return PerformBrowserJob(lib: lib.snapshot, ids: ids, query: appliedQuery, genres: genres,
+                                 hay: (hay, hayRev, hayGenres),
+                                 match: onlyMatches ? match : nil, tagFilter: tagFilter,
+                                 tags: tagsNeeded ? TagsUI.shared.store?.snapshot : nil,
+                                 partners: onlyPairs ? pairPartners().ids : nil,
+                                 shiftRank: onlyShift ? shift.rank : nil, sort: sort)
+    }
+}
+
+/// [perf100k] One browser row computation over value snapshots (runs on or off the main thread). Same filters and
+/// order as before; the sort keys are computed once per row (Camelot parsed once, strings bridged once), not in
+/// every comparison.
+struct PerformBrowserJob: Sendable {
+    let lib: LibraryStore.Snapshot
+    /// The source's ids in order (nil = every track).
+    let ids: [String]?
+    let query: String
+    let genres: [String: String]
+    let hay: (hay: [String], rev: Int, genres: Int)
+    let match: PerformMatchRef?
+    let tagFilter: TrackFilter
+    let tags: TagSnapshot?
+    let partners: Set<String>?
+    let shiftRank: [String: Int]?
+    let sort: PerformBrowserSort
+
+    struct Result: Sendable { var rows: [Track]; var hay: (hay: [String], rev: Int, genres: Int)? }
+
+    static func fold(_ s: String) -> String { s.folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: nil) }
+
+    /// nil when cancelled.
+    func run() -> Result? {
+        var ts = ids.map { $0.compactMap { lib.index(of: $0).map { lib.tracks[$0] } } } ?? lib.tracks
+        var newHay: (hay: [String], rev: Int, genres: Int)? = nil
+        let words = Self.fold(query).split(separator: " ").map(String.init)
+        if !words.isEmpty {
+            var h = hay.hay
+            if hay.rev != lib.revision || hay.genres != genres.count {
+                h = lib.tracks.map { t in Self.fold("\(t.title) \(t.artist) \(t.album) \(genres[t.id] ?? "")") }
+                newHay = (h, lib.revision, genres.count)
+            }
+            if Task.isCancelled { return nil }
+            ts = ts.filter { t in t.index < h.count && words.allSatisfy { h[t.index].contains($0) } }
+        }
+        if let m = match {
             ts = ts.filter { performBPMMatches($0.bpm.map(Double.init), m.bpm) && PerformCamelot.compatible($0.key, m.key) }
         }
-        if tagFilter.isActive, let store = TagsUI.shared.store {   // [tagui]
-            ts = store.filter(ts, tagFilter)
+        if tagFilter.isActive, let tags {   // [tagui]
+            ts = tags.filter(ts, tagFilter)
         }
-        if onlyPairs {   // [library]
-            let partners = pairPartners().ids
+        if let partners {   // [library]
             ts = ts.filter { partners.contains($0.id) }
         }
-        if onlyShift {   // [shift-match]
-            let rank = shift.rank
+        if let rank = shiftRank {   // [shift-match]
             ts = ts.filter { rank[$0.id] != nil }
-            if sort.column == nil { ts.sort { rank[$0.id]! < rank[$1.id]! } }
-        }
-        let s = sort
-        if let c = s.column {
-            func cmp(_ a: Track, _ b: Track) -> Bool {
-                switch c {
-                case "title": return a.title.localizedStandardCompare(b.title) == .orderedAscending
-                case "artist":
-                    let r = a.artist.localizedStandardCompare(b.artist)
-                    return r == .orderedSame ? a.title.localizedStandardCompare(b.title) == .orderedAscending : r == .orderedAscending
-                case "bpm": return (a.bpm ?? 0, a.index) < (b.bpm ?? 0, b.index)
-                case "key": return (PerformCamelot.sortKey(a.key), a.index) < (PerformCamelot.sortKey(b.key), b.index)
-                case "genre": return (genres[a.id] ?? "~").localizedStandardCompare(genres[b.id] ?? "~") == .orderedAscending
-                case "time": return (a.dur, a.index) < (b.dur, b.index)
-                case "tags":   // [tagui] by the first tag's name, untagged last
-                    let x = TagsUI.shared.store?.display(a.id).first?.name ?? "~", y = TagsUI.shared.store?.display(b.id).first?.name ?? "~"
-                    let r = x.localizedStandardCompare(y)
-                    return r == .orderedSame ? a.index < b.index : r == .orderedAscending
-                default: return a.index < b.index
-                }
+            if sort.column == nil {
+                let r = ts.map { rank[$0.id]! }
+                ts = Array(ts.indices).sorted { r[$0] < r[$1] }.map { ts[$0] }
             }
-            ts.sort(by: cmp)
-            if !s.ascending { ts.reverse() }
-        } else if !s.ascending {
+        }
+        if Task.isCancelled { return nil }
+        if let c = sort.column {
+            ts = Self.sorted(ts, by: c, genres: genres, tags: tags)
+            if !sort.ascending { ts.reverse() }
+        } else if !sort.ascending {
             ts.reverse()
         }
-        return ts
+        return Result(rows: ts, hay: newHay)
+    }
+
+    /// Decorate-sort-undecorate with the browser's comparators.
+    static func sorted(_ ts: [Track], by c: String, genres: [String: String], tags: TagSnapshot?) -> [Track] {
+        var order = Array(ts.indices)
+        func strings(_ f: (Track) -> String) -> [NSString] { ts.map { f($0) as NSString } }
+        func std(_ a: NSString, _ b: NSString) -> ComparisonResult { a.localizedStandardCompare(b as String) }
+        let index = ts.map(\.index)
+        switch c {
+        case "title":
+            let t = strings(\.title)
+            order.sort { std(t[$0], t[$1]) == .orderedAscending }
+        case "artist":
+            let a = strings(\.artist), t = strings(\.title)
+            order.sort {
+                let r = std(a[$0], a[$1])
+                return r == .orderedSame ? std(t[$0], t[$1]) == .orderedAscending : r == .orderedAscending
+            }
+        case "bpm":
+            let k = ts.map { $0.bpm ?? 0 }
+            order.sort { (k[$0], index[$0]) < (k[$1], index[$1]) }
+        case "key":
+            let k = ts.map { PerformCamelot.sortKey($0.key) }
+            order.sort { (k[$0], index[$0]) < (k[$1], index[$1]) }
+        case "genre":
+            let g = strings { genres[$0.id] ?? "~" }
+            order.sort { std(g[$0], g[$1]) == .orderedAscending }
+        case "time":
+            let k = ts.map(\.dur)
+            order.sort { (k[$0], index[$0]) < (k[$1], index[$1]) }
+        case "tags":   // [tagui] by the first tag's name, untagged last
+            let k: [NSString] = ts.map { (tags?.firstDisplayName($0.id) ?? "~") as NSString }
+            order.sort {
+                let r = std(k[$0], k[$1])
+                return r == .orderedSame ? index[$0] < index[$1] : r == .orderedAscending
+            }
+        default:
+            order.sort { index[$0] < index[$1] }
+        }
+        return order.map { ts[$0] }
     }
 }
 
@@ -215,7 +332,7 @@ struct PerformBrowserPane: View {
         let _ = { if PerfDebug.on { Self._printChanges() } }()
         let rows = state.rows(library, playlists, genres: model.genres, match: match)
         let editable = editablePlaylist
-        let canReorder = editable != nil && state.sort.column == nil && state.sort.ascending && state.appliedQuery.isEmpty && !state.onlyMatches
+        let canReorder = editable != nil && !state.isComputing && state.sort.column == nil && state.sort.ascending && state.appliedQuery.isEmpty && !state.onlyMatches
             && !state.onlyShift
         let shiftRef = shift.reference(model, library)   // [shift-match]
         VStack(spacing: 0) {
@@ -249,7 +366,7 @@ struct PerformBrowserPane: View {
                              shift: shift.table, shiftColumn: state.onlyShift,
                              pairsRev: app.pairs.revision,   // [library]
                              showTags: BrowseModel.shared.showTags)   // [tagui]
-                if rows.isEmpty { emptyState(editable: editable) }
+                if rows.isEmpty && !state.isComputing { emptyState(editable: editable) }
             }
             .uiAnchor("br.table")
             Hairline()
@@ -414,10 +531,11 @@ struct PerformBrowserPane: View {
 
     /// [xdjaz] Lets the controller's LOAD / TRACK SEARCH / browse use this list.
     private func installHook() {
+        PerformBrowserState.current = state   // [perf100k] tests reach the browser on screen
         model.browserHook = PerformBrowserHook(
             rows: { [state, library, playlists, model] in
                 let m = model.matchReference.map { PerformMatchRef(bpm: $0.bpm.map { ($0 * 2).rounded() / 2 }, key: $0.key) }
-                return state.rows(library, playlists, genres: model.genres, match: m).map(\.id)
+                return state.rowIDs(state.rows(library, playlists, genres: model.genres, match: m))
             },
             selection: { [state] in state.selection },
             select: { [state] id in state.selection = [id] })

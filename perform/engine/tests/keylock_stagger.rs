@@ -104,3 +104,19 @@ fn keylock_stagger_is_inaudible_and_keeps_timing() {
     assert!((pos_on - pos_off).abs() < 0.5e-3, "position {pos_on} vs {pos_off}");
     assert!(worst < 0.5, "short-term loudness differs by {worst:.2} dB");
 }
+
+/// [perf] The key-lock stretcher (the only C++ on the audio thread) is built with
+/// -fno-exceptions (vendor/signalsmith-stretch): no throw site is linked into the engine.
+#[cfg(target_os = "macos")]
+#[test]
+fn stretcher_has_no_throw_sites() {
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new("nm").arg("-u").arg(&exe).output().expect("nm");
+    let syms = String::from_utf8_lossy(&out.stdout);
+    for s in ["___cxa_throw", "___cxa_allocate_exception", "___gxx_personality_v0"] {
+        assert!(!syms.lines().any(|l| l.trim() == s), "{s} linked: C++ built with exceptions");
+    }
+    // The stretcher is really in this binary (so the check above means something).
+    let all = std::process::Command::new("nm").arg(&exe).output().expect("nm");
+    assert!(String::from_utf8_lossy(&all.stdout).contains("signalsmith_stretch_"));
+}

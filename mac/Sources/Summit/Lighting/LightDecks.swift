@@ -119,13 +119,13 @@ struct LightMiniDeck: View {
                 Spacer(minLength: 2)
                 if !compact {
                     Text(L("light.deck.tempo", en: "Tempo")).labelStyle(8.5).fixedSize()
-                    Slider(value: Binding(get: { deck.pitch }, set: { model.setPitch(d, $0) }), in: -1...1)
+                    Slider(value: Binding(get: { model.decks.knobs(d).pitch }, set: { model.setPitch(d, $0) }), in: -1...1)
                         .controlSize(.mini).frame(minWidth: 50, maxWidth: 90).tint(Tokens.tube)
                         .help(L("light.deck.tempo.help", en: "Tempo ±{r}% (double-click the Perform fader to reset)", ["r": Int(deck.pitchRange)]))
                         .onTapGesture(count: 2) { model.setPitch(d, 0) }
                 }
                 Text(L("light.deck.vol", en: "Vol")).labelStyle(8.5).fixedSize()
-                Slider(value: Binding(get: { deck.volume }, set: { model.setVolume(d, $0) }), in: 0...1)
+                Slider(value: Binding(get: { model.decks.knobs(d).volume }, set: { model.setVolume(d, $0) }), in: 0...1)
                     .controlSize(.mini).frame(minWidth: 44, maxWidth: 80).tint(performDeckColor(d))
                     .help(L("light.deck.vol.help", en: "Channel volume (also weights this deck's lights)"))
             }
