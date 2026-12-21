@@ -44,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         model.launchedAt = t0
         NSApp.mainMenu = MainMenu.build(model: model, delegate: self)
+        PLLaunchWarm.run()   // [akplaylists] first-table cost paid before the window shows
         makeWindow()
         if let s = snapshot {
             Task { await SnapshotRunner.run(s, window: window, model: model) }
