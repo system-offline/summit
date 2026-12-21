@@ -28,6 +28,9 @@ struct KeptScreensHost: NSViewRepresentable {
 
     @MainActor final class Container: NSView {
         var make: (@MainActor (Screen) -> AnyView)?
+        /// [aklight] A screen that is AppKit at its root (nil = a SwiftUI screen, built by `make`).
+        var makeView: (@MainActor (Screen) -> KeptAppKitScreen?)?
+        private var views: [Screen: KeptAppKitScreen] = [:]
         private var hosts: [Screen: (view: KeptHostingView, state: KeptScreenState, content: AnyView)] = [:]
         private var current: Screen?
         override var isFlipped: Bool { true }
@@ -35,7 +38,13 @@ struct KeptScreensHost: NSViewRepresentable {
         override func invalidateIntrinsicContentSize() {}
 
         func show(_ s: Screen?) {
-            if let s, hosts[s] == nil, let make {
+            if let s, hosts[s] == nil, views[s] == nil, let v = makeView?(s) {
+                v.frame = bounds
+                v.autoresizingMask = []
+                addSubview(v)
+                views[s] = v
+            }
+            if let s, hosts[s] == nil, views[s] == nil, let make {
                 let state = KeptScreenState()
                 let content = make(s)
                 let h = KeptHostingView(rootView: root(s, content, active: true))
@@ -63,6 +72,19 @@ struct KeptScreensHost: NSViewRepresentable {
                     ShellRunLoop.after(0.3) { [weak self] in self?.wentInactive(k) }
                 }
             }
+            for (k, v) in views {
+                if k == s {
+                    if v.frame != bounds { v.frame = bounds }
+                    if v.isHidden { v.isHidden = false }
+                    if subviews.last !== v { addSubview(v, positioned: .above, relativeTo: nil) }
+                    if !v.screenActive { v.setScreenActive(true) }
+                } else if v.screenActive {
+                    // Same order as a SwiftUI screen: it sees "inactive" first (its hosting views update while
+                    // visible), then it is hidden, covered by the new screen meanwhile.
+                    v.setScreenActive(false)
+                    ShellRunLoop.after(0.3) { [weak self] in self?.wentInactive(k) }
+                }
+            }
         }
 
         private func root(_ s: Screen, _ content: AnyView, active: Bool) -> AnyView {
@@ -71,6 +93,10 @@ struct KeptScreensHost: NSViewRepresentable {
 
         /// The screen's SwiftUI saw `screenActive = false` (or the fallback fired): hide it unless it is shown again.
         func wentInactive(_ k: Screen) {
+            if let v = views[k] {
+                if k != current, !v.screenActive, !v.isHidden { v.isHidden = true }
+                return
+            }
             guard k != current, let e = hosts[k], !e.state.active, !e.view.isHidden else { return }
             e.view.isHidden = true
         }
@@ -78,8 +104,17 @@ struct KeptScreensHost: NSViewRepresentable {
         override func layout() {
             super.layout()
             if let current, let h = hosts[current]?.view, h.frame != bounds { h.frame = bounds }
+            if let current, let v = views[current], v.frame != bounds { v.frame = bounds }
         }
     }
+}
+
+/// [aklight] A kept screen that is an AppKit view at its root (its regions host their own SwiftUI): told when it is
+/// shown or hidden, hidden by the container after it saw "inactive".
+@MainActor class KeptAppKitScreen: NSView {
+    private(set) var screenActive = true
+    func setScreenActive(_ on: Bool) { screenActive = on; screenActiveChanged(on) }
+    func screenActiveChanged(_ on: Bool) {}
 }
 
 /// Per kept screen: shown or hidden. (Anchors need no offset: `.global` in a nested hosting view is the window's.)

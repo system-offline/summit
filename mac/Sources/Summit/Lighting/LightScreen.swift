@@ -7,13 +7,109 @@ import SwiftUI
 /// timeline ("why" view) on the left; the Shows panel (every track's show state, import, generate) on the right.
 struct LightScreen: View {
     @Environment(AppModel.self) private var app
-    @State private var demo = VizDemoSource(venue: .active)   // [spatial] the rig's venue (pixel bars when set)
     @AppStorage("light.side") private var side = "tracks"
     /// Right panel width (drag its left edge; double-click resets). 0 = the default for the window's width.
     @AppStorage("light.panelWidth") private var panelWidth = 0.0
     @AppStorage("light.view") private var lightView = "stage"   // [video] stage | videos
     private var m: LightModel { LightModel.shared }
     private var perf: PerformModel { PerformModel.shared }
+
+    /// [aklight] The SwiftUI composition (UI QA probes, snapshots, a screen in its own window). The main window's
+    /// Lighting is `LightScreenView`: the same regions in their own hosting views, laid out by AppKit frames.
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        GeometryReader { geo in
+            let narrow = geo.size.width < 1000
+            let short = geo.size.height < 640
+            VStack(spacing: 0) {
+                LightControlBar(narrow: narrow, width: geo.size.width)
+                Hairline()
+                if (SVPQueue.shared.snapshotView ?? lightView) == "videos" { SVPVideosView() } else {   // [video] Lighting › Videos
+                if m.lastError != nil {
+                    LightErrorLine()
+                    Hairline()
+                }
+                LightDeckRow(compact: short)
+                    .frame(height: LightScreenLayout.deckRowHeight(decks: perf.deckCount, short: short))
+                    .uiAnchor("light.deckRow")   // [uifix] layout tests
+                Hairline()
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        LightStageArea()
+                            .frame(maxHeight: .infinity)
+                        Hairline()
+                        LightTimeline(compact: short)
+                            .frame(height: LightScreenLayout.timelineHeight(short: short))
+                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)   // [lightfit] never centred over the sidebar (not clipped: snapshot inspectors draw above it)
+                            .uiAnchor("light.timeline")   // [lightfit] layout tests
+                        Hairline()
+                        LightStatusLine(narrow: narrow)
+                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped()   // [lightfit]
+                            .uiAnchor("light.status")   // [lightfit] layout tests
+                    }
+                    .frame(minWidth: 0, maxWidth: .infinity)
+                    .uiAnchor("light.stageColumn")   // [uifix] layout tests
+                    LightPanelDivider(width: $panelWidth, shown: Self.panelShown(panelWidth, geo.size.width), maxWidth: Self.panelMax(geo.size.width))
+                    LightSidePanel(narrow: narrow)
+                        .frame(width: Self.panelShown(panelWidth, geo.size.width))
+                        .uiAnchor("light.panel")   // [uifix] layout tests
+                }
+                }   // [video]
+            }
+        }
+        // Perform's waveforms and times on this screen are drawn from the display link this view hosts.
+        .background(LightDisplayLinkHost().frame(width: 1, height: 1), alignment: .topLeading)
+        .background(Tokens.bg)
+        .overlay { LightScreenOverlays() }
+        .modifier(LightScreenLogic())
+    }
+
+    /// [uifix] The widest the right panel may be: 60 % of the screen, and never so wide that the stage column gets
+    /// less than `stageMin`. (It used to allow 60 % whatever the stage needed: past that point the row overflowed the
+    /// window, the whole screen re-centred, and the deck strip above slid right as you dragged the divider.)
+    static let stageMin: Double = 520
+    static func panelMax(_ width: Double) -> Double { max(280, min(width * 0.6, width - stageMin - 1)) }
+    /// [fixlight] The panel's default: 420, or 300 in a narrow window. Double-click on the divider goes back to it
+    /// (stored as 0), so "reset" always shows the default and a chosen 420 stays 420 (QA lighting.md 18).
+    static func panelDefault(_ width: Double) -> Double { width < 1000 ? 300 : 420 }
+    static func panelShown(_ stored: Double, _ width: Double) -> Double {
+        min(max(stored > 0 ? stored : panelDefault(width), 280), panelMax(width))
+    }
+}
+
+/// [aklight] Fixed sizes of the Lighting screen's regions (shared by the SwiftUI composition and `LightScreenView`).
+enum LightScreenLayout {
+    static func deckRowHeight(decks: Int, short: Bool) -> CGFloat { decks > 2 ? 176 : (short ? 86 : 100) }   // [fixlight] short windows: room for whole decks (QA 1: C/D controls were cut off)
+    static func timelineHeight(short: Bool) -> CGFloat { short ? 118 : 176 }
+    static let statusHeight: CGFloat = 28
+    static let tabsHeight: CGFloat = 34
+    /// The control bar: the 40 pt top row, and (not on Videos) a hairline and one 36 pt row, or two rows (36 + 32)
+    /// below full-screen sizes.
+    static func controlBarHeight(width: CGFloat, videos: Bool) -> CGFloat {
+        if videos { return 40 }
+        return 40 + 1 + (LightControlBar.fit(rowWidth: width - 2 * Tokens.s4) != nil ? 36 : 68)
+    }
+}
+
+/// The last output error, above the decks.
+struct LightErrorLine: View {
+    private var m: LightModel { LightModel.shared }
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        HStack(spacing: Tokens.s2) {
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(Tokens.danger)
+            Text(m.lastError ?? "").font(Typo.small).foregroundStyle(Tokens.text).lineLimit(2)
+            Spacer()
+        }
+        .padding(.horizontal, Tokens.s4).padding(.vertical, 6)
+    }
+}
+
+/// The right panel: Tracks / Light shows / Pixel bars tabs (and the jobs badge) over the chosen tab.
+struct LightSidePanel: View {
+    var narrow: Bool
+    @AppStorage("light.side") private var side = "tracks"
+    private var m: LightModel { LightModel.shared }
 
     /// Tracks / Light shows / Pixel bars.
     private var sideTabs: some View {
@@ -26,69 +122,58 @@ struct LightScreen: View {
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
-        GeometryReader { geo in
-            let narrow = geo.size.width < 1000
-            let short = geo.size.height < 640
-            VStack(spacing: 0) {
-                LightControlBar(narrow: narrow, width: geo.size.width)
-                Hairline()
-                if (SVPQueue.shared.snapshotView ?? lightView) == "videos" { SVPVideosView() } else {   // [video] Lighting › Videos
-                if let e = m.lastError {
-                    HStack(spacing: Tokens.s2) {
-                        Image(systemName: "exclamationmark.triangle").foregroundStyle(Tokens.danger)
-                        Text(e).font(Typo.small).foregroundStyle(Tokens.text).lineLimit(2)
-                        Spacer()
-                    }
-                    .padding(.horizontal, Tokens.s4).padding(.vertical, 6)
-                    Hairline()
-                }
-                LightDeckRow(compact: short)
-                    .frame(height: perf.deckCount > 2 ? 176 : (short ? 86 : 100))   // [fixlight] short windows: room for whole decks (QA 1: C/D controls were cut off)
-                    .uiAnchor("light.deckRow")   // [uifix] layout tests
-                Hairline()
+        VStack(spacing: 0) {
+            // The badge only when it fits beside the tabs: the row never asks the panel for more width.
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: 0) {
-                    VStack(spacing: 0) {
-                        stage
-                            .frame(maxHeight: .infinity)
-                        Hairline()
-                        LightTimeline(compact: short)
-                            .frame(height: short ? 118 : 176)
-                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)   // [lightfit] never centred over the sidebar (not clipped: snapshot inspectors draw above it)
-                            .uiAnchor("light.timeline")   // [lightfit] layout tests
-                        Hairline()
-                        LightStatusLine(narrow: narrow)
-                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped()   // [lightfit]
-                            .uiAnchor("light.status")   // [lightfit] layout tests
-                    }
-                    .frame(minWidth: 0, maxWidth: .infinity)
-                    .uiAnchor("light.stageColumn")   // [uifix] layout tests
-                    LightPanelDivider(width: $panelWidth, shown: Self.panelShown(panelWidth, geo.size.width), maxWidth: Self.panelMax(geo.size.width))
-                    VStack(spacing: 0) {
-                        // The badge only when it fits beside the tabs: the row never asks the panel for more width.
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 0) {
-                                sideTabs
-                                Spacer(minLength: Tokens.s2)
-                                LightJobsBadge { m.snapshotSide = nil; side = "shows" }   // generation / listening progress on every tab
-                            }
-                            sideTabs
-                        }
-                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, Tokens.s3).frame(height: 34)
-                        Hairline(color: Tokens.lineSoft)
-                        if (m.snapshotSide ?? side) == "shows" { LightShowsPanel(narrow: narrow) }
-                        else if (m.snapshotSide ?? side) == "pixels" { LightPixelPanel() }   // [pixels]
-                        else { LightBrowser() }
-                    }
-                    .frame(width: Self.panelShown(panelWidth, geo.size.width))
-                    .uiAnchor("light.panel")   // [uifix] layout tests
+                    sideTabs
+                    Spacer(minLength: Tokens.s2)
+                    LightJobsBadge { m.snapshotSide = nil; side = "shows" }   // generation / listening progress on every tab
                 }
-                }   // [video]
+                sideTabs
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Tokens.s3).frame(height: LightScreenLayout.tabsHeight)
+            Hairline(color: Tokens.lineSoft)
+            if (m.snapshotSide ?? side) == "shows" { LightShowsPanel(narrow: narrow) }
+            else if (m.snapshotSide ?? side) == "pixels" { LightPixelPanel() }   // [pixels]
+            else { LightBrowser() }
+        }
+    }
+}
+
+/// The colour set editor in place over the screen, and (snapshots) the Generate sheet drawn in place.
+struct LightScreenOverlays: View {
+    private var m: LightModel { LightModel.shared }
+    /// [aklight] Whether anything is shown (`LightScreenView` hides the overlay's hosting view otherwise).
+    @MainActor static var shown: Bool { LColorSets.shared.editorOpen || (LightModel.isSnapshot && LightModel.shared.sheetIDs != nil) }
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        ZStack {
+            // [colorsets] the colour set editor: in place over the screen; Esc or a click outside closes it
+            if LColorSets.shared.editorOpen {
+                ZStack {
+                    Color.black.opacity(0.5).contentShape(Rectangle()).onTapGesture { LColorSets.shared.editorOpen = false }
+                    LColorSetEditor()
+                }
+            }
+            // Snapshots can't capture sheet windows: draw the sheet in place.
+            if LightModel.isSnapshot, let ids = m.sheetIDs {
+                ZStack { Color.black.opacity(0.5); LightGenerateSheet(ids: ids).overlay(Rectangle().stroke(Tokens.line)) }
             }
         }
-        // Perform's waveforms and times on this screen are drawn from the display link this view hosts.
-        .background(LightDisplayLinkHost().frame(width: 1, height: 1), alignment: .topLeading)
-        .background(Tokens.bg)
+    }
+}
+
+/// The screen's behaviour: following the reference deck, lighting coming on when decks load / play, the Generate
+/// sheet, and attaching the models when the screen is shown.
+struct LightScreenLogic: ViewModifier {
+    @Environment(AppModel.self) private var app
+    private var m: LightModel { LightModel.shared }
+    private var perf: PerformModel { PerformModel.shared }
+
+    func body(content: Content) -> some View {
+        content
         // The timeline follows the deck you're hearing (until you pick another track).
         .onChange(of: perf.reference) { _, r in followDeck(r) }
         .onChange(of: app.player.isPlaying) { _, playing in if playing && perf.audioOn { perf.pausePlayer() } }
@@ -99,21 +184,6 @@ struct LightScreen: View {
         }
         .onChange(of: perf.decks.map(\.playing)) { _, playing in
             if !LightModel.isSnapshot, playing.contains(true) { m.autoOn() }
-        }
-        .overlay {
-            // [colorsets] the colour set editor: in place over the screen; Esc or a click outside closes it
-            if LColorSets.shared.editorOpen {
-                ZStack {
-                    Color.black.opacity(0.5).contentShape(Rectangle()).onTapGesture { LColorSets.shared.editorOpen = false }
-                    LColorSetEditor()
-                }
-            }
-        }
-        .overlay {
-            // Snapshots can't capture sheet windows: draw the sheet in place.
-            if LightModel.isSnapshot, let ids = m.sheetIDs {
-                ZStack { Color.black.opacity(0.5); LightGenerateSheet(ids: ids).overlay(Rectangle().stroke(Tokens.line)) }
-            }
         }
         .sheet(isPresented: Binding(get: { m.sheetIDs != nil && !LightModel.isSnapshot }, set: { if !$0 { m.sheetIDs = nil } })) {
             LightGenerateSheet(ids: m.sheetIDs ?? [])
@@ -133,18 +203,6 @@ struct LightScreen: View {
         .onScreenHidden { m.screenDisappeared() }
     }
 
-    /// [uifix] The widest the right panel may be: 60 % of the screen, and never so wide that the stage column gets
-    /// less than `stageMin`. (It used to allow 60 % whatever the stage needed: past that point the row overflowed the
-    /// window, the whole screen re-centred, and the deck strip above slid right as you dragged the divider.)
-    static let stageMin: Double = 520
-    static func panelMax(_ width: Double) -> Double { max(280, min(width * 0.6, width - stageMin - 1)) }
-    /// [fixlight] The panel's default: 420, or 300 in a narrow window. Double-click on the divider goes back to it
-    /// (stored as 0), so "reset" always shows the default and a chosen 420 stays 420 (QA lighting.md 18).
-    static func panelDefault(_ width: Double) -> Double { width < 1000 ? 300 : 420 }
-    static func panelShown(_ stored: Double, _ width: Double) -> Double {
-        min(max(stored > 0 ? stored : panelDefault(width), 280), panelMax(width))
-    }
-
     private func followDeck(_ r: Int?) {
         if let r, r < perf.trackIDs.count, let id = perf.trackIDs[r] { m.selectedID = id }
     }
@@ -152,8 +210,16 @@ struct LightScreen: View {
     private func snapshotSetup() {
         if let p = app.router.route.param { m.runSnapshotScript(p); SVPQueue.shared.snapshot(p) }   // [video] videos, vsheet:<id>, vrender:<id>
     }
+}
 
-    @ViewBuilder private var stage: some View {
+/// The stage: the 3D rig (live, demo, or the pixel-bar gallery) with its overlays and the pop-out button.
+struct LightStageArea: View {
+    @State private var demo = VizDemoSource(venue: .active)   // [spatial] the rig's venue (pixel bars when set)
+    @AppStorage("light.side") private var side = "tracks"
+    private var m: LightModel { LightModel.shared }
+
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         ZStack(alignment: .topLeading) {
             // Popped out (Windows agent): no second stage here.
             VizStageScreen(source: ShellWindows.shared?.isOpen(.visualizer) == true ? nil : (m.liveSource ?? (side == "pixels" ? LightPixelModel.shared.stage : demo)),   // [pixels] audition patterns
@@ -181,6 +247,7 @@ struct LightScreen: View {
         }
     }
 }
+
 
 // MARK: - control bar
 

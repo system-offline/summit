@@ -414,6 +414,8 @@ final class SidebarDividerView: NSView {
         guard let model, let router else { return }
         if kept.make == nil {
             kept.make = { [model, router] s in AnyView(ScreenHost.screenView(s).modifier(ShellEnvironment(model: model, router: router))) }
+            // [aklight] Lighting is AppKit at its root: its regions are hosting views of their own, laid out by frames.
+            kept.makeView = { [model, router] s in s == .lighting ? LightScreenView(model: model, router: router) : nil }
         }
         let s = router.screen
         let next: Other

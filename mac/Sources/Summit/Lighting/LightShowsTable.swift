@@ -348,7 +348,8 @@ final class LDetachedPlaceholder: NSView {
         detach()
         guard window != nil else { content.removeFromSuperview(); container = nil; return }
         var c: NSView? = superview
-        while let x = c, !(x is KeptScreensHost.Container) { c = x.superview }
+        while let x = c, !(x is KeptScreensHost.Container), !(x is LDetachHost) { c = x.superview }
+        if let h = c as? LDetachHost { c = h.detachedView }   // [aklight] an AppKit screen: its layer for detached content
         container = c
         guard let c else {
             if content.superview !== self { content.frame = bounds; content.autoresizingMask = [.width, .height]; addSubview(content) }
@@ -357,7 +358,7 @@ final class LDetachedPlaceholder: NSView {
         content.autoresizingMask = []
         if content.superview !== c { c.addSubview(content, positioned: .above, relativeTo: nil) }
         var v: NSView? = self
-        while let x = v, x !== c {
+        while let x = v, x !== c, x !== c.superview {
             x.postsFrameChangedNotifications = true
             tokens.append(NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: x, queue: nil) { [weak self] _ in
                 MainActor.assumeIsolated { self?.sync() }
