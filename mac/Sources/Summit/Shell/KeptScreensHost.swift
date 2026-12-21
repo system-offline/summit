@@ -42,6 +42,37 @@ struct KeptScreensHost: NSViewRepresentable {
             NSView.veiled(v, on)
             if on, let w = window, let fr = w.firstResponder as? NSView, fr.isDescendant(of: v) { w.makeFirstResponder(nil) }
         }
+
+        /// [int] Keyboard focus never rests in a veiled screen: views there are not hidden, so the key-view loop (Tab /
+        /// Shift-Tab) and `makeFirstResponder` would happily land in one. Watching the window's first responder, a landing
+        /// inside a veiled screen moves on along the loop (backwards for Shift-Tab) to the first view outside, or to none.
+        private var focusWatch: NSKeyValueObservation?
+        private var refocusing = false
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            focusWatch = nil
+            guard Self.softHide, let w = window else { return }
+            focusWatch = w.observe(\.firstResponder, options: [.new]) { [weak self] w, _ in
+                MainActor.assumeIsolated { self?.focusChanged(w) }
+            }
+        }
+        func inVeiledScreen(_ v: NSView) -> Bool {
+            subviews.contains { NSView.isVeiled($0) && v.isDescendant(of: $0) }
+        }
+        private func focusChanged(_ w: NSWindow) {
+            guard !refocusing, let fr = w.firstResponder as? NSView, inVeiledScreen(fr) else { return }
+            let e = NSApp.currentEvent
+            let back = e?.type == .keyDown && e?.keyCode == 48 && e?.modifierFlags.contains(.shift) == true
+            var v: NSView? = fr
+            for _ in 0..<5_000 {
+                guard let x = v, inVeiledScreen(x) else { break }
+                let n = back ? x.previousValidKeyView : x.nextValidKeyView
+                v = (n === fr) ? nil : n
+            }
+            refocusing = true
+            defer { refocusing = false }
+            w.makeFirstResponder(v.flatMap { inVeiledScreen($0) ? nil : $0 })
+        }
         override func hitTest(_ point: NSPoint) -> NSView? {
             guard Self.softHide else { return super.hitTest(point) }
             guard !isHidden, frame.contains(point) else { return nil }
