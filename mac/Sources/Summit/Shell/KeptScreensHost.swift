@@ -56,7 +56,8 @@ struct KeptScreensHost: NSViewRepresentable {
         /// screen's controls on top of the shown one. Drop anything inside a veiled screen here.
         override func accessibilityChildren() -> [Any]? {
             guard Self.softHide, let all = super.accessibilityChildren() else { return super.accessibilityChildren() }
-            let veiled = subviews.filter { NSView.isVeiled($0) }
+            // Veiled screens, and veiled parts inside shown ones ([aklight] Library's kept panes).
+            let veiled = NSView.veiledViews.filter { $0.isDescendant(of: self) }
             guard !veiled.isEmpty else { return all }
             func inside(_ e: Any) -> Bool {
                 var o: Any? = e
@@ -280,10 +281,14 @@ struct ScreenFillLayout: Layout {
 
 extension NSView {
     private static var veils = Set<ObjectIdentifier>()
+    private static let veiledTable = NSHashTable<NSView>.weakObjects()
+    /// The views veiled now (screens, and kept panes inside screens).
+    static var veiledViews: [NSView] { veiledTable.allObjects }
     /// [aklight] A kept screen hidden by alpha (SUMMIT_SOFT_HIDE): not drawn by the render server (opacity 0), out of
     /// hit testing (the container), out of accessibility.
     static func veiled(_ v: NSView, _ on: Bool) {
         if on { veils.insert(ObjectIdentifier(v)) } else { veils.remove(ObjectIdentifier(v)) }
+        if on { veiledTable.add(v) } else { veiledTable.remove(v) }
         if veilByAlpha { v.alphaValue = on ? 0 : 1 } else {
             // [aklight] By the CALayer: the NSView stays unhidden (its table rows and backing stores stay), and Core
             // Animation leaves the subtree out of rendering (alpha 0 was still committed and composited each frame).

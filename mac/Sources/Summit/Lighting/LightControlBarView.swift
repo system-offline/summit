@@ -139,6 +139,8 @@ extension PKLabel {
     }
     /// [aklight] Added to `idealWidth` (the stage strip's Plan button measured 1.5 pt narrower than the bar's).
     var widthAdjust: CGFloat = 0
+    /// [aklight] More room between the icon and the title (the stage strip's Plan, measured against SwiftUI).
+    var gapAdjust: CGFloat = 0
     var idealWidth: CGFloat { Self.width(face) + widthAdjust }
 
     override func draw(_ r: NSRect) {
@@ -164,7 +166,7 @@ extension PKLabel {
         if let i = f.icon {
             let s = Self.iconSize(i)
             PKDraw.symbol(i, 10, .regular, color: fg, center: CGPoint(x: x + s.width / 2, y: b.midY))
-            x += s.width + Self.labelGap
+            x += s.width + Self.labelGap + gapAdjust
         }
         if !f.title.isEmpty { PKDraw.text(f.title.uppercased(), Self.font, color: fg, kern: 1, x: x, midY: b.midY) }
     }

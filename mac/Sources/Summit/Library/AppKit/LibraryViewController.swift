@@ -144,6 +144,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
 
     func shellScreenDidShow() {
         endWarmRows()
+        endLikedRows()
         shown = true
         islands.shown = true
         applyRoute(router.route)
@@ -248,7 +249,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         // The other visited panes keep their state; their lists refresh when they show again.
         artists?.isHidden = tab != .artists
         songs?.isHidden = tab != .songs
-        likedPane?.isHidden = tab != .liked
+        setLikedShown(tab == .liked)
         syncTableVisibility()
         setPanelIDs(Array(tab == .artists ? artists?.selection ?? [] : currentPane?.selection ?? []))
         applyTagPanel()
@@ -256,12 +257,31 @@ final class LibraryViewController: NSViewController, ShellScreenController {
     }
 
     /// Tables of panes not on screen are hidden themselves too (tools and tests look at a table's own isHidden).
+    /// [aklight] Soft hide: only a hidden pane's; a veiled screen or pane keeps its table (and its rows) unhidden.
     private func syncTableVisibility() {
-        for p in [songs, likedPane] { p?.tablesHidden = !shown || p!.isHidden }
+        for p in [songs, likedPane] { p?.tablesHidden = KeptScreensHost.Container.softHide ? p!.isHidden : !shown || p!.isHidden }
+    }
+
+    /// [aklight] Liked's pane kept veiled (soft hide), not hidden, while another tab shows: its table keeps its rows,
+    /// and the first visit of the tab only shows it. Out of hit testing (LibSongsPane) and accessibility (the shell).
+    private func setLikedShown(_ on: Bool) {
+        guard let p = likedPane else { return }
+        guard KeptScreensHost.Container.softHide else { p.isHidden = !on; return }
+        if on { endLikedRows() }
+        if p.isHidden { p.isHidden = false }
+        if !on, let w = view.window, let r = w.firstResponder as? NSView, r.isDescendant(of: p) { w.makeFirstResponder(nil) }
+        if NSView.isVeiled(p) == on { NSView.veiled(p, !on) }
     }
 
     /// [aklib] Liked's pane made ahead, one Prewarm step per piece (made / filled / drawn); true while more is to do.
     private var likedWarmStage = 0
+    private var likedRows: [(NSScrollView, CGFloat)] = []
+    private var likedRow = 0
+    private func endLikedRows() {
+        for (s, full) in likedRows { s.setFrameSize(NSSize(width: s.frame.width, height: full)) }
+        if !likedRows.isEmpty { likedPane?.needsLayout = true }
+        likedRows = []
+    }
     private func warmLikedStep() -> Bool {
         guard !shown else { return false }
         switch likedWarmStage {
@@ -270,11 +290,31 @@ final class LibraryViewController: NSViewController, ShellScreenController {
             let p = LibSongsPane(owner: self, tab: .liked)
             content.addSubview(p, positioned: .below, relativeTo: nil)
             likedPane = p
-            p.isHidden = tab != .liked
-            p.tablesHidden = true
+            if KeptScreensHost.Container.softHide {
+                setLikedShown(tab == .liked)   // [aklight] veiled, not hidden: its rows stay
+                p.tablesHidden = false
+            } else {
+                p.isHidden = tab != .liked
+                p.tablesHidden = true
+            }
             layoutContent()
-        case 1: likedPane?.apply()
-        default: likedPane?.warm(); return false
+        case 1:
+            guard let p = likedPane else { return false }
+            if KeptScreensHost.Container.softHide, !p.isHidden {
+                // [aklight] Filled and laid out hidden (no rows yet), its table shrunk to height 0, then veiled again: the
+                // next steps grow it a few rows at a time (all at once was over the 4 ms step).
+                p.isHidden = true
+                p.apply(); p.layoutSubtreeIfNeeded()
+                likedRows = p.warmScrolls.map { ($0, LKWarm.shrink($0)) }
+                p.isHidden = false
+            } else { p.apply() }
+        default:
+            guard let p = likedPane else { return false }
+            if likedRows.isEmpty { p.warm(); return false }
+            if p.isHidden || shown { endLikedRows(); return false }
+            let (s, full) = likedRows[0]
+            if let next = LKWarm.tableRows(s, full: full, from: likedRow) { likedRow = next } else { likedRows.removeFirst(); likedRow = 0 }
+            return !likedRows.isEmpty
         }
         likedWarmStage += 1
         return true

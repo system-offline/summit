@@ -35,6 +35,9 @@ final class LibSongsPane: LKView {
     /// Set by the controller: off screen (screen hidden or another tab).
     var tablesHidden = false { didSet { if tablesHidden != oldValue { tableNow?.view.isHidden = showEmpty || tablesHidden } } }
 
+    /// [aklight] A veiled pane (Liked's, kept under the shown tab) takes no clicks.
+    override func hitTest(_ point: NSPoint) -> NSView? { NSView.isVeiled(self) ? nil : super.hitTest(point) }
+
     init(owner: LibraryViewController, tab: BrowseModel.Tab) {
         self.owner = owner
         self.tab = tab

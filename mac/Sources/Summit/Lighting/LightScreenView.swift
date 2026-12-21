@@ -55,6 +55,32 @@ import SwiftUI
     private let stageLine = ShellLine()
     private var timeline: KeptHostingView?
     private var timelineStaged = false
+    /// [aklight] The timeline's empty state in AppKit, over the SwiftUI timeline below its 30 pt header.
+    private var timelineEmpty: LTimelineEmptyView?
+    private var timelineEmptyShown: LightTimelineEmpty?
+    private func buildTimelineEmpty() {
+        guard let h = timeline, timelineEmpty == nil else { return }
+        let v = LTimelineEmptyView()
+        v.isHidden = true
+        h.addSubview(v)
+        timelineEmpty = v
+        placeTimelineEmpty()
+        // The launch state (no track picked), laid out now: showing it later costs nothing.
+        let e = LightTimelineEmpty(pick: m.selectedID == nil, message: m.selectedID.map { _ in "" })
+        if e.pick { v.set(e); timelineEmptyShown = e; v.layoutSubtreeIfNeeded() }
+    }
+    private func showTimelineEmpty(_ e: LightTimelineEmpty?) {
+        if timelineEmpty == nil { buildTimelineEmpty() }
+        guard let v = timelineEmpty else { return }
+        if let e, e != timelineEmptyShown { v.set(e); timelineEmptyShown = e }
+        v.isHidden = e == nil
+        placeTimelineEmpty()
+    }
+    private func placeTimelineEmpty() {
+        guard let h = timeline, let v = timelineEmpty else { return }
+        let r = CGRect(x: 0, y: 30, width: h.bounds.width, height: max(0, h.bounds.height - 30))
+        if v.frame != r { v.frame = r }
+    }
     private let timelineLine = ShellLine()
     private var status: LightStatusView?   // AppKit
     private var panel: LightPanelView?
@@ -246,6 +272,7 @@ import SwiftUI
             }),
             // The timeline in two passes: its header, then the rest (one first layout was 5–7 ms).
             ("timeline", { s in s.timelineStaged = true; s.timeline = s.region(in: s.column); s.setRoot(s.timeline); return (s.timeline, false) }),
+            ("timeline empty", { s in s.buildTimelineEmpty(); return (nil, false) }),
             ("timeline rest", { s in s.timelineStaged = false; s.setRoot(s.timeline); return (s.timeline, false) }),
             ("panel", { s in
                 let p = LightPanelView(app: s.model, wrap: { [weak s] v in s?.wrap(v) ?? v })
@@ -358,7 +385,7 @@ import SwiftUI
         guard let h, let c = sizeClass else { return }
         let narrow = c.narrow, short = c.short
         if h === timeline {
-            h.rootView = wrap(LightTimeline(compact: short, headerOnly: timelineStaged)
+            h.rootView = wrap(LightTimeline(compact: short, headerOnly: timelineStaged, appKitEmpty: { [weak self] e in self?.showTimelineEmpty(e) })
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .uiAnchor("light.timeline"))
 
@@ -456,6 +483,7 @@ import SwiftUI
         }
         let tw = colApplied ?? colW
         set(timeline, CGRect(x: 0, y: hStage + 1, width: tw, height: ht))
+        placeTimelineEmpty()
         set(timelineLine, CGRect(x: 0, y: hStage + 1 + ht, width: colW, height: 1))
         set(status, CGRect(x: 0, y: hStage + 2 + ht, width: colW, height: hs))   // AppKit: live width
         if Self.trace {
