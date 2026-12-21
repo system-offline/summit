@@ -508,9 +508,18 @@ final class ZLRun {
     // MARK: the walk
 
     func walk(_ s: Screen) {
-        measure(s, "switch", "sidebar → \(s.rawValue)", settle: 0.6, replay: { [unowned self] in
+        let switchReplay = { [unowned self] in
             self.switchTo(s == .perform ? .library : .perform); self.spin(0.5); self.switchTo(s); self.spinWhileBusy(); self.spin(0.5)
-        }) { switchTo(s) }
+        }
+        measure(s, "switch", "sidebar → \(s.rawValue)", settle: 0.6, replay: switchReplay) { switchTo(s) }
+        // [akshell] SUMMIT_ZEROLAG_LOOP_SWITCH=<seconds>: repeat this switch (to profile it with `sample` from outside;
+        // the pid is in SUMMIT_ZEROLAG_PIDFILE).
+        if let secs = Double(T.env["SUMMIT_ZEROLAG_LOOP_SWITCH"] ?? "") {
+            if let p = T.env["SUMMIT_ZEROLAG_PIDFILE"] { FileManager.default.createFile(atPath: p, contents: Data("\(getpid())".utf8)) }
+            let end = Self.now + secs
+            let other: Screen = s == .perform ? .library : .perform
+            while Self.now < end { switchTo(other); spinWhileBusy(); spin(0.15); switchTo(s); spinWhileBusy(); spin(0.15) }
+        }
         switch s {   // content to scroll
         case .search: app.router.go(.search, "q:night drive"); spin(1.5)
         case .playlists: app.router.go(.playlists, "1"); spin(1.0)
