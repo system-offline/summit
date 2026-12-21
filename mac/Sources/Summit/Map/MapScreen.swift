@@ -42,7 +42,9 @@ private struct MapScreenBody: View {
             .onChange(of: g.frame(in: .global).maxX < 1100, initial: true) { _, small in m.compact = small }
         }
         .background(Tokens.bg)
+        .onScreenHidden { m.engine?.setSuspended(true) }   // [aksearch] kept alive: no Metal frames while hidden
         .onScreenShown {   // [fixedlayout] kept alive: every revisit
+            m.engine?.setSuspended(false)
             m.sync()
             m.handleRoute(router.route.param)
             m.updatePlaying()
