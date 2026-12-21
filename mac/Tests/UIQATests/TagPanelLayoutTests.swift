@@ -42,7 +42,7 @@ extension UIQA {
                         h.pump(0.7)
                         let tag = "\(route) \(Int(size.width))×\(Int(size.height)) w\(Int(width))"
                         #expect(h.actualSize == size, "\(tag)")
-                        let scroll = try #require(LibraryShellLayoutTests.tables(in: h.host).first { !$0.isHiddenOrHasHiddenAncestor && $0.visibleRect.width > 0 && LibraryShellLayoutTests.windowFrame($0, in: h).minX < 20_000 }, "\(tag): no table")
+                        let scroll = try #require(LibraryShellLayoutTests.tables(in: h.host).first { !$0.isHiddenOrVeiled && $0.visibleRect.width > 0 && LibraryShellLayoutTests.windowFrame($0, in: h).minX < 20_000 }, "\(tag): no table")
                         let table = try #require(scroll.documentView as? NSTableView)
                         for sel in [0, 1] {
                             table.selectRowIndexes(sel == 0 ? IndexSet() : IndexSet([0]), byExtendingSelection: false)

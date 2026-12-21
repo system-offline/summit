@@ -173,6 +173,7 @@ import SwiftUI
         status?.setActive(on)
         mark("status")
         decks?.setActive(on)
+        stage?.setActive(on)
         mark("decks")
         if Self.diag { FileHandle.standardError.write(Data(("[light] active \(on): " + parts.joined(separator: ", ") + "\n").utf8)) }
         guard !on else { return }
@@ -263,7 +264,7 @@ import SwiftUI
         guard !pending.isEmpty else { return }
         // [int] Built hidden ahead of the first visit: each pass is a Prewarm step (frame-paced, one per run-loop turn).
         // On a visit: the next run-loop turn, as before.
-        let schedule: (@escaping @MainActor () -> Void) -> Void = isHidden && Prewarm.enabled ? { Prewarm.next("lighting part", $0) } : { ShellRunLoop.next($0) }
+        let schedule: (@escaping @MainActor () -> Void) -> Void = (isHidden || NSView.isVeiled(self)) && Prewarm.enabled ? { Prewarm.next("lighting part", $0) } : { ShellRunLoop.next($0) }
         schedule { [weak self] in
             guard let self, !self.pending.isEmpty else { return }
             let (name, step) = self.pending.removeFirst()
@@ -271,12 +272,14 @@ import SwiftUI
             // Built ahead of the first visit (prewarm), the screen is hidden: a hidden hosting view doesn't lay out,
             // so each part gets its first layout here with the screen unhidden for the pass (it ends hidden: never
             // drawn), and the first visit only shows it.
-            let hidden = self.isHidden
+            // Veiled (SUMMIT_SOFT_HIDE): built where it is (alpha 0), nothing to unhide.
+            let veiled = NSView.isVeiled(self)
+            let hidden = self.isHidden || veiled
             self.buildingHidden = hidden
-            if hidden { self.isHidden = false }
+            if hidden && !veiled { self.isHidden = false }
             let (h, more) = step(self)
             if more {   // a piece of a staged region: nothing to place yet
-                if hidden { self.isHidden = true }
+                if hidden && !veiled { self.isHidden = true }
                 Self.buildMs.append(((hidden ? "prewarm " : "") + name + " ·", (CACurrentMediaTime() - t0) * 1000))
                 self.pending.insert((name, step), at: 0)
                 self.runNextStep()
@@ -297,7 +300,7 @@ import SwiftUI
             }
             let last = self.pending.isEmpty
             if hidden && last { self.layoutSubtreeIfNeeded() }   // the stage and the rest, once
-            if hidden { self.isHidden = true }
+            if hidden && !veiled { self.isHidden = true }
             Self.buildMs.append(((hidden ? "prewarm " : "") + name, (CACurrentMediaTime() - t0) * 1000))
             if last { Self.prewarmed = hidden; LightPrewarm.running = false }
             if last, Self.diag {

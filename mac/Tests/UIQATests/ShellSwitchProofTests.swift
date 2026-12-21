@@ -321,7 +321,7 @@ extension UIQA {
         defer { h.close() }
         h.pump(0.8)
         func find(_ v: NSView) -> FlatSearchTextField? {
-            if let f = v as? FlatSearchTextField, !f.isHiddenOrHasHiddenAncestor, f.convert(f.bounds, to: nil).maxY > 900 { return f }
+            if let f = v as? FlatSearchTextField, !f.isHiddenOrVeiled, f.convert(f.bounds, to: nil).maxY > 900 { return f }
             for s in v.subviews { if let f = find(s) { return f } }
             return nil
         }
@@ -513,7 +513,7 @@ extension UIQA {
         h.pump(0.5)
         // [int] Several views may carry an id (aklib): the shown one in this host's window.
         @MainActor func view(_ id: String) -> NSView? {
-            (UIAnchors.appKit[id] ?? []).compactMap(\.view).last { $0.window === h.window && !$0.isHiddenOrHasHiddenAncestor }
+            (UIAnchors.appKit[id] ?? []).compactMap(\.view).last { $0.window === h.window && !$0.isHiddenOrVeiled }
         }
         @MainActor func click(_ v: NSView) {
             let p = v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: nil)

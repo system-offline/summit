@@ -380,7 +380,7 @@ final class LibSelectionBar: LKView {
     /// Esc clears (only while shown: a hidden bar isn't in the responder chain's way).
     override func cancelOperation(_ sender: Any?) { onClear() }
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
-        if !isHiddenOrHasHiddenAncestor, e.keyCode == 53, window?.firstResponder is NSTableView { onClear(); return true }
+        if !isHiddenOrVeiled, e.keyCode == 53, window?.firstResponder is NSTableView { onClear(); return true }
         return super.performKeyEquivalent(with: e)
     }
 }

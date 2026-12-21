@@ -99,7 +99,7 @@ extension UIQA {
     static func scrollView(in v: NSView, at r: CGRect, height winH: CGFloat) -> NSScrollView? {
         var best: NSScrollView?
         func walk(_ x: NSView) {
-            if let s = x as? NSScrollView, x.window != nil, !x.isHiddenOrHasHiddenAncestor {
+            if let s = x as? NSScrollView, x.window != nil, !x.isHiddenOrVeiled {
                 let f = s.convert(s.bounds, to: nil)
                 let top = CGRect(x: f.minX, y: winH - f.maxY, width: f.width, height: f.height)
                 if top.intersects(r), (s.documentView?.frame.height ?? 0) > s.contentView.bounds.height,
@@ -199,7 +199,7 @@ extension UIQA {
         if ProcessInfo.processInfo.environment["LIGHT_DIAG"] != nil {
             func walk(_ v: NSView) {
                 if let b = v as? NSPopUpButton, String(describing: type(of: v)).contains("SwiftUI") {
-                    print("[zerolag-diag] SwiftUI popup '\(b.titleOfSelectedItem ?? b.title)' hidden=\(v.isHiddenOrHasHiddenAncestor) at \(v.convert(v.bounds, to: nil))")
+                    print("[zerolag-diag] SwiftUI popup '\(b.titleOfSelectedItem ?? b.title)' hidden=\(v.isHiddenOrVeiled) at \(v.convert(v.bounds, to: nil))")
                 }
                 v.subviews.forEach(walk)
             }
@@ -300,7 +300,7 @@ extension UIQA {
 
         // 4. the panel divider dragged by the mouse (AppKit divider, events through the window), one step per frame
         func findDivider(_ v: NSView) -> NSView? {
-            if v is LightPanelDividerView, !v.isHiddenOrHasHiddenAncestor { return v }
+            if v is LightPanelDividerView, !v.isHiddenOrVeiled { return v }
             for c in v.subviews { if let d = findDivider(c) { return d } }
             return nil
         }

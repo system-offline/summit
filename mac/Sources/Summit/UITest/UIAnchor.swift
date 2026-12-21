@@ -115,12 +115,12 @@ extension UIAnchors {
             let live = all.filter { $0.view != nil }
             if live.count != all.count { appKit[id] = live.isEmpty ? nil : live }
             // The shown one in the newest window (a closed test host's window can outlive it), latest registered first.
-            let shown = live.enumerated().filter { $0.element.view.map { $0.window != nil && !$0.isHiddenOrHasHiddenAncestor } ?? false }
+            let shown = live.enumerated().filter { $0.element.view.map { $0.window != nil && !$0.isHiddenOrVeiled } ?? false }
             let w = shown.max { a, b in
                 let wa = a.element.view?.window?.windowNumber ?? 0, wb = b.element.view?.window?.windowNumber ?? 0
                 return wa != wb ? wa < wb : a.offset < b.offset
             }?.element ?? live.last ?? Weak(view: nil)
-            guard let v = w.view, let win = v.window, !v.isHiddenOrHasHiddenAncestor else {
+            guard let v = w.view, let win = v.window, !v.isHiddenOrVeiled else {
                 if frames[id] != nil, owners[id] == nil { frames[id] = nil }
                 continue
             }
