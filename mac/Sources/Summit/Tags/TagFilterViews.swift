@@ -260,7 +260,6 @@ struct FlowLayout: Layout {
 /// The Grouped view's groups: the tracks' tags in one category ("Driving (312)", "Driving + Tight (40)", "— (900)").
 /// Click one to show only it; the menu on the left picks the category.
 struct TagGroupStrip: View {
-    let tracks: [Track]
     @Binding var filter: TrackFilter
     @Environment(AppModel.self) private var app
 
@@ -281,7 +280,7 @@ struct TagGroupStrip: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     if let cat {
-                        ForEach(s.groups(tracks, in: cat).prefix(60), id: \.group) { g in
+                        ForEach(b.groupStrip(app.library, s, cat: cat).prefix(60), id: \.group) { g in
                             let on = filter.group == g.group.key && filter.groupCategory == cat
                             Button { filter.groupCategory = cat; filter.group = on ? nil : g.group.key } label: {
                                 HStack(spacing: 4) {

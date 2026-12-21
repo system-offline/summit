@@ -1,3 +1,4 @@
+import os
 import AppKit
 import Foundation
 import PerformEngine
@@ -756,10 +757,25 @@ final class LightModel {
     // MARK: show index
 
     /// Scan the shows folder (meta only) and SoundSwitch's TrackMap, off the main thread.
+    /// (track id, SoundSwitch key) per library track, cached per library revision.
+    nonisolated private static let keyCache = OSAllocatedUnfairLock<(String, [(String, String)])>(initialState: ("", []))
+    nonisolated static func trackKeys(_ tracks: [Track], revision: Int) -> [(String, String)] {
+        // Keyed on the library load (revision) and the very array (count, buffer), not the revision alone.
+        let base = tracks.withUnsafeBufferPointer { UInt(bitPattern: $0.baseAddress) }
+        let key = "\(revision):\(tracks.count):\(base)"
+        if let hit = keyCache.withLock({ $0.0 == key ? $0.1 : nil }) { return hit }
+        let keys = tracks.map { ($0.id, LightSoundSwitch.key(artist: $0.artist, title: $0.title)) }
+        keyCache.withLock { $0 = (key, keys) }
+        return keys
+    }
+
     func refreshShows() {
         guard let library = app?.library, library.state.isLoaded else { return }
-        let tracks = library.tracks.map { ($0.id, LightSoundSwitch.key(artist: $0.artist, title: $0.title)) }
+        // [perf100k] The artist + title keys of every track are built off the main thread, once per library load
+        // (100k tracks: ~1 s of string folding on main on every Lighting visit before).
+        let all = library.tracks, rev = library.revision
         Task.detached(priority: .utility) {
+            let tracks = LightModel.trackKeys(all, revision: rev)
             let shows = LightModel.scanShows()
             // Publish the show index first: parsing SoundSwitch's files below can take seconds at launch.
             await MainActor.run {

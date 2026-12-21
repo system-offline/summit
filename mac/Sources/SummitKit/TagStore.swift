@@ -435,6 +435,29 @@ public final class TagStore {
 
     // MARK: filters, groups, similar
 
+    /// [perf100k] Everything the filters, groups and "more like this" read, as a value (O(1) to take: the
+    /// dictionaries are copy-on-write), so big lists are filtered / grouped off the main thread.
+    public var snapshot: TagSnapshot { TagSnapshot(confirmed: confirmed, byID: byID, categories: categories) }
+
+    public func matches(_ t: Track, _ f: TrackFilter) -> Bool { snapshot.matches(t, f) }
+    public func filter(_ tracks: [Track], _ f: TrackFilter) -> [Track] { snapshot.filter(tracks, f) }
+    /// A track's tags in one category, as a group.
+    public func group(_ id: String, in category: Int) -> TagGroup { snapshot.group(id, in: category) }
+    /// Groups of these tracks in a category, biggest first (untagged last).
+    public func groups(_ tracks: [Track], in category: Int) -> [(group: TagGroup, count: Int)] { snapshot.groups(tracks, in: category) }
+    /// The Grouped view's order: by group (catalogue order, untagged last), then the list's own order.
+    public func groupSort(_ tracks: [Track], in category: Int) -> [Track] { snapshot.groupSort(tracks, in: category) }
+    /// "More like this": tracks sharing the most tags with this one (Jaccard; Era / Edit say nothing about the
+    /// sound and don't count), best first. Nothing when the track has no tags.
+    public func similar(to id: String, in tracks: [Track], limit: Int = 100) -> [Track] { snapshot.similar(to: id, in: tracks, limit: limit) }
+}
+
+/// [perf100k] TagStore's filter / group / similar logic over a value copy of its maps (Sendable: usable off main).
+public struct TagSnapshot: Sendable {
+    public var confirmed: [String: Set<Int>]
+    var byID: [Int: TagInfo]
+    var categories: [TagCategory]
+
     public func matches(_ t: Track, _ f: TrackFilter) -> Bool {
         if let b = f.bpm, !b.contains(t.bpm) { return false }
         if !f.include.isEmpty || !f.exclude.isEmpty {
@@ -449,26 +472,51 @@ public final class TagStore {
     }
 
     public func filter(_ tracks: [Track], _ f: TrackFilter) -> [Track] {
-        f.isActive ? tracks.filter { matches($0, f) } : tracks
+        guard f.isActive else { return tracks }
+        // [perf100k] The group test builds a TagGroup: once per distinct tag set, not per track.
+        if let g = f.group, let cat = f.groupCategory {
+            var memo: [Set<Int>: Bool] = [:]
+            var plain = f; plain.group = nil
+            let none = Set<Int>()
+            return tracks.filter { t in
+                guard matches(t, plain) else { return false }
+                let set = confirmed[t.id] ?? none
+                if let m = memo[set] { return m }
+                let m = group(of: set, in: cat).key == g
+                memo[set] = m
+                return m
+            }
+        }
+        return tracks.filter { matches($0, f) }
     }
 
-    /// A track's tags in one category, as a group.
-    public func group(_ id: String, in category: Int) -> TagGroup {
-        let ts = (confirmed[id] ?? []).compactMap { byID[$0] }.filter { $0.category == category }.sorted { ($0.position, $0.id) < ($1.position, $1.id) }
+    public func group(_ id: String, in category: Int) -> TagGroup { group(of: confirmed[id] ?? [], in: category) }
+
+    /// The name of a track's first tag in display order (TagStore.display), nil when untagged.
+    public func firstDisplayName(_ id: String) -> String? {
+        guard let set = confirmed[id], !set.isEmpty else { return nil }
+        let pos = { (c: Int) in categories.first { $0.id == c }?.position ?? 99 }
+        return set.compactMap { byID[$0] }.min { a, b in (pos(a.category), a.position, a.id) < (pos(b.category), b.position, b.id) }?.name
+    }
+
+    func group(of set: Set<Int>, in category: Int) -> TagGroup {
+        let ts = set.compactMap { byID[$0] }.filter { $0.category == category }.sorted { ($0.position, $0.id) < ($1.position, $1.id) }
         return TagGroup(names: ts.map(\.name), order: ts.map(\.position))
     }
 
-    /// Groups of these tracks in a category, biggest first (untagged last).
     public func groups(_ tracks: [Track], in category: Int) -> [(group: TagGroup, count: Int)] {
+        // [perf100k] Count distinct tag sets first (a handful), then build one group per set.
+        var bySet: [Set<Int>: Int] = [:]
+        let none = Set<Int>()
+        for t in tracks { bySet[confirmed[t.id] ?? none, default: 0] += 1 }
         var n: [TagGroup: Int] = [:]
-        for t in tracks { n[group(t.id, in: category), default: 0] += 1 }
+        for (set, c) in bySet { n[group(of: set, in: category), default: 0] += c }
         return n.map { ($0.key, $0.value) }.sorted { a, b in
             if a.0.names.isEmpty != b.0.names.isEmpty { return !a.0.names.isEmpty }
             return a.1 != b.1 ? a.1 > b.1 : a.0 < b.0
         }
     }
 
-    /// The Grouped view's order: by group (catalogue order, untagged last), then the list's own order.
     public func groupSort(_ tracks: [Track], in category: Int) -> [Track] {
         // [perflib] A group per distinct tag set (a handful), ranked once; the tracks then sort by (rank, position):
         // 50,000 tracks went from ~480 ms (a group built and compared per track) to a few ms.
@@ -478,8 +526,7 @@ public final class TagStore {
         let gid: [Int] = tracks.map { t in
             let set = confirmed[t.id] ?? none
             if let g = memo[set] { return g }
-            let ts = set.compactMap { byID[$0] }.filter { $0.category == category }.sorted { ($0.position, $0.id) < ($1.position, $1.id) }
-            groups.append(TagGroup(names: ts.map(\.name), order: ts.map(\.position)))
+            groups.append(group(of: set, in: category))
             memo[set] = groups.count - 1
             return groups.count - 1
         }
@@ -491,8 +538,6 @@ public final class TagStore {
         return tracks.indices.sorted { (rank[$0], $0) < (rank[$1], $1) }.map { tracks[$0] }
     }
 
-    /// "More like this": tracks sharing the most tags with this one (Jaccard; Era / Edit say nothing about the
-    /// sound and don't count), best first. Nothing when the track has no tags.
     public func similar(to id: String, in tracks: [Track], limit: Int = 100) -> [Track] {
         let ignore = Set(categories.filter { ["era", "edit"].contains($0.name.lowercased()) }.map(\.id))
         func tagset(_ x: String) -> Set<Int> { (confirmed[x] ?? []).filter { byID[$0].map { !ignore.contains($0.category) } ?? false } }
