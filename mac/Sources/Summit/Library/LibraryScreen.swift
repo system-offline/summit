@@ -6,10 +6,38 @@ import SwiftUI
 /// (sidebar, with its count) is the same view on its Liked tab, so the sidebar highlight follows the tab.
 /// Panes stay alive once visited (hidden, not rebuilt), so switching tabs only flips visibility: no table rebuild.
 struct LibraryScreen: View {
-    var body: some View { LibraryView() }
+    @Environment(Router.self) private var router
+    @Environment(LibraryStore.self) private var library
+    /// [aklists] Library or Liked, remembered while another screen shows: the panes below see only this, so a route
+    /// change elsewhere (Perform → Playlists …) no longer re-renders the hidden Library.
+    @MainActor static var lastLiked = false
+
+    var body: some View {
+        let s = router.screen
+        let liked = s == .liked || (s != .library && Self.lastLiked)
+        let _ = { Self.lastLiked = liked }()
+        LibraryView(liked: liked).equatable()
+            .onScreenShown { applyRoute(router.route) }   // [fixedlayout] kept alive: every revisit
+            .onChange(of: router.route) { _, r in applyRoute(r) }
+    }
+
+    private func applyRoute(_ r: Route) {
+        guard r.screen == .library else { return }
+        let browse = BrowseModel.shared
+        let (t, artist) = LibraryRoute.parse(r.param)
+        if let t, t != .liked, browse.browseTab != t { browse.browseTab = t }
+        if let artist {
+            if browse.artist != artist { browse.filter = "" }
+            browse.artist = browse.artist(named: artist, in: library)?.name ?? artist
+            browse.revealArtistToken += 1
+        }
+    }
 }
 
-struct LibraryView: View {
+struct LibraryView: View, Equatable {
+    /// The Liked screen (else Library), from the route: the only thing this view takes from it.
+    let liked: Bool
+    nonisolated static func == (a: LibraryView, b: LibraryView) -> Bool { a.liked == b.liked }
     @Environment(AppModel.self) private var model
     @Environment(LibraryStore.self) private var library
     @Environment(Router.self) private var router
@@ -23,7 +51,6 @@ struct LibraryView: View {
     @FocusState private var filterFocused: Bool
 
     private var browse: BrowseModel { BrowseModel.shared }
-    private var liked: Bool { router.screen == .liked }
     private var tab: BrowseModel.Tab { liked ? .liked : browse.browseTab }
     private var actions: LibraryActions { LibraryActions(model: model) }
 
@@ -35,9 +62,8 @@ struct LibraryView: View {
             Hairline()
             TagPanelSplit(ids: Array(currentSelection)) { listArea(tab) }   // [tagpanel]
         }
-        .onScreenShown { applyRoute(router.route.param); visited.insert(tab) }   // [fixedlayout] kept alive: every revisit
+        .onAppear { visited.insert(tab) }
         .task { if LibraryBench.enabled { await LibraryBench.run(router: router) } }
-        .onChange(of: router.route) { _, r in if r.screen == .library || r.screen == .liked { applyRoute(r.param) } }
         .onChange(of: tab) { _, t in
             visited.insert(t)
             // Keys (Delete, ⌘A) must never reach a hidden pane's table.
@@ -87,17 +113,6 @@ struct LibraryView: View {
     private func pane<V: View>(_ v: V, on: Bool) -> some View {
         v.frame(minHeight: 0, maxHeight: .infinity)
             .offset(x: on ? 0 : 20_000).allowsHitTesting(on).accessibilityHidden(!on)
-    }
-
-    private func applyRoute(_ p: String?) {
-        guard !liked else { return }
-        let (t, artist) = LibraryRoute.parse(p)
-        if let t, t != .liked { browse.browseTab = t }
-        if let artist {
-            if browse.artist != artist { browse.filter = "" }
-            browse.artist = browse.artist(named: artist, in: library)?.name ?? artist
-            browse.revealArtistToken += 1
-        }
     }
 
     // MARK: header

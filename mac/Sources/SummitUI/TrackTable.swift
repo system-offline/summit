@@ -706,9 +706,16 @@ final class FitScrollView: NSScrollView {
     /// screen: the display's) edge. The overlay scroller uses it.
     static let rightGutter: CGFloat = 10
 
+    private var tiled: (size: NSSize, docHeight: CGFloat, clipWidth: CGFloat)?
     override func tile() {
+        // [aklists] Showing a kept screen re-tiles every table: super.tile() widened the clip view to the full width
+        // and the gutter narrowed it again, so every row and cell was resized twice on every show (~1/3 of a revisit).
+        // Nothing changed → nothing to do.
+        let doc = documentView?.frame.height ?? 0
+        if let t = tiled, t.size == bounds.size, t.docHeight == doc, contentView.frame.width == t.clipWidth { return }
         super.tile()
         let g = Self.rightGutter
+        defer { tiled = (bounds.size, doc, contentView.frame.width) }
         guard contentView.frame.width > g * 4 else { return }
         contentView.frame.size.width -= g
         if let header = (documentView as? NSTableView)?.headerView, let clip = header.superview as? NSClipView, clip !== contentView {

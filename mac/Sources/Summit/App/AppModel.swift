@@ -65,6 +65,10 @@ final class AppModel {
         pairs.undoManager = undoManager   // [library]
         if snapshot { player.publishesNowPlaying = false }
         library.onPayload.append { [weak playlists] p in playlists?.apply(p) }
+        // [aklists] Library / Liked lists of a big library computed in the background right after it loads.
+        library.onPayload.append { [weak library] _ in
+            DispatchQueue.main.async { if let library { BrowseModel.shared.prewarm(library) } }
+        }
     }
 
     /// Open the library database, load the library, start the background polling.

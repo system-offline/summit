@@ -244,6 +244,66 @@ extension UIQA {
             }
         }
     }
+
+    /// [aklists] Screen switches into Library / Liked / Playlists / Search from Perform, as the sidebar does: first
+    /// visits (reported) and revisits (each ≤ one 60 Hz frame: the kept screen must not rebuild or recompute on show).
+    /// `SUMMIT_ZEROLAG_SWITCHLOOP=<s>` loops revisits that long first (for `sample` / xctrace).
+    @Test func screenSwitchesWithinAFrame() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            TagsUITests.reset()
+            defer { TagsUITests.reset() }
+            try await LibraryShellLayoutTests.withDefaults([TagPanelPrefs.openKey, "sidebar.collapsed"]) {
+                UserDefaults.standard.set(false, forKey: TagPanelPrefs.openKey)
+                let m = PerformModel.shared
+                try await PerformLayoutTests.load(2)
+                let app = AppModel(route: Route(.perform), snapshot: true)
+                await app.library.applyBuildingOffMain(try Self.payload())
+                Self.tags(app)
+                let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }
+                defer { h.close() }
+                h.pump(0.8)
+                for d in 0..<2 { m.send(.play(deck: d)) }
+                defer { for d in 0..<2 where m.decks[d].playing { m.togglePlay(d) } }
+                h.pump(0.5)
+                @MainActor func go(_ s: Screen) -> Double { Self.ms { app.router.go(s); h.pump(0) } }
+                /// The longest single run-loop turn over `secs` (what lands after a show: async lists, installs).
+                @MainActor func stall(_ secs: Double) -> Double {
+                    var worst = 0.0
+                    let end = CACurrentMediaTime() + secs
+                    while CACurrentMediaTime() < end {
+                        let t0 = CACurrentMediaTime()
+                        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.002))
+                        h.window.displayIfNeeded(); CATransaction.flush()
+                        worst = max(worst, (CACurrentMediaTime() - t0) * 1000)
+                    }
+                    return worst
+                }
+                let targets: [Screen] = [.library, .playlists, .liked, .search]
+                var first: [String] = []
+                for s in targets {
+                    let t = go(s), after = stall(0.8)
+                    first.append("\(s.rawValue) \(String(format: "%.1f + stall %.1f", t, after))"); _ = go(.perform); h.pump(0.4)
+                }
+                if let secs = ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_SWITCHLOOP"].flatMap(Double.init) {
+                    let end = Date().addingTimeInterval(secs)
+                    while Date() < end { for s in targets { _ = go(s); h.pump(0.05); _ = go(.perform); h.pump(0.05) } }
+                }
+                var worst: [Screen: Double] = [:]
+                for _ in 0..<3 {
+                    for s in targets {
+                        let t = go(s); worst[s] = max(worst[s] ?? 0, t, stall(0.3))
+                        _ = go(.perform); h.pump(0.3)
+                    }
+                }
+                let rv = targets.map { "\($0.rawValue) \(String(format: "%.1f", worst[$0] ?? 0))" }.joined(separator: ", ")
+                print("zerolag switches: first visits " + first.joined(separator: ", ") + "\n  revisits worst " + rv)
+                for s in targets where (worst[s] ?? 0) > 16.7 * Self.scale * 3 {   // hard guard 50 ms; target 16.7 (printed)
+                    Issue.record("revisit \(s.rawValue) \(worst[s] ?? 0) ms (guard 50, target 16.7)")
+                }
+            }
+        }
+    }
 }
 }
 

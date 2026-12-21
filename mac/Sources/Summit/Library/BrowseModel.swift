@@ -151,31 +151,49 @@ final class BrowseModel {
 
     func listResult(_ tab: Tab, _ library: LibraryStore) -> ListResult {
         _ = listToken   // observed: a list landing from the background re-renders the reader
-        let grouped = tab != .liked && songSort == .grouped
-        let seed = tab == .songs ? likeSeed : nil
-        let key = ListKey(rev: library.revision, filter: tab == .liked ? likedFilter : filter,
-                          sort: tab == .liked ? .az : songSort, liked: library.liked,
-                          tf: trackFilter, tagRev: tagKey(sorting: grouped) &+ (grouped ? (groupCategory ?? -1) &* 1_000_003 : 0), seed: seed)
+        let (key, job) = makeJob(tab, library)
         if let c = listCache[tab], c.0 == key { listJobs[tab]?.1.cancel(); listJobs[tab] = nil; return c.1 }
-        let job = ListJob(tab: tab, key: key, prev: listCache[tab], lib: library.snapshot, tags: TagsUI.shared.store?.snapshot,
-                          groupCat: grouped ? TagsUI.shared.store.flatMap { groupCat($0) } : nil)
         if library.tracks.count >= Self.backgroundRows, let shown = listCache[tab] {
-            if listJobs[tab]?.0 != key {
-                listJobs[tab]?.1.cancel()
-                let task = Task { @MainActor [weak self] in
-                    let r = await Task.detached(priority: .userInitiated) { job.run() }.value
-                    guard let self, !Task.isCancelled, let r, self.listJobs[tab]?.0 == key else { return }
-                    self.listCache[tab] = (key, r)
-                    self.listJobs[tab] = nil
-                    self.listToken &+= 1
-                }
-                listJobs[tab] = (key, task)
-            }
+            startJob(tab, key, job)
             return shown.1
         }
         let r = job.run() ?? ListResult(indices: [], tracks: [], seconds: 0)
         listCache[tab] = (key, r)
         return r
+    }
+
+    private func makeJob(_ tab: Tab, _ library: LibraryStore) -> (ListKey, ListJob) {
+        let grouped = tab != .liked && songSort == .grouped
+        let seed = tab == .songs ? likeSeed : nil
+        let key = ListKey(rev: library.revision, filter: tab == .liked ? likedFilter : filter,
+                          sort: tab == .liked ? .az : songSort, liked: library.liked,
+                          tf: trackFilter, tagRev: tagKey(sorting: grouped) &+ (grouped ? (groupCategory ?? -1) &* 1_000_003 : 0), seed: seed)
+        let job = ListJob(tab: tab, key: key, prev: listCache[tab], lib: library.snapshot, tags: TagsUI.shared.store?.snapshot,
+                          groupCat: grouped ? TagsUI.shared.store.flatMap { groupCat($0) } : nil)
+        return (key, job)
+    }
+
+    private func startJob(_ tab: Tab, _ key: ListKey, _ job: ListJob) {
+        guard listJobs[tab]?.0 != key else { return }
+        listJobs[tab]?.1.cancel()
+        let task = Task { @MainActor [weak self] in
+            let r = await Task.detached(priority: .userInitiated) { job.run() }.value
+            guard let self, !Task.isCancelled, let r, self.listJobs[tab]?.0 == key else { return }
+            self.listCache[tab] = (key, r)
+            self.listJobs[tab] = nil
+            self.listToken &+= 1
+        }
+        listJobs[tab] = (key, task)
+    }
+
+    /// [aklists] A big library's Songs and Liked lists, computed off the main thread as soon as it loads, so the
+    /// first visit doesn't compute them on the main thread (~60 ms at 100,000 tracks).
+    func prewarm(_ library: LibraryStore) {
+        guard library.tracks.count >= Self.backgroundRows else { return }
+        for tab in [Tab.songs, .liked] where listCache[tab] == nil {
+            let (key, job) = makeJob(tab, library)
+            startJob(tab, key, job)
+        }
     }
 
     /// One list computation over value snapshots (runs on or off the main thread).

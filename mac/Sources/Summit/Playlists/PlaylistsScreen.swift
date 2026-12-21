@@ -5,6 +5,21 @@ import SwiftUI
 /// Playlists: the folder tree on the left (resizable 240–560), the chosen playlist on the right.
 /// Route param: a playlist id ("12"), a rekordbox one ("rb:3"), or "folder:<id>" (File › New Folder: open + rename).
 struct PlaylistsScreen: View {
+    @Environment(Router.self) private var router
+    /// [aklists] The route's playlist param, remembered while another screen shows: the content sees only this, so a
+    /// route change elsewhere no longer re-renders the hidden Playlists screen.
+    @MainActor static var lastParam: String?
+
+    var body: some View {
+        let param = router.screen == .playlists ? router.route.param : Self.lastParam
+        let _ = { Self.lastParam = param }()
+        PlaylistsContent(param: param).equatable()
+    }
+}
+
+struct PlaylistsContent: View, Equatable {
+    let param: String?
+    nonisolated static func == (a: PlaylistsContent, b: PlaylistsContent) -> Bool { a.param == b.param }
     @Environment(AppModel.self) private var model
     @Environment(PlaylistStore.self) private var store
     @Environment(Router.self) private var router
@@ -21,7 +36,7 @@ struct PlaylistsScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onScreenShown(consumeParam)   // [fixedlayout] kept alive: every revisit
-        .onChange(of: router.route) { consumeParam() }
+        .onChange(of: param) { consumeParam() }
         .onChange(of: sel) { _, s in if let s { PlaylistsUI.savedSelection = s } }
     }
 
@@ -44,7 +59,7 @@ struct PlaylistsScreen: View {
             if s.hasPrefix("rb:") { return store.rbPlaylists.contains { $0.id == s } ? s : nil }
             return nil
         }
-        if router.screen == .playlists, let s = valid(router.route.param) { return s }
+        if let s = valid(param) { return s }
         if let s = valid(PlaylistsUI.savedSelection) { return s }
         let first = PlaylistLogic.outline(playlists: store.playlists, folders: store.folders, closed: [])
             .first { if case .playlist = $0 { return true } else { return false } }
@@ -71,7 +86,7 @@ struct PlaylistsScreen: View {
 
     /// Open a playlist's folders when it's shown from elsewhere; "folder:<id>" starts renaming a new folder.
     func consumeParam() {
-        guard router.screen == .playlists, let p = router.route.param else { return }
+        guard router.screen == .playlists, let p = param else { return }
         if p.hasPrefix("folder:"), let id = Int(p.dropFirst(7)) {
             ui.open(PlaylistLogic.ancestors(of: store.folder(id)?.parent, folders: store.folders))
             ui.renaming = .folder(id)
