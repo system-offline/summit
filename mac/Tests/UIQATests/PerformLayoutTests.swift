@@ -46,7 +46,11 @@ extension UIQA {
     static func load(_ decks: Int) async throws {
         let m = PerformModel.shared
         let wav = TestAudio.wav()
-        for d in 0..<decks where !m.decks[d].loaded { try await m.loadFileForTesting(wav, deck: d, id: "t\(d)") }
+        // A deck an earlier suite left loaded without a BPM (UIFuzz presses Stop / Start Audio, ejects, …) is reloaded:
+        // every caller expects the 120 BPM test track.
+        for d in 0..<decks where !m.decks[d].loaded || m.decks[d].effectiveBPM == nil {
+            try await m.loadFileForTesting(wav, deck: d, id: "t\(d)")
+        }
         for d in 0..<PerformModel.maxDecks where m.decks[d].playing { m.togglePlay(d) }
     }
 
