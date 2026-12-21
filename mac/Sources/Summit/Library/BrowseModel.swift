@@ -162,14 +162,6 @@ final class BrowseModel {
         return r
     }
 
-    /// [aklib] Whether this tab's list for the current state is computed (a pane can be built without computing it
-    /// on the main thread).
-    func isListReady(_ tab: Tab, _ library: LibraryStore) -> Bool {
-        if library.tracks.count < Self.backgroundRows { return true }
-        let (key, _) = makeJob(tab, library)
-        return listCache[tab]?.0 == key
-    }
-
     private func makeJob(_ tab: Tab, _ library: LibraryStore) -> (ListKey, ListJob) {
         let grouped = tab != .liked && songSort == .grouped
         let seed = tab == .songs ? likeSeed : nil

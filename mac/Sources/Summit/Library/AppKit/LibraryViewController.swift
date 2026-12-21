@@ -94,7 +94,6 @@ final class LibraryViewController: NSViewController, ShellScreenController {
             guard let self, !self.shown else { return }
             self.apply()
             self.view.layoutSubtreeIfNeeded()
-            self.prebuildPanes()
         }
     }
 
@@ -106,34 +105,9 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         applyRoute(router.route)
         if dirty { apply() }
         syncTableVisibility()
-        prebuildPanes()
     }
 
-    /// The Songs and Liked panes are made at idle once their lists are computed (off the main thread on big
-    /// libraries), hidden: the first switch to them only shows them.
-    private var prebuildTries = 0
-    private func prebuildPanes() {
-        guard songs == nil || likedPane == nil, prebuildTries < 40 else { return }
-        prebuildTries += 1
-        browse.prewarm(library)
-        ShellRunLoop.after(0.25) { [weak self] in
-            guard let self else { return }
-            for t in [BrowseModel.Tab.liked, .songs] where self.browse.isListReady(t, self.library) {
-                if t == .songs, self.songs == nil {
-                    let p = LibSongsPane(owner: self, tab: .songs); p.isHidden = self.tab != .songs; p.tablesHidden = !self.shown || p.isHidden
-                    self.content.addSubview(p, positioned: .below, relativeTo: nil); self.songs = p; p.frame = self.paneRect; p.apply(); self.view.needsLayout = true
-                    return self.prebuildPanes()   // one pane per idle turn
-                }
-                if t == .liked, self.likedPane == nil {
-                    let p = LibSongsPane(owner: self, tab: .liked); p.isHidden = self.tab != .liked; p.tablesHidden = !self.shown || p.isHidden
-                    self.content.addSubview(p, positioned: .below, relativeTo: nil); self.likedPane = p; p.frame = self.paneRect; p.apply(); self.view.needsLayout = true
-                    return self.prebuildPanes()
-                }
-            }
-            self.prebuildPanes()
-        }
-    }
-    private var paneRect: NSRect { content.bounds }
+
     func shellScreenDidHide() {
         shown = false
         islands.shown = false
