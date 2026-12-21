@@ -49,6 +49,7 @@ struct PerformDeckPanel: View, Equatable {
     }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let _ = { if PerfDebug.on { Self._printChanges() } }()
         HStack(spacing: Tokens.s3) {
             if d % 2 == 0 { pitchColumn }
@@ -106,7 +107,7 @@ struct PerformDeckPanel: View, Equatable {
     /// Everything the header's ideal width depends on. The title's ideal is fixed (110 / 60 pt), so its text isn't here.
     private var headerKey: String {
         let k = model.key(of: d)
-        let bpm = deck.effectiveBPM.map { String(format: "%.1f", $0) } ?? "—"
+        let bpm = deck.bpm == nil ? "—" : "bpm"   // [livelayer] the BPM readout is a fixed-width live label
         let sub = isMasterShown ? "M" : (deck.bpm.map { PerfS.orig(String(format: "%.1f", $0)) } ?? PerfS.noBPM)
         let id = model.trackIDs[d]
         return "header|\(d)|\(compact)|\(four)|\(id != nil)|\(bpm)|\(sub)|\(k.key ?? "—")|\(k.shifted ?? "")|\(Self.lightKey(d, id))"
@@ -166,8 +167,10 @@ struct PerformDeckPanel: View, Equatable {
                 }
             }
             VStack(alignment: .trailing, spacing: 1) {
-                Text(deck.effectiveBPM.map { String(format: "%.1f", $0) } ?? "—")
-                    .font(Typo.mono(compact ? 14 : 17)).foregroundStyle(deck.synced ? Tokens.green : Tokens.hi)
+                PerformLiveReadout(model: model, size: compact ? 14 : 17, sample: deck.bpm == nil ? "—" : "000.0") { m in   // [livelayer]
+                    let b = m.decks.knobs(d)
+                    return (b.peekBPM().map { String(format: "%.1f", $0) } ?? "—", m.decks[d].synced ? NSColor(Tokens.green) : NSTokens.hi)
+                }
                     .help(PerfS.bpmHelp)
                 if isMasterShown {   // [fourdeck] which deck leads, on every layout
                     Text(PerfS.masterTitle).font(Typo.label(8.5)).tracking(1).foregroundStyle(Tokens.green)
@@ -245,10 +248,11 @@ struct PerformDeckPanel: View, Equatable {
             Text(statusText).font(Typo.label(9.5)).tracking(1).foregroundStyle(deck.synced ? Tokens.green : Tokens.cyan)
                 .lineLimit(1)
             Spacer(minLength: 0)
-            Text(String(format: "%+.2f%%", (deck.rate - 1) * 100))
-                .font(Typo.mono(11)).foregroundStyle(abs(deck.rate - 1) < 0.0001 ? Tokens.faint : Tokens.tube)
+            PerformLiveReadout(model: model, size: 11, sample: "+00.00%") { m in   // [livelayer]
+                let r = m.decks.knobs(d).peekRate()
+                return (String(format: "%+.2f%%", (r - 1) * 100), abs(r - 1) < 0.0001 ? NSTokens.faint : NSTokens.tube)
+            }
                 .help(PerfS.tempoReadoutHelp)
-                .fixedSize()
         }
     }
 
@@ -493,9 +497,11 @@ struct PerformDeckPanel: View, Equatable {
     private var pitchColumn: some View {
         VStack(spacing: 4) {
             Text(PerfS.tempoTitle).font(Typo.label(8)).tracking(0.4).foregroundStyle(Tokens.faint).fixedSize()
-            Fader(value: Binding(get: { -model.decks.knobs(d).pitch }, set: { model.setPitch(d, -$0) }), range: -1...1, defaultValue: 0,
+            PerformLiveFader(get: { -model.decks.knobs(d).peek(.pitch) }, set: { model.setPitch(d, -$0) }, range: -1...1, defaultValue: 0,   // [livelayer]
                   length: compact ? 84 : 150, color: performDeckColor(d), help: PerfS.tempoHelp(Int(deck.pitchRange)))
-            Text(String(format: "%+.1f", (deck.rate - 1) * 100)).font(Typo.mono(9)).foregroundStyle(Tokens.muted)
+            PerformLiveReadout(model: model, size: 9, sample: "+00.0", align: .center) { m in   // [livelayer]
+                (String(format: "%+.1f", (m.decks.knobs(d).peekRate() - 1) * 100), NSTokens.muted)
+            }
             if compact {
                 Text("±\(Int(deck.pitchRange))").font(Typo.mono(9)).foregroundStyle(Tokens.tube)
                     .padding(.horizontal, 3).overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Tokens.line))
@@ -523,6 +529,7 @@ struct PerformGridToggle: View {
     var onRefuse: (String) -> Void = { _ in }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let deck = model.decks[d]
         let dynamic = deck.gridDynamic && deck.hasDynamicGrid
         let reason: String? = !deck.loaded ? nil : (deck.hasDynamicGrid || deck.gridDynamic ? nil : PerfS.gridNoDynamic)

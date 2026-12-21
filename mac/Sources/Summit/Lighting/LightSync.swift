@@ -346,6 +346,7 @@ struct LightSyncBadge: View {
     private var s: LightSyncModel { LightSyncModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if let r = s.reports[id] {
             HStack(spacing: 6) {
                 Button { open.toggle() } label: {
@@ -383,6 +384,7 @@ struct LightSyncWhy: View {
     private var s: LightSyncModel { LightSyncModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: Tokens.s2) {
             Text(L("lsync.title", en: "Sync check")).labelStyle(10.5, color: Tokens.text)
             Text(LightSyncWords.headline(report)).font(Typo.body(12, .medium)).foregroundStyle(report.isOff ? Tokens.danger : Tokens.hi)
@@ -505,6 +507,7 @@ struct LightSyncBatchBar: View {
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let off = s.affected
         VStack(spacing: 0) {   // (a container that exists while empty: the scan below starts from it)
             if !off.isEmpty {
@@ -534,6 +537,7 @@ struct LightSyncBatchBar: View {
 struct LightSyncWhySnapshot: View {
     let id: String
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if LightModel.isSnapshot, ProcessInfo.processInfo.environment["SUMMIT_LIGHT_SYNCWHY"] != nil, let r = LightSyncModel.shared.reports[id] {
             LightSyncWhy(report: r, ref: LightSyncModel.shared.refs[id]) {}
                 .fixedSize()

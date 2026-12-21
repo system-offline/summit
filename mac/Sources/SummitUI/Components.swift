@@ -10,6 +10,7 @@ public struct Hairline: View {
     @Environment(\.displayScale) private var scale
     public init(_ axis: Axis = .horizontal, color: Color = Tokens.line) { self.axis = axis; self.color = color }
     public var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Rectangle().fill(color)
             .frame(width: axis == .vertical ? 1 / scale : nil, height: axis == .horizontal ? 1 / scale : nil)
     }
@@ -91,6 +92,7 @@ public struct FlatButton: View {
         self.title = title; self.icon = icon; self.kind = kind; self.active = active; self.compact = compact; self.action = action
     }
     public var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Button(action: action) {
             HStack(spacing: 6) {
                 if let icon { Image(systemName: icon).font(.system(size: compact ? 9 : 10.5, weight: .semibold)) }
@@ -114,6 +116,7 @@ public struct IconButton: View {
         self.symbol = symbol; self.size = size; self.active = active; self.help = help; self.action = action
     }
     public var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: size, weight: .medium))
@@ -141,6 +144,7 @@ public struct Segmented<T: Hashable>: View {
         _selection = selection; self.options = options; self.compact = compact
     }
     public var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(spacing: 0) {
             ForEach(Array(options.enumerated()), id: \.offset) { k, o in
                 let on = o.0 == selection
@@ -180,6 +184,7 @@ public struct Chip: View {
         self.text = text; self.color = color; self.dashed = dashed; self.onRemove = onRemove
     }
     public var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(spacing: 5) {
             Circle().fill(dashed ? Tokens.faint : color).frame(width: 5, height: 5)
             Text(text).font(Typo.label(10)).textCase(.uppercase).tracking(0.8).lineLimit(1)
@@ -208,6 +213,7 @@ public struct EmptyState: View {
         self.title = title; self.symbol = symbol; self.message = message; self.actionTitle = actionTitle; self.action = action
     }
     public var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(spacing: Tokens.s3) {
             Image(systemName: symbol).font(.system(size: 26, weight: .light)).foregroundStyle(Tokens.sign)
                 .shadow(color: Tokens.sign.opacity(0.6), radius: 10)
@@ -242,6 +248,7 @@ public struct SectionHeader<Trailing: View>: View {
         self.title = title; self.trailing = trailing()
     }
     public var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(spacing: 0) {
             HStack {
                 Text(title).labelStyle(10.5, color: Tokens.sign, tracking: 2.2)
@@ -268,6 +275,7 @@ public struct FlatSearchField: View {
     }
     private var focused: Bool { focus?.wrappedValue ?? ownFocus }
     public var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").font(.system(size: 11, weight: .semibold)).foregroundStyle(focused ? Tokens.tube : Tokens.faint)
             field

@@ -11,6 +11,7 @@ struct DLList: View {
     @FocusState private var focus: Bool
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -97,6 +98,7 @@ struct DLGroupHeader: View {
     let g: DLGroup
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let items = m.items(g)
         let open = !m.collapsed.contains(g.rawValue)
         VStack(spacing: 0) {
@@ -195,6 +197,7 @@ struct DLRow: View {
     @State private var showOthers = false
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let selected = m.selection.contains(it.id)
         HStack(spacing: 10) {
             DLServiceBadge(service: it.service)
@@ -352,6 +355,7 @@ struct DLSimilarPopover: View {
     let it: DLItem
     let close: () -> Void
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let list = ([it.match].compactMap { $0 } + it.others)
         VStack(alignment: .leading, spacing: 0) {
             Text(DLS.similarTitle).labelStyle(9.5).padding(.bottom, 6)
@@ -386,6 +390,7 @@ struct DLCleanupRow: View {
     @State private var newName = ""
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let e = m.edit(it.id)
         let selected = m.selection.contains(it.id)
         HStack(alignment: .center, spacing: 10) {
@@ -488,6 +493,7 @@ struct DLField: View {
     @Binding var text: String
     @FocusState private var focused: Bool
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         TextField("", text: $text, prompt: Text(label).foregroundStyle(Tokens.faint))
             .textFieldStyle(.plain).font(Typo.body(12.5)).foregroundStyle(Tokens.text)
             .focused($focused)

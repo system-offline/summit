@@ -8,6 +8,7 @@ struct LightJobsBadge: View {
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if let line = text {
             HStack(spacing: Tokens.s2) {
                 Button(action: open) {

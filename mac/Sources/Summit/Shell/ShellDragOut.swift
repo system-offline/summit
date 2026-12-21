@@ -10,6 +10,7 @@ struct ShellDragOutModifier: ViewModifier {
     @State private var ghost: ShellDragGhost?
 
     func body(content: Content) -> some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         content.simultaneousGesture(
             DragGesture(minimumDistance: 10, coordinateSpace: .global)
                 .onChanged { g in

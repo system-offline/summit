@@ -14,6 +14,7 @@ struct DLFindPanel: View {
     @Bindable var m: DLModel
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 0) {
             Hairline(color: Tokens.lineSoft)
             HStack(spacing: 8) {
@@ -112,6 +113,7 @@ struct DLConnectSheet: View {
     @State private var opened = false
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 0) {
             if !(service == "bandcamp" && step?.loginURL != nil && !m.scratch) {
                 HStack {

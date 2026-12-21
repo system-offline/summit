@@ -42,6 +42,7 @@ struct PerformDeckGroup<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if hero {
             HStack(spacing: 6) { content }
         } else {
@@ -62,6 +63,7 @@ struct PerformBlink<Content: View>: View {
     @ViewBuilder let content: (Bool) -> Content
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if active && !PerformModel.isSnapshot {
             PerformBlinking(content: content)
         } else {
@@ -78,6 +80,7 @@ struct PerformBlink<Content: View>: View {
 private struct PerformBlinking<Content: View>: View {
     let content: (Bool) -> Content
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         content(false)
             .overlay { PerformBlinkLayer(on: AnyView(content(true))).allowsHitTesting(false) }
     }
@@ -87,16 +90,19 @@ private struct PerformBlinkLayer: NSViewRepresentable {
     let on: AnyView
     func makeNSView(context: Context) -> PerformBlinkView {
         let v = PerformBlinkView()
-        v.host.rootView = AnyView(on.environment(\.self, context.environment))
+        v.set(AnyView(on.environment(\.self, context.environment)))
         return v
     }
     func updateNSView(_ v: PerformBlinkView, context: Context) {
-        v.host.rootView = AnyView(on.environment(\.self, context.environment))
+        v.set(AnyView(on.environment(\.self, context.environment)))
     }
 }
 
 /// The "on" half of a blinking control, blinked by a Core Animation keyframe animation on the wall-clock half
 /// second (so every blinker on screen, in any window, blinks together).
+/// [livelayer] The "on" half is a picture in a plain layer (rendered once per change of the key with ImageRenderer),
+/// not a live NSHostingView per key: each blinking key's hosting view was rebuilt (DynamicContainerInfo.updateItems)
+/// whenever a deck value changed, up to ~65 ms on the Lighting screen's mini decks.
 final class PerformBlinkView: NSView {
     /// Blinkers currently in a window (tests: nothing blinks while every deck plays).
     @MainActor static var live: Int { all.allObjects.filter { $0.window != nil }.count }
@@ -105,23 +111,44 @@ final class PerformBlinkView: NSView {
         all.allObjects.filter { $0.window != nil && $0.layer?.animation(forKey: "blink") != nil }.count
     }
     @MainActor private static let all = NSHashTable<PerformBlinkView>.weakObjects()
-    let host = NSHostingView<AnyView>(rootView: AnyView(EmptyView()))
+    private var content: AnyView?
+    private var renderedFor: (CGSize, CGFloat)?
 
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        host.sizingOptions = []
-        addSubview(host)
-        Self.all.add(self)
+        layerContentsRedrawPolicy = .never
+        layer?.contentsGravity = .resize
+        MainActor.assumeIsolated { _ = Self.all.add(self) }
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func layout() { super.layout(); host.frame = bounds }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+
+    /// New "on" content: re-rendered now if the view has a size (else at layout).
+    @MainActor func set(_ v: AnyView) { content = v; renderedFor = nil; renderImage() }
+
+    override func layout() { super.layout(); MainActor.assumeIsolated { renderImage() } }
+
+    @MainActor private func renderImage() {
+        guard let content, bounds.width > 0, bounds.height > 0 else { return }
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        if let r = renderedFor, r.0 == bounds.size, r.1 == scale { return }
+        renderedFor = (bounds.size, scale)
+        let r = ImageRenderer(content: content.frame(width: bounds.width, height: bounds.height))
+        r.scale = scale
+        r.isOpaque = false
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        layer?.contents = r.cgImage
+        CATransaction.commit()
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard let layer, window != nil else { return }
+        MainActor.assumeIsolated { renderedFor = nil; renderImage() }
         let a = CAKeyframeAnimation(keyPath: "opacity")
         a.values = [1, 0]
         a.keyTimes = [0, 0.5, 1]

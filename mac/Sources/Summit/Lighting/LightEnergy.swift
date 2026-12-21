@@ -48,6 +48,7 @@ struct LightEnergyControl: View {
     private var e: LightEnergy { LightEnergy.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(spacing: Tokens.s2) {
             Text(L("nav.lighting", en: "Lighting")).labelStyle(11, color: e.level == .off ? Tokens.muted : Tokens.hi).fixedSize()
             Segmented(selection: Binding(get: { e.level }, set: { e.set($0) }),

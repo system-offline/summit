@@ -130,6 +130,7 @@ struct LIdeasRow: View {
     private let cat = LIdeaCatalog.shared
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: Tokens.s2) {
             HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
                 HStack(spacing: 4) { Text(L("li.title", en: "Ideas")).labelStyle(10); EGLink("settings.setting.ideas") }.frame(width: 110, alignment: .leading)   // [guide]

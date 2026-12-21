@@ -209,6 +209,7 @@ struct PerformVocalToggle: View {
     @State private var store = VocalRegionStore.shared
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         IconButton("music.mic", size: 10, active: store.enabled, help: help) { store.toggle() }
             .keyboardShortcut("v", modifiers: [.command, .option])
             .accessibilityLabel(VRS.title)
@@ -264,6 +265,7 @@ struct GEVocalLegend: View {
     @State private var store = VocalRegionStore.shared
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let v = store.vocals(uid: uid)
         Button { store.toggle() } label: {
             HStack(spacing: 4) {

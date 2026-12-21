@@ -240,6 +240,7 @@ private struct VizLiveRoot: View {
     let source: LightingFrameSource
     let handle: VizStageHandle
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VizStageScreenHandleProbe(source: source, handle: handle)
     }
 }
@@ -249,6 +250,7 @@ private struct VizStageScreenHandleProbe: View {
     let source: LightingFrameSource
     let handle: VizStageHandle
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VizStageCanvas(source: source, preset: .foh, haze: .medium, handle: handle)
     }
 }

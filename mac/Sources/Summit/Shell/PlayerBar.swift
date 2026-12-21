@@ -8,6 +8,7 @@ struct PlayerBar: View {
     @Environment(Router.self) private var router
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if router.screen == .perform || router.screen == .lighting { PerformPlayerStrip() } else { ShellPlayerBar() }   // Lighting plays the decks too
     }
 }
@@ -19,6 +20,7 @@ struct ShellPlayerBar: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let t = player.current
         HStack(spacing: Tokens.s4) {
             // Left: what's playing.
@@ -92,6 +94,7 @@ struct PlayButton: View {
     @Environment(PlayerStore.self) private var player
     @State private var hover = false
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Button { player.toggle() } label: {
             Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                 .font(.system(size: 13, weight: .bold))
@@ -112,6 +115,7 @@ struct PlayButton: View {
 struct ScrubberRow: View {
     @Environment(PlayerStore.self) private var player
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let c = player.clock
         HStack(spacing: Tokens.s2) {
             Text(Track.format(seconds: c.time)).font(Typo.mono(10)).foregroundStyle(Tokens.muted).frame(width: 40, alignment: .trailing)
@@ -125,6 +129,7 @@ struct ScrubberRow: View {
 struct VolumeSlider: View {
     @Environment(PlayerStore.self) private var player
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         @Bindable var player = player
         Fader(value: $player.volume, range: 0...1, defaultValue: 0.8, vertical: false, length: 96, help: "Volume  (⌘↑ / ⌘↓)")
     }

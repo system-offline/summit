@@ -149,6 +149,7 @@ struct LightWhyCard: View {
     var close: () -> Void = {}
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 Text(target.title).font(Typo.body(12, .semibold)).foregroundStyle(Tokens.hi).lineLimit(2)

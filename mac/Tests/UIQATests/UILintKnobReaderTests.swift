@@ -44,7 +44,7 @@ extension UIQA {
         let filters = [0.12, 0.31, 0.69, 0.88]
         let pitches = [0.3, 0.5, -0.4, -0.6]
         // What the on-screen readers bind to: each knob / fader / readout reads `decks.knobs(d).<value>` in its own
-        // body; the BPM and tempo readouts read `decks[d]` (rate, effectiveBPM).
+        // body; the BPM and tempo readouts are live labels (`peekBPM` / `peekRate`), tracked readers use `knobs(d).effectiveBPM`.
         final class Fired: @unchecked Sendable { var names = Set<String>() }
         let fired = Fired()
         let bpm0 = (0..<4).map { m.decks[$0].effectiveBPM }
@@ -55,7 +55,8 @@ extension UIQA {
             for (n, r) in reads {
                 withObservationTracking { _ = r() } onChange: { fired.names.insert("\(n)\(d)") }
             }
-            withObservationTracking { _ = m.decks[d].effectiveBPM } onChange: { fired.names.insert("deck\(d)") }
+            // [livelayer] the BPM / tempo readouts are live labels; SwiftUI readers of the heard BPM (Matches) track it apart
+            withObservationTracking { _ = b.effectiveBPM } onChange: { fired.names.insert("deck\(d)") }
         }
         for d in 0..<4 {
             m.send(.volume(deck: d, value: vols[d]))

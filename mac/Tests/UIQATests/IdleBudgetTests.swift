@@ -2,6 +2,7 @@ import AppKit
 import PerformEngine
 import SummitObjC
 import SwiftUI
+import SummitUI
 import Testing
 @testable import Summit
 
@@ -134,8 +135,10 @@ extension UIQA {
         go(f, s)
         f.host.pump(1.0)
         await Task.yield()
+        BodyProbe.reset(); BodyProbe.on = true
         let r = f.host.layoutRate(over: 2)
-        #expect(r <= Self.idleBudget, "\(s.rawValue), idle: \(r) layouts/s\n\(f.host.layoutReport())")
+        BodyProbe.on = false
+        #expect(r <= Self.idleBudget, "\(s.rawValue), idle: \(r) layouts/s\n\(f.host.layoutReport())\nbodies:\n\(BodyProbe.report())")
         await Task.yield()
         let cpu = f.host.mainThreadCPU(over: 2)
         #expect(cpu <= Self.idleCPUBudget, "\(s.rawValue), idle: main thread \(cpu) % CPU (budget \(Self.idleCPUBudget))")

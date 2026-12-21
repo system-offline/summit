@@ -69,6 +69,7 @@ struct LightRoleTag: View {
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let s = m.mix
         if m.isOn, s.mode == .auto, s.roles.indices.contains(deck) {
             LightRoleMenu(deck: deck, face: LightRoleFace(role: s.roles[deck], tag: LightMixText.tag(s, deck), held: s.hold == deck, choice: s.choices[deck])).equatable()
@@ -92,6 +93,7 @@ struct LightRoleMenu: View, Equatable {
     nonisolated static func == (a: LightRoleMenu, b: LightRoleMenu) -> Bool { a.deck == b.deck && a.face == b.face }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let role = face.role
         let live = role != .off
         let c = performDeckColor(deck)
@@ -148,6 +150,7 @@ struct LightFollowIndicator: View {
     private var perf: PerformModel { PerformModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let s = m.mix
         HStack(spacing: 5) {
             // [fixlight] Room for every deck's chip whatever the deck count, so Hold and what follows it stay put

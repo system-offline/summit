@@ -69,6 +69,7 @@ struct LVariationRow: View {
     @State private var text = ""
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
             Text(L("lv.title", en: "Variation")).labelStyle(10).frame(width: 110, alignment: .leading)
             VStack(alignment: .leading, spacing: 4) {

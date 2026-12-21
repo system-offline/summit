@@ -301,12 +301,18 @@ final class DLModel {
         guard let core else { return }
         do {
             let d: DLDelta = try await core.dl("downloads.delta")
+            // [livelayer] change-only: an unchanged delta (only its query time `ms` differs) re-rendered the whole
+            // page on every loop pass (IdleBudgetTests: Downloads at 1 layout/s while idle)
+            if let o = delta, o.sources == d.sources, o.items == d.items, o.counts == d.counts, o.libraryTracks == d.libraryTracks { return }
             delta = d
-            lastCheckedAt = d.sources.compactMap(\.lastCheckedAt).max().map { Date(timeIntervalSince1970: Double($0) / 1000) }
+            let checked = d.sources.compactMap(\.lastCheckedAt).max().map { Date(timeIntervalSince1970: Double($0) / 1000) }
+            if checked != lastCheckedAt { lastCheckedAt = checked }
             let live = Set(d.items.map(\.id))
-            selection = selection.intersection(live)
+            let sel = selection.intersection(live)
+            if sel != selection { selection = sel }
             for it in d.items where it.groupKind == .staged && edits[it.id] == nil { edits[it.id] = Self.startingEdit(it) }
-            edits = edits.filter { live.contains($0.key) }
+            let kept = edits.filter { live.contains($0.key) }
+            if kept != edits { edits = kept }
         } catch {
             note("\(error)")
         }
@@ -893,11 +899,13 @@ final class DLModel {
         }
         let handed = delta?.items.contains { $0.groupKind == .handed } ?? false
         if handed {
-            musicRunning = music?.isRunning ?? true
+            let running = music?.isRunning ?? true
+            if running != musicRunning { musicRunning = running }
             if fakeMusicAuto { await fakeImport(3) }
             if let r = await reconcile(scan: true), !r.imported.isEmpty { changed = true }
         } else if let b = batch, b.imported > b.analysed || b.waiting > 0 {
-            batch = try? await core.dl("downloads.batch", as: DLBatch.self)
+            let nb = try? await core.dl("downloads.batch", as: DLBatch.self)
+            if nb != batch { batch = nb }
         }
         if changed || handed || delta?.items.contains(where: { $0.groupKind == .syncing }) == true { await loadDelta() }
     }

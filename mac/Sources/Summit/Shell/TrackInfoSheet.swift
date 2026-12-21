@@ -12,6 +12,7 @@ struct TrackInfoSheet: View {
     @State private var error: String?
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let t = model.library.track(at: index)
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: Tokens.s3) {

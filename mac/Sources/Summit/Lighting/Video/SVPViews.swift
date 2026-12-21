@@ -12,6 +12,7 @@ struct SVPViewSwitch: View {
     @AppStorage("light.view") private var view = "stage"
     private var q: SVPQueue { SVPQueue.shared }
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let n = q.films.count, busy = q.jobs.count
         Segmented(selection: Binding(get: { q.snapshotView ?? view }, set: { view = $0 }),
                   options: [("stage", SVPS.stage), ("videos", SVPS.tab + (busy > 0 ? " ●" : n > 0 ? " \(n)" : ""))], compact: true)
@@ -24,6 +25,7 @@ struct SVPViewSwitch: View {
 struct SVPMakeButton: View {
     var ids: [String]
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let has = ids.count == 1 && FileManager.default.fileExists(atPath: LightModel.showsDir.appendingPathComponent("\(ids[0]).json").path)
         IconButton("film", size: 12, help: SVPS.makeHelp) {
             SVPQueue.shared.sheetIDs = ids
@@ -40,6 +42,7 @@ struct SVPVideosView: View {
     private var q: SVPQueue { SVPQueue.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         GeometryReader { geo in
             let wide = geo.size.width >= 980
             HStack(spacing: 0) {
@@ -192,6 +195,7 @@ private struct SVPPoster: View {
     var url: URL?
     var width: CGFloat = 112
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         ZStack {
             Tokens.ink
             if let url, let img = NSImage(contentsOf: url) {
@@ -212,6 +216,7 @@ struct SVPFilmRow: View {
     @State private var hover = false
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let s = film.sidecar
         HStack(spacing: Tokens.s3) {
             SVPPoster(url: film.poster)
@@ -246,6 +251,7 @@ struct SVPJobRow: View {
     private var q: SVPQueue { SVPQueue.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let p = q.progress[job.id] ?? .init()
         HStack(spacing: Tokens.s3) {
             ZStack {
@@ -313,6 +319,7 @@ struct SVPPlayerPane: View {
     private var q: SVPQueue { SVPQueue.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let s = film.sidecar
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -382,6 +389,7 @@ struct SVPMakeSheet: View {
     private var q: SVPQueue { SVPQueue.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let track = ids.first.flatMap { app.library.track(id: $0) }
         VStack(alignment: .leading, spacing: Tokens.s3) {
             VStack(alignment: .leading, spacing: 4) {

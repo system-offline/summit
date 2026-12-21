@@ -15,6 +15,7 @@ struct PerformCueKey: View {
     @State private var hover = false
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let deck = model.decks[d]
         let at = deck.atCue
         let enabled = reason == nil
@@ -53,6 +54,7 @@ struct PerformHotCuePad: View {
     @State private var hover = false
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let at = model.decks[d].hotcues[i]
         Button {
             if let reason { model.refuse(d, reason); return }
@@ -122,6 +124,7 @@ struct PerformRangePicker: View {
     private let opts: [Double] = [8, 16, 50]
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let range = model.decks[d].pitchRange
         HStack(spacing: 5) {
             if label { Text(PerfS.rangeTitle).font(Typo.label(9)).tracking(1.2).foregroundStyle(Tokens.faint).fixedSize() }

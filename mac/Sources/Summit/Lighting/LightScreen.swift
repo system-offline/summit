@@ -25,6 +25,7 @@ struct LightScreen: View {
     }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         GeometryReader { geo in
             let narrow = geo.size.width < 1000
             let short = geo.size.height < 640
@@ -211,6 +212,7 @@ struct LightControlBar: View {
     }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(spacing: 0) {
             HStack(spacing: Tokens.s3) {
                 LightEnergyControl()   // [energy] Off / Low / High (was the on/off switch; LightEnergy.swift)
@@ -370,6 +372,7 @@ struct LightOutputMenu: View {
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(spacing: Tokens.s2) {
             Text(L("light.output", en: "Output")).labelStyle(10).fixedSize()
             Menu {
@@ -451,10 +454,12 @@ struct LightOutputMenu: View {
 /// [perf] The render rate readout (its own observation scope).
 struct LightFpsLabel: View {
     var body: some View {
-        let fps = LightModel.shared.fps
-        Text(String(format: "%.0f fps", fps)).font(Typo.mono(10.5))
-            .foregroundStyle(fps >= 40 ? Tokens.green : Tokens.tube)
-            .fixedSize()   // [lightfit] one line: "44 fps" wrapped when the venue took the room
+        let _ = BodyProbe.hit(#fileID, #line)
+        // [livelayer] a live label in a fixed frame (its 4 Hz value never goes through SwiftUI)
+        PerformLiveReadout(model: PerformModel.shared, size: 10.5, sample: "00 fps", align: .left) { _ in
+            let fps = LightModel.shared.fps
+            return (String(format: "%.0f fps", fps), fps >= 40 ? NSColor(Tokens.green) : NSTokens.tube)
+        }
             .uiFitAnchor("light.status.fps")
             .help(L("light.fps.help", en: "Lighting render rate (target 44 per second)"))
     }
@@ -474,6 +479,7 @@ struct LightRenderMicrosLabel: View {
     static let width: CGFloat = ceil(("000 µs" as NSString).size(withAttributes: [.font: font]).width) + 2
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         LightMicrosRep()
             .frame(width: Self.width, height: ceil(Self.font.ascender - Self.font.descender + Self.font.leading) + 1)
             .uiFitAnchor("light.status.us")
@@ -499,6 +505,7 @@ struct LightStatusLine: View {
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(spacing: Tokens.s3) {
             Image(systemName: "rectangle.3.group").font(.system(size: 10)).foregroundStyle(Tokens.faint)
             // [fixlight] The venue goes first: whole if it fits, else its name and fixture count, never cut in the
@@ -675,6 +682,7 @@ struct LightPanelDivider: View {
     /// re-lays out or goes away mid-hover (the cursor used to stick).
     @State private var pushed = false
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Rectangle().fill(hover || start != nil ? Tokens.sign.opacity(0.6) : Tokens.line)
             .frame(width: 1)
             .overlay(Color.clear.frame(width: 7).contentShape(Rectangle())

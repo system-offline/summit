@@ -46,6 +46,7 @@ struct LB2GenerateSection: View {
     private let cat = LB2Catalog.shared
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: Tokens.s2) {
                 Button { open.toggle() } label: {
@@ -183,6 +184,7 @@ struct LB2PerceptionTest: View {
     ]
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: Tokens.s2) {
                 Button { open.toggle() } label: {
