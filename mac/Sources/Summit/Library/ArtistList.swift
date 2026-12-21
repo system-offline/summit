@@ -172,7 +172,7 @@ struct ArtistList: NSViewRepresentable {
             case let .letter(l):
                 let id = NSUserInterfaceItemIdentifier("letter")
                 let v = (tableView.makeView(withIdentifier: id, owner: nil) as? LetterCell) ?? LetterCell(id)
-                v.label.stringValue = l
+                if v.label.stringValue != l { v.label.stringValue = l; v.place() }
                 return v
             case let .artist(a):
                 let id = NSUserInterfaceItemIdentifier("artist")
@@ -239,31 +239,43 @@ private final class ArtistRowView: NSTableRowView {
     override func drawSelection(in dirtyRect: NSRect) { drawBackground(in: dirtyRect) }
 }
 
+/// [akshell] Frames, no constraints: anchors put both labels (and their content-size constraints) in the window's
+/// Auto Layout engine, so every row made or re-used on a scroll / reload was solved there. Same geometry as the
+/// constraints: alignment rects of one text line, vertically centred; the count 12 pt from the right edge at its text
+/// width, the name from 12 pt in up to 6 pt before the count (it truncates there, as the low compression resistance did).
 private final class ArtistCell: NSTableCellView {
-    let name = NSTextField(labelWithString: "")
+    let name = FastLabel(labelWithString: "")
     let count = NSTextField(labelWithString: "")
+    private var countWidth: CGFloat = 0
     init(_ id: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
         identifier = id
         name.font = Typo.nsBody(12.5); name.lineBreakMode = .byTruncatingTail
         count.font = Typo.nsMono(10.5); count.alignment = .right
-        for v in [name, count] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }
-        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        count.setContentCompressionResistancePriority(.required, for: .horizontal)
-        NSLayoutConstraint.activate([
-            name.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            name.centerYAnchor.constraint(equalTo: centerYAnchor),
-            count.leadingAnchor.constraint(greaterThanOrEqualTo: name.trailingAnchor, constant: 6),
-            count.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            count.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
+        addSubview(name); addSubview(count)
     }
     required init?(coder: NSCoder) { fatalError() }
     func set(_ n: String, count c: Int, on: Bool) {
-        name.stringValue = n
+        if name.stringValue != n { name.stringValue = n }
         name.textColor = on ? NSTokens.hi : NSTokens.text
-        count.stringValue = String(c)
+        let cs = String(c)
+        if count.stringValue != cs || countWidth == 0 {
+            count.stringValue = cs
+            countWidth = count.intrinsicContentSize.width
+            place()   // a re-used cell keeps its size: no layout pass would come
+        }
         count.textColor = on ? NSTokens.tube : NSTokens.faint
+    }
+    override func layout() { super.layout(); place() }
+    override func resizeSubviews(withOldSize oldSize: NSSize) { place() }
+    private func place() {
+        let b = bounds
+        let ch = FastLabel.lineHeight(count.font!), nh = FastLabel.lineHeight(name.font!)
+        let ca = NSRect(x: b.maxX - 12 - countWidth, y: b.midY - ch / 2, width: countWidth, height: ch)
+        let na = NSRect(x: b.minX + 12, y: b.midY - nh / 2, width: max(0, ca.minX - 6 - (b.minX + 12)), height: nh)
+        let cf = count.frame(forAlignmentRect: ca), nf = name.frame(forAlignmentRect: na)
+        if count.frame != cf { count.frame = cf }
+        if name.frame != nf { name.frame = nf }
     }
 }
 
@@ -274,10 +286,14 @@ private final class LetterCell: NSTableCellView {
         identifier = id
         label.font = Typo.nsLabel(10)
         label.textColor = NSTokens.sign
-        label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
-        NSLayoutConstraint.activate([label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-                                     label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5)])
+    }
+    override func layout() { super.layout(); place() }
+    override func resizeSubviews(withOldSize oldSize: NSSize) { place() }
+    func place() {   // [akshell] frames: 12 pt in, 5 pt above the bottom edge (was constraints)
+        let s = label.intrinsicContentSize
+        let r = label.frame(forAlignmentRect: NSRect(x: 12, y: isFlipped ? bounds.height - 5 - s.height : 5, width: s.width, height: s.height))
+        if label.frame != r { label.frame = r }
     }
     required init?(coder: NSCoder) { fatalError() }
     override func draw(_ dirtyRect: NSRect) {
