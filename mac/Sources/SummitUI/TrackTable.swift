@@ -237,8 +237,13 @@ public struct TrackTable: NSViewRepresentable {
     }
 
     public func makeNSView(context: Context) -> DetachedHostView {
+        DetachedHostView(Self.makeScroll(context.coordinator, columns: columns, autosaveName: autosaveName))   // [aklists] outside SwiftUI's hierarchy
+    }
+
+    /// [aklib] The scroll view + table for a coordinator (SwiftUI wrapper and `TrackTableController` share it).
+    @MainActor static func makeScroll(_ coordinator: Coordinator, columns: [TrackColumn], autosaveName: String?) -> NSScrollView {
         let table = IceTableView()
-        table.coordinator = context.coordinator
+        table.coordinator = coordinator
         table.style = .plain
         table.headerView = IceHeaderView()
         table.rowHeight = Tokens.rowHeight
@@ -253,16 +258,16 @@ public struct TrackTable: NSViewRepresentable {
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         table.focusRingType = .none
         table.allowsTypeSelect = true
-        table.target = context.coordinator
+        table.target = coordinator
         table.doubleAction = #selector(Coordinator.doubleClicked(_:))
-        table.dataSource = context.coordinator
-        table.delegate = context.coordinator
+        table.dataSource = coordinator
+        table.delegate = coordinator
         table.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
         table.setDraggingSourceOperationMask(.copy, forLocal: false)
         table.registerForDraggedTypes([TrackDrag.pasteboardType])
         table.draggingDestinationFeedbackStyle = .gap
         table.appearance = NSAppearance(named: .darkAqua)
-        let m = NSMenu(); m.delegate = context.coordinator; table.menu = m
+        let m = NSMenu(); m.delegate = coordinator; table.menu = m
 
         for c in columns {
             let col = NSTableColumn(identifier: .init(c.rawValue))
@@ -287,9 +292,9 @@ public struct TrackTable: NSViewRepresentable {
         scroll.contentView.drawsBackground = true
         scroll.contentView.backgroundColor = NSTokens.bg
         scroll.appearance = NSAppearance(named: .darkAqua)
-        context.coordinator.table = table
-        context.coordinator.update(self, force: true)
-        return DetachedHostView(scroll)   // [aklists] the table lives outside SwiftUI's hierarchy (see DetachedHostView)
+        coordinator.table = table
+        coordinator.update(coordinator.parent, force: true)
+        return scroll
     }
 
     /// [aklists] Takes whatever SwiftUI offers: without this SwiftUI asks Auto Layout for the scroll view's fitting
@@ -332,6 +337,8 @@ public struct TrackTable: NSViewRepresentable {
         var lastReveal: String?
         var applyingSelection = false
         var sortGeneration = 0
+        /// [aklib] Driven by a `TrackTableController` (no SwiftUI view update follows a binding write).
+        var appKitHosted = false
 
         init(_ p: TrackTable) {
             parent = p
@@ -471,7 +478,7 @@ public struct TrackTable: NSViewRepresentable {
             let playing = t.id == parent.playingID
             if c == .liked {
                 let id = NSUserInterfaceItemIdentifier("like")
-                let b = (tableView.makeView(withIdentifier: id, owner: nil) as? LikeCell) ?? LikeCell(identifier: id)
+                let b = (tableView.makeView(withIdentifier: id, owner: nil) as? LikeCell) ?? TrackCellPool.like()
                 b.configure(liked: t.liked) { [weak self] in
                     guard let self, let t = self.rows.first(where: { $0.id == t.id }) else { return }
                     self.parent.onToggleLike?(t)
@@ -485,7 +492,7 @@ public struct TrackTable: NSViewRepresentable {
                 return v
             }
             let id = NSUserInterfaceItemIdentifier(c.numeric || c == .key || c == .format ? "num" : "text")
-            let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? TextCell) ?? TextCell(identifier: id, numeric: id.rawValue == "num")
+            let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? TextCell) ?? TrackCellPool.text(numeric: id.rawValue == "num")
             let s: String
             switch c {
             case .index: s = String(row + 1)
@@ -508,7 +515,7 @@ public struct TrackTable: NSViewRepresentable {
 
         public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
             let id = NSUserInterfaceItemIdentifier("row")
-            let v = (tableView.makeView(withIdentifier: id, owner: nil) as? IceRowView) ?? { let r = IceRowView(); r.identifier = id; return r }()
+            let v = (tableView.makeView(withIdentifier: id, owner: nil) as? IceRowView) ?? TrackCellPool.row()
             v.playing = rows.indices.contains(row) && rows[row].id == parent.playingID
             return v
         }
@@ -558,7 +565,10 @@ public struct TrackTable: NSViewRepresentable {
         public func tableView(_ tableView: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) {
             guard let d = tableView.sortDescriptors.first, let key = d.key, let c = TrackColumn(rawValue: key) else { return }
             let s = TrackSort(c, ascending: d.ascending)
-            if s != parent.sort { parent.sort = s }
+            if s != parent.sort {
+                parent.sort = s
+                if appKitHosted { update(parent, force: false) }   // [aklib] no SwiftUI update will come
+            }
         }
 
         @objc func doubleClicked(_ sender: Any?) {
