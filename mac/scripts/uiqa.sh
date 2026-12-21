@@ -55,7 +55,7 @@ done
 run_shard() {
   local name="summit-uiqa-$$-$1"; shift
   ln -s "$helper" "$tmp/$name"
-  env ${LINT:+SUMMIT_UILINT=1} SUMMIT_UIQA=1 SUMMIT_UIQA_PRIVATE_PREFS=1 SUMMIT_REAL_HOME="$HOME" \
+  env ${LINT:+SUMMIT_UILINT=1} SUMMIT_UIQA=1 SUMMIT_PERFORM_OUTPUT=null SUMMIT_PERFORM_VOLUME=0 SUMMIT_UIQA_PRIVATE_PREFS=1 SUMMIT_REAL_HOME="$HOME" \
     "$tmp/$name" --test-bundle-path "$bin" "$@" "${skips[@]}" "${extra[@]}" "$bin" --testing-library swift-testing > "$tmp/${name#summit-uiqa-$$-}.log" 2>&1
 }
 
