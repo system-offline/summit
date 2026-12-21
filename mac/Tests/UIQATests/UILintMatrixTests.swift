@@ -339,6 +339,10 @@ enum UILintAllow {
         // Designed: track-browser rows (Perform and Lighting) cut a long "title  ·  artist" with "…" like any track
         // list; the full text is the row's tooltip (BrowserTable, title column).
         if v.kind == .truncated, v.screen == "Lighting" || v.screen == "Perform", v.a.hasPrefix("label \"Test track") { return true }
+        // [aklight] The same for Lighting's Tracks tab, now Perform's AppKit browser pane: any row label inside the
+        // browser table (its titles are the library's, not "Test track …").
+        if v.kind == .truncated, v.screen == "Lighting", v.a.hasPrefix("label"),
+           let t = UIAnchors.frames["br.table"], t.insetBy(dx: -1, dy: -1).contains(v.aFrame) { return true }
         return false
     }
 }

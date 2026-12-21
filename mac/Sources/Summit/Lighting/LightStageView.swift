@@ -222,6 +222,16 @@ final class LLeafHost: NSHostingView<AnyView> {
     override func invalidateIntrinsicContentSize() {
         super.invalidateIntrinsicContentSize()
         onSize?()
+        // Also on the next pass: an invalidation inside the window's layout pass can miss that pass.
+        ShellRunLoop.next { [weak self] in self?.onSize?() }
+    }
+    /// The content's size and the frame disagree after a layout (a change the owner didn't hear of): ask again.
+    override func layout() {
+        super.layout()
+        let s = intrinsicContentSize
+        if s.width >= 0, s.height >= 0, abs(s.width - frame.width) > 0.5 || abs(s.height - frame.height) > 0.5, frame.minX > -10000 {
+            ShellRunLoop.next { [weak self] in self?.onSize?() }
+        }
     }
 }
 

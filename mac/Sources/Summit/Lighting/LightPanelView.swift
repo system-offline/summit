@@ -26,7 +26,7 @@ import SwiftUI
     // Tracks
     private var browserHeader: LLeafHost?
     private let browserLine = ShellLine(color: NSTokens.lineSoft)
-    private var browserPane: KeptHostingView?
+    private var browserPane: PerformBrowserPaneView?
     // Light shows
     private var showsTop: LLeafHost?
     private var showsEmpty: KeptHostingView?
@@ -36,7 +36,15 @@ import SwiftUI
 
     var narrow = false { didSet { if narrow != oldValue { applied = nil; needsLayout = true } } }
     /// The divider is being dragged: width-dependent hosts wait (see the type's comment).
-    var live = false { didSet { if live != oldValue { needsLayout = true } } }
+    var live = false {
+        didSet {
+            guard live != oldValue else { return }
+            needsLayout = true
+            // The browser table saves its column widths to the standard defaults on every resize, and any write there
+            // re-evaluates every @AppStorage view in the window (~170 bodies a step): not while the divider moves.
+            (browserPane?.scroll?.documentView as? NSTableView)?.autosaveTableColumns = !live
+        }
+    }
     /// The width the width-dependent hosts were given (nil = give it now).
     private var applied: CGFloat?
     private var settle = 0
@@ -47,7 +55,10 @@ import SwiftUI
 
     override var isFlipped: Bool { true }
 
-    init(wrap: @escaping (AnyView) -> AnyView) {
+    private weak var app: AppModel?
+
+    init(app: AppModel, wrap: @escaping (AnyView) -> AnyView) {
+        self.app = app
         self.wrap = wrap
         super.init(frame: .zero)
         wantsLayer = true
@@ -109,7 +120,13 @@ import SwiftUI
         } else if s != "shows" && s != "pixels", browserHeader == nil {
             browserHeader = leaf(LBrowserHeader(state: browserState), in: content)
             content.addSubview(browserLine)
-            browserPane = host(PerformBrowserPane(model: PerformModel.shared, state: browserState, playOnActivate: true, showTitle: false))
+            // [aklower] Perform's AppKit browser pane (no playlists list here: the menu above picks the list)
+            let pane = PerformBrowserPaneView(model: PerformModel.shared, state: browserState)
+            pane.sidebarShown = false
+            pane.playOnActivate = true
+            pane.app = app; pane.library = app?.library; pane.playlists = app?.playlists
+            content.addSubview(pane)
+            browserPane = pane
         }
         let isShows = s == "shows", isPixels = s == "pixels", isTracks = !isShows && !isPixels
         for v in [showsTop, showsBottom, showsBg] as [NSView?] { v?.isHidden = !isShows }
@@ -153,15 +170,15 @@ import SwiftUI
         let w = applied ?? W
         let ch = content.bounds.height
 
-        // Tracks
-        if let hh = browserHeader {
+        // Tracks (a hidden tab keeps its frames: nothing in it lays out or saves while the divider moves)
+        if let hh = browserHeader, !hh.isHidden {
             let s = hh.intrinsicContentSize
             set(hh, CGRect(x: 0, y: ((32 - s.height) / 2).rounded(), width: s.width, height: s.height))
             set(browserLine, CGRect(x: 0, y: 32, width: W, height: 1))
-            set(browserPane, CGRect(x: 0, y: 33, width: w, height: max(0, ch - 33)))
+            set(browserPane, CGRect(x: 0, y: 33, width: W, height: max(0, ch - 33)))
         }
         // Light shows
-        if let top = showsTop, let bottom = showsBottom {
+        if let top = showsTop, let bottom = showsBottom, !top.isHidden {
             set(showsBg, content.bounds)
             let tH = top.intrinsicContentSize.height, bH = bottom.intrinsicContentSize.height
             set(top, CGRect(x: 0, y: 0, width: w, height: tH))
@@ -170,7 +187,7 @@ import SwiftUI
             set(showsEmpty, CGRect(x: 0, y: tH, width: w, height: listR.height))
             set(bottom, CGRect(x: 0, y: ch - bH, width: w, height: bH))
         }
-        set(pixels, CGRect(x: 0, y: 0, width: w, height: ch))
+        if let p = pixels, !p.isHidden { set(p, CGRect(x: 0, y: 0, width: w, height: ch)) }
     }
 
     /// New roots at width `w` for the parts that size to it.

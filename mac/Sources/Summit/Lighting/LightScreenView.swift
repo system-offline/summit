@@ -73,6 +73,9 @@ import SwiftUI
     /// The panel width while the divider is dragged (nil = the stored one).
     private var livePanel: Double?
     private var overlayShown = false
+    /// The column width the timeline and status line were given (see `relayout`).
+    private var colApplied: CGFloat?
+    private var colSettle = 0
     /// The control bar gets its root on the pass after the stage's (first visit).
     private var barBuilt = false
     /// UI QA: each region's build + first layout on the first visit (ms).
@@ -97,6 +100,8 @@ import SwiftUI
         stage = LightStageView(wrap: { [weak self] v in self?.wrap(v) ?? v })
         column.addSubview(stage); column.addSubview(stageLine); column.addSubview(timelineLine)
         column.uiAnchor("light.stageColumn")
+        column.wantsLayer = true
+        column.layer?.masksToBounds = true   // the timeline / status keep their width while the divider moves
         addSubview(divider)
         addSubview(logic)
         addSubview(overlay)
@@ -109,6 +114,7 @@ import SwiftUI
         divider.setLive = { [weak self] w in self?.livePanel = w; self?.relayout() }
         divider.commit = { [weak self] w in
             self?.livePanel = nil
+            self?.colApplied = nil
             UserDefaults.standard.set(w, forKey: "light.panelWidth")   // once, at the end of the drag (or 0 = reset)
             self?.relayout()
         }
@@ -165,7 +171,7 @@ import SwiftUI
             ("status", { s in s.status = s.region(in: s.column); s.setRoot(s.status); return s.status }),
             ("timeline", { s in s.timeline = s.region(in: s.column); s.setRoot(s.timeline); return s.timeline }),
             ("panel", { s in
-                let p = LightPanelView(wrap: { [weak s] v in s?.wrap(v) ?? v })
+                let p = LightPanelView(app: s.model, wrap: { [weak s] v in s?.wrap(v) ?? v })
                 s.addSubview(p, positioned: .below, relativeTo: s.divider)
                 s.panel = p
                 if let c = s.sizeClass { p.narrow = c.narrow }
@@ -310,9 +316,22 @@ import SwiftUI
         let hStage = max(0, colH - 1 - ht - 1 - hs)
         set(stage, CGRect(x: 0, y: 0, width: colW, height: hStage))
         set(stageLine, CGRect(x: 0, y: hStage, width: colW, height: 1))
-        set(timeline, CGRect(x: 0, y: hStage + 1, width: colW, height: ht))
+        // The timeline and the status line are SwiftUI sized by the column's width: while the divider is dragged they
+        // keep theirs (the column clips) and take the new one when the drag pauses (0.12 s) or ends.
+        if colApplied != colW {
+            if livePanel == nil || colApplied == nil { colApplied = colW } else {
+                colSettle += 1
+                let n = colSettle
+                ShellRunLoop.after(0.12) { [weak self] in
+                    guard let self, self.colSettle == n else { return }
+                    self.colApplied = nil; self.key = nil; self.relayout()
+                }
+            }
+        }
+        let tw = colApplied ?? colW
+        set(timeline, CGRect(x: 0, y: hStage + 1, width: tw, height: ht))
         set(timelineLine, CGRect(x: 0, y: hStage + 1 + ht, width: colW, height: 1))
-        set(status, CGRect(x: 0, y: hStage + 2 + ht, width: colW, height: hs))
+        set(status, CGRect(x: 0, y: hStage + 2 + ht, width: tw, height: hs))
         if Self.trace {
             for (n, v) in [("bar", bar), ("decks", decks), ("stage", stage), ("timeline", timeline), ("status", status), ("panel", panel)] as [(String, NSView?)] {
                 guard let v else { continue }
