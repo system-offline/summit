@@ -6,6 +6,8 @@
 use std::cell::UnsafeCell;
 use std::sync::atomic::{fence, AtomicU64, Ordering};
 
+/// [zerocopy] `repr(C)`: `seq` (u64) then the value, so a C reader can map it (`PEShared`).
+#[repr(C)]
 pub struct SeqLock<T: Copy> {
     seq: AtomicU64,
     data: UnsafeCell<T>,
@@ -30,6 +32,25 @@ impl<T: Copy> SeqLock<T> {
         // SAFETY: single writer; readers detect the overlap through `seq`.
         unsafe { std::ptr::write_volatile(self.data.get(), v) };
         self.seq.store(s.wrapping_add(2), Ordering::Release);
+    }
+
+    /// [zerocopy] One attempt: the latest complete value, or None if it overlapped a write.
+    /// Bounded (no spinning on a writer that may be preempted): safe on the audio thread.
+    #[inline]
+    pub fn try_read(&self) -> Option<T> {
+        let s1 = self.seq.load(Ordering::Acquire);
+        if s1 & 1 == 1 {
+            return None;
+        }
+        // SAFETY: may race a write; discarded below if it did.
+        let v = unsafe { std::ptr::read_volatile(self.data.get()) };
+        fence(Ordering::Acquire);
+        (self.seq.load(Ordering::Relaxed) == s1).then_some(v)
+    }
+
+    /// [zerocopy] Address of the guarded value (stable for the lock's life), for in-place readers.
+    pub fn data_ptr(&self) -> *const T {
+        self.data.get()
     }
 
     /// The latest complete value. Lock-free; wait-free unless it overlaps a write.

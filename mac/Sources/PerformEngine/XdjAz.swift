@@ -124,8 +124,12 @@ extension Engine {
     /// Controller requests since the last call (LOAD, browse, next track, instant double).
     /// Poll with the display frame and act on them.
     public func takeControllerEvents() -> [ControllerEvent] {
+        guard pe_controller_events_pending(h) else { return [] }   // [zerocopy] nothing to drain: no call, no string
         guard let p = pe_controller_events_json(h) else { return [] }
         defer { pe_string_free(p) }
+        // [zerocopy] the common case (nothing happened) decodes nothing
+        if p[0] == 0x5B, p[1] == 0x5D, p[2] == 0 { return [] }
+        jsonDecodes &+= 1; JSONGate.countUngated(#function)
         guard let arr = try? JSONSerialization.jsonObject(with: Data(String(cString: p).utf8)) as? [[String: Any]]
         else { return [] }
         return arr.compactMap { e in
@@ -151,7 +155,7 @@ extension Engine {
     public func xdjAzState() -> XdjAzState? {
         guard let p = pe_xdjaz_state_json(h) else { return nil }
         defer { pe_string_free(p) }
-        return try? JSONDecoder().decode(XdjAzState.self, from: Data(String(cString: p).utf8))
+        return JSONGate.decode("xdjaz", p, as: XdjAzState.self)   // [zerocopy] decode on change
     }
 
     /// Output route: nil = the system default (headphone mix); otherwise external-mixer mode on

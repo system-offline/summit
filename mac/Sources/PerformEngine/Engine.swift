@@ -42,6 +42,11 @@ public final class Engine: @unchecked Sendable {
     }
 
     let h: OpaquePointer  // internal: Lighting.swift uses it
+    /// [zerocopy] The engine's shared frame region (`pe_shared`): the audio thread publishes into it
+    /// after every buffer; reads are in place (seqlock), no call into the engine. Valid until deinit.
+    public let shared: UnsafePointer<PEShared>
+    /// [zerocopy] JSON decodes of engine state on this engine (test hook: no periodic path may decode JSON).
+    public internal(set) var jsonDecodes = 0
 
     /// Starts the audio output (blocks a few ms while it opens).
     public init(_ config: Config = Config()) throws {
@@ -52,6 +57,8 @@ public final class Engine: @unchecked Sendable {
             midi_autoconnect: config.midiAutoconnect)
         guard let h = pe_create(&c) else { throw EngineError.last(PE_ERR_ENGINE) }
         self.h = h
+        guard let s = pe_shared(h) else { pe_destroy(h); throw EngineError.last(PE_ERR_ENGINE) }
+        self.shared = s
     }
 
     deinit { pe_destroy(h) }
@@ -143,9 +150,50 @@ public final class Engine: @unchecked Sendable {
 
     // MARK: state
 
-    /// Per-frame state (fast path): a struct copy, no allocation, never waits on the audio thread.
+    /// Per-frame state (fast path): [zerocopy] copied straight out of the shared region the audio
+    /// thread publishes (inlined seqlock read: no call into the engine, no resolve, no allocation,
+    /// never waits on the audio thread). Leaf views that draw a few fields: `readShared`.
     @inline(__always)
     public func snapshot() -> EngineFrame {
+        var f = PEFrame()
+        _ = pe_shared_copy_frame(shared, &f)
+        return EngineFrame(raw: f)
+    }
+
+    /// [zerocopy] Read fields IN PLACE from the shared region: `body` runs between the seqlock's
+    /// begin / validate and is retried if the audio thread published meanwhile, so it must only
+    /// read (no side effects) and be short. No copy of the whole frame, no call into the engine.
+    @inline(__always)
+    public func readShared<T>(_ body: (UnsafePointer<PESharedData>) -> T) -> T {
+        let seq = UnsafeRawPointer(shared).assumingMemoryBound(to: UInt64.self)
+        let data = (UnsafeRawPointer(shared) + Engine.sharedDataOffset).assumingMemoryBound(to: PESharedData.self)
+        while true {
+            let v = pe_seq_begin(seq)
+            let r = body(data)
+            if pe_seq_valid(seq, v) { return r }
+        }
+    }
+    @usableFromInline static let sharedDataOffset = MemoryLayout<PEShared>.offset(of: \PEShared.d)!
+    @usableFromInline static let decksOffset = MemoryLayout<PESharedData>.offset(of: \PESharedData.frame.decks)!
+    @usableFromInline static let hostTimeOffset = MemoryLayout<PESharedData>.offset(of: \PESharedData.frame.host_time)!
+
+    /// [zerocopy] What a playhead draws for `deck`, read in place (no frame copy).
+    @inline(__always)
+    public func playhead(deck: Int) -> (position: Double, rate: Double, playing: Bool, hostTime: Double) {
+        let i = max(0, min(EngineFrame.maxDecks - 1, deck))
+        return readShared { d in
+            let raw = UnsafeRawPointer(d)
+            let dk = raw + Engine.decksOffset + i * MemoryLayout<PEDeckFrame>.stride
+            return (dk.load(fromByteOffset: MemoryLayout<PEDeckFrame>.offset(of: \PEDeckFrame.position)!, as: Double.self),
+                    dk.load(fromByteOffset: MemoryLayout<PEDeckFrame>.offset(of: \PEDeckFrame.rate)!, as: Double.self),
+                    dk.load(fromByteOffset: MemoryLayout<PEDeckFrame>.offset(of: \PEDeckFrame.playing)!, as: Bool.self),
+                    raw.load(fromByteOffset: Engine.hostTimeOffset, as: Double.self))
+        }
+    }
+
+    /// [zerocopy] The old per-frame path (a call into the engine that resolves + copies). Kept for
+    /// comparison tests; the app reads the shared region.
+    public func snapshotViaCall() -> EngineFrame {
         var f = PEFrame()
         _ = pe_frame(h, &f)
         return EngineFrame(raw: f)
@@ -153,6 +201,7 @@ public final class Engine: @unchecked Sendable {
 
     /// Full state (slow path): MIDI log, output device, errors, paths.
     public func state() throws -> EngineState {
+        jsonDecodes &+= 1; JSONGate.countUngated(#function)
         let json = stateJSON()
         return try EngineState.decoder.decode(EngineState.self, from: Data(json.utf8))
     }
