@@ -305,6 +305,10 @@ pub struct OutputState {
     pub last_event: Option<String>,
     /// Why there is no device right now.
     pub error: Option<String>,
+    /// [perf] Set when the requested buffer was raised to the rate's minimum (show it by the
+    /// buffer picker), e.g. "At 96 kHz Summit needs at least 128 frames (1.3 ms) ...".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub buffer_note: Option<String>,
     /// Audio callback CPU load (render time / buffer duration), smoothed and recent worst.
     pub load: f32,
     pub load_max: f32,

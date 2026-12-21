@@ -808,6 +808,7 @@ impl Engine {
                 switches: o.switches,
                 last_event: o.last_event,
                 error: o.error,
+                buffer_note: o.buffer_note,
                 load: snap.load,
                 load_max: snap.load_max,
             },

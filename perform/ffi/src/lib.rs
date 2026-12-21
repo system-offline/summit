@@ -673,6 +673,13 @@ pub unsafe extern "C" fn pe_string_free(s: *mut c_char) {
 
 // ------------------------------------------------------------------ MIDI
 
+/// [perf] Smallest device buffer (frames) the engine runs at `rate` Hz (128 at 88.2/96 kHz and
+/// up, 32 below). Smaller requests are raised to it; the device picker can hide them.
+#[no_mangle]
+pub extern "C" fn pe_min_buffer_frames(rate: u32) -> u32 {
+    perform_engine::output::min_buffer_frames(rate)
+}
+
 /// Raw MIDI bytes as if from the controller (tests, other transports).
 #[no_mangle]
 pub unsafe extern "C" fn pe_midi_in(h: *const PEEngine, bytes: *const u8, len: usize) -> i32 {

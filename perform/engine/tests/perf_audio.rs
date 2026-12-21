@@ -390,10 +390,11 @@ fn audio_matrix_frames_rates_decks() {
         return;
     }
     let mut at64 = None;
+    let mut at96 = None;
     for &sr in &[44100u32, 48000, 96000] {
         RIG_SR.store(sr, std::sync::atomic::Ordering::Relaxed);
         for &decks in &[4usize, 8] {
-            for &frames in &[32usize, 64, 256, 512] {
+            for &frames in &[32usize, 64, 128, 256, 512] {
                 let s = measure(decks, frames, 3.0);
                 let b = frames as f64 / sr as f64 * 1e6;
                 println!(
@@ -410,6 +411,9 @@ fn audio_matrix_frames_rates_decks() {
                 if sr == 48000 && decks == 8 && frames == 64 {
                     at64 = Some((s.mean, s.p99, b));
                 }
+                if sr == 96000 && decks == 8 && frames == 128 {
+                    at96 = Some((s.mean, s.p99, b));
+                }
             }
         }
     }
@@ -418,6 +422,13 @@ fn audio_matrix_frames_rates_decks() {
     // 64 frames is 1.33 ms: one key-lock burst (~190 µs) is 14 % of it on its own.
     assert!(mean < 0.30 * b, "8 decks @64/48k: mean {mean:.1} µs = {:.1} %", 100.0 * mean / b);
     assert!(p99 < 0.60 * b, "8 decks @64/48k: p99 {p99:.1} µs = {:.1} %", 100.0 * p99 / b);
+    // [perf] 96 kHz runs at ≥ 128 frames (output::min_buffer_frames): the same budget there.
+    let (mean, p99, b) = at96.unwrap();
+    assert!(p99 < 0.60 * b, "8 decks @128/96k: p99 {p99:.1} µs = {:.1} % (mean {mean:.1})", 100.0 * p99 / b);
+    assert_eq!(perform_engine::output::min_buffer_frames(96000), 128);
+    assert_eq!(perform_engine::output::min_buffer_frames(48000), 32);
+    assert!(perform_engine::output::buffer_hint(96000, 64).is_some_and(|h| h.contains("128 frames")));
+    assert!(perform_engine::output::buffer_hint(96000, 128).is_none());
 }
 
 fn rusage() -> libc::rusage {

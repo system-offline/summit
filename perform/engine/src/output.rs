@@ -31,6 +31,33 @@ pub struct OutputInfo {
     /// Why there is no device / why the last switch happened.
     pub error: Option<String>,
     pub last_event: Option<String>,
+    /// [perf] Set when the requested buffer was raised to the rate's minimum (plain English).
+    pub buffer_note: Option<String>,
+}
+
+/// [perf] Smallest device buffer (frames) the engine runs at `rate` Hz. At 88.2/96 kHz and up a
+/// 64-frame callback is 0.67 ms: 8 key-locked decks' stretcher bursts (≈2× the 48 kHz FFT work)
+/// overran it (p99 986 µs). The stretcher's own "split computation" spreads that work but adds
+/// one interval (30 ms) of output latency, which would put key-locked decks 30 ms behind the
+/// rest, so the engine asks for 128 frames there instead (1.33 ms, the same time as 64 at 48 kHz).
+pub fn min_buffer_frames(rate: u32) -> u32 {
+    if rate >= 88_200 {
+        128
+    } else {
+        32
+    }
+}
+
+/// [perf] Why a buffer size is unavailable at `rate` (for the device picker), if it is.
+pub fn buffer_hint(rate: u32, frames: u32) -> Option<String> {
+    let min = min_buffer_frames(rate);
+    (frames < min).then(|| {
+        format!(
+            "At {} kHz Summit needs at least {min} frames ({:.1} ms) so 8 key-locked decks never drop out.",
+            rate as f64 / 1000.0,
+            min as f64 * 1000.0 / rate as f64
+        )
+    })
 }
 
 /// Where the engine's audio goes.
@@ -417,7 +444,18 @@ fn open(shared: &Arc<OutputShared>, core: &SharedCore, sr: u32, want_frames: Opt
         attempts.push((supported.sample_rate(), cpal::BufferSize::Default, None));
     }
     let mut last_err = String::from("no attempt");
-    for (dev_sr, bs, frames) in attempts {
+    for (dev_sr, mut bs, mut frames) in attempts {
+        // [perf] High rates: never below the rate's minimum buffer.
+        let mut note = None;
+        if let (cpal::BufferSize::Fixed(f), cpal::SupportedBufferSize::Range { max, .. }) = (bs, supported.buffer_size()) {
+            let rate = dev_sr.max(sr);
+            let min = min_buffer_frames(rate).min(*max);
+            if f < min {
+                note = buffer_hint(rate, f);
+                bs = cpal::BufferSize::Fixed(min);
+                frames = Some(min);
+            }
+        }
         let config = cpal::StreamConfig { channels, sample_rate: dev_sr, buffer_size: bs };
         let r = match (fmt, pairs.clone()) {
             (cpal::SampleFormat::F32, None) => build::<f32>(&device, &config, core.clone(), sr, shared.clone()),
@@ -436,6 +474,7 @@ fn open(shared: &Arc<OutputShared>, core: &SharedCore, sr: u32, want_frames: Opt
                     buffer_frames: frames,
                     device_sample_rate: Some(dev_sr),
                     resampling: dev_sr != sr,
+                    buffer_note: note,
                     ..Default::default()
                 };
                 return Ok((Live { stream, id }, info));
