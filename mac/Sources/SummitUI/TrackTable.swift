@@ -478,7 +478,7 @@ public struct TrackTable: NSViewRepresentable {
             let playing = t.id == parent.playingID
             if c == .liked {
                 let id = NSUserInterfaceItemIdentifier("like")
-                let b = (tableView.makeView(withIdentifier: id, owner: nil) as? LikeCell) ?? LikeCell(identifier: id)
+                let b = (tableView.makeView(withIdentifier: id, owner: nil) as? LikeCell) ?? TrackCellPool.like()
                 b.configure(liked: t.liked) { [weak self] in
                     guard let self, let t = self.rows.first(where: { $0.id == t.id }) else { return }
                     self.parent.onToggleLike?(t)
@@ -492,7 +492,7 @@ public struct TrackTable: NSViewRepresentable {
                 return v
             }
             let id = NSUserInterfaceItemIdentifier(c.numeric || c == .key || c == .format ? "num" : "text")
-            let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? TextCell) ?? TextCell(identifier: id, numeric: id.rawValue == "num")
+            let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? TextCell) ?? TrackCellPool.text(numeric: id.rawValue == "num")
             let s: String
             switch c {
             case .index: s = String(row + 1)
@@ -515,7 +515,7 @@ public struct TrackTable: NSViewRepresentable {
 
         public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
             let id = NSUserInterfaceItemIdentifier("row")
-            let v = (tableView.makeView(withIdentifier: id, owner: nil) as? IceRowView) ?? { let r = IceRowView(); r.identifier = id; return r }()
+            let v = (tableView.makeView(withIdentifier: id, owner: nil) as? IceRowView) ?? TrackCellPool.row()
             v.playing = rows.indices.contains(row) && rows[row].id == parent.playingID
             return v
         }
