@@ -22,7 +22,11 @@ import SwiftUI
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
-    override func loadView() { view = LightScreenView(model: app, router: router) }
+    override func loadView() {
+        let t0 = CACurrentMediaTime()
+        view = LightScreenView(model: app, router: router)
+        LightScreenView.buildMs.append(("init", (CACurrentMediaTime() - t0) * 1000))
+    }
     private var screen: LightScreenView? { view as? LightScreenView }
     func shellScreenDidShow() { screen?.setScreenActive(true) }
     func shellScreenDidHide() { screen?.setScreenActive(false) }
@@ -51,7 +55,7 @@ import SwiftUI
     private let stageLine = ShellLine()
     private var timeline: KeptHostingView?
     private let timelineLine = ShellLine()
-    private var status: KeptHostingView?
+    private var status: LightStatusView?   // AppKit
     private var panel: LightPanelView?
     private let divider = LightPanelDividerView()
     private let logic = KeptHostingView(rootView: AnyView(EmptyView()))
@@ -84,6 +88,8 @@ import SwiftUI
     static var buildMs: [(String, Double)] = []
     /// The last screen built was built hidden ahead of its first visit (`ShellScreens.prewarm`).
     static var prewarmed = false
+    /// LIGHT_DIAG: the build passes' parts in `buildMs` too.
+    static let diag = ProcessInfo.processInfo.environment["LIGHT_DIAG"] != nil
     /// UI QA diagnostics: when set, each relayout lays the regions out at once and records the slowest (ms).
     static var trace = false
     static var regionMs: [String: Double] = [:]
@@ -101,7 +107,9 @@ import SwiftUI
         addSubview(error); addSubview(errorLine)
         addSubview(deckLine)
         addSubview(column)
+        let ts = CACurrentMediaTime()
         stage = LightStageView(wrap: { [weak self] v in self?.wrap(v) ?? v })
+        if Self.diag { Self.buildMs.append(("init: stage", (CACurrentMediaTime() - ts) * 1000)) }
         column.addSubview(stage); column.addSubview(stageLine); column.addSubview(timelineLine)
         column.uiAnchor("light.stageColumn")
         column.wantsLayer = true
@@ -151,6 +159,7 @@ import SwiftUI
         screenActive = on
         state.active = on
         bar?.setActive(on)   // [aklight2] polls and frame sinks
+        status?.setActive(on)
         decks?.setActive(on)
         guard !on else { return }
         let was = isHidden
@@ -186,7 +195,14 @@ import SwiftUI
                 if !s.screenActive { d.setActive(false) }
                 return d
             }),
-            ("status", { s in s.status = s.region(in: s.column); s.setRoot(s.status); return s.status }),
+            ("status", { s in
+                let v = LightStatusView()
+                s.column.addSubview(v)
+                s.status = v
+                if let c = s.sizeClass { v.narrow = c.narrow }
+                if !s.screenActive { v.setActive(false) }
+                return v
+            }),
             ("timeline", { s in s.timeline = s.region(in: s.column); s.setRoot(s.timeline); return s.timeline }),
             ("panel", { s in
                 let p = LightPanelView(app: s.model, wrap: { [weak s] v in s?.wrap(v) ?? v })
@@ -195,29 +211,47 @@ import SwiftUI
                 if let c = s.sizeClass { p.narrow = c.narrow }
                 return nil
             }),
+            ("stage", { s in s.stage }),   // the stage's first layout (hidden: prewarm) on a pass of its own
+            ("logic", { s in s.logic }),
         ]
-        func run(_ i: Int) {
-            guard i < steps.count else { return }
-            ShellRunLoop.next { [weak self] in
-                guard let self else { return }
-                let t0 = CACurrentMediaTime()
-                // Built ahead of the first visit (prewarm), the screen is hidden: a hidden hosting view doesn't lay out,
-                // so each part gets its first layout here with the screen unhidden for the pass (it ends hidden: never
-                // drawn), and the first visit only shows it.
-                let hidden = self.isHidden
-                if hidden { self.isHidden = false }
-                let h = steps[i].1(self)
-                self.key = nil   // place the new region
-                self.relayout()
-                h?.layoutSubtreeIfNeeded()   // its first layout in this pass (it would be at this pass' commit anyway)
-                if hidden && i == steps.count - 1 { self.layoutSubtreeIfNeeded() }   // the stage and the rest, once
-                if hidden { self.isHidden = true }
-                Self.buildMs.append(((hidden ? "prewarm " : "") + steps[i].0, (CACurrentMediaTime() - t0) * 1000))
-                if i == steps.count - 1 { Self.prewarmed = hidden }
-                run(i + 1)
+        pending = steps
+        runNextStep()
+    }
+
+    /// The build steps still to run (the panel adds its own after the "panel" step).
+    private var pending: [(String, @MainActor (LightScreenView) -> NSView?)] = []
+    private func runNextStep() {
+        guard !pending.isEmpty else { return }
+        ShellRunLoop.next { [weak self] in
+            guard let self, !self.pending.isEmpty else { return }
+            let (name, step) = self.pending.removeFirst()
+            let t0 = CACurrentMediaTime()
+            // Built ahead of the first visit (prewarm), the screen is hidden: a hidden hosting view doesn't lay out,
+            // so each part gets its first layout here with the screen unhidden for the pass (it ends hidden: never
+            // drawn), and the first visit only shows it.
+            let hidden = self.isHidden
+            if hidden { self.isHidden = false }
+            let h = step(self)
+            let t1 = CACurrentMediaTime()
+            if name == "panel", let p = self.panel {
+                self.pending.insert(contentsOf: p.buildSteps.map { n, f in (n, { s in f(p); return p }) }, at: 0)
             }
+            self.key = nil   // place the new region
+            self.relayout()
+            let t2 = CACurrentMediaTime()
+            h?.layoutSubtreeIfNeeded()   // its first layout in this pass (it would be at this pass' commit anyway)
+            if Self.diag {
+                Self.buildMs.append((name + ": make", (t1 - t0) * 1000))
+                Self.buildMs.append((name + ": relayout", (t2 - t1) * 1000))
+                Self.buildMs.append((name + ": layout", (CACurrentMediaTime() - t2) * 1000))
+            }
+            let last = self.pending.isEmpty
+            if hidden && last { self.layoutSubtreeIfNeeded() }   // the stage and the rest, once
+            if hidden { self.isHidden = true }
+            Self.buildMs.append(((hidden ? "prewarm " : "") + name, (CACurrentMediaTime() - t0) * 1000))
+            if last { Self.prewarmed = hidden }
+            self.runNextStep()
         }
-        run(0)
     }
 
     private func region(below v: NSView) -> KeptHostingView {
@@ -259,10 +293,7 @@ import SwiftUI
             h.rootView = wrap(LightTimeline(compact: short)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .uiAnchor("light.timeline"))
-        } else if h === status {
-            h.rootView = wrap(LightStatusLine(narrow: narrow)
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped()
-                .uiAnchor("light.status"))
+
         }
     }
 
@@ -280,7 +311,8 @@ import SwiftUI
         let narrow = size.width < 1000, short = size.height < 640
         if sizeClass == nil || sizeClass! != (narrow, short, size.width) {
             sizeClass = (narrow, short, size.width)
-            for h in [timeline, status] { setRoot(h) }
+            setRoot(timeline)
+            status?.narrow = narrow
             panel?.narrow = narrow
         }
         if k.error != old?.error || k.size.width != old?.size.width {
@@ -357,7 +389,7 @@ import SwiftUI
         let tw = colApplied ?? colW
         set(timeline, CGRect(x: 0, y: hStage + 1, width: tw, height: ht))
         set(timelineLine, CGRect(x: 0, y: hStage + 1 + ht, width: colW, height: 1))
-        set(status, CGRect(x: 0, y: hStage + 2 + ht, width: tw, height: hs))
+        set(status, CGRect(x: 0, y: hStage + 2 + ht, width: colW, height: hs))   // AppKit: live width
         if Self.trace {
             for (n, v) in [("bar", bar), ("decks", decks), ("stage", stage), ("timeline", timeline), ("status", status), ("panel", panel)] as [(String, NSView?)] {
                 guard let v else { continue }

@@ -20,7 +20,7 @@ import SwiftUI
     private var demo = VizDemoSource(venue: .active)
     private var demoBars = LightPixelModel.shared.pixelBars
 
-    // Strip leaves (both variants; the one that fits is placed, the other parked off the strip).
+    // Strip leaves (both variants; the one that fits is placed, the other hidden).
     private var venueFull: LLeafHost!
     private var venueCompact: LLeafHost!
     private var rightFull: LLeafHost!
@@ -184,6 +184,12 @@ import SwiftUI
         // The strip: venue on the left, controls on the right; the compact pair when the full one doesn't fit (what
         // ViewThatFits chose: the row's ideal width ≤ the room inside the 16 pt margins).
         let room = W - 2 * Tokens.s4
+        // The unused pair is hidden (no frames, controls or anchors off the window); the full pair, hidden, is brought
+        // up to date for this measurement (a hidden hosting view doesn't update) and hidden again.
+        if venueFull.isHidden {
+            venueFull.isHidden = false; rightFull.isHidden = false
+            venueFull.layoutSubtreeIfNeeded(); rightFull.layoutSubtreeIfNeeded()
+        }
         let vf = venueFull.intrinsicContentSize, rf = rightFull.intrinsicContentSize
         let gap = Tokens.s3 + Tokens.s2 + Tokens.s3   // spacing, the spacer's minimum, spacing
         let full = vf.width + (vf.width > 0 ? gap : Tokens.s2) + rf.width <= room
@@ -192,7 +198,8 @@ import SwiftUI
         let vs = vOn.intrinsicContentSize, rs = rOn.intrinsicContentSize
         set(vOn, CGRect(x: Tokens.s4, y: ((sh - vs.height) / 2).rounded(), width: vs.width, height: vs.height))
         set(rOn, CGRect(x: W - Tokens.s4 - rs.width, y: ((sh - rs.height) / 2).rounded(), width: rs.width, height: rs.height))
-        for v in [vOff, rOff] { set(v, CGRect(x: -20000, y: 0, width: v.intrinsicContentSize.width, height: v.intrinsicContentSize.height)) }
+        for v in [vOn, rOn] where v.isHidden { v.isHidden = false }
+        for v in [vOff, rOff] where !v.isHidden { v.isHidden = true }
 
         // Overlays (over the strip too, as the SwiftUI ZStack was).
         let top = sh + Tokens.s2
