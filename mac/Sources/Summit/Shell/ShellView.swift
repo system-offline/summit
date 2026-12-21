@@ -37,6 +37,7 @@ import SwiftUI
 
     init(model: AppModel) {
         self.model = model
+        ShellScreens.registerDefaults()
         let st = state
         sidebarHost = KeptHostingView(rootView: AnyView(ShellRegion(state: st) { Sidebar(compact: st.compact) }.modifier(ShellEnvironment(model: model, router: model.router))))
         topBarHost = KeptHostingView(rootView: AnyView(ShellRegion(state: st) { TopBar(sidebarCollapsed: st.collapsed) }.modifier(ShellEnvironment(model: model, router: model.router))))
@@ -417,6 +418,7 @@ final class SidebarDividerView: NSView {
         guard let model, let router else { return }
         if kept.make == nil {
             kept.make = { [model, router] s in AnyView(ScreenHost.screenView(s).modifier(ShellEnvironment(model: model, router: router))) }
+            kept.makeAppKit = { [model, router] s in ShellScreens.factories[s].map { $0(model, router) } }
         }
         let s = router.screen
         let next: Other
@@ -425,7 +427,8 @@ final class SidebarDividerView: NSView {
             next = .elsewhere(e.id)
         } else if model.library.state.isLoaded || s == .controllers || s == .settings {
             let slot = KeepAlive.slot(s)
-            if KeepAlive.screens.contains(slot) { keptSlot = slot; next = .none } else { next = .screen(s) }
+            // AppKit screens (ShellScreens) are always kept; SwiftUI ones per KeepAlive.
+            if KeepAlive.screens.contains(slot) || ShellScreens.has(slot) { keptSlot = slot; next = .none } else { next = .screen(s) }
         } else {
             next = .gate
         }

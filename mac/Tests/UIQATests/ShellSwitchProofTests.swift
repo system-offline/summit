@@ -120,5 +120,41 @@ extension UIQA {
         }
         }
     }
+
+    final class ProbeController: NSViewController, ShellScreenController {
+        var shows = 0, hides = 0
+        override func loadView() { view = NSView(); view.uiAnchor("probe.screen") }
+        func shellScreenDidShow() { shows += 1 }
+        func shellScreenDidHide() { hides += 1 }
+    }
+
+    /// The registration API for AppKit screens: hosted with no SwiftUI ancestor, kept, show / hide announced, and the
+    /// switch to it costs the shell's part only.
+    @Test func appKitScreensRegisterAndSwitchWithinAFrame() async throws {
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        let probe = ProbeController()
+        ShellScreens.register(.sync) { _, _ in probe }
+        defer { ShellScreens.unregister(.sync) }
+        let app = AppModel(route: Route(.settings), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close() }
+        h.pump(0.5)
+        app.router.go(.sync); h.pump(0.2)
+        var v: NSView? = probe.view.superview
+        while let x = v { #expect(!(x is NSHostingView<AnyView>), "an AppKit screen under a hosting view: \(type(of: x))"); v = x.superview }
+        #expect(h.frame("probe.screen") == h.frame("shell.main"))
+        var times: [Double] = []
+        for _ in 0..<5 {
+            app.router.go(.settings); _ = ScreenRevisitTests.settle(h); h.pump(0.1)
+            app.router.go(.sync); times.append(ScreenRevisitTests.settle(h)); h.pump(0.1)
+        }
+        #expect(probe.shows == 6 && probe.hides == 5, "shows \(probe.shows) hides \(probe.hides)")
+        let worst = times.max() ?? 0
+        print("[shell] AppKit screen switch ms: \(times.map { String(format: "%.2f", $0 * 1000) }.joined(separator: ", "))")
+        #expect(worst < (Self.optimized ? Self.frameBudget : 0.05), "AppKit screen switch \(worst * 1000) ms")
+        }
+    }
 }
 }
