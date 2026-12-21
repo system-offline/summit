@@ -27,7 +27,7 @@ extension UIQA {
                 return nil
             }
             var problems: [String] = []
-            let screens: [Screen] = [.library, .playlists, .lighting, .search, .controllers, .perform, .library, .lighting]
+            let screens: [Screen] = [.library, .playlists, .discover, .lighting, .search, .map, .controllers, .settings, .perform, .discover, .search, .library, .lighting]   // AppKit + SwiftUI (veiled KeptHostingView) screens
             for s in screens {
                 app.router.go(s); h.pump(0.5)
                 guard let c = container() else { problems.append("no kept-screens container"); break }

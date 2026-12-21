@@ -100,8 +100,11 @@ struct KeptScreensHost: NSViewRepresentable {
                 var o: Any? = e
                 for _ in 0..<64 {
                     if let v = o as? NSView { return veiled.contains { v.isDescendant(of: $0) } }
-                    guard let el = o as? NSAccessibilityElementProtocol else { return false }
-                    o = el.accessibilityParent()
+                    // SwiftUI's accessibility nodes (a veiled KeptHostingView's) are private NSObjects, not
+                    // NSAccessibilityElementProtocol: ask any object for its parent.
+                    if let el = o as? NSAccessibilityElementProtocol { o = el.accessibilityParent(); continue }
+                    guard let obj = o as? NSObject, obj.responds(to: #selector(getter: NSAccessibilityProtocol.accessibilityParent)) else { return false }
+                    o = obj.value(forKey: "accessibilityParent")
                 }
                 return false
             }

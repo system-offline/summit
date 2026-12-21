@@ -63,6 +63,20 @@ run_shard() {
   ln -s "$helper" "$tmp/$name"
   env ${LINT:+SUMMIT_UILINT=1} SUMMIT_UIQA=1 SUMMIT_UIQA_PRIVATE_PREFS=1 SUMMIT_REAL_HOME="$HOME" \
     "$tmp/$name" --test-bundle-path "$bin" "$@" "${skips[@]}" "${extra[@]}" "$bin" --testing-library swift-testing > "$tmp/${name#summit-uiqa-$$-}.log" 2>&1
+  local rc=$? log="$tmp/${name#summit-uiqa-$$-}.log"
+  # [int] A test process that exits early (a stray event quitting the app: exit 0 mid-run) must not read as passed:
+  # require swift-testing's final summary and a result for every test that started.
+  local started finished
+  started=$(grep -acE '^. Test .* started\.' "$log"); finished=$(grep -acE '^. Test .* (passed|failed|skipped)' "$log")
+  if ! grep -aqE 'Test run with [0-9]+ tests? (passed|failed)' "$log"; then
+    echo "uiqa: the test process ended (status $rc) before the run's final summary: $started tests started, $finished finished" | tee -a "$log" >&2
+    return 1
+  fi
+  if [ "$finished" -lt "$started" ]; then
+    echo "uiqa: $started tests started but only $finished finished" | tee -a "$log" >&2
+    return 1
+  fi
+  return $rc
 }
 
 t0=$(date +%s)
