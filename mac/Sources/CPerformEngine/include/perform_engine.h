@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define PE_ABI_VERSION 2
+#define PE_ABI_VERSION 3 /* [zerocopy] 3: pe_shared (PEShared region) */
 
 #define PE_OK 0
 #define PE_ERR_NULL (-1)   /* null handle */
@@ -194,6 +194,97 @@ int32_t pe_frame(const PEEngine *h, PEFrame *out);
 /* Full state JSON (MIDI log, output device, errors, paths; see DESIGN.md). Free with
  * pe_string_free. ~2 µs + allocation: a few times a second is plenty. */
 char *pe_state_json(const PEEngine *h);
+/* ------------------------------------------------------------------ [zerocopy] shared frame region
+ * The audio thread publishes the resolved per-frame state (the same values pe_frame returns) and the
+ * FX panel state into one seqlock-guarded block after every audio buffer. The UI reads the fields
+ * it draws IN PLACE (no call, no copy of the whole struct, no JSON):
+ *
+ *     const PEShared *s = pe_shared(h);          // once; valid until pe_destroy
+ *     uint64_t v; double pos;
+ *     do { v = pe_seq_begin(&s->seq); pos = s->d.frame.decks[0].position; } while (!pe_seq_valid(&s->seq, v));
+ *
+ * Writer (audio thread): seq odd (relaxed); release fence; data; seq even (release). Reader: acquire
+ * load until even; read; acquire fence; relaxed reload == v. Correct on arm64 (no locks, no waits on
+ * the audio thread; a reader retries only if it overlapped a write of ~2 KB). */
+#define PE_FX_UNITS 3
+typedef struct {
+    uint8_t kind; /* pe_fx_kind_name(kind) */
+    uint8_t channel; /* 0..PE_DECKS-1 deck, PE_FX_MASTER master */
+    uint8_t part; /* stem bits: 1 vocals, 2 drums, 4 bass, 8 inst; 0 = whole channel */
+    bool on;
+    bool active;
+    bool needs_stems;
+    bool locked;
+    uint8_t _pad;
+    double beats;
+    double ms;
+    double depth;
+    double bpm;
+    double time_ms;
+} PEFxUnit;
+
+typedef struct {
+    PEFxUnit units[PE_FX_UNITS];
+    uint8_t colour_kind; /* pe_fx_colour_name(colour_kind) */
+    bool colour_active[PE_DECKS];
+    uint8_t _pad[7];
+    double colour_value[PE_DECKS];
+} PEFxFrame;
+
+typedef struct {
+    PEFrame frame;
+    PEFxFrame fx;
+} PESharedData;
+
+typedef struct {
+    uint64_t seq; /* odd while a write is in progress; read only through pe_seq_begin / pe_seq_valid */
+    PESharedData d;
+} PEShared;
+
+const PEShared *pe_shared(const PEEngine *h);
+/* Static names for PEFxUnit.kind / PEFxFrame.colour_kind; NULL when out of range. Do not free. */
+const char *pe_fx_kind_name(uint32_t i);
+const char *pe_fx_colour_name(uint32_t i);
+
+/* Seqlock read helpers (inlined into the caller: no library call). */
+static inline uint64_t pe_seq_begin(const uint64_t *seq) {
+    for (;;) {
+        uint64_t v = __atomic_load_n(seq, __ATOMIC_ACQUIRE);
+        if ((v & 1) == 0) return v;
+#if defined(__aarch64__)
+        __asm__ __volatile__("yield");
+#endif
+    }
+}
+static inline bool pe_seq_valid(const uint64_t *seq, uint64_t v) {
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return __atomic_load_n(seq, __ATOMIC_RELAXED) == v;
+}
+/* Copy the whole region's data (for callers that keep a value). Returns the version read. */
+static inline uint64_t pe_shared_copy(const PEShared *s, PESharedData *out) {
+    uint64_t v;
+    do {
+        v = pe_seq_begin(&s->seq);
+        __builtin_memcpy(out, (const void *)&s->d, sizeof(PESharedData));
+    } while (!pe_seq_valid(&s->seq, v));
+    return v;
+}
+static inline uint64_t pe_shared_copy_frame(const PEShared *s, PEFrame *out) {
+    uint64_t v;
+    do {
+        v = pe_seq_begin(&s->seq);
+        __builtin_memcpy(out, (const void *)&s->d.frame, sizeof(PEFrame));
+    } while (!pe_seq_valid(&s->seq, v));
+    return v;
+}
+static inline uint64_t pe_shared_copy_fx(const PEShared *s, PEFxFrame *out) {
+    uint64_t v;
+    do {
+        v = pe_seq_begin(&s->seq);
+        __builtin_memcpy(out, (const void *)&s->d.fx, sizeof(PEFxFrame));
+    } while (!pe_seq_valid(&s->seq, v));
+    return v;
+}
 
 /* [fx] Beat FX units (FX1, FX2, PAD FX) and colour FX as JSON (cheap). Free with pe_string_free.
  * {"units":[{"kind","beats","ms","depth","on","channel" (0..3 deck, 4 master),"part" (bits 1 vocals,

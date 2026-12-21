@@ -17,7 +17,7 @@ use std::ptr;
 use perform_engine::state::{host_seconds, host_ticks, Frame};
 use perform_engine::{Command, Engine, EqBand, HeadphoneMode, HotcueAction, JogMode, OutputConfig};
 
-pub const PE_ABI_VERSION: u32 = 2; // [perf] 2: PE_DECKS 8, PE_FX_MASTER 255
+pub const PE_ABI_VERSION: u32 = 3; // [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region)
 
 pub const PE_OK: i32 = 0;
 pub const PE_ERR_NULL: i32 = -1;
@@ -33,6 +33,8 @@ pub struct PEEngine {
     light: std::sync::Mutex<lighting::LightState>,
     /// [rec] Mix recording + tracklist (pe_rec_*, record.rs).
     rec: perform_engine::record::RecordHub,
+    /// [zerocopy] The shared frame region the audio thread publishes into (`pe_shared`).
+    shared: std::sync::Arc<shared::Region>,
 }
 
 impl Drop for PEEngine {
@@ -78,6 +80,7 @@ pub mod fidelity; // [fidelity] pe_fidelity_json / pe_fidelity_set_source (the f
 #[cfg(feature = "stems")]
 pub mod stems;
 pub mod codec; // [codec] pe_codec_info: decoder / gapless trim per file (why views)
+pub mod shared; // [zerocopy] the shared frame region (pe_shared): in-place UI reads, no JSON
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -367,7 +370,9 @@ pub unsafe extern "C" fn pe_create(cfg: *const PEConfig) -> *mut PEEngine {
             Ok(engine) => {
                 clear_error();
                 let engine = std::sync::Arc::new(engine);
+                let shared = shared::install(&engine); // [zerocopy]
                 Box::into_raw(Box::new(PEEngine {
+                    shared,
                     rec: perform_engine::record::RecordHub::new(&engine), // [rec]
                     engine,
                     #[cfg(feature = "lighting")]
@@ -617,6 +622,29 @@ pub fn to_frame(f: &Frame) -> PEFrame {
         host_time: if s.host_ticks == 0 { 0.0 } else { host_seconds(s.host_ticks) },
         seq: s.seq,
     }
+}
+
+/// [zerocopy] The shared frame region (`PEShared`): the audio thread publishes `PEFrame` + `PEFxFrame`
+/// into it after every buffer; read fields in place between `pe_seq_begin` / `pe_seq_valid` (header).
+/// Valid until `pe_destroy`. NULL for a NULL handle.
+#[no_mangle]
+pub unsafe extern "C" fn pe_shared(h: *const PEEngine) -> *const shared::Region {
+    if h.is_null() {
+        return ptr::null();
+    }
+    std::sync::Arc::as_ptr(&(*h).shared)
+}
+
+/// [zerocopy] Name of FX kind `i` (`PEFxUnit.kind`), static; NULL when out of range.
+#[no_mangle]
+pub extern "C" fn pe_fx_kind_name(i: u32) -> *const c_char {
+    guard_val(ptr::null(), || shared::fx_kind_name(i as usize).map(|c| c.as_ptr()).unwrap_or(ptr::null()))
+}
+
+/// [zerocopy] Name of colour FX kind `i` (`PEFxFrame.colour_kind`), static; NULL when out of range.
+#[no_mangle]
+pub extern "C" fn pe_fx_colour_name(i: u32) -> *const c_char {
+    guard_val(ptr::null(), || shared::colour_name(i as usize).map(|c| c.as_ptr()).unwrap_or(ptr::null()))
 }
 
 /// Full state JSON (DESIGN.md): MIDI log, output device, errors, paths. Free with `pe_string_free`.

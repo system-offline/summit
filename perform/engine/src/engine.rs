@@ -83,14 +83,7 @@ struct DeckMeta {
 }
 
 
-/// [perf] What a frame read needs of a deck's load metadata (Copy, published lock-free).
-#[derive(Clone, Copy, Default)]
-struct MetaLite {
-    status: DeckStatus,
-    gen: u64,
-    load_ms: f64,
-    duration: f64,
-}
+use crate::frame_pub::MetaLite;
 
 type MetaArr = [DeckMeta; crate::command::DECKS];
 
@@ -98,7 +91,7 @@ type MetaArr = [DeckMeta; crate::command::DECKS];
 /// frame-relevant part to a seqlock when it drops, so `Engine::frame` never takes the mutex.
 struct MetaCell {
     m: Mutex<MetaArr>,
-    lite: crate::seqlock::SeqLock<[MetaLite; crate::command::DECKS]>,
+    lite: Arc<crate::frame_pub::FramePub>,
 }
 
 struct MetaGuard<'a> {
@@ -107,19 +100,19 @@ struct MetaGuard<'a> {
 }
 
 impl MetaCell {
-    fn new(v: MetaArr) -> MetaCell {
-        let c = MetaCell { m: Mutex::new(v), lite: crate::seqlock::SeqLock::new(Default::default()) };
+    fn new(v: MetaArr, lite: Arc<crate::frame_pub::FramePub>) -> MetaCell {
+        let c = MetaCell { m: Mutex::new(v), lite };
         drop(c.lock());
         c
     }
     fn lock(&self) -> std::sync::LockResult<MetaGuard<'_>> {
         match self.m.lock() {
-            Ok(g) => Ok(MetaGuard { g, lite: &self.lite }),
-            Err(p) => Err(std::sync::PoisonError::new(MetaGuard { g: p.into_inner(), lite: &self.lite })),
+            Ok(g) => Ok(MetaGuard { g, lite: &self.lite.meta }),
+            Err(p) => Err(std::sync::PoisonError::new(MetaGuard { g: p.into_inner(), lite: &self.lite.meta })),
         }
     }
     fn read_lite(&self) -> [MetaLite; crate::command::DECKS] {
-        self.lite.read()
+        self.lite.meta.read()
     }
 }
 
@@ -310,11 +303,12 @@ impl Engine {
             .map_err(|_| "audio output did not start".to_string())??;
 
         let snap = handle.snap_shared.clone();
+        let frame_pub = handle.frame_pub.clone();
         let inner = Arc::new(Inner {
             sr,
             core: Mutex::new(handle),
             snap,
-            meta: MetaCell::new(std::array::from_fn(|_| DeckMeta { status: "empty", ..Default::default() })),
+            meta: MetaCell::new(std::array::from_fn(|_| DeckMeta { status: "empty", ..Default::default() }), frame_pub.clone()),
             mapper: Mutex::new(Mapper::new()),
             output: output.clone(),
             stop: AtomicBool::new(false),
@@ -687,42 +681,8 @@ impl Engine {
     /// live read as empty), without allocation or JSON. Never waits on the audio thread; it takes
     /// two short engine mutexes that other threads only hold for microseconds.
     pub fn frame(&self) -> Frame {
-        let mut snap = self.inner.snapshot();
-        let mut f = Frame { sample_rate: self.inner.sr, ..Default::default() };
-        {
-            let meta = self.inner.meta.read_lite(); // [perf] lock-free
-            for i in 0..crate::command::DECKS {
-                let m = &meta[i];
-                let s = &mut snap.decks[i];
-                let mut status = m.status;
-                if status == DeckStatus::Ready && s.gen != m.gen {
-                    status = DeckStatus::Loading;
-                }
-                let live = s.gen == m.gen && s.loaded;
-                if !live {
-                    s.duration = m.duration;
-                    s.position = 0.0;
-                    s.playing = false;
-                    s.running = false;
-                    s.cue_point = 0.0;
-                    s.hotcues = [f64::NAN; 8];
-                    s.loop_start = f64::NAN;
-                    s.loop_end = f64::NAN;
-                    s.beat_offset = 0.0;
-                    s.bpm = 0.0;
-                    s.scratch = false;
-                    s.has_dynamic = false;
-                    s.beat = f64::NAN;
-                    s.local_bpm = 0.0;
-                    s.sync_error_ms = f64::NAN;
-                }
-                f.status[i] = status;
-                f.load_gen[i] = m.gen;
-                f.load_ms[i] = m.load_ms;
-            }
-        }
-        f.snap = snap;
-        f
+        // [perf] both reads lock-free
+        crate::frame_pub::resolve(self.inner.snapshot(), &self.inner.meta.read_lite(), self.inner.sr)
     }
 
     pub fn state(&self) -> State {
@@ -987,3 +947,13 @@ impl Engine {
     }
 }
 
+
+// ------------------------------------------------------------------ [zerocopy] resolved-frame publisher
+
+impl Engine {
+    /// Install the audio thread's resolved-frame hook (once per engine; false if one is set).
+    /// The hook runs on the audio thread after every snapshot: it must not allocate, lock or block.
+    pub fn set_frame_hook(&self, h: crate::frame_pub::FrameHook) -> bool {
+        self.inner.meta.lite.set_hook(h)
+    }
+}

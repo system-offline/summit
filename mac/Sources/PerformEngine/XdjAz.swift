@@ -126,6 +126,9 @@ extension Engine {
     public func takeControllerEvents() -> [ControllerEvent] {
         guard let p = pe_controller_events_json(h) else { return [] }
         defer { pe_string_free(p) }
+        // [zerocopy] the common case (nothing happened) decodes nothing
+        if p[0] == 0x5B, p[1] == 0x5D, p[2] == 0 { return [] }
+        jsonDecodes &+= 1
         guard let arr = try? JSONSerialization.jsonObject(with: Data(String(cString: p).utf8)) as? [[String: Any]]
         else { return [] }
         return arr.compactMap { e in
