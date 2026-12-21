@@ -49,7 +49,10 @@ extension PKLabel {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    private func w(_ k: Int) -> CGFloat { PKFont.width(options[k].uppercased(), font, kern: 1.2) + 1.2 + 16 }
+    /// [aklight] Added to each cell's tracked text (1.2 matches the bar's SwiftUI; the stage strip's Segmented
+    /// measured 0: PKFont.width already counts the trailing tracking).
+    var cellExtra: CGFloat = 1.2 { didSet { if cellExtra != oldValue { needsDisplay = true } } }
+    private func w(_ k: Int) -> CGFloat { PKFont.width(options[k].uppercased(), font, kern: 1.2) + cellExtra + 16 }
     private func line(after k: Int) -> Bool { k < options.count - 1 && k + 1 != selected && k != selected }
     /// Cells (x, width) in order.
     private var cells: [(CGFloat, CGFloat)] {
@@ -135,7 +138,9 @@ extension PKLabel {
         if !f.title.isEmpty { w += (f.icon != nil ? labelGap : 0) + PKFont.width(f.title.uppercased(), font, kern: 1) + 1 }
         return ceil(w) + 16
     }
-    var idealWidth: CGFloat { Self.width(face) }
+    /// [aklight] Added to `idealWidth` (the stage strip's Plan button measured 1.5 pt narrower than the bar's).
+    var widthAdjust: CGFloat = 0
+    var idealWidth: CGFloat { Self.width(face) + widthAdjust }
 
     override func draw(_ r: NSRect) {
         let f = face

@@ -59,6 +59,8 @@ import SwiftUI
     private var panel: LightPanelView?
     private let divider = LightPanelDividerView()
     private let logic = KeptHostingView(rootView: AnyView(EmptyView()))
+    private var behaviour: LightScreenBehaviour?
+    private var linkHost: LightDisplayLinkHost.HostView?
     private let overlay = KeptHostingView(rootView: AnyView(EmptyView()))
 
     private var observation: ShellObservation?
@@ -157,6 +159,8 @@ import SwiftUI
     func setScreenActive(_ on: Bool) {
         screenActive = on
         state.active = on
+        behaviour?.setActive(on)
+        linkHost?.setActive(on)
         bar?.setActive(on)   // [aklight2] polls and frame sinks
         status?.setActive(on)
         decks?.setActive(on)
@@ -182,10 +186,18 @@ import SwiftUI
         // [aklight2] A step returning `more` runs again on the next pass. Built hidden (prewarm), the bar and the deck
         // row come in small pieces: LightPrewarm's first-touch atoms, then one control group / deck per pass.
         let steps: [(String, @MainActor (LightScreenView) -> (NSView?, Bool))] = [
-            ("logic", { s in   // the screen's behaviour (sheets, shown / hidden) first
-                s.logic.rootView = s.wrap(Color.clear.frame(width: 1, height: 1)
-                    .background(LightDisplayLinkHost().frame(width: 1, height: 1))
-                    .modifier(LightScreenLogic()))
+            ("logic", { s in   // the screen's behaviour (AppKit observations) and the display-link claim
+                let b = LightScreenBehaviour(app: s.model)
+                s.behaviour = b
+                let link = LightDisplayLinkHost.HostView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+                link.setActive(s.screenActive)   // before it reaches the window: no claim while built hidden
+                s.addSubview(link, positioned: .below, relativeTo: s.logic)
+                s.linkHost = link
+                b.setActive(s.screenActive)
+                return (nil, false)
+            }),
+            ("sheet", { s in   // the Generate sheet's 1 pt SwiftUI host
+                s.logic.rootView = s.wrap(LightGenerateSheetHost())
                 return (s.logic, false)
             }),
             ("bar", { s in   // [aklight2] AppKit
@@ -534,10 +546,11 @@ final class LightPanelDividerView: NSView {
             p.frame = CGRect(x: 0, y: 0, width: 420, height: 700)
             p.layoutSubtreeIfNeeded()
         }
-        // The stage strip's SwiftUI types (their first instance is most of a strip leaf's cost).
+        // The stage strip and the Off card's SwiftUI types (first instances).
         let c = LightStageControls()
-        for (n, v) in [("strip", AnyView(LStageStripControls(controls: c, compact: false))), ("strip·", AnyView(LStageStripControls(controls: c, compact: true))),
-                       ("venue", AnyView(LStageVenue(controls: c, compact: false))), ("off card", AnyView(LightOffCard().frame(width: 452)))] {
+        t("strip") { let v = LStageStripView(controls: c); v.frame = CGRect(x: 0, y: 0, width: 900, height: 38); v.layoutSubtreeIfNeeded()
+            if let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: r) } }
+        for (n, v) in [("off card", AnyView(LightOffCard().frame(width: 452)))] {
             t(n) {
                 let h = NSHostingView(rootView: v.environment(\.screenActive, false).environment(\.uiAnchorsOff, true))
                 h.frame = CGRect(x: 0, y: 0, width: 600, height: 40); h.layoutSubtreeIfNeeded(); _ = h.fittingSize
