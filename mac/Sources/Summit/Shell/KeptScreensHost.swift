@@ -42,6 +42,37 @@ struct KeptScreensHost: NSViewRepresentable {
             NSView.veiled(v, on)
             if on, let w = window, let fr = w.firstResponder as? NSView, fr.isDescendant(of: v) { w.makeFirstResponder(nil) }
         }
+
+        /// [int] Keyboard focus never rests in a veiled screen: views there are not hidden, so the key-view loop (Tab /
+        /// Shift-Tab) and `makeFirstResponder` would happily land in one. Watching the window's first responder, a landing
+        /// inside a veiled screen moves on along the loop (backwards for Shift-Tab) to the first view outside, or to none.
+        private var focusWatch: NSKeyValueObservation?
+        private var refocusing = false
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            focusWatch = nil
+            guard Self.softHide, let w = window else { return }
+            focusWatch = w.observe(\.firstResponder, options: [.new]) { [weak self] w, _ in
+                MainActor.assumeIsolated { self?.focusChanged(w) }
+            }
+        }
+        func inVeiledScreen(_ v: NSView) -> Bool {
+            subviews.contains { NSView.isVeiled($0) && v.isDescendant(of: $0) }
+        }
+        private func focusChanged(_ w: NSWindow) {
+            guard !refocusing, let fr = w.firstResponder as? NSView, inVeiledScreen(fr) else { return }
+            let e = NSApp.currentEvent
+            let back = e?.type == .keyDown && e?.keyCode == 48 && e?.modifierFlags.contains(.shift) == true
+            var v: NSView? = fr
+            for _ in 0..<5_000 {
+                guard let x = v, inVeiledScreen(x) else { break }
+                let n = back ? x.previousValidKeyView : x.nextValidKeyView
+                v = (n === fr) ? nil : n
+            }
+            refocusing = true
+            defer { refocusing = false }
+            w.makeFirstResponder(v.flatMap { inVeiledScreen($0) ? nil : $0 })
+        }
         override func hitTest(_ point: NSPoint) -> NSView? {
             guard Self.softHide else { return super.hitTest(point) }
             guard !isHidden, frame.contains(point) else { return nil }
@@ -50,6 +81,24 @@ struct KeptScreensHost: NSViewRepresentable {
                 if let h = v.hitTest(convert(p, to: v.superview)) { return h }
             }
             return self
+        }
+        /// [int] A veiled screen's root is not an accessibility element (a plain NSView is ignored), so AppKit flattens its
+        /// descendants into ours and its `accessibilityHidden` never applies: VoiceOver and the UI lint saw every kept
+        /// screen's controls on top of the shown one. Drop anything inside a veiled screen here.
+        override func accessibilityChildren() -> [Any]? {
+            guard Self.softHide, let all = super.accessibilityChildren() else { return super.accessibilityChildren() }
+            let veiled = subviews.filter { NSView.isVeiled($0) }
+            guard !veiled.isEmpty else { return all }
+            func inside(_ e: Any) -> Bool {
+                var o: Any? = e
+                for _ in 0..<64 {
+                    if let v = o as? NSView { return veiled.contains { v.isDescendant(of: $0) } }
+                    guard let el = o as? NSAccessibilityElementProtocol else { return false }
+                    o = el.accessibilityParent()
+                }
+                return false
+            }
+            return all.filter { !inside($0) }
         }
         override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
         override func invalidateIntrinsicContentSize() {}
@@ -266,11 +315,13 @@ struct ScreenFillLayout: Layout {
         registerLibrary()   // [aklib] Library + Liked
         registerSearch()   // [aksearch] Search
         registerControllers()   // [akdecks] Controllers
-        ShellScreens.register(.playlists) { app, router in PlaylistsPrewarm.take(app) ?? PlaylistsViewController(app: app, router: router) }   // [akplaylists]
-        prewarmers = [{ app, router, container in PlaylistsPrewarm.schedule(app: app, router: router, container: container, after: 0) }]   // [akplaylists]
+        // [akplaylists] Built ahead in the real window, hidden under the shown screen (`ahead`): the first visit is a
+        // visibility toggle. (An off-screen prewarm window cost more to move the screen out of than a cold build.)
+        ShellScreens.register(.playlists) { PlaylistsViewController(app: $0, router: $1) }
         // [int] Built ahead, in this order: Lighting (aklight: its parts then come one `Prewarm.next` pass each), Library
-        // (aklib), Search (aksearch), Perform (when launch shows another screen). Playlists warms itself (above).
-        ahead = [.lighting, .library, .search, .perform, .controllers].filter { has($0) }   // [akdecks] + Controllers
+        // (aklib), Search (aksearch), Playlists (akplaylists: its lists then grow in, `Prewarm` steps), Perform (when
+        // launch shows another screen), Controllers (akdecks).
+        ahead = [.lighting, .library, .search, .playlists, .perform, .controllers].filter { has($0) }
     }
 }
 

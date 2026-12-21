@@ -147,14 +147,54 @@ final class MapModel {
 
     private func rebuildTaxonomy() {
         selectionClustersCache = nil
-        let names = ClusterNames.make(library, space: space, familyNames: familyNames[space] ?? [:],
+        let key = taxonomyKey()
+        let names: ClusterNames
+        if let p = preparedNames, p.key == key { names = p.names } else {
+            names = ClusterNames.make(library, space: space, familyNames: familyNames[space] ?? [:],
                                       clusterNames: clusterNames[space] ?? [:], region: MapStr.region)
+        }
+        preparedNames = nil
         taxonomy = MapTaxonomy(names: names, clusters: library.clusters[space] ?? [])
+    }
+
+    // [aksearch] The first sync names every region (ClusterNames over every track: ~13 ms on the main thread, in the
+    // first show's frame). Built ahead while the screen is hidden: the names are worked out off the main thread and
+    // the first sync picks them up if nothing they depend on changed meanwhile.
+    @ObservationIgnored private var preparedNames: (key: String, names: ClusterNames)?
+    @ObservationIgnored private var preparing = false
+    private func taxonomyKey() -> String {
+        "\(library.revision)|\(space)|\(TrackGenres.shared.revision)|\(MapStr.region)|\(familyNames[space] ?? [:])|\(clusterNames[space] ?? [:])"
+    }
+    func prepareAhead() {
+        guard library.state.isLoaded, revision != library.revision, !preparing else { return }
+        if library.spaces[space] == nil { space = library.spaces[library.defaultSpace] != nil ? library.defaultSpace : library.spaceList.first?.key ?? space }
+        let genres = TrackGenres.shared
+        genres.ensure(library)
+        let key = taxonomyKey()
+        let clusters = library.clusters[space] ?? [], families = library.families[space] ?? []
+        let trackClusters = library.spaces[space]?.c ?? [], tracks = library.tracks, byID = genres.byID
+        let fam = familyNames[space] ?? [:], cl = clusterNames[space] ?? [:], region = MapStr.region
+        preparing = true
+        nonisolated(unsafe) weak var me = self   // only touched back on the main thread
+        DispatchQueue.global(qos: .utility).async {
+            let names = ClusterNames(clusters: clusters, families: families, trackClusters: trackClusters,
+                                     trackGenres: tracks.map { byID[$0.id] }, familyNames: fam, clusterNames: cl, region: region)
+            // Back on the main run loop in common modes (a main-queue hop waits out nested run loops and tracking).
+            RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated {
+                guard let self = me else { return }
+                self.preparing = false
+                guard self.taxonomyKey() == key else { self.prepareAhead(); return }   // genres arrived meanwhile: again
+                self.preparedNames = (key, names)
+                // The rest of the first sync (positions, colours, labels) as an idle step, while still hidden.
+                Prewarm.next("map sync") { [weak self] in self?.sync() }
+            }
+            }
+        }
     }
 
     /// Track genres arrived (or the language changed): rename the regions.
     func namesChanged() {
-        guard revision >= 0 else { return }
+        guard revision >= 0 else { prepareAhead(); return }
         applyNames()
     }
 
