@@ -4,6 +4,7 @@ import QuartzCore
 import SwiftUI
 import Testing
 import SummitKit
+import SummitUI
 @testable import Summit
 
 /// [zerolag] The user's bar: "menus and everything scroll absolutely seamlessly, ZERO lag in ANY part of the UI.
@@ -557,6 +558,7 @@ final class ZLRun {
                                 o.y = max(y0, min(o.y + dy, doc.frame.height - clip.bounds.height))
                                 clip.scroll(to: o); sv.reflectScrolledClipView(clip)
                                 far = max(far, abs(o.y - y0))
+                                if ProcessInfo.processInfo.environment["AKLIB_LAYERS"] != nil { LayerCensus.tick(sv) }   // [aklib] render-side census
                                 return nil
                             }))
                             t += 1.0 / 120; k += 1; if k > 72 { v *= 0.9 }
@@ -766,5 +768,36 @@ final class ZLRun {
         #else
         return true
         #endif
+    }
+}
+
+
+/// [aklib] AKLIB_LAYERS=1: per driven-scroll frame, what the scrolled list hands the render server: layers under the
+/// scroll view, which aren't opaque, which need offscreen passes (mask, cornerRadius + masksToBounds, shadow), and
+/// how many row views drew. Printed as a summary at each 60th frame.
+@MainActor enum LayerCensus {
+    static var frames = 0, lastDraws = 0
+    static var drawsPerFrame: [Int] = []
+    static func tick(_ sv: NSScrollView) {
+        frames += 1
+        let d = TrackRowStats.draws
+        drawsPerFrame.append(d - lastDraws); lastDraws = d
+        guard frames % 60 == 0, let root = sv.layer else { return }
+        var total = 0, nonOpaque = 0, masks = 0, clipsRound = 0, shadows = 0
+        var kinds: [String: Int] = [:]
+        func walk(_ l: CALayer) {
+            total += 1
+            if !l.isOpaque, l.contents != nil || l.delegate != nil { nonOpaque += 1 }
+            if l.mask != nil { masks += 1 }
+            if l.masksToBounds, l.cornerRadius > 0 { clipsRound += 1 }
+            if l.shadowOpacity > 0 { shadows += 1 }
+            let k = l.delegate.map { String(describing: type(of: $0)) } ?? String(describing: type(of: l))
+            kinds[k, default: 0] += 1
+            for s in l.sublayers ?? [] { walk(s) }
+        }
+        walk(root)
+        let top = kinds.sorted { $0.value > $1.value }.prefix(8).map { "\($0.key) \($0.value)" }.joined(separator: ", ")
+        let recent = drawsPerFrame.suffix(60)
+        print("layers: frame \(frames): \(total) layers, \(nonOpaque) not opaque, \(masks) masks, \(clipsRound) round clips, \(shadows) shadows; row draws/frame avg \(String(format: "%.2f", Double(recent.reduce(0, +)) / Double(max(1, recent.count)))) max \(recent.max() ?? 0); \(top)")
     }
 }

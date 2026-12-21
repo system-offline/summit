@@ -484,13 +484,13 @@ public struct TrackTable: NSViewRepresentable {
             let t = rows[row]
             let playing = t.id == parent.playingID
             if c == .liked {
-                let id = NSUserInterfaceItemIdentifier("like")
-                let b = (tableView.makeView(withIdentifier: id, owner: nil) as? LikeCell) ?? TrackCellPool.like()
-                b.configure(liked: t.liked) { [weak self] in
-                    guard let self, let t = self.rows.first(where: { $0.id == t.id }) else { return }
-                    self.parent.onToggleLike?(t)
+                // [aklib] The heart is drawn by the row (IceRowView.heart) and clicked through the table
+                // (IceTableView.mouseDown): a LikeCell was 3 layers per row (cell, button, image view), none opaque —
+                // most of what a scroll committed.
+                if let rv = tableView.rowView(atRow: row, makeIfNecessary: false) as? IceRowView, rv.cellsRow != row || rv.cellsToken != cellsToken {
+                    fillCells(rv, row: row)
                 }
-                return b
+                return nil
             }
             if c == .tags {   // [tagui]
                 let id = NSUserInterfaceItemIdentifier("tags")
@@ -541,6 +541,11 @@ public struct TrackTable: NSViewRepresentable {
         @MainActor static func marked(_ t: Track, playing: Bool) -> Bool {
             playing || TrackBadges.hasLights(t.id) || TrackBadges.stems(t.id) != nil || TrackBadges.pair(t.id) != nil
         }
+        /// [aklib] The heart of `row` was clicked: like / unlike (as LikeCell's button did).
+        func toggleLike(row: Int) {
+            guard rows.indices.contains(row) else { return }
+            parent.onToggleLike?(rows[row])
+        }
         /// The row's text cells (FastRowView), as TextCell showed them.
         func cells(_ row: Int) -> [FastRowView.Cell] {
             guard let table, rows.indices.contains(row) else { return [] }
@@ -549,7 +554,11 @@ public struct TrackTable: NSViewRepresentable {
             let markedTitle = Self.marked(t, playing: playing)
             var out: [FastRowView.Cell] = []
             for col in table.tableColumns {
-                guard let c = TrackColumn(rawValue: col.identifier.rawValue), c != .liked, c != .tags else { continue }
+                guard let c = TrackColumn(rawValue: col.identifier.rawValue), c != .tags else { continue }
+                if c == .liked {   // no text: the column's tooltip (the heart itself is drawn by the row)
+                    out.append(FastRowView.Cell(column: col.identifier, text: "", font: TextCell.bodyFont, color: NSTokens.faint, tip: t.liked ? "Unlike" : "Like"))
+                    continue
+                }
                 if c == .title && markedTitle { continue }
                 let s: String
                 switch c {
@@ -573,6 +582,7 @@ public struct TrackTable: NSViewRepresentable {
         }
         func fillCells(_ v: IceRowView, row: Int) {
             v.cells = cells(row)
+            v.heart = rows.indices.contains(row) ? rows[row].liked : nil
             v.cellsRow = row
             v.cellsToken = cellsToken
         }
@@ -759,7 +769,7 @@ extension TrackMenuItem {
     /// [aklib] Every symbol the track menu uses, looked up (CoreUI asset catalog) and drawn once at idle: the first
     /// right-click spent ~22 ms in CUICatalog lookups. Call from the idle scheduler; true while more is to do.
     /// The app's track menu (Summit/Shell/TrackMenu.swift) symbols.
-    public static var names: [String] = ["arrow.up.and.down.text.horizontal", "circle.hexagongrid", "clock.arrow.circlepath", "doc.on.doc", "ear", "folder", "heart.slash", "heart", "info.circle", "metronome", "play.fill", "plus", "point.3.connected.trianglepath.dotted", "text.append", "text.badge.plus", "text.line.first.and.arrowtriangle.forward", "waveform.path.ecg"]
+    public static var names: [String] = ["play", "minus.circle", "tag", "tag.slash", "arrow.up.and.down.text.horizontal", "circle.hexagongrid", "clock.arrow.circlepath", "doc.on.doc", "ear", "folder", "heart.slash", "heart", "info.circle", "metronome", "play.fill", "plus", "point.3.connected.trianglepath.dotted", "text.append", "text.badge.plus", "text.line.first.and.arrowtriangle.forward", "waveform.path.ecg"]
     private static var warmed = 0
     public static func warmStep() -> Bool {
         let end = min(names.count, warmed + 6)
@@ -906,6 +916,18 @@ final class IceTableView: NSTableView {
         return menu
     }
     var menuOrClickedRow: Int { menuRow >= 0 ? menuRow : clickedRow }
+    /// [aklib] A click on a row's heart likes / unlikes it (the heart is drawn by the row; LikeCell's button took the
+    /// click the same way: no selection change).
+    override func mouseDown(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        let r = row(at: p)
+        if r >= 0, !e.modifierFlags.contains(.control), e.clickCount == 1, let v = rowView(atRow: r, makeIfNecessary: false) as? IceRowView,
+           v.heart != nil, let h = IceRowView.heartRect(self, row: v), h.contains(v.convert(p, from: self)) {
+            coordinator?.toggleLike(row: r)
+            return
+        }
+        super.mouseDown(with: e)
+    }
     /// [aklib] Reloaded rows: their drawn text (FastRowView cells) is made again.
     override func reloadData() {
         coordinator?.cellsToken += 1
@@ -941,6 +963,9 @@ final class IceTableView: NSTableView {
     // made the table paint its background into its layer for every strip a scroll uncovered (CPU raster in the commit).
 }
 
+/// Diagnostics (UI QA layer census): track-list row draws since launch.
+public enum TrackRowStats { public nonisolated(unsafe) static var draws = 0 }
+
 final class IceRowView: FastRowView {
     var playing = false { didSet { if playing != oldValue { needsDisplay = true } } }
     /// [aklib] Which row / reload the cells were made for.
@@ -955,6 +980,40 @@ final class IceRowView: FastRowView {
         layer?.isOpaque = true   // [aklib] fills its bounds (background / selection): no blending in the commit
     }
     override var isOpaque: Bool { true }
+    /// [aklib] Liked state of the row's heart (nil: no heart), drawn where LikeCell's 20×20 button was.
+    var heart: Bool? { didSet { if heart != oldValue { needsDisplay = true } } }
+    override func draw(_ dirtyRect: NSRect) {
+        TrackRowStats.draws &+= 1
+        super.draw(dirtyRect)
+        guard let heart, let table = superview as? NSTableView, let r = Self.heartRect(table, row: self) else { return }
+        guard r.intersects(dirtyRect), let img = heart ? Self.heartOn : Self.heartOff else { return }
+        let s = img.size
+        img.draw(in: NSRect(x: r.minX + ((r.width - s.width) / 2).rounded(), y: r.minY + ((r.height - s.height) / 2).rounded(), width: s.width, height: s.height),
+                 from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+    /// The heart's 20×20 box in the row's coordinates (LikeCell centred its button in the Liked cell).
+    static func heartRect(_ table: NSTableView, row v: NSView) -> NSRect? {
+        let col = table.column(withIdentifier: NSUserInterfaceItemIdentifier(TrackColumn.liked.rawValue))
+        guard col >= 0, !table.tableColumns[col].isHidden else { return nil }
+        let r = table.row(for: v)
+        guard r >= 0 else { return nil }
+        let cell = table.frameOfCell(atColumn: col, row: r)
+        let rowRect = table.rect(ofRow: r)
+        let x = cell.minX + (cell.width - 20) / 2, y = cell.minY - rowRect.minY + (cell.height - 20) / 2
+        return NSRect(x: x, y: y, width: 20, height: 20)
+    }
+    /// LikeCell's images in its tints (heart.fill in the sign colour, heart in faint 60 %).
+    static let heartOn: NSImage? = tinted(LikeCell.on, NSTokens.sign)
+    static let heartOff: NSImage? = tinted(LikeCell.off, NSTokens.faint.withAlphaComponent(0.6))
+    private static func tinted(_ img: NSImage?, _ c: NSColor) -> NSImage? {
+        guard let img else { return nil }
+        return NSImage(size: img.size, flipped: false) { r in
+            img.draw(in: r)
+            c.set()
+            r.fill(using: .sourceAtop)
+            return true
+        }
+    }
     required init?(coder: NSCoder) { fatalError() }
     override var isEmphasized: Bool { get { false } set {} }
     override func drawBackground(in dirtyRect: NSRect) {
