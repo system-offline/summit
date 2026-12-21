@@ -17,15 +17,15 @@ import SwiftUI
     /// What the SwiftUI regions read from the shell (traffic lights, compact sidebar, collapsed).
     let state = ShellState()
 
-    private let sidebarHost: KeptHostingView
+    private let sidebarHost: ShellSidebar
     private let sidebarLine = ShellLine()
     private let divider = SidebarDividerView()
-    private let topBarHost: KeptHostingView
+    private let topBarHost: ShellTopBar
     private let topLine = ShellLine()
     private let main = ShellMainView()
     private let bottomLine = ShellLine()
-    private let playerHost: KeptHostingView
-    private let toastHost: ToastHostingView
+    private let playerHost: ShellPlayerArea
+    private let toastHost: ShellToastView
     private var loops: [ShellObservation] = []
     private var defaultsObserver: NSObjectProtocol?
     private var chromeObservers: [NSObjectProtocol] = []
@@ -38,18 +38,18 @@ import SwiftUI
     init(model: AppModel) {
         self.model = model
         ShellScreens.registerDefaults()
+        PopoverClamp.install()
         let st = state
-        sidebarHost = KeptHostingView(rootView: AnyView(ShellRegion(state: st) { Sidebar(compact: st.compact) }.modifier(ShellEnvironment(model: model, router: model.router))))
-        topBarHost = KeptHostingView(rootView: AnyView(ShellRegion(state: st) { TopBar(sidebarCollapsed: st.collapsed) }.modifier(ShellEnvironment(model: model, router: model.router))))
-        playerHost = KeptHostingView(rootView: AnyView(ShellRegion(state: st) { PlayerBar() }.modifier(ShellEnvironment(model: model, router: model.router))))
-        toastHost = ToastHostingView(rootView: AnyView(EmptyView()))
+        sidebarHost = ShellSidebar(model: model, state: st)   // [akshell] AppKit
+        topBarHost = ShellTopBar(model: model, state: st)   // [akshell] AppKit
+        playerHost = ShellPlayerArea(model: model)   // [akshell] AppKit
+        toastHost = ShellToastView(center: model.toasts, active: { ShellWindows.shared?.activeID == nil })
         sheetHost = KeptHostingView(rootView: AnyView(ShellSheet(model: model)))
-        collapsedShown = UserDefaults.standard.bool(forKey: "sidebar.collapsed")
+        collapsedShown = ShellPrefs.collapsed
         super.init(frame: NSRect(x: 0, y: 0, width: 1512, height: 982))
         wantsLayer = true
         layer?.backgroundColor = NSTokens.bg.cgColor
-        toastHost.rootView = AnyView(ShellToasts(model: model, frameSink: { [weak toastHost] r in toastHost?.toastFrame = r }))
-        for h in [sidebarHost, topBarHost, playerHost, toastHost, sheetHost] as [NSHostingView<AnyView>] {
+        for h in [sheetHost] as [NSHostingView<AnyView>] {
             h.sizingOptions = []
             h.autoresizingMask = []
             h.safeAreaRegions = []   // the shell places regions itself (full screen: below the safe area)
@@ -58,7 +58,8 @@ import SwiftUI
         main.router = model.router
         addSubview(sheetHost)
         sheetHost.frame = .zero
-        for v in [sidebarHost, sidebarLine, topBarHost, topLine, main, bottomLine, playerHost, toastHost, divider] as [NSView] {
+        // The screen first: the sidebar slides over it while the divider is dragged (`ShellMainView.frozen`).
+        for v in [main, sidebarHost, sidebarLine, topBarHost, topLine, bottomLine, playerHost, toastHost, divider] as [NSView] {
             addSubview(v)
         }
         divider.width = { [weak self] in self?.storedSidebarWidth ?? Double(Tokens.sidebarWidth) }
@@ -102,31 +103,33 @@ import SwiftUI
                 if model.library.state.isLoaded { StemsQueue.shared.attach(model) }
             }
         }))
-        // The toast layer is hidden (no compositing, no hit testing) while there is no toast.
-        loops.append(ShellObservation(read: { _ = model.toasts.current }, apply: { [weak self] in
-            self?.toastsChanged(model.toasts.current != nil)
-        }))
-        defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+        // Only the shell's own prefs suite: a write to the standard defaults (any key, any screen) is not ours.
+        defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: ShellPrefs.store, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.defaultsChanged() }
         }
     }
 
     private var liveWidth: Double?
     var storedSidebarWidth: Double {
-        liveWidth ?? UserDefaults.standard.object(forKey: "sidebar.width") as? Double ?? Double(Tokens.sidebarWidth)
+        liveWidth ?? ShellPrefs.width
     }
     /// The sidebar width from the divider: `live` while dragging (frames only), else saved.
     func setSidebarWidth(_ w: Double, live: Bool) {
-        if live { liveWidth = w; needsLayout = true; return }
+        if live {
+            // The screen stays put until release (`ShellMainView.frozen`).
+            main.frozen = true
+            liveWidth = w; needsLayout = true; return
+        }
         liveWidth = nil
-        UserDefaults.standard.set(w, forKey: "sidebar.width")
+        main.frozen = false
+        main.frame = frames(collapsed: collapsedShown).main
+        ShellPrefs.width = w
         needsLayout = true
     }
     private var lastWidth: Double = -1
     private func defaultsChanged() {
-        let d = UserDefaults.standard
-        let c = d.bool(forKey: "sidebar.collapsed")
-        let w = d.object(forKey: "sidebar.width") as? Double ?? Double(Tokens.sidebarWidth)
+        let c = ShellPrefs.collapsed
+        let w = ShellPrefs.width
         if c != collapsedShown {
             collapsedShown = c
             state.collapsed = c
@@ -142,16 +145,6 @@ import SwiftUI
         main.update()
         let perf = model.router.screen == .perform || model.router.screen == .lighting
         if perf != playerPerform { playerPerform = perf; needsLayout = true }
-    }
-
-    private var toastHide: DispatchWorkItem?
-    private func toastsChanged(_ on: Bool) {
-        toastHide?.cancel()
-        if on { toastHost.isHidden = false; return }
-        // Let the leave transition finish, then take the layer away.
-        let w = DispatchWorkItem { [weak self] in self?.toastHost.isHidden = true }
-        toastHide = w
-        ShellRunLoop.after(0.5) { if !w.isCancelled { w.perform() } }
     }
 
     // MARK: window chrome (traffic lights, full screen)
@@ -197,7 +190,7 @@ import SwiftUI
         // Windowed: the content runs under the hidden title bar. Full screen: inside the safe area.
         let top = state.fullScreen ? safeAreaInsets.top : 0
         let perf = model.router.screen == .perform || model.router.screen == .lighting
-        let playerH = perf ? PerformPlayerStrip.height : Tokens.playerBarHeight
+        let playerH = perf ? ShellPerformStripView.height : Tokens.playerBarHeight
         f.player = CGRect(x: 0, y: H - playerH, width: W, height: playerH)
         f.bottomLine = CGRect(x: 0, y: f.player.minY - hair, width: W, height: hair)
         let rowH = max(0, f.bottomLine.minY - top)
@@ -228,7 +221,8 @@ import SwiftUI
             if v.frame != r { if animated { v.animator().frame = r } else { v.frame = r } }
         }
         set(sidebarHost, f.sidebar); set(sidebarLine, f.sidebarLine); set(topBarHost, f.topBar); set(topLine, f.topLine)
-        set(main, f.main); set(bottomLine, f.bottomLine); set(playerHost, f.player); set(toastHost, f.toasts)
+        if !main.frozen { set(main, f.main) }
+        set(bottomLine, f.bottomLine); set(playerHost, f.player); set(toastHost, f.toasts)
         set(divider, f.divider)
         divider.isHidden = collapsedShown || state.compact
         sidebarLine.isHidden = (collapsedShown && !animated) || !(divider.isHidden)   // the divider draws the line itself
@@ -267,7 +261,7 @@ import SwiftUI
 
 }
 
-/// What the SwiftUI regions read from the AppKit shell.
+/// The shell's window state, read by its AppKit regions.
 @MainActor @Observable final class ShellState {
     var fullScreen = false
     var trafficLights = false
@@ -275,17 +269,6 @@ import SwiftUI
     var collapsed = false
 }
 
-/// A region's SwiftUI root: the shell's traffic-light state in the environment, safe area ignored (the shell places it).
-private struct ShellRegion<Content: View>: View {
-    let state: ShellState
-    @ViewBuilder let content: () -> Content
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        content()
-            .environment(\.trafficLights, state.trafficLights)
-            .ignoresSafeArea()
-    }
-}
 
 /// The main window's track-info sheet.
 private struct ShellSheet: View {
@@ -296,32 +279,6 @@ private struct ShellSheet: View {
             .sheet(isPresented: Binding(get: { model.trackInfoIndex != nil && ShellWindows.shared?.activeID == nil }, set: { if !$0 { model.trackInfoIndex = nil } })) {
                 if let i = model.trackInfoIndex { TrackInfoSheet(index: i).environment(model).environment(\.artCache, model.art) }
             }
-    }
-}
-
-/// The toasts over the content (in the window in use only), reporting the toast's frame so the layer passes every
-/// click outside it through to the content under it.
-private struct ShellToasts: View {
-    let model: AppModel
-    let frameSink: (CGRect) -> Void
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        Group { if ShellWindows.shared?.activeID == nil { ToastOverlay(center: model.toasts, onToastFrame: frameSink) } }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .foregroundStyle(Tokens.text).font(Typo.body()).environment(\.colorScheme, .dark).tint(Tokens.sign)
-            .ignoresSafeArea()
-    }
-}
-
-/// Hit-tests only inside the toast: the layer spans the content area but never takes a click meant for it.
-final class ToastHostingView: KeptHostingView {
-    /// The toast's frame in window coordinates (top-left origin); .zero when none.
-    var toastFrame: CGRect = .zero
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        guard toastFrame.width > 0, let win = window, let content = win.contentView else { return nil }
-        let p = superview?.convert(point, to: nil) ?? point   // window coordinates, bottom-left
-        let topLeft = CGPoint(x: p.x, y: content.bounds.height - p.y)
-        return toastFrame.contains(topLeft) ? super.hitTest(point) : nil
     }
 }
 
@@ -390,7 +347,10 @@ final class SidebarDividerView: NSView {
 @MainActor final class ShellMainView: NSView {
     weak var model: AppModel?
     weak var router: Router?
+    /// In a detached window: its own screen is never "in its own window".
+    var detached = false
     private let kept = KeptScreensHost.Container()
+    private var prebuilt = false
     private let other = KeptHostingView(rootView: AnyView(EmptyView()))
     private enum Other: Equatable { case none, screen(Screen), gate, elsewhere(UUID) }
     private var shown: Other = .none
@@ -403,10 +363,36 @@ final class SidebarDividerView: NSView {
         other.sizingOptions = []
         other.safeAreaRegions = []
         other.isHidden = true
+        clipsToBounds = true
         addSubview(kept)
         addSubview(other)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    /// [akshell] While the sidebar divider is dragged the screen neither moves nor resizes (the sidebar slides over
+    /// it, or the background shows between them) and it is laid out once, at its new size, on release. A SwiftUI screen
+    /// re-evaluates on any move of its window position (the hidden kept ones with it), and a whole-screen layout per
+    /// mouse event doesn't fit a 120 Hz frame (SwiftUI screens 35-45 ms; AppKit Perform 24 ms optimized, Dec 2026).
+    /// Live content (waveforms, meters) keeps running meanwhile.
+    var frozen = false { didSet { if !frozen, oldValue { needsLayout = true } } }
+    /// [int] Once, when the main shell first shows a screen: every screen not visited yet is built ahead, one
+    /// `Prewarm` idle step each (AppKit screens in `ShellScreens.ahead` order, then the kept SwiftUI ones in sidebar
+    /// order), plus the owners' `ShellScreens.prewarmers`.
+    private func queueAhead() {
+        guard !prebuilt, !detached, Prewarm.enabled, let model, let router, window != nil else { return }
+        prebuilt = true
+        Prewarm.attach(self)
+        for p in ShellScreens.prewarmers { Prewarm.idle("prewarmer") { [weak self] in if let self { p(model, router, self.kept) }; return false } }
+        var order = ShellScreens.ahead.map(KeepAlive.slot)
+        for s in Screen.sidebarOrder.map(KeepAlive.slot) where KeepAlive.screens.contains(s) && !ShellScreens.has(s) && !order.contains(s) { order.append(s) }
+        for s in order { Prewarm.idle("screen \(s.rawValue)") { [weak self] in self?.kept.buildAhead(s); return false } }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        if prebuilt { Prewarm.attach(self) } else if kept.make != nil { queueAhead() }
+    }
 
     override func layout() {
         super.layout()
@@ -419,22 +405,11 @@ final class SidebarDividerView: NSView {
         if kept.make == nil {
             kept.make = { [model, router] s in AnyView(ScreenHost.screenView(s).modifier(ShellEnvironment(model: model, router: router))) }
             kept.makeAppKit = { [model, router] s in ShellScreens.factories[s].map { $0(model, router) } }
-            ShellScreens.runPrewarmers(model, router, container: kept)   // [akplaylists]
-            // [aksearch] AppKit screens are built at idle after launch, one per run-loop turn, before their first visit.
-            ShellRunLoop.after(2.0) { [weak self] in
-                var left = Array(ShellScreens.factories.keys).sorted { $0.rawValue < $1.rawValue }
-                @MainActor func step() {
-                    guard let self, let s = left.popLast() else { return }
-                    self.kept.prebuild(s)
-                    ShellRunLoop.after(0.05) { step() }
-                }
-                step()
-            }
         }
         let s = router.screen
         let next: Other
         var keptSlot: Screen?
-        if let e = ShellWindows.shared?.entry(slot: s) {
+        if !detached, let e = ShellWindows.shared?.entry(slot: s) {
             next = .elsewhere(e.id)
         } else if model.library.state.isLoaded || s == .controllers || s == .settings {
             let slot = KeepAlive.slot(s)
@@ -445,6 +420,7 @@ final class SidebarDividerView: NSView {
         }
         if kept.frame != bounds { kept.frame = bounds }
         kept.show(keptSlot)
+        if keptSlot != nil || next == .screen(s) { queueAhead() }
         guard next != shown else { return }
         shown = next
         let env = ShellEnvironment(model: model, router: router)
@@ -539,8 +515,45 @@ enum ShellRunLoop {
         CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { MainActor.assumeIsolated { body() } }
         CFRunLoopWakeUp(CFRunLoopGetMain())
     }
-    static func after(_ seconds: Double, _ body: @escaping @MainActor () -> Void) {
+    @discardableResult static func after(_ seconds: Double, _ body: @escaping @MainActor () -> Void) -> Timer {
         let t = Timer(timeInterval: seconds, repeats: false) { _ in MainActor.assumeIsolated { body() } }
         RunLoop.main.add(t, forMode: .common)
+        return t
     }
+}
+
+/// [akshell] The shell's remembered state (sidebar width / collapsed) in the FastPrefs suite (PERF-BRIEF: a write to
+/// `UserDefaults.standard` re-evaluates every @AppStorage view in the app). Same suite as aklower's `FastPrefs`; the
+/// old standard values are taken over once.
+@MainActor enum ShellPrefs {
+    static let store: UserDefaults = UserDefaults(suiteName: (Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName) + ".fastprefs") ?? .standard
+    static let widthKey = "sidebar.width", collapsedKey = "sidebar.collapsed"
+    private static var migrated = false
+    private static func migrate() {
+        guard !migrated else { return }
+        migrated = true
+        guard store.object(forKey: "shell.migrated") == nil else { return }
+        for k in [widthKey, collapsedKey] where store.object(forKey: k) == nil {
+            if let v = UserDefaults.standard.object(forKey: k) { store.set(v, forKey: k) }
+        }
+        store.set(true, forKey: "shell.migrated")
+    }
+    static var collapsed: Bool {
+        get { migrate(); return store.bool(forKey: collapsedKey) }
+        set { migrate(); store.set(newValue, forKey: collapsedKey) }
+    }
+    static var width: Double {
+        get { migrate(); return store.object(forKey: widthKey) as? Double ?? Double(Tokens.sidebarWidth) }
+        set { migrate(); store.set(newValue, forKey: widthKey) }
+    }
+    static func toggleCollapsed() { collapsed.toggle() }
+    /// Tests: back to "never touched" (default width, sidebar shown).
+    static func reset() {
+        migrated = true
+        store.removeObject(forKey: widthKey); store.removeObject(forKey: collapsedKey)
+        store.set(true, forKey: "shell.migrated")
+    }
+    /// Tests: set / clear a stored width (nil = never touched).
+    static func setStoredWidth(_ w: Double?) { if let w { store.set(w, forKey: widthKey) } else { store.removeObject(forKey: widthKey) } }
+    static var storedWidth: Double? { store.object(forKey: widthKey) as? Double }
 }

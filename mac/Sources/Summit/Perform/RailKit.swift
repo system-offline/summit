@@ -30,9 +30,20 @@ import SwiftUI
     static func variable(_ family: String, _ size: CGFloat, wght: CGFloat) -> NSFont {
         let k = "\(family)|\(size)|\(wght)"
         if let f = fonts[k] { return f }
-        guard let base = NSFont(name: family, size: size) else { return .systemFont(ofSize: size) }
-        let d = base.fontDescriptor.addingAttributes([NSFontDescriptor.AttributeName(rawValue: kCTFontVariationAttribute as String): [0x7767_6874: wght]])
-        let f = NSFont(descriptor: d, size: size) ?? base
+        // The bundled variable fonts' named instances ("Inter-Regular_SemiBold"): what SwiftUI's weight picks.
+        let ps = family == "Exo 2" ? "Exo2-Regular" : family.replacingOccurrences(of: " ", with: "") + "-Regular"
+        let suffix: String
+        switch wght {
+        case ..<350: suffix = "_Light"
+        case ..<450: suffix = ""
+        case ..<550: suffix = "_Medium"
+        case ..<650: suffix = "_SemiBold"
+        default: suffix = "_Bold"
+        }
+        // Not cached when the font isn't registered (yet): a later call finds it.
+        guard let f = NSFont(name: ps + suffix, size: size) ?? NSFont(name: family, size: size) else {
+            return .systemFont(ofSize: size, weight: wght >= 550 ? .semibold : wght >= 450 ? .medium : .regular)   // as SwiftUI falls back
+        }
         fonts[k] = f
         return f
     }
@@ -147,7 +158,7 @@ final class RailKey: RailBox {
     private var contentWidth: CGFloat {
         var parts: [CGFloat] = []
         if let i = face.icon { parts.append(Self.symbolSize(i, iconPt, .semibold).width) }
-        if !face.title.isEmpty { parts.append(RailText.width(face.title, font, tracking: kern)) }
+        if !face.title.isEmpty { parts.append(RailText.width(face.title, font, tracking: kern) + kern) }   // SwiftUI keeps the last glyph's tracking inside a key
         if let b = face.badge { parts.append(Self.symbolSize(b, 8, .bold).width) }
         return parts.reduce(0, +) + CGFloat(max(parts.count - 1, 0)) * 4
     }
@@ -297,7 +308,7 @@ final class RailGroup: RailBox {
 /// A borderless pull-down (SwiftUI `Menu` with `.menuStyle(.borderlessButton)` + visible indicator): a label and a
 /// chevron; a click opens a native NSMenu built at open (`build`), positioned on the checked item like a pop-up.
 @MainActor
-final class RailMenuKey: RailBox, NSMenuDelegate {
+final class RailPullDownKey: RailBox, NSMenuDelegate {
     var build: (NSMenu) -> Void = { _ in }
     var title: NSAttributedString = NSAttributedString() { didSet { if title != oldValue { label.set(title); setAccessibilityValue(title.string); needsLayout = true } } }
     var enabled = true { didSet { if enabled != oldValue { layer?.opacity = enabled ? 1 : 0.4 } } }
@@ -324,6 +335,12 @@ final class RailMenuKey: RailBox, NSMenuDelegate {
         setAccessibilityRole(.popUpButton)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    /// The menu as it would open now (filled when asked: tests, accessibility, a right-click), like a pop-up button's.
+    override var menu: NSMenu? {
+        get { guard enabled else { return nil }; popMenu.removeAllItems(); build(popMenu); return popMenu }
+        set {}
+    }
 
     override func layout() {
         super.layout()
@@ -371,4 +388,56 @@ final class RailMenuItem: NSMenuItem {
         self.isEnabled = enabled
     }
     @objc private func fire() { run() }
+}
+
+/// [aklower] Runs `block` on the main run loop in every common mode (menu tracking, live resize, a nested run loop
+/// spun from inside a main-queue job), unlike `DispatchQueue.main.async`, which waits for the main queue to drain.
+/// Thread-safe; wakes the main run loop.
+func onMainLoop(_ block: @escaping @MainActor () -> Void) {
+    let main = CFRunLoopGetMain()
+    CFRunLoopPerformBlock(main, CFRunLoopMode.commonModes.rawValue) { MainActor.assumeIsolated(block) }
+    CFRunLoopWakeUp(main)
+}
+
+/// [aklower] The right-clicked row's ring (what NSTableView draws for a contextual menu), drawn as a layer on that
+/// row view only: NSTableView's own `menu(for:)` re-displays the whole table for it. Gone when the menu closes.
+@MainActor enum ContextRing {
+    private static weak var shown: CALayer?
+    private static var token: NSObjectProtocol?
+    /// Tests / screenshots: a view instead of a bare layer (`cacheDisplay` draws views, not added layers).
+    nonisolated(unsafe) static var asView = false
+    static func show(_ table: NSTableView, row: Int, menu: NSMenu?) {
+        hide()
+        guard row >= 0, row < table.numberOfRows else { return }
+        // AppKit's ring: 2 pt, 1 pt past the row's top and bottom, square, the selected-content blue (checked
+        // pixel for pixel against AppKit's in PerformLowerTests.contextRingShots). A layer over the scroll view: no
+        // view is added (a subview re-tiles a table, and under a SwiftUI host it lays the window out).
+        let host: NSView = table.enclosingScrollView ?? table
+        let r = host.convert(table.rect(ofRow: row).insetBy(dx: 0, dy: -1), from: table)
+        var c = NSColor.selectedContentBackgroundColor.cgColor
+        table.effectiveAppearance.performAsCurrentDrawingAppearance { c = NSColor.selectedContentBackgroundColor.cgColor }
+        if asView {
+            let v = NSView(frame: r); v.wantsLayer = true
+            v.layer?.borderWidth = 2; v.layer?.cornerRadius = 1; v.layer?.borderColor = c
+            host.addSubview(v); shown = v.layer
+        } else if let hl = host.layer {
+            let l = CALayer()
+            l.actions = ["bounds": NSNull(), "position": NSNull(), "hidden": NSNull(), "onOrderIn": NSNull(), "onOrderOut": NSNull()]
+            // Layer coordinates: a flipped host's layer is flipped too (geometryFlipped); otherwise convert.
+            l.frame = host.isFlipped ? r : CGRect(x: r.minX, y: host.bounds.height - r.maxY, width: r.width, height: r.height)
+            l.borderWidth = 2; l.cornerRadius = 1; l.borderColor = c
+            l.zPosition = 1000
+            hl.addSublayer(l); shown = l
+        }
+        guard let menu else { return }
+        token = NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: menu, queue: nil) { _ in
+            onMainLoop { hide() }
+        }
+    }
+    static func hide() {
+        if let t = token { NotificationCenter.default.removeObserver(t); token = nil }
+        if let l = shown {
+            if let v = l.delegate as? NSView { v.removeFromSuperview() } else { l.removeFromSuperlayer() }
+        }
+    }
 }

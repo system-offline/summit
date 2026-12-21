@@ -245,22 +245,18 @@ struct LIdeasRow: View {
     }
 
     private var addMenu: some View {
-        Menu {
+        // [aklight] native, built when it opens (the list is worked out then, not on every update)
+        LNativePopUp(title: L("li.add", en: "Add an idea that works with these"), indicator: false,
+                     help: L("li.add", en: "Add an idea that works with these"), symbol: "plus") { [p = $p, self] in
             let list = addable
-            if list.isEmpty {
-                Text(L("li.none", en: "Nothing else fits with these"))
+            if list.isEmpty { return [LMenu.note(L("li.none", en: "Nothing else fits with these"))] }
+            return list.map { x in
+                let i = LMenu.item(x.name) { p.wrappedValue.ideas.with.append(x.id); p.wrappedValue.ideas.without.removeAll { $0 == x.id } }
+                if !x.why.isEmpty { i.toolTip = x.why }
+                return i
             }
-            ForEach(list, id: \.id) { x in
-                Button(x.name) { p.ideas.with.append(x.id); p.ideas.without.removeAll { $0 == x.id } }
-                    .help(x.why)
-            }
-        } label: {
-            Image(systemName: "plus").font(.system(size: 9, weight: .semibold)).foregroundStyle(Tokens.muted)
-                .padding(.horizontal, 7).padding(.vertical, 3)
-                .overlay(Capsule().stroke(Tokens.line, lineWidth: 0.5))
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .help(L("li.add", en: "Add an idea that works with these"))
+        .fixedSize()
     }
 
     // MARK: manual

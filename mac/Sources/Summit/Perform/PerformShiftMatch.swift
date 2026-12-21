@@ -339,7 +339,15 @@ struct PerformShiftControls: View {
         .task { await store.runDemo(model, library) }
     }
 
-    private var options: some View {
+    private var options: some View { PerformShiftOptions() }
+}
+
+/// [aklower] Shift match options (the header's ⚙ popover; shared by the SwiftUI and AppKit headers).
+struct PerformShiftOptions: View {
+    @Bindable var store = PerformShiftStore.shared
+
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: Tokens.s3) {
             Text(PerfShiftS.options).font(Typo.body(12, .semibold)).foregroundStyle(Tokens.hi)
             Toggle(PerfShiftS.upOnly, isOn: $store.speedUpOnly).help(PerfShiftS.upOnlyHelp)

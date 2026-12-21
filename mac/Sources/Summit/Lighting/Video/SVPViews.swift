@@ -7,19 +7,7 @@ import SwiftUI
 // Lighting › Videos (PIPELINE.md section 4): the films and the jobs making them, a flat list with hairlines,
 // an inline player, and the "Make show video" sheet.
 
-/// Stage | Videos, in the Lighting control bar.
-struct SVPViewSwitch: View {
-    @AppStorage("light.view") private var view = "stage"
-    private var q: SVPQueue { SVPQueue.shared }
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        let n = q.films.count, busy = q.jobs.count
-        Segmented(selection: Binding(get: { q.snapshotView ?? view }, set: { view = $0 }),
-                  options: [("stage", SVPS.stage), ("videos", SVPS.tab + (busy > 0 ? " ●" : n > 0 ? " \(n)" : ""))], compact: true)
-            .fixedSize()
-            .help(SVPS.tabHelp)
-    }
-}
+// [aklight2] Stage | Videos in the control bar: `LViewSwitch` (LightControlBarView.swift).
 
 /// The film icon in the Light shows panel header.
 struct SVPMakeButton: View {

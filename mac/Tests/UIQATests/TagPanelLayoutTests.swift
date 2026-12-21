@@ -31,7 +31,7 @@ extension UIQA {
             defer { TagPanelPrefs.state.open = tagPanelSaved.0; TagPanelPrefs.state.width = tagPanelSaved.1 }
             try await LibraryShellLayoutTests.withDefaults(["sidebar.width", "sidebar.collapsed"]) {
                 let d = UserDefaults.standard
-                d.removeObject(forKey: "sidebar.collapsed")
+                ShellPrefs.collapsed = false
                 TagPanelPrefs.state.open = true
                 for width in [TagPanelPrefs.defaultWidth, TagPanelPrefs.widthRange.upperBound] {
                     TagPanelPrefs.state.width = width

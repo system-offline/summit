@@ -6,16 +6,68 @@ import SwiftUI
 /// Bulk "Import from SoundSwitch", "Generate…" for the selection, inline progress per track.
 struct LightShowsPanel: View {
     var narrow: Bool
+    /// [aklight] The whole panel (SwiftUI composition) or one part of it (the AppKit panel places the table itself).
+    var part: LightShowsPart = .whole
     @Environment(AppModel.self) private var app
     @Environment(LibraryStore.self) private var library
     @AppStorage("light.filter") private var filter = LightShowFilter.withLights
-    @State private var query = ""
+    @Bindable private var list = LightShowsListState.shared
+    private var query: String { list.query }
     private var m: LightModel { LightModel.shared }
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
-        let rows = self.rows
+        switch part {
+        case .whole: whole
+        case .top(let c): top.onChange(of: feedKey, initial: true) { feed(c) }
+        case .empty:
+            if list.sorting { Color.clear } else if list.isEmpty { empty } else { Color.clear }
+        case .bottom: bottom
+        }
+    }
+
+    /// [aklight] What the table shows changed: give it the rows (and say whether the list is empty / sorting).
+    private var feedKey: Int {
+        var h = Hasher()
+        h.combine(filter); h.combine(query); h.combine(rowsVersion)
+        h.combine(library.tracks.count); h.combine(LightShowsSort.shared.ready?.count ?? -1)
+        return h.finalize()
+    }
+    private func feed(_ c: LightShowsTableController) {
+        let r = rows
+        c.app = app
+        c.update(rows: r ?? [], version: rowsVersion)
+        if list.sorting != (r == nil) { list.sorting = r == nil }
+        if list.isEmpty != (r?.isEmpty ?? false) { list.isEmpty = r?.isEmpty ?? false }
+    }
+
+    private var top: some View {
         VStack(alignment: .leading, spacing: 0) {
+            header
+            Hairline(color: Tokens.lineSoft)
+            listenBar
+            importBar
+            LightSyncBatchBar()
+            Segmented(selection: $filter, options: LightShowFilter.allCases.map { ($0, $0.title(counts)) }, compact: true)
+                .padding(.horizontal, Tokens.s3).padding(.top, Tokens.s2)
+            FlatSearchField(L("light.search", en: "Filter tracks"), text: $list.query)
+                .padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
+            Hairline()
+        }
+    }
+
+    private var bottom: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Hairline()
+            LB2PerceptionTest().padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
+                .uiAnchor("light.perception")
+        }
+    }
+
+    private var whole: some View {
+        let sorting = self.rows == nil
+        let rows = self.rows ?? []
+        return VStack(alignment: .leading, spacing: 0) {
             header
             Hairline(color: Tokens.lineSoft)
             listenBar   // [songform2] a batch's listening pass: what it is doing, how long is left, a way out
@@ -23,30 +75,31 @@ struct LightShowsPanel: View {
             LightSyncBatchBar()   // [dropsync] shows with a drop off the music, Realign shows
             Segmented(selection: $filter, options: LightShowFilter.allCases.map { ($0, $0.title(counts)) }, compact: true)
                 .padding(.horizontal, Tokens.s3).padding(.top, Tokens.s2)
-            FlatSearchField(L("light.search", en: "Filter tracks"), text: $query)
+            FlatSearchField(L("light.search", en: "Filter tracks"), text: $list.query)
                 .padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
             Hairline()
-            if rows.isEmpty {
+            if sorting {
+                Color.clear.frame(maxHeight: .infinity)   // [aklight] the title sort is landing (big libraries, once)
+            } else if rows.isEmpty {
                 empty.frame(maxHeight: .infinity)
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            ForEach(rows, id: \.id) { t in
-                                LightShowRow(track: t, selected: m.selectedID == t.id)
-                                    .id(t.id)
-                            }
-                        }
-                    }
-                    .onAppear { if let s = m.selectedID { proxy.scrollTo(s, anchor: .center) } }
-                }
-                .uiAnchor("light.shows.list")
+                // [aklight] an NSTableView: scrolls at the display rate (no per-row SwiftUI views / hover state)
+                LightShowsTable(rows: rows, version: rowsVersion)
             }
             Hairline()   // [blocks2] blocks 19–20 in the room (LightBlocks2.swift)
             LB2PerceptionTest().padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
                 .uiAnchor("light.perception")
         }
         .background(Tokens.panel.opacity(0.35))
+    }
+
+    /// [aklight] What the visible rows show besides their track: selection, show states, jobs, decks, import errors.
+    private var rowsVersion: Int {
+        var h = Hasher()
+        h.combine(m.selectedID); h.combine(m.showsRevision); h.combine(m.shows.count); h.combine(m.ssAvailable.count)
+        h.combine(m.importErrors.count); h.combine(PerformModel.shared.trackIDs)
+        for (k, j) in m.jobs.sorted(by: { $0.key < $1.key }) { h.combine(k); h.combine(Int(j.progress * 1000)); h.combine(j.label) }
+        return h.finalize()
     }
 
     private var counts: [LightShowFilter: Int] {
@@ -56,19 +109,22 @@ struct LightShowsPanel: View {
         return [.withLights: withLights, .soundswitch: ss, .none: none, .all: library.tracks.count]
     }
 
-    private var rows: [Track] {
+    private var rows: [Track]? {
         var base: [Track]
+        // [aklight] filter the title-sorted library (sorted once per library, not per update: the localized sort of
+        // every track ran on each job-progress tick)
+        guard let sorted = LightShowsSort.sorted(library.tracks) else { return nil }
         switch filter {
-        case .withLights: base = library.tracks.filter { m.shows[$0.id] != nil || m.jobs[$0.id] != nil }
-        case .soundswitch: base = library.tracks.filter { m.ssAvailable.contains($0.id) }
-        case .none: base = library.tracks.filter { m.shows[$0.id] == nil }
-        case .all: base = library.tracks
+        case .withLights: base = sorted.filter { m.shows[$0.id] != nil || m.jobs[$0.id] != nil }
+        case .soundswitch: base = sorted.filter { m.ssAvailable.contains($0.id) }
+        case .none: base = sorted.filter { m.shows[$0.id] == nil }
+        case .all: base = sorted
         }
         if !query.isEmpty {
             let hits = Set(library.filter(query))
             base = base.filter { hits.contains($0.index) }
         }
-        return base.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        return base
     }
 
     private var header: some View {
@@ -163,6 +219,57 @@ struct LightShowsPanel: View {
         default:
             EmptyState(L("light.empty.none", en: "Nothing here"), symbol: "line.3.horizontal.decrease",
                        message: query.isEmpty ? "" : L("light.empty.query", en: "No track matches “{q}”.", ["q": query]))
+        }
+    }
+}
+
+/// [aklight] Which part of the Light shows panel a host shows (the AppKit panel: top, table, empty state, bottom).
+enum LightShowsPart {
+    case whole, top(LightShowsTableController), empty, bottom
+}
+
+/// [aklight] The panel's filter text and list state, shared by its parts.
+@MainActor @Observable final class LightShowsListState {
+    static let shared = LightShowsListState()
+    var query = ""
+    var sorting = false
+    var isEmpty = false
+}
+
+/// [aklight] The library sorted by title, computed off the main thread once per library array (same buffer + count =
+/// same list) and started when Lighting is shown, so the Light shows tab opens without sorting 100,000 titles (576 ms
+/// on the main thread at 100k). nil until it lands (the list area stays empty for that moment, never a wrong order).
+@MainActor @Observable final class LightShowsSort {
+    static let shared = LightShowsSort()
+    private(set) var ready: [Track]?
+    @ObservationIgnored private var key: (UnsafeRawPointer?, Int) = (nil, -1)
+    @ObservationIgnored private var gen = 0
+
+    static func sorted(_ tracks: [Track]) -> [Track]? { shared.sorted(tracks) }
+
+    func sorted(_ tracks: [Track]) -> [Track]? {
+        prepare(tracks)
+        return ready
+    }
+
+    func prepare(_ tracks: [Track]) {
+        let base = tracks.withUnsafeBufferPointer { UnsafeRawPointer($0.baseAddress) }
+        if base == key.0, tracks.count == key.1 { return }
+        key = (base, tracks.count)
+        gen &+= 1
+        let g = gen
+        if tracks.count < 2_000 {   // small libraries: at once
+            ready = tracks.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            return
+        }
+        ready = nil
+        let titles = tracks.map(\.title)
+        Task { @MainActor [weak self] in
+            let order = await Task.detached(priority: .userInitiated) {
+                titles.indices.sorted { titles[$0].localizedStandardCompare(titles[$1]) == .orderedAscending }
+            }.value
+            guard let self, self.gen == g else { return }
+            self.ready = order.map { tracks[$0] }
         }
     }
 }

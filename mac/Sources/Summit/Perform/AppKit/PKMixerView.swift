@@ -1,0 +1,396 @@
+import AppKit
+import PerformEngine
+import QuartzCore
+import SummitUI
+import SwiftUI
+
+// [akdecks] Perform's mixer column in AppKit (was PerformMixerPanel, SwiftUI): per-deck EQ / filter knobs, channel
+// faders with their readouts, the master / cue meters, the crossfader, master / phones / cue mix and Blend–Split, and
+// the master fidelity line. Knobs, faders, readouts and meters are frame sinks (LiveKit); this view lays them out
+// once per size / deck count and re-reads only `audioOn` and the headphone mode (observed).
+
+@MainActor final class PKMixerView: PKView {
+    let model: PerformModel
+    let pair: Int
+    let state: PKScreenState
+    var compact = false { didSet { if compact != oldValue { configure(); needsLayout = true } } }
+    var deckCount = 2 { didSet { if deckCount != oldValue { needsLayout = true } } }
+
+    private let top = PKView()
+    /// The padded content (SwiftUI's VStack), centred vertically in the row like the HStack placed it.
+    private let inner = PKView()
+    private var knobs: [[PKKnobCell]] = []    // [side][4]
+    private var faders: [PKChannelFader] = []
+    private let meters = PKMeters()
+    private let xfader = PerformLiveFaderView(frame: .zero)
+    private let xA = PKLabel("A", font: PKFont.display(9), color: PKColor.deck(0))
+    private let xB = PKLabel("B", font: PKFont.display(9), color: PKColor.deck(1))
+    private let xReadout = PerformLiveLabel(font: PKFont.mono(8.5), align: .center)
+    private var outKnobs: [PKKnobCell] = []
+    private let modeTitle = PKLabel(PerfS.phonesMode.uppercased(), font: PKFont.label(9), color: PKColor.muted, kern: 1)
+    private let mode = PKSegmented([PerfS.blend, PerfS.split], compact: true)
+    private var fidelity: PKFidelityMaster?
+    private var obs: PKObservation?
+
+    init(model: PerformModel, pair: Int, state: PKScreenState) {
+        self.model = model; self.pair = pair; self.state = state
+        super.init(frame: .zero)
+        layerContentsRedrawPolicy = .never
+        let m = model
+        for side in 0..<2 {
+            let d = 2 * pair + side
+            let off = PerfS.filterOff
+            let cells = [
+                PKKnobCell(label: PerfS.hi, get: { m.decks.knobs(d).peek(.eqHigh) }, set: { m.setEQ(d, .high, $0) }, def: 0.5,
+                           color: PKColor.deck(d), help: PerfS.eqHelp(.high, d), format: PerfS.eqDB),
+                PKKnobCell(label: PerfS.mid, get: { m.decks.knobs(d).peek(.eqMid) }, set: { m.setEQ(d, .mid, $0) }, def: 0.5,
+                           color: PKColor.deck(d), help: PerfS.eqHelp(.mid, d), format: PerfS.eqDB),
+                PKKnobCell(label: PerfS.low, get: { m.decks.knobs(d).peek(.eqLow) }, set: { m.setEQ(d, .low, $0) }, def: 0.5,
+                           color: PKColor.deck(d), help: PerfS.eqHelp(.low, d), format: PerfS.eqDB),
+                PKKnobCell(label: PerfS.filter, get: { m.decks.knobs(d).peek(.filter) }, set: { m.setFilter(d, $0) }, def: 0.5,
+                           color: PKColor.violet, help: PerfS.filterHelp(d), format: { PerfS.filterText($0, off: off) }),
+            ]
+            cells[0].uiAnchor("perf.hi.\(d)")
+            for c in cells { top.addSubview(c) }
+            knobs.append(cells)
+            let f = PKChannelFader(d: d, model: m)
+            top.addSubview(f)
+            faders.append(f)
+        }
+        top.addSubview(meters)
+        meters.model = m
+        top.uiAnchor("perfmix.top.\(pair)")
+        inner.addSubview(top)
+
+        xfader.get = { m.mixerNow.crossfader }
+        xfader.set = { m.setCrossfader($0) }
+        xfader.defaultValue = 0.5
+        xfader.vertical = false
+        xfader.color = PKColor.tube
+        xfader.toolTip = PerfS.crossfaderHelp
+        xfader.label = ""
+        xReadout.model = m
+        xReadout.provider = { m in (PerfS.crossfaderText(m.mixerNow.crossfader), NSTokens.faint) }
+        for v in [xA, xB, xfader, xReadout] as [NSView] { inner.addSubview(v) }
+
+        let pct: (Double) -> String = { "\(Int(($0 * 100).rounded()))" }
+        outKnobs = [
+            PKKnobCell(label: PerfS.master, get: { m.mixerNow.master }, set: { m.setMaster($0) }, def: 0.8, color: PKColor.tube,
+                       help: PerfS.masterHelp, format: pct, knobMetrics: true),
+            PKKnobCell(label: PerfS.phones, get: { m.mixerNow.phones }, set: { m.setPhones($0) }, def: 0.8, color: PKColor.cyan,
+                       help: PerfS.phonesHelp, format: pct, knobMetrics: true),
+            PKKnobCell(label: PerfS.cueMix, get: { m.mixerNow.cueMix }, set: { m.setCueMix($0) }, def: 0.5, color: PKColor.cyan,
+                       help: PerfS.cueMixHelp, format: PerfS.cueMixText, knobMetrics: true),
+        ]
+        for k in outKnobs { inner.addSubview(k) }
+        mode.toolTip = PerfS.modeHelp
+        mode.setAccessibilityLabel(PerfS.phonesMode)
+        mode.onPick = { k in m.setHeadphoneMode(k == 0 ? .blend : .split) }
+        inner.addSubview(modeTitle)
+        inner.addSubview(mode)
+        addSubview(inner)
+        inner.uiAnchor("perfmix.panel.\(pair)")
+        configure()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// The fidelity line is in the tree only while it shows: a hidden island would still report
+    /// its UI anchor.
+    private func attachFidelity(_ on: Bool) {
+        guard let f = fidelity else { return }
+        if on, f.superview !== inner { inner.addSubview(f) } else if !on, f.superview != nil { f.removeFromSuperview() }
+    }
+    override var isHidden: Bool { didSet { if isHidden != oldValue { attachFidelity(!isHidden && showOutputNow) } } }
+    private var showOutputNow: Bool { pair == 1 || deckCount < 4 }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, obs == nil { obs = PKObservation { [weak self] in self?.refresh() } }
+        if window != nil, fidelity == nil {
+            let i = PKFidelityMaster(state: state)
+            i.compact = compact || pair == 1
+            i.onResize = { [weak self] in self?.needsLayout = true }
+            fidelity = i
+            inner.addSubview(i)
+            needsLayout = true
+        }
+    }
+
+    private func refresh() {
+        let on = model.audioOn
+        let a: CGFloat = on ? 1 : 0.45
+        if alphaValue != a { alphaValue = a }
+        mode.selected = model.mixer.mode == .split ? 1 : 0
+    }
+
+    private func configure() {
+        let size: CGFloat = compact ? 22 : 30
+        for side in knobs { for k in side { k.size = size } }
+        for f in faders { f.length = compact ? 70 : 112 }
+        for k in outKnobs { k.size = compact ? 20 : 24 }
+    }
+
+    // MARK: layout
+
+    /// Columns of the top row: knobs | fader | meters | fader | knobs.
+    private var knobColW: [CGFloat] {
+        // a 2×2 grid: column widths = the wider cell in each column
+        knobs.map { c in [max(c[0].idealWidth, c[2].idealWidth), max(c[1].idealWidth, c[3].idealWidth)] }.flatMap { $0 }
+    }
+    private func gridW(_ side: Int) -> CGFloat {
+        let c = knobs[side]
+        return max(c[0].idealWidth, c[2].idealWidth) + 2 + max(c[1].idealWidth, c[3].idealWidth)
+    }
+    private func gridH(_ side: Int) -> CGFloat {
+        let c = knobs[side]
+        return max(c[0].idealHeight, c[1].idealHeight) + (compact ? 0 : 2) + max(c[2].idealHeight, c[3].idealHeight)
+    }
+    private var middleW: CGFloat { 40 }
+    private var topSpacing: CGFloat { compact ? 3 : 6 }
+
+    var topWidth: CGFloat { gridW(0) + faders[0].idealWidth + middleW + faders[1].idealWidth + gridW(1) + 4 * topSpacing }
+    private var xfW: CGFloat { (compact ? 130 : 190) + 12 + xA.ideal.width + xB.ideal.width }
+    private var outputW: CGFloat {
+        outKnobs.reduce(0) { $0 + $1.idealWidth } + 3 * 4 + max(modeTitle.ideal.width, mode.idealWidth)
+    }
+    private var showOutput: Bool { pair == 1 || deckCount < 4 }
+    /// The width the mixer wants (2 decks: its ideal; 4 decks: the screen gives it 250).
+    var idealWidth: CGFloat {
+        var w = topWidth
+        if pair == 0 { w = max(w, xfW) }
+        if showOutput { w = max(w, outputW, fidelity?.fit.width ?? 0) }
+        return w + 2 * (compact ? 4 : Tokens.s2)
+    }
+
+    override func layout() {
+        super.layout()
+        // Squeeze the vertical gaps when the row is shorter than the content (4 decks on a short window), like the
+        // SwiftUI stack's spacing did before it overflowed.
+        let padV: CGFloat = compact ? 4 : Tokens.s2, gap: CGFloat = compact ? 4 : 8
+        for (p, g) in [(padV, gap), (3, 3), (3, 2), (3, 1), (3, 0), (2, 0), (0, 0)] as [(CGFloat, CGFloat)] {
+            let h = lay(padV: p, gap: g)
+            if ProcessInfo.processInfo.environment["PK_MIXDBG"] != nil { print("[mixdbg] pair \(pair) \(p),\(g) → \(h) of \(bounds.height) fid \(fidelity?.fit ?? .zero)") }
+            if h <= bounds.height + 0.5 { break }
+        }
+    }
+
+    @discardableResult private func lay(padV: CGFloat, gap: CGFloat) -> CGFloat {
+        let IW = max(bounds.width, idealWidth)
+        let W = IW
+        var y = padV
+        // top row (aligned top)
+        let tw = topWidth
+        let th = max(gridH(0), gridH(1), faders[0].idealHeight, pair == 0 ? meters.idealHeight(compact) : 0)
+        inner.place(top, CGRect(x: ((W - tw) / 2).rounded(), y: y, width: tw, height: th))
+        var x: CGFloat = 0
+        func grid(_ side: Int) {
+            let c = knobs[side]
+            let c0 = max(c[0].idealWidth, c[2].idealWidth), c1 = max(c[1].idealWidth, c[3].idealWidth)
+            let r0 = max(c[0].idealHeight, c[1].idealHeight)
+            let r1y = r0 + (compact ? 0 : 2)
+            for (k, cell) in c.enumerated() {
+                let colX = x + (k % 2 == 0 ? 0 : c0 + 2)
+                let colW = k % 2 == 0 ? c0 : c1
+                let rowY: CGFloat = k < 2 ? 0 : r1y
+                let rowH = k < 2 ? r0 : max(c[2].idealHeight, c[3].idealHeight)
+                top.place(cell, CGRect(x: colX + ((colW - cell.idealWidth) / 2).rounded(), y: rowY + ((rowH - cell.idealHeight) / 2).rounded(),
+                                       width: cell.idealWidth, height: cell.idealHeight))
+            }
+            x += c0 + 2 + c1 + topSpacing
+        }
+        grid(0)
+        top.place(faders[0], CGRect(x: x, y: 0, width: faders[0].idealWidth, height: faders[0].idealHeight)); x += faders[0].idealWidth + topSpacing
+        show(meters, pair == 0)
+        if pair == 0 { top.place(meters, CGRect(x: x, y: 0, width: 40, height: meters.idealHeight(compact))) }
+        x += middleW + topSpacing
+        top.place(faders[1], CGRect(x: x, y: 0, width: faders[1].idealWidth, height: faders[1].idealHeight)); x += faders[1].idealWidth + topSpacing
+        grid(1)
+        y += th
+
+        // crossfader (A/B pair only)
+        let showX = pair == 0
+        for v in [xA, xB, xfader, xReadout] as [NSView] { show(v, showX) }
+        if showX {
+            y += gap
+            let len: CGFloat = compact ? 130 : 190
+            let a = xA.ideal, b = xB.ideal
+            let rowW = a.width + 6 + len + 6 + b.width
+            var cx = ((W - rowW) / 2).rounded()
+            xA.place(in: CGRect(x: cx, y: y + ((20 - a.height) / 2).rounded(), width: a.width, height: a.height)); cx += a.width + 6
+            inner.place(xfader, CGRect(x: cx, y: y, width: len, height: 20)); cx += len + 6
+            xB.place(in: CGRect(x: cx, y: y + ((20 - b.height) / 2).rounded(), width: b.width, height: b.height))
+            // the readout overlays the row's top, 9 pt up
+            let rw = PKFont.liveWidth("A 100%", PKFont.mono(8.5)), rh = LiveFont.textHeight(8.5)
+            inner.place(xReadout, CGRect(x: ((W - rw) / 2).rounded() - 2, y: y - 9 - 2, width: rw + 4, height: rh))
+            y += 20
+        }
+
+        // master / phones / cue mix / phones mode
+        let out = showOutput
+        for v in outKnobs as [NSView] + [modeTitle, mode] { show(v, out) }
+        attachFidelity(out && !isHidden)
+        if out {
+            y += gap
+            let ow = outputW
+            var ox = ((W - ow) / 2).rounded()
+            var oh: CGFloat = 0
+            for k in outKnobs {
+                inner.place(k, CGRect(x: ox, y: y, width: k.idealWidth, height: k.idealHeight))
+                ox += k.idealWidth + 4
+                oh = max(oh, k.idealHeight)
+            }
+            let mt = modeTitle.ideal
+            let colW = max(mt.width, mode.idealWidth)
+            modeTitle.place(in: CGRect(x: ox + ((colW - mt.width) / 2).rounded(), y: y, width: mt.width, height: mt.height))
+            inner.place(mode, CGRect(x: ox + ((colW - mode.idealWidth) / 2).rounded(), y: y + mt.height + 3, width: mode.idealWidth, height: mode.idealHeight))
+            oh = max(oh, mt.height + 3 + mode.idealHeight)
+            y += oh
+            if let f = fidelity {
+                if f.compact != (compact || pair == 1) { f.compact = compact || pair == 1 }
+                y += gap
+                let fs = f.fit
+                inner.place(f, CGRect(x: ((IW - fs.width) / 2).rounded(), y: y, width: fs.width, height: fs.height))
+                y += fs.height
+            }
+        }
+        y += padV
+        let iy = max(((bounds.height - y) / 2).rounded(), 0)
+        // content wider than the column (4 decks: 250 pt) overflows both sides, centred, like the SwiftUI frame did
+        place(inner, CGRect(x: ((bounds.width - IW) / 2).rounded(), y: iy, width: IW, height: y))
+        return y
+    }
+}
+
+/// One knob with its label above (PerformKnob): label (labelStyle 9, tracking 1), dial, value readout.
+@MainActor final class PKKnobCell: PKView {
+    let knob = PerformKnobView()
+    private let title: PKLabel
+    private let labelText: String
+    private let get: () -> Double, set: (Double) -> Void
+    private let def: Double
+    private let color: NSColor
+    private let format: (Double) -> String
+    let knobMetrics: Bool
+    var size: CGFloat = 30 { didSet { if size != oldValue { configureKnob(); needsLayout = true } } }
+
+    init(label: String, get: @escaping () -> Double, set: @escaping (Double) -> Void, def: Double, color: NSColor, help: String,
+         format: @escaping (Double) -> String, knobMetrics: Bool = false) {
+        labelText = label; self.get = get; self.set = set; self.def = def; self.color = color; self.format = format; self.knobMetrics = knobMetrics
+        title = PKLabel(label.uppercased(), font: PKFont.label(9), color: PKColor.muted, kern: 1)
+        super.init(frame: .zero)
+        layerContentsRedrawPolicy = .never
+        addSubview(title)
+        addSubview(knob)
+        toolTip = help
+        knob.toolTip = help
+        knob.textDY = knobMetrics ? PerformKnobView.knobTextDY : 0
+        configureKnob()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func configureKnob() {
+        knob.configure(label: labelText, get: get, set: set, defaultValue: def, size: size, color: color, format: format)
+    }
+
+    /// Measured once per size (the readout's default text doesn't change).
+    private var knobWCache: (CGFloat, CGFloat)?
+    private var knobW: CGFloat {
+        if let c = knobWCache, c.0 == size { return c.1 }
+        let w = PerformKnobView.width(size: size, format: format, defaultValue: def)
+        knobWCache = (size, w)
+        return w
+    }
+    private var knobH: CGFloat { size + 3 + (knobMetrics ? PerformKnobView.knobTextH : PerformKnobView.textH) }
+    var idealWidth: CGFloat { max(labelText.isEmpty ? 0 : title.ideal.width, knobW) }
+    var idealHeight: CGFloat { (labelText.isEmpty ? 0 : title.ideal.height + 3) + knobH }
+
+    override func layout() {
+        super.layout()
+        var y: CGFloat = 0
+        if !labelText.isEmpty {
+            let t = title.ideal
+            title.place(in: CGRect(x: ((bounds.width - t.width) / 2).rounded(), y: 0, width: t.width, height: t.height))
+            y = t.height + 3
+        }
+        place(knob, CGRect(x: ((bounds.width - knobW) / 2).rounded(), y: y, width: knobW, height: knobH))
+    }
+}
+
+/// A channel: deck letter, volume fader, its value (PerformMixerPanel.fader).
+@MainActor final class PKChannelFader: PKView {
+    let d: Int
+    private let letter: PKLabel
+    private let fader = PerformLiveFaderView(frame: .zero)
+    private let readout = PerformLiveLabel(font: PKFont.mono(9), align: .center)
+    var length: CGFloat = 112 { didSet { if length != oldValue { needsLayout = true } } }
+
+    init(d: Int, model m: PerformModel) {
+        self.d = d
+        letter = PKLabel(performDeckLetter(d), font: PKFont.display(10), color: PKColor.deck(d))
+        super.init(frame: .zero)
+        layerContentsRedrawPolicy = .never
+        fader.get = { m.decks.knobs(d).peek(.volume) }
+        fader.set = { m.setVolume(d, $0) }
+        fader.defaultValue = 0.8
+        fader.color = PKColor.deck(d)
+        fader.toolTip = PerfS.volumeHelp(d)
+        readout.model = m
+        readout.provider = { m in ("\(Int((m.decks.knobs(d).peek(.volume) * 100).rounded()))", NSTokens.muted) }
+        for v in [letter, fader, readout] as [NSView] { addSubview(v) }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private static var rwCache: CGFloat?
+    private var rw: CGFloat { if let w = Self.rwCache { return w }; let w = PKFont.liveWidth("100", PKFont.mono(9)); Self.rwCache = w; return w }
+    var idealWidth: CGFloat { max(26, letter.ideal.width, rw) }
+    var idealHeight: CGFloat { letter.ideal.height + 3 + length + 3 + LiveFont.textHeight(9) }
+
+    override func layout() {
+        super.layout()
+        let W = bounds.width
+        let l = letter.ideal
+        letter.place(in: CGRect(x: ((W - l.width) / 2).rounded(), y: 0, width: l.width, height: l.height))
+        var y = l.height + 3
+        place(fader, CGRect(x: ((W - 26) / 2).rounded(), y: y, width: 26, height: length))
+        y += length + 3
+        place(readout, CGRect(x: ((W - rw) / 2).rounded() - 2, y: y - 2, width: rw + 4, height: LiveFont.textHeight(9)))
+    }
+}
+
+/// Master and cue meters with MIX / CUE under them.
+@MainActor final class PKMeters: PKView {
+    weak var model: PerformModel? { didSet { master.model = model; cue.model = model } }
+    private let master = PerformLevelMeterView(frame: .zero)
+    private let cue = PerformLevelMeterView(frame: .zero)
+    private let mix = PKLabel(PerfS.mixShort, font: PKFont.label(7.5), color: PKColor.faint)
+    private let cueL = PKLabel(PerfS.cueShort, font: PKFont.label(7.5), color: PKColor.faint)
+    private var compact = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        layerContentsRedrawPolicy = .never
+        cue.cue = true
+        master.toolTip = PerfS.masterMeterHelp
+        cue.toolTip = PerfS.cueMeterHelp
+        mix.toolTip = PerfS.masterMeterHelp
+        cueL.toolTip = PerfS.cueMeterHelp
+        for v in [master, cue, mix, cueL] as [NSView] { addSubview(v) }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func idealHeight(_ compact: Bool) -> CGFloat {
+        self.compact = compact
+        return 2 + (compact ? 80 : 128) + 3 + mix.ideal.height
+    }
+
+    override func layout() {
+        super.layout()
+        let mh: CGFloat = compact ? 80 : 128
+        place(master, CGRect(x: 5.5, y: 2, width: 9, height: mh))
+        place(cue, CGRect(x: 20 + 5.5, y: 2, width: 9, height: mh))
+        let a = mix.ideal, b = cueL.ideal
+        mix.place(in: CGRect(x: ((20 - a.width) / 2).rounded(), y: 2 + mh + 3, width: a.width, height: a.height))
+        cueL.place(in: CGRect(x: 20 + ((20 - b.width) / 2).rounded(), y: 2 + mh + 3, width: b.width, height: b.height))
+    }
+}
+

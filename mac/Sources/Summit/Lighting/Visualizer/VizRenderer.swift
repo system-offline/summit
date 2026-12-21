@@ -104,37 +104,15 @@ final class VizRenderer: @unchecked Sendable {
         queue = q
         queue.label = "summit.viz"
         let t0 = CACurrentMediaTime()
-        do {
-            let lib = try Self.library(device)
-            func fn(_ n: String) -> MTLFunction { lib.makeFunction(name: n)! }
-            func pipe(_ v: String, _ f: String, format: MTLPixelFormat, samples: Int = 1, depth: Bool = false,
-                      extra: MTLPixelFormat? = nil, additive: Bool = false) throws -> MTLRenderPipelineState {
-                let d = MTLRenderPipelineDescriptor()
-                d.vertexFunction = fn(v); d.fragmentFunction = fn(f)
-                d.rasterSampleCount = samples
-                d.colorAttachments[0].pixelFormat = format
-                if additive {
-                    let a = d.colorAttachments[0]!
-                    a.isBlendingEnabled = true
-                    a.rgbBlendOperation = .add; a.alphaBlendOperation = .add
-                    a.sourceRGBBlendFactor = .one; a.destinationRGBBlendFactor = .one
-                    a.sourceAlphaBlendFactor = .zero; a.destinationAlphaBlendFactor = .one
-                }
-                if let extra { d.colorAttachments[1].pixelFormat = extra }
-                if depth { d.depthAttachmentPixelFormat = .depth32Float }
-                return try device.makeRenderPipelineState(descriptor: d)
-            }
-            geoPipe = try pipe("geoVert", "geoFrag", format: Self.hdrFormat, samples: Self.samples, depth: true)
-            spritePipe = try pipe("spriteVert", "spriteFrag", format: Self.hdrFormat, samples: Self.samples, depth: true, additive: true)
-            volPipe = try pipe("fullVert", "volFrag", format: Self.hdrFormat)
-            prefilterPipe = try pipe("fullVert", "bloomPrefilter", format: Self.hdrFormat)
-            downPipe = try pipe("fullVert", "bloomDown", format: Self.hdrFormat)
-            upPipe = try pipe("fullVert", "bloomUp", format: Self.hdrFormat, additive: true)
-            compositePipe = try pipe("fullVert", "compositeFrag", format: Self.outputFormat)
-        } catch {
-            FileHandle.standardError.write("viz: shader compile failed: \(error)\n".data(using: .utf8)!)
+        // [aklight] the shader library and pipelines are compiled once per device (and warmed off the main thread:
+        // `prewarmInBackground`); a new renderer (every demo ↔ live switch of the stage) reuses them. Compiling them
+        // here on the main thread stalled the first visit to Lighting with the lights on for ~0.9 s.
+        guard let p = try? Self.pipes(device) else {
+            FileHandle.standardError.write("viz: shader compile failed\n".data(using: .utf8)!)
             return nil
         }
+        geoPipe = p.geo; spritePipe = p.sprite; volPipe = p.vol; prefilterPipe = p.prefilter
+        downPipe = p.down; upPipe = p.up; compositePipe = p.composite
         let ds = MTLDepthStencilDescriptor()
         ds.depthCompareFunction = .less; ds.isDepthWriteEnabled = true
         depthState = device.makeDepthStencilState(descriptor: ds)!
@@ -144,14 +122,61 @@ final class VizRenderer: @unchecked Sendable {
         compileMs = (CACurrentMediaTime() - t0) * 1000
     }
 
-    private static func library(_ device: MTLDevice) throws -> MTLLibrary {
+    struct Pipes { let geo, sprite, vol, prefilter, down, up, composite: MTLRenderPipelineState }
+    nonisolated(unsafe) private static var cachedPipes: (device: MTLDevice, pipes: Pipes)?
+
+    /// [aklight] Whether a renderer can be made without compiling (pipelines cached for the default device).
+    static var isWarm: Bool {
         libLock.lock(); defer { libLock.unlock() }
-        if let l = cachedLibrary, l.device === device { return l }
-        let o = MTLCompileOptions()
-        o.fastMathEnabled = true
-        let l = try device.makeLibrary(source: VizShaders.source, options: o)
-        cachedLibrary = l
-        return l
+        return cachedPipes != nil
+    }
+
+    /// [aklight] Compiles the library and pipelines on a background queue (app launch, Lighting attach, a stage view
+    /// created): the stage then starts without a main-thread compile. `done` runs on the main queue.
+    static func prewarmInBackground(_ done: (@MainActor @Sendable () -> Void)? = nil) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            if let d = MTLCreateSystemDefaultDevice() { _ = try? pipes(d) }
+            if let done { DispatchQueue.main.async { MainActor.assumeIsolated { done() } } }
+        }
+    }
+
+    static func pipes(_ device: MTLDevice) throws -> Pipes {
+        libLock.lock(); defer { libLock.unlock() }
+        if let c = cachedPipes, c.device === device { return c.pipes }
+        let lib: MTLLibrary
+        if let l = cachedLibrary, l.device === device { lib = l } else {
+            let o = MTLCompileOptions()
+            o.fastMathEnabled = true
+            lib = try device.makeLibrary(source: VizShaders.source, options: o)
+            cachedLibrary = lib
+        }
+        func fn(_ n: String) -> MTLFunction { lib.makeFunction(name: n)! }
+        func pipe(_ v: String, _ f: String, format: MTLPixelFormat, samples: Int = 1, depth: Bool = false,
+                  extra: MTLPixelFormat? = nil, additive: Bool = false) throws -> MTLRenderPipelineState {
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = fn(v); d.fragmentFunction = fn(f)
+            d.rasterSampleCount = samples
+            d.colorAttachments[0].pixelFormat = format
+            if additive {
+                let a = d.colorAttachments[0]!
+                a.isBlendingEnabled = true
+                a.rgbBlendOperation = .add; a.alphaBlendOperation = .add
+                a.sourceRGBBlendFactor = .one; a.destinationRGBBlendFactor = .one
+                a.sourceAlphaBlendFactor = .zero; a.destinationAlphaBlendFactor = .one
+            }
+            if let extra { d.colorAttachments[1].pixelFormat = extra }
+            if depth { d.depthAttachmentPixelFormat = .depth32Float }
+            return try device.makeRenderPipelineState(descriptor: d)
+        }
+        let p = Pipes(geo: try pipe("geoVert", "geoFrag", format: hdrFormat, samples: samples, depth: true),
+                      sprite: try pipe("spriteVert", "spriteFrag", format: hdrFormat, samples: samples, depth: true, additive: true),
+                      vol: try pipe("fullVert", "volFrag", format: hdrFormat),
+                      prefilter: try pipe("fullVert", "bloomPrefilter", format: hdrFormat),
+                      down: try pipe("fullVert", "bloomDown", format: hdrFormat),
+                      up: try pipe("fullVert", "bloomUp", format: hdrFormat, additive: true),
+                      composite: try pipe("fullVert", "compositeFrag", format: outputFormat))
+        cachedPipes = (device, p)
+        return p
     }
 
     // MARK: - main-thread API

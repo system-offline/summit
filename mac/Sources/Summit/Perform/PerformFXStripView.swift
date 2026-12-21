@@ -66,7 +66,7 @@ final class PerformFXStripView: RailBox {
     private let tabs = RailGroup()
     private var units: [FXUnitViews] = []
     private let colourLabel = RailLabel()
-    private let colourMenu = RailMenuKey()
+    private let colourMenu = RailPullDownKey()
     private var colourKnobs: [PerformKnobView] = []
     private let padDot = CALayer()
     private let padLabel = RailLabel()
@@ -143,14 +143,14 @@ final class PerformFXStripView: RailBox {
     func scheduleRefresh() {
         guard !scheduled else { return }
         scheduled = true
-        DispatchQueue.main.async { [weak self] in self?.refresh() }
+        onMainLoop { [weak self] in self?.refresh() }
     }
 
     /// Applies the model to the views, tracking what it read: any change schedules the next refresh.
     func refresh() {
         scheduled = false
         withObservationTracking { apply() } onChange: { [weak self] in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.scheduleRefresh() } }
+            onMainLoop { self?.scheduleRefresh() }
         }
     }
 
@@ -269,7 +269,7 @@ final class PerformFXStripView: RailBox {
     // MARK: colour FX
 
     private func configureColour(_ c: FXColourState, deckCount: Int) {
-        colourMenu.title = RailText.attr(PerformFXS.colourName(c.kind), RailText.labelRegular(10.5), c.kind == "off" ? NSTokens.faint : NSTokens.text)
+        colourMenu.title = RailText.attr(PerformFXS.colourName(c.kind), RailText.label(10.5), c.kind == "off" ? NSTokens.faint : NSTokens.text)
         for (d, k) in colourKnobs.enumerated() {
             let on = c.active.indices.contains(d) && c.active[d]
             k.setColor(on ? NSColor(Tokens.cyan) : NSTokens.faint)
@@ -358,13 +358,13 @@ final class PerformFXStripView: RailBox {
     fileprivate final class FXUnitViews {
         let u: Int
         let label = RailLabel()
-        let picker = RailMenuKey()
+        let picker = RailPullDownKey()
         let beat = RailGroup()
         let knob = PerformKnobView()
         let on = RailKey()
         let channels = RailGroup()
         let parts = RailGroup()
-        let partsMenu = RailMenuKey()
+        let partsMenu = RailPullDownKey()
         let prep = RailKey()
         let prepX = RailKey()
         private var s = FXUnitState.off
@@ -428,7 +428,7 @@ final class PerformFXStripView: RailBox {
             self.s = s; self.deckCount = deckCount
             let lab = RailText.label(9.5)
             label.set(RailText.attr(PerformFXS.unitName(u), lab, s.on ? NSTokens.sign : NSTokens.faint, tracking: 1, upper: true))
-            picker.title = RailText.attr(PerformFXS.name(s.kind), RailText.labelRegular(10.5), NSTokens.text, tracking: 0.8)
+            picker.title = RailText.attr(PerformFXS.name(s.kind), RailText.label(10.5), NSTokens.text, tracking: 0.8)
             let msMode = s.ms > 0
             beat.keys[1].face = RailKey.Face(title: msMode ? "\(Int(s.ms.rounded()))" : PerformFXS.beatLabel(s.beats), width: 38, height: 24,
                                              titleColor: msMode ? NSColor(PerformDeckInk.caution) : s.on ? NSTokens.hi : NSTokens.text, mono: 10.5)
@@ -512,10 +512,16 @@ final class PerformFXStripView: RailBox {
 /// whole-window layouts per write, whatever the key), a suite write costs nothing.
 @MainActor enum FastPrefs {
     static let store = UserDefaults(suiteName: (Bundle.main.bundleIdentifier ?? "summit") + ".fastprefs") ?? .standard
+    /// A value from FastPrefs, else the old standard key (read once: where it lived before).
+    nonisolated static func read<T>(_ key: String) -> T? {
+        let s = UserDefaults(suiteName: (Bundle.main.bundleIdentifier ?? "summit") + ".fastprefs")
+        return (s?.object(forKey: key) as? T) ?? (UserDefaults.standard.object(forKey: key) as? T)
+    }
     /// Tests (UIQAState.reset): forget everything.
     static func reset() {
-        for k in store.dictionaryRepresentation().keys where k.hasPrefix("perform.") || k.hasPrefix("library.") || k.hasPrefix("tracks.") || k.hasPrefix("tagPanel.") || k.hasPrefix("summit.pl.") { store.removeObject(forKey: k) }
+        for k in store.dictionaryRepresentation().keys where k.hasPrefix("perform.") || k.hasPrefix("library.") || k.hasPrefix("tracks.") || k.hasPrefix("tagPanel.") || k.hasPrefix("summit.pl.") { store.removeObject(forKey: k) }   // [akplaylists] the Playlists tree width
         PerformFXTab.reload()
+        PKPrefs.shared.reload()
         TagPanelPrefs.state.reload()
     }
 }

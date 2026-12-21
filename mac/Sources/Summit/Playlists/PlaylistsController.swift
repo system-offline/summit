@@ -491,7 +491,7 @@ import SwiftUI
     let empty = PLEmptyView()
     let drop = PLDropZone()
     // Hosted SwiftUI (low frequency)
-    var smartHost: PLHostingView?
+    var smartHost: PLSmartEditorView?   // [akplaylists] AppKit rule editor
     var buildHost: PLBuildDrawerView?
     let buildLine = ShellLine()
     var tagHost: PLHostingView?
@@ -840,7 +840,7 @@ import SwiftUI
         // Hints or the smart editor
         if editingSmart {
             hints.isHidden = true
-            if smartHost == nil { let h = PLHostingView(); h.onSize = { [weak self] in self?.needsLayout = true }; smartHost = h; addSubview(h) }
+            if smartHost == nil { let h = PLSmartEditorView(app: app, model: smart); h.onSize = { [weak self] in self?.needsLayout = true }; smartHost = h; addSubview(h) }
             smartHost?.isHidden = false
         } else {
             smartHost?.isHidden = true
@@ -1007,7 +1007,7 @@ import SwiftUI
             y = hh
             if let sh = smartHost, !sh.isHidden {
                 line1.frame = NSRect(x: 0, y: y, width: w, height: line)   // the hairline above the editor
-                if sh.rootView == nil { sh.rootView = AnyView(SmartRuleEditor(m: smart, short: short).fixedSize(horizontal: false, vertical: true).modifier(env)) }
+                sh.short = short
                 let h = min(sh.fit(width: w), b.height / 2)
                 sh.frame = NSRect(x: 0, y: y + line, width: w, height: h)
                 y += line + h
@@ -1067,7 +1067,8 @@ import SwiftUI
         kicker.frame = NSRect(x: x0 - 2, y: y, width: min(colW, PLText.fit(kicker).width), height: kh)
         y += kh + 6
         // Title row
-        let th = title.intrinsicContentSize
+        // Measured from the string itself (intrinsicContentSize can lag a title change and truncate it).
+        let th = NSSize(width: PLText.fit(title).width + 4, height: title.intrinsicContentSize.height)
         if !renameField.isHidden {
             renameField.frame = NSRect(x: x0, y: y + (th.height - 20) / 2, width: min(420, colW), height: 20)
         } else {
@@ -1653,7 +1654,10 @@ final class PLRenameField: NSTextField {
     override var isFlipped: Bool { true }
     func configure(editable e: Bool) {
         editable = e
-        title.attributedStringValue = PLText.attributed(e ? PLS.dragSongsHere : PLS.readOnly, font: title.font!, color: NSTokens.hi, tracking: 1.2, uppercase: true)
+        let t = NSMutableAttributedString(attributedString: PLText.attributed(e ? PLS.dragSongsHere : PLS.readOnly, font: title.font!, color: NSTokens.hi, tracking: 1.2, uppercase: true))
+        let ps = NSMutableParagraphStyle(); ps.alignment = .center
+        t.addAttribute(.paragraphStyle, value: ps, range: NSRange(location: 0, length: t.length))
+        title.attributedStringValue = t   // centred in the string itself (an attributed value ignores the field's alignment)
         message.stringValue = e ? PLS.emptyHow : L("plEmpty")
         libraryButton.isHidden = !e; treeButton.isHidden = !e
         needsLayout = true
@@ -1676,13 +1680,22 @@ final class PLRenameField: NSTextField {
         let mw = min(420, bounds.width - 2 * Tokens.s8)
         let mh = ceil(message.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: mw, height: 10_000)).height ?? 0)
         let lb = libraryButton.intrinsicContentSize, tb = treeButton.intrinsicContentSize
-        var total = iz.height + Tokens.s3 + th + Tokens.s3 + mh
-        if editable { total += Tokens.s3 + Tokens.s1 + lb.height }
-        var y = max(0, (bounds.height - total) / 2)
-        icon.frame = NSRect(x: bounds.midX - iz.width / 2, y: y, width: iz.width, height: iz.height); y += iz.height + Tokens.s3
+        // Short boxes drop the buttons, then the message, rather than spill past the dashed border.
+        let room = bounds.height - 2 * Tokens.s4 - 2 * Tokens.s2
+        var showButtons = editable, showMessage = true, showIcon = true
+        func total() -> CGFloat {
+            (showIcon ? iz.height + Tokens.s3 : 0) + th + (showMessage ? Tokens.s3 + mh : 0) + (showButtons ? Tokens.s3 + Tokens.s1 + lb.height : 0)
+        }
+        if total() > room { showButtons = false }
+        if total() > room { showMessage = false }
+        if total() > room { showIcon = false }
+        libraryButton.isHidden = !showButtons; treeButton.isHidden = !showButtons; message.isHidden = !showMessage; icon.isHidden = !showIcon
+        var y = max(0, (bounds.height - total()) / 2)
+        icon.frame = NSRect(x: bounds.midX - iz.width / 2, y: y, width: iz.width, height: iz.height)
+        if showIcon { y += iz.height + Tokens.s3 }
         title.frame = NSRect(x: 0, y: y, width: bounds.width, height: th); y += th + Tokens.s3
         message.frame = NSRect(x: bounds.midX - mw / 2, y: y, width: mw, height: mh); y += mh
-        if editable {
+        if showButtons {
             y += Tokens.s3 + Tokens.s1
             let w = lb.width + Tokens.s2 + tb.width
             libraryButton.frame = NSRect(x: bounds.midX - w / 2, y: y, width: lb.width, height: lb.height)
@@ -1707,5 +1720,32 @@ extension Array where Element == Track {
     /// Same storage (no element compare): the library's array wasn't replaced.
     func isIdentical(to other: [Track]) -> Bool {
         count == other.count && withUnsafeBufferPointer { a in other.withUnsafeBufferPointer { b in a.baseAddress == b.baseAddress } }
+    }
+}
+
+/// [akplaylists] The first NSTableView / TrackTableController in the process costs ~90 ms (AppKit's table, header and
+/// scroller machinery loading, first draw). Paid once at launch, before the first window is shown: one throwaway
+/// track table made, laid out and drawn off screen, so even a visit before the Playlists prewarm is cheap.
+@MainActor enum PLLaunchWarm {
+    static var ms = 0.0
+    static func run() {
+        if PlaylistsRootView.trace { setvbuf(stdout, nil, _IONBF, 0) }   // traces survive a snapshot's exit
+        let t0 = CACurrentMediaTime()
+        let size = NSSize(width: 800, height: 200)
+        let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
+        w.isReleasedWhenClosed = false
+        w.alphaValue = 0
+        w.ignoresMouseEvents = true
+        let box = TrackTableController(TrackTableSpec(columns: [.index, .liked, .title, .artist, .bpm, .key, .time]))
+        let root = PLFlippedView(frame: NSRect(origin: .zero, size: size))
+        box.view.frame = root.bounds
+        root.addSubview(box.view)
+        w.contentView = root
+        root.layoutSubtreeIfNeeded()
+        if let rep = root.bitmapImageRepForCachingDisplay(in: root.bounds) { root.cacheDisplay(in: root.bounds, to: rep) }
+        w.contentView = nil
+        w.close()
+        ms = (CACurrentMediaTime() - t0) * 1000
+        if PlaylistsRootView.trace { FileHandle.standardError.write(Data(String(format: "[pl] launch warm %.1f ms\n", ms).utf8)) }
     }
 }

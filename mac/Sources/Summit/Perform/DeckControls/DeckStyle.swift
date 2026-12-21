@@ -105,10 +105,10 @@ private struct PerformBlinkLayer: NSViewRepresentable {
 /// whenever a deck value changed, up to ~65 ms on the Lighting screen's mini decks.
 final class PerformBlinkView: NSView {
     /// Blinkers currently in a window (tests: nothing blinks while every deck plays).
-    @MainActor static var live: Int { all.allObjects.filter { $0.window != nil }.count }
+    @MainActor static var live: Int { all.allObjects.filter { $0.window != nil }.count + PKBlinkLayer.live }   // [akdecks] + AppKit keys
     /// Of those, how many have their blink animation attached (tests).
     @MainActor static var blinking: Int {
-        all.allObjects.filter { $0.window != nil && $0.layer?.animation(forKey: "blink") != nil }.count
+        all.allObjects.filter { $0.window != nil && $0.layer?.animation(forKey: "blink") != nil }.count + PKBlinkLayer.blinking
     }
     @MainActor private static let all = NSHashTable<PerformBlinkView>.weakObjects()
     private var content: AnyView?

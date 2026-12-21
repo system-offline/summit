@@ -756,6 +756,21 @@ extension TrackMenuItem {
         cache[name] = i
         return i
     }
+    /// [aklib] Every symbol the track menu uses, looked up (CoreUI asset catalog) and drawn once at idle: the first
+    /// right-click spent ~22 ms in CUICatalog lookups. Call from the idle scheduler; true while more is to do.
+    /// The app's track menu (Summit/Shell/TrackMenu.swift) symbols.
+    public static var names: [String] = ["arrow.up.and.down.text.horizontal", "circle.hexagongrid", "clock.arrow.circlepath", "doc.on.doc", "ear", "folder", "heart.slash", "heart", "info.circle", "metronome", "play.fill", "plus", "point.3.connected.trianglepath.dotted", "text.append", "text.badge.plus", "text.line.first.and.arrowtriangle.forward", "waveform.path.ecg"]
+    private static var warmed = 0
+    public static func warmStep() -> Bool {
+        let end = min(names.count, warmed + 6)
+        for n in names[warmed..<end] {
+            guard let i = image(n) else { continue }
+            var r = NSRect(x: 0, y: 0, width: 16, height: 16)
+            _ = i.cgImage(forProposedRect: &r, context: nil, hints: nil)   // resolves the symbol's representation
+        }
+        warmed = end
+        return warmed < names.count
+    }
 }
 
 /// [menus] A submenu whose items are made when it is first shown (or first read), then kept for this open.
