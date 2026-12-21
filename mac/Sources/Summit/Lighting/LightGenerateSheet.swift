@@ -71,8 +71,20 @@ struct LightGenerateSheet: View {
 
     /// The sheet never grows past its window, so the buttons stay on screen; the main sections fit at 1512×945.
     private var maxSheetHeight: CGFloat {
-        let win = windowHeight ?? NSApp.keyWindow?.frame.height ?? NSApp.mainWindow?.frame.height ?? NSScreen.main?.visibleFrame.height ?? 900
+        // The window the sheet sits over, never the sheet itself: while the sheet is open it is the key window, and
+        // measuring it made every click or slider move shrink the sheet by 40 pt down to the floor.
+        let win = windowHeight ?? Self.hostWindowHeight() ?? NSScreen.main?.visibleFrame.height ?? 900
         return max(480, win - 40)
+    }
+
+    /// Height of the app window under the sheet (a sheet's own window is resolved to its parent).
+    static func hostWindowHeight(main: NSWindow? = NSApp.mainWindow, key: NSWindow? = NSApp.keyWindow) -> CGFloat? {
+        func host(_ w: NSWindow?) -> NSWindow? {
+            var w = w
+            while let s = w?.sheetParent { w = s }
+            return w
+        }
+        return (host(main) ?? host(key))?.frame.height
     }
 
     // MARK: Feel · Busy · Flash · Colours
