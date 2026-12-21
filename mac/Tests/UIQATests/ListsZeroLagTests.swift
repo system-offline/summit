@@ -185,6 +185,17 @@ extension UIQA {
                     menu.removeAllItems()
                 }
 
+                // 2b. Type-select over 100k rows (keys that reach the table): indexed, not a scan of every row.
+                if let c = lib.delegate as? TrackTable.Coordinator {
+                    _ = c.tableView(lib, nextTypeSelectMatchFromRow: 0, toRow: 0, for: "x")   // index built (normally off main)
+                    var worst = 0.0, found = 0
+                    for q in ["d", "dr", "dri", "driv", "drive", "n", "ni", "night"] {
+                        let t = Self.ms { if c.tableView(lib, nextTypeSelectMatchFromRow: 5, toRow: 5, for: q) >= 0 { found += 1 } }
+                        worst = max(worst, t)
+                    }
+                    gate(worst < 2 * Self.scale && found == 8, String(format: "type-select over 100k worst %.2f ms per key (%d/8 found)", worst, found))
+                }
+
                 // 3. Filter typing: keystroke → next frame.
                 var worstKey = 0.0, typed = ""
                 for c in "drive 12" {
