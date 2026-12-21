@@ -65,6 +65,8 @@ public final class PlayerStore {
         self.library = library
         self.toasts = toasts
         player.volume = Float(volume)
+        // [int] UI QA (hidden test windows) never makes a sound: the normal player is muted for the whole process.
+        if ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil { player.isMuted = true }
         player.automaticallyWaitsToMinimizeStalling = false
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] t in
             MainActor.assumeIsolated { self?.tick(t.seconds) }

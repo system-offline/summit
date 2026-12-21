@@ -222,6 +222,7 @@ final class RecModel {
         stopPlayback()
         guard let p = try? AVAudioPlayer(contentsOf: r.url) else { toasts?.error(RecS.failed(r.path)); return }
         PerformModel.shared.player?.pause()
+        if ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil { p.volume = 0 }   // [int] UI QA is silent
         player = p
         playingPath = r.path
         playPaused = false

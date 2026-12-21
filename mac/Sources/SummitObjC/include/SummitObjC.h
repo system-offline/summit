@@ -19,3 +19,12 @@ void SummitLayoutTraceReset(void);
 /// One call stack per key (the first one seen since the last reset), for diagnosis.
 NSDictionary<NSString *, NSString *> *SummitLayoutTraceStacks(void);
 NS_ASSUME_NONNULL_END
+NS_ASSUME_NONNULL_BEGIN
+/// [int] UI QA only: `-[NSSound play]` becomes a counted no-op (one call stack kept per call site). With the app's
+/// `Beep.play` and the `noResponderFor:` replacement (UIQAEnv) and every player muted under SUMMIT_UIQA, a test run
+/// makes no sound.
+void SummitSilenceSounds(void);
+NSInteger SummitSilencedSoundCount(void);
+/// "call site: first frames" per distinct call site.
+NSArray<NSString *> *SummitSilencedSoundSites(void);
+NS_ASSUME_NONNULL_END

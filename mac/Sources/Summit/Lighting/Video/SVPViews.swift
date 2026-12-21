@@ -343,6 +343,7 @@ struct SVPPlayerPane: View {
     }
 
     private func load() {
+        if ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil { player.isMuted = true }   // [int] UI QA is silent
         player.replaceCurrentItem(with: AVPlayerItem(url: film.url))
         if !LightModel.isSnapshot { player.play() }
     }

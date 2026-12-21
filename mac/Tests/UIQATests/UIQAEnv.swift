@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import ObjectiveC
 import SummitUI
+import SummitObjC
 import PerformEngine
 @testable import Summit
 
@@ -19,6 +20,13 @@ enum UIQAEnv {
             Beep.record("no responder for \(NSStringFromSelector(action)) (\(type(of: r)))")
         }
         method_setImplementation(m, imp_implementationWithBlock(block))
+        SummitSilenceSounds()   // -[NSSound play] → counted no-op
+        // Every test process says how many sounds it silenced, and where (a sound = an "invalid action" worth a look).
+        atexit {
+            let sites = SummitSilencedSoundSites()
+            print("uiqa: sounds (silenced) \(Beep.count + SummitSilencedSoundCount()): beeps \(Beep.count), NSSound \(SummitSilencedSoundCount())"
+                  + Beep.log.prefix(20).map { "\n  beep: " + $0 }.joined() + sites.prefix(10).map { "\n  " + $0 }.joined())
+        }
     }
     /// [int] "load avg 1/5/15 min x / y / z (N cores)": printed in every UIQA log and ZeroLag summary / report header, so a
     /// run on a loaded machine (other agents' builds) reads as such.

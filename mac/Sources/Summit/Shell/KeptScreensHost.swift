@@ -103,7 +103,7 @@ struct KeptScreensHost: NSViewRepresentable {
                     // SwiftUI's accessibility nodes (a veiled KeptHostingView's) are private NSObjects, not
                     // NSAccessibilityElementProtocol: ask any object for its parent.
                     if let el = o as? NSAccessibilityElementProtocol { o = el.accessibilityParent(); continue }
-                    guard let obj = o as? NSObject, obj.responds(to: NSSelectorFromString("accessibilityParent")) else { return false }   // [aksearch] compile fix (release build)
+                    guard let obj = o as? NSObject, obj.responds(to: NSSelectorFromString("accessibilityParent")) else { return false }
                     o = obj.value(forKey: "accessibilityParent")
                 }
                 return false

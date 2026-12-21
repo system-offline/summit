@@ -10,7 +10,7 @@ import Testing
 /// screen's own hooks), Map's Metal pause, Discover's spinner. Run also with `SUMMIT_KEPT_ENV_FLIP=1` (the rollback).
 extension UIQA {
 @MainActor @Suite(.serialized) struct KeptScreenLifecycleTests {
-    static let screens: [Screen] = [.map, .tree, .sync, .settings, .discover]
+    static let screens: [Screen] = [.map, .tree, .sync, .settings, .discover]   // [int] Downloads removed (nodl)
 
     @Test func everyKeptScreenHooksFireOnShowAndHide() async throws {
         try await SharedStateGate.run {

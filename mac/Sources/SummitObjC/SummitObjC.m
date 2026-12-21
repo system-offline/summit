@@ -64,3 +64,28 @@ NSDictionary<NSString *, NSString *> *SummitLayoutTraceStacks(void) {
     return out;
 }
 void SummitLayoutTraceReset(void) { [traceCounts removeAllObjects]; [traceStacks removeAllObjects]; }
+
+// MARK: - [int] silent UI QA
+static NSInteger silencedCount = 0;
+static NSMutableDictionary<NSString *, NSString *> *silencedSites;
+static BOOL summitSilentPlay(id self, SEL _cmd) {
+    silencedCount += 1;
+    NSArray<NSString *> *frames = [NSThread callStackSymbols];
+    NSString *site = frames.count > 2 ? frames[2] : @"?";
+    if (!silencedSites[site] && silencedSites.count < 50) {
+        NSRange r = NSMakeRange(1, MIN((NSUInteger)10, frames.count - 1));
+        silencedSites[site] = [NSString stringWithFormat:@"NSSound play (%@)\n%@", [(NSSound *)self name] ?: @"unnamed",
+                               [[frames subarrayWithRange:r] componentsJoinedByString:@"\n"]];
+    }
+    return NO;
+}
+void SummitSilenceSounds(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        silencedSites = [NSMutableDictionary dictionary];
+        Method m = class_getInstanceMethod([NSSound class], @selector(play));
+        if (m) method_setImplementation(m, (IMP)summitSilentPlay);
+    });
+}
+NSInteger SummitSilencedSoundCount(void) { return silencedCount; }
+NSArray<NSString *> *SummitSilencedSoundSites(void) { return silencedSites.allValues ?: @[]; }

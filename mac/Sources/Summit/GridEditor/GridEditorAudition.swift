@@ -39,6 +39,7 @@ final class GridEditorAudition {
             e.connect(m, to: e.mainMixerNode, format: f.processingFormat)
             let cf = AVAudioFormat(standardFormatWithSampleRate: f.processingFormat.sampleRate, channels: 2)!
             e.connect(c, to: e.mainMixerNode, format: cf)
+            if ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil { e.mainMixerNode.outputVolume = 0 }   // [int] UI QA is silent
             if Self.offlineForTests { try e.enableManualRenderingMode(.offline, format: cf, maximumFrameCount: 4096) }
             try e.start()
             engine = e; music = m; click = c; file = f; self.path = path
