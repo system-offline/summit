@@ -35,12 +35,14 @@ import SwiftUI
     private var m: LightModel { LightModel.shared }
     private var perf: PerformModel { PerformModel.shared }
 
-    private let bar = KeptHostingView(rootView: AnyView(EmptyView()))
+    /// [aklight2] AppKit: the control bar and the deck row (no SwiftUI).
+    private var bar: LightControlBarView?
+    private lazy var ctx = LightRegionContext(app: model, router: router)
     private let barLine = ShellLine()
     private var videos: KeptHostingView?
     private let error = KeptHostingView(rootView: AnyView(EmptyView()))
     private let errorLine = ShellLine()
-    private var decks: KeptHostingView?
+    private var decks: LightDeckRowView?
     private let deckLine = ShellLine()
     /// Stage, timeline and status line (anchor `light.stageColumn`).
     private let column = LFlippedView()
@@ -90,9 +92,9 @@ import SwiftUI
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = NSTokens.bg.cgColor
-        for h in [bar, error, stage, logic, overlay] { prepare(h) }
+        for h in [error, stage, logic, overlay] { prepare(h) }
         detached.wantsLayer = false
-        addSubview(bar); addSubview(barLine)
+        addSubview(barLine)
         addSubview(error); addSubview(errorLine)
         addSubview(deckLine)
         addSubview(column)
@@ -143,10 +145,12 @@ import SwiftUI
     func setScreenActive(_ on: Bool) {
         screenActive = on
         state.active = on
+        bar?.setActive(on)   // [aklight2] polls and frame sinks
+        decks?.setActive(on)
         guard !on else { return }
         let was = isHidden
         isHidden = false
-        for h in [bar, decks, stage, timeline, status, panel, logic, videos] as [KeptHostingView?] {
+        for h in [stage, timeline, status, panel, logic, videos] as [KeptHostingView?] {
             guard let h, !h.isHidden else { continue }
             h.layoutSubtreeIfNeeded()
         }
@@ -162,9 +166,21 @@ import SwiftUI
 
     /// Deck row, timeline, status line, side panel: one per main-thread pass after the first.
     private func buildRest() {
-        let steps: [(String, @MainActor (LightScreenView) -> KeptHostingView?)] = [
-            ("bar", { s in s.barBuilt = true; s.setRoot(s.bar); return s.bar }),
-            ("decks", { s in s.decks = s.region(below: s.deckLine); s.setRoot(s.decks); return s.decks }),
+        let steps: [(String, @MainActor (LightScreenView) -> NSView?)] = [
+            ("bar", { s in   // [aklight2] AppKit
+                let b = LightControlBarView(ctx: s.ctx)
+                s.addSubview(b, positioned: .below, relativeTo: s.barLine)
+                s.bar = b; s.barBuilt = true
+                if !s.screenActive { b.setActive(false) }
+                return b
+            }),
+            ("decks", { s in
+                let d = LightDeckRowView(ctx: s.ctx)
+                s.addSubview(d, positioned: .below, relativeTo: s.deckLine)
+                s.decks = d
+                if !s.screenActive { d.setActive(false) }
+                return d
+            }),
             ("status", { s in s.status = s.region(in: s.column); s.setRoot(s.status); return s.status }),
             ("timeline", { s in s.timeline = s.region(in: s.column); s.setRoot(s.timeline); return s.timeline }),
             ("panel", { s in s.panel = s.region(below: s.divider); s.setRoot(s.panel); return s.panel }),
@@ -220,9 +236,7 @@ import SwiftUI
     private func setRoot(_ h: KeptHostingView?) {
         guard let h, let c = sizeClass else { return }
         let narrow = c.narrow, short = c.short
-        if h === bar { guard barBuilt else { return }; h.rootView = wrap(LightControlBar(narrow: narrow, width: c.width)) }
-        else if h === decks { h.rootView = wrap(LightDeckRow(compact: short).uiAnchor("light.deckRow")) }
-        else if h === timeline {
+        if h === timeline {
             h.rootView = wrap(LightTimeline(compact: short)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .uiAnchor("light.timeline"))
@@ -247,7 +261,7 @@ import SwiftUI
         let narrow = size.width < 1000, short = size.height < 640
         if sizeClass == nil || sizeClass! != (narrow, short, size.width) {
             sizeClass = (narrow, short, size.width)
-            for h in [bar, decks, timeline, status, panel] { setRoot(h) }
+            for h in [timeline, status, panel] { setRoot(h) }
         }
         if k.error != old?.error || k.size.width != old?.size.width {
             if let e = k.error {
@@ -266,6 +280,7 @@ import SwiftUI
         func set(_ v: NSView?, _ r: CGRect) { if let v, v.frame != r { v.frame = r } }
         var y: CGFloat = 0
         let hb = LightScreenLayout.controlBarHeight(width: W, videos: isVideos)
+        bar?.videos = isVideos
         set(bar, CGRect(x: 0, y: 0, width: W, height: hb)); y = hb
         set(barLine, CGRect(x: 0, y: y, width: W, height: 1)); y += 1
 
@@ -292,6 +307,7 @@ import SwiftUI
             set(errorLine, CGRect(x: 0, y: y, width: W, height: 1)); y += 1
         }
         let hd = LightScreenLayout.deckRowHeight(decks: k.decks, short: short)
+        decks?.compact = short
         set(decks, CGRect(x: 0, y: y, width: W, height: hd)); y += hd
         set(deckLine, CGRect(x: 0, y: y, width: W, height: 1)); y += 1
 

@@ -1,6 +1,7 @@
 import AppKit
 import PerformEngine
 import SummitObjC
+import SummitUI
 import SwiftUI
 import Testing
 @testable import Summit
@@ -60,14 +61,15 @@ extension UIQA {
 
     /// [perf] The control bar picks its row variant from the width (no ViewThatFits): each variant's real ideal width
     /// must fit within its threshold (else it would clip) and not be far under it (else a wider variant is lost).
+    /// [aklight2] The bar is AppKit: its rows' ideal widths are computed by `LightControlBarView.rowWidth`.
     @Test func controlBarVariantWidths() async throws {
         try await SharedStateGate.run {
-        let f = try UIQA.IdleBudgetTests.fixture()
-        let bar = LightControlBar(narrow: false)
+        _ = try UIQA.IdleBudgetTests.fixture()
+        SummitFonts.register()
+        let bar = LightControlBarView(ctx: LightRegionContext(app: nil, router: nil))
         var report: [String] = []
         for fit in LightControlBar.Fit.allCases {
-            let h = NSHostingView(rootView: bar.row(fit).fixedSize().environment(f.app))
-            let w = h.fittingSize.width
+            let w = bar.rowWidth(fit)
             let need = LightControlBar.needs[fit] ?? 0
             report.append("\(fit): ideal \(Int(w)) need \(Int(need))")
             #expect(w <= need, "\(fit) row is \(w) pt wide, over its threshold \(need): raise LightControlBar.needs")

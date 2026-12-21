@@ -43,22 +43,4 @@ final class LightEnergy {
     }
 }
 
-/// Off / Low / High. Replaces the Lighting on/off switch in the control bar.
-struct LightEnergyControl: View {
-    private var e: LightEnergy { LightEnergy.shared }
-
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        HStack(spacing: Tokens.s2) {
-            Text(L("nav.lighting", en: "Lighting")).labelStyle(11, color: e.level == .off ? Tokens.muted : Tokens.hi).fixedSize()
-            Segmented(selection: Binding(get: { e.level }, set: { e.set($0) }),
-                      options: [(LightEnergy.Level.off, L("light.energy.off", en: "Off")),
-                                (LightEnergy.Level.low, L("light.energy.low", en: "Low")),
-                                (LightEnergy.Level.high, L("light.energy.high", en: "High"))],
-                      compact: true)
-                .fixedSize()
-        }
-        .help(L("light.energy.help",
-                en: "The lighting level for the whole mix. Off: nothing runs (no thread, no output). Low: every show's low-energy version (same colours and structure; lower levels, no strobe or white hits, slower moves) for earlier in the night. High: the full show. Low and High start Perform's engine; switching between them crossfades over two beats."))
-    }
-}
+// [aklight2] Off / Low / High in the control bar: `LEnergyBox` (LightControlBarView.swift).

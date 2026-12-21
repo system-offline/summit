@@ -1,0 +1,1423 @@
+import AppKit
+import PerformEngine
+import QuartzCore
+import SummitKit
+import SummitUI
+import SwiftUI
+
+// [aklight2] Lighting's control bar in AppKit (no SwiftUI): level, status, Stage | Videos, colour set + theme chips,
+// output (top row); blackout, build, house, freeze, set clock, live scheme, master, follow, role chips, hold,
+// autoloop / ⋯ (second row). Same look and behaviour as the SwiftUI `LightControlBar` it replaces. One fixed
+// arrangement per width class (`LightControlBar.fit`): no ViewThatFits, nothing measured by SwiftUI. Each group has
+// its own observation scope and reports its width to the bar, which places the groups by frames. Menus are native,
+// built when they open. The master slider and its percentage are drawn by the frame loop; the build button's
+// countdown too (only while a build runs); the live pads poll the engine twice a second while shown and on.
+
+// MARK: - kit
+
+extension PKView {
+    /// Places a native control as SwiftUI places a representable: `r` is its alignment rect (an NSSlider's or a
+    /// pop-up button's frame is a little larger than the box it is laid out in).
+    func placeAligned(_ v: NSView, _ r: CGRect) { place(v, v.frame(forAlignmentRect: r)) }
+}
+
+extension PKLabel {
+    /// The width SwiftUI gives `Text(…).tracking(k)`: the glyphs plus the tracking after the last one.
+    var trackedWidth: CGFloat { ideal.width + (text.isEmpty ? 0 : kern) }
+    /// `place(in:)` at the tracked width, centred on `midY`, from `x`.
+    func place(x: CGFloat, midY: CGFloat) {
+        let t = ideal
+        place(in: CGRect(x: x, y: midY - t.height / 2, width: trackedWidth, height: t.height))
+    }
+}
+
+/// SummitUI `Segmented` (compact) as SwiftUI lays it out: each option its text (with the tracking after the last
+/// glyph) + 8 pt padding, a 1 px hairline between two unselected options, the selected one tinted with a sign-blue edge.
+@MainActor final class LSegmented: PKView {
+    var options: [String] { didSet { if options != oldValue { needsDisplay = true } } }
+    var selected = 0 { didSet { if selected != oldValue { needsDisplay = true; setAccessibilityValue(options.indices.contains(selected) ? options[selected] : "") } } }
+    var onPick: (Int) -> Void = { _ in }
+    private let font = PKFont.label(10)
+
+    init(_ options: [String]) {
+        self.options = options
+        super.init(frame: .zero)
+        layer?.cornerRadius = Tokens.radius
+        layer?.masksToBounds = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.radioGroup)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func w(_ k: Int) -> CGFloat { PKFont.width(options[k].uppercased(), font, kern: 1.2) + 1.2 + 16 }
+    private func line(after k: Int) -> Bool { k < options.count - 1 && k + 1 != selected && k != selected }
+    /// Cells (x, width) in order.
+    private var cells: [(CGFloat, CGFloat)] {
+        let px = PKHairline.px(self)
+        var x: CGFloat = 0
+        var out: [(CGFloat, CGFloat)] = []
+        for k in options.indices {
+            out.append((x, w(k))); x += w(k)
+            if line(after: k) { x += px }
+        }
+        return out
+    }
+    var idealWidth: CGFloat { cells.last.map { $0.0 + $0.1 } ?? 0 }
+
+    override func draw(_ r: NSRect) {
+        let px = PKHairline.px(self)
+        for (k, (x, cw)) in cells.enumerated() {
+            let cell = CGRect(x: x, y: 0, width: cw, height: bounds.height)
+            let on = k == selected
+            if on {
+                PKColor.sign.withAlphaComponent(0.24).setFill(); cell.fill()
+                PKColor.sign.setStroke()
+                let b = NSBezierPath(rect: cell.insetBy(dx: 0.5, dy: 0.5)); b.lineWidth = 1; b.stroke()
+            }
+            PKDraw.text(options[k].uppercased(), font, color: on ? PKColor.hi : PKColor.muted, kern: 1.2, x: cell.minX + 8, midY: cell.midY)
+            if line(after: k) { PKColor.line.setFill(); CGRect(x: cell.maxX, y: (bounds.height - 12) / 2, width: px, height: 12).fill() }
+        }
+        PKColor.line.setStroke()
+        let b = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: Tokens.radius - 0.5, yRadius: Tokens.radius - 0.5)
+        b.lineWidth = 1; b.stroke()
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) {}
+    override func mouseUp(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        guard bounds.contains(p) else { return }
+        for (k, (x, cw)) in cells.enumerated() where p.x < x + cw {
+            if k != selected { selected = k; onPick(k) }
+            return
+        }
+    }
+    override func accessibilityPerformIncrement() -> Bool { pick(selected + 1) }
+    override func accessibilityPerformDecrement() -> Bool { pick(selected - 1) }
+    private func pick(_ k: Int) -> Bool {
+        let k = min(max(k, 0), options.count - 1)
+        if k != selected { selected = k; onPick(k) }
+        return true
+    }
+}
+
+/// SummitUI `FlatButtonStyle` (compact) in AppKit: uppercase Exo 2 10 pt, tracking 1, 8 pt padding, 22 pt high,
+/// outline / danger kinds, `active`, hover and press.
+@MainActor final class LFlatButton: PKView {
+    enum Kind { case outline, danger }
+    struct Face: Equatable {
+        var title = ""
+        var icon: String?
+        var kind = Kind.outline
+        var active = false
+        var enabled = true
+    }
+    var face = Face() { didSet { if face != oldValue { needsDisplay = true; alphaValue = face.enabled ? 1 : 0.4; setAccessibilityLabel(a11y ?? face.title) } } }
+    var action: () -> Void = {}
+    var a11y: String? { didSet { setAccessibilityLabel(a11y ?? face.title) } }
+    var help: String? { didSet { if help != oldValue { toolTip = help; setAccessibilityHelp(help) } } }
+    private var hover = false { didSet { if hover != oldValue { needsDisplay = true } } }
+    private var pressed = false { didSet { if pressed != oldValue { needsDisplay = true } } }
+    static let font = PKFont.label(10)
+    /// SwiftUI `Label`'s icon-to-title gap at this size (measured against the SwiftUI button).
+    static var labelGap: CGFloat = 7.5
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    static func iconSize(_ name: String) -> CGSize { PKFont.symbol(name, 10, .regular)?.size ?? CGSize(width: 12, height: 12) }
+    static func width(_ f: Face) -> CGFloat {
+        var w: CGFloat = 0
+        if let i = f.icon { w += iconSize(i).width }
+        if !f.title.isEmpty { w += (f.icon != nil ? labelGap : 0) + PKFont.width(f.title.uppercased(), font, kern: 1) + 1 }
+        return ceil(w) + 16
+    }
+    var idealWidth: CGFloat { Self.width(face) }
+
+    override func draw(_ r: NSRect) {
+        let f = face
+        let b = bounds
+        let fg: NSColor
+        let fill: NSColor?
+        let border: NSColor
+        switch f.kind {
+        case .danger:
+            fg = PKColor.danger
+            fill = hover || pressed ? PKColor.danger.withAlphaComponent(0.2) : nil
+            border = PKColor.danger.withAlphaComponent(0.6)
+        case .outline:
+            fg = f.active || hover ? PKColor.hi : PKColor.tube
+            fill = f.active ? PKColor.sign.withAlphaComponent(pressed ? 0.34 : 0.24) : pressed ? PKColor.tube.withAlphaComponent(0.16) : hover ? PKColor.tube.withAlphaComponent(0.1) : nil
+            border = f.active ? PKColor.sign : PKColor.tube.withAlphaComponent(hover ? 0.6 : 0.32)
+        }
+        if let fill { fill.setFill(); NSBezierPath(roundedRect: b, xRadius: Tokens.radius, yRadius: Tokens.radius).fill() }
+        border.setStroke()
+        let o = NSBezierPath(roundedRect: b.insetBy(dx: 0.5, dy: 0.5), xRadius: Tokens.radius - 0.5, yRadius: Tokens.radius - 0.5); o.lineWidth = 1; o.stroke()
+        var x = (b.width - (Self.width(f) - 16)) / 2
+        if let i = f.icon {
+            let s = Self.iconSize(i)
+            PKDraw.symbol(i, 10, .regular, color: fg, center: CGPoint(x: x + s.width / 2, y: b.midY))
+            x += s.width + Self.labelGap
+        }
+        if !f.title.isEmpty { PKDraw.text(f.title.uppercased(), Self.font, color: fg, kern: 1, x: x, midY: b.midY) }
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) { if face.enabled { pressed = true } }
+    override func mouseDragged(with e: NSEvent) { if face.enabled { pressed = bounds.contains(convert(e.locationInWindow, from: nil)) } }
+    override func mouseUp(with e: NSEvent) {
+        let inside = bounds.contains(convert(e.locationInWindow, from: nil))
+        pressed = false
+        if inside, face.enabled { action() }
+    }
+    override func accessibilityPerformPress() -> Bool { if face.enabled { action() }; return true }
+    override func updateTrackingAreas() { super.updateTrackingAreas(); PKHover.track(self) }
+    override func mouseEntered(with e: NSEvent) { hover = true }
+    override func mouseExited(with e: NSEvent) { hover = false }
+}
+
+/// A live pad (House / Freeze, `LightBlockPads.pad`): icon + uppercase label, 22 pt, its colour's fill when on.
+@MainActor final class LPadButton: PKView {
+    struct Face: Equatable { var icon: String; var text: String; var on = false; var iconOnly = false; var color = NSColor.white }
+    var face: Face { didSet { if face != oldValue { needsDisplay = true; setAccessibilityLabel(face.text); setAccessibilityValue(face.on ? "on" : nil) } } }
+    var action: () -> Void = {}
+    var contextMenu: (() -> NSMenu?)?
+    private var hover = false { didSet { if hover != oldValue { needsDisplay = true } } }
+    static let font = PKFont.label(10)
+    static let gap: CGFloat = 5
+
+    init(_ f: Face) {
+        face = f
+        super.init(frame: .zero)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(f.text)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    static func width(_ f: Face) -> CGFloat {
+        let iw = PKFont.symbol(f.icon, 10, .regular)?.size.width ?? 12
+        let showText = !f.iconOnly || f.on
+        return ceil(iw + (showText ? gap + PKFont.width(f.text.uppercased(), font, kern: 1) + 1 : 0)) + 16
+    }
+    var idealWidth: CGFloat { Self.width(face) }
+
+    override func draw(_ r: NSRect) {
+        let f = face, b = bounds
+        let fg = f.on || hover ? PKColor.hi : PKColor.tube
+        if f.on { f.color.withAlphaComponent(0.28).setFill(); NSBezierPath(roundedRect: b, xRadius: Tokens.radius, yRadius: Tokens.radius).fill() }
+        (f.on ? f.color : PKColor.tube.withAlphaComponent(hover ? 0.6 : 0.32)).setStroke()
+        let o = NSBezierPath(roundedRect: b.insetBy(dx: 0.5, dy: 0.5), xRadius: Tokens.radius - 0.5, yRadius: Tokens.radius - 0.5); o.lineWidth = 1; o.stroke()
+        var x: CGFloat = 8
+        let iw = PKFont.symbol(f.icon, 10, .regular)?.size.width ?? 12
+        PKDraw.symbol(f.icon, 10, .regular, color: fg, center: CGPoint(x: x + iw / 2, y: b.midY))
+        x += iw + Self.gap
+        if !f.iconOnly || f.on { PKDraw.text(f.text.uppercased(), LMenu.monoDigits(Self.font), color: fg, kern: 1, x: x, midY: b.midY) }
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) {}
+    override func mouseUp(with e: NSEvent) { if bounds.contains(convert(e.locationInWindow, from: nil)) { action() } }
+    override func accessibilityPerformPress() -> Bool { action(); return true }
+    override func menu(for event: NSEvent) -> NSMenu? { contextMenu?() }
+    override func updateTrackingAreas() { super.updateTrackingAreas(); PKHover.track(self) }
+    override func mouseEntered(with e: NSEvent) { hover = true }
+    override func mouseExited(with e: NSEvent) { hover = false }
+}
+
+/// A borderless native pull-down (`LNativePopUp`): system font in the app's tint, the arrow, items built when it
+/// opens. Its width only changes with its title.
+@MainActor enum LPopUp {
+    static func make() -> LPopUpButton {
+        let b = LPopUpButton(frame: .zero, pullsDown: true)
+        b.isBordered = false
+        b.focusRingType = .none
+        b.appearance = NSAppearance(named: .darkAqua)
+        (b.cell as? NSPopUpButtonCell)?.arrowPosition = .arrowAtBottom
+        b.contentTintColor = NSTokens.sign
+        return b
+    }
+    static func update(_ b: LPopUpButton, title: String, sizedFor: [String] = [], symbol: String? = nil, help: String? = nil, a11y: String? = nil,
+                       items: @escaping @MainActor () -> [NSMenuItem]) {
+        b.build = items
+        b.set(title: title, font: .systemFont(ofSize: NSFont.systemFontSize), color: NSTokens.sign, sizedFor: sizedFor, symbol: symbol)
+        if b.toolTip != help { b.toolTip = help }
+        b.setAccessibilityLabel(a11y ?? title)
+    }
+    /// The button's size (its intrinsic size: cached by the cell per title).
+    static func size(_ b: LPopUpButton) -> CGSize { let s = b.intrinsicContentSize; return CGSize(width: ceil(s.width), height: ceil(s.height)) }
+}
+
+/// A tinted text menu label with a chevron (the scheme switch, SwiftUI's borderless Menu look) that opens a native
+/// menu under itself.
+@MainActor final class LMenuLabel: PKView {
+    var title = "" { didSet { if title != oldValue { needsDisplay = true; setAccessibilityValue(title) } } }
+    var swatches: [NSColor] = [] { didSet { if swatches != oldValue { needsDisplay = true } } }
+    var items: () -> [NSMenuItem] = { [] }
+    var enabled = true { didSet { if enabled != oldValue { alphaValue = enabled ? 1 : 0.4 } } }
+    private let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.popUpButton)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    var idealWidth: CGFloat {
+        let sw: CGFloat = swatches.isEmpty ? 0 : CGFloat(swatches.count) * 8 + CGFloat(swatches.count - 1) * 2 + 4
+        let cw = PKFont.symbol("chevron.down", 9, .semibold)?.size.width ?? 9
+        return ceil(sw + PKFont.width(title, font) + 4 + cw)
+    }
+    override func draw(_ r: NSRect) {
+        var x: CGFloat = 0
+        let mid = bounds.midY
+        for c in swatches {
+            let s = CGRect(x: x, y: (mid - 4).rounded(), width: 8, height: 8)
+            c.setFill(); s.fill()
+            PKColor.line.setStroke(); let p = NSBezierPath(rect: s.insetBy(dx: 0.25, dy: 0.25)); p.lineWidth = 0.5; p.stroke()
+            x += 10
+        }
+        if !swatches.isEmpty { x += 2 }
+        PKDraw.text(title, font, color: PKColor.sign, x: x, midY: mid)
+        x += PKFont.width(title, font) + 4
+        let cw = PKFont.symbol("chevron.down", 9, .semibold)?.size.width ?? 9
+        PKDraw.symbol("chevron.down", 9, .semibold, color: PKColor.sign, center: CGPoint(x: x + cw / 2, y: mid))
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) { open() }
+    override func accessibilityPerformPress() -> Bool { open(); return true }
+    func open() {
+        guard enabled else { return }
+        let m = NSMenu(); m.autoenablesItems = false
+        for i in items() { m.addItem(i) }
+        m.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.height + 2), in: self)
+    }
+}
+
+/// A row of colour squares (`LColorStrip`).
+@MainActor final class LSwatchStrip: PKView {
+    var colors: [NSColor] = [] { didSet { if colors != oldValue { needsDisplay = true } } }
+    var size: CGFloat = 7
+    var idealWidth: CGFloat { colors.isEmpty ? 0 : CGFloat(colors.count) * size + CGFloat(colors.count - 1) }
+    override func draw(_ r: NSRect) {
+        for (i, c) in colors.enumerated() {
+            let s = CGRect(x: CGFloat(i) * (size + 1), y: ((bounds.height - size) / 2).rounded(), width: size, height: size)
+            c.setFill(); s.fill()
+            PKColor.line.setStroke(); let p = NSBezierPath(rect: s.insetBy(dx: 0.25, dy: 0.25)); p.lineWidth = 0.5; p.stroke()
+        }
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// A group that lays out its children left to right at their ideal widths, centred vertically (an HStack with
+/// `fixedSize`), and reports its width.
+@MainActor class LRow: PKView {
+    var spacing: CGFloat = Tokens.s2
+    /// (view, width, height) for each shown item, in order.
+    var items: () -> [(NSView, CGFloat, CGFloat)] = { [] }
+    var idealWidth: CGFloat {
+        let it = items()
+        return it.reduce(0) { $0 + $1.1 } + CGFloat(max(0, it.count - 1)) * spacing
+    }
+    override func layout() {
+        super.layout()
+        var x: CGFloat = 0
+        for (v, w, h) in items() {
+            let r = CGRect(x: x, y: ((bounds.height - h) / 2).rounded(.toNearestOrEven), width: w, height: h)
+            if let l = v as? PKLabel { l.place(in: r) } else { place(v, r) }
+            x += w + spacing
+        }
+    }
+}
+
+// MARK: - the bar
+
+/// The Lighting control bar (`LightControlBar`). `width` = the screen's width (the variant is chosen from it once
+/// per size class); `videos` = Lighting › Videos (the top row only).
+@MainActor final class LightControlBarView: PKView {
+    private let ctx: LightRegionContext
+    var videos = false { didSet { if videos != oldValue { needsLayout = true; secondShown() } } }
+
+    // top row
+    private let energy = LEnergyBox()
+    private let status = PKLabel("", font: PKFont.body(11), color: PKColor.faint)
+    private let view = LViewSwitch()
+    private let colours = LColourSetBox()
+    private let topLine = PKHairline()
+    private let output = LOutputBox()
+    // second row
+    private let rowLine = PKHairline(PKColor.lineSoft)
+    private let pads = LPadsBox()
+    private let mix = LMixBox()
+
+    private var obs: PKObservation?
+    static var refreshes = 0
+
+    init(ctx: LightRegionContext) {
+        self.ctx = ctx
+        super.init(frame: .zero)
+        layerContentsRedrawPolicy = .never
+        for v in [energy, status, view, colours, topLine, output, rowLine, pads, mix] as [NSView] { addSubview(v) }
+        for g in [energy, view, colours, output, pads, mix] as [LGroup] { g.onResize = { [weak self] in self?.needsLayout = true } }
+        energy.uiAnchor("light.top.energy")
+        view.uiAnchor("light.top.view")
+        output.uiAnchor("light.top.output")
+        pads.uiAnchor("light.tb.pads")
+        uiAnchor("light.toolbar")
+        refresh()
+        obs = PKObservation { [weak self] in self?.refresh() }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func refresh() {
+        Self.refreshes += 1
+        let m = LightModel.shared
+        let text = LightEnergy.shared.statusText
+        let c = m.isOn ? PKColor.green : PKColor.faint
+        if text != status.text { status.set(text, color: c); needsLayout = true } else { status.set(text, color: c) }
+    }
+
+    private func secondShown() { for v in [rowLine, pads, mix] as [NSView] { show(v, !videos) } }
+
+    /// Shown / hidden with the screen: polls and frame sinks stop while hidden.
+    func setActive(_ on: Bool) {
+        pads.active = on
+        colours.active = on
+        LightSinks.suspend(self, !on)
+    }
+
+    /// The bar's height (`LightScreenLayout.controlBarHeight`).
+    static func height(width: CGFloat, videos: Bool) -> CGFloat { LightScreenLayout.controlBarHeight(width: width, videos: videos) }
+
+    override func layout() {
+        super.layout()
+        let b = bounds
+        let px = PKHairline.px(self)
+        let x0 = Tokens.s4, x1 = b.width - Tokens.s4
+        // top row (40 pt): energy · status · view | spacer | colours · hairline · output
+        func cy(_ h: CGFloat, _ top: CGFloat, _ rh: CGFloat) -> CGFloat { top + ((rh - h) / 2).rounded(.toNearestOrEven) }
+        var x = x0
+        place(energy, CGRect(x: x, y: cy(22, 0, 40), width: energy.idealWidth, height: 22)); x += energy.idealWidth + Tokens.s3
+        let st = status.ideal
+        status.place(in: CGRect(x: x, y: cy(st.height, 0, 40), width: st.width, height: st.height)); x += st.width + Tokens.s3
+        place(view, CGRect(x: x, y: cy(22, 0, 40), width: view.idealWidth, height: 22)); x += view.idealWidth + Tokens.s2
+        let leftEnd = x   // + the spacer's minimum (8)
+        var r = x1
+        output.room = .infinity
+        let ow = output.idealWidth
+        place(output, CGRect(x: r - ow, y: cy(22, 0, 40), width: ow, height: 22)); r -= ow + Tokens.s3
+        place(topLine, CGRect(x: r - px, y: cy(16, 0, 40), width: px, height: 16)); r -= px + Tokens.s3
+        colours.room = max(0, r - leftEnd)
+        let cw = colours.idealWidth
+        place(colours, CGRect(x: r - cw, y: cy(22, 0, 40), width: cw, height: 22))
+
+        secondShown()
+        guard !videos else { return }
+        place(rowLine, CGRect(x: x0, y: 40, width: x1 - x0, height: px))
+        let top: CGFloat = 40 + px
+        if let fit = LightControlBar.fit(rowWidth: x1 - x0) {
+            pads.fit = fit; mix.fit = fit
+            place(pads, CGRect(x: x0, y: top, width: x1 - x0, height: 36))
+            let mw = mix.idealWidth
+            place(mix, CGRect(x: x1 - mw, y: top, width: mw, height: 36))
+        } else {
+            pads.fit = .tight; mix.fit = .tight
+            place(pads, CGRect(x: x0, y: top, width: x1 - x0, height: 36))
+            let mw = mix.idealWidth
+            place(mix, CGRect(x: x1 - mw, y: top + 36, width: mw, height: 32))
+        }
+    }
+
+    /// UI QA: the second row's ideal width for a variant (the pads at their idle size + the 56 pt gap + the mix half).
+    func rowWidth(_ fit: LightControlBar.Fit) -> CGFloat {
+        pads.fit = fit; mix.fit = fit
+        return pads.idleWidth + 56 + mix.idealWidth
+    }
+}
+
+/// A bar group: reports width changes to the bar.
+@MainActor class LGroup: PKView {
+    var onResize: () -> Void = {}
+    private var lastW: CGFloat = -1
+    /// Call after changing what the group shows.
+    func resized() {
+        let w = idealWidth
+        if w != lastW { lastW = w; onResize() }
+        needsLayout = true
+    }
+    var idealWidth: CGFloat { 0 }
+}
+
+// MARK: - level
+
+/// "LIGHTING  [OFF | LOW | HIGH]" (`LightEnergyControl`).
+@MainActor final class LEnergyBox: LGroup {
+    private let label = PKLabel(L("nav.lighting", en: "Lighting").uppercased(), font: PKFont.label(11), color: PKColor.muted, kern: 1.4)
+    private let seg = LSegmented([L("light.energy.off", en: "Off"), L("light.energy.low", en: "Low"), L("light.energy.high", en: "High")])
+    private var obs: PKObservation?
+    private static let levels: [LightEnergy.Level] = [.off, .low, .high]
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addSubview(label); addSubview(seg)
+        seg.setAccessibilityLabel(L("nav.lighting", en: "Lighting"))
+        seg.onPick = { LightEnergy.shared.set(Self.levels[$0]) }
+        toolTip = L("light.energy.help",
+                    en: "The lighting level for the whole mix. Off: nothing runs (no thread, no output). Low: every show's low-energy version (same colours and structure; lower levels, no strobe or white hits, slower moves) for earlier in the night. High: the full show. Low and High start Perform's engine; switching between them crossfades over two beats.")
+        obs = PKObservation { [weak self] in self?.refresh() }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func refresh() {
+        let l = LightEnergy.shared.level
+        seg.selected = Self.levels.firstIndex(of: l) ?? 0
+        label.set(label.text, color: l == .off ? PKColor.muted : PKColor.hi)
+    }
+    override var idealWidth: CGFloat { label.trackedWidth + Tokens.s2 + seg.idealWidth }
+    override func layout() {
+        super.layout()
+        label.place(x: 0, midY: bounds.height / 2)
+        place(seg, CGRect(x: label.trackedWidth + Tokens.s2, y: 0, width: seg.idealWidth, height: 22))
+    }
+}
+
+/// Stage | Videos (`SVPViewSwitch`): writes `light.view`.
+@MainActor final class LViewSwitch: LGroup {
+    private let seg = LSegmented([SVPS.stage, SVPS.tab])
+    private var obs: PKObservation?
+    private var defaultsToken: NSObjectProtocol?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addSubview(seg)
+        seg.toolTip = SVPS.tabHelp
+        seg.setAccessibilityLabel(SVPS.tab)
+        seg.onPick = { k in UserDefaults.standard.set(k == 0 ? "stage" : "videos", forKey: "light.view") }
+        obs = PKObservation { [weak self] in self?.refresh() }
+        defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: UserDefaults.standard, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    deinit { if let defaultsToken { NotificationCenter.default.removeObserver(defaultsToken) } }
+
+    private func refresh() {
+        let q = SVPQueue.shared
+        let n = q.films.count, busy = q.jobs.count
+        let opts = [SVPS.stage, SVPS.tab + (busy > 0 ? " ●" : n > 0 ? " \(n)" : "")]
+        let changed = opts != seg.options
+        seg.options = opts
+        seg.selected = (q.snapshotView ?? UserDefaults.standard.string(forKey: "light.view") ?? "stage") == "videos" ? 1 : 0
+        if changed { resized() }
+    }
+    override var idealWidth: CGFloat { seg.idealWidth }
+    override func layout() { super.layout(); place(seg, bounds) }
+}
+
+// MARK: - colour set
+
+/// "COLOURS [set ▾]  [theme] [theme] …" (`LColorSetControl`): the widest arrangement that fits `room` (theme names,
+/// then shorter set name and one swatch, then no label), computed, not measured.
+@MainActor final class LColourSetBox: LGroup {
+    private let label = PKLabel(L("cs.colours", en: "Colours").uppercased(), font: PKFont.label(11), color: PKColor.muted, kern: 1.4)
+    private let popup = LPopUp.make()
+    private let themes = PKView()
+    private var chips: [LThemeChip] = []
+    private var obs: PKObservation?
+    private var timer: Timer?
+    var room: CGFloat = .infinity { didSet { if room != oldValue { arrange() } } }
+    var active = true { didSet { if active != oldValue { poll() } } }
+    private struct Variant: Equatable { var label: Bool; var nameChars: Int; var names: Bool; var swatches: Int }
+    private static let variants = [Variant(label: true, nameChars: 24, names: true, swatches: 6), Variant(label: true, nameChars: 24, names: false, swatches: 6),
+                                   Variant(label: true, nameChars: 14, names: false, swatches: 1), Variant(label: false, nameChars: 10, names: false, swatches: 1)]
+    private var variant = variants[0]
+    private var isOn = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addSubview(label); addSubview(popup); addSubview(themes)
+        popup.uiAnchor("light.top.colorset")
+        themes.uiAnchor("light.top.themes")
+        LColorSets.shared.ensureLoaded()
+        obs = PKObservation { [weak self] in self?.refresh() }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func refresh() {
+        let cs = LColorSets.shared
+        let set = cs.currentSet
+        label.set(label.text, color: cs.activeSet.isEmpty ? PKColor.muted : PKColor.hi)
+        let themes = set?.themes ?? []
+        while chips.count < themes.count { let c = LThemeChip(); self.themes.addSubview(c); chips.append(c) }
+        while chips.count > themes.count { chips.removeLast().removeFromSuperview() }
+        for (i, t) in themes.enumerated() {
+            chips[i].theme = t; chips[i].index = i; chips[i].on = t.id == cs.activeTheme
+        }
+        toolTip = help()
+        _ = cs.decks   // the help names each deck's source
+        let on = LightModel.shared.isOn
+        if on != isOn { isOn = on; poll() }
+        arrange()
+    }
+
+    /// The 0.9 s status poll while lighting is on and the screen is shown.
+    private func poll() {
+        timer?.invalidate(); timer = nil
+        guard isOn, active, !LightModel.isSnapshot else { return }
+        LColorSets.shared.refreshStatus()
+        let t = Timer(timeInterval: 0.9, repeats: true) { _ in MainActor.assumeIsolated { LColorSets.shared.refreshStatus() } }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    private func width(_ v: Variant) -> CGFloat {
+        let cs = LColorSets.shared
+        let name = LColorSetControl.short(cs.currentSet?.name ?? L("cs.noneS", en: "None"), v.nameChars)
+        var w = LPopUp.width(title: name)
+        if v.label { w += label.trackedWidth + Tokens.s2 }
+        if cs.currentSet != nil { w += Tokens.s2 + chipsWidth(v) }
+        return w
+    }
+    private func chipsWidth(_ v: Variant) -> CGFloat {
+        let ws = chips.map { $0.width(names: v.names, swatches: v.swatches) }
+        return ws.reduce(0, +) + CGFloat(max(0, ws.count - 1)) * Tokens.s1
+    }
+
+    private func arrange() {
+        let v = Self.variants.first { width($0) <= room } ?? Self.variants.last!
+        variant = v
+        let cs = LColorSets.shared
+        let name = LColorSetControl.short(cs.currentSet?.name ?? L("cs.noneS", en: "None"), v.nameChars)
+        LPopUp.update(popup, title: name, a11y: L("cs.colours", en: "Colours")) {
+            let cs = LColorSets.shared
+            var r = [LMenu.item((cs.activeSet.isEmpty ? "✓  " : "    ") + L("cs.none", en: "None: each show's own colours")) { cs.choose(nil) }]
+            if !cs.sets.isEmpty { r.append(LMenu.divider) }
+            for s in cs.sets { r.append(LMenu.item((s.id == cs.activeSet ? "✓  " : "    ") + s.name) { cs.choose(s.id) }) }
+            r.append(LMenu.divider)
+            r.append(LMenu.item(L("cs.edit", en: "Edit colour sets…")) { cs.editorSelection = cs.activeSet.isEmpty ? nil : cs.activeSet; cs.editorOpen = true })
+            return r
+        }
+        for c in chips { c.names = v.names; c.swatches = v.swatches }
+        show(label, v.label)
+        show(themes, cs.currentSet != nil)
+        resized()
+    }
+
+    override var idealWidth: CGFloat { width(variant) }
+
+    override func layout() {
+        super.layout()
+        var x: CGFloat = 0
+        if variant.label {
+            label.place(x: 0, midY: bounds.height / 2)
+            x = label.trackedWidth + Tokens.s2
+        }
+        let ps = LPopUp.size(popup)
+        placeAligned(popup, CGRect(x: x, y: ((bounds.height - ps.height) / 2).rounded(.toNearestOrEven), width: ps.width, height: ps.height))
+        x += ps.width + Tokens.s2
+        guard !themes.isHidden else { return }
+        let cw = chipsWidth(variant)
+        place(themes, CGRect(x: x, y: 0, width: cw, height: 22))
+        var cx: CGFloat = 0
+        for c in chips {
+            let w = c.width(names: variant.names, swatches: variant.swatches)
+            place(c, CGRect(x: cx, y: 0, width: w, height: 22)); cx += w + Tokens.s1
+        }
+    }
+
+    private func help() -> String {
+        let cs = LColorSets.shared
+        guard let s = cs.currentSet, let t = cs.currentTheme else {
+            return L("cs.help.none", en: "Colour set: a few themes for the night (e.g. green, then blue, then red). Choose a set, then click a theme: every show plays in its colours, and a change crossfades over two bars. None: each show's own colours.")
+        }
+        var lines = [L("cs.help.on", en: "{s} · theme {t}: every show plays in these colours.", ["s": s.name, "t": t.name])]
+        for (i, d) in cs.decks.enumerated() where !d.source.isEmpty {
+            lines.append(L("cs.help.deck", en: "Deck {n}: {why}", ["n": i + 1, "why": LColorSets.sourceText(d.source)]))
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+extension LPopUp {
+    /// The width a borderless pull-down takes for `title` (its cell's size, cached per title).
+    static func width(title: String) -> CGFloat {
+        if let w = widths[title] { return w }
+        let b = make()
+        b.set(title: title, font: .systemFont(ofSize: NSFont.systemFontSize), color: NSTokens.sign, sizedFor: [])
+        let w = ceil(b.intrinsicContentSize.width)
+        if widths.count > 256 { widths.removeAll() }
+        widths[title] = w
+        return w
+    }
+    private static var widths: [String: CGFloat] = [:]
+}
+
+/// One theme chip: swatches + its name (or its number), a FlatButton (outline, or primary when playing).
+@MainActor final class LThemeChip: PKView {
+    var theme: Lighting.ColorTheme? { didSet { if theme != oldValue { needsDisplay = true; update() } } }
+    var index = 0 { didSet { if index != oldValue { needsDisplay = true; update() } } }
+    var on = false { didSet { if on != oldValue { needsDisplay = true; setAccessibilityValue(on ? "on" : nil) } } }
+    var names = true { didSet { if names != oldValue { needsDisplay = true } } }
+    var swatches = 6 { didSet { if swatches != oldValue { needsDisplay = true } } }
+    private var hover = false { didSet { if hover != oldValue { needsDisplay = true } } }
+    private var pressed = false { didSet { if pressed != oldValue { needsDisplay = true } } }
+    private let font = PKFont.label(10)
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func update() {
+        guard let t = theme else { return }
+        setAccessibilityLabel(t.name)
+        toolTip = L("cs.chip.h", en: "{t}: play every show in these colours (crossfades over two bars). ⌥⌘{n}", ["t": t.name, "n": index + 1])
+    }
+    private func text(names: Bool, swatches: Int) -> String? {
+        guard let t = theme else { return nil }
+        return names ? t.name.uppercased() : swatches == 1 ? "\(index + 1)" : nil
+    }
+    func width(names: Bool, swatches: Int) -> CGFloat {
+        guard let t = theme else { return 0 }
+        let n = min(swatches, t.colors.count, 6)
+        var w = n > 0 ? CGFloat(n) * 7 + CGFloat(n - 1) : 0
+        if let s = text(names: names, swatches: swatches) { w += 5 + PKFont.width(s, font, kern: 1) + 1 }
+        return ceil(w) + 16
+    }
+    override func draw(_ r: NSRect) {
+        guard let t = theme else { return }
+        let b = bounds
+        let fill: NSColor? = on ? (pressed ? PKColor.sign.withAlphaComponent(0.7) : hover ? PKColor.sign.withAlphaComponent(0.85) : PKColor.sign)
+            : pressed ? PKColor.tube.withAlphaComponent(0.16) : hover ? PKColor.tube.withAlphaComponent(0.1) : nil
+        if let fill { fill.setFill(); NSBezierPath(roundedRect: b, xRadius: Tokens.radius, yRadius: Tokens.radius).fill() }
+        if !on {
+            PKColor.tube.withAlphaComponent(hover ? 0.6 : 0.32).setStroke()
+            let o = NSBezierPath(roundedRect: b.insetBy(dx: 0.5, dy: 0.5), xRadius: Tokens.radius - 0.5, yRadius: Tokens.radius - 0.5); o.lineWidth = 1; o.stroke()
+        }
+        var x: CGFloat = 8
+        for c in t.colors.prefix(min(swatches, 6)) {
+            let s = CGRect(x: x, y: ((b.height - 7) / 2).rounded(), width: 7, height: 7)
+            NSColor(LColorSets.color(c)).setFill(); s.fill()
+            PKColor.line.setStroke(); let p = NSBezierPath(rect: s.insetBy(dx: 0.25, dy: 0.25)); p.lineWidth = 0.5; p.stroke()
+            x += 8
+        }
+        if let s = text(names: names, swatches: swatches) {
+            x += 4
+            PKDraw.text(s, font, color: on ? .white : hover ? PKColor.hi : PKColor.tube, kern: 1, x: x, midY: b.midY)
+        }
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) { pressed = true }
+    override func mouseDragged(with e: NSEvent) { pressed = bounds.contains(convert(e.locationInWindow, from: nil)) }
+    override func mouseUp(with e: NSEvent) {
+        let inside = bounds.contains(convert(e.locationInWindow, from: nil))
+        pressed = false
+        if inside { pick() }
+    }
+    private func pick() { if let t = theme { LColorSets.shared.pick(t.id) } }
+    override func accessibilityPerformPress() -> Bool { pick(); return true }
+    override func updateTrackingAreas() { super.updateTrackingAreas(); PKHover.track(self) }
+    override func mouseEntered(with e: NSEvent) { hover = true }
+    override func mouseExited(with e: NSEvent) { hover = false }
+}
+
+// MARK: - output
+
+/// "OUTPUT [None ▾] ● Control One state" (`LightOutputMenu`).
+@MainActor final class LOutputBox: LGroup {
+    private let label = PKLabel(L("light.output", en: "Output").uppercased(), font: PKFont.label(10), color: PKColor.muted, kern: 1.4)
+    private let popup = LPopUp.make()
+    private let dot = CALayer()
+    private let dotHit = PKView()
+    private let c1Icon = NSImageView()
+    private let c1Text = PKLabel("", font: PKFont.body(11), color: PKColor.faint)
+    private let c1Hit = PKView()
+    private var obs: PKObservation?
+    var room: CGFloat = .infinity { didSet { if room != oldValue { resized() } } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addSubview(label); addSubview(popup); addSubview(dotHit); addSubview(c1Icon); addSubview(c1Text); addSubview(c1Hit)
+        dot.cornerRadius = 3.5
+        dot.shadowOffset = .zero; dot.shadowRadius = 3; dot.shadowOpacity = 1
+        dot.actions = ["backgroundColor": NSNull(), "shadowColor": NSNull(), "position": NSNull(), "bounds": NSNull()]
+        layer?.addSublayer(dot)
+        layer?.masksToBounds = false
+        c1Icon.image = PKFont.symbol("cable.connector", 10, .regular)
+        c1Icon.imageScaling = .scaleNone
+        LightModel.shared.refreshDevices()
+        obs = PKObservation { [weak self] in self?.refresh() }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func refresh() {
+        let m = LightModel.shared
+        let help: String = {
+            if let e = m.outputError { return e }
+            if m.output == .none { return L("light.out.help.none", en: "No DMX is sent. Pick an output to drive real lights or LightViz.") }
+            if !m.isOn { return L("light.out.help.off", en: "Opens when Lighting is turned on.") }
+            return m.outputOK ? L("light.out.help.ok", en: "Sending DMX") : L("light.out.help.wait", en: "Connecting…")
+        }()
+        LPopUp.update(popup, title: LightNames.output(m.output), help: help) { Self.items() }
+        let dc: NSColor = m.output == .none || !m.isOn ? PKColor.faint : m.outputError != nil ? PKColor.danger : m.outputOK ? PKColor.green : PKColor.tube
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        dot.backgroundColor = dc.cgColor; dot.shadowColor = dc.cgColor
+        CATransaction.commit()
+        dotHit.toolTip = help
+        let found = !m.controlOnes.isEmpty
+        let inUse: Bool = { if case .controlOne = m.output { return true }; return false }()
+        c1Icon.contentTintColor = found ? PKColor.green : PKColor.faint
+        c1Text.set(found ? (inUse ? L("light.c1.inuse", en: "Control One in use") : L("light.c1.found", en: "Control One found · not used"))
+                         : L("light.c1.missing", en: "No Control One"), color: found ? PKColor.muted : PKColor.faint)
+        c1Hit.toolTip = found ? L("light.c1.help.found", en: "Detected on USB. Summit only sends to it if you choose it in Output.")
+                              : L("light.c1.help.missing", en: "Plug the Control One in by USB (and quit SoundSwitch) to use it.")
+        c1Hit.setAccessibilityElement(true)
+        c1Hit.setAccessibilityRole(.staticText)
+        c1Hit.setAccessibilityLabel(c1Text.text)
+        resized()
+    }
+
+    private static func item(_ t: String, _ on: Bool, _ run: @escaping @MainActor () -> Void) -> NSMenuItem { LMenu.item(t + (on ? "  ✓" : ""), run) }
+    private static func items() -> [NSMenuItem] {
+        let m = LightModel.shared
+        var r: [NSMenuItem] = [
+            item(L("light.out.none", en: "None (preview only)"), m.output == .none) { m.setOutput(.none) },
+            item(L("light.out.artnet", en: "Art-Net → this Mac (LightViz)"), m.output == .artNet("127.0.0.1")) { m.setOutput(.artNet("127.0.0.1")) },
+            LMenu.divider,
+            LMenu.header(L("light.out.controlOne", en: "SoundSwitch Control One")),
+        ]
+        if m.controlOnes.isEmpty { r.append(LMenu.note(L("light.out.c1.none", en: "Not connected: plug it in via USB and quit SoundSwitch"))) }
+        for d in m.controlOnes {
+            r.append(item("\(d.model)\(d.serial.map { " · \($0)" } ?? "")", m.output == .controlOne(d.serial)) { m.setOutput(.controlOne(d.serial)) })
+        }
+        r.append(LMenu.header(L("light.out.enttec", en: "Enttec DMX USB Pro")))
+        if m.serialPorts.isEmpty { r.append(LMenu.note(L("light.out.enttec.none", en: "No USB-DMX adapter found"))) }
+        for p in m.serialPorts { r.append(item(p, m.output == .enttec(p)) { m.setOutput(.enttec(p)) }) }
+        return r
+    }
+
+    private var iconW: CGFloat { c1Icon.image?.size.width ?? 10 }
+    private var fixedW: CGFloat { label.trackedWidth + Tokens.s2 + LPopUp.size(popup).width + Tokens.s2 + 7 + Tokens.s2 }
+    private var showText: Bool { fixedW + iconW + 4 + c1Text.ideal.width <= room }
+    override var idealWidth: CGFloat { fixedW + iconW + (showText ? 4 + c1Text.ideal.width : 0) }
+
+    override func layout() {
+        super.layout()
+        let h = bounds.height
+        var x: CGFloat = 0
+        label.place(x: 0, midY: h / 2); x = label.trackedWidth + Tokens.s2
+        let ps = LPopUp.size(popup)
+        placeAligned(popup, CGRect(x: x, y: ((h - ps.height) / 2).rounded(.toNearestOrEven), width: ps.width, height: ps.height)); x += ps.width + Tokens.s2
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        dot.frame = CGRect(x: x, y: ((h - 7) / 2).rounded(.toNearestOrEven), width: 7, height: 7)
+        CATransaction.commit()
+        place(dotHit, CGRect(x: x - 2, y: 0, width: 11, height: h)); x += 7 + Tokens.s2
+        let c1x = x
+        let isz = c1Icon.image?.size ?? CGSize(width: 10, height: 10)
+        place(c1Icon, CGRect(x: x, y: ((h - isz.height) / 2).rounded(.toNearestOrEven), width: isz.width, height: isz.height)); x += isz.width + 4
+        show(c1Text, showText)
+        if showText {
+            let ct = c1Text.ideal
+            c1Text.place(in: CGRect(x: x, y: ((h - ct.height) / 2).rounded(.toNearestOrEven), width: ct.width, height: ct.height)); x += ct.width
+        }
+        place(c1Hit, CGRect(x: c1x, y: 0, width: x - c1x, height: h))
+    }
+}
+
+// MARK: - second row: pads
+
+/// Blackout · Build · House · Freeze · Set clock · Scheme (`LightControlBar.pads` + `LightBlockPads`), at their idle
+/// size: a live label (a countdown, "House · drop in 4") draws wider over the gap after them; nothing moves.
+@MainActor final class LPadsBox: LGroup {
+    private let blackout = LFlatButton()
+    private let build = LBuildButton()
+    private let house = LPadButton(.init(icon: "lamp.ceiling", text: L("light.house", en: "House"), color: NSColor(LightBlockLook.color("house"))))
+    private let freeze = LPadButton(.init(icon: "pause.rectangle", text: L("light.ff", en: "Freeze"), color: NSColor(LightBlockLook.color("freeze"))))
+    private let clock = LPopUp.make()
+    private let scheme = LMenuLabel()
+    private let block = PKView()   // house · freeze · clock · scheme (dimmed while lighting is off)
+    private var obs: PKObservation?
+    private var timer: Timer?
+    var fit: LightControlBar.Fit = .full { didSet { if fit != oldValue { refreshFaces(); resized() } } }
+    var active = true { didSet { if active != oldValue { poll() } } }
+
+    // polled live state (LightBlockPads / LSchemeLive)
+    private var houseStatus: Lighting.OverrideStatus?
+    private var frozen = false
+    private var freezeMode: Lighting.FreezeFrameMode = .freeze
+    private var clockStatus: Lighting.AccretionStatus?
+    private var activeScheme: String?
+    private var isOn = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        layer?.masksToBounds = false
+        addSubview(blackout); addSubview(build); addSubview(block)
+        for v in [house, freeze, clock, scheme] as [NSView] { block.addSubview(v) }
+        blackout.help = L("light.blackout.help", en: "All lights dark until you press it again")
+        blackout.a11y = L("light.blackout", en: "Blackout")
+        blackout.action = { let m = LightModel.shared; m.setBlackout(!m.blackout) }
+        build.onResize = { [weak self] in self?.needsLayout = true }
+        house.action = { [weak self] in self?.toggleHouse() }
+        house.toolTip = L("light.house.help", en: "Flat warm room light. Releases itself at the leading deck's next drop (show sections), or when you click again.")
+        freeze.action = { [weak self] in self?.toggleFreeze() }
+        freeze.toolTip = L("light.ff.help", en: "Freeze Frame: hold the look, cut to black or keep one light (right-click to choose). Click again to let go.")
+        freeze.contextMenu = { [weak self] in
+            guard let self else { return nil }
+            let menu = NSMenu()
+            for md in Lighting.FreezeFrameMode.allCases {
+                menu.addItem(LMenu.item(LightBlockLook.choice(md.rawValue) + (self.freezeMode == md ? "  ✓" : "")) { [weak self] in self?.freezeMode = md })
+            }
+            return menu
+        }
+        clock.toolTip = L("light.acc.help", en: "Slow Accretion: the night starts with washes only; pulses, movement, strobe and colour join at set times. Generated shows degrade to what's allowed so far.")
+        scheme.toolTip = L("ls.live.help", en: "Switch every fixture to a colour scheme now: the show keeps its patterns, levels and strobes; only the colours change. Choose again to go back.")
+        scheme.items = { [weak self] in self?.schemeItems() ?? [] }
+        refreshFaces()
+        obs = PKObservation { [weak self] in self?.refresh() }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var icons: Bool { fit.rawValue >= LightControlBar.Fit.compact.rawValue }
+
+    private func refresh() {
+        let m = LightModel.shared
+        _ = m.blackout; _ = m.building; _ = m.buildHeld
+        let on = m.isOn
+        if on != isOn {
+            isOn = on
+            if !on { houseStatus = nil; frozen = false; clockStatus = nil; activeScheme = nil }
+            poll()
+        }
+        refreshFaces()
+        resized()
+    }
+
+    private func refreshFaces() {
+        let m = LightModel.shared
+        let icons = self.icons
+        blackout.face = .init(title: icons ? "" : L("light.blackout", en: "Blackout"), icon: "moon.fill", kind: m.blackout ? .danger : .outline, active: m.blackout)
+        build.iconOnly = icons
+        build.refreshFace()
+        house.face.iconOnly = icons
+        house.face.on = houseStatus != nil
+        house.face.text = houseStatus.map { h in
+            h.beats_left.map { L("light.house.left", en: "House · drop in {n}", ["n": $0.rounded(.up).trapFreeInt()]) } ?? L("light.house.on", en: "House · until released")
+        } ?? L("light.house", en: "House")
+        freeze.face.iconOnly = icons
+        freeze.face.on = frozen
+        freeze.face.text = frozen ? LightBlockLook.choice(freezeMode.rawValue) : L("light.ff", en: "Freeze")
+        LPopUp.update(clock, title: clockText, symbol: icons && clockStatus?.armed != true ? "clock" : nil, help: clock.toolTip) { [weak self] in self?.clockItems() ?? [] }
+        if let a = activeScheme, let s = LSchemeCatalog.shared?.scheme(a) {
+            scheme.title = LSchemeCatalog.name(s)
+            scheme.swatches = s.swatches.map { NSColor(srgbRed: CGFloat($0.rgb[0]) / 255, green: CGFloat($0.rgb[1]) / 255, blue: CGFloat($0.rgb[2]) / 255, alpha: 1) }
+        } else {
+            scheme.title = L("ls.live", en: "Scheme")
+            scheme.swatches = []
+        }
+        scheme.setAccessibilityLabel(L("ls.live", en: "Scheme"))
+        let on = m.isOn
+        block.alphaValue = on ? 1 : 0.4
+        scheme.enabled = on
+        needsLayout = true
+    }
+
+    // MARK: polling (2 Hz while on and shown)
+
+    private func poll() {
+        timer?.invalidate(); timer = nil
+        guard isOn, active, !LightModel.isSnapshot else { return }
+        tick()
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    private func tick() {
+        guard let l = LightModel.shared.liveLighting else { return }
+        var changed = false
+        if let st = try? l.liveStatus() {
+            let h = st.overrides.first { $0.kind == "house" && !$0.releasing }
+            if h?.beats_left != houseStatus?.beats_left || (h == nil) != (houseStatus == nil) { houseStatus = h; changed = true }
+            let f = st.overrides.contains { $0.kind == "freeze_frame" && !$0.releasing }
+            if f != frozen { frozen = f; changed = true }
+            let sc = st.overrides.contains { $0.id == "scheme" && !$0.releasing }
+            if !sc, activeScheme != nil { activeScheme = nil; changed = true }
+        }
+        let c = try? l.accretionStatus()
+        if c != clockStatus { clockStatus = c; changed = true }
+        if changed { refreshFaces() }
+    }
+
+    private func toggleHouse() {
+        guard isOn, let l = LightModel.shared.liveLighting else { return }
+        if houseStatus != nil { try? l.release(override: "house") } else { try? l.pressHouse() }
+        tick()
+    }
+    private func toggleFreeze() {
+        guard isOn, let l = LightModel.shared.liveLighting else { return }
+        if frozen { try? l.release(override: "freeze_frame") } else { try? l.pressFreezeFrame(mode: freezeMode) }
+        tick()
+    }
+
+    private var schedule: [Lighting.AccretionStep] {
+        clockStatus?.settings?.schedule ?? [.init(layer: "pulse", at_min: 20), .init(layer: "movement", at_min: 40),
+                                            .init(layer: "strobe", at_min: 70), .init(layer: "colour", at_min: 90)]
+    }
+    private var clockText: String {
+        guard let c = clockStatus, c.armed else { return L("light.acc", en: "Set clock") }
+        if c.waiting { return L("light.acc.waiting", en: "Set clock · waiting for play") }
+        let next = c.next.map { n in c.next_in_min.map { " · " + L("light.acc.next", en: "{l} in {m}′", ["l": layerName(n), "m": $0.rounded(.up).trapFreeInt()]) } ?? "" } ?? ""
+        return L("light.acc.on", en: "Set clock {m}′", ["m": Int(c.minutes)]) + next
+    }
+    private func layerName(_ l: String) -> String {
+        switch l {
+        case "wash": L("light.layer.wash", en: "washes")
+        case "pulse": L("light.layer.pulse", en: "pulses")
+        case "movement": L("light.layer.movement", en: "movement")
+        case "strobe": L("light.layer.strobe", en: "strobe")
+        case "colour": L("light.layer.colour", en: "colour")
+        case "accent": L("light.layer.accent", en: "accents")
+        default: l
+        }
+    }
+    private func clockItems() -> [NSMenuItem] {
+        let m = LightModel.shared
+        var r: [NSMenuItem] = []
+        if clockStatus?.armed == true {
+            r.append(LMenu.item(L("light.acc.disarm", en: "Disarm (everything allowed)")) { [weak self] in try? m.liveLighting?.disarmAccretion(); self?.tick() })
+            r.append(LMenu.item(L("light.acc.skip", en: "Skip ahead 10 minutes")) { [weak self] in
+                try? m.liveLighting?.armAccretion(offsetMin: (self?.clockStatus?.minutes ?? 0) + 10); self?.tick()
+            })
+        } else {
+            r.append(LMenu.item(L("light.acc.arm", en: "Arm: start with washes only")) { [weak self] in try? m.liveLighting?.armAccretion(); self?.tick() })
+        }
+        r.append(LMenu.divider)
+        for s in schedule { r.append(LMenu.note(L("light.acc.step", en: "{l} from {m} min", ["l": layerName(s.layer), "m": Int(s.at_min)]))) }
+        return r
+    }
+    private func schemeItems() -> [NSMenuItem] {
+        var r: [NSMenuItem] = []
+        if activeScheme != nil { r += [LMenu.item(L("ls.live.off", en: "Back to the show's colours")) { [weak self] in self?.setScheme(nil) }, LMenu.divider] }
+        for s in LSchemeCatalog.shared?.schemes ?? [] {
+            r.append(LMenu.item(LSchemeCatalog.name(s) + (activeScheme == s.id ? "  ✓" : "")) { [weak self] in self?.setScheme(s.id) })
+        }
+        return r
+    }
+    private func setScheme(_ id: String?) {
+        guard let l = LightModel.shared.liveLighting else { return }
+        if let id, id != activeScheme {
+            _ = try? l.call("override.press", ["override": ["id": "scheme", "latched": true, "fade_in_ms": 400, "fade_out_ms": 400,
+                                                             "kind": ["type": "scheme", "scheme": .string(id)]]])
+            activeScheme = id
+        } else {
+            try? l.release(override: "scheme")
+            activeScheme = nil
+        }
+        refreshFaces()
+    }
+
+    // MARK: layout (idle widths: live labels overhang)
+
+    private func idleWidths() -> [CGFloat] {
+        let icons = self.icons
+        var hf = house.face; hf.on = false; hf.text = L("light.house", en: "House")
+        var ff = freeze.face; ff.on = false; ff.text = L("light.ff", en: "Freeze")
+        let clockIdle = icons ? LPopUp.width(symbol: "clock") : LPopUp.width(title: L("light.acc", en: "Set clock"))
+        let schemeIdle = Self.schemeIdle
+        return [LFlatButton.width(.init(title: icons ? "" : L("light.blackout", en: "Blackout"), icon: "moon.fill")),
+                build.idleWidth, LPadButton.width(hf), LPadButton.width(ff), clockIdle, schemeIdle]
+    }
+    private static let schemeIdle: CGFloat = { let s = LMenuLabel(); s.title = L("ls.live", en: "Scheme"); return s.idealWidth }()
+    /// The pads' width at their idle faces (what the row is sized by).
+    var idleWidth: CGFloat {
+        let w = idleWidths()
+        return w[0] + Tokens.s3 + w[1] + Tokens.s3 + (w[2] + w[3] + w[4] + w[5] + 3 * Tokens.s2)
+    }
+    override var idealWidth: CGFloat { idleWidth }
+
+    override func layout() {
+        super.layout()
+        let h = bounds.height
+        func cy(_ hh: CGFloat) -> CGFloat { ((h - hh) / 2).rounded(.toNearestOrEven) }
+        let idle = idleWidths()
+        var x: CGFloat = 0
+        place(blackout, CGRect(x: x, y: cy(22), width: blackout.idealWidth, height: 22)); x += idle[0] + Tokens.s3
+        place(build, CGRect(x: x, y: cy(22), width: build.liveWidth, height: 22)); x += idle[1] + Tokens.s3
+        // the live block: its own live widths, placed from the idle start (a live label pushes the rest right)
+        let bx = x
+        var lx: CGFloat = 0
+        place(house, CGRect(x: lx, y: cy(22), width: house.idealWidth, height: 22)); lx += house.idealWidth + Tokens.s2
+        place(freeze, CGRect(x: lx, y: cy(22), width: freeze.idealWidth, height: 22)); lx += freeze.idealWidth + Tokens.s2
+        let cs = LPopUp.size(clock)
+        placeAligned(clock, CGRect(x: lx, y: cy(cs.height), width: cs.width, height: cs.height)); lx += cs.width + Tokens.s2
+        let sw = scheme.idealWidth
+        place(scheme, CGRect(x: lx, y: cy(18), width: sw, height: 18)); lx += sw
+        place(block, CGRect(x: bx, y: 0, width: lx, height: h))
+    }
+}
+
+extension LPopUp {
+    /// The width of an icon-only pull-down.
+    static func width(symbol: String) -> CGFloat {
+        if let w = widths2[symbol] { return w }
+        let b = make()
+        b.set(title: symbol, font: .systemFont(ofSize: NSFont.systemFontSize), color: NSTokens.sign, sizedFor: [], symbol: symbol)
+        let w = ceil(b.intrinsicContentSize.width)
+        widths2[symbol] = w
+        return w
+    }
+    private static var widths2: [String: CGFloat] = [:]
+}
+
+/// Build (`LightBuildButton`): tap = build to the next phrase line, then hit (tap again to drop early); hold = build
+/// while held, release = hit. While a build runs it fills up and counts the beats down, drawn by the frame loop.
+@MainActor final class LBuildButton: PKView, PerformFrameSink {
+    var iconOnly = false { didSet { if iconOnly != oldValue { refreshFace() } } }
+    var onResize: () -> Void = {}
+    private let fill = CALayer()
+    private var hover = false { didSet { if hover != oldValue { needsDisplay = true } } }
+    private var down = false { didSet { if down != oldValue { needsDisplay = true; drawFill() } } }
+    private var heldTimer: Timer?
+    private var text = L("light.build", en: "Build")
+    private var progress: Double?
+    private var lastDraw = 0.0
+    private var building = false
+    private var available = false
+    static let font = PKFont.label(10)
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        fill.actions = ["bounds": NSNull(), "position": NSNull(), "backgroundColor": NSNull()]
+        fill.cornerRadius = 0
+        layer?.masksToBounds = true
+        layer?.cornerRadius = Tokens.radius
+        layer?.addSublayer(fill)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(L("light.build", en: "Build"))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// Reads the build state (tracked by the owner's observation scope).
+    func refreshFace() {
+        let m = LightModel.shared
+        building = m.building
+        available = m.buildAvailable
+        alphaValue = available ? 1 : 0.4
+        toolTip = available
+            ? L("light.build.help", en: "Build-up into a drop. Click: builds to the next 8-bar phrase, then hits. Hold: builds while held, hits on release. Click again during a build to drop now.")
+            : L("light.build.helpOff", en: "Build-up into a drop. Turn Lighting on to use it.")
+        if !building { progress = nil; setText(L("light.build", en: "Build")) }
+        else { render(PerformModel.shared, force: true) }
+        needsDisplay = true
+        drawFill()
+    }
+
+    private func setText(_ t: String) {
+        guard t != text else { return }
+        let w0 = liveWidth
+        text = t
+        needsDisplay = true
+        if liveWidth != w0 { onResize() }
+    }
+
+    private static func width(_ t: String?) -> CGFloat {
+        let iw = PKFont.symbol("chart.line.uptrend.xyaxis", 10, .regular)?.size.width ?? 12
+        return ceil(iw + (t.map { 5 + PKFont.width($0.uppercased(), font, kern: 1) + 1 } ?? 0)) + 16
+    }
+    var idleWidth: CGFloat { Self.width(iconOnly ? nil : L("light.build", en: "Build")) }
+    var liveWidth: CGFloat { Self.width(iconOnly && !building ? nil : text) }
+
+    func render(_ m: PerformModel) { render(m, force: false) }
+    private func render(_ m: PerformModel, force: Bool) {
+        guard building else { return }
+        let now = CACurrentMediaTime()
+        guard force || now - lastDraw >= 1.0 / 30 else { return }
+        lastDraw = now
+        let lm = LightModel.shared
+        let f = lm.liveFrameNow()
+        let p = f?.buildProgress.map { Double($0) }
+        let left = f?.buildBeatsLeft.map { $0.rounded(.up).trapFreeInt() }
+        let t = lm.buildHeld || p == nil ? L("light.build.held", en: "Building") : L("light.build.left", en: "Drop in {n}", ["n": left ?? 0])
+        setText(t)
+        if p != progress { progress = p; drawFill() }
+    }
+
+    private func drawFill() {
+        let w = bounds.width
+        let fw: CGFloat = building ? w * CGFloat(progress ?? 1) : (down ? w : 0)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        fill.frame = CGRect(x: 0, y: 0, width: fw, height: bounds.height)
+        fill.backgroundColor = NSColor(LightBuildLook.color).withAlphaComponent(down ? 0.45 : 0.32).cgColor
+        CATransaction.commit()
+    }
+
+    override func layout() { super.layout(); drawFill() }
+
+    override func draw(_ r: NSRect) {
+        let b = bounds
+        let fg = building || hover ? PKColor.hi : PKColor.tube
+        (building ? NSColor(LightBuildLook.color) : PKColor.tube.withAlphaComponent(hover ? 0.6 : 0.32)).setStroke()
+        let o = NSBezierPath(roundedRect: b.insetBy(dx: 0.5, dy: 0.5), xRadius: Tokens.radius - 0.5, yRadius: Tokens.radius - 0.5); o.lineWidth = 1; o.stroke()
+        var x: CGFloat = 8
+        let iw = PKFont.symbol("chart.line.uptrend.xyaxis", 10, .regular)?.size.width ?? 12
+        PKDraw.symbol("chart.line.uptrend.xyaxis", 10, .regular, color: fg, center: CGPoint(x: x + iw / 2, y: b.midY))
+        x += iw + 5
+        if !iconOnly || building { PKDraw.text(text.uppercased(), LMenu.monoDigits(Self.font), color: fg, kern: 1, x: x, midY: b.midY) }
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) {
+        guard available, !down else { return }
+        down = true
+        heldTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.down, !LightModel.shared.building else { return }
+                LightModel.shared.holdBuild()
+            }
+        }
+    }
+    override func mouseUp(with e: NSEvent) {
+        guard down else { return }
+        down = false
+        heldTimer?.invalidate(); heldTimer = nil
+        let m = LightModel.shared
+        if m.buildHeld { m.dropBuild() } else { m.tapBuild() }
+    }
+    override func accessibilityPerformPress() -> Bool { if available { LightModel.shared.tapBuild() }; return true }
+    override func updateTrackingAreas() { super.updateTrackingAreas(); PKHover.track(self) }
+    override func mouseEntered(with e: NSEvent) { hover = true }
+    override func mouseExited(with e: NSEvent) { hover = false }
+}
+
+// MARK: - second row: mix half
+
+/// Master · Follow · deck chips · Hold · autoloop / ⋯ (`LightControlBar.mixControls`), fixed widths so nothing slides.
+@MainActor final class LMixBox: LGroup {
+    private let masterBox = PKView()
+    private let masterLabel = PKLabel(L("light.master", en: "Master").uppercased(), font: PKFont.label(10), color: PKColor.muted, kern: 1.4)
+    private let master = LightSlider.make(tint: PKColor.sign, size: .small)
+    private let pct = PerformLiveLabel(font: LiveFont.mono(10.5), align: .right)
+    private let line1 = PKHairline()
+    private let followBox = PKView()
+    private let followLabel = PKLabel(L("light.follow", en: "Follow").uppercased(), font: PKFont.label(10), color: PKColor.muted, kern: 1.4)
+    private let follow = LSegmented([L("light.follow.auto", en: "The mix"), L("light.follow.faders", en: "Faders")])
+    private let chips = LFollowChips()
+    private let line2 = PKHairline()
+    private let autoloop = LPopUp.make()
+    private let more = LMoreButton()
+    private var obs: PKObservation?
+    var fit: LightControlBar.Fit = .full { didSet { if fit != oldValue { chips.holdIconOnly = fit == .tight; refresh(); resized() } } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        for v in [masterLabel, master, pct] as [NSView] { masterBox.addSubview(v) }
+        for v in [followLabel, follow] as [NSView] { followBox.addSubview(v) }
+        for v in [masterBox, line1, followBox, chips, line2, autoloop, more] as [NSView] { addSubview(v) }
+        masterBox.toolTip = L("light.master.help", en: "Master dimmer for every fixture")
+        masterBox.uiAnchor("light.tb.master")
+        master.get = { LightModel.shared.master }
+        master.set = { LightModel.shared.setMaster($0) }
+        master.setAccessibilityLabel(L("light.master", en: "Master"))
+        pct.model = PerformModel.shared
+        pct.provider = { _ in ("\(Int((LightModel.shared.master * 100).rounded()))%", NSTokens.muted) }
+        followBox.uiAnchor("light.tb.follow")
+        follow.toolTip = L("light.follow.help2", en: "The mix: the lights work out who leads by themselves (the bass swap hands over; layers add on top; no crossfader needed). Faders: every deck's show weighted by its channel fader and the crossfader.")
+        follow.setAccessibilityLabel(L("light.follow", en: "Follow"))
+        follow.onPick = { LightModel.shared.setFollow($0 == 0 ? .auto : .faders) }
+        chips.uiAnchor("light.tb.chips")
+        chips.onResize = { [weak self] in self?.resized() }
+        more.setAccessibilityLabel(L("light.autoloop.section", en: "Tracks without a show"))
+        more.items = { [LMenu.header(L("light.autoloop.section", en: "Tracks without a show"))] + LMixBox.autoloopItems() }
+        obs = PKObservation { [weak self] in self?.refresh() }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    static func autoloopItems() -> [NSMenuItem] {
+        let m = LightModel.shared
+        return [LMenu.item(L("light.autoloop.off", en: "Dark") + (m.autoloop == nil ? "  ✓" : "")) { m.setAutoloop(nil) }, LMenu.divider]
+            + m.autoloops.map { a in LMenu.item(LightNames.autoloop(a) + (m.autoloop == a ? "  ✓" : "")) { m.setAutoloop(a) } }
+    }
+    private static func title(_ a: String?) -> String {
+        L("light.autoloop", en: "Without a show: {a}", ["a": a.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark")])
+    }
+
+    private func refresh() {
+        let m = LightModel.shared
+        let auto = m.followMode == .auto
+        follow.selected = auto ? 0 : 1
+        chips.alphaValue = auto ? 1 : 0
+        chips.isAutoMode = auto
+        let t = Self.title(m.autoloop)
+        if fit == .full {
+            LPopUp.update(autoloop, title: t, sizedFor: ([nil] + m.autoloops.map(Optional.some)).map(Self.title),
+                          help: L("light.autoloop.help", en: "What tracks without a light show get: a beat-locked autoloop, or dark")) { LMixBox.autoloopItems() }
+        }
+        more.toolTip = t
+        show(autoloop, fit == .full); show(more, fit != .full)
+        show(followLabel, fit == .full)
+        needsLayout = true
+    }
+
+    private var sliderW: CGFloat { fit == .full ? 140 : fit == .tight ? 72 : 100 }
+    private var masterW: CGFloat { masterLabel.trackedWidth + Tokens.s2 + sliderW + Tokens.s2 + 34 }
+    private var followW: CGFloat { (fit == .full ? followLabel.trackedWidth + Tokens.s2 : 0) + follow.idealWidth }
+    private var tailW: CGFloat { fit == .full ? LPopUp.size(autoloop).width : LMoreButton.size.width }
+    override var idealWidth: CGFloat {
+        let px = PKHairline.px(self)
+        return masterW + Tokens.s3 + px + Tokens.s3 + followW + Tokens.s3 + chips.idealWidth + Tokens.s3 + px + Tokens.s3 + tailW
+    }
+
+    override func layout() {
+        super.layout()
+        let h = bounds.height
+        let px = PKHairline.px(self)
+        func cy(_ hh: CGFloat) -> CGFloat { ((h - hh) / 2).rounded(.toNearestOrEven) }
+        var x: CGFloat = 0
+        // master: label · slider · 34 pt percentage
+        let sh = LightSlider.smallHeight
+        let mh = max(sh, masterLabel.ideal.height)
+        place(masterBox, CGRect(x: x, y: cy(mh), width: masterW, height: mh))
+        masterLabel.place(x: 0, midY: mh / 2)
+        placeAligned(master, CGRect(x: masterLabel.trackedWidth + Tokens.s2, y: ((mh - sh) / 2).rounded(), width: sliderW, height: sh))
+        let th = PKFont.lineHeight(LiveFont.mono(10.5))
+        place(pct, CGRect(x: masterW - 34 - 2, y: ((mh - th) / 2).rounded(.toNearestOrEven) - 2, width: 34 + 4, height: th))
+        x += masterW + Tokens.s3
+        place(line1, CGRect(x: x, y: cy(16), width: px, height: 16)); x += px + Tokens.s3
+        // follow
+        place(followBox, CGRect(x: x, y: cy(22), width: followW, height: 22))
+        var fx: CGFloat = 0
+        if fit == .full {
+            followLabel.place(x: 0, midY: 11); fx = followLabel.trackedWidth + Tokens.s2
+        }
+        place(follow, CGRect(x: fx, y: 0, width: follow.idealWidth, height: 22))
+        x += followW + Tokens.s3
+        place(chips, CGRect(x: x, y: cy(22), width: chips.idealWidth, height: 22)); x += chips.idealWidth + Tokens.s3
+        place(line2, CGRect(x: x, y: cy(16), width: px, height: 16)); x += px + Tokens.s3
+        if fit == .full {
+            let s = LPopUp.size(autoloop)
+            placeAligned(autoloop, CGRect(x: x, y: cy(s.height), width: s.width, height: s.height))
+        } else {
+            let s = LMoreButton.size
+            place(more, CGRect(x: x, y: cy(s.height), width: s.width, height: s.height))
+        }
+    }
+}
+
+/// The ⋯ menu (narrower rows: the autoloop choice): `ellipsis.circle` in the tint.
+@MainActor final class LMoreButton: PKView {
+    var items: () -> [NSMenuItem] = { [] }
+    static var size: CGSize { let s = PKFont.symbol("ellipsis.circle", 13, .regular)?.size ?? CGSize(width: 15, height: 15); return CGSize(width: ceil(s.width), height: ceil(s.height)) }
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.popUpButton)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func draw(_ r: NSRect) { PKDraw.symbol("ellipsis.circle", 13, .regular, color: PKColor.sign, center: CGPoint(x: bounds.midX, y: bounds.midY)) }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) { open() }
+    override func accessibilityPerformPress() -> Bool { open(); return true }
+    private func open() {
+        let m = NSMenu(); m.autoenablesItems = false
+        for i in items() { m.addItem(i) }
+        m.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.height + 2), in: self)
+    }
+}
+
+/// Who leads, who is blending in and how far, the layers; Hold (`LightFollowIndicator`). Room for every deck's chip
+/// whatever the deck count, so Hold stays put. Its own observation scope (the mix state changes 4×/s while mixing):
+/// a change redraws the chips only.
+@MainActor final class LFollowChips: PKView {
+    private let chipsView = Chips()
+    private let hold = LFlatButton()
+    private var obs: PKObservation?
+    var holdIconOnly = false { didSet { if holdIconOnly != oldValue { refresh(); onResize() } } }
+    var isAutoMode = true { didSet { if isAutoMode != oldValue { hold.isHidden = false; setAccessibilityElement(false); chipsView.setAccessibilityElement(isAutoMode) } } }
+    var onResize: () -> Void = {}
+    static var slotW: CGFloat { CGFloat(min(Lighting.decks, PerformModel.maxDecks)) * 25 - 5 }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addSubview(chipsView); addSubview(hold)
+        chipsView.toolTip = L("light.mix.help", en: "The lights follow the mix by themselves. Filled = the deck leading the look; the bar = how far the next track's show is in; a dot = a layer on top. The lead moves when the bass does.")
+        hold.help = L("light.mix.hold.help", en: "Hold: keep the lights on the deck that leads now, whatever the mixer does. Press again to follow the mix.")
+        hold.a11y = LightMixText.hold
+        hold.action = { let m = LightModel.shared; m.setHold(m.mix.hold == nil ? m.mix.lead : nil) }
+        obs = PKObservation { [weak self] in self?.refresh() }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func refresh() {
+        let m = LightModel.shared
+        let s = m.mix
+        let n = max(2, min(PerformModel.shared.deckCount, Lighting.decks))
+        chipsView.state = Chips.State(n: n, on: m.isOn, mix: s)
+        let held = s.hold != nil
+        let w0 = hold.idealWidth
+        hold.face = .init(title: holdIconOnly ? "" : LightMixText.hold, icon: held ? "pin.fill" : "pin", active: held,
+                          enabled: m.isOn && !(s.hold == nil && s.lead == nil))
+        if hold.idealWidth != w0 { onResize() }
+        // allowsHitTesting / accessibility under Faders
+        hold.isHidden = false
+    }
+
+    var idealWidth: CGFloat { Self.slotW + 5 + hold.idealWidth }
+    override func layout() {
+        super.layout()
+        place(chipsView, CGRect(x: 0, y: ((bounds.height - 18) / 2).rounded(), width: Self.slotW, height: 18))
+        place(hold, CGRect(x: Self.slotW + 5, y: 0, width: hold.idealWidth, height: 22))
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? { isAutoMode ? super.hitTest(point) : nil }
+    override func accessibilityChildren() -> [Any]? { isAutoMode ? super.accessibilityChildren() : [] }
+
+    /// The deck chips, drawn in one view.
+    @MainActor final class Chips: PKView {
+        struct State: Equatable { var n = 2; var on = false; var mix = LightMixState() }
+        var state = State() { didSet { if state != oldValue { needsDisplay = true; setAccessibilityValue(a11y) } } }
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            setAccessibilityElement(true)
+            setAccessibilityRole(.group)
+            setAccessibilityLabel(L("light.follow", en: "Follow"))
+        }
+        required init?(coder: NSCoder) { fatalError() }
+        private var a11y: String {
+            (0..<state.n).map { performDeckLetter($0) + " " + (LightMixText.tag(state.mix, $0) ?? "") }.joined(separator: ", ")
+        }
+        override func draw(_ r: NSRect) {
+            let s = state.mix
+            for d in 0..<state.n {
+                let role = state.on ? s.roles[d] : .off
+                let c = PKColor.deck(d)
+                let rect = CGRect(x: CGFloat(d) * 25, y: 0, width: 20, height: 18)
+                if role == .lead { c.setFill(); NSBezierPath(roundedRect: rect, xRadius: 2, yRadius: 2).fill() }
+                (role == .off ? PKColor.lineSoft : c.withAlphaComponent(role == .lead ? 1 : 0.6)).setStroke()
+                let o = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 1.5, yRadius: 1.5); o.lineWidth = 1; o.stroke()
+                if role == .second {
+                    c.withAlphaComponent(0.8).setFill()
+                    CGRect(x: rect.minX, y: rect.maxY - 3, width: 20 * CGFloat(s.blend), height: 3).fill()
+                }
+                let f = PKFont.label(10)
+                let l = performDeckLetter(d)
+                let lw = PKFont.width(l, f)
+                PKDraw.text(l, f, color: role == .lead ? PKColor.ink : role == .off ? PKColor.faint : c, x: (rect.midX - lw / 2).rounded(.toNearestOrEven), midY: rect.midY)
+                if role == .layer {
+                    c.setFill()
+                    NSBezierPath(ovalIn: CGRect(x: rect.minX + 14, y: rect.maxY - 4 - 12, width: 4, height: 4)).fill()   // bottom-leading + (14, -12)
+                }
+                if s.pending == d {
+                    PKColor.hi.withAlphaComponent(0.9).setStroke()
+                    let p = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 1.5, yRadius: 1.5); p.lineWidth = 1; p.stroke()
+                }
+            }
+        }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
