@@ -264,9 +264,10 @@ public enum FlatSearchKey: Sendable { case up, down, `return`, escape }
     private static var installed = false
 
     /// Tab / Shift-Tab being handled (the event AppKit is dispatching): the real key-view neighbours are wanted.
-    static var wantsFull: Bool {
-        guard cheap else { return true }
-        guard let e = NSApp.currentEvent, e.type == .keyDown else { return false }
+    static var wantsFull: Bool { !cheap || isTab(NSApp.currentEvent) }
+    /// A Tab or Shift-Tab key press.
+    public static func isTab(_ e: NSEvent?) -> Bool {
+        guard let e, e.type == .keyDown else { return false }
         return e.keyCode == 48 || e.charactersIgnoringModifiers == "\t" || e.charactersIgnoringModifiers == "\u{19}"
     }
 

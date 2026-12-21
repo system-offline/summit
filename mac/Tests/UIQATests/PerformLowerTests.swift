@@ -229,19 +229,20 @@ extension UIQA {
     /// [aklower] KeyLoop: outside a Tab key, a text field (AppKit, NSSearchField, SwiftUI's TextField) answers the
     /// key-view queries from its explicit loop only (AppKit's AutoFill check on focus doesn't walk the window); while a
     /// Tab / Shift-Tab is the event being handled, AppKit's own answer (which skips views that can't take the focus).
+    static var keep: [NSWindow] = []
     @Test func keyLoopKeepsTab() async throws {
         KeyLoop.install()
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 240), styleMask: [.titled], backing: .buffered, defer: false)
         w.isReleasedWhenClosed = false
         w.alphaValue = 0; w.ignoresMouseEvents = true   // invisible (never over the user's screen)
-        defer { w.close() }
+        defer { Self.keep.append(w) }   // never ordered in, never closed (the test app ends when its last window goes)
         let a = NSTextField(frame: NSRect(x: 20, y: 190, width: 200, height: 22))
         let hidden = NSTextField(frame: NSRect(x: 20, y: 160, width: 200, height: 22)); hidden.isHidden = true
         let b = FlatSearchBox(prompt: "Search"); b.frame = NSRect(x: 20, y: 110, width: 200, height: 28)
         let host = NSHostingView(rootView: TextField("swiftui", text: .constant("")).frame(width: 200))
         host.frame = NSRect(x: 20, y: 60, width: 200, height: 30)
         [a, hidden, b, host].forEach { w.contentView!.addSubview($0) }
-        w.orderFrontRegardless(); w.layoutIfNeeded(); w.displayIfNeeded()
+        w.layoutIfNeeded(); w.displayIfNeeded()
         func fields(_ v: NSView) -> [NSTextField] { (v as? NSTextField).map { [$0] } ?? v.subviews.flatMap(fields) }
         guard let s = fields(host).first else { Issue.record("no NSTextField behind SwiftUI's TextField"); return }
         a.nextKeyView = hidden; hidden.nextKeyView = b.field; b.field.nextKeyView = s; s.nextKeyView = a
@@ -253,19 +254,24 @@ extension UIQA {
         #expect(b.field.nextValidKeyView === s)
         #expect(s.nextValidKeyView === a, "SwiftUI's field answers cheaply too")
         #expect(s.previousValidKeyView === b.field)
-        // During a Tab key: AppKit's answer (skips the hidden field).
-        let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                 windowNumber: w.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t",
-                                 isARepeat: false, keyCode: 48)!
-        NSApp.postEvent(e, atStart: true)
-        _ = NSApp.nextEvent(matching: .keyDown, until: Date(), inMode: .default, dequeue: true)   // now NSApp.currentEvent
-        #expect(NSApp.currentEvent?.keyCode == 48)
-        #expect(a.nextValidKeyView === b.field, "Tab: AppKit's answer \(String(describing: appKit(a, sel)?.takeUnretainedValue()))")
+        // During a Tab key (KeyLoop.isTab: the event AppKit is handling), AppKit's own answer: cheap off is that path.
+        func key(_ code: UInt16, _ ch: String, _ shift: Bool = false) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: shift ? [.shift] : [], timestamp: 0, windowNumber: 0, context: nil,
+                             characters: ch, charactersIgnoringModifiers: ch, isARepeat: false, keyCode: code)!
+        }
+        #expect(KeyLoop.isTab(key(48, "\t")))
+        #expect(KeyLoop.isTab(key(48, "\u{19}", true)))
+        #expect(!KeyLoop.isTab(key(2, "d")))
+        #expect(!KeyLoop.isTab(nil))
+        KeyLoop.cheap = false
+        defer { KeyLoop.cheap = true }
+        #expect(a.nextValidKeyView === b.field, "AppKit's answer skips the hidden field: \(String(describing: appKit(a, sel)?.takeUnretainedValue()))")
         #expect(a.nextValidKeyView === appKit(a, sel)?.takeUnretainedValue())
         w.makeFirstResponder(a)
         w.selectKeyView(following: a)   // what the field editor's insertTab does
         let f = (w.firstResponder as? NSText)?.delegate as? NSView ?? w.firstResponder as? NSView
         #expect(f === b.field, "Tab moved the focus to \(String(describing: f))")
+        w.makeFirstResponder(nil)
     }
 
     @Test func paneBuildSteps() async throws {
