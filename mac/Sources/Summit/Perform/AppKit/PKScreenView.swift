@@ -67,9 +67,30 @@ import SwiftUI
         }
         for v in [header!, alert!] as [NSView] { addSubview(v) }
         fxSlot = fx
-        let lower = state.island(PerformLowerArea(model: model, browser: browser, ui: ui))
-        lower.sizingOptions = []    // placed by frame: a 2 ⇄ 4 switch only resizes it
-        lowerSlot = lower
+        // [aklower] the browser area is AppKit (PerformBrowserPaneView: playlists · header · table · footer, and the
+        // Controller panel, a SwiftUI island made only while it's open).
+        if PerformSidebar.legacy {
+            let lower = state.island(PerformLowerArea(model: model, browser: browser, ui: ui))
+            lower.sizingOptions = []    // placed by frame: a 2 ⇄ 4 switch only resizes it
+            lowerSlot = lower
+        } else {
+            let pane = PerformBrowserPaneView(model: model, state: browser)
+            pane.ui = ui
+            pane.app = state.app; pane.library = state.app?.library; pane.playlists = state.app?.playlists
+            pane.makePanel = { [weak state, weak ui, model] in
+                guard let state else { return NSView() }
+                let i = state.island(PerformControllerPanel(model: model) {
+                    guard let ui else { return }
+                    withAnimation(Tokens.smooth) {
+                        if ui.panelOverride != nil { ui.panelOverride = false }
+                        else { UserDefaults.standard.set(PerformControllerPanelPref.Choice.closed.rawValue, forKey: PerformControllerPanelPref.key) }
+                    }
+                })
+                i.sizingOptions = []
+                return i
+            }
+            lowerSlot = pane
+        }
         addSubview(fx)          // (didSet doesn't run in init)
         addSubview(lowerSlot)
         addSubview(zoomButtons)

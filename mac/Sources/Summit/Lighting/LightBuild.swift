@@ -232,86 +232,7 @@ extension LightModel {
 
 // MARK: - Build button
 
-/// Tap = build to the next phrase line, then hit (tap again to drop early). Hold = build while held, release = hit.
-/// While a build runs the button fills up and counts the beats down.
-struct LightBuildButton: View {
-    @Environment(\.screenActive) private var active   // [fixedlayout] no 30 Hz timeline behind another screen
-    /// [fixlight] Narrow toolbars: the icon only (the label comes back while a build runs).
-    var iconOnly = false
-    /// [fixlight] The toolbar's sizing template: the idle face, no gestures, no live updates.
-    var template = false
-    private var m: LightModel { LightModel.shared }
-    @State private var down = false
-    @State private var heldTask: Task<Void, Never>?
-    @State private var hover = false
-
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        if template { face(nil) } else { live }
-    }
-
-    private var live: some View {
-        Group {
-            if m.building {
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active)) { _ in face(m.liveFrameNow()) }
-            } else {
-                face(nil)
-            }
-        }
-        .opacity(m.buildAvailable ? 1 : 0.4)
-        .contentShape(Rectangle())
-        .onHover { hover = $0 }
-        .gesture(DragGesture(minimumDistance: 0)
-            .onChanged { _ in
-                guard m.buildAvailable, !down else { return }
-                down = true
-                heldTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(350))
-                    guard !Task.isCancelled, down, !m.building else { return }
-                    m.holdBuild()
-                }
-            }
-            .onEnded { _ in
-                guard down else { return }
-                down = false
-                heldTask?.cancel(); heldTask = nil
-                if m.buildHeld { m.dropBuild() } else { m.tapBuild() }
-            })
-        .allowsHitTesting(m.buildAvailable)
-        .help(m.buildAvailable
-              ? L("light.build.help", en: "Build-up into a drop. Click: builds to the next 8-bar phrase, then hits. Hold: builds while held, hits on release. Click again during a build to drop now.")
-              : L("light.build.helpOff", en: "Build-up into a drop. Turn Lighting on to use it."))
-        .accessibilityAddTraits(.isButton)
-    }
-
-    private func face(_ f: Lighting.LiveFrame?) -> some View {
-        let progress = f?.buildProgress.map { Double($0) }
-        let left = f?.buildBeatsLeft.map { $0.rounded(.up).trapFreeInt() }   // [crashaudit] inf from the engine
-        let on = m.building
-        return HStack(spacing: 5) {
-            Image(systemName: "chart.line.uptrend.xyaxis")
-            if !iconOnly || (on && !template) {
-            Text(on ? (m.buildHeld || progress == nil ? L("light.build.held", en: "Building")
-                                                     : L("light.build.left", en: "Drop in {n}", ["n": left ?? 0]))
-                    : L("light.build", en: "Build"))
-                .monospacedDigit()
-            }
-        }
-        .font(Typo.label(10)).textCase(.uppercase).tracking(1.0).lineLimit(1)
-        .padding(.horizontal, 8).frame(height: 22)
-        .foregroundStyle(on ? Tokens.hi : hover ? Tokens.hi : Tokens.tube)
-        .background(alignment: .leading) {
-            GeometryReader { g in
-                Rectangle().fill(LightBuildLook.color.opacity(down ? 0.45 : 0.32))
-                    .frame(width: on ? g.size.width * (progress ?? 1) : (down ? g.size.width : 0))
-            }
-            .clipShape(RoundedRectangle(cornerRadius: Tokens.radius))
-        }
-        .overlay(RoundedRectangle(cornerRadius: Tokens.radius)
-            .strokeBorder(on ? LightBuildLook.color : Tokens.tube.opacity(hover ? 0.6 : 0.32), lineWidth: 1))
-        .fixedSize()
-    }
-}
+// [aklight2] The Build button is AppKit: `LBuildButton` (LightControlBarView.swift).
 
 enum LightBuildLook {
     static let color = Color(hex: 0xF2A33A)
@@ -356,17 +277,11 @@ struct LightSourceMenu: View {
     private var m: LightModel { LightModel.shared }
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
-        Menu {
-            Picker(selection: Binding(get: { m.source }, set: { m.setSource($0) })) {
-                Text(LightNames.source(.engine)).tag(Lighting.Source.engine)
-                Text(LightNames.source(.prodjlink)).tag(Lighting.Source.prodjlink)
-            } label: { EmptyView() }
-            .pickerStyle(.inline)
-        } label: {
-            Text(L("light.follow", en: "Follow: {s}", ["s": LightNames.source(m.source)]))
-        }
-        .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize()
-        .font(Typo.small).foregroundStyle(Tokens.text)
+        // [aklight] native pull-down; the inline picker's choices are checkmarked items
+        LNativePopUp(title: L("light.follow", en: "Follow: {s}", ["s": LightNames.source(m.source)]), items: {
+                         [Lighting.Source.engine, .prodjlink].map { s in LMenu.item(LightNames.source(s), checked: m.source == s) { m.setSource(s) } }
+                     })
+        .fixedSize()
         .help(L("light.follow.help", en: "Which decks the lights follow. Summit decks: this app's players. Pro DJ Link: CDJ-3000s on the network (shows load for tracks matched to your library; others get the autoloop)."))
     }
 }
@@ -439,10 +354,10 @@ struct LightBuildInspector: View {
                    isOn: Binding(get: { p.fog }, set: { p.fog = $0; commit() }))
             HStack {
                 Text(L("light.build.release", en: "At the drop")).font(Typo.small).foregroundStyle(Tokens.muted)
-                Picker("", selection: Binding(get: { p.release }, set: { p.release = $0; commit() })) {
-                    ForEach(Lighting.BuildRelease.allCases, id: \.self) { Text(Self.releaseName($0)).tag($0) }
+                LNativePopUp(title: Self.releaseName(p.release), font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: NSTokens.text, bordered: true, controlSize: .small) {   // [aklight] native
+                    Lighting.BuildRelease.allCases.map { r in LMenu.item(Self.releaseName(r), checked: r == p.release) { p.release = r; commit() } }
                 }
-                .labelsHidden().fixedSize()
+                .fixedSize()
             }
             Hairline(color: Tokens.lineSoft)
             HStack {
@@ -494,6 +409,16 @@ struct LightOffOverlay: View {
         let _ = BodyProbe.hit(#fileID, #line)
         ZStack {
             Color.black.opacity(0.55)
+            LightOffCard()
+        }
+    }
+}
+
+/// [aklight] The off overlay's message and button (the AppKit stage places it over its own dimming layer).
+struct LightOffCard: View {
+    private var m: LightModel { LightModel.shared }
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
             VStack(spacing: Tokens.s3) {
                 Image(systemName: "lightbulb.slash").font(.system(size: 26, weight: .light)).foregroundStyle(Tokens.muted)
                 Text(L("light.offOverlay", en: "Lighting is off · this is a demo preview"))
@@ -506,6 +431,5 @@ struct LightOffOverlay: View {
                     .disabled(m.starting)
             }
             .padding(Tokens.s4)
-        }
     }
 }

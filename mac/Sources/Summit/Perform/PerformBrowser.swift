@@ -73,7 +73,7 @@ final class PerformBrowserState {
     @ObservationIgnored private var hay: [String] = []
     @ObservationIgnored private var hayRev = -1
     @ObservationIgnored private var hayGenres = -1
-    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    @ObservationIgnored private var searchTimer: Timer?
 
     /// Playlists default to their own order; other sources to artist.
     var sort: PerformBrowserSort {
@@ -86,12 +86,12 @@ final class PerformBrowserState {
 
     func setQuery(_ q: String) {
         query = q
-        searchTask?.cancel()
-        searchTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled else { return }
-            self?.appliedQuery = q
-        }
+        // [aklower] A run-loop timer in the common modes (not a main-queue Task): it fires while a menu tracks or a
+        // nested run loop spins too.
+        searchTimer?.invalidate()
+        let t = Timer(timeInterval: 0.12, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.appliedQuery = q } }
+        RunLoop.main.add(t, forMode: .common)
+        searchTimer = t
     }
 
     static func fold(_ s: String) -> String { s.folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: nil) }
@@ -150,12 +150,17 @@ final class PerformBrowserState {
             if job?.0 != key {
                 job?.1.cancel()
                 isComputing = true
-                let task = Task { @MainActor [weak self] in
-                    let r = await Task.detached(priority: .userInitiated) { j.run() }.value
-                    guard let self, !Task.isCancelled, let r, self.job?.0 == key else { return }
-                    self.install(key, r)
-                    self.job = nil; self.isComputing = false
-                    self.rowsToken &+= 1
+                // The result lands through the main run loop (every common mode), not the main queue: it shows
+                // during menu tracking / a nested run loop too. A newer key drops it.
+                let task = Task.detached(priority: .userInitiated) { [weak self] in
+                    let r = j.run()
+                    guard !Task.isCancelled, let r else { return }
+                    onMainLoop {
+                        guard let self, self.job?.0 == key else { return }
+                        self.install(key, r)
+                        self.job = nil; self.isComputing = false
+                        self.rowsToken &+= 1
+                    }
                 }
                 job = (key, task)
             }

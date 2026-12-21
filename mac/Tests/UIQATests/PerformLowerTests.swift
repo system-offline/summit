@@ -1,4 +1,5 @@
 import AppKit
+import PerformEngine
 import SummitUI
 import SwiftUI
 import Testing
@@ -108,23 +109,71 @@ extension UIQA {
         #expect(menus.count >= 3, "type + colour pull-downs found: \(menus.count)")
         var opens: [Double] = []
         var items: [Int] = []
-        RailMenuKey.onOpen = { menu in
+        RailPullDownKey.onOpen = { menu in
             items.append(menu.items.count)
             RunLoop.main.perform(inModes: [.eventTracking, .default, .common]) { menu.cancelTrackingWithoutAnimation() }
         }
-        defer { RailMenuKey.onOpen = nil }
+        defer { RailPullDownKey.onOpen = nil }
         for k in menus where !k.isHidden && k.enabled {
-            for _ in 0..<3 { k.open(); opens.append(RailMenuKey.lastOpenMs); h.pump(0.02) }
+            for _ in 0..<3 { k.open(); opens.append(RailPullDownKey.lastOpenMs); h.pump(0.02) }
         }
         print("[aklower] FX pull-down open: \(Self.fmt(opens)); items \(items)")
         #expect(!opens.isEmpty && (opens.max() ?? 0) < 50 * Self.slack, "pull-down open \(Self.fmt(opens))")
         #expect(items.contains(PerformFXS.kinds.count), "type menu has every effect")
+
+        // [aklower] Browser header: a tempo + EQ sweep on every deck re-lays out nothing (0 header layouts, 0 window
+        // layouts); typing in the AppKit search field costs < 8 ms per key (field → query; the rows follow after
+        // the 120 ms debounce, computed off the main thread).
+        guard let pane = PerformBrowserPaneView.current, pane.window != nil else { Issue.record("no AppKit browser pane"); return }
+        h.pump(0.3)
+        let hl0 = pane.headerLayouts, wl0 = UICountingHost.layouts
+        BodyProbe.on = true; BodyProbe.reset()
+        for i in 0..<120 {
+            let v = sin(Double(i) / 10)
+            for d in 0..<4 { m.setPitch(d, v * 0.5); m.setEQ(d, .low, (v + 1) / 2) }
+            h.pump(0.008)
+        }
+        let sweepBodies = BodyProbe.total
+        BodyProbe.on = false
+        print("[aklower] tempo/EQ sweep: header layouts \(pane.headerLayouts - hl0), window layouts \(UICountingHost.layouts - wl0), bodies \(sweepBodies)")
+        #expect(pane.headerLayouts - hl0 == 0, "the sweep re-laid out the browser header")
+        #expect(UICountingHost.layouts - wl0 == 0, "the sweep laid out the window")
+        for d in 0..<4 { m.setPitch(d, 0); m.setEQ(d, .low, 0.5) }
+        h.pump(0.2)
+        h.pump(0.5)   // the pane's idle warm-up (field editor + font) has run
+        let f0 = CACurrentMediaTime()
+        h.window.makeFirstResponder(pane.search.field)
+        print(String(format: "[aklower] search focus: %.2f ms", (CACurrentMediaTime() - f0) * 1000))
+        h.pump(0.1)
+        var keys: [Double] = []
+        let wl1 = UICountingHost.layouts
+        BodyProbe.on = true; BodyProbe.reset()
+        for ch in "deep house" {
+            let ed = pane.search.field.currentEditor() as? NSTextView
+            let t0 = CACurrentMediaTime()
+            ed?.insertText(String(ch), replacementRange: NSRange(location: NSNotFound, length: 0))
+            let t1 = CACurrentMediaTime()
+            pane.displayIfNeeded()
+            if keys.isEmpty { print(String(format: "[aklower] first key: insert %.2f ms, display %.2f ms", (t1 - t0) * 1000, (CACurrentMediaTime() - t1) * 1000)) }
+            keys.append((CACurrentMediaTime() - t0) * 1000)
+            let lk = UICountingHost.layouts
+            h.pump(0.03)
+            _ = lk
+        }
+        print("[aklower] typing bodies:\n\(BodyProbe.report(limit: 12))")
+        BodyProbe.on = false
+        h.pump(0.4)
+        print("[aklower] search typing per key: \(Self.fmt(keys)) \(keys.map { String(format: "%.1f", $0) }); window layouts \(UICountingHost.layouts - wl1); query '\(PerformBrowserPaneView.current?.state.appliedQuery ?? "")'")
+        #expect(pane.state.appliedQuery == "deep house", "the query reached the rows")
+        #expect((keys.max() ?? 0) < 8 * Self.slack, "typing per key \(Self.fmt(keys))")
+        #expect(UICountingHost.layouts - wl1 <= 3 * keys.count, "typing laid out the window more than AppKit's text field does")
+        pane.state.setQuery(""); h.window.makeFirstResponder(nil); h.pump(0.3)
         }
     }
 
-    static func menuKeys(_ v: NSView) -> [RailMenuKey] {
-        var out: [RailMenuKey] = []
-        if let k = v as? RailMenuKey { out.append(k) }
+    static func menuKeys(_ v: NSView) -> [RailPullDownKey] {
+        var out: [RailPullDownKey] = []
+        if let k = v as? RailPullDownKey { out.append(k) }
         for s in v.subviews { out += menuKeys(s) }
         return out
     }
@@ -144,6 +193,7 @@ extension UIQA {
         try await SharedStateGate.run {
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         UIQAEnv.setUp()
+        SummitFonts.register()   // the app's own fonts (UIQA hosts otherwise draw with the system font)
         let m = PerformModel.shared
         try await PerformLayoutTests.load(4)
         defer { PerformFXStrip.legacy = false; PerformSidebar.legacy = false; m.deckCount = 2 }
@@ -160,6 +210,10 @@ extension UIQA {
                     h.pump(1.2)
                     let name = "perform-\(Int(size.width))x\(Int(size.height))-\(decks)decks-\(legacy ? "before" : "after")"
                     h.savePNG("\(dir)/\(name).png")
+                    if let p = PerformBrowserPaneView.current, !legacy {
+                        let f = p.footLeft.attributedStringValue
+                        print("[aklower] footer \(p.footer.frame) left \(p.footLeft.frame) '\(f.string)' font \(String(describing: f.length > 0 ? f.attribute(.font, at: 0, effectiveRange: nil) : nil)) hint hidden \(p.footHint.isHidden) \(p.footHint.frame)")
+                    }
                     let y = (h.frame("perfrow.decks.\(decks == 4 ? 1 : 0)")?.maxY ?? size.height * 0.55)
                     Self.crop(h, fromY: y, to: "\(dir)/\(name)-lower.png")
                     h.close()
