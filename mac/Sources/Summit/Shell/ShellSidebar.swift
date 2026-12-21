@@ -170,30 +170,33 @@ import SummitUI
 
     override func layout() {
         super.layout()
+        // [akshell] Only frames that change: a set, even to the same rect, reached NSTableView's focus-ring and
+        // tracking-area checks on every switch.
+        func put(_ v: NSView, _ r: CGRect) { if v.frame != r { v.frame = r } }
         let w = bounds.width, h = bounds.height
         let top: CGFloat = state.trafficLights ? 40 : Tokens.s4
         // Brand row (13 pt type, ~18 pt line).
         let brandH: CGFloat = 18
         if compact {
-            brandIcon.frame = CGRect(x: 0, y: top, width: w, height: brandH)
+            put(brandIcon, CGRect(x: 0, y: top, width: w, height: brandH))
         } else {
             let iw = ceil(brandIcon.image?.size.width ?? 16)
-            brandIcon.frame = CGRect(x: Tokens.s4, y: top, width: iw, height: brandH)
+            put(brandIcon, CGRect(x: Tokens.s4, y: top, width: iw, height: brandH))
             let tw = ceil(brandText.attributedStringValue.size().width) + 4
             let tx = Tokens.s4 + iw + 8 - 2
-            brandText.frame = CGRect(x: tx, y: top + (brandH - 17) / 2, width: min(tw, max(0, w - tx)), height: 17)
+            put(brandText, CGRect(x: tx, y: top + (brandH - 17) / 2, width: min(tw, max(0, w - tx)), height: 17))
         }
         let listTop = top + brandH + (compact ? Tokens.s2 : Tokens.s4) + 0.5
         // Foot: hairline, Settings (4 pt above), the badge (8 pt above and below).
         let badgeH: CGFloat = 14
         let badgeY = h - Tokens.s2 - badgeH
-        badge.frame = CGRect(x: compact ? 0 : Tokens.s4, y: badgeY, width: compact ? w : w - Tokens.s4 * 2, height: badgeH)
+        put(badge, CGRect(x: compact ? 0 : Tokens.s4, y: badgeY, width: compact ? w : w - Tokens.s4 * 2, height: badgeH))
         let settingsY = badgeY - Tokens.s2 - 30
-        settingsRow.frame = CGRect(x: 0, y: settingsY, width: w, height: 30)
+        put(settingsRow, CGRect(x: 0, y: settingsY, width: w, height: 30))
         let px = 1 / (window?.backingScaleFactor ?? 2)
-        footLine.frame = CGRect(x: 0, y: settingsY - Tokens.s1 - px, width: w, height: px)
+        put(footLine, CGRect(x: 0, y: settingsY - Tokens.s1 - px, width: w, height: px))
         let sf = CGRect(x: 0, y: listTop, width: w, height: max(0, footLine.frame.minY - listTop))
-        if scroll.frame != sf { scroll.frame = sf }
+        put(scroll, sf)
         if let c = outline.tableColumns.first, c.width != w { c.width = w }
     }
 
@@ -395,10 +398,19 @@ final class ShellPlainRowView: NSTableRowView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    private static var symbols: [String: NSImage] = [:]
+    private static func symbol(_ name: String, _ size: CGFloat) -> NSImage? {
+        let k = "\(name)|\(size)"
+        if let i = symbols[k] { return i }
+        let i = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: size, weight: .medium))
+        symbols[k] = i
+        return i
+    }
+
     private func restyle() {
         let c = on ? NSTokens.tube : hover ? NSTokens.text : NSTokens.muted
-        icon.image = NSImage(systemSymbolName: screen.symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: compact ? 14 : 12, weight: .medium))
+        let img = Self.symbol(screen.symbol, compact ? 14 : 12)   // [akshell] cached: a restyle per switch made it anew
+        if icon.image !== img { icon.image = img }
         icon.contentTintColor = c
         title.textColor = c
         countLabel.textColor = on ? NSTokens.tube : NSTokens.faint
