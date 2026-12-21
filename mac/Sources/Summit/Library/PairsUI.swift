@@ -219,7 +219,7 @@ struct PairSheet: View {
     @State private var entryCue = ""
     @State private var editing: Int?
     @State private var editText = ""
-    @FocusState private var searchFocus: Bool
+    @State private var searchFocus = SearchFocus()   // [aksearch] NativeSearchField
 
     private var pairs: PairStore { app.pairs }
     private var track: Track? { library.track(id: uid) }
@@ -248,7 +248,7 @@ struct PairSheet: View {
         .background(Tokens.panel)
         .onAppear {
             partner = initialPartner
-            searchFocus = initialPartner == nil
+            if initialPartner == nil { searchFocus.focus() }
         }
     }
 
@@ -285,10 +285,10 @@ struct PairSheet: View {
                 Text("\(thisFirst ? "→" : "←") \(t.title) — \(t.artist)").font(Typo.body(12.5, .medium)).foregroundStyle(Tokens.text).lineLimit(1)
                 Text([t.bpm.map { "\($0) BPM" }, t.key].compactMap { $0 }.joined(separator: " · ")).font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
                 Spacer()
-                IconButton("xmark", size: 10, help: PairS.search) { partner = nil; searchFocus = true }
+                IconButton("xmark", size: 10, help: PairS.search) { partner = nil; searchFocus.focus() }
             }
         } else {
-            FlatSearchField(PairS.search, text: $query, focus: $searchFocus) { if let f = results.first { partner = f.id } }
+            NativeSearchField(PairS.search, text: $query, focus: searchFocus, onSubmit: { if let f = results.first { partner = f.id } })
             ForEach(results) { t in
                 Button { partner = t.id } label: {
                     HStack(spacing: Tokens.s2) {

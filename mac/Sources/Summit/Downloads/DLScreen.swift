@@ -63,7 +63,7 @@ struct DLScreen: View {
             }
             Spacer(minLength: Tokens.s3)
             if m.hasContent {
-                FlatSearchField(DLS.searchPrompt, text: $m.search).frame(width: 170)
+                NativeSearchField(DLS.searchPrompt, text: $m.search).frame(width: 170)
                 FlatButton(DLS.sync, icon: "arrow.triangle.2.circlepath", kind: .primary) { m.sync() }
                     .disabled(m.busy).tip(DLS.syncTip, key: "⌘R").uiAnchor("dl.sync")
                     .screenShortcut("r", modifiers: .command)   // [fixedlayout] not while hidden
