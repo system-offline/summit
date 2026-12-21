@@ -71,6 +71,15 @@ import SummitUI
         table.reloadData()
     }
 
+    /// The idle build draws the head and the table in separate passes (each part's first draw under 4 ms).
+    private var parked: [NSView] = []
+    func revealTable(_ on: Bool) { toggle([scroll], on) }
+    func revealHead(_ on: Bool) { toggle([title, help, armed, cancel, line], on) }
+    private func toggle(_ vs: [NSView], _ on: Bool) {
+        if !on { parked = vs.filter { !$0.isHidden }; parked.forEach { $0.isHidden = true } }
+        else { parked.forEach { $0.isHidden = false }; parked = []; needsLayout = true }
+    }
+
     /// Bindings / learning changed: redraw the rows on screen (no reload).
     func refreshCells() {
         _ = model.map?.inputs

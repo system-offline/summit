@@ -476,30 +476,51 @@ extension PKScreenState {
 /// with `PKObservation`. A change of the old standard key (an older build, a test's defaults) is adopted.
 @MainActor @Observable final class PKPrefs {
     static let shared = PKPrefs()
-    static let moreKey = "perform.more", fxOpenKey = "perform.fx.open"
+    static let moreKey = "perform.more", fxOpenKey = "perform.fx.open", sideKey = "perform.side"
+    static var panelKey: String { PerformControllerPanelPref.key }
 
     var more: Bool { didSet { if more != oldValue { FastPrefs.store.set(more, forKey: Self.moreKey) } } }
     var fxOpen: Bool { didSet { if fxOpen != oldValue { FastPrefs.store.set(fxOpen, forKey: Self.fxOpenKey) } } }
-    @ObservationIgnored private var seen: [String: Bool?] = [:]
+    /// [aklower] The playlists list shown (Perform's lower area).
+    var side: Bool { didSet { if side != oldValue { FastPrefs.store.set(side, forKey: Self.sideKey) } } }
+    /// [aklower] The Controller panel's choice (`PerformControllerPanelPref.Choice` raw value).
+    var panel: Int { didSet { if panel != oldValue { FastPrefs.store.set(panel, forKey: Self.panelKey) } } }
+    @ObservationIgnored private var seen: [String: NSObject?] = [:]
+
+    private static var keys: [String] { [moreKey, fxOpenKey, sideKey, panelKey] }
 
     private init() {
         func read(_ k: String) -> Bool { (FastPrefs.store.object(forKey: k) as? Bool) ?? (UserDefaults.standard.object(forKey: k) as? Bool) ?? true }
         more = read(Self.moreKey)
         fxOpen = read(Self.fxOpenKey)
-        for k in [Self.moreKey, Self.fxOpenKey] { seen[k] = UserDefaults.standard.object(forKey: k) as? Bool }
+        side = read(Self.sideKey)
+        panel = (FastPrefs.store.object(forKey: Self.panelKey) as? Int) ?? (UserDefaults.standard.object(forKey: Self.panelKey) as? Int)
+            ?? PerformControllerPanelPref.Choice.auto.rawValue
+        for k in Self.keys { seen[k] = UserDefaults.standard.object(forKey: k) as? NSObject }
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: UserDefaults.standard, queue: nil) { _ in
             if Thread.isMainThread { MainActor.assumeIsolated { PKPrefs.shared.adoptStandard() } }
             else { DispatchQueue.main.async { MainActor.assumeIsolated { PKPrefs.shared.adoptStandard() } } }
         }
     }
 
-    private func adoptStandard() {
-        for k in [Self.moreKey, Self.fxOpenKey] {
-            let v = UserDefaults.standard.object(forKey: k) as? Bool
-            guard v != seen[k] ?? nil else { continue }
-            seen[k] = v
-            let b = v ?? true
-            if k == Self.moreKey { if more != b { more = b } } else if fxOpen != b { fxOpen = b }
+    /// A write of the old standard key (tests, UILint states, snapshot flags) still wins.
+    func adoptStandard() {
+        for k in Self.keys {
+            let o = UserDefaults.standard.object(forKey: k) as? NSObject
+            guard o != seen[k] ?? nil else { continue }
+            seen[k] = o
+            switch k {
+            case Self.moreKey: let b = (o as? Bool) ?? true; if more != b { more = b }
+            case Self.fxOpenKey: let b = (o as? Bool) ?? true; if fxOpen != b { fxOpen = b }
+            case Self.sideKey: let b = (o as? Bool) ?? true; if side != b { side = b }
+            default: let v = (o as? Int) ?? PerformControllerPanelPref.Choice.auto.rawValue; if panel != v { panel = v }
+            }
         }
+    }
+
+    /// Tests (UIQAState.reset): back to the standard values.
+    func reload() {
+        for k in Self.keys { seen[k] = NSObject() }   // a sentinel: every key is re-read
+        adoptStandard()
     }
 }

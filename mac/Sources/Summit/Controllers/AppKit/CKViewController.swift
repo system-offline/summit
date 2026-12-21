@@ -64,21 +64,23 @@ extension ShellScreens {
             // The real layers' contents too (the first show drew every glyph into new backing stores: 18 ms of
             // CoreGraphics). Each part is shown for one commit under the screen that covers this one, then hidden.
             { [unowned self] in reveal([root.mapHeader, root.monitor, root.tabsView]) },
-            { [unowned self] in reveal([root.functions]) },
+            { [unowned self] in root.functions?.revealTable(false); reveal([root.functions]); root.functions?.revealTable(true) },
+            { [unowned self] in root.functions?.revealHead(false); reveal([root.functions]); root.functions?.revealHead(true) },
             { [unowned self] in reveal([root.side]) },
             { [unowned self] in reveal([root.emptyView]) },
         ]
-        ShellRunLoop.next { [weak self] in self?.idleStep() }
+        // [int] One `Prewarm` idle step per piece (the shared scheduler: only when the next frame is > 4 ms away).
+        Prewarm.idle("controllers") { [weak self] in self?.idleStep() ?? false }
     }
 
-    /// One build step per run-loop turn while hidden.
-    private func idleStep() {
-        guard !steps.isEmpty, !shown else { return }
+    /// One build step while hidden; true while more remain.
+    private func idleStep() -> Bool {
+        guard !steps.isEmpty, !shown else { return false }
         let t0 = CACurrentMediaTime()
         steps.removeFirst()()
         Self.stepMs.append((CACurrentMediaTime() - t0) * 1000)
-        if !steps.isEmpty { ShellRunLoop.after(0.016) { [weak self] in self?.idleStep() } }
-        else { root.needsLayout = true }
+        if steps.isEmpty { root.needsLayout = true }
+        return !steps.isEmpty
     }
     /// Shows the hidden screen with only `parts` in it for one commit (drawn into their layers), while the screen
     /// on top covers it entirely; hidden again at once. Skipped when nothing covers it.

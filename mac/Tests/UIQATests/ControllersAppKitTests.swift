@@ -23,6 +23,8 @@ extension UIQA {
             try await PerformLayoutTests.load(2)   // audio on: the map header, monitor and function table are shown
             ShellScreens.registerDefaults()
             CKViewController.stepMs = []
+            Prewarm.reset(); Prewarm.enabled = true
+            defer { Prewarm.reset() }
             let a = AppModel(route: Route(.library), snapshot: true)
             a.library.apply(try UIQALibrary.payload())
             let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(a) }

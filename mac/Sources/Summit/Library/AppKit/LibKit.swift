@@ -400,6 +400,7 @@ final class LKEmptyState: LKView {
     private let message = NSTextField(wrappingLabelWithString: "")
     private let button = LKButton("", kind: .primary)
     private var hasAction = false
+    private var msgHeights: [CGFloat: CGFloat] = [:]
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -419,7 +420,10 @@ final class LKEmptyState: LKView {
         titleLabel.set(LKText.label(title, 13, NSTokens.tube, tracking: 1.6))
         titleLabel.setAccessibilityLabel(title)
         let p = NSMutableParagraphStyle(); p.alignment = .center; p.maximumLineHeight = 13; p.minimumLineHeight = 13   // [aksearch] SwiftUI's line height for Inter 12.5
-        message.attributedStringValue = NSAttributedString(string: m, attributes: [.font: RailText.body(12.5), .foregroundColor: NSTokens.muted, .paragraphStyle: p])
+        // A real NSString (one copy): measuring a bridged Swift string walked its UTF-16 view per run (~35 ms).
+        let ns = NSString(string: m)
+        message.attributedStringValue = NSAttributedString(string: ns as String, attributes: [.font: Typo.nsBody(12.5), .foregroundColor: NSTokens.muted, .paragraphStyle: p])   // [aksearch] Typo.body's font (RailText.body is ~5 % wider)
+        msgHeights = [:]
         message.isHidden = m.isEmpty
         hasAction = actionTitle != nil && action != nil
         button.isHidden = !hasAction
@@ -436,15 +440,21 @@ final class LKEmptyState: LKView {
         let isz = icon.image?.size ?? NSSize(width: 26, height: 26)
         let titleH = FastLabel.lineHeight(RailText.label(13))
         let msgW = min(380, max(0, w - 64))
-        let msgH = message.isHidden ? 0 : ceil(message.attributedStringValue.boundingRect(with: NSSize(width: msgW, height: 1000),
-                                                                                           options: [.usesLineFragmentOrigin]).height) + 2
+        let msgH: CGFloat
+        if message.isHidden { msgH = 0 } else if let h = msgHeights[msgW] { msgH = h } else {
+            msgH = ceil(message.attributedStringValue.boundingRect(with: NSSize(width: msgW, height: 1000), options: [.usesLineFragmentOrigin]).height) + 2
+            msgHeights[msgW] = msgH
+        }
         let btnH: CGFloat = hasAction ? 28 + 4 : 0
         let gaps = 12 * CGFloat(1 + (message.isHidden ? 0 : 1) + (hasAction ? 1 : 0))
         let total = isz.height + titleH + msgH + btnH + gaps
         var y = ((bounds.height - total) / 2).rounded()
         icon.frame = NSRect(x: (w - isz.width) / 2, y: y, width: isz.width, height: isz.height); y += isz.height + 12
-        let tw = min(w - 32, titleLabel.attributedStringValue.size().width.rounded(.up) + 2)   // [aksearch] centred (the attributed title carries no alignment)
-        titleLabel.place(in: NSRect(x: ((w - tw) / 2).rounded(), y: y, width: tw, height: titleH), font: RailText.label(13)); y += titleH + 12
+        // [aksearch] Centred by the text's measured width (the label draws left-aligned); the frame gets spare room on
+        // the right so the label never truncates.
+        let tw = titleLabel.attributedStringValue.size().width.rounded(.up)
+        let tx = max(16, ((w - tw) / 2).rounded())
+        titleLabel.place(in: NSRect(x: tx, y: y, width: max(0, w - 16 - tx), height: titleH), font: RailText.label(13)); y += titleH + 12
         if !message.isHidden { message.frame = NSRect(x: (w - msgW) / 2, y: y, width: msgW, height: msgH); y += msgH + 12 }
         if hasAction {
             let bw = button.width
@@ -456,8 +466,43 @@ final class LKEmptyState: LKView {
 /// A SwiftUI island for a low-frequency piece not converted yet (tag chips, group strip, tag panel, Artists): its own
 /// hosting view with the shell's environment; it never sizes the window.
 final class LKIsland: KeptHostingView {
-    convenience init<V: View>(_ model: AppModel, _ view: V) {
-        self.init(rootView: AnyView(view.modifier(ShellEnvironment(model: model, router: model.router))))
+    convenience init<V: View>(_ model: AppModel, _ view: V, state: LKIslandState) {
+        self.init(rootView: AnyView(LKIslandRoot(state: state, content: AnyView(view)).modifier(ShellEnvironment(model: model, router: model.router))))
         sizingOptions = []
+    }
+}
+
+/// Whether the islands' screen is shown: a hidden screen's islands report no UIQA anchors (like KeptRoot).
+@MainActor @Observable final class LKIslandState { var shown = false }
+
+private struct LKIslandRoot: View {
+    let state: LKIslandState
+    let content: AnyView
+    var body: some View {
+        content
+            .environment(\.screenActive, state.shown)
+            .environment(\.uiAnchorsOff, !state.shown)
+    }
+}
+
+/// [aklib] Make a hidden table ready to show: lay it out, make the visible rows' row and cell views and draw them into
+/// their layers, so its first show creates and draws nothing.
+@MainActor enum LKWarm {
+    static func table(_ scroll: NSScrollView) {
+        guard let tv = scroll.documentView as? NSTableView else { return }
+        let wasHidden = scroll.isHidden
+        if wasHidden { scroll.isHidden = false }   // a hidden scroll view reports no visible rows
+        defer { if wasHidden { scroll.isHidden = true } }
+        scroll.layoutSubtreeIfNeeded()
+        let vis = tv.rows(in: tv.visibleRect)
+        guard vis.length > 0 else { return }
+        for r in vis.location..<(vis.location + vis.length) {
+            let rv = tv.rowView(atRow: r, makeIfNecessary: true)
+            for c in 0..<tv.numberOfColumns { _ = tv.view(atColumn: c, row: r, makeIfNecessary: true) }
+            rv?.layoutSubtreeIfNeeded()
+            rv?.layer?.setNeedsDisplay()
+            rv?.layer?.displayIfNeeded()
+        }
+        tv.headerView?.layer?.displayIfNeeded()
     }
 }

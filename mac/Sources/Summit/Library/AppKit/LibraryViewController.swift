@@ -12,7 +12,7 @@ import SwiftUI
 // Model reads go through ShellObservation (reads tracked, AppKit work outside the scope; nothing applied while hidden).
 // Typing in the filter writes BrowseModel's filter and nothing else; the list comes from BrowseModel's list job
 // (off the main thread on big libraries, stale queries cancelled) and lands in the table as a diffed reload.
-// Not converted yet (SwiftUI islands without tables): the Artists tab, the tag chips / group strip, the tag panel.
+// Not converted yet (a SwiftUI island): the tag panel.
 
 extension ShellScreens {
     static func registerLibrary() {
@@ -40,11 +40,11 @@ final class LibraryViewController: NSViewController, ShellScreenController {
     // body
     /// Panes' area; the Artists island's track table detaches into it (plain AppKit, no SwiftUI ancestor).
     private let content = LibContentView()
-    private var chips: LKIsland?
+    private var chips: LibFilterChipsView?
     private let chipsLine = LKHairline(NSTokens.lineSoft)
     private let moreLike = LibMoreLikeBar()
     private let moreLikeLine = LKHairline(NSTokens.lineSoft)
-    private var artists: LKIsland?
+    private var artists: LibArtistsPane?
     private var songs: LibSongsPane?
     private var likedPane: LibSongsPane?
     // tag panel
@@ -54,6 +54,8 @@ final class LibraryViewController: NSViewController, ShellScreenController {
     private var tagPanelWidth = TagPanelPrefs.defaultWidth
     private var tagPanelIDs: [String] = []
     private let tagPanelIDsModel = LibTagPanelIDs()
+    /// Shown / hidden for the SwiftUI islands (anchors, screenActive).
+    let islands = LKIslandState()
     private var routeWatch: ShellObservation?
     private var modelWatch: ShellObservation?
 
@@ -78,26 +80,43 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         tagDivider.onWidth = { [weak self] w, done in
             guard let self else { return }
             self.tagPanelWidth = w
-            if done { UserDefaults.standard.set(w, forKey: TagPanelPrefs.widthKey) }
+            if done { TagPanelPrefs.state.width = w }
             self.view.needsLayout = true
         }
+        tagDivider.current = { [weak self] in self?.tagPanelWidth ?? TagPanelPrefs.defaultWidth }
         tagDivider.uiAnchor("tagpanel.divider")
         readTagPanelPrefs()
-        NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+        prefsWatch = ShellObservation(read: { let p = TagPanelPrefs.state; _ = p.open; _ = p.width }, apply: { [weak self] in self?.tagPrefsChanged() })
         // Reads inside the tracking scope only; the AppKit work (which may build hosting views) outside it.
         routeWatch = ShellObservation(read: { [weak self] in _ = self?.router.route }, apply: { [weak self] in self?.watchRoute() })
         modelWatch = ShellObservation(read: { [weak self] in self?.readModel() }, apply: { [weak self] in self?.modelChanged() })
+        // Made ahead of the first visit (ShellScreens.prebuild): fill it at idle, hidden, so the visit only shows it.
+        ShellRunLoop.after(0.3) { [weak self] in
+            guard let self, !self.shown else { return }
+            self.apply()
+            self.view.layoutSubtreeIfNeeded()
+            // The open tab's tables: visible rows made and drawn now, so the first visit only shows them. (The
+            // other tabs' panes are not made ahead: a hidden prebuilt Liked pane added ~23 ms to every later
+            // Library / Liked switch, cause not found; measured Dec 2026.)
+            self.artists?.warm(); self.currentPane?.warm()
+        }
     }
 
     // MARK: show / hide
 
     func shellScreenDidShow() {
         shown = true
+        islands.shown = true
         applyRoute(router.route)
         if dirty { apply() }
+        syncTableVisibility()
     }
+
+
     func shellScreenDidHide() {
         shown = false
+        islands.shown = false
+        syncTableVisibility()
         // Keys (Delete, ⌘A) must never reach a hidden table.
         if let w = view.window, let r = w.firstResponder as? NSView, r.isDescendant(of: view) { w.makeFirstResponder(nil) }
     }
@@ -130,7 +149,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
     /// Everything the screen shows from the models (read here so the watch re-arms on exactly these).
     private func readModel() {
         _ = browse.browseTab; _ = browse.filter; _ = browse.likedFilter; _ = browse.songSort; _ = browse.trackFilter
-        _ = browse.likeSeed; _ = browse.showTags; _ = browse.listToken
+        _ = browse.likeSeed; _ = browse.showTags; _ = browse.groupCategory; _ = browse.listToken; _ = browse.artist; _ = browse.revealArtistToken
         _ = library.revision; _ = library.liked; _ = library.artists.count; _ = library.tracks.count
         _ = app.player.currentID
         _ = TagsUI.shared.store?.revision
@@ -140,21 +159,17 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         if shown { apply() }
     }
 
-    @objc private func defaultsChanged() {
-        // Only the tag panel's keys (written by its × button, ⌥⌘T, tests): cheap compare.
-        let open = UserDefaults.standard.bool(forKey: TagPanelPrefs.openKey)
-        let w = UserDefaults.standard.object(forKey: TagPanelPrefs.widthKey) as? Double ?? TagPanelPrefs.defaultWidth
-        guard open != tagPanelOpen || (w != tagPanelWidth && !tagDivider.dragging) else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.readTagPanelPrefs()
-            self.applyTagPanel()
-            self.view.needsLayout = true
-        }
+    private var prefsWatch: ShellObservation?
+    private func tagPrefsChanged() {
+        let p = TagPanelPrefs.state
+        guard p.open != tagPanelOpen || (p.width != tagPanelWidth && !tagDivider.dragging) else { return }
+        readTagPanelPrefs()
+        applyTagPanel()
+        view.needsLayout = true
     }
     private func readTagPanelPrefs() {
-        tagPanelOpen = UserDefaults.standard.bool(forKey: TagPanelPrefs.openKey)
-        tagPanelWidth = UserDefaults.standard.object(forKey: TagPanelPrefs.widthKey) as? Double ?? TagPanelPrefs.defaultWidth
+        tagPanelOpen = TagPanelPrefs.state.open
+        tagPanelWidth = TagPanelPrefs.state.width
     }
 
     // MARK: apply
@@ -167,11 +182,12 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         // Chips (any active tag / BPM filter).
         let active = browse.trackFilter.isActive
         if active, chips == nil {
-            let c = LKIsland(app, LibChipsRoot())
+            let c = LibFilterChipsView()
             c.uiAnchor("tagfilter.chips")
             content.addSubview(c)
             chips = c
         }
+        if active, let s = TagsUI.shared.store { chips?.apply(browse.trackFilter, store: s) }
         chips?.isHidden = !active
         chipsLine.isHidden = !active
         // More like.
@@ -181,11 +197,8 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         // Panes.
         switch tab {
         case .artists:
-            if artists == nil {
-                let a = LKIsland(app, LibArtistsRoot(selection: { [weak self] ids in self?.setPanelIDs(ids) }))
-                content.addSubview(a, positioned: .below, relativeTo: nil)
-                artists = a
-            }
+            if artists == nil { artists = LibArtistsPane(owner: self); content.addSubview(artists!, positioned: .below, relativeTo: nil) }
+            artists?.apply()
         case .songs:
             if songs == nil { songs = LibSongsPane(owner: self, tab: .songs); content.addSubview(songs!, positioned: .below, relativeTo: nil) }
             songs?.apply()
@@ -197,9 +210,15 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         artists?.isHidden = tab != .artists
         songs?.isHidden = tab != .songs
         likedPane?.isHidden = tab != .liked
-        if tab != .artists { setPanelIDs(Array(currentPane?.selection ?? [])) }
+        syncTableVisibility()
+        setPanelIDs(Array(tab == .artists ? artists?.selection ?? [] : currentPane?.selection ?? []))
         applyTagPanel()
         view.needsLayout = true
+    }
+
+    /// Tables of panes not on screen are hidden themselves too (tools and tests look at a table's own isHidden).
+    private func syncTableVisibility() {
+        for p in [songs, likedPane] { p?.tablesHidden = !shown || p!.isHidden }
     }
 
     private var currentPane: LibSongsPane? { tab == .songs ? songs : tab == .liked ? likedPane : nil }
@@ -212,7 +231,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
 
     private func applyTagPanel() {
         if tagPanelOpen, tagPanel == nil {
-            let p = LKIsland(app, LibTagPanelRoot(ids: tagPanelIDsModel))
+            let p = LKIsland(app, LibTagPanelRoot(ids: tagPanelIDsModel), state: islands)
             p.uiAnchor("tagpanel")
             view.addSubview(p)
             tagPanel = p
@@ -254,7 +273,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
             moreLikeLine.frame = NSRect(x: 0, y: y, width: w, height: px); y += px
         }
         let r = NSRect(x: 0, y: y, width: w, height: max(0, content.bounds.height - y))
-        for p in [artists, songs, likedPane] as [NSView?] { if let p, !p.isHidden, p.frame != r { p.frame = r } }
+        for p in [artists, songs, likedPane] as [NSView?] { if let p, p.frame != r { p.frame = r } }
     }
 
     // MARK: header actions
@@ -317,8 +336,9 @@ final class LibraryViewController: NSViewController, ShellScreenController {
 
     // MARK: pane callbacks
 
-    func paneSelectionChanged(_ pane: LibSongsPane) {
-        if pane === currentPane { setPanelIDs(Array(pane.selection)) }
+    func paneSelectionChanged(_ pane: NSView) {
+        if pane === currentPane { setPanelIDs(Array(currentPane!.selection)) }
+        if pane === artists, tab == .artists { setPanelIDs(Array(artists!.selection)) }
         view.needsLayout = true
     }
     var playingID: String? { app.player.currentID }
@@ -554,13 +574,21 @@ final class LibMoreLikeBar: LKView {
 
 // MARK: - divider
 
-/// `PLPaneDivider` (leftPane: false): 1 px line, 7 pt grab area, drag resizes the pane on its right, double-click resets.
+/// `PLPaneDivider`: 1 px line, 7 pt grab area; drag resizes the pane on its left (`leftPane`) or right, double-click
+/// resets to `defaultWidth`.
 final class LibPaneDivider: LKView {
     var onWidth: (Double, Bool) -> Void = { _, _ in }
     private(set) var dragging = false
     private var start: (x: CGFloat, w: Double)?
     var current: () -> Double = { TagPanelPrefs.defaultWidth }
-    override init(frame: NSRect) { super.init(frame: frame); layer?.backgroundColor = NSTokens.line.cgColor }
+    var range: ClosedRange<Double> = TagPanelPrefs.widthRange
+    var defaultWidth: Double = TagPanelPrefs.defaultWidth
+    let leftPane: Bool
+    init(leftPane: Bool = false) {
+        self.leftPane = leftPane
+        super.init(frame: .zero)
+        layer?.backgroundColor = NSTokens.line.cgColor
+    }
     required init?(coder: NSCoder) { fatalError() }
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let s = superview else { return nil }
@@ -568,23 +596,21 @@ final class LibPaneDivider: LKView {
         return p.x >= -3 && p.x <= 4 && p.y >= 0 && p.y <= bounds.height ? self : nil
     }
     override func resetCursorRects() { addCursorRect(bounds.insetBy(dx: -3, dy: 0), cursor: .resizeLeftRight) }
+    private func width(_ e: NSEvent, _ s: (x: CGFloat, w: Double)) -> Double {
+        let dx = Double(e.locationInWindow.x - s.x)
+        return min(max(leftPane ? s.w + dx : s.w - dx, range.lowerBound), range.upperBound)
+    }
     override func mouseDown(with e: NSEvent) {
-        if e.clickCount == 2 { onWidth(TagPanelPrefs.defaultWidth, true); return }
-        let w = UserDefaults.standard.object(forKey: TagPanelPrefs.widthKey) as? Double ?? TagPanelPrefs.defaultWidth
-        start = (e.locationInWindow.x, w); dragging = true
+        if e.clickCount == 2 { onWidth(defaultWidth, true); return }
+        start = (e.locationInWindow.x, current()); dragging = true
         layer?.backgroundColor = NSTokens.sign.withAlphaComponent(0.6).cgColor
     }
-    override func mouseDragged(with e: NSEvent) {
-        guard let s = start else { return }
-        let w = min(max(s.w - Double(e.locationInWindow.x - s.x), TagPanelPrefs.widthRange.lowerBound), TagPanelPrefs.widthRange.upperBound)
-        onWidth(w, false)
-    }
+    override func mouseDragged(with e: NSEvent) { if let s = start { onWidth(width(e, s), false) } }
     override func mouseUp(with e: NSEvent) {
         guard let s = start else { return }
-        let w = min(max(s.w - Double(e.locationInWindow.x - s.x), TagPanelPrefs.widthRange.lowerBound), TagPanelPrefs.widthRange.upperBound)
         start = nil; dragging = false
         layer?.backgroundColor = NSTokens.line.cgColor
-        onWidth(w, true)
+        onWidth(width(e, s), true)
     }
 }
 
@@ -598,26 +624,3 @@ struct LibTagPanelRoot: View {
     var body: some View { TagPanel(ids: ids.ids).frame(maxWidth: .infinity, maxHeight: .infinity) }
 }
 
-struct LibChipsRoot: View {
-    var body: some View {
-        @Bindable var b = BrowseModel.shared
-        TrackFilterChips(filter: $b.trackFilter).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-    }
-}
-
-struct LibGroupsRoot: View {
-    var body: some View {
-        @Bindable var b = BrowseModel.shared
-        TagGroupStrip(filter: $b.trackFilter).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-    }
-}
-
-struct LibArtistsRoot: View {
-    let selection: ([String]) -> Void
-    @State private var sel = Set<String>()
-    var body: some View {
-        ArtistsPane(selection: $sel)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onChange(of: sel) { _, s in selection(Array(s)) }
-    }
-}

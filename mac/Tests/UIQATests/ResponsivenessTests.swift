@@ -206,8 +206,10 @@ extension UIQA {
             TagsUITests.reset()
             BrowseModel.shared.showTags = false
             defer { TagsUITests.reset(); BrowseModel.shared.filter = ""; BrowseModel.shared.likedFilter = "" }
-            try await LibraryShellLayoutTests.withDefaults([TagPanelPrefs.openKey, "sidebar.collapsed"]) {
-                UserDefaults.standard.set(false, forKey: TagPanelPrefs.openKey)
+            let tagPanelSaved = (TagPanelPrefs.state.open, TagPanelPrefs.state.width)
+            defer { TagPanelPrefs.state.open = tagPanelSaved.0; TagPanelPrefs.state.width = tagPanelSaved.1 }
+            try await LibraryShellLayoutTests.withDefaults(["sidebar.collapsed"]) {
+                TagPanelPrefs.state.open = false
                 let tBuild = CACurrentMediaTime()
                 let p = try Self.payload(n)
                 let app = AppModel(route: Route(.library, "songs"), snapshot: true)
@@ -264,14 +266,14 @@ extension UIQA {
                 r.step("tag filter off") { browse.trackFilter = TrackFilter() }
                 r.step("tags column on") { browse.showTags = true }
                 r.step("tags column off") { browse.showTags = false }
-                r.step("tag panel open") { UserDefaults.standard.set(true, forKey: TagPanelPrefs.openKey) }
+                r.step("tag panel open") { TagPanelPrefs.state.open = true }
                 if let t = Self.table(h) {
                     r.step("select 1 (panel open)") { t.selectRowIndexes([0], byExtendingSelection: false) }
                     r.step("select 500 (panel open)") { t.selectRowIndexes(IndexSet(integersIn: 0..<min(500, t.numberOfRows)), byExtendingSelection: false) }
                     r.step("select 1000 (panel open)") { t.selectRowIndexes(IndexSet(integersIn: 0..<min(1000, t.numberOfRows)), byExtendingSelection: false) }
                     r.step("select none") { t.selectRowIndexes([], byExtendingSelection: false) }
                 }
-                r.step("tag panel close") { UserDefaults.standard.set(false, forKey: TagPanelPrefs.openKey) }
+                r.step("tag panel close") { TagPanelPrefs.state.open = false }
                 if let t = Self.table(h) {
                     r.step("select 500 (panel closed)") { t.selectRowIndexes(IndexSet(integersIn: 0..<min(500, t.numberOfRows)), byExtendingSelection: false) }
                     r.step("select none (panel closed)") { t.selectRowIndexes([], byExtendingSelection: false) }

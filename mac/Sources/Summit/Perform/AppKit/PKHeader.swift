@@ -208,7 +208,7 @@ import SwiftUI
         status.addSubview(statusText)
         ctl.help = PerfS.controllerButtonHelp
         ctl.action = { [weak self] in self?.setPanel(!(self?.panelOpen ?? false)) }
-        let side = { withAnimation(Tokens.smooth) { UserDefaults.standard.set(!PKHeaderView.sideOpen, forKey: "perform.side") } }
+        let side = { withAnimation(Tokens.smooth) { PKPrefs.shared.side.toggle() } }   // [aklower] FastPrefs
         sideIcon.action = side
         sideFlat.action = side
         sideFlat.help = PerfS.sidebarHelp
@@ -223,9 +223,9 @@ import SwiftUI
         if window != nil, obs == nil { obs = PKObservation { [weak self] in self?.refresh() } }
     }
 
-    static var sideOpen: Bool { UserDefaults.standard.object(forKey: "perform.side") as? Bool ?? true }
+    static var sideOpen: Bool { PKPrefs.shared.side }   // [aklower] FastPrefs (observable)
     private var panelChoice: PerformControllerPanelPref.Choice {
-        PerformControllerPanelPref.Choice(rawValue: UserDefaults.standard.object(forKey: PerformControllerPanelPref.key) as? Int ?? 0) ?? .auto
+        PerformControllerPanelPref.Choice(rawValue: PKPrefs.shared.panel) ?? .auto
     }
     private var panelOpen: Bool {
         ui.panelOverride ?? PerformControllerPanelPref.isOpen(panelChoice, present: model.midi.connected || model.az?.live == true)
@@ -233,7 +233,7 @@ import SwiftUI
     private func setPanel(_ open: Bool) {
         withAnimation(Tokens.smooth) {
             if ui.panelOverride != nil { ui.panelOverride = open }
-            else { UserDefaults.standard.set((open ? PerformControllerPanelPref.Choice.open : .closed).rawValue, forKey: PerformControllerPanelPref.key) }
+            else { PKPrefs.shared.panel = (open ? PerformControllerPanelPref.Choice.open : .closed).rawValue }
         }
     }
     @objc private func defaultsChanged() {

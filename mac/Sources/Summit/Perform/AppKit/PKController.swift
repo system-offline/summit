@@ -62,11 +62,10 @@ import SummitUI
         lastRevision = rev
         let present = model.midi.connected || model.az?.live == true
         if let was = lastPresent, was != present {
-            let key = PerformControllerPanelPref.key
-            let raw = UserDefaults.standard.object(forKey: key) as? Int ?? PerformControllerPanelPref.Choice.auto.rawValue
+            let raw = PKPrefs.shared.panel
             let next = PerformControllerPanelPref.choiceAfterPresenceChange(PerformControllerPanelPref.Choice(rawValue: raw) ?? .auto,
                                                                             was: was, now: present)
-            UserDefaults.standard.set(next.rawValue, forKey: key)
+            PKPrefs.shared.panel = next.rawValue   // [aklower] FastPrefs
         }
         lastPresent = present
     }

@@ -63,8 +63,7 @@ enum MainMenu {
         ])
         var view: [NSMenuItem] = [
             item("Toggle Sidebar", "s", [.command, .control]) {
-                let d = UserDefaults.standard
-                d.set(!d.bool(forKey: "sidebar.collapsed"), forKey: "sidebar.collapsed")
+                ShellPrefs.toggleCollapsed()   // [akshell] FastPrefs suite
             },
             .separator(),
             item("Back", "[") { (ShellWindows.shared?.activeRouter ?? r).back() },
