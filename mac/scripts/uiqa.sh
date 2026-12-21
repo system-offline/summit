@@ -68,6 +68,11 @@ run_shard() {
   # require swift-testing's final summary and a result for every test that started.
   local started finished
   started=$(grep -acE '^. Test .* started\.' "$log"); finished=$(grep -acE '^. Test .* (passed|failed|skipped)' "$log")
+  # [int] A test process that started the audio hardware fails the run (a device start / stop pops on the speakers).
+  if grep -aqE 'uiqa: (audio hardware used: yes|AUDIO HARDWARE STARTED)' "$log"; then
+    echo "uiqa: a test process started the audio hardware (see \"audio hardware\" in the log)" | tee -a "$log" >&2
+    rc=1
+  fi
   if ! grep -aqE 'Test run with [0-9]+ tests? (passed|failed)' "$log"; then
     echo "uiqa: the test process ended (status $rc) before the run's final summary: $started tests started, $finished finished" | tee -a "$log" >&2
     return 1

@@ -27,6 +27,12 @@ extension UIQA {
             #expect(app.player.outputMuted, "the normal player is not muted under SUMMIT_UIQA")
             #expect(ProcessInfo.processInfo.environment["SUMMIT_PERFORM_OUTPUT"] == "null", "Perform's engine is not on the null output")
             #expect(ProcessInfo.processInfo.environment["SUMMIT_PERFORM_VOLUME"] == "0", "Perform's volume is not 0")
+            // [int] The audio hardware: Perform's engine started and stopped, then 300 ms for the 100 ms sampler.
+            PerformModel.shared.startAudio()
+            PerformModel.shared.stopAudio()
+            try? await Task.sleep(for: .milliseconds(300))
+            #expect(!UIQAEnv.AudioWatch.isRunningOutput(), "this test process is running the audio hardware now")
+            #expect(!UIQAEnv.AudioWatch.used, "this test process started the audio hardware (at \(UIQAEnv.AudioWatch.firstAt)): a pop on the user's speakers")
         }
     }
 }

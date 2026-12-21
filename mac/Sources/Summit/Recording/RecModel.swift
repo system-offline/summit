@@ -214,19 +214,21 @@ final class RecModel {
 
     // MARK: playback
 
+    private static let uiqa = ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil
+
     func togglePlay(_ r: RecordingInfo) {
         if playingPath == r.path, let p = player {
-            if p.isPlaying { p.pause(); playPaused = true } else { p.play(); playPaused = false }
+            if p.isPlaying { p.pause(); playPaused = true } else { if !Self.uiqa { p.play() }; playPaused = false }
             return
         }
         stopPlayback()
         guard let p = try? AVAudioPlayer(contentsOf: r.url) else { toasts?.error(RecS.failed(r.path)); return }
         PerformModel.shared.player?.pause()
-        if ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil { p.volume = 0 }   // [int] UI QA is silent
+        if Self.uiqa { p.volume = 0 }
         player = p
         playingPath = r.path
         playPaused = false
-        p.play()
+        if !Self.uiqa { p.play() }   // [int] UI QA never starts the audio hardware (the state still says playing)
         ensurePolling()
     }
 

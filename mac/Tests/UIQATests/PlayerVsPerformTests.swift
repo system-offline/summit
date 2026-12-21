@@ -49,20 +49,7 @@ extension UIQA {
     }
 
     /// Whether this process has the audio hardware running for output right now (CoreAudio's own process object).
-    static func processIsRunningOutput() -> Bool {
-        var pid = getpid()
-        var obj = AudioObjectID(kAudioObjectUnknown)
-        var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
-                                              mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, UInt32(MemoryLayout<pid_t>.size), &pid, &size, &obj) == noErr,
-              obj != kAudioObjectUnknown else { return false }
-        var running: UInt32 = 0
-        size = UInt32(MemoryLayout<UInt32>.size)
-        addr.mSelector = kAudioProcessPropertyIsRunningOutput
-        guard AudioObjectGetPropertyData(obj, &addr, 0, nil, &size, &running) == noErr else { return false }
-        return running != 0
-    }
+    static func processIsRunningOutput() -> Bool { UIQAEnv.AudioWatch.isRunningOutput() }   // [int] moved to UIQAEnv
 
     @Test func normalPlayerPlaysEverywhereWhilePerformAudioIsOff() async throws {
         try await SharedStateGate.run {

@@ -343,9 +343,11 @@ struct SVPPlayerPane: View {
     }
 
     private func load() {
-        if ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil { player.isMuted = true }   // [int] UI QA is silent
+        let uiqa = ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil
+        if uiqa { player.isMuted = true }
         player.replaceCurrentItem(with: AVPlayerItem(url: film.url))
-        if !LightModel.isSnapshot { player.play() }
+        // [int] UI QA never starts the audio hardware: the film loads (first frame, layout) but doesn't play.
+        if !LightModel.isSnapshot && !uiqa { player.play() }
     }
 
     /// What made it (the sidecar).

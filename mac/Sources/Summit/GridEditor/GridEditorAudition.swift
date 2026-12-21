@@ -9,7 +9,8 @@ import Foundation
 final class GridEditorAudition {
     private(set) var engine: AVAudioEngine?
     /// [crashaudit] Tests: render offline (no audio device) instead of to the default output.
-    nonisolated(unsafe) static var offlineForTests = false
+    /// [int] Offline (manual rendering: no audio hardware) in unit tests, and always under UI QA (SUMMIT_UIQA).
+    nonisolated(unsafe) static var offlineForTests = ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil
     private var music: AVAudioPlayerNode?
     private var click: AVAudioPlayerNode?
     private var file: AVAudioFile?
@@ -39,7 +40,6 @@ final class GridEditorAudition {
             e.connect(m, to: e.mainMixerNode, format: f.processingFormat)
             let cf = AVAudioFormat(standardFormatWithSampleRate: f.processingFormat.sampleRate, channels: 2)!
             e.connect(c, to: e.mainMixerNode, format: cf)
-            if ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil { e.mainMixerNode.outputVolume = 0 }   // [int] UI QA is silent
             if Self.offlineForTests { try e.enableManualRenderingMode(.offline, format: cf, maximumFrameCount: 4096) }
             try e.start()
             engine = e; music = m; click = c; file = f; self.path = path

@@ -1,4 +1,5 @@
 import AppKit
+import CoreAudio
 import Foundation
 import ObjectiveC
 import SummitUI
@@ -23,9 +24,46 @@ enum UIQAEnv {
         SummitSilenceSounds()   // -[NSSound play] → counted no-op
         // Every test process says how many sounds it silenced, and where (a sound = an "invalid action" worth a look).
         atexit {
+            print("uiqa: audio hardware used: \(UIQAEnv.AudioWatch.used ? "yes (first at \(UIQAEnv.AudioWatch.firstAt))" : "no")")
             let sites = SummitSilencedSoundSites()
             print("uiqa: sounds (silenced) \(Beep.count + SummitSilencedSoundCount()): beeps \(Beep.count), NSSound \(SummitSilencedSoundCount())"
                   + Beep.log.prefix(20).map { "\n  beep: " + $0 }.joined() + sites.prefix(10).map { "\n  " + $0 }.joined())
+        }
+    }
+    /// [int] Whether this test process ever had the audio hardware running for output (CoreAudio's own process object,
+    /// kAudioProcessPropertyIsRunningOutput), sampled every 100 ms from setUp on. UI QA must never start it: a device
+    /// starting or stopping pops on the user's speakers. SilentRunTests fails when it did; every run prints the answer.
+    final class AudioWatch: @unchecked Sendable {
+        nonisolated(unsafe) static var used = false
+        nonisolated(unsafe) static var firstAt = ""
+        nonisolated(unsafe) private static var timer: DispatchSourceTimer?
+        static func start() {
+            guard timer == nil else { return }
+            let t = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "uiqa.audiowatch"))
+            t.schedule(deadline: .now(), repeating: .milliseconds(100))
+            t.setEventHandler {
+                guard !used, isRunningOutput() else { return }
+                used = true
+                firstAt = ISO8601DateFormatter().string(from: Date())
+                // As it happens (a killed run never reaches the exit summary).
+                FileHandle.standardError.write(Data("uiqa: AUDIO HARDWARE STARTED by this test process at \(firstAt)\n".utf8))
+            }
+            t.resume(); timer = t
+        }
+        /// Whether this process has the audio hardware running for output right now.
+        static func isRunningOutput() -> Bool {
+            var pid = getpid()
+            var obj = AudioObjectID(kAudioObjectUnknown)
+            var size = UInt32(MemoryLayout<AudioObjectID>.size)
+            var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
+                                                  mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, UInt32(MemoryLayout<pid_t>.size), &pid, &size, &obj) == noErr,
+                  obj != kAudioObjectUnknown else { return false }
+            var running: UInt32 = 0
+            size = UInt32(MemoryLayout<UInt32>.size)
+            addr.mSelector = kAudioProcessPropertyIsRunningOutput
+            guard AudioObjectGetPropertyData(obj, &addr, 0, nil, &size, &running) == noErr else { return false }
+            return running != 0
         }
     }
     /// [int] "load avg 1/5/15 min x / y / z (N cores)": printed in every UIQA log and ZeroLag summary / report header, so a
@@ -40,6 +78,7 @@ enum UIQAEnv {
         done = true
         Prewarm.enabled = false   // [int] on in the app; tests that measure as the app runs turn it on
         UIQAMenuWatchdog.install()   // [int] a menu that tracks with no change for 2 s is cancelled (no test hangs in a menu)
+        AudioWatch.start()   // [int] before anything can start audio
         silenceBeeps()   // [int] hidden test windows must not play the "invalid" sound on the user's Mac
         print("uiqa: start, \(load)")   // [int] noisy (loaded-machine) runs are visible in every log
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("summit-uiqa-\(getpid())", isDirectory: true)
