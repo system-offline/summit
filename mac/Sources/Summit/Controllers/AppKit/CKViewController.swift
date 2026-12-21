@@ -28,6 +28,8 @@ extension ShellScreens {
     /// The first show's parts (tests).
     static var showMs: [String] = []
     static var stepMs: [Double] = []
+    static var stepLog: [String] = []
+    private var stepIndex = 0
 
     init(app: AppModel) {
         self.app = app
@@ -50,7 +52,9 @@ extension ShellScreens {
             { CtlModel.shared.preload() },
             // First draws: SF Symbols and glyphs are looked up on a view's first draw (24 ms of CoreUI on the first
             // visit); each part is drawn once offscreen here, while hidden.
+            { [unowned self] in root.side?.layoutSubtreeIfNeeded() },
             { [unowned self] in root.layoutSubtreeIfNeeded() },
+            { [unowned self] in keptReady = true; keptStep() },
             { [unowned self] in Self.warm(root.mapHeader) },
             { [unowned self] in Self.warm(root.monitor) },
             { [unowned self] in Self.warm(root.functions, from: 0, to: 150) },
@@ -63,15 +67,21 @@ extension ShellScreens {
             { [unowned self] in Self.warm(root.side, from: 450, to: 900) },
             { [unowned self] in Self.warm(root.emptyView) },
             { [unowned self] in Self.warm(root.link) },
-            // The real layers' contents too (the first show drew every glyph into new backing stores: 18 ms of
+            // Drawn views (rows, buttons) render into their own layer contents now, a few per step (AppKit drops a
+            // hidden view's backing store, so drawing them on a reveal was lost; `PKKeptDraw`).
+            { [unowned self] in keptStep() },
+            { [unowned self] in root.layoutSubtreeIfNeeded(); keptStep() },   // what the data read changed meanwhile
+            // The labels' layers too (the first show drew every glyph into new backing stores: 18 ms of
             // CoreGraphics). Each part is shown for one commit under the screen that covers this one, then hidden.
             { [unowned self] in reveal([root.mapHeader, root.monitor, root.tabsView]) },
-            { [unowned self] in root.functions?.revealTable(false); reveal([root.functions]); root.functions?.revealTable(true) },
-            { [unowned self] in root.functions?.revealHead(false); revealRows(root.functions?.table, part: root.functions) { $0.frame.minY < 300 }; root.functions?.revealHead(true) },
-            { [unowned self] in root.functions?.revealHead(false); revealRows(root.functions?.table, part: root.functions) { $0.frame.minY >= 300 }; root.functions?.revealHead(true) },
+            // The function table's rows draw into their own contents (above), and skip the redraw the table asks for
+            // the first time it is on screen: one commit for its head's labels.
+        ] + stride(from: 0, through: 720, by: 96).map { h in { [unowned self] in root.functions?.revealLimit = CGFloat(h); reveal([root.functions]) } } + [
+            { [unowned self] in root.functions?.revealLimit = nil; reveal([root.functions]) },
             { [unowned self] in revealSide { $0.frame.minY < 400 } },
             { [unowned self] in revealSide { $0.frame.minY >= 400 } },
             { [unowned self] in reveal([root.emptyView]) },
+            { [unowned self] in keptStep() },   // anything the data read meanwhile changed
         ]
         // [int] One `Prewarm` idle step per piece (the shared scheduler: only when the next frame is > 4 ms away).
         Prewarm.idle("controllers") { [weak self] in self?.idleStep() ?? false }
@@ -80,12 +90,54 @@ extension ShellScreens {
     /// One build step while hidden; true while more remain.
     private func idleStep() -> Bool {
         guard !steps.isEmpty, !shown else { return false }
-        let t0 = CACurrentMediaTime()
+        let t0 = CACurrentMediaTime(), n0 = PKKeptDraw.count
         steps.removeFirst()()
         Self.stepMs.append((CACurrentMediaTime() - t0) * 1000)
+        Self.stepLog.append("s\(stepIndex) \(String(format: "%.1f", Self.stepMs.last!)) r\(PKKeptDraw.count - n0)"); stepIndex += 1
         if steps.isEmpty { root.needsLayout = true }
         return !steps.isEmpty
     }
+    /// Renders dirty kept-contents views (see `PKKeptDraw`) for up to 3 ms; queues itself again until none is left.
+    private func keptStep() {
+        if keptPass() { steps.insert({ [unowned self] in keptStep() }, at: 0) }
+    }
+    /// One ≤ 2.5 ms pass; true while dirty views remain.
+    private func keptPass() -> Bool {
+        let t0 = CACurrentMediaTime()
+        var stack: [NSView] = [root]
+        while let v = stack.popLast() {
+            if Self.dirty(v), !v.isHidden, v.bounds.width >= 1 {
+                v.updateLayer()   // PKKeptDraw
+                v.needsDisplay = false
+                if CACurrentMediaTime() - t0 > 0.0025 { return true }
+            }
+            stack.append(contentsOf: v.subviews)
+        }
+        return false
+    }
+    /// Data changed while hidden after the build: redraw what it touched at idle, before the next visit.
+    private var keptQueued = false, keptReady = false, keptInserted = false
+    private func queueKept() {
+        guard !shown, !keptQueued else { return }
+        if !steps.isEmpty {   // mid-build: redraw before the next step (a reveal would draw it in one go)
+            if keptReady, !keptInserted {
+                keptInserted = true
+                steps.insert({ [unowned self] in keptInserted = false; keptStep() }, at: 0)
+            }
+            return
+        }
+        keptQueued = true
+        Prewarm.idle("controllers redraw") { [weak self] in
+            guard let self, !self.shown else { self?.keptQueued = false; return false }
+            let more = self.keptPass()
+            if !more { self.keptQueued = false }
+            return more
+        }
+    }
+    private static func dirty(_ v: NSView) -> Bool {
+        (v as? PKView)?.keptDirty ?? (v as? CKFnRowView)?.keptDirty ?? (v as? CKGroupRowView)?.keptDirty ?? false
+    }
+
     /// Shows the hidden screen with only `parts` in it for one commit (drawn into their layers), while the screen
     /// on top covers it entirely; hidden again at once. Skipped when nothing covers it.
     private func reveal(_ parts: [NSView?]) {
@@ -123,17 +175,23 @@ extension ShellScreens {
     /// Shown before the idle build finished: the rest now.
     private func finishBuild() {
         while !steps.isEmpty { steps.removeFirst()() }
+        root.functions?.revealLimit = nil
     }
 
     private func observe() {
         guard obs.isEmpty else { return }
         // While hidden (the idle build), each refresh is timed with the build steps.
-        func timed(_ f: @escaping @MainActor (CKViewController) -> Void) -> PKObservation {
-            PKObservation { [weak self] in
+        func timed(_ name: String = #function, line: Int = #line, _ f: @escaping @MainActor (CKViewController) -> Void) -> PKObservation {
+            let name = "obs\(line)"
+            return PKObservation { [weak self] in
                 guard let self else { return }
                 let t0 = CACurrentMediaTime()
                 f(self)
-                if !self.shown { Self.stepMs.append((CACurrentMediaTime() - t0) * 1000) }
+                if !self.shown {
+                    self.queueKept()
+                    Self.stepMs.append((CACurrentMediaTime() - t0) * 1000)
+                    Self.stepLog.append("\(name) \(String(format: "%.1f", Self.stepMs.last!))")
+                }
             }
         }
         obs = [
@@ -526,7 +584,7 @@ extension ShellScreens {
             for (i, r) in files.enumerated() {
                 let on = i < count && (q.isEmpty || (r.file?.name.localizedCaseInsensitiveContains(q) ?? false))
                 show(r, on)
-                if on { place(r, CGRect(x: pad, y: s.next(20), width: cw, height: 20)) }
+                if on { place(r, CGRect(x: pad, y: (s.next(20) * 2).rounded() / 2, width: cw, height: 20)) }   // y on the pixel grid (the row draws into its own bitmap)
             }
         }
         outer.y = s.bottom
@@ -642,7 +700,7 @@ extension ShellScreens {
 @MainActor final class CKFileRow: PKView {
     var file: RekordboxCSVFile? { didSet { if file != oldValue { needsDisplay = true; setAccessibilityLabel(file?.name) } } }
     override init(frame: NSRect) {
-        super.init(frame: frame)
+        super.init(frame: frame); keepsContents = true
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
     }

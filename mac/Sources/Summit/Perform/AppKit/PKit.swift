@@ -189,6 +189,59 @@ import SwiftUI
     /// Sets the frame only when it changed (no needless layout passes).
     func place(_ v: NSView, _ r: CGRect) { if v.frame != r { v.frame = r } }
     func show(_ v: NSView, _ on: Bool) { if v.isHidden == on { v.isHidden = !on } }
+
+    /// [akdecks] Draw `draw(_:)` into the view's own `layer.contents` (`PKKeptDraw`) instead of AppKit's backing
+    /// store, which AppKit throws away while the view is hidden: a screen drawn ahead at idle keeps its pixels, and
+    /// showing it draws nothing.
+    var keepsContents = false { didSet { if keepsContents != oldValue { needsDisplay = true } } }
+    override var wantsUpdateLayer: Bool { keepsContents }
+    /// Bumped by every `needsDisplay = true` (which doesn't stick on a hidden view): drawn again only when it moved.
+    private var keptVersion = 0
+    private var keptDrawn = ""
+    private var keptKey: String { "\(bounds.size)|\(keptVersion)|\(effectiveAppearance.name.rawValue)" }
+    override var needsDisplay: Bool {
+        get { super.needsDisplay }
+        set { if newValue, keepsContents { keptVersion += 1 }; super.needsDisplay = newValue }
+    }
+    /// Its kept contents are out of date (`PKKept`).
+    var keptDirty: Bool { keepsContents && (keptKey != keptDrawn || layer?.contents == nil) }
+    override func updateLayer() {
+        guard keepsContents else { return }
+        let k = keptKey
+        guard k != keptDrawn || layer?.contents == nil else { return }
+        PKKeptDraw.render(self)
+        keptDrawn = k
+    }
+}
+
+/// [akdecks] Renders a view's `draw(_:)` into a bitmap set as its layer's contents. AppKit purges the backing store
+/// (the `ContentLayer` under a drawn view's layer) of hidden views; contents the view set itself stay.
+@MainActor enum PKKeptDraw {
+    private static let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    /// Renders so far (tests: what a step or a show drew).
+    static var count = 0
+    static func render(_ v: NSView) {
+        count += 1
+        guard let layer = v.layer else { return }
+        let b = v.bounds
+        guard b.width >= 1, b.height >= 1 else { layer.contents = nil; return }
+        let scale = v.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let w = Int((b.width * scale).rounded(.up)), h = Int((b.height * scale).rounded(.up))
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return }
+        ctx.scaleBy(x: scale, y: scale)
+        if v.isFlipped { ctx.translateBy(x: 0, y: b.height); ctx.scaleBy(x: 1, y: -1) }
+        ctx.translateBy(x: -b.minX, y: -b.minY)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: v.isFlipped)
+        v.effectiveAppearance.performAsCurrentDrawingAppearance { v.draw(b) }
+        NSGraphicsContext.restoreGraphicsState()
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        layer.contentsScale = scale
+        layer.contents = ctx.makeImage()
+        CATransaction.commit()
+    }
 }
 
 /// Hairline divider: 1 px (`Hairline`).
@@ -397,8 +450,15 @@ import SwiftUI
 }
 
 /// What every island gets: the shell's environment (AppModel, stores, router, art cache) and `screenActive`.
+/// [akdecks] `active` (the islands' `screenActive`) stays true while the screen is hidden: flipping observed state on
+/// a hide invalidated every island, and each re-rendered and laid out on the next show (the ~30 ms first-switch frame).
+/// The screen suspends the islands' frame sinks itself (`PKScreenView.setActive`). `anchorsOff` (UI tests only)
+/// turns the hidden screen's SwiftUI anchors off.
 @MainActor @Observable final class PKScreenState {
     var active = true
+    var anchorsOff = false
+    /// Shown or hidden, for the AppKit views (observed by their PKObservations, never by an island).
+    var shown = false
     @ObservationIgnored var app: AppModel?
     @ObservationIgnored var router: Router?
 }
@@ -412,7 +472,7 @@ struct PKIslandRoot: View {
             content
                 .modifier(ShellEnvironment(model: app, router: router))
                 .environment(\.screenActive, state.active)
-                .environment(\.uiAnchorsOff, !state.active)
+                .environment(\.uiAnchorsOff, state.anchorsOff)
         } else {
             content.environment(\.screenActive, state.active)
         }

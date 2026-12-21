@@ -22,7 +22,7 @@ extension UIQA {
             UIQAEnv.setUp()
             try await PerformLayoutTests.load(2)   // audio on: the map header, monitor and function table are shown
             ShellScreens.registerDefaults()
-            CKViewController.stepMs = []
+            CKViewController.stepMs = []; CKViewController.stepLog = []
             Prewarm.reset(); Prewarm.enabled = true
             defer { Prewarm.reset() }
             let a = AppModel(route: Route(.library), snapshot: true)
@@ -31,7 +31,7 @@ extension UIQA {
             defer { h.close() }
             h.pump(4.0)   // the shell prebuilds AppKit screens from 2 s; Controllers then builds in idle steps
             let steps = CKViewController.stepMs
-            print("[ckprebuild] steps \(steps.map { String(format: "%.2f", $0) })")
+            print("[ckprebuild] steps \(CKViewController.stepLog)")
             #expect(steps.count >= 7, "Controllers wasn't prebuilt at idle")
             #if !DEBUG
             // Target 4 ms per step; the worst (first draw of the function table's head) measures 3.6-4.6 ms on a loaded
@@ -42,6 +42,24 @@ extension UIQA {
             #expect(root.isHiddenOrHasHiddenAncestor)
 
             CKViewController.showMs = []
+            // Which layers get new contents (a draw) or are new on the first show: all of it should be done at idle.
+            func layers() -> [ObjectIdentifier: (String, ObjectIdentifier?)] {
+                var out: [ObjectIdentifier: (String, ObjectIdentifier?)] = [:]
+                func walk(_ l: CALayer) {
+                    var who = l.delegate.map { String(describing: type(of: $0)) } ?? String(describing: type(of: l))
+                    if l.delegate == nil {   // a sublayer of a view's layer: name the view
+                        var p = l.superlayer
+                        while let q = p, q.delegate == nil { p = q.superlayer }
+                        if let d = p?.delegate { who += "<" + String(describing: type(of: d)) + (( d as? NSView)?.superview.map { "<" + String(describing: type(of: $0)) } ?? "") }
+                    }
+                    out[ObjectIdentifier(l)] = (who, l.contents.map { ObjectIdentifier($0 as AnyObject) })
+                    l.sublayers?.forEach(walk)
+                }
+                if let l = h.window.contentView?.superview?.layer ?? h.window.contentView?.layer { walk(l) }
+                return out
+            }
+            let before = layers()
+            let kept0 = PKKeptDraw.count
             BodyProbe.on = true; BodyProbe.reset()
             defer { BodyProbe.on = false }
             let t0 = CACurrentMediaTime()
@@ -58,6 +76,15 @@ extension UIQA {
                 CATransaction.flush(); lap("flush")
                 frames.append((CACurrentMediaTime() - f0) * 1000); f0 = CACurrentMediaTime()
             }
+            let after = layers()
+            var redrawn: [String: Int] = [:], added: [String: Int] = [:]
+            for (k, v) in after {
+                if let o = before[k] { if o.1 != v.1, v.1 != nil { redrawn[v.0, default: 0] += 1 } } else { added[v.0, default: 0] += 1 }
+            }
+            print("[ckshow] kept renders on show \(PKKeptDraw.count - kept0)")
+            // Everything was drawn at idle: the show only unhides (no row / button drawn, no layer made).
+            #expect(PKKeptDraw.count - kept0 == 0)
+            print("[ckshow] redrawn \(redrawn.sorted { $0.value > $1.value }), new layers \(added.sorted { $0.value > $1.value })")
             // the worst main-thread turn (one frame's work) of the first show
             let ms = frames.max() ?? 0
             print("[ckshow] parts \(parts.joined(separator: ", ")); didShow \(CKViewController.showMs)")

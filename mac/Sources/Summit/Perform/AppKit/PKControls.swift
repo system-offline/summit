@@ -586,7 +586,7 @@ final class PKMenuItem: NSMenuItem {
 
     init(_ options: [String], compact: Bool = true) {
         self.options = options; self.compact = compact
-        super.init(frame: .zero)
+        super.init(frame: .zero); keepsContents = true
         layer?.cornerRadius = Tokens.radius
         layer?.masksToBounds = true
         setAccessibilityElement(true)

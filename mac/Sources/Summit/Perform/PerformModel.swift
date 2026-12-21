@@ -446,7 +446,16 @@ final class PerformModel {
 
     func setSink(_ s: PerformFrameSink, suspended: Bool) {
         let id = ObjectIdentifier(s)
-        if suspended { suspendedSinks.insert(id) } else if !suspendedSinks.isEmpty { suspendedSinks.remove(id) }
+        if suspended { suspendedSinks.insert(id) } else if !suspendedSinks.isEmpty, !heldSinks.contains(id) { suspendedSinks.remove(id) }
+    }
+    /// [akdecks] Sinks of a hidden AppKit screen's SwiftUI islands: suspended until released, whatever the islands'
+    /// own updates ask (their `screenActive` no longer flips on a hide).
+    @ObservationIgnored private var heldSinks = Set<ObjectIdentifier>()
+    func holdSinks(_ ss: [PerformFrameSink], suspended: Bool) {
+        for s in ss {
+            let id = ObjectIdentifier(s)
+            if suspended { heldSinks.insert(id); suspendedSinks.insert(id) } else { heldSinks.remove(id); suspendedSinks.remove(id) }
+        }
     }
 
     @inline(__always) private func renderAll() {
@@ -459,7 +468,7 @@ final class PerformModel {
 
     func removeSink(_ s: PerformFrameSink) {
         sinks.removeAll { $0.value == nil || $0.value === s }
-        suspendedSinks.remove(ObjectIdentifier(s))
+        suspendedSinks.remove(ObjectIdentifier(s)); heldSinks.remove(ObjectIdentifier(s))
     }
 
     private func onFrame(_ f: EngineFrame, _ t: Double) {
