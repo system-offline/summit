@@ -90,6 +90,9 @@ suite runs in the "rest" shard automatically; if it takes over a minute, give it
 | `ScreenStressTests` | Monkey test (~45 s): every sidebar screen in order and seeded random order (Map <-> the others), resizes between the full-screen sizes, the hosting view taken out of its window and put back and moved to a second window, 2 <-> 4 decks, lighting Off / Low / High, the track-info sheet. Map uses its live CAMetalLayer + display link (`MapCanvasView.liveLayerInSnapshot`). A crash kills the run (release 20's Map crash did). |
 | `UILintSelfTests`, `UILintMatrixTests` | Generic invariants on every screen × state × size (see "UILint" below). Own process (`SUMMIT_UILINT=1`). |
 | `ResponsivenessTests` | Main-thread hang watchdog over every screen and the Library / Liked / Search interactions at 4,050 and 50,000 tracks (no stall > 50 ms at 4k); `libraryWorkDoesNotScaleWith100kTracks`: the same walk at 4,050 vs 100,000 tracks, per step ≤ +50 ms main-thread CPU at 100k, filter typing ≤ 50 ms per keystroke, no stall inside library list / search / sort / tag code, index install ≤ 50 ms on main (lists, search, artist lists and A–Z strips of big libraries are computed off the main thread: `BrowseModel.backgroundRows`); Perform's browser (header sorts, filter keystrokes, crate switches, selection) and the Perform / Lighting screens are in the same 4k-vs-100k gate (browser rows off main: `PerformBrowserState.backgroundRows`); `performBrowserSortSameOrderAndFast`: precomputed-key browser sort = the original comparator. |
+| `DeckSwitchTests` | Perform 2 ⇄ 4 decks at 1512×982 with decks loaded: every switch after the first (model change → laid out and drawn) < 50 ms in the optimized build (`uiqa.sh --optimized`), the first < 150 ms; debug 150 / 300 ms. Deck panels, lanes and mixers are AppKit views built once (`Perform/AppKit`). |
+| `LiveLayerGateTests` | 4 decks playing, Lighting at High, FX on: Perform and Lighting idle 0 SwiftUI bodies / 0 layouts; with knob, fader and tempo sweeps 0 SwiftUI bodies in Perform's deck panels and mixer (`deckMixerBodies`). |
+| `PerformAppKitTests` | `observationRefreshes`: AppKit views' `PKObservation` re-runs on a change, also inside nested run loops (test pumps, menus). `PERFORM_AK_SHOTS=<dir>` saves Perform at 1512×982 / 1512×945, 2 and 4 decks. |
 | `DownloadsLayoutTests` | Downloads in every mock state (`DLShots.script` on a temp core, mock services, stand-in Music) at all full-screen sizes: page parts don't overlap, list stays above the key hints, row buttons inside the list, opening Ignored brings its rows + Restore into view, Find sits under its row and is only as tall as its matches, rekordbox help is one line. `SUMMIT_FIXDL_SHOTS=<dir>` saves a PNG per state and size. |
 
 ## UILint: generic UI invariants (`UILint.swift`, `UILintMatrixTests`)
@@ -139,7 +142,7 @@ branch is fixing: printed, not failed; remove an entry when its fix lands.
 - **New region** (e.g. a side panel that must contain its children): anchor it with `.uiAnchor("id")` and pass
   `Options.regionIDs` / `extraRegions`.
 - `SUMMIT_UILINT_REPORT=<file>` writes every violation to a file; `SUMMIT_UILINT_SHOTS=<dir>` saves a PNG of each
-  state that has one.
+  state that has one. `SUMMIT_UILINT_PAGES=Perform,Lighting` lints only those pages (targeted runs).
 - It turns accessibility on for the whole test process, so it runs in a process of its own (`SUMMIT_UILINT=1`;
   `scripts/uiqa.sh` runs it in a shard of its own). Call it from interaction tests in that process.
 
