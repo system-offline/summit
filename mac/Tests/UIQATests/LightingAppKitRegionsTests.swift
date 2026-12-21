@@ -113,28 +113,32 @@ extension UIQA {
         }
     }
 
-    /// The first Lighting visit in a fresh process, after the launch prewarm (LIGHT_FIRST=warm) or without it
-    /// (LIGHT_FIRST=cold). Run alone: `LIGHT_FIRST=warm scripts/uiqa.sh --optimized --filter firstVisitAfterPrewarm`.
-    @Test func firstVisitAfterPrewarm() async throws {
-        guard let mode = ProcessInfo.processInfo.environment["LIGHT_FIRST"] else { return }
+    /// The hidden prewarm (ShellScreens.prewarm) builds the bar and the deck row in small pieces: no main-thread pass
+    /// of theirs over 4 ms (optimized), so a knob touched just then never waits.
+    @Test func prewarmPassesAreShort() async throws {
         try await SharedStateGate.run {
         UIQAEnv.setUp()
+        SummitFonts.register()
+        ShellScreens.prewarmInTests = true
+        LightScreenView.prewarmed = false
+        LightScreenView.buildMs = []
+        defer { ShellScreens.prewarmInTests = false }
         let app = AppModel(route: Route(.perform), snapshot: true)
         app.library.apply(try UIQALibrary.payload())
         let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }
         defer { h.close() }
-        h.pump(1.0)
-        if mode == "warm" {
-            var finished = false
-            LightPrewarm.run(gap: 0.05) { finished = true }
-            while !finished { h.pump(0.05) }
-            print("[aklight2-first] prewarm steps: " + LightPrewarm.log.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", "))
-        }
-        app.router.go(.lighting)
-        h.pump(1.5)
-        print("[aklight2-first] \(mode) first visit passes: " + LightScreenView.buildMs.prefix(6).map { String(format: "%@ %.1f ms", $0.0, $0.1) }.joined(separator: ", "))
+        for _ in 0..<100 where !LightScreenView.prewarmed { h.pump(0.1) }
+        let mine = LightScreenView.buildMs.filter { $0.0.hasPrefix("prewarm bar") || $0.0.hasPrefix("prewarm decks") }
+        let worst = mine.max { $0.1 < $1.1 }
+        print("[aklight2] prewarm: \(mine.count) passes for the bar + deck row, worst " + (worst.map { String(format: "%@ %.1f ms", $0.0, $0.1) } ?? "-")
+              + "; passes over 4 ms: " + mine.enumerated().filter { $0.element.1 > 4 }.map { String(format: "#%d %@ %.1f", $0.offset, $0.element.0, $0.element.1) }.joined(separator: ", ")
+              + "; atoms over 2 ms: " + LightPrewarm.log.filter { $0.1 > 2 }.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", "))
+        #expect(LightScreenView.prewarmed, "the prewarm didn't finish")
+        #expect(!mine.isEmpty, "no prewarm passes recorded")
+        if let worst { #expect(worst.1 <= Self.prewarmPassMs * Self.slack, "prewarm pass \(worst.0) took \(worst.1) ms (budget \(Self.prewarmPassMs * Self.slack))") }
         }
     }
+    static let prewarmPassMs = 4.0
 
     @Test func barAndDeckRowAreFastAndNative() async throws {
         try await SharedStateGate.run {

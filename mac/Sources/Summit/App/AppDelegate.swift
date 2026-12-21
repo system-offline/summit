@@ -54,7 +54,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             windows.restore()   // detached screen windows open at the last quit, where they were
             NSApp.activate(ignoringOtherApps: true)
             installKeyMonitor()
-            LightPrewarm.schedule()   // [aklight2] the Lighting bar / deck row's first-touch costs, at idle after launch
             SessionGuard.shared.launch(model) // [rec] crash recovery: restore decks/lights after an unexpected quit
             if !UITest.isRequested { SVPQueue.shared.attach(model) }   // [video] resume show-video jobs left by a quit or crash
             LiveSafety.runScripted(app: model) // [rec] SUMMIT_LIVE_TEST=1 measurement runs only
