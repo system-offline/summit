@@ -672,7 +672,7 @@ final class TextCell: NSTableCellView {
     static let markFont = Typo.nsBody(9)
     static let playingFont = Typo.nsBody(12.5, weight: .medium)
     static let date: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f }()
-    let label = NSTextField(labelWithString: "")
+    let label = FastLabel(labelWithString: "")
     let numeric: Bool
     var wasMarked = false
     init(identifier: NSUserInterfaceItemIdentifier, numeric: Bool) {
@@ -683,16 +683,16 @@ final class TextCell: NSTableCellView {
         label.lineBreakMode = .byTruncatingTail
         label.cell?.truncatesLastVisibleLine = true
         label.alignment = numeric ? .right : .left
-        label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         textField = label
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
     }
     required init?(coder: NSCoder) { fatalError() }
+    /// [aklists] Frames, not constraints: a constraint per label made every new row measure its text (NSTextField
+    /// intrinsic size) inside the window's constraint pass — ~40 % of each scroll frame at 100k rows.
+    override func layout() {
+        super.layout()
+        label.frame = FastLabel.centered(in: bounds, inset: 8, font: label.font)
+    }
     func set(_ s: String, color: NSColor, playingMark: Bool, lights: Bool = false, stems: TrackStemsBadge? = nil, pair: TrackPairBadge? = nil) {
         if playingMark || lights || stems != nil || pair != nil {
             let a = NSMutableAttributedString(string: playingMark ? "▶ " : "", attributes: [.foregroundColor: NSTokens.sign, .font: Self.markFont])
@@ -712,6 +712,26 @@ final class TextCell: NSTableCellView {
     }
 }
 
+/// [aklists] A table label that never measures its text for Auto Layout: cells place it by frame, one line high.
+public final class FastLabel: NSTextField {
+    public override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+    public override var allowsVibrancy: Bool { false }
+    /// One text line, vertically centred, `inset` from the left and right.
+    @MainActor public static func centered(in b: NSRect, inset: CGFloat, font: NSFont?) -> NSRect {
+        let h = lineHeight(font ?? NSFont.systemFont(ofSize: 12.5))
+        return NSRect(x: b.minX + inset, y: (b.midY - h / 2).rounded(), width: max(0, b.width - 2 * inset), height: h)
+    }
+    /// The height a one-line label of this font takes (what its intrinsic size was).
+    @MainActor static var heights: [String: CGFloat] = [:]
+    @MainActor public static func lineHeight(_ f: NSFont) -> CGFloat {
+        if let h = heights[f.fontName + "\(f.pointSize)"] { return h }
+        let probe = NSTextField(labelWithString: "Ag"); probe.font = f
+        let h = probe.intrinsicContentSize.height
+        heights[f.fontName + "\(f.pointSize)"] = h
+        return h
+    }
+}
+
 final class LikeCell: NSTableCellView {
     let button = NSButton()
     var onToggle: (() -> Void)?
@@ -723,12 +743,13 @@ final class LikeCell: NSTableCellView {
         button.imagePosition = .imageOnly
         button.target = self
         button.action = #selector(toggle)
-        button.translatesAutoresizingMaskIntoConstraints = false
         addSubview(button)
-        NSLayoutConstraint.activate([button.centerXAnchor.constraint(equalTo: centerXAnchor), button.centerYAnchor.constraint(equalTo: centerYAnchor),
-                                     button.widthAnchor.constraint(equalToConstant: 20), button.heightAnchor.constraint(equalToConstant: 20)])
     }
     required init?(coder: NSCoder) { fatalError() }
+    override func layout() {   // [aklists] frames, no constraints (see TextCell)
+        super.layout()
+        button.frame = NSRect(x: (bounds.width - 20) / 2, y: (bounds.height - 20) / 2, width: 20, height: 20)
+    }
     func configure(liked: Bool, onToggle: @escaping () -> Void) {
         self.onToggle = onToggle
         button.image = liked ? Self.on : Self.off
