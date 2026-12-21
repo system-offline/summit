@@ -1,0 +1,122 @@
+import AppKit
+import Foundation
+import PerformEngine
+import SummitKit
+import Testing
+@testable import Summit
+
+/// [audioout] The Audio output picker's model with a fake device list: picking a controller pre-fills its
+/// pairs, auto-switch on plug-in (with Undo), the menu's items, the status line, the normal player's device.
+/// No engine, no audio device: the model is never attached to one, and prefs are a scratch suite.
+@MainActor @Suite(.serialized) struct AudioOutputPickerTests {
+    static let mac = OutputDeviceEntry(uid: "BuiltInSpeakerDevice", name: "MacBook Pro Speakers", channels: 2, isDefault: true)
+    static let flx = OutputDeviceEntry(uid: "AppleUSBAudioEngine:Pioneer:DDJ-FLX10:1", name: "DDJ-FLX10", channels: 4,
+                                       controller: .init(master: 0, phones: 2))
+    static let iface = OutputDeviceEntry(uid: "iface-8", name: "Studio Interface", channels: 8)
+
+    static let suite = "summit.test.audioOutput"
+    static func scratch() -> UserDefaults {
+        let d = UserDefaults(suiteName: suite)!
+        d.removePersistentDomain(forName: suite)
+        return d
+    }
+
+    func model() -> (AudioOutputModel, ToastCenter) {
+        let m = AudioOutputModel(prefs: Self.scratch())
+        let t = ToastCenter()
+        m.toasts = t
+        return (m, t)
+    }
+
+    @Test func pickingAControllerPrefillsItsPairs() {
+        let (m, _) = model()
+        m.devicesChanged([Self.mac, Self.flx], initial: true)
+        #expect(m.choice == AudioOutputChoice())
+        m.choose(Self.flx)
+        #expect(m.choice.uid == Self.flx.uid && m.choice.mode == .controller)
+        #expect(m.choice.pairs?.master == 0 && m.choice.pairs?.phones == 2)
+        m.choose(Self.iface)
+        #expect(m.choice.mode == .stereo && m.choice.pairs == nil, "an unknown interface starts as the headphone mix")
+        m.setPairs(master: 4, phones: 6)
+        #expect(m.choice.mode == .controller && m.choice.master == 4 && m.choice.phones == 6)
+        m.choose(nil)
+        #expect(m.choice.uid == nil && m.choice.pairs == nil)
+    }
+
+    @Test func choiceIsRemembered() {
+        let a = AudioOutputModel(prefs: Self.scratch())
+        a.choose(Self.flx)
+        a.autoSwitch = false
+        a.playerSetting = AudioOutputModel.playerFollowsPerform
+        let b = AudioOutputModel(prefs: UserDefaults(suiteName: Self.suite)!)
+        #expect(b.choice == a.choice && !b.autoSwitch && b.playerSetting == AudioOutputModel.playerFollowsPerform)
+    }
+
+    @Test func pluggingInAControllerSwitchesWithUndo() {
+        let (m, t) = model()
+        m.devicesChanged([Self.mac], initial: true)
+        m.devicesChanged([Self.mac, Self.flx])
+        #expect(m.choice.uid == Self.flx.uid && m.choice.mode == .controller)
+        #expect(t.current?.message.contains("DDJ-FLX10") == true && t.current?.actionTitle != nil)
+        #expect(t.current?.message.contains("master 1–2 · phones 3–4") == true, "\(t.current?.message ?? "")")
+        t.runAction()   // Undo
+        #expect(m.choice == AudioOutputChoice())
+        // Already there at launch: no switch. Unplug + replug with auto-switch off: no switch.
+        let (n, nt) = model()
+        n.devicesChanged([Self.mac, Self.flx], initial: true)
+        #expect(n.choice.uid == nil && nt.current == nil)
+        n.autoSwitch = false
+        n.devicesChanged([Self.mac])
+        n.devicesChanged([Self.mac, Self.flx])
+        #expect(n.choice.uid == nil)
+        // Not a known controller: no switch.
+        #expect(AudioOutputLogic.autoSwitchTarget(old: [Self.mac], new: [Self.mac, Self.iface], choice: AudioOutputChoice()) == nil)
+    }
+
+    @Test func menuListsDevicesLayoutAndPairs() {
+        let (m, _) = model()
+        m.devicesChanged([Self.mac, Self.flx], initial: true)
+        var titles = AudioOutputMenu.make(m).items.map(\.title)
+        #expect(titles.contains("System default (MacBook Pro Speakers)"))
+        #expect(titles.contains { $0.hasPrefix("DDJ-FLX10") })
+        #expect(!titles.contains { $0.hasPrefix("Master on") }, "a stereo system default has no layout section")
+        m.choose(Self.flx)
+        let menu = AudioOutputMenu.make(m)
+        titles = menu.items.map(\.title)
+        #expect(titles.contains("Master on 1–2") && titles.contains("Phones on 3–4"))
+        #expect(menu.items.first { $0.title.hasPrefix("DDJ-FLX10") }?.state == .on)
+        let phones = menu.items.first { $0.title.hasPrefix("Phones on") }?.submenu?.items.map(\.title)
+        #expect(phones == ["1–2", "3–4"])
+        // Unplugged pick: still listed (disabled), so you can see what you chose.
+        m.devicesChanged([Self.mac])
+        #expect(AudioOutputMenu.make(m).items.contains { $0.title == "DDJ-FLX10 (not connected)" && !$0.isEnabled })
+    }
+
+    @Test func statusLineSaysWhatsLive() {
+        #expect(AudioOutputLogic.status(device: "DDJ-FLX10", masterPair: 0, phonesPair: 2, fallback: nil) == "DDJ-FLX10 · master 1–2 · phones 3–4")
+        #expect(AudioOutputLogic.status(device: "MacBook Pro Speakers", masterPair: nil, phonesPair: 0, fallback: nil) == "MacBook Pro Speakers")
+        #expect(AudioOutputLogic.status(device: "MacBook Pro Speakers", masterPair: nil, phonesPair: 0, fallback: "DDJ-FLX10 isn't connected")?
+            .contains("missing") == true)
+        #expect(AudioOutputLogic.status(device: "null", masterPair: nil, phonesPair: nil, fallback: nil) == nil)
+        #expect(AudioOutputLogic.pairs(channels: 4) == [0, 2] && AudioOutputLogic.pairs(channels: 2) == [0] && AudioOutputLogic.pairs(channels: 7) == [0, 2, 4])
+    }
+
+    @Test func fallbackToastsOnce() {
+        let (m, t) = model()
+        var o = PerformOutputInfo(device: "MacBook Pro Speakers")
+        o.fallback = "DDJ-FLX10 isn't connected: playing on MacBook Pro Speakers until it's back"
+        m.outputChanged(o)
+        #expect(t.history.count == 1)
+        m.outputChanged(o)
+        #expect(t.history.count == 1)
+    }
+
+    @Test func normalPlayerDevice() {
+        var c = AudioOutputChoice.picking(Self.flx)
+        #expect(AudioOutputLogic.playerUID(setting: "", choice: c) == nil)
+        #expect(AudioOutputLogic.playerUID(setting: AudioOutputModel.playerFollowsPerform, choice: c) == Self.flx.uid)
+        #expect(AudioOutputLogic.playerUID(setting: "BuiltInSpeakerDevice", choice: c) == "BuiltInSpeakerDevice")
+        c = AudioOutputChoice()
+        #expect(AudioOutputLogic.playerUID(setting: AudioOutputModel.playerFollowsPerform, choice: c) == nil)
+    }
+}

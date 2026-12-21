@@ -325,6 +325,19 @@ pub struct OutputState {
     /// buffer picker), e.g. "At 96 kHz Summit needs at least 128 frames (1.3 ms) ...".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub buffer_note: Option<String>,
+    /// [audioout] CoreAudio UID of the device in use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
+    /// [audioout] The picked device is missing; the system default plays (plain English).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
+    /// [audioout] Master / phones pairs (0-based first channel); phones only = stereo headphone mix.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub master_pair: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phones_pair: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channels: Option<u16>,
     /// Audio callback CPU load (render time / buffer duration), smoothed and recent worst.
     pub load: f32,
     pub load_max: f32,

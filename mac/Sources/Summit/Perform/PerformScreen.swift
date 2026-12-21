@@ -212,15 +212,25 @@ struct PerformScreen: View {
     private func engineStatus(narrow: Bool) -> some View {
         let o = model.output
         let dev = PerfS.deviceName(o.device) ?? PerfS.noSoundOutput
-        let text = model.audioOn ? dev : PerfS.audioOffStatus
-        return HStack(spacing: 6) {
-            let led = PerformOutputLED.state(audioOn: model.audioOn, device: o.device, error: o.error)   // [fixperf]
-            PerformLED(on: led.on, busy: led.busy)
-            if !narrow || !model.audioOn {
-                Text(text).font(Typo.body(11)).foregroundStyle(model.audioOn ? Tokens.muted : Tokens.faint).lineLimit(1)
+        // [audioout] What's live ("DDJ-FLX10 · master 1–2 · phones 3–4"); click: the Audio output picker.
+        let live = AudioOutputLogic.status(device: o.device, masterPair: o.masterPair, phonesPair: o.phonesPair, fallback: o.fallback) ?? dev
+        let text = model.audioOn ? live : PerfS.audioOffStatus
+        return Button { AudioOutputMenu.show(AudioOutputModel.shared) } label: {
+            HStack(spacing: 6) {
+                let led = PerformOutputLED.state(audioOn: model.audioOn, device: o.device, error: o.error)   // [fixperf]
+                PerformLED(on: led.on, busy: led.busy)
+                if !narrow || !model.audioOn {
+                    Text(text).font(Typo.body(11)).foregroundStyle(o.fallback != nil ? Tokens.danger : model.audioOn ? Tokens.muted : Tokens.faint)
+                        .lineLimit(1)
+                }
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(Tokens.faint)
             }
         }
-        .help(PerfS.outputHelp(dev, o.sampleRate, o.bufferFrames, o.load, o.loadMax))
+        .buttonStyle(.plain)
+        .uiAnchor("perform.audioOutput")
+        .accessibilityLabel(AudioOutS.title)
+        .accessibilityValue(text)
+        .help((o.fallback.map { $0 + "\n" } ?? "") + AudioOutS.help + "\n" + PerfS.outputHelp(dev, o.sampleRate, o.bufferFrames, o.load, o.loadMax))
     }
 
     // MARK: alert

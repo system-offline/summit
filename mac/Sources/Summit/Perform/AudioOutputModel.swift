@@ -1,0 +1,227 @@
+import AppKit
+import CoreAudio
+import Foundation
+import Observation
+import PerformEngine
+import SummitKit
+import SummitUI
+
+// [audioout] Where Perform's sound goes (device + layout) and where the normal player plays.
+// Engine side: perform/engine/src/output.rs (OutputPick). Picker: AudioOutputMenu (native NSMenu).
+
+/// The user's output choice, saved between launches.
+struct AudioOutputChoice: Codable, Equatable {
+    enum Mode: String, Codable { case stereo, controller }
+    /// CoreAudio UID; nil = follow the system default output.
+    var uid: String?
+    /// The device's name when it was picked (shown while it's unplugged).
+    var name: String?
+    var mode: Mode = .stereo
+    /// 0-based first channels of the master and phones pairs (controller mode).
+    var master = 0
+    var phones = 2
+
+    /// The engine's layout: nil = stereo headphone mix on 1–2.
+    var pairs: (master: Int, phones: Int)? { mode == .controller ? (master, phones) : nil }
+
+    /// Pick `d` (nil = system default). A known controller pre-fills its pairs and turns on the
+    /// controller layout; a 2-channel device is always stereo.
+    static func picking(_ d: OutputDeviceEntry?) -> AudioOutputChoice {
+        guard let d else { return AudioOutputChoice() }
+        var c = AudioOutputChoice(uid: d.uid, name: d.name)
+        if let p = d.controller {
+            c.mode = .controller; c.master = p.master; c.phones = p.phones
+        } else if d.channels >= 4 {
+            c.mode = .stereo; c.master = 0; c.phones = 2
+        }
+        return c
+    }
+}
+
+/// Pure decisions (unit-tested with fake device lists).
+@MainActor
+enum AudioOutputLogic {
+    /// A known controller that just appeared in `new` (not in `old`) and isn't already the pick.
+    static func autoSwitchTarget(old: [OutputDeviceEntry], new: [OutputDeviceEntry], choice: AudioOutputChoice) -> OutputDeviceEntry? {
+        let before = Set(old.map(\.uid))
+        return new.first { $0.controller != nil && !before.contains($0.uid) && $0.uid != choice.uid }
+    }
+
+    /// Stereo pairs a `channels`-channel device offers, as 0-based first channels: 0, 2, 4…
+    static func pairs(channels: Int) -> [Int] { stride(from: 0, to: max(channels - 1, 0), by: 2).map { $0 } }
+
+    /// "1–2" for pair 0.
+    static func pairLabel(_ p: Int) -> String { "\(p + 1)–\(p + 2)" }
+
+    /// What's live: "DDJ-FLX10 · master 1–2 · phones 3–4", "MacBook Pro Speakers", or the fallback.
+    static func status(device: String?, masterPair: Int?, phonesPair: Int?, fallback: String?) -> String? {
+        guard let d = PerfS.deviceName(device) else { return nil }
+        var s = d
+        if let m = masterPair { s += " · " + AudioOutS.masterPair(pairLabel(m)) }
+        if let p = phonesPair, masterPair != nil { s += " · " + AudioOutS.phonesPair(pairLabel(p)) }
+        if fallback != nil { s += " · " + AudioOutS.fallbackShort }
+        return s
+    }
+
+    /// The normal player's CoreAudio UID for a player setting: "" = system default (nil),
+    /// "perform" = Perform's device, else a UID.
+    static func playerUID(setting: String, choice: AudioOutputChoice) -> String? {
+        switch setting {
+        case "": return nil
+        case AudioOutputModel.playerFollowsPerform: return choice.uid
+        default: return setting
+        }
+    }
+}
+
+@MainActor @Observable
+final class AudioOutputModel {
+    static let shared = AudioOutputModel()
+    static let playerFollowsPerform = "perform"
+
+    private(set) var devices: [OutputDeviceEntry] = []
+    private(set) var choice: AudioOutputChoice
+    /// Switch to a known controller when it's plugged in (toast with Undo).
+    var autoSwitch: Bool { didSet { prefs.set(autoSwitch, forKey: "autoSwitch") } }
+    /// The normal player: "" = system default, "perform" = same as Perform, else a CoreAudio UID.
+    var playerSetting: String { didSet { prefs.set(playerSetting, forKey: "player"); applyPlayer() } }
+
+    @ObservationIgnored weak var engine: Engine?
+    @ObservationIgnored weak var toasts: ToastCenter?
+    @ObservationIgnored weak var player: PlayerStore?
+    @ObservationIgnored private let prefs: UserDefaults
+    @ObservationIgnored private var listening = false
+    @ObservationIgnored private(set) var lastSeenFallback: String?
+    private static let queue = DispatchQueue(label: "summit.audio-output-devices", qos: .utility)
+
+    /// `prefs`: tests pass a scratch suite. The app's own suite (not .standard: no @AppStorage churn).
+    init(prefs: UserDefaults? = nil) {
+        let p = prefs ?? UserDefaults(suiteName: UITest.isRequested ? "summit.uitest.audioOutput" : "summit.audioOutput") ?? .standard
+        self.prefs = p
+        choice = (p.data(forKey: "choice")).flatMap { try? JSONDecoder().decode(AudioOutputChoice.self, from: $0) } ?? AudioOutputChoice()
+        autoSwitch = p.object(forKey: "autoSwitch") as? Bool ?? true
+        playerSetting = p.string(forKey: "player") ?? ""
+    }
+
+    // MARK: choosing
+
+    func choose(_ d: OutputDeviceEntry?) {
+        set(AudioOutputChoice.picking(d))
+    }
+
+    func setMode(_ m: AudioOutputChoice.Mode) {
+        var c = choice; c.mode = m; set(c)
+    }
+
+    func setPairs(master: Int? = nil, phones: Int? = nil) {
+        var c = choice
+        if let master { c.master = master }
+        if let phones { c.phones = phones }
+        if c.mode != .controller { c.mode = .controller }
+        set(c)
+    }
+
+    func set(_ c: AudioOutputChoice) {
+        guard c != choice else { return }
+        choice = c
+        if let data = try? JSONEncoder().encode(c) { prefs.set(data, forKey: "choice") }
+        apply()
+    }
+
+    /// The picked device's entry (nil when following the system default or unplugged).
+    var pickedDevice: OutputDeviceEntry? { choice.uid.flatMap { u in devices.first { $0.uid == u } } }
+
+    // MARK: engine + player
+
+    /// Hand the choice to the engine (returns at once; the output thread reopens) and the player.
+    func apply() {
+        engine?.setOutputPick(device: choice.uid, pairs: choice.pairs)
+        applyPlayer()
+    }
+
+    func attach(engine: Engine) {
+        self.engine = engine
+        apply()
+    }
+
+    private func applyPlayer() {
+        player?.setOutputDevice(uid: AudioOutputLogic.playerUID(setting: playerSetting, choice: choice))
+    }
+
+    /// The engine's live output changed: tell the user once when the pick went missing.
+    func outputChanged(_ o: PerformOutputInfo) {
+        guard o.fallback != lastSeenFallback else { return }
+        lastSeenFallback = o.fallback
+        if let f = o.fallback { toasts?.show(f) }
+    }
+
+    // MARK: device list
+
+    /// Start watching CoreAudio for devices coming and going (read-only). No-op in UI tests
+    /// (they inject a fake list with `devicesChanged`).
+    func startListening() {
+        guard !listening else { return }
+        listening = true
+        if UITest.isRequested || ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil { return }
+        refresh(initial: true)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        let block: AudioObjectPropertyListenerBlock = { _, _ in
+            Task { @MainActor in AudioOutputModel.shared.refresh(initial: false) }
+        }
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, Self.queue, block)
+        addr.mSelector = kAudioHardwarePropertyDefaultOutputDevice
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, Self.queue, block)
+    }
+
+    /// Enumerate off the main thread, then publish.
+    func refresh(initial: Bool) {
+        Self.queue.async {
+            let list = OutputDevices.list()
+            Task { @MainActor in AudioOutputModel.shared.devicesChanged(list, initial: initial) }
+        }
+    }
+
+    /// A new device list (from CoreAudio, or a test). Auto-switches to a newly plugged-in known
+    /// controller (toast with Undo).
+    func devicesChanged(_ list: [OutputDeviceEntry], initial: Bool = false) {
+        let old = devices
+        guard list != old else { return }
+        devices = list
+        guard autoSwitch, !initial, let target = AudioOutputLogic.autoSwitchTarget(old: old, new: list, choice: choice) else { return }
+        let before = choice
+        choose(target)
+        toasts?.show(AudioOutS.switched(target.name, AudioOutputLogic.status(device: target.name, masterPair: choice.pairs?.master,
+                                                                             phonesPair: choice.pairs?.phones, fallback: nil) ?? target.name),
+                     undo: { [weak self] in self?.set(before) })
+    }
+}
+
+/// Strings (English, US spelling).
+@MainActor
+enum AudioOutS {
+    private static func t(_ k: String, _ en: String, _ v: [String: CustomStringConvertible] = [:]) -> String {
+        L("audioOut." + k, en: en, v)
+    }
+    static var title: String { t("title", "Audio output") }
+    static var systemDefault: String { t("systemDefault", "System default") }
+    static func systemDefaultNow(_ n: String) -> String { t("systemDefaultNow", "System default ({n})", ["n": n]) }
+    static var devicesHeader: String { t("devices", "Device") }
+    static var layoutHeader: String { t("layout", "Layout") }
+    static var stereo: String { t("stereo", "Headphone mix on 1–2 (Mac headphones or speakers)") }
+    static var controller: String { t("controller", "Controller: master and phones on their own outputs") }
+    static var masterHeader: String { t("masterHeader", "Master on") }
+    static var phonesHeader: String { t("phonesHeader", "Phones on") }
+    static func masterPair(_ p: String) -> String { t("masterPair", "master {p}", ["p": p]) }
+    static func phonesPair(_ p: String) -> String { t("phonesPair", "phones {p}", ["p": p]) }
+    static func channels(_ n: Int) -> String { t("channels", "{n} ch", ["n": n]) }
+    static var knownController: String { t("knownController", "controller") }
+    static func notConnected(_ n: String) -> String { t("notConnected", "{n} (not connected)", ["n": n]) }
+    static var fallbackShort: String { t("fallbackShort", "picked device missing") }
+    static var autoSwitch: String { t("autoSwitch", "Switch to a controller when it's plugged in") }
+    static func switched(_ n: String, _ s: String) -> String { t("switched", "{n} plugged in: playing on {s}", ["n": n, "s": s]) }
+    static var playerTitle: String { t("playerTitle", "Normal player output") }
+    static var playerSame: String { t("playerSame", "Same as Perform") }
+    static var playerNote: String { t("playerNote", "The normal player plays on channels 1–2 of its device (on a DDJ-FLX10 that's the master out).") }
+    static var help: String { t("help", "Choose where Perform plays: the Mac's headphones/speakers, or a controller with master and phones on their own outputs.") }
+}

@@ -1,0 +1,55 @@
+import SummitUI
+import SwiftUI
+
+/// [audioout] Settings › Audio output: Perform's device and layout (the same native menu as Perform's
+/// top bar), auto-switch to a plugged-in controller, and the normal player's device.
+struct AudioOutputSection: View {
+    private var m: AudioOutputModel { AudioOutputModel.shared }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.s3) {
+            SyncHead(AudioOutS.title)
+            Text(AudioOutS.help).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+            row(L("audioOut.perform", en: "Perform"), current) { AudioOutputMenu.show(m) }
+                .uiAnchor("settings.audioOutput.perform")
+            row(AudioOutS.playerTitle, player) { AudioOutputMenu.show(m, player: true) }
+                .uiAnchor("settings.audioOutput.player")
+            Text(AudioOutS.playerNote).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+            Toggle(AudioOutS.autoSwitch, isOn: Binding(get: { m.autoSwitch }, set: { m.autoSwitch = $0 }))
+                .toggleStyle(.checkbox).font(Typo.body(12.5))
+                .uiAnchor("settings.audioOutput.autoSwitch")
+        }
+        .onAppear { m.startListening() }
+    }
+
+    private var current: String {
+        let c = m.choice
+        let name = c.uid == nil ? AudioOutS.systemDefault : (m.pickedDevice?.name ?? AudioOutS.notConnected(c.name ?? c.uid ?? ""))
+        guard let p = c.pairs else { return name }
+        return name + " · " + AudioOutS.masterPair(AudioOutputLogic.pairLabel(p.master)) + " · " + AudioOutS.phonesPair(AudioOutputLogic.pairLabel(p.phones))
+    }
+
+    private var player: String {
+        switch m.playerSetting {
+        case "": return AudioOutS.systemDefault
+        case AudioOutputModel.playerFollowsPerform: return AudioOutS.playerSame
+        case let uid: return m.devices.first { $0.uid == uid }?.name ?? AudioOutS.notConnected(uid)
+        }
+    }
+
+    private func row(_ title: String, _ value: String, _ open: @escaping () -> Void) -> some View {
+        HStack(spacing: Tokens.s3) {
+            Text(title).font(Typo.body(12.5, .medium)).foregroundStyle(Tokens.text).frame(width: 170, alignment: .leading)
+            Button(action: open) {
+                HStack(spacing: 6) {
+                    Text(value).font(Typo.body(12.5)).foregroundStyle(Tokens.text).lineLimit(1).truncationMode(.middle)
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 9)).foregroundStyle(Tokens.faint)
+                }
+            }
+            .buttonStyle(FlatButtonStyle(.outline, compact: true))
+            .accessibilityLabel(title)
+            .accessibilityValue(value)
+            Spacer(minLength: 0)
+        }
+    }
+}

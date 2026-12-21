@@ -34,7 +34,7 @@ pub use output::OutputTestEvent;
 pub use state::State;
 pub use track::Track;
 pub use grid::{Grid, GridMode, GridSet};
-pub use output::Route;
+pub use output::{known_controller, list_devices, DeviceEntry, OutputLayout, OutputPick, Route};
 pub use xdjaz_map::{AzState, CtlEvent, TrackInfo};
 #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
 pub use perform_xdjaz;

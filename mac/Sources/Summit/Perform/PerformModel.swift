@@ -146,6 +146,11 @@ struct PerformOutputInfo: Equatable {
     var bufferNote: String?
     var load: Float = 0
     var loadMax: Float = 0
+    /// [audioout] Device UID, fallback message, live pairs (0-based; master nil = stereo headphone mix).
+    var uid: String?
+    var fallback: String?
+    var masterPair: Int?
+    var phonesPair: Int?
 }
 
 struct PerformMidiInfo: Equatable {
@@ -294,6 +299,10 @@ final class PerformModel {
                 undo: UndoManager) {
         self.api = api; self.library = library; self.playlists = playlists; self.player = player
         self.toasts = toasts; undoManager = undo
+        let out = AudioOutputModel.shared   // [audioout] device list, auto-switch, the normal player's device
+        out.toasts = toasts; out.player = player
+        out.apply()
+        out.startListening()
         if genres.isEmpty {
             Task { [weak self] in
                 if let g = try? await api.performGenres() { self?.genres = g }
@@ -310,8 +319,11 @@ final class PerformModel {
         // UI tests never open the real output, however they were launched (uiqa.sh, a debugger, a bare test binary).
         let null = Self.isSnapshot || env["SUMMIT_PERFORM_OUTPUT"] == "null" || env["SUMMIT_UIQA"] != nil
         do {
+            let out = AudioOutputModel.shared   // [audioout] first open already on the picked device
+            if !null { Engine.setInitialOutputPick(device: out.choice.uid, pairs: out.choice.pairs) }
             let e = try Engine(null ? .null : Engine.Config())
             engine = e
+            out.engine = e
             audioOn = true
             CtlModel.shared.engineStarted(e)   // Controllers agent: the user's saved controller map
             engineError = nil
@@ -661,11 +673,13 @@ final class PerformModel {
         let out = PerformOutputInfo(device: o.device, sampleRate: st.sampleRate, bufferFrames: o.bufferFrames,
                              deviceSampleRate: o.deviceSampleRate, resampling: o.resampling, switches: o.switches,
                              lastEvent: o.lastEvent, error: o.error, bufferNote: o.bufferNote,
-                             load: (o.load * 100).rounded() / 100, loadMax: (o.loadMax * 100).rounded() / 100)
+                             load: (o.load * 100).rounded() / 100, loadMax: (o.loadMax * 100).rounded() / 100,
+                             uid: o.uid, fallback: o.fallback, masterPair: o.masterPair, phonesPair: o.phonesPair)
         // [uifix] Publish only a real change: the load jitters around a rounding step 4× a second, which re-rendered the
         // header (and with it the window) for nothing. A load change counts from 2 points.
         var same = out; same.load = output.load; same.loadMax = output.loadMax
         if same != output || abs(out.load - output.load) >= 0.02 || abs(out.loadMax - output.loadMax) >= 0.02 { output = out }
+        if out.fallback != AudioOutputModel.shared.lastSeenFallback { AudioOutputModel.shared.outputChanged(out) }   // [audioout]
         var m = midi
         m.connected = st.midi.connected
         m.port = st.midi.port
