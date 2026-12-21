@@ -459,7 +459,7 @@ final class SidebarCell: NSTableCellView {
 
     private let bg = CALayer(), bar = CALayer(), sep = CALayer()
     private let chevron = NSImageView(), icon = NSImageView(), mark = NSImageView(), xmark = NSImageView()
-    let name = NSTextField(labelWithString: "")
+    let name = SmoothTextField(labelWithString: "")
     private let count = RailLabel()
 
     override init(frame: NSRect) {
@@ -509,17 +509,17 @@ final class SidebarCell: NSTableCellView {
             let iconC: NSColor = f.accent || lit ? NSTokens.sign : f.selected ? NSTokens.hi : f.iconColor ?? NSTokens.muted
             icon.image = RailKey.symbol(f.icon, 10.5, .regular); icon.contentTintColor = iconC; icon.isHidden = false
             let nameC: NSColor = lit || f.selected ? NSTokens.hi : f.accent ? NSTokens.tube : NSTokens.text
-            name.font = Typo.nsBody(12.5, weight: f.selected ? .semibold : .regular)
+            name.font = RailText.body(12.5, f.selected ? .semibold : .regular)
             name.textColor = nameC
             chevron.isHidden = true
         case .folder(let open):
             chevron.image = RailKey.symbol(open ? "chevron.down" : "chevron.right", 8, .bold); chevron.contentTintColor = NSTokens.faint
             chevron.isHidden = false
             icon.image = RailKey.symbol(f.icon, 10.5, .regular); icon.contentTintColor = NSTokens.muted; icon.isHidden = false
-            name.font = Typo.nsBody(12); name.textColor = NSTokens.muted
+            name.font = RailText.body(12); name.textColor = NSTokens.muted
         case .note:
             chevron.isHidden = true; icon.isHidden = true
-            name.font = Typo.nsBody(11); name.textColor = NSTokens.faint
+            name.font = RailText.body(11); name.textColor = NSTokens.faint
         case .rbHeader(let open):
             chevron.image = RailKey.symbol(open ? "chevron.down" : "chevron.right", 8, .bold); chevron.contentTintColor = NSTokens.muted
             chevron.isHidden = false; icon.isHidden = true
@@ -564,7 +564,7 @@ final class SidebarCell: NSTableCellView {
         }
         if !xmark.isHidden { place(xmark, x: right - 16, w: 16); right -= 16 + 4 }
         var x: CGFloat
-        let nameFont = name.font ?? Typo.nsBody(12.5)
+        let nameFont = name.font ?? RailText.body(12.5)
         let nh = ceil(nameFont.ascender - nameFont.descender + nameFont.leading)
         switch f.kind {
         case .source:
@@ -598,7 +598,7 @@ final class SidebarCell: NSTableCellView {
         name.isEditable = true
         name.isSelectable = true
         name.textColor = NSTokens.hi
-        name.font = Typo.nsBody(12.5)
+        name.font = RailText.body(12.5)
         name.stringValue = face.name
         needsLayout = true
         layoutSubtreeIfNeeded()
