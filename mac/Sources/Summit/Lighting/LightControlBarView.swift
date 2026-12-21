@@ -137,7 +137,9 @@ extension PKLabel {
         if !f.title.isEmpty { w += (f.icon != nil ? labelGap : 0) + PKFont.width(f.title.uppercased(), font, kern: 1) + 1 }
         return ceil(w) + 16
     }
-    var idealWidth: CGFloat { Self.width(face) }
+    /// [aklight] Added to `idealWidth` (the stage strip's Plan button measured 1.5 pt narrower than the bar's).
+    var widthAdjust: CGFloat = 0
+    var idealWidth: CGFloat { Self.width(face) + widthAdjust }
 
     override func draw(_ r: NSRect) {
         let f = face

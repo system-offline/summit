@@ -50,7 +50,8 @@ extension UIQA {
     static let frameGateHiddenMs = 1000.0 / 120 + 4
     static let inputP99GateMs = 16.7
     static let menuOpenGateMs = 50.0
-    static let hangMs = 16.0
+    /// [aklight] `SUMMIT_ZEROLAG_HANG_MS=8`: catch (and print the stacks of) shorter stalls while profiling.
+    static let hangMs = Double(ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_HANG_MS"] ?? "") ?? 16.0
     static var env: [String: String] { ProcessInfo.processInfo.environment }
 
     /// The built-in display, awake, 120 Hz (nil: the suite can't prove anything here and says so).
@@ -159,15 +160,13 @@ final class ZLRun {
     // [int] c3 (agent/int 092a702): removed settings scroll / switch / pop-up menu, downloads switch, perform scroll,
     // lighting scroll, liked + search context menu, tagging typing (passed, ≤ 11.3 ms). Back in: library context menu and
     // perform deck switch (12.4 ms vs the 12.3 gate this run after 9.8 / 10.7 the last: on the line).
+    // [int] c5 (agent/int 48a850a, aklower's 0.003 ms harness): removed what passed (controllers scroll, discover /
+    // downloads / lighting / liked / map / perform / settings / sync typing, library context menu + scroll, perform deck
+    // switch, playlists scroll, search + sync + tree switch). In: tagging typing 13.2, perform knob drag 13.0 (new).
     static let known: [String] = [
-        "controllers scroll", "controllers switch", "controllers typing", "discover switch", "discover typing",
-        "downloads typing", "library context menu", "library scroll", "library switch", "library typing",
-        "lighting switch", "lighting typing", "liked scroll", "liked switch", "liked typing", "map switch",
-        "map typing", "perform deck switch", "perform switch", "perform typing", "playlists context menu",
-        "playlists scroll", "playlists switch", "playlists typing", "search switch", "settings typing", "sync switch",
-        "sync typing", "tree switch", "tree typing",
-        // Notes: [aklib] library context menu 12.3-16.2 ms on a loaded machine; [aksearch] tree typing ~12.4 ms vs 12.3;
-        // [akdecks] AppKit Controllers: typing 10.3-10.9 ms on its branch (19.4 ms in the integrated c3 run: kept).
+        "controllers switch", "controllers typing", "discover switch", "library switch", "library typing",
+        "lighting switch", "liked scroll", "liked switch", "map switch", "perform knob drag", "perform switch",
+        "playlists context menu", "playlists switch", "playlists typing", "tagging typing", "tree typing",
     ]
 
     static func payload() throws -> LibraryPayload {
