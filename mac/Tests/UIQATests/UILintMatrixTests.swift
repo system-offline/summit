@@ -40,6 +40,11 @@ struct UILintMatrixTests {
         for s in ["database", "tags", "sound", "library", "downloads", "phone", "wifi", "about"] {
             p.append(Page(name: "Settings › \(s)", route: Route(.settings, s)))
         }
+        // SUMMIT_UILINT_PAGES=Perform,Lighting: only those pages (an agent's targeted run).
+        if let only = ProcessInfo.processInfo.environment["SUMMIT_UILINT_PAGES"] {
+            let names = Set(only.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+            p = p.filter { names.contains($0.name) }
+        }
         return p
     }()
 

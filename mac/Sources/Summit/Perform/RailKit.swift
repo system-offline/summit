@@ -30,9 +30,20 @@ import SwiftUI
     static func variable(_ family: String, _ size: CGFloat, wght: CGFloat) -> NSFont {
         let k = "\(family)|\(size)|\(wght)"
         if let f = fonts[k] { return f }
-        guard let base = NSFont(name: family, size: size) else { return .systemFont(ofSize: size) }
-        let d = base.fontDescriptor.addingAttributes([NSFontDescriptor.AttributeName(rawValue: kCTFontVariationAttribute as String): [0x7767_6874: wght]])
-        let f = NSFont(descriptor: d, size: size) ?? base
+        // The bundled variable fonts' named instances ("Inter-Regular_SemiBold"): what SwiftUI's weight picks.
+        let ps = family == "Exo 2" ? "Exo2-Regular" : family.replacingOccurrences(of: " ", with: "") + "-Regular"
+        let suffix: String
+        switch wght {
+        case ..<350: suffix = "_Light"
+        case ..<450: suffix = ""
+        case ..<550: suffix = "_Medium"
+        case ..<650: suffix = "_SemiBold"
+        default: suffix = "_Bold"
+        }
+        // Not cached when the font isn't registered (yet): a later call finds it.
+        guard let f = NSFont(name: ps + suffix, size: size) ?? NSFont(name: family, size: size) else {
+            return .systemFont(ofSize: size, weight: wght >= 550 ? .semibold : wght >= 450 ? .medium : .regular)   // as SwiftUI falls back
+        }
         fonts[k] = f
         return f
     }
@@ -147,7 +158,7 @@ final class RailKey: RailBox {
     private var contentWidth: CGFloat {
         var parts: [CGFloat] = []
         if let i = face.icon { parts.append(Self.symbolSize(i, iconPt, .semibold).width) }
-        if !face.title.isEmpty { parts.append(RailText.width(face.title, font, tracking: kern)) }
+        if !face.title.isEmpty { parts.append(RailText.width(face.title, font, tracking: kern) + kern) }   // SwiftUI keeps the last glyph's tracking inside a key
         if let b = face.badge { parts.append(Self.symbolSize(b, 8, .bold).width) }
         return parts.reduce(0, +) + CGFloat(max(parts.count - 1, 0)) * 4
     }
@@ -297,7 +308,7 @@ final class RailGroup: RailBox {
 /// A borderless pull-down (SwiftUI `Menu` with `.menuStyle(.borderlessButton)` + visible indicator): a label and a
 /// chevron; a click opens a native NSMenu built at open (`build`), positioned on the checked item like a pop-up.
 @MainActor
-final class RailMenuKey: RailBox, NSMenuDelegate {
+final class RailPullDownKey: RailBox, NSMenuDelegate {
     var build: (NSMenu) -> Void = { _ in }
     var title: NSAttributedString = NSAttributedString() { didSet { if title != oldValue { label.set(title); setAccessibilityValue(title.string); needsLayout = true } } }
     var enabled = true { didSet { if enabled != oldValue { layer?.opacity = enabled ? 1 : 0.4 } } }
@@ -324,6 +335,12 @@ final class RailMenuKey: RailBox, NSMenuDelegate {
         setAccessibilityRole(.popUpButton)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    /// The menu as it would open now (filled when asked: tests, accessibility, a right-click), like a pop-up button's.
+    override var menu: NSMenu? {
+        get { guard enabled else { return nil }; popMenu.removeAllItems(); build(popMenu); return popMenu }
+        set {}
+    }
 
     override func layout() {
         super.layout()
@@ -371,4 +388,13 @@ final class RailMenuItem: NSMenuItem {
         self.isEnabled = enabled
     }
     @objc private func fire() { run() }
+}
+
+/// [aklower] Runs `block` on the main run loop in every common mode (menu tracking, live resize, a nested run loop
+/// spun from inside a main-queue job), unlike `DispatchQueue.main.async`, which waits for the main queue to drain.
+/// Thread-safe; wakes the main run loop.
+func onMainLoop(_ block: @escaping @MainActor () -> Void) {
+    let main = CFRunLoopGetMain()
+    CFRunLoopPerformBlock(main, CFRunLoopMode.commonModes.rawValue) { MainActor.assumeIsolated(block) }
+    CFRunLoopWakeUp(main)
 }

@@ -20,7 +20,17 @@ extension UIQA {
     static let layoutsSweepMax = 2.0
     static let seconds = 5.0
 
-    struct Result { var bodies: Int; var layouts: Double; var report: String; var layoutReport: String }
+    struct Result {
+        var bodies: Int; var layouts: Double; var report: String; var layoutReport: String; var counts: [String: Int] = [:]
+        /// [akdecks] SwiftUI bodies in Perform's deck panels and mixer (AppKit since akdecks; what's left there is the
+        /// deck header's lights strip and the mixer's fidelity line, as small SwiftUI islands that change rarely).
+        var deckMixerBodies: [String: Int] {
+            counts.filter { k, _ in
+                ["Summit/PK", "Summit/LightDeckStrip", "Summit/FidelityViews", "Summit/PerformKnob", "Summit/DeckView", "Summit/MixerView"]
+                    .contains { k.hasPrefix($0) }
+            }
+        }
+    }
 
     static func measure(_ h: UIHost, sweep: Bool, tempo: Bool = false) -> Result {
         let m = PerformModel.shared
@@ -66,7 +76,7 @@ extension UIQA {
         h.host.layoutSubtreeIfNeeded()
         let wall = CACurrentMediaTime() - w0
         return Result(bodies: BodyProbe.total, layouts: Double(UICountingHost.layouts - n0) / wall,
-                      report: BodyProbe.report(), layoutReport: h.layoutReport())
+                      report: BodyProbe.report(), layoutReport: h.layoutReport(), counts: BodyProbe.counts)
     }
 
     @Test func noSwiftUIOnTheFramePath() async throws {
@@ -125,6 +135,13 @@ extension UIQA {
                 lines.append("  idle bodies:\n\(idle.report)\n  idle layouts:\n\(idle.layoutReport)\n  sweep bodies:\n\(sweep.report)\n  sweep layouts:\n\(sweep.layoutReport)")
             }
             #expect(playing == 4, "audio \(m.audioOn), decks \((0..<4).map { "\(m.decks[$0].status)" })")
+            if screen == "Perform" {
+                // [akdecks] the deck panels and the mixer: no SwiftUI while playing, also with every knob, fader and
+                // tempo moving (the lights role tag's menu re-renders only when a deck's role changes: LightMix.swift).
+                let dm = [sweep, tempo].flatMap { $0.deckMixerBodies }
+                lines.append("Perform deck/mixer area: \(dm.map(\.value).reduce(0, +)) SwiftUI bodies during sweeps")
+                if !dm.isEmpty { failures.append("Perform deck/mixer area, sweeps: SwiftUI bodies \(dm)") }
+            }
             if idle.bodies > Self.bodiesMax { failures.append("\(screen), no input: \(idle.bodies) SwiftUI body evaluations in \(Self.seconds) s\n\(idle.report)") }
             if idle.layouts > Self.layoutsIdleMax { failures.append("\(screen), no input: \(idle.layouts) layouts/s\n\(idle.layoutReport)") }
             if tempo.layouts > Self.layoutsSweepMax { tempoFailures.append("\(screen), tempo sweeps: \(tempo.layouts) layouts/s\n\(tempo.layoutReport)\n\(tempo.report)") }

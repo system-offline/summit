@@ -10,14 +10,16 @@ import Testing
 /// the new layout, with decks A and B loaded, at 1512×982, both directions.
 extension UIQA {
 @MainActor @Suite(.serialized) struct DeckSwitchTests {
-    static let budget = 0.15   // seconds: the target (known issue until met)
     #if DEBUG
-    /// [perfui] Regression guard (debug): ~430 ms measured after the deck rows' CachedFit, ~730 ms before.
-    static let medianGuard = 0.65
+    /// Debug build: ~45 ms measured (first switch to 4 decks ~140 ms).
+    static let budget = 0.15
+    static let firstBudget = 0.3
     #else
-    /// [fixedlayout] Optimized build (uiqa.sh --optimized): 162-218 ms after KeptScreensHost + the browser header's
-    /// CachedFit (first switch to 4 decks ~350 ms), ~415 ms before.
-    static let medianGuard = 0.35
+    /// [akdecks] Optimized build (uiqa.sh --optimized): every switch < 50 ms (measured 40-43 ms; ~160-200 ms with the
+    /// SwiftUI deck panels). The first switch to 4 decks shows decks C/D and the 4-deck FX / browser rows for the first
+    /// time (measured 123 ms; 364 ms before).
+    static let budget = 0.05
+    static let firstBudget = 0.15
     #endif
 
     /// Wall time of one switch: the model change, then run-loop turns + layout + display until nothing is pending.
@@ -66,18 +68,11 @@ extension UIQA {
         }
         let report = times.map { "→\($0.0): \(Int($0.1 * 1000)) ms" }.joined(separator: ", ")
         print("[deckswitch] \(report)")
-        // [perfui] Hard guard on the gain so far (CachedFit in the deck rows / header: ~730 -> ~430 ms median): the
-        // median switch must stay under `medianGuard` while the 150 ms target is still open.
-        let median = times.map(\.1).sorted()[times.count / 2]
-        #expect(median < Self.medianGuard, "median switch \(Int(median * 1000)) ms (guard \(Int(Self.medianGuard * 1000)) ms): \(report)")
-        // The first switch each way may build views for the first time; every one must stay inside the budget.
-        // Known issue until the deck panels' nested ViewThatFits / stack probing is cut (~650-750 ms today):
-        // the switch re-measures every deck panel (each ViewThatFits candidate, probed twice per enclosing stack).
-        // [perfui] Left: the browser header's and the FX row's ViewThatFits (~200 ms together, measured by removing them).
-        withKnownIssue("2 ⇄ 4 deck switch 160-360 ms optimized: the deck panels' CachedFit rows and the FX row", isIntermittent: true) {
-            for (n, t) in times {
-                #expect(t < Self.budget, "switch to \(n) decks took \(Int(t * 1000)) ms (budget \(Int(Self.budget * 1000)) ms): \(report)")
-            }
+        // [akdecks] Deck panels, lanes and mixers are AppKit views made once; a switch shows / hides them and lays
+        // out once. Every switch after the first must be inside the budget.
+        for (i, (n, t)) in times.enumerated() {
+            let limit = i == 0 ? Self.firstBudget : Self.budget
+            #expect(t < limit, "switch to \(n) decks took \(Int(t * 1000)) ms (budget \(Int(limit * 1000)) ms): \(report)")
         }
         }
         }

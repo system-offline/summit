@@ -3,9 +3,10 @@ import SummitKit
 import SummitUI
 import SwiftUI
 
-/// Perform: two decks (Metal waveforms), a mixer, the browser with Summit's playlists, and the DJControl MIX panel.
-/// The engine runs in-process (PerformEngine); every moving thing is drawn from the display link (FrameDriver), so
-/// SwiftUI only re-renders when something discrete changes.
+/// Perform: decks (Metal waveforms), a mixer, the browser with Summit's playlists, and the DJControl MIX panel.
+/// [akdecks] The screen is AppKit (`PKScreenView`: header, zoom lanes, deck rows, mixer, FX and browser slots, laid out
+/// by hand once per size and deck count); this SwiftUI shell only carries the screen's lifecycle (appear, kept-alive
+/// show / hide, a few model reactions). Every moving thing is drawn from the display link (FrameDriver).
 struct PerformScreen: View {
     @Environment(AppModel.self) private var app
     @Environment(LibraryStore.self) private var library
@@ -15,106 +16,63 @@ struct PerformScreen: View {
     @Environment(Router.self) private var router
     @State private var model = PerformModel.shared
     @State private var browser = PerformBrowserState()
-    /// [fixperf] The Controller panel: follows the controller (closed when none is connected, opens when one appears)
-    /// until the user opens or closes it; that choice is remembered (PerformControllerPanelPref).
+    @State private var ui = PerformScreenUI()
     @AppStorage(PerformControllerPanelPref.key) private var panelChoice = PerformControllerPanelPref.Choice.auto.rawValue
-    /// [fixperf] Snapshot params (`ctl`, `noctl`, `fxopen`, `fxclosed`) override in memory only: never written to defaults.
-    @State private var panelOverride: Bool?
-    @State private var fxOverride: Bool?
-    @AppStorage("perform.side") private var sideOpen = true
-    @State private var zoomTarget = Array(repeating: false, count: PerformModel.maxDecks)
 
     private var controllerPresent: Bool { model.midi.connected || model.az?.live == true }
-    private var panelOpen: Bool {
-        panelOverride ?? PerformControllerPanelPref.isOpen(PerformControllerPanelPref.Choice(rawValue: panelChoice) ?? .auto, present: controllerPresent)
-    }
-    private func setPanel(_ open: Bool) {
-        withAnimation(Tokens.smooth) {
-            if panelOverride != nil { panelOverride = open } else { panelChoice = (open ? PerformControllerPanelPref.Choice.open : .closed).rawValue }
-        }
-    }
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
-        let _ = { if PerfDebug.on { Self._printChanges() } }()
-        GeometryReader { g in
-            let compact = g.size.height < 640 || g.size.width < 900
-            let narrow = g.size.width < 1000
-            VStack(spacing: 0) {
-                header(narrow: narrow)
-                Hairline()
-                if let a = alert {
-                    alertBar(a)
-                    Hairline()
-                }
-                zoomStrip(laneHeight: Self.zoomLaneHeight(decks: model.deckCount, height: g.size.height, compact: compact))
-                Hairline()
-                // [decks] 2 decks: A | mixer | B. 4 decks: C | C/D channels | D under it, all compact.
-                let four = model.deckCount == 4
-                let tight = four && g.size.height < 860   // 4 decks in a short window: no feature row, so the browser keeps room
-                ForEach(0..<(four ? 2 : 1), id: \.self) { pair in
-                    if pair == 1 { Hairline() }
-                    HStack(spacing: 0) {
-                        PerformDeckPanel(d: 2 * pair, model: model, compact: compact || four, features: !tight).equatable()
-                        Hairline(.vertical)
-                        PerformMixerPanel(model: model, compact: compact || four, pair: pair).equatable()
-                            .fixedSize(horizontal: !four, vertical: false)
-                            .frame(width: four ? 250 : nil)   // both rows' channel strips line up
-                        Hairline(.vertical)
-                        PerformDeckPanel(d: 2 * pair + 1, model: model, compact: compact || four, features: !tight).equatable()
-                    }
-                    // [fourdeck] every deck keeps pads, loops and beat jump: 170 is the least that holds them
-                    // [fixperf] 2 decks (full size): 290 holds every deck control (was 262: they spilled into the strip
-                    // above). A fixed height, not fixedSize: measuring ideal heights cost frame rate while playing.
-                    .frame(height: four ? (tight ? 170 : 184) : compact ? 178 : 290)   // the A/B mixer keeps its master section
-                    .uiAnchor("perfrow.decks.\(pair)")
-                }
-                Hairline()
-                PerformFXStrip(model: model, width: g.size.width, override: $fxOverride,
-                               whyLine: !(model.deckCount == 4 && g.size.height < 860))   // [fixperf] short 4-deck: the why is the tooltip   // [fx] beat FX / stem FX / colour FX, collapsible
-                Hairline()
-                HStack(spacing: 0) {
-                    if sideOpen && !(narrow && panelOpen) {
-                        PerformSidebar(state: browser, model: model)
-                            .frame(width: narrow ? 170 : 200)
-                        Hairline(.vertical)
-                    }
-                    PerformBrowserPane(model: model, state: browser)
-                        .frame(maxWidth: .infinity)
-                    if panelOpen {
-                        Hairline(.vertical)
-                        PerformControllerPanel(model: model) { setPanel(false) }
-                            .frame(width: narrow ? 230 : 270)
-                    }
-                }
-                .frame(maxHeight: .infinity)
+        PerformScreenRep(model: model, browser: browser, ui: ui, app: app, router: router)
+            // [perfui] appear() when shown, also when coming back from behind another screen (KeepAlive).
+            .background(ScreenActiveHook { on in
+                ui.screen?.setActive(on)
+                ui.active = on
+                if on { appear() }
+            })
+            // Space never starts the player here (AppDelegate), but a menu's Play or a media key could: the decks win.
+            .onChange(of: player.isPlaying) { _, playing in if playing { model.pausePlayer() } }
+            .onChange(of: library.revision) { _, _ in model.genres = model.genres }
+            // [fixperf] A controller appearing opens the panel (back to following the controller).
+            .onChange(of: controllerPresent) { was, now in
+                panelChoice = PerformControllerPanelPref.choiceAfterPresenceChange(PerformControllerPanelPref.Choice(rawValue: panelChoice) ?? .auto,
+                                                                                    was: was, now: now).rawValue
             }
-        }
-        .background(PerformActiveDisplayHost(model: model).frame(width: 1, height: 1), alignment: .topLeading)
-        .background(Tokens.bg)
-        // [perfui] appear() when shown, also when coming back from behind another screen (KeepAlive). A leaf reads
-        // screenActive so this body doesn't depend on it.
-        .background(ScreenActiveHook { on in if on { appear() } })
-        // Space never starts the player here (AppDelegate), but a menu's Play or a media key could: the decks win.
-        .onChange(of: player.isPlaying) { _, playing in if playing { model.pausePlayer() } }
-        .onChange(of: library.revision) { _, _ in model.genres = model.genres }
-        // [fixperf] A controller appearing opens the panel (back to following the controller).
-        .onChange(of: controllerPresent) { was, now in
-            panelChoice = PerformControllerPanelPref.choiceAfterPresenceChange(PerformControllerPanelPref.Choice(rawValue: panelChoice) ?? .auto,
-                                                                                was: was, now: now).rawValue
-        }
     }
 
-    // MARK: lifecycle
-
     private func appear() {
+        PerformLifecycle(app: app, router: router, model: model, browser: browser, ui: ui).appear()
+    }
+
+    /// [fixperf] Zoomed lanes give way first on short full-screen sizes so the browser keeps ≥ 6 rows (UIQA
+    /// PerformLayoutTests): 2 decks 76 pt (52 below 900 pt), 4 decks 36 / 30 below 1000 / 18 below 860.
+    static func zoomLaneHeight(decks: Int, height: CGFloat, compact: Bool) -> CGFloat {
+        if decks >= 4 { return height < 860 ? 18 : height < 1000 ? 30 : 36 }
+        return compact ? 44 : height < 900 ? 52 : 76
+    }
+}
+
+/// [akdecks] What showing Perform does (attach the model, snapshot flags, demo decks): shared by the SwiftUI shell
+/// (`PerformScreen`) and the AppKit controller (`PerformViewController`).
+@MainActor struct PerformLifecycle {
+    let app: AppModel
+    let router: Router
+    let model: PerformModel
+    let browser: PerformBrowserState
+    let ui: PerformScreenUI
+    private var library: LibraryStore { app.library }
+    private var playlists: PlaylistStore { app.playlists }
+    private var player: PlayerStore { app.player }
+    private var toasts: ToastCenter { app.toasts }
+
+    func appear() {
         model.attach(api: app.api, library: library, playlists: playlists, player: player, toasts: toasts, undo: app.undoManager)
         model.pausePlayer()
         let flags = Set(((router.route.param ?? "") + "," + (ProcessInfo.processInfo.environment["SUMMIT_PERFORM_DEMO"] ?? ""))
             .split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) })
         let snap = PerformSnapshotFlags(flags)   // [fixperf] in memory only
-        if let c = snap.controllerPanel { panelOverride = c }
-        if let f = snap.fxOpen { fxOverride = f }
+        if let c = snap.controllerPanel { ui.panelOverride = c }
+        if let f = snap.fxOpen { ui.fxOverride = f }
         if flags.contains("drag") { model.demoDrag = true }
         if flags.contains("decks4") { model.deckCount = 4 }   // [decks] snapshots
         if flags.contains("decks2") { model.deckCount = 2 }
@@ -130,7 +88,7 @@ struct PerformScreen: View {
     }
 
     /// Snapshots / perf runs: two tracks near the same tempo, loaded and playing.
-    private func demo(play: Bool) {
+    func demo(play: Bool) {
         let ok = Set(["mp3", "aiff", "aif", "wav", "m4a", "flac"])
         let pool = library.tracks.filter { ($0.bpm ?? 0) >= 120 && ($0.bpm ?? 0) <= 130 && $0.key != nil && ok.contains($0.ext.lowercased()) && $0.dur > 150 }
         guard pool.count >= 2 else { return }
@@ -164,9 +122,77 @@ struct PerformScreen: View {
         }
     }
 
-    // MARK: header
+}
 
-    private func header(narrow: Bool) -> some View {
+/// [akdecks] Perform's view state shared by the AppKit screen and its SwiftUI islands.
+@MainActor @Observable final class PerformScreenUI {
+    /// [fixperf] Snapshot params (`ctl`, `noctl`, `fxopen`, `fxclosed`) override in memory only: never written to defaults.
+    var panelOverride: Bool?
+    var fxOverride: Bool?
+    var zoomTarget = Array(repeating: false, count: PerformModel.maxDecks)
+    /// The screen's size (set by the AppKit layout; islands that depend on width read it).
+    var width: CGFloat = 0
+    var height: CGFloat = 0
+    var active = true
+    @ObservationIgnored weak var screen: PKScreenView?
+
+    func panelOpen(_ model: PerformModel) -> Bool {
+        let present = model.midi.connected || model.az?.live == true
+        let raw = UserDefaults.standard.object(forKey: PerformControllerPanelPref.key) as? Int ?? PerformControllerPanelPref.Choice.auto.rawValue
+        return panelOverride ?? PerformControllerPanelPref.isOpen(PerformControllerPanelPref.Choice(rawValue: raw) ?? .auto, present: present)
+    }
+}
+
+/// Hosts the AppKit screen.
+struct PerformScreenRep: NSViewRepresentable {
+    let model: PerformModel
+    let browser: PerformBrowserState
+    let ui: PerformScreenUI
+    let app: AppModel
+    let router: Router
+
+    func makeNSView(context: Context) -> PKScreenView {
+        let st = PKScreenState()
+        st.app = app
+        st.router = router
+        let v = PKScreenView(model: model, browser: browser, ui: ui, state: st)
+        ui.screen = v
+        return v
+    }
+    func updateNSView(_ v: PKScreenView, context: Context) {
+        v.state.app = app
+        v.state.router = router
+        v.setActive(context.environment.screenActive)
+    }
+    /// Fills what it is offered without asking AppKit (no fitting-size pass over the screen).
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: PKScreenView, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 10, height: proposal.height ?? 10)
+    }
+}
+
+// MARK: - islands (SwiftUI, user action only)
+
+/// The header: page hint, record controls, 2 | 4 decks, sound output, controller panel, playlists, audio on / off.
+struct PerformHeaderBar: View {
+    let model: PerformModel
+    let ui: PerformScreenUI
+    @AppStorage(PerformControllerPanelPref.key) private var panelChoice = PerformControllerPanelPref.Choice.auto.rawValue
+    @AppStorage("perform.side") private var sideOpen = true
+
+    private var narrow: Bool { ui.width < 1000 }
+    private var controllerPresent: Bool { model.midi.connected || model.az?.live == true }
+    private var panelOpen: Bool {
+        ui.panelOverride ?? PerformControllerPanelPref.isOpen(PerformControllerPanelPref.Choice(rawValue: panelChoice) ?? .auto, present: controllerPresent)
+    }
+    private func setPanel(_ open: Bool) {
+        withAnimation(Tokens.smooth) {
+            if ui.panelOverride != nil { ui.panelOverride = open } else { panelChoice = (open ? PerformControllerPanelPref.Choice.open : .closed).rawValue }
+        }
+    }
+
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        let narrow = self.narrow
         HStack(spacing: Tokens.s3) {
             Text(PerfS.pageHint).font(Typo.body(11.5)).foregroundStyle(Tokens.muted).lineLimit(1).truncationMode(.tail)
                 .help(PerfS.pageHintHelp)
@@ -208,6 +234,8 @@ struct PerformScreen: View {
         }
         .padding(.horizontal, Tokens.s3)
         .frame(height: 38)
+        .frame(maxWidth: .infinity)
+        .background(Tokens.bg)
     }
 
     private func engineStatus(narrow: Bool) -> some View {
@@ -224,64 +252,47 @@ struct PerformScreen: View {
         .help(PerfS.outputHelp(dev, o.sampleRate, o.bufferFrames, o.load, o.loadMax))
     }
 
-    // MARK: alert
+}
 
-    private var alert: (String, Bool)? {
+/// The alert under the header (engine / output / user errors); empty when there is none.
+struct PerformAlertBar: View {
+    let model: PerformModel
+
+    @MainActor static func alert(_ model: PerformModel) -> (String, Bool)? {
         if let e = model.engineError { return (e, true) }
         if let e = model.output.error, model.dismissedEngineError != e { return (PerfS.noOutput(e), true) }
         if let e = model.userError { return (e, false) }
         return nil
     }
 
-    private func alertBar(_ a: (String, Bool)) -> some View {
-        HStack(spacing: Tokens.s2) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Tokens.danger)
-            Text(a.0).font(Typo.body(12)).foregroundStyle(Tokens.text).lineLimit(2)
-            Spacer()
-            IconButton("xmark", size: 10, help: PerfS.dismiss) {
-                if model.userError == a.0 { model.userError = nil } else { model.dismissedEngineError = model.output.error }
-            }
-        }
-        .padding(.horizontal, Tokens.s3)
-        .frame(minHeight: 32)
-        .background(Tokens.danger.opacity(0.1))
-        .accessibilityAddTraits(.isStaticText)
-    }
-
-    // MARK: zoomed waveforms
-
-    /// [fixperf] Zoomed lanes give way first on short full-screen sizes so the browser keeps ≥ 6 rows (UIQA
-    /// PerformLayoutTests): 2 decks 76 pt (52 below 900 pt), 4 decks 36 / 30 below 1000 / 18 below 860.
-    static func zoomLaneHeight(decks: Int, height: CGFloat, compact: Bool) -> CGFloat {
-        if decks == 4 { return height < 860 ? 18 : height < 1000 ? 30 : 36 }
-        return compact ? 44 : height < 900 ? 52 : 76
-    }
-
-    private func zoomStrip(laneHeight: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            ForEach(0..<model.deckCount, id: \.self) { d in
-                if d > 0 { Hairline(color: Tokens.lineSoft) }
-                HStack(spacing: 0) {
-                    Text(performDeckLetter(d)).font(Typo.display(laneHeight < 24 ? 10 : 12)).foregroundStyle(performDeckColor(d))
-                        .frame(width: 22)
-                    PerformWaveLane(kind: .zoom, deck: d, model: model, help: PerfS.zoomHelp2)
-                        .overlay { laneMessage(d).allowsHitTesting(false) }
-                        .overlay(alignment: .topLeading) {
-                            if zoomTarget[d] || (model.demoDrag && d == 0) {
-                                Rectangle().strokeBorder(performDeckColor(d), lineWidth: 2).allowsHitTesting(false)
-                            }
-                        }
-                        .onDrop(of: [TrackDrag.utType], isTargeted: Binding(get: { zoomTarget[d] }, set: { zoomTarget[d] = $0 })) { p in
-                            TrackDrag.ids(from: p) { ids in if let id = ids.first { model.load(id, deck: d) } }
-                        }
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        if let a = Self.alert(model) {
+            HStack(spacing: Tokens.s2) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Tokens.danger)
+                Text(a.0).font(Typo.body(12)).foregroundStyle(Tokens.text).lineLimit(2)
+                Spacer()
+                IconButton("xmark", size: 10, help: PerfS.dismiss) {
+                    if model.userError == a.0 { model.userError = nil } else { model.dismissedEngineError = model.output.error }
                 }
-                .frame(height: laneHeight)
             }
+            .padding(.horizontal, Tokens.s3)
+            .frame(minHeight: 32)
+            .frame(maxWidth: .infinity)
+            .background(Tokens.bg)
+            .background(Tokens.danger.opacity(0.1))
+            .accessibilityAddTraits(.isStaticText)
         }
-        .overlay(alignment: .bottomTrailing) {
-            // [fourdeck] Also ⌘= / ⌘− (and ⌘+), pinch and scroll on the lanes.
-            // [perfui] Only while Perform shows: a kept-alive, hidden Perform must not take ⌘= / ⌘− / ⌥⌘V.
-            WhenScreenActive {
+    }
+}
+
+/// The zoom lanes' buttons (bottom right of the strip): accents, zoom out / in (⌘− / ⌘= / ⌘+), vocal regions (⌥⌘V).
+/// [perfui] Only while Perform shows: a kept-alive, hidden Perform must not take ⌘= / ⌘− / ⌥⌘V.
+struct PerformZoomButtons: View {
+    let model: PerformModel
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        WhenScreenActive {
             HStack(spacing: 0) {
                 PerformAccentToggle()   // [accents] accent markers on the lanes, off by default
                 IconButton("minus.magnifyingglass", size: 10, help: PerfS.zoomOutHelp) { PerformWaveZoom.zoom(by: 1.5) }
@@ -295,25 +306,60 @@ struct PerformScreen: View {
                 Button("") { PerformWaveZoom.zoom(by: 1 / 1.5) }.keyboardShortcut("+", modifiers: .command)
                     .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
             }
-            }
+        }
+    }
+}
+
+/// [akdecks] Seam for agent aklower: the FX strip (SwiftUI until its AppKit version lands).
+struct PerformFXSlot: View {
+    let model: PerformModel
+    let ui: PerformScreenUI
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        PerformFXStrip(model: model, width: ui.width, override: Binding(get: { ui.fxOverride }, set: { ui.fxOverride = $0 }),
+                       whyLine: !(model.deckCount == 4 && ui.height < 860))   // [fixperf] short 4-deck: the why is the tooltip
+            .frame(width: ui.width > 0 ? ui.width : nil)
+            .background(Tokens.bg)
+    }
+}
+
+/// [akdecks] Seam for agent aklower: the browser area (playlists sidebar · track browser · controller panel).
+struct PerformLowerArea: View {
+    let model: PerformModel
+    let browser: PerformBrowserState
+    let ui: PerformScreenUI
+    @AppStorage(PerformControllerPanelPref.key) private var panelChoice = PerformControllerPanelPref.Choice.auto.rawValue
+    @AppStorage("perform.side") private var sideOpen = true
+
+    private var controllerPresent: Bool { model.midi.connected || model.az?.live == true }
+    private var panelOpen: Bool {
+        ui.panelOverride ?? PerformControllerPanelPref.isOpen(PerformControllerPanelPref.Choice(rawValue: panelChoice) ?? .auto, present: controllerPresent)
+    }
+    private func setPanel(_ open: Bool) {
+        withAnimation(Tokens.smooth) {
+            if ui.panelOverride != nil { ui.panelOverride = open } else { panelChoice = (open ? PerformControllerPanelPref.Choice.open : .closed).rawValue }
         }
     }
 
-    @ViewBuilder private func laneMessage(_ d: Int) -> some View {
-        let deck = model.decks[d]
-        let target = zoomTarget[d] || (model.demoDrag && d == 0)
-        if target {
-            Text(PerfS.dropToLoad(d)).font(Typo.label(11)).tracking(1.4).foregroundStyle(performDeckColor(d))
-                .padding(.horizontal, 10).padding(.vertical, 4).background(Tokens.bg.opacity(0.85))
-        } else if !model.audioOn {
-            Text(PerfS.audioOffLane).font(Typo.body(12)).foregroundStyle(Tokens.muted)
-        } else if let e = model.deckErrors[d], deck.status == .error {
-            Text(PerfS.wouldntPlay(e)).font(Typo.body(12)).foregroundStyle(Tokens.danger)
-        } else if model.loadingIDs[d] != nil || deck.status == .loading {
-            HStack(spacing: 8) { ProgressView().controlSize(.small); Text(PerfS.loading).font(Typo.body(12)).foregroundStyle(Tokens.muted) }
-        } else if deck.status == .empty {
-            Text(PerfS.emptyDeckHint).font(Typo.body(12)).foregroundStyle(Tokens.muted)
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        let narrow = ui.width < 1000
+        HStack(spacing: 0) {
+            if sideOpen && !(narrow && panelOpen) {
+                PerformSidebar(state: browser, model: model)
+                    .frame(width: narrow ? 170 : 200)
+                Hairline(.vertical)
+            }
+            PerformBrowserPane(model: model, state: browser)
+                .frame(maxWidth: .infinity)
+            if panelOpen {
+                Hairline(.vertical)
+                PerformControllerPanel(model: model) { setPanel(false) }
+                    .frame(width: narrow ? 230 : 270)
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Tokens.bg)
     }
 }
 

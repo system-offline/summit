@@ -80,9 +80,11 @@ struct PerformBrowserTable: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    func makeNSView(context: Context) -> NSScrollView {
+    func makeNSView(context: Context) -> NSScrollView { Self.makeScroll(context.coordinator, self) }
+
+    /// [aklower] The scroll view + table for a coordinator (the AppKit browser pane builds it without SwiftUI).
+    @MainActor static func makeScroll(_ c: Coordinator, _ p: PerformBrowserTable) -> NSScrollView {
         let table = PerformBrowserNSTable()
-        let c = context.coordinator
         table.coordinator = c
         table.style = .plain
         table.headerView = PerformHeaderView()
@@ -106,7 +108,7 @@ struct PerformBrowserTable: NSViewRepresentable {
         table.registerForDraggedTypes([TrackDrag.pasteboardType])
         table.draggingDestinationFeedbackStyle = .gap
         table.appearance = NSAppearance(named: .darkAqua)
-        let m = NSMenu(); m.delegate = c; table.menu = m
+        table.menu = SummitMenu.lazy { [weak c] in c?.menuItems() ?? [] }   // [aklower] built at open, no auto-enabling walk
         for col in PerformBrowserColumn.allCases {
             let tc = NSTableColumn(identifier: .init(col.rawValue))
             tc.title = col.title
@@ -130,7 +132,7 @@ struct PerformBrowserTable: NSViewRepresentable {
         scroll.contentView.backgroundColor = NSTokens.bg
         scroll.appearance = NSAppearance(named: .darkAqua)
         c.table = table
-        c.update(self, force: true)
+        c.update(p, force: true)
         if ProcessInfo.processInfo.environment["SUMMIT_PERFORM_AUTOSCROLL"] != nil { c.startAutoScroll(scroll) }
         return scroll
     }
@@ -454,10 +456,10 @@ struct PerformBrowserTable: NSViewRepresentable {
 
         // MARK: menu
 
-        func menuNeedsUpdate(_ menu: NSMenu) {
-            menu.removeAllItems()
-            guard let table else { return }
-            let clicked = table.clickedRow
+        /// The context menu's items for the clicked row (or the selection when it holds the clicked row / no row).
+        func menuItems() -> [TrackMenuItem] {
+            guard let table else { return [] }
+            let clicked = (table as? PerformBrowserNSTable).map { t in defer { t.menuRow = -1 }; return t.menuRow } ?? table.clickedRow
             var ids: [String] = []
             if clicked >= 0 && clicked < rows.count {
                 if table.selectedRowIndexes.contains(clicked) {
@@ -468,8 +470,8 @@ struct PerformBrowserTable: NSViewRepresentable {
             } else if clicked < 0 {   // [tagui] menu without a clicked row (keyboard / ⌃-click on the selection): the selection
                 ids = table.selectedRowIndexes.compactMap { $0 < rows.count ? rows[$0].id : nil }
             }
-            guard !ids.isEmpty else { return }
-            for item in p.menu(ids) { menu.addItem(Self.nsItem(item)) }
+            guard !ids.isEmpty else { return [] }
+            return p.menu(ids)
         }
 
         static func nsItem(_ item: TrackMenuItem) -> NSMenuItem { TrackMenuItem.nsMenuItem(item) }   // [menus] lazy submenus, cached symbols
@@ -496,6 +498,13 @@ struct PerformBrowserTable: NSViewRepresentable {
 
 final class PerformBrowserNSTable: NSTableView {
     weak var coordinator: PerformBrowserTable.Coordinator?
+    /// [aklower] The right-clicked row (-1: none / keyboard). NSTableView's own `menu(for:)` draws the contextual
+    /// highlight ring, which re-displays the table (one dropped frame per right-click on a 100k list); skipped.
+    var menuRow = -1
+    override func menu(for event: NSEvent) -> NSMenu? {
+        menuRow = row(at: convert(event.locationInWindow, from: nil))
+        return menu
+    }
 
     override func keyDown(with e: NSEvent) {
         switch e.keyCode {
