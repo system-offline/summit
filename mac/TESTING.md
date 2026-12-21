@@ -140,6 +140,22 @@ submenu p99 ≤ 16.7 ms; 0 main-thread hangs > 16 ms (`MainHangWatchdog`, 2 ms h
 `SUMMIT_ZEROLAG_NOLOAD=1` (no background load), `SUMMIT_ZEROLAG_OUT=<dir>`, `SUMMIT_ZEROLAG_LABEL=<branch>`,
 `SUMMIT_ZEROLAG_DEBUG=1` (menu walk). Baselines: `mac/perf/zerolag/`.
 
+## Ahead-of-time work (`Shell/Prewarm.swift`) and the launch gate
+
+One scheduler for everything built before it is needed: `Prewarm.atLaunch(name) { }` runs before the first window
+(250 ms total, the rest at idle); `Prewarm.idle(name) { …; return more }` runs one step per run-loop turn, only when the
+next frame is > 4 ms away, never during menu / slider tracking; `Prewarm.next { }` continues a build under way. Screens
+built hidden ahead of their first visit: `ShellScreens.ahead` (AppKit) then the KeepAlive SwiftUI screens. Off with
+`SUMMIT_NO_PREWARM=1`; off in UI QA unless a test sets `Prewarm.enabled` (`UIQAState.reset()` resets it).
+
+**Gate on the release app** (first-use costs differ in the test process): `scripts/launch-gate.sh --scratch-path
+.build-x` runs the optimized binary in snapshot mode (invisible) on a scratch database copy with `SUMMIT_LAUNCH_LOG=1`:
+launch warm-ups ≤ 250 ms, every Prewarm step ≤ 4 ms; prints launch → first window / first frame.
+`SUMMIT_TIMING=1` prints launch → first window from process start.
+
+UI QA never hangs in a menu: `UIQAMenuWatchdog` (installed by `UIQAEnv.setUp()`) cancels a menu that tracks 2 s with
+no change.
+
 ## UILint: generic UI invariants (`UILint.swift`, `UILintMatrixTests`)
 
 Layout tests above check named anchors in chosen states; **UILint** checks rules that hold for every screen in every
