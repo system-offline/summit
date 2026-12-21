@@ -48,7 +48,14 @@ final class UIHost {
     /// [uifuzz] Put the (invisible, click-through) window at the top-left of the main display instead of far off screen:
     /// AppKit keeps popovers and menus on a screen, so a popup test needs the window where a full-screen window is.
     static var onScreen = false
+    /// [zerolag] Show the window for real on this screen (opaque, on top, key-able, below the notch when it fits):
+    /// ZeroLagProofTests measure presented frames, which only a visible window on a real display has.
+    static var visibleOn: NSScreen?
     static func origin(for s: CGSize) -> CGPoint {
+        if let scr = visibleOn {
+            let top = s.height + scr.safeAreaInsets.top <= scr.frame.height ? scr.frame.maxY - scr.safeAreaInsets.top : scr.frame.maxY
+            return CGPoint(x: scr.frame.minX, y: top - s.height)
+        }
         guard onScreen, let d = NSScreen.screens.first?.frame else { return CGPoint(x: -30000, y: -30000) }
         return CGPoint(x: d.minX, y: d.maxY - s.height)
     }
@@ -75,13 +82,15 @@ final class UIHost {
             app.finishLaunching()
         }
         self.size = size
-        let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
-                         backing: .buffered, defer: false)
+        let w: NSWindow = Self.visibleOn != nil
+            ? ZLKeyWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+            : NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
         w.isReleasedWhenClosed = false
         w.appearance = NSAppearance(named: .darkAqua)
         w.backgroundColor = NSTokens.bg
-        w.alphaValue = 0                      // never visible, never takes the user's clicks
+        w.alphaValue = Self.visibleOn != nil ? 1 : 0   // never visible (except [zerolag]), never takes the user's clicks
         w.ignoresMouseEvents = true
+        if Self.visibleOn != nil { w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 1) }
         let h = UICountingHost(rootView: AnyView(content()))
         h.sizingOptions = []                  // the window decides the size, not the content
         w.contentView = h
@@ -187,6 +196,12 @@ final class UIHost {
         UIAnchors.owners = [:]
         UIAnchors.ideals = [:]
     }
+}
+
+/// [zerolag] A borderless window that can be key (typing into its search fields with synthetic key events).
+final class ZLKeyWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
 }
 
 /// The hosting view: counts its layout passes (a whole-window SwiftUI layout + render each).
