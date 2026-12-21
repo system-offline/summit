@@ -96,9 +96,9 @@ import SwiftUI
         guard let root else { stop(); return }
         let t0 = CACurrentMediaTime()
         last = t0
-        // Several steps while they're cheap (rows reused / already made), stopping at 3 ms.
+        // Several steps while they are cheap (rows reused / already made), stopping after 2 ms.
         var done = root.growStep()
-        while !done && CACurrentMediaTime() - t0 < 0.003 { done = root.growStep() }
+        while !done && CACurrentMediaTime() - t0 < 0.002 { done = root.growStep() }   // one step can take ~2 ms: stays ≤ 4
         let ms = (CACurrentMediaTime() - t0) * 1000
         Self.steps += 1; Self.worstStepMs = max(Self.worstStepMs, ms)
         if PlaylistsRootView.trace { print(String(format: "[pl] grow step %d %.1f ms%@", Self.steps, ms, offscreen ? " (off screen)" : "")) }
@@ -172,7 +172,23 @@ import SwiftUI
         // Moved on screen (taken from the prewarm, or built on a first visit) while still growing: grow per frame here.
         // Built ahead, hidden under the shown screen (`ShellScreens.ahead`): its content is filled now and the lists grow
         // in idle steps, so the first visit only shows it.
-        if window != nil, treeShownOnce == false { treeShownOnce = true; refresh() }
+        if window != nil, treeShownOnce == false {
+            treeShownOnce = true
+            if Prewarm.enabled, isHiddenOrVeiled || !active {
+                // Built ahead: filled in short idle steps (the tree, then the detail), not in the build step. A visit
+                // before they ran refreshes on show (`dirty` is still set).
+                Prewarm.next("playlists tree") { [weak self] in
+                    guard let self, self.dirty, !self.active else { return }
+                    self.refreshTree()
+                    Prewarm.next("playlists detail") { [weak self] in
+                        guard let self, self.dirty, !self.active else { return }
+                        self.refresh()
+                    }
+                }
+            } else {
+                refresh()
+            }
+        }
         if growLimit != nil, window != nil { startGrowing(clock: self, offscreen: isHiddenOrHasHiddenAncestor) }
     }
     private var dirty = true
@@ -295,6 +311,17 @@ import SwiftUI
     /// UI QA / diagnostics (`SUMMIT_PL_TRACE=1`): ms per refresh step.
     static let trace = ProcessInfo.processInfo.environment["SUMMIT_PL_TRACE"] != nil
     static func ms(_ t0: CFAbsoluteTime) -> String { String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - t0) * 1000) }
+
+    /// The tree part of `refresh` alone (the first fill of a screen built ahead, one idle step).
+    func refreshTree() {
+        let p = param
+        if lastParam == nil || lastParam! != p { lastParam = .some(p); consumeParam(p) }
+        let sel = resolvedSelection(p)
+        if sel != lastSel { lastSel = sel; if let sel { PlaylistsUI.savedSelection = sel } }
+        let firstTree = !treeShown
+        treeShown = true
+        treeCoordinator.update(treeValue(selected: sel), first: firstTree)
+    }
 
     func refresh() {
         dirty = false

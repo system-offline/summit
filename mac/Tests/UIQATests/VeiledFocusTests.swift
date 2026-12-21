@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import SummitUI
 @testable import Summit
 
 /// [int] Soft hide keeps screens in the window at alpha 0 ("veiled"). Nothing in a veiled screen may take keyboard focus
@@ -59,8 +60,69 @@ extension UIQA {
                 }
                 if leaked > 0 { problems.append("\(s.rawValue): \(leaked) accessibility elements inside veiled screens (first \(sample))") }
             }
+            print("veiled focus: beeps (silenced) \(Beep.count)" + Beep.log.prefix(8).map { "\n  " + $0 }.joined())
             print("veiled focus: \(screens.count) switches, \(problems.count) problems" + problems.map { "\n  " + $0 }.joined())
             #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
+        }
+    }
+    /// [int] The guard catches a leak: focus forced into a veiled screen (`makeFirstResponder` on a field there) is moved
+    /// out at once, and an explicit key-view loop that crosses a veiled screen is skipped by Tab.
+    @Test func guardMovesFocusOutOfVeiledScreens() async throws {
+        guard KeptScreensHost.Container.softHide else { return }
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let app = AppModel(route: Route(.perform), snapshot: true)
+            app.library.apply(try UIQALibrary.payload())
+            let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+            defer { h.close() }
+            h.pump(0.5)
+            app.router.go(.library); h.pump(0.5)
+            app.router.go(.perform); h.pump(0.5)
+            var stack: [NSView] = h.window.contentView.map { [$0] } ?? []
+            var found: KeptScreensHost.Container?
+            while let v = stack.popLast() {
+                if let c = v as? KeptScreensHost.Container { found = c; break }
+                stack.append(contentsOf: v.subviews)
+            }
+            let c = try #require(found, "no kept-screens container")
+            let veiledRoot = try #require(c.subviews.first { NSView.isVeiled($0) }, "no veiled screen after Library → Perform")
+            let shownRoot = try #require(c.subviews.first { !$0.isHidden && !NSView.isVeiled($0) }, "no shown screen")
+            func owner(_ r: NSResponder?) -> NSView? {
+                if let t = r as? NSText, let d = t.delegate as? NSView { return d }   // a field's field editor
+                return r as? NSView
+            }
+
+            // 1. Forced focus: an editable field inside the veiled screen (its own, or one added for the test).
+            var fields: [NSTextField] = []
+            var s2: [NSView] = [veiledRoot]
+            while let v = s2.popLast() {
+                if let f = v as? NSTextField, f.isEditable, !f.isHidden { fields.append(f) }
+                s2.append(contentsOf: v.subviews)
+            }
+            let added = NSTextField(frame: NSRect(x: 10, y: 10, width: 120, height: 22))
+            if fields.isEmpty { veiledRoot.addSubview(added); fields.append(added) }
+            defer { added.removeFromSuperview() }
+            let target = fields[0]
+            h.window.makeFirstResponder(target)
+            h.pump(0)
+            let after = owner(h.window.firstResponder)
+            #expect(after.map { !c.inVeiledScreen($0) } ?? true,
+                    "makeFirstResponder(\(type(of: target)) in a veiled screen): focus stayed there (\(String(describing: after.map { type(of: $0) })))")
+
+            // 2. An explicit key-view loop a → v (veiled) → b → a: Tab from a must land on b.
+            let a = NSTextField(frame: NSRect(x: 10, y: 10, width: 80, height: 22))
+            let b = NSTextField(frame: NSRect(x: 100, y: 10, width: 80, height: 22))
+            let v = NSTextField(frame: NSRect(x: 10, y: 40, width: 80, height: 22))
+            shownRoot.addSubview(a); shownRoot.addSubview(b); veiledRoot.addSubview(v)
+            defer { a.removeFromSuperview(); b.removeFromSuperview(); v.removeFromSuperview() }
+            a.nextKeyView = v; v.nextKeyView = b; b.nextKeyView = a
+            #expect(v.canBecomeKeyView, "the veiled field can't become key view: the loop case proves nothing")
+            h.window.makeFirstResponder(a); h.pump(0)
+            #expect(owner(h.window.firstResponder) === a, "could not focus the shown field")
+            h.window.selectNextKeyView(nil); h.pump(0)
+            let tabbed = owner(h.window.firstResponder)
+            #expect(tabbed === b, "Tab from a crossed into the veiled screen or got lost: \(String(describing: tabbed.map { type(of: $0) }))")
+            print("veiled focus guard: forced → \(String(describing: after.map { type(of: $0) })), Tab a → \(tabbed === b ? "b (skipped the veiled field)" : String(describing: tabbed.map { type(of: $0) }))")
         }
     }
 }

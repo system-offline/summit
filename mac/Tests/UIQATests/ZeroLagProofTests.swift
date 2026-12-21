@@ -171,12 +171,9 @@ final class ZLRun {
     // switch, playlists scroll, search + sync + tree switch). In: tagging typing 13.2, perform knob drag 13.0 (new).
     // [int] c8 (agent/int c41983c: soft hide + pinned layout engine + Prewarm; load 31-35): only what failed is kept.
     static let known: [String] = [
-        "controllers scroll", "controllers switch", "lighting scroll", "lighting switch", "lighting typing",
-        "liked switch", "map switch", "perform scroll", "perform switch", "playlists context menu",
-        // [int] Typing: aklower's KeyLoop (948ac2b) passes them all; kept for one integrated SUMMIT_ZEROLAG_STRICT run.
-        "controllers typing", "discover typing", "downloads typing", "library typing", "liked typing", "map typing",
-        "perform typing", "playlists typing", "search typing", "settings typing", "sync typing", "tagging typing",
-        "tree typing",
+        // [int] c10 strict (agent/int 166f4c8, layer veil + KeyLoop; load 21-31): only what failed. Every typing
+        // scenario passed strict: removed.
+        "controllers switch", "liked scroll", "library scroll", "map switch", "perform switch", "playlists scroll",
     ]
 
     static func payload() throws -> LibraryPayload {
@@ -339,6 +336,7 @@ final class ZLRun {
         }
         let dir = writeReport()
         let failed = rows.filter { !$0.pass }
+        print("zerolag: beeps (silenced) \(Beep.count)" + Beep.log.prefix(12).map { "\n  " + $0 }.joined())
         print("zerolag: \(rows.count) scenarios, \(failed.count) failed; \(UIQAEnv.load), at start \(String(format: "%.1f", load0)); report: \(dir)")
         // [int] Ahead-of-time steps that ran while the scenarios were measured (should be none: the queue drains first).
         let during = Prewarm.log.dropFirst(prewarmLogAtWalk)
