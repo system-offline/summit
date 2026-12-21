@@ -47,36 +47,21 @@ import SwiftUI
 
 /// The SwiftUI `Typo` fonts as NSFonts (cached).
 @MainActor enum PKFont {
-    private static var cache: [String: NSFont] = [:]
-    private static func cached(_ k: String, _ make: () -> NSFont) -> NSFont {
-        if let f = cache[k] { return f }
-        let f = make(); cache[k] = f; return f
-    }
-    /// `Typo.label(size)`: Exo 2 semibold.
-    /// SwiftUI draws `.custom(name, size:)` at the size rounded to a whole point (9.5 → 10, 10.5 → 11, 11.5 → 12; the
-    /// PK_METRICS test measures it), so the kit does the same: `Typo.body(10.5)` and `PKFont.body(10.5)` match.
-    static func ui(_ s: CGFloat) -> CGFloat { s.rounded(.toNearestOrAwayFromZero) }
-    static func label(_ s: CGFloat) -> NSFont { let s = ui(s); return cached("l\(s)") { variable("Exo 2", s, 600) ?? Typo.nsLabel(s) } }
+    /// `Typo.label(size)`: Exo 2 semibold. All PK fonts come from `Typo.nsFont` (whole points like SwiftUI's
+    /// `.custom(_:size:)`, wght / opsz axes): one implementation for every AppKit port.
+    static func label(_ s: CGFloat) -> NSFont { Typo.nsLabel(s) }
     /// `Typo.body(size, weight)`: Inter.
-    static func body(_ s: CGFloat, _ w: NSFont.Weight = .regular) -> NSFont {
-        let s = ui(s)
-        return cached("b\(s)\(w.rawValue)") {
-            let wght: CGFloat = w == .semibold ? 600 : w == .medium ? 500 : w == .bold ? 700 : 400
-            return variable("Inter", s, wght) ?? Typo.nsBody(s, weight: w)
-        }
-    }
-    /// A variable font at a `wght` axis value (SwiftUI's `.weight(.semibold)` on a custom variable font is wght 600;
-    /// NSFont's weight trait picks a heavier instance).
+    static func body(_ s: CGFloat, _ w: NSFont.Weight = .regular) -> NSFont { Typo.nsBody(s, weight: w) }
+    /// A variable font at a `wght` axis value (SwiftUI's `.weight(.semibold)` on a custom variable font is wght 600).
     static func variable(_ family: String, _ size: CGFloat, _ wght: CGFloat) -> NSFont? {
         guard NSFont(name: family, size: size) != nil else { return nil }
-        // [akplaylists] The shared helper (wght + opsz axes, whole points like SwiftUI's `.custom(_:size:)`).
         let w: NSFont.Weight = wght < 350 ? .light : wght < 450 ? .regular : wght < 550 ? .medium : wght < 650 ? .semibold : .bold
         return Typo.nsFont(family, size, weight: w)
     }
     /// `Typo.mono(size)`: Inter with monospaced digits.
-    static func mono(_ s: CGFloat) -> NSFont { LiveFont.mono(ui(s)) }
+    static func mono(_ s: CGFloat) -> NSFont { Typo.nsMono(s) }
     /// `Typo.display(size)`: Michroma.
-    static func display(_ s: CGFloat) -> NSFont { cached("d\(s)") { Typo.nsDisplay(s) } }
+    static func display(_ s: CGFloat) -> NSFont { Typo.nsDisplay(s) }
     /// SF Symbols at a point size and weight (`.font(.system(size:weight:))`).
     static func symbol(_ name: String, _ size: CGFloat, _ w: NSFont.Weight = .semibold) -> NSImage? {
         let k = "sym|\(name)|\(size)|\(w.rawValue)"

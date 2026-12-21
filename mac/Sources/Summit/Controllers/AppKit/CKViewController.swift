@@ -25,6 +25,8 @@ extension ShellScreens {
     private var escMonitor: Any?
     private var sheet: NSViewController?
     /// Each idle build step's duration (ms), for the prebuild test.
+    /// The first show's parts (tests).
+    static var showMs: [String] = []
     static var stepMs: [Double] = []
 
     init(app: AppModel) {
@@ -148,10 +150,12 @@ extension ShellScreens {
 
     func shellScreenDidShow() {
         shown = true
-        finishBuild()
-        model.appear()
-        root.syncTab()
-        root.active = true
+        var t = CACurrentMediaTime()
+        func lap(_ n: String) { let x = CACurrentMediaTime(); if Self.showMs.count < 40 { Self.showMs.append("\(n) \(String(format: "%.2f", (x - t) * 1000))") }; t = x }
+        finishBuild(); lap("finish")
+        model.appear(); lap("appear")
+        root.syncTab(); lap("tab")
+        root.active = true; lap("active")
         escMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             // `.onExitCommand`: Esc cancels learning (unless a text field takes it).
             guard e.keyCode == 53, let self, self.root.active, self.model.learning != nil,
@@ -404,7 +408,7 @@ extension ShellScreens {
     private let rbTitle = CK.caps(CtlS.rekordbox, 9.5)
     private let rbHelp = CKWrap(CtlS.rekordboxHelp, font: PKFont.body(10.5), color: PKColor.faint)
     private let rbMissing = CKWrap(CtlS.rekordboxMissing, font: PKFont.body(10.5), color: PKColor.faint)
-    let filter = FlatSearchBox(prompt: CtlS.filter)
+    let filter = FlatSearchBox(prompt: CtlS.filter, style: .outlined(fontSize: 11.5))
     private var files: [CKFileRow] = []
     private var rbFilter = ""
     private var lastWidth: CGFloat = 0

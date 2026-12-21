@@ -46,7 +46,15 @@ import SwiftUI
         set { setText(newValue) }
     }
 
-    public init(prompt: String) {
+    /// [akdecks] The look. `.flat`: FlatSearchField's (glass, tint, underline, clear button). `.outlined(fontSize)`: the
+    /// plain filter field (NativeTextField in a 1 pt `Tokens.line` rounded rect, `Tokens.radius`, 6 pt padding; no
+    /// glass, tint, underline or clear button), e.g. Controllers' rekordbox filter.
+    public enum Style: Equatable { case flat, outlined(fontSize: CGFloat) }
+    public let style: Style
+    private var fontSize: CGFloat { if case .outlined(let f) = style { f } else { 12.5 } }
+
+    public init(prompt: String, style: Style = .flat) {
+        self.style = style
         super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 28))
         wantsLayer = true
         glass.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
@@ -56,7 +64,7 @@ import SwiftUI
         field.isBezeled = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = Typo.nsBody(12.5)
+        field.font = Typo.nsBody(fontSize)
         field.textColor = NSTokens.text
         field.cell?.isScrollable = true
         field.cell?.wraps = false
@@ -80,8 +88,15 @@ import SwiftUI
         clear.toolTip = "Clear"
         clear.setAccessibilityLabel("Clear")
         clear.refusesFirstResponder = true
-        [glass, field, clear].forEach(addSubview)
-        layer?.addSublayer(underline)
+        if style == .flat {
+            [glass, field, clear].forEach(addSubview)
+            layer?.addSublayer(underline)
+        } else {
+            addSubview(field)
+            clear.isHidden = true
+            layer?.borderWidth = 1
+            layer?.cornerRadius = Tokens.radius
+        }
         refresh()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -91,7 +106,7 @@ import SwiftUI
 
     public func setPrompt(_ prompt: String) {
         // As SwiftUI's TextField drew FlatSearchField's prompt (placeholder colour, not the style's).
-        field.placeholderAttributedString = NSAttributedString(string: prompt, attributes: [.foregroundColor: NSColor.placeholderTextColor, .font: Typo.nsBody(12.5)])
+        field.placeholderAttributedString = NSAttributedString(string: prompt, attributes: [.foregroundColor: NSColor.placeholderTextColor, .font: Typo.nsBody(fontSize)])
         field.setAccessibilityPlaceholderValue(prompt)
         field.setAccessibilityLabel(prompt)
     }
@@ -130,6 +145,12 @@ import SwiftUI
     }
     private func placeSubviews() {
         let h = bounds.height
+        if style != .flat {
+            // NativeTextField's text sat 6 pt in; NSSearchField's cell insets 2 pt more (and 1 pt lower).
+            let fh = FlatSearchBox.fieldHeight(fontSize)
+            field.frame = CGRect(x: 4, y: ((h - fh) / 2 - 1).rounded(.down), width: max(0, bounds.width - 8), height: fh)
+            return
+        }
         glass.frame = CGRect(x: 8, y: (h - 14) / 2, width: 13, height: 14)
         let clearW: CGFloat = clear.isHidden ? 0 : 17
         clear.frame = CGRect(x: bounds.width - 8 - 13, y: (h - 14) / 2, width: 13, height: 14)
@@ -141,10 +162,15 @@ import SwiftUI
         CATransaction.commit()
     }
     /// One line of Inter 12.5 (as the NSTextField it replaces measured itself).
-    static let fieldHeight: CGFloat = {
-        let t = NSTextField(labelWithString: "Ag"); t.font = Typo.nsBody(12.5); t.isBordered = false; t.isBezeled = false
-        return ceil(t.intrinsicContentSize.height)
-    }()
+    static let fieldHeight: CGFloat = fieldHeight(12.5)
+    private static var heights: [CGFloat: CGFloat] = [:]
+    static func fieldHeight(_ size: CGFloat) -> CGFloat {
+        if let h = heights[size] { return h }
+        let t = NSTextField(labelWithString: "Ag"); t.font = Typo.nsBody(size); t.isBordered = false; t.isBezeled = false
+        let h = ceil(t.intrinsicContentSize.height)
+        heights[size] = h
+        return h
+    }
 
     func setFocused(_ f: Bool) {
         guard f != isFocused else { return }
@@ -155,6 +181,11 @@ import SwiftUI
 
     func refresh() {
         CATransaction.begin(); CATransaction.setDisableActions(true)
+        if style != .flat {
+            layer?.borderColor = NSTokens.line.cgColor
+            CATransaction.commit()
+            return
+        }
         glass.contentTintColor = isFocused ? NSTokens.tube : NSTokens.faint
         layer?.backgroundColor = NSColor(Tokens.tint(isFocused ? 0.05 : 0.03)).cgColor
         underline.backgroundColor = (isFocused ? NSTokens.sign : NSTokens.line).cgColor

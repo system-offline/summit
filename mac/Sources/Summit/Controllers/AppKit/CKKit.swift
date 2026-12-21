@@ -8,12 +8,7 @@ import SummitUI
 
 @MainActor enum CK {
     /// `Typo.mono(size)`: Inter with monospaced digits, at SwiftUI's whole-point size.
-    static func mono(_ s: CGFloat) -> NSFont {
-        let s = PKFont.ui(s)
-        if let f = monos[s] { return f }
-        let f = Typo.nsMono(s); monos[s] = f; return f
-    }
-    private static var monos: [CGFloat: NSFont] = [:]
+    static func mono(_ s: CGFloat) -> NSFont { Typo.nsMono(s) }
     /// `Text(s).labelStyle(size, color:)`: Exo 2 semibold, upper case, tracking 1.4.
     static func caps(_ s: String, _ size: CGFloat, _ color: NSColor? = nil) -> PKLabel {
         PKLabel(s.uppercased(), font: PKFont.label(size), color: color ?? PKColor.muted, kern: 1.4)

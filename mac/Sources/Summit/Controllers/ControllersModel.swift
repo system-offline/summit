@@ -74,9 +74,13 @@ final class CtlModel {
     /// [akdecks] Reads the function list, maps and rekordbox's map list in the background before the first visit (the
     /// AppKit screen's idle build), so the first show has its rows. No timer, no engine state.
     func preload() {
-        guard actions.isEmpty else { return }
-        loadInBackground()
+        // [akdecks] Everything the screen shows is read and applied while it is still hidden (the idle build), so the
+        // first show applies nothing: appear's own reads find the same data (or the engine's change counter unmoved).
+        if actions.isEmpty { loadInBackground() }
+        preloading = true
+        pollInBackground()
     }
+    private var preloading = false
 
     /// Snapshots only (`SUMMIT_CONTROLLERS_DEMO=midi|link` with `--snapshot controllers`): a null engine with a few
     /// controller messages fed in, or the simulated Pro DJ Link rig, so the screen can be checked without hardware.
@@ -205,9 +209,10 @@ final class CtlModel {
 
     private func apply(_ r: PollRead) {
         pollInFlight = false
-        guard timer != nil else { return }   // hidden meanwhile
+        guard timer != nil || preloading else { return }   // hidden meanwhile
+        preloading = false
         if r.hadEngine, engine != nil {
-            if let e = r.error { error = e }
+            if let e = r.error, e != error { error = e }
             if let st = r.state {
                 if st != state { state = st }
                 if case .some(let m) = r.map, st.revision != lastRevision || map?.id != st.map.id {

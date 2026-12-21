@@ -41,6 +41,7 @@ extension UIQA {
             let root = try #require(h.window.contentView.flatMap { Self.find($0, CKRootView.self) })
             #expect(root.isHiddenOrHasHiddenAncestor)
 
+            CKViewController.showMs = []
             BodyProbe.on = true; BodyProbe.reset()
             defer { BodyProbe.on = false }
             let t0 = CACurrentMediaTime()
@@ -59,7 +60,7 @@ extension UIQA {
             }
             // the worst main-thread turn (one frame's work) of the first show
             let ms = frames.max() ?? 0
-            print("[ckshow] parts \(parts.joined(separator: ", "))")
+            print("[ckshow] parts \(parts.joined(separator: ", ")); didShow \(CKViewController.showMs)")
             h.pump(0.5)
             let bodies = BodyProbe.counts.filter { $0.key.contains("Controllers") }
             print("[ckshow] first show, worst turn \(String(format: "%.2f", ms)) ms (turns \(frames.map { String(format: "%.1f", $0) })), controllers bodies \(bodies)")
