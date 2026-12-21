@@ -23,6 +23,7 @@ struct PerformDeckButton: View {
     let action: () -> Void
 
     var body: some View {
+        let _ = { if PerfDebug.on { Self._printChanges() } }()
         Button {
             if let reason { onRefuse(reason) } else { action() }
         } label: {
@@ -156,3 +157,5 @@ struct PerformLEDKey: View {
             .performPress(pressed, scale: 0.93)
     }
 }
+
+enum PerfDebug { static let on = ProcessInfo.processInfo.environment["PERF_PRINTCHANGES"] != nil }

@@ -611,7 +611,7 @@ final class PerformLoadButtonsCell: NSTableCellView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        for d in 0..<4 {
+        for d in 0..<PerformModel.maxDecks {   // [perfui] not a literal 4
             let b = NSButton(title: performDeckLetter(d), target: nil, action: nil)
             b.isBordered = false
             b.font = .systemFont(ofSize: 10, weight: .bold)

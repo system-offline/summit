@@ -209,7 +209,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
             rects.append(PerformGPURect(SIMD4(x0, y0, x1, y1), c, kind: kind, uv: uv))
         }
 
-        let accent = SIMD4<Float>(hex: PerformColors.deck[deck])
+        let accent = SIMD4<Float>(hex: PerformColors.deck[max(deck, 0) % PerformColors.deck.count])
         let pad: Float = kind == .zoom ? 0 : 2 * s
         let laneTop = pad, laneH = H - 2 * pad
 
@@ -509,6 +509,7 @@ struct PerformWaveLane: NSViewRepresentable {
 
     func updateNSView(_ v: PerformWaveView, context: Context) {
         v.model = model
+        model.setSink(v, suspended: !context.environment.screenActive)   // [perfui] hidden kept-alive screen
         if v.toolTip != help { v.toolTip = help }
     }
 }
