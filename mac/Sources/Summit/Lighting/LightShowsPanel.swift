@@ -30,7 +30,7 @@ struct LightShowsPanel: View {
                 empty.frame(maxHeight: .infinity)
             } else {
                 // [aklight] an NSTableView: scrolls at the display rate (no per-row SwiftUI views / hover state)
-                LightShowsTable(rows: rows, version: rowsVersion)
+                LightShowsTable(rows: rows, version: rowsVersion, covered: LColorSets.shared.editorOpen || (LightModel.isSnapshot && m.sheetIDs != nil))
             }
             Hairline()   // [blocks2] blocks 19–20 in the room (LightBlocks2.swift)
             LB2PerceptionTest().padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)

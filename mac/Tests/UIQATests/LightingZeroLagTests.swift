@@ -158,6 +158,14 @@ extension UIQA {
             }
             walk(h.host)
         }
+        if ProcessInfo.processInfo.environment["LIGHT_EXP"]?.contains("nopopups") == true {
+            // experiment only: take the hidden Perform screen's SwiftUI pop-ups out of the window
+            func strip(_ v: NSView) {
+                if v is NSPopUpButton, String(describing: type(of: v)).contains("SwiftUI") { v.superview?.isHidden = true; v.removeFromSuperview(); return }
+                v.subviews.forEach(strip)
+            }
+            strip(h.host)
+        }
         let p = Probe(view: h.host)
         defer { p.stop() }
         var report: [String] = []
@@ -185,7 +193,17 @@ extension UIQA {
         phase("playing", 3)
 
         // 2. the shows list at speed
-        if let list = h.frame("light.shows.list"), let sv = Self.scrollView(in: h.host, at: list, height: size.height) {
+        let listSV = h.frame("light.shows.list").flatMap { Self.scrollView(in: h.host, at: $0, height: size.height) }
+        if ProcessInfo.processInfo.environment["LIGHT_EXP"]?.contains("reparent") == true, let sv = listSV,
+           let frameView = h.window.contentView?.superview {
+            // experiment only: the same scroll view outside the SwiftUI hierarchy
+            let r = sv.convert(sv.bounds, to: nil)
+            sv.removeFromSuperview()
+            sv.frame = frameView.convert(r, from: nil)
+            frameView.addSubview(sv)
+            h.pump(0.3)
+        }
+        if let sv = listSV {
             let maxY = (sv.documentView?.frame.height ?? 0) - sv.contentView.bounds.height
             var dir: CGFloat = 1
             phase("shows list scroll 4,800 pt/s (\(Int(maxY)) pt)", 3) {

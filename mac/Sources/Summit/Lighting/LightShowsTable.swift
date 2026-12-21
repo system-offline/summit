@@ -13,11 +13,13 @@ struct LightShowsTable: NSViewRepresentable {
     /// Changes whenever something a visible row shows changes (selection, show states, jobs, decks): the visible rows
     /// are refreshed in place, nothing is reloaded.
     let version: Int
+    /// Something SwiftUI draws over the panel is open (the colour set editor): the detached table hides under it.
+    var covered = false
     @Environment(AppModel.self) private var app
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeNSView(context: Context) -> NSScrollView {
+    func makeNSView(context: Context) -> LDetachedPlaceholder {
         let t = LightShowsTableView()
         t.headerView = nil
         t.style = .plain
@@ -54,10 +56,18 @@ struct LightShowsTable: NSViewRepresentable {
         context.coordinator.table = t
         context.coordinator.update(self)
         scroll.uiAnchor("light.shows.list")
-        return scroll
+        return LDetachedPlaceholder(scroll)
     }
 
-    func updateNSView(_ v: NSScrollView, context: Context) { context.coordinator.update(self) }
+    func updateNSView(_ v: LDetachedPlaceholder, context: Context) {
+        v.covered = covered
+        context.coordinator.update(self)
+    }
+
+    /// SwiftUI never asks the table for its size.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: LDetachedPlaceholder, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 300, height: proposal.height ?? 300)
+    }
 
     @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         var parent: LightShowsTable?
@@ -300,4 +310,71 @@ final class LightShowCell: NSView {
             NSTokens.lineSoft.setFill(); CGRect(x: 0, y: h - 1, width: w, height: 1).fill(using: .sourceOver)
         }
     }
+}
+
+/// [aklight] Keeps an AppKit subtree that changes layout at frame rate (a table tiling rows while it scrolls) out of
+/// SwiftUI's view hierarchy: SwiftUI places this empty placeholder; the content lives in the shell's AppKit container
+/// (KeptScreensHost.Container, above the screen's hosting view) at the placeholder's frame, shown while it is.
+/// Inside the hosting view every scroll step's tiling became a whole-window SwiftUI transaction (28–57 late frames
+/// scrolling the shows list at speed); outside it the same list scrolls with 0. Without a container (a view hosted on
+/// its own in a test) the content is embedded in the placeholder as usual.
+final class LDetachedPlaceholder: NSView {
+    let content: NSView
+    var covered = false { didSet { if covered != oldValue { sync() } } }
+    private weak var container: NSView?
+    private var tokens: [NSObjectProtocol] = []
+    private var kvo: [NSKeyValueObservation] = []
+
+    init(_ content: NSView) {
+        self.content = content
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+    override func hitTest(_ point: NSPoint) -> NSView? { container == nil ? super.hitTest(point) : nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        attach()
+    }
+    override func removeFromSuperview() { detach(); content.removeFromSuperview(); super.removeFromSuperview() }
+
+    private func detach() {
+        tokens.forEach(NotificationCenter.default.removeObserver); tokens = []
+        kvo = []
+    }
+
+    private func attach() {
+        detach()
+        guard window != nil else { content.removeFromSuperview(); container = nil; return }
+        var c: NSView? = superview
+        while let x = c, !(x is KeptScreensHost.Container) { c = x.superview }
+        container = c
+        guard let c else {
+            if content.superview !== self { content.frame = bounds; content.autoresizingMask = [.width, .height]; addSubview(content) }
+            return
+        }
+        content.autoresizingMask = []
+        if content.superview !== c { c.addSubview(content, positioned: .above, relativeTo: nil) }
+        var v: NSView? = self
+        while let x = v, x !== c {
+            x.postsFrameChangedNotifications = true
+            tokens.append(NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: x, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.sync() }
+            })
+            kvo.append(x.observe(\.isHidden) { [weak self] _, _ in MainActor.assumeIsolated { self?.sync() } })
+            v = x.superview
+        }
+        sync()
+    }
+
+    private func sync() {
+        guard let c = container, content.superview === c else { return }
+        let f = convert(bounds, to: c)
+        if content.frame != f { content.frame = f }
+        let hide = covered || window == nil || isHiddenOrHasHiddenAncestor
+        if content.isHidden != hide { content.isHidden = hide }
+    }
+    override func setFrameSize(_ s: NSSize) { super.setFrameSize(s); sync() }
+    override func setFrameOrigin(_ p: NSPoint) { super.setFrameOrigin(p); sync() }
 }
