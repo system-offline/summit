@@ -28,7 +28,7 @@ import SwiftUI
     func shellScreenDidHide() { screen?.setScreenActive(false) }
 }
 
-@MainActor final class LightScreenView: NSView, LDetachHost {
+@MainActor final class LightScreenView: NSView {
     private let model: AppModel
     private let router: Router
     private let state = LightRegionState()
@@ -46,17 +46,16 @@ import SwiftUI
     private let deckLine = ShellLine()
     /// Stage, timeline and status line (anchor `light.stageColumn`).
     private let column = LFlippedView()
-    private let stage = KeptHostingView(rootView: AnyView(EmptyView()))
+    /// The stage: AppKit (Metal view placed directly, strip and overlays as SwiftUI leaves at their own size).
+    private var stage: LightStageView!
     private let stageLine = ShellLine()
     private var timeline: KeptHostingView?
     private let timelineLine = ShellLine()
     private var status: KeptHostingView?
-    private var panel: KeptHostingView?
+    private var panel: LightPanelView?
     private let divider = LightPanelDividerView()
     private let logic = KeptHostingView(rootView: AnyView(EmptyView()))
     private let overlay = KeptHostingView(rootView: AnyView(EmptyView()))
-    /// Detached AppKit content (the Light shows table): above the regions, under the overlay.
-    private let detached = LFlippedView()
 
     private var observation: ShellObservation?
     private var defaultsToken: NSObjectProtocol?
@@ -76,6 +75,9 @@ import SwiftUI
     /// The panel width while the divider is dragged (nil = the stored one).
     private var livePanel: Double?
     private var overlayShown = false
+    /// The column width the timeline and status line were given (see `relayout`).
+    private var colApplied: CGFloat?
+    private var colSettle = 0
     /// The control bar gets its root on the pass after the stage's (first visit).
     private var barBuilt = false
     /// UI QA: each region's build + first layout on the first visit (ms).
@@ -92,17 +94,18 @@ import SwiftUI
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = NSTokens.bg.cgColor
-        for h in [error, stage, logic, overlay] { prepare(h) }
-        detached.wantsLayer = false
+        for h in [error, logic, overlay] { prepare(h) }
         addSubview(barLine)
         addSubview(error); addSubview(errorLine)
         addSubview(deckLine)
         addSubview(column)
+        stage = LightStageView(wrap: { [weak self] v in self?.wrap(v) ?? v })
         column.addSubview(stage); column.addSubview(stageLine); column.addSubview(timelineLine)
         column.uiAnchor("light.stageColumn")
+        column.wantsLayer = true
+        column.layer?.masksToBounds = true   // the timeline / status keep their width while the divider moves
         addSubview(divider)
         addSubview(logic)
-        addSubview(detached)
         addSubview(overlay)
         error.isHidden = true; errorLine.isHidden = true
         overlay.isHidden = true
@@ -113,12 +116,12 @@ import SwiftUI
         divider.setLive = { [weak self] w in self?.livePanel = w; self?.relayout() }
         divider.commit = { [weak self] w in
             self?.livePanel = nil
+            self?.colApplied = nil
             UserDefaults.standard.set(w, forKey: "light.panelWidth")   // once, at the end of the drag (or 0 = reset)
             self?.relayout()
         }
 
         // The stage and the screen's behaviour first; the other regions on the next passes (`buildRest`).
-        stage.rootView = wrap(LightStageArea())
         logic.rootView = wrap(Color.clear.frame(width: 1, height: 1)
             .background(LightDisplayLinkHost().frame(width: 1, height: 1))
             .modifier(LightScreenLogic()))
@@ -150,7 +153,7 @@ import SwiftUI
         guard !on else { return }
         let was = isHidden
         isHidden = false
-        for h in [stage, timeline, status, panel, logic, videos] as [KeptHostingView?] {
+        for h in [stage, timeline, status, panel, logic, videos] as [NSView?] {
             guard let h, !h.isHidden else { continue }
             h.layoutSubtreeIfNeeded()
         }
@@ -183,7 +186,13 @@ import SwiftUI
             }),
             ("status", { s in s.status = s.region(in: s.column); s.setRoot(s.status); return s.status }),
             ("timeline", { s in s.timeline = s.region(in: s.column); s.setRoot(s.timeline); return s.timeline }),
-            ("panel", { s in s.panel = s.region(below: s.divider); s.setRoot(s.panel); return s.panel }),
+            ("panel", { s in
+                let p = LightPanelView(app: s.model, wrap: { [weak s] v in s?.wrap(v) ?? v })
+                s.addSubview(p, positioned: .below, relativeTo: s.divider)
+                s.panel = p
+                if let c = s.sizeClass { p.narrow = c.narrow }
+                return nil
+            }),
         ]
         func run(_ i: Int) {
             guard i < steps.count else { return }
@@ -244,7 +253,7 @@ import SwiftUI
             h.rootView = wrap(LightStatusLine(narrow: narrow)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped()
                 .uiAnchor("light.status"))
-        } else if h === panel { h.rootView = wrap(LightSidePanel(narrow: narrow).uiAnchor("light.panel")) }
+        }
     }
 
     /// Frames from the size class and the few observed inputs; new region roots only when the size class changes.
@@ -261,7 +270,8 @@ import SwiftUI
         let narrow = size.width < 1000, short = size.height < 640
         if sizeClass == nil || sizeClass! != (narrow, short, size.width) {
             sizeClass = (narrow, short, size.width)
-            for h in [timeline, status, panel] { setRoot(h) }
+            for h in [timeline, status] { setRoot(h) }
+            panel?.narrow = narrow
         }
         if k.error != old?.error || k.size.width != old?.size.width {
             if let e = k.error {
@@ -284,7 +294,7 @@ import SwiftUI
         set(bar, CGRect(x: 0, y: 0, width: W, height: hb)); y = hb
         set(barLine, CGRect(x: 0, y: y, width: W, height: 1)); y += 1
 
-        let rest: [NSView?] = [error, errorLine, decks, deckLine, column, divider, panel, detached]
+        let rest: [NSView?] = [error, errorLine, decks, deckLine, column, divider, panel]
         if isVideos {
             if videos == nil {
                 let h = KeptHostingView(rootView: wrap(SVPVideosView()))
@@ -298,7 +308,7 @@ import SwiftUI
             return
         }
         videos?.isHidden = true
-        for v in [decks, deckLine, column, divider, panel, detached] as [NSView?] { v?.isHidden = false }
+        for v in [decks, deckLine, column, divider, panel] as [NSView?] { v?.isHidden = false }
 
         let hasError = k.error != nil
         error.isHidden = !hasError; errorLine.isHidden = !hasError
@@ -316,17 +326,30 @@ import SwiftUI
         set(column, CGRect(x: 0, y: y, width: colW, height: colH))
         set(divider, CGRect(x: colW - 3, y: y, width: 7, height: colH))
         set(panel, CGRect(x: colW + 1, y: y, width: pw, height: colH))
-        set(detached, bounds)
+        panel?.live = livePanel != nil
 
         let ht = LightScreenLayout.timelineHeight(short: short), hs = LightScreenLayout.statusHeight
         let hStage = max(0, colH - 1 - ht - 1 - hs)
         set(stage, CGRect(x: 0, y: 0, width: colW, height: hStage))
         set(stageLine, CGRect(x: 0, y: hStage, width: colW, height: 1))
-        set(timeline, CGRect(x: 0, y: hStage + 1, width: colW, height: ht))
+        // The timeline and the status line are SwiftUI sized by the column's width: while the divider is dragged they
+        // keep theirs (the column clips) and take the new one when the drag pauses (0.12 s) or ends.
+        if colApplied != colW {
+            if livePanel == nil || colApplied == nil { colApplied = colW } else {
+                colSettle += 1
+                let n = colSettle
+                ShellRunLoop.after(0.12) { [weak self] in
+                    guard let self, self.colSettle == n else { return }
+                    self.colApplied = nil; self.key = nil; self.relayout()
+                }
+            }
+        }
+        let tw = colApplied ?? colW
+        set(timeline, CGRect(x: 0, y: hStage + 1, width: tw, height: ht))
         set(timelineLine, CGRect(x: 0, y: hStage + 1 + ht, width: colW, height: 1))
-        set(status, CGRect(x: 0, y: hStage + 2 + ht, width: colW, height: hs))
+        set(status, CGRect(x: 0, y: hStage + 2 + ht, width: tw, height: hs))
         if Self.trace {
-            for (n, v) in [("bar", bar), ("decks", decks), ("stage", stage), ("timeline", timeline), ("status", status), ("panel", panel), ("detached", detached)] as [(String, NSView?)] {
+            for (n, v) in [("bar", bar), ("decks", decks), ("stage", stage), ("timeline", timeline), ("status", status), ("panel", panel)] as [(String, NSView?)] {
                 guard let v else { continue }
                 let t0 = CACurrentMediaTime()
                 v.layoutSubtreeIfNeeded()
@@ -344,8 +367,6 @@ import SwiftUI
         overlay.isHidden = !on
     }
 
-    // MARK: LDetachHost
-    var detachedView: NSView { detached }
 }
 
 /// A flipped plain container (regions are placed top-down). Passes clicks through where it has no subview.
@@ -355,11 +376,6 @@ final class LFlippedView: NSView {
         let v = super.hitTest(point)
         return v === self ? nil : v
     }
-}
-
-/// [aklight] Where `LDetachedPlaceholder` puts its content (an AppKit screen; else the kept screens' container).
-@MainActor protocol LDetachHost: NSView {
-    var detachedView: NSView { get }
 }
 
 /// [aklight] Shown / hidden for every region of an AppKit screen.

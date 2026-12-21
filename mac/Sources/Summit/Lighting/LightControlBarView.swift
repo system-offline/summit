@@ -240,8 +240,9 @@ extension PKLabel {
         return b
     }
     static func update(_ b: LPopUpButton, title: String, sizedFor: [String] = [], symbol: String? = nil, help: String? = nil, a11y: String? = nil,
-                       items: @escaping @MainActor () -> [NSMenuItem]) {
+                       itemsKey: AnyHashable? = nil, items: @escaping @MainActor () -> [NSMenuItem]) {
         b.build = items
+        b.setItemsKey(itemsKey)   // [aklight] items prebuilt while idle; opening reuses them while the key holds
         b.set(title: title, font: .systemFont(ofSize: NSFont.systemFontSize), color: NSTokens.sign, sizedFor: sizedFor, symbol: symbol)
         if b.toolTip != help { b.toolTip = help }
         b.setAccessibilityLabel(a11y ?? title)
@@ -596,7 +597,8 @@ extension PKLabel {
         variant = v
         let cs = LColorSets.shared
         let name = LColorSetControl.short(cs.currentSet?.name ?? L("cs.noneS", en: "None"), v.nameChars)
-        LPopUp.update(popup, title: name, a11y: L("cs.colours", en: "Colours")) {
+        LPopUp.update(popup, title: name, a11y: L("cs.colours", en: "Colours"),
+                      itemsKey: AnyHashable([cs.activeSet] + cs.sets.flatMap { [$0.id, $0.name] })) {
             let cs = LColorSets.shared
             var r = [LMenu.item((cs.activeSet.isEmpty ? "✓  " : "    ") + L("cs.none", en: "None: each show's own colours")) { cs.choose(nil) }]
             if !cs.sets.isEmpty { r.append(LMenu.divider) }
@@ -769,7 +771,7 @@ extension LPopUp {
             if !m.isOn { return L("light.out.help.off", en: "Opens when Lighting is turned on.") }
             return m.outputOK ? L("light.out.help.ok", en: "Sending DMX") : L("light.out.help.wait", en: "Connecting…")
         }()
-        LPopUp.update(popup, title: LightNames.output(m.output), help: help) { Self.items() }
+        LPopUp.update(popup, title: LightNames.output(m.output), help: help, itemsKey: Self.itemsKey()) { Self.items() }
         let dc: NSColor = m.output == .none || !m.isOn ? PKColor.faint : m.outputError != nil ? PKColor.danger : m.outputOK ? PKColor.green : PKColor.tube
         CATransaction.begin(); CATransaction.setDisableActions(true)
         dot.backgroundColor = dc.cgColor; dot.shadowColor = dc.cgColor
@@ -789,6 +791,12 @@ extension LPopUp {
     }
 
     private static func item(_ t: String, _ on: Bool, _ run: @escaping @MainActor () -> Void) -> NSMenuItem { LMenu.item(t + (on ? "  ✓" : ""), run) }
+    /// What the Output menu shows (its items are rebuilt only when this changes).
+    private static func itemsKey() -> AnyHashable {
+        let m = LightModel.shared
+        return AnyHashable([LightNames.output(m.output), "\(m.output)"] + m.controlOnes.map { "\($0.model)|\($0.serial ?? "")" } + ["|"] + m.serialPorts)
+    }
+
     private static func items() -> [NSMenuItem] {
         let m = LightModel.shared
         var r: [NSMenuItem] = [

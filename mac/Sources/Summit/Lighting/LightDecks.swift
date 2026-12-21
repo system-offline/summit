@@ -25,48 +25,6 @@ struct LightDeckRow: NSViewRepresentable {
     }
 }
 
-/// Track browser: playlist menu + Perform's browser (search, Matches, A/B load buttons, drag to a deck,
-/// double-click loads the free deck and plays it if nothing is playing).
-struct LightBrowser: View {
-    @Environment(PlaylistStore.self) private var playlists
-    @State private var state = PerformBrowserState()
-    private var model: PerformModel { PerformModel.shared }
-
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        VStack(spacing: 0) {
-            HStack(spacing: Tokens.s2) {
-                Image(systemName: "music.note.list").font(.system(size: 11)).foregroundStyle(Tokens.muted)
-                // [aklight] native pull-down; the playlists are listed (and sorted) only when it opens
-                LNativePopUp(title: sourceTitle, help: L("light.br.src.help", en: "Browse a playlist"), items: {
-                    let st = state
-                    return [LMenu.item(L("light.br.all", en: "All tracks")) { st.source = .all },
-                            LMenu.item(L("light.br.liked", en: "Liked")) { st.source = .liked }, LMenu.divider]
-                        + sortedPlaylists.map { p, label in LMenu.item(label) { st.source = .playlist(p.id) } }
-                })
-                .fixedSize()
-                Spacer()
-            }
-            .padding(.horizontal, Tokens.s3)
-            .frame(height: 32)
-            Hairline(color: Tokens.lineSoft)
-            PerformBrowserPane(model: model, state: state, playOnActivate: true, showTitle: false)   // [fixperf] the menu above names the list
-        }
-    }
-
-    /// [aklight] Sorted once per change of the playlists (the menu opens without sorting 200 names first).
-    private var sortedPlaylists: [(Playlist, String)] { LightBrowserPlaylists.sorted(playlists) }
-
-    private var sourceTitle: String {
-        switch state.source {
-        case .all: L("light.br.all", en: "All tracks")
-        case .liked: L("light.br.liked", en: "Liked")
-        case .playlist(let id): playlists.playlist(id)?.name ?? "?"
-        case .rekordbox(let k): k
-        }
-    }
-}
-
 /// Drives Perform's display link from the Lighting screen without stealing it: attaches only when nothing drives it
 /// (e.g. Perform isn't on screen), detaches only what it attached, and re-attaches if another screen let go (Lighting
 /// in a detached window while Perform closes in the main one).
@@ -108,24 +66,5 @@ struct LightDisplayLinkHost: NSViewRepresentable {
             attached = true
         }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    }
-}
-
-/// [aklight] The browser menu's playlists, sorted by path, cached until the playlists or folders change.
-@MainActor enum LightBrowserPlaylists {
-    private static var key: Int?
-    private static var cache: [(Playlist, String)] = []
-    static func sorted(_ store: PlaylistStore) -> [(Playlist, String)] {
-        var h = Hasher()
-        h.combine(store.playlists.count); h.combine(store.folders.count)
-        for p in store.playlists { h.combine(p.id); h.combine(p.name); h.combine(p.folder); h.combine(p.kind) }
-        for f in store.folders { h.combine(f.id); h.combine(f.name); h.combine(f.parent) }
-        let k = h.finalize()
-        if k == key { return cache }
-        cache = store.playlists.filter { $0.kind == "playlist" }
-            .map { p in (p, (store.path(of: p.folder) + [p.name]).joined(separator: " › ")) }
-            .sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
-        key = k
-        return cache
     }
 }

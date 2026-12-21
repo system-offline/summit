@@ -13,83 +13,86 @@ struct LightShowsTable: NSViewRepresentable {
     /// Changes whenever something a visible row shows changes (selection, show states, jobs, decks): the visible rows
     /// are refreshed in place, nothing is reloaded.
     let version: Int
-    /// Something SwiftUI draws over the panel is open (the colour set editor): the detached table hides under it.
-    var covered = false
     @Environment(AppModel.self) private var app
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> LightShowsTableController { LightShowsTableController() }
 
-    func makeNSView(context: Context) -> LDetachedPlaceholder {
-        let t = LightShowsTableView()
-        t.headerView = nil
-        t.style = .plain
-        t.rowHeight = 38
-        t.intercellSpacing = .zero
-        t.backgroundColor = .clear
-        t.focusRingType = .none
-        t.selectionHighlightStyle = .none
-        t.allowsEmptySelection = true
-        t.appearance = NSAppearance(named: .darkAqua)
-        let col = NSTableColumn(identifier: .init("s"))
-        col.resizingMask = .autoresizingMask
-        t.addTableColumn(col)
-        t.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        t.dataSource = context.coordinator
-        t.delegate = context.coordinator
-        t.target = context.coordinator
-        t.action = #selector(Coordinator.click)
-        t.doubleAction = #selector(Coordinator.doubleClick)
-        t.setDraggingSourceOperationMask(.copy, forLocal: true)
-        t.setDraggingSourceOperationMask(.copy, forLocal: false)
-        // [menus] the track menu, built when it opens (clickedRow is the row right-clicked)
-        t.menu = SummitMenu.lazy { [weak c = context.coordinator] in c?.menuItems() ?? [] }
-        t.toolTip = L("light.row.help", en: "Click to see its show · double-click to load it on a free deck · right-click to generate")
-        t.setAccessibilityLabel(L("light.shows", en: "Light shows"))
-        let scroll = NSScrollView()
-        scroll.documentView = t
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.scrollerStyle = .overlay
-        scroll.drawsBackground = false
-        scroll.appearance = NSAppearance(named: .darkAqua)
-        t.hoverChanged = { [weak c = context.coordinator] old, new in c?.hoverMoved(old, new) }
-        context.coordinator.table = t
-        context.coordinator.update(self)
-        scroll.uiAnchor("light.shows.list")
-        return LDetachedPlaceholder(scroll)
+    func makeNSView(context: Context) -> NSScrollView {
+        context.coordinator.app = app
+        context.coordinator.update(rows: rows, version: version)
+        return context.coordinator.scroll
     }
 
-    func updateNSView(_ v: LDetachedPlaceholder, context: Context) {
-        v.covered = covered
-        context.coordinator.update(self)
+    func updateNSView(_ v: NSScrollView, context: Context) {
+        context.coordinator.app = app
+        context.coordinator.update(rows: rows, version: version)
     }
 
     /// SwiftUI never asks the table for its size.
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: LDetachedPlaceholder, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
         CGSize(width: proposal.width ?? 300, height: proposal.height ?? 300)
     }
+}
 
-    @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-        var parent: LightShowsTable?
-        weak var table: LightShowsTableView?
+/// [aklight] The Light shows table and its rows: placed directly by the AppKit Lighting screen (`LightPanelView`), or
+/// hosted by `LightShowsTable` in the SwiftUI composition.
+@MainActor final class LightShowsTableController: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+        weak var app: AppModel?
+        let table = LightShowsTableView()
+        let scroll = NSScrollView()
         var rows: [Track] = []
         var ids: [String] = []
         var lastVersion = -1
         var centered = false
         private var m: LightModel { LightModel.shared }
 
-        func update(_ p: LightShowsTable) {
-            parent = p
-            guard let table else { return }
-            let newIDs = p.rows.map(\.id)
+        override init() {
+            super.init()
+            let t = table
+            t.headerView = nil
+            t.style = .plain
+            t.rowHeight = 38
+            t.intercellSpacing = .zero
+            t.backgroundColor = .clear
+            t.focusRingType = .none
+            t.selectionHighlightStyle = .none
+            t.allowsEmptySelection = true
+            t.appearance = NSAppearance(named: .darkAqua)
+            let col = NSTableColumn(identifier: .init("s"))
+            col.resizingMask = .autoresizingMask
+            t.addTableColumn(col)
+            t.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+            t.dataSource = self
+            t.delegate = self
+            t.target = self
+            t.action = #selector(click)
+            t.doubleAction = #selector(doubleClick)
+            t.setDraggingSourceOperationMask(.copy, forLocal: true)
+            t.setDraggingSourceOperationMask(.copy, forLocal: false)
+            // [menus] the track menu, built when it opens (clickedRow is the row right-clicked)
+            t.menu = SummitMenu.lazy { [weak self] in self?.menuItems() ?? [] }
+            t.toolTip = L("light.row.help", en: "Click to see its show · double-click to load it on a free deck · right-click to generate")
+            t.setAccessibilityLabel(L("light.shows", en: "Light shows"))
+            scroll.documentView = t
+            scroll.hasVerticalScroller = true
+            scroll.autohidesScrollers = true
+            scroll.scrollerStyle = .overlay
+            scroll.drawsBackground = false
+            scroll.appearance = NSAppearance(named: .darkAqua)
+            t.hoverChanged = { [weak self] old, new in self?.hoverMoved(old, new) }
+            scroll.uiAnchor("light.shows.list")
+        }
+
+        func update(rows newRows: [Track], version: Int) {
+            let newIDs = newRows.map(\.id)
             if newIDs != ids {
-                rows = p.rows; ids = newIDs
+                rows = newRows; ids = newIDs
                 table.reloadData()
-            } else if p.version != lastVersion {
-                rows = p.rows
+            } else if version != lastVersion {
+                rows = newRows
                 refreshVisible()
             }
-            lastVersion = p.version
+            lastVersion = version
             if !centered, let s = m.selectedID, let r = ids.firstIndex(of: s) {
                 centered = true
                 center(r)
@@ -98,7 +101,7 @@ struct LightShowsTable: NSViewRepresentable {
 
         /// Re-sets the visible rows' cells and backgrounds (a few dozen at most), no reload.
         func refreshVisible() {
-            guard let t = table else { return }
+            let t = table
             let vis = t.rows(in: t.visibleRect)
             guard vis.length > 0 else { return }
             for r in vis.location..<min(rows.count, vis.location + vis.length) {
@@ -111,7 +114,7 @@ struct LightShowsTable: NSViewRepresentable {
         }
 
         func hoverMoved(_ old: Int, _ new: Int) {
-            guard let t = table else { return }
+            let t = table
             for r in [old, new] where r >= 0 && r < t.numberOfRows {
                 if let rv = t.rowView(atRow: r, makeIfNecessary: false) as? LightShowRowView { rv.hover = r == new; rv.needsDisplay = true }
             }
@@ -119,7 +122,7 @@ struct LightShowsTable: NSViewRepresentable {
 
         func center(_ row: Int) {
             DispatchQueue.main.async { [weak self] in
-                guard let t = self?.table, let clip = t.enclosingScrollView?.contentView, row < t.numberOfRows else { return }
+                guard let t = self?.table as NSTableView?, let clip = t.enclosingScrollView?.contentView, row < t.numberOfRows else { return }
                 let r = t.rect(ofRow: row)
                 let y = max(0, min(r.midY - clip.bounds.height / 2, t.bounds.height - clip.bounds.height))
                 clip.scroll(to: NSPoint(x: 0, y: y))
@@ -144,12 +147,14 @@ struct LightShowsTable: NSViewRepresentable {
         }
 
         @objc func click() {
-            guard let t = table, rows.indices.contains(t.clickedRow) else { return }
+            let t = table
+            guard rows.indices.contains(t.clickedRow) else { return }
             m.selectedID = rows[t.clickedRow].id
         }
 
         @objc func doubleClick() {
-            guard let t = table, rows.indices.contains(t.clickedRow) else { return }
+            let t = table
+            guard rows.indices.contains(t.clickedRow) else { return }
             PerformModel.shared.loadToFreeDeck(rows[t.clickedRow].id, play: true)
         }
 
@@ -161,10 +166,10 @@ struct LightShowsTable: NSViewRepresentable {
 
         // right-click: built when it opens, never observed while open
         func menuItems() -> [TrackMenuItem] {
-            guard let t = table, rows.indices.contains(t.clickedRow), let app = parent?.app else { return [] }
+            let t = table
+            guard rows.indices.contains(t.clickedRow), let app else { return [] }
             return app.trackMenu([rows[t.clickedRow].id])
         }
-    }
 }
 
 final class LightShowsTableView: NSTableView {
@@ -312,70 +317,3 @@ final class LightShowCell: NSView {
     }
 }
 
-/// [aklight] Keeps an AppKit subtree that changes layout at frame rate (a table tiling rows while it scrolls) out of
-/// SwiftUI's view hierarchy: SwiftUI places this empty placeholder; the content lives in the shell's AppKit container
-/// (KeptScreensHost.Container, above the screen's hosting view) at the placeholder's frame, shown while it is.
-/// Inside the hosting view every scroll step's tiling became a whole-window SwiftUI transaction (28–57 late frames
-/// scrolling the shows list at speed); outside it the same list scrolls with 0. Without a container (a view hosted on
-/// its own in a test) the content is embedded in the placeholder as usual.
-final class LDetachedPlaceholder: NSView {
-    let content: NSView
-    var covered = false { didSet { if covered != oldValue { sync() } } }
-    private weak var container: NSView?
-    private var tokens: [NSObjectProtocol] = []
-    private var kvo: [NSKeyValueObservation] = []
-
-    init(_ content: NSView) {
-        self.content = content
-        super.init(frame: .zero)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
-    override func hitTest(_ point: NSPoint) -> NSView? { container == nil ? super.hitTest(point) : nil }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        attach()
-    }
-    override func removeFromSuperview() { detach(); content.removeFromSuperview(); super.removeFromSuperview() }
-
-    private func detach() {
-        tokens.forEach(NotificationCenter.default.removeObserver); tokens = []
-        kvo = []
-    }
-
-    private func attach() {
-        detach()
-        guard window != nil else { content.removeFromSuperview(); container = nil; return }
-        var c: NSView? = superview
-        while let x = c, !(x is KeptScreensHost.Container), !(x is LDetachHost) { c = x.superview }
-        if let h = c as? LDetachHost { c = h.detachedView }   // [aklight] an AppKit screen: its layer for detached content
-        container = c
-        guard let c else {
-            if content.superview !== self { content.frame = bounds; content.autoresizingMask = [.width, .height]; addSubview(content) }
-            return
-        }
-        content.autoresizingMask = []
-        if content.superview !== c { c.addSubview(content, positioned: .above, relativeTo: nil) }
-        var v: NSView? = self
-        while let x = v, x !== c, x !== c.superview {
-            x.postsFrameChangedNotifications = true
-            tokens.append(NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: x, queue: nil) { [weak self] _ in
-                MainActor.assumeIsolated { self?.sync() }
-            })
-            kvo.append(x.observe(\.isHidden) { [weak self] _, _ in MainActor.assumeIsolated { self?.sync() } })
-            v = x.superview
-        }
-        sync()
-    }
-
-    private func sync() {
-        guard let c = container, content.superview === c else { return }
-        let f = convert(bounds, to: c)
-        if content.frame != f { content.frame = f }
-        let hide = covered || window == nil || isHiddenOrHasHiddenAncestor
-        if content.isHidden != hide { content.isHidden = hide }
-    }
-    override func setFrameSize(_ s: NSSize) { super.setFrameSize(s); sync() }
-    override func setFrameOrigin(_ p: NSPoint) { super.setFrameOrigin(p); sync() }
-}
