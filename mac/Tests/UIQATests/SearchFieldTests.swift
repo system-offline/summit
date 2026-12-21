@@ -121,7 +121,7 @@ extension UIQA {
             for s in screens {
                 app.router.go(s); h.pump(0.5)
                 h.window.makeFirstResponder(nil); h.pump(0.1)
-                guard let box = h.window.contentView.flatMap({ Self.findAll($0) })?.first(where: { $0.frame.width > 0 && $0.window != nil && !$0.isHiddenOrHasHiddenAncestor && $0.convert($0.bounds, to: nil).maxY > 900 }) else {
+                guard let box = h.window.contentView.flatMap({ Self.findAll($0) })?.first(where: { $0.frame.width > 0 && $0.window != nil && !$0.isHiddenOrVeiled && $0.convert($0.bounds, to: nil).maxY > 900 }) else {
                     rows.append("\(s.rawValue): no top-bar field"); continue
                 }
                 BodyProbe.on = true; BodyProbe.reset()

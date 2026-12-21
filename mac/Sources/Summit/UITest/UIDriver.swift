@@ -455,7 +455,7 @@ final class UIDriver {
 
     /// Visible tables, biggest first.
     func tables() -> [NSTableView] {
-        views(NSTableView.self).filter { $0.window != nil && !$0.isHiddenOrHasHiddenAncestor && $0.visibleRect.width > 20 }
+        views(NSTableView.self).filter { $0.window != nil && !$0.isHiddenOrVeiled && $0.visibleRect.width > 20 }
             .sorted { $0.visibleRect.width * $0.visibleRect.height > $1.visibleRect.width * $1.visibleRect.height }
     }
 

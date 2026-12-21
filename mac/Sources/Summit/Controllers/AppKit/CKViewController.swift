@@ -374,7 +374,7 @@ extension ShellScreens {
 
     // ⌘Z: undo the last learn / remove (only while shown, and not while a text field edits)
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
-        guard active, !isHiddenOrHasHiddenAncestor, e.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+        guard active, !isHiddenOrVeiled, e.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
               e.charactersIgnoringModifiers == "z", !(window?.firstResponder is NSText), !model.undoStack.isEmpty, tab == 0 else {
             return super.performKeyEquivalent(with: e)
         }
@@ -449,7 +449,7 @@ extension ShellScreens {
         sync(&builtinRows, model.builtin, deletable: false, active: activeID, audio: on)
         let rb = model.rekordboxFiles
         // While hidden (built ahead), at most 20 new rows per pass; the rest in the next Prewarm passes.
-        let hidden = isHiddenOrHasHiddenAncestor
+        let hidden = isHiddenOrVeiled
         var made = 0
         while files.count < rb.count, !hidden || made < 20 { let r = CKFileRow(); files.append(r); addSubview(r); made += 1 }
         if files.count < rb.count { Prewarm.next("controllers rows") { [weak self] in self?.refresh() } }
