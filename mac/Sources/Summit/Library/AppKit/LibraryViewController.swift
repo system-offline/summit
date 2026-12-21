@@ -94,6 +94,9 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         Prewarm.next("library fill") { [weak self] in
             guard let self, !self.shown else { return }
             self.apply()
+            // Laid out in a step of its own (fill + layout in one was 5 ms, over the 4 ms step budget).
+            Prewarm.next("library layout") { [weak self] in
+            guard let self, !self.shown else { return }
             self.view.layoutSubtreeIfNeeded()
             // The open tab's tables: visible rows made and drawn now, so the first visit only shows them.
             Prewarm.next("library tables") { [weak self] in
@@ -104,6 +107,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
                 if ProcessInfo.processInfo.environment["AKLIB_NOLIKEDWARM"] == nil {
                     Prewarm.idle("liked pane") { [weak self] in self?.warmLikedStep() ?? false }
                 }
+            }
             }
         }
     }

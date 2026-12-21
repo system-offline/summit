@@ -60,11 +60,26 @@ final class SVPQueue {
     }
 
     /// Read the queue and the library from disk (once), and start what's waiting.
+    /// [aklight] Read off the main thread (about 10 ms of disk and decoding: it ran in the first Lighting show's
+    /// frame); snapshots read it in place (their scripts use it right after).
     func load() {
         guard !loaded else { return }
         loaded = true
-        jobs = SVPStorage.loadJobs()
-        refreshFilms()
+        if LightModel.isSnapshot {
+            apply(SVPStorage.loadJobs(), SVPStorage.films())
+            return
+        }
+        Task.detached(priority: .utility) {
+            let j = SVPStorage.loadJobs(), f = SVPStorage.films()
+            await MainActor.run { [j, f] in SVPQueue.shared.apply(j, f) }
+        }
+    }
+
+    private func apply(_ loadedJobs: [SVPJobRecord], _ loadedFilms: [SVPStorage.Film]) {
+        // Jobs queued while reading stay (after the saved ones).
+        let ids = Set(loadedJobs.map(\.id))
+        jobs = loadedJobs + jobs.filter { !ids.contains($0.id) }
+        films = loadedFilms
         for j in jobs { progress[j.id] = Progress(framesDone: j.framesDone, totalFrames: j.totalFrames ?? 0) }
         schedule()
     }

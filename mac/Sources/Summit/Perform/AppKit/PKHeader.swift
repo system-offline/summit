@@ -472,7 +472,7 @@ struct PKRecSlot: View {
     }
 
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
-        guard state.active, !isHiddenOrHasHiddenAncestor else { return false }
+        guard state.active, !isHiddenOrVeiled else { return false }
         let f = e.modifierFlags.intersection(.deviceIndependentFlagsMask).intersection([.command, .option, .control, .shift])
         let c = e.charactersIgnoringModifiers ?? ""
         if f == [.command] && c == "-" { PerformWaveZoom.zoom(by: 1.5); return true }

@@ -131,7 +131,7 @@ import SwiftUI
     private func placeSubviews() {
         let h = bounds.height
         glass.frame = CGRect(x: 8, y: (h - 14) / 2, width: 13, height: 14)
-        let clearW: CGFloat = clear.isHidden ? 0 : 17
+        let clearW: CGFloat = 17   // [aksearch] always reserved: the first keystroke must not resize the field (its editor re-lays out)
         clear.frame = CGRect(x: bounds.width - 8 - 13, y: (h - 14) / 2, width: 13, height: 14)
         let fh = FlatSearchBox.fieldHeight
         // NSSearchField's cell insets its text 2 pt more than the NSTextField it replaces (and sits 1 pt lower).
@@ -153,15 +153,21 @@ import SwiftUI
         onFocusChange(f)
     }
 
+    private struct Ink { let glass: NSColor; let bg: CGColor; let line: CGColor }
+    private static let focusedInk = Ink(glass: NSTokens.tube.usingColorSpace(.sRGB) ?? NSTokens.tube,
+                                        bg: NSColor(Tokens.tint(0.05)).usingColorSpace(.sRGB)!.cgColor, line: NSTokens.sign.usingColorSpace(.sRGB)!.cgColor)
+    private static let idleInk = Ink(glass: NSTokens.faint.usingColorSpace(.sRGB) ?? NSTokens.faint,
+                                     bg: NSColor(Tokens.tint(0.03)).usingColorSpace(.sRGB)!.cgColor, line: NSTokens.line.usingColorSpace(.sRGB)!.cgColor)
     func refresh() {
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        glass.contentTintColor = isFocused ? NSTokens.tube : NSTokens.faint
-        layer?.backgroundColor = NSColor(Tokens.tint(isFocused ? 0.05 : 0.03)).cgColor
-        underline.backgroundColor = (isFocused ? NSTokens.sign : NSTokens.line).cgColor
+        let ink = isFocused ? Self.focusedInk : Self.idleInk   // resolved once: no appearance lookups per keystroke
+        if glass.contentTintColor !== ink.glass { glass.contentTintColor = ink.glass }
+        layer?.backgroundColor = ink.bg
+        underline.backgroundColor = ink.line
         CATransaction.commit()
         let empty = field.stringValue.isEmpty
         // Frames set directly, never needsLayout: inside a SwiftUI host that bubbles up to a whole-window layout pass.
-        if clear.isHidden != empty { clear.isHidden = empty; placeSubviews() }
+        if clear.isHidden != empty { clear.isHidden = empty }
     }
 
     /// Hands the current text to `onCommit` now (cancels the pending debounce).

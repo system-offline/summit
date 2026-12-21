@@ -425,7 +425,7 @@ final class PerformBrowserPaneView: RailBox {
         _ = SummitMenu.make(menuItems([id], editable: nil))
     }
     func warmField() {
-        guard let w = window, !isHiddenOrHasHiddenAncestor, !Self.warmWindows.contains(w) else { return }
+        guard let w = window, !isHiddenOrVeiled, !Self.warmWindows.contains(w) else { return }
         let prev = w.firstResponder
         if prev is NSText { return }   // someone is typing: leave it
         Self.warmWindows.add(w)

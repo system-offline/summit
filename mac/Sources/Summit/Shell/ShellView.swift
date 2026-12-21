@@ -35,6 +35,7 @@ import SwiftUI
 
     override var isFlipped: Bool { true }
 
+    private let enginePin = NSView(frame: .zero)
     init(model: AppModel) {
         self.model = model
         ShellScreens.registerDefaults()
@@ -58,6 +59,21 @@ import SwiftUI
         main.router = model.router
         addSubview(sheetHost)
         sheetHost.frame = .zero
+        // [akshell] A permanent Auto Layout engine for the window. With every cell laid out by frames the window had no
+        // constraint left, so no engine of its own, and each `layoutSubtreeIfNeeded` took AppKit's temporary-engine
+        // path: `_findAnySubviewNeedingAutoLayoutEngine` walks the whole window (hidden kept screens too, ~2,200 views,
+        // an associated-object lookup per view) and builds a throwaway engine whenever a view asks for one. One inert
+        // constraint keeps a permanent engine. UI QA (optimized, all screens kept): a leaf layout 0.137 → 0.016 ms,
+        // switches / idle / list scrolls the same or a little faster; snapshots of 8 screens pixel-identical. With an
+        // engine AppKit and SwiftUI add their own encapsulation / content-size constraints (~390 in the window, no
+        // anchors of ours). SHELL_NO_PIN=1 turns it off for an A/B in the real app.
+        enginePin.isHidden = true
+        enginePin.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(enginePin)
+        if ProcessInfo.processInfo.environment["SHELL_NO_PIN"] == nil { NSLayoutConstraint.activate([
+            enginePin.widthAnchor.constraint(equalToConstant: 0), enginePin.heightAnchor.constraint(equalToConstant: 0),
+            enginePin.leadingAnchor.constraint(equalTo: leadingAnchor), enginePin.topAnchor.constraint(equalTo: topAnchor),
+        ]) }
         // The screen first: the sidebar slides over it while the divider is dragged (`ShellMainView.frozen`).
         for v in [main, sidebarHost, sidebarLine, topBarHost, topLine, bottomLine, playerHost, toastHost, divider] as [NSView] {
             addSubview(v)

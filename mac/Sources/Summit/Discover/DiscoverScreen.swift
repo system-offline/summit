@@ -42,7 +42,7 @@ struct DiscoverScreen: View {
             }
             Button { Task { await load(fresh: true) } } label: {
                 HStack(spacing: 6) {
-                    if browse.discoverBusy { ProgressView().controlSize(.mini).tint(.white) }
+                    if browse.discoverBusy { WhenScreenActive { ProgressView().controlSize(.mini).tint(.white) } }   // [aksearch] no spinner behind another screen
                     Text(L("disc.fresh"))
                 }
             }

@@ -39,7 +39,7 @@ extension UIQA {
             #expect((steps.max() ?? 0) <= 5, "an idle build step over 5 ms: \(steps)")
             #endif
             let root = try #require(h.window.contentView.flatMap { Self.find($0, CKRootView.self) })
-            #expect(root.isHiddenOrHasHiddenAncestor)
+            #expect(root.isHiddenOrVeiled)
 
             BodyProbe.on = true; BodyProbe.reset()
             defer { BodyProbe.on = false }
@@ -67,7 +67,7 @@ extension UIQA {
             #if !DEBUG
             #expect(ms <= 16.7)
             #endif
-            #expect(!root.isHiddenOrHasHiddenAncestor)
+            #expect(!root.isHiddenOrVeiled)
             for id in ["ctl.screen", "ctl.tabs"] { #expect(h.frame(id) != nil, "anchor \(id) missing") }
 
             // The filter: hide rows in place.
