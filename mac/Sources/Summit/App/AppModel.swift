@@ -50,6 +50,7 @@ final class AppModel {
     var updateFinished = false
 
     init(api: APIClient = APIClient(), route: Route? = nil, snapshot: Bool = false) {
+        KeyLoop.install()   // [aklower] (tests build an AppModel without the AppDelegate)
         self.api = api
         self.snapshot = snapshot
         library = LibraryStore(api: api, toasts: toasts)

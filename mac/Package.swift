@@ -45,8 +45,6 @@ let package = Package(
         .testTarget(name: "PerformTests", dependencies: ["Summit", "PerformEngine"], path: "Tests/PerformTests", swiftSettings: v5),
         // [changelog] What's New: changelog parsing, order, the running-release match, the once-per-release toast.
         .testTarget(name: "ChangelogTests", dependencies: ["Summit"], path: "Tests/ChangelogTests", swiftSettings: v5),
-        // [downloads] Downloads page model end to end on pretend services, a temp core and a stand-in for Music.
-        .testTarget(name: "DownloadsTests", dependencies: ["Summit", "PerformEngine", "SummitKit"], path: "Tests/DownloadsTests", swiftSettings: v5),
         // [uifix] UI QA: hosts real screens at exact sizes (offscreen, display-independent), reads element frames via
         // uiAnchor ids, counts layout passes and frame-sink rates. See TESTING.md.
         .testTarget(name: "UIQATests", dependencies: ["Summit", "PerformEngine", "SummitKit", "SummitUI", "SummitObjC"],

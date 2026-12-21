@@ -59,7 +59,7 @@ extension UIQA {
         let own0 = UICountingHost.own
         for s in kept {
             var times: [Double] = []
-            for away in [Screen.settings, .downloads, .controllers] where away != s {
+            for away in [Screen.settings, .sync, .controllers] where away != s {
                 app.router.go(away); _ = ScreenRevisitTests.settle(h); h.pump(0.12)
                 app.router.go(s)
                 times.append(ScreenRevisitTests.settle(h))
@@ -247,6 +247,8 @@ extension UIQA {
     /// [akshell] Where a switch to Perform goes: router (show), layout, display, flush, then the follow-up passes;
     /// decks paused and playing; what laid out and which bodies ran.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["SHELL_SWITCH_DIAG"] != nil)) func performSwitchPhases() async throws {
+        // PHASES_TARGET=<screen>: another screen than Perform.
+        let target = Screen(rawValue: ProcessInfo.processInfo.environment["PHASES_TARGET"] ?? "") ?? .perform
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {
         UIQAEnv.setUp()
@@ -270,7 +272,7 @@ extension UIQA {
             var n = 0
             while CACurrentMediaTime() < end {
                 app.router.go(.settings); _ = ScreenRevisitTests.settle(h)
-                app.router.go(.perform); _ = ScreenRevisitTests.settle(h)
+                app.router.go(target); _ = ScreenRevisitTests.settle(h)
                 n += 1
             }
             print("[diag] PERF_LOOP \(n) round trips")
@@ -280,11 +282,12 @@ extension UIQA {
             for d in 0..<2 where m.decks[d].playing != playing { m.togglePlay(d) }
             var rows: [String] = []
             for i in 0..<6 {
-                let from: Screen = [.settings, .library, .playlists][i % 3]
+                let froms = [Screen.perform, .settings, .library, .playlists].filter { $0 != target }
+                let from = froms[i % froms.count]
                 app.router.go(from); _ = ScreenRevisitTests.settle(h); h.pump(0.4)
                 SummitLayoutTraceReset(); BodyProbe.reset(); BodyProbe.on = true
                 let t0 = CACurrentMediaTime()
-                app.router.go(.perform)
+                app.router.go(target)
                 let t1 = CACurrentMediaTime()
                 h.host.layoutSubtreeIfNeeded()
                 let t2 = CACurrentMediaTime()
@@ -306,11 +309,11 @@ extension UIQA {
                 }
                 BodyProbe.on = false
                 let ms = { (a: Double, b: Double) in String(format: "%.2f", (b - a) * 1000) }
-                rows.append("\(from.rawValue) → perform: go \(ms(t0, t1)), layout \(ms(t1, t2)), display \(ms(t2, t3)), flush \(ms(t3, t4)), then 3 passes \(String(format: "%.2f", rest * 1000)) ms " + passes.joined(separator: " "))
+                rows.append("\(from.rawValue) → \(target.rawValue): go \(ms(t0, t1)), layout \(ms(t1, t2)), display \(ms(t2, t3)), flush \(ms(t3, t4)), then 3 passes \(String(format: "%.2f", rest * 1000)) ms " + passes.joined(separator: " "))
                 if i == 5 { rows.append(h.layoutReport() + "\nbodies:\n" + BodyProbe.report()) }
                 if i == 4 || i == 5 {   // one more switch, taken apart: islands' layouts, then who needs display
                     app.router.go(from); _ = ScreenRevisitTests.settle(h); h.pump(0.4)
-                    app.router.go(.perform)
+                    app.router.go(target)
                     RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.001))
                     var hosts: [NSView] = []
                     @MainActor func find(_ v: NSView) {
@@ -348,8 +351,8 @@ extension UIQA {
                 let e = CACurrentMediaTime()
                 idle.append(String(format: "[rl %.2f rest %.2f]", (b - a) * 1000, (e - b) * 1000))
             }
-            rows.append("idle on perform, 3 passes: " + idle.joined(separator: " "))
-            print("[diag] perform switch phases, decks \(playing ? "playing" : "paused"):\n" + rows.joined(separator: "\n"))
+            rows.append("idle on \(target.rawValue), 3 passes: " + idle.joined(separator: " "))
+            print("[diag] \(target.rawValue) switch phases, decks \(playing ? "playing" : "paused"):\n" + rows.joined(separator: "\n"))
         }
         }
         }
@@ -439,7 +442,7 @@ extension UIQA {
         }
         var rows: [String] = []
         var worst = 0.0
-        for scr in [Screen.settings, .sync, .downloads, .library, .controllers] {
+        for scr in [Screen.settings, .sync, .library, .controllers] {
             app.router.go(scr); _ = ScreenRevisitTests.settle(h); h.pump(0.6)
             let field = try #require(find(h.window.contentView!))
             h.window.makeFirstResponder(field); _ = ScreenRevisitTests.settle(h); h.pump(0.2)

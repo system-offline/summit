@@ -107,23 +107,49 @@ import SwiftUI
         displayHost.follow()
     }
 
-    /// Shown / hidden (KeepAlive): islands' `screenActive`, the frame driver, and every frame sink of this screen.
+    /// Shown / hidden (KeepAlive): the frame driver and every frame sink of this screen, the islands' included. No
+    /// observed state changes (the islands' `screenActive` stays true: see PKScreenState), so nothing re-renders.
     func setActive(_ on: Bool) {
-        if state.active != on { state.active = on }
+        if UIAnchors.enabled, state.anchorsOff == on { state.anchorsOff = !on }
+        if state.shown != on { state.shown = on }
         fxStrip?.active = on
         if displayHost.active != on { displayHost.active = on; displayHost.follow() }
         suspendSinks(self, !on)
+        // The islands' sinks: held suspended while hidden (their own `setSink(suspended: !screenActive)` can't lift it).
+        // Collected at idle after a show (walking the islands' views on the switch cost a frame), held / released here.
+        if islandSinks == nil { islandSinks = collectIslandSinks() }
+        model.holdSinks(islandSinks ?? [], suspended: !on)
+        if on {
+            Prewarm.idle("perform island sinks") { [weak self] in
+                guard let self, self.state.shown else { return false }
+                let fresh = self.collectIslandSinks()
+                self.islandSinks = fresh
+                return false
+            }
+        }
+    }
+    private var islandSinks: [PerformFrameSink]?
+    private func collectIslandSinks() -> [PerformFrameSink] {
+        var out: [PerformFrameSink] = []
+        for v in islands() { collectSinks(v, into: &out, intoIslands: true) }
+        return out
+    }
+    private func islands() -> [NSView] {
+        var out: [NSView] = []
+        func walk(_ v: NSView) { if v is NSHostingView<AnyView> { out.append(v); return }; v.subviews.forEach(walk) }
+        walk(self)
+        return out
     }
     /// The frame sinks under this view, collected once after the views are built (a screen switch walked ~1,000 views
     /// with a protocol cast each: 3-4 ms). Rebuilt when a deck, lane or mixer is made.
     private var sinkCache: [PerformFrameSink]?
     private static var sinkClasses: [ObjectIdentifier: Bool] = [:]
-    private func collectSinks(_ v: NSView, into out: inout [PerformFrameSink]) {
+    private func collectSinks(_ v: NSView, into out: inout [PerformFrameSink], intoIslands: Bool = false) {
         let c = ObjectIdentifier(type(of: v))
         let isSink = Self.sinkClasses[c] ?? { let b = v is PerformFrameSink; Self.sinkClasses[c] = b; return b }()
         if isSink, let s = v as? PerformFrameSink { out.append(s) }
-        if v is NSHostingView<AnyView> { return }   // islands suspend their own sinks (screenActive)
-        for c in v.subviews { collectSinks(c, into: &out) }
+        if !intoIslands, v is NSHostingView<AnyView> { return }   // islands: held separately (setActive)
+        for c in v.subviews { collectSinks(c, into: &out, intoIslands: intoIslands) }
     }
     private func suspendSinks(_ v: NSView, _ off: Bool) {
         if v === self {
@@ -185,7 +211,7 @@ import SwiftUI
             let v = PKDeckView(d: decks.count, model: model, state: state)
             decks.append(v)
             addSubview(v)
-            if !state.active { suspendSinks(v, true) }
+            if !state.shown { suspendSinks(v, true) }
         }
         return decks[d]
     }
@@ -194,7 +220,7 @@ import SwiftUI
             let v = PKZoomLane(d: lanes.count, model: model, ui: ui)
             lanes.append(v)
             addSubview(v, positioned: .below, relativeTo: zoomButtons)
-            if !state.active { suspendSinks(v, true) }
+            if !state.shown { suspendSinks(v, true) }
         }
         return lanes[d]
     }
@@ -203,7 +229,7 @@ import SwiftUI
             let v = PKMixerView(model: model, pair: mixers.count, state: state)
             mixers.append(v)
             addSubview(v)
-            if !state.active { suspendSinks(v, true) }
+            if !state.shown { suspendSinks(v, true) }
         }
         return mixers[p]
     }

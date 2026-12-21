@@ -27,7 +27,7 @@ extension UIQA {
                 return nil
             }
             var problems: [String] = []
-            let screens: [Screen] = [.library, .playlists, .lighting, .search, .controllers, .perform, .library, .lighting]
+            let screens: [Screen] = [.library, .playlists, .discover, .lighting, .search, .map, .controllers, .settings, .perform, .discover, .search, .library, .lighting]   // AppKit + SwiftUI (veiled KeptHostingView) screens
             for s in screens {
                 app.router.go(s); h.pump(0.5)
                 guard let c = container() else { problems.append("no kept-screens container"); break }
@@ -119,9 +119,10 @@ extension UIQA {
             #expect(v.canBecomeKeyView, "the veiled field can't become key view: the loop case proves nothing")
             h.window.makeFirstResponder(a); h.pump(0)
             #expect(owner(h.window.firstResponder) === a, "could not focus the shown field")
-            h.window.selectNextKeyView(nil); h.pump(0)
+            // Tab in a text field ends editing with NSTabTextMovement: the field asks its window for the key view after it.
+            h.window.selectKeyView(following: a); h.pump(0)
             let tabbed = owner(h.window.firstResponder)
-            #expect(tabbed === b, "Tab from a crossed into the veiled screen or got lost: \(String(describing: tabbed.map { type(of: $0) }))")
+            #expect(tabbed === b, "Tab from a: \(tabbed === v ? "focus stayed on the veiled field" : tabbed === a ? "stayed on a" : "went to another view, \(String(describing: tabbed.map { type(of: $0) }))")")
             print("veiled focus guard: forced → \(String(describing: after.map { type(of: $0) })), Tab a → \(tabbed === b ? "b (skipped the veiled field)" : String(describing: tabbed.map { type(of: $0) }))")
         }
     }

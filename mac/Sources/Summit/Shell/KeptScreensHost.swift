@@ -100,8 +100,11 @@ struct KeptScreensHost: NSViewRepresentable {
                 var o: Any? = e
                 for _ in 0..<64 {
                     if let v = o as? NSView { return veiled.contains { v.isDescendant(of: $0) } }
-                    guard let el = o as? NSAccessibilityElementProtocol else { return false }
-                    o = el.accessibilityParent()
+                    // SwiftUI's accessibility nodes (a veiled KeptHostingView's) are private NSObjects, not
+                    // NSAccessibilityElementProtocol: ask any object for its parent.
+                    if let el = o as? NSAccessibilityElementProtocol { o = el.accessibilityParent(); continue }
+                    guard let obj = o as? NSObject, obj.responds(to: #selector(getter: NSAccessibilityProtocol.accessibilityParent)) else { return false }
+                    o = obj.value(forKey: "accessibilityParent")
                 }
                 return false
             }
@@ -350,11 +353,13 @@ struct ScreenFillLayout: Layout {
 
 
 extension NSView {
-    private static var veils = Set<ObjectIdentifier>()
+    /// [akshell] Weak: a set of ObjectIdentifiers outlived its views, and a new view at a freed one's address (a closed
+    /// window's screen) read as veiled (UI QA "no nav.settings": the new sidebar's row inside a "veiled" view).
+    private static let veils = NSHashTable<NSView>.weakObjects()
     /// [aklight] A kept screen hidden by alpha (SUMMIT_SOFT_HIDE): not drawn by the render server (opacity 0), out of
     /// hit testing (the container), out of accessibility.
     static func veiled(_ v: NSView, _ on: Bool) {
-        if on { veils.insert(ObjectIdentifier(v)) } else { veils.remove(ObjectIdentifier(v)) }
+        if on { veils.add(v) } else { veils.remove(v) }
         if veilByAlpha { v.alphaValue = on ? 0 : 1 } else {
             // [aklight] By the CALayer: the NSView stays unhidden (its table rows and backing stores stay), and Core
             // Animation leaves the subtree out of rendering (alpha 0 was still committed and composited each frame).
@@ -370,7 +375,7 @@ extension NSView {
     static let veilByAlpha = ProcessInfo.processInfo.environment["SUMMIT_VEIL"] == "alpha"
     /// Veiled screens whose layer AppKit had unhidden (UI QA: should stay 0).
     static var veilLost = 0
-    static func isVeiled(_ v: NSView) -> Bool { !veils.isEmpty && veils.contains(ObjectIdentifier(v)) }
+    static func isVeiled(_ v: NSView) -> Bool { veils.count > 0 && veils.contains(v) }
     /// Hidden, or inside a veiled (kept, not shown) screen: use this where a hidden screen should do nothing (key
     /// monitors, display links, timers, Metal views).
     var screenIsAway: Bool { isHiddenOrVeiled }

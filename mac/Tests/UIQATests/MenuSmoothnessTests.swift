@@ -258,7 +258,7 @@ extension UIQA {
     }
 
     @Test(arguments: [Route(.library, "songs"), Route(.liked), Route(.playlists, "1"), Route(.search, "q:Test track"),
-                      Route(.perform), Route(.lighting), Route(.downloads), Route(.tagging)])
+                      Route(.perform), Route(.lighting), Route(.tagging)])
     func listsScrollUnderAFrame(_ route: Route) async throws {
         try await SharedStateGate.run {
             UIQAEnv.setUp()

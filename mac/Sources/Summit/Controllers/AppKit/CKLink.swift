@@ -254,7 +254,7 @@ import SummitUI
     var items: () -> [(String, () -> Void)] = { [] }
     private static let font = PKFont.body(11)
     override init(frame: NSRect) {
-        super.init(frame: frame)
+        super.init(frame: frame); keepsContents = true
         setAccessibilityElement(true)
         setAccessibilityRole(.menuButton)
     }

@@ -39,13 +39,6 @@ extension UIQA {
     static let known: [String: String] = [
         "the sheet “Light show for": "LightGenerateSheet is being fixed by agent lightfit (its toggles Sweeps / Waves / Bounce change the sheet height 796 → 785 pt); not edited here",
         "the sheet “Regenerate": "LightGenerateSheet is being fixed by agent lightfit; not edited here",
-        // Downloads rows: the accessibility frames of a row's OFF / ON and of the next row's Open / IGNORE / FIND… / SHOW IN FINDER
-        // overlap by 8 pt (rows 83 pt apart, buttons 22 pt tall at y and y+8). DownloadsLayoutTests (drawn anchors) pass;
-        // likely hover-only buttons kept in the tree at their slot. Left for the downloads owner to check.
-        "overlaps press “Open”": "Downloads row buttons: AX frames overlap (see comment); not yet triaged",
-        "overlaps press “IGNORE”": "Downloads row buttons: AX frames overlap; not yet triaged",
-        "press “SHOW IN FINDER”": "Downloads row buttons: AX frames overlap; not yet triaged",
-        "press “Open” at": "Downloads row buttons: AX frames overlap; not yet triaged",
     ]
 
     nonisolated(unsafe) static var data: Set<String> = []

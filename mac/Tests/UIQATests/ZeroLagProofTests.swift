@@ -77,6 +77,8 @@ extension UIQA {
         var hangs: Int, worstHang: Double, cpuP99: Double, passMax: Double
         var fails: [String]
         var stacks: [String]
+        /// [int] The strict timer rule's numbers, kept next to the display-link (vsync) gate's: both visible in every report.
+        var timerMax: Double? = nil, timerDropped: Int? = nil, timerFail: Bool? = nil
         var pass: Bool { fails.isEmpty }
         /// Badness for "worst first".
         var score: Double { (pass ? 0 : 1_000_000) + max * 10 + Double(dropped + lost) + Double(hangs) * 100 + (menuOpen ?? 0) + inputP99 }
@@ -140,6 +142,14 @@ final class ZLRun {
     var series: [Int: [Double]] = [:]
     var notes: [String] = []
     var harnessOwn: [Double] = []
+    /// [aklower] Timer rule vs the display link's truth, over the run.
+    struct Truth { var scenarios = 0, strictFails = 0, vsyncFails = 0, both = 0, excusable = 0, excusedButBusy = 0, vsyncDrops = 0, strictDrops = 0 }
+    var truth = Truth()
+    /// strict (default: every late timer tick counts) or vsync (the display link's rule: SUMMIT_ZEROLAG_GATE=vsync).
+    static let gateMode: String = {   // [int] vsync is the gate (coordinator, 2026-12-21); timer / strict = the old rule
+        let g = ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_GATE"] ?? "vsync"
+        return g == "timer" ? "strict" : g
+    }()
     var sizeLabel = ""
     var size = CGSize.zero
     let started = Date()
@@ -217,6 +227,24 @@ final class ZLRun {
     // MARK: run loop: the app's own event loop (nextEvent → sendEvent), like NSApp.run
 
     static var now: Double { CACurrentMediaTime() }
+    /// [aklower] Positive control for the display-link rule: the main thread blocked for 40 ms must show as about four
+    /// dropped vsyncs, blocked for 3 ms as none.
+    func calibrateTruth() {
+        spin(0.3)
+        for (ms, expectDrops) in [(3.0, 0...0), (40.0, 3...5)] {
+            let t0 = Self.now
+            spin(0.05)
+            let end = Self.now + ms / 1000
+            while Self.now < end {}   // busy: not asleep in the run loop
+            spin(0.15)
+            guard let v = probe.vsyncTruth(t0, Self.now) else { notes.append("display-link check: no vsyncs recorded"); return }
+            let ok = expectDrops.contains(v.dropped)
+            notes.append(String(format: "display-link calibration: main thread blocked %.0f ms → %d dropped vsyncs (max %.1f ms) %@", ms, v.dropped, v.maxMs, ok ? "as expected" : "UNEXPECTED"))
+            print("zerolag: " + notes.last!)
+            #expect(ok, Comment(rawValue: notes.last!))
+        }
+    }
+
     func spin(_ s: Double) {
         let end = Self.now + s
         // [aklower] Wait for the next event up to the end (4 ms slices woke the run loop 2 × a frame for nothing).
@@ -286,6 +314,7 @@ final class ZLRun {
 
         let only = T.env["SUMMIT_ZEROLAG_SCREENS"].map { Set($0.split(separator: ",").map(String.init)) }
         let screens = Screen.sidebarOrder.filter { only?.contains($0.rawValue) ?? true }
+        if !visible { calibrateTruth() }
         for (k, s) in sizes.enumerated() {
             if k > 0 { size = s; h.resize(s); spin(1.0) }
             sizeLabel = "\(Int(s.width))×\(Int(s.height))"
@@ -296,10 +325,15 @@ final class ZLRun {
         dog.stop()
         let menuCancelled = Array(UIQAMenuWatchdog.log.dropFirst(menuDogFrom))
         for c in menuCancelled { notes.append(c) }
+        if truth.scenarios > 0 {
+            let t = truth
+            notes.append("display-link check (gate: \(Self.gateMode)): \(t.scenarios) scenarios; failing by the timer rule \(t.strictFails), by the display link \(t.vsyncFails), both \(t.both); dropped frames timer \(t.strictDrops) vs display link \(t.vsyncDrops); late ticks with an idle main thread \(t.excusable), of which at a busy vsync \(t.excusedButBusy)")
+            print("zerolag: " + notes.last!)
+        }
         if !harnessOwn.isEmpty {
             let s = harnessOwn.sorted()
-            notes.append(String(format: "harness self-check: its own main-thread time per frame median %.3f ms, worst scenario %.3f ms; %d idle-late ticks (the OS woke the idle main thread late for the frame timer: counted at the deadline)%@",
-                                s[s.count / 2], s.last!, probe.idleLate, ZLDriver.polling ? " (old harness: SUMMIT_ZEROLAG_OLDHARNESS)" : ""))
+            notes.append(String(format: "harness self-check: its own main-thread time per frame median %.3f ms, worst scenario %.3f ms%@",
+                                s[s.count / 2], s.last!, ZLDriver.polling ? " (old harness: SUMMIT_ZEROLAG_OLDHARNESS)" : ""))
             print("zerolag: " + notes.last!)
         }
         if T.env["SUMMIT_ZEROLAG_REPORT_ONLY"] == nil {
@@ -308,7 +342,7 @@ final class ZLRun {
         let dir = writeReport()
         let failed = rows.filter { !$0.pass }
         print("zerolag: beeps (silenced) \(Beep.count)" + Beep.log.prefix(12).map { "\n  " + $0 }.joined())
-        print("zerolag: \(rows.count) scenarios, \(failed.count) failed; \(UIQAEnv.load), at start \(String(format: "%.1f", load0)); report: \(dir)")
+        print("zerolag: gate \(Self.gateMode); \(rows.count) scenarios, \(failed.count) failed (timer rule: \(rows.filter { $0.timerFail == true }.count)); \(UIQAEnv.load), at start \(String(format: "%.1f", load0)); report: \(dir)")
         // [int] Ahead-of-time steps that ran while the scenarios were measured (should be none: the queue drains first).
         let during = Prewarm.log.dropFirst(prewarmLogAtWalk)
         print(String(format: "zerolag: Prewarm steps during the walk: %d (worst %.1f ms), deferred by input %d", during.count, during.map(\.1).max() ?? 0, Prewarm.deferredByInput) + (during.isEmpty ? "" : ": " + during.prefix(12).map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ")))
@@ -415,6 +449,25 @@ final class ZLRun {
                       cpuP99: T.pct(w.cpuPerFrame, 0.99), passMax: w.passes.max() ?? 0, fails: [],
                       stacks: stalls.sorted { $0.ms > $1.ms }.prefix(2).map(\.description))
         let gate = visible ? T.frameGateMs : T.frameGateHiddenMs
+        // [aklower] Ground truth from the real display link (ZLProbe.vsyncTruth): A/B against the timer's numbers, and
+        // the gate when SUMMIT_ZEROLAG_GATE=vsync.
+        if !visible, let v = probe.vsyncTruth(t0, t1) {
+            let strictFail = r.max > gate || r.dropped + r.lost > 0
+            let vsyncFail = v.dropped > 0
+            let exc = probe.excusable.filter { $0.to >= t0 && $0.from <= t1 }
+            let hit = exc.filter { e in v.drops.contains { $0 > e.from && $0 <= e.to } }
+            truth.scenarios += 1
+            truth.strictFails += strictFail ? 1 : 0; truth.vsyncFails += vsyncFail ? 1 : 0
+            truth.both += strictFail && vsyncFail ? 1 : 0
+            truth.excusable += exc.count; truth.excusedButBusy += hit.count
+            truth.vsyncDrops += v.dropped; truth.strictDrops += r.dropped
+            if strictFail != vsyncFail || !hit.isEmpty || T.env["SUMMIT_ZEROLAG_SELFCHECK"] != nil {
+                print(String(format: "zerolag truth %@: timer max %.1f ms, %d dropped | display link %d vsyncs, %d dropped, max %.1f ms | %d late idle ticks, %d at a busy vsync",
+                             label, r.max, r.dropped, v.vsyncs, v.dropped, v.maxMs, exc.count, hit.count))
+            }
+            r.timerMax = r.max; r.timerDropped = r.dropped + r.lost; r.timerFail = strictFail
+            if Self.gateMode == "vsync" { r.max = v.maxMs; r.dropped = v.dropped; r.lost = 0 }
+        }
         if r.max > gate { r.fails.append(String(format: "frame %.1f ms > %.1f", r.max, gate)) }
         if r.dropped + r.lost > 0 { r.fails.append("\(r.dropped + r.lost) dropped") }
         if r.inputN > 0, r.inputP99 > T.inputP99GateMs { r.fails.append(String(format: "input→frame p99 %.1f ms", r.inputP99)) }
@@ -506,9 +559,18 @@ final class ZLRun {
     // MARK: the walk
 
     func walk(_ s: Screen) {
-        measure(s, "switch", "sidebar → \(s.rawValue)", settle: 0.6, replay: { [unowned self] in
+        let switchReplay = { [unowned self] in
             self.switchTo(s == .perform ? .library : .perform); self.spin(0.5); self.switchTo(s); self.spinWhileBusy(); self.spin(0.5)
-        }) { switchTo(s) }
+        }
+        measure(s, "switch", "sidebar → \(s.rawValue)", settle: 0.6, replay: switchReplay) { switchTo(s) }
+        // [akshell] SUMMIT_ZEROLAG_LOOP_SWITCH=<seconds>: repeat this switch (to profile it with `sample` from outside;
+        // the pid is in SUMMIT_ZEROLAG_PIDFILE).
+        if let secs = Double(T.env["SUMMIT_ZEROLAG_LOOP_SWITCH"] ?? "") {
+            if let p = T.env["SUMMIT_ZEROLAG_PIDFILE"] { FileManager.default.createFile(atPath: p, contents: Data("\(getpid())".utf8)) }
+            let end = Self.now + secs
+            let other: Screen = s == .perform ? .library : .perform
+            while Self.now < end { switchTo(other); spinWhileBusy(); spin(0.15); switchTo(s); spinWhileBusy(); spin(0.15) }
+        }
         switch s {   // content to scroll
         case .search: app.router.go(.search, "q:night drive"); spin(1.5)
         case .playlists: app.router.go(.playlists, "1"); spin(1.0)
@@ -730,9 +792,9 @@ final class ZLRun {
         for (sc, rs) in byScreen.sorted(by: { ($0.value.map(\.max).max() ?? 0) > ($1.value.map(\.max).max() ?? 0) }) {
             md += "| \(sc) | \(rs.count) | \(rs.filter { !$0.pass }.count) | \(f1(rs.map(\.max).max() ?? 0)) | \(rs.map { $0.dropped + $0.lost }.reduce(0, +)) | \(f1(rs.map(\.inputP99).max() ?? 0)) | \(rs.compactMap(\.menuOpen).max().map(f1) ?? "–") | \(rs.map(\.hangs).reduce(0, +)) |\n"
         }
-        md += "\n## Every scenario (worst first)\n\n| | Size | Screen | Interaction | Target | frames | p50 | p99 | max | dropped | input p99 / max | → glass p50 | menu open | menu key p99 | hangs (worst) | CPU/frame p99 | Fails |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n"
+        md += "\n## Every scenario (worst first)\n\n| | Size | Screen | Interaction | Target | frames | p50 | p99 | max | dropped | timer max / dropped | input p99 / max | → glass p50 | menu open | menu key p99 | hangs (worst) | CPU/frame p99 | Fails |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n"
         for (_, r) in sorted {
-            md += "| \(r.pass ? "PASS" : "**FAIL**") | \(r.size) | \(r.screen) | \(r.kind) | \(r.target.replacingOccurrences(of: "|", with: "/")) | \(r.frames) | \(f1(r.p50)) | \(f1(r.p99)) | \(f1(r.max)) | \(r.dropped + r.lost) | "
+            md += "| \(r.pass ? "PASS" : "**FAIL**") | \(r.size) | \(r.screen) | \(r.kind) | \(r.target.replacingOccurrences(of: "|", with: "/")) | \(r.frames) | \(f1(r.p50)) | \(f1(r.p99)) | \(f1(r.max)) | \(r.dropped + r.lost) | \(r.timerMax.map { f1($0) + " / \(r.timerDropped ?? 0)" + (r.timerFail == true ? " ✗" : "") } ?? "–") | "
             md += (r.inputN > 0 ? "\(f1(r.inputP99)) / \(f1(r.inputMax)) | \(f1(r.glassP50))" : "– | –") + " | \(r.menuOpen.map(f1) ?? "–")\(r.menuItems.map { " (\($0) items)" } ?? "") | \(r.highlightP99.map(f1) ?? "–") | \(r.hangs)\(r.hangs > 0 ? " (\(Int(r.worstHang)) ms)" : "") | \(f1(r.cpuP99)) | \(r.fails.joined(separator: "; ")) |\n"
         }
         let withStacks = sorted.filter { !$0.element.stacks.isEmpty }.prefix(15)
