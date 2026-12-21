@@ -78,7 +78,7 @@ public final class PlayerStore {
             let status = p.timeControlStatus
             Task { @MainActor in
                 guard let self else { return }
-                self.isPlaying = status != .paused
+                if !Self.simulated { self.isPlaying = status != .paused }   // UI tests: simulated state (hwPlay / hwPause)
                 self.isLoading = status == .waitingToPlayAtSpecifiedRate
                 self.updateNowPlaying()
             }
@@ -146,13 +146,19 @@ public final class PlayerStore {
 
     public func toggle() {
         if position == nil { if !queue.isEmpty { load(at: 0, autoplay: true) }; return }
-        if player.timeControlStatus == .paused { player.play() } else { player.pause() }
+        if !isPlaying { hwPlay() } else { hwPause() }
     }
-    public func pause() { player.pause() }
-    public func resume() { if position != nil { player.play() } }
+    public func pause() { hwPause() }
+    public func resume() { if position != nil { hwPlay() } }
+
+    /// UI tests (SUMMIT_UIQA) never start the audio hardware: even a muted AVPlayer opens the output device, and
+    /// opening or closing it can pop on the user's speakers. Playback state is simulated there instead.
+    static let simulated = ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil
+    private func hwPlay() { if Self.simulated { isPlaying = true } else { player.play() } }
+    private func hwPause() { player.pause(); if Self.simulated { isPlaying = false } }
 
     public func stop() {
-        player.pause()
+        hwPause()
         player.replaceCurrentItem(with: nil)
         position = nil
         clock.time = 0; clock.duration = 0
@@ -161,7 +167,7 @@ public final class PlayerStore {
 
     public func next(auto: Bool = false) {
         guard let p = position else { return }
-        if p + 1 < queue.count { load(at: p + 1, autoplay: true) } else if auto { player.pause(); seek(to: 0) }
+        if p + 1 < queue.count { load(at: p + 1, autoplay: true) } else if auto { hwPause(); seek(to: 0) }
     }
 
     /// Restart the track if more than 3 s in, else go to the previous one.
@@ -205,7 +211,7 @@ public final class PlayerStore {
                 self.clock.time = offset
                 self.heard.last = offset
             }
-            if autoplay { self.player.play() }
+            if autoplay { self.hwPlay() }
             self.updateNowPlaying()
             if let d = try? await item.asset.load(.duration), token == self.loadToken, d.seconds.isFinite, d.seconds > 0 {
                 self.clock.duration = d.seconds

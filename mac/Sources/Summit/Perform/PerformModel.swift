@@ -306,7 +306,9 @@ final class PerformModel {
     /// Start the engine if it isn't running (first visit; Start audio; loading a track).
     func startAudio() {
         guard engine == nil else { return }
-        let null = Self.isSnapshot || ProcessInfo.processInfo.environment["SUMMIT_PERFORM_OUTPUT"] == "null"
+        let env = ProcessInfo.processInfo.environment
+        // UI tests never open the real output, however they were launched (uiqa.sh, a debugger, a bare test binary).
+        let null = Self.isSnapshot || env["SUMMIT_PERFORM_OUTPUT"] == "null" || env["SUMMIT_UIQA"] != nil
         do {
             let e = try Engine(null ? .null : Engine.Config())
             engine = e
