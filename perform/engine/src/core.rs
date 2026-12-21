@@ -122,6 +122,8 @@ pub struct Core {
     mbuf: Vec<f32>,
     /// [perf] Engine output frame at the start of the block being rendered (decks' clock).
     block_clock: u64,
+    /// [perf] Flush denormals to zero during the render (A/B switch; on by default).
+    ftz: bool,
 }
 
 /// [fx] Stem lanes → units, with each unit's clock advanced per chunk.
@@ -220,6 +222,7 @@ impl Core {
             meters: { let _ = crate::fidelity::FX_HOOK.set(crate::fx::fidelity_items); crate::meter::Meters::new(sample_rate) },
             mbuf: vec![0.0; 2 * MAX_BLOCK],
             block_clock: 0,
+            ftz: true,
         };
         for (d, deck) in core.decks.iter_mut().enumerate() {
             deck.index = d;
@@ -794,7 +797,22 @@ impl Core {
     /// channel fader and crossfader) into `stems` (each as long as `out`). This is the signal an
     /// external mixer (XDJ-AZ in PC mode) gets per channel; the fidelity harness records it.
     /// `stems[d]` gets deck d (fewer slices than decks: the rest are skipped).
-    pub fn render_with_stems(&mut self, out: &mut [f32], mut stems: Option<&mut [&mut [f32]]>) {
+    pub fn render_with_stems(&mut self, out: &mut [f32], stems: Option<&mut [&mut [f32]]>) {
+        if self.ftz {
+            let prev = crate::dsp::ftz::enter();
+            self.render_inner(out, stems);
+            crate::dsp::ftz::leave(prev);
+        } else {
+            self.render_inner(out, stems);
+        }
+    }
+
+    /// [perf] A/B only: render without flush-to-zero (denormals at full IEEE behaviour).
+    pub fn set_flush_to_zero(&mut self, on: bool) {
+        self.ftz = on;
+    }
+
+    fn render_inner(&mut self, out: &mut [f32], mut stems: Option<&mut [&mut [f32]]>) {
         let t0 = if self.measure { Some(Instant::now()) } else { None };
         self.drain();
         let total = out.len() / 2;
