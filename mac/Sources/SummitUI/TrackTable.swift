@@ -952,7 +952,9 @@ final class IceRowView: FastRowView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         lineBox = FastLabel.lineHeight(TextCell.bodyFont)
+        layer?.isOpaque = true   // [aklib] fills its bounds (background / selection): no blending in the commit
     }
+    override var isOpaque: Bool { true }
     required init?(coder: NSCoder) { fatalError() }
     override var isEmphasized: Bool { get { false } set {} }
     override func drawBackground(in dirtyRect: NSRect) {
