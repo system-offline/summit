@@ -34,7 +34,9 @@ pub const STATE_EVERY: Duration = Duration::from_millis(8);
 const RETRY_EVERY: Duration = Duration::from_secs(2);
 
 /// MIDI from the unit (hardware: midir callback; virtual: the test's script).
-pub type MidiQueue = Arc<Mutex<VecDeque<Vec<u8>>>>;
+/// MIDI from the unit, each message with its host time in seconds (`state::host_seconds` base;
+/// CoreMIDI's packet time through midir).
+pub type MidiQueue = Arc<Mutex<VecDeque<(f64, Vec<u8>)>>>;
 
 /// Where the AZ thread finds its unit.
 pub(crate) enum Source {
@@ -81,10 +83,10 @@ fn open_hardware(queue: &MidiQueue) -> Result<Session, String> {
         .find(|p| mi.port_name(p).map(|n| n.contains(PORT_MATCH)).unwrap_or(false))
         .ok_or("no XDJ-AZ MIDI port")?;
     let conn = mi
-        .connect(&port, "summit-xdjaz-in", move |_, m, _| {
+        .connect(&port, "summit-xdjaz-in", move |ts_us, m, _| {
             if let Ok(mut q) = q.lock() {
                 if q.len() < 4096 {
-                    q.push_back(m.to_vec());
+                    q.push_back((crate::state::host_seconds_from_midir(ts_us), m.to_vec()));
                 }
             }
         }, ())
@@ -173,12 +175,9 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
         }
         s.was_live = live;
 
-        // MIDI from the unit → commands.
-        let mut bytes = Vec::new();
-        for m in queue.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
-            bytes.extend_from_slice(&m);
-        }
-        if !bytes.is_empty() {
+        // MIDI from the unit → commands, each at its own sample ([perf] timed).
+        let msgs: Vec<(f64, Vec<u8>)> = queue.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
+        for (t, bytes) in msgs {
             let snap = inner.snapshot();
             let (cmds, doubles) = {
                 let mut m = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
@@ -195,7 +194,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                 m.events_done = m.events.len();
                 (cmds, doubles)
             };
-            inner.controller_commands(cmds);
+            inner.controller_commands_at(cmds, t);
             // Instant doubles happen here, at once (the app only updates its bookkeeping).
             for (deck, from) in doubles {
                 let _ = inner.instant_double(deck, from);

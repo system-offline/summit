@@ -356,6 +356,10 @@ impl SilentClock {
             // [crashproof] the silent clock keeps the decks moving while the device is gone: a panic here would
             // end the output thread (and the watchdog with it), so catch it and count it like the callback does
             let mut c = core.take_blocking();
+            // [perf] Timed controller events map against this block's scheduled time, not the
+            // (bursty, 2 ms) moment the silent clock gets round to it.
+            let late = Instant::now().saturating_duration_since(self.next).as_secs_f64();
+            c.set_host_time(crate::state::host_seconds(crate::state::host_ticks()) - late);
             let buf = &mut self.buf;
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.render(buf))).is_err() {
                 health.render_panics.fetch_add(1, Ordering::Relaxed);

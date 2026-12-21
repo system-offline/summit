@@ -183,6 +183,17 @@ impl Inner {
     }
 
     /// Commands from a controller (XDJ-AZ thread).
+    /// [perf] Controller commands from an event at host time `t` (seconds): applied at its sample.
+    pub(crate) fn controller_commands_at(&self, cmds: Vec<Command>, t: f64) {
+        if cmds.is_empty() {
+            return;
+        }
+        let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        for c in cmds {
+            let _ = core.command_at(c, t);
+        }
+    }
+
     pub(crate) fn controller_commands(&self, cmds: Vec<Command>) {
         if cmds.is_empty() {
             return;

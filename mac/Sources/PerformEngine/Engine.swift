@@ -182,6 +182,21 @@ public final class Engine: @unchecked Sendable {
         bytes.withUnsafeBufferPointer { b in _ = pe_midi_in(h, b.baseAddress, b.count) }
     }
 
+    /// Bytes with the time they happened (`Engine.hostTime()` base, e.g. a CoreMIDI packet's
+    /// `timeStamp` through `Engine.hostSeconds(_:)`): the engine applies their commands at the
+    /// matching sample, a constant one buffer later, instead of at the next buffer edge.
+    public func midiIn(_ bytes: [UInt8], hostTime: Double) {
+        bytes.withUnsafeBufferPointer { b in _ = pe_midi_in_at(h, b.baseAddress, b.count, hostTime) }
+    }
+
+    /// A mach host-time value (CoreMIDI `MIDITimeStamp`, `mach_absolute_time`) in seconds, the
+    /// `Engine.hostTime()` base.
+    public static func hostSeconds(_ ticks: UInt64) -> Double {
+        var tb = mach_timebase_info_data_t()
+        mach_timebase_info(&tb)
+        return Double(ticks) * Double(tb.numer) / Double(tb.denom) * 1e-9
+    }
+
     public func midiPorts() -> [String] {
         guard let p = pe_midi_ports_json(h) else { return [] }
         defer { pe_string_free(p) }

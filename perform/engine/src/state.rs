@@ -153,6 +153,22 @@ pub fn host_seconds(ticks: u64) -> f64 {
     host_clock::seconds(ticks)
 }
 
+/// [perf] midir's message time → host seconds (`state::host_seconds` base). On CoreMIDI midir
+/// passes the packet's host time in µs (`AudioConvertHostTimeToNanos / 1000`, "now" for
+/// unstamped packets), the same clock as `mach_absolute_time`. Elsewhere its origin differs: use
+/// the arrival time.
+pub fn host_seconds_from_midir(ts_us: u64) -> f64 {
+    let now = crate::state::host_seconds(crate::state::host_ticks());
+    if cfg!(target_vendor = "apple") {
+        let t = ts_us as f64 * 1e-6;
+        // Guard against another origin: only trust it within a second of now.
+        if (now - t).abs() < 1.0 {
+            return t;
+        }
+    }
+    now
+}
+
 // ------------------------------------------------------------------ per-frame state
 
 /// Deck load status, as in the JSON state's `status`.

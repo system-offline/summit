@@ -86,3 +86,15 @@ fn split_cap_merges_and_keeps_order() {
     assert!(s.decks[0].playing, "the untimed command applied in this buffer");
     assert!((s.decks[0].volume - 0.25).abs() < 1e-9, "the last timed command wins: {}", s.decks[0].volume);
 }
+
+/// An event stamped after the current buffer started (it raced the callback) is held for the next
+/// buffer and still lands exactly one buffer after it happened.
+#[test]
+fn events_stamped_after_the_buffer_start_keep_constant_latency() {
+    for n in [64usize, 256] {
+        let lat: Vec<f64> = (0..16).map(|i| trial(n, 1.0 + (i as f64 + 0.37) / 16.0, true)).collect();
+        let (lo, hi) = lat.iter().fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+        println!("[perf] {n} frames, stamped after the buffer start: latency {lo:.2}..{hi:.2} frames");
+        assert!(hi - lo <= 1.0 && (lo - n as f64).abs() <= 2.0, "{n}: {lo}..{hi}");
+    }
+}

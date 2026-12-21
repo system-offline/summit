@@ -114,6 +114,10 @@ pub struct Core {
     /// offset order, at most `MAX_SPLITS` distinct offsets.
     ev: [Option<(u32, Command)>; EV_CAP],
     n_ev: usize,
+    /// [perf] Events stamped after this render's start (they belong to the next buffer), with
+    /// any untimed commands queued behind them (time NaN), in order.
+    carry: [Option<(f64, Command)>; EV_CAP],
+    n_carry: usize,
     buf: [Vec<f32>; DECKS],
     measure: bool,
     /// Tempo master deck (CDJ MASTER); picked automatically when none is set or it stops.
@@ -245,6 +249,8 @@ impl Core {
             host_now: None,
             ev: [None; EV_CAP],
             n_ev: 0,
+            carry: [None; EV_CAP],
+            n_carry: 0,
             buf: std::array::from_fn(|_| vec![0.0; 2 * MAX_BLOCK]),
             measure: true,
             master: None,
@@ -726,7 +732,7 @@ impl Core {
     fn event_offset(&self, t: f64, now: f64, total: usize) -> usize {
         let ago = ((now - t) * self.sr as f64).round();
         if !(ago >= 0.0) {
-            return total.saturating_sub(1); // stamped after the render started: as late as we can
+            return total.saturating_sub(1); // (future events are carried to the next render)
         }
         (total as f64 - ago).clamp(0.0, total.saturating_sub(1) as f64) as usize
     }
@@ -756,6 +762,27 @@ impl Core {
         self.n_ev += 1;
     }
 
+    /// [perf] Route one command: `t` NaN = untimed (after whatever timed events precede it).
+    fn timed(&mut self, c: Command, t: f64, now: f64, total: usize) {
+        let future = t > now; // happened after this buffer started: next buffer's
+        if (future || (t.is_nan() && self.n_carry > 0)) && self.n_carry < EV_CAP {
+            self.carry[self.n_carry] = Some((t, c));
+            self.n_carry += 1;
+            return;
+        }
+        if t.is_nan() {
+            if self.n_ev > 0 {
+                let off = self.ev[self.n_ev - 1].map(|e| e.0 as usize).unwrap_or(0);
+                self.defer(c, off); // after the timed events queued before it
+            } else {
+                self.handle(c);
+            }
+        } else {
+            let off = self.event_offset(t, now, total);
+            self.defer(c, off);
+        }
+    }
+
     /// [perf] The device's host time (seconds) for the buffer about to be rendered.
     pub fn set_host_time(&mut self, host_s: f64) {
         self.host_now = Some(host_s);
@@ -763,18 +790,18 @@ impl Core {
 
     fn drain(&mut self, total: usize) {
         let now = self.host_now.take().unwrap_or_else(|| crate::state::host_seconds(crate::state::host_ticks()));
+        // Events held over from the last render first (they happened after its start).
+        let held = self.n_carry;
+        self.n_carry = 0;
+        for i in 0..held {
+            if let Some((t, c)) = self.carry[i].take() {
+                self.timed(c, t, now, total);
+            }
+        }
         while let Ok(m) = self.rx.pop() {
             match m {
-                Msg::Cmd(c) if self.n_ev > 0 => {
-                    let off = self.ev[self.n_ev - 1].map(|e| e.0 as usize).unwrap_or(0);
-                    self.defer(c, off) // after the timed events queued before it
-                }
-                Msg::Cmd(c) => self.handle(c),
-                Msg::At(c, t) => {
-                    let off = self.event_offset(t, now, total);
-                    self.defer(c, off)
-                }
-                Msg::Load { deck, track, gen } => {
+                Msg::Cmd(c) => self.timed(c, f64::NAN, now, total),
+                Msg::At(c, t) => self.timed(c, t, now, total),                Msg::Load { deck, track, gen } => {
                     if (deck as usize) < DECKS {
                         self.decks[deck as usize].load(track, gen);
                         self.decks[deck as usize].key = -1; // a Key command follows when known
