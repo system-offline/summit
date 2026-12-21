@@ -335,7 +335,7 @@ final class ZLRun {
         return CGRect(x: r.minX, y: H - r.maxY, width: r.width, height: r.height)
     }
     func shown(_ v: NSView) -> Bool {
-        guard v.window === h.window, !v.isHiddenOrHasHiddenAncestor else { return false }
+        guard v.window === h.window, !v.isHiddenOrVeiled else { return false }
         var a: NSView? = v
         while let x = a { if x.alphaValue < 0.05 || (x.layer?.opacity ?? 1) < 0.05 { return false }; a = x.superview }
         let vr = (v as? NSScrollView).map { $0.convert($0.bounds, to: nil) } ?? v.visibleRect   // [int] see visibleCenter

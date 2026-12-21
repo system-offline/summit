@@ -33,10 +33,11 @@ struct KeptScreensHost: NSViewRepresentable {
         private var hosts: [Screen: (view: NSView, state: KeptScreenState, controller: NSViewController?)] = [:]
         private var current: Screen?
         override var isFlipped: Bool { true }
-        /// [aklight] `SUMMIT_SOFT_HIDE=1` (experiment): kept AppKit screens hide by alpha 0 (out of hit testing, focus
-        /// and accessibility) instead of `isHidden`, so their layers and backing stores survive and a switch doesn't
-        /// redraw every view of the screen it shows.
-        static let softHide = ProcessInfo.processInfo.environment["SUMMIT_SOFT_HIDE"] != nil
+        /// [aklight] Kept AppKit screens hide by alpha 0 ("veiled": out of hit testing, focus and accessibility) instead
+        /// of `isHidden`, so their layers and backing stores survive and a switch doesn't redraw every view of the screen
+        /// it shows (Lighting switch 29 → 10.5 ms). Code that pauses work for a hidden screen checks
+        /// `isHiddenOrVeiled` / `screenIsAway`. Rollback: `SUMMIT_SOFT_HIDE=0`.
+        static let softHide = ProcessInfo.processInfo.environment["SUMMIT_SOFT_HIDE"] != "0"
         private func setVeiled(_ v: NSView, _ on: Bool) {
             NSView.veiled(v, on)
             if on, let w = window, let fr = w.firstResponder as? NSView, fr.isDescendant(of: v) { w.makeFirstResponder(nil) }
@@ -266,6 +267,9 @@ extension NSView {
         v.setAccessibilityHidden(on)
     }
     static func isVeiled(_ v: NSView) -> Bool { !veils.isEmpty && veils.contains(ObjectIdentifier(v)) }
+    /// Hidden, or inside a veiled (kept, not shown) screen: use this where a hidden screen should do nothing (key
+    /// monitors, display links, timers, Metal views).
+    var screenIsAway: Bool { isHiddenOrVeiled }
     /// Hidden, or inside a veiled screen.
     var isHiddenOrVeiled: Bool {
         if isHiddenOrHasHiddenAncestor { return true }

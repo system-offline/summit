@@ -279,7 +279,7 @@ extension UIQA {
         let (bar, _) = Self.hosted({ _ in LightControlBarView(ctx: ctx) }, size: CGSize(width: w, height: 77), in: h)
         defer { bar.removeFromSuperview() }
         h.pump(0.1)
-        for b in popups(bar) where !b.isHiddenOrHasHiddenAncestor {
+        for b in popups(bar) where !b.isHiddenOrVeiled {
             guard let menu = b.menu else { continue }
             var ms: [Double] = []
             for _ in 0..<5 {

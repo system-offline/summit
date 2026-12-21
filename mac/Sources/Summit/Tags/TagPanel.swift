@@ -208,7 +208,7 @@ final class TagPanelModel {
         guard let w = NSApp.keyWindow ?? NSApp.mainWindow, let root = w.contentView else { return }
         func tables(_ v: NSView) -> [NSTableView] {
             var out: [NSTableView] = []
-            if let t = v as? NSTableView, t.delegate is TrackRowsProviding, !t.isHiddenOrHasHiddenAncestor, t.visibleRect.width > 0 { out.append(t) }
+            if let t = v as? NSTableView, t.delegate is TrackRowsProviding, !t.isHiddenOrVeiled, t.visibleRect.width > 0 { out.append(t) }
             for s in v.subviews { out += tables(s) }
             return out
         }
