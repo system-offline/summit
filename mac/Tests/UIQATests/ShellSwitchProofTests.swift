@@ -3,6 +3,7 @@ import QuartzCore
 import SwiftUI
 import SummitUI
 import Testing
+import SummitObjC
 @testable import Summit
 
 /// [akshell] The AppKit shell's proof: a screen switch is a visibility change. With every kept screen alive (2 decks
@@ -86,7 +87,6 @@ extension UIQA {
         }
 
         // Sidebar drag at speed: 120 steps of 2 pt, one per frame; the window never laid out through SwiftUI.
-        // Over Library (its AppKit table re-tiles; SwiftUI screens re-lay out at each width: reported per screen).
         let shell = try #require(h.host as? ShellView)
         var dragReport: [String] = []
         var drag: [Double] = []
@@ -100,17 +100,14 @@ extension UIQA {
             }
             shell.setSidebarWidth(200, live: false)
             dragReport.append("\(s.rawValue) median \(String(format: "%.2f", per.sorted()[60] * 1000)) worst \(String(format: "%.2f", (per.max() ?? 0) * 1000))")
-            if s == .library { drag = per }
+            if per.sorted()[60] > (drag.isEmpty ? 0 : drag.sorted()[60]) { drag = per }   // the slowest screen
         }
         print("[shell] sidebar drag per step ms: \(dragReport.joined(separator: "; "))")
         let dragMedian = drag.sorted()[drag.count / 2]
         #expect(UICountingHost.own - own1 == 0)
-        // Each step re-lays out the shown SwiftUI screen at its new width (Library ~45 ms optimized): known until the
-        // screens are AppKit. Regression guard meanwhile.
-        #expect(dragMedian < (Self.optimized ? 0.15 : 0.4), "sidebar drag over Library median \(dragMedian * 1000) ms")
-        withKnownIssue("sidebar drag re-lays out the SwiftUI screen per step", isIntermittent: true) {
-            #expect(!Self.optimized || dragMedian < 0.0167, "sidebar drag over Library median \(dragMedian * 1000) ms")
-        }
+        // The screen under a moving divider stays put until release (ShellMainView.frozen): a step re-frames the
+        // shell's AppKit regions only. 120 Hz budget (8.3 ms) on the optimized build.
+        #expect(dragMedian < (Self.optimized ? 1.0 / 120 : 0.05), "sidebar drag median \(dragMedian * 1000) ms")
         app.router.go(.settings)
 
         // Idle after all that: nothing lays out.
@@ -154,6 +151,224 @@ extension UIQA {
         let worst = times.max() ?? 0
         print("[shell] AppKit screen switch ms: \(times.map { String(format: "%.2f", $0 * 1000) }.joined(separator: ", "))")
         #expect(worst < (Self.optimized ? Self.frameBudget : 0.05), "AppKit screen switch \(worst * 1000) ms")
+        }
+    }
+
+    /// The AppKit sidebar does what the SwiftUI one did: a click goes there (the item is lit), tracks dropped on Liked
+    /// are liked, a track drag held over Perform opens it (spring-loading), the "open in its own window" mark shows,
+    /// and the compact rail keeps every item on screen.
+    /// The top bar's search box: focusing it (a click / ⌘F) and the first keystroke each present within a 60 Hz frame
+    /// from Library (aklib measured 80–90 ms in `becomeFirstResponder`).
+    @Test func searchFocusAndFirstKeyWithinAFrame() async throws {
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        let app = AppModel(route: Route(.library), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close() }
+        h.pump(1.0)
+        func find(_ v: NSView) -> FlatSearchTextField? {
+            if let f = v as? FlatSearchTextField { return f }
+            for s in v.subviews { if let f = find(s) { return f } }
+            return nil
+        }
+        let field = try #require(find(h.window.contentView!))
+        var focus: [Double] = [], key: [Double] = []
+        for i in 0..<6 {
+            h.window.makeFirstResponder(nil); h.pump(0.2)
+            let t0 = CACurrentMediaTime()
+            h.window.makeFirstResponder(field)
+            _ = ScreenRevisitTests.settle(h)
+            let t1 = CACurrentMediaTime()
+            (field.currentEditor() as? NSTextView)?.insertText(i % 2 == 0 ? "a" : "b", replacementRange: NSRange(location: NSNotFound, length: 0))
+            _ = ScreenRevisitTests.settle(h)
+            let t2 = CACurrentMediaTime()
+            focus.append(t1 - t0); key.append(t2 - t1)
+            field.stringValue = ""
+        }
+        h.window.makeFirstResponder(nil)
+        func ms(_ a: [Double]) -> String { a.map { String(format: "%.1f", $0 * 1000) }.joined(separator: " ") }
+        print("[shell] search focus ms (\(Self.optimized ? "optimized" : "debug")): \(ms(focus)); first key ms: \(ms(key))")
+        let budget = Self.optimized ? Self.frameBudget : 0.05
+        #expect((focus.max() ?? 1) < budget, "search focus \(ms(focus)) ms")
+        #expect((key.max() ?? 1) < budget, "search first key \(ms(key)) ms")
+        }
+    }
+
+    /// The toast is AppKit (ShellToastView): showing one costs ≤ 4 ms of main thread on the optimized build (SwiftUI's
+    /// overlay cost a Perform frame 36.7 ms), it sits bottom-centre inside the content, only it takes clicks, and it goes.
+    @Test func toastShowsWithinBudget() async throws {
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        let app = AppModel(route: Route(.library), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close() }
+        h.pump(0.8)
+        func toastView(_ v: NSView) -> ShellToastView? {
+            if let t = v as? ShellToastView { return t }
+            for s in v.subviews { if let t = toastView(s) { return t } }
+            return nil
+        }
+        let tv = try #require(toastView(h.window.contentView!))
+        // What a frame costs with nothing changed (the harness's display + flush of the whole window): subtracted.
+        let idle = (0..<5).map { _ in ScreenRevisitTests.settle(h) }.sorted()[2]
+        var times: [Double] = []
+        for i in 0..<5 {
+            let t0 = CACurrentMediaTime()
+            if i % 2 == 0 { app.toasts.show("Liked “Track \(i)” and 3 more", undo: {}) } else { app.toasts.error("Couldn't reach the phone: it is asleep or off the Wi-Fi (try again once it's awake). Nothing was changed.") }
+            _ = ScreenRevisitTests.settle(h)
+            times.append(max(0, CACurrentMediaTime() - t0 - idle))
+            h.pump(0.5)
+            let panel = try #require(tv.subviews.last)
+            let r = panel.convert(panel.bounds, to: nil)
+            let win = h.window.contentView!.bounds
+            #expect(win.contains(r), "toast \(r) outside the window \(win)")
+            #expect(abs(r.midX - (tv.convert(tv.bounds, to: nil).midX)) <= 1, "toast not centred: \(r)")
+            #expect(r.width <= 560 && r.height >= 34, "toast size \(r.size)")
+            #expect(tv.hitTest(tv.superview!.convert(NSPoint(x: tv.frame.midX, y: tv.frame.midY), from: tv.superview)) == nil || r.contains(tv.convert(NSPoint(x: tv.bounds.midX, y: tv.bounds.midY), to: nil)),
+                    "the toast layer takes clicks outside the toast")
+            if i < 2, let rep = h.window.contentView!.bitmapImageRepForCachingDisplay(in: h.window.contentView!.bounds) {
+                h.window.contentView!.cacheDisplay(in: h.window.contentView!.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: NSTemporaryDirectory() + "shell-toast\(i).png"))
+            }
+        }
+        app.toasts.dismiss()
+        h.pump(0.8)
+        #expect(tv.isHidden, "the toast layer stays up after the toast went")
+        func ms(_ a: [Double]) -> String { a.map { String(format: "%.1f", $0 * 1000) }.joined(separator: " ") }
+        print("[shell] toast show ms over an idle frame of \(String(format: "%.1f", idle * 1000)) (\(Self.optimized ? "optimized" : "debug")): \(ms(times)); png \(NSTemporaryDirectory())shell-toast{0,1}.png")
+        #expect((times.max() ?? 1) < (Self.optimized ? 0.004 : 0.02), "showing a toast took \(ms(times)) ms")
+        }
+    }
+
+    /// Diagnostic (SHELL_SWITCH_DIAG=1): what runs during a kept-screen switch after every screen was built.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SHELL_SWITCH_DIAG"] != nil)) func switchDiagnostic() async throws {
+        try await SharedStateGate.run {
+        try await PerformLayoutTests.withDefaults {
+        UIQAEnv.setUp()
+        KeepAlive.screens = KeepAlive.defaultScreens
+        let m = PerformModel.shared
+        try await PerformLayoutTests.load(2)
+        let app = AppModel(route: Route(.perform), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close() }
+        h.pump(0.6)
+        for d in 0..<2 where !m.decks[d].playing { m.togglePlay(d) }
+        defer { for d in 0..<PerformModel.maxDecks where m.decks[d].playing { m.togglePlay(d) } }
+        for s in Screen.allCases { app.router.go(s); _ = ScreenRevisitTests.settle(h); h.pump(0.4) }
+        for (from, to) in [(Screen.perform, Screen.playlists), (.liked, .playlists), (.perform, .settings), (.liked, .sync), (.playlists, .liked)] {
+            app.router.go(from); _ = ScreenRevisitTests.settle(h); h.pump(0.8)
+            SummitLayoutTraceReset(); BodyProbe.reset(); BodyProbe.on = true
+            let l0 = KeptHostingView.layouts
+            let t0 = CACurrentMediaTime()
+            app.router.go(to)
+            let t = ScreenRevisitTests.settle(h)
+            let t1 = CACurrentMediaTime() - t0
+            BodyProbe.on = false
+            print("[diag] \(from.rawValue) → \(to.rawValue): settle \(String(format: "%.1f", t * 1000)) total \(String(format: "%.1f", t1 * 1000)) ms, kept layouts \(KeptHostingView.layouts - l0)\n\(h.layoutReport())\nbodies:\n\(BodyProbe.report())")
+            h.pump(0.5)
+        }
+        // A right-click's row selection (TrackTable.menuNeedsUpdate selects the clicked row) on Library › Songs and a
+        // playlist: what re-renders.
+        for (scr, param) in [(Screen.library, "songs"), (.playlists, "1")] {
+            app.router.go(scr, param); _ = ScreenRevisitTests.settle(h); h.pump(1.0)
+            func tables(_ v: NSView) -> [NSTableView] {
+                if v.isHidden { return [] }
+                if let t = v as? NSTableView, t.numberOfRows > 5, t.delegate is TrackTable.Coordinator { return [t] }
+                return v.subviews.flatMap(tables)
+            }
+            guard let t = tables(h.window.contentView!).first else { print("[diag] \(scr.rawValue): no track table"); continue }
+            for row in [3, 5] {
+                SummitLayoutTraceReset(); BodyProbe.reset(); BodyProbe.on = true
+                let t0 = CACurrentMediaTime()
+                t.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                let ts = CACurrentMediaTime() - t0
+                let f = ScreenRevisitTests.settle(h)
+                BodyProbe.on = false
+                print("[diag] \(scr.rawValue) select row \(row): select \(String(format: "%.1f", ts * 1000)) ms, then frame \(String(format: "%.1f", f * 1000)) ms\n\(h.layoutReport())\nbodies:\n\(BodyProbe.report())")
+                h.pump(0.4)
+            }
+        }
+        app.router.go(.library); _ = ScreenRevisitTests.settle(h); h.pump(0.8)
+        if let id = app.library.tracks(indices: [0, 1, 2]).first?.id {
+            for k in 0..<2 {
+                SummitLayoutTraceReset(); BodyProbe.reset(); BodyProbe.on = true
+                let l0 = KeptHostingView.layouts
+                let t0 = CACurrentMediaTime()
+                let items = app.trackMenu([id])
+                let tb = CACurrentMediaTime() - t0
+                let t = ScreenRevisitTests.settle(h)
+                BodyProbe.on = false
+                print("[diag] track menu #\(k) (\(items.count) items): build \(String(format: "%.1f", tb * 1000)) ms, then frame \(String(format: "%.1f", t * 1000)) ms, kept layouts \(KeptHostingView.layouts - l0)\n\(h.layoutReport())\nbodies:\n\(BodyProbe.report())")
+                h.pump(0.5)
+            }
+        }
+        }
+        }
+    }
+
+    @Test func sidebarClicksDropsAndSpringLoads() async throws {
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        let app = AppModel(route: Route(.library), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close() }
+        h.pump(0.5)
+        @MainActor func view(_ id: String) -> NSView? { UIAnchors.appKit[id]?.view }
+        @MainActor func click(_ v: NSView) {
+            let p = v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: nil)
+            for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let e = NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: h.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+                t == .leftMouseDown ? h.window.contentView!.hitTest(h.window.contentView!.superview!.convert(p, from: nil))?.mouseDown(with: e)
+                                    : v.mouseUp(with: e)
+            }
+        }
+        for s in [Screen.playlists, .settings, .map, .library] {
+            guard let v = view("nav.\(s.rawValue)") else { Issue.record("no nav.\(s.rawValue)"); continue }
+            click(v); h.pump(0.15)
+            #expect(app.router.screen == s, "clicking nav.\(s.rawValue) → \(app.router.screen)")
+            #expect(v.accessibilityValue() as? String == "selected")
+        }
+        // Drop two un-liked tracks on Liked.
+        let ids = app.library.tracks.filter { !$0.liked }.prefix(2).map(\.id)
+        let liked0 = app.library.liked.count
+        guard let likedRow = view("nav.liked"), let outline = likedRow.enclosingScrollView?.documentView as? NSOutlineView else {
+            Issue.record("Liked row in an outline view"); return
+        }
+        @MainActor func info(at v: NSView) -> UIDraggingInfo {
+            let pb = UIDriver.pasteboard
+            pb.clearContents()
+            pb.writeObjects([TrackDrag.pasteboardItem(ids: Array(ids), titles: "x")])
+            return UIDraggingInfo(pasteboard: pb, source: UIDriverSource.shared, location: v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: nil), window: h.window)
+        }
+        let i = info(at: likedRow)
+        #expect(outline.draggingEntered(i) == .copy)
+        _ = outline.draggingUpdated(i)
+        #expect(outline.performDragOperation(i))
+        outline.concludeDragOperation(i)
+        h.pump(0.1)
+        #expect(app.library.liked.count == liked0 + ids.count, "liked \(liked0) → \(app.library.liked.count)")
+        // Hold a track drag over Perform: it opens after ~0.55 s.
+        if let perf = view("nav.perform") {
+            let j = info(at: perf)
+            _ = outline.draggingEntered(j)
+            let end = Date().addingTimeInterval(0.8)
+            while Date() < end { _ = outline.draggingUpdated(j); h.pump(0.05) }
+            outline.draggingExited(j)
+            #expect(app.router.screen == .perform, "spring-loading Perform → \(app.router.screen)")
+        }
+        // Compact rail (narrow window): every item still inside the sidebar.
+        h.resize(CGSize(width: 1000, height: 800)); h.pump(0.3)
+        let side = h.frame("sidebar") ?? .zero
+        #expect(side.width == 60, "compact rail width \(side.width)")
+        for s in [Screen.map, .library, .controllers, .settings] {
+            let f = h.frame("nav.\(s.rawValue)") ?? .zero
+            #expect(side.insetBy(dx: -0.5, dy: -0.5).contains(f), "nav.\(s.rawValue) \(f) outside the rail \(side)")
+        }
         }
     }
 }

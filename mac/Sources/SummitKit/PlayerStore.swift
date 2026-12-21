@@ -30,12 +30,16 @@ public final class PlayerStore {
     public private(set) var lastError: String?
     /// Where the queue came from ("Liked", "Shuffled · Gig", "Audition"), shown in the player bar.
     public private(set) var queueLabel: String?
-    public var volume: Double = UserDefaults.standard.object(forKey: "player.volume") as? Double ?? 0.8 {
+    public var volume: Double = PlayerStore.prefs.object(forKey: "player.volume") as? Double
+        ?? UserDefaults.standard.object(forKey: "player.volume") as? Double ?? 0.8 {
         didSet {
             player.volume = Float(volume)
-            UserDefaults.standard.set(volume, forKey: "player.volume")
+            PlayerStore.prefs.set(volume, forKey: "player.volume")
         }
     }
+    /// [akshell] The volume is written on every fader step: the FastPrefs suite, not `UserDefaults.standard` (a
+    /// standard write re-evaluates every @AppStorage view in the app). The old standard value is read once.
+    nonisolated(unsafe) static let prefs = UserDefaults(suiteName: (Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName) + ".fastprefs") ?? .standard
     public let clock = PlayerClock()
 
     @ObservationIgnored let api: APIClient

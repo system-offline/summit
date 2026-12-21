@@ -65,7 +65,8 @@ import SwiftUI
             guard gen == generation, let container, container.window != nil else { return }
             if ShellScreensBuilt.playlists(container) { return }   // already visited
             // The screen needs its data (rows) and a quiet moment: retry until both.
-            guard a.library.state.isLoaded, !PLGrower.decksPlaying else {
+            // [int] Not gated on decks playing (live use: they always play); the grower yields when a frame is due.
+            guard a.library.state.isLoaded else {
                 ShellRunLoop.after(0.25) { if gen == generation { schedule(app: a, router: router, container: container, after: 0) } }
                 return
             }
@@ -146,7 +147,6 @@ import SwiftUI
 
     private func step() {
         guard let root else { stop(); return }
-        if offscreen && Self.decksPlaying { last = CACurrentMediaTime(); return }   // off screen: wait for a quiet moment
         let t0 = CACurrentMediaTime()
         last = t0
         // Several steps while they're cheap (rows reused / already made), stopping at 3 ms.
@@ -194,6 +194,7 @@ import SwiftUI
 
     private var observation: ShellObservation?
     private var playingObservation: ShellObservation?
+    private var routeObservation: ShellObservation?
     private var defaultsToken: NSObjectProtocol?
     private(set) var active = false
     /// While set, the lists (tree, track table) are shown down to this y only: they grow a step at a time (`PLGrower`)
@@ -266,6 +267,9 @@ import SwiftUI
         addSubview(detail)
 
         observation = ShellObservation(read: { [weak self] in self?.readModel() }, apply: { [weak self] in self?.modelChanged() })
+        // The route apart: a switch to another screen and back doesn't make this screen refresh (only a new param does).
+        routeObservation = ShellObservation(read: { [weak self] in _ = self?.router.screen; _ = self?.router.route },
+                                            apply: { [weak self] in self?.routeChanged() })
         playingObservation = ShellObservation(read: { [weak self] in _ = self?.app.player.currentID },
                                               apply: { [weak self] in self?.detail.playingChanged() })
         // The tag panel's open / width (@AppStorage elsewhere: ⌥⌘T, the Library) and the table's Tags column.
@@ -283,7 +287,6 @@ import SwiftUI
 
     /// Everything the screen shows (registers the observation; no AppKit work here).
     private func readModel() {
-        _ = router.screen; _ = router.route
         _ = store.playlists; _ = store.folders; _ = store.rbPlaylists
         _ = ui.closed; _ = ui.closedRB; _ = ui.renaming; _ = ui.dragging; _ = ui.rekordbox; _ = ui.buildOpen
         _ = library.tracks; _ = library.rekordbox
@@ -296,9 +299,18 @@ import SwiftUI
         refresh()
     }
 
+    /// The route moved: on this screen, a new param refreshes; elsewhere nothing (the param is checked on show).
+    private func routeChanged() {
+        guard active, router.screen == .playlists else { return }
+        if lastParam == nil || lastParam! != router.route.param { refresh() }
+    }
+
     func setActive(_ on: Bool) {
         active = on
-        if on { refresh() }
+        // A revisit with nothing changed while hidden (same model, same param) does no work: no refresh, no layout.
+        guard on else { return }
+        let p = router.screen == .playlists ? router.route.param : PlaylistsScreen.lastParam
+        if dirty || lastParam == nil || lastParam! != p { refresh() }
     }
 
     /// The route's playlist param, remembered while another screen shows.
@@ -460,7 +472,7 @@ import SwiftUI
 
     private(set) var shown: ShownPlaylist?
     private var noPlaylists = false
-    var selection = Set<String>()
+    var selection = Set<String>() { didSet { if selection != oldValue { tagSelection.ids = Array(selection) } } }   // the tag panel's leaf reads it
     var sort: TrackSort?
     var tracks: [Track] = []
     private var offMap = 0
@@ -491,7 +503,9 @@ import SwiftUI
     let empty = PLEmptyView()
     let drop = PLDropZone()
     // Hosted SwiftUI (low frequency)
-    var smartHost: PLHostingView?
+    var smartHost: PLSmartEditorView?   // [akplaylists] AppKit rule editor
+    /// [akplaylists] The track selection as the tag panel sees it (read only by `PLTagPanelLeaf`).
+    let tagSelection = PLTagSelection()
     var buildHost: PLBuildDrawerView?
     let buildLine = ShellLine()
     var tagHost: PLHostingView?
@@ -639,7 +653,6 @@ import SwiftUI
         if editingSmart { smart.explain(selection.count == 1 ? selection.first : nil) }
         let wasHidden = selectionBar.isHidden
         configureSelectionBar()
-        if tagOpen { tagHost?.rootView = AnyView(TagPanel(ids: Array(selection)).modifier(env)) }
         if wasHidden != selectionBar.isHidden { needsLayout = true }
     }
 
@@ -840,7 +853,7 @@ import SwiftUI
         // Hints or the smart editor
         if editingSmart {
             hints.isHidden = true
-            if smartHost == nil { let h = PLHostingView(); h.onSize = { [weak self] in self?.needsLayout = true }; smartHost = h; addSubview(h) }
+            if smartHost == nil { let h = PLSmartEditorView(app: app, model: smart); h.onSize = { [weak self] in self?.needsLayout = true }; smartHost = h; addSubview(h) }
             smartHost?.isHidden = false
         } else {
             smartHost?.isHidden = true
@@ -989,9 +1002,9 @@ import SwiftUI
         if tagOpen && shown != nil {
             let tw = tagPanelWidth
             w = b.width - tw - 1
-            if tagHost == nil { let h = PLHostingView(); tagHost = h; addSubview(h); h.uiAnchor("tagpanel", fit: false) }
-            if tagHost?.isHidden != false || tagHost?.frame.width != tw {
-                tagHost?.rootView = AnyView(TagPanel(ids: Array(selection)).modifier(env))
+            if tagHost == nil {   // made once; the selection reaches it through `tagSelection`
+                let h = PLHostingView(); tagHost = h; addSubview(h); h.uiAnchor("tagpanel", fit: false)
+                h.rootView = AnyView(PLTagPanelLeaf(sel: tagSelection).modifier(env))
             }
             tagHost?.isHidden = false
             tagHost?.frame = NSRect(x: w + 1, y: 0, width: tw, height: b.height)
@@ -1007,7 +1020,7 @@ import SwiftUI
             y = hh
             if let sh = smartHost, !sh.isHidden {
                 line1.frame = NSRect(x: 0, y: y, width: w, height: line)   // the hairline above the editor
-                if sh.rootView == nil { sh.rootView = AnyView(SmartRuleEditor(m: smart, short: short).fixedSize(horizontal: false, vertical: true).modifier(env)) }
+                sh.short = short
                 let h = min(sh.fit(width: w), b.height / 2)
                 sh.frame = NSRect(x: 0, y: y + line, width: w, height: h)
                 y += line + h
@@ -1067,7 +1080,8 @@ import SwiftUI
         kicker.frame = NSRect(x: x0 - 2, y: y, width: min(colW, PLText.fit(kicker).width), height: kh)
         y += kh + 6
         // Title row
-        let th = title.intrinsicContentSize
+        // Measured from the string itself (intrinsicContentSize can lag a title change and truncate it).
+        let th = NSSize(width: PLText.fit(title).width - 1, height: title.intrinsicContentSize.height)   // = text + the field's 2 × 2 pt
         if !renameField.isHidden {
             renameField.frame = NSRect(x: x0, y: y + (th.height - 20) / 2, width: min(420, colW), height: 20)
         } else {
@@ -1139,7 +1153,7 @@ final class PLFlippedView: NSView {
     }
     static func label(_ s: String, _ size: CGFloat, color: NSColor, tracking: CGFloat) -> NSTextField {
         let l = NSTextField(labelWithString: "")
-        l.font = Typo.nsLabel(size)
+        l.font = PLFont.label(size)
         l.textColor = color
         l.lineBreakMode = .byTruncatingTail
         l.maximumNumberOfLines = 1
@@ -1150,7 +1164,7 @@ final class PLFlippedView: NSView {
     }
     static func set(_ l: NSTextField, _ s: String, uppercase: Bool) {
         let t = (objc_getAssociatedObject(l, &trackingKey) as? NSNumber).map { CGFloat($0.doubleValue) } ?? 0
-        let a = NSMutableAttributedString(attributedString: attributed(s, font: l.font ?? Typo.nsLabel(10), color: l.textColor ?? NSTokens.muted,
+        let a = NSMutableAttributedString(attributedString: attributed(s, font: l.font ?? PLFont.label(10), color: l.textColor ?? NSTokens.muted,
                                                                          tracking: t, uppercase: uppercase))
         let p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingTail
         a.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: a.length))
@@ -1160,11 +1174,11 @@ final class PLFlippedView: NSView {
     /// A one-line label's size from its attributed string (kerning included), plus the field's 2 pt insets.
     static func fit(_ l: NSTextField) -> NSSize {
         let s = l.attributedStringValue.length > 0 ? l.attributedStringValue.size() : NSAttributedString(string: l.stringValue, attributes: [.font: l.font as Any]).size()
-        return NSSize(width: ceil(s.width) + 5, height: FastLabel.lineHeight(l.font ?? Typo.nsBody(12)))
+        return NSSize(width: ceil(s.width) + 5, height: FastLabel.lineHeight(l.font ?? PLFont.body(12)))
     }
     static func body(_ s: String, _ size: CGFloat, color: NSColor, weight: NSFont.Weight = .regular) -> NSTextField {
         let l = NSTextField(labelWithString: s)
-        l.font = Typo.nsBody(size, weight: weight)
+        l.font = PLFont.body(size, weight: weight)
         l.textColor = color
         l.lineBreakMode = .byTruncatingTail
         l.maximumNumberOfLines = 1
@@ -1172,7 +1186,7 @@ final class PLFlippedView: NSView {
     }
     static func mono() -> NSTextField {
         let l = NSTextField(labelWithString: "")
-        l.font = Typo.nsMono(11)
+        l.font = PLFont.mono(11)
         l.textColor = NSTokens.muted
         return l
     }
@@ -1184,7 +1198,7 @@ final class PLTitleLabel: NSTextField {
     private var raw = ""
     convenience init() {
         self.init(labelWithString: "")
-        font = NSFont(name: "Michroma", size: 19) ?? .systemFont(ofSize: 19)
+        font = PLFont.display(19)
         textColor = NSTokens.hi
         lineBreakMode = .byTruncatingTail
         maximumNumberOfLines = 1
@@ -1217,7 +1231,7 @@ final class PLRenameField: NSTextField {
         drawsBackground = true
         backgroundColor = NSColor(Tokens.ink)
         textColor = NSTokens.hi
-        font = Typo.nsBody(12.5, weight: .medium)
+        font = PLFont.body(12.5, weight: .medium)
         focusRingType = .none
         wantsLayer = true
         layer?.borderColor = NSTokens.sign.cgColor
@@ -1271,7 +1285,7 @@ final class PLRenameField: NSTextField {
     @objc private func fire() { handler?() }
     override var isEnabled: Bool { didSet { if isEnabled != oldValue { needsDisplay = true } } }
 
-    private var labelFont: NSFont { Typo.nsLabel(10) }
+    private var labelFont: NSFont { PLFont.label(10) }
     private var attributed: NSAttributedString {
         if let t = titleText, t.string == title.uppercased() { return t }
         let a = NSAttributedString(string: title.uppercased(), attributes: [.font: labelFont, .kern: 1.0])
@@ -1456,10 +1470,12 @@ final class PLRenameField: NSTextField {
             guard k < n else { continue }
             let id = d[k]
             if let hit = art.cached(id, pixels: px) { t.contents = hit; continue }
+            let side: CGFloat = n == 4 ? 46 : 92
+            t.contents = PLNoteArt.image(side, scale: scale)   // ArtView's placeholder until (unless) the art comes
             tasks.append(Task { @MainActor [weak self] in
                 let img = await art.image(id, pixels: px)
                 guard !Task.isCancelled, let self, self.ids.indices.contains(k), self.ids[k] == id else { return }
-                t.contents = img
+                t.contents = img ?? PLNoteArt.image(side, scale: scale)
             })
         }
         needsLayout = true
@@ -1488,7 +1504,7 @@ final class PLRenameField: NSTextField {
         lines = l
         while labels.count < l.count {
             let t = NSTextField(wrappingLabelWithString: "")
-            t.font = Typo.nsBody(11); t.textColor = NSTokens.muted
+            t.font = PLFont.body(11); t.textColor = NSTokens.muted
             t.isSelectable = false
             t.lineBreakMode = .byWordWrapping
             t.cell?.truncatesLastVisibleLine = true
@@ -1577,7 +1593,7 @@ final class PLRenameField: NSTextField {
         icon.contentTintColor = NSTokens.sign
         icon.wantsLayer = true
         icon.shadow = { let s = NSShadow(); s.shadowColor = NSTokens.sign.withAlphaComponent(0.6); s.shadowBlurRadius = 10; s.shadowOffset = .zero; return s }()
-        message.font = Typo.nsBody(12.5); message.textColor = NSTokens.muted; message.alignment = .center
+        message.font = PLFont.body(12.5); message.textColor = NSTokens.muted; message.alignment = .center
         message.isSelectable = false
         for v in [icon, title, message, action] as [NSView] { addSubview(v) }
         action.handler = { [weak self] in self?.run?() }
@@ -1639,11 +1655,11 @@ final class PLRenameField: NSTextField {
         border.lineWidth = 1
         border.lineDashPattern = [5, 4]
         layer?.addSublayer(border)
-        title.font = NSFont(name: "Michroma", size: 13) ?? .systemFont(ofSize: 13)
+        title.font = PLFont.display(13)
         title.textColor = NSTokens.hi
         title.alignment = .center
         title.shadow = { let s = NSShadow(); s.shadowColor = NSTokens.sign.withAlphaComponent(0.55); s.shadowBlurRadius = 8; s.shadowOffset = .zero; return s }()
-        message.font = Typo.nsBody(12); message.textColor = NSTokens.muted; message.alignment = .center; message.isSelectable = false
+        message.font = PLFont.body(12); message.textColor = NSTokens.muted; message.alignment = .center; message.isSelectable = false
         icon.wantsLayer = true
         for v in [icon, title, message, libraryButton, treeButton] as [NSView] { addSubview(v) }
         registerForDraggedTypes([TrackDrag.pasteboardType])
@@ -1653,7 +1669,10 @@ final class PLRenameField: NSTextField {
     override var isFlipped: Bool { true }
     func configure(editable e: Bool) {
         editable = e
-        title.attributedStringValue = PLText.attributed(e ? PLS.dragSongsHere : PLS.readOnly, font: title.font!, color: NSTokens.hi, tracking: 1.2, uppercase: true)
+        let t = NSMutableAttributedString(attributedString: PLText.attributed(e ? PLS.dragSongsHere : PLS.readOnly, font: title.font!, color: NSTokens.hi, tracking: 1.2, uppercase: true))
+        let ps = NSMutableParagraphStyle(); ps.alignment = .center
+        t.addAttribute(.paragraphStyle, value: ps, range: NSRange(location: 0, length: t.length))
+        title.attributedStringValue = t   // centred in the string itself (an attributed value ignores the field's alignment)
         message.stringValue = e ? PLS.emptyHow : L("plEmpty")
         libraryButton.isHidden = !e; treeButton.isHidden = !e
         needsLayout = true
@@ -1676,13 +1695,22 @@ final class PLRenameField: NSTextField {
         let mw = min(420, bounds.width - 2 * Tokens.s8)
         let mh = ceil(message.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: mw, height: 10_000)).height ?? 0)
         let lb = libraryButton.intrinsicContentSize, tb = treeButton.intrinsicContentSize
-        var total = iz.height + Tokens.s3 + th + Tokens.s3 + mh
-        if editable { total += Tokens.s3 + Tokens.s1 + lb.height }
-        var y = max(0, (bounds.height - total) / 2)
-        icon.frame = NSRect(x: bounds.midX - iz.width / 2, y: y, width: iz.width, height: iz.height); y += iz.height + Tokens.s3
+        // Short boxes drop the buttons, then the message, rather than spill past the dashed border.
+        let room = bounds.height - 2 * Tokens.s4 - 2 * Tokens.s2
+        var showButtons = editable, showMessage = true, showIcon = true
+        func total() -> CGFloat {
+            (showIcon ? iz.height + Tokens.s3 : 0) + th + (showMessage ? Tokens.s3 + mh : 0) + (showButtons ? Tokens.s3 + Tokens.s1 + lb.height : 0)
+        }
+        if total() > room { showButtons = false }
+        if total() > room { showMessage = false }
+        if total() > room { showIcon = false }
+        libraryButton.isHidden = !showButtons; treeButton.isHidden = !showButtons; message.isHidden = !showMessage; icon.isHidden = !showIcon
+        var y = max(0, (bounds.height - total()) / 2)
+        icon.frame = NSRect(x: bounds.midX - iz.width / 2, y: y, width: iz.width, height: iz.height)
+        if showIcon { y += iz.height + Tokens.s3 }
         title.frame = NSRect(x: 0, y: y, width: bounds.width, height: th); y += th + Tokens.s3
         message.frame = NSRect(x: bounds.midX - mw / 2, y: y, width: mw, height: mh); y += mh
-        if editable {
+        if showButtons {
             y += Tokens.s3 + Tokens.s1
             let w = lb.width + Tokens.s2 + tb.width
             libraryButton.frame = NSRect(x: bounds.midX - w / 2, y: y, width: lb.width, height: lb.height)
@@ -1708,4 +1736,66 @@ extension Array where Element == Track {
     func isIdentical(to other: [Track]) -> Bool {
         count == other.count && withUnsafeBufferPointer { a in other.withUnsafeBufferPointer { b in a.baseAddress == b.baseAddress } }
     }
+}
+
+/// [akplaylists] The first NSTableView / TrackTableController in the process costs ~90 ms (AppKit's table, header and
+/// scroller machinery loading, first draw). Paid once at launch, before the first window is shown: one throwaway
+/// track table made, laid out and drawn off screen, so even a visit before the Playlists prewarm is cheap.
+@MainActor enum PLLaunchWarm {
+    static var ms = 0.0
+    static func run() {
+        if PlaylistsRootView.trace { setvbuf(stdout, nil, _IONBF, 0) }   // traces survive a snapshot's exit
+        let t0 = CACurrentMediaTime()
+        let size = NSSize(width: 800, height: 200)
+        let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
+        w.isReleasedWhenClosed = false
+        w.alphaValue = 0
+        w.ignoresMouseEvents = true
+        let box = TrackTableController(TrackTableSpec(columns: [.index, .liked, .title, .artist, .bpm, .key, .time]))
+        let root = PLFlippedView(frame: NSRect(origin: .zero, size: size))
+        box.view.frame = root.bounds
+        root.addSubview(box.view)
+        w.contentView = root
+        root.layoutSubtreeIfNeeded()
+        if let rep = root.bitmapImageRepForCachingDisplay(in: root.bounds) { root.cacheDisplay(in: root.bounds, to: rep) }
+        w.contentView = nil
+        w.close()
+        ms = (CACurrentMediaTime() - t0) * 1000
+        if PlaylistsRootView.trace { FileHandle.standardError.write(Data(String(format: "[pl] launch warm %.1f ms\n", ms).utf8)) }
+    }
+}
+
+/// [akplaylists] SwiftUI ArtView's placeholder as an image: the raised tile with a light music note (32 % of the side)
+/// in the faint colour. Cached per size.
+@MainActor enum PLNoteArt {
+    private static var cache: [String: CGImage] = [:]
+    static func image(_ side: CGFloat, scale: CGFloat) -> CGImage? {
+        let key = "\(side)@\(scale)"
+        if let c = cache[key] { return c }
+        let px = Int(side * scale)
+        guard px > 0, let ctx = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.setFillColor(NSTokens.raised.cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        let g = NSGraphicsContext(cgContext: ctx, flipped: false)
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+        if let sym = NSImage(systemSymbolName: "music.note", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: side * 0.32, weight: .light).applying(.init(paletteColors: [NSTokens.faint]))) {
+            let sz = sym.size
+            sym.draw(in: NSRect(x: (side - sz.width) / 2, y: (side - sz.height) / 2, width: sz.width, height: sz.height))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        let img = ctx.makeImage()
+        cache[key] = img
+        return img
+    }
+}
+
+/// [akplaylists] The selected track ids for the (SwiftUI) tag panel: a selection change re-evaluates only the leaf
+/// that reads it, not a screen-wide body and not a new hosting root.
+@MainActor @Observable final class PLTagSelection { var ids: [String] = [] }
+struct PLTagPanelLeaf: View {
+    let sel: PLTagSelection
+    var body: some View { TagPanel(ids: sel.ids) }
 }

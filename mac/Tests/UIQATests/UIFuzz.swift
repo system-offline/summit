@@ -674,13 +674,13 @@ final class UIFuzz {
 
     /// Puts back the shell state a control may have flipped (sidebar, help layer), so the next control starts alike.
     func restoreShellState() {
-        if UserDefaults.standard.bool(forKey: "sidebar.collapsed") { UserDefaults.standard.set(false, forKey: "sidebar.collapsed") }
+        if ShellPrefs.collapsed { ShellPrefs.collapsed = false }
         if HelpLayer.shared.isOn { HelpLayer.shared.isOn = false }
         if app.trackInfoIndex != nil { app.trackInfoIndex = nil }
-        let w = UserDefaults.standard.double(forKey: "sidebar.width")
+        let w = (ShellPrefs.storedWidth ?? 0)
         if w != 0, w != Double(Tokens.sidebarWidth) {
             print("UIFUZZ note: sidebar.width was \(w) after \(UIFuzzGuards.currentStep); reset")
-            UserDefaults.standard.set(Double(Tokens.sidebarWidth), forKey: "sidebar.width")
+            ShellPrefs.setStoredWidth(Double(Tokens.sidebarWidth))
         }
         for w in NSApp.windows where w.isVisible && w !== h.window { forceClose(w) }
         settle()

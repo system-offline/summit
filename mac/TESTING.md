@@ -99,6 +99,7 @@ suite runs in the "rest" shard automatically; if it takes over a minute, give it
 | `ListsZeroLagTests` | [aklists] Zero-lag proof for the track lists and the Playlists screen: a VISIBLE 1512×982 window, 2 decks playing, 100,000 tracks, 300 tags, 300 playlists (one of 5,000). Display-link driven scrolls at speed (240 pt/frame; Playlists list 120): Library 100k, the 5k playlist, the Playlists list — ≤ 1 dropped frame and p99 main-thread work per frame < 8.3 ms. Track menu / submenus / playlist row menu open < 50 ms, filter keystroke → next frame ≤ 16.7 ms, screen revisits (target 30 ms, guard 100). `SUMMIT_ZEROLAG_SHOTS=<dir>` saves PNGs, `SUMMIT_ZEROLAG_SECONDS` lengthens the scrolls (for `sample`). Budgets ×4 in debug. |
 | `WaveSmoothTests` | [wavesmooth] Perform in a VISIBLE window on the built-in ProMotion display (real display link, real audio output, master 0), 2 and 4 decks playing 10 s with a 25 ms main-thread stall every second: per zoomed lane, `MTLDrawable.presentedTime` vs the scroll offset drawn. px/refresh CV < 2 %, 0 frames held 2+ refreshes / never shown. Skips without a ≥ 100 Hz built-in display. The window shows on screen for ~30 s (click-through). `SUMMIT_WAVECLOCK=0` measures the old main-thread path; `WAVESMOOTH_DUMP=<prefix>` writes every frame. |
 | `SearchFieldTests` | [aksearch] The shared AppKit search field (`FlatSearchBox` / `NativeSearchField`, SummitUI/FlatSearchBox.swift): typing evaluates 0 SwiftUI bodies (the binding is written once typing pauses), a keystroke < 16 ms in a bare window; the top-bar field on Map, Discover, Tree, Settings, Downloads, Controllers, Sync, Tagging with 2 decks playing: focus < 10 ms, keystroke < 12 ms (measured 2–3 / 2–3), 0 bodies; Esc clears and leaves. `SUMMIT_SEARCHFIELD_SHOTS=<dir>`: old vs new field PNG; `SUMMIT_SEARCH_SHOTS=<dir>`: Search screen before (SwiftUI, `SearchViewController.legacy`) / after (AppKit) at 1512×982 + 945. |
+| `ScreenShowProbeTests` | [aksearch] Show cost per screen (100k tracks, 300 tags, 2 decks): first visit < 100 ms and revisit ≤ 16.7 ms for Settings, Controllers, Map, Tree, Discover, Sync, Search, Tagging (optimized, test anchors off as in the app; `knownRevisit` lists the ones still over, printed not failed), with the top SwiftUI bodies of each first visit. `SUMMIT_SHOWPROBE_SCREENS=settings,map` limits it; `SUMMIT_SHOWPROBE_LOOP=<screen>` first-visits it 20× in fresh windows (add `SUMMIT_SHOWPROBE_REVISIT=1` for 80 revisits), `SUMMIT_SHOWPROBE_UNHIDE=1`: the bare unhide of its hosting view, no route change so `sample` can profile it. |
 | `DownloadsLayoutTests` | Downloads in every mock state (`DLShots.script` on a temp core, mock services, stand-in Music) at all full-screen sizes: page parts don't overlap, list stays above the key hints, row buttons inside the list, opening Ignored brings its rows + Restore into view, Find sits under its row and is only as tall as its matches, rekordbox help is one line. `SUMMIT_FIXDL_SHOTS=<dir>` saves a PNG per state and size. |
 
 ## Zero-lag proof (`ZeroLagProofTests`, `ZeroLagProbe.swift`)
@@ -138,6 +139,22 @@ submenu p99 ≤ 16.7 ms; 0 main-thread hangs > 16 ms (`MainHangWatchdog`, 2 ms h
 `~/Documents/Summit Performance/<date>/`. Knobs: `SUMMIT_ZEROLAG_REPORT_ONLY=1`, `SUMMIT_ZEROLAG_SCREENS=library,perform`,
 `SUMMIT_ZEROLAG_NOLOAD=1` (no background load), `SUMMIT_ZEROLAG_OUT=<dir>`, `SUMMIT_ZEROLAG_LABEL=<branch>`,
 `SUMMIT_ZEROLAG_DEBUG=1` (menu walk). Baselines: `mac/perf/zerolag/`.
+
+## Ahead-of-time work (`Shell/Prewarm.swift`) and the launch gate
+
+One scheduler for everything built before it is needed: `Prewarm.atLaunch(name) { }` runs before the first window
+(250 ms total, the rest at idle); `Prewarm.idle(name) { …; return more }` runs one step per run-loop turn, only when the
+next frame is > 4 ms away, never during menu / slider tracking; `Prewarm.next { }` continues a build under way. Screens
+built hidden ahead of their first visit: `ShellScreens.ahead` (AppKit) then the KeepAlive SwiftUI screens. Off with
+`SUMMIT_NO_PREWARM=1`; off in UI QA unless a test sets `Prewarm.enabled` (`UIQAState.reset()` resets it).
+
+**Gate on the release app** (first-use costs differ in the test process): `scripts/launch-gate.sh --scratch-path
+.build-x` runs the optimized binary in snapshot mode (invisible) on a scratch database copy with `SUMMIT_LAUNCH_LOG=1`:
+launch warm-ups ≤ 250 ms, every Prewarm step ≤ 4 ms; prints launch → first window / first frame.
+`SUMMIT_TIMING=1` prints launch → first window from process start.
+
+UI QA never hangs in a menu: `UIQAMenuWatchdog` (installed by `UIQAEnv.setUp()`) cancels a menu that tracks 2 s with
+no change.
 
 ## UILint: generic UI invariants (`UILint.swift`, `UILintMatrixTests`)
 

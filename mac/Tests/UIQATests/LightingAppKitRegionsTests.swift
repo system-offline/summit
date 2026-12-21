@@ -177,10 +177,10 @@ extension UIQA {
         try await SharedStateGate.run {
         UIQAEnv.setUp()
         SummitFonts.register()
-        ShellScreens.prewarmInTests = true
+        Prewarm.enabled = true
         LightScreenView.prewarmed = false
         LightScreenView.buildMs = []
-        defer { ShellScreens.prewarmInTests = false }
+        defer { Prewarm.reset() }
         let app = AppModel(route: Route(.perform), snapshot: true)
         app.library.apply(try UIQALibrary.payload())
         let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }

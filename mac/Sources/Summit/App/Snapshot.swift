@@ -88,6 +88,25 @@ enum SnapshotRunner {
             try? await Task.sleep(for: .seconds(0.6))
         default: break
         }
+        // [akplaylists] SUMMIT_SNAPSHOT_SMART=1: Playlists with the rule editor open on the first smart playlist.
+        // No smart playlist in the database: the editor opens on a plain one with sample rules (in memory, never saved).
+        if ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_SMART"] != nil,
+           let p = model.playlists.playlists.first(where: { $0.isSmart }) ?? model.playlists.playlists.first(where: { $0.kind == "playlist" }) {
+            model.router.go(.playlists, String(p.id))
+            try? await Task.sleep(for: .seconds(0.5))
+            let m = SmartEditorModel.shared
+            m.open(p, app: model)
+            if !p.isSmart {
+                var tag = SmartNode.rule(.tag); tag.value = "Genre:House"
+                var bpm = SmartNode.rule(.bpm); bpm.min = 122; bpm.max = 128
+                var key = SmartNode.rule(.key); key.values = ["8a", "9a"]
+                var artist = SmartNode.rule(.artist); artist.value = "Fred"
+                var last = SmartNode.rule(.lastPlayed); last.days = 30
+                m.draft = .group(any: false, [tag, bpm, key, .group(any: true, [artist, last]), .rule(.liked, not: true)])
+                m.changed()
+            }
+            try? await Task.sleep(for: .seconds(1.2))
+        }
         let view = window.contentView!.superview ?? window.contentView!
         if o.bench == "scroll" { benchScroll(view, model: model); ProcessExit.leave(0) }
         if SnapshotMenu.rows != nil { SnapshotMenu.select(view); try? await Task.sleep(for: .seconds(0.5)) }   // Stems menu agent

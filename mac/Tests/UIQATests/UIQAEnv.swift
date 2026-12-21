@@ -1,5 +1,6 @@
 import Foundation
 import PerformEngine
+@testable import Summit
 
 /// Process-wide test environment: null audio output, scratch lighting / controllers / session folders, a timer-driven
 /// frame driver (the hidden test window has no display link). Never the user's data.
@@ -8,6 +9,8 @@ enum UIQAEnv {
     @MainActor static func setUp() {
         guard !done else { return }
         done = true
+        Prewarm.enabled = false   // [int] on in the app; tests that measure as the app runs turn it on
+        UIQAMenuWatchdog.install()   // [int] a menu that tracks with no change for 2 s is cancelled (no test hangs in a menu)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("summit-uiqa-\(getpid())", isDirectory: true)
         for sub in ["lighting", "controllers", "rec"] {
             try? FileManager.default.createDirectory(at: dir.appendingPathComponent(sub), withIntermediateDirectories: true)

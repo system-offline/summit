@@ -123,11 +123,11 @@ extension UIQA {
         // The app builds Lighting hidden once it has been idle a second after launch (ShellScreens.prewarm): the first
         // visit measured below is that one. LIGHT_NO_PREWARM=1 measures a cold first visit.
         let prewarm = ProcessInfo.processInfo.environment["LIGHT_NO_PREWARM"] == nil
-        ShellScreens.prewarmInTests = prewarm
+        Prewarm.enabled = prewarm   // [int] the one ahead-of-time scheduler
         if prewarm { LightLaunchWarm.run() }   // as the app does before its window shows
         LightScreenView.prewarmed = false
         LightScreenView.buildMs = []
-        defer { ShellScreens.prewarmInTests = false }
+        defer { Prewarm.reset() }
         let app = AppModel(route: Route(.perform), snapshot: true)
         app.library.apply(try ZLRun.payload())   // 100,000 tracks, 200 playlists (ZeroLagProofTests' library)
         let size = CGSize(width: 1512, height: 982)
@@ -163,7 +163,7 @@ extension UIQA {
             m.deckCount = 2
         }
         h.pump(2.0)
-        if prewarm { for _ in 0..<60 where !LightScreenView.prewarmed { h.pump(0.1) } }
+        if prewarm { for _ in 0..<150 where !LightScreenView.prewarmed || Prewarm.pending > 0 { h.pump(0.1) } }   // [int] every screen ahead, as the app
         let warmMs = LightScreenView.buildMs
         LightScreenView.buildMs = []
         // 0. first visit (Tracks tab, the default) with lighting High, 4 decks + FX already running: action → laid out and drawn

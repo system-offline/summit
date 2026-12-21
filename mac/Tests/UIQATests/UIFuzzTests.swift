@@ -53,7 +53,7 @@ extension UIQA {
         UIQAEnv.setUp()
         UIFuzzGuards.install()
         UIHost.onScreen = true
-        UserDefaults.standard.set(false, forKey: "sidebar.collapsed")
+        ShellPrefs.collapsed = false
         HelpLayer.shared.isOn = false
         let app = AppModel(route: Route(.library), snapshot: true)
         let p = try UIQALibrary.payload(withMap: true)
@@ -61,7 +61,7 @@ extension UIQA {
         data = Set(p.tracks.flatMap { [$0.title, $0.artist, $0.album] })
         // No animations: every check sees the settled layout (a sliding sidebar measured half-way is not a bug; the
         // off-screen test window gets no display link to finish animations on time).
-        UserDefaults.standard.set(Double(Tokens.sidebarWidth), forKey: "sidebar.width")
+        ShellPrefs.setStoredWidth(Double(Tokens.sidebarWidth))
         let h = UIHost(size: sizes[0]) { RootView().environment(app).transaction { $0.disablesAnimations = true; $0.animation = nil } }
         h.pump(0.5)
         return (app, h)
@@ -227,7 +227,7 @@ extension UIFuzz {
     func run(_ steps: [UIFuzzWalkStep]) async throws {
         trail = []
         restoreShellState()
-        UserDefaults.standard.set(false, forKey: "sidebar.collapsed")
+        ShellPrefs.collapsed = false
         HelpLayer.shared.isOn = false
         PerformModel.shared.deckCount = 2
         for d in 0..<PerformModel.maxDecks { PerformModel.shared.eject(d) }
@@ -243,9 +243,9 @@ extension UIFuzz {
             case .resize(let z): step(s.description); h.resize(z)
             case .help: step(HelpLayer.shared.isOn ? "help layer off" : "help layer on"); HelpLayer.shared.isOn.toggle()
             case .sidebar:
-                let c = UserDefaults.standard.bool(forKey: "sidebar.collapsed")
+                let c = ShellPrefs.collapsed
                 step(c ? "show the sidebar" : "hide the sidebar")
-                UserDefaults.standard.set(!c, forKey: "sidebar.collapsed")
+                ShellPrefs.collapsed = !c
             case .decks:
                 let d = PerformModel.shared.deckCount == 2 ? 4 : 2
                 step("\(d) decks"); PerformModel.shared.deckCount = d
@@ -276,7 +276,7 @@ extension UIFuzz {
             if i % 15 == 14 { await Task.yield() }
         }
         restoreShellState()
-        UserDefaults.standard.set(false, forKey: "sidebar.collapsed")
+        ShellPrefs.collapsed = false
         HelpLayer.shared.isOn = false
     }
 }
