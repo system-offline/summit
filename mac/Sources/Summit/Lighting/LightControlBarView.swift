@@ -340,19 +340,24 @@ extension PKLabel {
 /// per size class); `videos` = Lighting › Videos (the top row only).
 @MainActor final class LightControlBarView: PKView {
     private let ctx: LightRegionContext
+    /// UI QA: what each piece of the last build cost (ms), in build order.
+    static var buildLog: [(String, Double)] = []
+    static func timed<T>(_ name: String, _ f: () -> T) -> T {
+        let t0 = CACurrentMediaTime(); let v = f(); buildLog.append((name, (CACurrentMediaTime() - t0) * 1000)); return v
+    }
     var videos = false { didSet { if videos != oldValue { needsLayout = true; secondShown() } } }
 
     // top row
-    private let energy = LEnergyBox()
+    private let energy = LightControlBarView.timed("energy") { LEnergyBox() }
     private let status = PKLabel("", font: PKFont.body(11), color: PKColor.faint)
-    private let view = LViewSwitch()
-    private let colours = LColourSetBox()
+    private let view = LightControlBarView.timed("view") { LViewSwitch() }
+    private let colours = LightControlBarView.timed("colours") { LColourSetBox() }
     private let topLine = PKHairline()
-    private let output = LOutputBox()
+    private let output = LightControlBarView.timed("output") { LOutputBox() }
     // second row
     private let rowLine = PKHairline(PKColor.lineSoft)
-    private let pads = LPadsBox()
-    private let mix = LMixBox()
+    private let pads = LightControlBarView.timed("pads") { LPadsBox() }
+    private let mix = LightControlBarView.timed("mix") { LMixBox() }
 
     private var obs: PKObservation?
     static var refreshes = 0
@@ -368,7 +373,7 @@ extension PKLabel {
         output.uiAnchor("light.top.output")
         pads.uiAnchor("light.tb.pads")
         uiAnchor("light.toolbar")
-        refresh()
+        Self.timed("refresh") { refresh() }
         obs = PKObservation { [weak self] in self?.refresh() }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -546,7 +551,7 @@ extension PKLabel {
         addSubview(label); addSubview(popup); addSubview(themes)
         popup.uiAnchor("light.top.colorset")
         themes.uiAnchor("light.top.themes")
-        LColorSets.shared.ensureLoaded()
+        if !LightPrewarm.running { LColorSets.shared.ensureLoaded() }
         refresh()   // laid out at its real size from the first pass
         obs = PKObservation { [weak self] in self?.refresh() }
     }
@@ -757,7 +762,7 @@ extension LPopUp {
         layer?.masksToBounds = false
         c1Icon.image = PKFont.symbol("cable.connector", 10, .regular)
         c1Icon.imageScaling = .scaleNone
-        LightModel.shared.refreshDevices()
+        if !LightPrewarm.running { LightModel.shared.refreshDevices() }
         refresh()   // laid out at its real size from the first pass
         obs = PKObservation { [weak self] in self?.refresh() }
     }
@@ -1438,5 +1443,66 @@ extension LPopUp {
             }
         }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
+
+// MARK: - prewarm
+
+/// [aklight2] The first Lighting visit in a process paid ~300 ms for the bar and ~100 ms for the deck row: not
+/// their own work (a rebuild costs ~7 ms) but everything touched for the first time (fonts, SF Symbols, NSSlider and
+/// NSPopUpButton, text layout, the view classes' metadata). Shortly after launch, at idle, this builds each piece once
+/// off screen, one piece per run-loop turn (each a few ms to ~40 ms), and throws it away. No engine work: the colour
+/// sets aren't loaded and the USB devices aren't scanned while it runs (the real bar does that on the visit).
+@MainActor enum LightPrewarm {
+    private(set) static var running = false
+    private(set) static var done = false
+    /// UI QA: what each step cost (ms).
+    static var log: [(String, Double)] = []
+
+    /// After launch (the app, not UI QA processes unless they ask): starts `delay` s from now, gaps between steps.
+    static func schedule(after delay: TimeInterval = 2.5) {
+        guard !done, !running, ProcessInfo.processInfo.environment["SUMMIT_UIQA"] == nil else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { run(gap: 0.12) }
+    }
+
+    /// Every step, each on its own main run-loop turn `gap` s apart; `then` when done.
+    static func run(gap: TimeInterval, then: (@MainActor () -> Void)? = nil) {
+        guard !done, !running else { then?(); return }
+        if LightScreenView.buildMs.isEmpty == false { done = true; then?(); return }   // Lighting already built
+        running = true
+        let ctx = LightRegionContext(app: nil, router: nil)
+        let steps: [(String, @MainActor () -> NSView?)] = [
+            ("fonts", {
+                for sz: CGFloat in [8, 8.5, 9, 10, 11] { _ = PKFont.label(sz) }
+                for sz: CGFloat in [11, 12] { _ = PKFont.body(sz); _ = PKFont.body(sz, .semibold) }
+                _ = PKFont.display(13); _ = LiveFont.mono(10.5); _ = LiveFont.mono(12)
+                for n in ["moon.fill", "chart.line.uptrend.xyaxis", "lamp.ceiling", "pause.rectangle", "pin", "pin.fill",
+                          "ellipsis.circle", "chevron.down", "light.beacon.max.fill", "cable.connector", "play.fill", "pause.fill"] {
+                    _ = PKFont.symbol(n, 10, .regular); _ = PKFont.symbol(n, 10)
+                }
+                return nil
+            }),
+            ("controls", { let v = PKView(); v.addSubview(LightSlider.make(tint: .white)); v.addSubview(LPopUp.make()); return v }),
+            ("energy", { LEnergyBox() }), ("view", { LViewSwitch() }), ("colours", { LColourSetBox() }),
+            ("output", { LOutputBox() }), ("pads", { LPadsBox() }), ("mix", { LMixBox() }),
+            ("bar", { LightControlBarView(ctx: ctx) }),
+            ("decks", { LightDeckRowView(ctx: ctx) }),
+        ]
+        func step(_ i: Int) {
+            guard i < steps.count else { running = false; done = true; then?(); return }
+            let t0 = CACurrentMediaTime()
+            if let v = steps[i].1() {
+                v.frame = CGRect(x: 0, y: 0, width: 1326, height: 176)
+                v.layoutSubtreeIfNeeded()
+                if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: rep) }
+                (v as? LightControlBarView)?.setActive(false)
+                (v as? LightDeckRowView)?.setActive(false)
+            }
+            log.append((steps[i].0, (CACurrentMediaTime() - t0) * 1000))
+            if gap > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + gap) { step(i + 1) } }
+            else { ShellRunLoop.next { step(i + 1) } }
+        }
+        step(0)
     }
 }

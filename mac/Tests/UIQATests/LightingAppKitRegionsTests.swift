@@ -51,6 +51,8 @@ extension UIQA {
         let ctx = LightRegionContext(app: app, router: app.router)
         var out: [String] = []
         func t(_ n: String, _ f: () -> Void) { let t0 = CACurrentMediaTime(); f(); out.append(String(format: "%@ %.1f", n, (CACurrentMediaTime() - t0) * 1000)) }
+        PerformModel.shared.deckCount = 4
+        defer { PerformModel.shared.deckCount = 2 }
         for pass in 0..<3 {
             var o: [String] = []
             func w(_ n: String, _ f: () -> Void) { let t0 = CACurrentMediaTime(); for _ in 0..<10 { f() }; o.append(String(format: "%@ %.2f", n, (CACurrentMediaTime() - t0) * 100)) }
@@ -111,6 +113,29 @@ extension UIQA {
         }
     }
 
+    /// The first Lighting visit in a fresh process, after the launch prewarm (LIGHT_FIRST=warm) or without it
+    /// (LIGHT_FIRST=cold). Run alone: `LIGHT_FIRST=warm scripts/uiqa.sh --optimized --filter firstVisitAfterPrewarm`.
+    @Test func firstVisitAfterPrewarm() async throws {
+        guard let mode = ProcessInfo.processInfo.environment["LIGHT_FIRST"] else { return }
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        let app = AppModel(route: Route(.perform), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }
+        defer { h.close() }
+        h.pump(1.0)
+        if mode == "warm" {
+            var finished = false
+            LightPrewarm.run(gap: 0.05) { finished = true }
+            while !finished { h.pump(0.05) }
+            print("[aklight2-first] prewarm steps: " + LightPrewarm.log.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", "))
+        }
+        app.router.go(.lighting)
+        h.pump(1.5)
+        print("[aklight2-first] \(mode) first visit passes: " + LightScreenView.buildMs.prefix(6).map { String(format: "%@ %.1f ms", $0.0, $0.1) }.joined(separator: ", "))
+        }
+    }
+
     @Test func barAndDeckRowAreFastAndNative() async throws {
         try await SharedStateGate.run {
         UIQAEnv.setUp()
@@ -154,7 +179,8 @@ extension UIQA {
             if warm > Self.buildBudgetMs * Self.slack { fails.append(String(format: "%@ builds in %.1f ms (budget %.0f)", name, warm, Self.buildBudgetMs * Self.slack)) }
         }
         // the screen's own first-visit record (each region on its own pass)
-        report.append("first visit passes: " + LightScreenView.buildMs.map { String(format: "%@ %.1f ms", $0.0, $0.1) }.joined(separator: ", "))
+        report.append("first visit passes: " + LightScreenView.buildMs.prefix(6).map { String(format: "%@ %.1f ms", $0.0, $0.1) }.joined(separator: ", "))
+        report.append("first bar build: " + LightControlBarView.buildLog.prefix(7).map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", "))
 
         // 2. playing + sweeping (controller-style: crossfader, volumes, tempo, master at 30 Hz): the regions don't
         //    re-read their state (their values are frame sinks)
