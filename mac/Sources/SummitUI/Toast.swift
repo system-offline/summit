@@ -5,7 +5,10 @@ import SwiftUI
 /// Esc or × dismisses; the action button (Undo) runs the toast's action.
 public struct ToastOverlay: View {
     let center: ToastCenter
-    public init(center: ToastCenter) { self.center = center }
+    /// [akshell] The toast's frame in window coordinates (top-left origin), .zero when gone: the AppKit shell passes
+    /// clicks outside it through to the content.
+    let onToastFrame: ((CGRect) -> Void)?
+    public init(center: ToastCenter, onToastFrame: ((CGRect) -> Void)? = nil) { self.center = center; self.onToastFrame = onToastFrame }
     public var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         VStack {
@@ -32,6 +35,8 @@ public struct ToastOverlay: View {
                 .overlay(Rectangle().strokeBorder(t.isError ? Tokens.danger.opacity(0.5) : Tokens.line, lineWidth: 1))
                 .overlay(alignment: .top) { Rectangle().fill(t.isError ? Tokens.danger : Tokens.sign).frame(height: 1) }
                 .shadow(color: .black.opacity(0.5), radius: 16, y: 6)
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { onToastFrame?($0) }
+                .onDisappear { onToastFrame?(.zero) }
                 .padding(.bottom, Tokens.s4)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .id(t.id)

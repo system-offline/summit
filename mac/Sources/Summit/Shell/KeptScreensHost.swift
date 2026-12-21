@@ -28,7 +28,7 @@ struct KeptScreensHost: NSViewRepresentable {
 
     @MainActor final class Container: NSView {
         var make: (@MainActor (Screen) -> AnyView)?
-        private var hosts: [Screen: (view: KeptHostingView, state: KeptScreenState)] = [:]
+        private var hosts: [Screen: (view: KeptHostingView, state: KeptScreenState, content: AnyView)] = [:]
         private var current: Screen?
         override var isFlipped: Bool { true }
         override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
@@ -37,20 +37,42 @@ struct KeptScreensHost: NSViewRepresentable {
         func show(_ s: Screen?) {
             if let s, hosts[s] == nil, let make {
                 let state = KeptScreenState()
-                let h = KeptHostingView(rootView: AnyView(KeptRoot(state: state, content: make(s))))
+                let content = make(s)
+                let h = KeptHostingView(rootView: root(s, content, active: true))
                 h.sizingOptions = []   // the container sizes it; it never asks the window for min / max sizes
                 h.frame = bounds
                 h.autoresizingMask = []
                 addSubview(h)
-                hosts[s] = (h, state)
+                hosts[s] = (h, state, content)
             }
             current = s
             for (k, e) in hosts {
                 let on = k == s
-                if on, e.view.frame != bounds { e.view.frame = bounds }   // hidden ones keep their last size
-                if e.view.isHidden == on { e.view.isHidden = !on }
-                if e.state.active != on { e.state.active = on }
+                if on {
+                    if e.view.frame != bounds { e.view.frame = bounds }   // hidden ones keep their last size
+                    if e.view.isHidden { e.view.isHidden = false }
+                    if subviews.last !== e.view { addSubview(e.view, positioned: .above, relativeTo: nil) }   // over the one leaving
+                    if !e.state.active { e.state.active = true; e.view.rootView = root(k, e.content, active: true) }
+                } else if e.state.active {
+                    // [akshell] Leaving: the screen sees `screenActive = false` first (its frame drivers, timers and
+                    // tasks stop), then it is hidden. A hidden top-level hosting view doesn't run SwiftUI updates, so
+                    // hiding it at once left it believing it was shown. Covered by the new screen meanwhile.
+                    e.state.active = false
+                    // A new root value, not only the observable: the hosting view re-runs its root at once.
+                    e.view.rootView = root(k, e.content, active: false)
+                    ShellRunLoop.after(0.3) { [weak self] in self?.wentInactive(k) }
+                }
             }
+        }
+
+        private func root(_ s: Screen, _ content: AnyView, active: Bool) -> AnyView {
+            AnyView(KeptRoot(active: active, content: content) { [weak self] in self?.wentInactive(s) })
+        }
+
+        /// The screen's SwiftUI saw `screenActive = false` (or the fallback fired): hide it unless it is shown again.
+        func wentInactive(_ k: Screen) {
+            guard k != current, let e = hosts[k], !e.state.active, !e.view.isHidden else { return }
+            e.view.isHidden = true
         }
 
         override func layout() {
@@ -67,7 +89,7 @@ struct KeptScreensHost: NSViewRepresentable {
 
 /// A kept screen's hosting view. Counts its own layout passes, i.e. those not inside a pass of the window's hosting
 /// view (UI QA adds them to the window's; `inWindowLayout` is set by the test host around its pass).
-final class KeptHostingView: NSHostingView<AnyView> {
+class KeptHostingView: NSHostingView<AnyView> {
     nonisolated(unsafe) static var layouts = 0
     nonisolated(unsafe) static var inWindowLayout = false
     override func layout() {
@@ -80,13 +102,15 @@ final class KeptHostingView: NSHostingView<AnyView> {
 }
 
 private struct KeptRoot: View {
-    let state: KeptScreenState
+    let active: Bool
     let content: AnyView
+    var onInactive: () -> Void = {}
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         content
-            .environment(\.screenActive, state.active)
-            .environment(\.uiAnchorsOff, !state.active)
+            .environment(\.screenActive, active)
+            .environment(\.uiAnchorsOff, !active)
+            .onChange(of: active) { _, on in if !on { ShellRunLoop.next(onInactive) } }
     }
 }
 

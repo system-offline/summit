@@ -1,0 +1,529 @@
+import AppKit
+import Observation
+import SummitKit
+import SummitUI
+import SwiftUI
+
+/// [akshell] The window shell in AppKit (hybrid AppKit decision, 2026-12-20): sidebar | (top bar / screen), the
+/// player bar / deck strip along the bottom, toasts over the content. No SwiftUI root view: every region is its own
+/// view placed by frame (no Auto Layout, no whole-window SwiftUI layout), screens are switched with `isHidden`
+/// (kept screens: `KeptScreensHost.Container`), and a change in one region lays out only that region.
+///
+/// Regions still written in SwiftUI (sidebar items, top bar, player bar, toasts) each live in a hosting view of their
+/// own (`KeptHostingView`, counted by the UI QA layout gates), so a sidebar highlight or a title change re-renders a
+/// 200 × 700 pt view, not the window.
+@MainActor final class ShellView: NSView {
+    let model: AppModel
+    /// What the SwiftUI regions read from the shell (traffic lights, compact sidebar, collapsed).
+    let state = ShellState()
+
+    private let sidebarHost: KeptHostingView
+    private let sidebarLine = ShellLine()
+    private let divider = SidebarDividerView()
+    private let topBarHost: KeptHostingView
+    private let topLine = ShellLine()
+    private let main = ShellMainView()
+    private let bottomLine = ShellLine()
+    private let playerHost: KeptHostingView
+    private let toastHost: ToastHostingView
+    private var loops: [ShellObservation] = []
+    private var defaultsObserver: NSObjectProtocol?
+    private var chromeObservers: [NSObjectProtocol] = []
+    /// The track-info sheet (SwiftUI `.sheet` on a zero-size host: same presentation, Esc, dismiss as before).
+    private let sheetHost: KeptHostingView
+    private var collapsedShown: Bool
+
+    override var isFlipped: Bool { true }
+
+    init(model: AppModel) {
+        self.model = model
+        let st = state
+        sidebarHost = KeptHostingView(rootView: AnyView(ShellRegion(state: st) { Sidebar(compact: st.compact) }.modifier(ShellEnvironment(model: model, router: model.router))))
+        topBarHost = KeptHostingView(rootView: AnyView(ShellRegion(state: st) { TopBar(sidebarCollapsed: st.collapsed) }.modifier(ShellEnvironment(model: model, router: model.router))))
+        playerHost = KeptHostingView(rootView: AnyView(ShellRegion(state: st) { PlayerBar() }.modifier(ShellEnvironment(model: model, router: model.router))))
+        toastHost = ToastHostingView(rootView: AnyView(EmptyView()))
+        sheetHost = KeptHostingView(rootView: AnyView(ShellSheet(model: model)))
+        collapsedShown = UserDefaults.standard.bool(forKey: "sidebar.collapsed")
+        super.init(frame: NSRect(x: 0, y: 0, width: 1512, height: 982))
+        wantsLayer = true
+        layer?.backgroundColor = NSTokens.bg.cgColor
+        toastHost.rootView = AnyView(ShellToasts(model: model, frameSink: { [weak toastHost] r in toastHost?.toastFrame = r }))
+        for h in [sidebarHost, topBarHost, playerHost, toastHost, sheetHost] as [NSHostingView<AnyView>] {
+            h.sizingOptions = []
+            h.autoresizingMask = []
+            h.safeAreaRegions = []   // the shell places regions itself (full screen: below the safe area)
+        }
+        main.model = model
+        main.router = model.router
+        addSubview(sheetHost)
+        sheetHost.frame = .zero
+        for v in [sidebarHost, sidebarLine, topBarHost, topLine, main, bottomLine, playerHost, toastHost, divider] as [NSView] {
+            addSubview(v)
+        }
+        divider.width = { [weak self] in self?.storedSidebarWidth ?? Double(Tokens.sidebarWidth) }
+        // While dragging, the width lives here (one frame-only layout per step); the preference is written on release:
+        // a defaults write per mouse event made every @AppStorage in the app re-check.
+        divider.setWidth = { [weak self] w in self?.setSidebarWidth(w, live: false) }
+        divider.setLiveWidth = { [weak self] w in self?.setSidebarWidth(w, live: true) }
+        divider.cap = { [weak self] in Double(RootView.sidebarCap(self?.bounds.width ?? 1512)) }
+        state.collapsed = collapsedShown
+        sidebarHost.uiAnchor("sidebar")
+        divider.line.uiAnchor("sidebar.divider")
+        topBarHost.uiAnchor("shell.topbar")
+        main.uiAnchor("shell.main")
+        playerHost.uiAnchor("shell.player")
+        observe()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
+        chromeObservers.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    // MARK: observation (no SwiftUI: Observation callbacks → AppKit updates in the same run-loop turn)
+
+    private func observe() {
+        let model = model, router = model.router
+        // The route and what decides the main area: one AppKit update per change.
+        loops.append(ShellObservation(read: {
+            _ = router.screen
+            _ = model.library.state.isLoaded
+            _ = ShellWindows.shared?.entry(slot: router.screen)
+        }, apply: { [weak self] in self?.routeChanged() }))
+        // Lighting badges + track menu, stem glyphs: (re)attach per library revision (was ScreenHost's `.task(id:)`).
+        loops.append(ShellObservation(read: {
+            _ = model.library.revision
+            _ = model.library.state.isLoaded
+        }, apply: { [model] in
+            ShellRunLoop.next {   // after the first render, as the `.task` did
+                LightModel.shared.attach(model)
+                if model.library.state.isLoaded { StemsQueue.shared.attach(model) }
+            }
+        }))
+        // The toast layer is hidden (no compositing, no hit testing) while there is no toast.
+        loops.append(ShellObservation(read: { _ = model.toasts.current }, apply: { [weak self] in
+            self?.toastsChanged(model.toasts.current != nil)
+        }))
+        defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.defaultsChanged() }
+        }
+    }
+
+    private var liveWidth: Double?
+    var storedSidebarWidth: Double {
+        liveWidth ?? UserDefaults.standard.object(forKey: "sidebar.width") as? Double ?? Double(Tokens.sidebarWidth)
+    }
+    /// The sidebar width from the divider: `live` while dragging (frames only), else saved.
+    func setSidebarWidth(_ w: Double, live: Bool) {
+        if live { liveWidth = w; needsLayout = true; return }
+        liveWidth = nil
+        UserDefaults.standard.set(w, forKey: "sidebar.width")
+        needsLayout = true
+    }
+    private var lastWidth: Double = -1
+    private func defaultsChanged() {
+        let d = UserDefaults.standard
+        let c = d.bool(forKey: "sidebar.collapsed")
+        let w = d.object(forKey: "sidebar.width") as? Double ?? Double(Tokens.sidebarWidth)
+        if c != collapsedShown {
+            collapsedShown = c
+            state.collapsed = c
+            animateCollapse()
+        } else if w != lastWidth {
+            lastWidth = w
+            needsLayout = true
+        }
+    }
+
+    private var playerPerform: Bool?
+    private func routeChanged() {
+        main.update()
+        let perf = model.router.screen == .perform || model.router.screen == .lighting
+        if perf != playerPerform { playerPerform = perf; needsLayout = true }
+    }
+
+    private var toastHide: DispatchWorkItem?
+    private func toastsChanged(_ on: Bool) {
+        toastHide?.cancel()
+        if on { toastHost.isHidden = false; return }
+        // Let the leave transition finish, then take the layer away.
+        let w = DispatchWorkItem { [weak self] in self?.toastHost.isHidden = true }
+        toastHide = w
+        ShellRunLoop.after(0.5) { if !w.isCancelled { w.perform() } }
+    }
+
+    // MARK: window chrome (traffic lights, full screen)
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        chromeObservers.forEach(NotificationCenter.default.removeObserver)
+        chromeObservers = []
+        guard let w = window else { return }
+        for n in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
+                  NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification] {
+            chromeObservers.append(NotificationCenter.default.addObserver(forName: n, object: w, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    self?.readChrome(entering: note.name == NSWindow.willEnterFullScreenNotification ? true
+                                     : note.name == NSWindow.willExitFullScreenNotification ? false : nil)
+                }
+            })
+        }
+        readChrome(entering: nil)
+        routeChanged()
+    }
+
+    private func readChrome(entering: Bool?) {
+        guard let w = window else { return }
+        let full = entering ?? w.styleMask.contains(.fullScreen)
+        let lights = !full && w.styleMask.contains(.titled) && w.standardWindowButton(.closeButton).map { !$0.isHidden } == true
+        if state.fullScreen != full { state.fullScreen = full; needsLayout = true }
+        if state.trafficLights != lights { state.trafficLights = lights }
+    }
+
+    // MARK: layout (frames only; computed from the window size, the sidebar width and the screen class)
+
+    private struct Frames {
+        var sidebar = CGRect.zero, sidebarLine = CGRect.zero, divider = CGRect.zero
+        var topBar = CGRect.zero, topLine = CGRect.zero, main = CGRect.zero
+        var bottomLine = CGRect.zero, player = CGRect.zero, toasts = CGRect.zero
+    }
+
+    private func frames(collapsed: Bool) -> Frames {
+        var f = Frames()
+        let W = bounds.width, H = bounds.height
+        let hair = 1 / max(1, window?.backingScaleFactor ?? 2)
+        // Windowed: the content runs under the hidden title bar. Full screen: inside the safe area.
+        let top = state.fullScreen ? safeAreaInsets.top : 0
+        let perf = model.router.screen == .perform || model.router.screen == .lighting
+        let playerH = perf ? PerformPlayerStrip.height : Tokens.playerBarHeight
+        f.player = CGRect(x: 0, y: H - playerH, width: W, height: playerH)
+        f.bottomLine = CGRect(x: 0, y: f.player.minY - hair, width: W, height: hair)
+        let rowH = max(0, f.bottomLine.minY - top)
+        let compact = W < 1100
+        if state.compact != compact { state.compact = compact }
+        let stored = storedSidebarWidth
+        let sw: CGFloat = compact ? 60 : min(max(176, CGFloat(stored)), RootView.sidebarCap(W))
+        var x: CGFloat = 0
+        if collapsed {
+            f.sidebar = CGRect(x: -sw - 1, y: top, width: sw, height: rowH)
+            f.sidebarLine = CGRect(x: -1, y: top, width: 1, height: rowH)
+        } else {
+            f.sidebar = CGRect(x: 0, y: top, width: sw, height: rowH)
+            // The divider is 1 pt in the row (the vertical hairline when compact), its grab area 7 pt.
+            f.sidebarLine = CGRect(x: sw, y: top, width: compact ? hair : 1, height: rowH)
+            f.divider = CGRect(x: sw - 3, y: top, width: 7, height: rowH)
+            x = sw + (compact ? hair : 1)
+        }
+        f.topBar = CGRect(x: x, y: top, width: W - x, height: Tokens.topBarHeight)
+        f.topLine = CGRect(x: x, y: f.topBar.maxY, width: W - x, height: hair)
+        f.main = CGRect(x: x, y: f.topLine.maxY, width: W - x, height: max(0, f.bottomLine.minY - f.topLine.maxY))
+        f.toasts = CGRect(x: 0, y: top, width: W, height: rowH)
+        return f
+    }
+
+    private func apply(_ f: Frames, animated: Bool) {
+        func set(_ v: NSView, _ r: CGRect) {
+            if v.frame != r { if animated { v.animator().frame = r } else { v.frame = r } }
+        }
+        set(sidebarHost, f.sidebar); set(sidebarLine, f.sidebarLine); set(topBarHost, f.topBar); set(topLine, f.topLine)
+        set(main, f.main); set(bottomLine, f.bottomLine); set(playerHost, f.player); set(toastHost, f.toasts)
+        set(divider, f.divider)
+        divider.isHidden = collapsedShown || state.compact
+        sidebarLine.isHidden = (collapsedShown && !animated) || !(divider.isHidden)   // the divider draws the line itself
+    }
+
+    override func layout() {
+        super.layout()
+        guard !animating else { return }
+        sidebarHost.isHidden = collapsedShown
+        apply(frames(collapsed: collapsedShown), animated: false)
+    }
+
+    private var animating = false
+    private func animateCollapse() {
+        guard window != nil else { needsLayout = true; return }
+        let collapsing = collapsedShown
+        sidebarHost.isHidden = false
+        animating = true
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.22
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
+            ctx.allowsImplicitAnimation = true
+            apply(frames(collapsed: collapsing), animated: true)
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.animating = false
+                self.needsLayout = true
+            }
+        })
+    }
+
+
+}
+
+/// What the SwiftUI regions read from the AppKit shell.
+@MainActor @Observable final class ShellState {
+    var fullScreen = false
+    var trafficLights = false
+    var compact = false
+    var collapsed = false
+}
+
+/// A region's SwiftUI root: the shell's traffic-light state in the environment, safe area ignored (the shell places it).
+private struct ShellRegion<Content: View>: View {
+    let state: ShellState
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        content()
+            .environment(\.trafficLights, state.trafficLights)
+            .ignoresSafeArea()
+    }
+}
+
+/// The main window's track-info sheet.
+private struct ShellSheet: View {
+    let model: AppModel
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        Color.clear.frame(width: 0, height: 0)
+            .sheet(isPresented: Binding(get: { model.trackInfoIndex != nil && ShellWindows.shared?.activeID == nil }, set: { if !$0 { model.trackInfoIndex = nil } })) {
+                if let i = model.trackInfoIndex { TrackInfoSheet(index: i).environment(model).environment(\.artCache, model.art) }
+            }
+    }
+}
+
+/// The toasts over the content (in the window in use only), reporting the toast's frame so the layer passes every
+/// click outside it through to the content under it.
+private struct ShellToasts: View {
+    let model: AppModel
+    let frameSink: (CGRect) -> Void
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        Group { if ShellWindows.shared?.activeID == nil { ToastOverlay(center: model.toasts, onToastFrame: frameSink) } }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .foregroundStyle(Tokens.text).font(Typo.body()).environment(\.colorScheme, .dark).tint(Tokens.sign)
+            .ignoresSafeArea()
+    }
+}
+
+/// Hit-tests only inside the toast: the layer spans the content area but never takes a click meant for it.
+final class ToastHostingView: KeptHostingView {
+    /// The toast's frame in window coordinates (top-left origin); .zero when none.
+    var toastFrame: CGRect = .zero
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard toastFrame.width > 0, let win = window, let content = win.contentView else { return nil }
+        let p = superview?.convert(point, to: nil) ?? point   // window coordinates, bottom-left
+        let topLeft = CGPoint(x: p.x, y: content.bounds.height - p.y)
+        return toastFrame.contains(topLeft) ? super.hitTest(point) : nil
+    }
+}
+
+/// A hairline as a layer-backed view.
+final class ShellLine: NSView {
+    init(color: NSColor = NSTokens.line) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = color.cgColor
+    }
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+/// Drag to resize the sidebar (176 pt … the cap, at most 360); double-click resets. A 1 pt line in a 7 pt grab area.
+final class SidebarDividerView: NSView {
+    let line = ShellLine()
+    var width: () -> Double = { 200 }
+    var setWidth: (Double) -> Void = { _ in }
+    var setLiveWidth: (Double) -> Void = { _ in }
+    var cap: () -> Double = { 360 }
+    private var start: (x: CGFloat, w: Double)?
+    private var hover = false { didSet { tint() } }
+    private var tracking: NSTrackingArea?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addSubview(line)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.splitter)
+        setAccessibilityLabel(L("shell.sidebarDivider", en: "Sidebar width"))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+    override func layout() { super.layout(); line.frame = CGRect(x: 3, y: 0, width: 1, height: bounds.height) }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let t = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(t); tracking = t
+    }
+    override func mouseEntered(with e: NSEvent) { hover = true }
+    override func mouseExited(with e: NSEvent) { hover = false }
+    override func mouseDown(with e: NSEvent) {
+        if e.clickCount == 2 { setWidth(Double(Tokens.sidebarWidth)); return }
+        // Start from what is shown (a stored width over the cap is shown at the cap).
+        start = (e.locationInWindow.x, min(width(), cap()))
+        tint()
+    }
+    override func mouseDragged(with e: NSEvent) {
+        guard let s = start else { return }
+        let w = min(max(s.w + Double(e.locationInWindow.x - s.x), 176), cap())
+        if w != width() { setLiveWidth(w) }
+    }
+    override func mouseUp(with e: NSEvent) {
+        if start != nil { setWidth(width()) }
+        start = nil; tint()
+    }
+    private func tint() {
+        line.layer?.backgroundColor = (hover || start != nil ? NSTokens.sign.withAlphaComponent(0.6) : NSTokens.line).cgColor
+    }
+}
+
+/// The screen area: kept screens (one hosting view each, `KeptScreensHost.Container`) and one hosting view for the
+/// screen that isn't kept, the library's loading / failure state, or "this screen is in its own window".
+@MainActor final class ShellMainView: NSView {
+    weak var model: AppModel?
+    weak var router: Router?
+    private let kept = KeptScreensHost.Container()
+    private let other = KeptHostingView(rootView: AnyView(EmptyView()))
+    private enum Other: Equatable { case none, screen(Screen), gate, elsewhere(UUID) }
+    private var shown: Other = .none
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = NSTokens.bg.cgColor
+        other.sizingOptions = []
+        other.safeAreaRegions = []
+        other.isHidden = true
+        addSubview(kept)
+        addSubview(other)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        if kept.frame != bounds { kept.frame = bounds }
+        if !other.isHidden, other.frame != bounds { other.frame = bounds }
+    }
+
+    func update() {
+        guard let model, let router else { return }
+        if kept.make == nil {
+            kept.make = { [model, router] s in AnyView(ScreenHost.screenView(s).modifier(ShellEnvironment(model: model, router: router))) }
+        }
+        let s = router.screen
+        let next: Other
+        var keptSlot: Screen?
+        if let e = ShellWindows.shared?.entry(slot: s) {
+            next = .elsewhere(e.id)
+        } else if model.library.state.isLoaded || s == .controllers || s == .settings {
+            let slot = KeepAlive.slot(s)
+            if KeepAlive.screens.contains(slot) { keptSlot = slot; next = .none } else { next = .screen(s) }
+        } else {
+            next = .gate
+        }
+        if kept.frame != bounds { kept.frame = bounds }
+        kept.show(keptSlot)
+        guard next != shown else { return }
+        shown = next
+        let env = ShellEnvironment(model: model, router: router)
+        switch next {
+        case .none: other.rootView = AnyView(EmptyView())
+        case .screen(let s): other.rootView = AnyView(ScreenHost.screenView(s).modifier(env))
+        case .gate: other.rootView = AnyView(ShellGate().modifier(env))
+        case .elsewhere:
+            if let e = ShellWindows.shared?.entry(slot: s) { other.rootView = AnyView(ShellElsewhere(entry: e).modifier(env)) }
+        }
+        if next == .none { other.isHidden = true } else {
+            other.frame = bounds
+            other.isHidden = false
+        }
+    }
+}
+
+/// The library database's loading / failure state (main window, before the library loaded).
+private struct ShellGate: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        Group {
+            if case .failed(let m) = model.core.phase {
+                EmptyState(L("core.failedTitle", en: "Summit's library database didn't open"),
+                           symbol: "exclamationmark.triangle", message: m,
+                           actionTitle: L("core.openSettings", en: "Library database settings")) {
+                    router.go(.settings)
+                }
+            } else if let err = model.library.state.errorMessage {
+                EmptyState(L("shell.libFailed", en: "Library didn't load"), symbol: "exclamationmark.triangle", message: err, actionTitle: L("set.retry", en: "Try again")) {
+                    Task { await model.reload() }
+                }
+            } else {
+                LoadingView(text: model.coreLoadingText ?? (L("loading") + "…"))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Tokens.bg)
+    }
+}
+
+/// Runs `apply` now and whenever an observable that `read` read changes (Observation → AppKit, no SwiftUI). Only
+/// `read` runs inside the tracking scope: AppKit work in `apply` may build or lay out hosting views, and a SwiftUI body
+/// evaluated inside someone else's `withObservationTracking` loses its own tracking (the view never updates again).
+/// The re-run is on the main queue, in the same run-loop turn as the change, so the update makes the next frame.
+@MainActor final class ShellObservation {
+    private let read: @MainActor () -> Void
+    private let apply: @MainActor () -> Void
+    init(read: @escaping @MainActor () -> Void, apply: @escaping @MainActor () -> Void) {
+        self.read = read
+        self.apply = apply
+        run()
+    }
+    private func run() {
+        withObservationTracking { read() } onChange: { [weak self] in
+            ShellRunLoop.next { self?.run() }
+        }
+        apply()
+    }
+}
+
+/// The AppKit shell in a SwiftUI host (UI QA: `UIHost { RootView() }`, which then makes the shell the window's
+/// content like the app). The app's window uses `ShellView` directly. The shell is built on the next main-queue turn,
+/// outside SwiftUI's update: hosting views made inside another graph's update become its children and stop updating
+/// on their own once the shell leaves that graph.
+struct ShellRepresentable: NSViewRepresentable {
+    let model: AppModel
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        ShellRunLoop.next { [model, weak v] in
+            guard let v else { return }
+            let shell = ShellView(model: model)
+            shell.frame = v.bounds
+            shell.autoresizingMask = [.width, .height]
+            v.addSubview(shell)
+        }
+        return v
+    }
+    func updateNSView(_ v: NSView, context: Context) {}
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 1512, height: proposal.height ?? 982)
+    }
+}
+
+/// [akshell] Main-thread work for the next run-loop pass, in every common mode (event tracking too: a divider drag or an
+/// open menu doesn't hold it back). Unlike `DispatchQueue.main.async` it also runs in a run loop spun from inside a
+/// main-queue job (UI QA tests, modal loops).
+enum ShellRunLoop {
+    static func next(_ body: @escaping @MainActor () -> Void) {
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { MainActor.assumeIsolated { body() } }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+    }
+    static func after(_ seconds: Double, _ body: @escaping @MainActor () -> Void) {
+        let t = Timer(timeInterval: seconds, repeats: false) { _ in MainActor.assumeIsolated { body() } }
+        RunLoop.main.add(t, forMode: .common)
+    }
+}

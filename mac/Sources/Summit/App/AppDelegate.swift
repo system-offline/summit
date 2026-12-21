@@ -94,9 +94,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.delegate = self
         window.tabbingMode = .disallowed
         windows = ShellWindows(model: model, main: window)   // before the content: views observe it from their first render
-        let host = NSHostingView(rootView: RootView().environment(model))
-        host.sizingOptions = []
-        window.contentView = host
+        // [akshell] The shell is AppKit: no SwiftUI root view (regions and screens have hosting views of their own).
+        window.contentView = ShellView(model: model)
         model.window = window
         if snapshot == nil && !UITest.isRequested {
             window.setFrameAutosaveName("SummitMain")
