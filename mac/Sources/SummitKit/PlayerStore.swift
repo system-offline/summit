@@ -212,6 +212,9 @@ public final class PlayerStore {
         }
     }
 
+    /// UI tests: play `path` for track `id` (no server lookup).
+    public func useFileForTesting(_ path: String, id: String) { paths[id] = path }
+
     /// The local file when it's readable (fast, no server), else the service's /audio stream.
     func resolve(_ id: String) async -> URL {
         if let p = paths[id], FileManager.default.isReadableFile(atPath: p) { return URL(fileURLWithPath: p) }
