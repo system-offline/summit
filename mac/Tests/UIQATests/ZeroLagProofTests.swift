@@ -307,6 +307,7 @@ final class ZLRun {
         }
         let dir = writeReport()
         let failed = rows.filter { !$0.pass }
+        print("zerolag: beeps (silenced) \(Beep.count)" + Beep.log.prefix(12).map { "\n  " + $0 }.joined())
         print("zerolag: \(rows.count) scenarios, \(failed.count) failed; \(UIQAEnv.load), at start \(String(format: "%.1f", load0)); report: \(dir)")
         // [int] Ahead-of-time steps that ran while the scenarios were measured (should be none: the queue drains first).
         let during = Prewarm.log.dropFirst(prewarmLogAtWalk)

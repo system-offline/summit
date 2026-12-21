@@ -20,7 +20,7 @@ final class GridEditorWindows: NSObject, NSWindowDelegate {
             return
         }
         guard let core else {
-            NSSound.beep()
+            Beep.play()
             return
         }
         let model = GridEditorModel(uid: uid, core: core)
