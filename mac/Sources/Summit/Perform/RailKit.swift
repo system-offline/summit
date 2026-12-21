@@ -26,26 +26,10 @@ import SwiftUI
     }
     /// SwiftUI's `Font.custom(family).weight(w)` on the bundled variable fonts sets the `wght` axis; an NSFont
     /// weight *trait* doesn't (it drew Exo 2 / Inter at another weight): set the axis the same way.
-    private static var fonts: [String: NSFont] = [:]
     static func variable(_ family: String, _ size: CGFloat, wght: CGFloat) -> NSFont {
-        let k = "\(family)|\(size)|\(wght)"
-        if let f = fonts[k] { return f }
-        // The bundled variable fonts' named instances ("Inter-Regular_SemiBold"): what SwiftUI's weight picks.
-        let ps = family == "Exo 2" ? "Exo2-Regular" : family.replacingOccurrences(of: " ", with: "") + "-Regular"
-        let suffix: String
-        switch wght {
-        case ..<350: suffix = "_Light"
-        case ..<450: suffix = ""
-        case ..<550: suffix = "_Medium"
-        case ..<650: suffix = "_SemiBold"
-        default: suffix = "_Bold"
-        }
-        // Not cached when the font isn't registered (yet): a later call finds it.
-        guard let f = NSFont(name: ps + suffix, size: size) ?? NSFont(name: family, size: size) else {
-            return .systemFont(ofSize: size, weight: wght >= 550 ? .semibold : wght >= 450 ? .medium : .regular)   // as SwiftUI falls back
-        }
-        fonts[k] = f
-        return f
+        // [akplaylists] The shared helper: the wght axis set and the size on whole points, as SwiftUI renders it.
+        let w: NSFont.Weight = wght < 350 ? .light : wght < 450 ? .regular : wght < 550 ? .medium : wght < 650 ? .semibold : .bold
+        return Typo.nsFont(family, size, weight: w)
     }
     private static func wght(_ w: NSFont.Weight) -> CGFloat {
         switch w {
@@ -393,8 +377,19 @@ final class RailMenuItem: NSMenuItem {
 /// [aklower] Runs `block` on the main run loop in every common mode (menu tracking, live resize, a nested run loop
 /// spun from inside a main-queue job), unlike `DispatchQueue.main.async`, which waits for the main queue to drain.
 /// Thread-safe; wakes the main run loop.
-func onMainLoop(_ block: @escaping @MainActor () -> Void) {
+nonisolated(unsafe) let onMainLoopDiag = ProcessInfo.processInfo.environment["AKLOWER_DIAG"] != nil
+func onMainLoop(_ file: StaticString = #fileID, _ line: UInt = #line, _ block: @escaping @MainActor () -> Void) {
     let main = CFRunLoopGetMain()
+    if onMainLoopDiag {   // AKLOWER_DIAG: blocks over 1 ms, with where they were queued
+        CFRunLoopPerformBlock(main, CFRunLoopMode.commonModes.rawValue) {
+            let t0 = CACurrentMediaTime()
+            MainActor.assumeIsolated(block)
+            let ms = (CACurrentMediaTime() - t0) * 1000
+            if ms > 1 { print(String(format: "[aklower] onMainLoop %@:%d %.2f ms", "\(file)", line, ms)) }
+        }
+        CFRunLoopWakeUp(main)
+        return
+    }
     CFRunLoopPerformBlock(main, CFRunLoopMode.commonModes.rawValue) { MainActor.assumeIsolated(block) }
     CFRunLoopWakeUp(main)
 }
@@ -403,6 +398,8 @@ func onMainLoop(_ block: @escaping @MainActor () -> Void) {
 /// row view only: NSTableView's own `menu(for:)` re-displays the whole table for it. Gone when the menu closes.
 @MainActor enum ContextRing {
     private static weak var shown: CALayer?
+    /// Tests: the ring on screen.
+    static var shownLayer: CALayer? { shown }
     private static var token: NSObjectProtocol?
     /// Tests / screenshots: a view instead of a bare layer (`cacheDisplay` draws views, not added layers).
     nonisolated(unsafe) static var asView = false

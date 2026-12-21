@@ -111,13 +111,16 @@ import SummitUI
         let size: CGFloat = compact ? 64 : 104
         let n = min(cards.count, hits.count)
         var x = Tokens.s4
-        let h = size + 4 + 15 + 13
+        let h = PLSuggestionCardView.height(size)
         for i in 0..<n {
             cards[i].size = size
             cards[i].frame = NSRect(x: x, y: 0, width: size, height: h)
             x += size + Tokens.s3
         }
-        strip.frame = NSRect(x: 0, y: 0, width: max(x - Tokens.s3 + Tokens.s4, scroll.bounds.width), height: h + Tokens.s2)
+        // SwiftUI's horizontal ScrollView centred the row (cards + s2 bottom padding) in the body's height.
+        let top = max(0, (scroll.bounds.height - (h + Tokens.s2)) / 2)
+        for i in 0..<n { cards[i].frame.origin.y = top }
+        strip.frame = NSRect(x: 0, y: 0, width: max(x - Tokens.s3 + Tokens.s4, scroll.bounds.width), height: max(scroll.bounds.height, h + Tokens.s2))
         needsLayout = true
     }
 
@@ -127,16 +130,16 @@ import SummitUI
         let mid: CGFloat = 15
         icon.frame = NSRect(x: Tokens.s4, y: mid - 7, width: 14, height: 14)
         let ts = PLText.fit(title)
-        title.frame = NSRect(x: icon.frame.maxX + Tokens.s2 - 2, y: mid - ts.height / 2, width: ts.width, height: ts.height)
+        title.frame = NSRect(x: icon.frame.maxX + Tokens.s2 - 4, y: mid - ts.height / 2, width: ts.width, height: ts.height)
         let cb = close.intrinsicContentSize, mb = more.intrinsicContentSize
         close.frame = NSRect(x: w - Tokens.s4 - cb.width, y: mid - cb.height / 2, width: cb.width, height: cb.height)
         more.frame = NSRect(x: close.frame.minX - Tokens.s2 - mb.width, y: mid - mb.height / 2, width: mb.width, height: mb.height)
         spinner.frame = NSRect(x: more.frame.minX - Tokens.s2 - 12, y: mid - 6, width: 12, height: 12)
         let lh = FastLabel.lineHeight(tip.font!)
-        tip.frame = NSRect(x: title.frame.maxX + Tokens.s2 - 2, y: mid - lh / 2, width: max(0, spinner.frame.minX - Tokens.s2 - title.frame.maxX), height: lh)
+        tip.frame = NSRect(x: title.frame.maxX + Tokens.s2 - 5.5, y: mid - lh / 2, width: max(0, spinner.frame.minX - Tokens.s2 - title.frame.maxX), height: lh)
         let body = NSRect(x: 0, y: 30, width: w, height: max(0, bounds.height - 30))
         note.frame = FastLabel.centered(in: body, inset: Tokens.s4, font: note.font)
-        scroll.frame = body
+        if scroll.frame != body { scroll.frame = body; relayoutCards() }
         if strip.frame.width < w { strip.frame.size.width = w }
     }
 }
@@ -173,6 +176,10 @@ import SummitUI
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
 
+    /// Cover, 4, title, 4, artist (SwiftUI's VStack(spacing: 4)).
+    static func height(_ size: CGFloat) -> CGFloat {
+        size + 4 + FastLabel.lineHeight(Typo.nsBody(11.5, weight: .medium)) + 4 + FastLabel.lineHeight(Typo.nsBody(10.5))
+    }
     func configure(_ t: Track, playlist pid: Int) {
         playlistID = pid
         guard t != track else { return }
@@ -196,11 +203,11 @@ import SummitUI
         art.contentsScale = scale
         let cache = app.art
         if let hit = cache.cached(id, pixels: px) { art.contents = hit; return }
-        art.contents = nil
+        art.contents = PLNoteArt.image(size, scale: scale)
         artTask = Task { @MainActor [weak self] in
             let img = await cache.image(id, pixels: px)
             guard !Task.isCancelled, let self, self.artID == id else { return }
-            self.art.contents = img
+            self.art.contents = img ?? PLNoteArt.image(self.size, scale: scale)
         }
     }
 
@@ -212,8 +219,8 @@ import SummitUI
         CATransaction.commit()
         plus.frame = NSRect(x: size - 29, y: size - 29, width: 24, height: 24)
         let th = FastLabel.lineHeight(titleLabel.font!), ah = FastLabel.lineHeight(artistLabel.font!)
-        titleLabel.frame = NSRect(x: -2, y: size + 4, width: size + 4, height: th)
-        artistLabel.frame = NSRect(x: -2, y: size + 4 + th, width: size + 4, height: ah)
+        titleLabel.frame = NSRect(x: -2, y: size + 4, width: size + 4, height: th)   // SwiftUI VStack(spacing: 4)
+        artistLabel.frame = NSRect(x: -2, y: size + 4 + th + 4, width: size + 4, height: ah)
     }
 
     override func updateTrackingAreas() {

@@ -72,12 +72,7 @@ final class PerformKnobView: NSView, PerformFrameSink {
     static let knobTextDY: CGFloat = -1.5
     var textDY: CGFloat = 0 { didSet { if textDY != oldValue { drawn = nil; redraw() } } }
     /// `Typo.mono(10)`: Inter with monospaced digits, or (like SwiftUI) the system font when Inter isn't installed.
-    static let font: NSFont = {
-        guard let base = NSFont(name: "Inter", size: 10) else { return .monospacedDigitSystemFont(ofSize: 10, weight: .regular) }
-        let d = base.fontDescriptor.addingAttributes([.featureSettings: [[NSFontDescriptor.FeatureKey.typeIdentifier: kNumberSpacingType,
-                                                                          NSFontDescriptor.FeatureKey.selectorIdentifier: kMonospacedNumbersSelector]]])
-        return NSFont(descriptor: d, size: 10) ?? base
-    }()
+    static let font: NSFont = Typo.nsMono(10)
 
     /// As wide as the dial or its readout at the default value (what the SwiftUI Knob took at rest), whatever the
     /// value: a wider readout ("−19 dB") is drawn a little smaller instead of widening or wrapping the column.

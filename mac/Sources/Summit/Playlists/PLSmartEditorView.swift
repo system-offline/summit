@@ -34,7 +34,7 @@ import SummitUI
         self.app = app
         m = model
         super.init(frame: .zero)
-        sentence.font = Typo.nsBody(13.5, weight: .medium)
+        sentence.font = Typo.nsBody(13.5, weight: .medium)   // Inter's weight axis (SwiftUI's .medium on the variable font)
         sentence.textColor = NSTokens.hi
         sentence.isSelectable = true
         sentence.uiAnchor("smart.sentence")
@@ -148,10 +148,10 @@ import SummitUI
         scroll.frame = NSRect(x: x, y: y, width: inner, height: lh)
         var ly: CGFloat = 0
         let line = 1 / (window?.backingScaleFactor ?? 2)
-        for (k, v) in lines.enumerated() {
+        for (k, v) in lines.enumerated() {   // 30 pt + a one-pixel hairline, as SwiftUI stacked them
             v.frame = NSRect(x: 0, y: ly, width: inner, height: 30)
             rules[k].frame = NSRect(x: 0, y: ly + 30, width: inner, height: line)
-            ly += 31
+            ly += 30 + line
         }
         doc.frame = NSRect(x: 0, y: 0, width: inner, height: max(ly, lh))
         y += lh + Tokens.s2
@@ -231,7 +231,7 @@ import SummitUI
     }
 
     private func menuButton(_ title: String, weight: NSFont.Weight = .regular, _ items: @escaping @MainActor () -> [TrackMenuItem]) -> PLMenuButton {
-        let b = PLMenuButton(title: title, font: Typo.nsBody(12, weight: weight))
+        let b = PLMenuButton(title: title, font: Typo.nsBody(13))   // SwiftUI's borderless Menu draws its label at 13 pt whatever .font says
         b.items = items
         return b
     }
@@ -245,6 +245,7 @@ import SummitUI
         t.stringValue = value
         t.tag = tag
         t.delegate = self
+        t.nominalWidth = width
         t.frame.size = NSSize(width: width, height: 20)
         fields.append(t)
         return t
@@ -288,10 +289,8 @@ import SummitUI
                     }
                 })
             case .text:
-                c.append(menuButton(n.op == "is" ? SmartS.isOp : SmartS.contains) {
-                    [.action(SmartS.contains) { m.edit(p) { $0.op = "contains" } }, .action(SmartS.isOp) { m.edit(p) { $0.op = "is" } }]
-                })
-                c.append(field(n.value, placeholder: "", mono: false, width: 180, tag: 0))
+                c.append(PLPopUp([SmartS.contains, SmartS.isOp], selected: n.op == "is" ? 1 : 0) { i in m.edit(p) { $0.op = i == 1 ? "is" : "contains" } })
+                c.append(field(n.value, placeholder: "", mono: false, width: 220, tag: 0))
             case .range:
                 c.append(field(n.min.map(SmartNodeFormat.n) ?? "", placeholder: SmartS.min, mono: true, width: 52, tag: 1))
                 c.append(PLText.body("–", 12, color: NSTokens.faint))
@@ -305,9 +304,7 @@ import SummitUI
                 c.append(field(n.days.map(SmartNodeFormat.n) ?? "", placeholder: "30", mono: true, width: 52, tag: 3))
                 c.append(muted(SmartS.days))
             case .lastPlayed:
-                c.append(menuButton(n.never ? SmartS.never : SmartS.within) {
-                    [.action(SmartS.within) { m.edit(p) { $0.never = false } }, .action(SmartS.never) { m.edit(p) { $0.never = true } }]
-                })
+                c.append(PLPopUp([SmartS.within, SmartS.never], selected: n.never ? 1 : 0) { i in m.edit(p) { $0.never = i == 1 } })
                 if !n.never {
                     c.append(field(n.days.map(SmartNodeFormat.n) ?? "", placeholder: "30", mono: true, width: 52, tag: 3))
                     c.append(muted(SmartS.days))
@@ -339,10 +336,10 @@ import SummitUI
         menus.next()?.setTitle(n.field.label)
         switch n.field.shape {
         case .tag: menus.next()?.setTitle(Self.tagTitle(n.value))
-        case .text: menus.next()?.setTitle(n.op == "is" ? SmartS.isOp : SmartS.contains)
+        case .text: (controls.first { $0 is PLPopUp } as? PLPopUp)?.selectItem(at: n.op == "is" ? 1 : 0)
         case .keys: menus.next()?.setTitle(n.values.isEmpty ? SmartS.pickKeys : n.values.map { $0.uppercased() }.joined(separator: " / "))
         case .types: menus.next()?.setTitle(n.values.isEmpty ? SmartS.pickTypes : n.values.map { $0.uppercased() }.joined(separator: " / "))
-        case .lastPlayed: menus.next()?.setTitle(n.never ? SmartS.never : SmartS.within)
+        case .lastPlayed: (controls.first { $0 is PLPopUp } as? PLPopUp)?.selectItem(at: n.never ? 1 : 0)
         case .pair: menus.next()?.setTitle(n.value.isEmpty ? SmartS.anyPair : (library.track(id: n.value)?.title ?? n.value))
         default: break
         }
@@ -408,12 +405,26 @@ import SummitUI
         }
         for v in controls {
             let s: NSSize
-            if let t = v as? PLUnderlineField { s = t.frame.size }
+            if let t = v as? PLUnderlineField { s = NSSize(width: t.nominalWidth, height: 18.5) }   // text sits 1.5 pt lower, like SwiftUI's
             else if let t = v as? NSTextField { s = NSSize(width: ceil(t.attributedStringValue.size().width) + 5, height: FastLabel.lineHeight(t.font!)) }
+            else if let pu = v as? PLPopUp { s = pu.frame.size }
             else { s = v.intrinsicContentSize }
             let w = min(s.width, max(0, r - Tokens.s2 - x))
-            v.frame = NSRect(x: x - (v is NSTextField && !(v is PLUnderlineField) ? 2 : 0), y: (h - s.height) / 2, width: w, height: s.height)
-            x += w + Tokens.s2
+            // Placed where SwiftUI drew them: a pop-up's frame runs 2 pt past its bezel on each side; a plain field's
+            // text (and its underline) start at its edge, an NSTextField's 2 pt in; labels likewise.
+            if v is PLPopUp {
+                v.frame = NSRect(x: x - 2, y: (h - s.height) / 2, width: w, height: s.height)
+                x += w - 4 + Tokens.s2
+            } else if v is PLUnderlineField {
+                v.frame = NSRect(x: x - 2, y: (h - s.height) / 2 + 0.5, width: w + 2, height: s.height)
+                x += w + Tokens.s2
+            } else if v is NSTextField {   // a label: frame = text + 5 (insets + slack); the next control follows the text
+                v.frame = NSRect(x: x - 2, y: (h - s.height) / 2, width: w, height: s.height)
+                x += w - 5 + Tokens.s2
+            } else {
+                v.frame = NSRect(x: x, y: (h - s.height) / 2, width: w, height: s.height)
+                x += w + Tokens.s2
+            }
         }
     }
 }
@@ -432,7 +443,7 @@ import SummitUI
     @objc private func fire() { handler?() }
     private var text: NSAttributedString {
         NSAttributedString(string: SmartS.notToggle, attributes: [
-            .font: Typo.nsLabel(10).withWeight(on ? .bold : .medium), .kern: 1.0,
+            .font: Typo.nsLabel(10, weight: on ? .bold : .medium), .kern: 1.0,
             .foregroundColor: on ? NSColor(Tokens.danger) : NSTokens.faint.withAlphaComponent(0.7)])
     }
     override var intrinsicContentSize: NSSize { let s = text.size(); return NSSize(width: ceil(s.width) + 10, height: ceil(s.height) + 4) }
@@ -447,13 +458,14 @@ import SummitUI
     }
 }
 
-/// A borderless menu button (title + small chevron), like SwiftUI's `.menuStyle(.borderlessButton)`; the menu is built
-/// when clicked.
+/// A borderless menu button like SwiftUI's `Menu` with `.menuStyle(.borderlessButton)` on macOS: title and a small
+/// chevron in the accent colour (measured against it at 100 %). The menu is built when clicked.
 @MainActor final class PLMenuButton: NSButton {
     var items: (@MainActor () -> [TrackMenuItem])?
     private let titleFont: NSFont
     private var text: String
-    private static let chevron = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 8, weight: .semibold))
+    private static let lead: CGFloat = 3, gap: CGFloat = 1.5, trail: CGFloat = 3.5
+    private static let chevron = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 8, weight: .bold))
     init(title t: String, font: NSFont) {
         titleFont = font; text = t
         super.init(frame: .zero)
@@ -466,15 +478,22 @@ import SummitUI
         guard t != text else { return }
         text = t; setAccessibilityLabel(t); invalidateIntrinsicContentSize(); needsDisplay = true; superview?.needsLayout = true
     }
-    private var attributed: NSAttributedString { NSAttributedString(string: text, attributes: [.font: titleFont, .foregroundColor: NSTokens.text]) }
-    override var intrinsicContentSize: NSSize { let s = attributed.size(); return NSSize(width: ceil(s.width) + 4 + 10, height: max(20, ceil(s.height) + 4)) }
+    private var tint: NSColor { NSColor.controlAccentColor }
+    private var attributed: NSAttributedString { NSAttributedString(string: text, attributes: [.font: titleFont, .foregroundColor: tint]) }
+    private var chevronSize: NSSize { Self.chevron?.size ?? NSSize(width: 7, height: 5) }
+    override var intrinsicContentSize: NSSize {
+        let s = attributed.size()
+        return NSSize(width: Self.lead + ceil(s.width) + Self.gap + chevronSize.width + Self.trail, height: max(20, ceil(s.height) + 4))
+    }
     override func draw(_ dirtyRect: NSRect) {
-        let a = attributed, s = a.size()
-        a.draw(with: NSRect(x: 0, y: (bounds.height - s.height) / 2, width: max(0, bounds.width - 14), height: s.height),
+        let a = attributed, s = a.size(), c = chevronSize
+        let tw = max(0, bounds.width - Self.lead - Self.gap - c.width - Self.trail)
+        a.draw(with: NSRect(x: Self.lead, y: (bounds.height - s.height) / 2, width: tw, height: s.height),
                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-        if let c = Self.chevron {
-            let t = NSImage(size: c.size, flipped: false) { r in c.draw(in: r); NSTokens.muted.set(); r.fill(using: .sourceAtop); return true }
-            t.draw(in: NSRect(x: bounds.width - c.size.width - 1, y: (bounds.height - c.size.height) / 2, width: c.size.width, height: c.size.height))
+        if let img = Self.chevron {
+            let col = tint
+            let t = NSImage(size: img.size, flipped: false) { r in img.draw(in: r); col.set(); r.fill(using: .sourceAtop); return true }
+            t.draw(in: NSRect(x: Self.lead + min(tw, ceil(s.width)) + Self.gap, y: (bounds.height - c.height) / 2 + 1, width: c.width, height: c.height))
         }
     }
     @objc private func open() {
@@ -483,8 +502,33 @@ import SummitUI
     }
 }
 
+/// A SwiftUI `Picker` (default menu style) as AppKit draws it: a regular pop-up button.
+@MainActor final class PLPopUp: NSPopUpButton {
+    private let changed: (Int) -> Void
+    init(_ titles: [String], selected: Int, changed: @escaping (Int) -> Void) {
+        self.changed = changed
+        super.init(frame: .zero, pullsDown: false)
+        addItems(withTitles: titles)
+        selectItem(at: selected)
+        font = Typo.nsBody(13)
+        controlSize = .regular
+        // SwiftUI's fixed-size Picker: the widest item + ~33 pt (bezel, insets, the ⌃⌄ arrows); AppKit's cell needs
+        // a few points more before it truncates.
+        (cell as? NSPopUpButtonCell)?.lineBreakMode = .byClipping
+        let tw = titles.map { ceil(NSAttributedString(string: $0, attributes: [.font: font!]).size().width) }.max() ?? 0
+        frame.size = NSSize(width: tw + 36, height: 20)
+        appearance = NSAppearance(named: .darkAqua)
+        target = self; action = #selector(picked)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    @objc private func picked() { changed(indexOfSelectedItem) }
+}
+
+
 /// A plain text field over a hairline (SwiftUI `.textFieldStyle(.plain)` + `Hairline()` underneath).
 @MainActor final class PLUnderlineField: NSTextField {
+    /// The SwiftUI frame width (the view's own frame is 2 pt wider: the text inset).
+    var nominalWidth: CGFloat = 52
     override init(frame: NSRect) {
         super.init(frame: frame)
         isBordered = false; drawsBackground = false; focusRingType = .none
@@ -496,13 +540,7 @@ import SummitUI
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         NSTokens.line.setFill()
-        NSRect(x: 0, y: isFlipped ? bounds.maxY - 1 : 0, width: bounds.width, height: 1).fill()
-    }
-}
-
-private extension NSFont {
-    func withWeight(_ w: NSFont.Weight) -> NSFont {
-        let d = fontDescriptor.addingAttributes([.traits: [NSFontDescriptor.TraitKey.weight: w]])
-        return NSFont(descriptor: d, size: pointSize) ?? self
+        let px = 1 / (window?.backingScaleFactor ?? 2)   // SwiftUI's Hairline: one device pixel
+        NSRect(x: 2, y: isFlipped ? bounds.maxY - px : 0, width: bounds.width - 2, height: px).fill()   // under the text, not the inset
     }
 }

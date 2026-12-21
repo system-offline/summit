@@ -366,6 +366,24 @@ final class PerformBrowserPaneView: RailBox {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    /// [aklower] A pane built ahead in idle passes (Lighting's prebuild, ≤ 4 ms a pass): run one step per pass,
+    /// before or after the pane is in its window.
+    /// Each step is cheap (≤ 2 ms measured, PerformLowerTests.paneBuildSteps); the pane does them itself on its
+    /// first passes in a window when nobody ran them.
+    func buildSteps() -> [() -> Void] {
+        [
+            { [weak self] in self?.refreshIfInWindow() },   // model → views; starts the rows job (off main)
+            { [weak self] in self?.warmMenu() },
+            { [weak self] in self?.warmField() },
+            { [weak self] in   // the first rows: tile + row views, drawn
+                guard let self, let t = self.scroll.documentView as? NSTableView else { return }
+                self.layoutSubtreeIfNeeded()
+                t.displayIfNeeded()
+            },
+        ]
+    }
+    private func refreshIfInWindow() { if window != nil { refresh() } }
+
     // MARK: lifecycle
 
     private var started = false
@@ -386,31 +404,42 @@ final class PerformBrowserPaneView: RailBox {
     /// first click into Search). Done once per pane while idle instead: focus the field and give focus straight back
     /// in one run-loop pass (nothing is drawn in between), only when nobody is editing text.
     private var warmed = false
+    /// Windows whose field editor is warm (one warm-up per window: Perform's and Lighting's panes share it).
+    private static let warmWindows = NSHashTable<NSWindow>.weakObjects()
+    /// Warm-up in two idle passes, each its own (the track menu's first build; the field editor).
     private func prewarmSearch() {
         guard !warmed else { return }
         warmed = true
-        onMainLoop { [weak self] in
-            guard let self, let w = self.window, !self.isHiddenOrHasHiddenAncestor else { return }
-            let prev = w.firstResponder
-            if prev is NSText { return }   // someone is typing: leave it
-            self.search.prewarm()
-            // The track menu's first build (its item symbols, cached after) off the first right-click.
-            if let id = self.library?.tracks.first?.id { _ = SummitMenu.make(self.menuItems([id], editable: nil)) }
-            // The field's own editor typesets once with the field's font (the first key would otherwise pay it).
-            if let ed = self.search.field.cell?.fieldEditor(for: self.search.field) {
-                ed.font = self.search.field.font
-                if ed.delegate == nil {   // not editing: typing into it reaches nobody
-                    ed.insertText("deep house 12", replacementRange: NSRange(location: 0, length: 0))
-                    if let lm = ed.layoutManager, let tc = ed.textContainer { lm.ensureLayout(for: tc) }
-                    ed.string = ""
-                    ed.undoManager?.removeAllActions(withTarget: ed.textStorage as Any)
-                }
+        onMainLoop { [weak self] in self?.warmMenu() }
+        onMainLoop { [weak self] in self?.warmField() }
+    }
+    private var menuWarm = false
+    /// The track menu's first build (its item symbols, cached after) off the first right-click.
+    func warmMenu() {
+        guard !menuWarm, let id = library?.tracks.first?.id else { return }
+        menuWarm = true
+        _ = SummitMenu.make(menuItems([id], editable: nil))
+    }
+    func warmField() {
+        guard let w = window, !isHiddenOrHasHiddenAncestor, !Self.warmWindows.contains(w) else { return }
+        let prev = w.firstResponder
+        if prev is NSText { return }   // someone is typing: leave it
+        Self.warmWindows.add(w)
+        search.prewarm()
+        // The field's own editor typesets once with the field's font (the first key would otherwise pay it).
+        if let ed = search.field.cell?.fieldEditor(for: search.field) {
+            ed.font = search.field.font
+            if ed.delegate == nil {   // not editing: typing into it reaches nobody
+                ed.insertText("deep house 12", replacementRange: NSRange(location: 0, length: 0))
+                if let lm = ed.layoutManager, let tc = ed.textContainer { lm.ensureLayout(for: tc) }
+                ed.string = ""
+                ed.undoManager?.removeAllActions(withTarget: ed.textStorage as Any)
             }
-            if w.makeFirstResponder(self.search.field) {
-                self.search.field.currentEditor()?.selectedRange = NSRange(location: 0, length: 0)
-                w.layoutIfNeeded()
-                w.makeFirstResponder(prev)
-            }
+        }
+        if w.makeFirstResponder(search.field) {
+            search.field.currentEditor()?.selectedRange = NSRange(location: 0, length: 0)
+            search.layoutSubtreeIfNeeded()   // the field and its editor only (not the window: Lighting's is big)
+            w.makeFirstResponder(prev)
         }
     }
 
@@ -421,8 +450,11 @@ final class PerformBrowserPaneView: RailBox {
         onMainLoop { [weak self] in self?.refresh() }
     }
 
+    static let diag = ProcessInfo.processInfo.environment["AKLOWER_DIAG"] != nil
     func refresh() {
         scheduled = false
+        let t0 = CACurrentMediaTime()
+        defer { if Self.diag { print(String(format: "[aklower] pane refresh %.2f ms", (CACurrentMediaTime() - t0) * 1000)) } }
         withObservationTracking { apply() } onChange: { [weak self] in
             onMainLoop { self?.scheduleRefresh() }
         }
@@ -659,6 +691,8 @@ final class PerformBrowserPaneView: RailBox {
     // MARK: layout
 
     override func layout() {
+        let t0 = CACurrentMediaTime()
+        defer { if Self.diag { print(String(format: "[aklower] pane layout %.2f ms", (CACurrentMediaTime() - t0) * 1000)) } }
         super.layout()
         let b = bounds
         let px = 1 / (window?.backingScaleFactor ?? 2)
