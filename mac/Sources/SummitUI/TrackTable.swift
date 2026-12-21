@@ -287,10 +287,10 @@ public struct TrackTable: NSViewRepresentable {
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
-        scroll.drawsBackground = true
-        scroll.backgroundColor = NSTokens.bg
-        scroll.contentView.drawsBackground = true
-        scroll.contentView.backgroundColor = NSTokens.bg
+        scroll.drawsBackground = false   // [aksearch] layer colour, not CPU fills (see IceTableView.drawBackground)
+        scroll.contentView.drawsBackground = false
+        scroll.wantsLayer = true
+        scroll.layer?.backgroundColor = NSTokens.bg.cgColor
         scroll.appearance = NSAppearance(named: .darkAqua)
         coordinator.table = table
         coordinator.update(coordinator.parent, force: true)
@@ -841,10 +841,9 @@ final class IceTableView: NSTableView {
         default: super.keyDown(with: e)
         }
     }
-    override func drawBackground(inClipRect clipRect: NSRect) {
-        NSTokens.bg.setFill()
-        clipRect.fill()
-    }
+    // [aksearch] No drawn background: the scroll view's layer is the colour (a drawn one made AppKit CPU-paint every
+    // strip a scroll uncovered: "search scroll" dropped frames).
+    override func drawBackground(inClipRect clipRect: NSRect) {}
 }
 
 final class IceRowView: NSTableRowView {
