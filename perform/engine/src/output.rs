@@ -112,7 +112,80 @@ impl OutputShared {
     }
 }
 
-type SharedCore = Arc<Mutex<Core>>;
+type SharedCore = Arc<CoreSlot>;
+
+/// [perf] The core's single-owner slot: whoever renders takes it with one atomic swap and puts it
+/// back on drop. No mutex, no syscall, never blocks. Only one renderer exists at a time (the
+/// old stream is dropped before a new one opens; the silent clock runs only without a stream),
+/// so the device callback always finds it; if it ever didn't, it plays silence for that buffer
+/// (counted as starved) instead of waiting.
+pub struct CoreSlot {
+    p: std::sync::atomic::AtomicPtr<Core>,
+}
+
+// SAFETY: the slot hands the Core to one thread at a time (swap), Core is Send.
+unsafe impl Send for CoreSlot {}
+unsafe impl Sync for CoreSlot {}
+
+impl CoreSlot {
+    pub fn new(core: Core) -> CoreSlot {
+        CoreSlot { p: std::sync::atomic::AtomicPtr::new(Box::into_raw(Box::new(core))) }
+    }
+    /// Take the core (lock-free, wait-free): None if another renderer holds it right now.
+    #[inline]
+    pub fn take(&self) -> Option<CoreGuard<'_>> {
+        let p = self.p.swap(std::ptr::null_mut(), Ordering::Acquire);
+        if p.is_null() {
+            None
+        } else {
+            Some(CoreGuard { slot: self, p })
+        }
+    }
+    /// Off the audio thread: wait (sleeping) until the core is free.
+    pub fn take_blocking(&self) -> CoreGuard<'_> {
+        loop {
+            if let Some(g) = self.take() {
+                return g;
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
+}
+
+impl Drop for CoreSlot {
+    fn drop(&mut self) {
+        let p = self.p.swap(std::ptr::null_mut(), Ordering::Acquire);
+        if !p.is_null() {
+            // SAFETY: came from Box::into_raw in new / was put back by a guard.
+            drop(unsafe { Box::from_raw(p) });
+        }
+    }
+}
+
+pub struct CoreGuard<'a> {
+    slot: &'a CoreSlot,
+    p: *mut Core,
+}
+
+impl std::ops::Deref for CoreGuard<'_> {
+    type Target = Core;
+    fn deref(&self) -> &Core {
+        // SAFETY: exclusive while the guard lives (taken out of the slot).
+        unsafe { &*self.p }
+    }
+}
+impl std::ops::DerefMut for CoreGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Core {
+        // SAFETY: as above.
+        unsafe { &mut *self.p }
+    }
+}
+impl Drop for CoreGuard<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.slot.p.store(self.p, Ordering::Release);
+    }
+}
 pub type Ready = mpsc::Sender<Result<(CoreHandle, u32), String>>;
 
 /// Output thread body. Sends the core handle once the engine rate is known, then keeps a stream
@@ -124,7 +197,7 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
     // engine's life: tracks are decoded at it.
     let sr = if follow { probe_rate().unwrap_or(cfg.sample_rate.unwrap_or(48000)) } else { cfg.sample_rate.unwrap_or(48000) };
     let (core, handle) = Core::new(sr);
-    let core: SharedCore = Arc::new(Mutex::new(core));
+    let core: SharedCore = Arc::new(CoreSlot::new(core));
     let mut ready = Some((ready, handle));
     let send_ready = |ready: &mut Option<(Ready, CoreHandle)>| -> bool {
         match ready.take() {
@@ -255,7 +328,7 @@ impl SilentClock {
         while self.next <= now {
             // [crashproof] the silent clock keeps the decks moving while the device is gone: a panic here would
             // end the output thread (and the watchdog with it), so catch it and count it like the callback does
-            let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
+            let mut c = core.take_blocking();
             let buf = &mut self.buf;
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.render(buf))).is_err() {
                 health.render_panics.fetch_add(1, Ordering::Relaxed);
@@ -307,7 +380,7 @@ fn open(shared: &Arc<OutputShared>, core: &SharedCore, sr: u32, want_frames: Opt
         return Err("no output device (test)".into());
     }
     let route = shared.route();
-    core.lock().unwrap_or_else(|e| e.into_inner()).set_bypass_fx(matches!(route, Route::External { .. }));
+    core.take_blocking().set_bypass_fx(matches!(route, Route::External { .. }));
     let device = match &route {
         Route::Default => cpal::default_host().default_output_device().ok_or("no default output device")?,
         Route::External { device: want, .. } => {
@@ -667,14 +740,10 @@ impl OutputResampler {
     }
 }
 
-/// [crashproof] The audio thread's lock on the core: never blocks; a poisoned core (some other thread panicked
-/// while holding it) is still rendered, because silence for the rest of the set is worse than whatever state the
-/// panic left behind.
+/// [crashproof] The audio thread's hold on the core: one atomic swap, never blocks. (A panic during a
+/// render unwinds through `catch_unwind` inside the guard's scope; the guard puts the core back.)
 #[inline]
-fn try_core(core: &SharedCore) -> Option<std::sync::MutexGuard<'_, Core>> {
-    match core.try_lock() {
-        Ok(g) => Some(g),
-        Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
-        Err(std::sync::TryLockError::WouldBlock) => None,
-    }
+fn try_core(core: &SharedCore) -> Option<CoreGuard<'_>> {
+    core.take()
 }
+

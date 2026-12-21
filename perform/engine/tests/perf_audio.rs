@@ -405,3 +405,51 @@ fn audio_matrix_frames_rates_decks() {
     assert!(mean < 0.30 * b, "8 decks @64/48k: mean {mean:.1} µs = {:.1} %", 100.0 * mean / b);
     assert!(p99 < 0.60 * b, "8 decks @64/48k: p99 {p99:.1} µs = {:.1} %", 100.0 * p99 / b);
 }
+
+fn rusage() -> libc::rusage {
+    let mut r: libc::rusage = unsafe { std::mem::zeroed() };
+    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut r) };
+    r
+}
+
+/// Memory: peak RSS growth for 4 and 8 decks loaded with stems (40 s tracks, full in-memory
+/// decode as the app does), and page faults during the worst-case render after load (process
+/// wide, this test single-threaded: the render is the only thing running). A fault on the audio
+/// thread is a syscall-sized stall; after load there must be none beyond the first touches.
+#[test]
+fn memory_and_page_faults_after_load() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    for decks in [4usize, 8] {
+        let r0 = rusage();
+        let mut rig = Rig::new(decks);
+        let r1 = rusage();
+        let mut out = vec![0f32; 2 * 128];
+        // Warm: one pass over every code path (FX tails, stems, key lock).
+        for _ in 0..2000 {
+            rig.twiddle();
+            rig.callback(&mut out);
+            rig.gc();
+        }
+        let f0 = rusage();
+        let n = 4000;
+        for _ in 0..n {
+            rig.twiddle();
+            rig.callback(&mut out);
+            rig.gc();
+        }
+        let f1 = rusage();
+        let minflt = f1.ru_minflt - f0.ru_minflt;
+        let majflt = f1.ru_majflt - f0.ru_majflt;
+        // Track memory: frames × 2 ch × 4 B for the mix + 3 stems per deck.
+        let track_mb = decks as f64 * common::secs(LEN_S) as f64 * 2.0 * 4.0 * 4.0 / 1e6;
+        println!(
+            "[perf] {decks} decks with stems (40 s tracks): peak RSS +{:.0} MB (tracks + stems ≈ {track_mb:.0} MB); page faults in {n} worst-case callbacks after warm-up: {minflt} minor, {majflt} major",
+            (r1.ru_maxrss - r0.ru_maxrss) as f64 / 1e6
+        );
+        assert_eq!(majflt, 0, "major page faults while rendering");
+        assert!(minflt <= 8, "{minflt} minor page faults in {n} callbacks after load");
+        drop(rig);
+    }
+}
