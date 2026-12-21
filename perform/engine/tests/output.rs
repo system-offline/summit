@@ -1,6 +1,6 @@
 //! Output device following. The resampler is tested offline; the switch/recovery paths run
-//! against the real default device with the test hooks standing in for unplugging (headphone
-//! volume 0, so nothing is heard). Skipped when the machine has no output device.
+//! against the real default device with the test hooks standing in for unplugging (master and
+//! headphone volume 0). Opt-in (SUMMIT_REAL_AUDIO_TEST=1): opening the real device can pop on the user's speakers.
 mod common;
 use std::time::{Duration, Instant};
 
@@ -53,6 +53,12 @@ fn wait<F: Fn(&perform_engine::State) -> bool>(e: &Engine, what: &str, f: F) -> 
 
 #[test]
 fn follows_device_loss_and_recovery_without_losing_decks() {
+    // Opens, reopens and closes the REAL default output several times: each open/close can click or pop on the
+    // speakers of whoever runs the suite (agents run it on the user's Mac). Opt-in only.
+    if std::env::var("SUMMIT_REAL_AUDIO_TEST").as_deref() != Ok("1") {
+        eprintln!("real-device test skipped (set SUMMIT_REAL_AUDIO_TEST=1 to run it on purpose)");
+        return;
+    }
     let mut cfg = OutputConfig::default();
     cfg.midi_autoconnect = false;
     let e = Engine::new(cfg).unwrap();
@@ -71,6 +77,7 @@ fn follows_device_loss_and_recovery_without_losing_decks() {
         v.push(x);
     }
     e.command(Command::HeadphoneVolume { value: 0.0 }).unwrap();
+    e.command(Command::MasterVolume { value: 0.0 }).unwrap();   // never audible, even when run on purpose
     e.load_track(0, Track::from_samples(v, sr, Some(120.0)), "tone").unwrap();
     e.command(Command::Seek { deck: 0, seconds: 10.0 }).unwrap();
     e.command(Command::Hotcue { deck: 0, index: 1, action: perform_engine::HotcueAction::Set, seconds: Some(5.0) }).unwrap();

@@ -31,7 +31,7 @@ struct PerformScreen: View {
                 if on { appear() }
             })
             // Space never starts the player here (AppDelegate), but a menu's Play or a media key could: the decks win.
-            .onChange(of: player.isPlaying) { _, playing in if playing { model.pausePlayer() } }
+            .onChange(of: player.isPlaying) { _, playing in if playing && model.audioOn { model.pausePlayer() } }   // [playfix]
             .onChange(of: library.revision) { _, _ in model.genres = model.genres }
             // [fixperf] A controller appearing opens the panel (back to following the controller).
             .onChange(of: controllerPresent) { was, now in

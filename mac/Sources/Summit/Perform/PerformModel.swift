@@ -367,9 +367,11 @@ final class PerformModel {
         }
     }
 
-    /// Never two audio paths: the normal player pauses while Perform is open or its engine starts (QA P1-1).
+    /// Never two audio paths: the normal player pauses while the decks' audio is on (QA P1-1). With Perform's audio
+    /// off (Stop Audio, or never started) the normal player plays freely, on every screen: Perform stays alive behind
+    /// other screens (KeepAlive), so its "pause on play" hook must not fire then.
     func pausePlayer() {
-        guard let player, player.isPlaying else { return }
+        guard audioOn, engine != nil, let player, player.isPlaying else { return }
         player.pause()
         toasts?.show(PerfS.playerPaused)
     }
