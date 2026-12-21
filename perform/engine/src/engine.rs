@@ -152,7 +152,9 @@ impl Inner {
                 info: src.info.clone(),
                 grids: src.grids.clone(),
             };
-            meta[deck as usize] = copy;
+            let old = std::mem::replace(&mut meta[deck as usize], copy);
+            drop(meta);
+            drop(old); // [perf] a replaced track is freed outside the lock (frame reads never wait on it)
             t
         };
         self.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Double { deck, from, track, gen })
@@ -193,7 +195,9 @@ impl Inner {
         if let Command::Eject { deck } = c {
             let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
             let m = &mut meta[deck as usize];
-            *m = DeckMeta { status: "empty", gen: self.gen.fetch_add(1, Ordering::SeqCst) + 1, ..Default::default() };
+            let old = std::mem::replace(m, DeckMeta { status: "empty", gen: self.gen.fetch_add(1, Ordering::SeqCst) + 1, ..Default::default() });
+            drop(meta);
+            drop(old); // [perf] freed outside the lock
         }
         r
     }
@@ -288,7 +292,7 @@ impl Engine {
         let gen = self.inner.gen.fetch_add(1, Ordering::SeqCst) + 1;
         {
             let mut meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
-            meta[deck as usize] = DeckMeta {
+            let old = std::mem::replace(&mut meta[deck as usize], DeckMeta {
                 path: Some(path.to_string()),
                 status: "loading",
                 error: None,
@@ -297,7 +301,9 @@ impl Engine {
                 load_ms: None,
                 info: None,
                 grids: None,
-            };
+            });
+            drop(meta);
+            drop(old); // [perf] the previous track is freed outside the lock
         }
         let inner = self.inner.clone();
         let path = PathBuf::from(path);
@@ -352,7 +358,7 @@ impl Engine {
         let t = Arc::new(track);
         {
             let mut meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
-            meta[deck as usize] = DeckMeta {
+            let old = std::mem::replace(&mut meta[deck as usize], DeckMeta {
                 path: Some(label.to_string()),
                 status: "ready",
                 error: None,
@@ -361,7 +367,9 @@ impl Engine {
                 load_ms: Some(0.0),
                 info: None,
                 grids: None,
-            };
+            });
+            drop(meta);
+            drop(old); // [perf] freed outside the lock
         }
         self.inner.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Load { deck, track: t, gen })
     }
@@ -773,7 +781,10 @@ impl Drop for Engine {
 fn housekeeping(inner: Arc<Inner>) {
     let mut last_scan = Instant::now() - Duration::from_secs(10);
     while !inner.stop.load(Ordering::SeqCst) {
-        inner.core.lock().unwrap_or_else(|e| e.into_inner()).collect_garbage();
+        // [perf] Take the finished tracks under the lock, free them (possibly hundreds of MB)
+        // after it: frame reads lock the core handle too and must never wait on a free.
+        let g = inner.core.lock().unwrap_or_else(|e| e.into_inner()).take_garbage();
+        drop(g);
         crate::stems::sweep_keep(); // stems: free sets no deck holds any more
         #[cfg(all(feature = "midi", not(target_os = "android")))]
         {

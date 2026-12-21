@@ -165,6 +165,15 @@ impl CoreHandle {
     pub fn snapshot(&mut self) -> Snapshot {
         *self.snap.read()
     }
+    /// [perf] Move out what the audio thread has finished with, to free after releasing any lock.
+    pub fn take_garbage(&mut self) -> Vec<Garbage> {
+        let mut v = Vec::new();
+        while let Ok(t) = self.garbage.pop() {
+            v.push(t);
+        }
+        v
+    }
+
     /// Drop tracks the audio thread has finished with (here, off the audio thread).
     pub fn collect_garbage(&mut self) {
         while let Ok(t) = self.garbage.pop() {
