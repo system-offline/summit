@@ -143,9 +143,9 @@ final class ZLRun {
     /// so they had never been measured; driven, they drop frames (row views drawn as they come on screen).
     static let known: [String] = [
         "controllers scroll", "controllers switch", "controllers typing", "discover switch", "discover typing",
-        "downloads switch", "downloads typing", "library context menu", "library scroll", "library switch",   // [aklib] context menu 12.3-16.2 ms (no table redraw now; one frame over on a loaded machine)
+        "downloads switch", "downloads typing", "library scroll", "library switch",   // [aklib] library switch: Perform's SwiftUI host laying out as it hides (45-55 ms)
         "library typing", "lighting idle", "lighting scroll", "lighting switch", "lighting typing",
-        "liked scroll", "liked switch", "liked typing", "map switch", "map typing", "perform deck switch", "perform knob drag",
+        "liked scroll", "liked typing", "map switch", "map typing", "perform deck switch", "perform knob drag",
         "perform pop-up menu", "perform scroll", "perform switch", "perform typing", "playlists context menu",
         "playlists scroll", "playlists switch", "playlists typing", "search switch", "settings pop-up menu",
         "settings scroll", "settings switch", "settings typing", "sync switch", "sync typing", "tagging switch",

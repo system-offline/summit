@@ -94,10 +94,13 @@ final class LibraryViewController: NSViewController, ShellScreenController {
             guard let self, !self.shown else { return }
             self.apply()
             self.view.layoutSubtreeIfNeeded()
-            // The open tab's tables: visible rows made and drawn now, so the first visit only shows them. (The
-            // other tabs' panes are not made ahead: a hidden prebuilt Liked pane added ~23 ms to every later
-            // Library / Liked switch, cause not found; measured Dec 2026.)
+            // The open tab's tables: visible rows made and drawn now, so the first visit only shows them.
             self.artists?.warm(); self.currentPane?.warm()
+            // Then Liked's (its own sidebar entry), once its list is computed. (A prebuilt hidden pane used to add
+            // ~23 ms to every later switch: its table's fit wrote UserDefaults.standard; TrackColumnPrefs now.)
+            if ProcessInfo.processInfo.environment["AKLIB_NOLIKEDWARM"] == nil {
+                ShellRunLoop.after(1.0) { [weak self] in self?.warmLiked() }
+            }
         }
     }
 
@@ -218,6 +221,18 @@ final class LibraryViewController: NSViewController, ShellScreenController {
     /// Tables of panes not on screen are hidden themselves too (tools and tests look at a table's own isHidden).
     private func syncTableVisibility() {
         for p in [songs, likedPane] { p?.tablesHidden = !shown || p!.isHidden }
+    }
+
+    private func warmLiked() {
+        guard !shown, likedPane == nil else { return }
+        let p = LibSongsPane(owner: self, tab: .liked)
+        content.addSubview(p, positioned: .below, relativeTo: nil)
+        likedPane = p
+        p.isHidden = tab != .liked
+        p.tablesHidden = true
+        layoutContent()
+        p.apply()
+        p.warm()
     }
 
     private var currentPane: LibSongsPane? { tab == .songs ? songs : tab == .liked ? likedPane : nil }

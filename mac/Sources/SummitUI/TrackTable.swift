@@ -718,7 +718,37 @@ public final class LazyItemsMenu: NSMenu, NSMenuDelegate {
         guard let p = pending else { return }
         pending = nil
         MenuProbe.filled += 1
-        for i in p { super.addItem(TrackMenuItem.nsMenuItem(i)) }
+        // [aklib] The same entries as the last open (Add to playlist ▸ every playlist, Add Tag ▸ every tag): the
+        // NSMenuItems made then are moved here with this open's actions; only a changed list is made again
+        // (hundreds of NSMenuItems per open cost ~18 ms on a right-click with every submenu filled).
+        let key = title + "\u{1}" + p.map(Self.signature).joined(separator: "\u{2}")
+        if let c = Self.cache[key], c.items.count == p.count {
+            c.owner?.removeAllItems()
+            for (m, i) in zip(c.items, p) {
+                switch i {
+                case let .action(_, _, _, _, run): (m as? ClosureMenuItem)?.run = run
+                case let .submenu(title, _, items): m.submenu = LazyItemsMenu(title: title, items: items)
+                case .divider: break
+                }
+            }
+            super.items = c.items
+            Self.cache[key] = (c.items, self)
+            return
+        }
+        let made = p.map { TrackMenuItem.nsMenuItem($0) }
+        super.items = made
+        if p.count >= 8 {
+            if Self.cache.count > 16 { Self.cache.removeAll() }
+            Self.cache[key] = (made, self)
+        }
+    }
+    @MainActor private static var cache: [String: (items: [NSMenuItem], owner: LazyItemsMenu?)] = [:]
+    private static func signature(_ i: TrackMenuItem) -> String {
+        switch i {
+        case .divider: return "-"
+        case let .action(title, symbol, key, enabled, _): return "a\(title)|\(symbol ?? "")|\(key ?? "")|\(enabled)"
+        case let .submenu(title, symbol, items): return "s\(title)|\(symbol ?? "")|\(items.count)"
+        }
     }
     public func menuNeedsUpdate(_ menu: NSMenu) { MainActor.assumeIsolated { fill() } }
     public override var numberOfItems: Int { MainActor.assumeIsolated { fill() }; return super.numberOfItems }
@@ -731,7 +761,7 @@ public final class LazyItemsMenu: NSMenu, NSMenuDelegate {
 
 /// An NSMenuItem that runs a closure.
 public final class ClosureMenuItem: NSMenuItem {
-    let run: @MainActor () -> Void
+    var run: @MainActor () -> Void
     public init(title: String, key: String = "", action: @escaping @MainActor () -> Void) {
         run = action
         super.init(title: title, action: #selector(fire), keyEquivalent: key)
