@@ -170,143 +170,16 @@ struct PerformScreenRep: NSViewRepresentable {
     }
 }
 
-// MARK: - islands (SwiftUI, user action only)
-
-/// The header: page hint, record controls, 2 | 4 decks, sound output, controller panel, playlists, audio on / off.
-struct PerformHeaderBar: View {
-    let model: PerformModel
-    let ui: PerformScreenUI
-    @AppStorage(PerformControllerPanelPref.key) private var panelChoice = PerformControllerPanelPref.Choice.auto.rawValue
-    @AppStorage("perform.side") private var sideOpen = true
-
-    private var narrow: Bool { ui.width < 1000 }
-    private var controllerPresent: Bool { model.midi.connected || model.az?.live == true }
-    private var panelOpen: Bool {
-        ui.panelOverride ?? PerformControllerPanelPref.isOpen(PerformControllerPanelPref.Choice(rawValue: panelChoice) ?? .auto, present: controllerPresent)
-    }
-    private func setPanel(_ open: Bool) {
-        withAnimation(Tokens.smooth) {
-            if ui.panelOverride != nil { ui.panelOverride = open } else { panelChoice = (open ? PerformControllerPanelPref.Choice.open : .closed).rawValue }
-        }
-    }
-
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        let narrow = self.narrow
-        HStack(spacing: Tokens.s3) {
-            Text(PerfS.pageHint).font(Typo.body(11.5)).foregroundStyle(Tokens.muted).lineLimit(1).truncationMode(.tail)
-                .help(PerfS.pageHintHelp)
-            Spacer(minLength: Tokens.s2)
-            RecHeaderControls(narrow: narrow) // [rec] Live mode · record · recordings · audio health
-            Segmented(selection: Binding(get: { model.deckCount }, set: { model.setDeckCount($0) }),   // [decks]
-                      options: [(2, "2"), (4, "4")], compact: true)
-                .help(PerfS.decksHelp)
-            engineStatus(narrow: narrow)
-            Button { setPanel(!panelOpen) } label: {
-                HStack(spacing: 6) {
-                    PerformLED(on: model.midi.connected || model.az?.live == true)
-                    if narrow { Image(systemName: "dial.medium") } else {
-                        Text(model.az?.live == true ? PerfS.azTitle   // [xdjaz]
-                             : model.midi.connected ? (model.midi.port ?? "DJControl") : PerfS.noController).lineLimit(1)
-                    }
-                }
-            }
-            .buttonStyle(FlatButtonStyle(.outline, active: panelOpen, compact: true))
-            .help(PerfS.controllerButtonHelp)
-            if !narrow || !panelOpen {
-                if narrow {
-                    IconButton("sidebar.left", size: 11, active: sideOpen, help: PerfS.sidebarHelp) {
-                        withAnimation(Tokens.smooth) { sideOpen.toggle() }
-                    }
-                } else {
-                    FlatButton(PerfS.showPlaylists, icon: "sidebar.left", kind: .ghost, active: sideOpen, compact: true) {
-                        withAnimation(Tokens.smooth) { sideOpen.toggle() }
-                    }
-                    .help(PerfS.sidebarHelp)
-                }
-            }
-            FlatButton(narrow ? "" : model.audioOn ? PerfS.stopAudio : PerfS.startAudio,
-                       icon: model.audioOn ? "speaker.slash" : "speaker.wave.2",
-                       kind: model.audioOn ? .outline : .primary, compact: true) {
-                if model.audioOn { model.stopAudio() } else { model.startAudio() }
-            }
-            .help(model.audioOn ? PerfS.stopAudioHelp : PerfS.startAudioHelp)
-        }
-        .padding(.horizontal, Tokens.s3)
-        .frame(height: 38)
-        .frame(maxWidth: .infinity)
-        .background(Tokens.bg)
-    }
-
-    private func engineStatus(narrow: Bool) -> some View {
-        let o = model.output
-        let dev = PerfS.deviceName(o.device) ?? PerfS.noSoundOutput
-        let text = model.audioOn ? dev : PerfS.audioOffStatus
-        return HStack(spacing: 6) {
-            let led = PerformOutputLED.state(audioOn: model.audioOn, device: o.device, error: o.error)   // [fixperf]
-            PerformLED(on: led.on, busy: led.busy)
-            if !narrow || !model.audioOn {
-                Text(text).font(Typo.body(11)).foregroundStyle(model.audioOn ? Tokens.muted : Tokens.faint).lineLimit(1)
-            }
-        }
-        .help(PerfS.outputHelp(dev, o.sampleRate, o.bufferFrames, o.load, o.loadMax))
-    }
-
-}
+// MARK: - islands (SwiftUI)
+// The header, alert and zoom buttons are AppKit (PKHeader.swift).
 
 /// The alert under the header (engine / output / user errors); empty when there is none.
-struct PerformAlertBar: View {
-    let model: PerformModel
-
+enum PerformAlertBar {
     @MainActor static func alert(_ model: PerformModel) -> (String, Bool)? {
         if let e = model.engineError { return (e, true) }
         if let e = model.output.error, model.dismissedEngineError != e { return (PerfS.noOutput(e), true) }
         if let e = model.userError { return (e, false) }
         return nil
-    }
-
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        if let a = Self.alert(model) {
-            HStack(spacing: Tokens.s2) {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Tokens.danger)
-                Text(a.0).font(Typo.body(12)).foregroundStyle(Tokens.text).lineLimit(2)
-                Spacer()
-                IconButton("xmark", size: 10, help: PerfS.dismiss) {
-                    if model.userError == a.0 { model.userError = nil } else { model.dismissedEngineError = model.output.error }
-                }
-            }
-            .padding(.horizontal, Tokens.s3)
-            .frame(minHeight: 32)
-            .frame(maxWidth: .infinity)
-            .background(Tokens.bg)
-            .background(Tokens.danger.opacity(0.1))
-            .accessibilityAddTraits(.isStaticText)
-        }
-    }
-}
-
-/// The zoom lanes' buttons (bottom right of the strip): accents, zoom out / in (⌘− / ⌘= / ⌘+), vocal regions (⌥⌘V).
-/// [perfui] Only while Perform shows: a kept-alive, hidden Perform must not take ⌘= / ⌘− / ⌥⌘V.
-struct PerformZoomButtons: View {
-    let model: PerformModel
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        WhenScreenActive {
-            HStack(spacing: 0) {
-                PerformAccentToggle()   // [accents] accent markers on the lanes, off by default
-                IconButton("minus.magnifyingglass", size: 10, help: PerfS.zoomOutHelp) { PerformWaveZoom.zoom(by: 1.5) }
-                    .keyboardShortcut("-", modifiers: .command)
-                IconButton("plus.magnifyingglass", size: 10, help: PerfS.zoomInHelp) { PerformWaveZoom.zoom(by: 1 / 1.5) }
-                    .keyboardShortcut("=", modifiers: .command)
-                PerformVocalToggle(model: model)   // [vocals] vocal regions on the lanes (⌥⌘V), on by default
-            }
-            .background(Tokens.bg.opacity(0.85))
-            .background {   // ⌘+ (⌘⇧=) as well
-                Button("") { PerformWaveZoom.zoom(by: 1 / 1.5) }.keyboardShortcut("+", modifiers: .command)
-                    .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
-            }
-        }
     }
 }
 

@@ -17,9 +17,9 @@ import SwiftUI
     let ui: PerformScreenUI
     let browser: PerformBrowserState
 
-    private var header: PKIsland!
-    private var alert: PKIsland!
-    private var zoomButtons: PKIsland!
+    private var header: PKHeaderView!
+    private var alert: PKAlertView!
+    private var zoomButtons: PKZoomButtons!
     /// [akdecks] Seams for agent aklower: the FX strip and the browser area (sidebar · browser · controller panel).
     var fxSlot: NSView! { didSet { if let o = oldValue, o !== fxSlot { o.removeFromSuperview() }; if let f = fxSlot, f.superview !== self { addSubview(f) }; needsLayout = true } }
     var lowerSlot: NSView! { didSet { if let o = oldValue, o !== lowerSlot { o.removeFromSuperview() }; if let f = lowerSlot, f.superview !== self { addSubview(f) }; needsLayout = true } }
@@ -45,12 +45,9 @@ import SwiftUI
         displayHost.model = model
         displayHost.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
         addSubview(displayHost)
-        header = state.island(PerformHeaderBar(model: model, ui: ui))
-        header.sizingOptions = []   // placed by frame: never asked for its ideal size (a whole-tree measure)
-        alert = state.island(PerformAlertBar(model: model))
-        alert.onResize = { [weak self] in self?.needsLayout = true }
-        zoomButtons = state.island(PerformZoomButtons(model: model))
-        zoomButtons.onResize = { [weak self] in self?.needsLayout = true }
+        header = PKHeaderView(model: model, ui: ui, state: state)
+        alert = PKAlertView(model: model)
+        zoomButtons = PKZoomButtons(model: model, state: state)
         // [aklower] the FX strip is AppKit (PerformFXStripView); open / why line set from here.
         let fx: NSView
         if PerformFXStrip.legacy {
@@ -125,6 +122,23 @@ import SwiftUI
 
     private(set) var fxStrip: PerformFXStripView?
     private var fxStripHeight: CGFloat = 0
+    private var fxWasOpen: Bool?
+    private var animateFX = false
+
+    /// Slides `v` from where its layer was to where it is now (`Tokens.smooth`: spring, response 0.28, damping 0.9).
+    /// The top edge moves from `oldTop` (view coordinates) to where it is; the size is already the new one.
+    private func slide(_ v: NSView, fromTop oldTop: CGFloat?) {
+        guard let l = v.layer, let oldTop, oldTop != v.frame.minY else { return }
+        // layer y runs with the view's (flipped) y or against it
+        let sign: CGFloat = abs(l.frame.minY - v.frame.minY) < 0.5 ? 1 : -1
+        let old = CGPoint(x: l.position.x, y: l.position.y - sign * (v.frame.minY - oldTop))
+        let a = CASpringAnimation(keyPath: "position")
+        let stiffness = pow(2 * .pi / 0.28, 2)
+        a.mass = 1; a.stiffness = stiffness; a.damping = 2 * 0.9 * stiffness.squareRoot()
+        a.fromValue = NSValue(point: old); a.toValue = NSValue(point: l.position)
+        a.duration = a.settlingDuration
+        l.add(a, forKey: "pk.fxslide")
+    }
 
     private func refresh() {
         if let v = fxStrip {
@@ -132,12 +146,17 @@ import SwiftUI
             let why = !(model.deckCount == 4 && ui.height < 860)   // [fixperf] short 4-deck: the why is the tooltip
             v.open = open; v.whyLine = why
             let h = PerformFXStripView.height(open: open, whyLine: why)
-            if h != fxStripHeight { fxStripHeight = h; needsLayout = true }
+            if h != fxStripHeight {
+                // opening / closing slides what is under the strip (Core Animation: runs in the render server)
+                if let o = fxWasOpen, o != open, window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { animateFX = true }
+                fxStripHeight = h; needsLayout = true
+            }
+            fxWasOpen = open
         }
         let n = max(model.deckCount, 1)
         if n != deckCount { deckCount = n; needsLayout = true }
-        let a = PerformAlertBar.alert(model) != nil
-        if a != alertShown { alertShown = a; alert.remeasure(); needsLayout = true }
+        let a = PerformAlertBar.alert(model)
+        if alert.set(a?.0) || (a != nil) != alertShown { alertShown = a != nil; needsLayout = true }
     }
 
     private func deck(_ d: Int) -> PKDeckView {
@@ -208,7 +227,7 @@ import SwiftUI
         var y: CGFloat = 0
         place(header, CGRect(x: 0, y: 0, width: W, height: 38)); y = 38
         line(CGRect(x: 0, y: y, width: W, height: px)); y += px
-        let ah = alertShown ? alert.fit.height : 0
+        let ah = alertShown ? alert.height(width: W) : 0
         show(alert, alertShown)
         if alertShown {
             place(alert, CGRect(x: 0, y: y, width: W, height: ah)); y += ah
@@ -228,7 +247,7 @@ import SwiftUI
                 y += lh
             } else if d < lanes.count { show(lanes[d], false) }
         }
-        let zb = zoomButtons.fit
+        let zb = zoomButtons.ideal
         place(zoomButtons, CGRect(x: W - zb.width, y: y - zb.height, width: zb.width, height: zb.height))
         _ = z0
         line(CGRect(x: 0, y: y, width: W, height: px)); y += px
@@ -274,9 +293,17 @@ import SwiftUI
         // FX strip
         let fh = fxHeight?() ?? 0
         place(fxSlot, CGRect(x: 0, y: y, width: W, height: fh)); y += fh
+        let anim = animateFX
+        animateFX = false
+        let lineBelow = lineIndex < lines.count ? lines[lineIndex] : nil
+        let oldLine = anim ? lineBelow?.frame.minY : nil, oldLower = anim ? lowerSlot.frame.minY : nil
         line(CGRect(x: 0, y: y, width: W, height: px)); y += px
         // browser area
         place(lowerSlot, CGRect(x: 0, y: y, width: W, height: max(H - y, 0)))
+        if anim {
+            if let l = lineBelow { slide(l, fromTop: oldLine) }
+            slide(lowerSlot, fromTop: oldLower)
+        }
         for k in lineIndex..<lines.count { show(lines[k], false) }
     }
 

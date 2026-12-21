@@ -65,9 +65,17 @@ extension UIQA.PerformAppKitTests {
             ("KEY LOCK", Typo.label(10), PKFont.label(10), 1), ("HOT CUES", Typo.label(9), PKFont.label(9), 1.2),
             ("Test track 0", Typo.body(13, .semibold), PKFont.body(13, .semibold), 0), ("Artist 0", Typo.body(11.5), PKFont.body(11.5), 0),
             ("1A", Typo.mono(13), PKFont.mono(13), 0), ("A", Typo.display(15), PKFont.display(15), 0), ("HI", Typo.label(9), PKFont.label(9), 1),
+            ("MASTER", Typo.label(9), PKFont.label(9), 1), ("PHONES", Typo.label(9), PKFont.label(9), 1), ("CUE MIX", Typo.label(9), PKFont.label(9), 1),
         ]
         for (s, f, nf, k) in cases {
             let a = sw(Text(s).font(f).tracking(k))
+            for key in [NSAttributedString.Key.kern, .tracking] where k != 0 {
+                let tf = NSTextField(labelWithAttributedString: NSAttributedString(string: s, attributes: [.font: nf, key: k]))
+                let img = NSImage(size: NSSize(width: 200, height: 30), flipped: false) { r in
+                    NSAttributedString(string: s, attributes: [.font: nf, key: k, .foregroundColor: NSColor.white]).draw(at: .zero); return true }
+                _ = img
+                print("[pkmetrics]   \(key.rawValue): field \(tf.fittingSize.width) cell \(tf.cell!.cellSize.width) attr \(NSAttributedString(string: s, attributes: [.font: nf, key: k]).size().width)")
+            }
             print("[pkmetrics] \(s): swiftui \(a.width)×\(a.height) kit \(PKFont.width(s, nf, kern: k))×\(PKFont.lineHeight(nf)) font \(nf.fontName) \(nf.fontDescriptor.object(forKey: .variation) ?? "-")")
         }
     }
@@ -170,7 +178,13 @@ extension UIQA.PerformAppKitTests {
                 while Date() < end { _ = UIQA.DeckSwitchTests.switchTime(h, to: n); n = 6 - n; h.pump(0.02) }
             }
             var t: [Int] = []
-            for n in [4, 2, 4, 2] { t.append(Int(UIQA.DeckSwitchTests.switchTime(h, to: n) * 1000)); h.pump(0.4) }
+            for n in [4, 2, 4, 2] {
+                BodyProbe.on = true; BodyProbe.reset()
+                t.append(Int(UIQA.DeckSwitchTests.switchTime(h, to: n) * 1000))
+                BodyProbe.on = false
+                print("[pkds] →\(n) \(t.last!) ms, \(BodyProbe.total) bodies\n\(BodyProbe.report(limit: 20))")
+                h.pump(0.4)
+            }
             print("[pkds] big library: \(t) ms")
             _ = m
         }

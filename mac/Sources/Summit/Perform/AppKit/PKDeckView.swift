@@ -35,7 +35,7 @@ import SwiftUI
     private let key = PKLabel("", font: PKFont.mono(13), color: PKColor.tube, align: .right)
     private let keySub = PKLabel("", font: PKFont.mono(9.5), color: PKColor.cyan, align: .right)
     private let keyHit = PKView()
-    private var light: PKIsland?
+    private var light: PKLightStrip?
     private let gridIcon: PKIconButton
     private let eject: PKIconButton
 
@@ -148,7 +148,10 @@ import SwiftUI
         let m = model, d = d
 
         // header
-        if let l = letter.layer { l.shadowColor = PKColor.deck(d).withAlphaComponent(0.7).cgColor; l.shadowRadius = 6; l.shadowOpacity = 1; l.shadowOffset = .zero }
+        // The glow (`.shadow(color: deck 70 %, radius: 6)`): NSView.shadow, not the layer's (AppKit owns a view's layer
+        // shadow and resets it).
+        let glow = NSShadow(); glow.shadowColor = PKColor.deck(d).withAlphaComponent(0.7); glow.shadowBlurRadius = 6; glow.shadowOffset = .zero
+        letter.shadow = glow
         title.truncates = true
         subtitle.truncates = true
         bpm.toolTip = PerfS.bpmHelp
@@ -333,7 +336,8 @@ import SwiftUI
     }
 
     private func makeLight() {
-        let i = state.island(PKLightStripSlot(deck: d, model: model, compact: { [weak self] in self?.compact ?? false }))
+        let i = PKLightStrip(d: d, model: model, state: state)
+        i.compact = compact
         i.onResize = { [weak self] in self?.needsLayout = true }
         light = i
         addSubview(i)
@@ -622,6 +626,7 @@ import SwiftUI
         let bpmBlockW = max(bpmW, bs.width)
         let ks = key.ideal, kss = keySub.ideal
         let keyW = max(30, ks.width, kss.width)
+        if let l = light, l.compact != compact { l.compact = compact }
         let lightFit = light?.fit ?? .zero
         let lightOn = s.lightShown && lightFit.width > 0
         func width(_ level: Int) -> CGFloat {
@@ -995,26 +1000,9 @@ import SwiftUI
     }
 }
 
-/// The light strip island's content (LightDeckStrip), reading the deck's track id itself.
-struct PKLightStripSlot: View {
-    let deck: Int
-    let model: PerformModel
-    let compact: () -> Bool
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        LightDeckStrip(deck: deck, trackID: model.trackIDs[deck], compact: compact(), roleTag: AnyView(PKRoleTag(deck: deck)))
-            .fixedSize()
-    }
-}
 
 /// The deck's lights role tag (LEAD / BLEND / LAYER menu). The mix state changes at 4 Hz while mixing; this reads it
 /// in AppKit and hands SwiftUI a new `LightRoleMenu` only when what the tag shows changes (no SwiftUI body per step).
-struct PKRoleTag: NSViewRepresentable {
-    let deck: Int
-    func makeNSView(context: Context) -> PKRoleTagView { PKRoleTagView(deck: deck) }
-    func updateNSView(_ v: PKRoleTagView, context: Context) {}
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView v: PKRoleTagView, context: Context) -> CGSize? { v.size }
-}
 
 @MainActor final class PKRoleTagView: NSView {
     let deck: Int
@@ -1022,6 +1010,7 @@ struct PKRoleTag: NSViewRepresentable {
     private var face: LightRoleFace?
     private var obs: PKObservation?
     private(set) var size: CGSize = .zero
+    var onSize: (() -> Void)?
 
     init(deck: Int) {
         self.deck = deck
@@ -1044,9 +1033,8 @@ struct PKRoleTag: NSViewRepresentable {
         host.rootView = f.map { AnyView(LightRoleMenu(deck: deck, face: $0)) } ?? AnyView(EmptyView())
         let fit: CGSize = f == nil ? .zero : { let z = NSHostingController(rootView: host.rootView).sizeThatFits(in: CGSize(width: 400, height: 100)); return CGSize(width: ceil(z.width), height: ceil(z.height)) }()
         host.frame = CGRect(origin: .zero, size: fit)
-        if fit != size { size = fit; invalidateIntrinsicContentSize() }
+        if fit != size { size = fit; onSize?() }
     }
-    override var intrinsicContentSize: NSSize { size }
 }
 
 /// The 4-deck ⋯ popover: feature row, stems and the grid editor, in a SwiftUI popover (low frequency) that uses the
