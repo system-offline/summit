@@ -96,10 +96,17 @@ extension UIQA {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {
             UIQAEnv.setUp()
+            // [int] Ahead-of-time building (Prewarm) as the app does; SUMMIT_NO_PREWARM=1 measures cold first visits.
+            Prewarm.enabled = Self.env["SUMMIT_NO_PREBUILD"] == nil && Self.env["SUMMIT_NO_PREWARM"] == nil
+            defer { Prewarm.reset() }
             if visible { FrameDriver.useTimer = false; UIHost.visible = true }   // the real display link
             // Invisible, but on a screen (alpha 0, click-through): AppKit's momentum scrolling needs the window's screen.
             else { UIHost.onScreen = true }
             defer { UIHost.visible = false; UIHost.onScreen = false; FrameDriver.useTimer = true }
+            // [aksearch] The real Map path (CAMetalLayer + display link), as in the app. Snapshot mode re-renders the map to
+            // an image on main every 0.25 s, a test-only cost that showed up as "map top-bar typing" drops.
+            MapCanvasView.liveLayerInSnapshot = true
+            defer { MapCanvasView.liveLayerInSnapshot = false }
             let run = try await ZLRun.make()
             run.visible = visible
             defer { run.close() }
@@ -122,7 +129,7 @@ final class ZLRun {
     var probe: ZLProbe!
     var driver: ZLDriver!
     var dog: MainHangWatchdog!
-    let menuDog = ZLMenuWatchdog(timeout: 2)
+    var prewarmLogAtWalk = 0
     var burner: UIQA.WaveFrameBudgetTests.Burner?
     var activity: NSObjectProtocol?
     var rows: [T.Row] = []
@@ -139,18 +146,27 @@ final class ZLRun {
 
     /// Invisible-harness baseline (agent/r27, 2026-12-20): "screen interaction" that lag today; printed, not failed.
     /// The AppKit rewrites remove their entries as they pass. Filled from the baseline run (mac/perf/zerolag/).
+    // [akshell] 2026-12-21: removed what passed in two invisible optimized runs with the AppKit shell (library scroll,
+    // perform / settings pop-up menu). Discover / search / tagging switch, liked context menu and lighting idle passed
+    // once and missed by 1–2 ms (or a one-off stall) the next time: kept.
     /// [aklower] The "… scroll" entries for NSTableView lists (library, liked, playlists, perform, lighting) are
     /// the driven flick (see the scroll walk): synthetic wheel events never moved those lists in the hidden window,
     /// so they had never been measured; driven, they drop frames (row views drawn as they come on screen).
+    // [int] 2026-12-21 integrated run (agent/int 367d2ea, invisible optimized): removed perform deck switch / knob
+    // drag / pop-up menu, library context menu, tagging switch, lighting idle (≤ 10.7 ms, 0 dropped). search switch,
+    // tree typing, downloads switch, liked context menu passed at 11.0-11.8 ms: kept one more run.
     static let known: [String] = [
         "controllers scroll", "controllers switch", "controllers typing", "discover switch", "discover typing",
-        "downloads switch", "downloads typing", "library context menu", "library scroll", "library switch",
-        "library typing", "lighting scroll", "lighting switch", "lighting typing", "liked context menu",
-        "liked scroll", "liked switch", "liked typing", "map switch", "map typing", "perform deck switch", "perform knob drag",
+        "downloads switch", "downloads typing", "library scroll", "library switch",   // [aklib] context menu 12.3-16.2 ms (no table redraw now; one frame over on a loaded machine)
+        "library typing", "lighting scroll", "lighting switch", "lighting typing",
+        "liked scroll", "liked switch", "liked typing", "map switch", "map typing", 
         "perform scroll", "perform switch", "perform typing", "playlists context menu",
+        "liked context menu",   // [int] union (HEAD kept it; aklib dropped it)
         "playlists scroll", "playlists switch", "playlists typing", "search switch", "settings pop-up menu",
-        "settings scroll", "settings switch", "settings typing", "sync switch", "sync typing", "tagging switch",
-        "tagging typing", "tree switch", "tree typing",
+        "settings scroll", "settings switch", "settings typing", "sync switch", "sync typing", 
+        "tagging typing", "tree switch", "tree typing",   // [aksearch] tree typing: 12.4-12.5 ms vs the 12.3 gate (was 32), one frame
+        // [aksearch] Search is AppKit now: its songs table's context menu is measured (16 ms build, like Library's).
+        "search context menu",
     ]
 
     static func payload() throws -> LibraryPayload {
@@ -220,10 +236,24 @@ final class ZLRun {
             .filter { s in T.env["SUMMIT_ZEROLAG_SIZES"].map { $0.contains(String(Int(s.height))) } ?? (visible || s.height == 982) }
         size = sizes[0]
         let app = self.app
+        // [aklight] As the app runs: the launch warm-ups, then every screen built hidden ahead of its first visit
+        // (Prewarm idle steps, Lighting's parts one pass each); measured after the queue drained.
+        if Prewarm.enabled { LightLaunchWarm.run(); PLLaunchWarm.run() }   // as the app does before its window shows
+        LightScreenView.prewarmed = false
+        LightScreenView.buildMs = []
         h = UIHost(size: size) { RootView().environment(app) }
         h.window.makeKeyAndOrderFront(nil)
         if visible { NSApp.activate(ignoringOtherApps: true) }   // first clicks and typing reach the window like in the app in front
         h.pump(1.0)
+        if Prewarm.enabled {
+            let t0 = CACurrentMediaTime()
+            for _ in 0..<300 where Prewarm.pending > 0 { h.pump(0.05) }
+            let worst = LightScreenView.buildMs.map(\.1).max() ?? 0
+            print("zerolag: launch warm-up " + LightLaunchWarm.log.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ") + " ms; bar atoms worst " + String(format: "%.1f", LightPrewarm.log.map(\.1).max() ?? 0))
+            print("zerolag: lighting prewarm \(LightScreenView.prewarmed ? "done" : "NOT DONE"), passes " + LightScreenView.buildMs.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ") + String(format: " ms (worst %.1f)", worst))
+            print(String(format: "zerolag: Prewarm %@ in %.1f s: %d steps, %d over %.0f ms: ", Prewarm.pending == 0 ? "drained" : "NOT DRAINED", CACurrentMediaTime() - t0, Prewarm.log.count, Prewarm.overruns.count, Prewarm.stepBudgetMs)
+                  + Prewarm.overruns.sorted { $0.1 > $1.1 }.prefix(12).map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", "))
+        }
         if visible { print("zerolag: app active \(NSApp.isActive), window key \(h.window.isKeyWindow), on \(h.window.screen?.localizedName ?? "-") at \(h.window.frame)") }
         for d in 0..<4 { m.send(.play(deck: d)); m.send(.keylock(deck: d, on: true)) }
         for d in 1..<4 { m.send(.sync(deck: d)) }
@@ -241,8 +271,9 @@ final class ZLRun {
         driver = ZLDriver(window: h.window, probe: p)
         dog = MainHangWatchdog(threshold: T.hangMs / 1000, period: 0.002)
         dog.start()
-        menuDog.start()   // [aklower] no menu can hang the run
-        defer { menuDog.stop() }
+        // [aklower] No menu can hang the run: the process-wide UIQAMenuWatchdog (UIQAEnv) cancels one idle for 2 s.
+        let menuDogFrom = UIQAMenuWatchdog.log.count
+        prewarmLogAtWalk = Prewarm.log.count
         var l = [Double](repeating: 0, count: 3); getloadavg(&l, 3); load0 = l[0]
         spin(1.5)   // warm-up
 
@@ -256,13 +287,17 @@ final class ZLRun {
         let playing = (0..<4).filter { m.decks[$0].playing }.count
         if playing != 4 { notes.append("only \(playing) of 4 decks were playing at the end") }
         dog.stop()
-        for c in menuDog.cancelled { notes.append(c) }
+        let menuCancelled = Array(UIQAMenuWatchdog.log.dropFirst(menuDogFrom))
+        for c in menuCancelled { notes.append(c) }
         if T.env["SUMMIT_ZEROLAG_REPORT_ONLY"] == nil {
-            #expect(menuDog.cancelled.isEmpty, Comment(rawValue: "menus left open (cancelled after 2 s):\n" + menuDog.cancelled.joined(separator: "\n")))
+            #expect(menuCancelled.isEmpty, Comment(rawValue: "menus left open (cancelled after 2 s):\n" + menuCancelled.joined(separator: "\n")))
         }
         let dir = writeReport()
         let failed = rows.filter { !$0.pass }
         print("zerolag: \(rows.count) scenarios, \(failed.count) failed; report: \(dir)")
+        // [int] Ahead-of-time steps that ran while the scenarios were measured (should be none: the queue drains first).
+        let during = Prewarm.log.dropFirst(prewarmLogAtWalk)
+        print(String(format: "zerolag: Prewarm steps during the walk: %d (worst %.1f ms), deferred by input %d", during.count, during.map(\.1).max() ?? 0, Prewarm.deferredByInput) + (during.isEmpty ? "" : ": " + during.prefix(12).map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ")))
         for r in rows.sorted(by: { $0.score > $1.score }).prefix(40) {
             print(String(format: "zerolag  %@  %-11@ %-16@ %-34@ max %6.1f p99 %5.1f drop %3d in p99 %5.1f open %@ hangs %d  %@",
                          r.size, r.screen, r.kind, String(r.target.prefix(34)), r.max, r.p99, r.dropped + r.lost, r.inputP99,
@@ -619,7 +654,7 @@ final class ZLRun {
     // MARK: evidence
 
     static let dayFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f }()
-    static let timeFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HHmm"; return f }()
+    static let timeFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HHmmss"; return f }()
 
     var outDir: URL {
         if let o = T.env["SUMMIT_ZEROLAG_OUT"] { return URL(fileURLWithPath: o) }
@@ -631,7 +666,9 @@ final class ZLRun {
         let G = visible ? T.frameGateMs : T.frameGateHiddenMs
         try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
         let stamp = Self.timeFmt.string(from: started)
-        let base = outDir.appendingPathComponent("zerolag-\(stamp)")
+        // Seconds + the run's label (agent / branch): parallel runs no longer overwrite each other's reports.
+        let label = (T.env["SUMMIT_ZEROLAG_LABEL"] ?? "").lowercased().map { $0.isLetter || $0.isNumber ? $0 : "-" }
+        let base = outDir.appendingPathComponent("zerolag-\(stamp)" + (label.isEmpty ? "" : "-" + String(label)))
         let sorted = rows.enumerated().sorted { $0.element.score > $1.element.score }
         let failed = rows.filter { !$0.pass }
         var l = [Double](repeating: 0, count: 3); getloadavg(&l, 3)

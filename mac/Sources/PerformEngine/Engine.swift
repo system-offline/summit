@@ -173,6 +173,9 @@ public final class Engine: @unchecked Sendable {
             if pe_seq_valid(seq, v) { return r }
         }
     }
+    /// [akdecks] The Controllers change counter (`PESharedData.ctl_gen`), read in place: the Controllers screen
+    /// calls the controller API only when it moved.
+    public var controllerGen: UInt64 { readShared { $0.pointee.ctl_gen } }
     @usableFromInline static let sharedDataOffset = MemoryLayout<PEShared>.offset(of: \PEShared.d)!
     @usableFromInline static let decksOffset = MemoryLayout<PESharedData>.offset(of: \PESharedData.frame.decks)!
     @usableFromInline static let hostTimeOffset = MemoryLayout<PESharedData>.offset(of: \PESharedData.frame.host_time)!

@@ -17,21 +17,21 @@ import SwiftUI
     private let canvas = LFlippedView()
     private var stage: VizStageView?
     private var stageKey: String?
-    private var demo = VizDemoSource(venue: .active)
+    private lazy var demo = VizDemoSource(venue: .active)   // made with the canvas (its own pass)
     private var demoBars = LightPixelModel.shared.pixelBars
 
-    // Strip leaves (both variants; the one that fits is placed, the other parked off the strip).
-    private var venueFull: LLeafHost!
-    private var venueCompact: LLeafHost!
-    private var rightFull: LLeafHost!
-    private var rightCompact: LLeafHost!
+    // Strip leaves (both variants; the one that fits is placed, the other hidden).
+    private var venueFull: LLeafHost?
+    private var venueCompact: LLeafHost?
+    private var rightFull: LLeafHost?
+    private var rightCompact: LLeafHost?
     // Overlays.
     private var empty: KeptHostingView?
-    private var dark: LLeafHost!
-    private var countdown: LLeafHost!
+    private var dark: LLeafHost?
+    private var countdown: LLeafHost?
     private let dim = LDimView()
-    private var offCard: LLeafHost!
-    private var hint: LLeafHost!
+    private var offCard: LLeafHost?
+    private var hint: LLeafHost?
     private var popOut: LLeafHost?
     private var poppedOut: KeptHostingView?
 
@@ -52,20 +52,38 @@ import SwiftUI
         addSubview(canvas)
         addSubview(strip)
         addSubview(stripLine)
-        let c = controls
-        venueFull = leaf(LStageVenue(controls: c, compact: false), in: strip)
-        venueCompact = leaf(LStageVenue(controls: c, compact: true), in: strip)
-        rightFull = leaf(LStageStripControls(controls: c, compact: false), in: strip)
-        rightCompact = leaf(LStageStripControls(controls: c, compact: true), in: strip)
-        dark = leaf(LStageDarkText(), in: self)
-        dark.passThrough = true
-        countdown = leaf(LightBuildCountdown(), in: self)
-        countdown.passThrough = true
         addSubview(dim)
-        offCard = leaf(LightOffCard().frame(width: 452), in: self)
-        hint = leaf(LSpatialBarsHint(), in: self)
-        if !LightModel.isSnapshot { popOut = leaf(ShellPopOutButton(kind: .visualizer), in: self) }
+        dim.isHidden = true
+    }
 
+    /// The stage's parts, one per main-thread pass (each a few ms; the screen's prebuild runs while decks may play).
+    /// Until the last ("stage canvas") the stage shows black.
+    var buildSteps: [(String, @MainActor (LightStageView) -> Void)] {
+        let c = controls
+        var a: [(String, @MainActor (LightStageView) -> Void)] = [
+            ("stage venue", { s in s.venueFull = s.leaf(LStageVenue(controls: c, compact: false), in: s.strip) }),
+            ("stage venue·", { s in s.venueCompact = s.leaf(LStageVenue(controls: c, compact: true), in: s.strip); s.venueCompact?.isHidden = true }),
+            ("stage strip", { s in s.rightFull = s.leaf(LStageStripControls(controls: c, compact: false), in: s.strip) }),
+            ("stage strip·", { s in s.rightCompact = s.leaf(LStageStripControls(controls: c, compact: true), in: s.strip); s.rightCompact?.isHidden = true }),
+            ("stage dark", { s in s.dark = s.leaf(LStageDarkText(), in: s); s.dark?.passThrough = true }),
+            ("stage countdown", { s in s.countdown = s.leaf(LightBuildCountdown(), in: s); s.countdown?.passThrough = true }),
+            ("stage off card", { s in
+                s.offCard = s.leaf(LightOffCard().frame(width: 452), in: s)
+                s.offCard?.isHidden = s.m.isOn
+                s.dim.isHidden = s.m.isOn
+            }),
+            ("stage hint", { s in s.hint = s.leaf(LSpatialBarsHint(), in: s) }),
+        ]
+        if !LightModel.isSnapshot { a.append(("stage pop-out", { s in s.popOut = s.leaf(ShellPopOutButton(kind: .visualizer), in: s) })) }
+        a.append(("stage canvas", { s in s.startObserving() }))
+        return a
+    }
+
+    /// Builds everything at once (the SwiftUI-free callers and tests that need the stage now).
+    func buildAll() { for (_, f) in buildSteps { f(self) } }
+
+    private func startObserving() {
+        guard observation == nil else { return }
         observation = ShellObservation(read: { [weak self] in
             guard let self else { return }
             _ = self.m.isOn; _ = self.m.liveSource
@@ -73,9 +91,7 @@ import SwiftUI
             _ = ShellWindows.shared?.entry(kind: .visualizer)
             _ = self.controls.preset; _ = self.controls.haze
         }, apply: { [weak self] in self?.update() })
-        defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
-            MainActor.assumeIsolated { self?.sideChanged() }
-        }
+        defaultsToken = MainDefaults.observe { [weak self] in self?.sideChanged() }   // [int] any thread may write defaults
     }
     required init?(coder: NSCoder) { fatalError() }
     deinit { if let defaultsToken { NotificationCenter.default.removeObserver(defaultsToken) } }
@@ -152,8 +168,8 @@ import SwiftUI
         controls.showStats = m.isOn
         controls.offscreen = LightModel.isSnapshot
 
-        dim.isHidden = m.isOn
-        offCard.isHidden = m.isOn
+        dim.isHidden = m.isOn || offCard == nil
+        offCard?.isHidden = m.isOn
         if popped {
             if poppedOut == nil {
                 let h = KeptHostingView(rootView: wrap(AnyView(ShellPoppedOut(kind: .visualizer))))
@@ -183,31 +199,44 @@ import SwiftUI
 
         // The strip: venue on the left, controls on the right; the compact pair when the full one doesn't fit (what
         // ViewThatFits chose: the row's ideal width ≤ the room inside the 16 pt margins).
+        guard let venueFull, let venueCompact, let rightFull, let rightCompact else { layoutOverlays(W, H); return }
         let room = W - 2 * Tokens.s4
+        // The unused pair is hidden (no frames, controls or anchors off the window); the full pair, hidden, is brought
+        // up to date for this measurement (a hidden hosting view doesn't update) and hidden again.
+        if venueFull.isHidden {
+            venueFull.isHidden = false; rightFull.isHidden = false
+            venueFull.layoutSubtreeIfNeeded(); rightFull.layoutSubtreeIfNeeded()
+        }
         let vf = venueFull.intrinsicContentSize, rf = rightFull.intrinsicContentSize
         let gap = Tokens.s3 + Tokens.s2 + Tokens.s3   // spacing, the spacer's minimum, spacing
         let full = vf.width + (vf.width > 0 ? gap : Tokens.s2) + rf.width <= room
-        let (vOn, vOff) = full ? (venueFull!, venueCompact!) : (venueCompact!, venueFull!)
-        let (rOn, rOff) = full ? (rightFull!, rightCompact!) : (rightCompact!, rightFull!)
+        let (vOn, vOff) = full ? (venueFull, venueCompact) : (venueCompact, venueFull)
+        let (rOn, rOff) = full ? (rightFull, rightCompact) : (rightCompact, rightFull)
         let vs = vOn.intrinsicContentSize, rs = rOn.intrinsicContentSize
         set(vOn, CGRect(x: Tokens.s4, y: ((sh - vs.height) / 2).rounded(), width: vs.width, height: vs.height))
         set(rOn, CGRect(x: W - Tokens.s4 - rs.width, y: ((sh - rs.height) / 2).rounded(), width: rs.width, height: rs.height))
-        for v in [vOff, rOff] { set(v, CGRect(x: -20000, y: 0, width: v.intrinsicContentSize.width, height: v.intrinsicContentSize.height)) }
+        for v in [vOn, rOn] where v.isHidden { v.isHidden = false }
+        for v in [vOff, rOff] where !v.isHidden { v.isHidden = true }
+        layoutOverlays(W, H)
+    }
 
+    private func layoutOverlays(_ W: CGFloat, _ H: CGFloat) {
+        func set(_ v: NSView?, _ r: CGRect) { if let v, v.frame != r { v.frame = r } }
+        let sh = Self.stripHeight
         // Overlays (over the strip too, as the SwiftUI ZStack was).
         let top = sh + Tokens.s2
-        let ds = dark.intrinsicContentSize
+        let ds = dark?.intrinsicContentSize ?? .zero
         set(dark, CGRect(x: Tokens.s3, y: top, width: ds.width, height: ds.height))
         if let p = popOut {
             let ps = p.intrinsicContentSize
             set(p, CGRect(x: W - Tokens.s3 - ps.width, y: top, width: ps.width, height: ps.height))
         }
-        let cs = countdown.intrinsicContentSize
+        let cs = countdown?.intrinsicContentSize ?? .zero
         set(countdown, CGRect(x: ((W - cs.width) / 2).rounded(), y: H - cs.height, width: cs.width, height: cs.height))
         set(dim, bounds)
-        let os = offCard.intrinsicContentSize
+        let os = offCard?.intrinsicContentSize ?? .zero
         set(offCard, CGRect(x: ((W - os.width) / 2).rounded(), y: ((H - os.height) / 2).rounded(), width: os.width, height: os.height))
-        let hs = hint.intrinsicContentSize
+        let hs = hint?.intrinsicContentSize ?? .zero
         set(hint, CGRect(x: 0, y: H - hs.height, width: min(hs.width, W), height: hs.height))
         set(poppedOut, bounds)
     }

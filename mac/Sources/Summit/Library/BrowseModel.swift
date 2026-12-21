@@ -64,28 +64,28 @@ final class BrowseModel {
     enum Tab: String { case artists, songs, liked }
     enum SongSort: String, CaseIterable { case az, added, bpm, grouped }   // [tagui] grouped: by the tags of one category
 
-    var browseTab: Tab = Tab(rawValue: UserDefaults.standard.string(forKey: "library.browseTab") ?? "") ?? .artists {
-        didSet { UserDefaults.standard.set(browseTab.rawValue, forKey: "library.browseTab") }
+    var browseTab: Tab = Tab(rawValue: LibPrefs.string("library.browseTab") ?? "") ?? .artists {
+        didSet { LibPrefs.set(browseTab.rawValue, "library.browseTab") }
     }
-    var artist: String? = UserDefaults.standard.string(forKey: "library.artist") {
-        didSet { UserDefaults.standard.set(artist, forKey: "library.artist") }
+    var artist: String? = LibPrefs.string("library.artist") {
+        didSet { LibPrefs.set(artist, "library.artist") }
     }
-    var songSort: SongSort = SongSort(rawValue: UserDefaults.standard.string(forKey: "library.sort") ?? "") ?? .az {
-        didSet { UserDefaults.standard.set(songSort.rawValue, forKey: "library.sort") }
+    var songSort: SongSort = SongSort(rawValue: LibPrefs.string("library.sort") ?? "") ?? .az {
+        didSet { LibPrefs.set(songSort.rawValue, "library.sort") }
     }
     /// Not persisted across launches (like the web); kept while the app runs.
     var filter = ""
     var likedFilter = ""
     /// [tagui] The Library's tag / BPM / group filter (every tab), kept across launches.
     var trackFilter: TrackFilter = {
-        guard let d = UserDefaults.standard.data(forKey: "library.trackFilter"), let f = try? JSONDecoder().decode(TrackFilter.self, from: d) else { return TrackFilter() }
+        guard let d = LibPrefs.object("library.trackFilter") as? Data, let f = try? JSONDecoder().decode(TrackFilter.self, from: d) else { return TrackFilter() }
         return f
     }() {
-        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(trackFilter), forKey: "library.trackFilter") }
+        didSet { LibPrefs.set(try? JSONEncoder().encode(trackFilter), "library.trackFilter") }
     }
     /// [tagui] The category the Grouped view groups by (e.g. Beat, Sound).
-    var groupCategory: Int? = UserDefaults.standard.object(forKey: "library.groupCategory") as? Int {
-        didSet { UserDefaults.standard.set(groupCategory, forKey: "library.groupCategory"); trackFilter.group = nil }
+    var groupCategory: Int? = LibPrefs.object("library.groupCategory") as? Int {
+        didSet { LibPrefs.set(groupCategory, "library.groupCategory"); trackFilter.group = nil }
     }
     /// The category the Grouped view uses now: the chosen one, else Beat, else the first.
     func groupCat(_ store: TagStore) -> Int? {
@@ -96,8 +96,8 @@ final class BrowseModel {
     var likeSeed: String?
     /// Show the Tags column in the track tables.
     /// Off unless turned on with the tag button in the Library (new key: the first default was on).
-    var showTags: Bool = UserDefaults.standard.object(forKey: "tracks.tagsColumn.v2") as? Bool ?? false {
-        didSet { UserDefaults.standard.set(showTags, forKey: "tracks.tagsColumn.v2") }
+    var showTags: Bool = LibPrefs.object("tracks.tagsColumn.v2") as? Bool ?? false {
+        didSet { LibPrefs.set(showTags, "tracks.tagsColumn.v2") }
     }
 
     /// [tagui] The tag store's revision when it matters to a list (a filter or the Grouped order), else 0.
@@ -151,31 +151,49 @@ final class BrowseModel {
 
     func listResult(_ tab: Tab, _ library: LibraryStore) -> ListResult {
         _ = listToken   // observed: a list landing from the background re-renders the reader
-        let grouped = tab != .liked && songSort == .grouped
-        let seed = tab == .songs ? likeSeed : nil
-        let key = ListKey(rev: library.revision, filter: tab == .liked ? likedFilter : filter,
-                          sort: tab == .liked ? .az : songSort, liked: library.liked,
-                          tf: trackFilter, tagRev: tagKey(sorting: grouped) &+ (grouped ? (groupCategory ?? -1) &* 1_000_003 : 0), seed: seed)
+        let (key, job) = makeJob(tab, library)
         if let c = listCache[tab], c.0 == key { listJobs[tab]?.1.cancel(); listJobs[tab] = nil; return c.1 }
-        let job = ListJob(tab: tab, key: key, prev: listCache[tab], lib: library.snapshot, tags: TagsUI.shared.store?.snapshot,
-                          groupCat: grouped ? TagsUI.shared.store.flatMap { groupCat($0) } : nil)
         if library.tracks.count >= Self.backgroundRows, let shown = listCache[tab] {
-            if listJobs[tab]?.0 != key {
-                listJobs[tab]?.1.cancel()
-                let task = Task { @MainActor [weak self] in
-                    let r = await Task.detached(priority: .userInitiated) { job.run() }.value
-                    guard let self, !Task.isCancelled, let r, self.listJobs[tab]?.0 == key else { return }
-                    self.listCache[tab] = (key, r)
-                    self.listJobs[tab] = nil
-                    self.listToken &+= 1
-                }
-                listJobs[tab] = (key, task)
-            }
+            startJob(tab, key, job)
             return shown.1
         }
         let r = job.run() ?? ListResult(indices: [], tracks: [], seconds: 0)
         listCache[tab] = (key, r)
         return r
+    }
+
+    private func makeJob(_ tab: Tab, _ library: LibraryStore) -> (ListKey, ListJob) {
+        let grouped = tab != .liked && songSort == .grouped
+        let seed = tab == .songs ? likeSeed : nil
+        let key = ListKey(rev: library.revision, filter: tab == .liked ? likedFilter : filter,
+                          sort: tab == .liked ? .az : songSort, liked: library.liked,
+                          tf: trackFilter, tagRev: tagKey(sorting: grouped) &+ (grouped ? (groupCategory ?? -1) &* 1_000_003 : 0), seed: seed)
+        let job = ListJob(tab: tab, key: key, prev: listCache[tab], lib: library.snapshot, tags: TagsUI.shared.store?.snapshot,
+                          groupCat: grouped ? TagsUI.shared.store.flatMap { groupCat($0) } : nil)
+        return (key, job)
+    }
+
+    private func startJob(_ tab: Tab, _ key: ListKey, _ job: ListJob) {
+        guard listJobs[tab]?.0 != key else { return }
+        listJobs[tab]?.1.cancel()
+        let task = Task { @MainActor [weak self] in
+            let r = await Task.detached(priority: .userInitiated) { job.run() }.value
+            guard let self, !Task.isCancelled, let r, self.listJobs[tab]?.0 == key else { return }
+            self.listCache[tab] = (key, r)
+            self.listJobs[tab] = nil
+            self.listToken &+= 1
+        }
+        listJobs[tab] = (key, task)
+    }
+
+    /// [aklists] A big library's Songs and Liked lists, computed off the main thread as soon as it loads, so the
+    /// first visit doesn't compute them on the main thread (~60 ms at 100,000 tracks).
+    func prewarm(_ library: LibraryStore) {
+        guard library.tracks.count >= Self.backgroundRows else { return }
+        for tab in [Tab.songs, .liked] where listCache[tab] == nil {
+            let (key, job) = makeJob(tab, library)
+            startJob(tab, key, job)
+        }
     }
 
     /// One list computation over value snapshots (runs on or off the main thread).
@@ -353,5 +371,18 @@ extension BrowseModel.SongSort {
         case .bpm: return Strings.libSortBPM
         case .grouped: return L("lib.sortGrouped", en: "Grouped")
         }
+    }
+}
+
+/// [aklib] The Library's remembered state (tab, artist, sort, tag filter, group, Tags column) lives in FastPrefs: a
+/// write to UserDefaults.standard re-evaluates every @AppStorage view in the window (each tab switch wrote one).
+/// Reads fall back to the old standard key once (migration).
+@MainActor enum LibPrefs {
+    static func object(_ k: String) -> Any? { FastPrefs.store.object(forKey: k) ?? UserDefaults.standard.object(forKey: k) }
+    static func string(_ k: String) -> String? { object(k) as? String }
+    static func set(_ v: Any?, _ k: String) {
+        if let v { FastPrefs.store.set(v, forKey: k) } else { FastPrefs.store.removeObject(forKey: k) }
+        // Migrated: the old key goes (one standard write per key, ever), so a cleared value doesn't fall back to it.
+        if UserDefaults.standard.object(forKey: k) != nil { UserDefaults.standard.removeObject(forKey: k) }
     }
 }

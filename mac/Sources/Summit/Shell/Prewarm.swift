@@ -1,0 +1,189 @@
+import AppKit
+import QuartzCore
+
+/// [int] THE one scheduler for work done ahead of time (building screens before their first visit, warming caches).
+/// Replaces the per-owner schedulers (aklight's ShellView.schedulePrewarm, akshell's Container.prebuild, aklib's
+/// prebuildNextAppKit, aksearch's 2 s factory loop, akplaylists' runPrewarmers) with two phases:
+///
+/// 1. **Launch** (`atLaunch`): before the first window, in registration order, until `launchBudgetMs` (250 ms) is spent;
+///    what doesn't fit runs later as an idle step.
+/// 2. **Idle** (`idle`): steps run on the main run loop, ONE step per run-loop turn, only when the next frame is more
+///    than `frameMarginMs` (4 ms) away (display link of the shell's window; a timer stands in where a window gets no
+///    display link, e.g. hidden UI QA windows). Default run-loop mode only: nothing runs while a menu, slider or drag
+///    is tracking. Each step should take ≤ 4 ms; longer ones are recorded in `overruns` (owners: split them).
+///
+/// No step runs within `inputQuiet` (0.5 s) of a user input event (keys, mouse buttons, drags, scroll and its momentum)
+/// or while a mouse button is held.
+///
+/// Owners: `Prewarm.idle("name") { …; return moreToDo }` from anywhere (a step returning true runs again later);
+/// `Prewarm.next { … }` for the next piece of a build already started (runs before other queued steps).
+/// Screens built hidden ahead of time: list them in `ShellScreens.ahead` (AppKit) or `KeepAlive` (SwiftUI); the shell
+/// queues one step per screen.
+///
+/// Off: `SUMMIT_NO_PREWARM=1` (or the old `SUMMIT_NO_PREBUILD=1`); in UI QA off unless a test sets `enabled`.
+@MainActor enum Prewarm {
+    typealias Step = @MainActor () -> Bool
+
+    static var enabled: Bool = {
+        let env = ProcessInfo.processInfo.environment
+        return env["SUMMIT_NO_PREWARM"] == nil && env["SUMMIT_NO_PREBUILD"] == nil && env["SUMMIT_UIQA"] == nil
+    }() { didSet { if enabled { kick() } } }
+
+    static let launchBudgetMs = 250.0
+    static let frameMarginMs = 4.0
+    static let stepBudgetMs = 4.0
+    private static let logDrain = ProcessInfo.processInfo.environment["SUMMIT_LAUNCH_LOG"] != nil
+    /// Idle steps start this long after the shell's window first appears.
+    static var startDelay: TimeInterval = 0.5
+    /// [int] No step within this long after a user input event (keys, clicks, drags, scroll incl. momentum): a step
+    /// must never land in the frame that answers an input.
+    static var inputQuiet: TimeInterval = 0.5
+    private static var lastInput = 0.0
+    private static var inputMonitor: Any?
+    private static func watchInput() {
+        guard inputMonitor == nil else { return }
+        let mask: NSEvent.EventTypeMask = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp, .leftMouseDragged,
+                                           .rightMouseDown, .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp,
+                                           .otherMouseDragged, .scrollWheel, .magnify, .swipe, .gesture]
+        inputMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { e in
+            MainActor.assumeIsolated { lastInput = CACurrentMediaTime() }   // scroll momentum events land here too
+            return e
+        }
+    }
+    /// Steps deferred by recent input (diagnostics).
+    static private(set) var deferredByInput = 0
+
+    /// Diagnostics: (name, ms) of every launch warm-up and idle step run; `overruns` = idle steps over `stepBudgetMs`.
+    static private(set) var log: [(String, Double)] = []
+    static private(set) var overruns: [(String, Double)] = []
+    static private(set) var launchMs = 0.0
+
+    // MARK: launch
+
+    private static var launchSteps: [(String, @MainActor () -> Void)] = []
+    static func atLaunch(_ name: String, _ body: @escaping @MainActor () -> Void) { launchSteps.append((name, body)) }
+
+    /// Called once by the app delegate before the first window: launch warm-ups within the budget, the rest queued.
+    static func runLaunch() {
+        let steps = launchSteps
+        launchSteps = []
+        guard enabled else { return }
+        let t0 = CACurrentMediaTime()
+        for (name, body) in steps {
+            if (CACurrentMediaTime() - t0) * 1000 >= launchBudgetMs {
+                idle(name) { body(); return false }
+                continue
+            }
+            let s = CACurrentMediaTime()
+            body()
+            log.append(("launch " + name, (CACurrentMediaTime() - s) * 1000))
+        }
+        launchMs = (CACurrentMediaTime() - t0) * 1000
+    }
+
+    // MARK: idle
+
+    private static var queue: [(String, Step)] = []
+    /// Queued idle steps (tests wait for 0).
+    static var pending: Int { queue.count }
+
+    static func idle(_ name: String, _ step: @escaping Step) {
+        queue.append((name, step))
+        kick()
+    }
+    /// The next piece of a build already under way: runs before the other queued steps, in a later run-loop turn.
+    static func next(_ name: String = "next", _ body: @escaping @MainActor () -> Void) {
+        queue.insert((name, { body(); return false }), at: 0)
+        kick()
+    }
+
+    /// The shell hands over a view in its window: its display link paces the steps.
+    static func attach(_ view: NSView) {
+        guard view.window != nil else { return }
+        if clock !== view { clock = view; link?.invalidate(); link = nil }
+        if started == nil { started = CACurrentMediaTime() }
+        watchInput()
+        kick()
+    }
+
+    /// Tests: forget everything queued and recorded, back to the default (off in UI QA).
+    static func reset() {
+        queue = []; log = []; overruns = []; lastInput = 0; deferredByInput = 0
+        stop()
+        clock = nil; started = nil
+        enabled = false
+    }
+
+    // MARK: driver
+
+    private static weak var clock: NSView?
+    private static var started: Double?
+    private static var link: CADisplayLink?
+    private static var timer: Timer?
+    private static var lastTick = 0.0
+    private static var turnScheduled = false
+    /// The vsync the work must leave room before.
+    private static var deadline = 0.0
+
+    private final class Target: NSObject {
+        @objc func tick(_ l: CADisplayLink) { MainActor.assumeIsolated { Prewarm.linkTick(l) } }
+    }
+    private static let target = Target()
+
+    private static func kick() {
+        guard enabled, !queue.isEmpty, let clock, clock.window != nil else { return }
+        if link == nil {
+            let l = clock.displayLink(target: target, selector: #selector(Target.tick(_:)))
+            l.add(to: .main, forMode: .default)
+            link = l
+        }
+        if timer == nil {
+            let t = Timer(timeInterval: 1.0 / 120, repeats: true) { _ in MainActor.assumeIsolated { Prewarm.timerTick() } }
+            RunLoop.main.add(t, forMode: .default)
+            timer = t
+        }
+    }
+    private static func stop() {
+        link?.invalidate(); link = nil
+        timer?.invalidate(); timer = nil
+    }
+
+    private static func linkTick(_ l: CADisplayLink) {
+        lastTick = CACurrentMediaTime()
+        deadline = l.targetTimestamp
+        runOne()
+    }
+    /// No display-link tick for a while (hidden / invisible windows): the timer stands in, assuming a 120 Hz frame.
+    private static func timerTick() {
+        let now = CACurrentMediaTime()
+        guard now - lastTick > 0.03 else { return }
+        deadline = now + 1.0 / 120
+        runOne()
+    }
+
+    private static func runOne() {
+        guard enabled, let clock, clock.window != nil else { stop(); return }
+        guard !queue.isEmpty else { stop(); return }
+        let now = CACurrentMediaTime()
+        guard let started, now - started >= startDelay else { return }
+        guard (deadline - now) * 1000 > frameMarginMs else { return }   // a frame is nearly due: yield
+        guard now - lastInput >= inputQuiet, NSEvent.pressedMouseButtons == 0 else { deferredByInput += 1; return }   // the user is acting
+        let (name, step) = queue.removeFirst()
+        let more = step()
+        let ms = (CACurrentMediaTime() - now) * 1000
+        log.append((name, ms))
+        if ms > stepBudgetMs { overruns.append((name, ms)) }
+        if more { queue.insert((name, step), at: 0) }
+        if queue.isEmpty, logDrain {   // SUMMIT_LAUNCH_LOG=1: every idle step once the queue drains (release app, snapshot mode)
+            let idle = log.filter { !$0.0.hasPrefix("launch ") }
+            FileHandle.standardError.write(Data(String(format: "[prewarm] drained %.0f ms after the shell's window: %d steps, worst %.1f ms, %d over %.0f ms: %@\n",
+                (CACurrentMediaTime() - started) * 1000, idle.count, idle.map(\.1).max() ?? 0, overruns.count, stepBudgetMs,
+                overruns.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ")).utf8))
+        }
+        // Room left before the frame: another step in the next run-loop turn (never two in one turn).
+        if !queue.isEmpty, !turnScheduled, (deadline - CACurrentMediaTime()) * 1000 > frameMarginMs + 1 {   // runOne re-checks input
+            turnScheduled = true
+            RunLoop.main.perform(inModes: [.default]) { MainActor.assumeIsolated { turnScheduled = false; runOne() } }
+        }
+    }
+}

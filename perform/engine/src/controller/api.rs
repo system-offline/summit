@@ -59,6 +59,15 @@ pub fn call_static(method: &str, p: &Value) -> Option<Result<Value, String>> {
 impl Engine {
     /// Controllers-screen API over the engine's controller runner (see the module table).
     pub fn controller_call(&self, method: &str, p: &Value) -> Result<Value, String> {
+        let r = self.controller_call_inner(method, p);
+        // [akdecks] an edit (map, bindings, learn, connect…) moves the Controllers change counter
+        if !matches!(method, "state" | "monitor" | "map.get" | "events") {
+            self.inner.ctl_changed();
+        }
+        r
+    }
+
+    fn controller_call_inner(&self, method: &str, p: &Value) -> Result<Value, String> {
         if let Some(r) = call_static(method, p) {
             return r;
         }

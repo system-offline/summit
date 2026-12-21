@@ -35,6 +35,13 @@ pub struct MidiIo {
 /// Connections taken out of the lock to be dropped (closing can wait on CoreMIDI callbacks).
 pub struct Closing(#[allow(dead_code)] Option<MidiInputConnection<()>>, #[allow(dead_code)] Option<MidiOutputConnection>);
 
+impl Closing {
+    /// A connection was closed (the port went away).
+    pub fn any(&self) -> bool {
+        self.0.is_some() || self.1.is_some()
+    }
+}
+
 pub fn list_ports() -> Vec<String> {
     let Ok(mi) = MidiInput::new(CLIENT) else { return Vec::new() };
     mi.ports().iter().filter_map(|p| mi.port_name(p).ok()).collect()

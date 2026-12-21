@@ -25,8 +25,12 @@ struct PlaylistTreeList: NSViewRepresentable {
 
     func makeCoordinator() -> PLTreeCoordinator { PLTreeCoordinator() }
 
-    func makeNSView(context: Context) -> NSScrollView {
-        let c = context.coordinator
+    func makeNSView(context: Context) -> DetachedHostView {
+        DetachedHostView(Self.makeScroll(context.coordinator, self))   // outside SwiftUI's hierarchy (see DetachedHostView)
+    }
+
+    /// [akplaylists] The list's scroll view + table for a coordinator (the AppKit Playlists screen builds it directly).
+    @MainActor static func makeScroll(_ c: PLTreeCoordinator, _ p: PlaylistTreeList) -> NSScrollView {
         let table = PLTreeTable()
         table.coordinator = c
         table.headerView = nil
@@ -67,19 +71,22 @@ struct PlaylistTreeList: NSViewRepresentable {
         scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: Tokens.s3, right: 0)
         scroll.appearance = NSAppearance(named: .darkAqua)
         c.table = table
-        c.update(self, first: true)
+        c.update(p, first: true)
         PlaylistRowMenuProbe.menu = { [weak c] id in c?.menuForPlaylist(id) }
         return scroll
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: DetachedHostView, context: Context) -> CGSize? {
         proposal.replacingUnspecifiedDimensions(by: CGSize(width: 280, height: 300))
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
+    func updateNSView(_ scroll: DetachedHostView, context: Context) {
         context.coordinator.update(self, first: false)
     }
 }
+
+/// [aklists] Track tables and the Playlists list live in the kept screens' AppKit container, not under SwiftUI.
+extension KeptScreensHost.Container: DetachedContentContainer {}
 
 /// [aklists] Tests reach the Playlists list's row menu through this (playlist id → its menu, built as on open).
 @MainActor enum PlaylistRowMenuProbe {
@@ -115,6 +122,15 @@ final class PLTreeTable: NSTableView {
         super.keyDown(with: e)
     }
     var clickedOrSelected: Int { clickedRow >= 0 ? clickedRow : selectedRow }
+    /// [akplaylists] The right-clicked row. NSTableView's own `menu(for:)` draws the contextual highlight ring by
+    /// re-displaying the whole table (a 16 ms frame on right-click); the ring is a small overlay on that row instead.
+    var menuRow = -1
+    override func menu(for event: NSEvent) -> NSMenu? {
+        menuRow = row(at: convert(event.locationInWindow, from: nil))
+        TableMenuRing.show(self, row: menuRow, menu: menu) { [weak self] in self?.menuRow = -1 }
+        return menu
+    }
+    var menuOrClickedRow: Int { menuRow >= 0 ? menuRow : clickedRow }
     private var tiledWidth: CGFloat = -1
     override func tile() {
         super.tile()
@@ -173,7 +189,7 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
         folderByID = Dictionary(store.folders.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         // The hints' height is measured here (and on resize), never while a row is being made mid-scroll.
         hintsHeight = PLHintsCell.measure(folders: p.showFolderHint, width: table.bounds.width)
-        if first { hintsCell.configure(folders: p.showFolderHint, width: 280); hintsCell.layoutSubtreeIfNeeded(); hintsCell.display() }
+        if first { hintsCell.configure(folders: p.showFolderHint, width: 280) }   // drawn when it scrolls in (text pre-shaped by PLTextWarm)
         let structural = new != items
         let old = items
         items = new
@@ -250,7 +266,7 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        let v = (tableView.makeView(withIdentifier: PLTreeRowView.id, owner: nil) as? PLTreeRowView) ?? PLTreeRowView()
+        let v = (tableView.makeView(withIdentifier: PLTreeRowView.id, owner: nil) as? PLTreeRowView) ?? PLTreeCellPool.row()
         v.coordinator = self
         configure(v, row)
         return v
@@ -265,7 +281,7 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
             v.uiAnchor("pl.new")
             return v
         case .row(let r):
-            let v = (tableView.makeView(withIdentifier: PLTreeCell.id, owner: nil) as? PLTreeCell) ?? PLTreeCell()
+            let v = (tableView.makeView(withIdentifier: PLTreeCell.id, owner: nil) as? PLTreeCell) ?? PLTreeCellPool.cell()
             configure(v, r, row: row)
             return v
         case .topStrip:
@@ -443,7 +459,7 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        guard let table, items.indices.contains(table.clickedRow), case .row(let r) = items[table.clickedRow] else { return }
+        guard let table, items.indices.contains(table.menuOrClickedRow), case .row(let r) = items[table.menuOrClickedRow] else { return }
         let entries: [TrackMenuItem]
         switch r {
         case .playlist(let id, _): entries = playlistMenu(id)
@@ -600,14 +616,14 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
 
 // MARK: - Row views
 
-final class PLTreeRowView: NSTableRowView {
+final class PLTreeRowView: FastRowView {
     static let id = NSUserInterfaceItemIdentifier("pl.rowview")
     struct State: Equatable { var selected = false, hover = false, targeted = false, dimmed = false }
     weak var coordinator: PLTreeCoordinator?
     var state = State() { didSet { if state != oldValue { needsDisplay = true; alphaValue = state.dimmed ? 0.4 : 1 } } }
     private var tracking: NSTrackingArea?
 
-    init() { super.init(frame: .zero); identifier = Self.id; wantsLayer = true }
+    init() { super.init(frame: .zero); identifier = Self.id }
     required init?(coder: NSCoder) { fatalError() }
 
     override func updateTrackingAreas() {
@@ -711,15 +727,53 @@ final class PLTreeCell: NSTableCellView {
         buttons.orientation = .horizontal
         buttons.spacing = 2
         textField = name
+        // [akplaylists] The name, count and "· flow" are drawn by the cell from cached CTLines (aklower's RowTextCache,
+        // one pass, into the row's one layer); the fields only hold them (and the name field is shown to rename).
+        for f in [name, mark, count] { f.isHidden = true }
     }
+
+    private var texts: [(field: NSTextField, rect: NSRect)] = []
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            for (f, r) in texts where r.intersects(dirtyRect) {
+                let font = f.font ?? Self.nameFont
+                let avail = r.width - 4
+                guard avail > 1, !f.stringValue.isEmpty else { continue }
+                let line = RowTextCache.shared.line(f.stringValue, font: font, color: (f.textColor ?? NSTokens.text).cgColor, width: avail)
+                let lw = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+                let x = f.alignment == .right ? r.maxX - 2 - lw : r.minX + 2
+                let base = r.minY + font.ascender.rounded()
+                ctx.saveGState()
+                ctx.textMatrix = .identity
+                if isFlipped { ctx.translateBy(x: x, y: base); ctx.scaleBy(x: 1, y: -1) }
+                else { ctx.translateBy(x: x, y: bounds.height - base) }
+                ctx.textPosition = .zero
+                CTLineDraw(line, ctx)
+                ctx.restoreGState()
+            }
+        }
+    }
+    /// The drawn texts follow the fields' frames (set in `layout`), the fields stay hidden.
+    private func commitTexts() {
+        var t: [(NSTextField, NSRect)] = []
+        if !name.isEditable { t.append((name, name.frame)) }
+        if markShown { t.append((mark, mark.frame)) }
+        if countShown { t.append((count, count.frame)) }
+        texts = t
+        if let tipTag { removeToolTip(tipTag); self.tipTag = nil }
+        if countShown, let tip = count.toolTip { tipTag = addToolTip(count.frame, owner: tip as NSString, userData: nil) }
+        needsDisplay = true
+    }
+    private var markShown = false, countShown = true
+    private var tipTag: NSView.ToolTipTag?
     required init?(coder: NSCoder) { fatalError() }
 
-    func clear() { name.stringValue = ""; count.stringValue = ""; chevron.isHidden = true; icon.isHidden = true; artBox.isHidden = true }
+    func clear() { name.stringValue = ""; count.stringValue = ""; chevron.isHidden = true; icon.isHidden = true; artBox.isHidden = true; needsLayout = true }
 
     private func reset() {
         chevron.isHidden = true; icon.isHidden = true; artBox.isHidden = true; mark.isHidden = true; mirror.isHidden = true
-        lock.isHidden = true; buttons.isHidden = true; count.isHidden = false
-        if !name.isEditable { name.isHidden = false }
+        lock.isHidden = true; buttons.isHidden = true; countShown = true; markShown = false
     }
 
     func configureFolder(name n: String, depth: Int, count c: Int, open: Bool, mirrored: Bool, mirrorRoot: Bool, renaming: Bool,
@@ -737,7 +791,7 @@ final class PLTreeCell: NSTableCellView {
         count.textColor = NSTokens.faint
         count.alignment = .left
         count.toolTip = L("nPlaylists", ["n": c.formatted()])
-        count.isHidden = renaming
+        countShown = !renaming
         mirror.isHidden = !mirrorRoot || renaming
         setButtons(bs)
         setAccessibilityLabel(n)
@@ -756,7 +810,7 @@ final class PLTreeCell: NSTableCellView {
         name.font = on ? Self.nameFontMedium : Self.nameFont
         name.textColor = on ? NSTokens.hi : NSTokens.text
         if !name.isEditable { name.stringValue = n }
-        mark.isHidden = !flow || renaming
+        markShown = flow && !renaming
         mirror.isHidden = !following || renaming
         count.alignment = .right
         count.stringValue = c
@@ -854,7 +908,8 @@ final class PLTreeCell: NSTableCellView {
         name.layer?.borderWidth = 1
         name.layer?.cornerRadius = Tokens.radius
         name.stringValue = initial
-        count.isHidden = true; mark.isHidden = true; mirror.isHidden = true
+        name.isHidden = false
+        countShown = false; markShown = false; mirror.isHidden = true
         needsLayout = true
         layoutSubtreeIfNeeded()
         window?.makeFirstResponder(name)
@@ -866,7 +921,8 @@ final class PLTreeCell: NSTableCellView {
         name.isSelectable = false
         name.drawsBackground = false
         name.layer?.borderWidth = 0
-        count.isHidden = false
+        name.isHidden = true
+        countShown = true
         needsLayout = true
     }
 
@@ -901,10 +957,12 @@ final class PLTreeCell: NSTableCellView {
         if !lock.isHidden { lock.frame = NSRect(x: rightEdge - 10, y: (h - 12) / 2, width: 10, height: 12); rightEdge -= 16 }
         if name.isEditable {
             name.frame = NSRect(x: x, y: (h - 20) / 2, width: max(40, rightEdge - x), height: 20)
+            commitTexts()
             return
         }
-        let countW = count.isHidden ? 0 : ceil((count.stringValue as NSString).size(withAttributes: [.font: count.font ?? Self.monoFont]).width) + 1
-        let markW = mark.isHidden ? 0 : ceil((mark.stringValue as NSString).size(withAttributes: [.font: Self.smallFont]).width) + 4 + 7
+        defer { commitTexts() }
+        let countW = !countShown ? 0 : ceil((count.stringValue as NSString).size(withAttributes: [.font: count.font ?? Self.monoFont]).width) + 1
+        let markW = !markShown ? 0 : ceil((mark.stringValue as NSString).size(withAttributes: [.font: Self.smallFont]).width) + 4 + 7
         let mirrorW: CGFloat = mirror.isHidden ? 0 : 12 + gap
         let font = name.font ?? Self.nameFont
         let nameIdeal = ceil((name.stringValue as NSString).size(withAttributes: [.font: font]).width) + 1
@@ -923,7 +981,7 @@ final class PLTreeCell: NSTableCellView {
             let avail = countX - 4 - x - markW - mirrorW
             let nw = max(0, min(nameIdeal, avail))
             name.frame = name.frame(forAlignmentRect: NSRect(x: x, y: (h - nameH) / 2, width: nw, height: nameH)); x += nw + 7
-            if !mark.isHidden { mark.frame = NSRect(x: x, y: (h - nameH) / 2, width: markW - 7, height: nameH); x += markW }
+            if markShown { mark.frame = NSRect(x: x, y: (h - nameH) / 2, width: markW - 7, height: nameH); x += markW }
             if !mirror.isHidden { mirror.frame = NSRect(x: x, y: (h - 12) / 2, width: 12, height: 12) }
         }
     }
@@ -1037,10 +1095,19 @@ final class PLHintsCell: NSTableCellView {
         return NSAttributedString(string: text, attributes: [.font: Typo.nsBody(10.5), .foregroundColor: NSTokens.faint, .paragraphStyle: p])
     }
     /// The height the row needs at this width.
+    /// [akplaylists] Measured once per (folders, width): an update at a width seen before doesn't measure text.
+    static var heights: [Int: CGFloat] = [:]
+    static func key(_ folders: Bool, _ width: CGFloat) -> Int { Int(width.rounded()) * 2 + (folders ? 1 : 0) }
     static func measure(folders: Bool, width: CGFloat) -> CGFloat {
+        if let h = heights[key(folders, width)] { return h }
+        let h = compute(folders: folders, width: width, text: text(folders: folders))
+        heights[key(folders, width)] = h
+        return h
+    }
+    static func compute(folders: Bool, width: CGFloat, text: NSAttributedString) -> CGFloat {
         let w = max(40, width - 2 * Tokens.s3)
-        let h = ceil(text(folders: folders).boundingRect(with: NSSize(width: w, height: 10_000), options: [.usesLineFragmentOrigin]).height)
-        return h + Tokens.s4 + 2
+        let h = ceil(text.boundingRect(with: NSSize(width: w, height: 10_000), options: [.usesLineFragmentOrigin]).height)
+        return h + 16 + 2   // Tokens.s4
     }
     @discardableResult func configure(folders: Bool, width: CGFloat) -> CGFloat {
         label.attributedStringValue = Self.text(folders: folders)
@@ -1056,4 +1123,66 @@ final class PLHintsCell: NSTableCellView {
 
 extension NSTokens {
     static let cyanNS = NSColor(Tokens.cyan)
+}
+
+/// [akplaylists] The Playlists list's row / cell views (and their symbols, fonts, text rendering) made at idle after
+/// launch, a few per run-loop turn, so the first visit doesn't build ~30 rows on its frame.
+@MainActor enum PLTreeCellPool {
+    private static var cells: [PLTreeCell] = []
+    private static var rows: [PLTreeRowView] = []
+    static private(set) var made = 0, missed = 0
+    static func cell() -> PLTreeCell { if let c = cells.popLast() { return c }; missed += 1; return PLTreeCell() }
+    static func row() -> PLTreeRowView { rows.popLast() ?? PLTreeRowView() }
+    private static var warming = false
+    static func prewarm(_ n: Int = 48, after: TimeInterval = 2.0) {
+        guard !warming else { return }
+        warming = true
+        func step() {
+            if made == 0 {
+                // Statics (symbols, fonts) and one cell drawn once: CoreText / symbol caches warm.
+                _ = PLTreeCell.chevronDown; _ = PLTreeCell.chevronRight; _ = PLTreeCell.folderOpen; _ = PLTreeCell.folderClosed
+                _ = PLTreeCell.folderMirror; _ = PLTreeCell.smart; _ = PLTreeCell.note; _ = PLTreeCell.noteTinted; _ = PLTreeCell.rMark
+                _ = PLTreeCell.disc; _ = PLTreeCell.lockImg
+                for f in [PLTreeCell.nameFont, PLTreeCell.nameFontMedium, PLTreeCell.monoFont, PLTreeCell.smallFont] { _ = FastLabel.lineHeight(f) }
+                let c = PLTreeCell()
+                c.frame = NSRect(x: 0, y: 0, width: 280, height: 28)
+                c.name.stringValue = "Warm-up 0123"; c.count.stringValue = "123"
+                c.layoutSubtreeIfNeeded()
+                if let rep = c.bitmapImageRepForCachingDisplay(in: c.bounds) { c.cacheDisplay(in: c.bounds, to: rep) }
+                cells.append(c); rows.append(PLTreeRowView()); made += 1
+            }
+            for _ in 0..<2 {
+                guard made < n else { warming = false; return }
+                cells.append(PLTreeCell()); rows.append(PLTreeRowView()); made += 1
+            }
+            ShellRunLoop.after(0.02) { step() }
+        }
+        ShellRunLoop.after(after) { step() }
+    }
+}
+
+
+/// [akplaylists] Every font the Playlists screen draws with, shaped once off the main thread at launch (CoreText's
+/// glyph / shaping caches are process-wide), so its first update doesn't pay for cold font loading and GSUB shaping on
+/// the main thread (the ZeroLag proof's 94 ms Playlists switch hang was that). CoreText only (`CTLine` is thread-safe;
+/// TextKit measuring off the main thread is not, and hung a snapshot run). The list's hints height is measured on the
+/// main thread, once per width (`PLHintsCell.heights`).
+@MainActor enum PLTextWarm {
+    private static var started = false
+    static func start() {
+        guard !started else { return }
+        started = true
+        let fonts: [CTFont] = ([Typo.nsBody(12.5), Typo.nsBody(12.5, weight: .medium), Typo.nsBody(12), Typo.nsBody(12, weight: .medium),
+                                Typo.nsBody(11), Typo.nsBody(11.5), Typo.nsBody(10.5), Typo.nsMono(10.5), Typo.nsMono(11), Typo.nsLabel(10),
+                                Typo.nsLabel(10.5), Typo.nsLabel(13), NSFont(name: "Michroma", size: 19)] as [NSFont?]).compactMap { $0 as CTFont? }
+        let sample = "Playlists Warm-up · ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789 – › · " + PLHintsCell.text(folders: true).string
+        nonisolated(unsafe) let fs = fonts
+        Task.detached(priority: .utility) {
+            for f in fs {
+                let a = CFAttributedStringCreate(nil, sample as CFString, [kCTFontAttributeName: f] as CFDictionary)!
+                let line = CTLineCreateWithAttributedString(a)
+                _ = CTLineGetTypographicBounds(line, nil, nil, nil)
+            }
+        }
+    }
 }

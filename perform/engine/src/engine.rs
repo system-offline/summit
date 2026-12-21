@@ -153,6 +153,10 @@ pub(crate) struct Inner {
     pub(crate) stop: AtomicBool,
     pub(crate) az: Arc<crate::xdjaz_map::AzShared>,
     gen: AtomicU64,
+    /// [akdecks] Bumped whenever what the Controllers screen shows may have changed (MIDI in, map / binding /
+    /// learn edits, connection, port list). Published in the shared region (`PESharedData.ctl_gen`): the app
+    /// reads the controller state only when it moves, no periodic JSON.
+    pub(crate) ctl_gen: Arc<AtomicU64>,
     /// MIDI comes from outside (Android/Kotlin): LED bytes are queued for `take_midi_out`.
     external_midi: AtomicBool,
     midi_out_queue: Mutex<Vec<u8>>,
@@ -257,6 +261,7 @@ impl Inner {
     pub(crate) fn midi_in_at(&self, bytes: &[u8], t: f64) {
         let snap = self.snapshot();
         let cmds = self.mapper.lock().unwrap_or_else(|e| e.into_inner()).feed(bytes, &snap);
+        self.ctl_changed();
         if cmds.is_empty() {
             return;
         }
@@ -264,6 +269,11 @@ impl Inner {
         for c in cmds {
             let _ = core.command_at(c, t);
         }
+    }
+
+    /// The Controllers screen's state may have changed (see `ctl_gen`).
+    pub(crate) fn ctl_changed(&self) {
+        self.ctl_gen.fetch_add(1, Ordering::Release);
     }
 
     fn command(&self, c: Command) -> Result<(), String> {
@@ -313,6 +323,7 @@ impl Engine {
             output: output.clone(),
             stop: AtomicBool::new(false),
             gen: AtomicU64::new(0),
+            ctl_gen: Arc::new(AtomicU64::new(1)),
             external_midi: AtomicBool::new(false),
             midi_out_queue: Mutex::new(Vec::new()),
             force_leds: AtomicBool::new(false),
@@ -614,6 +625,7 @@ impl Engine {
     /// full LED refresh; on disconnect, `B0 7F 00`.
     pub fn midi_external_connected(&self, connected: bool) {
         self.inner.external_midi.store(connected, Ordering::SeqCst);
+        self.inner.ctl_changed();
         let mut q = self.inner.midi_out_queue.lock().unwrap_or_else(|e| e.into_inner());
         if connected {
             self.inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
@@ -663,6 +675,7 @@ impl Engine {
                 self.inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
                 self.inner.force_leds.store(true, Ordering::SeqCst);
             }
+            self.inner.ctl_changed();
             r
         }
         #[cfg(not(all(feature = "midi", not(target_os = "android"))))]
@@ -840,6 +853,8 @@ impl Drop for Engine {
 
 fn housekeeping(inner: Arc<Inner>) {
     let mut last_scan = Instant::now() - Duration::from_secs(10);
+    #[cfg(all(feature = "midi", not(target_os = "android")))]
+    let mut last_ports: Vec<String> = Vec::new();
     while !inner.stop.load(Ordering::SeqCst) {
         // [perf] Take the finished tracks under the lock, free them (possibly hundreds of MB)
         // after it: frame reads lock the core handle too and must never wait on a free.
@@ -857,7 +872,14 @@ fn housekeeping(inner: Arc<Inner>) {
                     let connected_now = if !m.connected() && m.auto() { m.try_connect(weak).is_ok() } else { false };
                     (dropped, connected_now)
                 };
+                let lost = dropped.any();
                 drop(dropped); // close vanished connections outside the lock
+                // [akdecks] the Controllers screen follows plug / unplug through ctl_gen
+                let ports = crate::midi_io::list_ports();
+                if ports != last_ports || lost || connected_now {
+                    last_ports = ports;
+                    inner.ctl_changed();
+                }
                 if connected_now {
                     inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
                     inner.force_leds.store(true, Ordering::SeqCst);
@@ -956,6 +978,11 @@ impl Engine {
 // ------------------------------------------------------------------ [zerocopy] resolved-frame publisher
 
 impl Engine {
+    /// [akdecks] The Controllers change counter (`Inner::ctl_gen`), for the shared region's publisher.
+    pub fn controller_gen(&self) -> Arc<AtomicU64> {
+        self.inner.ctl_gen.clone()
+    }
+
     /// Install the audio thread's resolved-frame hook (once per engine; false if one is set).
     /// The hook runs on the audio thread after every snapshot: it must not allocate, lock or block.
     pub fn set_frame_hook(&self, h: crate::frame_pub::FrameHook) -> bool {

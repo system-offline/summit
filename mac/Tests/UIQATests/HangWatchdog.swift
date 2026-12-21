@@ -38,6 +38,11 @@ final class MainHangWatchdog: @unchecked Sendable {
         var description: String {
             // The top frames, then the app's own frames below them (where the fix goes).
             let own = stack.dropFirst(4).filter(Self.isApp).prefix(14)
+            // [aklib] `SUMMIT_HANG_FULLSTACK=1`: every frame (a stall with no app frame in it: SwiftUI / AppKit).
+            if ProcessInfo.processInfo.environment["SUMMIT_HANG_FULLSTACK"] != nil {
+                return String(format: "%.0f ms stall (%.0f ms main-thread CPU) in “%@”\n", ms, cpuMs, label)
+                    + (Array(stack.prefix(12)) + ["    …"] + Array(stack.suffix(70))).map { "    " + $0 }.joined(separator: "\n")
+            }
             return String(format: "%.0f ms stall (%.0f ms main-thread CPU) in “%@”\n", ms, cpuMs, label)
                 + (Array(stack.prefix(4)) + ["    …"] + own).map { "    " + $0 }.joined(separator: "\n")
         }
