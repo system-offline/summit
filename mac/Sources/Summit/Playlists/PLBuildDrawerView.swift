@@ -178,7 +178,7 @@ import SummitUI
 
     /// Cover, 4, title, 4, artist (SwiftUI's VStack(spacing: 4)).
     static func height(_ size: CGFloat) -> CGFloat {
-        size + 4 + FastLabel.lineHeight(PLFont.body(11.5, weight: .medium)) + 4 + FastLabel.lineHeight(PLFont.body(10.5))
+        size + 4 + FastLabel.lineHeight(Typo.nsBody(11.5, weight: .medium)) + 4 + FastLabel.lineHeight(Typo.nsBody(10.5))
     }
     func configure(_ t: Track, playlist pid: Int) {
         playlistID = pid
