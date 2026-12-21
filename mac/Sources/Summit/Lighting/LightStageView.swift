@@ -69,6 +69,7 @@ import SwiftUI
             ("stage hint", { s in s.hint = s.leaf(LSpatialBarsHint(), in: s) }),
         ]
         if !LightModel.isSnapshot { a.append(("stage pop-out", { s in s.popOut = s.leaf(ShellPopOutButton(kind: .visualizer), in: s) })) }
+        a.append(("stage demo", { s in _ = s.demo }))   // the demo venue's scene (its own pass)
         a.append(("stage canvas", { s in s.startObserving() }))
         return a
     }
@@ -78,13 +79,19 @@ import SwiftUI
 
     private func startObserving() {
         guard observation == nil else { return }
+        let t0 = CACurrentMediaTime()
         observation = ShellObservation(read: { [weak self] in
             guard let self else { return }
             _ = self.m.isOn; _ = self.m.liveSource
             _ = LightPixelModel.shared.pixelBars
             _ = ShellWindows.shared?.entry(kind: .visualizer)
             _ = self.controls.preset; _ = self.controls.haze
-        }, apply: { [weak self] in self?.update() })
+        }, apply: { [weak self] in
+            let tu = CACurrentMediaTime()
+            self?.update()
+            if LightScreenView.diag { LightScreenView.buildMs.append(("stage canvas: update", (CACurrentMediaTime() - tu) * 1000)) }
+        })
+        if LightScreenView.diag { LightScreenView.buildMs.append(("stage canvas: observe", (CACurrentMediaTime() - t0) * 1000)) }
         defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
             MainActor.assumeIsolated { self?.sideChanged() }
         }
@@ -126,14 +133,18 @@ import SwiftUI
             if stage == nil || key != stageKey {
                 // a new canvas when switching demo ↔ live ↔ pixels (as the SwiftUI stage's `.id`)
                 if let old = stage { old.source = nil; old.removeFromSuperview() }
+                let tv = CACurrentMediaTime()
                 let v = VizStageView(source: source, offscreen: LightModel.isSnapshot)
+                if LightScreenView.diag { LightScreenView.buildMs.append(("stage canvas: view init", (CACurrentMediaTime() - tv) * 1000)) }
                 v.snapshotTime = LightModel.isSnapshot ? 12 : nil
                 v.setHaze(controls.haze.rawValue)
                 v.setPreset(controls.current.pose, animated: false)
                 v.frameRateCap = maxFPS
                 v.onPresetKey = { [weak self] p in self?.controls.preset = VizPreset(pose: p) ?? .foh }
                 v.frame = canvas.bounds
+                let ta = CACurrentMediaTime()
                 canvas.addSubview(v)
+                if LightScreenView.diag { LightScreenView.buildMs.append(("stage canvas: add", (CACurrentMediaTime() - ta) * 1000)) }
                 controls.handle.view = v
                 stage = v
                 stageKey = key
