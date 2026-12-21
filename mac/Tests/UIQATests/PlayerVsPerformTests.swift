@@ -1,5 +1,6 @@
 import AppKit
-import SummitKit
+import ObjectiveC
+@testable import SummitKit
 import SwiftUI
 import Testing
 @testable import Summit
@@ -12,7 +13,16 @@ extension UIQA {
 @MainActor @Suite(.serialized) struct PlayerVsPerformTests {
     struct Rig { let app: AppModel; let h: UIHost; let id: String }
 
+    /// Never beep on the user's Mac: AppKit's "invalid action" sound for an unhandled key becomes a no-op.
+    static func silence() {
+        let sel = NSSelectorFromString("noResponderFor:")
+        guard let m = class_getInstanceMethod(NSResponder.self, sel) else { return }
+        let block: @convention(block) (NSResponder, Selector) -> Void = { _, _ in }
+        method_setImplementation(m, imp_implementationWithBlock(block))
+    }
+
     static func rig() async throws -> Rig {
+        silence()
         UIQAEnv.setUp()
         let app = AppModel(route: Route(.perform), snapshot: true)
         app.library.apply(try UIQALibrary.payload())
@@ -27,20 +37,31 @@ extension UIQA {
     }
 
     /// Wait up to `seconds` for the player to report playing, then hold for `hold` seconds to catch a late pause.
-    static func playsAndStays(_ r: Rig, hold: Double = 1.0) -> Bool {
+    static func playsAndStays(_ r: Rig, hold: Double = 1.0) async -> Bool {
         r.app.player.play(id: r.id)
         let end = Date().addingTimeInterval(5)
-        while !r.app.player.isPlaying && Date() < end { r.h.pump(0.05) }
-        guard r.app.player.isPlaying else { return false }
-        r.h.pump(hold)
+        while !r.app.player.isPlaying && Date() < end { await Self.wait(0.05, r) }
+        guard r.app.player.isPlaying else {
+            let ap = r.app.player.player
+            print("pvp: never started (src \(r.app.player.source ?? "nil"), err \(r.app.player.lastError ?? "-"), tcs \(ap.timeControlStatus.rawValue), rate \(ap.rate), item \(ap.currentItem?.status.rawValue ?? -1) \(ap.currentItem?.error.map { "\($0)" } ?? ""), wait \(ap.reasonForWaitingToPlay?.rawValue ?? "-"), toast \(r.app.toasts.current?.message ?? "none"))")
+            return false
+        }
+        await Self.wait(hold, r)
+        if !r.app.player.isPlaying { print("pvp: started then paused (toast \(r.app.toasts.current?.message ?? "none"))") }
         return r.app.player.isPlaying
+    }
+
+    /// Lets main-actor tasks (the player's load and status hops) run: a nested run loop inside this test doesn't.
+    static func wait(_ seconds: Double, _ r: Rig) async {
+        let end = Date().addingTimeInterval(seconds)
+        repeat { try? await Task.sleep(for: .milliseconds(20)); r.h.pump(0.005) } while Date() < end
     }
 
     @Test func normalPlayerPlaysEverywhereWhilePerformAudioIsOff() async throws {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {
         let m = PerformModel.shared
-        let r = try await rig()
+        let r = try await Self.rig()
         defer { r.app.player.pause(); r.h.close() }
         m.stopAudio()                      // the user pressed Stop Audio
         r.h.pump(0.3)
@@ -49,7 +70,7 @@ extension UIQA {
             r.app.router.go(screen)
             r.h.pump(0.4)
             r.app.toasts.dismiss()
-            #expect(Self.playsAndStays(r), "\(screen): the normal player was paused with Perform's audio off")
+            #expect(await Self.playsAndStays(r), "\(screen): the normal player was paused with Perform's audio off")
             #expect(r.app.toasts.current?.message != PerfS.playerPaused, "\(screen): showed \"\(PerfS.playerPaused)\" with Perform's audio off")
             r.app.player.pause()
             r.h.pump(0.2)
@@ -63,7 +84,7 @@ extension UIQA {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {
         let m = PerformModel.shared
-        let r = try await rig()
+        let r = try await Self.rig()
         defer { r.app.player.pause(); r.h.close(); m.stopAudio() }
         m.startAudio()
         r.h.pump(0.3)
@@ -71,7 +92,8 @@ extension UIQA {
         r.app.router.go(.perform)
         r.h.pump(0.4)
         r.app.player.play(id: r.id)
-        r.h.pump(2.0)
+        await Self.wait(2.0, r)
+        #expect(r.app.player.source != nil, "the player never loaded: this check would pass vacuously")
         #expect(!r.app.player.isPlaying, "the normal player played over live decks")
         }
         }
