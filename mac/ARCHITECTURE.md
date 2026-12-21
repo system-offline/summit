@@ -1,5 +1,11 @@
 # Summit for Mac — native app
 
+> **UI architecture update (2026-12-20, user decision):** hybrid. Everything used during a set — Perform, Lighting,
+> all track lists, all menus, sidebar/top bar/deck strip — is AppKit + Metal/CALayer (native NSMenu, NSTableView,
+> NSTextField, full accessibility). SwiftUI remains for low-frequency screens (Settings, Downloads, sheets, Map, Tree,
+> Discover, Loudness). Reason: predictable frame time; SwiftUI's whole-window layout/diffing caused every lag found.
+> Bar: zero lag, proven by ZeroLagProofTests (see ~/summit-wt/PERF-BRIEF.md).
+
 Decided 2026-12-17: Summit becomes a **native Mac app** (SwiftUI + AppKit + Metal) and the **Android app**
 (Kotlin/Compose, unchanged stack). The Python helper, its web UI and the Windows thin client were retired and deleted on
 2026-12-18 (git history keeps them). Goal: peak smoothness — 120 Hz where the display allows it, no hitches,

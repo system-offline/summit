@@ -74,3 +74,39 @@ private struct UIAnchorProbe: View {
             .onDisappear { if UIAnchors.owners[id] == token { UIAnchors.frames[id] = nil; UIAnchors.owners[id] = nil } }
     }
 }
+
+// MARK: - [appkit] Anchors for AppKit views (the hybrid move: hot screens are AppKit + Metal/CALayer)
+
+/// Names an AppKit view for the UI-test driver, like SwiftUI's `.uiAnchor`: `view.uiAnchor("perf.deck.0")`.
+/// Costs nothing unless UI tests run. Frames are read when a test asks (`UIAnchors.collectAppKit()`), in window
+/// coordinates with a top-left origin, so tests see SwiftUI and AppKit anchors the same way. `ideal` (optional) is the
+/// size the view wants (a label's intrinsic size) so layout tests can tell it was truncated.
+extension NSView {
+    func uiAnchor(_ id: String) {
+        guard UIAnchors.enabled else { return }
+        UIAnchors.appKit[id] = UIAnchors.Weak(view: self)
+    }
+}
+
+extension UIAnchors {
+    struct Weak { weak var view: NSView? }
+    static var appKit: [String: Weak] = [:]
+
+    /// Copies every live, visible AppKit anchor's frame into `frames` (and its fitting size into `ideals`); drops dead
+    /// or hidden ones. The harness calls this before reading frames.
+    static func collectAppKit() {
+        for (id, w) in appKit {
+            guard let v = w.view, let win = v.window, !v.isHiddenOrHasHiddenAncestor else {
+                if w.view == nil { appKit[id] = nil }
+                if frames[id] != nil, owners[id] == nil { frames[id] = nil }
+                continue
+            }
+            let r = v.convert(v.bounds, to: nil)   // window coordinates, bottom-left origin
+            let h = win.contentView?.bounds.height ?? win.frame.height
+            frames[id] = CGRect(x: r.minX, y: h - r.maxY, width: r.width, height: r.height)
+            owners[id] = nil
+            let fit = v.fittingSize
+            if fit.width > 0 { ideals[id] = fit }
+        }
+    }
+}

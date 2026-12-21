@@ -105,6 +105,7 @@ final class UIHost {
 
     /// Run the main run loop (SwiftUI updates, timers, frame drivers) for `seconds`, then force a layout.
     func pump(_ seconds: Double) {
+        defer { UIAnchors.collectAppKit() }   // [appkit] AppKit anchors' frames, like SwiftUI's after layout
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
             RunLoop.main.run(mode: .default, before: min(end, Date().addingTimeInterval(0.01)))
@@ -117,7 +118,7 @@ final class UIHost {
     }
 
     /// Frame of the element tagged `.uiAnchor(id)` (window coordinates, top-left origin); nil = not on screen.
-    func frame(_ id: String) -> CGRect? { UIAnchors.frames[id] }
+    func frame(_ id: String) -> CGRect? { UIAnchors.collectAppKit(); return UIAnchors.frames[id] }
 
     /// Writes what the window shows to a PNG (2x), for before/after screenshots at exact full-screen sizes
     /// (`--snapshot` windows are clamped to the display). Layer-backed Metal views may come out blank.
@@ -140,7 +141,7 @@ final class UIHost {
     }
 
     /// All anchors whose id starts with `prefix`.
-    func frames(prefix: String) -> [String: CGRect] { UIAnchors.frames.filter { $0.key.hasPrefix(prefix) } }
+    func frames(prefix: String) -> [String: CGRect] { UIAnchors.collectAppKit(); return UIAnchors.frames.filter { $0.key.hasPrefix(prefix) } }
 
     /// Layout passes of this window's hosting view while `body` runs (the AppKit requests that caused them are in
     /// `layoutReport()`).

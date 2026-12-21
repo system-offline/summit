@@ -478,7 +478,7 @@ final class UIDriver {
 
     /// A `.uiAnchor` element's frame, waiting up to `timeout` for it to appear.
     func anchor(_ id: String, timeout: Double = 2) async -> CGRect? {
-        await until(timeout) { UIAnchors.frames[id] != nil }
+        await until(timeout) { UIAnchors.collectAppKit(); return UIAnchors.frames[id] != nil }
         return UIAnchors.frames[id]
     }
 
