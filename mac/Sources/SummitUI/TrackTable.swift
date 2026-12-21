@@ -279,7 +279,7 @@ public struct TrackTable: NSViewRepresentable {
             if c != .liked { col.sortDescriptorPrototype = NSSortDescriptor(key: c.rawValue, ascending: true) }
             table.addTableColumn(col)
         }
-        if let autosaveName { table.autosaveName = "TrackTable.\(autosaveName)"; table.autosaveTableColumns = true }
+        if let autosaveName { TrackColumnPrefs.attach(table, name: autosaveName) }
 
         let scroll = FitScrollView()
         scroll.documentView = table
@@ -785,7 +785,10 @@ final class FitScrollView: NSScrollView {
         let total = t.tableColumns.filter { !$0.isHidden }.reduce(0) { $0 + $1.width }
         if abs(w - lastWidth) > 0.5 || abs(total - w) > 1 {
             lastWidth = w
+            // [aklib] Fitting is layout, not a user change: not saved (TrackColumnPrefs).
+            TrackColumnPrefs.fitting = true
             t.sizeToFit()
+            TrackColumnPrefs.fitting = false
         }
     }
 }
@@ -910,6 +913,7 @@ final class LikeCell: NSTableCellView {
         button.isBordered = false
         button.bezelStyle = .regularSquare
         button.imagePosition = .imageOnly
+        button.title = ""   // [aklib] NSButton() is titled "Button": every tooltip / alignment query measured that text
         button.target = self
         button.action = #selector(toggle)
         addSubview(button)
@@ -921,10 +925,14 @@ final class LikeCell: NSTableCellView {
     }
     func configure(liked: Bool, onToggle: @escaping () -> Void) {
         self.onToggle = onToggle
+        // [aklib] Only what changed: a tooltip set re-registers a tracking rect (alignment metrics of the button).
+        guard liked != state else { return }
+        state = liked
         button.image = liked ? Self.on : Self.off
         button.contentTintColor = liked ? NSTokens.sign : NSTokens.faint.withAlphaComponent(0.6)
         button.toolTip = liked ? "Unlike" : "Like"
     }
+    private var state: Bool?
     @objc func toggle() { onToggle?() }
     static let cfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
     static let on = NSImage(systemSymbolName: "heart.fill", accessibilityDescription: "Unlike")?.withSymbolConfiguration(cfg)
@@ -1090,5 +1098,52 @@ struct SummitContextMenuCatcher: NSViewRepresentable {
         if let l = row?.layer { CATransaction.begin(); CATransaction.setDisableActions(true); l.borderWidth = 0; CATransaction.commit() }
         row = nil
         let e = ended; ended = nil; e?()
+    }
+}
+
+/// [aklib] Column widths / order per table, saved in the fast-prefs suite when the user resizes or moves a column.
+/// AppKit's own autosave wrote UserDefaults.standard on every `sizeToFit` (each layout at a new width, rows appearing
+/// while scrolling, a first visit): every defaults observer in the app re-ran (~60 ms on a first Liked visit, frames
+/// dropped mid-scroll). AppKit's saved layout is read once, when a table has no saved layout of its own yet.
+@MainActor public enum TrackColumnPrefs {
+    static let store = UserDefaults(suiteName: (Bundle.main.bundleIdentifier ?? "summit") + ".fastprefs") ?? .standard
+    static var fitting = false
+    private static var observers: [ObjectIdentifier: [NSObjectProtocol]] = [:]
+    static func key(_ name: String) -> String { "tracks.columns.\(name)" }
+
+    static func attach(_ t: NSTableView, name: String) {
+        if store.dictionary(forKey: key(name)) == nil {
+            // Migration: AppKit's autosaved layout (standard defaults), read once, then never written again.
+            t.autosaveName = "TrackTable.\(name)"
+            t.autosaveTableColumns = true
+            t.autosaveTableColumns = false
+            t.autosaveName = nil
+        } else {
+            restore(t, name)
+        }
+        let nc = NotificationCenter.default
+        let save: @Sendable (Notification) -> Void = { [weak t] _ in
+            MainActor.assumeIsolated { if let t, !fitting, !restoring { TrackColumnPrefs.save(t, name) } }
+        }
+        observers[ObjectIdentifier(t)] = [
+            nc.addObserver(forName: NSTableView.columnDidResizeNotification, object: t, queue: nil, using: save),
+            nc.addObserver(forName: NSTableView.columnDidMoveNotification, object: t, queue: nil, using: save),
+        ]
+    }
+    private static var restoring = false
+    static func restore(_ t: NSTableView, _ name: String) {
+        guard let d = store.dictionary(forKey: key(name)) else { return }
+        restoring = true; defer { restoring = false }
+        let widths = d["widths"] as? [String: Double] ?? [:]
+        for (id, w) in widths { t.tableColumn(withIdentifier: .init(id))?.width = w }
+        for (i, id) in (d["order"] as? [String] ?? []).enumerated() where i < t.numberOfColumns {
+            let cur = t.column(withIdentifier: .init(id))
+            if cur >= 0, cur != i { t.moveColumn(cur, toColumn: i) }
+        }
+    }
+    static func save(_ t: NSTableView, _ name: String) {
+        let cols = t.tableColumns
+        store.set(["order": cols.map(\.identifier.rawValue),
+                   "widths": Dictionary(uniqueKeysWithValues: cols.map { ($0.identifier.rawValue, Double($0.width)) })], forKey: key(name))
     }
 }

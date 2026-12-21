@@ -496,8 +496,8 @@ import SwiftUI
     let buildLine = ShellLine()
     var tagHost: PLHostingView?
     let tagDivider = PLDividerView()
-    private var tagOpen = UserDefaults.standard.bool(forKey: TagPanelPrefs.openKey)
-    private var tagWidth = UserDefaults.standard.object(forKey: TagPanelPrefs.widthKey) as? Double ?? TagPanelPrefs.defaultWidth
+    private var tagOpen = TagPanelPrefs.state.open   // [aklib] tag panel prefs live in FastPrefs (TagPanelPrefs.state)
+    private var tagWidth = TagPanelPrefs.state.width
     private var liveTag: Double?
     private var showTags = BrowseModel.shared.showTags
 
@@ -543,7 +543,7 @@ import SwiftUI
         tagDivider.defaultWidth = TagPanelPrefs.defaultWidth
         tagDivider.width = { [weak self] in Double(self?.tagPanelWidth ?? 280) }
         tagDivider.setLive = { [weak self] w in self?.liveTag = w; self?.needsLayout = true }
-        tagDivider.commit = { [weak self] w in self?.liveTag = nil; UserDefaults.standard.set(w, forKey: TagPanelPrefs.widthKey) }
+        tagDivider.commit = { [weak self] w in self?.liveTag = nil; TagPanelPrefs.state.width = w }
         tagDivider.setAccessibilityLabel(TagPanelS.toggleHelp)
         tagDivider.uiAnchor("tagpanel.divider")
         addSubview(tagDivider)
@@ -646,8 +646,8 @@ import SwiftUI
     func playingChanged() { if mode == .playlist { updateTable() } }
 
     func defaultsChanged() {
-        let open = UserDefaults.standard.bool(forKey: TagPanelPrefs.openKey)
-        let w = UserDefaults.standard.object(forKey: TagPanelPrefs.widthKey) as? Double ?? TagPanelPrefs.defaultWidth
+        let open = TagPanelPrefs.state.open
+        let w = TagPanelPrefs.state.width
         if open != tagOpen || w != tagWidth {
             tagOpen = open; tagWidth = w
             tagButton.active = open
