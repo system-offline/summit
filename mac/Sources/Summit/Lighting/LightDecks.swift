@@ -193,30 +193,38 @@ struct LightBrowser: View {
 /// in a detached window while Perform closes in the main one).
 struct LightDisplayLinkHost: NSViewRepresentable {
     func makeNSView(context: Context) -> HostView { HostView() }
-    func updateNSView(_ v: HostView, context: Context) {}
+    /// [fixedlayout] Lighting kept alive behind another screen: no 4 Hz claim timer, and the link let go.
+    func updateNSView(_ v: HostView, context: Context) { v.setActive(context.environment.screenActive) }
 
     final class HostView: NSView {
         private var attached = false
         private var timer: Timer?
+        private var active = true
+        func setActive(_ on: Bool) {
+            guard on != active else { return }
+            active = on
+            MainActor.assumeIsolated { reconcile() }
+        }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            MainActor.assumeIsolated {
-                timer?.invalidate(); timer = nil
-                if window != nil {
-                    claimIfFree()
-                    let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.claimIfFree() } }
-                    RunLoop.main.add(t, forMode: .common)
-                    timer = t
-                } else if attached {
-                    attached = false
-                    // Only let go of the link if it's still ours (Perform may have taken it in its own window).
-                    if PerformModel.shared.drivingView === self { PerformModel.shared.detachDisplay() }
-                }
+            MainActor.assumeIsolated { reconcile() }
+        }
+        @MainActor private func reconcile() {
+            timer?.invalidate(); timer = nil
+            if window != nil && active {
+                claimIfFree()
+                let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.claimIfFree() } }
+                RunLoop.main.add(t, forMode: .common)
+                timer = t
+            } else if attached {
+                attached = false
+                // Only let go of the link if it's still ours (Perform may have taken it in its own window).
+                if PerformModel.shared.drivingView === self { PerformModel.shared.detachDisplay() }
             }
         }
         @MainActor private func claimIfFree() {
             let m = PerformModel.shared
-            guard window != nil, m.engine != nil, !m.isDriving || m.drivingView == nil else { return }
+            guard window != nil, active, m.engine != nil, !m.isDriving || m.drivingView == nil else { return }
             m.attachDisplay(self)
             attached = true
         }

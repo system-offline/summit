@@ -14,6 +14,7 @@ struct FlatBar: View {
     var height: CGFloat = 4
     var indeterminate = false
     @State private var phase: CGFloat = -0.3
+    @Environment(\.screenActive) private var active
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
@@ -21,7 +22,10 @@ struct FlatBar: View {
                 if indeterminate {
                     Rectangle().fill(color).frame(width: g.size.width * 0.3)
                         .offset(x: g.size.width * phase)
-                        .onAppear { withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) { phase = 1 } }
+                        .onChange(of: active, initial: true) { _, on in   // [fixedlayout] no 120 Hz sweep behind another screen (kept alive)
+                            if on { withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) { phase = 1 } }
+                            else { var t = Transaction(); t.disablesAnimations = true; withTransaction(t) { phase = -0.3 } }
+                        }
                 } else {
                     Rectangle().fill(color).frame(width: g.size.width * max(0, min(1, value)))
                         .shadow(color: color.opacity(0.5), radius: height > 6 ? 6 : 0)

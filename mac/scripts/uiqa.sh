@@ -1,7 +1,11 @@
 #!/bin/bash
 # UI QA: real screens hosted at exact full-screen sizes (layout, overlap, idle CPU, frame rate). See mac/TESTING.md.
 # Runs on its own (not inside the plain `swift test`): it measures the app's main thread.
-#   scripts/uiqa.sh [--scratch-path .build-x] [--filter Suite|Other] [--skip Suite]
+#   scripts/uiqa.sh [--scratch-path .build-x] [--filter Suite|Other] [--skip Suite] [--optimized]
+#
+# --optimized (or SUMMIT_UIQA_OPT=1): build the app and the tests with the release configuration (-O, whole module)
+# plus -enable-testing so @testable imports still work, as the timing gates must (perf gates run on the optimized
+# build, not debug). Same scratch path: the release objects live next to the debug ones (.build-x/…/release).
 #
 # Build once, then run the suites in several test processes at once (shards), and the CPU / frame-rate suite
 # (IdleBudgetTests) alone afterwards, so it measures an otherwise idle machine. With --filter / --skip: one process.
@@ -14,25 +18,27 @@
 # so agents' runs and the release train used to change each other's remembered sidebar / panel widths mid-test.
 # The test helper is started through a uniquely named symlink: the domain is the process name. Removed afterwards.
 cd "$(dirname "$0")/.." || exit 1
-scratch=(); sel=(); skips=(); extra=()
+scratch=(); sel=(); skips=(); extra=(); conf=()
+[ "${SUMMIT_UIQA_OPT:-}" = 1 ] && conf=(-c release -Xswiftc -enable-testing)
 while [ $# -gt 0 ]; do
   case "$1" in
     --scratch-path) scratch=(--scratch-path "$2"); shift 2 ;;
     --scratch-path=*) scratch=(--scratch-path "${1#*=}"); shift ;;
     --filter) sel+=("$1" "$2"); shift 2 ;;
     --skip) skips+=("$1" "$2"); shift 2 ;;   # applies to every shard (the release train skips known-flaky tests)
+    --optimized) conf=(-c release -Xswiftc -enable-testing); shift ;;
     --parallel|--no-parallel) shift ;;   # each process runs its suites one at a time anyway (UIQA is .serialized)
     *) extra+=("$1"); shift ;;
   esac
 done
 
 blog=$(mktemp "${TMPDIR:-/tmp}/summit-uiqa-build.XXXXXX")
-if ! swift build --build-tests "${scratch[@]}" > "$blog" 2>&1; then
+if ! swift build --build-tests "${conf[@]}" "${scratch[@]}" > "$blog" 2>&1; then
   grep -E "error:" "$blog" | head -40; rm -f "$blog"
   echo "uiqa: build failed" >&2; exit 1
 fi
 rm -f "$blog"
-bin="$(swift build --show-bin-path "${scratch[@]}")/SummitPackageTests.xctest/Contents/MacOS/SummitPackageTests"
+bin="$(swift build --show-bin-path "${conf[@]}" "${scratch[@]}")/SummitPackageTests.xctest/Contents/MacOS/SummitPackageTests"
 helper="$(dirname "$(xcrun --find swift)")/../libexec/swift/pm/swiftpm-testing-helper"
 [ -x "$bin" ] && [ -x "$helper" ] || { echo "uiqa: no test bundle ($bin) or testing helper ($helper)" >&2; exit 1; }
 

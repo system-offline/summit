@@ -39,7 +39,7 @@ struct TreeScreen: View {
             }
             .animation(Tokens.smooth, value: showPl)
         }
-        .onAppear {
+        .onScreenShown {   // [fixedlayout] kept alive: every revisit
             PlaylistsLookup.store = store
             tree.sync(with: library)
             consumeParam()

@@ -53,8 +53,8 @@ struct SVPVideosView: View {
             }
         }
         .background(Tokens.bg)
-        .onAppear { q.attach(app); q.refreshFilms(); q.visible = true }
-        .onDisappear { q.visible = false }
+        .onScreenShown { q.attach(app); q.refreshFilms(); q.visible = true }   // [fixedlayout] kept alive
+        .onScreenHidden { q.visible = false }
         .overlay {
             if LightModel.isSnapshot, let ids = q.sheetIDs {
                 ZStack { Color.black.opacity(0.5); SVPMakeSheet(ids: ids).overlay(Rectangle().stroke(Tokens.line)) }
@@ -344,7 +344,7 @@ struct SVPPlayerPane: View {
         }
         .onAppear { load() }
         .onChange(of: film.id) { _, _ in load() }
-        .onDisappear { player.pause() }
+        .onScreenHidden { player.pause() }
     }
 
     private func load() {

@@ -31,11 +31,11 @@ struct SettingsScreen: View {
                 .padding(.horizontal, Tokens.s8).padding(.vertical, Tokens.s6)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
-            .onAppear { scroll(proxy, router.route.param) }
+            .onScreenShown { scroll(proxy, router.route.param) }   // [fixedlayout] kept alive: every revisit
             .onChange(of: router.route.param) { _, p in scroll(proxy, p) }
         }
         .background(Tokens.bg)
-        .task {
+        .screenTask {   // [fixedlayout] only while shown (kept alive)
             m.start()
             // Pairing list / code refresh every 10 s while Settings is open.
             while !Task.isCancelled {

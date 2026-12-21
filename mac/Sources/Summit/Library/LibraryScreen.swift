@@ -35,7 +35,7 @@ struct LibraryView: View {
             Hairline()
             TagPanelSplit(ids: Array(currentSelection)) { listArea(tab) }   // [tagpanel]
         }
-        .onAppear { applyRoute(router.route.param); visited.insert(tab) }
+        .onScreenShown { applyRoute(router.route.param); visited.insert(tab) }   // [fixedlayout] kept alive: every revisit
         .task { if LibraryBench.enabled { await LibraryBench.run(router: router) } }
         .onChange(of: router.route) { _, r in if r.screen == .library || r.screen == .liked { applyRoute(r.param) } }
         .onChange(of: tab) { _, t in
@@ -400,7 +400,7 @@ struct SelectionBar: View {
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .buttonStyle(FlatButtonStyle(.primary, compact: true))
                 FlatButton(L("clearSel"), kind: .ghost, compact: true) { selection = [] }
-                    .keyboardShortcut(.cancelAction).tip(L("clearSel"), key: "Esc")
+                    .screenShortcut(.cancelAction).tip(L("clearSel"), key: "Esc")   // [fixedlayout] not while hidden
             }
             .padding(.horizontal, Tokens.s4).frame(height: 38)
         }
