@@ -2,6 +2,13 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 25 · 2026-12-20 · 4baeb85
+- **Built for big rigs:** the audio engine and lighting now run up to 8 decks (the app still shows 2 or 4). At full worst-case load on all 8 (stems, key lock, sync, EQ and filter moving, colour FX, reverb, echo and pad FX) an audio cycle takes 0.2 ms on average and 0.28 ms in the worst 1 %: about a tenth of the real-time limit. Key lock spreads its heavy work across decks so their bursts never land together (no added latency). The audio thread never allocates memory or waits on a lock, and tests now guard that.
+- **Lighting output is real-time:** DMX frames run at audio-thread priority with no allocations or waiting; timing jitter under full load dropped from 4.6 ms to 0.03 ms. Theme switches and CDJ (Pro DJ Link) following no longer do any slow work on the lighting thread. A 70 ms screen hitch while Beat FX ran on the Lighting screen is gone.
+- **Faster screens:** coming back to Perform keeps it alive instead of rebuilding it (about half the time it used to take), and the 2↔4 deck switch is about twice as fast. Sorting and typing in very large libraries run in the background.
+- **Background work stays in the background:** analysis and stem separation run at background priority, and batch stem separation waits while a deck is playing ("waits for decks"); a deck's own Prepare stems still runs.
+- **Reliable tests, faster releases:** each UI test run gets its own private settings and the suite runs in parallel (about 5 minutes instead of 13); a freeze detector checks every screen.
+
 ## Release 24 · 2026-12-20 · 78a6ade
 - **Colour sets for the night:** on the Lighting toolbar, Colours picks a set and each chip is a theme (⌥⌘1–6): say green for the first half hour, then blue, then red. A theme change fades over 2 bars and never goes dark; white is always allowed for strobes and hits. Each theme's version of a show is made ahead of time, so switching costs nothing while you play. "Edit colour sets…" builds your own; the Generate sheet can generate with a set. With no set chosen, the lights are exactly as before.
 - **Pixel effects Off means off:** the bars stay one colour per bar, with no per-pixel sweeps (regenerate a show to get it).
