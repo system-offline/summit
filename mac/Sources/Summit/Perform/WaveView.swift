@@ -86,6 +86,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
             updateScale()
         } else {
             model?.removeSink(self)
+            PerformWaveClock.shared.release(ObjectIdentifier(self))   // [wavesmooth]
         }
     }
 
@@ -115,25 +116,45 @@ final class PerformWaveView: NSView, PerformFrameSink {
     func render(_ m: PerformModel) {
         if offscreen { needsDisplay = true; return }
         guard let r = renderer, let l = metalLayer, bounds.width > 1, bounds.height > 1 else { return }
+        // [wavesmooth] A playing zoomed lane scrolls on the waveform clock's own display link (off the main thread), so a
+        // busy main run-loop pass can't hold a frame on screen: here it only hands over what to draw.
+        let clock = PerformWaveClock.shared
+        if kind == .zoom, clock.enabled, let f = m.frame?.deck(deck), f.isPlaying, !f.scratching, let e = m.engineForGrid {
+            clock.post(id: ObjectIdentifier(self), view: self, engine: e, layer: l, state: state, input: input(m), size: l.drawableSize)
+            lastSig = []
+            return
+        }
+        if kind == .zoom { clock.release(ObjectIdentifier(self)) }
         let sig = signature(m)
         if sig == lastSig { return }
-        // Never block the main thread: drawing (nextDrawable + encode) happens on the render queue; if it's still
-        // busy with the previous frame of this view, skip this one.
         let stats = PerformWaveStats.active   // [perfwave] nil in the app
-        if inflight.wait(timeout: .now()) == .timedOut { stats?.skip(); return }
+        let trace = kind == .zoom ? PerformWaveTrace.active : nil   // [wavesmooth] nil in the app
+        if inflight.wait(timeout: .now()) == .timedOut { stats?.skip(); trace?.skip(deck); return }
         lastSig = sig
-        let inp = input(m)
-        let size = l.drawableSize
-        let st = state
-        let queued = stats == nil ? 0 : CACurrentMediaTime()
+        let tRaw = trace == nil ? 0 : (m.frame?.deck(deck).position(at: m.time) ?? 0)
         nonisolated(unsafe) let layer = l
-        // [crashaudit] No `self` on the render queue: a strong `self` there could make it the last owner of this NSView
+        Self.submit(r, layer: layer, state: state, input: input(m), size: l.drawableSize, target: m.time, raw: tRaw, stats: stats, trace: trace)
+    }
+
+    /// Draw one frame on the lane's render queue (`state.inflight` already taken). Main thread or the waveform clock.
+    nonisolated static func submit(_ r: PerformWaveRenderer, layer: CAMetalLayer, state st: WaveRenderState, input inp: WaveInput,
+                                   size: CGSize, target tTarget: Double, raw tRaw: Double, stats: PerformWaveStats?, trace: PerformWaveTrace?) {
+        // Never block the main thread: drawing (nextDrawable + encode) happens on the render queue; if it's still
+        // busy with the previous frame of this view, the caller skipped this one.
+        let queued = stats == nil ? 0 : CACurrentMediaTime()
+        nonisolated(unsafe) let layer = layer
+        // [crashaudit] No view on the render queue: a strong view there could make it the last owner of this NSView
         // when the deck leaves the window mid-frame, and NSView must not be deallocated off the main thread.
         st.queue.async {
             let started = stats == nil ? 0 : CACurrentMediaTime()
             guard let drawable = layer.nextDrawable(), let cb = r.queue.makeCommandBuffer() else { st.inflightSignal(); return }
             let got = stats == nil ? 0 : CACurrentMediaTime()
             Self.encode(r, inp, st, cb: cb, target: drawable.texture, size: size)
+            if let trace {
+                let rec = PerformWaveTrace.Frame(deck: inp.deck, target: tTarget, ph: inp.ph, raw: tRaw,
+                                                 px: inp.ph / (inp.zoom / Double(size.width)), presented: 0)
+                drawable.addPresentedHandler { d in trace.add(rec, presented: d.presentedTime) }
+            }
             cb.present(drawable)
             if let stats {
                 let encoded = CACurrentMediaTime()
@@ -561,6 +582,24 @@ final class WaveRenderState: @unchecked Sendable {
     /// [perfwave] This view's render queue (a drawable wait here never holds up another lane).
     let queue = DispatchQueue(label: "perform.waveform", qos: .userInteractive)
     func inflightSignal() { inflight.signal() }
+}
+
+/// [wavesmooth] What each zoomed waveform frame showed and when it reached the glass (real-window smoothness tests;
+/// `PerformWaveTrace.active`, nil in the app: no cost). Per presented frame: the display-link target time the frame was
+/// computed for, the smoothed playhead it drew, the engine's unsmoothed position at that time, the scroll offset in
+/// drawable pixels, and `MTLDrawable.presentedTime` (0 = never shown).
+final class PerformWaveTrace: @unchecked Sendable {
+    nonisolated(unsafe) static var active: PerformWaveTrace?
+    struct Frame: Sendable {
+        var deck: Int
+        var target, ph, raw, px, presented: Double
+    }
+    private let lock = NSLock()
+    private var frames: [Frame] = []
+    private var skips = [Int](repeating: 0, count: 8)
+    func add(_ f: Frame, presented: Double) { var f = f; f.presented = presented; lock.lock(); frames.append(f); lock.unlock() }
+    func skip(_ deck: Int) { lock.lock(); if deck < skips.count { skips[deck] += 1 }; lock.unlock() }
+    func read() -> (frames: [Frame], skips: [Int]) { lock.lock(); defer { lock.unlock() }; return (frames, skips) }
 }
 
 /// [perfwave] Waveform frame timing for the budget tests (`PerformWaveStats.active`; nil in the app: no cost). Per

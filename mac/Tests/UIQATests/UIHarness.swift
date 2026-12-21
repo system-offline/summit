@@ -48,7 +48,17 @@ final class UIHost {
     /// [uifuzz] Put the (invisible, click-through) window at the top-left of the main display instead of far off screen:
     /// AppKit keeps popovers and menus on a screen, so a popup test needs the window where a full-screen window is.
     static var onScreen = false
+    /// [wavesmooth] A truly visible window on the built-in display (above other windows, still click-through): only
+    /// then does the compositor present its drawables on the display's real vsync, which a smoothness test needs.
+    static var visible = false
+    /// The built-in display (ProMotion on the user's 14" MacBook Pro); nil without one.
+    static var builtInScreen: NSScreen? {
+        NSScreen.screens.first { s in
+            (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber).map { CGDisplayIsBuiltin($0.uint32Value) != 0 } ?? false
+        }
+    }
     static func origin(for s: CGSize) -> CGPoint {
+        if visible, let d = builtInScreen?.frame { return CGPoint(x: d.minX, y: d.maxY - s.height) }
         guard onScreen, let d = NSScreen.screens.first?.frame else { return CGPoint(x: -30000, y: -30000) }
         return CGPoint(x: d.minX, y: d.maxY - s.height)
     }
@@ -80,7 +90,8 @@ final class UIHost {
         w.isReleasedWhenClosed = false
         w.appearance = NSAppearance(named: .darkAqua)
         w.backgroundColor = NSTokens.bg
-        w.alphaValue = 0                      // never visible, never takes the user's clicks
+        w.alphaValue = Self.visible ? 1 : 0   // never visible (unless a smoothness test asks), never takes the user's clicks
+        if Self.visible { w.level = .floating }
         w.ignoresMouseEvents = true
         let h = UICountingHost(rootView: AnyView(content()))
         h.sizingOptions = []                  // the window decides the size, not the content
