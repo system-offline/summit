@@ -80,7 +80,7 @@ else
   shardB='LightingLayoutTests|LightingPanelTests|LightingListenBarTests|LightingShots|FullScreenLayoutTests'
   shardC='PerformLayoutTests|ScreenStressTests'
   # Timing / CPU budgets run alone after the shards, on an otherwise idle machine.
-  alone='IdleBudgetTests|ResponsivenessTests|LightingBudgetTests|DeckSwitchTests|WaveFrameBudgetTests'
+  alone='IdleBudgetTests|ResponsivenessTests|LightingBudgetTests|DeckSwitchTests|WaveFrameBudgetTests|ZeroLagProofTests'
   lint='UILint|UIFuzz'   # both turn accessibility on process-wide
   pids=(); shards=(a b c rest lint)
   for s in "${shards[@]}"; do names+=("summit-uiqa-$$-$s"); done

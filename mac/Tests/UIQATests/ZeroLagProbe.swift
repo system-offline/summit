@@ -42,9 +42,17 @@ final class ZLProbe: NSObject {
 
     static func threadCPU() -> Double { var t = timespec(); clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return Double(t.tv_sec) + Double(t.tv_nsec) / 1e9 }
 
-    init?(view: NSView, hz: Int) {
+    /// Hidden mode (the invisible harness window, no display link, no glass): a 120 Hz timer plays the display cycle
+    /// (`displayIfNeeded` + `CATransaction.flush`, what AppKit does for a visible window); intervals are between frame
+    /// ticks the main thread served, latency is input → that frame's commit.
+    let hidden: Bool
+    private var hiddenTimer: Timer?
+    private weak var hiddenWindow: NSWindow?
+
+    init?(view: NSView, hz: Int, hidden: Bool = false) {
         guard let d = MTLCreateSystemDefaultDevice(), let q = d.makeCommandQueue(), let host = view.layer else { return nil }
         device = d; queue = q
+        self.hidden = hidden
         period = 1.0 / Double(hz)
         super.init()
         layer.device = d
@@ -68,14 +76,37 @@ final class ZLProbe: NSObject {
         }
         observer = o
         CFRunLoopAddObserver(CFRunLoopGetMain(), o, .commonModes)
+        lastCPU = Self.threadCPU()
+        if hidden {
+            hiddenWindow = view.window
+            let t = Timer(timeInterval: period, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.hiddenTick() } }
+            t.tolerance = 0
+            RunLoop.main.add(t, forMode: .common)
+            hiddenTimer = t
+            return
+        }
         let l = view.displayLink(target: self, selector: #selector(tick(_:)))
         l.preferredFrameRateRange = CAFrameRateRange(minimum: Float(hz), maximum: Float(hz), preferred: Float(hz))
         l.add(to: .main, forMode: .common)
         link = l
+    }
+
+    private func hiddenTick() {
+        let now = CACurrentMediaTime()
+        let cpu = Self.threadCPU()
+        ticks.append((now, (cpu - lastCPU) * 1000))
+        let inputs = pending.filter { $0 < drainedAt }
+        pending.removeAll { $0 < drainedAt }
+        hiddenWindow?.displayIfNeeded()
+        CATransaction.flush()
+        let end = CACurrentMediaTime()
         lastCPU = Self.threadCPU()
+        for p in inputs { frameLatency.append((p, end)) }
+        lock.withLock { _presented.append(Sample(tick: now, at: now)) }
     }
 
     func stop() {
+        hiddenTimer?.invalidate(); hiddenTimer = nil
         link?.invalidate(); link = nil
         if let o = observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), o, .commonModes) }
         observer = nil
@@ -139,7 +170,9 @@ final class ZLProbe: NSObject {
     /// Everything measured in [t0, t1].
     func window(_ t0: Double, _ t1: Double) -> Window {
         let (pres, lost, lat) = lock.withLock { (_presented, _lost, _latency) }
-        let ps = pres.filter { $0.tick >= t0 && $0.tick <= t1 }.map(\.at).sorted()
+        // The last frame before the window too: a hang that starts with the input is the gap from that frame.
+        let before = pres.filter { $0.tick < t0 }.max { $0.at < $1.at }.map { [$0.at] } ?? []
+        let ps = before + pres.filter { $0.tick >= t0 && $0.tick <= t1 }.map(\.at).sorted()
         var iv: [Double] = []
         for i in ps.indices.dropFirst() { iv.append((ps[i] - ps[i - 1]) * 1000) }
         let dropped = iv.reduce(0) { $0 + max(0, Int(($1 / (period * 1000)).rounded()) - 1) }
@@ -148,12 +181,20 @@ final class ZLProbe: NSObject {
         return Window(intervals: iv, dropped: dropped,
                       lost: lost.filter { $0 >= t0 && $0 <= t1 }.count,
                       latency: l, glass: g, backlog: noDrawable.filter { $0 >= t0 && $0 <= t1 }.count, cpuPerFrame: ticks.filter { $0.t >= t0 && $0.t <= t1 }.map(\.cpuMs),
-                      passes: passes.filter { $0.start >= t0 && $0.start <= t1 }.map(\.ms), frames: ps.count)
+                      passes: passes.filter { $0.start >= t0 && $0.start <= t1 }.map(\.ms), frames: ps.count - before.count)
     }
 
     /// First presented frame at or after `t` (for "menu open → on glass").
     func firstPresented(after t: Double) -> Double? {
         lock.withLock { _presented.first { $0.tick >= t }?.at }
+    }
+
+    /// Presented-frame intervals (ms) with their times, for the report's graphs.
+    func series(_ t0: Double, _ t1: Double) -> [Double] {
+        let all = lock.withLock { _presented }
+        let before = all.filter { $0.tick < t0 }.max { $0.at < $1.at }.map { [$0.at] } ?? []
+        let ps = before + all.filter { $0.tick >= t0 && $0.tick <= t1 }.map(\.at).sorted()
+        return ps.indices.dropFirst().map { (ps[$0] - ps[$0 - 1]) * 1000 }
     }
 }
 
@@ -246,6 +287,11 @@ final class ZLDriver {
         cg.location = CGPoint(x: sp.x, y: primaryH - sp.y)
         cg.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.windowNumber))
         cg.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.windowNumber))
+        guard let e = NSEvent(cgEvent: cg) else { return nil }
+        if e.window != nil { return e }
+        // No window: `locationInWindow` is the event's screen location, and `post` sends it to the window directly.
+        let b = base(p)
+        cg.location = CGPoint(x: b.x, y: primaryH - b.y)
         return NSEvent(cgEvent: cg)
     }
 
