@@ -346,7 +346,10 @@ final class PerformModel {
     /// Start the engine if it isn't running (first visit; Start audio; loading a track).
     func startAudio() {
         guard engine == nil else { return }
-        let null = Self.isSnapshot || ProcessInfo.processInfo.environment["SUMMIT_PERFORM_OUTPUT"] == "null"
+        // [int] UI QA (SUMMIT_UIQA) never opens the real device, whatever launched it (uiqa.sh, a hunt, a bare test
+        // binary): opening and closing the default output pops on the user's speakers.
+        let env = ProcessInfo.processInfo.environment
+        let null = Self.isSnapshot || env["SUMMIT_PERFORM_OUTPUT"] == "null" || env["SUMMIT_UIQA"] != nil
         do {
             let e = try Engine(null ? .null : Engine.Config())
             engine = e
