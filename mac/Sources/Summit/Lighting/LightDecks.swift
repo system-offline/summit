@@ -158,8 +158,7 @@ struct LightBrowser: View {
             HStack(spacing: Tokens.s2) {
                 Image(systemName: "music.note.list").font(.system(size: 11)).foregroundStyle(Tokens.muted)
                 // [aklight] native pull-down; the playlists are listed (and sorted) only when it opens
-                LNativePopUp(title: sourceTitle, font: Typo.nsBody(12, weight: .medium), color: .labelColor,
-                             help: L("light.br.src.help", en: "Browse a playlist"), items: {
+                LNativePopUp(title: sourceTitle, help: L("light.br.src.help", en: "Browse a playlist"), items: {
                     let st = state
                     return [LMenu.item(L("light.br.all", en: "All tracks")) { st.source = .all },
                             LMenu.item(L("light.br.liked", en: "Liked")) { st.source = .liked }, LMenu.divider]

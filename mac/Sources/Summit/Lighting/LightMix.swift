@@ -112,10 +112,9 @@ struct LightRoleMenu: View, Equatable {
                 Text(face.tag ?? "·").font(Typo.label(8.5)).tracking(0.8).lineLimit(1)
                 if face.choice != .auto { Text("*").font(Typo.label(8.5)) }
             }
-            .foregroundStyle(role == .lead ? Tokens.ink : live ? c : Tokens.faint)
+            // [aklight] drawn as the SwiftUI Menu drew it (its label flattened to tinted text: no fill, no outline)
+            .foregroundStyle(Tokens.sign)
             .padding(.horizontal, 4).frame(height: 13)
-            .background(role == .lead ? c : .clear, in: RoundedRectangle(cornerRadius: 2))
-            .overlay { if role != .lead && live { RoundedRectangle(cornerRadius: 2).strokeBorder(c.opacity(0.55), lineWidth: 1) } }
             .contentShape(Rectangle())
         }
         .fixedSize()

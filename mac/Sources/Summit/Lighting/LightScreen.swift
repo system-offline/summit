@@ -127,6 +127,7 @@ struct LightScreen: View {
             m.attach(app)
             SVPQueue.shared.attach(app)   // [video]
             m.screenAppeared()
+            LightShowsSort.shared.prepare(app.library.tracks)   // [aklight] the Light shows tab's order, off the main thread
             if LightModel.isSnapshot { snapshotSetup() }
         }
         .onScreenHidden { m.screenDisappeared() }
@@ -204,7 +205,7 @@ struct LightControlBar: View {
 
     /// [perf] Ideal width of each row variant (pt), i.e. what ViewThatFits measured. Locked by
     /// `LightingBudgetTests.controlBarVariantWidths` (it measures the real rows and fails if one no longer fits here).
-    static let needs: [Fit: CGFloat] = [.full: 1392, .medium: 1141, .compact: 904, .tight: 836]
+    static let needs: [Fit: CGFloat] = [.full: 1398, .medium: 1141, .compact: 904, .tight: 836]
 
     /// [perf] The widest variant that fits a row `rowWidth` wide; nil = the two-row layout.
     static func fit(rowWidth: CGFloat) -> Fit? {
@@ -332,8 +333,7 @@ struct LightControlBar: View {
 
     /// [aklight] native pull-down (LNativePopUp), sized for the widest choice so picking another one doesn't move the row
     private var autoloopMenu: some View {
-        LNativePopUp(title: autoloopTitle, color: .labelColor,
-                     sizedFor: ([nil] + m.autoloops.map(Optional.some)).map { a in
+        LNativePopUp(title: autoloopTitle, sizedFor: ([nil] + m.autoloops.map(Optional.some)).map { a in
                          L("light.autoloop", en: "Without a show: {a}", ["a": a.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark")])
                      },
                      help: L("light.autoloop.help", en: "What tracks without a light show get: a beat-locked autoloop, or dark"),
@@ -351,7 +351,7 @@ struct LightControlBar: View {
     /// Narrower rows: what didn't fit, in one menu.
     private var moreMenu: some View {
         LMenuButton(items: { [LMenu.header(L("light.autoloop.section", en: "Tracks without a show"))] + autoloopNSItems }) {
-            Image(systemName: "ellipsis.circle").font(.system(size: 13)).foregroundStyle(Tokens.muted)
+            Image(systemName: "ellipsis.circle").font(.system(size: 13)).foregroundStyle(Tokens.sign)   // [aklight] tinted, as SwiftUI's Menu drew it
         }
         .fixedSize()
         .help(autoloopTitle)
@@ -369,7 +369,7 @@ struct LightOutputMenu: View {
         HStack(spacing: Tokens.s2) {
             Text(L("light.output", en: "Output")).labelStyle(10).fixedSize()
             // [aklight] native pull-down; items built when it opens
-            LNativePopUp(title: outputTitle, font: Typo.nsBody(12, weight: .medium), color: .labelColor, help: outputHelp, items: { outputItems })
+            LNativePopUp(title: outputTitle, help: outputHelp, items: { outputItems })
                 .fixedSize()
             Circle().fill(dotColor).frame(width: 7, height: 7).shadow(color: dotColor, radius: 3).help(outputHelp)
             controlOneState

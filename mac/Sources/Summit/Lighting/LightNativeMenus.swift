@@ -11,8 +11,10 @@ import SwiftUI
 /// SwiftUI's `.menuStyle(.borderlessButton)` Menu.
 struct LNativePopUp: NSViewRepresentable {
     let title: String
-    var font: NSFont = Typo.nsBody(11)
-    var color: NSColor = NSTokens.text
+    /// SwiftUI's borderless Menu drew its label in the system font at the control's size, in the app's tint (it
+    /// ignored the label's own font and colour): the same here, so the controls look as before.
+    var font: NSFont = .systemFont(ofSize: NSFont.systemFontSize)
+    var color: NSColor = NSTokens.sign
     var indicator = true
     /// Titles the button reserves room for (the widest), so choosing another one doesn't move the row.
     var sizedFor: [String] = []
@@ -38,6 +40,7 @@ struct LNativePopUp: NSViewRepresentable {
     private func update(_ b: LPopUpButton) {
         b.build = items
         (b.cell as? NSPopUpButtonCell)?.arrowPosition = indicator ? .arrowAtBottom : .noArrow
+        b.contentTintColor = color
         b.set(title: title, font: font, color: color, sizedFor: sizedFor, symbol: symbol)
         if b.toolTip != help { b.toolTip = help }
         b.setAccessibilityLabel(accessibilityLabel ?? title)

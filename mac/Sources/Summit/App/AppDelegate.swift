@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let t0 = Date()
         SummitFonts.register()
         LayoutTrace.startIfRequested()   // [uifix] SUMMIT_LAYOUT_TRACE=1: who asks for layout
+        VizRenderer.prewarmInBackground()   // [aklight] the lighting stage's shaders, off the main thread (first Lighting visit)
         if ProcessInfo.processInfo.environment["SUMMIT_FRAME_TIMER"] != nil { FrameDriver.useTimer = true }   // [uifix] perf runs with the window hidden
         KitText.localize = { key, en, vars in L(key, en: en, vars) }
         snapshot = SnapshotOptions.parse(CommandLine.arguments)

@@ -257,8 +257,7 @@ struct LColorSetControl: View {
                 Text(L("cs.colours", en: "Colours")).labelStyle(11, color: cs.activeSet.isEmpty ? Tokens.muted : Tokens.hi).fixedSize()
             }
             // [aklight] native pull-down; items built when it opens
-            LNativePopUp(title: Self.short(cs.currentSet?.name ?? L("cs.noneS", en: "None"), nameChars), color: .labelColor,
-                         accessibilityLabel: L("cs.colours", en: "Colours"),
+            LNativePopUp(title: Self.short(cs.currentSet?.name ?? L("cs.noneS", en: "None"), nameChars), accessibilityLabel: L("cs.colours", en: "Colours"),
                          items: {
                              let cs = LColorSets.shared
                              var r = [LMenu.item((cs.activeSet.isEmpty ? "✓  " : "    ") + L("cs.none", en: "None: each show's own colours")) { cs.choose(nil) }]

@@ -357,8 +357,7 @@ struct LightSourceMenu: View {
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         // [aklight] native pull-down; the inline picker's choices are checkmarked items
-        LNativePopUp(title: L("light.follow", en: "Follow: {s}", ["s": LightNames.source(m.source)]), color: NSTokens.text,
-                     items: {
+        LNativePopUp(title: L("light.follow", en: "Follow: {s}", ["s": LightNames.source(m.source)]), items: {
                          [Lighting.Source.engine, .prodjlink].map { s in LMenu.item(LightNames.source(s), checked: m.source == s) { m.setSource(s) } }
                      })
         .fixedSize()

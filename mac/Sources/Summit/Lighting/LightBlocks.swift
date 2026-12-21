@@ -307,9 +307,7 @@ struct LightBlockPads: View {
 
     /// [aklight] native pull-down (items built when it opens)
     private var clockMenu: some View {
-        LNativePopUp(title: clockText, font: LMenu.monoDigits(Typo.nsBody(11)),
-                     color: NSColor(clock?.armed == true ? LightBlockLook.color("accretion") : Tokens.muted),
-                     symbol: iconOnly && clock?.armed != true ? "clock" : nil, items: {
+        LNativePopUp(title: clockText, symbol: iconOnly && clock?.armed != true ? "clock" : nil, items: {
             var r: [NSMenuItem] = []
             if clock?.armed == true {
                 r.append(LMenu.item(L("light.acc.disarm", en: "Disarm (everything allowed)")) { try? m.liveLighting?.disarmAccretion(); refresh() })

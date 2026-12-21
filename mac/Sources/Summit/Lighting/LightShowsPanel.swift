@@ -14,7 +14,8 @@ struct LightShowsPanel: View {
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
-        let rows = self.rows
+        let sorting = self.rows == nil
+        let rows = self.rows ?? []
         VStack(alignment: .leading, spacing: 0) {
             header
             Hairline(color: Tokens.lineSoft)
@@ -26,7 +27,9 @@ struct LightShowsPanel: View {
             FlatSearchField(L("light.search", en: "Filter tracks"), text: $query)
                 .padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
             Hairline()
-            if rows.isEmpty {
+            if sorting {
+                Color.clear.frame(maxHeight: .infinity)   // [aklight] the title sort is landing (big libraries, once)
+            } else if rows.isEmpty {
                 empty.frame(maxHeight: .infinity)
             } else {
                 // [aklight] an NSTableView: scrolls at the display rate (no per-row SwiftUI views / hover state)
@@ -55,11 +58,11 @@ struct LightShowsPanel: View {
         return [.withLights: withLights, .soundswitch: ss, .none: none, .all: library.tracks.count]
     }
 
-    private var rows: [Track] {
+    private var rows: [Track]? {
         var base: [Track]
         // [aklight] filter the title-sorted library (sorted once per library, not per update: the localized sort of
         // every track ran on each job-progress tick)
-        let sorted = LightShowsSort.sorted(library.tracks)
+        guard let sorted = LightShowsSort.sorted(library.tracks) else { return nil }
         switch filter {
         case .withLights: base = sorted.filter { m.shows[$0.id] != nil || m.jobs[$0.id] != nil }
         case .soundswitch: base = sorted.filter { m.ssAvailable.contains($0.id) }
@@ -169,16 +172,41 @@ struct LightShowsPanel: View {
     }
 }
 
-/// [aklight] The library sorted by title, cached per library array (same buffer + count = same list).
-@MainActor enum LightShowsSort {
-    private static var key: (UnsafeRawPointer?, Int) = (nil, -1)
-    private static var cache: [Track] = []
-    static func sorted(_ tracks: [Track]) -> [Track] {
+/// [aklight] The library sorted by title, computed off the main thread once per library array (same buffer + count =
+/// same list) and started when Lighting is shown, so the Light shows tab opens without sorting 100,000 titles (576 ms
+/// on the main thread at 100k). nil until it lands (the list area stays empty for that moment, never a wrong order).
+@MainActor @Observable final class LightShowsSort {
+    static let shared = LightShowsSort()
+    private(set) var ready: [Track]?
+    @ObservationIgnored private var key: (UnsafeRawPointer?, Int) = (nil, -1)
+    @ObservationIgnored private var gen = 0
+
+    static func sorted(_ tracks: [Track]) -> [Track]? { shared.sorted(tracks) }
+
+    func sorted(_ tracks: [Track]) -> [Track]? {
+        prepare(tracks)
+        return ready
+    }
+
+    func prepare(_ tracks: [Track]) {
         let base = tracks.withUnsafeBufferPointer { UnsafeRawPointer($0.baseAddress) }
-        if base != nil, base == key.0, tracks.count == key.1 { return cache }
-        cache = tracks.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        if base == key.0, tracks.count == key.1 { return }
         key = (base, tracks.count)
-        return cache
+        gen &+= 1
+        let g = gen
+        if tracks.count < 2_000 {   // small libraries: at once
+            ready = tracks.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            return
+        }
+        ready = nil
+        let titles = tracks.map(\.title)
+        Task { @MainActor [weak self] in
+            let order = await Task.detached(priority: .userInitiated) {
+                titles.indices.sorted { titles[$0].localizedStandardCompare(titles[$1]) == .orderedAscending }
+            }.value
+            guard let self, self.gen == g else { return }
+            self.ready = order.map { tracks[$0] }
+        }
     }
 }
 

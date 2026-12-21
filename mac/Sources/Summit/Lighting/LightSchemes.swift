@@ -142,10 +142,11 @@ struct LSchemeLive: View {
                 } else {
                     Text(L("ls.live", en: "Scheme"))
                 }
-                Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).foregroundStyle(.secondary)   // the pop-up's indicator
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))   // the pop-up's indicator
             }
-            .font(Typo.small)
-            .foregroundStyle(Color(nsColor: .labelColor))
+            // [aklight] as the SwiftUI Menu drew it: system font, the app's tint
+            .font(.system(size: NSFont.systemFontSize))
+            .foregroundStyle(Tokens.sign)
         }
         .fixedSize()
         .help(L("ls.live.help", en: "Switch every fixture to a colour scheme now: the show keeps its patterns, levels and strobes; only the colours change. Choose again to go back."))
