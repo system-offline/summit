@@ -61,7 +61,7 @@ struct KeptScreensHost: NSViewRepresentable {
             }
         }
         func inVeiledScreen(_ v: NSView) -> Bool {
-            subviews.contains { NSView.isVeiled($0) && v.isDescendant(of: $0) }
+            NSView.veiledViews.contains { $0.isDescendant(of: self) && v.isDescendant(of: $0) }   // [int] screens + kept panes (aklight)
         }
         private func focusChanged(_ w: NSWindow) {
             // A text field's focus is its field editor (an NSTextView inside it): walk the loop from the field itself.

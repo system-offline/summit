@@ -31,7 +31,7 @@ extension UIQA {
             for s in screens {
                 app.router.go(s); h.pump(0.5)
                 guard let c = container() else { problems.append("no kept-screens container"); break }
-                let veiled = c.subviews.filter { NSView.isVeiled($0) }
+                let veiled = NSView.veiledViews.filter { $0.isDescendant(of: c) }
                 // A responder left in a screen that was just veiled.
                 if let fr = h.window.firstResponder as? NSView, c.inVeiledScreen(fr) {
                     problems.append("\(s.rawValue): first responder \(type(of: fr)) in a veiled screen after the switch")
