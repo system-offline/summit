@@ -132,24 +132,33 @@ struct LIdeasRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.s2) {
             HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
-                Text(L("li.title", en: "Ideas")).labelStyle(10).frame(width: 110, alignment: .leading)
-                if p.ideas.isAuto { autoContent } else { manualContent }
+                HStack(spacing: 4) { Text(L("li.title", en: "Ideas")).labelStyle(10); EGLink("settings.setting.ideas") }.frame(width: 110, alignment: .leading)   // [guide]
+                // [lightfit] Both laid out, one shown: the row keeps the taller one's height when a block setting under
+                // Advanced switches Ideas to manual mid-drag (the sheet used to shrink by a few points).
+                ZStack(alignment: .topLeading) {
+                    autoContent.opacity(p.ideas.isAuto ? 1 : 0).allowsHitTesting(p.ideas.isAuto).accessibilityHidden(!p.ideas.isAuto)
+                    manualContent.opacity(p.ideas.isAuto ? 0 : 1).allowsHitTesting(!p.ideas.isAuto).accessibilityHidden(p.ideas.isAuto)
+                }
                 Spacer(minLength: 0)
             }
-            if p.ideas.isAuto {
-                HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
-                    Text(L("li.bold", en: "Boldness")).labelStyle(10).frame(width: 110, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack {
-                            Slider(value: $p.ideas.boldness, in: 0...1).controlSize(.small).tint(Tokens.sign).frame(width: 240)
-                            Text(boldWord).font(Typo.mono(10.5)).foregroundStyle(Tokens.muted).frame(width: 64, alignment: .trailing)
-                        }
-                        Text(L("li.bold.h", en: "{n} signature ideas per track · subtle ones only at 0, the big gestures (Listening Dark, Zoetrope) towards 1",
-                               ["n": 2 + Int((2 * p.ideas.boldness).rounded())]))
-                            .font(Typo.small).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
+            // [lightfit] Always shown (dimmed while you pick the ideas by hand): a block setting under Advanced switches
+            // Ideas to manual, and the row used to vanish mid-drag and resize the sheet.
+            HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
+                Text(L("li.bold", en: "Boldness")).labelStyle(10).frame(width: 110, alignment: .leading)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack {
+                        Slider(value: $p.ideas.boldness, in: 0...1).controlSize(.small).tint(Tokens.sign).frame(width: 240)
+                        Text(boldWord).font(Typo.mono(10.5)).foregroundStyle(Tokens.muted).frame(width: 64, alignment: .trailing)
                     }
+                    Text(p.ideas.isAuto
+                         ? L("li.bold.h", en: "{n} signature ideas per track · subtle ones only at 0, the big gestures (Listening Dark, Zoetrope) towards 1",
+                             ["n": 2 + Int((2 * p.ideas.boldness).rounded())])
+                         : L("li.bold.manual", en: "Used when Auto chooses the ideas · you're picking them by hand now"))
+                        .font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(2, reservesSpace: true)
                 }
             }
+            .disabled(!p.ideas.isAuto)
+            .opacity(p.ideas.isAuto ? 1 : 0.5)
         }
         .onAppear { if ids.count == 1 { report = LightIdeasReport.load(ids[0]) } }
     }
@@ -216,9 +225,11 @@ struct LIdeasRow: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .help(c.dropped ? L("li.undrop", en: "Dropped: click to keep it")
-                        : c.added ? "\(c.why)\n" + L("li.unadd", en: "Click to remove")
-                                  : "\(c.why)\n" + L("li.drop", en: "Click to drop this idea"))
+        .help((c.dropped ? L("li.undrop", en: "Dropped: click to keep it")
+                         : c.added ? "\(c.why)\n" + L("li.unadd", en: "Click to remove")
+                                   : "\(c.why)\n" + L("li.drop", en: "Click to drop this idea")) + "\n" + EGStrings.about)
+        // [guide] right-click: the idea's Effects Guide entry
+        .contextMenu { Button(EGStrings.open1) { EGWindow.shared.open(entry: EGSource.shared?.entry(block: c.id)?.id) } }
     }
 
     /// "+": ideas that fit and conflict with nothing picked (from the show), else the catalog minus conflicts.

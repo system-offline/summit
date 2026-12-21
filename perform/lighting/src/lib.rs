@@ -59,6 +59,7 @@ pub mod accents; // [accents] accent punctuation: cues on off-beat stabs, shouts
 pub mod buildsync; // [buildfix] section starts on the beat the level steps: builds never run into the next section
 pub mod dropsync; // [dropsync] show ↔ audio link: drop anchors, grid provenance, playback warp, sync check
 pub mod energy; // [energy] energy levels: the Low variant of a show, the global level (LIGHTING_ENERGY.md)
+pub mod guide; // [guide] the effects guide (guide/effects.json → Help › Effects Guide, LIGHTING_EFFECTS_GUIDE.md)
 pub mod colorsets; // [colorsets] colour sets: a global colour theme for the night (LIGHTING_COLORSETS.md)
 pub mod strip; // Lighting UI agent: rendered timeline strips (what the lanes draw)
 

@@ -99,7 +99,8 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
     // [spatial] wedge sweeps + pixel families first: their lanes keep the patterns below out
     crate::spatial::gen::apply(a, p, show);
     let (amount, variety) = p.pixels.resolved(&p.style);
-    if amount <= 0.0 || show.sections.is_empty() {
+    // Pixel effects Off means no pixel patterns at all, whatever the style's pixel amount says
+    if amount <= 0.0 || show.sections.is_empty() || p.spatial.pixel_fx == "off" {
         return;
     }
     let seed = crate::seeds::stream(p, crate::seeds::PIXELS); // [seeds]
