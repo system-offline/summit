@@ -60,6 +60,7 @@ final class VizStageView: NSView {
         wantsLayer = true
         layerContentsRedrawPolicy = offscreen ? .onSetNeedsDisplay : .never
         labelLayer.masksToBounds = true
+        if !offscreen && !VizRenderer.isWarm { VizRenderer.prewarmInBackground() }   // [aklight] compile before it shows
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -117,8 +118,18 @@ final class VizStageView: NSView {
         return offscreen || w.occlusionState.contains(.visible)
     }
 
+    /// [aklight] Waiting for the background pipeline compile (the stage starts when it lands).
+    private var warming = false
+
     private func ensureRenderer() -> VizRenderer? {
         if let r = renderer { return r }
+        if !offscreen && !VizRenderer.isWarm {
+            if !warming {
+                warming = true
+                VizRenderer.prewarmInBackground { [weak self] in self?.warming = false; self?.updateRunning() }
+            }
+            return nil
+        }
         guard let r = VizRenderer() else { return nil }
         r.setSource(source)
         r.setCamera(preset, tau: 0)
@@ -168,7 +179,11 @@ final class VizStageView: NSView {
         }
     }
 
+    /// UI QA diagnostics: the slowest `updateSize` (ms).
+    nonisolated(unsafe) static var updateSizeMaxMs = 0.0
     private func updateSize() {
+        let t0 = CACurrentMediaTime()
+        defer { Self.updateSizeMaxMs = max(Self.updateSizeMaxMs, (CACurrentMediaTime() - t0) * 1000) }
         let sc = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         if let l = metalLayer {
             CATransaction.begin(); CATransaction.setDisableActions(true)

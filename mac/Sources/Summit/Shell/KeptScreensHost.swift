@@ -36,6 +36,20 @@ struct KeptScreensHost: NSViewRepresentable {
         override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
         override func invalidateIntrinsicContentSize() {}
 
+        /// [aklight] Builds a registered AppKit screen hidden, ahead of its first visit (`ShellScreens.prewarm`): the
+        /// screen builds its parts on the next idle passes, and the first visit then only shows it (like a revisit).
+        func prewarm(_ s: Screen) {
+            guard hosts[s] == nil, s != current, let vc = makeAppKit?(s) else { return }
+            let state = KeptScreenState()
+            state.active = false
+            let v = vc.view
+            v.isHidden = true
+            v.frame = bounds
+            v.autoresizingMask = []
+            addSubview(v, positioned: .below, relativeTo: nil)
+            hosts[s] = (v, state, vc)
+        }
+
         func show(_ s: Screen?) {
             if let s, hosts[s] == nil {
                 let state = KeptScreenState()
@@ -182,10 +196,21 @@ struct ScreenFillLayout: Layout {
     }
     static func unregister(_ screen: Screen) { factories[KeepAlive.slot(screen)] = nil }
     static func has(_ screen: Screen) -> Bool { factories[KeepAlive.slot(screen)] != nil }
+    /// [aklight] Screens built hidden once the app has been idle a moment after launch (no input for `prewarmIdle` s),
+    /// one per idle moment, so their first visit costs a revisit. `SUMMIT_NO_PREWARM=1` turns it off.
+    static var prewarm: [Screen] = []
+    static let prewarmIdle: TimeInterval = 1.0
+    static var prewarmInTests = false
 
     /// Every AppKit screen's registration (the screen owners add their line here).
     static func registerDefaults() {
-        // e.g. ShellScreens.register(.lighting) { LightViewController(app: $0, router: $1) }   // [aklight]
+        ShellScreens.register(.lighting) { LightViewController(app: $0, router: $1) }   // [aklight]
+        // [aklight] UI QA builds a window per test with synthetic input: prewarm only where a test asks (`prewarmInTests`).
+        let env = ProcessInfo.processInfo.environment
+        prewarm = env["SUMMIT_NO_PREWARM"] == nil && (env["SUMMIT_UIQA"] == nil || prewarmInTests) ? [.lighting] : []
+        if ProcessInfo.processInfo.environment["SUMMIT_PERFORM_SWIFTUI"] == nil {   // [akdecks] the SwiftUI shell for comparisons
+            ShellScreens.register(.perform) { PerformViewController(app: $0, router: $1) }
+        }
         ShellScreens.register(.playlists) { app, router in PlaylistsPrewarm.take(app) ?? PlaylistsViewController(app: app, router: router) }   // [akplaylists]
         prewarmers = [{ app, router, container in PlaylistsPrewarm.schedule(app: app, router: router, container: container) }]   // [akplaylists]
     }

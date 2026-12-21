@@ -1,0 +1,1078 @@
+import AppKit
+import PerformEngine
+import QuartzCore
+import SummitKit
+import SummitUI
+import SwiftUI
+
+// [akdecks] One Perform deck in AppKit (was PerformDeckPanel, SwiftUI): header (letter, art, title / artist, pairs
+// badge, BPM, fidelity dot, key, light strip, grid editor, eject), overview waveform, time row, transport, feature row
+// (slip / Q / master / grid / memory cues), hot cues, loops + beat jump, stems, and the tempo fader. Same look,
+// gestures, tooltips, accessibility and UIQA anchors. Discrete state is read in `refresh()` under observation (once per
+// change, coalesced); frame-rate values (times, BPM, tempo %, the fader, the waveform) are frame sinks. The layout is
+// arithmetic on cached text widths in `layout()`: it runs on a size / deck-count / content change, never per frame.
+
+@MainActor final class PKDeckView: PKView {
+    let d: Int
+    let model: PerformModel
+    let state: PKScreenState
+
+    /// Set by the screen: 4-deck layout, compact (short window / 4 decks), the feature row shown.
+    var four = false { didSet { if four != oldValue { modeChanged() } } }
+    var compact = false { didSet { if compact != oldValue { modeChanged() } } }
+    var features = true { didSet { if features != oldValue { modeChanged() } } }
+
+    // header
+    private let letter: PKLabel
+    private let art = PKArtView(size: 38)
+    private let title = PKLabel("", font: PKFont.body(13, .semibold), color: PKColor.hi)
+    private let subtitle = PKLabel("", font: PKFont.body(11.5), color: PKColor.muted)
+    private let pair: PKPairBadge
+    private let titleHit = PKTitleHit()
+    private let bpm = PerformLiveLabel(font: PKFont.mono(17), align: .right)
+    private let bpmSub = PKLabel("", font: PKFont.mono(9.5), color: PKColor.faint)
+    private let fidelity: PKFidelityDot
+    private let key = PKLabel("", font: PKFont.mono(13), color: PKColor.tube, align: .right)
+    private let keySub = PKLabel("", font: PKFont.mono(9.5), color: PKColor.cyan, align: .right)
+    private let keyHit = PKView()
+    private var light: PKLightStrip?
+    private let gridIcon: PKIconButton
+    private let eject: PKIconButton
+
+    // overview + time
+    private let overview: PerformWaveView
+    private let elapsed = PerformLiveLabel(font: .monospacedDigitSystemFont(ofSize: 12, weight: .medium), align: .left)
+    private let remaining = PerformLiveLabel(font: .monospacedDigitSystemFont(ofSize: 12, weight: .medium), align: .left)
+    private let status = PKLabel("", font: PKFont.label(9.5), color: PKColor.cyan, kern: 1)
+    private let rate = PerformLiveLabel(font: PKFont.mono(11), align: .right)
+
+    // transport
+    private let cueKey = PKKey()
+    private let playKey = PKKey()
+    private let tRail = PKRail()
+    private let syncKey = PKKey()
+    private let tMaster = PKKey()
+    private let pflKey = PKKey()
+    private let lockIcon = PKKey()
+    private let lockWord = PKKey()
+    private let tGrid = PKKey()
+    private let overflow: PKIconButton
+    private let rangePicker: PKRangePicker
+    private let moreButton: PKIconButton
+
+    // feature row
+    private let fRail = PKRail()
+    private let slipKey = PKKey()
+    private let qKey = PKKey()
+    private let fMaster = PKKey()
+    private let fGrid = PKKey()
+    private let memRail = PKRail()
+    private let memPrev = PKKey()
+    private let memKey = PKKey()
+    private let memNext = PKKey()
+    private let memCount = PKLabel("", font: PKFont.mono(9), color: PKColor.faint)
+
+    // pads, loops, jump
+    private let padsLabel = PKLabel(PerfS.hotCuesTitle, font: PKFont.label(9), color: PKColor.faint, kern: 1.2)
+    private let padRail = PKRail()
+    private var pads: [PKPad] = []
+    private let loopsRow = PKView()
+    private let loopLabel = PKLabel(PerfS.loopTitle, font: PKFont.label(9), color: PKColor.faint, kern: 1.2)
+    private let loopIcon = PKSymbolView("repeat", size: 10, color: PKColor.faint)
+    private let loopRail = PKRail()
+    private var loopKeys: [PKKey] = []
+    private let exitKey = PKKey()
+    private let jumpRail = PKRail()
+    private let jumpBack = PKKey()
+    private let jumpSize = PKKey()
+    private let jumpFwd = PKKey()
+    private let stems: PKStemsRow
+
+    // tempo column
+    private let tempoTitle = PKLabel(PerfS.tempoTitle, font: PKFont.label(8), color: PKColor.faint, kern: 0.4)
+    private let fader = PerformLiveFaderView(frame: .zero)
+    private let pitchReadout = PerformLiveLabel(font: PKFont.mono(9), align: .center)
+    private let rangeButton = PKRangeButton()
+
+    // drop target
+    private let dropBar = CALayer()
+    private var targeted = false { didSet { if targeted != oldValue { updateTarget() } } }
+
+    private var obs: PKObservation?
+    private var lastShake = 0
+    private weak var overflowPopover: NSPopover?
+    /// Snapshot of what the last refresh read (the layout uses it; widths change only through it).
+    private(set) var s = Snap()
+
+    struct Snap {
+        var loaded = false, hasID = false, playing = false, synced = false, master = false, masterShown = false
+        var bpmKnown = false, keylock = false, pfl = false, slip = false, quantize = false, memory = 0
+        var loopBeats: Double?
+        var pitchRange = 8.0
+        var dynamic = false
+        var more = true
+        var jump = 4
+        var lightShown = false
+        var emptyHint = false
+        var audioOn = false
+    }
+
+    init(d: Int, model: PerformModel, state: PKScreenState) {
+        self.d = d; self.model = model; self.state = state
+        letter = PKLabel(performDeckLetter(d), font: PKFont.display(15), color: PKColor.deck(d), align: .center)
+        pair = PKPairBadge(d: d, model: model)
+        fidelity = PKFidelityDot(d: d, state: state)
+        overview = PerformWaveView(kind: .overview, deck: d)
+        stems = PKStemsRow(d: d, model: model, state: state)
+        rangePicker = PKRangePicker(d: d, model: model)
+        weak var me: PKDeckView?
+        gridIcon = PKIconButton("slider.horizontal.below.rectangle", size: 11, help: GES.deckHelp) {
+            if let id = me?.model.trackIDs[d] { GridEditorWindows.shared.open(uid: id) }
+        }
+        eject = PKIconButton("eject", size: 11, help: PerfS.ejectHelp) { me?.model.eject(d) }
+        overflow = PKIconButton("ellipsis", size: 11, help: PerfS.moreDeckHelp) { me?.toggleOverflow() }
+        moreButton = PKIconButton("chevron.up", size: 10, help: PerfS.lessHelp) {
+            PKPrefs.shared.more.toggle()   // every deck follows (PKObservation)
+        }
+        super.init(frame: .zero)
+        me = self
+        layerContentsRedrawPolicy = .never
+        build()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: build
+
+    private func build() {
+        let refuse: (String) -> Void = { [weak self] r in guard let self else { return }; self.model.refuse(self.d, r) }
+        let m = model, d = d
+
+        // header
+        // The glow (`.shadow(color: deck 70 %, radius: 6)`): NSView.shadow, not the layer's (AppKit owns a view's layer
+        // shadow and resets it).
+        let glow = NSShadow(); glow.shadowColor = PKColor.deck(d).withAlphaComponent(0.7); glow.shadowBlurRadius = 6; glow.shadowOffset = .zero
+        letter.shadow = glow
+        title.truncates = true
+        subtitle.truncates = true
+        bpm.toolTip = PerfS.bpmHelp
+        bpm.provider = { m in
+            let b = m.decks.knobs(d)
+            return (b.peekBPM().map { String(format: "%.1f", $0) } ?? "—", m.decks[d].synced ? PKColor.green : NSTokens.hi)
+        }
+        bpm.model = m
+        keyHit.toolTip = PerfS.keyHelp
+        titleHit.owner = self
+        for v in [letter, art, title, subtitle, pair, titleHit, bpm, bpmSub, fidelity, key, keySub, keyHit, gridIcon, eject] as [NSView] { addSubview(v) }
+
+        // overview + time
+        overview.model = m
+        overview.toolTip = PerfS.overviewHelp
+        addSubview(overview)
+        elapsed.model = m
+        elapsed.provider = { m in (PerformTimeText.precise(m.playhead[d]), NSTokens.text) }
+        elapsed.toolTip = PerfS.elapsedHelp
+        remaining.model = m
+        remaining.provider = { m in
+            let deck = m.decks[d]
+            let left = (deck.duration - m.playhead[d]) / max(deck.rate, 0.01)
+            let warn = deck.playing && left < 30
+            return ("-" + PerformTimeText.precise(deck.loaded ? left : 0), warn ? NSColor(Tokens.danger) : NSTokens.muted)
+        }
+        remaining.toolTip = PerfS.remainingHelp
+        rate.model = m
+        rate.provider = { m in
+            let r = m.decks.knobs(d).peekRate()
+            return (String(format: "%+.2f%%", (r - 1) * 100), abs(r - 1) < 0.0001 ? NSTokens.faint : NSTokens.tube)
+        }
+        rate.toolTip = PerfS.tempoReadoutHelp
+        for v in [elapsed, remaining, status, rate] as [NSView] { addSubview(v) }
+
+        // transport
+        cueKey.face = PKKey.Face(color: PKColor.cue, heroKey: true)
+        cueKey.face.title = PerfS.cueTitle
+        cueKey.help = PerfS.cueHelp
+        cueKey.a11yLabel = PerfS.cueTitle
+        cueKey.onRefuse = refuse
+        cueKey.hold = { down in m.cue(d, down: down) }
+        playKey.face = PKKey.Face(role: .play, color: PKColor.deck(d))
+        playKey.help = PerfS.playHelp
+        playKey.onRefuse = refuse
+        playKey.action = { m.togglePlay(d) }
+        playKey.uiAnchor("perf.play.\(d)")
+        syncKey.face = PKKey.Face(title: PerfS.syncTitle, role: .toggle, color: PKColor.green)
+        syncKey.help = PerfS.syncHelp
+        syncKey.onRefuse = refuse
+        syncKey.action = { m.sync(d) }
+        syncKey.uiAnchor("perf.sync.\(d)")
+        for k in [tMaster, fMaster] {
+            k.face = PKKey.Face(role: .toggle, color: PKColor.green)
+            k.help = PerfS.masterDeckHelp
+            k.onRefuse = refuse
+            k.action = { m.makeMaster(d) }
+        }
+        pflKey.face = PKKey.Face(icon: "headphones", role: .toggle, color: PKColor.cyan)
+        pflKey.help = PerfS.pflHelp
+        pflKey.onRefuse = refuse
+        pflKey.action = { m.setPFL(d, !m.decks[d].pfl) }
+        for k in [lockIcon, lockWord] {
+            k.face = PKKey.Face(role: .toggle)
+            k.help = PerfS.keylockHelp
+            k.onRefuse = refuse
+            k.action = { m.setKeylock(d, !m.decks[d].keylock) }
+        }
+        lockWord.face.title = PerfS.keylockTitle
+        for k in [tGrid, fGrid] {
+            k.onRefuse = refuse
+            k.action = { m.setSyncGrid(d, dynamic: !m.decks[d].gridDynamic) }
+        }
+        rangePicker.onRefuse = refuse
+        overflow.uiAnchor("perf.more.\(d)")
+        for v in [cueKey, playKey, tRail, tGrid, overflow, rangePicker, moreButton] as [NSView] { addSubview(v) }
+
+        // feature row
+        slipKey.face = PKKey.Face(title: PerfS.slipTitle, role: .toggle, color: PKColor.violet, height: 22)
+        slipKey.help = PerfS.slipHelp
+        slipKey.onRefuse = refuse
+        slipKey.action = { m.setSlip(d, !m.decks[d].slip) }
+        qKey.face = PKKey.Face(title: PerfS.quantizeTitle, role: .toggle, color: PKColor.tube, height: 22)
+        qKey.help = PerfS.quantizeHelp
+        qKey.onRefuse = refuse
+        qKey.action = { m.setQuantize(d, !m.decks[d].quantize) }
+        fRail.set([slipKey, qKey, fMaster])
+        memPrev.face = PKKey.Face(icon: "chevron.left", width: 24, height: 22)
+        memPrev.help = PerfS.memoryHelp
+        memPrev.onRefuse = refuse
+        memPrev.action = { m.callCue(d, -1) }
+        memKey.face = PKKey.Face(title: PerfS.memoryTitle, color: PKColor.cue, height: 22)
+        memKey.help = PerfS.memoryHelp
+        memKey.onRefuse = refuse
+        memKey.action = { m.memoryCue(d) }
+        memKey.menu = NSMenu()
+        memKey.menu?.delegate = MemoryMenu.shared
+        memKey.menu?.identifier = NSUserInterfaceItemIdentifier("mem.\(d)")
+        memNext.face = PKKey.Face(icon: "chevron.right", width: 24, height: 22)
+        memNext.help = PerfS.memoryHelp
+        memNext.onRefuse = refuse
+        memNext.action = { m.callCue(d, 1) }
+        memRail.set([memPrev, memKey, memNext])
+        for v in [fRail, fGrid, memRail, memCount] as [NSView] { addSubview(v) }
+
+        // pads
+        padsLabel.maximumNumberOfLines = 2
+        padsLabel.lineBreakMode = .byWordWrapping
+        padsLabel.cell?.wraps = true
+        pads = (0..<8).map { PKPad(d: d, i: $0, model: m) }
+        padRail.fill = true
+        padRail.set(pads)
+        addSubview(padsLabel)
+        addSubview(padRail)
+
+        // loops + jump (in one row container for the anchor)
+        loopKeys = [1.0, 2.0, 4.0, 8.0].map { b in
+            let k = PKKey()
+            k.face = PKKey.Face(title: "\(Int(b))", role: .toggle, color: PKColor.deck(d), height: 22)
+            k.help = PerfS.loopHelp(Int(b))
+            k.onRefuse = refuse
+            k.action = { m.loop(d, beats: b) }
+            return k
+        }
+        exitKey.face = PKKey.Face(title: PerfS.exitTitle, height: 22)
+        exitKey.help = PerfS.loopExitHelp
+        exitKey.onRefuse = refuse
+        exitKey.action = { m.send(.loop(deck: d, beats: 0)) }
+        loopRail.set(loopKeys + [exitKey])
+        jumpBack.face = PKKey.Face(icon: "chevron.backward.2", width: 26, height: 22)
+        jumpBack.onRefuse = refuse
+        jumpBack.action = { m.beatJump(d, -1) }
+        jumpBack.uiAnchor("perf.jump.back.\(d)")
+        jumpSize.face = PKKey.Face(width: 26, height: 22)
+        jumpSize.help = PerfS.jumpSizeHelp
+        jumpSize.action = { m.cycleJump(d) }
+        jumpSize.menu = NSMenu()
+        jumpSize.menu?.delegate = JumpMenu.shared
+        jumpSize.menu?.identifier = NSUserInterfaceItemIdentifier("jump.\(d)")
+        jumpFwd.face = PKKey.Face(icon: "chevron.forward.2", width: 26, height: 22)
+        jumpFwd.onRefuse = refuse
+        jumpFwd.action = { m.beatJump(d, 1) }
+        jumpFwd.uiAnchor("perf.jump.fwd.\(d)")
+        jumpRail.set([jumpBack, jumpSize, jumpFwd])
+        loopIcon.toolTip = PerfS.loopTitle
+        for v in [loopLabel, loopIcon, loopRail, jumpRail] as [NSView] { loopsRow.addSubview(v) }
+        loopsRow.uiAnchor("perfrow.loops.\(d)")
+        addSubview(loopsRow)
+        addSubview(stems)
+
+        // tempo column
+        fader.get = { -m.decks.knobs(d).peek(.pitch) }
+        fader.set = { m.setPitch(d, -$0) }
+        fader.range = -1...1
+        fader.defaultValue = 0
+        fader.color = PKColor.deck(d)
+        pitchReadout.model = m
+        pitchReadout.provider = { m in (String(format: "%+.1f", (m.decks.knobs(d).peekRate() - 1) * 100), NSTokens.muted) }
+        rangeButton.toolTip = PerfS.rangeHelp
+        rangeButton.action = { [weak self] in
+            guard let self else { return }
+            let r = m.decks[d].pitchRange
+            let next: Double = r < 12 ? 16 : r < 30 ? 50 : 8
+            if m.audioOn { m.setPitchRange(d, next) } else { self.model.refuse(d, PerfS.audioOffHint) }
+        }
+        for v in [tempoTitle, fader, pitchReadout, rangeButton] as [NSView] { addSubview(v) }
+
+        // drop target
+        dropBar.actions = ["bounds": NSNull(), "position": NSNull(), "hidden": NSNull()]
+        dropBar.backgroundColor = PKColor.deck(d).cgColor
+        dropBar.shadowColor = PKColor.deck(d).cgColor
+        dropBar.shadowRadius = 6; dropBar.shadowOpacity = 1; dropBar.shadowOffset = .zero
+        dropBar.isHidden = true
+        registerForDraggedTypes([TrackDrag.pasteboardType])
+        uiAnchor("perf.deck.\(d)")
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, obs == nil { obs = PKObservation { [weak self] in self?.refresh() } }
+        if window != nil, light == nil { makeLight() }
+    }
+
+    private func makeLight() {
+        let i = PKLightStrip(d: d, model: model, state: state)
+        i.compact = compact
+        i.onResize = { [weak self] in self?.needsLayout = true }
+        light = i
+        addSubview(i)
+    }
+
+    private func modeChanged() {
+        needsLayout = true
+        refreshSoon()
+    }
+    private var refreshQueued = false
+    func refreshSoon() {
+        guard !refreshQueued else { return }
+        refreshQueued = true
+        PKObservation.next { [weak self] in self?.refreshQueued = false; self?.refresh() }
+    }
+
+    // MARK: state
+
+    private var emptyReason: String?
+
+    /// Reads the deck's discrete state (tracked) and updates every control. Runs once per change.
+    func refresh() {
+        let m = model, d = d
+        let deck = m.decks[d]
+        let app = state.app
+        let library = app?.library
+        let id = m.trackIDs[d]
+        let track = id.flatMap { library?.track(id: $0) }
+        let loading = m.loadingIDs[d] != nil || deck.status == .loading
+        let audioOn = m.audioOn
+        let reason: String? = !audioOn ? PerfS.audioOffHint : loading ? PerfS.stillLoading : deck.status == .error ? PerfS.didntLoad
+            : deck.loaded ? nil : PerfS.loadFirst
+        emptyReason = reason
+        let more = PKPrefs.shared.more
+        let four = self.four, compact = self.compact
+
+        var n = Snap()
+        n.loaded = deck.loaded; n.hasID = id != nil; n.playing = deck.playing; n.synced = deck.synced; n.master = deck.master
+        n.bpmKnown = deck.bpm != nil; n.keylock = deck.keylock; n.pfl = deck.pfl; n.slip = deck.slip; n.quantize = deck.quantize
+        n.memory = deck.memoryCues.count; n.loopBeats = deck.loopBeats; n.pitchRange = deck.pitchRange
+        n.dynamic = deck.gridDynamic && deck.hasDynamicGrid; n.more = more; n.audioOn = audioOn
+        n.masterShown = deck.master && deck.loaded && (0..<PerformModel.maxDecks).contains { $0 != d && m.decks[$0].loaded }
+        n.jump = PerformModel.jumpSizes.contains(m.jumpBeats[d]) ? Int(m.jumpBeats[d]) : 4
+
+        // header
+        art.cache = app?.art
+        art.set(id: id)
+        let titleText: String = {
+            if let t = track { return t.title.isEmpty ? PerfS.untitled : t.title }
+            if let lid = m.loadingIDs[d], let t = library?.track(id: lid) { return t.title }
+            return PerfS.emptyDeck
+        }()
+        title.set(titleText, color: deck.loaded ? PKColor.hi : PKColor.muted)
+        let sub: String = loading ? PerfS.loading : m.deckErrors[d].map { PerfS.wouldntPlay($0) } ?? track?.artist ?? PerfS.emptyDeckHint
+        n.emptyHint = sub == PerfS.emptyDeckHint
+        subtitle.set(sub)
+        titleHit.toolTip = id == nil ? PerfS.emptyDeckHint : (titleText + "\n" + PerfS.dragDeckHelp)
+        title.setAccessibilityValue(titleText)
+        pair.refresh(app: app)
+        bpm.font = PKFont.mono(compact ? 14 : 17)
+        bpmLiveSample = deck.bpm == nil ? "—" : "000.0"
+        if n.masterShown {
+            bpmSub.set(PerfS.masterTitle, color: PKColor.green, font: PKFont.label(8.5))
+            bpmSub.setKern(1)
+            bpmSub.toolTip = PerfS.masterBadgeHelp
+        } else {
+            bpmSub.set(deck.bpm.map { PerfS.orig(String(format: "%.1f", $0)) } ?? PerfS.noBPM, color: PKColor.faint, font: PKFont.mono(9.5))
+            bpmSub.setKern(0)
+            bpmSub.toolTip = nil
+        }
+        let k = m.key(of: d)
+        key.set(k.key ?? "—")
+        if let sh = k.shifted {
+            keySub.set("→ \(sh)", color: PKColor.cyan, font: PKFont.mono(9.5))
+            keySub.toolTip = PerfS.keyShiftHelp(Int(k.semitones.rounded()))
+        } else {
+            keySub.set(PerfS.keyLabel, color: PKColor.faint, font: PKFont.label(8.5))
+            keySub.toolTip = nil
+        }
+        n.lightShown = id != nil && (LightModel.shared.isOn || LightModel.shared.shows[id!] != nil)
+
+        // time row
+        let statusText = loading ? PerfS.loading : deck.loopBeats.map { PerfS.looping($0) } ?? (deck.synced ? PerfS.synced : "")
+        status.set(statusText, color: deck.synced ? PKColor.green : PKColor.cyan)
+
+        // transport
+        let h: CGFloat = four ? 22 : 26
+        cueKey.reason = reason
+        let atCue = deck.atCue
+        let cueBlink = reason == nil && deck.loaded && !deck.playing && !atCue
+        var cf = cueKey.face
+        cf.lit = atCue; cf.blink = cueBlink; cf.height = h; cf.enabled = reason == nil
+        cueKey.face = cf
+        playKey.reason = reason
+        var pf = playKey.face
+        pf.icon = deck.playing ? "pause.fill" : "play.fill"; pf.lit = deck.playing; pf.blink = deck.loaded && !deck.playing; pf.height = h
+        playKey.face = pf
+        let syncReason: String? = {
+            if let r = reason { return r }
+            if deck.bpm == nil { return PerfS.syncNoBPM }
+            let others = (0..<PerformModel.maxDecks).filter { $0 != d }.map { m.decks[$0] }
+            if !others.contains(where: \.loaded) { return PerfS.syncOtherEmpty }
+            if !others.contains(where: { $0.loaded && $0.bpm != nil }) { return PerfS.syncOtherNoBPM }
+            return nil
+        }()
+        syncKey.reason = syncReason
+        var sf = syncKey.face; sf.lit = deck.synced; sf.badge = deck.synced && deck.master ? "crown.fill" : nil; sf.height = h; syncKey.face = sf
+        let masterReason = reason ?? (deck.bpm == nil ? PerfS.syncNoBPM : nil)
+        for (key, short, kh) in [(tMaster, true, h), (fMaster, false, CGFloat(22))] {
+            key.reason = masterReason
+            var f = key.face; f.lit = deck.master; f.height = kh
+            f.title = short ? "" : PerfS.masterTitle; f.icon = short ? "crown" : nil
+            key.face = f
+        }
+        let offReason = audioOn ? nil : PerfS.audioOffHint
+        pflKey.reason = offReason
+        var plf = pflKey.face; plf.lit = deck.pfl; plf.height = h; pflKey.face = plf
+        lockIcon.reason = offReason
+        var lif = lockIcon.face; lif.icon = deck.keylock ? "lock.fill" : "lock.open"; lif.lit = deck.keylock; lif.height = h; lockIcon.face = lif
+        lockWord.reason = offReason
+        var lwf = lockWord.face; lwf.lit = deck.keylock; lockWord.face = lwf
+        // grid toggle (PerformGridToggle)
+        let gridReason: String? = !deck.loaded ? L("light.deck.loadFirst", en: "Load a track first") : (deck.hasDynamicGrid || deck.gridDynamic ? nil : PerfS.gridNoDynamic)
+        let poor: Double? = deck.loaded && d < m.poorStaticFit.count ? m.poorStaticFit[d] : nil
+        let gridHelp = (poor.map { PerfS.gridStaticPoor($0, showing: !n.dynamic) + "\n" } ?? "") + PerfS.gridHelp + (n.dynamic && deck.gridUnsure ? "\n" + PerfS.gridUnsureHelp : "")
+        for (g, short, gh) in [(tGrid, true, h), (fGrid, false, CGFloat(22))] {
+            var f = PKKey.Face(title: short ? "" : (n.dynamic ? PerfS.gridDynamic : PerfS.gridStatic),
+                               icon: short ? (n.dynamic ? "waveform.path" : "minus") : nil, lit: n.dynamic,
+                               color: n.dynamic && deck.gridUnsure ? PKColor.violet : PKColor.cyan, height: gh, dimmed: poor != nil && !n.dynamic)
+            f.enabled = gridReason == nil
+            g.face = f
+            g.reason = gridReason
+            g.help = gridHelp
+        }
+        rangePicker.range = deck.pitchRange
+        overflow.active = overflowPopover?.isShown == true || PerformStemsModel.shared.deck[d].active
+        moreButton.symbol = more ? "chevron.up" : "chevron.down"
+        moreButton.help = more ? PerfS.lessHelp : PerfS.moreHelp
+
+        // feature row
+        slipKey.reason = reason
+        var slf = slipKey.face; slf.lit = deck.slip; slipKey.face = slf
+        qKey.reason = offReason
+        var qf = qKey.face; qf.lit = deck.quantize; qKey.face = qf
+        let memReason = reason ?? (deck.memoryCues.isEmpty ? PerfS.memoryHelp : nil)
+        memPrev.reason = memReason
+        memNext.reason = memReason
+        memKey.reason = reason
+        memCount.set(PerfS.memoryCount(deck.memoryCues.count))
+
+        // pads
+        for (i, p) in pads.enumerated() {
+            p.at = deck.hotcues[i]
+            p.reason = reason
+            p.compact = four
+        }
+
+        // loops + jump
+        let loopReason = reason ?? (deck.bpm == nil ? PerfS.loopNoBPM : nil)
+        for (i, b) in [1.0, 2.0, 4.0, 8.0].enumerated() {
+            loopKeys[i].reason = loopReason
+            var f = loopKeys[i].face; f.lit = deck.loopBeats == b; loopKeys[i].face = f
+        }
+        exitKey.reason = deck.loopBeats == nil ? (loopReason ?? PerfS.noLoop) : nil
+        let jl = String(n.jump)
+        jumpBack.reason = loopReason
+        jumpBack.help = PerfS.jumpBackHelp(jl)
+        jumpFwd.reason = loopReason
+        jumpFwd.help = PerfS.jumpFwdHelp(jl)
+        var jf = jumpSize.face; jf.title = jl; jumpSize.face = jf
+
+        // stems
+        stems.emptyReason = reason
+
+        // tempo column
+        fader.label = ""
+        fader.toolTip = PerfS.tempoHelp(Int(deck.pitchRange))
+        rangeButton.text = "±\(Int(deck.pitchRange))"
+        let colAlpha: CGFloat = audioOn ? 1 : 0.4
+        for v in [tempoTitle, fader, pitchReadout, rangeButton] as [NSView] where v.alphaValue != colAlpha { v.alphaValue = colAlpha }
+
+        // shake on a refused action
+        let shake = m.shake[d]
+        if shake != lastShake { lastShake = shake; shakeNow() }
+        targetedDemo = m.demoDrag && d == 0
+
+        s = n
+        needsLayout = true
+    }
+
+    private var bpmLiveSample = "—"
+    private var targetedDemo = false { didSet { if targetedDemo != oldValue { updateTarget() } } }
+
+    // MARK: layout
+
+    override func layout() {
+        super.layout()
+        let W = bounds.width, H = bounds.height
+        let compact = self.compact, four = self.four
+        let padH: CGFloat = compact ? Tokens.s2 : Tokens.s3
+        let padV: CGFloat = compact ? 6 : Tokens.s2
+        let colW: CGFloat = compact ? 34 : 42
+        let left = d % 2 == 0
+        let cx0 = left ? padH + colW + Tokens.s3 : padH
+        let cw = max(W - 2 * padH - colW - Tokens.s3, 0)
+        layoutPitch(x: left ? padH : W - padH - colW, w: colW, top: padV, bottom: H - padV)
+
+        let gap: CGFloat = four ? 4 : 7
+        var y = padV
+        // header
+        let hh = layoutHeader(x: cx0, y: y, w: cw)
+        y += hh + gap
+        let oh: CGFloat = four ? 22 : compact ? 30 : 38
+        place(overview, CGRect(x: cx0, y: y, width: cw, height: oh))
+        y += oh + gap
+        y += layoutTime(x: cx0, y: y, w: cw) + gap
+        y += layoutTransport(x: cx0, y: y, w: cw) + gap
+        let showFeatures = !four && features && !compact
+        let showMore = !four && s.more && !compact
+        for v in [fRail, fGrid, memRail] as [NSView] { show(v, showFeatures) }
+        if !showFeatures { show(memCount, false) }
+        if showFeatures { y += layoutFeature(x: cx0, y: y, w: cw) + gap }
+        let padsShown = four || showMore
+        show(padRail, padsShown)
+        show(padsLabel, showMore)
+        show(loopsRow, padsShown)
+        show(stems, showMore)
+        if four {
+            for p in pads { p.compact = true }
+            place(padRail, CGRect(x: cx0, y: y, width: cw, height: 20))
+            y += 20 + gap
+            y += layoutLoops(x: cx0, y: y, w: cw, fourRow: true) + gap
+        } else if showMore {
+            for p in pads { p.compact = false }
+            let lh = padsLabelHeight()
+            let rh = max(24, lh)
+            padsLabel.place(in: CGRect(x: cx0, y: y + ((rh - lh) / 2).rounded(), width: 38, height: lh))
+            place(padRail, CGRect(x: cx0 + 42, y: y + ((rh - 24) / 2).rounded(), width: cw - 42, height: 24))
+            y += rh + gap
+            y += layoutLoops(x: cx0, y: y, w: cw, fourRow: false) + gap
+            place(stems, CGRect(x: cx0, y: y, width: cw, height: 25))
+            y += 25
+        }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        dropBar.frame = CGRect(x: 0, y: 0, width: W, height: 2)
+        CATransaction.commit()
+    }
+
+    private func padsLabelHeight() -> CGFloat {
+        let f = PKFont.label(9)
+        let lines: CGFloat = PKFont.width(PerfS.hotCuesTitle, f, kern: 1.2) > 38 ? 2 : 1
+        return PKFont.box(f) * lines
+    }
+
+    /// The tempo column, centred vertically (an HStack's default alignment).
+    private func layoutPitch(x: CGFloat, w: CGFloat, top: CGFloat, bottom: CGFloat) {
+        let compact = self.compact
+        let len: CGFloat = compact ? 84 : 150
+        let tt = tempoTitle.ideal
+        let rh = LiveFont.textHeight(9)
+        let rw = PKFont.liveWidth("+00.0", PKFont.mono(9))
+        let bh: CGFloat = compact ? PKFont.box(PKFont.mono(9)) : 0
+        let total = tt.height + 4 + len + 4 + rh + (compact ? 4 + bh : 0)
+        var y = (top + (bottom - top - total) / 2).rounded()
+        let mid = x + w / 2
+        tempoTitle.place(in: CGRect(x: (mid - tt.width / 2).rounded(), y: y, width: tt.width, height: tt.height))
+        y += tt.height + 4
+        place(fader, CGRect(x: (mid - 13).rounded(), y: y, width: 26, height: len))
+        y += len + 4
+        place(pitchReadout, CGRect(x: (mid - rw / 2).rounded() - 2, y: y - 2, width: rw + 4, height: rh))
+        y += rh + 4
+        show(rangeButton, compact)
+        if compact {
+            let bw = rangeButton.idealWidth
+            place(rangeButton, CGRect(x: (mid - bw / 2).rounded(), y: y, width: bw, height: bh))
+        }
+    }
+
+    /// Header: picks the first level whose ideal width fits (0 everything, 1 no art, 2 no light strip, 3 no grid icon).
+    private func layoutHeader(x: CGFloat, y: CGFloat, w: CGFloat) -> CGFloat {
+        let compact = self.compact, four = self.four
+        let bpmFont = PKFont.mono(compact ? 14 : 17)
+        let bpmW = PKFont.liveWidth(bpmLiveSample, bpmFont)
+        let bpmH = LiveFont.textHeight(compact ? 14 : 17)
+        let bs = bpmSub.ideal
+        let bpmBlockW = max(bpmW, bs.width)
+        let ks = key.ideal, kss = keySub.ideal
+        let keyW = max(30, ks.width, kss.width)
+        if let l = light, l.compact != compact { l.compact = compact }
+        let lightFit = light?.fit ?? .zero
+        let lightOn = s.lightShown && lightFit.width > 0
+        func width(_ level: Int) -> CGFloat {
+            var items: [CGFloat] = [18]
+            if !compact && level < 1 { items.append(38) }
+            items.append(level < 3 ? 110 : 60)
+            items += [bpmBlockW, 16, keyW]
+            if level < 2 && lightOn { items.append(lightFit.width) }
+            if !four && level < 3 && s.hasID { items.append(27) }
+            if s.hasID { items.append(27) }
+            return items.reduce(0, +) + CGFloat(items.count - 1) * Tokens.s2
+        }
+        var level = 3
+        for l in 0..<4 where width(l) <= w { level = l; break }
+        let showArt = !compact && level < 1
+        let showLight = level < 2 && lightOn
+        let showGrid = !four && level < 3 && s.hasID
+        // height: the tallest item
+        let titleBlockH = PKFont.box(PKFont.body(13, .semibold)) + 2 + max(PKFont.box(PKFont.body(11.5)), pair.other == nil ? 0 : PKFont.box(PKFont.body(10.5, .medium)))
+        let bpmBlockH = bpmH + 1 + bs.height
+        let keyBlockH = ks.height + 1 + kss.height
+        let hh = ceil(max(showArt ? 38 : 0, titleBlockH, bpmBlockH, keyBlockH, 22, PKFont.box(PKFont.display(15)), s.hasID ? 25 : 0, showLight ? lightFit.height : 0))
+        func cy(_ h: CGFloat) -> CGFloat { y + ((hh - h) / 2).rounded() }
+
+        // right-hand items first (fixed), then the title takes what's left
+        var r = x + w
+        show(eject, s.hasID)
+        if s.hasID { r -= 27; place(eject, CGRect(x: r, y: cy(25), width: 27, height: 25)); r -= Tokens.s2 }
+        show(gridIcon, showGrid)
+        if showGrid { r -= 27; place(gridIcon, CGRect(x: r, y: cy(25), width: 27, height: 25)); r -= Tokens.s2 }
+        if let light {
+            show(light, showLight)
+            if showLight { r -= lightFit.width; place(light, CGRect(x: r, y: cy(lightFit.height), width: lightFit.width, height: lightFit.height)); r -= Tokens.s2 }
+        }
+        r -= keyW
+        let ky = cy(keyBlockH)
+        key.place(in: CGRect(x: r + keyW - ks.width, y: ky, width: ks.width, height: ks.height))
+        keySub.place(in: CGRect(x: r + keyW - kss.width, y: ky + ks.height + 1, width: kss.width, height: kss.height))
+        place(keyHit, CGRect(x: r, y: ky, width: keyW, height: keyBlockH))
+        r -= Tokens.s2 + 16
+        place(fidelity, CGRect(x: r, y: cy(22), width: 16, height: 22))
+        r -= Tokens.s2 + bpmBlockW
+        let by = cy(bpmBlockH)
+        // PerformLiveReadout: the label overhangs its text box by 2 pt each side and sits 2 pt higher
+        place(bpm, CGRect(x: r + bpmBlockW - bpmW - 2, y: by - 2, width: bpmW + 4, height: bpmH))
+        bpmSub.place(in: CGRect(x: r + bpmBlockW - bs.width, y: by + bpmH + 1, width: bs.width, height: bs.height))
+        r -= Tokens.s2
+
+        var lx = x
+        letter.place(in: CGRect(x: lx, y: cy(15), width: 18, height: 15))
+        lx += 18 + Tokens.s2
+        show(art, showArt)
+        if showArt { place(art, CGRect(x: lx, y: cy(38), width: 38, height: 38)); lx += 38 + Tokens.s2 }
+        let tw = max(r - lx, 0)
+        let th = PKFont.box(PKFont.body(13, .semibold))
+        let ty = cy(titleBlockH)
+        title.place(in: CGRect(x: lx, y: ty, width: min(title.ideal.width, tw), height: th))
+        let sy = ty + th + 2
+        let pw = pair.idealWidth
+        show(pair, pw > 0)
+        var subRoom = tw - (pw > 0 ? pw + 6 : 0)
+        // [uilint] the empty-deck hint: the short one where the long one would end in "…"
+        if s.emptyHint {
+            let long = PerfS.emptyDeckHint
+            let txt = PKFont.width(long, PKFont.body(11.5)) <= subRoom ? long : PerfS.emptyDeckHintShort
+            subtitle.set(txt)
+        }
+        let ss = subtitle.ideal
+        subRoom = max(subRoom, 0)
+        let subH = PKFont.box(PKFont.body(11.5))
+        subtitle.place(in: CGRect(x: lx, y: sy, width: min(ss.width, subRoom), height: subH))
+        if pw > 0 {
+            let px = lx + min(ss.width, subRoom) + 6
+            place(pair, CGRect(x: px, y: sy, width: pw, height: subH))
+        }
+        place(titleHit, CGRect(x: lx, y: ty, width: tw, height: titleBlockH))
+        return hh
+    }
+
+    private func layoutTime(x: CGFloat, y: CGFloat, w: CGFloat) -> CGFloat {
+        let compact = self.compact
+        let rh = LiveFont.textHeight(11)
+        let rw = PKFont.liveWidth("+00.00%", PKFont.mono(11))
+        let st = status.ideal
+        let h = max(16, rh, st.height)
+        func cy(_ hh: CGFloat) -> CGFloat { y + ((h - hh) / 2).rounded() }
+        let ew: CGFloat = compact ? 54 : 62, rmw: CGFloat = compact ? 58 : 66
+        place(elapsed, CGRect(x: x, y: cy(16), width: ew, height: 16))
+        place(remaining, CGRect(x: x + ew + Tokens.s2, y: cy(16), width: rmw, height: 16))
+        let sx = x + ew + rmw + 2 * Tokens.s2
+        let rx = x + w - rw
+        status.place(in: CGRect(x: sx, y: cy(st.height), width: max(min(st.width, rx - sx - Tokens.s2), 0), height: st.height))
+        place(rate, CGRect(x: rx - 2, y: cy(rh) - 2, width: rw + 4, height: rh))
+        return h
+    }
+
+    /// Transport: hero keys, then one rail (sync · master · phones · key lock); grid toggle on narrow decks; ⋯,
+    /// range picker and the more / less chevron on the right. Wide variants first.
+    private func layoutTransport(x: CGFloat, y: CGFloat, w: CGFloat) -> CGFloat {
+        let compact = self.compact, four = self.four
+        struct V { var compactRow: Bool; var rangeLabel = true; var keylockIcon = false; var smallKeys = false }
+        let variants: [V] = compact ? [V(compactRow: true)]
+            : [V(compactRow: false), V(compactRow: false, rangeLabel: false), V(compactRow: false, rangeLabel: false, keylockIcon: true),
+               V(compactRow: false, rangeLabel: false, keylockIcon: true, smallKeys: true), V(compactRow: true)]
+        let showMaster = four || compact
+        let showGridT = four || compact
+        func setup(_ v: V) -> CGFloat {
+            let kw: CGFloat = v.compactRow || v.smallKeys ? 38 : 44
+            var cf = cueKey.face; cf.width = kw; cueKey.face = cf
+            var pf = playKey.face; pf.width = kw; playKey.face = pf
+            let iconLock = v.compactRow || v.keylockIcon
+            tRail.set([syncKey] + (showMaster ? [tMaster] : []) + [pflKey] + [iconLock ? lockIcon : lockWord])
+            rangePicker.label = v.rangeLabel
+            rangePicker.narrow = v.smallKeys
+            var items: [CGFloat] = [cueKey.idealWidth + 6 + playKey.idealWidth, tRail.idealWidth]
+            if showGridT { items.append(tGrid.idealWidth) }
+            if four { items.append(overflow.ideal.width) }
+            if !v.compactRow { items.append(rangePicker.idealWidth) }
+            if !compact { items.append(moreButton.ideal.width) }
+            return items.reduce(0, +) + CGFloat(items.count - 1) * 6
+        }
+        var chosen = variants.last!
+        for v in variants where setup(v) <= w { chosen = v; break }
+        _ = setup(chosen)
+        let iconLock = chosen.compactRow || chosen.keylockIcon
+        (iconLock ? lockIcon : lockWord).uiAnchor("perfctl.keylock.\(d)")
+        let heroH = cueKey.idealHeight
+        let railH = tRail.idealHeight
+        let h = max(heroH, railH, chosen.compactRow ? 0 : 20, four ? 0 : 0, overflow.ideal.height * (four ? 1 : 0), compact ? 0 : moreButton.ideal.height)
+        func cy(_ hh: CGFloat) -> CGFloat { y + ((h - hh) / 2).rounded() }
+        var lx = x
+        place(cueKey, CGRect(x: lx, y: cy(heroH), width: cueKey.idealWidth, height: heroH)); lx += cueKey.idealWidth + 6
+        place(playKey, CGRect(x: lx, y: cy(heroH), width: playKey.idealWidth, height: heroH)); lx += playKey.idealWidth + 6
+        place(tRail, CGRect(x: lx, y: cy(railH), width: tRail.idealWidth, height: railH)); tRail.needsLayout = true; lx += tRail.idealWidth + 6
+        show(tGrid, showGridT)
+        if showGridT { place(tGrid, CGRect(x: lx, y: cy(tGrid.idealHeight), width: tGrid.idealWidth, height: tGrid.idealHeight)); lx += tGrid.idealWidth + 6 }
+        var r = x + w
+        show(moreButton, !compact)
+        if !compact { r -= moreButton.ideal.width; place(moreButton, CGRect(x: r, y: cy(moreButton.ideal.height), width: moreButton.ideal.width, height: moreButton.ideal.height)); r -= 6 }
+        show(rangePicker, !chosen.compactRow)
+        if !chosen.compactRow { r -= rangePicker.idealWidth; place(rangePicker, CGRect(x: r, y: cy(20), width: rangePicker.idealWidth, height: 20)); r -= 6 }
+        show(overflow, four)
+        if four { r -= overflow.ideal.width; place(overflow, CGRect(x: r, y: cy(overflow.ideal.height), width: overflow.ideal.width, height: overflow.ideal.height)) }
+        if showGridT { tGrid.uiAnchor("perf.grid.\(d)") }
+        (showMaster ? tMaster : fMaster).uiAnchor("perf.master.\(d)")
+        return h
+    }
+
+    private func layoutFeature(x: CGFloat, y: CGFloat, w: CGFloat) -> CGFloat {
+        fGrid.uiAnchor("perf.grid.\(d)")
+        func setup(short: Bool) -> CGFloat {
+            var f = fMaster.face; f.title = short ? "" : PerfS.masterTitle; f.icon = short ? "crown" : nil; fMaster.face = f
+            var g = fGrid.face
+            g.title = short ? "" : (s.dynamic ? PerfS.gridDynamic : PerfS.gridStatic)
+            g.icon = short ? (s.dynamic ? "waveform.path" : "minus") : nil
+            fGrid.face = g
+            var items = [fRail.idealWidth, fGrid.idealWidth, memRail.idealWidth]
+            if !short && s.memory > 0 { items.append(memCount.ideal.width) }
+            return items.reduce(0, +) + CGFloat(items.count - 1) * 4 + 4   // + Spacer(minLength: 4)
+        }
+        let short = setup(short: false) > w
+        _ = setup(short: short)
+        let h: CGFloat = 22
+        var lx = x
+        place(fRail, CGRect(x: lx, y: y, width: fRail.idealWidth, height: h)); fRail.needsLayout = true; lx += fRail.idealWidth + 4
+        place(fGrid, CGRect(x: lx, y: y, width: fGrid.idealWidth, height: h))
+        let showCount = !short && s.memory > 0
+        show(memCount, showCount)
+        var r = x + w
+        if showCount {
+            let mc = memCount.ideal
+            r -= mc.width
+            memCount.place(in: CGRect(x: r, y: y + ((h - mc.height) / 2).rounded(), width: mc.width, height: mc.height))
+            r -= 4
+        }
+        r -= memRail.idealWidth
+        place(memRail, CGRect(x: r, y: y, width: memRail.idealWidth, height: h)); memRail.needsLayout = true
+        return h
+    }
+
+    /// 2 decks: LOOP label, 1 2 4 8 EXIT, beat jump (or the compact loop/jump row when that doesn't fit);
+    /// 4 decks: loop glyph, 1 2 4 8 (EXIT), beat jump.
+    private func layoutLoops(x: CGFloat, y: CGFloat, w: CGFloat, fourRow: Bool) -> CGFloat {
+        enum Kind { case labelled, full, short }
+        let candidates: [Kind] = fourRow ? [.full, .short] : [.labelled, .short]
+        func setup(_ k: Kind) -> (CGFloat, CGFloat) {
+            let kh: CGFloat = k == .labelled ? 22 : 20
+            for key in loopKeys + [exitKey, jumpBack, jumpSize, jumpFwd] { var f = key.face; f.height = kh; key.face = f }
+            loopRail.set(loopKeys + (k == .short ? [] : [exitKey]))
+            let lead: CGFloat = k == .labelled ? 38 + 4 : k == .full ? (loopIcon.ideal.width + 4) : 0
+            let need = lead + loopRail.idealWidth + 4 + jumpRail.idealWidth
+            return (need, kh)
+        }
+        var chosen = candidates.last!
+        for c in candidates where setup(c).0 <= w { chosen = c; break }
+        let (_, kh) = setup(chosen)
+        place(loopsRow, CGRect(x: x, y: y, width: w, height: kh))
+        var lx: CGFloat = 0
+        show(loopLabel, chosen == .labelled)
+        show(loopIcon, chosen == .full)
+        if chosen == .labelled {
+            let t = loopLabel.ideal
+            loopLabel.place(in: CGRect(x: 0, y: ((kh - t.height) / 2).rounded(), width: t.width, height: t.height))
+            lx = 42
+        } else if chosen == .full {
+            let i = loopIcon.ideal
+            loopsRow.place(loopIcon, CGRect(x: 0, y: ((kh - i.height) / 2).rounded(), width: i.width, height: i.height))
+            lx = i.width + 4
+        }
+        loopsRow.place(loopRail, CGRect(x: lx, y: 0, width: loopRail.idealWidth, height: kh)); loopRail.needsLayout = true
+        loopsRow.place(jumpRail, CGRect(x: w - jumpRail.idealWidth, y: 0, width: jumpRail.idealWidth, height: kh)); jumpRail.needsLayout = true
+        return kh
+    }
+
+    // MARK: overflow (4 decks): slip / Q / master / memory cues, stems, grid editor
+
+    private func toggleOverflow() {
+        if let p = overflowPopover, p.isShown { p.close(); return }
+        let vc = PKOverflowController(deck: self)
+        let p = NSPopover()
+        p.behavior = .transient
+        p.contentViewController = vc
+        p.appearance = NSAppearance(named: .darkAqua)
+        p.show(relativeTo: overflow.bounds, of: overflow, preferredEdge: .maxY)
+        overflowPopover = p
+        refreshSoon()
+    }
+
+    // MARK: shake + drop target
+
+    private func shakeNow() {
+        guard let l = layer else { return }
+        let a = CAKeyframeAnimation(keyPath: "transform.translation.x")
+        let n = 24
+        a.values = (0...n).map { i in 6 * sin(Double(i) / Double(n) * .pi * 4) }
+        a.duration = 0.35
+        a.isAdditive = true
+        l.add(a, forKey: "shake")
+    }
+
+    private func updateTarget() {
+        let on = targeted || targetedDemo
+        layer?.backgroundColor = on ? PKColor.deck(d).withAlphaComponent(0.10).cgColor : nil
+        if dropBar.superlayer == nil { layer?.addSublayer(dropBar) }
+        dropBar.isHidden = !on
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard !TrackDrag.ids(from: sender.draggingPasteboard).isEmpty else { return [] }
+        targeted = true
+        return .copy
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) { targeted = false }
+    override func draggingEnded(_ sender: NSDraggingInfo) { targeted = false }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        targeted = false
+        guard let id = TrackDrag.ids(from: sender.draggingPasteboard).first else { return false }
+        model.load(id, deck: d)
+        return true
+    }
+
+    // MARK: title: drag out, right-click menu
+
+    fileprivate func titleMenu() -> NSMenu {
+        let m = NSMenu()
+        let model = self.model, d = self.d
+        for o in (0..<model.deckCount) where o != d && model.decks[o].loaded {
+            m.addItem(PKMenuItem(PerfS.doubleFrom(o)) { model.instantDouble(d, from: o) })
+        }
+        if let id = model.trackIDs[d] {
+            m.addItem(PKMenuItem(GES.deckHelp) { GridEditorWindows.shared.open(uid: id) })
+            m.addItem(.separator())
+            for i in TagsUI.shared.menuItems([id], surface: "deck") { m.addItem(TrackTable.Coordinator.nsItem(i)) }
+        }
+        return m
+    }
+
+    fileprivate func startTitleDrag(_ e: NSEvent, from v: NSView) {
+        guard let id = model.trackIDs[d] else { return }
+        let item = NSDraggingItem(pasteboardWriter: TrackDrag.pasteboardItem(ids: [id], titles: title.stringValue))
+        let img = NSImage(size: CGSize(width: max(title.frame.width, 40), height: 18), flipped: false) { [title] r in
+            PKDraw.text(title.stringValue, PKFont.body(13, .semibold), color: PKColor.hi, x: 0, midY: r.midY); return true
+        }
+        let p = v.convert(e.locationInWindow, from: nil)
+        item.setDraggingFrame(CGRect(x: p.x - 10, y: p.y - 9, width: img.size.width, height: 18), contents: img)
+        v.beginDraggingSession(with: [item], event: e, source: PKDragSource.shared)
+    }
+
+    // MARK: overflow content (used by PKOverflowController)
+
+    fileprivate var overflowEmptyReason: String? { emptyReason }
+}
+
+/// The title / artist block: tooltip, drag the deck's track out, right-click menu (instant doubles, grid editor, tags).
+@MainActor final class PKTitleHit: PKView {
+    weak var owner: PKDeckView?
+    private var down: NSEvent?
+    override func mouseDown(with e: NSEvent) { down = e }
+    override func mouseDragged(with e: NSEvent) {
+        guard let d = down else { return }
+        let a = d.locationInWindow, b = e.locationInWindow
+        if hypot(a.x - b.x, a.y - b.y) > 3 { down = nil; owner?.startTitleDrag(d, from: self) }
+    }
+    override func mouseUp(with e: NSEvent) { down = nil }
+    override func menu(for event: NSEvent) -> NSMenu? { owner?.titleMenu() }
+}
+
+@MainActor final class PKDragSource: NSObject, NSDraggingSource {
+    static let shared = PKDragSource()
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
+}
+
+/// The ±range button under a compact tempo fader: click cycles 8 → 16 → 50.
+@MainActor final class PKRangeButton: PKView {
+    var text = "±8" { didSet { if text != oldValue { needsDisplay = true; setAccessibilityValue(text) } } }
+    var action: () -> Void = {}
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(PerfS.rangeTitle)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    var idealWidth: CGFloat { PKFont.width(text, PKFont.mono(9)) + 6 }
+    override func draw(_ r: NSRect) {
+        PKColor.line.setStroke()
+        let b = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 1.5, yRadius: 1.5); b.lineWidth = 1; b.stroke()
+        PKDraw.text(text, PKFont.mono(9), color: PKColor.tube, x: 3, midY: bounds.midY)
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) {}
+    override func mouseUp(with e: NSEvent) { if bounds.contains(convert(e.locationInWindow, from: nil)) { action() } }
+    override func accessibilityPerformPress() -> Bool { action(); return true }
+}
+
+/// An SF Symbol (Image(systemName:)) at a size and colour.
+@MainActor final class PKSymbolView: PKView {
+    let name: String, size: CGFloat, color: NSColor
+    init(_ name: String, size: CGFloat, color: NSColor) {
+        self.name = name; self.size = size; self.color = color
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    var ideal: CGSize { PKFont.symbol(name, size)?.size ?? CGSize(width: size, height: size) }
+    override func draw(_ r: NSRect) { PKDraw.symbol(name, size, .semibold, color: color, center: CGPoint(x: bounds.midX, y: bounds.midY)) }
+}
+
+/// Memory cue key's right-click menu: delete a memory cue (built when it opens).
+@MainActor final class MemoryMenu: NSObject, NSMenuDelegate {
+    static let shared = MemoryMenu()
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        guard let s = menu.identifier?.rawValue.split(separator: ".").last, let d = Int(s), PerformModel.isDeck(d) else { return }
+        let m = PerformModel.shared
+        for t in m.decks[d].memoryCues {
+            menu.addItem(PKMenuItem(PerfS.deleteMemory(PerformTimeText.precise(t))) { m.deleteMemoryCue(d, at: t) })
+        }
+    }
+}
+
+/// Beat-jump size key's right-click menu: pick a size.
+@MainActor final class JumpMenu: NSObject, NSMenuDelegate {
+    static let shared = JumpMenu()
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        guard let s = menu.identifier?.rawValue.split(separator: ".").last, let d = Int(s), PerformModel.isDeck(d) else { return }
+        let m = PerformModel.shared
+        for b in PerformModel.jumpSizes {
+            menu.addItem(PKMenuItem(PerfS.jumpBeats(String(Int(b)))) { m.jumpBeats[d] = b })
+        }
+    }
+}
+
+
+/// The deck's lights role tag (LEAD / BLEND / LAYER menu). The mix state changes at 4 Hz while mixing; this reads it
+/// in AppKit and hands SwiftUI a new `LightRoleMenu` only when what the tag shows changes (no SwiftUI body per step).
+
+@MainActor final class PKRoleTagView: NSView {
+    let deck: Int
+    private let host = NSHostingView<AnyView>(rootView: AnyView(EmptyView()))
+    private var face: LightRoleFace?
+    private var obs: PKObservation?
+    private(set) var size: CGSize = .zero
+    var onSize: (() -> Void)?
+
+    init(deck: Int) {
+        self.deck = deck
+        super.init(frame: .zero)
+        host.sizingOptions = []
+        addSubview(host)
+        read()   // first face now (SwiftUI measures this view right after making it)
+        obs = PKObservation { [weak self] in self?.read() }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+
+    private func read() {
+        let m = LightModel.shared
+        let s = m.mix
+        let f: LightRoleFace? = m.isOn && s.mode == .auto && s.roles.indices.contains(deck)
+            ? LightRoleFace(role: s.roles[deck], tag: LightMixText.tag(s, deck), held: s.hold == deck, choice: s.choices[deck]) : nil
+        guard f != face || (f == nil && size != .zero) else { return }
+        face = f
+        host.rootView = f.map { AnyView(LightRoleMenu(deck: deck, face: $0)) } ?? AnyView(EmptyView())
+        let fit: CGSize = f == nil ? .zero : { let z = NSHostingController(rootView: host.rootView).sizeThatFits(in: CGSize(width: 400, height: 100)); return CGSize(width: ceil(z.width), height: ceil(z.height)) }()
+        host.frame = CGRect(origin: .zero, size: fit)
+        if fit != size { size = fit; onSize?() }
+    }
+}
+
+/// The 4-deck ⋯ popover: feature row, stems and the grid editor, in a SwiftUI popover (low frequency) that uses the
+/// same SwiftUI pieces as before.
+@MainActor final class PKOverflowController: NSViewController {
+    weak var deck: PKDeckView?
+    init(deck: PKDeckView) { self.deck = deck; super.init(nibName: nil, bundle: nil) }
+    required init?(coder: NSCoder) { fatalError() }
+    override func loadView() {
+        guard let deck else { view = NSView(); return }
+        let host = NSHostingView(rootView: AnyView(PKIslandRoot(state: deck.state, content: AnyView(
+            PKOverflowContent(d: deck.d, model: deck.model, emptyReason: deck.overflowEmptyReason) { [weak self] in
+                self?.view.window?.close()
+            }))))
+        host.frame.size = host.fittingSize
+        view = host
+        preferredContentSize = host.fittingSize
+    }
+}
+
+struct PKOverflowContent: View {
+    let d: Int
+    let model: PerformModel
+    let emptyReason: String?
+    let close: () -> Void
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        VStack(alignment: .leading, spacing: 8) {
+            PerformFeatureRow(d: d, model: model, emptyReason: emptyReason)
+            PerformStemPads(d: d, model: model, emptyReason: emptyReason)
+            if let id = model.trackIDs[d] {
+                FlatButton(GES.deckHelp, icon: "slider.horizontal.below.rectangle", kind: .ghost, compact: true) {
+                    close()
+                    GridEditorWindows.shared.open(uid: id)
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 400)
+    }
+}
