@@ -20,11 +20,12 @@ extension UIQA {
     #endif
     /// [fixedlayout] Every screen revisit, per screen: the target (known issue until met).
     static let everyBudget = 0.05
-    /// Regression guards (optimized build, Dec 2026, loaded machine: light screens 100-160 ms, Lighting ~350, Perform
-    /// ~650-750 with 4 decks; debug is slower).
+    /// Regression guards. Optimized build, Dec 2026, loaded machine, each kept screen in its own NSHostingView
+    /// (KeptScreensHost): Playlists / Controllers / Sync / Downloads 42-54 ms, Liked ~80, Lighting 74-85, Perform 42-66
+    /// after its first revisit (first 225-325), Library first revisit ~220. SwiftUI-stacked before: 100-160 / 350 / 700.
     static func everyGuard(_ s: Screen) -> Double {
-        let heavy = s == .perform || s == .lighting
-        return (heavy ? 1.2 : 0.35) * (optimized ? 1 : 2)
+        let heavy = s == .perform || s == .lighting || s == .library
+        return (heavy ? 0.6 : 0.2) * (optimized ? 1 : 3)
     }
     /// Physical footprint (MB) with every screen alive: a guard (the 50k-track library isn't loaded here).
     static let footprintGuardMB = 2500.0
@@ -92,9 +93,9 @@ extension UIQA {
         for (s, t) in worst {
             #expect(t < Self.everyGuard(s), "\(s.rawValue) revisit took \(Int(t * 1000)) ms (guard \(Int(Self.everyGuard(s) * 1000)) ms): \(report)")
         }
-        // Known: every revisit still costs ~100 ms+ (the shell's top bar / sidebar re-evaluate on the route change, and
-        // the stack places every kept screen); Perform and Lighting re-measure their ViewThatFits / CachedFit rows.
-        withKnownIssue("screen revisit > 50 ms (optimized: light screens 100-160 ms, Lighting ~350, Perform ~700)", isIntermittent: true) {
+        // Known: the first revisit of Perform / Library still re-lays out the shown screen (~220-320 ms); later ones
+        // are ~40-80 ms, of which the test's layout tracer is a good part.
+        withKnownIssue("screen revisit > 50 ms (optimized: first Perform / Library revisit ~220-320 ms, Lighting ~80)", isIntermittent: true) {
             for (s, t) in worst {
                 #expect(t < Self.everyBudget, "\(s.rawValue) revisit took \(Int(t * 1000)) ms (budget \(Int(Self.everyBudget * 1000)) ms): \(report)")
             }

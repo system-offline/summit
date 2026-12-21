@@ -399,18 +399,30 @@ struct PerformBrowserPane: View {
     /// [fixperf] The header never truncates its own labels: it picks the widest layout that fits, dropping in order
     /// the legend, then the buttons' words (icons with tooltips), then the long search prompt, then going to two rows
     /// (search above the buttons: the Lighting panel at its narrowest).
+    /// [fixedlayout] CachedFit, not ViewThatFits: the layouts are measured once per `headerKey` (what their widths depend
+    /// on: title, legend text, filter state; never tempo / key / BPM), then picked from the width. During knob and
+    /// tempo sweeps the header keeps one structure, so Matches / Shift match keep their identity (ViewThatFits rebuilt
+    /// every candidate's PerformShiftControls on each step).
     private func header(_ shiftRef: PerformShiftRef?) -> some View {
-        ViewThatFits(in: .horizontal) {
-            headerRow(shiftRef, labels: true, legend: true, shortPrompt: false)
-            headerRow(shiftRef, labels: true, legend: false, shortPrompt: false)
-            headerRow(shiftRef, labels: false, legend: false, shortPrompt: false)
-            headerRow(shiftRef, labels: false, legend: false, shortPrompt: true)
-            headerTwoRows(shiftRef, shortPrompt: false)
-            headerTwoRows(shiftRef, shortPrompt: true)
+        CachedFit(key: headerKey, count: 6) { i in
+            switch i {
+            case 0: headerRow(shiftRef, labels: true, legend: true, shortPrompt: false)
+            case 1: headerRow(shiftRef, labels: true, legend: false, shortPrompt: false)
+            case 2: headerRow(shiftRef, labels: false, legend: false, shortPrompt: false)
+            case 3: headerRow(shiftRef, labels: false, legend: false, shortPrompt: true)
+            case 4: headerTwoRows(shiftRef, shortPrompt: false)
+            default: headerTwoRows(shiftRef, shortPrompt: true)
+            }
         }
         .padding(.horizontal, Tokens.s3)
         .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
         .uiAnchor("br.header")
+    }
+
+    /// Everything the header layouts' ideal widths depend on.
+    private var headerKey: String {
+        let legend = state.onlyShift ? shift.ref.map(PerfShiftS.legend) ?? "" : model.matchReference.map { PerfS.greenFits($0.deck) } ?? ""
+        return "brheader|\(showTitle)|\(showTitle ? sourceName : "")|\(legend)|\(state.tagFilter.count)"
     }
 
     private func headerRow(_ shiftRef: PerformShiftRef?, labels: Bool, legend: Bool, shortPrompt: Bool) -> some View {
