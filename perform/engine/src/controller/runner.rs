@@ -307,6 +307,11 @@ impl Runner {
         self.monitor.iter().filter(|e| e.seq > since).cloned().collect()
     }
 
+    /// [zerocopy] Whether `take_events` would return anything (the app polls this, not the JSON).
+    pub fn has_events(&self) -> bool {
+        !self.events.is_empty()
+    }
+
     /// Controller requests the app carries out (load, browse).
     pub fn take_events(&mut self) -> Vec<CtlEvent> {
         std::mem::take(&mut self.events)

@@ -67,8 +67,7 @@ final class PerformWaveRenderer: @unchecked Sendable {
         guard let w = waveform, w.binCount > 0 else { bins[deck] = nil; return nil }
         if let b = bins[deck], b.gen == gen { return (b.buffer, b.count, b.bps) }
         if now {   // snapshots (offscreen, drawn once): build right here
-            let table = w.withUnsafeBins { Self.maxTable($0) }
-            guard let buf = table.withUnsafeBytes({ p in device.makeBuffer(bytes: p.baseAddress!, length: p.count, options: .storageModeShared) }) else { return nil }
+            guard let buf = w.withUnsafeBins({ Self.tableBuffer(device, $0) }) else { return nil }
             bins[deck] = (gen, buf, w.binCount, Double(w.binsPerSecond))
             return (buf, w.binCount, Double(w.binsPerSecond))
         }
@@ -76,8 +75,7 @@ final class PerformWaveRenderer: @unchecked Sendable {
         building[deck] = gen
         let dev = self.device
         DispatchQueue.global(qos: .utility).async { [self] in
-            let table = w.withUnsafeBins { Self.maxTable($0) }
-            let buf = table.withUnsafeBytes { p in dev.makeBuffer(bytes: p.baseAddress!, length: p.count, options: .storageModeShared) }
+            let buf = w.withUnsafeBins { Self.tableBuffer(dev, $0) }   // [zerocopy] built in place, bytesNoCopy
             binsLock.lock()
             if building[deck] == gen {
                 building[deck] = nil
@@ -108,10 +106,32 @@ final class PerformWaveRenderer: @unchecked Sendable {
 
     /// Level 0 (the bins as they are) then levels 1…maxLevel, each `bins.count` bytes (3 bands interleaved).
     nonisolated static func maxTable(_ bins: UnsafeBufferPointer<UInt8>) -> [UInt8] {
+        let n = (bins.count / 3) * 3
+        var t = [UInt8](repeating: 0, count: n * (maxLevel + 1))
+        t.withUnsafeMutableBufferPointer { maxTable(bins, into: $0.baseAddress!) }
+        return t
+    }
+
+    /// [zerocopy] The zoom-level table built straight into page-aligned memory that Metal wraps with
+    /// `bytesNoCopy` (unified memory: the GPU reads these pages, no upload copy, no transient array).
+    nonisolated static func tableBuffer(_ device: MTLDevice, _ bins: UnsafeBufferPointer<UInt8>) -> MTLBuffer? {
+        let n = (bins.count / 3) * 3
+        let page = Int(getpagesize())
+        let len = max(page, (n * (maxLevel + 1) + page - 1) / page * page)
+        var p: UnsafeMutableRawPointer?
+        guard posix_memalign(&p, page, len) == 0, let p else { return nil }
+        maxTable(bins, into: p.assumingMemoryBound(to: UInt8.self))
+        guard let b = device.makeBuffer(bytesNoCopy: p, length: len, options: .storageModeShared, deallocator: { q, _ in free(q) })
+        else { free(p); return nil }
+        return b
+    }
+
+    /// Fills `out` (`(bins.count / 3) * 3 * (maxLevel + 1)` bytes) with the levels.
+    nonisolated static func maxTable(_ bins: UnsafeBufferPointer<UInt8>, into outBase: UnsafeMutablePointer<UInt8>) {
         let count = bins.count / 3
         let n = count * 3   // whole triples only (the shader's level stride is binCount * 3)
-        var t = [UInt8](repeating: 0, count: n * (maxLevel + 1))
-        t.withUnsafeMutableBufferPointer { out in
+        do {
+            let out = UnsafeMutableBufferPointer(start: outBase, count: n * (maxLevel + 1))
             _ = out.baseAddress!.update(from: bins.baseAddress!, count: n)
             for L in 1...maxLevel {
                 let prev = out.baseAddress! + (L - 1) * n, cur = out.baseAddress! + L * n
@@ -132,7 +152,6 @@ final class PerformWaveRenderer: @unchecked Sendable {
                 for j in (full * 3)..<n { cur[j] = prev[j] }
             }
         }
-        return t
     }
 
     /// The max of bins [b0, b1) of one band from `maxTable` (the shader's lookup, for tests).

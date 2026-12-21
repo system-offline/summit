@@ -562,7 +562,12 @@ final class LightModel {
         refreshLive(e.lighting)
         let w = (0..<Lighting.decks).map { (Double(f.weight($0)) * 20).rounded() / 20 }
         if w != deckWeight { deckWeight = w }
-        if let s = e.lighting.status() {
+        // [zerocopy] output name / error from the render thread's region (no JSON, no lighting mutex); the full
+        // status (autoloop names: static) only until they're known, or while the region has nothing (off / bypass)
+        if let o = e.lighting.outputStatus(), !autoloops.isEmpty {
+            if o.output != outputName { outputName = o.output }
+            if o.error != outputError { outputError = o.error }
+        } else if let s = e.lighting.status() {
             if s.output != outputName { outputName = s.output }
             if s.output_error != outputError { outputError = s.output_error }
             if s.autoloops != autoloops, !s.autoloops.isEmpty { autoloops = s.autoloops }
