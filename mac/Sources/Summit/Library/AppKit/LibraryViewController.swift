@@ -48,12 +48,11 @@ final class LibraryViewController: NSViewController, ShellScreenController {
     private var songs: LibSongsPane?
     private var likedPane: LibSongsPane?
     // tag panel
-    private var tagPanel: LKIsland?
+    private var tagPanel: TagPanelView?
     private let tagDivider = LibPaneDivider()
     private var tagPanelOpen = false
     private var tagPanelWidth = TagPanelPrefs.defaultWidth
     private var tagPanelIDs: [String] = []
-    private let tagPanelIDsModel = LibTagPanelIDs()
     /// Shown / hidden for the SwiftUI islands (anchors, screenActive).
     let islands = LKIslandState()
     private var routeWatch: ShellObservation?
@@ -90,15 +89,22 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         // Reads inside the tracking scope only; the AppKit work (which may build hosting views) outside it.
         routeWatch = ShellObservation(read: { [weak self] in _ = self?.router.route }, apply: { [weak self] in self?.watchRoute() })
         modelWatch = ShellObservation(read: { [weak self] in self?.readModel() }, apply: { [weak self] in self?.modelChanged() })
-        // Made ahead of the first visit (ShellScreens.prebuild): fill it at idle, hidden, so the visit only shows it.
-        ShellRunLoop.after(0.3) { [weak self] in
+        // Made ahead of the first visit (ShellScreens.ahead, [int] Prewarm): filled in short idle steps, hidden, so the
+        // visit only shows it. Each step queues the next.
+        Prewarm.next("library fill") { [weak self] in
             guard let self, !self.shown else { return }
             self.apply()
             self.view.layoutSubtreeIfNeeded()
-            // The open tab's tables: visible rows made and drawn now, so the first visit only shows them. (The
-            // other tabs' panes are not made ahead: a hidden prebuilt Liked pane added ~23 ms to every later
-            // Library / Liked switch, cause not found; measured Dec 2026.)
-            self.artists?.warm(); self.currentPane?.warm()
+            // The open tab's tables: visible rows made and drawn now, so the first visit only shows them.
+            Prewarm.next("library tables") { [weak self] in
+                guard let self, !self.shown else { return }
+                self.artists?.warm(); self.currentPane?.warm()
+                // Then Liked's (its own sidebar entry). (A prebuilt hidden pane used to add ~23 ms to every later
+                // switch: its table's fit wrote UserDefaults.standard; TrackColumnPrefs now.)
+                if ProcessInfo.processInfo.environment["AKLIB_NOLIKEDWARM"] == nil {
+                    Prewarm.idle("liked pane") { [weak self] in self?.warmLikedStep() ?? false }
+                }
+            }
         }
     }
 
@@ -221,17 +227,38 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         for p in [songs, likedPane] { p?.tablesHidden = !shown || p!.isHidden }
     }
 
+    /// [aklib] Liked's pane made ahead, one Prewarm step per piece (made / filled / drawn); true while more is to do.
+    private var likedWarmStage = 0
+    private func warmLikedStep() -> Bool {
+        guard !shown else { return false }
+        switch likedWarmStage {
+        case 0:
+            guard likedPane == nil else { return false }
+            let p = LibSongsPane(owner: self, tab: .liked)
+            content.addSubview(p, positioned: .below, relativeTo: nil)
+            likedPane = p
+            p.isHidden = tab != .liked
+            p.tablesHidden = true
+            layoutContent()
+        case 1: likedPane?.apply()
+        default: likedPane?.warm(); return false
+        }
+        likedWarmStage += 1
+        return true
+    }
+
     private var currentPane: LibSongsPane? { tab == .songs ? songs : tab == .liked ? likedPane : nil }
 
     func setPanelIDs(_ ids: [String]) {
         guard ids != tagPanelIDs else { return }
         tagPanelIDs = ids
-        tagPanelIDsModel.ids = ids
+        tagPanel?.set(ids: ids)
     }
 
     private func applyTagPanel() {
         if tagPanelOpen, tagPanel == nil {
-            let p = LKIsland(app, LibTagPanelRoot(ids: tagPanelIDsModel), state: islands)
+            let p = TagPanelView(app: app)
+            p.set(ids: tagPanelIDs)
             p.uiAnchor("tagpanel")
             view.addSubview(p)
             tagPanel = p
@@ -462,6 +489,8 @@ final class LibFilterField: LKView, NSTextFieldDelegate {
     private let clear = NSButton()
     private let underline = CALayer()
     var onChange: (String) -> Void = { _ in }
+    /// Editing commands (↓ ↑ ↩ Esc) for the owner first; true = handled.
+    var onCommand: ((Selector) -> Bool)?
     private var focused = false
 
     init(prompt: String) {
@@ -525,6 +554,7 @@ final class LibFilterField: LKView, NSTextFieldDelegate {
     func controlTextDidChange(_ n: Notification) { refresh(); onChange(field.stringValue) }
     func controlTextDidEndEditing(_ n: Notification) { setFocused(false) }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        if let c = onCommand, c(sel) { return true }
         if sel == #selector(NSResponder.cancelOperation(_:)) {
             field.stringValue = ""; refresh(); onChange("")
             window?.makeFirstResponder(nil)
@@ -613,14 +643,3 @@ final class LibPaneDivider: LKView {
         onWidth(width(e, s), true)
     }
 }
-
-// MARK: - SwiftUI islands (no tables inside, except Artists: its table detaches into the shell container)
-
-/// The tag panel's selection, observable for the island.
-@MainActor @Observable final class LibTagPanelIDs { var ids: [String] = [] }
-
-struct LibTagPanelRoot: View {
-    let ids: LibTagPanelIDs
-    var body: some View { TagPanel(ids: ids.ids).frame(maxWidth: .infinity, maxHeight: .infinity) }
-}
-
