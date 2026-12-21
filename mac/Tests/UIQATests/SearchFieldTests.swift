@@ -112,7 +112,7 @@ extension UIQA {
             app.library.apply(try UIQALibrary.payload())
             let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }
             defer { h.close() }
-            h.pump(0.6)
+            h.pump(3.0)   // past the shell's idle prebuild of AppKit screens (2 s)
             for d in 0..<2 where !m.decks[d].playing { m.togglePlay(d) }
             defer { for d in 0..<PerformModel.maxDecks where m.decks[d].playing { m.togglePlay(d) } }
             var rows: [String] = []

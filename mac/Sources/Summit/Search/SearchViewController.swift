@@ -663,9 +663,10 @@ extension ShellScreens {
     }
     override func layout() {
         super.layout()
-        let tw = min(titleW + 2, bounds.width - 2 * Tokens.s4 - 40)
+        let cw = count.attributedStringValue.length == 0 ? 0 : count.attributedStringValue.size().width.rounded(.up) + 2
+        let tw = max(0, min(titleW + 2, bounds.width - 2 * Tokens.s4 - (cw > 0 ? cw + Tokens.s2 : 0)))   // the title truncates, the count stays
         title.place(in: NSRect(x: Tokens.s4, y: 0, width: tw, height: bounds.height), font: RailText.label(10.5))
-        count.place(in: NSRect(x: Tokens.s4 + tw + Tokens.s2, y: 0, width: 80, height: bounds.height), font: LKText.tabular(10.5))
+        count.place(in: NSRect(x: Tokens.s4 + tw + Tokens.s2, y: 0, width: cw, height: bounds.height), font: LKText.tabular(10.5))
     }
 }
 
