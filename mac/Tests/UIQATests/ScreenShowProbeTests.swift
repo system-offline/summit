@@ -81,6 +81,13 @@ extension UIQA {
             await app.library.applyBuildingOffMain(try ZLRun.payload())
             ZLRun.tag(app)
             print("showprobe loop: pid \(ProcessInfo.processInfo.processIdentifier)")
+            if ProcessInfo.processInfo.environment["SUMMIT_SHOWPROBE_IDLE"] != nil {   // sit on the screen (sample it meanwhile)
+                let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }
+                h.pump(0.5); app.router.go(s); h.pump(1.0)
+                print("showprobe idle start")
+                h.pump(12)
+                h.close(); return
+            }
             if ProcessInfo.processInfo.environment["SUMMIT_SHOWPROBE_UNHIDE"] != nil {   // the bare unhide, no screenActive change
                 let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }
                 h.pump(0.5); app.router.go(s); h.pump(0.5)
@@ -123,6 +130,56 @@ extension UIQA {
                 print("showprobe loop \(name): \(Int((CACurrentMediaTime() - t0) * 1000)) ms")
                 app.router.go(.search)
                 h.close()
+            }
+        }
+    }
+    /// [aksearch] The shell's idle steps (`Prewarm`) with every screen queued: none of the steps owned here (Search, the
+    /// kept SwiftUI screens it keeps alive) may take more than the 4 ms step budget (optimized). Prints every step.
+    @Test func prewarmStepsWithinBudget() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            UIAnchors.enabled = false
+            defer { UIAnchors.enabled = true; Prewarm.reset() }
+            let app = AppModel(route: Route(.library), snapshot: true)
+            await app.library.applyBuildingOffMain(try ZLRun.payload())
+            ZLRun.tag(app)
+            Prewarm.reset()
+            Prewarm.startDelay = 0.1
+            Prewarm.enabled = true
+            let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }
+            defer { h.close() }
+            var waited = 0.0
+            repeat { h.pump(0.25); waited += 0.25 } while (Prewarm.pending > 0 || Prewarm.log.isEmpty) && waited < 12
+            print("prewarm steps:\n" + Prewarm.log.map { String(format: "  %6.1f ms  %@", $0.1, $0.0) }.joined(separator: "\n"))
+            let mine = Prewarm.log.filter { n, _ in ["search", "settings", "map", "tree", "discover"].contains { n.contains($0) } }
+            for (n, ms) in mine {
+                #expect(ms <= 4.0 * Self.scale, "prewarm step \(n): \(String(format: "%.1f", ms)) ms (budget 4)")
+            }
+        }
+    }
+    /// Profiling aid: the Search controller's build, phase by phase (`SUMMIT_SHOWPROBE_SEARCHBUILD=1`).
+    @Test func searchBuildPhases() async throws {
+        guard ProcessInfo.processInfo.environment["SUMMIT_SHOWPROBE_SEARCHBUILD"] != nil else { return }
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let app = AppModel(route: Route(.library), snapshot: true)
+            await app.library.applyBuildingOffMain(try ZLRun.payload())
+            let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }
+            defer { h.close() }
+            h.pump(0.5)
+            for k in 0..<4 {
+                let t0 = CACurrentMediaTime()
+                let vc = SearchViewController(app: app, router: app.router)
+                let t1 = CACurrentMediaTime()
+                let v = vc.view
+                let t2 = CACurrentMediaTime()
+                v.frame = NSRect(x: 0, y: 0, width: 1300, height: 900)
+                h.window.contentView?.addSubview(v, positioned: .below, relativeTo: nil)
+                let t3 = CACurrentMediaTime()
+                v.layoutSubtreeIfNeeded()
+                let t4 = CACurrentMediaTime()
+                print(String(format: "searchbuild %d: init %.1f  loadView %.1f  add %.1f  layout %.1f ms", k, (t1 - t0) * 1000, (t2 - t1) * 1000, (t3 - t2) * 1000, (t4 - t3) * 1000))
+                v.removeFromSuperview()
             }
         }
     }

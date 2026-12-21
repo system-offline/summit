@@ -545,10 +545,7 @@ extension PKLabel {
         seg.onPick = { k in UserDefaults.standard.set(k == 0 ? "stage" : "videos", forKey: "light.view") }
         refresh()   // laid out at its real size from the first pass
         obs = PKObservation { [weak self] in self?.refresh() }
-        defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: UserDefaults.standard, queue: nil) { [weak self] _ in
-            // [aklight] posted off main by a store saving in a task: hop, don't trap
-            if Thread.isMainThread { MainActor.assumeIsolated { self?.refresh() } } else { ShellRunLoop.next { self?.refresh() } }
-        }
+        defaultsToken = MainDefaults.observe(UserDefaults.standard) { [weak self] in self?.refresh() }   // [int] any thread may write defaults
     }
     required init?(coder: NSCoder) { fatalError() }
     deinit { if let defaultsToken { NotificationCenter.default.removeObserver(defaultsToken) } }

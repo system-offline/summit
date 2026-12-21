@@ -201,12 +201,7 @@ struct PerformBrowserTable: NSViewRepresentable {
         }
 
         /// [tagui] Tags changed: redraw the visible rows' Tags cells.
-        func reloadTags() {
-            guard let table, let col = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == PerformBrowserColumn.tags.rawValue }) else { return }
-            let vis = table.rows(in: table.visibleRect)
-            guard vis.length > 0 else { return }
-            table.reloadData(forRowIndexes: IndexSet(integersIn: vis.location..<min(vis.location + vis.length, rows.count)), columnIndexes: [col])
-        }
+        func reloadTags() { reconfigureRows() }   // [aklower] the chips are drawn by the rows
 
         func update(_ np: PerformBrowserTable, force: Bool) {
             let old = p
@@ -303,6 +298,12 @@ struct PerformBrowserTable: NSViewRepresentable {
 
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
+        /// [aklower] A column edge dragged by the user: its share is kept (PerformColumnWeights).
+        func tableViewColumnDidResize(_ n: Notification) {
+            guard let t = table, let hv = t.headerView, hv.resizedColumn >= 0 else { return }
+            PerformColumnWeights.noteUserResize(t)
+        }
+
         func bpmOK(_ t: Track) -> Bool { p.match.map { performBPMMatches(t.bpm.map(Double.init), $0.bpm) } ?? false }
         func keyOK(_ t: Track) -> Bool { p.match.map { PerformCamelot.compatible(t.key, $0.key) } ?? false }
         /// [shift-match]
@@ -319,17 +320,13 @@ struct PerformBrowserTable: NSViewRepresentable {
                 v.set(shiftHit(t), tip: shiftTip(t))
                 return v
             }
-            if col == .tags {   // [tagui]
-                let id = NSUserInterfaceItemIdentifier("tags")
-                let v = (tv.makeView(withIdentifier: id, owner: nil) as? TagChipsCell) ?? TagChipsCell(identifier: id)
-                v.set(t.id)
-                return v
-            }
+            if col == .tags { return nil }   // [tagui] drawn by the row view (FastRowView) with the other text
             if col == .load {
                 let id = NSUserInterfaceItemIdentifier("load")
                 let v = (tv.makeView(withIdentifier: id, owner: nil) as? PerformLoadButtonsCell) ?? PerformLoadButtonsCell()
                 v.identifier = id
                 v.configure(decks: p.decks) { [weak self] d in self?.p.onLoad(t, d) }
+                if row == 0 { v.anchorButtons() }   // [aklower] UI tests: br.load.<deck>
                 return v
             }
             return nil   // [aklower] text columns: drawn by the row view (FastRowView), no cell view
@@ -364,6 +361,14 @@ struct PerformBrowserTable: NSViewRepresentable {
             if !p.shiftColumn {
                 add(.genre, p.genres[t.id] ?? "", NSTokens.faint)
                 add(.time, t.durationText, NSTokens.faint)
+            }
+            if p.showTags {   // [tagui] chips: coloured dots + names, as TagChipsCell drew them
+                let chips = TrackTagChips.chips(t.id)
+                if !chips.isEmpty {
+                    out.append(.init(column: .init(PerformBrowserColumn.tags.rawValue), text: "", font: TrackTagChips.font, color: NSTokens.muted,
+                                     tip: chips.map(\.name).joined(separator: ", "), textInset: 0,
+                                     attributed: TrackTagChips.attributed(chips), centredBox: FastLabel.lineHeight(TrackTagChips.font)))
+                }
             }
             return out
         }
@@ -573,10 +578,8 @@ final class PerformBrowserNSTable: NSTableView {
         if k != columnsKey { columnsKey = k; FastRowView.invalidate(self) }
     }
 
-    override func drawBackground(inClipRect clipRect: NSRect) {
-        NSTokens.bg.setFill()
-        clipRect.fill()
-    }
+    // [aklower] No drawBackground(inClipRect:) override: with one, AppKit CPU-paints every strip a scroll uncovers into
+    // the table's layer (CABackingStoreUpdate). `backgroundColor` (NSTokens.bg) gives the same look as a layer colour.
 }
 
 final class PerformBrowserRowView: FastRowView {
@@ -595,6 +598,8 @@ final class PerformBrowserRowView: FastRowView {
         NSRect(x: 0, y: 0, width: 2, height: bounds.height).fill()
     }
     override var isEmphasized: Bool { get { false } set {} }
+    /// [aklower] Every pixel is painted (background or selection): an opaque layer the compositor doesn't blend.
+    override var isOpaque: Bool { true }
 }
 
 final class PerformBrowserTextCell: NSTableCellView {
@@ -681,8 +686,64 @@ final class PerformLoadButtonsCell: NSTableCellView {
 
     func configure(decks: Int, _ load: @escaping (Int) -> Void) {
         onLoad = load
-        if decks != self.decks { self.decks = decks; needsDisplay = true; tipsFor = .zero; needsLayout = true }
+        if decks != self.decks { self.decks = decks; needsDisplay = true; tipsFor = .zero; needsLayout = true; axButtons = nil }
     }
+
+    /// The first row's cell names its buttons for UI tests ("br.load.0" … "br.load.3": deck A … D).
+    func anchorButtons() {
+        for k in 0..<PerformModel.maxDecks {
+            uiAnchor("br.load.\(k)") { [weak self] in
+                guard let self, k < self.decks else { return .zero }
+                return self.buttonRect(k)
+            }
+        }
+    }
+
+    // Accessibility: each drawn letter is a button ("Load onto deck A"; press loads), its letter a static text.
+    private var axButtons: [LoadAXButton]?
+    override func accessibilityChildren() -> [Any]? {
+        if axButtons == nil { axButtons = (0..<decks).map { LoadAXButton(cell: self, deck: $0) } }
+        return axButtons
+    }
+    override func isAccessibilityElement() -> Bool { false }
+    fileprivate func press(_ k: Int) { onLoad?(k) }
+
+    final class LoadAXButton: NSAccessibilityElement {
+        weak var cell: PerformLoadButtonsCell?
+        let deck: Int
+        let text = NSAccessibilityElement()
+        @MainActor init(cell: PerformLoadButtonsCell, deck: Int) {
+            self.cell = cell; self.deck = deck
+            super.init()
+            setAccessibilityParent(cell)
+            setAccessibilityRole(.button)
+            setAccessibilityLabel(PerfS.loadOnHelp(deck))
+            setAccessibilityTitle(performDeckLetter(deck))
+            text.setAccessibilityRole(.staticText)
+            text.setAccessibilityValue(performDeckLetter(deck))
+            text.setAccessibilityParent(self)
+        }
+        override func accessibilityFrameInParentSpace() -> NSRect {
+            MainActor.assumeIsolated { cell?.buttonRect(deck) ?? .zero }
+        }
+        override func accessibilityChildren() -> [Any]? {
+            // The letter's box (for overlap checks), in this button's space.
+            MainActor.assumeIsolated {
+                guard let cell else { return [] }
+                let f = PerformLoadButtonsCell.font
+                let w = (performDeckLetter(deck) as NSString).size(withAttributes: [.font: f]).width
+                let r = cell.buttonRect(deck)
+                let h = (f.ascender - f.descender).rounded(.up)
+                text.setAccessibilityFrameInParentSpace(NSRect(x: (r.width - w) / 2, y: (r.height - h) / 2, width: w, height: h))
+                return [text]
+            }
+        }
+        override func accessibilityPerformPress() -> Bool {
+            MainActor.assumeIsolated { cell?.press(deck) }
+            return true
+        }
+    }
+
 
     static func width(_ decks: Int) -> CGFloat { 6 + CGFloat(decks) * 24 + 8 }
 
@@ -785,13 +846,64 @@ final class PerformFitScrollView: NSScrollView {
         guard let t = documentView as? NSTableView else { return }
         let w = contentView.bounds.width
         t.tableColumn(withIdentifier: .init(PerformBrowserColumn.tags.rawValue))?.isHidden = !tagsWanted || w < 860   // [tagui] Tags go first
-        MainActor.assumeIsolated { (t as? PerformBrowserNSTable)?.coordinator?.fitColumns(width: w) }   // [fixperf]
-        let total = t.tableColumns.filter { !$0.isHidden }.reduce(0) { $0 + $1.width }
-        if abs(w - lastWidth) > 0.5 || abs(total - w) > 1 {
-            lastWidth = w
-            t.sizeToFit()
+        let c = MainActor.assumeIsolated { (t as? PerformBrowserNSTable)?.coordinator }
+        MainActor.assumeIsolated { c?.fitColumns(width: w) }   // [fixperf]
+        let visible = t.tableColumns.filter { !$0.isHidden }
+        let total = visible.reduce(0) { $0 + $1.width }
+        let key = visible.map(\.identifier.rawValue).joined(separator: ",")
+        if abs(w - lastWidth) > 0.5 || abs(total - w) > 1 || key != lastColumns {
+            lastWidth = w; lastColumns = key
+            if MainActor.assumeIsolated({ c?.p.shiftColumn ?? false }) { t.sizeToFit() }   // Shift match fits its own way
+            else { Self.distribute(t, width: w) }
         }
     }
+    private var lastColumns = ""
+
+    /// [aklower] The flexible columns (Title, Artist, Genre, Tags) share the width left by the fixed ones in proportion
+    /// to their weights (the defaults 220 : 150 : 96 : 150, or the user's last drag), each at least its minimum; Title
+    /// takes the rounding. Never from saved widths: the browser's autosaved widths are shared with Lighting's narrow
+    /// browser (and a pane built narrow) and left Title at its minimum with Artist taking everything.
+    @MainActor static func distribute(_ t: NSTableView, width w: CGFloat) {
+        let flexIDs: [PerformBrowserColumn] = [.title, .artist, .genre, .tags]
+        let visible = t.tableColumns.filter { !$0.isHidden }
+        let flex = visible.filter { c in flexIDs.contains { $0.rawValue == c.identifier.rawValue } }
+        guard !flex.isEmpty else { return }
+        let fixed = visible.filter { !flex.contains($0) }.reduce(0) { $0 + $1.width }
+        let pool = max(0, w - fixed)
+        let weights = flex.map { PerformColumnWeights.weight($0.identifier.rawValue) }
+        let sum = max(1, weights.reduce(0, +))
+        var widths = zip(flex, weights).map { c, wt in max(c.minWidth, (pool * wt / sum).rounded(.down)) }
+        // Mins pushed the total over: take the excess back from the widest above their minimums.
+        var over = widths.reduce(0, +) - pool
+        while over > 0.5 {
+            guard let i = widths.indices.filter({ widths[$0] > flex[$0].minWidth + 0.5 }).max(by: { widths[$0] < widths[$1] }) else { break }
+            let take = min(over, widths[i] - flex[i].minWidth)
+            widths[i] -= take; over -= take
+        }
+        // Rounding: Title (else the first) takes what's left.
+        let rest = pool - widths.reduce(0, +)
+        if rest > 0, let ti = flex.firstIndex(where: { $0.identifier.rawValue == "title" }) ?? flex.indices.first { widths[ti] += rest }
+        for (c, wv) in zip(flex, widths) where abs(c.width - wv) > 0.25 { c.width = wv }
+    }
+}
+
+/// [aklower] Weights of the browser's flexible columns: the defaults, or the shares the user dragged them to.
+@MainActor enum PerformColumnWeights {
+    static let key = "perform.colWeights"
+    static let defaults: [String: CGFloat] = ["title": 220, "artist": 150, "genre": 96, "tags": 150]
+    private static var cache: [String: CGFloat]?
+    static func weight(_ id: String) -> CGFloat {
+        if cache == nil { cache = (FastPrefs.store.dictionary(forKey: key) as? [String: Double]).map { $0.mapValues { CGFloat($0) } } ?? [:] }
+        return cache?[id] ?? defaults[id] ?? 100
+    }
+    /// The user dragged a column edge: the flexible columns' widths become the weights.
+    static func noteUserResize(_ t: NSTableView) {
+        var w = cache ?? [:]
+        for c in t.tableColumns where !c.isHidden && defaults[c.identifier.rawValue] != nil { w[c.identifier.rawValue] = c.width }
+        cache = w
+        FastPrefs.store.set(w.mapValues { Double($0) }, forKey: key)
+    }
+    static func reset() { cache = nil }
 }
 
 // MARK: - header (same look as SummitUI's TrackTable header: uppercase tracked labels, hairlines, no filled bar)

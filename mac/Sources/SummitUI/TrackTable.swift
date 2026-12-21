@@ -293,6 +293,13 @@ public struct TrackTable: NSViewRepresentable {
         scroll.contentView.backgroundColor = NSTokens.bg
         scroll.appearance = NSAppearance(named: .darkAqua)
         coordinator.table = table
+        FastRowPrefetch.attach(table) { [weak coordinator] row in coordinator?.cells(row) ?? [] }   // [aklib]
+        // [aklib] Column widths set by the fit (sizeToFit) / restore don't always pass through tile(): redraw the rows' text.
+        for n in [NSTableView.columnDidResizeNotification, NSTableView.columnDidMoveNotification] {
+            NotificationCenter.default.addObserver(forName: n, object: table, queue: nil) { [weak table] _ in
+                MainActor.assumeIsolated { if let table { FastRowView.invalidate(table) } }
+            }
+        }
         coordinator.update(coordinator.parent, force: true)
         return scroll
     }
@@ -491,6 +498,14 @@ public struct TrackTable: NSViewRepresentable {
                 v.set(t.id)
                 return v
             }
+            // [aklib] Text is drawn by the row in one pass (FastRowView); only a title with marks (playing, lights,
+            // stems, pair) keeps its label view.
+            if !(c == .title && Self.marked(t, playing: playing)) {
+                if let rv = tableView.rowView(atRow: row, makeIfNecessary: false) as? IceRowView, rv.cellsRow != row || rv.cellsToken != cellsToken {
+                    fillCells(rv, row: row)
+                }
+                return nil
+            }
             let id = NSUserInterfaceItemIdentifier(c.numeric || c == .key || c == .format ? "num" : "text")
             let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? TextCell) ?? TrackCellPool.text(numeric: id.rawValue == "num")
             let s: String
@@ -517,7 +532,49 @@ public struct TrackTable: NSViewRepresentable {
             let id = NSUserInterfaceItemIdentifier("row")
             let v = (tableView.makeView(withIdentifier: id, owner: nil) as? IceRowView) ?? TrackCellPool.row()
             v.playing = rows.indices.contains(row) && rows[row].id == parent.playingID
+            fillCells(v, row: row)
             return v
+        }
+
+        /// [aklib] Bumped when what rows show changes (reloads): a row view's cells are recomputed once per token.
+        var cellsToken = 0
+        @MainActor static func marked(_ t: Track, playing: Bool) -> Bool {
+            playing || TrackBadges.hasLights(t.id) || TrackBadges.stems(t.id) != nil || TrackBadges.pair(t.id) != nil
+        }
+        /// The row's text cells (FastRowView), as TextCell showed them.
+        func cells(_ row: Int) -> [FastRowView.Cell] {
+            guard let table, rows.indices.contains(row) else { return [] }
+            let t = rows[row]
+            let playing = t.id == parent.playingID
+            let markedTitle = Self.marked(t, playing: playing)
+            var out: [FastRowView.Cell] = []
+            for col in table.tableColumns {
+                guard let c = TrackColumn(rawValue: col.identifier.rawValue), c != .liked, c != .tags else { continue }
+                if c == .title && markedTitle { continue }
+                let s: String
+                switch c {
+                case .index: s = String(row + 1)
+                case .title: s = t.title
+                case .artist: s = t.artist
+                case .album: s = TrackColumn.isUnknownAlbum(t.album) ? "–" : t.album
+                case .bpm: s = t.bpm.map(String.init) ?? ""
+                case .key: s = t.key ?? ""
+                case .time: s = t.durationText
+                case .added: s = t.added > 0 ? TextCell.date.string(from: Date(timeIntervalSince1970: Double(t.added))) : ""
+                case .format: s = t.ext.uppercased()
+                case .liked, .tags: s = ""
+                }
+                let num = c.numeric || c == .key || c == .format
+                let faintDash = c == .album && s == "–"
+                let color = playing ? (c == .title ? NSTokens.hi : NSTokens.tube) : (c == .title ? NSTokens.text : faintDash ? NSTokens.faint : NSTokens.muted)
+                out.append(FastRowView.Cell(column: col.identifier, text: s, font: num ? TextCell.monoFont : TextCell.bodyFont, color: color, right: num, textInset: 0))   // TextCell: text 8 pt in (the label frame already carries its 2 pt)
+            }
+            return out
+        }
+        func fillCells(_ v: IceRowView, row: Int) {
+            v.cells = cells(row)
+            v.cellsRow = row
+            v.cellsToken = cellsToken
         }
 
         public func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
@@ -699,6 +756,21 @@ extension TrackMenuItem {
         cache[name] = i
         return i
     }
+    /// [aklib] Every symbol the track menu uses, looked up (CoreUI asset catalog) and drawn once at idle: the first
+    /// right-click spent ~22 ms in CUICatalog lookups. Call from the idle scheduler; true while more is to do.
+    /// The app's track menu (Summit/Shell/TrackMenu.swift) symbols.
+    public static var names: [String] = ["arrow.up.and.down.text.horizontal", "circle.hexagongrid", "clock.arrow.circlepath", "doc.on.doc", "ear", "folder", "heart.slash", "heart", "info.circle", "metronome", "play.fill", "plus", "point.3.connected.trianglepath.dotted", "text.append", "text.badge.plus", "text.line.first.and.arrowtriangle.forward", "waveform.path.ecg"]
+    private static var warmed = 0
+    public static func warmStep() -> Bool {
+        let end = min(names.count, warmed + 6)
+        for n in names[warmed..<end] {
+            guard let i = image(n) else { continue }
+            var r = NSRect(x: 0, y: 0, width: 16, height: 16)
+            _ = i.cgImage(forProposedRect: &r, context: nil, hints: nil)   // resolves the symbol's representation
+        }
+        warmed = end
+        return warmed < names.count
+    }
 }
 
 /// [menus] A submenu whose items are made when it is first shown (or first read), then kept for this open.
@@ -834,6 +906,30 @@ final class IceTableView: NSTableView {
         return menu
     }
     var menuOrClickedRow: Int { menuRow >= 0 ? menuRow : clickedRow }
+    /// [aklib] Reloaded rows: their drawn text (FastRowView cells) is made again.
+    override func reloadData() {
+        coordinator?.cellsToken += 1
+        super.reloadData()
+    }
+    override func reloadData(forRowIndexes rows: IndexSet, columnIndexes columns: IndexSet) {
+        coordinator?.cellsToken += 1
+        super.reloadData(forRowIndexes: rows, columnIndexes: columns)
+        if let c = coordinator {
+            for r in rows { if let v = rowView(atRow: r, makeIfNecessary: false) as? IceRowView { c.fillCells(v, row: r) } }
+        }
+    }
+    /// Columns resized / moved / hidden: the rows redraw their text (no reload).
+    private var columnGeometry: [String] = []
+    override func tile() {
+        super.tile()
+        let g = tableColumns.map { "\($0.identifier.rawValue):\($0.isHidden ? -1 : $0.width)" }
+        if g != columnGeometry {
+            let order = g.map { $0.split(separator: ":").first.map(String.init) ?? "" } != columnGeometry.map { $0.split(separator: ":").first.map(String.init) ?? "" }
+            columnGeometry = g
+            if order, let c = coordinator { c.cellsToken += 1; enumerateAvailableRowViews { v, r in if let v = v as? IceRowView { c.fillCells(v, row: r) } } }
+            FastRowView.invalidate(self)
+        }
+    }
     override func keyDown(with e: NSEvent) {
         switch e.keyCode {
         case 36, 76: coordinator?.activateSelection()            // Return / Enter
@@ -841,17 +937,24 @@ final class IceTableView: NSTableView {
         default: super.keyDown(with: e)
         }
     }
-    override func drawBackground(inClipRect clipRect: NSRect) {
-        NSTokens.bg.setFill()
-        clipRect.fill()
-    }
+    // [aklib] No drawBackground override: `backgroundColor` (NSTokens.bg) is then the table layer's colour; overriding it
+    // made the table paint its background into its layer for every strip a scroll uncovered (CPU raster in the commit).
 }
 
-final class IceRowView: NSTableRowView {
+final class IceRowView: FastRowView {
     var playing = false { didSet { if playing != oldValue { needsDisplay = true } } }
+    /// [aklib] Which row / reload the cells were made for.
+    var cellsRow = -1
+    var cellsToken = -1
     /// [aklists] The row and its cells draw into ONE layer (one backing store per row instead of one per label):
     /// scrolling at speed spent most of each frame preparing and syncing a text layer per cell.
-    override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; canDrawSubviewsIntoLayer = true }
+    /// [aklib] Its text columns are drawn by FastRowView in one pass (no label view per cell).
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        lineBox = FastLabel.lineHeight(TextCell.bodyFont)
+        layer?.isOpaque = true   // [aklib] fills its bounds (background / selection): no blending in the commit
+    }
+    override var isOpaque: Bool { true }
     required init?(coder: NSCoder) { fatalError() }
     override var isEmphasized: Bool { get { false } set {} }
     override func drawBackground(in dirtyRect: NSRect) {

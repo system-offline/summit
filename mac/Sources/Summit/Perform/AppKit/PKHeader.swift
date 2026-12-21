@@ -236,8 +236,8 @@ import SwiftUI
             else { PKPrefs.shared.panel = (open ? PerformControllerPanelPref.Choice.open : .closed).rawValue }
         }
     }
-    @objc private func defaultsChanged() {
-        if Thread.isMainThread { MainActor.assumeIsolated { refreshDefaults() } }
+    @objc nonisolated private func defaultsChanged() {   // [int] posted on the writer's thread
+        if Thread.isMainThread { MainActor.assumeIsolated { self.refreshDefaults() } }
         else { DispatchQueue.main.async { MainActor.assumeIsolated { self.refreshDefaults() } } }
     }
     private var lastDefaults: (Bool, PerformControllerPanelPref.Choice)?

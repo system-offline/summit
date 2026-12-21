@@ -223,7 +223,7 @@ struct ArtistList: NSViewRepresentable {
 }
 
 private final class ArtistTableView: NSTableView {
-    override func drawBackground(inClipRect clipRect: NSRect) { NSTokens.bg.setFill(); clipRect.fill() }
+    // [aklib] No drawBackground override: backgroundColor (NSTokens.bg) is the layer colour (no CPU raster per scrolled strip).
     override var acceptsFirstResponder: Bool { true }
 }
 

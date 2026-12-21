@@ -89,17 +89,25 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         // Reads inside the tracking scope only; the AppKit work (which may build hosting views) outside it.
         routeWatch = ShellObservation(read: { [weak self] in _ = self?.router.route }, apply: { [weak self] in self?.watchRoute() })
         modelWatch = ShellObservation(read: { [weak self] in self?.readModel() }, apply: { [weak self] in self?.modelChanged() })
-        // Made ahead of the first visit (ShellScreens.prebuild): fill it at idle, hidden, so the visit only shows it.
-        ShellRunLoop.after(0.3) { [weak self] in
+        // Made ahead of the first visit (ShellScreens.ahead, [int] Prewarm): filled in short idle steps, hidden, so the
+        // visit only shows it. Each step queues the next.
+        Prewarm.next("library fill") { [weak self] in
             guard let self, !self.shown else { return }
             self.apply()
+            // Laid out in a step of its own (fill + layout in one was 5 ms, over the 4 ms step budget).
+            Prewarm.next("library layout") { [weak self] in
+            guard let self, !self.shown else { return }
             self.view.layoutSubtreeIfNeeded()
             // The open tab's tables: visible rows made and drawn now, so the first visit only shows them.
-            self.artists?.warm(); self.currentPane?.warm()
-            // Then Liked's (its own sidebar entry), once its list is computed. (A prebuilt hidden pane used to add
-            // ~23 ms to every later switch: its table's fit wrote UserDefaults.standard; TrackColumnPrefs now.)
-            if ProcessInfo.processInfo.environment["AKLIB_NOLIKEDWARM"] == nil {
-                ShellRunLoop.after(1.0) { [weak self] in self?.warmLiked() }
+            Prewarm.next("library tables") { [weak self] in
+                guard let self, !self.shown else { return }
+                self.artists?.warm(); self.currentPane?.warm()
+                // Then Liked's (its own sidebar entry). (A prebuilt hidden pane used to add ~23 ms to every later
+                // switch: its table's fit wrote UserDefaults.standard; TrackColumnPrefs now.)
+                if ProcessInfo.processInfo.environment["AKLIB_NOLIKEDWARM"] == nil {
+                    Prewarm.idle("liked pane") { [weak self] in self?.warmLikedStep() ?? false }
+                }
+            }
             }
         }
     }
@@ -223,16 +231,24 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         for p in [songs, likedPane] { p?.tablesHidden = !shown || p!.isHidden }
     }
 
-    private func warmLiked() {
-        guard !shown, likedPane == nil else { return }
-        let p = LibSongsPane(owner: self, tab: .liked)
-        content.addSubview(p, positioned: .below, relativeTo: nil)
-        likedPane = p
-        p.isHidden = tab != .liked
-        p.tablesHidden = true
-        layoutContent()
-        p.apply()
-        p.warm()
+    /// [aklib] Liked's pane made ahead, one Prewarm step per piece (made / filled / drawn); true while more is to do.
+    private var likedWarmStage = 0
+    private func warmLikedStep() -> Bool {
+        guard !shown else { return false }
+        switch likedWarmStage {
+        case 0:
+            guard likedPane == nil else { return false }
+            let p = LibSongsPane(owner: self, tab: .liked)
+            content.addSubview(p, positioned: .below, relativeTo: nil)
+            likedPane = p
+            p.isHidden = tab != .liked
+            p.tablesHidden = true
+            layoutContent()
+        case 1: likedPane?.apply()
+        default: likedPane?.warm(); return false
+        }
+        likedWarmStage += 1
+        return true
     }
 
     private var currentPane: LibSongsPane? { tab == .songs ? songs : tab == .liked ? likedPane : nil }
