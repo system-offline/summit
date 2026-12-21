@@ -270,6 +270,27 @@ extension UIQA {
             print("[diag] \(from.rawValue) → \(to.rawValue): settle \(String(format: "%.1f", t * 1000)) total \(String(format: "%.1f", t1 * 1000)) ms, kept layouts \(KeptHostingView.layouts - l0)\n\(h.layoutReport())\nbodies:\n\(BodyProbe.report())")
             h.pump(0.5)
         }
+        // A right-click's row selection (TrackTable.menuNeedsUpdate selects the clicked row) on Library › Songs and a
+        // playlist: what re-renders.
+        for (scr, param) in [(Screen.library, "songs"), (.playlists, "1")] {
+            app.router.go(scr, param); _ = ScreenRevisitTests.settle(h); h.pump(1.0)
+            func tables(_ v: NSView) -> [NSTableView] {
+                if v.isHidden { return [] }
+                if let t = v as? NSTableView, t.numberOfRows > 5, t.delegate is TrackTable.Coordinator { return [t] }
+                return v.subviews.flatMap(tables)
+            }
+            guard let t = tables(h.window.contentView!).first else { print("[diag] \(scr.rawValue): no track table"); continue }
+            for row in [3, 5] {
+                SummitLayoutTraceReset(); BodyProbe.reset(); BodyProbe.on = true
+                let t0 = CACurrentMediaTime()
+                t.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                let ts = CACurrentMediaTime() - t0
+                let f = ScreenRevisitTests.settle(h)
+                BodyProbe.on = false
+                print("[diag] \(scr.rawValue) select row \(row): select \(String(format: "%.1f", ts * 1000)) ms, then frame \(String(format: "%.1f", f * 1000)) ms\n\(h.layoutReport())\nbodies:\n\(BodyProbe.report())")
+                h.pump(0.4)
+            }
+        }
         app.router.go(.library); _ = ScreenRevisitTests.settle(h); h.pump(0.8)
         if let id = app.library.tracks(indices: [0, 1, 2]).first?.id {
             for k in 0..<2 {
