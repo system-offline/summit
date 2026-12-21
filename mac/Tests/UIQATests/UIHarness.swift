@@ -69,7 +69,11 @@ final class UIHost {
     static func closeAll(except keep: UIHost? = nil) { for h in open where h !== keep { h.close() } }
     private var closed = false
     let window: NSWindow
-    let host: UICountingHost
+    /// The window's content: the hosting view, or [akshell] the AppKit shell itself when the content is `RootView`
+    /// (the app's window has no SwiftUI root: the shell is its content view, so the harness hosts it the same way).
+    private(set) var host: NSView
+    /// The SwiftUI hosting view the content was built in.
+    let swiftHost: UICountingHost
     let size: CGSize
 
     init<V: View>(size: CGSize, @ViewBuilder _ content: () -> V) {
@@ -102,9 +106,44 @@ final class UIHost {
         w.orderFrontRegardless()
         window = w
         host = h
+        swiftHost = h
         Self.open.append(self)
         host.display()   // first render: realises the NSViewRepresentables (tables, waveforms, display-link hosts)
+        swiftHost.layoutSubtreeIfNeeded()
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.001))   // the shell is built a turn later
+        adoptShell()
         pump(0.05)
+    }
+
+    /// [akshell] RootView is the AppKit shell in a representable: make the shell the window's content, like the app.
+    /// Hosted under a SwiftUI root instead, the regions' own hosting views made the root graph re-render (a whole-window
+    /// layout the app never does).
+    private func adoptShell() {
+        guard let shell = Self.find(ShellView.self, in: swiftHost) else {
+            if window.contentView !== swiftHost { window.contentView = swiftHost; host = swiftHost }
+            return
+        }
+        shell.removeFromSuperview()
+        shell.frame = NSRect(origin: .zero, size: window.contentLayoutRect.size)
+        shell.autoresizingMask = [.width, .height]
+        window.contentView = shell
+        host = shell
+    }
+
+    /// Replace the content (as `swiftHost.rootView = …`), adopting the shell when it is RootView.
+    func setRoot(_ v: AnyView) {
+        if window.contentView !== swiftHost { window.contentView = swiftHost; host = swiftHost }
+        swiftHost.rootView = v
+        swiftHost.display()
+        swiftHost.layoutSubtreeIfNeeded()
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.001))
+        adoptShell()
+    }
+
+    static func find<T: NSView>(_ t: T.Type, in v: NSView) -> T? {
+        if let x = v as? T { return x }
+        for s in v.subviews { if let x = find(t, in: s) { return x } }
+        return nil
     }
 
     /// The size the content really got (a test asserts it equals the requested size).
@@ -118,6 +157,7 @@ final class UIHost {
 
     /// Run the main run loop (SwiftUI updates, timers, frame drivers) for `seconds`, then force a layout.
     func pump(_ seconds: Double) {
+        if host === swiftHost { adoptShell() }
         defer { UIAnchors.collectAppKit() }   // [appkit] AppKit anchors' frames, like SwiftUI's after layout
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
@@ -184,6 +224,7 @@ final class UIHost {
     func layoutReport() -> String {
         SummitLayoutTraceCounts().sorted { $0.value.intValue > $1.value.intValue }.prefix(10)
             .map { "\($0.value) \($0.key)" }.joined(separator: "\n")
+            + (ProcessInfo.processInfo.environment["UIQA_STACKS"] != nil ? "\nSTACK:\n" + (SummitLayoutTraceStacks()[ProcessInfo.processInfo.environment["UIQA_STACKS"] ?? ""] ?? "-") : "")
     }
 
     /// Tear the view graph down (so a closed window's views stop reporting anchors) and close the window.
@@ -191,7 +232,8 @@ final class UIHost {
         guard !closed else { return }
         closed = true
         Self.open.removeAll { $0 === self }
-        host.rootView = AnyView(EmptyView())
+        if window.contentView !== swiftHost { window.contentView = swiftHost; host = swiftHost }
+        swiftHost.rootView = AnyView(EmptyView())
         pump(0.05)
         window.orderOut(nil)
         window.contentView = nil

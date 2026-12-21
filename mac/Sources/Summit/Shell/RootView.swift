@@ -3,12 +3,10 @@ import SummitUI
 import SwiftUI
 
 /// The window: sidebar | (top bar / screen), player bar along the bottom, toasts above it.
+/// [akshell] The shell is AppKit (`ShellView`, the main window's content view). This wrapper hosts it in SwiftUI for
+/// the UI QA harness (`UIHost { RootView().environment(app) }`) and keeps the sidebar cap in one place.
 struct RootView: View {
     @Environment(AppModel.self) private var model
-    @AppStorage("sidebar.width") private var sidebarWidth: Double = Tokens.sidebarWidth
-    @AppStorage("sidebar.collapsed") private var collapsed = false
-    /// [fixlib] Whether the window shows its traffic lights (windowed), or not (full screen, borderless).
-    @State private var chrome = WindowChrome.State()
 
     /// [fixlib] The widest the sidebar may be in a window this wide: 360 pt, never over 30 % of the window, and the
     /// screen keeps ≥ 880 pt. Dragging wider stops there (it used to flip to the 60 pt icon rail).
@@ -18,55 +16,7 @@ struct RootView: View {
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
-        GeometryReader { g in
-        // Narrow windows get the icon-only sidebar, like the web app at ≤ 1180 px. Only the window's width decides:
-        // dragging the sidebar wider never turns it into the rail (QA: wider became narrower).
-        let compact = g.size.width < 1100
-        let cap = Self.sidebarCap(g.size.width)
-        VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                if !collapsed {
-                    Sidebar(compact: compact)
-                        .frame(width: compact ? 60 : min(max(176, sidebarWidth), cap))
-                        .uiAnchor("sidebar")
-                        .transition(.move(edge: .leading))
-                    if compact { Hairline(.vertical) } else { SidebarDivider(width: $sidebarWidth, maxWidth: cap).uiAnchor("sidebar.divider") }
-                }
-                VStack(spacing: 0) {
-                    TopBar(sidebarCollapsed: collapsed).uiAnchor("shell.topbar")   // [uilint] screen regions
-                    Hairline()
-                    ScreenHost()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .uiAnchor("shell.main")
-                }
-            }
-            // Toasts in the window in use (Windows agent), over the content area: above the player bar whatever its
-            // height ([uilint]: Perform's 36 pt deck strip had the toast over it when padded by the 64 pt shell bar).
-            .overlay { if ShellWindows.shared?.activeID == nil { ToastOverlay(center: model.toasts) } }
-            Hairline()
-            PlayerBar().uiAnchor("shell.player")
-        }
-        }
-        .background(Tokens.bg)
-        // Windowed, the content runs under the hidden title bar (the traffic lights sit over the sidebar / top bar).
-        // Full screen it stays inside the safe area, so nothing sits under the notch or the menu bar.
-        .ignoresSafeArea(.container, edges: chrome.fullScreen ? [] : .top)
-        .background(WindowChrome(state: chrome))
-        .environment(\.trafficLights, chrome.trafficLights)
-        .foregroundStyle(Tokens.text)
-        .font(Typo.body())
-        .preferredColorScheme(.dark)
-        .tint(Tokens.sign)
-        .environment(model.library)
-        .environment(model.playlists)
-        .environment(model.player)
-        .environment(model.toasts)
-        .environment(model.router)
-        .environment(\.artCache, model.art)
-        .animation(Tokens.smooth, value: collapsed)
-        .sheet(isPresented: Binding(get: { model.trackInfoIndex != nil && ShellWindows.shared?.activeID == nil }, set: { if !$0 { model.trackInfoIndex = nil } })) {
-            if let i = model.trackInfoIndex { TrackInfoSheet(index: i).environment(model).environment(\.artCache, model.art) }
-        }
+        ShellRepresentable(model: model)
     }
 }
 
@@ -107,14 +57,14 @@ struct ScreenHost: View {
         let kept = KeepAlive.screens.contains(slot)
         ScreenFillLayout {
             KeptScreensHost(current: kept ? slot : nil) { [model, router] s in
-                AnyView(screenView(s).modifier(ShellEnvironment(model: model, router: router)))
+                AnyView(Self.screenView(s).modifier(ShellEnvironment(model: model, router: router)))
             }
-            if !kept { screenView(router.screen) }
+            if !kept { Self.screenView(router.screen) }
         }
         }
     }
 
-    @ViewBuilder private func screenView(_ s: Screen) -> some View {
+    @ViewBuilder static func screenView(_ s: Screen) -> some View {
         switch s {
         case .map: MapScreen()
         case .tagging: TaggingScreen()
