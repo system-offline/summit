@@ -133,7 +133,8 @@ struct PerformScreen: View {
     /// The screen's size (set by the AppKit layout; islands that depend on width read it).
     var width: CGFloat = 0
     var height: CGFloat = 0
-    var active = true
+    /// Shown or hidden. Not observed: an island that read it would re-render on every switch (see PKScreenState).
+    @ObservationIgnored var active = true
     @ObservationIgnored weak var screen: PKScreenView?
 
     func panelOpen(_ model: PerformModel) -> Bool {

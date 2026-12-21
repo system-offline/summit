@@ -28,7 +28,6 @@ import SummitUI
     override func loadView() {
         state.app = app
         state.router = router
-        state.active = false
         let v = PKScreenView(model: model, browser: browser, ui: ui, state: state)
         ui.screen = v
         screen = v
