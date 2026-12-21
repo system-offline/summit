@@ -360,11 +360,30 @@ import SwiftUI
     static func tinted(_ img: NSImage, _ c: NSColor) -> NSImage {
         let k = "\(ObjectIdentifier(img).hashValue)|\(c.description)"
         if let t = tints[k] { return t }
-        let t = NSImage(size: img.size, flipped: false) { r in
+        // [aklight] Rasterized once at 2× (a drawing-handler image re-ran the symbol lookup in CoreUI on every draw:
+        // 14 ms of a screen's first frame drawing its keys); same pixels on a Retina display.
+        let t: NSImage
+        let scale: CGFloat = 2
+        if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: max(1, Int(ceil(img.size.width * scale))),
+                                      pixelsHigh: max(1, Int(ceil(img.size.height * scale))), bitsPerSample: 8, samplesPerPixel: 4,
+                                      hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+           let ctx = { rep.size = img.size; return NSGraphicsContext(bitmapImageRep: rep) }() {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = ctx
+            let r = CGRect(origin: .zero, size: img.size)
             img.draw(in: r)
             c.set()
             r.fill(using: .sourceAtop)
-            return true
+            NSGraphicsContext.restoreGraphicsState()
+            t = NSImage(size: img.size)
+            t.addRepresentation(rep)
+        } else {
+            t = NSImage(size: img.size, flipped: false) { r in
+                img.draw(in: r)
+                c.set()
+                r.fill(using: .sourceAtop)
+                return true
+            }
         }
         if tints.count > 600 { tints.removeAll() }
         tints[k] = t

@@ -54,16 +54,30 @@ import SwiftUI
 
     private func shown() {
         guard let app else { return }
+        var t = CACurrentMediaTime()
+        var parts: [String] = []
+        func mark(_ n: String) {
+            guard LightScreenView.diag else { return }
+            let now = CACurrentMediaTime(); parts.append(String(format: "%@ %.1f", n, (now - t) * 1000)); t = now
+        }
         check()   // what changed while hidden
+        mark("check")
         perf.attach(api: app.api, library: app.library, playlists: app.playlists, player: app.player,
                     toasts: app.toasts, undo: app.undoManager)
+        mark("perf.attach")
         followDeck(perf.reference)
         if perf.audioOn { perf.pausePlayer() }   // one audio path: the decks
+        mark("follow")
         m.attach(app)
+        mark("m.attach")
         SVPQueue.shared.attach(app)   // [video]
+        mark("svp")
         m.screenAppeared()
+        mark("appeared")
         LightShowsSort.shared.prepare(app.library.tracks)   // the Light shows tab's order, off the main thread
+        mark("sort")
         if LightModel.isSnapshot, let p = app.router.route.param { m.runSnapshotScript(p); SVPQueue.shared.snapshot(p) }
+        if LightScreenView.diag { FileHandle.standardError.write(Data(("[light] shown: " + parts.joined(separator: ", ") + "\n").utf8)) }
     }
 
     private func followDeck(_ r: Int?) {

@@ -50,7 +50,8 @@ extension UIQA {
     static let frameGateHiddenMs = 1000.0 / 120 + 4
     static let inputP99GateMs = 16.7
     static let menuOpenGateMs = 50.0
-    static let hangMs = 16.0
+    /// [aklight] `SUMMIT_ZEROLAG_HANG_MS=8`: catch (and print the stacks of) shorter stalls while profiling.
+    static let hangMs = Double(ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_HANG_MS"] ?? "") ?? 16.0
     static var env: [String: String] { ProcessInfo.processInfo.environment }
 
     /// The built-in display, awake, 120 Hz (nil: the suite can't prove anything here and says so).

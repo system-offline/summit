@@ -158,13 +158,26 @@ import SwiftUI
     /// so the update is run here, in this pass, while the view is still in the hierarchy unhidden (not drawn: the
     /// pass ends hidden).
     func setScreenActive(_ on: Bool) {
+        var t = CACurrentMediaTime()
+        var parts: [String] = []
+        func mark(_ n: String) {
+            guard Self.diag else { return }
+            let now = CACurrentMediaTime(); parts.append(String(format: "%@ %.1f", n, (now - t) * 1000)); t = now
+        }
         screenActive = on
         state.active = on
+        mark("state")
         behaviour?.setActive(on)
+        mark("behaviour")
         linkHost?.setActive(on)
+        mark("link")
         bar?.setActive(on)   // [aklight2] polls and frame sinks
+        mark("bar")
         status?.setActive(on)
+        mark("status")
         decks?.setActive(on)
+        mark("decks")
+        if Self.diag { FileHandle.standardError.write(Data(("[light] active \(on): " + parts.joined(separator: ", ") + "\n").utf8)) }
         guard !on else { return }
         let was = isHidden
         isHidden = false
@@ -290,6 +303,12 @@ import SwiftUI
             if hidden { self.isHidden = true }
             Self.buildMs.append(((hidden ? "prewarm " : "") + name, (CACurrentMediaTime() - t0) * 1000))
             if last { Self.prewarmed = hidden; LightPrewarm.running = false }
+            if last, Self.diag {
+                func count(_ v: NSView) -> Int { 1 + v.subviews.reduce(0) { $0 + count($1) } }
+                let parts = [("bar", self.bar), ("decks", self.decks), ("stage", self.stage), ("timeline", self.timeline),
+                             ("status", self.status), ("panel", self.panel), ("videos", self.videos)] as [(String, NSView?)]
+                FileHandle.standardError.write(Data(("[light] views: total \(count(self)), " + parts.map { "\($0.0) \($0.1.map(count) ?? 0)" }.joined(separator: ", ") + "\n").utf8))
+            }
             if last, ProcessInfo.processInfo.environment["SUMMIT_LAUNCH_LOG"] != nil {   // [aklight2]
                 let long = Self.buildMs.filter { $0.1 > 4 }.map { String(format: "%@ %.1f", $0.0, $0.1) }
                 FileHandle.standardError.write(Data(String(format: "[launch] lighting built%@: %d passes, worst %.1f ms; over 4 ms: %@; atoms over 2 ms: %@\n",
