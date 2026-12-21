@@ -389,7 +389,7 @@ struct LStageDarkText: View {
         show(name, hasVenue); show(fixtures, hasVenue && !compact)
         var x = Tokens.s4
         if hasVenue {
-            name.place(in: CGRect(x: r(x), y: 0, width: tracked(name), height: bounds.height)); x += tracked(name) + sp
+            name.place(in: CGRect(x: r(x) - 0.5, y: 0, width: tracked(name), height: bounds.height)); x += tracked(name) + sp
             if !compact { fixtures.place(in: CGRect(x: r(x), y: 0, width: fixtures.ideal.width, height: bounds.height)) }
         }
         // Controls, right-aligned.

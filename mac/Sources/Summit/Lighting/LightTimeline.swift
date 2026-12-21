@@ -792,7 +792,7 @@ struct LightTimelineEmpty: Equatable {
     /// Nudges measured against the SwiftUI EmptyState (100 % crops).
     static var tune: (title: CGFloat, message: CGFloat, glowA: CGFloat, glowR: CGFloat) = {
         let v = (ProcessInfo.processInfo.environment["LIGHT_TLE_TUNE"] ?? "").split(separator: ",").compactMap { Double($0) }.map { CGFloat($0) }
-        return v.count == 4 ? (v[0], v[1], v[2], v[3]) : (0, 0, 0.6, 10)
+        return v.count == 4 ? (v[0], v[1], v[2], v[3]) : (0.5, 0.5, 0.6, 15)
     }()
 
     override init(frame: NSRect) {
@@ -847,12 +847,19 @@ struct LightTimelineEmpty: Equatable {
         var y = top
         NSGraphicsContext.saveGraphicsState()
         let sh = NSShadow(); sh.shadowColor = PKColor.sign.withAlphaComponent(Self.tune.glowA); sh.shadowBlurRadius = Self.tune.glowR; sh.shadowOffset = .zero; sh.set()
-        PKDraw.symbol("timeline.selection", 26, .light, color: PKColor.sign, center: CGPoint(x: W / 2, y: y + iconH / 2))
+        // On the device-pixel grid (PKDraw rounds to whole points); measured: SwiftUI draws it 0.5 pt lower.
+        let sc = window?.backingScaleFactor ?? 2
+        func px(_ v: CGFloat) -> CGFloat { (v * sc).rounded() / sc }
+        if let img = PKFont.symbol("timeline.selection", 26, .light) {
+            let s = img.size
+            PKDraw.tinted(img, PKColor.sign).draw(in: CGRect(x: px((W - s.width) / 2), y: px(y + (iconH - s.height) / 2 + 0.5), width: s.width, height: s.height))
+        }
         NSGraphicsContext.restoreGraphicsState()
         y += iconH + 12
         let t = title.uppercased(), th = PKFont.lineHeight(titleFont)
         let tw = PKFont.width(t, titleFont, kern: 1.6)
-        PKDraw.text(t, titleFont, color: PKColor.tube, kern: 1.6, x: ((W - tw) / 2).rounded(), midY: y + th / 2 + Self.tune.title)
+        NSAttributedString(string: t, attributes: PKFont.attrs(titleFont, kern: 1.6, color: PKColor.tube))
+            .draw(with: CGRect(x: ((W - tw) / 2).rounded(), y: px(y + Self.tune.title), width: 10_000, height: th), options: [.usesLineFragmentOrigin])
         y += th + 12
         if !message.isEmpty {
             msgAttr.draw(with: CGRect(x: ((W - msgW) / 2).rounded(), y: y + Self.tune.message, width: msgW, height: msgH + 4), options: [.usesLineFragmentOrigin])

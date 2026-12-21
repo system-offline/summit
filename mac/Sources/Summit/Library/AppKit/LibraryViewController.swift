@@ -277,6 +277,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
     private var likedWarmStage = 0
     private var likedRows: [(NSScrollView, CGFloat)] = []
     private var likedRow = 0
+    private var likedStaged = false
     private func endLikedRows() {
         for (s, full) in likedRows { s.setFrameSize(NSSize(width: s.frame.width, height: full)) }
         if !likedRows.isEmpty { likedPane?.needsLayout = true }
@@ -300,14 +301,20 @@ final class LibraryViewController: NSViewController, ShellScreenController {
             layoutContent()
         case 1:
             guard let p = likedPane else { return false }
-            if KeptScreensHost.Container.softHide, !p.isHidden {
+            if KeptScreensHost.Container.softHide, !p.isHidden, tab != .liked {
                 // [aklight] Filled and laid out hidden (no rows yet), its table shrunk to height 0, then veiled again: the
                 // next steps grow it a few rows at a time (all at once was over the 4 ms step).
-                p.isHidden = true
-                p.apply(); p.layoutSubtreeIfNeeded()
-                likedRows = p.warmScrolls.map { ($0, LKWarm.shrink($0)) }
-                p.isHidden = false
+                p.isHidden = true   // until the next step has laid it out (a pass each: over 4 ms together)
+                p.apply()
+                likedStaged = true
             } else { p.apply() }
+        case 2 where likedStaged:
+            guard let p = likedPane else { return false }
+            likedStaged = false
+            guard p.isHidden, !shown else { return false }   // shown meanwhile (the Liked tab)
+            p.layoutSubtreeIfNeeded()
+            likedRows = p.warmScrolls.map { ($0, LKWarm.shrink($0)) }
+            p.isHidden = false
         default:
             guard let p = likedPane else { return false }
             if likedRows.isEmpty { p.warm(); return false }
