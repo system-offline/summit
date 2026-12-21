@@ -893,7 +893,8 @@ pub unsafe extern "C" fn pe_light_status_json(h: *const PEEngine) -> *mut c_char
             "output": st.as_ref().map(|s| s.output.clone()).filter(|s| !s.is_empty()),
             "output_error": st.as_ref().and_then(|s| s.output_error.clone()),
             "show_ids": st.as_ref().map(|s| s.show_ids.to_vec()).unwrap_or_default(),
-            "fps": st.as_ref().map(|s| s.fps),
+            // [zerocopy] no "fps" here: it moves every poll (the app reads it from PELightFrame), so the status
+            // stays byte-identical while nothing changed and the app decodes it only on a change
             "settings": {"master": settings.master, "blackout": settings.blackout,
                          "follow_master": settings.follow == perform_lighting::FollowMode::Loudest, "follow": settings.follow.name(), "hold": settings.hold, "autoloop": settings.autoloop},
             "styles": perform_lighting::generate::STYLES,

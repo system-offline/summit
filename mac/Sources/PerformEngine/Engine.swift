@@ -201,7 +201,7 @@ public final class Engine: @unchecked Sendable {
 
     /// Full state (slow path): MIDI log, output device, errors, paths.
     public func state() throws -> EngineState {
-        jsonDecodes &+= 1
+        jsonDecodes &+= 1; JSONGate.countUngated(#function)
         let json = stateJSON()
         return try EngineState.decoder.decode(EngineState.self, from: Data(json.utf8))
     }

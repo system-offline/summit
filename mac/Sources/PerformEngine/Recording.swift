@@ -173,8 +173,9 @@ private func takeString(_ p: UnsafeMutablePointer<CChar>?) -> String? {
 }
 
 private func decode<T: Decodable>(_ p: UnsafeMutablePointer<CChar>?, _ t: T.Type) -> T? {
-    guard let s = takeString(p) else { return nil }
-    return try? recDecoder.decode(T.self, from: Data(s.utf8))
+    guard let p else { return nil }
+    defer { pe_string_free(p) }
+    return JSONGate.decode("rec.\(T.self)", p, as: T.self, decoder: recDecoder)   // [zerocopy] decode on change
 }
 
 public extension Engine {

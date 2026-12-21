@@ -70,6 +70,7 @@ extension FXState {
 extension Engine {
     /// [zerocopy] From the shared region (fixed C struct the audio thread publishes): no JSON, no call.
     public func fxState() -> FXState {
+        if JSONGate.bypass { return fxStateJSON() }
         var f = PEFxFrame()
         _ = pe_shared_copy_fx(shared, &f)
         return FXState(raw: f)
@@ -79,7 +80,7 @@ extension Engine {
     public func fxStateJSON() -> FXState {
         guard let p = pe_fx_json(h) else { return .empty }
         defer { pe_string_free(p) }
-        jsonDecodes &+= 1
+        jsonDecodes &+= 1; JSONGate.countUngated(#function)
         return (try? JSONDecoder().decode(FXState.self, from: Data(String(cString: p).utf8))) ?? .empty
     }
 

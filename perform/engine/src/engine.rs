@@ -516,6 +516,11 @@ impl Engine {
         Ok(())
     }
 
+    /// [zerocopy] Whether `take_controller_events` has anything (no allocation; a busy lock counts as "maybe").
+    pub fn controller_events_pending(&self) -> bool {
+        self.inner.az.has_events() || self.inner.mapper.try_lock().map(|m| m.has_events()).unwrap_or(true)
+    }
+
     /// Controller requests the app handles (LOAD, browse, next track, instant double): drains
     /// the queue. Poll with the display frame.
     pub fn take_controller_events(&self) -> Vec<crate::xdjaz_map::CtlEvent> {

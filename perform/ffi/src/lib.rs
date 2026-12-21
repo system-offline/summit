@@ -950,3 +950,36 @@ pub unsafe extern "C" fn pe_instant_double(h: *const PEEngine, deck: i32, from: 
     }
     guard(|| result(e.instant_double(deck as u8, from as u8)))
 }
+
+// ------------------------------------------------------------------ [zerocopy] slim status for the 4 Hz poll
+
+/// What the app's 4 Hz status poll reads, and nothing that moves while decks play: output (device, rates, buffer,
+/// switches, errors; `load` / `load_max` are 0 here: read them from the frame), MIDI flags (+ the recent log when
+/// `recent`), per deck status / error / memory cues. Same keys as `pe_state_json`. Identical bytes while nothing
+/// changed, so the app decodes it only on a change. Free with `pe_string_free`.
+#[no_mangle]
+pub unsafe extern "C" fn pe_status_json(h: *const PEEngine, recent: bool) -> *mut c_char {
+    let Some(e) = engine(h) else { return ptr::null_mut() };
+    guard_ptr(|| {
+        let mut s = e.state();
+        s.output.load = 0.0;
+        s.output.load_max = 0.0;
+        if !recent {
+            s.midi.recent.clear();
+        }
+        let decks: Vec<_> = s
+            .decks
+            .iter()
+            .map(|d| serde_json::json!({"status": d.status, "error": d.error, "memory_cues": d.memory_cues}))
+            .collect();
+        into_c_string(serde_json::json!({"sample_rate": s.sample_rate, "output": s.output, "midi": s.midi, "decks": decks}).to_string())
+    })
+}
+
+/// [zerocopy] Whether `pe_controller_events_json` has anything to return (no allocation, no JSON): poll this at
+/// frame rate and drain only when it says so.
+#[no_mangle]
+pub unsafe extern "C" fn pe_controller_events_pending(h: *const PEEngine) -> bool {
+    let Some(e) = engine(h) else { return false };
+    guard_val(true, || e.controller_events_pending())
+}

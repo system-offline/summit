@@ -194,6 +194,9 @@ int32_t pe_frame(const PEEngine *h, PEFrame *out);
 /* Full state JSON (MIDI log, output device, errors, paths; see DESIGN.md). Free with
  * pe_string_free. ~2 µs + allocation: a few times a second is plenty. */
 char *pe_state_json(const PEEngine *h);
+/* [zerocopy] What the 4 Hz status poll reads (output with load 0, MIDI flags, the recent log only when `recent`,
+ * per deck status / error / memory_cues), same keys as pe_state_json; identical bytes while nothing changed. */
+char *pe_status_json(const PEEngine *h, bool recent);
 /* ------------------------------------------------------------------ [zerocopy] shared frame region
  * The audio thread publishes the resolved per-frame state (the same values pe_frame returns) and the
  * FX panel state into one seqlock-guarded block after every audio buffer. The UI reads the fields
@@ -575,6 +578,8 @@ int32_t pe_grid_beats(const PEEngine *h, int32_t deck, double from, double to, P
 /* Drained JSON array of app requests: load {deck}, next_track {deck}, instant_double {deck},
  * browse {delta}, browse_press, back. Free with pe_string_free. Poll with the display frame. */
 char *pe_controller_events_json(const PEEngine *h);
+/* [zerocopy] Whether pe_controller_events_json has anything (no allocation): poll this every frame, drain on true. */
+bool pe_controller_events_pending(const PEEngine *h);
 /* on: look for the unit and hold it (default on with MIDI autoconnect); off releases it.
  * auto_audio: switch audio to the AZ's channels while it is live. */
 int32_t pe_xdjaz_enable(const PEEngine *h, bool on, bool auto_audio);

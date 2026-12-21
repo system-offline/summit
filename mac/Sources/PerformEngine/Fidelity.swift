@@ -127,7 +127,7 @@ public extension Engine {
         guard let p = pe_fidelity_json(h) else { return nil }
         defer { pe_string_free(p) }
         // snake_case → camelCase: tp_10s → tp10s, lufs_s → lufsS, overs_60s → overs60s
-        return try? fidDecoder.decode(FidelityLedger.self, from: Data(String(cString: p).utf8))
+        return JSONGate.decode("fidelity", p, as: FidelityLedger.self, decoder: fidDecoder)   // [zerocopy] decode on change
     }
 
     /// The source analysis JSON (sc_call "fidelity.source" → "source") for deck `deck`'s load `gen`.

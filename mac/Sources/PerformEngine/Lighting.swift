@@ -372,7 +372,7 @@ public struct Lighting: @unchecked Sendable {
     public func status() -> Status? {
         guard let p = pe_light_status_json(engine.h) else { return nil }
         defer { pe_string_free(p) }
-        return try? JSONDecoder().decode(Status.self, from: Data(String(cString: p).utf8))
+        return JSONGate.decode("light.status", p, as: Status.self)   // [zerocopy] decode on change
     }
 
     public struct Venues: Decodable, Sendable {

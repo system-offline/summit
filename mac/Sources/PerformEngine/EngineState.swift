@@ -1,3 +1,4 @@
+import CPerformEngine
 import Foundation
 
 /// The full engine state (slow path), decoded from the state JSON in perform/DESIGN.md.
@@ -150,5 +151,29 @@ private enum JSONValue: Decodable {
         case .array(let a): return "[" + a.map(\.text).joined(separator: ",") + "]"
         case .object(let o): return "{" + o.map { JSONValue.string($0.0).text + ":" + $0.1.text }.joined(separator: ",") + "}"
         }
+    }
+}
+
+/// [zerocopy] The 4 Hz status poll's slice of the state (`pe_status_json`): output, MIDI, per-deck status / error /
+/// memory cues. Nothing in it moves while decks play, so the poll decodes it only when something changed.
+public struct EngineStatus: Decodable, Sendable {
+    public var sampleRate: Int
+    public var output: EngineState.Output
+    public var midi: EngineState.Midi
+    public var decks: [Deck]
+    public struct Deck: Decodable, Sendable {
+        public var status: String
+        public var error: String?
+        public var memoryCues: [Double]?
+    }
+}
+
+extension Engine {
+    /// [zerocopy] Output / MIDI / deck-status for the slow poll, decoded only on a change (`JSONGate`).
+    /// `recent`: include the MIDI log (the controller panel). Load comes from the frame, not from here.
+    public func status(recent: Bool) -> EngineStatus? {
+        guard let p = pe_status_json(h, recent) else { return nil }
+        defer { pe_string_free(p) }
+        return JSONGate.decode("engine.status", p, as: EngineStatus.self, decoder: EngineState.decoder)
     }
 }
