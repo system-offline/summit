@@ -149,7 +149,7 @@ final class ShellSearchBox: NSView, NSTextFieldDelegate {
         field.focusRingType = .none
         field.font = Typo.nsBody(12.5)
         field.textColor = NSTokens.text
-        field.placeholderAttributedString = NSAttributedString(string: prompt, attributes: [.foregroundColor: NSTokens.faint, .font: Typo.nsBody(12.5)])
+        field.placeholderAttributedString = NSAttributedString(string: prompt, attributes: [.foregroundColor: NSColor.placeholderTextColor, .font: Typo.nsBody(12.5)])   // as SwiftUI drew the prompt
         field.cell?.isScrollable = true
         field.cell?.wraps = false
         field.lineBreakMode = .byClipping

@@ -38,7 +38,7 @@ struct KeptScreensHost: NSViewRepresentable {
             if let s, hosts[s] == nil, let make {
                 let state = KeptScreenState()
                 let content = make(s)
-                let h = KeptHostingView(rootView: root(s, content, active: true))
+                let h = KeptHostingView(rootView: root(s, content, state: state))
                 h.sizingOptions = []   // the container sizes it; it never asks the window for min / max sizes
                 h.frame = bounds
                 h.autoresizingMask = []
@@ -52,21 +52,19 @@ struct KeptScreensHost: NSViewRepresentable {
                     if e.view.frame != bounds { e.view.frame = bounds }   // hidden ones keep their last size
                     if e.view.isHidden { e.view.isHidden = false }
                     if subviews.last !== e.view { addSubview(e.view, positioned: .above, relativeTo: nil) }   // over the one leaving
-                    if !e.state.active { e.state.active = true; e.view.rootView = root(k, e.content, active: true) }
+                    if !e.state.active { e.state.active = true }
                 } else if e.state.active {
                     // [akshell] Leaving: the screen sees `screenActive = false` first (its frame drivers, timers and
                     // tasks stop), then it is hidden. A hidden top-level hosting view doesn't run SwiftUI updates, so
                     // hiding it at once left it believing it was shown. Covered by the new screen meanwhile.
                     e.state.active = false
-                    // A new root value, not only the observable: the hosting view re-runs its root at once.
-                    e.view.rootView = root(k, e.content, active: false)
                     ShellRunLoop.after(0.3) { [weak self] in self?.wentInactive(k) }
                 }
             }
         }
 
-        private func root(_ s: Screen, _ content: AnyView, active: Bool) -> AnyView {
-            AnyView(KeptRoot(active: active, content: content) { [weak self] in self?.wentInactive(s) })
+        private func root(_ s: Screen, _ content: AnyView, state: KeptScreenState) -> AnyView {
+            AnyView(KeptRoot(state: state, content: content) { [weak self] in self?.wentInactive(s) })
         }
 
         /// The screen's SwiftUI saw `screenActive = false` (or the fallback fired): hide it unless it is shown again.
@@ -102,15 +100,15 @@ class KeptHostingView: NSHostingView<AnyView> {
 }
 
 private struct KeptRoot: View {
-    let active: Bool
+    let state: KeptScreenState
     let content: AnyView
     var onInactive: () -> Void = {}
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         content
-            .environment(\.screenActive, active)
-            .environment(\.uiAnchorsOff, !active)
-            .onChange(of: active) { _, on in if !on { ShellRunLoop.next(onInactive) } }
+            .environment(\.screenActive, state.active)
+            .environment(\.uiAnchorsOff, !state.active)
+            .onChange(of: state.active) { _, on in if !on { ShellRunLoop.next(onInactive) } }
     }
 }
 

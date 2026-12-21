@@ -82,14 +82,15 @@ private struct UIAnchorProbe: View {
 /// coordinates with a top-left origin, so tests see SwiftUI and AppKit anchors the same way. `ideal` (optional) is the
 /// size the view wants (a label's intrinsic size) so layout tests can tell it was truncated.
 extension NSView {
-    func uiAnchor(_ id: String) {
+    /// `fit: false` for big containers (the shell's regions): no fitting size (a whole Auto Layout solve of the subtree).
+    func uiAnchor(_ id: String, fit: Bool = true) {
         guard UIAnchors.enabled else { return }
-        UIAnchors.appKit[id] = UIAnchors.Weak(view: self)
+        UIAnchors.appKit[id] = UIAnchors.Weak(view: self, fit: fit)
     }
 }
 
 extension UIAnchors {
-    struct Weak { weak var view: NSView? }
+    struct Weak { weak var view: NSView?; var fit = true }
     static var appKit: [String: Weak] = [:]
 
     /// Copies every live, visible AppKit anchor's frame into `frames` (and its fitting size into `ideals`); drops dead
@@ -105,6 +106,7 @@ extension UIAnchors {
             let h = win.contentView?.bounds.height ?? win.frame.height
             frames[id] = CGRect(x: r.minX, y: h - r.maxY, width: r.width, height: r.height)
             owners[id] = nil
+            guard w.fit else { continue }
             let fit = v.fittingSize
             if fit.width > 0 { ideals[id] = fit }
         }

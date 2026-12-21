@@ -67,11 +67,11 @@ import SwiftUI
         divider.setLiveWidth = { [weak self] w in self?.setSidebarWidth(w, live: true) }
         divider.cap = { [weak self] in Double(RootView.sidebarCap(self?.bounds.width ?? 1512)) }
         state.collapsed = collapsedShown
-        sidebarHost.uiAnchor("sidebar")
+        sidebarHost.uiAnchor("sidebar", fit: false)
         divider.line.uiAnchor("sidebar.divider")
-        topBarHost.uiAnchor("shell.topbar")
-        main.uiAnchor("shell.main")
-        playerHost.uiAnchor("shell.player")
+        topBarHost.uiAnchor("shell.topbar", fit: false)
+        main.uiAnchor("shell.main", fit: false)
+        playerHost.uiAnchor("shell.player", fit: false)
         observe()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -242,7 +242,10 @@ import SwiftUI
 
     private var animating = false
     private func animateCollapse() {
-        guard window != nil else { needsLayout = true; return }
+        // No animation off screen (UI QA windows are transparent) or with Reduce Motion: the new frames at once.
+        guard let w = window, w.isVisible, w.alphaValue > 0, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            needsLayout = true; return
+        }
         let collapsing = collapsedShown
         sidebarHost.isHidden = false
         animating = true
