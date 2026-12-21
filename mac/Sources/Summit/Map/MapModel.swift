@@ -222,19 +222,17 @@ final class MapModel {
     private func rebuildTaxonomy() {
         selectionClustersCache = nil
         let key = taxonomyKey()
-        let names: ClusterNames
-        if let p = preparedNames, p.key == key { names = p.names } else {
-            names = ClusterNames.make(library, space: space, familyNames: familyNames[space] ?? [:],
-                                      clusterNames: clusterNames[space] ?? [:], region: MapStr.region)
-        }
+        if let p = preparedNames, p.key == key { preparedNames = nil; taxonomy = p.taxonomy; return }   // built off main
         preparedNames = nil
+        let names = ClusterNames.make(library, space: space, familyNames: familyNames[space] ?? [:],
+                                      clusterNames: clusterNames[space] ?? [:], region: MapStr.region)
         taxonomy = MapTaxonomy(names: names, clusters: library.clusters[space] ?? [])
     }
 
     // [aksearch] The first sync names every region (ClusterNames over every track: ~13 ms on the main thread, in the
     // first show's frame). Built ahead while the screen is hidden: the names are worked out off the main thread and
     // the first sync picks them up if nothing they depend on changed meanwhile.
-    @ObservationIgnored private var preparedNames: (key: String, names: ClusterNames)?
+    @ObservationIgnored private var preparedNames: (key: String, taxonomy: MapTaxonomy)?
     @ObservationIgnored private var preparing = false
     private func taxonomyKey() -> String {
         "\(library.revision)|\(space)|\(TrackGenres.shared.revision)|\(MapStr.region)|\(familyNames[space] ?? [:])|\(clusterNames[space] ?? [:])"
@@ -253,12 +251,13 @@ final class MapModel {
         DispatchQueue.global(qos: .utility).async {
             let names = ClusterNames(clusters: clusters, families: families, trackClusters: trackClusters,
                                      trackGenres: tracks.map { byID[$0.id] }, familyNames: fam, clusterNames: cl, region: region)
+            let tax = MapTaxonomy(names: names, clusters: clusters)   // [aksearch] the taxonomy too (5 ms in "map sync start")
             // Back on the main run loop in common modes (a main-queue hop waits out nested run loops and tracking).
             RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated {
                 guard let self = me else { return }
                 self.preparing = false
                 guard self.taxonomyKey() == key else { self.prepareAhead(); return }   // genres arrived meanwhile: again
-                self.preparedNames = (key, names)
+                self.preparedNames = (key, tax)
                 // The rest of the first sync (positions, colours, labels) as an idle step, while still hidden.
                 Prewarm.next("map sync start") { [weak self] in self?.syncAhead() }
             }
@@ -311,22 +310,27 @@ final class MapModel {
 
     func relabel() {
         guard let sp = spaceData, let engine else { return }
-        let specs = MapLabels.specs(space: sp, taxonomy: taxonomy, families: showFamilies, subs: showSubs, mode: colorMode)
         labelBuild += 1
         let gen = labelBuild
         let fonts = MapLabelAtlas.Fonts.current()
         let scale = canvas?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let tax = taxonomy, fam = showFamilies, sub = showSubs, mode = colorMode
         if app.snapshot {   // deterministic for screenshots
+            let specs = MapLabels.specs(space: sp, taxonomy: tax, families: fam, subs: sub, mode: mode)
             engine.setLabels(specs, atlas: MapLabelAtlas.build(specs, fonts: fonts, scale: 2))
             canvas?.refreshSnapshot()
             return
         }
-        Task.detached(priority: .userInitiated) {
+        // [aksearch] The label specs (every track grouped by region: 18-23 ms in "map sync 2") and the atlas off the
+        // main thread; back through the run loop in common modes (a main-queue hop waits out nested run loops).
+        nonisolated(unsafe) weak var me = self
+        DispatchQueue.global(qos: .userInitiated).async {
+            let specs = MapLabels.specs(space: sp, taxonomy: tax, families: fam, subs: sub, mode: mode)
             let atlas = MapLabelAtlas.build(specs, fonts: fonts, scale: scale)
-            await MainActor.run { [weak self] in
-                guard let self, self.labelBuild == gen else { return }
+            RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated {
+                guard let me, me.labelBuild == gen else { return }
                 engine.setLabels(specs, atlas: atlas)
-            }
+            } }
         }
     }
 
