@@ -166,7 +166,10 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
         guard let r = pendingCenter, let table, let clip = table.enclosingScrollView?.contentView, clip.bounds.height > 0, r < items.count else { return }
         pendingCenter = nil
         let rect = table.rect(ofRow: r)
-        let y = max(0, min(rect.midY - clip.bounds.height / 2, table.frame.height - clip.bounds.height))
+        let y0 = max(0, min(rect.midY - clip.bounds.height / 2, table.frame.height - clip.bounds.height))
+        // On a whole device pixel: rows drawn at a quarter-point scroll keep that offset baked in after the next scroll.
+        let scale = table.window?.backingScaleFactor ?? 2
+        let y = (y0 * scale).rounded() / scale
         clip.scroll(to: NSPoint(x: 0, y: y)); table.enclosingScrollView?.reflectScrolledClipView(clip)
     }
     /// The row a drag is over (lit up by its row view).
