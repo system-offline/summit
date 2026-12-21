@@ -40,7 +40,7 @@ struct SearchScreen: View {
         Group {
             if let i = seedIndex, let seed = library.track(at: i) { similarView(seed) } else { queryView }
         }
-        .onAppear {
+        .onScreenShown {   // [fixedlayout] kept alive: every revisit
             applyRoute(router.route.param)
             if router.route.param == nil, !query.isEmpty { router.replaceParam(SearchRoute.query(query)) }
             if query.isEmpty && seedIndex == nil { focused = true }
@@ -400,6 +400,7 @@ struct SearchExampleButton: View {
 /// A thin indeterminate progress line (sign-blue sweep).
 struct IndeterminateBar: View {
     @State private var phase: CGFloat = -0.3
+    @Environment(\.screenActive) private var active
     var body: some View {
         GeometryReader { g in
             Rectangle().fill(Tokens.sign).frame(width: g.size.width * 0.3, height: 2)
@@ -408,6 +409,9 @@ struct IndeterminateBar: View {
         }
         .frame(height: 2)
         .clipped()
-        .onAppear { withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) { phase = 1 } }
+        .onChange(of: active, initial: true) { _, on in   // [fixedlayout] no 120 Hz sweep behind another screen (kept alive)
+            if on { withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) { phase = 1 } }
+            else { var t = Transaction(); t.disablesAnimations = true; withTransaction(t) { phase = -0.3 } }
+        }
     }
 }

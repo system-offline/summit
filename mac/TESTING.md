@@ -68,6 +68,10 @@ once. Tests that ignored this failed only in full runs (sidebar collapsed to 0 m
    inputs from `~/summit` use `SUMMIT_REAL_HOME` (as `UIQAEnv` does for the venues), never write there.
 6. **Pass alone and in the full run**: `scripts/uiqa.sh --filter YourSuite`, then the plain `scripts/uiqa.sh`.
 
+**Timing gates run on the optimized build**: `scripts/uiqa.sh --optimized` (or `SUMMIT_UIQA_OPT=1`) builds app and
+tests with `-c release -Xswiftc -enable-testing` (SwiftPM's release config keeps `@testable` with that flag) and runs the
+same suites from `.build-x/…/release`. Budgets that only hold optimized read `#if DEBUG` (see `ScreenRevisitTests.optimized`).
+
 `scripts/uiqa.sh` builds once, then runs the suites in shards (test processes at once) and `IdleBudgetTests` alone at
 the end (it measures main-thread CPU). Each process gets a preferences domain of its own: UserDefaults ignore
 `CFFIXED_USER_HOME`, and every `swift test` on the machine otherwise shares the `swiftpm-testing-helper` domain. A new

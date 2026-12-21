@@ -48,7 +48,7 @@ struct DiscoverScreen: View {
             }
             .buttonStyle(FlatButtonStyle(.primary))
             .disabled(browse.discoverBusy)
-            .keyboardShortcut("r", modifiers: [.command, .shift])
+            .screenShortcut("r", modifiers: [.command, .shift])   // [fixedlayout] not while hidden
             .tip(Strings.discFreshTip, key: "⇧⌘R")
         }
         .padding(.horizontal, Tokens.s4).frame(height: 52)

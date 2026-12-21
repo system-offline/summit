@@ -118,7 +118,7 @@ struct LightScreen: View {
             LightGenerateSheet(ids: m.sheetIDs ?? [])
                 .environment(app)
         }
-        .onAppear {
+        .onScreenShown {   // [fixedlayout] kept alive: shown / hidden
             perf.attach(api: app.api, library: app.library, playlists: app.playlists, player: app.player,
                         toasts: app.toasts, undo: app.undoManager)
             followDeck(perf.reference)
@@ -128,7 +128,7 @@ struct LightScreen: View {
             m.screenAppeared()
             if LightModel.isSnapshot { snapshotSetup() }
         }
-        .onDisappear { m.screenDisappeared() }
+        .onScreenHidden { m.screenDisappeared() }
     }
 
     /// [uifix] The widest the right panel may be: 60 % of the screen, and never so wide that the stage column gets

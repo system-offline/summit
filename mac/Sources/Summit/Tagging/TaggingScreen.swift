@@ -14,7 +14,7 @@ struct TaggingScreen: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Tokens.bg)
             // Read-only polling while the screen is open: every 1.5 s while analysis measures, else every 10 s.
-            .task {
+            .screenTask {   // [fixedlayout] only while shown (kept alive)
                 await m.loadLoudness()
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(m.loud?.job.running == true ? 1.5 : 10))

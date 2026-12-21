@@ -21,8 +21,8 @@ struct CtlScreen: View {
         }
         .uiAnchor("ctl.screen")
         .background(Tokens.bg)
-        .onAppear { model.appear() }
-        .onDisappear { model.disappear() }
+        .onScreenShown { model.appear() }   // [fixedlayout] kept alive: shown / hidden, not appear / disappear
+        .onScreenHidden { model.disappear() }
         .onExitCommand { if model.learning != nil { model.cancelLearn() } }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             for p in providers {
@@ -198,7 +198,7 @@ struct CtlScreen: View {
             }
             FlatButton(CtlS.undo, icon: "arrow.uturn.backward", compact: true) { model.undo() }
                 .disabled(model.undoStack.isEmpty)
-                .keyboardShortcut("z", modifiers: .command)
+                .screenShortcut("z", modifiers: .command)   // [fixedlayout] not while hidden (kept alive)
         }
         .padding(.horizontal, Tokens.s4)
         .frame(height: 48)

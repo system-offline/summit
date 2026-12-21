@@ -7,7 +7,14 @@ import SwiftUI
 /// shortcut still fires: build shortcut buttons only while active), appear-time setup (run it on becoming active too).
 enum KeepAlive {
     /// The screens ScreenHost keeps alive once visited. Add a screen here only after it honours `screenActive`.
-    nonisolated(unsafe) static var screens: Set<Screen> = ProcessInfo.processInfo.environment["SUMMIT_NO_KEEPALIVE"] != nil ? [] : [.perform]
+    /// [fixedlayout] Their roots use onScreenShown / onScreenHidden / screenTask / screenShortcut. Not yet: Map, Tree,
+    /// Discover, Search, Loudness: kept alive together behind Settings they cause 120 whole-window layouts/s (one of
+    /// them animates while hidden; ScreenRevisitTests `REVISIT_KEEP=…` bisects). Converted, but off until found.
+    nonisolated(unsafe) static var screens: Set<Screen> = ProcessInfo.processInfo.environment["SUMMIT_NO_KEEPALIVE"] != nil ? [] : defaultScreens
+    static let defaultScreens: Set<Screen> = [.perform, .lighting, .library, .liked, .playlists, .controllers, .sync, .downloads, .settings]
+
+    /// The kept view a screen is shown in: Library and Liked are one view (LibraryScreen, its tab from the route).
+    static func slot(_ s: Screen) -> Screen { s == .liked ? .library : s }
 }
 
 extension EnvironmentValues {
@@ -27,6 +34,7 @@ struct KeepAliveStack<Content: View>: View {
     @State private var kept: [Screen] = []
 
     var body: some View {
+        let current = KeepAlive.slot(self.current)
         let shown = kept + (KeepAlive.screens.contains(current) && !kept.contains(current) ? [current] : [])
         ScreenStackLayout {
             ForEach(shown, id: \.self) { s in
@@ -42,7 +50,7 @@ struct KeepAliveStack<Content: View>: View {
             }
             if !KeepAlive.screens.contains(current) { content(current).zIndex(1) }
         }
-        .onChange(of: current, initial: true) { _, s in
+        .onChange(of: KeepAlive.slot(current), initial: true) { _, s in
             if KeepAlive.screens.contains(s), !kept.contains(s) { kept.append(s) }
         }
     }
@@ -116,4 +124,46 @@ struct KeptScreen<Content: View>: View, Equatable {
     @ViewBuilder let content: () -> Content
     nonisolated static func == (a: Self, b: Self) -> Bool { a.screen == b.screen }
     var body: some View { content() }
+}
+
+// MARK: [fixedlayout] lifecycle of kept-alive screens
+
+extension View {
+    /// `onAppear` for a screen root that may be kept alive: runs when the screen is shown (its first appear and every
+    /// revisit). A kept screen gets no onAppear / onDisappear on a route switch, only `screenActive` changes.
+    func onScreenShown(_ action: @escaping () -> Void) -> some View {
+        background(ScreenActiveHook { on in if on { action() } })
+    }
+    /// `onDisappear` for a screen root that may be kept alive: runs when the screen is hidden or torn down.
+    func onScreenHidden(_ action: @escaping () -> Void) -> some View {
+        background(ScreenActiveHook { on in if !on { action() } })
+    }
+    /// `.task` that runs only while the screen is shown (cancelled when it is hidden, started again on a revisit):
+    /// polling loops must not run behind another screen.
+    func screenTask(_ action: @escaping @MainActor @Sendable () async -> Void) -> some View {
+        background(ScreenActiveTask(action: action))
+    }
+    /// `.keyboardShortcut` that is installed only while the screen is shown: a hidden kept-alive screen's buttons
+    /// still answer their shortcuts otherwise.
+    func screenShortcut(_ key: KeyEquivalent, modifiers: EventModifiers = .command) -> some View {
+        modifier(ScreenShortcut(shortcut: KeyboardShortcut(key, modifiers: modifiers)))
+    }
+    func screenShortcut(_ shortcut: KeyboardShortcut) -> some View {
+        modifier(ScreenShortcut(shortcut: shortcut))
+    }
+}
+
+private struct ScreenActiveTask: View {
+    let action: @MainActor @Sendable () async -> Void
+    @Environment(\.screenActive) private var active
+    var body: some View {
+        Color.clear.frame(width: 0, height: 0)
+            .task(id: active) { if active { await action() } }
+    }
+}
+
+private struct ScreenShortcut: ViewModifier {
+    let shortcut: KeyboardShortcut
+    @Environment(\.screenActive) private var active
+    func body(content: Content) -> some View { content.keyboardShortcut(active ? shortcut : nil) }
 }

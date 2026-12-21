@@ -13,14 +13,14 @@ struct SyncScreen: View {
     var body: some View {
         let m = SyncModel.shared(api: app.api, toasts: app.toasts)
         SyncBody(m: m)
-            .onAppear {
+            .onScreenShown {   // [fixedlayout] kept alive: shown / hidden
                 m.appeared()
                 handle(router.route.param, m)
                 if SyncBody.shot == "plan" {  // snapshot fixtures (test server with fake devices only)
                     Task { try? await Task.sleep(for: .seconds(1)); m.preview() }
                 }
             }
-            .onDisappear { m.onScreen = false }
+            .onScreenHidden { m.onScreen = false }
             .onChange(of: router.route.param) { _, p in handle(p, m) }
             .onChange(of: m.selected) { _, d in if router.route.param != d { router.replaceParam(d) } }
             .onChange(of: playlists.playlists) { _, _ in
@@ -438,7 +438,7 @@ private struct PickPanel: View {
                     FlatButton(L("sy.preview"), kind: .primary) { m.preview() }
                         .disabled(!m.canPreview)
                         .help(m.canPreview ? "" : m.previewBlocker ?? "")
-                        .keyboardShortcut(.return, modifiers: .command)
+                        .screenShortcut(.return, modifiers: .command)   // [fixedlayout] not while hidden
                         .tip(L("sync.previewTip", en: "See exactly what will be copied and removed. Nothing changes until you press Sync now."), key: "⌘↩")
                 }
                 .padding(.top, 2)
