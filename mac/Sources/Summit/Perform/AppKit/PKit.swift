@@ -118,12 +118,13 @@ import SwiftUI
     static func width(_ s: String, _ f: NSFont, kern: CGFloat = 0) -> CGFloat {
         let k = "\(f.fontName)|\(f.pointSize)|\(kern)|\(s)"
         if let w = widths[k] { return w }
-        // SwiftUI's tracking adds no space after the last glyph
-        let w = ((NSAttributedString(string: s, attributes: attrs(f, kern: kern)).size().width - (s.isEmpty ? 0 : kern)) * 2).rounded(.up) / 2
+        // SwiftUI's Text box: the tracked run (trailing tracking included), rounded up to a point (PK_METRICS checks it)
+        let w = NSAttributedString(string: s, attributes: attrs(f, kern: kern)).size().width.rounded(.up)
         if widths.count > 4000 { widths.removeAll() }
         widths[k] = w
         return w
     }
+    /// `kern` is SwiftUI's tracking, as `.kern` (AppKit draws `.tracking` doubled).
     static func attrs(_ f: NSFont, kern: CGFloat = 0, color: NSColor? = nil, align: NSTextAlignment? = nil, truncate: Bool = false) -> [NSAttributedString.Key: Any] {
         var a: [NSAttributedString.Key: Any] = [.font: f]
         if kern != 0 { a[.kern] = kern }
@@ -229,7 +230,7 @@ import SwiftUI
 /// insets its text 2 pt each side, so the field overhangs its text box by 2 pt left and right).
 @MainActor final class PKLabel: NSTextField {
     private(set) var kern: CGFloat = 0
-    var truncates = false
+    var truncates = false { didSet { lineBreakMode = truncates ? .byTruncatingTail : .byClipping; cell?.truncatesLastVisibleLine = truncates } }
     /// Clicks pass through unless the label has a tooltip of its own.
     var passThrough = true
 

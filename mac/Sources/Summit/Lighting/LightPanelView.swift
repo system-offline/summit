@@ -1,0 +1,214 @@
+import AppKit
+import SummitKit
+import SummitUI
+import SwiftUI
+
+/// [aklight] The Lighting screen's side panel in AppKit: the Tracks / Light shows / Pixel bars tabs and the jobs badge
+/// as SwiftUI leaves at their own size, the Light shows table placed directly (no SwiftUI above it), the browser's
+/// playlist menu as a leaf, and the rest (the shows panel's header and filter, the browser pane, the pixel-bar panel)
+/// in hosting views of their own.
+///
+/// Dragging the divider resizes the panel live: the table and the leaves move; the hosting views whose layout
+/// depends on the width keep theirs while the drag moves and take the new one when it pauses (0.12 s) or ends, so a
+/// drag step runs no SwiftUI layout.
+@MainActor final class LightPanelView: NSView {
+    private let wrap: (AnyView) -> AnyView
+    private var m: LightModel { LightModel.shared }
+    private let browserState = PerformBrowserState()
+    private let shows = LightShowsTableController()
+
+    private var tabs: LLeafHost!
+    private var badge: LLeafHost!
+    private let tabsLine = ShellLine(color: NSTokens.lineSoft)
+    private let content = LFlippedView()
+    private let showsBg = NSView()
+
+    // Tracks
+    private var browserHeader: LLeafHost?
+    private let browserLine = ShellLine(color: NSTokens.lineSoft)
+    private var browserPane: PerformBrowserPaneView?
+    // Light shows
+    private var showsTop: LLeafHost?
+    private var showsEmpty: KeptHostingView?
+    private var showsBottom: LLeafHost?
+    // Pixel bars
+    private var pixels: KeptHostingView?
+
+    var narrow = false { didSet { if narrow != oldValue { applied = nil; needsLayout = true } } }
+    /// The divider is being dragged: width-dependent hosts wait (see the type's comment).
+    var live = false {
+        didSet {
+            guard live != oldValue else { return }
+            needsLayout = true
+            // The browser table saves its column widths to the standard defaults on every resize, and any write there
+            // re-evaluates every @AppStorage view in the window (~170 bodies a step): not while the divider moves.
+            (browserPane?.scroll?.documentView as? NSTableView)?.autosaveTableColumns = !live
+        }
+    }
+    /// The width the width-dependent hosts were given (nil = give it now).
+    private var applied: CGFloat?
+    private var settle = 0
+
+    private var observation: ShellObservation?
+    private var defaultsToken: NSObjectProtocol?
+    private var shownSide: String?
+
+    override var isFlipped: Bool { true }
+
+    private weak var app: AppModel?
+
+    init(app: AppModel, wrap: @escaping (AnyView) -> AnyView) {
+        self.app = app
+        self.wrap = wrap
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSTokens.bg.cgColor
+        content.wantsLayer = true
+        content.layer?.masksToBounds = true
+        showsBg.wantsLayer = true
+        showsBg.layer?.backgroundColor = NSColor(Tokens.panel.opacity(0.35)).cgColor
+        addSubview(content)
+        content.addSubview(showsBg)
+        addSubview(tabsLine)
+        tabs = leaf(LightSideTabs(), in: self)
+        badge = leaf(LightJobsBadge { LightModel.shared.snapshotSide = nil; UserDefaults.standard.set("shows", forKey: "light.side") }, in: self)
+        uiAnchor("light.panel")
+        observation = ShellObservation(read: { [weak self] in
+            _ = self?.m.snapshotSide
+            _ = LightShowsListState.shared.sorting; _ = LightShowsListState.shared.isEmpty
+        }, apply: { [weak self] in self?.shownSide = nil; self?.sideChanged() })
+        defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sideChanged() }
+        }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    deinit { if let defaultsToken { NotificationCenter.default.removeObserver(defaultsToken) } }
+
+    private func leaf(_ v: some View, in parent: NSView) -> LLeafHost {
+        let h = LLeafHost(rootView: wrap(AnyView(v)))
+        h.sizingOptions = [.intrinsicContentSize]
+        h.safeAreaRegions = []
+        h.autoresizingMask = []
+        h.onSize = { [weak self] in self?.needsLayout = true }
+        parent.addSubview(h)
+        return h
+    }
+    private func host(_ v: some View) -> KeptHostingView {
+        let h = KeptHostingView(rootView: wrap(AnyView(v)))
+        h.sizingOptions = []
+        h.safeAreaRegions = []
+        h.autoresizingMask = []
+        content.addSubview(h)
+        return h
+    }
+
+    private var side: String { m.snapshotSide ?? UserDefaults.standard.string(forKey: "light.side") ?? "tracks" }
+
+    private func sideChanged() {
+        let s = side
+        guard s != shownSide else { return }
+        shownSide = s
+        // Built on the first visit of the tab, kept (hidden) after.
+        if s == "shows", showsTop == nil {
+            showsTop = leaf(EmptyView(), in: content)
+            showsEmpty = host(LightShowsPanel(narrow: narrow, part: .empty))
+            content.addSubview(shows.scroll)
+            showsBottom = leaf(EmptyView(), in: content)
+            applied = nil
+        } else if s == "pixels", pixels == nil {
+            pixels = host(LightPixelPanel())
+        } else if s != "shows" && s != "pixels", browserHeader == nil {
+            browserHeader = leaf(LBrowserHeader(state: browserState), in: content)
+            content.addSubview(browserLine)
+            // [aklower] Perform's AppKit browser pane (no playlists list here: the menu above picks the list)
+            let pane = PerformBrowserPaneView(model: PerformModel.shared, state: browserState)
+            pane.sidebarShown = false
+            pane.showsTitle = false   // as before (showTitle: false): the playlist menu above names the list
+            pane.playOnActivate = true
+            pane.app = app; pane.library = app?.library; pane.playlists = app?.playlists
+            content.addSubview(pane)
+            browserPane = pane
+        }
+        let isShows = s == "shows", isPixels = s == "pixels", isTracks = !isShows && !isPixels
+        for v in [showsTop, showsBottom, showsBg] as [NSView?] { v?.isHidden = !isShows }
+        // The list or its empty state (the empty state's button must take clicks: the table is not over it).
+        let list = LightShowsListState.shared
+        let noRows = list.sorting || list.isEmpty
+        shows.scroll.isHidden = !isShows || noRows
+        showsEmpty?.isHidden = !isShows || !noRows
+        pixels?.isHidden = !isPixels
+        for v in [browserHeader, browserLine, browserPane] as [NSView?] { v?.isHidden = !isTracks }
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        if shownSide == nil { sideChanged() }
+        let W = bounds.width, H = bounds.height
+        func set(_ v: NSView?, _ r: CGRect) { if let v, v.frame != r { v.frame = r } }
+
+        // Tabs row: the tabs at the left; the badge at the right only when it fits beside them.
+        let th = LightScreenLayout.tabsHeight
+        let ts = tabs.intrinsicContentSize, bs = badge.intrinsicContentSize
+        set(tabs, CGRect(x: Tokens.s3, y: ((th - ts.height) / 2).rounded(), width: ts.width, height: ts.height))
+        let fits = bs.width > 0 && ts.width + Tokens.s2 + bs.width <= W - 2 * Tokens.s3
+        badge.isHidden = !fits
+        set(badge, CGRect(x: W - Tokens.s3 - bs.width, y: ((th - bs.height) / 2).rounded(), width: bs.width, height: bs.height))
+        set(tabsLine, CGRect(x: 0, y: th, width: W, height: 1))
+        set(content, CGRect(x: 0, y: th + 1, width: W, height: max(0, H - th - 1)))
+
+        // Width-dependent hosts: the new width now, or (dragging) when the drag pauses.
+        if applied != W {
+            if !live || applied == nil { apply(W) } else {
+                settle += 1
+                let n = settle
+                ShellRunLoop.after(0.12) { [weak self] in
+                    guard let self, self.settle == n, self.applied != self.bounds.width else { return }
+                    self.apply(self.bounds.width); self.needsLayout = true
+                }
+            }
+        }
+        let w = applied ?? W
+        let ch = content.bounds.height
+
+        // Tracks (a hidden tab keeps its frames: nothing in it lays out or saves while the divider moves)
+        if let hh = browserHeader, !hh.isHidden {
+            let s = hh.intrinsicContentSize
+            set(hh, CGRect(x: 0, y: ((32 - s.height) / 2).rounded(), width: s.width, height: s.height))
+            set(browserLine, CGRect(x: 0, y: 32, width: W, height: 1))
+            set(browserPane, CGRect(x: 0, y: 33, width: W, height: max(0, ch - 33)))
+        }
+        // Light shows
+        if let top = showsTop, let bottom = showsBottom, !top.isHidden {
+            set(showsBg, content.bounds)
+            let tH = top.intrinsicContentSize.height, bH = bottom.intrinsicContentSize.height
+            set(top, CGRect(x: 0, y: 0, width: w, height: tH))
+            let listR = CGRect(x: 0, y: tH, width: W, height: max(0, ch - tH - bH))
+            set(shows.scroll, listR)
+            set(showsEmpty, CGRect(x: 0, y: tH, width: w, height: listR.height))
+            set(bottom, CGRect(x: 0, y: ch - bH, width: w, height: bH))
+        }
+        if let p = pixels, !p.isHidden { set(p, CGRect(x: 0, y: 0, width: w, height: ch)) }
+    }
+
+    /// New roots at width `w` for the parts that size to it.
+    private func apply(_ w: CGFloat) {
+        applied = w
+        showsTop?.rootView = wrap(AnyView(LightShowsPanel(narrow: narrow, part: .top(shows)).frame(width: w)))
+        showsBottom?.rootView = wrap(AnyView(LightShowsPanel(narrow: narrow, part: .bottom).frame(width: w)))
+    }
+}
+
+/// Tracks / Light shows / Pixel bars.
+struct LightSideTabs: View {
+    @AppStorage("light.side") private var side = "tracks"
+    private var m: LightModel { LightModel.shared }
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        Segmented(selection: Binding(get: { m.snapshotSide ?? side }, set: { m.snapshotSide = nil; side = $0 }), options: [("tracks", L("light.side.tracks", en: "Tracks")),
+                                              ("shows", L("light.side.shows", en: "Light shows")),
+                                              ("pixels", L("light.side.pixels", en: "Pixel bars"))],   // [pixels]
+                  compact: true)
+            .fixedSize()
+    }
+}

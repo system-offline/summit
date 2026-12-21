@@ -408,6 +408,30 @@ final class SidebarDividerView: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    /// [aklight] `ShellScreens.prewarm`: once the library is in, each listed screen is built hidden at the next moment
+    /// with no user input for `ShellScreens.prewarmIdle` s (checked every 0.5 s).
+    private var prewarmScheduled = false
+    private func schedulePrewarm() {
+        guard !prewarmScheduled, !ShellScreens.prewarm.isEmpty else { return }
+        prewarmScheduled = true
+        var lastInput = ProcessInfo.processInfo.systemUptime
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .scrollWheel, .mouseMoved]) { e in
+            lastInput = ProcessInfo.processInfo.systemUptime; return e
+        }
+        var left = ShellScreens.prewarm
+        func tick() {
+            ShellRunLoop.after(0.5) { [weak self] in
+                guard let self, self.window != nil, !left.isEmpty else { if let monitor { NSEvent.removeMonitor(monitor) }; return }
+                if ProcessInfo.processInfo.systemUptime - lastInput >= ShellScreens.prewarmIdle {
+                    let s = left.removeFirst()
+                    self.kept.prewarm(s)
+                }
+                tick()
+            }
+        }
+        tick()
+    }
+
     override func layout() {
         super.layout()
         if kept.frame != bounds { kept.frame = bounds }
@@ -434,6 +458,7 @@ final class SidebarDividerView: NSView {
         }
         if kept.frame != bounds { kept.frame = bounds }
         kept.show(keptSlot)
+        if keptSlot != nil || next == .screen(s) { schedulePrewarm() }
         guard next != shown else { return }
         shown = next
         let env = ShellEnvironment(model: model, router: router)

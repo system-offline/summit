@@ -338,3 +338,214 @@ import SwiftUI
         popover = PKPopover.show(PerformStemsInfo(d: d), state: state, from: info, below: true, width: 360)
     }
 }
+
+// MARK: - light strip (LightDeckStrip)
+
+/// [akdecks] The deck header's lights (was the LightDeckStrip island): the role tag (LEAD / BLEND / LAYER menu), what
+/// the lights do for this track (SCRIPT / GENERATED / AUTOLOOP; click opens Lighting on it) and, while Lighting is
+/// on, the rig's live colours (a frame sink: suspended with the screen). Shown when the deck has a track and Lighting
+/// is on or the track has a show.
+@MainActor final class PKLightStrip: PKTipView {
+    let d: Int
+    let model: PerformModel
+    let state: PKScreenState
+    private let role: PKRoleTagView
+    private let rig = LightRigStripView(frame: .zero)
+    private var obs: PKObservation?
+    private var id: String?
+    private var text = ""
+    private var color = PKColor.muted
+    private var on = false
+    var compact = false { didSet { if compact != oldValue { changed() } } }
+    /// Called when `fit` changes.
+    var onResize: () -> Void = {}
+    private(set) var fit: CGSize = .zero
+    private(set) var shown = false
+
+    private static let font: NSFont = PKFont.label(8.5)
+    private static let kern: CGFloat = 0.8
+
+    init(d: Int, model: PerformModel, state: PKScreenState) {
+        self.d = d; self.model = model; self.state = state
+        role = PKRoleTagView(deck: d)
+        super.init(frame: .zero)
+        role.onSize = { [weak self] in self?.roleChanged() }
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        rig.deck = d
+        addSubview(role)
+        addSubview(rig)
+        setAccessibilityElement(false)
+        tip = { [weak self] in
+            guard let self, let id = self.id else { return "" }
+            let m = LightModel.shared
+            let s = LightNames.state(m.shows[id], available: m.ssAvailable.contains(id))
+            return L("light.deck.help", en: "Lights for this deck: {s}. Click to open its show.", ["s": s])
+        }
+        obs = PKObservation { [weak self] in self?.refresh() }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func refresh() {
+        let m = LightModel.shared
+        let id = model.trackIDs[d]
+        let isOn = m.isOn
+        let show = id.flatMap { m.shows[$0] }
+        let vis = id != nil && (isOn || show != nil)
+        let t: String
+        if isOn, m.deckLight.indices.contains(d), m.deckLight[d] == .autoloop { t = L("light.deck.auto", en: "AUTOLOOP") }
+        else {
+            switch show {
+            case .soundswitch: t = L("light.deck.ss", en: "SCRIPT")
+            case .generated, .other: t = L("light.deck.gen", en: "GENERATED")
+            case nil: t = L("light.deck.auto", en: "AUTOLOOP")
+            }
+        }
+        let c: NSColor
+        switch show {
+        case .soundswitch: c = PKColor.cyan
+        case .generated, .other: c = PKColor.violet
+        case nil: c = PKColor.muted
+        }
+        guard vis != shown || id != self.id || t != text || c != color || isOn != on || role.size != roleSize else { return }
+        shown = vis; self.id = id; text = t; color = c; on = isOn
+        setAccessibilityElement(vis)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(t)
+        changed()
+    }
+    private var roleSize: CGSize = .zero
+    /// Re-measures after the role tag changed size.
+    func roleChanged() { if role.size != roleSize { changed() } }
+
+    private var labelW: CGFloat { (PKFont.symbol("light.beacon.max.fill", 8, .regular)?.size.width ?? 8) + 3 + PKFont.width(text.uppercased(), Self.font, kern: Self.kern) }
+    private var labelH: CGFloat { max(PKFont.symbol("light.beacon.max.fill", 8, .regular)?.size.height ?? 8, PKFont.box(Self.font)) }
+    private var rigW: CGFloat { compact ? 44 : 60 }
+    private var buttonW: CGFloat { max(labelW, on ? rigW : 0) }
+
+    private func changed() {
+        roleSize = role.size
+        rig.isHidden = !on
+        let f: CGSize = shown
+            ? CGSize(width: (roleSize.width > 0 ? roleSize.width + 4 : 0) + buttonW, height: max(roleSize.height, labelH + (on ? 2 + 6 : 0)))
+            : .zero
+        needsDisplay = true
+        needsLayout = true
+        if f != fit { fit = f; onResize() }
+    }
+
+    override func layout() {
+        super.layout()
+        place(role, CGRect(origin: .zero, size: roleSize))
+        if on { place(rig, CGRect(x: bounds.width - rigW, y: labelH + 2, width: rigW, height: 6)) }
+    }
+    override func draw(_ r: NSRect) {
+        guard shown else { return }
+        // VStack(alignment: .trailing): the label row right-aligned
+        let x = bounds.width - labelW
+        let mid = labelH / 2
+        if let img = PKFont.symbol("light.beacon.max.fill", 8, .regular) {
+            PKDraw.symbol("light.beacon.max.fill", 8, .regular, color: color, center: CGPoint(x: x + img.size.width / 2, y: mid))
+            PKDraw.text(text.uppercased(), Self.font, color: color, kern: Self.kern, x: x + img.size.width + 3, midY: mid)
+        }
+    }
+    override func hitTest(_ p: NSPoint) -> NSView? {
+        guard shown, let sv = superview else { return nil }
+        let q = convert(p, from: sv)
+        if role.frame.contains(q), let h = role.hitTest(q) { return h }
+        return q.x >= bounds.width - buttonW && bounds.contains(q) ? self : nil
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) {}
+    override func mouseUp(with e: NSEvent) {
+        guard bounds.contains(convert(e.locationInWindow, from: nil)) else { return }
+        open()
+    }
+    override func accessibilityPerformPress() -> Bool { open(); return true }
+    private func open() {
+        guard let id else { return }
+        LightModel.shared.selectedID = id
+        state.router?.go(.lighting)
+    }
+}
+
+// MARK: - master fidelity line (FidelityMasterLine)
+
+/// [akdecks] Under the master knobs: level dot · MASTER · true peak / LUFS-S (2 Hz from the ledger); click → the
+/// master's "why" popover. Its width holds the widest reading seen (no mixer re-layout per reading).
+@MainActor final class PKFidelityMaster: PKView {
+    let state: PKScreenState
+    var compact = false { didSet { if compact != oldValue { remeasure() } } }
+    var onResize: () -> Void = {}
+    private(set) var fit: CGSize = .zero
+    private var level = "info"
+    private var text = "— dBTP · — LUFS-S"
+    private var obs: PKObservation?
+    private weak var popover: NSPopover?
+
+    private static let wordFont = PKFont.label(8)
+    private var mono: NSFont { PKFont.mono(compact ? 9 : 10) }
+    private var word: String { FidS.masterWord.uppercased() }
+
+    init(state: PKScreenState) {
+        self.state = state
+        super.init(frame: .zero)
+        toolTip = FidS.masterLineHelp
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityHelp(FidS.masterLineHelp)
+        uiAnchor("perf.fidelity.master")
+        remeasure()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, obs == nil {
+            FidelityModel.shared.start()
+            obs = PKObservation { [weak self] in self?.refresh() }
+        }
+    }
+    private func refresh() {
+        let m = FidelityModel.shared.ledger?.master
+        let l = m?.level ?? "info"
+        let t = m.map(FidS.masterLine) ?? "— dBTP · — LUFS-S"
+        guard l != level || t != text else { return }
+        level = l; text = t
+        setAccessibilityLabel("\(FidS.masterWord) \(t)")
+        needsDisplay = true
+        remeasure()
+    }
+    private var textW: CGFloat { PKFont.width(text, mono) }
+    private var widest: CGFloat = 0
+    private func remeasure() {
+        let sample = PKFont.liveWidth("-00.0 dBTP · -00.0 LUFS-S", mono)
+        widest = max(compact == lastCompact ? widest : 0, textW, sample)
+        lastCompact = compact
+        let h = max(6, PKFont.box(Self.wordFont), PKFont.box(mono))
+        let f = CGSize(width: 6 + 6 + PKFont.width(word, Self.wordFont, kern: 1) + 6 + widest, height: h)
+        if f != fit { fit = f; onResize() }
+    }
+    private var lastCompact = false
+
+    override func draw(_ r: NSRect) {
+        // content centred (the SwiftUI line was centred at its own width)
+        let ww = PKFont.width(word, Self.wordFont, kern: 1)
+        let cw = 6 + 6 + ww + 6 + textW
+        var x = ((bounds.width - cw) / 2).rounded()
+        let mid = bounds.midY
+        NSColor(FidColor.of(level)).withAlphaComponent(level == "info" ? 0.45 : 1).setFill()
+        NSBezierPath(ovalIn: CGRect(x: x, y: mid - 3, width: 6, height: 6)).fill()
+        x += 12
+        PKDraw.text(word, Self.wordFont, color: PKColor.faint, kern: 1, x: x, midY: mid)
+        x += ww + 6
+        PKDraw.text(text, mono, color: PKColor.muted, x: x, midY: mid)
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) {}
+    override func mouseUp(with e: NSEvent) { if bounds.contains(convert(e.locationInWindow, from: nil)) { toggle() } }
+    override func accessibilityPerformPress() -> Bool { toggle(); return true }
+    private func toggle() {
+        if let p = popover, p.isShown { p.close(); return }
+        popover = PKPopover.show(FidelityMasterPopover(), state: state, from: self, below: false, width: 440)
+    }
+}

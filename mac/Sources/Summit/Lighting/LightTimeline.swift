@@ -122,15 +122,15 @@ struct LightTimeline: View {
     @State private var doc: LightShowDoc?
     @State private var loadedKey = ""
     @State private var picked: Int?
-    @State private var hoverX: CGFloat?
-    @State private var drag: DragState?
+    // [aklight] hover and drag live in the AppKit lanes view (LightTimelineLanes): no SwiftUI update per mouse move
     /// The show as rendered (lanes); nil while it renders or when the engine can't.
     @State private var strip: LightStrip?
     /// A clicked moment (track seconds): the why line lists what's active there.
     @State private var pickedT: Double?
     /// [rows] "Why is this here?": the clicked spot's explanation (popover) and where it was asked.
     @State private var why: LightWhyTarget?
-    @State private var hoverY: CGFloat?
+    /// [aklight] bumped whenever `doc` or `strip` is replaced: the lanes view redraws its image then
+    @State private var gen = 0
     @State private var whyX: CGFloat = 0
     @State private var whyY: CGFloat = 0
     private var m: LightModel { LightModel.shared }
@@ -198,6 +198,7 @@ struct LightTimeline: View {
         }.value
         guard m.selectedID == id else { return }
         doc = d
+        gen &+= 1
         // [rows] snapshot QA: SUMMIT_LIGHT_WHY=<wedges|bars|blocks|builds|accents|sections>:<0…1> opens "Why is this here?"
         if LightModel.isSnapshot, let d, let v = ProcessInfo.processInfo.environment["SUMMIT_LIGHT_WHY"] {
             let f = v.split(separator: ":").map(String.init)
@@ -221,6 +222,7 @@ struct LightTimeline: View {
         let st = await m.loadStrip(id)
         guard m.selectedID == id else { return }
         strip = st
+        gen &+= 1
     }
 
     private var deck: Int? { m.selectedID.flatMap { PerformModel.shared.trackIDs.firstIndex(of: $0) } }
@@ -264,9 +266,9 @@ struct LightTimeline: View {
         }
     }
 
-    /// A drag on the Sections / Builds lanes: draw a new build, move one, or drag its edges.
-    private enum DragMode { case create, move(LightBuildSeg), resizeStart(LightBuildSeg), resizeEnd(LightBuildSeg), tap }
-    private struct DragState { var mode: DragMode; var x0: CGFloat; var x: CGFloat }
+    /// A drag on the Sections / Builds lanes: draw a new build, move one, or drag its edges (LightLanesDragMode).
+    private typealias DragMode = LightLanesDragMode
+    private typealias DragState = LightLanesDrag
 
     @ViewBuilder private func lanes(_ doc: LightShowDoc, id: String) -> some View {
         let groups = (doc.tracks ?? []).map(\.group)
@@ -294,52 +296,91 @@ struct LightTimeline: View {
                 let laneH = (h - CGFloat(specs.count - 1) * 2) / CGFloat(specs.count)
                 let buildsY = laneH + 2
                 let picked = builds.first { $0.start == m.pickedBuild }
+                let deck = self.deck
+                let syncKey = LightTimelineLanes.Content(
+                    key: "\(id)#\(gen)#\(m.showsRevision)#\(specs.count)",
+                    report: sync.reports[id], wave: sync.waves[id], ref: sync.refs[id], pickedBuild: m.pickedBuild)
                 ZStack(alignment: .topLeading) {
-                    Canvas { ctx, size in
-                        for (i, s) in specs.enumerated() {
-                            let y = CGFloat(i) * (laneH + 2)
-                            if s.sync {   // [dropsync]
-                                LightSyncLane.draw(ctx, wave: sync.waves[id], report: sync.reports[id], ref: sync.refs[id], y: y, h: laneH, w: w, dur: dur)
-                            } else if s.blocks {   // [blocks]
-                                LightBlockLane.draw(ctx, spans: doc.blocks ?? [], seconds: doc.seconds, y: y, h: laneH, w: w, dur: dur)
-                            } else if s.accents, let rep = doc.accents {   // [accents]
-                                LightAccentLane.draw(ctx, report: rep, seconds: doc.seconds, y: y, h: laneH, w: w, dur: dur)
-                            } else if s.builds {
-                                drawBuilds(ctx, doc: doc, builds: builds, y: y, h: laneH, w: w, dur: dur,
-                                           hint: deck == nil || hoverX != nil)   // [fixlight] no playhead, or you're pointing at it
-                            } else if let grp = s.group {
-                                if let st = strip, let img = st.images[grp] {
-                                    // what the renderer plays: one row per fixture
-                                    ctx.fill(Path(CGRect(x: 0, y: y, width: w, height: laneH)), with: .color(Color.black))
-                                    let x0 = CGFloat(st.startS / dur) * w, x1 = CGFloat((st.startS + st.duration) / dur) * w
-                                    ctx.draw(Image(decorative: img, scale: 1), in: CGRect(x: x0, y: y, width: x1 - x0, height: laneH))
+                    // [aklight] AppKit: lane image drawn once per content change; hover line, draft, picked outline,
+                    // hint and playhead are layers; click / drag / right-click handled in AppKit
+                    LightTimelineLanes(
+                        content: syncKey,
+                        draw: { ctx, size in
+                            let w = size.width
+                            for (i, s) in specs.enumerated() {
+                                let y = CGFloat(i) * (laneH + 2)
+                                if s.sync {   // [dropsync]
+                                    LightSyncLane.draw(ctx, wave: sync.waves[id], report: sync.reports[id], ref: sync.refs[id], y: y, h: laneH, w: w, dur: dur)
+                                } else if s.blocks {   // [blocks]
+                                    LightBlockLane.draw(ctx, spans: doc.blocks ?? [], seconds: doc.seconds, y: y, h: laneH, w: w, dur: dur)
+                                } else if s.accents, let rep = doc.accents {   // [accents]
+                                    LightAccentLane.draw(ctx, report: rep, seconds: doc.seconds, y: y, h: laneH, w: w, dur: dur)
+                                } else if s.builds {
+                                    drawBuilds(ctx, doc: doc, builds: builds, y: y, h: laneH, w: w, dur: dur, hint: false)
+                                } else if let grp = s.group {
+                                    if let st = strip, let img = st.images[grp] {
+                                        // what the renderer plays: one row per fixture
+                                        ctx.fill(Path(CGRect(x: 0, y: y, width: w, height: laneH)), with: .color(Color.black))
+                                        let x0 = CGFloat(st.startS / dur) * w, x1 = CGFloat((st.startS + st.duration) / dur) * w
+                                        ctx.draw(Image(decorative: img, scale: 1), in: CGRect(x: x0, y: y, width: x1 - x0, height: laneH))
+                                    } else {
+                                        drawLane(ctx, doc: doc, group: grp, y: y, h: laneH, w: w, dur: dur)
+                                    }
                                 } else {
-                                    drawLane(ctx, doc: doc, group: grp, y: y, h: laneH, w: w, dur: dur)
+                                    drawSections(ctx, doc: doc, y: y, h: laneH, w: w, dur: dur)
                                 }
-                            } else {
-                                drawSections(ctx, doc: doc, y: y, h: laneH, w: w, dur: dur)
                             }
-                        }
-                        if let p = self.picked, let sec = doc.sections?[safe: p] {
-                            let x0 = CGFloat(doc.seconds(sec.start) / dur) * w, x1 = CGFloat(doc.seconds(sec.end) / dur) * w
-                            ctx.stroke(Path(CGRect(x: x0, y: 0.5, width: max(1, x1 - x0), height: size.height - 1)), with: .color(Tokens.hi), lineWidth: 1)
-                        }
-                        if let r = draft(doc, w: w, dur: dur) {
-                            let x0 = xOf(r.0, doc, w, dur), x1 = xOf(r.1, doc, w, dur)
-                            let rect = CGRect(x: x0, y: 0, width: max(2, x1 - x0), height: size.height)
-                            ctx.fill(Path(rect), with: .color(LightBuildLook.color.opacity(0.14)))
-                            ctx.stroke(Path(rect.insetBy(dx: 0.5, dy: 0.5)), with: .color(LightBuildLook.color), lineWidth: 1)
-                        }
-                    }
-                    if let x = hoverX {
-                        Rectangle().fill(Tokens.text.opacity(0.35)).frame(width: 1, height: h).offset(x: x)
-                    }
-                    if let d = deck {
-                        // [uifix] moved by the display link (a CALayer), not a 30 fps TimelineView that re-laid out the window
-                        PerformPlayheadMarker(model: PerformModel.shared, deck: d, duration: dur, color: performDeckColor(d))
-                            .frame(width: w, height: h)
-                            .allowsHitTesting(false)
-                    }
+                        },
+                        // [fixlight] the empty lane's hint: no playhead, or you're pointing at it
+                        hint: builds.isEmpty && w > 160 ? { ctx, size in drawBuildsHint(ctx, doc: doc, y: buildsY, h: laneH, w: size.width) } : nil,
+                        hintAlways: deck == nil,
+                        pickedRect: { size in
+                            guard let p = self.picked, let sec = doc.sections?[safe: p] else { return nil }
+                            let x0 = CGFloat(doc.seconds(sec.start) / dur) * size.width, x1 = CGFloat(doc.seconds(sec.end) / dur) * size.width
+                            return CGRect(x: x0, y: 0.5, width: max(1, x1 - x0), height: size.height - 1)
+                        },
+                        deck: deck, duration: dur, deckColor: deck.map(performDeckColor) ?? .white,
+                        press: { p, size in mode(at: p, doc: doc, builds: builds, laneH: laneH, w: size.width, dur: dur) },
+                        draftX: { d, size in
+                            draft(d, doc, w: size.width, dur: dur).map { (xOf($0.0, doc, size.width, dur), xOf($0.1, doc, size.width, dur)) }
+                        },
+                        end: { st, p, size in
+                            if abs(p.x - st.x0) < 3 {
+                                tap(p, doc: doc, builds: builds, laneH: laneH, w: size.width, dur: dur)
+                                return
+                            }
+                            var d = st; d.x = p.x
+                            guard let r = draft(d, doc, w: size.width, dur: dur) else { return }
+                            switch st.mode {
+                            case .create: m.addBuild(id, start: r.0, end: r.1, doc: doc)
+                            case .move(let s), .resizeStart(let s): m.moveBuild(id, s, start: r.0, end: r.1)
+                            case .resizeEnd(let s): m.moveBuild(id, s, start: r.0, end: r.1)
+                            case .tap: break
+                            }
+                        },
+                        menu: { p, size in
+                            var items: [TrackMenuItem] = []
+                            let u = doc.units(Double(p.x / max(1, size.width)) * dur)
+                            // [rows] which lane was right-clicked, and what's there
+                            if let spec = specs[safe: Int(p.y / (laneH + 2))], !spec.sync, let t = LightWhy.target(doc, lane: spec.whyLane, u: u) {
+                                items.append(.action(L("lw.menu", en: "Why is this here?")) {
+                                    whyX = p.x; whyY = p.y
+                                    why = t
+                                })
+                                items.append(.divider)
+                            }
+                            if let seg = builds.first(where: { $0.start <= u && u < $0.end }) {
+                                items.append(.action(L("light.build.edit", en: "Edit Build…")) { m.pickedBuild = seg.start })
+                                items.append(.action(L("light.build.del", en: "Delete Build")) { m.deleteBuild(id, seg) })
+                            } else {
+                                items.append(.action(L("light.build.addHere", en: "Add Build Here")) {
+                                    let r = buildHere(u, doc: doc)
+                                    m.addBuild(id, start: r.0, end: r.1, doc: doc)
+                                })
+                            }
+                            return items
+                        })
+                        .frame(width: w, height: h)
                     if let seg = picked, !LightModel.isSnapshot {
                         // Anchor for the inspector popover (layout position, so the popover points at the segment).
                         let x0 = xOf(seg.start, doc, w, dur), x1 = xOf(seg.end, doc, w, dur)
@@ -352,16 +393,13 @@ struct LightTimeline: View {
                             }
                     }
                 }
-                .contentShape(Rectangle())
-                .onContinuousHover { ph in
-                    if case .active(let p) = ph { hoverX = p.x; hoverY = p.y } else { hoverX = nil; hoverY = nil }
-                }
                 .overlay(alignment: .topLeading) {
                     // [rows] the "Why is this here?" popover, pointing at where you right-clicked
                     if let t = why {
                         if LightModel.isSnapshot {
                             LightWhyCard(target: t).background(Tokens.panel).overlay(Rectangle().strokeBorder(Tokens.line, lineWidth: 1))
                                 .fixedSize().offset(x: min(max(0, whyX - 160), max(0, w - 320)), y: -330)
+                                .allowsHitTesting(false)
                         } else {
                             Color.clear.frame(width: 2, height: 2).offset(x: whyX, y: whyY)
                                 .allowsHitTesting(false)
@@ -371,55 +409,6 @@ struct LightTimeline: View {
                                         m.leaveOut(id, change, everywhere: everywhere)
                                     }, close: { why = nil })
                                 }
-                        }
-                    }
-                }
-                .gesture(DragGesture(minimumDistance: 0)
-                    .onChanged { e in
-                        if drag == nil {
-                            drag = DragState(mode: mode(at: e.startLocation, doc: doc, builds: builds, laneH: laneH, w: w, dur: dur),
-                                             x0: e.startLocation.x, x: e.location.x)
-                        } else {
-                            drag?.x = e.location.x
-                        }
-                    }
-                    .onEnded { e in
-                        let st = drag
-                        drag = nil
-                        guard let st else { return }
-                        if abs(e.location.x - e.startLocation.x) < 3 {
-                            tap(e.location, doc: doc, builds: builds, laneH: laneH, w: w, dur: dur)
-                            return
-                        }
-                        drag = st
-                        let r = draft(doc, w: w, dur: dur)
-                        drag = nil
-                        guard let r else { return }
-                        switch st.mode {
-                        case .create: m.addBuild(id, start: r.0, end: r.1, doc: doc)
-                        case .move(let s), .resizeStart(let s): m.moveBuild(id, s, start: r.0, end: r.1)
-                        case .resizeEnd(let s): m.moveBuild(id, s, start: r.0, end: r.1)
-                        case .tap: break
-                        }
-                    })
-                .contextMenu {
-                    let u = hoverX.map { doc.units(Double($0 / max(1, w)) * dur) }
-                    // [rows] which lane was right-clicked, and what's there
-                    if let u, let y = hoverY, let spec = specs[safe: Int(y / (laneH + 2))], !spec.sync,
-                       let t = LightWhy.target(doc, lane: spec.whyLane, u: u) {
-                        Button(L("lw.menu", en: "Why is this here?")) {
-                            whyX = hoverX ?? 0; whyY = y
-                            why = t
-                        }
-                        Divider()
-                    }
-                    if let u, let seg = builds.first(where: { $0.start <= u && u < $0.end }) {
-                        Button(L("light.build.edit", en: "Edit Build…")) { m.pickedBuild = seg.start }
-                        Button(L("light.build.del", en: "Delete Build")) { m.deleteBuild(id, seg) }
-                    } else if let u {
-                        Button(L("light.build.addHere", en: "Add Build Here")) {
-                            let r = buildHere(u, doc: doc)
-                            m.addBuild(id, start: r.0, end: r.1, doc: doc)
                         }
                     }
                 }
@@ -459,8 +448,8 @@ struct LightTimeline: View {
 
     /// The span the current drag would produce (show units, bar-snapped). For a resize/move it is the whole cue
     /// (hit included); for a new build it is [start, drop) (the engine adds the hit after).
-    private func draft(_ doc: LightShowDoc, w: CGFloat, dur: Double) -> (Double, Double)? {
-        guard let d = drag, abs(d.x - d.x0) >= 3 else { return nil }
+    private func draft(_ d: DragState, _ doc: LightShowDoc, w: CGFloat, dur: Double) -> (Double, Double)? {
+        guard abs(d.x - d.x0) >= 3 else { return nil }
         let bar = doc.bar
         switch d.mode {
         case .tap: return nil
@@ -508,7 +497,13 @@ struct LightTimeline: View {
     private func drawBuilds(_ ctx: GraphicsContext, doc: LightShowDoc, builds: [LightBuildSeg], y: CGFloat, h: CGFloat, w: CGFloat, dur: Double,
                             hint: Bool = true) {
         ctx.fill(Path(CGRect(x: 0, y: y, width: w, height: h)), with: .color(Color.black.opacity(0.35)))
-        if builds.isEmpty, hint, w > 160 {
+        if builds.isEmpty, hint, w > 160 { drawBuildsHint(ctx, doc: doc, y: y, h: h, w: w) }
+        drawBuildSegs(ctx, doc: doc, builds: builds, y: y, h: h, w: w, dur: dur)
+    }
+
+    /// [aklight] The empty Builds lane's hint text (its own layer: shown while pointing, without redrawing the lanes).
+    private func drawBuildsHint(_ ctx: GraphicsContext, doc: LightShowDoc, y: CGFloat, h: CGFloat, w: CGFloat) {
+        do {
             let stale = doc.meta.generator?.hasPrefix("summit") == true && (doc.sections ?? []).contains { $0.kind == "build" }
             let t = ctx.resolve(Text(stale
                 ? L("light.tl.buildsStale", en: "This show has build sections but no builds (made before builds existed): Regenerate… adds them · or drag here")
@@ -519,6 +514,9 @@ struct LightTimeline: View {
                 .font(Typo.label(9)).foregroundColor(Tokens.faint))
             ctx.draw(fits ? t : short, at: CGPoint(x: 6, y: y + h / 2), anchor: .leading)
         }
+    }
+
+    private func drawBuildSegs(_ ctx: GraphicsContext, doc: LightShowDoc, builds: [LightBuildSeg], y: CGFloat, h: CGFloat, w: CGFloat, dur: Double) {
         for s in builds {
             let x0 = xOf(s.start, doc, w, dur), x1 = xOf(s.end, doc, w, dur), xd = xOf(s.end - s.hit(doc), doc, w, dur)
             var ramp = Path()
@@ -742,15 +740,12 @@ private struct LBlockChips: View {
     }
 
     private func more(_ rest: [LightBlockSpan], all: Bool) -> some View {
-        Menu {
-            ForEach(Array(rest.enumerated()), id: \.offset) { _, b in
-                Text("\(Self.name(b)): \(b.why)")
-            }
-        } label: {
+        // [aklight] native menu, built when it opens
+        LMenuButton(items: { rest.map { LMenu.note("\(Self.name($0)): \($0.why)") } }) {
             Text(all ? L("light.tl.blocksN", en: "{n} blocks", ["n": rest.count]) : "+\(rest.count)")
                 .font(Typo.label(9)).foregroundStyle(Tokens.muted)
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .fixedSize()
         .help(rest.map { Self.name($0) }.joined(separator: " · "))
     }
 

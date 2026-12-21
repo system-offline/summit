@@ -29,7 +29,7 @@ import SwiftUI
     private var outKnobs: [PKKnobCell] = []
     private let modeTitle = PKLabel(PerfS.phonesMode.uppercased(), font: PKFont.label(9), color: PKColor.muted, kern: 1)
     private let mode = PKSegmented([PerfS.blend, PerfS.split], compact: true)
-    private var fidelity: PKIsland?
+    private var fidelity: PKFidelityMaster?
     private var obs: PKObservation?
 
     init(model: PerformModel, pair: Int, state: PKScreenState) {
@@ -94,7 +94,7 @@ import SwiftUI
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    /// The fidelity line (a SwiftUI island) is in the tree only while it shows: a hidden island would still report
+    /// The fidelity line is in the tree only while it shows: a hidden island would still report
     /// its UI anchor.
     private func attachFidelity(_ on: Bool) {
         guard let f = fidelity else { return }
@@ -107,7 +107,8 @@ import SwiftUI
         super.viewDidMoveToWindow()
         if window != nil, obs == nil { obs = PKObservation { [weak self] in self?.refresh() } }
         if window != nil, fidelity == nil {
-            let i = state.island(PKFidelityMasterSlot(compact: { [weak self] in (self?.compact ?? false) || (self?.pair == 1) }))
+            let i = PKFidelityMaster(state: state)
+            i.compact = compact || pair == 1
             i.onResize = { [weak self] in self?.needsLayout = true }
             fidelity = i
             inner.addSubview(i)
@@ -166,8 +167,10 @@ import SwiftUI
         // Squeeze the vertical gaps when the row is shorter than the content (4 decks on a short window), like the
         // SwiftUI stack's spacing did before it overflowed.
         let padV: CGFloat = compact ? 4 : Tokens.s2, gap: CGFloat = compact ? 4 : 8
-        for (p, g) in [(padV, gap), (2, 2), (0, 0)] as [(CGFloat, CGFloat)] {
-            if lay(padV: p, gap: g) <= bounds.height + 0.5 { break }
+        for (p, g) in [(padV, gap), (3, 3), (3, 2), (3, 1), (3, 0), (2, 0), (0, 0)] as [(CGFloat, CGFloat)] {
+            let h = lay(padV: p, gap: g)
+            if ProcessInfo.processInfo.environment["PK_MIXDBG"] != nil { print("[mixdbg] pair \(pair) \(p),\(g) → \(h) of \(bounds.height) fid \(fidelity?.fit ?? .zero)") }
+            if h <= bounds.height + 0.5 { break }
         }
     }
 
@@ -243,6 +246,7 @@ import SwiftUI
             oh = max(oh, mt.height + 3 + mode.idealHeight)
             y += oh
             if let f = fidelity {
+                if f.compact != (compact || pair == 1) { f.compact = compact || pair == 1 }
                 y += gap
                 let fs = f.fit
                 inner.place(f, CGRect(x: ((IW - fs.width) / 2).rounded(), y: y, width: fs.width, height: fs.height))
@@ -390,11 +394,3 @@ import SwiftUI
     }
 }
 
-/// The master fidelity line's island content.
-struct PKFidelityMasterSlot: View {
-    let compact: () -> Bool
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        FidelityMasterLine(compact: compact()).fixedSize()
-    }
-}
