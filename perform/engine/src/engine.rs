@@ -302,6 +302,10 @@ impl Engine {
     pub fn new(config: OutputConfig) -> Result<Engine, String> {
         let (tx, rx) = mpsc::channel::<Result<(CoreHandle, u32), String>>();
         let output = Arc::new(OutputShared::default());
+        // [audioout] The saved device pick applies to the first open (no extra open on the default).
+        if let Some(p) = crate::output::take_initial_pick() {
+            *output.pick.lock().unwrap_or_else(|e| e.into_inner()) = p;
+        }
         let out_shared = output.clone();
         let cfg = config.clone();
         let out_thread = std::thread::Builder::new()
@@ -587,6 +591,17 @@ impl Engine {
         self.inner.output.set_route(r)
     }
 
+    /// [audioout] The output device (CoreAudio UID or name; None = system default) and layout
+    /// (stereo headphone mix, or master + phones on their own pairs). Reopens the stream; the
+    /// decks carry on. Never blocks the caller (the output thread does the work).
+    pub fn set_output_pick(&self, p: crate::output::OutputPick) {
+        self.inner.output.set_pick(p)
+    }
+
+    pub fn output_pick(&self) -> crate::output::OutputPick {
+        self.inner.output.pick()
+    }
+
     pub fn output_route(&self) -> crate::output::Route {
         self.inner.output.route.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -798,6 +813,11 @@ impl Engine {
                 last_event: o.last_event,
                 error: o.error,
                 buffer_note: o.buffer_note,
+                uid: o.uid,
+                fallback: o.fallback,
+                master_pair: o.master_pair,
+                phones_pair: o.phones_pair,
+                channels: o.channels,
                 load: snap.load,
                 load_max: snap.load_max,
             },

@@ -60,6 +60,16 @@ public final class PlayerStore {
         set { player.isMuted = newValue }
     }
 
+    /// [audioout] The CoreAudio device the player plays on (nil = the system default). AVPlayer plays
+    /// stereo on the device's channels 1–2 only (no channel map). UI tests keep the default.
+    @ObservationIgnored public private(set) var outputDeviceUID: String?
+    public func setOutputDevice(uid: String?) {
+        guard uid != outputDeviceUID else { return }
+        outputDeviceUID = uid
+        if Self.simulated { return }
+        player.audioOutputDeviceUniqueID = uid
+    }
+
     public init(api: APIClient, library: LibraryStore, toasts: ToastCenter? = nil) {
         self.api = api
         self.library = library

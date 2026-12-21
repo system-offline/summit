@@ -944,6 +944,58 @@ pub unsafe extern "C" fn pe_set_output_route(h: *const PEEngine, device: *const 
     })
 }
 
+/// [audioout] Output device + layout for the default route. `device` NULL or "" = the system
+/// default; else a CoreAudio UID or device name. `master` < 0 = stereo headphone mix on 1–2;
+/// else master on channels master, master+1 and phones on phones, phones+1 (0-based).
+/// Returns at once: the output thread reopens the stream.
+#[no_mangle]
+pub unsafe extern "C" fn pe_set_output_pick(h: *const PEEngine, device: *const c_char, master: i32, phones: i32) -> i32 {
+    let Some(e) = engine(h) else { return PE_ERR_NULL };
+    let d = opt_string(device);
+    let layout = if master < 0 || phones < 0 {
+        perform_engine::OutputLayout::Stereo
+    } else {
+        perform_engine::OutputLayout::Split { master: master as usize, phones: phones as usize }
+    };
+    let pick = perform_engine::OutputPick { device: (!d.is_empty()).then_some(d), layout };
+    guard(|| {
+        e.set_output_pick(pick);
+        PE_OK
+    })
+}
+
+/// [audioout] As `pe_set_output_pick`, for the next engine `pe_create` makes (its first open is
+/// then already on that device).
+#[no_mangle]
+pub unsafe extern "C" fn pe_set_initial_output_pick(device: *const c_char, master: i32, phones: i32) {
+    let d = opt_string(device);
+    let layout = if master < 0 || phones < 0 {
+        perform_engine::OutputLayout::Stereo
+    } else {
+        perform_engine::OutputLayout::Split { master: master as usize, phones: phones as usize }
+    };
+    let _ = guard(|| {
+        perform_engine::output::set_initial_pick(perform_engine::OutputPick { device: (!d.is_empty()).then_some(d), layout });
+        PE_OK
+    });
+}
+
+/// [audioout] Output devices, read-only (nothing is opened): JSON array of
+/// {"uid","name","channels","is_default","controller":{"master","phones"}|null}. Free with pe_string_free.
+#[no_mangle]
+pub extern "C" fn pe_output_devices_json() -> *mut c_char {
+    guard_ptr(|| {
+        let v: Vec<serde_json::Value> = perform_engine::list_devices()
+            .into_iter()
+            .map(|d| {
+                let c = perform_engine::known_controller(&d.name).map(|(m, p)| serde_json::json!({"master": m, "phones": p}));
+                serde_json::json!({"uid": d.uid, "name": d.name, "channels": d.channels, "is_default": d.is_default, "controller": c})
+            })
+            .collect();
+        into_c_string(serde_json::to_string(&v).unwrap_or_else(|_| "[]".into()))
+    })
+}
+
 /// Instant double: `deck` takes `from`'s track, position, play state, tempo, cues and loop at once
 /// (shared audio, no decode). PE_ERR_ENGINE when `deck` is playing or `from` is empty.
 #[no_mangle]

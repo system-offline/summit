@@ -119,6 +119,32 @@ fn audio_thread_never_allocates_with_every_effect_on() {
     assert_eq!(allocs, 0, "the audio thread allocated or freed {allocs} times");
 }
 
+/// [audioout] The controller layout's render (master and phones apart) and the device-frame
+/// writer allocate nothing either.
+#[test]
+fn split_output_render_never_allocates() {
+    use perform_engine::output::{interleave_quad, plan_layout, write_frame};
+    use perform_engine::OutputLayout;
+    let (mut core, mut h) = busy_core();
+    h.command(Command::Pfl { deck: 1, on: true }).unwrap();
+    let (mut ph, mut ms, mut q) = (vec![0f32; 2 * 256], vec![0f32; 2 * 256], vec![0f32; 4 * 256]);
+    let mut dev = vec![0f32; 4 * 256];
+    let plan = plan_layout(OutputLayout::Split { master: 0, phones: 2 }, 4);
+    core.render_split(&mut ph, &mut ms);
+    WATCH.with(|w| w.set(true));
+    for _ in 0..200 {
+        core.render_split(&mut ph, &mut ms);
+        interleave_quad(&mut q, &ph, &ms);
+        for (f, o) in dev.chunks_exact_mut(4).enumerate() {
+            write_frame(o, plan, [q[4 * f], q[4 * f + 1]], [q[4 * f + 2], q[4 * f + 3]]);
+        }
+    }
+    WATCH.with(|w| w.set(false));
+    let allocs = COUNT.with(|c| c.replace(0));
+    assert_eq!(allocs, 0, "the split render allocated or freed {allocs} times");
+    assert!(ms.iter().any(|x| x.abs() > 0.0) && ph.iter().any(|x| x.abs() > 0.0));
+}
+
 #[test]
 fn cpu_with_every_effect_on_four_decks() {
     let (mut core, _h) = busy_core();

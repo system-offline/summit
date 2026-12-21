@@ -608,6 +608,13 @@ char *pe_xdjaz_state_json(const PEEngine *h);
  * whose name contains device: deck 1 on channels pair0/pair0+1, deck 2 on pair1/pair1+1. */
 /* deck d on channels pairs[d], pairs[d]+1 (0-based) for d < n (n <= 4); device NULL = default output. */
 int32_t pe_set_output_route(const PEEngine *h, const char *device, const int32_t *pairs, size_t n);
+/* [audioout] Output device (NULL/"" = system default; else CoreAudio UID or name) and layout:
+ * master < 0 = stereo headphone mix on 1-2; else master on master/master+1, phones on phones/phones+1. */
+int32_t pe_set_output_pick(const PEEngine *h, const char *device, int32_t master, int32_t phones);
+/* [audioout] The same, for the next engine pe_create makes (its first open is on that device). */
+void pe_set_initial_output_pick(const char *device, int32_t master, int32_t phones);
+/* [audioout] Output devices, read-only: [{"uid","name","channels","is_default","controller"}]. Free with pe_string_free. */
+char *pe_output_devices_json(void);
 /* Instant double: `deck` takes `from`'s track, position, play state, tempo, cues and loop at once. */
 int32_t pe_instant_double(const PEEngine *h, int32_t deck, int32_t from);
 

@@ -90,6 +90,14 @@ public struct EngineState: Decodable, Sendable {
         public var error: String?
         /// Set when the requested buffer was raised to the rate's minimum (plain English).
         public var bufferNote: String?
+        /// [audioout] CoreAudio UID of the device in use.
+        public var uid: String?
+        /// [audioout] The picked device is missing and the system default plays (plain English).
+        public var fallback: String?
+        /// [audioout] Live pairs (0-based first channel): master nil = the stereo headphone mix.
+        public var masterPair: Int?
+        public var phonesPair: Int?
+        public var channels: Int?
         public var load: Float
         public var loadMax: Float
     }

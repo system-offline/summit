@@ -21,6 +21,10 @@ import SwiftUI
 
 @MainActor class PKTipView: PKView {
     var tip: (() -> String)? { didSet { retip() } }
+    /// [int] A click (the output status opens the Audio output menu, as the SwiftUI header did in release 28).
+    var onClick: (() -> Void)?
+    override func mouseDown(with e: NSEvent) { if let onClick { onClick() } else { super.mouseDown(with: e) } }
+    override func accessibilityPerformPress() -> Bool { guard let onClick else { return false }; onClick(); return true }
     private var owner: PKTipOwner?
     override func setFrameSize(_ s: NSSize) {
         let changed = s != frame.size
@@ -170,6 +174,7 @@ import SwiftUI
     private let status = PKTipView()
     private let statusText = PKLabel("", font: PKFont.body(11), color: PKColor.muted)
     private let statusLED = PKLEDView()
+    private let statusChevron = PKLabel("⌄", font: PKFont.body(9), color: PKColor.faint)   // [audioout] it's a menu
     private let ctl: PKFlatButton
     private let sideIcon: PKIconButton
     private let sideFlat: PKFlatButton
@@ -198,14 +203,19 @@ import SwiftUI
         decks.onPick = { [weak model] k in model?.setDeckCount(k == 1 ? 4 : 2) }
         status.layerContentsRedrawPolicy = .never
         status.setAccessibilityElement(true)
-        status.setAccessibilityRole(.staticText)
+        // [audioout] What's live ("DDJ-FLX10 · master 1–2 · phones 3–4"); click: the Audio output picker.
+        status.setAccessibilityRole(.button)
+        status.onClick = { AudioOutputMenu.show(AudioOutputModel.shared) }
         status.tip = { [weak model] in
             guard let model else { return "" }
             let o = model.output
-            return PerfS.outputHelp(PerfS.deviceName(o.device) ?? PerfS.noSoundOutput, o.sampleRate, o.bufferFrames, o.load, o.loadMax)
+            let dev = PerfS.deviceName(o.device) ?? PerfS.noSoundOutput
+            return (o.fallback.map { $0 + "\n" } ?? "") + AudioOutS.help + "\n" + PerfS.outputHelp(dev, o.sampleRate, o.bufferFrames, o.load, o.loadMax)
         }
+        status.uiAnchor("perform.audioOutput")
         status.addSubview(statusLED)
         status.addSubview(statusText)
+        status.addSubview(statusChevron)
         ctl.help = PerfS.controllerButtonHelp
         ctl.action = { [weak self] in self?.setPanel(!(self?.panelOpen ?? false)) }
         let side = { withAnimation(Tokens.smooth) { PKPrefs.shared.side.toggle() } }   // [aklower] FastPrefs
@@ -259,8 +269,11 @@ import SwiftUI
         let led = PerformOutputLED.state(audioOn: audioOn, device: o.device, error: o.error)
         statusLED.set(on: led.on, busy: led.busy)
         let dev = PerfS.deviceName(o.device) ?? PerfS.noSoundOutput
-        statusText.set(audioOn ? dev : PerfS.audioOffStatus, color: audioOn ? PKColor.muted : PKColor.faint)
-        status.setAccessibilityLabel(audioOn ? dev : PerfS.audioOffStatus)
+        let liveOut = AudioOutputLogic.status(device: o.device, masterPair: o.masterPair, phonesPair: o.phonesPair, fallback: o.fallback) ?? dev
+        let text = audioOn ? liveOut : PerfS.audioOffStatus
+        statusText.set(text, color: o.fallback != nil ? PKColor.danger : audioOn ? PKColor.muted : PKColor.faint)
+        status.setAccessibilityLabel(AudioOutS.title)
+        status.setAccessibilityValue(text)
         let st = !n || !audioOn
         // controller
         ctl.led = (live || connected, false)
@@ -305,11 +318,13 @@ import SwiftUI
         // status: LED · text (6 apart)
         show(statusText, showStatusText)
         let tw = showStatusText ? statusText.ideal : .zero
-        let sw = 7 + (showStatusText ? 6 + tw.width : 0)
-        let sh = max(7, tw.height)
+        let cw = statusChevron.ideal
+        let sw = 7 + (showStatusText ? 6 + tw.width : 0) + 6 + cw.width
+        let sh = max(7, tw.height, cw.height)
         right(status, sw, sh)
         status.place(statusLED, CGRect(x: 0, y: ((sh - 7) / 2).rounded(), width: 7, height: 7))
         if showStatusText { statusText.place(in: CGRect(x: 13, y: 0, width: tw.width, height: tw.height)) }
+        statusChevron.place(in: CGRect(x: sw - cw.width, y: ((sh - cw.height) / 2).rounded(), width: cw.width, height: cw.height))
         right(decks, decks.idealWidth, decks.idealHeight)
         let rf = rec.fit
         right(rec, rf.width, rf.height)

@@ -925,12 +925,23 @@ impl Core {
     /// external mixer (XDJ-AZ in PC mode) gets per channel; the fidelity harness records it.
     /// `stems[d]` gets deck d (fewer slices than decks: the rest are skipped).
     pub fn render_with_stems(&mut self, out: &mut [f32], stems: Option<&mut [&mut [f32]]>) {
+        self.render_all(out, stems, None);
+    }
+
+    /// [audioout] Controller / interface output: `phones` gets the headphone mix (as `render`),
+    /// `master` the master bus after the master volume, soft-clipped (both interleaved stereo,
+    /// the same length). A DDJ-FLX10 plays `master` on its MASTER out and `phones` on PHONES.
+    pub fn render_split(&mut self, phones: &mut [f32], master: &mut [f32]) {
+        self.render_all(phones, None, Some(master));
+    }
+
+    fn render_all(&mut self, out: &mut [f32], stems: Option<&mut [&mut [f32]]>, master: Option<&mut [f32]>) {
         if self.ftz {
             let prev = crate::dsp::ftz::enter();
-            self.render_inner(out, stems);
+            self.render_inner(out, stems, master);
             crate::dsp::ftz::leave(prev);
         } else {
-            self.render_inner(out, stems);
+            self.render_inner(out, stems, master);
         }
     }
 
@@ -939,7 +950,7 @@ impl Core {
         self.ftz = on;
     }
 
-    fn render_inner(&mut self, out: &mut [f32], mut stems: Option<&mut [&mut [f32]]>) {
+    fn render_inner(&mut self, out: &mut [f32], mut stems: Option<&mut [&mut [f32]]>, mut master: Option<&mut [f32]>) {
         let t0 = if self.measure { Some(Instant::now()) } else { None };
         let total = out.len() / 2;
         self.drain(total);
@@ -960,6 +971,12 @@ impl Core {
             if let Some(st) = stems.as_mut() {
                 for (d, s) in st.iter_mut().enumerate().take(DECKS) {
                     s[2 * done..2 * (done + n)].copy_from_slice(&self.buf[d][..2 * n]);
+                }
+            }
+            if let Some(m) = master.as_deref_mut() {
+                // [audioout] the master bus (mbuf holds this block's master after the master volume)
+                for (o, &x) in m[2 * done..2 * (done + n)].iter_mut().zip(&self.mbuf[..2 * n]) {
+                    *o = soft_clip(x);
                 }
             }
             done += n;
