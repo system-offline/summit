@@ -33,6 +33,23 @@ struct KeptScreensHost: NSViewRepresentable {
         private var hosts: [Screen: (view: NSView, state: KeptScreenState, controller: NSViewController?)] = [:]
         private var current: Screen?
         override var isFlipped: Bool { true }
+        /// [aklight] `SUMMIT_SOFT_HIDE=1` (experiment): kept AppKit screens hide by alpha 0 (out of hit testing, focus
+        /// and accessibility) instead of `isHidden`, so their layers and backing stores survive and a switch doesn't
+        /// redraw every view of the screen it shows.
+        static let softHide = ProcessInfo.processInfo.environment["SUMMIT_SOFT_HIDE"] != nil
+        private func setVeiled(_ v: NSView, _ on: Bool) {
+            NSView.veiled(v, on)
+            if on, let w = window, let fr = w.firstResponder as? NSView, fr.isDescendant(of: v) { w.makeFirstResponder(nil) }
+        }
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard Self.softHide else { return super.hitTest(point) }
+            guard !isHidden, frame.contains(point) else { return nil }
+            let p = convert(point, from: superview)
+            for v in subviews.reversed() where !v.isHidden && !NSView.isVeiled(v) {
+                if let h = v.hitTest(convert(p, to: v.superview)) { return h }
+            }
+            return self
+        }
         override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
         override func invalidateIntrinsicContentSize() {}
 
@@ -45,7 +62,10 @@ struct KeptScreensHost: NSViewRepresentable {
                 let v = vc.view
                 v.frame = bounds
                 v.autoresizingMask = []
-                if under { v.isHidden = true; addSubview(v, positioned: .below, relativeTo: nil) } else { addSubview(v) }
+                if under {
+                    if Self.softHide { setVeiled(v, true) } else { v.isHidden = true }
+                    addSubview(v, positioned: .below, relativeTo: nil)
+                } else { addSubview(v) }
                 hosts[s] = (v, state, vc)   // the show loop announces the first show
                 return true
             } else if let make {
@@ -84,14 +104,15 @@ struct KeptScreensHost: NSViewRepresentable {
                         if e.view.frame != bounds { e.view.frame = bounds }
                         // [aklight] Moved to the top only when a shown view is above it: re-adding a subview rebuilds
                         // its whole layer tree (Lighting: ~20 ms of _buildLayerTree in the switch's frame).
-                        if let i = subviews.firstIndex(where: { $0 === e.view }), subviews[(i + 1)...].contains(where: { !$0.isHidden }) {
+                        if let i = subviews.firstIndex(where: { $0 === e.view }), subviews[(i + 1)...].contains(where: { !$0.isHidden && !NSView.isVeiled($0) }) {
                             addSubview(e.view, positioned: .above, relativeTo: nil)
                         }
                         if e.view.isHidden { e.view.isHidden = false }
+                        if NSView.isVeiled(e.view) { setVeiled(e.view, false) }
                         if !e.state.active { e.state.active = true; (vc as? ShellScreenController)?.shellScreenDidShow() }
                     } else if e.state.active {
                         e.state.active = false
-                        e.view.isHidden = true
+                        if Self.softHide { setVeiled(e.view, true) } else { e.view.isHidden = true }
                         (vc as? ShellScreenController)?.shellScreenDidHide()
                     }
                     continue
@@ -230,5 +251,26 @@ struct ScreenFillLayout: Layout {
         // [int] Built ahead, in this order: Lighting (aklight: its parts then come one `Prewarm.next` pass each), Library
         // (aklib), Search (aksearch), Perform (when launch shows another screen). Playlists warms itself (above).
         ahead = [.lighting, .library, .search, .perform, .controllers].filter { has($0) }   // [akdecks] + Controllers
+    }
+}
+
+
+extension NSView {
+    private static var veils = Set<ObjectIdentifier>()
+    /// [aklight] A kept screen hidden by alpha (SUMMIT_SOFT_HIDE): not drawn by the render server (opacity 0), out of
+    /// hit testing (the container), out of accessibility.
+    static func veiled(_ v: NSView, _ on: Bool) {
+        if on { veils.insert(ObjectIdentifier(v)) } else { veils.remove(ObjectIdentifier(v)) }
+        v.alphaValue = on ? 0 : 1
+        v.setAccessibilityElement(false)
+        v.setAccessibilityHidden(on)
+    }
+    static func isVeiled(_ v: NSView) -> Bool { !veils.isEmpty && veils.contains(ObjectIdentifier(v)) }
+    /// Hidden, or inside a veiled screen.
+    var isHiddenOrVeiled: Bool {
+        if isHiddenOrHasHiddenAncestor { return true }
+        var v: NSView? = self
+        while let x = v { if NSView.isVeiled(x) { return true }; v = x.superview }
+        return false
     }
 }

@@ -314,7 +314,9 @@ struct LightFpsLabel: View {
 struct LightRenderMicrosLabel: View {
     static let font: NSFont = Typo.nsMono(10.5)
     /// Room for three digits ("999 µs").
-    static let width: CGFloat = ceil(("000 µs" as NSString).size(withAttributes: [.font: font]).width) + 2
+    /// [aklight] Its widest value (every digit pattern of "000 µs", with the kerning between mixed digits: "111 µs"
+    /// needed 37 pt where "000 µs" measured 35).
+    static let width: CGFloat = LiveFont.width("000 µs", font)
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)

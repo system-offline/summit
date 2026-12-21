@@ -74,6 +74,13 @@ import SwiftUI
         return a
     }
 
+    /// [aklight] The screen left / came back: the 3D canvas stops (hidden) while the screen is away, also when the
+    /// screen is only veiled (SUMMIT_SOFT_HIDE: alpha 0, its Metal view would otherwise keep rendering).
+    func setActive(_ on: Bool) {
+        guard KeptScreensHost.Container.softHide, canvas.isHidden == on else { return }
+        canvas.isHidden = !on
+    }
+
     /// Builds everything at once (the SwiftUI-free callers and tests that need the stage now).
     func buildAll() { for (_, f) in buildSteps { f(self) } }
 
