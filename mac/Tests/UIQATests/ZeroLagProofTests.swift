@@ -129,6 +129,7 @@ final class ZLRun {
     var probe: ZLProbe!
     var driver: ZLDriver!
     var dog: MainHangWatchdog!
+    var prewarmLogAtWalk = 0
     var burner: UIQA.WaveFrameBudgetTests.Burner?
     var activity: NSObjectProtocol?
     var rows: [T.Row] = []
@@ -272,6 +273,7 @@ final class ZLRun {
         dog.start()
         // [aklower] No menu can hang the run: the process-wide UIQAMenuWatchdog (UIQAEnv) cancels one idle for 2 s.
         let menuDogFrom = UIQAMenuWatchdog.log.count
+        prewarmLogAtWalk = Prewarm.log.count
         var l = [Double](repeating: 0, count: 3); getloadavg(&l, 3); load0 = l[0]
         spin(1.5)   // warm-up
 
@@ -293,6 +295,9 @@ final class ZLRun {
         let dir = writeReport()
         let failed = rows.filter { !$0.pass }
         print("zerolag: \(rows.count) scenarios, \(failed.count) failed; report: \(dir)")
+        // [int] Ahead-of-time steps that ran while the scenarios were measured (should be none: the queue drains first).
+        let during = Prewarm.log.dropFirst(prewarmLogAtWalk)
+        print(String(format: "zerolag: Prewarm steps during the walk: %d (worst %.1f ms), deferred by input %d", during.count, during.map(\.1).max() ?? 0, Prewarm.deferredByInput) + (during.isEmpty ? "" : ": " + during.prefix(12).map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ")))
         for r in rows.sorted(by: { $0.score > $1.score }).prefix(40) {
             print(String(format: "zerolag  %@  %-11@ %-16@ %-34@ max %6.1f p99 %5.1f drop %3d in p99 %5.1f open %@ hangs %d  %@",
                          r.size, r.screen, r.kind, String(r.target.prefix(34)), r.max, r.p99, r.dropped + r.lost, r.inputP99,

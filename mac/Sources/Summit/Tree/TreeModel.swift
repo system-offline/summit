@@ -25,20 +25,27 @@ final class TreeModel {
     @ObservationIgnored private var cacheRevision = -1
 
     private init() {
-        if let d = UserDefaults.standard.data(forKey: "summit.tree"), let s = try? JSONDecoder().decode(TreeState.self, from: d) {
+        // [int] Its own suite (FastPrefs rule: a .standard write re-evaluates every @AppStorage view); the old standard
+        // value is read once when the suite has none.
+        if let d = Self.store.data(forKey: Self.key) ?? UserDefaults.standard.data(forKey: Self.key), let s = try? JSONDecoder().decode(TreeState.self, from: d) {
             state = s
         } else {
             state = TreeState()
         }
     }
 
+    nonisolated static let key = "summit.tree"
+    nonisolated(unsafe) static let store = UserDefaults(suiteName: (Bundle.main.bundleIdentifier ?? "summit") + ".tree") ?? .standard
+
+    /// [int] Encoded off the main thread, written on it: a defaults write posts didChangeNotification on the writing
+    /// thread, and main-actor observers trapped when this wrote from a detached task.
     private func scheduleSave() {
         saveTask?.cancel()
         let s = state
         saveTask = Task.detached(priority: .utility) {
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled, let d = try? JSONEncoder().encode(s) else { return }
-            UserDefaults.standard.set(d, forKey: "summit.tree")
+            await MainActor.run { Self.store.set(d, forKey: Self.key) }
         }
     }
 
