@@ -2,48 +2,10 @@ import SummitKit
 import SummitUI
 import SwiftUI
 
-/// Back / forward, the screen title, and the global vibe search (⌘F; Return runs it on the Search screen).
-struct TopBar: View {
-    let sidebarCollapsed: Bool
-    @Environment(Router.self) private var router
-    @Environment(\.trafficLights) private var trafficLights
+/// [akshell] The top bar itself is AppKit: `ShellTopBar` (ShellTopBar.swift). This file keeps its search box and
+/// the search options button.
 
-    var body: some View {
-        let _ = BodyProbe.hit(#fileID, #line)
-        HStack(spacing: Tokens.s2) {
-            if sidebarCollapsed && trafficLights { Color.clear.frame(width: 64) } // traffic lights (windowed only)
-            // [fixlib] Show / hide the sidebar from the screen itself (QA: once hidden, only a menu brought it back).
-            IconButton("sidebar.left", size: 12, help: sidebarCollapsed ? L("shell.showSidebar", en: "Show the sidebar (⌃⌘S)")
-                                                                        : L("shell.hideSidebar", en: "Hide the sidebar (⌃⌘S)")) {
-                UserDefaults.standard.set(!sidebarCollapsed, forKey: "sidebar.collapsed")
-            }
-            .uiAnchor("sidebar.toggle")
-            IconButton("chevron.left", size: 12, help: L("backTip")) { router.back() }.disabled(!router.canGoBack).uiAnchor("topbar.back")
-            IconButton("chevron.right", size: 12, help: L("fwdTip")) { router.forward() }.disabled(!router.canGoForward)
-            Text(router.screen.title).titleStyle(14).padding(.leading, Tokens.s2)
-                .lineLimit(1)
-                .uiAnchor("topbar.title")
-            Spacer(minLength: Tokens.s4)
-            StemsActivityButton()   // Stems: "STEMS 3/12 · 1:10" while preparing (StemsQueue.swift)
-            ToolsButton()
-            // The Search screen has its own big field: one search box per screen (QA P2-9).
-            if router.screen != .search {
-                // [akshell] AppKit field: a keystroke changes no SwiftUI state (it re-rendered the bar, and the window).
-                ShellSearchField(prompt: L("shell.searchPh", en: "Search a vibe or a name"), query: router.searchQuery,
-                                 focusToken: router.focusSearchToken,
-                                 onSubmit: { router.search($0) }, onEscape: { router.searchQuery = "" })
-                .frame(minWidth: 160, idealWidth: 320, maxWidth: 360)
-                .tip(L("searchTip", en: "Search by title, artist, or describe a sound: “rainy late night”, “acid”, “Daphni”"), key: "⌘F")
-            }
-            SearchOptionsButton()
-        }
-        .padding(.horizontal, Tokens.s3)
-        .frame(height: Tokens.topBarHeight)
-        .background(WindowDragArea())
-    }
-}
-
-/// Empty top-bar space drags the window (the title bar is hidden).
+/// Empty space that drags the window (the title bar is hidden); a double-click zooms. Detached windows use it.
 struct WindowDragArea: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { DragView() }
     func updateNSView(_ v: NSView, context: Context) {}
@@ -93,41 +55,8 @@ struct SearchOptionsButton: View {
     func rerun() { if !model.router.searchQuery.isEmpty { model.router.search(model.router.searchQuery) } }
 }
 
-/// [akshell] The top bar's vibe / name search box in AppKit (native text entry; FlatSearchField's look). Typing touches
-/// no SwiftUI state: the text lives in the field and goes to the router on Return (the search runs then, as before);
-/// Esc clears it and leaves the field. ⌘F focuses it (`focusToken`).
-struct ShellSearchField: NSViewRepresentable {
-    let prompt: String
-    let query: String
-    let focusToken: Int
-    let onSubmit: (String) -> Void
-    let onEscape: () -> Void
-
-    func makeNSView(context: Context) -> ShellSearchBox {
-        let b = ShellSearchBox(prompt: prompt)
-        b.field.stringValue = query
-        b.lastQuery = query
-        b.lastToken = focusToken
-        b.refresh()
-        return b
-    }
-    func updateNSView(_ b: ShellSearchBox, context: Context) {
-        b.onSubmit = onSubmit
-        b.onEscape = onEscape
-        if query != b.lastQuery {   // set from elsewhere (a search, the Search screen)
-            b.lastQuery = query
-            if b.field.currentEditor() == nil { b.field.stringValue = query; b.refresh() }
-        }
-        if focusToken != b.lastToken {
-            b.lastToken = focusToken
-            b.window?.makeFirstResponder(b.field)
-        }
-    }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ShellSearchBox, context: Context) -> CGSize? {
-        CGSize(width: min(max(proposal.width ?? 320, 160), 360), height: 28)
-    }
-}
-
+/// [akshell] The top bar's vibe / name search box in AppKit (native text entry; FlatSearchField's look). Typing
+/// touches no SwiftUI state: the text lives in the field and goes to the router on Return.
 final class ShellSearchBox: NSView, NSTextFieldDelegate {
     let field = ShellSearchTextField()
     private let glass = NSImageView()

@@ -29,7 +29,7 @@ extension UIQA {
             defer { TagsUITests.reset() }
             try await LibraryShellLayoutTests.withDefaults([TagPanelPrefs.openKey, TagPanelPrefs.widthKey, "sidebar.width", "sidebar.collapsed"]) {
                 let d = UserDefaults.standard
-                d.removeObject(forKey: "sidebar.collapsed")
+                ShellPrefs.collapsed = false
                 d.set(true, forKey: TagPanelPrefs.openKey)
                 for width in [TagPanelPrefs.defaultWidth, TagPanelPrefs.widthRange.upperBound] {
                     d.set(width, forKey: TagPanelPrefs.widthKey)

@@ -20,7 +20,7 @@ import SwiftUI
     private let sidebarHost: KeptHostingView
     private let sidebarLine = ShellLine()
     private let divider = SidebarDividerView()
-    private let topBarHost: KeptHostingView
+    private let topBarHost: ShellTopBar
     private let topLine = ShellLine()
     private let main = ShellMainView()
     private let bottomLine = ShellLine()
@@ -40,16 +40,16 @@ import SwiftUI
         ShellScreens.registerDefaults()
         let st = state
         sidebarHost = KeptHostingView(rootView: AnyView(ShellRegion(state: st) { Sidebar(compact: st.compact) }.modifier(ShellEnvironment(model: model, router: model.router))))
-        topBarHost = KeptHostingView(rootView: AnyView(ShellRegion(state: st) { TopBar(sidebarCollapsed: st.collapsed) }.modifier(ShellEnvironment(model: model, router: model.router))))
+        topBarHost = ShellTopBar(model: model, state: st)   // [akshell] AppKit
         playerHost = KeptHostingView(rootView: AnyView(ShellRegion(state: st) { PlayerBar() }.modifier(ShellEnvironment(model: model, router: model.router))))
         toastHost = ToastHostingView(rootView: AnyView(EmptyView()))
         sheetHost = KeptHostingView(rootView: AnyView(ShellSheet(model: model)))
-        collapsedShown = UserDefaults.standard.bool(forKey: "sidebar.collapsed")
+        collapsedShown = ShellPrefs.collapsed
         super.init(frame: NSRect(x: 0, y: 0, width: 1512, height: 982))
         wantsLayer = true
         layer?.backgroundColor = NSTokens.bg.cgColor
         toastHost.rootView = AnyView(ShellToasts(model: model, frameSink: { [weak toastHost] r in toastHost?.toastFrame = r }))
-        for h in [sidebarHost, topBarHost, playerHost, toastHost, sheetHost] as [NSHostingView<AnyView>] {
+        for h in [sidebarHost, playerHost, toastHost, sheetHost] as [NSHostingView<AnyView>] {
             h.sizingOptions = []
             h.autoresizingMask = []
             h.safeAreaRegions = []   // the shell places regions itself (full screen: below the safe area)
@@ -106,27 +106,33 @@ import SwiftUI
         loops.append(ShellObservation(read: { _ = model.toasts.current }, apply: { [weak self] in
             self?.toastsChanged(model.toasts.current != nil)
         }))
-        defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+        // Only the shell's own prefs suite: a write to the standard defaults (any key, any screen) is not ours.
+        defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: ShellPrefs.store, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.defaultsChanged() }
         }
     }
 
     private var liveWidth: Double?
     var storedSidebarWidth: Double {
-        liveWidth ?? UserDefaults.standard.object(forKey: "sidebar.width") as? Double ?? Double(Tokens.sidebarWidth)
+        liveWidth ?? ShellPrefs.width
     }
     /// The sidebar width from the divider: `live` while dragging (frames only), else saved.
     func setSidebarWidth(_ w: Double, live: Bool) {
-        if live { liveWidth = w; needsLayout = true; return }
+        if live {
+            // A SwiftUI screen keeps its size while the divider moves (it slides, clipped / revealing the background)
+            // and is laid out once on release: a SwiftUI layout of a whole screen per mouse event can't fit a frame.
+            if !main.frozen, main.showsSwiftUI { main.frozen = true }
+            liveWidth = w; needsLayout = true; return
+        }
         liveWidth = nil
-        UserDefaults.standard.set(w, forKey: "sidebar.width")
+        main.frozen = false
+        ShellPrefs.width = w
         needsLayout = true
     }
     private var lastWidth: Double = -1
     private func defaultsChanged() {
-        let d = UserDefaults.standard
-        let c = d.bool(forKey: "sidebar.collapsed")
-        let w = d.object(forKey: "sidebar.width") as? Double ?? Double(Tokens.sidebarWidth)
+        let c = ShellPrefs.collapsed
+        let w = ShellPrefs.width
         if c != collapsedShown {
             collapsedShown = c
             state.collapsed = c
@@ -403,15 +409,23 @@ final class SidebarDividerView: NSView {
         other.sizingOptions = []
         other.safeAreaRegions = []
         other.isHidden = true
+        clipsToBounds = true
         addSubview(kept)
         addSubview(other)
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    /// [akshell] While the sidebar divider is dragged over a SwiftUI screen: its views keep their size (no layout).
+    var frozen = false { didSet { if frozen != oldValue { frozenSize = bounds.size; needsLayout = true } } }
+    private var frozenSize = CGSize.zero
+    /// The screen shown is a SwiftUI one (not a registered AppKit screen).
+    var showsSwiftUI: Bool { router.map { !ShellScreens.has($0.screen) } ?? true }
+
     override func layout() {
         super.layout()
-        if kept.frame != bounds { kept.frame = bounds }
-        if !other.isHidden, other.frame != bounds { other.frame = bounds }
+        let r = frozen ? CGRect(origin: .zero, size: frozenSize) : bounds
+        if kept.frame != r { kept.frame = r }
+        if !other.isHidden, other.frame != r { other.frame = r }
     }
 
     func update() {
@@ -532,4 +546,40 @@ enum ShellRunLoop {
         let t = Timer(timeInterval: seconds, repeats: false) { _ in MainActor.assumeIsolated { body() } }
         RunLoop.main.add(t, forMode: .common)
     }
+}
+
+/// [akshell] The shell's remembered state (sidebar width / collapsed) in the FastPrefs suite (PERF-BRIEF: a write to
+/// `UserDefaults.standard` re-evaluates every @AppStorage view in the app). Same suite as aklower's `FastPrefs`; the
+/// old standard values are taken over once.
+@MainActor enum ShellPrefs {
+    static let store: UserDefaults = UserDefaults(suiteName: (Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName) + ".fastprefs") ?? .standard
+    static let widthKey = "sidebar.width", collapsedKey = "sidebar.collapsed"
+    private static var migrated = false
+    private static func migrate() {
+        guard !migrated else { return }
+        migrated = true
+        guard store.object(forKey: "shell.migrated") == nil else { return }
+        for k in [widthKey, collapsedKey] where store.object(forKey: k) == nil {
+            if let v = UserDefaults.standard.object(forKey: k) { store.set(v, forKey: k) }
+        }
+        store.set(true, forKey: "shell.migrated")
+    }
+    static var collapsed: Bool {
+        get { migrate(); return store.bool(forKey: collapsedKey) }
+        set { migrate(); store.set(newValue, forKey: collapsedKey) }
+    }
+    static var width: Double {
+        get { migrate(); return store.object(forKey: widthKey) as? Double ?? Double(Tokens.sidebarWidth) }
+        set { migrate(); store.set(newValue, forKey: widthKey) }
+    }
+    static func toggleCollapsed() { collapsed.toggle() }
+    /// Tests: back to "never touched" (default width, sidebar shown).
+    static func reset() {
+        migrated = true
+        store.removeObject(forKey: widthKey); store.removeObject(forKey: collapsedKey)
+        store.set(true, forKey: "shell.migrated")
+    }
+    /// Tests: set / clear a stored width (nil = never touched).
+    static func setStoredWidth(_ w: Double?) { if let w { store.set(w, forKey: widthKey) } else { store.removeObject(forKey: widthKey) } }
+    static var storedWidth: Double? { store.object(forKey: widthKey) as? Double }
 }

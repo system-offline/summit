@@ -53,6 +53,7 @@ enum UIQAState {
         if TagPalette.shared.isOpen { TagPalette.shared.close() }
         MapCanvasView.liveLayerInSnapshot = false
         // 3. Remembered UI state.
+        ShellPrefs.reset()   // [akshell] the shell's FastPrefs (sidebar width / collapsed)
         let d = UserDefaults.standard
         for k in d.dictionaryRepresentation().keys where privatePrefs || appPrefixes.contains(where: { k.hasPrefix($0) }) {
             d.removeObject(forKey: k)
