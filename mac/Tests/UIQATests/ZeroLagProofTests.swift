@@ -164,10 +164,10 @@ final class ZLRun {
     // [int] c5 (agent/int 48a850a, aklower's 0.003 ms harness): removed what passed (controllers scroll, discover /
     // downloads / lighting / liked / map / perform / settings / sync typing, library context menu + scroll, perform deck
     // switch, playlists scroll, search + sync + tree switch). In: tagging typing 13.2, perform knob drag 13.0 (new).
+    // [int] c8 (agent/int c41983c: soft hide + pinned layout engine + Prewarm; load 31-35): only what failed is kept.
     static let known: [String] = [
-        "controllers switch", "controllers typing", "discover switch", "library switch", "library typing",
-        "lighting switch", "liked scroll", "liked switch", "map switch", "perform knob drag", "perform switch",
-        "playlists context menu", "playlists switch", "playlists typing", "tagging typing", "tree typing",
+        "controllers scroll", "controllers switch", "lighting scroll", "lighting switch", "lighting typing",
+        "liked switch", "map switch", "perform scroll", "perform switch", "playlists context menu",
     ]
 
     static func payload() throws -> LibraryPayload {

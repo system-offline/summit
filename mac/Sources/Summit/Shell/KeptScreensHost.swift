@@ -51,6 +51,24 @@ struct KeptScreensHost: NSViewRepresentable {
             }
             return self
         }
+        /// [int] A veiled screen's root is not an accessibility element (a plain NSView is ignored), so AppKit flattens its
+        /// descendants into ours and its `accessibilityHidden` never applies: VoiceOver and the UI lint saw every kept
+        /// screen's controls on top of the shown one. Drop anything inside a veiled screen here.
+        override func accessibilityChildren() -> [Any]? {
+            guard Self.softHide, let all = super.accessibilityChildren() else { return super.accessibilityChildren() }
+            let veiled = subviews.filter { NSView.isVeiled($0) }
+            guard !veiled.isEmpty else { return all }
+            func inside(_ e: Any) -> Bool {
+                var o: Any? = e
+                for _ in 0..<64 {
+                    if let v = o as? NSView { return veiled.contains { v.isDescendant(of: $0) } }
+                    guard let el = o as? NSAccessibilityElementProtocol else { return false }
+                    o = el.accessibilityParent()
+                }
+                return false
+            }
+            return all.filter { !inside($0) }
+        }
         override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
         override func invalidateIntrinsicContentSize() {}
 
