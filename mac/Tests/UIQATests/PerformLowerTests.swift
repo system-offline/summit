@@ -85,6 +85,64 @@ extension UIQA {
         }
     }
 
+    /// [aklower] The browser scrolled at 4,800 pt/s for AKLOWER_LIVE_SECS (default 8) with 4 decks playing, FX on,
+    /// the FX strip open: a common-mode 120 Hz timer moves the list while the screen runs as usual. Prints each
+    /// tick's main-thread CPU since the previous tick (everything the frame did) and the PID (to `sample` it).
+    @Test func browserScrollLive() async throws {
+        guard ProcessInfo.processInfo.environment["AKLOWER_LIVE"] != nil else { return }
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        let m = PerformModel.shared
+        m.deckCount = 4
+        try await PerformLayoutTests.load(4)
+        UserDefaults.standard.set(true, forKey: "perform.fx.open")
+        let app = AppModel(route: Route(.perform), snapshot: true)
+        app.library.apply(try ZLRun.payload())
+        ZLRun.tag(app)
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close(); for d in 0..<4 where m.decks[d].playing { m.togglePlay(d) } }
+        m.wake()
+        h.pump(1.0)
+        for d in 0..<4 where !m.decks[d].playing { m.togglePlay(d) }
+        Self.fxSetup()
+        h.pump(1.5)
+        guard let pane = PerformBrowserPaneView.current, let sv = pane.scroll as NSScrollView? else { Issue.record("no pane"); return }
+        let clip = sv.contentView
+        let secs = Double(ProcessInfo.processInfo.environment["AKLOWER_LIVE_SECS"] ?? "8") ?? 8
+        let mode = ProcessInfo.processInfo.environment["AKLOWER_LIVE"] ?? "scroll"
+        // ZeroLag's load: every core but two busy.
+        let burner = ProcessInfo.processInfo.environment["AKLOWER_LIVE_BURN"] != nil
+            ? UIQA.WaveFrameBudgetTests.Burner(threads: max(1, ProcessInfo.processInfo.activeProcessorCount - 2)) : nil
+        defer { burner?.stop() }
+        if burner != nil { h.pump(1.0) }
+        print("[aklower] live \(mode) for \(secs) s, pid \(getpid())")
+        fflush(stdout)
+        var cpu: [Double] = [], gaps: [Double] = []
+        var lastC = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID), lastT = CACurrentMediaTime()
+        var dir = 1.0
+        let t = Timer(timeInterval: 1.0 / 120, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                let c = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID), now = CACurrentMediaTime()
+                cpu.append(Double(c - lastC) / 1e6); gaps.append((now - lastT) * 1000)
+                lastC = c; lastT = now
+                if mode == "scroll" {
+                    var o = clip.bounds.origin
+                    o.y += 40 * dir
+                    if o.y > 60_000 || o.y < 0 { dir = -dir; o.y = max(0, o.y) }
+                    clip.scroll(to: o); sv.reflectScrolledClipView(clip)
+                }
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        h.pump(secs)
+        t.invalidate()
+        let s = cpu.dropFirst(5).sorted(), g = gaps.dropFirst(5).sorted()
+        func pct(_ a: [Double], _ p: Int) -> Double { a.isEmpty ? 0 : a[min(a.count - 1, a.count * p / 100)] }
+        print(String(format: "[aklower] live %@: main CPU per tick median %.2f p95 %.2f p99 %.2f max %.2f ms; tick gap p99 %.1f max %.1f ms; ticks over 8.3 ms CPU: %d of %d",
+                     mode, pct(s, 50), pct(s, 95), pct(s, 99), s.last ?? 0, pct(g, 99), g.last ?? 0, s.filter { $0 > 8.3 }.count, s.count))
+        }
+    }
+
     /// [aklower] Lighting prebuilds the browser pane in idle passes (≤ 4 ms each): the cost of each step of a new
     /// pane over a 100k library, built the way it does (init, into the window, first layout, rows, first draw).
     @Test func paneBuildSteps() async throws {
@@ -416,6 +474,34 @@ extension UIQA {
         let r = CGRect(x: 0, y: y * scale, width: CGFloat(img.width), height: CGFloat(img.height) - y * scale)
         guard let c = img.cropping(to: r) else { return }
         try? NSBitmapImageRep(cgImage: c).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    }
+
+    /// [aklower] The browser with tags (every 3rd track) and the Tags column on: AKLOWER_SHOTS=<dir>/tags-*.png.
+    @Test func tagsShots() async throws {
+        guard let dir = ProcessInfo.processInfo.environment["AKLOWER_SHOTS"] else { return }
+        try await SharedStateGate.run {
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        UIQAEnv.setUp()
+        SummitFonts.register()
+        let m = PerformModel.shared
+        m.deckCount = 2
+        try await PerformLayoutTests.load(2)
+        let tagsWere = BrowseModel.shared.showTags
+        BrowseModel.shared.showTags = true
+        defer { BrowseModel.shared.showTags = tagsWere }
+        let app = AppModel(route: Route(.perform), snapshot: true)
+        app.library.apply(try ZLRun.payload())
+        ZLRun.tag(app)
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close() }
+        m.wake()
+        h.pump(1.5)
+        h.savePNG("\(dir)/tags-1512x982.png")
+        if let pane = PerformBrowserPaneView.current, let t = pane.scroll.documentView as? NSTableView {
+            let tc = t.tableColumn(withIdentifier: .init("tags"))
+            print("[aklower] tags column hidden \(tc?.isHidden ?? true) width \(tc?.width ?? 0)")
+        }
+        }
     }
 
     @Test func lowerShots() async throws {

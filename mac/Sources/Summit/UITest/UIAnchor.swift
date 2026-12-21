@@ -89,8 +89,17 @@ extension NSView {
     }
 }
 
+extension NSView {
+    /// [aklower] Names a part of an AppKit view that isn't a view of its own (a drawn button): `rect` in the view's
+    /// coordinates, read when a test asks.
+    func uiAnchor(_ id: String, rect: @escaping @MainActor () -> CGRect) {
+        guard UIAnchors.enabled else { return }
+        UIAnchors.appKit[id] = UIAnchors.Weak(view: self, fit: false, rect: rect)
+    }
+}
+
 extension UIAnchors {
-    struct Weak { weak var view: NSView?; var fit = true }
+    struct Weak { weak var view: NSView?; var fit = true; var rect: (@MainActor () -> CGRect)? = nil }
     static var appKit: [String: Weak] = [:]
 
     /// Copies every live, visible AppKit anchor's frame into `frames` (and its fitting size into `ideals`); drops dead
@@ -102,7 +111,7 @@ extension UIAnchors {
                 if frames[id] != nil, owners[id] == nil { frames[id] = nil }
                 continue
             }
-            let r = v.convert(v.bounds, to: nil)   // window coordinates, bottom-left origin
+            let r = v.convert(w.rect?() ?? v.bounds, to: nil)   // window coordinates, bottom-left origin
             let h = win.contentView?.bounds.height ?? win.frame.height
             frames[id] = CGRect(x: r.minX, y: h - r.maxY, width: r.width, height: r.height)
             owners[id] = nil

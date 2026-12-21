@@ -17,7 +17,7 @@ public enum TrackTagChips {
     /// Posted when tags changed: visible rows redraw their Tags cells.
     public static let changed = Notification.Name("summit.trackTags.changed")
 
-    static let font = Typo.nsBody(11)
+    public static let font = Typo.nsBody(11)
 
     public static func attributed(_ chips: [TrackChip], size: CGFloat = 11) -> NSAttributedString {
         let a = NSMutableAttributedString()
