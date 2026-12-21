@@ -116,9 +116,23 @@ import SwiftUI
         if displayHost.active != on { displayHost.active = on; displayHost.follow() }
         suspendSinks(self, !on)
         // The islands' sinks: held suspended while hidden (their own `setSink(suspended: !screenActive)` can't lift it).
+        // Collected at idle after a show (walking the islands' views on the switch cost a frame), held / released here.
+        if islandSinks == nil { islandSinks = collectIslandSinks() }
+        model.holdSinks(islandSinks ?? [], suspended: !on)
+        if on {
+            Prewarm.idle("perform island sinks") { [weak self] in
+                guard let self, self.state.shown else { return false }
+                let fresh = self.collectIslandSinks()
+                self.islandSinks = fresh
+                return false
+            }
+        }
+    }
+    private var islandSinks: [PerformFrameSink]?
+    private func collectIslandSinks() -> [PerformFrameSink] {
         var out: [PerformFrameSink] = []
         for v in islands() { collectSinks(v, into: &out, intoIslands: true) }
-        model.holdSinks(out, suspended: !on)
+        return out
     }
     private func islands() -> [NSView] {
         var out: [NSView] = []

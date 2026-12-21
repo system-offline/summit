@@ -29,6 +29,7 @@ extension ShellScreens {
     static var showMs: [String] = []
     static var stepMs: [Double] = []
     static var stepLog: [String] = []
+    static let showDebug = ProcessInfo.processInfo.environment["CK_SHOW_DEBUG"] != nil
     private var stepIndex = 0
 
     init(app: AppModel) {
@@ -94,7 +95,7 @@ extension ShellScreens {
         steps.removeFirst()()
         Self.stepMs.append((CACurrentMediaTime() - t0) * 1000)
         Self.stepLog.append("s\(stepIndex) \(String(format: "%.1f", Self.stepMs.last!)) r\(PKKeptDraw.count - n0)"); stepIndex += 1
-        if steps.isEmpty { root.needsLayout = true }
+        if steps.isEmpty { root.layoutSubtreeIfNeeded() }   // now, at idle (a pending layout would run on show)
         return !steps.isEmpty
     }
     /// Renders dirty kept-contents views (see `PKKeptDraw`) for up to 3 ms; queues itself again until none is left.
@@ -214,6 +215,14 @@ extension ShellScreens {
         model.appear(); lap("appear")
         root.syncTab(); lap("tab")
         root.active = true; lap("active")
+        if Self.showDebug, let w = view.window {
+            // What the switch's frame does, timed here (debug only): layout, drawing, the commit.
+            w.contentView?.layoutSubtreeIfNeeded(); lap("winLayout")
+            w.displayIfNeeded(); lap("winDisplay")
+            let n0 = PKKeptDraw.count
+            CATransaction.flush(); lap("flush")
+            print("[ckshowdbg] \(Self.showMs.suffix(8)) kept \(PKKeptDraw.count - n0)")
+        }
         escMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             // `.onExitCommand`: Esc cancels learning (unless a text field takes it).
             guard e.keyCode == 53, let self, self.root.active, self.model.learning != nil,

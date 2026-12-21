@@ -156,7 +156,7 @@ final class ZLRun {
     // drag / pop-up menu, library context menu, tagging switch, lighting idle (≤ 10.7 ms, 0 dropped). search switch,
     // tree typing, downloads switch, liked context menu passed at 11.0-11.8 ms: kept one more run.
     static let known: [String] = [
-        "controllers scroll", "controllers switch",   // [akdecks] AppKit Controllers: typing passes (10.3-10.9 ms); switch 13-19 ms (was 258), table scroll 8.5-13.3 ms: one more run
+        "controllers switch",   // [akdecks] screen's own share of the switch frame ~3 ms (nothing drawn on show); the rest is shell-side (akshell). Scroll / typing pass (≤ 11.5 ms)
         "discover switch", "discover typing",
         "downloads switch", "downloads typing", "library scroll", "library switch",   // [aklib] context menu 12.3-16.2 ms (no table redraw now; one frame over on a loaded machine)
         "library typing", "lighting scroll", "lighting switch", "lighting typing",
