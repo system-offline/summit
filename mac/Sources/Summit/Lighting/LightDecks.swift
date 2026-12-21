@@ -13,6 +13,7 @@ struct LightDeckRow: View {
     private var model: PerformModel { PerformModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let n = model.deckCount
         HStack(spacing: 0) {
             if n > 2 {
@@ -41,8 +42,8 @@ struct LightDeckRow: View {
             Text(L("light.xf", en: "Crossfader")).labelStyle(8.5).lineLimit(1)
             HStack(spacing: 4) {
                 Text("A").font(Typo.label(9)).foregroundStyle(performDeckColor(0))
-                Slider(value: Binding(get: { model.mixer.crossfader }, set: { model.setCrossfader($0) }), in: 0...1)
-                    .controlSize(.mini).tint(Tokens.sign)
+                PerformLiveSlider(get: { model.mixerNow.crossfader }, set: { model.setCrossfader($0) }, defaultValue: 0.5, tint: Tokens.sign)   // [livelayer]
+                    .controlSize(.mini)
                     .frame(width: compact ? 70 : 96)
                     .help(L("light.xf.help2", en: "Crossfader. The lights don't need it: a deck it takes out of the audio just leaves the lights too."))
                 Text("B").font(Typo.label(9)).foregroundStyle(performDeckColor(1))
@@ -71,6 +72,7 @@ struct LightMiniDeck: View {
     private var model: PerformModel { PerformModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let deck = model.decks[d]
         let id = model.trackIDs[d]
         let track = id.flatMap { library.track(id: $0) }
@@ -90,8 +92,9 @@ struct LightMiniDeck: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onDrag { TrackDrag.provider(ids: id.map { [$0] } ?? []) }
-                Text(deck.effectiveBPM.map { String(format: "%.1f", $0) } ?? "—")
-                    .font(Typo.mono(12)).foregroundStyle(deck.synced ? Tokens.green : Tokens.hi).fixedSize()
+                PerformLiveReadout(model: model, size: 12, sample: deck.bpm == nil ? "—" : "000.0") { m in   // [livelayer]
+                    (m.decks.knobs(d).peekBPM().map { String(format: "%.1f", $0) } ?? "—", m.decks[d].synced ? NSColor(Tokens.green) : NSTokens.hi)
+                }
                 LightDeckStrip(deck: d, trackID: id, compact: true)
             }
             .frame(height: compact ? 20 : 30)   // [fixlight] the same with lighting off and on (the rig strip comes and goes)
@@ -119,14 +122,16 @@ struct LightMiniDeck: View {
                 Spacer(minLength: 2)
                 if !compact {
                     Text(L("light.deck.tempo", en: "Tempo")).labelStyle(8.5).fixedSize()
-                    Slider(value: Binding(get: { model.decks.knobs(d).pitch }, set: { model.setPitch(d, $0) }), in: -1...1)
-                        .controlSize(.mini).frame(minWidth: 50, maxWidth: 90).tint(Tokens.tube)
+                    PerformLiveSlider(get: { model.decks.knobs(d).peek(.pitch) }, set: { model.setPitch(d, $0) }, range: -1...1, defaultValue: 0,
+                                      tint: Tokens.tube)   // [livelayer]
+                        .controlSize(.mini)
+                        .frame(minWidth: 50, maxWidth: 90)
                         .help(L("light.deck.tempo.help", en: "Tempo ±{r}% (double-click the Perform fader to reset)", ["r": Int(deck.pitchRange)]))
-                        .onTapGesture(count: 2) { model.setPitch(d, 0) }
                 }
                 Text(L("light.deck.vol", en: "Vol")).labelStyle(8.5).fixedSize()
-                Slider(value: Binding(get: { model.decks.knobs(d).volume }, set: { model.setVolume(d, $0) }), in: 0...1)
-                    .controlSize(.mini).frame(minWidth: 44, maxWidth: 80).tint(performDeckColor(d))
+                PerformLiveSlider(get: { model.decks.knobs(d).peek(.volume) }, set: { model.setVolume(d, $0) }, tint: performDeckColor(d))   // [livelayer]
+                    .controlSize(.mini)
+                    .frame(minWidth: 44, maxWidth: 80)
                     .help(L("light.deck.vol.help", en: "Channel volume (also weights this deck's lights)"))
             }
         }
@@ -148,6 +153,7 @@ struct LightBrowser: View {
     private var model: PerformModel { PerformModel.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(spacing: 0) {
             HStack(spacing: Tokens.s2) {
                 Image(systemName: "music.note.list").font(.system(size: 11)).foregroundStyle(Tokens.muted)

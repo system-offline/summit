@@ -53,6 +53,7 @@ struct LSpatialPixelRow: View {
     @State private var px = LightPixelModel.shared
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
             HStack(spacing: 4) { Text(L("sp.sheet.px", en: "Pixel effects")).labelStyle(10); EGLink("pixels.setting.pixel_fx") }.frame(width: 110, alignment: .leading)   // [guide]
             VStack(alignment: .leading, spacing: 3) {
@@ -124,6 +125,7 @@ struct LSpatialBarsHint: View {
     }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if visible {
             HStack(spacing: Tokens.s2) {
                 Image(systemName: "rectangle.split.1x2").font(.system(size: 11)).foregroundStyle(Tokens.cyan)

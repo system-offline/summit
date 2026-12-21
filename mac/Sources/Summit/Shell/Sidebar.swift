@@ -13,6 +13,7 @@ struct Sidebar: View {
     @Environment(\.trafficLights) private var trafficLights
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 0) {
             // Room for the traffic lights (windowed), then the brand.
             Color.clear.frame(height: trafficLights ? 40 : Tokens.s4).contentShape(Rectangle())
@@ -85,6 +86,7 @@ struct NavItem: View {
     private var detached: Bool { ShellWindows.shared?.entry(slot: screen) != nil && screen != .liked }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let on = router.flag(screen).on   // not router.screen: only the items whose highlight changes re-render
         Button { router.go(screen) } label: {
             HStack(spacing: 10) {
@@ -141,6 +143,7 @@ struct ConnectionBadge: View {
     var compact = false
     @Environment(AppModel.self) private var app
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(spacing: 6) {
             Circle().fill(color).frame(width: 6, height: 6).shadow(color: color, radius: 3)
             if !compact { Text(text).font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1) }

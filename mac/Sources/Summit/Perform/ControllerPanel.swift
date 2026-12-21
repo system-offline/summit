@@ -9,6 +9,7 @@ struct PerformControllerPanel: View {
     let onClose: () -> Void
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(PerfS.controllerTitle).labelStyle(10, color: Tokens.sign, tracking: 2)
@@ -131,6 +132,7 @@ struct PerformLED: View {
     let on: Bool
     var busy = false
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Circle().fill(busy ? Tokens.danger : on ? Tokens.green : Tokens.faint.opacity(0.6))
             .frame(width: 7, height: 7)
             .shadow(color: on ? Tokens.green.opacity(0.8) : .clear, radius: 4)
@@ -143,6 +145,7 @@ struct PerformAzSection: View {
     let model: PerformModel
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let az = model.az
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 7) {
@@ -189,6 +192,7 @@ struct PerformWhyRow: View {
     let note: String?
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 6) {
                 Text(bytes).font(Typo.mono(10)).foregroundStyle(Tokens.tube)

@@ -1,3 +1,4 @@
+import SummitUI
 import SwiftUI
 
 /// [perfui] `ViewThatFits(in: .horizontal)` for rows whose candidates' ideal widths only change with a few known
@@ -28,6 +29,7 @@ struct CachedFit<Content: View>: View {
     }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let ideals = ideals
         let w = width ?? CachedFitWidths.lastWidth[key]
         let pick = CachedFitWidths.pick(ideals, width: w, count: count)

@@ -60,6 +60,7 @@ public struct Knob: View {
     }
 
     public var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(spacing: 3) {
             if !label.isEmpty { Text(label).labelStyle(9, tracking: 1).lineLimit(1).fixedSize(horizontal: true, vertical: false) }   // never wraps ("MASTE / R" in the 4-deck mixer)
             dial
@@ -109,6 +110,7 @@ public struct Fader: View {
     private func set(frac f: Double) { value = range.lowerBound + min(max(f, 0), 1) * (range.upperBound - range.lowerBound) }
 
     public var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let stack = vertical ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
         stack {
             if !label.isEmpty { Text(label).labelStyle(9, tracking: 1).lineLimit(1).fixedSize(horizontal: true, vertical: false) }   // never wraps ("MASTE / R" in the 4-deck mixer)
@@ -153,6 +155,7 @@ public struct Meter: View {
         self.level = level; self.peak = peak; self.vertical = vertical; self.segments = segments
     }
     public var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Canvas { ctx, sz in
             let n = segments, gap: CGFloat = 1.5
             let len = vertical ? sz.height : sz.width
@@ -183,6 +186,7 @@ public struct Scrubber: View {
     @State private var dragging: Double?
     public init(progress: Double, onSeek: @escaping (Double) -> Void) { self.progress = progress; self.onSeek = onSeek }
     public var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         GeometryReader { g in
             let p = dragging ?? progress
             ZStack(alignment: .leading) {

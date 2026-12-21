@@ -41,13 +41,37 @@ struct PerformDecks: RandomAccessCollection {
         var eqLow = 0.5
         var filter = 0.5
         var pitch = 0.0
+        /// [livelayer] The tempo readouts (BPM, pitch %): they drift with sync's phase correction and move with every
+        /// tempo-fader step, so they are observed apart too (a deck panel isn't re-evaluated for them); live labels
+        /// read them untracked (`peekRate` / `peekBPM`).
+        var rate = 1.0
+        var effectiveBPM: Double?
+        /// [livelayer] The tempo once it has settled (unchanged for `settleSeconds`): what Matches, Shift match and the
+        /// shifted key follow, so a tempo-fader move or sync's correction recomputes them once, not per step.
+        var settledRate = 1.0
+        var settledBPM: Double?
+        @ObservationIgnored var tempoMovedAt: Double?
+        static let settleSeconds = 0.15
+
+        /// Called every frame: publish the settled tempo once the live one has held still.
+        func settle(now: Double) {
+            if _rate == _settledRate && _effectiveBPM == _settledBPM { tempoMovedAt = nil; return }
+            guard let t = tempoMovedAt else { tempoMovedAt = now; return }
+            guard now - t >= Self.settleSeconds else { return }
+            if _rate != _settledRate { settledRate = _rate }
+            if _effectiveBPM != _settledBPM { settledBPM = _effectiveBPM }
+            tempoMovedAt = nil
+        }
 
         /// The full deck (tracks `value` only), knobs read without tracking.
         func read() -> PerformDeckUI {
             var v = value
             v.volume = _volume; v.eqHigh = _eqHigh; v.eqMid = _eqMid; v.eqLow = _eqLow; v.filter = _filter; v.pitch = _pitch
+            v.rate = _rate; v.effectiveBPM = _effectiveBPM
             return v
         }
+        func peekRate() -> Double { _rate }
+        func peekBPM() -> Double? { _effectiveBPM }
 
         enum Knob { case volume, eqHigh, eqMid, eqLow, filter, pitch }
         /// [perfwave] A knob value read without observation, for frame sinks (PerformKnobView polls it every frame).
@@ -72,9 +96,12 @@ struct PerformDecks: RandomAccessCollection {
             if n.eqLow != _eqLow { eqLow = n.eqLow }
             if n.filter != _filter { filter = n.filter }
             if n.pitch != _pitch { pitch = n.pitch }
+            if n.rate != _rate { rate = n.rate; tempoMovedAt = nil }
+            if n.effectiveBPM != _effectiveBPM { effectiveBPM = n.effectiveBPM; tempoMovedAt = nil }
             var core = n
             let d = PerformDeckUI()
             core.volume = d.volume; core.eqHigh = d.eqHigh; core.eqMid = d.eqMid; core.eqLow = d.eqLow; core.filter = d.filter; core.pitch = d.pitch
+            core.rate = d.rate; core.effectiveBPM = d.effectiveBPM
             if core != _value { value = core }
         }
     }
@@ -202,7 +229,18 @@ final class PerformModel {
     /// [perfwave] One observation scope per deck: a knob turned on deck A (EQ / filter sweeps from a controller, a
     /// synced deck's pitch) re-evaluates only the views that read deck A, not every deck and the mixer.
     let decks = PerformDecks(count: PerformModel.maxDecks)
+    /// The mixer as SwiftUI observes it: [livelayer] its levels (crossfader, master, phones, cue mix) stay at their
+    /// defaults here (a sweep is drawn by the live faders / knobs, not SwiftUI); `mixerNow` has the current values.
     private(set) var mixer = PerformMixerUI()
+    /// [livelayer] The current mixer, read without observation (frame sinks, commands).
+    @ObservationIgnored private(set) var mixerNow = PerformMixerUI()
+    private func publishMixer(_ m: PerformMixerUI) {
+        mixerNow = m
+        var core = m
+        let d = PerformMixerUI()
+        core.crossfader = d.crossfader; core.master = d.master; core.phones = d.phones; core.cueMix = d.cueMix
+        if core != mixer { mixer = core }
+    }
     private(set) var trackIDs: [String?] = Array(repeating: nil, count: PerformModel.maxDecks)
     private(set) var loadingIDs: [String?] = Array(repeating: nil, count: PerformModel.maxDecks)
     private(set) var deckErrors: [String?] = Array(repeating: nil, count: PerformModel.maxDecks)
@@ -315,8 +353,8 @@ final class PerformModel {
             engineError = nil
             audioOffPref = false
             if let cap = Self.volumeCap {
-                e.trySend(.masterVolume(min(mixer.master, cap)))
-                e.trySend(.headphoneVolume(min(mixer.phones, cap)))
+                e.trySend(.masterVolume(min(mixerNow.master, cap)))
+                e.trySend(.headphoneVolume(min(mixerNow.phones, cap)))
             }
             startSlowTimer()
             makeDriver()
@@ -568,13 +606,15 @@ final class PerformModel {
                 deckChanged(d, old: old, new: n)
             }
         }
+        let now = CACurrentMediaTime()
+        for d in 0..<Self.maxDecks { decks.knobs(d).settle(now: now) }   // [livelayer]
         var m = PerformMixerUI()
-        m.crossfader = held("xf") ? mixer.crossfader : f.crossfader
-        m.master = held("master") ? mixer.master : f.masterVolume
-        m.phones = held("phones") ? mixer.phones : f.headphoneVolume
-        m.cueMix = held("cuemix") ? mixer.cueMix : f.cueMix
+        m.crossfader = held("xf") ? mixerNow.crossfader : f.crossfader
+        m.master = held("master") ? mixerNow.master : f.masterVolume
+        m.phones = held("phones") ? mixerNow.phones : f.headphoneVolume
+        m.cueMix = held("cuemix") ? mixerNow.cueMix : f.cueMix
         m.mode = f.headphoneMode
-        if m != mixer { mixer = m; updateReference() }
+        if m != mixerNow { publishMixer(m); updateReference() }
     }
 
     private func deckChanged(_ d: Int, old: PerformDeckUI, new: PerformDeckUI) {
@@ -602,7 +642,7 @@ final class PerformModel {
         var best: Int?
         var bestGain = 0.0
         for d in 0..<Self.maxDecks where decks[d].playing && decks[d].loaded {
-            let x = mixer.crossfader
+            let x = mixerNow.crossfader
             let xf = d % 2 == 0 ? (x <= 0.5 ? 1 : cos((x - 0.5) * .pi)) : (x >= 0.5 ? 1 : cos((0.5 - x) * .pi))
             let g = decks[d].volume * decks[d].volume * xf
             if best == nil || g > bestGain { best = d; bestGain = g }
@@ -1051,17 +1091,17 @@ final class PerformModel {
     }
     func setCrossfader(_ v: Double) {
         let x = abs(v - 0.5) < 0.012 ? 0.5 : v
-        mixer.crossfader = x; hold("xf"); engine?.trySend(.crossfader(x)); updateReference()
+        var m = mixerNow; m.crossfader = x; publishMixer(m); hold("xf"); engine?.trySend(.crossfader(x)); updateReference()
     }
     func setMaster(_ v: Double) {
         let x = Self.volumeCap.map { min(v, $0) } ?? v
-        mixer.master = x; hold("master"); engine?.trySend(.masterVolume(x))
+        var m = mixerNow; m.master = x; publishMixer(m); hold("master"); engine?.trySend(.masterVolume(x))
     }
     func setPhones(_ v: Double) {
         let x = Self.volumeCap.map { min(v, $0) } ?? v
-        mixer.phones = x; hold("phones"); engine?.trySend(.headphoneVolume(x))
+        var m = mixerNow; m.phones = x; publishMixer(m); hold("phones"); engine?.trySend(.headphoneVolume(x))
     }
-    func setCueMix(_ v: Double) { mixer.cueMix = v; hold("cuemix"); engine?.trySend(.cueMix(v)) }
+    func setCueMix(_ v: Double) { var m = mixerNow; m.cueMix = v; publishMixer(m); hold("cuemix"); engine?.trySend(.cueMix(v)) }
     func setHeadphoneMode(_ m: HeadphoneMode) { send(.headphoneMode(m)) }
 
     @discardableResult
@@ -1080,8 +1120,10 @@ final class PerformModel {
         guard Self.isDeck(d) else { return (nil, nil, 0) }   // [crashproof] deck index from UI, controller or engine
         let k = trackIDs[d].flatMap { library?.track(id: $0)?.key }
         let deck = decks[d]
-        guard !deck.keylock, deck.rate > 0 else { return (k, nil, 0) }
-        let semis = 12 * log2(deck.rate)
+        guard !deck.keylock else { return (k, nil, 0) }
+        let rate = decks.knobs(d).settledRate   // [livelayer] tracked, settled: the shifted key follows the tempo (key lock off only)
+        guard rate > 0 else { return (k, nil, 0) }
+        let semis = 12 * log2(rate)
         guard semis.isFinite, abs(semis) >= 0.5, abs(semis) < 1000, let k else { return (k, nil, semis) }
         return (k, PerformCamelot.shift(k, semitones: Int(semis.rounded())), semis)
     }
@@ -1090,7 +1132,7 @@ final class PerformModel {
     var matchReference: (deck: Int, bpm: Double?, key: String?)? {
         guard let d = reference else { return nil }
         let k = key(of: d)
-        return (d, decks[d].effectiveBPM ?? decks[d].bpm, k.shifted ?? k.key)
+        return (d, decks.knobs(d).settledBPM ?? decks[d].bpm, k.shifted ?? k.key)
     }
 }
 

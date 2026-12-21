@@ -23,6 +23,7 @@ struct PerformDeckButton: View {
     let action: () -> Void
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let _ = { if PerfDebug.on { Self._printChanges() } }()
         Button {
             if let reason { onRefuse(reason) } else { action() }
@@ -68,6 +69,7 @@ struct PerformDeckKey: View {
     @Environment(\.performDeckRail) private var inRail
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         PerformBlink(active: face.blink && !face.lit) { on in key(blinkOn: on) }
             .contentShape(Rectangle())
             .onHover { hover = $0 }
@@ -139,6 +141,7 @@ struct PerformLEDKey: View {
     let height: CGFloat
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let ringOn = lit || (blink && blinkOn)
         content
             .foregroundStyle(filled ? Tokens.ink : lit ? Tokens.hi : ringOn ? color : hover ? Tokens.hi : Tokens.tube)

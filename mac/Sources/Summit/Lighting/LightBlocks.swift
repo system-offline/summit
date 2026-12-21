@@ -97,6 +97,7 @@ struct LightBlocksSection: View {
     private var cat: LightBlockCatalog { LightBlockCatalog.shared }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: Tokens.s2) {
                 Button { open.toggle() } label: {
@@ -250,6 +251,7 @@ struct LightBlockPads: View {
     @State private var hover: String?
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(spacing: Tokens.s2) {
             pad("house", icon: "lamp.ceiling", on: house != nil,
                 text: house.map { h in

@@ -17,6 +17,7 @@ struct RootView: View {
     }
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         GeometryReader { g in
         // Narrow windows get the icon-only sidebar, like the web app at ≤ 1180 px. Only the window's width decides:
         // dragging the sidebar wider never turns it into the rail (QA: wider became narrower).
@@ -75,6 +76,7 @@ struct ScreenHost: View {
     @Environment(Router.self) private var router
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Group {
             if model.library.state.isLoaded || router.screen == .controllers || router.screen == .settings {
                 screen   // Controllers and Settings work without the library (Settings shows why it didn't open)
@@ -100,7 +102,15 @@ struct ScreenHost: View {
     @ViewBuilder var screen: some View {
         // Windows agent: the main window's route points at a screen that lives in its own window (e.g. after Back).
         if router === model.router, let e = ShellWindows.shared?.entry(slot: router.screen) { ShellElsewhere(entry: e) } else {
-        KeepAliveStack(current: router.screen) { s in screenView(s) }   // [perfui] Perform stays alive across switches
+        // [fixedlayout] Kept screens: one NSHostingView each, switched by isHidden (KeptScreensHost). Others: here.
+        let slot = KeepAlive.slot(router.screen)
+        let kept = KeepAlive.screens.contains(slot)
+        ScreenFillLayout {
+            KeptScreensHost(current: kept ? slot : nil) { [model, router] s in
+                AnyView(screenView(s).modifier(ShellEnvironment(model: model, router: router)))
+            }
+            if !kept { screenView(router.screen) }
+        }
         }
     }
 
@@ -126,6 +136,7 @@ struct ScreenHost: View {
 struct LoadingView: View {
     let text: String
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(spacing: Tokens.s3) {
             ProgressView().controlSize(.small).tint(Tokens.sign)
             Text(text).labelStyle(10.5)
@@ -141,6 +152,7 @@ struct SidebarDivider: View {
     @State private var start: Double?
     @State private var hover = false
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Rectangle().fill(hover || start != nil ? Tokens.sign.opacity(0.6) : Tokens.line)
             .frame(width: 1)
             .overlay(Color.clear.frame(width: 7).contentShape(Rectangle())
@@ -224,4 +236,25 @@ struct Art: View {
     let size: CGFloat
     @Environment(\.artCache) private var cache
     var body: some View { ArtView(id: id, size: size, cache: cache) }
+}
+
+/// [fixedlayout] What RootView gives every screen, for screens hosted in their own NSHostingView (KeptScreensHost).
+struct ShellEnvironment: ViewModifier {
+    let model: AppModel
+    let router: Router
+    func body(content: Content) -> some View {
+        content
+            .background(Tokens.bg)
+            .foregroundStyle(Tokens.text)
+            .font(Typo.body())
+            .environment(\.colorScheme, .dark)
+            .tint(Tokens.sign)
+            .environment(model)
+            .environment(model.library)
+            .environment(model.playlists)
+            .environment(model.player)
+            .environment(model.toasts)
+            .environment(router)
+            .environment(\.artCache, model.art)
+    }
 }

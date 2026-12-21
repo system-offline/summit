@@ -131,6 +131,7 @@ extension AppModel {
 struct MenuItemsView: View {
     let items: [TrackMenuItem]
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         ForEach(Array(items.enumerated()), id: \.offset) { _, item in
             switch item {
             case .divider: Divider()
@@ -155,6 +156,7 @@ private struct TrackContextMenu: ViewModifier {
     var indices: [Int] = []
     @Environment(AppModel.self) private var model
     func body(content: Content) -> some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         content.contextMenu { MenuItemsView(items: ids.map { model.trackMenu($0) } ?? model.trackMenu(indices: indices)) }
     }
 }

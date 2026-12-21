@@ -97,8 +97,8 @@ final class SessionGuard {
         guard enabled, pending == nil else { return }
         let p = PerformModel.shared
         guard p.engine != nil else { return }
-        var s = Session(running: true, savedAt: Date().timeIntervalSince1970, decks: [], crossfader: p.mixer.crossfader,
-                        master: p.mixer.master, phones: p.mixer.phones, cueMix: p.mixer.cueMix,
+        var s = Session(running: true, savedAt: Date().timeIntervalSince1970, decks: [], crossfader: p.mixerNow.crossfader,
+                        master: p.mixerNow.master, phones: p.mixerNow.phones, cueMix: p.mixerNow.cueMix,
                         lightsOn: LightModel.shared.isOn, liveMode: LiveMode.shared.isOn, recording: RecModel.shared.isRecording)
         for d in 0..<p.decks.count {
             let x = p.decks[d]

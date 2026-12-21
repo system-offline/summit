@@ -1,0 +1,107 @@
+import AppKit
+import SummitUI
+import SwiftUI
+
+/// [fixedlayout] Kept-alive screens, each in its own NSHostingView inside a plain AppKit container owned by the shell.
+/// A route change only toggles `isHidden` on two hosting views and flips one observable (`KeptScreenState.active`,
+/// which drives `screenActive`): no other screen's SwiftUI tree is re-evaluated, re-measured or placed, and a hidden
+/// screen gets no layout, no drawing, no hit testing and no accessibility (AppKit skips hidden views).
+///
+/// The SwiftUI-stacked version before (KeepAliveStack) placed every kept screen in one tree: a revisit re-ran the stack and
+/// the window's hosting view probed the whole forest (Perform revisit 650-750 ms optimized with all screens kept).
+struct KeptScreensHost: NSViewRepresentable {
+    /// The kept screen to show; nil while a screen that isn't kept is shown (every host hidden).
+    let current: Screen?
+    /// Builds a screen's root view (with the shell's environment) the first time it is shown.
+    let make: @MainActor (Screen) -> AnyView
+
+    func makeNSView(context: Context) -> Container { Container() }
+    /// Fills what it is offered without asking AppKit: the default asks the container's fittingSize, i.e. an Auto
+    /// Layout pass over the kept screens' hosting views (a full SwiftUI layout of the shown screen, every route switch).
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Container, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 10, height: proposal.height ?? 10)
+    }
+    func updateNSView(_ v: Container, context: Context) {
+        v.make = make
+        v.show(current)
+    }
+
+    @MainActor final class Container: NSView {
+        var make: (@MainActor (Screen) -> AnyView)?
+        private var hosts: [Screen: (view: KeptHostingView, state: KeptScreenState)] = [:]
+        private var current: Screen?
+        override var isFlipped: Bool { true }
+        override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+        override func invalidateIntrinsicContentSize() {}
+
+        func show(_ s: Screen?) {
+            if let s, hosts[s] == nil, let make {
+                let state = KeptScreenState()
+                let h = KeptHostingView(rootView: AnyView(KeptRoot(state: state, content: make(s))))
+                h.sizingOptions = []   // the container sizes it; it never asks the window for min / max sizes
+                h.frame = bounds
+                h.autoresizingMask = []
+                addSubview(h)
+                hosts[s] = (h, state)
+            }
+            current = s
+            for (k, e) in hosts {
+                let on = k == s
+                if on, e.view.frame != bounds { e.view.frame = bounds }   // hidden ones keep their last size
+                if e.view.isHidden == on { e.view.isHidden = !on }
+                if e.state.active != on { e.state.active = on }
+            }
+        }
+
+        override func layout() {
+            super.layout()
+            if let current, let h = hosts[current]?.view, h.frame != bounds { h.frame = bounds }
+        }
+    }
+}
+
+/// Per kept screen: shown or hidden. (Anchors need no offset: `.global` in a nested hosting view is the window's.)
+@MainActor @Observable final class KeptScreenState {
+    var active = true
+}
+
+/// A kept screen's hosting view. Counts its own layout passes, i.e. those not inside a pass of the window's hosting
+/// view (UI QA adds them to the window's; `inWindowLayout` is set by the test host around its pass).
+final class KeptHostingView: NSHostingView<AnyView> {
+    nonisolated(unsafe) static var layouts = 0
+    nonisolated(unsafe) static var inWindowLayout = false
+    override func layout() {
+        if !Self.inWindowLayout { Self.layouts += 1 }
+        super.layout()
+    }
+    /// Its size is the container's, never its content's: a content change must not ask the window to lay out.
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+    override func invalidateIntrinsicContentSize() {}
+}
+
+private struct KeptRoot: View {
+    let state: KeptScreenState
+    let content: AnyView
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        content
+            .environment(\.screenActive, state.active)
+            .environment(\.uiAnchorsOff, !state.active)
+    }
+}
+
+/// [fixedlayout] A ZStack that fills what it is offered and reports no alignment guides: the shell's stacks asked the
+/// screen host for explicit alignments on every update, and for an AppKit-backed view that is a layout of it (and of
+/// the shown screen's hosting view) just to read a baseline nobody aligns to.
+struct ScreenFillLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: proposal.width ?? 10, height: proposal.height ?? 10)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for v in subviews { v.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size)) }
+    }
+    func explicitAlignment(of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize,
+                           subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
+    func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize,
+                           subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
+}

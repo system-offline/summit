@@ -212,12 +212,13 @@ final class LightModel {
     private(set) var outputName: String?
     private(set) var outputError: String?
     private(set) var outputOK = false
-    private(set) var fps: Double = 0
-    private(set) var renderMicros: Double = 0
+    /// [livelayer] Live readouts (4 Hz): read by frame-loop labels, never observed by SwiftUI.
+    @ObservationIgnored private(set) var fps: Double = 0
+    @ObservationIgnored private(set) var renderMicros: Double = 0
     /// [perf] Why the rig is dark right now (nil = it isn't, or lighting is off); kept by `refresh`.
     private(set) var darkText: String?
     private(set) var deckLight: [Lighting.DeckLight] = Array(repeating: .none, count: Lighting.decks)
-    private(set) var deckWeight: [Double] = Array(repeating: 0, count: Lighting.decks)
+    @ObservationIgnored private(set) var deckWeight: [Double] = Array(repeating: 0, count: Lighting.decks)
     /// [mixlight] What the lights' mix brain decided (LightMix.swift draws it; polled with the frame).
     private(set) var mix = LightMixState()
     /// The venue (from the engine when on, else from the saved file).

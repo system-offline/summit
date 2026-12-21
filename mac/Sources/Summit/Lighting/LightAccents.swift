@@ -160,6 +160,7 @@ struct LAccentWhy: View {
     var end: Double
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if let line = report.line(index) {
             let kind = (report.marks ?? []).first { $0.lit && $0.t >= start && $0.t < end }?.kind ?? "stab"
             Text(L("la.why", en: "Accents: {l}", ["l": line]))
@@ -174,6 +175,7 @@ struct LAccentSafeRow: View {
     @Binding var p: LightGenParams
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Toggle(L("la.safe", en: "Photosensitive-safe accents (at most 2.5 flashes a second, softened)"),
                isOn: Binding(get: { p.accents.safe }, set: { p.accents.safe = $0 }))
             .help(L("la.safe.h", en: "Accent punctuation never flashes faster than 8 times a second. This lowers it to 2.5, halves the depth and softens the edges; glitch stutters are left out."))

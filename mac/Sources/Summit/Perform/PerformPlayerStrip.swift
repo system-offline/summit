@@ -11,6 +11,7 @@ struct PerformPlayerStrip: View {
     private let model = PerformModel.shared
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(spacing: Tokens.s4) {
             deck(0)
             Hairline(.vertical).frame(height: 18)

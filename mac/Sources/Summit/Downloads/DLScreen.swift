@@ -16,6 +16,7 @@ struct DLScreen: View {
     static let shot = ProcessInfo.processInfo.environment["SUMMIT_DL_SHOT"]
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(spacing: 0) {
             header
             Hairline()
@@ -137,6 +138,7 @@ struct DLScreen: View {
 struct DLWelcome: View {
     let m: DLModel
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(spacing: Tokens.s6) {
             Image(systemName: "arrow.down.circle").font(.system(size: 28, weight: .light)).foregroundStyle(Tokens.sign).shadow(color: Tokens.sign.opacity(0.6), radius: 10)
             Text(DLS.emptyTitle).font(Typo.label(13)).textCase(.uppercase).tracking(1.6).foregroundStyle(Tokens.tube).multilineTextAlignment(.center)
@@ -180,6 +182,7 @@ struct DLPasteLink: View {
     let m: DLModel
     @State private var text = ""
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(spacing: 6) {
             Image(systemName: "link").font(.system(size: 10.5)).foregroundStyle(Tokens.faint)
             TextField("", text: $text, prompt: Text(DLS.pastePrompt).foregroundStyle(Tokens.faint))
@@ -206,6 +209,7 @@ struct DLServiceBadge: View {
     let service: String
     var size: CGFloat = 18
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Text(DLS.serviceTag(service)).font(Typo.label(size * 0.42)).tracking(0.4)
             .foregroundStyle(color)
             .frame(width: size, height: size)
@@ -223,6 +227,7 @@ struct DLSourcesColumn: View {
     @Bindable var m: DLModel
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -336,6 +341,7 @@ struct DLSourcesColumn: View {
 /// How new tracks reach rekordbox, in one paragraph, plus the export button.
 struct DLRekordboxHelp: View {
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 8) {
             Text(DLS.rbTitle).labelStyle(9.5, color: Tokens.tube)
             Text(DLS.rbBody).font(Typo.body(11.5)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
@@ -353,6 +359,7 @@ struct DLListRow: View {
     @State private var playlistName = ""
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let src = m.source(for: c)
         let on = src != nil && m.filterSource == src?.id
         HStack(spacing: 7) {
@@ -414,6 +421,7 @@ struct DLPipelineStrip: View {
     let m: DLModel
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         let rows = lines
         if !rows.isEmpty {
             VStack(spacing: 0) {
@@ -521,6 +529,7 @@ extension DLModel {
 struct DLBar: View {
     var value: Double
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         GeometryReader { g in
             ZStack(alignment: .leading) {
                 Rectangle().fill(Tokens.tint(0.08))
@@ -540,6 +549,7 @@ struct DLOptionsView: View {
     @State private var watchDownloads = DLEnv.watchDownloads
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: Tokens.s3) {
             SyncHead(DLS.optTitle)
             if m.scratch { SyncNote(text: DLS.scratchNote, kind: .warn) }
@@ -603,6 +613,7 @@ struct DLSettingsSection: View {
     @Environment(AppModel.self) private var app
     @State private var m = DLModel.shared
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         DLOptionsView(m: m).task { await m.attach(app) }
     }
 }

@@ -2,6 +2,7 @@ import AppKit
 import PerformEngine
 import SummitObjC
 import SwiftUI
+import SummitUI
 import Testing
 @testable import Summit
 
@@ -134,8 +135,19 @@ extension UIQA {
         go(f, s)
         f.host.pump(1.0)
         await Task.yield()
+        // Settled = a quiet half second with no view bodies: a screen's first async load (Downloads reloads its
+        // accounts, jobs and batch on show) may land after the fixed pump; idle is what comes after that.
+        for _ in 0..<10 {
+            BodyProbe.reset(); BodyProbe.on = true
+            f.host.pump(0.5)
+            await Task.yield()
+            BodyProbe.on = false
+            if BodyProbe.total == 0 { break }
+        }
+        BodyProbe.reset(); BodyProbe.on = true
         let r = f.host.layoutRate(over: 2)
-        #expect(r <= Self.idleBudget, "\(s.rawValue), idle: \(r) layouts/s\n\(f.host.layoutReport())")
+        BodyProbe.on = false
+        #expect(r <= Self.idleBudget, "\(s.rawValue), idle: \(r) layouts/s\n\(f.host.layoutReport())\nbodies:\n\(BodyProbe.report())")
         await Task.yield()
         let cpu = f.host.mainThreadCPU(over: 2)
         #expect(cpu <= Self.idleCPUBudget, "\(s.rawValue), idle: main thread \(cpu) % CPU (budget \(Self.idleCPUBudget))")

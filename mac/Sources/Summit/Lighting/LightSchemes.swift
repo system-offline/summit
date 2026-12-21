@@ -56,6 +56,7 @@ struct LSchemeSwatches: View {
     let scheme: LSchemeCatalog.Scheme
     var size: CGFloat = 11
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(spacing: 2) {
             ForEach(scheme.swatches, id: \.id) { s in
                 Rectangle().fill(s.color).frame(width: size, height: size)
@@ -72,6 +73,7 @@ struct LSchemePicker: View {
     private let cat = LSchemeCatalog.shared
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
             HStack(spacing: 4) { Text(L("ls.title", en: "Scheme")).labelStyle(10); EGLink("colour.scheme.auto") }.frame(width: 110, alignment: .leading)   // [guide]
             VStack(alignment: .leading, spacing: 3) {
@@ -125,6 +127,7 @@ struct LSchemeLive: View {
     @State private var active: String?
 
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         Menu {
             if active != nil {
                 Button(L("ls.live.off", en: "Back to the show's colours")) { set(nil) }
@@ -180,6 +183,7 @@ struct LSchemeTag: View {
     let span: LightShowDoc.SchemeSpan
     private let cat = LSchemeCatalog.shared
     var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
         if let s = cat?.scheme(span.scheme) {
             HStack(spacing: 4) {
                 LSchemeSwatches(scheme: s, size: 8)
