@@ -4,6 +4,7 @@ import QuartzCore
 import SwiftUI
 import Testing
 import SummitKit
+import SummitUI
 @testable import Summit
 
 /// [zerolag] The user's bar: "menus and everything scroll absolutely seamlessly, ZERO lag in ANY part of the UI.
@@ -223,7 +224,9 @@ final class ZLRun {
         repeat {
             let wait = max(0, min(slice, end - Self.now))
             if let e = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: wait), inMode: .default, dequeue: true) {
+                if ZLProbe.traceOn { ZLProbe.note("dequeued \(e.type.rawValue) sub \(e.type == .appKitDefined || e.type == .systemDefined || e.type == .applicationDefined ? e.subtype.rawValue : -1)") }
                 NSApp.sendEvent(e)
+                if ZLProbe.traceOn { ZLProbe.note("sent") }
             }
         } while Self.now < end
     }
@@ -272,6 +275,7 @@ final class ZLRun {
         guard let p = ZLProbe(view: h.host, hz: 120, hidden: !visible) else { Issue.record("no Metal device for the frame probe"); return }
         probe = p
         driver = ZLDriver(window: h.window, probe: p)
+        KeyLoop.cheap = T.env["SUMMIT_ZEROLAG_FULLKEYLOOP"] == nil   // [aklower] A/B: AppKit's key-view walk on every focus
         dog = MainHangWatchdog(threshold: T.hangMs / 1000, period: 0.002, passive: !ZLDriver.polling)   // [aklower] no heartbeat wake-ups
         dog.start()
         // [aklower] No menu can hang the run: the process-wide UIQAMenuWatchdog (UIQAEnv) cancels one idle for 2 s.
@@ -294,8 +298,8 @@ final class ZLRun {
         for c in menuCancelled { notes.append(c) }
         if !harnessOwn.isEmpty {
             let s = harnessOwn.sorted()
-            notes.append(String(format: "harness self-check: its own main-thread time per frame median %.3f ms, worst scenario %.3f ms%@",
-                                s[s.count / 2], s.last!, ZLDriver.polling ? " (old harness: SUMMIT_ZEROLAG_OLDHARNESS)" : ""))
+            notes.append(String(format: "harness self-check: its own main-thread time per frame median %.3f ms, worst scenario %.3f ms; %d idle-late ticks (the OS woke the idle main thread late for the frame timer: counted at the deadline)%@",
+                                s[s.count / 2], s.last!, probe.idleLate, ZLDriver.polling ? " (old harness: SUMMIT_ZEROLAG_OLDHARNESS)" : ""))
             print("zerolag: " + notes.last!)
         }
         if T.env["SUMMIT_ZEROLAG_REPORT_ONLY"] == nil {
@@ -381,6 +385,7 @@ final class ZLRun {
         let label = "\(sizeLabel) \(screen.rawValue) › \(kind) › \(target)"
         dog.label = label
         let own0 = ZLDriver.ownCPU
+        if ZLProbe.traceOn { print("zerolag scenario: \(label)") }
         let t0 = Self.now
         start()
         spinWhileBusy()
@@ -510,6 +515,12 @@ final class ZLRun {
         default: break
         }
         if app.router.route.screen != s { notes.append("\(sizeLabel): couldn't open \(s.rawValue)"); return }
+        // [aklower] SUMMIT_ZEROLAG_ONLY=typing (+ SUMMIT_ZEROLAG_REPEAT=n): only the typing scenarios, n times (one-frame
+        // typing drops come and go: repeat them to profile).
+        if T.env["SUMMIT_ZEROLAG_ONLY"] == "typing" {
+            for _ in 0..<(Int(T.env["SUMMIT_ZEROLAG_REPEAT"] ?? "") ?? 1) { typing(s) }
+            return
+        }
         measure(s, "idle", "4 decks playing, no input", settle: 0.6) {}
 
         // Scrolling: every scrollable surface on screen, flicked down at speed and back up.
@@ -603,7 +614,28 @@ final class ZLRun {
             menuRun(s, "pop-up menu", name(v), at: p, right: false, view: v)
         }
 
-        // Typing in search / filter fields.
+        typing(s)
+
+        // Segmented tabs: every other segment, then back.
+        let out = h.frame("light.top.output")
+        for sc in all(NSSegmentedControl.self).prefix(5) where (2...6).contains(sc.segmentCount) {
+            let r = rect(sc)
+            if let o = out, o.intersects(r) { continue }
+            let orig = sc.selectedSegment
+            let w = r.width / CGFloat(sc.segmentCount)
+            var ev: [(Double, () -> NSEvent?)] = []
+            var t = 0.0
+            for i in (0..<sc.segmentCount).filter({ $0 != orig }) + [max(0, orig)] {
+                ev += driver.click(CGPoint(x: r.minX + w * (CGFloat(i) + 0.5), y: r.midY), at: t); t += 0.35
+            }
+            measure(s, "tab switch", name(sc), settle: 0.4) { driver.schedule(ev) }
+        }
+
+        if s == .perform { performControls() }
+    }
+
+    /// Typing in search / filter fields.
+    func typing(_ s: Screen) {
         let fields = all(NSTextField.self).filter { f in
             guard f.isEditable, f.isEnabled else { return false }
             if f is NSSearchField { return true }
@@ -626,22 +658,6 @@ final class ZLRun {
             h.window.makeFirstResponder(nil)
         }
 
-        // Segmented tabs: every other segment, then back.
-        let out = h.frame("light.top.output")
-        for sc in all(NSSegmentedControl.self).prefix(5) where (2...6).contains(sc.segmentCount) {
-            let r = rect(sc)
-            if let o = out, o.intersects(r) { continue }
-            let orig = sc.selectedSegment
-            let w = r.width / CGFloat(sc.segmentCount)
-            var ev: [(Double, () -> NSEvent?)] = []
-            var t = 0.0
-            for i in (0..<sc.segmentCount).filter({ $0 != orig }) + [max(0, orig)] {
-                ev += driver.click(CGPoint(x: r.minX + w * (CGFloat(i) + 0.5), y: r.midY), at: t); t += 0.35
-            }
-            measure(s, "tab switch", name(sc), settle: 0.4) { driver.schedule(ev) }
-        }
-
-        if s == .perform { performControls() }
     }
 
     func performControls() {
