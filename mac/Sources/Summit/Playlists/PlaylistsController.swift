@@ -42,69 +42,6 @@ import SwiftUI
 
 // MARK: - prewarm
 
-/// The Playlists screen built before its first visit, at idle, in an off-screen window, so the visit doesn't build ~30
-/// list rows, the header and the track table on one frame (it was 110-290 ms). The lists grow a row at a time
-/// (`PlaylistsRootView.growLimit`, one step per display frame, each a few ms, started right after a vsync and skipped
-/// when the frame is nearly due); while off screen it pauses whenever a deck plays. The first visit moves the view in
-/// (`take`); if it isn't finished, it keeps growing on screen, a step per frame, so no visit frame is long.
-@MainActor enum PlaylistsPrewarm {
-    private static var vc: PlaylistsViewController?
-    private static weak var app: AppModel?
-    private static var window: NSWindow?
-    private static var generation = 0
-    static var enabled = ProcessInfo.processInfo.environment["SUMMIT_PL_PREWARM"] != "0"
-
-    static func schedule(app a: AppModel, router: Router, container: NSView, after: TimeInterval = 0.2) {
-        guard enabled else { return }
-        discard()
-        generation += 1
-        let gen = generation
-        app = a
-        PLGrower.steps = 0; PLGrower.worstStepMs = 0
-        ShellRunLoop.after(after) { [weak container] in
-            guard gen == generation, let container, container.window != nil else { return }
-            if ShellScreensBuilt.playlists(container) { return }   // already visited
-            // The screen needs its data (rows) and a quiet moment: retry until both.
-            guard a.library.state.isLoaded, !PLGrower.decksPlaying else {
-                ShellRunLoop.after(0.25) { if gen == generation { schedule(app: a, router: router, container: container, after: 0) } }
-                return
-            }
-            let size = container.bounds.size
-            let v = PlaylistsViewController(app: a, router: router)
-            let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
-            w.isReleasedWhenClosed = false
-            w.alphaValue = 0
-            w.ignoresMouseEvents = true
-            w.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
-            guard let root = v.view as? PlaylistsRootView else { return }
-            root.frame = NSRect(origin: .zero, size: size)
-            root.growLimit = PLGrower.step
-            w.contentView = PLFlippedView(frame: NSRect(origin: .zero, size: size))
-            w.contentView?.addSubview(root)
-            vc = v; window = w
-            root.setActive(true)
-            root.startGrowing(clock: container, offscreen: true)
-        }
-    }
-
-    /// The prewarmed screen for this app (nil if none): out of its window, ready for the shell's container. Still
-    /// growing if it wasn't finished (it goes on, on screen, a step per frame).
-    static func take(_ a: AppModel) -> PlaylistsViewController? {
-        defer { discard() }
-        guard let vc, app === a else { return nil }
-        vc.view.removeFromSuperview()
-        return vc
-    }
-
-    static func discard() {
-        generation += 1
-        vc = nil
-        window?.contentView = nil
-        window?.close()
-        window = nil
-    }
-}
-
 /// Grows a `PlaylistsRootView`'s lists a step at a time: on the display link of a view on screen (right after a vsync,
 /// skipped when the frame is due within 4 ms), with a timer fallback for windows without a display link (UI QA).
 @MainActor final class PLGrower: NSObject {
@@ -122,10 +59,21 @@ import SwiftUI
     private var timer: Timer?
     private var last = 0.0
 
+    private var stopped = false
     init(root: PlaylistsRootView, clock: NSView, offscreen: Bool) {
         self.root = root
         self.offscreen = offscreen
         super.init()
+        // [int] The one scheduler paces the steps (one per run-loop turn, none when a frame is due within 4 ms). Where it's
+        // off (UI QA without prewarm), a visit that grows on screen still finishes: own display link + timer.
+        if Prewarm.enabled {
+            Prewarm.idle(offscreen ? "playlists grow (off screen)" : "playlists grow") { [weak self] in
+                guard let self, !self.stopped else { return false }
+                self.step()
+                return !self.stopped
+            }
+            return
+        }
         if clock.window != nil {
             let l = clock.displayLink(target: self, selector: #selector(tick(_:)))
             l.add(to: .main, forMode: .common)
@@ -135,7 +83,7 @@ import SwiftUI
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
-    func stop() { link?.invalidate(); link = nil; timer?.invalidate(); timer = nil }
+    func stop() { stopped = true; link?.invalidate(); link = nil; timer?.invalidate(); timer = nil }
 
     @objc private func tick(_ l: CADisplayLink) {
         guard l.targetTimestamp - CACurrentMediaTime() > 0.004 else { return }   // a frame is nearly due: yield
@@ -146,23 +94,20 @@ import SwiftUI
 
     private func step() {
         guard let root else { stop(); return }
-        if offscreen && Self.decksPlaying { last = CACurrentMediaTime(); return }   // off screen: wait for a quiet moment
         let t0 = CACurrentMediaTime()
         last = t0
-        // Several steps while they're cheap (rows reused / already made), stopping at 3 ms.
+        // Several steps while they are cheap (rows reused / already made), stopping after 2 ms.
         var done = root.growStep()
-        while !done && CACurrentMediaTime() - t0 < 0.003 { done = root.growStep() }
+        while !done && CACurrentMediaTime() - t0 < 0.002 { done = root.growStep() }   // one step can take ~2 ms: stays ≤ 4
         let ms = (CACurrentMediaTime() - t0) * 1000
         Self.steps += 1; Self.worstStepMs = max(Self.worstStepMs, ms)
         if PlaylistsRootView.trace { print(String(format: "[pl] grow step %d %.1f ms%@", Self.steps, ms, offscreen ? " (off screen)" : "")) }
-        if done { stop(); root.grower = nil }
+        if done {
+            stop(); root.grower = nil
+        }
     }
 }
 
-/// Whether the shell already made a screen's controller (then nothing is prewarmed).
-@MainActor enum ShellScreensBuilt {
-    static func playlists(_ container: NSView) -> Bool { container.subviews.contains { $0 is PlaylistsRootView } }
-}
 
 // MARK: - root
 
@@ -215,10 +160,36 @@ import SwiftUI
         layoutSubtreeIfNeeded()
         return growLimit == nil
     }
+    private var moveT0 = 0.0
+    private var treeShownOnce = false
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if Self.trace { moveT0 = CACurrentMediaTime(); print("[pl] will move to window, scale \(window?.backingScaleFactor ?? 0) -> \(newWindow?.backingScaleFactor ?? 0), appearance \(window?.effectiveAppearance.name.rawValue ?? "-") -> \(newWindow?.effectiveAppearance.name.rawValue ?? "-")") }
+    }
     override func viewDidMoveToWindow() {
+        if Self.trace { print(String(format: "[pl] moved to window %.1f ms", (CACurrentMediaTime() - moveT0) * 1000)) }
         super.viewDidMoveToWindow()
         // Moved on screen (taken from the prewarm, or built on a first visit) while still growing: grow per frame here.
-        if growLimit != nil, let w = window, !(w.contentView is PLFlippedView && w.alphaValue == 0) { startGrowing(clock: self, offscreen: false) }
+        // Built ahead, hidden under the shown screen (`ShellScreens.ahead`): its content is filled now and the lists grow
+        // in idle steps, so the first visit only shows it.
+        if window != nil, treeShownOnce == false {
+            treeShownOnce = true
+            if Prewarm.enabled, isHiddenOrVeiled || !active {
+                // Built ahead: filled in short idle steps (the tree, then the detail), not in the build step. A visit
+                // before they ran refreshes on show (`dirty` is still set).
+                Prewarm.next("playlists tree") { [weak self] in
+                    guard let self, self.dirty, !self.active else { return }
+                    self.refreshTree()
+                    Prewarm.next("playlists detail") { [weak self] in
+                        guard let self, self.dirty, !self.active else { return }
+                        self.refresh()
+                    }
+                }
+            } else {
+                refresh()
+            }
+        }
+        if growLimit != nil, window != nil { startGrowing(clock: self, offscreen: isHiddenOrHasHiddenAncestor) }
     }
     private var dirty = true
     private var lastParam: String??
@@ -307,10 +278,27 @@ import SwiftUI
 
     func setActive(_ on: Bool) {
         active = on
+        if on, Self.trace { print("[pl] views at show " + Self.viewCount(self)) }
         // A revisit with nothing changed while hidden (same model, same param) does no work: no refresh, no layout.
         guard on else { return }
         let p = router.screen == .playlists ? router.route.param : PlaylistsScreen.lastParam
         if dirty || lastParam == nil || lastParam! != p { refresh() }
+    }
+
+    /// UI QA / trace: views in the screen, total and by area (what a show lays out).
+    static func viewCount(_ root: NSView) -> String {
+        func n(_ v: NSView) -> Int { 1 + v.subviews.reduce(0) { $0 + n($1) } }
+        var parts: [String] = []
+        if let r = root as? PlaylistsRootView {
+            parts.append("tree \(n(r.treePane))")
+            let d = r.detail
+            parts.append("header \(n(d.header))")
+            if let t = d.tableBox?.view { parts.append("table \(n(t))") }
+            for (name, v) in [("smart", d.smartHost as NSView?), ("drawer", d.buildHost), ("tag", d.tagHost), ("empty", d.empty), ("drop", d.drop), ("selbar", d.selectionBar)] {
+                if let v { parts.append("\(name) \(n(v))") }
+            }
+        }
+        return "\(n(root)): " + parts.joined(separator: ", ")
     }
 
     /// The route's playlist param, remembered while another screen shows.
@@ -323,6 +311,17 @@ import SwiftUI
     /// UI QA / diagnostics (`SUMMIT_PL_TRACE=1`): ms per refresh step.
     static let trace = ProcessInfo.processInfo.environment["SUMMIT_PL_TRACE"] != nil
     static func ms(_ t0: CFAbsoluteTime) -> String { String(format: "%.1f", (CFAbsoluteTimeGetCurrent() - t0) * 1000) }
+
+    /// The tree part of `refresh` alone (the first fill of a screen built ahead, one idle step).
+    func refreshTree() {
+        let p = param
+        if lastParam == nil || lastParam! != p { lastParam = .some(p); consumeParam(p) }
+        let sel = resolvedSelection(p)
+        if sel != lastSel { lastSel = sel; if let sel { PlaylistsUI.savedSelection = sel } }
+        let firstTree = !treeShown
+        treeShown = true
+        treeCoordinator.update(treeValue(selected: sel), first: firstTree)
+    }
 
     func refresh() {
         dirty = false
@@ -510,8 +509,8 @@ import SwiftUI
     let buildLine = ShellLine()
     var tagHost: PLHostingView?
     let tagDivider = PLDividerView()
-    private var tagOpen = UserDefaults.standard.bool(forKey: TagPanelPrefs.openKey)
-    private var tagWidth = UserDefaults.standard.object(forKey: TagPanelPrefs.widthKey) as? Double ?? TagPanelPrefs.defaultWidth
+    private var tagOpen = TagPanelPrefs.state.open   // [aklib] tag panel prefs live in FastPrefs (TagPanelPrefs.state)
+    private var tagWidth = TagPanelPrefs.state.width
     private var liveTag: Double?
     private var showTags = BrowseModel.shared.showTags
 
@@ -557,7 +556,7 @@ import SwiftUI
         tagDivider.defaultWidth = TagPanelPrefs.defaultWidth
         tagDivider.width = { [weak self] in Double(self?.tagPanelWidth ?? 280) }
         tagDivider.setLive = { [weak self] w in self?.liveTag = w; self?.needsLayout = true }
-        tagDivider.commit = { [weak self] w in self?.liveTag = nil; UserDefaults.standard.set(w, forKey: TagPanelPrefs.widthKey) }
+        tagDivider.commit = { [weak self] w in self?.liveTag = nil; TagPanelPrefs.state.width = w }
         tagDivider.setAccessibilityLabel(TagPanelS.toggleHelp)
         tagDivider.uiAnchor("tagpanel.divider")
         addSubview(tagDivider)
@@ -659,8 +658,8 @@ import SwiftUI
     func playingChanged() { if mode == .playlist { updateTable() } }
 
     func defaultsChanged() {
-        let open = UserDefaults.standard.bool(forKey: TagPanelPrefs.openKey)
-        let w = UserDefaults.standard.object(forKey: TagPanelPrefs.widthKey) as? Double ?? TagPanelPrefs.defaultWidth
+        let open = TagPanelPrefs.state.open
+        let w = TagPanelPrefs.state.width
         if open != tagOpen || w != tagWidth {
             tagOpen = open; tagWidth = w
             tagButton.active = open

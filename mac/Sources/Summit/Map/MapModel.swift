@@ -126,18 +126,25 @@ final class MapModel {
 
     /// Called when the screen appears and whenever the library reloads.
     func sync() {
+        if aheadStage != nil { finishAhead(); return }   // [aksearch] a stepped first sync still running: finish it now
         guard library.state.isLoaded, revision != library.revision else { return }
         let first = revision < 0
-        revision = library.revision
-        if library.spaces[space] == nil { space = library.spaces[library.defaultSpace] != nil ? library.defaultSpace : library.spaceList.first?.key ?? space }
-        neighbourCache = [:]
-        rebuildTaxonomy()
+        syncStart(first)
         guard let sp = spaceData, hasLayout, let engine else { return }
         engine.setPositions(x: sp.x, y: sp.y, xyz: sp.xyz, animate: !first)
         if threeD && !engine.set3D(true, animate: false) { threeD = false }
         recolor(animate: !first)
         relabel()
-        if first { engine.fit(animate: false) }
+        syncEnd(first)
+    }
+    private func syncStart(_ first: Bool) {
+        revision = library.revision
+        if library.spaces[space] == nil { space = library.spaces[library.defaultSpace] != nil ? library.defaultSpace : library.spaceList.first?.key ?? space }
+        neighbourCache = [:]
+        rebuildTaxonomy()
+    }
+    private func syncEnd(_ first: Bool) {
+        if first { engine?.fit(animate: false) }
         if let c = current, c >= library.tracks.count { current = nil; neighbours = [] }
         updateRings()
         updatePlaying()
@@ -145,16 +152,123 @@ final class MapModel {
         if first { applyDemo() }
     }
 
+    // [aksearch] The first sync while the screen is still hidden, as Prewarm steps of <= 4 ms: positions, colours
+    // (worked out off the main thread), labels (atlas off the main thread), the rest. Shown meanwhile, or the library
+    // changed: `sync()` finishes what is left at once.
+    @ObservationIgnored private var aheadStage: Int?
+    @ObservationIgnored private var aheadColors: [SIMD3<Float>]?
+    func syncAhead() {
+        guard aheadStage == nil, library.state.isLoaded, revision < 0 else { return }
+        syncStart(true)
+        guard hasLayout, engine != nil else { syncEnd(true); return }
+        aheadStage = 0
+        aheadStep()
+    }
+    private func aheadStep() {
+        Prewarm.next("map sync \(aheadStage ?? -1)") { [weak self] in self?.runAheadStage() }
+    }
+    private func runAheadStage() {
+        guard let stage = aheadStage else { return }
+        guard revision == library.revision, let sp = spaceData, let engine else { finishAhead(); return }
+        switch stage {
+        case 0:
+            engine.setPositions(x: sp.x, y: sp.y, xyz: sp.xyz, animate: false)
+            if threeD && !engine.set3D(true, animate: false) { threeD = false }
+            // The colours over every track, off the main thread; the next stage waits for them.
+            let tax = taxonomy, mode = colorMode, tracks = library.tracks
+            nonisolated(unsafe) weak var me = self
+            DispatchQueue.global(qos: .userInitiated).async {
+                let cols = tax.colors(mode: mode, space: sp, tracks: tracks)
+                RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated {
+                    guard let me, me.aheadStage == 1 else { return }
+                    guard me.colorMode == mode, me.revision == me.library.revision else { me.finishAhead(); return }
+                    me.aheadColors = cols
+                    me.aheadStep()
+                } }
+            }
+            aheadStage = 1
+            return
+        case 1:
+            if let cols = aheadColors, selection.isEmpty {
+                engine.setStyle(colors: cols, alpha: nil, sizes: nil, animate: false)
+                engine.setSelectionMarks(selection)
+            } else { recolor(animate: false) }
+            aheadColors = nil
+            aheadStage = 2
+        case 2:
+            relabel()
+            aheadStage = 3
+        default:
+            aheadStage = nil
+            syncEnd(true)
+            return
+        }
+        aheadStep()
+    }
+    private func finishAhead() {
+        guard let stage = aheadStage else { return }
+        aheadStage = nil; aheadColors = nil
+        guard let sp = spaceData, let engine else { return }
+        if revision != library.revision { revision = -1; sync(); return }   // the library changed meanwhile: a full first sync
+        if stage <= 0 {
+            engine.setPositions(x: sp.x, y: sp.y, xyz: sp.xyz, animate: false)
+            if threeD && !engine.set3D(true, animate: false) { threeD = false }
+        }
+        if stage <= 1 { recolor(animate: false) }
+        if stage <= 2 { relabel() }
+        syncEnd(true)
+    }
+
     private func rebuildTaxonomy() {
         selectionClustersCache = nil
-        let names = ClusterNames.make(library, space: space, familyNames: familyNames[space] ?? [:],
+        let key = taxonomyKey()
+        let names: ClusterNames
+        if let p = preparedNames, p.key == key { names = p.names } else {
+            names = ClusterNames.make(library, space: space, familyNames: familyNames[space] ?? [:],
                                       clusterNames: clusterNames[space] ?? [:], region: MapStr.region)
+        }
+        preparedNames = nil
         taxonomy = MapTaxonomy(names: names, clusters: library.clusters[space] ?? [])
+    }
+
+    // [aksearch] The first sync names every region (ClusterNames over every track: ~13 ms on the main thread, in the
+    // first show's frame). Built ahead while the screen is hidden: the names are worked out off the main thread and
+    // the first sync picks them up if nothing they depend on changed meanwhile.
+    @ObservationIgnored private var preparedNames: (key: String, names: ClusterNames)?
+    @ObservationIgnored private var preparing = false
+    private func taxonomyKey() -> String {
+        "\(library.revision)|\(space)|\(TrackGenres.shared.revision)|\(MapStr.region)|\(familyNames[space] ?? [:])|\(clusterNames[space] ?? [:])"
+    }
+    func prepareAhead() {
+        guard library.state.isLoaded, revision != library.revision, !preparing else { return }
+        if library.spaces[space] == nil { space = library.spaces[library.defaultSpace] != nil ? library.defaultSpace : library.spaceList.first?.key ?? space }
+        let genres = TrackGenres.shared
+        genres.ensure(library)
+        let key = taxonomyKey()
+        let clusters = library.clusters[space] ?? [], families = library.families[space] ?? []
+        let trackClusters = library.spaces[space]?.c ?? [], tracks = library.tracks, byID = genres.byID
+        let fam = familyNames[space] ?? [:], cl = clusterNames[space] ?? [:], region = MapStr.region
+        preparing = true
+        nonisolated(unsafe) weak var me = self   // only touched back on the main thread
+        DispatchQueue.global(qos: .utility).async {
+            let names = ClusterNames(clusters: clusters, families: families, trackClusters: trackClusters,
+                                     trackGenres: tracks.map { byID[$0.id] }, familyNames: fam, clusterNames: cl, region: region)
+            // Back on the main run loop in common modes (a main-queue hop waits out nested run loops and tracking).
+            RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated {
+                guard let self = me else { return }
+                self.preparing = false
+                guard self.taxonomyKey() == key else { self.prepareAhead(); return }   // genres arrived meanwhile: again
+                self.preparedNames = (key, names)
+                // The rest of the first sync (positions, colours, labels) as an idle step, while still hidden.
+                Prewarm.next("map sync start") { [weak self] in self?.syncAhead() }
+            }
+            }
+        }
     }
 
     /// Track genres arrived (or the language changed): rename the regions.
     func namesChanged() {
-        guard revision >= 0 else { return }
+        guard revision >= 0 else { prepareAhead(); return }
         applyNames()
     }
 

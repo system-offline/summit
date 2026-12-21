@@ -279,7 +279,7 @@ public struct TrackTable: NSViewRepresentable {
             if c != .liked { col.sortDescriptorPrototype = NSSortDescriptor(key: c.rawValue, ascending: true) }
             table.addTableColumn(col)
         }
-        if let autosaveName { table.autosaveName = "TrackTable.\(autosaveName)"; table.autosaveTableColumns = true }
+        if let autosaveName { TrackColumnPrefs.attach(table, name: autosaveName) }
 
         let scroll = FitScrollView()
         scroll.documentView = table
@@ -293,6 +293,13 @@ public struct TrackTable: NSViewRepresentable {
         scroll.contentView.backgroundColor = NSTokens.bg
         scroll.appearance = NSAppearance(named: .darkAqua)
         coordinator.table = table
+        FastRowPrefetch.attach(table) { [weak coordinator] row in coordinator?.cells(row) ?? [] }   // [aklib]
+        // [aklib] Column widths set by the fit (sizeToFit) / restore don't always pass through tile(): redraw the rows' text.
+        for n in [NSTableView.columnDidResizeNotification, NSTableView.columnDidMoveNotification] {
+            NotificationCenter.default.addObserver(forName: n, object: table, queue: nil) { [weak table] _ in
+                MainActor.assumeIsolated { if let table { FastRowView.invalidate(table) } }
+            }
+        }
         coordinator.update(coordinator.parent, force: true)
         return scroll
     }
@@ -477,19 +484,27 @@ public struct TrackTable: NSViewRepresentable {
             let t = rows[row]
             let playing = t.id == parent.playingID
             if c == .liked {
-                let id = NSUserInterfaceItemIdentifier("like")
-                let b = (tableView.makeView(withIdentifier: id, owner: nil) as? LikeCell) ?? TrackCellPool.like()
-                b.configure(liked: t.liked) { [weak self] in
-                    guard let self, let t = self.rows.first(where: { $0.id == t.id }) else { return }
-                    self.parent.onToggleLike?(t)
+                // [aklib] The heart is drawn by the row (IceRowView.heart) and clicked through the table
+                // (IceTableView.mouseDown): a LikeCell was 3 layers per row (cell, button, image view), none opaque —
+                // most of what a scroll committed.
+                if let rv = tableView.rowView(atRow: row, makeIfNecessary: false) as? IceRowView, rv.cellsRow != row || rv.cellsToken != cellsToken {
+                    fillCells(rv, row: row)
                 }
-                return b
+                return nil
             }
             if c == .tags {   // [tagui]
                 let id = NSUserInterfaceItemIdentifier("tags")
                 let v = (tableView.makeView(withIdentifier: id, owner: nil) as? TagChipsCell) ?? TagChipsCell(identifier: id)
                 v.set(t.id)
                 return v
+            }
+            // [aklib] Text is drawn by the row in one pass (FastRowView); only a title with marks (playing, lights,
+            // stems, pair) keeps its label view.
+            if !(c == .title && Self.marked(t, playing: playing)) {
+                if let rv = tableView.rowView(atRow: row, makeIfNecessary: false) as? IceRowView, rv.cellsRow != row || rv.cellsToken != cellsToken {
+                    fillCells(rv, row: row)
+                }
+                return nil
             }
             let id = NSUserInterfaceItemIdentifier(c.numeric || c == .key || c == .format ? "num" : "text")
             let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? TextCell) ?? TrackCellPool.text(numeric: id.rawValue == "num")
@@ -517,7 +532,59 @@ public struct TrackTable: NSViewRepresentable {
             let id = NSUserInterfaceItemIdentifier("row")
             let v = (tableView.makeView(withIdentifier: id, owner: nil) as? IceRowView) ?? TrackCellPool.row()
             v.playing = rows.indices.contains(row) && rows[row].id == parent.playingID
+            fillCells(v, row: row)
             return v
+        }
+
+        /// [aklib] Bumped when what rows show changes (reloads): a row view's cells are recomputed once per token.
+        var cellsToken = 0
+        @MainActor static func marked(_ t: Track, playing: Bool) -> Bool {
+            playing || TrackBadges.hasLights(t.id) || TrackBadges.stems(t.id) != nil || TrackBadges.pair(t.id) != nil
+        }
+        /// [aklib] The heart of `row` was clicked: like / unlike (as LikeCell's button did).
+        func toggleLike(row: Int) {
+            guard rows.indices.contains(row) else { return }
+            parent.onToggleLike?(rows[row])
+        }
+        /// The row's text cells (FastRowView), as TextCell showed them.
+        func cells(_ row: Int) -> [FastRowView.Cell] {
+            guard let table, rows.indices.contains(row) else { return [] }
+            let t = rows[row]
+            let playing = t.id == parent.playingID
+            let markedTitle = Self.marked(t, playing: playing)
+            var out: [FastRowView.Cell] = []
+            for col in table.tableColumns {
+                guard let c = TrackColumn(rawValue: col.identifier.rawValue), c != .tags else { continue }
+                if c == .liked {   // no text: the column's tooltip (the heart itself is drawn by the row)
+                    out.append(FastRowView.Cell(column: col.identifier, text: "", font: TextCell.bodyFont, color: NSTokens.faint, tip: t.liked ? "Unlike" : "Like"))
+                    continue
+                }
+                if c == .title && markedTitle { continue }
+                let s: String
+                switch c {
+                case .index: s = String(row + 1)
+                case .title: s = t.title
+                case .artist: s = t.artist
+                case .album: s = TrackColumn.isUnknownAlbum(t.album) ? "–" : t.album
+                case .bpm: s = t.bpm.map(String.init) ?? ""
+                case .key: s = t.key ?? ""
+                case .time: s = t.durationText
+                case .added: s = t.added > 0 ? TextCell.date.string(from: Date(timeIntervalSince1970: Double(t.added))) : ""
+                case .format: s = t.ext.uppercased()
+                case .liked, .tags: s = ""
+                }
+                let num = c.numeric || c == .key || c == .format
+                let faintDash = c == .album && s == "–"
+                let color = playing ? (c == .title ? NSTokens.hi : NSTokens.tube) : (c == .title ? NSTokens.text : faintDash ? NSTokens.faint : NSTokens.muted)
+                out.append(FastRowView.Cell(column: col.identifier, text: s, font: num ? TextCell.monoFont : TextCell.bodyFont, color: color, right: num, textInset: 0))   // TextCell: text 8 pt in (the label frame already carries its 2 pt)
+            }
+            return out
+        }
+        func fillCells(_ v: IceRowView, row: Int) {
+            v.cells = cells(row)
+            v.heart = rows.indices.contains(row) ? rows[row].liked : nil
+            v.cellsRow = row
+            v.cellsToken = cellsToken
         }
 
         public func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
@@ -699,6 +766,21 @@ extension TrackMenuItem {
         cache[name] = i
         return i
     }
+    /// [aklib] Every symbol the track menu uses, looked up (CoreUI asset catalog) and drawn once at idle: the first
+    /// right-click spent ~22 ms in CUICatalog lookups. Call from the idle scheduler; true while more is to do.
+    /// The app's track menu (Summit/Shell/TrackMenu.swift) symbols.
+    public static var names: [String] = ["play", "minus.circle", "tag", "tag.slash", "arrow.up.and.down.text.horizontal", "circle.hexagongrid", "clock.arrow.circlepath", "doc.on.doc", "ear", "folder", "heart.slash", "heart", "info.circle", "metronome", "play.fill", "plus", "point.3.connected.trianglepath.dotted", "text.append", "text.badge.plus", "text.line.first.and.arrowtriangle.forward", "waveform.path.ecg"]
+    private static var warmed = 0
+    public static func warmStep() -> Bool {
+        let end = min(names.count, warmed + 6)
+        for n in names[warmed..<end] {
+            guard let i = image(n) else { continue }
+            var r = NSRect(x: 0, y: 0, width: 16, height: 16)
+            _ = i.cgImage(forProposedRect: &r, context: nil, hints: nil)   // resolves the symbol's representation
+        }
+        warmed = end
+        return warmed < names.count
+    }
 }
 
 /// [menus] A submenu whose items are made when it is first shown (or first read), then kept for this open.
@@ -718,7 +800,37 @@ public final class LazyItemsMenu: NSMenu, NSMenuDelegate {
         guard let p = pending else { return }
         pending = nil
         MenuProbe.filled += 1
-        for i in p { super.addItem(TrackMenuItem.nsMenuItem(i)) }
+        // [aklib] The same entries as the last open (Add to playlist ▸ every playlist, Add Tag ▸ every tag): the
+        // NSMenuItems made then are moved here with this open's actions; only a changed list is made again
+        // (hundreds of NSMenuItems per open cost ~18 ms on a right-click with every submenu filled).
+        let key = title + "\u{1}" + p.map(Self.signature).joined(separator: "\u{2}")
+        if let c = Self.cache[key], c.items.count == p.count {
+            c.owner?.removeAllItems()
+            for (m, i) in zip(c.items, p) {
+                switch i {
+                case let .action(_, _, _, _, run): (m as? ClosureMenuItem)?.run = run
+                case let .submenu(title, _, items): m.submenu = LazyItemsMenu(title: title, items: items)
+                case .divider: break
+                }
+            }
+            super.items = c.items
+            Self.cache[key] = (c.items, self)
+            return
+        }
+        let made = p.map { TrackMenuItem.nsMenuItem($0) }
+        super.items = made
+        if p.count >= 8 {
+            if Self.cache.count > 16 { Self.cache.removeAll() }
+            Self.cache[key] = (made, self)
+        }
+    }
+    @MainActor private static var cache: [String: (items: [NSMenuItem], owner: LazyItemsMenu?)] = [:]
+    private static func signature(_ i: TrackMenuItem) -> String {
+        switch i {
+        case .divider: return "-"
+        case let .action(title, symbol, key, enabled, _): return "a\(title)|\(symbol ?? "")|\(key ?? "")|\(enabled)"
+        case let .submenu(title, symbol, items): return "s\(title)|\(symbol ?? "")|\(items.count)"
+        }
     }
     public func menuNeedsUpdate(_ menu: NSMenu) { MainActor.assumeIsolated { fill() } }
     public override var numberOfItems: Int { MainActor.assumeIsolated { fill() }; return super.numberOfItems }
@@ -731,7 +843,7 @@ public final class LazyItemsMenu: NSMenu, NSMenuDelegate {
 
 /// An NSMenuItem that runs a closure.
 public final class ClosureMenuItem: NSMenuItem {
-    let run: @MainActor () -> Void
+    var run: @MainActor () -> Void
     public init(title: String, key: String = "", action: @escaping @MainActor () -> Void) {
         run = action
         super.init(title: title, action: #selector(fire), keyEquivalent: key)
@@ -785,7 +897,10 @@ final class FitScrollView: NSScrollView {
         let total = t.tableColumns.filter { !$0.isHidden }.reduce(0) { $0 + $1.width }
         if abs(w - lastWidth) > 0.5 || abs(total - w) > 1 {
             lastWidth = w
+            // [aklib] Fitting is layout, not a user change: not saved (TrackColumnPrefs).
+            TrackColumnPrefs.fitting = true
             t.sizeToFit()
+            TrackColumnPrefs.fitting = false
         }
     }
 }
@@ -801,6 +916,52 @@ final class IceTableView: NSTableView {
         return menu
     }
     var menuOrClickedRow: Int { menuRow >= 0 ? menuRow : clickedRow }
+    /// [aklib] A click on a row's heart likes / unlikes it (the heart is drawn by the row; LikeCell's button took the
+    /// click the same way: no selection change).
+    override func mouseDown(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        let r = row(at: p)
+        if r >= 0, !e.modifierFlags.contains(.control), let v = rowView(atRow: r, makeIfNecessary: false) as? IceRowView,
+           v.heart != nil, let h = IceRowView.heartRect(self, row: v), h.contains(v.convert(p, from: self)) {
+            // Tracked like a button: darkened while the mouse is down inside, toggled on mouse-up inside.
+            v.heartPressed = true
+            var inside = true
+            while let ev = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+                inside = h.contains(v.convert(ev.locationInWindow, from: nil))
+                v.heartPressed = inside
+                if ev.type == .leftMouseUp { break }
+            }
+            v.heartPressed = false
+            if inside { coordinator?.toggleLike(row: r) }
+            return
+        }
+        super.mouseDown(with: e)
+    }
+    /// [aklib] Reloaded rows: their drawn text (FastRowView cells) is made again.
+    override func reloadData() {
+        coordinator?.cellsToken += 1
+        super.reloadData()
+    }
+    override func reloadData(forRowIndexes rows: IndexSet, columnIndexes columns: IndexSet) {
+        coordinator?.cellsToken += 1
+        super.reloadData(forRowIndexes: rows, columnIndexes: columns)
+        if let c = coordinator {
+            for r in rows { if let v = rowView(atRow: r, makeIfNecessary: false) as? IceRowView { c.fillCells(v, row: r) } }
+        }
+    }
+    /// Columns resized / moved / hidden: the rows redraw their text (no reload).
+    private var columnGeometry: [String] = []
+    override func tile() {
+        super.tile()
+        let g = tableColumns.map { "\($0.identifier.rawValue):\($0.isHidden ? -1 : $0.width)" }
+        if g != columnGeometry {
+            let order = g.map { $0.split(separator: ":").first.map(String.init) ?? "" } != columnGeometry.map { $0.split(separator: ":").first.map(String.init) ?? "" }
+            columnGeometry = g
+            if order, let c = coordinator { c.cellsToken += 1; enumerateAvailableRowViews { v, r in if let v = v as? IceRowView { c.fillCells(v, row: r) } } }
+            FastRowView.invalidate(self)
+            enumerateAvailableRowViews { v, _ in (v as? IceRowView)?.columnsChanged() }
+        }
+    }
     override func keyDown(with e: NSEvent) {
         switch e.keyCode {
         case 36, 76: coordinator?.activateSelection()            // Return / Enter
@@ -808,17 +969,128 @@ final class IceTableView: NSTableView {
         default: super.keyDown(with: e)
         }
     }
-    override func drawBackground(inClipRect clipRect: NSRect) {
-        NSTokens.bg.setFill()
-        clipRect.fill()
-    }
+    // [aklib] No drawBackground override: `backgroundColor` (NSTokens.bg) is then the table layer's colour; overriding it
+    // made the table paint its background into its layer for every strip a scroll uncovered (CPU raster in the commit).
 }
 
-final class IceRowView: NSTableRowView {
+/// Diagnostics (UI QA layer census): track-list row draws since launch.
+public enum TrackRowStats { public nonisolated(unsafe) static var draws = 0 }
+
+final class IceRowView: FastRowView {
     var playing = false { didSet { if playing != oldValue { needsDisplay = true } } }
+    /// [aklib] Which row / reload the cells were made for.
+    var cellsRow = -1
+    var cellsToken = -1
     /// [aklists] The row and its cells draw into ONE layer (one backing store per row instead of one per label):
     /// scrolling at speed spent most of each frame preparing and syncing a text layer per cell.
-    override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; canDrawSubviewsIntoLayer = true }
+    /// [aklib] Its text columns are drawn by FastRowView in one pass (no label view per cell).
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        lineBox = FastLabel.lineHeight(TextCell.bodyFont)
+        layer?.isOpaque = true   // [aklib] fills its bounds (background / selection): no blending in the commit
+    }
+    override var isOpaque: Bool { true }
+
+    /// [aklib] Liked state of the row's heart (nil: no heart), drawn where LikeCell's 20×20 button was.
+    var heart: Bool? { didSet { if heart != oldValue { needsDisplay = true; heartAX?.update(); tipsDirty = true; needsLayout = true } } }
+    /// The mouse is down inside the heart's box (drawn darkened, as LikeCell's button did while pressed).
+    var heartPressed = false { didSet { if heartPressed != oldValue { needsDisplay = true } } }
+    override func draw(_ dirtyRect: NSRect) {
+        TrackRowStats.draws &+= 1
+        super.draw(dirtyRect)
+        guard let heart, let table = superview as? NSTableView, let r = Self.heartRect(table, row: self) else { return }
+        guard r.intersects(dirtyRect), let img = heartPressed ? (heart ? Self.heartOnPressed : Self.heartOffPressed) : heart ? Self.heartOn : Self.heartOff else { return }
+        let s = img.size
+        img.draw(in: NSRect(x: r.minX + ((r.width - s.width) / 2).rounded(), y: r.minY + ((r.height - s.height) / 2).rounded(), width: s.width, height: s.height),
+                 from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+    /// The heart's 20×20 box in the row's coordinates (LikeCell centred its button in the Liked cell).
+    static func heartRect(_ table: NSTableView, row v: NSView) -> NSRect? {
+        let col = table.column(withIdentifier: NSUserInterfaceItemIdentifier(TrackColumn.liked.rawValue))
+        guard col >= 0, !table.tableColumns[col].isHidden else { return nil }
+        let r = table.row(for: v)
+        guard r >= 0 else { return nil }
+        let cell = table.frameOfCell(atColumn: col, row: r)
+        let rowRect = table.rect(ofRow: r)
+        let x = cell.minX + (cell.width - 20) / 2, y = cell.minY - rowRect.minY + (cell.height - 20) / 2
+        return NSRect(x: x, y: y, width: 20, height: 20)
+    }
+    /// LikeCell's images in its tints (heart.fill in the sign colour, heart in faint 60 %).
+    static let heartOn: NSImage? = tinted(LikeCell.on, NSTokens.sign)
+    static let heartOff: NSImage? = tinted(LikeCell.off, NSTokens.faint.withAlphaComponent(0.6))
+    /// Pressed: NSButton's highlight darkens the image (about a third toward black).
+    static let heartOnPressed: NSImage? = tinted(LikeCell.on, NSTokens.sign.blended(withFraction: 0.33, of: .black) ?? NSTokens.sign)
+    static let heartOffPressed: NSImage? = tinted(LikeCell.off, (NSTokens.faint.blended(withFraction: 0.33, of: .black) ?? NSTokens.faint).withAlphaComponent(0.6))
+
+    // MARK: heart tooltip (its box only) and accessibility (a button per row)
+
+    private var tipsDirty = true
+    private var tipRect: NSRect = .null
+    override func layout() {
+        super.layout()   // FastRowView: a whole-row tooltip rect when the size changed
+        guard let table = superview as? NSTableView else { return }
+        let r = heart == nil ? .null : (Self.heartRect(table, row: self) ?? .null)
+        if tipsDirty || r != tipRect || toolTipsReset {
+            tipsDirty = false; tipRect = r; toolTipsReset = false
+            // The row's cells carry no tips except the Liked column's: the heart's box is the only tooltip rect.
+            removeAllToolTips()
+            if !r.isNull { addToolTip(r, owner: self, userData: nil) }
+        }
+    }
+    private var toolTipsReset = false
+    override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { toolTipsReset = true }
+        super.setFrameSize(newSize)
+    }
+    /// Columns moved / resized: the heart's box moved.
+    func columnsChanged() { tipsDirty = true; needsLayout = true }
+
+    private var heartAX: HeartAX?
+    override func accessibilityChildren() -> [Any]? {
+        var kids = super.accessibilityChildren() ?? []
+        if heart != nil {
+            if heartAX == nil { heartAX = HeartAX(row: self) }
+            heartAX?.update()
+            kids.insert(heartAX!, at: 0)
+        }
+        return kids
+    }
+    func pressHeart() {
+        guard let table = superview as? IceTableView else { return }
+        let r = table.row(for: self)
+        if r >= 0 { table.coordinator?.toggleLike(row: r) }
+    }
+    /// The drawn heart as an accessibility button ("Like" / "Unlike"; press toggles), as LikeCell's NSButton was.
+    final class HeartAX: NSAccessibilityElement {
+        weak var row: IceRowView?
+        @MainActor init(row: IceRowView) {
+            self.row = row
+            super.init()
+            setAccessibilityParent(row)
+            setAccessibilityRole(.button)
+        }
+        @MainActor func update() { setAccessibilityLabel(row?.heart == true ? "Unlike" : "Like") }
+        override func accessibilityFrameInParentSpace() -> NSRect {
+            MainActor.assumeIsolated {
+                guard let row, let t = row.superview as? NSTableView else { return .zero }
+                return IceRowView.heartRect(t, row: row) ?? .zero
+            }
+        }
+        override func accessibilityPerformPress() -> Bool {
+            MainActor.assumeIsolated { row?.pressHeart() }
+            return true
+        }
+        override func isAccessibilityEnabled() -> Bool { true }
+    }
+    private static func tinted(_ img: NSImage?, _ c: NSColor) -> NSImage? {
+        guard let img else { return nil }
+        return NSImage(size: img.size, flipped: false) { r in
+            img.draw(in: r)
+            c.set()
+            r.fill(using: .sourceAtop)
+            return true
+        }
+    }
     required init?(coder: NSCoder) { fatalError() }
     override var isEmphasized: Bool { get { false } set {} }
     override func drawBackground(in dirtyRect: NSRect) {
@@ -910,6 +1182,7 @@ final class LikeCell: NSTableCellView {
         button.isBordered = false
         button.bezelStyle = .regularSquare
         button.imagePosition = .imageOnly
+        button.title = ""   // [aklib] NSButton() is titled "Button": every tooltip / alignment query measured that text
         button.target = self
         button.action = #selector(toggle)
         addSubview(button)
@@ -921,10 +1194,14 @@ final class LikeCell: NSTableCellView {
     }
     func configure(liked: Bool, onToggle: @escaping () -> Void) {
         self.onToggle = onToggle
+        // [aklib] Only what changed: a tooltip set re-registers a tracking rect (alignment metrics of the button).
+        guard liked != state else { return }
+        state = liked
         button.image = liked ? Self.on : Self.off
         button.contentTintColor = liked ? NSTokens.sign : NSTokens.faint.withAlphaComponent(0.6)
         button.toolTip = liked ? "Unlike" : "Like"
     }
+    private var state: Bool?
     @objc func toggle() { onToggle?() }
     static let cfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
     static let on = NSImage(systemSymbolName: "heart.fill", accessibilityDescription: "Unlike")?.withSymbolConfiguration(cfg)
@@ -1090,5 +1367,52 @@ struct SummitContextMenuCatcher: NSViewRepresentable {
         if let l = row?.layer { CATransaction.begin(); CATransaction.setDisableActions(true); l.borderWidth = 0; CATransaction.commit() }
         row = nil
         let e = ended; ended = nil; e?()
+    }
+}
+
+/// [aklib] Column widths / order per table, saved in the fast-prefs suite when the user resizes or moves a column.
+/// AppKit's own autosave wrote UserDefaults.standard on every `sizeToFit` (each layout at a new width, rows appearing
+/// while scrolling, a first visit): every defaults observer in the app re-ran (~60 ms on a first Liked visit, frames
+/// dropped mid-scroll). AppKit's saved layout is read once, when a table has no saved layout of its own yet.
+@MainActor public enum TrackColumnPrefs {
+    static let store = UserDefaults(suiteName: (Bundle.main.bundleIdentifier ?? "summit") + ".fastprefs") ?? .standard
+    static var fitting = false
+    private static var observers: [ObjectIdentifier: [NSObjectProtocol]] = [:]
+    static func key(_ name: String) -> String { "tracks.columns.\(name)" }
+
+    static func attach(_ t: NSTableView, name: String) {
+        if store.dictionary(forKey: key(name)) == nil {
+            // Migration: AppKit's autosaved layout (standard defaults), read once, then never written again.
+            t.autosaveName = "TrackTable.\(name)"
+            t.autosaveTableColumns = true
+            t.autosaveTableColumns = false
+            t.autosaveName = nil
+        } else {
+            restore(t, name)
+        }
+        let nc = NotificationCenter.default
+        let save: @Sendable (Notification) -> Void = { [weak t] _ in
+            MainActor.assumeIsolated { if let t, !fitting, !restoring { TrackColumnPrefs.save(t, name) } }
+        }
+        observers[ObjectIdentifier(t)] = [
+            nc.addObserver(forName: NSTableView.columnDidResizeNotification, object: t, queue: nil, using: save),
+            nc.addObserver(forName: NSTableView.columnDidMoveNotification, object: t, queue: nil, using: save),
+        ]
+    }
+    private static var restoring = false
+    static func restore(_ t: NSTableView, _ name: String) {
+        guard let d = store.dictionary(forKey: key(name)) else { return }
+        restoring = true; defer { restoring = false }
+        let widths = d["widths"] as? [String: Double] ?? [:]
+        for (id, w) in widths { t.tableColumn(withIdentifier: .init(id))?.width = w }
+        for (i, id) in (d["order"] as? [String] ?? []).enumerated() where i < t.numberOfColumns {
+            let cur = t.column(withIdentifier: .init(id))
+            if cur >= 0, cur != i { t.moveColumn(cur, toColumn: i) }
+        }
+    }
+    static func save(_ t: NSTableView, _ name: String) {
+        let cols = t.tableColumns
+        store.set(["order": cols.map(\.identifier.rawValue),
+                   "widths": Dictionary(uniqueKeysWithValues: cols.map { ($0.identifier.rawValue, Double($0.width)) })], forKey: key(name))
     }
 }

@@ -67,9 +67,11 @@ final class ZLProbe: NSObject {
         let o = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { [weak self] _, a in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                let c0 = ZLProbe.threadCPU()
+                defer { ZLDriver.ownCPU += ZLProbe.threadCPU() - c0 }
                 let now = CACurrentMediaTime()
-                if a == .afterWaiting { self.passStart = now } else {
-                    self.drainedAt = now
+                if a == .afterWaiting { self.passStart = now; self.wokeAt = now } else {
+                    self.drainedAt = now; self.sleptAt = now
                     if self.passStart > 0 { self.passes.append((self.passStart, (now - self.passStart) * 1000)); self.passStart = 0 }
                 }
             }
@@ -78,6 +80,7 @@ final class ZLProbe: NSObject {
         CFRunLoopAddObserver(CFRunLoopGetMain(), o, .commonModes)
         lastCPU = Self.threadCPU()
         if hidden {
+            startTrace()
             hiddenWindow = view.window
             let t = Timer(timeInterval: period, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.hiddenTick() } }
             t.tolerance = 0
@@ -91,18 +94,90 @@ final class ZLProbe: NSObject {
         link = l
     }
 
+    /// [aklower] SUMMIT_ZEROLAG_TRACE=1: every run-loop activity (any mode) and event dispatch, printed around each frame
+    /// gap over the gate, so a long frame shows whether main was busy, asleep or waiting in another mode.
+    static let traceOn = ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_TRACE"] != nil
+    nonisolated(unsafe) static var trace: [(t: Double, what: String, cpu: Double)] = []
+    private var traceObserver: CFRunLoopObserver?
+    private var monitor: Any?
+    private var lastTick = 0.0
+    static func note(_ s: String) { if traceOn { trace.append((CACurrentMediaTime(), s, threadCPU())) } }
+    private func startTrace() {
+        guard Self.traceOn else { return }
+        let o = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.allActivities.rawValue, true, -1_000_000) { _, a in
+            let m = CFRunLoopCopyCurrentMode(CFRunLoopGetMain()).map { $0.rawValue as String } ?? "?"
+            let n: String
+            switch a {
+            case .entry: n = "entry"; case .beforeTimers: n = "timers"; case .beforeSources: n = "sources"
+            case .beforeWaiting: n = "sleep"; case .afterWaiting: n = "wake"; case .exit: n = "exit"; default: n = "?"
+            }
+            ZLProbe.note("\(n) \(m == "kCFRunLoopDefaultMode" ? "default" : m == "NSEventTrackingRunLoopMode" ? "tracking" : m)")
+        }
+        traceObserver = o
+        // Every mode the main run loop runs in, not only the common ones: a private-mode wait shows up too.
+        CFRunLoopAddObserver(CFRunLoopGetMain(), o, .commonModes)
+        for m in ["kCFRunLoopDefaultMode", "NSEventTrackingRunLoopMode", "NSModalPanelRunLoopMode", "com.apple.TSMRunLoopMode",
+                  "NSTextInputContextRunLoopMode", "_kCFRunLoopRunModeNotFound"] where !["kCFRunLoopDefaultMode", "NSEventTrackingRunLoopMode", "NSModalPanelRunLoopMode"].contains(m) {
+            CFRunLoopAddObserver(CFRunLoopGetMain(), o, CFRunLoopMode(rawValue: m as CFString))
+        }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .leftMouseDown, .leftMouseUp]) { e in
+            ZLProbe.note("event \(e.type.rawValue)\(e.type == .keyDown || e.type == .keyUp ? " " + (e.characters ?? "") : "")"); return e
+        }
+    }
+    private func traceGap(_ now: Double) {
+        guard Self.traceOn, lastTick > 0, (now - lastTick) * 1000 > 12.3 else { return }
+        var out = String(format: "zerolag trace: frame gap %.1f ms\n", (now - lastTick) * 1000)
+        var prev = lastTick, pc = Self.trace.last { $0.t <= lastTick }?.cpu ?? 0
+        for e in Self.trace where e.t >= lastTick - 0.002 && e.t <= now {
+            out += String(format: "  +%6.2f ms (dt %5.2f, cpu %5.2f) %@\n", (e.t - lastTick) * 1000, (e.t - prev) * 1000, (e.cpu - pc) * 1000, e.what)
+            prev = e.t; pc = e.cpu
+        }
+        out += String(format: "  +%6.2f ms (dt %5.2f, cpu %5.2f) this tick\n", (now - lastTick) * 1000, (now - prev) * 1000, (Self.threadCPU() - pc) * 1000)
+        print(out)
+    }
+
+    /// [aklower] The main thread's last sleep (run loop waiting) and wake, for the idle-late tick rule below.
+    private var sleptAt = 0.0, wokeAt = 0.0
+    /// Ticks that fired late only because the OS woke the idle main thread late (not the app's time): counted.
+    private(set) var idleLate = 0
+    /// SUMMIT_ZEROLAG_STRICT=1: every late tick counts in full (the old rule), for A/B.
+    static let strictTicks = ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_STRICT"] != nil
+
     private func hiddenTick() {
         let now = CACurrentMediaTime()
+        traceGap(now)
+        // [aklower] The 120 Hz timer is the harness's stand-in for the display: when the main thread slept through the
+        // frame deadline (idle, nothing to do) and the OS woke it late for this tick, the app wasn't late: AppKit commits
+        // its frame when the run loop goes to sleep, and the render server's vsync doesn't wait on an idle app. The frame
+        // counts at the deadline (or when the main thread went idle, if later), plus this tick's own drawing. A tick
+        // late because the main thread was busy still counts in full.
+        let deadline = lastTick + period
+        var presentAt = now
+        if !Self.strictTicks, lastTick > 0, now - deadline > period * 0.25, wokeAt > sleptAt, sleptAt < now, now - wokeAt < 0.001, wokeAt > deadline {
+            presentAt = max(deadline, sleptAt)
+            idleLate += 1
+            if Self.traceOn { Self.note(String(format: "idle-late tick: slept %.2f ms before the deadline, woke %.2f ms after", (deadline - sleptAt) * 1000, (wokeAt - deadline) * 1000)) }
+        }
+        if Self.traceOn, lastTick > 0, now - deadline > period * 0.5 {
+            print(String(format: "zerolag late tick %.2f ms: slept %.2f woke %.2f (rel. deadline), now-woke %.3f, idleLate %@", (now - lastTick) * 1000,
+                         (sleptAt - deadline) * 1000, (wokeAt - deadline) * 1000, (now - wokeAt) * 1000, presentAt < now ? "yes" : "no"))
+        }
+        lastTick = now
+        if Self.traceOn, Self.trace.count > 20_000 { Self.trace.removeFirst(10_000) }
         let cpu = Self.threadCPU()
         ticks.append((now, (cpu - lastCPU) * 1000))
         let inputs = pending.filter { $0 < drainedAt }
         pending.removeAll { $0 < drainedAt }
-        hiddenWindow?.displayIfNeeded()
+        let d0 = Self.threadCPU()
+        ZLDriver.ownCPU += d0 - cpu
+        hiddenWindow?.displayIfNeeded()   // the app's frame (what AppKit does for a visible window)
         CATransaction.flush()
+        if Self.traceOn { Self.note(String(format: "frame (display+flush %.2f ms)", (CACurrentMediaTime() - now) * 1000)) }
         let end = CACurrentMediaTime()
         lastCPU = Self.threadCPU()
-        for p in inputs { frameLatency.append((p, end)) }
-        lock.withLock { _presented.append(Sample(tick: now, at: now)) }
+        let at = presentAt + (end - now)   // the frame's own drawing (display + flush) on top
+        for p in inputs { frameLatency.append((p, min(end, at))) }
+        lock.withLock { _presented.append(Sample(tick: now, at: min(now, at))) }
     }
 
     func stop() {
@@ -209,23 +284,47 @@ final class ZLDriver {
     private var queue: [(at: Double, make: () -> NSEvent?)] = []
     private var timer: Timer?
     /// Called every timer tick (1 ms) while set: the menu script.
-    var onTick: (() -> Void)?
     var busy: Bool { !queue.isEmpty || onTick != nil }
     private var eventNumber = 1
 
+    /// [aklower] The harness's own main-thread time (driver posts, menu script ticks), for its self-check.
+    static var ownCPU = 0.0
+    /// Old behaviour (a 1 ms polling timer: 8 extra run-loop passes a frame): SUMMIT_ZEROLAG_OLDHARNESS=1.
+    static let polling = ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_OLDHARNESS"] != nil
+    var onTick: (() -> Void)? { didSet { reschedule() } }
+
     init(window: NSWindow, probe: ZLProbe) {
         self.window = window; self.probe = probe
-        let t = Timer(timeInterval: 0.001, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.fire() } }
+        if Self.polling {
+            let t = Timer(timeInterval: 0.001, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.fire() } }
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
+        }
+    }
+    func stop() { timer?.invalidate(); timer = nil; stopped = true }
+    private var stopped = false
+
+    /// [aklower] Wake the main run loop only when something is due: a one-shot timer at the next event's time (the
+    /// 1 ms poll while the menu script runs: it reacts to the menu between keys).
+    private func reschedule() {
+        guard !Self.polling, !stopped else { return }
+        timer?.invalidate(); timer = nil
+        let next: Double? = onTick != nil ? CACurrentMediaTime() + 0.001 : queue.first?.at
+        guard let next else { return }
+        let t = Timer(fire: Date(timeIntervalSinceNow: max(0, next - CACurrentMediaTime())), interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.fire() }
+        }
+        t.tolerance = 0
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
-    func stop() { timer?.invalidate(); timer = nil }
 
     /// `events`: (seconds from now, event maker). The maker runs at post time (fresh timestamp / location).
     func schedule(_ events: [(Double, () -> NSEvent?)]) {
         let now = CACurrentMediaTime()
         queue += events.map { (now + $0.0, $0.1) }
         queue.sort { $0.at < $1.at }
+        reschedule()
     }
 
     func post(_ e: NSEvent) {
@@ -234,12 +333,20 @@ final class ZLDriver {
     }
 
     private func fire() {
+        let c0 = ZLProbe.threadCPU()
         let now = CACurrentMediaTime()
+        // The event makers are the scenario's own actions (a click, a driven scroll step): not harness time.
+        var app = 0.0
         while let f = queue.first, f.at <= now {
             queue.removeFirst()
-            if let e = f.make() { post(e) }
+            let a0 = ZLProbe.threadCPU()
+            let e = f.make()
+            if let e { post(e) }
+            app += ZLProbe.threadCPU() - a0
         }
         onTick?()
+        Self.ownCPU += ZLProbe.threadCPU() - c0 - app
+        reschedule()
     }
 
     // MARK: event makers (window coordinates, top-left origin like the anchors)
@@ -444,7 +551,7 @@ final class ZLMenuScript {
         guard let e = driver.key(.keyDown, k) else { return }
         pendingKey = (now, kind, menu, menu.highlightedItem)
         lastKey = now
-        ZLMenuWatchdog.touch()
+        UIQAMenuWatchdog.touch()   // the walk's keys count as activity
         keys += 1
         if Self.debug { print("[zerolag-menu] key \(kind) depth \(stack.count) items \(menu.items.count) hl \(menu.highlightedItem?.title ?? "-")") }
         NSApp.postEvent(e, atStart: false)
@@ -522,54 +629,3 @@ final class ZLMenuScript {
     }
 }
 
-/// [aklower] No menu can hang the run: every menu that starts tracking (a pop-up, a pull-down's `popUp`, a context
-/// menu, opened by a scenario on purpose or by a stray click) is cancelled when nothing has happened in it for
-/// `timeout` seconds — the menu script's keys and every begin / end of tracking count as activity. A common-mode
-/// timer, so it fires inside the menu's own tracking loop. Each cancel is recorded (`cancelled`): the run fails.
-@MainActor
-final class ZLMenuWatchdog {
-    static var current: ZLMenuWatchdog?
-    let timeout: Double
-    private(set) var cancelled: [String] = []
-    private var tracking: [NSMenu] = []
-    private var last = CACurrentMediaTime()
-    private var timer: Timer?
-    private var tokens: [NSObjectProtocol] = []
-
-    init(timeout: Double = 2) { self.timeout = timeout }
-
-    func start() {
-        Self.current = self
-        let nc = NotificationCenter.default
-        tokens.append(nc.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { [weak self] n in
-            MainActor.assumeIsolated { if let m = n.object as? NSMenu { self?.tracking.append(m) }; self?.touch() }
-        })
-        tokens.append(nc.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil) { [weak self] n in
-            MainActor.assumeIsolated { if let m = n.object as? NSMenu { self?.tracking.removeAll { $0 === m } }; self?.touch() }
-        })
-        let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.check() } }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
-    }
-
-    func stop() {
-        timer?.invalidate(); timer = nil
-        for t in tokens { NotificationCenter.default.removeObserver(t) }
-        tokens = []
-        if Self.current === self { Self.current = nil }
-    }
-
-    /// Something happened in the open menu (a key, a submenu).
-    func touch() { last = CACurrentMediaTime() }
-    static func touch() { current?.touch() }
-
-    private func check() {
-        guard let root = tracking.first, CACurrentMediaTime() - last > timeout else { return }
-        let what = root.items.prefix(3).map(\.title).joined(separator: ", ")
-        cancelled.append(String(format: "menu [%@…] (%d items) still open with no activity for %.0f s: cancelled", what, root.items.count, timeout))
-        print("zerolag: \(cancelled.last!)")
-        for m in tracking.reversed() { m.cancelTrackingWithoutAnimation() }
-        tracking.removeAll()
-        touch()
-    }
-}

@@ -113,7 +113,6 @@ enum PLTreeItem: Hashable {
 
 final class PLTreeTable: NSTableView {
     weak var coordinator: PLTreeCoordinator?
-    override func drawBackground(inClipRect clipRect: NSRect) { NSTokens.panel.setFill(); clipRect.fill() }
     override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool { true }
     override func keyDown(with e: NSEvent) {
         if e.keyCode == 36 || e.keyCode == 76, let c = coordinator, clickedOrSelected >= 0 {   // Return: rename
@@ -167,7 +166,10 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
         guard let r = pendingCenter, let table, let clip = table.enclosingScrollView?.contentView, clip.bounds.height > 0, r < items.count else { return }
         pendingCenter = nil
         let rect = table.rect(ofRow: r)
-        let y = max(0, min(rect.midY - clip.bounds.height / 2, table.frame.height - clip.bounds.height))
+        let y0 = max(0, min(rect.midY - clip.bounds.height / 2, table.frame.height - clip.bounds.height))
+        // On a whole device pixel: rows drawn at a quarter-point scroll keep that offset baked in after the next scroll.
+        let scale = table.window?.backingScaleFactor ?? 2
+        let y = (y0 * scale).rounded() / scale
         clip.scroll(to: NSPoint(x: 0, y: y)); table.enclosingScrollView?.reflectScrolledClipView(clip)
     }
     /// The row a drag is over (lit up by its row view).
@@ -660,22 +662,27 @@ final class PLTreeRowView: FastRowView {
 final class PLTreeCell: NSTableCellView {
     static let id = NSUserInterfaceItemIdentifier("pl.cell")
     weak var coordinator: PLTreeCoordinator?
-    let chevron = NSImageView()
-    let icon = NSImageView()
-    let art = CALayer()
-    let artBox = NSView()
+    // [akplaylists] One view per row: the chevron, icon / art, name, "· flow", mirror mark, lock and count are drawn here
+    // in one pass (text from RowTextCache's CTLines, symbols tinted once and cached), into the row's one layer. Views
+    // only where a control is needed: the name field while renaming, the hover buttons while a folder shows them.
+    // The fields below aren't subviews: they hold the text, font and colour that are drawn.
     let name = NSTextField(labelWithString: "")
     let mark = NSTextField(labelWithString: "")
-    let mirror = NSImageView()
     let count = NSTextField(labelWithString: "")
-    let lock = NSImageView()
-    let buttons = NSStackView()
+    /// Hover buttons, 20 × 20, 2 apart (frames set here: no stack view and its constraints). A subview only when shown.
+    let buttons = PLButtonRow()
     var countTip: String? { didSet { count.toolTip = countTip } }
     private var depth = 0
     private var kind = 0   // 0 folder, 1 playlist, 2 rb folder, 3 rb playlist
     private var artID: String?
     private var artTask: Task<Void, Never>?
     private var buttonActions: [() -> Void] = []
+
+    // What's drawn besides the text (set by configure, placed by layout).
+    private var chevronImg: NSImage?, iconImg: NSImage?, iconTint: NSColor?
+    private var showArt = false, showMirror = false, showLock = false
+    private var artImage: CGImage?, artPlaceholder = true
+    private var chevronRect = NSRect.zero, iconRect = NSRect.zero, artRect = NSRect.zero, mirrorRect = NSRect.zero, lockRect = NSRect.zero
 
     static let nameFont = Typo.nsBody(12.5)
     static let nameFontMedium = Typo.nsBody(12.5, weight: .medium)
@@ -698,44 +705,36 @@ final class PLTreeCell: NSTableCellView {
     static let disc = symbol("opticaldiscdrive", 11)
     static let lockImg = symbol("lock", 9)
 
+    static var chevronTint: NSColor { NSTokens.faint }
+    static var folderTint: NSColor { NSColor(Tokens.cyan.opacity(0.85)) }
+    static var mirrorTint: NSColor { NSTokens.tube.withAlphaComponent(0.8) }
+
     init() {
         super.init(frame: .zero)
         identifier = Self.id
-        for v in [chevron, icon, artBox, name, mark, mirror, count, lock, buttons] as [NSView] {
-            v.translatesAutoresizingMaskIntoConstraints = true
-            addSubview(v)
-        }
-        artBox.wantsLayer = true
-        artBox.layer?.backgroundColor = NSTokens.raised.cgColor
-        art.contentsGravity = .resizeAspectFill
-        art.masksToBounds = true
-        artBox.layer?.addSublayer(art)
         for f in [name, mark, count] { f.lineBreakMode = .byTruncatingTail; f.maximumNumberOfLines = 1; f.cell?.truncatesLastVisibleLine = true }
         name.cell?.isScrollable = false
+        name.translatesAutoresizingMaskIntoConstraints = true
         count.alignment = .right
         count.font = Self.monoFont
         mark.font = Self.smallFont
         mark.textColor = NSTokens.faint
         mark.stringValue = "· flow"
-        mirror.image = Self.rMark
-        mirror.contentTintColor = NSTokens.tube.withAlphaComponent(0.8)
-        mirror.toolTip = Strings.mirrorTip
-        mirror.setAccessibilityLabel(Strings.mirrorTip)
-        lock.image = Self.lockImg
-        lock.contentTintColor = NSTokens.faint
-        lock.toolTip = PLS.readOnly
-        buttons.orientation = .horizontal
-        buttons.spacing = 2
         textField = name
-        // [akplaylists] The name, count and "· flow" are drawn by the cell from cached CTLines (aklower's RowTextCache,
-        // one pass, into the row's one layer); the fields only hold them (and the name field is shown to rename).
-        for f in [name, mark, count] { f.isHidden = true }
     }
+    required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: drawing
 
     private var texts: [(field: NSTextField, rect: NSRect)] = []
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
+            if let c = chevronImg { drawImage(c, tint: Self.chevronTint, in: chevronRect) }
+            if let i = iconImg { drawImage(i, tint: iconTint, in: iconRect) }
+            if showArt { drawArt(ctx) }
+            if showMirror { drawImage(Self.rMark, tint: Self.mirrorTint, in: mirrorRect) }
+            if showLock { drawImage(Self.lockImg, tint: NSTokens.faint, in: lockRect) }
             for (f, r) in texts where r.intersects(dirtyRect) {
                 let font = f.font ?? Self.nameFont
                 let avail = r.width - 4
@@ -754,35 +753,114 @@ final class PLTreeCell: NSTableCellView {
             }
         }
     }
-    /// The drawn texts follow the fields' frames (set in `layout`), the fields stay hidden.
+    /// Exactly what an NSImageView of `box`'s size shows for `img` tinted `tint` (its scaling, centring and tint), rendered
+    /// once per image / tint / size / appearance / scale into a bitmap and drawn from there.
+    private static var rendered: [String: NSImage] = [:]
+    static func viewImage(_ img: NSImage?, tint: NSColor?, size: NSSize, appearance: NSAppearance, scale: CGFloat) -> NSImage? {
+        guard let img else { return nil }
+        let key = "\(ObjectIdentifier(img).hashValue)|\(tint.map { "\($0)" } ?? "-")|\(size)|\(appearance.name.rawValue)|\(scale)"
+        if let r = rendered[key] { return r }
+        let v = NSImageView(frame: NSRect(origin: .zero, size: size))
+        v.image = img
+        v.contentTintColor = tint
+        v.appearance = appearance
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale),
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        rep.size = size
+        v.cacheDisplay(in: v.bounds, to: rep)
+        let out = NSImage(size: size)
+        out.addRepresentation(rep)
+        rendered[key] = out
+        return out
+    }
+    private func drawImage(_ img: NSImage?, tint: NSColor?, in box: NSRect) {
+        guard box.width > 0, let r = Self.viewImage(img, tint: tint, size: box.size, appearance: effectiveAppearance,
+                                                    scale: window?.backingScaleFactor ?? 2) else { return }
+        // On whole device pixels, like the image views' layers were (a bitmap drawn between pixels would resample).
+        let b = backingAlignedRect(box, options: [.alignMinXNearest, .alignMinYNearest, .alignWidthNearest, .alignHeightNearest])
+        r.draw(in: b, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+    /// The 18 pt cover: raised tile, the art filled (aspect-fill) or the faint note centred.
+    private func drawArt(_ ctx: CGContext) {
+        NSTokens.raised.setFill()
+        artRect.fill()
+        if let img = artImage, !artPlaceholder {
+            let iw = CGFloat(img.width), ih = CGFloat(img.height)
+            guard iw > 0, ih > 0 else { return }
+            let k = max(artRect.width / iw, artRect.height / ih)
+            let dw = iw * k, dh = ih * k
+            let r = NSRect(x: artRect.midX - dw / 2, y: artRect.midY - dh / 2, width: dw, height: dh)
+            ctx.saveGState()
+            ctx.clip(to: artRect)
+            if isFlipped { ctx.translateBy(x: 0, y: r.maxY + r.minY); ctx.scaleBy(x: 1, y: -1) }
+            ctx.interpolationQuality = .high
+            ctx.draw(img, in: r)
+            ctx.restoreGState()
+        } else if let n = Self.noteTinted {
+            // As the layer drew it (contentsGravity .center): its own size, centred.
+            n.draw(in: NSRect(x: artRect.midX - n.size.width / 2, y: artRect.midY - n.size.height / 2, width: n.size.width, height: n.size.height),
+                   from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
+    }
+
+    /// The drawn texts follow the fields' frames (set in `layout`).
     private func commitTexts() {
         var t: [(NSTextField, NSRect)] = []
         if !name.isEditable { t.append((name, name.frame)) }
         if markShown { t.append((mark, mark.frame)) }
         if countShown { t.append((count, count.frame)) }
         texts = t
-        if let tipTag { removeToolTip(tipTag); self.tipTag = nil }
-        if countShown, let tip = count.toolTip { tipTag = addToolTip(count.frame, owner: tip as NSString, userData: nil) }
+        // Tooltips where the views had them (count, mirror mark, lock).
+        var tips: [Tip] = []
+        if countShown, let tip = count.toolTip { tips.append(Tip(rect: count.frame, text: tip)) }
+        if showMirror { tips.append(Tip(rect: mirrorRect, text: Strings.mirrorTip)) }
+        if showLock { tips.append(Tip(rect: lockRect, text: PLS.readOnly)) }
+        if tips != lastTips {   // re-registered only when they change (a reused row re-laid out on scroll keeps them)
+            lastTips = tips
+            removeAllToolTips()
+            for t in tips { addToolTip(t.rect, owner: t.text as NSString, userData: nil) }
+        }
         needsDisplay = true
     }
     private var markShown = false, countShown = true
-    private var tipTag: NSView.ToolTipTag?
-    required init?(coder: NSCoder) { fatalError() }
+    private struct Tip: Equatable { var rect: NSRect; var text: String }
+    private var lastTips: [Tip] = []
 
-    func clear() { name.stringValue = ""; count.stringValue = ""; chevron.isHidden = true; icon.isHidden = true; artBox.isHidden = true; needsLayout = true }
+    // MARK: accessibility (the image views' elements, kept)
+
+    private lazy var mirrorElement: NSAccessibilityElement = {
+        let e = NSAccessibilityElement()
+        e.setAccessibilityRole(.image); e.setAccessibilityLabel(Strings.mirrorTip); e.setAccessibilityParent(self)
+        return e
+    }()
+    private lazy var lockElement: NSAccessibilityElement = {
+        let e = NSAccessibilityElement()
+        e.setAccessibilityRole(.image); e.setAccessibilityHelp(PLS.readOnly); e.setAccessibilityParent(self)
+        return e
+    }()
+    override func accessibilityChildren() -> [Any]? {
+        var out = super.accessibilityChildren() ?? []
+        if showMirror { mirrorElement.setAccessibilityFrameInParentSpace(mirrorRect); out.append(mirrorElement) }
+        if showLock { lockElement.setAccessibilityFrameInParentSpace(lockRect); out.append(lockElement) }
+        return out
+    }
+
+    // MARK: configure
+
+    func clear() { name.stringValue = ""; count.stringValue = ""; chevronImg = nil; iconImg = nil; showArt = false; needsLayout = true }
 
     private func reset() {
-        chevron.isHidden = true; icon.isHidden = true; artBox.isHidden = true; mark.isHidden = true; mirror.isHidden = true
-        lock.isHidden = true; buttons.isHidden = true; countShown = true; markShown = false
+        chevronImg = nil; iconImg = nil; showArt = false; showMirror = false; showLock = false
+        countShown = true; markShown = false
     }
 
     func configureFolder(name n: String, depth: Int, count c: Int, open: Bool, mirrored: Bool, mirrorRoot: Bool, renaming: Bool,
                          buttons bs: [(String, String, () -> Void)]) {
         reset(); kind = 0; self.depth = depth
-        chevron.isHidden = false; chevron.image = open ? Self.chevronDown : Self.chevronRight; chevron.contentTintColor = NSTokens.faint
-        icon.isHidden = false
-        icon.image = mirrored ? Self.folderMirror : open ? Self.folderOpen : Self.folderClosed
-        icon.contentTintColor = mirrored ? NSTokens.tube.withAlphaComponent(0.8) : NSColor(Tokens.cyan.opacity(0.85))
+        chevronImg = open ? Self.chevronDown : Self.chevronRight
+        iconImg = mirrored ? Self.folderMirror : open ? Self.folderOpen : Self.folderClosed
+        iconTint = mirrored ? Self.mirrorTint : Self.folderTint
         name.font = Self.nameFontBold
         name.textColor = mirrored ? NSTokens.muted : NSTokens.text
         if !name.isEditable { name.stringValue = n }
@@ -792,7 +870,7 @@ final class PLTreeCell: NSTableCellView {
         count.alignment = .left
         count.toolTip = L("nPlaylists", ["n": c.formatted()])
         countShown = !renaming
-        mirror.isHidden = !mirrorRoot || renaming
+        showMirror = mirrorRoot && !renaming
         setButtons(bs)
         setAccessibilityLabel(n)
         needsLayout = true
@@ -802,16 +880,16 @@ final class PLTreeCell: NSTableCellView {
                            following: Bool, count c: String, on: Bool, renaming: Bool) {
         reset(); kind = 1; self.depth = depth
         if smart {
-            icon.isHidden = false; icon.image = Self.smart; icon.contentTintColor = NSTokens.cyanNS
+            iconImg = Self.smart; iconTint = NSTokens.cyanNS
         } else {
-            artBox.isHidden = false
+            showArt = true
             loadArt(a, cache)
         }
         name.font = on ? Self.nameFontMedium : Self.nameFont
         name.textColor = on ? NSTokens.hi : NSTokens.text
         if !name.isEditable { name.stringValue = n }
         markShown = flow && !renaming
-        mirror.isHidden = !following || renaming
+        showMirror = following && !renaming
         count.alignment = .right
         count.stringValue = c
         count.textColor = on ? NSTokens.tube : NSTokens.faint
@@ -822,14 +900,14 @@ final class PLTreeCell: NSTableCellView {
 
     func configureRBFolder(name n: String, depth: Int, count c: Int, open: Bool) {
         reset(); kind = 2; self.depth = depth
-        chevron.isHidden = false; chevron.image = open ? Self.chevronDown : Self.chevronRight; chevron.contentTintColor = NSTokens.faint
-        icon.isHidden = false; icon.image = depth == 0 ? Self.disc : Self.folderOpen; icon.contentTintColor = NSTokens.faint
+        chevronImg = open ? Self.chevronDown : Self.chevronRight
+        iconImg = depth == 0 ? Self.disc : Self.folderOpen; iconTint = NSTokens.faint
         name.font = Self.nameFontBold; name.textColor = NSTokens.muted; name.stringValue = n
         count.alignment = .left
         count.stringValue = "· \(depth == 0 ? L("nPlaylists", ["n": c]) : String(c))"
         count.textColor = NSTokens.faint
         count.toolTip = nil
-        lock.isHidden = depth != 0
+        showLock = depth == 0
         setButtons([])
         setAccessibilityLabel(n)
         needsLayout = true
@@ -846,17 +924,14 @@ final class PLTreeCell: NSTableCellView {
 
     private func setButtons(_ bs: [(String, String, () -> Void)]) {
         buttonActions = bs.map(\.2)
-        if bs.isEmpty { buttons.isHidden = true; return }
-        buttons.isHidden = false
+        if bs.isEmpty { buttons.removeFromSuperview(); return }
+        if buttons.superview == nil { addSubview(buttons) }
         if buttons.arrangedSubviews.count != bs.count {
             buttons.arrangedSubviews.forEach { $0.removeFromSuperview() }
             for k in bs.indices {
                 let b = NSButton(image: NSImage(), target: self, action: #selector(buttonTapped(_:)))
                 b.isBordered = false; b.tag = k
                 b.contentTintColor = NSTokens.muted
-                b.translatesAutoresizingMaskIntoConstraints = false
-                b.widthAnchor.constraint(equalToConstant: 20).isActive = true
-                b.heightAnchor.constraint(equalToConstant: 20).isActive = true
                 buttons.addArrangedSubview(b)
             }
         }
@@ -872,29 +947,29 @@ final class PLTreeCell: NSTableCellView {
     private func loadArt(_ id: String?, _ cache: ArtCache) {
         let scale = window?.backingScaleFactor ?? 2
         let px = Int(18 * scale)
-        guard id != artID || art.contents == nil else { return }
+        guard id != artID || (id != nil && artImage == nil && artTask == nil) else { return }
         artID = id
-        artTask?.cancel()
-        art.contents = nil
-        art.contentsScale = scale
-        guard let id else { placeholder(); return }
-        if let hit = cache.cached(id, pixels: px) { show(hit); return }
-        placeholder()
+        artTask?.cancel(); artTask = nil
+        artImage = nil; artPlaceholder = true
+        guard let id else { needsDisplay = true; return }
+        if let hit = cache.cached(id, pixels: px) { artImage = hit; artPlaceholder = false; needsDisplay = true; return }
         artTask = Task { @MainActor [weak self] in
             let img = await cache.image(id, pixels: px)
-            guard !Task.isCancelled, let self, self.artID == id, let img else { return }
-            self.show(img)
+            guard !Task.isCancelled, let self, self.artID == id else { return }
+            self.artTask = nil
+            guard let img else { return }
+            self.artImage = img; self.artPlaceholder = false
+            self.needsDisplay = true
         }
-    }
-    private func show(_ img: CGImage) { art.contentsGravity = .resizeAspectFill; art.contents = img }
-    private func placeholder() {
-        art.contentsGravity = .center
-        art.contents = Self.noteTinted
     }
     static let noteTinted: NSImage? = note.map { i in
         NSImage(size: i.size, flipped: false) { r in i.draw(in: r); NSTokens.faint.set(); r.fill(using: .sourceAtop); return true }
     }
+
+    // MARK: renaming (the one text view, added only while editing)
+
     func startEditing(_ initial: String) {
+        if name.superview == nil { addSubview(name) }
         name.isEditable = true
         name.isSelectable = true
         name.isBordered = false
@@ -908,8 +983,7 @@ final class PLTreeCell: NSTableCellView {
         name.layer?.borderWidth = 1
         name.layer?.cornerRadius = Tokens.radius
         name.stringValue = initial
-        name.isHidden = false
-        countShown = false; markShown = false; mirror.isHidden = true
+        countShown = false; markShown = false; showMirror = false
         needsLayout = true
         layoutSubtreeIfNeeded()
         window?.makeFirstResponder(name)
@@ -921,7 +995,7 @@ final class PLTreeCell: NSTableCellView {
         name.isSelectable = false
         name.drawsBackground = false
         name.layer?.borderWidth = 0
-        name.isHidden = true
+        name.removeFromSuperview()
         countShown = true
         needsLayout = true
     }
@@ -931,30 +1005,32 @@ final class PLTreeCell: NSTableCellView {
         if name.isEditable { endEditing() }
     }
 
+    // MARK: layout (frames of what's drawn; the same places the views had)
+
     override func layout() {
         super.layout()
         let h = bounds.height, w = bounds.width
         var x = Tokens.s3 + CGFloat(depth) * 16
         let right = w - (kind == 1 || kind == 3 ? Tokens.s3 : kind == 0 ? Tokens.s2 : Tokens.s3)
-        func place(_ v: NSView, _ width: CGFloat, _ height: CGFloat, gap: CGFloat) {
-            v.frame = NSRect(x: x, y: (h - height) / 2, width: width, height: height); x += width + gap
+        func place(_ width: CGFloat, _ height: CGFloat, gap: CGFloat) -> NSRect {
+            let r = NSRect(x: x, y: (h - height) / 2, width: width, height: height); x += width + gap; return r
         }
         let gap: CGFloat = kind == 0 || kind == 2 ? 6 : 7
         if kind == 0 || kind == 2 {
-            place(chevron, 10, 12, gap: gap)
-            place(icon, 14, 14, gap: gap)
+            chevronRect = place(10, 12, gap: gap)
+            iconRect = place(14, 14, gap: gap)
         } else {
             x += 10 + gap   // the chevron's column
-            if !icon.isHidden { place(icon, 18, 18, gap: gap) }
-            else if !artBox.isHidden { place(artBox, 18, 18, gap: gap); art.frame = artBox.bounds }
+            if iconImg != nil { iconRect = place(18, 18, gap: gap) }
+            else if showArt { artRect = place(18, 18, gap: gap) }
         }
         var rightEdge = right
-        if !buttons.isHidden {
+        if buttons.superview != nil {
             let bw = CGFloat(buttons.arrangedSubviews.count) * 22 - 2
             buttons.frame = NSRect(x: rightEdge - bw, y: (h - 20) / 2, width: bw, height: 20)
             rightEdge -= bw + 6
         }
-        if !lock.isHidden { lock.frame = NSRect(x: rightEdge - 10, y: (h - 12) / 2, width: 10, height: 12); rightEdge -= 16 }
+        if showLock { lockRect = NSRect(x: rightEdge - 10, y: (h - 12) / 2, width: 10, height: 12); rightEdge -= 16 }
         if name.isEditable {
             name.frame = NSRect(x: x, y: (h - 20) / 2, width: max(40, rightEdge - x), height: 20)
             commitTexts()
@@ -963,7 +1039,7 @@ final class PLTreeCell: NSTableCellView {
         defer { commitTexts() }
         let countW = !countShown ? 0 : ceil((count.stringValue as NSString).size(withAttributes: [.font: count.font ?? Self.monoFont]).width) + 1
         let markW = !markShown ? 0 : ceil((mark.stringValue as NSString).size(withAttributes: [.font: Self.smallFont]).width) + 4 + 7
-        let mirrorW: CGFloat = mirror.isHidden ? 0 : 12 + gap
+        let mirrorW: CGFloat = showMirror ? 12 + gap : 0
         let font = name.font ?? Self.nameFont
         let nameIdeal = ceil((name.stringValue as NSString).size(withAttributes: [.font: font]).width) + 1
         let nameH = FastLabel.lineHeight(font)
@@ -973,7 +1049,7 @@ final class PLTreeCell: NSTableCellView {
             let nw = max(0, min(nameIdeal, avail))
             name.frame = name.frame(forAlignmentRect: NSRect(x: x, y: (h - nameH) / 2, width: nw, height: nameH)); x += nw + gap
             if countW > 0 { count.frame = count.frame(forAlignmentRect: NSRect(x: x, y: (h - nameH) / 2, width: countW, height: nameH)); x += countW + gap }
-            if !mirror.isHidden { mirror.frame = NSRect(x: x, y: (h - 12) / 2, width: 12, height: 12) }
+            if showMirror { mirrorRect = NSRect(x: x, y: (h - 12) / 2, width: 12, height: 12) }
         } else {
             // name (· flow) (mirror) … count at the right.
             let countX = rightEdge - countW
@@ -982,7 +1058,7 @@ final class PLTreeCell: NSTableCellView {
             let nw = max(0, min(nameIdeal, avail))
             name.frame = name.frame(forAlignmentRect: NSRect(x: x, y: (h - nameH) / 2, width: nw, height: nameH)); x += nw + 7
             if markShown { mark.frame = NSRect(x: x, y: (h - nameH) / 2, width: markW - 7, height: nameH); x += markW }
-            if !mirror.isHidden { mirror.frame = NSRect(x: x, y: (h - 12) / 2, width: 12, height: 12) }
+            if showMirror { mirrorRect = NSRect(x: x, y: (h - 12) / 2, width: 12, height: 12) }
         }
     }
 }
@@ -1137,7 +1213,7 @@ extension NSTokens {
     static func prewarm(_ n: Int = 48, after: TimeInterval = 2.0) {
         guard !warming else { return }
         warming = true
-        func step() {
+        func step() -> Bool {
             if made == 0 {
                 // Statics (symbols, fonts) and one cell drawn once: CoreText / symbol caches warm.
                 _ = PLTreeCell.chevronDown; _ = PLTreeCell.chevronRight; _ = PLTreeCell.folderOpen; _ = PLTreeCell.folderClosed
@@ -1150,14 +1226,16 @@ extension NSTokens {
                 c.layoutSubtreeIfNeeded()
                 if let rep = c.bitmapImageRepForCachingDisplay(in: c.bounds) { c.cacheDisplay(in: c.bounds, to: rep) }
                 cells.append(c); rows.append(PLTreeRowView()); made += 1
+                return true
             }
             for _ in 0..<2 {
-                guard made < n else { warming = false; return }
+                guard made < n else { warming = false; return false }
                 cells.append(PLTreeCell()); rows.append(PLTreeRowView()); made += 1
             }
-            ShellRunLoop.after(0.02) { step() }
+            return true
         }
-        ShellRunLoop.after(after) { step() }
+        // [int] Two rows per idle step of the one scheduler (`Prewarm`).
+        Prewarm.idle("playlists rows") { step() }
     }
 }
 
@@ -1183,6 +1261,20 @@ extension NSTokens {
                 let line = CTLineCreateWithAttributedString(a)
                 _ = CTLineGetTypographicBounds(line, nil, nil, nil)
             }
+        }
+    }
+}
+
+/// [akplaylists] A row of fixed-size buttons laid out by frame (`NSStackView`'s API, none of its constraints).
+final class PLButtonRow: NSView {
+    private(set) var arrangedSubviews: [NSView] = []
+    let side: CGFloat = 20, spacing: CGFloat = 2
+    func addArrangedSubview(_ v: NSView) { arrangedSubviews.append(v); addSubview(v); needsLayout = true }
+    override func willRemoveSubview(_ v: NSView) { super.willRemoveSubview(v); arrangedSubviews.removeAll { $0 === v } }
+    override func layout() {
+        super.layout()
+        for (k, v) in arrangedSubviews.enumerated() {
+            v.frame = NSRect(x: CGFloat(k) * (side + spacing), y: (bounds.height - side) / 2, width: side, height: side)
         }
     }
 }

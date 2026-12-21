@@ -39,7 +39,7 @@ extension UIQA {
             #expect((steps.max() ?? 0) <= 5, "an idle build step over 5 ms: \(steps)")
             #endif
             let root = try #require(h.window.contentView.flatMap { Self.find($0, CKRootView.self) })
-            #expect(root.isHiddenOrHasHiddenAncestor)
+            #expect(root.isHiddenOrVeiled)
 
             CKViewController.showMs = []
             // Which layers get new contents (a draw) or are new on the first show: all of it should be done at idle.
@@ -95,7 +95,7 @@ extension UIQA {
             #if !DEBUG
             #expect(ms <= 16.7)
             #endif
-            #expect(!root.isHiddenOrHasHiddenAncestor)
+            #expect(!root.isHiddenOrVeiled)
             for id in ["ctl.screen", "ctl.tabs"] { #expect(h.frame(id) != nil, "anchor \(id) missing") }
 
             // The filter: hide rows in place.

@@ -12,8 +12,8 @@ import SwiftUI
 @MainActor final class PKBlinkLayer: CALayer {
     private static let all = NSHashTable<PKBlinkLayer>.weakObjects()
     /// Blinking keys in a window (tests: nothing blinks while every deck plays).
-    static var live: Int { all.allObjects.filter { !$0.isHidden && $0.superlayer != nil && $0.owner?.window != nil && $0.owner?.isHiddenOrHasHiddenAncestor == false }.count }
-    static var blinking: Int { all.allObjects.filter { !$0.isHidden && $0.superlayer != nil && $0.owner?.window != nil && $0.owner?.isHiddenOrHasHiddenAncestor == false && $0.animation(forKey: "blink") != nil }.count }
+    static var live: Int { all.allObjects.filter { !$0.isHidden && $0.superlayer != nil && $0.owner?.window != nil && $0.owner?.isHiddenOrVeiled == false }.count }
+    static var blinking: Int { all.allObjects.filter { !$0.isHidden && $0.superlayer != nil && $0.owner?.window != nil && $0.owner?.isHiddenOrVeiled == false && $0.animation(forKey: "blink") != nil }.count }
     weak var owner: NSView?
 
     override init() {

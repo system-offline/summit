@@ -4,6 +4,7 @@ import QuartzCore
 import SwiftUI
 import Testing
 import SummitKit
+import SummitUI
 @testable import Summit
 
 /// [zerolag] The user's bar: "menus and everything scroll absolutely seamlessly, ZERO lag in ANY part of the UI.
@@ -50,7 +51,8 @@ extension UIQA {
     static let frameGateHiddenMs = 1000.0 / 120 + 4
     static let inputP99GateMs = 16.7
     static let menuOpenGateMs = 50.0
-    static let hangMs = 16.0
+    /// [aklight] `SUMMIT_ZEROLAG_HANG_MS=8`: catch (and print the stacks of) shorter stalls while profiling.
+    static let hangMs = Double(ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_HANG_MS"] ?? "") ?? 16.0
     static var env: [String: String] { ProcessInfo.processInfo.environment }
 
     /// The built-in display, awake, 120 Hz (nil: the suite can't prove anything here and says so).
@@ -129,7 +131,7 @@ final class ZLRun {
     var probe: ZLProbe!
     var driver: ZLDriver!
     var dog: MainHangWatchdog!
-    let menuDog = ZLMenuWatchdog(timeout: 2)
+    var prewarmLogAtWalk = 0
     var burner: UIQA.WaveFrameBudgetTests.Burner?
     var activity: NSObjectProtocol?
     var rows: [T.Row] = []
@@ -137,6 +139,7 @@ final class ZLRun {
     var visible = false
     var series: [Int: [Double]] = [:]
     var notes: [String] = []
+    var harnessOwn: [Double] = []
     var sizeLabel = ""
     var size = CGSize.zero
     let started = Date()
@@ -155,19 +158,17 @@ final class ZLRun {
     // [int] 2026-12-21 integrated run (agent/int 367d2ea, invisible optimized): removed perform deck switch / knob
     // drag / pop-up menu, library context menu, tagging switch, lighting idle (≤ 10.7 ms, 0 dropped). search switch,
     // tree typing, downloads switch, liked context menu passed at 11.0-11.8 ms: kept one more run.
+    // [int] c3 (agent/int 092a702): removed settings scroll / switch / pop-up menu, downloads switch, perform scroll,
+    // lighting scroll, liked + search context menu, tagging typing (passed, ≤ 11.3 ms). Back in: library context menu and
+    // perform deck switch (12.4 ms vs the 12.3 gate this run after 9.8 / 10.7 the last: on the line).
+    // [int] c5 (agent/int 48a850a, aklower's 0.003 ms harness): removed what passed (controllers scroll, discover /
+    // downloads / lighting / liked / map / perform / settings / sync typing, library context menu + scroll, perform deck
+    // switch, playlists scroll, search + sync + tree switch). In: tagging typing 13.2, perform knob drag 13.0 (new).
+    // [int] c8 (agent/int c41983c: soft hide + pinned layout engine + Prewarm; load 31-35): only what failed is kept.
     static let known: [String] = [
-        "controllers switch",   // [akdecks] screen's own share of the switch frame ~3 ms (nothing drawn on show); the rest is shell-side (akshell). Scroll / typing pass (≤ 11.5 ms)
-        "discover switch", "discover typing",
-        "downloads switch", "downloads typing", "library scroll", "library switch",   // [aklib] context menu 12.3-16.2 ms (no table redraw now; one frame over on a loaded machine)
-        "library typing", "lighting scroll", "lighting switch", "lighting typing",
-        "liked scroll", "liked switch", "liked typing", "map switch", "map typing", 
-        "perform scroll", "perform switch", "perform typing", "playlists context menu",
-        "liked context menu",   // [int] union (HEAD kept it; aklib dropped it)
-        "playlists scroll", "playlists switch", "playlists typing", "search switch", "settings pop-up menu",
-        "settings scroll", "settings switch", "settings typing", "sync switch", "sync typing", 
-        "tagging typing", "tree switch", "tree typing",   // [aksearch] tree typing: 12.4-12.5 ms vs the 12.3 gate (was 32), one frame
-        // [aksearch] Search is AppKit now: its songs table's context menu is measured (16 ms build, like Library's).
-        "search context menu",
+        // [int] c10 strict (agent/int 166f4c8, layer veil + KeyLoop; load 21-31): only what failed. Every typing
+        // scenario passed strict: removed.
+        "controllers switch", "liked scroll", "library scroll", "map switch", "perform switch", "playlists scroll",
     ]
 
     static func payload() throws -> LibraryPayload {
@@ -218,16 +219,20 @@ final class ZLRun {
     static var now: Double { CACurrentMediaTime() }
     func spin(_ s: Double) {
         let end = Self.now + s
+        // [aklower] Wait for the next event up to the end (4 ms slices woke the run loop 2 × a frame for nothing).
+        let slice = ZLDriver.polling ? 0.004 : 0.05
         repeat {
-            let wait = max(0, min(0.004, end - Self.now))
+            let wait = max(0, min(slice, end - Self.now))
             if let e = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: wait), inMode: .default, dequeue: true) {
+                if ZLProbe.traceOn { ZLProbe.note("dequeued \(e.type.rawValue) sub \(e.type == .appKitDefined || e.type == .systemDefined || e.type == .applicationDefined ? e.subtype.rawValue : -1)") }
                 NSApp.sendEvent(e)
+                if ZLProbe.traceOn { ZLProbe.note("sent") }
             }
         } while Self.now < end
     }
     func spinWhileBusy(timeout: Double = 25) {
         let end = Self.now + timeout
-        while driver.busy, Self.now < end { spin(0.004) }
+        while driver.busy, Self.now < end { spin(ZLDriver.polling ? 0.004 : 0.016) }
     }
 
     func go() async throws {
@@ -270,10 +275,12 @@ final class ZLRun {
         guard let p = ZLProbe(view: h.host, hz: 120, hidden: !visible) else { Issue.record("no Metal device for the frame probe"); return }
         probe = p
         driver = ZLDriver(window: h.window, probe: p)
-        dog = MainHangWatchdog(threshold: T.hangMs / 1000, period: 0.002)
+        KeyLoop.cheap = T.env["SUMMIT_ZEROLAG_FULLKEYLOOP"] == nil   // [aklower] A/B: AppKit's key-view walk on every focus
+        dog = MainHangWatchdog(threshold: T.hangMs / 1000, period: 0.002, passive: !ZLDriver.polling)   // [aklower] no heartbeat wake-ups
         dog.start()
-        menuDog.start()   // [aklower] no menu can hang the run
-        defer { menuDog.stop() }
+        // [aklower] No menu can hang the run: the process-wide UIQAMenuWatchdog (UIQAEnv) cancels one idle for 2 s.
+        let menuDogFrom = UIQAMenuWatchdog.log.count
+        prewarmLogAtWalk = Prewarm.log.count
         var l = [Double](repeating: 0, count: 3); getloadavg(&l, 3); load0 = l[0]
         spin(1.5)   // warm-up
 
@@ -287,13 +294,23 @@ final class ZLRun {
         let playing = (0..<4).filter { m.decks[$0].playing }.count
         if playing != 4 { notes.append("only \(playing) of 4 decks were playing at the end") }
         dog.stop()
-        for c in menuDog.cancelled { notes.append(c) }
+        let menuCancelled = Array(UIQAMenuWatchdog.log.dropFirst(menuDogFrom))
+        for c in menuCancelled { notes.append(c) }
+        if !harnessOwn.isEmpty {
+            let s = harnessOwn.sorted()
+            notes.append(String(format: "harness self-check: its own main-thread time per frame median %.3f ms, worst scenario %.3f ms; %d idle-late ticks (the OS woke the idle main thread late for the frame timer: counted at the deadline)%@",
+                                s[s.count / 2], s.last!, probe.idleLate, ZLDriver.polling ? " (old harness: SUMMIT_ZEROLAG_OLDHARNESS)" : ""))
+            print("zerolag: " + notes.last!)
+        }
         if T.env["SUMMIT_ZEROLAG_REPORT_ONLY"] == nil {
-            #expect(menuDog.cancelled.isEmpty, Comment(rawValue: "menus left open (cancelled after 2 s):\n" + menuDog.cancelled.joined(separator: "\n")))
+            #expect(menuCancelled.isEmpty, Comment(rawValue: "menus left open (cancelled after 2 s):\n" + menuCancelled.joined(separator: "\n")))
         }
         let dir = writeReport()
         let failed = rows.filter { !$0.pass }
-        print("zerolag: \(rows.count) scenarios, \(failed.count) failed; report: \(dir)")
+        print("zerolag: \(rows.count) scenarios, \(failed.count) failed; \(UIQAEnv.load), at start \(String(format: "%.1f", load0)); report: \(dir)")
+        // [int] Ahead-of-time steps that ran while the scenarios were measured (should be none: the queue drains first).
+        let during = Prewarm.log.dropFirst(prewarmLogAtWalk)
+        print(String(format: "zerolag: Prewarm steps during the walk: %d (worst %.1f ms), deferred by input %d", during.count, during.map(\.1).max() ?? 0, Prewarm.deferredByInput) + (during.isEmpty ? "" : ": " + during.prefix(12).map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ")))
         for r in rows.sorted(by: { $0.score > $1.score }).prefix(40) {
             print(String(format: "zerolag  %@  %-11@ %-16@ %-34@ max %6.1f p99 %5.1f drop %3d in p99 %5.1f open %@ hangs %d  %@",
                          r.size, r.screen, r.kind, String(r.target.prefix(34)), r.max, r.p99, r.dropped + r.lost, r.inputP99,
@@ -323,10 +340,10 @@ final class ZLRun {
         return CGRect(x: r.minX, y: H - r.maxY, width: r.width, height: r.height)
     }
     func shown(_ v: NSView) -> Bool {
-        guard v.window === h.window, !v.isHiddenOrHasHiddenAncestor else { return false }
+        guard v.window === h.window, !v.isHiddenOrVeiled else { return false }
         var a: NSView? = v
         while let x = a { if x.alphaValue < 0.05 || (x.layer?.opacity ?? 1) < 0.05 { return false }; a = x.superview }
-        let vr = v.visibleRect
+        let vr = (v as? NSScrollView).map { $0.convert($0.bounds, to: nil) } ?? v.visibleRect   // [int] see visibleCenter
         guard vr.width > 8, vr.height > 8 else { return false }
         return rect(v).intersection(CGRect(origin: .zero, size: h.host.bounds.size)).width > 8
     }
@@ -367,12 +384,22 @@ final class ZLRun {
                  replay: (() -> Void)? = nil, _ start: () -> Void) -> T.Row {
         let label = "\(sizeLabel) \(screen.rawValue) › \(kind) › \(target)"
         dog.label = label
+        let own0 = ZLDriver.ownCPU
+        if ZLProbe.traceOn { print("zerolag scenario: \(label)") }
         let t0 = Self.now
         start()
         spinWhileBusy()
         spin(settle)
         let t1 = Self.now
         let w = probe.window(t0, t1)
+        // [aklower] Harness self-check: its own main-thread time per frame (driver, menu script, probe bookkeeping)
+        // and run-loop passes per frame.
+        let ownMs = (ZLDriver.ownCPU - own0) * 1000 / Double(Swift.max(1, w.frames))
+        harnessOwn.append(ownMs)
+        if T.env["SUMMIT_ZEROLAG_SELFCHECK"] != nil {
+            print(String(format: "zerolag self-check %@: harness %.3f ms/frame, %.1f passes/frame, cpu p99 %.2f ms", label, ownMs,
+                         Double(w.passes.count) / Double(Swift.max(1, w.frames)), T.pct(w.cpuPerFrame, 0.99)))
+        }
         let b: ZLBuilt? = built?() ?? menu.map { ZLBuilt(open: $0.openFrameMs ?? $0.openMs, items: $0.keyCount > 0 ? $0.items : 0,
                                                          keys: $0.highlight + $0.submenuOpen, timeouts: $0.timeouts) }
         let stalls = dog.stalls.filter { $0.label == label && $0.ms > T.hangMs }
@@ -488,6 +515,12 @@ final class ZLRun {
         default: break
         }
         if app.router.route.screen != s { notes.append("\(sizeLabel): couldn't open \(s.rawValue)"); return }
+        // [aklower] SUMMIT_ZEROLAG_ONLY=typing (+ SUMMIT_ZEROLAG_REPEAT=n): only the typing scenarios, n times (one-frame
+        // typing drops come and go: repeat them to profile).
+        if T.env["SUMMIT_ZEROLAG_ONLY"] == "typing" {
+            for _ in 0..<(Int(T.env["SUMMIT_ZEROLAG_REPEAT"] ?? "") ?? 1) { typing(s) }
+            return
+        }
         measure(s, "idle", "4 decks playing, no input", settle: 0.6) {}
 
         // Scrolling: every scrollable surface on screen, flicked down at speed and back up.
@@ -536,6 +569,7 @@ final class ZLRun {
                                 o.y = max(y0, min(o.y + dy, doc.frame.height - clip.bounds.height))
                                 clip.scroll(to: o); sv.reflectScrolledClipView(clip)
                                 far = max(far, abs(o.y - y0))
+                                if ProcessInfo.processInfo.environment["AKLIB_LAYERS"] != nil { LayerCensus.tick(sv) }   // [aklib] render-side census
                                 return nil
                             }))
                             t += 1.0 / 120; k += 1; if k > 72 { v *= 0.9 }
@@ -553,9 +587,11 @@ final class ZLRun {
 
         // Context menus: the first rows of every list on screen; playlist rows (SwiftUI).
         for t in all(NSTableView.self) where t.numberOfRows > 1 {
-            let vis = t.rows(in: t.visibleRect)
+            // [int] The table's visibleRect is wrong in the hidden window (whole table): the clip view's visible part.
+            let tvr = t.enclosingScrollView?.documentVisibleRect ?? t.visibleRect
+            let vis = t.rows(in: tvr)
             guard vis.length > 1 else { continue }
-            let rr = t.rect(ofRow: vis.location + 1).intersection(t.visibleRect)
+            let rr = t.rect(ofRow: vis.location + 1).intersection(tvr)
             let wr = t.convert(rr, to: nil)
             let p = CGPoint(x: min(wr.midX, wr.minX + 120), y: H - wr.midY)
             menuRun(s, "context menu", name(t), at: p, right: true)
@@ -579,7 +615,28 @@ final class ZLRun {
             menuRun(s, "pop-up menu", name(v), at: p, right: false, view: v)
         }
 
-        // Typing in search / filter fields.
+        typing(s)
+
+        // Segmented tabs: every other segment, then back.
+        let out = h.frame("light.top.output")
+        for sc in all(NSSegmentedControl.self).prefix(5) where (2...6).contains(sc.segmentCount) {
+            let r = rect(sc)
+            if let o = out, o.intersects(r) { continue }
+            let orig = sc.selectedSegment
+            let w = r.width / CGFloat(sc.segmentCount)
+            var ev: [(Double, () -> NSEvent?)] = []
+            var t = 0.0
+            for i in (0..<sc.segmentCount).filter({ $0 != orig }) + [max(0, orig)] {
+                ev += driver.click(CGPoint(x: r.minX + w * (CGFloat(i) + 0.5), y: r.midY), at: t); t += 0.35
+            }
+            measure(s, "tab switch", name(sc), settle: 0.4) { driver.schedule(ev) }
+        }
+
+        if s == .perform { performControls() }
+    }
+
+    /// Typing in search / filter fields.
+    func typing(_ s: Screen) {
         let fields = all(NSTextField.self).filter { f in
             guard f.isEditable, f.isEnabled else { return false }
             if f is NSSearchField { return true }
@@ -602,22 +659,6 @@ final class ZLRun {
             h.window.makeFirstResponder(nil)
         }
 
-        // Segmented tabs: every other segment, then back.
-        let out = h.frame("light.top.output")
-        for sc in all(NSSegmentedControl.self).prefix(5) where (2...6).contains(sc.segmentCount) {
-            let r = rect(sc)
-            if let o = out, o.intersects(r) { continue }
-            let orig = sc.selectedSegment
-            let w = r.width / CGFloat(sc.segmentCount)
-            var ev: [(Double, () -> NSEvent?)] = []
-            var t = 0.0
-            for i in (0..<sc.segmentCount).filter({ $0 != orig }) + [max(0, orig)] {
-                ev += driver.click(CGPoint(x: r.minX + w * (CGFloat(i) + 0.5), y: r.midY), at: t); t += 0.35
-            }
-            measure(s, "tab switch", name(sc), settle: 0.4) { driver.schedule(ev) }
-        }
-
-        if s == .perform { performControls() }
     }
 
     func performControls() {
@@ -673,6 +714,9 @@ final class ZLRun {
         let branch = T.env["SUMMIT_ZEROLAG_LABEL"] ?? "local build"
         func f1(_ v: Double) -> String { String(format: "%.1f", v) }
         var md = "# Zero-lag proof — \(branch)\n\n"
+        // [aklib] The machine's load while measuring (other agents building / testing): runs on a loaded machine apart.
+        var load = [Double](repeating: 0, count: 3)
+        if getloadavg(&load, 3) == 3 { md += String(format: "Load average (1 / 5 / 15 min): %.2f / %.2f / %.2f on %d cores.\n\n", load[0], load[1], load[2], ProcessInfo.processInfo.activeProcessorCount) }
         md += "\(ISO8601DateFormatter().string(from: started)) · optimized build: \(Self.optimized ? "yes" : "NO (debug: numbers not valid)") · built-in display 120 Hz, visible window · "
         md += "load avg \(f1(load0)) → \(f1(l[0])) (\(ProcessInfo.processInfo.activeProcessorCount) cores)\n\n"
         md += "Scenario: 4 decks playing, key lock + sync, Beat FX (echo, reverb) + colour FX, FX panel open, lighting High, 100,000 tracks, 200 playlists, 300 tags, stem-separation stand-in load. Synthetic NSEvents through AppKit's event path.\n\n"
@@ -743,5 +787,36 @@ final class ZLRun {
         #else
         return true
         #endif
+    }
+}
+
+
+/// [aklib] AKLIB_LAYERS=1: per driven-scroll frame, what the scrolled list hands the render server: layers under the
+/// scroll view, which aren't opaque, which need offscreen passes (mask, cornerRadius + masksToBounds, shadow), and
+/// how many row views drew. Printed as a summary at each 60th frame.
+@MainActor enum LayerCensus {
+    static var frames = 0, lastDraws = 0
+    static var drawsPerFrame: [Int] = []
+    static func tick(_ sv: NSScrollView) {
+        frames += 1
+        let d = TrackRowStats.draws
+        drawsPerFrame.append(d - lastDraws); lastDraws = d
+        guard frames % 60 == 0, let root = sv.layer else { return }
+        var total = 0, nonOpaque = 0, masks = 0, clipsRound = 0, shadows = 0
+        var kinds: [String: Int] = [:]
+        func walk(_ l: CALayer) {
+            total += 1
+            if !l.isOpaque, l.contents != nil || l.delegate != nil { nonOpaque += 1 }
+            if l.mask != nil { masks += 1 }
+            if l.masksToBounds, l.cornerRadius > 0 { clipsRound += 1 }
+            if l.shadowOpacity > 0 { shadows += 1 }
+            let k = l.delegate.map { String(describing: type(of: $0)) } ?? String(describing: type(of: l))
+            kinds[k, default: 0] += 1
+            for s in l.sublayers ?? [] { walk(s) }
+        }
+        walk(root)
+        let top = kinds.sorted { $0.value > $1.value }.prefix(8).map { "\($0.key) \($0.value)" }.joined(separator: ", ")
+        let recent = drawsPerFrame.suffix(60)
+        print("layers: frame \(frames): \(total) layers, \(nonOpaque) not opaque, \(masks) masks, \(clipsRound) round clips, \(shadows) shadows; row draws/frame avg \(String(format: "%.2f", Double(recent.reduce(0, +)) / Double(max(1, recent.count)))) max \(recent.max() ?? 0); \(top)")
     }
 }

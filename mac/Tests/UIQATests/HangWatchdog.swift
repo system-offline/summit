@@ -38,6 +38,11 @@ final class MainHangWatchdog: @unchecked Sendable {
         var description: String {
             // The top frames, then the app's own frames below them (where the fix goes).
             let own = stack.dropFirst(4).filter(Self.isApp).prefix(14)
+            // [aklib] `SUMMIT_HANG_FULLSTACK=1`: every frame (a stall with no app frame in it: SwiftUI / AppKit).
+            if ProcessInfo.processInfo.environment["SUMMIT_HANG_FULLSTACK"] != nil {
+                return String(format: "%.0f ms stall (%.0f ms main-thread CPU) in “%@”\n", ms, cpuMs, label)
+                    + (Array(stack.prefix(12)) + ["    …"] + Array(stack.suffix(70))).map { "    " + $0 }.joined(separator: "\n")
+            }
             return String(format: "%.0f ms stall (%.0f ms main-thread CPU) in “%@”\n", ms, cpuMs, label)
                 + (Array(stack.prefix(4)) + ["    …"] + own).map { "    " + $0 }.joined(separator: "\n")
         }
@@ -56,11 +61,19 @@ final class MainHangWatchdog: @unchecked Sendable {
     private let mainStackLo: UInt, mainStackHi: UInt
     private let frames = UnsafeMutablePointer<UInt>.allocate(capacity: 128)
 
+    /// [aklower] Passive: no heartbeat timer (a run-loop wake-up every `period`: 4 extra passes a frame at 2 ms); the
+    /// main run loop's own activity is the beat (an observer on every pass, common modes), and a main thread asleep
+    /// in its run loop is never stalled. ZeroLag uses it so the harness doesn't add work to the frames it measures.
+    let passive: Bool
+    private var observer: CFRunLoopObserver?
+    private var _sleeping = false
+
     /// Create on the main thread.
-    init(threshold: Double = 0.050, period: Double = 0.005) {
+    init(threshold: Double = 0.050, period: Double = 0.005, passive: Bool = false) {
         precondition(Thread.isMainThread)
         self.threshold = threshold
         self.period = period
+        self.passive = passive
         mainPort = mach_thread_self()
         let me = pthread_self()
         let hi = UInt(bitPattern: pthread_get_stackaddr_np(me))
@@ -91,12 +104,26 @@ final class MainHangWatchdog: @unchecked Sendable {
         guard !running else { return }
         running = true
         beat()
+        if passive {
+            let o = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.allActivities.rawValue, true, 0) { [weak self] _, a in
+                guard let self else { return }
+                let now = CACurrentMediaTime()
+                self.lock.withLock {
+                    self.lastBeat = now
+                    if a == .beforeWaiting { self._sleeping = true } else if a == .afterWaiting { self._sleeping = false }
+                }
+            }
+            observer = o
+            CFRunLoopAddObserver(CFRunLoopGetMain(), o, .commonModes)
+        }
         // The heartbeat: a main run-loop timer in the common modes. A timer (not a main-queue ping) because a test (or
         // a modal loop) that pumps the run loop from inside a main-queue job never drains the main queue, but it does
         // fire timers.
-        let t = Timer(timeInterval: period, repeats: true) { [weak self] _ in self?.beat() }
-        RunLoop.main.add(t, forMode: .common)
-        heartbeat = t
+        if !passive {
+            let t = Timer(timeInterval: period, repeats: true) { [weak self] _ in self?.beat() }
+            RunLoop.main.add(t, forMode: .common)
+            heartbeat = t
+        }
         let me = self   // strong: the thread keeps the watchdog alive until it has seen `running` go false
         let th = Thread { me.loop() }
         th.qualityOfService = .userInteractive
@@ -109,6 +136,7 @@ final class MainHangWatchdog: @unchecked Sendable {
         guard running else { return }
         heartbeat?.invalidate()
         heartbeat = nil
+        if let o = observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), o, .commonModes); observer = nil }
         running = false
         thread = nil
         Thread.sleep(forTimeInterval: 0.01)
@@ -138,8 +166,8 @@ final class MainHangWatchdog: @unchecked Sendable {
         while running {
             Thread.sleep(forTimeInterval: 0.002)
             let now = CACurrentMediaTime()
-            let (last, isPaused) = lock.withLock { (lastBeat, _paused) }
-            let gap = now - last
+            let (last, isPaused, asleep) = lock.withLock { (lastBeat, _paused, _sleeping) }
+            let gap = asleep ? 0 : now - last   // passive: asleep in the run loop = not stalled
             let cpu = mainCPU()
             // The CPU reading at the last on-time beat (not the one that ends a stall: that one is the stall's end).
             if gap <= period * 2, captured == nil { cpuAtBeat = cpu }

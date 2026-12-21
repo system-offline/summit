@@ -152,7 +152,7 @@ import SwiftUI
             return
         }
         glass.frame = CGRect(x: 8, y: (h - 14) / 2, width: 13, height: 14)
-        let clearW: CGFloat = clear.isHidden ? 0 : 17
+        let clearW: CGFloat = 17   // [aksearch] always reserved: the first keystroke must not resize the field (its editor re-lays out)
         clear.frame = CGRect(x: bounds.width - 8 - 13, y: (h - 14) / 2, width: 13, height: 14)
         let fh = FlatSearchBox.fieldHeight
         // NSSearchField's cell insets its text 2 pt more than the NSTextField it replaces (and sits 1 pt lower).
@@ -179,6 +179,11 @@ import SwiftUI
         onFocusChange(f)
     }
 
+    private struct Ink { let glass: NSColor; let bg: CGColor; let line: CGColor }
+    private static let focusedInk = Ink(glass: NSTokens.tube.usingColorSpace(.sRGB) ?? NSTokens.tube,
+                                        bg: NSColor(Tokens.tint(0.05)).usingColorSpace(.sRGB)!.cgColor, line: NSTokens.sign.usingColorSpace(.sRGB)!.cgColor)
+    private static let idleInk = Ink(glass: NSTokens.faint.usingColorSpace(.sRGB) ?? NSTokens.faint,
+                                     bg: NSColor(Tokens.tint(0.03)).usingColorSpace(.sRGB)!.cgColor, line: NSTokens.line.usingColorSpace(.sRGB)!.cgColor)
     func refresh() {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         if style != .flat {
@@ -186,13 +191,14 @@ import SwiftUI
             CATransaction.commit()
             return
         }
-        glass.contentTintColor = isFocused ? NSTokens.tube : NSTokens.faint
-        layer?.backgroundColor = NSColor(Tokens.tint(isFocused ? 0.05 : 0.03)).cgColor
-        underline.backgroundColor = (isFocused ? NSTokens.sign : NSTokens.line).cgColor
+        let ink = isFocused ? Self.focusedInk : Self.idleInk   // resolved once: no appearance lookups per keystroke
+        if glass.contentTintColor !== ink.glass { glass.contentTintColor = ink.glass }
+        layer?.backgroundColor = ink.bg
+        underline.backgroundColor = ink.line
         CATransaction.commit()
         let empty = field.stringValue.isEmpty
         // Frames set directly, never needsLayout: inside a SwiftUI host that bubbles up to a whole-window layout pass.
-        if clear.isHidden != empty { clear.isHidden = empty; placeSubviews() }
+        if clear.isHidden != empty { clear.isHidden = empty }
     }
 
     /// Hands the current text to `onCommit` now (cancels the pending debounce).
@@ -233,6 +239,7 @@ import SwiftUI
         if pending != nil { commitNow() }
     }
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        if sel == #selector(NSResponder.insertTab(_:)) || sel == #selector(NSResponder.insertBacktab(_:)) { KeyLoop.willTab() }
         let key: FlatSearchKey? = sel == #selector(NSResponder.moveUp(_:)) ? .up : sel == #selector(NSResponder.moveDown(_:)) ? .down
             : sel == #selector(NSResponder.insertNewline(_:)) ? .return : sel == #selector(NSResponder.cancelOperation(_:)) ? .escape : nil
         if let key { commitNow(); if onKey(key) { return true } }
@@ -272,6 +279,34 @@ public enum FlatSearchKey: Sendable { case up, down, `return`, escape }
     }
     override public func textDidChange(_ n: Notification) { super.textDidChange(n); box?.textChanged() }
     override public func textDidEndEditing(_ n: Notification) { super.textDidEndEditing(n); box?.endedEditing() }
+    override public var nextValidKeyView: NSView? { KeyLoop.next(self) { super.nextValidKeyView } }
+    override public var previousValidKeyView: NSView? { KeyLoop.previous(self) { super.previousValidKeyView } }
+}
+
+/// [aklower] Focusing a text field runs AppKit's password-AutoFill heuristic (`NSAutoFillHeuristicController`): on the
+/// next run-loop turn it asks the field for its previous and next valid key views, and with no explicit key loop AppKit
+/// finds them by gathering and geometrically sorting every view in the window. In Perform's window that was about half
+/// of a click-to-focus (2-4 ms, more under load): the typing scenarios' one long frame. Search fields are never
+/// credentials, so outside a real Tab / Shift-Tab they answer from their explicit key loop only (`nextKeyView`), and the
+/// full search runs only when the user tabs (`KeyLoop.tabbing`, set by the field editor's insertTab / insertBacktab).
+@MainActor public enum KeyLoop {
+    /// True while a Tab / Shift-Tab moves the focus (the window asks for the real key-view neighbours then).
+    public static var tabbing = false
+    /// Off: always AppKit's full answer (tests compare).
+    public static var cheap = true
+    /// The field editor is about to move the focus (insertTab / insertBacktab): the real answer until the next turn.
+    public static func willTab() {
+        tabbing = true
+        RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { tabbing = false } }
+    }
+    public static func next(_ v: NSView, _ full: () -> NSView?) -> NSView? {
+        if !cheap || tabbing { return full() }
+        return v.nextKeyView.flatMap { $0.canBecomeKeyView ? $0 : nil }
+    }
+    public static func previous(_ v: NSView, _ full: () -> NSView?) -> NSView? {
+        if !cheap || tabbing { return full() }
+        return v.previousKeyView.flatMap { $0.canBecomeKeyView ? $0 : nil }
+    }
 }
 
 /// `@FocusState` for a `NativeSearchField` (an AppKit field SwiftUI's focus system doesn't see). Keep one in `@State`;

@@ -9,9 +9,10 @@ import SwiftUI
 struct SyncLED: View {
     var on: Bool
     var busy = false
+    @Environment(\.screenActive) private var screenActive   // [aksearch] no blink while the screen is kept away (veiled)
     var body: some View {
         let c = busy ? Tokens.tube : on ? Tokens.green : Tokens.faint.opacity(0.6)
-        PerformBlink(active: busy) { lit in
+        PerformBlink(active: busy && screenActive) { lit in
             Circle().fill(c).frame(width: 7, height: 7)
                 .shadow(color: on || busy ? c : .clear, radius: 3)
                 .opacity(busy && !lit ? 0.35 : 1)
@@ -23,6 +24,7 @@ struct SyncLED: View {
 struct SyncProgress: View {
     var fraction: Double?
     var running = true
+    @Environment(\.screenActive) private var screenActive   // [aksearch] no sweep while kept away (veiled)
     var color: Color = Tokens.sign
     var height: CGFloat = 3
     var body: some View {
@@ -33,7 +35,7 @@ struct SyncProgress: View {
                     Rectangle().fill(color).frame(width: g.size.width * min(max(f, 0), 1))
                         .shadow(color: color.opacity(0.7), radius: 3)
                         .animation(Tokens.smooth, value: f)
-                } else if running {
+                } else if running && screenActive {
                     // [uifix] Core Animation runs the sweep (no SwiftUI update per frame: a TimelineView(.animation)
                     // here re-laid out the whole window 120× a second while anything loaded)
                     SyncSweep(color: NSColor(color))

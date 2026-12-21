@@ -163,6 +163,9 @@ final class FlatSearchView: RailBox, NSTextFieldDelegate {
         override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
         override func invalidateIntrinsicContentSize() {}
         override func becomeFirstResponder() -> Bool { let ok = super.becomeFirstResponder(); if ok { onFocus(true) }; return ok }
+        // [aklower] AutoFill's key-view walk on focus: the explicit loop only, outside a real Tab (KeyLoop).
+        override var nextValidKeyView: NSView? { KeyLoop.next(self) { super.nextValidKeyView } }
+        override var previousValidKeyView: NSView? { KeyLoop.previous(self) { super.previousValidKeyView } }
     }
     let field = Field()
     private let glass = NSImageView(), clear = NSImageView()
@@ -257,6 +260,7 @@ final class FlatSearchView: RailBox, NSTextFieldDelegate {
     func controlTextDidBeginEditing(_ obj: Notification) { focused = true }
     func controlTextDidEndEditing(_ obj: Notification) { focused = false }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        if sel == #selector(NSResponder.insertTab(_:)) || sel == #selector(NSResponder.insertBacktab(_:)) { KeyLoop.willTab() }
         if sel == #selector(NSResponder.cancelOperation(_:)) { set(""); return true }
         return false
     }
@@ -421,7 +425,7 @@ final class PerformBrowserPaneView: RailBox {
         _ = SummitMenu.make(menuItems([id], editable: nil))
     }
     func warmField() {
-        guard let w = window, !isHiddenOrHasHiddenAncestor, !Self.warmWindows.contains(w) else { return }
+        guard let w = window, !isHiddenOrVeiled, !Self.warmWindows.contains(w) else { return }
         let prev = w.firstResponder
         if prev is NSText { return }   // someone is typing: leave it
         Self.warmWindows.add(w)

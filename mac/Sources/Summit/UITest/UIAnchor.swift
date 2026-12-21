@@ -85,7 +85,11 @@ extension NSView {
     /// `fit: false` for big containers (the shell's regions): no fitting size (a whole Auto Layout solve of the subtree).
     func uiAnchor(_ id: String, fit: Bool = true) {
         guard UIAnchors.enabled else { return }
-        UIAnchors.appKit[id] = UIAnchors.Weak(view: self, fit: fit)
+        // [aklib] Several screens' views may carry one id (Library's and Playlists' tag panel toggle, both kept
+        // alive): all are kept, the visible one reports.
+        var list = (UIAnchors.appKit[id] ?? []).filter { $0.view != nil && $0.view !== self }
+        list.append(UIAnchors.Weak(view: self, fit: fit))
+        UIAnchors.appKit[id] = list
     }
 }
 
@@ -94,20 +98,29 @@ extension NSView {
     /// coordinates, read when a test asks.
     func uiAnchor(_ id: String, rect: @escaping @MainActor () -> CGRect) {
         guard UIAnchors.enabled else { return }
-        UIAnchors.appKit[id] = UIAnchors.Weak(view: self, fit: false, rect: rect)
+        var list = (UIAnchors.appKit[id] ?? []).filter { $0.view != nil && $0.view !== self }   // [int] several per id (aklib)
+        list.append(UIAnchors.Weak(view: self, fit: false, rect: rect))
+        UIAnchors.appKit[id] = list
     }
 }
 
 extension UIAnchors {
-    struct Weak { weak var view: NSView?; var fit = true; var rect: (@MainActor () -> CGRect)? = nil }
-    static var appKit: [String: Weak] = [:]
+    struct Weak { weak var view: NSView?; var fit = true; var rect: (@MainActor () -> CGRect)? = nil }   // [int] aklib's list + aklower's rect
+    static var appKit: [String: [Weak]] = [:]
 
     /// Copies every live, visible AppKit anchor's frame into `frames` (and its fitting size into `ideals`); drops dead
     /// or hidden ones. The harness calls this before reading frames.
     static func collectAppKit() {
-        for (id, w) in appKit {
-            guard let v = w.view, let win = v.window, !v.isHiddenOrHasHiddenAncestor else {
-                if w.view == nil { appKit[id] = nil }
+        for (id, all) in appKit {
+            let live = all.filter { $0.view != nil }
+            if live.count != all.count { appKit[id] = live.isEmpty ? nil : live }
+            // The shown one in the newest window (a closed test host's window can outlive it), latest registered first.
+            let shown = live.enumerated().filter { $0.element.view.map { $0.window != nil && !$0.isHiddenOrVeiled } ?? false }
+            let w = shown.max { a, b in
+                let wa = a.element.view?.window?.windowNumber ?? 0, wb = b.element.view?.window?.windowNumber ?? 0
+                return wa != wb ? wa < wb : a.offset < b.offset
+            }?.element ?? live.last ?? Weak(view: nil)
+            guard let v = w.view, let win = v.window, !v.isHiddenOrVeiled else {
                 if frames[id] != nil, owners[id] == nil { frames[id] = nil }
                 continue
             }

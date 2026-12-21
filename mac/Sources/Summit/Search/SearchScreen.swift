@@ -399,19 +399,24 @@ struct SearchExampleButton: View {
 
 /// A thin indeterminate progress line (sign-blue sweep).
 struct IndeterminateBar: View {
-    @State private var phase: CGFloat = -0.3
     @Environment(\.screenActive) private var active
+    // [aksearch] The sweep exists only while the screen is shown: a repeatForever animation outlives a later
+    // non-animated write, so the old gate (phase reset on hide) kept Discover re-laid out at 60 Hz behind Settings.
+    var body: some View {
+        Group { if active { IndeterminateSweep() } else { Color.clear } }
+            .frame(height: 2)
+            .clipped()
+    }
+}
+
+private struct IndeterminateSweep: View {
+    @State private var phase: CGFloat = -0.3
     var body: some View {
         GeometryReader { g in
             Rectangle().fill(Tokens.sign).frame(width: g.size.width * 0.3, height: 2)
                 .shadow(color: Tokens.sign, radius: 3)
                 .offset(x: phase * g.size.width)
         }
-        .frame(height: 2)
-        .clipped()
-        .onChange(of: active, initial: true) { _, on in   // [fixedlayout] no 120 Hz sweep behind another screen (kept alive)
-            if on { withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) { phase = 1 } }
-            else { var t = Transaction(); t.disablesAnimations = true; withTransaction(t) { phase = -0.3 } }
-        }
+        .onAppear { withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) { phase = 1 } }
     }
 }

@@ -169,6 +169,8 @@ final class LibSongsPane: LKView {
         layoutSubtreeIfNeeded()
         if let t = tableNow { LKWarm.table(t.view) }
     }
+    /// [aklight] The table `warm` fills, for a few rows per Prewarm step (LibraryViewController).
+    var warmScrolls: [NSScrollView] { tableNow.map { [$0.view] } ?? [] }
 
     private func selectionFromTable(_ s: Set<String>) {
         let wasBar = selection.count > 1
@@ -380,7 +382,7 @@ final class LibSelectionBar: LKView {
     /// Esc clears (only while shown: a hidden bar isn't in the responder chain's way).
     override func cancelOperation(_ sender: Any?) { onClear() }
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
-        if !isHiddenOrHasHiddenAncestor, e.keyCode == 53, window?.firstResponder is NSTableView { onClear(); return true }
+        if !isHiddenOrVeiled, e.keyCode == 53, window?.firstResponder is NSTableView { onClear(); return true }
         return super.performKeyEquivalent(with: e)
     }
 }

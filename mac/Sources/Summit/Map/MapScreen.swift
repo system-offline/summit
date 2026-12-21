@@ -42,7 +42,10 @@ private struct MapScreenBody: View {
             .onChange(of: g.frame(in: .global).maxX < 1100, initial: true) { _, small in m.compact = small }
         }
         .background(Tokens.bg)
+        .onAppear { m.prepareAhead() }   // [aksearch] built ahead (hidden): region names off the main thread, then sync in an idle step
+        .onScreenHidden { m.engine?.setSuspended(true) }   // [aksearch] kept alive: no Metal frames while hidden
         .onScreenShown {   // [fixedlayout] kept alive: every revisit
+            m.engine?.setSuspended(false)
             m.sync()
             m.handleRoute(router.route.param)
             m.updatePlaying()

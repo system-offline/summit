@@ -33,8 +33,91 @@ struct KeptScreensHost: NSViewRepresentable {
         private var hosts: [Screen: (view: NSView, state: KeptScreenState, controller: NSViewController?)] = [:]
         private var current: Screen?
         override var isFlipped: Bool { true }
+        /// [aklight] Kept AppKit screens hide by alpha 0 ("veiled": out of hit testing, focus and accessibility) instead
+        /// of `isHidden`, so their layers and backing stores survive and a switch doesn't redraw every view of the screen
+        /// it shows (Lighting switch 29 → 10.5 ms). Code that pauses work for a hidden screen checks
+        /// `isHiddenOrVeiled` / `screenIsAway`. Rollback: `SUMMIT_SOFT_HIDE=0`.
+        static let softHide = ProcessInfo.processInfo.environment["SUMMIT_SOFT_HIDE"] != "0"
+        /// [aksearch] Kept SwiftUI hosts veil too (their SwiftUI already stops on `screenActive = false`): unveiling skips
+        /// the unhide-time tooltip / tracking-area recompute over the whole screen and the backing-store redraws.
+        /// Rollback: `SUMMIT_SOFT_HIDE_SWIFTUI=0` (or `SUMMIT_SOFT_HIDE=0` for both).
+        static let softHideSwiftUI = softHide && ProcessInfo.processInfo.environment["SUMMIT_SOFT_HIDE_SWIFTUI"] != "0"
+        private func setVeiled(_ v: NSView, _ on: Bool) {
+            NSView.veiled(v, on)
+            if on, let w = window, let fr = w.firstResponder as? NSView, fr.isDescendant(of: v) { w.makeFirstResponder(nil) }
+        }
+
+        /// [int] Keyboard focus never rests in a veiled screen: views there are not hidden, so the key-view loop (Tab /
+        /// Shift-Tab) and `makeFirstResponder` would happily land in one. Watching the window's first responder, a landing
+        /// inside a veiled screen moves on along the loop (backwards for Shift-Tab) to the first view outside, or to none.
+        private var focusWatch: NSKeyValueObservation?
+        private var refocusing = false
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            focusWatch = nil
+            guard Self.softHide, let w = window else { return }
+            focusWatch = w.observe(\.firstResponder, options: [.new]) { [weak self] w, _ in
+                MainActor.assumeIsolated { self?.focusChanged(w) }
+            }
+        }
+        func inVeiledScreen(_ v: NSView) -> Bool {
+            subviews.contains { NSView.isVeiled($0) && v.isDescendant(of: $0) }
+        }
+        private func focusChanged(_ w: NSWindow) {
+            // A text field's focus is its field editor (an NSTextView inside it): walk the loop from the field itself.
+            let r = w.firstResponder
+            let field = (r as? NSText).flatMap { $0.isFieldEditor ? $0.delegate as? NSView : nil }
+            guard !refocusing, let fr = field ?? (r as? NSView), inVeiledScreen(fr) else { return }
+            let e = NSApp.currentEvent
+            let back = e?.type == .keyDown && e?.keyCode == 48 && e?.modifierFlags.contains(.shift) == true
+            var v: NSView? = fr
+            for _ in 0..<5_000 {
+                guard let x = v, inVeiledScreen(x) else { break }
+                let n = back ? x.previousValidKeyView : x.nextValidKeyView
+                v = (n === fr) ? nil : n
+            }
+            refocusing = true
+            defer { refocusing = false }
+            w.makeFirstResponder(v.flatMap { inVeiledScreen($0) ? nil : $0 })
+        }
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard Self.softHide else { return super.hitTest(point) }
+            guard !isHidden, frame.contains(point) else { return nil }
+            let p = convert(point, from: superview)
+            for v in subviews.reversed() where !v.isHidden && !NSView.isVeiled(v) {
+                if let h = v.hitTest(convert(p, to: v.superview)) { return h }
+            }
+            return self
+        }
+        /// [int] A veiled screen's root is not an accessibility element (a plain NSView is ignored), so AppKit flattens its
+        /// descendants into ours and its `accessibilityHidden` never applies: VoiceOver and the UI lint saw every kept
+        /// screen's controls on top of the shown one. Drop anything inside a veiled screen here.
+        override func accessibilityChildren() -> [Any]? {
+            guard Self.softHide, let all = super.accessibilityChildren() else { return super.accessibilityChildren() }
+            let veiled = subviews.filter { NSView.isVeiled($0) }
+            guard !veiled.isEmpty else { return all }
+            func inside(_ e: Any) -> Bool {
+                var o: Any? = e
+                for _ in 0..<64 {
+                    if let v = o as? NSView { return veiled.contains { v.isDescendant(of: $0) } }
+                    guard let el = o as? NSAccessibilityElementProtocol else { return false }
+                    o = el.accessibilityParent()
+                }
+                return false
+            }
+            return all.filter { !inside($0) }
+        }
         override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
         override func invalidateIntrinsicContentSize() {}
+
+        /// [akshell] Space at the bottom a screen leaves free (the main shell's taller player bar on all screens but
+        /// Perform / Lighting): the container keeps one size across switches, each screen keeps its own.
+        var bottomInset: ((Screen) -> CGFloat)?
+        func rect(_ s: Screen) -> CGRect {
+            var r = bounds
+            r.size.height = max(0, r.height - (bottomInset?(s) ?? 0))
+            return r
+        }
 
         /// Builds a kept screen's view (not shown yet: `active` false). `under`: below every other screen.
         @discardableResult private func build(_ s: Screen, under: Bool = false) -> Bool {
@@ -43,15 +126,18 @@ struct KeptScreensHost: NSViewRepresentable {
             if let vc = makeAppKit?(s) {
                 // AppKit screen: its view straight in the container (no SwiftUI ancestor), shown / hidden by isHidden.
                 let v = vc.view
-                v.frame = bounds
+                v.frame = rect(s)
                 v.autoresizingMask = []
-                if under { v.isHidden = true; addSubview(v, positioned: .below, relativeTo: nil) } else { addSubview(v) }
+                if under {
+                    if Self.softHide { setVeiled(v, true) } else { v.isHidden = true }
+                    addSubview(v, positioned: .below, relativeTo: nil)
+                } else { addSubview(v) }
                 hosts[s] = (v, state, vc)   // the show loop announces the first show
                 return true
             } else if let make {
                 let h = KeptHostingView(rootView: root(s, make(s), state: state))
                 h.sizingOptions = []   // the container sizes it; it never asks the window for min / max sizes
-                h.frame = bounds
+                h.frame = rect(s)
                 h.autoresizingMask = []
                 if under { addSubview(h, positioned: .below, relativeTo: nil) } else { addSubview(h) }
                 hosts[s] = (h, state, nil)
@@ -81,20 +167,28 @@ struct KeptScreensHost: NSViewRepresentable {
                 let on = k == s
                 if let vc = e.controller {   // AppKit: synchronous, no SwiftUI round trip
                     if on {
-                        if e.view.frame != bounds { e.view.frame = bounds }
-                        if subviews.last !== e.view { addSubview(e.view, positioned: .above, relativeTo: nil) }
+                        sizeInLayout(e.view, k)
+                        // [aklight] Moved to the top only when a shown view is above it: re-adding a subview rebuilds
+                        // its whole layer tree (Lighting: ~20 ms of _buildLayerTree in the switch's frame).
+                        if let i = subviews.firstIndex(where: { $0 === e.view }), subviews[(i + 1)...].contains(where: { !$0.isHidden && !NSView.isVeiled($0) }) {
+                            addSubview(e.view, positioned: .above, relativeTo: nil)
+                        }
                         if e.view.isHidden { e.view.isHidden = false }
+                        if NSView.isVeiled(e.view) { setVeiled(e.view, false) }
                         if !e.state.active { e.state.active = true; (vc as? ShellScreenController)?.shellScreenDidShow() }
                     } else if e.state.active {
                         e.state.active = false
-                        e.view.isHidden = true
+                        if Self.softHide { setVeiled(e.view, true) } else { e.view.isHidden = true }
                         (vc as? ShellScreenController)?.shellScreenDidHide()
+                    } else if NSView.isVeiled(e.view), !NSView.veilByAlpha, e.view.layer?.isHidden == false {
+                        NSView.veilLost += 1; NSView.veiled(e.view, true)   // AppKit gave the layer back its isHidden: veil again
                     }
                     continue
                 }
                 if on {
-                    if e.view.frame != bounds { e.view.frame = bounds }   // hidden ones keep their last size
+                    sizeInLayout(e.view, k)   // hidden ones keep their last size
                     if e.view.isHidden { e.view.isHidden = false }
+                    if NSView.isVeiled(e.view) { setVeiled(e.view, false) }
                     if subviews.last !== e.view { addSubview(e.view, positioned: .above, relativeTo: nil) }   // over the one leaving
                     if !e.state.active { e.state.active = true }
                 } else if e.state.active {
@@ -109,19 +203,29 @@ struct KeptScreensHost: NSViewRepresentable {
             NotificationCenter.default.post(name: DetachedHostView.containerReordered, object: self)
         }
 
+        /// [akshell] The shown screen gets the container's size in the layout pass, not here: a switch to or from
+        /// Perform / Lighting changes the player strip, so the container's size changes in that same pass. Sizing the
+        /// screen now (to the size the container is leaving) resized it twice, there and back: a whole-screen relayout,
+        /// tracking areas and redraws for nothing (Perform: ~1.6 ms layout + ~3 ms commit per switch).
+        private func sizeInLayout(_ v: NSView, _ s: Screen) {
+            let r = rect(s)
+            guard v.frame != r else { return }
+            if v.frame == .zero || window == nil { v.frame = r } else { needsLayout = true }
+        }
+
         private func root(_ s: Screen, _ content: AnyView, state: KeptScreenState) -> AnyView {
             AnyView(KeptRoot(state: state, content: content) { [weak self] in self?.wentInactive(s) })
         }
 
         /// The screen's SwiftUI saw `screenActive = false` (or the fallback fired): hide it unless it is shown again.
         func wentInactive(_ k: Screen) {
-            guard k != current, let e = hosts[k], e.controller == nil, !e.state.active, !e.view.isHidden else { return }
-            e.view.isHidden = true
+            guard k != current, let e = hosts[k], e.controller == nil, !e.state.active, !e.view.isHidden, !NSView.isVeiled(e.view) else { return }
+            if Self.softHideSwiftUI { setVeiled(e.view, true) } else { e.view.isHidden = true }
         }
 
         override func layout() {
             super.layout()
-            if let current, let h = hosts[current]?.view, h.frame != bounds { h.frame = bounds }
+            if let current, let h = hosts[current]?.view, h.frame != rect(current) { h.frame = rect(current) }
         }
     }
 }
@@ -134,6 +238,10 @@ struct KeptScreensHost: NSViewRepresentable {
 /// A kept screen's hosting view. Counts its own layout passes, i.e. those not inside a pass of the window's hosting
 /// view (UI QA adds them to the window's; `inWindowLayout` is set by the test host around its pass).
 class KeptHostingView: NSHostingView<AnyView> {
+    /// [aksearch] Veiled (kept, not shown): AppKit still offers key equivalents to alpha-0 views; a veiled screen takes none.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        NSView.isVeiled(self) ? false : super.performKeyEquivalent(with: event)
+    }
     nonisolated(unsafe) static var layouts = 0
     nonisolated(unsafe) static var inWindowLayout = false
     override func layout() {
@@ -212,17 +320,56 @@ struct ScreenFillLayout: Layout {
 
     /// Every AppKit screen's registration (the screen owners add their line here).
     static func registerDefaults() {
-        ShellScreens.register(.lighting) { LightViewController(app: $0, router: $1) }   // [aklight]
+        if ProcessInfo.processInfo.environment["SUMMIT_LIGHTING_SWIFTUI"] == nil {   // [aklight] the SwiftUI screen for comparisons
+            ShellScreens.register(.lighting) { LightViewController(app: $0, router: $1) }
+        }
         if ProcessInfo.processInfo.environment["SUMMIT_PERFORM_SWIFTUI"] == nil {   // [akdecks] the SwiftUI shell for comparisons
             ShellScreens.register(.perform) { PerformViewController(app: $0, router: $1) }
         }
         registerLibrary()   // [aklib] Library + Liked
         registerSearch()   // [aksearch] Search
         registerControllers()   // [akdecks] Controllers
-        ShellScreens.register(.playlists) { app, router in PlaylistsPrewarm.take(app) ?? PlaylistsViewController(app: app, router: router) }   // [akplaylists]
-        prewarmers = [{ app, router, container in PlaylistsPrewarm.schedule(app: app, router: router, container: container, after: 0) }]   // [akplaylists]
+        // [akplaylists] Built ahead in the real window, hidden under the shown screen (`ahead`): the first visit is a
+        // visibility toggle. (An off-screen prewarm window cost more to move the screen out of than a cold build.)
+        ShellScreens.register(.playlists) { PlaylistsViewController(app: $0, router: $1) }
         // [int] Built ahead, in this order: Lighting (aklight: its parts then come one `Prewarm.next` pass each), Library
-        // (aklib), Search (aksearch), Perform (when launch shows another screen). Playlists warms itself (above).
-        ahead = [.lighting, .library, .search, .perform, .controllers].filter { has($0) }   // [akdecks] + Controllers
+        // (aklib), Search (aksearch), Playlists (akplaylists: its lists then grow in, `Prewarm` steps), Perform (when
+        // launch shows another screen), Controllers (akdecks).
+        ahead = [.lighting, .library, .search, .playlists, .perform, .controllers].filter { has($0) }
+    }
+}
+
+
+extension NSView {
+    private static var veils = Set<ObjectIdentifier>()
+    /// [aklight] A kept screen hidden by alpha (SUMMIT_SOFT_HIDE): not drawn by the render server (opacity 0), out of
+    /// hit testing (the container), out of accessibility.
+    static func veiled(_ v: NSView, _ on: Bool) {
+        if on { veils.insert(ObjectIdentifier(v)) } else { veils.remove(ObjectIdentifier(v)) }
+        if veilByAlpha { v.alphaValue = on ? 0 : 1 } else {
+            // [aklight] By the CALayer: the NSView stays unhidden (its table rows and backing stores stay), and Core
+            // Animation leaves the subtree out of rendering (alpha 0 was still committed and composited each frame).
+            v.wantsLayer = true
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            v.layer?.isHidden = on
+            CATransaction.commit()
+        }
+        v.setAccessibilityElement(false)
+        v.setAccessibilityHidden(on)
+    }
+    /// SUMMIT_VEIL=alpha: the first form (alpha 0), for A/B.
+    static let veilByAlpha = ProcessInfo.processInfo.environment["SUMMIT_VEIL"] == "alpha"
+    /// Veiled screens whose layer AppKit had unhidden (UI QA: should stay 0).
+    static var veilLost = 0
+    static func isVeiled(_ v: NSView) -> Bool { !veils.isEmpty && veils.contains(ObjectIdentifier(v)) }
+    /// Hidden, or inside a veiled (kept, not shown) screen: use this where a hidden screen should do nothing (key
+    /// monitors, display links, timers, Metal views).
+    var screenIsAway: Bool { isHiddenOrVeiled }
+    /// Hidden, or inside a veiled screen.
+    var isHiddenOrVeiled: Bool {
+        if isHiddenOrHasHiddenAncestor { return true }
+        var v: NSView? = self
+        while let x = v { if NSView.isVeiled(x) { return true }; v = x.superview }
+        return false
     }
 }

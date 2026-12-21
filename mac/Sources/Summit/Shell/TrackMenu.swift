@@ -94,14 +94,37 @@ extension AppModel {
             .action(L("newPlaylistDots"), symbol: "plus") { [weak self] in Task { await self?.newPlaylist(ids: ids, name: L("newPlaylist")) } },
             .divider,
         ]
-        let sorted = playlists.playlists.filter { $0.kind == "playlist" }
-            .map { p in (p, (playlists.path(of: p.folder) + [p.name]).joined(separator: " › ")) }
-            .sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
-        for (p, label) in sorted {
-            let all = set.count <= 16 ? set.allSatisfy(p.ids.contains) : set.isSubset(of: Set(p.ids))   // [menus] no Set per playlist per open
+        // [aklib] The playlists sorted by folder path (and each one's id set), made once per playlists change, not on
+        // every right-click (89 paths sorted with localizedStandardCompare + a linear `contains` per id per playlist).
+        if AddToPlaylistCache.revision != playlists.revision || AddToPlaylistCache.store !== playlists {
+            AddToPlaylistCache.store = playlists
+            AddToPlaylistCache.revision = playlists.revision
+            AddToPlaylistCache.sorted = playlists.playlists.filter { $0.kind == "playlist" }
+                .map { p in (p, (playlists.path(of: p.folder) + [p.name]).joined(separator: " › ")) }
+                .sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
+            AddToPlaylistCache.idSets = [:]
+        }
+        for (p, label) in AddToPlaylistCache.sorted {
+            let all: Bool
+            if set.count == 1, let only = set.first, p.ids.count <= 64 { all = p.ids.contains(only) }
+            else { all = set.isSubset(of: AddToPlaylistCache.ids(p)) }
             items.append(.action("\(all ? "✓ " : "")\(label)  (\(p.ids.count))") { [playlists] in playlists.add(ids, to: p.id) })
         }
         return .submenu(L("addToN", ["n": ids.count]).replacingOccurrences(of: "＋ ", with: ""), symbol: "text.badge.plus", items)
+    }
+}
+
+/// [aklib] See addToPlaylistSubmenu.
+@MainActor enum AddToPlaylistCache {
+    static weak var store: PlaylistStore?
+    static var revision = -1
+    static var sorted: [(Playlist, String)] = []
+    static var idSets: [Int: Set<String>] = [:]
+    static func ids(_ p: Playlist) -> Set<String> {
+        if let s = idSets[p.id] { return s }
+        let s = Set(p.ids)
+        idSets[p.id] = s
+        return s
     }
 }
 

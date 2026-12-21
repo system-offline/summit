@@ -18,7 +18,7 @@ import SwiftUI
     private lazy var browserState = PerformBrowserState()
     private lazy var shows = LightShowsTableController()
 
-    private var tabs: LLeafHost?
+    private var tabs: LSegmented?
     private var badge: LLeafHost?
     /// Built one part per main-thread pass (`buildSteps`, run by LightScreenView): the shown tab waits until the last.
     private var staging = true
@@ -78,9 +78,7 @@ import SwiftUI
             _ = self?.m.snapshotSide
             _ = LightShowsListState.shared.sorting; _ = LightShowsListState.shared.isEmpty
         }, apply: { [weak self] in self?.shownSide = nil; self?.sideChanged() })
-        defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
-            MainActor.assumeIsolated { self?.sideChanged() }
-        }
+        defaultsToken = MainDefaults.observe { [weak self] in self?.sideChanged() }   // [int] any thread may write defaults
     }
     required init?(coder: NSCoder) { fatalError() }
     deinit { if let defaultsToken { NotificationCenter.default.removeObserver(defaultsToken) } }
@@ -106,16 +104,43 @@ import SwiftUI
     private var side: String { m.snapshotSide ?? UserDefaults.standard.string(forKey: "light.side") ?? "tracks" }
 
     /// The panel's parts, one per main-thread pass (each a few ms: no pass the user can feel while decks play).
-    var buildSteps: [(String, @MainActor (LightPanelView) -> Void)] {
-        [("panel tabs", { p in p.tabs = p.leaf(LightSideTabs(), in: p); p.needsLayout = true }),
-         ("panel badge", { p in
-             p.badge = p.leaf(LightJobsBadge { LightModel.shared.snapshotSide = nil; UserDefaults.standard.set("shows", forKey: "light.side") }, in: p)
-             p.needsLayout = true
-         }),
-         ("panel state", { p in if p.isTracks(p.side) { _ = p.browserState } }),
-         ("panel header", { p in if p.isTracks(p.side) { p.buildHeader() } }),
-         ("panel pane", { p in if p.isTracks(p.side) { p.buildPane() } }),
-         ("panel tab", { p in p.staging = false; p.shownSide = nil; p.sideChanged() })]
+    typealias Step = (String, @MainActor (LightPanelView) -> Void)
+    private func step(_ n: String, _ f: @escaping @MainActor (LightPanelView) -> Void) -> Step { (n, f) }
+    var buildSteps: [Step] {
+        var a: [Step] = [
+            step("panel tabs", { p in p.buildTabs() }),
+            step("panel badge", { p in
+                p.badge = p.leaf(LightJobsBadge { LightModel.shared.snapshotSide = nil; UserDefaults.standard.set("shows", forKey: "light.side") }, in: p)
+                p.needsLayout = true
+            }),
+            step("panel state", { p in if p.isTracks(p.side) { _ = p.browserState } }),
+            step("panel header", { p in if p.isTracks(p.side) { p.buildHeader() } }),
+            // [aklower] the pane in parts (PerformBrowserPaneView.buildSteps): added unplaced, then its model, menus,
+            // field, and last its frame and first rows
+            step("panel pane", { p in if p.isTracks(p.side) { p.buildPane(); p.noLayoutOnce = true } }),
+        ]
+        for k in 0..<4 {
+            let f: @MainActor (LightPanelView) -> Void = { p in p.paneStep(k) }
+            a.append(("panel pane \(k + 1)", f))
+        }
+        a.append(("panel tab", { p in p.staging = false; p.shownSide = nil; p.sideChanged() }))
+        return a
+    }
+
+    /// [aklight] The Tracks / Light shows / Pixel bars tabs (`LightSideTabs` in AppKit: the compact segmented control).
+    static let sides = ["tracks", "shows", "pixels"]   // [pixels]
+    private func buildTabs() {
+        let t = LSegmented([L("light.side.tracks", en: "Tracks"), L("light.side.shows", en: "Light shows"), L("light.side.pixels", en: "Pixel bars")])
+        t.selected = Self.sides.firstIndex(of: side) ?? 0
+        t.onPick = { k in LightModel.shared.snapshotSide = nil; UserDefaults.standard.set(Self.sides[k], forKey: "light.side") }
+        t.trailing = -0.25   // as the stage strip's (same compact Segmented)
+        addSubview(t); tabs = t; needsLayout = true
+    }
+
+    private func paneStep(_ k: Int) {
+        guard browserPane != nil, let steps = paneSteps, k < steps.count else { return }
+        if k == steps.count - 1 { layoutSubtreeIfNeeded() } else { noLayoutOnce = true }
+        steps[k]()
     }
 
     private func isTracks(_ s: String) -> Bool { s != "shows" && s != "pixels" }
@@ -128,6 +153,10 @@ import SwiftUI
         content.addSubview(browserLine)
         needsLayout = true
     }
+    /// The pane's own build parts while staged; the build pass that ran one asks no panel layout (`noLayoutOnce`).
+    fileprivate var paneSteps: [() -> Void]?
+    var noLayoutOnce = false
+
     private func buildPane() {
         guard browserPane == nil else { return }
         // [aklower] Perform's AppKit browser pane (no playlists list here: the menu above picks the list)
@@ -136,6 +165,7 @@ import SwiftUI
         pane.showsTitle = false   // as before (showTitle: false): the playlist menu above names the list
         pane.playOnActivate = true
         pane.app = app; pane.library = app?.library; pane.playlists = app?.playlists
+        if staging { paneSteps = pane.buildSteps() }   // placed by its last build step (no full first layout in the add pass)
         content.addSubview(pane)
         browserPane = pane
         needsLayout = true
@@ -143,6 +173,7 @@ import SwiftUI
 
     private func sideChanged() {
         let s = side
+        tabs?.selected = Self.sides.firstIndex(of: s) ?? 0
         guard !staging, s != shownSide else { return }
         shownSide = s
         // Built on the first visit of the tab, kept (hidden) after.
@@ -177,7 +208,7 @@ import SwiftUI
 
         // Tabs row: the tabs at the left; the badge at the right only when it fits beside them.
         let th = LightScreenLayout.tabsHeight
-        let ts = tabs?.intrinsicContentSize ?? .zero, bs = badge?.intrinsicContentSize ?? .zero
+        let ts = tabs.map { CGSize(width: $0.idealWidth, height: 22) } ?? .zero, bs = badge?.intrinsicContentSize ?? .zero
         set(tabs, CGRect(x: Tokens.s3, y: ((th - ts.height) / 2).rounded(), width: ts.width, height: ts.height))
         let fits = bs.width > 0 && ts.width + Tokens.s2 + bs.width <= W - 2 * Tokens.s3
         badge?.isHidden = !fits

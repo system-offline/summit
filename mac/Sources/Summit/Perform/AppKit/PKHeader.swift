@@ -236,8 +236,8 @@ import SwiftUI
             else { PKPrefs.shared.panel = (open ? PerformControllerPanelPref.Choice.open : .closed).rawValue }
         }
     }
-    @objc private func defaultsChanged() {
-        if Thread.isMainThread { MainActor.assumeIsolated { refreshDefaults() } }
+    @objc nonisolated private func defaultsChanged() {   // [int] posted on the writer's thread
+        if Thread.isMainThread { MainActor.assumeIsolated { self.refreshDefaults() } }
         else { DispatchQueue.main.async { MainActor.assumeIsolated { self.refreshDefaults() } } }
     }
     private var lastDefaults: (Bool, PerformControllerPanelPref.Choice)?
@@ -472,7 +472,7 @@ struct PKRecSlot: View {
     }
 
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
-        guard state.shown, !isHiddenOrHasHiddenAncestor else { return false }
+        guard state.shown, !isHiddenOrVeiled else { return false }
         let f = e.modifierFlags.intersection(.deviceIndependentFlagsMask).intersection([.command, .option, .control, .shift])
         let c = e.charactersIgnoringModifiers ?? ""
         if f == [.command] && c == "-" { PerformWaveZoom.zoom(by: 1.5); return true }
