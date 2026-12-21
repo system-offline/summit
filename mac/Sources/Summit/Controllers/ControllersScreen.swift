@@ -160,7 +160,7 @@ struct CtlScreen: View {
             if model.rekordboxError != nil {
                 Text(CtlS.rekordboxMissing).font(Typo.body(10.5)).foregroundStyle(Tokens.faint)
             } else {
-                TextField(CtlS.filter, text: $rbFilter).textFieldStyle(.plain).font(Typo.body(11.5))
+                NativeTextField(CtlS.filter, text: $rbFilter, fontSize: 11.5)   // [aksearch] native, no body per key
                     .padding(.horizontal, 6).frame(height: 24)
                     .overlay(RoundedRectangle(cornerRadius: Tokens.radius).strokeBorder(Tokens.line))
                 let files = model.rekordboxFiles.filter { rbFilter.isEmpty || $0.name.localizedCaseInsensitiveContains(rbFilter) }

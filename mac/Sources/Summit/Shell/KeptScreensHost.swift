@@ -36,6 +36,19 @@ struct KeptScreensHost: NSViewRepresentable {
         override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
         override func invalidateIntrinsicContentSize() {}
 
+        /// [aksearch] Builds a registered AppKit screen ahead of its first visit (hidden, laid out), so the first visit is a
+        /// show, not a build (first use of its classes cost 30-50 ms in ZeroLag "switch"). No-op if built or not AppKit.
+        func prebuild(_ s: Screen) {
+            guard hosts[s] == nil, current != s, let vc = makeAppKit?(s) else { return }
+            let v = vc.view
+            v.frame = bounds
+            v.autoresizingMask = []
+            v.isHidden = true
+            addSubview(v, positioned: .below, relativeTo: nil)
+            v.layoutSubtreeIfNeeded()
+            hosts[s] = (v, KeptScreenState(), vc)
+        }
+
         func show(_ s: Screen?) {
             if let s, hosts[s] == nil {
                 let state = KeptScreenState()
@@ -212,6 +225,7 @@ struct ScreenFillLayout: Layout {
     static func registerDefaults() {
         // e.g. ShellScreens.register(.lighting) { LightViewController(app: $0, router: $1) }   // [aklight]
         registerLibrary()   // [aklib] Library + Liked
+        registerSearch()   // [aksearch] Search
         if has(.library), !prebuild.contains(.library) { prebuild.append(.library) }
     }
 }
