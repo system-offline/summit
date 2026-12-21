@@ -9,7 +9,7 @@ import SwiftUI
 struct SyncLED: View {
     var on: Bool
     var busy = false
-    @Environment(\.screenActive) private var screenActive   // [aksearch] no blink while the screen is kept away (veiled)
+    @ScreenActive private var screenActive   // [aksearch] no blink while the screen is kept away (veiled)
     var body: some View {
         let c = busy ? Tokens.tube : on ? Tokens.green : Tokens.faint.opacity(0.6)
         PerformBlink(active: busy && screenActive) { lit in
@@ -24,7 +24,7 @@ struct SyncLED: View {
 struct SyncProgress: View {
     var fraction: Double?
     var running = true
-    @Environment(\.screenActive) private var screenActive   // [aksearch] no sweep while kept away (veiled)
+    @ScreenActive private var screenActive   // [aksearch] no sweep while kept away (veiled)
     var color: Color = Tokens.sign
     var height: CGFloat = 3
     var body: some View {

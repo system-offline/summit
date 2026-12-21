@@ -30,28 +30,79 @@ extension EnvironmentValues {
 
 private struct ScreenActiveKey: EnvironmentKey { static let defaultValue = true }
 
+// [aksearch] Kept SwiftUI screens get their shown / hidden state as ONE constant object, injected once by the screen
+// host (`\.keptScreen`), instead of a `screenActive` / `uiAnchorsOff` environment flip on every switch: a flip at the
+// root made SwiftUI re-check the environment values of every Text in the screen (Map: a 5 ms stall on show). Readers
+// use `@ScreenActive` (it reads the object in their body, so only they update). Rollback: `SUMMIT_KEPT_ENV_FLIP=1`.
+extension EnvironmentValues {
+    var keptScreen: KeptScreenState? {
+        get { self[KeptScreenKey.self] }
+        set { self[KeptScreenKey.self] = newValue }
+    }
+}
+private struct KeptScreenKey: EnvironmentKey { static let defaultValue: KeptScreenState? = nil }
+
+/// `screenActive`, live: false while a kept screen is hidden, or inside a subtree that set `screenActive` false.
+@MainActor @propertyWrapper struct ScreenActive: DynamicProperty {
+    @Environment(\.screenActive) private var stored
+    @Environment(\.keptScreen) private var kept
+    init() {}
+    var wrappedValue: Bool { stored && (kept?.active ?? true) }
+    /// The kept screen's name (probes / tests).
+    var screenName: String? { kept?.screen }
+}
+
+/// [aksearch] Test probe: counts the lifecycle hooks' calls per kept screen (`on` only while a test reads it).
+@MainActor enum KeepAliveProbe {
+    static var on = false
+    static var counts: [String: Int] = [:]
+    static func hit(_ screen: String?, _ what: String) {
+        guard on else { return }
+        counts["\(screen ?? "?").\(what)", default: 0] += 1
+    }
+    static func count(_ screen: String, _ what: String) -> Int { counts["\(screen).\(what)"] ?? 0 }
+}
+
 /// [perfui] A zero-size leaf that reports `screenActive` (on appear, on change, and `false` on disappear). Use it
 /// instead of reading `screenActive` in a big view's body: an environment read there re-evaluates the whole view (and
 /// re-measures its subtree) on every switch.
 struct ScreenActiveHook: View {
     let onChange: (Bool) -> Void
-    @Environment(\.screenActive) private var active
+    @ScreenActive private var active
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         Color.clear.frame(width: 0, height: 0)
             .onAppear { onChange(active) }
             .onDisappear { onChange(false) }
-            .onChange(of: active) { _, on in onChange(on) }
+            .onChange(of: active) { _, on in KeepAliveProbe.hit(_active.screenName, on ? "hook.on" : "hook.off"); onChange(on) }
+    }
+}
+
+/// [aksearch] ScreenActiveHook that also passes the kept screen's name (probe counts in `onScreenShown` / `onScreenHidden`).
+struct ScreenActiveHookNamed: View {
+    let onChange: (String?, Bool) -> Void
+    @ScreenActive private var active
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        let name = _active.screenName
+        Color.clear.frame(width: 0, height: 0)
+            .onAppear { onChange(name, active) }
+            .onDisappear { onChange(name, false) }
+            .onChange(of: active) { _, on in onChange(name, on) }
     }
 }
 
 /// [perfui] Shows `content` only while the screen is active (keyboard shortcuts of a hidden kept-alive screen).
 struct WhenScreenActive<Content: View>: View {
     @ViewBuilder let content: () -> Content
-    @Environment(\.screenActive) private var active
+    @ScreenActive private var active
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
-        if active { content() }
+        if active {
+            content()
+                .onAppear { KeepAliveProbe.hit(_active.screenName, "when.on") }
+                .onDisappear { KeepAliveProbe.hit(_active.screenName, "when.off") }
+        }
     }
 }
 
@@ -61,11 +112,11 @@ extension View {
     /// `onAppear` for a screen root that may be kept alive: runs when the screen is shown (its first appear and every
     /// revisit). A kept screen gets no onAppear / onDisappear on a route switch, only `screenActive` changes.
     func onScreenShown(_ action: @escaping () -> Void) -> some View {
-        background(ScreenActiveHook { on in if on { action() } })
+        background(ScreenActiveHookNamed { name, on in if on { KeepAliveProbe.hit(name, "shown"); action() } })
     }
     /// `onDisappear` for a screen root that may be kept alive: runs when the screen is hidden or torn down.
     func onScreenHidden(_ action: @escaping () -> Void) -> some View {
-        background(ScreenActiveHook { on in if !on { action() } })
+        background(ScreenActiveHookNamed { name, on in if !on { KeepAliveProbe.hit(name, "hidden"); action() } })
     }
     /// `.task` that runs only while the screen is shown (cancelled when it is hidden, started again on a revisit):
     /// polling loops must not run behind another screen.
@@ -84,7 +135,7 @@ extension View {
 
 private struct ScreenActiveTask: View {
     let action: @MainActor @Sendable () async -> Void
-    @Environment(\.screenActive) private var active
+    @ScreenActive private var active
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         Color.clear.frame(width: 0, height: 0)
@@ -94,7 +145,7 @@ private struct ScreenActiveTask: View {
 
 private struct ScreenShortcut: ViewModifier {
     let shortcut: KeyboardShortcut
-    @Environment(\.screenActive) private var active
+    @ScreenActive private var active
     func body(content: Content) -> some View {
         let _ = BodyProbe.hit(#fileID, #line)
         return content.keyboardShortcut(active ? shortcut : nil)

@@ -399,7 +399,7 @@ struct SearchExampleButton: View {
 
 /// A thin indeterminate progress line (sign-blue sweep).
 struct IndeterminateBar: View {
-    @Environment(\.screenActive) private var active
+    @ScreenActive private var active
     // [aksearch] The sweep exists only while the screen is shown: a repeatForever animation outlives a later
     // non-animated write, so the old gate (phase reset on hide) kept Discover re-laid out at 60 Hz behind Settings.
     var body: some View {

@@ -126,6 +126,7 @@ struct KeptScreensHost: NSViewRepresentable {
         @discardableResult private func build(_ s: Screen, under: Bool = false) -> Bool {
             let state = KeptScreenState()
             state.active = false
+            state.screen = s.rawValue
             if let vc = makeAppKit?(s) {
                 // AppKit screen: its view straight in the container (no SwiftUI ancestor), shown / hidden by isHidden.
                 let v = vc.view
@@ -236,6 +237,8 @@ struct KeptScreensHost: NSViewRepresentable {
 /// Per kept screen: shown or hidden. (Anchors need no offset: `.global` in a nested hosting view is the window's.)
 @MainActor @Observable final class KeptScreenState {
     var active = true
+    /// [aksearch] The screen's name (lifecycle probes).
+    @ObservationIgnored var screen = ""
 }
 
 /// A kept screen's hosting view. Counts its own layout passes, i.e. those not inside a pass of the window's hosting
@@ -257,14 +260,20 @@ class KeptHostingView: NSHostingView<AnyView> {
 }
 
 private struct KeptRoot: View {
+    static let envFlip = ProcessInfo.processInfo.environment["SUMMIT_KEPT_ENV_FLIP"] == "1"
     let state: KeptScreenState
     let content: AnyView
     var onInactive: () -> Void = {}
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
-        content
-            .environment(\.screenActive, state.active)
-            .environment(\.uiAnchorsOff, !state.active)
+        let probed = content.background { if KeepAliveProbe.on { KeptLifecycleProbe(screen: state.screen) } }
+        Group {
+            if Self.envFlip {   // rollback: the old per-switch environment flip
+                probed.environment(\.screenActive, state.active).environment(\.uiAnchorsOff, !state.active)
+            } else {
+                probed.environment(\.keptScreen, state)   // [aksearch] one constant object; readers observe it
+            }
+        }
             .onChange(of: state.active) { _, on in if !on { ShellRunLoop.next(onInactive) } }
     }
 }
@@ -376,5 +385,21 @@ extension NSView {
         var v: NSView? = self
         while let x = v { if NSView.isVeiled(x) { return true }; v = x.superview }
         return false
+    }
+}
+
+/// [aksearch] UI QA only (`KeepAliveProbe.on`): one of each lifecycle helper at a kept screen's root, so the test can
+/// count that every kept screen's hooks fire on show and on hide.
+private struct KeptLifecycleProbe: View {
+    let screen: String
+    var body: some View {
+        ZStack {
+            ScreenActiveHook { on in KeepAliveProbe.hit(screen, on ? "root.on" : "root.off") }
+            WhenScreenActive { Color.clear.frame(width: 0, height: 0) }
+            Color.clear.frame(width: 0, height: 0)
+                .onScreenShown { KeepAliveProbe.hit(screen, "root.shown") }
+                .onScreenHidden { KeepAliveProbe.hit(screen, "root.hidden") }
+        }
+        .frame(width: 0, height: 0)
     }
 }

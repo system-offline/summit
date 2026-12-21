@@ -91,7 +91,7 @@ final class LightPixelModel {
 }
 
 struct LightPixelPanel: View {
-    @Environment(\.screenActive) private var active   // [fixedlayout] timelines pause behind another screen
+    @ScreenActive private var active   // [fixedlayout] timelines pause behind another screen
     @State private var model = LightPixelModel.shared
     @State private var showSetup = false
     private var m: LightModel { LightModel.shared }
@@ -265,7 +265,7 @@ struct LightPixelPanel: View {
 
 /// A flat front view of the rig playing the selected pattern at 126 BPM (offline preview).
 struct LightPixelPreviewView: View {
-    @Environment(\.screenActive) private var active   // [fixedlayout] timelines pause behind another screen
+    @ScreenActive private var active   // [fixedlayout] timelines pause behind another screen
     var model: LightPixelModel
     var bpm: Double = 126
     @State private var buf: [LightCell] = []
