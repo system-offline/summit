@@ -7,9 +7,7 @@
 //! them), colour FX on. Beat FX: FX1 echo on the master, FX2 reverb on deck 1's channel, PAD FX
 //! roll on deck 1's vocals (stem FX). Meters on.
 //!
-//! The engine has `DECKS = 4` (Snapshot, FFI `PE_DECKS`, the Swift deck strip). 8 decks are
-//! simulated as two full cores rendered per callback, which over-counts the master bus (two
-//! mixers, two master FX chains, two sets of meters): an upper bound on a real 8-deck core.
+//! The engine has `DECKS = 8` (the app shows 2 or 4); every size runs on one core.
 //!
 //! Run the report: `cargo test --profile fasttest -p perform_engine --test perf_audio -- --nocapture`
 mod common;
@@ -149,9 +147,11 @@ fn audio_budget_1_2_4_8_decks() {
     for (decks, frames, s) in &rows {
         if *decks == 8 && *frames == 128 {
             let b = budget_us(128);
-            // Measured (M4 Pro, 2026-12-20): mean 7.9 %, p99 31.5 % (the key-lock stretchers' FFT
-            // frames landing in the same callback). Budgets ~3× / ~2.4× that.
+            // Measured (M4 Pro, 2026-12-20, one 8-deck core, key-lock stagger): mean 198 µs (7.4 %),
+            // p99 284 µs (10.6 %). Unstaggered p99 was 1155 µs. Budgets ~3× / ~2× / ~7×.
             assert!(s.mean < 0.25 * b, "8 decks: mean {:.1} µs = {:.1} % of the 128-frame budget", s.mean, 100.0 * s.mean / b);
+            // Key-lock stagger: bursts never pile up, so p99 stays within one burst of the mean.
+            assert!(s.p99 < 2.0 * s.mean + 150.0, "8 decks: p99 {:.1} µs vs mean {:.1}: key-lock bursts piling up?", s.p99, s.mean);
             assert!(s.p99 < 0.75 * b, "8 decks: p99 {:.1} µs = {:.1} % of the 128-frame budget", s.p99, 100.0 * s.p99 / b);
         }
     }
@@ -195,9 +195,16 @@ fn audio_cost_attribution() {
     if cfg!(debug_assertions) {
         return;
     }
+    let unstaggered8 = measure_with(8, 128, 6.0, Load { stagger: false, ..FULL });
+    let staggered8 = measure_with(8, 128, 6.0, FULL);
+    println!(
+        "[perf] key-lock stagger, 8 decks @128: off mean {:.1} p99 {:.1} max {:.1} → on mean {:.1} p99 {:.1} max {:.1}",
+        unstaggered8.mean, unstaggered8.p99, unstaggered8.max, staggered8.mean, staggered8.p99, staggered8.max
+    );
     let base = measure_with(4, 128, 6.0, FULL);
     println!("[perf] attribution, 4 decks @128: full: mean {:.1} p50 {:.1} p99 {:.1} max {:.1}", base.mean, base.p50, base.p99, base.max);
-    let parts: [(&str, Load); 7] = [
+    let parts: [(&str, Load); 8] = [
+        ("key-lock stagger", Load { stagger: false, ..FULL }),
         ("keylock", Load { keylock: false, ..FULL }),
         ("beat FX", Load { fx: false, ..FULL }),
         ("stems", Load { stems: false, ..FULL }),
@@ -213,4 +220,72 @@ fn audio_cost_attribution() {
             s.mean, s.p50, s.p99, s.max, base.mean - s.mean, base.p99 - s.p99
         );
     }
+}
+
+/// Diagnostic (ignored): where each deck's key-lock burst lands in the 1440-frame interval
+/// (`CB=16` for finer resolution). Staggered decks show distinct slots 180 frames apart.
+#[test]
+#[ignore]
+fn debug_burst_phase() {
+    for (deck, sync) in [(0u8, false), (1, false), (2, false), (1, true), (2, true)] {
+        let n = (deck + 1) as usize;
+        let mut rig = Rig::with(n, Load { sync, ..FULL });
+        let cb = std::env::var("CB").ok().and_then(|v| v.parse().ok()).unwrap_or(64usize);
+        let mut out = vec![0f32; 2 * cb];
+        let mut frame = rig.cores[0].0.frames_rendered();
+        let mut hits = Vec::new();
+        for _ in 0..2000 {
+            let c0 = cpu_us();
+            rig.callback(&mut out);
+            let dt = cpu_us() - c0;
+            if dt > 60.0 {
+                hits.push((frame % 1440, dt as u32));
+            }
+            frame += cb as u64;
+        }
+        println!("[perf] decks {n} sync {sync}: bursts at frame%1440 {:?}", &hits[..hits.len().min(24)]);
+    }
+}
+
+/// Idle decks cost nothing: 4 decks playing on the 8-deck core vs the same 4 decks with the
+/// 4 idle decks' per-block work (they are skipped unless loaded or running). Prints the cost of
+/// one idle deck as the difference between 4 active and 4 active + 4 loaded-but-paused decks.
+#[test]
+fn idle_decks_cost_nothing() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let four = measure(4, 128, 6.0);
+    // 4 playing + 4 loaded and paused (a real 8-deck rig between tracks).
+    let mut rig = Rig::new(4);
+    {
+        let (core, h) = &mut rig.cores[0];
+        for d in 4..perform_engine::command::DECKS as u8 {
+            let (mix, _) = music(50 + d as u32);
+            common::load(h, d, mix, Some(126.0));
+        }
+        common::render(core, 4096);
+    }
+    let mut out = vec![0f32; 2 * 128];
+    for _ in 0..200 {
+        rig.twiddle();
+        rig.callback(&mut out);
+    }
+    let n = (6.0 * SR as f64 / 128.0) as usize;
+    let mut t = Vec::with_capacity(n);
+    for _ in 0..n {
+        rig.twiddle();
+        let c0 = cpu_us();
+        rig.callback(&mut out);
+        t.push(cpu_us() - c0);
+        rig.gc();
+    }
+    let mean = t.iter().sum::<f64>() / n as f64;
+    println!(
+        "[perf] 4 playing of 8 (4 empty): mean {:.1} µs; + 4 loaded paused: mean {:.1} µs → {:.2} µs per idle loaded deck",
+        four.mean,
+        mean,
+        (mean - four.mean) / 4.0
+    );
+    assert!((mean - four.mean) / 4.0 < 5.0, "an idle loaded deck costs {:.1} µs per callback", (mean - four.mean) / 4.0);
 }

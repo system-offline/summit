@@ -188,5 +188,5 @@ fn four_decks_mix_with_crossfader_assign() {
     assert_eq!(s.master, 2);
     assert!(s.decks[3].synced);
     // Out-of-range decks are refused.
-    assert!(h.command(Command::Play { deck: 4 }).is_err());
+    assert!(h.command(Command::Play { deck: perform_engine::command::DECKS as u8 }).is_err());
 }

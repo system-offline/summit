@@ -135,7 +135,7 @@ fn follow_grid_keeps_the_drop_on_the_audio_and_dropsync_calls() {
     unsafe {
         // off: a no-op answer
         assert_eq!(follow(h, 0, true)["following"], json!(false));
-        assert!(pe_light_follow_grid(h, 4, true).is_null(), "decks A to D only");   // [mixlight] four decks
+        assert!(pe_light_follow_grid(h, perform_lighting::DECKS as i32, true).is_null(), "lighting decks only");
         assert_eq!(pe_light_enable(h, venue_json().as_ptr()), PE_OK, "{}", last_error());
         let c = CString::new(r#"{"type":"autoloop","name":null}"#).unwrap();
         let _ = pe_light_command(h, c.as_ptr());

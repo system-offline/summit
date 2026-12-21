@@ -28,9 +28,6 @@ extension UIQA {
                        "perform.shift", "perform.pairs", "perform.src", "light.panelWidth"]
 
     static func withDefaults<T>(_ body: () async throws -> T) async rethrows -> T {
-        // IdleBudgetTests keeps one Perform window open for its whole suite; its anchors would mix with ours.
-        // (Send it to Settings: no browser or deck anchors there. Its own tests go back to their screen first.)
-        if let f = IdleBudgetTests.shared { f.app.router.go(.settings); f.host.pump(0.3) }
         let d = UserDefaults.standard
         let saved = Dictionary(uniqueKeysWithValues: keys.compactMap { k in d.object(forKey: k).map { (k, $0) } })
         for k in keys { d.removeObject(forKey: k) }

@@ -91,6 +91,8 @@ public struct StemsStatus: Decodable, Equatable, Sendable {
     public var worker: Worker
     /// Live mode: batch jobs wait (on-demand jobs still run).
     public var paused: Bool?
+    /// [perflib] A deck is playing: batch jobs wait (on-demand jobs still run).
+    public var held: Bool?
     public var running: Running?
     public var queue: [String]
     public var recent: [Finished]
@@ -133,6 +135,9 @@ public enum Stems {
 
     /// Live mode: pause background (batch) separation; on-demand jobs still run. Resume with false.
     public static func setPaused(_ paused: Bool) { _ = pe_stems_set_paused(paused) }
+
+    /// [perflib] While a deck plays: hold background (batch) separation like analysis; on-demand jobs still run.
+    public static func setHeld(_ held: Bool) { _ = pe_stems_set_held(held) }
 }
 
 extension Engine {

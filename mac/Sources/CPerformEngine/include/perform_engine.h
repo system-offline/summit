@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define PE_ABI_VERSION 1
+#define PE_ABI_VERSION 2
 
 #define PE_OK 0
 #define PE_ERR_NULL (-1)   /* null handle */
@@ -87,7 +87,11 @@ typedef struct PEDeckFrame {
     double key_shift;        /* semitones */
 } PEDeckFrame;
 
-#define PE_DECKS 4
+/* Decks the engine has (the app shows 2 or 4; idle decks cost nothing). */
+#define PE_DECKS 8
+/* FX channel value of the master bus (fx_channel commands, pe_fx_json "channel"); decks are 0..PE_DECKS-1.
+   JSON commands still read the legacy 4 as the master while the app shows at most 4 decks. */
+#define PE_FX_MASTER 255
 
 typedef struct PEFrame {
     PEDeckFrame decks[PE_DECKS];
@@ -108,7 +112,7 @@ typedef struct PEFrame {
 
 #if defined(__STDC_VERSION__) || defined(__cplusplus)
 _Static_assert(sizeof(PEDeckFrame) == 248, "PEDeckFrame layout");
-_Static_assert(sizeof(PEFrame) == 1080, "PEFrame layout");
+_Static_assert(sizeof(PEFrame) == 2072, "PEFrame layout");
 #endif
 
 /* ------------------------------------------------------------------ typed commands */
@@ -235,7 +239,7 @@ uint8_t *pe_take_midi_out(const PEEngine *h, size_t *out_len);
 #define PE_LIGHT_DECK_AUTOLOOP 2
 
 /* [mixlight] Decks the lights follow: all four. */
-#define PE_LIGHT_DECKS 4
+#define PE_LIGHT_DECKS 8   /* [perf] the lighting follows up to 8 decks (the app shows 2 / 4) */
 
 typedef struct PELightFrame {
     bool enabled;
@@ -283,7 +287,7 @@ typedef struct PELightJob {
     double elapsed_ms;
 } PELightJob;
 
-_Static_assert(sizeof(PELightFrame) == 128, "PELightFrame layout");
+_Static_assert(sizeof(PELightFrame) == 208, "PELightFrame layout");   /* [perf] eight decks */
 _Static_assert(sizeof(PELightFixture) == 24, "PELightFixture layout");
 _Static_assert(sizeof(PELightJob) == 16, "PELightJob layout");
 
@@ -500,6 +504,9 @@ int32_t pe_stems_remove(const char *path);               /* delete a track's cac
 /* Live mode: paused = batch (background) jobs stay queued; on-demand jobs (prepare front, auto-prepare on
  * load) still run; a running job finishes. Shows as "paused" in pe_stems_status_json. */
 int32_t pe_stems_set_paused(bool paused);
+/* [perflib] Held while a deck plays (same signal as analysis): batch jobs wait, the running track finishes,
+ * on-demand jobs still run. Shows as "held" in pe_stems_status_json. */
+int32_t pe_stems_set_held(bool held);
 /* After pe_load (same path, its gen): attach the stems when load and stems are both ready;
  * auto_prepare separates them first (front of the queue) when not cached. */
 int32_t pe_stems_deck_loaded(const PEEngine *h, int32_t deck, const char *path, uint64_t gen, bool auto_prepare);

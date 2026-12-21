@@ -1,28 +1,96 @@
-#!/bin/sh
+#!/bin/bash
 # UI QA: real screens hosted at exact full-screen sizes (layout, overlap, idle CPU, frame rate). See mac/TESTING.md.
 # Runs on its own (not inside the plain `swift test`): it measures the app's main thread.
-# scripts/uiqa.sh [--scratch-path .build-x] [--filter IdleBudgetTests]   (extra args go to swift test)
+#   scripts/uiqa.sh [--scratch-path .build-x] [--filter Suite|Other] [--skip Suite]
 #
-# Builds first, then runs the tests with --skip-build in a fresh home (CFFIXED_USER_HOME): the test runner's
-# UserDefaults domain is otherwise shared by every worktree's run on the machine. SUMMIT_REAL_HOME = the real home,
-# for read-only copies (the rig's venues).
+# Build once, then run the suites in several test processes at once (shards), and the CPU / frame-rate suite
+# (IdleBudgetTests) alone afterwards, so it measures an otherwise idle machine. With --filter / --skip: one process.
+# SUMMIT_UIQA_SHARDS=1 runs everything in one process (the old way, lint included).
+# [uilint] The UI lint (UILintSelfTests, UILintMatrixTests) turns accessibility on process-wide: it always runs in a
+# shard of its own (SUMMIT_UILINT=1), never in the process that measures idle CPU.
 #
-# Two test processes: the UI QA suites, then the UI lint (UILintSelfTests + UILintMatrixTests) and the UI fuzzer
-# (UIFuzzTests, fast subset; scripts/uifuzz.sh runs all of it), which turn the app's
-# accessibility tree on (main-thread work the idle budgets must not count). With --filter: one run, both enabled.
-cd "$(dirname "$0")/.."
-build_args=""
-prev=""
-for a in "$@"; do
-  [ "$prev" = "--scratch-path" ] && build_args="--scratch-path $a"
-  prev="$a"
+# Isolation: each process gets a preferences domain of its own. UserDefaults ignore CFFIXED_USER_HOME (cfprefsd keeps
+# the real ~/Library/Preferences), and every `swift test` on the machine shares the `swiftpm-testing-helper` domain,
+# so agents' runs and the release train used to change each other's remembered sidebar / panel widths mid-test.
+# The test helper is started through a uniquely named symlink: the domain is the process name. Removed afterwards.
+cd "$(dirname "$0")/.." || exit 1
+scratch=(); sel=(); skips=(); extra=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --scratch-path) scratch=(--scratch-path "$2"); shift 2 ;;
+    --scratch-path=*) scratch=(--scratch-path "${1#*=}"); shift ;;
+    --filter) sel+=("$1" "$2"); shift 2 ;;
+    --skip) skips+=("$1" "$2"); shift 2 ;;   # applies to every shard (the release train skips known-flaky tests)
+    --parallel|--no-parallel) shift ;;   # each process runs its suites one at a time anyway (UIQA is .serialized)
+    *) extra+=("$1"); shift ;;
+  esac
 done
-swift build --build-tests $build_args || exit 1
-home=$(mktemp -d "${TMPDIR:-/tmp}/summit-uiqa-home.XXXXXX")
-trap 'rm -rf "$home"' EXIT
-run() { env CFFIXED_USER_HOME="$home" SUMMIT_REAL_HOME="$HOME" SUMMIT_UIQA=1 "$@"; }
-case " $* " in
-  *" --filter "*) run SUMMIT_UILINT=1 swift test --skip-build "$@"; exit $? ;;
-esac
-run swift test --skip-build --filter UIQA --skip UILint --skip UIFuzz "$@" || exit 1
-run SUMMIT_UILINT=1 swift test --skip-build --filter UILint --filter UIFuzz "$@"
+
+blog=$(mktemp "${TMPDIR:-/tmp}/summit-uiqa-build.XXXXXX")
+if ! swift build --build-tests "${scratch[@]}" > "$blog" 2>&1; then
+  grep -E "error:" "$blog" | head -40; rm -f "$blog"
+  echo "uiqa: build failed" >&2; exit 1
+fi
+rm -f "$blog"
+bin="$(swift build --show-bin-path "${scratch[@]}")/SummitPackageTests.xctest/Contents/MacOS/SummitPackageTests"
+helper="$(dirname "$(xcrun --find swift)")/../libexec/swift/pm/swiftpm-testing-helper"
+[ -x "$bin" ] && [ -x "$helper" ] || { echo "uiqa: no test bundle ($bin) or testing helper ($helper)" >&2; exit 1; }
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/summit-uiqa.XXXXXX")
+names=()
+cleanup() {
+  for n in "${names[@]}"; do defaults delete "$n" > /dev/null 2>&1; rm -f "$HOME/Library/Preferences/$n.plist"; done
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'kill $(jobs -p) 2> /dev/null; pkill -f "$tmp/summit-uiqa-" 2> /dev/null; exit 130' INT TERM
+# Domains of runs that were killed before their cleanup.
+for f in "$HOME"/Library/Preferences/summit-uiqa-*.plist; do
+  [ -e "$f" ] || continue
+  n=$(basename "$f" .plist); p=${n#summit-uiqa-}; p=${p%%-*}
+  kill -0 "$p" 2> /dev/null || { defaults delete "$n" > /dev/null 2>&1; rm -f "$f"; }
+done
+
+# run_shard <name> <swift-testing args…>: one test process, own preferences domain, output in $tmp/<name>.log.
+run_shard() {
+  local name="summit-uiqa-$$-$1"; shift
+  ln -s "$helper" "$tmp/$name"
+  env ${LINT:+SUMMIT_UILINT=1} SUMMIT_UIQA=1 SUMMIT_UIQA_PRIVATE_PREFS=1 SUMMIT_REAL_HOME="$HOME" \
+    "$tmp/$name" --test-bundle-path "$bin" "$@" "${skips[@]}" "${extra[@]}" "$bin" --testing-library swift-testing > "$tmp/${name#summit-uiqa-$$-}.log" 2>&1
+}
+
+t0=$(date +%s)
+status=0
+if [ ${#sel[@]} -gt 0 ] || [ "${SUMMIT_UIQA_SHARDS:-}" = 1 ]; then
+  [ ${#sel[@]} -gt 0 ] || sel=(--filter UIQA)
+  case " ${sel[*]} " in *" --filter "*) ;; *) sel=(--filter UIQA "${sel[@]}") ;; esac
+  names+=("summit-uiqa-$$-all")
+  LINT=1 run_shard all "${sel[@]}" || status=1
+  cat "$tmp/all.log"
+else
+  # Shards, balanced by measured suite time (single process, Dec 2026: Downloads 128 s, LibraryShell 109, Idle 107,
+  # Lighting* 115, FullScreen 70, Perform 58, Stress 51, Tags 45). Suites not named here (new ones) run in "rest".
+  shardA='LibraryShellLayoutTests|TagsUITests|TagsShots'
+  shardB='LightingLayoutTests|LightingPanelTests|LightingListenBarTests|LightingShots|FullScreenLayoutTests'
+  shardC='PerformLayoutTests|ScreenStressTests'
+  # Timing / CPU budgets run alone after the shards, on an otherwise idle machine.
+  alone='IdleBudgetTests|ResponsivenessTests|LightingBudgetTests|DeckSwitchTests'
+  lint='UILint|UIFuzz'   # both turn accessibility on process-wide
+  pids=(); shards=(a b c rest lint)
+  for s in "${shards[@]}"; do names+=("summit-uiqa-$$-$s"); done
+  names+=("summit-uiqa-$$-idle")
+  run_shard a --filter "($shardA)" & pids+=($!)
+  run_shard b --filter "($shardB)" & pids+=($!)
+  run_shard c --filter "($shardC)" & pids+=($!)
+  run_shard rest --filter UIQA --skip "($shardA|$shardB|$shardC|$alone|$lint)" & pids+=($!)
+  LINT=1 run_shard lint --filter "$lint" & pids+=($!)
+  for i in "${!pids[@]}"; do wait "${pids[$i]}" || { status=1; failed+=" ${shards[$i]}"; }; done
+  # The CPU / frame-rate budgets: alone, on a machine the other shards no longer load.
+  run_shard idle --filter "($alone)" || { status=1; failed+=" idle"; }
+  for s in "${shards[@]}" idle; do echo "──── uiqa shard $s"; cat "$tmp/$s.log"; done
+  echo "──── uiqa shards:"
+  for s in "${shards[@]}" idle; do printf '  %-5s %s\n' "$s" "$(grep -aE 'Test run with' "$tmp/$s.log" | tail -1 | sed 's/\x1b\[[0-9;]*m//g')"; done
+  [ -n "${failed:-}" ] && echo "  failed:$failed"
+fi
+echo "uiqa: $( [ $status = 0 ] && echo passed || echo FAILED ) in $(( $(date +%s) - t0 )) s (tests; build excluded)"
+exit $status

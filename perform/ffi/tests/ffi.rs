@@ -93,7 +93,7 @@ fn cmd(h: *mut PEEngine, kind: i32, deck: i32, arg: i32, arg2: i32, value: f64) 
 fn layout_matches_header() {
     // perform_engine.h has _Static_assert on these.
     assert_eq!(std::mem::size_of::<PEDeckFrame>(), 248);
-    assert_eq!(std::mem::size_of::<PEFrame>(), 1080);
+    assert_eq!(std::mem::size_of::<PEFrame>(), 2072);
     assert_eq!(std::mem::size_of::<PECommand>(), 24);
     assert_eq!(std::mem::size_of::<PEConfig>(), 16);
 }
@@ -230,7 +230,7 @@ fn json_commands_round_trip_through_state() {
     // Errors: bad JSON, bad deck, bad kind, null handle.
     assert_eq!(send("{nope"), PE_ERR_ARG);
     assert!(last_error().contains("bad command"), "{}", last_error());
-    assert_eq!(send(r#"{"type":"play","deck":5}"#), PE_ERR_ARG);
+    assert_eq!(send(&format!(r#"{{"type":"play","deck":{}}}"#, PE_DECKS)), PE_ERR_ARG);
     assert_eq!(cmd(h, 999, 0, 0, 0, 0.0), PE_ERR_ARG);
     assert!(last_error().contains("unknown command kind"));
     assert_eq!(cmd(h, kind::PITCH, 0, 0, 0, f64::NAN), PE_ERR_ARG);
@@ -240,7 +240,7 @@ fn json_commands_round_trip_through_state() {
     assert_eq!(unsafe { pe_frame(std::ptr::null(), &mut f2) }, PE_ERR_NULL);
     let bad = CString::new("/nonexistent/x.mp3").unwrap();
     let mut gen = 0;
-    assert_eq!(unsafe { pe_load(h, 4, bad.as_ptr(), f64::NAN, &mut gen) }, PE_ERR_ARG);
+    assert_eq!(unsafe { pe_load(h, PE_DECKS as i32, bad.as_ptr(), f64::NAN, &mut gen) }, PE_ERR_ARG);
     assert_eq!(unsafe { pe_load(h, 1, bad.as_ptr(), f64::NAN, &mut gen) }, PE_OK);
     let f = wait_ready(h, 1, gen);
     assert_eq!(f.decks[1].status, 3);

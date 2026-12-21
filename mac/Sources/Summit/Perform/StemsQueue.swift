@@ -179,6 +179,8 @@ final class StemsQueue {
         var fraction: Double
         var eta: Double?
         var paused: Bool
+        /// [perflib] Batch work waits while a deck plays (not Live mode).
+        var waitsForDecks = false
     }
 
     var progress: Progress? {
@@ -201,7 +203,8 @@ final class StemsQueue {
         let title = running.map { r in idByPath[r.path].flatMap { app?.library.track(id: $0) }.map { "\($0.artist) – \($0.title)" }
             ?? (r.path as NSString).lastPathComponent }
         return Progress(index: min(total, done + 1), total: total, title: title, fraction: min(1, frac),
-                        eta: eta.map { max(0, $0) }, paused: status?.paused == true && running == nil)
+                        eta: eta.map { max(0, $0) }, paused: (status?.paused == true || status?.held == true) && running == nil,
+                        waitsForDecks: status?.held == true && status?.paused != true && running == nil)
     }
 
     /// PerformStemsModel's poll shares its status, so jobs started from a deck show here too.
@@ -365,7 +368,7 @@ struct StemsActivityPopover: View {
                 Text(StemsQS.line(p)).font(Typo.body(11.5)).foregroundStyle(Tokens.text).lineLimit(2)
                 ProgressView(value: p.fraction).progressViewStyle(.linear).tint(Tokens.tube)
                 HStack {
-                    Text(p.paused ? StemsQS.paused : p.eta.map(StemsQS.left) ?? StemsQS.estimating)
+                    Text(p.waitsForDecks ? StemsQS.waitsForDecks : p.paused ? StemsQS.paused : p.eta.map(StemsQS.left) ?? StemsQS.estimating)
                         .font(Typo.body(11)).foregroundStyle(p.paused ? Tokens.tube : Tokens.muted)
                     Spacer()
                     if (q.batch?.failed ?? 0) > 0 {
@@ -414,6 +417,7 @@ enum StemsQS {
     static var title: String { t("title", "Stems") }
     static func badge(_ p: StemsQueue.Progress) -> String {
         let base = t("badge", "Stems {i}/{n}", ["i": p.index, "n": p.total])
+        if p.waitsForDecks { return base + " · " + t("waitsShort", "waits for decks") }   // [perflib]
         if p.paused { return base + " · " + t("pausedShort", "paused") }
         return base + (p.eta.map { " · " + clock($0) } ?? "")
     }
@@ -423,6 +427,8 @@ enum StemsQS {
     }
     static func left(_ s: Double) -> String { t("left", "about {t} left", ["t": clock(s)]) }
     static var estimating: String { t("estimating", "estimating time left…") }
+    /// [perflib]
+    static var waitsForDecks: String { t("waitsForDecks", "Waits for decks: background stems resume when every deck stops (a deck's Prepare stems still runs)") }
     static var paused: String { t("paused", "Paused for Live mode: background stems wait until it ends (a deck's Prepare stems still runs)") }
     static func failedN(_ n: Int) -> String { t("failedN", "{n} failed", ["n": n]) }
     static var hint: String { t("hint", "One at a time on the GPU; a deck's Prepare stems goes first") }

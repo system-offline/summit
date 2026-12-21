@@ -49,7 +49,7 @@ fn deck_show_at_positions_with_dmx_layout() {
     assert_eq!(u.len(), 1);
     assert_eq!(&u[0].1[0..4], &[255, 255, 0, 0]); // fixture 1 @1: dimmer, R, G, B
     assert_eq!(&u[0].1[10..14], &[255, 255, 0, 0]); // fixture 2 @11
-    assert_eq!(r.deck_light, [DeckLight::Show, DeckLight::None, DeckLight::None, DeckLight::None]);
+    assert_eq!(r.deck_light[..4], [DeckLight::Show, DeckLight::None, DeckLight::None, DeckLight::None]);
     // 15 s: blue at intensity 0.5
     inp.decks[0].position = 15.0;
     let u = r.render(&inp, 0.0, &s).to_vec();
@@ -114,7 +114,7 @@ fn crossfader_mixing_and_follow_master() {
     // hard left: only A (red)
     let u = r.render(&inp, 0.0, &s).to_vec();
     assert_eq!(&u[0].1[0..4], &[255, 255, 0, 0]);
-    assert_eq!(r.weights, [1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(r.weights[..4], [1.0, 0.0, 0.0, 0.0]);
     // hard right: only B (green)
     inp.crossfader = 1.0;
     let u = r.render(&inp, 0.0, &s).to_vec();
@@ -139,7 +139,7 @@ fn crossfader_mixing_and_follow_master() {
     let fm = Settings { follow: FollowMode::Loudest, autoloop: None, ..Default::default() };
     let u = r.render(&inp, 0.0, &fm).to_vec();
     assert_eq!(&u[0].1[0..4], &[255, 0, 255, 0]);
-    assert_eq!(r.weights, [0.0, 1.0, 0.0, 0.0]);
+    assert_eq!(r.weights[..4], [0.0, 1.0, 0.0, 0.0]);
     // paused decks don't light while the other deck plays
     inp.decks[1].playing = false;
     inp.decks[0].volume = 1.0;

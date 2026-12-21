@@ -15,12 +15,21 @@ struct LightScreen: View {
     private var m: LightModel { LightModel.shared }
     private var perf: PerformModel { PerformModel.shared }
 
+    /// Tracks / Light shows / Pixel bars.
+    private var sideTabs: some View {
+        Segmented(selection: Binding(get: { m.snapshotSide ?? side }, set: { m.snapshotSide = nil; side = $0 }), options: [("tracks", L("light.side.tracks", en: "Tracks")),
+                                              ("shows", L("light.side.shows", en: "Light shows")),
+                                              ("pixels", L("light.side.pixels", en: "Pixel bars"))],   // [pixels]
+                  compact: true)
+            .fixedSize()
+    }
+
     var body: some View {
         GeometryReader { geo in
             let narrow = geo.size.width < 1000
             let short = geo.size.height < 640
             VStack(spacing: 0) {
-                LightControlBar(narrow: narrow)
+                LightControlBar(narrow: narrow, width: geo.size.width)
                 Hairline()
                 if (SVPQueue.shared.snapshotView ?? lightView) == "videos" { SVPVideosView() } else {   // [video] Lighting › Videos
                 if let e = m.lastError {
@@ -54,16 +63,16 @@ struct LightScreen: View {
                     .uiAnchor("light.stageColumn")   // [uifix] layout tests
                     LightPanelDivider(width: $panelWidth, shown: Self.panelShown(panelWidth, geo.size.width), maxWidth: Self.panelMax(geo.size.width))
                     VStack(spacing: 0) {
-                        HStack(spacing: 0) {
-                            Segmented(selection: Binding(get: { m.snapshotSide ?? side }, set: { m.snapshotSide = nil; side = $0 }), options: [("tracks", L("light.side.tracks", en: "Tracks")),
-                                                                  ("shows", L("light.side.shows", en: "Light shows")),
-                                                                  ("pixels", L("light.side.pixels", en: "Pixel bars"))],   // [pixels]
-                                      compact: true)
-                                .fixedSize()
-                                .layoutPriority(1)
-                            Spacer(minLength: Tokens.s2)
-                            LightJobsBadge { m.snapshotSide = nil; side = "shows" }   // generation / listening progress on every tab
+                        // The badge only when it fits beside the tabs: the row never asks the panel for more width.
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 0) {
+                                sideTabs
+                                Spacer(minLength: Tokens.s2)
+                                LightJobsBadge { m.snapshotSide = nil; side = "shows" }   // generation / listening progress on every tab
+                            }
+                            sideTabs
                         }
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, Tokens.s3).frame(height: 34)
                         Hairline(color: Tokens.lineSoft)
                         if (m.snapshotSide ?? side) == "shows" { LightShowsPanel(narrow: narrow) }
@@ -152,13 +161,12 @@ struct LightScreen: View {
                 .id(m.isOn ? "live" : side == "pixels" ? "pixels" : "demo\(LightPixelModel.shared.pixelBars)")   // a new canvas when switching demo ↔ live ↔ [pixels] gallery ([spatial] or 8-ch ↔ pixel bars)
                 .onChange(of: LightPixelModel.shared.pixelBars) { demo = VizDemoSource(venue: .active) }   // [spatial] demo on the rig's venue
             if m.isOn {
-                TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-                    if let why = m.darkReason() {
-                        Label(why, systemImage: "moon.zzz").font(Typo.small).foregroundStyle(Tokens.muted)
-                            .padding(.top, 38 + Tokens.s2).padding(.leading, Tokens.s3)
-                    }
+                // [perf] the 4 Hz poll keeps `darkText` (set only when it changes): no 2 Hz TimelineView re-rendering
+                if let why = m.darkText {
+                    Label(why, systemImage: "moon.zzz").font(Typo.small).foregroundStyle(Tokens.muted)
+                        .padding(.top, 38 + Tokens.s2).padding(.leading, Tokens.s3)
+                        .allowsHitTesting(false)
                 }
-                .allowsHitTesting(false)
             }
             LightBuildCountdown()
             if !m.isOn { LightOffOverlay() }
@@ -184,11 +192,23 @@ struct LightScreen: View {
 /// ("House · drop in 4", "Set clock 12′") draw over the gap after them; the row's size comes from the idle labels.
 struct LightControlBar: View {
     var narrow: Bool
+    /// [perf] The screen's width: the row variant is chosen from it once (no ViewThatFits measuring every variant,
+    /// with all their menus, on each update). 0 = measure (ViewThatFits), for hosts that don't know their width.
+    var width: CGFloat = 0
     @AppStorage("light.view") private var lightView = "stage"
     private var m: LightModel { LightModel.shared }
 
     /// How much of the row is shown, widest first.
     enum Fit: Int, CaseIterable { case full, medium, compact, tight }
+
+    /// [perf] Ideal width of each row variant (pt), i.e. what ViewThatFits measured. Locked by
+    /// `LightingBudgetTests.controlBarVariantWidths` (it measures the real rows and fails if one no longer fits here).
+    static let needs: [Fit: CGFloat] = [.full: 1392, .medium: 1141, .compact: 904, .tight: 836]
+
+    /// [perf] The widest variant that fits a row `rowWidth` wide; nil = the two-row layout.
+    static func fit(rowWidth: CGFloat) -> Fit? {
+        Fit.allCases.first { (needs[$0] ?? .infinity) <= rowWidth }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -211,12 +231,12 @@ struct LightControlBar: View {
             .frame(height: 40)
             if !videos {
                 Hairline(color: Tokens.lineSoft)
-                ViewThatFits(in: .horizontal) {
-                    ForEach(Fit.allCases, id: \.self) { row($0) }
-                    // Windowed below full-screen sizes only: two rows rather than clipping.
-                    VStack(spacing: 0) {
-                        HStack(spacing: Tokens.s3) { pads(.tight); Spacer(minLength: 0) }.frame(height: 36)
-                        HStack(spacing: Tokens.s3) { Spacer(minLength: 0); mixControls(.tight) }.frame(height: 32)
+                if width > 0 {
+                    if let fit = Self.fit(rowWidth: width - 2 * Tokens.s4) { row(fit) } else { twoRows }
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        ForEach(Fit.allCases, id: \.self) { row($0) }
+                        twoRows
                     }
                 }
             }
@@ -225,10 +245,18 @@ struct LightControlBar: View {
         .uiAnchor("light.toolbar")
     }
 
+    /// Windowed below full-screen sizes only: two rows rather than clipping.
+    private var twoRows: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: Tokens.s3) { pads(.tight); Spacer(minLength: 0) }.frame(height: 36)
+            HStack(spacing: Tokens.s3) { Spacer(minLength: 0); mixControls(.tight) }.frame(height: 32)
+        }
+    }
+
     /// [fixlight] Lighting › Videos shows films, not the rig: no pads, decks or follow controls there (QA 10).
     private var videos: Bool { (SVPQueue.shared.snapshotView ?? lightView) == "videos" }
 
-    private func row(_ fit: Fit) -> some View {
+    func row(_ fit: Fit) -> some View {
         HStack(spacing: 0) {
             pads(fit)
             Spacer(minLength: 56)   // room for the pads' live labels
@@ -420,6 +448,28 @@ struct LightOutputMenu: View {
 
 // MARK: - status line
 
+/// [perf] The render rate readout (its own observation scope).
+struct LightFpsLabel: View {
+    var body: some View {
+        let fps = LightModel.shared.fps
+        Text(String(format: "%.0f fps", fps)).font(Typo.mono(10.5))
+            .foregroundStyle(fps >= 40 ? Tokens.green : Tokens.tube)
+            .fixedSize()   // [lightfit] one line: "44 fps" wrapped when the venue took the room
+            .uiFitAnchor("light.status.fps")
+            .help(L("light.fps.help", en: "Lighting render rate (target 44 per second)"))
+    }
+}
+
+/// [perf] The render time readout (its own observation scope).
+struct LightRenderMicrosLabel: View {
+    var body: some View {
+        Text(String(format: "%.0f µs", LightModel.shared.renderMicros)).font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
+            .fixedSize()
+            .uiFitAnchor("light.status.us")
+            .help(L("light.us.help", en: "Render + send time per frame"))
+    }
+}
+
 /// Venue info, render rate, output health.
 struct LightStatusLine: View {
     var narrow: Bool
@@ -444,17 +494,9 @@ struct LightStatusLine: View {
             if !narrow { LightSourceStatusText().layoutPriority(-1) }
             Spacer(minLength: Tokens.s2)
             if m.isOn {
-                Text(String(format: "%.0f fps", m.fps)).font(Typo.mono(10.5))
-                    .foregroundStyle(m.fps >= 40 ? Tokens.green : Tokens.tube)
-                    .fixedSize()   // [lightfit] one line: "44 fps" wrapped when the venue took the room
-                    .uiFitAnchor("light.status.fps")
-                    .help(L("light.fps.help", en: "Lighting render rate (target 44 per second)"))
-                if !narrow {
-                    Text(String(format: "%.0f µs", m.renderMicros)).font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
-                        .fixedSize()
-                        .uiFitAnchor("light.status.us")
-                        .help(L("light.us.help", en: "Render + send time per frame"))
-                }
+                // [perf] own leaf views: the 4 Hz fps / µs readouts re-render only themselves, not the status line
+                LightFpsLabel()
+                if !narrow { LightRenderMicrosLabel() }
                 outputHealth
             } else {
                 Text(L("light.status.off", en: "Not running")).font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1).fixedSize()

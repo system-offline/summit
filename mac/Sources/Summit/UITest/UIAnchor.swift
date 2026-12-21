@@ -40,10 +40,22 @@ enum UIAnchors {
 
 private struct UIAnchorModifier: ViewModifier {
     let id: String
+    @Environment(\.uiAnchorsOff) private var off
     func body(content: Content) -> some View {
-        content.background(GeometryReader { g in UIAnchorProbe(id: id, f: g.frame(in: .global)) })
+        // Same structure either way (an if / else around `content` would rebuild the anchored subtree on a toggle).
+        content.background { if !off { GeometryReader { g in UIAnchorProbe(id: id, f: g.frame(in: .global)) } } }
     }
 }
+
+extension EnvironmentValues {
+    /// [perfui] true inside hidden measuring copies (`CachedFit`): their anchors must not report frames.
+    var uiAnchorsOff: Bool {
+        get { self[UIAnchorsOffKey.self] }
+        set { self[UIAnchorsOffKey.self] = newValue }
+    }
+}
+
+private struct UIAnchorsOffKey: EnvironmentKey { static let defaultValue = false }
 
 /// [uifuzz] The reader's child, owning its anchor: when SwiftUI rebuilds it (a screen switch), the new copy appears
 /// before the old one disappears, often at the same frame. The old check (remove on disappear if the frame is

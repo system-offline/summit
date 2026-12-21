@@ -15,7 +15,7 @@ use std::sync::Arc;
 use common::{cue, test_venue};
 use mixeval::{corpus, score, ScoreOpts};
 use perform_lighting::mix::{FollowMode, Role, RoleChoice};
-use perform_lighting::render::DeckShow;
+use perform_lighting::render::{pad2, DeckShow};
 use perform_lighting::show::*;
 use perform_lighting::{DeckInput, MixInput, Renderer, Settings};
 
@@ -120,7 +120,7 @@ fn blue() -> Color {
 fn bass_swap_hands_the_look_over_on_the_beat_and_never_goes_darker() {
     let mut r = rig([Some(solid("a", red(), SectionKind::Drop)), Some(solid("b", green(), SectionKind::Drop)), None, None], 8);
     let s = Settings { autoloop: None, ..Default::default() };
-    let mut inp = MixInput { decks: [deck(10.0), deck(20.0), DeckInput::default(), DeckInput::default()], crossfader: 0.0, published_at: 0.0 };
+    let mut inp = MixInput { decks: pad2([deck(10.0), deck(20.0)]), crossfader: 0.0, published_at: 0.0 };
     // the crossfader is parked hard on A's side with B on THRU: it removes nothing, so it is ignored
     inp.decks[1].mix.xf_side = perform_lighting::XfSide::Thru;
     inp.decks[1].volume = 0.0;
@@ -187,7 +187,7 @@ fn bass_swap_hands_the_look_over_on_the_beat_and_never_goes_darker() {
 fn both_basses_up_keeps_the_lead_and_a_wiggle_never_flickers() {
     let mut r = rig([Some(solid("a", red(), SectionKind::Drop)), Some(solid("b", green(), SectionKind::Drop)), None, None], 8);
     let s = Settings { autoloop: None, ..Default::default() };
-    let mut inp = MixInput { decks: [deck(10.0), deck(20.0), DeckInput::default(), DeckInput::default()], crossfader: 0.5, published_at: 0.0 };
+    let mut inp = MixInput { decks: pad2([deck(10.0), deck(20.0)]), crossfader: 0.5, published_at: 0.0 };
     let mut flips = 0;
     let mut last = -1;
     run(
@@ -217,7 +217,7 @@ fn layers_pulse_in_the_leads_colours_and_cued_decks_show_nothing() {
     // deck 3: a drum loop file (no show → autoloop) in a 4-beat loop; deck 4: cued, fader down
     let mut r = rig([Some(solid("a", red(), SectionKind::Drop)), None, None, Some(solid("d", blue(), SectionKind::Drop))], 8);
     let s = Settings::default();
-    let mut inp = MixInput { decks: [deck(10.0), DeckInput::default(), deck(0.0), deck(30.0)], crossfader: 0.5, published_at: 0.0 };
+    let mut inp = MixInput { decks: four([deck(10.0), DeckInput::default(), deck(0.0), deck(30.0)]), crossfader: 0.5, published_at: 0.0 };
     inp.decks[2].loop_start = 0.0;
     inp.decks[2].loop_end = 2.0;
     inp.decks[2].volume = 0.9;
@@ -237,14 +237,14 @@ fn layers_pulse_in_the_leads_colours_and_cued_decks_show_nothing() {
         |_, r| {
             hue_ok &= r.looks.iter().all(|l| l.intensity < 0.02 || (l.color[0] > 200.0 && l.color[1] < 30.0 && l.color[2] < 30.0));
             assert_eq!(r.mix.lead, 0);
-            assert_eq!(r.mix.roles, [Role::Lead, Role::Off, Role::Layer, Role::Off]);
+            assert_eq!(r.mix.roles[..4], [Role::Lead, Role::Off, Role::Layer, Role::Off]);
             assert_eq!(r.weights[3], 0.0);
             assert!(r.weights[2] > 0.0 && r.weights[2] <= 0.5);
         },
     );
     assert!(hue_ok, "the loop never changed the colours");
     // the user can say otherwise: deck 3 is a primary → it blends in as the second track
-    let s2 = Settings { roles: [RoleChoice::Auto, RoleChoice::Auto, RoleChoice::Primary, RoleChoice::Auto], ..Default::default() };
+    let s2 = Settings { roles: std::array::from_fn(|i| if i == 2 { RoleChoice::Primary } else { RoleChoice::Auto }), ..Default::default() };
     run(&mut r, &mut inp, &s2, 8.0, 1.0, |_, i| if i.decks[2].position >= 2.0 { i.decks[2].position -= 2.0 }, |_, _| {});
     assert_eq!(r.mix.roles[2], Role::Second);
     // and Hold pins the lead wherever the user says, whatever the mixer does
@@ -258,7 +258,7 @@ fn layers_pulse_in_the_leads_colours_and_cued_decks_show_nothing() {
 fn decks_three_and_four_mix_like_one_and_two() {
     let mut r = rig([None, None, Some(solid("c", red(), SectionKind::Drop)), Some(solid("d", green(), SectionKind::Drop))], 4);
     let s = Settings { autoloop: None, ..Default::default() };
-    let mut inp = MixInput { decks: [DeckInput::default(), DeckInput::default(), deck(10.0), deck(20.0)], crossfader: 0.5, published_at: 0.0 };
+    let mut inp = MixInput { decks: four([DeckInput::default(), DeckInput::default(), deck(10.0), deck(20.0)]), crossfader: 0.5, published_at: 0.0 };
     inp.decks[3].volume = 0.0;
     let t = run(&mut r, &mut inp, &s, 0.0, 1.0, |_, _| {}, |_, _| {});
     assert_eq!(r.mix.lead, 2);
@@ -272,6 +272,11 @@ fn decks_three_and_four_mix_like_one_and_two() {
     let f = Settings { follow: FollowMode::Faders, autoloop: None, ..Default::default() };
     inp.decks[2].volume = 1.0;
     run(&mut r, &mut inp, &f, t, 0.1, |_, _| {}, |_, _| {});
-    assert_eq!(r.weights, [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(r.weights[..4], [0.0, 0.0, 1.0, 1.0]);
     assert_eq!((r.mix.lead, r.mix.share), (-1, 0.0));
+}
+
+/// Four decks (A..D) → every deck the renderer follows (the rest empty).
+fn four(d: [DeckInput; 4]) -> [DeckInput; perform_lighting::render::DECKS] {
+    std::array::from_fn(|i| if i < 4 { d[i] } else { DeckInput::default() })
 }

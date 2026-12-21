@@ -10,6 +10,7 @@
 //! - `service`, `api`: the job-queue analyzer and the `ml.*` methods
 
 pub mod allin1;
+pub mod qos; // [perflib]
 pub mod api;
 pub mod beat_this;
 pub mod dsp;

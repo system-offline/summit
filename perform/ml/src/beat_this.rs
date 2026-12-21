@@ -194,10 +194,14 @@ pub fn resample(x: &[f32], from: u32, to: u32) -> Vec<f32> {
         run(0, &mut y);
     } else {
         let per = n_out.div_ceil(workers);
+        let q = crate::qos::current(); // [perflib] at the caller's QoS (new threads don't inherit it on macOS)
         std::thread::scope(|s| {
             for (i, part) in y.chunks_mut(per).enumerate() {
                 let run = &run;
-                s.spawn(move || run(i * per, part));
+                s.spawn(move || {
+                    crate::qos::set(q);
+                    run(i * per, part)
+                });
             }
         });
     }

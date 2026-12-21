@@ -74,6 +74,30 @@ pub struct ThemeLive {
     pub inline: bool,
     slots: Vec<Slot>,
     looks: Vec<Look>,
+    /// [perf] prepared shows let go on the render thread (a finished crossfade's old variants, a
+    /// replaced deck show): the lighting system frees them on a reader thread. Bounded: when full
+    /// (nobody reads), they are freed here.
+    pub retired: Vec<Arc<PreparedShow>>,
+    /// [perf] One worker makes the variants for the whole night (started at the first theme, ends with this): no
+    /// thread start or venue copy on the render thread per click. Its venue is the one it was started with
+    /// (`reset` on a venue change drops it).
+    worker: Option<std::sync::mpsc::SyncSender<Job>>,
+}
+
+type Job = (Arc<PreparedShow>, Arc<Active>, Cell);
+
+fn start_worker(venue: Venue) -> Option<std::sync::mpsc::SyncSender<Job>> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Job>(32);
+    std::thread::Builder::new()
+        .name("summit-lighting-theme".into())
+        .spawn(move || {
+            for (show, a, cell) in rx {
+                let r = make(&show, &a, &venue);
+                *cell.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+            }
+        })
+        .ok()?;
+    Some(tx)
 }
 
 fn make(src: &Arc<PreparedShow>, a: &Active, venue: &Venue) -> (PreparedShow, PreparedShow, &'static str) {
@@ -82,6 +106,25 @@ fn make(src: &Arc<PreparedShow>, a: &Active, venue: &Venue) -> (PreparedShow, Pr
 }
 
 impl ThemeLive {
+    /// [perf] Let go of a prepared show without freeing it on this (render) thread when it is the
+    /// last reference; see `retired`.
+    pub fn retire(&mut self, s: Arc<PreparedShow>) {
+        if self.retired.capacity() == 0 {
+            self.retired.reserve_exact(32); // once, on the first retire
+        }
+        if Arc::strong_count(&s) == 1 && self.retired.len() < self.retired.capacity() {
+            self.retired.push(s);
+        }
+    }
+
+    fn retire_prev(&mut self, prev: Option<(Option<Arc<PreparedShow>>, Option<Arc<PreparedShow>>)>) {
+        if let Some((a, b)) = prev {
+            for s in [a, b].into_iter().flatten() {
+                self.retire(s);
+            }
+        }
+    }
+
     /// Before deck `i` is evaluated: the show it should play (None = its own show). Call it for
     /// every loaded deck, playing or not (a deck about to come in has its variant ready). Only
     /// pointer compares unless a variant has just arrived.
@@ -89,12 +132,17 @@ impl ThemeLive {
         if self.target.is_none() && self.slots.is_empty() {
             return None; // no colour set: nothing, ever
         }
+        if self.retired.capacity() == 0 {
+            self.retired.reserve_exact(32); // [perf] once, when a colour set first comes into play
+        }
         let want: Option<Arc<Active>> = self.target.clone();
         let want_key = want.as_ref().map(|a| a.key.as_str()).unwrap_or("");
         let inline = self.inline;
         if self.slots.len() <= i {
             self.slots.resize_with(i + 1, Slot::default);
         }
+        let mut dead = None;
+        let worker = &mut self.worker;
         let slot = &mut self.slots[i];
         if !slot.src.as_ref().is_some_and(|s| Arc::ptr_eq(s, show)) {
             let same_track = slot.src.as_ref().is_some_and(|s| s.compiled.show.meta.track_id == show.compiled.show.meta.track_id);
@@ -125,18 +173,22 @@ impl ThemeLive {
                 }
                 Some(a) => {
                     let cell: Cell = Arc::new(Mutex::new(None));
+                    let mut sent = true;
                     if inline {
                         *cell.lock().unwrap_or_else(|e| e.into_inner()) = Some(make(show, a, venue));
                     } else {
-                        let (c, s, a, v) = (cell.clone(), show.clone(), a.clone(), venue.clone());
-                        let _ = std::thread::Builder::new().name("summit-lighting-theme".into()).spawn(move || {
-                            let r = make(&s, &a, &v);
-                            *c.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
-                        });
+                        // [perf] the night's worker (started once); a full queue (32 waiting) tries again next frame
+                        if worker.is_none() {
+                            *worker = start_worker(venue.clone());
+                        }
+                        let job = (show.clone(), a.clone(), cell.clone());
+                        sent = worker.as_ref().is_some_and(|w| w.try_send(job).is_ok());
                     }
-                    slot.pending = Some((a.key.clone(), cell));
-                    if slot.cur.is_none() && slot.source.is_empty() {
-                        slot.source = "pending";
+                    if sent {
+                        slot.pending = Some((a.key.clone(), cell));
+                        if slot.cur.is_none() && slot.source.is_empty() {
+                            slot.source = "pending";
+                        }
                     }
                 }
             }
@@ -145,7 +197,7 @@ impl ThemeLive {
             if let Some((hi, lo, src)) = cell.try_lock().ok().and_then(|mut g| g.take()) {
                 let fresh = slot.cur.is_none() && slot.prev.is_none() && slot.last.is_none();
                 let old = slot.cur.take();
-                slot.prev = Some((old.as_ref().map(|p| p.0.clone()), old.map(|p| p.1)));
+                dead = slot.prev.replace((old.as_ref().map(|p| p.0.clone()), old.map(|p| p.1)));
                 slot.cur = Some((Arc::new(hi), Arc::new(lo)));
                 slot.key = k.clone();
                 slot.source = src;
@@ -157,10 +209,16 @@ impl ThemeLive {
         if want.is_none() && slot.cur.is_none() && slot.fade >= 1.0 && slot.pending.is_none() {
             // idle again: drop the slots so the no-set path is free
             if self.slots.iter().all(|s| s.cur.is_none() && s.fade >= 1.0 && s.pending.is_none()) {
-                self.slots.clear();
+                let mut slots = std::mem::take(&mut self.slots);
+                for s in slots.iter_mut() {
+                    let prev = s.prev.take();
+                    self.retire_prev(prev);
+                }
+                self.retire_prev(dead);
                 return None;
             }
         }
+        self.retire_prev(dead);
         self.slots[i].cur.clone()
     }
 
@@ -176,7 +234,8 @@ impl ThemeLive {
         let dt = slot.last.map(|t| (now - t).clamp(0.0, 0.25)).unwrap_or(0.0);
         slot.last = Some(now);
         if slot.fade >= 1.0 {
-            slot.prev = None;
+            let prev = slot.prev.take();
+            self.retire_prev(prev);
             return;
         }
         let bpm = if bpm > 0.0 { bpm } else { 120.0 };
@@ -198,8 +257,13 @@ impl ThemeLive {
     }
 
     pub fn status_into(&self, st: &mut ThemeStatus) {
-        st.set = self.target.as_ref().map(|a| a.set.id.clone()).unwrap_or_default();
-        st.theme = self.target.as_ref().map(|a| a.theme.id.clone()).unwrap_or_default();
+        // [perf] in place: no allocation per frame
+        st.set.clear();
+        st.theme.clear();
+        if let Some(a) = &self.target {
+            st.set.push_str(&a.set.id);
+            st.theme.push_str(&a.theme.id);
+        }
         st.source.clear();
         st.fade.clear();
         for s in &self.slots {
@@ -210,6 +274,7 @@ impl ThemeLive {
 
     /// The venue changed: everything prepared against the old one goes.
     pub fn reset(&mut self) {
+        self.worker = None; // [perf] made against the old venue: the next theme starts one on the new venue
         self.slots.clear();
         self.looks.clear();
     }

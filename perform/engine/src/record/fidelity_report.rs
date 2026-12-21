@@ -310,13 +310,13 @@ mod tests {
         s.decks[0].tempo = 1.09;
         let src = Default::default();
         for t in 0..20 {
-            let l = crate::fidelity::build(&s, [true, false, false, false], &src, [0; 4], 48_000, None, None);
+            let l = crate::fidelity::build(&s, std::array::from_fn(|d| d == 0), &src, [0; crate::command::DECKS], 48_000, None, None);
             b.ledger(t as f64, &l, 1.0);
         }
         s.decks[0].tempo = 1.0;
         s.decks[0].stretching = false;
         for t in 20..30 {
-            let l = crate::fidelity::build(&s, [true, false, false, false], &src, [0; 4], 48_000, None, None);
+            let l = crate::fidelity::build(&s, std::array::from_fn(|d| d == 0), &src, [0; crate::command::DECKS], 48_000, None, None);
             b.ledger(t as f64, &l, 1.0);
         }
         let r = b.finish();

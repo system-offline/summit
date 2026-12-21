@@ -34,8 +34,7 @@ struct PerformControllerPanel: View {
                 .padding(Tokens.s3)
             }
         }
-        .onAppear { model.controllerPanelVisible = true }
-        .onDisappear { model.controllerPanelVisible = false }
+        .background(ScreenActiveHook { on in model.controllerPanelVisible = on })   // [perfui] KeepAlive: hidden = not visible
     }
 
     private var status: some View {

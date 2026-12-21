@@ -38,9 +38,19 @@ final class PerformBackgroundHold {
         }
     }
 
+    /// For tests: forget any hold left by an earlier test (no messages sent).
+    func resetForTests() {
+        resumeTask?.cancel()
+        resumeTask = nil
+        held = false
+        Stems.setHeld(false)
+    }
+
     private func send(_ on: Bool) {
         held = on
         onSend?(on)
+        // [perflib] Background stem separation (GPU + CPU) waits too; a deck's own Prepare stems still runs.
+        Stems.setHeld(on)
         guard let c = core else { return }
         let json = on ? #"{"on": true, "reason": "playing"}"# : #"{"on": false}"#
         Task.detached(priority: .userInitiated) { _ = try? c.callRaw("analysis.pause", json) }

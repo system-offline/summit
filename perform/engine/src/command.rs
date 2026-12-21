@@ -73,8 +73,9 @@ pub enum XfSide {
     B,
 }
 
-/// Number of decks the engine has (the Mac app shows 2 or 4; Android 2).
-pub const DECKS: usize = 4;
+/// Number of decks the engine has (the Mac app shows 2 or 4; Android 2). [perf] 8 = headroom: idle
+/// decks (not loaded, not running) cost nothing per block.
+pub const DECKS: usize = 8;
 
 /// [crashproof] Shortest loop a command may ask for (beats).
 pub const MIN_LOOP_BEATS: f64 = 1.0 / 64.0;
@@ -185,7 +186,8 @@ pub enum Command {
     /// [fx] LEVEL/DEPTH 0..1.
     FxDepth { unit: u8, value: f64 },
     FxOn { unit: u8, on: bool },
-    /// [fx] Channel select: 0..3 = deck 1..4, 4 = master.
+    /// [fx] Channel select: 0..DECKS-1 = deck, `fx::MASTER` (255) = master (JSON also takes the
+    /// legacy 4 for the master while the app shows at most 4 decks).
     FxChannel { unit: u8, channel: u8 },
     /// [fx] Stem part (bits 1 vocals, 2 drums, 4 bass, 8 inst; 0 = the whole channel). Needs
     /// prepared stems on the deck; the unit does nothing without them.
@@ -218,7 +220,11 @@ impl Command {
     }
 
     pub fn from_json(s: &str) -> Result<Command, String> {
-        let c: Command = serde_json::from_str(s).map_err(|e| format!("bad command: {e}"))?;
+        let mut c: Command = serde_json::from_str(s).map_err(|e| format!("bad command: {e}"))?;
+        // [perf] JSON clients (the app, Android, saved scripts) may send the legacy master 4.
+        if let Command::FxChannel { channel, .. } = &mut c {
+            *channel = crate::fx::channel_from_client(*channel as u64);
+        }
         c.validate()?;
         Ok(c)
     }
@@ -253,7 +259,9 @@ impl Command {
             Command::FxBeats { unit, beats } => (unit as usize) < crate::fx::FX_UNITS && beats.is_finite() && (1.0 / 64.0..=64.0).contains(&beats),
             Command::FxTime { unit, ms } => (unit as usize) < crate::fx::FX_UNITS && ms.is_finite() && (0.0..=crate::fx::MAX_MS).contains(&ms),
             Command::FxDepth { unit, value } => (unit as usize) < crate::fx::FX_UNITS && value.is_finite(),
-            Command::FxChannel { unit, channel } => (unit as usize) < crate::fx::FX_UNITS && channel <= crate::fx::MASTER,
+            Command::FxChannel { unit, channel } => {
+                (unit as usize) < crate::fx::FX_UNITS && ((channel as usize) < DECKS || channel == crate::fx::MASTER)
+            }
             Command::FxPart { unit, part } => (unit as usize) < crate::fx::FX_UNITS && part <= 15,
             Command::FxPad { unit, beats, part, .. } => {
                 (unit as usize) < crate::fx::FX_UNITS && part <= 15 && beats.is_finite() && (1.0 / 64.0..=64.0).contains(&beats)

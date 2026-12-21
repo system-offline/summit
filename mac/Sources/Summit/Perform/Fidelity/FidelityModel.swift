@@ -16,16 +16,16 @@ final class FidelityModel {
 
     private(set) var ledger: FidelityLedger?
     /// Per deck: the source analysis is being measured (first time for this track).
-    private(set) var analysing = [Bool](repeating: false, count: 4)
+    private(set) var analysing = [Bool](repeating: false, count: PerformModel.maxDecks)
     /// Per deck: last source analysis error ("can't decode …"), shown in the popover.
-    private(set) var sourceError = [String?](repeating: nil, count: 4)
+    private(set) var sourceError = [String?](repeating: nil, count: PerformModel.maxDecks)
     /// Per deck: ms the measurement took (nil = from the library).
-    private(set) var measuredMs = [Double?](repeating: nil, count: 4)
+    private(set) var measuredMs = [Double?](repeating: nil, count: PerformModel.maxDecks)
 
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var busy = false
-    @ObservationIgnored private var tokens = [Int](repeating: 0, count: 4)
-    @ObservationIgnored private var lastLoad: [(String, UInt64)?] = Array(repeating: nil, count: 4)
+    @ObservationIgnored private var tokens = [Int](repeating: 0, count: PerformModel.maxDecks)
+    @ObservationIgnored private var lastLoad: [(String, UInt64)?] = Array(repeating: nil, count: PerformModel.maxDecks)
 
     private var engine: Engine? { PerformModel.shared.engine }
     private var core: SummitCore? { LiveMode.shared.core?.core ?? SessionGuard.shared.coreModel?.core }
@@ -97,7 +97,7 @@ final class FidelityModel {
 
     /// PerformModel, after `id` is live on deck `d` with load generation `gen`.
     func deckLoaded(_ d: Int, id: String, gen: UInt64, force: Bool = false) {
-        guard (0..<4).contains(d) else { return }
+        guard PerformModel.isDeck(d) else { return }
         lastLoad[d] = (id, gen)
         tokens[d] += 1
         let token = tokens[d]
@@ -140,7 +140,7 @@ final class FidelityModel {
 
     /// "Measure again" in the popover.
     func remeasure(_ d: Int) {
-        guard (0..<4).contains(d), let (id, gen) = lastLoad[d] else { return }
+        guard PerformModel.isDeck(d), let (id, gen) = lastLoad[d] else { return }
         deckLoaded(d, id: id, gen: gen, force: true)
     }
 

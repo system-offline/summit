@@ -3,13 +3,16 @@ import SummitUI
 import SwiftUI
 
 /// Centre column: per-deck EQ / filter / volume, meters, crossfader, master / phones / cue mix / Blend–Split.
-struct PerformMixerPanel: View {
+struct PerformMixerPanel: View, Equatable {
+    /// [perfui] See PerformDeckPanel: only its inputs (state and observation update it on their own).
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.model === b.model && a.compact == b.compact && a.pair == b.pair }
     let model: PerformModel
     let compact: Bool
     /// [decks] 0: channels A/B with the master section; 1: channels C/D (4-deck layout, under it).
     var pair = 0
 
     var body: some View {
+        let _ = { if PerfDebug.on { Self._printChanges() } }()
         let (l, r) = (2 * pair, 2 * pair + 1)
         VStack(spacing: compact ? 4 : 8) {
             HStack(alignment: .top, spacing: compact ? 3 : 6) {
