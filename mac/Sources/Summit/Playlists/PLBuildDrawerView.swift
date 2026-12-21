@@ -28,8 +28,9 @@ import SummitUI
     private let more = PLButton(icon: "arrow.clockwise", size: 11)
     private let close = PLButton(icon: "xmark", size: 11)
     private let note = PLText.body("", 11, color: NSTokens.faint)
-    private let scroll = NSScrollView()
-    private let strip = PLFlippedView()
+    /// The card row, made on the first show (the drawer is made ahead in an idle step; this halves that step).
+    private var scroll: NSScrollView?
+    private var strip: PLFlippedView?
     private var cards: [PLSuggestionCardView] = []
 
     private(set) var playlist: Playlist?
@@ -51,6 +52,22 @@ import SummitUI
         close.toolTip = PLS.buildHide; close.setAccessibilityLabel(PLS.buildHide)
         close.handler = { PlaylistsUI.shared.buildOpen = false }
         note.alignment = .center
+        for v in [icon, title, tip, more, close, note] as [NSView] { addSubview(v) }
+        setAccessibilityElement(false)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+
+    /// Show this playlist's suggestions (reloads when it, `k` or the library changed).
+    func show(_ p: Playlist) {
+        playlist = p
+        makeScroll()
+        reload()
+    }
+
+    private func makeScroll() {
+        guard scroll == nil else { return }
+        let scroll = NSScrollView(), strip = PLFlippedView()
         scroll.documentView = strip
         scroll.hasHorizontalScroller = true
         scroll.hasVerticalScroller = false
@@ -60,16 +77,9 @@ import SummitUI
         scroll.horizontalScrollElasticity = .allowed
         scroll.verticalScrollElasticity = .none
         scroll.appearance = NSAppearance(named: .darkAqua)
-        for v in [icon, title, tip, more, close, note, scroll] as [NSView] { addSubview(v) }
-        setAccessibilityElement(false)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
-
-    /// Show this playlist's suggestions (reloads when it, `k` or the library changed).
-    func show(_ p: Playlist) {
-        playlist = p
-        reload()
+        self.scroll = scroll; self.strip = strip
+        addSubview(scroll)
+        needsLayout = true
     }
 
     private func reload() {
@@ -107,8 +117,8 @@ import SummitUI
         else { text = nil }
         note.isHidden = text == nil
         note.stringValue = text ?? ""
-        scroll.isHidden = text != nil
-        guard text == nil, let p = playlist else { needsLayout = true; return }
+        scroll?.isHidden = text != nil
+        guard text == nil, let p = playlist, let strip else { needsLayout = true; return }
         while cards.count < hits.count { let c = PLSuggestionCardView(app: app); cards.append(c); strip.addSubview(c) }
         for (i, c) in cards.enumerated() {
             c.isHidden = i >= hits.count
@@ -118,6 +128,7 @@ import SummitUI
     }
 
     private func relayoutCards() {
+        guard let scroll, let strip else { return }
         let size: CGFloat = compact ? 64 : 104
         let n = min(cards.count, hits.count)
         var x = Tokens.s4
@@ -150,8 +161,10 @@ import SummitUI
         tip.frame = NSRect(x: title.frame.maxX + Tokens.s2 - 5.5, y: mid - lh / 2, width: max(0, spinnerRect.minX - Tokens.s2 - title.frame.maxX), height: lh)
         let body = NSRect(x: 0, y: 30, width: w, height: max(0, bounds.height - 30))
         note.frame = FastLabel.centered(in: body, inset: Tokens.s4, font: note.font)
-        if scroll.frame != body { scroll.frame = body; relayoutCards() }
-        if strip.frame.width < w { strip.frame.size.width = w }
+        if let scroll, let strip {
+            if scroll.frame != body { scroll.frame = body; relayoutCards() }
+            if strip.frame.width < w { strip.frame.size.width = w }
+        }
     }
 }
 
