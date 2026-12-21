@@ -67,7 +67,7 @@ import SwiftUI
 
     init(_ title: String, icon: String? = nil, kind: FlatKind, compact: Bool = true, action: @escaping () -> Void) {
         self.title = title; self.icon = icon; self.kind = kind; self.compact = compact; self.action = action
-        super.init(frame: .zero)
+        super.init(frame: .zero); keepsContents = true
         layer?.cornerRadius = Tokens.radius
         layer?.borderWidth = 1
         setAccessibilityElement(true)
@@ -449,8 +449,8 @@ struct PKRecSlot: View {
     private func refresh() {
         let s = VocalRegionStore.shared
         vocals.active = s.enabled
-        if state.active, let core = state.app?.core.core { s.attach(core) }
-        if state.active { vocalHelp() } else { vocals.help = s.enabled ? VRS.hide : VRS.show }
+        if state.shown, let core = state.app?.core.core { s.attach(core) }
+        if state.shown { vocalHelp() } else { vocals.help = s.enabled ? VRS.hide : VRS.show }
     }
     /// The vocal button's tooltip lists each deck's vocal state (as PerformVocalToggle's did).
     private func vocalHelp() {
@@ -472,7 +472,7 @@ struct PKRecSlot: View {
     }
 
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
-        guard state.active, !isHiddenOrVeiled else { return false }
+        guard state.shown, !isHiddenOrVeiled else { return false }   // [int] akdecks shown + veil
         let f = e.modifierFlags.intersection(.deviceIndependentFlagsMask).intersection([.command, .option, .control, .shift])
         let c = e.charactersIgnoringModifiers ?? ""
         if f == [.command] && c == "-" { PerformWaveZoom.zoom(by: 1.5); return true }

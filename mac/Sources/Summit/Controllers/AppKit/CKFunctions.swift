@@ -28,8 +28,13 @@ import SummitUI
     static let rowH: CGFloat = 26
 
     override init(frame: NSRect) {
+        // Two columns: the function's name (FastRowView draws it: 16 pt in, cut at 220) and its cells (drawn by the row).
+        let name = NSTableColumn(identifier: CKFnRowView.nameColumn)
+        name.width = Tokens.s4 + 220 + Tokens.s4
+        name.resizingMask = []
         let col = NSTableColumn(identifier: .init("f"))
         col.resizingMask = .autoresizingMask
+        table.addTableColumn(name)
         table.addTableColumn(col)
         table.headerView = nil
         table.intercellSpacing = .zero
@@ -38,7 +43,7 @@ import SummitUI
         table.gridStyleMask = []
         table.style = .plain
         table.focusRingType = .none
-        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.usesAutomaticRowHeights = false
         table.allowsColumnReordering = false
         table.setAccessibilityLabel(CtlS.functions)
@@ -48,6 +53,11 @@ import SummitUI
         layerContentsRedrawPolicy = .never
         table.dataSource = self
         table.delegate = self
+        // Rows one screen ahead made and drawn while the list is idle; their names typeset off the main thread.
+        FastRowPrefetch.attach(table) { [weak self] i in
+            guard let self, i < self.items.count, case .row(let r) = self.items[i] else { return [] }
+            return [CKFnRowView.nameCell(r.title)]
+        }
         help.uiAnchor("ctl.functionsHelp")
         table.uiAnchor("ctl.functions", fit: false)
         [title, help, armed, cancel, line, scroll].forEach(addSubview)
@@ -71,14 +81,9 @@ import SummitUI
         table.reloadData()
     }
 
-    /// The idle build draws the head and the table in separate passes (each part's first draw under 4 ms).
-    private var parked: [NSView] = []
-    func revealTable(_ on: Bool) { toggle([scroll], on) }
-    func revealHead(_ on: Bool) { toggle([title, help, armed, cancel, line], on) }
-    private func toggle(_ vs: [NSView], _ on: Bool) {
-        if !on { parked = vs.filter { !$0.isHidden }; parked.forEach { $0.isHidden = true } }
-        else { parked.forEach { $0.isHidden = false }; parked = []; needsLayout = true }
-    }
+    /// The idle build's first visible passes: the list cut to this height, so the table makes and draws its rows a
+    /// band per pass (it makes them only once on screen; 23 rows in one pass were 11 ms).
+    var revealLimit: CGFloat? { didSet { if revealLimit != oldValue { needsLayout = true; layoutSubtreeIfNeeded() } } }
 
     /// Bindings / learning changed: redraw the rows on screen (no reload).
     func refreshCells() {
@@ -142,7 +147,8 @@ import SummitUI
         }
         let px = PKHairline.px(self)
         place(line, CGRect(x: 0, y: headH, width: w, height: px))
-        place(scroll, CGRect(x: 0, y: headH + px, width: w, height: max(0, bounds.height - headH - px)))
+        let full = max(0, bounds.height - headH - px)
+        place(scroll, CGRect(x: 0, y: headH + px, width: w, height: min(full, revealLimit ?? full)))
     }
 
     // MARK: table
@@ -190,12 +196,26 @@ import SummitUI
 }
 
 /// A group caption (TRANSPORT, TEMPO …): 10 pt above, 3 below.
-@MainActor final class CKGroupRowView: NSTableRowView {
+@MainActor final class CKGroupRowView: FastRowView {
+    // Drawn into the row's own layer contents (kept while the screen is hidden: `PKKeptDraw`). Redrawn only when its
+    // content or size changed: the table marks every row dirty the first time it is on screen (23 redraws, 11 ms).
+    var version = 0
+    private var drawnKey = ""
+    private var key: String { "\(bounds.size)|\(version)|\(effectiveAppearance.name.rawValue)" }
+    var keptDirty: Bool { key != drawnKey || layer?.contents == nil }
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        let key = self.key
+        guard key != drawnKey || layer?.contents == nil else { return }
+        PKKeptDraw.render(self)
+        drawnKey = key
+    }
+    override func setFrameSize(_ s: NSSize) { let c = s != frame.size; super.setFrameSize(s); if c { needsDisplay = true } }
     static let id = NSUserInterfaceItemIdentifier("ck.group")
-    var title = "" { didSet { if title != oldValue { needsDisplay = true; setAccessibilityLabel(title) } } }
+    var title = "" { didSet { if title != oldValue { version += 1; needsDisplay = true; setAccessibilityLabel(title) } } }
     override var isFlipped: Bool { true }
     override init(frame: NSRect) {
-        super.init(frame: frame)
+        super.init(frame: frame); canDrawSubviewsIntoLayer = false
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
     }
@@ -208,14 +228,35 @@ import SummitUI
     }
 }
 
-/// One function: its name (220 pt), then A / B cells (190 pt each) or one Global cell (380 pt). Hover a cell: + or
-/// the × per control; click: learn. Drawn, no subviews.
-@MainActor final class CKFnRowView: NSTableRowView, NSViewToolTipOwner {
+/// One function: its name (220 pt, a `FastRowView` cell: CTLine cached per title), then A / B cells (190 pt each) or
+/// one Global cell (380 pt), drawn by the row. Hover a cell: + or the × per control; click: learn. No subviews.
+@MainActor final class CKFnRowView: FastRowView {
+    // Drawn into the row's own layer contents (kept while the screen is hidden: `PKKeptDraw`). Redrawn only when its
+    // content or size changed: the table marks every row dirty the first time it is on screen (23 redraws, 11 ms).
+    var version = 0
+    private var drawnKey = ""
+    private var key: String { "\(bounds.size)|\(version)|\(effectiveAppearance.name.rawValue)" }
+    var keptDirty: Bool { key != drawnKey || layer?.contents == nil }
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        let key = self.key
+        guard key != drawnKey || layer?.contents == nil else { return }
+        PKKeptDraw.render(self)
+        drawnKey = key
+    }
+    override func setFrameSize(_ s: NSSize) { let c = s != frame.size; super.setFrameSize(s); if c { needsDisplay = true } }
     static let id = NSUserInterfaceItemIdentifier("ck.fn")
+    static let nameColumn = NSUserInterfaceItemIdentifier("ck.fn.name")
+    static let nameFont = PKFont.body(12)
+    static func nameCell(_ title: String) -> FastRowView.Cell {
+        FastRowView.Cell(column: nameColumn, text: title, font: nameFont, color: PKColor.text, pad: Tokens.s4, textInset: 0,
+                         centredBox: PKFont.lineHeight(nameFont))
+    }
+    private let tips = CKTips()
     var model: CtlModel { CtlModel.shared }
     private(set) var row: CtlFunctionTable.Row?
     private var hover: Int?   // cell index
-    private struct Cell {
+    private struct Slot {
         var deck: Int?
         var title: String
         var rect: CGRect
@@ -223,12 +264,12 @@ import SummitUI
         var armed: Bool
         var chips: [(CGRect, ControllerBinding, CGRect?)] = []   // binding text box, binding, × box
     }
-    private var cells: [Cell] = []
+    private var slots: [Slot] = []
     private var cellAX: [CKCellAX] = []
 
     override var isFlipped: Bool { true }
     override init(frame: NSRect) {
-        super.init(frame: frame)
+        super.init(frame: frame); canDrawSubviewsIntoLayer = false
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
     }
@@ -240,6 +281,7 @@ import SummitUI
         if row?.id != r.id { hover = nil }
         row = r
         setAccessibilityLabel(r.title)
+        cells = [Self.nameCell(r.title)]
         refresh()
     }
 
@@ -253,28 +295,33 @@ import SummitUI
         let pad = Tokens.s4
         var x = pad + 220
         let defs: [(Int?, String, CGFloat)] = r.action.deck ? [(0, "A", 190), (1, "B", 190)] : [(nil, CtlS.global, 380)]
-        cells = defs.map { d in
+        slots = defs.map { d in
             let rect = CGRect(x: x, y: 0, width: d.2, height: CKFunctionsView.rowH)
             x += d.2
             let armed = learning.map { $0.action == r.action.id && $0.deck == d.0 && ($0.params ?? .null) == (r.params ?? .null) } ?? false
-            return Cell(deck: d.0, title: d.1, rect: rect, bound: model.bindings(r.action.id, deck: d.0, params: r.params), armed: armed)
+            return Slot(deck: d.0, title: d.1, rect: rect, bound: model.bindings(r.action.id, deck: d.0, params: r.params), armed: armed)
         }
+        // Redrawn only when what it shows changed (a refresh of every row follows any map change).
+        let sig = slots.map { "\($0.armed)|" + $0.bound.map { chipText($0) + ($0.label ?? "") }.joined(separator: ",") }.joined(separator: ";") + "\(r.id)|\(hover ?? -1)"
+        guard sig != shownSig else { return }
+        shownSig = sig
         layoutChips()
         rebuildTips()
         cellAX = []
-        needsDisplay = true
+        version += 1; needsDisplay = true
     }
+    private var shownSig = ""
 
     private func titleW(_ s: String) -> CGFloat { max(14, PKFont.width(s, Self.cellFont)) }
     private func chipText(_ b: ControllerBinding) -> String { (b.layer == "shift" ? "⇧ " : "") + b.midi + (b.lsb != nil ? "+" : "") }
     private static let xSize: CGSize = PKFont.symbol("xmark", 7, .bold)?.size ?? CGSize(width: 7, height: 7)
 
     private func layoutChips() {
-        for i in cells.indices {
-            var x = cells[i].rect.minX + 6 + titleW(cells[i].title) + 4
-            cells[i].chips = []
-            guard !cells[i].armed else { continue }
-            for b in cells[i].bound {
+        for i in slots.indices {
+            var x = slots[i].rect.minX + 6 + titleW(slots[i].title) + 4
+            slots[i].chips = []
+            guard !slots[i].armed else { continue }
+            for b in slots[i].bound {
                 let tw = PKFont.width(chipText(b), Self.midiFont)
                 let tr = CGRect(x: x, y: 0, width: tw, height: CKFunctionsView.rowH)
                 x += tw
@@ -284,17 +331,16 @@ import SummitUI
                     xr = CGRect(x: x, y: 0, width: Self.xSize.width, height: CKFunctionsView.rowH)
                     x += Self.xSize.width
                 }
-                cells[i].chips.append((tr, b, xr))
+                slots[i].chips.append((tr, b, xr))
                 x += 4
             }
         }
     }
 
     override func draw(_ dirty: NSRect) {
-        guard let r = row else { return }
+        super.draw(dirty)   // the name
         let pad = Tokens.s4, h = bounds.height
-        CK.draw(r.title, PKFont.body(12), PKColor.text, in: CGRect(x: pad, y: 0, width: 220, height: h))
-        for (i, c) in cells.enumerated() {
+        for (i, c) in slots.enumerated() {
             let hov = hover == i
             if c.armed { PKColor.sign.withAlphaComponent(0.18).setFill(); c.rect.fill() }
             else if hov { PKColor.tint(0.05).setFill(); c.rect.fill() }
@@ -329,13 +375,13 @@ import SummitUI
         for t in trackingAreas where t.owner === self { removeTrackingArea(t) }
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect], owner: self))
     }
-    private func cellAt(_ p: CGPoint) -> Int? { cells.firstIndex { $0.rect.contains(CGPoint(x: p.x, y: min(p.y, $0.rect.midY))) } }
+    private func cellAt(_ p: CGPoint) -> Int? { slots.firstIndex { $0.rect.contains(CGPoint(x: p.x, y: min(p.y, $0.rect.midY))) } }
     private func setHover(_ i: Int?) {
         guard i != hover else { return }
         hover = i
         layoutChips()
         rebuildTips()
-        needsDisplay = true
+        version += 1; needsDisplay = true
     }
     override func mouseEntered(with e: NSEvent) { setHover(cellAt(convert(e.locationInWindow, from: nil))) }
     override func mouseMoved(with e: NSEvent) { setHover(cellAt(convert(e.locationInWindow, from: nil))) }
@@ -349,7 +395,7 @@ import SummitUI
     }
     private func click(_ i: Int, at p: CGPoint?) {
         guard let r = row else { return }
-        let c = cells[i]
+        let c = slots[i]
         if let p, let hit = c.chips.first(where: { $0.2?.insetBy(dx: -3, dy: 0).contains(p) == true }) {
             model.remove(hit.1)
             return
@@ -361,21 +407,26 @@ import SummitUI
 
     private func rebuildTips() {
         removeAllToolTips()
-        for c in cells { for (tr, b, _) in c.chips where !(b.label ?? "").isEmpty { addToolTip(tr, owner: self, userData: nil) } }
-    }
-    nonisolated func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
-        MainActor.assumeIsolated {
-            for c in cells { for (tr, b, _) in c.chips where tr.contains(point) { return b.label ?? "" } }
-            return ""
+        tips.text = []
+        for c in slots {
+            for (tr, b, _) in c.chips where !(b.label ?? "").isEmpty {
+                tips.text.append((tr, b.label ?? ""))
+                addToolTip(tr, owner: tips, userData: nil)
+            }
         }
+    }
+    override func layout() {
+        super.layout()   // FastRowView's row tooltip (none here): ours instead
+        rebuildTips()
     }
 
     // MARK: accessibility: a button per cell (press = learn), its controls as the value
 
     override func accessibilityChildren() -> [Any]? {
+        let names = super.accessibilityChildren() ?? []
         if cellAX.isEmpty {
-            cellAX = cells.indices.map { i in
-                let c = cells[i]
+            cellAX = slots.indices.map { i in
+                let c = slots[i]
                 let e = CKCellAX()
                 e.setAccessibilityParent(self)
                 e.setAccessibilityRole(.button)
@@ -386,7 +437,15 @@ import SummitUI
                 return e
             }
         }
-        return cellAX
+        return names + cellAX
+    }
+}
+
+/// A row's per-control tooltips (FastRowView owns the row's own).
+@MainActor final class CKTips: NSObject, NSViewToolTipOwner {
+    var text: [(CGRect, String)] = []
+    nonisolated func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+        MainActor.assumeIsolated { text.first { $0.0.contains(point) }?.1 ?? "" }
     }
 }
 
@@ -452,7 +511,7 @@ import SummitUI
     var open = false { didSet { needsDisplay = true; setAccessibilityExpanded(open) } }
     var toggle: () -> Void = {}
     override init(frame: NSRect) {
-        super.init(frame: frame)
+        super.init(frame: frame); keepsContents = true
         setAccessibilityElement(true)
         setAccessibilityRole(.disclosureTriangle)
     }

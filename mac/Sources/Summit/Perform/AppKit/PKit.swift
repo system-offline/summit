@@ -47,38 +47,21 @@ import SwiftUI
 
 /// The SwiftUI `Typo` fonts as NSFonts (cached).
 @MainActor enum PKFont {
-    private static var cache: [String: NSFont] = [:]
-    private static func cached(_ k: String, _ make: () -> NSFont) -> NSFont {
-        if let f = cache[k] { return f }
-        let f = make(); cache[k] = f; return f
-    }
-    /// `Typo.label(size)`: Exo 2 semibold.
-    /// SwiftUI draws `.custom(name, size:)` at the size rounded to a whole point (9.5 → 10, 10.5 → 11, 11.5 → 12; the
-    /// PK_METRICS test measures it), so the kit does the same: `Typo.body(10.5)` and `PKFont.body(10.5)` match.
-    /// [int] One rule with `Typo.nsFont` (ready/typo): `Typo.swiftUISize` (idempotent, so the kit rounding first and
-    /// Typo again never shifts a size).
-    static func ui(_ s: CGFloat) -> CGFloat { Typo.swiftUISize(s) }
-    static func label(_ s: CGFloat) -> NSFont { let s = ui(s); return cached("l\(s)") { variable("Exo 2", s, 600) ?? Typo.nsLabel(s) } }
+    /// `Typo.label(size)`: Exo 2 semibold. All PK fonts come from `Typo.nsFont` (whole points like SwiftUI's
+    /// `.custom(_:size:)`, wght / opsz axes): one implementation for every AppKit port.
+    static func label(_ s: CGFloat) -> NSFont { Typo.nsLabel(s) }
     /// `Typo.body(size, weight)`: Inter.
-    static func body(_ s: CGFloat, _ w: NSFont.Weight = .regular) -> NSFont {
-        let s = ui(s)
-        return cached("b\(s)\(w.rawValue)") {
-            let wght: CGFloat = w == .semibold ? 600 : w == .medium ? 500 : w == .bold ? 700 : 400
-            return variable("Inter", s, wght) ?? Typo.nsBody(s, weight: w)
-        }
-    }
-    /// A variable font at a `wght` axis value (SwiftUI's `.weight(.semibold)` on a custom variable font is wght 600;
-    /// NSFont's weight trait picks a heavier instance).
+    static func body(_ s: CGFloat, _ w: NSFont.Weight = .regular) -> NSFont { Typo.nsBody(s, weight: w) }
+    /// A variable font at a `wght` axis value (SwiftUI's `.weight(.semibold)` on a custom variable font is wght 600).
     static func variable(_ family: String, _ size: CGFloat, _ wght: CGFloat) -> NSFont? {
         guard NSFont(name: family, size: size) != nil else { return nil }
-        // [akplaylists] The shared helper (wght + opsz axes, whole points like SwiftUI's `.custom(_:size:)`).
         let w: NSFont.Weight = wght < 350 ? .light : wght < 450 ? .regular : wght < 550 ? .medium : wght < 650 ? .semibold : .bold
         return Typo.nsFont(family, size, weight: w)
     }
     /// `Typo.mono(size)`: Inter with monospaced digits.
-    static func mono(_ s: CGFloat) -> NSFont { LiveFont.mono(ui(s)) }
+    static func mono(_ s: CGFloat) -> NSFont { Typo.nsMono(s) }
     /// `Typo.display(size)`: Michroma.
-    static func display(_ s: CGFloat) -> NSFont { cached("d\(s)") { Typo.nsDisplay(s) } }
+    static func display(_ s: CGFloat) -> NSFont { Typo.nsDisplay(s) }
     /// SF Symbols at a point size and weight (`.font(.system(size:weight:))`).
     static func symbol(_ name: String, _ size: CGFloat, _ w: NSFont.Weight = .semibold) -> NSImage? {
         let k = "sym|\(name)|\(size)|\(w.rawValue)"
@@ -206,6 +189,64 @@ import SwiftUI
     /// Sets the frame only when it changed (no needless layout passes).
     func place(_ v: NSView, _ r: CGRect) { if v.frame != r { v.frame = r } }
     func show(_ v: NSView, _ on: Bool) { if v.isHidden == on { v.isHidden = !on } }
+
+    /// [akdecks] Draw `draw(_:)` into the view's own `layer.contents` (`PKKeptDraw`) instead of AppKit's backing
+    /// store, which AppKit throws away while the view is hidden: a screen drawn ahead at idle keeps its pixels, and
+    /// showing it draws nothing.
+    var keepsContents = false { didSet { if keepsContents != oldValue { needsDisplay = true } } }
+    override var wantsUpdateLayer: Bool { keepsContents }
+    /// Bumped by every `needsDisplay = true` (which doesn't stick on a hidden view): drawn again only when it moved.
+    private var keptVersion = 0
+    private var keptDrawn = ""
+    private var keptKey: String { "\(bounds.size)|\(keptVersion)|\(effectiveAppearance.name.rawValue)" }
+    override var needsDisplay: Bool {
+        get { super.needsDisplay }
+        set { if newValue, keepsContents { keptVersion += 1 }; super.needsDisplay = newValue }
+    }
+    override func setFrameSize(_ s: NSSize) {
+        let changed = s != frame.size
+        super.setFrameSize(s)
+        if changed, keepsContents { needsDisplay = true }
+    }
+    /// Its kept contents are out of date.
+    var keptDirty: Bool { keepsContents && (keptKey != keptDrawn || layer?.contents == nil) }
+    override func updateLayer() {
+        guard keepsContents else { return }
+        let k = keptKey
+        guard k != keptDrawn || layer?.contents == nil else { return }
+        PKKeptDraw.render(self)
+        keptDrawn = k
+    }
+}
+
+/// [akdecks] Renders a view's `draw(_:)` into a bitmap set as its layer's contents. AppKit purges the backing store
+/// (the `ContentLayer` under a drawn view's layer) of hidden views; contents the view set itself stay.
+@MainActor enum PKKeptDraw {
+    private static let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    /// Renders so far (tests: what a step or a show drew).
+    static var count = 0
+    static func render(_ v: NSView) {
+        count += 1
+        guard let layer = v.layer else { return }
+        let b = v.bounds
+        guard b.width >= 1, b.height >= 1 else { layer.contents = nil; return }
+        let scale = v.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let w = Int((b.width * scale).rounded(.up)), h = Int((b.height * scale).rounded(.up))
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return }
+        ctx.scaleBy(x: scale, y: scale)
+        if v.isFlipped { ctx.translateBy(x: 0, y: b.height); ctx.scaleBy(x: 1, y: -1) }
+        ctx.translateBy(x: -b.minX, y: -b.minY)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: v.isFlipped)
+        v.effectiveAppearance.performAsCurrentDrawingAppearance { v.draw(b) }
+        NSGraphicsContext.restoreGraphicsState()
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        layer.contentsScale = scale
+        layer.contents = ctx.makeImage()
+        CATransaction.commit()
+    }
 }
 
 /// Hairline divider: 1 px (`Hairline`).
@@ -433,8 +474,15 @@ import SwiftUI
 }
 
 /// What every island gets: the shell's environment (AppModel, stores, router, art cache) and `screenActive`.
+/// [akdecks] `active` (the islands' `screenActive`) stays true while the screen is hidden: flipping observed state on
+/// a hide invalidated every island, and each re-rendered and laid out on the next show (the ~30 ms first-switch frame).
+/// The screen suspends the islands' frame sinks itself (`PKScreenView.setActive`). `anchorsOff` (UI tests only)
+/// turns the hidden screen's SwiftUI anchors off.
 @MainActor @Observable final class PKScreenState {
     var active = true
+    var anchorsOff = false
+    /// Shown or hidden, for the AppKit views (observed by their PKObservations, never by an island).
+    var shown = false
     @ObservationIgnored var app: AppModel?
     @ObservationIgnored var router: Router?
 }
@@ -448,7 +496,7 @@ struct PKIslandRoot: View {
             content
                 .modifier(ShellEnvironment(model: app, router: router))
                 .environment(\.screenActive, state.active)
-                .environment(\.uiAnchorsOff, !state.active)
+                .environment(\.uiAnchorsOff, state.anchorsOff)
         } else {
             content.environment(\.screenActive, state.active)
         }
